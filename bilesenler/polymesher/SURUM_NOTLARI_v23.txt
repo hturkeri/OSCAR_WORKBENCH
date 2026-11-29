@@ -1,0 +1,29 @@
+polyMesher v23 - hiz ve buyuk mesh, dalga 1 + 2 (2026-11-22)
+=============================================================
+Yedek: yedek_v22_son/ (degisen dosyalarin onceki hali + polyMesher.exe)
+Butun degisikliklerde yazilan mesh v22 ile BAYT BAYT ayni (swirler + kutu, 1 ve 2 is parcacigi).
+
+HIZ (swirler 255k hucre, 2 cekirdek Linux)
+- Kalite donguleri: artimli degerlendirme, gereksiz tam denetimler kaldirildi. POLYQUALITY 21.1 -> 12.7 s;
+  hacim orani yerel iyilestirme 7.5 -> 1.6 s; toplam CPU 70.9 -> 58.9 s.
+- PLANAR (yuz duzlestirme): 13-23 % hizli, kendi bellek artisi -26 %.
+- TETREFINE dogrusal ustu buyume giderildi (iki rapor/denetim adimi): kutu 1M'de 26.6 -> 6.5 s.
+- Tanilama raporlari ucuzladi (swirler 8.5 -> 5.1 s).
+- Kutu 1M: duvar suresi ~312 -> ~207 s (paylasimli makine, tek kosu); tepe bellek 3.66 -> 3.46 GB.
+
+YENI SECENEKLER (hepsi varsayilanda kapali / eski davranis)
+- meshFormat ascii|binary (GUI: Hacim -> Mesh dosya bicimi). Ikili Fluent .msh ve OpenFOAM polyMesh ~1.8 kat kucuk,
+  yazma 2.5-3.5 kat hizli. UYARI: Fluent'te ve OpenFOAM'da henuz denenmedi; kullanmadan once kucuk bir vakayla deneyin.
+  fluent3DMeshToFoam ikili .msh okuyamaz.
+- diagnostics full|light: light agir tanilama raporlarini atlar (swirler ~3.7 s); mesh ayni, GUI'nin okudugu satirlar
+  ve gecerlilik denetimleri hic atlanmaz.
+
+GUI
+- 2 M yuzun ustundeki hacim mesh'i arka planda, ilerleme gostergesiyle yuklenir (pencere donmaz); cok buyuk
+  meshte cizim seyreltilir. Esikler: Tercihler. GUI ikili OpenFOAM mesh'i de okur.
+
+OLCUM ARACLARI
+- PM_MEM=1 asama basi bellek satiri artik Windows'ta da (K32GetProcessMemoryInfo; Windows'ta henuz denenmedi).
+- tools/olcekleme.py + run/bench/ (kutu 35k / 300k / 1M, swirler), docs/olcekleme_temel.md.
+
+SIRADA: dalga 3 (bellek: yuz yapisi CSR) devam ediyor.

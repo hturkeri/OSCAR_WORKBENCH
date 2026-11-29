@@ -1,0 +1,1106 @@
+{
+ "format": "mtag-workbench/1",
+ "app": "MTAG Workbench",
+ "counters": {
+  "next_pid": 1,
+  "next_link": 6
+ },
+ "used_dirnames": [
+  "DOE",
+  "DOPT",
+  "DOPT-1",
+  "FFF",
+  "Geom",
+  "Mesh",
+  "OSCAR"
+ ],
+ "systems": [
+  {
+   "sid": "d3859a60",
+   "template_id": "geometry",
+   "title": "Geometri (persistCAD)",
+   "pos": [
+    70.0,
+    180.0
+   ],
+   "cell_ids": [
+    "d3859a60:1"
+   ],
+   "dirname": "Geom"
+  },
+  {
+   "sid": "b645830e",
+   "template_id": "mesh",
+   "title": "Ağ (polyMesher)",
+   "pos": [
+    330.0,
+    190.0
+   ],
+   "cell_ids": [
+    "d3859a60:1",
+    "b645830e:2"
+   ],
+   "dirname": "Mesh"
+  },
+  {
+   "sid": "f982018f",
+   "template_id": "oscar",
+   "title": "OSCAR Çözücü",
+   "pos": [
+    620.0,
+    200.0
+   ],
+   "cell_ids": [
+    "f982018f:1",
+    "f982018f:2",
+    "f982018f:3"
+   ],
+   "dirname": "OSCAR"
+  },
+  {
+   "sid": "c9998ef2",
+   "template_id": "fluid_flow",
+   "title": "Akış Analizi (OSCAR)",
+   "pos": [
+    430.0,
+    320.0
+   ],
+   "cell_ids": [
+    "c9998ef2:1",
+    "c9998ef2:2",
+    "c9998ef2:3",
+    "c9998ef2:4",
+    "c9998ef2:5"
+   ],
+   "dirname": "FFF"
+  }
+ ],
+ "cells": [
+  {
+   "cid": "d3859a60:1",
+   "type": "geometry",
+   "system_sid": "d3859a60",
+   "engine_id": "persistcad",
+   "state": "uptodate",
+   "settings": {
+    "pcad": "@files/dp0/Geom/geometry/geometri.pcad",
+    "pcad_owned": true,
+    "pcad_work": "",
+    "pcad_work_of": "",
+    "param_values": {
+     "T1": 235.0
+    },
+    "parameters_snapshot": [
+     {
+      "key": "T1",
+      "name": "T1",
+      "value": 235.0,
+      "unit": "mm",
+      "direction": "input",
+      "expression": "235",
+      "kind": "length",
+      "min": 117.5,
+      "max": 352.5,
+      "group": "",
+      "description": "Yükseklik (mesafe) — Extrude1",
+      "exposed": false
+     }
+    ],
+    "saved_at": "2026-11-29T00:20:28.095"
+   },
+   "outputs": {
+    "step": "@files/dp0/Geom/geometry/geometry.step",
+    "pcad": "@files/dp0/Geom/geometry/geometri.pcad",
+    "named_selections": [
+     {
+      "name": "outlet",
+      "kind": "face",
+      "status": "ok"
+     },
+     {
+      "name": "boru",
+      "kind": "face",
+      "status": "ok"
+     },
+     {
+      "name": "inlet",
+      "kind": "face",
+      "status": "ok"
+     }
+    ],
+    "bodies": [
+     {
+      "name": "Extrude1",
+      "volume_mm3": 73827.42735936015,
+      "mass_g": 327.05550320196545
+     }
+    ],
+    "metrics": {
+     "volume_mm3": 73827.42735936015,
+     "n_bodies": 1.0,
+     "mass_g": 327.05550320196545,
+     "bbox_x_mm": 20.0,
+     "bbox_y_mm": 20.0,
+     "bbox_z_mm": 235.0,
+     "n_named_selections": 3.0
+    }
+   },
+   "last_out_params": {
+    "volume_mm3": 73827.42735936015,
+    "n_bodies": 1.0,
+    "mass_g": 327.05550320196545,
+    "bbox_x_mm": 20.0,
+    "bbox_y_mm": 20.0,
+    "bbox_z_mm": 235.0,
+    "n_named_selections": 3.0
+   },
+   "shared_sids": [
+    "b645830e"
+   ],
+   "message": "STEP üretildi; dikkat: 'outlet' bir boş seçimi, yüz değil: ağda sınır bölgesi olmaz. persistCAD'de Seçim filtresini 'Yüz' yapıp yüzü seçin ve seçimi yeniden oluşturun.; 'boru' bir boş seçimi, yüz değil: ağda sınır bölgesi olmaz. persistCAD'de Seçim filtresini 'Yüz' yapıp yüzü seçin ve seçimi yeniden oluşturun.; 'inlet' bir boş seçimi, yüz değil: ağda sınır bölgesi olmaz. persistCAD'de Seçim filtresini 'Yüz' yapıp yüzü seçin ve seçimi yeniden oluşturun.",
+   "dirname": "Geom/geometry",
+   "title": "Geometri"
+  },
+  {
+   "cid": "b645830e:2",
+   "type": "mesh",
+   "system_sid": "b645830e",
+   "engine_id": "polymesher",
+   "state": "uptodate",
+   "settings": {
+    "cfg_text": "scale 0.001\nminSize 0.229492\nmaxSize 5.875\ngrowthRate 1.2\ncurvatureAngle 18\nfaceSizing local\nfaceSizeRatio 1.5\nfeatureAngle 40\nmaxNonOrtho 70\nmaxSkewness 4\nnarrowFaceCells 1\nlayerMethod first\nlayerThickness local\nlayerKeepFirstHeight off\nlayerOffsetCorrection off\nlayerTermination full\nlayers n 3 growth 1.2 transition 0.272 patches @walls\nmaxVolumeRatio 20\nvolumeSizeScale 0.8\nfaceTetPolish on\nrenumber on\ntetAlgorithm hxt\ntetThreads 1\nthreads 0\n",
+    "patch_map": {
+     "outlet": "outlet",
+     "boru": "wall",
+     "inlet": "inlet"
+    },
+    "zones": [
+     {
+      "name": "outlet",
+      "type": "outlet",
+      "faces": [
+       3
+      ]
+     },
+     {
+      "name": "boru",
+      "type": "wall",
+      "faces": [
+       1
+      ]
+     },
+     {
+      "name": "inlet",
+      "type": "inlet",
+      "faces": [
+       2
+      ]
+     }
+    ],
+    "fluent": true,
+    "state": {
+     "unit": "mm",
+     "zones": [
+      {
+       "name": "outlet",
+       "type": "outlet",
+       "faces": [
+        3
+       ]
+      },
+      {
+       "name": "boru",
+       "type": "wall",
+       "faces": [
+        1
+       ]
+      },
+      {
+       "name": "inlet",
+       "type": "inlet",
+       "faces": [
+        2
+       ]
+      }
+     ],
+     "periodics": [],
+     "local": [],
+     "sizing": {
+      "minSize": 0.2294922,
+      "maxSize": 5.875,
+      "growth": 1.2,
+      "curvAngle": 18.0,
+      "faceSizing": "local",
+      "faceSizeRatio": 1.5,
+      "surfaceCurvature": false,
+      "surfaceGrowthMode": "default",
+      "surfaceGrowth": 1.2,
+      "gapCells": 0,
+      "gapPatches": [],
+      "gapAngle": 45.0,
+      "narrowFaceCells": 1,
+      "narrowFaceSpread": 0,
+      "surfaceImprove": false,
+      "boiBelowMinSize": false
+     },
+     "layers": {
+      "enabled": true,
+      "method": "smooth-transition",
+      "n": 3,
+      "growth": 1.2,
+      "transition": 0.272,
+      "firstHeight": 0.1,
+      "thickness": "local",
+      "zones": [],
+      "layerMethod": "first",
+      "mode": "transition",
+      "aspectRatio": 5.0,
+      "keepFirstHeight": false,
+      "keepFirstMode": "grow",
+      "offsetCorrection": false,
+      "termination": "full",
+      "blRecord": true
+     },
+     "volume": {
+      "maxNonOrtho": 70.0,
+      "maxSkew": 4.0,
+      "featureAngle": 40.0,
+      "foamCase": "foamCase",
+      "fluent": true,
+      "fluentFile": "mesh.msh",
+      "faceTetPolish": true,
+      "renumber": true,
+      "maxCellSize": 0.0,
+      "threads": 0,
+      "tetThreads": 1,
+      "tetAlgorithm": "hxt",
+      "meshFormat": "binary",
+      "maxVolumeRatio": 20.0,
+      "sizeSources": "wall",
+      "capStart": false,
+      "capThicknessRatio": 3.0,
+      "capGapCells": 2.0,
+      "sizeGrowth": "envelope",
+      "sizeFieldMode": "geometric",
+      "volumeSizeScale": 0.8,
+      "featureEdges": "union",
+      "planarFaces": true,
+      "facePlanarTol": 0.05,
+      "planarSplit": true,
+      "planarStrict": false,
+      "edgeMerge": true,
+      "smallFace": true,
+      "smoothTarget": true,
+      "smoothPerturb": true
+     },
+     "workflow": {
+      "status": [
+       "done",
+       "done",
+       "done",
+       "done",
+       "done",
+       "done",
+       "done"
+      ],
+      "results": {
+       "surface": {
+        "fingerprint": "{\"geometry\": \"C:\\\\Users\\\\hasret\\\\AppData\\\\Local\\\\Temp\\\\mtagwb_oepgsl7h\\\\Unsaved_files\\\\dp0\\\\Mesh\\\\mesh\\\\geometry.step\", \"local\": [], \"periodics\": [], \"sizing\": {\"boiBelowMinSize\": false, \"curvAngle\": 18.0, \"faceSizeRatio\": 1.5, \"faceSizing\": \"local\", \"gapAngle\": 45.0, \"gapCells\": 0, \"gapPatches\": [], \"growth\": 1.2, \"maxSize\": 5.875, \"minSize\": 0.2294922, \"narrowFaceCells\": 1, \"narrowFaceSpread\": 0, \"surfaceCurvature\": false, \"surfaceGrowth\": 1.2, \"surfaceGrowthMode\": \"default\", \"surfaceImprove\": false}, \"unit\": \"mm\", \"zones\": [{\"faces\": [3], \"name\": \"outlet\", \"type\": \"outlet\"}, {\"faces\": [1], \"name\": \"boru\", \"type\": \"wall\"}, {\"faces\": [2], \"name\": \"inlet\", \"type\": \"inlet\"}]}",
+        "size": 163826,
+        "mtime": 1795899779.0667238
+       },
+       "volume": {
+        "fingerprint": "{\"geometry\": \"C:\\\\Users\\\\hasret\\\\AppData\\\\Local\\\\Temp\\\\mtagwb_oepgsl7h\\\\Unsaved_files\\\\dp0\\\\Mesh\\\\mesh\\\\geometry.step\", \"layers\": {\"aspectRatio\": 5.0, \"blRecord\": true, \"enabled\": true, \"firstHeight\": 0.1, \"growth\": 1.2, \"keepFirstHeight\": false, \"keepFirstMode\": \"grow\", \"layerMethod\": \"first\", \"method\": \"smooth-transition\", \"mode\": \"transition\", \"n\": 3, \"offsetCorrection\": false, \"termination\": \"full\", \"thickness\": \"local\", \"transition\": 0.272, \"zones\": []}, \"local\": [], \"periodics\": [], \"sizing\": {\"boiBelowMinSize\": false, \"curvAngle\": 18.0, \"faceSizeRatio\": 1.5, \"faceSizing\": \"local\", \"gapAngle\": 45.0, \"gapCells\": 0, \"gapPatches\": [], \"growth\": 1.2, \"maxSize\": 5.875, \"minSize\": 0.2294922, \"narrowFaceCells\": 1, \"narrowFaceSpread\": 0, \"surfaceCurvature\": false, \"surfaceGrowth\": 1.2, \"surfaceGrowthMode\": \"default\", \"surfaceImprove\": false}, \"unit\": \"mm\", \"volume\": {\"capGapCells\": 2.0, \"capStart\": false, \"capThicknessRatio\": 3.0, \"edgeMerge\": true, \"facePlanarTol\": 0.05, \"faceTetPolish\": true, \"featureAngle\": 40.0, \"featureEdges\": \"union\", \"fluent\": true, \"fluentFile\": \"mesh.msh\", \"foamCase\": \"foamCase\", \"maxCellSize\": 0.0, \"maxNonOrtho\": 70.0, \"maxSkew\": 4.0, \"maxVolumeRatio\": 20.0, \"meshFormat\": \"binary\", \"planarFaces\": true, \"planarSplit\": true, \"planarStrict\": false, \"renumber\": true, \"sizeFieldMode\": \"geometric\", \"sizeGrowth\": \"envelope\", \"sizeSources\": \"wall\", \"smallFace\": true, \"smoothPerturb\": true, \"smoothTarget\": true, \"tetAlgorithm\": \"hxt\", \"volumeSizeScale\": 0.8}, \"zones\": [{\"faces\": [3], \"name\": \"outlet\", \"type\": \"outlet\"}, {\"faces\": [1], \"name\": \"boru\", \"type\": \"wall\"}, {\"faces\": [2], \"name\": \"inlet\", \"type\": \"inlet\"}]}",
+        "size": 1132918,
+        "mtime": 1795899790.6331198
+       }
+      },
+      "quality": "cell renumbering (reverse Cuthill-McKee): band 5523 -> 194, profile 16530232 -> 1219645\npoints 32964  faces 49545 (internal 47364)  cells 9560\nfaces/cell 10.14   vertices/face 4.72\npatch outlet           outlet    170 faces\npatch boru             wall      1841 faces\npatch inlet            inlet     170 faces\nvolume 73146.82   cell volume min/max 0.912 / 44.1\nlargest cell size (cube root of volume) 3.532\ncell openness max 2.1e-16   negative volumes 0   negative face pyramids 0   ordering OK\nnon-orthogonality max 65.05 avg 7.16  (> 70: 0 faces)\nskewness max 3.547 (> 4.0: 0 faces)   face flatness min 0.820\nfaces with poor decomposition tets (matters for particle tracking only): 0 (0.00 %)\nboundary topology: duplicate faces 0 (both on walls 0), boundary edges not on two faces 0, misoriented 0, connected regions 1: OK\nface-face topology (all faces): faces inside another face 0, non-consecutive shared points 0, same vertex set 0: OK\nface warp W = d / D_h (tolerance 0.05): faces above it 9972 -> 89 (worst 0.6471 -> 0.333); 12654 points moved, 1270 faces cut, 1504 faces added; flatness ratio min 0.6954 -> 0.802180\nneighbour volume transition (shared faces, R = max(Vi/Vj, Vj/Vi)): median 1.207, 90% 2.253, 99% 4.334, 99.9% 7.471, max 13.820; core-core max 13.820, BL-core max 2.019, BL-BL max 4.669\nper cell SC = max over the face neighbours: median 1.846, 99% 7.232, max 13.820 (cell 4248); cells without a face neighbour: 0; limit maxVolumeRatio 20: 0 shared faces above it (core-core 0, BL-core 0, BL-BL 0)\nCAD volume 73827.427, mesh/CAD volume difference 9.22e-03\northogonal quality (polyhedral, larger is better): min 0.2012; quantiles 1% 0.313, 5% 0.581, 25% 0.903, 50% 0.963, 75% 0.987; cells below 0.10: 0, below 0.20: 0, below 0.25: 39\nnon-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0\nlayers on boru: 1841 wall faces, 1841 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0\nwrote OpenFOAM mesh  .pm_stage/foamCase/constant/polyMesh\nwrote Fluent mesh    .pm_stage/fluent.msh\ntime STEP import + synchronize                    0.01s  (1 call)  self 0.01s\ntime CAD face properties                          0.00s  (1 call)  self 0.00s\ntime patch assignment                             0.00s  (1 call)  self 0.00s\ntime sizing fields + periodicity setup            0.00s  (1 call)  self 0.00s\ntime surface pass 1 replaced: coarse 2D mesh      0.02s  (1 call)  self 0.02s\ntime surface pass 2 load saved mesh               0.00s  (1 call)  self 0.00s\ntime surface mesh save                            0.00s  (1 call)  self 0.00s\ntime tet size field from surface mesh             0.00s  (1 call)  self 0.00s\ntime regions: surface checks + wall selection     0.00s  (1 call)  self 0.00s\ntime   CAD closestPoint (in dual)                 0.00s  (4137 calls)  self 0.00s\ntime boundary layers first (prisms)               0.04s  (1 call)  self 0.04s\ntime BL cap data (t_N, h_cap, D_core)             0.00s  (1 call)  self 0.00s\ntime cap seeds: plan                              0.01s  (1 call)  self 0.01s\ntime cap seeds: embed                             0.00s  (1 call)  self 0.00s\ntime tet meshing: one full core generate(3)       0.13s  (1 call)  self 0.13s\ntime tet list: gmsh getNodes                      0.00s  (1 call)  self 0.00s\ntime tet list: gmsh getElements (tets)            0.00s  (1 call)  self 0.00s\ntime cap seeds: check tet corners                 0.00s  (1 call)  self 0.00s\ntime cap seeds: check tet volumes                 0.00s  (1 call)  self 0.00s\ntime cap seeds: check face count                  0.00s  (1 call)  self 0.00s\ntime cap seeds: candidate check                   0.00s  (1 call)  self 0.00s\ntime tet meshing gmsh generate(3)                 0.13s  (1 call)  self 0.00s\ntime tetrefine: tet numbering                     0.00s  (1 call)  self 0.00s\ntime tet extraction + quality stats               0.00s  (1 call)  self 0.00s\ntime tetrefine: occ getMass                       0.00s  (1 call)  self 0.00s\ntime tetrefine: tet quality loop                  0.00s  (1 call)  self 0.00s\ntime tetrefine: TETD report                       0.00s  (1 call)  self 0.00s\ntime core tets: boundary conformity               0.00s  (1 call)  self 0.00s\ntime tetrefine: gmsh mesh clear + trim            0.00s  (1 call)  self 0.00s\ntime cap transition: tet level                    0.00s  (1 call)  self 0.00s\ntime tet quality stats + CAD volume               0.01s  (1 call)  self 0.00s\ntime buildDual                                    0.02s  (1 call)  self 0.02s\ntime BL join: entities of the core boundary       0.00s  (1 call)  self 0.00s\ntime assemble                                     0.00s  (2 calls)  self 0.00s\ntime dual: copy faces for assemble                0.00s  (1 call)  self 0.00s\ntime checkQuality                                 0.01s  (2 calls)  self 0.01s\ntime collapseTinyBadFaces                         0.00s  (1 call)  self 0.00s\ntime pairPeriodicPoints                           0.00s  (1 call)  self 0.00s\ntime BL join: polygonal prism layers              0.01s  (1 call)  self 0.00s\ntime cleanup: working copy                        0.00s  (1 call)  self 0.00s\ntime cleanup: short edges                         0.00s  (2 calls)  self 0.00s\ntime cleanup: small faces                         0.00s  (2 calls)  self 0.00s\ntime topological cleanup (edges / small faces)     0.02s  (1 call)  self 0.00s\ntime quality tracker: build                       0.00s  (1 call)  self 0.00s\ntime optimizeQuality                              0.03s  (1 call)  self 0.03s\ntime face-tet polish                              0.03s  (1 call)  self 0.00s\ntime orthogonal quality (incremental)             0.00s  (3 calls)  self 0.00s\ntime smoothing: working copy                      0.00s  (1 call)  self 0.00s\ntime smoothing: setup + statistics                0.00s  (1 call)  self 0.00s\ntime smoothing: passes                            0.00s  (1 call)  self 0.00s\ntime smoothing: target search / perturbation      0.00s  (1 call)  self 0.00s\ntime volume transition: sweeps                    0.00s  (1 call)  self 0.00s\ntime volume transition: local improvement         0.01s  (1 call)  self 0.00s\ntime matchPeriodicFaces                           0.00s  (1 call)  self 0.00s\ntime planar faces: tile colouring                 0.00s  (1 call)  self 0.00s\ntime planar faces: point motion                   0.11s  (1 call)  self 0.11s\ntime planar split: preparation                    0.00s  (1 call)  self 0.00s\ntime planar split: cuts                           0.00s  (2 calls)  self 0.00s\ntime planar split: mesh with the pieces           0.00s  (2 calls)  self 0.00s\ntime planar split: quality of the cut mesh        0.01s  (4 calls)  self 0.01s\ntime planar split: checks of the cut mesh         0.00s  (2 calls)  self 0.00s\ntime planar split: bookkeeping                    0.00s  (1 call)  self 0.00s\ntime planar faces: splitting                      0.02s  (1 call)  self 0.00s\ntime checkPeriodicConformity                      0.00s  (1 call)  self 0.00s\ntime CHECK: periodic conformity                   0.00s  (1 call)  self 0.00s\ntime renumberCells                                0.01s  (1 call)  self 0.01s\ntime CHECK: renumber + band                       0.01s  (1 call)  self 0.00s\ntime CHECK: face-face topology                    0.01s  (1 call)  self 0.01s\ntime final quality report                         0.01s  (1 call)  self 0.01s\ntime VT: cell volumes                             0.00s  (1 call)  self 0.00s\ntime VT: face geometry comparison (defDiff)       0.00s  (1 call)  self 0.00s\ntime VT: computeStats                             0.01s  (1 call)  self 0.01s\ntime VT: interface report                         0.01s  (1 call)  self 0.01s\ntime volume transition report                     0.02s  (1 call)  self 0.00s\ntime CHECK: cyclicQuality                         0.00s  (1 call)  self 0.00s\ntime orthogonal quality report                    0.00s  (1 call)  self 0.00s\ntime CHECK: orthogonal quality + dual report      0.01s  (1 call)  self 0.00s\ntime CHECK: BL final measure                      0.00s  (1 call)  self 0.00s\ntime writeOpenFoam                                0.01s  (1 call)  self 0.01s\ntime writeFluent                                  0.00s  (1 call)  self 0.00s\ntime WRITE: planar pieces                         0.00s  (1 call)  self 0.00s\ntime (not covered by any timer)                   0.05s  of 0.56s total\nRESULT: mesh valid, all quality limits met  (0.6s)",
+      "version": 1,
+      "blLog": {
+       "lines": [
+        "[STAGE] SURFACE begin",
+        "[SURF] egrilik kaynak=CAD_ana_egrilik aci=18 derece (h = 2 sin(aci/2) / kappa_max) dugum=1762 / 1826 h_istek=3.129..3.129 minSize_altinda=0 (minSize'a yukseltildi)",
+        "[SURF] dar_yuz N=1 yuzu_kateden_ucgen=0 istek_dugum=0 genislik_min=0 h_min_engeli_dugum=0 (genislik / N < minSize)",
+        "[SURF] yuz_ici_buyume g=1.2 (uzunluk orani; alfa=0.2 / birim uzunluk, yuzey grafi uzerinden) azaltilan_dugum=64 egim_maks once=1.145 sonra=0.2 alfa_ustu_kenar_once=74",
+        "[SURF] alan dugum=1826 ucgen=3648 egri_parcasi=115 h=3.129..4.927 minSize_altindaki_istek=0 (yukseltildi, sessiz degil)",
+        "[SURFACE] yeniden_kullanim=evet dosya=\"surface.pmsurf\" dugum=1887 ucgen=3770 neden=\"ayarlar, geometri ve program ayni\"",
+        "[STAGE] SURFACE end 0.034s yeniden_kullanim=evet cpu_s=0.047 is_parcacigi=24",
+        "[STAGE] REGIONS begin",
+        "[BL] decision: layers on the user-selected wall patch(es): boru;  no layers on: outlet(outlet) inlet(inlet)",
+        "[STAGE] REGIONS end 0.002s kabuk=1 ucgen=3770 cpu_s=0.000 is_parcacigi=24",
+        "[STAGE] BL begin",
+        "[BL] patch=boru n_istenen=3 n_min=3 n_max=3 h1_istenen=0.588554 T_istenen=2.14233 sikistirilan=0 sonlandirilan=0",
+        "[BLRECORD] .pm_stage/foamCase\\bl_kayit.json",
+        "[STAGE] BL end 0.040s sutun=1841 prizma=10920 sikistirilan=0 sonlandirilan=0 cpu_s=0.031 is_parcacigi=24",
+        "[STAGE] TET begin",
+        "[STAGE] TET end 0.135s algoritma=gmsh-hxt cpu_s=0.141 is_parcacigi=24",
+        "[STAGE] TETREFINE begin",
+        "[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.172548 max=0.974665 esik=0.1 esik_alti=0",
+        "[STAGE] TETREFINE end 0.007s inceltme-ve-iyilestirme=gmsh-generate3-icinde cpu_s=0.016 is_parcacigi=24",
+        "[STAGE] POLY begin",
+        "[SURF] ozellik_kenari kaynak=kapak+duvar (featureEdges union) kenar=5655 ozellik=42 (yama_siniri=42 aci=0) CAD_egrisi_uzerinde=118 (ozellik=42 puruzsuz_dikis=76) yuz_ici_aci_ozelligi=0 | kalkmis_kenar=5551 kapak_acisi_farkli: yalniz_kapakta=0 yalniz_duvarda=0",
+        "[STAGE] POLY end 0.031s hucre=4037 cevrel=4130 karisim=13907 agirlik=0 cpu_s=0.125 is_parcacigi=24",
+        "[STAGE] BLJOIN begin",
+        "[STAGE] BLJOIN end 0.008s katman_hucresi=5523 gecis_hucresi=0 cpu_s=0.000 is_parcacigi=24",
+        "[STAGE] POLYQUALITY begin",
+        "[VOLRATIO] iyilestirme tau=20 yontem=yuz-kaydirma(nokta-tasima) tur_kabul=0 tur_geri_alinan=0 tasinan_nokta=0 dondurulan_nokta=0 aday_once=0 aday_sonra=0 | core-core tau_ustu_yuz 0 -> 0, asim_toplami 0 -> 0, SC_max 13.3718 -> 13.3718 | V_toplam 73146.8202336 -> 73146.8202336 | son_ret=\"\"",
+        "[VOLRATIO] iyilestirme islenen_hucre=0 SC(core komsu) once p50=0.0000 p90=0.0000 max=0.0000 -> sonra p50=0.0000 p90=0.0000 max=0.0000 | kalan_aday=0 (hareketli noktasi yok: 0 [sinirda / prizma komsusu], diger: 0 [kalite kapisi, adim siniri, tur sayisi])",
+        "[VOLRATIO] iyilestirme kalite once/sonra: sinir_alti_hucre 0 -> 0, non-ortho max 63.80 -> 63.80, skewness max 1.651 -> 1.651, orthogonal quality min 0.3478 -> 0.3478, tum yuzlerde tau_ustu 0 -> 0 (BL-core 0 -> 0, BL-BL 0 -> 0: islenmez, yalniz raporlanir)",
+        "[STAGE] POLYQUALITY end 0.077s sinir_alti_hucre=0 cpu_s=0.328 is_parcacigi=24",
+        "[STAGE] PLANAR begin",
+        "[PLANAR] yuz=49545 tolerans=0.05 olcut=W_d_bolu_Dh ustu_once=9972 tasinan_nokta=12654 tasima_sonrasi_ustu=1336 bolunen_yuz=1270 eklenen_yuz=1504 ucgenlenen_yuz=227 ustu_sonra=89 en_kotu=0.332707 en_kotu_once=0.647077 min_flatness_once=0.695369 min_flatness=0.80218 geri_alinan=4641 kesilemeyen_alan=2 kesilmeyen_kalite=87 kalite_siniri_asan=0",
+        "[STAGE] PLANAR end 0.139s ustu_once=9972 ustu_sonra=89 eklenen_yuz=1504 cpu_s=0.359 is_parcacigi=24",
+        "[STAGE] CHECK begin",
+        "[VOLRATIO] tanim yuz_merkezi=isaretli_yelpaze_alani (denetci ile ayni) | iyilestirici faceGeom (isaretsiz agirlik) ile fark: merkezi farkli yuz=16 / 49545, hacmi farkli hucre=21 / 9560, en buyuk bagil hacim farki=1.085e-03",
+        "[IFACE] bl_core_arayuz_yuzu=1871 d_n p50=1.02604 | d_n/t_N p10=1.0285 p50=1.1793 p90=1.3233 p99=1.4017 max=1.4634 | d_t p50=0.0689962 | d_t/h_kap p10=0.0050 p50=0.0242 p90=0.0463 p99=0.1198 max=0.5626",
+        "[IFACE] halka=1 cekirdek_hucre=1841 V_p50=7.48182 h_es_p50=3.98925 | halka_ici_yuz=5857 R p50=1.2794 p90=2.0911 max=9.1770 | sonraki_halkaya_yuz=7407 R p50=1.6393 p90=2.5788 max=9.4366",
+        "[IFACE] halka=2 cekirdek_hucre=1771 V_p50=11.9229 h_es_p50=4.65961 | halka_ici_yuz=5644 R p50=1.4129 p90=2.5734 max=13.2859 | sonraki_halkaya_yuz=4529 R p50=2.0460 p90=3.6751 max=13.8201",
+        "[IFACE] halka=3 cekirdek_hucre=417 V_p50=25.9101 h_es_p50=6.03548 | halka_ici_yuz=1768 R p50=1.2019 p90=1.5762 max=4.5952 | sonraki_halkaya_yuz=95 R p50=1.3596 p90=1.8940 max=2.9578",
+        "[IFACE] halka=4 cekirdek_hucre=8 V_p50=17.2421 h_es_p50=5.26929 | halka_ici_yuz=0 R p50=0.0000 p90=0.0000 max=0.0000 | sonraki_halkaya_yuz=0 R p50=0.0000 p90=0.0000 max=0.0000",
+        "[VOLRATIO] ozet asama=son hucre=9560 ortak_yuz=47364 V_min=0.911681087 V_max=44.0739186 V_toplam=73146.8202336 pozitif_olmayan=0 komsusuz=0 eps=7.65134e-12 tau=20 tau_ustu_yuz=0 tau_esit_ustu_hucre=0 SC_max=13.8201 SC_max_kupkok=2.39978",
+        "[VOLRATIO] olcu=R_yuz kapsam=tum n=47364 p50=1.20663 p90=2.2527 p95=2.7679 p99=4.33352 p99.9=7.47082 max=13.8201 ort=1.48037 tau_ustu=0 ust_1.728=10319 ust_3=1833 ust_5=269 ust_10=13 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=R_yuz kapsam=core-core n=25300 p50=1.49051 p90=2.69925 p95=3.34279 p99=5.06399 p99.9=8.66612 max=13.8201 ort=1.75394 tau_ustu=0 ust_1.728=9145 ust_3=1805 ust_5=269 ust_10=13 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=R_yuz kapsam=BL-core n=1871 p50=1.31618 p90=1.64666 p95=1.70958 p99=1.83639 p99.9=1.98954 max=2.01921 ort=1.34032 tau_ustu=0 ust_1.728=68 ust_3=0 ust_5=0 ust_10=0 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=R_yuz kapsam=BL-BL n=20193 p50=1.06403 p90=1.42126 p95=1.78707 p99=2.24608 p99.9=3.06567 max=4.66928 ort=1.15058 tau_ustu=0 ust_1.728=1106 ust_3=28 ust_5=0 ust_10=0 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=SC_hucre kapsam=tum n=9560 p50=1.84585 p90=3.78067 p95=4.68659 p99=7.23234 p99.9=12.5218 max=13.8201 ort=2.19864 tau_ustu=0 ust_1.728=5111 ust_3=1765 ust_5=372 ust_10=25 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=SC_hucre kapsam=core n=4037 p50=2.79851 p90=4.89352 p95=5.99391 p99=8.88068 p99.9=13.2859 max=13.8201 ort=3.22619 tau_ustu=0 ust_1.728=3958 ust_3=1721 ust_5=372 ust_10=25 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=SC_hucre kapsam=BL n=5523 p50=1.27372 p90=2.0385 p95=2.29366 p99=2.88688 p99.9=4.54195 max=4.66928 ort=1.44756 tau_ustu=0 ust_1.728=1153 ust_3=44 ust_5=0 ust_10=0 ust_20=0 ust_50=0",
+        "[VOLRATIO] olcu=SC_hucre kapsam=core_yalniz_core_komsu n=4037 p50=2.79851 p90=4.89352 p95=5.99391 p99=8.88068 p99.9=13.2859 max=13.8201 ort=3.22574 tau_ustu=0 ust_1.728=3954 ust_3=1721 ust_5=372 ust_10=25 ust_20=0 ust_50=0",
+        "[VOLRATIO] en_kotu sira=1 hucre=4248 SC=13.8201 V=2.70853 komsu=4379 V_komsu=37.4322 tur=core-core",
+        "[VOLRATIO] en_kotu sira=2 hucre=4379 SC=13.8201 V=37.4322 komsu=4248 V_komsu=2.70853 tur=core-core",
+        "[VOLRATIO] en_kotu sira=3 hucre=6697 SC=13.3459 V=3.17383 komsu=6824 V_komsu=42.3576 tur=core-core",
+        "[VOLRATIO] en_kotu sira=4 hucre=6824 SC=13.3459 V=42.3576 komsu=6697 V_komsu=3.17383 tur=core-core",
+        "[VOLRATIO] en_kotu sira=5 hucre=3681 SC=13.2859 V=1.56612 komsu=3816 V_komsu=20.8074 tur=core-core",
+        "[POLYQ] metric=orthogonal_quality yon=high min=0.201247 esik=0.1 esik_alti=0",
+        "[BL] final patch=boru n_istenen=3 yuz=1841 tam=1841 gecis=0 katmansiz=0 planar_parca=0 d1=0.58161644 d2=0.697788333 d3=0.837346 r21=1.200000 r32=1.200000 T=2.11678834 min_izdusum=0.482174 adim3_sapma=0.000000 baslangictan_sapma=0 sira_ihlali=0 pozitif_olmayan_izdusum=0",
+        "[STAGE] CHECK end 0.050s gecerli=evet cpu_s=0.156 is_parcacigi=24",
+        "[STAGE] WRITE begin",
+        "[STAGE] WRITE end 0.014s cpu_s=0.016 is_parcacigi=24",
+        "[RECORD] .pm_stage/foamCase\\polyMesher_kayit.json",
+        "RESULT: mesh valid, all quality limits met  (0.6s)"
+       ],
+       "records": [
+        [
+         "BL kaydı",
+         "@files/dp0/Mesh/mesh/gui/foamCase/bl_kayit.json"
+        ],
+        [
+         "Çalışma kaydı",
+         "@files/dp0/Mesh/mesh/gui/foamCase/polyMesher_kayit.json"
+        ]
+       ]
+      }
+     }
+    },
+    "state_source": "@files/dp0/Mesh/mesh/mesher_project.json"
+   },
+   "outputs": {
+    "foam_case": "@files/dp0/Mesh/mesh/foamCase",
+    "fluent_msh": "@files/dp0/Mesh/mesh/mesh.msh",
+    "patches": [
+     {
+      "name": "outlet",
+      "type": "outlet",
+      "foam_type": "patch",
+      "nFaces": 170
+     },
+     {
+      "name": "boru",
+      "type": "wall",
+      "foam_type": "wall",
+      "nFaces": 1841
+     },
+     {
+      "name": "inlet",
+      "type": "inlet",
+      "foam_type": "patch",
+      "nFaces": 170
+     }
+    ],
+    "cells": 9560,
+    "step": "@files/dp0/Mesh/mesh/geometry.step",
+    "surface_file": "@files/dp0/Mesh/mesh/surface.pmsurf",
+    "metrics": {
+     "cells": 9560.0,
+     "non_orthogonality_max": 65.05,
+     "skewness_max": 3.547,
+     "orthogonal_quality_min": 0.201247,
+     "tet_quality_min": 0.172548
+    },
+    "cfg": "@files/dp0/Mesh/mesh/mesh.cfg",
+    "named_selections": [
+     {
+      "name": "outlet",
+      "kind": "patch",
+      "status": "outlet"
+     },
+     {
+      "name": "boru",
+      "kind": "patch",
+      "status": "wall"
+     },
+     {
+      "name": "inlet",
+      "kind": "patch",
+      "status": "inlet"
+     }
+    ]
+   },
+   "last_out_params": {
+    "cells": 9560.0,
+    "non_orthogonality_max": 65.05,
+    "skewness_max": 3.547,
+    "orthogonal_quality_min": 0.201247,
+    "tet_quality_min": 0.172548
+   },
+   "shared_sids": [],
+   "message": "9560 hücre, 3 yama (1 s)",
+   "dirname": "Mesh/mesh",
+   "title": "Ağ"
+  },
+  {
+   "cid": "f982018f:1",
+   "type": "setup",
+   "system_sid": "f982018f",
+   "engine_id": "oscar_setup",
+   "state": "uptodate",
+   "settings": {
+    "model": {
+     "title": "untitled",
+     "general": {
+      "solver_type": "pressure-based",
+      "time": "transient",
+      "velocity_formulation": "absolute",
+      "gravity": false,
+      "g": [
+       0.0,
+       -9.81,
+       0.0
+      ],
+      "operating_pressure": 101325.0,
+      "operating_temperature": 288.16,
+      "fgm_solver": "auto"
+     },
+     "models": {
+      "energy": true,
+      "viscous": {
+       "model": "k-epsilon",
+       "ke_variant": "realizable",
+       "kw_variant": "sst",
+       "les_model": "wale",
+       "near_wall": "enhanced",
+       "prt": 0.85
+      },
+      "radiation": "off",
+      "multiphase": "off",
+      "species": "off",
+      "fgm": {
+       "mechanism": "gri30.yaml",
+       "fuel": "CH4:1",
+       "oxidizer": "O2:1,N2:3.76",
+       "fuel_temperature": 300.0,
+       "oxidizer_temperature": 300.0,
+       "flame_type": "counterflow-premixed",
+       "z_count": 32,
+       "z_cluster_power": 3.0,
+       "c_count": 101,
+       "defect_number": 11,
+       "temperature_rise": 500.0,
+       "minimum_temperature": 0.0,
+       "counterflow_k": 500.0,
+       "width": 0.04,
+       "slope": 0.06,
+       "curve": 0.12,
+       "flame_timeout": 600.0,
+       "progress": "CO:1,CO2:1",
+       "mean_count": 51,
+       "segregations": "0,0.01,0.05,0.1,0.25,0.5,0.9,1",
+       "extra_means": "",
+       "mean_grid_mode": "augmented",
+       "max_cpu": 4,
+       "sct": 0.7,
+       "variance_dissipation": 2.0,
+       "pressure_tolerance": 0.05,
+       "manifold_dir": "fgm/manifold",
+       "pdf_dir": "fgm/pdf"
+      },
+      "dpm": {
+       "enabled": false,
+       "interaction": true,
+       "unsteady_tracking": null,
+       "particle_time_step": 1e-05,
+       "max_track_time": 0.02,
+       "max_courant": 0.3,
+       "drag": "sphereDrag",
+       "breakup": "none",
+       "wall_interactions": {},
+       "wall_interaction": "escape",
+       "evaporation": "liquidEvaporation",
+       "injections": []
+      },
+      "ignition": {
+       "enabled": false,
+       "start_time": 2e-05,
+       "duration": 2e-05,
+       "shape": "sphere",
+       "centre": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "radius": 0.002,
+       "box_min": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "box_max": [
+        0.001,
+        0.001,
+        0.001
+       ],
+       "point1": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "point2": [
+        0.001,
+        0.0,
+        0.0
+       ],
+       "mixture_fraction": 0.05,
+       "variance": 0.0,
+       "progress": 1.0,
+       "energy_mode": "adiabatic",
+       "temperature": 2000.0
+      }
+     },
+     "materials": [
+      {
+       "name": "air",
+       "kind": "fluid",
+       "density_method": "ideal-gas",
+       "density": 1.225,
+       "cp": 1006.43,
+       "k": 0.0242,
+       "viscosity_method": "constant",
+       "mu": 1.7894e-05,
+       "molweight": 28.966,
+       "beta": 0.00343,
+       "sutherland_as": 1.458e-06,
+       "sutherland_ts": 110.4
+      }
+     ],
+     "cell_zones": [
+      {
+       "name": "fluid",
+       "material": "air",
+       "energy_source": 0.0,
+       "source_enabled": false
+      }
+     ],
+     "boundaries": [
+      {
+       "name": "outlet",
+       "zone_type": "pressure-outlet",
+       "mesh_type": "patch",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-viscosity-ratio",
+       "turb_intensity": 5.0,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.1,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      },
+      {
+       "name": "boru",
+       "zone_type": "wall",
+       "mesh_type": "wall",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-viscosity-ratio",
+       "turb_intensity": 5.0,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.1,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      },
+      {
+       "name": "inlet",
+       "zone_type": "velocity-inlet",
+       "mesh_type": "patch",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-viscosity-ratio",
+       "turb_intensity": 5.0,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.1,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      }
+     ],
+     "methods": {
+      "p_v_coupling": "PIMPLE",
+      "gradient": "green-gauss-cell",
+      "gradient_limiter": "none",
+      "pressure": "linear",
+      "momentum": "second-order-upwind",
+      "turbulence": "second-order-upwind",
+      "energy": "second-order-upwind",
+      "transient_formulation": "first-order-implicit",
+      "non_orthogonal": "limited-0.5",
+      "n_non_orth_correctors": 2,
+      "flux_scheme": "Kurganov"
+     },
+     "controls": {
+      "urf_pressure": 0.3,
+      "urf_momentum": 0.7,
+      "urf_density": 1.0,
+      "urf_turbulence": 0.7,
+      "urf_energy": 0.7,
+      "urf_species": 0.9,
+      "p_solver": "GAMG",
+      "p_tolerance": 1e-06,
+      "p_rel_tol": 0.05,
+      "other_tolerance": 1e-07,
+      "other_rel_tol": 0.1,
+      "n_correctors": 2,
+      "momentum_predictor": true,
+      "p_merge_levels": 2
+     },
+     "residuals": {
+      "print_console": true,
+      "plot": true,
+      "check_convergence": true,
+      "average_iterations": 0,
+      "criteria": {
+       "continuity": 0.001,
+       "x-velocity": 0.001,
+       "y-velocity": 0.001,
+       "z-velocity": 0.001,
+       "energy": 1e-06,
+       "k": 0.001,
+       "epsilon": 0.001,
+       "omega": 0.001,
+       "nut": 0.001
+      }
+     },
+     "reports": [
+      {
+       "name": "p_inlet",
+       "kind": "surface",
+       "operation": "area-weighted-average",
+       "quantity": "p",
+       "surfaces": [
+        "inlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": false,
+       "print_console": true
+      },
+      {
+       "name": "mdot_inlet",
+       "kind": "surface",
+       "operation": "mass-flow-rate",
+       "quantity": "p",
+       "surfaces": [
+        "inlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": false,
+       "print_console": true
+      },
+      {
+       "name": "p_outlet",
+       "kind": "surface",
+       "operation": "area-weighted-average",
+       "quantity": "p",
+       "surfaces": [
+        "outlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": false,
+       "print_console": true
+      }
+     ],
+     "init": {
+      "method": "standard",
+      "compute_from": "all-zones",
+      "gauge_pressure": 0.0,
+      "velocity": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "k": 0.0037500000000000007,
+      "epsilon": 0.008322375574648877,
+      "omega": 24.658890591552225,
+      "nutilda": 0.0001520749680962815,
+      "temperature": 300.0,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0,
+      "patches": []
+     },
+     "run": {
+      "iterations": 200,
+      "cores": 1,
+      "reporting_interval": 1,
+      "time_step": 0.001,
+      "n_time_steps": 100,
+      "max_iter_per_step": 10,
+      "adaptive": false,
+      "max_courant": 1.0,
+      "max_delta_t": 1.0,
+      "autosave_every": 100,
+      "retain_files": 0,
+      "write_format": "ascii",
+      "decomposition_method": "scotch",
+      "decomposition_weight_field": "",
+      "renumber_method": "none"
+     },
+     "surfaces": [
+      {
+       "name": "plane-1",
+       "kind": "plane",
+       "point": [
+        0.0,
+        -2.421438694000244e-08,
+        0.11749999970197678
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "point2": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "resolution": 100
+      },
+      {
+       "name": "plane-2",
+       "kind": "plane",
+       "point": [
+        0.0,
+        -2.421438694000244e-08,
+        0.11749999970197678
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "point2": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "resolution": 100
+      }
+     ],
+     "iteration_count": 115,
+     "last_solver": "rhoSimpleFoam",
+     "managed": true
+    }
+   },
+   "outputs": {
+    "case_dir": "@files/dp0/OSCAR/setup/case",
+    "solver": "rhoPimpleFoam",
+    "model": "@files/dp0/OSCAR/setup/case/foamstudio.json",
+    "metrics": {}
+   },
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "vaka yazıldı (rhoPimpleFoam)",
+   "dirname": "OSCAR/setup",
+   "title": "Kurulum"
+  },
+  {
+   "cid": "f982018f:2",
+   "type": "solution",
+   "system_sid": "f982018f",
+   "engine_id": "oscar_solution",
+   "state": "uptodate",
+   "settings": {},
+   "outputs": {
+    "case_dir": "@files/dp0/OSCAR/solution/case",
+    "log": "@files/dp0/OSCAR/solution/case/log.rhoPimpleFoam",
+    "latest_time": "0.1",
+    "converged": false,
+    "solver": "rhoPimpleFoam",
+    "model": "@files/dp0/OSCAR/solution/case/foamstudio.json",
+    "metrics": {
+     "iterations_done": 1000.0,
+     "converged": 0.0,
+     "res_x_velocity": 0.00029293293,
+     "res_y_velocity": 0.00028396036,
+     "res_z_velocity": 2.9921778e-06,
+     "res_energy": 6.9172148e-05,
+     "res_continuity": 0.13790361,
+     "res_epsilon": 0.12555078,
+     "res_k": 0.014606441
+    }
+   },
+   "last_out_params": {
+    "iterations_done": 1000.0,
+    "converged": 0.0,
+    "res_x_velocity": 0.00029293293,
+    "res_y_velocity": 0.00028396036,
+    "res_z_velocity": 2.9921778e-06,
+    "res_energy": 6.9172148e-05,
+    "res_continuity": 0.13790361,
+    "res_epsilon": 0.12555078,
+    "res_k": 0.014606441
+   },
+   "shared_sids": [],
+   "message": "rhoPimpleFoam: 1000 iterasyon, yakınsama ölçütü sağlanmadı",
+   "dirname": "OSCAR/solution",
+   "title": "Çözüm"
+  },
+  {
+   "cid": "f982018f:3",
+   "type": "results",
+   "system_sid": "f982018f",
+   "engine_id": "oscar_results",
+   "state": "uptodate",
+   "settings": {},
+   "outputs": {
+    "case_dir": "@files/dp0/OSCAR/solution/case",
+    "foam_file": "@files/dp0/OSCAR/solution/case/case.foam",
+    "solver": "rhoPimpleFoam",
+    "report_csv": "@files/dp0/OSCAR/results/report.csv",
+    "metrics": {
+     "p_inlet": 0.8289999999979045,
+     "mdot_inlet": 0.000368282935,
+     "p_outlet": 0.0,
+     "pressure_drop": 0.8289999999979045
+    }
+   },
+   "last_out_params": {
+    "p_inlet": 0.8289999999979045,
+    "mdot_inlet": 0.000368282935,
+    "p_outlet": 0.0,
+    "pressure_drop": 0.8289999999979045
+   },
+   "shared_sids": [],
+   "message": "p_inlet=0.829, mdot_inlet=0.000368283, p_outlet=0, pressure_drop=0.829",
+   "dirname": "OSCAR/results",
+   "title": "Sonuçlar"
+  },
+  {
+   "cid": "c9998ef2:1",
+   "type": "geometry",
+   "system_sid": "c9998ef2",
+   "engine_id": "persistcad",
+   "state": "unfulfilled",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Giriş verisi yok",
+   "dirname": "FFF/geometry",
+   "title": "Geometri"
+  },
+  {
+   "cid": "c9998ef2:2",
+   "type": "mesh",
+   "system_sid": "c9998ef2",
+   "engine_id": "polymesher",
+   "state": "unfulfilled",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Giriş verisi yok",
+   "dirname": "FFF/mesh",
+   "title": "Ağ"
+  },
+  {
+   "cid": "c9998ef2:3",
+   "type": "setup",
+   "system_sid": "c9998ef2",
+   "engine_id": "oscar_setup",
+   "state": "unfulfilled",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Giriş verisi yok",
+   "dirname": "FFF/setup",
+   "title": "Kurulum"
+  },
+  {
+   "cid": "c9998ef2:4",
+   "type": "solution",
+   "system_sid": "c9998ef2",
+   "engine_id": "oscar_solution",
+   "state": "unfulfilled",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Giriş verisi yok",
+   "dirname": "FFF/solution",
+   "title": "Çözüm"
+  },
+  {
+   "cid": "c9998ef2:5",
+   "type": "results",
+   "system_sid": "c9998ef2",
+   "engine_id": "oscar_results",
+   "state": "unfulfilled",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Giriş verisi yok",
+   "dirname": "FFF/results",
+   "title": "Sonuçlar"
+  }
+ ],
+ "links": [
+  {
+   "id": "L1",
+   "kind": "share",
+   "src_ref": "d3859a60:1",
+   "dst_ref": "sys:b645830e"
+  },
+  {
+   "id": "L2",
+   "kind": "transfer",
+   "src_ref": "b645830e:2",
+   "dst_ref": "f982018f:1"
+  }
+ ],
+ "parameters": [],
+ "design_points": [
+  {
+   "name": "DP0",
+   "values": {},
+   "state": "update",
+   "retain": true,
+   "source": "",
+   "message": ""
+  }
+ ]
+}

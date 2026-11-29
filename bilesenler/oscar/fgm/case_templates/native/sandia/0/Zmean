@@ -1,0 +1,16 @@
+FoamFile
+{ version 2.0; format ascii; class volScalarField; object Zmean; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0.0;
+boundaryField
+{
+ jet { type fixedValue; value uniform 0.15637226482558783; }
+ innerLip { type zeroGradient; }
+ pilot { type fixedValue; value uniform 0.042726023454730824; }
+ outerLip { type zeroGradient; }
+ coflow { type fixedValue; value uniform 0.0; }
+ outlet { type inletOutlet; inletValue uniform 0.0; value uniform 0.0; }
+ outer { type inletOutlet; inletValue uniform 0.0; value uniform 0.0; }
+ front { type wedge; }
+ back { type wedge; }
+}

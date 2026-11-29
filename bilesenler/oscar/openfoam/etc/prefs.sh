@@ -1,0 +1,3 @@
+export WM_OSTYPE=POSIX
+export WM_COMPILER=Mingw
+export WM_MPLIB=MSMPI

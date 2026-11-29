@@ -1,0 +1,15 @@
+FoamFile { version 2.0; format ascii; class dictionary; object fgmIgnitionProperties; }
+enabled true;
+startTime 2e-5;
+duration 2e-5;
+region
+{
+    type cylinder;
+    point1 (0.02 0 0);
+    point2 (0.04 0 0);
+    radius 0.003;
+}
+mixtureFraction 0.1;
+normalizedProgress 1;
+variance 0;
+energy { mode adiabatic; }

@@ -1,0 +1,30 @@
+polyMesher v21 - Fluent eslestirme turu 1 (2026-11-21)
+=======================================================
+Yedek: yedek_v21/ (bu degisiklikten onceki polyMesher.cpp + polyMesher.exe)
+Fark : polyMesher_degisiklik.diff
+
+KOD DEGISIKLIKLERI (polyMesher.cpp)
+1. Yeni anahtar cellEdgeFactor (varsayilan 0.75; eskiden sabit 0.6).
+   Acik maxCellSize -> tet hedef kenari = cellEdgeFactor x maxCellSize.
+   Olcum (swirler, maxCellSize 5.97): 0.6 ile en buyuk hucre V^(1/3) 4.87, chamber cekirdegi ~3.1 mm (limitin ~%52'si);
+   0.75 ile en buyuk hucre 5.61 (sinir saglaniyor), chamber cekirdegi 3.7-4.2 mm. 0.9 sinirı asti (6.44).
+2. volumeSizeScale artik yalniz KADEMELI hacim alanini olcekler; maxCellSize siniri olceklenmez.
+   Eskiden siniri da olcekliyordu: volumeSizeScale 0.7 chamber'i gereksiz yere inceltiyordu.
+   (Tet uretici hedefin ~1.4-1.5 kati uzun kenar uretiyor: log satiri [SIZE] gerceklesen h_gercek/h_hedef.)
+
+KOK NEDEN BULGULARI
+- Plenum/inlet asiri incelmesi: faceSizing auto'da duz yuzler de "yuzler arasi oran 1.5" zincirine katiliyor:
+  swirler 0.215 -> ... -> plenum silindiri 1.09 mm (0.215 x 1.5^4). faceSizing local bu zinciri kullanmaz.
+- Swirler yuzeyinin Fluent'ten kaba kalmasi: Fluent "Cells Per Gap 1, Scope edges" dar yuz genisligine gore inceltiyor;
+  polyMesher karsiligi narrowFaceCells 1 (gapCells 1 bu geometride etkisiz: en kucuk aralik 3.27 mm).
+
+FLUENT'E ESDEGER ONERILEN AYARLAR (GUI)
+  Yuzey: Minimum 0.1884766, Maksimum 4.825, Yuz boyutlandirma = local, Gelismis -> dar yuz hucre sayisi (narrowFaceCells) = 1
+  Hacim: En buyuk hucre boyutu = 5.97004, Gelismis -> Hacim boyut olcegi (volumeSizeScale) = 0.8
+  BL: 3 katman, 1.2, gecis 0.272 (degismedi)
+
+ACIK KONULAR (sonraki tur)
+- Komsu hacim orani maksimumu oynak (148-1389 arasi; tek hucre ciftleri).
+- Tipik non-orthogonality Fluent'ten kotu (P95 27.4 / Fluent 23.1).
+- P0 cakisik wall ciftleri yeni aglarda yok ama kok neden kodda bulunmadi.
+- Chamber hucre sayisi Fluent'ten ~%32 fazla: polyMesher maxCellSize'i her hucre icin kesin ust sinir sayiyor.

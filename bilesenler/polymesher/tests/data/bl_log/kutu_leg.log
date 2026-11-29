@@ -1,0 +1,93 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading kutu_silindir.step
+    1 solid(s), 7 faces, bounding box diagonal 48.9898
+[2] surface mesh, pass 1 (curvature + local sizing)   0.0s
+    auto face sizing: 1 curved faces with one size each (0.967 .. 0.967), 6 planar faces graded
+    from their edges at growth rate 1.20 up to 1
+[3] surface mesh, pass 2 (curved: size per face, planar: graded)   0.2s
+[STAGE] SURFACE end 0.366s
+[STAGE] REGIONS begin
+    surface: 10586 triangles, 5293 nodes, 15879 edges; 1 closed shell(s); enclosed volume 15001.982, area 4402.12
+    surface checks: free edges 0, non-manifold edges 0, duplicate triangles 0, degenerate triangles 0, coincident nodes 0, orientable yes
+    tolerance 4.9e-08 geometry units = 4.9e-11 m (1e-9 x bounding-box diagonal, scale 0.001); edge length 0.6306 .. 1.428; nothing merged
+[BL] decision: layers on the user-selected wall patch(es): walls;  no layers on: (none)
+[STAGE] REGIONS end 0.005s kabuk=1 ucgen=10586
+WARNING: layerMethod legacy - the layers are added to the finished polyhedral mesh AFTER the tets; this does NOT satisfy the required order (boundary layers before the core tet mesh) and is kept for comparison only
+[STAGE] TET begin
+[4] tetrahedral mesh                                 0.4s
+[STAGE] TET end 0.150s algoritma=gmsh-hxt
+[STAGE] TETREFINE begin
+    12711 nodes, 62100 tets, 10586 boundary triangles
+    tet quality min 0.3000, below 0.1: 0, below 0.05: 0
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.300034 max=0.996663 esik=0.1 esik_alti=0
+    tet checks: 62100 tets (stored positively oriented), zero / negative volume 0, slivers (shape < 0.05) 0, tet volume 15001.982
+[STAGE] TETREFINE end 0.014s inceltme-ve-iyilestirme=gmsh-generate3-icinde
+[STAGE] POLY begin
+[5] polyhedral dual                                  0.5s
+    386 feature edges kept, 10586 boundary points projected onto the CAD, 0 cells split at sharp edges
+    dual points of the 62100 tets: circumcentre 27329, blended towards the centroid 34771 (circumcentre outside the safe zone of the tet, or quality repair), centroid 0 (degenerate tet or repair); relaxed by the quality repair: 0
+[STAGE] POLY end 0.140s hucre=12711 cevrel=27329 karisim=34771 agirlik=0
+[STAGE] BL begin
+[6] boundary layers: 3 layers, growth 1.20              0.7s
+    total thickness 0.578 .. 1.1; limited by a narrow gap at 0 wall points, collapsed at 0 points on sharp edges
+[STAGE] BL end 0.240s yontem=legacy-poly-sonrasi
+[STAGE] BLJOIN skip legacy
+[STAGE] POLYQUALITY begin
+    optimised: 226 points moved, faces with poor decomposition tets 41 -> 0
+[STAGE] POLYQUALITY end 0.090s sinir_alti_hucre=0
+[STAGE] CHECK begin
+[7] final mesh                                       1.0s
+  cell renumbering (reverse Cuthill-McKee): band 17049 -> 1584, profile 175552683 -> 29941269
+  points 107516  faces 152825 (internal 147142)  cells 29760
+  faces/cell 10.08   vertices/face 4.86
+  patch walls            wall      5683 faces
+  volume 15000.35   cell volume min/max 0.0171 / 2.9
+  largest cell size (cube root of volume) 1.426
+  cell openness max 2.0e-16   negative volumes 0   negative face pyramids 0   ordering OK
+  non-orthogonality max 62.37 avg 10.74  (> 70: 0 faces)
+  skewness max 1.487 (> 4.0: 0 faces)   face flatness min 0.739
+  faces with poor decomposition tets (matters for particle tracking only): 0 (0.00 %)
+  CAD volume 14994.69, mesh/CAD volume difference 3.77e-04
+  orthogonal quality (polyhedral, larger is better): min 0.3095; quantiles 1% 0.598, 5% 0.679, 25% 0.820, 50% 0.918, 75% 0.986; cells below 0.10: 0, below 0.20: 0, below 0.25: 0
+[POLYQ] metric=orthogonal_quality yon=high min=0.309454 esik=0.1 esik_alti=0
+  non-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0
+[STAGE] CHECK end 0.057s gecerli=evet
+[STAGE] WRITE begin
+  wrote OpenFOAM mesh  kutuLeg/constant/polyMesh
+[STAGE] WRITE end 0.051s
+  time STEP import + synchronize                    0.01s  (1 call)  self 0.01s
+  time CAD face properties                          0.00s  (1 call)  self 0.00s
+  time patch assignment                             0.00s  (1 call)  self 0.00s
+  time sizing fields + periodicity setup            0.00s  (1 call)  self 0.00s
+  time surface pass 1 generate(2)                   0.18s  (1 call)  self 0.18s
+  time surface size field (between passes)          0.00s  (1 call)  self 0.00s
+  time surface pass 2 clear + generate(2)           0.17s  (1 call)  self 0.17s
+  time tet size field from surface mesh             0.00s  (1 call)  self 0.00s
+  time regions: surface checks + wall selection     0.01s  (1 call)  self 0.01s
+  time tet meshing gmsh generate(3)                 0.15s  (1 call)  self 0.15s
+  time tet extraction + quality stats               0.01s  (1 call)  self 0.01s
+  time tet quality stats + CAD volume               0.00s  (1 call)  self 0.00s
+  time   CAD closestPoint (in dual)                 0.01s  (10972 calls)  self 0.01s
+  time buildDual                                    0.12s  (1 call)  self 0.11s
+  time assemble                                     0.02s  (2 calls)  self 0.02s
+  time dual: copy faces for assemble                0.01s  (1 call)  self 0.00s
+  time checkQuality                                 0.01s  (1 call)  self 0.01s
+  time collapseTinyBadFaces                         0.00s  (1 call)  self 0.00s
+  time pairPeriodicPoints                           0.00s  (1 call)  self 0.00s
+  time layers: wall sizes (wallH)                   0.01s  (1 call)  self 0.01s
+  time layers: CAD face of wall faces (cadTag)      0.02s  (1 call)  self 0.02s
+  time addLayers                                    0.18s  (1 call)  self 0.16s
+  time layers: QualityTracker init                  0.03s  (1 call)  self 0.03s
+  time layer loop                                   0.22s  (1 call)  self 0.00s
+  time optimizeQuality                              0.09s  (1 call)  self 0.09s
+  time face-tet polish                              0.09s  (1 call)  self 0.00s
+  time matchPeriodicFaces                           0.00s  (1 call)  self 0.00s
+  time checkPeriodicConformity                      0.00s  (1 call)  self 0.00s
+  time renumberCells                                0.03s  (1 call)  self 0.03s
+  time final quality report                         0.00s  (1 call)  self 0.00s
+  time orthogonal quality report                    0.03s  (1 call)  self 0.03s
+  time writeOpenFoam                                0.05s  (1 call)  self 0.05s
+  time (not covered by any timer)                   0.01s  of 1.12s total
+[RECORD] kutuLeg/polyMesher_kayit.json
+RESULT: mesh valid, all quality limits met  (1.1s)

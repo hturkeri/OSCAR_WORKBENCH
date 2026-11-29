@@ -1,0 +1,32 @@
+#!/bin/bash
+set -eo pipefail
+cd "$(dirname "$0")"
+: "${WM_PROJECT_DIR:?Source OpenFOAM etc/bashrc first}"
+[[ ${WM_PROJECT_VERSION#v} == 2106 ]] || { echo "Source OpenCFD OpenFOAM v2106 first" >&2; exit 1; }
+export FOAM_USER_LIBBIN="$PWD/platforms/$WM_OPTIONS/lib"
+export FOAM_USER_APPBIN="$PWD/platforms/$WM_OPTIONS/bin"
+mkdir -p "$FOAM_USER_LIBBIN" "$FOAM_USER_APPBIN"
+export LD_LIBRARY_PATH="$FOAM_USER_LIBBIN:$LD_LIBRARY_PATH"
+if [[ ${1:-} == --gas ]]; then
+    for lib in FGMTable FGMCombustion FGMThermo; do
+        wmake libso "src/$lib"
+    done
+    wmake applications/reactingFGMFoam
+    exit
+fi
+compat_dir=$(python3 tools/prepare_lagrangian_compat.py)
+wmake -j 2 libso "$compat_dir"
+export FGM_INTERMEDIATE_INC="$compat_dir/lnInclude"
+spray_dir=$(python3 tools/prepare_lagrangian_compat.py --spray "$compat_dir")
+wmake -j 2 libso "$spray_dir"
+for lib in FGMTable FGMCombustion FGMThermo fgmLagrangian fgmThermalCoupling fgmEnhancedWallTreatment; do
+    wmake libso "src/$lib"
+done
+wmake applications/reactingFGMFoam
+wmake applications/simpleSprayFGMFOAM
+wmake applications/sprayFGMFoam
+wmake applications/chtMultiRegionSimpleSprayFGMFoam
+wmake applications/chtMultiRegionReactingFGMFoam
+wmake tests/queryTable
+wmake tests/progressSource
+wmake tests/spraySources

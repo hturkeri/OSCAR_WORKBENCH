@@ -1,0 +1,49 @@
+polyMesher - Claude_Mesher_BL - surum notu v14                    2026-11-20
+==========================================================================
+Onceki exe ve kaynak: yedek_v14\
+
+VARSAYILAN DAVRANISI DEGISTIRENLER
+ 1) Yuz duzlestirme asamasi (PLANAR), POLYQUALITY ile CHECK arasinda.
+    planarFaces on|off (on)   facePlanarTol 0.05   planarSplit on|off (on)
+    planarStrict on|off (off) planarSweeps 30      planarMinPieceArea 0.02
+    Olcut: W = d / D_h (d: koselerin ortalama duzleme uzaklik yari araligi, D_h = 4A/P). PROJE KARARI.
+    Once ic cekirdek noktalari tasinir, kalan yuzler mevcut koseler arasindan kesilir (yeni nokta yok).
+    Hucre ve nokta sayisi degismez, yuz sayisi artar. Sinir ve BL noktalari tasinmaz.
+    BUTUN YUZLER TOLERANS ALTINA INMIYOR: swirlerde yuzlerin ~%1'i ustunde kaliyor
+    (kalite sinirini bozacagi icin kesilmeyenler). Ayrinti: docs\duzlem_yuzler.md
+ 2) Tet->poly temizligi: kisa kenar birlestirme, kucuk yuz giderme, iki dugum smoothing dali.
+    edgeMerge / smallFace / smoothTarget / smoothPerturb on|off (hepsi on).
+    Ayrinti: docs\tet_poly_donusum.md
+ 3) growthRate < 1 artik hata. growthRate 1..1.01 gercek egimi (g-1) verir.
+
+VARSAYILANDA KAPALI YENI SECENEKLER (docs\hacim_buyume.md)
+    sizeSources wall|cap      hacim boyut alanini BL kap yuzeyinden yeniden kur
+    capStart on|off           son katman kalinligi + kalan aciklik ile ilk cekirdek boyutu
+    capThicknessRatio 3, capGapCells 2, volumeSizeScale 1
+    sizeGrowth envelope|graph|source   boyut yayilim yontemi
+    sizeFieldMode geometric|field
+    maxVolumeRatio <tau>      komsu hacim orani icin yerel iyilestirme (0/off = yalniz rapor)
+    Onerilen deneme: sizeSources cap + capStart on  (swirlerde +%4,4 hucre)
+
+YENI LOG SATIRLARI
+    [STAGE] PLANAR ..., [PLANAR] ..., [SIZE] ..., [BLCAP] ..., [VOLRATIO] ..., [IFACE] ...,
+    [DUAL] ..., [TETD] ..., [OQ] ..., [FACEGEOM] ...
+
+YENI ARACLAR (tools\)
+    poly_denetim.py      arka uctan bagimsiz ag denetleyicisi (topoloji, hacim, duzlemsellik, hacim gecisi)
+    poly_karsilastir.py  once/sonra karsilastirma
+    bl_arayuz.py         BL-cekirdek arayuz olculeri, halkalar
+    poly_kesit.py        duzlem kesiti VTK
+    duzlem_denetim.py    W olcutunun bagimsiz denetimi
+    yuzey_olcum.py, yuzey_resim.py   yuzey ucgen / kap / duvar cokgeni olcumu
+    referans_hacim_gecisi.py         referans ag hacim gecisi yeniden uretimi
+
+BELGELER (docs\)
+    duzlem_yuzler.md, tet_poly_donusum.md, hacim_buyume.md, poly_denetim.md, yuzey_denetim.md
+
+DOGRULANMAYANLAR
+    Windows exe capraz derlendi, Windows'ta calistirilmadi.
+    Yeni kapali secenekler kabul setinden gecirilmedi (yalniz swirler ve kutu kosulari).
+    Arayuzde yeni hacim buyume kontrolleri henuz yok (cfg'ye elle yazilir).
+
+DERLEME: polyMesher.cpp ve butun pm_*.hpp dosyalari ayni klasorde olmali.

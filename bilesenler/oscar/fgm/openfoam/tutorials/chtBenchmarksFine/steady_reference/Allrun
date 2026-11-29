@@ -1,0 +1,7 @@
+#!/bin/bash
+set -e
+cd "$(dirname "$0")"
+source ../../../env.sh
+blockMesh -region gas > log.mesh.gas 2>&1
+blockMesh -region wall > log.mesh.wall 2>&1
+chtMultiRegionSimpleFoam > log.solver 2>&1

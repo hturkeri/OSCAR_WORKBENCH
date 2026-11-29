@@ -1,0 +1,3 @@
+FoamFile { version 2.0; format ascii; class vectorField; object injectionPositions; }
+2
+((.0025 .005 .005) (.0075 .005 .005))

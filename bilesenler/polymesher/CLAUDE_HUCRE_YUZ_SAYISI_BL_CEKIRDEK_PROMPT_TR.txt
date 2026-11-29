@@ -1,0 +1,86 @@
+HÜCRE YÜZ SAYISI — BL VE ÇEKİRDEK KARŞILAŞTIRMA TALİMATLARIM
+Tarih: 20.11.2026
+
+Mevcut mesher projemde aşağıdaki ölçülmüş bulguları referans al. Kuralları benim proje talimatlarım olarak uygula. Ölçülmüş sonuçları, sınıflandırma varsayımlarını ve henüz kesinleşmeyen nedenleri ayrı tut. Yüz sayısı histogramını taklit etmeyi kalite hedefi haline getirme; geçerli, geometrik olarak doğru ve iyi kaliteli mesh üret.
+
+1. KAPSAM VE KİMLİK
+Karşılaştırılan referans Swirler meshinde 231300 hücre, bizim mevcut Swirler meshimizde 293829 hücre vardır. Bizim çıktı ornek/swirler_polyMesher/foamCase/constant/polyMesh dizinindeki ölçüm anındaki çıktıdır; referans dosya swirler_poly_bl3.msh.h5'tir. Önceki ekran görüntülerinin hücre sayıları farklıydı. Bu sonuçları önceki görüntülerin birebir ölçümü olarak sunma.
+Her yeni deneyde geometri, ayarlar, çıktı kimliği, hücre sayısı ve kullanılan sınıflandırmayı kaydet. Dosya yenilenmişse aşağıdaki sayıları yeni dosyaya aitmiş gibi kullanma; yeniden ölç.
+Sayım gerçek topolojik hücre yüzleri içindir; görüntüleme üçgenleri değildir. Her iç yüz iki komşu hücreye, her sınır yüzü bir hücreye katkı verir. Şu eşitliği doğrula:
+Σ_c N_yüz(c)=2*N_iç_yüz+N_sınır_yüz.
+
+2. GRUP TANIMLARIM
+BL'yi yalnızca yüz sayısından veya “8 yüzlüdür” varsayımından belirleme. Duvarlardan başlayıp birbirine zıt, düğümleri ayrık iki kapak ve bunları birleştiren dörtgen yan yüzlerden oluşan prizma yapısını izle. Mevcut ölçümde en fazla üç katman izlendi.
+BL: duvara bağlı katman zincirinde tanınan prizma hücreleri.
+İlk çekirdek: tanınan BL ile ortak yüz paylaşan ve BL olarak tanınmayan hücreler.
+Uzak çekirdek: bu iki grubun dışında kalan hücreler. Buradaki uzaklık topolojiktir; belirli bir fiziksel mesafeden uzakta olma anlamına gelmez.
+Yeni üretimlerde hücre kökenini doğrudan sakla: BL katmanı, sütun kimliği, geçiş/sonlandırma durumu ve çekirdek kimliği. Sonradan topolojiden tahmin etmeyi tek yöntem olarak bırakma. Birleşme, bölünme ve yeniden örmede bu etiketleri güncelle.
+
+3. SINIFLANDIRMANIN GÜVENİ VE SINIRI
+Bizim meshte 63522 seçili duvar sütununun tamamında üç düzenli prizma katmanı izlendi; katman çatışması bulunmadı.
+Referansta 37634 sütunun ilk iki katmanı tamamen izlendi. Üçüncü katmanda 34369 sütun standart prizma olarak devam etti; 3265 sütun bu yapıya uymadı. Katman çatışması bulunmadı.
+Bu 3265 sütunun sonlandırılmış BL, değişmiş geçiş hücresi veya gerçek çekirdek başlangıcı olduğu henüz kesinleşmedi. Sütun sayısını doğrudan benzersiz belirsiz hücre sayısına eşitleme. Referansın ilk ve uzak çekirdek grupları aday sınıflandırmadır; tanınmayan geçiş hücreleri dağılımları etkileyebilir.
+Talimatım: Bu belirsiz bölgeleri kesin çekirdek diye etiketleme. Etiketli üretim kayıtları veya ek geometrik/topolojik kanıt varsa çözümle; yoksa belirsizliği raporda koru. Üç düzenli katman görülmesi de tek başına BL geometrik kalitesini veya doğru kalınlığı kanıtlamaz.
+
+4. ÖLÇÜLMÜŞ GRUP SONUÇLARI
+Aşağıdaki değerleri ölçüm anındaki referans olarak sakla. İlk/uzak çekirdek için referans sınıflandırma sınırı geçerlidir.
+
+Grup | Referans hücre | Bizim hücre | Referans ortalama yüz | Bizim ortalama yüz
+BL | 109637 | 190566 | 7.750148 | 7.989893
+İlk çekirdek | 37048 | 59211 | 10.405204 | 9.754454
+Uzak çekirdek | 84615 | 44052 | 13.700892 | 15.772814
+
+Grup | Referans medyan/P95/maksimum | Bizim medyan/P95/maksimum
+BL | 8/9/11 | 8/9/12
+İlk çekirdek | 11/13/20 | 10/12/20
+Uzak çekirdek | 14/17/25 | 16/20/29
+
+Toplam mesh içindeki grup payları:
+Referans: tanınan BL %47.40; ilk çekirdek adayı %16.02; uzak çekirdek adayı %36.58.
+Bizim: BL %64.86; ilk çekirdek %20.15; uzak çekirdek %14.99.
+
+5. GRUP İÇİ YÜZ SAYISI DAĞILIMI
+Yüzdeler toplam mesh üzerinden değil, her grubun kendi hücre sayısı üzerinden hesaplanmıştır. Yuvarlama nedeniyle satır/sütun toplamları küçük fark gösterebilir.
+
+Yüz sayısı | Referans BL | Bizim BL | Referans ilk çekirdek | Bizim ilk çekirdek | Referans uzak çekirdek | Bizim uzak çekirdek
+7 ve altı | %27.65 | %10.27 | %8.71 | %2.74 | %1.28 | %0.02
+8 | %63.27 | %80.55 | %3.82 | %18.91 | %0.69 | %0.14
+9–11 | %9.08 | %9.18 | %64.77 | %66.64 | %12.07 | %3.66
+12–14 | %0 | %0.01 | %21.92 | %11.00 | %50.51 | %27.69
+15–19 | %0 | %0 | %0.78 | %0.71 | %34.93 | %60.85
+20 ve üstü | %0 | %0 | yaklaşık %0.0054 | yaklaşık %0.0034 | %0.52 | %7.63
+
+Bizim BL'nin her bir katmanında 63522 hücre vardır ve üç katmanın yüz sayısı histogramı aynıdır:
+6 yüz: 1222; 7 yüz: 5300; 8 yüz: 51164; 9 yüz: 4770; 10 yüz: 870; 11 yüz: 192; 12 yüz: 4.
+Referansın ilk ve ikinci katmanında ayrı ayrı 37634 hücre vardır:
+5 yüz: 355; 6 yüz: 2084; 7 yüz: 8565; 8 yüz: 23247; 9 yüz: 3219; 10 yüz: 160; 11 yüz: 4.
+Referansın tanınan üçüncü katmanında 34369 hücre vardır:
+5 yüz: 323; 6 yüz: 1278; 7 yüz: 6707; 8 yüz: 22870; 9 yüz: 3051; 10 yüz: 138; 11 yüz: 2.
+
+6. BULGULARI YORUMLAMA TALİMATLARIM
+Bizim bütün meshimizdeki 164749 adet 8 yüzlü hücrenin 153492'si tanınan BL grubundadır; yaklaşık %93.17. Genel 8 yüz baskınlığını esas olarak BL payıyla ilişkilendir. “Çekirdeğimiz daha az yüzlüdür” sonucunu genel ortalamadan çıkarma; uzak çekirdekte bunun tersi ölçüldü.
+Düzenli n-gen tabanlı prizma için N_yüz=n+2. Tanınan BL grubundaki 8 yüzlü hücre altıgen tabanlı prizmaya karşılık gelir. Ancak bütün meshteki her 8 yüzlü hücreyi BL veya prizma sayma.
+Bizim duvar sütunu sayısı referanstan yaklaşık %68.79 fazladır. Üç katman boyunca devam etmesi BL hücre sayısını yükseltir. Daha fazla yüzey hücresi doğru yerde yoğunlaşma, daha iyi şekil veya daha iyi fiziksel çözünürlük garantisi değildir.
+İlk çekirdekten uzak çekirdeğe grup ortalamaları referansta 10.405→13.701, bizde 9.754→15.773'tür. Bunlar farklı grupların ortalamalarıdır; doğrudan komşu hücre çiftlerinin sıçraması olarak sunma.
+Bizim uzak çekirdekte 20+ yüzlü hücre payı %7.63, referansta %0.52'dir. Yüksek yüz sayısı tek başına kusur değildir. Küçük yüz, kısa kenar, içbükeylik, warp, ortogonallik ve komşu hacim oranlarıyla birlikte incele.
+
+7. NEDEN ARAŞTIRMASI VE SINIRLARI
+Tet düğümlerinin çevresindeki bağlantı yapısı, dual dönüşümde poly hücrelerin yüz sayısını etkiler. Yüzey/çekirdek yoğunluk dengesi, tet komşuluğu, yüz bölme-birleştirme ve yerel yeniden örme olası nedenlerdir. Hangi mekanizmanın baskın olduğu henüz kesinleşmedi.
+Merkez kaydırma veya yumuşatma bağlantıları değiştirmiyorsa yüz sayısını değiştirmez. Şekil iyileşmesini topoloji değişimi diye raporlama. Bir işlem yüz sayısını değiştiriyorsa hangi topolojik işlemin bunu yaptığını kaydet.
+Önceki yüzey boyutlandırması ve BL kap kaynaklarıyla ilgili bulguları aday neden olarak birlikte değerlendir; bu dağılımlardan tek başına nedensellik kanıtı çıkarma.
+
+8. UYGULANACAK ÖLÇÜM VE DÜZELTME SIRAM
+1) Mevcut dosyayı ve ayarları sabitle; hücre gruplarını ve belirsiz sütunları kaydet.
+2) Üretim sırasında BL/çekirdek etiketlerini koru; mevcut topolojik sınıflandırmayı bu etiketlerle doğrula.
+3) Bütün seçili duvarlar yanında yalnız swirler kanalını ve aynı fiziksel örnekleme bölgelerini ayrıca karşılaştır. Mevcut sayılar yalnız kanal için değildir; plenum_wall, chamber_wall ve swirler_wall birlikte kullanılmıştır.
+4) BL taban çokgenleri, ilk çekirdek ve uzak çekirdek için ayrı boyut/şekil/komşuluk ölçümleri çıkar.
+5) Gerçek BL–core ortak yüzlerinde R_ij=max(Vi/Vj,Vj/Vi), merkezlerin normal/teğetsel ayrışması ve kalite ölçülerini hesapla. Yüz sayısı grup ortalamalarını bunların yerine kullanma.
+6) Tet meshi ile poly dönüşümünden önce/sonra hücre/yüz bağlantılarını karşılaştır. 20+ yüzlü uzak çekirdek hücrelerinin nereden oluştuğunu takip et.
+7) Yerel yüzey boyut alanı, BL kap boyutlandırması ve çekirdek geçişi düzeltmelerini ayrı deneylerle değerlendir. Toplam hücre bütçesi benzer karşılaştırmayı da raporla.
+8) Yalnız histogramı benzetmek için yüz silme, hücre birleştirme veya BL katmanı azaltma yapma. Her adayın geometri uyumu, pozitif hacim, manifoldluk, ortak yüz bağlantısı, BL korunumu ve kalite etkisini doğrula; başarısız işlemi geri al.
+
+9. DOĞRULAMA VE TESLİMAT
+Her grup için hücre sayısı, toplam içindeki payı, yüz sayısının tam histogramı, ortalama, medyan, P95, P99 ve maksimumu teslim et. Grupların ayrık olduğunu ve toplamlarının bütün hücreleri kapsadığını kontrol et; belirsiz hücreleri ayrı gruba ayırırsan bu grubu da toplama kat.
+Katman/sütun izleme, kimlik eşleme, sınır yüzü sayımı ve iç yüzlerin iki hücreye katkısı için kontroller ekle. Sınıflandırma belirsizliğini gizleme; referansın üçüncü katmanındaki 3265 sütunun etkisini mümkünse ayrı duyarlılık analiziyle göster.
+Ölçülmemiş kalite sayıları üretme. Referans dağılımını evrensel ideal olarak sunma. Sonuçları gerçek kalite, hücre sayısı, süre ve kaynak tüketimiyle birlikte değerlendir; yalnız yüz sayısından çözüm doğruluğu veya çözüm süresi üstünlüğü ilan etme.
+BL üretim sırasını koru: yüzey → BL → çekirdek tet → gerekiyorsa poly dönüşümü ve bağlantı. Bu çalışma tamamlandığında değişiklikleri, ölçülmüş kazanımları, kalan belirsizlikleri ve olası gerilemeleri açıkça raporla.

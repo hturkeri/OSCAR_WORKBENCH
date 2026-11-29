@@ -1,0 +1,938 @@
+{
+ "format": "mtag-workbench/1",
+ "app": "MTAG Workbench",
+ "counters": {
+  "next_pid": 13,
+  "next_link": 6
+ },
+ "used_dirnames": [
+  "FFF"
+ ],
+ "systems": [
+  {
+   "sid": "56cf215b",
+   "template_id": "fluid_flow",
+   "title": "Boru akışı",
+   "pos": [
+    60.0,
+    40.0
+   ],
+   "cell_ids": [
+    "56cf215b:1",
+    "56cf215b:2",
+    "56cf215b:3",
+    "56cf215b:4",
+    "56cf215b:5"
+   ],
+   "dirname": "FFF"
+  }
+ ],
+ "cells": [
+  {
+   "cid": "56cf215b:1",
+   "type": "geometry",
+   "system_sid": "56cf215b",
+   "engine_id": "persistcad",
+   "state": "uptodate",
+   "settings": {
+    "pcad": "@files/dp0/FFF/geometry/boru.pcad",
+    "pcad_owned": true,
+    "pcad_work": "",
+    "pcad_work_of": "",
+    "param_values": {},
+    "parameters_snapshot": [],
+    "saved_at": ""
+   },
+   "outputs": {
+    "step": "@files/dp0/FFF/geometry/geometry.step",
+    "pcad": "@files/dp0/FFF/geometry/boru.pcad",
+    "named_selections": [
+     {
+      "name": "inlet",
+      "kind": "face",
+      "status": "ok"
+     },
+     {
+      "name": "outlet",
+      "kind": "face",
+      "status": "ok"
+     },
+     {
+      "name": "yan",
+      "kind": "face",
+      "status": "ok"
+     }
+    ],
+    "bodies": [
+     {
+      "name": "AkisHacmi",
+      "volume_mm3": 981747.7042468106,
+      "mass_g": 2758.7110489335378
+     }
+    ],
+    "metrics": {
+     "volume_mm3": 981747.7042468106,
+     "n_bodies": 1.0,
+     "mass_g": 2758.7110489335378,
+     "bbox_x_mm": 50.0,
+     "bbox_y_mm": 50.0,
+     "bbox_z_mm": 500.0,
+     "n_named_selections": 3.0
+    }
+   },
+   "last_out_params": {
+    "volume_mm3": 981747.7042468106,
+    "n_bodies": 1.0,
+    "mass_g": 2758.7110489335378,
+    "bbox_x_mm": 50.0,
+    "bbox_y_mm": 50.0,
+    "bbox_z_mm": 500.0,
+    "n_named_selections": 3.0
+   },
+   "shared_sids": [],
+   "message": "STEP üretildi",
+   "dirname": "FFF/geometry",
+   "title": "Geometri"
+  },
+  {
+   "cid": "56cf215b:2",
+   "type": "mesh",
+   "system_sid": "56cf215b",
+   "engine_id": "polymesher",
+   "state": "uptodate",
+   "settings": {
+    "cfg_text": "scale 0.001\nminSize 0.5\nmaxSize 4\ngrowthRate 1.2\ncurvatureAngle 12\nfaceSizing auto\nfeatureAngle 40\nmaxNonOrtho 70\nmaxSkewness 4\nlayers n 3 growth 1.2 transition 0.272 patches yan\nfaceTetPolish on\nrenumber on\ntetAlgorithm hxt\ntetThreads 1\nthreads 0\n",
+    "fluent": false
+   },
+   "outputs": {
+    "foam_case": "@files/dp0/FFF/mesh/foamCase",
+    "fluent_msh": null,
+    "patches": [
+     {
+      "name": "inlet",
+      "type": "inlet",
+      "foam_type": "patch",
+      "nFaces": 442
+     },
+     {
+      "name": "yan",
+      "type": "wall",
+      "foam_type": "wall",
+      "nFaces": 6084
+     }
+    ],
+    "cells": 41511,
+    "step": "@files/dp0/FFF/mesh/geometry.step",
+    "surface_file": "@files/dp0/FFF/mesh/surface.pmsurf",
+    "metrics": {
+     "cells": 41511.0,
+     "non_orthogonality_max": 65.08,
+     "skewness_max": 3.313,
+     "orthogonal_quality_min": 0.204476,
+     "tet_quality_min": 0.300029
+    },
+    "cfg": "@files/dp0/FFF/mesh/mesh.cfg",
+    "named_selections": [
+     {
+      "name": "inlet",
+      "kind": "patch",
+      "status": "inlet"
+     },
+     {
+      "name": "yan",
+      "kind": "patch",
+      "status": "wall"
+     }
+    ]
+   },
+   "last_out_params": {
+    "cells": 41511.0,
+    "non_orthogonality_max": 65.08,
+    "skewness_max": 3.313,
+    "orthogonal_quality_min": 0.204476,
+    "tet_quality_min": 0.300029
+   },
+   "shared_sids": [],
+   "message": "41511 hücre, 2 yama (3 s)",
+   "dirname": "FFF/mesh",
+   "title": "Ağ"
+  },
+  {
+   "cid": "56cf215b:3",
+   "type": "setup",
+   "system_sid": "56cf215b",
+   "engine_id": "oscar_setup",
+   "state": "uptodate",
+   "settings": {
+    "model": {
+     "title": "boru akışı",
+     "general": {
+      "solver_type": "pressure-based",
+      "time": "steady",
+      "velocity_formulation": "absolute",
+      "gravity": false,
+      "g": [
+       0.0,
+       -9.81,
+       0.0
+      ],
+      "operating_pressure": 101325.0,
+      "operating_temperature": 288.16,
+      "fgm_solver": "auto"
+     },
+     "models": {
+      "energy": false,
+      "viscous": {
+       "model": "k-omega",
+       "ke_variant": "realizable",
+       "kw_variant": "sst",
+       "les_model": "wale",
+       "near_wall": "standard",
+       "prt": 0.85
+      },
+      "radiation": "off",
+      "multiphase": "off",
+      "species": "off",
+      "fgm": {
+       "mechanism": "gri30.yaml",
+       "fuel": "CH4:1",
+       "oxidizer": "O2:1,N2:3.76",
+       "fuel_temperature": 300.0,
+       "oxidizer_temperature": 300.0,
+       "flame_type": "counterflow-premixed",
+       "z_count": 32,
+       "z_cluster_power": 3.0,
+       "c_count": 101,
+       "defect_number": 11,
+       "temperature_rise": 500.0,
+       "minimum_temperature": 0.0,
+       "counterflow_k": 500.0,
+       "width": 0.04,
+       "slope": 0.06,
+       "curve": 0.12,
+       "flame_timeout": 600.0,
+       "progress": "CO:1,CO2:1",
+       "mean_count": 51,
+       "segregations": "0,0.01,0.05,0.1,0.25,0.5,0.9,1",
+       "extra_means": "",
+       "mean_grid_mode": "augmented",
+       "max_cpu": 4,
+       "sct": 0.7,
+       "variance_dissipation": 2.0,
+       "pressure_tolerance": 0.05,
+       "manifold_dir": "fgm/manifold",
+       "pdf_dir": "fgm/pdf"
+      },
+      "dpm": {
+       "enabled": false,
+       "interaction": true,
+       "unsteady_tracking": null,
+       "particle_time_step": 1e-05,
+       "max_track_time": 0.02,
+       "max_courant": 0.3,
+       "drag": "sphereDrag",
+       "breakup": "none",
+       "wall_interactions": {},
+       "wall_interaction": "escape",
+       "evaporation": "liquidEvaporation",
+       "injections": []
+      },
+      "ignition": {
+       "enabled": false,
+       "start_time": 2e-05,
+       "duration": 2e-05,
+       "shape": "sphere",
+       "centre": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "radius": 0.002,
+       "box_min": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "box_max": [
+        0.001,
+        0.001,
+        0.001
+       ],
+       "point1": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "point2": [
+        0.001,
+        0.0,
+        0.0
+       ],
+       "mixture_fraction": 0.05,
+       "variance": 0.0,
+       "progress": 1.0,
+       "energy_mode": "adiabatic",
+       "temperature": 2000.0
+      }
+     },
+     "materials": [
+      {
+       "name": "air",
+       "kind": "fluid",
+       "density_method": "constant",
+       "density": 1.225,
+       "cp": 1006.43,
+       "k": 0.0242,
+       "viscosity_method": "constant",
+       "mu": 1.7894e-05,
+       "molweight": 28.966,
+       "beta": 0.00343,
+       "sutherland_as": 1.458e-06,
+       "sutherland_ts": 110.4
+      }
+     ],
+     "cell_zones": [
+      {
+       "name": "fluid",
+       "material": "air",
+       "energy_source": 0.0,
+       "source_enabled": false
+      }
+     ],
+     "boundaries": [
+      {
+       "name": "inlet",
+       "zone_type": "velocity-inlet",
+       "mesh_type": "patch",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 2.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-hydraulic-diameter",
+       "turb_intensity": 5,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.05,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      },
+      {
+       "name": "outlet",
+       "zone_type": "pressure-outlet",
+       "mesh_type": "patch",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-hydraulic-diameter",
+       "turb_intensity": 5,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.05,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      },
+      {
+       "name": "yan",
+       "zone_type": "wall",
+       "mesh_type": "wall",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-viscosity-ratio",
+       "turb_intensity": 5.0,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.1,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      },
+      {
+       "name": "walls",
+       "zone_type": "wall",
+       "mesh_type": "wall",
+       "vel_spec": "magnitude-normal",
+       "vel_mag": 1.0,
+       "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "velocity_ramp_time": 0.0,
+       "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "gauge_pressure": 0.0,
+       "mass_flow": 1.0,
+       "wall_motion": "stationary",
+       "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "shear": "no-slip",
+       "turb_spec": "intensity-viscosity-ratio",
+       "turb_intensity": 5.0,
+       "turb_viscosity_ratio": 10.0,
+       "turb_length_scale": 0.01,
+       "hydraulic_diameter": 0.1,
+       "k_value": 1.0,
+       "eps_value": 1.0,
+       "omega_value": 1.0,
+       "nutilda_value": 0.0001,
+       "temperature": 300.0,
+       "thermal_condition": "heat-flux",
+       "heat_flux": 0.0,
+       "wall_temperature": 300.0,
+       "htc": 10.0,
+       "free_stream_temperature": 300.0,
+       "wall_thickness": 0.0,
+       "wall_conductivity": 16.27,
+       "mixture_fraction": 0.0,
+       "mixture_variance": 0.0,
+       "progress": 0.0
+      }
+     ],
+     "methods": {
+      "p_v_coupling": "SIMPLE",
+      "gradient": "green-gauss-cell",
+      "gradient_limiter": "none",
+      "pressure": "linear",
+      "momentum": "second-order-upwind",
+      "turbulence": "first-order-upwind",
+      "energy": "second-order-upwind",
+      "transient_formulation": "first-order-implicit",
+      "non_orthogonal": "corrected",
+      "n_non_orth_correctors": 0,
+      "flux_scheme": "Kurganov"
+     },
+     "controls": {
+      "urf_pressure": 0.3,
+      "urf_momentum": 0.7,
+      "urf_density": 1.0,
+      "urf_turbulence": 0.8,
+      "urf_energy": 0.9,
+      "urf_species": 0.9,
+      "p_solver": "GAMG",
+      "p_tolerance": 1e-06,
+      "p_rel_tol": 0.05,
+      "other_tolerance": 1e-07,
+      "other_rel_tol": 0.1,
+      "n_correctors": 2,
+      "momentum_predictor": true,
+      "p_merge_levels": 2
+     },
+     "residuals": {
+      "print_console": true,
+      "plot": true,
+      "check_convergence": true,
+      "average_iterations": 0,
+      "criteria": {
+       "continuity": 0.0001,
+       "x-velocity": 0.0001,
+       "y-velocity": 0.0001,
+       "z-velocity": 0.0001,
+       "energy": 1e-06,
+       "k": 0.0001,
+       "epsilon": 0.0001,
+       "omega": 0.0001,
+       "nut": 0.0001
+      }
+     },
+     "reports": [
+      {
+       "name": "p_inlet",
+       "kind": "surface",
+       "operation": "area-weighted-average",
+       "quantity": "p",
+       "surfaces": [
+        "inlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": true,
+       "print_console": true
+      },
+      {
+       "name": "p_outlet",
+       "kind": "surface",
+       "operation": "area-weighted-average",
+       "quantity": "p",
+       "surfaces": [
+        "outlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": true,
+       "print_console": true
+      },
+      {
+       "name": "mdot_inlet",
+       "kind": "surface",
+       "operation": "mass-flow-rate",
+       "quantity": "p",
+       "surfaces": [
+        "inlet"
+       ],
+       "direction": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "plot": true,
+       "print_console": true
+      }
+     ],
+     "init": {
+      "method": "standard",
+      "compute_from": "all-zones",
+      "gauge_pressure": 0.0,
+      "velocity": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "k": 1.0,
+      "epsilon": 1.0,
+      "omega": 1.0,
+      "nutilda": 0.0001,
+      "temperature": 300.0,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0,
+      "patches": []
+     },
+     "run": {
+      "iterations": 800,
+      "cores": 1,
+      "reporting_interval": 1,
+      "time_step": 0.001,
+      "n_time_steps": 100,
+      "max_iter_per_step": 10,
+      "adaptive": false,
+      "max_courant": 1.0,
+      "max_delta_t": 1.0,
+      "autosave_every": 100,
+      "retain_files": 0,
+      "write_format": "ascii",
+      "decomposition_method": "scotch",
+      "decomposition_weight_field": "",
+      "renumber_method": "none"
+     },
+     "surfaces": [],
+     "iteration_count": 0,
+     "last_solver": "",
+     "managed": true
+    }
+   },
+   "outputs": {
+    "case_dir": "@files/dp0/FFF/setup/case",
+    "solver": "simpleFoam",
+    "model": "@files/dp0/FFF/setup/case/foamstudio.json",
+    "metrics": {}
+   },
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "vaka yazıldı (simpleFoam)",
+   "dirname": "FFF/setup",
+   "title": "Kurulum"
+  },
+  {
+   "cid": "56cf215b:4",
+   "type": "solution",
+   "system_sid": "56cf215b",
+   "engine_id": "oscar_solution",
+   "state": "failed",
+   "settings": {
+    "iterations": 800,
+    "nprocs": 2
+   },
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "Çözücü ölümcül hata verdi: FOAM FATAL ERROR: (openfoam- [1] 2106",
+   "dirname": "FFF/solution",
+   "title": "Çözüm"
+  },
+  {
+   "cid": "56cf215b:5",
+   "type": "results",
+   "system_sid": "56cf215b",
+   "engine_id": "oscar_results",
+   "state": "update",
+   "settings": {},
+   "outputs": {},
+   "last_out_params": {},
+   "shared_sids": [],
+   "message": "",
+   "dirname": "FFF/results",
+   "title": "Sonuçlar"
+  }
+ ],
+ "links": [
+  {
+   "id": "L1",
+   "kind": "param",
+   "src_ref": "56cf215b:1",
+   "dst_ref": "PARAMS"
+  },
+  {
+   "id": "L2",
+   "kind": "param",
+   "src_ref": "56cf215b:3",
+   "dst_ref": "PARAMS"
+  },
+  {
+   "id": "L3",
+   "kind": "param",
+   "src_ref": "56cf215b:2",
+   "dst_ref": "PARAMS"
+  },
+  {
+   "id": "L4",
+   "kind": "param",
+   "src_ref": "56cf215b:4",
+   "dst_ref": "PARAMS"
+  },
+  {
+   "id": "L5",
+   "kind": "param",
+   "src_ref": "56cf215b:5",
+   "dst_ref": "PARAMS"
+  }
+ ],
+ "parameters": [
+  {
+   "id": "P1",
+   "name": "Boru çapı D",
+   "value": 50.0,
+   "unit": "mm",
+   "direction": "input",
+   "expression": "",
+   "owner": "A1",
+   "key": "D",
+   "owner_cid": "56cf215b:1",
+   "description": ""
+  },
+  {
+   "id": "P2",
+   "name": "Boru boyu L",
+   "value": 500.0,
+   "unit": "mm",
+   "direction": "input",
+   "expression": "",
+   "owner": "A1",
+   "key": "L",
+   "owner_cid": "56cf215b:1",
+   "description": ""
+  },
+  {
+   "id": "P3",
+   "name": "Giriş hızı",
+   "value": 2.0,
+   "unit": "m/s",
+   "direction": "input",
+   "expression": "",
+   "owner": "A3",
+   "key": "boundaries.inlet.velocity",
+   "owner_cid": "56cf215b:3",
+   "description": ""
+  },
+  {
+   "id": "P4",
+   "name": "Hücre sayısı",
+   "value": 41511.0,
+   "unit": "",
+   "direction": "output",
+   "expression": "",
+   "owner": "A2",
+   "key": "cells",
+   "owner_cid": "56cf215b:2",
+   "description": ""
+  },
+  {
+   "id": "P5",
+   "name": "En kötü ortogonal kalite",
+   "value": 0.204476,
+   "unit": "",
+   "direction": "output",
+   "expression": "",
+   "owner": "A2",
+   "key": "orthogonal_quality_min",
+   "owner_cid": "56cf215b:2",
+   "description": ""
+  },
+  {
+   "id": "P6",
+   "name": "Yakınsadı (1/0)",
+   "value": 0.0,
+   "unit": "",
+   "direction": "output",
+   "expression": "",
+   "owner": "A4",
+   "key": "converged",
+   "owner_cid": "56cf215b:4",
+   "description": ""
+  },
+  {
+   "id": "P7",
+   "name": "Yapılan iterasyon",
+   "value": 0.0,
+   "unit": "",
+   "direction": "output",
+   "expression": "",
+   "owner": "A4",
+   "key": "iterations_done",
+   "owner_cid": "56cf215b:4",
+   "description": ""
+  },
+  {
+   "id": "P8",
+   "name": "Giriş ort. basıncı",
+   "value": 0.0,
+   "unit": "Pa",
+   "direction": "output",
+   "expression": "",
+   "owner": "A5",
+   "key": "p_inlet",
+   "owner_cid": "56cf215b:5",
+   "description": ""
+  },
+  {
+   "id": "P9",
+   "name": "Çıkış ort. basıncı",
+   "value": 0.0,
+   "unit": "Pa",
+   "direction": "output",
+   "expression": "",
+   "owner": "A5",
+   "key": "p_outlet",
+   "owner_cid": "56cf215b:5",
+   "description": ""
+  },
+  {
+   "id": "P10",
+   "name": "Basınç düşümü",
+   "value": 0.0,
+   "unit": "Pa",
+   "direction": "output",
+   "expression": "",
+   "owner": "A5",
+   "key": "pressure_drop",
+   "owner_cid": "56cf215b:5",
+   "description": ""
+  },
+  {
+   "id": "P11",
+   "name": "Giriş kütle debisi",
+   "value": 0.0,
+   "unit": "kg/s",
+   "direction": "output",
+   "expression": "",
+   "owner": "A5",
+   "key": "mdot_inlet",
+   "owner_cid": "56cf215b:5",
+   "description": ""
+  },
+  {
+   "id": "P12",
+   "name": "Darcy sürtünme katsayısı f",
+   "value": 0.0,
+   "unit": "",
+   "direction": "derived",
+   "expression": "P10/((P2/P1)*0.5*1.225*P3**2)",
+   "owner": "",
+   "key": "",
+   "owner_cid": "",
+   "description": ""
+  }
+ ],
+ "design_points": [
+  {
+   "name": "DP0",
+   "values": {
+    "P1": 50.0,
+    "P2": 500.0,
+    "P3": 2.0,
+    "P4": 41511.0,
+    "P5": 0.204476,
+    "P6": 0.0,
+    "P7": 0.0,
+    "P8": 0.0,
+    "P9": 0.0,
+    "P10": 0.0,
+    "P11": 0.0,
+    "P12": 0.0
+   },
+   "state": "failed",
+   "retain": true,
+   "source": "",
+   "message": ""
+  },
+  {
+   "name": "DP1",
+   "values": {
+    "P1": 40.0,
+    "P2": 500.0,
+    "P3": 2.0,
+    "P4": 30019.0,
+    "P5": 0.216545,
+    "P6": null,
+    "P7": null,
+    "P8": null,
+    "P9": null,
+    "P10": null,
+    "P11": null,
+    "P12": null
+   },
+   "state": "failed",
+   "retain": true,
+   "source": "",
+   "message": "Güncelleme başarısız"
+  },
+  {
+   "name": "DP2",
+   "values": {
+    "P1": 60.0,
+    "P2": 500.0,
+    "P3": 2.0,
+    "P4": 54028.0,
+    "P5": 0.21332,
+    "P6": null,
+    "P7": null,
+    "P8": null,
+    "P9": null,
+    "P10": null,
+    "P11": null,
+    "P12": null
+   },
+   "state": "failed",
+   "retain": true,
+   "source": "",
+   "message": "Güncelleme başarısız"
+  },
+  {
+   "name": "DP3",
+   "values": {
+    "P1": 50.0,
+    "P2": 1000.0,
+    "P3": 2.0,
+    "P4": 81997.0,
+    "P5": 0.20247,
+    "P6": null,
+    "P7": null,
+    "P8": null,
+    "P9": null,
+    "P10": null,
+    "P11": null,
+    "P12": null
+   },
+   "state": "failed",
+   "retain": true,
+   "source": "",
+   "message": "Güncelleme başarısız"
+  }
+ ]
+}

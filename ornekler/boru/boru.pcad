@@ -1,0 +1,223 @@
+{
+  "schema": "persistcad/1",
+  "name": "Boru",
+  "parameters": [
+    {
+      "name": "D",
+      "expr": "50",
+      "kind": "length",
+      "min": 10,
+      "max": 200,
+      "description": "Boru iç çapı (akış hacmi çapı)",
+      "exposed": true,
+      "label": "Çap D",
+      "step": 1,
+      "group": "Boru"
+    },
+    {
+      "name": "L",
+      "expr": "500",
+      "kind": "length",
+      "min": 50,
+      "max": 3000,
+      "description": "Boru boyu",
+      "exposed": true,
+      "label": "Boy L",
+      "step": 10,
+      "group": "Boru"
+    }
+  ],
+  "features": [
+    {
+      "id": "Ck_Boru",
+      "type": "Sketch",
+      "suppressed": false,
+      "props": {},
+      "refs": [],
+      "sketch": {
+        "plane": {
+          "kind": "XZ",
+          "faceRef": "",
+          "offset": "0"
+        },
+        "points": [
+          {
+            "id": 0,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "id": 1,
+            "x": 25,
+            "y": 0
+          },
+          {
+            "id": 2,
+            "x": 25,
+            "y": 500
+          },
+          {
+            "id": 3,
+            "x": 0,
+            "y": 500
+          }
+        ],
+        "entities": [
+          {
+            "id": 10,
+            "type": "line",
+            "points": [
+              0,
+              1
+            ]
+          },
+          {
+            "id": 11,
+            "type": "line",
+            "points": [
+              1,
+              2
+            ]
+          },
+          {
+            "id": 12,
+            "type": "line",
+            "points": [
+              2,
+              3
+            ]
+          },
+          {
+            "id": 13,
+            "type": "line",
+            "points": [
+              3,
+              0
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": 20,
+            "type": "DistanceX",
+            "refs": [
+              0,
+              1
+            ],
+            "value": "D/2"
+          },
+          {
+            "id": 21,
+            "type": "DistanceY",
+            "refs": [
+              0,
+              1
+            ],
+            "value": "0"
+          },
+          {
+            "id": 22,
+            "type": "DistanceX",
+            "refs": [
+              0,
+              2
+            ],
+            "value": "D/2"
+          },
+          {
+            "id": 23,
+            "type": "DistanceY",
+            "refs": [
+              0,
+              2
+            ],
+            "value": "L"
+          },
+          {
+            "id": 24,
+            "type": "DistanceX",
+            "refs": [
+              0,
+              3
+            ],
+            "value": "0"
+          },
+          {
+            "id": 25,
+            "type": "DistanceY",
+            "refs": [
+              0,
+              3
+            ],
+            "value": "L"
+          }
+        ],
+        "nextId": 26
+      }
+    },
+    {
+      "id": "Boru_Don",
+      "type": "Revolve",
+      "suppressed": false,
+      "props": {
+        "sketch": "Ck_Boru",
+        "axis": "V",
+        "angle": "360",
+        "op": "new",
+        "bodyName": "AkisHacmi",
+        "role": "fluid",
+        "mfg": "0"
+      },
+      "refs": []
+    }
+  ],
+  "mfg": {
+    "additive": {
+      "enabled": false
+    },
+    "conventional": {
+      "enabled": false
+    }
+  },
+  "namedSelections": [
+    {
+      "id": "ns1",
+      "name": "inlet",
+      "color": "#2E7DFF",
+      "createdAfter": "Boru_Don",
+      "createdAt": 1,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Boru_Don.rev.e10"
+        }
+      ]
+    },
+    {
+      "id": "ns2",
+      "name": "outlet",
+      "color": "#FF5A36",
+      "createdAfter": "Boru_Don",
+      "createdAt": 1,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Boru_Don.rev.e12"
+        }
+      ]
+    },
+    {
+      "id": "ns3",
+      "name": "yan",
+      "color": "#8A8F98",
+      "createdAfter": "Boru_Don",
+      "createdAt": 1,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Boru_Don.rev.e11"
+        }
+      ]
+    }
+  ]
+}

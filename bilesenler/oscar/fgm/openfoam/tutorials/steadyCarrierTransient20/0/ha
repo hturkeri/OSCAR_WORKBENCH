@@ -1,0 +1,9 @@
+FoamFile { version 2.0; format ascii; class volScalarField; object ha; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 311169.3869529689;
+boundaryField
+{
+ inlet { type fixedValue; value uniform 311169.3869529689; }
+ outlet { type zeroGradient; value uniform 311169.3869529689; }
+ sides { type zeroGradient; value uniform 311169.3869529689; }
+}

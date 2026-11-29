@@ -1,0 +1,16 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.1s
+[SURF] egrilik kaynak=CAD_ana_egrilik aci=18 derece (h = 2 sin(aci/2) / kappa_max) dugum=6375 / 9306 h_istek=0.06257..9.386 minSize_altinda=2328 (minSize'a yukseltildi)
+[SURF] yakinlik N=5 aci=45 kapsam=butun_duvarlar kaynak_ucgen=18376 | karsi_duvar=5973 egik=1278 acik_sinir=172 isabet_yok=10953 gecersiz=0 | istek_dugum=3556 D_min=3.27269
+[SURF] yakinlik h_min_engeli dugum=0
+[SURF] yuz_ici_buyume g=1.2 (uzunluk orani; alfa=0.2 / birim uzunluk, yuzey grafi uzerinden) azaltilan_dugum=4967 egim_maks once=18.34 sonra=0.2 alfa_ustu_kenar_once=7449
+[SURF] alan dugum=9306 ucgen=18684 egri_parcasi=2172 h=0.559..8.95 minSize_altindaki_istek=2328 (yukseltildi, sessiz degil)
+    auto face sizing: 34 curved faces with one size each (0.559 .. 2.09), 66 planar faces graded
+    from their edges at growth rate 1.20 up to 8.95
+[3] surface mesh, pass 2 (local size field on every face)   0.8s
+  surface mesh: 40794 triangles, written to yout/a5/s.vtk
+[STAGE] SURFACE end 2.074s
+RESULT: surface mesh generated  (2.1s)

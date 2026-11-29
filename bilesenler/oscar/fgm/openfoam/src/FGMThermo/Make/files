@@ -1,0 +1,3 @@
+FGMThermo.C
+
+LIB = $(FOAM_USER_LIBBIN)/libFGMThermo

@@ -1,0 +1,16 @@
+FoamFile
+{ version 2.0; format ascii; class volScalarField; object epsilon; }
+dimensions [0 2 -3 0 0 0 0];
+internalField uniform 0.02750782875070523;
+boundaryField
+{
+ jet { type fixedValue; value uniform 4604.408141255167; }
+ innerLip { type epsilonWallFunction; value uniform 0.02750782875070523; }
+ pilot { type fixedValue; value uniform 55.904058489211025; }
+ outerLip { type epsilonWallFunction; value uniform 0.02750782875070523; }
+ coflow { type fixedValue; value uniform 0.02750782875070523; }
+ outlet { type inletOutlet; inletValue uniform 0.02750782875070523; value uniform 0.02750782875070523; }
+ outer { type inletOutlet; inletValue uniform 0.02750782875070523; value uniform 0.02750782875070523; }
+ front { type wedge; }
+ back { type wedge; }
+}

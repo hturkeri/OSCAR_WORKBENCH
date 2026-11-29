@@ -1,0 +1,26 @@
+Physical progress lookup policy
+==============================
+C is the transported, unnormalized progress variable (Sydney: Y_CO + Y_CO2).
+For each local Z and variance, interpolate Cu and Cb from the table, then use:
+    C < Cu: c = 0
+    C > Cb: c = 1
+    Cu <= C <= Cb and Cb > Cu: c = (C - Cu)/(Cb - Cu)
+    C = Cu = Cb: c = 0
+Only the lookup coordinate is bounded. No assignment projects the transported
+C onto Cu or Cb. Nonfinite transported values are still errors.
+All table properties use that lookup coordinate and the existing enthalpy mapping.
+FGM_CResidual = C - (Cu + c*(Cb-Cu)) records the unrepresented physical C.
+FGM bounded-query diagnostics include endpoint selection; they do not mean C was edited.
+S_C remains zero at the endpoints; the interior source and table policy that freezes
+source across heat loss/gain are unchanged. No table regeneration is needed.
+
+Use the rebuilt runtime/windows/bin executables and DLLs on Windows.
+On Linux, source OpenFOAM v2412, then source this project's openfoam/env.sh
+to select the rebuilt project executables and shared libraries.
+
+Regression checks:
+  python -m unittest test_progress_no_clipping test_boundary_editor
+  python openfoam/tests/check_lookup_endpoints.py
+  python openfoam/tutorials/SydneyEtF6/audit_endpoint_run.py
+The last command audits the isolated two-iteration lookup-endpoint-smoke case;
+it does not claim a converged or experimentally validated flame solution.

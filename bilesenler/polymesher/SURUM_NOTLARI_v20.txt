@@ -1,0 +1,26 @@
+polyMesher - Claude_Mesher_BL - surum notu v20                    2026-11-21
+==========================================================================
+Onceki exe, kaynak ve arayuz: yedek_v20\
+
+YENI: Hacim agi adiminda yuzey agi ayarlari degismediyse kayitli yuzey agi kullanilir.
+  - Yuzey adimi agi CAD baglantisiyla birlikte calisma klasorune surface.pmsurf olarak kaydeder.
+  - Hacim adimi bu dosyayi yukler ve Gmsh'in ikinci yuzey gecisini atlar.
+  - Kayit; geometri dosyasinin ozeti, olcek, yuzeyi etkileyen butun cfg ayarlari ve exe'nin
+    kendi ozetini tasir. Biri degistiyse, dosya yoksa ya da bozuksa yuzey yeniden uretilir
+    ve logda nedeni yazar (or. "yuzey ayarlari degisti: maxSize").
+  - Uretilen ag, yuzeyi bastan ureten kosuyla bayt bayt aynidir.
+  - Arayuzde asama listesi: "Yuzey ... (yeniden kullanildi)" ya da "(yeniden uretildi)".
+
+KOMUT SATIRI
+  surfaceSave <dosya>   yuzey agini kaydet
+  surfaceLoad <dosya>   kayitli yuzey agini kullan (uyusmazsa yeniden uretir)
+  Elle yazilmis eski cfg'ler aynen eskisi gibi calisir.
+
+KAZANC: swirlerde yuzey asamasi yaklasik 6,9 s -> 2,2 s (yaklasik 4,7 s). Gmsh'in ilk yuzey
+  gecisi tet uretiminin tekrarlanabilirligi icin yine calisiyor; yalniz ikinci gecis atlaniyor.
+
+NOT: Yeni exe ilk calistiginda eski surumun kaydettigi yuzey dosyasini kullanmaz ("program farkli");
+  bir kez yeniden uretir, sonra yeniden kullanir.
+
+DOGRULANMAYAN: Windows'ta calistirilmadi (capraz derlendi).
+Ayrinti: docs\yuzey_yeniden_kullanim.md

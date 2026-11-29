@@ -1,0 +1,13 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.2s
+    auto face sizing: 34 curved faces with one size each (0.559 .. 2.09), 66 planar faces graded
+    from their edges at growth rate 1.20 up to 8.95
+[3] surface mesh, pass 2 (curved: size per face, planar: graded)   0.9s
+[SURF] iyilestirme (BL oncesi, CAD kisitli dugum duzenleme) tur=5 aday=89364 tasinan=4467 (yuz_ici=4212 egri_ustu=255) dugum_degisen=4281 | geri_alinan: izdusum=2700 ters_donme=0 sifir_alan=0 kisa_kenar=0 sapma=298 kazanc_yok=81899 | sabit: kose=215 periyodik=0
+[SURF] iyilestirme ucgen_kalite q = 4 sqrt(3) A / sum l^2: min 0.3283 -> 0.3283, p5 0.8893 -> 0.9112; en_buyuk_tasinma=1.266
+  surface mesh: 40908 triangles, written to yout/b67/s.vtk
+[STAGE] SURFACE end 2.691s
+RESULT: surface mesh generated  (2.7s)

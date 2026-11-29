@@ -1,0 +1,6 @@
+/* FGMTABLE_INC: FGMTable.H dizini (yeni: ../../src/FGMTable); FGMTEST_DEFS: yeni API için -DFGM_STENCIL */
+EXE_INC = $(FGMTEST_DEFS) -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/meshTools/lnInclude \
+    -I$(or $(FGMTABLE_INC),../../src/FGMTable)
+
+EXE_LIBS = -L$(FOAM_USER_LIBBIN) -lFGMTable -lfiniteVolume -lmeshTools

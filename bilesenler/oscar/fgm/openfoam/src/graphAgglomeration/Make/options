@@ -1,0 +1,16 @@
+/*
+ * libOSCARgraphAgglomeration — GAMG için güç-bağlantılı graf eşleştirmeli birleştirici.
+ * Yalnız libOpenFOAM'a bağlıdır (GAMGAgglomeration, lduMatrix).
+ *
+ * Windows (WSL/MinGW çapraz derleme, WM_COMPILER=Mingw):
+ *   - DLL'de tanımsız sembol kalamaz; bu yüzden LIB_LIBS içinde -lOpenFOAM açıkça yazılı
+ *     (Linux'ta gerekmez ama zararsız). Başka kütüphane eklenirse o da LIB_LIBS'e yazılmalı.
+ *   - Çıktı: platforms/linux64MingwDPInt32Opt/lib/libOSCARgraphAgglomeration.dll
+ *     → runtime/windows/bin/ altına kopyalanır (libFGMThermo.dll ile aynı yol).
+ *   - Örnek: source <toolchain>/OpenFOAM-v2106/etc/bashrc WM_COMPILER=Mingw WM_MPLIB=MSMPI
+ *            wmake libso src/graphAgglomeration
+ */
+EXE_INC =
+
+LIB_LIBS = \
+    -lOpenFOAM

@@ -1,0 +1,9 @@
+{
+  "source_repository": "https://github.com/hturkeri/fgm-studio",
+  "source_commit": "7f7430556c3e59e63dc1bbfcee79e5a63382868a",
+  "openfoam": "OpenCFD v2106",
+  "windows_compiler": "WSL MinGW GCC 9 / MS-MPI",
+  "source_archive_sha256": "92e61acc2f97a3067c4ccf50b6c5d4cdefddec8d74abaa26913da8219e21c829",
+  "runtime_manifest": "openfoam/runtime-manifest.json",
+  "note": "Native binaries were carried over from the validated v2106 runtime; restructuring does not recompile C++."
+}

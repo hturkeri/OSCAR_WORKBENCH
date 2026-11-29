@@ -1,0 +1,5949 @@
+#!/usr/bin/env python3
+"""polyMesher GUI - guided meshing workflow (Fluent-Meshing style workspace) on top of the polyMesher backend.
+The user interface is in Turkish; theme, icons, ribbon, workflow model, enable rules and per-user settings live in
+the pmgui package next to this file.
+
+    pip install PyQt5 vtk numpy
+    python polymesher_gui.py [project.json | model.step | model.scdoc]
+
+SpaceClaim documents (.scdoc/.scdocx) are read directly by the scdoc_cad package next to this
+script: the analytic CAD is converted to STEP and the Named Selections become boundary zones.
+
+The backend executable is looked up in this order: environment variable POLYMESHER,
+the folder of this script, the PATH.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import warnings
+
+import numpy as np
+from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5.QtCore import Qt
+
+import vtk
+from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+from vtk.util import numpy_support as nps
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from pmgui import bl_log, bl_settings, icons, rules, run_settings  # noqa: E402
+from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, VolRatioSummary,  # noqa: E402
+                                hint_label)
+from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
+from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
+from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
+from pmgui.ribbon import Ribbon, ribbon_button  # noqa: E402
+from pmgui.settings import ViewerPrefs, settings  # noqa: E402
+from pmgui.theme import TOKENS, TYPE_COLORS, ZONE_PALETTE, Sizes, ensure_theme, rgb01, rgb255  # noqa: E402
+from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT,  # noqa: E402
+                            TASKS_EN, TASKS_TR, WorkflowTree, display_status, task_title)
+
+APP_NAME = "polyMesher"
+APP_VERSION = "2026.11"
+TASKS = list(TASKS_EN)  # English task names (backend / log compatibility); the GUI shows TASKS_TR
+T_IMPORT, T_ZONES, T_PERIODIC, T_LOCAL, T_SURFACE, T_LAYERS, T_VOLUME = range(7)
+ZONE_TYPES = ["wall", "inlet", "outlet", "symmetry", "patch"]
+ZONE_TYPE_TR = {"wall": "duvar (wall)", "inlet": "giriş (inlet)", "outlet": "çıkış (outlet)",
+                "symmetry": "simetri (symmetry)", "patch": "yama (patch)", "periodic": "periyodik (periodic)"}
+UNITS = [("mm", 1e-3), ("m", 1.0), ("cm", 1e-2), ("in", 0.0254)]
+_C = TOKENS.colors
+PALETTE = list(ZONE_PALETTE)
+COL_UNASSIGNED = rgb255(_C.unassigned)  # default wall zone; follows the wall colour preference at run time
+COL_SELECTED = rgb255(_C.selected)
+COL_CUT = rgb255(_C.cut_surface)
+COL_BOI = rgb01(_C.boi)  # translucent bodies of influence
+BOI_OPACITY = 0.25
+PER_COL_A = rgb255(_C.per_a)  # periodic preview: side 1, side 2, side 1 mapped onto side 2, rotation axis
+PER_COL_B = rgb255(_C.per_b)
+PER_COL_OVERLAY = rgb01(_C.per_overlay)
+PER_COL_AXIS = rgb01(_C.per_axis)
+PER_OVERLAY_OPACITY = 0.35
+BOI_FILE_EXT = (".step", ".stp", ".scdoc", ".scdocx")
+DEFAULT_ZONE = "walls"
+STAGE_DIR = ".pm_stage"  # backend outputs are written here first and moved into place only on success
+# saved surface mesh (backend keywords surfaceSave / surfaceLoad, docs/yuzey_yeniden_kullanim.md): written by the surface
+# step (and refreshed by a volume run), read by the volume step; the backend checks its fingerprint and meshes the surface
+# again when it does not match (the GUI never decides that a saved surface is valid)
+SURF_SAVE = "surface.pmsurf"
+
+# Settings put on the widgets when a NEW geometry is imported (not when a saved project is reopened, whose values are
+# kept).  Chosen 2026-11-21 against the Fluent 23.1 watertight mesh of the swirler (SURUM_NOTLARI_v21/v22.txt):
+# local surface size field (no per-face size chain), narrow-face sizing ~ Fluent "Cells Per Gap 1, Scope edges",
+# volume size scale 0.8 (the tets come out ~1.4-1.5 x their target), neighbour volume ratio limit 20, 3 layers.
+# default_state() keeps the backend defaults (tests compare it with pmgui.run_settings / bl_settings).
+NEW_GEOMETRY_PROFILE = {"faceSizing": "local", "narrowFaceCells": 1, "volumeSizeScale": 0.8, "maxVolumeRatio": 20.0,
+                        "layers_n": 3}
+
+
+def default_state():
+    return {
+        "geometry": "", "unit": "mm", "workdir": "",
+        "zones": [],  # {name, type, faces: [int]}
+        "periodics": [],  # {a, b, kind, origin, axis, angle, shift; optional n (sectors), residual (bbox diagonal fraction)}
+        "local": [],  # {kind: face|body|boi, zone, body, box, size; boi: source file|volume|box, file (path rel. to workdir)}
+        # surface size options: keys and defaults mirror pmgui.run_settings.SIZING_DEFAULTS (checked by a test)
+        "sizing": {"minSize": 0.0, "maxSize": 0.0, "growth": 1.2, "curvAngle": 18.0,
+                   "faceSizing": "auto", "faceSizeRatio": 1.5,
+                   "surfaceCurvature": False, "surfaceGrowthMode": "default", "surfaceGrowth": 1.2, "gapCells": 0,
+                   "gapPatches": [], "gapAngle": 45.0, "narrowFaceCells": 0, "narrowFaceSpread": 0,
+                   "surfaceImprove": False, "boiBelowMinSize": False},
+        # boundary layers: keys and defaults mirror pmgui.bl_settings.LAYER_DEFAULTS (checked by a test); old projects
+        # are completed by bl_settings.normalize_layers when loaded
+        "layers": {"enabled": True, "method": "smooth-transition", "n": 4, "growth": 1.2, "transition": 0.272,
+                   "firstHeight": 0.1, "thickness": "local", "zones": [],
+                   "layerMethod": "first", "mode": "transition", "aspectRatio": 5.0, "keepFirstHeight": False,
+                   "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True},
+        "volume": {"maxNonOrtho": 70.0, "maxSkew": 4.0, "featureAngle": 40.0, "foamCase": "foamCase",
+                   "fluent": True, "fluentFile": "mesh.msh", "faceTetPolish": True, "renumber": True, "maxCellSize": 0.0,
+                   "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt",
+                   # volume size field / volume transition / planarity / dual cleanup: mirror
+                   # pmgui.run_settings.VOLUME_DEFAULTS (checked by a test)
+                   "maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": False, "capThicknessRatio": 3.0,
+                   "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric",
+                   "volumeSizeScale": 1.0, "featureEdges": "union", "planarFaces": True, "facePlanarTol": 0.05,
+                   "planarSplit": True, "planarStrict": False, "edgeMerge": True, "smallFace": True,
+                   "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary"},
+    }
+
+
+def find_backend():
+    exe = "polyMesher.exe" if os.name == "nt" else "polyMesher"
+    cands = [os.environ.get("POLYMESHER", ""), os.path.join(os.path.dirname(os.path.abspath(__file__)), exe)]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return shutil.which("polyMesher") or ""
+
+
+_REUSE_SUPPORT = {}
+
+
+def backend_supports_surface_reuse(path):
+    """True when the backend executable knows the keywords surfaceSave / surfaceLoad (an older backend rejects unknown
+    keywords, so the GUI writes them only for a backend that has them).  Cached per file (path, mtime, size)."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return False
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    hit = _REUSE_SUPPORT.get(key)
+    if hit is None:
+        try:
+            with open(path, "rb") as f:
+                hit = b"surfaceLoad" in f.read()
+        except OSError:
+            hit = False
+        _REUSE_SUPPORT[key] = hit
+    return hit
+
+
+SCDOC_EXT = (".scdoc", ".scdocx")
+
+
+def is_scdoc(path):
+    return path.lower().endswith(SCDOC_EXT)
+
+
+def convert_scdoc(path):
+    """SpaceClaim document -> (STEP text, manifest) with the independent reader (no SpaceClaim needed)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from scdoc_cad.acis_source import convert_exact_source
+    return convert_exact_source(path)
+
+
+def write_face_identities(manifest, path, scale=1000.0):
+    """Boundary samples of every SCDOC face for the backend's exact face matching (model units: mm)."""
+    h = manifest["header"]
+    tol = max(h["absolute_tolerance"] * h["units_mm"] / 1000 * 5, 1e-9) * scale
+    with open(path, "w") as f:
+        f.write(repr(tol) + "\n")
+        for moniker, ident in manifest["face_identities"].items():
+            pts = np.unique(np.asarray(ident["boundary_points_m"], dtype=float), axis=0) * scale
+            f.write(f"{moniker} {ident['kind']} {len(pts)}\n")
+            f.write("\n".join(" ".join(repr(float(x)) for x in row) for row in pts) + "\n")
+
+
+def zone_type_from_name(name):
+    n = name.lower()
+    if any(k in n for k in ("inlet", "giris", "giriş", "inflow")):
+        return "inlet"
+    if any(k in n for k in ("outlet", "cikis", "çıkış", "outflow")):
+        return "outlet"
+    if "sym" in n or "simetri" in n:
+        return "symmetry"
+    if any(k in n for k in ("periodic", "periyodik", "cyclic", "interface")):
+        return "patch"
+    return "wall"
+
+
+def sig(x, n=3):
+    return float(f"{x:.{n}g}") if x else 0.0
+
+
+# ----------------------------------------------------------------------------- mesh data
+class _Body:
+    """The bytes between the outer parentheses of a list file, as a window on the file's bytes (no second copy)."""
+
+    def __init__(self, buf, lo, hi):
+        self.buf, self.lo, self.hi = buf, lo, hi
+
+    def __len__(self):
+        return self.hi - self.lo
+
+    def find(self, sep, start):
+        j = self.buf.find(sep, self.lo + start, self.hi)
+        return j if j < 0 else j - self.lo
+
+    def __getitem__(self, sl):
+        return self.buf[self.lo + sl.start:self.lo + sl.stop]
+
+    def bytes(self):
+        return self.buf[self.lo:self.hi]
+
+    def replace(self, a, b):
+        return self.bytes().replace(a, b)
+
+    def translate(self, t):
+        return self.bytes().translate(t)
+
+
+def _foam_body(path):
+    """(declared size or -1, body of an ASCII OpenFOAM list file: the bytes between the outer parentheses)."""
+    with open(path, "rb") as f:
+        s = f.read()
+    h = s.index(b"}", s.index(b"FoamFile")) + 1
+    i = s.index(b"(", h)
+    head = s[h:i].split()
+    try:
+        n = int(head[-1]) if head else -1
+    except ValueError:
+        n = -1
+    return n, _Body(s, i + 1, s.rindex(b")"))
+
+
+def _numbers(text, dtype, count=-1):
+    """All numbers of a list body (parentheses are separators); C-speed parse. When the expected count is
+    not given or not met (np.fromstring stops silently at a parse error) the slower split parse is used."""
+    if isinstance(text, str):
+        text = text.encode()
+    if isinstance(text, _Body):
+        text = text.bytes()
+    text = text.translate(_PAREN_TO_SPACE)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = np.fromstring(text, dtype=dtype, sep=" ")
+    if count >= 0 and a.size == count:
+        return a
+    return np.array(text.split(), dtype=dtype)
+
+
+_PAREN_TO_SPACE = bytes.maketrans(b"()", b"  ")
+
+
+def _face_list(body):
+    """OpenFOAM faceList body 'n(a b c ...)' (one or several lines per face) -> (flat legacy array, offsets).
+
+    Every '(' is turned into a -1 marker so that the start of every face is known without a Python loop
+    over the faces; vertex labels are never negative."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = np.fromstring(body.replace(b"(", b" -1 ").replace(b")", b" "), dtype=np.int64, sep=" ")
+    mark = np.flatnonzero(a < 0)
+    flat = a[a >= 0]
+    offs = mark - np.arange(len(mark)) - 1
+    ok = len(offs) > 0 and offs[0] == 0
+    if ok:
+        nxt = np.append(offs[1:], len(flat))
+        ok = bool(np.all(nxt - offs == flat[offs] + 1))
+    if not ok:  # unexpected layout: the plain sequential scan
+        flat = _numbers(body, np.int64)
+        offs, i, n = [], 0, len(flat)
+        while i < n:
+            offs.append(i)
+            i += int(flat[i]) + 1
+        offs = np.array(offs, dtype=np.int64)
+    return flat, offs
+
+
+CHUNK_BYTES = 16 << 20  # text parsed per step: bounds the temporary memory and the time the GUI thread is held
+
+
+def _chunks(body, paren=True):
+    """Pieces of a list body of about CHUNK_BYTES that end after a ')' (paren lists) or at a line end, so that
+    no entry is split."""
+    pos, n = 0, len(body)
+    sep = b")" if paren else b"\n"
+    while pos < n:
+        end = min(pos + CHUNK_BYTES, n)
+        if end < n:
+            j = body.find(sep, end)
+            end = n if j < 0 else j + 1
+        yield body[pos:end]
+        pos = end
+
+
+def _parse_chunked(body, dtype, ncols, count, progress, lo, hi, label):
+    """Numbers of a points / labels body, parsed chunk by chunk (fast path); None if the declared count is not met
+    (the caller then uses the slow exact parse)."""
+    out = []
+    done = 0
+    for c in _chunks(body, paren=ncols > 1):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out.append(np.fromstring(c.translate(_PAREN_TO_SPACE), dtype=dtype, sep=" "))
+        done += len(c)
+        if progress:
+            progress(lo + (hi - lo) * done / max(len(body), 1), label)
+    a = np.concatenate(out) if out else np.empty(0, dtype)
+    return a if count >= 0 and a.size == count * ncols else None
+
+
+def _faces_chunked(body, progress, lo, hi):
+    """faceList body -> (sizes, conn) as int32, chunk by chunk; None on an unexpected layout."""
+    sizes, conn, done = [], [], 0
+    for c in _chunks(body):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            a = np.fromstring(c.replace(b"(", b" -1 ").replace(b")", b" "), dtype=np.int32, sep=" ")
+        mark = np.flatnonzero(a < 0)
+        flat = a[a >= 0]
+        offs = mark - np.arange(len(mark)) - 1
+        if len(offs) == 0 or offs[0] != 0:
+            return None
+        nxt = np.append(offs[1:], len(flat))
+        if not np.all(nxt - offs == flat[offs] + 1):
+            return None
+        sizes.append(flat[offs])
+        keep = np.ones(len(flat), dtype=bool)
+        keep[offs] = False
+        conn.append(flat[keep])
+        done += len(c)
+        if progress:
+            progress(lo + (hi - lo) * done / max(len(body), 1), "yüzler okunuyor")
+    return np.concatenate(sizes), np.concatenate(conn)
+
+
+def declared_faces(polymesh_dir):
+    """Face count declared in the header of <polyMesh>/faces (first KiB only); -1 when not readable."""
+    try:
+        with open(os.path.join(polymesh_dir, "faces"), "rb") as f:
+            head = f.read(4096)
+        h = head.index(b"}", head.index(b"FoamFile")) + 1
+        n = int(re.sub(rb"//[^\n]*", b" ", head[h:head.index(b"(", h)]).split()[-1])
+        # binary faceCompactList (meshFormat binary): the first list holds the nFaces + 1 offsets
+        return n - 1 if re.search(rb"class\s+faceCompactList\s*;", head[:h]) else n
+    except (OSError, ValueError, IndexError):
+        return -1
+
+
+class PolyMeshData:
+    """OpenFOAM polyMesh loaded into numpy arrays for display (boundary + crinkle cut).
+
+    Connectivity is kept as int32 and parsed in chunks (peak memory ~ the arrays themselves, not several text
+    copies). big=True (very large meshes, see ViewerPrefs.big_mesh_faces): the cell centres needed only by the
+    clipping plane are computed on demand (ensure_cc) instead of at load time.
+    progress(fraction, text) is called between steps and may raise to cancel the load."""
+
+    def __init__(self, polymesh_dir, to_cad_units=1.0, progress=None, big=False):
+        # the mesh is written in metres; the view (CAD, surface mesh, camera) works in the CAD length unit
+        d = polymesh_dir
+        self.polymesh_dir = d
+        self.big = bool(big)
+        pr = progress or (lambda f, t: None)
+        from pmgui import foam_binary
+        if foam_binary.is_binary_polymesh(d):  # meshFormat binary: read the binary lists directly
+            pr(0.0, "ikili polyMesh okunuyor")
+            m = foam_binary.read_binary_polymesh(d)  # arrays read straight from the files (np.fromfile), int32 labels
+            self.pts = m.pop("points")
+            if to_cad_units != 1.0:
+                self.pts *= to_cad_units  # in place: the array is ours
+            offs = m.pop("offsets")
+            self.conn = m.pop("conn").astype(np.int32, copy=False)  # label=32: no copy
+            self.sizes = np.diff(offs).astype(np.int32, copy=False)
+            self.n_faces = len(self.sizes)
+            # face i owns conn[cstart[i]:cstart[i] + sizes[i]]; int32 offsets suffice below 2^31 face-node entries
+            self.cstart = offs[:-1] if len(self.conn) < 2 ** 31 - 1 and offs.dtype == np.int32 else offs[:-1].astype(np.int64)
+            self.owner = m.pop("owner").astype(np.int32, copy=False)
+            self.neigh = m.pop("neighbour").astype(np.int32, copy=False)
+            self.n_int = len(self.neigh)
+            self.n_cells = int(max(self.owner.max(), self.neigh.max() if len(self.neigh) else 0)) + 1
+            self.patches = [(q["name"], q["type"], q["startFace"], q["nFaces"]) for q in m["patches"]]
+            self._finish(pr)
+            return
+        pr(0.0, "noktalar okunuyor")
+        n, body = _foam_body(os.path.join(d, "points"))
+        a = _parse_chunked(body, float, 3, n, pr, 0.0, 0.2, "noktalar okunuyor")
+        del body
+        self.pts = (a if a is not None else _numbers(_foam_body(os.path.join(d, "points"))[1], float, 3 * n)).reshape(-1, 3)
+        self.pts = self.pts * to_cad_units
+        del a
+        if n >= 0 and len(self.pts) != n:
+            raise ValueError(f"points: {len(self.pts)} read, {n} declared")
+        n, body = _foam_body(os.path.join(d, "faces"))
+        r = _faces_chunked(body, pr, 0.2, 0.7)
+        if r is None:  # unexpected layout: the exact one-shot parse
+            flat, offs = _face_list(body)
+            r = (flat[offs].astype(np.int32), np.delete(flat, offs).astype(np.int32))
+            del flat, offs
+        del body
+        self.sizes, self.conn = r
+        self.n_faces = len(self.sizes)
+        if n >= 0 and self.n_faces != n:
+            raise ValueError(f"faces: {self.n_faces} read, {n} declared")
+        self.cstart = np.cumsum(self.sizes, dtype=np.int64) - self.sizes  # face i owns conn[cstart[i]:cstart[i] + sizes[i]]
+        pr(0.7, "owner / neighbour okunuyor")
+        n, body = _foam_body(os.path.join(d, "owner"))
+        a = _parse_chunked(body, np.int32, 1, n, None, 0, 0, "")
+        self.owner = a if a is not None else _numbers(body, np.int32, n)
+        n, body = _foam_body(os.path.join(d, "neighbour"))
+        a = _parse_chunked(body, np.int32, 1, n, None, 0, 0, "")
+        self.neigh = a if a is not None else _numbers(body, np.int32, n)
+        del body, a
+        self.n_int = len(self.neigh)
+        self.n_cells = int(max(self.owner.max(), self.neigh.max() if len(self.neigh) else 0)) + 1
+        with open(os.path.join(d, "boundary")) as f:
+            b = f.read()
+        self.patches = []
+        for m in re.finditer(r"(\S+)\s*\{([^}]*)\}", b[b.index("(") + 1:]):
+            body = m.group(2)
+            typ = re.search(r"type\s+(\w+);", body).group(1)
+            nf = int(re.search(r"nFaces\s+(\d+);", body).group(1))
+            st = int(re.search(r"startFace\s+(\d+);", body).group(1))
+            self.patches.append((m.group(1), typ, st, nf))
+        self._finish(pr)
+
+    def _finish(self, pr):
+        self.face_patch = np.full(self.n_faces, -1, dtype=np.int32)
+        for k, (_, _, st, nf) in enumerate(self.patches):
+            self.face_patch[st:st + nf] = k
+        self.lo, self.hi = self.pts.min(0), self.pts.max(0)
+        self._cc = None
+        self.load_planar_groups()
+        if not self.big:
+            self.ensure_cc(pr)
+        pr(1.0, "tamam")
+
+    def load_planar_groups(self):
+        """Piece groups of the PLANAR stage (<case>/duzlem_parcalar.json) for the merged display; None (with the
+        reason in planar_note) when the file is missing or does not belong to this mesh: the faces are drawn as
+        they are."""
+        self.planar_groups, self.planar_note = None, ""
+        try:
+            self.planar_groups, self.planar_note = planar_view.PieceGroups.load(self.polymesh_dir, self)
+        except Exception as e:  # noqa: BLE001 - display aid only: never fail the mesh load because of it
+            self.planar_groups, self.planar_note = None, f"okunamadı ({e})"
+        return self.planar_groups
+
+    def display_polys(self, idx, merge=True):
+        """Polygons to draw for the faces idx: (pos, offsets, conn, normals, n_merged). With merge and piece groups,
+        the pieces of a cut face are one polygon (standing for its first piece, face idx[pos[k]]) with one Newell
+        normal per polygon (flat shading); otherwise the faces as they are (pos = 0..n-1, normals None)."""
+        g = self.planar_groups if merge else None
+        if g is None or not len(g):
+            offsets, conn = self.poly_arrays(idx)
+            return np.arange(len(idx)), offsets, conn, None, 0
+        pos, offsets, conn, nm = planar_view.merged_polys(self, idx, g)
+        return pos, offsets, conn, planar_view.newell_normals(self.pts, offsets, conn, centre=0.5 * (self.lo + self.hi)), nm
+
+    @property
+    def cc_ready(self):
+        return self._cc is not None
+
+    @property
+    def cc(self):
+        if self._cc is None:
+            self.ensure_cc()
+        return self._cc
+
+    def ensure_cc(self, progress=None, step=1 << 20):
+        """Cell centres (average of the face centres, face centre = vertex average), accumulated over face chunks."""
+        if self._cc is not None:
+            return
+        nc = self.n_cells
+        acc = np.zeros((nc, 3))
+        cnt = np.bincount(self.owner, minlength=nc) + np.bincount(self.neigh, minlength=nc)
+        for f0 in range(0, self.n_faces, step):
+            f1 = min(f0 + step, self.n_faces)
+            c0 = int(self.cstart[f0])
+            c1 = int(self.cstart[f1 - 1] + self.sizes[f1 - 1])
+            rel = self.cstart[f0:f1] - c0
+            v = self.conn[c0:c1]
+            own = self.owner[f0:f1]
+            fi = min(f1, self.n_int)
+            for a in range(3):
+                fc = np.add.reduceat(self.pts[v, a], rel) / self.sizes[f0:f1]
+                acc[:, a] += np.bincount(own, fc, nc)
+                if fi > f0:
+                    acc[:, a] += np.bincount(self.neigh[f0:fi], fc[:fi - f0], nc)
+            if progress:
+                progress(f1 / self.n_faces, "hücre merkezleri hesaplanıyor")
+        self._cc = acc / cnt[:, None]
+
+    def select(self, hidden_patches=(), clip=None):
+        """Faces to draw. clip = (axis, fraction, flip) keeps the cells on one side (crinkle cut)."""
+        bnd = np.arange(self.n_int, self.n_faces)
+        if clip is None:
+            idx = bnd
+        else:
+            axis, frac, flip = clip
+            pos = self.lo[axis] + frac * (self.hi[axis] - self.lo[axis])
+            keep = self.cc[:, axis] <= pos
+            if flip:
+                keep = ~keep
+            cut = np.nonzero(keep[self.owner[:self.n_int]] != keep[self.neigh])[0]
+            idx = np.concatenate([cut, bnd[keep[self.owner[bnd]]]])
+        zone = self.face_patch[idx]
+        if len(hidden_patches):
+            ok = ~np.isin(zone, list(hidden_patches))
+            idx, zone = idx[ok], zone[ok]
+        return idx, zone
+
+    def poly_arrays(self, idx):
+        """(offsets (n+1), connectivity) of the faces idx, vertex labels into self.pts."""
+        sz = self.sizes[idx].astype(np.int64)
+        offsets = np.zeros(len(idx) + 1, dtype=np.int64)
+        np.cumsum(sz, out=offsets[1:])
+        gather = np.repeat(self.cstart[idx] - offsets[:-1], sz) + np.arange(int(offsets[-1]))
+        return offsets, self.conn[gather]
+
+    def legacy_cells(self, idx):
+        """VTK legacy cell array (size, labels...) of the faces idx."""
+        offsets, conn = self.poly_arrays(idx)
+        out = np.empty(len(conn) + len(idx), dtype=np.int64)
+        pos = offsets[:-1] + np.arange(len(idx))
+        out[pos] = np.diff(offsets)
+        mask = np.ones(len(out), dtype=bool)
+        mask[pos] = False
+        out[mask] = conn
+        return out
+
+
+# ----------------------------------------------------------------------------- periodic pair detection (numpy only)
+PER_TOL = 1e-3  # accepted residual: largest distance between the transformed side and the other side / bbox diagonal
+PER_AREA_TOL = 1e-3  # relative difference of the total areas of the two sides
+
+
+def rodrigues(u, ang):
+    """Rotation matrix about the unit vector u by ang (rad), right-handed (same convention as the backend)."""
+    u = np.asarray(u, dtype=float)
+    u = u / np.linalg.norm(u)
+    c, s = np.cos(ang), np.sin(ang)
+    C = 1.0 - c
+    return np.array([[c + u[0] * u[0] * C, u[0] * u[1] * C - u[2] * s, u[0] * u[2] * C + u[1] * s],
+                     [u[1] * u[0] * C + u[2] * s, c + u[1] * u[1] * C, u[1] * u[2] * C - u[0] * s],
+                     [u[2] * u[0] * C - u[1] * s, u[2] * u[1] * C + u[0] * s, c + u[2] * u[2] * C]])
+
+
+def spec_to_rt(spec):
+    """Periodic pair spec -> (R, t) with x_B = R x_A + t."""
+    if spec["kind"] == "rotational":
+        ax = np.asarray(spec["axis"], dtype=float)
+        if np.linalg.norm(ax) < 1e-12:
+            ax = np.array([0.0, 0.0, 1.0])
+        R = rodrigues(ax, np.radians(float(spec["angle"])))
+        o = np.asarray(spec["origin"], dtype=float)
+        return R, o - R @ o
+    return np.eye(3), np.asarray(spec["shift"], dtype=float)
+
+
+def rigid_to_axis(R, t):
+    """Rigid motion x -> R x + t as rotation about an axis: (unit axis, angle rad in [0, pi], pivot closest to the
+    origin, translation along the axis). Pure translations give (None, 0, None, t)."""
+    c = float(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0))
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / 2.0
+    s = float(np.linalg.norm(v))
+    theta = float(np.arctan2(s, c))
+    if theta < 1e-7:
+        return None, 0.0, None, np.asarray(t, dtype=float)
+    if s > 1e-9:
+        u = v / s
+    else:  # half turn
+        M = (R + np.eye(3)) / 2.0
+        k = int(np.argmax(np.diag(M)))
+        u = M[:, k] / np.linalg.norm(M[:, k])
+    along = float(t @ u)
+    p = np.linalg.lstsq(np.eye(3) - R, t - along * u, rcond=None)[0]
+    p = p - (p @ u) * u
+    return u, theta, p, along
+
+
+def _closest_on_tris(p, a, b, c):
+    """Closest points of p (n, 3) on the triangles (a, b, c) (n, 3 each)."""
+    ab, ac, ap = b - a, c - a, p - a
+    n = np.cross(ab, ac)
+    nn = (n * n).sum(1)
+    ok = nn > 1e-300
+    nns = np.where(ok, nn, 1.0)
+    s = (np.cross(ap, ac) * n).sum(1) / nns
+    t = (np.cross(ab, ap) * n).sum(1) / nns
+    inside = ok & (s >= 0) & (t >= 0) & (s + t <= 1)
+    q_in = a + s[:, None] * ab + t[:, None] * ac
+    bq = bd = None
+    for x, y in ((a, b), (b, c), (c, a)):
+        e = y - x
+        den = (e * e).sum(1)
+        u = np.clip(((p - x) * e).sum(1) / np.where(den > 0, den, 1.0), 0.0, 1.0)
+        q = x + e * u[:, None]
+        d = ((p - q) ** 2).sum(1)
+        if bq is None:
+            bq, bd = q, d
+        else:
+            m = d < bd
+            bq = np.where(m[:, None], q, bq)
+            bd = np.minimum(d, bd)
+    return np.where(inside[:, None], q_in, bq)
+
+
+class SideGeom:
+    """One side of a periodic pair: tessellation of its CAD faces with centroid, second moments, planar faces and
+    the point / triangle structures used to measure distances."""
+
+    def __init__(self, pts, tris, ftag, faces, diag, max_q=1200, max_anchor=2500):
+        faces = [int(f) for f in faces]
+        sel = np.isin(ftag, faces)
+        T = tris[sel]
+        F = ftag[sel]
+        used, inv = np.unique(T, return_inverse=True)
+        V = np.asarray(pts, dtype=float)[used]
+        T = inv.reshape(-1, 3)
+        self.empty = len(T) == 0
+        self.diag = diag
+        self.V, self.T = V, T
+        if self.empty:
+            return
+        a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+        self.ta, self.tb, self.tc = a, b, c
+        ar = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        cen = (a + b + c) / 3.0
+        self.cen, self.tri_area = cen, ar
+        self.area = float(ar.sum())
+        w = ar / max(self.area, 1e-300)
+        self.c = (w[:, None] * cen).sum(0)
+        C = np.zeros((3, 3))
+        for m in ((a + b) / 2, (b + c) / 2, (c + a) / 2):
+            d = m - self.c
+            C += (d * (w / 3.0)[:, None]).T @ d
+        self.cov = C
+        self.cen2 = (cen * cen).sum(1)
+        # triangle normals (winding) of the faces whose winding is consistent (no directed edge used twice)
+        nrm = np.cross(b - a, c - a)
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+        self.tn = nrm
+        self.tn_ok = np.zeros(len(T), dtype=bool)
+        nv = len(V) + 1
+        for f in faces:
+            m = np.flatnonzero(F == f)
+            if len(m) == 0:
+                continue
+            Tm = T[m]
+            de = np.concatenate([Tm[:, 0] * nv + Tm[:, 1], Tm[:, 1] * nv + Tm[:, 2], Tm[:, 2] * nv + Tm[:, 0]])
+            self.tn_ok[m] = len(np.unique(de)) == len(de)
+        # planar faces: (unit normal, offset n.x = d, area, face tag)
+        self.planes = []
+        for f in faces:
+            m = F == f
+            if not m.any():
+                continue
+            fv = np.unique(T[m])
+            P = V[fv]
+            fa = ar[m]
+            fc = (fa[:, None] * cen[m]).sum(0) / fa.sum()
+            lam, vec = np.linalg.eigh(np.cov((P - fc).T)) if len(P) > 3 else (np.zeros(3), np.eye(3))
+            n = vec[:, 0]
+            if len(P) > 3 and np.abs((P - fc) @ n).max() <= 1e-4 * diag:
+                self.planes.append((n / np.linalg.norm(n), float(n @ fc), float(fa.sum()), int(f)))
+        rng = np.random.default_rng(0)
+
+        def sub(P, k):
+            return P if len(P) <= k else P[np.sort(rng.choice(len(P), k, replace=False))]
+
+        self.q = sub(V, max_q)
+        self.q0 = sub(V, 100)
+        self.anchor = sub(np.vstack([V, cen]), max_anchor)
+
+    # distance of points to the triangulated surface
+    def dist(self, Q, thr=None, want_cp=False, k=10, want_idx=False):
+        Q = np.asarray(Q, dtype=float)
+        nT = len(self.ta)
+        k = min(k, nT)
+        d_out = np.empty(len(Q))
+        cp_out = np.empty((len(Q), 3)) if want_cp else None
+        id_out = np.zeros(len(Q), dtype=np.int64)
+        for i in range(0, len(Q), 256):
+            q = Q[i:i + 256]
+            D = (q * q).sum(1)[:, None] - 2.0 * (q @ self.cen.T) + self.cen2[None, :]
+            idx = np.argpartition(D, k - 1, axis=1)[:, :k] if k < nT else np.tile(np.arange(nT), (len(q), 1))
+            ii = idx.ravel()
+            qq = np.repeat(q, k, axis=0)
+            cp = _closest_on_tris(qq, self.ta[ii], self.tb[ii], self.tc[ii])
+            d = np.linalg.norm(qq - cp, axis=1).reshape(-1, k)
+            j = np.argmin(d, axis=1)
+            r = np.arange(len(q))
+            d_out[i:i + 256] = d[r, j]
+            id_out[i:i + 256] = idx[r, j]
+            if want_cp:
+                cp_out[i:i + 256] = cp.reshape(-1, k, 3)[r, j]
+        if thr is not None and nT > k:  # guard against a missed nearest triangle: exact search for the worst points
+            bad = np.flatnonzero(d_out > thr)
+            bad = bad[np.argsort(-d_out[bad])[:40]]
+            for i in bad:
+                qq = np.repeat(Q[i:i + 1], nT, axis=0)
+                cp = _closest_on_tris(qq, self.ta, self.tb, self.tc)
+                d = np.linalg.norm(qq - cp, axis=1)
+                j = int(np.argmin(d))
+                if d[j] < d_out[i]:
+                    d_out[i] = d[j]
+                    id_out[i] = j
+                    if want_cp:
+                        cp_out[i] = cp[j]
+        if want_idx:
+            return d_out, id_out
+        return (d_out, cp_out) if want_cp else d_out
+
+
+def _coarse(R, t, A, B):
+    X = A.q0 @ R.T + t
+    D = (X * X).sum(1)[:, None] - 2.0 * (X @ B.anchor.T) + (B.anchor * B.anchor).sum(1)[None, :]
+    return float(np.sqrt(max(D.min(1).mean(), 0.0)))
+
+
+def residual(R, t, A, B, thr=None):
+    """(max, rms) distance between A mapped by (R, t) and B, measured both ways (A->B and B->A)."""
+    d1 = B.dist(A.q @ R.T + t, thr)
+    Ri = R.T
+    d2 = A.dist((B.q - t) @ R, thr)  # = Ri (x - t)
+    return float(max(d1.max(), d2.max())), float(np.sqrt((np.mean(d1 ** 2) + np.mean(d2 ** 2)) / 2.0))
+
+
+def orientation_score(R, t, A, B, nmax=600):
+    """Fraction of the triangles of A (consistently wound faces only) whose normal, rotated by R, points opposite to
+    the normal of the nearest triangle of B (the matching B triangle must be consistently wound as well): in a
+    periodic pair the fluid lies on opposite sides, so outward normals map to opposite directions. None when no
+    winding is usable."""
+    idx = np.flatnonzero(A.tn_ok)
+    if len(idx) == 0 or not B.tn_ok.any():
+        return None
+    if len(idx) > nmax:
+        idx = idx[np.linspace(0, len(idx) - 1, nmax).astype(int)]
+    _, j = B.dist(A.cen[idx] @ R.T + t, want_idx=True)
+    use = B.tn_ok[j]
+    if not use.any():
+        return None
+    dots = ((A.tn[idx] @ R.T) * B.tn[j]).sum(1)[use]
+    return float(np.mean(dots < 0))
+
+
+def _kabsch(P, Q):
+    pm, qm = P.mean(0), Q.mean(0)
+    U, _, Vt = np.linalg.svd((P - pm).T @ (Q - qm))
+    d = np.sign(np.linalg.det(Vt.T @ U.T)) or 1.0
+    R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+    return R, qm - R @ pm
+
+
+def _icp(R, t, A, B, iters=12):
+    for _ in range(iters):
+        X = A.q @ R.T + t
+        d, cp = B.dist(X, want_cp=True)
+        keep = d <= np.percentile(d, 90)
+        Rn, tn = _kabsch(X[keep], cp[keep])
+        R, t = Rn @ R, Rn @ t + tn
+    return R, t
+
+
+def _nice_angle(theta_deg):
+    """(angle snapped to 360/N, N) when within 1e-3 deg of 360/N for an integer N in 2..360, else (angle, 0)."""
+    a = abs(theta_deg)
+    if a < 1e-9:
+        return theta_deg, 0
+    n = int(round(360.0 / a))
+    if 2 <= n <= 360 and abs(a - 360.0 / n) < 1e-3:
+        return float(np.sign(theta_deg) * 360.0 / n), n
+    return theta_deg, 0
+
+
+def _canonical(u, theta_deg, p, diag):
+    """Axis snapped to a coordinate axis (1e-6), sign chosen so that its largest component is positive, pivot closest
+    to the origin with tiny components set to zero."""
+    u = np.asarray(u, dtype=float)
+    u = u / np.linalg.norm(u)
+    for i in range(3):
+        e = np.zeros(3)
+        e[i] = 1.0
+        if np.abs(u - e).max() < 1e-6:
+            u = e
+        elif np.abs(u + e).max() < 1e-6:
+            u = -e
+    u = np.where(np.abs(u) < 1e-9, 0.0, u)
+    if u[int(np.argmax(np.abs(u)))] < 0:
+        u, theta_deg = -u, -theta_deg
+    p = np.asarray(p, dtype=float)
+    p = p - (p @ u) * u
+    p = np.where(np.abs(p) < 1e-5 * diag, 0.0, p)
+    return u, float(theta_deg), p
+
+
+def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
+    """Find the rigid motion (rotation about an axis, or translation) that maps side A onto side B.
+
+    Returns a dict: kind, origin, axis, angle (deg), n (sector count or 0), shift, res_max, res_rms, rel (res_max /
+    diagonal), ok, tried (number of candidates) and note."""
+    diag = A.diag
+    tol_abs = tol * diag
+    res = {"kind": "rotational", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 0.0, "n": 0,
+           "shift": [0.0, 0.0, 0.0], "res_max": float("inf"), "res_rms": float("inf"), "rel": float("inf"),
+           "ok": False, "tried": 0, "note": ""}
+    if A.empty or B.empty:
+        res["note"] = "bir tarafın yüzü yok"
+        return res
+    cA, cB = A.c, B.c
+    cands = {}  # key -> (R, t)
+
+    def add(R, t):
+        key = tuple(np.round(np.concatenate([R.ravel(), t / max(diag, 1e-300)]), 6))
+        cands.setdefault(key, (R, t))
+
+    add(np.eye(3), cB - cA)  # translation
+    # --- plane pairs: axis = intersection line, angle = angle between the planes (two senses)
+    axes = [np.eye(3)[i] for i in range(3)]
+    for nA, dA, aA, _ in A.planes:
+        for nB, dB, aB, _ in B.planes:
+            if abs(aA - aB) > 0.02 * max(aA, aB):
+                continue
+            cr = np.cross(nA, nB)
+            s = float(np.linalg.norm(cr))
+            if s < 1e-6:
+                continue
+            u = cr / s
+            c = float(nA @ nB)
+            p0 = ((dA - dB * c) * nA + (dB - dA * c) * nB) / (1.0 - c * c)
+            wA, wB = np.cross(u, nA), np.cross(u, nB)
+            a0 = float(np.arctan2(u @ np.cross(wA, wB), wA @ wB))
+            for al in (a0, a0 + np.pi):
+                R = rodrigues(u, al)
+                add(R, p0 - R @ p0)
+            axes.append(u)
+    # --- principal-axes alignment (rotation that maps the moment frame of A onto that of B)
+    lA, VA = np.linalg.eigh(A.cov)
+    lB, VB = np.linalg.eigh(B.cov)
+    gap = lambda l: min(l[1] - l[0], l[2] - l[1]) > 0.02 * max(l[2], 1e-300)  # noqa: E731
+    if gap(lA) and gap(lB):
+        for sg in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)):
+            R = VB @ np.diag(sg) @ VA.T
+            if np.linalg.det(R) < 0:
+                continue
+            add(R, cB - R @ cA)
+            u, th, _, _ = rigid_to_axis(R, cB - R @ cA)
+            if u is not None:
+                axes.append(u)
+    # --- candidate axes with the centroid-matching pivot and candidate angles
+    bc = np.array(getattr(A, "bbox_centre", (cA + cB) / 2.0))
+    nice = [360.0 / n for n in range(2, 25)]
+    for u in axes:
+        ests = []
+        for p0 in (np.zeros(3), bc):
+            dA = cA - p0
+            dB = cB - p0
+            dA = dA - (dA @ u) * u
+            dB = dB - (dB @ u) * u
+            if np.linalg.norm(dA) > 1e-3 * diag and np.linalg.norm(dB) > 1e-3 * diag:
+                ests.append(float(np.degrees(np.arctan2(u @ np.cross(dA, dB), dA @ dB))))
+        angs = set()
+        for e in ests:
+            angs.add(round(e, 9))
+            if abs(e) > 1.0:
+                for n in range(max(2, int(360 / abs(e)) - 2), min(360, int(360 / abs(e)) + 3) + 1):
+                    if abs(360.0 / n - abs(e)) < 3.0:
+                        angs.add(round(np.sign(e) * 360.0 / n, 9))
+        for a in nice:
+            angs.add(round(a, 9))
+            angs.add(round(-a, 9))
+        for a in hint_angles or ():
+            angs.add(round(a, 9))
+        for a in angs:
+            R = rodrigues(u, np.radians(a))
+            t = cB - R @ cA
+            if abs(t @ u) > 0.02 * diag:
+                continue
+            add(R, t - (t @ u) * u)
+    res["tried"] = len(cands)
+    # --- stage 1: coarse ranking, stage 2: exact residual of the best few
+    scored = sorted(((_coarse(R, t, A, B), key) for key, (R, t) in cands.items()), key=lambda x: x[0])
+    best, bkey = None, None
+    for _, key in scored[:10]:
+        R, t = cands[key]
+        mx, rms = residual(R, t, A, B, tol_abs)
+        if mx > tol_abs:
+            k = (1, 1, 0.0, mx)
+        else:  # valid: prefer the right sense (fluid on opposite sides), then the smallest rotation, then the residual
+            o = orientation_score(R, t, A, B)
+            _u, th_, _p, _al = rigid_to_axis(R, t)
+            k = (0, 1 if (o is not None and o < 0.5) else 0, round(float(np.degrees(th_)), 3), mx)
+        if bkey is None or k < bkey:
+            best, bkey = (mx, rms, R, t), k
+    mx, rms, R, t = best
+    if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves
+        try:
+            R2, t2 = _icp(R, t, A, B)
+            u2, th2, p2, _al = rigid_to_axis(R2, t2)
+            if u2 is not None:
+                R2 = rodrigues(u2, th2)
+                t2 = p2 - R2 @ p2
+            else:
+                R2 = np.eye(3)
+            mx2, rms2 = residual(R2, t2, A, B, tol_abs)
+            if mx2 < mx:
+                mx, rms, R, t = mx2, rms2, R2, t2
+        except np.linalg.LinAlgError:
+            pass
+    u, th, p, along = rigid_to_axis(R, t)
+    if u is None:
+        shift = np.where(np.abs(t) < 1e-5 * diag, 0.0, t)
+        mx2, rms2 = residual(np.eye(3), shift, A, B, tol_abs)
+        if mx2 <= mx + 1e-5 * diag:
+            mx, rms = mx2, rms2
+        res.update(kind="translational", shift=[float(x) for x in shift], res_max=mx, res_rms=rms)
+    else:
+        th_deg = float(np.degrees(th))
+        u, th_deg, p = _canonical(u, th_deg, p, diag)
+        ang, n = _nice_angle(th_deg)
+        Rn = rodrigues(u, np.radians(ang))
+        mx2, rms2 = residual(Rn, p - Rn @ p, A, B, tol_abs)
+        if mx2 <= mx * 1.25 + 1e-5 * diag:
+            mx, rms, th_deg = mx2, rms2, ang
+        else:
+            n = _nice_angle(th_deg)[1]
+        res.update(kind="rotational", origin=[float(x) for x in p], axis=[float(x) for x in u], angle=float(th_deg),
+                   n=int(n), res_max=mx, res_rms=rms)
+    res["rel"] = mx / diag
+    res["ok"] = mx <= tol_abs
+    if not res["ok"]:
+        res["note"] = (f"1. tarafı 2. tarafa model boyutunun {tol:g} katı içinde taşıyan bir rijit dönüşüm yok; "
+                       f"en iyi artık {mx:.4g} (sınır kutusu köşegeninin {res['rel']:.2g} katı)")
+    return res
+
+
+# ----------------------------------------------------------------------------- 3D view
+ZOOM_STEP = 1.15  # zoom factor per wheel notch (120 units of angleDelta)
+FAST_RENDER_MS = 40.0  # a full-quality frame slower than this -> coarse model while the camera moves
+FAST_MIN_CELLS = 20000  # small models are always drawn in full quality
+LOD_DIVISIONS = 64  # quadric-clustering bins along the longest bounding-box edge of the coarse model
+DECIMATE_DIVISIONS = 200  # bins of the permanent decimated display of a very large mesh (ViewerPrefs.max_draw_faces)
+LOD_MAX_BINS = 3_000_000  # clustering bins in total (memory of vtkQuadricClustering grows with them)
+BOX_MIN_PX = 5  # smaller rubber-band drags do nothing
+CLICK_PX = 3  # a left press/release closer than this is a click (face picking), not a rotation
+MOUSE_HELP = ("Sol sürükle: döndür   Sol tık: yüz seç (Ctrl: ekle/çıkar)   Orta sürükle veya Shift+Sol: kaydır   "
+              "Sağ sürükle: yakınlaştır   Tekerlek: imleçte yakınlaştır   Ctrl+Sağ sürükle veya Z sonra Sol sürükle: "
+              "kutu yakınlaştırma (sağa sürükle = yaklaş, sola = uzaklaş)   F: tümünü sığdır   Esc: kutu yakınlaştırmayı iptal")
+CAM_HISTORY = 50  # camera views kept for Previous / Next view
+
+
+def _qpos(ev):
+    """Widget position of a Qt mouse / wheel event as (x, y) floats, for every Qt 5 version."""
+    for name in ("position", "localPos", "posF", "pos"):
+        f = getattr(ev, name, None)
+        if f is not None:
+            p = f()
+            return float(p.x()), float(p.y())
+    return 0.0, 0.0
+
+
+class _VTKWidget(QVTKRenderWindowInteractor):
+    """QVTK widget whose mouse, wheel and key input is filtered by the Viewer first."""
+
+    def __init__(self, viewer, parent=None):
+        self._viewer = None
+        super().__init__(parent)
+        self._viewer = viewer
+
+    def mousePressEvent(self, ev):
+        if not self._viewer._mouse_press(ev):
+            super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if not self._viewer._mouse_move(ev):
+            super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if not self._viewer._mouse_release(ev):
+            super().mouseReleaseEvent(ev)
+
+    def wheelEvent(self, ev):
+        self._viewer._wheel(ev)
+
+    def keyPressEvent(self, ev):
+        if not self._viewer._key(ev):
+            super().keyPressEvent(ev)
+
+    def keyReleaseEvent(self, ev):
+        pass  # the VTK default key bindings (w, s, e, q, 3, p, ...) are not used
+
+
+class Viewer(QtWidgets.QFrame):
+    """3D view. Performance notes:
+    - geometry (points compacted to the displayed faces, cells) is uploaded only when the displayed set changes;
+      colour / selection changes update the colour array in place (set_colors);
+    - renders are coalesced (render() schedules one render for the next event-loop pass);
+    - while the camera moves, a large model whose full frame is slow is replaced by a coarse quadric-clustered
+      copy without edges (restored on release / shortly after the last wheel step);
+    - picking and zoom use a cell locator of the displayed faces, built lazily."""
+    facePicked = QtCore.pyqtSignal(int, bool)  # CAD face tag, ctrl pressed
+    contextPicked = QtCore.pyqtSignal(int, int, QtCore.QPoint)  # CAD face tag (-1: none), polygon id (-1), global pos
+    boxModeChanged = QtCore.pyqtSignal(bool)
+    cameraHistoryChanged = QtCore.pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.vtkw = _VTKWidget(self, self)
+        self.vtkw.setToolTip("")
+        lay.addWidget(self.vtkw)
+        self.rw = self.vtkw.GetRenderWindow()
+        self.rw.SetMultiSamples(0)  # 8x MSAA (VTK default) doubles the cost of every frame of a dense mesh
+        self.ren = vtk.vtkRenderer()
+        self.ren.SetUseDepthPeeling(False)
+        self.rw.AddRenderer(self.ren)
+        self.iren = self.rw.GetInteractor()
+        self.style = vtk.vtkInteractorStyleTrackballCamera()
+        self.iren.SetInteractorStyle(self.style)
+        self.mapper = vtk.vtkPolyDataMapper()
+        self.mapper.SetScalarModeToUseCellData()
+        self.mapper.SetColorModeToDirectScalars()
+        self.lod_mapper = vtk.vtkPolyDataMapper()
+        self.lod_mapper.SetScalarModeToUseCellData()
+        self.lod_mapper.SetColorModeToDirectScalars()
+        self.actor = vtk.vtkActor()
+        self.actor.SetMapper(self.mapper)
+        prop = self.actor.GetProperty()
+        prop.SetEdgeColor(*rgb01(_C.edge))
+        prop.SetLineWidth(1.0)
+        prop.SetInterpolationToFlat()
+        self.actor.VisibilityOff()
+        self.ren.AddActor(self.actor)
+        self.pd = None
+        self.cell_face = None
+        self.edges = False
+        self._colors = None  # numpy (n, 3) uint8 shared with the VTK colour array
+        self._carr = None
+        self._lod = None  # (cell ids of the coarse model, its colour array (numpy), VTK array) or None
+        self._locator = None
+        self.boi_actors = []
+        self.boi_visible = True
+        self.ov_actors = []  # overlays (periodic preview): never pickable
+        # rendering: coalesced requests, timing, fast mode while the camera moves
+        self._render_pending = False
+        self._render_timer = QtCore.QTimer(self, singleShot=True, interval=0)
+        self._render_timer.timeout.connect(self._do_render)
+        self._t_render = 0.0
+        self._fresh_upload = True
+        self.full_ms = 0.0  # wall time of the last full-quality frame (no upload)
+        self.last_ms = 0.0
+        self.fast = False
+        self.decimated = False  # very large set: only the decimated copy is rendered (set_polys(decimate=True))
+        self._wheel_timer = QtCore.QTimer(self, singleShot=True, interval=250)
+        self._wheel_timer.timeout.connect(self._fast_end)
+        self._wheel_timer.timeout.connect(self.push_camera)
+        self._loc_timer = QtCore.QTimer(self, singleShot=True, interval=400)
+        self._loc_timer.timeout.connect(self._get_locator)
+        self.rw.AddObserver("StartEvent", self._render_start)
+        self.rw.AddObserver("EndEvent", self._render_end)
+        self.style.AddObserver("StartInteractionEvent", lambda *_: self._fast_begin())
+        self.style.AddObserver("EndInteractionEvent", lambda *_: (self._fast_end(render=False), self.push_camera()))
+        # mouse state
+        self._left = None  # pending left press: (x, y, forwarded to VTK?)
+        self._right = None  # pending right press: a release without moving opens the context menu
+        self._box = None  # rubber band drag: (button, x0, y0)
+        self.box_mode = False
+        self.rubber = QtWidgets.QRubberBand(QtWidgets.QRubberBand.Rectangle)  # top level: drawn above the GL view
+        axes = vtk.vtkAxesActor()
+        axes.SetShaftTypeToCylinder()
+        axes.SetCylinderRadius(0.04)
+        axes.SetConeRadius(0.5)
+        for get in (axes.GetXAxisCaptionActor2D, axes.GetYAxisCaptionActor2D, axes.GetZAxisCaptionActor2D):
+            tp = get().GetCaptionTextProperty()
+            tp.ShadowOff()
+            tp.ItalicOff()
+            tp.SetBold(True)
+        self.axes = axes
+        self.marker = vtk.vtkOrientationMarkerWidget()
+        self.marker.SetOrientationMarker(axes)
+        self.marker.SetInteractor(self.iren)
+        self.marker.SetViewport(0.86, 0.0, 1.0, 0.2)  # bottom right, as in the reference workspace
+        self.marker.EnabledOn()
+        self.marker.InteractiveOff()
+        # text in the view (foreground colour): data caption top left, out-of-date notice top centre
+        self.caption = vtk.vtkTextActor()
+        self.caption.GetTextProperty().SetFontSize(14)
+        self.caption.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+        self.caption.SetPosition(0.01, 0.02)  # bottom left (axes triad: bottom right, notice: top centre)
+        self.caption.GetTextProperty().SetVerticalJustificationToBottom()
+        self.caption.SetPickable(False)
+        self.ren.AddViewProp(self.caption)
+        self.notice = vtk.vtkTextActor()
+        tp = self.notice.GetTextProperty()
+        tp.SetFontSize(15)
+        tp.SetBold(True)
+        tp.SetJustificationToCentered()
+        tp.SetVerticalJustificationToTop()
+        tp.SetColor(0.62, 0.30, 0.0)
+        tp.SetBackgroundColor(1.0, 0.95, 0.80)
+        tp.SetBackgroundOpacity(0.9)
+        tp.SetFrame(True)
+        tp.SetFrameColor(0.85, 0.65, 0.25)
+        self.notice.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+        self.notice.SetPosition(0.5, 0.955)
+        self.notice.SetPickable(False)
+        self.notice.VisibilityOff()
+        self.ren.AddViewProp(self.notice)
+        self.wireframe = False
+        self.opacity = 1.0
+        self._bg_texture = None
+        self.prefs = ViewerPrefs()
+        self.apply_prefs(self.prefs, render=False)
+        # camera history (Previous / Next view): states recorded when a camera change ends
+        self._cam_hist = []
+        self._cam_idx = -1
+        self._cam_restoring = False
+        self.iren.Initialize()
+
+    # ------------------------------------------------------------------ preferences / display modes
+    @staticmethod
+    def background_supported(style):
+        """(supported?, reason) of a background style with the installed VTK."""
+        r = vtk.vtkRenderer
+        if style in ("uniform", "vertical"):
+            return True, ""
+        if style == "horizontal" and (hasattr(r, "SetGradientMode") or hasattr(r, "SetTexturedBackground")):
+            return True, ""
+        if style == "diagonal" and hasattr(r, "SetTexturedBackground"):
+            return True, ""
+        return False, f"Bu VTK sürümü ({vtk.vtkVersion.GetVTKVersion()}) bu arka plan stilini çizemiyor."
+
+    def _gradient_texture(self, c1, c2):
+        """Diagonal gradient (c1 top left -> c2 bottom right) as a background texture (linear interpolation)."""
+        n = 64
+        y, x = np.mgrid[0:n, 0:n].astype(float)
+        t = (x + (n - 1 - y)) / (2.0 * (n - 1))  # image rows go bottom-up in VTK (row 0 = bottom): top left = 0
+        a, b = np.array(c1) * 255.0, np.array(c2) * 255.0
+        img = (a[None, None, :] * (1 - t[..., None]) + b[None, None, :] * t[..., None]).astype(np.uint8)
+        im = vtk.vtkImageData()
+        im.SetDimensions(n, n, 1)
+        arr = nps.numpy_to_vtk(img.reshape(-1, 3).copy(), deep=True)
+        arr.SetNumberOfComponents(3)
+        im.GetPointData().SetScalars(arr)
+        tex = vtk.vtkTexture()
+        tex.SetInputData(im)
+        tex.InterpolateOn()
+        tex.RepeatOff()
+        tex.EdgeClampOn()
+        return tex
+
+    def apply_prefs(self, p, render=True):
+        """Background, colours, line width, projection and axes from the user's preferences. The camera, the
+        displayed data, the opacity and the clipping state are not touched."""
+        self.prefs = p
+        c1, c2 = rgb01(p.bg1), rgb01(p.bg2)
+        ren = self.ren
+        style = p.bg_style if self.background_supported(p.bg_style)[0] else "vertical"
+        if hasattr(ren, "TexturedBackgroundOff"):
+            ren.TexturedBackgroundOff()
+        if style == "uniform":
+            ren.GradientBackgroundOff()
+            ren.SetBackground(*c1)
+        elif style == "vertical" or (style == "horizontal" and hasattr(ren, "SetGradientMode")):
+            ren.GradientBackgroundOn()
+            if hasattr(ren, "SetGradientMode"):
+                ren.SetGradientMode(ren.GradientModes.VTK_GRADIENT_VERTICAL if style == "vertical"
+                                    else ren.GradientModes.VTK_GRADIENT_HORIZONTAL)
+            if style == "vertical":  # Background = bottom, Background2 = top
+                ren.SetBackground(*c2)
+                ren.SetBackground2(*c1)
+            else:  # Background = left, Background2 = right
+                ren.SetBackground(*c1)
+                ren.SetBackground2(*c2)
+        else:  # diagonal (or horizontal without gradient modes): background texture
+            ren.GradientBackgroundOff()
+            if style == "horizontal":
+                self._bg_texture = self._gradient_texture_h(c1, c2)
+            else:
+                self._bg_texture = self._gradient_texture(c1, c2)
+            ren.SetBackgroundTexture(self._bg_texture)
+            ren.TexturedBackgroundOn()
+        self.applied_bg_style = style
+        prop = self.actor.GetProperty()
+        prop.SetEdgeColor(*rgb01(p.edge))
+        prop.SetLineWidth(float(p.edge_width))
+        if self.wireframe:
+            prop.SetColor(*rgb01(p.edge))
+        fg = rgb01(p.foreground)
+        self.caption.GetTextProperty().SetColor(*fg)
+        for get in (self.axes.GetXAxisCaptionActor2D, self.axes.GetYAxisCaptionActor2D, self.axes.GetZAxisCaptionActor2D):
+            get().GetCaptionTextProperty().SetColor(*fg)
+        self.set_projection(p.projection == "parallel", render=False)
+        self.marker.SetEnabled(1 if p.axes else 0)
+        if p.axes:
+            self.marker.InteractiveOff()
+        if render:
+            self.render()
+
+    def _gradient_texture_h(self, c1, c2):
+        n = 64
+        t = np.tile(np.linspace(0.0, 1.0, n), (n, 1))
+        a, b = np.array(c1) * 255.0, np.array(c2) * 255.0
+        img = (a[None, None, :] * (1 - t[..., None]) + b[None, None, :] * t[..., None]).astype(np.uint8)
+        im = vtk.vtkImageData()
+        im.SetDimensions(n, n, 1)
+        arr = nps.numpy_to_vtk(img.reshape(-1, 3).copy(), deep=True)
+        im.GetPointData().SetScalars(arr)
+        tex = vtk.vtkTexture()
+        tex.SetInputData(im)
+        tex.InterpolateOn()
+        tex.EdgeClampOn()
+        return tex
+
+    def set_projection(self, parallel, render=True):
+        cam = self.ren.GetActiveCamera()
+        parallel = bool(parallel)
+        if bool(cam.GetParallelProjection()) != parallel:
+            # keep the apparent size: parallel scale = half height of the view at the focal distance
+            d = cam.GetDistance()
+            if parallel:
+                cam.SetParallelScale(d * np.tan(np.radians(cam.GetViewAngle() / 2.0)))
+            cam.SetParallelProjection(parallel)
+            self.ren.ResetCameraClippingRange()
+        if render:
+            self.render()
+
+    def is_parallel(self):
+        return bool(self.ren.GetActiveCamera().GetParallelProjection())
+
+    def set_wireframe(self, on, render=True):
+        self.wireframe = bool(on)
+        prop = self.actor.GetProperty()
+        if self.wireframe:
+            prop.SetRepresentationToWireframe()
+        else:
+            prop.SetRepresentationToSurface()
+        if render:
+            self.render()
+
+    def set_opacity(self, alpha, render=True):
+        self.opacity = float(alpha)
+        self.actor.GetProperty().SetOpacity(self.opacity)
+        if render:
+            self.render()
+
+    def set_caption(self, text):
+        if self.caption.GetInput() != text:
+            self.caption.SetInput(text)
+            self.render()
+
+    def set_notice(self, text):
+        """Visible notice in the 3D view (e.g. the displayed volume mesh is out of date); '' hides it."""
+        vis = bool(text)
+        if self.notice.GetInput() != text or bool(self.notice.GetVisibility()) != vis:
+            self.notice.SetInput(text or " ")
+            self.notice.SetVisibility(vis)
+            self.render()
+
+    def screenshot(self, path, scale=1):
+        """PNG of the 3D view (the rendered image, at the window's device resolution)."""
+        self.rw.Render()
+        f = vtk.vtkWindowToImageFilter()
+        f.SetInput(self.rw)
+        f.SetScale(int(scale))
+        f.ReadFrontBufferOff()
+        f.Update()
+        w = vtk.vtkPNGWriter()
+        w.SetFileName(path)
+        w.SetInputConnection(f.GetOutputPort())
+        w.Write()
+        return path
+
+    # ------------------------------------------------------------------ camera history
+    def _cam_state(self):
+        cam = self.ren.GetActiveCamera()
+        return (cam.GetPosition(), cam.GetFocalPoint(), cam.GetViewUp(), cam.GetParallelScale(),
+                bool(cam.GetParallelProjection()), cam.GetViewAngle())
+
+    def push_camera(self):
+        if self._cam_restoring or self.pd is None:
+            return
+        st = self._cam_state()
+        flat = lambda c: np.concatenate([c[0], c[1], c[2], [c[3]]])  # noqa: E731
+        if self._cam_idx >= 0 and np.allclose(flat(st), flat(self._cam_hist[self._cam_idx])):
+            return
+        del self._cam_hist[self._cam_idx + 1:]
+        self._cam_hist.append(st)
+        if len(self._cam_hist) > CAM_HISTORY:
+            del self._cam_hist[0]
+        self._cam_idx = len(self._cam_hist) - 1
+        self.cameraHistoryChanged.emit()
+
+    def can_back(self):
+        return self._cam_idx > 0
+
+    def can_forward(self):
+        return 0 <= self._cam_idx < len(self._cam_hist) - 1
+
+    def camera_step(self, d):
+        k = self._cam_idx + d
+        if not 0 <= k < len(self._cam_hist):
+            return False
+        self._cam_idx = k
+        pos, fp, up, ps, par, va = self._cam_hist[k]
+        cam = self.ren.GetActiveCamera()
+        self._cam_restoring = True
+        try:
+            cam.SetPosition(*pos)
+            cam.SetFocalPoint(*fp)
+            cam.SetViewUp(*up)
+            cam.SetParallelScale(ps)
+            cam.SetParallelProjection(par)
+            cam.SetViewAngle(va)
+            self.ren.ResetCameraClippingRange()
+        finally:
+            self._cam_restoring = False
+        self.cameraHistoryChanged.emit()
+        self.render()
+        return True
+
+    # ------------------------------------------------------------------ data
+    def set_polys(self, pts, offsets, conn, colors, edges, cell_face=None, reset=False, decimate=False, normals=None,
+                  point_normals=None):
+        """New displayed geometry: polygons given by offsets (n+1) / connectivity into pts; colors (n, 3) uint8.
+        Only the points used by the polygons are uploaded. decimate=True: a very large set is shown only as its
+        quadric-clustered copy (no edges, no picking); the full polygons are not rendered. normals (n, 3): one normal
+        per polygon (cell normals: a polygon is shaded flat even when it is not planar); None: VTK's own shading.
+        point_normals (len(pts), 3): smooth (Phong) shading, as the CAD display model from OCC's triangulation has.
+        Returns the number of polygons actually drawn."""
+        conn = np.asarray(conn, dtype=np.int64)
+        used = np.zeros(len(pts), dtype=bool)
+        used[conn] = True
+        pn = point_normals
+        if used.all():
+            p = pts
+        else:
+            remap = np.cumsum(used) - 1
+            p, conn = pts[used], remap[conn]
+            pn = None if pn is None else pn[used]
+        pd = vtk.vtkPolyData()
+        vp = vtk.vtkPoints()
+        vp.SetData(nps.numpy_to_vtk(np.ascontiguousarray(p, dtype=np.float32), deep=True))
+        pd.SetPoints(vp)
+        ca = vtk.vtkCellArray()
+        ca.SetData(nps.numpy_to_vtkIdTypeArray(np.ascontiguousarray(offsets, dtype=np.int64), deep=True),
+                   nps.numpy_to_vtkIdTypeArray(np.ascontiguousarray(conn), deep=True))
+        pd.SetPolys(ca)
+        self._colors = np.ascontiguousarray(colors, dtype=np.uint8).copy()
+        self._carr = nps.numpy_to_vtk(self._colors, deep=False)
+        self._carr.SetName("colors")
+        pd.GetCellData().SetScalars(self._carr)
+        if normals is not None:
+            narr = nps.numpy_to_vtk(np.ascontiguousarray(normals, dtype=np.float32), deep=True)
+            narr.SetName("Normals")
+            pd.GetCellData().SetNormals(narr)
+        if pn is not None and normals is None:
+            parr = nps.numpy_to_vtk(np.ascontiguousarray(pn, dtype=np.float32), deep=True)
+            parr.SetName("Normals")
+            pd.GetPointData().SetNormals(parr)
+            self.actor.GetProperty().SetInterpolationToPhong()
+        else:
+            self.actor.GetProperty().SetInterpolationToFlat()
+        self.pd = pd
+        self.mapper.SetInputData(pd)
+        self.cell_face = None if cell_face is None else np.asarray(cell_face)
+        self._lod = None
+        self._locator = None
+        self._fresh_upload = True
+        self._loc_timer.start()
+        self.actor.SetMapper(self.mapper)
+        self.decimated = False
+        self.set_edges(edges, render=False)
+        if decimate:
+            self._build_lod(DECIMATE_DIVISIONS)
+            if self._lod:
+                self.decimated = True
+                self.actor.SetMapper(self.lod_mapper)
+                self.actor.GetProperty().SetEdgeVisibility(0)
+        self.actor.VisibilityOn()
+        if reset:
+            self.view("iso")
+        self.render()
+        return self.lod_mapper.GetInput().GetNumberOfCells() if self.decimated else pd.GetNumberOfCells()
+
+    def set_colors(self, colors):
+        """Recolour the displayed polygons (same count as the last set_polys); no geometry upload."""
+        if self._colors is None or len(colors) != len(self._colors):
+            return False
+        if not np.array_equal(self._colors, colors):
+            self._colors[:] = colors
+            self._carr.Modified()
+            if self._lod is not None:
+                cid, col, arr = self._lod
+                col[:] = self._colors[cid]
+                arr.Modified()
+            self.render()
+        return True
+
+    def set_edges(self, on, render=True):
+        self.edges = bool(on)
+        if not self.fast and not self.decimated:
+            self.actor.GetProperty().SetEdgeVisibility(1 if self.edges else 0)
+        if render:
+            self.render()
+
+    def n_cells(self):
+        return self.pd.GetNumberOfCells() if self.pd is not None and self.actor.GetVisibility() else 0
+
+    def set_boi(self, polys):
+        """Translucent bodies of influence (list of vtkPolyData); replaces the previous ones."""
+        if [a.GetMapper().GetInput() for a in self.boi_actors] == list(polys):
+            return self.set_boi_visible(self.boi_visible)
+        for a in self.boi_actors:
+            self.ren.RemoveActor(a)
+        self.boi_actors = []
+        for pd in polys:
+            m = vtk.vtkPolyDataMapper()
+            m.SetInputData(pd)
+            m.ScalarVisibilityOff()
+            a = vtk.vtkActor()
+            a.SetMapper(m)
+            a.GetProperty().SetColor(*COL_BOI)
+            a.GetProperty().SetOpacity(BOI_OPACITY)
+            a.GetProperty().SetLighting(False)
+            a.SetPickable(False)
+            a.SetVisibility(1 if self.boi_visible else 0)
+            self.ren.AddActor(a)
+            self.boi_actors.append(a)
+        self.render()
+
+    def set_overlay(self, items):
+        """Overlays drawn above the model; items = [(vtkPolyData, (r, g, b) 0..1, opacity, line width or 0)].
+        They are not pickable and replace the previous overlays."""
+        self.clear_overlay(render=False)
+        vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()  # overlay surfaces lie on the model
+        for pd, col, opacity, width in items:
+            m = vtk.vtkPolyDataMapper()
+            m.SetInputData(pd)
+            m.ScalarVisibilityOff()
+            if not width:  # surface lying exactly on the model: pull towards the camera against z-fighting
+                m.SetRelativeCoincidentTopologyPolygonOffsetParameters(-3.0, -3.0)
+            a = vtk.vtkActor()
+            a.SetMapper(m)
+            pr = a.GetProperty()
+            pr.SetColor(*col)
+            pr.SetOpacity(opacity)
+            pr.SetLighting(False)
+            if width:
+                pr.SetLineWidth(width)
+            a.SetPickable(False)
+            self.ren.AddActor(a)
+            self.ov_actors.append(a)
+        self.render()
+
+    def clear_overlay(self, render=True):
+        if not self.ov_actors:
+            return
+        for a in self.ov_actors:
+            self.ren.RemoveActor(a)
+        self.ov_actors = []
+        if render:
+            self.render()
+
+    def set_boi_visible(self, on):
+        self.boi_visible = bool(on)
+        for a in self.boi_actors:
+            a.SetVisibility(1 if on else 0)
+        self.render()
+
+    def clear(self):
+        self.actor.VisibilityOff()
+        self.cell_face = None
+        self.pd = self._colors = self._lod = self._locator = None
+        self.decimated = False
+        self.mapper.RemoveAllInputs()
+        self.lod_mapper.RemoveAllInputs()
+        self.render()
+
+    # ------------------------------------------------------------------ camera
+    def view(self, name):
+        cam = self.ren.GetActiveCamera()
+        d = {"iso": ((1, -1.2, 0.8), (0, 0, 1)), "+X": ((1, 0, 0), (0, 0, 1)), "-X": ((-1, 0, 0), (0, 0, 1)),
+             "+Y": ((0, 1, 0), (0, 0, 1)), "-Y": ((0, -1, 0), (0, 0, 1)), "+Z": ((0, 0, 1), (0, 1, 0)),
+             "-Z": ((0, 0, -1), (0, 1, 0))}[name]
+        cam.SetFocalPoint(0, 0, 0)
+        cam.SetPosition(*d[0])
+        cam.SetViewUp(*d[1])
+        self.ren.ResetCamera()
+        self.push_camera()
+        self.render()
+
+    def fit(self):
+        """Fit everything into the view, keeping the view direction."""
+        self.ren.ResetCamera()
+        self.push_camera()
+        self.render()
+
+    def _display(self, x, y):
+        """Qt widget coordinates -> VTK display coordinates (origin bottom left, device pixels)."""
+        s = self.vtkw._getPixelRatio()
+        return x * s, (self.vtkw.height() - y - 1) * s
+
+    def _to_world(self, x, y, z):
+        self.ren.SetDisplayPoint(x, y, z)
+        self.ren.DisplayToWorld()
+        w = self.ren.GetWorldPoint()
+        return np.array(w[:3]) / (w[3] if w[3] else 1.0)
+
+    def _to_display(self, p):
+        self.ren.SetWorldPoint(p[0], p[1], p[2], 1.0)
+        self.ren.WorldToDisplay()
+        return np.array(self.ren.GetDisplayPoint())
+
+    def _get_locator(self):
+        if self._locator is None and self.pd is not None and self.pd.GetNumberOfCells():
+            loc = vtk.vtkStaticCellLocator()
+            loc.SetDataSet(self.pd)
+            loc.BuildLocator()
+            self._locator = loc
+        return self._locator
+
+    def hit(self, x, y):
+        """(world point, cell id) of the nearest displayed polygon under display position (x, y), or None."""
+        if not self.actor.GetVisibility() or self.pd is None:
+            return None
+        loc = self._get_locator()
+        if loc is None:
+            return None
+        p1, p2 = self._to_world(x, y, 0.0), self._to_world(x, y, 1.0)
+        pts, ids = vtk.vtkPoints(), vtk.vtkIdList()
+        loc.IntersectWithLine(p1, p2, 0.0, pts, ids, None)  # all crossings; the nearest one is wanted
+        n = ids.GetNumberOfIds()
+        if n == 0:
+            return None
+        xyz = nps.vtk_to_numpy(pts.GetData()).astype(float)[:n]
+        k = int(np.argmin(((xyz - p1) ** 2).sum(1)))
+        return xyz[k], int(ids.GetId(k))
+
+    def world_at(self, x, y):
+        """World point under the display position: the geometry if there is any, else the focal plane.
+        Returns (point, hit?)."""
+        h = self.hit(x, y)
+        if h is not None:
+            return h[0], True
+        z = self._to_display(self.ren.GetActiveCamera().GetFocalPoint())[2]
+        return self._to_world(x, y, z), False
+
+    def _set_focus_depth(self, p):
+        """Rotation centre: the point of the view axis at the depth of p (does not change the image)."""
+        cam = self.ren.GetActiveCamera()
+        pos, fp = np.array(cam.GetPosition()), np.array(cam.GetFocalPoint())
+        d = fp - pos
+        n = np.linalg.norm(d)
+        if n <= 0:
+            return
+        d /= n
+        depth = float(np.dot(np.asarray(p) - pos, d))
+        if depth > 1e-9 * max(n, 1.0):
+            cam.SetFocalPoint(*(pos + depth * d))
+
+    def scale_about(self, p, factor):
+        """Magnify the view by factor keeping world point p at its screen position
+        (exact for every point at the depth of p, perspective and parallel projection)."""
+        cam = self.ren.GetActiveCamera()
+        p = np.asarray(p, dtype=float)
+        pos, fp = np.array(cam.GetPosition()), np.array(cam.GetFocalPoint())
+        if cam.GetParallelProjection():
+            d = fp - pos
+            d /= np.linalg.norm(d)
+            r = p - fp
+            shift = (r - np.dot(r, d) * d) * (1.0 - 1.0 / factor)  # lateral only: the camera keeps its distance
+            cam.SetFocalPoint(*(fp + shift))
+            cam.SetPosition(*(pos + shift))
+            cam.SetParallelScale(cam.GetParallelScale() / factor)
+        else:
+            cam.SetFocalPoint(*(p + (fp - p) / factor))
+            cam.SetPosition(*(p + (pos - p) / factor))
+        self.ren.ResetCameraClippingRange()
+
+    def zoom_at(self, x, y, factor):
+        """Zoom by factor (> 1 = in) about display position (x, y): the point under the cursor stays there."""
+        p, on_geometry = self.world_at(x, y)
+        self.scale_about(p, factor)
+        if on_geometry:
+            self._set_focus_depth(p)
+        self.render()
+
+    def box_zoom(self, x0, y0, x1, y1):
+        """Rubber-band zoom with display coordinates. x1 > x0: the box fills the view (zoom in);
+        x1 < x0: the whole view shrinks into the box (zoom out). Returns False for a too small box."""
+        bw, bh = abs(x1 - x0), abs(y1 - y0)
+        if bw < BOX_MIN_PX and bh < BOX_MIN_PX:
+            return False
+        W, H = self.rw.GetSize()
+        vp = self.ren.GetViewport()
+        W, H = W * (vp[2] - vp[0]), H * (vp[3] - vp[1])
+        r = max(bw / W, bh / H, 1e-4)
+        cb = np.array([(x0 + x1) / 2.0, (y0 + y1) / 2.0])
+        cv = np.array([W / 2.0, H / 2.0])
+        # depth: the geometry under the box (centre first, then a grid of samples closest to the centre)
+        hitp = None
+        samples = sorted(((cb[0] + bw * i / 6.0, cb[1] + bh * j / 6.0) for i in range(-2, 3) for j in range(-2, 3)),
+                         key=lambda q: (q[0] - cb[0]) ** 2 + (q[1] - cb[1]) ** 2)
+        for sx, sy in samples:
+            h = self.hit(sx, sy)
+            if h is not None:
+                hitp = h[0]
+                break
+        z = self._to_display(hitp if hitp is not None else self.ren.GetActiveCamera().GetFocalPoint())[2]
+        zoom_in = x1 >= x0
+        f = 1.0 / r if zoom_in else r
+        if abs(1.0 - f) < 1e-6:  # same size: pan only
+            a, b = (cb, cv) if zoom_in else (cv, cb)
+            shift = self._to_world(a[0], a[1], z) - self._to_world(b[0], b[1], z)
+            cam = self.ren.GetActiveCamera()
+            cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) + shift))
+            cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
+        else:
+            # screen mapping s -> cv + f (s - cb) (in) or cb + f (s - cv) (out) is a scaling about its fixed point
+            s = (cv - f * cb) / (1.0 - f) if zoom_in else (cb - f * cv) / (1.0 - f)
+            self.scale_about(self._to_world(s[0], s[1], z), f)
+        self.ren.ResetCameraClippingRange()
+        if hitp is not None:
+            self._set_focus_depth(hitp)
+        self.push_camera()
+        self.render()
+        return True
+
+    # ------------------------------------------------------------------ rendering
+    def render(self):
+        """Request a render; several requests in one event-loop pass give one frame."""
+        self._render_pending = True
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def render_now(self):
+        self.rw.Render()
+
+    def _do_render(self):
+        if self._render_pending:
+            self.rw.Render()
+
+    def _render_start(self, *_):
+        self._t_render = time.perf_counter()
+
+    def _render_end(self, *_):
+        self._render_pending = False
+        self.last_ms = 1000.0 * (time.perf_counter() - self._t_render)
+        if not self.fast and self.actor.GetVisibility():
+            if self._fresh_upload:
+                self._fresh_upload = False  # the first frame of new geometry includes the upload
+            else:
+                self.full_ms = self.last_ms
+
+    def _build_lod(self, divisions=LOD_DIVISIONS):
+        pd = self.pd
+        b = pd.GetBounds()
+        ext = np.array([b[1] - b[0], b[3] - b[2], b[5] - b[4]])
+        h = max(ext.max(), 1e-30) / divisions
+        div = np.maximum(2, np.ceil(ext / h).astype(int) + 1)
+        if div.prod() > LOD_MAX_BINS:
+            div = np.maximum(2, (div * (LOD_MAX_BINS / div.prod()) ** (1.0 / 3.0)).astype(int))
+        tmp = vtk.vtkPolyData()
+        tmp.SetPoints(pd.GetPoints())
+        tmp.SetPolys(pd.GetPolys())
+        cid = nps.numpy_to_vtkIdTypeArray(np.arange(pd.GetNumberOfCells(), dtype=np.int64), deep=True)
+        cid.SetName("cid")
+        tmp.GetCellData().AddArray(cid)
+        q = vtk.vtkQuadricClustering()
+        q.SetInputData(tmp)
+        q.AutoAdjustNumberOfDivisionsOff()
+        q.SetNumberOfDivisions(*[int(v) for v in div])
+        q.CopyCellDataOn()
+        q.Update()
+        out = vtk.vtkPolyData()
+        out.ShallowCopy(q.GetOutput())
+        ids = out.GetCellData().GetArray("cid")
+        if out.GetNumberOfCells() == 0 or ids is None:
+            self._lod = False
+            return
+        ids = nps.vtk_to_numpy(ids).copy()
+        col = self._colors[ids].copy()
+        arr = nps.numpy_to_vtk(col, deep=False)
+        arr.SetName("colors")
+        out.GetCellData().SetScalars(arr)
+        self._lod = (ids, col, arr)
+        self.lod_mapper.SetInputData(out)
+
+    def _fast_begin(self):
+        """Camera starts moving: draw a coarse copy if a full frame of this model is slow."""
+        if self.fast or self.decimated or self.pd is None or not self.actor.GetVisibility():
+            return
+        if self.pd.GetNumberOfCells() < FAST_MIN_CELLS or self.full_ms < FAST_RENDER_MS:
+            return
+        if self._lod is None:
+            self._build_lod()
+        self.fast = True
+        self.actor.GetProperty().SetEdgeVisibility(0)
+        if self._lod:
+            self.actor.SetMapper(self.lod_mapper)
+
+    def _fast_end(self, render=True):
+        """Camera stopped: full quality again (the interactor style renders itself after EndInteraction)."""
+        self._wheel_timer.stop()
+        if not self.fast:
+            return
+        self.fast = False
+        self.actor.SetMapper(self.mapper)
+        self.actor.GetProperty().SetEdgeVisibility(1 if self.edges else 0)
+        if render:
+            self.render()
+        else:
+            self._render_pending = True
+            self._render_timer.start()
+
+    # ------------------------------------------------------------------ mouse / keyboard
+    def set_box_mode(self, on):
+        on = bool(on)
+        if on != self.box_mode:
+            self.box_mode = on
+            self.vtkw.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+            self.boxModeChanged.emit(on)
+        if not on:
+            self._box_cancel()
+
+    def _box_cancel(self):
+        self._box = None
+        self.rubber.hide()
+
+    def _mouse_press(self, ev):
+        b, mods = ev.button(), ev.modifiers()
+        x, y = _qpos(ev)
+        if self._box is not None:
+            return True
+        if (b == Qt.LeftButton and self.box_mode) or (b == Qt.RightButton and mods & Qt.ControlModifier):
+            self._box = (b, x, y)
+            self.rubber.setGeometry(QtCore.QRect(self.vtkw.mapToGlobal(QtCore.QPoint(int(x), int(y))), QtCore.QSize()))
+            self.rubber.show()
+            return True
+        if b == Qt.LeftButton:
+            self._left = [x, y, False, mods]  # rotation starts only once the mouse really moves
+            return True
+        if b == Qt.RightButton:
+            self._right = [x, y, False, mods]  # VTK's right drag starts only once the mouse really moves
+            return True
+        return False
+
+    def _mouse_move(self, ev):
+        x, y = _qpos(ev)
+        if self._box is not None:
+            p0 = self.vtkw.mapToGlobal(QtCore.QPoint(int(self._box[1]), int(self._box[2])))
+            p1 = self.vtkw.mapToGlobal(QtCore.QPoint(int(x), int(y)))
+            self.rubber.setGeometry(QtCore.QRect(p0, p1).normalized())
+            return True
+        if self._right is not None and not self._right[2]:
+            if abs(x - self._right[0]) + abs(y - self._right[1]) <= CLICK_PX:
+                return True
+            self._right[2] = True
+            press = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(self._right[0], self._right[1]),
+                                      Qt.RightButton, Qt.RightButton, self._right[3])
+            QVTKRenderWindowInteractor.mousePressEvent(self.vtkw, press)
+            return False
+        if self._left is not None and not self._left[2]:
+            if abs(x - self._left[0]) + abs(y - self._left[1]) <= CLICK_PX:
+                return True
+            self._left[2] = True
+            press = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, QtCore.QPointF(self._left[0], self._left[1]),
+                                      Qt.LeftButton, Qt.LeftButton, self._left[3])
+            QVTKRenderWindowInteractor.mousePressEvent(self.vtkw, press)
+        return False
+
+    def _mouse_release(self, ev):
+        b = ev.button()
+        x, y = _qpos(ev)
+        if self._box is not None:
+            if b == self._box[0]:
+                _, x0, y0 = self._box
+                self._box_cancel()
+                d0, d1 = self._display(x0, y0), self._display(x, y)
+                if self.box_zoom(d0[0], d0[1], d1[0], d1[1]):
+                    self.set_box_mode(False)  # one-shot
+            return True
+        if b == Qt.RightButton and self._right is not None:
+            forwarded = self._right[2]
+            self._right = None
+            if forwarded:
+                return False  # VTK ends its right-drag interaction
+            tag, cid = -1, -1
+            if self.actor.GetVisibility() and self.pd is not None and not self.decimated:
+                h = self.hit(*self._display(x, y))
+                if h is not None:
+                    cid = h[1]
+                    if self.cell_face is not None and 0 <= cid < len(self.cell_face):
+                        tag = int(self.cell_face[cid])
+            self.contextPicked.emit(tag, cid, self.vtkw.mapToGlobal(QtCore.QPoint(int(x), int(y))))
+            return True
+        if b == Qt.LeftButton and self._left is not None:
+            forwarded = self._left[2]
+            self._left = None
+            if forwarded:
+                return False  # VTK ends the rotation
+            self._click(x, y, bool(ev.modifiers() & Qt.ControlModifier))
+            return True
+        return False
+
+    def _click(self, x, y, ctrl):
+        if self.cell_face is None or not self.actor.GetVisibility():
+            return
+        h = self.hit(*self._display(x, y))
+        if h is None:
+            return
+        cid = h[1]
+        if 0 <= cid < len(self.cell_face) and self.cell_face[cid] >= 0:
+            self.facePicked.emit(int(self.cell_face[cid]), ctrl)
+
+    def _wheel(self, ev):
+        d = ev.angleDelta().y() or ev.angleDelta().x()
+        if not d:
+            return
+        x, y = _qpos(ev)
+        self._fast_begin()
+        self._wheel_timer.start()
+        self.zoom_at(*self._display(x, y), ZOOM_STEP ** (d / 120.0))
+
+    def _key(self, ev):
+        k = ev.key()
+        if k == Qt.Key_Escape:
+            self.set_box_mode(False)
+        elif k == Qt.Key_Z and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            self.set_box_mode(not self.box_mode)
+        elif k in (Qt.Key_F, Qt.Key_R) and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            self.fit()
+        return True  # the VTK default keys (w, s, e, q, 3, p, ...) are not passed on
+
+
+# ----------------------------------------------------------------------------- main window
+class _AxisChoice(QtWidgets.QWidget):
+    """X / Y / Z radio buttons with the small QComboBox API used by the drawing code."""
+    currentIndexChanged = QtCore.pyqtSignal(int)
+
+    def __init__(self, labels, parent=None):
+        super().__init__(parent)
+        h = QtWidgets.QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        self.group = QtWidgets.QButtonGroup(self)
+        for i, t in enumerate(labels):
+            rb = QtWidgets.QRadioButton(t)
+            rb.setAccessibleName(f"Kesit normali {t}")
+            self.group.addButton(rb, i)
+            h.addWidget(rb)
+        self.group.button(0).setChecked(True)
+        self.group.buttonToggled.connect(self._toggled)
+
+    def _toggled(self, b, on):
+        if on:
+            self.currentIndexChanged.emit(self.group.id(b))
+
+    def currentIndex(self):
+        return self.group.checkedId()
+
+    def setCurrentIndex(self, i):
+        self.group.button(i).setChecked(True)
+
+    def count(self):
+        return len(self.group.buttons())
+
+    def setToolTip(self, t):
+        super().setToolTip(t)
+        for b in self.group.buttons():
+            b.setToolTip(t)
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        ensure_theme()
+        self.sz = Sizes()
+        self.setWindowIcon(icons.app_icon())
+        self.resize(1500, 920)
+        self.state = default_state()
+        self.project_file = ""
+        self.status = ["todo"] * len(TASKS)
+        self._rev = [0] * len(TASKS)  # parameter revision per task: bumped whenever its result becomes stale
+        self._shown_rev = {}  # data object id -> revision of its task when it was loaded (stale view notice)
+        self._fail_info = {}  # task -> short error summary of its last failed run
+        self.faces = {}  # tag -> {type, area, com, label}
+        self.named_selections = {}  # SCDOC: name -> face monikers
+        self.volumes = []
+        self.facevol = {}  # CAD face tag -> volume id (backend FACEVOL lines; empty = unknown)
+        self._boi_cache = {}  # BOI file name -> (pts, tris) from the backend tessellation
+        self._boi_pending = []  # BOI files waiting for their (asynchronous) tessellation
+        self.bbox = None
+        self.cad = None  # (pts, tris(n,3), face tags)
+        self.cad_normals = None  # point normals of the CAD display model (OCC triangulation): smooth shading
+        self.surf = None
+        self.mesh = None
+        self.mesh_invalid = False  # the displayed volume mesh did not pass the validity checks
+        self.selection = []
+        self.hidden_faces = set()  # CAD faces hidden one by one in the 3D view (display only)
+        self._draw_src = None  # data object, key and per-polygon zone/face of what the viewer shows
+        self._draw_key = None
+        self._draw_ids = None
+        self._draw_faces = None  # face label each drawn volume-mesh polygon stands for
+        self._redraw_timer = QtCore.QTimer(self, singleShot=True, interval=0)
+        self._redraw_timer.timeout.connect(lambda: self._redraw())
+        self._boi_pd = {}  # display cache of the bodies of influence
+        self._per_busy = False  # True while the periodic panel is filled by the program (no edit handling)
+        self._per_touched = False  # the transformation fields were edited by hand
+        self._per_hl = {}  # zone name -> colour of the periodic preview highlight
+        self._per_ov_key = None  # what the periodic overlay currently shows
+        self._per_res = None  # result of the last detection
+        self._side_cache = {}
+        self.proc = None
+        self._on_done = None
+        self._out = ""
+        self._job = None  # running backend job: {task, label, rev, t0, cleanup}
+        self._last_job = None
+        self._cancelled = False
+        self._loading = False  # widgets are being filled by the program: no stale marking
+        self._rule_targets = {}  # rule key -> [(widget or action, base tooltip)]
+        self._len_spins = []  # (spin box, label text) of lengths: unit suffix follows the CAD unit
+        self._opt_labels = {}  # option control -> its form label (greyed out together; pmgui.run_settings.effects)
+        self._opt_tips = {}  # option control -> its normal tooltip
+        self.prefs = ViewerPrefs.load()
+        self._loading = True
+        self._build_ui()
+        self._refresh_all()
+        self._loading = False
+        self.viewer.apply_prefs(self.prefs, render=False)
+        self.act["persp"].setChecked(self.prefs.projection != "parallel")
+        self.act["axes"].setChecked(self.prefs.axes)
+        self._update_title()
+        self._restore_ui_state()
+        self._apply_rules()
+
+    # ------------------------------------------------------------------ UI construction
+    def _build_ui(self):
+        sz = self.sz
+        self.viewer = Viewer()
+        self.viewer.facePicked.connect(self._picked)
+        self.viewer.contextPicked.connect(self._context_menu)
+        self.viewer.cameraHistoryChanged.connect(self._apply_rules)
+        self.viewer.setAccessibleName("3B görünüm")
+        self.console = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.console.setObjectName("console")
+        self.console.setMaximumBlockCount(5000)
+        self.console.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.console.setAccessibleName("Konsol")
+        self.backend = find_backend()
+        self._make_actions()
+        self._build_menus()
+        self.ribbon = self._build_ribbon()
+
+        # left: workflow / outline tabs
+        self.left_tabs = QtWidgets.QTabWidget()
+        self.left_tabs.setObjectName("leftTabs")
+        self.left_tabs.setDocumentMode(False)
+        self.left_tabs.addTab(self._build_workflow_tab(), "İş Akışı")
+        self.left_tabs.addTab(self._build_outline_tab(), "Ağaç")
+        self.left_tabs.setTabToolTip(0, "İş akışı (Workflow): görevler, durumları ve seçili görevin ayarları")
+        self.left_tabs.setTabToolTip(1, "Ağaç (Outline): sınır bölgeleri ve CAD yüzleri; görünürlük kutuları")
+        self.left_tabs.setMinimumWidth(sz.left_min)
+
+        # right: 3D view (with header) over the console (with header)
+        vf = QtWidgets.QFrame()
+        vl = QtWidgets.QVBoxLayout(vf)
+        vl.setContentsMargins(0, 0, 0, 0)
+        vl.setSpacing(0)
+        head = QtWidgets.QFrame()
+        head.setObjectName("viewHeader")
+        hl = QtWidgets.QHBoxLayout(head)
+        hl.setContentsMargins(sz.margin, 2, sz.margin, 2)
+        self.lbl_view_title = QtWidgets.QLabel("Ağ görünümü")
+        self.lbl_view_title.setObjectName("viewTitle")
+        self.lbl_stale = QtWidgets.QLabel("")
+        self.lbl_stale.setObjectName("staleChip")
+        self.lbl_stale.setVisible(False)
+        self.lbl_stale.setAccessibleName("Güncellik uyarısı")
+        hl.addWidget(self.lbl_view_title)
+        hl.addStretch(1)
+        hl.addWidget(self.lbl_stale)
+        head.setFixedHeight(sz.control_h)
+        vl.addWidget(head)
+        vl.addWidget(self.viewer, 1)
+        cf = QtWidgets.QFrame()
+        cl = QtWidgets.QVBoxLayout(cf)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        ch = QtWidgets.QFrame()
+        ch.setObjectName("consoleHeader")
+        chl = QtWidgets.QHBoxLayout(ch)
+        chl.setContentsMargins(sz.margin, 1, sz.margin, 1)
+        t = QtWidgets.QLabel("Konsol")
+        t.setObjectName("consoleTitle")
+        chl.addWidget(t)
+        chl.addStretch(1)
+        ch.setFixedHeight(sz.control_h - 4)
+        cl.addWidget(ch)
+        cl.addWidget(self.console, 1)
+        self.split_right = QtWidgets.QSplitter(Qt.Vertical)
+        self.split_right.setObjectName("splitRight")
+        self.split_right.addWidget(vf)
+        self.split_right.addWidget(cf)
+        self.split_right.setStretchFactor(0, 5)
+        self.split_right.setStretchFactor(1, 1)
+        self.split_right.setCollapsible(0, False)
+        self.split_right.setSizes([700, 190])
+        cf.setMinimumHeight(sz.control_h * 2)
+        vf.setMinimumSize(sz.em(12), sz.em(8))
+        self.split_main = QtWidgets.QSplitter(Qt.Horizontal)
+        self.split_main.setObjectName("splitMain")
+        self.split_main.addWidget(self.left_tabs)
+        self.split_main.addWidget(self.split_right)
+        self.split_main.setStretchFactor(0, 0)
+        self.split_main.setStretchFactor(1, 1)
+        self.split_main.setCollapsible(0, False)
+        self.split_main.setCollapsible(1, False)
+        central = QtWidgets.QWidget()
+        cv = QtWidgets.QVBoxLayout(central)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(0)
+        cv.addWidget(self.ribbon)
+        cv.addWidget(self.split_main, 1)
+        self.setCentralWidget(central)
+        self._default_split()
+
+        # status bar: job, elapsed time, cancel, stage progress, mouse hint
+        sb = self.statusBar()
+        self.lbl_job = QtWidgets.QLabel("")
+        self.lbl_job.setAccessibleName("İş durumu")
+        sb.addWidget(self.lbl_job)
+        self.btn_cancel_sb = QtWidgets.QToolButton()
+        self.btn_cancel_sb.setDefaultAction(self.act["cancel"])
+        self.btn_cancel_sb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_cancel_sb.setIconSize(QtCore.QSize(sz.icon, sz.icon))
+        sb.addPermanentWidget(self.btn_cancel_sb)
+        hint = QtWidgets.QLabel("Tekerlek: imleçte yakınlaştır | Ctrl+Sağ sürükle: kutu | F: sığdır")
+        hint.setObjectName("hint")
+        hint.setToolTip(MOUSE_HELP.replace("   ", "\n"))
+        sb.addPermanentWidget(hint)
+        self.progress = QtWidgets.QProgressBar(maximum=7, textVisible=False)
+        self.progress.setMaximumWidth(sz.em(9))
+        self.progress.setToolTip("Arka uç aşaması ([1]...[7])")
+        sb.addPermanentWidget(self.progress)
+        self.viewer.vtkw.setToolTip(MOUSE_HELP.replace("   ", "\n"))
+        self._job_timer = QtCore.QTimer(self, interval=1000)
+        self._job_timer.timeout.connect(self._job_tick)
+        self._watch_parameters()
+        self._set_tab_order()
+
+    def _default_split(self):
+        w = max(self.width(), 900)
+        left = max(self.sz.left_min, int(w * TOKENS.metrics.left_panel_frac))
+        self.split_main.setSizes([left, w - left])
+        self.split_left.setSizes([self.sz.em(13), self.sz.em(28)])
+
+    # --- actions, menus
+    def _bind(self, key, obj, tip=None):
+        """Register a widget / action under a rule key (enabled state + reason tooltip, see pmgui.rules)."""
+        base = obj.toolTip() if tip is None else tip
+        if tip is not None:
+            obj.setToolTip(tip)
+        self._rule_targets.setdefault(key, []).append((obj, base))
+        return obj
+
+    def _action(self, key, text, slot=None, rule=None, tip="", shortcut=None, icon=None, checkable=False):
+        a = QtWidgets.QAction(text, self)
+        if icon:
+            a.setIcon(icons.icon(icon))
+        if shortcut:
+            a.setShortcut(QtGui.QKeySequence(shortcut))
+            a.setShortcutContext(Qt.WindowShortcut)
+        a.setCheckable(checkable)
+        if slot is not None:
+            (a.toggled if checkable else a.triggered).connect(slot)
+        full_tip = tip or text.replace("&", "").replace("...", "")
+        if shortcut:
+            full_tip += f"  ({QtGui.QKeySequence(shortcut).toString(QtGui.QKeySequence.NativeText)})"
+        a.setToolTip(full_tip)
+        a.setStatusTip(tip)
+        self.addAction(a)  # shortcuts work wherever the focus is in the window
+        self.act[key] = a
+        self._bind(rule or key, a, full_tip)
+        return a
+
+    def _make_actions(self):
+        self.act = {}
+        A = self._action
+        A("new", "&Yeni proje", self._new_project, "file.new", "Boş bir proje başlat", "Ctrl+N")
+        A("open", "Proje &aç...", self._open_project, "file.open", "Kaydedilmiş bir polyMesher projesini (.json) aç",
+          QtGui.QKeySequence.Open, "open")
+        A("save", "&Kaydet", self._save_project, "file.save", "Projeyi kaydet", QtGui.QKeySequence.Save, "save")
+        A("saveas", "&Farklı kaydet...", lambda: self._save_project(True), "file.saveas", "Projeyi yeni bir dosyaya kaydet",
+          "Ctrl+Shift+S")
+        A("import", "Geometriyi &içe aktar", self._import_action, "file.import",
+          "Seçili geometri dosyasını içe aktar (Geometriyi İçe Aktar görevi)", "Ctrl+I", "import")
+        A("browse", "Geometri dosyası seç...", self._browse_and_show, "file.browse",
+          "STEP veya SpaceClaim (.scdoc) dosyası seç", None, "open")
+        A("convert", "SCDOC'u STEP'e dönüştür...", self._convert_scdoc_dialog, "file.convert",
+          "SpaceClaim belgesini bağımsız okuyucuyla STEP'e dönüştür")
+        A("backend", "Arka uç programını seç...", self._choose_backend, "file.backend",
+          "polyMesher arka uç (backend) yürütülebilir dosyasını seç")
+        A("screenshot", "Ekran görüntüsü kaydet (PNG)...", self._save_screenshot, "file.screenshot",
+          "3B görünümün görüntüsünü PNG olarak kaydet", "F12", "camera")
+        A("exit", "Çı&kış", self.close, "file.exit", "Programı kapat", "Ctrl+Q")
+        A("cancel", "İptal", self.cancel_job, "job.cancel", "Çalışan arka uç işini durdur; önceki geçerli sonuçlar korunur",
+          "Ctrl+Shift+K", "stop")
+        A("surface", "Yüzey ağını üret", self.generate_surface, "surface.run",
+          "Yüzey ağını üret (Generate the Surface Mesh)", "F5", "surface_mesh")
+        A("volume", "Hacim ağını üret", self.generate_volume, "volume.run",
+          "Hacim ağını üret (Generate the Volume Mesh)", "F6", "volume_mesh")
+        A("clear_sel", "Seçimi temizle", self._clear_selection, "sel.clear", "Seçili yüzleri bırak")
+        for i in range(len(TASKS)):
+            A(f"task{i}", f"{i + 1}. {TASKS_TR[i]}", lambda _=False, k=i: self._goto_task(k), "task.goto",
+              f"İş akışında '{TASKS_TR[i]}' görevine git", f"Ctrl+{i + 1}", "task_" + ["import", "zones", "periodic",
+                                                                                  "local", "surface", "layers",
+                                                                                  "volume"][i])
+        A("fit", "Sığdır", lambda: self.viewer.fit(), "view.fit", "Tüm modeli görünüme sığdır (bakış yönü korunur)",
+          "Ctrl+0", "fit")
+        A("iso", "İzometrik", lambda: self.viewer.view("iso"), "view.iso", "İzometrik görünüm ve sığdır", "Home", "iso")
+        for name in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
+            A("view" + name, name.replace("-", "−"), lambda _=False, n=name: self.viewer.view(n), "view.axis",
+              f"{name} yönünden bak")
+        A("prev", "Önceki görünüm", lambda: self.viewer.camera_step(-1), "view.prev", "Kamera geçmişinde geri git",
+          "Alt+Left", "back")
+        A("next", "Sonraki görünüm", lambda: self.viewer.camera_step(1), "view.next", "Kamera geçmişinde ileri git",
+          "Alt+Right", "forward")
+        A("persp", "Perspektif", self._set_perspective, "view.projection",
+          "İşaretli: perspektif; işaretsiz: ortografik (paralel) izdüşüm", "Ctrl+P", "perspective", checkable=True)
+        A("axes", "Eksen üçlüsü", self._set_axes, "view.axes", "Sağ alttaki eksen üçlüsünü göster / gizle",
+          checkable=True)
+        A("prefs", "Tercihler...", self._show_prefs, "view.prefs",
+          "Görünüm tercihleri: arka plan, renkler, çizgi kalınlığı, izdüşüm", "Ctrl+,", "prefs")
+        A("select", "Seç", None, "mouse.select", "Fare: sol tık yüz seçer, sol sürükle döndürür", None, "select",
+          checkable=True)
+        self.act["select"].triggered.connect(lambda _=False: (self.viewer.set_box_mode(False),
+                                                              self.act["select"].setChecked(True)))
+        self.act_box = A("box", "Kutu yakınlaştırma", None, "mouse.box",
+                         "Kutu yakınlaştırma (3B görünümde Z tuşu veya her zaman Ctrl + sağ sürükle): sol tuşla "
+                         "dikdörtgen çizin.\nSağa sürükle: kutuya yaklaş. Sola sürükle: uzaklaş (görünüm kutuya küçülür). "
+                         "Her tıklamada bir yakınlaştırma; Esc iptal eder.", None, "boxzoom", checkable=True)
+        self.act_box.toggled.connect(self.viewer.set_box_mode)
+        self.viewer.boxModeChanged.connect(self.act_box.setChecked)
+        self.viewer.boxModeChanged.connect(lambda on: self.act["select"].setChecked(not on))
+        self.act["select"].setChecked(True)
+        A("hide", "Gizle", self._vis_hide, "vis.hide", "Seçili yüzlerin bölgelerini (veya Ağaç'ta seçili bölgeyi) gizle",
+          "Ctrl+H", "hide")
+        A("isolate", "Yalnız seçiliyi göster", self._vis_isolate, "vis.isolate",
+          "Seçili bölge(ler) dışındaki tüm bölgeleri gizle", "Ctrl+Shift+H", "isolate")
+        A("showall", "Tümünü göster", self._vis_show_all, "vis.showall", "Gizlenmiş tüm bölgeleri göster",
+          "Ctrl+Alt+H", "show")
+        A("hideface", "Yüzü gizle", self._face_hide, "vis.hideface",
+          "Seçili yüzleri gizle (yalnız görüntü; bölgeler ve ağ değişmez). 3B görünümde sağ tık: tıklanan yüz", "H", "hide")
+        A("isolateface", "Yalnız seçili yüzleri göster", self._face_isolate, "vis.isolateface",
+          "Seçili yüzler dışındaki tüm yüzleri gizle (yalnız görüntü)", "Shift+H", "isolate")
+        A("showfaces", "Tüm yüzleri göster", self._face_show_all, "vis.showfaces", "Gizlenmiş tüm yüzleri göster",
+          "Alt+H", "show")
+        A("edges", "Ağ kenarları", None, "disp.edges", "Ağ kenarlarını çiz (yüzey + kenar)", None, "edges",
+          checkable=True)
+        A("wire", "Tel kafes", None, "disp.wire", "Tel kafes (wireframe) gösterimi", None, "wire", checkable=True)
+        A("transp", "Saydam", None, "disp.transparent", "Modeli yarı saydam çiz", None, "transparent", checkable=True)
+        A("planar_merge", "Bölünmüş yüzleri birleşik göster", self._planar_merge_toggled, "disp.planar",
+          "Hacim ağında düzlemsellik (PLANAR) aşamasının köşegenlerle böldüğü yüzleri tek, düz bir çokgen olarak "
+          "göster: parçalar arasındaki köşegen kenarları çizilmez, yüz tek normal ile düz gölgelenir. Yalnız "
+          "görüntüdür; ağ dosyaları değişmez. Vaka klasöründe duzlem_parcalar.json yoksa etkisi yoktur.",
+          checkable=True)
+        self.act["planar_merge"].setChecked(True)
+        # INTEGRATION POINTS (next slices): these actions exist, are shown in the Mesh menu / ribbon and are disabled
+        # by pmgui.rules (keys mesh.check, mesh.quality, mesh.undo, mesh.revisions, report.quality, bounds.ranges)
+        # with the reason NEXT_SLICE. To enable one: connect a slot here (e.g. act["quality"] -> a dialog built on
+        # pmgui.quality's registry, act["undo"] / act["revisions"] -> pmgui.revisions) and give its rule in
+        # pmgui/rules.py a real condition (e.g. has_mesh).
+        nxt = rules.NEXT_SLICE
+        A("check", "Ağ kontrolü (Mesh Check)", None, "mesh.check", "Topoloji / geometri kontrolü. " + nxt, None, "check")
+        A("quality", "Kalite (Quality)", None, "mesh.quality", "Yüzey/hacim kalite ölçümü ve histogram. " + nxt, None,
+          "quality")
+        A("undo", "Geri al", None, "mesh.undo", "Önceki geçerli ağ revizyonunu geri yükle. " + nxt, None, "undo")
+        A("revisions", "Revizyonlar...", None, "mesh.revisions", "Ağ revizyon geçmişi. " + nxt, None, "history")
+        A("report_quality", "Kalite raporu (CSV/JSON)...", None, "report.quality", "Kalite raporu dışa aktarma. " + nxt)
+        A("bounds", "Sınır aralıkları", None, "bounds.ranges", "X/Y/Z aralığıyla görüntü sınırlama (Bounds). " + nxt,
+          None, "bounds")
+        A("fault", "Hataya dayanıklı ağ (Fault-tolerant Meshing)", None, "workflow.fault_tolerant",
+          rules.FAULT_TOLERANT)
+        A("report_mesh", "Hacim ağı raporu", self._show_mesh_report, "report.mesh",
+          "Son hacim ağının arka uç kalite raporunu göster")
+        A("save_console", "Konsolu kaydet...", self._save_console, "report.console", "Konsol metnini dosyaya kaydet")
+        A("shortcuts", "Kısayollar", self._show_shortcuts, "help", "Klavye kısayolları listesi", "F1", "help")
+        A("mouse_help", "Fare kullanımı", lambda: self._info("Fare kullanımı", MOUSE_HELP.replace("   ", "\n")), "help",
+          "3B görünümde fare ve tuş kullanımı")
+        A("about", "Hakkında", self._show_about, "help", f"{APP_NAME} hakkında")
+
+    def _build_menus(self):
+        mb = self.menuBar()
+        mb.setObjectName("menubar")
+        a = self.act
+        m = mb.addMenu("&Dosya")
+        for k in ("new", "open", "save", "saveas", None, "browse", "import", "convert", "backend", None, "screenshot",
+                  None, "exit"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+        m = mb.addMenu("&Sınır")
+        for k in ("task1", "task2", None, "clear_sel", None, "bounds"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+        m = mb.addMenu("&Mesh")
+        for k in ("task0", "task3", "surface", "task5", "volume", "cancel", None, "check", "quality", "undo", "revisions",
+                  None, "fault"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+        m = mb.addMenu("&Görünüm")
+        for k in ("fit", "iso"):
+            m.addAction(a[k])
+        sub = m.addMenu("Bakış yönü")
+        for n in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
+            sub.addAction(a["view" + n])
+        for k in ("prev", "next", None, "persp", "axes", None, "select", "box", None, "edges", "wire", "transp",
+                  "planar_merge", None, "hide", "isolate", "showall", None, "hideface", "isolateface", "showfaces", None,
+                  "prefs"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+        m = mb.addMenu("&Rapor")
+        for k in ("report_mesh", "save_console", None, "report_quality"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+        m = mb.addMenu("&Yardım")
+        for k in ("shortcuts", "mouse_help", None, "about"):
+            m.addSeparator() if k is None else m.addAction(a[k])
+
+    def _build_ribbon(self):
+        sz = self.sz
+        rb = Ribbon(sz)
+        a = self.act
+        B = lambda key, large=False, text=None: ribbon_button(a[key], sz, large, text)  # noqa: E731
+        g = rb.add_group("Dosya")
+        g.add(B("open", True, "Aç"), 0, 0, 3, 1)
+        g.add(B("save", True, "Kaydet"), 0, 1, 3, 1)
+        g.add(B("import", True, "İçe aktar"), 0, 2, 3, 1)
+        g = rb.add_group("Mesh")
+        g.add(B("check", True, "Kontrol"), 0, 0, 3, 1)
+        g.add(B("quality", True, "Kalite"), 0, 1, 3, 1)
+        g.add(B("undo", False, "Geri al"), 0, 2)
+        g.add(B("revisions", False, "Revizyonlar"), 1, 2)
+        g = rb.add_group("Sınırlar")
+        g.add(B("bounds", True, "Aralıklar"), 0, 0, 3, 1)
+        g = rb.add_group("Kesit Düzlemleri")
+        self.clip_box = QtWidgets.QCheckBox("Kesit düzlemi")
+        self.clip_box.setAccessibleName("Kesit düzlemi ekle")
+        self.clip_flip = QtWidgets.QCheckBox("Ters çevir")
+        self.clip_flip.setAccessibleName("Kesit yönünü ters çevir")
+        self.clip_slider = QtWidgets.QSlider(Qt.Horizontal, minimum=0, maximum=100, value=50)
+        self.clip_slider.setMinimumWidth(sz.em(8))
+        self.clip_slider.setAccessibleName("Kesit konumu")
+        self.clip_axis = _AxisChoice(["X", "Y", "Z"])
+        self.clip_pos = QtWidgets.QLabel("50 %")
+        self.clip_pos.setMinimumWidth(sz.char_w * 6)
+        self.clip_slider.valueChanged.connect(lambda v: self.clip_pos.setText(f"{v} %"))
+        bl, br = QtWidgets.QToolButton(text="◀"), QtWidgets.QToolButton(text="▶")
+        for b, d in ((bl, -1), (br, 1)):
+            b.setObjectName("ribbonButton")
+            b.setAutoRaise(True)
+            b.setFixedHeight(sz.control_h)
+            b.setAutoRepeat(True)
+            b.clicked.connect(lambda _=False, d=d: self.clip_slider.setValue(self.clip_slider.value() + d))
+            b.setAccessibleName("Kesiti kaydır " + ("geri" if d < 0 else "ileri"))
+        self.btn_clip_dec, self.btn_clip_inc = bl, br
+        g.add(self.clip_box, 0, 0, 1, 2)
+        g.add(self.clip_flip, 0, 2, 1, 2)
+        g.add(bl, 1, 0)
+        g.add(self.clip_slider, 1, 1, 1, 2)
+        g.add(br, 1, 3)
+        g.add(self.clip_pos, 1, 4)
+        g.add(self.clip_axis, 2, 0, 1, 4)
+        self._bind("clip.enable", self.clip_box, "Hacim ağını bir düzlemle kes: düzlemin bir tarafındaki hücreler "
+                                                 "gösterilir (crinkle cut, hücreler bölünmez)")
+        for w, tip in ((self.clip_flip, "Gösterilen tarafı değiştir"), (self.clip_slider, "Düzlemin konumu: sınır kutusunun %0-%100'ü"),
+                       (bl, "Düzlemi %1 geri kaydır"), (br, "Düzlemi %1 ileri kaydır"),
+                       (self.clip_axis, "Kesit düzleminin normali (X, Y veya Z)")):
+            self._bind("clip.controls", w, tip)
+        # clip changes are coalesced: one redraw per event-loop pass however fast the slider moves
+        self.clip_box.toggled.connect(self._schedule_redraw)
+        self.clip_box.toggled.connect(lambda *_: self._apply_rules())
+        self.clip_axis.currentIndexChanged.connect(self._schedule_redraw)
+        self.clip_slider.valueChanged.connect(self._schedule_redraw)
+        self.clip_flip.toggled.connect(self._schedule_redraw)
+        g = rb.add_group("Fare")
+        g.add(B("select", False, "Seç"), 0, 0)
+        g.add(B("box", False, "Kutu zoom"), 1, 0)
+        g.add(B("clear_sel", False, "Seçimi temizle"), 2, 0)
+        g = rb.add_group("Görünüm")
+        g.add(B("fit", False, "Sığdır"), 0, 0)
+        g.add(B("iso", False, "İzometrik"), 1, 0)
+        g.add(B("persp", False, "Perspektif"), 2, 0)
+        for k, n in enumerate(("+X", "+Y", "+Z", "-X", "-Y", "-Z")):
+            b = B("view" + n, False)
+            b.setMinimumWidth(max(sz.control_h + 6, b.sizeHint().width()))
+            g.add(b, k // 3, 1 + k % 3)
+        g.add(B("prefs", False, "Tercihler"), 2, 1, 1, 3)
+        g.add(B("prev", False, "Önceki"), 0, 4)
+        g.add(B("next", False, "Sonraki"), 1, 4)
+        g.add(B("screenshot", False, "Görüntü"), 2, 4)
+        g = rb.add_group("Gösterim")
+        self.display_mode = QtWidgets.QComboBox()
+        self.display_mode.addItems(["Geometri", "Yüzey ağı", "Hacim ağı"])
+        self.display_mode.setAccessibleName("Gösterilen veri")
+        self.display_mode.setToolTip("3B görünümde gösterilen veri ürünü: CAD geometrisi, üretilen yüzey ağı veya "
+                                     "hacim ağı (dış yüzeyi / kesit)")
+        self.display_mode.currentIndexChanged.connect(lambda *_: self._redraw())
+        self.chk_edges = QtWidgets.QCheckBox("Ağ kenarları", checked=True)
+        self.chk_edges.setAccessibleName("Ağ kenarlarını göster")
+        self.chk_edges.toggled.connect(lambda on: self.viewer.set_edges(on and self._edges_allowed()))
+        self.chk_wire = QtWidgets.QCheckBox("Tel kafes")
+        self.chk_wire.setAccessibleName("Tel kafes gösterimi")
+        self.chk_wire.toggled.connect(lambda on: self.viewer.set_wireframe(on))
+        self.chk_transp = QtWidgets.QCheckBox("Saydam")
+        self.chk_transp.setAccessibleName("Saydam gösterim")
+        self.chk_transp.toggled.connect(lambda on: self.viewer.set_opacity(0.45 if on else 1.0))
+        self.chk_boi = QtWidgets.QCheckBox("Etki gövdeleri", checked=True)
+        self.chk_boi.setAccessibleName("Etki gövdelerini göster")
+        self.chk_boi.toggled.connect(lambda on: self.viewer.set_boi_visible(on))
+        for chk, key in ((self.chk_edges, "edges"), (self.chk_wire, "wire"), (self.chk_transp, "transp")):
+            act = a[key]
+            act.setChecked(chk.isChecked())
+            act.toggled.connect(chk.setChecked)
+            chk.toggled.connect(act.setChecked)
+        lab = QtWidgets.QLabel("Veri")
+        lab.setBuddy(self.display_mode)
+        g.add(lab, 0, 0)
+        g.add(self.display_mode, 0, 1)
+        g.add(self.chk_edges, 1, 0)
+        g.add(self.chk_wire, 1, 1)
+        g.add(self.chk_transp, 2, 0)
+        g.add(self.chk_boi, 2, 1)
+        self._bind("disp.mode", self.display_mode)
+        self._bind("disp.edges", self.chk_edges, "Ağ kenarlarını çiz (yüzey + kenar gösterimi)")
+        self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
+        self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
+        self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
+        g = rb.add_group("Görünürlük")
+        g.add(B("hide", False, "Gizle"), 0, 0)
+        g.add(B("isolate", False, "Yalnız seçili"), 1, 0)
+        g.add(B("showall", False, "Tümünü göster"), 2, 0)
+        g.add(B("hideface", False, "Yüzü gizle"), 0, 1)
+        g.add(B("isolateface", False, "Yalnız seçili yüzler"), 1, 1)
+        g.add(B("showfaces", False, "Tüm yüzler"), 2, 1)
+        return rb
+
+    # --- left panel
+    def _build_workflow_tab(self):
+        sz = self.sz
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(4)
+        top = QtWidgets.QHBoxLayout()
+        top.setContentsMargins(4, 0, 4, 0)
+        self.cb_workflow = QtWidgets.QComboBox()
+        model = QtGui.QStandardItemModel(self.cb_workflow)
+        it = QtGui.QStandardItem("Su Geçirmez Geometri (Watertight Geometry)")
+        it.setToolTip("Kapalı, su geçirmez CAD katılarından iş akışı: içe aktarma, bölgeler, yüzey ağı, sınır tabakaları, "
+                      "hacim ağı.")
+        model.appendRow(it)
+        it = QtGui.QStandardItem("Hataya Dayanıklı Ağ (Fault-tolerant) - desteklenmiyor")
+        it.setEnabled(False)
+        it.setToolTip(rules.FAULT_TOLERANT)
+        model.appendRow(it)
+        self.cb_workflow.setModel(model)
+        self.cb_workflow.setCurrentIndex(0)
+        self.cb_workflow.setAccessibleName("İş akışı türü")
+        self.cb_workflow.setToolTip("İş akışı türü. Bu ürün Su Geçirmez Geometri (Watertight Geometry) akışını uygular; "
+                                    "Hataya Dayanıklı Ağ desteklenmez.")
+        top.addWidget(self.cb_workflow, 1)
+        for key in ("open", "save"):
+            b = QtWidgets.QToolButton()
+            b.setDefaultAction(self.act[key])
+            b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
+            b.setFixedSize(max(sz.control_h, b.minimumSizeHint().width()), max(sz.control_h, b.minimumSizeHint().height()))
+            top.addWidget(b)
+        v.addLayout(top)
+        self.task_list = WorkflowTree(sz)
+        self.task_list.currentRowChanged.connect(self._task_changed)
+        self.task_list.childSelected.connect(self._task_child_selected)
+        self.task_list.setMinimumHeight(sz.em(7))
+        # task panel: title, scrolled settings, action row pinned below (never scrolled away)
+        panel = QtWidgets.QWidget()
+        panel.setObjectName("taskPanel")
+        pv = QtWidgets.QVBoxLayout(panel)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(0)
+        self.lbl_task_title = QtWidgets.QLabel("")
+        self.lbl_task_title.setObjectName("taskTitle")
+        self.lbl_task_title.setWordWrap(True)
+        pv.addWidget(self.lbl_task_title)
+        self.stack = QtWidgets.QStackedWidget()
+        self.action_stack = QtWidgets.QStackedWidget()
+        self._rows = []
+        builders = (self._panel_import, self._panel_zones, self._panel_periodic, self._panel_local,
+                    self._panel_surface, self._panel_layers, self._panel_volume)
+        for i, build in enumerate(builders):
+            row = QtWidgets.QFrame()
+            row.setObjectName("actionRow")
+            rl = QtWidgets.QHBoxLayout(row)
+            rl.setContentsMargins(sz.margin, sz.margin, sz.margin, sz.margin)
+            rl.setSpacing(sz.spacing)
+            self._rows.append(rl)
+            page = QtWidgets.QWidget()
+            page.setObjectName("taskPage")
+            build(page)
+            page.layout().setContentsMargins(sz.margin + 2, sz.margin, sz.margin + 2, sz.margin)
+            rl.addStretch(1)
+            sc = QtWidgets.QScrollArea()
+            sc.setObjectName("taskScroll")
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            sc.setWidget(page)
+            self.stack.addWidget(sc)
+            self.action_stack.addWidget(row)
+        self.action_stack.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self.action_stack.setFixedHeight(sz.control_h + 2 * sz.margin + 2)
+        pv.addWidget(self.stack, 1)
+        pv.addWidget(self.action_stack)
+        self.split_left = QtWidgets.QSplitter(Qt.Vertical)
+        self.split_left.setObjectName("splitLeft")
+        self.split_left.addWidget(self.task_list)
+        self.split_left.addWidget(panel)
+        self.split_left.setCollapsible(0, False)
+        self.split_left.setCollapsible(1, False)
+        self.split_left.setStretchFactor(1, 1)
+        panel.setMinimumHeight(self.action_stack.height() + sz.control_h * 3)
+        v.addWidget(self.split_left, 1)
+        return w
+
+    def _row_button(self, task, text, slot, rule, tip, primary=False, name=None):
+        b = QtWidgets.QPushButton(text)
+        if primary:
+            b.setObjectName("primary")
+            b.setDefault(False)
+        b.setAccessibleName(name or text)
+        if slot is not None:
+            b.clicked.connect(lambda _=False: slot())
+        rl = self._rows[task]
+        rl.insertWidget(rl.count(), b) if not primary else rl.insertWidget(0, b)
+        self._bind(rule, b, tip)
+        return b
+
+    def _row_action(self, task, key, text):
+        """Push button in a task's action row bound to an existing action (same rule, same slot)."""
+        a = self.act[key]
+        b = QtWidgets.QPushButton(text)
+        b.setIcon(a.icon())
+        b.setAccessibleName(text)
+        b.clicked.connect(lambda _=False: a.trigger())
+        self._rows[task].addWidget(b)
+        rule = next(k for k, objs in self._rule_targets.items() if any(o is a for o, _ in objs))
+        self._bind(rule, b, a.toolTip())
+        return b
+
+    def _build_outline_tab(self):
+        sz = self.sz
+        ow = QtWidgets.QWidget()
+        ol = QtWidgets.QVBoxLayout(ow)
+        ol.setContentsMargins(4, 4, 4, 4)
+        row = QtWidgets.QHBoxLayout()
+        for key, text in (("hide", "Gizle"), ("isolate", "Yalnız seçili"), ("showall", "Tümünü göster")):
+            b = QtWidgets.QToolButton()
+            b.setDefaultAction(self.act[key])
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setText(text)
+            self.act[key].changed.connect(lambda b=b, t=text: b.setText(t))
+            b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
+            row.addWidget(b)
+        row.addStretch(1)
+        ol.addLayout(row)
+        self.outline = QtWidgets.QTreeWidget()
+        self.outline.setObjectName("outline")
+        self.outline.setHeaderLabels(["Bölge / yüz", "Tür", "Alan"])
+        self.outline.setColumnWidth(0, sz.em(10))
+        self.outline.setAccessibleName("Sınır bölgeleri ağacı")
+        self.outline.setToolTip("Kutucuk: bölgeyi göster / gizle. Tıklama: bölgenin (veya yüzün) yüzlerini seç.")
+        self.outline.itemChanged.connect(self._outline_changed)
+        self.outline.itemClicked.connect(self._outline_clicked)
+        self.outline.currentItemChanged.connect(lambda *_: self._apply_rules())
+        ol.addWidget(self.outline, 1)
+        return ow
+
+    def _set_tab_order(self):
+        """Keyboard focus order: workflow type, task tree, task settings, action row, 3D view, console."""
+        chain = [self.cb_workflow, self.task_list, self.stack, self.action_stack, self.viewer.vtkw, self.console]
+        for a, b in zip(chain, chain[1:]):
+            QtWidgets.QWidget.setTabOrder(a, b)
+
+    # --- persistent UI state
+    def _restore_ui_state(self):
+        qs = settings()
+        geo = qs.value("ui/geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        for sp in (self.split_main, self.split_right, self.split_left):
+            st = qs.value("ui/" + sp.objectName())
+            if st is not None:
+                sp.restoreState(st)
+        pm = qs.value("ui/planarMerge")
+        if pm is not None:
+            self.act["planar_merge"].setChecked(str(pm).lower() not in ("false", "0"))
+        tab = qs.value("ui/leftTab")
+        if tab is not None:
+            try:
+                self.left_tabs.setCurrentIndex(int(tab))
+            except (TypeError, ValueError):
+                pass
+
+    def save_ui_state(self):
+        qs = settings()
+        qs.setValue("ui/geometry", self.saveGeometry())
+        for sp in (self.split_main, self.split_right, self.split_left):
+            qs.setValue("ui/" + sp.objectName(), sp.saveState())
+        qs.setValue("ui/leftTab", self.left_tabs.currentIndex())
+        qs.setValue("ui/planarMerge", self.act["planar_merge"].isChecked())
+        qs.sync()
+
+    def closeEvent(self, ev):
+        if self.proc is not None:
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Question)
+            box.setWindowTitle(APP_NAME)
+            box.setText("Bir arka uç işi çalışıyor. İş iptal edilip program kapatılsın mı?")
+            yes = box.addButton("İptal et ve kapat", QtWidgets.QMessageBox.AcceptRole)
+            box.addButton("Vazgeç", QtWidgets.QMessageBox.RejectRole)
+            if not getattr(self, "_close_without_asking", False):
+                box.exec_()
+                if box.clickedButton() is not yes:
+                    ev.ignore()
+                    return
+            self.cancel_job()
+            if self.proc is not None:
+                self.proc.waitForFinished(3000)
+        self.save_ui_state()
+        super().closeEvent(ev)
+
+    # --- small widget helpers
+    def _spin(self, val, lo=0.0, hi=1e9, dec=4, step=None, unit=None, tip=None, name=None):
+        """Double spin box with the unit shown as suffix and the valid range in the tooltip.
+        unit='len' follows the CAD length unit."""
+        s = QtWidgets.QDoubleSpinBox()
+        s.setDecimals(dec)
+        s.setRange(lo, hi)
+        s.setValue(val)
+        s.setKeyboardTracking(False)
+        if step:
+            s.setSingleStep(step)
+        s.setProperty("pmUnit", unit or "")
+        s.setProperty("pmTip", tip or "")
+        if name:
+            s.setAccessibleName(name)
+        if unit == "len":
+            self._len_spins.append(s)
+        self._spin_decorate(s)
+        return s
+
+    def _unit_text(self, unit):
+        if unit == "len":
+            return getattr(self, "state", {}).get("unit", "mm") if hasattr(self, "state") else "mm"
+        return unit or ""
+
+    def _spin_decorate(self, s):
+        unit = self._unit_text(s.property("pmUnit"))
+        if unit:
+            s.setSuffix(" " + unit)
+        lo, hi = s.minimum(), s.maximum()
+        rng = f"Geçerli aralık: {lo:g} - {hi:g}" + (f" {unit}" if unit else "")
+        tip = s.property("pmTip") or ""
+        s.setToolTip((tip + "\n" if tip else "") + rng)
+
+    def _int_spin(self, val, lo, hi, tip="", name=None, special=None, unit=""):
+        s = QtWidgets.QSpinBox()
+        s.setRange(lo, hi)
+        if special:
+            s.setSpecialValueText(special)
+        s.setValue(val)
+        if unit:
+            s.setSuffix(" " + unit)
+        s.setToolTip((tip + "\n" if tip else "") + f"Geçerli aralık: {lo} - {hi}")
+        if name:
+            s.setAccessibleName(name)
+        return s
+
+    @staticmethod
+    def _title(layout, text, hint):
+        """Explanation under the task title (the title itself is shown above the settings, see lbl_task_title)."""
+        h = QtWidgets.QLabel(hint)
+        h.setWordWrap(True)
+        h.setObjectName("hint")
+        layout.addWidget(h)
+
+    def _vec_row(self, vals, dec=4, unit=None, name=""):
+        w = QtWidgets.QWidget()
+        h = QtWidgets.QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(2)
+        spins = [self._spin(v, -1e9, 1e9, dec, unit=unit, name=f"{name} {c}") for v, c in zip(vals, "XYZ")]
+        for s in spins:
+            s.setMinimumWidth(self.sz.char_w * 7)
+            h.addWidget(s)
+        return w, spins
+
+    @staticmethod
+    def _form():
+        f = QtWidgets.QFormLayout()
+        f.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        f.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+        f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        return f
+
+    # --- task panels
+    def _panel_import(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "STEP dosyası veya SpaceClaim belgesi (.scdoc) seçin; akışkan hacmi katı (solid) olmalıdır. "
+                           "SCDOC'taki adlandırılmış seçimler (Named Selections) sınır bölgeleri olur. Sonraki görevlerdeki "
+                           "boyutlar CAD dosyasının uzunluk birimindedir.")
+        f = self._form()
+        self.ed_geom = QtWidgets.QLineEdit()
+        self.ed_geom.setAccessibleName("Geometri dosyası")
+        self.ed_geom.setPlaceholderText("STEP (.step/.stp) veya SpaceClaim (.scdoc)")
+        self.ed_geom.textChanged.connect(lambda *_: self._apply_rules())
+        b = QtWidgets.QToolButton(text="Gözat...")
+        b.setAccessibleName("Geometri dosyası seç")
+        b.clicked.connect(self._browse_geometry)
+        self._bind("file.browse", b, "Geometri dosyası seç")
+        self.btn_browse_geom = b
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.ed_geom)
+        row.addWidget(b)
+        f.addRow("Dosya", row)
+        self.cb_unit = QtWidgets.QComboBox()
+        self.cb_unit.addItems([u for u, _ in UNITS])
+        self.cb_unit.setAccessibleName("CAD uzunluk birimi")
+        self.cb_unit.setToolTip("CAD dosyasındaki sayıların uzunluk birimi. SCDOC dosyaları her zaman mm olarak okunur.")
+        self.cb_unit.currentTextChanged.connect(self._unit_changed)
+        f.addRow("CAD uzunluk birimi", self.cb_unit)
+        self.ed_workdir = QtWidgets.QLineEdit()
+        self.ed_workdir.setPlaceholderText("varsayılan: geometri dosyasının yanında <dosya adı>_polyMesher")
+        self.ed_workdir.setAccessibleName("Çalışma klasörü")
+        f.addRow("Çalışma klasörü", self.ed_workdir)
+        v.addLayout(f)
+        self.lbl_geom = QtWidgets.QLabel("")
+        self.lbl_geom.setWordWrap(True)
+        self.lbl_geom.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(self.lbl_geom)
+        v.addStretch(1)
+        self.btn_import = self._row_button(T_IMPORT, "Geometriyi İçe Aktar", self.import_geometry, "file.import",
+                                           "Geometriyi arka uçla yüzeylere ayır ve göster (Ctrl+I)", primary=True)
+        self._row_action(T_IMPORT, "cancel", "İptal")
+
+    def _panel_zones(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "3B görünümde yüzlere tıklayın (Ctrl+tıklama seçime ekler) veya Ağaç sekmesinden seçin, sonra "
+                           f"adlandırılmış bir bölgeye atayın. Atanmamış yüzler '{DEFAULT_ZONE}' duvar bölgesini oluşturur.")
+        self.lbl_sel = QtWidgets.QLabel("Seçili yüzler: yok")
+        self.lbl_sel.setWordWrap(True)
+        v.addWidget(self.lbl_sel)
+        f = self._form()
+        self.cb_zone_name = QtWidgets.QComboBox(editable=True)
+        self.cb_zone_name.setAccessibleName("Bölge adı")
+        self.cb_zone_name.setToolTip("Yeni bir ad yazın veya var olan bir bölgeyi seçin (boşluklar '_' olur).")
+        self.cb_zone_type = QtWidgets.QComboBox()
+        for t in ZONE_TYPES:
+            self.cb_zone_type.addItem(ZONE_TYPE_TR[t], t)
+        self.cb_zone_type.setAccessibleName("Bölge türü")
+        f.addRow("Bölge adı", self.cb_zone_name)
+        f.addRow("Bölge türü", self.cb_zone_type)
+        v.addLayout(f)
+        self.tbl_zones = QtWidgets.QTableWidget(0, 3)
+        self.tbl_zones.setHorizontalHeaderLabels(["Bölge", "Tür", "Yüzler"])
+        hh = self.tbl_zones.horizontalHeader()
+        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        hh.setStretchLastSection(True)
+        self.tbl_zones.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.tbl_zones.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tbl_zones.cellClicked.connect(self._zone_row_clicked)
+        self.tbl_zones.itemSelectionChanged.connect(self._apply_rules)
+        self.tbl_zones.setAccessibleName("Sınır bölgeleri tablosu")
+        self.tbl_zones.setMinimumHeight(self.sz.em(6))
+        v.addWidget(self.tbl_zones, 1)
+        self._row_button(T_ZONES, "Seçimi Bölgeye Ata", self.assign_selection, "zones.assign",
+                         "Seçili yüzleri yukarıdaki ada ve türe sahip bölgeye ata", primary=True)
+        self._row_action(T_ZONES, "clear_sel", "Seçimi Temizle")
+        self._row_button(T_ZONES, "Bölgeyi Sil", self._delete_zone, "zones.delete",
+                         "Tabloda seçili bölgeyi sil (yüzleri atanmamış duvar bölgesine döner)")
+
+    PER_HINT = ("İsteğe bağlı. Uyumlu (conformal) periyodik çiftte iki tarafın yüzey ağı aynıdır; OpenFOAM'a yüz yüze "
+                "eşlenen 'cyclic' yamalar olarak yazılır (Fluent'e periodic / shadow bölgeleri). Bu yüzden iki taraf, "
+                "bölge 1'i bölge 2'ye taşıyan dönüşüm (bir eksen etrafında dönme veya öteleme) altında birbirinin tam "
+                "kopyası olmalıdır. Bir tarafın yüzlerini 3B görünümde seçip düğmeleri kullanın veya var olan bölgeleri "
+                "seçin; dönüşüm otomatik algılanır.")
+
+    def _panel_periodic(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", self.PER_HINT)
+        f = self._form()
+        self._per_form = f
+        self.cb_per_a = QtWidgets.QComboBox()
+        self.cb_per_b = QtWidgets.QComboBox()
+        self.cb_per_a.setAccessibleName("Periyodik bölge 1")
+        self.cb_per_b.setAccessibleName("Periyodik bölge 2")
+        self.btn_per_a = QtWidgets.QPushButton("Seçimi 1. taraf yap")
+        self.btn_per_b = QtWidgets.QPushButton("Seçimi 2. taraf yap")
+        for b, side in ((self.btn_per_a, 1), (self.btn_per_b, 2)):
+            self._bind("per.use", b, "3B görünümde seçili yüzlerden periodic_<k>%s (yama / patch) bölgesini oluşturur "
+                                     "(veya günceller) ve burada seçer." % ("a" if side == 1 else "b"))
+            b.clicked.connect(lambda _=False, sd=side: self.per_use_selection(sd))
+        self.cb_per_kind = QtWidgets.QComboBox()
+        self.cb_per_kind.addItem("dönel (rotational)", "rotational")
+        self.cb_per_kind.addItem("öteleme (translational)", "translational")
+        self.cb_per_kind.setAccessibleName("Periyodiklik türü")
+        ow, self.sp_per_origin = self._vec_row((0, 0, 0), 6, "len", "Dönme merkezi")
+        aw, self.sp_per_axis = self._vec_row((0, 0, 1), 6, None, "Dönme ekseni")
+        self.sp_per_angle = self._spin(30, -360, 360, 6, unit="°", name="Açı")
+        self.sp_per_n = self._int_spin(12, 0, 360, "Tam çemberdeki özdeş sektör sayısı: açı = 360 / N. Açı 360 / tamsayı "
+                                       "değilse '-'.", "Sektör sayısı", "-")
+        sw, self.sp_per_shift = self._vec_row((0, 0, 0), 6, "len", "Öteleme")
+        f.addRow("Bölge 1", self.cb_per_a)
+        f.addRow("", self.btn_per_a)
+        f.addRow("Bölge 2", self.cb_per_b)
+        f.addRow("", self.btn_per_b)
+        f.addRow("Tür", self.cb_per_kind)
+        f.addRow("Dönme merkezi", ow)
+        f.addRow("Dönme ekseni", aw)
+        f.addRow("Açı", self.sp_per_angle)
+        f.addRow("Sektör sayısı N", self.sp_per_n)
+        f.addRow("Öteleme", sw)
+        v.addLayout(f)
+        self.lbl_per_status = QtWidgets.QLabel("")
+        self.lbl_per_status.setWordWrap(True)
+        self.lbl_per_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(self.lbl_per_status)
+        self.lst_per = QtWidgets.QListWidget()
+        self.lst_per.setAccessibleName("Periyodik çiftler")
+        self.lst_per.setMinimumHeight(self.sz.em(4))
+        v.addWidget(self.lst_per, 1)
+        self.btn_per_add = self._row_button(T_PERIODIC, "Çifti Ekle", lambda: self.add_periodic(), "per.add",
+                                            "Bölge 1 ile bölge 2'yi yukarıdaki dönüşümle periyodik çift olarak ekle "
+                                            "(önce doğrulanır)", primary=True, name="Periyodik çifti ekle")
+        self.btn_per_detect = self._row_button(T_PERIODIC, "Dönüşümü Algıla", lambda: self.detect_periodic_pair(),
+                                               "per.detect", "Bölge 1'i bölge 2'ye taşıyan dönmeyi veya ötelemeyi iki "
+                                               "bölgenin CAD yüzeylerinden bulur.")
+        self._row_button(T_PERIODIC, "Çifti Kaldır", lambda: self._remove_from("periodics", self.lst_per), "per.remove",
+                         "Listede seçili periyodik çifti kaldır")
+        self._per_timer = QtCore.QTimer(self, singleShot=True, interval=0)
+        self._per_timer.timeout.connect(self._per_preview)
+        self._per_auto_timer = QtCore.QTimer(self, singleShot=True, interval=0)
+        self._per_auto_timer.timeout.connect(self._per_auto_detect)
+        self.cb_per_a.currentTextChanged.connect(self._per_zones_changed)
+        self.cb_per_b.currentTextChanged.connect(self._per_zones_changed)
+        self.cb_per_kind.currentIndexChanged.connect(self._per_kind_edited)
+        for sp in self.sp_per_origin + self.sp_per_axis + self.sp_per_shift:
+            sp.valueChanged.connect(self._per_field_edited)
+        self.sp_per_angle.valueChanged.connect(self._per_angle_edited)
+        self.sp_per_n.valueChanged.connect(self._per_n_edited)
+        self.lst_per.currentRowChanged.connect(self._per_list_selected)
+        self.lst_per.currentRowChanged.connect(lambda *_: self._apply_rules())
+        self._per_kind_visibility()
+
+    BOI_TIP = ("Etki gövdesi (Body of Influence, BOI): BOI katısının kendisi ağlanmaz. İçinde hücre boyutu en çok hedef "
+               "boyut olur; dışında boyut genel büyüme oranıyla artar. BOI, geometriyle aynı koordinat sisteminde ve "
+               "aynı uzunluk biriminde olmalıdır.")
+    # rows of the local-sizing form
+    _R_ZONE, _R_BODY, _R_SRC, _R_FILE, _R_LO, _R_HI, _R_SIZE = 1, 2, 3, 4, 5, 6, 7
+
+    def _panel_local(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "İsteğe bağlı. Bir bölgenin yüzlerinde, bir katı gövdenin içinde veya bir etki gövdesinin (BOI) "
+                           "içinde inceltme: STEP/SCDOC dosyasından bir CAD katısı, içe aktarılan geometrinin bir katısı "
+                           "ya da bir kutu. BOI katısı ağlanmaz; içindeki hücreler en çok hedef boyutta olur, dışında boyut "
+                           "genel büyüme oranıyla artar.")
+        f = self._form()
+        self.cb_loc_kind = QtWidgets.QComboBox()
+        self.cb_loc_kind.addItems(["Yüz boyutu (Face Size)", "Gövde boyutu (Body Size)", "Etki gövdesi (Body Of Influence)"])
+        self.cb_loc_kind.setAccessibleName("Boyut kontrol türü")
+        self.cb_loc_zone = QtWidgets.QComboBox()
+        self.cb_loc_zone.setAccessibleName("Bölge")
+        self.cb_loc_body = QtWidgets.QComboBox()
+        self.cb_loc_body.setAccessibleName("Gövde")
+        self.cb_boi_src = QtWidgets.QComboBox()
+        self.cb_boi_src.addItem("CAD dosyası (STEP / SCDOC)", "file")
+        self.cb_boi_src.addItem("İçe aktarılan geometrinin bir gövdesi", "volume")
+        self.cb_boi_src.addItem("Kutu", "box")
+        self.cb_boi_src.setToolTip(self.BOI_TIP)
+        self.cb_boi_src.setAccessibleName("BOI kaynağı")
+        self.ed_boi_file = QtWidgets.QLineEdit()
+        self.ed_boi_file.setPlaceholderText("BOI katısının STEP veya SpaceClaim dosyası")
+        self.ed_boi_file.setToolTip(self.BOI_TIP)
+        self.ed_boi_file.setAccessibleName("BOI dosyası")
+        bb = QtWidgets.QToolButton(text="Gözat...")
+        bb.setToolTip("BOI dosyası seç")
+        bb.setAccessibleName("BOI dosyası seç")
+        bb.clicked.connect(self._browse_boi)
+        self.w_boi_file = QtWidgets.QWidget()
+        fl = QtWidgets.QHBoxLayout(self.w_boi_file)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.addWidget(self.ed_boi_file)
+        fl.addWidget(bb)
+        lw, self.sp_boi_lo = self._vec_row((0, 0, 0), 4, "len", "BOI kutusu en küçük")
+        hw, self.sp_boi_hi = self._vec_row((1, 1, 1), 4, "len", "BOI kutusu en büyük")
+        self.sp_loc_size = self._spin(1.0, 1e-9, 1e9, 5, unit="len", name="Hedef ağ boyutu",
+                                      tip="Bu bölgede / gövdede izin verilen en büyük eleman boyutu.")
+        f.addRow("Boyut kontrol türü", self.cb_loc_kind)
+        f.addRow("Bölge", self.cb_loc_zone)
+        f.addRow("Gövde", self.cb_loc_body)
+        f.addRow("BOI kaynağı", self.cb_boi_src)
+        f.addRow("BOI dosyası", self.w_boi_file)
+        f.addRow("BOI kutusu en küçük", lw)
+        f.addRow("BOI kutusu en büyük", hw)
+        f.addRow("Hedef ağ boyutu", self.sp_loc_size)
+        v.addLayout(f)
+        self._loc_form = f
+        self.lbl_boi_hint = QtWidgets.QLabel("")
+        self.lbl_boi_hint.setWordWrap(True)
+        self.lbl_boi_hint.setObjectName("hint")
+        v.addWidget(self.lbl_boi_hint)
+        self.cb_loc_kind.currentIndexChanged.connect(self._loc_kind_changed)
+        self.cb_boi_src.currentIndexChanged.connect(self._loc_kind_changed)
+        self.lst_loc = QtWidgets.QListWidget()
+        self.lst_loc.setAccessibleName("Yerel boyut girdileri")
+        self.lst_loc.setMinimumHeight(self.sz.em(4))
+        self.lst_loc.currentRowChanged.connect(lambda *_: self._apply_rules())
+        v.addWidget(self.lst_loc, 1)
+        self.btn_add_local = self._row_button(T_LOCAL, "Boyut Ekle", lambda: self.add_local(), "loc.add",
+                                              "Yukarıdaki yerel boyut kontrolünü ekle", primary=True,
+                                              name="Yerel boyut ekle")
+        self._row_button(T_LOCAL, "Seçileni Kaldır", lambda: self._remove_from("local", self.lst_loc), "loc.remove",
+                         "Listede seçili yerel boyut girdisini kaldır")
+        self._loc_kind_changed()
+
+    def _panel_surface(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "Eğrilik inceltmeli genel boyut sınırları. Uzunluk büyüme oranı, hedef hücre UZUNLUĞUNUN "
+                           "sınırdan uzaklaştıkça ne kadar hızlı büyüyebileceğini sınırlar (hacim oranı veya katman "
+                           "kalınlık büyümesi değildir).")
+        f = self._form()
+        self.sp_min = self._spin(0, 0, 1e9, 7, unit="len", name="Minimum boyut",
+                                 tip="En küçük yüzey elemanı boyutu (eğrilik inceltmesinin alt sınırı). 0 = tanımsız.")
+        self.sp_max = self._spin(0, 0, 1e9, 7, unit="len", name="Maksimum boyut", tip="En büyük yüzey elemanı boyutu.")
+        self.sp_growth = self._spin(1.2, 1.0, 3, 3, 0.05, name=run_settings.LABEL_GROWTH_LENGTH,
+                                    tip=run_settings.TIP_GROWTH_LENGTH)
+        self.sp_curv = self._spin(18, 2, 90, 2, 1, unit="°", name="Eğrilik normal açısı",
+                                  tip="Bir elemanın kapsayabileceği en büyük yüzey normali dönüşü.")
+        f.addRow("Minimum boyut", self.sp_min)
+        f.addRow("Maksimum boyut", self.sp_max)
+        f.addRow(run_settings.LABEL_GROWTH_LENGTH, self.sp_growth)
+        f.addRow("Eğrilik normal açısı", self.sp_curv)
+        self.cb_face_sizing = QtWidgets.QComboBox()
+        self.cb_face_sizing.addItems(list(run_settings.FACE_SIZINGS))
+        self.cb_face_sizing.setAccessibleName("Yüz boyutlandırma")
+        self._face_tip = ("auto: eğri yüzlerde yüz başına bir boyut, düz yüzlerde kenarlardan içeri "
+                          "kademeli.\nuniform: CAD yüzü başına bir boyut.\ngraded: tüm yüzlerde eğrilik "
+                          "kademeli boyut.\n" + run_settings.TIPS["faceSizing local"])
+        self.cb_face_sizing.setToolTip(self._face_tip)
+        self.sp_face_ratio = self._spin(1.5, 1.0, 10, 2, 0.1, name="Yüzler arası boyut oranı",
+                                        tip="Komşu CAD yüzlerinin boyutları arasındaki en büyük oran.")
+        f.addRow("Yüz boyutlandırma", self.cb_face_sizing)
+        self.lbl_face_hint = QtWidgets.QLabel("")
+        self.lbl_face_hint.setObjectName("hint")
+        self.lbl_face_hint.setWordWrap(True)
+        f.addRow("", self.lbl_face_hint)
+        f.addRow("Yüzler arası boyut oranı", self.sp_face_ratio)
+        self.cb_face_sizing.currentIndexChanged.connect(self._face_sizing_changed)
+        self._face_sizing_changed()
+        v.addLayout(f)
+        # rarely used surface size options: collapsed group (all default = nothing written to the cfg)
+        self.grp_surf_adv = Collapsible("Gelişmiş: yüzey boyut alanı",
+                                        "Yerel eğrilik, yüz içi büyüme, yakınlık, dar yüz, özellik kenarı ve yüzey "
+                                        "iyileştirme. Hepsi varsayılanda kapalıdır; dokunulmazsa cfg'ye hiçbir şey yazılmaz.",
+                                        "Varsayılan değerlerde bu bölüm cfg'ye bir şey yazmaz; ağ eskisiyle aynıdır.")
+        fa = self.grp_surf_adv.form
+        T = run_settings.TIPS
+        self.chk_surf_curv = QtWidgets.QCheckBox("Yerel eğrilik (surfaceCurvature)")
+        self.chk_surf_curv.setToolTip(T["surfaceCurvature"])
+        self.cb_surf_growth = QtWidgets.QComboBox()
+        self.cb_surf_growth.addItem("uzunluk büyüme oranıyla aynı", "default")
+        self.cb_surf_growth.addItem("değer gir", "value")
+        self.cb_surf_growth.addItem("sınırsız (off)", "off")
+        self.cb_surf_growth.setAccessibleName("Yüz içi büyüme")
+        self.cb_surf_growth.setToolTip(T["surfaceGrowth"])
+        self.sp_surf_growth = self._spin(1.2, 1.0, 3, 3, 0.05, name="Yüz içi büyüme oranı", tip=T["surfaceGrowth"])
+        self.sp_gap_cells = self._int_spin(0, 0, 100, T["gapCells"], "Aralık boyunca hücre sayısı", special="kapalı")
+        self.lst_gap = QtWidgets.QListWidget()
+        self.lst_gap.setMaximumHeight(self.sz.em(5))
+        self.lst_gap.setAccessibleName("Yakınlık uygulanacak duvar yamaları")
+        self.lst_gap.setToolTip(T["gapPatches"])
+        self.sp_gap_angle = self._spin(45, 1, 89, 1, 5, unit="°", name="Karşı duvar açısı", tip=T["gapAngle"])
+        self.sp_narrow = self._int_spin(0, 0, 100, T["narrowFaceCells"], "Dar yüz hücre sayısı", special="kapalı")
+        self.sp_narrow_spread = self._int_spin(0, 0, 100, T["narrowFaceSpread"], "Dar yüz boyutunun yayılma hücresi",
+                                               special="kapalı")
+        self.cb_feature = QtWidgets.QComboBox()
+        self.cb_feature.addItem("BL kapağında (varsayılan)", "cap")
+        self.cb_feature.addItem("duvar yüzeyinde (wall)", "wall")
+        self.cb_feature.addItem("kapak + duvarda keskin (union)", "union")
+        self.cb_feature.setAccessibleName("Özellik kenarı kararı")
+        self.cb_feature.setToolTip(T["featureEdges"])
+        self.chk_surf_improve = QtWidgets.QCheckBox("Yüzey iyileştirme (surfaceImprove)")
+        self.chk_surf_improve.setToolTip(T["surfaceImprove"])
+        self.chk_boi_below = QtWidgets.QCheckBox("BOI boyutu minSize altına inebilir (boiBelowMinSize)")
+        self.chk_boi_below.setToolTip(T["boiBelowMinSize"])
+        self.chk_boi_below.setAccessibleName("BOI boyutu minSize altına inebilir")
+        row = QtWidgets.QWidget()
+        rh = QtWidgets.QHBoxLayout(row)
+        rh.setContentsMargins(0, 0, 0, 0)
+        rh.addWidget(self.cb_surf_growth, 1)
+        rh.addWidget(self.sp_surf_growth)
+        fa.addRow(self.chk_surf_curv)
+        self._add_opt_row(fa, "Yüz içi büyüme", row, self.cb_surf_growth, self.sp_surf_growth)
+        self._add_opt_row(fa, "Aralık hücresi (gapCells)", self.sp_gap_cells, self.sp_gap_cells)
+        self._add_opt_row(fa, "gapCells yamaları", self.lst_gap, self.lst_gap)
+        self._add_opt_row(fa, "Karşı duvar açısı", self.sp_gap_angle, self.sp_gap_angle)
+        self._add_opt_row(fa, "Dar yüz hücresi (narrowFaceCells)", self.sp_narrow, self.sp_narrow)
+        self._add_opt_row(fa, "Dar yüz yayılması (narrowFaceSpread)", self.sp_narrow_spread, self.sp_narrow_spread)
+        self._add_opt_row(fa, "Özellik kenarı kararı", self.cb_feature, self.cb_feature)
+        fa.addRow(self.chk_surf_improve)
+        fa.addRow(self.chk_boi_below)
+        fa.addRow(hint_label("Sınırlar: gapCells şu an dar aralıklı vakalarda BL aralık payıyla kötü etkileşir; "
+                             "faceSizing local yüzey boyutunu ve dolayısıyla en-boy oranı modunda BL ilk yüksekliğini "
+                             "değiştirir (surfaceGrowth / gapCells ile birlikte kullanın). Ayrıntı: ipuçları."))
+        v.addWidget(self.grp_surf_adv)
+        self.lbl_surf = QtWidgets.QLabel("")
+        self.lbl_surf.setWordWrap(True)
+        v.addWidget(self.lbl_surf)
+        self.surf_summary = SurfSummary()
+        v.addWidget(self.surf_summary)
+        v.addStretch(1)
+        self.btn_surface = self._row_button(T_SURFACE, "Yüzey Ağını Üret", self.generate_surface, "surface.run",
+                                            "Yüzey ağını arka uçla üret (F5)", primary=True)
+        self._row_action(T_SURFACE, "cancel", "İptal")
+
+    def _add_opt_row(self, form, label, field, *controls):
+        """Form row of an option that the backend may ignore: ``controls`` are enabled / disabled together by
+        _options_changed and keep their normal tooltip (the reason is appended while disabled)."""
+        lab = QtWidgets.QLabel(label)
+        form.addRow(lab, field)
+        for c in controls:
+            self._opt_labels[c] = lab
+        return lab
+
+    def _panel_layers(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "Duvar bölgelerinden büyütülen çokgen prizma katmanları. Hiçbir bölge işaretli değilse "
+                           "katmanlar tüm duvar bölgelerinde büyütülür.")
+        self.grp_layers = QtWidgets.QGroupBox("Sınır tabakası ekle (Boundary Layer)")
+        self.grp_layers.setCheckable(True)
+        self.grp_layers.setAccessibleName("Sınır tabakası ekle")
+        f = self._form()
+        self._bl_form = f
+        self.grp_layers.setLayout(f)
+        self.cb_bl_algo = QtWidgets.QComboBox()
+        self.cb_bl_algo.addItem("BL-önce (önerilen)", "first")
+        self.cb_bl_algo.addItem("eski yöntem (poly ağından sonra)", "legacy")
+        self.cb_bl_algo.setAccessibleName("Katman yöntemi")
+        self.cb_bl_algo.setToolTip("BL-önce: prizma sütunları yüzey ağından, çekirdek tetlerinden ÖNCE üretilir; "
+                                   "çekirdek katmanların bıraktığı hacmi doldurur.\neski yöntem: katmanlar bitmiş "
+                                   "çokyüzlü ağa sonradan eklenir (karşılaştırma için; periyodik sınırlarla katman "
+                                   "için gerekli). En-boy oranı modu yoktur.")
+        self.lbl_bl_notice = QtWidgets.QLabel("")
+        self.lbl_bl_notice.setWordWrap(True)
+        self.lbl_bl_notice.setObjectName("noticeWarn")
+        self.lbl_bl_notice.setVisible(False)
+        self.cb_bl_mode = QtWidgets.QComboBox()
+        self.cb_bl_mode.addItem("geçiş oranı (transition)", "transition")
+        self.cb_bl_mode.addItem("en-boy oranı (aspect ratio)", "aspectRatio")
+        self.cb_bl_mode.addItem("ilk yükseklik", "firstHeight")
+        self.cb_bl_mode.addItem("son katman oranı (Fluent last-ratio)", "lastRatio")
+        self.cb_bl_mode.setAccessibleName("Kalınlık modu")
+        self.cb_bl_mode.setToolTip("Katman yüksekliklerinin nasıl belirlendiği. h_i = h1 · r^(i-1), toplam "
+                                   "T = h1 (r^N - 1)/(r - 1).")
+        self.sp_bl_n = self._int_spin(4, 1, 50, "Prizma katmanı sayısı N.", "Katman sayısı")
+        self.sp_bl_growth = self._spin(1.2, 1.0001, 3, 3, 0.05, name=run_settings.LABEL_GROWTH_LAYER,
+                                       tip=run_settings.TIP_GROWTH_LAYER + "\n(r ≥ 1; küçülen profil desteklenmez.)")
+        self.sp_bl_trans = self._spin(0.272, 0.01, 1, 3, 0.01, name="Geçiş oranı",
+                                      tip="Son katman yüksekliği = geçiş oranı × yerel taban ölçüsü L_b; "
+                                          "h1 = oran · L_b / r^(N-1).")
+        self.sp_bl_ar = self._spin(5.0, 0.01, 1e6, 6, 0.5, name="En-boy oranı",
+                                   tip="İlk katman yüksekliği h1 = L_b / A1. L_b: duvar düğümünün komşu düğümlerine "
+                                       "ortalama uzaklığı (yerel taban ölçüsü). Yalnız BL-önce yönteminde.")
+        self.sp_bl_first = self._spin(0.1, 1e-9, 1e9, 6, unit="len", name="İlk yükseklik",
+                                      tip="Duvardaki ilk katmanın yüksekliği h1 (her yerde aynı).")
+        # last-ratio needs two values: its own pair of fields (the state keys firstHeight / transition are shared)
+        self.sp_bl_lr_first = self._spin(0.01, 1e-9, 1e9, 6, unit="len", name="Son katman oranı: ilk yükseklik",
+                                         tip="Duvardaki ilk katmanın yüksekliği h1, her yerde aynı (sabit y+).")
+        self.sp_bl_lr_trans = self._spin(0.272, 0.01, 1, 3, 0.01, name="Son katman oranı: geçiş oranı",
+                                         tip="Son katman = oran × L_b. Büyüme oranı her sütunda "
+                                             "r = (son / h1)^(1/(N-1)) olarak hesaplanır (r ≥ 1).")
+        self.box_bl_lr = QtWidgets.QWidget()
+        _lr = QtWidgets.QHBoxLayout(self.box_bl_lr)
+        _lr.setContentsMargins(0, 0, 0, 0)
+        _lr.addWidget(QtWidgets.QLabel("h1"))
+        _lr.addWidget(self.sp_bl_lr_first, 1)
+        _lr.addWidget(QtWidgets.QLabel("oran"))
+        _lr.addWidget(self.sp_bl_lr_trans, 1)
+        self.cb_bl_thick = QtWidgets.QComboBox()
+        self.cb_bl_thick.addItem("yerel (düğüm başına)", "local")
+        self.cb_bl_thick.addItem("yüz başına", "face")
+        self.cb_bl_thick.setAccessibleName("Taban ölçüsü")
+        self.cb_bl_thick.setProperty("pmTip", "yerel: L_b her duvar düğümünde komşu düğümlere ortalama uzaklıktır.\n"
+                                              "yüz başına: L_b düğümün CAD yüzündeki L_b medyanıdır (yüz başına daha "
+                                              "düzgün kalınlık).")
+        self.cb_bl_thick.setToolTip(self.cb_bl_thick.property("pmTip"))
+        self.lbl_bl_mode_hint = QtWidgets.QLabel("")
+        self.lbl_bl_mode_hint.setObjectName("hint")
+        self.lbl_bl_mode_hint.setWordWrap(True)
+        f.addRow("Yöntem", self.cb_bl_algo)
+        f.addRow(self.lbl_bl_notice)
+        f.addRow("Kalınlık modu", self.cb_bl_mode)
+        f.addRow("", self.lbl_bl_mode_hint)
+        f.addRow("Katman sayısı", self.sp_bl_n)
+        f.addRow(run_settings.LABEL_GROWTH_LAYER, self.sp_bl_growth)
+        # value of the chosen thickness mode: one row whose label and field follow the mode
+        self._bl_value_widgets = {"transition": ("Geçiş oranı", self.sp_bl_trans),
+                                  "aspectRatio": ("En-boy oranı (A1)", self.sp_bl_ar),
+                                  "firstHeight": ("İlk yükseklik", self.sp_bl_first),
+                                  "lastRatio": ("İlk yükseklik / geçiş", self.box_bl_lr)}
+        self.stk_bl_value = QtWidgets.QStackedWidget()
+        for _label, wdg in self._bl_value_widgets.values():
+            self.stk_bl_value.addWidget(wdg)
+        self.stk_bl_value.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self.lbl_bl_value = QtWidgets.QLabel("Geçiş oranı")
+        f.addRow(self.lbl_bl_value, self.stk_bl_value)
+        f.addRow("Taban ölçüsü", self.cb_bl_thick)
+        self.lst_bl_zones = QtWidgets.QListWidget()
+        self.lst_bl_zones.setMaximumHeight(self.sz.em(9))
+        self.lst_bl_zones.setAccessibleName("Katman büyütülecek duvar bölgeleri")
+        f.addRow("Büyütülecek bölgeler", self.lst_bl_zones)
+        # rarely used options: collapsed "Gelişmiş" section
+        self.btn_bl_adv = QtWidgets.QToolButton()
+        self.btn_bl_adv.setText("Gelişmiş")
+        self.btn_bl_adv.setCheckable(True)
+        self.btn_bl_adv.setChecked(False)
+        self.btn_bl_adv.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_bl_adv.setArrowType(Qt.RightArrow)
+        self.btn_bl_adv.setAccessibleName("Gelişmiş katman ayarlarını göster")
+        self.btn_bl_adv.setToolTip("Seyrek kullanılan katman ayarlarını göster / gizle.")
+        self.box_bl_adv = QtWidgets.QWidget()
+        fa = self._form()
+        fa.setContentsMargins(self.sz.em(1), 0, 0, 0)
+        self.box_bl_adv.setLayout(fa)
+        self.chk_bl_keep = QtWidgets.QCheckBox("İlk yüksekliği koru")
+        self.chk_bl_keep.setToolTip("layerKeepFirstHeight: dar aralıklarda ilk katman yüksekliği küçültülmez. "
+                                    "Varsayılan: kapalı.")
+        self.cb_bl_keep_mode = QtWidgets.QComboBox()
+        self.cb_bl_keep_mode.addItem("büyümeyi azalt (Fluent benzeri)", "grow")
+        self.cb_bl_keep_mode.addItem("üst katmanları sıkıştır", "on")
+        self.cb_bl_keep_mode.setAccessibleName("İlk yüksekliği koruma biçimi")
+        self.cb_bl_keep_mode.setToolTip("büyümeyi azalt (grow): h1 sabit, sütunun büyüme oranı 1'e kadar düşürülür, "
+                                        "yine sığmazsa üst katmanlar düşer; katmanlar h1'den incelmez.\n"
+                                        "üst katmanları sıkıştır (on): h1 sabit, kalan katmanlar tek çarpanla "
+                                        "küçülür (h1'den ince olabilir; swirler'de geçersiz ağ verdi).")
+        self.chk_bl_keep.toggled.connect(self.cb_bl_keep_mode.setEnabled)
+        self.cb_bl_keep_mode.setEnabled(False)
+        self.chk_bl_offset = QtWidgets.QCheckBox("Mesafe düzeltmesi")
+        self.chk_bl_offset.setToolTip("layerOffsetCorrection: yön değişiminden sonra h_yeni = h_eski / (n_ref · n_yeni) "
+                                      "(çarpım ≥ 0.5 iken). Varsayılan: kapalı.")
+        self.cb_bl_term = QtWidgets.QComboBox()
+        self.cb_bl_term.addItem("tam (sütun tümüyle sonlanır)", "full")
+        self.cb_bl_term.addItem("basamak (üst katmanlar düşer)", "stair")
+        self.cb_bl_term.setAccessibleName("Sonlandırma")
+        self.cb_bl_term.setToolTip("layerTermination: taban sıkıştırmayı engellediğinde sütunun ne olacağı. tam: sütun "
+                                   "sonlanır, komşular rampayla iner (varsayılan). basamak: yalnız üst katmanlar düşer "
+                                   "(basamakta yassı hücreler oluşabilir).")
+        self.chk_bl_record = QtWidgets.QCheckBox("BL kayıt dosyası yaz (bl_kayit.json)")
+        self.chk_bl_record.setChecked(True)
+        self.chk_bl_record.setToolTip("blRecord: BL aşamasından hemen sonra sütun ayrıntılarını içeren kayıt yazılır "
+                                      "(büyük modellerde onlarca MB olabilir). Kapalı: blRecord off.")
+        fa.addRow(self.chk_bl_keep)
+        fa.addRow("Koruma biçimi", self.cb_bl_keep_mode)
+        fa.addRow(self.chk_bl_offset)
+        fa.addRow("Sonlandırma", self.cb_bl_term)
+        fa.addRow(self.chk_bl_record)
+        self.box_bl_adv.setVisible(False)
+
+        def _adv(on):
+            self.btn_bl_adv.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+            self.box_bl_adv.setVisible(on)
+        self.btn_bl_adv.toggled.connect(_adv)
+        f.addRow(self.btn_bl_adv)
+        f.addRow(self.box_bl_adv)
+        for wdg in (self.cb_bl_algo, self.cb_bl_mode):
+            wdg.currentIndexChanged.connect(self._bl_method_changed)
+        self.grp_layers.toggled.connect(lambda *_: self._bl_method_changed())
+        v.addWidget(self.grp_layers)
+        v.addStretch(1)
+        self._row_button(T_LAYERS, "Ayarları Güncelle", self.apply_layers, "layers.apply",
+                         "Sınır tabakası ayarlarını onayla (hacim ağı bir sonraki üretimde bunları kullanır)",
+                         primary=True, name="Sınır tabakası ayarlarını güncelle")
+        self._bl_method_changed()
+
+    def _panel_volume(self, w):
+        v = QtWidgets.QVBoxLayout(w)
+        self._title(v, "", "Hacmi çokyüzlü (polyhedra) hücrelerle doldurur, sınır tabakalarını ekler, kaliteyi kontrol "
+                           "eder ve sınırları aşan hücreleri onarır.")
+        f = self._form()
+        self.cb_fill = QtWidgets.QComboBox()
+        self.cb_fill.addItem("çokyüzlü (polyhedra)", "polyhedra")
+        self.cb_fill.setAccessibleName("Dolgu türü")
+        self.cb_fill.setToolTip("Desteklenen tek dolgu yöntemi: çokyüzlü (tet ağının duali). Poly-hexcore desteklenmez.")
+        self.sp_nonortho = self._spin(70, 30, 89, 1, 1, unit="°", name="En büyük non-ortogonallik",
+                                      tip="OpenFOAM non-ortogonallik açısı sınırı (Fluent ortogonal kalitesi değildir).")
+        self.sp_skew = self._spin(4, 0.5, 20, 2, 0.5, name="En büyük çarpıklık",
+                                  tip="OpenFOAM çarpıklık (skewness) sınırı; Fluent'in 0-1 ölçeğiyle karıştırmayın.")
+        self.sp_feature = self._spin(40, 5, 90, 1, 5, unit="°", name="Özellik açısı",
+                                     tip="Bu açıdan keskin kenarlar hacim ağında korunur.")
+        self.ed_foam = QtWidgets.QLineEdit("foamCase")
+        self.ed_foam.setAccessibleName("OpenFOAM durum klasörü")
+        self.ed_foam.setToolTip("Çalışma klasöründe OpenFOAM durum (case) klasörü; ağ <klasör>/constant/polyMesh'e yazılır.")
+        self.sp_threads = self._int_spin(0, 0, 256, "polyMesher'ın kendi döngülerinin iş parçacığı sayısı (kalite "
+                                         "kontrolü, iyileştirici). Ağ bu değere bağlı değildir.", "İş parçacığı",
+                                         "0 (tümü)")
+        self.sp_cell_max = self._spin(0.0, 0.0, 1e9, 4, unit="len", name="En büyük hücre boyutu",
+                                      tip="Hacim ağında izin verilen en büyük hücre boyutu (hücre hacminin küp kökü). "
+                                          "0 = otomatik: iç bölge yüzey maksimum boyutuna kadar büyür. Daha büyük bir "
+                                          "değer çekirdeğin yüzey ağından kaba olmasına izin verir; daha küçük bir değer "
+                                          "yüzey maksimum boyutunu da küçültür (önizleme için yüzey ağını yeniden "
+                                          "üretin). Son ağ raporu en büyük hücreyi yazar.")
+        self.sp_cell_max.setSpecialValueText("otomatik")
+        self.sp_tet_threads = self._int_spin(1, 0, 256, "Gmsh tet ağ üreticisinin iş parçacığı "
+                                             "sayısı. 1 = tekrarlanabilir: aynı girdi her koşuda bayt bayt aynı ağı verir. "
+                                             "0 = bütün çekirdekler. Daha fazla iş parçacığıyla hxt çok daha hızlıdır ama "
+                                             "her çalıştırma biraz farklı ağ verir (kalite sınırları yine denetlenir). "
+                                             "Kullanılan sayı günlükte [THREADS] satırında yazar.", "Tet iş parçacığı", "0 (tümü)")
+        self.lbl_tet_threads_hint = QtWidgets.QLabel(
+            "1 = tekrarlanabilir; çok çekirdekli makinede 0 = bütün çekirdekler, çok daha hızlı ama her koşuda ağ "
+            "biraz farklı olur.")
+        self.lbl_tet_threads_hint.setObjectName("hint")
+        self.lbl_tet_threads_hint.setWordWrap(True)
+        self.cb_tet = QtWidgets.QComboBox()
+        self.cb_tet.addItem("hxt (hızlı)", "hxt")
+        self.cb_tet.addItem("delaunay", "delaunay")
+        self.cb_tet.setAccessibleName("Tet algoritması")
+        self.cb_tet.setToolTip("Ara tetrahedral ağın üreticisi. hxt daha hızlıdır, aynı boyut alanını izler, iç bölgesi "
+                               "biraz daha kabadır. delaunay daha eski ve yavaştır.")
+        self.chk_polish = QtWidgets.QCheckBox("Yüz ayrıştırma tetlerini düzelt (parçacık izleme için gerekli)")
+        self.chk_polish.setChecked(True)
+        self.chk_polish.setToolTip("faceTetPolish: OpenFOAM'un yüz ayrıştırma tetrahedronlarının geçerliliğini sağlar.")
+        self.chk_renumber = QtWidgets.QCheckBox("Hücreleri yeniden numarala (matris bant genişliğini azalt)")
+        self.chk_renumber.setChecked(True)
+        self.chk_renumber.setToolTip("Yazmadan önce ters Cuthill-McKee yeniden numaralandırma: renumberMesh çalıştırmadan "
+                                     "OpenFOAM ve Fluent ağlarında düşük matris bant genişliği. Geometri ve sınır yüzleri "
+                                     "(periyodik eşleşme) değişmez.")
+        self.cb_mesh_format = QtWidgets.QComboBox()
+        self.cb_mesh_format.addItem("ikili (varsayılan; küçük, hızlı)", "binary")
+        self.cb_mesh_format.addItem("ascii (metin; v26/v27 ile aynı dosyalar)", "ascii")
+        self.cb_mesh_format.setAccessibleName("Mesh dosya biçimi")
+        self.cb_mesh_format.setToolTip(run_settings.TIPS["meshFormat"])
+        self.chk_fluent = QtWidgets.QCheckBox("Fluent ağı da yaz")
+        self.chk_fluent.setToolTip("Hacim ağını ayrıca Fluent .msh dosyası olarak yaz.")
+        self.ed_fluent = QtWidgets.QLineEdit("mesh.msh")
+        self.ed_fluent.setAccessibleName("Fluent ağ dosyası")
+        self.ed_fluent.setToolTip("Çalışma klasörüne göre Fluent ağ dosyası adı.")
+        f.addRow("Dolgu", self.cb_fill)
+        f.addRow("En büyük non-ortogonallik", self.sp_nonortho)
+        f.addRow("En büyük çarpıklık (skewness)", self.sp_skew)
+        f.addRow("Özellik açısı", self.sp_feature)
+        f.addRow("İş parçacığı", self.sp_threads)
+        f.addRow("Tet algoritması", self.cb_tet)
+        f.addRow("En büyük hücre boyutu", self.sp_cell_max)
+        f.addRow("Tet iş parçacığı", self.sp_tet_threads)
+        f.addRow("", self.lbl_tet_threads_hint)
+        f.addRow("OpenFOAM durum klasörü", self.ed_foam)
+        f.addRow(self.chk_fluent, self.ed_fluent)
+        f.addRow("Mesh dosya biçimi", self.cb_mesh_format)
+        f.addRow(self.chk_polish)
+        f.addRow(self.chk_renumber)
+        v.addLayout(f)
+        self._build_volume_options(v)
+        # pipeline stages of the running / last volume job and the boundary-layer / quality result (pmgui.bl_widgets)
+        self.stage_list = StageList(self.sz)
+        self.stage_list.setVisible(False)
+        v.addWidget(self.stage_list)
+        self.bl_summary = BLSummary(self.sz)
+        v.addWidget(self.bl_summary)
+        self.planar_summary = PlanarSummary()
+        v.addWidget(self.planar_summary)
+        self.volratio_summary = VolRatioSummary()
+        v.addWidget(self.volratio_summary)
+        self._bl_log = None  # BLLog of the running / last volume job
+        self._bl_records = []  # [(label, path)] record files of the last volume job
+        self.lbl_quality = QtWidgets.QLabel("")
+        self.lbl_quality.setObjectName("quality")
+        self.lbl_quality.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.lbl_quality.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_quality.setWordWrap(True)
+        v.addWidget(self.lbl_quality)
+        v.addStretch(1)
+        self.btn_volume = self._row_button(T_VOLUME, "Hacim Ağını Üret", self.generate_volume, "volume.run",
+                                           "Hacim ağını arka uçla üret (F6)", primary=True)
+        self._row_action(T_VOLUME, "cancel", "İptal")
+        self._row_action(T_VOLUME, "report_mesh", "Rapor")
+
+    def _build_volume_options(self, v):
+        """Three growth controls side by side (never one shared value) and the collapsed option groups."""
+        T = run_settings.TIPS
+        grp = QtWidgets.QGroupBox("Büyüme denetimleri (üç ayrı değer)")
+        fg = self._form()
+        grp.setLayout(fg)
+        self.sp_growth_vol = self._spin(1.2, 1.0, 3, 3, 0.05, name=run_settings.LABEL_GROWTH_LENGTH + " (hacim paneli)",
+                                        tip=run_settings.TIP_GROWTH_LENGTH + "\n(Yüzey Ağı panelindeki alanla aynı "
+                                            "değerdir; ikisi birlikte değişir.)")
+        self.sp_vol_ratio = self._spin(1.0, 1.0, 1000, 2, 0.5, name=run_settings.LABEL_VOLUME_RATIO,
+                                       tip=run_settings.TIP_VOLUME_RATIO)
+        self.sp_vol_ratio.setSpecialValueText("kapalı")
+        self.lbl_layer_growth = QtWidgets.QLabel("1.2")
+        self.lbl_layer_growth.setToolTip(run_settings.TIP_GROWTH_LAYER)
+        self.lbl_layer_growth.setAccessibleName(run_settings.LABEL_GROWTH_LAYER + " (yalnız gösterim)")
+        for text, wdg in ((run_settings.LABEL_GROWTH_LENGTH, self.sp_growth_vol),
+                          (run_settings.LABEL_VOLUME_RATIO, self.sp_vol_ratio),
+                          (run_settings.LABEL_GROWTH_LAYER, self.lbl_layer_growth)):
+            lab = QtWidgets.QLabel(text)
+            lab.setToolTip(wdg.toolTip())
+            fg.addRow(lab, wdg)
+        fg.addRow(hint_label("Uzunluk büyüme oranı hücre UZUNLUĞUNUN, komşu hacim oranı sınırı iki komşu hücrenin HACİM "
+                             "oranının, katman kalınlık büyümesi BL katman KALINLIĞININ büyümesidir. Katman kalınlık "
+                             "büyümesi Sınır Tabakası panelinde değiştirilir."))
+        v.addWidget(grp)
+        # --- advanced: volume size field
+        g = self.grp_size_adv = Collapsible("Gelişmiş: hacim boyut alanı",
+                                            "Hacim boyut alanının kaynakları, yayılımı ve BL kapağından başlangıç boyutu. "
+                                            "Varsayılanda cfg'ye bir şey yazılmaz.",
+                                            "Varsayılan değerlerde ağ eskisiyle aynıdır. 'cap' ve 'capStart' deneysel "
+                                            "öneridir (yalnız swirler üzerinde ölçüldü); capStart ilk çekirdek boyutunu "
+                                            "son katman kalınlığına ve kalan aralığa göre sınırlar.")
+        fa = g.form
+        self.cb_size_growth = QtWidgets.QComboBox()
+        for key, text in (("envelope", "envelope (varsayılan)"), ("graph", "graph"), ("source", "source")):
+            self.cb_size_growth.addItem(text, key)
+        self.cb_size_growth.setAccessibleName("Boyut yayılımı")
+        self.cb_size_growth.setToolTip(T["sizeGrowth"])
+        self.cb_size_mode = QtWidgets.QComboBox()
+        self.cb_size_mode.addItem("geometric (varsayılan)", "geometric")
+        self.cb_size_mode.addItem("field", "field")
+        self.cb_size_mode.setAccessibleName("Boyut alanı modu")
+        self.cb_size_mode.setToolTip(T["sizeFieldMode"])
+        self.cb_size_sources = QtWidgets.QComboBox()
+        self.cb_size_sources.addItem("wall (varsayılan)", "wall")
+        self.cb_size_sources.addItem("cap (deneysel öneri)", "cap")
+        self.cb_size_sources.setAccessibleName("Boyut kaynakları")
+        self.cb_size_sources.setToolTip(T["sizeSources"])
+        self.chk_cap_start = QtWidgets.QCheckBox("capStart (deneysel öneri)")
+        self.chk_cap_start.setToolTip(T["capStart"])
+        self.sp_cap_ratio = self._spin(3.0, 0, 50, 2, 0.5, name="capThicknessRatio", tip=T["capThicknessRatio"])
+        self.sp_cap_ratio.setSpecialValueText("kapalı (0)")
+        self.sp_cap_gap = self._spin(2.0, 0, 50, 2, 0.5, name="capGapCells", tip=T["capGapCells"])
+        self.sp_cap_gap.setSpecialValueText("kapalı (0)")
+        self.sp_vol_scale = self._spin(1.0, 0.05, 1.0, 3, 0.05, name="Hacim boyut ölçeği", tip=T["volumeSizeScale"])
+        self._add_opt_row(fa, "Yayılım (sizeGrowth)", self.cb_size_growth, self.cb_size_growth)
+        self._add_opt_row(fa, "Alan modu (sizeFieldMode)", self.cb_size_mode, self.cb_size_mode)
+        self._add_opt_row(fa, "Kaynaklar (sizeSources)", self.cb_size_sources, self.cb_size_sources)
+        fa.addRow(self.chk_cap_start)
+        self._opt_labels[self.chk_cap_start] = None
+        self._add_opt_row(fa, "Kalınlık oranı k (capThicknessRatio)", self.sp_cap_ratio, self.sp_cap_ratio)
+        self._add_opt_row(fa, "Aralık hücresi n (capGapCells)", self.sp_cap_gap, self.sp_cap_gap)
+        self._add_opt_row(fa, "Hacim boyut ölçeği (volumeSizeScale)", self.sp_vol_scale, self.sp_vol_scale)
+        self.lbl_size_note = hint_label("")
+        fa.addRow(self.lbl_size_note)
+        v.addWidget(g)
+        # --- face planarity
+        g = self.grp_planar = Collapsible("Yüz düzleştirme (planarity)",
+                                          "Yüz düzlemselliği: nokta taşıma ve gerekirse köşegenle kesme.",
+                                          "Yüz eğriliği W = d / D_h. Sıfır toleranslı düzlemsellik iddia edilmez; "
+                                          "toleransın üstünde kalan yüzler sayılır ve sonuçta gösterilir.")
+        fa = g.form
+        self.chk_planar = QtWidgets.QCheckBox("Yüz düzleştirme açık (planarFaces)")
+        self.chk_planar.setToolTip(T["planarFaces"])
+        self.sp_planar_tol = self._spin(0.05, 0.001, 1.0, 3, 0.01, name="Düzlemsellik toleransı",
+                                        tip=T["facePlanarTol"])
+        self.chk_planar_split = QtWidgets.QCheckBox("Kalan yüzleri kes (planarSplit)")
+        self.chk_planar_split.setToolTip(T["planarSplit"])
+        self.chk_planar_strict = QtWidgets.QCheckBox("Sıkı mod (planarStrict)")
+        self.chk_planar_strict.setToolTip(T["planarStrict"])
+        self.lbl_planar_warn = QtWidgets.QLabel("⚠ Sıkı mod kalite sınırlarını aşan kesimleri de yapar: bazı hücreler "
+                                                "non-ortogonallik / çarpıklık / orthogonal quality sınırlarının "
+                                                "dışında kalabilir.")
+        self.lbl_planar_warn.setObjectName("noticeWarn")
+        self.lbl_planar_warn.setWordWrap(True)
+        self.lbl_planar_warn.setVisible(False)
+        fa.addRow(self.chk_planar)
+        self._add_opt_row(fa, "Tolerans W", self.sp_planar_tol, self.sp_planar_tol)
+        fa.addRow(self.chk_planar_split)
+        self._opt_labels[self.chk_planar_split] = None
+        fa.addRow(self.chk_planar_strict)
+        self._opt_labels[self.chk_planar_strict] = None
+        fa.addRow(self.lbl_planar_warn)
+        v.addWidget(g)
+        # --- advanced: dual cleanup
+        g = self.grp_dual = Collapsible("Gelişmiş: dual temizliği (tet → poly)",
+                                        "Tet → poly dönüşümünden sonraki topolojik temizlik ve yumuşatma anahtarları.",
+                                        "Hepsi varsayılanda açıktır. Dördü de kapalıyken ağ önceki sürümle bayt bayt "
+                                        "aynıdır.")
+        fa = g.form
+        self.chk_edge_merge = QtWidgets.QCheckBox("Kısa kenar birleştirme (edgeMerge)")
+        self.chk_small_face = QtWidgets.QCheckBox("Küçük yüz kaldırma (smallFace)")
+        self.chk_smooth_target = QtWidgets.QCheckBox("Yumuşatma hedef arama (smoothTarget)")
+        self.chk_smooth_perturb = QtWidgets.QCheckBox("Yumuşatma pertürbasyon (smoothPerturb)")
+        for c, k in ((self.chk_edge_merge, "edgeMerge"), (self.chk_small_face, "smallFace"),
+                     (self.chk_smooth_target, "smoothTarget"), (self.chk_smooth_perturb, "smoothPerturb")):
+            c.setChecked(True)
+            c.setToolTip(T[k])
+            fa.addRow(c)
+        v.addWidget(g)
+        # signals: mirror of the length growth, option enabling
+        self.sp_growth.valueChanged.connect(self._mirror_growth_to_volume)
+        self.sp_growth_vol.valueChanged.connect(lambda x: self.sp_growth.setValue(x))
+        self.sp_bl_growth.valueChanged.connect(lambda x: self.lbl_layer_growth.setText(f"{x:g}  (Sınır Tabakası panelinde)"))
+        self.lbl_layer_growth.setText(f"{self.sp_bl_growth.value():g}  (Sınır Tabakası panelinde)")
+        self.chk_planar_strict.toggled.connect(lambda on: self.lbl_planar_warn.setVisible(on))
+        for c in (self.chk_surf_curv, self.chk_cap_start, self.chk_planar, self.chk_planar_split,
+                  self.chk_surf_improve, self.chk_boi_below):
+            c.toggled.connect(self._options_changed)
+        for c in (self.cb_surf_growth, self.cb_size_growth, self.cb_size_mode, self.cb_size_sources, self.cb_face_sizing,
+                  self.cb_bl_algo, self.cb_bl_mode, self.cb_feature):
+            c.currentIndexChanged.connect(self._options_changed)
+        for c in (self.sp_gap_cells, self.sp_narrow, self.sp_narrow_spread):
+            c.valueChanged.connect(self._options_changed)
+        self.grp_layers.toggled.connect(self._options_changed)
+        self.lst_bl_zones.itemChanged.connect(self._options_changed)
+        self.lst_gap.itemChanged.connect(self._gap_patches_changed)
+
+    def _mirror_growth_to_volume(self, x):
+        if abs(self.sp_growth_vol.value() - x) > 1e-12:
+            self.sp_growth_vol.blockSignals(True)
+            self.sp_growth_vol.setValue(x)
+            self.sp_growth_vol.blockSignals(False)
+
+    def _gap_patches_changed(self, *_):
+        if self._loading:
+            return
+        self.state["sizing"]["gapPatches"] = [self.lst_gap.item(i).text() for i in range(self.lst_gap.count())
+                                              if self.lst_gap.item(i).checkState() == Qt.Checked]
+
+    def _option_widgets(self):
+        """(settings key, widget list) of every option the backend may ignore; keys of run_settings.effects()."""
+        return (("surfaceCurvature", [self.chk_surf_curv]), ("surfaceGrowth", [self.cb_surf_growth, self.sp_surf_growth]),
+                ("gapPatches", [self.lst_gap]), ("gapAngle", [self.sp_gap_angle]),
+                ("narrowFaceSpread", [self.sp_narrow_spread]),
+                ("featureEdges", [self.cb_feature]), ("sizeSources", [self.cb_size_sources]),
+                ("capStart", [self.chk_cap_start]), ("capThicknessRatio", [self.sp_cap_ratio]),
+                ("capGapCells", [self.sp_cap_gap]), ("sizeFieldMode", [self.cb_size_mode]),
+                ("facePlanarTol", [self.sp_planar_tol]), ("planarSplit", [self.chk_planar_split]),
+                ("planarStrict", [self.chk_planar_strict]))
+
+    def _options_changed(self, *_):
+        """Grey out the options the backend ignores in the current combination (reason in the tooltip)."""
+        if self._loading or not hasattr(self, "chk_planar_strict"):
+            return
+        self._collect_widgets()
+        self._options_refresh()
+
+    def _options_refresh(self):
+        st = self.state
+        eff = run_settings.effects(st["sizing"], st["volume"], st["layers"], self._layer_zones(),
+                                   bool(st["periodics"]))
+        self.sp_surf_growth.setEnabled(eff["surfaceGrowth"][0] and st["sizing"]["surfaceGrowthMode"] == "value")
+        for key, widgets in self._option_widgets():
+            en, why = eff[key]
+            for wdg in widgets:
+                if wdg not in self._opt_tips:
+                    self._opt_tips[wdg] = wdg.toolTip()
+                if wdg is not self.sp_surf_growth:
+                    wdg.setEnabled(en)
+                base = self._opt_tips[wdg]
+                wdg.setToolTip(base if en else base + "\n\nKullanılamıyor: " + why)
+                lab = self._opt_labels.get(wdg)
+                if lab is not None:
+                    lab.setEnabled(en)
+        self.cb_feature.setEnabled(eff["featureEdges"][0])
+        notes = []
+        for key in ("capStart", "sizeSources", "sizeFieldMode"):
+            if not eff[key][0] and eff[key][1] and key == "capStart":
+                notes.append("capStart / sizeSources kullanılamıyor: " + eff[key][1])
+        self.lbl_size_note.setText(" ".join(notes))
+        self.lbl_size_note.setVisible(bool(notes))
+
+    def _watch_parameters(self):
+        """Parameter edits mark only the dependent results out of date (camera / view changes never do)."""
+        def hook(task, *widgets):
+            for wdg in widgets:
+                if isinstance(wdg, (QtWidgets.QAbstractSpinBox,)):
+                    wdg.valueChanged.connect(lambda *_, t=task: self._param_changed(t))
+                elif isinstance(wdg, QtWidgets.QComboBox):
+                    wdg.currentIndexChanged.connect(lambda *_, t=task: self._param_changed(t))
+                elif isinstance(wdg, QtWidgets.QLineEdit):
+                    wdg.textEdited.connect(lambda *_, t=task: self._param_changed(t))
+                elif isinstance(wdg, (QtWidgets.QCheckBox, QtWidgets.QGroupBox)):
+                    wdg.toggled.connect(lambda *_, t=task: self._param_changed(t))
+                elif isinstance(wdg, QtWidgets.QListWidget):
+                    wdg.itemChanged.connect(lambda *_, t=task: self._param_changed(t))
+        hook(T_SURFACE, self.sp_min, self.sp_max, self.sp_growth, self.sp_curv, self.cb_face_sizing, self.sp_face_ratio,
+             self.sp_cell_max, self.chk_surf_curv, self.cb_surf_growth, self.sp_surf_growth, self.sp_gap_cells,
+             self.lst_gap, self.sp_gap_angle, self.sp_narrow, self.sp_narrow_spread, self.chk_surf_improve,
+             self.chk_boi_below)
+        hook(T_LAYERS, self.grp_layers, self.cb_bl_algo, self.cb_bl_mode, self.sp_bl_n, self.sp_bl_growth,
+             self.sp_bl_trans, self.sp_bl_ar, self.sp_bl_first, self.cb_bl_thick, self.lst_bl_zones, self.chk_bl_keep,
+             self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record)
+        hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.chk_polish, self.chk_renumber,
+             self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
+             self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
+             self.cb_feature, self.chk_planar, self.sp_planar_tol, self.chk_planar_split, self.chk_planar_strict,
+             self.chk_edge_merge, self.chk_small_face, self.chk_smooth_target, self.chk_smooth_perturb)
+        for sp in (self.sp_min, self.sp_max):
+            sp.valueChanged.connect(lambda *_: self._apply_rules())
+
+    # ------------------------------------------------------------------ state <-> widgets
+    def _refresh_all(self):
+        s = self.state
+        loading, self._loading = self._loading, True
+        try:
+            self.ed_geom.setText(s["geometry"])
+            self.cb_unit.setCurrentText(s["unit"])
+            self.ed_workdir.setText(s["workdir"])
+            self.sp_min.setValue(s["sizing"]["minSize"])
+            self.sp_max.setValue(s["sizing"]["maxSize"])
+            self.sp_growth.setValue(s["sizing"]["growth"])
+            self.sp_curv.setValue(s["sizing"]["curvAngle"])
+            self.cb_face_sizing.setCurrentText(s["sizing"]["faceSizing"])
+            self.sp_face_ratio.setValue(s["sizing"]["faceSizeRatio"])
+            Z = s["sizing"] = run_settings.normalize_sizing(s["sizing"])
+            self.chk_surf_curv.setChecked(Z["surfaceCurvature"])
+            self.cb_surf_growth.setCurrentIndex(max(0, self.cb_surf_growth.findData(Z["surfaceGrowthMode"])))
+            self.sp_surf_growth.setValue(Z["surfaceGrowth"])
+            self.sp_gap_cells.setValue(Z["gapCells"])
+            self.sp_gap_angle.setValue(Z["gapAngle"])
+            self.sp_narrow.setValue(Z["narrowFaceCells"])
+            self.sp_narrow_spread.setValue(Z["narrowFaceSpread"])
+            self.chk_surf_improve.setChecked(Z["surfaceImprove"])
+            self.chk_boi_below.setChecked(Z["boiBelowMinSize"])
+            self.sp_growth_vol.setValue(Z["growth"])
+            L = s["layers"] = bl_settings.normalize_layers(s["layers"])
+            self.grp_layers.setChecked(L["enabled"])
+            self.cb_bl_algo.setCurrentIndex(max(0, self.cb_bl_algo.findData(L["layerMethod"])))
+            self.cb_bl_mode.setCurrentIndex(max(0, self.cb_bl_mode.findData(L["mode"])))
+            self.sp_bl_n.setValue(L["n"])
+            self.sp_bl_growth.setValue(L["growth"])
+            self.sp_bl_trans.setValue(L["transition"])
+            self.sp_bl_ar.setValue(L["aspectRatio"])
+            self.sp_bl_first.setValue(L["firstHeight"])
+            self.sp_bl_lr_first.setValue(L["firstHeight"])
+            self.sp_bl_lr_trans.setValue(L["transition"])
+            self.cb_bl_thick.setCurrentIndex(max(0, self.cb_bl_thick.findData(L["thickness"])))
+            self.chk_bl_keep.setChecked(bool(L["keepFirstHeight"]))
+            self.cb_bl_keep_mode.setCurrentIndex(max(0, self.cb_bl_keep_mode.findData(L["keepFirstMode"])))
+            self.cb_bl_keep_mode.setEnabled(bool(L["keepFirstHeight"]))
+            self.chk_bl_offset.setChecked(bool(L["offsetCorrection"]))
+            self.cb_bl_term.setCurrentIndex(max(0, self.cb_bl_term.findData(L["termination"])))
+            self.chk_bl_record.setChecked(bool(L["blRecord"]))
+            self._bl_method_changed()
+            V = s["volume"]
+            self.sp_nonortho.setValue(V["maxNonOrtho"])
+            self.sp_skew.setValue(V["maxSkew"])
+            self.sp_feature.setValue(V["featureAngle"])
+            self.ed_foam.setText(V["foamCase"])
+            self.chk_fluent.setChecked(V["fluent"])
+            self.ed_fluent.setText(V["fluentFile"])
+            self.chk_polish.setChecked(bool(V["faceTetPolish"]))
+            self.chk_renumber.setChecked(bool(V.get("renumber", True)))
+            self.sp_cell_max.setValue(float(V.get("maxCellSize", 0.0) or 0.0))
+            self.sp_threads.setValue(int(V.get("threads", 0)))
+            self.sp_tet_threads.setValue(int(V.get("tetThreads", 1)))
+            self.cb_tet.setCurrentIndex(max(0, self.cb_tet.findData(V.get("tetAlgorithm", "hxt"))))
+            X = run_settings.normalize_volume(V)
+            s["volume"].update({k: X[k] for k in run_settings.VOLUME_DEFAULTS})
+            self.cb_mesh_format.setCurrentIndex(max(0, self.cb_mesh_format.findData(X["meshFormat"])))
+            self.sp_vol_ratio.setValue(X["maxVolumeRatio"] if X["maxVolumeRatio"] > 1 else 1.0)
+            self.cb_size_sources.setCurrentIndex(max(0, self.cb_size_sources.findData(X["sizeSources"])))
+            self.chk_cap_start.setChecked(X["capStart"])
+            self.sp_cap_ratio.setValue(X["capThicknessRatio"])
+            self.sp_cap_gap.setValue(X["capGapCells"])
+            self.cb_size_growth.setCurrentIndex(max(0, self.cb_size_growth.findData(X["sizeGrowth"])))
+            self.cb_size_mode.setCurrentIndex(max(0, self.cb_size_mode.findData(X["sizeFieldMode"])))
+            self.sp_vol_scale.setValue(X["volumeSizeScale"])
+            self.cb_feature.setCurrentIndex(max(0, self.cb_feature.findData(X["featureEdges"])))
+            self.chk_planar.setChecked(X["planarFaces"])
+            self.sp_planar_tol.setValue(X["facePlanarTol"])
+            self.chk_planar_split.setChecked(X["planarSplit"])
+            self.chk_planar_strict.setChecked(X["planarStrict"])
+            self.chk_edge_merge.setChecked(X["edgeMerge"])
+            self.chk_small_face.setChecked(X["smallFace"])
+            self.chk_smooth_target.setChecked(X["smoothTarget"])
+            self.chk_smooth_perturb.setChecked(X["smoothPerturb"])
+            self._refresh_lists()
+        finally:
+            self._loading = loading
+        if hasattr(self, "chk_planar_strict"):
+            self._options_refresh()
+        self._refresh_tasks()
+        if self.task_list.currentRow() < 0:
+            self.task_list.setCurrentRow(0)
+
+    def _unit_changed(self, unit):
+        self.state["unit"] = unit
+        for s in self._len_spins:
+            self._spin_decorate(s)
+        self._param_changed(T_SURFACE)  # the scale of the CAD changes the surface and the volume mesh
+
+    # --- workflow status
+    def _blocked_reason(self, i):
+        if i == T_IMPORT:
+            return ""
+        if self._job is not None and self._job["task"] == T_IMPORT:
+            return "Geometri içe aktarılıyor."
+        if not self.faces:
+            return rules.GEO
+        return ""
+
+    def _task_children(self, i):
+        s = self.state
+        if i == T_PERIODIC:
+            return [(f"{p['a']} ↔ {p['b']}", self._per_text(p)) for p in s["periodics"]]
+        if not self.faces:
+            return []
+        if i == T_LOCAL:
+            return [(self._loc_text(l), self._loc_text(l)) for l in s["local"]]
+        if i == T_LAYERS and s["layers"]["enabled"]:
+            L = bl_settings.normalize_layers(s["layers"])
+            val = {"transition": "geçiş oranı %g" % L["transition"], "aspectRatio": "en-boy oranı %g" % L["aspectRatio"],
+                   "firstHeight": "ilk yükseklik %g %s" % (L["firstHeight"], s["unit"]),
+                   "lastRatio": "son katman oranı: h1 %g %s, oran %g" % (L["firstHeight"], s["unit"], L["transition"])}[L["mode"]]
+            method, _ = bl_settings.effective_method(L, bool(s["periodics"]))
+            meth = "BL-önce" if method == "first" else "eski yöntem"
+            return [(f"{L['n']} katman, {val}",
+                     f"{L['n']} katman, büyüme {L['growth']:g}, {val}, {meth}")]
+        return []
+
+    def display_status(self, i):
+        """Displayed status key of task i: done / pending / running / stale / failed / blocked."""
+        running = self._job is not None and self._job["task"] == i
+        return display_status(self.status[i], running, self._blocked_reason(i))
+
+    def _refresh_tasks(self):
+        for i in range(len(TASKS)):
+            st = self.display_status(i)
+            text = STATUS_TEXT[st]
+            if st == "pending" and i in OPTIONAL:
+                text = OPTIONAL_PENDING_TEXT
+            if st == "running":
+                text += " " + self._elapsed_text()
+            tip = f"{task_title(i)}\nDurum: {text}. {STATUS_HELP[st]}"
+            why = self._blocked_reason(i)
+            if st == "blocked":
+                tip += "\nNeden: " + why
+            if st == "failed" and self._fail_info.get(i):
+                tip += "\nHata özeti:\n" + self._fail_info[i]
+            self.task_list.set_task(i, st, tip, self._task_children(i), text)
+        self._update_view_notice()
+        self._apply_rules()
+
+    def all_zone_names(self):
+        names = [z["name"] for z in self.state["zones"]]
+        if self.unassigned_faces():
+            names.append(DEFAULT_ZONE)
+        return names
+
+    def unassigned_faces(self):
+        used = {f for z in self.state["zones"] for f in z["faces"]} | self.boi_faces()
+        return [t for t in sorted(self.faces) if t not in used]
+
+    def boi_volume_ids(self):
+        return {int(l["body"]) for l in self.state["local"] if l["kind"] == "boi" and l.get("source", "box") == "volume"}
+
+    def boi_faces(self):
+        """Faces of geometry solids used as BOI (not boundaries, not meshed); empty while the mapping is unknown."""
+        ids = self.boi_volume_ids()
+        if not ids or not self.facevol:
+            return set()
+        return {f for f, v in self.facevol.items() if v in ids}
+
+    def wall_zone_names(self):
+        per = {p[k] for p in self.state["periodics"] for k in ("a", "b")}
+        names = [z["name"] for z in self.state["zones"] if z["type"] == "wall" and z["name"] not in per]
+        if self.unassigned_faces():
+            names.append(DEFAULT_ZONE)
+        return names
+
+    def zone_of_face(self):
+        m = {}
+        for i, z in enumerate(self.state["zones"]):
+            for f in z["faces"]:
+                m[f] = i
+        return m
+
+    @staticmethod
+    def _per_text(p):
+        if p["kind"] == "rotational":
+            n = p.get("n") or 0
+            d = (f"dönel {p['angle']:.6g}°" + (f", N = {n}" if n else "") +
+                 f", eksen {tuple(round(x, 6) for x in p['axis'])}, merkez {tuple(round(x, 6) for x in p['origin'])}")
+        else:
+            d = f"öteleme {tuple(round(x, 6) for x in p['shift'])}"
+        if p.get("residual") is not None:
+            d += f", artık {p['residual']:.2g}"
+        return d
+
+    @staticmethod
+    def _loc_text(l):
+        if l["kind"] == "boi":
+            src = l.get("source", "box")
+            tgt = {"file": lambda: f"dosya {os.path.basename(l.get('file', ''))}",
+                   "volume": lambda: f"gövde {l['body']}",
+                   "box": lambda: f"kutu {tuple(l['box'][:3])} - {tuple(l['box'][3:])}"}[src]()
+            return f"BOI: {tgt} - boyut {l['size']:g}"
+        tgt = {"face": lambda: f"bölge {l['zone']}", "body": lambda: f"gövde {l['body']}"}[l["kind"]]()
+        return f"{ {'face': 'Yüz boyutu', 'body': 'Gövde boyutu'}[l['kind']] }: {tgt}, boyut {l['size']:g}"
+
+    def _refresh_lists(self):
+        s = self.state
+        loading, self._loading = self._loading, True
+        zones = s["zones"]
+        self.tbl_zones.setRowCount(len(zones))
+        for r, z in enumerate(zones):
+            it = QtWidgets.QTableWidgetItem(z["name"])
+            it.setData(Qt.DecorationRole, QtGui.QColor(*self._zone_rgb(r, z)))
+            self.tbl_zones.setItem(r, 0, it)
+            self.tbl_zones.setItem(r, 1, QtWidgets.QTableWidgetItem(ZONE_TYPE_TR.get(z["type"], z["type"])))
+            self.tbl_zones.setItem(r, 2, QtWidgets.QTableWidgetItem(", ".join(map(str, z["faces"]))))
+        names = self.all_zone_names()
+        for cb in (self.cb_zone_name, self.cb_per_a, self.cb_per_b, self.cb_loc_zone):
+            cur = cb.currentText()
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItems([z["name"] for z in zones] if cb is self.cb_zone_name else
+                        [n for n in names if n != DEFAULT_ZONE] if cb in (self.cb_per_a, self.cb_per_b) else names)
+            if cur:
+                cb.setCurrentText(cur)
+            if (not cur or cb.currentText() != cur) and cb in (self.cb_per_a, self.cb_per_b):
+                cb.setCurrentIndex(-1)  # the periodic zones are chosen explicitly
+            cb.blockSignals(False)
+        self.cb_loc_body.clear()
+        self.cb_loc_body.addItems([str(v) for v, _ in self.volumes])
+        self.lst_per.blockSignals(True)
+        self.lst_per.clear()
+        for p in s["periodics"]:
+            self.lst_per.addItem(f"{p['a']}  <->  {p['b']}   ({self._per_text(p)})")
+        self.lst_per.blockSignals(False)
+        self.lst_loc.clear()
+        for l in s["local"]:
+            self.lst_loc.addItem(self._loc_text(l))
+        chosen = set(s["layers"]["zones"])
+        self.lst_bl_zones.clear()
+        for n in self.wall_zone_names():
+            it = QtWidgets.QListWidgetItem(n)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if n in chosen else Qt.Unchecked)
+            self.lst_bl_zones.addItem(it)
+        gap_chosen = set(s["sizing"].get("gapPatches", []))
+        self.lst_gap.clear()
+        for n in self.wall_zone_names():
+            it = QtWidgets.QListWidgetItem(n)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if n in gap_chosen else Qt.Unchecked)
+            self.lst_gap.addItem(it)
+        self._loading = loading
+        self._bl_notice_update()  # periodic pairs change which layer method is used
+        self._refresh_outline()
+        self._update_selection_label()
+        self._loc_kind_changed()
+        self._update_boi_display()
+        self._per_schedule_preview()
+
+    def _refresh_outline(self):
+        hidden = self._hidden_zone_names()
+        self.outline.blockSignals(True)
+        self.outline.clear()
+        per = {p[k] for p in self.state["periodics"] for k in ("a", "b")}
+        groups = [(z["name"], "periodic" if z["name"] in per else z["type"], z["faces"], self._zone_rgb(i, z))
+                  for i, z in enumerate(self.state["zones"])]
+        un = self.unassigned_faces()
+        boif = self.boi_faces()
+        if un:
+            groups.append((DEFAULT_ZONE, "wall", un, self._wall_rgb()))
+        for name, typ, faces, col in groups:
+            top = QtWidgets.QTreeWidgetItem([name, ZONE_TYPE_TR.get(typ, typ),
+                                             f"{sum(self.faces[f]['area'] for f in faces if f in self.faces and f not in boif):.4g}"])
+            top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
+            top.setCheckState(0, Qt.Unchecked if name in hidden else Qt.Checked)
+            top.setData(0, Qt.DecorationRole, QtGui.QColor(*col))
+            top.setData(0, Qt.UserRole, ("zone", name))
+            top.setToolTip(0, f"Bölge {name} ({ZONE_TYPE_TR.get(typ, typ)}): kutucuk görünürlüğü değiştirir.")
+            for f in faces:
+                if f not in self.faces or f in boif:
+                    continue
+                ch = QtWidgets.QTreeWidgetItem([f"Yüz {f}", self.faces[f]["type"], f"{self.faces[f]['area']:.4g}"])
+                ch.setData(0, Qt.UserRole, ("face", f))
+                top.addChild(ch)
+            self.outline.addTopLevelItem(top)
+        self.outline.blockSignals(False)
+
+    def _hidden_zone_names(self):
+        out = set()
+        for i in range(self.outline.topLevelItemCount()):
+            it = self.outline.topLevelItem(i)
+            if it.checkState(0) == Qt.Unchecked:
+                out.add(it.text(0))
+        return out
+
+    def _collect_widgets(self):
+        s = self.state
+        s["geometry"] = self.ed_geom.text().strip()
+        s["unit"] = self.cb_unit.currentText()
+        s["workdir"] = self.ed_workdir.text().strip()
+        s["sizing"] = {"minSize": self.sp_min.value(), "maxSize": self.sp_max.value(),
+                       "growth": self.sp_growth.value(), "curvAngle": self.sp_curv.value(),
+                       "faceSizing": self.cb_face_sizing.currentText(), "faceSizeRatio": self.sp_face_ratio.value(),
+                       "surfaceCurvature": self.chk_surf_curv.isChecked(),
+                       "surfaceGrowthMode": self.cb_surf_growth.currentData(),
+                       "surfaceGrowth": self.sp_surf_growth.value(), "gapCells": self.sp_gap_cells.value(),
+                       "gapPatches": [self.lst_gap.item(i).text() for i in range(self.lst_gap.count())
+                                      if self.lst_gap.item(i).checkState() == Qt.Checked],
+                       "gapAngle": self.sp_gap_angle.value(), "narrowFaceCells": self.sp_narrow.value(),
+                       "narrowFaceSpread": self.sp_narrow_spread.value(),
+                       "surfaceImprove": self.chk_surf_improve.isChecked(),
+                       "boiBelowMinSize": self.chk_boi_below.isChecked()}
+        zones = [self.lst_bl_zones.item(i).text() for i in range(self.lst_bl_zones.count())
+                 if self.lst_bl_zones.item(i).checkState() == Qt.Checked]
+        mode = self.cb_bl_mode.currentData()
+        lr = mode == "lastRatio"  # the last-ratio fields own the shared firstHeight / transition keys in that mode
+        s["layers"] = {"enabled": self.grp_layers.isChecked(), "method": bl_settings.legacy_method_name(mode),
+                       "n": self.sp_bl_n.value(), "growth": self.sp_bl_growth.value(),
+                       "transition": (self.sp_bl_lr_trans if lr else self.sp_bl_trans).value(),
+                       "firstHeight": (self.sp_bl_lr_first if lr else self.sp_bl_first).value(),
+                       "thickness": self.cb_bl_thick.currentData(), "zones": zones,
+                       "layerMethod": self.cb_bl_algo.currentData(), "mode": mode,
+                       "aspectRatio": self.sp_bl_ar.value(), "keepFirstHeight": self.chk_bl_keep.isChecked(),
+                       "keepFirstMode": self.cb_bl_keep_mode.currentData(),
+                       "offsetCorrection": self.chk_bl_offset.isChecked(), "termination": self.cb_bl_term.currentData(),
+                       "blRecord": self.chk_bl_record.isChecked()}
+        s["volume"] = {"maxNonOrtho": self.sp_nonortho.value(), "maxSkew": self.sp_skew.value(),
+                       "featureAngle": self.sp_feature.value(), "foamCase": self.ed_foam.text().strip() or "foamCase",
+                       "fluent": self.chk_fluent.isChecked(), "fluentFile": self.ed_fluent.text().strip() or "mesh.msh",
+                       "faceTetPolish": self.chk_polish.isChecked(), "renumber": self.chk_renumber.isChecked(),
+                       "maxCellSize": self.sp_cell_max.value(), "threads": self.sp_threads.value(),
+                       "tetThreads": self.sp_tet_threads.value(), "tetAlgorithm": self.cb_tet.currentData(),
+                       "meshFormat": self.cb_mesh_format.currentData(),
+                       "maxVolumeRatio": (self.sp_vol_ratio.value() if self.sp_vol_ratio.value() > 1.0 else 0.0),
+                       "sizeSources": self.cb_size_sources.currentData(), "capStart": self.chk_cap_start.isChecked(),
+                       "capThicknessRatio": self.sp_cap_ratio.value(), "capGapCells": self.sp_cap_gap.value(),
+                       "sizeGrowth": self.cb_size_growth.currentData(), "sizeFieldMode": self.cb_size_mode.currentData(),
+                       "volumeSizeScale": self.sp_vol_scale.value(), "featureEdges": self.cb_feature.currentData(),
+                       "planarFaces": self.chk_planar.isChecked(), "facePlanarTol": self.sp_planar_tol.value(),
+                       "planarSplit": self.chk_planar_split.isChecked(),
+                       "planarStrict": self.chk_planar_strict.isChecked(), "edgeMerge": self.chk_edge_merge.isChecked(),
+                       "smallFace": self.chk_small_face.isChecked(), "smoothTarget": self.chk_smooth_target.isChecked(),
+                       "smoothPerturb": self.chk_smooth_perturb.isChecked()}
+
+    # ------------------------------------------------------------------ small slots
+    def _task_changed(self, row):
+        if row >= 0:
+            self.stack.setCurrentIndex(row)
+            self.action_stack.setCurrentIndex(row)
+            self.lbl_task_title.setText(task_title(row))
+            self._per_preview()  # periodic highlight / overlay only while its task is shown
+
+    def _task_child_selected(self, task, k):
+        lst = {T_PERIODIC: self.lst_per, T_LOCAL: self.lst_loc}.get(task)
+        if lst is not None and 0 <= k < lst.count():
+            lst.setCurrentRow(k)
+
+    def _goto_task(self, i):
+        self.left_tabs.setCurrentIndex(0)
+        self.task_list.setCurrentRow(i)
+        self.task_list.setFocus()
+
+    def _loc_kind_changed(self):
+        k = self.cb_loc_kind.currentIndex()
+        src = self.cb_boi_src.currentData()
+        boi = k == 2
+        show = {self._R_ZONE: k == 0, self._R_BODY: k == 1 or (boi and src == "volume"), self._R_SRC: boi,
+                self._R_FILE: boi and src == "file", self._R_LO: boi and src == "box", self._R_HI: boi and src == "box"}
+        for row, vis in show.items():
+            for role in (QtWidgets.QFormLayout.LabelRole, QtWidgets.QFormLayout.FieldRole):
+                it = self._loc_form.itemAt(row, role)
+                if it and it.widget():
+                    it.widget().setVisible(vis)
+        hint = ""
+        if boi and src == "volume":
+            n = len(self.volumes)
+            if n <= 1:
+                hint = ("İçe aktarılan geometride tek katı var. Geometrinin bir gövdesi yalnız birden çok katı varsa "
+                        "BOI olabilir; bunun yerine bir CAD dosyası veya kutu kullanın.")
+            else:
+                hint = "Seçilen katı ağlanmaz ve yüzleri sınır olmaz. En az bir katı ağlanmalıdır."
+        elif boi and src == "file":
+            hint = "BOI katısı ağlanmaz. Geometriyle aynı koordinat sisteminde ve birimde olmalıdır."
+        self.lbl_boi_hint.setText(hint)
+        self.lbl_boi_hint.setVisible(bool(hint))
+
+    def _browse_boi(self):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Etki gövdesi (BOI)", "",
+                                                     "CAD dosyaları (*.step *.stp *.STEP *.STP *.scdoc *.scdocx);;Tüm dosyalar (*)")
+        if p:
+            self.ed_boi_file.setText(p)
+
+    _BL_MODE_HINTS = {
+        "transition": "Son katman = geçiş oranı × L_b (yerel taban ölçüsü); h1 = oran · L_b / r^(N-1).",
+        "aspectRatio": "h1 = L_b / A1: ilk katmanın en-boy oranı her yerde A1 olur (L_b: yerel taban ölçüsü).",
+        "firstHeight": "h1 her duvar düğümünde aynıdır (geometri biriminde).",
+        "lastRatio": "Fluent last-ratio: h1 her yerde aynı (sabit y+), son katman = oran × L_b; büyüme oranı "
+                     "sütun başına hesaplanır (Büyüme alanı kullanılmaz). Yalnız BL-önce yönteminde.",
+    }
+
+    def _bl_method_changed(self, *_):
+        """Layer panel: value row of the chosen thickness mode, method-dependent enabling and the inline notice."""
+        mode = self.cb_bl_mode.currentData()
+        legacy = self.cb_bl_algo.currentData() == "legacy"
+        # aspect ratio is a BL-first mode only
+        for m in bl_settings.FIRST_ONLY_MODES:
+            it = self.cb_bl_mode.model().item(self.cb_bl_mode.findData(m))
+            it.setEnabled(not legacy)
+            it.setToolTip("Eski yöntemde yok: yalnız BL-önce yönteminde kullanılabilir." if legacy else "")
+        self.sp_bl_growth.setEnabled(mode != "lastRatio")
+        label, wdg = self._bl_value_widgets.get(mode, self._bl_value_widgets["transition"])
+        self.lbl_bl_value.setText(label)
+        self.lbl_bl_value.setBuddy(wdg)
+        self.stk_bl_value.setCurrentWidget(wdg)
+        self.lbl_bl_mode_hint.setText(self._BL_MODE_HINTS.get(mode, ""))
+        en = mode != "firstHeight"
+        self.cb_bl_thick.setEnabled(en)
+        base = self.cb_bl_thick.property("pmTip") or ""
+        self.cb_bl_thick.setToolTip(base if en else base + "\n\nKullanılamıyor: ilk yükseklik modunda taban ölçüsü "
+                                                         "kullanılmaz.")
+        self.box_bl_adv.setEnabled(not legacy)
+        self.btn_bl_adv.setToolTip("Seyrek kullanılan katman ayarlarını göster / gizle." +
+                                   ("\n\nEski yöntemde bu ayarlar kullanılmaz." if legacy else ""))
+        self._bl_notice_update()
+
+    def _bl_notice_update(self):
+        """Inline notice of the layer panel: periodic pairs force the old method; aspect ratio is then impossible."""
+        if not hasattr(self, "lbl_bl_notice"):
+            return
+        has_per = bool(self.state["periodics"]) if hasattr(self, "state") else False
+        L = {"enabled": self.grp_layers.isChecked(), "layerMethod": self.cb_bl_algo.currentData(),
+             "mode": self.cb_bl_mode.currentData()}
+        err = bl_settings.check_layers(L, has_per)
+        _method, why = bl_settings.effective_method(L, has_per)
+        msg, name = "", "noticeWarn"
+        if err:
+            msg, name = "⚠ " + err, "noticeBad"
+        elif why:
+            msg = ("⚠ Periyodik sınırlar tanımlı: BL-önce yöntemi periyodik yamalarla katmanı desteklemiyor, bu ağ "
+                   "ESKİ YÖNTEMLE üretilecek (katmanlar poly ağından sonra eklenir).")
+        elif L["enabled"] and L["layerMethod"] == "legacy":
+            msg = ("Eski yöntem seçili: katmanlar bitmiş poly ağına sonradan eklenir (BL-önce sırası sağlanmaz; "
+                   "katman sonuç tablosu üretilmez).")
+        if self.lbl_bl_notice.objectName() != name:
+            self.lbl_bl_notice.setObjectName(name)
+            self.lbl_bl_notice.style().unpolish(self.lbl_bl_notice)
+            self.lbl_bl_notice.style().polish(self.lbl_bl_notice)
+        self.lbl_bl_notice.setText(msg)
+        self.lbl_bl_notice.setVisible(bool(msg))
+        self.lbl_bl_notice.updateGeometry()  # word-wrapped label in a form row: re-query its height for the new text
+        if self.grp_layers.layout() is not None:
+            self.grp_layers.layout().invalidate()
+
+    _FACE_HINTS = {
+        "auto": "Eğri yüzler, eğrilikten gelen yüz başına tek boyut alır; düz yüzler kenarlarından içeri büyüme oranıyla "
+                "maksimum boyuta kadar kademelenir.",
+        "uniform": "CAD yüzü başına tek boyut (düz yüzlerde daha ince, daha çok hücre).",
+        "graded": "Tüm yüzlerin içinde eğrilik kademeli boyutlar.",
+        "local": "Boyut konuma göre (yerel eğrilik, yüz boyutu, aralık, dar yüz) hesaplanır. Yüzey boyutunu ve "
+                 "en-boy oranı modunda BL ilk yüksekliğini değiştirir; surfaceGrowth / gapCells ile birlikte "
+                 "kullanın.",
+    }
+
+    def _face_sizing_changed(self):
+        mode = self.cb_face_sizing.currentText()
+        self.lbl_face_hint.setText(self._FACE_HINTS.get(mode, ""))
+        en = mode in ("auto", "uniform")
+        self.sp_face_ratio.setEnabled(en)
+        self._spin_decorate(self.sp_face_ratio)
+        if not en:
+            self.sp_face_ratio.setToolTip(self.sp_face_ratio.toolTip() +
+                                          "\n\nKullanılamıyor: yalnız 'auto' ve 'uniform' yüz boyutlandırmada kullanılır.")
+
+    # --- dependencies: what becomes stale
+    def _dependents(self, task):
+        dep = list(DEPENDENTS[task])
+        if task == T_ZONES and (self.state["periodics"] or any(l["kind"] == "face" for l in self.state["local"])):
+            dep.insert(0, T_SURFACE)  # zone names are used by periodic pairs / face sizes of the surface mesh
+        return dep
+
+    def _invalidate(self, tasks):
+        for t in tasks:
+            self._rev[t] += 1
+            if self.status[t] == "done":
+                self.status[t] = "stale"
+
+    def _param_changed(self, task):
+        """A parameter of task changed: its own result (surface / volume) and the dependent results are out of date."""
+        if self._loading:
+            return
+        targets = ([task] if task in (T_SURFACE, T_VOLUME) else []) + self._dependents(task)
+        before = list(self.status)
+        self._invalidate(targets)
+        if self.status != before:
+            self.log("Parametre değişti: " + ", ".join(TASKS_TR[t] for t in targets if before[t] != self.status[t])
+                     + " artık güncel değil.")
+        self._refresh_tasks()
+
+    def _mark(self, task, status="done", stale_from=None):
+        """Set the status of task; with stale_from, the results depending on task become stale (dependency graph,
+        not the task order)."""
+        self.status[task] = status
+        if status == "done":
+            self._fail_info.pop(task, None)
+        if stale_from is not None:
+            self._invalidate(self._dependents(task))
+        self._refresh_tasks()
+
+    def _update_view_notice(self):
+        """Out-of-date notice in the 3D view and its header when the displayed mesh no longer matches the settings."""
+        mode = self.display_mode.currentIndex()
+        msg = ""
+        if mode == 2 and self.mesh is not None:
+            if self.mesh_invalid:
+                msg = "Gösterilen hacim ağı GEÇERSİZ (geçerlilik kontrollerini geçmedi)"
+            elif self.status[T_VOLUME] == "stale" or self._shown_rev.get(id(self.mesh)) != self._rev[T_VOLUME]:
+                msg = "Hacim ağı güncel değil - parametreler değişti, yeniden üretin"
+        elif mode == 1 and self.surf is not None:
+            if self.status[T_SURFACE] == "stale" or self._shown_rev.get(id(self.surf)) != self._rev[T_SURFACE]:
+                msg = "Yüzey ağı güncel değil - parametreler değişti, yeniden üretin"
+        self.viewer.set_notice(msg)
+        self.lbl_stale.setText(("⚠ " + msg) if msg else "")
+        self.lbl_stale.setToolTip(msg)
+        self.lbl_stale.setVisible(bool(msg))
+        title = ["Geometri", "Yüzey ağı", "Hacim ağı"][mode]
+        if mode == 1 and self.surf is None:
+            title += " (henüz yok - geometri gösteriliyor)" if self.cad is not None else " (henüz yok)"
+        if mode == 2 and self.mesh is None:
+            title += " (henüz yok)"
+        self.lbl_view_title.setText("Görünüm: " + title)
+
+    # --- enable / disable rules
+    def _rule_ctx(self):
+        a, b = self.cb_per_a.currentText(), self.cb_per_b.currentText()
+        names = self.all_zone_names() if self.faces else []
+        return rules.RuleContext(
+            busy=self.proc is not None, has_geometry=bool(self.faces) and self.cad is not None,
+            geometry_path_set=bool(self.ed_geom.text().strip()),
+            backend_ok=bool(self.backend) and os.path.isfile(self.backend), selection_n=len(self.selection),
+            zone_row=0 <= self.tbl_zones.currentRow() < len(self.state["zones"]) and bool(self.tbl_zones.selectedItems()),
+            per_zones_ok=bool(a and b and a != b and a in names and b in names and DEFAULT_ZONE not in (a, b)),
+            per_row=0 <= self.lst_per.currentRow() < len(self.state["periodics"]),
+            loc_row=0 <= self.lst_loc.currentRow() < len(self.state["local"]),
+            sizes_ok=self.sp_min.value() > 0 and self.sp_max.value() > 0,
+            has_surface=self.surf is not None, has_mesh=self.mesh is not None,
+            display_mode=self.display_mode.currentIndex(),
+            viewer_has_model=self.viewer.pd is not None and bool(self.viewer.actor.GetVisibility()),
+            edges_allowed=self._edges_allowed(), clip_on=self.clip_box.isChecked(),
+            cam_back=self.viewer.can_back(), cam_fwd=self.viewer.can_forward(),
+            vis_target=bool(self._vis_targets()), hidden_any=bool(self._hidden_zone_names()),
+            face_view=not (self.display_mode.currentIndex() == 2 and self.mesh is not None) and self.cad is not None,
+            hidden_faces_any=bool(self.hidden_faces),
+            has_report=bool(self.lbl_quality.text().strip()))
+
+    def rule_table(self):
+        return rules.compute(self._rule_ctx())
+
+    def _apply_rules(self, *_):
+        if not hasattr(self, "lbl_quality"):
+            return  # still building the window
+        table = self.rule_table()
+        for key, objs in self._rule_targets.items():
+            en, why = table[key]
+            for obj, base in objs:
+                if obj.isEnabled() != en:
+                    obj.setEnabled(en)
+                tip = base if en else ((base + "\n\n") if base else "") + "Kullanılamıyor: " + why
+                if obj.toolTip() != tip:
+                    obj.setToolTip(tip)
+                if isinstance(obj, QtWidgets.QAction):
+                    obj.setStatusTip(base if en else why)
+                else:
+                    obj.setStatusTip(base if en else why)
+
+    def log(self, text):
+        self.console.appendPlainText(text.rstrip("\n"))
+
+    def _error(self, text):
+        self.log("HATA: " + text)
+        QtWidgets.QMessageBox.warning(self, APP_NAME, text)
+
+    def _info(self, title, text):
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setIcon(QtWidgets.QMessageBox.Information)
+        box.exec_()
+
+    # ------------------------------------------------------------------ selection / zones
+    def _picked(self, tag, ctrl):
+        if ctrl:
+            self.selection = [t for t in self.selection if t != tag] if tag in self.selection else self.selection + [tag]
+        else:
+            self.selection = [tag]
+        self._update_selection_label()
+        self._redraw()
+
+    # --- visibility of single CAD faces (display only: zones, sizing and meshes are not touched)
+    def _face_hide(self, tags=None):
+        if not isinstance(tags, (set, list, tuple)):  # QAction.triggered passes 'checked'
+            tags = None
+        tags = set(self.selection if tags is None else tags)
+        if not tags:
+            return
+        self.hidden_faces |= tags
+        self.selection = [f for f in self.selection if f not in tags]
+        self._update_selection_label()
+        self._report_hidden_faces()
+        self._redraw()
+
+    def _face_isolate(self, tags=None):
+        if not isinstance(tags, (set, list, tuple)):  # QAction.triggered passes 'checked'
+            tags = None
+        tags = set(self.selection if tags is None else tags)
+        if not tags:
+            return
+        self.hidden_faces = set(int(f) for f in self.faces) - tags
+        self._report_hidden_faces()
+        self._redraw()
+
+    def _face_show_all(self):
+        self.hidden_faces = set()
+        self._report_hidden_faces()
+        self._redraw()
+
+    def _report_hidden_faces(self):
+        n = len(self.hidden_faces)
+        self.statusBar().showMessage(f"Gizli yüz: {n}" + (" (Alt+H: tümünü göster)" if n else ""), 6000)
+
+    def _context_menu(self, tag, cid, pos):
+        """Right click in the 3D view (without dragging): visibility commands for the clicked face / zone."""
+        menu = QtWidgets.QMenu(self)
+        volume = self.display_mode.currentIndex() == 2 and self.mesh is not None
+        if volume:
+            zone = None
+            if 0 <= cid < len(getattr(self, "_draw_ids", []) or []):
+                zi = int(self._draw_ids[cid])
+                names = [p[0] for p in self.mesh.patches]
+                zone = names[zi] if 0 <= zi < len(names) else None
+            if zone:
+                menu.addAction(f"Bölgeyi gizle: {zone}", lambda z=zone: self._set_hidden(self._hidden_zone_names() | {z}))
+                menu.addAction(f"Yalnız bu bölgeyi göster: {zone}", lambda z=zone: self._set_hidden(
+                    {self.outline.topLevelItem(i).text(0) for i in range(self.outline.topLevelItemCount())} - {z}))
+            a = menu.addAction("Tüm bölgeleri göster", self._vis_show_all)
+            a.setEnabled(bool(self._hidden_zone_names()))
+        else:
+            if tag >= 0:
+                menu.addAction(f"Yüzü gizle: {tag}", lambda t=tag: self._face_hide({t}))
+                menu.addAction(f"Yalnız bu yüzü göster: {tag}", lambda t=tag: self._face_isolate({t}))
+                zname = self._zone_name_of(tag)
+                menu.addAction(f"Bölgesini gizle: {zname}", lambda z=zname: self._set_hidden(self._hidden_zone_names() | {z}))
+            if self.selection and (tag < 0 or set(self.selection) != {tag}):
+                menu.addSeparator()
+                menu.addAction(f"Seçili yüzleri gizle ({len(self.selection)})", lambda: self._face_hide())
+                menu.addAction(f"Yalnız seçili yüzleri göster ({len(self.selection)})", lambda: self._face_isolate())
+            menu.addSeparator()
+            a = menu.addAction(f"Tüm yüzleri göster ({len(self.hidden_faces)} gizli)", self._face_show_all)
+            a.setEnabled(bool(self.hidden_faces))
+            a = menu.addAction("Tüm bölgeleri göster", self._vis_show_all)
+            a.setEnabled(bool(self._hidden_zone_names()))
+        menu.addSeparator()
+        menu.addAction(self.act["fit"])
+        menu.exec_(pos)
+
+    def _clear_selection(self):
+        self.selection = []
+        self._update_selection_label()
+        self._redraw()
+
+    def _update_selection_label(self):
+        self.lbl_sel.setText("Seçili yüzler: " + (", ".join(map(str, sorted(self.selection))) or "yok"))
+        self._apply_rules()
+
+    # --- visibility of zones (hide / isolate / show all), through the outline check boxes
+    def _vis_targets(self):
+        """Names of the zones the visibility commands act on: zones of the selected faces, else the outline's
+        current zone."""
+        names = set()
+        if self.selection:
+            zof = self.zone_of_face()
+            zones = self.state["zones"]
+            for f in self.selection:
+                names.add(zones[zof[f]]["name"] if f in zof else DEFAULT_ZONE)
+        else:
+            it = self.outline.currentItem()
+            if it is not None:
+                top = it.parent() or it
+                names.add(top.text(0))
+        return names
+
+    def _set_hidden(self, hidden):
+        self.outline.blockSignals(True)
+        for i in range(self.outline.topLevelItemCount()):
+            it = self.outline.topLevelItem(i)
+            it.setCheckState(0, Qt.Unchecked if it.text(0) in hidden else Qt.Checked)
+        self.outline.blockSignals(False)
+        self._redraw()
+
+    def _vis_hide(self):
+        t = self._vis_targets()
+        if t:
+            self.selection = [f for f in self.selection if not t & {self._zone_name_of(f)}]
+            self._update_selection_label()
+            self._set_hidden(self._hidden_zone_names() | t)
+
+    def _vis_isolate(self):
+        t = self._vis_targets()
+        if t:
+            allz = {self.outline.topLevelItem(i).text(0) for i in range(self.outline.topLevelItemCount())}
+            self._set_hidden(allz - t)
+
+    def _vis_show_all(self):
+        self._set_hidden(set())
+
+    def _zone_name_of(self, f):
+        zof = self.zone_of_face()
+        return self.state["zones"][zof[f]]["name"] if f in zof else DEFAULT_ZONE
+
+    def _outline_clicked(self, item, _col):
+        kind, val = item.data(0, Qt.UserRole)
+        if kind == "face":
+            self.selection = [val]
+        else:
+            z = [z for z in self.state["zones"] if z["name"] == val]
+            self.selection = list(z[0]["faces"]) if z else self.unassigned_faces()
+        self._update_selection_label()
+        self._redraw()
+
+    def _outline_changed(self, *_):
+        self._redraw()
+        self._apply_rules()
+
+    def _zone_row_clicked(self, row, _c):
+        z = self.state["zones"][row]
+        self.selection = list(z["faces"])
+        self.cb_zone_name.setCurrentText(z["name"])
+        self.cb_zone_type.setCurrentIndex(max(0, self.cb_zone_type.findData(z["type"])))
+        self._update_selection_label()
+        self._redraw()
+
+    def assign_selection(self, name=None, ztype=None):
+        name = (name or self.cb_zone_name.currentText()).strip().replace(" ", "_")
+        ztype = ztype or self.cb_zone_type.currentData()
+        if not name or not self.selection:
+            return self._error("En az bir yüz seçin ve bir bölge adı girin.")
+        if name == DEFAULT_ZONE:
+            return self._error(f"'{DEFAULT_ZONE}' adı atanmamış yüzler için ayrılmıştır.")
+        sel = set(self.selection)
+        for z in self.state["zones"]:
+            z["faces"] = [f for f in z["faces"] if f not in sel]
+        zone = next((z for z in self.state["zones"] if z["name"] == name), None)
+        if zone is None:
+            zone = {"name": name, "type": ztype, "faces": []}
+            self.state["zones"].append(zone)
+        zone["type"] = ztype
+        zone["faces"] = sorted(set(zone["faces"]) | sel)
+        self.state["zones"] = [z for z in self.state["zones"] if z["faces"]]
+        self.selection = []
+        self._prune_periodics()
+        self._force_periodic_types()
+        self._refresh_lists()
+        self._mark(T_ZONES, "done", T_PERIODIC)
+        self._redraw()
+
+    def _delete_zone(self):
+        r = self.tbl_zones.currentRow()
+        if r < 0:
+            return
+        name = self.state["zones"][r]["name"]
+        if name in self._periodic_zone_names():
+            self.log(f"'{name}' bölgesi bir periyodik çiftin parçası; çift de kaldırıldı.")
+        del self.state["zones"][r]
+        self._prune_periodics()
+        self._refresh_lists()
+        self._mark(T_ZONES, "done", T_PERIODIC)
+        self._redraw()
+
+    # ------------------------------------------------------------------ periodic pairs
+    def _zone_faces(self, name):
+        if name == DEFAULT_ZONE:
+            return self.unassigned_faces()
+        z = next((z for z in self.state["zones"] if z["name"] == name), None)
+        return list(z["faces"]) if z else []
+
+    def _periodic_zone_names(self, skip=None):
+        return {p[k] for i, p in enumerate(self.state["periodics"]) if i != skip for k in ("a", "b")}
+
+    def _diag(self):
+        b = self.bbox
+        return float(np.linalg.norm(np.array(b[3:]) - np.array(b[:3]))) if b else 1.0
+
+    def _side(self, name):
+        """SideGeom of the faces of a zone (cached)."""
+        faces = tuple(sorted(self._zone_faces(name)))
+        key = (name, faces, id(self.cad))
+        g = self._side_cache.get(key)
+        if g is None:
+            if len(self._side_cache) > 24:
+                self._side_cache.clear()
+            pts, tris, ftag = self.cad
+            g = SideGeom(pts, tris, ftag, faces, self._diag())
+            b = self.bbox
+            g.bbox_centre = (np.array(b[:3]) + np.array(b[3:])) / 2.0
+            self._side_cache[key] = g
+        return g
+
+    def _per_spec(self):
+        n = self.sp_per_n.value()
+        return {"a": self.cb_per_a.currentText(), "b": self.cb_per_b.currentText(),
+                "kind": self.cb_per_kind.currentData(), "origin": [s.value() for s in self.sp_per_origin],
+                "axis": [s.value() for s in self.sp_per_axis], "angle": self.sp_per_angle.value(),
+                "shift": [s.value() for s in self.sp_per_shift], "n": n}
+
+    def _per_set_status(self, text, level="info"):
+        self.lbl_per_status.setText(text)
+        self.lbl_per_status.setObjectName({"ok": "statusOk", "warn": "statusWarn", "bad": "statusBad",
+                                           "info": "statusInfo"}[level])
+        self.lbl_per_status.style().unpolish(self.lbl_per_status)
+        self.lbl_per_status.style().polish(self.lbl_per_status)
+
+    def _per_kind_visibility(self):
+        rot = self.cb_per_kind.currentData() == "rotational"
+        f = self._per_form
+        for wdg, vis in ((self.sp_per_origin[0].parentWidget(), rot), (self.sp_per_axis[0].parentWidget(), rot),
+                         (self.sp_per_angle, rot), (self.sp_per_n, rot), (self.sp_per_shift[0].parentWidget(), not rot)):
+            wdg.setVisible(vis)
+            lab = f.labelForField(wdg)
+            if lab is not None:
+                lab.setVisible(vis)
+
+    @staticmethod
+    def _per_n_of(angle):
+        return _nice_angle(angle)[1]
+
+    def _per_apply(self, spec):
+        """Fill the transformation widgets without triggering the edit handlers."""
+        self._per_busy = True
+        try:
+            self.cb_per_kind.setCurrentIndex(max(0, self.cb_per_kind.findData(spec["kind"])))
+            for sps, key in ((self.sp_per_origin, "origin"), (self.sp_per_axis, "axis"), (self.sp_per_shift, "shift")):
+                for sp, val in zip(sps, spec.get(key, (0, 0, 0))):
+                    sp.setValue(float(val))
+            self.sp_per_angle.setValue(float(spec.get("angle", 0.0)))
+            self.sp_per_n.setValue(int(spec.get("n") or self._per_n_of(float(spec.get("angle", 0.0)))))
+            self._per_kind_visibility()
+        finally:
+            self._per_busy = False
+
+    def _per_zones_changed(self, *_):
+        if self._per_busy:
+            return
+        a, b = self.cb_per_a.currentText(), self.cb_per_b.currentText()
+        if a and b and a != b and self.cad is not None:
+            if not self._per_touched:
+                self._per_auto_timer.start()
+            else:
+                self._per_set_status("Dönüşüm elle düzenlendi; bu bölgeler için yeniden hesaplamak üzere "
+                                     "'Dönüşümü Algıla'ya basın.", "warn")
+        else:
+            self._per_set_status("")
+        self._per_schedule_preview()
+
+    def _per_kind_edited(self, *_):
+        self._per_kind_visibility()
+        if not self._per_busy:
+            self._per_touched = True
+            self._per_schedule_preview()
+
+    def _per_field_edited(self, *_):
+        if not self._per_busy:
+            self._per_touched = True
+            self._per_set_status("Dönüşüm elle düzenlendi.", "info")
+            self._per_schedule_preview()
+
+    def _per_angle_edited(self, *_):
+        if self._per_busy:
+            return
+        self._per_busy = True
+        try:
+            self.sp_per_n.setValue(self._per_n_of(self.sp_per_angle.value()))
+        finally:
+            self._per_busy = False
+        self._per_touched = True
+        self._per_set_status("Dönüşüm elle düzenlendi.", "info")
+        self._per_schedule_preview()
+
+    def _per_n_edited(self, n):
+        if self._per_busy or n <= 0:
+            return
+        self._per_busy = True
+        try:
+            sign = -1.0 if self.sp_per_angle.value() < 0 else 1.0
+            self.sp_per_angle.setValue(sign * 360.0 / n)
+        finally:
+            self._per_busy = False
+        self._per_touched = True
+        self._per_set_status("Dönüşüm elle düzenlendi.", "info")
+        self._per_schedule_preview()
+
+    def _per_list_selected(self, row):
+        if row < 0 or row >= len(self.state["periodics"]):
+            return
+        p = self.state["periodics"][row]
+        self._per_busy = True
+        try:
+            for cb, key in ((self.cb_per_a, "a"), (self.cb_per_b, "b")):
+                cb.setCurrentText(p[key])
+        finally:
+            self._per_busy = False
+        self._per_apply(p)
+        self._per_touched = False
+        if self.cad is not None:
+            ok, msgs, rel = self.validate_pair(p)
+            self._per_set_status(("Çift geçerli: " if ok else "Çiftte sorun var: ") + " ".join(msgs or ["artık, sınır "
+                                 f"kutusu köşegeninin {rel:.2g} katı."]), "ok" if ok else "bad")
+        self._per_schedule_preview()
+
+    def _per_auto_detect(self):
+        a, b = self.cb_per_a.currentText(), self.cb_per_b.currentText()
+        if a and b and a != b and not self._per_touched and self.cad is not None and not self._per_busy:
+            self.detect_periodic_pair()
+
+    def detect_periodic_pair(self, a=None, b=None):
+        """Detect the transformation that maps zone 1 onto zone 2 and put it into the fields. Returns the result."""
+        a = a or self.cb_per_a.currentText()
+        b = b or self.cb_per_b.currentText()
+        names = self.all_zone_names()
+        if self.cad is None or not self.faces:
+            self._per_set_status("Önce bir geometri içe aktarın.", "bad")
+            return None
+        if not a or not b or a == b or a not in names or b not in names:
+            self._per_set_status("Önce iki farklı bölge seçin.", "bad")
+            return None
+        self.setCursor(Qt.BusyCursor)
+        try:
+            res = detect_periodic(self._side(a), self._side(b))
+        finally:
+            self.unsetCursor()
+        self._per_res = res
+        if res["kind"] == "rotational":
+            self._per_apply(res)
+        else:
+            self._per_apply({"kind": "translational", "shift": res["shift"], "angle": self.sp_per_angle.value()})
+        self._per_touched = False
+        if res["kind"] == "rotational":
+            what = (f"dönel, açı {res['angle']:.6g}°" + (f" (N = {res['n']} sektör)" if res["n"] else "") +
+                    f", eksen ({res['axis'][0]:.6g}, {res['axis'][1]:.6g}, {res['axis'][2]:.6g}), merkez "
+                    f"({res['origin'][0]:.6g}, {res['origin'][1]:.6g}, {res['origin'][2]:.6g})")
+        else:
+            what = f"öteleme ({res['shift'][0]:.6g}, {res['shift'][1]:.6g}, {res['shift'][2]:.6g})"
+        if res["ok"]:
+            txt = (f"Algılandı: {what}. Artık {res['res_max']:.3g} (sınır kutusu köşegeninin {res['rel']:.2g} katı).")
+            self._per_set_status(txt, "ok")
+        else:
+            txt = ("Algılanamadı: " + res["note"] + ". Alanlar en iyi adaya ayarlandı ve düzenlenebilir.")
+            self._per_set_status(txt, "bad")
+        self.log(f"Periyodik {a} -> {b}: " + txt)
+        self._per_schedule_preview()
+        return res
+
+    def validate_pair(self, spec):
+        """Check a periodic pair: zones exist and differ, same number of CAD faces, same total area, and the
+        transformation maps zone a onto zone b (or b onto a; the backend accepts either sense).
+        Returns (ok, [problems], residual / bounding-box diagonal or None)."""
+        a, b = spec.get("a", ""), spec.get("b", "")
+        msgs = []
+        names = self.all_zone_names()
+        if not a or not b:
+            msgs.append("İki bölge seçin.")
+        elif a == b:
+            msgs.append("İki taraf farklı bölgeler olmalı.")
+        for n in (a, b):
+            if n and n not in names:
+                msgs.append(f"'{n}' bölgesi yok.")
+        if msgs:
+            return False, msgs, None
+        if DEFAULT_ZONE in (a, b):
+            msgs.append("Önce periyodik yüzleri adlandırılmış bölgelere atayın.")
+            return False, msgs, None
+        if self.cad is None or not self.faces:
+            return False, ["Geometri içe aktarılmadı."], None
+        fa, fb = self._zone_faces(a), self._zone_faces(b)
+        if len(fa) != len(fb):
+            msgs.append(f"Bölgelerin CAD yüzü sayıları farklı ({a}: {len(fa)}, {b}: {len(fb)}).")
+        aa = sum(self.faces[f]["area"] for f in fa if f in self.faces)
+        ab = sum(self.faces[f]["area"] for f in fb if f in self.faces)
+        if abs(aa - ab) > PER_AREA_TOL * max(aa, ab, 1e-300):
+            msgs.append(f"Toplam alanlar farklı ({a}: {aa:.6g}, {b}: {ab:.6g}).")
+        if spec["kind"] == "rotational" and np.linalg.norm(np.asarray(spec["axis"], dtype=float)) < 1e-12:
+            msgs.append("Dönme ekseni sıfır vektör.")
+            return False, msgs, None
+        A, B = self._side(a), self._side(b)
+        diag = self._diag()
+        R, t = spec_to_rt(spec)
+        mx, _ = residual(R, t, A, B, PER_TOL * diag)
+        if mx > PER_TOL * diag:  # the opposite sense is accepted by the backend as well
+            mx2, _ = residual(R.T, -R.T @ t, A, B, PER_TOL * diag)
+            mx = min(mx, mx2)
+        rel = mx / diag
+        if mx > PER_TOL * diag:
+            msgs.append(f"Dönüşüm '{a}' bölgesini '{b}' bölgesine taşımıyor: en büyük uzaklık {mx:.4g} "
+                        f"(sınır kutusu köşegeninin {rel:.2g} katı, sınır {PER_TOL:g}).")
+        return not msgs, msgs, rel
+
+    def _confirm(self, text, accept="Yine de ekle"):
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Warning)
+        box.setWindowTitle(APP_NAME)
+        box.setText(text)
+        yes = box.addButton(accept, QtWidgets.QMessageBox.AcceptRole)
+        box.addButton("Vazgeç", QtWidgets.QMessageBox.RejectRole)
+        box.exec_()
+        return box.clickedButton() is yes
+
+    def add_periodic(self, spec=None, validate=True):
+        if spec is None:
+            spec = self._per_spec()
+        spec = dict(spec)
+        if not spec["a"] or not spec["b"] or spec["a"] == spec["b"]:
+            return self._error("Periyodik çift için iki farklı bölge seçin.")
+        if DEFAULT_ZONE in (spec["a"], spec["b"]):
+            return self._error("Önce periyodik yüzleri adlandırılmış bölgelere atayın.")
+        used = self._periodic_zone_names()
+        for n in (spec["a"], spec["b"]):
+            if n in used:
+                return self._error(f"'{n}' bölgesi zaten bir periyodik çiftte. Önce o çifti kaldırın.")
+        if validate:
+            ok, msgs, rel = self.validate_pair(spec)
+            if not ok:
+                self.log("Periyodik çift kontrolü başarısız: " + " ".join(msgs))
+                if not self._confirm("Periyodik çift geçerli değil:\n\n- " + "\n- ".join(msgs) +
+                                     "\n\nArka uç büyük olasılıkla başarısız olur. Yine de eklensin mi?"):
+                    return None
+            spec["residual"] = None if rel is None else float(rel)
+        if spec.get("kind") == "rotational":
+            spec["n"] = int(spec.get("n") or self._per_n_of(float(spec["angle"])))
+        self.state["periodics"].append(spec)
+        self._force_periodic_types()
+        self._refresh_lists()
+        self._mark(T_PERIODIC, "done", T_LOCAL)
+        self.lst_per.setCurrentRow(len(self.state["periodics"]) - 1)
+        self.log(f"Periyodik çift {spec['a']} <-> {spec['b']} eklendi" +
+                 (f" (artık: sınır kutusu köşegeninin {spec['residual']:.2g} katı)" if spec.get("residual") is not None
+                  else "") + ".")
+        return spec
+
+    def _force_periodic_types(self):
+        """Zones of a periodic pair are patches (the backend turns them into cyclic patches): no walls, no layers."""
+        for z in self.state["zones"]:
+            if z["name"] in self._periodic_zone_names() and z["type"] != "patch":
+                self.log(f"'{z['name']}' bölgesi bir periyodik çiftin parçası: türü {z['type']} yerine patch yapıldı.")
+                z["type"] = "patch"
+
+    def _prune_periodics(self):
+        """Remove the pairs whose zones no longer exist (deleted or emptied)."""
+        names = {z["name"] for z in self.state["zones"]}
+        keep = []
+        for p in self.state["periodics"]:
+            gone = [n for n in (p["a"], p["b"]) if n not in names]
+            if gone:
+                self.log(f"Periyodik çift {p['a']} <-> {p['b']} kaldırıldı: '{gone[0]}' bölgesi artık yok.")
+            else:
+                keep.append(p)
+        if len(keep) != len(self.state["periodics"]):
+            self.state["periodics"] = keep
+            self._per_ov_key = None
+            self.viewer.clear_overlay()
+
+    def per_use_selection(self, side):
+        """Create / update the zone periodic_<k>a (side 1) or periodic_<k>b (side 2) from the selected faces."""
+        if not self.selection:
+            return self._error("Önce bu tarafın yüzlerini 3B görünümde seçin (tıklama, Ctrl+tıklama ekler).")
+        other = self.cb_per_b.currentText() if side == 1 else self.cb_per_a.currentText()
+        cur = (self.cb_per_a if side == 1 else self.cb_per_b).currentText()
+        used = self._periodic_zone_names()
+        names = {z["name"] for z in self.state["zones"]}
+        pat = re.compile(r"^periodic_(\d+)([ab])$")
+        want = "a" if side == 1 else "b"
+        m, k = pat.match(cur), None
+        if m and m.group(2) == want and cur not in used:
+            name = cur  # update the zone chosen for this side
+        else:
+            mo = pat.match(other)
+            if mo and mo.group(2) != want and f"periodic_{mo.group(1)}{want}" not in used:
+                k = int(mo.group(1))  # complete the pair of the other side
+            else:
+                nums = [int(pat.match(n).group(1)) for n in names | used if pat.match(n)]
+                k = 1
+                while k in nums:
+                    k += 1
+            name = f"periodic_{k}{want}"
+        for z in self.state["zones"]:
+            if z["name"] == name and name not in used:
+                z["faces"] = []  # update = replace the faces
+        self.assign_selection(name, "patch")
+        self._per_busy = True
+        try:
+            (self.cb_per_a if side == 1 else self.cb_per_b).setCurrentText(name)
+        finally:
+            self._per_busy = False
+        self._per_touched = False
+        self.log(f"Bölge {name} (patch) = yüzler {self._zone_faces(name)}")
+        self._per_zones_changed()
+        return name
+
+    def _periodics_ready(self):
+        """Validate every pair before meshing; True when meshing may go on."""
+        bad = []
+        for p in self.state["periodics"]:
+            ok, msgs, rel = self.validate_pair(p)
+            if not ok:
+                bad.append(f"{p['a']} <-> {p['b']}: " + " ".join(msgs))
+            else:
+                self.log(f"Periyodik çift {p['a']} <-> {p['b']} kontrol edildi: artık, sınır kutusu köşegeninin {rel:.2g} katı.")
+        if not bad:
+            return True
+        self.log("Periyodik çift kontrolü başarısız: " + " | ".join(bad))
+        return self._confirm("Bu periyodik çiftler geçerli değil:\n\n- " + "\n- ".join(bad) +
+                             "\n\nArka uç büyük olasılıkla başarısız olur. Yine de ağ üretilsin mi?", "Yine de üret")
+
+    def _per_schedule_preview(self):
+        self._per_timer.start()
+
+    def _per_preview(self):
+        """Highlight the two zones of the pair being set up and draw side 1 mapped onto side 2 (translucent) with the
+        rotation axis. Only while the periodic task is shown; the overlay geometry is rebuilt only when it changes."""
+        self._per_timer.stop()
+        a, b = self.cb_per_a.currentText(), self.cb_per_b.currentText()
+        names = self.all_zone_names()
+        hl, key = {}, None
+        if (self.task_list.currentRow() == T_PERIODIC and self.cad is not None and a and b and a != b
+                and a in names and b in names and DEFAULT_ZONE not in (a, b)):
+            hl = {a: PER_COL_A, b: PER_COL_B}
+            sp = self._per_spec()
+            key = (a, b, tuple(sorted(self._zone_faces(a))), sp["kind"],
+                   tuple(sp["origin"]) + tuple(sp["axis"]) + (sp["angle"],) if sp["kind"] == "rotational"
+                   else tuple(sp["shift"]), id(self.cad))
+        if key != self._per_ov_key:
+            self._per_ov_key = key
+            if key is None:
+                self.viewer.clear_overlay()
+            else:
+                self.viewer.set_overlay(self._per_overlay_items(a, sp))
+        if hl != self._per_hl:
+            self._per_hl = hl
+            self._redraw()
+
+    def _per_overlay_items(self, a, sp):
+        A = self._side(a)
+        items = []
+        if A.empty:
+            return items
+        R, t = spec_to_rt(sp)
+        items.append((self._poly_from(A.V @ R.T + t, A.T), PER_COL_OVERLAY, PER_OVERLAY_OPACITY, 0))
+        if sp["kind"] == "rotational" and np.linalg.norm(sp["axis"]) > 1e-12:
+            u = np.asarray(sp["axis"], dtype=float)
+            u = u / np.linalg.norm(u)
+            o = np.asarray(sp["origin"], dtype=float)
+            lo, hi = np.array(self.bbox[:3]), np.array(self.bbox[3:])
+            corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+            sc = (corners - o) @ u
+            pad = 0.1 * max(sc.max() - sc.min(), 1e-9)
+            line = vtk.vtkLineSource()
+            line.SetPoint1(*(o + u * (sc.min() - pad)))
+            line.SetPoint2(*(o + u * (sc.max() + pad)))
+            line.Update()
+            items.append((line.GetOutput(), PER_COL_AXIS, 1.0, 3.0))
+        return items
+
+    def add_local(self, spec=None):
+        if spec is None:
+            k = ["face", "body", "boi"][self.cb_loc_kind.currentIndex()]
+            spec = {"kind": k, "size": self.sp_loc_size.value(), "zone": self.cb_loc_zone.currentText(),
+                    "body": int(self.cb_loc_body.currentText() or 1),
+                    "box": [s.value() for s in self.sp_boi_lo] + [s.value() for s in self.sp_boi_hi]}
+            if k == "boi":
+                spec["source"] = self.cb_boi_src.currentData()
+                if spec["source"] == "file":
+                    spec["file"] = self._import_boi_file(self.ed_boi_file.text().strip())
+                    if not spec["file"]:
+                        return
+                elif spec["source"] == "volume" and not self._check_volume_boi(spec["body"]):
+                    return
+        if spec["kind"] == "face" and not spec["zone"]:
+            return self._error("Yüz boyutu için bir bölge seçin.")
+        self.state["local"].append(spec)
+        self._refresh_lists()
+        self._mark(T_LOCAL, "done", T_SURFACE)
+        self._after_local_change(spec)
+
+    def _after_local_change(self, spec=None):
+        if spec is not None and spec["kind"] == "boi" and spec.get("source") == "file":
+            self._queue_boi(spec["file"])
+        if self.boi_volume_ids():
+            self._redraw()  # BOI faces leave the zone assignment and the picking
+
+    def _check_volume_boi(self, vid):
+        ids = {v for v, _ in self.volumes}
+        if len(ids) <= 1:
+            self._error("İçe aktarılan geometride tek katı var; gövdelerinden hiçbiri etki gövdesi olamaz.")
+            return False
+        if vid not in ids:
+            self._error(f"Gövde {vid} içe aktarılan geometride yok.")
+            return False
+        if vid in self.boi_volume_ids():
+            self._error(f"Gövde {vid} zaten bir etki gövdesi.")
+            return False
+        if ids <= (self.boi_volume_ids() | {vid}):
+            self._error("Geometrinin en az bir katısı ağlanmalı; tüm gövdeler etki gövdesi olamaz.")
+            return False
+        return True
+
+    def _import_boi_file(self, src):
+        """Bring a BOI file into the working folder as boi_<n>.step (SCDOC converted, STEP copied, like the main
+        geometry which is stored as <workdir>/geometry.step). Returns the file name relative to the working folder."""
+        if not src or not os.path.isfile(src):
+            self._error("BOI dosyası bulunamadı: " + (src or "(yok)"))
+            return ""
+        wd = self.workdir()
+        if not wd or not os.path.isdir(wd):
+            self._error("Önce geometriyi içe aktarın: BOI dosyası çalışma klasörüne kopyalanır.")
+            return ""
+        used = {os.path.basename(l.get("file", "")) for l in self.state["local"]}
+        n = 1
+        while f"boi_{n}.step" in used or os.path.exists(os.path.join(wd, f"boi_{n}.step")):
+            n += 1
+        name = f"boi_{n}.step"
+        dst = os.path.join(wd, name)
+        if is_scdoc(src):
+            try:
+                text, _manifest = convert_scdoc(src)
+            except Exception as exc:  # noqa: BLE001
+                self._error("SCDOC dosyası bağımsız CAD okuyucusuyla okunamadı.\n"
+                            "BOI'yi SpaceClaim'den STEP olarak dışa aktarıp o dosyayı kullanın.\n\nAyrıntı: " + str(exc))
+                return ""
+            with open(dst, "w", encoding="ascii") as f:
+                f.write(text)
+            if self.state["unit"] != "mm":
+                self.log("UYARI: SCDOC dosyaları milimetre STEP'e dönüştürülür, ancak geometri birimi "
+                         f"{self.state['unit']}.")
+        else:
+            shutil.copyfile(src, dst)
+        self.log(f"BOI dosyası {os.path.basename(src)}, {name} olarak kaydedildi")
+        return name
+
+    def _remove_from(self, key, widget):
+        r = widget.currentRow()
+        if r >= 0:
+            gone = self.state[key][r]
+            del self.state[key][r]
+            if key == "periodics":
+                self._per_ov_key = None
+                self.viewer.clear_overlay()
+            self._refresh_lists()
+            if key == "periodics":  # nothing of the removed pair stays in the panel or the view
+                for cb in (self.cb_per_a, self.cb_per_b):
+                    cb.blockSignals(True)
+                    cb.setCurrentIndex(-1)
+                    cb.blockSignals(False)
+                self._per_touched = False
+                self._per_set_status("")
+                self._per_preview()
+            self._mark(T_PERIODIC if key == "periodics" else T_LOCAL, "done", T_SURFACE)
+            if key == "local" and gone["kind"] == "boi" and gone.get("source") == "volume":
+                self._redraw()
+
+    # ------------------------------------------------------------------ bodies of influence (display)
+    def boi_path(self, l):
+        p = l.get("file", "")
+        return p if os.path.isabs(p) else os.path.join(self.workdir(), p)
+
+    @staticmethod
+    def _poly_from(pts, tris):
+        pd = vtk.vtkPolyData()
+        vp = vtk.vtkPoints()
+        vp.SetData(nps.numpy_to_vtk(np.ascontiguousarray(pts, dtype=np.float64), deep=True))
+        pd.SetPoints(vp)
+        legacy = np.hstack([np.full((len(tris), 1), 3, dtype=np.int64), np.asarray(tris, dtype=np.int64)]).ravel()
+        ca = vtk.vtkCellArray()
+        ids = nps.numpy_to_vtkIdTypeArray(np.ascontiguousarray(legacy), deep=True)
+        if hasattr(ca, "ImportLegacyFormat"):
+            ca.ImportLegacyFormat(ids)
+        else:
+            ca.SetCells(len(tris), ids)
+        pd.SetPolys(ca)
+        return pd
+
+    def _update_boi_display(self):
+        polys = []
+        for l in self.state["local"]:
+            if l["kind"] != "boi":
+                continue
+            src = l.get("source", "box")
+            try:
+                if src == "box":
+                    b = l["box"]
+                    key, owner = ("box", tuple(b)), None
+                    if key not in self._boi_pd:
+                        cube = vtk.vtkCubeSource()
+                        cube.SetBounds(b[0], b[3], b[1], b[4], b[2], b[5])
+                        cube.Update()
+                        self._boi_pd[key] = (owner, cube.GetOutput())
+                elif src == "file":
+                    data = self._boi_cache.get(l.get("file", ""))
+                    key, owner = ("file", l.get("file", "")), data
+                    if data is None:
+                        continue
+                    if key not in self._boi_pd or self._boi_pd[key][0] is not data:
+                        self._boi_pd[key] = (owner, self._poly_from(*data))
+                elif src == "volume" and self.cad is not None and self.facevol:
+                    pts, tris, face = self.cad
+                    ids = sorted(f for f, v in self.facevol.items() if v == int(l["body"]))
+                    key, owner = ("volume", tuple(ids)), self.cad
+                    if key not in self._boi_pd or self._boi_pd[key][0] is not owner:
+                        sel = np.isin(face, ids)
+                        self._boi_pd[key] = (owner, self._poly_from(pts, tris[sel]) if sel.any() else None)
+                else:
+                    continue
+                if self._boi_pd[key][1] is not None:
+                    polys.append(self._boi_pd[key][1])
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"UYARI: bir etki gövdesi gösterilemiyor: {exc}")
+        self.viewer.set_boi(polys)
+
+    def _queue_boi(self, name):
+        if name and name not in self._boi_cache and name not in self._boi_pending:
+            self._boi_pending.append(name)
+        QtCore.QTimer.singleShot(0, self._pump_boi)
+
+    def _queue_all_boi(self):
+        for l in self.state["local"]:
+            if l["kind"] == "boi" and l.get("source") == "file":
+                self._queue_boi(l.get("file", ""))
+
+    def _pump_boi(self):
+        """Tessellate the next queued BOI file; one backend run at a time (runs started later wait for the queue)."""
+        if self.busy() or not self._boi_pending:
+            return
+        name = self._boi_pending.pop(0)
+        path = name if os.path.isabs(name) else os.path.join(self.workdir(), name)
+        if not os.path.isfile(path):
+            self.log(f"UYARI: BOI dosyası {path} bulunamadı; gösterilmiyor.")
+            return self._pump_boi()
+        if not self.workdir() or not os.path.isdir(self.workdir()) or not self.backend or not os.path.isfile(self.backend):
+            self.log("UYARI: arka uç veya çalışma klasörü yok; etki gövdeleri gösterilmiyor.")
+            self._boi_pending = []
+            return
+        out = os.path.splitext(name)[0] + ".vtk"
+        self.run_backend(["--tessellate", name, out], lambda ok, _o, n=name, o=out: self._boi_done(ok, n, o),
+                         f"Etki gövdesi yüzeylere ayrılıyor: {name}")
+
+    def _boi_done(self, ok, name, out):
+        vtk_path = out if os.path.isabs(out) else os.path.join(self.workdir(), out)
+        try:
+            if not ok:
+                raise RuntimeError("arka uç çalıştırması başarısız")
+            pts, tris, _face = self._read_vtk(vtk_path)
+            self._boi_cache[name] = (pts, tris)
+        except Exception as exc:  # noqa: BLE001  (missing / unreadable VTK file must not crash the GUI)
+            self.log(f"UYARI: etki gövdesi {name} gösterilemiyor: {exc}")
+        self._update_boi_display()
+
+    @staticmethod
+    def _parse_facevol(out):
+        """Optional backend lines 'FACEVOL <faceId> <volumeId>' -> {face: volume}; {} when absent."""
+        m = {}
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) >= 3 and p[0] == "FACEVOL":
+                try:
+                    m[int(p[1])] = int(p[2])
+                except ValueError:
+                    pass
+        return m
+
+    def apply_layers(self):
+        self._collect_widgets()
+        self._mark(T_LAYERS, "done", T_VOLUME)
+        L = self.state["layers"]
+        val = {"transition": f"geçiş oranı {L['transition']:g}", "aspectRatio": f"en-boy oranı {L['aspectRatio']:g}",
+               "firstHeight": f"ilk yükseklik {L['firstHeight']:g}",
+               "lastRatio": f"son katman oranı (h1 {L['firstHeight']:g}, oran {L['transition']:g})"}[L["mode"]]
+        method, _ = bl_settings.effective_method(L, bool(self.state["periodics"]))
+        self.log("Sınır tabakaları: " + (f"{L['n']} katman, {val}, büyüme {L['growth']:g}, yöntem "
+                                         f"{'BL-önce' if method == 'first' else 'eski'}, bölgeler: "
+                                         f"{', '.join(self._layer_zones()) or 'yok'}" if L["enabled"] else "kapalı"))
+        err = bl_settings.check_layers(L, bool(self.state["periodics"]))
+        if err:
+            self.log("UYARI: " + err)
+
+    def _layer_zones(self):
+        walls = self.wall_zone_names()
+        chosen = [z for z in self.state["layers"]["zones"] if z in walls]
+        return chosen or walls
+
+    # ------------------------------------------------------------------ backend
+    def workdir(self):
+        return self.state["workdir"]
+
+    def _convert_scdoc_dialog(self):
+        src, _ = QtWidgets.QFileDialog.getOpenFileName(self, "SpaceClaim belgesi", "", "SpaceClaim belgeleri (*.scdoc *.scdocx)")
+        if not src:
+            return
+        dst, _ = QtWidgets.QFileDialog.getSaveFileName(self, "STEP olarak kaydet", os.path.splitext(src)[0] + "_exact.step",
+                                                       "STEP dosyaları (*.step)")
+        if not dst:
+            return
+        try:
+            text, manifest = convert_scdoc(src)
+            with open(dst, "w", encoding="ascii") as f:
+                f.write(text)
+            with open(dst + ".json", "w", encoding="utf-8") as f:
+                json.dump(manifest, f, ensure_ascii=False, indent=1)
+        except Exception as exc:
+            return self._error("SCDOC dönüştürme başarısız: " + str(exc))
+        self.log(f"{dst} yazıldı ({len(manifest['face_identities'])} yüz; her STEP yüzü SpaceClaim kimliğini ad olarak taşır) "
+                 f"ve {os.path.basename(dst)}.json (adlandırılmış seçimler: {', '.join(manifest['named_selections']) or 'yok'})")
+
+    def _choose_backend(self):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "polyMesher arka uç programı")
+        if p:
+            self.backend = p
+            self._apply_rules()
+
+    def run_backend(self, args, on_done, label, task=None, cleanup=None):
+        """Start the backend asynchronously (QProcess); on_done(ok, output) runs when it ends (not after a cancel).
+        task: workflow task shown as running; cleanup(): called after a cancel (staged outputs are discarded)."""
+        if self.proc is not None:
+            return self._error("Bir ağ oluşturma işi zaten çalışıyor.")
+        if not self.backend or not os.path.isfile(self.backend):
+            return self._error("polyMesher arka uç programı bulunamadı. Dosya > Arka uç programını seç... ile belirtin.")
+        self.log(f"\n>>> {label}")
+        self._out, self._on_done = "", on_done
+        self._cancelled = False
+        self._job = {"task": task, "label": label, "rev": list(self._rev), "t0": time.monotonic(), "cleanup": cleanup}
+        self.progress.setValue(0)
+        self.lbl_job.setText(f"{label}: 0:00")
+        self.statusBar().showMessage("")
+        self.setCursor(Qt.BusyCursor)
+        p = QtCore.QProcess(self)
+        p.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        p.setWorkingDirectory(self.workdir())
+        p.readyReadStandardOutput.connect(self._proc_output)
+        p.finished.connect(self._proc_finished)
+        p.errorOccurred.connect(lambda e: self._proc_finished(-1, None) if e == QtCore.QProcess.FailedToStart else None)
+        self.proc = p
+        self._job_timer.start()
+        self._refresh_tasks()
+        p.start(self.backend, args)
+
+    def _elapsed_text(self):
+        if self._job is None:
+            return ""
+        t = int(time.monotonic() - self._job["t0"])
+        return f"{t // 60}:{t % 60:02d}"
+
+    def _job_tick(self):
+        if self._job is None:
+            self._job_timer.stop()
+            return
+        self.lbl_job.setText(f"{self._job['label']}: {self._elapsed_text()}")
+        t = self._job["task"]
+        if t is not None:
+            it = self.task_list.topLevelItem(t)
+            it.setText(1, STATUS_TEXT["running"] + " " + self._elapsed_text())
+
+    def cancel_job(self):
+        """Stop the running backend job. Outputs are staged, so the previous valid results stay active and shown."""
+        if self.proc is None:
+            return
+        self._cancelled = True
+        self.log("İptal isteniyor...")
+        self.proc.kill()
+
+    def _proc_output(self):
+        if self.proc is None:
+            return
+        text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
+        self._out += text
+        if self._bl_log is not None and self._job and self._job.get("task") == T_VOLUME:
+            self._bl_log.feed(text)
+            self.stage_list.update_from(self._bl_log)
+        for line in text.splitlines():
+            if line.startswith(("FACE ", "VOLUME ", "BBOX ", "MATCH ", "FACEVOL ")):
+                continue
+            self.log(line)
+            m = re.match(r"\[(\d)\]", line)
+            if m:
+                self.progress.setValue(int(m.group(1)))
+
+    @staticmethod
+    def error_summary(out, n=4):
+        """A few lines of the backend output explaining a failure (error lines, else the last lines)."""
+        keys = ("error", "fail", "invalid", "cannot", "could not", "exception", "terminate", "abort", "not found")
+        lines = [l.strip() for l in out.splitlines() if l.strip() and
+                 not l.startswith(("FACE ", "VOLUME ", "BBOX ", "MATCH ", "FACEVOL ", "[STAGE]"))]
+        hits = [l for l in lines if any(k in l.lower() for k in keys)]
+        pick = hits[-n:] if hits else lines[-n:]
+        # the backend's diagnosis of the failure ([TANI] block: crossing CAD faces and the place) goes along
+        tani, raw = [], out.splitlines()
+        for i, l in enumerate(raw):
+            if l.startswith("[TANI]"):
+                tani.append(l.strip())
+                for m in raw[i + 1:i + 8]:
+                    if not m.startswith("    "):
+                        break
+                    tani.append(m.strip())
+        if tani:
+            pick = pick + ["", "Tanı:"] + tani
+        return "\n".join(pick) or "(arka uç çıktı vermedi)"
+
+    def _proc_finished(self, code, _status):
+        if self.proc is None:
+            return
+        self._proc_output()
+        self.proc.deleteLater()
+        self.proc = None
+        self.unsetCursor()
+        job, self._job = self._job, None
+        self._last_job = job
+        self._job_timer.stop()
+        took = int(time.monotonic() - job["t0"]) if job else 0
+        took_s = f"{took // 60}:{took % 60:02d}"
+        cb, self._on_done = self._on_done, None
+        if self._bl_log is not None and job and job.get("task") == T_VOLUME:
+            self._bl_log.finish(cancelled=self._cancelled)
+            self.stage_list.update_from(self._bl_log, finished=True)
+            if self._cancelled:
+                self.stage_list.lbl_head.setText("Aşamalar (iptal edildi)")
+        if self._cancelled:
+            self._cancelled = False
+            self.progress.setValue(0)
+            if job and job.get("cleanup"):
+                job["cleanup"]()
+            self.log(f"İptal edildi: {job['label'] if job else ''} ({took_s}). Önceki geçerli sonuçlar korunuyor.")
+            self.lbl_job.setText(f"İptal edildi ({took_s})")
+            self._refresh_tasks()
+            QtCore.QTimer.singleShot(0, self._pump_boi)
+            return
+        ok = code == 0 and "RESULT:" in self._out
+        self.progress.setValue(self.progress.maximum() if ok else 0)
+        self.lbl_job.setText(("Bitti" if ok else "Başarısız") + f" ({took_s})")
+        if not ok and job and job["task"] is not None:
+            self._fail_info[job["task"]] = self.error_summary(self._out)
+        if cb:
+            cb(ok, self._out)
+        self._refresh_tasks()
+        QtCore.QTimer.singleShot(0, self._pump_boi)  # start queued BOI tessellations
+
+    def busy(self):
+        return self.proc is not None
+
+    def _job_params_changed(self, task):
+        """True when parameters of task changed while its job was running (the result is then already stale)."""
+        j = self._last_job
+        return bool(j) and j["rev"][task] != self._rev[task]
+
+    # --- staged outputs: the backend writes into STAGE_DIR, results are moved into place only on success
+    def _stage(self, *parts):
+        return os.path.join(self.workdir(), STAGE_DIR, *parts)
+
+    def _clean_stage(self):
+        shutil.rmtree(self._stage(), ignore_errors=True)
+
+    def _new_stage(self):
+        self._clean_stage()
+        os.makedirs(self._stage(), exist_ok=True)
+
+    def _cfg_lines(self, surface_only, staged=False):
+        self._collect_widgets()
+        s = self.state
+        scale = dict(UNITS)[s["unit"]]
+        L = [f"# written by {APP_NAME} GUI", "geometry geometry.step", f"scale {scale:g}",
+             f"minSize {s['sizing']['minSize']:g}", f"maxSize {s['sizing']['maxSize']:g}",
+             f"growthRate {s['sizing']['growth']:g}", f"curvatureAngle {s['sizing']['curvAngle']:g}",
+             f"faceSizing {s['sizing']['faceSizing']}", f"faceSizeRatio {s['sizing']['faceSizeRatio']:g}",
+             f"featureAngle {s['volume']['featureAngle']:g}", f"maxNonOrtho {s['volume']['maxNonOrtho']:g}",
+             f"maxSkewness {s['volume']['maxSkew']:g}", f"defaultPatch {DEFAULT_ZONE}",
+             f"threads {s['volume']['threads']}"]
+        if float(s["volume"].get("maxCellSize", 0.0) or 0.0) > 0:
+            L.append(f"maxCellSize {s['volume']['maxCellSize']:g}")
+        L += run_settings.surface_cfg_lines(s["sizing"], self.wall_zone_names() if self.faces else None)
+        for z in s["zones"]:
+            L.append(f"patch {z['name']} type {z['type']} faces " + " ".join(map(str, z["faces"])))
+        for p in s["periodics"]:
+            if p["kind"] == "rotational":
+                L.append("periodic {a} {b} rotational {o[0]:g} {o[1]:g} {o[2]:g} {x[0]:g} {x[1]:g} {x[2]:g} {ang:g}".format(
+                    a=p["a"], b=p["b"], o=p["origin"], x=p["axis"], ang=p["angle"]))
+            else:
+                L.append("periodic {a} {b} translational {t[0]:g} {t[1]:g} {t[2]:g}".format(a=p["a"], b=p["b"], t=p["shift"]))
+        for l in s["local"]:
+            if l["kind"] == "face":
+                L.append(f"faceSize {l['zone']} {l['size']:g}")
+            elif l["kind"] == "body":
+                L.append(f"bodySize {l['body']} {l['size']:g}")
+            else:
+                src = l.get("source", "box")
+                if src == "file":
+                    L.append(f"boiBody file \"{l['file']}\" {l['size']:g}")
+                elif src == "volume":
+                    L.append(f"boiBody volume {int(l['body'])} {l['size']:g}")
+                else:
+                    L.append("boi " + " ".join(f"{v:g}" for v in l["box"]) + f" {l['size']:g}")
+        if surface_only:
+            if staged and backend_supports_surface_reuse(self.backend):
+                # the run copy saves the surface (the user's surface.cfg stays as before: display only)
+                L.append(f"surfaceSave {STAGE_DIR}/{SURF_SAVE}")
+            L.append("surfaceOnly " + (f"{STAGE_DIR}/surface.vtk" if staged else "surface.vtk"))
+        else:
+            L += bl_settings.layer_cfg_lines(s["layers"], self._layer_zones(), bool(s["periodics"]))
+            L += run_settings.volume_cfg_lines(s["volume"], s["sizing"], s["layers"], self._layer_zones(),
+                                               bool(s["periodics"]))
+            L.append(f"faceTetPolish {'on' if s['volume']['faceTetPolish'] else 'off'}")
+            L.append(f"renumber {'on' if s['volume'].get('renumber', True) else 'off'}")
+            L.append(f"tetAlgorithm {s['volume']['tetAlgorithm']}")
+            L.append(f"tetThreads {s['volume'].get('tetThreads', 1)}")
+            # saved surface of the surface step: the backend re-uses it only if its fingerprint matches (a missing file
+            # is not an error: the hand-run mesh.cfg still works without it)
+            reuse = backend_supports_surface_reuse(self.backend)
+            if reuse and self.workdir() and os.path.isfile(os.path.join(self.workdir(), SURF_SAVE)):
+                L.append(f"surfaceLoad {SURF_SAVE}")
+            if reuse and staged:
+                L.append(f"surfaceSave {STAGE_DIR}/{SURF_SAVE}")
+                L.append(f"output openfoam {STAGE_DIR}/foamCase")
+                if s["volume"]["fluent"]:
+                    L.append(f"output fluent {STAGE_DIR}/fluent.msh")
+            else:
+                L.append(f"output openfoam {s['volume']['foamCase']}")
+                if s["volume"]["fluent"]:
+                    L.append(f"output fluent {s['volume']['fluentFile']}")
+        return L
+
+    def write_cfg(self, surface_only, staged=False):
+        """Write surface.cfg / mesh.cfg (the user's copy, final output names: runnable by hand) or, with staged,
+        the run copy in STAGE_DIR whose outputs go into STAGE_DIR. Returns the path."""
+        L = self._cfg_lines(surface_only, staged)
+        name = "surface.cfg" if surface_only else "mesh.cfg"
+        path = self._stage(name) if staged else os.path.join(self.workdir(), name)
+        with open(path, "w") as f:
+            f.write("\n".join(L) + "\n")
+        return path
+
+    def _commit_surface(self):
+        os.replace(self._stage("surface.vtk"), os.path.join(self.workdir(), "surface.vtk"))
+        self._commit_saved_surface()
+
+    def _commit_saved_surface(self):
+        """Move the saved surface mesh of the staged run (if the backend wrote one) next to surface.vtk."""
+        src = self._stage(SURF_SAVE)
+        if os.path.isfile(src):
+            try:
+                os.replace(src, os.path.join(self.workdir(), SURF_SAVE))
+            except OSError as e:  # not fatal: the next volume run meshes the surface again
+                self.log(f"UYARI: kayıtlı yüzey ağı taşınamadı ({e})")
+
+    def _log_surface_reuse(self, log):
+        """Turkish line about the saved surface mesh (re-used / meshed again and why) in the console."""
+        d = getattr(log, "surface_reuse", None) if log is not None else None
+        if d:
+            self.log(bl_log.surface_reuse_text(d))
+
+    def _commit_volume(self, suffix=""):
+        """Move the staged OpenFOAM polyMesh (and the Fluent file) into place; suffix '_invalid' keeps an invalid mesh
+        apart from the active one. Returns the polyMesh folder used."""
+        wd, V = self.workdir(), self.state["volume"]
+        src = self._stage("foamCase", "constant", "polyMesh")
+        case = V["foamCase"] + suffix
+        dst = os.path.join(wd, case, "constant", "polyMesh")
+        if os.path.isdir(src):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            old = None
+            if os.path.exists(dst):
+                old = self._stage("polyMesh_old")
+                shutil.rmtree(old, ignore_errors=True)
+                os.replace(dst, old)
+            os.replace(src, dst)
+            if old:
+                shutil.rmtree(old, ignore_errors=True)
+            self._commit_side_file(self._stage("foamCase", planar_view.FILE),
+                                   os.path.join(wd, case, planar_view.FILE))
+        if V["fluent"] and os.path.isfile(self._stage("fluent.msh")):
+            target = V["fluentFile"]
+            if suffix:
+                root, ext = os.path.splitext(target)
+                target = root + suffix + ext
+            target = os.path.join(wd, target)
+            os.makedirs(os.path.dirname(target) or wd, exist_ok=True)
+            os.replace(self._stage("fluent.msh"), target)
+            self._commit_side_file(self._stage("fluent_" + planar_view.FILE),
+                                   os.path.splitext(target)[0] + "_" + planar_view.FILE)
+        return dst
+
+    def _commit_side_file(self, src, dst):
+        """Move a file the backend writes next to the mesh (duzlem_parcalar.json) into place with it; when this run
+        did not write it, an older copy is removed so that it is never matched with the new mesh."""
+        try:
+            if os.path.isfile(src):
+                os.replace(src, dst)
+            elif os.path.isfile(dst):
+                os.remove(dst)
+        except OSError as e:
+            self.log(f"UYARI: {os.path.basename(dst)} taşınamadı ({e})")
+
+    # ------------------------------------------------------------------ workflow actions
+    def _browse_geometry(self):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Geometri seç", "",
+                                                     "CAD dosyaları (*.step *.stp *.STEP *.STP *.scdoc *.scdocx);;"
+                                                     "STEP dosyaları (*.step *.stp *.STEP *.STP);;SpaceClaim belgeleri "
+                                                     "(*.scdoc *.scdocx);;Tüm dosyalar (*)")
+        if p:
+            self.ed_geom.setText(p)
+        return p
+
+    def _browse_and_show(self):
+        self._goto_task(T_IMPORT)
+        self._browse_geometry()
+
+    def _import_action(self):
+        self._goto_task(T_IMPORT)
+        self.import_geometry()
+
+    def import_geometry(self, keep_setup=False):
+        self._collect_widgets()
+        s = self.state
+        if not os.path.isfile(s["geometry"]):
+            return self._error("Geometri dosyası bulunamadı: " + (s["geometry"] or "(yok)"))
+        # a folder holding another geometry's project is never reused (it would overwrite that project's files)
+        wd, note = project_paths.choose_workdir(s["geometry"], s["workdir"])
+        if note:
+            self.log("NOT: " + note)
+        if wd != s["workdir"]:
+            s["workdir"] = wd
+            self.ed_workdir.setText(wd)
+        os.makedirs(s["workdir"], exist_ok=True)
+        self._new_stage()
+        dst = self._stage("geometry.step")
+        args = ["--tessellate", os.path.join(STAGE_DIR, "geometry.step"), os.path.join(STAGE_DIR, "cad.vtk")]
+        named = {}
+        staged = ["geometry.step", "cad.vtk"]
+        if is_scdoc(s["geometry"]):
+            # SpaceClaim document: analytic CAD -> STEP, face identities for the name matching
+            try:
+                text, manifest = convert_scdoc(s["geometry"])
+            except Exception as exc:  # unsupported geometry, damaged file, missing reader package ...
+                return self._error("SCDOC dosyası bağımsız CAD okuyucusuyla okunamadı "
+                                   "(desteklenen: düzlem, silindir, koni, torus ve dönel yüzlü tek katı gövde).\n"
+                                   "Modeli SpaceClaim'den STEP olarak dışa aktarıp o dosyayı açın.\n\nAyrıntı: " + str(exc))
+            with open(dst, "w", encoding="ascii") as f:
+                f.write(text)
+            with open(self._stage("geometry_scdoc.json"), "w", encoding="utf-8") as f:
+                json.dump({k: manifest[k] for k in ("source", "source_sha256", "step_sha256", "named_selections",
+                                                    "body_name", "document_units", "face_record_monikers")}, f, indent=1)
+            write_face_identities(manifest, self._stage("face_identities.txt"))
+            named = dict(manifest["named_selections"])
+            args.append(os.path.join(STAGE_DIR, "face_identities.txt"))
+            staged += ["geometry_scdoc.json", "face_identities.txt"]
+            self.cb_unit.blockSignals(True)
+            self.cb_unit.setCurrentText("mm")  # the generated STEP is imported in millimetres
+            self.cb_unit.blockSignals(False)
+            s["unit"] = "mm"
+            self.log(f"SCDOC okundu: gövde '{manifest['body_name']}', {len(manifest['face_identities'])} yüz, "
+                     f"{len(named)} adlandırılmış seçim")
+        else:
+            shutil.copyfile(s["geometry"], dst)
+        self._import_args = (keep_setup, named, staged)
+        self.run_backend(args, self._import_done, "Geometriyi İçe Aktar", T_IMPORT, self._clean_stage)
+
+    def _zones_from_named_selections(self, out):
+        """Create the boundary zones from the SCDOC Named Selections (faces matched by the backend)."""
+        tag_of = {}
+        for line in out.splitlines():
+            p = line.split()
+            if line.startswith("MATCH ") and len(p) == 3:
+                tag_of[p[2]] = int(p[1])
+            elif line.startswith("MATCHERROR"):
+                self.log("UYARI: adlandırılmış seçimler uygulanmadı - " + line[len("MATCHERROR"):].strip())
+                return ""
+        if not tag_of:
+            self.log("UYARI: arka uç yüz eşleşmesi döndürmedi; adlandırılmış seçimler uygulanmadı "
+                     "(polyMesher.exe güncel mi?).")
+            return ""
+        used, zones, notes = set(), [], []
+        for name, monikers in self.named_selections.items():
+            clean = re.sub(r"[^A-Za-z0-9_.\-]", "_", name)
+            faces = sorted(tag_of[m] for m in monikers if m in tag_of)
+            dup = [f for f in faces if f in used]
+            faces = [f for f in faces if f not in used]
+            if dup:
+                notes.append(f"{clean}: {len(dup)} yüz zaten önceki bir seçime ait")
+            if clean == DEFAULT_ZONE:  # these faces stay unassigned = the default wall zone of the same name
+                continue
+            if not faces:
+                continue
+            used.update(faces)
+            zones.append({"name": clean, "type": zone_type_from_name(clean), "faces": faces})
+        self.state["zones"] = zones
+        for n in notes:
+            self.log("NOT: " + n)
+        return "\nAdlandırılmış seçimler: " + ", ".join(f"{z['name']} ({z['type']}, {len(z['faces'])})" for z in zones)
+
+    def _import_done(self, ok, out):
+        keep_setup, named, staged = self._import_args
+        if not ok:
+            self._clean_stage()
+            self.status[T_IMPORT] = "failed" if not self.faces else self.status[T_IMPORT]
+            return self._error("Geometri içe aktarılamadı - konsola bakın.\n\n" + self.error_summary(out))
+        for name in staged:  # the new geometry becomes active only now
+            os.replace(self._stage(name), os.path.join(self.workdir(), name))
+        self._clean_stage()
+        try:
+            project_paths.write_marker(self.workdir(), self.state["geometry"])
+        except OSError as e:
+            self.log(f"UYARI: kaynak geometri işareti yazılamadı ({e})")
+        s = self.state
+        if not keep_setup:
+            s["zones"], s["periodics"], s["local"] = [], [], []
+            s["layers"]["zones"] = []
+        self.named_selections = named
+        self.faces, self.volumes = {}, []
+        self.facevol = self._parse_facevol(out)
+        for line in out.splitlines():
+            p = line.split()
+            if line.startswith("BBOX "):
+                self.bbox = [float(x) for x in p[1:7]]
+            elif line.startswith("VOLUME "):
+                self.volumes.append((int(p[1]), float(p[2])))
+            elif line.startswith("FACE "):
+                self.faces[int(p[1])] = {"type": p[2], "area": float(p[3]), "com": [float(x) for x in p[4:7]],
+                                         "label": " ".join(p[7:])}
+        *cad, self.cad_normals = self._read_vtk(os.path.join(self.workdir(), "cad.vtk"), with_normals=True)
+        self.cad = tuple(cad)
+        self.surf = self.mesh = None
+        self.mesh_invalid = False
+        self._side_cache, self._per_ov_key = {}, None
+        self.viewer.clear_overlay()
+        self.selection = []
+        if not keep_setup:
+            self.hidden_faces = set()
+        b = self.bbox
+        diag = float(np.linalg.norm(np.array(b[3:]) - np.array(b[:3])))
+        self._loading = True
+        if not keep_setup or self.state["sizing"]["maxSize"] <= 0:
+            # defaults as in Fluent Meshing (watertight workflow): longest bounding-box edge / 40 and / 1024
+            longest = float(max(b[3] - b[0], b[4] - b[1], b[5] - b[2]))
+            # full precision (as Fluent: 193 mm -> 4.825 / 0.1884766), not rounded to 3 digits
+            self.sp_max.setValue(longest / 40)
+            self.sp_min.setValue(longest / 1024)
+        if not keep_setup:
+            P = NEW_GEOMETRY_PROFILE
+            s["sizing"]["faceSizing"], s["sizing"]["narrowFaceCells"] = P["faceSizing"], P["narrowFaceCells"]
+            s["volume"]["volumeSizeScale"], s["volume"]["maxVolumeRatio"] = P["volumeSizeScale"], P["maxVolumeRatio"]
+            s["layers"]["n"] = P["layers_n"]
+            self.cb_face_sizing.setCurrentText(P["faceSizing"])
+            self.sp_narrow.setValue(P["narrowFaceCells"])
+            self.sp_vol_scale.setValue(P["volumeSizeScale"])
+            self.sp_vol_ratio.setValue(P["maxVolumeRatio"])
+            self.sp_bl_n.setValue(P["layers_n"])
+            self.log("Yeni geometri: Fluent esdegeri baslangic ayarlari uygulandi (yuz boyutlandirma local, dar yuz hucresi 1, "
+                     "hacim boyut olcegi 0.8, komsu hacim orani siniri 20, 3 katman).")
+        for sp, val in zip(self.sp_boi_lo + self.sp_boi_hi, b):
+            sp.setValue(sig(val, 5))
+        self.sp_loc_size.setValue(sig(diag / 80))
+        self._loading = False
+        self.lbl_geom.setText(f"{len(self.volumes)} katı, {len(self.faces)} yüz\n"
+                              f"Sınır kutusu: ({b[0]:.4g}, {b[1]:.4g}, {b[2]:.4g}) - ({b[3]:.4g}, {b[4]:.4g}, {b[5]:.4g}) {s['unit']}\n"
+                              f"Hacim: {sum(v for _, v in self.volumes):.6g} {s['unit']}³")
+        self.status = ["todo"] * len(TASKS)
+        self._rev = [r + 1 for r in self._rev]
+        self._fail_info = {}
+        self._mark(T_IMPORT)
+        if self.named_selections and not self.state["zones"]:
+            info = self._zones_from_named_selections(out)
+            if info:
+                self.lbl_geom.setText(self.lbl_geom.text() + info)
+                self.log("Sınır bölgeleri SCDOC adlandırılmış seçimlerinden oluşturuldu - türlerini sonraki görevde kontrol edin.")
+        if self.state["zones"] and (keep_setup or self.named_selections):
+            self._mark(T_ZONES)
+        if self.boi_volume_ids() and not self.facevol:
+            self.log("NOT: arka uç hangi yüzün hangi katıya ait olduğunu bildirmedi (FACEVOL); "
+                     "katı etki gövdeleri ayrı gösterilemez.")
+        self._refresh_lists()
+        self._queue_all_boi()
+        self.display_mode.setCurrentIndex(0)
+        self._redraw(reset=True)
+        self.task_list.setCurrentRow(T_ZONES)
+        if keep_setup and getattr(self, "_restore_after_import", None):
+            restore, self._restore_after_import = self._restore_after_import, None
+            self._restore_results(restore)
+
+    @staticmethod
+    def _read_vtk(path, with_normals=False):
+        r = vtk.vtkPolyDataReader()
+        r.SetFileName(path)
+        r.ReadAllScalarsOn()
+        r.Update()
+        pd = r.GetOutput()
+        if pd is None or pd.GetPoints() is None:
+            raise IOError(f"{path} okunamadı")
+        pts = nps.vtk_to_numpy(pd.GetPoints().GetData()).copy()
+        tris = nps.vtk_to_numpy(pd.GetPolys().GetData()).reshape(-1, 4)[:, 1:].copy()
+        face = nps.vtk_to_numpy(pd.GetCellData().GetArray("face")).copy()
+        if with_normals:  # point normals of the CAD display model (None for older cad.vtk files)
+            n = pd.GetPointData().GetNormals()
+            return pts, tris, face, (None if n is None else nps.vtk_to_numpy(n).copy())
+        return pts, tris, face
+
+    def _check_sizes(self):
+        if self.state["sizing"]["maxSize"] <= 0 or self.state["sizing"]["minSize"] <= 0:
+            self._error("Minimum ve maksimum boyut pozitif olmalı.")
+            return False
+        return True
+
+    def generate_surface(self):
+        if not self.faces:
+            return self._error("Önce bir geometri içe aktarın.")
+        self._collect_widgets()
+        if not self._check_sizes() or not self._periodics_ready():
+            return
+        err = run_settings.check_surface(self.state["sizing"], self.wall_zone_names())
+        if err:
+            return self._error("Yüzey boyut ayarları geçersiz:\n" + err)
+        self.surf_summary.clear()
+        self.write_cfg(True)  # user copy
+        self._new_stage()
+        cfg = self.write_cfg(True, staged=True)
+        self.run_backend([os.path.relpath(cfg, self.workdir())], self._surface_done, "Yüzey Ağını Üret", T_SURFACE,
+                         self._clean_stage)
+
+    def _surface_done(self, ok, out):
+        if not ok or not os.path.isfile(self._stage("surface.vtk")):
+            self._clean_stage()
+            self.status[T_SURFACE] = "failed"
+            self._fail_info[T_SURFACE] = self.error_summary(out)
+            return self._error("Yüzey ağı üretilemedi - önceki yüzey ağı korunuyor.\n\nHata özeti:\n"
+                               + self._fail_info[T_SURFACE])
+        try:
+            self._commit_surface()
+        except OSError as exc:  # e.g. surface.vtk locked by another program: the new result stays in the stage folder
+            self.status[T_SURFACE] = "failed"
+            return self._error(f"Yüzey ağı etkinleştirilemedi ({exc}); yeni sonuç {self._stage()} içinde duruyor.")
+        self._clean_stage()
+        try:
+            self.surf = self._read_vtk(os.path.join(self.workdir(), "surface.vtk"))
+        except Exception as exc:  # noqa: BLE001
+            self.status[T_SURFACE] = "failed"
+            return self._error(f"Yüzey ağı okunamadı: {exc}")
+        self.lbl_surf.setText(f"{len(self.surf[1])} üçgen, {len(self.faces)} yüz")
+        self.surf_summary.show_log(bl_log.BLLog().feed(out).finish())  # [SURF] lines of this run
+        for t in (T_PERIODIC, T_LOCAL):
+            if self.status[t] == "todo":
+                self.status[t] = "done"
+        changed = self._job_params_changed(T_SURFACE)
+        self._shown_rev[id(self.surf)] = self._last_job["rev"][T_SURFACE] if self._last_job else self._rev[T_SURFACE]
+        self._mark(T_SURFACE, "stale" if changed else "done", T_LAYERS)
+        self._results_meta("surface")
+        self.display_mode.setCurrentIndex(1)
+        self._redraw()
+        self.task_list.setCurrentRow(T_LAYERS)
+
+    def generate_volume(self):
+        if not self.faces:
+            return self._error("Önce bir geometri içe aktarın.")
+        self._collect_widgets()
+        if not self._check_sizes() or not self._periodics_ready():
+            return
+        err = bl_settings.check_layers(self.state["layers"], bool(self.state["periodics"])) \
+            if self._layer_zones() else ""
+        if err:
+            return self._error("Sınır tabakası ayarları geçersiz:\n" + err)
+        err = run_settings.check_surface(self.state["sizing"], self.wall_zone_names()) or \
+            run_settings.check_volume(self.state["volume"])
+        if err:
+            return self._error("Hacim ağı ayarları geçersiz:\n" + err)
+        self.write_cfg(False)  # user copy (final output names)
+        self._new_stage()
+        cfg = self.write_cfg(False, staged=True)
+        self._bl_log = bl_log.BLLog()
+        self.stage_list.reset(active=True)
+        self.stage_list.setVisible(True)
+        self.bl_summary.clear()
+        self.planar_summary.clear()
+        self.volratio_summary.clear()
+        self.run_backend([os.path.relpath(cfg, self.workdir())], self._volume_done, "Hacim Ağını Üret", T_VOLUME,
+                         self._clean_stage)
+
+    _RECORD_LABEL = {"bl": "BL kaydı", "run": "Çalışma kaydı"}
+
+    def _commit_records(self, dest_dir):
+        """Move the record files of the staged run (bl_kayit.json, polyMesher_kayit.json) to dest_dir; returns
+        [(label, absolute path)]. The backend prints the paths relative to the work folder (inside STAGE_DIR)."""
+        log = self._bl_log or bl_log.BLLog()
+        found = dict(log.records())
+        if "run" not in found and os.path.isfile(self._stage("foamCase", "polyMesher_kayit.json")):
+            found["run"] = os.path.join(STAGE_DIR, "foamCase", "polyMesher_kayit.json")  # failed run: no [RECORD] line
+        out = []
+        for kind in ("bl", "run"):
+            p = found.get(kind)
+            if not p:
+                continue
+            src = p if os.path.isabs(p) else os.path.join(self.workdir(), p)
+            dst = os.path.join(dest_dir, os.path.basename(src))
+            try:
+                if os.path.normpath(src) != os.path.normpath(dst):
+                    os.makedirs(dest_dir, exist_ok=True)
+                    os.replace(src, dst)
+            except OSError as e:
+                self.log(f"UYARI: kayıt dosyası taşınamadı ({src}): {e}")
+                continue
+            out.append((self._RECORD_LABEL[kind], dst))
+        return out
+
+    def _show_bl_result(self, records):
+        log = self._bl_log
+        if log is None:
+            return
+        layers = self.state["layers"]
+        self.bl_summary.show_log(log, records, layers_requested=bool(layers["enabled"] and self._layer_zones()),
+                                 unit=self.state.get("unit", ""))
+        self.planar_summary.show_log(log)
+        self.volratio_summary.show_log(log)
+        self._bl_records = records
+
+    def _volume_done(self, ok, out):
+        if self._bl_log is None:  # job started without generate_volume (tests): parse the whole output
+            self._bl_log = bl_log.BLLog().feed(out).finish()
+        if "[7] final mesh" in out:
+            rep = bl_log.strip_tag_lines(out[out.index("[7] final mesh"):].splitlines()[1:])
+            self.lbl_quality.setText("\n".join(l.strip() for l in rep if l.strip()))
+        written = "wrote OpenFOAM mesh" in out and os.path.isdir(self._stage("foamCase", "constant", "polyMesh"))
+        self._log_surface_reuse(self._bl_log)
+        self._commit_saved_surface()  # a surface saved by this run is valid even when a later stage failed
+        werr = bl_log.write_failure(self._bl_log)
+        if werr is not None:
+            # the files could not be written (disk full, file locked): not an invalid mesh - nothing is committed
+            self._show_bl_result(self._commit_records(
+                os.path.join(self.workdir(), self.state["volume"]["foamCase"] + "_basarisiz_kayit")))
+            self._clean_stage()
+            self.status[T_VOLUME] = "failed"
+            self._fail_info[T_VOLUME] = "Başarısız aşama: Yazma (WRITE)\n" + werr
+            return self._error(bl_log.write_failure_text(werr))
+        if not written:
+            self._show_bl_result(self._commit_records(
+                os.path.join(self.workdir(), self.state["volume"]["foamCase"] + "_basarisiz_kayit")))
+            self._clean_stage()
+            self.status[T_VOLUME] = "failed"
+            fst = self._bl_log.failed_stage()
+            self._fail_info[T_VOLUME] = (f"Başarısız aşama: {fst.title} ({fst.name})\n" if fst else "") + \
+                self.error_summary(out)
+            return self._error("Hacim ağı üretilemedi - önceki geçerli ağ korunuyor ve gösteriliyor.\n\nHata özeti:\n"
+                               + self._fail_info[T_VOLUME])
+        # the backend reports an invalid mesh with a non-zero exit code: it is kept apart (<case>_invalid) and shown
+        # for inspection; the active (previous valid) mesh on disk is not replaced
+        suffix = "" if ok else "_invalid"
+        try:
+            pm_dir = self._commit_volume(suffix)
+        except OSError as e:  # e.g. the case folder is open in another program: keep the new mesh in the stage folder
+            self.status[T_VOLUME] = "failed"
+            return self._error(f"Ağ yazıldı ancak etkinleştirilemedi ({e}); yeni ağ {self._stage()} içinde duruyor.")
+        self._show_bl_result(self._commit_records(os.path.dirname(os.path.dirname(pm_dir))))
+        self._clean_stage()
+        try:
+            mesh = self._load_polymesh(pm_dir)
+        except Exception as e:  # noqa: BLE001
+            self.status[T_VOLUME] = "failed"
+            return self._error(f"Ağ yazıldı ancak gösterilemedi: {e}")
+        self.mesh, self.mesh_invalid = mesh, not ok
+        for t in (T_ZONES, T_PERIODIC, T_LOCAL, T_SURFACE, T_LAYERS):
+            if self.status[t] == "todo":
+                self.status[t] = "done"
+        self._shown_rev[id(self.mesh)] = self._last_job["rev"][T_VOLUME] if self._last_job else self._rev[T_VOLUME]
+        if ok:
+            self._mark(T_VOLUME, "stale" if self._job_params_changed(T_VOLUME) else "done")
+            self._results_meta("volume")
+        else:
+            self._fail_info[T_VOLUME] = "Ağ geçerlilik kontrollerini geçmedi; " + self.error_summary(out, 2)
+            self._mark(T_VOLUME, "failed")
+        self.display_mode.setCurrentIndex(2)
+        self._redraw()
+        if not ok:
+            self._error("Ağ yazıldı ancak tüm geçerlilik kontrollerini geçmiyor - kalite raporuna bakın.\n"
+                        f"İnceleme için '{self.state['volume']['foamCase']}_invalid' klasörüne yazıldı ve gösteriliyor; "
+                        "etkin (önceki) ağ değiştirilmedi.")
+
+    # ------------------------------------------------------------------ drawing
+    def _load_polymesh(self, polymesh_dir):
+        """PolyMeshData of a case. Meshes with fewer faces than ViewerPrefs.big_mesh_faces load synchronously as
+        always; bigger ones load in a worker thread with a modal progress dialog (cancellable) and in 'big' mode
+        (cut data computed on demand, boundary-only display by default)."""
+        scale = 1.0 / dict(UNITS)[self.state["unit"]]
+        if declared_faces(polymesh_dir) < self.prefs.big_mesh_faces:
+            m = PolyMeshData(polymesh_dir, scale)
+        else:
+            self.log(f"Büyük ağ: {polymesh_dir} arka planda yükleniyor.")
+            t0 = time.perf_counter()
+            m = bigmesh.run_with_progress(self, "Hacim ağı yükleniyor",
+                                          lambda pr: PolyMeshData(polymesh_dir, scale, pr, big=True))
+            self.log(f"Büyük ağ yüklendi: {m.n_cells:,} hücre, {m.n_faces:,} yüz, {time.perf_counter() - t0:.1f} s.".replace(",", "."))
+        note = getattr(m, "planar_note", "")
+        if note and note != "yok":
+            self.log(f"NOT: {planar_view.FILE} kullanılmadı ({note}); yüzler parçalı gösteriliyor.")
+        return m
+
+    def _mesh_cut_ready(self, m):
+        """Cell centres for the clipping plane of a big mesh: computed once, on demand, with progress."""
+        if m.cc_ready:
+            return True
+        try:
+            bigmesh.run_with_progress(self, "Kesit hazırlanıyor", lambda pr: m.ensure_cc(pr), "Hücre merkezleri")
+        except bigmesh.LoadCancelled:
+            self.log("Kesit hazırlığı iptal edildi.")
+            return False
+        return True
+
+    def _wall_rgb(self):
+        return rgb255(self.prefs.wall) if hasattr(self, "prefs") else COL_UNASSIGNED
+
+    def _zone_rgb(self, i, z):
+        """Display colour of zone i (zone colours, or the type colours of the 'Classic' scheme)."""
+        if getattr(self, "prefs", None) is not None and self.prefs.color_scheme == "type":
+            typ = "periodic" if z["name"] in self._periodic_zone_names() else z["type"]
+            c = TYPE_COLORS.get(typ)
+            return c if c is not None else self._wall_rgb()
+        return PALETTE[i % len(PALETTE)]
+
+    def _zone_color_by_name(self):
+        col = {z["name"]: self._zone_rgb(i, z) for i, z in enumerate(self.state["zones"])}
+        col[DEFAULT_ZONE] = self._wall_rgb()
+        return col
+
+    def _schedule_redraw(self, *_):
+        self._redraw_timer.start()
+
+    def _edges_allowed(self):
+        mode = self.display_mode.currentIndex()
+        return (mode == 2 and self.mesh is not None) or (mode >= 1 and self.surf is not None)
+
+    def _redraw(self, reset=False):
+        """Show the current display mode. The geometry is rebuilt only when the displayed set of faces changes
+        (data, hidden zones, clipping plane); selection and zone colours only recolour."""
+        self._redraw_timer.stop()
+        self._draw(reset)
+        self._update_view_notice()
+        self._apply_rules()
+
+    def _draw(self, reset=False):
+        mode = self.display_mode.currentIndex()
+        hidden = self._hidden_zone_names()
+        edges = self.chk_edges.isChecked() and self._edges_allowed()
+        v = self.viewer
+        cut_rgb = rgb255(self.prefs.surface)
+        if mode == 2 and self.mesh is not None:
+            m = self.mesh
+            names = [p[0] for p in m.patches]
+            hid = [i for i, n in enumerate(names) if n in hidden]
+            clip = None
+            if self.clip_box.isChecked():
+                clip = (self.clip_axis.currentIndex(), self.clip_slider.value() / 100.0, self.clip_flip.isChecked())
+                if m.big and not self._mesh_cut_ready(m):  # cancelled: stay with the boundary view
+                    clip = None
+                    self.clip_box.blockSignals(True)
+                    self.clip_box.setChecked(False)
+                    self.clip_box.blockSignals(False)
+            cmap = self._zone_color_by_name()
+            table = np.array([cmap.get(n, self._wall_rgb()) for n in names] + [cut_rgb], dtype=np.uint8)
+            merge = self.planar_merge_on() and m.planar_groups is not None
+            key = ("volume", tuple(hid), clip, self.prefs.max_draw_faces if m.big else 0, merge)
+            cap = f"Hacim ağı: {m.n_cells:,} hücre".replace(",", ".")
+            if clip:
+                cap += f"  |  kesit {'XYZ'[clip[0]]} %{int(round(clip[1] * 100))}" + (" (ters)" if clip[2] else "")
+            v.set_caption(cap + getattr(self, "_draw_note", "") if self._draw_src is m and self._draw_key == key else cap)
+            if self._draw_src is m and self._draw_key == key and v.set_colors(table[self._draw_ids]):
+                v.set_edges(edges)
+                if reset:
+                    v.view("iso")
+                return
+            idx, zone = m.select(hid, clip)
+            dec = m.big and len(idx) > self.prefs.max_draw_faces
+            # PLANAR pieces of a face as one flat polygon (display only; not for the decimated copy, which drops the
+            # face structure anyway); pos: the face each polygon stands for (the first piece of a merged group)
+            pos, offsets, conn, normals, n_merged = m.display_polys(idx, merge and not dec)
+            if n_merged:
+                zone = zone[pos]
+            self._draw_src, self._draw_key, self._draw_ids = m, key, zone
+            self._draw_faces = idx[pos] if n_merged else idx
+            drawn = v.set_polys(m.pts, offsets, conn, table[zone], edges, None, reset, decimate=dec, normals=normals)
+            self._draw_note = (f"  |  seyreltilmiş görünüm: {drawn:,} / {len(idx):,} yüz (kesit veya bölge gizleme ile ayrıntı)"
+                               .replace(",", ".")) if dec else ""
+            v.set_caption(cap + self._draw_note)
+            return
+        data = self.surf if (mode >= 1 and self.surf is not None) else self.cad
+        if data is None:
+            self._draw_src = None
+            v.set_caption("")
+            return v.clear()
+        v.set_caption((f"Yüzey ağı: {len(data[1]):,} üçgen" if data is self.surf else
+                       f"Geometri: {len(self.faces)} yüz").replace(",", "."))
+        pts, tris, face = data
+        zof = self.zone_of_face()
+        zones = self.state["zones"]
+        names = [z["name"] for z in zones]
+        boif = self.boi_faces()
+        maxtag = int(max(self.faces)) + 1 if self.faces else 1
+        ntab = max(maxtag, int(face.max()) if len(face) else 0) + 1
+        # per CAD face tag: visible? colour?
+        tag_vis = np.full(ntab, DEFAULT_ZONE not in hidden, dtype=bool)
+        table = np.tile(np.array(self._wall_rgb(), dtype=np.uint8), (ntab, 1))
+        zcol = [self._zone_rgb(i, z) for i, z in enumerate(zones)]
+        for f, zi in zof.items():
+            if 0 <= f < ntab:
+                tag_vis[f] = names[zi] not in hidden
+                if f <= maxtag:
+                    table[f] = zcol[zi]
+        for f in boif:
+            if 0 <= f < ntab:
+                tag_vis[f] = False
+        for f in self.hidden_faces:  # faces hidden one by one (display only)
+            if 0 <= f < ntab:
+                tag_vis[f] = False
+        for zname, col in self._per_hl.items():  # periodic preview: the two sides in two colours
+            for f in self._zone_faces(zname):
+                if 0 <= f <= maxtag:
+                    table[f] = col
+        for f in self.selection:
+            if 0 <= f <= maxtag:
+                table[f] = COL_SELECTED
+        key = ("tris", np.flatnonzero(~tag_vis).tobytes())
+        if self._draw_src is data and self._draw_key == key and v.set_colors(table[self._draw_ids]):
+            v.set_edges(edges)
+            if reset:
+                v.view("iso")
+            return
+        vis = tag_vis[face]
+        tris, face = tris[vis], face[vis]
+        offsets = np.arange(0, 3 * len(tris) + 1, 3, dtype=np.int64)
+        self._draw_src, self._draw_key, self._draw_ids = data, key, face
+        pn = self.cad_normals if (data is self.cad and self.cad_normals is not None
+                                  and len(self.cad_normals) == len(pts)) else None
+        v.set_polys(pts, offsets, tris.ravel(), table[face], edges, face, reset, point_normals=pn)
+
+    # ------------------------------------------------------------------ view commands
+    def planar_merge_on(self):
+        return self.act["planar_merge"].isChecked()
+
+    def _planar_merge_toggled(self, on):
+        m = self.mesh
+        if m is not None and getattr(m, "planar_groups", None) is not None:
+            self.log(f"Bölünmüş yüzler {'birleşik' if on else 'parçalı'} gösteriliyor "
+                     f"({len(m.planar_groups):,} düzlem parça grubu).".replace(",", "."))
+        if hasattr(self, "display_mode") and self.display_mode.currentIndex() == 2:
+            self._redraw()
+
+    def _set_perspective(self, on):
+        self.viewer.set_projection(not on)
+
+    def _set_axes(self, on):
+        self.viewer.marker.SetEnabled(1 if on else 0)
+        if on:
+            self.viewer.marker.InteractiveOff()
+        self.viewer.render()
+
+    def apply_viewer_prefs(self, p, save=True):
+        """Apply viewer preferences (colours, background, projection, axes) without touching the camera, the
+        selection, the opacity or the clipping state; save them for the user."""
+        self.prefs = p
+        self.viewer.apply_prefs(p)
+        self.act["persp"].blockSignals(True)
+        self.act["persp"].setChecked(p.projection != "parallel")
+        self.act["persp"].blockSignals(False)
+        self.act["axes"].blockSignals(True)
+        self.act["axes"].setChecked(p.axes)
+        self.act["axes"].blockSignals(False)
+        if save:
+            p.save()
+        self._refresh_lists()  # zone colours in the tables follow the colour scheme / wall colour
+        self._redraw()
+
+    def _show_prefs(self):
+        dlg = PreferencesDialog(self.prefs, self.apply_viewer_prefs, Viewer.background_supported, self)
+        self._prefs_dialog = dlg
+        dlg.exec_()
+        self._prefs_dialog = None
+
+    def _save_screenshot(self):
+        start = os.path.join(self.workdir() or os.path.expanduser("~"), "polymesher_gorunum.png")
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Ekran görüntüsü kaydet", start, "PNG görüntüsü (*.png)")
+        if p:
+            if not p.lower().endswith(".png"):
+                p += ".png"
+            self.viewer.screenshot(p)
+            self.log(f"Ekran görüntüsü kaydedildi: {p}")
+            self.statusBar().showMessage("Kaydedildi: " + p, 5000)
+
+    def _show_mesh_report(self):
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Hacim ağı raporu")
+        v = QtWidgets.QVBoxLayout(dlg)
+        t = QtWidgets.QPlainTextEdit(readOnly=True)
+        t.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        head = "Durum: " + STATUS_TEXT[self.display_status(T_VOLUME)] + "\n\n"
+        t.setPlainText(head + self.lbl_quality.text())
+        v.addWidget(t)
+        bb = QtWidgets.QDialogButtonBox()
+        bb.addButton("Kapat", QtWidgets.QDialogButtonBox.RejectRole)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        dlg.resize(self.sz.em(40), self.sz.em(24))
+        dlg.exec_()
+
+    def _save_console(self):
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Konsolu kaydet",
+                                                     os.path.join(self.workdir() or "", "konsol.txt"), "Metin (*.txt)")
+        if p:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(self.console.toPlainText())
+
+    SHORTCUT_KEYS = ("new", "open", "save", "saveas", "import", "surface", "volume", "cancel", "task0", "task1", "task2",
+                     "task3", "task4", "task5", "task6", "fit", "iso", "prev", "next", "persp", "hide", "isolate",
+                     "showall", "hideface", "isolateface", "showfaces", "screenshot", "prefs", "shortcuts", "exit")
+
+    def shortcut_list(self):
+        rows = []
+        for k in self.SHORTCUT_KEYS:
+            a = self.act[k]
+            rows.append((a.shortcut().toString(QtGui.QKeySequence.NativeText), a.text().replace("&", "")))
+        rows += [("F", "3B görünümde: tümünü sığdır"), ("Z", "3B görünümde: kutu yakınlaştırma"),
+                 ("Esc", "3B görünümde: kutu yakınlaştırmayı iptal"), ("Ctrl+Sağ sürükle", "kutu yakınlaştırma"),
+                 ("Tekerlek", "imleçte yakınlaştır"), ("Ctrl+tıklama", "yüzü seçime ekle / çıkar")]
+        return rows
+
+    def _show_shortcuts(self):
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Klavye kısayolları")
+        v = QtWidgets.QVBoxLayout(dlg)
+        tbl = QtWidgets.QTableWidget(0, 2)
+        tbl.setHorizontalHeaderLabels(["Kısayol", "Komut"])
+        tbl.verticalHeader().setVisible(False)
+        tbl.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        rows = self.shortcut_list()
+        tbl.setRowCount(len(rows))
+        for r, (k, t) in enumerate(rows):
+            tbl.setItem(r, 0, QtWidgets.QTableWidgetItem(k))
+            tbl.setItem(r, 1, QtWidgets.QTableWidgetItem(t))
+        tbl.resizeColumnsToContents()
+        tbl.horizontalHeader().setStretchLastSection(True)
+        v.addWidget(tbl)
+        bb = QtWidgets.QDialogButtonBox()
+        bb.addButton("Kapat", QtWidgets.QDialogButtonBox.RejectRole)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        dlg.resize(self.sz.em(30), self.sz.em(30))
+        dlg.exec_()
+
+    def _show_about(self):
+        self._info(f"{APP_NAME} hakkında",
+                   f"{APP_NAME} {APP_VERSION}\nÇokyüzlü (polyhedral) ağ üretici - Su Geçirmez Geometri iş akışı.\n"
+                   f"Arka uç: {self.backend or '(bulunamadı)'}\nVTK {vtk.vtkVersion.GetVTKVersion()}, "
+                   f"Qt {QtCore.QT_VERSION_STR}, PyQt {QtCore.PYQT_VERSION_STR}")
+
+    # ------------------------------------------------------------------ project files
+    def _update_title(self):
+        name = os.path.basename(self.project_file) if self.project_file else "adsız proje"
+        self.setWindowTitle(f"{APP_NAME} - {name} - Su Geçirmez Geometri")
+
+    def _new_project(self):
+        self.state = default_state()
+        self.project_file = ""
+        self.faces, self.volumes, self.cad, self.surf, self.mesh, self.selection = {}, [], None, None, None, []
+        self.mesh_invalid = False
+        self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self.status = ["todo"] * len(TASKS)
+        self._fail_info = {}
+        self._side_cache, self._per_ov_key, self._per_touched = {}, None, False
+        self.viewer.clear_overlay()
+        self.lbl_geom.setText("")
+        self.lbl_surf.setText("")
+        self.lbl_quality.setText("")
+        self._bl_log, self._bl_records = None, []
+        self.stage_list.setVisible(False)
+        self.bl_summary.clear()
+        self.planar_summary.clear()
+        self.volratio_summary.clear()
+        self.surf_summary.clear()
+        self._refresh_all()
+        self.viewer.clear()
+        self._update_title()
+        self._redraw()
+
+    # results bookkeeping (stored in the project file as "workflow"): statuses, and per result the settings
+    # fingerprint and file stamp it was produced with, so that a reloaded project shows them again only when they
+    # are still consistent
+    def _fingerprint(self, kind):
+        self._collect_widgets()
+        s = self.state
+        keys = ["geometry", "unit", "zones", "periodics", "local", "sizing"]
+        if kind == "volume":
+            keys += ["layers", "volume"]
+        sub = {k: s[k] for k in keys}
+        if kind == "volume":
+            sub["volume"] = {k: v for k, v in s["volume"].items() if k not in ("threads", "tetThreads")}
+        return json.dumps(sub, sort_keys=True)
+
+    def _result_file(self, kind):
+        wd = self.workdir()
+        if kind == "surface":
+            return os.path.join(wd, "surface.vtk")
+        return os.path.join(wd, self.state["volume"]["foamCase"], "constant", "polyMesh", "faces")
+
+    def _results_meta(self, kind):
+        meta = getattr(self, "_results", {})
+        f = self._result_file(kind)
+        try:
+            st = os.stat(f)
+            meta[kind] = {"fingerprint": self._fingerprint(kind), "size": st.st_size, "mtime": st.st_mtime}
+        except OSError:
+            meta.pop(kind, None)
+        self._results = meta
+
+    def _workflow_record(self):
+        rec = {"status": list(self.status), "results": getattr(self, "_results", {}),
+               "quality": self.lbl_quality.text(), "version": 1}
+        if self._bl_log is not None and self.mesh is not None:  # BL / quality summary of the shown volume mesh
+            rec["blLog"] = {"lines": list(self._bl_log.tag_lines), "records": [list(r) for r in self._bl_records]}
+        return rec
+
+    def _restore_results(self, rec):
+        """After the geometry of a loaded project is imported again: reload the surface / volume mesh found on disk
+        when it matches the saved settings fingerprint and file stamp; restore the task statuses."""
+        res = rec.get("results", {}) or {}
+        saved = rec.get("status", [])
+        restored = []
+        for kind, task in (("surface", T_SURFACE), ("volume", T_VOLUME)):
+            m = res.get(kind)
+            f = self._result_file(kind)
+            if not m or not os.path.isfile(f):
+                continue
+            st = os.stat(f)
+            same_file = st.st_size == m.get("size") and abs(st.st_mtime - m.get("mtime", 0)) < 2.0
+            if not same_file:
+                self.log(f"NOT: {f} kayıttan sonra değişmiş; yüklenmedi.")
+                continue
+            try:
+                if kind == "surface":
+                    self.surf = self._read_vtk(f)
+                    self._shown_rev[id(self.surf)] = self._rev[T_SURFACE]
+                else:
+                    self.mesh = self._load_polymesh(os.path.dirname(f))
+                    self._shown_rev[id(self.mesh)] = self._rev[T_VOLUME]
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"UYARI: {f} yüklenemedi: {exc}")
+                continue
+            current = m.get("fingerprint") == self._fingerprint(kind)
+            self.status[task] = "done" if current else "stale"
+            self._results = getattr(self, "_results", {})
+            self._results[kind] = m
+            restored.append(kind)
+        for t in (T_ZONES, T_PERIODIC, T_LOCAL, T_LAYERS):
+            if t < len(saved) and saved[t] in ("done", "stale"):
+                self.status[t] = "done"
+        if "volume" in restored and rec.get("quality"):
+            self.lbl_quality.setText(rec["quality"])
+        bl = rec.get("blLog") if "volume" in restored else None
+        if isinstance(bl, dict) and bl.get("lines"):
+            self._bl_log = bl_log.BLLog().feed("\n".join(bl["lines"]) + "\n").finish()
+            self.stage_list.update_from(self._bl_log, finished=True)
+            self.stage_list.setVisible(self._bl_log.has_stages)
+            self._show_bl_result([tuple(r) for r in bl.get("records", []) if len(r) == 2])
+        if restored:
+            self.log("Kayıtlı sonuçlar yeniden yüklendi: " + ", ".join(
+                {"surface": "yüzey ağı", "volume": "hacim ağı"}[k] for k in restored))
+            self.display_mode.setCurrentIndex(2 if "volume" in restored else 1)
+        self._refresh_tasks()
+        self._redraw()
+
+    def _save_project(self, ask=False):
+        self._collect_widgets()
+        if ask or not self.project_file:
+            start = os.path.join(self.workdir() or "", "project.json")
+            p, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Projeyi kaydet", start, "polyMesher projesi (*.json)")
+            if not p:
+                return
+            self.project_file = p
+        data = dict(self.state)
+        data["workflow"] = self._workflow_record()  # extra key: older versions ignore it
+        with open(self.project_file, "w") as f:
+            json.dump(data, f, indent=2)
+        self._update_title()
+        self.statusBar().showMessage("Kaydedildi: " + self.project_file, 5000)
+
+    def _open_project(self):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Proje aç", "", "polyMesher projesi (*.json)")
+        if p:
+            self.load_project(p)
+
+    def load_project(self, path):
+        with open(path) as f:
+            loaded = json.load(f)
+        rec = loaded.pop("workflow", None)
+        st = default_state()
+        for k, v in loaded.items():
+            if isinstance(st.get(k), dict):
+                st[k].update(v)
+            else:
+                st[k] = v
+        st["layers"] = bl_settings.normalize_layers(loaded.get("layers"))  # old projects: new layer keys -> defaults
+        st["sizing"] = run_settings.normalize_sizing(st["sizing"])  # old projects: surface option keys -> defaults
+        st["volume"].update(run_settings.normalize_volume(st["volume"]))  # old projects: volume option keys -> defaults
+        for l in st["local"]:  # old projects: a BOI had only a box
+            if l.get("kind") == "boi":
+                l.setdefault("source", "box")
+        self.state, self.project_file = st, path
+        self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self._results = {}
+        self._restore_after_import = rec if isinstance(rec, dict) else None
+        self._refresh_all()
+        self._update_title()
+        if st["volume"].get("meshFormat") == "ascii":  # kept as saved (old projects stored the old default ascii)
+            self.log("NOT: bu projede ağ dosya biçimi 'ascii' kayıtlı (v27.1 öncesi varsayılan). Yeni varsayılan ikili: "
+                     "dosyalar ≈ 2 kat küçük, büyük ağ arayüzde çok daha hızlı açılır. Değiştirmek için Hacim Ağı → "
+                     "Mesh dosya biçimi → ikili (hacim ağı yeniden üretilmelidir).")
+        self._queue_all_boi()
+        if os.path.isfile(st["geometry"]):
+            self.import_geometry(keep_setup=True)
+
+
+def main():
+    # high-DPI: must be set before the QApplication exists
+    if hasattr(Qt, "AA_EnableHighDpiScaling"):
+        QtWidgets.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    if hasattr(Qt, "AA_UseHighDpiPixmaps"):
+        QtWidgets.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    if hasattr(QtGui.QGuiApplication, "setHighDpiScaleFactorRoundingPolicy"):
+        QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QtWidgets.QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    ensure_theme(app)
+    app.setWindowIcon(icons.app_icon())
+    win = MainWindow()
+    win.show()
+    if len(sys.argv) > 1:
+        arg = sys.argv[1]
+        if arg.lower().endswith(".json"):
+            win.load_project(arg)
+        else:
+            win.ed_geom.setText(os.path.abspath(arg))
+            win.import_geometry()
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,214 @@
+{
+ "files": {
+  ".gitattributes": {
+   "dst": "e30b1201fa9f4716f126b0bf3b91f63fc7c00c53fab5cadf7a8f33d0d1796689",
+   "src": "e30b1201fa9f4716f126b0bf3b91f63fc7c00c53fab5cadf7a8f33d0d1796689"
+  },
+  ".gitignore": {
+   "dst": "548ee255794e58a1105d6307d415697b0797780607808563bff0ce508f7ed230",
+   "src": "548ee255794e58a1105d6307d415697b0797780607808563bff0ce508f7ed230"
+  },
+  "AGENTS.md": {
+   "dst": "4561b1f7b4987d8a7763bf2257d20ee4ebbc4629be19104003bcd44d1d869838",
+   "src": "4561b1f7b4987d8a7763bf2257d20ee4ebbc4629be19104003bcd44d1d869838"
+  },
+  "PROJECT_CONTEXT.md": {
+   "dst": "6627fbb6f18ac5c2da76a92b2f9f3414d38f9b03015fad62f089942244d9c5dc",
+   "src": "6627fbb6f18ac5c2da76a92b2f9f3414d38f9b03015fad62f089942244d9c5dc"
+  },
+  "README.md": {
+   "dst": "1e8cc79dbfba59b9de8954bd8bfd6e6ed44d67a3e848ddf07c33cf203f08bed8",
+   "src": "1e8cc79dbfba59b9de8954bd8bfd6e6ed44d67a3e848ddf07c33cf203f08bed8"
+  },
+  "_yedek_20261129_isterler/PROJECT_CONTEXT.md": {
+   "dst": "3cb375cd222bf54dd4a0970c08d385b4c25615fe9d6ae23faade8da2f5a48d2d",
+   "src": "3cb375cd222bf54dd4a0970c08d385b4c25615fe9d6ae23faade8da2f5a48d2d"
+  },
+  "_yedek_20261129_isterler/README.md": {
+   "dst": "f63dd762f96bb582ec8bc0dc7757d1be53b4d3c5e69ab388d5b2887bdec46e46",
+   "src": "f63dd762f96bb582ec8bc0dc7757d1be53b4d3c5e69ab388d5b2887bdec46e46"
+  },
+  "_yedek_20261129_isterler/app.py": {
+   "dst": "b3ce4bc0730e417680625a377084caa29806fbc232ee50e9ab22cdf013d06d02",
+   "src": "b3ce4bc0730e417680625a377084caa29806fbc232ee50e9ab22cdf013d06d02"
+  },
+  "_yedek_20261129_isterler/gui/main_window.py": {
+   "dst": "1aaf1c23d7ad063be014e71b5e126ddca1e5bd7521d9b27e20b15c380c868f3b",
+   "src": "1aaf1c23d7ad063be014e71b5e126ddca1e5bd7521d9b27e20b15c380c868f3b"
+  },
+  "_yedek_20261129_isterler/gui/param_panel.py": {
+   "dst": "4887bb61a6fd9b2cdba31fa0eb32e1acc307e1416c42c887c3709b6c1c1eac89",
+   "src": "4887bb61a6fd9b2cdba31fa0eb32e1acc307e1416c42c887c3709b6c1c1eac89"
+  },
+  "_yedek_20261129_isterler/gui/results_panel.py": {
+   "dst": "440b68bb5c359852db29c5b9ef5586453b0bb192e3a724fab9b175927cafc515",
+   "src": "440b68bb5c359852db29c5b9ef5586453b0bb192e3a724fab9b175927cafc515"
+  },
+  "_yedek_20261129_isterler/swirler/design.py": {
+   "dst": "9b71505c46053626422a94b70b5b94b57cf72a7a700780cefb56c3f713e0a016",
+   "src": "9b71505c46053626422a94b70b5b94b57cf72a7a700780cefb56c3f713e0a016"
+  },
+  "_yedek_20261129_isterler/tools/wb_bridge.py": {
+   "dst": "bd27596cad648a67b05c0515e0a04dc8e59eaa172c78a66e5794adc9e38c18e2",
+   "src": "bd27596cad648a67b05c0515e0a04dc8e59eaa172c78a66e5794adc9e38c18e2"
+  },
+  "_yedek_20261129_workbench/PROJECT_CONTEXT.md": {
+   "dst": "d012910f95a03513970930afc4dbad1fce48d160fb6453350ddb36059e06a1d8",
+   "src": "d012910f95a03513970930afc4dbad1fce48d160fb6453350ddb36059e06a1d8"
+  },
+  "_yedek_20261129_workbench/README.md": {
+   "dst": "7c12658e201c442c9fa9665f3dbb790959ecdcff97e6da9532e7c6a957a923d0",
+   "src": "7c12658e201c442c9fa9665f3dbb790959ecdcff97e6da9532e7c6a957a923d0"
+  },
+  "_yedek_20261129_workbench/app.py": {
+   "dst": "1f35acda61302d5ca009d0c44e0fe5a9699c60c7ae7b57ae28c2d0248232eb7f",
+   "src": "1f35acda61302d5ca009d0c44e0fe5a9699c60c7ae7b57ae28c2d0248232eb7f"
+  },
+  "_yedek_20261129_workbench/gui/main_window.py": {
+   "dst": "4e4d17e567d2a8849de01216591e6709406f8fd98b1828616045f2d205e5061d",
+   "src": "4e4d17e567d2a8849de01216591e6709406f8fd98b1828616045f2d205e5061d"
+  },
+  "_yedek_20261129_workbench/gui/param_panel.py": {
+   "dst": "d9d27a6b6f28b7a93c4f67ee58d9b1656cf885967021398b7caa9af0a4ec8d05",
+   "src": "d9d27a6b6f28b7a93c4f67ee58d9b1656cf885967021398b7caa9af0a4ec8d05"
+  },
+  "_yedek_20261129_workbench/gui/results_panel.py": {
+   "dst": "908d1827eeea63cb0e5545ce2ecbbd053d66fcc22396fb1de69daa9b70c5d4cc",
+   "src": "908d1827eeea63cb0e5545ce2ecbbd053d66fcc22396fb1de69daa9b70c5d4cc"
+  },
+  "_yedek_20261129_workbench/swirler/design.py": {
+   "dst": "89887aa62159374a80d0eaeaea16a851e9e462c0e5c3f184908192f1805a96f6",
+   "src": "89887aa62159374a80d0eaeaea16a851e9e462c0e5c3f184908192f1805a96f6"
+  },
+  "_yedek_20261129_workbench/swirler/export.py": {
+   "dst": "15c66675db90a23590e187818e5437504e5f7e9163986f3e053362e10d2be829",
+   "src": "15c66675db90a23590e187818e5437504e5f7e9163986f3e053362e10d2be829"
+  },
+  "_yedek_20261129_workbench/swirler/params.py": {
+   "dst": "bcba9a2047ce0935d90b8df23332334a5a3525b173e87feba3527a4dbc9693b2",
+   "src": "bcba9a2047ce0935d90b8df23332334a5a3525b173e87feba3527a4dbc9693b2"
+  },
+  "_yedek_20261129_workbench/swirler/presets.py": {
+   "dst": "262e4057e54da094d97866d6c2d28f1185f333a74682e8dede776d1446dea5e2",
+   "src": "262e4057e54da094d97866d6c2d28f1185f333a74682e8dede776d1446dea5e2"
+  },
+  "app.py": {
+   "dst": "42ce46b5c9525a6f995967c5366473d1aaab9f4b9c998a95b4550e7820a41863",
+   "src": "42ce46b5c9525a6f995967c5366473d1aaab9f4b9c998a95b4550e7820a41863"
+  },
+  "gui/__init__.py": {
+   "dst": "b5855227e3a5e6bcd6846d1535675f1a8115eec1df3dd03b40cf55488fa3b19d",
+   "src": "b5855227e3a5e6bcd6846d1535675f1a8115eec1df3dd03b40cf55488fa3b19d"
+  },
+  "gui/drawing_tab.py": {
+   "dst": "cfa752d31cbfb12622d0e376af7ee6cddcb11da205dd650a9121271143b942e1",
+   "src": "cfa752d31cbfb12622d0e376af7ee6cddcb11da205dd650a9121271143b942e1"
+  },
+  "gui/main_window.py": {
+   "dst": "2edf06b9b0a5c684340059cfefd420a7342c3aac2e0ebcb08ff76e34e4800606",
+   "src": "2edf06b9b0a5c684340059cfefd420a7342c3aac2e0ebcb08ff76e34e4800606"
+  },
+  "gui/param_panel.py": {
+   "dst": "15cefa9b5bdc94cf0665c3cdd5198ca1e71a0955173493692b78ab2faf6c7483",
+   "src": "15cefa9b5bdc94cf0665c3cdd5198ca1e71a0955173493692b78ab2faf6c7483"
+  },
+  "gui/plots2d.py": {
+   "dst": "e54235b3280c5c05087738a64d6d8b98ae78f844b591b90ecf9d217a6f9f6fb5",
+   "src": "e54235b3280c5c05087738a64d6d8b98ae78f844b591b90ecf9d217a6f9f6fb5"
+  },
+  "gui/results_panel.py": {
+   "dst": "40fa8b0b6a7facfba0adaca08808f23e969a76eae70c1cffb704908db079c2d2",
+   "src": "40fa8b0b6a7facfba0adaca08808f23e969a76eae70c1cffb704908db079c2d2"
+  },
+  "gui/viewer3d.py": {
+   "dst": "ddc6250dca310317a9602b430578ce5234b1ccf247144e8b035bbcbd6d4d4685",
+   "src": "ddc6250dca310317a9602b430578ce5234b1ccf247144e8b035bbcbd6d4d4685"
+  },
+  "gui/vtk_utils.py": {
+   "dst": "ac8d3b018ce26ed093840973ea5954c7027a1b43eb5036d846ad7150bc8f1d6c",
+   "src": "ac8d3b018ce26ed093840973ea5954c7027a1b43eb5036d846ad7150bc8f1d6c"
+  },
+  "requirements.txt": {
+   "dst": "3c3ef3b5bebe53e69f97b3615cb44a3401c8f017e48b0e05e95d175db69baab2",
+   "src": "3c3ef3b5bebe53e69f97b3615cb44a3401c8f017e48b0e05e95d175db69baab2"
+  },
+  "run_windows.bat": {
+   "dst": "d3cff8eafb5a99cf89a20ceaad6087d6612a7e569dfd3de720f84a61d8cc8d49",
+   "src": "d3cff8eafb5a99cf89a20ceaad6087d6612a7e569dfd3de720f84a61d8cc8d49"
+  },
+  "swirler/__init__.py": {
+   "dst": "78634fe6026275798693a4e158b41046c08b66af4a64508cca9a90eb78078216",
+   "src": "78634fe6026275798693a4e158b41046c08b66af4a64508cca9a90eb78078216"
+  },
+  "swirler/design.py": {
+   "dst": "b2ca7257e1817a15eca883fff34cdb01d8b7b80c65cc2aa4c264724fd561cbc7",
+   "src": "b2ca7257e1817a15eca883fff34cdb01d8b7b80c65cc2aa4c264724fd561cbc7"
+  },
+  "swirler/drawing.py": {
+   "dst": "218d6bfd93e64c9107216fd04dc067f5f150f528d83707364745c78dd73364a9",
+   "src": "218d6bfd93e64c9107216fd04dc067f5f150f528d83707364745c78dd73364a9"
+  },
+  "swirler/export.py": {
+   "dst": "a6ed937be2c68d5a3c8542d591fb8f9022287841ffdd9774b25a941d96164828",
+   "src": "a6ed937be2c68d5a3c8542d591fb8f9022287841ffdd9774b25a941d96164828"
+  },
+  "swirler/geometry.py": {
+   "dst": "4ad620202886c4bf4eb00c45cda14eb815b2ba324cd32f8effc86aacd1ea3d9c",
+   "src": "4ad620202886c4bf4eb00c45cda14eb815b2ba324cd32f8effc86aacd1ea3d9c"
+  },
+  "swirler/jets.py": {
+   "dst": "6a9d62bd6f89900ddeefbfc4fa1ccb763795e34b0f634f4f9f4b6659b10c0141",
+   "src": "6a9d62bd6f89900ddeefbfc4fa1ccb763795e34b0f634f4f9f4b6659b10c0141"
+  },
+  "swirler/literature.py": {
+   "dst": "bbf6b5041910a844166de10579b8e3192f29078318a21a4a6689fa746a7e291a",
+   "src": "bbf6b5041910a844166de10579b8e3192f29078318a21a4a6689fa746a7e291a"
+  },
+  "swirler/occ_compat.py": {
+   "dst": "8833f182dd993b7be2d985bcc9397035b9498b8c4d563b6eb9f9311387e6355f",
+   "src": "8833f182dd993b7be2d985bcc9397035b9498b8c4d563b6eb9f9311387e6355f"
+  },
+  "swirler/params.py": {
+   "dst": "0a85a4a79eb99a42f8c0c088aedceaab53e68b6e9515e02cb1a3bfdc746a4eee",
+   "src": "0a85a4a79eb99a42f8c0c088aedceaab53e68b6e9515e02cb1a3bfdc746a4eee"
+  },
+  "swirler/presets.py": {
+   "dst": "3b331eb9cec292a2e62fb77d6eef62999f61f0c25dca608fe66d878cb4461866",
+   "src": "3b331eb9cec292a2e62fb77d6eef62999f61f0c25dca608fe66d878cb4461866"
+  },
+  "tests/test_core.py": {
+   "dst": "ae9a678119860835110b2231548f01c6d19ba409b03c33f409237864a2bb34a6",
+   "src": "ae9a678119860835110b2231548f01c6d19ba409b03c33f409237864a2bb34a6"
+  },
+  "tests/test_drawing.py": {
+   "dst": "8df3249d3fe0d755bb47acefbb5542d6016086613b4589628a9e5cc11de1d734",
+   "src": "8df3249d3fe0d755bb47acefbb5542d6016086613b4589628a9e5cc11de1d734"
+  },
+  "tests/test_requirements.py": {
+   "dst": "f906406eb7fd109e03a947a12e6ff29ef6d2fbd01f9c72cc8974f48fe8f99c25",
+   "src": "f906406eb7fd109e03a947a12e6ff29ef6d2fbd01f9c72cc8974f48fe8f99c25"
+  },
+  "tests/test_wb_bridge.py": {
+   "dst": "86f7bb4d3594e5e72133f8e7554da156fdb9ece6f4eba8d06b8eaeb9262a796e",
+   "src": "86f7bb4d3594e5e72133f8e7554da156fdb9ece6f4eba8d06b8eaeb9262a796e"
+  },
+  "tests/test_wb_gui.py": {
+   "dst": "ea092ff05ecd6d5948f468a1adf87bbf7d4e21851070977caa8790707d261e7e",
+   "src": "ea092ff05ecd6d5948f468a1adf87bbf7d4e21851070977caa8790707d261e7e"
+  },
+  "tests/test_wb_requirements.py": {
+   "dst": "4bd1eef7e7c84a254d81071270db6e2754d2165d67665e85515dd521c72e47e7",
+   "src": "4bd1eef7e7c84a254d81071270db6e2754d2165d67665e85515dd521c72e47e7"
+  },
+  "tools/build_cli.py": {
+   "dst": "30528345ff35799c2789903332c0135cadbbb99a8b7081a87a786c6b27a12236",
+   "src": "30528345ff35799c2789903332c0135cadbbb99a8b7081a87a786c6b27a12236"
+  },
+  "tools/wb_bridge.py": {
+   "dst": "0830d27b1910c57e9211bdbb15936c926ae59badda879f1f8c4c2e5607af5986",
+   "src": "0830d27b1910c57e9211bdbb15936c926ae59badda879f1f8c4c2e5607af5986"
+  }
+ },
+ "format": "mtagwb-sync/1",
+ "source": "designLoop\\components\\cad (2026-11-29: kaynak ve paket aynı içerik)"
+}

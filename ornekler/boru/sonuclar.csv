@@ -1,0 +1,5 @@
+﻿DP;durum;P1 Boru çapı D [mm];P2 Boru boyu L [mm];P3 Giriş hızı [m/s];P4 Hücre sayısı;P5 En kötü ortogonal kalite;P6 Yakınsadı (1/0);P7 Yapılan iterasyon;P8 Giriş ort. basıncı [Pa];P9 Çıkış ort. basıncı [Pa];P10 Basınç düşümü [Pa];P11 Giriş kütle debisi [kg/s];P12 Darcy sürtünme katsayısı f
+DP0;failed;50.0;500.0;2.0;41511.0;0.204476;0.0;0.0;0.0;0.0;0.0;0.0;0.0
+DP1;failed;40.0;500.0;2.0;30019.0;0.216545;;;;;;;
+DP2;failed;60.0;500.0;2.0;54028.0;0.21332;;;;;;;
+DP3;failed;50.0;1000.0;2.0;81997.0;0.20247;;;;;;;

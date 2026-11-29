@@ -1,0 +1,126 @@
+"""Text console with command input (OSCAR transcript window)."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QTextCursor, QFont, QTextCharFormat, QColor
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPlainTextEdit, QLineEdit, QHBoxLayout,
+                               QLabel, QToolButton)
+
+from .icons import icon
+from .widgets import PanelHeader
+
+
+class Console(QWidget):
+    command = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        head = QWidget()
+        head.setObjectName("PanelHeader")
+        hh = QHBoxLayout(head)
+        hh.setContentsMargins(6, 1, 2, 1)
+        lbl = QLabel("Console")
+        lbl.setStyleSheet("font-weight:600; background:transparent;")
+        hh.addWidget(lbl)
+        hh.addStretch(1)
+        self.raw_toggle = QToolButton()
+        self.raw_toggle.setText("Solver output")
+        self.raw_toggle.setCheckable(True)
+        self.raw_toggle.setToolTip("Show the raw OSCAR solver output instead of the "
+                                   "OSCAR iteration table")
+        hh.addWidget(self.raw_toggle)
+        clr = QToolButton()
+        clr.setIcon(icon("clear"))
+        clr.setToolTip("Clear console")
+        clr.clicked.connect(self.clear)
+        hh.addWidget(clr)
+        v.addWidget(head)
+
+        self.text = QPlainTextEdit()
+        self.text.setObjectName("Console")
+        self.text.setReadOnly(True)
+        self.text.setMaximumBlockCount(20000)
+        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
+        v.addWidget(self.text, 1)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        prompt = QLabel(" > ")
+        prompt.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace; "
+                             "background:#ffffff; border-top:1px solid #d0d0d0;")
+        row.addWidget(prompt)
+        self.input = QLineEdit()
+        self.input.setObjectName("ConsoleInput")
+        self.input.setPlaceholderText("Type a command (help) or an OSCAR utility, "
+                                      "e.g. checkMesh -allGeometry")
+        self.input.returnPressed.connect(self._enter)
+        row.addWidget(self.input, 1)
+        v.addLayout(row)
+        self.history: list[str] = []
+        self._hpos = 0
+        self.input.installEventFilter(self)
+        self._pending: list[tuple[str, str | None]] = []
+        self._timer = QTimer(self)
+        self._timer.setInterval(80)
+        self._timer.timeout.connect(self._flush)
+        self._timer.start()
+
+    # ------------------------------------------------------------------ #
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if obj is self.input and ev.type() == QEvent.KeyPress and self.history:
+            if ev.key() == Qt.Key_Up:
+                self._hpos = max(0, self._hpos - 1)
+                self.input.setText(self.history[self._hpos])
+                return True
+            if ev.key() == Qt.Key_Down:
+                self._hpos = min(len(self.history), self._hpos + 1)
+                self.input.setText(self.history[self._hpos] if self._hpos < len(self.history) else "")
+                return True
+        return super().eventFilter(obj, ev)
+
+    def _enter(self):
+        cmd = self.input.text().strip()
+        self.input.clear()
+        if not cmd:
+            return
+        self.history.append(cmd)
+        self._hpos = len(self.history)
+        self.write(f"> {cmd}", "#1a4f8b")
+        self.command.emit(cmd)
+
+    # ------------------------------------------------------------------ #
+    def write(self, text: str, color: str | None = None):
+        self._pending.append((text, color))
+
+    def error(self, text: str):
+        self.write(text, "#b00020")
+
+    def warn(self, text: str):
+        self.write(text, "#9a5b00")
+
+    def _flush(self):
+        if not self._pending:
+            return
+        pending, self._pending = self._pending, []
+        sb = self.text.verticalScrollBar()
+        at_end = sb.value() >= sb.maximum() - 4
+        cur = self.text.textCursor()
+        cur.movePosition(QTextCursor.End)
+        plain = QTextCharFormat()
+        for text, color in pending:
+            fmt = plain
+            if color:
+                fmt = QTextCharFormat()
+                fmt.setForeground(QColor(color))
+            cur.insertBlock() if not self.text.document().isEmpty() else None
+            cur.insertText(text, fmt)
+        if at_end:
+            sb.setValue(sb.maximum())
+
+    def clear(self):
+        self._pending.clear()
+        self.text.clear()

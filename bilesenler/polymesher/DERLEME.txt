@@ -1,0 +1,80 @@
+polyMesher - derleme ve anahtarlar
+
+Linux'ta Windows icin capraz derleme (bu exe boyle uretildi, MinGW-w64 GCC 13 posix, OpenMP statik):
+  x86_64-w64-mingw32-g++-posix -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>/include gmsh-4.15.dll -static -static-libgcc -static-libstdc++
+
+Windows'ta MSYS2/MinGW-w64 ile:
+  g++ -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>\include gmsh-4.15.dll -static
+
+-fopenmp olmadan da derlenir (tek cekirdek, ayni sonuc). gmsh.h surumu DLL ile ayni olmali (4.15.2).
+-march=native / AVX2 / FMA eklenirse -ffp-contract=off da ekleyin (is parcacigi sayisindan bagimsiz ayni sonuc icin).
+
+cfg anahtarlari (hepsi istege bagli):
+  faceSizing auto|uniform|graded   varsayilan auto: duz yuzlerde kenardan iceri buyuyen boyut
+  faceSizeRatio 1.5                komsu yuzler arasi en buyuk boyut orani (uniform ve auto'nun egri yuzleri)
+  layerThickness local|face        varsayilan local: Fluent smooth-transition, dugum bazli
+  layers ... lastRatio <h1> <oran> (v30) Fluent last-ratio: h1 her yerde ayni (sabit y+), son katman = oran x L_b,
+                                   buyume orani sutun basina r = (son/h1)^(1/(N-1)) >= 1 ('growth' kullanilmaz).
+                                   Yalniz layerMethod first. Ornek: layers n 5 lastRatio 0.02 0.272 patches duvar
+  layerKeepFirstHeight off|on|grow varsayilan off. grow (v30, Fluent 'keep first layer offsets'): dar aralikta h1
+                                   korunur, sutunun buyume orani 1'e kadar dusurulur, yine sigmazsa ust katmanlar
+                                   duser; katman h1'den incelmez. on: ust katmanlar tek carpanla sikistirilir (h1'den
+                                   ince olabilir, son optimizasyonda 1. seviye noktalari dondurulur)
+  layerBlendSlope                  duvar boyunca kalinlik degisim siniri (local 0.2, face 0.3)
+  faceTetPolish on|off             varsayilan on; off: parcacik takibi yoksa sure kazandirir
+  faceTetGate tolerant|strict|repair   varsayilan tolerant (v28). strict (v29): hacim gecisi iyilestirmesi (POLYQUALITY)
+                                   kotu ayrisim tetli (face-tet) yeni yuz uretmez (pah setinde 13/0/9 -> 0/0/0; swirler'de hacim
+                                   orani azami 53 -> 108, varsayilan degil). repair: sonra yerel face-tet gecisi bir kez daha
+  featureEdges cap|wall|union      varsayilan cap. union (v29): kapak karari + duvarda keskin her kenar (kucuk pah / yakin iki
+                                   keskin kenar: kapak yuvarlaninca kenar kaybolmaz); kutu/swirler'de cap ile bayt bayt ayni
+  cadFastParam off|on              varsayilan off. on (v30.1): yuzey boyut alani egrilik icin ic dugumlerin (u,v)'sini
+                                   Gmsh'ten alir, CAD'e yeniden yansitmaz. Agir B-spline modellerde yuzey asamasi
+                                   cok kisalir (CRM: 83 s -> 38 s; 20 mm'de 40+ dk -> 8 dk). Ag cok az farkli olabilir.
+  tetAlgorithm hxt|delaunay        varsayilan hxt (hizli)
+  tetThreads 1                     Gmsh tet ureticisi is parcacigi; 1 = tekrarlanabilir, >1 daha hizli ama her kosuda farkli ag
+  threads 0                        polyMesher'in kendi donguleri (0 = tum cekirdekler); agi etkilemez
+  planarColoring on|off            varsayilan on (v25): duzlem asamasinin nokta tasimasi Morton karolari renk renk paralel
+                                   (is parcacigi sayisindan bagimsiz ayni ag); off: v24'un dugum sirasi, tek is parcacigi
+  cleanupPartial on|off            varsayilan on (v25): topolojik temizlik genel denetimde reddedilirse, kotulesen hucreler ve
+                                   komsularina dokunan islemler engellenip temizlik yeniden yapilir (en cok 3 tur); off: v24
+                                   davranisi (butun temizlik geri alinir)
+  capSeedRepair local|remesh       varsayilan local (v25): kotu tohumlu tet yalniz tohum dugumu kaydirilarak onarilir (cekirdek
+                                   yeniden orulmez); remesh: v24 davranisi (tohumlar cikarilir, butun cekirdek yeniden orulur)
+  tetOptimize 1|0, tetOptimizeThreshold <q>   Gmsh Mesh.Optimize / Mesh.OptimizeThreshold (degerlendirme secenekleri;
+                                   varsayilanlar degismedi; 0 daha yavas ve kotu cikti, docs/tet_asamasi.md)
+  tetReproducible 0|1              1: TET asamasinda Gmsh Mesh.Reproducible=1 (tetThreads > 1 ile ayni is parcacigi sayisinda
+                                   kosudan kosuya ayni tetler - Gmsh'te "deneysel"); varsayilan 0 (ayarlanmaz)
+  surfaceThreads 1                 yuzey agi; >1 tekrarlanabilir degil, kazanci yok
+  narrowFaceSpread <n> [aspect 1] [maxGrowth 1.3]   (v29) varsayilan 0 = kapali (v28 ile bayt bayt ayni). narrowFaceCells > 0
+                                   iken dar yuz (pah, ince serit) boyutu yalniz serit yuzde ve kenar egrilerinde kalir; komsu
+                                   yuzlerde n hucrede cevre boyutuna doner (buyume orani (h_cevre/h_serit)^(1/n), surfaceGrowth
+                                   ile maxGrowth arasinda). aspect A > 1: tek siradaki seritte boyuna boyut A x genislik - BL'li
+                                   ICBUKEY seritte (akiskandan bakinca pah) sutunlar kesisir, kullanmayin (aspect 1)
+  boiBody file "<dosya.step>" <boyut>   body of influence: ayri STEP dosyasindaki kati(lar); aglanmaz
+  boiBody volume <id> <boyut>           ana geometrideki bir govde BOI olur; aglanmaz, yuzleri sinir olmaz
+  boi x0 y0 z0 x1 y1 z1 <boyut>         kutu seklinde BOI
+  boiBelowMinSize off|on           varsayilan off (onceki surumle bayt bayt ayni). on: kutu BOI (boi) ve boiBody boyutu
+                                   minSize'in altina inebilir; alt sinir konuma bagli olur: BOI icinde BOI boyutu, disinda
+                                   growthRate ile minSize'a geri buyur; BOI'lerden uzakta alt sinir minSize kalir (egrilik,
+                                   dar yuz, gapCells yine minSize ile sinirli). Kullanim: kucuk CAD yuzleri / mikro kenarlar
+                                   (dikey kuyruk ucu, kuyruk konisi ucu) cevresine kucuk kutular, ornek (mm):
+                                   boi 62900 -150 18300 63250 150 18500 8
+  periodic <yanA> <yanB> rotational ox oy oz ax ay az aciDerece   conformal periyodik cift (donel)
+  periodic <yanA> <yanB> translational dx dy dz                   conformal periyodik cift (oteleme)
+      iki yan birbirinin tam goruntusu olmali; OpenFOAM'a cyclic, Fluent'e periodic/shadow yazilir.
+      Yan A yuzey agini belirler. Periyodik yanlara sinir tabakasi verilmez.
+  renumber on|off                  varsayilan on: yazmadan once ters Cuthill-McKee hucre numaralamasi (dusuk bant genisligi);
+                                   OpenFOAM'da renumberMesh gerekmez
+  maxCellSize <s>                  en buyuk hucre boyutu siniri (hucre hacminin kup koku). Verilmezse ic hacim maxSize'a kadar buyur.
+                                   maxSize'dan buyukse cekirdek yuzeyden daha kaba olur; kucukse yuzey max boyutu da ona iner.
+                                   Son rapor en buyuk hucreyi yazar ve sinir asilirsa uyarir.
+minSize/maxSize verilmezse: en uzun sinirlayici kutu kenari / 1024 ve / 40 (Fluent varsayilani)
+PM_DIAG=1 ortam degiskeni: bozuk hucrelerin nereden geldigini loga yazar
+[STAGE] <AD> end <s>s ... cpu_s=<s> is_parcacigi=<n>: asamanin CPU suresi (butun is parcaciklari) ve is parcacigi sayisi;
+  cpu_s / sure ~ kullanilan cekirdek.  PM_PROF=1: asama basina paralel bolge / seri sure (tools/amdahl.py)
+[THREADS] gmsh yuzey / tet: istenen ve gercekten kullanilan Gmsh is parcacigi sayisi
+
+Eski surumler: yedek_v4 (ilk hal), yedek_v5, yedek_v6, yedek_v7, yedek_v8, yedek_v9, yedek_v10, yedek_v11 (bir onceki tur).
+
+OpenFOAM notu: periyodik (cyclic) aglarda noktalari yeniden yazan araclar (renumberMesh, transformPoints, decomposePar...)
+icin system/controlDict icine writePrecision 12 veya ustu yazin; varsayilan 6 hane cyclic eslesmesini bozar.

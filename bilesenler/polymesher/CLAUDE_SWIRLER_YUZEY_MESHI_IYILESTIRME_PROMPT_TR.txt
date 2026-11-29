@@ -1,0 +1,78 @@
+SWIRLER YÜZEY MESHİ İYİLEŞTİRME TALİMATLARIM
+Tarih: 20.11.2026
+
+Mevcut mesher projemde swirler duvarındaki yüzey meshini iyileştir. Aşağıdaki kuralları benim proje talimatlarım olarak uygula. Doğrulanmış kod davranışını, matematiksel sonucu, olası nedeni ve proje için seçilecek yöntemi ayrı tut. Görsel benzerliği tek başına kalite kanıtı sayma. Mevcut çalışan durumu kaydet; değişiklikleri tek tek karşılaştır.
+
+1. AMAÇ VE İŞ AKIŞI
+Dar kanallarda, eğri duvarlarda ve kanal dönüşlerinde dengeli yüzey çokgenleri, kontrollü boyut geçişleri ve CAD geometrisine uyum istiyorum. Küçük hücre sayısını tek başına başarı ölçütü yapma; kalite kazanımını hücre sayısı ve süreyle birlikte raporla.
+Önce yüzey meshi, ardından BL, sonra kalan çekirdek tet meshi ve gerekiyorsa poly dönüşümü oluşturulsun. BL'yi tet meshinden türetme. Bu çalışma yüzey boyutlandırması ve yüzey çokgenlerinin kalitesi üzerinedir; önceki BL–hacim geçişi talimatlarını koru fakat bu iki problemi aynı problem sayma.
+
+2. DOĞRULANAN BOYUT BİLGİSİ KAYBI
+İncelenen otomatik yüzey yönteminde ilk yüzey geçişinden yerel boyut örnekleri toplanıyor. Eğri CAD yüzeylerinde örneklerin yüzde 25 yüzdelik değeri seçilerek yüz başına tek boyut atanıyor:
+h_F=clamp(P25({h_i}),h_min,h_max).
+Bu işlem aynı CAD yüzeyinin dar kanal, keskin dönüş ve geniş bölümleri arasındaki yerel boyut ihtiyacını tek değere indiriyor. Komşu CAD yüzeylerinin boyut oranını sınırlamak, aynı yüzün içindeki yerel değişimi geri getirmez.
+Talimatım: Eğri CAD yüzeylerinde yerel boyut alanını koru. Yüz başına tek sayı yöntemini yalnız açıkça seçilen alternatif bir kip olarak tut. Alanı yüz üzerinde konuma bağlı değerlendir; küçük ve önemli geometrik bölgelerin isteğini yüzdelik seçimle kaybetme. Yerel boyutların kullanıcı üst sınırları, bölgesel sınırlar ve geometri kısıtlarıyla nasıl birleştirildiğini açıkça tanımla.
+Bu kod davranışı doğrulanmıştır; görseldeki her bozukluğun bundan kaynaklandığı veya etkisinin belirli bir yüzde olduğu henüz ölçülmemiştir.
+
+3. SON YÜZEY ÜRETİMİNDE EĞRİLİK İHTİYACINI KORU
+Mevcut otomatik kipte ikinci yüzey üretiminden önce eğrilikten boyut hesabı ve sınırdan boyut yayılımı kapatılıyor; boyut kontrolü özel alana bırakılıyor. Yerel eğrilik ihtiyacı yüz başına tek sayıya indirgendikten sonra son üretimde bağımsız olarak yeniden korunmuyor.
+Talimatım: Son yüzey üretiminin kullandığı alanda yerel eğrilik sınırını koru veya yeniden değerlendir. Yalnız bir ayarı açmakla yetinme; son elemanların yerel normal değişimi ve geometrik sapma şartını gerçekten sağladığını ölç.
+İncelenen mevcut ayarda eğrilik açısı 40 derece, önceki referans kaydında 18 derecedir. Mevcut kod bunları yaklaşık round(360/açı) ile tam çember başına 9 ve 20 hedef elemana dönüştürüyor. Bu sayılar gerçek eleman sayısı garantisi değildir; iki sistemin açı ayarlarının birebir aynı anlam taşıdığı da varsayılmamalıdır.
+Dairesel kesitte geometrik kontrol için h_chord=2R*sin(theta/2) ve sagitta=R*(1−cos(theta/2)) ilişkilerini test et. Theta radyandır. Bunlar dairesel geometri ilişkileridir; bütün CAD yüzeyleri için tek başına yeterli alan formülü veya referans ürünün kesin iç algoritması değildir. Genel yüzeylerde uygun yerel eğrilik yönlerini ve geometrik hatayı değerlendir.
+Eğrilik ve keskin özellik açısını ayrı parametreler olarak koru. İkisinin mevcut değerlerinin aynı olması aynı görevi yaptıkları anlamına gelmez.
+
+4. YÜZEY YAKINLIK KONTROLÜNÜ BL SIKIŞTIRMASINDAN AYIR
+İncelenen yüzey üretim yolunda karşılıklı duvar açıklığını aralık başına hedef hücre sayısıyla birlikte kullanan açık bir yüzey boyut kontrolü bulunmadı. Mevcut dar aralık işlemleri ağırlıklı olarak BL katmanlarını sıkıştırmaya yöneliktir. Bu tespit bütün olası alt yordamların böyle bir etki yaratmadığına ilişkin mutlak iddia değildir.
+Talimatım: Yüzey üretiminde ayrı yakınlık kontrolü tanımla. Karşı yüzeyleri ve dar kanalı doğru eşleştirerek açıklık D ve hedef aralık çözünürlüğü N üzerinden h_prox≈D/N gibi açıkça belgelenmiş bir proje modeli uygula ve doğrula. Bu ilişkiyi referans ürünün kesin iç formülü diye sunma.
+Komşu üçgenleri yanlışlıkla karşı duvar sayma; aynı yüzün komşuluğu, ince katı duvarın öteki tarafı ve gerçek akış açıklığını ayırt et. Yalnız CAD yüz merkezleri arasındaki uzaklığı kullanma. Yakınlık kaynağı türünü ve kapsamını kaydet.
+h_min sınırı istenen aralık çözünürlüğünü engelliyorsa bunu raporla; N hücre sağlanmış gibi gösterme. BL sıkıştırması bu kontrolün yerine geçmesin.
+
+5. BOYUT ALANININ BİRLEŞTİRİLMESİ VE GEÇİŞİ
+Talimatım: Yerel eğrilik, yakınlık, kullanıcı yüzey boyutu ve genel üst sınırları tutarlı bir alanda birleştir. Örneğin kısıtların minimumunu almak uygulanacak bir proje tercihi olabilir; bunu seçersen açıkça belgele. Küçük boyut isteklerini yumuşatma sırasında büyüterek silme.
+Yüzey üzerindeki boyut geçişini ölç. Üç boyutlu düz çizgi uzaklığının ince duvarın içinden geçerek ilgisiz bir yüzeyi etkilemesini önle; yüzey bağlantısı ve bölge sınırlamalarını dikkate al. Aynı CAD yüzü içinde yerel büyüme kontrolü uygula; yalnız yüzler arası oran sınırıyla yetinme.
+Keskin kenar boyunca ve kenarın iki tarafında gereken sürekliliği ayrı ele al. Geçiş parametrelerini, uzunluk oranı ile alan/hacim oranlarını birbirine karıştırmadan isimlendir.
+
+6. ÇOKGEN YÜZEYİN ÜÇGEN MESHİNDEN GELEN KALİTESİ
+Mevcut sınır dual noktaları üçgen ağırlık merkezlerinden oluşturuluyor:
+c_tri=(p0+p1+p2)/3.
+Uygun koşulda nokta CAD yüzeyine yansıtılıyor. BL duvarı da bu üçgen tabanlı yapıyı kullanıyor. Düzenli üçgenlerin duali dengeli çokgenler oluşturabilir; uzamış, yığılmış veya düzensiz üçgenlerin duali kendiliğinden düzgünleşmez.
+Talimatım: Çokgen dönüşümünden önce yüzey üçgenlerinin açılarını, kenar oranlarını, alanlarını, yerel boyut uyumunu ve düğüm komşuluk derecelerini ölç. Düzenli bir iç üçgen ağında düğüm derecesinin yaklaşık 6 olması altıgen benzeri duali destekler; ancak her yüzü zorla altıgen yapma. Eğrilik, sınır ve topoloji istisnalarını koru.
+Gerekirse CAD kısıtlı düğüm düzenleme, kenar değiştirme, bölme/birleştirme ve yerel yeniden örme uygula. Yeni yöntemlerin geçerliliğini ölçmeden daha iyi sonuç verdiğini iddia etme.
+Çekirdek tet çevrel merkezinin ağırlık merkezine çekilmesi ile duvar üçgenlerinin ağırlık merkezli dualini ayır. Birincisinin çekirdek yüzlerine etkisini, doğrudan duvar çokgeni üretim kuralının yerine açıklama olarak kullanma.
+
+7. CAD KISITLI YÜZEY İYİLEŞTİRMESİ
+Mevcut hacim kalite optimizasyonu sınır yüzlerindeki noktaları sabit tutuyor. Bu geometrinin korunmasına yardımcı olur, fakat yüzeyde oluşmuş kötü çokgenlerin bu aşamada düzeltilmesini engeller.
+Talimatım: Ayrı bir yüzey iyileştirme aşaması geliştir. Düzgün yüzey içi noktalar CAD üzerinde teğetsel hareket edebilsin; kenar noktaları ilgili CAD eğrisi üzerinde kalsın; gerçek köşeler korunsun. Noktaları başka bir yakın CAD yüzüne yanlış yansıtma.
+Üçgen/çokgen ters dönmesi, öz kesişme, çok küçük kenar, sıfır alan, geometri sapması veya komşu eleman bozulması oluşturuyorsa adayı geri al. Yüzeyi sadece düz görünmesi için geometriden uzaklaştırma.
+Yüzey topolojisini değiştiren işlemleri mümkün olduğunca BL üretiminden önce yap. BL oluştuktan sonra yüzey düzeltiliyorsa ilgili sütunları ve kap arayüzünü tutarlı biçimde güncelle veya yeniden oluştur; yalnız duvarı hareket ettirip eski BL'yi bırakma.
+
+8. ÖZGÜN KENARLARI KORU
+Mevcut dual dönüşümde özellik kenarı kararı patch farkı veya komşu üçgen normal açısına dayanıyor. BL etkinken kullanılan üçgenler yükseltilmiş kap geometrisine ait olabiliyor. Ek korunacak kenar listesi mevcut; özgün duvarın bütün önemli kenarlarının eksiksiz korunduğu henüz doğrulanmadı.
+Talimatım: Özgün CAD kenar/köşe sınıflandırmasını yüzeyden BL kap yüzeyine ve dual dönüşüme kimlikleriyle taşı. Kap geometrisinin normal değişimi özgün keskin kenar kimliğini kaybettirmesin. Aynı patch içindeki önemli kenarları da koru. Öte yandan düzgün CAD birleşim çizgilerini gereksiz keskin kenara dönüştürme.
+Özellik kenarını geçen çokgenleri ve köşe yakınındaki uzun/sivri hücreleri özel raporla. Görseldeki çıkıntıların bu mekanizmadan kaynaklandığı henüz kesinleşmemiştir; önce ilgili yüz/kenar kimlikleriyle doğrula.
+
+9. KARŞILAŞTIRMA VE KABUL ÖLÇÜMLERİ
+Talimatım: Aynı geometri, birim, yerel ayarlar, yüzey bölgesi ve çıktı sürümüyle karşılaştır. İlk üçgen yüzeyi, BL kap yüzeyini ve son duvar çokgenlerini ayrı incele. Karşılaştırılan görsellerde kamera, kesit ve ışıklandırmayı eşitle; görüntüleme üçgenlerini gerçek mesh yüzleriyle karıştırma.
+Swirler kanalını, kanal dönüşünü, dik duvarı ve geniş bölgeyi ayrı örnekleme bölgeleri yap. Her bölgede şu sonuçları raporla:
+- Yüz/kenar sayısı, kenar uzunluğu ve alan dağılımları.
+- Üçgen minimum açı ve şekil kalitesi; kullanılan formülün tanımı.
+- Çokgen kenar sayısı, uzama, küçük kenar ve içbükeylik dağılımları.
+- Komşu yüz boyut geçişleri ve hedef boyuta uyum.
+- Normal değişimi, yüz düzlemselliği/warp ve CAD sapması; eğri yüzeyde sıfır warp zorunluluğu dayatma.
+- Korunan özellik kenarlarının sürekliliği, manifoldluk, ters/boş yüz ve öz kesişme kontrolleri.
+- BL üretilebilirliği, katman sırası, kap uyumu ve hacim meshine etkisi.
+Kalite formüllerini ve normalizasyonlarını yaz; farklı tanımlı iki ölçüyü aynı isimle karşılaştırma. En kötü değer yanında medyan ve üst yüzdelikleri ver. İstatistikleri hesaplamadan üretme.
+
+10. DENEY VE DÜZELTME SIRAM
+1) Mevcut çalıştırılan sürüm, ayarlar, geometri ve mesh çıktısını kaydet; görüntüyle birebir eşleşmeyen dosyayı ayrı referans olarak belirt.
+2) Eğrilik ve yakınlık ayarlarını eşitle; mevcut sonuçları ölç.
+3) Eğri yüz başına tek sayı yerine yerel boyut alanını koru; diğer değişkenleri sabit tut.
+4) Yüzey yakınlık kontrolünü ekle; dar kanala etkisini ayrı ölç.
+5) Üçgen kalitesini ve özgün kenar korumasını iyileştir.
+6) CAD kısıtlı yüzey çokgeni iyileştirmesini ekle; BL ve hacim sonuçlarını tekrar doğrula.
+Her adımın kalite, hücre sayısı ve süre etkisini ayrı göster. Daha ince mesh üretmenin etkisini algoritma iyileşmesinden ayırmak için mümkünse benzer hücre bütçesiyle de kıyasla.
+
+11. KESİNLEŞMEYENLER
+Görsellerdeki her bölgenin üçgen/çokgen kalite dağılımı, CAD sapması, farklı kaynakların bozukluğa nicel katkısı ve görüntüleme etkisinin payı henüz ölçülmedi. Referans mesherin bu örnekte kullandığı tam yüzey düzenleme algoritması kesinleşmedi. Yalnız görüntüden belirli bir Voronoi, ağırlıklı dual veya optimizasyon yönteminin kullanıldığını ilan etme.
+Kodda doğrulanan yerel boyut kaybı ve sınır noktalarını sabitleyen optimizasyon, somut iyileştirme konularıdır; fakat bütün görsel farkı tek başına açıkladıkları kanıtlanmış değildir. Mevcut ayar dosyasının görüntüdeki çıktıyla aynı sürüme ait olduğunu yeniden doğrula. Önceki incelemede görüntü ve mevcut dosya hücre sayıları farklıydı; bu uyuşmazlığı görmezden gelme.
+Sonuç olarak yapılan değişiklikleri, ölçülmüş kazanımları, kalite gerilemelerini, parametre tercihlerini ve kalan belirsizlikleri teslim et. Uygulanmamış öneriyi tamamlanmış iyileştirme gibi sunma.

@@ -1,0 +1,1161 @@
+"""ProjectController — arayüz ile Qt'siz çekirdek (Project/Updater) arasındaki köprü.
+
+* Project olay dinleyicisi -> Qt sinyali (``projectEvent``). Updater iş parçacığından gelen olaylar
+  AutoConnection sayesinde ana iş parçacığına kuyruklanarak (QueuedConnection) iletilir.
+* Şema işlemleri tek noktadan geçer: hata yakalama, durum çubuğu mesajı, geri al/ileri al anlık görüntüsü.
+* Güncellemeler QThread içinde; ``threading.Event`` ile iptal.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+import traceback
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+
+from . import model
+
+_UID_PREFIX = re.compile(r"^\[([A-Z]{1,2}\d+)\]\s?(.*)$", re.S)
+
+
+class UpdateThread(QThread):
+    done = Signal(bool, str)
+
+    def __init__(self, fn: Callable[[threading.Event], Any], cancel: threading.Event, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+        self.cancel = cancel
+        self.result: Any = None
+
+    def run(self):  # noqa: D401 - QThread
+        try:
+            self.result = self._fn(self.cancel)
+            res = self.result
+            if isinstance(res, dict):
+                ok = all(bool(v) for v in res.values())
+            else:
+                ok = bool(res) if res is not None else True
+            self.done.emit(ok, "")
+        except Exception:  # noqa: BLE001
+            self.done.emit(False, traceback.format_exc())
+
+
+class ProjectController(QObject):
+    projectReplaced = Signal()
+    projectEvent = Signal(str, object)
+    logMessage = Signal(str, str)          # düzey ("info"|"warning"|"error"|hücre uid), metin
+    statusMessage = Signal(str)
+    busyChanged = Signal(bool)
+    updateFinished = Signal(bool)
+    undoChanged = Signal()
+    editFinished = Signal(str)
+    editError = Signal(str, str)           # hücre uid, ileti (bileşen yazılımı açılamadı)
+
+    MAX_UNDO = 50
+
+    def __init__(self, engines=None, settings=None, parent=None):
+        super().__init__(parent)
+        from workbench.core.project import Project
+        self._Project = Project
+        if engines is None:
+            from workbench.engines import default_registry
+            engines = default_registry(fake=os.environ.get("MTAGWB_FAKE_ENGINES") == "1")
+        self.engines = engines
+        if settings is None:
+            settings = self._load_settings()
+        self.settings = settings
+        self.project = None
+        self.updater = None
+        self._thread: UpdateThread | None = None
+        self._cancel: threading.Event | None = None
+        self._undo: list[str] = []
+        self._redo: list[str] = []
+        self._edits: dict[str, tuple] = {}
+        self._queued_updates: list[str] = []
+        self._edit_timer = QTimer(self)
+        self._edit_timer.setInterval(500)
+        self._edit_timer.timeout.connect(self._poll_edits)
+        self.dirty = False
+        from .dx_monitor import DxMonitorHub
+        self.dx_hub = DxMonitorHub(self, self)
+        self.set_project(self._new_project_obj())
+
+    # ------------------------------------------------------------------ kurulum
+    @staticmethod
+    def _load_settings():
+        try:
+            from workbench.core.settings import WorkbenchSettings
+            load = getattr(WorkbenchSettings, "load", None)
+            return load() if callable(load) else WorkbenchSettings()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _new_project_obj(self):
+        P = self._Project
+        try:
+            return P()
+        except TypeError:
+            d = Path(tempfile.mkdtemp(prefix="mtagwb_"))
+            return P(d)
+
+    def _make_updater(self):
+        from workbench.core.update import Updater
+        return Updater(self.project, self.engines, log=self._log_from_core, settings=self.settings)
+
+    def _log_from_core(self, level, text):
+        """Updater günlüğü: '[A3] metin' biçimindeki satırlar kaynak hücreyle birlikte iletilir."""
+        text = str(text)
+        m = _UID_PREFIX.match(text)
+        if m:
+            self.logMessage.emit(m.group(1), f"{level.upper()}: {m.group(2)}" if level != "info" else m.group(2))
+        else:
+            self.logMessage.emit(str(level), text)
+
+    def _listener(self, event: str, data=None):
+        # Updater iş parçacığından da çağrılır: sinyal yayını Qt tarafından kuyruklanır.
+        if event == "dx_progress":
+            # yüksek frekanslı izleme olayları: kilitli kuyruk + QueuedConnection + birleştirme (dx_monitor.DxMonitorHub);
+            # projectEvent'e gönderilmez (şema/görünümler her olayda yeniden kurulmasın)
+            if isinstance(data, dict):
+                self.dx_hub.post(data)
+            return
+        self.projectEvent.emit(event, data if data is not None else {})
+        if event == "message" and isinstance(data, dict):
+            self.logMessage.emit(str(data.get("level", "info")), str(data.get("text", data.get("message", ""))))
+        elif event == "cell_state" and isinstance(data, dict) and data.get("message") and \
+                str(data.get("state")) in ("failed", "attention"):
+            self.logMessage.emit("warning" if str(data.get("state")) == "attention" else "error",
+                                 f"{data.get('cell')}: {data.get('message')}")
+
+    def set_project(self, project, keep_undo=False):
+        old = self.project
+        if old is not None:
+            try:
+                old.listeners.remove(self._listener)
+            except (ValueError, AttributeError):
+                pass
+        self.project = project
+        if not hasattr(project, "listeners"):
+            project.listeners = []
+        project.listeners.append(self._listener)
+        if getattr(project, "engines", None) is None:
+            try:
+                project.engines = self.engines
+            except Exception:  # noqa: BLE001
+                pass
+        if self.settings is not None:
+            try:
+                project.settings = self.settings
+            except Exception:  # noqa: BLE001
+                pass
+        self.updater = self._make_updater()
+        hub = getattr(self, "dx_hub", None)
+        if hub is not None and old is not project:
+            hub.clear()
+        if not keep_undo:
+            self._undo.clear()
+            self._redo.clear()
+            self.undoChanged.emit()
+        self.projectReplaced.emit()
+
+    # ------------------------------------------------------------------ dosya işlemleri
+    def new_project(self):
+        self.set_project(self._new_project_obj())
+        self.dirty = False
+
+    def open_project(self, path):
+        self.set_project(self._Project.load(Path(path)))
+        self.dirty = False
+        self.statusMessage.emit(f"Proje açıldı: {path}")
+
+    def save(self, path=None):
+        if path is not None:
+            self.project.save(Path(path))
+        else:
+            self.project.save()
+        self.dirty = False
+        self.statusMessage.emit(f"Kaydedildi: {self.project.path}")
+
+    def archive(self, zip_path):
+        self.project.archive(Path(zip_path))
+        self.statusMessage.emit(f"Arşivlendi: {zip_path}")
+
+    def restore_archive(self, zip_path, target_dir):
+        self.set_project(self._Project.restore(Path(zip_path), Path(target_dir)))
+        self.statusMessage.emit(f"Arşivden açıldı: {zip_path}")
+
+    # ------------------------------------------------------------------ geri al / ileri al
+    def _snapshot(self) -> str:
+        return json.dumps(self.project.to_dict(), ensure_ascii=False, default=str)
+
+    def _restore_snapshot(self, snap: str):
+        """Anlık görüntüyü aynı Project nesnesine geri yükle (dinleyiciler, dizin, günlük korunur)."""
+        p = self.project
+        data = json.loads(snap)
+        with p.lock:
+            p._load_dict(data)
+        p.emit("project_loaded", path=str(p.path or ""), undo=True)
+
+    def checkpoint(self):
+        try:
+            snap = self._snapshot()
+        except Exception:  # noqa: BLE001
+            return
+        if self._undo and self._undo[-1] == snap:
+            return
+        self._undo.append(snap)
+        del self._undo[:-self.MAX_UNDO]
+        self._redo.clear()
+        self.dirty = True
+        self.undoChanged.emit()
+
+    def can_undo(self):
+        return bool(self._undo) and not self.busy
+
+    def can_redo(self):
+        return bool(self._redo) and not self.busy
+
+    def undo(self):
+        if not self.can_undo():
+            return False
+        self._redo.append(self._snapshot())
+        self._restore_snapshot(self._undo.pop())
+        self.undoChanged.emit()
+        self.statusMessage.emit("Geri alındı")
+        return True
+
+    def redo(self):
+        if not self.can_redo():
+            return False
+        self._undo.append(self._snapshot())
+        self._restore_snapshot(self._redo.pop())
+        self.undoChanged.emit()
+        self.statusMessage.emit("İleri alındı")
+        return True
+
+    # ------------------------------------------------------------------ işlem sarmalayıcı
+    def _op(self, label: str, fn: Callable, *args, undo=True, **kw):
+        if self.busy:
+            self.statusMessage.emit("Güncelleme sürerken şema değiştirilemez")
+            return None
+        snap = None
+        if undo:
+            try:
+                snap = self._snapshot()
+            except Exception:  # noqa: BLE001
+                snap = None
+        try:
+            res = fn(*args, **kw)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{label}: {exc}"
+            self.statusMessage.emit(msg)
+            self.logMessage.emit("error", msg)
+            return None
+        if snap is not None:
+            self._undo.append(snap)
+            del self._undo[:-self.MAX_UNDO]
+            self._redo.clear()
+            self.undoChanged.emit()
+        self.dirty = True
+        return res if res is not None else True
+
+    # ------------------------------------------------------------------ şema işlemleri
+    def add_system(self, template_id, pos=(0.0, 0.0), share_from=None, transfer_from=None):
+        p = self.project
+
+        def do():
+            kw = {}
+            if share_from:
+                kw["share_from"] = share_from
+            if transfer_from:
+                kw["transfer_from"] = transfer_from
+            s = p.add_system(template_id, pos=(float(pos[0]), float(pos[1])), **kw)
+            if model.is_dx_template(template_id):
+                self._ensure_dx_link(s)
+            return s
+        sys_ = self._op("Sistem eklenemedi", do)
+        if sys_:
+            self.statusMessage.emit(f"Sistem eklendi: {sys_.id} — {sys_.title}")
+        return sys_
+
+    def _ensure_dx_link(self, system):
+        p = self.project
+        cells = set(system.cells)
+        for l in p.links.values():
+            if l.kind == "dx" and l.dst in cells:
+                return
+        for uid in system.cells:
+            c = p.cells.get(uid)
+            if c is not None and model.norm_type(c.type) in ("doe", "optimization"):
+                try:
+                    p.connect("PARAMS", uid, kind="dx")
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+
+    def connect_cells(self, src, dst, kind=None):
+        p = self.project
+        ok, why = self.can_connect(src, dst, kind)
+        if not ok:
+            self.statusMessage.emit(why or "Bağlantı geçersiz")
+            return None
+
+        def do():
+            kinds = [kind] if kind else self._kind_order(src, dst)
+            last = None
+            for k in kinds:
+                try:
+                    return p.connect(src, dst, kind=k)
+                except ValueError as exc:
+                    last = exc
+            raise last or ValueError("Bağlantı kurulamadı")
+        link = self._op("Bağlantı kurulamadı", do)
+        if link:
+            self.statusMessage.emit(f"Bağlandı: {src} → {dst}")
+        return link
+
+    def _kind_order(self, a, b) -> list[str]:
+        """Aynı tip Geometri/Ağ/Kurulum: önce paylaşım (ANSYS gibi); diğerleri: önce veri aktarımı."""
+        p = self.project
+        ca, cb = p.cells.get(a), p.cells.get(b)
+        if ca is not None and cb is not None and model.norm_type(ca.type) == model.norm_type(cb.type):
+            if model.norm_type(ca.type) in ("geometry", "mesh", "setup"):
+                return ["share", "transfer"]
+            return ["transfer", "share"]
+        return ["transfer"]
+
+    def can_connect(self, src, dst, kind=None) -> tuple[bool, str]:
+        kinds = [kind] if kind else self._kind_order(src, dst)
+        first_msg = ""
+        for k in kinds:
+            try:
+                res = self.project.can_connect(src, dst, k)
+            except Exception as exc:  # noqa: BLE001
+                res = (False, str(exc))
+            ok, why = (bool(res[0]), str(res[1] if len(res) > 1 else "")) if isinstance(res, tuple) else (bool(res), "")
+            if ok:
+                return True, ("paylaşım" if k == "share" else "veri aktarımı")
+            first_msg = first_msg or why
+        return False, first_msg
+
+    def valid_drop_targets(self, template_id) -> dict[str, list[str]]:
+        try:
+            res = self.project.valid_drop_targets(template_id) or {}
+        except Exception:  # noqa: BLE001
+            res = {}
+        out = {"share": list(res.get("share", [])), "transfer": list(res.get("transfer", []))}
+        if "feed" in res:          # Tasarım Araçları: hücreye veri VEREN üst sistem (transfer_from_new)
+            out["feed"] = list(res.get("feed", []))
+        return out
+
+    def delete_system(self, sid):
+        r = self._op("Sistem silinemedi", self.project.delete_system, sid)
+        if r:
+            self.statusMessage.emit(f"Sistem silindi: {sid}")
+        return r
+
+    def delete_link(self, lid):
+        return self._op("Bağlantı silinemedi", self.project.delete_link, lid)
+
+    def delete_many(self, system_ids=(), link_ids=()):
+        p = self.project
+
+        def do():
+            for lid in link_ids:
+                if lid in p.links:
+                    p.delete_link(lid)
+            # harf kaymasına karşı sid üzerinden sil
+            sids = [p.systems[s].sid for s in system_ids if s in p.systems]
+            for sid in sids:
+                for s in list(p.systems.values()):
+                    if s.sid == sid:
+                        p.delete_system(s.id)
+            return True
+        return self._op("Silinemedi", do)
+
+    def duplicate_system(self, sid):
+        return self._op("Çoğaltılamadı", self.project.duplicate_system, sid)
+
+    def rename_system(self, sid, title):
+        sys_ = self.project.systems.get(sid)
+        if sys_ is None or sys_.title == title or not title.strip():
+            return None
+        return self._op("Yeniden adlandırılamadı", self.project.rename_system, sid, title.strip())
+
+    def move_system(self, sid, pos):
+        p = self.project
+        sys_ = p.systems.get(sid)
+        if sys_ is None:
+            return None
+        new = (round(float(pos[0]), 1), round(float(pos[1]), 1))
+        if tuple(sys_.pos) == new:
+            return None
+
+        def do():
+            fn = getattr(p, "move_system", None)
+            if callable(fn):
+                fn(sid, new)
+            else:
+                sys_.pos = new
+            return True
+        return self._op("Taşınamadı", do)
+
+    def move_many(self, positions: dict):
+        p = self.project
+
+        def do():
+            fn = getattr(p, "move_system", None)
+            for sid, pos in positions.items():
+                if sid in p.systems:
+                    if callable(fn):
+                        fn(sid, tuple(pos))
+                    else:
+                        p.systems[sid].pos = tuple(pos)
+            return True
+        return self._op("Yerleşim uygulanamadı", do)
+
+    def transfer_to_new(self, uid, tid):
+        return self._op("Veri aktarılamadı", self.project.transfer_to_new, uid, tid)
+
+    def transfer_from_new(self, uid, tid, pos=None):
+        if pos is not None:
+            return self._op("Veri alınamadı", self.project.transfer_from_new, uid, tid,
+                            pos=(float(pos[0]), float(pos[1])))
+        return self._op("Veri alınamadı", self.project.transfer_from_new, uid, tid)
+
+    def replace_cell_source(self, uid, tid="external_data"):
+        return self._op("Değiştirilemedi", self.project.replace_cell_source, uid, tid)
+
+    def reset_cell(self, uid):
+        return self._op("Sıfırlanamadı", self.project.reset_cell, uid)
+
+    def set_cell_settings(self, uid, settings: dict):
+        return self._op("Ayarlar uygulanamadı", self.project.set_cell_settings, uid, settings)
+
+    def links_of_cell(self, uid) -> list:
+        return [l for l in self.project.links.values() if uid in (l.src, l.dst)]
+
+    # ------------------------------------------------------------------ parametreler / DP
+    def expose_parameter(self, uid, key, name, value, unit="", direction="input"):
+        return self._op("Parametre açığa çıkarılamadı", self.project.expose_parameter, uid, key, name, value,
+                        unit=unit, direction=direction)
+
+    def unexpose_parameter(self, pid):
+        return self._op("Parametre kaldırılamadı", self.project.unexpose_parameter, pid)
+
+    def set_parameter(self, pid, value):
+        return self._op("Parametre değeri ayarlanamadı", self.project.set_parameter, pid, value)
+
+    def add_derived_parameter(self, name, expression, unit=""):
+        return self._op("Türetilmiş parametre eklenemedi", self.project.add_derived_parameter, name, expression,
+                        unit=unit)
+
+    def update_parameter_meta(self, pid, **fields):
+        p = self.project
+
+        def do():
+            par = p.parameters[pid]
+            fn = getattr(p, "update_parameter", None)
+            if callable(fn):
+                fn(pid, **fields)
+            else:
+                for k, v in fields.items():
+                    setattr(par, k, v)
+                p.emit("parameters", id=pid)
+            return True
+        return self._op("Parametre güncellenemedi", do)
+
+    def available_parameters(self, uid) -> list[dict]:
+        cell = self.project.cells[uid]
+        eng = self.engine_for(cell)
+        if eng is None:
+            return []
+        try:
+            return list(eng.available_parameters(self.make_context(uid)) or [])
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("warning", f"{uid}: parametre listesi alınamadı: {exc}")
+            return []
+
+    def dp_op(self, label, fn_name, *args, **kw):
+        p = self.project
+        fn = getattr(p, fn_name, None)
+        if fn is None:
+            ps = getattr(p, "params", None) or getattr(p, "parameter_set", None)
+            fn = getattr(ps, fn_name, None) if ps is not None else None
+        if fn is None:
+            self.statusMessage.emit(f"{label}: çekirdekte '{fn_name}' yok")
+            return None
+        return self._op(label, fn, *args, **kw)
+
+    # ------------------------------------------------------------------ motor / düzenleme
+    def engine_for(self, cell):
+        try:
+            return self.engines.get(cell.engine_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def make_context(self, uid, dp="dp0"):
+        cell = self.project.get_cell(uid)
+        return self.updater.make_context(cell, dp)
+
+    # Düzenle'den önce güncel olması gereken üst hücreler (ANSYS: Mesh'i açmak geometriyi günceller)
+    _EDIT_NEEDS_UPSTREAM = ("mesh", "setup", "solution", "results")
+
+    def _stale_inputs(self, cell) -> list[str]:
+        t = str(getattr(cell.type, "value", cell.type)).lower()
+        if t not in self._EDIT_NEEDS_UPSTREAM:
+            return []
+        out = []
+        for c in self.project.inputs(cell.uid):
+            ct = str(getattr(c.type, "value", c.type)).lower()
+            st = str(getattr(c.state, "value", c.state)).lower()
+            if ct not in ("doe", "optimization") and st != "uptodate":
+                out.append(c.uid)
+        return out
+
+    def edit_cell(self, uid, _after_update: bool = False) -> bool:
+        """Hücrenin bileşen yazılımını açar (engine.edit). Üst hücreler güncel değilse önce onları günceller;
+        yazılım kapanınca collect_edit ile ayarları geri alır."""
+        cell = self.project.cells.get(uid)
+        sw = self.swirler_upstream(uid) if cell is not None else None
+        if sw is not None:
+            # Geometri Swirler Designer'dan geliyor: çift tık / Düzenle aktarılan akış alanını persistCAD'de açar
+            # (Swirler Designer'ın kendisi Swirler Tasarımı hücresinden açılır).
+            from .icons import norm_state as _ns
+            st = _ns(cell.state)
+            if not (cell.outputs or {}).get("step") or st != "uptodate":
+                stale = [u for u in (*self._stale_inputs(cell), uid) if u]
+                if self.busy:
+                    self.editError.emit(uid, "Bir güncelleme sürüyor; bittikten sonra yeniden deneyin.")
+                    return False
+                if not _after_update:
+                    up = self.updater
+                    ok = self._run(f"{uid} persistCAD'de açılmadan önce güncelleme",
+                                   lambda c: all(up.update_cell(u, cancel=c) for u in dict.fromkeys(stale)))
+                    if ok:
+                        self._pending_edit = uid
+                    return ok
+            self.logMessage.emit("info", f"{uid}: Swirler akış alanı ({sw}) persistCAD'de açılıyor")
+            return self.view_geometry_in_persistcad(uid)
+        eng = self.engine_for(cell) if cell else None
+        if eng is None:
+            self.editError.emit(uid, f"{uid}: bu hücre için motor bulunamadı")
+            return False
+        stale = [] if _after_update else self._stale_inputs(cell)
+        if stale:
+            if self.busy:
+                self.editError.emit(uid, "Bir güncelleme sürüyor; bittikten sonra yeniden deneyin.")
+                return False
+            up = self.updater
+            ok = self._run(f"{uid} açılmadan önce {', '.join(stale)} güncellemesi",
+                           lambda c: all(up.update_cell(u, cancel=c) for u in stale))
+            if ok:
+                self._pending_edit = uid
+            return ok
+        if uid in self._edits and self._edits[uid][0].poll() is None:
+            self.statusMessage.emit(f"{uid}: yazılım zaten açık")
+            self.logMessage.emit("info", f"{uid}: {getattr(eng, 'title', '') or 'yazılım'} zaten açık")
+            return True
+        try:
+            ctx = self.make_context(uid)
+            proc = eng.edit(ctx)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc) or exc.__class__.__name__
+            self.logMessage.emit("error", f"{uid}: yazılım açılamadı: {msg}")
+            self.editError.emit(uid, msg)
+            return False
+        if proc is None:
+            self._collect(uid, eng, ctx)
+            return True
+        self._edits[uid] = (proc, eng, ctx)
+        self._edit_timer.start()
+        self.statusMessage.emit(f"{uid}: yazılım açıldı — kapatınca ayarlar alınacak")
+        return True
+
+    def _poll_edits(self):
+        for uid, (proc, eng, ctx) in list(self._edits.items()):
+            # güncelleme sürerken şema/ayar değiştirilemez: kapanan yazılımın sonucu güncelleme bitince alınır
+            if proc.poll() is not None and not self.busy:
+                del self._edits[uid]
+                self._collect(uid, eng, ctx)
+            elif getattr(eng, "live_collect", False) and not self.busy:
+                # yazılım açıkken "Workbench'e Kaydet": damga değiştiyse hemen al (pencere açık kalır)
+                try:
+                    changed = bool(eng.edit_changed(ctx))
+                except Exception:  # noqa: BLE001
+                    changed = False
+                if changed:
+                    self._collect(uid, eng, ctx, final=False)
+        if not self._edits:
+            self._edit_timer.stop()
+
+    def _collect(self, uid, eng, ctx, final: bool = True):
+        try:
+            new = eng.collect_edit(ctx)
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("error", f"{uid}: düzenleme sonucu okunamadı: {exc}")
+            new = None
+        if new:
+            new = dict(new)
+            p = self.project
+            values = new.get("param_values") or {}
+            for k in getattr(eng, "settings_exclude", ()):     # ayarlara yazılmayan geçici anahtarlar
+                new.pop(k, None)
+
+            def do():
+                p.set_cell_settings(uid, new)          # birleştirir + mark_changed (durum yayılımı)
+                self._sync_parameters(uid, values)
+                return True
+            self._op("Düzenleme ayarları uygulanamadı", do)
+            self.logMessage.emit("info", f"{uid}: düzenleme ayarları alındı")
+            if getattr(eng, "auto_update_after_edit", False):
+                self.logMessage.emit("info", f"{uid}: {getattr(eng, 'title', 'yazılım')} belgesi kaydedildi — hücre "
+                                             "arka planda otomatik güncelleniyor (alt hücreler yeni veriyi alacak)")
+                self._queue_update(uid)
+        elif final and (new is not None or getattr(eng, "auto_update_after_edit", False)):
+            self.logMessage.emit("info", f"{uid}: kaydedilmeden kapatıldı, değişiklik yok")
+        if final:
+            end = getattr(eng, "end_edit", None)
+            if callable(end):
+                try:
+                    end(ctx)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.editFinished.emit(uid)
+
+    def _sync_parameters(self, uid, values: dict):
+        """Belgede değişen değerleri açığa çıkarılmış giriş parametrelerine yansıt (ANSYS: DM'de değişen parametre)."""
+        p = self.project
+        try:
+            pars = p.cell_parameters(uid, "input")
+        except Exception:  # noqa: BLE001
+            return
+        for par in pars:
+            k = par.key or par.name
+            if k not in values:
+                continue
+            v = values[k]
+            try:
+                same = float(v) == float(par.value)
+            except (TypeError, ValueError):
+                same = v == par.value
+            if not same:
+                p.set_parameter(par.id, v)
+
+    def _queue_update(self, uid):
+        """Hücreyi arka planda güncelle; bir güncelleme sürüyorsa bitince başlat."""
+        if self.busy:
+            if uid not in self._queued_updates:
+                self._queued_updates.append(uid)
+            return False
+        return self.update_cell(uid)
+
+    # ------------------------------------------------------------------ Tasarım Araçları: Swirler Designer
+    def swirler_upstream(self, uid) -> str | None:
+        """Geometri hücresinin doğrudan girdisi bir Swirler Tasarımı hücresiyse onun uid'i."""
+        p = self.project
+        cell = p.cells.get(uid)
+        if cell is None or model.norm_type(cell.type) != "geometry":
+            return None
+        try:
+            ins = p.inputs(uid)
+        except Exception:  # noqa: BLE001
+            return None
+        for c in reversed(ins):
+            if model.norm_type(c.type) == "swirler_design":
+                return c.uid
+        return None
+
+    def _swirler_engine(self, uid):
+        cell = self.project.cells.get(uid)
+        if cell is None or model.norm_type(cell.type) != "swirler_design":
+            raise ValueError(f"{uid} bir Swirler Tasarımı hücresi değil")
+        eng = self.engine_for(cell)
+        if eng is None:
+            raise ValueError(f"{uid}: Swirler Designer motoru yok")
+        return cell, eng
+
+    def swirler_publish_defaults(self, uid):
+        """Swirler'in varsayılan (publish) parametrelerini Parametre Kümesi'ne aç (eksik olanlar)."""
+        def do():
+            cell, eng = self._swirler_engine(uid)
+            return list(eng.publish_defaults(self.project, cell, self.settings)) or True
+        r = self._op("Swirler parametreleri yayınlanamadı", do)
+        if r:
+            n = len(r) if isinstance(r, list) else 0
+            self.statusMessage.emit(f"{uid}: {n} swirler parametresi yayınlandı")
+        return r
+
+    def swirler_apply_preset(self, uid, preset: int):
+        """Ön ayarı belgeye uygula (tasarım değişir; yayınlanan girdilerin DP0 değerleri eşitlenir)."""
+        if uid in self._edits and self._edits[uid][0].poll() is None:
+            self.statusMessage.emit(f"{uid}: önce açık Swirler Designer penceresini kapatın")
+            return None
+
+        def do():
+            _cell, eng = self._swirler_engine(uid)
+            new = eng.apply_preset(self.make_context(uid), int(preset))
+            values = new.pop("param_values", None) or {}
+            self.project.set_cell_settings(uid, new)
+            self._sync_parameters(uid, values)
+            return True
+        r = self._op("Ön ayar uygulanamadı", do)
+        if r:
+            self.logMessage.emit("info", f"{uid}: ön ayar {preset} uygulandı")
+        return r
+
+    def swirler_presets(self, uid) -> list[str]:
+        try:
+            _cell, eng = self._swirler_engine(uid)
+            return list(eng.preset_names(self.settings))
+        except Exception:  # noqa: BLE001
+            return []
+
+    # ------------------------------------------------------------------ İsterler (docs/ISTERLER.md)
+    #: Uygunluk Raporu yazıldıktan sonra tarayıcıda açılsın mı (testlerde False)
+    open_reports = True
+
+    def requirements_source(self, uid) -> str | None:
+        """Tasarım aracı hücresini besleyen İsterler hücresinin uid'i."""
+        p = self.project
+        cell = p.cells.get(uid)
+        if cell is None:
+            return None
+        try:
+            for c in p.inputs(uid):
+                if model.norm_type(c.type) == "requirements":
+                    return c.uid
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def attach_requirements(self, uid, req_uid=None):
+        """Sağ tık (Swirler Tasarımı) ▸ İsterler Bağla ▸ Yeni İsterler (req_uid=None) / mevcut İsterler hücresi."""
+        p = self.project
+
+        def do():
+            if req_uid is None:
+                sp = p.owner_system(uid).pos
+                return p.transfer_from_new(uid, "requirements", pos=(sp[0] - 310.0, sp[1]))
+            return p.connect(req_uid, uid, kind="transfer")
+        r = self._op("İsterler bağlanamadı", do)
+        if r:
+            self.statusMessage.emit(f"{uid}: isterler {self.requirements_source(uid) or ''} İsterler hücresinden")
+        return r
+
+    def set_requirements(self, uid, records):
+        return self._op("İsterler uygulanamadı", self.project.set_requirements, uid, records)
+
+    def set_requirement(self, uid, rid, **fields):
+        return self._op("İster değiştirilemedi", self.project.set_requirement, uid, rid, **fields)
+
+    def requirements_report(self, uid, out_dir=None, open_=None):
+        """Sağ tık ▸ Uygunluk Raporu…: uygunluk.html + uygunluk.csv yazar (ve HTML'i açar)."""
+        try:
+            html_p, csv_p = self.project.requirements_report(uid, out_dir)
+        except Exception as exc:  # noqa: BLE001
+            self.statusMessage.emit(f"{uid}: uygunluk raporu yazılamadı: {exc}")
+            self.logMessage.emit("error", f"{uid}: uygunluk raporu yazılamadı: {exc}")
+            return None
+        self.logMessage.emit("info", f"{uid}: uygunluk raporu: {html_p} (CSV: {csv_p})")
+        self.statusMessage.emit(f"Uygunluk raporu: {html_p}")
+        if self.open_reports if open_ is None else open_:
+            self.open_path(html_p)
+        return html_p, csv_p
+
+    def view_geometry_in_persistcad(self, uid):
+        """Geometri hücresinin (Swirler'den gelen) STEP'ini persistCAD'de salt görüntüle."""
+        cell = self.project.cells.get(uid)
+        eng = self.engine_for(cell) if cell else None
+        fn = getattr(eng, "view_step", None)
+        try:
+            if not callable(fn):
+                step = (cell.outputs or {}).get("step") if cell else ""
+                if not step:
+                    raise RuntimeError("görüntülenecek STEP yok — önce hücreyi güncelleyin")
+                return self.open_path(step)
+            fn(self.make_context(uid))
+        except Exception as exc:  # noqa: BLE001
+            self.statusMessage.emit(f"{uid}: persistCAD'de görüntülenemedi: {exc}")
+            self.logMessage.emit("warning", f"{uid}: persistCAD'de görüntülenemedi: {exc}")
+            return False
+        self.statusMessage.emit(f"{uid}: STEP persistCAD'de açıldı (salt görüntüleme)")
+        return True
+
+    # ------------------------------------------------------------------ Geometri hücresi belgesi (ANSYS gibi projeye ait)
+    def _geometry_engine(self, uid):
+        cell = self.project.cells.get(uid)
+        if cell is None or model.norm_type(cell.type) != "geometry":
+            raise ValueError(f"{uid} bir Geometri hücresi değil")
+        return cell, self.engine_for(cell)
+
+    def create_geometry_document(self, uid):
+        """Hücre dizininde boş geometri.pcad oluştur ve hücrenin belgesi yap (dosya seçtirmeden)."""
+        from workbench.engines import geometry_persistcad as gp
+
+        def do():
+            cell, _eng = self._geometry_engine(uid)
+            path = gp.create_document(self.project.cell_dir(cell.cid, "dp0"))
+            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            return path
+        path = self._op("Geometri belgesi oluşturulamadı", do)
+        if path:
+            self.logMessage.emit("info", f"{uid}: yeni geometri belgesi oluşturuldu: {path}")
+        return path
+
+    def import_geometry(self, uid, src):
+        """Seçilen .pcad'i hücre dizinine KOPYALA ve hücrenin belgesi yap (özgün dosyaya dokunulmaz)."""
+        from workbench.engines import geometry_persistcad as gp
+        if uid in self._edits and self._edits[uid][0].poll() is None:
+            self.statusMessage.emit(f"{uid}: önce açık persistCAD penceresini kapatın")
+            self.logMessage.emit("warning", f"{uid}: persistCAD açıkken geometri içe aktarılamaz")
+            return None
+
+        def do():
+            cell, _eng = self._geometry_engine(uid)
+            path = gp.import_document(self.project.cell_dir(cell.cid, "dp0"), src)
+            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            return path
+        path = self._op("Geometri içe aktarılamadı", do)
+        if path:
+            self.logMessage.emit("info", f"{uid}: geometri içe aktarıldı: {src} → {path}")
+            self.statusMessage.emit(f"{uid}: geometri içe aktarıldı ({Path(path).name})")
+        return path
+
+    def cell_folder(self, uid) -> Path:
+        """Hücrenin belgesinin (yoksa hücre dizininin) klasörü."""
+        cell = self.project.cells[uid]
+        pc = (cell.settings or {}).get("pcad")
+        if pc and Path(pc).parent.is_dir():
+            return Path(pc).parent
+        return self.project.cell_dir(cell.cid, "dp0")
+
+    def open_cell_folder(self, uid):
+        from workbench.engines.base import open_with_system
+        try:
+            d = self.cell_folder(uid)
+            open_with_system(d)
+        except Exception as exc:  # noqa: BLE001
+            self.statusMessage.emit(f"{uid}: dosya konumu açılamadı: {exc}")
+            return None
+        return d
+
+    def open_results(self, uid):
+        cell = self.project.cells.get(uid)
+        eng = self.engine_for(cell) if cell else None
+        if eng is None:
+            return
+        try:
+            eng.open_results(self.make_context(uid))
+        except Exception as exc:  # noqa: BLE001
+            self.statusMessage.emit(f"{uid}: sonuç görüntüleyici açılamadı: {exc}")
+
+    # ------------------------------------------------------------------ dosya / bileşen yazılımında açma (yalnız görüntüleme)
+    def open_path(self, path):
+        """Dosya/dizini işletim sisteminin ilişkili uygulamasıyla aç."""
+        from workbench.engines.base import open_with_system
+        try:
+            open_with_system(str(path))
+        except Exception as exc:  # noqa: BLE001
+            self.statusMessage.emit(f"Açılamadı: {exc}")
+            self.logMessage.emit("warning", f"Açılamadı: {path}: {exc}")
+            return False
+        self.statusMessage.emit(f"Açıldı: {path}")
+        return True
+
+    def _engine_ctx(self, ctype: str, engine_hint: str = ""):
+        """Projede verilen tipteki ilk hücrenin (motor, bağlam) çifti — araç yollarını (Seçenekler) çözmek için."""
+        for c in self.project.cells.values():
+            if model.norm_type(c.type) != ctype:
+                continue
+            if engine_hint and engine_hint not in str(getattr(c, "engine_id", "")):
+                continue
+            eng = self.engine_for(c)
+            if eng is None:
+                continue
+            try:
+                return eng, self.make_context(c.uid)
+            except Exception:  # noqa: BLE001
+                continue
+        return None, None
+
+    def open_in_persistcad(self, pcad):
+        """Bir .pcad'i persistCAD'de yalnız görüntülemek için aç (hücreye geri alınmaz); olmazsa ilişkili uygulama."""
+        from workbench.engines.base import launch_gui
+        eng, ctx = self._engine_ctx("geometry", "persistcad")
+        try:
+            if eng is None or not hasattr(eng, "tool"):
+                raise RuntimeError("persistCAD motoru yok")
+            exe = eng.tool(ctx, "persistcad")
+            if not os.path.isfile(exe):
+                raise RuntimeError(f"persistcad.exe bulunamadı: {exe}")
+            env = eng._env(ctx) if hasattr(eng, "_env") else None
+            launch_gui([exe, str(pcad)], env=env, cwd=Path(exe).parent)
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("info", f"persistCAD başlatılamadı ({exc}); ilişkili uygulama deneniyor")
+            return self.open_path(pcad)
+        self.statusMessage.emit(f"persistCAD açıldı (yalnız görüntüleme): {pcad}")
+        return True
+
+    def open_in_polymesher(self, cfg="", case="", step=""):
+        """En iyi ağı polyMesher arayüzünde aç (cfg'den GUI durumu); olmazsa ağ vakası FoamStudio'da / klasör."""
+        from workbench.engines.base import launch_gui, write_json_atomic
+        eng, ctx = self._engine_ctx("mesh", "mesher")
+        try:
+            if eng is None or not cfg or not os.path.isfile(cfg):
+                raise RuntimeError("polyMesher motoru ya da mesh.cfg yok")
+            from workbench.engines import mesher_cfg as mc
+            lines = mc.split_lines(Path(cfg).read_text(encoding="utf-8", errors="replace"))
+            state = mc.state_from_cfg(lines, {})
+            d = Path(cfg).parent
+            stp = step if step and os.path.isfile(step) else next((str(x) for x in d.glob("*.step")), "")
+            if stp:
+                state["geometry"] = stp
+            state["workdir"] = str(d / "gui_view")
+            proj = d / "mesher_view.json"
+            write_json_atomic(proj, state)
+            env = dict(os.environ)
+            env["PATH"] = str(eng.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")
+            env["QT_API"] = "pyqt5"
+            launch_gui([eng.gui_python(ctx), str(eng.gui_script(ctx)), str(proj)], env=env, cwd=eng.mesher_dir(ctx))
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("info", f"polyMesher arayüzü başlatılamadı ({exc})")
+            if case and os.path.isdir(case):
+                return self.open_in_foamstudio(case)
+            return self.open_path(cfg or case)
+        self.statusMessage.emit(f"polyMesher açıldı (yalnız görüntüleme): {cfg}")
+        return True
+
+    def open_in_foamstudio(self, case):
+        """Vakayı FoamStudio'da aç (kalıntılar, raporlar, alanlar); olmazsa vaka klasörü."""
+        from workbench.engines.base import launch_gui
+        try:
+            from workbench.engines.oscar_common import foamstudio_command, foamstudio_env, gui_dir
+            cmd = foamstudio_command(self.settings, case)
+            launch_gui(cmd, env=foamstudio_env(self.settings), cwd=gui_dir(self.settings))
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("info", f"FoamStudio başlatılamadı ({exc}); vaka klasörü açılıyor")
+            return self.open_path(case)
+        self.statusMessage.emit(f"FoamStudio açıldı: {case}")
+        return True
+
+    # ------------------------------------------------------------------ tasarım keşfi: en iyiye erişim
+    def dx_best_paths(self, uid, state=None) -> dict:
+        """En iyi değerlendirmenin dosyaları (dx.best_paths) + rapor/CSV; çekirdekte yoksa en_iyi/ dizininden tahmin."""
+        from workbench.core import dx
+        out: dict = {}
+        fn = getattr(dx, "best_paths", None)
+        if callable(fn):
+            try:
+                out = {k: str(v) for k, v in (fn(self.project, uid) or {}).items() if v}
+            except Exception as exc:  # noqa: BLE001
+                self.logMessage.emit("warning", f"{uid}: en iyi dosya yolları alınamadı: {exc}")
+        end = getattr(state, "end", None) or {}
+        if not out and isinstance(end.get("best_paths"), dict):
+            out = {k: str(v) for k, v in end["best_paths"].items() if isinstance(v, str) and v}
+            if end.get("best_dir"):
+                out.setdefault("dir", str(end["best_dir"]))
+        if not out:
+            out = _guess_best_paths(self.project, uid, state)
+        try:
+            run = Path(getattr(state, "run_dir", "") or self.project.cell_dir(uid, "dp0", create=False) / "run")
+        except Exception:  # noqa: BLE001
+            run = None
+        for k, fname in (("report", "rapor.html"), ("csv", "history.csv")):
+            if not out.get(k):
+                if end.get(k) and os.path.exists(str(end[k])):
+                    out[k] = str(end[k])
+                elif run is not None and (run / fname).is_file():
+                    out[k] = str(run / fname)
+        return {k: v for k, v in out.items() if v and os.path.exists(v)}
+
+    def dx_apply_best(self, uid, state=None):
+        """En iyi noktayı geçerli tasarım (DP0) yap: dx.apply_best; yoksa en iyi DP'nin / satırın girdileri DP0'a."""
+        from workbench.core import dx
+        fn = getattr(dx, "apply_best", None)
+        p = self.project
+        if callable(fn):
+            # dx.apply_best: DP adı; DP tabloda yoksa değerleri DP0'a yazar ve "" döndürür
+            name = self._op("En iyi nokta uygulanamadı", lambda: fn(p, uid) or "DP0")
+        else:
+            cell = p.cells.get(uid)
+            dpn = ((cell.outputs or {}).get("best_design_point") if cell else None) or \
+                (getattr(state, "end", {}) or {}).get("best_dp")
+            best = getattr(state, "best", None) or ((cell.outputs or {}).get("best") if cell else None)
+
+            def do():
+                if dpn and any(d.name == dpn for d in p.design_points):
+                    p.set_current_design_point(dpn)
+                    return dpn
+                if not best:
+                    raise ValueError("en iyi nokta yok")
+                for pid, par in p.parameters.items():
+                    if par.direction == "input" and pid in best and best[pid] is not None and best[pid] != par.value:
+                        p.set_parameter(pid, best[pid])
+                return f"#{best.get('eval')}"
+            name = self._op("En iyi nokta uygulanamadı", do)
+        if name:
+            name = str(name) if name is not True else "en iyi"
+            self.statusMessage.emit(f"{uid}: en iyi nokta ({name}) geçerli tasarım yapıldı")
+            self.logMessage.emit("info", f"{uid}: en iyi nokta ({name}) DP0'a kopyalandı — hücreler güncelleme bekliyor")
+        return name
+
+    # ------------------------------------------------------------------ güncelleme (QThread)
+    @property
+    def busy(self) -> bool:
+        return self._thread is not None
+
+    def sync_components(self, build: bool = True) -> bool:
+        """Gömülü bileşenleri geliştirme klasörlerinden güncelle; persistCAD kaynağı yeniyse derle (arka planda)."""
+        from ..core.components_sync import sync_components
+        settings = self.settings
+        log = self._log_from_core
+
+        def fn(cancel):
+            rep = sync_components(settings, log, cancel, build=build)
+            return rep.ok
+        return self._run("Bileşenleri derleme / güncelleme", fn)
+
+    def _run(self, label: str, fn: Callable[[threading.Event], Any]):
+        if self.busy:
+            self.statusMessage.emit("Zaten bir güncelleme çalışıyor")
+            return False
+        self._cancel = threading.Event()
+        th = UpdateThread(fn, self._cancel, self)
+        th.done.connect(self._on_done)
+        self._thread = th
+        self._label = label
+        self.busyChanged.emit(True)
+        self.logMessage.emit("info", f"{label} başladı")
+        self.statusMessage.emit(f"{label}…")
+        th.start()
+        return True
+
+    @Slot(bool, str)
+    def _on_done(self, ok, err):
+        th = self._thread
+        if th is not None:
+            th.wait(2000)
+        self._thread = None
+        if err:
+            self.logMessage.emit("error", err.strip().splitlines()[-1])
+        cancelled = self._cancel is not None and self._cancel.is_set()
+        if cancelled:
+            msg = f"{self._label} durduruldu"
+        else:
+            msg = f"{self._label} {'tamamlandı' if ok else 'hatalarla bitti'}"
+        self.logMessage.emit("info" if ok else "warning", msg)
+        self.statusMessage.emit(msg)
+        self.busyChanged.emit(False)
+        self.dirty = True
+        self.updateFinished.emit(ok)
+        uid, self._pending_edit = getattr(self, "_pending_edit", None), None
+        if uid:
+            if ok and not cancelled:
+                self.edit_cell(uid, _after_update=True)
+            else:
+                self.editError.emit(uid, f"{uid} açılamadı: üst hücrelerin güncellemesi başarısız (Mesajlar paneline bakın).")
+        if self._queued_updates and not self.busy:
+            nxt = self._queued_updates.pop(0)
+            if nxt in self.project.cells:
+                self.update_cell(nxt)
+
+    def stop(self):
+        if self._cancel is not None:
+            self._cancel.set()
+            self.statusMessage.emit("Durduruluyor…")
+
+    def update_project(self):
+        up = self.updater
+        return self._run("Proje güncellemesi", lambda c: up.update_project(cancel=c))
+
+    def refresh_project(self):
+        up = self.updater
+        return self._run("Proje yenileme", lambda c: _call_opt(up.refresh_project, cancel=c))
+
+    def update_cell(self, uid):
+        up = self.updater
+        return self._run(f"{uid} güncellemesi", lambda c: up.update_cell(uid, cancel=c))
+
+    def refresh_cell(self, uid):
+        up = self.updater
+        fn = getattr(up, "refresh_cell", None)
+        if fn is None:
+            return self.refresh_project()
+        return self._run(f"{uid} yenileme", lambda c: _call_opt(fn, uid, cancel=c))
+
+    def update_system(self, sid):
+        up = self.updater
+        return self._run(f"Sistem {sid} güncellemesi", lambda c: up.update_system(sid, cancel=c))
+
+    def update_design_points(self, names=None):
+        up = self.updater
+        p = self.project
+        if names is None:
+            names = [dp.name for dp in p.design_points]
+        names = list(names)
+        return self._run("Tasarım noktası güncellemesi", lambda c: up.update_design_points(names, cancel=c))
+
+    def run_background(self, label, fn):
+        return self._run(label, fn)
+
+    def wait(self, timeout_ms=60000):
+        """Testler için: güncelleme bitene kadar olay döngüsünü döndür."""
+        from PySide6.QtCore import QCoreApplication, QElapsedTimer
+        t = QElapsedTimer()
+        t.start()
+        while self.busy and t.elapsed() < timeout_ms:
+            QCoreApplication.processEvents()
+            QThread.msleep(5)
+        QCoreApplication.processEvents()
+        return not self.busy
+
+
+def _guess_best_paths(project, uid, state=None) -> dict:
+    """Çekirdekte dx.best_paths yoksa: <dx hücre dizini>/en_iyi/ (ya da bitiş olayındaki best_dir) içinde ara."""
+    out: dict = {}
+    cands = []
+    end = getattr(state, "end", None) or {}
+    if end.get("best_dir"):
+        cands.append(Path(end["best_dir"]))
+    try:
+        cands.append(project.cell_dir(uid, "dp0", create=False) / "en_iyi")
+    except Exception:  # noqa: BLE001
+        pass
+    base = next((d for d in cands if d.is_dir()), None)
+    if base is None:
+        return out
+    out["dir"] = str(base)
+
+    def first(pattern):
+        return next((str(x) for x in sorted(base.rglob(pattern))), "")
+    out["geometry_pcad"] = first("*.pcad")
+    out["geometry_step"] = first("geometry.step")
+    out["mesh_cfg"] = first("mesh.cfg")
+    for d in sorted(base.rglob("*")):
+        if not d.is_dir():
+            continue
+        if d.name == "foamCase" and not out.get("mesh_case"):
+            out["mesh_case"] = str(d)
+        if d.name == "case" and d.parent.name == "setup" and not out.get("setup_case"):
+            out["setup_case"] = str(d)
+        if d.name == "case" and d.parent.name == "solution" and not out.get("solution_case"):
+            out["solution_case"] = str(d)
+        if d.name == "results" and not out.get("results_dir"):
+            out["results_dir"] = str(d)
+    log = first("log.*Foam")
+    if log:
+        out["solution_log"] = log
+    return {k: v for k, v in out.items() if v}
+
+
+def _call_opt(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except TypeError:
+        return fn(*args)

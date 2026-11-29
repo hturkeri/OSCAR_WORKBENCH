@@ -1,0 +1,372 @@
+{
+  "schema": "persistcad/1",
+  "name": "Catal",
+  "parameters": [
+    {
+      "name": "D",
+      "expr": "100",
+      "kind": "length",
+      "min": 40,
+      "max": 300,
+      "description": "Ana hat çapı",
+      "exposed": true,
+      "label": "Ana hat çapı D",
+      "step": 1,
+      "group": "Boru"
+    },
+    {
+      "name": "L",
+      "expr": "1500",
+      "kind": "length",
+      "min": 500,
+      "max": 5000,
+      "description": "Ana hat boyu",
+      "exposed": true,
+      "label": "Ana hat boyu L",
+      "step": 1,
+      "group": "Boru"
+    },
+    {
+      "name": "Xb",
+      "expr": "500",
+      "kind": "length",
+      "min": 100,
+      "max": 4000,
+      "description": "Yan hattın ana hat girişinden uzaklığı",
+      "exposed": true,
+      "label": "Yan hat konumu Xb",
+      "step": 1,
+      "group": "Boru"
+    },
+    {
+      "name": "d",
+      "expr": "50",
+      "kind": "length",
+      "min": 10,
+      "max": 300,
+      "description": "Yan hat çapı (2. kata giden hat)",
+      "exposed": true,
+      "label": "Yan hat çapı d",
+      "step": 1,
+      "group": "Yan hat"
+    },
+    {
+      "name": "H",
+      "expr": "800",
+      "kind": "length",
+      "min": 200,
+      "max": 5000,
+      "description": "Yan hat yüksekliği (ana hat ekseninden)",
+      "exposed": true,
+      "label": "Yan hat yüksekliği H",
+      "step": 1,
+      "group": "Yan hat"
+    },
+    {
+      "name": "do",
+      "expr": "70",
+      "kind": "length",
+      "min": 20,
+      "max": 100,
+      "description": "Ana hat dengeleme orifisi iç çapı",
+      "exposed": true,
+      "label": "Orifis çapı do",
+      "step": 1,
+      "group": "Orifis"
+    },
+    {
+      "name": "Xo",
+      "expr": "900",
+      "kind": "length",
+      "min": 100,
+      "max": 4000,
+      "description": "Orifisin girişten uzaklığı",
+      "exposed": true,
+      "label": "Orifis konumu Xo",
+      "step": 1,
+      "group": "Orifis"
+    },
+    {
+      "name": "to",
+      "expr": "5",
+      "kind": "length",
+      "min": 1,
+      "max": 50,
+      "description": "Orifis plakası kalınlığı",
+      "exposed": true,
+      "label": "Orifis kalınlığı",
+      "step": 1,
+      "group": "Orifis"
+    }
+  ],
+  "features": [
+    {
+      "id": "Ck_Ana",
+      "type": "Sketch",
+      "suppressed": false,
+      "props": {},
+      "refs": [],
+      "sketch": {
+        "plane": {
+          "kind": "YZ",
+          "faceRef": "",
+          "offset": "0"
+        },
+        "points": [
+          {
+            "id": 0,
+            "x": 0,
+            "y": 0
+          }
+        ],
+        "entities": [
+          {
+            "id": 1,
+            "type": "circle",
+            "points": [
+              0
+            ],
+            "radius": 50
+          }
+        ],
+        "constraints": [
+          {
+            "id": 2,
+            "type": "Diameter",
+            "refs": [
+              1
+            ],
+            "value": "D"
+          }
+        ],
+        "nextId": 3
+      }
+    },
+    {
+      "id": "Ana",
+      "type": "Extrude",
+      "suppressed": false,
+      "props": {
+        "sketch": "Ck_Ana",
+        "distance": "L",
+        "direction": "normal",
+        "op": "new",
+        "bodyName": "AkisHacmi"
+      },
+      "refs": []
+    },
+    {
+      "id": "Ck_Yan",
+      "type": "Sketch",
+      "suppressed": false,
+      "props": {},
+      "refs": [],
+      "sketch": {
+        "plane": {
+          "kind": "XY",
+          "faceRef": "",
+          "offset": "0"
+        },
+        "points": [
+          {
+            "id": 0,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "id": 1,
+            "x": 500,
+            "y": 0
+          }
+        ],
+        "entities": [
+          {
+            "id": 2,
+            "type": "circle",
+            "points": [
+              1
+            ],
+            "radius": 25
+          }
+        ],
+        "constraints": [
+          {
+            "id": 3,
+            "type": "Diameter",
+            "refs": [
+              2
+            ],
+            "value": "d"
+          },
+          {
+            "id": 4,
+            "type": "DistanceX",
+            "refs": [
+              0,
+              1
+            ],
+            "value": "Xb"
+          },
+          {
+            "id": 5,
+            "type": "DistanceY",
+            "refs": [
+              0,
+              1
+            ],
+            "value": "0"
+          }
+        ],
+        "nextId": 6
+      }
+    },
+    {
+      "id": "Yan",
+      "type": "Extrude",
+      "suppressed": false,
+      "props": {
+        "sketch": "Ck_Yan",
+        "distance": "H",
+        "direction": "normal",
+        "op": "join"
+      },
+      "refs": []
+    },
+    {
+      "id": "Ck_Orifis",
+      "type": "Sketch",
+      "suppressed": false,
+      "props": {},
+      "refs": [],
+      "sketch": {
+        "plane": {
+          "kind": "YZ",
+          "faceRef": "",
+          "offset": "Xo"
+        },
+        "points": [
+          {
+            "id": 0,
+            "x": 0,
+            "y": 0
+          }
+        ],
+        "entities": [
+          {
+            "id": 1,
+            "type": "circle",
+            "points": [
+              0
+            ],
+            "radius": 70
+          },
+          {
+            "id": 2,
+            "type": "circle",
+            "points": [
+              0
+            ],
+            "radius": 35
+          }
+        ],
+        "constraints": [
+          {
+            "id": 3,
+            "type": "Diameter",
+            "refs": [
+              1
+            ],
+            "value": "D+40"
+          },
+          {
+            "id": 4,
+            "type": "Diameter",
+            "refs": [
+              2
+            ],
+            "value": "do"
+          }
+        ],
+        "nextId": 5
+      }
+    },
+    {
+      "id": "Orifis",
+      "type": "Extrude",
+      "suppressed": false,
+      "props": {
+        "sketch": "Ck_Orifis",
+        "distance": "to",
+        "direction": "normal",
+        "op": "cut"
+      },
+      "refs": []
+    }
+  ],
+  "mfg": {
+    "additive": {
+      "enabled": false
+    },
+    "conventional": {
+      "enabled": false
+    }
+  },
+  "namedSelections": [
+    {
+      "id": "ns1",
+      "name": "inlet",
+      "color": "#2E7DFF",
+      "createdAfter": "Orifis",
+      "createdAt": 5,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Ana.start"
+        }
+      ]
+    },
+    {
+      "id": "ns2",
+      "name": "outlet_ana",
+      "color": "#FF5A36",
+      "createdAfter": "Orifis",
+      "createdAt": 5,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Ana.end"
+        }
+      ]
+    },
+    {
+      "id": "ns3",
+      "name": "outlet_kat2",
+      "color": "#F2A900",
+      "createdAfter": "Orifis",
+      "createdAt": 5,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Yan.end"
+        }
+      ]
+    },
+    {
+      "id": "ns4",
+      "name": "duvar",
+      "color": "#8A8F98",
+      "createdAfter": "Orifis",
+      "createdAt": 5,
+      "members": [
+        {
+          "kind": "face",
+          "ref": "Ana.side.e1"
+        },
+        {
+          "kind": "face",
+          "ref": "Yan.side.e2"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "mechanism": "gri30.yaml",
+  "fuel": "CH4:1",
+  "oxidizer": "O2:0.21,N2:0.79",
+  "fuel_temperature": 300.0,
+  "oxidizer_temperature": 300.0,
+  "pressure": 100615.725,
+  "z_count": 7,
+  "z_cluster_power": 3.0,
+  "flame_timeout": 90,
+  "c_count": 21,
+  "width": 0.04,
+  "progress": "CO2:1,H2O:1,CO:1",
+  "slope": 0.15,
+  "curve": 0.25,
+  "defect_number": 5,
+  "minimum_temperature": 291.0,
+  "temperature_rise": 500.0,
+  "flame_type": "counterflow-premixed",
+  "counterflow_k": 500.0
+}

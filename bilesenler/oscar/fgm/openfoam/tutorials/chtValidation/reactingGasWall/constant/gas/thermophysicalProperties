@@ -1,0 +1,3 @@
+FoamFile { version 2.0; format ascii; class dictionary; object thermophysicalProperties; }
+referencePressure 5e6; relativePressureTolerance .05; dpdt yes;
+liquids { C7H16; } solids {}

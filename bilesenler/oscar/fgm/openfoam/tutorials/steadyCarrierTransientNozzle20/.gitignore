@@ -1,0 +1,8 @@
+constant/fgmTable
+constant/table.npz
+constant/tableMetadata.json
+constant/polyMesh/
+processor*/
+log.*
+[1-9]*/
+0.*/

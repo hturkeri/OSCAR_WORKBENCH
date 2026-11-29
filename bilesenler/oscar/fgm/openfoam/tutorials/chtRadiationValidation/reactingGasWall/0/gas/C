@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class volScalarField; object C; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0.06576399585282809;
+boundaryField {
+sides { type symmetry; }
+front { type symmetry; }
+back { type symmetry; }
+outside { type fixedValue; value uniform 0.06576399585282809; }
+interface { type zeroGradient; }
+}

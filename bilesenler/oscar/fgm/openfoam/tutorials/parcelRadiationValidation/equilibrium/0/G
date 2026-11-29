@@ -1,0 +1,6 @@
+FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0];
+internalField uniform 2530.508419168362;
+boundaryField {
+walls { type zeroGradient; }
+}

@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+Allrun text eol=lf
+Allwmake text eol=lf
+*.C text eol=lf
+*.H text eol=lf
+*.md text eol=lf
+*.bat text eol=crlf
+*.ico binary
+*.png binary

@@ -1,0 +1,5 @@
+FoamFile
+{ version 2.0; format ascii; class dictionary; object thermophysicalProperties; }
+referencePressure 100615.725;
+relativePressureTolerance 0.05;
+dpdt yes;

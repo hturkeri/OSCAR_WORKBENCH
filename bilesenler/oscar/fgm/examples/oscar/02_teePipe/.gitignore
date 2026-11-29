@@ -1,0 +1,10 @@
+constant/polyMesh/
+constant/fgmTable
+constant/table.npz
+mesh.msh
+geometry.brep
+[1-9]*/
+0.*/
+processor*/
+postProcessing/
+log.*

@@ -1,0 +1,22 @@
+{
+  "mechanism": "openfoam/tutorials/NISTmethanolSpray/mechanism/methanol.yaml",
+  "fuel": "CH3OH:1",
+  "oxidizer": "O2:1,N2:3.76",
+  "fuel_temperature": 298,
+  "oxidizer_temperature": 298,
+  "pressure": 101325.0,
+  "z_count": 31,
+  "z_cluster_power": 3.0,
+  "flame_timeout": 600.0,
+  "c_count": 101,
+  "width": 0.04,
+  "progress": "CO2:1,H2O:1,CO:1",
+  "slope": 0.06,
+  "curve": 0.12,
+  "defect_number": 21,
+  "minimum_temperature": 0.0,
+  "temperature_rise": 500.0,
+  "flame_type": "counterflow-premixed",
+  "counterflow_k": 500.0,
+  "max_cpu": 10
+}

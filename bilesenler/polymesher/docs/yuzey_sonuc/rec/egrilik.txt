@@ -1,0 +1,5 @@
+tum: kenar 22010 (h_min bagli 4476) | phi med 2.35 p95 29.2 maks 70.7 | phi>aci 0.115 | SERBEST: phi p95 6.28 p99 9.05 maks 16.8 phi>aci 0 >1.25aci 0 | sapma/sehim_istek p95 2.53 maks 7.57
+kanal: kenar 1008 (h_min bagli 0) | phi med 1.7 p95 2.7 maks 2.79 | phi>aci 0 | SERBEST: phi p95 2.7 p99 2.78 maks 2.79 phi>aci 0 >1.25aci 0 | sapma/sehim_istek p95 0.0226 maks 0.024
+donus: kenar 7296 (h_min bagli 2174) | phi med 1.84 p95 30 maks 38 | phi>aci 0.122 | SERBEST: phi p95 3.09 p99 3.48 maks 4.06 phi>aci 0 >1.25aci 0 | sapma/sehim_istek p95 2.72 maks 4.43
+dik_duz -
+genis_oda -

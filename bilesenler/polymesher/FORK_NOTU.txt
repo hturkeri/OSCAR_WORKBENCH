@@ -1,0 +1,16 @@
+polyMesher - gelistirme forku (Claude_Mesher_BL)
+================================================
+Olusturma: 2026-11-19
+Kaynak   : C:\Users\hasret\Downloads\Claude_Mesher (kararli surum; bu forktan sonra oraya yazilmiyor)
+
+Bu klasor, kararli surumun 2026-11-19 aksami halinin kopyasidir:
+  - yeni Turkce arayuz (polymesher_gui.py + pmgui\)
+  - arka uc: sinir tabakasini poly agdan SONRA ekleyen mevcut yontem (polyMesher.exe)
+Yedek klasorleri (yedek_v*) ve eski hata ayiklama ciktilari kopyalanmadi.
+
+Bu forkta yapilacak gelistirmeler:
+  1. CLAUDE_BL_TUM_BULGULAR_PROMPT_TR.txt: once BL, sonra cekirdek tet, sonra dual poly
+  2. CLAUDE_CODE_PROMPT_TR.txt: Dilim 2-4 (tanilama penceresi, revizyon baglantisi, iyilestirme)
+
+Calistirma: run.bat (Python ortami .venv kararli klasorden kopyalandi; acilmazsa .venv klasorunu
+silin, run.bat ilk acilista yeniden kurar).

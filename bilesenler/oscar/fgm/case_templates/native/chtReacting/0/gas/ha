@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class volScalarField; object ha; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 1028010.13108062;
+boundaryField {
+sides { type symmetry; }
+front { type symmetry; }
+back { type symmetry; }
+outside { type fixedValue; value uniform 1028010.13108062; }
+interface { type fgmCoupledEnthalpy; refValue uniform 1028010.13108062; refGradient uniform 0; valueFraction uniform .5; value uniform 1028010.13108062; }
+}

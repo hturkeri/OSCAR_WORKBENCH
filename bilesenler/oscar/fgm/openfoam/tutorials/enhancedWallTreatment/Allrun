@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eo pipefail
+cd "$(dirname "$0")"
+for caseName in fine coarse coarseReference; do
+    bash "$caseName/Allrun"
+done
+echo "Cases complete. Run openfoam/tests/check_ewt.py with the project Python environment."

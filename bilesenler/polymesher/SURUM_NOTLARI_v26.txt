@@ -1,0 +1,47 @@
+polyMesher v26 - hiz dalgasi 4 (2x hedefi, 1. kisim)
+=====================================================
+
+Varsayilan ayarlarla yazilan mesh v25 ile BAYT BAYT AYNI (OpenFOAM polyMesh + Fluent .msh):
+kutu ve swirler 1 ve 2 is parcaciginda, 1.37 M hucrelik swirler 2 is parcaciginda dogrulandi.
+Hizlanma, seri kalan donguleri ayni sonucu verecek sekilde (deterministik) paralellestirerek elde edildi;
+kazancin cogu cok cekirdekli makinede gorulur.
+
+Asamalar
+--------
+POLY / BLJOIN / TETREFINE
+  - buildDual: tet yuz/kenar listeleri, sinir ucgenleri, ic yuz parcalari paralel.
+  - Onarim turu yalniz gevsetilen tetleri yeniden hesaplar (1.37 M: 1.35 s -> 0.004 s).
+  - dualVerifyReport, dualRingReport, assemble, buyume raporu paralel.
+  - 1 is parcaciginda eski seri yollar korunur (yavaslama yok).
+POLYQUALITY
+  - Seri kalan O(N) taramalar paralel; yumusatma sonrasi izleyici yeniden kullaniliyor.
+  - Iyilestiricide en kisa kenar / serbest nokta yalniz etkin noktalar icin.
+  - Ortogonal kalite ozeti nicelik hesabi olmadan.
+  - Paralel CSR doldurma yalniz 4+ is parcaciginda (2 cekirdekte seri daha hizli).
+  - 1.37 M, POLYQUALITY: 1 is parcacigi 84.8 -> 67.0 s, 2 is parcacigi 62.4 -> 48.1 s (olculdu).
+PLANAR
+  - violations(), aktif dugum listesi, countAbove/movable paralel.
+  - Karo boyama hucre tabanli (1.37 M: 8.4 s -> 1.5 s).
+  - planarCount ve planarSplit tekrar olcumleri kaldirildi, CSR paralel kuruluyor.
+  - Seri pay %17 -> %8.
+CHECK / WRITE
+  - ASCII yazicilar parcali paralel bicimleme + arka plan disk yazicisi.
+  - CHECK hacim gecisi ve kap raporlari paralel, CSR onbellekli.
+
+Yeni anahtar (varsayilan kapali, mesh'i degistirebilir)
+-------------------------------------------------------
+  tetReproducible 0|1   1: Gmsh Mesh.Reproducible. tetThreads > 1 iken ayni is parcacigi sayisinda
+                        kosudan kosuya ayni tetler (Gmsh'te "deneysel"). tetThreads'i sabit bir sayiya
+                        (or. 8) ayarlayin; 0 (tum cekirdekler) makineye gore farkli mesh verir.
+
+Gelistirici araclari
+--------------------
+  PM_PLANAR_DUMP=<dosya> + tools/planar_bench.cpp : PLANAR asamasini tek basina kosturma/olcme.
+  PM_DUAL_PROJECT=1 : deney (duzlemselligi gozeten dual nokta); mesh'i degistirir, varsayilan kapali.
+
+7.6 M vaka, 24 cekirdek - TAHMIN (olculmedi)
+--------------------------------------------
+  POLY 155 -> ~75-90 s, BLJOIN 24 -> ~15 s, TETREFINE 21 -> ~14 s, PLANAR 229 -> ~105-110 s,
+  CHECK+WRITE 130 -> ~75-80 s. TET (~90 s) Gmsh'in seri evreleriyle sinirli.
+  Lutfen gercek kosunun log'undaki [STAGE] ... cpu_s= satirlarini paylasin: asamalarin
+  sizin makinenizde gercekte kac cekirdek kullandigini gosterir.

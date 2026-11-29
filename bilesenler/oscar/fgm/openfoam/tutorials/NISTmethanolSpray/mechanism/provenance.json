@@ -1,0 +1,16 @@
+{
+  "source": "https://www.universityofgalway.ie/combustionchemistrycentre/mechanismdownloads/index.html",
+  "publication": "Burke et al., Combustion and Flame 165 (2016) 125-136",
+  "species": 173,
+  "reactions": 1011,
+  "conversion": "Cantera ck2yaml strict conversion, original coefficients unchanged",
+  "warnings": [
+    "OHV and CHV NASA enthalpy discontinuity at 1000 K, retained from original source"
+  ],
+  "files": {
+    "methanol.yaml": "11de1ce369b38bd357725c9b5f8efaac1f72a700accc1fbfdfcdf39c9bb1a66e",
+    "Methanol_2016_mech.inp": "c95a4fb82261699b12a2e65f960441d87eca49eded80fa0ab828dad609a521c2",
+    "Methanol_2016_therm.dat": "1c1c849a815b42cbc903ba553a1d3b904109303356326b055476196354bb771b",
+    "Methanol_2016_tran.dat": "eb666b76dc9d81ba26ba884cbf6f179595af2d7559af3a8ddad6fcef7e051d0b"
+  }
+}

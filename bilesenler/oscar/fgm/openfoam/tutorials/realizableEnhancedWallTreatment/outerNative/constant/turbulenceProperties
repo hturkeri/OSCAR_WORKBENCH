@@ -1,0 +1,5 @@
+FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType RAS;
+RAS { RASModel realizableKE; turbulence on; printCoeffs on;
+ realizableKECoeffs { Prt .85; writeEWTDiagnostics true; ReYStar 1e-6; deltaReY 1e-7; kappaEWT .41; }
+}

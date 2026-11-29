@@ -1,0 +1,19 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.1s
+[SURF] egrilik kaynak=CAD_ana_egrilik aci=18 derece (h = 2 sin(aci/2) / kappa_max) dugum=6375 / 9306 h_istek=0.06257..9.386 minSize_altinda=2328 (minSize'a yukseltildi)
+[SURF] yakinlik N=5 aci=45 kapsam=butun_duvarlar kaynak_ucgen=18376 | karsi_duvar=5973 egik=1278 acik_sinir=172 isabet_yok=10953 gecersiz=0 | istek_dugum=3556 D_min=3.27269
+[SURF] yakinlik h_min_engeli dugum=0
+[SURF] dar_yuz N=1 yuzu_kateden_ucgen=364 istek_dugum=410 genislik_min=0.17285 h_min_engeli_dugum=235 (genislik / N < minSize)
+[SURF] yuz_ici_buyume g=1.2 (uzunluk orani; alfa=0.2 / birim uzunluk, yuzey grafi uzerinden) azaltilan_dugum=5144 egim_maks once=18.34 sonra=0.2 alfa_ustu_kenar_once=7538
+[SURF] alan dugum=9306 ucgen=18684 egri_parcasi=2172 h=0.559..8.95 minSize_altindaki_istek=2328 (yukseltildi, sessiz degil)
+    auto face sizing: 34 curved faces with one size each (0.559 .. 2.09), 66 planar faces graded
+    from their edges at growth rate 1.20 up to 8.95
+[3] surface mesh, pass 2 (local size field on every face)   0.8s
+[SURF] iyilestirme (BL oncesi, CAD kisitli dugum duzenleme) tur=5 aday=91905 tasinan=5055 (yuz_ici=4907 egri_ustu=148) dugum_degisen=4716 | geri_alinan: izdusum=1940 ters_donme=0 sifir_alan=0 kisa_kenar=0 sapma=368 kazanc_yok=84542 | sabit: kose=215 periyodik=0
+[SURF] iyilestirme ucgen_kalite q = 4 sqrt(3) A / sum l^2: min 0.4988 -> 0.4988, p5 0.8794 -> 0.9041; en_buyuk_tasinma=1.669
+  surface mesh: 43194 triangles, written to yout/rec/s.vtk
+[STAGE] SURFACE end 2.258s
+RESULT: surface mesh generated  (2.3s)

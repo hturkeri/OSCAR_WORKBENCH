@@ -1,0 +1,145 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.1s
+    auto face sizing: 34 curved faces with one size each (0.559 .. 2.14), 66 planar faces graded
+    from their edges at growth rate 1.20 up to 8.95
+[3] surface mesh, pass 2 (curved: size per face, planar: graded)   5.0s
+[STAGE] SURFACE end 6.687s
+[STAGE] REGIONS begin
+    surface: 40904 triangles, 20416 nodes, 61356 edges; 1 closed shell(s); enclosed volume 1056571.8, area 80136.7
+    surface checks: free edges 0, non-manifold edges 0, duplicate triangles 0, degenerate triangles 0, coincident nodes 0, orientable yes
+    tolerance 2.24e-07 geometry units = 2.24e-10 m (1e-9 x bounding-box diagonal, scale 0.001); edge length 0.1728 .. 11.68; nothing merged
+[BL] decision: layers on the user-selected wall patch(es): plenum_wall chamber_wall swirler_wall;  no layers on: inlet(inlet) outlet(outlet)
+[STAGE] REGIONS end 0.025s kabuk=1 ucgen=40904
+[4] boundary layers FIRST (prism columns on the surface mesh, before the core tets): 3 layers, growth 1.2   6.7s
+[STAGE] BL begin
+    thickness mode aspectRatio: h_1 = L_b / A_1, A_1 = 5.29411764705882; L_b = mean distance from the wall node to its unique neighbour nodes; total = 0.687556 L_b
+    implementation choices: normal-group angle 30 deg, direction smoothing 10 sweeps, distance correction off, local termination beyond 75 deg,
+    gap clearance c = 0.500000 x L_b, height floor = 0.050000 x requested height, keep first height off, thickness ramp 0.3 per unit length
+    round 1: invalid prisms 34, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 71 columns to thin
+    round 2: invalid prisms 5, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 15 columns to thin
+    round 3: invalid prisms 0, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 0 columns to thin
+[BL] patch=plenum_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.403373 T_istenen=1.46828 sikistirilan=0 sonlandirilan=0
+    plenum_wall: 2541 columns on 4867 wall triangles; local base size L_b min/median/max 0.8222 / 2.136 / 2.45
+      requested (median over columns): first height 0.40337, total 1.4683;  achieved: first 0.40337, total 1.4683 (path lengths)
+      achieved layers per column: 3: 2541, 2: 0, 1: 0, 0: 0;  as requested 2541, compressed 0, terminated 0
+      wall triangles: 4867 with all 3 layers on their three columns, 0 touched by compression / termination
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.403422 0.484106 0.580928;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 215 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 89 at junctions with other boundaries, 2 low-valence fans; smallest compatibility q 0.697; smallest wall-normal step 0.1326
+[BL] patch=chamber_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.418355 T_istenen=1.52281 sikistirilan=0 sonlandirilan=0
+    chamber_wall: 2479 columns on 4716 wall triangles; local base size L_b min/median/max 0.5129 / 2.215 / 9.949
+      requested (median over columns): first height 0.41836, total 1.5228;  achieved: first 0.41836, total 1.5228 (path lengths)
+      achieved layers per column: 3: 2479, 2: 0, 1: 0, 0: 0;  as requested 2479, compressed 0, terminated 0
+      wall triangles: 4716 with all 3 layers on their three columns, 0 touched by compression / termination
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.447851 0.537422 0.644906;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 128 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 40 at junctions with other boundaries, 21 low-valence fans; smallest compatibility q 0.577; smallest wall-normal step 0.09584
+[BL] patch=swirler_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.118243 T_istenen=0.430406 sikistirilan=201 sonlandirilan=0
+    swirler_wall: 15369 columns on 30486 wall triangles; local base size L_b min/median/max 0.2529 / 0.626 / 2.146
+      requested (median over columns): first height 0.11824, total 0.43041;  achieved: first 0.11762, total 0.42814 (path lengths)
+      achieved layers per column: 3: 15369, 2: 0, 1: 0, 0: 0;  as requested 15168, compressed 201, terminated 0
+      wall triangles: 30486 with all 3 layers on their three columns, 701 touched by compression / termination
+      reasons (columns): ramp 135, invalid-prism 71
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.117991 0.141589 0.169906;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 2498 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 0 at junctions with other boundaries, 60 low-valence fans; smallest compatibility q 0.275; smallest wall-normal step 0.03483
+    120207 prisms (0 transition prisms with a collapsed edge), prism volume 266641.4; core boundary encloses 790104.38; sum / surface volume - 1 = 1.65e-04
+    validity rounds 3; direction smoothing: 0 candidates rolled back; regularisation [11.4]: 0 accepted, 0 rolled back; 355 nodes of neighbouring boundaries moved to follow the layer top
+[BLRECORD] yout/fs20/bl_kayit.json
+    kept the prism layers for inspection: yout/fs20/stage_bl_prisms.vtk
+[STAGE] BL end 0.784s sutun=20061 prizma=120207 sikistirilan=201 sonlandirilan=0
+[STAGE] TET begin
+[5] tetrahedral mesh of the core (volume left by the layers)   7.5s
+[STAGE] TET end 1.643s algoritma=gmsh-hxt
+[STAGE] TETREFINE begin
+    32223 nodes, 133267 tets, 40904 boundary triangles
+    tet quality min 0.2914, below 0.1: 0, below 0.05: 0
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.291352 max=0.981673 esik=0.1 esik_alti=0
+    tet checks: 133267 tets (stored positively oriented), zero / negative volume 0, slivers (shape < 0.05) 0, tet volume 790104.38
+    core boundary: 40904 tet boundary faces, 40904 constraint triangles; not a constraint triangle 0, constraint triangles not on the tet boundary 0, faces shared by more than two tets 0; tet volume / enclosed core volume - 1 = 1.33e-14
+    kept the core tet mesh for inspection: yout/fs20/stage_core_tets.vtk
+[STAGE] TETREFINE end 0.212s inceltme-ve-iyilestirme=gmsh-generate3-icinde
+[STAGE] POLY begin
+[6] polyhedral dual of the core, then BL / core join   9.4s
+    2800 feature edges kept, 835 boundary points projected onto the CAD, 1238 cells split at sharp edges
+    repair 1: 357 cells below quality limits -> relaxing 5675 dual points
+    repair 2: 258 cells below quality limits -> relaxing 4153 dual points
+    repair 3: 62 cells below quality limits -> relaxing 50 dual points
+    optimised: 3918 points moved, cells below the quality limits 62 -> 0
+    dual points of the 133267 tets: circumcentre 43923, blended towards the centroid 85141 (circumcentre outside the safe zone of the tet, or quality repair), centroid 4203 (degenerate tet or repair); relaxed by the quality repair: 5723
+[STAGE] POLY end 1.486s hucre=33461 cevrel=43923 karisim=85141 agirlik=4203
+[STAGE] BLJOIN begin
+    BL / core join: 33461 core cells + 68367 layer cells in 22789 columns (one column per wall face of the core dual); 22789 interface faces shared point by point;
+    0 layer cells are transition cells (fewer layers than requested or a collapsed edge), 774 side faces lie on neighbouring boundaries, 0 wall faces of the selected patches have no layer cell
+[STAGE] BLJOIN end 0.363s katman_hucresi=68367 gecis_hucresi=0
+[STAGE] POLYQUALITY begin
+    layer points are optimiser candidates (layerOptimize on): 8 columns were put back and frozen by the layer-order / displacement validation
+    after the join: cells below the quality limits 235 (invalid faces 54); optimised with the layer structure protected: 5240 points moved -> 0 cells below the limits (0 layer cells, 0 core cells), invalid faces 0
+    orthogonal-quality polish (target 0.20): 5824 points moved, 53 columns frozen; min 0.0007 -> 0.2000, cells below the target 399 -> 0, below 0.10: 86 -> 0, cells beyond the limits 0 -> 0: kept
+[STAGE] POLYQUALITY end 5.568s sinir_alti_hucre=0
+[STAGE] CHECK begin
+[7] final mesh                                       16.9s
+  cell renumbering (reverse Cuthill-McKee): band 69746 -> 5472, profile 2029399517 -> 334685930
+  points 317994  faces 486997 (internal 462950)  cells 101828
+  faces/cell 9.33   vertices/face 4.75
+  patch inlet            inlet     887 faces
+  patch outlet           outlet    371 faces
+  patch plenum_wall      wall      2630 faces
+  patch chamber_wall     wall      2612 faces
+  patch swirler_wall     wall      17547 faces
+  volume 1056586.9   cell volume min/max 0.000377 / 1.8e+03
+  largest cell size (cube root of volume) 12.17
+  cell openness max 2.4e-16   negative volumes 0   negative face pyramids 0   ordering OK
+  non-orthogonality max 67.47 avg 11.29  (> 70: 0 faces)
+  skewness max 3.234 (> 4.0: 0 faces)   face flatness min 0.506
+  faces with poor decomposition tets (matters for particle tracking only): 590 (0.12 %)
+  CAD volume 1056630.3, mesh/CAD volume difference 4.11e-05
+  orthogonal quality (polyhedral, larger is better): min 0.2000; quantiles 1% 0.283, 5% 0.393, 25% 0.759, 50% 0.923, 75% 0.976; cells below 0.10: 0, below 0.20: 0, below 0.25: 589
+[POLYQ] metric=orthogonal_quality yon=high min=0.200001 esik=0.1 esik_alti=0
+  non-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0
+[BL] final patch=plenum_wall n_istenen=3 yuz=2630 tam=2630 gecis=0 katmansiz=0 d1=0.401416813 d2=0.481581533 d3=0.57789784 r21=1.200000 r32=1.200000 T=1.4609668 min_izdusum=0.109591 adim3_sapma=0.000000 baslangictan_sapma=0 sira_ihlali=0 pozitif_olmayan_izdusum=0
+  layers on plenum_wall: 2630 wall faces, 2630 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0
+[BL] final patch=chamber_wall n_istenen=3 yuz=2612 tam=2612 gecis=0 katmansiz=0 d1=0.473579948 d2=0.568295937 d3=0.681955125 r21=1.200000 r32=1.200000 T=1.72383101 min_izdusum=0.0959193 adim3_sapma=0.000000 baslangictan_sapma=0 sira_ihlali=0 pozitif_olmayan_izdusum=0
+  layers on chamber_wall: 2612 wall faces, 2612 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0
+[BL] final patch=swirler_wall n_istenen=3 yuz=17547 tam=17547 gecis=0 katmansiz=0 d1=0.129705718 d2=0.153329826 d3=0.185918953 r21=1.200000 r32=1.200000 T=0.473685786 min_izdusum=-0.0669438 adim3_sapma=0.000000 baslangictan_sapma=0.492 sira_ihlali=0 pozitif_olmayan_izdusum=105
+  layers on swirler_wall: 17547 wall faces, 17547 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0.492
+[STAGE] CHECK end 0.219s gecerli=evet
+[STAGE] WRITE begin
+  wrote OpenFOAM mesh  yout/fs20/case/constant/polyMesh
+[STAGE] WRITE end 0.141s
+  time STEP import + synchronize                    0.06s  (1 call)  self 0.06s
+  time CAD face properties                          0.01s  (1 call)  self 0.01s
+  time patch assignment                             0.00s  (1 call)  self 0.00s
+  time sizing fields + periodicity setup            0.00s  (1 call)  self 0.00s
+  time surface pass 1 generate(2)                   4.89s  (1 call)  self 4.89s
+  time surface size field (between passes)          0.02s  (1 call)  self 0.02s
+  time surface pass 2 clear + generate(2)           1.69s  (1 call)  self 1.69s
+  time tet size field from surface mesh             0.01s  (1 call)  self 0.01s
+  time regions: surface checks + wall selection     0.03s  (1 call)  self 0.03s
+  time   CAD closestPoint (in dual)                 0.03s  (46387 calls)  self 0.03s
+  time boundary layers first (prisms)               0.78s  (1 call)  self 0.78s
+  time tet meshing gmsh generate(3)                 1.64s  (1 call)  self 1.64s
+  time tet extraction + quality stats               0.02s  (1 call)  self 0.02s
+  time core tets: boundary conformity               0.13s  (1 call)  self 0.13s
+  time tet quality stats + CAD volume               0.14s  (1 call)  self 0.01s
+  time buildDual                                    0.29s  (1 call)  self 0.28s
+  time BL join: entities of the core boundary       0.09s  (1 call)  self 0.06s
+  time assemble                                     0.12s  (6 calls)  self 0.12s
+  time dual: copy faces for assemble                0.11s  (4 calls)  self 0.05s
+  time checkQuality                                 0.93s  (12 calls)  self 0.93s
+  time redualPoints                                 0.01s  (3 calls)  self 0.01s
+  time collapseTinyBadFaces                         0.05s  (1 call)  self 0.03s
+  time optimizeQuality                              3.07s  (5 calls)  self 2.97s
+  time pairPeriodicPoints                           0.00s  (1 call)  self 0.00s
+  time BL join: polygonal prism layers              0.36s  (1 call)  self 0.31s
+  time face-tet polish                              1.26s  (1 call)  self 0.00s
+  time orthogonal quality report                    1.00s  (13 calls)  self 1.00s
+  time orthogonal quality polish                    2.27s  (4 calls)  self 1.50s
+  time matchPeriodicFaces                           0.00s  (1 call)  self 0.00s
+  time checkPeriodicConformity                      0.00s  (1 call)  self 0.00s
+  time renumberCells                                0.08s  (1 call)  self 0.08s
+  time final quality report                         0.00s  (1 call)  self 0.00s
+  time writeOpenFoam                                0.14s  (1 call)  self 0.14s
+  time (not covered by any timer)                   0.30s  of 17.14s total
+[RECORD] yout/fs20/polyMesher_kayit.json
+RESULT: mesh valid, all quality limits met  (17.1s)

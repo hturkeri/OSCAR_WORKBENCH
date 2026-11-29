@@ -1,0 +1,46 @@
+{
+  "source": "https://ars.els-cdn.com/content/image/1-s2.0-S001623611631184X-mmc1.zip",
+  "doi": "10.1016/j.fuel.2016.11.083",
+  "species": 54,
+  "reactions": 269,
+  "cantera": "3.2.0",
+  "checks": [
+    {
+      "T": 300,
+      "P": 101325.0,
+      "density": 1.2365198292657984,
+      "cp": 1050.4129256330687,
+      "cv": 777.2672857442656,
+      "mu": 1.7751310058003493e-05,
+      "conductivity": 0.02615780772532323
+    },
+    {
+      "T": 900,
+      "P": 2000000.0,
+      "density": 8.13566792838752,
+      "cp": 1283.3946496151343,
+      "cv": 1010.2490097263313,
+      "mu": 3.872955036607564e-05,
+      "conductivity": 0.06390183922090818
+    },
+    {
+      "T": 1500,
+      "P": 6000000.0,
+      "density": 14.644202271097537,
+      "cp": 1415.866887601538,
+      "cv": 1142.7212477127348,
+      "mu": 5.4341637708733015e-05,
+      "conductivity": 0.09659176988578257
+    }
+  ],
+  "sha256": {
+    "original-supplement.zip": "322c4d006810907a145cfecc46fa66f18fcb1a2611ad0434d9696196c1776a86",
+    "SK54.inp": "b1ba64326ead13d7737875e55520196b1548be3f29c9b09bd0593188676fd5db",
+    "SK54a.inp": "bbd36c6f7e6d8c73d5037b223275f1d44edcddf19d886078f974ea83eb5f57ef",
+    "SK54b.inp": "df123d1956c72a2c167dc5d301ef6a43f239aa9cc33aa490c0091b56fe940924",
+    "therm-cantera.dat": "93c70089cf299686cd772467bb71c0ae5a8aec03cdff3080f7400790c8394c59",
+    "therm.dat": "02adea92c89ceb979f8e13fe80adf0e2643cfe607741a59d423e5209215150e8",
+    "tran.dat": "b5b340b8cd96fc35ab0e72637d4c1c3d8851fcd65fba0fba2b1d77c8f9233a35",
+    "Yao2017_SK54.yaml": "fa91f0e8fda8acccfc1dbb85cf06ec76badbaf7d91c7a96d9d151a83347c5409"
+  }
+}

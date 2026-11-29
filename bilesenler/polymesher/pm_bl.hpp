@@ -1,0 +1,2548 @@
+// pm_bl.hpp - boundary-layer (BL) prism generation on a surface triangulation, BEFORE any volume mesh exists.
+// Header only; depends on pm_blmath.hpp and the C++ standard library (no Gmsh: CAD access goes through a callback).
+//
+// Input : closed triangulated surface of the fluid volume (nodes, triangles with patch / CAD face ids, the set of
+//         triangles that carry layers) and the BL parameters.
+// Output: one node column per surface node of the BL walls (positions of the N+1 levels, requested / achieved
+//         heights, directions, flags and reasons), the position of every surface node on the boundary of the
+//         remaining core volume (BL top front + adapted non-BL boundaries), validity checks and a record.
+//
+// What is a rule of the owner's specification (BL_SARTNAME.txt) and what is an implementation choice is stated at
+// every step; see docs/bl_once_mimari.md for the overview.
+#ifndef PM_BL_HPP
+#define PM_BL_HPP
+
+#include "pm_blmath.hpp"
+
+#include <chrono>
+#include <ctime>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <numeric>
+#include <set>
+#include <string>
+
+namespace bl
+{
+// Diagnostics: PM_BLPROF=1 prints the CPU time of the calling (main) thread per sub-step of REGIONS and BL ([BLPROF]
+// lines; work done by other threads in the parallel loops is not in it).  Off: no clock read.  No effect on the result.
+struct BlProf
+{
+    std::vector<std::pair<std::string, double>> t;
+    const bool on = std::getenv("PM_BLPROF") != nullptr;
+    static double now()
+    {
+        timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts); // thread CPU time: robust against a loaded machine
+        return double(ts.tv_sec) + 1e-9 * double(ts.tv_nsec);
+    }
+    double last = on ? now() : 0;
+    void lap(const std::string& name) // serial code only
+    {
+        if (!on) return;
+        const double t1 = now(), d = t1 - last;
+        last = t1;
+        for (auto& e : t)
+            if (e.first == name) { e.second += d; return; }
+        t.push_back({name, d});
+    }
+};
+inline BlProf& blProf() { static BlProf p; return p; }
+
+// Parallel loops of this file: nThreads is the caller's thread count (polyMesher: PM_THREADS / threads), loops with
+// fewer than minPer items per thread stay serial.  Every parallel loop here is deterministic: per-item results in
+// their own slots or blocks, merged / applied afterwards in the serial order; reductions over integers only.
+inline int parThreads(int nThreads, int64_t nItems, int64_t minPer)
+{
+    return int(std::max<int64_t>(1, std::min<int64_t>(nThreads, nItems / std::max<int64_t>(1, minPer))));
+}
+// std::sort in parallel (sorted chunks, merged pairwise); only for elements without ties (or whose equal elements
+// are identical): then the sorted order is unique whatever the thread count.  Same scheme as polyMesher's parallelSort.
+template <class T> void sortPar(std::vector<T>& v, int nThreads)
+{
+    const int64_t n = int64_t(v.size());
+    const int nT = parThreads(nThreads, n, 50000);
+    if (nT <= 1)
+    {
+        std::sort(v.begin(), v.end());
+        return;
+    }
+    std::vector<int64_t> b(size_t(nT) + 1);
+    for (int i = 0; i <= nT; ++i) b[size_t(i)] = n * i / nT;
+#pragma omp parallel for num_threads(nT) schedule(static, 1)
+    for (int i = 0; i < nT; ++i) std::sort(v.begin() + b[size_t(i)], v.begin() + b[size_t(i) + 1]);
+    for (int w = 1; w < nT; w *= 2)
+    {
+#pragma omp parallel for num_threads(nT) schedule(dynamic, 1)
+        for (int i = 0; i < nT; i += 2 * w)
+            if (i + w < nT) std::inplace_merge(v.begin() + b[size_t(i)], v.begin() + b[size_t(i + w)], v.begin() + b[size_t(std::min(i + 2 * w, nT))]);
+    }
+}
+
+using blm::V3;
+using blm::cross;
+using blm::dot;
+using blm::norm;
+
+// ------------------------------------------------------------------------------------------------- geometry helpers
+struct Box
+{
+    V3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    void add(V3 p)
+    {
+        lo.x = std::min(lo.x, p.x), lo.y = std::min(lo.y, p.y), lo.z = std::min(lo.z, p.z);
+        hi.x = std::max(hi.x, p.x), hi.y = std::max(hi.y, p.y), hi.z = std::max(hi.z, p.z);
+    }
+    void grow(double e) { lo = lo - V3{e, e, e}, hi = hi + V3{e, e, e}; }
+    bool overlaps(const Box& o) const
+    {
+        return lo.x <= o.hi.x && o.lo.x <= hi.x && lo.y <= o.hi.y && o.lo.y <= hi.y && lo.z <= o.hi.z && o.lo.z <= hi.z;
+    }
+    bool hitBy(V3 o, V3 d, double tmax) const // segment o + t d, t in [0, tmax]
+    {
+        double t0 = 0, t1 = tmax;
+        const double oo[3] = {o.x, o.y, o.z}, dd[3] = {d.x, d.y, d.z}, l[3] = {lo.x, lo.y, lo.z}, h[3] = {hi.x, hi.y, hi.z};
+        for (int a = 0; a < 3; ++a)
+        {
+            if (std::abs(dd[a]) < 1e-300)
+            {
+                if (oo[a] < l[a] || oo[a] > h[a]) return false;
+                continue;
+            }
+            double ta = (l[a] - oo[a]) / dd[a], tb = (h[a] - oo[a]) / dd[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) return false;
+        }
+        return true;
+    }
+};
+
+// bounding-volume hierarchy over boxes (triangles); deterministic (median split on the box centres)
+struct Bvh
+{
+    struct Node
+    {
+        Box b;
+        int left = -1, right = -1, start = 0, count = 0;
+    };
+    std::vector<Node> nodes;
+    std::vector<int> idx;
+    // The tree shape depends on the number of boxes only (median split, leaves of <= 4): the node of a range gets its
+    // depth-first (pre-order) number from the sizes of the ranges before it, so the two halves of a large range can be
+    // built as parallel tasks into preallocated slots - the same nodes / idx as the serial recursion.
+    void build(const std::vector<Box>& boxes, int nThreads = 1)
+    {
+        nodes.clear();
+        idx.resize(boxes.size());
+        std::iota(idx.begin(), idx.end(), 0);
+        if (boxes.empty()) return;
+        const int n = int(boxes.size());
+        cnt_.clear();
+        nodes.resize(size_t(subtreeSize(n)));
+        const int nT = parThreads(nThreads, n, 20000);
+        if (nT <= 1) split(boxes, 0, n, 0, false);
+        else
+        {
+#pragma omp parallel num_threads(nT)
+#pragma omp single
+            split(boxes, 0, n, 0, true);
+        }
+    }
+    // nodes of the subtree of a range of n boxes (only two sizes per depth: memoised)
+    int subtreeSize(int n)
+    {
+        if (n <= 4) return 1;
+        for (auto& [k, v] : cnt_)
+            if (k == n) return v;
+        const int c = 1 + subtreeSize(n / 2) + subtreeSize(n - n / 2);
+        cnt_.push_back({n, c});
+        return c;
+    }
+    std::vector<std::pair<int, int>> cnt_;
+    int subtreeSizeKnown(int n) const
+    {
+        if (n <= 4) return 1;
+        for (auto& [k, v] : cnt_)
+            if (k == n) return v;
+        return -1; // not reached: subtreeSize() filled every size of the tree
+    }
+    int split(const std::vector<Box>& boxes, int s, int e, int id, bool task)
+    {
+        Box b, cb;
+        for (int i = s; i < e; ++i)
+        {
+            b.add(boxes[idx[i]].lo), b.add(boxes[idx[i]].hi);
+            cb.add(0.5 * (boxes[idx[i]].lo + boxes[idx[i]].hi));
+        }
+        nodes[id].b = b;
+        if (e - s <= 4)
+        {
+            nodes[id].start = s, nodes[id].count = e - s;
+            return id;
+        }
+        const V3 ext = cb.hi - cb.lo;
+        const int ax = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
+        auto key = [&](int t) {
+            const V3 c = boxes[t].lo + boxes[t].hi;
+            return ax == 0 ? c.x : ax == 1 ? c.y : c.z;
+        };
+        const int mid = (s + e) / 2;
+        std::nth_element(idx.begin() + s, idx.begin() + mid, idx.begin() + e, [&](int a, int c) {
+            const double ka = key(a), kc = key(c);
+            return ka < kc || (ka == kc && a < c);
+        });
+        const int l = id + 1, r = id + 1 + subtreeSizeKnown(mid - s);
+        nodes[id].left = l, nodes[id].right = r;
+        if (task && e - s > 20000)
+        {
+#pragma omp task default(shared) firstprivate(s, mid, l)
+            split(boxes, s, mid, l, true);
+            split(boxes, mid, e, r, true);
+#pragma omp taskwait
+        }
+        else split(boxes, s, mid, l, false), split(boxes, mid, e, r, false);
+        return id;
+    }
+    template <class F> void query(const Box& q, F&& f) const
+    {
+        if (nodes.empty()) return;
+        int stack[128], n = 0;
+        stack[n++] = 0;
+        while (n)
+        {
+            const Node& nd = nodes[stack[--n]];
+            if (!nd.b.overlaps(q)) continue;
+            if (nd.left < 0)
+                for (int i = nd.start; i < nd.start + nd.count; ++i) f(idx[i]);
+            else stack[n++] = nd.left, stack[n++] = nd.right;
+        }
+    }
+    template <class F> void ray(V3 o, V3 d, double tmax, F&& f) const
+    {
+        if (nodes.empty()) return;
+        int stack[128], n = 0;
+        stack[n++] = 0;
+        while (n)
+        {
+            const Node& nd = nodes[stack[--n]];
+            if (!nd.b.hitBy(o, d, tmax)) continue;
+            if (nd.left < 0)
+                for (int i = nd.start; i < nd.start + nd.count; ++i) f(idx[i]);
+            else stack[n++] = nd.left, stack[n++] = nd.right;
+        }
+    }
+};
+
+// ray / segment - triangle (Moeller-Trumbore); returns t (in units of |d|) or -1
+inline double rayTriangle(V3 o, V3 d, V3 a, V3 b, V3 c, double tol = 1e-9)
+{
+    const V3 e1 = b - a, e2 = c - a, p = cross(d, e2);
+    const double det = dot(e1, p);
+    // (nearly) parallel to the triangle plane: no proper crossing (relative test, so that coplanar triangles of a
+    // flat wall are never reported as intersecting because of round-off)
+    if (!(std::abs(det) > 1e-9 * norm(e1) * norm(e2) * norm(d))) return -1;
+    const double inv = 1.0 / det;
+    const V3 s = o - a;
+    const double u = dot(s, p) * inv;
+    if (u < -tol || u > 1 + tol) return -1;
+    const V3 q = cross(s, e1);
+    const double v = dot(d, q) * inv;
+    if (v < -tol || u + v > 1 + tol) return -1;
+    const double t = dot(e2, q) * inv;
+    return t >= 0 ? t : -1;
+}
+inline V3 closestOnTriangle(V3 p, V3 a, V3 b, V3 c)
+{
+    const V3 ab = b - a, ac = c - a, ap = p - a;
+    const double d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    const V3 bp = p - b;
+    const double d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    const double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + (d1 / (d1 - d3)) * ab;
+    const V3 cp = p - c;
+    const double d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    const double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + (d2 / (d2 - d6)) * ac;
+    const double va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+    const double den = 1.0 / (va + vb + vc);
+    return a + (vb * den) * ab + (vc * den) * ac;
+}
+// do two triangles without a common node intersect? (an edge of one pierces the other; coplanar overlap is not detected)
+inline bool trianglesIntersect(const V3 p[3], const V3 q[3])
+{
+    for (int e = 0; e < 3; ++e)
+    {
+        const V3 o = p[e], d = p[(e + 1) % 3] - o;
+        const double t = rayTriangle(o, d, q[0], q[1], q[2], 1e-12);
+        if (t >= 0 && t <= 1) return true;
+    }
+    for (int e = 0; e < 3; ++e)
+    {
+        const V3 o = q[e], d = q[(e + 1) % 3] - o;
+        const double t = rayTriangle(o, d, p[0], p[1], p[2], 1e-12);
+        if (t >= 0 && t <= 1) return true;
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------------------------------------------- surface
+struct Surface
+{
+    std::vector<V3> x;                  // node coordinates
+    std::vector<std::array<int, 3>> tri; // after checkSurface: counter-clockwise seen from OUTSIDE the fluid
+    std::vector<int> triPatch;          // boundary patch of every triangle
+    std::vector<int> triFace;           // CAD face tag of every triangle
+    std::vector<char> triBL;            // 1: the triangle belongs to a wall selected for layers
+    std::vector<int> nodeDim, nodeTag;  // CAD entity the node is classified on (dim 0 / 1 / 2 and its tag)
+    V3 inward(int t) const               // unit normal pointing INTO the fluid (zero vector for a degenerate triangle)
+    {
+        const V3 n = cross(x[tri[t][1]] - x[tri[t][0]], x[tri[t][2]] - x[tri[t][0]]);
+        const double l = norm(n);
+        return l > 0 ? (-1.0 / l) * n : V3{};
+    }
+};
+
+// ---- surface preparation checks [2]
+struct SurfaceCheck
+{
+    long nNodes = 0, nTris = 0, nEdges = 0;
+    long nFreeEdges = 0, nNonManifoldEdges = 0, nDuplicateTris = 0, nDegenerateTris = 0, nCoincidentNodes = 0;
+    long nFlipped = 0;      // triangles whose orientation was reversed to make the surface consistently oriented
+    int nShells = 0;        // connected closed components
+    int nInnerShells = 0;   // components that bound a hole inside the fluid
+    bool orientable = true; // no shell needed contradicting orientations
+    bool closed = false;    // no free edge
+    double mergeTol = 0;    // tolerance used for the coincident-node / degenerate tests (length, geometry units)
+    double volume = 0;      // enclosed fluid volume of the oriented surface
+    double area = 0, minTriArea = 0, minEdge = 0, maxEdge = 0;
+    bool ok() const
+    {
+        return closed && orientable && nNonManifoldEdges == 0 && nDuplicateTris == 0 && nDegenerateTris == 0 && nCoincidentNodes == 0 &&
+               volume > 0;
+    }
+};
+inline uint64_t ekey(int a, int b) { return a < b ? (uint64_t(a) << 32) | uint32_t(b) : (uint64_t(b) << 32) | uint32_t(a); }
+
+// Checks the triangulation and orients every triangle counter-clockwise seen from outside the fluid (region
+// information: a shell nested inside an odd number of other shells bounds a hole).  mergeTol is a length tied to
+// the geometry scale by the caller.  Nothing is merged or repaired silently: defects are counted and reported.
+inline SurfaceCheck checkSurface(Surface& s, double mergeTol, int nThreads = 1)
+{
+    SurfaceCheck c;
+    c.mergeTol = mergeTol;
+    const int nT = int(s.tri.size()), nN = int(s.x.size());
+    c.nTris = nT;
+    std::vector<char> used(nN, 0);
+    for (auto& t : s.tri)
+        for (int v : t) used[v] = 1;
+    for (int i = 0; i < nN; ++i) c.nNodes += used[i];
+    // degenerate triangles: repeated node or an altitude below the tolerance
+    c.minTriArea = 1e300, c.minEdge = 1e300;
+    for (int t = 0; t < nT; ++t)
+    {
+        const auto& q = s.tri[t];
+        const V3 a = s.x[q[0]], b = s.x[q[1]], d = s.x[q[2]];
+        const double l0 = norm(b - a), l1 = norm(d - b), l2 = norm(a - d), lmax = std::max({l0, l1, l2});
+        const double A = 0.5 * norm(cross(b - a, d - a));
+        c.area += A, c.minTriArea = std::min(c.minTriArea, A);
+        c.minEdge = std::min({c.minEdge, l0, l1, l2}), c.maxEdge = std::max(c.maxEdge, lmax);
+        const bool rep = q[0] == q[1] || q[1] == q[2] || q[0] == q[2];
+        if (rep || !(lmax > 0) || !std::isfinite(A) || 2 * A / std::max(lmax, 1e-300) <= mergeTol) c.nDegenerateTris++;
+    }
+    blProf().lap("REGIONS: chk degenerate");
+    // duplicate triangles (same three nodes)
+    {
+        std::vector<std::array<int, 3>> st(s.tri);
+        for (auto& q : st) std::sort(q.begin(), q.end());
+        sortPar(st, nThreads); // equal elements are identical
+        for (size_t i = 1; i < st.size(); ++i) c.nDuplicateTris += st[i] == st[i - 1];
+    }
+    blProf().lap("REGIONS: chk duplicate (sort)");
+    // coincident nodes (distinct ids closer than the tolerance): reported, never merged here.  Sorted sweep along an
+    // oblique unit direction u: every unordered pair with |a - b| <= tol is counted once (|u.(a - b)| <= |a - b|), and
+    // planar faces do not put thousands of nodes into one sweep window as a sweep along x did on faces normal to x
+    // (quadratic: 3.5e9 window pairs on a 685 k node surface).  Window 2 tol: round-off margin of the projections.
+    {
+        const V3 u = (1.0 / std::sqrt(0.5377 * 0.5377 + 0.7231 * 0.7231 + 0.4337 * 0.4337)) * V3{0.5377, 0.7231, 0.4337};
+        std::vector<std::pair<double, int>> ord;
+        ord.reserve(size_t(c.nNodes));
+        for (int i = 0; i < nN; ++i)
+            if (used[i]) ord.push_back({dot(s.x[i], u), i});
+        sortPar(ord, nThreads); // (projection, node) unique: no ties
+        const int64_t nO = int64_t(ord.size());
+        int64_t nCo = 0;
+#pragma omp parallel for num_threads(parThreads(nThreads, nO, 20000)) schedule(static, 4096) reduction(+ : nCo)
+        for (int64_t i = 0; i < nO; ++i)
+            for (int64_t j = i + 1; j < nO && ord[size_t(j)].first - ord[size_t(i)].first <= 2 * mergeTol; ++j)
+                if (norm(s.x[ord[size_t(j)].second] - s.x[ord[size_t(i)].second]) <= mergeTol) nCo++;
+        c.nCoincidentNodes = long(nCo);
+    }
+    blProf().lap("REGIONS: chk coincident (sort)");
+    // edges: free (1 triangle), manifold (2), non-manifold (> 2)
+    std::vector<std::pair<uint64_t, int>> et;
+    et.reserve(size_t(nT) * 3);
+    for (int t = 0; t < nT; ++t)
+        for (int e = 0; e < 3; ++e) et.push_back({ekey(s.tri[t][e], s.tri[t][(e + 1) % 3]), t});
+    sortPar(et, nThreads); // (edge, triangle) unique: a triangle with a repeated node gives identical elements
+    blProf().lap("REGIONS: chk edge sort");
+    std::vector<std::array<int, 3>> nb(nT, {-1, -1, -1}); // neighbour across edge e (manifold edges only)
+    for (size_t i = 0; i < et.size();)
+    {
+        size_t j = i;
+        while (j < et.size() && et[j].first == et[i].first) ++j;
+        c.nEdges++;
+        if (j - i == 1) c.nFreeEdges++;
+        else if (j - i > 2) c.nNonManifoldEdges++;
+        else
+        {
+            const int t0 = et[i].second, t1 = et[i + 1].second;
+            const int a = int(et[i].first >> 32), b = int(et[i].first & 0xffffffffu);
+            for (int tt : {t0, t1})
+                for (int e = 0; e < 3; ++e)
+                    if (ekey(s.tri[tt][e], s.tri[tt][(e + 1) % 3]) == ekey(a, b)) nb[tt][e] = tt == t0 ? t1 : t0;
+        }
+        i = j;
+    }
+    blProf().lap("REGIONS: chk edge scan");
+    c.closed = c.nFreeEdges == 0;
+    // consistent orientation per shell (flood over manifold edges), then the sign from the nesting of the shells
+    std::vector<int> shell(nT, -1);
+    std::vector<std::vector<int>> shells;
+    for (int t0 = 0; t0 < nT; ++t0)
+    {
+        if (shell[t0] >= 0) continue;
+        const int id = int(shells.size());
+        shells.emplace_back();
+        std::vector<int> stack{t0};
+        shell[t0] = id;
+        while (!stack.empty())
+        {
+            const int t = stack.back();
+            stack.pop_back();
+            shells[id].push_back(t);
+            for (int e = 0; e < 3; ++e)
+            {
+                const int u = nb[t][e];
+                if (u < 0) continue;
+                const int a = s.tri[t][e], b = s.tri[t][(e + 1) % 3];
+                bool same = false; // does u traverse the edge in the same direction a -> b? then it is inconsistent
+                for (int f = 0; f < 3; ++f) same = same || (s.tri[u][f] == a && s.tri[u][(f + 1) % 3] == b);
+                if (shell[u] < 0)
+                {
+                    if (same) std::swap(s.tri[u][1], s.tri[u][2]), std::swap(nb[u][0], nb[u][2]), c.nFlipped++;
+                    shell[u] = id;
+                    stack.push_back(u);
+                }
+                else if (same) c.orientable = false;
+            }
+        }
+    }
+    blProf().lap("REGIONS: chk orientation flood");
+    c.nShells = int(shells.size());
+    auto signedVol = [&](const std::vector<int>& ts) {
+        double v = 0;
+        for (int t : ts) v += dot(s.x[s.tri[t][0]], cross(s.x[s.tri[t][1]], s.x[s.tri[t][2]])) / 6.0;
+        return v;
+    };
+    std::vector<int> depth(shells.size(), 0);
+    if (shells.size() > 1 && c.closed)
+    {
+        const V3 dir{0.5377, 0.7231, 0.4337};
+        for (size_t a = 0; a < shells.size(); ++a)
+        {
+            const V3 o = s.x[s.tri[shells[a][0]][0]];
+            for (size_t b = 0; b < shells.size(); ++b)
+            {
+                if (a == b) continue;
+                int hits = 0;
+                for (int t : shells[b]) hits += rayTriangle(o, dir, s.x[s.tri[t][0]], s.x[s.tri[t][1]], s.x[s.tri[t][2]], 0.0) >= 0;
+                depth[a] += hits & 1;
+            }
+        }
+    }
+    for (size_t a = 0; a < shells.size(); ++a)
+    {
+        double v = signedVol(shells[a]);
+        const bool inner = depth[a] & 1;
+        c.nInnerShells += inner;
+        if ((v < 0) != inner) // outer shells: positive volume when oriented outward; hole shells: negative
+        {
+            for (int t : shells[a]) std::swap(s.tri[t][1], s.tri[t][2]);
+            c.nFlipped += long(shells[a].size());
+            v = -v;
+        }
+        c.volume += v;
+    }
+    // "flipped" counts relative to the input; when more than half were flipped the input was simply inward oriented
+    return c;
+}
+
+// ---- repair of degenerate surface triangles (runs only when checkSurface found some)
+// CAD micro-edges far below the mesh resolution (e.g. a 0.05 mm curve split in two segments at a wing / pylon
+// junction with minSize 114 mm) leave flat "cap" triangles whose altitude is below mergeTol: the apex lies on the
+// opposite edge.  The repair collapses the shortest admissible edge of such a triangle: its two end nodes become
+// one node at the position of the kept end, the two triangles on that edge disappear, every other triangle keeps
+// its CAD face and patch.  It is a topological edit of a few nodes; nothing is projected or smoothed.
+//
+// A collapse b -> a (b removed, a kept) is accepted only if ALL of these hold (otherwise the next candidate is
+// tried; if a degenerate triangle has no admissible collapse nothing is changed and the caller keeps its error):
+//   - length |ab| <= maxLen (the caller passes 1e-3 x minSize: the geometry moves by at most that much);
+//   - CAD classification: b is not a CAD vertex (dim 0); b on curve C: ab is a mesh edge of C and a lies on C or on
+//     a CAD vertex (b slides along its own curve); b on face F: a is in the closure of F (all triangles of b on F);
+//   - link condition: a and b have exactly the two apex nodes of the triangles on ab as common neighbours, and both
+//     apexes keep at least three neighbours (the surface stays a closed 2-manifold, no duplicate triangle);
+//   - every triangle that moves from b to a keeps its orientation (unit normals: dot >= minNormalDot = 0.5, i.e. it
+//     turns by less than 60 degrees) and is not degenerate afterwards;
+//   - curve edges stay consistent: the curve edges of b become edges of a without creating a duplicate, and around a
+//     every edge between two different CAD faces is a curve edge and every curve edge is a manifold mesh edge.
+// A "cap" whose three edges are all longer than maxLen (needle-free sliver) would need an edge flip; it is NOT
+// repaired here: the triangle stays and the caller's error is kept.
+struct CurveEdge
+{
+    int a = -1, b = -1, curve = -1; // surface nodes of one mesh edge (line element) of a CAD curve
+};
+struct DegenerateRepair
+{
+    bool ok = false;                        // every degenerate triangle was removed
+    std::string why;                        // !ok: the first triangle that could not be repaired and the reason
+    long nDegenerate = 0, nRemovedTris = 0; // degenerate triangles found; triangles removed by the collapses
+    std::vector<std::pair<int, int>> merged; // (removed node b, kept node a) per collapse, in the order applied
+    double maxEdge = 0;                     // longest collapsed edge = largest node displacement
+    std::set<int> faces;                    // CAD faces of the degenerate and of the removed triangles
+    std::vector<V3> where;                  // position of every collapse (kept node)
+    Surface out;                            // the repaired surface: same node indices (removed nodes unused)
+    std::vector<CurveEdge> outCurves;       // the curve edges of the repaired surface
+};
+inline bool triDegenerate(const Surface& s, const std::array<int, 3>& q, double mergeTol) // same test as checkSurface
+{
+    const V3 a = s.x[q[0]], b = s.x[q[1]], d = s.x[q[2]];
+    const double l0 = norm(b - a), l1 = norm(d - b), l2 = norm(a - d), lmax = std::max({l0, l1, l2});
+    const double A = 0.5 * norm(cross(b - a, d - a));
+    const bool rep = q[0] == q[1] || q[1] == q[2] || q[0] == q[2];
+    return rep || !(lmax > 0) || !std::isfinite(A) || 2 * A / std::max(lmax, 1e-300) <= mergeTol;
+}
+inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::vector<CurveEdge>& curves, double mergeTol, double maxLen)
+{
+    const double minNormalDot = 0.5;
+    DegenerateRepair R;
+    R.out = s;
+    R.outCurves = curves;
+    Surface& m = R.out;
+    const int nN = int(m.x.size()), nT = int(m.tri.size());
+    std::vector<char> alive(size_t(nT), 1);
+    std::vector<std::vector<int>> nTris{size_t(nN)}; // alive triangles of every node
+    for (int t = 0; t < nT; ++t)
+        for (int v : m.tri[t]) nTris[size_t(v)].push_back(t);
+    std::map<uint64_t, int> curveOf; // curve edge -> index into R.outCurves
+    for (size_t i = 0; i < curves.size(); ++i)
+        if (!curveOf.emplace(ekey(curves[i].a, curves[i].b), int(i)).second)
+        {
+            R.why = "a mesh edge belongs to two CAD curves";
+            return R;
+        }
+    std::vector<std::vector<int>> nCurves{size_t(nN)}; // curve edges of every node
+    for (size_t i = 0; i < curves.size(); ++i) nCurves[size_t(curves[i].a)].push_back(int(i)), nCurves[size_t(curves[i].b)].push_back(int(i));
+    auto neighbours = [&](int v) {
+        std::set<int> r;
+        for (int t : nTris[size_t(v)])
+            for (int w : m.tri[t])
+                if (w != v) r.insert(w);
+        return r;
+    };
+    auto unitNormal = [&](const std::array<int, 3>& q) {
+        const V3 n = cross(m.x[q[1]] - m.x[q[0]], m.x[q[2]] - m.x[q[0]]);
+        const double l = norm(n);
+        return l > 0 ? (1.0 / l) * n : V3{};
+    };
+    // the collapse b -> a if it is admissible ("" ) or the reason why not
+    auto admissible = [&](int b, int a) -> std::string {
+        if (m.nodeDim[b] == 0) return "both ends are CAD vertices";
+        const auto ce = curveOf.find(ekey(a, b));
+        if (m.nodeDim[b] == 1)
+        {
+            if (ce == curveOf.end() || R.outCurves[size_t(ce->second)].curve != m.nodeTag[b]) return "the edge is not a mesh edge of the node's CAD curve";
+            if (m.nodeDim[a] == 2 || (m.nodeDim[a] == 1 && m.nodeTag[a] != m.nodeTag[b])) return "the kept node is not on the same CAD curve";
+            if (nCurves[size_t(b)].size() != 2) return "the curve node does not have exactly two curve edges";
+        }
+        else
+        {
+            if (!nCurves[size_t(b)].empty()) return "a face node with curve edges";
+            if (m.nodeDim[a] == 2 && m.nodeTag[a] != m.nodeTag[b]) return "the kept node is inside another CAD face";
+            for (int t : nTris[size_t(b)])
+                if (m.triFace[t] != m.nodeTag[b]) return "the face node has triangles of another CAD face";
+        }
+        std::vector<int> both, moving; // triangles on the edge ab; triangles that move from b to a
+        for (int t : nTris[size_t(b)])
+        {
+            const auto& q = m.tri[t];
+            (q[0] == a || q[1] == a || q[2] == a ? both : moving).push_back(t);
+        }
+        if (both.size() != 2) return "the edge is not shared by exactly two triangles";
+        int apex[2];
+        for (int k = 0; k < 2; ++k)
+            for (int w : m.tri[both[size_t(k)]])
+                if (w != a && w != b) apex[k] = w;
+        if (apex[0] == apex[1]) return "both triangles on the edge have the same apex";
+        std::set<int> na = neighbours(a), nb = neighbours(b), common;
+        for (int w : nb)
+            if (na.count(w)) common.insert(w);
+        if (common != std::set<int>{apex[0], apex[1]}) return "link condition violated (the collapse would make the surface non-manifold)";
+        for (int k = 0; k < 2; ++k)
+            if (neighbours(apex[k]).size() <= 3) return "an apex node would keep only two neighbours";
+        // the area-weighted normal of the fan of b: reference for a triangle that is degenerate before the collapse
+        V3 fan{};
+        for (int t : moving)
+        {
+            const auto& q = m.tri[t];
+            fan = fan + cross(m.x[q[1]] - m.x[q[0]], m.x[q[2]] - m.x[q[0]]);
+        }
+        for (int t : moving)
+        {
+            std::array<int, 3> q = m.tri[t];
+            const V3 n0 = unitNormal(q);
+            const bool deg0 = triDegenerate(m, q, mergeTol);
+            for (int& v : q)
+                if (v == b) v = a;
+            if (triDegenerate(m, q, mergeTol)) return "a neighbouring triangle would become degenerate";
+            const V3 n1 = unitNormal(q);
+            if (!deg0 ? dot(n0, n1) < minNormalDot : !(dot(fan, n1) > 0)) return "a neighbouring triangle would turn by 60 degrees or more";
+        }
+        // curve edges: (b, x) -> (a, x) must not duplicate an existing curve edge
+        for (int i : nCurves[size_t(b)])
+        {
+            const CurveEdge& c = R.outCurves[size_t(i)];
+            const int x = c.a == b ? c.b : c.a;
+            if (x != a && curveOf.count(ekey(a, x))) return "two curve edges would coincide";
+        }
+        // simulated fan of a after the collapse: every edge (a, y) separating two CAD faces is a curve edge, every
+        // curve edge of a is an edge of exactly two triangles
+        std::map<int, std::vector<int>> edgeFaces; // y -> CAD faces of the triangles on (a, y)
+        auto addTri = [&](std::array<int, 3> q, int face) {
+            for (int& v : q)
+                if (v == b) v = a;
+            for (int w : q)
+                if (w != a) edgeFaces[w].push_back(face);
+        };
+        for (int t : nTris[size_t(a)])
+            if (std::find(both.begin(), both.end(), t) == both.end()) addTri(m.tri[t], m.triFace[t]);
+        for (int t : moving) addTri(m.tri[t], m.triFace[t]);
+        std::set<int> curveNb; // curve neighbours of a after the collapse
+        for (int i : nCurves[size_t(a)])
+        {
+            const CurveEdge& c = R.outCurves[size_t(i)];
+            const int y = c.a == a ? c.b : c.a;
+            if (y != b) curveNb.insert(y);
+        }
+        for (int i : nCurves[size_t(b)])
+        {
+            const CurveEdge& c = R.outCurves[size_t(i)];
+            const int y = c.a == b ? c.b : c.a;
+            if (y != a) curveNb.insert(y);
+        }
+        for (auto& [y, f] : edgeFaces)
+        {
+            if (f.size() != 2) return "an edge of the kept node would not be shared by exactly two triangles";
+            if (f[0] != f[1] && !curveNb.count(y)) return "an edge between two CAD faces would not be a curve edge";
+        }
+        for (int y : curveNb)
+            if (!edgeFaces.count(y)) return "a curve edge would not be an edge of the surface";
+        return "";
+    };
+    auto collapse = [&](int b, int a) {
+        std::vector<int> keep;
+        for (int t : nTris[size_t(b)])
+        {
+            auto& q = m.tri[t];
+            if (q[0] == a || q[1] == a || q[2] == a)
+            {
+                alive[size_t(t)] = 0, R.nRemovedTris++, R.faces.insert(m.triFace[t]);
+                for (int v : q)
+                    if (v != b)
+                    {
+                        auto& l = nTris[size_t(v)];
+                        l.erase(std::find(l.begin(), l.end(), t));
+                    }
+                continue;
+            }
+            for (int& v : q)
+                if (v == b) v = a;
+            nTris[size_t(a)].push_back(t);
+        }
+        nTris[size_t(b)].clear();
+        std::sort(nTris[size_t(a)].begin(), nTris[size_t(a)].end());
+        for (int i : nCurves[size_t(b)])
+        {
+            CurveEdge& c = R.outCurves[size_t(i)];
+            curveOf.erase(ekey(c.a, c.b));
+            if ((c.a == b ? c.b : c.a) == a) // the collapsed edge itself
+            {
+                auto& l = nCurves[size_t(a)];
+                l.erase(std::find(l.begin(), l.end(), i));
+                c.a = c.b = -1;
+                continue;
+            }
+            (c.a == b ? c.a : c.b) = a;
+            curveOf[ekey(c.a, c.b)] = i;
+            nCurves[size_t(a)].push_back(i);
+        }
+        nCurves[size_t(b)].clear();
+        R.merged.push_back({b, a});
+        R.maxEdge = std::max(R.maxEdge, norm(m.x[b] - m.x[a]));
+        R.where.push_back(m.x[a]);
+    };
+    std::vector<int> deg;
+    for (int t = 0; t < nT; ++t)
+        if (triDegenerate(m, m.tri[t], mergeTol)) deg.push_back(t), R.faces.insert(m.triFace[t]);
+    R.nDegenerate = long(deg.size());
+    for (int t : deg)
+    {
+        if (!alive[size_t(t)] || !triDegenerate(m, m.tri[t], mergeTol)) continue; // removed / repaired by an earlier collapse
+        const auto q = m.tri[t];
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "triangle %d (CAD face %d, at (%.6g, %.6g, %.6g)): ", t, m.triFace[t], m.x[q[0]].x, m.x[q[0]].y, m.x[q[0]].z);
+        if (q[0] == q[1] || q[1] == q[2] || q[0] == q[2])
+        {
+            R.why = std::string(buf) + "repeated node";
+            return R;
+        }
+        std::array<std::pair<double, int>, 3> el; // edges by length (ties: edge index)
+        for (int e = 0; e < 3; ++e) el[size_t(e)] = {norm(m.x[q[(e + 1) % 3]] - m.x[q[e]]), e};
+        std::sort(el.begin(), el.end());
+        std::string why;
+        bool done = false;
+        for (auto& [len, e] : el)
+        {
+            if (len > maxLen)
+            {
+                if (why.empty()) why = "no edge is short enough to collapse (an edge flip would be needed)";
+                break;
+            }
+            const int p = q[e], r = q[(e + 1) % 3];
+            // remove the node of the higher CAD dimension (a face node before a curve node; CAD vertices stay); equal
+            // dimensions: the node of the higher index first (deterministic)
+            const bool rFirst = m.nodeDim[r] != m.nodeDim[p] ? m.nodeDim[r] > m.nodeDim[p] : r > p;
+            for (int k = 0; k < 2 && !done; ++k)
+            {
+                const int b = (k == 0) == rFirst ? r : p, a = b == r ? p : r;
+                const std::string w = admissible(b, a);
+                if (w.empty()) collapse(b, a), done = true;
+                else if (why.empty()) why = w;
+            }
+            if (done) break;
+        }
+        if (!done)
+        {
+            R.why = buf + why;
+            return R;
+        }
+    }
+    // the repaired surface: alive triangles only, every one of them non-degenerate
+    Surface o;
+    o.x = m.x, o.nodeDim = m.nodeDim, o.nodeTag = m.nodeTag;
+    for (int t = 0; t < nT; ++t)
+        if (alive[size_t(t)])
+        {
+            if (triDegenerate(m, m.tri[t], mergeTol))
+            {
+                R.why = "a degenerate triangle is left after the collapses";
+                return R;
+            }
+            o.tri.push_back(m.tri[t]), o.triFace.push_back(m.triFace[t]);
+            if (size_t(t) < m.triPatch.size()) o.triPatch.push_back(m.triPatch[t]);
+            if (size_t(t) < m.triBL.size()) o.triBL.push_back(m.triBL[t]);
+        }
+    R.out = std::move(o);
+    R.outCurves.erase(std::remove_if(R.outCurves.begin(), R.outCurves.end(), [](const CurveEdge& c) { return c.a < 0; }), R.outCurves.end());
+    R.ok = true;
+    return R;
+}
+
+// ---------------------------------------------------------------------------------------------------- parameters
+enum class Mode
+{
+    FirstHeight, // h_1 given directly (uniform first height)
+    AspectRatio, // h_1 = L_b / A_1 (L_b: local base size of section 15)
+    Transition,  // polyMesher 'transition <ratio>': last layer = ratio x L_b
+    LastRatio    // Fluent 'last-ratio': h_1 given (firstH), last layer = ratio x L_b, growth per column (opt-in)
+};
+inline const char* modeName(Mode m)
+{
+    return m == Mode::FirstHeight ? "firstHeight" : m == Mode::AspectRatio ? "aspectRatio" : m == Mode::LastRatio ? "lastRatio" : "transition";
+}
+
+struct Params
+{
+    int N = 0;
+    double growth = 1.2;
+    Mode mode = Mode::Transition;
+    double value = 0.272;          // first height (length) | A_1 (ratio) | transition ratio
+    double firstH = -1;            // LastRatio: the given first height h_1 (length)
+    bool perFaceSize = false;      // 'layerThickness face': L_b replaced by the median L_b of the node's CAD face(s)
+    // --- implementation choices, all explicit and recorded
+    double groupAngleDeg = 30;     // theta of the normal-group formation [16] (degrees)
+    int smoothIter = 10;           // sweeps of the direction smoothing (0 = off)
+    double smoothWeight = 0.5;     // weight of the neighbour mean in one sweep (ratio)
+    double maxTiltDeg = 40;        // largest tilt the smoothing may give a column against its wall candidate (degrees)
+    bool concaveOffset = false;    // concave wall edges: column length T / q, so that the layer top stays an offset
+                                   // of both walls (corner treatment; not the [17] option)
+    bool offsetCorrection = false; // [17] h_new = h_old / (n_ref . n_new) after the direction change (default off)
+    double correctionMinDot = 0.5; // the division of [17] is done only for dots >= this ("safely positive")
+    double terminateAngleDeg = 75; // a column whose direction deviates more than this from an incident wall-face
+                                   // normal is not built (local termination; the layers ramp down towards it)
+    double gapClearance = -1;      // c of [18] as a length; < 0: c = gapClearanceRel x L_b of the node
+    double gapClearanceRel = 0.5;
+    double heightFloor = -1;       // h_floor of [18] as a length; < 0: h_floor = heightFloorRel x requested height
+    double heightFloorRel = 0.05;
+    int keepFirstHeight = 0;       // [18] 1: keep the requested first offset, squeeze the rest; 2: keep it, lower the growth, then stair
+    bool stairTermination = false; // true: where the floor stops the compression only the upper layers are dropped
+                                   // (stair); false: the column is terminated completely and its neighbours ramp
+                                   // down to it (the dual layer cells of a stair are flat slivers)
+    double rampSlope = 0.3;        // largest change of the total thickness per unit wall distance next to a
+                                   // compressed / terminated column (ratio)
+    // 'layerThicknessSmooth <s> [up <f>]' (v29, off by default): the requested total thickness becomes a field with
+    // |dT/ds| <= s along the wall (s: dimensionless slope, ds: wall path between neighbouring columns).  Lower
+    // envelope T_i = min_j (T_j + s d_ij) (only thins); with up f > 1 first the upper envelope max_j (T_j - s d_ij),
+    // capped at f x the local request, then the lower envelope.  The ramp of the local restrictions (gap, validity
+    // rounds) then uses min(rampSlope, s), so the restricted field stays inside the same slope.
+    double thickSmoothSlope = 0;   // 0: off
+    double thickSmoothUp = 1;      // largest raise factor of the upper envelope (1: only thinning)
+    // 'layerNarrowEdges <lambda>' (v29, off by default): sharp-edge columns (several normal groups) that see further
+    // normal groups within rho = lambda x max(L_b, T) along the wall (a second sharp edge closer than the layer is
+    // thick: chamfer, narrow strip) take one common direction, the normalised sum of all group normals seen there.
+    // The columns of such a strip become parallel instead of converging (concave) / diverging (convex).
+    double narrowEdgeFactor = 0;   // 0: off
+    bool regularise = true;        // [11.4] midpoint candidate with rollback
+    int sideRings = 8;             // rings of non-BL surface nodes that follow the BL top at a BL / non-BL junction
+    int maxRounds = 12;            // validity rounds (thin / terminate the columns of failing prisms)
+    // prediction of the polygonal layer cells (the surface dual of the prisms) before any tet exists
+    bool checkCells = true;
+    double featureAngleDeg = 40;   // feature angle of the surface dual (the mesher's featureAngle)
+    double maxNonOrthoDeg = 70;    // quality limits the layer cells are checked against (the mesher's limits)
+    double maxSkewness = 4;
+    double splitAngleDeg = 215;    // fluid angle above which the mesher splits the cell on a sharp solid edge
+    // execution only (never changes the result): threads of the parallel loops
+    int threads = 1;
+};
+
+// reasons for a column being thinner than requested (bit flags; a column can have several)
+enum Reason : unsigned
+{
+    R_Gap = 1u << 0,           // [18] compression: T_sum > D_available
+    R_GapNoRoom = 1u << 1,     // [18] D_available <= 0
+    R_Floor = 1u << 2,         // the height floor decided a height / forced a termination
+    R_FirstKept = 1u << 3,     // keep-first-height protected h_1 against a compression (conflict recorded)
+    R_FirstConflict = 1u << 4, // the protected first height alone exceeds the allowed total
+    R_Ramp = 1u << 5,          // thickness ramp next to a compressed / terminated column
+    R_SharpEdge = 1u << 6,     // direction deviates more than terminateAngle from an incident face normal
+    R_NoDirection = 1u << 7,   // no direction with positive compatibility (opposing normals / split fan)
+    R_JunctionCorner = 1u << 8,  // node shared with three or more differently oriented non-BL boundaries
+    R_JunctionTangent = 1u << 9, // the adjacent non-BL boundary leaves no direction to slide along
+    R_InvalidPrism = 1u << 10,   // a prism of the column had a non-positive corner volume
+    R_Intersection = 1u << 11,   // the BL top front intersected another part of the core boundary
+    R_SideMesh = 1u << 12,       // the adjacent non-BL surface mesh could not follow the BL top
+    R_GapVerify = 1u << 13,      // the fit was violated again after compression (floor / protection): re-fitted
+    R_CellQuality = 1u << 14,    // a polygonal layer cell of the column would be invalid or beyond the quality limits
+    R_Pinch = 1u << 15           // most neighbours are terminated: terminated too (regular pinch-out region)
+};
+inline std::string reasonText(unsigned r)
+{
+    static const char* names[] = {"gap",          "gap-no-room",     "floor",            "first-height-kept", "first-height-conflict",
+                                  "ramp",         "sharp-edge",      "no-direction",     "junction-corner",   "junction-tangent",
+                                  "invalid-prism", "intersection",   "side-mesh",        "gap-refit",         "cell-quality",
+                                  "pinch-region"};
+    std::string s;
+    for (int i = 0; i < 16; ++i)
+        if (r & (1u << i)) s += (s.empty() ? "" : "+") + std::string(names[i]);
+    return s.empty() ? "none" : s;
+}
+constexpr int kNumReasons = 16;
+
+struct Column
+{
+    int node = -1;
+    std::vector<int> patches;  // wall patches of the incident BL triangles
+    blm::BaseSize base;        // L_b, m, nFaces, general / low-valence branch
+    double LbUsed = 0;         // base size used for the heights (= base.Lb unless perFaceSize)
+    std::vector<double> hReq;  // requested heights (ideal profile)
+    std::vector<double> h;     // achieved wall-normal heights before the path factor (0 for terminated layers)
+    int n = 0;                 // achieved number of layers
+    double allowed = 1e300;    // allowed total thickness (1e300: unrestricted)
+    unsigned reasons = 0;
+    // directions
+    blm::Direction cand;       // candidate of [16] at the wall (before smoothing / constraints)
+    V3 dir;                    // marching direction after smoothing and constraints (unit)
+    double q = -1;             // compatibility of dir with the incident wall-face normals
+    double smoothTurnDeg = 0;  // angle between cand.d and dir
+    double pathFactor = 1;     // path length = pathFactor x height ([17] correction or junction constraint)
+    bool corrected = false;    // [17] applied
+    bool correctionUnsafe = false; // [17] requested but the dot product was not safely positive: not applied
+    int edgeKind = 0;          // several normal groups: 1 concave edge / corner, 2 convex, 3 mixed (saddle); 0: one group
+    int junction = 0;          // number of non-BL boundary directions at the node (0: wall interior)
+    bool joint = false;        // layerNarrowEdges: common direction of nearby sharp edges (kept by the smoothing)
+    double Tsmooth = 0;        // layerThicknessSmooth: requested total before the smoothing (0: not applied)
+    std::vector<int> slideFaces[2]; // CAD faces the column slides on
+    // gap record [18]
+    int oppTri = -1;           // selected opposite face
+    double D = -1, c = 0, Tself = 0, Topp = 0, s = 1;
+    int oppNodes[3] = {-1, -1, -1};
+    std::vector<int> oppNodeList; // nodes of the selected opposite face(s): the opposite demand is the largest over them
+    blm::GapBranch gap = blm::GapBranch::Fits;
+    int nRegularised = 0, nRegulariseRejected = 0;
+    // result
+    std::vector<V3> pos;       // N+1 level positions (level 0 = wall); terminated levels repeat the last position
+    double total() const
+    {
+        double t = 0;
+        for (double v : h) t += v;
+        return t;
+    }
+    double totalReq() const
+    {
+        double t = 0;
+        for (double v : hReq) t += v;
+        return t;
+    }
+};
+
+using CadProjector = std::function<bool(int dim, int tag, V3& p)>;
+
+struct Result
+{
+    bool ok = false;
+    std::string error;          // set when the stage failed: the caller must not continue
+    std::vector<Column> col;    // one per BL surface node
+    std::vector<int> colOf;     // per surface node: column index or -1
+    std::vector<V3> core;       // per surface node: position on the boundary of the core volume
+    int rounds = 0;
+    long nPrisms = 0, nPrismsDegenerate = 0; // degenerate: at least one collapsed column edge (transition prism)
+    double prismVolume = 0;
+    long nSideMoved = 0;        // non-BL surface nodes moved to follow the BL top
+    long nSmoothRejected = 0;   // direction-smoothing candidates rolled back
+    long nRegularised = 0, nRegulariseRejected = 0;
+    long nIntersections = 0, nInvalidPrisms = 0, nSideInverted = 0; // remaining after the last round (0 when ok)
+    long nBadCells = 0, nCellsChecked = 0; // predicted polygonal layer cells: failing / checked in the last round
+    double cellNonOrthoMax = 0;            // largest predicted non-orthogonality between layer cells [deg]
+    long nThickLowered = 0, nThickRaised = 0; // layerThicknessSmooth: columns whose request was lowered / raised
+    long nJoint = 0, nJointRejected = 0;      // layerNarrowEdges: columns given the common direction / candidates rejected
+    std::vector<std::string> log; // decisions in the order they were taken
+};
+
+// --------------------------------------------------------------------------------------------------- generator
+class Generator
+{
+public:
+    Generator(const Surface& s, const Params& p, CadProjector cad) : S(s), P(p), cad_(std::move(cad)) {}
+
+    Result run()
+    {
+        Result R;
+        try
+        {
+            blm::validateProfile(P.N, P.growth, "layers");
+            if (P.mode == Mode::FirstHeight) blm::validateHeight(P.value, "layers: firstHeight");
+            else if (P.mode == Mode::AspectRatio)
+            {
+                if (!std::isfinite(P.value) || P.value <= 0) throw std::invalid_argument("layers: aspectRatio must be positive and finite");
+            }
+            else blm::validateHeight(P.value, "layers: transition");
+            if (P.mode == Mode::LastRatio) blm::validateHeight(P.firstH, "layers: lastRatio first height");
+            build(R);
+        }
+        catch (const std::exception& e)
+        {
+            R.ok = false;
+            R.error = e.what();
+        }
+        return R;
+    }
+
+private:
+    const Surface& S;
+    const Params& P;
+    CadProjector cad_;
+    std::vector<int> ntStart, ntList; // node -> triangles
+    std::vector<std::vector<int>> blNbr; // per column: neighbouring columns over BL triangle edges
+
+    static double rad(double deg) { return deg * 3.14159265358979323846 / 180.0; }
+
+    void build(Result& R)
+    {
+        blProf().lap("(before build)");
+        const int nN = int(S.x.size()), nT = int(S.tri.size());
+        buildNodeTris();
+        std::vector<V3> nIn(nT);
+        for (int t = 0; t < nT; ++t) nIn[t] = S.inward(t);
+
+        // ---- columns: every node of a BL triangle
+        R.colOf.assign(nN, -1);
+        for (int t = 0; t < nT; ++t)
+            if (S.triBL[t])
+                for (int v : S.tri[t]) R.colOf[v] = 0;
+        for (int v = 0; v < nN; ++v)
+            if (R.colOf[v] == 0)
+            {
+                R.colOf[v] = int(R.col.size());
+                R.col.emplace_back();
+                R.col.back().node = v;
+            }
+            else R.colOf[v] = -1;
+        const int nC = int(R.col.size());
+        if (nC == 0) throw std::runtime_error("layers: the selected patches have no surface triangles");
+        blNbr.assign(nC, {});
+        for (int t = 0; t < nT; ++t)
+            if (S.triBL[t])
+                for (int e = 0; e < 3; ++e)
+                {
+                    const int a = R.colOf[S.tri[t][e]], b = R.colOf[S.tri[t][(e + 1) % 3]];
+                    blNbr[a].push_back(b), blNbr[b].push_back(a);
+                }
+        for (auto& l : blNbr) std::sort(l.begin(), l.end()), l.erase(std::unique(l.begin(), l.end()), l.end());
+
+        blProf().lap("columns");
+        const int nThrC = parThreads(P.threads, nC, 2000); // per-column loops: every column writes only itself
+        // ---- [15] local base size from ALL incident faces of the node (implementation choice for nodes on the
+        //      border of the BL walls: the fan includes the faces of the neighbouring boundary)
+#pragma omp parallel for num_threads(nThrC) schedule(static, 512)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            std::vector<std::array<int, 3>> inc;
+            for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i) inc.push_back(S.tri[ntList[i]]);
+            c.base = blm::localBaseSize(c.node, inc, [&](int id) { return S.x[id]; });
+            c.LbUsed = c.base.Lb;
+            for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i)
+                if (S.triBL[ntList[i]]) c.patches.push_back(S.triPatch[ntList[i]]);
+            std::sort(c.patches.begin(), c.patches.end());
+            c.patches.erase(std::unique(c.patches.begin(), c.patches.end()), c.patches.end());
+        }
+        if (P.perFaceSize) // one size per CAD face: median L_b of the face's BL nodes, nodes on face borders take the smallest
+        {
+            std::map<int, std::vector<double>> byFace;
+            for (int t = 0; t < nT; ++t)
+                if (S.triBL[t])
+                    for (int v : S.tri[t]) byFace[S.triFace[t]].push_back(R.col[R.colOf[v]].base.Lb);
+            std::map<int, double> med;
+            for (auto& [f, v] : byFace)
+            {
+                std::sort(v.begin(), v.end());
+                med[f] = v[v.size() / 2];
+            }
+            for (auto& c : R.col)
+            {
+                double m = 1e300;
+                for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i)
+                    if (S.triBL[ntList[i]]) m = std::min(m, med[S.triFace[ntList[i]]]);
+                c.LbUsed = m;
+            }
+        }
+        blProf().lap("base size L_b");
+        // ---- requested (ideal) profile of every column [3, 11.1, 11.2]
+#pragma omp parallel for num_threads(nThrC) schedule(static, 512)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            if (P.mode == Mode::LastRatio)
+            {
+                c.hReq = blm::layerHeights(P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N), P.N);
+                c.h = c.hReq, c.n = P.N;
+                continue;
+            }
+            const double h1 = P.mode == Mode::FirstHeight   ? P.value
+                              : P.mode == Mode::AspectRatio ? blm::firstHeightFromAspect(c.LbUsed, P.value)
+                                                            : blm::firstHeightFromTransition(c.LbUsed, P.value, P.growth, P.N);
+            c.hReq = blm::layerHeights(h1, P.growth, P.N);
+            c.h = c.hReq, c.n = P.N;
+        }
+        if (P.thickSmoothSlope > 0) smoothThickness(R);
+
+        blProf().lap("profile");
+        // ---- [16] direction candidates from the incident BL faces
+        const double theta = rad(P.groupAngleDeg), cosTerm = std::cos(rad(P.terminateAngleDeg));
+        std::vector<std::vector<V3>> fan(nC);                   // inward unit normals of the incident BL faces
+        std::vector<std::vector<V3>> groupDirs(nC);             // g_k of the candidate (for the [17] reference)
+#pragma omp parallel for num_threads(nThrC) schedule(dynamic, 256)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            std::vector<int> ts;
+            for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i)
+                if (S.triBL[ntList[i]]) ts.push_back(ntList[i]);
+            std::vector<std::pair<int, int>> adj;
+            for (size_t i = 0; i < ts.size(); ++i)
+                for (size_t j = i + 1; j < ts.size(); ++j)
+                {
+                    int shared = 0;
+                    for (int a : S.tri[ts[i]])
+                        for (int b : S.tri[ts[j]]) shared += a == b;
+                    if (shared >= 2) adj.push_back({int(i), int(j)});
+                }
+            for (int t : ts) fan[ci].push_back(nIn[t]);
+            c.cand = blm::candidateDirection(fan[ci], adj, theta);
+            c.dir = c.cand.d, c.q = c.cand.q;
+            const auto groups = blm::formGroups(fan[ci], adj, theta);
+            for (auto& g : groups)
+            {
+                V3 m;
+                for (int i : g) m = m + fan[ci][i];
+                bool okG;
+                m = blm::normalized(m, okG, 1e-9);
+                if (okG) groupDirs[ci].push_back(m);
+            }
+            if (groups.size() > 1 && groupDirs[ci].size() == groups.size())
+            {
+                // concave: the faces of every other group rise above the plane of a group (seen from the fluid)
+                int nPos = 0, nNeg = 0;
+                for (size_t k = 0; k < groups.size(); ++k)
+                    for (size_t l = 0; l < groups.size(); ++l)
+                    {
+                        if (k == l) continue;
+                        double sc = 0;
+                        for (int i : groups[l])
+                        {
+                            const auto& q = S.tri[ts[i]];
+                            const V3 e = (1.0 / 3.0) * (S.x[q[0]] + S.x[q[1]] + S.x[q[2]]) - S.x[c.node];
+                            sc += dot(e, groupDirs[ci][k]) / (norm(e) + 1e-300);
+                        }
+                        sc /= double(groups[l].size());
+                        nPos += sc > 0.02, nNeg += sc < -0.02;
+                    }
+                c.edgeKind = nPos && !nNeg ? 1 : nNeg && !nPos ? 2 : 3;
+            }
+            if (c.cand.method == blm::DirMethod::None) terminate(c, R_NoDirection);
+        }
+        blProf().lap("direction candidates");
+        // ---- junctions with non-BL boundaries: the column must stay ON the adjacent boundary
+        std::vector<std::vector<V3>> slideN(nC); // unit normals of the constraint surfaces (1 or 2)
+#pragma omp parallel for num_threads(nThrC) schedule(dynamic, 256)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            std::vector<V3> cl;           // cluster directions (first member decides membership)
+            std::vector<V3> clSum;
+            std::vector<std::vector<int>> clFaces;
+            for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i)
+            {
+                const int t = ntList[i];
+                if (S.triBL[t]) continue;
+                int k = -1;
+                for (size_t j = 0; j < cl.size() && k < 0; ++j)
+                    if (dot(cl[j], nIn[t]) >= std::cos(theta)) k = int(j);
+                if (k < 0) k = int(cl.size()), cl.push_back(nIn[t]), clSum.push_back({}), clFaces.emplace_back();
+                clSum[k] = clSum[k] + nIn[t];
+                clFaces[k].push_back(S.triFace[t]);
+            }
+            c.junction = int(cl.size());
+            if (cl.empty() || c.n == 0) continue;
+            if (cl.size() >= 3)
+            {
+                terminate(c, R_JunctionCorner);
+                continue;
+            }
+            bool okN;
+            std::vector<V3> m;
+            for (auto& v : clSum) m.push_back(blm::normalized(v, okN, 1e-12));
+            V3 d = c.dir;
+            if (m.size() == 2 && norm(cross(m[0], m[1])) > 0.26)
+            {
+                V3 t = blm::normalized(cross(m[0], m[1]), okN);
+                const double a = dot(d, t);
+                if (std::abs(a) < 0.26) { terminate(c, R_JunctionTangent); continue; }
+                d = a > 0 ? t : -1.0 * t;
+            }
+            else
+            {
+                V3 mm = m[0];
+                if (m.size() == 2) mm = blm::normalized(m[0] + m[1], okN), m = {mm};
+                const V3 t = d - dot(d, mm) * mm;
+                if (norm(t) < 0.26) { terminate(c, R_JunctionTangent); continue; }
+                d = blm::normalized(t, okN);
+            }
+            slideN[ci] = m;
+            for (size_t k = 0; k < m.size() && k < 2; ++k)
+            {
+                auto& f = c.slideFaces[k];
+                f = clFaces[k];
+                if (m.size() == 1 && clFaces.size() == 2) f.insert(f.end(), clFaces[1].begin(), clFaces[1].end());
+                std::sort(f.begin(), f.end()), f.erase(std::unique(f.begin(), f.end()), f.end());
+            }
+            c.dir = d, c.q = blm::compatibility(fan[ci], d);
+        }
+        blProf().lap("junctions");
+        if (P.narrowEdgeFactor > 0) narrowEdges(R, fan, groupDirs, theta, cosTerm);
+        // ---- direction smoothing (implementation choice): candidate move with rollback.  The tangential part of the
+        //      neighbours' mean layer displacement tilts a column: next to a concave edge the columns lean away from
+        //      the edge, next to a convex edge towards it, so the squeeze / stretch of the layer top is spread over
+        //      several rings of cells.  Only wall-interior nodes with a single normal group are tilted; edge / corner
+        //      nodes (several groups) and junction nodes keep their direction.  Nothing changes on a flat wall.
+        blProf().lap("direction setup (pre-smoothing)");
+        const double tanMax = std::tan(rad(P.maxTiltDeg));
+        std::vector<V3> tilt(nC);     // tangential offset tau: d = normalize(n + tau)
+        auto dispOf = [&](int j, V3 tl) { // displacement of column j per unit ... times its requested total
+            const Column& c = R.col[j];
+            const double T = c.totalReq();
+            if (c.n == 0) return V3{};
+            if (c.junction == 0 && c.cand.nGroups == 1 && !c.joint) return T * (c.cand.d + tl);
+            return (T / std::max(c.q, 0.5)) * c.dir; // edge / corner / junction: full offset position
+        };
+        for (int it = 0; it < P.smoothIter; ++it)
+        {
+            std::vector<V3> nt(tilt);
+            int64_t nRej = 0;
+            // Jacobi sweep: reads tilt, writes nt[ci] only
+#pragma omp parallel for num_threads(nThrC) schedule(static, 512) reduction(+ : nRej)
+            for (int ci = 0; ci < nC; ++ci)
+            {
+                const Column& c = R.col[ci];
+                if (c.n == 0 || c.junction > 0 || c.cand.nGroups != 1 || c.joint) continue;
+                V3 avg;
+                int k = 0;
+                for (int j : blNbr[ci])
+                    if (R.col[j].n > 0) avg = avg + dispOf(j, tilt[j]), ++k;
+                if (!k) continue;
+                avg = (1.0 / k) * avg;
+                const V3 n = c.cand.d;
+                V3 cand = (1 - P.smoothWeight) * tilt[ci] + (P.smoothWeight / c.totalReq()) * (avg - dot(avg, n) * n);
+                cand = cand - dot(cand, n) * n;
+                const double l = norm(cand);
+                if (l > tanMax) cand = (tanMax / l) * cand;
+                // rollback when the candidate sees an incident face worse than the termination limit or clearly
+                // worse than the wall candidate does
+                bool okD;
+                const V3 d = blm::normalized(n + cand, okD, 1e-9);
+                const double qn = okD ? blm::compatibility(fan[ci], d) : -1;
+                if (!okD || qn < cosTerm || qn < 0.5 * c.cand.q) { nRej++; continue; }
+                nt[ci] = cand;
+            }
+            R.nSmoothRejected += long(nRej);
+            tilt.swap(nt);
+        }
+#pragma omp parallel for num_threads(nThrC) schedule(static, 512)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            if (c.n == 0) continue;
+            if (c.junction == 0 && c.cand.nGroups == 1 && !c.joint)
+            {
+                bool okD;
+                c.dir = blm::normalized(c.cand.d + tilt[ci], okD, 1e-9);
+            }
+            c.q = blm::compatibility(fan[ci], c.dir);
+            c.smoothTurnDeg = std::acos(std::max(-1.0, std::min(1.0, dot(c.dir, c.cand.d)))) * 180.0 / 3.14159265358979323846;
+            // local termination where the direction is (nearly) tangential to an incident wall face
+            if (c.q < cosTerm) { terminate(c, c.q <= 0 ? R_NoDirection : R_SharpEdge); continue; }
+            // path factor (path length = factor x height):
+            //  - junction with another boundary: the column is tilted into that boundary; 1/(n_ref . d) keeps the
+            //    layers parallel to the wall (projection-preserving step, the formula of [17])
+            //  - concave edge / corner between layer walls (option concaveOffset): 1/q, the layer top stays an offset
+            //    of all walls meeting there
+            //  - elsewhere: the [17] correction only when the option is on
+            double cmin = 1;
+            for (auto& g : groupDirs[ci]) cmin = std::min(cmin, dot(g, c.dir));
+            const bool corner = P.concaveOffset && c.edgeKind == 1;
+            if (c.junction > 0 || P.offsetCorrection || corner)
+            {
+                double hn;
+                if (blm::projectionPreservingHeight(1.0, V3{cmin, 0, 0}, V3{1, 0, 0}, P.correctionMinDot, hn)) c.pathFactor = hn, c.corrected = true;
+                else
+                {
+                    c.correctionUnsafe = true; // not safely positive: no division by the dot product; capped factor at corners / junctions
+                    c.pathFactor = (c.junction > 0 || corner) ? 1.0 / P.correctionMinDot : 1.0;
+                }
+            }
+        }
+
+        blProf().lap("direction smoothing");
+        // ---- search structure over the wall surface (all boundary triangles) for the opposite-face search [18]
+        std::vector<Box> tb(nT);
+#pragma omp parallel for num_threads(parThreads(P.threads, nT, 20000)) schedule(static)
+        for (int t = 0; t < nT; ++t)
+            for (int v : S.tri[t]) tb[t].add(S.x[v]);
+        Bvh wallTree;
+        wallTree.build(tb, P.threads);
+        blProf().lap("opposite face: boxes + BVH");
+        double Tglob = 0;
+        for (auto& c : R.col) Tglob = std::max(Tglob, c.totalReq());
+        auto clearance = [&](const Column& c) { return P.gapClearance >= 0 ? P.gapClearance : P.gapClearanceRel * c.base.Lb; };
+        // candidate opposite face: first face hit by the ray along the column direction that (direction filter)
+        // faces the column, (topology filter) is not incident to the node, (region filter) bounds the same fluid
+        // region (all triangles of the checked closed surface do).  D = distance from the node to the closest
+        // point of THAT face.
+#pragma omp parallel for num_threads(nThrC) schedule(dynamic, 256) // columns are independent
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            if (c.n == 0) continue;
+            c.c = clearance(c);
+            const V3 o = S.x[c.node];
+            const double tmax = 3.0 * (c.totalReq() * c.pathFactor + Tglob + c.c);
+            double best = 1e300;
+            std::vector<std::pair<double, int>> hits;
+            wallTree.ray(o, c.dir, tmax, [&](int t) {
+                const auto& q = S.tri[t];
+                if (q[0] == c.node || q[1] == c.node || q[2] == c.node) return;
+                if (dot(nIn[t], c.dir) >= 0) return;
+                const double tt = rayTriangle(o, c.dir, S.x[q[0]], S.x[q[1]], S.x[q[2]]);
+                if (tt < 0 || tt > tmax) return;
+                hits.push_back({tt, t}), best = std::min(best, tt);
+            });
+            if (hits.empty()) continue;
+            // a ray through an edge or a node of the opposite surface hits several faces at the same distance: all of
+            // them are the selected opposite face (the result must not depend on round-off or on the length unit)
+            std::sort(hits.begin(), hits.end());
+            c.D = 1e300;
+            for (auto& [tt, t] : hits)
+            {
+                if (tt > best * (1 + 1e-6)) break;
+                const auto& q = S.tri[t];
+                if (c.oppTri < 0 || t < c.oppTri) c.oppTri = t;
+                c.D = std::min(c.D, norm(closestOnTriangle(o, S.x[q[0]], S.x[q[1]], S.x[q[2]]) - o));
+                for (int k = 0; k < 3; ++k) c.oppNodeList.push_back(q[k]);
+            }
+            std::sort(c.oppNodeList.begin(), c.oppNodeList.end());
+            c.oppNodeList.erase(std::unique(c.oppNodeList.begin(), c.oppNodeList.end()), c.oppNodeList.end());
+            for (int k = 0; k < 3; ++k) c.oppNodes[k] = S.tri[c.oppTri][k];
+        }
+
+        blProf().lap("opposite face (BVH + rays)");
+        // ---- rounds: fit the columns into their allowed thickness, march, check, thin the columns of failing
+        //      prisms / intersections and repeat.  A failing configuration is never returned as a success.
+        std::vector<double> extra(nC, 1e300); // allowed totals from the validity rounds
+        std::vector<int> nHit(nC, 0);
+        for (int round = 0;; ++round)
+        {
+            R.rounds = round + 1;
+            blProf().lap("rounds: misc");
+            fitAll(R, extra);
+            blProf().lap("rounds: fitAll (gap/ramp)");
+            march(R);
+            blProf().lap("rounds: march");
+            if (P.regularise) regularise(R);
+            blProf().lap("rounds: regularise");
+            adaptSides(R);
+            blProf().lap("rounds: adaptSides");
+            std::vector<char> bad(nC, 0);
+            unsigned why = 0;
+            R.nInvalidPrisms = checkPrisms(R, bad, R_InvalidPrism, why);
+            blProf().lap("rounds: checkPrisms");
+            R.nSideInverted = checkSides(R, bad, why);
+            blProf().lap("rounds: checkSides");
+            R.nIntersections = checkIntersections(R, bad, why);
+            blProf().lap("rounds: checkIntersections");
+            R.nBadCells = P.checkCells ? checkCells(R, bad) : 0;
+            blProf().lap("rounds: checkCells");
+            long nBad = 0;
+            for (int ci = 0; ci < nC; ++ci) nBad += bad[ci];
+            char buf[256];
+            std::snprintf(buf, sizeof buf,
+                          "round %d: invalid prisms %ld, inverted side triangles %ld, front intersections %ld, layer cells failing %ld of %ld "
+                          "(largest non-orthogonality %.1f deg) -> %ld columns to thin",
+                          round + 1, R.nInvalidPrisms, R.nSideInverted, R.nIntersections, R.nBadCells, R.nCellsChecked, R.cellNonOrthoMax, nBad);
+            R.log.push_back(buf);
+            if (R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0 && R.nBadCells == 0) break;
+            if (R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0 && (round + 1 >= P.maxRounds || nBad == 0))
+            {
+                // only quality predictions remain: the layers are valid prisms; the cells are reported, not hidden
+                std::snprintf(buf, sizeof buf, "WARNING: %ld layer cells are predicted beyond the quality limits after %d rounds (reported again on the final mesh)",
+                              R.nBadCells, round + 1);
+                R.log.push_back(buf);
+                break;
+            }
+            if (round + 1 >= P.maxRounds || nBad == 0)
+            {
+                std::snprintf(buf, sizeof buf,
+                              "boundary-layer stage failed: after %d validity rounds %ld invalid prisms, %ld inverted side triangles and "
+                              "%ld intersections of the layer front remain",
+                              round + 1, R.nInvalidPrisms, R.nSideInverted, R.nIntersections);
+                throw std::runtime_error(buf);
+            }
+            for (int ci = 0; ci < nC; ++ci)
+            {
+                if (!bad[ci]) continue;
+                Column& c = R.col[ci];
+                ++nHit[ci];
+                // thin to 60 % of the current thickness; from the fourth hit on the column is terminated
+                const double cur = c.total();
+                extra[ci] = nHit[ci] >= 4 ? 0.0 : 0.6 * std::min(cur, extra[ci]);
+                c.reasons |= bad[ci] == 1 ? R_InvalidPrism : bad[ci] == 2 ? R_SideMesh : bad[ci] == 3 ? R_Intersection : R_CellQuality;
+            }
+        }
+        blProf().lap("rounds: misc");
+        // statistics of the prisms
+        for (int t = 0; t < nT; ++t)
+        {
+            if (!S.triBL[t]) continue;
+            const Column* c[3] = {&R.col[R.colOf[S.tri[t][0]]], &R.col[R.colOf[S.tri[t][1]]], &R.col[R.colOf[S.tri[t][2]]]};
+            for (int k = 1; k <= P.N; ++k)
+            {
+                int nz = 0;
+                for (auto* cc : c) nz += cc->n >= k;
+                if (!nz) continue;
+                R.nPrisms++, R.nPrismsDegenerate += nz < 3;
+                // volume of the (possibly degenerate) prism between levels k-1 and k: three tets
+                const V3 a0 = c[0]->pos[k - 1], b0 = c[1]->pos[k - 1], c0 = c[2]->pos[k - 1];
+                const V3 a1 = c[0]->pos[k], b1 = c[1]->pos[k], c1 = c[2]->pos[k];
+                auto tv = [](V3 p, V3 q, V3 r, V3 s2) { return dot(cross(q - p, r - p), s2 - p) / 6.0; };
+                R.prismVolume += -(tv(a0, b0, c0, a1) + tv(b0, c0, a1, b1) + tv(c0, a1, b1, c1));
+            }
+        }
+        blProf().lap("prism statistics");
+        R.ok = true;
+    }
+
+    void terminate(Column& c, unsigned reason)
+    {
+        c.n = 0, c.allowed = 0, c.reasons |= reason;
+        std::fill(c.h.begin(), c.h.end(), 0.0);
+    }
+
+    // layerThicknessSmooth: Lipschitz envelope(s) of the requested totals over the wall graph (serial, ordered sets:
+    // deterministic).  The profile of a column keeps its shape (growth); all heights are scaled by T_new / T_old.
+    void smoothThickness(Result& R)
+    {
+        const int nC = int(R.col.size());
+        const double s = P.thickSmoothSlope;
+        std::vector<double> T0(nC), T(nC);
+        for (int i = 0; i < nC; ++i) T0[i] = T[i] = R.col[i].totalReq();
+        auto dist = [&](int a, int b) { return norm(S.x[R.col[a].node] - S.x[R.col[b].node]); };
+        if (P.thickSmoothUp > 1)
+        {
+            // upper envelope: T_i >= T_j - s d_ij (thick regions reach into thin ones), at most up x the own request
+            std::set<std::pair<double, int>> open; // ordered by -T
+            for (int i = 0; i < nC; ++i) open.insert({-T[i], i});
+            while (!open.empty())
+            {
+                const auto [mv, i] = *open.begin();
+                open.erase(open.begin());
+                if (-mv < T[i]) continue;
+                for (int j : blNbr[i])
+                {
+                    const double v = std::min(T[i] - s * dist(i, j), P.thickSmoothUp * T0[j]);
+                    if (v > T[j] * (1 + 1e-12)) open.erase({-T[j], j}), T[j] = v, open.insert({-v, j});
+                }
+            }
+        }
+        // lower envelope: T_i <= T_j + s d_ij
+        std::set<std::pair<double, int>> open;
+        for (int i = 0; i < nC; ++i) open.insert({T[i], i});
+        while (!open.empty())
+        {
+            const auto [v0, i] = *open.begin();
+            open.erase(open.begin());
+            if (v0 > T[i]) continue;
+            for (int j : blNbr[i])
+            {
+                const double v = T[i] + s * dist(i, j);
+                if (v < T[j] * (1 - 1e-12)) open.erase({T[j], j}), T[j] = v, open.insert({v, j});
+            }
+        }
+        for (int i = 0; i < nC; ++i)
+        {
+            Column& c = R.col[i];
+            c.Tsmooth = T0[i];
+            if (std::abs(T[i] - T0[i]) <= 1e-12 * T0[i]) continue;
+            (T[i] < T0[i] ? R.nThickLowered : R.nThickRaised)++;
+            const double f = T[i] / T0[i];
+            for (double& h : c.hReq) h *= f;
+            c.h = c.hReq;
+        }
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "thickness smoothing: slope %g, raise factor %g -> %ld columns lowered, %ld raised", s, P.thickSmoothUp,
+                      R.nThickLowered, R.nThickRaised);
+        R.log.push_back(buf);
+    }
+
+    // layerNarrowEdges: common direction of sharp-edge columns that see a further normal group within rho along the
+    // wall.  Reads the candidates of all columns (groupDirs, fan), writes only dir / q / joint of the column itself
+    // (decisions from the state before this step: order independent).
+    void narrowEdges(Result& R, const std::vector<std::vector<V3>>& fan, const std::vector<std::vector<V3>>& groupDirs, double theta,
+                     double cosTerm)
+    {
+        const int nC = int(R.col.size());
+        const double cT = std::cos(theta);
+        std::vector<V3> nd(nC);
+        std::vector<char> take(nC, 0), rej(nC, 0);
+#pragma omp parallel for num_threads(parThreads(P.threads, nC, 2000)) schedule(dynamic, 256)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            const Column& c = R.col[ci];
+            if (c.n == 0 || c.junction > 0 || c.cand.nGroups < 2 || groupDirs[ci].size() < 2) continue;
+            const double rho = P.narrowEdgeFactor * std::max(c.LbUsed, c.totalReq());
+            const V3 o = S.x[c.node];
+            // breadth-first walk over the BL neighbours inside the ball of radius rho (sorted lists: fixed order)
+            std::vector<int> q{ci};
+            std::set<int> seen{ci};
+            std::vector<V3> cl, clSum;
+            auto addN = [&](V3 g) {
+                for (size_t k = 0; k < cl.size(); ++k)
+                    if (dot(cl[k], g) >= cT) { clSum[k] = clSum[k] + g; return; }
+                cl.push_back(g), clSum.push_back(g);
+            };
+            for (auto& g : groupDirs[ci]) addN(g); // own groups first
+            const size_t own = cl.size();
+            for (size_t h = 0; h < q.size(); ++h)
+            {
+                const int k = q[h];
+                if (k != ci)
+                    for (auto& g : groupDirs[k]) addN(g);
+                for (int j : blNbr[k])
+                    if (!seen.count(j) && norm(S.x[R.col[j].node] - o) <= rho) seen.insert(j), q.push_back(j);
+            }
+            if (cl.size() <= own) continue;
+            V3 sum;
+            bool ok;
+            for (auto& v : clSum) sum = sum + blm::normalized(v, ok, 1e-12);
+            const V3 d = blm::normalized(sum, ok, 1e-9);
+            double worst = 1;
+            for (auto& v : clSum) worst = std::min(worst, dot(blm::normalized(v, ok, 1e-12), d));
+            const double qd = ok ? blm::compatibility(fan[ci], d) : -1;
+            // every wall seen must face the common direction, and the column's own faces must stay well inside the
+            // termination limit (no knife edges, no opposing walls)
+            if (!ok || worst < 0.26 || qd < std::max(cosTerm, 0.5)) { rej[ci] = 1; continue; }
+            nd[ci] = d, take[ci] = 1;
+        }
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            R.nJointRejected += rej[ci];
+            if (!take[ci]) continue;
+            Column& c = R.col[ci];
+            c.dir = nd[ci], c.q = blm::compatibility(fan[ci], nd[ci]), c.joint = true;
+            R.nJoint++;
+        }
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "narrow edges: rho = %g x max(L_b, T) -> %ld edge columns take the common direction, %ld rejected",
+                      P.narrowEdgeFactor, R.nJoint, R.nJointRejected);
+        R.log.push_back(buf);
+    }
+
+    // allowed total of every column from [18] (gap), the validity rounds and the ramp; then the column fit
+    void fitAll(Result& R, const std::vector<double>& extra)
+    {
+        const int nC = int(R.col.size());
+        std::vector<double> allowed(nC, 1e300);
+        std::vector<unsigned> cause(nC, 0);
+        auto limit = [&](int ci, double a, unsigned why) {
+            if (a < allowed[ci]) allowed[ci] = std::max(0.0, a), cause[ci] |= why;
+        };
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch)) limit(ci, 0, 0);
+            if (extra[ci] < 1e300) limit(ci, extra[ci], 0);
+        }
+        // [18]: T_self = requested total of the column (path length), T_opposite = largest requested total over
+        // the nodes of the selected opposite face (0 for a face without layers)
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            if (c.oppTri < 0 || allowed[ci] <= 0) continue;
+            c.Tself = c.totalReq() * c.pathFactor;
+            c.Topp = 0;
+            for (int nd : c.oppNodeList)
+            {
+                const int j = R.colOf[nd];
+                if (j >= 0 && !(R.col[j].reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent)))
+                    c.Topp = std::max(c.Topp, R.col[j].totalReq() * R.col[j].pathFactor);
+            }
+            const blm::Gap g = blm::gapCompression(c.D, c.c, c.Tself, c.Topp);
+            c.gap = g.branch, c.s = g.s;
+            if (g.branch == blm::GapBranch::Compress) limit(ci, g.s * c.Tself / c.pathFactor, R_Gap);
+            else if (g.branch == blm::GapBranch::NoRoom) limit(ci, 0, R_GapNoRoom);
+            else if (g.branch == blm::GapBranch::Invalid) limit(ci, 0, R_GapNoRoom);
+        }
+        // two fit / verify passes: after the fit (floor, first-height protection) the two sides may exceed the gap again
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            rampAndFit(R, allowed, cause);
+            // regular pinch-out: a column most of whose neighbours are terminated is terminated too (a wall polygon
+            // whose corners are alternately pinched and not pinched would give a cell made of separate lobes)
+            {
+                bool changed = false;
+                for (int sweep = 0; sweep < 3; ++sweep)
+                {
+                    std::vector<int> add;
+                    for (int ci = 0; ci < nC; ++ci)
+                    {
+                        if (R.col[ci].n == 0 || blNbr[ci].empty()) continue;
+                        int nt = 0;
+                        for (int j : blNbr[ci]) nt += R.col[j].n == 0;
+                        if (2 * nt > int(blNbr[ci].size())) add.push_back(ci);
+                    }
+                    if (add.empty()) break;
+                    for (int ci : add) limit(ci, 0, R_Pinch), R.col[ci].reasons |= R_Pinch;
+                    changed = true;
+                    rampAndFit(R, allowed, cause);
+                }
+                (void)changed;
+            }
+            bool again = false;
+            for (int ci = 0; ci < nC; ++ci)
+            {
+                Column& c = R.col[ci];
+                if (c.oppTri < 0 || c.n == 0) continue;
+                double topp = 0;
+                for (int nd : c.oppNodeList)
+                {
+                    const int j = R.colOf[nd];
+                    if (j >= 0) topp = std::max(topp, R.col[j].total() * R.col[j].pathFactor);
+                }
+                const double self = c.total() * c.pathFactor, avail = c.D - c.c;
+                if (self + topp > avail * (1 + 1e-9) + 1e-300)
+                {
+                    // re-fit: this side takes its share of what is available
+                    const double share = avail > 0 && self + topp > 0 ? avail * self / (self + topp) : 0.0;
+                    if (c.reasons & R_FirstConflict) continue; // protected first height: conflict recorded, checked geometrically
+                    limit(ci, share / c.pathFactor, R_GapVerify);
+                    again = true;
+                }
+            }
+            if (!again) break;
+        }
+    }
+
+    void rampAndFit(Result& R, std::vector<double>& allowed, std::vector<unsigned>& cause)
+    {
+        const int nC = int(R.col.size());
+        // ramp: next to a restricted column the total thickness may grow by rampSlope per unit wall distance
+        // (with perFaceSize all columns are sources, which blends the per-face thicknesses)
+        std::vector<double> tot(nC);
+        std::set<std::pair<double, int>> open;
+        const double rampS = P.thickSmoothSlope > 0 ? std::min(P.rampSlope, P.thickSmoothSlope) : P.rampSlope;
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            tot[ci] = std::min(R.col[ci].totalReq(), allowed[ci]);
+            if (allowed[ci] < R.col[ci].totalReq() || P.perFaceSize) open.insert({tot[ci], ci});
+        }
+        while (!open.empty())
+        {
+            const auto [tv, ci] = *open.begin();
+            open.erase(open.begin());
+            if (tv > tot[ci]) continue;
+            for (int j : blNbr[ci])
+            {
+                const double lim = tv + rampS * norm(S.x[R.col[j].node] - S.x[R.col[ci].node]);
+                if (lim < tot[j] * (1 - 1e-12))
+                {
+                    tot[j] = lim;
+                    if (lim < allowed[j]) allowed[j] = lim, cause[j] |= R_Ramp;
+                    open.insert({lim, j});
+                }
+            }
+        }
+        for (int ci = 0; ci < nC; ++ci)
+        {
+            Column& c = R.col[ci];
+            c.allowed = allowed[ci];
+            if (allowed[ci] >= c.totalReq())
+            {
+                if (!(c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent))) c.h = c.hReq, c.n = P.N;
+                continue;
+            }
+            // the height floor belongs to the gap compression of [18]; a ramp towards a thinner neighbour is a plain
+            // proportional compression (no floor), otherwise a termination would spread along the wall
+            const bool gapLimited = (cause[ci] & (R_Gap | R_GapNoRoom | R_GapVerify)) != 0;
+            auto fit = blm::fitColumn(
+                c.hReq, allowed[ci],
+                [&](int i) { return !gapLimited ? 0.0 : P.heightFloor >= 0 ? P.heightFloor : P.heightFloorRel * c.hReq[i]; }, P.keepFirstHeight);
+            if (fit.terminated && !P.stairTermination && !fit.firstConflict && P.keepFirstHeight != 2)
+            {
+                std::fill(fit.h.begin(), fit.h.end(), 0.0);
+                fit.n = 0;
+            }
+            c.h = fit.h, c.n = fit.n;
+            c.reasons |= cause[ci];
+            if (fit.floorActive || (fit.terminated && gapLimited && allowed[ci] > 0)) c.reasons |= R_Floor;
+            if (fit.firstKept) c.reasons |= R_FirstKept;
+            if (fit.firstConflict) c.reasons |= R_FirstKept | R_FirstConflict;
+        }
+    }
+
+    // [11.3] x_(i+1) = x_i + d_i n_i; junction columns are projected onto the boundary they slide on after every step
+    void march(Result& R)
+    {
+        for (auto& c : R.col)
+        {
+            c.pos.assign(P.N + 1, S.x[c.node]);
+            for (int k = 1; k <= P.N; ++k)
+            {
+                V3 p = c.pos[k - 1];
+                if (k <= c.n)
+                {
+                    p = p + (c.h[k - 1] * c.pathFactor) * c.dir;
+                    if (c.junction > 0) slideProject(c, p);
+                }
+                c.pos[k] = p;
+            }
+        }
+    }
+    void slideProject(const Column& c, V3& p) const
+    {
+        if (!cad_) return;
+        const int nS = c.slideFaces[1].empty() ? 1 : 2;
+        for (int it = 0; it < (nS == 2 ? 4 : 1); ++it)
+            for (int k = 0; k < nS; ++k)
+            {
+                V3 best = p;
+                double bd = 1e300;
+                for (int f : c.slideFaces[k])
+                {
+                    V3 q = p;
+                    if (cad_(2, f, q) && norm(q - p) < bd) bd = norm(q - p), best = q;
+                }
+                if (bd < 1e300) p = best;
+            }
+    }
+
+    // prism corner test: at every corner with a non-collapsed column edge the triple product (base x base . column)
+    // must be positive, on the lower and on the upper level
+    static bool prismOk(const V3 lo[3], const V3 up[3], double& worst)
+    {
+        // triangles are counter-clockwise seen from outside the fluid: cross(b-a, c-a) points out, columns point in
+        bool ok = true;
+        worst = 1e300;
+        const V3 nl = cross(lo[1] - lo[0], lo[2] - lo[0]), nu = cross(up[1] - up[0], up[2] - up[0]);
+        for (int i = 0; i < 3; ++i)
+        {
+            const V3 e = up[i] - lo[i];
+            const double le = norm(e);
+            if (!(le > 0)) continue;
+            const V3 a = cross(lo[(i + 1) % 3] - lo[i], lo[(i + 2) % 3] - lo[i]), b = cross(up[(i + 1) % 3] - up[i], up[(i + 2) % 3] - up[i]);
+            const double va = -dot(a, e) / (norm(a) * le + 1e-300), vb = -dot(b, e) / (norm(b) * le + 1e-300);
+            worst = std::min({worst, va, vb});
+            if (!(va > 0.02) || !(vb > 0.02)) ok = false;
+        }
+        // the upper triangle must not be flipped against the lower one
+        if (norm(nu) > 0 && norm(nl) > 0 && dot(nu, nl) <= 0) ok = false;
+        return ok;
+    }
+    long checkPrisms(Result& R, std::vector<char>& bad, unsigned, unsigned& why) const
+    {
+        long nBad = 0;
+        const int nT = int(S.tri.size());
+        std::vector<char> fail(nT, 0); // per-triangle test in parallel (read only), the marking below in the serial order
+#pragma omp parallel for num_threads(parThreads(P.threads, nT, 5000)) schedule(static, 1024)
+        for (int t = 0; t < nT; ++t)
+        {
+            if (!S.triBL[t]) continue;
+            const int ci[3] = {R.colOf[S.tri[t][0]], R.colOf[S.tri[t][1]], R.colOf[S.tri[t][2]]};
+            for (int k = 1; k <= P.N; ++k)
+            {
+                if (R.col[ci[0]].n < k && R.col[ci[1]].n < k && R.col[ci[2]].n < k) break;
+                const V3 lo[3] = {R.col[ci[0]].pos[k - 1], R.col[ci[1]].pos[k - 1], R.col[ci[2]].pos[k - 1]};
+                const V3 up[3] = {R.col[ci[0]].pos[k], R.col[ci[1]].pos[k], R.col[ci[2]].pos[k]};
+                double w;
+                if (!prismOk(lo, up, w)) { fail[t] = 1; break; }
+            }
+        }
+        for (int t = 0; t < nT; ++t)
+        {
+            if (!fail[t]) continue;
+            const int ci[3] = {R.colOf[S.tri[t][0]], R.colOf[S.tri[t][1]], R.colOf[S.tri[t][2]]};
+            ++nBad, why |= R_InvalidPrism;
+            for (int i = 0; i < 3; ++i)
+                if (R.col[ci[i]].n > 0 && !bad[ci[i]]) bad[ci[i]] = 1;
+        }
+        return nBad;
+    }
+
+    // ---- prediction of the polygonal layer cells.  The final mesh stacks polygonal prisms under the dual polygons of
+    //      the surface triangulation (one polygon per node and per sector between feature edges; corners: triangle
+    //      centres, middles of feature edges, the node itself).  Their geometry is known now, before any tet: every
+    //      cell is checked for positive volume, correctly oriented face pyramids and the non-orthogonality /
+    //      skewness limits against its neighbours in the layers.  Failing cells thin their columns.
+    struct Poly
+    {
+        V3 C, S; // centre, area vector
+    };
+    static Poly polyGeom(const std::vector<V3>& p)
+    {
+        Poly g;
+        V3 a;
+        for (auto& v : p) a = a + v;
+        a = (1.0 / double(p.size())) * a;
+        double sw = 0;
+        V3 cw;
+        for (size_t i = 0; i < p.size(); ++i)
+        {
+            const V3 n = 0.5 * cross(p[i] - a, p[(i + 1) % p.size()] - a);
+            g.S = g.S + n;
+        }
+        const double sm = norm(g.S);
+        for (size_t i = 0; i < p.size(); ++i)
+        {
+            const V3 n = 0.5 * cross(p[i] - a, p[(i + 1) % p.size()] - a);
+            const double w = sm > 0 ? dot(n, g.S) / sm : 0;
+            sw += w, cw = cw + (w / 3.0) * (p[i] + p[(i + 1) % p.size()] + a);
+        }
+        g.C = sw > 0 ? (1.0 / sw) * cw : a;
+        return g;
+    }
+    // Ordered fan of a node and its sectors.  ring: incident triangles (indices into the node's list) counter-clockwise
+    // seen from outside; triangle ring[i] is (v, tin, tout); feat[i]: the edge (v, tout[ring[i]]) between ring[i] and
+    // ring[i+1] separates two sectors - a feature edge (patch border or dihedral angle above featureAngle) or the
+    // split of a sector that wraps around a sharp solid edge (fan angle above splitAngle; split near its bisector).
+    // splits (optional): receives the far nodes of the split edges.
+    bool nodeRing(int v, const std::vector<V3>& nOut, double cosFeat, std::vector<int>& tin, std::vector<int>& tout, std::vector<int>& ring,
+                  std::vector<char>& feat, int& nFeat, std::vector<int>* splits = nullptr) const
+    {
+        const int deg = ntStart[v + 1] - ntStart[v];
+        tin.assign(deg, -1), tout.assign(deg, -1);
+        for (int i = 0; i < deg; ++i)
+        {
+            const auto& q = S.tri[ntList[ntStart[v] + i]];
+            const int iv = q[0] == v ? 0 : q[1] == v ? 1 : 2;
+            tin[i] = q[(iv + 1) % 3], tout[i] = q[(iv + 2) % 3];
+        }
+        ring.assign(1, 0);
+        std::vector<char> used(deg, 0);
+        used[0] = 1;
+        for (int step = 1; step < deg; ++step)
+        {
+            int nx = -1;
+            for (int i = 0; i < deg && nx < 0; ++i)
+                if (!used[i] && tin[i] == tout[ring.back()]) nx = i;
+            if (nx < 0) break;
+            used[nx] = 1, ring.push_back(nx);
+        }
+        if (int(ring.size()) != deg || tin[ring[0]] != tout[ring.back()]) return false;
+        feat.assign(deg, 0);
+        nFeat = 0;
+        for (int i = 0; i < deg; ++i)
+        {
+            const int t0 = ntList[ntStart[v] + ring[i]], t1 = ntList[ntStart[v] + ring[(i + 1) % deg]];
+            feat[i] = S.triPatch[t0] != S.triPatch[t1] || dot(nOut[t0], nOut[t1]) < cosFeat;
+            nFeat += feat[i];
+        }
+        if (nFeat >= 1)
+        {
+            std::vector<double> ang(deg);
+            for (int i = 0; i < deg; ++i)
+            {
+                const V3 a = S.x[tin[ring[i]]] - S.x[v], b = S.x[tout[ring[i]]] - S.x[v];
+                ang[i] = std::acos(std::max(-1.0, std::min(1.0, dot(a, b) / (norm(a) * norm(b) + 1e-300)))) * 180.0 / 3.14159265358979323846;
+            }
+            std::vector<int> fpos;
+            for (int i = 0; i < deg; ++i)
+                if (feat[i]) fpos.push_back(i);
+            for (size_t j = 0; j < fpos.size(); ++j)
+            {
+                const int first = (fpos[j] + 1) % deg, last = fpos[(j + 1) % fpos.size()];
+                const int count = ((last - first + deg) % deg) + 1;
+                if (count < 2 || !S.triBL[ntList[ntStart[v] + ring[first]]]) continue;
+                double tot = 0;
+                for (int i = 0; i < count; ++i) tot += ang[(first + i) % deg];
+                if (tot <= P.splitAngleDeg) continue;
+                double cum = 0, bestD = 1e300;
+                int best = -1;
+                for (int i = 0; i + 1 < count; ++i)
+                {
+                    cum += ang[(first + i) % deg];
+                    if (std::abs(cum - tot / 2) < bestD) bestD = std::abs(cum - tot / 2), best = (first + i) % deg;
+                }
+                if (best >= 0)
+                {
+                    feat[best] = 1, ++nFeat;
+                    if (splits) splits->push_back(tout[ring[best]]);
+                }
+            }
+        }
+        return true;
+    }
+
+public:
+    // Wall edges (node pairs) along which a wall polygon that wraps around a sharp solid edge is split: the mesher's
+    // dual treats them as feature edges, so that the layer cells there are two convex stacks instead of one L-shaped one.
+    std::vector<std::pair<int, int>> sectorSplits()
+    {
+        if (ntStart.empty()) buildNodeTris();
+        std::vector<V3> nOut(S.tri.size());
+        for (size_t t = 0; t < S.tri.size(); ++t) nOut[t] = -1.0 * S.inward(int(t));
+        const double cosFeat = std::cos(rad(P.featureAngleDeg));
+        std::vector<char> isBL(S.x.size(), 0);
+        for (size_t t = 0; t < S.tri.size(); ++t)
+            if (S.triBL[t])
+                for (int v : S.tri[t]) isBL[v] = 1;
+        std::vector<std::pair<int, int>> out;
+        std::vector<int> tin, tout, ring, sp;
+        std::vector<char> feat;
+        for (int v = 0; v < int(S.x.size()); ++v)
+        {
+            if (!isBL[v]) continue;
+            int nFeat = 0;
+            sp.clear();
+            if (!nodeRing(v, nOut, cosFeat, tin, tout, ring, feat, nFeat, &sp)) continue;
+            for (int w : sp) out.push_back({std::min(v, w), std::max(v, w)});
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }
+
+private:
+    void buildNodeTris()
+    {
+        const int nN = int(S.x.size()), nT = int(S.tri.size());
+        ntStart.assign(nN + 1, 0);
+        for (auto& t : S.tri)
+            for (int v : t) ntStart[v + 1]++;
+        for (int i = 0; i < nN; ++i) ntStart[i + 1] += ntStart[i];
+        ntList.resize(ntStart[nN]);
+        std::vector<int> fill(ntStart.begin(), ntStart.end() - 1);
+        for (int t = 0; t < nT; ++t)
+            for (int v : S.tri[t]) ntList[fill[v]++] = t;
+    }
+    long checkCells(Result& R, std::vector<char>& bad)
+    {
+        const int nN = int(S.x.size()), N = P.N;
+        const double cosFeat = std::cos(rad(P.featureAngleDeg));
+        struct Ent
+        {
+            int n[3], k; // nodes, count (1 node, 2 edge middle, 3 triangle centre)
+        };
+        struct Sector
+        {
+            int node;
+            std::vector<Ent> ent;
+            std::vector<int> nbr; // per polygon edge i (ent i -> ent i+1): neighbouring sector (-1: boundary without layers)
+            bool closed = true;
+        };
+        std::vector<Sector> sec;
+        std::vector<int> secOf(ntList.size(), -1); // per (node, incident triangle) slot
+        auto slot = [&](int v, int t) {
+            for (int i = ntStart[v]; i < ntStart[v + 1]; ++i)
+                if (ntList[i] == t) return i;
+            return -1;
+        };
+        std::vector<V3> nOut(S.tri.size());
+        for (size_t t = 0; t < S.tri.size(); ++t) nOut[t] = -1.0 * S.inward(int(t));
+        struct Pending { int sector, edge, node, tri; };
+        std::vector<Pending> pend;
+        for (int v = 0; v < nN; ++v)
+        {
+            if (R.colOf[v] < 0) continue;
+            const int deg = ntStart[v + 1] - ntStart[v];
+            std::vector<int> tin, tout, ring;
+            std::vector<char> feat;
+            int nFeat = 0;
+            if (!nodeRing(v, nOut, cosFeat, tin, tout, ring, feat, nFeat)) continue; // not a simple fan: not predicted
+            auto addSector = [&](int first, int count, bool open, bool withNode) {
+                const int t0 = ntList[ntStart[v] + ring[first % deg]];
+                if (!S.triBL[t0]) return;
+                Sector sc;
+                sc.node = v, sc.closed = !open;
+                const int id = int(sec.size());
+                // entity list in ring order; neighbours per polygon edge
+                if (withNode) sc.ent.push_back({{v, -1, -1}, 1});
+                if (open) sc.ent.push_back({{v, tin[ring[first % deg]], -1}, 2});
+                for (int i = 0; i < count; ++i)
+                {
+                    const int r = ring[(first + i) % deg], t = ntList[ntStart[v] + r];
+                    sc.ent.push_back({{S.tri[t][0], S.tri[t][1], S.tri[t][2]}, 3});
+                    secOf[ntStart[v] + r] = id;
+                }
+                if (open && (withNode || count > 0)) sc.ent.push_back({{v, tout[ring[(first + count - 1) % deg]], -1}, 2});
+                if (open && !withNode && sc.ent.size() >= 2 && sc.ent.front().k == 2 && sc.ent.back().k == 2 &&
+                    sc.ent.front().n[1] == sc.ent.back().n[1])
+                    sc.ent.pop_back(); // single feature edge at the node: its middle appears once
+                sc.nbr.assign(sc.ent.size(), -2);
+                sec.push_back(std::move(sc));
+                // neighbours are resolved when all sectors exist
+                Sector& s2 = sec.back();
+                const int ne = int(s2.ent.size());
+                for (int e = 0; e < ne; ++e)
+                {
+                    const Ent &a = s2.ent[e], &b = s2.ent[(e + 1) % ne];
+                    if (a.k == 3 && b.k == 3) // across the mesh edge (v, w) shared by the two triangles
+                    {
+                        int w = -1;
+                        for (int x : a.n)
+                            for (int y : b.n)
+                                if (x == y && x != v) w = x;
+                        int ta = -1;
+                        for (int i = 0; i < count; ++i)
+                        {
+                            const int t = ntList[ntStart[v] + ring[(first + i) % deg]];
+                            if (S.tri[t][0] == a.n[0] && S.tri[t][1] == a.n[1] && S.tri[t][2] == a.n[2]) ta = t;
+                        }
+                        pend.push_back({id, e, w, ta});
+                    }
+                    else if ((a.k == 3 && b.k == 2) || (a.k == 2 && b.k == 3))
+                    {
+                        const Ent &tr = a.k == 3 ? a : b, &md = a.k == 3 ? b : a;
+                        int ta = -1;
+                        for (int i = 0; i < count; ++i)
+                        {
+                            const int t = ntList[ntStart[v] + ring[(first + i) % deg]];
+                            if (S.tri[t][0] == tr.n[0] && S.tri[t][1] == tr.n[1] && S.tri[t][2] == tr.n[2]) ta = t;
+                        }
+                        pend.push_back({id, e, md.n[1], ta});
+                    }
+                    else if ((a.k == 1 && b.k == 2) || (a.k == 2 && b.k == 1))
+                    {
+                        // along the feature edge (v, w): the sector of v on the other side of that edge
+                        const int w = a.k == 2 ? a.n[1] : b.n[1];
+                        int other = -1;
+                        for (int i = 0; i < deg; ++i)
+                        {
+                            const int t = ntList[ntStart[v] + i];
+                            const auto& q = S.tri[t];
+                            if ((q[0] == w || q[1] == w || q[2] == w) && secOf[ntStart[v] + i] != id) other = t;
+                        }
+                        pend.push_back({id, e, v, other});
+                    }
+                    else if (a.k == 2 && b.k == 2) pend.push_back({id, e, -1, -1}); // degenerate sector (no triangle)
+                }
+            };
+            if (nFeat == 0) addSector(0, deg, false, false);
+            else
+            {
+                std::vector<int> fpos;
+                for (int i = 0; i < deg; ++i)
+                    if (feat[i]) fpos.push_back(i);
+                for (size_t j = 0; j < fpos.size(); ++j)
+                {
+                    const int first = (fpos[j] + 1) % deg;
+                    const int last = fpos[(j + 1) % fpos.size()];
+                    const int count = ((last - first + deg) % deg) + 1;
+                    addSector(first, count, true, nFeat >= 2);
+                }
+            }
+        }
+        for (auto& pd : pend)
+        {
+            int nb = -1;
+            if (pd.node >= 0 && pd.tri >= 0)
+            {
+                const int sl = slot(pd.node, pd.tri);
+                if (sl >= 0) nb = secOf[sl];
+            }
+            sec[pd.sector].nbr[pd.edge] = nb;
+        }
+        // geometry of every (sector, layer) cell
+        auto entPos = [&](const Ent& e, int k) {
+            V3 p;
+            for (int i = 0; i < e.k; ++i) p = p + R.col[R.colOf[e.n[i]]].pos[k];
+            return (1.0 / e.k) * p;
+        };
+        auto entN = [&](const Ent& e) {
+            int n = 0;
+            for (int i = 0; i < e.k; ++i) n = std::max(n, R.col[R.colOf[e.n[i]]].n);
+            return n;
+        };
+        const int nS = int(sec.size());
+        std::vector<int> secLayers(nS, 0);
+        std::vector<V3> cen(size_t(nS) * (N + 1));
+        std::vector<char> cellBad(size_t(nS) * (N + 1), 0);
+        auto same = [](V3 a, V3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        auto cleanPts = [&](std::vector<V3>& v) {
+            std::vector<V3> o;
+            for (auto& p : v)
+                if (o.empty() || !same(o.back(), p)) o.push_back(p);
+            while (o.size() > 1 && same(o.front(), o.back())) o.pop_back();
+            v.swap(o);
+        };
+        long nBad = 0;
+        R.nCellsChecked = 0, R.cellNonOrthoMax = 0;
+        struct FaceG { Poly g; int kind; int nb; std::vector<V3> pts; }; // kind 0 wall-side cap, 1 top cap, 2 side
+        std::vector<std::vector<std::vector<FaceG>>> faces(nS);
+        for (int si = 0; si < nS; ++si)
+        {
+            const Sector& sc = sec[si];
+            int n = 0;
+            for (auto& e : sc.ent) n = std::max(n, entN(e));
+            secLayers[si] = n;
+            faces[si].resize(n + 1);
+            const int ne = int(sc.ent.size());
+            for (int k = 1; k <= n; ++k)
+            {
+                auto& fl = faces[si][k];
+                std::vector<V3> lo, up;
+                for (auto& e : sc.ent) lo.push_back(entPos(e, k - 1)), up.push_back(entPos(e, k));
+                {
+                    std::vector<V3> c0 = lo, c1(up.rbegin(), up.rend());
+                    cleanPts(c0), cleanPts(c1);
+                    if (c0.size() >= 3) fl.push_back({polyGeom(c0), 0, -1, c0});
+                    if (c1.size() >= 3) fl.push_back({polyGeom(c1), 1, -1, c1});
+                }
+                for (int e = 0; e < ne; ++e)
+                {
+                    const int e2 = (e + 1) % ne;
+                    std::vector<V3> qd{up[e], up[e2], lo[e2], lo[e]};
+                    cleanPts(qd);
+                    if (qd.size() >= 3) fl.push_back({polyGeom(qd), 2, sc.nbr[e], qd});
+                }
+                // centre and volume as in the mesher's quality check
+                V3 est;
+                for (auto& f : fl) est = est + f.g.C;
+                est = (1.0 / double(std::max<size_t>(1, fl.size()))) * est;
+                double vol = 0;
+                V3 cc;
+                for (auto& f : fl)
+                {
+                    const double pv = dot(f.g.S, f.g.C - est) / 3.0;
+                    vol += pv, cc = cc + pv * (0.75 * f.g.C + 0.25 * est);
+                }
+                const size_t id = size_t(si) * (N + 1) + k;
+                cen[id] = vol > 0 ? (1.0 / vol) * cc : est;
+                R.nCellsChecked++;
+                if (!(vol > 0)) cellBad[id] = 1;
+                for (auto& f : fl)
+                    if (!(dot(f.g.S, f.g.C - cen[id]) > 0)) cellBad[id] = 1; // wrongly oriented face pyramid
+                static int nDump = 0;
+                if (cellBad[id] && std::getenv("PM_DIAG_CELL") && nDump < 2)
+                {
+                    ++nDump;
+                    const Column& c = R.col[R.colOf[sc.node]];
+                    std::fprintf(stderr, "PM_DIAG bad predicted cell: node %d at (%.4g %.4g %.4g) layer %d vol %.3g edgeKind %d groups %d dir (%.3f %.3f %.3f) q %.3f\n", sc.node,
+                                 S.x[sc.node].x, S.x[sc.node].y, S.x[sc.node].z, k, vol, c.edgeKind, c.cand.nGroups, c.dir.x, c.dir.y, c.dir.z, c.q);
+                    for (size_t e = 0; e < sc.ent.size(); ++e)
+                        std::fprintf(stderr, "   ent %zu kind %d lo (%.4g %.4g %.4g) up (%.4g %.4g %.4g) nbr %d\n", e, sc.ent[e].k, lo[e].x, lo[e].y, lo[e].z, up[e].x, up[e].y,
+                                     up[e].z, sc.nbr[e]);
+                    for (auto& f : fl)
+                        std::fprintf(stderr, "   face kind %d pyr %.3g area %.3g\n", f.kind, dot(f.g.S, f.g.C - cen[id]), norm(f.g.S));
+                }
+            }
+        }
+        const double maxNO = P.maxNonOrthoDeg * 0.98, maxSk = P.maxSkewness * 0.95;
+        for (int si = 0; si < nS; ++si)
+            for (int k = 1; k <= secLayers[si]; ++k)
+            {
+                const size_t id = size_t(si) * (N + 1) + k;
+                for (auto& f : faces[si][k])
+                {
+                    size_t other;
+                    if (f.kind == 1)
+                    {
+                        if (k + 1 > secLayers[si]) continue; // interface to the core: checked on the final mesh
+                        other = id + 1;
+                    }
+                    else if (f.kind == 2)
+                    {
+                        if (f.nb < 0 || secLayers[f.nb] < k) continue;
+                        other = size_t(f.nb) * (N + 1) + k;
+                    }
+                    else continue;
+                    const V3 d = cen[other] - cen[id];
+                    const double dS = dot(d, f.g.S);
+                    const double ang = std::acos(std::max(-1.0, std::min(1.0, dS / (norm(d) * norm(f.g.S) + 1e-300)))) * 180.0 / 3.14159265358979323846;
+                    R.cellNonOrthoMax = std::max(R.cellNonOrthoMax, ang);
+                    // OpenFOAM skewness definition
+                    const V3 sv = f.g.C - (cen[id] + (dot(f.g.C - cen[id], f.g.S) / (std::abs(dS) > 1e-300 ? dS : 1e-300)) * d);
+                    double fd = 0.2 * norm(d) + 1e-300;
+                    const double svm = norm(sv);
+                    if (svm > 0)
+                        for (auto& p : f.pts) fd = std::max(fd, std::abs(dot((1.0 / svm) * sv, p - f.g.C)));
+                    if (ang > maxNO || svm / fd > maxSk)
+                    {
+                        if (!cellBad[id]) cellBad[id] = 2;
+                        if (!cellBad[other]) cellBad[other] = 2;
+                    }
+                }
+            }
+        long diag[4][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}}, diagJ = 0, diagQ[4] = {0, 0, 0, 0}, diagLayer[8] = {0};
+        for (int si = 0; si < nS; ++si)
+        {
+            bool any = false;
+            for (int k = 1; k <= secLayers[si]; ++k)
+            {
+                const char b = cellBad[size_t(si) * (N + 1) + k];
+                any = any || b, nBad += b != 0;
+                if (b)
+                {
+                    const Column& c = R.col[R.colOf[sec[si].node]];
+                    diag[c.edgeKind][b == 1 ? 0 : 1]++, diagJ += c.junction > 0, diagLayer[std::min(k, 7)]++;
+                    diagQ[c.q < 0.5 ? 0 : c.q < 0.7 ? 1 : c.q < 0.9 ? 2 : 3]++;
+                }
+            }
+            if (si == nS - 1 && std::getenv("PM_DIAG"))
+                std::fprintf(stderr, "PM_DIAG cells failing: smooth inv %ld q %ld | concave inv %ld q %ld | convex inv %ld q %ld | mixed inv %ld q %ld | junction %ld | "
+                             "q<0.5 %ld <0.7 %ld <0.9 %ld >=0.9 %ld | layer1 %ld l2 %ld l3 %ld l4 %ld\n", diag[0][0], diag[0][1], diag[1][0], diag[1][1], diag[2][0],
+                             diag[2][1], diag[3][0], diag[3][1], diagJ, diagQ[0], diagQ[1], diagQ[2], diagQ[3], diagLayer[1], diagLayer[2], diagLayer[3], diagLayer[4]);
+            if (!any) continue;
+            const int ci = R.colOf[sec[si].node];
+            if (R.col[ci].n > 0 && !bad[ci]) bad[ci] = 4;
+            // the node of the sector may already be terminated: then its neighbours carry the cell
+            if (R.col[ci].n == 0)
+                for (auto& e : sec[si].ent)
+                    for (int i = 0; i < e.k; ++i)
+                    {
+                        const int cj = R.colOf[e.n[i]];
+                        if (R.col[cj].n > 0 && !bad[cj]) bad[cj] = 4;
+                    }
+        }
+        return nBad;
+    }
+
+    // [11.4] local regularisation candidate with rollback (at most five sweeps)
+    void regularise(Result& R) const
+    {
+        for (auto& c : R.col) c.nRegularised = c.nRegulariseRejected = 0;
+        R.nRegularised = R.nRegulariseRejected = 0;
+        for (int sweep = 0; sweep < blm::kMaxRegulariseSweeps; ++sweep)
+        {
+            long moved = 0;
+            for (auto& c : R.col)
+                for (int i = 1; i < c.n; ++i)
+                {
+                    V3 cand;
+                    if (!blm::midpointCandidate(c.pos[i - 1], c.pos[i], c.pos[i + 1], cand)) continue;
+                    // protections: the wall node (level 0) and the top are never moved (i in 1..n-1); a protected
+                    // first height forbids moving level 1; a junction column must stay on its boundary
+                    bool reject = (i == 1 && P.keepFirstHeight);
+                    if (!reject && c.junction > 0)
+                    {
+                        V3 q = cand;
+                        slideProject(c, q);
+                        reject = norm(q - cand) > 1e-6 * (norm(c.pos[i + 1] - c.pos[i - 1]) + 1e-300);
+                    }
+                    // layer order: the candidate must lie between its neighbours along the column
+                    if (!reject)
+                    {
+                        const V3 e = c.pos[i + 1] - c.pos[i - 1];
+                        const double tpar = dot(cand - c.pos[i - 1], e) / (dot(e, e) + 1e-300);
+                        reject = !(tpar > 0 && tpar < 1);
+                    }
+                    if (!reject)
+                    {
+                        const V3 keep = c.pos[i];
+                        c.pos[i] = cand;
+                        if (!columnPrismsOk(R, c, i)) c.pos[i] = keep, reject = true; // rollback
+                    }
+                    if (reject) c.nRegulariseRejected++, R.nRegulariseRejected++;
+                    else c.nRegularised++, R.nRegularised++, ++moved;
+                }
+            if (!moved) break;
+        }
+        // achieved heights follow the moved levels
+        for (auto& c : R.col)
+            if (c.nRegularised)
+                for (int k = 1; k <= c.n; ++k) c.h[k - 1] = norm(c.pos[k] - c.pos[k - 1]) / c.pathFactor;
+    }
+    bool columnPrismsOk(const Result& R, const Column& c, int level) const
+    {
+        for (int i = ntStart[c.node]; i < ntStart[c.node + 1]; ++i)
+        {
+            const int t = ntList[i];
+            if (!S.triBL[t]) continue;
+            const int ci[3] = {R.colOf[S.tri[t][0]], R.colOf[S.tri[t][1]], R.colOf[S.tri[t][2]]};
+            for (int k = level; k <= std::min(level + 1, P.N); ++k)
+            {
+                const V3 lo[3] = {R.col[ci[0]].pos[k - 1], R.col[ci[1]].pos[k - 1], R.col[ci[2]].pos[k - 1]};
+                const V3 up[3] = {R.col[ci[0]].pos[k], R.col[ci[1]].pos[k], R.col[ci[2]].pos[k]};
+                double w;
+                if (!prismOk(lo, up, w)) return false;
+            }
+        }
+        return true;
+    }
+
+    // ---- non-BL boundaries next to the layers: the junction nodes sit on top of their columns; the surface mesh of
+    //      the neighbouring boundary keeps its topology and follows with a smoothed displacement (harmonic over
+    //      'sideRings' rings), projected back onto its CAD curve / face.
+    std::vector<int> sideRing; // per node: ring distance from the junction (-1: not involved)
+    std::vector<int> sideSrc;  // per node: column of the nearest junction node
+    void adaptSides(Result& R)
+    {
+        const int nN = int(S.x.size());
+        R.core = S.x;
+        for (auto& c : R.col) R.core[c.node] = c.pos[P.N];
+        sideRing.assign(nN, -1), sideSrc.assign(nN, -1);
+        std::vector<int> front;
+        for (auto& c : R.col)
+            if (c.junction > 0 && c.n > 0) sideRing[c.node] = 0, sideSrc[c.node] = R.colOf[c.node], front.push_back(c.node);
+        if (front.empty()) { R.nSideMoved = 0; return; }
+        std::vector<int> free;
+        for (int ring = 1; ring <= P.sideRings && !front.empty(); ++ring)
+        {
+            std::vector<int> next;
+            for (int v : front)
+                for (int i = ntStart[v]; i < ntStart[v + 1]; ++i)
+                {
+                    const int t = ntList[i];
+                    if (S.triBL[t]) continue;
+                    for (int w : S.tri[t])
+                        if (sideRing[w] < 0 && R.colOf[w] < 0) sideRing[w] = ring, sideSrc[w] = sideSrc[v], next.push_back(w);
+                }
+            std::sort(next.begin(), next.end());
+            free.insert(free.end(), next.begin(), next.end());
+            front.swap(next);
+        }
+        std::sort(free.begin(), free.end());
+        // neighbours: over non-BL triangle edges; a node on a CAD curve follows only its neighbours along CAD
+        // curves (edges between triangles of different CAD faces), a node on a CAD vertex stays
+        std::vector<std::vector<int>> nbr(free.size());
+        std::vector<V3> u(nN);
+        for (auto& c : R.col) u[c.node] = c.pos[P.N] - S.x[c.node];
+        for (size_t fi = 0; fi < free.size(); ++fi)
+        {
+            const int v = free[fi];
+            if (S.nodeDim[v] == 0) continue;
+            std::map<int, std::vector<int>> edgeFaces; // neighbour -> CAD faces of the triangles on that edge
+            for (int i = ntStart[v]; i < ntStart[v + 1]; ++i)
+            {
+                const int t = ntList[i];
+                for (int w : S.tri[t])
+                    if (w != v) edgeFaces[w].push_back(S.triBL[t] ? -1 - S.triFace[t] : S.triFace[t]);
+            }
+            for (auto& [w, fl] : edgeFaces)
+            {
+                bool curveEdge = false, nonBL = false;
+                for (int f : fl) curveEdge = curveEdge || f != fl[0], nonBL = nonBL || f >= 0;
+                if (!nonBL) continue;
+                if (S.nodeDim[v] == 1 && !curveEdge) continue;
+                nbr[fi].push_back(w);
+            }
+        }
+        const int last = P.sideRings;
+        for (int it = 0; it < 200; ++it)
+        {
+            double change = 0, scale = 0;
+            for (size_t fi = 0; fi < free.size(); ++fi)
+            {
+                const int v = free[fi];
+                if (nbr[fi].empty() || sideRing[v] >= last) continue; // outermost ring: fixed (zero displacement)
+                V3 a;
+                for (int w : nbr[fi]) a = a + u[w];
+                a = (1.0 / double(nbr[fi].size())) * a;
+                change = std::max(change, norm(a - u[v])), scale = std::max(scale, norm(a));
+                u[v] = a;
+            }
+            if (change <= 1e-4 * scale) break;
+        }
+        R.nSideMoved = 0;
+        for (size_t fi = 0; fi < free.size(); ++fi)
+        {
+            const int v = free[fi];
+            if (!(norm(u[v]) > 0)) continue;
+            V3 p = S.x[v] + u[v];
+            if (cad_ && S.nodeDim[v] >= 1) cad_(S.nodeDim[v], S.nodeTag[v], p);
+            R.core[v] = p;
+            R.nSideMoved++;
+        }
+    }
+    // non-BL triangles next to the layers must keep their orientation and a usable shape
+    long checkSides(Result& R, std::vector<char>& bad, unsigned& why) const
+    {
+        long nBad = 0;
+        for (int t = 0; t < int(S.tri.size()); ++t)
+        {
+            if (S.triBL[t]) continue;
+            const auto& q = S.tri[t];
+            if (sideRing[q[0]] < 0 && sideRing[q[1]] < 0 && sideRing[q[2]] < 0) continue;
+            const V3 n0 = cross(S.x[q[1]] - S.x[q[0]], S.x[q[2]] - S.x[q[0]]);
+            const V3 n1 = cross(R.core[q[1]] - R.core[q[0]], R.core[q[2]] - R.core[q[0]]);
+            double lmax = 0;
+            for (int e = 0; e < 3; ++e) lmax = std::max(lmax, norm(R.core[q[(e + 1) % 3]] - R.core[q[e]]));
+            // orientation kept, and not a needle: height over the longest edge at least 5 % of that edge
+            if (dot(n0, n1) > 0 && norm(n1) / (lmax * lmax + 1e-300) > 0.05) continue;
+            ++nBad, why |= R_SideMesh;
+            for (int v : q)
+                if (sideSrc[v] >= 0 && !bad[sideSrc[v]]) bad[sideSrc[v]] = 2;
+        }
+        return nBad;
+    }
+    // the boundary of the core (BL top front + adapted non-BL boundaries) must not intersect itself
+    long checkIntersections(Result& R, std::vector<char>& bad, unsigned& why) const
+    {
+        const int nT = int(S.tri.size());
+        std::vector<Box> tb(nT);
+        std::vector<char> moved(nT, 0);
+        for (int t = 0; t < nT; ++t)
+            for (int v : S.tri[t])
+            {
+                tb[t].add(R.core[v]);
+                moved[t] = moved[t] || R.colOf[v] >= 0 || sideRing[v] >= 0;
+            }
+        Bvh tree;
+        tree.build(tb, P.threads);
+        blProf().lap("rounds: checkIntersections: boxes + BVH");
+        // The pair tests run in parallel (read only) over blocks of triangles: block b keeps the hits (t, u) of its
+        // triangles in the order of the serial loop (t ascending, u in the order of the tree query).  The marking
+        // below walks the blocks in order: the same marks, counts and PM_DIAG lines as one serial loop.
+        const int nThr = parThreads(P.threads, nT, 5000);
+        const int64_t blk = 2048, nBlk = (int64_t(nT) + blk - 1) / blk;
+        std::vector<std::vector<std::pair<int, int>>> hits(size_t(std::max<int64_t>(nBlk, 1)));
+#pragma omp parallel for num_threads(nThr) schedule(dynamic, 1)
+        for (int64_t b = 0; b < nBlk; ++b)
+        {
+            auto& out = hits[size_t(b)];
+            const int t1 = int(std::min<int64_t>(nT, (b + 1) * blk));
+            for (int t = int(b * blk); t < t1; ++t)
+            {
+                if (!moved[t]) continue;
+                const auto& a = S.tri[t];
+                const V3 pa[3] = {R.core[a[0]], R.core[a[1]], R.core[a[2]]};
+                tree.query(tb[t], [&](int u) {
+                    if (u == t || (moved[u] && u < t)) return; // each pair once
+                    const auto& q = S.tri[u];
+                    for (int i : a)
+                        for (int j : q)
+                            if (i == j) return;
+                    const V3 pb[3] = {R.core[q[0]], R.core[q[1]], R.core[q[2]]};
+                    if (trianglesIntersect(pa, pb)) out.push_back({t, u});
+                });
+            }
+        }
+        long nBad = 0;
+        const bool diag = std::getenv("PM_DIAG") != nullptr;
+        auto markTri = [&](int t, char code) {
+            for (int v : S.tri[t])
+            {
+                const int ci = R.colOf[v] >= 0 ? R.colOf[v] : sideSrc[v];
+                if (ci >= 0 && R.col[ci].n > 0 && !bad[ci]) bad[ci] = code;
+            }
+        };
+        for (auto& out : hits)
+            for (size_t i = 0; i < out.size();)
+            {
+                const int t = out[i].first;
+                for (; i < out.size() && out[i].first == t; ++i)
+                {
+                    const int u = out[i].second;
+                    if (diag)
+                    {
+                        std::fprintf(stderr, "PM_DIAG intersection: tri %d (BL %d) nodes", t, int(S.triBL[t]));
+                        for (int v : S.tri[t]) std::fprintf(stderr, " %d[n=%d](%.4g %.4g %.4g)", v, R.colOf[v] >= 0 ? R.col[R.colOf[v]].n : -1, R.core[v].x, R.core[v].y, R.core[v].z);
+                        std::fprintf(stderr, " x tri %d (BL %d) nodes", u, int(S.triBL[u]));
+                        for (int v : S.tri[u]) std::fprintf(stderr, " %d[n=%d](%.4g %.4g %.4g)", v, R.colOf[v] >= 0 ? R.col[R.colOf[v]].n : -1, R.core[v].x, R.core[v].y, R.core[v].z);
+                        std::fprintf(stderr, "\n");
+                    }
+                    markTri(u, 3);
+                }
+                ++nBad, why |= R_Intersection;
+                markTri(t, 3);
+            }
+        return nBad;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------ measurements
+// [11.3] three different measures of a column, under different names
+struct ColumnMeasure
+{
+    std::vector<double> path;   // d_i = |x_(i+1) - x_i|            (path length of layer i)
+    std::vector<double> normal; // t_i = (x_(i+1) - x_i) . n_wall    (projection on the wall normal)
+    double pathTotal = 0;       // sum of d_i along the path
+    double endToEnd = 0;        // |x_N - x_0|
+    double normalTotal = 0;     // sum of t_i
+};
+inline ColumnMeasure measure(const std::vector<V3>& pos, V3 nWall)
+{
+    ColumnMeasure m;
+    for (size_t k = 1; k < pos.size(); ++k)
+    {
+        const V3 e = pos[k] - pos[k - 1];
+        m.path.push_back(norm(e)), m.normal.push_back(dot(e, nWall));
+        m.pathTotal += m.path.back(), m.normalTotal += m.normal.back();
+    }
+    if (!pos.empty()) m.endToEnd = norm(pos.back() - pos.front());
+    return m;
+}
+inline double median(std::vector<double> v)
+{
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+inline double percentile(std::vector<double> v, double p) // linear interpolation, p in [0, 100]
+{
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    const double r = p / 100.0 * double(v.size() - 1);
+    const size_t i = size_t(r);
+    return i + 1 < v.size() ? v[i] + (r - double(i)) * (v[i + 1] - v[i]) : v.back();
+}
+
+// per-patch summary of the prism stage (before any tet exists)
+struct PatchSummary
+{
+    int patch = -1;
+    long nNodes = 0, nTris = 0;
+    std::vector<long> nodesByLayers;   // index n: columns with n achieved layers
+    long nCompressed = 0, nTerminated = 0, nFull = 0; // columns: thinner than requested / fewer layers / exactly as requested
+    long trisAffected = 0;             // wall triangles with a compressed or terminated column
+    long trisFull = 0;                 // wall triangles whose three columns have all N layers
+    long reasons[kNumReasons] = {};    // columns per reason
+    double LbMin = 0, LbMed = 0, LbMax = 0;
+    double h1ReqMed = 0, h1Med = 0, totalReqMed = 0, totalMed = 0; // medians over the columns (heights = path lengths)
+    std::vector<double> dMedFace;      // per layer: median over the wall triangles of the median path length of their 3 columns
+    std::vector<double> growthMed;     // per layer pair: median over columns of d_(i+1)/d_i (same column)
+    double minNormalProj = 0;          // smallest projection of a layer step on the wall direction
+    long nLowValence = 0, nMostVisible = 0, nMultiGroup = 0, nJunction = 0;
+    double qMin = 1;
+};
+inline std::vector<PatchSummary> summarize(const Surface& S, const Params& P, const Result& R)
+{
+    std::map<int, PatchSummary> m;
+    std::map<int, std::vector<double>> Lb, h1r, h1, tr, ta;
+    std::map<int, std::vector<std::vector<double>>> growth, dFace;
+    // the measures of the columns in parallel (one slot each), the sums / lists below in the serial order
+    const int nC = int(R.col.size());
+    std::vector<ColumnMeasure> meas(static_cast<size_t>(nC));
+#pragma omp parallel for num_threads(parThreads(P.threads, nC, 2000)) schedule(static, 512)
+    for (int ci = 0; ci < nC; ++ci) meas[size_t(ci)] = measure(R.col[size_t(ci)].pos, R.col[size_t(ci)].cand.d);
+    for (int ci = 0; ci < nC; ++ci)
+        for (int p : R.col[size_t(ci)].patches)
+        {
+            const Column& c = R.col[size_t(ci)];
+            PatchSummary& s = m[p];
+            s.patch = p;
+            if (s.nodesByLayers.empty()) s.nodesByLayers.assign(P.N + 1, 0), growth[p].resize(std::max(0, P.N - 1)), dFace[p].resize(P.N), s.minNormalProj = 1e300;
+            s.nNodes++, s.nodesByLayers[c.n]++;
+            const bool term = c.n < P.N;
+            bool comp = false;
+            for (int k = 0; k < c.n; ++k) comp = comp || c.h[k] < c.hReq[k] * (1 - 1e-12);
+            s.nTerminated += term, s.nCompressed += comp && !term, s.nFull += !term && !comp;
+            for (int i = 0; i < kNumReasons; ++i) s.reasons[i] += (c.reasons >> i) & 1u;
+            Lb[p].push_back(c.base.Lb), h1r[p].push_back(c.hReq[0] * c.pathFactor), tr[p].push_back(c.totalReq() * c.pathFactor);
+            const ColumnMeasure& cm = meas[size_t(ci)];
+            if (c.n > 0) h1[p].push_back(cm.path[0]);
+            ta[p].push_back(cm.pathTotal);
+            for (int k = 0; k + 1 < c.n; ++k) growth[p][k].push_back(cm.path[k + 1] / cm.path[k]);
+            for (int k = 0; k < c.n; ++k) s.minNormalProj = std::min(s.minNormalProj, cm.normal[k]);
+            s.nLowValence += !c.base.general, s.nMostVisible += c.cand.method == blm::DirMethod::MostVisible;
+            s.nMultiGroup += c.cand.nGroups > 1, s.nJunction += c.junction > 0;
+            if (c.n > 0) s.qMin = std::min(s.qMin, c.q);
+        }
+    for (int t = 0; t < int(S.tri.size()); ++t)
+    {
+        if (!S.triBL[t]) continue;
+        PatchSummary& s = m[S.triPatch[t]];
+        s.nTris++;
+        const Column* c[3] = {&R.col[R.colOf[S.tri[t][0]]], &R.col[R.colOf[S.tri[t][1]]], &R.col[R.colOf[S.tri[t][2]]]};
+        bool aff = false, full = true;
+        for (auto* cc : c)
+        {
+            full = full && cc->n == P.N;
+            aff = aff || cc->n < P.N;
+            for (int k = 0; k < cc->n; ++k) aff = aff || cc->h[k] < cc->hReq[k] * (1 - 1e-12);
+        }
+        s.trisAffected += aff, s.trisFull += full;
+        if (full)
+            for (int k = 0; k < P.N; ++k)
+                dFace[S.triPatch[t]][k].push_back(median({norm(c[0]->pos[k + 1] - c[0]->pos[k]), norm(c[1]->pos[k + 1] - c[1]->pos[k]),
+                                                          norm(c[2]->pos[k + 1] - c[2]->pos[k])}));
+    }
+    std::vector<PatchSummary> out;
+    for (auto& [p, s] : m)
+    {
+        auto& l = Lb[p];
+        s.LbMin = *std::min_element(l.begin(), l.end()), s.LbMax = *std::max_element(l.begin(), l.end()), s.LbMed = median(l);
+        s.h1ReqMed = median(h1r[p]), s.h1Med = median(h1[p]), s.totalReqMed = median(tr[p]), s.totalMed = median(ta[p]);
+        for (auto& g : growth[p]) s.growthMed.push_back(median(g));
+        for (auto& d : dFace[p]) s.dMedFace.push_back(median(d));
+        if (s.minNormalProj == 1e300) s.minNormalProj = 0;
+        out.push_back(s);
+    }
+    return out;
+}
+
+} // namespace bl
+#endif

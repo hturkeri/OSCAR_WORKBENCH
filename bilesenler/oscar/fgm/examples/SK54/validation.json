@@ -1,0 +1,20 @@
+{
+  "species": 54,
+  "reactions": 269,
+  "transport_model": "mixture-averaged",
+  "viscosity": 2.9376327474825832e-05,
+  "thermal_conductivity": 0.04564507342574675,
+  "warnings": [],
+  "source": "https://ars.els-cdn.com/content/image/1-s2.0-S001623611631184X-mmc1.zip",
+  "doi": "10.1016/j.fuel.2016.11.083",
+  "thermo_format_adjustment": "therm_cantera.dat: ENDOFDATA replaced by END. All thermo coefficients unchanged. Original therm.dat preserved.",
+  "sha256": {
+    "SK54.inp": "b1ba64326ead13d7737875e55520196b1548be3f29c9b09bd0593188676fd5db",
+    "SK54.yaml": "67bd8930f29a347e40157e5e0dd9eb54e5413931bf9d3c29a83fce24b3e25cc8",
+    "SK54a.inp": "bbd36c6f7e6d8c73d5037b223275f1d44edcddf19d886078f974ea83eb5f57ef",
+    "SK54b.inp": "df123d1956c72a2c167dc5d301ef6a43f239aa9cc33aa490c0091b56fe940924",
+    "therm.dat": "02adea92c89ceb979f8e13fe80adf0e2643cfe607741a59d423e5209215150e8",
+    "therm_cantera.dat": "4cda7d78d3c7b3234a81985f7de633904b59e13124ebaf8027be4e5086973bff",
+    "tran.dat": "b5b340b8cd96fc35ab0e72637d4c1c3d8851fcd65fba0fba2b1d77c8f9233a35"
+  }
+}

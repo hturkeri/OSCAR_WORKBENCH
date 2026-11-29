@@ -1,0 +1,8 @@
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers {
+ "(p|p_rgh|pFinal|p_rghFinal)" { solver GAMG; tolerance 1e-12; relTol 0; smoother GaussSeidel; }
+ "(G|U|Zmean|Zvar|C|ha|h|rho|k|epsilon)(Final)?" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-11; relTol 0; }
+}
+SIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0;
+ momentumPredictor yes; pRefCell 0; pRefValue 101325; frozenFlow false; }
+relaxationFactors { fields { p 0.3; p_rgh 0.3; rho 0.7; } equations { ".*" 0.7; } }

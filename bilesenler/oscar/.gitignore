@@ -1,0 +1,23 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key
+build/
+dist/
+release/
+output/
+runtime/
+platforms/
+**/Make/linux*/
+**/lnInclude/
+*.log
+log.*
+.pytest_cache/
+
+# Additional worker files are generated from canonical fgm/ sources.
+GUI/foamstudio/fgmengine/*
+!GUI/foamstudio/fgmengine/foamstudio_fgm.py

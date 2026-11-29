@@ -1,0 +1,758 @@
+"""MTAG Workbench ana penceresi: menü, araç çubuğu, Araç Kutusu, Proje Şeması, Özellikler, Mesajlar/İlerleme."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import (QApplication, QDialog, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
+                               QPushButton, QTabWidget, QToolBar)
+
+from . import model
+from .controller import ProjectController
+from .dx_views import DOEView, OptimizationView
+from .icons import action_icon, app_icon, norm_state, norm_type
+from .messages import MessagesPanel
+from .options_dialog import OptionsDialog
+from .parameters_view import ManageParametersDialog, ParametersView
+from .progress import ProgressPanel
+from .properties import PropertiesPanel
+from .schematic import SchematicScene, SchematicView
+from .toolbox import ToolboxWidget
+
+APP_TITLE = "MTAG Workbench"
+UNIT_SYSTEMS = [("si", "SI (m, kg, s, K)"), ("si_mm", "SI-mm (mm, kg, s, K)"), ("metric", "Metrik (cm, g, s, °C)"),
+                ("us", "ABD (in, lbm, s, °F)")]
+EXT_FILTER = ("Desteklenen veriler (*.step *.stp *.pcad *.msh *.cas);;STEP (*.step *.stp);;persistCAD (*.pcad);;"
+              "Fluent ağı (*.msh);;Tüm dosyalar (*)")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, controller: ProjectController | None = None, engines=None, settings=None):
+        super().__init__()
+        self.controller = controller or ProjectController(engines=engines, settings=settings)
+        self.confirm = True          # testlerde False: onay kutuları gösterilmez
+        self.setWindowIcon(app_icon())
+        self.resize(1440, 900)
+        self.setObjectName("mainWindow")
+        c = self.controller
+        # ---- merkez: sekmeler
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("centralTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
+        self.scene = SchematicScene(c, self)
+        self.view = SchematicView(self.scene)
+        self.tabs.addTab(self.view, action_icon("layout"), "Proje Şeması")
+        self.tabs.tabBar().setTabButton(0, self.tabs.tabBar().ButtonPosition.RightSide, None)
+        self.setCentralWidget(self.tabs)
+        self.params_view: ParametersView | None = None
+        self.dx_tabs: dict[str, QDialog] = {}
+        # ---- yuvalar
+        self.toolbox = ToolboxWidget()
+        self.dock_toolbox = self._dock("Araç Kutusu", self.toolbox, Qt.LeftDockWidgetArea, "dockToolbox")
+        self.props = PropertiesPanel(c)
+        self.dock_props = self._dock("Özellikler", self.props, Qt.RightDockWidgetArea, "dockProperties")
+        self.messages = MessagesPanel()
+        self.dock_messages = self._dock("Mesajlar", self.messages, Qt.BottomDockWidgetArea, "dockMessages")
+        self.progress = ProgressPanel(c)
+        self.dock_progress = self._dock("İlerleme", self.progress, Qt.BottomDockWidgetArea, "dockProgress")
+        self.tabifyDockWidget(self.dock_messages, self.dock_progress)
+        self.dock_messages.raise_()
+        self.resizeDocks([self.dock_toolbox, self.dock_props], [230, 330], Qt.Horizontal)
+        self.resizeDocks([self.dock_messages, self.dock_progress], [260, 260], Qt.Vertical)
+        # ---- eylemler, menüler, araç çubuğu
+        self._build_actions()
+        self._build_menus()
+        self._build_toolbar()
+        self.dx_status = QPushButton("")
+        self.dx_status.setObjectName("dxStatusButton")
+        self.dx_status.setFlat(True)
+        self.dx_status.setCursor(Qt.PointingHandCursor)
+        self.dx_status.setToolTip("Optimizasyon izleme ekranını aç")
+        self.dx_status.hide()
+        self.dx_status.clicked.connect(self.open_dx_monitor)
+        self._dx_status_uid = ""
+        self.statusBar().addPermanentWidget(self.dx_status)
+        self.zoom_label = QLabel("100%")
+        self.statusBar().addPermanentWidget(self.zoom_label)
+        hub = c.dx_hub
+        hub.changed.connect(self._dx_status_update)
+        hub.runStarted.connect(self._dx_status_update)
+        hub.runFinished.connect(self._dx_status_update)
+        self._dx_timer = QTimer(self)
+        self._dx_timer.setInterval(1000)
+        self._dx_timer.timeout.connect(lambda: self._dx_status_update(""))
+        # ---- sinyaller
+        self.toolbox.tree.templateActivated.connect(self.add_from_toolbox)
+        self.scene.selectionInfo.connect(self.props.show_item)
+        self.scene.openParameters.connect(self.open_parameters)
+        self.scene.cellActivated.connect(self.activate_cell)
+        self.controller.editError.connect(self._on_edit_error)
+        self.scene.chooseExternal.connect(self.choose_external_data)
+        self.scene.statusMessage.connect(self.show_status)
+        self.scene.actionRequested.connect(self._scene_action)
+        self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{z * 100:.0f}%"))
+        c.statusMessage.connect(self.show_status)
+        c.logMessage.connect(self.messages.add)
+        c.busyChanged.connect(self._busy)
+        c.undoChanged.connect(self._update_title)
+        c.undoChanged.connect(self._update_undo)
+        c.projectReplaced.connect(self._project_replaced)
+        c.projectEvent.connect(self._project_event)
+        c.updateFinished.connect(lambda ok: self.dock_progress.raise_() if not ok else None)
+        self._busy(False)
+        self._update_title()
+        self._update_undo()
+        self.show_status("Hazır")
+
+    # ------------------------------------------------------------------ kurulum yardımcıları
+    def _dock(self, title, widget, area, name):
+        d = QDockWidget(title, self)
+        d.setObjectName(name)
+        d.setWidget(widget)
+        d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable |
+                      QDockWidget.DockWidgetFloatable)
+        self.addDockWidget(area, d)
+        return d
+
+    def _a(self, text, slot, name, shortcut=None, icon=None, tip=None):
+        a = QAction(text, self)
+        a.setObjectName(name)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        if icon:
+            a.setIcon(action_icon(icon))
+        if tip:
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+        a.triggered.connect(slot)
+        self.addAction(a)
+        return a
+
+    def _build_actions(self):
+        c = self.controller
+        A = self._a
+        self.act_new = A("Yeni", self.new_project, "actNew", QKeySequence.New, "new")
+        self.act_open = A("Aç…", self.open_dialog, "actOpen", QKeySequence.Open, "open")
+        self.act_save = A("Kaydet", self.save, "actSave", QKeySequence.Save, "save", "Projeyi kaydet")
+        self.act_save_as = A("Farklı Kaydet…", self.save_as, "actSaveAs", QKeySequence.SaveAs)
+        self.act_archive = A("Arşivle…", self.archive, "actArchive", None, "archive", "Projeyi .wbpz olarak arşivle")
+        self.act_restore = A("Arşivden Aç…", self.restore_archive, "actRestore", None, "archive")
+        self.act_quit = A("Çıkış", self.close, "actQuit", QKeySequence.Quit)
+        self.act_undo = A("Geri Al", self.undo, "actUndo", QKeySequence.Undo, "undo")
+        self.act_redo = A("İleri Al", self.redo, "actRedo", QKeySequence.Redo, "redo")
+        self.act_delete = A("Sil", self.request_delete_selected, "actDelete", None)
+        self.act_layout = A("Şemayı Düzenle", self.scene.auto_layout, "actLayout", "Ctrl+L", "layout",
+                            "Sistemleri otomatik yerleştir")
+        self.act_fit = A("Sığdır", self.view.zoom_fit, "actFit", "Ctrl+0", "zoom_fit")
+        self.act_zoom_in = A("Yakınlaştır", lambda: self.view.zoom(1.15), "actZoomIn", QKeySequence.ZoomIn)
+        self.act_zoom_out = A("Uzaklaştır", lambda: self.view.zoom(1 / 1.15), "actZoomOut", QKeySequence.ZoomOut)
+        self.act_zoom_100 = A("%100", self.view.reset_zoom, "actZoom100", "Ctrl+1")
+        self.act_params = A("Parametre Kümesi", self.open_parameters, "actParams", None, "params",
+                            "Parametreler ve Tasarım Noktaları")
+        self.act_update = A("Proje Güncelle", c.update_project, "actUpdateProject", "F5", "update_project",
+                            "Güncel olmayan tüm hücreleri güncelle")
+        self.act_refresh = A("Projeyi Yenile", c.refresh_project, "actRefreshProject", "F6", "refresh_project",
+                             "Üst verisi değişen hücrelere veriyi aktar")
+        self.act_update_dps = A("Tüm Tasarım Noktalarını Güncelle", lambda: c.update_design_points(None),
+                                "actUpdateAllDPs", None, "update_dps")
+        self.act_stop = A("Durdur", c.stop, "actStop", None, "stop", "Çalışan güncellemeyi durdur")
+        self.act_options = A("Seçenekler…", self.options, "actOptions", None, "options")
+        self.act_script = A("Betik Çalıştır…", self.run_script, "actRunScript", None, "script")
+        self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True), "actSyncComponents", None,
+                          "update_project", "persistCAD'i gerekirse derle; persistCAD, polyMesher ve OSCAR'ın yeni "
+                          "dosyalarını bilesenler klasörüne al")
+        self.act_journal = A("Günlüğü Kaydet…", self.save_journal, "actSaveJournal", None, "script")
+        self.act_save_msgs = A("Mesajları Kaydet…", self.save_messages, "actSaveMessages")
+        self.act_about = A("Hakkında", self.about, "actAbout")
+        self.act_methods = A("Bağlantı Yöntemleri", self.connection_help, "actConnHelp")
+
+    def _build_menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&Dosya")
+        for a in (self.act_new, self.act_open, self.act_save, self.act_save_as):
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.act_archive)
+        m.addAction(self.act_restore)
+        m.addSeparator()
+        self.recent_menu = m.addMenu("Son Projeler")
+        self.recent_menu.setObjectName("menuRecent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        self._fill_recent()
+        m.addSeparator()
+        m.addAction(self.act_quit)
+        m = mb.addMenu("D&üzen")
+        m.addAction(self.act_undo)
+        m.addAction(self.act_redo)
+        m.addSeparator()
+        m.addAction(self.act_delete)
+        m = mb.addMenu("&Görünüm")
+        for a in (self.act_layout, self.act_fit, self.act_zoom_in, self.act_zoom_out, self.act_zoom_100):
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.act_params)
+        m.addSeparator()
+        for d in (self.dock_toolbox, self.dock_props, self.dock_messages, self.dock_progress):
+            m.addAction(d.toggleViewAction())
+        m = mb.addMenu("&Araçlar")
+        for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_stop):
+            m.addAction(a)
+        m.addSeparator()
+        m.addAction(self.act_options)
+        m.addAction(self.act_sync)
+        m.addAction(self.act_script)
+        m.addAction(self.act_journal)
+        m.addAction(self.act_save_msgs)
+        m = mb.addMenu("&Birimler")
+        self.units_group = QActionGroup(self)
+        cur = self._extra().get("units", "si_mm")
+        for key, text in UNIT_SYSTEMS:
+            a = QAction(text, self, checkable=True)
+            a.setObjectName(f"actUnits_{key}")
+            a.setChecked(key == cur)
+            a.triggered.connect(lambda _=False, k=key: self._set_units(k))
+            self.units_group.addAction(a)
+            m.addAction(a)
+        m.addSeparator()
+        self.act_show_units = QAction("Değerleri Proje Birimlerinde Göster", self, checkable=True)
+        self.act_show_units.setChecked(True)
+        m.addAction(self.act_show_units)
+        m = mb.addMenu("&Yardım")
+        m.addAction(self.act_methods)
+        m.addAction(self.act_about)
+
+    def _build_toolbar(self):
+        tb = QToolBar("Ana araç çubuğu")
+        tb.setObjectName("mainToolbar")
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.setMovable(False)
+        tb.addAction(self.act_save)
+        tb.addSeparator()
+        for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_stop):
+            tb.addAction(a)
+        tb.addSeparator()
+        tb.addAction(self.act_undo)
+        tb.addAction(self.act_redo)
+        tb.addSeparator()
+        tb.addAction(self.act_layout)
+        tb.addAction(self.act_fit)
+        tb.addAction(self.act_params)
+        self.addToolBar(tb)
+        self.toolbar = tb
+
+    # ------------------------------------------------------------------ durum
+    def show_status(self, text):
+        self.statusBar().showMessage(text, 8000)
+
+    def _busy(self, on):
+        for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_new, self.act_open,
+                  self.act_restore, self.act_layout, self.act_script, self.act_undo, self.act_redo):
+            a.setEnabled(not on)
+        self.act_stop.setEnabled(on)
+        self.toolbox.setEnabled(not on)
+        if on:
+            self.dock_progress.raise_()
+        else:
+            self._update_undo()
+
+    def _dx_status_update(self, uid=""):
+        """Durum çubuğunda kalıcı optimizasyon özeti (tıklanınca izleme sekmesi)."""
+        hub = self.controller.dx_hub
+        act = hub.active()
+        if uid and uid in hub.states:
+            self._dx_status_uid = uid if (uid in act or not act) else (act[-1] if act else uid)
+        if act and self._dx_status_uid not in act:
+            self._dx_status_uid = act[-1]
+        st = hub.states.get(self._dx_status_uid)
+        if st is None or not st.started_at and not st.rows:
+            self.dx_status.hide()
+            self._dx_timer.stop()
+            return
+        running = st.running
+        self.dx_status.setText(("⟳ " if running else "✓ " if st.status in ("done", "budget") else "■ ") + st.summary())
+        col = "#0b3d91" if running else ("#1b6e26" if st.status in ("done", "budget") else "#8a5a00")
+        self.dx_status.setStyleSheet(f"QPushButton{{color:{col}; font-weight:bold; padding:0 8px; border:none;}}"
+                                     "QPushButton:hover{text-decoration:underline;}")
+        self.dx_status.show()
+        if running and not self._dx_timer.isActive():
+            self._dx_timer.start()
+        elif not running:
+            self._dx_timer.stop()
+
+    def open_dx_monitor(self, uid=None):
+        uid = uid or self._dx_status_uid
+        if not uid or uid not in self.controller.project.cells:
+            return None
+        w = self.open_dx_view(uid)
+        return w.show_monitor() if hasattr(w, "show_monitor") else w
+
+    def _update_undo(self):
+        c = self.controller
+        self.act_undo.setEnabled(c.can_undo())
+        self.act_redo.setEnabled(c.can_redo())
+
+    def _update_title(self):
+        p = self.controller.project
+        name = p.path.name if getattr(p, "path", None) else "Adsız"
+        self.setWindowTitle(f"{name}{' *' if self.controller.dirty else ''} — {APP_TITLE}")
+
+    def _project_replaced(self):
+        for i in range(self.tabs.count() - 1, 0, -1):
+            self.tabs.removeTab(i)
+        self.params_view = None
+        self.dx_tabs.clear()
+        self._dx_status_uid = ""
+        self._dx_status_update("")
+        self._update_title()
+        self._update_undo()
+        QTimer.singleShot(0, self.view.zoom_fit)
+
+    def _project_event(self, ev, data):
+        self._update_title()
+        if ev in ("system_removed", "renamed", "project_loaded"):
+            QTimer.singleShot(0, self._prune_dx_tabs)
+
+    def _prune_dx_tabs(self):
+        p = self.controller.project
+        cids = {getattr(c, "cid", None): c.uid for c in p.cells.values()}
+        for key, w in list(self.dx_tabs.items()):
+            cid = getattr(w, "_cid", None)
+            if cid not in cids:
+                i = self.tabs.indexOf(w)
+                if i > 0:
+                    self.tabs.removeTab(i)
+                del self.dx_tabs[key]
+            else:
+                w.uid = cids[cid]
+                i = self.tabs.indexOf(w)
+                if i > 0:
+                    self.tabs.setTabText(i, self._dx_title(p.cells[w.uid]))
+
+    def _close_tab(self, i):
+        if i == 0:
+            return
+        w = self.tabs.widget(i)
+        self.tabs.removeTab(i)
+        if w is self.params_view:
+            self.params_view = None
+        for k, v in list(self.dx_tabs.items()):
+            if v is w:
+                del self.dx_tabs[k]
+        w.deleteLater()
+
+    # ------------------------------------------------------------------ ayarlar / son projeler
+    def _extra(self) -> dict:
+        s = self.controller.settings
+        if s is None:
+            return {}
+        if not isinstance(getattr(s, "extra", None), dict):
+            s.extra = {}
+        return s.extra
+
+    def _save_settings(self):
+        s = self.controller.settings
+        if s is not None and hasattr(s, "save"):
+            try:
+                s.save()
+            except OSError as exc:
+                self.show_status(f"Ayarlar kaydedilemedi: {exc}")
+
+    def _set_units(self, key):
+        self._extra()["units"] = key
+        self._save_settings()
+        self.show_status(f"Birim sistemi: {dict(UNIT_SYSTEMS)[key]}")
+
+    def _add_recent(self, path):
+        rec = [str(Path(path))] + [r for r in self._extra().get("recent", []) if r != str(Path(path))]
+        self._extra()["recent"] = rec[:10]
+        self._save_settings()
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        rec = self._extra().get("recent", [])
+        for r in rec:
+            a = self.recent_menu.addAction(r)
+            a.triggered.connect(lambda _=False, r=r: self.open_project(r))
+        if not rec:
+            a = self.recent_menu.addAction("(boş)")
+            a.setEnabled(False)
+
+    # ------------------------------------------------------------------ dosya işlemleri
+    def _confirm_discard(self) -> bool:
+        if not self.confirm or not self.controller.dirty or not self.controller.project.systems:
+            return True
+        r = QMessageBox.question(self, APP_TITLE, "Kaydedilmemiş değişiklikler var. Kaydedilsin mi?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Save:
+            return self.save()
+        return r == QMessageBox.Discard
+
+    def new_project(self):
+        if self._confirm_discard():
+            self.controller.new_project()
+
+    def open_dialog(self):
+        if not self._confirm_discard():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Proje Aç", "", "MTAG Workbench projesi (*.wbpj)")
+        if path:
+            self.open_project(path)
+
+    def open_project(self, path) -> bool:
+        try:
+            self.controller.open_project(path)
+        except Exception as exc:  # noqa: BLE001
+            self._error(f"Proje açılamadı:\n{exc}")
+            return False
+        self._add_recent(path)
+        QTimer.singleShot(50, self.view.zoom_fit)     # şema ertelenmiş kurulur; ardından tüm sistemleri göster
+        return True
+
+    def save(self) -> bool:
+        if self.controller.project.path is None:
+            return self.save_as()
+        return self._do_save(None)
+
+    def save_as(self, path=None) -> bool:
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Farklı Kaydet", "proje.wbpj",
+                                                  "MTAG Workbench projesi (*.wbpj)")
+        if not path:
+            return False
+        return self._do_save(path)
+
+    def _do_save(self, path) -> bool:
+        try:
+            self.controller.save(path)
+        except Exception as exc:  # noqa: BLE001
+            self._error(f"Kaydedilemedi:\n{exc}")
+            return False
+        self._add_recent(self.controller.project.path)
+        self._update_title()
+        return True
+
+    def archive(self, path=None):
+        if self.controller.project.path is None and not self.save_as():
+            return
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Arşivle", f"{self.controller.project.name}.wbpz",
+                                                  "Proje arşivi (*.wbpz)")
+        if path:
+            try:
+                self.controller.archive(path)
+            except Exception as exc:  # noqa: BLE001
+                self._error(f"Arşivlenemedi:\n{exc}")
+
+    def restore_archive(self, path=None, target=None):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Arşivden Aç", "", "Proje arşivi (*.wbpz)")
+        if not path:
+            return
+        if not target:
+            target = QFileDialog.getExistingDirectory(self, "Arşivin açılacağı dizin", str(Path(path).parent))
+        if not target:
+            return
+        try:
+            self.controller.restore_archive(path, target)
+            self._add_recent(self.controller.project.path)
+        except Exception as exc:  # noqa: BLE001
+            self._error(f"Arşiv açılamadı:\n{exc}")
+
+    def _error(self, text):
+        self.messages.add("error", text)
+        self.show_status(text.splitlines()[0])
+        if self.confirm:
+            QMessageBox.critical(self, APP_TITLE, text)
+
+    # ------------------------------------------------------------------ düzenleme
+    def undo(self):
+        self.controller.undo()
+
+    def redo(self):
+        self.controller.redo()
+
+    def request_delete_selected(self):
+        sel = [it for it in self.scene.selectedItems()]
+        from .schematic import SystemItem
+        n_sys = sum(1 for it in sel if isinstance(it, SystemItem))
+        if n_sys and self.confirm:
+            r = QMessageBox.question(self, APP_TITLE, f"Seçili {n_sys} sistem silinsin mi?")
+            if r != QMessageBox.Yes:
+                return False
+        return self.scene.delete_selected()
+
+    def add_from_toolbox(self, tid):
+        """Araç kutusunda çift tık: şemada boş yere bağımsız sistem."""
+        items = list(self.scene.system_items.values())
+        if items:
+            x = max(it.pos().x() for it in items) + 300
+            y = min(it.pos().y() for it in items)
+        else:
+            x, y = 40.0, 40.0
+        if model.is_dx_template(tid) and self.scene.param_bar.isVisible():
+            bar = self.scene.param_bar.sceneBoundingRect()
+            dx_items = [it for it in items if model.is_dx_template(it.template_id)]
+            x = (max(it.pos().x() for it in dx_items) + 300) if dx_items else bar.left() + 30
+            y = bar.bottom() + 40
+        return self.controller.add_system(tid, self.scene._free_pos((x, y)))
+
+    # ------------------------------------------------------------------ hücre etkinleştirme (çift tık / Düzenle)
+    def choose_file(self, title, filt, directory=False, start="") -> str:
+        """Dosya/dizin seçimi (testlerde değiştirilebilir)."""
+        if directory:
+            return QFileDialog.getExistingDirectory(self, title, start)
+        path, _ = QFileDialog.getOpenFileName(self, title, start, filt)
+        return path
+
+    def activate_cell(self, uid):
+        """Çift tık: hücrenin yazılımını aç — Geometri: persistCAD (Dış Veri kaynağıysa SpaceClaim vb.),
+        Ağ: polyMesher, Kurulum/Çözüm: FoamStudio, Sonuçlar: FoamStudio/ParaView, Dış Veri: ilgili uygulama."""
+        c = self.controller
+        p = c.project
+        cell = p.cells.get(uid)
+        if cell is None:
+            return
+        t = norm_type(cell.type)
+        if t in ("doe", "optimization"):
+            self.open_dx_view(uid)
+            return
+        if t == "requirements":
+            self.open_requirements_view(uid)
+            return
+        st = cell.settings or {}
+        if t == "external_data" and not st.get("path"):
+            self.choose_external_data(uid)
+            return
+        if t == "geometry":
+            # ANSYS gibi: geometri projeye aittir. Belge yoksa hücre dizininde boş geometri.pcad oluşturulur ve
+            # persistCAD onunla açılır (var olan bir .pcad için sağ tık > Geometri İçe Aktar). Dış Veri'den
+            # beslenen hücre: kaynak ilişkili uygulamada açılır (engine.edit).
+            has_up = bool(p.inputs(uid))
+            if not has_up and not st.get("pcad"):
+                if not c.create_geometry_document(uid):
+                    return
+        if t == "results":
+            if norm_state(cell.state) != "uptodate":
+                c.edit_cell(uid)        # önce üst hücreleri günceller, sonra açar
+            else:
+                c.open_results(uid)
+            return
+        c.edit_cell(uid)
+
+    def import_geometry(self, uid, path=None):
+        """Sağ tık > Geometri İçe Aktar (.pcad): dosya hücre dizinine kopyalanır, hücrenin belgesi olur."""
+        if path is None:
+            cell = self.controller.project.cells.get(uid)
+            start = str(Path((cell.settings or {}).get("pcad", "")).parent) if cell and (cell.settings or {}).get(
+                "pcad") else ""
+            path = self.choose_file(f"{uid}: Geometri İçe Aktar (.pcad)", "persistCAD (*.pcad);;Tüm dosyalar (*)",
+                                    start=start)
+        if not path:
+            return None
+        return self.controller.import_geometry(uid, path)
+
+    def _on_edit_error(self, uid, msg):
+        self.show_status(f"{uid}: {msg}")
+        if self.confirm:
+            QMessageBox.warning(self, f"{uid} açılamadı", msg)
+
+    def choose_external_data(self, uid):
+        from PySide6.QtWidgets import QMenu
+        cell = self.controller.project.cells[uid]
+        start = str((cell.settings or {}).get("path", ""))
+        m = QMenu(self)
+        fa = m.addAction("Dosya seç (STEP / .pcad / .msh)…")
+        da = m.addAction("polyMesh / OpenFOAM vaka dizini seç…")
+        a = m.exec(self.cursor().pos()) if self.confirm else fa
+        if a is None:
+            return
+        path = self.choose_file(f"{uid}: Dış veri", EXT_FILTER, directory=(a is da), start=start)
+        if path:
+            self.controller.set_cell_settings(uid, {"path": path})
+            self.show_status(f"{uid}: dış veri = {path}")
+
+    def _dx_title(self, cell):
+        t = norm_type(cell.type)
+        if t == "requirements":
+            return f"İsterler ({cell.uid})"
+        return f"{'DOE' if t == 'doe' else 'Optimizasyon'} ({cell.uid})"
+
+    def open_requirements_view(self, uid):
+        """Çift tık İsterler: merkez alanda 'İsterler (Cn)' düzenleyici sekmesi (docs/ISTERLER.md §5)."""
+        from .requirements_view import RequirementsView
+        cell = self.controller.project.cells[uid]
+        key = getattr(cell, "cid", uid)
+        w = self.dx_tabs.get(key)
+        if w is None:
+            w = RequirementsView(self.controller, uid)
+            self.dx_tabs[key] = w
+            from .icons import cell_type_icon
+            self.tabs.addTab(w, cell_type_icon("requirements"), self._dx_title(cell))
+        self.tabs.setCurrentWidget(w)
+        return w
+
+    def open_dx_view(self, uid):
+        cell = self.controller.project.cells[uid]
+        key = getattr(cell, "cid", uid)
+        w = self.dx_tabs.get(key)
+        if w is None:
+            cls = DOEView if norm_type(cell.type) == "doe" else OptimizationView
+            w = cls(self.controller, uid)
+            w.monitor.dpRequested.connect(lambda _n: self.open_parameters())
+            self.dx_tabs[key] = w
+            from .icons import cell_type_icon
+            self.tabs.addTab(w, cell_type_icon(norm_type(cell.type)), self._dx_title(cell))
+        self.tabs.setCurrentWidget(w)
+        return w
+
+    def open_parameters(self):
+        if self.params_view is None:
+            self.params_view = ParametersView(self.controller)
+            self.params_view.dp.statusMessage.connect(self.show_status)
+            self.tabs.addTab(self.params_view, action_icon("params"), "Parametre Kümesi")
+        self.tabs.setCurrentWidget(self.params_view)
+        return self.params_view
+
+    def manage_parameters(self, uid, exec_=True):
+        dlg = ManageParametersDialog(self.controller, uid, self)
+        if exec_:
+            dlg.exec()
+        return dlg
+
+    def _scene_action(self, action, key):
+        if action == "import_geometry":
+            self.import_geometry(key)
+        elif action == "open_folder":
+            self.controller.open_cell_folder(key)
+        elif action == "manage_params":
+            self.manage_parameters(key, exec_=self.confirm)
+        elif action == "properties":
+            self.dock_props.show()
+            self.dock_props.raise_()
+            self.scene.select_cell(key)
+        elif action == "system_properties":
+            self.dock_props.show()
+            self.scene.select_system(key)
+        elif action == "delete_system":
+            if self.confirm:
+                r = QMessageBox.question(self, APP_TITLE, f"{key} sistemi silinsin mi?")
+                if r != QMessageBox.Yes:
+                    return
+            self.controller.delete_system(key)
+
+    # ------------------------------------------------------------------ araçlar
+    def options(self):
+        s = self.controller.settings
+        if s is None:
+            self._error("Ayarlar yüklenemedi (workbench.core.settings)")
+            return
+        dlg = OptionsDialog(s, self)
+        if dlg.exec() == QDialog.Accepted:
+            dlg.apply()
+            self._save_settings()
+            self.controller.updater.settings = s
+            self.show_status("Seçenekler kaydedildi")
+
+    def run_script(self, path=None):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Betik Çalıştır", "", "Python betiği (*.py)")
+        if not path:
+            return False
+        from workbench.core import journal
+        c = self.controller
+        c.checkpoint()
+        return c.run_background(f"Betik {Path(path).name}",
+                                lambda cancel: journal.run_script(path, c.project, c.updater) is not None)
+
+    def save_journal(self, path=None):
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Günlüğü Kaydet", "journal.py", "Python betiği (*.py)")
+        if path:
+            self.controller.project.journal.save(path)
+            self.show_status(f"Günlük kaydedildi: {path}")
+
+    def save_messages(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Mesajları Kaydet", "mesajlar.txt", "Metin (*.txt)")
+        if path:
+            Path(path).write_text(self.messages.text(), encoding="utf-8")
+
+    def about(self):
+        QMessageBox.about(self, APP_TITLE, "<b>MTAG Workbench</b><br>Proje şeması tabanlı mühendislik iş akışı.<br>"
+                          "Geometri: persistCAD · Ağ: polyMesher · Çözücü: OSCAR / OpenFOAM")
+
+    def connection_help(self):
+        QMessageBox.information(self, "Bağlantı Yöntemleri", (
+            "1. Araç kutusundan boş alana sürükle-bırak / çift tık → bağımsız sistem\n"
+            "2. Sistemi bir hücrenin üzerine bırak (Paylaş) → paylaşılan hücre\n"
+            "3. Sistemi hücrenin sağındaki 'Veri aktar' kutusuna bırak → veri aktarımı\n"
+            "4. Hücreden diğer sistemin hücresine sürükle → bağlantı (yeşil = geçerli)\n"
+            "5. Hücre sağ tık → Yeni Sisteme Veri Aktar / Yeniden Veri Al / Değiştir\n"
+            "6. Sistem başlığı sağ tık → Çoğalt / Yeniden Adlandır / Sil\n"
+            "7. Hücre sağ tık → Parametreleri Yönet → Parametre Kümesi\n"
+            "8. Parametre Kümesi çift tık → Tasarım Noktaları\n"
+            "9. DOE / Doğrudan Optimizasyon → Parametre Kümesi'ne otomatik bağlanır\n"
+            "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · Ctrl+tekerlek yakınlaştır · orta tuş kaydır"))
+
+    def closeEvent(self, e):
+        if self.controller.busy:
+            if self.confirm and QMessageBox.question(self, APP_TITLE, "Güncelleme sürüyor. Durdurup çıkılsın mı?") \
+                    != QMessageBox.Yes:
+                e.ignore()
+                return
+            self.controller.stop()
+            self.controller.wait(10000)
+        if not self._confirm_discard():
+            e.ignore()
+            return
+        e.accept()
+
+
+def main(argv=None) -> int:
+    """Giriş noktası: ``mtagwb [proje.wbpj] [-B -R betik.py] [--fake]``."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and (argv[0] == sys.argv[0] or
+                 Path(argv[0]).name in ("run_workbench.py", "__main__.py", "mtagwb", "mtagwb.exe")):
+        argv = argv[1:]          # main([program, *args]) biçiminde çağrıldıysa program adını at
+    fake = "--fake" in argv
+    if fake:
+        argv.remove("--fake")
+        os.environ["MTAGWB_FAKE_ENGINES"] = "1"
+    if "-B" in argv:
+        from workbench.core import journal
+        script = argv[argv.index("-R") + 1] if "-R" in argv else None
+        rest = [a for i, a in enumerate(argv) if a not in ("-B", "-R") and (i == 0 or argv[i - 1] != "-R")]
+        prj = next((a for a in rest if a.lower().endswith(".wbpj")), None)
+        if not script:
+            print("Kullanım: -B -R betik.py [proje.wbpj]", file=sys.stderr)
+            return 2
+        return journal.run_batch(script, prj, fake=fake or None)
+    from workbench import crashlog
+    crashlog.install()
+    from workbench.app import create_app
+    app = create_app([sys.argv[0]] + argv)
+    win = MainWindow()
+    try:
+        crashlog.set_notifier(lambda t: win.messages.add("error", "Beklenmeyen hata (ayrıntı günlükte: "
+                                                         f"{crashlog.current_log()}): {t}"))
+    except Exception:  # noqa: BLE001
+        pass
+    project_arg = next((a for a in argv if a.lower().endswith((".wbpj", ".wbpz"))), None)
+    if project_arg and project_arg.lower().endswith(".wbpz"):
+        arc = Path(project_arg).resolve()
+        win.restore_archive(str(arc), str(arc.with_suffix("")))
+    elif project_arg:
+        win.open_project(project_arg)
+    script = argv[argv.index("-R") + 1] if "-R" in argv and argv.index("-R") + 1 < len(argv) else None
+    win.show()
+    if script:
+        QTimer.singleShot(200, lambda: win.run_script(script))
+    elif (getattr(win.controller.settings, "extra", {}) or {}).get("auto_sync_components", True) \
+            and os.environ.get("MTAGWB_NO_SYNC") != "1":
+        # açılışta: persistCAD kaynağı değiştiyse derle, bileşenlerin yeni dosyalarını bilesenler/'e al
+        QTimer.singleShot(800, lambda: win.controller.sync_components(True))
+    return app.exec()

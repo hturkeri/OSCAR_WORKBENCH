@@ -1,0 +1,74 @@
+polyMesher v25 - v24 + tet asamasi ve paralel asamalar calismasinin tasinmasi (2026-11-23)
+===========================================================================================
+Önceki exe ve kaynak: yedek_v25\  (v24'un polyMesher.exe'si ve degisen kaynak dosyalari)
+v24'un bütün eklemeleri korundu (cellEdgeFactor, P0 cift wall duzeltmesi, planarVolumeKeep, [TOPOCHECK], CSR yuz
+yapisi, meshFormat binary, diagnostics light, Windows [MEM], hiz calismalari). Tasinan isler v20 tabaninda yapilmisti
+(docs/tet_asamasi.md, docs/paralel_asamalar.md); burada v24 uzerinde yeniden olculdu.
+Olcumler: Linux, 2 cekirdek / 7 GB; sureler gurultulu: en kucuk deger ve CPU suresi verildi. 13.8 M hucre burada
+kosulamadi; buyuk.cfg (~470 k) ve olcek.cfg (~0.7 M) kullanildi.
+
+VARSAYILANDA DEGISENLER
+1. Yazma hatasi artik cokme degil (sahibin 13.8 M kosusu: "terminate called ... write error").
+   OpenFOAM ve Fluent yazicilari (ascii ve meshFormat binary): hata iletisi dosya adi + sistemin nedeni
+   (ör. "No space left on device") + o ana kadar yazilan bayt; log "[STAGE] WRITE fail write error: ...", cikis kodu 1.
+   duzlem_parcalar.json, bl_kayit.json, VTK tani dosyalari ve yuzey VTK'si de denetleniyor; kap_arayuz.csv ve
+   polyMesher_kayit.json yazilamazsa uyari satiri.
+   GUI: yazma hatasi gecersiz ag sayilmiyor (hicbir sey <case>_invalid'e tasinmiyor, onceki gecerli ag korunuyor);
+   ileti "Ag uretildi ve denetimden gecti, ancak dosyalar diske YAZILAMADI" + neden + disk / dosya kilidi ipucu.
+   Denendi: /dev/full ve 200 KB'lik dolu disk (tmpfs) uzerinde ascii ve binary OpenFOAM / Fluent: v24 4 durumda da
+   "terminate" (cikis 134), v25 hepsinde "[STAGE] WRITE fail ..." ve cikis 1. Normal ciktilar bayt bayt ayni.
+2. capSeedRepair local: kotu tohumlu tet (sekil < capSeedMinTet) bulunursa butun cekirdek yeniden orulmuyor; yalniz
+   tohum dugumu kendi tet yumagi icinde kaydiriliyor (baglanti ve sinir degismez). Duzelmeyen tohum olursa eski yol.
+   Log: "[CAPTRANS] tohum yerel_onarim ...", "[CAPTRANS] tohum cekirdek_orgusu=N onarim=local".
+   Olculen (2 is parcacigi, tek kosu): sahip/hxt TET 26.9 -> 9.2 s (3 -> 1 cekirdek orgusu, en kotu tet 0.0062 -> 0.276),
+   buyuk 21.9 -> 10.8 s (2 -> 1), olcek 54.1 -> 20.7 s (3 -> 1). Sahibin 13.8 M kosusu icin TAHMIN: TET ~1450 s yerine
+   bir orgu (~450 s, tetThreads 1); olculmedi.
+   Kalite (v24 -> v25): hxt OQ min 0.1614 -> 0.1754, buyuk 0.1807 -> 0.1509, olcek 0.2000 -> 0.1595; 0.1 alti hucre
+   her yerde 0; checkMesh "Mesh OK"; BL kalinligi %0.07 icinde; CAPTRANS q p50 / p90 / p99 %1 icinde.
+   DIKKAT: buyuk ve olcek'te OQ min dustu. Ayni dusuk degerler v24'te capSeedRounds 0 ile (ilk HXT agi, onarimsiz)
+   de cikiyor (0.1509 / 0.1595; q yuzdelikleri de ayni): fark onarimdan degil, hangi HXT orgusunun kullanildigindan
+   geliyor (v24 ucuncu orguyu kullaniyordu). Eski davranis: capSeedRepair remesh.
+3. Yuzey yeniden kullanimi tetThreads'e bagli degil (sahibin ikinci 13.8 M kosusu yuzeyi yalniz tetThreads degistigi
+   icin yeniden uretmisti). Yuzey gecisleri surfaceThreads ile, TET tetThreads ile kosuyor; tetThreads 1 ve 4 ile
+   kaydedilen yuzey bayt bayt ayni (kutu, new3ar); tetThreads 4 ile kaydedilen yuzey tetThreads 1'de kullaniliyor ve
+   son ag taze kosuyla ayni.
+4. cleanupPartial on: topolojik temizlik genel denetimde reddedilirse ("GERI ALINDI"), kotulesen hucreler ve komsulari
+   engellenip temizlik yeniden yapiliyor (en cok 3 tur). Sahibin ayarlarina yakin cfg (run/sahip/v24gui.cfg) v24'te
+   reddedilmedi; minSize 0.17 ve maxSize 5.5 ile v24 reddetti ("sinir disi hucre 203 -> 205" / "205 -> 207",
+   sahibin 214 -> 216'si gibi). v25: ikisinde de 1. turda 22 hucre engellendi, 2 / 6 islem atlandi, kabul.
+   Kalite: OQ min ayni (0.2), 0.1 alti 0, non-ortho max 67.47 -> 68.43 / 67.79 -> 67.89, carpiklik sinir icinde,
+   BL kalinligi %0.04 icinde, checkMesh OK, duzlem tolerans ustu kalan 5182 -> 5085 / 4719 -> 4633.
+   Bedel: reddedilen durumda temizlik bir kez daha kosuyor (POLYQUALITY +1.3 .. +1.9 s); temizlik sonucu artik atilmiyor.
+5. planarColoring on: PLANAR nokta tasimasi Morton karolari renk renk paralel (her is parcacigi sayisinda ayni ag).
+   Kalite (kutu, sec, new3ar, new4, sahip/hxt, sahip/mesh, buyuk, v24gui): OQ min ve 0.1 alti ayni, non-ortho max ayni,
+   BL kalinligi bit bit ayni, CAPTRANS q %1 icinde, checkMesh OK, [TOPOCHECK] gecti (cift_yuz=0). Tolerans ustu
+   kalan yuz 8 durumun 5'inde azaldi, 3'unde artti (kutu 52 -> 60, sahip/mesh 7792 -> 7974, buyuk 3240 -> 3251).
+   Sure (buyuk, 2 kosunun en kucugu): 2 is parcacigi PLANAR 13.17 (v24) -> 12.57 s; 1 is parcacigi 18.69 -> 19.11 s
+   (karo hazirligi 0.7 s). Kazanc cok cekirdekte beklenir (olculmedi). Eski sira: planarColoring off.
+6. [STAGE] <AD> end satirlarinda cpu_s= (asamanin CPU suresi) ve is_parcacigi=; [THREADS] satirlari (istenen /
+   kullanilan Gmsh is parcacigi). GUI: "Tet is parcacigi" altinda not (1 = tekrarlanabilir, 0 = butun cekirdekler).
+
+TAM (BAYT BAYT AYNI) DEGISIKLIKLER
+- Gmsh boyut geri cagrilari: arama ipuclari is parcacigi basina (thread_local); kapak boyut katsayisi tek kd
+  taramasinda (TET ~2-3 s daha kisa, buyuk). v24'un geri cagrilarinda paylasilan degisken veri yok (denetlendi);
+  TSAN (tetThreads 4, surfaceThreads 4; kutu ve kutu + faceSizing local / narrowFaceCells / volumeSizeScale 0.8 /
+  maxCellSize / sizeGrowth graph): 0 rapor; pozitif kontrol 7 rapor.
+- Paralel: aday denetimi ve TETREFINE tet istatistikleri, checkQuality (tamami), temizlik aday aramalari, assemble,
+  renumberCells. buyuk, 2 is parcacigi (en kucuk): assemble 0.58 -> 0.40 s, kisa kenar temizligi 1.01 -> 0.70 s,
+  renumberCells 0.55 -> 0.43 s; checkQuality 1 is parcaciginda 6.04 -> 5.14 s, 2'de ayni (3.2-3.4 s).
+- Toplam (buyuk, 2 kosunun en kucugu, butun varsayilanlar): 1 is parcacigi 83.9 -> 80.5 s, 2 is parcacigi 65.7 -> 65.8 s
+  (2 cekirdekli makinede fark gurultu duzeyinde).
+
+YENI ANAHTARLAR (eski davranis icin)
+  capSeedRepair local|remesh   cleanupPartial on|off   planarColoring on|off   tetOptimize 1|0   tetOptimizeThreshold <q>
+  Ucu eski degerde (capSeedRepair remesh, cleanupPartial off, planarColoring off): ag dosyalari v24 ile bayt bayt ayni.
+
+TASINMAYANLAR
+- optimizeColoring (v20'de varsayilan kapaliydi, duzlem sonucunu kotulestiriyordu).
+- Paralel yazicilar: tasindi ve olculdu, 2 cekirdekte kazanc yok (writeOpenFoam 0.67 -> 0.76 s) - cikarildi.
+- v20'deki diger paralel raporlar / iyilestirici bolgeleri / PLANAR dogrulamasi: v24 bunlarin cogunu kendi yoluyla
+  hizlandirmisti (artimli kalite izleyicisi, dokunulan yuz listesi); ayrica tasinmadi.
+
+DOGRULANMAYANLAR
+- Windows exe calistirilmadi (bu makinede Windows / wine yok); capraz derleme hatasiz.
+- 24 cekirdekte hizlanma ve 13.8 M hucre olculmedi.

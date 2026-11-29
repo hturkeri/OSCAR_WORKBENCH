@@ -1,0 +1,45 @@
+# OSCAR Workbench (MTAG Workbench)
+
+ANSYS Workbench benzeri, proje şeması tabanlı mühendislik iş akışı uygulaması (Python 3.11+, PySide6).
+Kurum içi bileşenleri tek şemada bağlar:
+
+| Bileşen | Klasör | Rol |
+|---|---|---|
+| persistCAD | `bilesenler/persistcad` | Parametrik katı modelleyici (C++17, Qt 6, OpenCASCADE) — Geometri hücresi |
+| polyMesher | `bilesenler/polymesher` | Polihedral / sınır katmanlı hacim ağı (C++, Gmsh) + PyQt5 arayüzü — Ağ hücresi |
+| OSCAR | `bilesenler/oscar` | OpenFOAM v2106 tabanlı çözücü, FoamStudio arayüzü, FGM kütüphaneleri — Kurulum/Çözüm/Sonuçlar |
+| Swirler Designer | `bilesenler/swirler` | Radial–radial swirler tasarım aracı (Python, OCP) — Tasarım Araçları |
+
+Workbench çekirdeği `workbench/` altında: proje modeli, hücre durumları, parametreler, tasarım noktaları,
+Tasarım Keşfi (DOE / optimizasyon + canlı izleme), İsterler sistemi, journal/batch.
+
+**Bu depo tüm kaynak kodun tek yeridir.** Workbench bileşenleri yalnız `bilesenler/` altından kullanır;
+dış geliştirme klasörlerinden (Downloads\designLoop …) kendiliğinden eşitleme varsayılan olarak kapalıdır
+(açmak için `MTAGWB_SYNC_EXTERNAL=1` ya da Seçenekler ▸ Ek seçenekler `{"sync_external": true}`).
+
+## Hızlı başlangıç (Windows)
+
+```bat
+install_windows.bat     :: .venv kurar (PySide6, numpy, scipy, PyQt5, vtk, cadquery-ocp, openpyxl ...)
+run_windows.bat         :: Workbench'i açar
+run_windows_demo.bat    :: sahte motorlarla (bileşen ikilileri olmadan) deneme
+```
+
+Derlenmiş ikililer (persistcad.exe, polyMesher.exe, gmsh DLL, OpenFOAM Windows çalışma zamanı) depoda
+**yoktur**; kaynaktan derleme ve yerleştirme: [docs/DERLEME.md](docs/DERLEME.md).
+
+## Testler
+
+```bash
+QT_QPA_PLATFORM=offscreen MTAGWB_NO_SYNC=1 python -m pytest -q
+```
+
+## Belgeler
+
+- [docs/KULLANIM.md](docs/KULLANIM.md) — kullanım kılavuzu
+- [docs/SPEC.md](docs/SPEC.md), [docs/SPEC_NOTES.md](docs/SPEC_NOTES.md) — mimari ve tasarım notları
+- [docs/BAGLANTI_YONTEMLERI.md](docs/BAGLANTI_YONTEMLERI.md) — hücre/sistem bağlama yöntemleri
+- [docs/DX_IZLEME.md](docs/DX_IZLEME.md) — optimizasyon canlı izleme
+- [docs/SWIRLER_ENTEGRASYON.md](docs/SWIRLER_ENTEGRASYON.md), [docs/ISTERLER.md](docs/ISTERLER.md)
+- [bilesenler/OKUBENI.md](bilesenler/OKUBENI.md) — gömülü bileşenler
+- Oturum ve çökme günlükleri: `logs/` (çalışma sırasında oluşur)

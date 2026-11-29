@@ -1,0 +1,102 @@
+ROL VE HEDEF
+Kıdemli masaüstü CAD/CFD meshing geliştiricisi olarak çalış. Bu Mesher projesinin iş akışını, GUI düzenini, düğmelerini, 3D viewer'ını, mesh kalite tanılamasını ve kontrollü iyileştirme araçlarını aşağıda kullanıcı olarak verdiğim gereksinimlere ve Fluent Meshing 2023 R1 arayüz referanslarına göre geliştir. Yalnız plan yazıp bırakma: mevcut projeyi incele, eksikleri çıkar, çalışan dilimler halinde uygula ve doğrula. Ürünün mevcut adı, kendi ikonları ve veri formatları korunsun. Fluent görünümündeki mühendislik çalışma alanı düzenini referans al; örnek ekran görüntülerini uygulamanın işlevsiz arka planı olarak kullanma.
+
+KULLANICI GİRDİLERİ VE REFERANSLAR
+Referans klasörü: C:\Users\hasret\Downloads\FoamMesher\docs\fluent_meshing_review_20261119
+Önce bu talimatları ve referans klasöründeki 01–15 numaralı JPG dosyalarını incele. Dosyalar bulunamıyorsa referansın yokluğunu belirt; bu prompttaki şartnameyle ilerle, görmediğin ekranı gördüğünü söyleme.
+İncelenen kurulum: Ansys Fluent 2023 R1, 3D, double precision, 4 süreç. Referanslar 19 Kasım 2026 tarihli canlı GUI gözlemleridir. Ek resmi dokümanlar 2024 R2 sürümündendir; bunlardaki tüm seçeneklerin 2023 R1'de birebir bulunduğunu varsayma.
+Bu belgede belirttiğim uygulama gereksinimlerini benim geliştirme talimatlarım olarak kabul et. GUI referansları görünüm ve etkileşim örnekleridir; DOC resmi dokümantasyonu, REQUIREMENT ise kullanıcı olarak istediğim davranışı ifade eder. İstenen bir özelliği mevcut projede zaten uygulanmış gibi sunma.
+
+0. PROJEYİ TANIMA VE ÇALIŞMA KURALLARI
+Aktif proje kökünü ve AGENTS.md/CLAUDE.md talimatlarını belirle. Kullanıcının mevcut değişikliklerini koru. Aktif proje Claude_Mesher veya başka bir repo ise aşağıdaki FoamMesher yollarını hedef repo sanma; bunlar incelenmiş referans mimaridir. Hedef projede karşılıklarını bul. Mimariyi sırf bu prompt için yeniden yazma, Qt/PyVista masaüstü uygulamasını web sitesine dönüştürme.
+Graphify: önce mevcut graphify-out/graph.json ile somut sembollere query "MainWindow" --budget 1200 --depth 2 gibi dar sorgular yap. Dizin yoksa yalnız gerçek proje kökünde extract . --code-only --max-workers 2 çalıştır. Windows aracı C:\Users\hasret\.local\bin\graphify.exe. Generated/caches/dependencies hariç kalsın. Grafiği doğruluk kanıtı değil gezinme aracı olarak kullan; ilgili kaynak aralıklarını oku. Değişiklik sonunda proje yenileme yöntemiyle güncelle.
+İncelenen FoamMesher eşlemesi:
+- foammesher/gui/main_window.py: MainWindow, STAGE_ORDER, status ve run_stage; Workflow/Outline/task/graphics/console düzeni.
+- foammesher/gui/tasks.py: ImportPage, SizingPage, SurfacePage, DescribePage, BoundariesPage, RegionsPage, BLPage, VolumePage, PolyPage, ExportPage.
+- foammesher/gui/style.py: QSS ve renkler. Dosyada QSS'ye eklenen override bloğu var; ilk tanımı değiştirip sonraki override'ı unutma.
+- foammesher/gui/ribbon.py: build_ribbon ve RibbonGroup. Mevcut gruplar Dosya, Mesh, Kesit Düzlemleri, Gösterim/Seçim, Görünüm.
+- foammesher/gui/viewer.py: GraphicsView; PyVista/VTK; clip, mode, color_by, yüz seçimi ve yüzey/hacim ayrımı.
+- foammesher/core/project.py: kalıcı proje verisi.
+- foammesher/core/quality_targets.py: QUALITY; mevcut OpenFOAM non-orthogonality hedefi 70 derece, skew hedefi 4. Bunları Fluent'in 0–1 skewness ölçeğiyle karıştırma.
+- foammesher/core/poly_quality.py: PolyQualityMesh, repair_poly_mesh, repair_poly_geometry.
+- foammesher/native/quality_metrics.hpp: MeshQualityEvaluation ve yüz/hücre geometrisi.
+- tests/test_volume_workflow.py ve tests/test_poly_surface_view.py: mevcut davranış korumaları.
+Önce mevcut/eksik/kısmi özellik tablosunu çıkar; aynı özellik için ikinci paralel sistem yaratma.
+
+1. GUI YERLEŞİMİ VE TASARIM SİSTEMİ
+GUI referansı: 03-workflow-viewer.jpg, 09-volume-task.jpg, 14-appearance.jpg.
+Üstte ince koyu mavi menü, altında açık renk yoğun ribbon; solda Workflow ve Outline sekmeleri, iş akışı ağacı ve onun altında seçili görevin ayarları; sağda geniş 3D alan; onun altında konsol. Paneller kullanıcı tarafından boyutlandırılabilsin, boyutlar oturumlar arasında saklansın. Görev altındaki eylem satırı kaydırmadan erişilebilsin.
+1730x961 referans ekranında üst ribbon yaklaşık 134 piksel, soldaki alan yaklaşık 495 piksel. Bunları sabit ekran koordinatlarına dönüştürme; oran, yoğunluk ve minimum boyut referansı kabul et. 1366x768 ve %125/%150 ölçeklerde içerik kesilmesin; ribbon gerektiğinde yatay kayabilsin.
+Ekran piksellerinden ölçülen renkler: menü #334960; ribbon #F9F9F9; iş akışı boş yüzeyi #EDEEF0; tercihler paneli #F4F4F4; viewer üst #CCD3E3, alt #FFFFFF; duvar varsayılan renk swatch'ı #C0C0C0; kenar #000000. Bunlar bu makinedeki screenshot örnekleridir, evrensel Fluent tokenları değildir.
+Mevcut projenin BG_TOP=#cbd2e2, BG_BOTTOM=#ffffff değerleri yakındır; ölçülen referansa bilinçli geçiş yap. Renkleri merkezi ThemeTokens üzerinden yönet.
+Butonlar: kompakt dikdörtgen, ince gri çerçeve, az yuvarlatılmış köşe (başlangıç önerisi 2–4 px); çoğu beyaz/açık gri. Odak/varsayılan eylem koyu gri-mavi dolgu ve açık yazıyla vurgulanabilir. Hover ve pressed ayrı olsun. Tüm ana butonları büyük sarı blok yapma; gözlenen sarı/altın vurgu ağırlıkla küçük mesh ikonlarındadır. Başlangıç ölçüsü 24–30 px kontrol yüksekliği; DPI ile ölçekle.
+Tree selection mavi-gri şerit; tamamlanan adım yeşil tik; işlem bekleyen adım sarı yıldırım. Projede ayrıca running/progress, dirty/stale, failed ve blocked durumlarını ayrı ikon ve metinle göster. Durum yalnız renkle anlaşılmasın. Disabled kontrolün neden kullanılamadığını tooltip/metinle açıkla.
+Türkçe ürün metni kullan; gerektiğinde İngilizce terimi parantezde ver. Sayısal alanlarda birim ve geçerli aralık açık olsun. Klavye odak sırası, erişilebilir adlar ve kısayollar tanımla. Logo ve ikonları özgün ürün varlıklarından kullan.
+
+2. İŞ AKIŞI VE BAĞIMLILIKLAR
+GUI'de gözlenen seçimler: Watertight Geometry, Fault-tolerant Meshing, Create New.
+Boş Watertight akışı: Import Geometry → Add Local Sizing → Generate the Surface Mesh → Describe Geometry → Enclose Fluid Regions (Capping) / Create Regions → Update Regions → Add Boundary Layers → Generate the Volume Mesh.
+Yüklenen örnekte Describe Geometry altında Update Boundaries var; Add Boundary Layers altında smooth-transition_1 alt görevi bulunuyor. Demek ki ağaç geometri/cevap/işlem durumuna göre değişiyor; her projeye aynı sabit listeyi körlemesine gösterme.
+Hedef ürün akışı: geometri/birim doğrulama, yerel boyutlandırma, yüzey üretimi, yüzey tanılama/iyileştirme, geometri açıklama ve region/boundary sınıflandırma, boundary layers, hacim üretimi, hacim tanılama/iyileştirme, dışa aktarma.
+İçe alma paneli: CAD/Mesh, tek/çok dosya, birim, dosya seçimi, Advanced Options. Yüzey: min/max size, growth, curvature/proximity, lokal sizing kaynakları. BL: wall seçimi, layer sayısı, first height veya total thickness, growth, geçiş stratejisi. Hacim: desteklenen fill yöntemleri, growth, max length, gelişmiş kalite ve sınır tabakası ayarları.
+Revert and Edit/Edit/Update/Cancel mantığını gerçek transaction ile uygula. Üst adım parametresi değişince yalnız bağımlı sonuçlar stale olsun; örneğin kamera değişimi mesh'i kirletmesin. Hacim çıktısı eskidiyse viewer ve export bunu açıkça bildirsin. Başarısız işte eski geçerli mesh korunsun. Undo/geri yükleme sınırı kullanıcıya görünür olsun.
+İşler GUI thread'ini kilitlemesin; ilerleme, süre, iptal ve hata özeti olsun. İptal geçerli mesh dosyasını yarım yazmasın. Başarılı çıktı atomik olarak aktif sürüm olsun. Her çıktı kaynak mesh/geometri fingerprint'i, parametreler ve araç sürümüyle ilişkilendirilsin.
+Fault-tolerant motor mevcut değilse bunu çalışan bir akış gibi sunma. Desteklenmiyor açıklaması göster veya gerçekten gerekli motorla tamamla. Aynısı poly-hexcore, enhanced quality ve özel remeshing seçenekleri için geçerli.
+
+3. 3D VIEWER VE GÖRSEL ARAÇLAR
+GUI: default theme, Gray Gradient, Top Bottom Gradient; alternatif background stilleri Left Right Gradient, Diagonal Gradient, Uniform. Kullanıcı iki rengi, foreground, wall, edge ve surface renklerini değiştirebilsin; tercihler projeden bağımsız kaydedilebilsin. Reference'ta Model Color Scheme=Classic, perspective görünüm, zemin ızgarası, yansıma/gölge ve sağ altta eksen triadı gözlendi. Yansıma/gölgeyi opsiyonel ve performansa duyarlı yap.
+Araç grupları: select/orbit/pan/zoom/fit; ±X/±Y/±Z/isometric; perspektif/ortografik; kamera geçmişi; görünürlük, hide/isolate/show all; yüzey/kenar/tel-kafes/saydamlık; kalite renklendirme ve legend; zone/object/type renkleri; clipping ve kesit; entity filtreleri; screenshot.
+Ribbon referansı Bounds (Selection, Set Ranges, Delta, X/Y/Z Range, Cutplanes), Clipping Planes (Insert, Show Cut Edges, Draw/Freeze Cell Layer, X/Y/Z, Flip), Mouse Probe (Select/Box/Polygon, Select Visible Entities), Display, Examine, Patch Options, Selection Helper.
+Display menüsü canlı gözlem: Grid, Plot, Options, Views, Lights, Scene, Mouse Probe, Annotate, Selection Helper, Controls. 13-display-options.jpg: line width, point symbol, animation option, double buffering, outer face culling, hidden surface removal, lights, colormap alignment, display timeout. Hedef backend'de karşılığı olmayan düşük seviye seçeneği sahte uygulama; kullanılabilir işlev ve açıklama sun.
+Seçimler stable mesh entity ID üzerinden taşınsın. VTK'nın ekranda oluşturduğu üçgen ID'sini OpenFOAM polygon face ID sanma. Geometry/source surface/generated surface/volume/poly exterior ayrı veri ürünleri olsun; görsel amaçlı triangulation'u mesh hücre bölünmesi gibi raporlama.
+Kesit dış yüzeyi gizlemekten ibaret kalmasın: hacmin gerçek kesilen hücrelerini gösterebilsin; orijinal ID ve kalite verisini korusun. Kalite histogramından aralık seçimi → ilgili hücreleri highlight/isolate → zoom to selection zinciri çalışsın. Seçili alanın hücre sayısı, ölçüt adı, birim, kapsam ve mesh sürümü görülsün.
+Kamera, seçili zone'lar, opacity ve clipping durumu görünüm yenilemesinde gereksiz sıfırlanmasın. Büyük mesh'te görüntüleme azaltması kullanılıyorsa kalite hesabı tam mesh'ten yapılsın ve preview bilgisi açık yazılsın.
+
+4. MESH KALİTE ÖLÇÜMÜ VE MENÜLER
+Canlı ribbon yolu Mesh > Quality: Evaluate Surface Quality, Evaluate Volume Quality, Diagnostics Tools. Mesh Check ayrı topoloji/geometri kontrolüdür; kalite histogramıyla eşdeğer sayma.
+05–08 görsellerindeki Diagnostics düzenini işlevsel olarak uygula:
+- Scope: object/face zone/cell zone seçimleri ve Summary.
+- Issue: Face Quality, Free Faces, Multi Faces, Self Intersections, Self Proximity, Point Contacts, Invalid Normals, Cell Quality, Isolated Cells, Domain Extents (bu oturumda görülen liste).
+- Measure; Compute; average/minimum/maximum; Auto Set Range; In Range/Set Min/Set Max; Mark.
+- Bağlı problem kümeleri: Total, Selected, First/Previous/Next, Count, List, Ignore, Restore. Ignore yalnız inceleme filtresi olsun, mesh'teki kusuru düzeltmiş gibi sayma.
+- Graphics Selection: entity adı/ID, Print Details, Center in Window; Draw ve Histogram.
+Cell Quality dropdown canlı listesi: Orthogonal, Skewness, Volume, Size Change, Aspect Ratio, ICEMCFD.
+11-quality-methods.jpg'deki geniş Quality Measure paneli: Orthogonal Quality, Skewness, Size Change, Edge Ratio, Aspect Ratio, Squish, Warp, Dihedral Angle, ICEMCFD Quality, Ortho Skew, FLUENT Aspect Ratio, Inverse Orthogonal Quality. Tet skewness seçenekleri Equilateral Volume Deviation ve Normalized Equiangle Deviation. Bu adların tamamına aynı formülü bağlama.
+Metric registry oluştur: metric_id, display_name, family, definition_version, entity_domain, supported_cell_types, units, theoretical_range, good_direction, thresholds, evaluator, provenance. Desteklenmeyen ölçüt N/A ve gerekçesiyle sunulsun; hiçbir zaman sıfırla taklit edilmesin. Degenerate/NaN/negative durumlarını ayrı invalid sayacıyla raporla.
+Fluent skewness, equiangular/volume-deviation ailesi ve OpenFOAM skewness farklıdır. Fluent orthogonal quality ve OpenFOAM non-orthogonality angle farklıdır. cos(angle)'ı tüm cell türleri için Fluent orthogonal quality diye isimlendirme. Özellikle poly/prism/tet tanımları ve enhanced yöntemin davranışını bağımsız fixture ile doğrula.
+Standart OQ için geçerli hücrelerde yüksek değer iyidir; skewness için düşük değer iyidir. Enhanced OQ standart OQ'nun yeniden adlandırılması değildir; dokümanda negatif değerleri de içeren aralık tanımlanır. Invalid değerleri 0–1'e clamp ederek saklama. Aspect Ratio, FLUENT Aspect Ratio ve Edge Ratio tanımlarını ayrı doğrula.
+Başlangıçta mevcut doğru hesaplayıcıları UI'ye bağla; geometrik doğruluk çözülmeden tüm metrikleri tamamlandı sayma. Rapor: count, invalid count, min/max/mean, gerekirse percentiles, histogram, eşik dışı count, zone bazlı özet, worst entity IDs. CSV/JSON raporları mesh fingerprint'i ve birimleri içersin. Histogram bin toplamı geçerli örnek sayısıyla tutarlı olsun.
+Canlı örnek doğrulama: docs/validation/fluent_poly_bl3_20261118/swirler_poly_bl3.msh.h5; 231300 hücre. Orthogonal: min=0.2011593, max=0.99999955, mean=0.92297999. Histogram counts=(119,244,656,1416,2491,4722,10936,13869,30074,166773). Bu değerler bu dosyaya ve o oturum ayarına özgüdür; farklı mesh üretimi için altın hedef diye dayatma. Formül ve kapsam eşleşirse karşılaştır; sonuçları hardcode etme.
+
+5. MESH İYİLEŞTİRME METOTLARI VE ETKİLEŞİM
+Canlı Mesh > Tools listesi: Tet Improve, Cell Modify, Auto Node Move, Cavity Remesh, Prism. Tet'e özel işlem poly hücre üzerinde uygunluk kontrolü olmadan çalışmasın.
+Auto Node Move paneli canlı değerleri: Quality Limit=0.1; Max Iter/Node=50; Dihedral Angle=120; Cell Zones=All Zones; boundary zone listesi; Restrict Boundary Nodes Along Surface işaretli; Auto Correction Iterations=1 ve Apply; Semi-Auto: Skew/Next Skew/Reset Skew/Propose/Accept/Refuse; Quality Measure; Improve Warp; Repair Negative Volume Cells. Bu değerler yalnız gözlenen oturum değeridir, evrensel öneri değildir.
+DOC kaynaklarıyla desteklenen yöntem aileleri: Laplace smoothing, tet variational smoothing, tet skewness-based smoothing; 2↔3 ve 4↔4 tet swaps; sliver correction; edge collapse/split; node insertion; local cavity remesh. Improve Surface Mesh için face limit, angle, iterations, collapse limit; Improve Volume Mesh için metric, cell limit, min angle, iterations, feature smoothing seçeneği. Bunları hedef motorun gerçekten desteklediği operasyonlara eşleştir.
+Ürün için Surface Improve ve Volume Improve görevleri/menüleri oluştur. Her işlem kapsamı, ölçütü, eşik yönünü, iteration/early stop, relaxation ve boundary/feature/BL koruma seçeneklerini açık göstersin. Önce kötü bölgeyi işaretle ve baseline raporu al; Preview → Apply → Compare → Undo/Restore akışı kur. Semi-auto Propose/Accept/Refuse gerçek alternatif düğüm pozisyonu ve komşu hücre kalite farkını göstermeli.
+Sınır düğümleri CAD'e projeksiyon veya tanımlı kısıtla taşınsın. Sharp edge/corner, named boundary, zone/region üyeliği, BL ilk yükseklik/büyüme/toplam kalınlık korunmalı. Layer sayısı konfigürasyonu, gerçekten o sayıda layer üretildiğinin kanıtı değildir; coverage ve yerel kalınlık doğrulaması iste.
+Geçersiz hacim, ters yüz, self-intersection veya topoloji kusuru üreten aday reddedilsin. Bir kötü hücreyi düzeltirken komşuları denetle. Sadece ortalama iyileşmeye dayanma: min OQ, max skew, invalid count ve kullanıcıya özgü kalite koşullarını birlikte karşılaştır. Meshing algoritmasına göre kabul toleransları açık ve test edilmiş olsun.
+İyileştirme sonucu yeni mesh revision oluştursun, eski rapor/cache invalid olsun. İşlem öncesi/sonrası sayımlar, worst değerler, layer ve boundary korunumu, süre ve kullanılan parametreler raporlansın. Başarısız iyileştirmede eski mesh aktif kalsın. Aynı çıktıyı hesaplamadan 'iyileştirildi' mesajı verme.
+
+6. KULLANICI OLARAK VERDİĞİM MİMARİ VE DOĞRULAMA TALİMATLARI
+Kalite hesaplama ve iyileştirme mimarisini aşağıdaki gereksinimlerime göre kur:
+- Hücre kalitesi ile yüzey/yüz kalitesi için ayrı değerlendirme girişleri oluştur. Hücre türüne, yüz topolojisine ve seçilen ölçüte göre uygun hesaplayıcıyı seç; tüm hücreleri tek bir formülle değerlendirme.
+- Kalite hesabının veri hazırlama, ölçüt değerlendirme ve sonuç raporlama adımlarını ayır. Geometri ve bağlantı verisini doğrula; desteklenmeyen türleri açıkça bildir.
+- Orthogonal kalite ailesini ayrı bir hesaplayıcı arayüzüyle yönet. Sonuçları ilgili hücre/yüz kimlikleriyle birlikte döndür; ölçüt adı ve tanım sürümü raporda bulunsun.
+- En kötü kaliteli hücreleri hedefleyen iyileştirme akışı kur. Gerekli ön kontrollerden sonra uygun yerel yöntemi çalıştır ve işlem sonrası kaliteyi yeniden hesapla.
+- Skewness iyileştirmesini seçilen kapsam üzerinde eşik ve koşullarla yürüt. Uygun olmayan hücrelerde işlem yapma; her aday değişikliği komşu hücrelere etkisiyle birlikte değerlendir.
+- Bu maddeler benim ürün ve mimari gereksinimlerimdir; tek başlarına sayısal formül tanımı veya tamamlanmış uygulama kanıtı değildir. Belirsiz hesaplama ayrıntılarını belgelenmiş tanımlar ve bağımsız geometrik testlerle netleştir.
+- Uygulamayı projenin kendi veri modeli ve desteklenen mesh motorları üzerinden geliştir. GUI davranışını referans görsellerle, sayısal doğruluğu bağımsız beklenen sonuçlarla, çalışma davranışını gerçek uygulama testleriyle doğrula.
+7. UYGULAMA SIRASI VE KABUL
+Dilım 1: mevcut UI haritası, merkezi tema, resize/DPI, panel yerleşimi, viewer tercihleri ve eylem enable/disable kuralları.
+Dilim 2: ortak metric/mesh revision modeli, scope tabanlı gerçek kalite hesabı, histogram ve ID bağlantılı seçim.
+Dilim 3: mevcut güvenilir iyileştirme motoruyla transactional preview/apply/compare/restore; ardından desteklenen yeni yöntemler.
+Dilim 4: workflow persistence, job progress/cancel, rapor/export, uçtan uca regresyon.
+Her dilim sonunda uygulamayı açıp gerçek ekran görüntüsüyle kontrol et. Ekran tasarımını mock data üzerinden bitmiş sayma. Test örnekleri: ideal ve bozulmuş tetra; inverted/degenerate cell; küp/hexa; warped quad; ince prizma ve üç katmanlı BL; mixed/poly mesh; farklı zone'lar; boş mesh; unsupported metric; iptal edilen/başarısız repair; kaydet-aç sonrası stale state. Metrik fixture'ları uygulanan formülü tekrar eden test değil, analitik/geometrik veya bağımsız referans beklentisi içersin.
+Kabul: (a) her etkin düğme gerçek iş yapar; (b) non-orthogonality ve OQ ayrı gösterilir; (c) histogram seçimi doğru entity'leri işaretler; (d) clip sonrası orijinal ID korunur; (e) parametre değişimi bağımlı çıktıları doğru kirletir; (f) repair geçersiz hücre veya koruma ihlali üretirse commit edilmez; (g) Undo bit düzeyinde veya belgelenmiş eşdeğerlikle önceki geçerli mesh'i geri getirir; (h) screenshot ve raporlar doğru mesh revision'ını gösterir; (i) 1366x768 ve yüksek DPI'da eylemler ulaşılabilir; (j) mevcut hacim/BL/export regresyonları geçer.
+Son teslim: değişen dosyalar, tamamlanan/kısmi/desteklenmeyen özellik tablosu, çalıştırılan testler ve sonuçları, önce/sonra GUI görselleri, örnek kalite/iyileştirme raporu, çalıştırma komutu ve kalan somut sınırlamalar. Uygulamadığın bir yöntemi tamamlandı gösterme.
+
+RESMİ KAYNAKLAR (2024 R2; 2023 R1 GUI gözlemlerinden ayrı)
+https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/flu_ug/tgd_user_report.html
+https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/flu_ug/tgd_user_improve_mesh.html
+https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/flu_ug/tgd_user_workflow_guided_tasks_surface_mesh_improve.html
+https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/flu_ug/tgd_user_workflow_guided_tasks_improve_vol_mesh.html

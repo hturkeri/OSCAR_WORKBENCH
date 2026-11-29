@@ -1,0 +1,109 @@
+Mesh stats
+    points:           318669
+    faces:            487829
+    internal faces:   463774
+    cells:            101955
+    faces per cell:   9.33356
+    boundary patches: 5
+    point zones:      0
+    face zones:       0
+    cell zones:       0
+
+Overall number of cells of each type:
+    hexahedra:     491
+    prisms:        0
+    wedges:        0
+    pyramids:      0
+    tet wedges:    0
+    tetrahedra:    0
+    polyhedra:     101464
+    Breakdown of polyhedra by number of faces:
+        faces   number of cells
+            6   2
+            7   8141
+            8   57819
+            9   11288
+           10   5565
+           11   3727
+           12   2373
+           13   1868
+           14   1861
+           15   2122
+           16   1883
+           17   1522
+           18   1201
+           19   821
+           20   548
+           21   315
+           22   182
+           23   107
+           24   59
+           25   34
+           26   12
+           27   7
+           28   6
+           29   1
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+  <<Found 6834 neighbouring cells with multiple inbetween faces.
+    Upper triangular ordering OK.
+  <<Writing 13668 unordered faces to set upperTriangularFace
+    Face vertices OK.
+    Topological cell zip-up check OK.
+    Face-face connectivity OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points                  Surface topology Bounding box
+                   inlet      912     1367  ok (non-closed singly connected) (-0.022 -0.0299955 -0.03) (-0.022 0.0299955 0.03)
+                  outlet      347      502  ok (non-closed singly connected) (0.171 -0.04 -0.04) (0.171 0.04 0.04)
+             plenum_wall     2697     5614  ok (non-closed singly connected) (-0.022 -0.03 -0.03) (0.013 0.0299969 0.03)
+            chamber_wall     2607     5442  ok (non-closed singly connected) (0.021 -0.04 -0.04) (0.171 0.04 0.04)
+            swirler_wall    17492    35071  ok (non-closed singly connected) (-0.002 -0.019 -0.019) (0.021 0.019 0.019)
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking geometry...
+    Overall domain bounding box (-0.022 -0.04 -0.04) (0.171 0.04 0.04)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-5.2543e-18 -9.63216e-18 2.60198e-17) OK.
+    Max cell openness = 2.80195e-16 OK.
+    Max aspect ratio = 14.8211 OK.
+    Minimum face area = 6.38903e-10. Maximum face area = 0.000143436.  Face area magnitudes OK.
+    Min volume = 3.46497e-13. Max volume = 1.91719e-06.  Total volume = 0.00105659.  Cell volumes OK.
+    Mesh non-orthogonality Max: 65.0848 average: 15.9284
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 3.27658 OK.
+    Coupled point location match (average 0) OK.
+ ***Error in face tets: 684 faces with low quality or negative volume decomposition tets.
+  <<Writing 568 faces with low quality or negative volume decomposition tets to set lowQualityTetFaces
+    Min/max edge length = 8.02273e-06 0.0134126 OK.
+   *There are 5397 faces with concave angles between consecutive edges. Max concave angle = 90 degrees.
+  <<Writing 5397 faces with concave angles to set concaveFaces
+    Face flatness (1 = flat, 0 = butterfly) : min = 0.530822  average = 0.994305
+   *There are 462 faces with ratio between projected and actual area < 0.8
+    Minimum ratio (minimum flatness, maximum warpage) = 0.530822
+  <<Writing 462 warped faces to set warpedFaces
+    Cell determinant (wellposedness) : minimum: 0.0135015 average: 9.25571
+    Cell determinant check OK.
+ ***Concave cells (using face planes) found, number of cells: 16386
+  <<Writing 16386 concave cells to set concaveCells
+    Face interpolation weight : minimum: 0.0647188 average: 0.43188
+    Face interpolation weight check OK.
+    Face volume ratio : minimum: 0.00690799 average: 0.658567
+ ***Faces with small volume ratio (< 0.01) found, number of faces: 9
+  <<Writing 9 faces with low volume ratio cells to set lowVolRatioFaces
+
+Failed 3 mesh checks.
+
+End
+

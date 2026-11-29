@@ -1,0 +1,6 @@
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application sprayFGMFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime .1; deltaT 0.001;
+writeControl timeStep; writeInterval 10; writeFormat ascii; writePrecision 14;
+runTimeModifiable false; adjustTimeStep no; maxCo 1;
+libs ("libfgmLagrangian.so");

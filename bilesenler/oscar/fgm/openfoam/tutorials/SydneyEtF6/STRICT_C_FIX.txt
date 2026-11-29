@@ -1,0 +1,42 @@
+Sydney EtF6: strict C-domain startup investigation
+
+Current progress variable: C = Y_CO + Y_CO2.
+S_C remains zero at c=0 and c=1 and independent of eta in interior nodes.
+No C clipping, source limiter or C tolerance increase was introduced.
+
+1. Coarse PDF interpolation error
+At Z=0.000216084427902, g=0.197101873051, C=0.000318109307056:
+  old interpolated Cb = 0.0003163375679804561 (c=1.005600786)
+  direct beta integral Cb = 0.00031843093911136005
+  refined interpolated Cb = 0.0003184556635155046 (c=0.998912387)
+Refining 23 Zmean x 4 Zseg to 36 x 17 reduces the Cb error from
+-0.657402% to +0.007764%. Chemistry/flame manifold is unchanged.
+
+2. Refinement alone was insufficient
+The refined-only run failed at another cell in iteration 1:
+  Z=2.33098089587e-5, g=0.321616886478, C=2.89899581054e-5.
+  Direct beta Cb=2.8746911785903316e-5 gives c=1.00845469.
+Thus this second state is outside even the directly integrated envelope.
+The failure occurs just after solving C during segregated cold startup.
+
+3. Numerical stabilization
+Equation relaxation for C and Zvar is reduced from 0.5 to 0.1.
+Other equations retain their previous settings. This changes the iterative
+update, not the converged transport equations, chemistry, Cb or tolerance.
+The refined grid and these relaxation factors are persisted in build_tables.py
+and prepare.py. The two relaxation changes were tested together; their
+individual contributions have not been separated.
+
+Test case: output/SydneyEtF6/axisymmetric2D-co-co2-stabilized
+Table: output/SydneyEtF6/pdf-marinov-co-co2-refined
+Actual completion and field ranges: strict_validation.json in that case.
+The original and refined-only failed cases and logs are retained.
+This is a short integration test, not steady or experimental validation.
+Six flame slices were solved; Z=0.133886 was interpolated because the
+CO+CO2 progress profile is nonmonotone there. That limitation remains.
+
+Reproduce from the project root using a fresh output tag/case name:
+  .venv\Scripts\python.exe openfoam/tutorials/SydneyEtF6/build_tables.py --config openfoam/tutorials/SydneyEtF6/config.marinov-co-co2.json --tag <fresh-tag>
+  .venv\Scripts\python.exe openfoam/tutorials/SydneyEtF6/run_co_co2.py --tag <fresh-tag> --case-name <fresh-case> --scalar-relax 0.1
+
+Existing files: do not invoke prepare --resume on saved simulation results.

@@ -1,0 +1,66 @@
+[STAGE] SURFACE begin
+[STAGE] SURFACE end 0.400s
+[STAGE] REGIONS begin
+[BL] decision: layers on the user-selected wall patch(es): walls;  no layers on: (none)
+[STAGE] REGIONS end 0.006s kabuk=1 ucgen=10586
+[STAGE] BL begin
+[BL] patch=walls n_istenen=3 n_min=3 n_max=3 h1_istenen=0.188829 T_istenen=0.687338 sikistirilan=0 sonlandirilan=0
+[BLRECORD] kutuCase/bl_kayit.json
+[STAGE] BL end 0.145s sutun=5293 prizma=31758 sikistirilan=0 sonlandirilan=0
+[BLCAP] faz="BL-sonrasi (cekirdek siniri)" kap_dugumu=5293 tam=5293 eksik_katman=0 sonlanmis=0 | h_kap p10=0.85792 p50=0.979508 p90=1 | t_N p10=0.249077 p50=0.271914 p90=0.276857 | h_kap/t_N p10=3.382 p50=3.606 p90=3.696 max=4.024
+[BLCAP] D_core/h_kap dugum=5293 p1=2.388 p10=4.636 p50=18.63 | D_core<1h_kap=0 <2h_kap=26 <4h_kap=340 (dar aralik gostergesi)
+[BLCAP] baslangic_kontrolu=kapali (h_baslangic = h_kap)
+[SIZE] kap_kaynak_farki dugum=5293 h_eski_alan(kap)/h_kap p1=1.0000 p10=1.0000 p50=1.0207 p90=1.1513 p99=1.2994 max=1.4923 | (h_eski_alan(kap)-h_kap)/L_b p10=0.0000 p50=0.0201 p90=0.1407
+[SIZE] uyari hacim boyut alani BL-ONCESI yuzeyden kuruldu (kaynaklar eski duvar konumunda); BL dugumleri kapaga tasindi. Yenilemek icin: sizeSources cap
+[STAGE] TET begin
+[SIZE] yontem=envelope mod=geometric g=1.2 alpha=0.2 (duz cizgi uzakligi, butun yuzey dugumleri uzerinden minimum; tasiyici yok)
+[SIZE] faz kaynaklar="BL-oncesi: yuzey agi (duvar koordinatlari, yuzey kenar boyutu)"
+[STAGE] TET end 0.216s algoritma=gmsh-hxt
+[STAGE] TETREFINE begin
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.278115 max=0.989761 esik=0.1 esik_alti=0
+[SIZE] gerceklesen ic_dugum=5900 sinir_h_p50=0.993678 h_gercek/h_hedef p10=1.3318 p50=1.4414 p90=1.5481 max=1.7288 | doymamis_dugum=0 egim_gercek=0.0000 egim_hedef_alan=0.0000 alpha=0.2000 (egim: h'nin en yakin sinir dugumune duz uzakliga gore en kucuk kareler egimi)
+[SIZE] gerceklesen_dilim d/h0=[0,1) n=80 h_gercek_p50=1.35074 h_hedef_p50=1 h_gercek_p50/h0=1.3593
+[SIZE] gerceklesen_dilim d/h0=[1,2) n=2518 h_gercek_p50=1.44357 h_hedef_p50=1 h_gercek_p50/h0=1.4528
+[SIZE] gerceklesen_dilim d/h0=[2,4) n=2113 h_gercek_p50=1.44163 h_hedef_p50=1 h_gercek_p50/h0=1.4508
+[SIZE] gerceklesen_dilim d/h0=[4,8) n=1148 h_gercek_p50=1.44171 h_hedef_p50=1 h_gercek_p50/h0=1.4509
+[SIZE] gerceklesen_dilim d/h0=[8,16) n=41 h_gercek_p50=1.42394 h_hedef_p50=1 h_gercek_p50/h0=1.4330
+[STAGE] TETREFINE end 0.083s inceltme-ve-iyilestirme=gmsh-generate3-icinde
+[STAGE] POLY begin
+[STAGE] POLY end 0.279s hucre=11193 cevrel=22212 karisim=30305 agirlik=0
+[STAGE] BLJOIN begin
+[STAGE] BLJOIN end 0.067s katman_hucresi=17049 gecis_hucresi=0
+[STAGE] POLYQUALITY begin
+[STAGE] POLYQUALITY end 0.514s sinir_alti_hucre=0
+[STAGE] PLANAR begin
+[PLANAR] yuz=143849 tolerans=0.05 olcut=W_d_bolu_Dh ustu_once=21535 tasinan_nokta=29862 tasima_sonrasi_ustu=975 bolunen_yuz=939 eklenen_yuz=1057 ucgenlenen_yuz=334 ustu_sonra=43 en_kotu=0.340137 en_kotu_once=0.444817 min_flatness_once=0.757438 min_flatness=0.838045 geri_alinan=1047 kesilemeyen_alan=1 kesilmeyen_kalite=42 kalite_siniri_asan=0
+[STAGE] PLANAR end 0.657s ustu_once=21535 ustu_sonra=43 eklenen_yuz=1057
+[STAGE] CHECK begin
+[7] final mesh                                       2.4s
+[VOLRATIO] tanim yuz_merkezi=isaretli_yelpaze_alani (denetci ile ayni) | iyilestirici faceGeom (isaretsiz agirlik) ile fark: merkezi farkli yuz=4 / 143849, hacmi farkli hucre=6 / 28242, en buyuk bagil hacim farki=2.840e-05
+[IFACE] bl_core_arayuz_yuzu=5695 d_n p50=0.420515 | d_n/t_N p10=1.2609 p50=1.6156 p90=1.9608 p99=2.2129 max=2.4961 | d_t p50=0.0502287 | d_t/h_kap p10=0.0189 p50=0.0498 p90=0.1752 p99=0.2329 max=0.3729
+[IFACE] halka=1 cekirdek_hucre=5293 V_p50=0.473301 h_es_p50=1.58953 | halka_ici_yuz=18075 R p50=1.3661 p90=3.0425 max=17.5111 | sonraki_halkaya_yuz=14069 R p50=3.1025 p90=4.7725 max=18.7413
+[IFACE] halka=2 cekirdek_hucre=2423 V_p50=1.68926 h_es_p50=2.42915 | halka_ici_yuz=8331 R p50=1.1750 p90=1.4849 max=2.7717 | sonraki_halkaya_yuz=8616 R p50=1.1901 p90=1.5383 max=3.0801
+[IFACE] halka=3 cekirdek_hucre=1801 V_p50=1.63014 h_es_p50=2.40048 | halka_ici_yuz=6727 R p50=1.1841 p90=1.5235 max=2.7567 | sonraki_halkaya_yuz=4069 R p50=1.1826 p90=1.5227 max=3.1248
+[IFACE] halka=4 cekirdek_hucre=889 V_p50=1.62081 h_es_p50=2.39589 | halka_ici_yuz=3257 R p50=1.1818 p90=1.5227 max=3.8744 | sonraki_halkaya_yuz=2289 R p50=1.1851 p90=1.5145 max=3.0579
+[VOLRATIO] ozet asama=son hucre=28242 ortak_yuz=138166 V_min=0.0154340389 V_max=2.90171163 V_toplam=15000.3500603 pozitif_olmayan=0 komsusuz=0 eps=5.31136e-13 tau=kapali tau_ustu_yuz=0 tau_esit_ustu_hucre=0 SC_max=18.7413 SC_max_kupkok=2.65624
+[VOLRATIO] olcu=R_yuz kapsam=tum n=138166 p50=1.18588 p90=2.74818 p95=3.48015 p99=5.25221 p99.9=8.86855 max=18.7413 ort=1.56196 tau_ustu=0 ust_1.728=30547 ust_3=10962 ust_5=1688 ust_10=77 ust_20=0 ust_50=0
+[VOLRATIO] olcu=R_yuz kapsam=core-core n=69989 p50=1.30419 p90=3.3698 p95=4.15754 p99=6.11786 p99.9=10.1784 max=18.7413 ort=1.8054 tau_ustu=0 ust_1.728=20222 ust_3=9570 ust_5=1681 ust_10=77 ust_20=0 ust_50=0
+[VOLRATIO] olcu=R_yuz kapsam=BL-core n=5695 p50=2.17423 p90=3.0815 p95=3.3609 p99=3.97039 p99.9=5.17661 max=5.98022 ort=2.20826 tau_ustu=0 ust_1.728=4123 ust_3=678 ust_5=7 ust_10=0 ust_20=0 ust_50=0
+[VOLRATIO] olcu=R_yuz kapsam=BL-BL n=62482 p50=1.06363 p90=1.71902 p95=2.3184 p99=3.10666 p99.9=4.01569 max=4.83426 ort=1.23036 tau_ustu=0 ust_1.728=6202 ust_3=714 ust_5=0 ust_10=0 ust_20=0 ust_50=0
+[VOLRATIO] olcu=SC_hucre kapsam=tum n=28242 p50=2.27437 p90=4.59662 p95=5.60086 p99=8.40175 p99.9=13.3056 max=18.7413 ort=2.62585 tau_ustu=0 ust_1.728=17868 ust_3=8703 ust_5=2120 ust_10=130 ust_20=0 ust_50=0
+[VOLRATIO] olcu=SC_hucre kapsam=core n=11193 p50=3.45542 p90=5.95284 p95=7.13783 p99=10.4133 p99.9=14.5966 max=18.7413 ort=3.62636 tau_ustu=0 ust_1.728=8720 ust_3=6955 ust_5=2113 ust_10=130 ust_20=0 ust_50=0
+[VOLRATIO] olcu=SC_hucre kapsam=BL n=17049 p50=1.9089 p90=3.01798 p95=3.4029 p99=3.98533 p99.9=4.74593 max=5.98022 ort=1.969 tau_ustu=0 ust_1.728=9148 ust_3=1748 ust_5=7 ust_10=0 ust_20=0 ust_50=0
+[VOLRATIO] olcu=SC_hucre kapsam=core_yalniz_core_komsu n=11193 p50=3.41882 p90=5.95268 p95=7.13783 p99=10.4133 p99.9=14.5966 max=18.7413 ort=3.60818 tau_ustu=0 ust_1.728=8720 ust_3=6717 ust_5=2109 ust_10=130 ust_20=0 ust_50=0
+[VOLRATIO] en_kotu sira=1 hucre=22336 SC=18.7413 V=0.0952365 komsu=23333 V_komsu=1.78486 tur=core-core
+[VOLRATIO] en_kotu sira=2 hucre=23333 SC=18.7413 V=1.78486 komsu=22336 V_komsu=0.0952365 tur=core-core
+[VOLRATIO] en_kotu sira=3 hucre=28055 SC=18.3941 V=0.103579 komsu=28063 V_komsu=1.90524 tur=core-core
+[VOLRATIO] en_kotu sira=4 hucre=28063 SC=18.3941 V=1.90524 komsu=28055 V_komsu=0.103579 tur=core-core
+[VOLRATIO] en_kotu sira=5 hucre=1919 SC=17.6216 V=0.131689 komsu=2968 V_komsu=2.32057 tur=core-core
+[POLYQ] metric=orthogonal_quality yon=high min=0.20019 esik=0.1 esik_alti=0
+[OQ] tanim=min_yuz(q1,q2) q1=A.d_f/(|A||d_f|) q2=A.d_n/(|A||d_n|) A=hucreden_disa_alan_vektoru d_f=yuz_merkezi-hucre_merkezi d_n=komsu_merkezi-hucre_merkezi yon=high kapsam=tum_hucreler sinir_yuzu=yalniz_q1 cyclic_yuz=yalniz_q1 baffle=yok sifir_payda=0_sayilir yuz_merkezi=openfoam min=0.20019 esik=0.1 esik_alti=0
+[BL] final patch=walls n_istenen=3 yuz=5683 tam=5683 gecis=0 katmansiz=0 d1=0.187785468 d2=0.225342561 d3=0.270411073 r21=1.200000 r32=1.200000 T=0.683539102 min_izdusum=0.0311823 adim3_sapma=0.000000 baslangictan_sapma=0.168 sira_ihlali=0 pozitif_olmayan_izdusum=0
+[STAGE] CHECK end 0.142s gecerli=evet
+[STAGE] WRITE begin
+[STAGE] WRITE end 0.073s
+[RECORD] kutuCase/polyMesher_kayit.json
+RESULT: mesh valid, all quality limits met  (2.6s)

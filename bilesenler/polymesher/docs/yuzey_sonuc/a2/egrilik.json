@@ -1,0 +1,158 @@
+{
+ "vtk": "/home/claude/pm/agentY2/run/yout/a2/s.vtk",
+ "aci": 18.0,
+ "hmin": 0.559,
+ "tanim": "Son y\u00fczey \u00fc\u00e7genlerinin YEREL e\u011frilik \u015fart\u0131n\u0131 ger\u00e7ekten sa\u011flay\u0131p sa\u011flamad\u0131\u011f\u0131n\u0131 \u00f6l\u00e7er (boyut alan\u0131n\u0131 de\u011fil, SONUCU).\n\n  python3 tools/yuzey_egrilik.py s.vtk --step run/geometry.step --aci 18 --hmin 0.559 [--json o.json]\n\nHer e\u011fri (Plane olmayan) CAD y\u00fcz\u00fc F'nin i\u00e7indeki her \u00fc\u00e7gen kenar\u0131 (iki kom\u015fu \u00fc\u00e7geni de F'de) i\u00e7in:\n  phi      = kenar\u0131n iki ucundaki CAD y\u00fcz normalleri aras\u0131ndaki a\u00e7\u0131 [derece]   (yerel normal de\u011fi\u015fimi; \u00f6l\u00e7\u00fct: phi <= aci)\n  sapma    = kenar orta noktas\u0131n\u0131n CAD y\u00fcz\u00fcne uzakl\u0131\u011f\u0131 d                        (geometrik hata)\n  s_istek  = R (1 - cos(aci/2)), R = 1 / kappa_max(orta nokta)                  (daire ba\u011f\u0131nt\u0131s\u0131: kappa_max y\u00f6n\u00fcnde izinli sehim) [MAT]\n  h_min_bagli = iki u\u00e7tan birinde 2 sin(aci/2) / kappa_max < hmin               (minSize y\u00fcz\u00fcnden \u015fart sa\u011flanamaz; AYRI say\u0131l\u0131r)\nKiri\u015f ba\u011f\u0131nt\u0131lar\u0131 test olarak kullan\u0131l\u0131r (dairede phi = kiri\u015f a\u00e7\u0131s\u0131); genel y\u00fczeyde phi do\u011frudan CAD normallerinden gelir.\nB\u00f6lgeler: docs/yuzey_temel/bolgeler.json (yuzey_olcum ile ayn\u0131 se\u00e7im: \u00fc\u00e7gen alan merkezi; kenar, kom\u015fu iki \u00fc\u00e7genden biri b\u00f6lgedeyse say\u0131l\u0131r).",
+ "tum": {
+  "kenar": 30899,
+  "h_min_bagli_kenar": 4462,
+  "phi_derece": {
+   "adet": 30899,
+   "medyan": 2.001584868610164,
+   "p90": 13.370015408159476,
+   "p95": 25.404016754759805,
+   "p99": 33.64948170950858,
+   "maks": 66.98385610914158
+  },
+  "phi_ustu_aci_orani": 0.08524547719990938,
+  "serbest": {
+   "kenar": 26437,
+   "phi_derece": {
+    "adet": 26437,
+    "medyan": 1.9461217883385002,
+    "p90": 3.992801131253694,
+    "p95": 4.807612476999662,
+    "p99": 6.276403375848145,
+    "maks": 11.528045937435765
+   },
+   "phi_ustu_aci_orani": 0.0,
+   "phi_ustu_1_25_aci_orani": 0.0
+  },
+  "sapma_bolu_h": {
+   "adet": 30899,
+   "medyan": 0.002695864316538553,
+   "p90": 0.020126342019521456,
+   "p95": 0.05068541326752318,
+   "p99": 0.06836775574039956,
+   "maks": 0.12163583583896155
+  },
+  "sapma_bolu_istenen_sehim": {
+   "adet": 30899,
+   "medyan": 0.012210129864311593,
+   "p90": 0.4904680690651199,
+   "p95": 1.9723641849305484,
+   "p99": 3.4345002764764487,
+   "maks": 7.548926437274254
+  },
+  "sapma_bolu_istenen_sehim_serbest": {
+   "adet": 26437,
+   "medyan": 0.010865178738443807,
+   "p90": 0.04930143665821054,
+   "p95": 0.06475548525301243,
+   "p99": 0.1197521129220731,
+   "maks": 0.3449676854648164
+  }
+ },
+ "kanal": {
+  "kenar": 504,
+  "h_min_bagli_kenar": 0,
+  "phi_derece": {
+   "adet": 504,
+   "medyan": 2.640743268670783,
+   "p90": 3.437966135625293,
+   "p95": 3.6241677965588943,
+   "p99": 3.643422758177007,
+   "maks": 3.643443851125101
+  },
+  "phi_ustu_aci_orani": 0.0,
+  "serbest": {
+   "kenar": 504,
+   "phi_derece": {
+    "adet": 504,
+    "medyan": 2.640743268670783,
+    "p90": 3.437966135625293,
+    "p95": 3.6241677965588943,
+    "p99": 3.643422758177007,
+    "maks": 3.643443851125101
+   },
+   "phi_ustu_aci_orani": 0.0,
+   "phi_ustu_1_25_aci_orani": 0.0
+  },
+  "sapma_bolu_h": {
+   "adet": 504,
+   "medyan": 0.0054938500125850985,
+   "p90": 0.006680326364398218,
+   "p95": 0.007116103809507775,
+   "p99": 0.007158964758434856,
+   "maks": 0.007168565427605358
+  },
+  "sapma_bolu_istenen_sehim": {
+   "adet": 504,
+   "medyan": 0.02156658091911339,
+   "p90": 0.03655264156157523,
+   "p95": 0.04061893656674979,
+   "p99": 0.04105165794698478,
+   "maks": 0.041052133411497056
+  },
+  "sapma_bolu_istenen_sehim_serbest": {
+   "adet": 504,
+   "medyan": 0.02156658091911339,
+   "p90": 0.03655264156157523,
+   "p95": 0.04061893656674979,
+   "p99": 0.04105165794698478,
+   "maks": 0.041052133411497056
+  }
+ },
+ "donus": {
+  "kenar": 11715,
+  "h_min_bagli_kenar": 2174,
+  "phi_derece": {
+   "adet": 11715,
+   "medyan": 1.3210203074437477,
+   "p90": 15.306090366141037,
+   "p95": 28.08970500908849,
+   "p99": 33.5821862587551,
+   "maks": 38.046966382687174
+  },
+  "phi_ustu_aci_orani": 0.08510456679470764,
+  "serbest": {
+   "kenar": 9541,
+   "phi_derece": {
+    "adet": 9541,
+    "medyan": 1.1577010004461321,
+    "p90": 1.7734295225919676,
+    "p95": 2.4236957729975517,
+    "p99": 2.7998072160443472,
+    "maks": 3.323646781944882
+   },
+   "phi_ustu_aci_orani": 0.0,
+   "phi_ustu_1_25_aci_orani": 0.0
+  },
+  "sapma_bolu_h": {
+   "adet": 11715,
+   "medyan": 0.0020714478257288405,
+   "p90": 0.026587389256031872,
+   "p95": 0.05208862199656018,
+   "p99": 0.06551960163295192,
+   "maks": 0.08277895412935549
+  },
+  "sapma_bolu_istenen_sehim": {
+   "adet": 11715,
+   "medyan": 0.005464527410140677,
+   "p90": 0.6683096722545321,
+   "p95": 2.3761238794607555,
+   "p99": 3.4087185321408677,
+   "maks": 4.430311806675187
+  },
+  "sapma_bolu_istenen_sehim_serbest": {
+   "adet": 9541,
+   "medyan": 0.004145016931244539,
+   "p90": 0.009728479241893911,
+   "p95": 0.01816720762664433,
+   "p99": 0.024242804163980707,
+   "maks": 0.03416232608578987
+  }
+ },
+ "dik_duz": null,
+ "genis_oda": null
+}

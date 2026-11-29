@@ -1,0 +1,48 @@
+polyMesher v30 - Fluent last-ratio BL modu ve ilk yuksekligi koruyan sikistirma (2026-11-27)
+====================================================================================
+
+Varsayilan cikti v29 ile bayt bayt ayni (kutu, pah 0.2 mm, swirler: out.msh ve outCase; yalniz kayittaki sure
+alanlari farkli). Yeni davranislarin hepsi istege baglidir.
+
+Neden
+-----
+Fluent smooth-transition ile bizim 'transition' modumuz ayni formulu kullanir (son katman = 0.272 x ortalama
+kenar, h1 = son / r^(N-1)); bu yuzden h1 (y+) duvar boyunca yuzey boyutu kadar degisir. Fluent'te sabit y+ ile
+yumusak hacim gecisini birlikte veren yontem 'last-ratio'dur; bizde yoktu. Ayrica sikistirmada ilk katmani
+koruyan secenegimiz (layerKeepFirstHeight on) ust katmanlari h1'den ince yapabiliyor ve swirler'da gecersiz ag
+veriyordu.
+
+Yeni
+----
+- layers ... lastRatio <h1> <oran>: h1 sabit, son katman = oran x L_b, buyume sutun basina hesaplanir (>= 1).
+  Logda 'lastRatio:' satiri sutun buyume dagilimini ve h1'in nerede korunamadigini yazar.
+- layerKeepFirstHeight grow: h1 sabit, sutunun buyume orani [1, r] icinde dusurulerek sigdirilir; n x h1 bile
+  sigmazsa ust katmanlar duser (basamak). Son optimizasyon 1. seviye noktalarini dondurmaz (Fluent'teki gibi
+  katı kilit degil).
+- GUI: kalinlik modu "son katman orani (Fluent last-ratio)" (h1 ve oran alanlari); Gelismis > "Koruma bicimi"
+  (buyumeyi azalt = grow, ust katmanlari sikistir = on). Kutusu isaretli eski projeler "on" ile kalir.
+
+Olcum (swirler, swirler_wall, final agda ilk hucre yuksekligi)
+-------------------------------------------------------------
+                                   h1 p10 / p50 / p90 [mm]   p90/p10   hucre     OQ min   SC max   gecerli
+  transition 0.272, N=3 (varsayilan)  0.041 / 0.084 / 0.198     4.85     254 754   0.200    53.4     evet
+  lastRatio 0.02 0.272, N=5           0.016 / 0.020 / 0.026     1.60     326 527   0.031    30.8     evet
+  + layerKeepFirstHeight on           -                         -        -         -        -        HAYIR (37 neg. face pyramid)
+  + layerKeepFirstHeight grow         0.016 / 0.020 / 0.026     1.59     326 537   0.036    30.4     evet
+(p90 egri duvarda hucrenin en yuksek noktasini da icerir; h1 = 0.02 verilen deger.)
+Sutun buyume orani p1/p50/p99: 1.24 / 1.59 / 2.85 -> buyuk yuzlerde yuksek; N'i arttirin.
+OQ min dusuyor: cok ince ilk hucre (h1 << L_b) egri duvarda; Fluent'teki gibi y+ hedefine gore h1 secin.
+
+v30.1 - proje klasoru korumasi ve CAD serit yuz teshisi (2026-11-27)
+------------------------------------------------------------------
+Ag ciktisi degismez (kutu, pah, swirler bayt bayt ayni).
+- GUI: yeni bir geometri, baska bir geometrinin projesini iceren calisma klasorune aktarilmaz; kendi
+  <dosya>_polyMesher klasoru acilir ve logda NOT yazilir (onceden CRM modeli acik swirler projesine yaziliyordu).
+  Klasorun kaynagi 'kaynak_geometri.txt' ile kaydedilir; eski projelerde geometri icerikle karsilastirilir.
+- CAD serit yuz uyarisi (ice aktarma ve ag uretimi): genisligi 2A/P < 0.01 x minSize ve boyu minSize'dan uzun
+  yuzler yuz numarasi, genislik, boy, komsu yuzler ve merkezle listelenir.
+- Tet asamasi hata verirse yuzey agi kesisim taramasi: kesisen CAD yuz ciftleri ve ilk konum yazilir
+  (yalnizca 'PLC Error' yerine).
+CRM_External_Flow_Compact: pylon-kanat birlesimlerinde 4 serit yuz (62, 67, 72, 77; genislik 0.37-0.77 mm,
+boy 2-4.4 m). Sag taraftaki 62'nin iki yanindaki ucgenler kesisiyor (24 kesisim). narrowFaceCells 0 ile tet
+asamasi gecer ama ag pylon-kanat birlesimlerinde gecersiz kalir: CAD onarimi ve ucak yuzeyine yerel boyut gerekir.

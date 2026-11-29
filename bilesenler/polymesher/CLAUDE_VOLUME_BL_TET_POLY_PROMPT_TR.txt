@@ -1,0 +1,166 @@
+MESHER PROJESİ — BL → TET → POLY HACİM AĞI TALİMATLARIM
+
+Bu projede aşağıdaki davranışları benim uygulama gereksinimlerim olarak gerçekleştir. Önce mevcut hacim ağı, sınır tabakası, boyut alanı, geometri eşleme ve dışa aktarma kodunu incele. Çalışan bileşenleri kullan; eksik veya hatalı aşamaları tamamla. Sadece plan verme: gerekli değişiklikleri, anlamlı testleri ve sonuç raporunu tamamla.
+
+1. ZORUNLU İŞLEM SIRASI
+Benim istediğim hacim ağı sırası şudur:
+  geçerli üçgensel yüzey ağı
+  → bölgelerin, duvarların ve yönlerin belirlenmesi
+  → sınır tabakası (BL) prizma katmanlarının oluşturulması
+  → BL dışında kalan çekirdek hacimde başlangıç tetrahedral ağının oluşturulması
+  → tet ağının boyut alanına göre inceltilmesi ve iyileştirilmesi
+  → çekirdekte tet ağından dual polyhedral hücrelerin oluşturulması
+  → BL/çekirdek geçişlerinin tamamlanması ve poly kalite iyileştirmesi
+  → topoloji, hacim, kalite ve sınır etiketi kontrolleri
+  → kaydetme ve dışa aktarma.
+
+BL, çekirdek tetrahedral hacim ağı üretilmeden ÖNCE oluşturulacak. Tamamlanmış poly hacim ağına sonradan katman ekleyen bir akışı bu gereksinimin karşılığı sayma. Yardımcı geometrik hesapları, fiziksel çekirdek tet ağının üretimiyle karıştırma. İş akışı aşamaları ve bağımlılıkları kodda açıkça temsil edilsin.
+
+2. YÜZEY VE BÖLGE HAZIRLIĞI
+Kapalı hacim, yüz yönleri, serbest/manifold dışı kenarlar, yinelenen yüzler ve bozuk elemanlar için uygun kontrolleri yap. Birleştirme toleransı birime ve geometri ölçeğine bağlı olsun. Farklı fiziksel bölgeleri ya da arayüzleri yanlışlıkla birleştirme. Boyut alanını, yerel kontrolleri, geometri birimini ve sınır etiketlerini aşamalar arasında taşı.
+Giriş ve çıkışları duvar olarak kabul etme. BL uygulanacak yüzleri kullanıcı seçimi veya doğrulanmış named selection üzerinden belirle. Yüz eşlemesi belirsizse sessizce tüm duvarlara uygulama.
+
+3. ÖNCE BL OLUŞTUR
+Duvar normallerini akışkan hacmine doğru tutarlı yönlendir. İlk katman yüksekliği, katman sayısı, büyüme oranı ve toplam kalınlığın hangi parametrelerden üretildiğini göster. Geometrik büyüme seçildiğinde:
+  h_i = h_1 * r^(i-1), i=1..N
+  H = h_1*(r^N-1)/(r-1), r != 1
+  H = N*h_1, r = 1
+Bu eşitlikler ideal istenen profil içindir; yerel çarpışma nedeniyle gerçekleşen kalınlık farklıysa ayrıca raporla. Smooth-transition seçeneğini, ilk katman yüksekliği doğrudan verilmiş gibi yorumlama; o modun kalınlık üretim kuralını ayrı uygula.
+İlerleyen katman cephesiyle prizma hücrelerini üret. İçbükey köşeler, keskin özellikler, dar aralıklar, karşı duvarlar ve katmanların kendisiyle kesişmesi için denetim yap. Katman sıkıştırma veya sonlandırma gerektiğinde etkilenen yüzleri, gerçekleşen katman sayısını ve nedenini kaydet. Başarısız katmanı başarı gibi gösterme.
+Katmanların duvara paralel düzenini ve duvardan dışarı doğru sırasını koru. BL üst yüzü çekirdek hacmin sınırı olsun; BL ile çekirdek arasında boşluk, çakışma veya iki kez doldurulmuş hacim kalmasın. Gerekli geçiş hücrelerini açıkça temsil et.
+
+4. KALAN HACİMDE TET AĞI OLUŞTUR
+BL oluşturulduktan sonra kalan çekirdek bölgenin sınırını çıkar. BL üst cephesi, BL uygulanmayan dış sınırlar ve fiziksel arayüzler tet üretiminin kısıtları olsun.
+Sınır kısıtlarını sağlayan Delaunay tabanlı veya projede mevcut eşdeğer doğrulanmış tet üretimini kullan. Sadece noktaların dışbükey zarfını doldurmak yeterli değildir; delikler ve içbükey bölgeler korunmalı. Geçerli akışkan/katı bölgelerini doğru sınıflandır, dışarıdaki hücreleri dışla.
+Etkin boyut alanı ve hacim kontrollerine göre iç düğümler ekle. Gerektiğinde yerel boşluk yeniden oluşturma, yüz/kenar bağlantı değişimleri ve düğüm konumu iyileştirmesi uygula. İşlemler sınır etiketlerini ve BL arayüzünü bozmasın. Sliver, ters veya sıfır hacimli tetleri denetle.
+Tet kalitesi için seçilen metriği ve yönünü açıkça göster; tet skewness ile poly orthogonal quality değerlerini birbirinin yerine kullanma.
+
+5. TET → DUAL POLY DÖNÜŞÜMÜ
+Çekirdekte temel dual eşleme:
+  tet düğümü → çevresindeki poly hücre
+  tet kenarı → iki komşu poly hücre arasındaki ortak yüz
+  tet hücresinin merkez adayı → dual yüzlerin kurulmasında kullanılan nokta.
+Bu eşleme düzenli iç bölgenin temelidir; sınır, katman arayüzü ve son kalite düzeltmeleri hücre/yüz ilişkilerini değiştirebilir. Birkaç bütün teti rastgele birleştirmeyi bu yöntemin karşılığı sayma.
+Bir tet düğümü çevresindeki komşu tetlerin ve kenar/yüz halkalarının sırasını doğru kur. Her iç yüzü tek kez üret; iki komşu hücrenin aynı yüzü ters yönle paylaşmasını sağla. Dış yüz yalnızca bir hücreye bağlı olsun. Sınırları kapat ve etiketleri yeni yüzlere aktar.
+Merkez seçiminde dört köşenin basit ortalamasını her durumda zorunlu çözüm olarak kullanma. Düzenli bir tet için çevrel küre merkezi adayı c şu sistemle hesaplanabilir:
+  2*(p_i-p_0)·(c-p_0) = |p_i-p_0|^2, i=1,2,3.
+Bu benim istediğim aday merkez hesabıdır; tek başına her geometride geçerli son poly oluşturduğunu varsayma. Kötü koşullu veya dejenere tetlerde güvenilir alternatif merkez, yerel yeniden örme veya kaliteye bağlı konum düzeltmesi uygula. Alternatifin seçimini ve nedenini izlenebilir yap. Geçersiz adayları sessizce kullanma.
+Ortaya çıkan ağı, sınır işlemleri ve iyileştirmeler sonrasında değişmemiş saf bir Voronoi ağı olarak tanımlama. Asıl kabul ölçütü kapalı, çakışmasız, fiziksel bölgeleri koruyan, geçerli hacimli ve yeterli kaliteli hücrelerdir.
+
+6. BL İLE POLY ÇEKİRDEĞİNİ BAĞLA
+BL hücrelerini çekirdek teti gibi sınırsız bir dönüşüme sokma. Katman sütunları ve arayüz ilişkileri korunacak şekilde prizma veya çokgen tabanlı prizma yapısını işle. Katmanların yüz biçimi değişebilir; bundan katmanların kaybolduğu sonucunu otomatik çıkarma.
+Geçiş bölgesinde gerekirse hücre/yüz bölme, uygun bağlantı kurma veya yerel düzeltme yap. İç arayüzün iki tarafında aynı yüz geometrisi ve tutarlı bağlantı kullan. Birleşim sırasında sınır etiketleri, malzeme bölgeleri ve katman kimlikleri kaybolmasın.
+Üç katman istendiğinde yalnız arayüzdeki sayı alanına bakıp başarı raporlama. Duvar yüzünden başlayan hücre sütunlarını izleyerek gerçekleşen katmanları, kalınlıkları ve büyüme oranlarını denetle. Köşe geçişlerinde kesin prizma tanımına uymayan hücreleri doğrudan "BL yok" diye sınıflandırma; belirsiz/geçiş durumlarını ayrı göster.
+
+7. POLY KALİTE İYİLEŞTİRMESİ
+Kısa kenarları, çok küçük yüzleri, içbükey/çarpık yüzleri ve sorunlu geçiş hücrelerini değerlendir. Geçerli adaylarda kenar birleştirme, hücre/yüz bölme ve düğüm konumu iyileştirmesi kullan. Özellik kenarlarını, fiziksel sınırları ve katman düzenini koru. Her yerel değişiklikten sonra geçerli topoloji ve pozitif hacim kontrolü yap; başarısız değişikliği geri al.
+Kaliteyi tek ortalamayla raporlama: minimum, dağılım ve eşik altındaki hücre sayısını ver. Orthogonal Quality için büyük değerin daha iyi, skewness benzeri ters ölçeklerde küçük değerin daha iyi olduğunu arayüzde açıkça belirt. Farklı tanımları aynı isim altında karıştırma.
+
+8. REFERANS PROFİLİ VE ÖLÇÜM SONUÇLARI
+Swirler için kayıtlı referansım:
+  C:\Users\hasret\Downloads\FoamMesher\docs\validation\fluent_poly_bl3_20261118\swirler_poly_bl3.msh.h5
+  SHA256: ec1ed052774de33c928d9624903837c5376409bcf928f23baec28cd0ff2ef58c
+Bu kayıt _debug_swirler.scdoc iş akışına aittir. Özgün swirler.scdoc ile aynı dosya veya aynı yüz eşlemesi olduğunu denetlemeden varsayma.
+Referans iş akışında hacim doldurma polyhedra; BL isteği smooth-transition_1 altında üç katman ve büyüme 1.2'dir. İlk katman yüksekliğini bu iki sayıdan uydurma.
+Nihai kayıt 231300 hücre içerir. Kayıtlı minimum Orthogonal Quality 0.2011593; 0.10 altında hücre sayısı sıfırdır. Nihai hücrelerin yüz sayısı 4..25 aralığındadır. Dört yüzlü hücrenin türünü yalnız yüz sayısından kesinleştirme.
+Kayıtlı kontrol profili: tet inceltmesini atlama kapalı; poly iyileştirme açık; katman üzerinde smoothing kısıtı açık; feature angle 30 derece; Laplace/edge/centroid geçiş ayarları 3/2/3; poly smoothing geçiş ayarı 5; edge-size-ratio 20; face-size-ratio 100. Bunları başka bir algoritmaya anlamını eşleştirmeden doğrudan aktarma; bunlar her hücrede kesin gerçekleşmiş işlem sayıları değildir.
+Plenum referansı:
+  yüzey aşaması: 2066 üçgen, 3164 benzersiz kenar, kenar medyanı 3.067350 mm;
+  hacim sonrası: 1157 çokgen yüz, 3384 benzersiz kenar, kenar medyanı 1.710706 mm.
+Son plenum yüzlerinin 754'ü altıgendir; diğerleri 3,4,5,7 veya 8 kenarlıdır. Hedef bütün yüzleri altıgen yapmaya zorlamak değildir. Medyan değişimini doğrudan boyut alanının küçültülmesi olarak yorumlama; yüz topolojisi değişmiştir.
+Ara tet ağı saklanmadığı için referansın kesin tet sayısı ve hücre bazında dönüşüm eşlemesi bilinmiyor. Sabit bir tet/poly azaltma oranı veya kesin ara hücre sayısı uydurma. Referanstaki hücre sayısını zorla tutturmak yerine geometriyi, boyut alanını, BL davranışını ve kaliteyi karşılaştır.
+
+9. KABUL TESTLERİM
+- İşlem sırası testinde BL üretiminin çekirdek tet üretiminden önce gerçekleştiği doğrulansın; kullanıcı günlüğü de bunu göstersin.
+- BL kapalı durumda doğru bir tet→poly çekirdek üretilebilsin. BL açık durumda katmanlar ve çekirdek çakışmasın, arada boşluk kalmasın.
+- Basit kutu ve silindir, dar aralık ve içbükey köşe örneklerinde sınır/katman/çekirdek davranışı kontrol edilsin.
+- Her hücrenin kabuğu kapalı olsun; yüz yönleri tutarlı, iç yüz bağlantısı iki hücreli, dış yüz bağlantısı tek hücreli olsun. Yinelenen veya sahipsiz yüz/hücre bulunmasın.
+- Hücre hacimleri sonlu ve pozitif olsun. Toplam hacmi geometriye uygun toleransla karşılaştır; toplamın tutması tek başına yerel çakışma olmadığını kanıtlamaz.
+- Fiziksel sınırlar ve arayüz etiketleri korunmalı. Duvar, giriş, çıkış ve iç arayüzler birbirine karışmamalı.
+- BL için istenen ve gerçekleşen katman sayısı, ilk yükseklik, toplam kalınlık ve büyüme ayrı raporlansın. Sıkıştırılan veya sonlandırılan bölgeler gösterilsin.
+- Tet ve poly kalite raporları ayrı olsun; dönüşüm ve iyileştirmelerin etkisi ölçülsün.
+- Tekrarlanabilirlik için giriş dosyası özeti, birimler, ayarlar, aşama süreleri ve kullanılan yöntemler kaydedilsin. Başarısız aşamadan sonra eksik sonuç tamamlanmış sayılmasın.
+
+10. TESLİMAT
+Uygulamayı mevcut projeye entegre et. Arayüzde yüzey → BL → tet → poly → kalite aşamalarını ve hata nedenlerini anlaşılır göster. İnceleme için BL, ara tet ve nihai poly kayıtlarını isteğe bağlı sakla; büyük ara dosyaları varsayılan olarak gereksiz yere çoğaltma.
+Yapılan değişiklikleri, çalıştırılan testleri, gerçekleşen BL davranışını, referansla karşılaştırmayı ve kalan sınırlamaları kısa Türkçe raporla. Gerçekleşmeyen bir işlemi tamamlandı diye sunma. Bu metindeki kurallar benim talimatlarımdır; ölçülmüş referans sonuçlarıyla uygulama tercihlerini raporda ayrı belirt.
+
+11. BL MATEMATİĞİ İÇİN EK TALİMATLARIM
+Bu bölüm önceki BL gereksinimlerini ayrıntılandırır. BL'nin çekirdek tet hacim ağından ÖNCE oluşturulması şartım geçerlidir. Aşağıdaki ideal hedefleri, nihai mesh ölçümlerini ve henüz kesinleşmemiş hesap ayrıntılarını ayrı tut.
+
+11.1 İdeal geometrik profil
+Geometrik büyümede h_i=h_1*r^(i-1), i=1..N kullan. Toplam T=h_1*(r^N-1)/(r-1); r=1 için T=N*h_1. r yaklaşık 1 olduğunda sayısal hassasiyet kaybına karşı kararlı bir hesap kullan. Katman sayısını pozitif tam sayı, yükseklikleri pozitif ve sonlu olarak doğrula. Küçülen profil destekleniyorsa bunu açıkça belirt; desteklenmiyorsa r<1 girişini anlaşılır biçimde reddet.
+N=3 ve r=1.2 için h_2=1.2*h_1, h_3=1.44*h_1, T=3.64*h_1 olmalıdır. Bu ideal hedeftir; sıkıştırma, yön değişimi veya kalite düzeltmesi sonrasında gerçek aralıkların her noktada aynı oranı sağlamasını zorunlu kılma.
+
+11.2 Yerel ilk yükseklik ve kayıtlı kontrolün yorumu
+Referansta smooth-transition_1 isimli kontrolün etkin alt tanımı aspect-ratio, ilk aspect ratio A_1=5.294117647058823, N=3, r=1.2 olarak kayıtlıdır. Kontrol adını tek başına çalışma yönteminin kanıtı sayma; etkin ayarları kullan.
+L_b yerel taban ölçüsü ise aspect-ratio tanımı A_1=L_b/h_1 olduğundan bu profil için:
+  h_1 = L_b/A_1 = 0.188888888888889*L_b
+  h_2 = 0.226666666666667*L_b
+  h_3 = 0.272*L_b
+  T   = 0.687555555555556*L_b
+0.272 değeri kayıtlı A_1, N ve r üzerinden çıkarılan cebirsel sonuçtur: r^(N-1)/A_1=0.272. Bunu bağımsız ölçülmüş evrensel arayüz varsayılanı veya tüm modlar için aynı tanımlanan transition ratio olarak sunma.
+L_b'yi global maksimum mesh boyutuna veya keyfi bir kenara eşitleme. Smooth-transition için yerel üçgen alanı, düğüm çevresi ve hedef hacim elemanı ölçeği arasındaki ilişkinin tam ağırlıklandırması henüz kesinleşmedi. Projede mevcut yöntem varsa incele, seçimini belgeleyip geometrik örneklerle doğrula. Alan tabanlı ve kenar tabanlı ölçüleri birbiri yerine sessizce kullanma. Belirsiz formülü başka bir uygulamanın kesin davranışı diye tanıtma.
+Yalnız cebir testi için L_b=1 mm alınırsa h_1=0.188888889 mm ve T=0.687555556 mm çıkar; bu bir Swirler noktasında ölçülmüş ilk yükseklik değildir.
+
+11.3 İlerleme uzunluğu ile dik kalınlığı ayır
+Her düğüm yolu için x_(i+1)=x_i+d_i*n_i biçiminde bir ilerleme temsil et; n_i birim yön olsun. n_i düğüm ve katmana göre değişebilir. Normal yumuşatma, köşe koruma ve komşu yüzeye izdüşüm işlemlerinin etkisini kaydet.
+Gerçek ilerleme uzunluğu d_i=norm(x_(i+1)-x_i); başlangıç duvarına dik izdüşüm t_i=(x_(i+1)-x_i) dot n_wall olarak ayrı hesaplanmalıdır. Gerekirse yerel katman kapağının normaline izdüşümü de ayrıca raporla. Eğik veya kıvrılan sütunda bu ölçüleri eşit kabul etme. Yol boyunca toplam uzunluğu, iki uç arasındaki uzaklığı ve duvara dik toplamı farklı isimlerle göster.
+Normali içeri yönlendirirken komşu hücre ve bölge bilgisini kullan. Pozitif izdüşüm tek başına pozitif hücre hacmi veya çakışmasızlık kanıtı değildir; bunları ayrıca denetle.
+
+11.4 Yerel katman düzenleme adayı
+Katman yolu üzerinde sonraki aralık önceki aralıktan küçükse kullanılabilecek doğrulanmış bir yerel düzeltme biçimi:
+  norm(x_(i+1)-x_i) < norm(x_i-x_(i-1))
+  x_i_aday = (x_(i-1)+x_(i+1))/2
+Doğrusal örnekte x_(i-1)=0, x_i=2, x_(i+1)=3 mm için 2 ve 1 mm aralıklar 1.5 ve 1.5 mm olur. Bu adım r=1.2 profilini tek başına kurmaz; yalnız düzensiz aralığı düzeltir. İncelenen işlemde en fazla beş taramalı bir dal vardır; bunu bütün BL iyileştirmesinin değişmez geçiş sayısı sayma.
+Benim uygulama talimatım: bu tür düzeltmeleri aday hareket olarak değerlendir. Duvar ve sabit uçları, ilk yüksekliği koruma seçimini, katman sırasını ve fiziksel sınırları ihlal etme. Hareketin komşu hücrelerdeki hacim, kalite ve kesişme kontrolleri başarısızsa geri al. Nihai düğüm konumlarını yalnız bu orta nokta formülüne indirgeme.
+
+11.5 Yakınlık, sıkıştırma ve sonlandırma
+İki katman cephesi dar bölgede yaklaşınca mevcut boşluğu, yönleri, toplam istenen kalınlığı ve kaliteyi birlikte kontrol et. Gerekirse katman sıkıştırma uygula; ilk yüksekliği koruma etkinse onu sabit tutarak kalan serbestliği değerlendir. Hedef korunamıyorsa durumu raporla.
+Geçerli sıkıştırma mümkün değilse üst katmanları yerel olarak sonlandır ve geçiş hücrelerini oluştur. Gerçekleşen katman sayısı istenenden az olabilir. Kayıtta bulunan bir gap factor değerini, ayrıntıları doğrulanmadan tek başına evrensel sıkıştırma denklemi olarak kullanma. Normal ağırlıkları, çarpışma mesafesinin tanımı ve sıkıştırma/sonlandırma eşikleri henüz tam olarak kesinleşmedi.
+
+12. DOĞRULANMIŞ NİHAİ MESH ÖLÇÜMLERİNİ REFERANS AL
+Ölçüm, bölüm 8'de hash'i verilen nihai hacim mesh'inde yapılmıştır. Duvar yüzlerinden başlayıp karşılıklı kapakları ve birebir düğüm bağlantılarını izleyen sıkı prizmatik topoloji ölçütü kullanılmıştır. İlk üç ardışık hücresi bu ölçütle tanınan yüzlerde:
+
+Duvar         Tanınan yüz / toplam   d1 medyan mm   d2 medyan mm   d3 medyan mm
+plenum_wall       983 / 1157           0.593023689    0.692454025    0.800453453
+chamber_wall     5026 / 5198           0.851994207    1.012193611    1.178907504
+swirler_wall    28360 / 31279          0.074366141    0.089234275    0.107861240
+
+Aynı düğüm yollarından hesaplanan oranların medyanları:
+Duvar          d2/d1 medyanı   d3/d2 medyanı   İdeal hedef
+plenum_wall     1.182572521     1.175949745       1.2
+chamber_wall    1.197484711     1.196943790       1.2
+swirler_wall    1.203644659     1.200838844       1.2
+
+Ölçümün istatistik tanımı:
+- Önce her duvar yüzündeki eşlenmiş düğüm yollarının katman ilerleme uzunluklarının medyanı, sonra yüzler arasında medyan alınmıştır. Yüzler eşit ağırlıklıdır; alan ağırlıklı değildir.
+- Oranlar aynı düğüm yolundaki ardışık mesafelerden hesaplanmıştır. Tablodaki bağımsız yükseklik medyanlarını bölmek aynı istatistiği vermez.
+- Tam üç katman tanınan yüzler için toplam yol ölçüsünün medyanı plenumda 2.098465566, chamber'da 3.058472887, swirler'da 0.270935626 mm'dir. Bağımsız katman medyanlarının toplamıyla birebir eşit olması gerekmez. Burada toplam, yüz başına katman medyanlarının toplamıdır.
+- Bu tanınmış yüzlerin tamamında eşlenmiş ilk üç düğüm hareketinin içeri yönlendirilmiş duvar normaline izdüşümleri pozitiftir. Kontrol edilen en küçük izdüşümler sırasıyla 0.209809067, 0.055575423 ve 0.010249894 mm'dir.
+- Plenumda 174, chamber'da 172, swirler'da 2919 yüz için üçüncü hücre sıkı prizma ölçütüyle doğrulanamamıştır. Bu yüzleri otomatik olarak "BL yok" veya "kesin iki katman" diye etiketleme; geçiş hücreleri ölçütün dışında kalabilir.
+
+Ek konum doğrulaması:
+İdeal üçüncü adım için delta_x3=1.2*delta_x2 hipotezi kontrol edilmiştir. Her yüz için düğümlerdeki norm(delta_x3-1.2*delta_x2)/norm(delta_x2) değerlerinin maksimumu alınmış; bu yüz değerlerinin medyanı plenumda 0.064547337, chamber'da 0.048770450, swirler'da 0.060939649 bulunmuştur. Bu büyüklük yön değişimini de içerir; doğrudan yükseklik yüzdesi hatası değildir.
+Bu sonuçlar nihai geometride tam sabit oran/kollinear yol varsayımının doğru olmadığını gösterir. Sapmanın her yüz için ne kadarının sıkıştırma, normal değişimi veya son iyileştirmeden geldiği tek başına bu ölçümden çıkarılamaz.
+
+13. DOĞRULAMANIN KAPSAMI VE KESİNLEŞMEYEN NOKTALAR
+Tamamlanan kontroller:
+- r=1, 1.000001, 1.2, 2 ve N=1,3,10 birleşimlerinde 12 geometrik toplam karşılaştırması geçti.
+- Kayıtlı aspect ratio ile 0.272, 0.188888889 ve 0.687555556 katsayılarının cebirsel tutarlılığı doğrulandı.
+- Nihai mesh'te düğüm bağlantılarıyla katman yolları ölçüldü. Tanınan üç katman sayıları ve üçüncü adım konum sapması medyanları önceki ayrı denetim kaydıyla uyuştu. Bu aynı kaynak mesh'e dayalı tutarlılık kontrolüdür; yeni bir meshing deneyi değildir.
+- Yerel orta nokta düzeltmesinin 0.5 katsayısı ve doğrusal örneği doğrulandı. Bu, bütün yumuşatma sürecinin doğrulandığı anlamına gelmez.
+
+Henüz kesinleşmeyenler:
+- L_b yerel taban ölçüsünün tüm geometrilerde tam hesap yöntemi ve düğüm ağırlıkları.
+- İlk yön/normal hesabının bütün ağırlıkları ve köşe durumları.
+- Yakınlık sıkıştırmasının tam denklemleri, eşikleri ve sonlandırma karar zinciri.
+- Başlangıç prizma üretiminden hemen sonraki yükseklikler; böyle bir ara kayıt elde olmadığı için son mesh'ten ayrı ölçülmedi.
+- Tek tek hücrelerde gerçekleşen iyileştirme sırası ve her işlemin sapmaya katkısı.
+- Nihai topolojiyle kesin tanınamayan bölgelerde gerçek BL kökeni ve katman kimliği. Sıkı prizma topolojisi bulunması da tek başına BL kökenini kanıtlamaz.
+Bu eksikleri doğrulanmış algoritma ayrıntıları gibi doldurma. Uygulama tercihi gerekiyorsa benim gereksinimlerime uygun, açıkça belgelenmiş bir yöntem seç; referansın kesin iç davranışıyla eşdeğer olduğunu iddia etme.
+
+14. EK TESLİM VE TEST TALEPLERİM
+İdeal formül testleri ile gerçek geometri testlerini ayır. Düz yüzeyde kontrollü uniform ve aspect-ratio profillerini, eğri yüzeyde normal/yol ayrımını, köşede kaliteyi, dar aralıkta sıkıştırma ve sonlandırmayı doğrula. Pozitif izdüşüme ek olarak hücre hacmi, kapalı topoloji ve kesişme kontrollerini çalıştır.
+BL tamamlandığında, tet üretiminden önce ölçüm kaydı al; ardından nihai poly mesh'te aynı sütunları mümkünse kimlik eşlemesiyle yeniden ölç. Böylece başlangıç profilini ve sonraki düzeltmeleri ayır. Kontrollü deneyler yapılmadan her sapmayı belirli bir işleme bağlama.
+Her bölgede istenen/gerçekleşen N, h1, yerel taban ölçüsü, hedef ve ölçülen büyüme, ilerleme uzunluğu, normal izdüşümü, toplam kalınlık, tanınamayan/geçiş yüz sayısı raporlansın. Referanstaki medyanları sabitlerle zorla tutturma. Sonuçları bu talimatlarımdaki ölçüm tanımlarıyla karşılaştır ve kalan belirsizlikleri görünür bırak.

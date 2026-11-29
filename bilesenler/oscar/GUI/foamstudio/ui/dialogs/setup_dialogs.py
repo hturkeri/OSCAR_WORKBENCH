@@ -1,0 +1,813 @@
+"""Setup dialogs: Viscous model, Materials, Cell zone, Boundary conditions, ..."""
+from __future__ import annotations
+
+import copy
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QRadioButton,
+                               QButtonGroup, QCheckBox, QLabel, QLineEdit, QComboBox, QTabWidget,
+                               QWidget, QListWidget, QPushButton, QMessageBox, QGroupBox,
+                               QStackedWidget, QSpinBox)
+
+from ...core.materials import FLUIDS, SOLIDS
+from ...core.model import Material, BoundaryCondition, CellZone, Viscous
+from ..widgets import FluentDialog, NumEdit, VecEdit, combo, set_combo, with_unit, group
+
+# ====================================================================== #
+# Viscous model
+# ====================================================================== #
+VISC_HELP = """MSH viscous model -> OSCAR turbulence model (constant/turbulenceProperties)
+
+  Laminar                    simulationType laminar
+  Spalart-Allmaras           RAS SpalartAllmaras
+  k-epsilon Standard/RNG/Realizable   kEpsilon / RNGkEpsilon / realizableKE
+  k-omega Standard / SST     kOmega / kOmegaSST
+  LES Smagorinsky/WALE/k-eq  LES Smagorinsky / WALE / kEqn (delta cubeRootVol)
+
+Near-wall treatment -> wall functions written to 0/nut, k, epsilon, omega:
+  Standard Wall Functions    nutkWallFunction (y+ 30..300)
+  Spalding (all y+)          nutUSpaldingWallFunction
+  Low-Re / resolved          nutLowReWallFunction (y+ ~ 1)
+  Enhanced Wall Treatment    EWT two-layer model (k-epsilon standard / realizable,
+                             with or without FGM): fgmEWTKEpsilon / fgmEWTRealizableKEpsilon,
+                             nut fgmEWTNutWallFunction, alphat fgmEWTAlphatWallFunction"""
+
+
+class ViscousDialog(FluentDialog):
+    def __init__(self, visc: Viscous, energy: bool, parent=None, fgm: bool = False):
+        super().__init__("Viscous Model", parent, help_text=VISC_HELP)
+        self.v = copy.deepcopy(visc)
+        self.fgm = fgm
+        top = QHBoxLayout()
+        self.body.addLayout(top)
+        left = QVBoxLayout()
+        top.addLayout(left)
+        gm = QGroupBox("Model")
+        gl = QVBoxLayout(gm)
+        self.model_group = QButtonGroup(self)
+        self.radios = {}
+        for key, label, enabled in (("inviscid", "Inviscid", False),
+                                    ("laminar", "Laminar", True),
+                                    ("spalart-allmaras", "Spalart-Allmaras (1 eqn)", True),
+                                    ("k-epsilon", "k-epsilon (2 eqn)", True),
+                                    ("k-omega", "k-omega (2 eqn)", True),
+                                    ("transition", "Transition SST (4 eqn)", False),
+                                    ("rsm", "Reynolds Stress (7 eqn)", False),
+                                    ("sas", "Scale-Adaptive Simulation (SAS)", False),
+                                    ("des", "Detached Eddy Simulation (DES)", False),
+                                    ("les", "Large Eddy Simulation (LES)", True)):
+            r = QRadioButton(label)
+            r.setEnabled(enabled)
+            if not enabled:
+                r.setToolTip("Not available in this version of FoamStudio")
+            self.model_group.addButton(r)
+            self.radios[key] = r
+            gl.addWidget(r)
+        left.addWidget(gm)
+        left.addStretch(1)
+
+        right = QVBoxLayout()
+        top.addLayout(right)
+        self.ke_box = QGroupBox("k-epsilon Model")
+        kl = QVBoxLayout(self.ke_box)
+        self.ke = {}
+        for key, label in (("standard", "Standard"), ("rng", "RNG"), ("realizable", "Realizable")):
+            self.ke[key] = QRadioButton(label)
+            kl.addWidget(self.ke[key])
+        right.addWidget(self.ke_box)
+        self.kw_box = QGroupBox("k-omega Model")
+        wl = QVBoxLayout(self.kw_box)
+        self.kw = {}
+        for key, label in (("standard", "Standard"), ("sst", "SST")):
+            self.kw[key] = QRadioButton(label)
+            wl.addWidget(self.kw[key])
+        right.addWidget(self.kw_box)
+        self.les_box = QGroupBox("Subgrid-Scale Model")
+        ll = QVBoxLayout(self.les_box)
+        self.les = {}
+        for key, label in (("smagorinsky", "Smagorinsky-Lilly"), ("wale", "WALE"),
+                           ("k-equation", "Kinetic-Energy Transport")):
+            self.les[key] = QRadioButton(label)
+            ll.addWidget(self.les[key])
+        right.addWidget(self.les_box)
+        self.nw_box = QGroupBox("Near-Wall Treatment")
+        nl = QVBoxLayout(self.nw_box)
+        self.nw = {}
+        for key, label in (("standard", "Standard Wall Functions (nutkWallFunction)"),
+                           ("spalding", "Spalding / All y+ Wall Function"),
+                           ("low-re", "Low-Re / Resolved Boundary Layer (y+ ~ 1)"),
+                           ("enhanced", "Enhanced Wall Treatment (two-layer)")):
+            self.nw[key] = QRadioButton(label)
+            nl.addWidget(self.nw[key])
+        self.nw["enhanced"].setToolTip("Two-layer near-wall model for standard / realizable k-epsilon. "
+                                       "Available with and without FGM, including incompressible flow.")
+        right.addWidget(self.nw_box)
+        self.pr_box = group("Prandtl Numbers")
+        self.prt = NumEdit(self.v.prt)
+        self.pr_box.layout().addRow("Energy Prandtl Number (Prt)", self.prt)
+        self.pr_box.setVisible(energy)
+        right.addWidget(self.pr_box)
+        right.addStretch(1)
+
+        self.radios.get(self.v.model, self.radios["laminar"]).setChecked(True)
+        self.ke[self.v.ke_variant].setChecked(True)
+        self.kw[self.v.kw_variant].setChecked(True)
+        self.les[self.v.les_model].setChecked(True)
+        self.nw[self.v.near_wall].setChecked(True)
+        self.model_group.buttonToggled.connect(lambda *_: self._update())
+        for r in self.ke.values():
+            r.toggled.connect(lambda *_: self._update())
+        self._update()
+
+    def _model(self) -> str:
+        for k, r in self.radios.items():
+            if r.isChecked():
+                return k
+        return "laminar"
+
+    def _update(self):
+        m = self._model()
+        self.ke_box.setVisible(m == "k-epsilon")
+        self.kw_box.setVisible(m == "k-omega")
+        self.les_box.setVisible(m == "les")
+        self.nw_box.setVisible(m in ("k-epsilon", "k-omega", "spalart-allmaras"))
+        ewt_ok = m == "k-epsilon" and not self.ke["rng"].isChecked()
+        self.nw["enhanced"].setEnabled(ewt_ok)
+        if not ewt_ok and self.nw["enhanced"].isChecked():
+            self.nw["standard"].setChecked(True)
+        self.pr_box.setEnabled(m != "laminar")
+        self.adjustSize()
+
+    def result(self) -> Viscous:
+        v = self.v
+        v.model = self._model()
+        v.ke_variant = next(k for k, r in self.ke.items() if r.isChecked())
+        v.kw_variant = next(k for k, r in self.kw.items() if r.isChecked())
+        v.les_model = next(k for k, r in self.les.items() if r.isChecked())
+        v.near_wall = next(k for k, r in self.nw.items() if r.isChecked())
+        v.prt = self.prt.value()
+        return v
+
+
+# ====================================================================== #
+# Materials
+# ====================================================================== #
+class MaterialDialog(FluentDialog):
+    def __init__(self, mat: Material, energy: bool, existing: list[str], parent=None):
+        super().__init__("Create/Edit Materials", parent, buttons=("Change/Create", "Close"),
+                         help_text="Material properties are written to constant/transportProperties "
+                                   "(incompressible, nu = mu/rho) or constant/thermophysicalProperties "
+                                   "(energy on: heRhoThermo, hConst, const/sutherland transport).")
+        self.mat = copy.deepcopy(mat)
+        self.energy = energy
+        self.existing = existing
+        top = QGridLayout()
+        self.body.addLayout(top)
+        self.name = QLineEdit(self.mat.name)
+        top.addWidget(QLabel("Name"), 0, 0)
+        top.addWidget(self.name, 1, 0)
+        top.addWidget(QLabel("Material Type"), 0, 1)
+        self.kind = combo([("fluid", "fluid")], "fluid")
+        top.addWidget(self.kind, 1, 1)
+        db = QPushButton("OSCAR Database...")
+        db.clicked.connect(self._database)
+        top.addWidget(db, 1, 2)
+        props = group("Properties", QGridLayout())
+        g: QGridLayout = props.layout()
+        self.body.addWidget(props)
+        r = 0
+
+        def row(label, method_items, method, value, unit):
+            nonlocal r
+            g.addWidget(QLabel(label), r, 0)
+            cb = combo(method_items, method) if method_items else None
+            if cb:
+                g.addWidget(cb, r, 1)
+            e = NumEdit(value)
+            g.addWidget(with_unit(e, unit), r, 2)
+            r += 1
+            return cb, e
+
+        self.dens_method, self.dens = row(
+            "Density", [("constant", "constant"), ("ideal-gas", "ideal-gas"),
+                        ("incompressible-ideal-gas", "incompressible-ideal-gas"),
+                        ("boussinesq", "boussinesq")], self.mat.density_method,
+            self.mat.density, "kg/m3")
+        self.cp_m, self.cp = row("Cp (Specific Heat)", [("constant", "constant")], "constant",
+                                 self.mat.cp, "J/kg-K")
+        self.k_m, self.k = row("Thermal Conductivity", [("constant", "constant")], "constant",
+                               self.mat.k, "W/m-K")
+        self.mu_method, self.mu = row("Viscosity", [("constant", "constant"),
+                                                    ("sutherland", "sutherland")],
+                                      self.mat.viscosity_method, self.mat.mu, "kg/m-s")
+        self.mw_m, self.mw = row("Molecular Weight", [("constant", "constant")], "constant",
+                                 self.mat.molweight, "kg/kmol")
+        self.beta_m, self.beta = row("Thermal Expansion Coefficient", None, None,
+                                     self.mat.beta, "1/K")
+        g.addWidget(QLabel("Sutherland  As / Ts"), r, 0)
+        sh = QHBoxLayout()
+        self.s_as = NumEdit(self.mat.sutherland_as, width=90)
+        self.s_ts = NumEdit(self.mat.sutherland_ts, width=70)
+        sh.addWidget(self.s_as)
+        sh.addWidget(self.s_ts)
+        sh.addWidget(QLabel("kg/m-s-K^0.5 / K"))
+        w = QWidget()
+        w.setLayout(sh)
+        g.addWidget(w, r, 1, 1, 2)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet("color:#555;")
+        self.body.addWidget(self.note)
+        for cb in (self.dens_method, self.mu_method):
+            cb.currentIndexChanged.connect(self._update)
+        self.btns["Change/Create"].clicked.connect(self._accept)
+        self._update()
+
+    def _update(self):
+        dm = self.dens_method.currentData()
+        self.dens.setEnabled(dm in ("constant", "boussinesq"))
+        self.beta.setEnabled(dm == "boussinesq")
+        suth = self.mu_method.currentData() == "sutherland"
+        self.mu.setEnabled(not suth)
+        self.s_as.setEnabled(suth)
+        self.s_ts.setEnabled(suth)
+        for w in (self.cp, self.k, self.mw):
+            w.setEnabled(True)
+        txt = []
+        if dm != "constant" and not self.energy:
+            txt.append("Note: this density method requires the Energy equation (Models > Energy).")
+        if not self.energy:
+            txt.append("Energy is off: only density and viscosity are used (nu = mu / rho).")
+        self.note.setText("\n".join(txt))
+
+    def _database(self):
+        dlg = FluentDialog("MSH Database Materials", self, buttons=("Copy", "Close"))
+        lst = QListWidget()
+        for n in FLUIDS:
+            lst.addItem(n)
+        dlg.body.addWidget(QLabel("Fluid Materials"))
+        dlg.body.addWidget(lst)
+        lst.setCurrentRow(0)
+        dlg.btns["Copy"].clicked.connect(dlg.accept)
+        if dlg.exec() and lst.currentItem():
+            m = Material.from_db(lst.currentItem().text())
+            m.density_method = self.dens_method.currentData()
+            self.mat = m
+            self.name.setText(m.name)
+            self.dens.setValue(m.density)
+            self.cp.setValue(m.cp)
+            self.k.setValue(m.k)
+            self.mu.setValue(m.mu)
+            self.mw.setValue(m.molweight)
+            self.beta.setValue(m.beta)
+            self.s_as.setValue(m.sutherland_as)
+            self.s_ts.setValue(m.sutherland_ts)
+
+    def _accept(self):
+        self.accept()
+
+    def result(self) -> Material:
+        m = self.mat
+        m.name = self.name.text().strip() or "fluid-material"
+        m.density_method = self.dens_method.currentData()
+        m.density = self.dens.value()
+        m.cp = self.cp.value()
+        m.k = self.k.value()
+        m.viscosity_method = self.mu_method.currentData()
+        m.mu = self.mu.value()
+        m.molweight = self.mw.value()
+        m.beta = self.beta.value()
+        m.sutherland_as = self.s_as.value()
+        m.sutherland_ts = self.s_ts.value()
+        return m
+
+
+# ====================================================================== #
+# Cell zone
+# ====================================================================== #
+class CellZoneDialog(FluentDialog):
+    def __init__(self, zone: CellZone, materials: list[str], energy: bool, parent=None):
+        super().__init__("Fluid", parent, buttons=("Apply", "Close"),
+                         help_text="Energy source terms are written as a scalarSemiImplicitSource "
+                                   "fvOption (volumeMode specific, W/m3) on the cell zone "
+                                   "(or all cells when the mesh has no cell zones).")
+        self.z = copy.deepcopy(zone)
+        f = QFormLayout()
+        self.body.addLayout(f)
+        self.name = QLineEdit(self.z.name)
+        self.name.setReadOnly(True)
+        f.addRow("Zone Name", self.name)
+        self.mat = combo([(m, m) for m in materials], self.z.material)
+        f.addRow("Material Name", self.mat)
+        self.src = QCheckBox("Source Terms")
+        self.src.setChecked(self.z.source_enabled)
+        self.src.setEnabled(energy)
+        f.addRow("", self.src)
+        tabs = QTabWidget()
+        self.body.addWidget(tabs)
+        st = QWidget()
+        sl = QFormLayout(st)
+        self.q = NumEdit(self.z.energy_source)
+        sl.addRow("Energy source", with_unit(self.q, "W/m3"))
+        tabs.addTab(st, "Source Terms")
+        for t in ("Porous Zone", "Reaction", "Fixed Values", "Multiphase"):
+            w = QLabel("Not available in this version.")
+            w.setAlignment(Qt.AlignCenter)
+            tabs.addTab(w, t)
+        st.setEnabled(energy)
+        self.btns["Apply"].clicked.connect(self.accept)
+
+    def result(self) -> CellZone:
+        self.z.material = self.mat.currentData()
+        self.z.source_enabled = self.src.isChecked()
+        self.z.energy_source = self.q.value()
+        return self.z
+
+
+# ====================================================================== #
+# Boundary conditions
+# ====================================================================== #
+ZONE_TYPES = [("velocity-inlet", "velocity-inlet"), ("mass-flow-inlet", "mass-flow-inlet"),
+              ("pressure-inlet", "pressure-inlet"), ("pressure-outlet", "pressure-outlet"),
+              ("wall", "wall"), ("symmetry", "symmetry")]
+CONSTRAINT_TYPES = [("empty", "empty (2D)"), ("cyclic", "periodic / cyclic"),
+                    ("wedge", "wedge (axisymmetric)"), ("constraint", "constraint")]
+
+BC_HELP = """velocity-inlet   U: surfaceNormalFixedValue (magnitude, normal) or fixedValue (components)
+mass-flow-inlet  U: flowRateInletVelocity (massFlowRate)
+pressure-inlet   p: totalPressure (gauge total pressure), U: pressureInletOutletVelocity
+pressure-outlet  p: fixedValue (gauge), U/T/k/eps/omega: inletOutlet (backflow values)
+wall             U: noSlip / fixedValue (moving) / slip (zero shear)
+                 T: zeroGradient (q=0), externalWallHeatFluxTemperature (flux or
+                    convection h, T_inf), fixedValue (temperature)
+Turbulence       Intensity + Length Scale / Hydraulic Diameter ->
+                   turbulentIntensityKineticEnergyInlet + turbulentMixingLength...Inlet
+                 Intensity + Viscosity Ratio -> fixedValue k, epsilon / omega computed
+                   from the reference velocity (k = 1.5 (U I)^2, eps = Cmu k^2/(nu*ratio))
+Pressures are gauge values relative to the operating pressure (as in MSH)."""
+
+
+class BoundaryDialog(FluentDialog):
+    def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
+                 fgm: bool = False, table=None):
+        super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
+                         help_text=BC_HELP)
+        self.bc = copy.deepcopy(bc)
+        self.energy = energy
+        self.visc = viscous
+        self.fgm = fgm
+        self.table = table
+        f = QFormLayout()
+        self.body.addLayout(f)
+        name = QLineEdit(bc.name)
+        name.setReadOnly(True)
+        f.addRow("Zone Name", name)
+        self.tabs = QTabWidget()
+        self.body.addWidget(self.tabs)
+        self._build_momentum()
+        self._build_thermal()
+        tabs = ("Radiation", "Species", "DPM", "Multiphase", "UDS")
+        for t in tabs:
+            if t == "Species" and self.fgm:
+                self._build_species()
+                continue
+            if t == "DPM" and self.fgm and bc.zone_type in ("wall", "pressure-outlet",
+                                                            "velocity-inlet",
+                                                            "mass-flow-inlet",
+                                                            "pressure-inlet"):
+                lab = QLabel("Discrete phase boundary condition: set globally in\n"
+                             "Models > Discrete Phase > Wall interaction\n"
+                             "(escape at openings).")
+                lab.setAlignment(Qt.AlignCenter)
+                self.tabs.addTab(lab, t)
+                continue
+            w = QLabel("Not available in this version.")
+            w.setAlignment(Qt.AlignCenter)
+            idx = self.tabs.addTab(w, t)
+            self.tabs.setTabEnabled(idx, False)
+        self.btns["Apply"].clicked.connect(self.accept)
+        self.setMinimumWidth(560)
+
+    # ---------------------------------------------------------------- #
+    def _build_momentum(self):
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        z = b.zone_type
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignLeft)
+        v.addLayout(f)
+        if z == "velocity-inlet":
+            self.vspec = combo([("magnitude-normal", "Magnitude, Normal to Boundary"),
+                                ("components", "Components")], b.vel_spec)
+            f.addRow("Velocity Specification Method", self.vspec)
+            self.vmag = NumEdit(b.vel_mag)
+            f.addRow("Velocity Magnitude", with_unit(self.vmag, "m/s"))
+            self.vvec = VecEdit(b.vel_vec)
+            f.addRow("Velocity Components", self.vvec)
+            self.vramp = NumEdit(b.velocity_ramp_time, minimum=0)
+            self.vstart = VecEdit(b.velocity_ramp_start)
+            f.addRow("Startup Ramp Duration (components, 0 = off)", with_unit(self.vramp, "s"))
+            f.addRow("Startup Velocity Components", self.vstart)
+            self.vspec.currentIndexChanged.connect(self._vupdate)
+            self._vupdate()
+        elif z == "mass-flow-inlet":
+            self.mdot = NumEdit(b.mass_flow)
+            f.addRow("Mass Flow Rate", with_unit(self.mdot, "kg/s"))
+            f.addRow("Direction Specification Method", QLabel("Normal to Boundary"))
+        elif z == "pressure-inlet":
+            self.p0 = NumEdit(b.gauge_pressure)
+            f.addRow("Gauge Total Pressure", with_unit(self.p0, "Pa"))
+        elif z == "pressure-outlet":
+            self.ps = NumEdit(b.gauge_pressure)
+            f.addRow("Gauge Pressure", with_unit(self.ps, "Pa"))
+            f.addRow("Backflow Direction", QLabel("Normal to Boundary"))
+        elif z == "wall":
+            self.motion = combo([("stationary", "Stationary Wall"), ("moving", "Moving Wall")],
+                                b.wall_motion)
+            f.addRow("Wall Motion", self.motion)
+            self.wvel = VecEdit(b.wall_velocity)
+            f.addRow("Wall Velocity (Translational)", self.wvel)
+            self.shear = combo([("no-slip", "No Slip"), ("zero-shear", "Specified Shear (zero)")],
+                               b.shear)
+            f.addRow("Shear Condition", self.shear)
+            self.motion.currentIndexChanged.connect(
+                lambda *_: self.wvel.setEnabled(self.motion.currentData() == "moving"))
+            self.wvel.setEnabled(b.wall_motion == "moving")
+        if (b.is_inlet or b.is_outlet) and self.visc.turbulent:
+            tg = group("Turbulence" if b.is_inlet else "Backflow Turbulence")
+            tf: QFormLayout = tg.layout()
+            items = [("intensity-viscosity-ratio", "Intensity and Viscosity Ratio"),
+                     ("intensity-length-scale", "Intensity and Length Scale"),
+                     ("intensity-hydraulic-diameter", "Intensity and Hydraulic Diameter"),
+                     ("values", self._values_label())]
+            self.tspec = combo(items, b.turb_spec)
+            tf.addRow("Specification Method", self.tspec)
+            self._fieldw = {}
+
+            def trow(label, edit, unit=None):
+                fw = with_unit(edit, unit) if unit else edit
+                tf.addRow(label, fw)
+                self._fieldw[edit] = fw
+                return edit
+
+            self.ti = trow("Turbulent Intensity", NumEdit(b.turb_intensity), "%")
+            self.tvr = trow("Turbulent Viscosity Ratio", NumEdit(b.turb_viscosity_ratio))
+            self.tls = trow("Turbulent Length Scale", NumEdit(b.turb_length_scale), "m")
+            self.dh = trow("Hydraulic Diameter", NumEdit(b.hydraulic_diameter), "m")
+            self.kv = trow("Turbulent Kinetic Energy", NumEdit(b.k_value), "m2/s2")
+            self.ev = trow("Turbulent Dissipation Rate", NumEdit(b.eps_value), "m2/s3")
+            self.ov = trow("Specific Dissipation Rate", NumEdit(b.omega_value), "1/s")
+            self.nv = trow("Modified Turbulent Viscosity", NumEdit(b.nutilda_value), "m2/s")
+            self._trows = tf
+            self.tspec.currentIndexChanged.connect(self._tupdate)
+            self._tupdate()
+            v.addWidget(tg)
+        if z in ("symmetry",):
+            v.addWidget(QLabel("No momentum inputs for symmetry boundaries."))
+        v.addStretch(1)
+        self.tabs.addTab(w, "Momentum")
+
+    def _values_label(self):
+        m = self.visc.model
+        return {"k-epsilon": "K and Epsilon", "k-omega": "K and Omega",
+                "spalart-allmaras": "Modified Turbulent Viscosity"}.get(m, "K")
+
+    def _vupdate(self):
+        comp = self.vspec.currentData() == "components"
+        self.vmag.setEnabled(not comp)
+        self.vvec.setEnabled(comp)
+
+    def _tupdate(self):
+        s = self.tspec.currentData()
+        m = self.visc.model
+        vis = {
+            self.ti: s != "values",
+            self.tvr: s == "intensity-viscosity-ratio",
+            self.tls: s == "intensity-length-scale",
+            self.dh: s == "intensity-hydraulic-diameter",
+            self.kv: s == "values" and m in ("k-epsilon", "k-omega", "les"),
+            self.ev: s == "values" and m == "k-epsilon",
+            self.ov: s == "values" and m == "k-omega",
+            self.nv: s == "values" and m == "spalart-allmaras",
+        }
+        for wdg, on in vis.items():
+            self._trows.setRowVisible(self._fieldw[wdg], on)
+
+    # ---------------------------------------------------------------- #
+    def _build_thermal(self):
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        f = QFormLayout()
+        v.addLayout(f)
+        if b.is_inlet:
+            self.tin = NumEdit(b.temperature)
+            f.addRow("Temperature", with_unit(self.tin, "K"))
+        elif b.is_outlet:
+            self.tin = NumEdit(b.temperature)
+            f.addRow("Backflow Total Temperature", with_unit(self.tin, "K"))
+        elif b.zone_type == "wall":
+            tg = QGroupBox("Thermal Conditions")
+            tl = QVBoxLayout(tg)
+            self.tcond = QButtonGroup(self)
+            self.tc_radios = {}
+            for key, label in (("heat-flux", "Heat Flux"), ("temperature", "Temperature"),
+                               ("convection", "Convection")):
+                r = QRadioButton(label)
+                self.tcond.addButton(r)
+                self.tc_radios[key] = r
+                tl.addWidget(r)
+            for key, label in (("radiation", "Radiation"), ("mixed", "Mixed"),
+                               ("coupled", "via System Coupling")):
+                r = QRadioButton(label)
+                r.setEnabled(False)
+                tl.addWidget(r)
+            self.tc_radios[b.thermal_condition].setChecked(True)
+            h = QHBoxLayout()
+            h.addWidget(tg)
+            vals = QFormLayout()
+            self.q = NumEdit(b.heat_flux)
+            vals.addRow("Heat Flux", with_unit(self.q, "W/m2"))
+            self.tw = NumEdit(b.wall_temperature)
+            vals.addRow("Temperature", with_unit(self.tw, "K"))
+            self.htc = NumEdit(b.htc)
+            vals.addRow("Heat Transfer Coefficient", with_unit(self.htc, "W/m2-K"))
+            self.tinf = NumEdit(b.free_stream_temperature)
+            vals.addRow("Free Stream Temperature", with_unit(self.tinf, "K"))
+            self.wthk = NumEdit(b.wall_thickness)
+            vals.addRow("Wall Thickness", with_unit(self.wthk, "m"))
+            self.wk = NumEdit(b.wall_conductivity)
+            vals.addRow("Wall Conductivity", with_unit(self.wk, "W/m-K"))
+            vw = QWidget()
+            vw.setLayout(vals)
+            h.addWidget(vw, 1)
+            v.addLayout(h)
+            self.tcond.buttonToggled.connect(lambda *_: self._thupdate())
+            self._thupdate()
+            v.addWidget(QLabel("Heat flux 0 W/m2 = adiabatic wall (zeroGradient). Wall thickness "
+                               "adds a conduction resistance (thicknessLayers/kappaLayers)."))
+        else:
+            v.addWidget(QLabel("No thermal inputs for this boundary type."))
+        v.addStretch(1)
+        idx = self.tabs.addTab(w, "Thermal")
+        self.tabs.setTabEnabled(idx, self.energy)
+
+    # ---------------------------------------------------------------- #
+    def _build_species(self):
+        """MSH 'Species' tab of a partially premixed (FGM) case."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        if b.is_inlet or b.is_outlet:
+            g = group("Pdf / Premixed Combustion" if b.is_inlet else "Backflow (Pdf)")
+            f = g.layout()
+            self.fmean = NumEdit(b.mixture_fraction)
+            self.fvar = NumEdit(b.mixture_variance)
+            self.cprog = NumEdit(b.progress)
+            pre = "" if b.is_inlet else "Backflow "
+            f.addRow(pre + "Mean Mixture Fraction", self.fmean)
+            f.addRow(pre + "Mixture Fraction Variance", self.fvar)
+            f.addRow(pre + "Progress Variable", self.cprog)
+            v.addWidget(g)
+            self.sp_info = QLabel()
+            self.sp_info.setWordWrap(True)
+            self.sp_info.setStyleSheet("color:#2f5f8f;")
+            v.addWidget(self.sp_info)
+            for e in (self.fmean, self.fvar, self.cprog):
+                e.valueChanged.connect(lambda *_: self._sp_update())
+            if hasattr(self, "tin"):
+                self.tin.valueChanged.connect(lambda *_: self._sp_update())
+            self._sp_update()
+            v.addWidget(QLabel("Mean mixture fraction 0 = oxidizer stream, 1 = fuel stream.\n"
+                               "Progress variable: normalized c (0 = unburnt, 1 = burnt).\n"
+                               "The transported physical C and the absolute enthalpy ha are\n"
+                               "computed from the FGM table (temperature on the Thermal tab)."))
+        else:
+            v.addWidget(QLabel("Zero diffusive flux of mixture fraction and progress variable "
+                               "(zeroGradient)."))
+        v.addStretch(1)
+        self.tabs.addTab(w, "Species")
+
+    def _sp_update(self):
+        t = self.table
+        if t is None or not hasattr(self, "sp_info"):
+            if hasattr(self, "sp_info"):
+                self.sp_info.setText("No FGM table yet: values are converted when the table "
+                                     "exists (Species > Calculate FGM / PDF).")
+            return
+        z, v, c = self.fmean.value(), self.fvar.value(), self.cprog.value()
+        T = self.tin.value() if hasattr(self, "tin") else 300.0
+        try:
+            st = t.state(T, z, v, c, self.bc.name)
+            self.sp_info.setText(f"C = {st['C']:.5g},  ha = {st['ha']:.6g} J/kg  "
+                                 f"(T = {T:g} K)")
+        except Exception as exc:  # noqa: BLE001
+            self.sp_info.setText(f"<span style='color:#b00'>{exc}</span>")
+
+    def _thupdate(self):
+        c = next(k for k, r in self.tc_radios.items() if r.isChecked())
+        self.q.setEnabled(c == "heat-flux")
+        self.tw.setEnabled(c == "temperature")
+        self.htc.setEnabled(c == "convection")
+        self.tinf.setEnabled(c == "convection")
+        self.wthk.setEnabled(c == "convection")
+        self.wk.setEnabled(c == "convection")
+
+    # ---------------------------------------------------------------- #
+    def result(self) -> BoundaryCondition:
+        b = self.bc
+        z = b.zone_type
+        if z == "velocity-inlet":
+            b.vel_spec = self.vspec.currentData()
+            b.vel_mag = self.vmag.value()
+            b.vel_vec = self.vvec.value()
+            b.velocity_ramp_time = self.vramp.value() if b.vel_spec == "components" else 0.0
+            b.velocity_ramp_start = self.vstart.value()
+        elif z == "mass-flow-inlet":
+            b.mass_flow = self.mdot.value()
+        elif z == "pressure-inlet":
+            b.gauge_pressure = self.p0.value()
+        elif z == "pressure-outlet":
+            b.gauge_pressure = self.ps.value()
+        elif z == "wall":
+            b.wall_motion = self.motion.currentData()
+            b.wall_velocity = self.wvel.value()
+            b.shear = self.shear.currentData()
+            b.thermal_condition = next(k for k, r in self.tc_radios.items() if r.isChecked())
+            b.heat_flux = self.q.value()
+            b.wall_temperature = self.tw.value()
+            b.htc = self.htc.value()
+            b.free_stream_temperature = self.tinf.value()
+            b.wall_thickness = self.wthk.value()
+            b.wall_conductivity = self.wk.value()
+        if hasattr(self, "tspec"):
+            b.turb_spec = self.tspec.currentData()
+            b.turb_intensity = self.ti.value()
+            b.turb_viscosity_ratio = self.tvr.value()
+            b.turb_length_scale = self.tls.value()
+            b.hydraulic_diameter = self.dh.value()
+            b.k_value = self.kv.value()
+            b.eps_value = self.ev.value()
+            b.omega_value = self.ov.value()
+            b.nutilda_value = self.nv.value()
+        if hasattr(self, "tin"):
+            b.temperature = self.tin.value()
+        if hasattr(self, "fmean"):
+            b.mixture_fraction = min(max(self.fmean.value(), 0.0), 1.0)
+            b.mixture_variance = max(self.fvar.value(), 0.0)
+            b.progress = min(max(self.cprog.value(), 0.0), 1.0)
+        return b
+
+
+def _title(z: str) -> str:
+    return {"velocity-inlet": "Velocity Inlet", "mass-flow-inlet": "Mass-Flow Inlet",
+            "pressure-inlet": "Pressure Inlet", "pressure-outlet": "Pressure Outlet",
+            "wall": "Wall", "symmetry": "Symmetry"}.get(z, z)
+
+
+# ====================================================================== #
+# Operating conditions
+# ====================================================================== #
+class OperatingDialog(FluentDialog):
+    def __init__(self, general, parent=None):
+        super().__init__("Operating Conditions", parent,
+                         help_text="Operating pressure: absolute p = operating + gauge "
+                                   "(compressible / energy cases). Gravity enables the buoyant* "
+                                   "solvers (p_rgh) when the energy equation is on.")
+        self.g = copy.deepcopy(general)
+        gp = group("Pressure")
+        self.pop = NumEdit(self.g.operating_pressure)
+        gp.layout().addRow("Operating Pressure", with_unit(self.pop, "Pa"))
+        self.body.addWidget(gp)
+        gg = group("Gravity")
+        self.grav = QCheckBox("Gravity")
+        self.grav.setChecked(self.g.gravity)
+        gg.layout().addRow(self.grav)
+        self.gvec = VecEdit(self.g.g)
+        gg.layout().addRow("Gravitational Acceleration [m/s2]", self.gvec)
+        self.top = NumEdit(self.g.operating_temperature)
+        gg.layout().addRow("Operating Temperature (Boussinesq)", with_unit(self.top, "K"))
+        self.body.addWidget(gg)
+
+    def result(self):
+        self.g.operating_pressure = self.pop.value()
+        self.g.gravity = self.grav.isChecked()
+        self.g.g = self.gvec.value()
+        self.g.operating_temperature = self.top.value()
+        return self.g
+
+
+# ====================================================================== #
+# Mesh: scale / transform / box mesh
+# ====================================================================== #
+UNITS = [("m", 1.0), ("cm", 0.01), ("mm", 0.001), ("um", 1e-6), ("in", 0.0254), ("ft", 0.3048)]
+
+
+class ScaleDialog(FluentDialog):
+    def __init__(self, bounds, parent=None):
+        super().__init__("Scale Mesh", parent, buttons=("Scale", "Close"),
+                         help_text="Runs transformPoints -scale. Pick the unit the mesh was "
+                                   "created in (e.g. mm) to convert it to metres.")
+        self.bounds = bounds
+        g = group("Scaling")
+        self.mode = combo([("convert", "Convert Units"), ("factor", "Specify Scaling Factors")],
+                          "convert")
+        g.layout().addRow("Scaling", self.mode)
+        self.unit = combo([(str(f), u) for u, f in UNITS], "0.001")
+        g.layout().addRow("Mesh Was Created In", self.unit)
+        self.fac = VecEdit((1, 1, 1))
+        g.layout().addRow("Scaling Factors", self.fac)
+        self.body.addWidget(g)
+        dom = group("Domain Extents")
+        if bounds:
+            for i, ax in enumerate("xyz"):
+                dom.layout().addRow(f"{ax.upper()}min / {ax.upper()}max (m)",
+                                    QLabel(f"{bounds[2 * i]:.6g}   /   {bounds[2 * i + 1]:.6g}"))
+        else:
+            dom.layout().addRow(QLabel("Mesh not displayed yet."))
+        self.body.addWidget(dom)
+        self.mode.currentIndexChanged.connect(self._upd)
+        self._upd()
+        self.btns["Scale"].clicked.connect(self.accept)
+
+    def _upd(self):
+        conv = self.mode.currentData() == "convert"
+        self.unit.setEnabled(conv)
+        self.fac.setEnabled(not conv)
+
+    def factors(self):
+        if self.mode.currentData() == "convert":
+            f = float(self.unit.currentData())
+            return [f, f, f]
+        return self.fac.value()
+
+
+class TransformDialog(FluentDialog):
+    def __init__(self, parent=None):
+        super().__init__("Transform Mesh", parent, buttons=("Apply", "Close"),
+                         help_text="Runs transformPoints -translate or -rotate-angle.")
+        t = group("Translation")
+        self.tr = VecEdit((0, 0, 0))
+        t.layout().addRow("Translate by [m]", self.tr)
+        self.body.addWidget(t)
+        r = group("Rotation")
+        self.axis = VecEdit((0, 0, 1))
+        r.layout().addRow("Rotation Axis", self.axis)
+        self.angle = NumEdit(0.0)
+        r.layout().addRow("Rotation Angle", with_unit(self.angle, "deg"))
+        self.body.addWidget(r)
+        self.btns["Apply"].clicked.connect(self.accept)
+
+
+class BoxMeshDialog(FluentDialog):
+    def __init__(self, parent=None):
+        super().__init__("Generate Box / Channel Mesh (blockMesh)", parent,
+                         buttons=("Generate", "Cancel"),
+                         help_text="Creates system/blockMeshDict for a single hexahedral block "
+                                   "and runs blockMesh. Use it for quick channel, duct or cavity "
+                                   "studies; import a MSH/Gmsh mesh for real geometries.")
+        g = group("Geometry")
+        self.p0 = VecEdit((0, 0, 0))
+        self.p1 = VecEdit((1.0, 0.1, 0.1))
+        g.layout().addRow("Min corner [m]", self.p0)
+        g.layout().addRow("Max corner [m]", self.p1)
+        self.cells = VecEdit((50, 20, 20), labels=("nx", "ny", "nz"))
+        g.layout().addRow("Cells", self.cells)
+        self.grad = VecEdit((1, 1, 1), labels=("gx", "gy", "gz"))
+        g.layout().addRow("Grading", self.grad)
+        self.two_d = QCheckBox("2D (one cell in z, front/back = empty)")
+        self.two_d.setChecked(True)
+        g.layout().addRow(self.two_d)
+        self.body.addWidget(g)
+        pg = group("Boundary Names and Types", QGridLayout())
+        lay: QGridLayout = pg.layout()
+        self.sides = {}
+        defaults = {"xmin": ("inlet", "patch"), "xmax": ("outlet", "patch"),
+                    "ymin": ("bottom-wall", "wall"), "ymax": ("top-wall", "wall"),
+                    "zmin": ("side-wall-1", "wall"), "zmax": ("side-wall-2", "wall")}
+        for i, (side, (nm, tp)) in enumerate(defaults.items()):
+            lay.addWidget(QLabel(side), i, 0)
+            e = QLineEdit(nm)
+            lay.addWidget(e, i, 1)
+            c = combo([("patch", "patch"), ("wall", "wall"), ("symmetry", "symmetry")], tp)
+            lay.addWidget(c, i, 2)
+            self.sides[side] = (e, c)
+        self.body.addWidget(pg)
+        self.btns["Generate"].setDefault(True)
+        self.btns["Generate"].clicked.connect(self._generate)
+
+    def _generate(self):
+        p0, p1 = self.p0.value(), self.p1.value()
+        bad = [ax for ax, a, b in zip("XYZ", p0, p1) if b <= a]
+        if bad:
+            QMessageBox.warning(self, "Box Mesh", "Max corner must be larger than min corner "
+                                                  f"in {', '.join(bad)}.")
+            return
+        self.accept()
+
+    def values(self):
+        names = {s: (e.text().strip() or s, c.currentData()) for s, (e, c) in self.sides.items()}
+        cells = [max(1, int(round(x))) for x in self.cells.value()]
+        return self.p0.value(), self.p1.value(), cells, names, self.two_d.isChecked(), \
+            self.grad.value()

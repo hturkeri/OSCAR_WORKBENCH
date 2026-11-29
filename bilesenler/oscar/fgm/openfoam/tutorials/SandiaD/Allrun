@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eo pipefail
+cd "$(dirname "$0")"
+: "${WM_PROJECT_DIR:?Source OpenFOAM etc/bashrc first}"
+source ../../env.sh
+test -f constant/fgmTable || { echo 'Run tools/prepare_sandia.py first'; exit 1; }
+blockMesh > log.blockMesh 2>&1
+checkMesh > log.checkMesh 2>&1
+grep -q 'Mesh OK' log.checkMesh
+reactingFGMFoam > log.reactingFGMFoam 2>&1

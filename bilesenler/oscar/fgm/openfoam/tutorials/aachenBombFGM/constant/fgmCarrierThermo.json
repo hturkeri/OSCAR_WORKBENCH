@@ -1,0 +1,36 @@
+{
+  "mechanism": "openfoam/tutorials/aachenBombFGM/chemkin/aachen.yaml",
+  "species": [
+    {
+      "species": "C7H16",
+      "alias": "C7H16",
+      "Zweight": 1.0,
+      "Cweight": 0.0
+    },
+    {
+      "species": "O2",
+      "alias": "O2",
+      "Zweight": -0.20445317088745887,
+      "Cweight": 0.0
+    },
+    {
+      "species": "N2",
+      "alias": "N2",
+      "Zweight": 0.06245697387423677,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CO2",
+      "alias": "CO2",
+      "Zweight": 0.06245697387423677,
+      "Cweight": 1.0
+    },
+    {
+      "species": "H2O",
+      "alias": "H2O",
+      "Zweight": 0.06245697387423677,
+      "Cweight": 1.0
+    }
+  ],
+  "transport": "Pure-species Sutherland fit at 300 and 1000 K; Eucken conductivity from OpenFOAM. Bulk properties remain PDF values."
+}

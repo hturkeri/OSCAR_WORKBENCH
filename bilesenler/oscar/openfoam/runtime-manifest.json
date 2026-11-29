@@ -1,0 +1,3351 @@
+﻿{
+    "openfoam":  "v2106",
+    "mpi":  "Microsoft MPI (app-local)",
+    "files":  [
+                  {
+                      "path":  "OpenFOAM-v2106.cmd",
+                      "bytes":  499,
+                      "sha256":  "65F9D3679D7BFBABC88148EA4BFB6D253F9B2BF9C3185E4174C4C630871D97E3"
+                  },
+                  {
+                      "path":  "README.md",
+                      "bytes":  504,
+                      "sha256":  "74A754811C8639B605459725FC4B65FA0746ED338226CBE237543E9997178A9F"
+                  },
+                  {
+                      "path":  "bin/ansysToFoam.exe",
+                      "bytes":  145920,
+                      "sha256":  "DCA75B2CC960574554E9261681CFF6246FF8ED93F70B4C8F9E26DA780F5A816E"
+                  },
+                  {
+                      "path":  "bin/blockMesh.exe",
+                      "bytes":  126976,
+                      "sha256":  "FE60F51111A4E835A72EC114F1D85B0C85D7CAC68DE766D492A1D9D6A1376839"
+                  },
+                  {
+                      "path":  "bin/buoyantPimpleFoam.exe",
+                      "bytes":  804864,
+                      "sha256":  "380D151FDD0BEB702B76DEBCDA132F6222CD11E146200F5992577FA7BEB36B91"
+                  },
+                  {
+                      "path":  "bin/buoyantSimpleFoam.exe",
+                      "bytes":  754176,
+                      "sha256":  "FC25435C3DEFEF249EA41E80E92DFFAC450A4AF022553799D54A909DACCD58B9"
+                  },
+                  {
+                      "path":  "bin/cfx4ToFoam.exe",
+                      "bytes":  56832,
+                      "sha256":  "396CCD912426BB219C80E58F2FCD51129AF119BCD4322D637DCBA407DAF7EEE3"
+                  },
+                  {
+                      "path":  "bin/checkMesh.exe",
+                      "bytes":  619520,
+                      "sha256":  "438797B6C068E05FC40046AE46987A2EF518600BDD6A8F194B8D33E66728AAB5"
+                  },
+                  {
+                      "path":  "bin/chtMultiRegionReactingFGMFoam.exe",
+                      "bytes":  622592,
+                      "sha256":  "3EA2A6E086113FAAD82BD6151FB9C81FF99A23F4BEE940AFCCA521A7B9316E73"
+                  },
+                  {
+                      "path":  "bin/chtMultiRegionSimpleSprayFGMFoam.exe",
+                      "bytes":  848384,
+                      "sha256":  "B80D4F535E5C9A3C4B7566E1968DD3698A8BE3CBF43894F2B81DEE5BBD1A2058"
+                  },
+                  {
+                      "path":  "bin/dbus-1.dll",
+                      "bytes":  0,
+                      "sha256":  "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+                  },
+                  {
+                      "path":  "bin/decomposePar.exe",
+                      "bytes":  2212864,
+                      "sha256":  "FCAFA7DF32840B6D2F1D9E70714EAC0341354B560B5A862E1816440506D4A1B5"
+                  },
+                  {
+                      "path":  "bin/fgmProgressSourceTest.exe",
+                      "bytes":  22016,
+                      "sha256":  "F99E21B0E2D2DAC9E6B7E8E3C10E2A38C3A6C58859761812D012CC1AD01138E7"
+                  },
+                  {
+                      "path":  "bin/fgmQueryTable.exe",
+                      "bytes":  22016,
+                      "sha256":  "01A8D6F8C59E36AACE73AE60CEBB8E4D3C96EAAF6D3C154AB58D0E1B5019CFA6"
+                  },
+                  {
+                      "path":  "bin/fgmSpraySourceTest.exe",
+                      "bytes":  703488,
+                      "sha256":  "C762A113D78CAFB38B0E677655F2FCEFD2CCB660126DD5615DCC4FD1A4924670"
+                  },
+                  {
+                      "path":  "bin/fluent3DMeshToFoam.exe",
+                      "bytes":  280576,
+                      "sha256":  "510612CCD7994FFDE81A5AF5367809DFEDF5F37202C8674C7357D6CB98E7006C"
+                  },
+                  {
+                      "path":  "bin/fluentMeshToFoam.exe",
+                      "bytes":  281600,
+                      "sha256":  "5A441A02EF43420980D39CA65E70C91A35C0E8261B08C1806902E6357771A39E"
+                  },
+                  {
+                      "path":  "bin/foamDictionary.exe",
+                      "bytes":  51712,
+                      "sha256":  "6306A786A90F26F83207EDC5A29D3ADB5673AC206B7CE106874E2B2D2249E397"
+                  },
+                  {
+                      "path":  "bin/foamMeshToFluent.exe",
+                      "bytes":  53760,
+                      "sha256":  "0D46BC226AB6CB101175E808F095FD8D48627C12C4FC40BA8FD179B84989CB3C"
+                  },
+                  {
+                      "path":  "bin/foamToVTK.exe",
+                      "bytes":  1633792,
+                      "sha256":  "2F17B5424A9393CE68A0A5A0AEE186F20466525CD7575C0C37FED4FA79BE0428"
+                  },
+                  {
+                      "path":  "bin/gmshToFoam.exe",
+                      "bytes":  131072,
+                      "sha256":  "4ED9AEDF4F82AA792BC6A5E880E44837CAF1AB7D57FC6CB8017392CFAD2164E8"
+                  },
+                  {
+                      "path":  "bin/icudata56.dll",
+                      "bytes":  25058835,
+                      "sha256":  "3661F22C94B9FC7B143391D17C592939C994EBA6A1EFCF33BDFF1FC4B3FF36B3"
+                  },
+                  {
+                      "path":  "bin/icui18n56.dll",
+                      "bytes":  2209811,
+                      "sha256":  "935AF5181A171CBF7E5E65541EB5B5D3F2A82C4B6EE8D992C868CEB8D5529209"
+                  },
+                  {
+                      "path":  "bin/icuio56.dll",
+                      "bytes":  50195,
+                      "sha256":  "5D5156BEA4A935715796CB40EAD2D84BF23E1E89101BD5E6F56301586E1BB271"
+                  },
+                  {
+                      "path":  "bin/icule56.dll",
+                      "bytes":  308243,
+                      "sha256":  "B8BCA81EF12FC3FC47A1E3053014AA56A8626CB135E207241C040AB7CF3EAA74"
+                  },
+                  {
+                      "path":  "bin/iculx56.dll",
+                      "bytes":  45075,
+                      "sha256":  "6D0CF02424CE5136AD23B71BB5BFCA9A98188FB3ACF97DBC1339CCBA5C24411F"
+                  },
+                  {
+                      "path":  "bin/icutest56.dll",
+                      "bytes":  81427,
+                      "sha256":  "D637AF31FF2927FCE35F6615A3C3873253F827D646009E0AE8B6D46D9A86C97E"
+                  },
+                  {
+                      "path":  "bin/icutu56.dll",
+                      "bytes":  234003,
+                      "sha256":  "1F072A41ABF68F61E42F94DB0FBDFAEC8D602CC05C5269BC2DA20A584E5FE4F2"
+                  },
+                  {
+                      "path":  "bin/icuuc56.dll",
+                      "bytes":  1436179,
+                      "sha256":  "B8BE227D5DA65E29F5A2C3769C532E5AA1A78599627DA6D5F74003538B211B2A"
+                  },
+                  {
+                      "path":  "bin/ideasUnvToFoam.exe",
+                      "bytes":  233984,
+                      "sha256":  "52F2D19FE6C6B041C0019EEE9740AF522FCE071DBE69D41A3504D187011E3D84"
+                  },
+                  {
+                      "path":  "bin/libadjointOptimisation.dll",
+                      "bytes":  6670336,
+                      "sha256":  "24F724F3A9647D35ABD4DA3BA902793831927CCCE90031D2F852C78DBABE5D08"
+                  },
+                  {
+                      "path":  "bin/libalphaFieldFunctions.dll",
+                      "bytes":  112128,
+                      "sha256":  "9FC53347B0715853748A497C353F8554A5EE5E09594ABB86E2EEC2EA9818E5EF"
+                  },
+                  {
+                      "path":  "bin/libatmosphericModels.dll",
+                      "bytes":  2215936,
+                      "sha256":  "7CBCE877A27913D8A2A015A465B12049A92FDE97AD0EC2F6499562B677640E84"
+                  },
+                  {
+                      "path":  "bin/libbarotropicCompressibilityModel.dll",
+                      "bytes":  273920,
+                      "sha256":  "AF887430490B87CD5D50492DF5871C04D2EC0D29C73C0C84A2BE8903BD269984"
+                  },
+                  {
+                      "path":  "bin/libblockMesh.dll",
+                      "bytes":  650240,
+                      "sha256":  "F1BE5A83F99FEF474E7CB55EECB51EECF431680952120EB0FF6723964E306228"
+                  },
+                  {
+                      "path":  "bin/libchemistryModel.dll",
+                      "bytes":  12241920,
+                      "sha256":  "1FF06AA037F67CF49F2396D56C69618D9A27009F41B54CB60BC8ECA50D11D5E8"
+                  },
+                  {
+                      "path":  "bin/libcoalCombustion.dll",
+                      "bytes":  878592,
+                      "sha256":  "BD2224B3BB496F3C435774A3DC173E657853360067A88E5C094E1A8C30A831CF"
+                  },
+                  {
+                      "path":  "bin/libcombustionModels.dll",
+                      "bytes":  1865728,
+                      "sha256":  "D457A2593D9FE412152E59C52B5909D8BF6EEA843E0042775C466CFC25C11C32"
+                  },
+                  {
+                      "path":  "bin/libcompressibleMultiPhaseTurbulenceModels.dll",
+                      "bytes":  1051648,
+                      "sha256":  "DBC9C6D341D4041E1178428ED3A28FFCCC6C7D285DF1E12F4DA2D02B66C2B516"
+                  },
+                  {
+                      "path":  "bin/libcompressibleTransportModels.dll",
+                      "bytes":  20992,
+                      "sha256":  "9476320B237A1E6EA0F059D8E25DE828E97CAF6C11895B40B1A3154B8705B5B1"
+                  },
+                  {
+                      "path":  "bin/libcompressibleTurbulenceModels.dll",
+                      "bytes":  2949632,
+                      "sha256":  "3C461CD9D33403FD8B629BE12F817F6673B8656FDC63932D1E612DCF54C38987"
+                  },
+                  {
+                      "path":  "bin/libcompressibleTwoPhaseMixtureTurbulenceModels.dll",
+                      "bytes":  1052160,
+                      "sha256":  "9B185CE0D29FF2FD379772151E5F073342139D88C5BC15373527A4792AF0FD80"
+                  },
+                  {
+                      "path":  "bin/libcompressibleTwoPhaseSystem.dll",
+                      "bytes":  3063296,
+                      "sha256":  "9E0E3332C143A53D720F56A1A282ECF006F92005B730DE6763834EF9B87ADC30"
+                  },
+                  {
+                      "path":  "bin/libconversion.dll",
+                      "bytes":  600576,
+                      "sha256":  "73815146F4D55383A026111D9C2E692ACF2EFE07CF7E4521CF40107DCC83EC7C"
+                  },
+                  {
+                      "path":  "bin/libcrypto-10.dll",
+                      "bytes":  2219539,
+                      "sha256":  "ACB2F0D340818E3D0293E2CB0A45E3B43271A5893DDBA655D93421D49F184C18"
+                  },
+                  {
+                      "path":  "bin/libdbus-1-3.dll",
+                      "bytes":  597011,
+                      "sha256":  "D4276C213358BC16D446DFC6A34D032B7B34FFFF86876B4D09D4040E2B05C4DB"
+                  },
+                  {
+                      "path":  "bin/libdecompose.dll",
+                      "bytes":  73216,
+                      "sha256":  "C0996E52EEEB6B459E0C004BFAE76AD5F2894BAAADE6878FAB0866AEF46E77F4"
+                  },
+                  {
+                      "path":  "bin/libdecompositionMethods.dll",
+                      "bytes":  709632,
+                      "sha256":  "7E4FB61CE83FD93D51BE90DBE92E9C0E081DD07A6D35CE03BCBE588666231436"
+                  },
+                  {
+                      "path":  "bin/libdistributed.dll",
+                      "bytes":  587264,
+                      "sha256":  "BAE77C24A7DE020B5257527C6C2638F0596E3AA034D3C35BB20919AD903698BF"
+                  },
+                  {
+                      "path":  "bin/libdistributionModels.dll",
+                      "bytes":  175616,
+                      "sha256":  "138CF0D6A607C9A88A961A1606673E5117E7C2BE11D0C7DEFB1B5D504744AE59"
+                  },
+                  {
+                      "path":  "bin/libDPMTurbulenceModels.dll",
+                      "bytes":  1167872,
+                      "sha256":  "4DFC89FE9F1023B2E7774A5A2DF14320BAA5C03449B386C831921FA2DF00207F"
+                  },
+                  {
+                      "path":  "bin/libdriftFluxRelativeVelocityModels.dll",
+                      "bytes":  503808,
+                      "sha256":  "51D262BE419E1E52BA4BE5593922796F525A02788627C48AB3488A2D1483F4B0"
+                  },
+                  {
+                      "path":  "bin/libdriftFluxTransportModels.dll",
+                      "bytes":  463360,
+                      "sha256":  "70EBEBDF38F84A7B807669B48056C08D45B16EB4BA9BB20277F15916AD299558"
+                  },
+                  {
+                      "path":  "bin/libDSMC.dll",
+                      "bytes":  157696,
+                      "sha256":  "0C38D21BA3C8225697755263F45E47465680863B65EBC730EE69ED6965C58FDB"
+                  },
+                  {
+                      "path":  "bin/libdynamicFvMesh.dll",
+                      "bytes":  950784,
+                      "sha256":  "5609F647103EBF723B9CC85B9FF8A3573A0DEBFE05A27AF518F4FC53A53B8CE4"
+                  },
+                  {
+                      "path":  "bin/libdynamicMesh.dll",
+                      "bytes":  5550592,
+                      "sha256":  "BAA5CA70A89C6C2B51BF85BA4C6B12F03F794E9F70B0BE5242E04C9396D1D11A"
+                  },
+                  {
+                      "path":  "bin/libEGL.dll",
+                      "bytes":  173075,
+                      "sha256":  "44F3199E5CF275D70068B1D96ED5A6BBD6F73E0BC94EADE83DE3A303D0D0776F"
+                  },
+                  {
+                      "path":  "bin/libengine.dll",
+                      "bytes":  406528,
+                      "sha256":  "869CFC4493CB24FF5A88D07B5A674D0D4C6210488028C7E78521815A7D96E610"
+                  },
+                  {
+                      "path":  "bin/libextrude2DMesh.dll",
+                      "bytes":  78848,
+                      "sha256":  "36009A643A36794575D6FC8D839461A5FBC36A80DF97DC32AB59A959FD4E1832"
+                  },
+                  {
+                      "path":  "bin/libextrudeModel.dll",
+                      "bytes":  181248,
+                      "sha256":  "342E045475E4EC84DBE9940735F0A9F463097CFC36D55E74DE59A37D6F3C8B19"
+                  },
+                  {
+                      "path":  "bin/libfaAvalanche.dll",
+                      "bytes":  2012160,
+                      "sha256":  "7536CBD12AE19F340891D091BC5EA448D7B2A45388249A03C27CA4F91589D09D"
+                  },
+                  {
+                      "path":  "bin/libfaDecompose.dll",
+                      "bytes":  156160,
+                      "sha256":  "336A7D76252F6857A1E9593392BBC1030FCB81AF35950A08E24EE80A26A595D0"
+                  },
+                  {
+                      "path":  "bin/libfaOptions.dll",
+                      "bytes":  924672,
+                      "sha256":  "29D0B721C22DA6AB8AF1E427EB480C074E12B5659FF6819F530177820AD8E828"
+                  },
+                  {
+                      "path":  "bin/libfaReconstruct.dll",
+                      "bytes":  159744,
+                      "sha256":  "F84ED0BB2F23AE62B9EB00EA66F4A537D99D0B3DF7C8983C2A2FABF1A812AC75"
+                  },
+                  {
+                      "path":  "bin/libfftw3-3.dll",
+                      "bytes":  2345261,
+                      "sha256":  "86C9511BA26A3673F40616A7A2D886C0467261C5AF4A8C801B9FE9B659546F90"
+                  },
+                  {
+                      "path":  "bin/libFGMCombustion.dll",
+                      "bytes":  168448,
+                      "sha256":  "318B47F4F3D52BD642ECA12B582B5E3A8B4D9364B477B10976B01D54A0859C54"
+                  },
+                  {
+                      "path":  "bin/libfgmEnhancedWallTreatment.dll",
+                      "bytes":  1304064,
+                      "sha256":  "81854FCADBEE9FAE1E06F0B8D39CB674115BC19A7B9B42BFD0A1CC650CB56494"
+                  },
+                  {
+                      "path":  "bin/libfgmLagrangian.dll",
+                      "bytes":  1024512,
+                      "sha256":  "C9AEECAA1374663B796C99FBE3ED4539D6BB4D0410CD511FEB8B2BE95181038F"
+                  },
+                  {
+                      "path":  "bin/libFGMTable.dll",
+                      "bytes":  72192,
+                      "sha256":  "1B78DF12DA2B4AAC67CBA1564730A1E7AAB656BF71CDF4C79B013D7626BA4194"
+                  },
+                  {
+                      "path":  "bin/libfgmThermalCoupling.dll",
+                      "bytes":  337408,
+                      "sha256":  "A61A3DF1CDF3ECAAF7EE56782AE5FD69D056FB1D664985BDA2B4F76227FB02DC"
+                  },
+                  {
+                      "path":  "bin/libFGMThermo.dll",
+                      "bytes":  193024,
+                      "sha256":  "294C1E939A10ADD9CFF31C33E625AF8BB31A37C5AF4681A1071287384BDE46D3"
+                  },
+                  {
+                      "path":  "bin/libfieldFunctionObjects.dll",
+                      "bytes":  9071616,
+                      "sha256":  "95A1D1A2308BAFD309ADDB0968F34E88D675718AACA6BF49D8273A891F88C197"
+                  },
+                  {
+                      "path":  "bin/libfileFormats.dll",
+                      "bytes":  1469952,
+                      "sha256":  "1341FF0AF873A94FFC7C3D974869207B9EE84193F49F2B598D7A1D043A24539E"
+                  },
+                  {
+                      "path":  "bin/libfiniteArea.dll",
+                      "bytes":  6810624,
+                      "sha256":  "9C0D98B50AD994B70A9CA7DBF40921756163FDA933B0EF5C1F7D7E9DABEFB810"
+                  },
+                  {
+                      "path":  "bin/libfiniteVolume.dll",
+                      "bytes":  33563136,
+                      "sha256":  "374B7FBEEA5712BB3C81D7CFEA7E8E41001D534AA59B4A3DB403C725077A6E17"
+                  },
+                  {
+                      "path":  "bin/libfluidThermophysicalModels.dll",
+                      "bytes":  5069824,
+                      "sha256":  "F36365BA7FF5F9E12049450287ABB234226102C99FB788D44844754F55F4C817"
+                  },
+                  {
+                      "path":  "bin/libforces.dll",
+                      "bytes":  806912,
+                      "sha256":  "041A7EC804ED73D994F39149FC23D901E2407415D1CF5C6CC9BC26BDD8EE65DA"
+                  },
+                  {
+                      "path":  "bin/libfreetype-6.dll",
+                      "bytes":  517651,
+                      "sha256":  "1100051F677CD5B2A086BF3F74047B8F9D54ED28A3F1BA8923975F797FC5E169"
+                  },
+                  {
+                      "path":  "bin/libfvMotionSolvers.dll",
+                      "bytes":  3762688,
+                      "sha256":  "EFAE1E1E03017D85614D54B5C2D1738FB84567C9C103F4F43C2E590C065A50C1"
+                  },
+                  {
+                      "path":  "bin/libfvOptions.dll",
+                      "bytes":  3047936,
+                      "sha256":  "FC581BB6E5A1532D4590AC8E8FB0EC6309538B83CE8A9953FCABBB46C71D4BF7"
+                  },
+                  {
+                      "path":  "bin/libgcc_s_seh-1.dll",
+                      "bytes":  134490,
+                      "sha256":  "90F55F7959855115801AFB47E4AFD96B56CE122456EBDA67B8789588AE9D8227"
+                  },
+                  {
+                      "path":  "bin/libgenericPatchFields.dll",
+                      "bytes":  1126400,
+                      "sha256":  "BABEE0311B752FD060E90CB9B975773418DBBAFD8DC1B0E145C087ECDA50F461"
+                  },
+                  {
+                      "path":  "bin/libgeometricVoF.dll",
+                      "bytes":  1208320,
+                      "sha256":  "A15315FF5F93B456CF6647BD9C98B792F3888E11AA1BDD02498CA8B3BDF4408F"
+                  },
+                  {
+                      "path":  "bin/libGLESv2.dll",
+                      "bytes":  1533459,
+                      "sha256":  "FF4D047235D7CB5A9A2E43E8F17EDD5C510E5D9172D9FF428A298EB94D0DE4DB"
+                  },
+                  {
+                      "path":  "bin/libglib-2.0-0.dll",
+                      "bytes":  1295891,
+                      "sha256":  "A889DF8240BDF1F628149E1A186ABC83D5E14ECBC2225D12A1599DD22FECB9E7"
+                  },
+                  {
+                      "path":  "bin/libgmp-10.dll",
+                      "bytes":  439713,
+                      "sha256":  "B34A42844103FAAB74BA57AE3C0CF809A7A65D292CB8D44EC7B6512C27C5173C"
+                  },
+                  {
+                      "path":  "bin/libharfbuzz-0.dll",
+                      "bytes":  1040403,
+                      "sha256":  "A66163599A7306E49AE97AD893C4F43513B3A8BB4DBD1CC4AD9385671B5C9C17"
+                  },
+                  {
+                      "path":  "bin/libhelpTypes.dll",
+                      "bytes":  695808,
+                      "sha256":  "C5320705B587B231EB84E9DF42A42081E6DF09350613C55E7E6CB38279C5D0D1"
+                  },
+                  {
+                      "path":  "bin/libimmiscibleIncompressibleTwoPhaseMixture.dll",
+                      "bytes":  126976,
+                      "sha256":  "6A3436DDB22C721289CB7C7C816E10CD258EDE3F8524EC92FE10B7092B1A4154"
+                  },
+                  {
+                      "path":  "bin/libincompressibleInterPhaseTransportModels.dll",
+                      "bytes":  18944,
+                      "sha256":  "3CB7A0BE0817BDCE7B2212ED28008C7D7C1326A1C6164B82A5EE7CF918E52964"
+                  },
+                  {
+                      "path":  "bin/libincompressibleMultiphaseSystems.dll",
+                      "bytes":  2312192,
+                      "sha256":  "8D0901BCD12C033E01E2B83E8068A8BADFF9EECFB3CF86C1ECAD7C42AEBF8EF5"
+                  },
+                  {
+                      "path":  "bin/libincompressibleTransportModels.dll",
+                      "bytes":  816640,
+                      "sha256":  "84B21E564B35544CB081EC593026DD8FC838BBE7BBE0154799D06C860E230AD8"
+                  },
+                  {
+                      "path":  "bin/libincompressibleTurbulenceModels.dll",
+                      "bytes":  2920448,
+                      "sha256":  "93D63D6E3B7354503EB44CFA359007896A51568715C8AF9A5B2D0F069AF4222F"
+                  },
+                  {
+                      "path":  "bin/libinitialisationFunctionObjects.dll",
+                      "bytes":  296448,
+                      "sha256":  "2C325685E24D9CBC8006F1F41AB6D7FF2E8EC99425CC8A50200419155C4F5466"
+                  },
+                  {
+                      "path":  "bin/libinterfaceProperties.dll",
+                      "bytes":  594432,
+                      "sha256":  "24C2ABD3F2F6DFEF0754998331B9DA49BC30126879A136F74844DFB742BEFF68"
+                  },
+                  {
+                      "path":  "bin/libinterfaceTrackingFvMesh.dll",
+                      "bytes":  1234944,
+                      "sha256":  "A6789C0B5342C918B1ED1B6DD57B92354B93DB67221E1F3A0CA01D1BF7447C10"
+                  },
+                  {
+                      "path":  "bin/libintl-8.dll",
+                      "bytes":  109587,
+                      "sha256":  "0C93BCB99A42D96BDB12C0797121070BA6BA74EDAD6F7E5BBB7E4EEB4236CC36"
+                  },
+                  {
+                      "path":  "bin/libjpeg-8.dll",
+                      "bytes":  389139,
+                      "sha256":  "91DD40FAF1EADF8A1C931E8AFF457D91EEFC76D3832BF494AFAA019395E1E273"
+                  },
+                  {
+                      "path":  "bin/libkahipDecomp.dll",
+                      "bytes":  29184,
+                      "sha256":  "0BC4292872A15EC386AFDD3FAF1F6C9FA78949EAA28B348A58AB7472448E8180"
+                  },
+                  {
+                      "path":  "bin/libKF5BluezQt.dll",
+                      "bytes":  775187,
+                      "sha256":  "1FB620A7E42A0F04366FFA64F9D99B981D9684627A1C4663938C25627F0C8A4B"
+                  },
+                  {
+                      "path":  "bin/liblagrangian.dll",
+                      "bytes":  304128,
+                      "sha256":  "E8374F19C5C49A34F5372391A1E28C69FE1CD6C1EC488467F3434281F9706B49"
+                  },
+                  {
+                      "path":  "bin/liblagrangianFunctionObjects.dll",
+                      "bytes":  1108992,
+                      "sha256":  "55CD4B695FD154851CAF13A90F047971B9C2BCAECD4EB46F7A050BBBB08AEEF4"
+                  },
+                  {
+                      "path":  "bin/liblagrangianIntermediate.dll",
+                      "bytes":  9316352,
+                      "sha256":  "B2CCFD07CF8F076F3C4C704133AD33862A0A5E357F3F1924739F07B4F1D4D65A"
+                  },
+                  {
+                      "path":  "bin/liblagrangianSpray.dll",
+                      "bytes":  2453504,
+                      "sha256":  "4C6AC5F17BAB881DDB697E188003A1E7C8691BEFFC15199AC04A79F6381BEA61"
+                  },
+                  {
+                      "path":  "bin/liblagrangianTurbulence.dll",
+                      "bytes":  591360,
+                      "sha256":  "149FB4B65477C7E42217E5AE47FB8A3B31DA6783CFD12FF87D035270C28D48A3"
+                  },
+                  {
+                      "path":  "bin/liblaminarFlameSpeedModels.dll",
+                      "bytes":  313344,
+                      "sha256":  "F525D6C15A6C4579D7880F07B3E660672BA2652796C1A3DBCC4D7A168F22954F"
+                  },
+                  {
+                      "path":  "bin/liblaserDTRM.dll",
+                      "bytes":  684544,
+                      "sha256":  "8C4788388A91D773F822A043F76A09D52978D919F92D92D2069ABE071832B8A0"
+                  },
+                  {
+                      "path":  "bin/libliquidPropertiesFvPatchFields.dll",
+                      "bytes":  255488,
+                      "sha256":  "2E47A2113DCFB526258DD78002D1DB81BD95F91E692AE1056E5886F924252131"
+                  },
+                  {
+                      "path":  "bin/liblumpedPointMotion.dll",
+                      "bytes":  472576,
+                      "sha256":  "69C0DDF5598D6E9E30A1C44A88EAFF828E444A218F75D32AEC5816A0ABB47496"
+                  },
+                  {
+                      "path":  "bin/libmeshLibrary.dll",
+                      "bytes":  4893696,
+                      "sha256":  "B339B5DF9DB76F08695FFE169830B46B064AC496516CC1E36ECDFEAF22CBEAC7"
+                  },
+                  {
+                      "path":  "bin/libmeshTools.dll",
+                      "bytes":  6879744,
+                      "sha256":  "6EB89482082E3B4B45226E52CC6B15C544C67B8C20E3EDF31FA7123E96EED875"
+                  },
+                  {
+                      "path":  "bin/libmetisDecomp.dll",
+                      "bytes":  29184,
+                      "sha256":  "15B2DFE70296C565B361EC8871299A7CFFF76D6F09909E2B3369B26B5142EE38"
+                  },
+                  {
+                      "path":  "bin/libMGridGen.dll",
+                      "bytes":  14336,
+                      "sha256":  "321EF30807B590B285CEEBF2308E6868BBB11C9F57202F86B9AC25C488B8441F"
+                  },
+                  {
+                      "path":  "bin/libmolecularMeasurements.dll",
+                      "bytes":  37888,
+                      "sha256":  "8C11403D5ECBDE277B47A0E150A63C988C66500FFB61C8328681C0D079D70154"
+                  },
+                  {
+                      "path":  "bin/libmolecule.dll",
+                      "bytes":  449536,
+                      "sha256":  "6C6BDF754385C75A118287D3688ADC9A64E2F87AF95B5CD8CD5FCE7AAB633764"
+                  },
+                  {
+                      "path":  "bin/libmpc-3.dll",
+                      "bytes":  102082,
+                      "sha256":  "D7F70A3259137BB3C0FF2C92F955D3A2CA031F55CB09611B0538E46EA85285E7"
+                  },
+                  {
+                      "path":  "bin/libmpfr-4.dll",
+                      "bytes":  347457,
+                      "sha256":  "AEFCA70430F1C420668517C00770996BA5E321B3DC7215D68CFD2762AE165554"
+                  },
+                  {
+                      "path":  "bin/libmultiphaseInterFoam.dll",
+                      "bytes":  669184,
+                      "sha256":  "A79460539E43893CDB772FC153B803FB74D0EBDA79841E42A10E5EDBF55BF583"
+                  },
+                  {
+                      "path":  "bin/libmultiphaseMixtureThermo.dll",
+                      "bytes":  694272,
+                      "sha256":  "739FF54519DBF691395BF8BF376E149337FDC5A1D9B7FA4641F8FA0590EF85FA"
+                  },
+                  {
+                      "path":  "bin/libmultiphaseSystem.dll",
+                      "bytes":  1186304,
+                      "sha256":  "D36FC71032D1500C05801679B09710A924FC7BABB0991451FAB92E9A402A66C0"
+                  },
+                  {
+                      "path":  "bin/libODE.dll",
+                      "bytes":  209408,
+                      "sha256":  "522BD274E68C4E9C9D60328F218C069AD6DC24E67458BB5705C69CA5D90075D8"
+                  },
+                  {
+                      "path":  "bin/libOpenFOAM.dll",
+                      "bytes":  10081792,
+                      "sha256":  "578AAFF93BD7504F88942FEBE546CB51358600FC7859787E9E9AF9A0DDE74040"
+                  },
+                  {
+                      "path":  "bin/liboverset.dll",
+                      "bytes":  1907712,
+                      "sha256":  "747EA55B15DCA04C7E51D63F0A24A2BFC447B38DB20627BFEAF165B651C40B15"
+                  },
+                  {
+                      "path":  "bin/libpairPatchAgglomeration.dll",
+                      "bytes":  113664,
+                      "sha256":  "3503D4F33049E8B7776DA1D24FACE17768917A063BE962542EF8DFC3FC5E9A26"
+                  },
+                  {
+                      "path":  "bin/libpdrFields.dll",
+                      "bytes":  570368,
+                      "sha256":  "D344251D72583D0FBB9892B0581586C426551B8282B5260DFBB8E0FF3B6FDF4B"
+                  },
+                  {
+                      "path":  "bin/libphaseChangeTwoPhaseMixtures.dll",
+                      "bytes":  339456,
+                      "sha256":  "1EC6127F879A6978C8229B7C32B2C37EE65E529CB3018F07AF0076042BEC7015"
+                  },
+                  {
+                      "path":  "bin/libphaseCompressibleTurbulenceModels.dll",
+                      "bytes":  2242048,
+                      "sha256":  "63824F715B21E78AE9D967A7DE3103E1C85E907E4A4A46B7065387C128C24773"
+                  },
+                  {
+                      "path":  "bin/libphaseTemperatureChangeTwoPhaseMixtures.dll",
+                      "bytes":  534528,
+                      "sha256":  "22928F26112D86E76B2F3031E9C223A8B04ED0561148C8FB7AFD60A363C3F2B4"
+                  },
+                  {
+                      "path":  "bin/libpng16-16.dll",
+                      "bytes":  218643,
+                      "sha256":  "C14F0C485D261677D9D5FCB540E39F6B653481A45A9B3267BA6D200985892957"
+                  },
+                  {
+                      "path":  "bin/libpotential.dll",
+                      "bytes":  317952,
+                      "sha256":  "7E025651E8C34E50A1FD5094076083EC33FEE6F007D5827772ED4FE7B9B9C1B3"
+                  },
+                  {
+                      "path":  "bin/libPstream.dll",
+                      "bytes":  120320,
+                      "sha256":  "EDB3510D59501D81133E698348D19C7778FF282300FDD0F3B120179380136A82"
+                  },
+                  {
+                      "path":  "bin/libptscotchDecomp.dll",
+                      "bytes":  29184,
+                      "sha256":  "BB0E1D2D0B6708D4C223E926E0D00CF05AA9BA743C3520B74E6F5C8BDAF33A61"
+                  },
+                  {
+                      "path":  "bin/libpyrolysisModels.dll",
+                      "bytes":  440832,
+                      "sha256":  "273B1434943AFAD314A4C0ACF176A0E8806E6732040AC5C9AFFCFACB54C1F0E1"
+                  },
+                  {
+                      "path":  "bin/libQt5Concurrent.dll",
+                      "bytes":  27667,
+                      "sha256":  "F03F7C9358CE430800855FA42C8DE6D4E2FAFE57753CB9093938FBD960E06483"
+                  },
+                  {
+                      "path":  "bin/libQt5Core.dll",
+                      "bytes":  5536275,
+                      "sha256":  "BEB697FDF329986D5838717B9AD842BD98EADE6951CF80E04B1070E718A3A591"
+                  },
+                  {
+                      "path":  "bin/libQt5DBus.dll",
+                      "bytes":  567827,
+                      "sha256":  "3B26687F0CBB43D70BE4E652AEBE195BD1C68FC26B32C6224AE96AB708E91F20"
+                  },
+                  {
+                      "path":  "bin/libQt5Gui.dll",
+                      "bytes":  5537299,
+                      "sha256":  "30CB1C9F058B49CF1904F5463B4A7E41FD4C91EF75DB21D48BFBA2A6144E950A"
+                  },
+                  {
+                      "path":  "bin/libQt5Network.dll",
+                      "bytes":  1619987,
+                      "sha256":  "212DAC40F910F5814E6E75050BCB4510CAF8C7DB93A25E748AE44C1A88049221"
+                  },
+                  {
+                      "path":  "bin/libQt5OpenGL.dll",
+                      "bytes":  293395,
+                      "sha256":  "35D74459AFB96361DBF52BD026E7C2621C99F977D1FB45160B216CFE9989F8F3"
+                  },
+                  {
+                      "path":  "bin/libQt5PrintSupport.dll",
+                      "bytes":  339987,
+                      "sha256":  "7EFB39BF6FA4BCD2B9554375B4C1A942CD39592FB72E9AA007BE243D8E00DDAC"
+                  },
+                  {
+                      "path":  "bin/libQt5Qml.dll",
+                      "bytes":  3773971,
+                      "sha256":  "B563CA226887FF5953DBEB0568A5EBE667734D6C29F05C84EE54D7D9B4A90620"
+                  },
+                  {
+                      "path":  "bin/libQt5Quick.dll",
+                      "bytes":  4073491,
+                      "sha256":  "9913BC360557F8D498DD1C00586E52D70AB19AF6FC48DE3C364246A392D21F6A"
+                  },
+                  {
+                      "path":  "bin/libQt5QuickParticles.dll",
+                      "bytes":  533011,
+                      "sha256":  "BCA26407C8A31F426A5912588B9775E93CF7CFA4C8AE2619FCC4166365FDFF3F"
+                  },
+                  {
+                      "path":  "bin/libQt5QuickTest.dll",
+                      "bytes":  145939,
+                      "sha256":  "8419457EAF584F3C6DA35F6C8BFA2E765DE6AEE925A2F7583F8A31E779DBD2A0"
+                  },
+                  {
+                      "path":  "bin/libQt5QuickWidgets.dll",
+                      "bytes":  68627,
+                      "sha256":  "CC1BE520C24FC2DAF2C6E3FFB4986CBBD4660BD041EDAA07C4D40D62C0DB7658"
+                  },
+                  {
+                      "path":  "bin/libQt5Sql.dll",
+                      "bytes":  270867,
+                      "sha256":  "0E5E2FB0043F24FA1510F8574C8964CC5693E2B0D87F22FF3E158A5A5501384D"
+                  },
+                  {
+                      "path":  "bin/libQt5Test.dll",
+                      "bytes":  297491,
+                      "sha256":  "800E5242ECF0C9B954BE5787020F3DD521313262307951144DBC44E4C537CF92"
+                  },
+                  {
+                      "path":  "bin/libQt5Widgets.dll",
+                      "bytes":  5815827,
+                      "sha256":  "E83D54093D0A8F6168861703FFE35C833F175439F3D224A2A8286BB72D2313EE"
+                  },
+                  {
+                      "path":  "bin/libQt5Xml.dll",
+                      "bytes":  222739,
+                      "sha256":  "54BAFD28D04A1604902E9C38521F57CD43642A4FE0E51EEB5B422501480AA5AB"
+                  },
+                  {
+                      "path":  "bin/libQt5XmlPatterns.dll",
+                      "bytes":  3474963,
+                      "sha256":  "87A7DE0A80802F74B03953BBB67B8E482D1C3124C380E772D64CDB255032146E"
+                  },
+                  {
+                      "path":  "bin/libradiationModels.dll",
+                      "bytes":  1931776,
+                      "sha256":  "E155E406ABCF0FF9927E0E1033EEB4EF9BDD1FAE2C6C9064A363AFA1D1749E1C"
+                  },
+                  {
+                      "path":  "bin/librandomProcesses.dll",
+                      "bytes":  408064,
+                      "sha256":  "58828631F1F32BD17A347588554E47FFAA0745EC066456BC7DAA4CDF3719B3D7"
+                  },
+                  {
+                      "path":  "bin/librandomProcessesFunctionObjects.dll",
+                      "bytes":  91136,
+                      "sha256":  "D4E170C52DF61D480059BB313B892B2F2CDC3B53F9BFD3CBA43E4F58ED2BD539"
+                  },
+                  {
+                      "path":  "bin/libreactingEulerFoamFunctionObjects.dll",
+                      "bytes":  492544,
+                      "sha256":  "147889676F7ABBF4DB1649597D3223AD483A39574FE8F566181358AD3059C4E9"
+                  },
+                  {
+                      "path":  "bin/libreactingMultiphaseSystem.dll",
+                      "bytes":  8829440,
+                      "sha256":  "111205608FF8E73E046EC7DB1A7FA3608FC896A8F8BAC0496D62AFAFCE55BC6C"
+                  },
+                  {
+                      "path":  "bin/libreactingTwoPhaseSystem.dll",
+                      "bytes":  1559552,
+                      "sha256":  "6D5AD7DC07AA4B36B537FAFC62AD2D6D84C8EE6302E737D59C18DF00EB26EBBE"
+                  },
+                  {
+                      "path":  "bin/libreactionThermophysicalModels.dll",
+                      "bytes":  10533888,
+                      "sha256":  "3E1629131CF826F123B0CF54E12F80699AB1190A933A89C05D792C52A2FB151F"
+                  },
+                  {
+                      "path":  "bin/libreconstruct.dll",
+                      "bytes":  141824,
+                      "sha256":  "91B3BA1AE1C56C776BB42CDA10B2AE35143C3810C61048C011FE466464C21931"
+                  },
+                  {
+                      "path":  "bin/libregionCoupling.dll",
+                      "bytes":  370176,
+                      "sha256":  "7789707531EFC8C4FC8DAA7332A5BA085C6D9E7B31D0EE7E2C390D395190085B"
+                  },
+                  {
+                      "path":  "bin/libregionFaModels.dll",
+                      "bytes":  684032,
+                      "sha256":  "25723B72BF53B45A35C765709DC3D8E6D2B0452FC9ADE113888775DEB269DB84"
+                  },
+                  {
+                      "path":  "bin/libregionModels.dll",
+                      "bytes":  453632,
+                      "sha256":  "CB38584170BD7642B0665AA21FCB2D02142823F1AC33E0F3CC392DB6914C5C5D"
+                  },
+                  {
+                      "path":  "bin/librenumberMethods.dll",
+                      "bytes":  321536,
+                      "sha256":  "188F2610F4FBC2909D27F318D4ED3C4F55BF01BA187DB280E6F59F5429EF0AD3"
+                  },
+                  {
+                      "path":  "bin/librhoCentralFoam.dll",
+                      "bytes":  367616,
+                      "sha256":  "A402842A433D05BF842676C1F12B95F92A9E747BC7A7CFCC358AC0124CDEDE5C"
+                  },
+                  {
+                      "path":  "bin/librigidBodyDynamics.dll",
+                      "bytes":  565248,
+                      "sha256":  "E0FC18B7B0E7762622F7E5A5D8D639C0B8C7BE22900E7208A6FC4531582667D9"
+                  },
+                  {
+                      "path":  "bin/librigidBodyMeshMotion.dll",
+                      "bytes":  378880,
+                      "sha256":  "A842DBE28203BC4690A0C084341C56D51985C14D6184859F35BD788844D43B81"
+                  },
+                  {
+                      "path":  "bin/libsampling.dll",
+                      "bytes":  5133312,
+                      "sha256":  "36C3718CF717A8E5697BC132C31890A28F1BDC76FED48FEAD7DD6C26412A2E6B"
+                  },
+                  {
+                      "path":  "bin/libscotch.dll",
+                      "bytes":  609280,
+                      "sha256":  "8DD1D09503F9B7AF1D249EA6E0916C1EC95316BB363A1FAA24830154E3911DE2"
+                  },
+                  {
+                      "path":  "bin/libscotchDecomp.dll",
+                      "bytes":  48640,
+                      "sha256":  "86840AF4D2CD741E93B95A365894CA6AB3183942F1B82724B100DB6382DE57C7"
+                  },
+                  {
+                      "path":  "bin/libsemiPermeableBaffle.dll",
+                      "bytes":  248832,
+                      "sha256":  "AF074F890EFFB33E313A22B83F595AC57385C8A547330D13B1CBC4A726366F06"
+                  },
+                  {
+                      "path":  "bin/libsixDoFRigidBodyMotion.dll",
+                      "bytes":  767488,
+                      "sha256":  "482216953D14A897D6FC3E0BF50783E2347FC50D7F3F40E238B8E217B650E3AC"
+                  },
+                  {
+                      "path":  "bin/libsixDoFRigidBodyState.dll",
+                      "bytes":  52224,
+                      "sha256":  "75AC5F511863963F2BC53163F0FDFB6D4C59F52792429596F51DB859E7A6F4E0"
+                  },
+                  {
+                      "path":  "bin/libSLGThermo.dll",
+                      "bytes":  40448,
+                      "sha256":  "DCAC961EC77A8D0D460EC84CD3908760A92EADE08ECCD9E8BE1D8BC54FF52ACF"
+                  },
+                  {
+                      "path":  "bin/libsnappyHexMesh.dll",
+                      "bytes":  3620352,
+                      "sha256":  "251F62840DB4D063C5E6A15D214EB41D03061555417787226E6632712B9EAD3D"
+                  },
+                  {
+                      "path":  "bin/libsolidChemistryModel.dll",
+                      "bytes":  530944,
+                      "sha256":  "76F238BD6EA2D6254DFD3E93ED9CAA009837EDC35B66CB94356C00FCC934CBE6"
+                  },
+                  {
+                      "path":  "bin/libsolidParticle.dll",
+                      "bytes":  365056,
+                      "sha256":  "5552F779A8803000189F9193FE4E1F61DDFC91325B4CE1E358495D866C7DD0A2"
+                  },
+                  {
+                      "path":  "bin/libsolidSpecie.dll",
+                      "bytes":  177664,
+                      "sha256":  "24F4E3983682FDB2773B3C573258E8A3E97D8C4D82E60C7EC65373AE7A2485CC"
+                  },
+                  {
+                      "path":  "bin/libsolidThermo.dll",
+                      "bytes":  1134592,
+                      "sha256":  "B3368E170FAE4A3FAB4FAEC3EFC647091BB83E979CD66E1E0723D9C20FA73DD8"
+                  },
+                  {
+                      "path":  "bin/libsolverFunctionObjects.dll",
+                      "bytes":  496128,
+                      "sha256":  "C5F55DA7525669DD81C3E52D5E263673AAA8FC09AA39B262B7F1D4D5441A439D"
+                  },
+                  {
+                      "path":  "bin/libspecie.dll",
+                      "bytes":  3471872,
+                      "sha256":  "DE58FE6F7F5F173BC4942DC9E9DC4D76B0A62838ED06ABBF69B3CE727348308C"
+                  },
+                  {
+                      "path":  "bin/libsqlite3-0.dll",
+                      "bytes":  934419,
+                      "sha256":  "2AF9BC760DB7D8E7139D178A39FF83EE8D5D150AD3DBF706C4E2712429C14AE5"
+                  },
+                  {
+                      "path":  "bin/libssl-10.dll",
+                      "bytes":  411155,
+                      "sha256":  "46AAA39EA2B67E71144DCF7EF5581E37492F34E71623B441D3F66E82ACC19D50"
+                  },
+                  {
+                      "path":  "bin/libstdc++-6.dll",
+                      "bytes":  3928103,
+                      "sha256":  "7D87BBAD419DC3E12B8226E74203BF7E351D7FCC14FD3CE96B33642337D7CC88"
+                  },
+                  {
+                      "path":  "bin/libsurfaceFeatureExtract.dll",
+                      "bytes":  54272,
+                      "sha256":  "34AE6C2E7537FC3EA8510FAF171E39B8648DE1F1F39489BD886621C7B9D120A0"
+                  },
+                  {
+                      "path":  "bin/libsurfaceFilmDerivedFvPatchFields.dll",
+                      "bytes":  211968,
+                      "sha256":  "4AE03014DBA8020E68F34273B7C8C25B252F83E18FAE116D5951A123A338AC26"
+                  },
+                  {
+                      "path":  "bin/libsurfaceFilmModels.dll",
+                      "bytes":  2753536,
+                      "sha256":  "23A26733CDE15740648EE510C10D89BE4B81B845D47C00784BB97319B32E1B2C"
+                  },
+                  {
+                      "path":  "bin/libsurfMesh.dll",
+                      "bytes":  2195968,
+                      "sha256":  "0A80C8813120A65C72F777D2F984AAA5E240B564A6B7D327F01DF4EA7E393F65"
+                  },
+                  {
+                      "path":  "bin/libtabulatedWallFunctions.dll",
+                      "bytes":  113664,
+                      "sha256":  "568AFF48198B9E8A0CD37221D331701379FD477EEEEE56245139EF5B3B32F8E6"
+                  },
+                  {
+                      "path":  "bin/libthermalBaffleModels.dll",
+                      "bytes":  457728,
+                      "sha256":  "E045D00E777D959337B33BC9C5E3BD44DDB4E6400B856EF1B21507CFF8B3C081"
+                  },
+                  {
+                      "path":  "bin/libthermophysicalProperties.dll",
+                      "bytes":  787968,
+                      "sha256":  "4370D2B672FC06722A1C876E5E85E0E37628FA7246E6373B170DE92E02BE14FA"
+                  },
+                  {
+                      "path":  "bin/libtopoChangerFvMesh.dll",
+                      "bytes":  801792,
+                      "sha256":  "350729CC00C26DA83FC26A5F2BC6572B16E2F0C9EAC637AF41A978CD79F76551"
+                  },
+                  {
+                      "path":  "bin/libturbulenceModels.dll",
+                      "bytes":  2552320,
+                      "sha256":  "5A523F29F2B96D43E4A6DF480EDFC4AF571354AAAA5C65F940A796D6EA93B6F6"
+                  },
+                  {
+                      "path":  "bin/libturbulenceModelSchemes.dll",
+                      "bytes":  1017344,
+                      "sha256":  "ED647346480C3B7C83A4AEEB9A7064F5D5C07B23ADA1EF9E785821154C06EF01"
+                  },
+                  {
+                      "path":  "bin/libtwoPhaseMixture.dll",
+                      "bytes":  154112,
+                      "sha256":  "C87A6158EF885AD5830A2C1CA4A3F3BA13440EE719FEB528A6978902F168D8EE"
+                  },
+                  {
+                      "path":  "bin/libtwoPhaseMixtureThermo.dll",
+                      "bytes":  204800,
+                      "sha256":  "8902B3A6D989784BCDE72F4422C980C81EBB0A5EF203D7F11E60A4C495F7778D"
+                  },
+                  {
+                      "path":  "bin/libtwoPhaseProperties.dll",
+                      "bytes":  291840,
+                      "sha256":  "6759581FAD9CAFC92DA1CA5C4445D2834BFF1BFA1F58A39D5BD72A060B6703D7"
+                  },
+                  {
+                      "path":  "bin/libtwoPhaseReactingTurbulenceModels.dll",
+                      "bytes":  2249216,
+                      "sha256":  "48902126F9D637D09E767AFF41A66F6C890E919B916A7F1C2D3227D4CD776779"
+                  },
+                  {
+                      "path":  "bin/libtwoPhaseSurfaceTension.dll",
+                      "bytes":  158720,
+                      "sha256":  "138766F6BFD7DC8C0B80B9CD3D5DD01DBB428F39BDFED407711E62345BBD4E35"
+                  },
+                  {
+                      "path":  "bin/libutilityFunctionObjects.dll",
+                      "bytes":  2795008,
+                      "sha256":  "99CB1F7974A28F027608F279E70A8BB3FABEA6528CADEFB0D6E8A0BA03BF3796"
+                  },
+                  {
+                      "path":  "bin/libVoFphaseCompressibleTurbulenceModels.dll",
+                      "bytes":  1360896,
+                      "sha256":  "240574907BA5CEB8104C6538BC47C829D3BE43BC3AD45C55D7BC02499BE5E815"
+                  },
+                  {
+                      "path":  "bin/libVoFphaseTurbulentTransportModels.dll",
+                      "bytes":  2007552,
+                      "sha256":  "5BF3B77FE2D44685A895C5B807F1ED282142151C0597F8271F83C95457A9935D"
+                  },
+                  {
+                      "path":  "bin/libwaveModels.dll",
+                      "bytes":  884736,
+                      "sha256":  "6724CD73C014A8BC79B6EF9400958CDF3ED5D69FBA80710A4F181F1E93769D1B"
+                  },
+                  {
+                      "path":  "bin/libwinpthread-1.dll",
+                      "bytes":  95397,
+                      "sha256":  "A22019A7CE0B234F6F04A6CB16EC7CB109382BC03DFBC5DFF76C06147844BCDA"
+                  },
+                  {
+                      "path":  "bin/libz.dll",
+                      "bytes":  95783,
+                      "sha256":  "CD2F98C681AAC83113DF33061F403ED8F5AAEA5BC5A647ED4C18D14FFF41ACC4"
+                  },
+                  {
+                      "path":  "bin/msmpi.dll",
+                      "bytes":  1625008,
+                      "sha256":  "D8F74689E83D7E5A7277DE15B221EDEA91F529529F8A16FD0E510236C0705DCB"
+                  },
+                  {
+                      "path":  "bin/netgenNeutralToFoam.exe",
+                      "bytes":  65024,
+                      "sha256":  "72C0D8981C724C5AF01076ACDDF1019C8B0FFF453C6A242A5A65BA7DA57A5273"
+                  },
+                  {
+                      "path":  "bin/pimpleFoam.exe",
+                      "bytes":  553472,
+                      "sha256":  "7E3603A36C70581854D2C6EF12E68DC6135E9470056CD6A9927E7C6E47966893"
+                  },
+                  {
+                      "path":  "bin/plot3dToFoam.exe",
+                      "bytes":  61952,
+                      "sha256":  "433F21745DBEBDFC800C2E5E68C5B32C6F277F5D26AFB9FBB857A80252093EFD"
+                  },
+                  {
+                      "path":  "bin/potentialFoam.exe",
+                      "bytes":  671232,
+                      "sha256":  "E0FC444A89A185A4FB062227FBA67258577DF1808A039F20FE4A9F38FCBF4DE0"
+                  },
+                  {
+                      "path":  "bin/reactingFGMFoam.exe",
+                      "bytes":  602624,
+                      "sha256":  "307CA0B137E18095A515F2214CC4F1426E485350F846CCADF009CB2EA63E2846"
+                  },
+                  {
+                      "path":  "bin/reconstructPar.exe",
+                      "bytes":  1738752,
+                      "sha256":  "7A7435426AA3D84E7AD72F1C2E183197FCE2D9714FB40EBDBB2C52C54E284115"
+                  },
+                  {
+                      "path":  "bin/renumberMesh.exe",
+                      "bytes":  1048576,
+                      "sha256":  "28977777A52BA108490B52BC3FED49D2385BF29BCABC8FDF1B3059351C789ADD"
+                  },
+                  {
+                      "path":  "bin/rhoCentralFoam.exe",
+                      "bytes":  702464,
+                      "sha256":  "6126CFE263032DAA92CE96260D46B782D74A511426257E54DE6A79093769C098"
+                  },
+                  {
+                      "path":  "bin/rhoPimpleFoam.exe",
+                      "bytes":  686592,
+                      "sha256":  "6D46B104A3028A32811D096917A48F732AADD5FAF2DB6ADB9C207B280F85604B"
+                  },
+                  {
+                      "path":  "bin/rhoSimpleFoam.exe",
+                      "bytes":  587776,
+                      "sha256":  "47239B13E0F4BF83184DA19042970D5EA3098E625D72054428A58A1C036A669A"
+                  },
+                  {
+                      "path":  "bin/setFields.exe",
+                      "bytes":  525312,
+                      "sha256":  "9143D85EE2603A7911188FD4D5EE1F4C3C715880CD77C578448DA8F68BCB1F84"
+                  },
+                  {
+                      "path":  "bin/simpleFoam.exe",
+                      "bytes":  511488,
+                      "sha256":  "762739E53C3E6B2510BC291022EE0B020A4CD69BF2427216C7CCB2EA1652FFC8"
+                  },
+                  {
+                      "path":  "bin/simpleSprayFGMFOAM.exe",
+                      "bytes":  907776,
+                      "sha256":  "519C34C89B002721B722544940D7558616EB9CDA5F7F2BBC106FCB764194D22F"
+                  },
+                  {
+                      "path":  "bin/snappyHexMesh.exe",
+                      "bytes":  436224,
+                      "sha256":  "DFD506368DC8920CD70F227647D6947D5F83DE00D83EDABBB36ECD369F54A355"
+                  },
+                  {
+                      "path":  "bin/sprayFGMFoam.exe",
+                      "bytes":  934400,
+                      "sha256":  "02F1FDC2D90B0F2CE8BB6698E2AAC0DEECBC45384FFDCA322FD4C27C50F8E28F"
+                  },
+                  {
+                      "path":  "bin/star4ToFoam.exe",
+                      "bytes":  30720,
+                      "sha256":  "C77AF3652363B6E6276FA792CF53D224668BCA397D6DAF6550A1728088DC6463"
+                  },
+                  {
+                      "path":  "bin/transformPoints.exe",
+                      "bytes":  832512,
+                      "sha256":  "47A42595932216F178E06A3E6429676149C6CC21778CBDBEC71749644F2883AD"
+                  },
+                  {
+                      "path":  "bin/vtkUnstructuredToFoam.exe",
+                      "bytes":  28672,
+                      "sha256":  "217FA94CA64BA7BAC86D4388973D1D5CFCDB5BFBF9CEA0EE4B71EEBF7ADBDEB4"
+                  },
+                  {
+                      "path":  "etc/bashrc",
+                      "bytes":  7256,
+                      "sha256":  "3F55692834D211A9D8F4830F7E6013A3D023CFAC1EAE548B536C95670575B77A"
+                  },
+                  {
+                      "path":  "etc/cellModels",
+                      "bytes":  4578,
+                      "sha256":  "FD193CCF699C7B5BDCE1E220E03A49F5E32DAAC8EBBE8D7820112D777A723CE9"
+                  },
+                  {
+                      "path":  "etc/colourTables",
+                      "bytes":  2000,
+                      "sha256":  "87B0483AF2F0B6363461DA905EF1922047F63399964B2327BFF99A42AFC79FA0"
+                  },
+                  {
+                      "path":  "etc/controlDict",
+                      "bytes":  33644,
+                      "sha256":  "E1C6E820DC71B51BF282AAA6CBCE59478952F755FE11FA88A42316F185B32E91"
+                  },
+                  {
+                      "path":  "etc/cshrc",
+                      "bytes":  7950,
+                      "sha256":  "338AF4F91FE1D8AE40D639C14DA7470ADF61B3DE5FF00B4037138513EC68462E"
+                  },
+                  {
+                      "path":  "etc/openfoam",
+                      "bytes":  8744,
+                      "sha256":  "1FCA3C59D2AC57E978DCA9F0B4F6DFDF050BAA9FC4760E4FA45066AD348E18DD"
+                  },
+                  {
+                      "path":  "etc/prefs.sh",
+                      "bytes":  70,
+                      "sha256":  "8A2A8034A5C8BDC25514A05B9D7A757D6F6526E60EE8311F1D3F8BF0FD734880"
+                  },
+                  {
+                      "path":  "etc/caseDicts/foamyHexMeshDict",
+                      "bytes":  3511,
+                      "sha256":  "E9C08544E1B6A54CFB46EF2157BA1EC329742D666FEA6212D9354B203A063289"
+                  },
+                  {
+                      "path":  "etc/caseDicts/meshQualityDict",
+                      "bytes":  2934,
+                      "sha256":  "F7BCBE507C2511CD79B32A6BB8D3EA2A17420874C1D0445281407575765C207C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/setConstraintTypes",
+                      "bytes":  1180,
+                      "sha256":  "3CB41E13FFFA6C2047CEE1B4460F4697A353501B2DD21AF05779C168EDEEF15A"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/adiabaticFlameTDict",
+                      "bytes":  1310,
+                      "sha256":  "4EC3C998C51777F7474A1C364D1D3A12EE3181CC50135676998F423280BD5F07"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/adiosWriteDict",
+                      "bytes":  1121,
+                      "sha256":  "3DF447B0D099B4EC813E9B1FF32E7799058A4C69E229F2D59983A3AEE697B00E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/blockMeshDict",
+                      "bytes":  1713,
+                      "sha256":  "EF9523693C8A1EEE837A2220E2BDE928054AFBE5126CA75E3CCD07C783BEB49C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/boxTurbDict",
+                      "bytes":  905,
+                      "sha256":  "48F02E1815AEC07220D7B6FD0DE24F9629BCC4C4EDC865A65C867CB333C54055"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/changeDictionaryDict",
+                      "bytes":  1621,
+                      "sha256":  "2F77B2AEDCB68B2508381E076C74DA8CD9282E03084BAD595CFBA542DBA2FA26"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/collapseDict",
+                      "bytes":  3287,
+                      "sha256":  "C35922D1DDFF38535C8A994B387FE9E47F94DBE87578D30BA5A379114DFE2FB8"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/createBafflesDict",
+                      "bytes":  4505,
+                      "sha256":  "78A1D286AB819D99156D5F846FF0F04EE9EAF469426F1F21C0E0BF7B8DFBD554"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/createBoxTurbDict",
+                      "bytes":  1513,
+                      "sha256":  "4FF20F19E3E01B629522285AA0A4DF63B5B88BA32E798ABCA541C4B285694415"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/createPatchDict",
+                      "bytes":  3954,
+                      "sha256":  "02AE3FB0FBC3DEEC31F8DC0FB99680162C80A8290C05E7E2528877EFC21442CD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/decomposeParDict",
+                      "bytes":  7353,
+                      "sha256":  "AF1F12A967923CA33A8334969A2936C6797E35BBE0B00EDEBE7D308912C32E3E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/dsmcInitialiseDict",
+                      "bytes":  999,
+                      "sha256":  "40C1F91E9F3C9D184AF0090E78978567F4404FB254D716BC88D023E0CB6B7D76"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/equilibriumFlameTDict",
+                      "bytes":  1297,
+                      "sha256":  "580A2C8CA0ABA24489064B803C692AA0B80944CF8A62FAED5CB64FEF5C831972"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/extrude2DMeshDict",
+                      "bytes":  1230,
+                      "sha256":  "CAB4F8AD08CBB099AD2C2D462A36E49BAD3F20C2FE76922C99343249C023B114"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/extrudeMeshDict",
+                      "bytes":  3454,
+                      "sha256":  "D112D9D3E691EABB91CAD23801F81BFC75F8B7E387C116362DDCD40C04B43A85"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/extrudeToRegionMeshDict",
+                      "bytes":  3420,
+                      "sha256":  "2BEE09E6553329A2EC7039336A3B00D8E93B57DCA3BFC760EEB18928CD3CD046"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/fieldCoordinateSystemTransformDict",
+                      "bytes":  1551,
+                      "sha256":  "46C0986C2FA59CCE56C3702F0379E6E7596B659C174DFAD6340FAE99E1352F93"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/foamDataToFluentDict",
+                      "bytes":  950,
+                      "sha256":  "1506B6434C13FBF9BEDEE41685BAE3260B81839ED723CACCBEEB5ABDA53F393B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/foamyHexMeshDict",
+                      "bytes":  16513,
+                      "sha256":  "DD18E96BFC77C259BAE4D7FCB9F30924AC94241AC5F9C7777B21F022E1F7B13F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/foamyQuadMeshDict",
+                      "bytes":  4716,
+                      "sha256":  "4324447165F92FC1358914CF47EDDFE941CA4BBEE6747FDFE8C9DD0CE3F52385"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mapFieldsDict",
+                      "bytes":  1394,
+                      "sha256":  "165A2D2FEA6B723F0BA596DCC3D8D15BE243D37E384919869947C809B594D197"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mdEquilibrationDict",
+                      "bytes":  869,
+                      "sha256":  "42127526AEBFD45E3C02B4A7CE8BDEDE51E4C6EDFBFF0E342B4761961A028510"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mdInitialiseDict",
+                      "bytes":  2103,
+                      "sha256":  "F2842D0DB961D72F4B9971D23AD418C3A69E6B26197DC307EA3A3F7EAAC177B6"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mergeOrSplitBafflesDict",
+                      "bytes":  1358,
+                      "sha256":  "95199606C941031CD91E999979A25E006C60E400393204F216D41398488A9281"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/meshQualityDict",
+                      "bytes":  0,
+                      "sha256":  "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/meshQualityDict-collapseEdges",
+                      "bytes":  2351,
+                      "sha256":  "5A0DE6BDD527B7FDF6891A250BB08310EBE52EDB7426B3F4D0B50387CD1FD26F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mirrorMeshDict",
+                      "bytes":  968,
+                      "sha256":  "5B18CEE18F15BEC230E020AD6D10FB0418BE59F85601E6C1D9493C3F7C87F383"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/mixtureAdiabaticFlameTDict",
+                      "bytes":  1136,
+                      "sha256":  "4BA38A00119A392882AE50FB09B0D689C543B247FF96D33B0B59B0E286FEB4F8"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/modifyMeshDict",
+                      "bytes":  3089,
+                      "sha256":  "28953E55F2ADA14437305A62A3847DCF6906EE4128348CC17EBB7714B75D3BC2"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/noiseDict",
+                      "bytes":  3913,
+                      "sha256":  "BCC652C319446C982FF3347CF6607C226D8B0050B829554062FEFCDFCC7D07A8"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/obstaclesDict",
+                      "bytes":  1208,
+                      "sha256":  "7CF6BEF213EAC357BD1AB142E06D34B64138118A3E793FDD59C613A8322CD09D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/optimisationDict",
+                      "bytes":  11848,
+                      "sha256":  "7E1267708D56CACB993CB94BCD50C329D9D3BDF6D6EDAD9B4287D1C2DC759B32"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/particleTrackDict",
+                      "bytes":  899,
+                      "sha256":  "0BD8F57DFE1CACD519FDECD0CEAB9A08FFC9AC8BA733F315DD36F5DF08F0D611"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/pdfDict",
+                      "bytes":  1192,
+                      "sha256":  "DF6B44A8F463F8D2842DFA041EF7DFD10AF7D70433B4890C03A676F433662EDF"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/PDRblockMeshDict",
+                      "bytes":  2067,
+                      "sha256":  "011EE79DA523FCD40CCE50CE5AFC0961DACB4E8130A6CFF77FF6600BD6AFD50E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/PDRMeshDict",
+                      "bytes":  1447,
+                      "sha256":  "66594993BDF20DF18F73B2312218A9B6AB4C9852CC8BFF5E3D97D028F889E0AC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/postChannelDict",
+                      "bytes":  1085,
+                      "sha256":  "6E4CD30D49F1F02CEF43C68C4198A63716B4A119EF6210BBC8B7679BCEEA3A16"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/potentialDict",
+                      "bytes":  3722,
+                      "sha256":  "E68530F8787536BDA1AFACC9AEDB474249148BFD271B2774700711E76970976D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/probesDict",
+                      "bytes":  1035,
+                      "sha256":  "729D13CC4EC69E27563B9863BC57F5FE9C6E880889DCF7CCE0BEA47670DEC5B3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/processorFieldDict",
+                      "bytes":  1232,
+                      "sha256":  "F0495ED45518C5815A1A0155D5060DB898CE90316F135F1EEFCBB281AB887B41"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/readFieldsDict",
+                      "bytes":  1567,
+                      "sha256":  "E541D9B14DC9C944CD6CD5CF14C82654FEA5AB3076E965AAA2F0A81014107779"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/README.md",
+                      "bytes":  176,
+                      "sha256":  "66A7C10013B018456C5D0A0EEE16FE099AD2F8D7093F51FFC607AD906BAE96DC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/refineMeshDict",
+                      "bytes":  2463,
+                      "sha256":  "B41CE0D31C583064E52297783CA4E73C9016EDDD8843D2F788895B3B7931C382"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/renumberMeshDict",
+                      "bytes":  3060,
+                      "sha256":  "253EB7CCD6B754C9ECED9069E551D31A046B80AFD6225ED734F0E2CDBC6BDA9F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/runTimePostProcessingDict",
+                      "bytes":  6209,
+                      "sha256":  "D240417BA897BB5D18BDEFD93E4B04D3BF226BBAEAC54A7D121B696EE6BDF57F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/sampleDict",
+                      "bytes":  10488,
+                      "sha256":  "FF4F285131CCD33E9325F1346BDBC675B95F40FAEE3AC945C24FE464446A8889"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/selectCellsDict",
+                      "bytes":  1475,
+                      "sha256":  "BE8B0A75F812A7CC656D61BDAF6F8D9B2F2099ECFFCCCF25CBD07C8221BC0389"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/setAlphaFieldDict",
+                      "bytes":  992,
+                      "sha256":  "FDC3FB3E960E08F09D88FB5DB3DC2391623324CA318FFF711B20B4664BA89289"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/setExprBoundaryFieldsDict",
+                      "bytes":  1114,
+                      "sha256":  "11CC53C3FD5BDCFAEC6580CAE7BE05A3A7AEF7A4DAF6AAB4A39AE6C521DFBDF7"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/setExprFieldsDict",
+                      "bytes":  1512,
+                      "sha256":  "9305E8376E1AA3C730A0FEB926935348C534351FE655EE620A683AED41CD0FE5"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/setFieldsDict",
+                      "bytes":  1339,
+                      "sha256":  "3BE98D30F57E48987152E14CC4EE74E1343028B256F36A3DEBD241061AB9DC5B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/snappyHexMeshDict",
+                      "bytes":  30572,
+                      "sha256":  "AE4FE842C4F775C78FE71161E1B485C8E38561A3606D553F56C97AF5CE26C210"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/snappyRefineMeshDict",
+                      "bytes":  3386,
+                      "sha256":  "6714AB6995134571CFED618EDB43E329AEFBD402AD9B6315018CCFB0A0687DB9"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/stitchMeshDict",
+                      "bytes":  1092,
+                      "sha256":  "07C6A4913D3881E84426143B2F4EE161538F284842031C82E61AC2E5D95ABD54"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/surfaceFeatureExtractDict",
+                      "bytes":  4227,
+                      "sha256":  "B4F6E709E20C2783B538CC6C3240AF11CE260A778A8D4DBBC12BB88672303A8C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/surfaceHookUpDict",
+                      "bytes":  947,
+                      "sha256":  "F8E244B05210760618372C231ADB6FD7943739A832992226ACD9CC97913FE4B4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/surfacePatchDict",
+                      "bytes":  1709,
+                      "sha256":  "C74B65132BA9C7739E335222ECA50FCEF77591AA4EE7DFCD5F07996C33992000"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/surfaceSubsetDict",
+                      "bytes":  2068,
+                      "sha256":  "1B8CD58EBF8FE7359EFF2D6A41A0121034AACF8D31C6D5205852EFA80E1AA0CF"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/toleranceDict",
+                      "bytes":  1574,
+                      "sha256":  "BA63FC3AC3A4DE3127439F2D4567B0ED2C2AA63FE8AFCEC965BC0E9BFCDFA3D6"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/topoSetDict",
+                      "bytes":  3289,
+                      "sha256":  "D3B2FC1319A900C1941AB566255C46F04E3EB8DC04C1573C7D4DFF84DCA42D64"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/topoSetSourcesDict",
+                      "bytes":  15318,
+                      "sha256":  "8FB8032F43C94383D9BEEA1679499155DF8ED8FAFCAD769AF18CCE4758B8B4F0"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/turbulenceFieldsDict",
+                      "bytes":  1131,
+                      "sha256":  "3F585C961C40885CC2677F9F503E6B5B99F73649232CCF7AAE8569F8D99448AD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/viewFactorsDict",
+                      "bytes":  1199,
+                      "sha256":  "F553AB4AA237A5024508D281855DA8745E3A4FE5B073CB879DD8724E9C2A2EEF"
+                  },
+                  {
+                      "path":  "etc/caseDicts/annotated/wallFunctionDict",
+                      "bytes":  1101,
+                      "sha256":  "0B142DB33E524892C5BB4C38E24A936385B6C43F3334EFA88D6AB7DC7078FFF1"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/boundaries",
+                      "bytes":  927,
+                      "sha256":  "2B1C65303DD80998076FFEB161F30B62A92495DFE21FD41E43EF59424CE1924F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/inlet",
+                      "bytes":  1271,
+                      "sha256":  "ED714547B0D4AAAC5C9421E6DB052B05534DC8A50B55BD688FCD1496C79FCBCF"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/inletOptions",
+                      "bytes":  1336,
+                      "sha256":  "645AFACEC9A8B8ECC3210DE523329B196ABF66EFAFF9EE95355C9173980AA21F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/outlet",
+                      "bytes":  996,
+                      "sha256":  "7830C9D698F55B80BC864EB8117A5543D42FE17CE137827BB945A1A9510DE3E1"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/outletOptions",
+                      "bytes":  2952,
+                      "sha256":  "A62B5B36057D37EA9C5B55FB09DFDAFAE7011E29406B447FEB9E614D98AFF829"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/wall",
+                      "bytes":  1413,
+                      "sha256":  "73BB5870F77708B0DDF40B055E88BE09C0C9080481F5D4A81D91759BBD96EFE6"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/wallOptions",
+                      "bytes":  2236,
+                      "sha256":  "8EB6FF5BC94BCD4E818D115E36ECFEB71E97E1B4A5D7BACF94B8681F437AB990"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/inlet",
+                      "bytes":  1049,
+                      "sha256":  "766FC273190FCB47F8364B06C2B133DA33BA84F9C484CC1DA9DA30B0D477693D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/inletOptions",
+                      "bytes":  2010,
+                      "sha256":  "F517596349B040ABF8F0C4FF37302CAFB1F18E5A087CD7ECF0157C1A11DB7233"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/outlet",
+                      "bytes":  1167,
+                      "sha256":  "C82650BAC00D91A793BA4935808C704553F28782613CEE6B984F5916BF53A4B0"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/outletOptions",
+                      "bytes":  1782,
+                      "sha256":  "C63B14D8182BA126D3364F07C2462009C41077584DBD20C4E2E2211D5FCAACA9"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/wall",
+                      "bytes":  1392,
+                      "sha256":  "61C3FDB2497D42D454005D3EBF115304D6D7FFBFD893F73F5D624C992D7AD2AC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/buoyant/wallOptions",
+                      "bytes":  1401,
+                      "sha256":  "C65F02E9D6CB8DD4AF95F49077A5E38A9DDB4FC4AD79F21393C9AAD492FBEBD4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/inlet",
+                      "bytes":  1049,
+                      "sha256":  "766FC273190FCB47F8364B06C2B133DA33BA84F9C484CC1DA9DA30B0D477693D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/inletOptions",
+                      "bytes":  1578,
+                      "sha256":  "2DA685BE79BAAD6DD858E93308B4E987E5EEBAE6927832F337B4F183F6ED91A8"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/outlet",
+                      "bytes":  1048,
+                      "sha256":  "1B9AD62D862EE8C189F5ABB566E3B84374299E0EDD51A85247D530660C5B7F30"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/outletOptions",
+                      "bytes":  1188,
+                      "sha256":  "6B74D5F143B7450B8648A6CF4E04404B89BEDAC5C04363F03871D406CAC0C195"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/wall",
+                      "bytes":  1031,
+                      "sha256":  "CDEDD7907FE269A4EFEE3BED8549F90334B589559FAAAE9A791F3E3CDC34EB88"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/compressible/wallOptions",
+                      "bytes":  1700,
+                      "sha256":  "2B8458857E9B294A1750833216C0D625C1AA4602BBDCA838ABA797D4D1BD76B3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/incompressible/inlet",
+                      "bytes":  873,
+                      "sha256":  "0CDF3FCF08F521B99EF52FF0E1AE0C735973AB1E3E0A8BA13DCE9858B3855A54"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/incompressible/inletOptions",
+                      "bytes":  1591,
+                      "sha256":  "8C096C0D3C9C2F421E8E39D1AD9200AFA909FF31361AAE8F100DDCD422630D7B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/incompressible/outlet",
+                      "bytes":  874,
+                      "sha256":  "563853C07A6B2442EB9EA8B2C269100F2987181DFA3D86C011CAC2823E7713F3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/incompressible/wall",
+                      "bytes":  878,
+                      "sha256":  "74EE52781B9B79606040BF027832D99672C9B495114385F8060CC53C28397921"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/fluid/incompressible/wallOptions",
+                      "bytes":  940,
+                      "sha256":  "2AFE20919341C28C6D9D9C8B76F4DF35BD95DF8749A4042CDAA0948010927756"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/solid/wall",
+                      "bytes":  991,
+                      "sha256":  "4BE7FEBAB8C603D59D36A48FAF9C31729C06D7DF8CBB35685E8809E9AAEC4D3C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/boundaryConditions/solid/wallOptions",
+                      "bytes":  1383,
+                      "sha256":  "46734D08265FD5FAEA7E88780A586AF81358B5FE849B549EB84D93157CBC9ED4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/models/turbulence/kEpsilon",
+                      "bytes":  1264,
+                      "sha256":  "EA4F5AD5DAB92ACBD0E88A9BF429BB69A74215542B47A9EDD0249CDC1665B654"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/models/turbulence/kOmega",
+                      "bytes":  1260,
+                      "sha256":  "6649EE008E52B5DC99FFE2F3577CE885344A3C719E84DFBBA0AEF4E79F9F2B43"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/models/turbulence/kOmegaSST",
+                      "bytes":  1262,
+                      "sha256":  "E3134C0409C9EEA88135B774DF5FB3EEBF9D5382DF9DFC3EBEAC9798F78BF501"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/models/turbulence/laminar",
+                      "bytes":  927,
+                      "sha256":  "9F31A1D9E6B6A337D6C10E32D67CE414B386B0B046B00A71ECCC928CC6DDCA49"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/chtMultiRegionFoam",
+                      "bytes":  1485,
+                      "sha256":  "FB56B3BA5761D1E26769439E1247B90D6F9E3B2953F9A32171D5D658114AF23D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/icoFoam",
+                      "bytes":  1100,
+                      "sha256":  "3888370BFA2E38BAD063DB562CB988BCE56DD7BB8BE0A248677FA9518BC65095"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/pimpleFoam",
+                      "bytes":  1141,
+                      "sha256":  "215B9A4610D6A63EDA6DD8DFE0CDF04B382F9E22875DB102B6B729814825DFFC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/pisoFoam",
+                      "bytes":  1139,
+                      "sha256":  "641690204817B2A16FE45A9BE7C8115CE1604B64A69AB007398E565AE53C8CBD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/rhoPimpleFoam",
+                      "bytes":  1222,
+                      "sha256":  "0AFFC0883C038E6F814557C79A297C4D18DA68700F903D66717221549B2189D3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/createZeroDirectoryTemplates/solvers/simpleFoam",
+                      "bytes":  1141,
+                      "sha256":  "B7FB8B7653BC1D6F217A1ECA07E6C08035240D0121FFC56EAF71C7C74FB628EC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/coordinateSystem/cartesianXY",
+                      "bytes":  934,
+                      "sha256":  "DA4EA6E2A70DEA2508D20600772B66599FD0851B4F60585088EB65AB400AA5FE"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/coordinateSystem/cartesianXZ",
+                      "bytes":  934,
+                      "sha256":  "7D6A3178C1DD47D0E289DF6985BC495DF4AEA868E98D56CFA5D7A80F9544F17A"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/coordinateSystem/cartesianYZ",
+                      "bytes":  934,
+                      "sha256":  "1BE6F388E1524DF7ED742C32668D27FC8E9647C3D34B7ABA08C1C215FACF5955"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/coordinateSystem/cylindrical",
+                      "bytes":  912,
+                      "sha256":  "AAC37B9E9825B60B04DB2B844CEF8FF1663B38F66DC7A202BDF0E39836BD9A2B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/fvOptions/porosity/porousZone",
+                      "bytes":  2151,
+                      "sha256":  "5B704501564C0CF67A4FD1AF023A7A3F472CB4B21B28B4D64E79A5490387C692"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/fvSolution/relaxationFactors/steadyState",
+                      "bytes":  994,
+                      "sha256":  "FACF6B3185476B84557DB25B39F6D0EF792DFCE91565EAA1523DC9BCBFDB54E5"
+                  },
+                  {
+                      "path":  "etc/caseDicts/general/fvSolution/relaxationFactors/transient",
+                      "bytes":  924,
+                      "sha256":  "5B06ED6E948959AA53DCA3A04471D51F5C29633FB57B5847668D1C0DCC3C19CB"
+                  },
+                  {
+                      "path":  "etc/caseDicts/insitu/adios/adiosWrite.cfg",
+                      "bytes":  817,
+                      "sha256":  "145D05893E391FF14EBEB01E0CB919A7F3D761B2C0F4C11F9571D84ABFDF0631"
+                  },
+                  {
+                      "path":  "etc/caseDicts/insitu/catalyst/catalyst.cfg",
+                      "bytes":  801,
+                      "sha256":  "3A7EAEFF18CE6B07F95EB61C8E7438BA73996A4706FC6CA5AAA806E954F5FDB4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/insitu/catalyst/printChannels.py",
+                      "bytes":  2637,
+                      "sha256":  "5E17B167D60590A815EAA5289337337AFB2AC324B15F7695D822D1004509BDF7"
+                  },
+                  {
+                      "path":  "etc/caseDicts/insitu/catalyst/writeAll.py",
+                      "bytes":  3195,
+                      "sha256":  "0AC7B40BF39A5C7E30ED8385AA28D1691EDC9CFB8D124DFA926905622CD6A497"
+                  },
+                  {
+                      "path":  "etc/caseDicts/mesh/generation/meshQualityDict.cfg",
+                      "bytes":  1598,
+                      "sha256":  "F9086D5F1678C5DF7F68FEC7F619E2DCA62AE3F3AE434243506912E62D4E23FC"
+                  },
+                  {
+                      "path":  "etc/caseDicts/mesh/generation/snappyHexMeshDict.cfg",
+                      "bytes":  2135,
+                      "sha256":  "930D1283B9E9114467A684AE516AC9DB9E3287E7C5F01C9889868737DCFE9E84"
+                  },
+                  {
+                      "path":  "etc/caseDicts/mesh/manipulation/refineRegion/refineMeshDict",
+                      "bytes":  1098,
+                      "sha256":  "CA8DA38CABA934A27E30B60D61DC92F2BBD00427E0738B29E11C8F917F25243F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/mesh/manipulation/refineRegion/topoSetDict",
+                      "bytes":  1060,
+                      "sha256":  "51EBF5EA84217929657CA96F24CACD8E1A113808788C88D7581B8ADEEFFF5023"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/add",
+                      "bytes":  742,
+                      "sha256":  "74F05AD5DFAF1AE259F96468089C3CC8F118A81AA05C7B955A739DDAE8B7C0B1"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/AMIWeights",
+                      "bytes":  926,
+                      "sha256":  "4502C1E565F1F4C56AC43B68C89A6092C416C9BAB6FB389195370862AE6C3306"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/components",
+                      "bytes":  797,
+                      "sha256":  "5A0FC8FA52C1CA9FE987A2864347EBD95F28E0364E40F1A0B7214B612EF0CF41"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/CourantNo",
+                      "bytes":  771,
+                      "sha256":  "D6A501C42D027B18868EBD850EDB5B1FE621122EE740BC00B166D5DE1750F167"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/ddt",
+                      "bytes":  768,
+                      "sha256":  "E2326D343E74A595353DD58333B9CCFD2C43B3458D7DD7DB48F7CDA7A9E9B651"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/div",
+                      "bytes":  754,
+                      "sha256":  "E085C5E5AF94709DD25D7DF04C392E614D7479895FF7A92B32BC42F31F891B17"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/energySpectrum",
+                      "bytes":  762,
+                      "sha256":  "013DDE9962318E67D043AE75A8790ACF0C1AE2AAD4BE50099B431386530DEEF2"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/enstrophy",
+                      "bytes":  760,
+                      "sha256":  "202F10B54B1CAF97843CAA590FCC2996709F4C0E4A0F3E87F9CCF76E94B2BA54"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/fieldMinMax",
+                      "bytes":  734,
+                      "sha256":  "7483C5C78C1F278280A930D0833D90DD013F2A3EEA93118A4EDD3F1C7B0FDB08"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/flowType",
+                      "bytes":  859,
+                      "sha256":  "BCF7E32F38DD19D86650C9A455592FE8BB16E7B99220B067A0C70B4408890724"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/grad",
+                      "bytes":  753,
+                      "sha256":  "6309520498EB2A61713AB82C035C742DCCD0972267FBD2EC79C63241952F03C3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/heatTransferCoeff",
+                      "bytes":  823,
+                      "sha256":  "677FED35B4E2AC994FBBFF23F02213D6AB998E1F3C9FB6DD19C709DEF3D0D848"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/Lambda2",
+                      "bytes":  874,
+                      "sha256":  "80FF458C21027F95E51D0FBA9DE58036EA7386678F8CD7563B61CC2B8332EF02"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/LambVector",
+                      "bytes":  932,
+                      "sha256":  "7F32879BB401C487788BCD02FA54938F71F688FEF6BA0E3396C5C9F2EFF92E98"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/log",
+                      "bytes":  827,
+                      "sha256":  "284C6430A003609BE5E64B1870FCF264B418C76D53EEE2A0A921EB2C68EE25C6"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/MachNo",
+                      "bytes":  767,
+                      "sha256":  "80B68568F6DC709072F69F65DB284631620AC26544D91488620900C20A6D41AE"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/mag",
+                      "bytes":  753,
+                      "sha256":  "1745833526D5D7CE6D7F3A7EE4142C9741803E63AEDA5274F812BCBBC5B77F8D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/magSqr",
+                      "bytes":  764,
+                      "sha256":  "634075690449385225D2C350FBB6064A93A4ADEF3B5FA7668373A6758B403889"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/ObukhovLength",
+                      "bytes":  843,
+                      "sha256":  "9F56266B5289AE024775BF0A032A4FB216ACC8BD040E9F6FD5E340A835204F01"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/PecletNo",
+                      "bytes":  769,
+                      "sha256":  "6D4ABB2D68D703551881DC4C8EFA5C2CF5AF6FB9486E52A35FD400B5D8920276"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/processorField",
+                      "bytes":  771,
+                      "sha256":  "862C743F4B5AD13261F41677DBB660A66F63C423438C7142448AE7F4CE2D9D3B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/Q",
+                      "bytes":  769,
+                      "sha256":  "774537F2B2A407609CA50D15B15B42A7A46AA0E7C4FDE8D32FAE60B2216685E7"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/R",
+                      "bytes":  794,
+                      "sha256":  "0C2E4198868AF6AB57CB23BEABD8290F9B5C40D81E59D3F5A15F0316C4CAC48D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/randomise",
+                      "bytes":  809,
+                      "sha256":  "FA65EDC3E60059183EC0BACF9CE833AD53C271EDAF2C1EBFC4C10EBE7AF60041"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/randomise.cfg",
+                      "bytes":  603,
+                      "sha256":  "0D23FE925B1A833447B0525F09C88C5BD28168D1074291BBE92021B7796BF3AD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/streamFunction",
+                      "bytes":  822,
+                      "sha256":  "630D89D27299D88B23A3BA9BCC07CB07017D1666E884D0CA2D7C282C05635879"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/subtract",
+                      "bytes":  789,
+                      "sha256":  "4C4042F3C4657C6BAF47231D693827FC2B6D8FFB564B6F2DCB349A20E2DB992E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/turbulenceFields",
+                      "bytes":  803,
+                      "sha256":  "312FB88F3A56DB6E5608869E8A0068C4865411D73806B539D50631FA9E56BDBD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/vorticity",
+                      "bytes":  781,
+                      "sha256":  "F49C86EB49FAE81F5448B34F38DF17FAF469B1159F095636A75E080F3609E361"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/wallHeatFlux",
+                      "bytes":  782,
+                      "sha256":  "D800DB9928B5DDD035B8ED3D211B12FEBFB870F2381131723735305BEC80819D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/wallShearStress",
+                      "bytes":  788,
+                      "sha256":  "0348CD7B99FB80D0E5A7C3914162733B5057DF594D4AC24BC5D19EECDDA4B58B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/writeCellCentres",
+                      "bytes":  837,
+                      "sha256":  "1397874511CAF7CC6668E0EF33B9AEEC538FD819F64C9AA2851345C0F223A3C0"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/writeCellVolumes",
+                      "bytes":  739,
+                      "sha256":  "5EB96D629C0E36094FCB72B1155467E3929DBF5C29768901393A7C96A17721BF"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/writeObjects",
+                      "bytes":  777,
+                      "sha256":  "693E8CB4FF827FA1F560157AA65059D7CF64E5D7909E8C0A9297DE348A7F0103"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/XiReactionRate",
+                      "bytes":  832,
+                      "sha256":  "5BEFB46FADDEFE3F2B62D896FCEF3464896144B7960FDFAD9F1AFD8190CA3C9F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/fields/yPlus",
+                      "bytes":  756,
+                      "sha256":  "5D5B68A5E77BE735F846B2574E8BDE95E5560AF07F050E1ECD761FAC88348B0B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/flowRateFaceZone",
+                      "bytes":  889,
+                      "sha256":  "ED67452AFFCCD12B33859BAF21AA68F98EF7BB04E052E0E0B59BC9C2FF7FAC84"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/flowRateFaceZone.cfg",
+                      "bytes":  608,
+                      "sha256":  "C820B262D867DFDCC7677AE9785B9F74C64B83DE1B6604C9B86FC1C8016942A1"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/flowRatePatch",
+                      "bytes":  883,
+                      "sha256":  "42E92FB217888896BE26690ADEAA2F75B1D8A3E9CA7C7B2C5E7181B67A15908F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/flowRatePatch.cfg",
+                      "bytes":  570,
+                      "sha256":  "374D6FCE02EE1832F4C0D472AF218BE61E10E2707E3BB650AB9795A379AFEE62"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/volFlowRateSurface",
+                      "bytes":  907,
+                      "sha256":  "8D71698D17AD62B44A2097B99E212691A9CA0833919CA64307D56CFFE55AEB5E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/flowRate/volFlowRateSurface.cfg",
+                      "bytes":  592,
+                      "sha256":  "7241B15536CF76D5DB29EF67F13D2704201DAD88624962EB84585169FF3848A1"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forceCoeffs.cfg",
+                      "bytes":  556,
+                      "sha256":  "FC082E5F23E26BCD71CBAD6FEEE669C323A41BA2952878FD8034482840E78780"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forceCoeffsCompressible",
+                      "bytes":  993,
+                      "sha256":  "1887A50FE3E6460AE70C009F72C7E9ECB80619B391C9413B15EE8EDC105A94B2"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forceCoeffsIncompressible",
+                      "bytes":  987,
+                      "sha256":  "B97CA9141BAED0E65665E3619313543A322C8170DA2B3BB4AD345BE51F72697E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forceCoeffsIncompressible.cfg",
+                      "bytes":  610,
+                      "sha256":  "03ACF5936A15518A50AD83BFC3F1C25EC7973EFFF8086987C32F9CC016ABC002"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forces.cfg",
+                      "bytes":  828,
+                      "sha256":  "07639D744E94785223ED0C8D3185075D055DFE0468C47CD841CBC9CAB2FBF5E4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forcesCompressible",
+                      "bytes":  852,
+                      "sha256":  "D938A23C6C47E4632D19D47821D03EDC53387A01390177B588167049119E0BC4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forcesIncompressible",
+                      "bytes":  904,
+                      "sha256":  "4881786D3280A580565B65BBD2D4FA660692F4313A2B4CB4D5EC5104C50CA0F2"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/forces/forcesIncompressible.cfg",
+                      "bytes":  555,
+                      "sha256":  "018BF53782DB901948977202E1CC0D19A87373604DA0374CC46B30A806A9D22D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/graphs/graph.cfg",
+                      "bytes":  653,
+                      "sha256":  "47E0DFC5BAA54B942A778F8B96A09CD0E5908F328D667A53844CE28CFFDE19AB"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/graphs/sampleDict.cfg",
+                      "bytes":  645,
+                      "sha256":  "C71ED5CC365A06020609950834667E11D7D6DC6C4E42F143DED7B91ED6A0F5CA"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/graphs/singleGraph",
+                      "bytes":  954,
+                      "sha256":  "3C3ED17A978AA703A5C707A4BF398B384D15C2A9A7CFB291B11CDF509CDAD550"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/lagrangian/dsmcFields",
+                      "bytes":  969,
+                      "sha256":  "896F7D32FB84501C2EB08101124F9850C64EC6801B2C6A18CDBA3DD94FC8FFB6"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/cellMax",
+                      "bytes":  704,
+                      "sha256":  "32EF29196C497B3150C6F856134E3CAF369D762C8AFCE2542CEFF759382B935D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/cellMin",
+                      "bytes":  701,
+                      "sha256":  "36E8398F6C137D7563D217D7FF17DC98B8C416E467EA63D1AC45F9ADE3D1D21E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/cellMin.cfg",
+                      "bytes":  555,
+                      "sha256":  "C5CBAA49B4D93DD6F6270A8B6C41CDE06623DB6206B38F0B55F3F8E5416E742D"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/cellMinMax.cfg",
+                      "bytes":  688,
+                      "sha256":  "2BDAF21D52EF7062A44AF8E729274A857FC85C5BC88F51432FCE85250AD6A446"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/faceMax",
+                      "bytes":  704,
+                      "sha256":  "78193D1F4CA3DC007B7F66F592272BF3AE90879ED31A4725134B66795040D940"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/faceMin",
+                      "bytes":  701,
+                      "sha256":  "0C0588FE3F66E73E77EEE94B589C8B7E514F9756E0919E67BB9048B758E21114"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/faceMin.cfg",
+                      "bytes":  555,
+                      "sha256":  "0543896AF778F78EA40FA7F47EBC9C7710CC878819176E0B6B861692241E62D4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/faceMinMax.cfg",
+                      "bytes":  692,
+                      "sha256":  "720AACA79A87952AE363B8F8DA0503980FB786BDE3BACA3D145DE51F292D324F"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/fieldMinMax.cfg",
+                      "bytes":  659,
+                      "sha256":  "BA471D6EC4B7E6CC5516654709D29898A0A19B5610D2FA06D5FC6811DAAF8021"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/minMaxComponents",
+                      "bytes":  771,
+                      "sha256":  "E2DA0BB87C9EB0E06B23AFA28C23EB04C8D4B0EC0FC2C89F99D7F787959C80A0"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/minMaxComponents.cfg",
+                      "bytes":  551,
+                      "sha256":  "6F093A6C9EF687D25CDB2E4BB1FB11FFCEBBCA9155B7326F38BF6D708B812074"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/minMax/minMaxMagnitude",
+                      "bytes":  766,
+                      "sha256":  "6297A925B9ADB392494370DF2F59E43E9B1FF918BBE59EFAF9206189D2E85009"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/numerical/solverInfo",
+                      "bytes":  863,
+                      "sha256":  "F35FCEE0E70644DD27C8410D97535DC2BA7C168FF5ECCD428DD6E20A9EDC5871"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/numerical/solverInfo.cfg",
+                      "bytes":  602,
+                      "sha256":  "01C47329FAA7BE6031A1CC6B9D334C481E41D00C360B33E11D6D52591797C707"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressure.cfg",
+                      "bytes":  820,
+                      "sha256":  "E22F2F429CD3AE2C522D37E1F6389BD947C6F12D12E677DC3424886B1B3DBC4E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressureDifference.cfg",
+                      "bytes":  1011,
+                      "sha256":  "9CBB3BABD93E65660A9674C1ED3945556C82292B43420E2DEF50D3BBDBE54B74"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressureDifferencePatch",
+                      "bytes":  765,
+                      "sha256":  "A862BE718EF6374AB8FB79F25177D81D2FD41BD6FF4D49E06BF9351479FBA17E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressureDifferencePatch.cfg",
+                      "bytes":  665,
+                      "sha256":  "63CEEF15B6304A5B954772F89529942769A54280B19AFEC50D74CC6A92C2E28E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressureDifferenceSurface",
+                      "bytes":  830,
+                      "sha256":  "A3C8F1912B6A55028A8B8A21D1DEBB072EDEBEA95BF9AABED89B4C6A22B07D69"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/pressureDifferenceSurface.cfg",
+                      "bytes":  842,
+                      "sha256":  "0DB2C2F71EE5E160DE4FB6A9F0FEAFF526CE9EF94A5FCDE0C818E37799E2315B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/staticPressure",
+                      "bytes":  791,
+                      "sha256":  "4D43DF6A86E9BDA317E804DFCCC5BEE5CC19296B198D82F2715E2A2655B29202"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/staticPressure.cfg",
+                      "bytes":  579,
+                      "sha256":  "6D1734E1404EF90FBC02473A8787743DD0A39076256C075C81BA003BB4C3D56C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/totalPressureCompressible",
+                      "bytes":  786,
+                      "sha256":  "2495EA4BF9FD8A028453D7C7A5C00362DA644A2B5E87B879E3474EEF2767ACF4"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/totalPressureCompressible.cfg",
+                      "bytes":  556,
+                      "sha256":  "F1804E684AA2444D16A4D2F1B8CEC75F0F407BD814510F4648ECD8773121C448"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/totalPressureIncompressible",
+                      "bytes":  802,
+                      "sha256":  "4BAE59A1AE2708967FF2CECE4A6EDC5EE355E9F22958623ED1BFE6C1E10B386E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/pressure/totalPressureIncompressible.cfg",
+                      "bytes":  578,
+                      "sha256":  "C6BC7549D513D658BF14DFFC77DC1BDDBEC9D1BF295924F029CC4BA073B0ADE2"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/boundaryCloud",
+                      "bytes":  811,
+                      "sha256":  "A82977127D6B84607F5FA6D862435E04898E400AB3161C289002173FBFFBF506"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/boundaryCloud.cfg",
+                      "bytes":  712,
+                      "sha256":  "BA8B13CD81AD2A034C978F512A9CE1D2A3B73834C3E8A040BDD3F48FC533F410"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/cloud.cfg",
+                      "bytes":  586,
+                      "sha256":  "F877F8CC2F99A1CD348CC8B9FA1121F5FAB06F44F68678031098BF2B7199706C"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/internalCloud",
+                      "bytes":  746,
+                      "sha256":  "CF6043987344378F7B861DBEBAFBBFA42CACF9C3C4F7764FDCA5D3EBCD6FC6CD"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/internalCloud.cfg",
+                      "bytes":  631,
+                      "sha256":  "0C31EC94E150364557B6CCEE917F10F213D2910E605E8C865626B2EEC9EB661A"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/probes",
+                      "bytes":  745,
+                      "sha256":  "1E9F3D205A850BA46DA367115493D869ED5FA6C3CC687FA971F40D10B274BF7E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/probes/probes.cfg",
+                      "bytes":  579,
+                      "sha256":  "C707063489150E3956C4C180A1F4DA27B7C21A5009492C647BB7C9CE5C0AA3D3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/solvers/scalarTransport/scalarTransport",
+                      "bytes":  987,
+                      "sha256":  "769E6D15595210E40DA4C30986F732A01E6C71C18847418382E3EA0FBAE05737"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/solvers/scalarTransport/scalarTransport.cfg",
+                      "bytes":  555,
+                      "sha256":  "4EA67500577D239A6F46CB15AFD478783ED070ACF854B50C7838B3F250F90492"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/faceZone.cfg",
+                      "bytes":  570,
+                      "sha256":  "8B16F111C19CB77C1D04722F8B4778CCF8EB31C081DDAD3B1D0A057611690500"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/patch.cfg",
+                      "bytes":  568,
+                      "sha256":  "76D459BE3B44C051701A02143BF7852E00C0F9A28110B29FB9894CC244E08910"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/patchAverage",
+                      "bytes":  776,
+                      "sha256":  "F897A989E222A9BC6BD9EA3E2E624187CF281C0880B98206D596E94ECD2F2B6E"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/patchIntegrate",
+                      "bytes":  775,
+                      "sha256":  "DF5224BB7E4F26B4C88505A1D614C0E49FB449FCF10A534CA5A7F1F313BCD1C8"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/surfaceRegion.cfg",
+                      "bytes":  649,
+                      "sha256":  "A587D6A9589661625A9972C426FC35F851A6A66490494D7A43A67A95C80F5EA3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/surfaceFieldValue/triSurfaceRegion.cfg",
+                      "bytes":  705,
+                      "sha256":  "234DA7F06022A38D4C19554A4C70AF56424E4C7C67588815EBBF736E1FB1AA8B"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/visualization/runTimePostPro.cfg",
+                      "bytes":  2501,
+                      "sha256":  "B3BEA9C7C97B3979A2231DDAB6AA31809C74B45C533ABB50AC5C43622026A218"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/visualization/streamlines",
+                      "bytes":  896,
+                      "sha256":  "5EE6B14C5C681EFE7A2431E88516313E1747C6D0954142EA4409E4A66E7229A3"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/visualization/streamlines.cfg",
+                      "bytes":  878,
+                      "sha256":  "F547F56DDFF3A183250D5C7AE0C7FAFD354BFFF089566DABE09F2BB7D8EBEE67"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/visualization/surfaces",
+                      "bytes":  1580,
+                      "sha256":  "03A5E7625BA63D74AA7D185CDC8404BDA9610ECEED2E5F44C1AE6EE26E9668EB"
+                  },
+                  {
+                      "path":  "etc/caseDicts/postProcessing/visualization/surfaces.cfg",
+                      "bytes":  1002,
+                      "sha256":  "C0F7753B1308F5147D1BCC51BE1AACC7E5042FC67D170031860510D836FDAF38"
+                  },
+                  {
+                      "path":  "etc/caseDicts/solvers/scalarTransport/s",
+                      "bytes":  1231,
+                      "sha256":  "00BB232F502441D52EDE2BD817280D15B21B10C3B06CEC25A54E2FDDEF6FF2BB"
+                  },
+                  {
+                      "path":  "etc/caseDicts/solvers/scalarTransport/scalarTransportDict",
+                      "bytes":  943,
+                      "sha256":  "269F027A4F9C233760125A77966C6B4118300C7DD0B6B354EB4B8497B5DA47EA"
+                  },
+                  {
+                      "path":  "etc/caseDicts/solvers/scalarTransport/scalarTransportDict.cfg",
+                      "bytes":  1025,
+                      "sha256":  "C6771BE58977EAA686C45BA6BB622273E2B64B2C04578C8588839C9F9337A078"
+                  },
+                  {
+                      "path":  "etc/caseDicts/surface/surfaceFeatureExtractDict.cfg",
+                      "bytes":  1113,
+                      "sha256":  "A874D6964430713C70105DB55351F263A7AAE813C422A278808638FB514EBA0A"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/foamCommentStyles",
+                      "bytes":  1700,
+                      "sha256":  "4B448D895E5361586804B154F5DEBFF3CF22B624B4C42112E412B00585C7243A"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/foamScript",
+                      "bytes":  2080,
+                      "sha256":  "291D239012C22E71125D2C43A17A44F7D0E4240C9C1718D281CD81C83CFFB873"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/removed-file",
+                      "bytes":  59,
+                      "sha256":  "478B9D4C3FA338BD8E6BAE4BAEB8D6E6A76655D8C066DB93B4630E3BA22FE5E1"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/app/app.C",
+                      "bytes":  1744,
+                      "sha256":  "BBF987E8229AC9442BB30F64E3465EE1DA270BF20683D9A276E851F83528D7A5"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/app/Make/files",
+                      "bytes":  39,
+                      "sha256":  "6DF7B3341937281B274C40F4225B2D0CBAB16925B6ACF4BE3131F20CD391F11C"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/app/Make/options",
+                      "bytes":  142,
+                      "sha256":  "0E3853FB95FCD3E7B165F157D502A4408F84E2E5B5E7B79E36FFF2843D63B6FB"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/BC.C",
+                      "bytes":  5497,
+                      "sha256":  "6660BC556D4ED87C7509C8B5919A53BC1794E06E1393EE5DE0365A0DE3E9FDD0"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/BC.H",
+                      "bytes":  6562,
+                      "sha256":  "40B7B17768373F19BFAED6904A829060C8141C103C06AEC0B24CB4667C6B6451"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/BCs.C",
+                      "bytes":  1731,
+                      "sha256":  "A820F6500D6E45C4245014E7366E1FBE750AD0073813B4E24D6674F95E140489"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/BCs.H",
+                      "bytes":  1834,
+                      "sha256":  "2FF28B2006FF3E349423F9F78E53B1B6D87AEE62EE41F7285F572A88B3528F72"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/BCsFwd.H",
+                      "bytes":  1856,
+                      "sha256":  "FC4753329CBE35B589D4B4592B65E224F39649DE4FEFDE0BF71AC1C7E7F1E0A2"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/Make/files",
+                      "bytes":  46,
+                      "sha256":  "4BBBE3ED58D76E6956917460CB70DBA897B3C4D116CDE37747C3E7AC2D5CB480"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/BC/Make/options",
+                      "bytes":  142,
+                      "sha256":  "1A7DFC880056CB46B159058AEEE0E456DF9BC72BE1D5C988CE87746DFDCCB9F6"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedFvOptionTemplate.C",
+                      "bytes":  4587,
+                      "sha256":  "40BF484314CB3F8E07BDD1F6EB7327567D89510166A70933D7EEEF3790CC681C"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedFvOptionTemplate.H",
+                      "bytes":  5168,
+                      "sha256":  "A28D6AF4250BA55E90EBF2956EF9A6C5D73F08F18E4A1DEAB5B70060EB6EE8A3"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedPatchFunction1Template.C",
+                      "bytes":  3821,
+                      "sha256":  "B087C5BF194E03982118B48E3D227D3BCC9FA279CAB2C042FD19A8B384017288"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedPatchFunction1Template.H",
+                      "bytes":  4698,
+                      "sha256":  "5501812B2C40CA93032E19F7C4CA06CE7E92B1AE5166065387D3CE3B5D85DA6D"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedPoints0MotionSolverTemplate.C",
+                      "bytes":  3306,
+                      "sha256":  "698B5B118B4FA92334FF5EE5DFCCCCA38F19BBD9BC44FF4409A3147485C7FF07"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codedPoints0MotionSolverTemplate.H",
+                      "bytes":  3640,
+                      "sha256":  "E8DEBCA596EC8E626B8CB283970BFB3175E4B55FC52DACA22311E4392FB7860B"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/codeStreamTemplate.C",
+                      "bytes":  2137,
+                      "sha256":  "998B1DEAB2E6C871827236E9386F488D9B5ED5BB88BAC44F85BCC53BB069EA15"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/fixedValueFvPatchFieldTemplate.C",
+                      "bytes":  5041,
+                      "sha256":  "A89832FF0B3F3385A530B0B5AA762389D8DC4EA44A64402EFADA5D61FB3F1054"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/fixedValueFvPatchFieldTemplate.H",
+                      "bytes":  5056,
+                      "sha256":  "3FDDC273861A60B3E01CBC198AB16A0F123E44082E0D247E0E1457CF3112DB83"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/fixedValuePointPatchFieldTemplate.C",
+                      "bytes":  5137,
+                      "sha256":  "62CDDE43A7B666F1B65D46A98EDC6DF3F99E3CAAE9E72FFD498D0BCB577E445F"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/fixedValuePointPatchFieldTemplate.H",
+                      "bytes":  5257,
+                      "sha256":  "53728F1B4EF1F87CD5377009F3F6B55033E1BE548DF0C542C07AE081ABB597F7"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/functionObjectTemplate.C",
+                      "bytes":  4097,
+                      "sha256":  "1A33629F8699768438BF092704D0851F8159167142085514CBE6B8D21562B9D1"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/functionObjectTemplate.H",
+                      "bytes":  3969,
+                      "sha256":  "A0BE47EB790C447C7BDD47C494DE695CC8ABC4C51C7D476D68A102F85F5B2AB9"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/mixedFvPatchFieldTemplate.C",
+                      "bytes":  5035,
+                      "sha256":  "4C25FDBC6EC84E870B378D7580159ACA1B160942B0B493B0ABC5CBCD2564418B"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/dynamicCode/mixedFvPatchFieldTemplate.H",
+                      "bytes":  5034,
+                      "sha256":  "7CFAE5509ADC425A19E7AD8BAC90475B5DE522322F9B5DD293C72D8DDEBDCA8C"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/functionObject/FUNCTIONOBJECT.C",
+                      "bytes":  2797,
+                      "sha256":  "579BA71C453F95BC51FE2C9DE61CBA057FAC2E67FFB392019AE5E3C481125BC2"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/functionObject/FUNCTIONOBJECT.H",
+                      "bytes":  6318,
+                      "sha256":  "6429B26C078403B64C8C6336C6162703C82132795C998E880B5158755A3D1B91"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/functionObject/Make/files",
+                      "bytes":  76,
+                      "sha256":  "70367A6E08D6448A1C63E4890DFF8F975D1DE813327B54CA2D9BB2CE15EFA07B"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/functionObject/Make/options",
+                      "bytes":  142,
+                      "sha256":  "1A7DFC880056CB46B159058AEEE0E456DF9BC72BE1D5C988CE87746DFDCCB9F6"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/foamNewSource",
+                      "bytes":  2918,
+                      "sha256":  "B6DF01DB6F8E3FDF50C72495D2AE674E737A976215E3912FA097FC31231689F3"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/_Template.C",
+                      "bytes":  2912,
+                      "sha256":  "831228B85F015C32A221BCE1EF812821AAF67415ED6979189C532ACA8CAAD521"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/_Template.H",
+                      "bytes":  3765,
+                      "sha256":  "01D2DCDB13C4797D77C639478E76D456EE68F342842AFC6D6E576E93162CFB4F"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/_TemplateApp.C",
+                      "bytes":  1713,
+                      "sha256":  "0136B1AB55275809B2BA5494F9046BB71FCD2A9268AC0344D8725695973C11E3"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/_TemplateI.H",
+                      "bytes":  2154,
+                      "sha256":  "E970678E2CD85C6F24A8827B1951A1E75101C89FBF7ECD00EEADEB4BC183579E"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/source/_TemplateIO.C",
+                      "bytes":  1902,
+                      "sha256":  "27326509527A24AB82C00C7990C9D593B462DAE75031313FC967322E79B37EA6"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/template/foamNewTemplate",
+                      "bytes":  3339,
+                      "sha256":  "606F1DADD58F6DB301D74CE1167996825BD4C6263D4DD86514F93E0C7339F2BC"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/template/_TemplateTemplate.C",
+                      "bytes":  3303,
+                      "sha256":  "9C4C437A1F3301DAD2A379E55BD50F97F1AEB5086E9F67B132DEA1DB18EE1EE2"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/template/_TemplateTemplate.H",
+                      "bytes":  4153,
+                      "sha256":  "84B3E271FAE44057FDA769386AB45009084288E062DE7F7FD28801BC4E8F84EF"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/template/_TemplateTemplateI.H",
+                      "bytes":  2154,
+                      "sha256":  "E970678E2CD85C6F24A8827B1951A1E75101C89FBF7ECD00EEADEB4BC183579E"
+                  },
+                  {
+                      "path":  "etc/codeTemplates/template/_TemplateTemplateIO.C",
+                      "bytes":  2074,
+                      "sha256":  "73C99F42268BD76E0B3C780929CB738D5708B6F540A6F5664C66933D17224BAB"
+                  },
+                  {
+                      "path":  "etc/config.csh/adios2",
+                      "bytes":  1503,
+                      "sha256":  "E1693C98793BD583178C6529CB9BB927835DAEB109296EB57C058A31A0714AE9"
+                  },
+                  {
+                      "path":  "etc/config.csh/aliases",
+                      "bytes":  2562,
+                      "sha256":  "D108339DA914EB7ACDC13A18B4D13D4BD72205D6B15D8CEDA3775F65538BF1FF"
+                  },
+                  {
+                      "path":  "etc/config.csh/CGAL",
+                      "bytes":  2874,
+                      "sha256":  "EB21A594065C2ED14AF9A00BCE35C08A04643CB179CD04A4E1F4A13A9215DD8F"
+                  },
+                  {
+                      "path":  "etc/config.csh/compiler",
+                      "bytes":  6049,
+                      "sha256":  "940D47CE115F3FEBD4AB362E891E125650FA1FD127020E0F1F76EFAD2B7B775E"
+                  },
+                  {
+                      "path":  "etc/config.csh/complete-wrapper",
+                      "bytes":  3081,
+                      "sha256":  "C7304A33B276291C8CD3632028253BDC580ABF6AA7314C015669B777BD0DD6ED"
+                  },
+                  {
+                      "path":  "etc/config.csh/FFTW",
+                      "bytes":  1983,
+                      "sha256":  "41B5C87DB5C6705260EF62604F569CAFA1FB9E2EE14E68AC66067B83C8638A1B"
+                  },
+                  {
+                      "path":  "etc/config.csh/functions",
+                      "bytes":  2597,
+                      "sha256":  "0EE9C20A45DDEA60B51F367A699752DC402A03A765793A25086E7839E098012E"
+                  },
+                  {
+                      "path":  "etc/config.csh/hypre",
+                      "bytes":  1858,
+                      "sha256":  "BEFCF68AD3EC9A077EBDC47D2B7EE32F456FB254059F20C11A2663732E7A68A7"
+                  },
+                  {
+                      "path":  "etc/config.csh/mpi",
+                      "bytes":  12493,
+                      "sha256":  "625EC91E1A8281B3FD1F90FE63A3A4A0626ACA84229BB9B2B9CD7D6F0C0612BB"
+                  },
+                  {
+                      "path":  "etc/config.csh/paraview",
+                      "bytes":  7677,
+                      "sha256":  "7E705A4650F4A03DC4EDC329B79A84DE20625CFC8BBC149279F1C9168FF35F02"
+                  },
+                  {
+                      "path":  "etc/config.csh/petsc",
+                      "bytes":  1858,
+                      "sha256":  "E2C16220055CFB991FD1709E16F20F0964739B23D3B42698DAD16A46CB5C49FE"
+                  },
+                  {
+                      "path":  "etc/config.csh/settings",
+                      "bytes":  10295,
+                      "sha256":  "B2E8D6AFD9152CA980C359153E330FCCE6E181A1B44E722230E4FFF5C5E1A95E"
+                  },
+                  {
+                      "path":  "etc/config.csh/setup",
+                      "bytes":  6489,
+                      "sha256":  "D30A5B9B89F2116B5941C333280E63C837C0E57C8422C738C90EA741AFECEBF2"
+                  },
+                  {
+                      "path":  "etc/config.csh/tcsh_completion",
+                      "bytes":  1943,
+                      "sha256":  "4AA03BBDB695C25937479353F69EAE9A4DF76A2CCCEB3EC71E8E74E43603974D"
+                  },
+                  {
+                      "path":  "etc/config.csh/unset",
+                      "bytes":  5723,
+                      "sha256":  "C898C6605642B7ED416E0EA7C15BD3F2C47E1AF4C568A862DB7E46709B420CAB"
+                  },
+                  {
+                      "path":  "etc/config.csh/vtk",
+                      "bytes":  2572,
+                      "sha256":  "EB44F54663266B823C05B6404868A609097B8910DD9F5053E6D52E7BE26CD46E"
+                  },
+                  {
+                      "path":  "etc/config.csh/example/compiler-Gcc92",
+                      "bytes":  1128,
+                      "sha256":  "232BFD14406DF9A668C9EC20BE3A94D71455DB6637ADD1F9B2761A734E03AC29"
+                  },
+                  {
+                      "path":  "etc/config.csh/example/paraview",
+                      "bytes":  1294,
+                      "sha256":  "C246529B4113BBCD2746D617FDC9073CF0A24C2B0F423B6B8E44EF9B272CBDF8"
+                  },
+                  {
+                      "path":  "etc/config.csh/example/prefs.compiler",
+                      "bytes":  1372,
+                      "sha256":  "BCEAFAA784DDADCA826AE6626612270AC23307C96A37059C5DEF8B8D245D3D89"
+                  },
+                  {
+                      "path":  "etc/config.csh/example/prefs.csh",
+                      "bytes":  1191,
+                      "sha256":  "AECE174C284AC03957F25E9EEA1C869D73A9C3CB8998ACE5D4F0A14265F14CE6"
+                  },
+                  {
+                      "path":  "etc/config.csh/example/prefs.openmpi",
+                      "bytes":  1038,
+                      "sha256":  "3A2A753CD8CB171E62545DF3266ADBF2FBFA80693E2AD2EF9EA38A181C4EE64E"
+                  },
+                  {
+                      "path":  "etc/config.sh/adios2",
+                      "bytes":  2014,
+                      "sha256":  "6BB092318B989BC763DD2D290422EFAC2A3515DC3B8A859549C823EC4C7B18A4"
+                  },
+                  {
+                      "path":  "etc/config.sh/aliases",
+                      "bytes":  4102,
+                      "sha256":  "281B1D4EFB094B7FE3A8EE3FAE73E822FC084AE7CCFA31609467F7F58661EC09"
+                  },
+                  {
+                      "path":  "etc/config.sh/bash_completion",
+                      "bytes":  8812,
+                      "sha256":  "8CF506FB3A841D4AAD687CD76C4537E3AF84AC6EC9961D8984B52489A3876CEA"
+                  },
+                  {
+                      "path":  "etc/config.sh/ccmio",
+                      "bytes":  1343,
+                      "sha256":  "1430DD17483657E628CE211A1DD738069B135264F88135B5015F032FD69E2AC9"
+                  },
+                  {
+                      "path":  "etc/config.sh/CGAL",
+                      "bytes":  2939,
+                      "sha256":  "F2A0280215599EBF45F350D71EB9EEAC1CA429439D048C5276BE56187F3E9B5C"
+                  },
+                  {
+                      "path":  "etc/config.sh/cmake",
+                      "bytes":  1382,
+                      "sha256":  "5516C009A2E84BF28FD7973A698FA1BC0ECAD7A77AB1D21E21F4D8321E8B182C"
+                  },
+                  {
+                      "path":  "etc/config.sh/compiler",
+                      "bytes":  4765,
+                      "sha256":  "58E9A90153E5F241F7ADF142EC6E382FB86037471DF35471886F2191404DD0F9"
+                  },
+                  {
+                      "path":  "etc/config.sh/completion_cache",
+                      "bytes":  64254,
+                      "sha256":  "655917E6FC2A8E5438F7BCDE65271C29328AF4B2119B5F9937E358253732AD36"
+                  },
+                  {
+                      "path":  "etc/config.sh/FFTW",
+                      "bytes":  2101,
+                      "sha256":  "92F5AC636FF02762412BDE050C442EA50238A1757F3E658A5212559473CAF037"
+                  },
+                  {
+                      "path":  "etc/config.sh/functions",
+                      "bytes":  5919,
+                      "sha256":  "B7322032D72F0509379E19CA456086C75199A74E682F2F8E56B7B1502CDC4835"
+                  },
+                  {
+                      "path":  "etc/config.sh/gperftools",
+                      "bytes":  2619,
+                      "sha256":  "C78D707B0CF9654E963C15CF6D4B7CFBE081A6B0042D8E2CEB9B3202610D26EB"
+                  },
+                  {
+                      "path":  "etc/config.sh/hypre",
+                      "bytes":  2048,
+                      "sha256":  "787898DC77BEDCB3FDE9F8D51F3271B13B5CD6D7958998885C42F4DCD8A7F6C1"
+                  },
+                  {
+                      "path":  "etc/config.sh/kahip",
+                      "bytes":  1784,
+                      "sha256":  "F55A2E2ACBA7A8B62AF8CC08B6978CC8C4CE375C6B4EE7BB4CD1347EDF0BB710"
+                  },
+                  {
+                      "path":  "etc/config.sh/metis",
+                      "bytes":  1739,
+                      "sha256":  "AAF09AF5868B9830528FFB781013A2C185B14787EA7FAC282E218A712DCF40E0"
+                  },
+                  {
+                      "path":  "etc/config.sh/mgridgen",
+                      "bytes":  1825,
+                      "sha256":  "708388A00AE6A2D189F882DE1E1A5A4342CAA00CE77480A8985BE03630767FF1"
+                  },
+                  {
+                      "path":  "etc/config.sh/mpi",
+                      "bytes":  13223,
+                      "sha256":  "2AA2B65840F6E952DCE9A011E83755D2CF38A3436CCB2BA739CC9598B49FF91F"
+                  },
+                  {
+                      "path":  "etc/config.sh/paraview",
+                      "bytes":  6600,
+                      "sha256":  "A28033E3662B9CE5132152199D9D5003C96D746A4257310C8579002D9503740A"
+                  },
+                  {
+                      "path":  "etc/config.sh/paraview-system",
+                      "bytes":  3171,
+                      "sha256":  "0D8E0EBE98A2B1A5AD9D3DA663FED7C00411438443F6B44BC7861B91594ECF34"
+                  },
+                  {
+                      "path":  "etc/config.sh/petsc",
+                      "bytes":  2047,
+                      "sha256":  "00CBE8A3725C088128BE8110558014CBA713F3322BC9C014B63063DEC7032313"
+                  },
+                  {
+                      "path":  "etc/config.sh/scotch",
+                      "bytes":  1707,
+                      "sha256":  "9C4087A679B4C410EBBD5FCFDAD06B8D178FBC12A227BE6A74148FAAF7AC5BBA"
+                  },
+                  {
+                      "path":  "etc/config.sh/settings",
+                      "bytes":  9607,
+                      "sha256":  "29A96271F2A697883DAEDEE8ABA1116D22CBCE17576257C70DC383AACB0E3CC5"
+                  },
+                  {
+                      "path":  "etc/config.sh/setup",
+                      "bytes":  7024,
+                      "sha256":  "773FB6734EA19D9FD28479857E67D158EAFA0BDEF723838D14CA2A3A62DF6593"
+                  },
+                  {
+                      "path":  "etc/config.sh/unset",
+                      "bytes":  6088,
+                      "sha256":  "BE8130D648BB2C0EA525DDDA0646B0323681BD4F305F210A2B1D771B2F203751"
+                  },
+                  {
+                      "path":  "etc/config.sh/vtk",
+                      "bytes":  2832,
+                      "sha256":  "005C67E19DC83BC9C863065744AEC60B12E79B0ED7D11D041FFF0985D85000BA"
+                  },
+                  {
+                      "path":  "etc/config.sh/example/compiler-Gcc92",
+                      "bytes":  1112,
+                      "sha256":  "F178CBCB2DBCABB4612D34C4AC82E3382754C88D21823C1FD4CEA5A463C77D35"
+                  },
+                  {
+                      "path":  "etc/config.sh/example/paraview",
+                      "bytes":  1295,
+                      "sha256":  "6C5D7DF40D9CE059F09FD53297A3A57FD86624E07079EB83B0A4E7339B276DFE"
+                  },
+                  {
+                      "path":  "etc/config.sh/example/prefs.compiler",
+                      "bytes":  1342,
+                      "sha256":  "10BD354851AB4A23E604746A458C9EA1706C530F321E81CF21CE610615A3C733"
+                  },
+                  {
+                      "path":  "etc/config.sh/example/prefs.openmpi",
+                      "bytes":  1039,
+                      "sha256":  "6A2C9DA9F9507617F2973AE19C2DCD6D35159EB8438C767E862D6A63ED362AEA"
+                  },
+                  {
+                      "path":  "etc/config.sh/example/prefs.sh",
+                      "bytes":  1188,
+                      "sha256":  "8B5379C1F8FE4B954363967232116DB2F46ED64BB6845D7E2BBF117929FCBADE"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/Allclean",
+                      "bytes":  373,
+                      "sha256":  "4BB5A45DBB9E1C71A067906F4391FE01A64F740264C00330F96B654662CEA77F"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/Allrun",
+                      "bytes":  413,
+                      "sha256":  "2D8224A718CAF73FB022C8EC0174FA17DF8B26BFA603245FDCD7FBEBE6FADAD4"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/README",
+                      "bytes":  839,
+                      "sha256":  "7EC694243E21EC607B03B4BA679B21CEF5B003699EFAAF913E09CB97FDDC1877"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/epsilon",
+                      "bytes":  1181,
+                      "sha256":  "8CC519BC9569359C9708C091046FC0CC2C62D718A35473AB6CB329AE15F43981"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/k",
+                      "bytes":  1290,
+                      "sha256":  "21CA85770C55E51D5327F8CCB2087C3D934F24AD1259D879F222819E988F83BA"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/nut",
+                      "bytes":  1153,
+                      "sha256":  "89B65C16C6C1282E5345CDA062CEE86EB3F5A13EC9EAE760013E0258989A2D68"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/omega",
+                      "bytes":  1167,
+                      "sha256":  "77E1CC0F23AEDEDEC1F0900DD0996F01CD7EE53BCE56D680088656A0631B14FB"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/p",
+                      "bytes":  1150,
+                      "sha256":  "79F023CF1BBBCE7D355AF4F7F32179703DE8DD77CE06928B65273BA70FB1EB48"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/0/U",
+                      "bytes":  1213,
+                      "sha256":  "752D046F68A5C3BA0232877E9C747129F05EDF4C08A5ACE9C1A93084C2DF86A2"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/constant/transportProperties",
+                      "bytes":  1689,
+                      "sha256":  "BCB4628035E1150D07294D9CA3F0569699BADABF2E24BE891BB044D9DD02EC3E"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/constant/turbulenceProperties",
+                      "bytes":  1349,
+                      "sha256":  "C200D6C457D41EA107470C3E6B1F110F26CD5B367D682D0ABFDFCC26D9EC0C92"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/blockMeshDict",
+                      "bytes":  2486,
+                      "sha256":  "34F7420FD45CEFFF05A5572AB96B649775AD1380A6476E974F73E5EF6447DFB6"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/controlDict",
+                      "bytes":  1273,
+                      "sha256":  "56979A59632DC5A0F49267680249B9AB2FB4D1C0BAE722BF4BD07BBEEDAD361E"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/extrudeMeshDict",
+                      "bytes":  1099,
+                      "sha256":  "2BEB7FE7208BEF23D5A65344D349A89DF6D2C0EC86B1E9538B0BEDB1D0665999"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/fvSchemes",
+                      "bytes":  1576,
+                      "sha256":  "2316E7BB63916204968A62CBF15CE3609002912E158B86833FEE2780650290EF"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/fvSolution",
+                      "bytes":  1890,
+                      "sha256":  "8A054FD01C3F3918D6D190235B3C9262EC0BD276D473A1AD430184192AB5378C"
+                  },
+                  {
+                      "path":  "etc/templates/axisymmetricJet/system/graph",
+                      "bytes":  1217,
+                      "sha256":  "CCD920667201003CC6376CC06E2014DBC281FBD2F59C78439A033388DFD6139C"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/README",
+                      "bytes":  1083,
+                      "sha256":  "46E7807B3667E8E1D89DC98D62BA6BBE067D3749A4A8FD4AD66753E5A68534F5"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/alphat",
+                      "bytes":  1062,
+                      "sha256":  "6A1B28A117F1E98A07EE3A2D6DB03E6B8F82ADA54115AA77EED2598A88A154E4"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/epsilon",
+                      "bytes":  1070,
+                      "sha256":  "0A146371E9B02498E92DEE2B7338522AE0720B0C646302DF1A1950B488CF663B"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/k",
+                      "bytes":  1048,
+                      "sha256":  "330E09959AD639E588D9F8FC02D8353E944775EF5862ED0E4D51ABEF85FD9FBC"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/nut",
+                      "bytes":  1011,
+                      "sha256":  "AAD3A6ED49CCD5D6E0DFC34831A81066CFD003E36CA42FC53962403A19C205F2"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/omega",
+                      "bytes":  1060,
+                      "sha256":  "FE0137AD72F23C10B1B972F31A12C8898D35067F14727D4E87C1094E3FBF3250"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/p",
+                      "bytes":  970,
+                      "sha256":  "B8B60D8A6349451D1975AAD9C1DD4995BFBC646D5C718B6DE6786BCA74CBD3F0"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/p_rgh",
+                      "bytes":  1045,
+                      "sha256":  "F81D62C847E56A82FD902402D5A6C4D262335E8FD0E055F2B73E60DE72058AC4"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/T",
+                      "bytes":  1111,
+                      "sha256":  "BF0D75CEEBD7A6913E73E1EF1B25E0496CCE0109518946A5103D6C41AD29734C"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/0/U",
+                      "bytes":  970,
+                      "sha256":  "DDB9DB3603CDF62AF67B3258DE64E68AC9D8236A2E5D5E95951A3535DE5F81FA"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/constant/g",
+                      "bytes":  908,
+                      "sha256":  "E8A4B4D88A9E48B668A8F990E4B5E9E71E8DA1FF6C5A17F204D29D44EF3DC542"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/constant/transportProperties",
+                      "bytes":  1199,
+                      "sha256":  "E3FB68489C2B00A1335E5C5175EDA1C9F05E0D8DF398465BA7EE5585EDC8560F"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/constant/turbulenceProperties",
+                      "bytes":  1348,
+                      "sha256":  "2E62F9215D88B01FA0F8888194E9C18DAF3329B603A950AEC6DD17D1D54B80FA"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/constant/triSurface/.gitignore",
+                      "bytes":  21,
+                      "sha256":  "073378D0263F2ADF4A976796A950CF528C772B80D1BB4F973F3C4E6CC03F2E54"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/blockMeshDict",
+                      "bytes":  1827,
+                      "sha256":  "18EFAAC29C733BB2A7C21AEB1C60895E6C7D2D02C48BB4F6A92D225D8ECBBA07"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/controlDict",
+                      "bytes":  1269,
+                      "sha256":  "6A31280136D4ABE53D52379BBA006C6310B40F77F60D85142B3F6E418F8D0201"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/fvSchemes",
+                      "bytes":  1611,
+                      "sha256":  "A4563553BD01365FAC3157218988EB312B6042562A51B35BEDAC8EE8B85ECD01"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/fvSolution",
+                      "bytes":  1959,
+                      "sha256":  "0194FE86ACDD4E97E096208E3801B0B83E5580DBEDEED0A836A772F783F98A95"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/meshQualityDict",
+                      "bytes":  952,
+                      "sha256":  "57ACBE996A8DFEA77C34C7CA54D3B04F90F73A2E30F8076953F78EACE594ACA3"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/snappyHexMeshDict",
+                      "bytes":  2218,
+                      "sha256":  "125CF5BF1CDDC88F11FD558A06A4AF1725D629966F51A326B1909D90AADC663D"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolume/system/surfaceFeatureExtractDict",
+                      "bytes":  1147,
+                      "sha256":  "110129DCA570B779F313D43A89A670AE51C057369D63411851FFC63D89BF9C3F"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/README",
+                      "bytes":  2573,
+                      "sha256":  "C0C8E27CCF4EEE162C6D7B412D2FB7D75F746C4ADDC254B1700E7E735648C586"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/0/k",
+                      "bytes":  1046,
+                      "sha256":  "4E0B3B04CC2E90E53567AC40376ED65D8CFF15B9D18AA3D97F2D2176545F35E4"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/0/nut",
+                      "bytes":  1011,
+                      "sha256":  "AAD3A6ED49CCD5D6E0DFC34831A81066CFD003E36CA42FC53962403A19C205F2"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/0/omega",
+                      "bytes":  1060,
+                      "sha256":  "7114E8BB399A69FCCCB0CD2CE2EB2035A8DA19C7C35B1CFE3D5FC24309EF6327"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/0/p",
+                      "bytes":  970,
+                      "sha256":  "B8B60D8A6349451D1975AAD9C1DD4995BFBC646D5C718B6DE6786BCA74CBD3F0"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/0/U",
+                      "bytes":  1080,
+                      "sha256":  "5065BF6D6E1BC86A4DE4BDD8C8D21F194654C8D59863C1A8A0A56A06A4D4367F"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/dynamicMeshDict",
+                      "bytes":  1082,
+                      "sha256":  "3C4D911DC2E2FF96364F300A287BDA515BEE24797F7EDC4676EE574E61CEA733"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/MRFProperties",
+                      "bytes":  965,
+                      "sha256":  "D2CDDBEB9306C4280F5DC0336A161E01A44270FA20C5EF5121475FB87E52B54B"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/rotatingZoneProperties",
+                      "bytes":  941,
+                      "sha256":  "9CB8D7A71700658E135223A2613F8F16BE204AA4E8E76C1D097948079DA27732"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/transportProperties",
+                      "bytes":  1689,
+                      "sha256":  "BCB4628035E1150D07294D9CA3F0569699BADABF2E24BE891BB044D9DD02EC3E"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/turbulenceProperties",
+                      "bytes":  1349,
+                      "sha256":  "C200D6C457D41EA107470C3E6B1F110F26CD5B367D682D0ABFDFCC26D9EC0C92"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/constant/triSurface/.gitignore",
+                      "bytes":  21,
+                      "sha256":  "073378D0263F2ADF4A976796A950CF528C772B80D1BB4F973F3C4E6CC03F2E54"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/blockMeshDict",
+                      "bytes":  5594,
+                      "sha256":  "96226A162F4C041C76824F0F584A933EAD3C51918B66F397581A88CEF9A9ACE1"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/blockMeshDict-box",
+                      "bytes":  1827,
+                      "sha256":  "18EFAAC29C733BB2A7C21AEB1C60895E6C7D2D02C48BB4F6A92D225D8ECBBA07"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/controlDict",
+                      "bytes":  1252,
+                      "sha256":  "7CBDD27FACBC12442B70ED241562BF85D5BBA66D4C99E9A47895AB0A09599540"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/createBafflesDict",
+                      "bytes":  1405,
+                      "sha256":  "31A9D9C72DC38E79B2250A579B1F4BA9B918043F6D5E5DCA95B79CB6287A618C"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/fvSchemes",
+                      "bytes":  1577,
+                      "sha256":  "E02CEA747E2D3B2EDD66E17B5117DA5E80067C728A64BF07240179627360AAC8"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/fvSolution",
+                      "bytes":  1890,
+                      "sha256":  "8A054FD01C3F3918D6D190235B3C9262EC0BD276D473A1AD430184192AB5378C"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/meshQualityDict",
+                      "bytes":  952,
+                      "sha256":  "57ACBE996A8DFEA77C34C7CA54D3B04F90F73A2E30F8076953F78EACE594ACA3"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/snappyHexMeshDict",
+                      "bytes":  2754,
+                      "sha256":  "BDB4FA5BFBE76D023DC2F000B75234225A9466601071631098178AABD2A9E3D8"
+                  },
+                  {
+                      "path":  "etc/templates/closedVolumeRotating/system/surfaceFeatureExtractDict",
+                      "bytes":  1102,
+                      "sha256":  "B2A2853FC0D18CBD762659508FBDC1941761BE8C27DB2D09458F328495CEDA10"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/README",
+                      "bytes":  1856,
+                      "sha256":  "267387F54FA05E1D4BB9DAED221E1ACFE5959FC35613580E9F74956DFCD4A84E"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/alphat",
+                      "bytes":  1268,
+                      "sha256":  "E3A33B057CD858E6AF3875E912C1FD654EC448E56193CD5628B6F4E467927980"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/epsilon",
+                      "bytes":  1435,
+                      "sha256":  "F6D26CF09C949EB9990D28773E15A243685032445B903530EE60CA9B6548A26E"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/k",
+                      "bytes":  1333,
+                      "sha256":  "D60C18A994F961A5186A979674E916D96C9A007219329939B61CB9E3B134354A"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/nut",
+                      "bytes":  1248,
+                      "sha256":  "617EF35C2ECE06996B980268ED0CF1F947FFDA4678D19D1E982A5C99FAB92134"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/omega",
+                      "bytes":  1359,
+                      "sha256":  "7831734D1E06F458F3A53C6FC186DF5E1309E224BC2C269C9F2FE3166A9BE7E6"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/p",
+                      "bytes":  1207,
+                      "sha256":  "415DB21C06EB27C38A49D244D4ED4C8990C43D8B6A212DFED2C216CC7DCFB016"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/T",
+                      "bytes":  1394,
+                      "sha256":  "958C6BC5EA9499C513F4ECD48918E101E2DF0781E8DD7490345147B0131053FB"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/0/U",
+                      "bytes":  1263,
+                      "sha256":  "7C31FC7EA69531A3319FD2B662DBDB413C948643544ED6290989CA335A336F60"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/constant/thermophysicalProperties",
+                      "bytes":  1376,
+                      "sha256":  "1B53DBE2640832D6866355CC0D92101FC53721506307894256E3762F822201D8"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/constant/turbulenceProperties",
+                      "bytes":  1348,
+                      "sha256":  "2E62F9215D88B01FA0F8888194E9C18DAF3329B603A950AEC6DD17D1D54B80FA"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/constant/triSurface/.gitignore",
+                      "bytes":  21,
+                      "sha256":  "073378D0263F2ADF4A976796A950CF528C772B80D1BB4F973F3C4E6CC03F2E54"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/blockMeshDict",
+                      "bytes":  2486,
+                      "sha256":  "313B1159A77D71395068210DAA45ABB424B297B1C8D91E5779F1ADFB512C8278"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/controlDict",
+                      "bytes":  1207,
+                      "sha256":  "29CFAE3425FD38F93B0EB8E8B7F411CEAD6E1EC38B91541ED007768BAA0540A3"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/fvSchemes",
+                      "bytes":  1907,
+                      "sha256":  "CD8E8982C3EA0C3DE6AA20F77819C6F4E0C9BBD5AB181C76D907654FEB7C03B8"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/fvSolution",
+                      "bytes":  1618,
+                      "sha256":  "A0804AADA7722E0AF08F1D1FB4325B8957531568E818DE99787E8A2A8CA23DF5"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/meshQualityDict",
+                      "bytes":  952,
+                      "sha256":  "57ACBE996A8DFEA77C34C7CA54D3B04F90F73A2E30F8076953F78EACE594ACA3"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/snappyHexMeshDict",
+                      "bytes":  2805,
+                      "sha256":  "EE7BDD285F8BE07A43240A0294B28D7E33C7C25913180B3E179FC09D259EB753"
+                  },
+                  {
+                      "path":  "etc/templates/compressibleInflowOutflow/system/surfaceFeatureExtractDict",
+                      "bytes":  1147,
+                      "sha256":  "110129DCA570B779F313D43A89A670AE51C057369D63411851FFC63D89BF9C3F"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/README",
+                      "bytes":  1840,
+                      "sha256":  "976151D860D04278FAACD3434678EF59CB794805AC6870BC45EE867CEA1660EF"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/0/k",
+                      "bytes":  1333,
+                      "sha256":  "D60C18A994F961A5186A979674E916D96C9A007219329939B61CB9E3B134354A"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/0/nut",
+                      "bytes":  1248,
+                      "sha256":  "0AF29A5129E3616A6EA617AE4298EE0C34DE5E844CF60161DD0F6B58B3B3E157"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/0/omega",
+                      "bytes":  1359,
+                      "sha256":  "7831734D1E06F458F3A53C6FC186DF5E1309E224BC2C269C9F2FE3166A9BE7E6"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/0/p",
+                      "bytes":  1174,
+                      "sha256":  "68CAED274A1BCFCEDD6B89E335B45AB53F53D4CF42C1E15C0AD805806AEC4273"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/0/U",
+                      "bytes":  1263,
+                      "sha256":  "7C31FC7EA69531A3319FD2B662DBDB413C948643544ED6290989CA335A336F60"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/constant/transportProperties",
+                      "bytes":  1689,
+                      "sha256":  "BCB4628035E1150D07294D9CA3F0569699BADABF2E24BE891BB044D9DD02EC3E"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/constant/turbulenceProperties",
+                      "bytes":  1349,
+                      "sha256":  "C200D6C457D41EA107470C3E6B1F110F26CD5B367D682D0ABFDFCC26D9EC0C92"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/constant/triSurface/.gitignore",
+                      "bytes":  21,
+                      "sha256":  "073378D0263F2ADF4A976796A950CF528C772B80D1BB4F973F3C4E6CC03F2E54"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/blockMeshDict",
+                      "bytes":  2486,
+                      "sha256":  "313B1159A77D71395068210DAA45ABB424B297B1C8D91E5779F1ADFB512C8278"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/controlDict",
+                      "bytes":  1252,
+                      "sha256":  "7CBDD27FACBC12442B70ED241562BF85D5BBA66D4C99E9A47895AB0A09599540"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/fvSchemes",
+                      "bytes":  1577,
+                      "sha256":  "E02CEA747E2D3B2EDD66E17B5117DA5E80067C728A64BF07240179627360AAC8"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/fvSolution",
+                      "bytes":  1890,
+                      "sha256":  "8A054FD01C3F3918D6D190235B3C9262EC0BD276D473A1AD430184192AB5378C"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/meshQualityDict",
+                      "bytes":  952,
+                      "sha256":  "57ACBE996A8DFEA77C34C7CA54D3B04F90F73A2E30F8076953F78EACE594ACA3"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/snappyHexMeshDict",
+                      "bytes":  2805,
+                      "sha256":  "EE7BDD285F8BE07A43240A0294B28D7E33C7C25913180B3E179FC09D259EB753"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflow/system/surfaceFeatureExtractDict",
+                      "bytes":  1147,
+                      "sha256":  "110129DCA570B779F313D43A89A670AE51C057369D63411851FFC63D89BF9C3F"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/README",
+                      "bytes":  2986,
+                      "sha256":  "92AAB6D23AB4E7E2A62DC591B692A1353C7DDE4F53A84A482C5FD31AC3E17447"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/0/k",
+                      "bytes":  1333,
+                      "sha256":  "D60C18A994F961A5186A979674E916D96C9A007219329939B61CB9E3B134354A"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/0/nut",
+                      "bytes":  1248,
+                      "sha256":  "0AF29A5129E3616A6EA617AE4298EE0C34DE5E844CF60161DD0F6B58B3B3E157"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/0/omega",
+                      "bytes":  1359,
+                      "sha256":  "7831734D1E06F458F3A53C6FC186DF5E1309E224BC2C269C9F2FE3166A9BE7E6"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/0/p",
+                      "bytes":  1174,
+                      "sha256":  "68CAED274A1BCFCEDD6B89E335B45AB53F53D4CF42C1E15C0AD805806AEC4273"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/0/U",
+                      "bytes":  1374,
+                      "sha256":  "19CB05C0DBED721BFE49897D5A2B0EFFB1F04911DC244CCB05905AA7A957C409"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/dynamicMeshDict",
+                      "bytes":  1082,
+                      "sha256":  "3C4D911DC2E2FF96364F300A287BDA515BEE24797F7EDC4676EE574E61CEA733"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/MRFProperties",
+                      "bytes":  965,
+                      "sha256":  "D2CDDBEB9306C4280F5DC0336A161E01A44270FA20C5EF5121475FB87E52B54B"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/rotatingZoneProperties",
+                      "bytes":  941,
+                      "sha256":  "9CB8D7A71700658E135223A2613F8F16BE204AA4E8E76C1D097948079DA27732"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/transportProperties",
+                      "bytes":  1689,
+                      "sha256":  "BCB4628035E1150D07294D9CA3F0569699BADABF2E24BE891BB044D9DD02EC3E"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/turbulenceProperties",
+                      "bytes":  1349,
+                      "sha256":  "C200D6C457D41EA107470C3E6B1F110F26CD5B367D682D0ABFDFCC26D9EC0C92"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/constant/triSurface/.gitignore",
+                      "bytes":  21,
+                      "sha256":  "073378D0263F2ADF4A976796A950CF528C772B80D1BB4F973F3C4E6CC03F2E54"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/blockMeshDict",
+                      "bytes":  6426,
+                      "sha256":  "6A2A7C7B4AA27CBCDA30ABF0362E408675CEEA8502B371FB2B4A2D897A4C61CB"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/blockMeshDict-box",
+                      "bytes":  2486,
+                      "sha256":  "313B1159A77D71395068210DAA45ABB424B297B1C8D91E5779F1ADFB512C8278"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/controlDict",
+                      "bytes":  1252,
+                      "sha256":  "7CBDD27FACBC12442B70ED241562BF85D5BBA66D4C99E9A47895AB0A09599540"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/createBafflesDict",
+                      "bytes":  1405,
+                      "sha256":  "31A9D9C72DC38E79B2250A579B1F4BA9B918043F6D5E5DCA95B79CB6287A618C"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/fvSchemes",
+                      "bytes":  1577,
+                      "sha256":  "E02CEA747E2D3B2EDD66E17B5117DA5E80067C728A64BF07240179627360AAC8"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/fvSolution",
+                      "bytes":  1890,
+                      "sha256":  "8A054FD01C3F3918D6D190235B3C9262EC0BD276D473A1AD430184192AB5378C"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/meshQualityDict",
+                      "bytes":  952,
+                      "sha256":  "57ACBE996A8DFEA77C34C7CA54D3B04F90F73A2E30F8076953F78EACE594ACA3"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/snappyHexMeshDict",
+                      "bytes":  3460,
+                      "sha256":  "81825D387BF8385DB99027AAFBDD290DB457B904BC3246E5D93136FCE4B58180"
+                  },
+                  {
+                      "path":  "etc/templates/inflowOutflowRotating/system/surfaceFeatureExtractDict",
+                      "bytes":  1102,
+                      "sha256":  "B2A2853FC0D18CBD762659508FBDC1941761BE8C27DB2D09458F328495CEDA10"
+                  },
+                  {
+                      "path":  "etc/thermoData/therm.dat",
+                      "bytes":  763733,
+                      "sha256":  "9799C7D6B924E677F732AA38495B489639196680C59B2FAA17EB598BDF6601EF"
+                  },
+                  {
+                      "path":  "etc/thermoData/thermoData",
+                      "bytes":  906463,
+                      "sha256":  "193089DA57BFA98D36DABD48CFA3EEA68667D8CA6AEAD449765A3FF0A0E29507"
+                  },
+                  {
+                      "path":  "licenses/MicrosoftMPI-Redistributable-EULA.rtf",
+                      "bytes":  224476,
+                      "sha256":  "125D29A463C724DDB5EED6A14370F5CE74DFD063CFCA3EDDAD2D50082EB62106"
+                  },
+                  {
+                      "path":  "licenses/MinGW-GCC.txt",
+                      "bytes":  75729,
+                      "sha256":  "A481F772F7A53335F13B32C6C54EB1C8577CE97704EDD3757AB7ED4287A8E96A"
+                  },
+                  {
+                      "path":  "licenses/MinGW-w64.txt",
+                      "bytes":  37808,
+                      "sha256":  "AF23297B7D17E8E31817A5D58088DE6FDAFE34705BB5A7D1D330F08711B31314"
+                  },
+                  {
+                      "path":  "licenses/OpenFOAM-COPYING",
+                      "bytes":  35149,
+                      "sha256":  "3972DC9744F6499F0F9B2DBF76696F2AE7AD8AF9B23DDE66D6AF86C9DFB36986"
+                  },
+                  {
+                      "path":  "licenses/OpenFOAM-Windows.txt",
+                      "bytes":  35592,
+                      "sha256":  "9B8035BDD2179A4AB021988AF062B72DAAD26CA77703CF6745D2F3D9DC49CC65"
+                  },
+                  {
+                      "path":  "mpi/bin/mpiexec.exe",
+                      "bytes":  543664,
+                      "sha256":  "161D18AC9F66D28ADD3AEC8719F834297D0DC08CE07EC536C8AED5A9172FCA8E"
+                  },
+                  {
+                      "path":  "mpi/bin/msmpilaunchsvc.exe",
+                      "bytes":  153480,
+                      "sha256":  "0C735960C7C5C4156106CAF2A6453692193C18907A5D8B706F6282E7A14D25A0"
+                  },
+                  {
+                      "path":  "mpi/bin/smpd.exe",
+                      "bytes":  420744,
+                      "sha256":  "739DF32DB5A8879D7E721052ACBE457F99AFE7897C982D99C9483AE736A7B1AB"
+                  },
+                  {
+                      "path":  "sources/OpenFOAM-v2106-sources.tar.gz",
+                      "bytes":  67415677,
+                      "sha256":  "92E61ACC2F97A3067C4CCF50B6C5D4CDEFDDEC8D74ABAA26913DA8219E21C829"
+                  }
+              ]
+}

@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eo pipefail
+cd "$(dirname "$0")"
+[[ ${WM_PROJECT_VERSION#v} == 2106 ]] || { echo "Source OpenFOAM v2106 first" >&2; exit 1; }
+source ../../env.sh
+base=../aachenBombFGM
+[[ -s "$base/constant/fgmTable" ]] || { echo "Prepare the Aachen fgmTable first (see README.md)" >&2; exit 1; }
+solver="$FGM_PROJECT_DIR/platforms/$WM_OPTIONS/bin/sprayFGMFoam"
+[[ -x "$solver" ]] || { echo "Build the v2106 solver with openfoam/Allwmake first" >&2; exit 1; }
+caseDir=$(mktemp -d "${TMPDIR:-/tmp}/fgm-uniform-weight.XXXXXX")
+echo "Case and logs: $caseDir"
+cp -rL "$base/0" "$base/constant" "$base/system" "$caseDir/"
+cp constant/sprayCloudProperties "$caseDir/constant/"
+cd "$caseDir"
+blockMesh > log.blockMesh 2>&1
+"$solver" > log.sprayFGMFoam 2>&1
+grep 'mass introduced' log.sprayFGMFoam | tail -1

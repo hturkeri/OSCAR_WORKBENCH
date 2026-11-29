@@ -1,0 +1,58 @@
+{
+  "experimental_validation": "NOT_COMPLETED",
+  "meshes": {
+    "coarse": {
+      "cells": 58274,
+      "checkMesh": "passed"
+    },
+    "medium": {
+      "cells": 193516,
+      "checkMesh": "passed"
+    },
+    "fine": {
+      "cells": 653931,
+      "checkMesh": "passed"
+    }
+  },
+  "smoke_runs": {
+    "smoke-cold": {
+      "solver_exit": "normal End",
+      "iterations": 3
+    },
+    "smoke-reacting": {
+      "solver_exit": "normal End",
+      "iterations": 3
+    },
+    "smoke-radiation": {
+      "solver_exit": "normal End",
+      "iterations": 1
+    }
+  },
+  "fixed_wall_temperature": {
+    "faces": 10020,
+    "max_error_K": 0.0
+  },
+  "inlet_integrals": {
+    "air_m3_s": 0.015749999999999997,
+    "liquid_kg_s": 0.0008333333333333334
+  },
+  "research_manifold": {
+    "shape": [
+      31,
+      101,
+      21,
+      187
+    ],
+    "attempt_statuses": {
+      "solved": 30,
+      "interpolated": 1
+    }
+  },
+  "research_case": "C:\\Users\\hasret\\Downloads\\fgm\\output\\NISTmethanolSpray\\reacting-coarse",
+  "limitations": [
+    "Short smoke runs only; no convergence claim",
+    "Ring inlet approximates measured moments, not full joint PDF",
+    "Stair-step geometry",
+    "Radiation sensitivity uses assumed grey properties"
+  ]
+}

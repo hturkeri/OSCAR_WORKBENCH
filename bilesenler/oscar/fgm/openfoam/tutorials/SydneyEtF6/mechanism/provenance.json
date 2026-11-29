@@ -1,0 +1,23 @@
+{
+  "source_page": "https://combustion.llnl.gov/archived-mechanisms/ethanol",
+  "reference": "Marinov 1999, Int. J. Chem. Kinet. 31:183-220",
+  "species": 57,
+  "reactions": 383,
+  "changes": [
+    "Species and CHEMKIN tokens uppercased for project naming; numerical parameters unchanged",
+    "Empty inline THERMO/END block removed; external LLNL thermo retained",
+    "Only declared species thermo blocks retained, first occurrence as in ck2yaml permissive duplicate handling; unrelated solid thermo excluded",
+    "Permissive CHEMKIN parsing; inspect log.convert for diagnostics"
+  ],
+  "sha256": {
+    "ethanol_mech.txt": "31bbc35ad36f9762e1e1af50180e026346766ebaad051a58c70e862bb2d7edc2",
+    "ethanol_thermo_tran_read_me.txt": "41e84d8ed527da399f4aed1b4a1af9220b1b66ced68fe5ebc822ebd1e6bc3923",
+    "ethanol_trandat.txt": "beceaac1cc385c1aa1fb9035eb73c63e2d699ba2f9a53b9f84e259d02f6eb08b",
+    "ethanol_v1b_therm.txt": "60e961a3517ecc3fb9615a9feb26474714bde083779042d91ee1b3f5213e3e9d",
+    "marinov_ethanol.yaml": "26d3df172bbe5d270d617bead73300dd0aba4b99add7a52d7389800e53c06935",
+    "mechanism_upper.inp": "ecfaa8d0698504a9ce91a0292149bc74b3458c63115a5a59d66cb0d13f566524",
+    "thermo_selected.dat": "08d7d0e2404bb0aad7ad0eb31a934340059338d7924caa6b6bb8d74bc3040aee",
+    "thermo_upper.dat": "92343adfa0168b14dc07b324883e9d2771cda5d4c8159afbaa3b9f97d81d2918",
+    "transport_upper.dat": "57c0a512787f6e00c8198b8f50c46fc05c558045c45f1e2b7dc39f3abd353959"
+  }
+}

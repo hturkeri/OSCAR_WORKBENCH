@@ -1,0 +1,2767 @@
+{
+ "surum": 1,
+ "birim": "mm (CAD koordinatları; 'scale' ile metreye çevrilir)",
+ "aciklama": "tools/kabul_geometrileri.py çıktısı; tools/kabul_testi.py okur",
+ "A1_referans": 5.294117647058823,
+ "testler": [
+  {
+   "ad": "kutu_tek_duvar",
+   "tur": "duz_plaka",
+   "aciklama": "Düz plaka: BL yalnız alt duvarda (z=0), firstHeight 0.2 mm, N=3, r=1.2 -> ideal profil",
+   "geometri": "kutu.step",
+   "cfg": {
+    "mevcut": "kutu_tek_duvar.cfg",
+    "first": "kutu_tek_duvar_first.cfg",
+    "ar": "kutu_tek_duvar_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 16000.0,
+   "cad_hacim_occ": 15999.999999999996,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "diger_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "diger_duvar": [
+     3,
+     4,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_tek_duvar_tr",
+   "tur": "duz_plaka_tr",
+   "aciklama": "Düz plaka, smooth-transition (transition 0.272) modu",
+   "geometri": "kutu.step",
+   "cfg": {
+    "mevcut": "kutu_tek_duvar_tr.cfg",
+    "first": "kutu_tek_duvar_tr_first.cfg",
+    "ar": "kutu_tek_duvar_tr_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "transition",
+    "n": 3,
+    "r": 1.2,
+    "transition": 0.272,
+    "duvarlar": [
+     "alt_duvar"
+    ]
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 16000.0,
+   "cad_hacim_occ": 15999.999999999996,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "diger_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "diger_duvar": [
+     3,
+     4,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_tum_duvar",
+   "tur": "duz_plaka_kose",
+   "aciklama": "Kutu: BL dört yan duvarda (içbükey 90° kenarlar), firstHeight 0.2 mm",
+   "geometri": "kutu.step",
+   "cfg": {
+    "mevcut": "kutu_tum_duvar.cfg",
+    "first": "kutu_tum_duvar_first.cfg",
+    "ar": "kutu_tum_duvar_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "duvar"
+    ]
+   },
+   "cad_hacim_analitik": 16000.0,
+   "cad_hacim_occ": 15999.999999999996,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "duvar": [
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_bl_yok",
+   "tur": "bl_yok",
+   "aciklama": "Kutu, BL kapalı: yalnız tet->poly çekirdek",
+   "geometri": "kutu.step",
+   "cfg": {
+    "mevcut": "kutu_bl_yok.cfg",
+    "first": "kutu_bl_yok_first.cfg"
+   },
+   "olcek": 0.001,
+   "bl": null,
+   "bl_ar": null,
+   "cad_hacim_analitik": 16000.0,
+   "cad_hacim_occ": 15999.999999999996,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "duvar": [
+     3,
+     4,
+     5,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_tek_duvar_cm",
+   "tur": "duz_plaka",
+   "aciklama": "kutu_tek_duvar ile aynı fiziksel geometri: koordinatlar cm sayısıyla, scale 0.01",
+   "geometri": "kutu_cm.step",
+   "cfg": {
+    "mevcut": "kutu_tek_duvar_cm.cfg",
+    "first": "kutu_tek_duvar_cm_first.cfg",
+    "ar": "kutu_tek_duvar_cm_ar.cfg"
+   },
+   "olcek": 0.01,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.02,
+    "duvarlar": [
+     "alt_duvar"
+    ],
+    "ideal_h": [
+     0.02,
+     0.024,
+     0.0288
+    ],
+    "ideal_T": 0.07279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 16.0,
+   "cad_hacim_occ": 15.999999999999996,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        4.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "diger_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        2.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        2.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "diger_duvar": [
+     3,
+     4,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti",
+   "birim_esi": "kutu_tek_duvar",
+   "birim_carpani": 10.0
+  },
+  {
+   "ad": "boru",
+   "tur": "egri_duvar",
+   "aciklama": "Silindirik boru (r=5 mm): eğri duvarda yol / normal izdüşüm ayrımı, firstHeight 0.1 mm",
+   "geometri": "boru.step",
+   "cfg": {
+    "mevcut": "boru.cfg",
+    "first": "boru_first.cfg",
+    "ar": "boru_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.1,
+    "duvarlar": [
+     "boru_duvar"
+    ],
+    "ideal_h": [
+     0.1,
+     0.12,
+     0.144
+    ],
+    "ideal_T": 0.36399999999999993
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "boru_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 3141.5926535897934,
+   "cad_hacim_occ": 3141.5926535897934,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "boru_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "silindir",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "eksen": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "yaricap": 5.0
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     3
+    ],
+    "outlet": [
+     2
+    ],
+    "boru_duvar": [
+     1
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 3 yüz eşleşti"
+  },
+  {
+   "ad": "boru_bl_yok",
+   "tur": "bl_yok",
+   "aciklama": "Boru, BL kapalı",
+   "geometri": "boru.step",
+   "cfg": {
+    "mevcut": "boru_bl_yok.cfg",
+    "first": "boru_bl_yok_first.cfg"
+   },
+   "olcek": 0.001,
+   "bl": null,
+   "bl_ar": null,
+   "cad_hacim_analitik": 3141.5926535897934,
+   "cad_hacim_occ": 3141.5926535897934,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "boru_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "silindir",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "eksen": [
+        1.0,
+        0.0,
+        0.0
+       ],
+       "yaricap": 5.0
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     3
+    ],
+    "outlet": [
+     2
+    ],
+    "boru_duvar": [
+     1
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 3 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_silindir",
+   "tur": "genel",
+   "aciklama": "Ürünün kutu örneği (run/kutu.cfg) + giriş/çıkış ayrımı; smooth-transition 0.272",
+   "geometri": "kutu_silindir.step",
+   "cfg": {
+    "mevcut": "kutu_silindir.cfg",
+    "first": "kutu_silindir_first.cfg",
+    "ar": "kutu_silindir_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "transition",
+    "n": 3,
+    "r": 1.2,
+    "transition": 0.272,
+    "duvarlar": [
+     "walls"
+    ]
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "walls"
+    ]
+   },
+   "cad_hacim_analitik": 14994.690350851266,
+   "cad_hacim_occ": 14994.690350851317,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "walls": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "silindir",
+       "nokta": [
+        10.0,
+        10.0,
+        0.0
+       ],
+       "eksen": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "yaricap": 4.0
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     6
+    ],
+    "walls": [
+     2,
+     3,
+     4,
+     5,
+     7
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 7 yüz eşleşti"
+  },
+  {
+   "ad": "kutu_silindir_bl_yok",
+   "tur": "bl_yok",
+   "aciklama": "Kutu + silindir, BL kapalı",
+   "geometri": "kutu_silindir.step",
+   "cfg": {
+    "mevcut": "kutu_silindir_bl_yok.cfg",
+    "first": "kutu_silindir_bl_yok_first.cfg"
+   },
+   "olcek": 0.001,
+   "bl": null,
+   "bl_ar": null,
+   "cad_hacim_analitik": 14994.690350851266,
+   "cad_hacim_occ": 14994.690350851317,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "walls": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        20.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        20.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "silindir",
+       "nokta": [
+        10.0,
+        10.0,
+        0.0
+       ],
+       "eksen": [
+        0.0,
+        0.0,
+        1.0
+       ],
+       "yaricap": 4.0
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     6
+    ],
+    "walls": [
+     2,
+     3,
+     4,
+     5,
+     7
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 7 yüz eşleşti"
+  },
+  {
+   "ad": "aralik_1x",
+   "tur": "dar_aralik",
+   "aciklama": "Paralel duvarlar, aralık 0.728 mm = 1 x T_istenen (0.728 mm); iki duvarda BL",
+   "geometri": "aralik_1x.step",
+   "cfg": {
+    "mevcut": "aralik_1x.cfg",
+    "first": "aralik_1x_first.cfg",
+    "ar": "aralik_1x_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 93.18399999999998,
+   "cad_hacim_occ": 93.18399999999998,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        16.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "ust_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.7279999999999999
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "yan_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        8.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "ust_duvar": [
+     6
+    ],
+    "yan_duvar": [
+     3,
+     4
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti",
+   "aralik": {
+    "duvar_a": "alt_duvar",
+    "duvar_b": "ust_duvar",
+    "g": 0.7279999999999999,
+    "yon": [
+     0,
+     0,
+     1
+    ],
+    "kat": 1
+   }
+  },
+  {
+   "ad": "aralik_2x",
+   "tur": "dar_aralik",
+   "aciklama": "Paralel duvarlar, aralık 1.456 mm = 2 x T_istenen (0.728 mm); iki duvarda BL",
+   "geometri": "aralik_2x.step",
+   "cfg": {
+    "mevcut": "aralik_2x.cfg",
+    "first": "aralik_2x_first.cfg",
+    "ar": "aralik_2x_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 186.36799999999997,
+   "cad_hacim_occ": 186.36799999999997,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        16.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "ust_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        1.4559999999999997
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "yan_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        8.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "ust_duvar": [
+     6
+    ],
+    "yan_duvar": [
+     3,
+     4
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti",
+   "aralik": {
+    "duvar_a": "alt_duvar",
+    "duvar_b": "ust_duvar",
+    "g": 1.4559999999999997,
+    "yon": [
+     0,
+     0,
+     1
+    ],
+    "kat": 2
+   }
+  },
+  {
+   "ad": "aralik_4x",
+   "tur": "dar_aralik",
+   "aciklama": "Paralel duvarlar, aralık 2.912 mm = 4 x T_istenen (0.728 mm); iki duvarda BL",
+   "geometri": "aralik_4x.step",
+   "cfg": {
+    "mevcut": "aralik_4x.cfg",
+    "first": "aralik_4x_first.cfg",
+    "ar": "aralik_4x_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 372.73599999999993,
+   "cad_hacim_occ": 372.73599999999993,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        16.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "ust_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        2.9119999999999995
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "yan_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        8.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     5
+    ],
+    "ust_duvar": [
+     6
+    ],
+    "yan_duvar": [
+     3,
+     4
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti",
+   "aralik": {
+    "duvar_a": "alt_duvar",
+    "duvar_b": "ust_duvar",
+    "g": 2.9119999999999995,
+    "yon": [
+     0,
+     0,
+     1
+    ],
+    "kat": 4
+   }
+  },
+  {
+   "ad": "kama_aralik",
+   "tur": "dar_aralik_kama",
+   "aciklama": "Yakınsayan aralık: 4T (x=0) -> 0.5T (x=20); sıkıştırma / sonlandırma bölgesi",
+   "geometri": "kama_aralik.step",
+   "cfg": {
+    "mevcut": "kama_aralik.cfg",
+    "first": "kama_aralik_first.cfg",
+    "ar": "kama_aralik_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 262.0799999999999,
+   "cad_hacim_occ": 262.08000000028693,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        20.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "ust_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        2.9119999999999995
+       ],
+       "normal": [
+        0.1263785184707409,
+        0.0,
+        0.9919820916070715
+       ]
+      }
+     ]
+    },
+    "yan_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        8.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     4
+    ],
+    "outlet": [
+     2
+    ],
+    "alt_duvar": [
+     1
+    ],
+    "ust_duvar": [
+     3
+    ],
+    "yan_duvar": [
+     5,
+     6
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 6 yüz eşleşti",
+   "aralik": {
+    "duvar_a": "alt_duvar",
+    "duvar_b": "ust_duvar",
+    "g0": 2.9119999999999995,
+    "g1": 0.36399999999999993,
+    "L": 20.0
+   }
+  },
+  {
+   "ad": "l_kanal",
+   "tur": "kose",
+   "aciklama": "L kanal: içbükey (90°) ve dışbükey (270°) dönüş kenarları, firstHeight 0.2",
+   "geometri": "l_kanal.step",
+   "cfg": {
+    "mevcut": "l_kanal.cfg",
+    "first": "l_kanal_first.cfg",
+    "ar": "l_kanal_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "duvar"
+    ]
+   },
+   "cad_hacim_analitik": 5000.0,
+   "cad_hacim_occ": 5000.0,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        30.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        10.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        20.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        30.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     8
+    ],
+    "duvar": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 8 yüz eşleşti"
+  },
+  {
+   "ad": "l_kanal_bl_yok",
+   "tur": "bl_yok",
+   "aciklama": "L kanal, BL kapalı",
+   "geometri": "l_kanal.step",
+   "cfg": {
+    "mevcut": "l_kanal_bl_yok.cfg",
+    "first": "l_kanal_bl_yok_first.cfg"
+   },
+   "olcek": 0.001,
+   "bl": null,
+   "bl_ar": null,
+   "cad_hacim_analitik": 5000.0,
+   "cad_hacim_occ": 5000.0,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        30.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        10.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        20.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        30.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     8
+    ],
+    "duvar": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 8 yüz eşleşti"
+  },
+  {
+   "ad": "basamak",
+   "tur": "kose",
+   "aciklama": "Geriye bakan basamak: keskin dışbükey kenar (akışkan açısı 270°)",
+   "geometri": "basamak.step",
+   "cfg": {
+    "mevcut": "basamak.cfg",
+    "first": "basamak_first.cfg",
+    "ar": "basamak_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "duvar"
+    ]
+   },
+   "cad_hacim_analitik": 3400.0,
+   "cad_hacim_occ": 3399.999999999999,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        40.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        4.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        10.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        15.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     7
+    ],
+    "duvar": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     8
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 8 yüz eşleşti"
+  },
+  {
+   "ad": "ince_plaka",
+   "tur": "kose",
+   "aciklama": "İnce plaka (0.4 mm < 2T): bıçak ucu, karşıt normaller, iki keskin dışbükey kenar",
+   "geometri": "ince_plaka.step",
+   "cfg": {
+    "mevcut": "ince_plaka.cfg",
+    "first": "ince_plaka_first.cfg",
+    "ar": "ince_plaka_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "kanal_duvar",
+     "plaka"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "kanal_duvar",
+     "plaka"
+    ]
+   },
+   "cad_hacim_analitik": 2976.0,
+   "cad_hacim_occ": 2976.0000000000005,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        30.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "kanal_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        10.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        10.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "plaka": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        14.8,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        15.2,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        6.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     1
+    ],
+    "outlet": [
+     10
+    ],
+    "kanal_duvar": [
+     2,
+     3,
+     4,
+     5,
+     9
+    ],
+    "plaka": [
+     6,
+     7,
+     8
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 10 yüz eşleşti"
+  },
+  {
+   "ad": "keskin_kama",
+   "tur": "karsit_normal",
+   "aciklama": "10° kama: iki BL duvarı çok dar açıda birleşir (karşıt normaller, ayrık fan, sonlandırma)",
+   "geometri": "keskin_kama.step",
+   "cfg": {
+    "mevcut": "keskin_kama.cfg",
+    "first": "keskin_kama_first.cfg",
+    "ar": "keskin_kama_ar.cfg"
+   },
+   "olcek": 0.001,
+   "bl": {
+    "mod": "firstHeight",
+    "n": 3,
+    "r": 1.2,
+    "h1": 0.2,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ],
+    "ideal_h": [
+     0.2,
+     0.24,
+     0.288
+    ],
+    "ideal_T": 0.7279999999999999
+   },
+   "bl_ar": {
+    "n": 3,
+    "r": 1.2,
+    "A1": 5.294117647058823,
+    "duvarlar": [
+     "alt_duvar",
+     "ust_duvar"
+    ]
+   },
+   "cad_hacim_analitik": 440.81745177116244,
+   "cad_hacim_occ": 440.8174517713792,
+   "yamalar": {
+    "inlet": {
+     "tip": "inlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "outlet": {
+     "tip": "outlet",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        8.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     ]
+    },
+    "alt_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        0.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "ust_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        4.4081745177116245
+       ],
+       "normal": [
+        0.17364817766693036,
+        0.0,
+        0.9848077530122081
+       ]
+      }
+     ]
+    },
+    "arka_duvar": {
+     "tip": "wall",
+     "yuzeyler": [
+      {
+       "tur": "duzlem",
+       "nokta": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "normal": [
+        1.0,
+        0.0,
+        0.0
+       ]
+      }
+     ]
+    }
+   },
+   "yuz_kimlikleri": {
+    "inlet": [
+     4
+    ],
+    "outlet": [
+     5
+    ],
+    "alt_duvar": [
+     1
+    ],
+    "ust_duvar": [
+     2
+    ],
+    "arka_duvar": [
+     3
+    ]
+   },
+   "list_capraz_kontrol": "--list ile 5 yüz eşleşti"
+  }
+ ]
+}

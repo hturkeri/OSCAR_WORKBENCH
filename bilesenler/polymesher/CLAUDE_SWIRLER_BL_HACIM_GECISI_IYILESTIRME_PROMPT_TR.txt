@@ -1,0 +1,79 @@
+SWIRLER BL–HACİM GEÇİŞİNİ İYİLEŞTİRME TALİMATLARIM
+Tarih: 20.11.2026
+
+Mevcut mesher projemde swirler kanalındaki sınır tabaka (BL) ile çekirdek hacim meshi arasındaki geçişi iyileştir. Aşağıdaki bulguları ve düzeltme sırasını benim proje talimatlarım olarak uygula. Doğrulanmış kod davranışını, olası etkilerini ve henüz ölçülmemiş sonuçları birbirinden ayır. Bir hipotezi kesin neden olarak sunma. Önce mevcut durumu kaydet, sonra değişiklikleri ayrı ayrı doğrula.
+
+1. HEDEF VE KAPSAM
+Önce yüzey meshini, ardından BL meshini, sonra kalan çekirdek hacmin tet meshini oluştur. Poly dönüşümü ve BL–core bağlantısı bundan sonra gelsin. BL'yi tet meshinden türetme.
+Hedefim, özellikle dar swirler kanalında BL'nin son katmanından çekirdeğe kontrollü boyut artışı, düzgün yüzler ve iyi hücre hizalanması sağlamaktır. Görsel benzerliği tek başına başarı ölçütü kabul etme; hücre geçerliliği, hacim korunumu, arayüz uyumu ve yerel kalite ölçümleriyle doğrula.
+
+2. DOĞRULANAN MEVCUT DAVRANIŞ: BOYUT ALANI ESKİ DUVARDA KALIYOR
+Mevcut kod hacim boyut alanını BL oluşmadan önce duvar yüzey düğümlerinin koordinatları ve yüzey kenar boyutlarından kuruyor. Boyut alanı bu koordinatları kendi kopyasında saklıyor. BL oluşunca mesh düğümleri kap yüzeyine taşınıyor; fakat boyut alanının kaynak koordinatları yeniden kurulmadığından eski duvarda kalıyor. Çekirdek meshi bu alanı kullanıyor.
+Talimatım: BL geometrisi kesinleştikten, sıkıştırma ve katman sonlandırma tamamlandıktan sonra gerçek çekirdek sınırından hacim boyut alanını yeniden oluştur. Kap yüzeyinin güncel koordinatlarını ve teğetsel ölçülerini kullan. BL olmayan sınırları, bölgesel sınırları ve kullanıcı yerel boyutlarını koru. Boyut alanının hangi üretim evresine ait olduğunu kaydet; eski alanı sessizce yeniden kullanma.
+Başlangıç boyutunu körlemesine küçültme: kap yüzeyi ölçüsü, son katman kalınlığı ve kalan açıklık birlikte değerlendirilmelidir.
+
+3. ESKİ KAYNAĞIN ETKİSİNİN MATEMATİĞİ
+Tek kaynaklı, normal doğrultuda yerel örnekte eski duvar kaynağı kap yüzeyinde şu aday boyutu verir:
+h_eski(kap)=h_s+(g−1)T_BL.
+Üç katman, katman büyümesi r=1.2 ve son katman yüksekliği t_N=0.272 L_b varsayımında:
+T_BL=0.272 L_b*(1+1/1.2+1/1.2²)=0.68755556 L_b.
+Hacim boyutu büyümesi g=1.2 için ek boyut 0.13751111 L_b olur. h_s=L_b varsayımında yaklaşık %13.75 hedef uzunluk farkıdır. Benzer şekilli izotropik hücrelerde hacme etkisi bu uzunluk çarpanının küpüdür; farklı şekilli gerçek poly hücrelerde aynı oranı zorunlu kabul etme.
+Bu hesap sıkıştırılmamış, yerel tek kaynaklı örnektir. Çok kaynaklı alan, değişen kap boyutu, sonlandırılan katmanlar ve dar bölge sıkıştırması gerçek farkı değiştirir. %13.75 değerini bütün mesh için ölçülmüş fark veya toplam problemin açıklanan yüzdesi olarak sunma.
+
+4. SON BL KATMANI İLE İLK ÇEKİRDEK HÜCRESİNİ BAĞLA
+Mevcut yaklaşım BL kalınlığını yerel taban ölçüsünden, çekirdek boyutunu yüzey üçgenlerinin ortalama kenar uzunluğundan türetiyor. İncelenen çekirdek boyutlandırma yolunda gerçek son katman kalınlığı ile karşı BL'ye kalan açıklığı birlikte kullanan bir başlangıç kontrolü bulunmadı.
+Talimatım: Her kap bölgesi için en az şu büyüklükleri sakla:
+- Gerçek son katman kalınlığı t_N; istenen nominal kalınlık değil.
+- Kap yüzeyinin yerel teğetsel boyutu h_cap.
+- Geçerli kap normali ve çekirdek yönü.
+- Karşı kap/sınır ile kalan çekirdek açıklığı D_core.
+- Oluşan katman sayısı, sıkıştırma oranı ve sonlandırma durumu.
+İlk çekirdek hedefini bu bilgilerle sınırla. Normal yöndeki geçiş uzunluğu ile izotropik tet kenarını aynı değişken sayma. h_core=t_N eşitliğini tüm bölgelere otomatik dayatma; aşırı incelme oluşturabilir.
+Kullanacağın ağırlıkları, oran sınırlarını ve açıklık başına hedef hücre sayısını ayrı proje parametreleri olarak tanımla. Bunlar henüz Fluent için kesinleşmiş sayılar değildir. Önce açıkça belgelenmiş bir başlangıç seçimi yap, parametre taramasıyla kalite/hücre sayısı etkisini göster. Geometri ve geçerlilik kısıtları karşılanmıyorsa durumu raporla.
+
+5. BOYUT YAYILIMI YÖNTEMLERİNİ KARIŞTIRMA
+Mevcut boyut alanı h(x)=min_i[h_i+α||x−p_i||] alt zarfını kullanıyor; α mevcut kodda max(g−1,0.01). Bu yüzden g=1, mevcut uygulamada sıfır eğim vermiyor. Sabit boyut modu isteniyorsa bu davranışı ayrıca düzelt ve test et.
+Referans alınan koşullu bir yayılım dalında h_yeni(x)=min[h_mevcut(x),h(s)+(g_iç−1)||x−s||] güncellemesi ve kaynak değiştirmede 1.0404*d_yeni²<d_eski² koşulu bulunuyor. Bu, tüm kaynaklar üzerinde koşulsuz minimum alma ile aynı algoritma değildir.
+Talimatım: Kaynak yeri düzeltmesini, kaynak seçme yöntemi değişikliğinden ayrı deney olarak yap. Sırf yöntemler farklı diye mevcut alt zarfı problemin kesin nedeni ilan etme. Referans dalın Swirler üretiminde etkin olduğu henüz doğrulanmadı.
+
+6. YÜZEY AYARLARINI EŞİTLEYEREK KARŞILAŞTIR
+İncelenen mevcut mesh.cfg içinde eğrilik açısı 40 derece, önceki Fluent kaydında 18 derecedir. Büyüme oranları 1.2, BL katman sayıları 3 olarak kayıtlıdır. Aynı büyüme oranı aynı başlangıç boyutu veya aynı yerel yoğunluk anlamına gelmez.
+Mevcut otomatik yüzey yöntemi eğri CAD yüzeylerinde yüz başına boyut kullanabiliyor. Aynı yüzün dar kanal ile geniş bölümlerindeki ihtiyaçları tek boyut yeterince temsil etmeyebilir; bunun bu örneğe etkisi henüz sayısallaştırılmadı.
+Talimatım: Önce aynı geometri, birim, eğrilik/proximity ayarları, yerel yüzey boyutları ve BL istekleriyle karşılaştırma hazırla. Açı oranından doğrudan hücre sayısı oranı çıkarma. Dar kanalın yüzey ve kap boyut dağılımlarını ölç; gerekirse yüz içinde yerel boyut alanı kullan.
+
+7. POLY NOKTA YERLEŞTİRMESİ VE YÜZ DÜZLEMSELLİĞİ
+Mevcut dönüşüm tet çevrel merkezini güvenli bölge dışındaysa ağırlık merkezine yaklaştırıyor:
+p=c_ağırlık+α(c_çevrel−c_ağırlık).
+Minimum barycentrik koordinat için β=0.04 kullanılıyor; λ_i<β olduğunda α üst sınırı (0.25−β)/(0.25−λ_i) ile daraltılıyor. Sonraki kalite onarımı da α'yı azaltabiliyor.
+Bu geçerliliği koruyabilir; fakat komşu tetlerde farklı kaydırmalar, ideal çevrel merkezli dual yapının ortak düzlemsellik özelliğini bozabilir. Gri görseldeki kırıklı/sivri yüzlerin olası nedenlerinden biridir; tek başına kanıtlanmış ana neden değildir.
+Talimatım: BL kap çevresinde çevrel merkez, karışım ve ağırlık merkezi kullanım sayılarını; α dağılımını; yüz warp ve düzlemsellik ölçülerini kaydet. Bu ölçüleri arayüzden uzaklıkla birlikte raporla. β korumasını kaldırıp geçersiz hücre oluşturma. Düzlemsellik, pozitif hacim, ortogonallik ve arayüz uyumunu birlikte gözeten, başarısız adayda geri dönen yerel düzeltme geliştir.
+Yüz üçgenlemesini ve görüntüleme ışıklandırmasını gerçek mesh yüzleriyle karıştırma; görsel kırıklığın ne kadarının çizimden kaynaklandığını eşit gösterim koşullarında kontrol et.
+
+8. BL–CORE GEÇİŞİNİ İYİLEŞTİRME HEDEFİNE EKLE
+İncelenen mevcut kalite kabul yolu hacim geçerliliği, non-orthogonality, skewness, yüz düzlemselliği ve yüz-tet geçerliliğini kontrol ediyor. BL–core komşu hacim sıçramasını veya normal yöndeki boyut geçişini doğrudan azaltan bir kabul hedefi bu yolda bulunmadı.
+Talimatım: BL–core arayüzünü etiketle; arayüzden sonraki ilk birkaç çekirdek komşuluk halkasını ayrı izle. Mevcut geçerlilik kontrollerine ek olarak şunları ölç:
+R_ij=max(V_i/V_j,V_j/V_i).
+Normal merkez uzaklığı d_n=|(c_core−c_BL)·n_cap|.
+Teğetsel merkez kayması d_t=||(c_core−c_BL)−[(c_core−c_BL)·n_cap]n_cap||.
+Boyutsuz geçiş göstergeleri olarak d_n/t_N ve d_t/h_cap değerlerini raporla; bunların uygun eşikleri proje seçimidir, henüz doğrulanmış referans sabitler değildir.
+Hacim oranı tek başına yeterli değildir: ince prizma ile izotropik çekirdek hücresi farklı şekillerdedir. Şekil etkisini dikkate al ve BL kalınlığını sırf hacim oranını düşürmek için bozma.
+Gerekirse kap çevresinde yerel yeniden örme ve kontrollü nokta yerleştirme uygula. Yalnız nokta yumuşatmasının yetersiz kaldığı durumları raporla. Her adayda kapalı hücre, pozitif hacim, ortak yüz uyumu, BL sıra/kalınlık koruması ve toplam hacim kontrolleri yap; başarısız adayı geri al.
+
+9. REFERANS MESH ÖLÇÜMLERİNİ DOĞRU YORUMLA
+Önceki Fluent Swirler dosyasında 231300 hücre ve 1178038 iç yüz ölçüldü. Komşu hacim oranının medyanı 1.35696836, P99'u 4.73832074 ve maksimumu 160.57502291 idi; 52604 iç yüzde oran 3'ü aşıyordu.
+Bu sonuçlar bütün iç yüzler içindir, yalnız swirler kanalı veya BL–core arayüzü değildir. Fluent'in daha düzgün görünen geçişini “bütün komşu hacim oranları küçüktür” diye açıklama. Bu sayıları yeni mesh için kabul eşiği olarak kullanma.
+Mevcut görüntüler farklı kamera/kesit/gösterim koşullarındadır. Gri görüntüde 170182 hücre yazarken incelenen klasördeki mesh.msh 140588 hücre içeriyordu. Kod bulguları doğrulanmış olsa da bu dosya görüntünün birebir çıktısı olarak doğrulanmadı. Görüntüye ait sürümü ve mesh dosyasını eşleştirmeden ona özel kalite sayıları üretme.
+
+10. DÜZELTME VE DENEY SIRAM
+1) Geometri, ayarlar, çalıştırılan sürüm ve mesh çıktısını kimlikleriyle kaydet. Görseldeki çıktı mevcut değilse mevcut dosyayı ayrı başlangıç referansı olarak açıkça belirt.
+2) Aynı ayarlar ve aynı kesitte başlangıç kalite/yoğunluk raporunu oluştur.
+3) Yalnız boyut alanını BL kap yüzeyinden yeniden kur; farkı ölç.
+4) Gerçek t_N ve D_core tabanlı başlangıç geçiş kontrolünü ekle; hücre sayısı ve kalite etkisini ayrı ölç.
+5) Yüzey çözünürlüğü eşleştirmesini ayrı karşılaştır.
+6) BL–core yerel kalite hedeflerini ve gerekiyorsa yerel yeniden örmeyi ekle.
+7) Poly nokta kaydırma ve düzlemsellik düzeltmesini önceki adımlardan ayrı değerlendir.
+Her adımda aynı örnekleme bölgesi, aynı ölçü tanımı ve aynı gösterim koşullarını kullan. Toplam hücre sayısı artışını gizleyerek kalite kazanımı sunma; mümkünse benzer hücre bütçesiyle de karşılaştır.
+
+11. KESİNLEŞMEYENLER VE TESLİMAT
+Henüz kesinleşmeyenler: görsele ait tam çıktı sürümü, her mekanizmanın görsel bozukluğa nicel katkısı, Fluent Swirler'deki etkin boyut yayılımı dalı, etkin hacim-oranı yeniden örme eşiği, bizim görüntüdeki merkez kaydırma dağılımı, yerel kanal/BL–core kalite dağılımları ve görüntüleme etkisinin payı.
+Bu eksikleri varsayımla doldurma. Öncesi/sonrası ölçümleri, değiştirilen kuralları, parametre seçimlerini ve kalan sorunları teslim et. Test edilmemiş bir düzeltmeyi sonuç alınmış gibi sunma. Mevcut proje talimatlarının BL sırası, geçerlilik ve belirsizlik kurallarını koru.

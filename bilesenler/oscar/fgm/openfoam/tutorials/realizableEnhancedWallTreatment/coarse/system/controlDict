@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application simpleSprayFGMFOAM;
+startFrom startTime; startTime 0; stopAt endTime; endTime 2400; deltaT 1;
+writeControl timeStep; writeInterval 2400; writeFormat ascii; writePrecision 12;
+runTimeModifiable false; libs ("libfgmEnhancedWallTreatment.so");
+functions {
+ yPlus { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }
+ wallShearStress { type wallShearStress; libs (fieldFunctionObjects); writeControl writeTime; }
+ wallHeatFlux { type wallHeatFlux; libs (fieldFunctionObjects); writeControl writeTime; }
+}

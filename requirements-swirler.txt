@@ -1,0 +1,8 @@
+# Swirler Designer (bilesenler/swirler) - Workbench ortamina kurulur (install_windows.bat).
+# Kurulum basarisiz olursa Workbench yine acilir; yalniz Swirler Tasarimi hucresi "bilesen eksik" uyarisi verir.
+# Python 3.10 - 3.13 (64-bit). OCP 7.9.3 ve 8.0.1 ile test edildi.
+cadquery-ocp>=7.7
+numpy>=1.23
+matplotlib>=3.6
+PyQt5>=5.15
+vtk>=9.2

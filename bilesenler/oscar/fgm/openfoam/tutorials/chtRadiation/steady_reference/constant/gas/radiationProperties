@@ -1,0 +1,12 @@
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel P1;
+solverFreq 1;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs {
+ absorptivity [0 -1 0 0 0 0 0] 100;
+ emissivity [0 -1 0 0 0 0 0] 100;
+ E [1 -1 -3 0 0 0 0] 0;
+}
+scatterModel none;
+sootModel none;

@@ -1,0 +1,10 @@
+FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0];
+internalField uniform 3403.642;
+boundaryField {
+sides { type symmetry; }
+front { type symmetry; }
+back { type symmetry; }
+outside { type MarshakRadiation; emissivityMode lookup; emissivity uniform 1; value uniform 3403.642; }
+interface { type MarshakRadiation; emissivityMode lookup; emissivity uniform 1; value uniform 3403.642; }
+}

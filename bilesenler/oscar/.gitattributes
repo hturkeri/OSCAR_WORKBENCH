@@ -1,0 +1,13 @@
+* text=auto
+*.sh text eol=lf
+Allwmake text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.exe binary
+*.dll binary
+*.tar.gz binary
+*.npz binary
+*.npy binary
+
+# Preserve runtime/config bytes so the SHA256 manifest survives Windows clones.
+openfoam/** -text

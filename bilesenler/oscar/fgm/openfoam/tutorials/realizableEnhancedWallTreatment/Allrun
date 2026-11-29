@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eo pipefail
+cd "$(dirname "$0")"
+for case in fine coarse coarseReference outerEWT outerNative standardRegression; do
+    bash "$case/Allrun"
+done
+python3 ../../tests/check_realizable_ewt.py

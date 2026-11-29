@@ -1,0 +1,22 @@
+polyMesher - Claude_Mesher_BL - surum notu v15                    2026-11-20
+==========================================================================
+Onceki exe ve kaynak: yedek_v15\      (v14 notlari gecerli; bu surum yuzey seceneklerini ekler)
+
+VARSAYILAN DAVRANIS DEGISMEDI: asagidakilerin hepsi kapali; kapaliyken cikti v14 ile ayni.
+
+YENI YUZEY SECENEKLERI (docs\yuzey_iyilestirme.md)
+    surfaceCurvature on|off     son yuzey gecisinde yerel egrilik sinirini koru
+    faceSizing local            egri CAD yuzlerinde yuz basina tek sayi yerine yerel boyut alani
+    surfaceGrowth <g>           yuz ici buyume (yuzey grafi uzerinden; ince duvarin icinden gecmez)
+    gapCells <N> [patches ...]  yuzey yakinlik kontrolu, h ~ D/N (PROJE TERCIHI); gapAngle
+    narrowFaceCells <N>         dar serit yuzlerde genislik basina hucre
+    featureEdges wall           ozellik kenari karari duvar yuzeyinde, CAD egri kimligiyle duale tasinir
+    surfaceImprove on|off       BL'den once CAD kisitli yuzey dugum duzenleme (geri almali)
+
+NEDEN KAPALI
+    gapCells          : kabul setinde 2 zorunlu denetimi bozuyor (BL aralik payi ile etkilesim, cozulmedi)
+    faceSizing local  : yuzey boyutunu degistirdigi icin aspectRatio modunda BL ilk yuksekligini de degistirir;
+                        tek basina kullanilmamali (gapCells / surfaceGrowth ile birlikte)
+    featureEdges wall + surfaceImprove on : kabul setinden geciyor, kazanc kucuk, hacim tarafinda karisik etki
+
+DENEME ONERISI (swirler):  featureEdges wall  +  surfaceImprove on

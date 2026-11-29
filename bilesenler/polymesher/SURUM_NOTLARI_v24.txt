@@ -1,0 +1,22 @@
+polyMesher v24 - dalga 3: bellek (2026-11-22)
+=============================================
+Yedek: yedek_v23/ (degisen dosyalarin onceki hali + polyMesher.exe)
+Yazilan mesh v22/v23 ile BAYT BAYT ayni (swirler + kutu, 1 ve 2 is parcacigi, ascii ve meshFormat binary,
+PM_VERIFY=1, periyodik vakalar a30 / b_twist / g_boibody). Butun C++ birim testleri geciyor.
+
+DEGISIKLIKLER
+- PolyMesh yuzleri duz CSR dizisi (yeni pm_facelist.hpp: FaceList / FaceView / FaceRef); yuz basina ayri bellek
+  ayirma kalkti. Ham yuz listeleri (dual, BL birlestirme, dual temizlik) de duz yapida.
+- POLY onarim dongusu: yuzler degismediyse ikinci ag kurulmuyor.
+- POLYQUALITY: dugum yumusatmasindan once artimli kalite izleyicisi birakiliyor.
+- BLJOIN: baslangic konumlari yalniz okunan noktalar icin tutuluyor.
+
+OLCUM (Linux, 2 cekirdek)
+| Vaka | Tepe bellek once -> sonra | KB/hucre | Sure |
+| kutu 300k (1 is parcacigi) | 955 -> 740 MB | 3.34 -> 2.59 | CPU 47.3 -> 45.8 s |
+| kutu 1M (2 is parcacigi, tek kosu) | 3656 -> 2580 MB | 3.65 -> 2.57 | duvar 312 -> 158 s (once degeri yuklu makineden) |
+| swirler 255k (1 is parcacigi) | 797 -> 636 MB | 3.20 -> 2.56 | CPU 60.3 -> 50.9 s |
+5M hucre icin dogrusal TAHMIN (olculmedi): ~12.9 GB (onceki tahmin ~17.8 GB).
+
+KALAN EN BUYUK BELLEK KALEMLERI (tepe artik PLANAR'da)
+PLANAR'in kalite izleyicisi (~160 bayt/yuz) ve nokta hareketinin referans kopyalari; sonraki adim adaylari.

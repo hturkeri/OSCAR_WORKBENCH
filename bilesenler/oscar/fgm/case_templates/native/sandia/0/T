@@ -1,0 +1,16 @@
+FoamFile
+{ version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+internalField uniform 291.0;
+boundaryField
+{
+ jet { type calculated; value uniform 294.0; }
+ innerLip { type calculated; value uniform 291.0; }
+ pilot { type calculated; value uniform 1880.0; }
+ outerLip { type calculated; value uniform 291.0; }
+ coflow { type calculated; value uniform 291.0; }
+ outlet { type calculated; value uniform 291.0; }
+ outer { type calculated; value uniform 291.0; }
+ front { type wedge; }
+ back { type wedge; }
+}

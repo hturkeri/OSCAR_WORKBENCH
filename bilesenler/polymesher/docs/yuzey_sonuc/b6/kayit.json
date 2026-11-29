@@ -1,0 +1,43 @@
+{
+ "ad": "b6",
+ "taban_cfg": "new3ar.cfg",
+ "degisiklik": {
+  "featureEdges": "wall"
+ },
+ "zaman_utc": "2026-11-19T23:37:56Z",
+ "backend": {
+  "ikili_sha256": "968f6567f60541dc7c575af3382abfaa3915890a6c34b57399a9b941c8e43dd1",
+  "git_head": "c0877131c9032cffeccc45f4a58ac74d52c81592",
+  "polyMesher_cpp_blob": "907258a7fdabde264a828be79b0768dbbe82e744",
+  "pm_blob": {
+   "pm_bl.hpp": "1a8a6a2abbc0dc6e64926174c30b9a94ed35c04d",
+   "pm_blhost.hpp": "46af238a95049c7a9f119d1ad8ae6ff30faf4ad1",
+   "pm_blmath.hpp": "66505fcc557a764ab78e40c551a2194c04bad302",
+   "pm_surf.hpp": "4469b3b5eaafd20bbfe21451084835eddac622f2",
+   "pm_surfhost.hpp": "88ab247c5c9caf60b16c2772aa46f19a19817f1b"
+  },
+  "kaynak_degisti_mi": true
+ },
+ "gmsh": "4.15.2",
+ "geometri_sha256": "16d56d33283149e21a85f32a6dd6573176d3c1d7885f515180fb7c5708d055f7",
+ "cfg_sha256": {
+  "tam": "590648adf65efbe3b311f860c474056886e73d59bf4a5c0096a6c7b13a2c7390",
+  "yuzey": "f71cdaebaa5be1be4dd47ce775ed3c604750ddbdf44b34718ea8124377b4347a"
+ },
+ "yuzey_kosusu": {
+  "sure_s": 2.64,
+  "d\u00f6n\u00fc\u015f": 0,
+  "sonuc": "surface mesh generated",
+  "ucgen": 40908
+ },
+ "tam_kosu": {
+  "sure_s": 24.34,
+  "d\u00f6n\u00fc\u015f": 0,
+  "sonuc": "mesh valid, all quality limits met",
+  "backend_raporlanan_sure_s": 24.3,
+  "ucgen": 40908,
+  "dugum_yuzey": 20418,
+  "hucre": 101981
+ },
+ "ucgen_sayisi_ayni": true
+}

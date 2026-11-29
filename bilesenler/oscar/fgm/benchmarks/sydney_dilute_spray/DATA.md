@@ -1,0 +1,1 @@
+Experimental reference datasets are preserved in experimental-data.zip. Extract here before running the Sydney benchmark tools. Archiving avoids excessively long Windows checkout paths. Tutorial cases do not require this archive.

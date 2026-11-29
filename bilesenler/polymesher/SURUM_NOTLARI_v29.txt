@@ -1,0 +1,45 @@
+polyMesher v29 (v28 dahil) - checkMesh duzeltmeleri, dar serit / keskin kisa kenar, BL kalinligi
+====================================================================================
+
+v28 (dogrulanmis, varsayilan)
+-----------------------------
+- OpenFOAM checkMesh "duplicate (not baffle) faces" ve "non-consecutive shared points" hatalari giderildi
+  (swirler 32 -> 0, 1.37 M vaka 35 -> 0). Kok neden PLANAR: ayni hucrenin iki yuzunu paylasan zincirde
+  kosegen kesimi bir parcayi tamamen diger yuzun ustune birakiyordu. Artik boyle bir kosegen kesilmez.
+  Eski davranis: PM_PLANAR_ALLOW_SHARED_DIAG=1. Kalite metrikleri degismedi.
+- Yeni son denetim [FACECHECK]: OpenFOAM checkFaceFaces kurallari ic yuzler dahil. Yalniz uyari.
+- Kotu face-tet icin iki secenek (varsayilan kapali): faceTetPolish local, planarTetSplit on.
+
+v29 - varsayilan degisiklik
+---------------------------
+- featureEdges union (yeni varsayilan; eski: cap). Dual agin keskin kenar karari BL kapaginin acisina
+  ek olarak ozgun duvarda keskin olan her kenari da korur. v28'de birbirine yakin keskin kenarlarda (pah,
+  dar serit) kenar yer yer kayboluyor, duvar poligonu kenarin ustunden kivriliyor, BL sutunlari bukuluyordu.
+  Pah seti (0.1 / 0.2 / 0.5 mm): checkMesh face-tet 30/17/22 -> 13/0/9, kenarin agdaki sapmasi
+  0.21/0.42/3.05 mm -> 0.009/0.017/0.07 mm. Kutu, swirler ve 1.37 M vakada ag v28 ile bayt bayt ayni.
+  Eski davranis: featureEdges cap.
+  NOT: GUI'de daha once kaydedilmis projeler "cap" ile kalir; Hacim Agi ayarlarindan "union" secin.
+- [BL] final satirindaki "katmansiz" sayimi duzeltildi (PLANAR'in bolduğu duvar yuzu parcalari katmansiz
+  sayiliyordu; yeni alan planar_parca=). Ag degismez.
+
+v29 - yeni secenekler (varsayilan kapali)
+-----------------------------------------
+- narrowFaceSpread <n> [aspect a] [maxGrowth g]: dar yuzun (pah, ince serit) kucuk boyutu yalniz o yuzde
+  ve kenarlarinda kalir, komsu yuzlerde n hucre icinde normale doner (v28'de 1.2 buyume ile genis alana
+  yayiliyordu). aspect > 1: serit boyuna yonde daha uzun ucgenler (layerNarrowEdges ile birlikte kullanin).
+- layerNarrowEdges <lambda>: birbirine cok yakin keskin kenarlarda BL sutun yonleri birlestirilir; serit tek
+  kose gibi ele alinir (icbukey pahta sutunlarin carpismasini onler).
+- layerThicknessSmooth <s> [up f]: BL toplam kalinligi duvar boyunca |dT/ds| <= s olacak sekilde duzlestirilir
+  (yalniz inceltir; 'up f' ile yerel istegin f katina kadar kalinlastirabilir).
+- faceTetGate tolerant|strict|repair: VOLRATIO adiminin face-tet kapisi (strict pah setinde face-tet'i
+  sifirlar ama swirler'da hacim orani max 53 -> 114).
+
+Onerilen "pah / ince serit profili" (cfg'ye ekleyin)
+---------------------------------------------------
+  narrowFaceSpread 3 aspect 4
+  layerNarrowEdges 1.5
+  layerThicknessSmooth 0.1 up 3
+0.1 mm pahli silindir: hucre 169 433 -> 56 617, BL toplam kalinligi medyan 0.14 -> 1.01 mm (duvar boyunca
+sabite yakin), face-tet 30 -> 0, OQ min 0.200, non-ortho max 66.9. 0.5 mm: hacim orani max 40 -> 11.6.
+Swirler gibi Fluent'e kalibre edilmis modellerde KULLANMAYIN: swirler'da hucre -%30, non-ortho max 69.9,
+hacim orani max 83.

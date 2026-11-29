@@ -1,0 +1,13 @@
+polyMesher - Claude_Mesher_BL - surum notu v19                    2026-11-21
+==========================================================================
+Onceki exe ve kaynak: yedek_v19\
+
+HATA DUZELTMESI: tetAlgorithm hxt ile hacim agi Windows'ta coküyordu.
+  Neden: kap tohumlari Gmsh'e ayri bir yardimci egri olarak ekleniyor; tet cikariminda bu egrinin
+  parcalari CAD egri kenari sanilip kaydediliyordu. Poly asamasinin basinda bu kenarlar icin
+  gecersiz bir indeksle (-1) dizinin disindan okunuyordu. Linux'ta zararsiz, Windows'ta cokme.
+  Duzeltme: tohum egrisi tet cikariminda atlaniyor; ayrica iki ek koruma.
+  Uretilen ag v18 ile bayt bayt ayni (6 vakada denendi, sizin hxt ve delaunay vakaniz dahil).
+  Log: her [STAGE] satirindan sonra cikti diske yaziliyor; bir cokmede son satirlar kaybolmaz.
+
+DOGRULANMAYAN: Windows exe capraz derlendi, Windows'ta calistirilmadi.

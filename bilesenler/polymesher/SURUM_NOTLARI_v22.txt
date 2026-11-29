@@ -1,0 +1,40 @@
+polyMesher v22 - Fluent eslestirme turu 2 (2026-11-21)
+=======================================================
+Yedek: yedek_v22/ (v21 polyMesher.cpp, polyMesher.exe, pm_planarhost.hpp)   Fark: yedek_v22/polyMesher_degisiklik_v22.diff
+Tum olcumler swirler.scdoc uzerinde, swirler_fluent_esdeger.cfg ile (Linux derlemesi; Windows exe ayni kaynaktan).
+
+1. P0 - cakisik wall ciftleri (KOK NEDEN BULUNDU, DUZELTILDI)  pm_planarhost.hpp
+   Kaynak: PLANAR asamasinin kesme adimi. Ince bir swirler kenarinda duvar kendi ustune katlaniyor; iki hucrenin iki
+   sinir cokgeni uc ardisik dugumu paylasiyor. Ikisi ayni kosegenden kesilince birebir ayni, ters yonlu iki ucgen
+   olusuyor: akis icinde sifir kalinlikli duvar + 4 yuze bagli kenar.
+   Duzeltme: kesimden sonra baska bir yuzle ayni dugum kumesine sahip parca olusursa o yuzun kesimi geri alinir.
+   Eski ayarlarla (faceSizing auto) yeniden uretilen vaka: 19 cift -> 0.   Log: "[PLANAR] cift_yuz: ..."
+   Test anahtari: PM_PLANAR_ALLOW_DUP=1 korumayi kapatir (son denetimin hatayi yakaladigini dogrulamak icin).
+
+2. Son denetime sinir topolojisi kontrolu  polyMesher.cpp report()
+   Cift yuz (ayni dugum kumesi), iki yuze bagli olmayan sinir kenari, ters yonlu sinir kenari, bagli bolge sayisi.
+   Ilk ucu bozuksa sonuc "MESH INVALID" olur (bagli bolge sayisi yalniz raporlanir).  Log: "[TOPOCHECK] ..."
+   Dogrulama: koruma kapaliyken 19 cift -> "cift_yuz=19 manifold_disi_kenar=19 sonuc=KALDI", RESULT: MESH INVALID.
+   Not: bilincli baffle iceren bir vaka bu kontrolde kalir; oyle bir vaka icin ayrica istisna gerekir.
+
+3. Komsu hacim orani  pm_planarhost.hpp (+ ayar)
+   PLANAR nokta hareketi zaten kucuk 4 yuzlu hucreleri daha da buzuyordu (507'ye cikiyordu).
+   Yeni anahtar planarVolumeKeep 0.7 (varsayilan acik): bir yuzun komsu hacim orani max(1.1 x onceki, 20)'yi asarsa
+   hareket geri alinir.  Kalan uc degerler dual donusumunden gelen kucuk hucreler; mevcut maxVolumeRatio 20 ayari
+   bunlari 289 -> 52'ye indiriyor, diger kalite olculerini degistirmeden.
+   planarSoftNonOrtho (varsayilan 0 = kapali): denendi, daha cok yuz kesildigi icin P95'i kotulestirdi.
+
+4. Tipik non-orthogonality (ACIK KONU)
+   Medyan 5.7 / Fluent 2.8; fark duvardan uzak cekirdekte de var (5 mm otesi 4.5 / 2.6). Kaynak tet->poly dual nokta
+   secimi; dualSafeZone 0.02 / 0.005 denendi, anlamli iyilesme yok. Ortogonallige yonelik ayri nokta optimizasyonu gerekir.
+
+ONERILEN GUI AYARLARI (v21'e ek):  Hacim -> Komsu hacim orani siniri = 20
+
+GUI VARSAYILANLARI (polymesher_gui.py)  - yedek: yedek_v22/polymesher_gui.py
+  Yeni bir geometri ice aktarildiginda (kayitli proje acildiginda DEGIL) su ayarlar otomatik konur:
+    Yuz boyutlandirma = local, Dar yuz hucresi = 1, Hacim boyut olcegi = 0.8, Komsu hacim orani siniri = 20, Katman sayisi = 3
+  Minimum / Maksimum boyut artik 3 haneye yuvarlanmiyor (193 mm -> 0.1884766 / 4.825; alanlar 7 ondalik).
+  En buyuk hucre boyutu (maxCellSize) otomatik ayarlanmiyor: Fluent'in 5.97004 degerini nasil hesapladigi belgelerde yok;
+  proje dosyasinda saklanir.  Ayarlar NEW_GEOMETRY_PROFILE sabitinde (dosyanin basinda) degistirilebilir.
+  default_state() arka ucun varsayilanlarini yansitmaya devam ediyor (testler bunu karsilastiriyor).
+  Test: GUI testlerinde yeni basarisizlik yok (calistirilan 7 test dosyasinda once/sonra ayni sonuc).

@@ -1,0 +1,10 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.3s
+    uniform face sizing: one size per CAD face, 0.559 .. 3.14 (ratio between neighbours <= 1.50)
+[3] surface mesh, pass 2 (uniform size on every face)   1.3s
+  surface mesh: 178580 triangles, written to yout/uni/s.vtk
+[STAGE] SURFACE end 5.758s
+RESULT: surface mesh generated  (5.8s)

@@ -1,0 +1,711 @@
+{
+  "title": "Sandia D - kaba ag FGM tutorial",
+  "general": {
+    "solver_type": "pressure-based",
+    "time": "transient",
+    "velocity_formulation": "absolute",
+    "gravity": false,
+    "g": [
+      0.0,
+      -9.81,
+      0.0
+    ],
+    "operating_pressure": 100615.725,
+    "operating_temperature": 288.16,
+    "fgm_solver": "reactingFGMFoam"
+  },
+  "models": {
+    "energy": true,
+    "viscous": {
+      "model": "k-epsilon",
+      "ke_variant": "realizable",
+      "kw_variant": "sst",
+      "les_model": "wale",
+      "near_wall": "standard",
+      "prt": 0.85
+    },
+    "radiation": "off",
+    "multiphase": "off",
+    "species": "fgm",
+    "fgm": {
+      "mechanism": "gri30.yaml",
+      "fuel": "CH4:1",
+      "oxidizer": "O2:0.21,N2:0.79",
+      "fuel_temperature": 300.0,
+      "oxidizer_temperature": 300.0,
+      "flame_type": "counterflow-premixed",
+      "z_count": 7,
+      "z_cluster_power": 3.0,
+      "c_count": 21,
+      "defect_number": 5,
+      "temperature_rise": 500.0,
+      "minimum_temperature": 291,
+      "counterflow_k": 500.0,
+      "width": 0.04,
+      "slope": 0.06,
+      "curve": 0.12,
+      "flame_timeout": 600.0,
+      "progress": "CO2:1,H2O:1,CO:1",
+      "mean_count": 11,
+      "segregations": "0,0.01,0.05,0.1,0.25,0.5,0.9,1",
+      "extra_means": "0.15637226482558783,0.042726023454730824",
+      "mean_grid_mode": "augmented",
+      "max_cpu": 4,
+      "sct": 0.7,
+      "variance_dissipation": 2.0,
+      "pressure_tolerance": 0.05,
+      "manifold_dir": "fgm/manifold",
+      "pdf_dir": "fgm/pdf"
+    },
+    "dpm": {
+      "enabled": false,
+      "interaction": true,
+      "unsteady_tracking": null,
+      "particle_time_step": 1e-05,
+      "max_track_time": 0.02,
+      "max_courant": 0.3,
+      "drag": "sphereDrag",
+      "breakup": "none",
+      "wall_interaction": "escape",
+      "evaporation": "liquidEvaporation",
+      "injections": []
+    },
+    "ignition": {
+      "enabled": false,
+      "start_time": 2e-05,
+      "duration": 2e-05,
+      "shape": "sphere",
+      "centre": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "radius": 0.002,
+      "box_min": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "box_max": [
+        0.001,
+        0.001,
+        0.001
+      ],
+      "point1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "point2": [
+        0.001,
+        0.0,
+        0.0
+      ],
+      "mixture_fraction": 0.05,
+      "variance": 0.0,
+      "progress": 1.0,
+      "energy_mode": "adiabatic",
+      "temperature": 2000.0
+    }
+  },
+  "materials": [
+    {
+      "name": "air",
+      "kind": "fluid",
+      "density_method": "constant",
+      "density": 1.225,
+      "cp": 1006.43,
+      "k": 0.0242,
+      "viscosity_method": "constant",
+      "mu": 1.7894e-05,
+      "molweight": 28.966,
+      "beta": 0.00343,
+      "sutherland_as": 1.458e-06,
+      "sutherland_ts": 110.4
+    }
+  ],
+  "cell_zones": [
+    {
+      "name": "fluid",
+      "material": "air",
+      "energy_source": 0.0,
+      "source_enabled": false
+    }
+  ],
+  "boundaries": [
+    {
+      "name": "jet",
+      "zone_type": "velocity-inlet",
+      "mesh_type": "patch",
+      "vel_spec": "components",
+      "vel_mag": 49.6,
+      "vel_vec": [
+        49.6,
+        0,
+        0
+      ],
+      "velocity_ramp_time": 0.002,
+      "velocity_ramp_start": [
+        0.9,
+        0,
+        0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 294.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.15637226482558783,
+      "mixture_variance": 0.0,
+      "progress": 0.0
+    },
+    {
+      "name": "innerLip",
+      "zone_type": "wall",
+      "mesh_type": "wall",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 300,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0,
+      "mixture_variance": 0.0,
+      "progress": 0
+    },
+    {
+      "name": "pilot",
+      "zone_type": "velocity-inlet",
+      "mesh_type": "patch",
+      "vel_spec": "components",
+      "vel_mag": 11.4,
+      "vel_vec": [
+        11.4,
+        0,
+        0
+      ],
+      "velocity_ramp_time": 0.002,
+      "velocity_ramp_start": [
+        0.9,
+        0,
+        0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 1880.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.042726023454730824,
+      "mixture_variance": 0.0,
+      "progress": 0.9841274043874526
+    },
+    {
+      "name": "outerLip",
+      "zone_type": "wall",
+      "mesh_type": "wall",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 300,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0,
+      "mixture_variance": 0.0,
+      "progress": 0
+    },
+    {
+      "name": "coflow",
+      "zone_type": "velocity-inlet",
+      "mesh_type": "patch",
+      "vel_spec": "components",
+      "vel_mag": 0.9,
+      "vel_vec": [
+        0.9,
+        0,
+        0
+      ],
+      "velocity_ramp_time": 0.002,
+      "velocity_ramp_start": [
+        0.9,
+        0,
+        0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 291.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0
+    },
+    {
+      "name": "outlet",
+      "zone_type": "pressure-outlet",
+      "mesh_type": "patch",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 291,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0,
+      "mixture_variance": 0.0,
+      "progress": 0
+    },
+    {
+      "name": "outer",
+      "zone_type": "pressure-outlet",
+      "mesh_type": "patch",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.02,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 291,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0,
+      "mixture_variance": 0.0,
+      "progress": 0
+    },
+    {
+      "name": "front",
+      "zone_type": "wedge",
+      "mesh_type": "wedge",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5.0,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.1,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 300.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0
+    },
+    {
+      "name": "back",
+      "zone_type": "wedge",
+      "mesh_type": "wedge",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-length-scale",
+      "turb_intensity": 5.0,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.001,
+      "hydraulic_diameter": 0.1,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 300.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0
+    },
+    {
+      "name": "defaultFaces",
+      "zone_type": "empty",
+      "mesh_type": "empty",
+      "vel_spec": "magnitude-normal",
+      "vel_mag": 1.0,
+      "vel_vec": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "velocity_ramp_time": 0.0,
+      "velocity_ramp_start": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gauge_pressure": 0.0,
+      "mass_flow": 1.0,
+      "wall_motion": "stationary",
+      "wall_velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "shear": "no-slip",
+      "turb_spec": "intensity-viscosity-ratio",
+      "turb_intensity": 5.0,
+      "turb_viscosity_ratio": 10.0,
+      "turb_length_scale": 0.01,
+      "hydraulic_diameter": 0.1,
+      "k_value": 1.0,
+      "eps_value": 1.0,
+      "omega_value": 1.0,
+      "nutilda_value": 0.0001,
+      "temperature": 300.0,
+      "thermal_condition": "heat-flux",
+      "heat_flux": 0.0,
+      "wall_temperature": 300.0,
+      "htc": 10.0,
+      "free_stream_temperature": 300.0,
+      "wall_thickness": 0.0,
+      "wall_conductivity": 16.27,
+      "mixture_fraction": 0.0,
+      "mixture_variance": 0.0,
+      "progress": 0.0
+    }
+  ],
+  "methods": {
+    "p_v_coupling": "PIMPLE",
+    "gradient": "least-squares",
+    "gradient_limiter": "cell-limited",
+    "pressure": "linear",
+    "momentum": "first-order-upwind",
+    "turbulence": "first-order-upwind",
+    "energy": "first-order-upwind",
+    "transient_formulation": "first-order-implicit",
+    "non_orthogonal": "corrected",
+    "n_non_orth_correctors": 1,
+    "flux_scheme": "Kurganov"
+  },
+  "controls": {
+    "urf_pressure": 0.3,
+    "urf_momentum": 0.7,
+    "urf_density": 0.9,
+    "urf_turbulence": 0.7,
+    "urf_energy": 0.7,
+    "urf_species": 0.7,
+    "p_solver": "GAMG",
+    "p_tolerance": 1e-06,
+    "p_rel_tol": 0.05,
+    "other_tolerance": 1e-07,
+    "other_rel_tol": 0.1,
+    "n_correctors": 2,
+    "momentum_predictor": true
+  },
+  "residuals": {
+    "print_console": true,
+    "plot": true,
+    "check_convergence": false,
+    "criteria": {
+      "continuity": 0.001,
+      "x-velocity": 0.001,
+      "y-velocity": 0.001,
+      "z-velocity": 0.001,
+      "energy": 1e-06,
+      "k": 0.001,
+      "epsilon": 0.001,
+      "omega": 0.001,
+      "nut": 0.001
+    }
+  },
+  "reports": [],
+  "init": {
+    "method": "standard",
+    "compute_from": "all-zones",
+    "gauge_pressure": 0.0,
+    "velocity": [
+      0.9,
+      0,
+      0
+    ],
+    "k": 9.225600000000004,
+    "epsilon": 0.1,
+    "omega": 5545.44858419948,
+    "nutilda": 0.0001,
+    "temperature": 291,
+    "mixture_fraction": 0.0,
+    "mixture_variance": 0.0,
+    "progress": 0.0,
+    "patches": []
+  },
+  "run": {
+    "iterations": 500,
+    "cores": 1,
+    "reporting_interval": 1,
+    "time_step": 1e-06,
+    "n_time_steps": 10000,
+    "max_iter_per_step": 2,
+    "adaptive": true,
+    "max_courant": 0.3,
+    "max_delta_t": 1e-05,
+    "autosave_every": 100,
+    "retain_files": 5,
+    "write_format": "ascii"
+  },
+  "surfaces": [
+    {
+      "name": "Centre plane",
+      "kind": "plane",
+      "point": [
+        0,
+        0,
+        0
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "point2": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "resolution": 100
+    }
+  ],
+  "iteration_count": 8164,
+  "last_solver": "reactingFGMFoam",
+  "managed": true,
+  "schema": 1
+}

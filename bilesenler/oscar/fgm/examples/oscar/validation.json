@@ -1,0 +1,110 @@
+[
+  {
+    "case": "01_pipeFlow",
+    "mesh_ok": true,
+    "cells": 12111,
+    "solver": "simpleFoam",
+    "smoke_ok": true,
+    "last_time": "30",
+    "log": "C:\\Users\\hasret\\Downloads\\OSCAR_v2106\\fgm-studio\\output\\tutorial-checks\\01_pipeFlow-khqip7df\\log.simpleFoam",
+    "gui_model_load_ok": true,
+    "vtk_result_read_ok": true,
+    "field_ranges": {
+      "U": [
+        -0.35354700684547424,
+        10.439153671264648
+      ],
+      "p": [
+        -7.165127754211426,
+        39.67636489868164
+      ]
+    }
+  },
+  {
+    "case": "02_teePipe",
+    "mesh_ok": true,
+    "cells": 15668,
+    "solver": "simpleFoam",
+    "smoke_ok": true,
+    "last_time": "30",
+    "log": "C:\\Users\\hasret\\Downloads\\OSCAR_v2106\\fgm-studio\\output\\tutorial-checks\\02_teePipe-idv463s4\\log.simpleFoam",
+    "gui_model_load_ok": true,
+    "vtk_result_read_ok": true,
+    "field_ranges": {
+      "U": [
+        -3.286355495452881,
+        12.518817901611328
+      ],
+      "p": [
+        -55.0493049621582,
+        35.50928497314453
+      ]
+    }
+  },
+  {
+    "case": "03_sandiaD",
+    "mesh_ok": true,
+    "cells": 8640,
+    "solver": "reactingFGMFoam",
+    "smoke_ok": true,
+    "last_time": "2e-05",
+    "log": "C:\\Users\\hasret\\Downloads\\OSCAR_v2106\\fgm-studio\\output\\tutorial-checks\\03_sandiaD-3chizia2\\log.reactingFGMFoam",
+    "gui_model_load_ok": true,
+    "vtk_result_read_ok": true,
+    "field_ranges": {
+      "U": [
+        -0.036915842443704605,
+        0.9891618490219116
+      ],
+      "p": [
+        100615.6484375,
+        100756.546875
+      ],
+      "T": [
+        291.0,
+        292.84234619140625
+      ],
+      "Zmean": [
+        0.0,
+        0.0008604852482676506
+      ],
+      "C": [
+        0.0,
+        0.000193631713045761
+      ]
+    }
+  },
+  {
+    "case": "04_canCombustor",
+    "mesh_ok": true,
+    "cells": 13807,
+    "solver": "reactingFGMFoam",
+    "smoke_ok": true,
+    "last_time": "2e-05",
+    "log": "C:\\Users\\hasret\\Downloads\\OSCAR_v2106\\fgm-studio\\output\\tutorial-checks\\04_canCombustor-0e6ty7gl\\log.reactingFGMFoam",
+    "gui_model_load_ok": true,
+    "vtk_result_read_ok": true,
+    "field_ranges": {
+      "U": [
+        -3.6848983764648438,
+        2.1873960494995117
+      ],
+      "p": [
+        100491.3671875,
+        100670.0703125
+      ],
+      "T": [
+        1430.591552734375,
+        1800.0
+      ],
+      "Zmean": [
+        0.046394314616918564,
+        0.07487069815397263
+      ],
+      "C": [
+        0.2242186963558197,
+        0.2671419382095337
+      ]
+    }
+  }
+]

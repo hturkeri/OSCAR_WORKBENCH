@@ -1,0 +1,6 @@
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application chtMultiRegionReactingFGMFoam; startFrom startTime; startTime 0;
+stopAt endTime; endTime 0.000002; deltaT 0.0000001; writeControl timeStep; writeInterval 20;
+purgeWrite 0; writeFormat ascii; writePrecision 14; runTimeModifiable false;
+adjustTimeStep no; maxCo 1; maxDi 10; nCouplingCorrectors 4;
+libs ("libfgmThermalCoupling.so");

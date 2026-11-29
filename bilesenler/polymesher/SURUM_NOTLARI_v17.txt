@@ -1,0 +1,30 @@
+polyMesher - Claude_Mesher_BL - surum notu v17                    2026-11-20
+==========================================================================
+Onceki exe ve kaynak: yedek_v17\
+
+VARSAYILAN DEGISTI: BL kap -> cekirdek gecisi (layerMethod first + tetAlgorithm hxt)
+    capSeed on|off (on)        her kap dugumunun arkasina, kap normali uzerinde, tet uretiminden once
+                               bir ic dugum yerlestirilir:  delta = 2 q* t_N, [0.5, 1] x h_kap ile sinirli
+    capSeedRatio 1.5           q* (PROJE TERCIHI; hedef V_poly / V_BL)
+    capSeedLayers 1            tohum katman sayisi (2-3 secilebilir, sure artar)
+    capSizeScale 0.7           tohumlarin arkasinda tet ureticinin boyut asimini yerel olarak dengeler
+    capSizeReach 3 8           etki mesafesi (h_kap cinsinden)
+    capRecord on|off (on)      cikti klasorune kap_arayuz.csv yazar
+
+SWIRLER (3 katman, en-boy orani modu), once -> sonra
+    q = V_poly / V_BL  medyan 2,50 -> 1,56   P90 4,77 -> 2,67   P99 9,24 -> 4,58
+    ilk halkadan ikinciye hacim orani medyan 5,13 -> 2,17
+    hucre 101.955 -> 127.634 (+%25), sure +%26
+    non-orthogonality en buyuk 67,5 -> 69,2 (sinir 70)
+
+BILINEN SINIRLAR
+    - Ozellik kenarlari ve kanat uclarinda medyan q 2,19 (kismen duzeldi).
+    - h_kap'tan dar araliklara tohum konmuyor; en dar kanal degismedi.
+    - Ilk halkadan ikinciye oran ~2 civarinda kaliyor (yarim dual hucre).
+    - Cok ince son katmanlarda hedefe ulasilmiyor (ilk cekirdek kenari t_N'ye esitlenmiyor).
+    - tetAlgorithm delaunay ile tohum kapali.
+    - Arayuzde capSeed kontrolleri henuz yok (varsayilan acik; kapatmak icin cfg'ye "capSeed off").
+    - Windows exe capraz derlendi.
+
+Eski davranis icin:  capSeed off
+Ayrinti: docs\kap_gecisi.md, kesit goruntuleri docs\kap_gecisi\

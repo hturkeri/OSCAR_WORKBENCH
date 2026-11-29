@@ -1,0 +1,25 @@
+{
+  "source": "OpenCFD v2412 sprayFoam/aachenBomb",
+  "fuel": "C7H16",
+  "pressure_Pa": 5000000.0,
+  "gas_temperature_K": 800,
+  "liquid_temperature_K": 320,
+  "initial_ha_J_kg": 1218865.3891233143,
+  "oxidizer_mass_fractions": {
+    "O2": 0.234,
+    "N2": 0.766
+  },
+  "injected_mass_kg": 6e-06,
+  "injection_duration_s": 0.00125,
+  "original_cells": 168100,
+  "chemistry": "Original 5 species / 1 irreversible global reaction, NASA thermo retained",
+  "changes": [
+    "PDF beta-Z/delta-c/delta-eta closure",
+    "Le=1 laminar generation",
+    "Cantera collision transport replaces stock common Sutherland law",
+    "cellValueSourceCorrection disabled; table closure handles carrier state",
+    "absolute p formulation on static mesh, two outer PIMPLE correctors",
+    "absolute enthalpy instead of sensible enthalpy"
+  ],
+  "limitations": "Fixed 5 MPa chemistry table; solver aborts beyond 5% pressure deviation. No autoignition validation."
+}

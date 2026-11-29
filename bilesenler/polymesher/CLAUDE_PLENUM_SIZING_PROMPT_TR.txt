@@ -1,0 +1,108 @@
+CLAUDE CODE — SWIRLER PLENUM YÜZEY BOYUTLANDIRMA TALİMATIM
+
+Mesher projemde aşağıdaki kuralları benim verdiğim uygulama gereksinimleri olarak uygula. Mevcut kodu ve testleri önce incele; çalışan davranışı koruyarak gerekli düzeltmeleri yap. Sayıları bir yüzey adına bağlayıp sabitleme: hedef boyutu geometri ve etkin ayarlardan hesapla.
+
+1. DOSYA VE YÜZEY EŞLEMESİ
+Ana dosyam C:\Users\hasret\Downloads\swirler.scdoc. Bu dosyada inlet, outlet ve walls seçimleri bulunuyor. C:\Users\hasret\Downloads\FoamMesher\_debug_swirler.scdoc doğrulama kopyasında duvarlar plenum_wall, chamber_wall ve swirler_wall olarak ayrılmıştır. Dosyaların ve facet verilerinin özetleri farklıdır; doğrudan aynı dosya olduklarını varsayma.
+Doğrulama kopyasında plenum_wall seçiminin yüz referansları 0:221 ve 0:227'dir. 0:31 gövde referansıdır, yüz değildir. Kimlikleri farklı dosyalar arasında geometri denetimi olmadan taşımama talimatımı uygula.
+Yerel facet koordinatlarında 0:227 yüzü x=-22..13 mm aralığında, x eksenine göre yaklaşık R=30 mm yarıçaplı silindire karşılık gelir. 0:221 yüzü x=13 mm düzleminde, yaklaşık 19..30 mm radyal aralıktaki halka yüzeyidir. Bunlar facet ölçümleridir; kesin CAD yüzey türünü ve örneklenen eğriliği CAD üzerinden doğrula. Yerleştirme dönüşümlerini ve birimleri uygula.
+
+2. OTOMATİK GENEL SINIRLAR
+Yeni CAD içe aktarımı için kullanıcı tarafından elle verilmiş sınırlar yoksa:
+  L = max(bbox_x_extent, bbox_y_extent, bbox_z_extent)
+  h_max = L / 40
+  h_min = h_max / 25.6 = L / 1024
+Kutu köşegeni veya yalnızca plenumun boyunu kullanma; etkin modelin tüm geometri kapsamını kullan. Gizli gövdelerin dahil edilmesi proje tercihine uysun.
+Swirler için mevcut koordinat kaydı L=193.000003695488 mm verir:
+  h_max ≈ 4.8250000923872 mm
+  h_min ≈ 0.188476566108875 mm
+Bu sayılar otomatik başlangıç profilinin referansıdır; bütün içe aktarım türleri veya kayıtlı oturumlar için değişmez varsayılan değildir. Elle girilmiş veya proje dosyasında saklanmış etkin değerleri sessizce değiştirme. Sınırların kaynağını otomatik / kullanıcı / kayıtlı proje olarak göster.
+
+3. EĞRİLİK HEDEFİ
+Eğrilik açısı alpha derece, geçerli eğrilik büyüklüğü kappa=1/R için:
+  h_curvature_raw = 2*sin(alpha*pi/360)/abs(kappa)
+  h_curvature = clamp(h_curvature_raw, h_min, h_max)
+Düz yüzeyin iç bölgesinde kappa=0 ise eğrilik tek başına h_max'tan küçük boyut istemez. Eksik veya bozuk eğrilik verisini düz yüzey diye sınıflandırma; uygun geri dönüşü ve uyarıyı kaydet. Yüzeylerde ana eğriliklerin değerlendirme yöntemini açıkça tanımla ve silindir/küre/düzlem testleriyle doğrula.
+Benim bu profil için verdiğim açı 18 derecedir. Böylece katsayı 2*sin(9 derece)=0.312868930080462 olur.
+Plenum silindirinde R=30 mm için:
+  h_curvature_raw ≈ 9.386067902414 mm
+  h_curvature ≈ 4.825 mm
+Dolayısıyla bu profilin plenum silindirinde üst boyut sınırı, eğrilik hedefinden daha kısıtlayıcıdır. Düz halka yüzeyinin iç kısmında da eğrilik tek başına daha küçük hedef üretmez. Halka kenarlarının eğriliği, kenar aralıkları ve komşu ince kaynaklar ayrıca değerlendirilir.
+Bu sonuçtan bütün plenum üçgenlerinin kenarı 4.825 mm olmalı sonucu çıkarma. Boyut alanı bir hedef alandır; gerçek kenarlar mesher, kalite düzeltmesi, yüzey parametrizasyonu ve geçişlerle değişebilir.
+
+4. YAKINLIK VE BÜYÜME
+Bu profilin büyüme oranını 1.2, boşluk başına eleman hedefini 1 olarak kullan; kayıtlı etkin ayar varsa onu esas al.
+Ölçülen Fluent yüzey mesh'inin kayıtlı kontrollerinde import_proximity_0 kapsamı "Object Edges", import_curvature_0 kapsamı "Object Faces and Edges" olarak bulunmuştur. İkisinde de minimum 0.1884765625 mm, maksimum 4.825 mm, büyüme 1.2, açı 18 ve gap hedefi 1 kayıtlıdır. Bu referansı yeniden üretirken kenar yakınlığını etkinleştir; yüz-yüz yakınlığını kendiliğinden ekleme. Aşağıdaki yüz-yüz yakınlık kuralını ancak kullanıcı ayrıca bu kapsamı seçtiğinde uygula.
+Geçerli paralel yüzey/aralık adayları için ideal yakınlık hedefini d/N ile hesapla ve genel sınırlara kırp. Kapsam, karşılıklı yüzey yönü, aynı yüzeyi yanlışlıkla eşleştirmeme ve küçük kenar komşuluğu filtrelerini uygula. Her en yakın noktayı fiziksel dar aralık kabul etme. N=0, negatif veya sonlu olmayan değerleri reddet.
+Plenumun geniş boşluğundan gelen d/N hedefi üst sınırdan büyükse yakınlık daha küçük bir boyut üretmez. Swirler bağlantısı veya daha dar geçitlerde yakınlık belirleyici olabilir; bunu örneklenmiş mesafeyle göster, varsayma.
+Benim uygulama tercihim: geçerli yumuşak boyut adaylarını en kısıtlayıcı hedefle birleştir; açık yerel kontrol önceliklerini ayrı uygula. Komşu ince kaynakların etkisini mesafeyle yumuşat. Başlangıç modeli olarak h_source+(growth_rate-1)*distance kullan; kaynak ve mesafe birimleri aynı olsun. Bu modelin başka bir uygulamanın tüm iç ayrıntılarıyla aynı olduğunu iddia etme. Kullanıcı büyüme oranına gizli sabit çarpan ekleme.
+Hedef alanı sınırlar içinde tut. Alt sınır yakınlık veya açı hedefini engelliyorsa hedef karşılandı diye raporlama.
+
+5. İSTEDİĞİM GÖRÜNÜRLÜK
+Plenumda seçtiğim noktada şu bilgileri göster:
+  yüz kimliği ve seçim adı; koordinat ve birim;
+  otomatik/manuel genel sınırlar ve bunların hesaplandığı model boyutu;
+  eğrilik, eşdeğer yarıçap, ham ve kırpılmış eğrilik hedefi;
+  geçerli yakınlık mesafesi, N, yakınlık hedefi ve kapsam;
+  yerel kontrol ve büyüme etkisi;
+  nihai hedef boyut ve belirleyici kural.
+3D görünümde hedef boyut renk haritasını gerçek mesh kenar uzunluğu haritasından ayrı sun. Lejant birimi ve veri türü belli olsun. Plenum için gerçek kenar uzunluklarının min/P5/medyan/P95/max değerlerini ayrıca raporla. İki ölçümü birbirinin yerine kullanma.
+
+6. KABUL ÖLÇÜTLERİ
+- L=193 mm için h_max=4.825 mm, h_min=0.1884765625 mm.
+- R=30 mm, alpha=18 derece için ham eğrilik hedefi 9.386067902414 mm ve kırpılmış hedef 4.825 mm.
+- R=10 mm için 3.128689300805 mm; R=1 mm için 0.312868930080462 mm; R=0.2 mm için alt sınıra kırpma.
+- Düzlemde, yerel/yakınlık/komşu kaynak etkisi yoksa h_max.
+- R=30 mm için alpha=6 derece olduğunda ham hedef yaklaşık 3.140157374577 mm; bu kez eğrilik üst sınırdan daha kısıtlayıcıdır.
+- mm/m dönüşümünde fiziksel sonuç değişmez. Model ve sınırlar birlikte ölçeklendiğinde boyut alanı aynı oranda ölçeklenir.
+- Kullanıcı maksimumu değiştirince plenum hedefi yeniden hesaplanır; yüz adına bağlı 4.825 sabiti bulunmaz.
+- Kaynak dosya, görünür gövde kapsamı ve yüz eşlemesi kaydedilir. Eksik plenum etiketi sessizce tüm walls bölgesine uygulanmaz.
+- Gerekli geometri eşlemesini yaptıktan sonra plenumun geniş orta kısmı ve swirler bağlantısı yakınından örnekler al; hangi kuralın kazandığını karşılaştır.
+
+7. TESLİMAT
+Gerekli kod değişikliklerini, anlamlı testleri ve kısa Türkçe kullanım açıklamasını tamamla. Geometriyle hesaplanan hedefleri gerçek mesh istatistikleriyle karşılaştıran bir rapor üret. Mevcut otomatik boyut/eğrilik uygulaması zaten doğruysa aynı sistemi yeniden yazma; eksik eşleme, açıklama ve ölçüm kısımlarını tamamla.
+Bu metindeki formüller ve uygulama tercihleri benim gereksinimlerimdir. Aşağıdaki kayıtlı mesh kenar ölçümlerini referans veri olarak kullan. Noktasal hedef boyut alanı doğrudan örneklenmedi; gerçek kenar uzunluğunu hedef alanının birebir değeri olarak sunma. Buradaki 4.825 mm değerini tanımlı profil altında daha ince kontrolün olmadığı bölgenin hedefi olarak ele al.
+
+8. GERÇEK FLUENT MESH ÖLÇÜMLERİ — 19 KASIM 2026 GÜNCELLEMESİ
+Benim kabul ve karşılaştırma talimatım: aşağıdaki gerçek mesh ölçümlerini kullan; hesaplanan aday hedef, oluşturulan üçgen kenarı ve hacim mesh'i sonrası çokgen kenarını ayrı tut.
+
+Kaynak A: C:\Users\hasret\Downloads\FoamMesher\docs\validation\fluent_poly_bl3_20261118\swirler_poly_bl3_workflow_files\TaskObject11.msh.h5
+SHA256: 39afd26dbe8b0743d3a18f3c896646e2691e23f5d82ffd8f7dab06dd2ba11b67
+Bu kayıt hacim üretimi öncesindeki yüzey mesh'ini içerir. Ölçüm zone 26, plenum_wall, yüz ID 5134..7199 üzerinde yapılmıştır: 2.066 üçgen, 1.098 düğüm, 3.164 benzersiz kenar. origin-plenum_wall CAD fasetleri ölçüme katılmamıştır.
+
+Üçgensel yüzey mesh'i — tüm plenum kenarları, mm:
+  Minimum : 1.050472
+  P5      : 1.301982
+  Medyan  : 3.067350
+  Ortalama: 2.851598
+  P95     : 4.801472
+  Maksimum: 5.257848
+
+Bölgesel karşılaştırma (kenar orta noktası koordinatları mm):
+  Bölge                          Kenar   Medyan     P95       Maksimum
+  Silindir, giriş tarafı x<-12      318   4.759830   4.885483   5.158175
+  Silindir, orta -12<=x<=3           685   3.590624   4.739428   5.257848
+  Silindir, halka tarafı x>3        643   3.174829   3.305318   3.659974
+  Düz halka                       1459   1.677677   3.012984   3.373902
+  Silindir/halka ortak kenarları     59   3.193680   3.271166   3.282249
+Bölgeler ölçüm için tanımlanmış koordinat bantlarıdır; mesher kontrol bölgeleri değildir. Ortak kenarlar yalnız ortak kenar grubunda sayılmıştır. Silindirik yüz 1.104, düz halka 962 üçgen içerir.
+
+Hesapla karşılaştırma:
+- R=30 mm ve 18 derece için ham eğrilik hedefi 9.386068 mm; kayıtlı 4.825 mm sınırıyla kırpılmış aday 4.825 mm'dir.
+- Tüm yüzey kenarlarının medyanı bu adayın %63.572'sidir. Giriş tarafındaki medyan 4.759830 mm, adaya yaklaşık %1.351 daha küçüktür. Ortadaki ve halkaya yakın bölgelerdeki daha küçük kenarlar, tek sabit boyut varsayımının uygun olmadığını gösterir.
+- P95=4.801472 mm hedef üst sınırına yakındır. 122/3164 kenar (%3.8559) 4.825 mm'yi aşar; en büyük aşım yaklaşık %8.971'dir. Hiçbir kenar 9.386068 mm ham eğrilik hedefine ulaşmaz.
+- Hedef boyutun sınırlanması ile üretilmiş kenarların kesin sınırlanması farklıdır. Bu referansı taklit ederken length<=h_max koşulunu her kenar için zorunlu kabul testi yapma. Kullanıcı kesin kenar üst sınırı isterse bunu ayrı bir özellik ve düzeltme işlemi olarak uygula.
+- İncelenmiş ayarlar kenar yakınlığı + yüz/kenar eğriliği içerir. Halka ve bağlantı tarafındaki incelmenin ne kadarının kenar yakınlığı, kaynak yayılımı veya üçgen yerleşiminden geldiği bu ölçümle tek başına ayrıştırılamaz; noktasal kaynak alanı ya da kontrollü parametre deneyleri olmadan kesin neden yüzdesi verme.
+
+Kaynak B: C:\Users\hasret\Downloads\FoamMesher\docs\validation\fluent_poly_bl3_20261118\swirler_poly_bl3.msh.h5
+SHA256: ec1ed052774de33c928d9624903837c5376409bcf928f23baec28cd0ff2ef58c
+Hacim mesh'i sonrasındaki plenum duvarı: 1.157 çoğunlukla çokgen yüz, 2.227 düğüm, 3.384 benzersiz kenar.
+  Minimum 0.290490; P5 0.680932; medyan 1.710706; ortalama 1.661011; P95 2.899667; maksimum 4.816071 mm.
+Bu kenarlar ilk üçgensel yüzey mesh'inin kenarları değildir. Medyandaki azalmayı başlangıç boyut fonksiyonunun yanlışlığının kanıtı veya doğrudan yeniden inceltme oranı olarak kullanma; yüz topolojisi değişmiştir. Son duvar düğümlerini tam analitik silindir üstündeymiş gibi sınıflandırma; bu kayıtta katı yarıçap toleransına uymayan düğümler vardır.
+
+Ölçüm yöntemi ve doğrulama:
+HDF5 dosyaları salt okunur açılmış, mm birimi doğrulanmıştır. Her yüzün ardışık düğüm çiftleri ve kapanış çifti alınmış, sırasız düğüm-ID çiftiyle tekilleştirilmiştir. Uzunluk üç boyutlu Öklid kiriş uzunluğudur; yüz köşegenleri ve silindir üzerindeki yay uzunluğu dahil değildir. Yüzdelikler kenar adedi ağırlıklı doğrusal enterpolasyonla hesaplanmıştır; alan ağırlıklı değildir. İki ayrı üçgen kenar çıkarımı aynı sonucu vermiş, 3F=2E_i+E_b kontrolü sağlanmıştır: 6198=6068+130.
+Her iki kayıt _debug_swirler iş akışına aittir; özgün swirler.scdoc ile bit düzeyinde aynı geometri/mesh sonucu olduklarını varsayma. Bunlar kayıtlı Fluent çıktılarından bağımsız ölçümlerdir; mevcut açık oturumda kaydedilmemiş değişikliklerin ölçümü değildir.
+
+Güncellenen teslim şartım:
+İlk olarak kendi mesher'ımızın üçgensel plenum mesh'ini Kaynak A ile, hacim sonrası duvarını Kaynak B ile ayrı karşılaştır. Yüz/kenar sayıları, min/P5/medyan/P95/max ve koordinat bantları için aynı raporu üret. Tam sayısal eşitliği sabitlerle zorlamadan sapmaları açıkla. İş akışı aşamasını, kaynak hash'ini, birimi, kontrol kapsamını ve hedef/gerçek ölçüm ayrımını rapora ekle.

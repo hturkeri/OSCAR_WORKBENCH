@@ -1,0 +1,6 @@
+#!/bin/bash
+set -e
+cd "$(dirname "$0")"
+source ../../../env.sh
+blockMesh > log.mesh 2>&1
+sprayFGMFoam > log.solver 2>&1

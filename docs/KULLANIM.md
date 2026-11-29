@@ -1,0 +1,415 @@
+# MTAG Workbench: Kullanım Kılavuzu
+
+MTAG Workbench, ANSYS Workbench'teki proje şemasına benzer bir arayüzle analiz zincirini yönetir. Zincir şöyledir: persistCAD ile geometri, polyMesher ile ağ, OSCAR / OpenFOAM ile çözüm. Her adım bir **hücre** olarak şemada görünür. Hücreler **sistem** adı verilen bloklarda toplanır ve **bağlantılarla** birbirine bağlanır. Bağlantı yöntemlerinin ayrıntısı için [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesine bakın.
+
+![Ana pencere](shots/01_ana_pencere.png)
+
+Ana pencerede dört bölge vardır:
+
+- **Araç Kutusu** (sol): Sistem şablonları. Şemaya sürükleyerek ya da çift tıklayarak sistem eklersiniz.
+- **Proje Şeması** (orta): Sistemler, hücreler ve bağlantılar. Ayrıca **Parametre Kümesi** ve DOE / Optimizasyon sekmeleri burada açılır.
+- **Özellikler** (sağ): Seçili hücrenin, sistemin veya bağlantının ayarları ve çıktıları.
+- **Mesajlar / İlerleme** (alt): Güncelleme günlüğü ve hücre bazında ilerleme.
+
+---
+
+## 1. Kurulum
+
+**Gereksinimler**
+
+- Windows 10 (hedef platform).
+- Python 3.11 veya üzeri.
+- PySide6 6.5 veya üzeri.
+- Bileşen yazılımları Workbench klasörünün içindeki `bilesenler\` klasöründe gelir (bkz. 1.1 Gömülü bileşenler).
+  Ayrıca kurulması gereken tek şey persistCAD'in çalışma zamanıdır: MSYS2 CLANG64 (`%USERPROFILE%\msys64\clang64\bin`,
+  Qt6 ve OpenCASCADE DLL'leri).
+
+**Kurulum adımları**
+
+1. Proje klasöründeki `install_windows.bat` dosyasını çalıştırın. Gerekli Python paketlerini (PySide6 dahil) kurar.
+   polyMesher arayüzünün ihtiyaç duyduğu PyQt5 ve vtk de aynı ortama kurulur.
+2. Uygulamayı `run_windows.bat` ile başlatın.
+
+Elle kurmak isterseniz:
+
+```
+python -m pip install PySide6
+python run_workbench.py
+```
+
+### 1.1 Gömülü bileşenler
+
+Üç bileşen yazılımı Workbench klasörünün içindedir:
+
+```
+bilesenler\persistcad\bin\       persistcad.exe, persistcad_runner.exe, pc_mkapp.exe, ... (share\ klasörüne göreli bakar)
+bilesenler\polymesher\           polyMesher.exe, gmsh-4.15.dll, polymesher_gui.py, pmgui\, scdoc_cad\ ...
+bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
+```
+
+- Seçenekler'deki varsayılan dizinler bu klasörlerdir. Eski sürümlerin varsayılan dış yolları
+  (`Downloads\designLoop\components\persistcad`, `Downloads\Claude_Mesher_BL`, `Downloads\designLoop\components\solver`)
+  ya da boş değerler kayıtlıysa açılışta otomatik olarak gömülü klasörlere çevrilir. Bilerek seçtiğiniz başka bir yol
+  korunur. **Varsayılana dön** düğmesi gömülü klasörleri yeniden seçer.
+- persistCAD exe'leri MSYS2 CLANG64 DLL'lerine bağlıdır. Workbench çalıştırırken `%USERPROFILE%\msys64\clang64\bin`
+  klasörünü PATH'e ekler. Bu klasör yoksa anlaşılır bir hata verir. Farklı bir konum için Ek seçenekler'e
+  `{"msys_dir": "D:\\msys64"}` yazın.
+- polyMesher arayüzü varsayılan olarak Workbench'in kendi Python ortamında açılır (PyQt5 ve vtk kuruluysa). Bunlar
+  yoksa sırasıyla `bilesenler\polymesher\.venv` ve `Downloads\Claude_Mesher_BL\.venv` denenir. Hiçbiri yoksa
+  `install_windows.bat` dosyasını çalıştırın.
+- FoamStudio, OSCAR'ın kendi ortamı yoksa Workbench ortamında açılır (PySide6, vtk ve pyvista kuruluysa).
+- Bileşenleri özgün klasörlerinden yenilemek için `bilesenler\bilesenleri_guncelle.bat` dosyasını kullanın (bkz.
+  `bilesenler\OKUBENI.md`).
+
+---
+
+## 2. Seçenekler
+
+**Araçlar ▸ Seçenekler…** menüsünde bileşen araçlarının yollarını ve çalışma seçeneklerini ayarlarsınız. **Varsayılana dön** düğmesi bu alanları ilk değerlerine (gömülü bileşen klasörlerine) döndürür.
+
+| Alan | Varsayılan | Açıklama |
+|---|---|---|
+| persistCAD dizini | `bilesenler\persistcad` | Exe'ler önce `bin\`, sonra eski düzendeki `build-clang64\bin\` altında aranır. |
+| polyMesher dizini | `bilesenler\polymesher` | `polyMesher.exe` ve `polymesher_gui.py` bu dizindedir. |
+| OSCAR / FoamStudio dizini | `bilesenler\oscar` | `GUI\run_foamstudio.py` ve `openfoam\bin` bu dizindedir. |
+| polyMesher arayüzü Python | Boş (otomatik) | Boşsa Workbench ortamı (PyQt5 ve vtk), sonra `.venv` klasörleri denenir. |
+| FoamStudio Python | `python` | FoamStudio'yu çalıştıran Python. |
+| İşlemci sayısı | 1 | Çözücü için paralel işlemci sayısı. |
+| Tasarım noktası dosyalarını sakla | Açık | Kapalıyken, saklanmayan tasarım noktalarının dosyaları silinir. |
+| `foam_root` | Boş | Boşsa sırasıyla `<solver_dir>\openfoam`, `<solver_dir>\runtime\windows` ve `<solver_dir>\..\openfoam` aranır. Ortam değişkeni `FOAMSTUDIO_FOAM_ROOT` de kullanılır. |
+| `paraview_exe` | Boş | Boşsa PATH'teki `paraview` aranır. |
+| Ek seçenekler (JSON) | `{}` | Motorlara özgü ek ayarlar. |
+
+Dikkat: `foam_root` ve `paraview_exe` alanları etiketsiz, anahtar adlarıyla görünür.
+
+**Ayar dosyası.** Windows'ta `%APPDATA%\MTAGWorkbench\settings.json` kullanılır. `MTAGWB_SETTINGS` ortam değişkeni başka bir dosya gösterebilir. Dosya okunamazsa varsayılanlar kullanılır.
+
+**Birimler menüsü.** SI, SI-mm (varsayılan), Metrik ve ABD birimleri yalnızca görüntü tercihidir. Hesaplar ve kayıtlı değerler değişmez.
+
+---
+
+## 3. İlk proje: adım adım
+
+Bu örnek bir boru akışı analizini baştan sona anlatır.
+
+1. **Dosya ▸ Yeni** (Ctrl+N) ile yeni proje açın.
+2. Araç Kutusu'nda **Analiz Sistemleri ▸ Akış Analizi (OSCAR)** öğesini şemaya sürükleyin. Sistem A oluşur: A1 Geometri, A2 Ağ, A3 Kurulum, A4 Çözüm, A5 Sonuçlar.
+3. **Geometri (A1)** hücresine çift tıklayın. Hücrenin henüz belgesi yoksa hücre dizininde boş bir `geometri.pcad` oluşturulur ve persistCAD onunla açılır. Elinizdeki bir `.pcad` dosyasını kullanmak için A1'e sağ tıklayıp **Geometri İçe Aktar (.pcad)…** seçin (bkz. 3.1).
+4. Modeli persistCAD'de oluşturun ya da düzenleyin ve **Ctrl+S** (ya da **designLoop için kaydet**) ile kaydedin. Ardından pencereyi kapatın. Kaydettiyseniz Geometri hücresi arka planda otomatik güncellenir. Yeni STEP ve adlandırılmış seçimler Ağ hücresine geçer.
+5. Geometride tanımlı **adlandırılmış seçimler** (yüzler) ağ aşamasında yama olarak kullanılır. Yüz adları birbirinin alt dizesi olmamalıdır. Örneğin `inlet` ve `inlet2` çakışır. Eşleşme alt dizeyle yapılır ve çakışmada günlüğe uyarı düşer.
+6. **Ağ (A2)** hücresine çift tıklayın (ya da sağ tıklayıp **Düzenle…** seçin). Geometri güncel değilse önce o güncellenir. Ardından gömülü polyMesher arayüzü geometri, yamalar ve hücre ayarlarıyla dolu olarak açılır. Yama tiplerini ve ağ ayarlarını yapın. Kapatmadan önce mutlaka **Projeyi kaydet** düğmesine basın. Kayıt yapılmadan kapatılırsa ayarlar alınmaz.
+7. **Kurulum (A3)** hücresine sağ tıklayıp **Düzenle…** seçin. FoamStudio açılır. Sınır koşullarını ve çözücü ayarlarını girin, kaydedin ve pencereyi kapatın.
+8. **Araçlar ▸ Proje Güncelle** (F5) ile güncel olmayan tüm hücreleri çalıştırın. İlerleme panelinden ve Mesajlar sekmesinden takip edebilirsiniz.
+9. Çözüm bittikten sonra **Sonuçlar (A5)** hücresine çift tıklayın ya da sağ tık ▸ **Sonuçları Görüntüle** seçin.
+10. **Dosya ▸ Kaydet** (Ctrl+S) ile projeyi kaydedin.
+
+### 3.1 Geometri hücresi
+
+ANSYS Workbench'te olduğu gibi geometri projeye aittir:
+
+- **Çift tık, belge yok:** hücre dizininde (`<proje>_files\dp0\<SİSTEM>\geometry\geometri.pcad`) boş bir persistCAD
+  belgesi oluşturulur ve persistCAD bu dosyayla açılır. Dosya seçme penceresi açılmaz.
+- **Geometri İçe Aktar (.pcad)… (sağ tık):** seçtiğiniz dosya hücre dizinine **kopyalanır** ve hücrenin belgesi olur.
+  Özgün dosyanız hiçbir zaman değiştirilmez.
+- **Dosya Konumunu Aç (sağ tık):** belgenin bulunduğu klasörü Gezgin'de açar.
+- **Kaydetme algılama:** persistCAD kapandığında `.pcad` dosyasının değiştirilme zamanına ve boyutuna bakılır.
+  **designLoop için kaydet** de algılanır. Kaydettiyseniz parametre listesi yenilenir. Açığa çıkarılmış parametrelerin
+  değeri belgedeki yeni değere eşitlenir. Geometri hücresi otomatik güncellenir (persistCAD ile STEP ve
+  adlandırılmış seçimler üretilir). Mesajlar panelinde "otomatik güncelleniyor" satırı görünür. Ağ hücresi "güncelleme
+  gerekli" olur ve sonraki açılışta yeni geometriyi alır. Kaydetmeden kapatırsanız hiçbir şey değişmez.
+- persistCAD açıkken ikinci çift tık yeni pencere açmaz ("zaten açık"). Bir güncelleme sürerken persistCAD'i
+  kapatırsanız sonuç güncelleme bitince alınır.
+- Belge yolu projede `@files/...` biçiminde, yani proje klasörüne göreli saklanır. Belge **Arşivle** (.wbpz) ile
+  oluşturulan arşive girer. **Sıfırla** hücre dizinini ve belgeyi siler.
+- Geometri hücresi bir Dış Veri hücresinden besleniyorsa (STEP / SCDOC) çift tık kaynağı ilişkili uygulamada açar.
+
+Sonuçlar hücresinin **viewer** ayarı görüntüleyiciyi belirler. Varsayılan `foamstudio`dur. `paraview` yazılırsa ParaView açılır. ParaView bulunamazsa FoamStudio açılır.
+
+### 3.2 Tasarım Araçları: Swirler Designer
+
+Araç Kutusu'ndaki **Tasarım Araçları** bölümü bileşen tasarım yazılımlarını içerir. İlki **Swirler Designer**'dır
+(radyal–radyal swirler; `bilesenler\swirler`). Swirler Designer şemaya sürüklenmezse Workbench her zamanki gibi
+çalışır. Sürüklenip bir Geometri hücresine bağlanırsa geometri ve parametreler Swirler Designer'dan gelir.
+
+![Swirler Designer bırakma](shots/swirler_designer_birakma.png)
+
+**Bağlama yolları**
+
+- Swirler Designer'ı bir Akış Analizi sisteminin **Geometri** hücresinin üzerine bırakın. Hücre yeşil
+  "Swirler'dan al" bölgesiyle vurgulanır. Swirler sistemi solda oluşur ve Geometri hücresine veri aktarımı okuyla
+  bağlanır.
+- Boş alana bırakırsanız (ya da çift tıklarsanız) bağımsız bir Swirler sistemi oluşur. Swirler Tasarımı hücresine
+  sağ tıklayıp **Yeni Sisteme Veri Aktar ▸ Akış Analizi (OSCAR)** seçerseniz zincir kurulur.
+- Geometri hücresinde sağ tık ▸ **Yeniden Veri Al ▸ Swirler Designer** da aynı bağlantıyı kurar.
+- Swirler Tasarımı yalnız Geometri hücrelerine bağlanır. Bağlantıyı silerseniz Geometri hücresi eski davranışına
+  döner (kendi `.pcad` belgesi varsa onu kullanır, yoksa "?").
+
+![Swirler Designer şeması](shots/swirler_designer_sema.png)
+
+**Swirler Tasarımı hücresi**
+
+- Hücre oluşturulunca dizininde `swirler.json` (ön ayar 0) yazılır. **Yayınlanan parametreler** Parametre
+  Kümesi'ne otomatik açılır: başlıca tasarım değişkenleri, çalışma noktası ve tüm **isterler** (geometrik zarf:
+  en büyük dış çap/uzunluk, en küçük boğaz çapı, cidar, geçit; çalışma zarfı: tasarım debisi ± tolerans, en büyük
+  basınç düşümü, swirl sayısı aralığı, primer hava payı). İsterlerin adı **"İster: "** ile başlar. Ölçülen değerler
+  (`D_max`, `m_t`, `S_mw`…) ve ister **payları** (`req_*_margin`, sağlanıyorsa ≥ 0) çıktı parametresidir. Paylar DX'te
+  kısıt olarak kullanılabilir.
+- Başka parametreleri yayınlamak/kaldırmak için sağ tık ▸ **Parametreleri Yönet…**. Kaldırdıklarınızı geri almak
+  için sağ tık ▸ **Varsayılan Parametreleri Yayınla**. Ön ayar değiştirmek için sağ tık ▸ **Ön Ayar Uygula**.
+- **Swirler Tasarımı hücresine çift tık** Swirler Designer'ı açar. Pencere başlığında
+  "— Workbench: <hücre>" görünür. **Workbench'e Kaydet (Ctrl+S)** ile kaydettiğinizde Workbench değişikliği
+  pencere açıkken bile alır. Hücre ayarları yenilenir, yayınlanan girdilerin geçerli (DP0) değerleri eşitlenir.
+  Swirler hücresi "güncelleme gerekli" (⚡), Geometri ve aşağısı "yenileme gerekli" (↻) olur. **Proje Güncelle**
+  hepsini çalıştırır.
+- Swirler bir Akış Analizi (OSCAR) sistemine bağlıysa **akış alanı** (`swirler_cfd.step`) Geometri hücresine
+  geometri olarak gönderilir. **Geometri hücresine çift tık** bu akış alanını persistCAD'de açar (güncel değilse
+  önce Swirler ve Geometri güncellenir). Geometri persistCAD'de yalnızca görüntülenir; tasarımı değiştirmek için
+  Swirler Designer'ı kullanın (Geometri'de sağ tık ▸ **Swirler Designer'ı Aç**).
+- Güncelleme `wb_bridge.py build` çalıştırır (Parametre Kümesi değerleri `--set` ile). Çıktı:
+  `<hücre>\build\swirler_cfd.step` (CFD akış alanı; yüz adları OpenFOAM yama adları `inlet`, `outlet`,
+  `wall_swirler`, `wall_plenum`, `wall_chamber`, `wall_nozzle`…), `swirler_hardware.step`, `results.json`.
+  **Geometrik hata** varsa CAD üretilmez ve hücre ✗ olur (ileti = ilk hata). **İster ihlali** hata değildir: hücre
+  güncel olur, iletide ve Mesajlar'da "UYARI: ister sağlanmadı" yazar.
+- **Özellikler** panelinde ön ayar, belge, yayınlanan parametreler (isterler turuncu) ve **Son build özeti**
+  (hatalar, uyarılar, her ister için değer / sınır / pay ✓✗) görünür.
+
+**Geometri hücresi (Swirler'a bağlıyken)**
+
+- Kendi `.pcad` belgesini üretmez. Swirler'in CFD STEP'ini olduğu gibi alır. persistCAD gerekmez.
+- İsimli seçimler STEP yüz adlarından gelir. Ağ hücresi yamaları bunlardan kurar. STEP adlarıyla eşlenemeyen
+  (analitik olmayan venturi/kanat yüzleri) yüzler `wall_swirler` yamasına katılır.
+- Sağ tık ▸ **persistCAD'de Görüntüle**: STEP salt görüntüleme için persistCAD'de açılır ("bağlı gövde" olarak).
+
+**Tasarım noktaları:** Her DP kendi dizininde (`dpN\SWRL\swirler_design\build`) ayrı build çalıştırır. Swirler
+parametreleri DOE ve Doğrudan Optimizasyon'da diğer parametreler gibi kullanılır.
+
+![Swirler parametreleri](shots/swirler_designer_parametreler.png)
+
+**Kurulum:** `install_windows.bat` `requirements-swirler.txt`'i (cadquery-ocp, matplotlib, PyQt5, vtk, numpy)
+Workbench ortamına kurar. Kurulum başarısız olsa da Workbench açılır. Yalnız Swirler hücresi "bileşen eksik" (!)
+uyarısı verir. Yorumlayıcı sırası: Seçenekler ▸ Swirler Designer Python > Workbench ortamı (OCP varsa) >
+`bilesenler\swirler\.venv`. Örnek betik: `ornekler\swirler_designer\olustur.py`.
+
+### 3.3 Tasarım Araçları: İsterler
+
+Tasarım isterleri (en büyük dış çap, tasarım debisi aralığı, swirl sayısı aralığı …) Workbench'te ayrı bir
+**İsterler** hücresinde tutulur. Her isterin kimliği (`IST-001` …), kaynağı ve gerekçesi kayıtlıdır. Bağlı tasarım
+aracı (şimdilik Swirler Designer) isterleri buradan alır, araç içinde salt okunur gösterir ve canlı kontrol eder;
+optimizasyon kısıtları isterlerden kurulur. İsterler hücresi yoksa her şey önceki gibidir (isterler Swirler
+Designer'dan / Parametre Kümesi'nden girilir). Sözleşme: [ISTERLER.md](ISTERLER.md).
+
+![İsterler şeması](shots/isterler_sema.png)
+
+**Bağlama**
+
+- Araç Kutusu ▸ **Tasarım Araçları ▸ İsterler**'i bir **Swirler Tasarımı** hücresinin üzerine sürükleyip bırakın
+  (hücrede "İsterleri bağla" bölgesi). Boş alana bırakırsanız bağımsız bir İsterler sistemi olur; sonra İsterler
+  hücresinden Swirler hücresine sürükleyerek bağlayabilirsiniz.
+- Ya da Swirler Tasarımı'nda sağ tık ▸ **İsterler Bağla ▸ Yeni İsterler** / var olan bir İsterler hücresi.
+- Bağlantı **kesik turuncu** çizgidir (veri değil ister akışı). Bir İsterler hücresi birden çok aracı besleyebilir;
+  bir araç en çok bir İsterler hücresinden beslenir.
+- Yeni İsterler hücresi bağlandığı aracın mevcut ister değerleriyle dolar (Swirler'da 9 ister). Swirler'ın kendi
+  `İster: …` girdi parametreleri Parametre Kümesi'nden kalkar; ölçüm, pay (`req_*_margin`) ve `_ok` çıktıları
+  aynen kalır. Bağlantıyı silerseniz Swirler'ın ister girdileri geri yayınlanır (aracın kendi değerleriyle).
+
+**İster sınırları = parametreler.** Her etkin isterin sınırı İsterler hücresine ait bir girdi parametresidir:
+`IST-001 En büyük dış çap ≤`, `IST-003 En küçük cidar ≥`, aralıkta `… alt` ve `… üst`. Bu yüzden DP'ye özgü ister
+değeri verebilirsiniz (ör. DP2'de dış çap ≤ 35 mm). İster sınırları tasarım değişkeni değildir: DOE ve optimizasyon
+değişken listelerinde varsayılan gizlidir, **İster sınırlarını da göster** ile görünür. Güncellemede geçerli DP'nin
+sınırları Swirler build'ine `--set req_*=…`, `req_*_on=…` ile gider. Tasarım debisi tabloda aralık
+[alt, üst] olarak tutulur ve araca `req_mdot = (alt+üst)/2`, `req_mdot_tol = (üst−alt)/(alt+üst)·100` olarak verilir.
+İsterler değişince bağlı araç "güncelleme gerekiyor" (⚡) olur.
+
+**Düzenleyici (çift tık İsterler)** — merkezde "İsterler (Cn)" sekmesi:
+
+![İsterler düzenleyici](shots/isterler_duzenleyici.png)
+
+- Sütunlar: Kimlik, Tanım, **Nicelik** (bağlı araçların ister kataloğundan açılır liste; serbest giriş de olur),
+  Tür (≤ en çok / ≥ en az / aralık), Sınır, Alt, Üst, Birim, Etkin, Kaynak, Gerekçe, Not | Durum, Değer, Pay.
+- **Satır Ekle / Sil / Çoğalt**, **Geri Al / İleri Al** (projenin geri al yığını; her düzenleme bir adım).
+- **İçe Aktar / Dışa Aktar**: CSV (`;` ayraçlı, Excel uyumlu) ve Excel `.xlsx` (openpyxl kuruluysa; değilse
+  yalnız CSV). Başlıklar tablodakilerle aynıdır.
+- Katalogda olmayan nicelik (ör. henüz olmayan bir aracın ölçeceği "Donanım kütlesi") tutulur ama gri/italik
+  "bu araçta ölçülmüyor" olarak işaretlenir ve araca gönderilmez.
+- Durum sütunu son güncellemeden: ✓ yeşil (pay ≥ 0), ✗ turuncu (sağlanmıyor), — gri (ölçülmedi).
+
+**Sağlanma durumu.** Her güncellemede (bağlı araç güncellenince de) İsterler hücresi her ister için ölçülen değeri,
+sınırı, payı ve ✓/✗/— durumunu toplar. Tümü sağlanıyorsa hücre güncel ✓; ihlal varsa yine güncel ✓ ama iletide
+"UYARI: 1/9 ister sağlanmadı (IST-001)" yazar ve şemada turuncu `1/9 ✗` rozeti görünür (ihlal hücreyi başarısız
+yapmaz). Çıktı parametreleri: **İsterler sağlanan**, **İsterler ihlal**. Sağ tık ▸ **Uygunluk Raporu…** hücre
+dizinine `uygunluk.html` ve `uygunluk.csv` yazar (kimlik, tanım, kaynak, gerekçe, sınır, değer, pay, durum, araç,
+DP, tarih; DP0 ve güncellenmiş diğer DP'ler).
+
+**Optimizasyon.** Proje İsterler hücresi içeriyorsa Doğrudan Optimizasyon ayarlarında **İsterleri kısıt olarak
+ekle** (varsayılan açık) görünür. Çalışma başında her etkin ve ölçülen ister için `pay ≥ 0` kısıtı (Swirler'ın
+`<ister>_margin` çıktısı; gerekirse otomatik yayınlanır) kurulur. Elle eklediğiniz kısıtlar korunur, aynı
+parametre/işleçteki kısıtlar birleşir. İzleme ekranının problem kartında "İsterler: 9 kısıt (IST-001, …)" ve her
+kısıt satırında ister kimliği görünür; isteri ihlal eden değerlendirmeler "uygunsuz" sayılır.
+
+![İsterler optimizasyon kartı](shots/isterler_opt_kart.png)
+
+**Swirler Designer'da (çift tık Swirler Tasarımı).** İsterler bağlıysa araç `--wb-requirements <hücre>\wb_requirements.json`
+ile açılır: İsterler grubu salt okunurdur, başlığında "Workbench'ten — İsterler (C1)", ipuçlarında ister kimliği
+yazar; canlı kontrol çalışır. "Workbench'e Kaydet" isterleri değiştirmez (kaydedilen dosyadaki `req_*` değerleri
+yok sayılır).
+
+**Betik.** `wb.set_requirement('C1', 'IST-001', sinir=48.0, kaynak='rev B')`, `wb.add_requirement('C1', ...)`,
+`wb.remove_requirement('C1', 'IST-004')`, `wb.set_requirements('C1', [...])`, `wb.requirements('C1')`,
+`wb.requirements_report('C1')`. Kaydet / aç / `.wbpz` arşivi isterleri, kataloğu ve durumları taşır.
+
+---
+
+## 4. Hücre durum simgeleri
+
+Her hücrenin satırında bir simge bulunur. Durum, hücre ile üst hücreler arasındaki bağımlılığa göre değişir.
+
+| Simge | Durum (arayüzdeki metin) | Anlamı | Ne yapılmalı |
+|---|---|---|---|
+| Yeşil onay | Güncel | Hücre girdileriyle tutarlı ve hesaplanmış. | Bir şey yapmanız gerekmez. |
+| Sarı şimşek | Güncelleme gerekiyor | Hücrenin ayarı ya da girdisi değişti. Yeniden hesap gerekir. | Proje Güncelle (F5) ya da hücrenin **Güncelle** komutu. |
+| Mavi iki ok | Yenileme gerekiyor | Üst hücrenin verisi değişti. Yalnız veri aktarımı gerekir. | Projeyi Yenile (F6) ya da **Yenile**. |
+| Mavi soru işareti | Giriş verisi yok | Hücrenin girdisi yok. Üst hücre bağlı değil ya da kök hücrede dosya seçilmemiş. | Üst hücreyi bağlayın ya da kök hücreye dosya seçin. |
+| Sarı üçgen, siyah ünlem | Dikkat gerekiyor | Motor eksik bir ayar bildirdi. | Hücreyi **Düzenle…** ile tamamlayın. Mesajlar'daki açıklamaya bakın. |
+| Kırmızı daire, beyaz çarpı | Güncelleme başarısız | Son güncelleme hata verdi. Varsa önceki çıktı korunur. | Mesajlar'daki hatayı okuyun, düzeltip güncelleyin. |
+| Gri daire, turuncu duraklatma | Kesildi | Güncelleme durduruldu ya da uygulama kapanırken yarıda kaldı. | Güncelle. |
+| Sarı kum saati | Kuyrukta / çalışıyor | Hücre sırada bekliyor ya da şu anda çalışıyor. | Bekleyin. Gerekirse **Durdur**. |
+
+Tasarım noktası tablosundaki durumlar: **Güncel**, **Güncellenmeli**, **Başarısız**, **Çalışıyor**, **Kesildi**.
+
+Dikkat: Uygulama yeniden açıldığında yarıda kalmış hücreler **Kesildi** olur.
+
+---
+
+## 5. Parametreler ve tasarım noktaları
+
+Parametre açmanın, türetilmiş parametre eklemenin ve tasarım noktası tablosunu kullanmanın adımları [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesinde Yöntem 7 ve 8'de anlatılmıştır. Kısa özet:
+
+- Parametreler hücre sağ tık menüsündeki **Parametreleri Yönet…** ile açılır. Açılan parametreler P1, P2... numarasını alır.
+- Girdi parametreleri değiştirilebilir. Değişiklik geçerli nokta DP0'ı etkiler.
+- Tasarım noktaları (DP1, DP2...) farklı değerlerle aynı şemayı çalıştırır. Her noktanın dosyaları `proje_files\dpN\` altında tutulur.
+- **Tüm Tasarım Noktalarını Güncelle** tüm noktaları hesaplar. Proje Güncelle bunları hesaplamaz.
+
+---
+
+## 6. DOE ve Doğrudan Optimizasyon
+
+Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.
+
+**Deney Tasarımı (DOE)**
+
+1. Hücreye çift tıklayın. DOE sekmesi açılır.
+2. Hangi girdi parametrelerinin aralıkta değişeceğini **Dahil** kutusuyla seçin. Alt ve üst sınırları ve seviyeyi girin.
+3. Yöntemi seçin: **Tam faktöriyel**, **Latin hiperküp (LHS)** ya da **Merkez-kompozit (CCD)**.
+4. Örnek sayısı (LHS), seviye (tam faktöriyel) ve tohum alanlarını doldurun.
+5. **Ayarları Uygula**, ardından **Noktaları Üret** ile tasarım noktalarını oluşturun. Üretilen nokta sayısı alanda görünür.
+6. **DOE'yi Güncelle** ile noktaları hesaplayın. Sonuçlar tabloda çıktı sütunlarında görünür.
+
+**Doğrudan Optimizasyon**
+
+1. Hücreye çift tıklayın. Optimizasyon sekmesi açılır.
+2. **Amaç** parametresini ve **Hedef**i (En küçükle / En büyükle) seçin.
+3. Yöntemi seçin: **Nelder–Mead**, **Nelder–Mead (yerleşik)** ya da **Tarama (ızgara)**.
+4. **En çok değerlendirme** (varsayılan 60), **Tolerans** (varsayılan 0,0001) ve **Tarama seviyesi** alanlarını ayarlayın.
+5. Tasarım değişkenlerini **Dahil** kutusuyla seçin ve sınırlarını, başlangıç değerlerini girin. Gerekirse **Kısıt Ekle** ile kısıt tanımlayın. İşleç `<=`, `>=` ya da `==` olabilir.
+6. **Ayarları Uygula**, ardından **Çalıştır** ile başlatın. **Durdur** çalışmayı keser.
+
+Değerlendirmeler geçici olarak hesaplanır ve saklanmaz. **En iyi noktayı DP tablosuna ekle** kutusu işaretliyse en iyi nokta tasarım noktası olarak eklenir. Yakınsama grafiği ve değerlendirme geçmişi aynı sekmededir.
+
+---
+
+## 7. Betik ve batch çalıştırma
+
+Şemada yapılan her işlem bir Python satırı olarak günlüğe yazılır. Bu günlük betik olarak yeniden çalıştırılabilir.
+
+**Arayüzden**
+
+- **Araçlar ▸ Günlüğü Kaydet…**: Günlüğü `.py` dosyasına kaydeder.
+- **Araçlar ▸ Betik Çalıştır…**: Bir betiği arayüz içinde çalıştırır.
+- Proje kaydedildiğinde günlük `<proje>_files\journal.py` olarak da yazılır.
+
+**Komut satırından (GUI'siz)**
+
+```
+python run_workbench.py -B -R betik.py proje.wbpj
+```
+
+- `-B` batch kipidir. `-R betik.py` zorunludur. Eksikse program çıkış kodu 2 ile sonlanır.
+- `proje.wbpj` isteğe bağlıdır. Verilmezse boş proje ile çalışılır.
+- Çıkış kodu 0 başarı, 1 hata demektir.
+- `--fake` eklenirse sahte motorlar kullanılır (Bölüm 10).
+
+**Betik ad alanı.** Betikte şu adlar tanımlıdır: `wb` (proje), `project`, `updater`, `update_project()`, `update_cell(uid)`, `update_system(sid)`, `refresh_project()`, `update_design_points(names)`, `set_parameter(pid, value)`, `save(path)`, `archive(path)`, `run_doe(uid)`, `run_optimization(uid)`, `CellType`, `CellState`.
+
+**Örnek betik** (`ornek.py`): Boru akışında çap taraması için bir DOE.
+
+```python
+# ornek.py: boru akışında çap taraması
+wb.add_system('fluid_flow', pos=(40, 40))                 # A1..A5
+wb.set_cell_settings('A1', {'pcad': r'D:\modeller\boru.pcad'})
+wb.expose_parameter('A1', 'D', 'Çap D', 50, 'mm')         # P1; 'D' persistCAD modelindeki parametre adıdır
+wb.add_system('doe', pos=(40, 400))                       # B1: DOE, Parametre Kümesi'ne dx bağlı
+wb.set_cell_settings('B1', {
+    'method': 'lhs', 'ranges': {'P1': [40, 60]}, 'samples': 5,
+    'seed': 0, 'replace': True, 'run': True})
+update_project()                                          # A sistemi (DOE hariç)
+run_doe('B1')                                             # DOE'yi çalıştır
+save(r'D:\calismalar\boru_doe.wbpj')
+```
+
+Anahtar adları (`D`, `P1`) örnektir. Gerçek adlar kullandığınız persistCAD modeline göre değişir. Betik `--fake` ile önce sahte motorlarda denenebilir.
+
+---
+
+## 8. Proje dosya düzeni
+
+Bir proje iki parçadan oluşur:
+
+```
+boru.wbpj                  proje dosyası (JSON, "format": "mtag-workbench/1")
+boru_files\
+  dp0\                     geçerli tasarım noktasının hücre dizinleri
+    FFF\geometry\          sistem dizini (FFF) ve hücre tipi
+    FFF\mesh\
+    FFF-1\setup\           aynı şablondan ikinci sistem: FFF-1
+  dp1\ ...                 tasarım noktaları (saklanıyorsa)
+  user_files\              kullanıcı dosyaları
+  journal.py               işlem günlüğü
+```
+
+- Proje dosyası ve `_files` klasörü birlikte taşınmalıdır. Yalnızca `.wbpj` taşınırsa hücre sonuçları eksik kalır.
+- **Farklı Kaydet** `_files` klasörünü yeni konuma kopyalar.
+- Kaydedilmemiş proje geçici bir klasörde çalışır. Kaydettiğinizde bu dosyalar proje klasörüne kopyalanır.
+- Büyük veriler (STEP, ağ, vaka dizini) ilgili hücre klasöründe tutulur. Proje dosyası yalnızca ayarları ve bağlantıları içerir.
+- **Dosya ▸ Arşivle…** projeyi `.wbpz` (zip: `.wbpj` ve `_files`) olarak paketler.
+
+---
+
+## 9. Sorun giderme
+
+| Belirti | Olası neden ve çözüm |
+|---|---|
+| Geometri düzenlemesi sonuca yansımadı. | persistCAD'de **designLoop için kaydet** yapılmadan pencere kapatılmıştır. Kaydedip yeniden kapatın. |
+| Ağ ayarları alınmadı. | polyMesher'de **Projeyi kaydet** yapılmamıştır. Kaydedip GUI'yi kapatın. |
+| Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
+| `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
+| Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve `mapFields` hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
+| Alan görüntüleri beklenenden farklı. | FoamStudio yama alanlarını pyvista yerine `pmgui.foam_binary` modülüyle okur. Görüntü farkı fark ederseniz not edin. |
+| Hücre "motor bulunamadı" ya da araç bulunamadı diyor. | Seçenekler'deki dizinleri ve Python yollarını kontrol edin. `foam_root` boşsa OpenFOAM çalışma zamanı üç klasörde aranır. |
+| Güncelleme sürerken şema değiştirilemiyor. | Güncelleme bitene kadar bekleyin ya da **Durdur** kullanın. |
+| Hücre "Kesildi" durumunda. | Önceki oturumda yarıda kalmıştır. **Güncelle** ile yeniden çalıştırın. |
+| DOE ya da Optimizasyon Proje Güncelle ile çalışmıyor. | Bu hücreler Proje Güncelle'ye dahil değildir. Kendi **DOE'yi Güncelle** ya da **Çalıştır** düğmesini kullanın. |
+| Hata ayrıntısı nerede? | Mesajlar paneli: her satırın **Kaynak** sütunu hücreyi gösterir. Yalnız uyarı/hata filtresi ve **Mesajları Kaydet…** (Araçlar menüsü) kullanılabilir. |
+
+---
+
+## 10. Sahte motor kipi ile deneme
+
+Bileşen araçları kurulu değilse ya da uygulamayı denemek istiyorsanız sahte motor kipini kullanın. Bu kipte persistCAD, polyMesher ve OSCAR yerine kısa formüllerle hesap yapan sahte motorlar çalışır (ör. hacim, hücre sayısı, basınç düşümü). Şemadaki bağlantılar, durumlar, parametreler ve tasarım noktaları gerçek kipteki gibi davranır.
+
+- GUI ile: `python run_workbench.py --fake`
+- Ortam değişkeniyle: `MTAGWB_FAKE_ENGINES=1`
+- Batch ile: `python run_workbench.py -B -R ornek.py --fake`
+- Her güncellemeye gecikme eklemek için: `MTAGWB_FAKE_DELAY=<saniye>` (gecikme iptal edilebilir)
+- Sahte motorlarda hata üretmek için `workbench\engines\fake.py` içindeki `fail` ayarına bakın.
+
+Geliştiriciler için: Test paketi Linux'ta `QT_QPA_PLATFORM=offscreen` ile çalışır.

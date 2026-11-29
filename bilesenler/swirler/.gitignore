@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Üretilen çıktılar
+swirler_out/
+*.step
+*.stp
+*.iges
+*.igs
+*.brep
+*.stl
+*.dxf
+kurulum_test_sonucu.txt
+
+# Yerel notlar ve arşivler
+claude_sohbet_gecmisi.txt
+*.zip

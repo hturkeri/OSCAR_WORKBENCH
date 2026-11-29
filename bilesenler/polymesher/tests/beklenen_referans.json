@@ -1,0 +1,22 @@
+{
+ "aciklama": "BL_SARTNAME.txt bölüm 12 ve 15'teki sahibin ölçülmüş referans sayıları (yalnız karşılaştırma/test için; araçlara gömülmez)",
+ "bl_mesh": {
+  "dosya": "/home/claude/pm/ref/fluent_poly_bl3_20261118/swirler_poly_bl3.msh.h5",
+  "sha256": "ec1ed052774de33c928d9624903837c5376409bcf928f23baec28cd0ff2ef58c",
+  "N": 3, "r": 1.2,
+  "yamalar": {
+   "plenum_wall":  {"taninan": 983,   "toplam": 1157,  "d": [0.593023689, 0.692454025, 0.800453453], "oran": [1.182572521, 1.175949745], "toplam_mm": 2.098465566, "min_izdusum": 0.209809067, "ucuncu_taninmayan": 174,  "konum3": 0.064547337},
+   "chamber_wall": {"taninan": 5026,  "toplam": 5198,  "d": [0.851994207, 1.012193611, 1.178907504], "oran": [1.197484711, 1.196943790], "toplam_mm": 3.058472887, "min_izdusum": 0.055575423, "ucuncu_taninmayan": 172,  "konum3": 0.048770450},
+   "swirler_wall": {"taninan": 28360, "toplam": 31279, "d": [0.074366141, 0.089234275, 0.107861240], "oran": [1.203644659, 1.200838844], "toplam_mm": 0.270935626, "min_izdusum": 0.010249894, "ucuncu_taninmayan": 2919, "konum3": 0.060939649}
+  }
+ },
+ "lb": {
+  "dosya": "/home/claude/pm/ref/fluent_poly_bl3_20261118/swirler_poly_bl3_workflow_files/TaskObject11.msh.h5",
+  "sha256": "39afd26dbe8b0743d3a18f3c896646e2691e23f5d82ffd8f7dab06dd2ba11b67",
+  "secim": "plenum silindiri, -12 <= x <= 3 mm, bölge sınırında olmayan, en az 5 komşu üçgenli düğümler",
+  "dugum_sayisi": 247,
+  "A1": 5.294117647058823,
+  "L_b": {"min": 2.656499200, "p5": 2.948084761, "medyan": 3.485594580, "p95": 4.545626667, "maks": 4.988794892},
+  "h_istenen": {"min": 0.501783182, "p5": 0.556860455, "medyan": 0.658390087, "p95": 0.858618370, "maks": 0.942327924}
+ }
+}

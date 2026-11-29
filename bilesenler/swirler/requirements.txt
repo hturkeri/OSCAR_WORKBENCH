@@ -1,0 +1,6 @@
+# Python 3.10 – 3.13 (64-bit)
+cadquery-ocp>=7.7    # OpenCASCADE Python bağlamaları (OCP). 7.9.3 ve 8.0.1 ile test edildi
+vtk>=9.2
+PyQt5>=5.15
+numpy>=1.23
+matplotlib>=3.6

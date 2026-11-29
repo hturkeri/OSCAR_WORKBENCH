@@ -1,0 +1,12 @@
+FoamFile { version 2.0; format ascii; class dictionary; object fgmCarrierThermo; }
+mechanismGasConstant 8314.46261815324;
+species (CH3OH N2); tableFields ("Y_CH3OH" "Y_N2");
+Zweights (1 0); Cweights (0 0); compatibleVapors (CH3OH);
+CH3OH { specie { molWeight 32.042; }
+thermodynamics { Tlow 200; Thigh 3000; Tcommon 1000;
+lowCpCoeffs (3.8537668002790277 0 0 0 0 0 0); highCpCoeffs (3.8537668002790277 0 0 0 0 0 0); }
+transport { As 1e-6; Ts 100; } }
+N2 { specie { molWeight 28.0134; }
+thermodynamics { Tlow 200; Thigh 3000; Tcommon 1000;
+lowCpCoeffs (3.369237590753902 0 0 0 0 0 0); highCpCoeffs (3.369237590753902 0 0 0 0 0 0); }
+transport { As 1e-6; Ts 100; } }

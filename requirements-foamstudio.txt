@@ -1,0 +1,7 @@
+# OSCAR FoamStudio arayuzunu (Kurulum hucresi "Duzenle") ayni ortamdan acmak icin
+vtk>=9.3
+pyvista>=0.43
+pyvistaqt>=0.11
+pyqtgraph>=0.13.3
+QtPy>=2.4
+h5py

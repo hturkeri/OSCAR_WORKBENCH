@@ -1,0 +1,324 @@
+{
+  "mechanism": "gri30.yaml",
+  "species": [
+    {
+      "species": "H2",
+      "alias": "H2",
+      "Zweight": 4.719407954032686,
+      "Cweight": 0.0
+    },
+    {
+      "species": "H",
+      "alias": "H",
+      "Zweight": 4.719407954032686,
+      "Cweight": 0.0
+    },
+    {
+      "species": "O",
+      "alias": "O",
+      "Zweight": -0.4431120205894452,
+      "Cweight": 0.0
+    },
+    {
+      "species": "O2",
+      "alias": "O2",
+      "Zweight": -0.4431120205894452,
+      "Cweight": 0.0
+    },
+    {
+      "species": "OH",
+      "alias": "OH",
+      "Zweight": -0.1371309460660661,
+      "Cweight": 0.0
+    },
+    {
+      "species": "H2O",
+      "alias": "H2O",
+      "Zweight": 0.13460878256560427,
+      "Cweight": 1.0
+    },
+    {
+      "species": "HO2",
+      "alias": "HO2",
+      "Zweight": -0.2854491673379422,
+      "Cweight": 0.0
+    },
+    {
+      "species": "H2O2",
+      "alias": "H2O2",
+      "Zweight": -0.1371309460660661,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C",
+      "alias": "C",
+      "Zweight": 1.6736904792898801,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH",
+      "alias": "CH",
+      "Zweight": 1.9095060730022044,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2",
+      "alias": "CH2",
+      "Zweight": 2.1114295845213267,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2(S)",
+      "alias": "CH2_S_",
+      "Zweight": 2.1114295845213267,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH3",
+      "alias": "CH3",
+      "Zweight": 2.286277751895284,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH4",
+      "alias": "CH4",
+      "Zweight": 2.4391540994458976,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CO",
+      "alias": "CO",
+      "Zweight": 0.46459647016566274,
+      "Cweight": 1.0
+    },
+    {
+      "species": "CO2",
+      "alias": "CO2",
+      "Zweight": 0.13460878256560427,
+      "Cweight": 1.0
+    },
+    {
+      "species": "HCO",
+      "alias": "HCO",
+      "Zweight": 0.6123961109313241,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2O",
+      "alias": "CH2O",
+      "Zweight": 0.7502722162349333,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2OH",
+      "alias": "CH2OH",
+      "Zweight": 0.8791917504135804,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH3O",
+      "alias": "CH3O",
+      "Zweight": 0.8791917504135804,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH3OH",
+      "alias": "CH3OH",
+      "Zweight": 1.0,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H",
+      "alias": "C2H",
+      "Zweight": 1.7963466205020555,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H2",
+      "alias": "C2H2",
+      "Zweight": 1.9095060730022044,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H3",
+      "alias": "C2H3",
+      "Zweight": 2.014230656899221,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H4",
+      "alias": "C2H4",
+      "Zweight": 2.1114295845213267,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H5",
+      "alias": "C2H5",
+      "Zweight": 2.201885926014254,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C2H6",
+      "alias": "C2H6",
+      "Zweight": 2.286277751895284,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HCCO",
+      "alias": "HCCO",
+      "Zweight": 0.9230838356712547,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2CO",
+      "alias": "CH2CO",
+      "Zweight": 1.0141154200209543,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HCCOH",
+      "alias": "HCCOH",
+      "Zweight": 1.0141154200209543,
+      "Cweight": 0.0
+    },
+    {
+      "species": "N",
+      "alias": "N",
+      "Zweight": 0.13460878256560427,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NH",
+      "alias": "NH",
+      "Zweight": 0.4423994961745832,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NH2",
+      "alias": "NH2",
+      "Zweight": 0.7114642484382647,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NH3",
+      "alias": "NH3",
+      "Zweight": 0.9486791656621022,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NNH",
+      "alias": "NNH",
+      "Zweight": 0.29384927477285455,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NO",
+      "alias": "NO",
+      "Zweight": -0.17342811437759495,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NO2",
+      "alias": "NO2",
+      "Zweight": -0.2672151552532257,
+      "Cweight": 0.0
+    },
+    {
+      "species": "N2O",
+      "alias": "N2O",
+      "Zweight": -0.07539633250670705,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HNO",
+      "alias": "HNO",
+      "Zweight": -0.01440384285642508,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CN",
+      "alias": "CN",
+      "Zweight": 0.8451134431603953,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HCN",
+      "alias": "HCN",
+      "Zweight": 0.9896146222826951,
+      "Cweight": 0.0
+    },
+    {
+      "species": "H2CN",
+      "alias": "H2CN",
+      "Zweight": 1.123724334717738,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HCNN",
+      "alias": "HCNN",
+      "Zweight": 0.6977503472621678,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HCNO",
+      "alias": "HCNO",
+      "Zweight": 0.4568501002766201,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HOCN",
+      "alias": "HOCN",
+      "Zweight": 0.4568501002766201,
+      "Cweight": 0.0
+    },
+    {
+      "species": "HNCO",
+      "alias": "HNCO",
+      "Zweight": 0.4568501002766201,
+      "Cweight": 0.0
+    },
+    {
+      "species": "NCO",
+      "alias": "NCO",
+      "Zweight": 0.3545901027378593,
+      "Cweight": 0.0
+    },
+    {
+      "species": "N2",
+      "alias": "N2",
+      "Zweight": 0.13460878256560427,
+      "Cweight": 0.0
+    },
+    {
+      "species": "AR",
+      "alias": "AR",
+      "Zweight": 0.13460878256560427,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C3H7",
+      "alias": "C3H7",
+      "Zweight": 2.1724391738937285,
+      "Cweight": 0.0
+    },
+    {
+      "species": "C3H8",
+      "alias": "C3H8",
+      "Zweight": 2.2306595637247844,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH2CHO",
+      "alias": "CH2CHO",
+      "Zweight": 1.1008835667112509,
+      "Cweight": 0.0
+    },
+    {
+      "species": "CH3CHO",
+      "alias": "CH3CHO",
+      "Zweight": 1.1836809376603354,
+      "Cweight": 0.0
+    }
+  ],
+  "transport": "Pure-species Sutherland fit at 300 and 1000 K; Eucken conductivity from OpenFOAM. Bulk properties remain PDF values."
+}

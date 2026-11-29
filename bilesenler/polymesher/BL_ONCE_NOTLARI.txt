@@ -1,0 +1,43 @@
+polyMesher - BL-ONCE SURUMU (fork: Claude_Mesher_BL)            2026-11-19
+==========================================================================
+Bu klasordeki polyMesher.exe artik sinir tabakayi ONCE uretir:
+  yuzey -> BL prizmalari -> cekirdek tet -> dual poly -> BL/cekirdek birlesimi -> kalite -> yazma
+Kararli surum (Claude_Mesher klasoru) degismedi.
+
+YENI / DEGISEN CFG ANAHTARLARI
+  layers n <N> growth <r> firstHeight <h1>   patches ...   (ilk yukseklik)
+  layers n <N> growth <r> aspectRatio <A1>   patches ...   (h1 = yerel taban boyu / A1)   YENI
+  layers n <N> growth <r> transition <t>     patches ...   (son katman = t x yerel taban boyu)
+  layerMethod first|legacy     varsayilan first (BL-once). legacy = eski yontem (bitmis poly agi buzup katman ekler)
+  blRecord <dosya>|off         sutun bazli BL kaydi (varsayilan: cikti klasorunde bl_kayit.json; swirlerde ~13 MB)
+  runRecord <dosya>|off        tekrarlanabilirlik kaydi (polyMesher_kayit.json)
+  Diger ayarlar (varsayilanlari ile): layerGroupAngle 30, layerMaxTilt 40, layerTerminateAngle 75,
+  layerGapClearanceRel 0.5, layerHeightFloorRel 0.05, layerTermination full|stair, layerStrictNormal off,
+  orthoPolish 0.2. Tamami: docs\bl_once_mimari.md
+
+DAVRANIS DEGISIKLIKLERI
+  - Katmanli aglar onceki surumle ayni cikmaz (yontem degisti).
+  - Periyodik yama + katman: BL-once henuz desteklemiyor. layerMethod yazilmamissa program
+    kendiliginden legacy yonteme gecer ve logda NOTE satiri basar.
+  - Katman yamasi "wall" tipinde degilse veya growth < 1 ise hata verir.
+  - Katmanli kosular yaklasik 1,2 - 1,5 kat daha uzun surer.
+  - Logda asama isaretleri: [STAGE] <AD> begin|end|skip|fail
+    (SURFACE REGIONS BL TET TETREFINE POLY BLJOIN POLYQUALITY CHECK WRITE)
+
+BILINEN EKSIKLER
+  - Periyodik + BL-once yok.
+  - Keskin disbukey kenar / eyer koselerinde tek egik sutun: swirler duvarinda 98 dugum adiminin
+    duvar normaline izdusumu pozitif degil (eski yontemde 65).
+  - checkMesh -allGeometry: yuz-tet ve icbukey hucre uyarilari eski yonteme gore daha fazla.
+  - Daralan araliklarin (kama) ucunda dusuk Orthogonal Quality hucreleri kaliyor (ag gecerli).
+  - Katman / sutun kimlikleri cellZone olarak yazilmiyor.
+  - Windows exe capraz derlendi, Windows'ta denenmedi.
+
+KLASORLER
+  docs\      mimari, olcum yontemi, kayit semasi, kabul testleri
+  tools\     bl_olcum.py, lb_olcum.py, kabul_testi.py, mesh_denetim.py ...
+  run\accept\ 18 kabul geometrisi + cfg'ler + son kosunun sonuclari (SONUC_*.md)
+  tests\     birim testleri (python + tests\cpp)
+  yedek_v13\ bu guncellemeden onceki exe ve kaynak
+
+DERLEME: polyMesher.cpp ile pm_bl.hpp, pm_blmath.hpp, pm_blhost.hpp ayni klasorde olmali; komut DERLEME.txt ile ayni.

@@ -1,0 +1,8 @@
+﻿file,entries,status,sha256
+Acetone LIF Images.zip,0,Error -3 while decompressing data: invalid literal/lengths set,9d09b28f622b1bd972b282810b60a34934e547262de1a1cf23064955bd17c49e
+Acetone reacting.zip,1352,CRC verified,b9b77a83efab0cf9f0acd64ce4e2ed43f352f5eee8d23a003929b1732a14df46
+Acetone-non-reacting.zip,1321,CRC verified,511e119504ca513d7a8b21e4db33be31a68ddc617d96997e871d5fca78976d31
+Boundary conditions.zip,31,CRC verified,e0ae67bf02516e4c87c7a204244531066a77508a5f0ad522027a2135ff80eeb7
+Ethanol LIF Images.zip,34,CRC failed: Ethanol LIF Images/Images/EtF 2 xD15.wmf,d0d219d9365022045190626f59d33fffd7b419265c1ed072a8834e0280a8078b
+Ethanol reacting.zip,1353,CRC verified,c8934cd1aa8fbda044a4a2a1eebf7add6d99874cc3e76231af3985d9bb3a43f4
+Kerosene_cases.zip,186,CRC verified,e54c3b604d88d458af541136a9e744fb6a7b87a929693f1966ebdb049d47f16c

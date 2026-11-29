@@ -1,0 +1,16 @@
+{
+  "url": "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=916787",
+  "doi": "10.1016/S0010-2180(01)00374-1",
+  "extraction": "pdftotext -layout; Unicode minus normalized; A3/A4 split mean/RMS",
+  "pdf_sha256": "2d04c37705b6c0c39a441069be55673d5a6fe6e621365512e6a18a7cb9967020",
+  "counts": {
+    "A3": 74,
+    "A4": 74,
+    "A5": 134,
+    "A6": 134,
+    "A7": 235,
+    "A8": 274,
+    "A9": 13
+  },
+  "data_are_experimental": true
+}

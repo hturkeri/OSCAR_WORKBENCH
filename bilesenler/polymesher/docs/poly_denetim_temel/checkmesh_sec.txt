@@ -1,0 +1,101 @@
+Mesh stats
+    points:           25942
+    faces:            39054
+    internal faces:   35395
+    cells:            8100
+    faces per cell:   9.19123
+    boundary patches: 7
+    point zones:      0
+    face zones:       0
+    cell zones:       0
+
+Overall number of cells of each type:
+    hexahedra:     8
+    prisms:        0
+    wedges:        0
+    pyramids:      0
+    tet wedges:    0
+    tetrahedra:    0
+    polyhedra:     8092
+    Breakdown of polyhedra by number of faces:
+        faces   number of cells
+            7   903
+            8   4357
+            9   911
+           10   504
+           11   385
+           12   243
+           13   114
+           14   87
+           15   123
+           16   105
+           17   123
+           18   102
+           19   69
+           20   36
+           21   15
+           22   11
+           23   2
+           24   2
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+    Upper triangular ordering OK.
+    Face vertices OK.
+    Topological cell zip-up check OK.
+    Face-face connectivity OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points                  Surface topology Bounding box
+                   inlet      252      386  ok (non-closed singly connected) (0 0.0173205 0) (0 0.04 0.02)
+                  outlet      252      386  ok (non-closed singly connected) (0.06 0.0173205 -8.32667e-20) (0.06 0.04 0.02)
+                    per1      898     1328  ok (non-closed singly connected) (0 0.02 -1.11022e-18) (0.06 0.04 1.77636e-18)
+                    per2      898     1328  ok (non-closed singly connected) (0 0.0173205 0.01) (0.06 0.034641 0.02)
+                     hub      309      724  ok (non-closed singly connected) (0 0.0173205 0) (0.06 0.02 0.01)
+                  shroud      568     1254  ok (non-closed singly connected) (0 0.034641 0) (0.06 0.04 0.02)
+                    vane      482     1008  ok (non-closed singly connected) (0.026 0.0178929 0.00120809) (0.034 0.0394786 0.0141646)
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking geometry...
+    Overall domain bounding box (0 0.0173205 -1.11022e-18) (0.06 0.04 0.02)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-1.17909e-17 -1.14463e-16 -7.0586e-17) OK.
+    Max cell openness = 2.67285e-16 OK.
+    Max aspect ratio = 9.28597 OK.
+    Minimum face area = 4.35363e-09. Maximum face area = 1.35018e-05.  Face area magnitudes OK.
+    Min volume = 6.79075e-11. Max volume = 6.64166e-08.  Total volume = 1.78492e-05.  Cell volumes OK.
+    Mesh non-orthogonality Max: 61.495 average: 16.1563
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 1.60741 OK.
+    Coupled point location match (average 4.94494e-17) OK.
+    Face tets OK.
+    Min/max edge length = 3.50148e-05 0.00355245 OK.
+   *There are 165 faces with concave angles between consecutive edges. Max concave angle = 87.9261 degrees.
+  <<Writing 165 faces with concave angles to set concaveFaces
+    Face flatness (1 = flat, 0 = butterfly) : min = 0.641607  average = 0.995583
+   *There are 11 faces with ratio between projected and actual area < 0.8
+    Minimum ratio (minimum flatness, maximum warpage) = 0.641607
+  <<Writing 11 warped faces to set warpedFaces
+    Cell determinant (wellposedness) : minimum: 0.0708914 average: 6.99226
+    Cell determinant check OK.
+ ***Concave cells (using face planes) found, number of cells: 1110
+  <<Writing 1110 concave cells to set concaveCells
+    Face interpolation weight : minimum: 0.159543 average: 0.440635
+    Face interpolation weight check OK.
+    Face volume ratio : minimum: 0.0498118 average: 0.692086
+    Face volume ratio check OK.
+
+Failed 1 mesh checks.
+
+End
+

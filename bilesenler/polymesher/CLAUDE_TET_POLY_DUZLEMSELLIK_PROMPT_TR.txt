@@ -1,0 +1,234 @@
+MESHER PROJESİ — TET → POLY VE YÜZ DÜZLEMSELLİĞİ TALİMATLARIM
+
+Bu metni benim proje talimatlarım olarak uygula. Önce mevcut projenin ilgili kodunu ve mevcut BL talimatlarını incele, sonra çalışan uygulamayı geliştir. Yalnızca plan veya örnek kod verme. Mevcut işlevleri koru, değişiklikleri doğrula, çalıştırılabilir sonucu ve doğrulama raporunu teslim et.
+
+Bu belge mevcut BL talimatlarına ektir. İşlem sırası kesinlikle yüzey meshi → BL/prizma meshi → kalan bölgenin tet çekirdeği → uygun tet bölgesinin poly dönüşümü → kontrollü kalite iyileştirmesi olmalıdır. BL'yi tet meshinden üretme; BL, tet çekirdeğinden önce oluşturulmalıdır. BL–çekirdek arayüzünün uygun bağlantısını koru.
+
+Kanıt durumlarını karıştırma:
+- NETLEŞMİŞ YEREL KURAL: Belirli bir işlem dalının matematik veya karar kuralı nettir; bütün akışlarda çalıştığı anlamına gelmez.
+- BELGELENMİŞ YAKLAŞIM: Genel yöntem açıklamasıdır; kurulu sürümün bütün özel durumlarının eşdeğerliği değildir.
+- KESİNLEŞMEYEN: Etkin parametre, özel durum veya uygulama ayrıntısı henüz doğrulanmamıştır. Bunu tahminle kesin kurala dönüştürme.
+- PROJE KARARI: Eksik noktada seçilecek özgün çözümü bu adla belirt, gerekçelendir ve test et.
+
+Referans davranışın yerel kapsamı Fluent 2023 R1'dir. Farklı sürümlerin açıklamalarını bu sürümün birebir uygulama kanıtı sayma. Aşağıdaki sayısal kontroller cebir ve yerel karar kontrolüdür; aynı ağ için Fluent ile uçtan uca eşdeğerlik kanıtı değildir. Üründe böyle bir eşdeğerlik iddiası gösterme.
+
+1. DUAL TOPOLOJİ VE İKİ AYRI DÖNÜŞÜM YOLU
+
+Tet köşesi p_i etrafındaki dual hücreyi P_i = birleşim_{T, p_i∈T} D_i(T) olarak kur. Ortak düğüme ait tet alt bölgelerini tutarlı yönlü yüzlerle birleştir. Nihai poly hücreyi yalnızca birkaç tam tetin küme halinde birleştirilmesi olarak modelleme. Sonraki bölme, birleştirme ve düğüm taşıma işlemleri sayıları değiştirebilir; sabit tet/poly hücre oranı dayatma.
+
+Meshing yolundaki çevrel merkezli hesap ile çözüm modundaki ağırlık merkezli başlangıç bölmesini ayrı tut. Tek bir merkez formülünü bütün yolların ortak kuralı yapma.
+
+Çözüm modu için belgelenmiş başlangıç bölmesi:
+ m_ij = (p_i+p_j)/2
+ g_ijk = (p_i+p_j+p_k)/3
+ g_T = (p_0+p_1+p_2+p_3)/4
+Kenar, yüz ve hücre merkezlerinin bağlantıları tetin dört dual alt bölgesini oluşturur. Başlangıçtaki ağırlık merkezli bölmede her köşeye V(T)/4 hacim düşer. 24 küçük tet üzerinden her parça V(T)/24'tür. Bu eşitlikleri merkezleri taşınmış ve yüzleri birleştirilmiş nihai hücrelere genelleme. İnce wedge BL hücrelerinde duvara paralel bölme ile katman kalınlığının korunması bu yolun belgelenmiş davranışıdır.
+
+2. TET MERKEZİ VE DEJENERASYON
+
+a=p_1-p_0, b=p_2-p_0, c=p_3-p_0; Δ=a·(b×c), V_s=Δ/6. Pozitif yönlü köşe sıralamasını açıkça tanımla.
+
+Normal merkez dalı:
+ o=p_0+[|a|²(b×c)+|b|²(c×a)+|c|²(a×b)]/(2Δ).
+Bağımsız eşdeğer doğrulama:
+ 2[a^T;b^T;c^T](o-p_0)=[|a|²,|b|²,|c|²]^T.
+R=|o-p_0|; dört köşeye uzaklıklar eşittir. Çevrel merkez tet dışında kalabilir.
+
+m=(|a|²+|b|²+|c|²)/3 için netleşmiş dejenere dal tetikleyicisi:
+ Δ² ≤ 1.3888858201e-26 m³.
+Bu ölçekli L^6 karşılaştırmasıdır; mutlak hacim toleransı değildir. Tek başına bütün sayısal güvenlik koşullarını karşıladığı varsayılmamalıdır.
+
+Netleşmiş alternatif merkezler:
+- Tet ağırlık merkezi g_T.
+- Seçilmiş üçgenin çevrel çember merkezi. a=v-u,b=w-u,n=a×b için:
+  o_f=u+[|a|²(b×n)+|b|²(n×a)]/(2|n|²).
+- İlgili üçgen merkezi uygunluk kontrolünü geçemezse, üçgenin en uzun kenarının orta noktası.
+- Yönlü yüz tarafı testlerinde [(v-u)×(w-u)]·(x-u) biçimindeki skaler üçlü çarpımlar.
+KESİNLEŞMEYEN: Bütün alternatif merkez seçme koşulları, toleransların etkin değerleri ve yüz seçiminin tüm özel durumları. Bu eksikleri açık PROJE KARARI ile tamamla; negatif hacim veya sıfır alanı sessizce kabul etme.
+
+3. TET BOZULMA ÖLÇÜLERİ
+
+Pozitif yönlü normal dal için:
+ V_ideal=(8/(9√3))R³=0.5132002392796673 R³
+ S_size=1-V_s/V_ideal.
+Düzgün tet için S_size=0; çöken hacimde değer 1'e yaklaşır. Bu ölçüde küçük değer iyidir.
+Merkez seçimindeki farklı dallarda 0.98 ve 0.99 eşikleri vardır. Bunları nihai poly ortogonal kalite sınırı olarak kullanma.
+Negatif oran dalında -2.220446049250313e-13 sabiti kullanılır; negatif q için q'=min(q,-2.220446049250313e-13) ve S=1-q' davranışını genel [0,1] kırpmasıyla değiştirme. Dejenere/özel dalların tamamını bu normal dal formülünden çıkarsama.
+
+Altı kenar üzerinden m6=(Σ_{i<j}|p_i-p_j|²)/6:
+ S_shape=1-(6√2 V_s)/(m6^(3/2)); 6√2=8.485281374238571.
+Bu yardımcı ölçünün bütün dönüşüm adımlarının ortak amaç fonksiyonu olduğu kesinleşmemiştir.
+
+4. POLY YÜZ ALANI VE MERKEZİ
+
+Sıralı çokgen için alan vektörü A_vec=0.5 Σ_i p_i×p_(i+1); A=|A_vec|.
+Üçgen: A=0.5 |(p_1-p_0)×(p_2-p_0)|.
+Dörtgen: A=0.5 |(p_2-p_0)×(p_3-p_1)|.
+İlgili alan yordamında tolerans altındaki alan sıfır kabul edilir. Etkin tolerans kesinleşmemiştir.
+Düzlemsel olmayan yüzde alan vektörünün büyüklüğü, üçgen parçaların mutlak alan toplamıyla aynı olmak zorunda değildir.
+
+Yüz merkezi hesabının netleşmiş ağırlıklandırma dalı:
+ w_i=(p_i-r)×(p_(i+1)-r), W=Σ_i w_i
+ α_i=|w_i| eğer w_i·W≥0; aksi halde α_i=-|w_i|
+ t_i=(r+p_i+p_(i+1))/3
+ c_f=(Σ_i α_i t_i)/(Σ_i α_i).
+Payda ilgili toleranstan küçük veya eşitse referans r'ye dönülür. r'nin seçimini ve bütün dejenere dalları ayrıca doğrula. İçbükey ve düzlemsel olmayan yüzlerde işaretli ağırlıkları kaybetme.
+
+5. ORTOGONAL KALİTE
+
+Hücre merkezi c, yüz merkezi c_f, komşu merkezi c_n, dışa yönlü alan vektörü A_f için:
+ d_f=c_f-c, d_n=c_n-c
+ q1=(A_f·d_f)/(|A_f||d_f|)
+ q2=(A_f·d_n)/(|A_f||d_n|)
+ Q_orth=min_f(q1,q2).
+Sınır yüzünde komşu terimini kullanma. Standart poly tanımında kalite ortogonalliktir; ters ölçü 1-Q_orth'tur. Sıfır payda, iç sınır/baffle ve yönlendirme durumlarını açık ele al. Bu temel tanım bütün dahili squish/ortho-skew eklerini kapsamıyor. Kalite ölçüsü seçimini, yönünü ve kapsamını raporda belirt.
+
+6. KISA KENAR BİRLEŞTİRME
+
+Aynı yüzde ardışık kenarlar ℓ1,ℓ2; çağrıdan gelen R0 ve hücrenin ilgili aspect ratio değeri AR_c için genel poly dalında:
+ R_c=max(R0,2 AR_c).
+Aday koşulları:
+ (h_min>0 ve ℓ<h_min) VEYA R_c²ℓ1²<ℓ2² VEYA R_c²ℓ2²<ℓ1².
+Göreli şart ℓ_uzun/ℓ_kısa>R_c biçimindedir. Eşitlik tetiklemez. R=20, uzun=1 mm için 0.049 mm aday, 0.05 mm yalnız bu ölçütle aday değildir.
+Bu yalnız aday seçimidir. Sınır, özellik, bağlantı ve prizma kabul kontrolleri geçilmeden değişiklik uygulama. R0 için belgelerdeki 20–200 önerisini ölçülmüş etkin varsayılan diye sunma.
+
+Prizma dalındaki göreli seçimde ek koruma:
+ c_f=(Σp_i)/n, c_opp=(Σp_j)/m
+ H_min²=min_komşu_prizmalar |c_opp-c_f|²
+ ℓ_kısa²<H_min².
+Bu yüz merkezi mesafesidir; eğik prizmada duvar-normal kalınlıkla aynı değildir. Prizma göreli dalında çağrı oranı kullanılır; genel dalın max(R0,2AR_c) kuralını buraya otomatik taşıma. Mutlak kısa kenar dalı ayrı ve daha önce değerlendirilebilir.
+
+7. KÜÇÜK YÜZ ADAYI VE GİDERME
+
+S_c=Σ_f A_f, A_max=max_f A_f.
+ A_lim=A_min eğer A_min>0; aksi halde A_sliver.
+İlk aday koşulu A_f<A_lim.
+Bazı iyileştirme girişlerinde:
+ A_sliver=1e-8 L_min²/N.
+L_min global sınırlayıcı kutunun en küçük boyutudur. N ilgili thread sayacıdır; her durumda toplam poly hücre sayısı olduğu kesinleşmemiştir. N<1 dalında ölçek sıfırdır. Bazı smoothing hazırlıklarında √A_sliver da hesaplanır.
+
+Göreli aday kapısı:
+ (A_f<f_c S_c ve S_c/A_f>10γ)
+ VEYA (A_max/A_f>R_f ve A_max/A_f>5γ).
+f_c,R_f,γ çağrı parametrelerini temsil eder. Özellikle γ'nın bütün çağrılardaki kullanıcı ayarı karşılığı kesinleşmemiştir.
+Bu göreli dalda komşu yoksa aday kabul edilebilir; komşu prizma olarak işaretliyse dal reddeder. Diğer komşu için S_n toplam yüz alanıyla:
+ A_f<f_n S_n VEYA S_c>50 S_n.
+Ek dalda hücrelerde saklanan iki pozitif skaler için max(s_c,s_n)/min(s_c,s_n) eşikle karşılaştırılır. Skalerin fiziksel anlamı kesinleşmediğinden buna hacim oranı deme. Sıfır ve sınır durumları ayrıca vardır.
+
+Üçgen, dörtgen ve diğer çokgen yüz düzeltmeleri farklı yollardır. Küçük yüzü yalnız listeden silme. Komşu hücre bağlantılarını onar; gerekirse yerel boşluğu yeniden ağ oluşturmayla gider. Tüm kabul yordamları ve etkin parametreler kesinleşmemiştir.
+
+8. SMOOTHING: TEK BİR EVRENSEL ORTALAMA YOK
+
+8.1 Piramit çevresi hedef araması
+İlgili hücrelerden seçilen, taşınan düğümü içermeyen yüzlerin merkezleriyle t=(Σ c_f)/m.
+ x_k=x_0+(k/10)(t-x_0), k=1,...,10.
+ J(x)=max_{ilgili hücreler} S_c(x).
+Başlangıcı da aday tut. J(x_k)<J_best ise kaydı güncelle; sonunda en iyi kayıtlı konuma dön. Eşit kalite daha önceki adayı değiştirmez. Bu, kalan mesafenin her defasında %10'u değil, başlangıç–hedef parçasında sabit on örnektir. Bu kuralı bütün smoothing yollarına genelleme.
+
+8.2 Perturbation dalı
+ δ=min(d_ortalama/K,d_min/4).
+Mesafeler ilgili hücrelerin diğer köşelerinden toplanır; tekrar eden köşeler tekrar sayılabilir. Benzersiz komşu ortalaması varsayma. K ayar yapısından gelen ve kullanıcı karşılığı henüz kesinleşmeyen parametredir.
+ s_(n+1)=(3877 s_n+29573) mod 139968
+ u_n=s_n/139968
+ x'_j=x_j+δ(u_j-1/2).
+Ham aday için |Δx_j|≤δ/2 ve |Δx|≤√3 δ/2. Sınır ve bağlı/periodik düğümler ek kısıtlara tabidir. Rastgele aday üretilmesi kabul anlamına gelmez. Bütün amaç fonksiyonları ve kabul dalları henüz kesinleşmemiştir.
+
+8.3 BL yol düzeltmesi
+Yol komşuları u,v ve düğüm x için d_u=|x-u|,d_v=|x-v|:
+ x'=[d_v u+d_u v]/(d_u+d_v).
+Bu, düğümü doğruya getirirken |x'-u|/|x'-v|=d_u/d_v oranını korur. İlgili dalda iki yanal kenarın da her iki yol mesafesinden büyük olması ve J_old>0.99 koşulları vardır.
+Şunlardan biri olursa hareketi geri al:
+ S_c_new>J_old
+ VEYA (S_c_new>0.99 ve S_c_old<0.99).
+Dış yordam en fazla üç başarılı geçişle tekrarlar. Buradaki 0.99 poly bozulma ölçüsüdür; tet merkezi ölçüsündeki 0.99 ile aynı anlamda değildir.
+
+8.4 BL–poly geçiş izdüşümü
+İlgili prizma uç yüzlerinden yönlü birim normaller n_f=σ_f A_f/|A_f| elde edilir. Seçilen yönlerin toplamı normalize edilir:
+ n=(Σ n_f)/|Σ n_f|.
+Bu dalda alan ağırlıklı normal toplamı değil birim yönlerin toplamı vardır. Referans düğüm b için:
+ x'=b+[(x-b)·n]n.
+J_old>0.99 olduğunda denenir. J_new≤J_old ve J_new≤0.99 değilse eski konuma dönülür. Sıfır normal toplamını ayrı geçersizlik/alternatif durum olarak ele al; normalleştirme yapma.
+Başka bir sınır dalında n_f·d_birim<0.15 kontrolü ve x'=(x+u+Hn)/2 adayı vardır. H ilgili yüz merkezlerinin mesafesidir. Ardından kalite ve geri alma kontrolleri uygulanır.
+Bu yerel işlemlerden bütün BL kalınlıklarının mutlak korunduğu sonucunu çıkarma.
+
+9. POLY YÜZ DÜZLEMSELLİĞİ: HEDEF VE SINIRLAR
+
+Benim talimatım: bütün poly yüzler için koşulsuz, sıfır toleranslı tam düzlemsellik varsayma. Düzlemsellik sapmasını ölç, kontrollü azalt ve kaliteyle birlikte değerlendir. İsteğe bağlı daha katı düzlemsellik modu eklenirse bunu PROJE KARARI olarak adlandır ve geometri/BL kalınlığına etkisini göster.
+
+Matematiksel tam düzlemsellik n·(p_i-c)=0, bütün köşeler için geçerlidir. Bu, sıfır alanı, kendini kesmeyi, yanlış yönü veya kötü hücre kalitesini dışlamaz. İlgili warp yordamı üçgen için W_f=0 döndürür; bu üçgenin geçerli olduğunun kanıtı değildir.
+Çokgenlerde merkez etrafındaki parça normal yönleri işlenir. Tam warp formülünün içbükey ve dejenere dalları henüz bütünüyle doğrulanmamıştır. Tek bir normal-açı veya en iyi düzleme mesafe formülünü Fluent'in bütün poly yüzlerdeki kesin metriği diye sunma. Özgün metrik kullanılırsa formülünü ve farkını belirt.
+
+10. DÜZLEŞTİRME HAREKETİ VE KABUL
+
+Taşınan düğüm x, yüz merkezi c_f ve hesaplanan birim düzeltme yönü n için:
+ s=n·(x-c_f)
+ d_min=min_{ilgili hücrelerdeki diğer köşeler} |x-p_j|
+ s_lim=sign(s) min(|s|,d_min/2)
+ x'=x-s_lim n.
+Hareket sınırına takılan düğüm hedef düzleme tam ulaşmayabilir. Tek adımda sıfır warp garanti edilmez.
+Dörtgenlerde karşı köşeyi kullanan özel yön dalı; diğer çokgenlerde alan normalini yerel yön hesabıyla birleştiren dal vardır. Bunu otomatik olarak en küçük kareler düzlem uydurması kabul etme. Yerel yön yardımcısının bütün özel durumları kesinleşmemiştir.
+
+W_old=max_{ilgili yüzler}W_f. İlgili dalda başlangıç W_old<istenen warp eşiği ise hareket yapılmaz.
+Hareket sonrası kabul:
+ bütün kontrol edilen yüzler için W_f_new<W_old
+ ve bütün kontrol edilen hücreler için S_c_new≤S_limit.
+Aksi halde koordinatları geri al. Her yüzün kendi eski değerinden iyileşmesi şartı ile eski komşuluk maksimumunun altında kalma şartını karıştırma.
+
+11. SINIR, ÖZELLİK VE PERİYODİKLİK KISITLARI
+
+Sınır düğümünü yalnız warp düşsün diye serbestçe taşıma. İlgili geometrik kısıt dalında aday sınır yüz parçalarına veya kenarlara geri taşınır. Kenar [a,b] için:
+ t=clamp(((x'-a)·(b-a))/|b-a|²,0,1)
+ x''=a+t(b-a).
+Sıfır uzunluklu kenarı ayrıca ele al. Bu ağ sınırına bağlı kısıttır; her dalda doğrudan CAD yüzeyine izdüşüm olduğu kesinleşmemiştir. İzdüşüm sonrasında warp ve hücre kalitesi tekrar kontrol edilmelidir.
+
+Periyodik yüz bölündüğünde eş yüzün karşılık gelen köşelerle bölünmesini ve yeni alt yüzlerin yeniden eşlenmesini sağla. Bir tarafı bağımsız bölerek eşlemeyi bozma.
+
+12. WARP NEDENİYLE YÜZ BÖLME / YENİDEN AĞ OLUŞTURMA
+
+Aday yüz W_f≥W_limit koşuluyla belirlenir. Etkin W_limit kesinleşmemiştir; evrensel 0.01 veya 0.1 gibi sayı uydurma.
+Uygun iç yüzlerde komşu hücrelerin ortho-skew değerleri karşılaştırılarak daha kötü taraftan yerel yeniden ağ oluşturma denenebilir. Özel koşullarda veya bu yol uygun olmadığında yüz bölme uygulanır. Bütün yönlendirme bayraklarının anlamı ve bütün kabul dalları kesinleşmemiştir.
+
+Bölme adayları oluşturulurken köşeden başlayan üçgen parçaların birikimli alanı yaklaşık A_hedef=0.5|A_vec| ile karşılaştırılır. Bu yaklaşık dengeli aday üretimidir; bütün olası köşegenlerin tarandığı varsayılmamalıdır.
+Üretilen her iki alt yüz için J_split=max(W(f1),W(f2)); üretilen adaylar arasında J_split'i en küçük yapan kesimi seç.
+Alt yüzlerin üçgen olması, sıfır warp taşıması veya tek bölmede istenen toleransa ulaşması garanti değildir. Daha fazla bölme/iyileştirme gereksinimini açık ölç. Küçük alan veya bozuk bağlantı yaratan kesimi kabul etme; bu güvenlik politikasını uygulanmış testlerle destekle.
+
+13. BL VE ÇÖZÜCÜYE AİT SINIRLAR
+
+BL bağlantıları, katman yapısı ve hücre kalitesi warp düzeltmesinden bağımsız değildir. Şunlar kesinleşmiş referans davranış olarak yazılmayacak:
+- Bütün BL yan yüzleri mutlaka tam düzlemseldir.
+- Warp düzeltmesi ilk katman kalınlığını hiçbir koşulda değiştirmez.
+Gerekirse bu korumaları ayrı PROJE KARARI yap ve hareket öncesi/sonrası kalınlık raporla.
+
+Warped-face gradyan düzeltmesi çözümdeki integral/gradyan doğruluğuyla ilgilidir; köşeleri taşıyan meshing işlemi değildir. Bu nedenle gradyan düzeltmesi açık olması geometrik yüzün düzlemsel olduğu anlamına gelmez. Mesher kalite raporunda iki kavramı ayır.
+
+14. MEVCUT DOĞRULAMA BULGULARI
+
+- 970 rastgele, tekillikten uzak tet için çevrel merkez formülü ile bağımsız doğrusal çözümün en büyük bağıl farkı yaklaşık 1.69e-14.
+- Düzgün tet için S_size ve S_shape sıfır.
+- 24 ağırlık merkezi alt tetinin hacim toplamı hatası yaklaşık 8.33e-17.
+- 10.000 kenar örneğinde kareli/göreli uzunluk kararları eşleşti.
+- Üçgen, dörtgen, içbükey çokgen alanı ve ölçekleme kontrolleri geçti.
+- Küçük yüz göreli aday kapısı örnekleri geçti.
+- On örnekli arama kontrolünde amaç minimumu 0.63 konumundayken 0.6 örneği seçildi.
+- BL yol interpolasyonunda uzaklık oranı korundu.
+- Normal izdüşümünün diklik kalıntısı yaklaşık 7.22e-16.
+- BL kabul/ret örnekleri ve 10.000 rastgele üretici aralık kontrolü geçti.
+- Düzleştirme hareketinde 0.2 normal sapma, d_min=1 için sıfıra indi; 2 sapma aynı sınırda 1.5'e indi. Hareket sınırı işliyor, tek adımda tam düzlem garanti edilmiyor.
+- Düzleştirme kabul/ret ve iki alt yüzün maksimum warp değerine göre seçim kontrolleri geçti.
+Bu sayılar önceki bağımsız formül kontrolleridir. Yeni uygulamanın test sonucu gibi yeniden kullanma; kendi uygulamanda yeniden çalıştır ve gerçek sonuçlarını raporla.
+
+15. UYGULAMA VE TESLİM BEKLENTİM
+
+Önce mevcut projenin veri modelini, yüz yönlendirmesini, BL arayüzünü, tet üretimini ve kalite ölçülerini incele. Bu belgeyle çelişen noktaları somut dosya/işlev düzeyinde belirle. İlgisiz özellikleri değiştirme.
+
+Çalışan uygulamada:
+- Dönüşüm aşamaları ve veri bağımlılıkları açık olsun; BL tetten önce oluşsun.
+- Geometri toleransları birim ve ölçekle tutarlı olsun. Belirsiz eşikleri yapılandırılabilir PROJE KARARI olarak tut; kullanıcıya teknik iç ayrıntıları gereksizce göstermeden anlamlı kontroller sun.
+- Değişiklikler geri alınabilir olsun; başarısız yerel düzeltme geçerli eski ağı korusun.
+- İç yüz komşuluğu, yönlendirme, sınır etiketleri, periyodik eşler, BL kolonları ve pozitif hacimler kontrol edilsin.
+- Düzlemsellik, ortogonal kalite, alan, hacim ve topoloji ölçülerini tek bir kalite sayısına karıştırma.
+- Tet/poly oranını başarı hedefi yapma; hücre/yüz/düğüm sayısı, kalite dağılımı, korunmuş sınırlar ve başarısız düzeltme nedenlerini raporla.
+- Testler düzenli/dejenere tet, düzlemsel/çarpık/içbükey çokgen, ince prizma, sınır ve periyodik eş yüz, eşik eşitliği, ölçek değişimi ve rollback durumlarını kapsasın. Uygulamanın aynısını tekrar eden testler yerine bağımsız geometrik denetimler kullan.
+- Gerçek model üzerinde yüzey → BL → tet → poly akışını çalıştır; aşama çıktıları ve önce/sonra kalite raporlarını kaydet. Gerekli model/bağımlılık yoksa engeli somut belirt; tamamlanmış gibi gösterme.
+
+Teslimde çalışan dosyalar, çalıştırma adımları, gerçek test sonuçları, kullanılan parametreler ve KESİNLEŞMEYEN/PROJE KARARI listesi ver. Referansla birebir karşılaştırma yapılmadıkça tam eşdeğerlik iddiası kullanma. Bu talimatları uygularken tamamlanmamış noktaları gizleme.

@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Workbench çalışma çıktıları
+logs/
+_gecici/
+_to_delete/
+*_files/
+*.wbpz
+Claude outputs/
+
+# Derlenmiş ikililer (kaynaktan derlenir / ayrı dağıtılır: docs/DERLEME.md)
+*.exe
+*.dll
+*.pyd
+*.lib
+*.so
+*.o
+*.obj
+*.pcapp
+bilesenler/persistcad/bin/
+bilesenler/persistcad/build*/
+bilesenler/oscar/openfoam/bin/
+bilesenler/oscar/openfoam/bin_yedek_*/
+bilesenler/oscar/openfoam/sources/
+bilesenler/polymesher/ornek/CRM_*.step
+
+# CAD/CFD büyük çıktılar
+processor*/
+postProcessing/

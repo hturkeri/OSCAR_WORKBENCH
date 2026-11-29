@@ -1,0 +1,240 @@
+[STAGE] SURFACE begin
+    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[1] reading geometry.step
+    1 solid(s), 100 faces, bounding box diagonal 223.716
+[2] surface mesh, pass 1 (curvature + local sizing)   0.1s
+    auto face sizing: 34 curved faces with one size each (0.559 .. 2.09), 66 planar faces graded
+    from their edges at growth rate 1.20 up to 8.95
+[3] surface mesh, pass 2 (curved: size per face, planar: graded)   0.8s
+[SURF] iyilestirme (BL oncesi, CAD kisitli dugum duzenleme) tur=5 aday=89364 tasinan=4467 (yuz_ici=4212 egri_ustu=255) dugum_degisen=4281 | geri_alinan: izdusum=2700 ters_donme=0 sifir_alan=0 kisa_kenar=0 sapma=298 kazanc_yok=81899 | sabit: kose=215 periyodik=0
+[SURF] iyilestirme ucgen_kalite q = 4 sqrt(3) A / sum l^2: min 0.3283 -> 0.3283, p5 0.8893 -> 0.9112; en_buyuk_tasinma=1.266
+[STAGE] SURFACE end 2.534s
+[STAGE] REGIONS begin
+    surface: 40908 triangles, 20418 nodes, 61362 edges; 1 closed shell(s); enclosed volume 1056574.9, area 80137
+    surface checks: free edges 0, non-manifold edges 0, duplicate triangles 0, degenerate triangles 0, coincident nodes 0, orientable yes
+    tolerance 2.24e-07 geometry units = 2.24e-10 m (1e-9 x bounding-box diagonal, scale 0.001); edge length 0.1728 .. 11.98; nothing merged
+[BL] decision: layers on the user-selected wall patch(es): plenum_wall chamber_wall swirler_wall;  no layers on: inlet(inlet) outlet(outlet)
+[STAGE] REGIONS end 0.032s kabuk=1 ucgen=40908
+[4] boundary layers FIRST (prism columns on the surface mesh, before the core tets): 3 layers, growth 1.2   2.6s
+[STAGE] BL begin
+    thickness mode aspectRatio: h_1 = L_b / A_1, A_1 = 5.29411764705882; L_b = mean distance from the wall node to its unique neighbour nodes; total = 0.687556 L_b
+    implementation choices: normal-group angle 30 deg, direction smoothing 10 sweeps, distance correction off, local termination beyond 75 deg,
+    gap clearance c = 0.500000 x L_b, height floor = 0.050000 x requested height, keep first height off, thickness ramp 0.3 per unit length
+    round 1: invalid prisms 36, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 77 columns to thin
+    round 2: invalid prisms 5, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 15 columns to thin
+    round 3: invalid prisms 0, inverted side triangles 0, front intersections 0, layer cells failing 0 of 0 (largest non-orthogonality 0.0 deg) -> 0 columns to thin
+[BL] patch=plenum_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.394813 T_istenen=1.43712 sikistirilan=0 sonlandirilan=0
+    plenum_wall: 2606 columns on 4992 wall triangles; local base size L_b min/median/max 0.8625 / 2.09 / 2.537
+      requested (median over columns): first height 0.39481, total 1.4371;  achieved: first 0.39481, total 1.4371 (path lengths)
+      achieved layers per column: 3: 2606, 2: 0, 1: 0, 0: 0;  as requested 2606, compressed 0, terminated 0
+      wall triangles: 4992 with all 3 layers on their three columns, 0 touched by compression / termination
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.394815 0.473777 0.568533;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 220 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 91 at junctions with other boundaries, 3 low-valence fans; smallest compatibility q 0.697; smallest wall-normal step 0.1315
+[BL] patch=chamber_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.422752 T_istenen=1.53882 sikistirilan=0 sonlandirilan=0
+    chamber_wall: 2473 columns on 4706 wall triangles; local base size L_b min/median/max 0.5041 / 2.238 / 9.869
+      requested (median over columns): first height 0.42275, total 1.5388;  achieved: first 0.42275, total 1.5388 (path lengths)
+      achieved layers per column: 3: 2473, 2: 0, 1: 0, 0: 0;  as requested 2473, compressed 0, terminated 0
+      wall triangles: 4706 with all 3 layers on their three columns, 0 touched by compression / termination
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.444155 0.532986 0.639583;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 130 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 38 at junctions with other boundaries, 20 low-valence fans; smallest compatibility q 0.577; smallest wall-normal step 0.09431
+[BL] patch=swirler_wall n_istenen=3 n_min=3 n_max=3 h1_istenen=0.118381 T_istenen=0.430907 sikistirilan=235 sonlandirilan=0
+    swirler_wall: 15314 columns on 30373 wall triangles; local base size L_b min/median/max 0.2529 / 0.6267 / 2.22
+      requested (median over columns): first height 0.11838, total 0.43091;  achieved: first 0.11784, total 0.42895 (path lengths)
+      achieved layers per column: 3: 15314, 2: 0, 1: 0, 0: 0;  as requested 15079, compressed 235, terminated 0
+      wall triangles: 30373 with all 3 layers on their three columns, 812 touched by compression / termination
+      reasons (columns): ramp 163, invalid-prism 77
+      layer path lengths, median over the full wall triangles of the per-triangle median: 0.117919 0.141503 0.169804;  growth (median of per-column ratios): 1.2000 1.2000
+      directions: 2485 columns on edges / corners (several normal groups), 0 with the extra direction candidate, 0 at junctions with other boundaries, 55 low-valence fans; smallest compatibility q 0.277; smallest wall-normal step 0.03469
+    120213 prisms (0 transition prisms with a collapsed edge), prism volume 267180.88; core boundary encloses 789497.95; sum / surface volume - 1 = 9.84e-05
+    validity rounds 3; direction smoothing: 0 candidates rolled back; regularisation [11.4]: 0 accepted, 0 rolled back; 356 nodes of neighbouring boundaries moved to follow the layer top
+[BLRECORD] yout/b67/bl_kayit.json
+    kept the prism layers for inspection: yout/b67/stage_bl_prisms.vtk
+[STAGE] BL end 0.852s sutun=20062 prizma=120213 sikistirilan=235 sonlandirilan=0
+[BLCAP] faz="BL-sonrasi (cekirdek siniri)" kap_dugumu=20062 tam=20062 eksik_katman=0 sonlanmis=0 | h_kap p10=0.544473 p50=0.862674 p90=2.04044 | t_N p10=0.146989 p50=0.224054 p90=0.568538 | h_kap/t_N p10=3.409 p50=3.67 p90=4.1 max=11.18
+[BLCAP] D_core/h_kap dugum=20014 p1=1.101 p10=2.724 p50=10.97 | D_core<1h_kap=107 <2h_kap=1175 <4h_kap=3206 (dar aralik gostergesi)
+[BLCAP] baslangic_kontrolu=kapali (h_baslangic = h_kap)
+[SIZE] kap_kaynak_farki dugum=20062 h_eski_alan(kap)/h_kap p1=0.7797 p10=0.8969 p50=1.0819 p90=1.1658 p99=1.2706 max=1.4026 | (h_eski_alan(kap)-h_kap)/L_b p10=-0.1069 p50=0.0826 p90=0.1615
+[SIZE] uyari hacim boyut alani BL-ONCESI yuzeyden kuruldu (kaynaklar eski duvar konumunda); BL dugumleri kapaga tasindi. Yenilemek icin: sizeSources cap
+[STAGE] TET begin
+[5] tetrahedral mesh of the core (volume left by the layers)   3.6s
+[SIZE] yontem=envelope mod=geometric g=1.2 alpha=0.2 (duz cizgi uzakligi, butun yuzey dugumleri uzerinden minimum; tasiyici yok)
+[SIZE] faz kaynaklar="BL-oncesi: yuzey agi (duvar koordinatlari, yuzey kenar boyutu)"
+[STAGE] TET end 1.291s algoritma=gmsh-hxt
+[STAGE] TETREFINE begin
+    32345 nodes, 134024 tets, 40908 boundary triangles
+    tet quality min 0.2788, below 0.1: 0, below 0.05: 0
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.278788 max=0.984073 esik=0.1 esik_alti=0
+[TETD] metric=S_size_1_eksi_V_bolu_Videal yon=low max=0.969769 ort=0.426739 esik1=0.98 ustu=0 esik2=0.99 ustu=0 negatif_oran=0 sifir_D=0
+[TETD] metric=S_shape_1_eksi_6kok2V_bolu_m6_ussu_1.5 yon=low max=0.79917 ort=0.308405 dejenere_tetik_D2<=k_m3=0 k=1.3888858201e-26
+    tet checks: 134024 tets (stored positively oriented), zero / negative volume 0, slivers (shape < 0.05) 0, tet volume 789497.95
+    core boundary: 40908 tet boundary faces, 40908 constraint triangles; not a constraint triangle 0, constraint triangles not on the tet boundary 0, faces shared by more than two tets 0; tet volume / enclosed core volume - 1 = 8.66e-15
+[SIZE] gerceklesen ic_dugum=11927 sinir_h_p50=0.903536 h_gercek/h_hedef p10=1.3143 p50=1.4308 p90=1.5547 max=1.8968 | doymamis_dugum=11634 egim_gercek=0.3700 egim_hedef_alan=0.2529 alpha=0.2000 (egim: h'nin en yakin sinir dugumune duz uzakliga gore en kucuk kareler egimi)
+[SIZE] gerceklesen_dilim d/h0=[0,1) n=1714 h_gercek_p50=1.04082 h_hedef_p50=0.766005 h_gercek_p50/h0=1.1519
+[SIZE] gerceklesen_dilim d/h0=[1,2) n=3641 h_gercek_p50=1.37157 h_hedef_p50=0.943786 h_gercek_p50/h0=1.5180
+[SIZE] gerceklesen_dilim d/h0=[2,4) n=3210 h_gercek_p50=2.01858 h_hedef_p50=1.38602 h_gercek_p50/h0=2.2341
+[SIZE] gerceklesen_dilim d/h0=[4,8) n=2136 h_gercek_p50=2.71027 h_hedef_p50=1.88121 h_gercek_p50/h0=2.9996
+[SIZE] gerceklesen_dilim d/h0=[8,16) n=936 h_gercek_p50=4.57048 h_hedef_p50=3.14876 h_gercek_p50/h0=5.0584
+[SIZE] gerceklesen_dilim d/h0=[16,inf) n=290 h_gercek_p50=8.75657 h_hedef_p50=5.96291 h_gercek_p50/h0=9.6914
+    kept the core tet mesh for inspection: yout/b67/stage_core_tets.vtk
+[STAGE] TETREFINE end 0.425s inceltme-ve-iyilestirme=gmsh-generate3-icinde
+[STAGE] POLY begin
+[6] polyhedral dual of the core, then BL / core join   5.3s
+[SURF] ozellik_kenari kaynak=duvar (featureEdges wall) kenar=61362 ozellik=2698 (yama_siniri=460 aci=2238) CAD_egrisi_uzerinde=4075 (ozellik=2698 puruzsuz_dikis=1377) yuz_ici_aci_ozelligi=0 | kalkmis_kenar=60425 kapak_acisi_farkli: yalniz_kapakta=61 yalniz_duvarda=30
+[SURF] ozellik_kenari yalniz_kapakta_ozellik_olurdu (CAD egri kimligi:kenar) yuz_ici:32 egri87:2 egri170:2 egri177:2 egri184:2 egri191:2 egri198:2 egri205:2 egri212:2 egri219:2 egri226:2 egri233:2 ...
+[SURF] ozellik_kenari yalniz_duvarda_ozellik (CAD egri kimligi:kenar) egri275:30
+[DUAL] dogrulama: tet_dugumu=32345 hucre=33607 bolunme=1262 (hucre = tet_dugumu + bolunme: evet); tet_noktasi=134024, dort kose hucresinde olmayan=0; tet_kenari=186841 ic_yuz=191496 (bolme yuzu 1262), kenar halkasina uymayan yuz=0, bolunmus halka parcasi=6786
+[DUAL] hacim: hucre_toplami/tet_toplami-1=1.282e-03; ic dugumlerde V_hucre/(toplam V_tet/4): min=0.7932 p1=0.8711 p50=1.0133 p99=1.1718 max=1.3049 (11927 dugum); tet/hucre orani=3.988 (bilgi; hedef degildir)
+    2779 feature edges kept, 837 boundary points projected onto the CAD, 1262 cells split at sharp edges
+    repair 1: 366 cells below quality limits -> relaxing 5976 dual points
+    repair 2: 268 cells below quality limits -> relaxing 4383 dual points
+    repair 3: 60 cells below quality limits -> relaxing 110 dual points
+    optimised: 3308 points moved, cells below the quality limits 59 -> 0
+[DUAL] merkez mod=blend cevrel=44169 karisim=85362 agirlik=4493 dejenere_tetik=0 ucgen_cevrel=0 kenar_ortasi=0 onarimla_gevsetilen=6066 (guvenli bolge beta=0.04, tetik k=1.3888858201e-26)
+[DUAL] halka: referans=BL ust arayuzu; halka = referans yuzeye tet kenari sayisiyla uzaklik; alfa = |dual nokta - agirlik merkezi| / |cevrel merkez - agirlik merkezi|; carpiklik w = 1 - |A| / yelpaze alani (bu teshisin kendi olcusu; ic dual yuzler, cokme ve iyilestirmeden once)
+[DUAL] halka=0 tet=80126 cevrel=22144 karisim=54690 agirlik=3292 dejenere=0 ucgen=0 kenar=0 onarim=4325 alfa_ort=0.6192 alfa_p10=0.2100 alfa_p50=0.6009 alfa<1_orani=0.7236 | ic_yuz=117996 w_ort=0.01211 w_p50=0.00390 w_p95=0.04984 w_max=0.7279 w>0.01=37346 (31.65%) w>0.03=13852 (11.74%)
+[DUAL] halka=1 tet=33299 cevrel=13115 karisim=18983 agirlik=1201 dejenere=0 ucgen=0 kenar=0 onarim=1741 alfa_ort=0.7232 alfa_p10=0.3036 alfa_p50=0.8076 alfa<1_orani=0.6061 | ic_yuz=43246 w_ort=0.00751 w_p50=0.00322 w_p95=0.02941 w_max=0.2741 w>0.01=10330 (23.89%) w>0.03=2085 (4.82%)
+[DUAL] halka=2 tet=13355 cevrel=5762 karisim=7593 agirlik=0 dejenere=0 ucgen=0 kenar=0 onarim=0 alfa_ort=0.7621 alfa_p10=0.3559 alfa_p50=0.8686 alfa<1_orani=0.5686 | ic_yuz=19739 w_ort=0.00643 w_p50=0.00274 w_p95=0.02548 w_max=0.1683 w>0.01=4113 (20.84%) w>0.03=676 (3.42%)
+[DUAL] halka=3 tet=5041 cevrel=2166 karisim=2875 agirlik=0 dejenere=0 ucgen=0 kenar=0 onarim=0 alfa_ort=0.7617 alfa_p10=0.3572 alfa_p50=0.8684 alfa<1_orani=0.5703 | ic_yuz=7162 w_ort=0.00648 w_p50=0.00283 w_p95=0.02560 w_max=0.1912 w>0.01=1450 (20.25%) w>0.03=244 (3.41%)
+[DUAL] halka=4 tet=1754 cevrel=792 karisim=962 agirlik=0 dejenere=0 ucgen=0 kenar=0 onarim=0 alfa_ort=0.7850 alfa_p10=0.3836 alfa_p50=0.9288 alfa<1_orani=0.5485 | ic_yuz=2596 w_ort=0.00573 w_p50=0.00242 w_p95=0.02156 w_max=0.1306 w>0.01=494 (19.03%) w>0.03=58 (2.23%)
+[DUAL] halka=5 tet=442 cevrel=188 karisim=254 agirlik=0 dejenere=0 ucgen=0 kenar=0 onarim=0 alfa_ort=0.7486 alfa_p10=0.3389 alfa_p50=0.8721 alfa<1_orani=0.5747 | ic_yuz=706 w_ort=0.00674 w_p50=0.00315 w_p95=0.02796 w_max=0.0709 w>0.01=149 (21.10%) w>0.03=30 (4.25%)
+[DUAL] halka=6+ tet=7 cevrel=2 karisim=5 agirlik=0 dejenere=0 ucgen=0 kenar=0 onarim=0 alfa_ort=0.7006 alfa_p10=0.2219 alfa_p50=0.6386 alfa<1_orani=0.7143 | ic_yuz=51 w_ort=0.00588 w_p50=0.00346 w_p95=0.01917 w_max=0.0283 w>0.01=13 (25.49%) w>0.03=0 (0.00%)
+[DUAL] halka=tum tet=134024 cevrel=44169 karisim=85362 agirlik=4493 dejenere=0 ucgen=0 kenar=0 onarim=6066 alfa_ort=0.6673 alfa_p10=0.2429 alfa_p50=0.6888 alfa<1_orani=0.6704 | ic_yuz=191496 w_ort=0.01017 w_p50=0.00349 w_p95=0.04185 w_max=0.7279 w>0.01=53895 (28.14%) w>0.03=16945 (8.85%)
+    dual points of the 134024 tets: circumcentre 44169, blended towards the centroid 85362 (circumcentre outside the safe zone of the tet, or quality repair), centroid 4493 (degenerate tet or repair); relaxed by the quality repair: 6066
+[STAGE] POLY end 2.452s hucre=33607 cevrel=44169 karisim=85362 agirlik=4493
+[STAGE] BLJOIN begin
+    BL / core join: 33607 core cells + 68358 layer cells in 22786 columns (one column per wall face of the core dual); 22786 interface faces shared point by point;
+    0 layer cells are transition cells (fewer layers than requested or a collapsed edge), 774 side faces lie on neighbouring boundaries, 0 wall faces of the selected patches have no layer cell
+[STAGE] BLJOIN end 0.264s katman_hucresi=68358 gecis_hucresi=0
+[STAGE] POLYQUALITY begin
+[TOPO] once kenar: en_kisa=0.0050548; yuz basina kisa/uzun kenar orani min=6.968e-03 p0.1=6.530e-02 p1=1.142e-01 p50=0.449; <1/200: 0, <1/20: 166, <1/10: 3176 yuz
+[TOPO] once yuz: en_kucuk_alan=0.000764437; hucre basina en kucuk/en buyuk yuz alani orani min=4.574e-04 p0.1=3.635e-03 p1=1.181e-02 p50=0.121; <1e-4: 0, <1e-3: 2, <1e-2: 774 hucre
+[TOPO] kisa_kenar tur=1 R0=20 h_min=0 aday=88 (genel hucre 88, prizma 0; prizma korumasinda elenen 0; h_min ile 0) uygulanan=88 reddedilen=0 sinir=0 ozellik_kenari=0 prizma=0 baglanti=0 hacim_alan=0 kalite=0 eskimis=0
+[TOPO] kucuk_yuz tur=1 A_lim=6.4e-05 (1e-8 Lmin^2/N) f_c=0.001 R_f=1000 gamma=20 f_n=0.001 aday=71 (mutlak 0, goreli 71; ucgen 71, dortgen 0, cokgen 0; prizma komsusu nedeniyle aday olmayan 0, sinir yuzu 0) kaldirilan=71 birakilan=0 sinir=0 ozellik_kenari=0 prizma=0 baglanti=0 hacim_alan=0 kalite=0 eskimis=0
+[TOPO] kisa_kenar tur=2 R0=20 h_min=0 aday=0 (genel hucre 0, prizma 0; prizma korumasinda elenen 0; h_min ile 0) uygulanan=0 reddedilen=0 sinir=0 ozellik_kenari=0 prizma=0 baglanti=0 hacim_alan=0 kalite=0 eskimis=0
+[TOPO] kucuk_yuz tur=2 A_lim=6.4e-05 (1e-8 Lmin^2/N) f_c=0.001 R_f=1000 gamma=20 f_n=0.001 aday=0 (mutlak 0, goreli 0; ucgen 0, dortgen 0, cokgen 0; prizma komsusu nedeniyle aday olmayan 0, sinir yuzu 0) kaldirilan=0 birakilan=0 sinir=0 ozellik_kenari=0 prizma=0 baglanti=0 hacim_alan=0 kalite=0 eskimis=0
+[TOPO] sonuc: nokta 318812 -> 318653, yuz 487962 -> 487884, hucre 101965 -> 101965; gecersiz 62 -> 62, sinir disi hucre 160 -> 160, hacim farki 2.20e-16, aciklik 2.7e-16: kabul
+[TOPO] sonra kenar: en_kisa=0.0229825; yuz basina kisa/uzun kenar orani min=3.436e-02 p0.1=7.011e-02 p1=1.168e-01 p50=0.449; <1/200: 0, <1/20: 7, <1/10: 2853 yuz
+[TOPO] sonra yuz: en_kucuk_alan=0.0014503; hucre basina en kucuk/en buyuk yuz alani orani min=1.363e-03 p0.1=5.237e-03 p1=1.276e-02 p50=0.121; <1e-4: 0, <1e-3: 0, <1e-2: 627 hucre
+    layer points are optimiser candidates (layerOptimize on): 19 columns were put back and frozen by the layer-order / displacement validation
+    after the join: cells below the quality limits 160 (invalid faces 62); optimised with the layer structure protected: 4123 points moved -> 0 cells below the limits (0 layer cells, 0 core cells), invalid faces 0
+    orthogonal-quality polish (target 0.20): 5904 points moved, 58 columns frozen; min 0.0029 -> 0.2000, cells below the target 400 -> 0, below 0.10: 93 -> 0, cells beyond the limits 0 -> 0: kept
+[SMOOTH] hedef_arama=acik (10 ornek) pertubasyon=acik (K=4, deneme=4, tohum=1) secim: Q<0.25; dugum=2887; hedef kabul=1271 ret=1616; pertubasyon aday=6464 kabul=1233 ret=383; en kotu J=1-Q 0.799993 -> 0.749997; secili hucre 615 -> 0
+[SMOOTH] sonuc(dugum): tasinan dugum 2504; ortogonal kalite min 0.200007 -> 0.250003, 0.10 alti 0 -> 0, 0.20 alti 0 -> 0; sinir disi hucre 0 -> 0, gecersiz 0 -> 0, ayrisim teti kotu yuz 569 -> 511, sutun dogrulamasinda kalan 0: kabul
+[STAGE] POLYQUALITY end 10.423s sinir_alti_hucre=0
+[STAGE] PLANAR begin
+    face warp W = d / D_h (d: half range of the vertex distances from the mean plane, D_h = 4 A / P), tolerance 0.05: 91202 of 487884 faces above it (worst W 0.9187, flatness ratio min 0.5135, largest fan-normal angle 179.5 deg)
+    by kind (faces / above the tolerance / after the point motion / cut / faces added / original faces left above):  core 191418 / 77617 / 11890 / 10866 / 13545 / 1264;  core-layer interface 22786 / 1760 / 1760 / 1309 / 1800 / 658;  layer cap 45572 / 2360 / 2360 / 786 / 982 / 1830;  layer side 204063 / 9340 / 9340 / 7621 / 7621 / 1719;  boundary 24045 / 125 / 125 / 118 / 252 / 7;
+    point motion: 11 sweeps, 94188 interior points moved (largest move 2.79), faces above the tolerance 91202 -> 25475 (worst W 0.7999, flatness ratio min 0.6315, below 0.8: 154)   3.22s
+    preserved points (never moved): 47066 on the boundary, 135591 of the layer structure, 0 in cells on periodic patches; moved among them: 0
+    corrections put back: 10627 node moves (1979 nodes frozen after three attempts); reasons - warp not below the old neighbourhood maximum: 468611 nodes; cells: invalid 78, non-orthogonality 413, skewness 0, decomposition tet 1378, strongly warped face 0, orthogonal quality 33
+    cuts along diagonals between existing vertices: 20700 faces -> 44900 pieces (+24200 faces; 24200 cuts, 3500 of them second or later cuts of a piece; at most 7 pieces per face; 11087 faces ended as triangles only; 0 periodic pairs cut identically)   1.50s
+    cut safety: 2 cuts needed the relaxed area rule (no balanced cut kept every piece above the minimum share); left above the tolerance: 128 pieces without a diagonal that gives two pieces of positive area, 5412 faces / pieces whose cuts would break a quality limit or make a cell invalid; faces beyond a quality limit after the cuts: 0 (3 selection rounds)
+    result: 512084 faces, 5540 above the tolerance, worst W 0.8, flatness ratio min 0.631494 (faces below 0.8: 410 -> 92), largest fan-normal angle 179.52 deg
+[PLANAR] yuz=512084 tolerans=0.05 olcut=W_d_bolu_Dh ustu_once=91202 tasinan_nokta=94188 tasima_sonrasi_ustu=25475 bolunen_yuz=20700 eklenen_yuz=24200 ucgenlenen_yuz=11087 ustu_sonra=5540 en_kotu=0.799941 en_kotu_once=0.918699 min_flatness_once=0.513515 min_flatness=0.631494 geri_alinan=10627 kesilemeyen_alan=128 kesilmeyen_kalite=5412 kalite_siniri_asan=0
+[STAGE] PLANAR end 4.956s ustu_once=91202 ustu_sonra=5540 eklenen_yuz=24200
+[STAGE] CHECK begin
+[7] final mesh                                       23.5s
+  cell renumbering (reverse Cuthill-McKee): band 69764 -> 5551, profile 2026060016 -> 337069576
+  points 318653  faces 512084 (internal 487787)  cells 101965
+  faces/cell 9.81   vertices/face 4.62
+  patch inlet            inlet     912 faces
+  patch outlet           outlet    347 faces
+  patch plenum_wall      wall      2697 faces
+  patch chamber_wall     wall      2607 faces
+  patch swirler_wall     wall      17734 faces
+  volume 1056589.8   cell volume min/max 0.000407 / 1.93e+03
+  largest cell size (cube root of volume) 12.45
+  cell openness max 2.7e-16   negative volumes 0   negative face pyramids 0   ordering OK
+  non-orthogonality max 66.39 avg 11.78  (> 70: 0 faces)
+  skewness max 3.745 (> 4.0: 0 faces)   face flatness min 0.650
+  faces with poor decomposition tets (matters for particle tracking only): 306 (0.06 %)
+  face warp W = d / D_h (tolerance 0.05): faces above it 91202 -> 5540 (worst 0.9187 -> 0.8); 94188 points moved, 20700 faces cut, 24200 faces added; flatness ratio min 0.5135 -> 0.631494
+[VOLRATIO] tanim yuz_merkezi=isaretli_yelpaze_alani (denetci ile ayni) | iyilestirici faceGeom (isaretsiz agirlik) ile fark: merkezi farkli yuz=181 / 512084, hacmi farkli hucre=160 / 101965, en buyuk bagil hacim farki=1.201e-02
+[IFACE] bl_core_arayuz_yuzu=24586 d_n p50=0.349633 | d_n/t_N p10=0.9826 p50=1.6775 p90=2.4126 p99=3.2332 max=5.2208 | d_t p50=0.0668105 | d_t/h_kap p10=0.0244 p50=0.0700 p90=0.3186 p99=0.8418 max=2.7232
+[IFACE] halka=1 cekirdek_hucre=21324 V_p50=0.239709 h_es_p50=1.26702 | halka_ici_yuz=77051 R p50=1.6203 p90=3.8978 max=245.9335 | sonraki_halkaya_yuz=52378 R p50=5.1131 p90=10.4644 max=111.8463
+[IFACE] halka=2 cekirdek_hucre=6802 V_p50=1.79942 h_es_p50=2.48084 | halka_ici_yuz=26079 R p50=1.3367 p90=2.0722 max=17.7016 | sonraki_halkaya_yuz=18981 R p50=1.5666 p90=2.5262 max=18.0994
+[IFACE] halka=3 cekirdek_hucre=3577 V_p50=5.25588 h_es_p50=3.54626 | halka_ici_yuz=13362 R p50=1.4078 p90=2.2997 max=12.0559 | sonraki_halkaya_yuz=6552 R p50=1.5976 p90=2.6336 max=9.8249
+[IFACE] halka=4 cekirdek_hucre=1263 V_p50=7.09726 h_es_p50=3.9197 | halka_ici_yuz=4638 R p50=1.4656 p90=2.4128 max=7.1648 | sonraki_halkaya_yuz=2542 R p50=1.6090 p90=2.5993 max=5.2779
+  neighbour volume transition (shared faces, R = max(Vi/Vj, Vj/Vi)): median 1.415, 90% 4.110, 99% 11.324, 99.9% 22.079, max 245.934; core-core max 245.934, BL-core max 22.852, BL-BL max 115.712
+  per cell SC = max over the face neighbours: median 3.025, 99% 19.518, max 245.934 (cell 69442); cells without a face neighbour: 0; limit maxVolumeRatio off (report only)
+[VOLRATIO] ozet asama=son hucre=101965 ortak_yuz=487787 V_min=0.000406668573 V_max=1932.09871 V_toplam=1056589.80647 pozitif_olmayan=0 komsusuz=0 eps=1.03623e-11 tau=kapali tau_ustu_yuz=0 tau_esit_ustu_hucre=0 SC_max=245.934 SC_max_kupkok=6.26526
+[VOLRATIO] olcu=R_yuz kapsam=tum n=487787 p50=1.41498 p90=4.10972 p95=6.1084 p99=11.324 p99.9=22.0789 max=245.934 ort=2.1913 tau_ustu=0 ust_1.728=182252 ust_3=78927 ust_5=35493 ust_10=7093 ust_20=696 ust_50=80
+[VOLRATIO] olcu=R_yuz kapsam=core-core n=204963 p50=1.80019 p90=6.38524 p95=8.56515 p99=14.389 p99.9=29.5979 max=245.934 ort=2.96824 tau_ustu=0 ust_1.728=107930 ust_3=58166 ust_5=31650 ust_10=6652 ust_20=642 ust_50=62
+[VOLRATIO] olcu=R_yuz kapsam=BL-core n=24586 p50=2.47917 p90=4.84004 p95=6.17059 p99=9.44913 p99.9=13.9488 max=22.8521 ort=2.89745 tau_ustu=0 ust_1.728=18630 ust_3=8628 ust_5=2236 ust_10=205 ust_20=2 ust_50=0
+[VOLRATIO] olcu=R_yuz kapsam=BL-BL n=258238 p50=1.20571 p90=2.37043 p95=2.94949 p99=4.46664 p99.9=9.71737 max=115.712 ort=1.50741 tau_ustu=0 ust_1.728=55692 ust_3=12133 ust_5=1607 ust_10=236 ust_20=52 ust_50=18
+[VOLRATIO] olcu=SC_hucre kapsam=tum n=101965 p50=3.02461 p90=9.23222 p95=11.997 p99=19.5184 p99.9=53.1279 max=245.934 ort=4.43494 tau_ustu=0 ust_1.728=82753 ust_3=51501 ust_5=27005 ust_10=8425 ust_20=949 ust_50=120
+[VOLRATIO] olcu=SC_hucre kapsam=core n=33607 p50=6.73706 p90=13.4359 p95=16.3177 p99=28.1127 p99.9=72.9888 max=245.934 ort=7.8653 tau_ustu=0 ust_1.728=33487 ust_3=29339 ust_5=22948 ust_10=7931 ust_20=871 ust_50=96
+[VOLRATIO] olcu=SC_hucre kapsam=BL n=68358 p50=2.44525 p90=4.30819 p95=5.25052 p99=8.87859 p99.9=20.7045 max=115.712 ort=2.74846 tau_ustu=0 ust_1.728=49266 ust_3=22162 ust_5=4057 ust_10=494 ust_20=78 ust_50=24
+[VOLRATIO] olcu=SC_hucre kapsam=core_yalniz_core_komsu n=33607 p50=6.64833 p90=13.418 p95=16.3111 p99=28.1127 p99.9=72.9888 max=245.934 ort=7.80508 tau_ustu=0 ust_1.728=33447 ust_3=29236 ust_5=22676 ust_10=7787 ust_20=870 ust_50=96
+[VOLRATIO] en_kotu sira=1 hucre=69442 SC=245.934 V=0.000406669 komsu=74228 V_komsu=0.100013 tur=core-core
+[VOLRATIO] en_kotu sira=2 hucre=74228 SC=245.934 V=0.100013 komsu=69442 V_komsu=0.000406669 tur=core-core
+[VOLRATIO] en_kotu sira=3 hucre=69439 SC=236.22 V=0.0960632 komsu=69442 V_komsu=0.000406669 tur=core-core
+[VOLRATIO] en_kotu sira=4 hucre=37859 SC=115.712 V=0.000585572 komsu=41450 V_komsu=0.0677578 tur=BL-BL
+[VOLRATIO] en_kotu sira=5 hucre=41450 SC=115.712 V=0.0677578 komsu=37859 V_komsu=0.000585572 tur=BL-BL
+  CAD volume 1056630.3, mesh/CAD volume difference 3.83e-05
+  orthogonal quality (polyhedral, larger is better): min 0.2002; quantiles 1% 0.245, 5% 0.344, 25% 0.699, 50% 0.930, 75% 0.980; cells below 0.10: 0, below 0.20: 0, below 0.25: 1183
+[POLYQ] metric=orthogonal_quality yon=high min=0.200218 esik=0.1 esik_alti=0
+  non-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0
+[OQ] tanim=min_yuz(q1,q2) q1=A.d_f/(|A||d_f|) q2=A.d_n/(|A||d_n|) A=hucreden_disa_alan_vektoru d_f=yuz_merkezi-hucre_merkezi d_n=komsu_merkezi-hucre_merkezi yon=high kapsam=tum_hucreler sinir_yuzu=yalniz_q1 cyclic_yuz=yalniz_q1 baffle=yok sifir_payda=0_sayilir yuz_merkezi=openfoam min=0.200218 esik=0.1 esik_alti=0
+[TOPO] son kenar: en_kisa=0.00115145; yuz basina kisa/uzun kenar orani min=8.169e-04 p0.1=2.894e-02 p1=8.726e-02 p50=0.436; <1/200: 10, <1/20: 1568, <1/10: 6855 yuz
+[TOPO] son yuz: en_kucuk_alan=4.03202e-06; hucre basina en kucuk/en buyuk yuz alani orani min=4.403e-06 p0.1=2.526e-04 p1=3.433e-03 p50=0.114; <1e-4: 37, <1e-3: 376, <1e-2: 2989 hucre
+[FACEGEOM] yuz=512084 merkez=openfoam(isaretsiz); ters yelpaze ucgeni olan yuz=181, isaretli/isaretsiz merkez farki>1e-9 kok(A) olan yuz=181, en buyuk fark/kok(A)=9.631e-01, r'ye dusen (payda~0) yuz=0, en buyuk yelpaze_alani/|A|-1=5.378e-01
+[BL] final patch=plenum_wall n_istenen=3 yuz=2697 tam=2697 gecis=0 katmansiz=0 d1=0.394449867 d2=0.473316374 d3=0.567979649 r21=1.200000 r32=1.200000 T=1.43572768 min_izdusum=0.115006 adim3_sapma=0.000000 baslangictan_sapma=0 sira_ihlali=0 pozitif_olmayan_izdusum=0
+  layers on plenum_wall: 2697 wall faces, 2697 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0
+[BL] final patch=chamber_wall n_istenen=3 yuz=2607 tam=2607 gecis=0 katmansiz=0 d1=0.46681253 d2=0.560175036 d3=0.672210043 r21=1.200000 r32=1.200000 T=1.69919761 min_izdusum=0.0938943 adim3_sapma=0.000000 baslangictan_sapma=0 sira_ihlali=0 pozitif_olmayan_izdusum=0
+  layers on chamber_wall: 2607 wall faces, 2607 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0
+[BL] final patch=swirler_wall n_istenen=3 yuz=17734 tam=17482 gecis=0 katmansiz=252 d1=0.12750814 d2=0.152831166 d3=0.183029796 r21=1.200000 r32=1.200000 T=0.471268065 min_izdusum=-0.110824 adim3_sapma=0.000000 baslangictan_sapma=0.46 sira_ihlali=0 pozitif_olmayan_izdusum=90
+  layers on swirler_wall: 17734 wall faces, 17482 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 252 without a layer cell; largest move of a layer point since the BL stage 0.46
+[STAGE] CHECK end 0.659s gecerli=evet
+[STAGE] WRITE begin
+  wrote OpenFOAM mesh  yout/b67/case/constant/polyMesh
+[PLANARPIECES] yout/b67/case/duzlem_parcalar.json
+[STAGE] WRITE end 0.236s
+  time STEP import + synchronize                    0.07s  (1 call)  self 0.07s
+  time CAD face properties                          0.02s  (1 call)  self 0.02s
+  time patch assignment                             0.00s  (1 call)  self 0.00s
+  time sizing fields + periodicity setup            0.00s  (1 call)  self 0.00s
+  time surface pass 1 generate(2)                   0.70s  (1 call)  self 0.70s
+  time surface size field (between passes)          0.01s  (1 call)  self 0.01s
+  time surface pass 2 clear + generate(2)           1.54s  (1 call)  self 1.54s
+  time   CAD closestPoint (in dual)                 0.12s  (171052 calls)  self 0.12s
+  time surface improvement (CAD-constrained)        0.18s  (1 call)  self 0.09s
+  time tet size field from surface mesh             0.01s  (1 call)  self 0.01s
+  time regions: surface checks + wall selection     0.03s  (1 call)  self 0.03s
+  time boundary layers first (prisms)               0.85s  (1 call)  self 0.85s
+  time BL cap data (t_N, h_cap, D_core)             0.12s  (1 call)  self 0.12s
+  time tet meshing gmsh generate(3)                 1.29s  (1 call)  self 1.29s
+  time tet extraction + quality stats               0.03s  (1 call)  self 0.03s
+  time core tets: boundary conformity               0.16s  (1 call)  self 0.16s
+  time size field: realised growth report           0.17s  (1 call)  self 0.17s
+  time tet quality stats + CAD volume               0.35s  (1 call)  self 0.01s
+  time buildDual                                    0.44s  (1 call)  self 0.44s
+  time BL join: entities of the core boundary       0.09s  (1 call)  self 0.06s
+  time assemble                                     0.14s  (6 calls)  self 0.14s
+  time dual: copy faces for assemble                0.11s  (4 calls)  self 0.05s
+  time checkQuality                                 2.25s  (18 calls)  self 2.25s
+  time dual: topology verification                  0.38s  (1 call)  self 0.38s
+  time redualPoints                                 0.02s  (3 calls)  self 0.02s
+  time collapseTinyBadFaces                         0.00s  (1 call)  self 0.00s
+  time optimizeQuality                              5.02s  (6 calls)  self 4.73s
+  time pairPeriodicPoints                           0.00s  (1 call)  self 0.00s
+  time dual: ring statistics                        0.09s  (1 call)  self 0.09s
+  time BL join: polygonal prism layers              0.26s  (1 call)  self 0.22s
+  time edge / face ratio statistics                 0.30s  (3 calls)  self 0.30s
+  time topological cleanup (edges / small faces)     0.67s  (1 call)  self 0.62s
+  time face-tet polish                              2.26s  (1 call)  self 0.00s
+  time orthogonal quality report                    1.57s  (21 calls)  self 1.57s
+  time orthogonal quality polish                    2.94s  (4 calls)  self 2.03s
+  time smoothing: target search / perturbation      0.80s  (1 call)  self 0.80s
+  time matchPeriodicFaces                           0.00s  (1 call)  self 0.00s
+  time planar faces: point motion                   3.22s  (1 call)  self 3.22s
+  time planar faces: splitting                      1.50s  (1 call)  self 0.81s
+  time checkPeriodicConformity                      0.00s  (1 call)  self 0.00s
+  time renumberCells                                0.07s  (1 call)  self 0.07s
+  time final quality report                         0.00s  (1 call)  self 0.00s
+  time volume transition report                     0.25s  (1 call)  self 0.25s
+  time face geometry comparison                     0.08s  (1 call)  self 0.08s
+  time writeOpenFoam                                0.10s  (1 call)  self 0.10s
+  time (not covered by any timer)                   0.82s  of 24.29s total
+[RECORD] yout/b67/polyMesher_kayit.json
+RESULT: mesh valid, all quality limits met  (24.3s)

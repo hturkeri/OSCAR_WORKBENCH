@@ -1,0 +1,5 @@
+FoamFile
+{ version 2.0; format ascii; class dictionary; object fgmProperties; }
+table "constant/fgmTable";
+Sct 0.7;
+varianceDissipation 2.0;

@@ -1,0 +1,3414 @@
+{
+ "etiket": "uni (yalniz yuzey)",
+ "arac_sha256": "9335c346389d155dbf1ac50f00562912dd215e569f12b2aae3357d735b7709b8",
+ "tanimlar": {
+  "dagilim": "min, p1, p5, p10, medyan, p90, p95, p99, maks (numpy 'linear' yüzdelik), adet, ortalama",
+  "kenar_uzunlugu": "benzersiz yüzey kenarları |x_b - x_a| (her kenar bir kez)",
+  "alan": "A = |S|, S = 0.5 * sum_i (p_i - c) x (p_(i+1) - c), c = köşe ortalaması (yelpaze alan vektörü)",
+  "yerel_boyut_h": "üçgen: kenar uzunluklarının ortalaması; çokgen: komşu çokgen (ortak kenar) alan merkezlerine ortalama uzaklık (dual aralığı = duvara komşu hacim hücresi merkez aralığı)",
+  "ucgen_kalite_q": "q = 4 sqrt(3) A / (l1^2 + l2^2 + l3^2)  (eşkenar = 1, dejenere -> 0)",
+  "ucgen_min_aci": "en küçük iç açı [derece] (kosinüs teoremi)",
+  "kenar_orani": "l_max / l_min (yüz içinde)",
+  "valans": "iç düğümün kenar sayısı; iç düğüm = komşu bütün üçgenleri aynı CAD yüzünde (CAD kimliği yoksa: aynı yamada) olan düğüm. 6'ya yakın valans altıgene yakın dual çokgen verir (rapor, zorunluluk değil)",
+  "cokgen_kenar_sayisi": "çokgenin köşe/kenar sayısı",
+  "uzama": "sqrt(l2 / l1): l2 >= l1 alan ikinci moment tensörünün düzlem içi özdeğerleri (alan merkezine göre, yelpaze üçgenleriyle tam integral: J = sum A_t/12 (sum v v^T + s s^T), s = v1+v2+v3); düzgün çokgen = 1",
+  "kisa_kenar_orani": "l_min / l_max (çokgen içinde); ayrıca l_min / sqrt(A)",
+  "icbukeylik": "ters (reflex) köşe sayısı: ((p_i - p_(i-1)) x (p_(i+1) - p_i)) . n < -1e-9 |..|;  alan açığı = 1 - A / A_dışbükey_zarf (yalnız ters köşeli çokgenlerde hesaplanır)",
+  "boyut_gecisi": "ortak kenarlı iki yüz için uzunluk oranı r_L = max(s_a, s_b) / min(s_a, s_b), s = sqrt(A); alan oranı r_A = r_L^2 ayrı adla verilir. Hacim oranı yüzey ölçüsü değildir (burada yok). yuz_ici = iki yüz aynı CAD yüzünde",
+  "normal_degisimi": "ortak kenarlı iki yüzün birim normalleri arasındaki açı [derece]; yuz_ici süzgeci aynı",
+  "duzluk": "flatness = |S| / sum |S_t| (S_t yelpaze üçgen alan vektörleri; düzlemsel = 1, OpenFOAM tanımına benzer)",
+  "carpiklik_uzaklik": "max_i |(p_i - g) . n| / sqrt(A)  (g alan merkezi, n alan normali)",
+  "carpiklik_aci": "max_t aci(S_t, S) [derece]: yelpaze üçgen normallerinin yüz normalinden en büyük sapması",
+  "cad_sapmasi": "köşe: d = min_F |p - CP_F(p)|, F = kendi CAD yüzü ve ona kenar komşu CAD yüzleri; merkez: alan merkezinin kendi CAD yüzüne uzaklığı; ikisi de mutlak ve /h ile",
+  "daire": "silindirik CAD yüzü, uç yaylar üzerindeki düğümler açıya göre sıralanır: theta_i = ardışık açı farkı; eleman/daire = 360 / ortalama theta; kiriş modeli h = 2 R sin(theta/2), sehim = R (1 - cos(theta/2)) (theta radyan) -- daire bağıntıları, genel boyut formülü değil; istenen N = max(4, round(360/acı)); h_min sınırı theta_hmin = 2 asin(h_min / 2R)",
+  "aralik": "kaynak = bölgedeki yüzün alan merkezi; ışın akışkana doğru iç normal yönünde; ilk çarpılan sınır yüzü. karsi_duvar: n_kaynak . n_hedef <= -cos(45 derece) (iç normaller birbirine bakıyor) ve ışın hedef yüze akışkan tarafından giriyor; egik_kose: açı ölçütü sağlanmıyor; acik_sinir: hedef inlet/outlet; isabet_yok: d_maks içinde yok; gecersiz: ışın hedefe katı tarafından giriyor (yönlendirme hatası). D = ışın boyu; D/h = aralık boyunca yerel boyut sayısı; poly ağda ayrıca hücre yürüyüşü ile aralık boyunca geçilen hücre sayısı. katı_kalınlığı: aynı ışın dış normal yönünde (katının içinden) karşı yüze kadar -- ince katı duvarın karşı yüzü aralık sayılmaz",
+  "ozellik_kenari": "çokgen ağda backend kuralı: iki komşu yüzün yaması farklı ya da normal açısı > featureAngle",
+  "cad_egri_sinifi": "iki CAD yüzü arasındaki eğri, örneklerde dış normaller arası en büyük açı phi: puruzsuz phi < 10, orta 10 <= phi < featureAngle, keskin phi >= featureAngle",
+  "egri_korunma": "eğri örneğinin en yakın çokgen özellik kenarına uzaklığı <= 0.1 x o kenarın boyu ise korunmuş; 'kenar_izi' aynı ölçüt herhangi bir çokgen kenarıyla",
+  "egri_gecen_cokgen": "köşelerinden biri kendi CAD yüzüne 0.05 h'den uzak, başka bir CAD yüzüne bundan yakın olan çokgen",
+  "gecerlilik": "manifold: her kenar tam 2 yüzde; yön tutarlılığı: ortak kenar iki yüzde ters yönde; boş yüz: A < 1e-12 h^2; kapalı hacim işareti (yönü bilinen ağda > 0); ters yüz AYRI ölçülmez (yönlendirme komşuluktan türetildiği için tek tek ters yüz bu araçla tespit edilemez); öz-kesişim: örneklenen yelpaze üçgenlerinin ortak köşesi olmayan yakın üçgenlerle kenar-üçgen kesişim testi"
+ },
+ "cfg": {
+  "yol": "/home/claude/pm/agentY1/run/yv/uni_s.cfg",
+  "satirlar": [
+   "geometry geometry.step",
+   "scale 0.001",
+   "minSize 0.559",
+   "maxSize 8.95",
+   "growthRate 1.2",
+   "curvatureAngle 18",
+   "featureAngle 40",
+   "maxNonOrtho 70",
+   "maxSkewness 4",
+   "defaultPatch walls",
+   "patch inlet type inlet faces 68",
+   "patch outlet type outlet faces 7",
+   "patch plenum_wall type wall faces 63 65",
+   "patch chamber_wall type wall faces 1 2 3 4 5",
+   "patch swirler_wall type wall faces 6 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 64 66 67 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100",
+   "faceSizing uniform",
+   "surfaceOnly yout/uni/s.vtk"
+  ]
+ },
+ "geometri": {
+  "yol": "/home/claude/pm/agentY1/run/geometry.step",
+  "sha256": "16d56d33283149e21a85f32a6dd6573176d3c1d7885f515180fb7c5708d055f7"
+ },
+ "bolgeler": [
+  {
+   "metin": "kanal:halka:o=0,0,0:a=1,0,0:t=5.15,10.85:r=13.5,18.9:yuz=13,14,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61",
+   "ad": "kanal",
+   "tip": "halka",
+   "parametreler": {
+    "o": "0,0,0",
+    "a": "1,0,0",
+    "t": "5.15,10.85",
+    "r": "13.5,18.9",
+    "yuz": "13,14,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61"
+   }
+  },
+  {
+   "metin": "donus:halka:o=0,0,0:a=1,0,0:t=11.0,20.9:r=11.4,17.3:yuz=8,9,10,11",
+   "ad": "donus",
+   "tip": "halka",
+   "parametreler": {
+    "o": "0,0,0",
+    "a": "1,0,0",
+    "t": "11.0,20.9",
+    "r": "11.4,17.3",
+    "yuz": "8,9,10,11"
+   }
+  },
+  {
+   "metin": "dik_duz:kutu:lo=4.9,-19,-19:hi=5.1,19,19:yuz=62",
+   "ad": "dik_duz",
+   "tip": "kutu",
+   "parametreler": {
+    "lo": "4.9,-19,-19",
+    "hi": "5.1,19,19",
+    "yuz": "62"
+   }
+  },
+  {
+   "metin": "genis_oda:kutu:lo=22,-41,-41:hi=169,41,41:yuz=2,3,4,5",
+   "ad": "genis_oda",
+   "tip": "kutu",
+   "parametreler": {
+    "lo": "22,-41,-41",
+    "hi": "169,41,41",
+    "yuz": "2,3,4,5"
+   }
+  }
+ ],
+ "yuzeyler": {
+  "i_ucgen": {
+   "yuzey": "s.vtk",
+   "tur": "ucgen",
+   "yuz": 178580,
+   "duvar_yuzu": 171327,
+   "nokta": 89254,
+   "gecerlilik": {
+    "manifold_olmayan_kenar": 0,
+    "acik_kenar": 0,
+    "ikiden_fazla_yuzlu_kenar": 0,
+    "yon_tutarsiz_kenar": 0,
+    "bos_yuz": 0,
+    "kapali_hacim": 1056576.3912050303,
+    "oz_kesisim_ornek": {
+     "orneklenen_ucgen": 3000,
+     "toplam_yelpaze_ucgeni": 178580,
+     "denetlenen_cift": 102368,
+     "kesisen_cift": 0
+    }
+   },
+   "bolgeler": {
+    "kanal": {
+     "tanim": {
+      "metin": "kanal:halka:o=0,0,0:a=1,0,0:t=5.15,10.85:r=13.5,18.9:yuz=13,14,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61",
+      "ad": "kanal",
+      "tip": "halka",
+      "parametreler": {
+       "o": "0,0,0",
+       "a": "1,0,0",
+       "t": "5.15,10.85",
+       "r": "13.5,18.9",
+       "yuz": "13,14,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61"
+      }
+     },
+     "uyari": [],
+     "yuz": 4330,
+     "kenar": 6962,
+     "kenar_uzunlugu": {
+      "adet": 6962,
+      "min": 0.17284971994161386,
+      "p1": 0.17284972000000032,
+      "p5": 0.48985001130461314,
+      "p10": 0.5686476300832399,
+      "medyan": 0.8549742446959887,
+      "p90": 0.9430925431718121,
+      "p95": 0.9913281851696872,
+      "p99": 1.0748371434290358,
+      "maks": 1.2194853980774383,
+      "ortalama": 0.7894562772714991
+     },
+     "alan": {
+      "adet": 4330,
+      "min": 0.061317302378840984,
+      "p1": 0.06978530079968313,
+      "p5": 0.10010214046762968,
+      "p10": 0.13881310344590922,
+      "medyan": 0.3108437576208378,
+      "p90": 0.38002326359253175,
+      "p95": 0.4090467810120366,
+      "p99": 0.44067604472861527,
+      "maks": 0.4574052201144127,
+      "ortalama": 0.27607256342427516
+     },
+     "yerel_boyut_h": {
+      "adet": 4330,
+      "min": 0.46163185781582633,
+      "p1": 0.4878441961922919,
+      "p5": 0.5749329713171177,
+      "p10": 0.6060195397998681,
+      "medyan": 0.8577565051664611,
+      "p90": 0.9396058033270288,
+      "p95": 0.985499949457335,
+      "p99": 1.018123131692546,
+      "maks": 1.028943298250349,
+      "ortalama": 0.8009419471092434
+     },
+     "toplam_alan": 1195.3941996271114,
+     "ucgen": {
+      "ucgen_sayisi": 4330,
+      "kalite_q": {
+       "adet": 4330,
+       "min": 0.32143344180650746,
+       "p1": 0.3214334418519556,
+       "p5": 0.6747510911992928,
+       "p10": 0.8944386459166649,
+       "medyan": 0.985166656021293,
+       "p90": 0.999874531497928,
+       "p95": 0.9999908951021884,
+       "p99": 1.0,
+       "maks": 1.0000000000000002,
+       "ortalama": 0.9426658645585088
+      },
+      "min_aci": {
+       "adet": 4330,
+       "min": 10.893568153285031,
+       "p1": 10.893568154904113,
+       "p5": 33.917263822853336,
+       "p10": 42.635327425235175,
+       "medyan": 53.05395376355912,
+       "p90": 59.36675452412758,
+       "p95": 59.862368182230725,
+       "p99": 59.99999999908712,
+       "maks": 59.99999999992063,
+       "ortalama": 50.78615932066685
+      },
+      "kenar_orani": {
+       "adet": 4330,
+       "min": 1.0000000000023994,
+       "p1": 1.0000000000212281,
+       "p5": 1.0032021792673267,
+       "p10": 1.0135284654191328,
+       "medyan": 1.1538910950094527,
+       "p90": 1.4572407056516352,
+       "p95": 1.6597016937499427,
+       "p99": 5.291419360436609,
+       "maks": 5.291419361213548,
+       "ortalama": 1.3326466727348127
+      },
+      "q_alti_0_3": 0,
+      "min_aci_alti_20": 168,
+      "ic_dugum_valansi": {
+       "adet": 1617,
+       "dagilim": {
+        "3": 0,
+        "4": 48,
+        "5": 276,
+        "6": 1028,
+        "7": 265,
+        "8": 0,
+        "9": 0,
+        "10": 0
+       },
+       "ortalama": 5.933828076685219,
+       "6_orani": 0.6357452071737786,
+       "5_7_orani": 0.9703153988868275
+      }
+     },
+     "cokgen": {
+      "kenar_sayisi": {
+       "dagilim": {
+        "3": 4330,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0,
+        "8": 0,
+        "9": 0,
+        "10": 0,
+        "11": 0,
+        "12": 0
+       },
+       "13_ve_ustu": 0,
+       "ortalama": 3.0
+      },
+      "uzama": {
+       "adet": 4330,
+       "min": 1.0000000000031992,
+       "p1": 1.0000000000264995,
+       "p5": 1.0042764278327492,
+       "p10": 1.0159678118902489,
+       "medyan": 1.1892407074655762,
+       "p90": 1.6179876524115908,
+       "p95": 2.57583187410187,
+       "p99": 6.057030540887577,
+       "maks": 6.057030541791983,
+       "ortalama": 1.4240472066545575
+      },
+      "en_uzun_10": [
+       {
+        "yuz_indisi": 149741,
+        "cad_yuz": 25,
+        "uzama": 6.057030541791983,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.5938,
+         0.712,
+         14.0332
+        ]
+       },
+       {
+        "yuz_indisi": 149740,
+        "cad_yuz": 25,
+        "uzama": 6.057030541791983,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.8932,
+         0.7408,
+         14.0831
+        ]
+       },
+       {
+        "yuz_indisi": 151981,
+        "cad_yuz": 49,
+        "uzama": 6.057030541791983,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.5938,
+         -0.712,
+         -14.0332
+        ]
+       },
+       {
+        "yuz_indisi": 151980,
+        "cad_yuz": 49,
+        "uzama": 6.057030541791983,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.8932,
+         -0.7408,
+         -14.0831
+        ]
+       },
+       {
+        "yuz_indisi": 150859,
+        "cad_yuz": 37,
+        "uzama": 6.057030541791982,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.8932,
+         -14.0831,
+         0.7408
+        ]
+       },
+       {
+        "yuz_indisi": 150860,
+        "cad_yuz": 37,
+        "uzama": 6.057030541791982,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.5938,
+         -14.0332,
+         0.712
+        ]
+       },
+       {
+        "yuz_indisi": 153098,
+        "cad_yuz": 61,
+        "uzama": 6.057030541791982,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.8932,
+         14.0831,
+         -0.7408
+        ]
+       },
+       {
+        "yuz_indisi": 153096,
+        "cad_yuz": 61,
+        "uzama": 6.057030541791982,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553327,
+        "merkez": [
+         9.5938,
+         14.0332,
+         -0.712
+        ]
+       },
+       {
+        "yuz_indisi": 151974,
+        "cad_yuz": 49,
+        "uzama": 6.05703054179198,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553346,
+        "merkez": [
+         6.8994,
+         -0.7408,
+         -14.0831
+        ]
+       },
+       {
+        "yuz_indisi": 153093,
+        "cad_yuz": 61,
+        "uzama": 6.0570305417919785,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.18898521015553346,
+        "merkez": [
+         7.1987,
+         14.0831,
+         -0.7408
+        ]
+       }
+      ],
+      "kisa_kenar_orani": {
+       "adet": 4330,
+       "min": 0.18898521015553327,
+       "p1": 0.188985210183282,
+       "p5": 0.6025179125657167,
+       "p10": 0.6862284289216513,
+       "medyan": 0.8666329201496945,
+       "p90": 0.9866521849348624,
+       "p95": 0.9968080419545486,
+       "p99": 0.9999999999787719,
+       "maks": 0.9999999999976006,
+       "ortalama": 0.8341819908906614
+      },
+      "kisa_kenar_bolu_kokA": {
+       "adet": 4330,
+       "min": 0.6204083012125342,
+       "p1": 0.6204083012597684,
+       "p5": 1.1987086018834996,
+       "p10": 1.2791906855721198,
+       "medyan": 1.4238146364599285,
+       "p90": 1.5099878374192033,
+       "p95": 1.5175641426662865,
+       "p99": 1.519671371289206,
+       "maks": 1.5196713713019696,
+       "ortalama": 1.3890547911315172
+      },
+      "ters_kose_sayisi": {
+       "0": 4330,
+       "1": 0,
+       "2+": 0
+      },
+      "icbukey_alan_acigi": {
+       "adet": 0
+      },
+      "duzluk": {
+       "adet": 4330,
+       "min": 0.9999999999999997,
+       "p1": 0.9999999999999998,
+       "p5": 0.9999999999999999,
+       "p10": 0.9999999999999999,
+       "medyan": 1.0,
+       "p90": 1.0000000000000002,
+       "p95": 1.0000000000000002,
+       "p99": 1.0000000000000002,
+       "maks": 1.0000000000000004,
+       "ortalama": 1.0
+      },
+      "carpiklik_uzaklik": {
+       "adet": 4330,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 1.7694826039161438e-15,
+       "p90": 4.350527216323107e-15,
+       "p95": 5.259641762499073e-15,
+       "p99": 7.173625365037322e-15,
+       "maks": 1.2030440680737184e-14,
+       "ortalama": 2.0424376542453068e-15
+      },
+      "carpiklik_aci": {
+       "adet": 4330,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 8.537736462515939e-07,
+       "p95": 1.2074182697257333e-06,
+       "p99": 1.2074182697257333e-06,
+       "maks": 1.4787793334710982e-06,
+       "ortalama": 2.711840289089518e-07
+      }
+     },
+     "komsu": {
+      "kenar_ciftleri": 6028,
+      "uzunluk_orani": {
+       "adet": 6028,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0006948944776433,
+       "p10": 1.004931976467255,
+       "medyan": 1.0481459212335549,
+       "p90": 1.2184125034760258,
+       "p95": 1.3204993963091118,
+       "p99": 2.1167817324915195,
+       "maks": 2.223001048446192,
+       "ortalama": 1.1001591535276538
+      },
+      "alan_orani": {
+       "adet": 6028,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0013902718918493,
+       "p10": 1.009888277326384,
+       "medyan": 1.0986098777656799,
+       "p90": 1.4845290286267165,
+       "p95": 1.7437242611670356,
+       "p99": 4.480764903009798,
+       "maks": 4.941733661392869,
+       "ortalama": 1.2413447025840643
+      },
+      "normal_acisi": {
+       "adet": 6028,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.10453523117209343,
+       "p95": 3.3333611469588385,
+       "p99": 89.99999999380059,
+       "maks": 90.00000001049132,
+       "ortalama": 2.6472518214237883
+      },
+      "yuz_ici": {
+       "kenar_ciftleri": 5776,
+       "uzunluk_orani": {
+        "adet": 5776,
+        "min": 1.0,
+        "p1": 1.0,
+        "p5": 1.0006273491865598,
+        "p10": 1.0046320407098182,
+        "medyan": 1.046166946947717,
+        "p90": 1.1824724466570062,
+        "p95": 1.2785522422890723,
+        "p99": 1.3558852885305284,
+        "maks": 1.7180257418322287,
+        "ortalama": 1.0759802901266031
+       },
+       "normal_acisi": {
+        "adet": 5776,
+        "min": 0.0,
+        "p1": 0.0,
+        "p5": 0.0,
+        "p10": 0.0,
+        "medyan": 0.0,
+        "p90": 1.2074182697257333e-06,
+        "p95": 0.12591013569215084,
+        "p99": 3.333361047949713,
+        "maks": 3.337262182578192,
+        "ortalama": 0.0878398582420857
+       }
+      },
+      "yuzler_arasi": {
+       "kenar_ciftleri": 252,
+       "uzunluk_orani": {
+        "adet": 252,
+        "min": 1.0021359327943793,
+        "p1": 1.005062724594224,
+        "p5": 1.0161769960483802,
+        "p10": 1.0322774613230177,
+        "medyan": 1.6746050836380273,
+        "p90": 2.183622214262906,
+        "p95": 2.18953600229111,
+        "p99": 2.2230010483370983,
+        "maks": 2.223001048446192,
+        "ortalama": 1.6543540543390454
+       },
+       "normal_acisi": {
+        "adet": 252,
+        "min": 32.121134113064294,
+        "p1": 32.12113412322186,
+        "p5": 32.173386644059505,
+        "p10": 32.18253958890293,
+        "medyan": 61.15791140932458,
+        "p90": 90.0000000022202,
+        "p95": 90.00000000346317,
+        "p99": 90.00000000883487,
+        "maks": 90.00000001049132,
+        "ortalama": 61.3105990410171
+       }
+      },
+      "yuz_basina_en_buyuk_uzunluk_orani": {
+       "adet": 4330,
+       "min": 1.0006273491838256,
+       "p1": 1.0079730804545732,
+       "p5": 1.01581055679279,
+       "p10": 1.0258746992507077,
+       "medyan": 1.119422359944627,
+       "p90": 1.3556345135057224,
+       "p95": 2.0259721234928416,
+       "p99": 2.183623106999879,
+       "maks": 2.223001048446192,
+       "ortalama": 1.2021794250560522
+      }
+     },
+     "cad_sapmasi": {
+      "kose_uzaklik": {
+       "adet": 12990,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 1.7398309426919962e-11,
+       "p90": 2.7773310723670103e-11,
+       "p95": 3.541089656803214e-11,
+       "p99": 4.204267636504915e-11,
+       "maks": 4.887316447031641e-11,
+       "ortalama": 1.4648916408585392e-11
+      },
+      "kose_uzaklik_bolu_h": {
+       "adet": 12990,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 1.941407038816396e-11,
+       "p90": 3.591971754628564e-11,
+       "p95": 4.411526462397496e-11,
+       "p99": 6.132855973338448e-11,
+       "maks": 9.778462050021885e-11,
+       "ortalama": 1.8303564237083576e-11
+      },
+      "kose_kendi_yuzune_uzaklik_bolu_h": {
+       "adet": 12990,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 2.2496678899677815e-12,
+       "p10": 5.307985231428546e-12,
+       "medyan": 2.1645254608159896e-11,
+       "p90": 4.013527812839145e-11,
+       "p95": 4.743770657049606e-11,
+       "p99": 6.497040804843668e-11,
+       "maks": 9.778462050021885e-11,
+       "ortalama": 2.2635541823744656e-11
+      },
+      "merkez_uzaklik": {
+       "adet": 4330,
+       "min": 0.0,
+       "p1": 8.881784197001252e-16,
+       "p5": 7.744108324804272e-13,
+       "p10": 2.0380417090098575e-12,
+       "medyan": 1.5448034578127353e-11,
+       "p90": 3.8330248082141387e-11,
+       "p95": 0.005080597508501012,
+       "p99": 0.005450809658238609,
+       "maks": 0.005791823665449861,
+       "ortalama": 0.0004015253100800152
+      },
+      "merkez_uzaklik_bolu_h": {
+       "adet": 4330,
+       "min": 0.0,
+       "p1": 1.3879367988850116e-15,
+       "p5": 1.023012924159266e-12,
+       "p10": 2.4996385376784864e-12,
+       "medyan": 1.87807288648906e-11,
+       "p90": 6.125674768015684e-11,
+       "p95": 0.005760789903957968,
+       "p99": 0.00640347988754786,
+       "maks": 0.006601256455908042,
+       "ortalama": 0.0004931447622016741
+      },
+      "egri_gecen_cokgen": 0
+     },
+     "ozellik": {
+      "ozellik_kenari": 856,
+      "ozellik_zinciri_uc_dugumu": 0,
+      "ozellik_zinciri_kopuklugu": 0,
+      "cad_egri_siniflari": {
+       "keskin": {
+        "egri": 44,
+        "ornek": 528,
+        "ozellik_kenari_ile_korunan": 528,
+        "kenar_izi": 528,
+        "korunan_oran": 1.0,
+        "kenar_izi_orani": 1.0
+       },
+       "orta": {
+        "egri": 12,
+        "ornek": 144,
+        "ozellik_kenari_ile_korunan": 0,
+        "kenar_izi": 144,
+        "korunan_oran": 0.0,
+        "kenar_izi_orani": 1.0
+       },
+       "puruzsuz": {
+        "egri": 3,
+        "ornek": 36,
+        "ozellik_kenari_ile_korunan": 0,
+        "kenar_izi": 36,
+        "korunan_oran": 0.0,
+        "kenar_izi_orani": 1.0
+       }
+      },
+      "eksik_korunan_keskin_egriler": [],
+      "puruzsuz_dikiste_cokgen_normal_acisi": {
+       "adet": 36,
+       "min": 2.324375474099969,
+       "p1": 2.324442810897788,
+       "p5": 2.3277636125316783,
+       "p10": 2.332489297086741,
+       "medyan": 14.083773381867791,
+       "p90": 15.599519628792098,
+       "p95": 15.779458925545827,
+       "p99": 16.459534556139936,
+       "maks": 16.605103548195043,
+       "ortalama": 10.446207083776855
+      },
+      "kose_yakini": {
+       "cokgen": 767,
+       "uzama": {
+        "adet": 767,
+        "min": 1.018780707585989,
+        "p1": 1.0322011513495204,
+        "p5": 1.0523044635521905,
+        "p10": 1.0853053650460258,
+        "medyan": 1.4144591262718793,
+        "p90": 2.7143895607826862,
+        "p95": 4.8131896763125175,
+        "p99": 5.45815406774115,
+        "maks": 5.458154068276372,
+        "ortalama": 1.741523771007341
+       },
+       "kisa_kenar_orani": {
+        "adet": 767,
+        "min": 0.209321695295034,
+        "p1": 0.20932169531514838,
+        "p5": 0.23670302439066707,
+        "p10": 0.5716576847256721,
+        "medyan": 0.740536925177736,
+        "p90": 0.9349720424804348,
+        "p95": 0.9623903941656184,
+        "p99": 0.9741625617889017,
+        "maks": 0.9856564784134658,
+        "ortalama": 0.7318806959561506
+       },
+       "en_kotu_10": [
+        {
+         "yuz_indisi": 150847,
+         "cad_yuz": 37,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.7308,
+          -14.0831,
+          0.7408
+         ]
+        },
+        {
+         "yuz_indisi": 150848,
+         "cad_yuz": 37,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.4617,
+          -14.0332,
+          0.712
+         ]
+        },
+        {
+         "yuz_indisi": 151969,
+         "cad_yuz": 49,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.4617,
+          -0.712,
+          -14.0332
+         ]
+        },
+        {
+         "yuz_indisi": 151968,
+         "cad_yuz": 49,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.7308,
+          -0.7408,
+          -14.0831
+         ]
+        },
+        {
+         "yuz_indisi": 153085,
+         "cad_yuz": 61,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.7308,
+          14.0831,
+          -0.7408
+         ]
+        },
+        {
+         "yuz_indisi": 153086,
+         "cad_yuz": 61,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.4617,
+          14.0332,
+          -0.712
+         ]
+        },
+        {
+         "yuz_indisi": 149729,
+         "cad_yuz": 25,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.4617,
+          0.712,
+          14.0332
+         ]
+        },
+        {
+         "yuz_indisi": 149728,
+         "cad_yuz": 25,
+         "kisa_kenar_orani": 0.209321695295034,
+         "merkez": [
+          10.7308,
+          0.7408,
+          14.0831
+         ]
+        },
+        {
+         "yuz_indisi": 151593,
+         "cad_yuz": 45,
+         "kisa_kenar_orani": 0.20932169532551034,
+         "merkez": [
+          10.7308,
+          -7.6831,
+          -11.8259
+         ]
+        },
+        {
+         "yuz_indisi": 151594,
+         "cad_yuz": 45,
+         "kisa_kenar_orani": 0.20932169532551034,
+         "merkez": [
+          10.4617,
+          -7.6332,
+          -11.7971
+         ]
+        }
+       ]
+      }
+     },
+     "egrilik_ihtiyaci": {
+      "N": 20,
+      "yuz": 432,
+      "h_egr_kirpilmis": {
+       "adet": 432,
+       "min": 4.398229715025709,
+       "p1": 4.398229715025709,
+       "p5": 4.398229715025709,
+       "p10": 4.3982297150257095,
+       "medyan": 4.398229715025711,
+       "p90": 4.398229715025711,
+       "p95": 4.398229715025711,
+       "p99": 4.398229715025711,
+       "maks": 4.398229715025711,
+       "ortalama": 4.398229715025711
+      },
+      "h_bolu_h_egr": {
+       "adet": 432,
+       "min": 0.11091816253402258,
+       "p1": 0.1109182974415116,
+       "p5": 0.11176902277391278,
+       "p10": 0.12166824706353913,
+       "medyan": 0.19964450799683686,
+       "p90": 0.2108183856729881,
+       "p95": 0.21389952540053248,
+       "p99": 0.2143436683850805,
+       "maks": 0.21434366838612556,
+       "ortalama": 0.17588253132500592
+      },
+      "h_gt_1_25_h_egr_orani": 0.0,
+      "h_lt_0_8_h_egr_orani": 1.0,
+      "h_min_sinirli_orani": 0.0
+     },
+     "daire": [
+      {
+       "yuz": 13,
+       "R": 14.000000000001013,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.6663949635766055,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.222131654525535,
+       "theta_maks": 2.222131654534661,
+       "theta_min": 2.222131654520921,
+       "eleman_per_daire": 162.00660265418273,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238023755,
+       "kiris_model_ortalama": 0.5429351639089766,
+       "sehim_model_ortalama": 0.0026321991615942636,
+       "kiris_olculen_ortalama": 0.542935163909306,
+       "kiris_olculen_maks": 0.5429351639110196,
+       "sehim_olculen_ortalama": 0.0026321991530586786,
+       "sehim_olculen_maks": 0.002632199166482607,
+       "sehim_bolu_R_maks": 0.0001880142258297024,
+       "dugum_yaricap_sapmasi_maks": 4.8045123435258574e-11
+      },
+      {
+       "yuz": 18,
+       "R": 14.000000000000098,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963487575,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316544958585,
+       "theta_maks": 2.222131654518962,
+       "theta_min": 2.2221316544676406,
+       "eleman_per_daire": 162.00660265634633,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.287890623802525,
+       "kiris_model_ortalama": 0.5429351639016908,
+       "sehim_model_ortalama": 0.002632199161524147,
+       "kiris_olculen_ortalama": 0.5429351639020256,
+       "kiris_olculen_maks": 0.542935163907911,
+       "sehim_olculen_ortalama": 0.002632199152930189,
+       "sehim_olculen_maks": 0.00263219916434565,
+       "sehim_bolu_R_maks": 0.00018801422582703786,
+       "dugum_yaricap_sapmasi_maks": 3.4351188560322043e-11
+      },
+      {
+       "yuz": 22,
+       "R": 14.000000000000757,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963690088,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545633627,
+       "theta_maks": 2.2221316546445813,
+       "theta_min": 2.222131654515654,
+       "eleman_per_daire": 162.00660265142486,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238024173,
+       "kiris_model_ortalama": 0.5429351639182077,
+       "sehim_model_ortalama": 0.0026321991616838473,
+       "kiris_olculen_ortalama": 0.5429351639176803,
+       "kiris_olculen_maks": 0.5429351639373242,
+       "sehim_olculen_ortalama": 0.0026321991752862317,
+       "sehim_olculen_maks": 0.0026321991950819523,
+       "sehim_bolu_R_maks": 0.00018801422584824312,
+       "dugum_yaricap_sapmasi_maks": 4.3723247244997765e-11
+      },
+      {
+       "yuz": 26,
+       "R": 13.999999999999226,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963577445,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.222131654525815,
+       "theta_maks": 2.2221316545349667,
+       "theta_min": 2.2221316545211756,
+       "eleman_per_daire": 162.00660265416232,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238026673,
+       "kiris_model_ortalama": 0.5429351639089756,
+       "sehim_model_ortalama": 0.0026321991615944457,
+       "kiris_olculen_ortalama": 0.542935163909306,
+       "kiris_olculen_maks": 0.5429351639110196,
+       "sehim_olculen_ortalama": 0.0026321991530563102,
+       "sehim_olculen_maks": 0.0026321991664737254,
+       "sehim_bolu_R_maks": 0.0001880142258297024,
+       "dugum_yaricap_sapmasi_maks": 4.1168846109940205e-11
+      },
+      {
+       "yuz": 30,
+       "R": 13.999999999999167,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963488034,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.222131654496011,
+       "theta_maks": 2.2221316545191145,
+       "theta_min": 2.2221316544678187,
+       "eleman_per_daire": 162.00660265633522,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238026775,
+       "kiris_model_ortalama": 0.5429351639016922,
+       "sehim_model_ortalama": 0.0026321991615239726,
+       "kiris_olculen_ortalama": 0.5429351639020256,
+       "kiris_olculen_maks": 0.542935163907911,
+       "sehim_olculen_ortalama": 0.00263219915293611,
+       "sehim_olculen_maks": 0.002632199164350979,
+       "sehim_bolu_R_maks": 0.00018801422582703786,
+       "dugum_yaricap_sapmasi_maks": 3.014299920778285e-11
+      },
+      {
+       "yuz": 34,
+       "R": 14.00000000000034,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.6663949636902915,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545634306,
+       "theta_maks": 2.222131654644632,
+       "theta_min": 2.2221316545157306,
+       "eleman_per_daire": 162.0066026514199,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238024856,
+       "kiris_model_ortalama": 0.5429351639182082,
+       "sehim_model_ortalama": 0.002632199161683769,
+       "kiris_olculen_ortalama": 0.5429351639176803,
+       "kiris_olculen_maks": 0.5429351639373242,
+       "sehim_olculen_ortalama": 0.002632199175290969,
+       "sehim_olculen_maks": 0.0026321991950872814,
+       "sehim_bolu_R_maks": 0.00018801422584824312,
+       "dugum_yaricap_sapmasi_maks": 4.3728576315515966e-11
+      },
+      {
+       "yuz": 38,
+       "R": 14.000000000000172,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963576962,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545256538,
+       "theta_maks": 2.222131654534814,
+       "theta_min": 2.222131654516952,
+       "eleman_per_daire": 162.00660265417406,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238025127,
+       "kiris_model_ortalama": 0.5429351639089729,
+       "sehim_model_ortalama": 0.0026321991615941057,
+       "kiris_olculen_ortalama": 0.542935163909306,
+       "kiris_olculen_maks": 0.5429351639110196,
+       "sehim_olculen_ortalama": 0.0026321991530586786,
+       "sehim_olculen_maks": 0.0026321991664879363,
+       "sehim_bolu_R_maks": 0.0001880142258297024,
+       "dugum_yaricap_sapmasi_maks": 4.887112936557969e-11
+      },
+      {
+       "yuz": 42,
+       "R": 13.999999999999826,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963487728,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.222131654495909,
+       "theta_maks": 2.222131654519013,
+       "theta_min": 2.222131654467717,
+       "eleman_per_daire": 162.00660265634264,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238025696,
+       "kiris_model_ortalama": 0.5429351639016927,
+       "sehim_model_ortalama": 0.0026321991615240966,
+       "kiris_olculen_ortalama": 0.5429351639020256,
+       "kiris_olculen_maks": 0.542935163907911,
+       "sehim_olculen_ortalama": 0.002632199152935518,
+       "sehim_olculen_maks": 0.002632199164350979,
+       "sehim_bolu_R_maks": 0.0001880142258270379,
+       "dugum_yaricap_sapmasi_maks": 3.944400361888256e-11
+      },
+      {
+       "yuz": 46,
+       "R": 13.999999999999801,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.6663949636905455,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545635155,
+       "theta_maks": 2.222131654644734,
+       "theta_min": 2.222131654515807,
+       "eleman_per_daire": 162.00660265141371,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.2878906238025736,
+       "kiris_model_ortalama": 0.542935163918208,
+       "sehim_model_ortalama": 0.0026321991616841856,
+       "kiris_olculen_ortalama": 0.5429351639176803,
+       "kiris_olculen_maks": 0.5429351639373242,
+       "sehim_olculen_ortalama": 0.0026321991752862317,
+       "sehim_olculen_maks": 0.0026321991950837287,
+       "sehim_bolu_R_maks": 0.00018801422584835414,
+       "dugum_yaricap_sapmasi_maks": 4.4567016743712884e-11
+      },
+      {
+       "yuz": 50,
+       "R": 14.000000000000824,
+       "R_egrilik": 13.999999999999998,
+       "acisal_kapsam_derece": 6.666394963576682,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545255605,
+       "theta_maks": 2.2221316545347123,
+       "theta_min": 2.22213165451685,
+       "eleman_per_daire": 162.00660265418088,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.287890623802406,
+       "kiris_model_ortalama": 0.5429351639089752,
+       "sehim_model_ortalama": 0.002632199161594228,
+       "kiris_olculen_ortalama": 0.542935163909306,
+       "kiris_olculen_maks": 0.5429351639110196,
+       "sehim_olculen_ortalama": 0.0026321991530592706,
+       "sehim_olculen_maks": 0.002632199166482607,
+       "sehim_bolu_R_maks": 0.0001880142258297024,
+       "dugum_yaricap_sapmasi_maks": 4.7707615635772527e-11
+      },
+      {
+       "yuz": 54,
+       "R": 14.000000000000368,
+       "R_egrilik": 14.0,
+       "acisal_kapsam_derece": 6.666394963487473,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316544958243,
+       "theta_maks": 2.2221316545189365,
+       "theta_min": 2.2221316544676406,
+       "eleman_per_daire": 162.00660265634883,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.287890623802481,
+       "kiris_model_ortalama": 0.5429351639016932,
+       "sehim_model_ortalama": 0.00263219916152368,
+       "kiris_olculen_ortalama": 0.5429351639020256,
+       "kiris_olculen_maks": 0.542935163907911,
+       "sehim_olculen_ortalama": 0.00263219915293611,
+       "sehim_olculen_maks": 0.002632199164350979,
+       "sehim_bolu_R_maks": 0.00018801422582703786,
+       "dugum_yaricap_sapmasi_maks": 3.8971492699602095e-11
+      },
+      {
+       "yuz": 58,
+       "R": 14.000000000001009,
+       "R_egrilik": 13.999999999999998,
+       "acisal_kapsam_derece": 6.666394963689986,
+       "kapali_daire": false,
+       "yay_segmenti": 6,
+       "theta_ortalama": 2.2221316545633285,
+       "theta_maks": 2.22213165464453,
+       "theta_min": 2.222131654515629,
+       "eleman_per_daire": 162.00660265142736,
+       "istenen_N": 20,
+       "istenen_theta": 18.0,
+       "h_min_theta_siniri": 2.287890623802376,
+       "kiris_model_ortalama": 0.5429351639182092,
+       "sehim_model_ortalama": 0.002632199161683895,
+       "kiris_olculen_ortalama": 0.5429351639176803,
+       "kiris_olculen_maks": 0.5429351639373242,
+       "sehim_olculen_ortalama": 0.0026321991752862317,
+       "sehim_olculen_maks": 0.0026321991950837287,
+       "sehim_bolu_R_maks": 0.00018801422584824312,
+       "dugum_yaricap_sapmasi_maks": 4.3723247244997765e-11
+      }
+     ],
+     "aralik": {
+      "kaynak_yuz": 3000,
+      "d_maks": 40.0,
+      "sinif": {
+       "karsi_duvar": 2482,
+       "egik_kose": 271,
+       "acik_sinir": 0,
+       "isabet_yok": 247,
+       "gecersiz": 0
+      },
+      "D": {
+       "adet": 2482,
+       "min": 3.935787316067285,
+       "p1": 4.014784141725767,
+       "p5": 4.283324669874064,
+       "p10": 4.640161784932296,
+       "medyan": 14.677174159868414,
+       "p90": 39.47656430561067,
+       "p95": 39.73190762009553,
+       "p99": 39.97733810258442,
+       "maks": 39.999596461007435,
+       "ortalama": 14.755077019674921
+      },
+      "D_bolu_h": {
+       "adet": 2482,
+       "min": 4.038269742386074,
+       "p1": 4.389380924591708,
+       "p5": 4.980995515432577,
+       "p10": 5.4103665648001495,
+       "medyan": 16.527936935015592,
+       "p90": 42.96794551044634,
+       "p95": 52.95123917267919,
+       "p99": 61.95836950742226,
+       "maks": 67.8503173537831,
+       "ortalama": 18.421410868082965
+      },
+      "D_bolu_h_karsi_yuz_h": {
+       "adet": 2482,
+       "min": 4.314528396286142,
+       "p1": 4.526158433461186,
+       "p5": 5.011585383572232,
+       "p10": 5.625313961169923,
+       "medyan": 7.469113430800515,
+       "p90": 18.810016549879617,
+       "p95": 19.10830421239603,
+       "p99": 21.247313817418426,
+       "maks": 25.3968416919931,
+       "ortalama": 8.959080806554972
+      },
+      "kati_kalinligi": {
+       "adet": 3000,
+       "min": 0.16508295008660195,
+       "p1": 0.2541754785511126,
+       "p5": 0.3550431764066841,
+       "p10": 0.5019996284258676,
+       "medyan": 0.9999999999999999,
+       "p90": 1.0000000000247107,
+       "p95": 1.0130384826716146,
+       "p99": 7.898469577474709,
+       "maks": 7.898830281402035,
+       "ortalama": 1.180670598632153
+      },
+      "kati_kalinligi_kucuk_D_den": 2482
+     }
+    },
+    "donus": {
+     "tanim": {
+      "metin": "donus:halka:o=0,0,0:a=1,0,0:t=11.0,20.9:r=11.4,17.3:yuz=8,9,10,11",
+      "ad": "donus",
+      "tip": "halka",
+      "parametreler": {
+       "o": "0,0,0",
+       "a": "1,0,0",
+       "t": "11.0,20.9",
+       "r": "11.4,17.3",
+       "yuz": "8,9,10,11"
+      }
+     },
+     "uyari": [],
+     "yuz": 8149,
+     "kenar": 12389,
+     "kenar_uzunlugu": {
+      "adet": 12389,
+      "min": 0.315006465391652,
+      "p1": 0.40004673598924123,
+      "p5": 0.440940507873565,
+      "p10": 0.4863423502292431,
+      "medyan": 0.5583930539802632,
+      "p90": 0.5822228594810556,
+      "p95": 0.6183086372626079,
+      "p99": 0.720873115922236,
+      "maks": 0.787607988072281,
+      "ortalama": 0.5502997388688103
+     },
+     "alan": {
+      "adet": 8149,
+      "min": 0.05442485053737404,
+      "p1": 0.08159139737132301,
+      "p5": 0.09487511332847882,
+      "p10": 0.1034204529016419,
+      "medyan": 0.13475498964337798,
+      "p90": 0.14228631733945402,
+      "p95": 0.15403898302947763,
+      "p99": 0.165879239181146,
+      "maks": 0.20198349530115042,
+      "ortalama": 0.12957277652367266
+     },
+     "yerel_boyut_h": {
+      "adet": 8149,
+      "min": 0.35720743571139385,
+      "p1": 0.45167443125504075,
+      "p5": 0.4780217419690258,
+      "p10": 0.49797211258702345,
+      "medyan": 0.5581308409197813,
+      "p90": 0.5801848479190589,
+      "p95": 0.6087248855050132,
+      "p99": 0.632915950390551,
+      "maks": 0.6877098318790044,
+      "ortalama": 0.5501158948438395
+     },
+     "toplam_alan": 1055.8885558914085,
+     "ucgen": {
+      "ucgen_sayisi": 8149,
+      "kalite_q": {
+       "adet": 8149,
+       "min": 0.6988271272067279,
+       "p1": 0.8430219342097116,
+       "p5": 0.9000788969297396,
+       "p10": 0.9268395636630833,
+       "medyan": 0.9993663553206972,
+       "p90": 0.9999999999999998,
+       "p95": 1.0,
+       "p99": 1.0000000000000002,
+       "maks": 1.0000000000000004,
+       "ortalama": 0.9798462535191227
+      },
+      "min_aci": {
+       "adet": 8149,
+       "min": 31.370600949236838,
+       "p1": 38.87803984353923,
+       "p5": 43.00226651470625,
+       "p10": 45.96891270478506,
+       "medyan": 58.63325405306973,
+       "p90": 59.99999999202024,
+       "p95": 59.999999996628354,
+       "p99": 59.99999999874803,
+       "maks": 59.99999999994284,
+       "ortalama": 55.27438372085644
+      },
+      "kenar_orani": {
+       "adet": 8149,
+       "min": 1.0000000000016418,
+       "p1": 1.0000000000271643,
+       "p5": 1.0000000000701028,
+       "p10": 1.000000000149633,
+       "medyan": 1.029258190095358,
+       "p90": 1.3558709908024964,
+       "p95": 1.4325926688711084,
+       "p99": 1.570055490140199,
+       "maks": 1.880956873551568,
+       "ortalama": 1.116230174974036
+      },
+      "q_alti_0_3": 0,
+      "min_aci_alti_20": 0,
+      "ic_dugum_valansi": {
+       "adet": 3514,
+       "dagilim": {
+        "3": 0,
+        "4": 0,
+        "5": 300,
+        "6": 2938,
+        "7": 276,
+        "8": 0,
+        "9": 0,
+        "10": 0
+       },
+       "ortalama": 5.993170176437109,
+       "6_orani": 0.836084234490609,
+       "5_7_orani": 1.0
+      }
+     },
+     "cokgen": {
+      "kenar_sayisi": {
+       "dagilim": {
+        "3": 8149,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0,
+        "8": 0,
+        "9": 0,
+        "10": 0,
+        "11": 0,
+        "12": 0
+       },
+       "13_ve_ustu": 0,
+       "ortalama": 3.0
+      },
+      "uzama": {
+       "adet": 8149,
+       "min": 1.0000000000019649,
+       "p1": 1.0000000000325469,
+       "p5": 1.0000000000842326,
+       "p10": 1.0000000001842548,
+       "medyan": 1.0362499823923177,
+       "p90": 1.4840298927836169,
+       "p95": 1.5951123373521088,
+       "p99": 1.824245996354037,
+       "maks": 2.4545277879159304,
+       "ortalama": 1.1532096741992557
+      },
+      "en_uzun_10": [
+       {
+        "yuz_indisi": 139838,
+        "cad_yuz": 9,
+        "uzama": 2.4545277879159304,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6078895040923956,
+        "merkez": [
+         15.3896,
+         11.8904,
+         0.2777
+        ]
+       },
+       {
+        "yuz_indisi": 139837,
+        "cad_yuz": 9,
+        "uzama": 2.454527611936353,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6078932639201319,
+        "merkez": [
+         15.3896,
+         11.8904,
+         -0.2777
+        ]
+       },
+       {
+        "yuz_indisi": 139799,
+        "cad_yuz": 9,
+        "uzama": 2.154338352067228,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5814318576966196,
+        "merkez": [
+         14.9754,
+         11.5894,
+         -0.9972
+        ]
+       },
+       {
+        "yuz_indisi": 139791,
+        "cad_yuz": 9,
+        "uzama": 2.1445708136029955,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540333755404,
+        "merkez": [
+         15.3328,
+         5.0488,
+         -10.7261
+        ]
+       },
+       {
+        "yuz_indisi": 139793,
+        "cad_yuz": 9,
+        "uzama": 2.1445708135933796,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540333848169,
+        "merkez": [
+         15.3328,
+         11.7613,
+         -1.4871
+        ]
+       },
+       {
+        "yuz_indisi": 139794,
+        "cad_yuz": 9,
+        "uzama": 2.1445708135933796,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540333848169,
+        "merkez": [
+         15.3328,
+         11.7613,
+         1.4871
+        ]
+       },
+       {
+        "yuz_indisi": 139792,
+        "cad_yuz": 9,
+        "uzama": 2.1445708134439223,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540334221344,
+        "merkez": [
+         15.3328,
+         2.2201,
+         11.6452
+        ]
+       },
+       {
+        "yuz_indisi": 139789,
+        "cad_yuz": 9,
+        "uzama": 2.1445708134365873,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540334237673,
+        "merkez": [
+         15.3328,
+         -8.641,
+         -8.1162
+        ]
+       },
+       {
+        "yuz_indisi": 139790,
+        "cad_yuz": 9,
+        "uzama": 2.144570813376603,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5546540334277434,
+        "merkez": [
+         15.3328,
+         -10.3892,
+         5.71
+        ]
+       },
+       {
+        "yuz_indisi": 139800,
+        "cad_yuz": 9,
+        "uzama": 2.121852566204785,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.5841520374730695,
+        "merkez": [
+         14.9756,
+         11.5894,
+         0.9999
+        ]
+       }
+      ],
+      "kisa_kenar_orani": {
+       "adet": 8149,
+       "min": 0.5316442998035511,
+       "p1": 0.6369201638285436,
+       "p5": 0.6980351995463535,
+       "p10": 0.7375332998251227,
+       "medyan": 0.971573517338106,
+       "p90": 0.9999999998503669,
+       "p95": 0.9999999999298972,
+       "p99": 0.9999999999728355,
+       "maks": 0.9999999999983581,
+       "ortalama": 0.9106539264219603
+      },
+      "kisa_kenar_bolu_kokA": {
+       "adet": 8149,
+       "min": 1.0625838107004009,
+       "p1": 1.2131141992896648,
+       "p5": 1.2873080078988206,
+       "p10": 1.3413276705872856,
+       "medyan": 1.4990515681169845,
+       "p90": 1.5196713711809893,
+       "p95": 1.5196713712515542,
+       "p99": 1.5196713712840135,
+       "maks": 1.5196713713023098,
+       "ortalama": 1.4566068877430434
+      },
+      "ters_kose_sayisi": {
+       "0": 8149,
+       "1": 0,
+       "2+": 0
+      },
+      "icbukey_alan_acigi": {
+       "adet": 0
+      },
+      "duzluk": {
+       "adet": 8149,
+       "min": 0.9999999999999996,
+       "p1": 0.9999999999999998,
+       "p5": 0.9999999999999998,
+       "p10": 0.9999999999999998,
+       "medyan": 1.0,
+       "p90": 1.0000000000000002,
+       "p95": 1.0000000000000002,
+       "p99": 1.0000000000000002,
+       "maks": 1.0000000000000004,
+       "ortalama": 1.0
+      },
+      "carpiklik_uzaklik": {
+       "adet": 8149,
+       "min": 0.0,
+       "p1": 3.772750774416084e-17,
+       "p5": 1.5090683501965444e-16,
+       "p10": 4.527123004175889e-16,
+       "medyan": 2.7999614705062952e-15,
+       "p90": 7.13478292077728e-15,
+       "p95": 8.711001456791273e-15,
+       "p99": 1.1634972099609998e-14,
+       "maks": 1.851148302581012e-14,
+       "ortalama": 3.4433887765964884e-15
+      },
+      "carpiklik_aci": {
+       "adet": 8149,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 1.2074182697257333e-06,
+       "p95": 1.2074182697257333e-06,
+       "p99": 1.2074182697257333e-06,
+       "maks": 1.7075472925031877e-06,
+       "ortalama": 4.769158365281185e-07
+      }
+     },
+     "komsu": {
+      "kenar_ciftleri": 12058,
+      "uzunluk_orani": {
+       "adet": 12058,
+       "min": 1.0,
+       "p1": 1.000000000008544,
+       "p5": 1.000000000106609,
+       "p10": 1.0000879243916183,
+       "medyan": 1.009738737873497,
+       "p90": 1.1081153640396857,
+       "p95": 1.1507502408542472,
+       "p99": 1.242583282328399,
+       "maks": 1.5024332292276033,
+       "ortalama": 1.0354855375581205
+      },
+      "alan_orani": {
+       "adet": 12058,
+       "min": 1.0,
+       "p1": 1.0000000000170879,
+       "p5": 1.0000000002132179,
+       "p10": 1.0001758565140089,
+       "medyan": 1.0195723187626555,
+       "p90": 1.2279196601001374,
+       "p95": 1.3242261168445773,
+       "p99": 1.5440135454682333,
+       "maks": 2.2573056082872838,
+       "ortalama": 1.0751051072810793
+      },
+      "normal_acisi": {
+       "adet": 12058,
+       "min": 6.830189170012755e-06,
+       "p1": 0.017666709289584626,
+       "p5": 0.10126446528903517,
+       "p10": 0.18755986689322335,
+       "medyan": 0.8639760820659627,
+       "p90": 2.4520558166598274,
+       "p95": 13.856724717635128,
+       "p99": 31.166133705355616,
+       "maks": 32.014105062664655,
+       "ortalama": 2.227759159846624
+      },
+      "yuz_ici": {
+       "kenar_ciftleri": 11663,
+       "uzunluk_orani": {
+        "adet": 11663,
+        "min": 1.0,
+        "p1": 1.000000000008349,
+        "p5": 1.0000000000941385,
+        "p10": 1.0000638800263602,
+        "medyan": 1.0093858209082545,
+        "p90": 1.1050096092335606,
+        "p95": 1.1442984104747644,
+        "p99": 1.2359366173579045,
+        "maks": 1.382238542387584,
+        "ortalama": 1.034239008840466
+       },
+       "normal_acisi": {
+        "adet": 11663,
+        "min": 6.830189170012755e-06,
+        "p1": 0.01712620173352584,
+        "p5": 0.09885601833137099,
+        "p10": 0.18218729167822095,
+        "medyan": 0.8296575686409683,
+        "p90": 1.8264151534776054,
+        "p95": 7.386603751263563,
+        "p99": 31.16677091546327,
+        "maks": 32.014105062664655,
+        "ortalama": 1.9435223361824323
+       }
+      },
+      "yuzler_arasi": {
+       "kenar_ciftleri": 395,
+       "uzunluk_orani": {
+        "adet": 395,
+        "min": 1.000000000036642,
+        "p1": 1.0000000000693026,
+        "p5": 1.00235099127697,
+        "p10": 1.0046742244900608,
+        "medyan": 1.0196587221266686,
+        "p90": 1.2162949533296854,
+        "p95": 1.240924211642145,
+        "p99": 1.2846378537514096,
+        "maks": 1.5024332292276033,
+        "ortalama": 1.0722912703024337
+       },
+       "normal_acisi": {
+        "adet": 395,
+        "min": 4.57356934494237,
+        "p1": 6.396397730307838,
+        "p5": 6.752614352236005,
+        "p10": 6.986364438265344,
+        "medyan": 9.832506192292282,
+        "p90": 14.906976583116776,
+        "p95": 14.93710798240294,
+        "p99": 15.482064213371315,
+        "maks": 15.716781523133228,
+        "ortalama": 10.620301120341475
+       }
+      },
+      "yuz_basina_en_buyuk_uzunluk_orani": {
+       "adet": 8149,
+       "min": 1.0000000000107372,
+       "p1": 1.0000000000713405,
+       "p5": 1.0001734835180305,
+       "p10": 1.001472603237294,
+       "medyan": 1.0450301798087662,
+       "p90": 1.1663816875145523,
+       "p95": 1.213275087725244,
+       "p99": 1.2935619690462161,
+       "maks": 1.5024332292276033,
+       "ortalama": 1.0658918741864953
+      }
+     },
+     "cad_sapmasi": {
+      "kose_uzaklik": {
+       "adet": 24447,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 7.03502062351112e-13,
+       "p10": 1.9128204382067893e-12,
+       "medyan": 1.715402047315891e-11,
+       "p90": 4.428462916153934e-11,
+       "p95": 4.9810205494968176e-11,
+       "p99": 5.990018859833422e-11,
+       "maks": 6.785060359304989e-11,
+       "ortalama": 2.051430801617152e-11
+      },
+      "kose_uzaklik_bolu_h": {
+       "adet": 24447,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 1.2983763627717816e-12,
+       "p10": 3.4479503309970815e-12,
+       "medyan": 3.109831544987169e-11,
+       "p90": 8.048244905768401e-11,
+       "p95": 9.135213768976444e-11,
+       "p99": 1.1081008227777562e-10,
+       "maks": 1.496257376393053e-10,
+       "ortalama": 3.73705008393675e-11
+      },
+      "kose_kendi_yuzune_uzaklik_bolu_h": {
+       "adet": 24447,
+       "min": 0.0,
+       "p1": 3.224068884645006e-15,
+       "p5": 1.346044103801738e-12,
+       "p10": 3.5097443822563374e-12,
+       "medyan": 3.11414607224915e-11,
+       "p90": 8.048745348991083e-11,
+       "p95": 9.135213768976444e-11,
+       "p99": 1.1081008227777562e-10,
+       "maks": 1.496257376393053e-10,
+       "ortalama": 3.743580926771134e-11
+      },
+      "merkez_uzaklik": {
+       "adet": 8149,
+       "min": 0.00038680617253233093,
+       "p1": 0.000772959398718512,
+       "p5": 0.0010293747884470418,
+       "p10": 0.0010915440201895747,
+       "medyan": 0.0013635179572435562,
+       "p90": 0.02316949657689551,
+       "p95": 0.027132441450185306,
+       "p99": 0.03530919523640937,
+       "maks": 0.040653758272060185,
+       "ortalama": 0.005007311121651835
+      },
+      "merkez_uzaklik_bolu_h": {
+       "adet": 8149,
+       "min": 0.0007916641389815471,
+       "p1": 0.001535197849382513,
+       "p5": 0.0019013804397081991,
+       "p10": 0.00201197568381169,
+       "medyan": 0.0024594172749719478,
+       "p90": 0.03927323640728243,
+       "p95": 0.047999714364985416,
+       "p99": 0.05752689498918376,
+       "maks": 0.06298671102204968,
+       "ortalama": 0.008894231493121312
+      },
+      "egri_gecen_cokgen": 0
+     },
+     "ozellik": {
+      "ozellik_kenari": 0,
+      "ozellik_zinciri_uc_dugumu": 0,
+      "ozellik_zinciri_kopuklugu": 0,
+      "cad_egri_siniflari": {
+       "puruzsuz": {
+        "egri": 4,
+        "ornek": 48,
+        "ozellik_kenari_ile_korunan": 0,
+        "kenar_izi": 48,
+        "korunan_oran": 0.0,
+        "kenar_izi_orani": 1.0
+       },
+       "keskin": {
+        "egri": 3,
+        "ornek": 36,
+        "ozellik_kenari_ile_korunan": 36,
+        "kenar_izi": 36,
+        "korunan_oran": 1.0,
+        "kenar_izi_orani": 1.0
+       },
+       "orta": {
+        "egri": 1,
+        "ornek": 12,
+        "ozellik_kenari_ile_korunan": 0,
+        "kenar_izi": 12,
+        "korunan_oran": 0.0,
+        "kenar_izi_orani": 1.0
+       }
+      },
+      "eksik_korunan_keskin_egriler": [],
+      "puruzsuz_dikiste_cokgen_normal_acisi": {
+       "adet": 48,
+       "min": 1.2556649667193702,
+       "p1": 1.3031402370893828,
+       "p5": 1.3799995051237643,
+       "p10": 1.4794871553939202,
+       "medyan": 7.878950937689336,
+       "p90": 14.870814114818579,
+       "p95": 14.899830465240804,
+       "p99": 14.948308452165152,
+       "maks": 14.961942690251167,
+       "ortalama": 8.218886499560872
+      },
+      "kose_yakini": {
+       "cokgen": 72,
+       "uzama": {
+        "adet": 72,
+        "min": 1.000618934846895,
+        "p1": 1.0006189348469043,
+        "p5": 1.2100672661194571,
+        "p10": 1.2341585272211142,
+        "medyan": 1.4350190430156045,
+        "p90": 1.7575707932374705,
+        "p95": 1.86689074190717,
+        "p99": 2.4545276629704302,
+        "maks": 2.4545277879159304,
+        "ortalama": 1.4931995273300511
+       },
+       "kisa_kenar_orani": {
+        "adet": 72,
+        "min": 0.575710069826372,
+        "p1": 0.5771196691591638,
+        "p5": 0.5962191222794198,
+        "p10": 0.6345231232842465,
+        "medyan": 0.7470840545346,
+        "p90": 0.8538893302193629,
+        "p95": 0.8625368737185145,
+        "p99": 0.999536121851093,
+        "maks": 0.9995361218511,
+        "ortalama": 0.7423885939407212
+       },
+       "en_kotu_10": [
+        {
+         "yuz_indisi": 139876,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.575710069826372,
+         "merkez": [
+          14.6274,
+          11.516,
+          0.6063
+         ]
+        },
+        {
+         "yuz_indisi": 139875,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.5776954209993183,
+         "merkez": [
+          14.6268,
+          11.5159,
+          -0.6046
+         ]
+        },
+        {
+         "yuz_indisi": 139840,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.5799553312081233,
+         "merkez": [
+          14.4723,
+          11.502,
+          0.3189
+         ]
+        },
+        {
+         "yuz_indisi": 139839,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.5819553222857825,
+         "merkez": [
+          14.4718,
+          11.502,
+          -0.3172
+         ]
+        },
+        {
+         "yuz_indisi": 139838,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.6078895040923956,
+         "merkez": [
+          15.3896,
+          11.8904,
+          0.2777
+         ]
+        },
+        {
+         "yuz_indisi": 139837,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.6078932639201319,
+         "merkez": [
+          15.3896,
+          11.8904,
+          -0.2777
+         ]
+        },
+        {
+         "yuz_indisi": 140532,
+         "cad_yuz": 9,
+         "kisa_kenar_orani": 0.6274145663200902,
+         "merkez": [
+          14.7956,
+          11.5595,
+          0.2903
+         ]
+        },
+        {
+         "yuz_indisi": 141809,
+         "cad_yuz": 10,
+         "kisa_kenar_orani": 0.6345224340713184,
+         "merkez": [
+          12.101,
+          11.4935,
+          0.3104
+         ]
+        },
+        {
+         "yuz_indisi": 141589,
+         "cad_yuz": 10,
+         "kisa_kenar_orani": 0.6345293262006004,
+         "merkez": [
+          12.2615,
+          11.4834,
+          0.588
+         ]
+        },
+        {
+         "yuz_indisi": 141808,
+         "cad_yuz": 10,
+         "kisa_kenar_orani": 0.635434094965804,
+         "merkez": [
+          14.2779,
+          11.4935,
+          0.3096
+         ]
+        }
+       ]
+      }
+     },
+     "egrilik_ihtiyaci": {
+      "N": 20,
+      "yuz": 8149,
+      "h_egr_kirpilmis": {
+       "adet": 8149,
+       "min": 0.559,
+       "p1": 0.559,
+       "p5": 0.559,
+       "p10": 0.559,
+       "medyan": 5.871774869378883,
+       "p90": 7.340490291043844,
+       "p95": 7.482073738901868,
+       "p99": 7.594776755127817,
+       "maks": 7.614876201108127,
+       "ortalama": 4.884012205724633
+      },
+      "h_bolu_h_egr": {
+       "adet": 8149,
+       "min": 0.05542701726486132,
+       "p1": 0.06384047208273197,
+       "p5": 0.07153907137053842,
+       "p10": 0.0757848757507937,
+       "medyan": 0.09318122404407113,
+       "p90": 0.9965071913937594,
+       "p95": 1.0251568380495957,
+       "p99": 1.116348472047661,
+       "maks": 1.1608083393995734,
+       "ortalama": 0.270583431009423
+      },
+      "h_gt_1_25_h_egr_orani": 0.0,
+      "h_lt_0_8_h_egr_orani": 0.809792612590502,
+      "h_min_sinirli_orani": 0.19536139403607805
+     },
+     "aralik": {
+      "kaynak_yuz": 3000,
+      "d_maks": 40.0,
+      "sinif": {
+       "karsi_duvar": 788,
+       "egik_kose": 115,
+       "acik_sinir": 0,
+       "isabet_yok": 2097,
+       "gecersiz": 0
+      },
+      "D": {
+       "adet": 788,
+       "min": 3.2722605172544945,
+       "p1": 3.2730923922754744,
+       "p5": 3.2746356423908103,
+       "p10": 3.2764059926907954,
+       "medyan": 3.4541263112778005,
+       "p90": 6.239786848824339,
+       "p95": 6.274863416740903,
+       "p99": 6.3180591775832085,
+       "maks": 6.68281672885784,
+       "ortalama": 3.9628754273849514
+      },
+      "D_bolu_h": {
+       "adet": 788,
+       "min": 5.402497543735596,
+       "p1": 5.500684491337669,
+       "p5": 5.749288420813699,
+       "p10": 5.8872556317948534,
+       "medyan": 6.501467387904361,
+       "p90": 10.889274930318004,
+       "p95": 11.060200563328436,
+       "p99": 11.246239170562482,
+       "maks": 14.746418247537774,
+       "ortalama": 7.1201061787057025
+      },
+      "D_bolu_h_karsi_yuz_h": {
+       "adet": 788,
+       "min": 3.5938805954992246,
+       "p1": 3.7145614559203834,
+       "p5": 3.83686126471231,
+       "p10": 3.9489384031024835,
+       "medyan": 5.452988672503919,
+       "p90": 9.764593715646363,
+       "p95": 10.59523270371331,
+       "p99": 11.679013300950928,
+       "maks": 13.59017632188293,
+       "ortalama": 6.007880525348788
+      },
+      "kati_kalinligi": {
+       "adet": 2626,
+       "min": 5.995383074930752,
+       "p1": 6.363415379166707,
+       "p5": 6.640605430002407,
+       "p10": 6.817916533026612,
+       "medyan": 7.893074707538672,
+       "p90": 10.576229497634728,
+       "p95": 12.664137316227254,
+       "p99": 14.61885760580208,
+       "maks": 39.4735362505848,
+       "ortalama": 8.640839132216083
+      },
+      "kati_kalinligi_kucuk_D_den": 3
+     }
+    },
+    "dik_duz": {
+     "tanim": {
+      "metin": "dik_duz:kutu:lo=4.9,-19,-19:hi=5.1,19,19:yuz=62",
+      "ad": "dik_duz",
+      "tip": "kutu",
+      "parametreler": {
+       "lo": "4.9,-19,-19",
+       "hi": "5.1,19,19",
+       "yuz": "62"
+      }
+     },
+     "uyari": [],
+     "yuz": 5035,
+     "kenar": 7862,
+     "kenar_uzunlugu": {
+      "adet": 7862,
+      "min": 0.17284971994161386,
+      "p1": 0.44600173188309844,
+      "p5": 0.48660311359240127,
+      "p10": 0.5199588033481756,
+      "medyan": 0.6062908489798491,
+      "p90": 0.6562659063401938,
+      "p95": 0.6837540116587043,
+      "p99": 0.7183892711953779,
+      "maks": 0.7968250538125162,
+      "ortalama": 0.5977451670934679
+     },
+     "alan": {
+      "adet": 5035,
+      "min": 0.028645988174473825,
+      "p1": 0.09890014564512371,
+      "p5": 0.11319280930267261,
+      "p10": 0.12346637944046403,
+      "medyan": 0.15763000401265428,
+      "p90": 0.17805641815261625,
+      "p95": 0.18912565091464448,
+      "p99": 0.20074654462953195,
+      "maks": 0.21985607036497107,
+      "ortalama": 0.15397951426459633
+     },
+     "yerel_boyut_h": {
+      "adet": 5035,
+      "min": 0.2868975633210418,
+      "p1": 0.4871486492478704,
+      "p5": 0.5174393464837823,
+      "p10": 0.5430126460584588,
+      "medyan": 0.6049660303036348,
+      "p90": 0.6434660978320614,
+      "p95": 0.663232058262694,
+      "p99": 0.6872009379818884,
+      "maks": 0.7192735960786084,
+      "ortalama": 0.5981643139071336
+     },
+     "toplam_alan": 775.2868543222426,
+     "ucgen": {
+      "ucgen_sayisi": 5035,
+      "kalite_q": {
+       "adet": 5035,
+       "min": 0.7445170753941869,
+       "p1": 0.9067220386882561,
+       "p5": 0.9343559117459976,
+       "p10": 0.9479995559179456,
+       "medyan": 0.9952749743972112,
+       "p90": 0.99990260215641,
+       "p95": 0.9999973580400695,
+       "p99": 0.9999999999999998,
+       "maks": 1.0000000000000002,
+       "ortalama": 0.9832557414405981
+      },
+      "min_aci": {
+       "adet": 5035,
+       "min": 28.98823973785691,
+       "p1": 43.399061149156864,
+       "p5": 45.71440259726409,
+       "p10": 47.102073504199524,
+       "medyan": 56.185330957592996,
+       "p90": 59.512746277974394,
+       "p95": 59.924170778910295,
+       "p99": 59.999999998671285,
+       "maks": 59.999999999961624,
+       "ortalama": 54.586073846858326
+      },
+      "kenar_orani": {
+       "adet": 5035,
+       "min": 1.0000000000007196,
+       "p1": 1.000000000031853,
+       "p5": 1.0018260365520146,
+       "p10": 1.0110775379799892,
+       "medyan": 1.0823853745308782,
+       "p90": 1.304194190378522,
+       "p95": 1.34290015225062,
+       "p99": 1.4245919923442607,
+       "maks": 2.036010070507328,
+       "ortalama": 1.125969751888558
+      },
+      "q_alti_0_3": 0,
+      "min_aci_alti_20": 0,
+      "ic_dugum_valansi": {
+       "adet": 2208,
+       "dagilim": {
+        "3": 0,
+        "4": 1,
+        "5": 255,
+        "6": 1691,
+        "7": 261,
+        "8": 0,
+        "9": 0,
+        "10": 0
+       },
+       "ortalama": 6.0018115942028984,
+       "6_orani": 0.7658514492753623,
+       "5_7_orani": 0.9995471014492754
+      }
+     },
+     "cokgen": {
+      "kenar_sayisi": {
+       "dagilim": {
+        "3": 5035,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0,
+        "8": 0,
+        "9": 0,
+        "10": 0,
+        "11": 0,
+        "12": 0
+       },
+       "13_ve_ustu": 0,
+       "ortalama": 3.0
+      },
+      "uzama": {
+       "adet": 5035,
+       "min": 1.000000000000838,
+       "p1": 1.0000000000424707,
+       "p5": 1.0023013243722554,
+       "p10": 1.0140553495106903,
+       "medyan": 1.1023048932308588,
+       "p90": 1.390582558676205,
+       "p95": 1.451632242900557,
+       "p99": 1.5679872979598115,
+       "maks": 2.2398457653334902,
+       "ortalama": 1.1591319393470572
+      },
+      "en_uzun_10": [
+       {
+        "yuz_indisi": 158124,
+        "cad_yuz": 62,
+        "uzama": 2.2398457653334902,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567061899759,
+        "merkez": [
+         5.0,
+         0.8168,
+         13.9937
+        ]
+       },
+       {
+        "yuz_indisi": 158127,
+        "cad_yuz": 62,
+        "uzama": 2.2398457653286066,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.49115670619087975,
+        "merkez": [
+         5.0,
+         13.9937,
+         -0.8168
+        ]
+       },
+       {
+        "yuz_indisi": 158126,
+        "cad_yuz": 62,
+        "uzama": 2.239845765318839,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567061926875,
+        "merkez": [
+         5.0,
+         -0.8168,
+         -13.9937
+        ]
+       },
+       {
+        "yuz_indisi": 158125,
+        "cad_yuz": 62,
+        "uzama": 2.239845765318839,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567061926875,
+        "merkez": [
+         5.0,
+         -13.9937,
+         0.8168
+        ]
+       },
+       {
+        "yuz_indisi": 158131,
+        "cad_yuz": 62,
+        "uzama": 2.2398457644770637,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567063639085,
+        "merkez": [
+         5.0,
+         11.7105,
+         -7.7042
+        ]
+       },
+       {
+        "yuz_indisi": 158132,
+        "cad_yuz": 62,
+        "uzama": 2.2398457644770637,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567063639085,
+        "merkez": [
+         5.0,
+         -11.7105,
+         7.7042
+        ]
+       },
+       {
+        "yuz_indisi": 158133,
+        "cad_yuz": 62,
+        "uzama": 2.2398457644770637,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567063639085,
+        "merkez": [
+         5.0,
+         -7.7042,
+         -11.7105
+        ]
+       },
+       {
+        "yuz_indisi": 158130,
+        "cad_yuz": 62,
+        "uzama": 2.2398457644770637,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.4911567063639085,
+        "merkez": [
+         5.0,
+         7.7042,
+         11.7105
+        ]
+       },
+       {
+        "yuz_indisi": 158128,
+        "cad_yuz": 62,
+        "uzama": 2.239845764254524,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.49115670641648745,
+        "merkez": [
+         5.0,
+         12.5273,
+         6.2895
+        ]
+       },
+       {
+        "yuz_indisi": 158123,
+        "cad_yuz": 62,
+        "uzama": 2.239845764254524,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.49115670641648745,
+        "merkez": [
+         5.0,
+         -12.5273,
+         -6.2895
+        ]
+       }
+      ],
+      "kisa_kenar_orani": {
+       "adet": 5035,
+       "min": 0.4911567061899759,
+       "p1": 0.7019553706422521,
+       "p5": 0.7446570009870503,
+       "p10": 0.7667569809598413,
+       "medyan": 0.923885358699913,
+       "p90": 0.9890438294157728,
+       "p95": 0.9981772918079972,
+       "p99": 0.9999999999681469,
+       "maks": 0.9999999999992804,
+       "ortalama": 0.8973203273891047
+      },
+      "kisa_kenar_bolu_kokA": {
+       "adet": 5035,
+       "min": 1.0212610674835723,
+       "p1": 1.2800350321340512,
+       "p5": 1.3130597969065485,
+       "p10": 1.3385611048683455,
+       "medyan": 1.4628723953983305,
+       "p90": 1.5123012284072226,
+       "p95": 1.5185119252645072,
+       "p99": 1.5196713712828382,
+       "maks": 1.5196713713025973,
+       "ortalama": 1.4428423895447087
+      },
+      "ters_kose_sayisi": {
+       "0": 5035,
+       "1": 0,
+       "2+": 0
+      },
+      "icbukey_alan_acigi": {
+       "adet": 0
+      },
+      "duzluk": {
+       "adet": 5035,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0,
+       "p10": 1.0,
+       "medyan": 1.0,
+       "p90": 1.0,
+       "p95": 1.0,
+       "p99": 1.0,
+       "maks": 1.0,
+       "ortalama": 1.0
+      },
+      "carpiklik_uzaklik": {
+       "adet": 5035,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 2.31314371997333e-15,
+       "p95": 2.4835861313713176e-15,
+       "p99": 2.7907279560639243e-15,
+       "maks": 5.40292332960224e-15,
+       "ortalama": 8.020815557085943e-16
+      },
+      "carpiklik_aci": {
+       "adet": 5035,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      }
+     },
+     "komsu": {
+      "kenar_ciftleri": 7243,
+      "uzunluk_orani": {
+       "adet": 7243,
+       "min": 1.0,
+       "p1": 1.0000128047350096,
+       "p5": 1.000645610756029,
+       "p10": 1.0019570696126998,
+       "medyan": 1.0266331565870643,
+       "p90": 1.1196985107733517,
+       "p95": 1.1523819936713373,
+       "p99": 1.2312230751904847,
+       "maks": 1.5925611047605261,
+       "ortalama": 1.04785954143397
+      },
+      "alan_orani": {
+       "adet": 7243,
+       "min": 1.0,
+       "p1": 1.0000256096339808,
+       "p5": 1.0012916383253065,
+       "p10": 1.003917969347269,
+       "medyan": 1.0539756382039198,
+       "p90": 1.2537247551487785,
+       "p95": 1.327984259337926,
+       "p99": 1.515910260881514,
+       "maks": 2.5362508723960677,
+       "ortalama": 1.101554074224224
+      },
+      "normal_acisi": {
+       "adet": 7243,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "yuz_ici": {
+       "kenar_ciftleri": 7243,
+       "uzunluk_orani": {
+        "adet": 7243,
+        "min": 1.0,
+        "p1": 1.0000128047350096,
+        "p5": 1.000645610756029,
+        "p10": 1.0019570696126998,
+        "medyan": 1.0266331565870643,
+        "p90": 1.1196985107733517,
+        "p95": 1.1523819936713373,
+        "p99": 1.2312230751904847,
+        "maks": 1.5925611047605261,
+        "ortalama": 1.04785954143397
+       },
+       "normal_acisi": {
+        "adet": 7243,
+        "min": 0.0,
+        "p1": 0.0,
+        "p5": 0.0,
+        "p10": 0.0,
+        "medyan": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "maks": 0.0,
+        "ortalama": 0.0
+       }
+      },
+      "yuzler_arasi": {
+       "kenar_ciftleri": 0,
+       "uzunluk_orani": {
+        "adet": 0
+       },
+       "normal_acisi": {
+        "adet": 0
+       }
+      },
+      "yuz_basina_en_buyuk_uzunluk_orani": {
+       "adet": 5035,
+       "min": 1.0000000000019245,
+       "p1": 1.0003904059007949,
+       "p5": 1.006944417035024,
+       "p10": 1.0119487306817576,
+       "medyan": 1.0758989882499903,
+       "p90": 1.161078281361147,
+       "p95": 1.189545325819776,
+       "p99": 1.3098010286263928,
+       "maks": 1.5925611047605261,
+       "ortalama": 1.0853679381413912
+      }
+     },
+     "cad_sapmasi": {
+      "kose_uzaklik": {
+       "adet": 15105,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "kose_uzaklik_bolu_h": {
+       "adet": 15105,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "kose_kendi_yuzune_uzaklik_bolu_h": {
+       "adet": 15105,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "merkez_uzaklik": {
+       "adet": 5035,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 8.881784197001252e-16,
+       "p95": 8.881784197001252e-16,
+       "p99": 8.881784197001252e-16,
+       "maks": 1.7763568394002505e-15,
+       "ortalama": 3.115239501867768e-16
+      },
+      "merkez_uzaklik_bolu_h": {
+       "adet": 5035,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 1.5088464249300546e-15,
+       "p95": 1.615125081166976e-15,
+       "p99": 1.8085081908282142e-15,
+       "maks": 3.5134307231173277e-15,
+       "ortalama": 5.236992558012604e-16
+      },
+      "egri_gecen_cokgen": 0
+     },
+     "ozellik": {
+      "ozellik_kenari": 517,
+      "ozellik_zinciri_uc_dugumu": 0,
+      "ozellik_zinciri_kopuklugu": 0,
+      "cad_egri_siniflari": {
+       "keskin": {
+        "egri": 61,
+        "ornek": 732,
+        "ozellik_kenari_ile_korunan": 732,
+        "kenar_izi": 732,
+        "korunan_oran": 1.0,
+        "kenar_izi_orani": 1.0
+       },
+       "puruzsuz": {
+        "egri": 1,
+        "ornek": 12,
+        "ozellik_kenari_ile_korunan": 0,
+        "kenar_izi": 12,
+        "korunan_oran": 0.0,
+        "kenar_izi_orani": 1.0
+       }
+      },
+      "eksik_korunan_keskin_egriler": [],
+      "puruzsuz_dikiste_cokgen_normal_acisi": {
+       "adet": 12,
+       "min": 14.244535183608507,
+       "p1": 14.244535183627205,
+       "p5": 14.244535183701993,
+       "p10": 14.244535183779464,
+       "medyan": 14.49461015253397,
+       "p90": 15.54171090596898,
+       "p95": 15.954778261061039,
+       "p99": 16.357710727959148,
+       "maks": 16.458443844683675,
+       "ortalama": 14.74585278413403
+      },
+      "kose_yakini": {
+       "cokgen": 466,
+       "uzama": {
+        "adet": 466,
+        "min": 1.0000000001279457,
+        "p1": 1.023059961141905,
+        "p5": 1.0446488731500778,
+        "p10": 1.054257747064839,
+        "medyan": 1.178522440360614,
+        "p90": 1.4423079710752549,
+        "p95": 1.876918516735764,
+        "p99": 2.2398457644770637,
+        "maks": 2.2398457653334902,
+        "ortalama": 1.2525583904413709
+       },
+       "kisa_kenar_orani": {
+        "adet": 466,
+        "min": 0.4911567061899759,
+        "p1": 0.4911567063639085,
+        "p5": 0.630739128266758,
+        "p10": 0.7512004375446764,
+        "medyan": 0.8732228361502431,
+        "p90": 0.9577121983395784,
+        "p95": 0.9628832030146566,
+        "p99": 0.9804607030768946,
+        "maks": 0.9999999998987228,
+        "ortalama": 0.8511466224889309
+       },
+       "en_kotu_10": [
+        {
+         "yuz_indisi": 158124,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567061899759,
+         "merkez": [
+          5.0,
+          0.8168,
+          13.9937
+         ]
+        },
+        {
+         "yuz_indisi": 158127,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.49115670619087975,
+         "merkez": [
+          5.0,
+          13.9937,
+          -0.8168
+         ]
+        },
+        {
+         "yuz_indisi": 158126,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567061926875,
+         "merkez": [
+          5.0,
+          -0.8168,
+          -13.9937
+         ]
+        },
+        {
+         "yuz_indisi": 158125,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567061926875,
+         "merkez": [
+          5.0,
+          -13.9937,
+          0.8168
+         ]
+        },
+        {
+         "yuz_indisi": 158133,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567063639085,
+         "merkez": [
+          5.0,
+          -7.7042,
+          -11.7105
+         ]
+        },
+        {
+         "yuz_indisi": 158130,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567063639085,
+         "merkez": [
+          5.0,
+          7.7042,
+          11.7105
+         ]
+        },
+        {
+         "yuz_indisi": 158132,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567063639085,
+         "merkez": [
+          5.0,
+          -11.7105,
+          7.7042
+         ]
+        },
+        {
+         "yuz_indisi": 158131,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.4911567063639085,
+         "merkez": [
+          5.0,
+          11.7105,
+          -7.7042
+         ]
+        },
+        {
+         "yuz_indisi": 158128,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.49115670641648745,
+         "merkez": [
+          5.0,
+          12.5273,
+          6.2895
+         ]
+        },
+        {
+         "yuz_indisi": 158129,
+         "cad_yuz": 62,
+         "kisa_kenar_orani": 0.49115670641648745,
+         "merkez": [
+          5.0,
+          -6.2895,
+          12.5273
+         ]
+        }
+       ]
+      }
+     },
+     "aralik": {
+      "kaynak_yuz": 3000,
+      "d_maks": 40.0,
+      "sinif": {
+       "karsi_duvar": 2316,
+       "egik_kose": 130,
+       "acik_sinir": 0,
+       "isabet_yok": 554,
+       "gecersiz": 0
+      },
+      "D": {
+       "adet": 2316,
+       "min": 5.999999999999997,
+       "p1": 5.999999999999998,
+       "p5": 5.999999999999998,
+       "p10": 5.999999999999999,
+       "medyan": 6.0,
+       "p90": 6.000000000000002,
+       "p95": 6.0375928690241905,
+       "p99": 6.1141289548232285,
+       "maks": 6.50695049336848,
+       "ortalama": 6.006303101169817
+      },
+      "D_bolu_h": {
+       "adet": 2316,
+       "min": 8.41965345561897,
+       "p1": 8.831205410585095,
+       "p5": 9.085468640638087,
+       "p10": 9.350100972493323,
+       "medyan": 9.938178123467818,
+       "p90": 11.132479254799382,
+       "p95": 11.640148270428114,
+       "p99": 12.526468456144132,
+       "maks": 20.913387797880763,
+       "ortalama": 10.139790041353082
+      },
+      "D_bolu_h_karsi_yuz_h": {
+       "adet": 2316,
+       "min": 7.290662875355378,
+       "p1": 7.568817852849352,
+       "p5": 8.06143752695874,
+       "p10": 8.291082596999182,
+       "medyan": 9.025062088236893,
+       "p90": 10.501614484634494,
+       "p95": 10.824493153270767,
+       "p99": 12.084967940330516,
+       "maks": 24.263280818830996,
+       "ortalama": 9.250963328685962
+      },
+      "kati_kalinligi": {
+       "adet": 3000,
+       "min": 1.4999999999999982,
+       "p1": 1.499999999999999,
+       "p5": 1.4999999999999991,
+       "p10": 1.4999999999999991,
+       "medyan": 1.5,
+       "p90": 6.999999999999998,
+       "p95": 7.0,
+       "p99": 7.000000000000001,
+       "maks": 7.000000000000003,
+       "ortalama": 2.1141666666666667
+      },
+      "kati_kalinligi_kucuk_D_den": 2076
+     }
+    },
+    "genis_oda": {
+     "tanim": {
+      "metin": "genis_oda:kutu:lo=22,-41,-41:hi=169,41,41:yuz=2,3,4,5",
+      "ad": "genis_oda",
+      "tip": "kutu",
+      "parametreler": {
+       "lo": "22,-41,-41",
+       "hi": "169,41,41",
+       "yuz": "2,3,4,5"
+      }
+     },
+     "uyari": [],
+     "yuz": 98844,
+     "kenar": 148744,
+     "kenar_uzunlugu": {
+      "adet": 148744,
+      "min": 0.6869736814674814,
+      "p1": 0.8681708716661811,
+      "p5": 1.0435432911610039,
+      "p10": 1.051170444702444,
+      "medyan": 1.0511704450725752,
+      "p90": 1.0511704454077078,
+      "p95": 1.0515696375653514,
+      "p99": 1.1340537610213342,
+      "maks": 1.4697262210257853,
+      "ortalama": 1.0486911877451086
+     },
+     "alan": {
+      "adet": 98844,
+      "min": 0.23221302889611933,
+      "p1": 0.3598269874319403,
+      "p5": 0.4618185072182381,
+      "p10": 0.47846140153211536,
+      "medyan": 0.4784614139635446,
+      "p90": 0.47846141437356393,
+      "p95": 0.47864670367433115,
+      "p99": 0.5290426556636584,
+      "maks": 0.6914888458310976,
+      "ortalama": 0.4761250056498481
+     },
+     "yerel_boyut_h": {
+      "adet": 98844,
+      "min": 0.7463891199074117,
+      "p1": 0.9271190814998407,
+      "p5": 1.0358588080402344,
+      "p10": 1.0511704446093486,
+      "medyan": 1.0511704450729233,
+      "p90": 1.0511704455233248,
+      "p95": 1.0517178414781359,
+      "p99": 1.110243511468018,
+      "maks": 1.2710001846053751,
+      "ortalama": 1.0490780674981766
+     },
+     "toplam_alan": 47062.10005845359,
+     "ucgen": {
+      "ucgen_sayisi": 98844,
+      "kalite_q": {
+       "adet": 98844,
+       "min": 0.7637299771975876,
+       "p1": 0.9406186939058564,
+       "p5": 0.991034050566911,
+       "p10": 0.9997843516420442,
+       "medyan": 0.9999999999999999,
+       "p90": 1.0000000000000002,
+       "p95": 1.0000000000000002,
+       "p99": 1.0000000000000002,
+       "maks": 1.0000000000000004,
+       "ortalama": 0.9980109362731278
+      },
+      "min_aci": {
+       "adet": 98844,
+       "min": 37.086488602985575,
+       "p1": 46.70903872557401,
+       "p5": 54.6435523451439,
+       "p10": 59.23149652934155,
+       "medyan": 59.99999998882589,
+       "p90": 59.99999999831839,
+       "p95": 59.999999998363776,
+       "p99": 59.99999999907859,
+       "maks": 59.99999999977868,
+       "ortalama": 59.36079271947935
+      },
+      "kenar_orani": {
+       "adet": 98844,
+       "min": 1.000000000005619,
+       "p1": 1.0000000000210112,
+       "p5": 1.0000000000408553,
+       "p10": 1.0000000000421592,
+       "medyan": 1.0000000002803775,
+       "p90": 1.0168806963739974,
+       "p95": 1.1167750511625036,
+       "p99": 1.3242212038012646,
+       "maks": 1.61694098555602,
+       "ortalama": 1.0147692747934383
+      },
+      "q_alti_0_3": 0,
+      "min_aci_alti_20": 0,
+      "ic_dugum_valansi": {
+       "adet": 49336,
+       "dagilim": {
+        "3": 0,
+        "4": 6,
+        "5": 435,
+        "6": 48312,
+        "7": 567,
+        "8": 16,
+        "9": 0,
+        "10": 0
+       },
+       "ortalama": 6.003080914545159,
+       "6_orani": 0.9792443651694503,
+       "5_7_orani": 0.9995540781579374
+      }
+     },
+     "cokgen": {
+      "kenar_sayisi": {
+       "dagilim": {
+        "3": 98844,
+        "4": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0,
+        "8": 0,
+        "9": 0,
+        "10": 0,
+        "11": 0,
+        "12": 0
+       },
+       "13_ve_ustu": 0,
+       "ortalama": 3.0
+      },
+      "uzama": {
+       "adet": 98844,
+       "min": 1.0000000000068896,
+       "p1": 1.0000000000247478,
+       "p5": 1.0000000000488802,
+       "p10": 1.0000000000514135,
+       "medyan": 1.0000000003420455,
+       "p90": 1.0209867346014851,
+       "p95": 1.1438653831520798,
+       "p99": 1.424025468388279,
+       "maks": 2.1546042319454712,
+       "ortalama": 1.0189037815525064
+      },
+      "en_uzun_10": [
+       {
+        "yuz_indisi": 126111,
+        "cad_yuz": 5,
+        "uzama": 2.1546042319454712,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6415272193219325,
+        "merkez": [
+         115.9023,
+         40.0,
+         38.0526
+        ]
+       },
+       {
+        "yuz_indisi": 49869,
+        "cad_yuz": 2,
+        "uzama": 2.1546042319454712,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6415272193219325,
+        "merkez": [
+         115.9023,
+         -40.0,
+         38.0526
+        ]
+       },
+       {
+        "yuz_indisi": 126110,
+        "cad_yuz": 5,
+        "uzama": 2.154604230200939,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6415272196031231,
+        "merkez": [
+         115.7104,
+         40.0,
+         38.5012
+        ]
+       },
+       {
+        "yuz_indisi": 49868,
+        "cad_yuz": 2,
+        "uzama": 2.1546042302009387,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6415272196031231,
+        "merkez": [
+         115.7104,
+         -40.0,
+         38.5012
+        ]
+       },
+       {
+        "yuz_indisi": 75303,
+        "cad_yuz": 3,
+        "uzama": 2.147529929128481,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6423576229968179,
+        "merkez": [
+         116.9537,
+         -38.0499,
+         40.0
+        ]
+       },
+       {
+        "yuz_indisi": 75302,
+        "cad_yuz": 3,
+        "uzama": 2.147529929123378,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6423576231475218,
+        "merkez": [
+         116.7616,
+         -38.5001,
+         40.0
+        ]
+       },
+       {
+        "yuz_indisi": 25993,
+        "cad_yuz": 2,
+        "uzama": 1.9987377843898801,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6328344191759484,
+        "merkez": [
+         128.4685,
+         -40.0,
+         -38.4833
+        ]
+       },
+       {
+        "yuz_indisi": 50444,
+        "cad_yuz": 2,
+        "uzama": 1.9019629228094468,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.635879827432831,
+        "merkez": [
+         128.8889,
+         -40.0,
+         -38.6906
+        ]
+       },
+       {
+        "yuz_indisi": 101628,
+        "cad_yuz": 4,
+        "uzama": 1.8993441178170594,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6573526166609507,
+        "merkez": [
+         156.3524,
+         38.1341,
+         -40.0
+        ]
+       },
+       {
+        "yuz_indisi": 102483,
+        "cad_yuz": 5,
+        "uzama": 1.8827221137660093,
+        "kenar_sayisi": 3,
+        "kisa_kenar_orani": 0.6576396653100902,
+        "merkez": [
+         132.676,
+         40.0,
+         -38.4822
+        ]
+       }
+      ],
+      "kisa_kenar_orani": {
+       "adet": 98844,
+       "min": 0.6184517610308014,
+       "p1": 0.7551608431363485,
+       "p5": 0.8954354765923672,
+       "p10": 0.98339953110406,
+       "medyan": 0.9999999997196226,
+       "p90": 0.9999999999578407,
+       "p95": 0.9999999999591449,
+       "p99": 0.9999999999789888,
+       "maks": 0.9999999999943809,
+       "ortalama": 0.9878909048608885
+      },
+      "kisa_kenar_bolu_kokA": {
+       "adet": 98844,
+       "min": 1.1647817647556131,
+       "p1": 1.3339693083024922,
+       "p5": 1.4425512434596335,
+       "p10": 1.507995138493287,
+       "medyan": 1.5196713711320737,
+       "p90": 1.5196713712774343,
+       "p95": 1.5196713712781291,
+       "p99": 1.5196713712890753,
+       "maks": 1.5196713712997958,
+       "ortalama": 1.5106773805948495
+      },
+      "ters_kose_sayisi": {
+       "0": 98844,
+       "1": 0,
+       "2+": 0
+      },
+      "icbukey_alan_acigi": {
+       "adet": 0
+      },
+      "duzluk": {
+       "adet": 98844,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0,
+       "p10": 1.0,
+       "medyan": 1.0,
+       "p90": 1.0,
+       "p95": 1.0,
+       "p99": 1.0,
+       "maks": 1.0,
+       "ortalama": 1.0
+      },
+      "carpiklik_uzaklik": {
+       "adet": 98844,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 1.0272277523931896e-14,
+       "p95": 1.0272277523931975e-14,
+       "p99": 1.0908519001846623e-14,
+       "maks": 2.6126411033182163e-14,
+       "ortalama": 4.0797212247797e-15
+      },
+      "carpiklik_aci": {
+       "adet": 98844,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      }
+     },
+     "komsu": {
+      "kenar_ciftleri": 147788,
+      "uzunluk_orani": {
+       "adet": 147788,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0,
+       "p10": 1.0,
+       "medyan": 1.0000000000028921,
+       "p90": 1.003039583196659,
+       "p95": 1.0226429143891878,
+       "p99": 1.1069176675496233,
+       "maks": 1.4718661758010232,
+       "ortalama": 1.0043303527113652
+      },
+      "alan_orani": {
+       "adet": 147788,
+       "min": 1.0,
+       "p1": 1.0,
+       "p5": 1.0,
+       "p10": 1.0,
+       "medyan": 1.0000000000057843,
+       "p90": 1.0060884054596109,
+       "p95": 1.0457985303509068,
+       "p99": 1.2252667227335003,
+       "maks": 2.1663900394671285,
+       "ortalama": 1.0090813157721534
+      },
+      "normal_acisi": {
+       "adet": 147788,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 90.0,
+       "ortalama": 0.3410290416001299
+      },
+      "yuz_ici": {
+       "kenar_ciftleri": 147228,
+       "uzunluk_orani": {
+        "adet": 147228,
+        "min": 1.0,
+        "p1": 1.0,
+        "p5": 1.0,
+        "p10": 1.0,
+        "medyan": 1.0000000000028524,
+        "p90": 1.0025808558978344,
+        "p95": 1.0208208001146222,
+        "p99": 1.1032974388856196,
+        "maks": 1.4718661758010232,
+        "ortalama": 1.004054190033052
+       },
+       "normal_acisi": {
+        "adet": 147228,
+        "min": 0.0,
+        "p1": 0.0,
+        "p5": 0.0,
+        "p10": 0.0,
+        "medyan": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "maks": 0.0,
+        "ortalama": 0.0
+       }
+      },
+      "yuzler_arasi": {
+       "kenar_ciftleri": 560,
+       "uzunluk_orani": {
+        "adet": 560,
+        "min": 1.0,
+        "p1": 1.0,
+        "p5": 1.0003855983538066,
+        "p10": 1.0028005697857687,
+        "medyan": 1.0578024653144227,
+        "p90": 1.183306110042572,
+        "p95": 1.232165188363496,
+        "p99": 1.3275792949614547,
+        "maks": 1.3988277598624375,
+        "ortalama": 1.0769354934304731
+       },
+       "normal_acisi": {
+        "adet": 560,
+        "min": 90.0,
+        "p1": 90.0,
+        "p5": 90.0,
+        "p10": 90.0,
+        "medyan": 90.0,
+        "p90": 90.0,
+        "p95": 90.0,
+        "p99": 90.0,
+        "maks": 90.0,
+        "ortalama": 90.0
+       }
+      },
+      "yuz_basina_en_buyuk_uzunluk_orani": {
+       "adet": 98844,
+       "min": 1.0,
+       "p1": 1.0000000000000009,
+       "p5": 1.0000000000000067,
+       "p10": 1.000000000000262,
+       "medyan": 1.0000000000476963,
+       "p90": 1.0151839974852184,
+       "p95": 1.0639389565471191,
+       "p99": 1.1569572050188743,
+       "maks": 1.4718661758010232,
+       "ortalama": 1.0081864871404
+      }
+     },
+     "cad_sapmasi": {
+      "kose_uzaklik": {
+       "adet": 296532,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "kose_uzaklik_bolu_h": {
+       "adet": 296532,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "kose_kendi_yuzune_uzaklik_bolu_h": {
+       "adet": 296532,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 0.0,
+       "p95": 0.0,
+       "p99": 0.0,
+       "maks": 0.0,
+       "ortalama": 0.0
+      },
+      "merkez_uzaklik": {
+       "adet": 98844,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 7.105427357601002e-15,
+       "p95": 7.105427357601002e-15,
+       "p99": 7.105427357601002e-15,
+       "maks": 1.4210854715202004e-14,
+       "ortalama": 2.812726737568411e-15
+      },
+      "merkez_uzaklik_bolu_h": {
+       "adet": 98844,
+       "min": 0.0,
+       "p1": 0.0,
+       "p5": 0.0,
+       "p10": 0.0,
+       "medyan": 0.0,
+       "p90": 6.7595387515413715e-15,
+       "p95": 6.759538751541417e-15,
+       "p99": 7.107177470014095e-15,
+       "maks": 1.668295139728829e-14,
+       "ortalama": 2.6826249733977053e-15
+      },
+      "egri_gecen_cokgen": 0
+     },
+     "ozellik": {
+      "ozellik_kenari": 560,
+      "ozellik_zinciri_uc_dugumu": 0,
+      "ozellik_zinciri_kopuklugu": 0,
+      "cad_egri_siniflari": {
+       "keskin": {
+        "egri": 4,
+        "ornek": 48,
+        "ozellik_kenari_ile_korunan": 48,
+        "kenar_izi": 48,
+        "korunan_oran": 1.0,
+        "kenar_izi_orani": 1.0
+       }
+      },
+      "eksik_korunan_keskin_egriler": [],
+      "puruzsuz_dikiste_cokgen_normal_acisi": {
+       "adet": 0
+      },
+      "kose_yakini": {
+       "cokgen": 8,
+       "uzama": {
+        "adet": 8,
+        "min": 1.0770778290781609,
+        "p1": 1.0840948705733453,
+        "p5": 1.1121630365540833,
+        "p10": 1.1472482440300056,
+        "medyan": 1.1892888951224043,
+        "p90": 1.3792678650535564,
+        "p95": 1.3835029885851586,
+        "p99": 1.3868910874104403,
+        "maks": 1.3877381121167607,
+        "ortalama": 1.2436597941418228
+       },
+       "kisa_kenar_orani": {
+        "adet": 8,
+        "min": 0.7621308396515002,
+        "p1": 0.7621315041815303,
+        "p5": 0.7621341623016508,
+        "p10": 0.7621374849518013,
+        "medyan": 0.8670725603293673,
+        "p90": 0.8934387111525067,
+        "p95": 0.9156399936044384,
+        "p99": 0.9334010195659838,
+        "maks": 0.9378412760563701,
+        "ortalama": 0.8388820631595272
+       },
+       "en_kotu_10": [
+        {
+         "yuz_indisi": 102563,
+         "cad_yuz": 5,
+         "kisa_kenar_orani": 0.7621308396515002,
+         "merkez": [
+          22.3218,
+          40.0,
+          -39.7761
+         ]
+        },
+        {
+         "yuz_indisi": 26320,
+         "cad_yuz": 2,
+         "kisa_kenar_orani": 0.7621403329376447,
+         "merkez": [
+          22.3218,
+          -40.0,
+          -39.7761
+         ]
+        },
+        {
+         "yuz_indisi": 51806,
+         "cad_yuz": 3,
+         "kisa_kenar_orani": 0.7659808550131226,
+         "merkez": [
+          22.332,
+          39.7812,
+          40.0
+         ]
+        },
+        {
+         "yuz_indisi": 77132,
+         "cad_yuz": 4,
+         "kisa_kenar_orani": 0.8597360801793121,
+         "merkez": [
+          22.3085,
+          39.7246,
+          -40.0
+         ]
+        },
+        {
+         "yuz_indisi": 51805,
+         "cad_yuz": 3,
+         "kisa_kenar_orani": 0.8744090404794225,
+         "merkez": [
+          22.3132,
+          -39.7216,
+          40.0
+         ]
+        },
+        {
+         "yuz_indisi": 26396,
+         "cad_yuz": 2,
+         "kisa_kenar_orani": 0.8744090404794225,
+         "merkez": [
+          22.3132,
+          -40.0,
+          39.7216
+         ]
+        },
+        {
+         "yuz_indisi": 102650,
+         "cad_yuz": 5,
+         "kisa_kenar_orani": 0.8744090404794225,
+         "merkez": [
+          22.3132,
+          40.0,
+          39.7216
+         ]
+        },
+        {
+         "yuz_indisi": 77035,
+         "cad_yuz": 4,
+         "kisa_kenar_orani": 0.9378412760563701,
+         "merkez": [
+          22.3676,
+          -39.7179,
+          -40.0
+         ]
+        }
+       ]
+      }
+     },
+     "aralik": {
+      "kaynak_yuz": 3000,
+      "d_maks": 40.0,
+      "sinif": {
+       "karsi_duvar": 0,
+       "egik_kose": 0,
+       "acik_sinir": 0,
+       "isabet_yok": 3000,
+       "gecersiz": 0
+      },
+      "D": {
+       "adet": 0
+      },
+      "D_bolu_h": {
+       "adet": 0
+      },
+      "D_bolu_h_karsi_yuz_h": {
+       "adet": 0
+      },
+      "kati_kalinligi": {
+       "adet": 0
+      },
+      "kati_kalinligi_kucuk_D_den": 0
+     }
+    }
+   }
+  }
+ },
+ "girdi_ucgen": {
+  "yol": "/home/claude/pm/agentY1/run/yout/uni/s.vtk",
+  "sha256": "dae096dd4ec9c8a68089e289da8b2c283e469292b099dfdd90ce9c0da3c344bb"
+ }
+}

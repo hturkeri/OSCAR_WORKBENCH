@@ -1,0 +1,26 @@
+FoamFile { version 2.0; format ascii; class dictionary; object sprayCloudProperties; }
+solution {
+ active true; coupled true; transient yes; cellValueSourceCorrection off;
+ maxCo .3; calcFrequency 1;
+ sourceTerms { resetOnStartup true; schemes { rho explicit 1; U semiImplicit 1; Yi explicit 1; h semiImplicit 1; radiation explicit 1; } }
+ interpolationSchemes { rho cell; U cell; thermo:mu cell; T cell; Cp cell; kappa cell;
+  fgm_cp_J_kg_K cell; fgm_lambda_W_m_K cell; p cell; G cell; }
+ integrationSchemes { U Euler; T Euler; }
+}
+constantProperties { T0 330; rho0 790; Cp0 2765.592035453477; constantVolume true; epsilon0 0.8; f0 1; }
+subModels {
+ particleForces {}
+ injectionModels { initial { type manualInjection; SOI 1; positionsFile injectionPositions;
+  parcelBasisType fixed; nParticle 100; massTotal 1e-7; U0 (0 0 0);
+  sizeDistribution { type fixedValue; fixedValueDistribution { value 1e-4; } }
+ } }
+ dispersionModel none; patchInteractionModel standardWallInteraction;
+ heatTransferModel RanzMarshall; compositionModel singlePhaseMixture;
+ phaseChangeModel none; surfaceFilmModel none; atomizationModel none;
+ breakupModel none; stochasticCollisionModel none; radiation on;
+ standardWallInteractionCoeffs { type rebound; e 1; mu 0; }
+ RanzMarshallCoeffs { BirdCorrection false; a 0; b 0; }
+ singlePhaseMixtureCoeffs { phases (liquid { CH3OH 1; }); }
+}
+cloudFunctions {}
+

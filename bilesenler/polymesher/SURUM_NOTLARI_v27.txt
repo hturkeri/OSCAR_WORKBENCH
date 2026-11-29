@@ -1,0 +1,76 @@
+polyMesher v27.1 - IKILI (BINARY) AG DOSYALARI VARSAYILAN (kullanici karari)
+==========================================================================
+
+- meshFormat varsayilani artik binary: OpenFOAM polyMesh (format binary; arch "LSB;label=32;scalar=64"; faces
+  faceCompactList = offsets + values listeleri) ve Fluent .msh (ikili bolumler 3010 dugum / 2013 yuz / 2018 periyodik
+  cift) ikili yazilir. Eski davranis: cfg'ye "meshFormat ascii" (GUI: Hacim Agi -> Mesh dosya bicimi -> ascii).
+  meshFormat ascii ile yazilan dosyalar v26/v27 ile BAYT BAYT AYNI (kutu, swirler, sw1m 1.37 M hucre denendi).
+- Ikili cikti v27'nin "meshFormat binary" ciktisiyla bayt bayt ayni (kutu, swirler) ve is parcacigi sayisindan
+  bagimsiz (kutu / swirler, PM_THREADS 1, 2, 4). Tek degisiklik: bos bir liste (ornegin tek hucreli agin neighbour
+  dosyasi) artik OpenFOAM'un kendi yazdigi gibi parantezsiz "0" yazilir.
+- Bicim dogrulamasi: OpenFOAM v1912 (.com) checkMesh ikili kutu / swirler / sektor (cyclic) agini okudu, "Mesh OK";
+  foamFormatConvert ile OpenFOAM'un kendi ikili yazicisi bizim dosyalari ayni ham baytlarla yeniden yazdi. Fluent .msh:
+  VTK vtkFLUENTReader ikili ve ASCII dosyadan ayni topolojiyi okudu; bagimsiz Python ayrastirici ikili .msh'nin
+  noktalarini polyMesh ile bit bit, yuzleri / c0 c1 / bolgeleri / periyodik ciftleri birebir esledi.
+- Olcumler (bu makine, 2 cekirdek; sw1m 1.37 M hucre / 8.83 M yuz): polyMesh 927 MB -> 454 MB, .msh 842 MB -> 454 MB;
+  WRITE asamasi 5.2 s -> 2.0 s. GUI'de agin acilmasi (buyuk ag modu) ASCII 7.0 s -> ikili 0.61 s, tepe bellek artisi
+  985 MB -> 501 MB (ikili okuyucu artik dosyayi np.fromfile ile dogrudan dizilere okur, gereksiz kopya yok).
+- GUI: yeni projelerde varsayilan ikili (cfg'ye satir yazilmaz; ascii secilince "meshFormat ascii"). Eski proje
+  dosyalarinda kayitli "ascii" korunur (hazir aglar eskimis sayilmasin diye) ve log'a bir NOT yazilir.
+- polyMesher_kayit.json "ayarlar" icinde artik "meshFormat": "binary" | "ascii".
+- tools/chkmsh.py ikili Fluent .msh'yi de denetler; pmgui'nin butun polyMesh okuyuculari OpenFOAM'un kendi yazdigi
+  ikili dosyalari da (banner, "// * * *" ayirici, parantezsiz bos liste) okur; revizyon derin denetimi ikilide de calisir.
+
+!! Bir vakayi Fluent'te / OpenFOAM'da ILK KEZ acarken kontrol edin (hucre / yuz sayilari, bolgeler, periyodik
+   ciftler, checkMesh). Sorun olursa cfg'ye "meshFormat ascii" yazin (GUI: Mesh dosya bicimi -> ascii) ve bize
+   bildirin. Fluent'in kendisiyle bu makinede deneme yapilamadi (yalniz VTK'nin Fluent okuyucusu ve bagimsiz
+   ayrastirici). fluent3DMeshToFoam ikili .msh okuyamaz: OpenFOAM icin dogrudan polyMesh ciktisini kullanin.
+!! label=32: ikili polyMesh'te yuz-dugum giris sayisi 2^31'i (~2.1 milyar) asarsa polyMesher acik bir hata verir;
+   o buyuklukte meshFormat ascii kullanin.
+
+
+polyMesher v27 - hiz yol haritasi Faz 1 + Faz 2
+==============================================
+
+Varsayilan ayarlarla yazilan mesh v26 ile BAYT BAYT AYNI (OpenFOAM polyMesh + Fluent .msh):
+kutu ve swirler 1/2/4 is parcaciginda, 1.37 M hucrelik vaka 2 is parcaciginda, yuzey kaydet/yukle yolu ve
+periyodik vakalarda dogrulandi. Butun degisiklikler ayni sonucu veren (deterministik) paralellestirme ya da
+gereksiz isi kaldirma.
+
+Bu makinede (2 cekirdek) 1.37 M vaka: 214 s -> 177 s. Asil kazanc cok cekirdekte beklenir.
+2.14 M vaka / 24 cekirdek icin TAHMIN: 154 s -> ~95 s (diagnostics light dahil).
+
+SURFACE / REGIONS / BL
+  - Yuzey agi yeniden kullanildiginda 1. gecis artik yeniden uretilmiyor: yerine kaba bir 2B ag, gecis-1
+    sonuclari kayit dosyasindan (swirler 2.1 s -> 0.5 s, 1.37 M ~7.4 s -> 0.8 s). Kaba ag basarisiz olursa
+    otomatik normal yol; nedeni log'da ([SURFACE] gecis1=...).
+    NOT: yuzey kayit dosyasinin bicimi degisti (polyMesher.yuzey/2). v27'deki ilk koşuda yuzey bir kez yeniden
+    uretilir; sonraki kosular hizli yoldan gider.
+  - REGIONS: cakisik dugum denetimi duzlem yuzlerde karesel yavasliyordu (74.5 M tet vakasinda 6.9 s) - duzeltildi.
+  - Sinir tabakasi (BL): kesisim sorgulari, isinlar, yon yumusatma, BVH kurulumu, sutun donguleri, bl_kayit.json
+    bicimleme paralel; BL artik 'threads' ayarina uyuyor.
+TET / TETREFINE
+  - Gmsh'ten tetler bir kez okunuyor (tohum denetimi ile TETREFINE paylasiyor).
+  - Tet numaralandirma, kalite istatistikleri, sinir uyumluluk denetimi ve tohum aday denetimi paralel.
+POLY / BLJOIN
+  - Dual kurulumunda global siralamalar yerine dugum basina gruplama (tek cekirdekli birlestirme kalkti).
+  - BL-cekirdek birlestirme hash'siz ve paralel.
+  - Dusuk bellekli collapse varsayilan: POLY tepe bellegi %21 dusuk (74.5 M tet: ~44 GB -> ~35 GB, tahmin).
+POLYQUALITY
+  - Hacim gecisi yalniz degisen hucrelerde guncelleniyor; kalite izleyicisi yeniden kurulmuyor; temizlikte
+    gereksiz kopya/birlestirme yok; reddedilen temizligin ikinci turu ilk turun aday listesini kullaniyor.
+    (swirler 1 is parcacigi: 10.4 s -> 8.3 s)
+PLANAR / CHECK
+  - Bolme turlarinda kalite yalniz degisen hucrelerde denetleniyor (swirler bolme 3.3 s -> 1.4 s).
+  - CHECK'teki CAPTRANS, IFACE ve hacim gecisi raporlari paralel; kap_arayuz.csv ayni baytlarla.
+  - Windows'ta islem yuksek oncelik (HighQoS) istiyor: Windows arka plandaki isi verimli (E) cekirdeklere
+    itmesin. Kapatmak icin PM_HIGHQOS=0. Log'da [THREADS] highqos=evet.
+
+Varsayilan degisikligi (kullanici karari)
+  - diagnostics light artik varsayilan: yalniz tani raporlari atlanir (gerceklesen buyume, dual dogrulama ve halka
+    istatistikleri, kenar/yuz orani, FACEGEOM, CAPTRANS ayrintisi ve kap_arayuz.csv). Mesh, STAGE/BL/TETQ/POLYQ/PLANAR/
+    VOLRATIO/IFACE/TOPOCHECK satirlari, kalite sinirlari ve gecerlilik denetimleri ayni. ~14 s / 2.14 M (tahmin).
+    Eski ayrintili rapor icin cfg'ye: diagnostics full
+
+Oneri
+  - tetThreads 20 ile kosuyorsaniz: tetReproducible 1 her kosuda ayni mesh'i verir (ek maliyet yok).
