@@ -1,0 +1,14 @@
+PySide6-Essentials>=6.5
+numpy>=1.24
+scipy>=1.12
+PyQt5>=5.15
+vtk>=9.3
+openpyxl>=3.0
+cadquery-ocp>=7.7
+matplotlib>=3.6
+pyvista>=0.43
+pyvistaqt>=0.11
+pyqtgraph>=0.13.3
+QtPy>=2.4
+h5py
+cantera>=3.1

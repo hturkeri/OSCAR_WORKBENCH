@@ -32,3 +32,6 @@ bilesenler/polymesher/ornek/CRM_*.step
 # CAD/CFD büyük çıktılar
 processor*/
 postProcessing/
+
+# Kurulum exe (Git LFS)
+!kurulum/*.exe
