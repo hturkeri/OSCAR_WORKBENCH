@@ -101,3 +101,27 @@ def test_fallback_reports(tmp_path, monkeypatch):
     write_surface_reports(case, "x")          # 'value' yok (zeroGradient) -> sahip hücre değeri
     assert read_fo_value(case, "p_inlet", kind_files=("surfaceFieldValue.dat",)) == [pytest.approx(25.0)]
     assert read_fo_value(case, "mdot_inlet", kind_files=("surfaceFieldValue.dat",)) == [pytest.approx(-3.0)]
+
+
+def test_bundled_windows_runtime_skipped_on_linux(tmp_path, monkeypatch):
+    """Depodaki gömülü Windows OpenFOAM çalışma zamanı (bilesenler/oscar/openfoam) Linux'ta seçilmez."""
+    import os as _os
+    from types import SimpleNamespace
+    from workbench.engines import oscar_common as oc
+    if _os.name == "nt":
+        import pytest
+        pytest.skip("yalnız Linux/macOS")
+    win = tmp_path / "openfoam"
+    (win / "bin").mkdir(parents=True)
+    (win / "OpenFOAM-v2106.cmd").write_text("")
+    called = []
+
+    class FI:
+        @staticmethod
+        def detect(root):
+            called.append(root)
+            return ("win", root)
+    fs = SimpleNamespace(foamenv=SimpleNamespace(FoamInstallation=FI))
+    monkeypatch.setattr(oc, "foam_root_candidates", lambda s: [win])
+    monkeypatch.setattr(oc, "_linux_installation", lambda s: "linux")
+    assert oc.find_installation(None, fs) == "linux" and called == []

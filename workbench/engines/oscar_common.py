@@ -290,6 +290,8 @@ def find_installation(settings, fs: SimpleNamespace | None = None):
     """OpenFOAM çalışma zamanı (FoamInstallation / Linux'ta LinuxFoamInstallation) ya da None."""
     fs = fs or load_foamstudio(settings)
     for root in foam_root_candidates(settings):
+        if os.name != "nt" and _is_windows_runtime(root):
+            continue                       # gömülü Windows (MinGW) çalışma zamanı Linux'ta çalışmaz
         try:
             return fs.foamenv.FoamInstallation.detect(root)
         except (FileNotFoundError, OSError):
