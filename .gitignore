@@ -23,6 +23,6 @@ bilesenler/oscar/openfoam/sources/
 bilesenler/polymesher/ornek/CRM_*.step
 
 # CAD/CFD büyük çıktılar
-processor*/
-postProcessing/
+ornekler/**/processor*/
+ornekler/**/postProcessing/
 

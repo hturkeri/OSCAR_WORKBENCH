@@ -1,0 +1,17 @@
+OK  test_all_vane_types_build                  3.85 s
+OK  test_combustor_jets                        5.27 s
+OK  test_corner_fillets                        3.21 s
+OK  test_defaults_valid                        0.00 s
+OK  test_equal_inlets                          1.40 s
+OK  test_error_detection                       0.00 s
+OK  test_flare_fillet                          2.03 s
+OK  test_injector_modes                        2.02 s
+OK  test_internal_only_patches                 0.73 s
+OK  test_json_roundtrip                        0.00 s
+OK  test_patch_classification_after_tessellation   1.89 s
+OK  test_patches_and_step_roundtrip            1.68 s
+OK  test_presets_build                         3.04 s
+OK  test_profile_revolve_volume_matches_pappus   0.00 s
+OK  test_swirl_formula_equivalence             0.00 s
+OK  test_vane_removal_volume                   0.02 s
+16 test geçti (25.1 s)
