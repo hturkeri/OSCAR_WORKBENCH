@@ -13,18 +13,11 @@ _to_delete/
 *.wbpz
 Claude outputs/
 
-# Derlenmiş ikililer (kaynaktan derlenir / ayrı dağıtılır: docs/DERLEME.md)
-*.exe
-*.dll
-*.pyd
-*.lib
-*.so
+# Derleme ara çıktıları (dağıtılan ikililer depoda: bilesenler/*/bin, polyMesher.exe, gmsh, OpenFOAM çalışma zamanı)
 *.o
 *.obj
 *.pcapp
-bilesenler/persistcad/bin/
 bilesenler/persistcad/build*/
-bilesenler/oscar/openfoam/bin/
 bilesenler/oscar/openfoam/bin_yedek_*/
 bilesenler/oscar/openfoam/sources/
 bilesenler/polymesher/ornek/CRM_*.step
@@ -33,5 +26,3 @@ bilesenler/polymesher/ornek/CRM_*.step
 processor*/
 postProcessing/
 
-# Kurulum exe (Git LFS)
-!kurulum/*.exe
