@@ -1,5 +1,6 @@
 #include "pc/Document.h"
 #include "pc/Expression.h"
+#include "pc/ImportFile.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,7 +25,8 @@ const FName kFeat[] = {{FeatureType::Sketch, "Sketch"},   {FeatureType::Extrude,
                        {FeatureType::Shell, "Shell"},     {FeatureType::Pattern, "Pattern"},
                        {FeatureType::Plane, "Plane"},     {FeatureType::Combine, "Combine"},
                        {FeatureType::Transform, "Transform"},
-                       {FeatureType::External, "External"}};
+                       {FeatureType::External, "External"},
+                       {FeatureType::ImportStep, "ImportStep"}};
 struct AName { AmProcess t; const char* n; };
 const AName kAm[] = {{AmProcess::None, "None"},           {AmProcess::LPBF_Metal, "LPBF_Metal"},
                      {AmProcess::EBM_Metal, "EBM_Metal"}, {AmProcess::DED_Metal, "DED_Metal"},
@@ -481,7 +483,16 @@ bool saveDocument(const Document& d, const std::string& path, std::string* err) 
   // Serialise first: dump() throws on invalid UTF-8 and must not leave a truncated file behind.
   std::string txt;
   try {
-    txt = toJson(d).dump(2);
+    bool hasImport = false;
+    for (const auto& f : d.features) hasImport |= f.type == FeatureType::ImportStep;
+    if (hasImport) {   // ImportStep: relative file references follow the document's folder
+      Document c = d;
+      const std::filesystem::path dir = std::filesystem::absolute(std::filesystem::u8path(path)).parent_path();
+      importfile::rebase(c, dir.u8string());
+      txt = toJson(c).dump(2);
+    } else {
+      txt = toJson(d).dump(2);
+    }
   } catch (const std::exception& ex) {
     if (err) *err = std::string("Belge serileştirilemedi: ") + ex.what();
     return false;
@@ -500,6 +511,9 @@ bool loadDocument(Document& d, const std::string& path, std::string* err) {
     if (!f) { if (err) *err = "Dosya açılamadı: " + path; return false; }
     json j = json::parse(f);
     d = documentFromJson(j);
+    std::error_code ec;
+    const auto abs = std::filesystem::absolute(std::filesystem::u8path(path), ec);
+    d.baseDir = (ec ? std::filesystem::u8path(path) : abs).lexically_normal().parent_path().u8string();
     return true;
   } catch (const std::exception& ex) {
     if (err) *err = ex.what();

@@ -1,3 +1,4 @@
+#include "pc/ImportFile.h"
 #include "pc/AppLint.h"
 #include "pc/AppPackage.h"
 #include "pc/MfgChecks.h"
@@ -27,6 +28,9 @@ std::vector<std::string> lintApp(const AppDefinition& a) {
       err("'" + p.name + "' parametresinde min (" + pc::formatNumber(p.minValue) + ") maks değerden (" + pc::formatNumber(p.maxValue) + ") büyük.");
     if (p.step < 0) err("'" + p.name + "' parametresinin adım değeri negatif.");
   }
+  for (const auto& f : doc.features)   // ImportStep: the STEP file is embedded into the app when it is saved
+    if (f.type == FeatureType::ImportStep && !f.suppressed && importfile::resolve(f, doc.baseDir).empty())
+      err("'" + f.id + "' STEP dosyası bulunamadı (" + f.prop("path") + "); uygulamaya gömülemez.");
   if (exposed == 0) err("Uygulamada gösterilen parametre yok; en az bir parametreyi 'Uygulamada göster' olarak işaretleyin.");
 
   // Default values (evaluate with no overrides).

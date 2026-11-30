@@ -60,6 +60,12 @@ bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
 - FoamStudio, OSCAR'ın kendi ortamı yoksa Workbench ortamında açılır (PySide6, vtk ve pyvista kuruluysa).
 - Bileşenleri özgün klasörlerinden yenilemek için `bilesenler\bilesenleri_guncelle.bat` dosyasını kullanın (bkz.
   `bilesenler\OKUBENI.md`).
+- **persistCAD'i depodaki kaynaktan derlemek** (ör. yeni bir persistCAD özelliği geldiğinde): **Araçlar > Bileşenleri
+  Derle ve Güncelle**. Dış eşitleme kapalıyken (varsayılan) gömülü kaynak `bilesenler\persistcad` MSYS2 CLANG64 ile
+  `bilesenler\persistcad\build-clang64\` içine derlenir, exe'ler (ve değişen DLL'ler) `bin\`'e kurulur; kaynak
+  değişmedikçe yeniden derlenmez (`bin\.pc_build_stamp.json`). Aynı iş Workbench dışından:
+  `bilesenler\persistcad\scripts\windows\derle_ve_kur.bat` (çift tık). MSYS2 yoksa önce aynı klasördeki
+  `1_kurulum.bat`. İlk derleme 10-30 dk sürer; persistCAD pencereleri kapalı olmalıdır.
 
 ---
 
@@ -111,6 +117,14 @@ ANSYS Workbench'te olduğu gibi geometri projeye aittir:
   belgesi oluşturulur ve persistCAD bu dosyayla açılır. Dosya seçme penceresi açılmaz.
 - **Geometri İçe Aktar (.pcad)… (sağ tık):** seçtiğiniz dosya hücre dizinine **kopyalanır** ve hücrenin belgesi olur.
   Özgün dosyanız hiçbir zaman değiştirilmez.
+- **STEP İçe Aktar (persistCAD)… (sağ tık):** seçtiğiniz STEP hücre dizinine **kopyalanır** ve hücrenin belgesi, bu
+  STEP'i persistCAD'in **STEP İçe Aktar** (`ImportStep`) özelliğiyle okuyan yeni bir `geometri.pcad` olur (yol belgeye
+  göre göreli; önceki belge `geometri_<zaman>.pcad.bak` olarak saklanır). Çift tık persistCAD'i bu belgeyle açar: ölçek,
+  öteleme, birim, gövde seçenekleri özellik ağacında düzenlenir, üzerine sketch / Extrude eklenebilir. STEP'teki yüz
+  adları (`ADVANCED_FACE('inlet', …)`) adlandırılmış seçim olur; **Güncelle** STEP'i ve bu adları (polyMesher yamaları)
+  aşağı akışa verir. Swirler Tasarımı bağlıysa öğe devre dışıdır (geometri swirler'dan gelir). Yeni özellik için
+  persistCAD exe'lerinin bu sürümün kaynağından derlenmiş olması gerekir (bkz. 1.1, **Bileşenleri Derle ve Güncelle**);
+  eski exe ile güncelleme "pc_mkapp başarısız … ImportStep" iletisi verir.
 - **Dosya Konumunu Aç (sağ tık):** belgenin bulunduğu klasörü Gezgin'de açar.
 - **Kaydetme algılama:** persistCAD kapandığında `.pcad` dosyasının değiştirilme zamanına ve boyutuna bakılır.
   **designLoop için kaydet** de algılanır. Kaydettiyseniz parametre listesi yenilenir. Açığa çıkarılmış parametrelerin

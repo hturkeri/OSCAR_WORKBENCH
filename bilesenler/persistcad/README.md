@@ -29,7 +29,7 @@ CMake proje sürümü: 0.1.0.
 - **Uygulama paketleme:** Tek dosya çalıştırılabilir (model gömülü) veya `.pcapp` paketi. Paketler
   `persistcad_runner` ile çalışır. Çok gövdeli uygulamada gövde listesi, gövde renkleri ve gövde bazlı
   dışa aktarım vardır.
-- **Dışa aktarım:** STEP ve STL.
+- **Dışa aktarım:** STEP ve STL. **İçe aktarım:** STEP (yüz adları adlandırılmış seçim olur, bkz. "STEP İçe Aktar").
 - **Komut satırı:** `pc_mkapp` ile arayüz olmadan uygulama üretilir. `persistcad_runner --validate-only`
   ile imalat denetimi JSON ya da düz metin olarak alınır ve çıkış koduyla sonuç bildirilir.
 
@@ -218,6 +218,21 @@ devre dışı bırakır, DXF her zaman çalışır.
 
 ![Teknik resim sihirbazı: 3B önizleme](docs/drawing_import/shots/03_wizard_3b_onizleme.png)
 
+## STEP İçe Aktar
+
+**Dosya > İçe aktar > STEP…** (Ctrl+I) bir STEP dosyasını yeniden düzenlenebilir `ImportStep` özelliği olarak ekler:
+göreli / mutlak yol, birim (dosyadaki birim ya da mm / cm / m / inç / ft), ölçek ve öteleme / döndürme (parametre
+ifadeleri), ayrı gövdeler ya da birleştirme, ShapeFix ve açık yüzlerin dikilmesi. STEP'teki yüz adları
+(`ADVANCED_FACE('inlet', …)`) ve renkleri korunur: her ad bir **adlandırılmış seçim** olur ve kalıcı adlarla bağlandığı
+için sonraki özelliklerden (yüze sketch + Extrude kes …) sonra da yaşar; STEP dışa aktarımı adları geri yazar. Dosya
+değişince model yeniden üretilir; dosya yoksa anlaşılır hata verilir. Uygulama paketleri STEP'i gömer;
+`persistcad_runner parca.pcad --export-step out.step --named-selections` `.pcad`'i doğrudan üretir. Ayrıntı: kılavuz
+[bölüm 21](docs/KULLANIM_KILAVUZU.md#21-step-içe-aktar-importstep). Testler: `tests/test_import_step.cpp`,
+`tests/gui/gui_harness_import_step.cpp`.
+
+**Windows'ta yeni özellik için tek adım:** `scripts\windows\derle_ve_kur.bat` (ya da Workbench: Araçlar > Bileşenleri
+Derle ve Güncelle) bu klasördeki kaynağı MSYS2 CLANG64 ile `build-clang64\` içine derler ve exe'leri `bin\`'e kurar.
+
 ## 2B çizimden 3B'ye (SpaceClaim yöntemi)
 
 SpaceClaim videosundaki el ile akış da vardır (kılavuz
@@ -268,6 +283,7 @@ ve projeyi **CLANG64** (Clang 23, Qt 6.12, OpenCASCADE 7.9.3) ile derler. Gezgin
 | `3_test.bat` | 165 test (GUI testleri kısa süre pencere açar) |
 | `5_tasarimci_ac.bat` | `dist\persistcad.exe`'yi v2 örneğiyle açar |
 | `6_derle_ve_test.bat` / `7_basarisizlari_tekrar.bat` | değişiklik sonrası derle+test / başarısızları seri tekrar |
+| `derle_ve_kur.bat` | Workbench'e gömülü kaynağı derler, exe'leri (ve değişen DLL'leri) `bin\`'e kurar (testsiz, artımlı) |
 
 Loglar `logs/` klasörüne yazılır. Windows 11'de 165/165 test geçti (14.11.2026).
 

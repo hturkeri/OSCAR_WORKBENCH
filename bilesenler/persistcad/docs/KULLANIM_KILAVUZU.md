@@ -31,6 +31,7 @@ görüntülerdir (bazılarında eski örnekteki `HOLE.TIP_BREAKOUT` uyarısı g�
 18. [Teknik resimden içe aktarma](#18-teknik-resimden-içe-aktarma)
 19. [2B çizimden 3B'ye (SpaceClaim yöntemi)](#19-2b-çizimden-3bye-spaceclaim-yöntemi)
 20. [designLoop bağlantısı / Bağlı gövde](#20-designloop-bağlantısı--bağlı-gövde)
+21. [STEP İçe Aktar (ImportStep)](#21-step-içe-aktar-importstep)
 
 ---
 
@@ -1863,4 +1864,57 @@ DESIGNLOOP_SAVE_TO=/tmp/kayit.json persistcad swirler.pcad \
 `--add-param AD=İFADE[:length|angle|count|scalar]` ve `--set AD=İFADE` birden çok kez verilebilir ve değişiklik
 boru hattından geçer; sıra: yeni parametreler, değişiklikler, kaydet. `--quit` işlemler bitince çıkar; çıkış kodu
 0 = hepsi başarılı. `--external-dialog-screenshot dosya.png` bağlı gövde penceresinin görüntüsünü alır.
+
+---
+
+## 21. STEP İçe Aktar (ImportStep)
+
+**Dosya > İçe aktar > STEP…** (Ctrl+I; ayrıca Klasik ▾ > STEP İçe Aktar…) bir STEP dosyasını özellik ağacına
+`ImportStepN` özelliği olarak ekler. Özellik ağacında **Düzenle** aynı pencereyi açar; sağ tık **STEP'i yeniden yükle**
+dosyayı yeniden okur. Pencerenin onayı tek geri alma adımıdır (özellik + STEP yüz adlarından oluşan seçimler).
+
+| Alan | Özellik | Açıklama |
+|---|---|---|
+| Dosya | `path`, `absPath` | Belgeye göre göreli ya da mutlak yol. Son bilinen mutlak yol yedek olarak saklanır. |
+| Belgeye göre göreli yol | `relative` (1) | Açık: `.pcad` kaydedilirken yol belgenin klasörüne göre yazılır; klasör taşınsa da bulunur. Farklı Kaydet yolu yeni klasöre göre yeniden hesaplar. |
+| Birim | `unit` (auto) | Otomatik: STEP'te bildirilen uzunluk birimi (MILLIMETRE, METRE, INCH…) mm'ye çevrilir. mm / cm / m / inç / ft: dosyadaki sayılar bu birimde okunur (birimi yanlış yazılmış dosyalar). |
+| Ölçek | `scale` (1) | İfade (parametre bağlanabilir, ör. `S`). Orijin etrafında, birim dönüşümünden sonra. |
+| Öteleme / Döndürme | `tx ty tz` (mm), `rx ry rz` (°) | İfade. Önce X, Y, Z eksenleri etrafında döndürme (orijinden), sonra öteleme. |
+| Çoklu gövde | `multiBody` (separate) | Ayrı gövdeler: her katı bir gövde (STEP ürün / katı adlarıyla, yoksa `<ad>:k`). Tek gövdede birleştir: boolean birleşim. |
+| Gövde adı | `bodyName` | Boş: tek katılı dosyada STEP ürün adı, yoksa özellik adı. |
+| İyileştir | `heal` (1) | Geçersiz şekillere ShapeFix. |
+| Açık yüzleri dik / tolerans | `sew` (auto), `sewTol` (0,01 mm) | Katı içermeyen dosyalarda (yalnız yüzler / açık kabuklar) yüzler dikilip kapalı kabuktan katı yapılır. |
+| STEP yüz adları → seçim | `namedSelections` (1) | Aşağıya bakın. |
+| İmalat denetimine dahil et | `mfg` (0) | Varsayılan: referans gövde (Bağlı gövde gibi), imalat denetimleri atlar. |
+
+**Yüz adları.** Dosya STEPCAFControl_Reader ile okunur: ürün / katı adları, yüz adları (XCAF alt şekil adları —
+persistCAD'in, Workbench swirler köprüsünün ya da SpaceClaim'in yazdığı `ADVANCED_FACE('inlet', …)`) ve yüz renkleri
+korunur. Adı olan yüzlerin kalıcı adı `<fid>.<etiket>.<n>` olur (`ImportStep1.inlet.0`; etiket = addaki
+`[A-Za-z0-9_-]` dışı karakterler `_`), adsızlar `<fid>.f<i>`. Her STEP yüz adı **adlandırılmış seçime** (tür yüz, renk =
+STEP yüz rengi, açıklama `STEP: <fid>`) dönüşür; üyeleri bu kalıcı adlardır, bu yüzden sonraki özelliklerden (yüze
+sketch + Extrude kes, delik, bölünme) sonra da yaşarlar (3.6). Kullanıcının sildiği seçim yeniden oluşturulmaz
+(`nsDone`). Renkli yüzler görünüm rengine de aktarılır. **STEP olarak dışa aktar** (ve `persistcad_runner --export-step`)
+bu adları yüz adı olarak geri yazar: gidiş-dönüşte adlar aynı kalır.
+
+**Dosya değişince.** Okuma, yol + boyut + değiştirilme zamanına göre önbelleklenir; dosya değişirse sonraki yeniden
+üretimde yeniden okunur. Tasarımcı açık belgedeki STEP dosyalarını 2 saniyede bir yoklar, değişince modeli yeniden
+üretir ve yeni yüz adlarını seçimlere ekler. Pencerede dosyanın birimi, parça / yüz / adlı yüz sayıları, yüz adları ve
+içerik özeti (sha) görünür. **Dosya yoksa** özellik anlaşılır bir hata verir ("STEP dosyası bulunamadı: … (aranan: …)");
+belge yine açılır, diğer özellikler üretilir.
+
+**Uygulamalar ve komut satırı.** Uygulama Olarak Kaydet ve `pc_mkapp` STEP dosyasının içeriğini pakete gömer
+(`embedded`); `.pcapp` / tek dosya uygulama kaynak dosya olmadan çalışır. `persistcad_runner` `.pcad` dosyasını doğrudan
+da açar (göreli yollar belgenin klasörüne göre):
+
+```bash
+persistcad_runner parca.pcad --set S=2 --export-step out.step --named-selections   # STEP + seçim raporu (JSON)
+pc_mkapp parca.pcad persistcad_runner app --no-exe && persistcad_runner app.pcapp --export-step out.step --named-selections
+```
+
+Çalıştırıcı ve `pc_mkapp`, ImportStep'li belgelerde STEP yüz adlarını yükleme sırasında seçimlere dönüştürür (dosyaya
+yazmadan); Workbench'in oluşturduğu, seçimi olmayan belge de doğrudan adlı STEP üretir.
+
+**Sınırlamalar.** Adsız yüzlerin `f<i>` numarası dosyadaki yüz sırasına bağlıdır (dosya değişince kayabilir; adlı yüzler
+etkilenmez). Montaj örnekleri (aynı parçanın birden çok yerleşimi) ayrı gövdeler olur. Analitik imalat modeli içe
+aktarılan gövdeyi yeniden oynatmaz (yalnız geometrik denetimler, `mfg=1` ise).
 

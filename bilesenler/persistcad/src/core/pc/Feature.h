@@ -70,6 +70,26 @@
 //             timeout=<expr s, default 180>. mfg default 0 (reference body). Faces: "<fid>.<label>.<n>" from the
 //             generator's side file, else "<fid>.f<i>". Several solids: "<bodyName>:k". See pc/External.h.
 //
+//  ImportStep: ("STEP İçe Aktar") bodies read from a STEP file with STEPCAFControl_Reader (src/model/pc/ImportStep.h).
+//             path=<file: relative to the document folder or absolute>; relative=0|1 (default 1: saveDocument writes it
+//             relative to the .pcad folder), absPath = last known absolute path (fallback when `path` is not found);
+//             embedded = base64 file content (written into app packages: Save as App / pc_mkapp), embeddedName.
+//             unit = auto | mm | cm | m | in | ft (default auto: the units declared in the file; otherwise the file's
+//             numbers are read in this unit), scale=<expr, default 1> (uniform, about the origin),
+//             rx,ry,rz=<expr deg, default 0> (rotation about world X, then Y, then Z through the origin),
+//             tx,ty,tz=<expr mm, default 0> (then translation).
+//             multiBody = separate | merge (default separate: one body per solid; merge = boolean union into ONE body),
+//             heal=0|1 (default 1: ShapeFix), sew = auto|0|1 (default auto: faces / open shells are sewn into solids
+//             when the file has no solid), sewTol=<expr mm, default 0.01>.
+//             bodyName (default: product name of a single-solid file, else fid; separate solids: product/solid
+//             names, else "<bodyName>:k"), mfg (default 0 = reference body, like External).
+//             namedSelections=0|1 (default 1): faces NAMED in the STEP (XCAF sub-shape names, ADVANCED_FACE('inlet',…))
+//             become named selections of kind face (pc::model::importstep::syncSelections; colour = STEP face colour);
+//             nsDone = '\n' separated STEP face names already converted (a deleted selection is not re-created).
+//             Faces: "<fid>.<label>.<n>" for a face named in the STEP (label = the name with characters outside
+//             [A-Za-z0-9_-] and non-ASCII replaced by '_', made unique per file; n = 0-based occurrence in file order),
+//             "<fid>.f<i>" otherwise (i = face index in file order). Names survive later features like any other.
+//
 //  Any body-creating feature: mfg=0 marks its body as REFERENCE geometry (fluid volume, CFD domain): the body
 //  is modelled and exported but skipped by all manufacturing checks (pc_mfg).
 //
@@ -115,7 +135,7 @@
 namespace pc {
 
 enum class FeatureType { Sketch, Extrude, Revolve, Hole, Fillet, Chamfer, Shell, Pattern, Plane, Combine, Transform,
-                         External };
+                         External, ImportStep };
 
 const char* toString(FeatureType t);
 bool fromString(const std::string& s, FeatureType& out);

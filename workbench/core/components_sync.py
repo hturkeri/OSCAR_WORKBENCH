@@ -5,6 +5,10 @@ Kullanıcının hiçbir .bat çalıştırması gerekmez: Workbench açılışta 
      `ninja -C build-clang64 <hedefler>` (artımlı; yalnız değişen dosyalar derlenir),
   2. persistCAD exe'leri + share/src/docs/samples, polyMesher ve OSCAR dosyalarını yalnız DEĞİŞENLERİ kopyalayarak
      bilesenler/ altına taşır (silme yapmaz; .venv, yedek_*, derleme ağaçları atlanır).
+Dış eşitleme kapalıyken (varsayılan; kaynakların tek yeri depo) Araçlar > Bileşenleri Derle ve Güncelle GÖMÜLÜ kaynağı
+(bilesenler/persistcad/src) derler: `scripts/windows/derle_ve_kur.sh` (MSYS2 CLANG64; build-clang64/ yoksa yapılandırır,
+artımlı derler, exe'leri bin/'e kurar). Kaynak özeti bin/.pc_build_stamp.json'a yazılır; özet değişmediyse derlenmez.
+Açılıştaki kendiliğinden eşitleme gömülü kaynağı derlemez (ilk derleme uzun sürer; yalnız menüden).
 Qt'siz; arayüz bunu iş parçacığında çağırır. Geliştirme klasörü yoksa o bileşen sessizce atlanır.
 """
 from __future__ import annotations
@@ -307,10 +311,132 @@ def build_persistcad(dev: Path, settings, log: Log, cancel: threading.Event | No
     return True
 
 
+# --------------------------------------------------------------------------------------------- gömülü kaynaktan derleme
+BUILD_STAMP = ".pc_build_stamp.json"
+BUNDLED_SCRIPT = "scripts/windows/derle_ve_kur.sh"
+_SRC_PATTERNS = ("*.cpp", "*.h", "*.hpp", "*.cmake", "CMakeLists.txt", "*.qrc", "*.ui", "*.json", "*.svg", "*.png")
+
+
+def source_digest(root: Path) -> str:
+    """persistCAD kaynağının (src/, tests dışı CMake dosyaları) içerik özeti: dosya adı + SHA-256, sıralı."""
+    h = hashlib.sha256()
+    files = []
+    for base in (root / "src", root / "CMakeLists.txt"):
+        if base.is_file():
+            files.append(base)
+            continue
+        if not base.is_dir():
+            continue
+        for r, dirs, fs in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+            for f in sorted(fs):
+                if any(fnmatch.fnmatch(f, p) for p in _SRC_PATTERNS):
+                    files.append(Path(r) / f)
+    for f in sorted(files, key=lambda p: p.relative_to(root).as_posix()):
+        h.update(f.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        try:
+            h.update(_sha(f).encode("ascii"))
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
+def bundled_build_stamp(root: Path | None = None) -> dict:
+    root = root or bundled("persistcad")
+    try:
+        d = json.loads((root / "bin" / BUILD_STAMP).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def bundled_persistcad_needs_build(root: Path | None = None) -> bool:
+    """Gömülü persistCAD exe'leri gömülü kaynaktan derlenmemiş ya da kaynak o derlemeden beri değişmiş mi?"""
+    root = root or bundled("persistcad")
+    if not (root / "src").is_dir() or not (root / "CMakeLists.txt").is_file():
+        return False                     # kaynak yok (yalnız ikili dağıtım)
+    exe = ".exe" if os.name == "nt" else ""
+    if not (root / "bin" / ("persistcad_runner" + exe)).is_file():
+        return True
+    return bundled_build_stamp(root).get("source") != source_digest(root)
+
+
+def build_bundled_persistcad(settings, log: Log, cancel: threading.Event | None = None,
+                             root: Path | None = None) -> bool:
+    """Gömülü kaynağı MSYS2 CLANG64 ile derle ve exe'leri bin/'e kur (scripts/windows/derle_ve_kur.sh)."""
+    root = root or bundled("persistcad")
+    bash = msys_bash(settings)
+    if bash is None:
+        log("error", "persistCAD derlenemedi: MSYS2 bulunamadı (%USERPROFILE%\\msys64). "
+                     "bilesenler\\persistcad\\scripts\\windows\\1_kurulum.bat ile kurun, sonra yeniden deneyin.")
+        return False
+    script = root / BUNDLED_SCRIPT
+    if not script.is_file():
+        log("error", f"persistCAD derleme betiği yok: {script}")
+        return False
+    digest = source_digest(root)
+    env = dict(os.environ, MSYSTEM="CLANG64", CHERE_INVOKING="1")
+    cmd = [str(bash), "-lc", "./" + BUNDLED_SCRIPT]
+    log("info", f"persistCAD gömülü kaynaktan derleniyor (artımlı; ilk derleme 10-30 dk sürebilir): {root}")
+    flags = {}
+    if os.name == "nt":
+        flags["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
+    try:
+        p = subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, **flags)
+    except OSError as exc:
+        log("error", f"persistCAD derlemesi başlatılamadı: {exc}")
+        return False
+    assert p.stdout is not None
+    for raw in p.stdout:
+        line = raw.decode("utf-8", "replace").rstrip()
+        if line:
+            log("info", "[persistCAD derleme] " + line)
+        if cancel is not None and cancel.is_set():
+            p.kill()
+            log("warning", "persistCAD derlemesi durduruldu.")
+            return False
+    rc = p.wait()
+    if rc != 0:
+        log("error", f"persistCAD derlemesi başarısız (çıkış {rc}); ayrıntı yukarıda "
+                     "(persistCAD açıksa kapatıp yeniden deneyin).")
+        return False
+    # betik exe'leri bin/'e kurar; yine de derleme ağacından eksik/yeni olanları al (betiğin eski sürümü vb.)
+    exe = ".exe" if os.name == "nt" else ""
+    for t in PC_TARGETS:
+        mirror_newer(root / "build-clang64" / "bin" / (t + exe), root / "bin" / (t + exe), cancel=cancel)
+    if not (root / "bin" / ("persistcad_runner" + exe)).is_file():
+        log("error", "persistCAD derlendi ama bin/persistcad_runner kurulmadı.")
+        return False
+    try:
+        import datetime
+        (root / "bin" / BUILD_STAMP).write_text(json.dumps(
+            {"source": digest, "built_at": datetime.datetime.now().isoformat(timespec="seconds"),
+             "msystem": "CLANG64"}, indent=1), encoding="utf-8")
+    except OSError as exc:
+        log("warning", f"derleme damgası yazılamadı: {exc}")
+    log("info", "persistCAD gömülü kaynaktan derlendi ve bin/'e kuruldu.")
+    return True
+
+
 # --------------------------------------------------------------------------------------------- ana akış
-def sync_components(settings, log: Log, cancel: threading.Event | None = None, build: bool = True) -> SyncReport:
+def sync_components(settings, log: Log, cancel: threading.Event | None = None, build: bool = True,
+                    bundled_build: bool = False) -> SyncReport:
+    """bundled_build=True (Araçlar > Bileşenleri Derle ve Güncelle): persistCAD geliştirme klasörü tanımlı değilse
+    gömülü kaynak (bilesenler/persistcad) derlenir (kaynak özeti değişmediyse hiçbir şey yapılmaz)."""
     rep = SyncReport()
     dev = dev_dirs(settings)
+
+    # 0) persistCAD gömülü kaynaktan (dış eşitleme kapalı / geliştirme klasörü yok)
+    d = dev["persistcad"]
+    if build and bundled_build and (d is None or not d.is_dir()):
+        if bundled_persistcad_needs_build():
+            if build_bundled_persistcad(settings, log, cancel):
+                rep.built = True
+            else:
+                rep.errors.append("persistCAD derlemesi (gömülü kaynak)")
+        else:
+            log("info", "persistCAD güncel: gömülü kaynak son derlemeden beri değişmedi.")
 
     # 1) persistCAD
     d = dev["persistcad"]

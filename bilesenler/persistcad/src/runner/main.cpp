@@ -2,17 +2,19 @@
 //   persistcad_runner [app.pcapp] [--set NAME=VALUE ...] [--screenshot out.png] [--validate-only] [--text]
 #include "RunnerCore.h"
 #include "RunnerWindow.h"
+#include "pc/ImportStep.h"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QTimer>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 
 static void usage() {
-  std::puts("Kullanım: persistcad_runner [app.pcapp] [--set AD=DEĞER ...] [--screenshot çıktı.png]\n"
+  std::puts("Kullanım: persistcad_runner [app.pcapp | parça.pcad] [--set AD=DEĞER ...] [--screenshot çıktı.png]\n"
             "                            [--section xz|yz|xy|quarter [--section-offset YÜZDE] [--section-flip]]\n"
             "                            [--validate-only [--text]]\n"
             "  --set AD=DEĞER     parametre değerini ayarla (birden fazla kullanılabilir)\n"
@@ -82,7 +84,23 @@ int main(int argc, char** argv) {
   // Loading order: 1) CLI .pcapp  2) embedded payload  3) file dialog
   std::optional<pc::app::AppDefinition> def;
   std::string err;
-  if (!pcapp.empty()) {
+  auto endsWith = [](const std::string& s, const char* suf) {
+    const size_t n = std::strlen(suf);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; ++i)
+      if (std::tolower((unsigned char)s[s.size() - n + i]) != suf[i]) return false;
+    return true;
+  };
+  if (!pcapp.empty() && endsWith(pcapp, ".pcad")) {   // a part document directly (relative STEP paths: its folder)
+    pc::app::AppDefinition a;
+    if (!pc::loadDocument(a.document, pcapp, &err)) {
+      std::cerr << "Belge yüklenemedi: " << err << "\n";
+      if (!validateOnly) QMessageBox::critical(nullptr, "PersistCAD", QString::fromStdString(err));
+      return 1;
+    }
+    a.appName = a.document.name;
+    def = a;
+  } else if (!pcapp.empty()) {
     def = pc::app::loadPackage(pcapp, &err);
     if (!def) { std::cerr << "Uygulama yüklenemedi: " << err << "\n"; if (!validateOnly) QMessageBox::critical(nullptr, "PersistCAD", QString::fromStdString(err)); return 1; }
   } else {
@@ -96,6 +114,11 @@ int main(int argc, char** argv) {
     if (!def) { QMessageBox::critical(nullptr, "PersistCAD", QString::fromStdString(err)); return 1; }
   }
   if (!def) { std::cerr << "Uygulama bulunamadı: .pcapp dosyası verin veya yük gömülü çalıştırılabilir kullanın.\n"; return 1; }
+  {  // ImportStep: named STEP faces -> named selections (in memory; STEP export writes the names back)
+    std::vector<std::string> log;
+    pc::model::importstep::syncSelections(def->document, &log);
+    for (auto& l : log) std::cerr << l << "\n";
+  }
 
   if (!exportStep.empty() || nsReport) {
     std::map<std::string, std::string> ov = pc::runner::toOverrides(sets);

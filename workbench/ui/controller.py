@@ -827,6 +827,36 @@ class ProjectController(QObject):
             self.statusMessage.emit(f"{uid}: geometri içe aktarıldı ({Path(path).name})")
         return path
 
+    def can_import_step(self, uid) -> bool:
+        """Sağ tık > STEP İçe Aktar (persistCAD) etkin mi? Swirler Tasarımı bağlıyken geometri oradan gelir: hayır."""
+        cell = self.project.cells.get(uid)
+        if cell is None or model.norm_type(cell.type) != "geometry":
+            return False
+        return self.swirler_upstream(uid) is None
+
+    def import_step_geometry(self, uid, src):
+        """STEP'i hücre dizinine KOPYALA ve onu 'STEP İçe Aktar' (ImportStep) özelliğiyle okuyan yeni proje belgesi
+        (geometri.pcad, göreli yol) yap. Önceki belge .bak olarak saklanır. Çift tık persistCAD'i bu belgeyle açar;
+        güncelleme STEP'i ve STEP'teki yüz adlarını (adlandırılmış seçimler) aşağı akışa verir."""
+        from workbench.engines import geometry_persistcad as gp
+        if uid in self._edits and self._edits[uid][0].poll() is None:
+            self.statusMessage.emit(f"{uid}: önce açık persistCAD penceresini kapatın")
+            self.logMessage.emit("warning", f"{uid}: persistCAD açıkken STEP içe aktarılamaz")
+            return None
+
+        def do():
+            cell, _eng = self._geometry_engine(uid)
+            if self.swirler_upstream(uid) is not None:
+                raise ValueError("Swirler Tasarımı bağlı: geometri swirler'dan gelir, STEP içe aktarılamaz")
+            path = gp.import_step_document(self.project.cell_dir(cell.cid, "dp0"), src)
+            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            return path
+        path = self._op("STEP içe aktarılamadı", do)
+        if path:
+            self.logMessage.emit("info", f"{uid}: STEP içe aktarıldı (persistCAD ImportStep): {src} → {path}")
+            self.statusMessage.emit(f"{uid}: STEP içe aktarıldı ({Path(src).name} → {Path(path).name})")
+        return path
+
     def cell_folder(self, uid) -> Path:
         """Hücrenin belgesinin (yoksa hücre dizininin) klasörü."""
         cell = self.project.cells[uid]
@@ -1010,14 +1040,15 @@ class ProjectController(QObject):
     def busy(self) -> bool:
         return self._thread is not None
 
-    def sync_components(self, build: bool = True) -> bool:
-        """Gömülü bileşenleri geliştirme klasörlerinden güncelle; persistCAD kaynağı yeniyse derle (arka planda)."""
+    def sync_components(self, build: bool = True, bundled_build: bool = False) -> bool:
+        """Gömülü bileşenleri geliştirme klasörlerinden güncelle; persistCAD kaynağı yeniyse derle (arka planda).
+        bundled_build (menü): dış eşitleme kapalıyken gömülü persistCAD kaynağını derle (scripts/windows/derle_ve_kur.sh)."""
         from ..core.components_sync import sync_components
         settings = self.settings
         log = self._log_from_core
 
         def fn(cancel):
-            rep = sync_components(settings, log, cancel, build=build)
+            rep = sync_components(settings, log, cancel, build=build, bundled_build=bundled_build)
             return rep.ok
         return self._run("Bileşenleri derleme / güncelleme", fn)
 

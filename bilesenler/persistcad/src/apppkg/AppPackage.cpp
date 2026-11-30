@@ -1,4 +1,5 @@
 #include "pc/AppPackage.h"
+#include "pc/ImportFile.h"
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <cstring>
@@ -94,7 +95,15 @@ json toJson(const AppDefinition& a) {
                   {"blockOnErrors", a.blockOnErrors},     {"liveUpdate", a.liveUpdate},
                   {"showAdditiveChecks", a.showAdditiveChecks},
                   {"showConventionalChecks", a.showConventionalChecks}};
-  j["document"] = pc::toJson(a.document);
+  bool hasImport = false;
+  for (const auto& f : a.document.features) hasImport |= f.type == FeatureType::ImportStep;
+  if (hasImport) {   // ImportStep: the app carries the STEP files it reads (the .pcad folder is not shipped)
+    Document d = a.document;
+    importfile::embed(d);
+    j["document"] = pc::toJson(d);
+  } else {
+    j["document"] = pc::toJson(a.document);
+  }
   return j;
 }
 

@@ -40,7 +40,8 @@ ParamKind kindFromTextOps(const QString& t) {
 bool isExprKey(const std::string& k) {
   static const std::set<std::string> non = {"sketch", "axis", "direction", "op", "kind", "source",
                                             "targets", "target", "tools", "bodyName", "keepTool", "keepTools",
-                                            "generator", "cwd", "params", "cacheDir"};   // External (designLoop)
+                                            "generator", "cwd", "params", "cacheDir",   // External (designLoop)
+                                            "path", "absPath", "relative", "unit", "multiBody", "sew", "heal", "embedded", "embeddedName", "nsDone", "colorsHash", "namedSelections"};   // ImportStep
   return non.count(k) == 0;
 }
 bool mentions(const std::string& expr, const std::string& name) {
@@ -419,6 +420,10 @@ void MainWindow::newFeature(FeatureType t) {
   Feature f;
   f.type = t;
   f.id = doc_.uniqueFeatureId(t);
+  if (t == FeatureType::ImportStep) {   // "STEP İçe Aktar": file dialog, then its own dialog (ImportStepUi.cpp)
+    importStepFile();
+    return;
+  }
   if (t == FeatureType::External) {   // designLoop "Bağlı gövde": own dialog (DesignLoopLink.cpp)
     f.props["timeout"] = "180";
     openExternalFeatureDialog(f, true);
@@ -738,6 +743,7 @@ void MainWindow::openFeatureEditor(const std::string& id) {
   if (!f) return;
   if (f->type == FeatureType::Sketch) enterSketchEdit(id);
   else if (f->type == FeatureType::External) openExternalDialog(id);   // designLoop "Bağlı gövde"
+  else if (f->type == FeatureType::ImportStep) openImportStepDialog(*f, false);   // "STEP İçe Aktar"
   else openFeatureDialog(*f, false);
 }
 
@@ -892,6 +898,10 @@ void MainWindow::treeContextMenu(const QPoint& pos) {
     if (f && f->type == FeatureType::External) {   // designLoop "Bağlı gövde"
       QAction* rg = m.addAction(makeIcon("check", 16), "Yeniden üret (önbelleği yok say)", this, [this, id] { regenerateExternal(id); });
       rg->setObjectName("actRegenerateExternal");
+    }
+    if (f && f->type == FeatureType::ImportStep) {   // "STEP İçe Aktar"
+      QAction* rl = m.addAction(makeIcon("check", 16), "STEP'i yeniden yükle", this, [this, id] { reloadImportStep(id); });
+      rl->setObjectName("actReloadImportStep");
     }
     if (f && f->type == FeatureType::Sketch) {   // v6: sketch wires in the 3D view
       QAction* a = m.addAction("3B görünümde göster");

@@ -163,8 +163,10 @@ class MainWindow(QMainWindow):
         self.act_stop = A("Durdur", c.stop, "actStop", None, "stop", "Çalışan güncellemeyi durdur")
         self.act_options = A("Seçenekler…", self.options, "actOptions", None, "options")
         self.act_script = A("Betik Çalıştır…", self.run_script, "actRunScript", None, "script")
-        self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True), "actSyncComponents", None,
-                          "update_project", "persistCAD'i gerekirse derle; persistCAD, polyMesher ve OSCAR'ın yeni "
+        self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True, bundled_build=True),
+                          "actSyncComponents", None,
+                          "update_project", "persistCAD'i gerekirse derle (dış eşitleme kapalıyken gömülü kaynak "
+                          "bilesenler\\persistcad, MSYS2 CLANG64); persistCAD, polyMesher ve OSCAR'ın yeni "
                           "dosyalarını bilesenler klasörüne al")
         self.act_journal = A("Günlüğü Kaydet…", self.save_journal, "actSaveJournal", None, "script")
         self.act_save_msgs = A("Mesajları Kaydet…", self.save_messages, "actSaveMessages")
@@ -556,6 +558,26 @@ class MainWindow(QMainWindow):
             return None
         return self.controller.import_geometry(uid, path)
 
+    def import_step_geometry(self, uid, path=None):
+        """Sağ tık > STEP İçe Aktar (persistCAD): STEP hücre dizinine kopyalanır, ImportStep'li yeni belge olur."""
+        if not self.controller.can_import_step(uid):
+            self.show_status(f"{uid}: Swirler Tasarımı bağlı; STEP içe aktarılamaz")
+            return None
+        if path is None:
+            path = self.choose_file(f"{uid}: STEP İçe Aktar (persistCAD)", "STEP (*.step *.stp *.STEP *.STP);;Tüm dosyalar (*)")
+        if not path:
+            return None
+        cell = self.controller.project.cells.get(uid)
+        cur = (cell.settings or {}).get("pcad") if cell is not None else ""
+        if cur and os.path.isfile(cur) and self.confirm:
+            from PySide6.QtWidgets import QMessageBox
+            r = QMessageBox.question(self, "STEP İçe Aktar",
+                                     f"{uid} hücresinin geometri belgesi STEP'i içe aktaran yeni bir belgeyle değiştirilecek.\n"
+                                     f"Eski belge yedeklenir ({Path(cur).stem}_<zaman>.pcad.bak). Devam edilsin mi?")
+            if r != QMessageBox.StandardButton.Yes:
+                return None
+        return self.controller.import_step_geometry(uid, path)
+
     def _on_edit_error(self, uid, msg):
         self.show_status(f"{uid}: {msg}")
         if self.confirm:
@@ -627,6 +649,8 @@ class MainWindow(QMainWindow):
     def _scene_action(self, action, key):
         if action == "import_geometry":
             self.import_geometry(key)
+        elif action == "import_step":
+            self.import_step_geometry(key)
         elif action == "open_folder":
             self.controller.open_cell_folder(key)
         elif action == "manage_params":

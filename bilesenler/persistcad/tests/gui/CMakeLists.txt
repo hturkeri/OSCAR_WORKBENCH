@@ -130,3 +130,5 @@ endif()
 # sc2023_shell_checks.inc (WP-S) and sc2023_op_checks.inc (WP-O). --shots -> docs/sc2023/shots.
 pc_add_gui_harness(gui_harness_sc2023 SOURCES gui_harness_sc2023.cpp sc2023_shell_checks.inc sc2023_op_checks.inc TIMEOUT 300
                    DEFINES PC_SC23_SHOTS_DIR="${CMAKE_SOURCE_DIR}/docs/sc2023/shots")
+# ImportStep ("STEP İçe Aktar"): Ctrl+I, dialog, named selections from STEP face names, edit, undo, save/reopen, file poll.
+pc_add_gui_harness(gui_harness_import_step SOURCES gui_harness_import_step.cpp)

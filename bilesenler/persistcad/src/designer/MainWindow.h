@@ -546,6 +546,19 @@ private:
   void refreshParamGroupFilter();          // end of rebuildParams(): group list, tooltips, row filter
   void applyParamFilter();
   void openExternalFeatureDialog(const pc::Feature& f, bool isNew);
+  // ImportStep ("STEP İçe Aktar", ImportStepUi.cpp)
+ public:
+  void importStepFile(const QString& path = QString());          // Dosya > İçe aktar > STEP… (Ctrl+I)
+  void openImportStepDialog(const pc::Feature& f, bool isNew);   // new / edit (feature tree "Düzenle")
+  bool reloadImportStep(const std::string& featureId, QString* err = nullptr);   // "STEP'i yeniden yükle"
+  // named STEP faces -> named selections on `cand` (pc::model::importstep::syncSelections); true if changed
+  static bool syncImportSelections(pc::Document& cand, QStringList* log = nullptr);
+ private:
+  void createImportStepActions();
+  void pollImportFiles();                                         // changed STEP files -> regenerate
+  QAction* actImportStep_ = nullptr;
+  QTimer* importPoll_ = nullptr;
+  std::map<std::string, std::pair<long long, long long>> importStamps_;   // resolved path -> (mtime, size)
   QAction* actDesignLoopSave_ = nullptr;
   QComboBox* paramGroupFilter_ = nullptr;
   QLineEdit* paramSearch_ = nullptr;

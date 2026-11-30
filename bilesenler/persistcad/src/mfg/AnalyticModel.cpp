@@ -877,6 +877,7 @@ AModel buildModel(const Document& doc, const ParamValues& values) {
       case FeatureType::Plane:
         break;  // datum plane: no material
       case FeatureType::External:
+      case FeatureType::ImportStep:
         break;  // designLoop "Bağlı gövde": imported geometry, not replayed analytically
       case FeatureType::Transform:
         break;  // rigid body motion (CR-3): not replayed analytically; geometric checks see the moved bodies

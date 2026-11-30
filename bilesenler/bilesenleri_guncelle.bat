@@ -6,6 +6,8 @@ rem   oscar       <- %USERPROFILE%\Downloads\designLoop\components\solver
 rem Hedefteki .venv klasorlerine dokunulmaz (/XD ile hem kopyadan hem silmeden haric).
 rem Workbench, persistCAD, polyMesher ve FoamStudio pencereleri KAPALIYKEN calistirin.
 rem Kaynak klasorleri degistirmek icin: set PC_SRC=... / set PM_SRC=... / set OSCAR_SRC=... sonra bu dosyayi calistirin.
+rem persistCAD'i DEPODAKI (gomulu) kaynaktan derlemek icin bu dosya degil: persistcad\scripts\windows\derle_ve_kur.bat
+rem (ya da Workbench: Araclar > Bilesenleri Derle ve Guncelle). PC_DERLE=1 ise bu dosya sonunda onu da calistirir.
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
@@ -21,6 +23,7 @@ echo.
 echo ==== persistCAD: %PC_SRC%
 if not exist "%PC_SRC%\build-clang64\bin\persistcad.exe" (
   echo [ATLANDI] %PC_SRC%\build-clang64\bin\persistcad.exe yok.
+  echo           Gomulu kaynaktan derlemek icin: persistcad\scripts\windows\derle_ve_kur.bat
 ) else (
   robocopy "%PC_SRC%\build-clang64\bin" "persistcad\bin" %RC% %XD%
   if errorlevel 8 set "FAIL=1"
@@ -55,6 +58,13 @@ if not exist "%OSCAR_SRC%\GUI\run_foamstudio.py" (
 ) else (
   robocopy "%OSCAR_SRC%" "oscar" %RC% %XD%
   if errorlevel 8 set "FAIL=1"
+)
+
+if "%PC_DERLE%"=="1" (
+  echo.
+  echo ==== persistCAD: gomulu kaynaktan derleme ^(derle_ve_kur.bat^)
+  call "persistcad\scripts\windows\derle_ve_kur.bat" < nul
+  if errorlevel 1 set "FAIL=1"
 )
 
 echo.

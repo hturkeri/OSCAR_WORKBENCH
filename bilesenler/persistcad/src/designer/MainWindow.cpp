@@ -103,6 +103,10 @@ QString featureSummary(const Feature& f) {
       const int n = ps.trimmed().isEmpty() ? 0 : int(ps.split(',', Qt::SkipEmptyParts).size());
       return QString("  (Bağlı gövde: %1 parametre -> %2)").arg(n).arg(QString::fromStdString(f.prop("bodyName", f.id)));
     }
+    case FeatureType::ImportStep: {
+      const QString p = QString::fromStdString(f.prop("path"));
+      return QString("  (STEP: %1)").arg(p.section('/', -1).section('\\', -1));
+    }
   }
   return "";
 }
@@ -118,6 +122,7 @@ QString typeIconName(FeatureType t) {
     case FeatureType::Plane: return "plane";
     case FeatureType::Combine: return "combine";
     case FeatureType::External: return "open";
+    case FeatureType::ImportStep: return "open";
     default: return "pattern";
   }
 }
@@ -175,6 +180,7 @@ MainWindow::MainWindow() {
   buildHud();            // SC23: viewport HUD over viewer_ (after the tool manager and the selection exist)
   createParamSelect();
   import2d_ = new Import2DController(this);   // SC-2D-IMPORT
+  createImportStepActions();                  // ImportStep: Dosya > İçe aktar > STEP… (Ctrl+I), after menuImport exists
   // SC23 WP-S (S-P0-1): collapse order of the Görüntü groups (lower first; the 2D-drawing group made by
   // Import2DController and the colour group last, they hold the commands used most on this tab)
   for (auto [k, p] : {std::pair{"window", 1}, std::pair{"hideShow", 2}, std::pair{"section", 3}, std::pair{"visibility", 4},
@@ -822,6 +828,9 @@ bool MainWindow::openFile(const QString& path) {
   doc_ = d;
   path_ = path;
   rollback_ = -1;
+  // ImportStep: named STEP faces become named selections (e.g. a document made by the Workbench); not an edit
+  syncImportSelections(doc_);
+  importStamps_.clear();
   regenerateModel();
   refreshAll(false);
   if (tools_) tools_->onDocumentChanged();

@@ -1322,10 +1322,14 @@ class SchematicScene(QGraphicsScene):
             self._act(m, "persistCAD'de Görüntüle", lambda: c.view_geometry_in_persistcad(uid),
                       "act_view_persistcad", norm_state(cell.state) == "uptodate" or bool((cell.outputs or {}).get("step")))
             self._act(m, "Swirler Designer'ı Aç", lambda: c.edit_cell(sw_up), "act_open_swirler_designer", not busy)
+            self._act(m, "STEP İçe Aktar (persistCAD)…", lambda: self.actionRequested.emit("import_step", uid),
+                      "act_import_step", False)   # geometri swirler'dan gelir
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         elif t == "geometry":
             self._act(m, "Geometri İçe Aktar (.pcad)…", lambda: self.actionRequested.emit("import_geometry", uid),
                       "act_import_geometry", not busy)
+            self._act(m, "STEP İçe Aktar (persistCAD)…", lambda: self.actionRequested.emit("import_step", uid),
+                      "act_import_step", not busy)
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         m.addSeparator()
         self._act(m, "Güncelle", lambda: c.update_cell(uid), "act_update", not busy, action_icon("update_project"))

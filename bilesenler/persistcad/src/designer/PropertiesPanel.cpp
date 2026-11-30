@@ -38,7 +38,8 @@ namespace {
 bool isExprKey(const std::string& k) {
   static const std::set<std::string> non = {"sketch", "axis", "direction", "op", "kind", "source", "targets", "target", "tools",
                                             "bodyName", "keepTool", "keepTools", "through", "flip", "show", "largestOnly", "mfg",
-                                            "generator", "cwd", "params", "cacheDir"};   // External (designLoop)
+                                            "generator", "cwd", "params", "cacheDir",   // External (designLoop)
+                                            "path", "absPath", "relative", "unit", "multiBody", "sew", "heal", "embedded", "embeddedName", "nsDone", "colorsHash", "namedSelections"};   // ImportStep
   return non.count(k) == 0;
 }
 bool isBoolKey(const std::string& k) {
@@ -101,6 +102,7 @@ QString featureTypeText(FeatureType t) {
     case FeatureType::Combine: return "Combine";
     case FeatureType::Transform: return "Taşı (Transform)";
     case FeatureType::External: return "Bağlı gövde (designLoop)";
+    case FeatureType::ImportStep: return "STEP İçe Aktar";
   }
   return "?";
 }

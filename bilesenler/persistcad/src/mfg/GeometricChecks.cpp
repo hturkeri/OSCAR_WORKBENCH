@@ -611,7 +611,7 @@ std::vector<model::BodyInfo> bodiesOf(const Document& doc, const model::ModelRes
     std::vector<model::BodyInfo> out;
     for (auto& b : mr.bodies) {
       const Feature* cf = doc.feature(b.createdBy);
-      if (cf && cf->prop("mfg", cf->type == FeatureType::External ? "0" : "1") == "0") continue;   // External: reference by default
+      if (cf && cf->prop("mfg", (cf->type == FeatureType::External || cf->type == FeatureType::ImportStep) ? "0" : "1") == "0") continue;   // External: reference by default
       out.push_back(b);
     }
     return out;
@@ -692,7 +692,7 @@ Report checkBodiesImpl(const Document& doc, const model::ModelResult& mr, const 
   // solids of reference bodies (creating feature has mfg=0, see bodiesOf) are not parts
   for (auto& b : mr.bodies) {
     const Feature* cf = doc.feature(b.createdBy);
-    if (cf && cf->prop("mfg", cf->type == FeatureType::External ? "0" : "1") == "0" && !b.shape.IsNull())
+    if (cf && cf->prop("mfg", (cf->type == FeatureType::External || cf->type == FeatureType::ImportStep) ? "0" : "1") == "0" && !b.shape.IsNull())
       for (TopExp_Explorer ex(b.shape, TopAbs_SOLID); ex.More(); ex.Next()) --nsolids;
   }
   nsolids = std::max(nsolids, n);

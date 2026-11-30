@@ -3,6 +3,7 @@
 // Uses the exposure flags stored in the .pcad parameters. Writes out_base (standalone) and out_base.pcapp.
 #include "pc/AppLint.h"
 #include "pc/AppPackage.h"
+#include "pc/ImportStep.h"
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -41,6 +42,11 @@ int main(int argc, char** argv) {
   std::string err;
   if (!pc::loadDocument(a.document, argv[1], &err)) { std::cerr << err << "\n"; return 1; }
   a.appName = a.document.name;
+  {  // ImportStep: named STEP faces -> named selections (idempotent; the .pcad on disk is not changed)
+    std::vector<std::string> log;
+    pc::model::importstep::syncSelections(a.document, &log);
+    for (auto& l : log) std::cerr << l << "\n";
+  }
   bool exe = true, pkg = true;
   for (int i = 4; i < argc; ++i) {
     std::string k = argv[i];

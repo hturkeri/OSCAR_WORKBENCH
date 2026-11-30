@@ -6,6 +6,9 @@
 #include "pc/Regions.h"   // SC-PULLUPTO
 #include "pc/UpTo.h"      // SC-PULLUPTO
 #include "pc/External.h"   // designLoop: External ("Bağlı gövde")
+#include "pc/ImportStep.h"  // ImportStep ("STEP İçe Aktar")
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 
 #include <chrono>
 #include <BRepAdaptor_Curve.hxx>
@@ -57,6 +60,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -1911,6 +1915,267 @@ std::string doExternal(Ctx& c, const Feature& f, FeatureInfo& info) {
   return warn;
 }
 
+// ---------------------------------------------------------------- ImportStep ("STEP İçe Aktar", pc/ImportStep.h)
+std::string safeBodyName(const std::string& s) {
+  std::string o;
+  for (char ch : s) {
+    const unsigned char u = (unsigned char)ch;
+    o += (u < 0x20 || ch == ',' || ch == ':' || ch == '|') ? '_' : ch;
+  }
+  return trimStr(o);
+}
+
+std::string doImportStep(Ctx& c, const Feature& f, FeatureInfo& info) {
+  namespace is = importstep;
+  std::shared_ptr<const is::Data> d;
+  try {
+    d = is::read(is::resolvePath(f, c.doc.baseDir));
+  } catch (const std::exception& e) {
+    throw FeatureError(e.what());
+  }
+  std::string warn;
+  auto addWarn = [&](const std::string& w) { warn += (warn.empty() ? "" : "; ") + w; };
+  // ---- options
+  const std::string unit = trimStr(f.prop("unit", "auto"));
+  double unitF = 1.0;
+  if (!unit.empty() && unit != "auto") {
+    const double mm = is::unitToMm(unit);
+    if (!(mm > 0)) throw FeatureError("bilinmeyen birim '" + unit + "' (auto | mm | cm | m | in | ft)");
+    unitF = mm / d->fileUnitMm;
+  }
+  const double scale = num(c, f, "scale", 1.0);
+  if (!(scale > 0)) throw FeatureError("'scale' pozitif olmalı (" + fmt(scale) + ")");
+  const double rx = num(c, f, "rx", 0.0), ry = num(c, f, "ry", 0.0), rz = num(c, f, "rz", 0.0);
+  const double tx = num(c, f, "tx", 0.0), ty = num(c, f, "ty", 0.0), tz = num(c, f, "tz", 0.0);
+  const std::string multi = trimStr(f.prop("multiBody", "separate"));
+  if (multi != "separate" && multi != "merge") throw FeatureError("geçersiz 'multiBody' '" + multi + "' (separate | merge)");
+  const bool heal = num(c, f, "heal", 1.0) != 0;
+  const std::string sew = trimStr(f.prop("sew", "auto"));
+  const double sewTol = num(c, f, "sewTol", 0.01);
+  if (!(sewTol > 0)) throw FeatureError("'sewTol' pozitif olmalı");
+  const double k = unitF * scale;
+  gp_Trsf T, t;
+  if (std::abs(k - 1.0) > 1e-12) T.SetScale(gp_Pnt(0, 0, 0), k);
+  auto rot = [&](const gp_Dir& ax, double deg) {
+    if (std::abs(deg) < 1e-12) return;
+    gp_Trsf r;
+    r.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), ax), deg * M_PI / 180.0);
+    T = r * T;
+  };
+  rot(gp_Dir(1, 0, 0), rx);
+  rot(gp_Dir(0, 1, 0), ry);
+  rot(gp_Dir(0, 0, 1), rz);
+  if (std::abs(tx) + std::abs(ty) + std::abs(tz) > 0) {
+    t.SetTranslation(gp_Vec(tx, ty, tz));
+    T = t * T;
+  }
+  const bool identity = T.Form() == gp_Identity;
+  info.values["scale"] = k;
+  info.values["fileUnitMm"] = d->fileUnitMm;
+  info.values["faces"] = d->faceCount;
+  info.values["namedFaces"] = d->namedFaceCount;
+  info.values["parts"] = (double)d->parts.size();
+  // ---- private copy (cached shapes are never modified), transform, persistent names in canonical file order
+  struct PartShape {
+    std::string name;
+    TopoDS_Shape shape;
+    std::vector<std::string> solidNames;   // per solid (MapShapes order) of the source
+  };
+  std::vector<PartShape> parts;
+  NameMap names;   // face of the copies -> persistent name
+  std::map<std::string, int> occ;
+  int idx = 0;
+  const std::string pre = f.id + ".";
+  for (const auto& p : d->parts) {
+    TopoDS_Shape out;
+    std::unique_ptr<BRepBuilderAPI_ModifyShape> mk;
+    if (identity) mk = std::make_unique<BRepBuilderAPI_Copy>(p.shape);
+    else mk = std::make_unique<BRepBuilderAPI_Transform>(p.shape, T, Standard_True);
+    if (!mk->IsDone()) throw FeatureError("şekil kopyalanamadı / dönüştürülemedi");
+    out = mk->Shape();
+    TopTools_IndexedMapOfShape fm;
+    TopExp::MapShapes(p.shape, TopAbs_FACE, fm);
+    for (int i = 1; i <= fm.Extent(); ++i, ++idx) {
+      std::string nm;
+      auto it = d->faces.find(fm(i).TShape().get());
+      if (it != d->faces.end() && !it->second.name.empty()) {
+        const std::string& lab = d->labels.at(it->second.name);
+        nm = pre + lab + "." + std::to_string(occ[lab]++);
+      } else {
+        nm = pre + "f" + std::to_string(idx);
+      }
+      TopoDS_Shape cf;
+      try {
+        cf = mk->ModifiedShape(fm(i));
+      } catch (...) {
+      }
+      if (!cf.IsNull()) names.Bind(cf, nm);
+    }
+    PartShape ps{p.name, out, {}};
+    TopTools_IndexedMapOfShape sm;
+    TopExp::MapShapes(p.shape, TopAbs_SOLID, sm);
+    for (int i = 1; i <= sm.Extent(); ++i) {
+      auto it = d->solids.find(sm(i).TShape().get());
+      ps.solidNames.push_back(it == d->solids.end() ? std::string() : it->second);
+    }
+    parts.push_back(std::move(ps));
+  }
+  // re-key the names after an operation that replaced faces (ShapeFix context / sewing / fuse history)
+  auto remap = [&](const std::function<TopoDS_Shape(const TopoDS_Shape&)>& img) {
+    NameMap nn;
+    for (NameMap::Iterator it(names); it.More(); it.Next()) {
+      TopoDS_Shape v = img(it.Key());
+      if (v.IsNull()) continue;
+      if (v.ShapeType() == TopAbs_FACE) {
+        if (!nn.IsBound(v)) nn.Bind(v, it.Value());
+        continue;
+      }
+      for (TopExp_Explorer ex(v, TopAbs_FACE); ex.More(); ex.Next())
+        if (!nn.IsBound(ex.Current())) nn.Bind(ex.Current(), it.Value());
+    }
+    names = nn;
+  };
+  // ---- healing (only shapes that are not valid: ShapeFix on large valid files costs seconds for nothing)
+  if (heal) {
+    int fixed = 0;
+    for (auto& p : parts) {
+      if (BRepCheck_Analyzer(p.shape).IsValid()) continue;
+      try {
+        ShapeFix_Shape fix(p.shape);
+        fix.SetPrecision(std::min(sewTol, 1e-3));
+        fix.Perform();
+        if (fix.Shape().IsNull()) continue;
+        Handle(ShapeBuild_ReShape) ctx = fix.Context();
+        p.shape = fix.Shape();
+        if (!ctx.IsNull()) remap([&](const TopoDS_Shape& s) { return ctx->Value(s); });
+        ++fixed;
+      } catch (...) {
+      }
+    }
+    info.values["healed"] = fixed;
+    if (fixed) c.log.push_back(f.id + ": ShapeFix " + std::to_string(fixed) + " parça");
+  }
+  // ---- solids; parts without solids are sewn together (sew=auto|1)
+  struct SolidRec {
+    TopoDS_Shape solid;
+    std::string name;
+  };
+  std::vector<SolidRec> solids;
+  std::vector<TopoDS_Shape> loose;   // faces / shells of parts without a solid
+  for (auto& p : parts) {
+    auto sol = solidsOf(p.shape);
+    if (sol.empty()) {
+      for (TopExp_Explorer ex(p.shape, TopAbs_FACE); ex.More(); ex.Next()) loose.push_back(ex.Current());
+      continue;
+    }
+    for (size_t i = 0; i < sol.size(); ++i) {
+      std::string n = i < p.solidNames.size() && sol.size() == p.solidNames.size() ? p.solidNames[i] : std::string();
+      if (n.empty() && sol.size() == 1) n = p.name;
+      solids.push_back({sol[i], n});
+    }
+  }
+  int openShells = 0;
+  if (!loose.empty()) {
+    if (sew == "0") {
+      addWarn(std::to_string(loose.size()) + " açık yüz katı oluşturmadığı için atlandı (dikiş kapalı)");
+    } else {
+      BRepBuilderAPI_Sewing sw(sewTol);
+      for (auto& fc : loose) sw.Add(fc);
+      sw.Perform();
+      TopoDS_Shape sewn = sw.SewedShape();
+      if (!sewn.IsNull()) {
+        remap([&](const TopoDS_Shape& s) -> TopoDS_Shape {
+          if (sw.IsModified(s)) return sw.Modified(s);
+          return s;
+        });
+        auto made = importedSolids(sewn);
+        TopTools_IndexedMapOfShape shells;
+        TopExp::MapShapes(sewn, TopAbs_SHELL, shells);
+        for (int i = 1; i <= shells.Extent(); ++i)
+          if (!BRep_Tool::IsClosed(shells(i))) ++openShells;
+        if (made.empty() && shells.Extent() == 0) ++openShells;
+        // importedSolids may reverse a shell: map faces by IsSame (orientation ignored by NameMap)
+        int good = 0;
+        for (auto& so : made) {
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(so, g);
+          if (std::abs(g.Mass()) < 1e-9 || !BRepCheck_Analyzer(so).IsValid()) {   // degenerate faces: no real solid
+            ++openShells;
+            continue;
+          }
+          solids.push_back({so, std::string()});
+          ++good;
+        }
+        info.values["sewnSolids"] = (double)good;
+      }
+    }
+  }
+  if (solids.empty())
+    throw FeatureError("STEP dosyasında katı (solid) yok" +
+                       std::string(loose.empty() ? "" : "; açık yüzler dikilerek kapalı bir kabuk oluşmadı (dikiş toleransı " +
+                                                            fmt(sewTol) + " mm)"));
+  if (openShells) addWarn(std::to_string(openShells) + " açık kabuk katı olmadığı için atlandı");
+  // ---- bodies
+  std::string base = trimStr(f.prop("bodyName"));
+  if (base.empty()) base = solids.size() == 1 && !safeBodyName(solids[0].name).empty() ? safeBodyName(solids[0].name) : f.id;
+  auto taken = [&](const std::string& n, const std::vector<BodyRec>& nb) {
+    for (const auto& b : nb)
+      if (b.name == n || b.name.rfind(n + ":", 0) == 0) return true;
+    return false;
+  };
+  std::vector<BodyRec> nb = c.bodies;
+  if (multi == "merge" && solids.size() > 1) {
+    TopTools_ListOfShape args, tools;
+    args.Append(solids[0].solid);
+    for (size_t i = 1; i < solids.size(); ++i) tools.Append(solids[i].solid);
+    BRepAlgoAPI_Fuse fu;
+    fu.SetArguments(args);
+    fu.SetTools(tools);
+    fu.Build();
+    if (!fu.IsDone() || fu.Shape().IsNull()) throw FeatureError("gövdeler birleştirilemedi (Fuse başarısız)");
+    remap([&](const TopoDS_Shape& s) -> TopoDS_Shape {
+      if (fu.IsDeleted(s)) return TopoDS_Shape();
+      const TopTools_ListOfShape& m = fu.Modified(s);
+      if (m.IsEmpty()) return s;
+      BRep_Builder bb;
+      TopoDS_Compound cc;
+      bb.MakeCompound(cc);
+      for (TopTools_ListIteratorOfListOfShape it(m); it.More(); it.Next()) bb.Add(cc, it.Value());
+      return cc;
+    });
+    if (taken(base, nb)) throw FeatureError("gövde adı '" + base + "' zaten kullanılıyor");
+    for (auto& p : piecesOf(base, f.id, fu.Shape())) nb.push_back(p);
+  } else if (solids.size() == 1) {
+    if (taken(base, nb)) throw FeatureError("gövde adı '" + base + "' zaten kullanılıyor");
+    nb.push_back({base, f.id, solids[0].solid});
+  } else {
+    // one body per solid: STEP product / solid names when they are unique, else "<base>:k" (centroid order)
+    std::map<std::string, int> cnt;
+    for (auto& s : solids) cnt[safeBodyName(s.name)]++;
+    bool useNames = true;
+    for (auto& s : solids) {
+      const std::string n = safeBodyName(s.name);
+      if (n.empty() || cnt[n] > 1 || taken(n, nb)) useNames = false;
+    }
+    if (useNames && trimStr(f.prop("bodyName")).empty()) {
+      for (auto& s : solids) nb.push_back({safeBodyName(s.name), f.id, s.solid});
+    } else {
+      if (taken(base, nb)) throw FeatureError("gövde adı '" + base + "' zaten kullanılıyor");
+      BRep_Builder bb;
+      TopoDS_Compound comp;
+      bb.MakeCompound(comp);
+      for (auto& s : solids) bb.Add(comp, s.solid);
+      for (auto& p : piecesOf(base, f.id, comp)) nb.push_back(p);
+    }
+  }
+  info.values["solids"] = (double)(nb.size() - c.bodies.size());
+  std::vector<Candidate> cands;
+  for (NameMap::Iterator it(names); it.More(); it.Next()) cands.push_back({it.Key(), it.Value(), 0});
+  commit(c, std::move(nb), std::move(cands), f.id);
+  if (d->fileUnit.size()) c.log.push_back(f.id + ": dosya birimi " + d->fileUnit);
+  return warn;
+}
+
 void fixIfInvalid(Ctx& c) {
   if (!c.hasBody()) return;
   std::vector<Handle(ShapeBuild_ReShape)> ctxs;
@@ -2007,6 +2272,7 @@ ModelResult regenerate(const Document& doc, const ParamValues& values, int stopA
         case FeatureType::Combine: warn = doCombine(c, f, info); break;
         case FeatureType::Transform: warn = doTransform(c, f, info); break;
         case FeatureType::External: warn = doExternal(c, f, info); break;
+        case FeatureType::ImportStep: warn = doImportStep(c, f, info); break;
       }
       st.ok = true;
       if (!warn.empty()) st.message = f.id + ": " + warn;

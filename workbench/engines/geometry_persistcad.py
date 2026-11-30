@@ -80,6 +80,78 @@ def import_document(cell_dir: str | os.PathLike, src: str | os.PathLike) -> Path
     return dst
 
 
+STEP_SUFFIXES = (".step", ".stp")
+_RESERVED = {"geometry.step", "model.pcad", "app.pcapp", "edit_save.json"}   # hücrenin kendi çıktılarıyla çakışmasın
+
+
+def import_step_document(cell_dir: str | os.PathLike, step_src: str | os.PathLike, name: str = DOC_NAME,
+                         feature_props: dict | None = None) -> Path:
+    """STEP'i hücre dizinine KOPYALA ve onu tek bir ImportStep ("STEP İçe Aktar") özelliğiyle okuyan yeni proje
+    belgesini (geometri.pcad) yaz. Yol belgeye göre göreli tutulur (proje taşınınca da bulunur), mutlak yol yedektir.
+    Var olan belge silinmez: `<ad>_<zaman>.pcad.bak` olarak saklanır. Dönen: .pcad yolu.
+
+    STEP'teki adlı yüzler (ADVANCED_FACE('inlet', …)) persistCAD açılınca / güncellemede adlandırılmış seçimlere
+    dönüşür ve `--export-step --named-selections` ile aynı adlarla geri yazılır (polyMesher yamaları)."""
+    src = Path(step_src)
+    if not src.is_file():
+        raise EngineError(f"STEP dosyası bulunamadı: {src}")
+    if src.suffix.lower() not in STEP_SUFFIXES:
+        raise EngineError(f"STEP dosyası değil (.step / .stp bekleniyor): {src}")
+    try:
+        head = src.open("rb").read(64)
+    except OSError as exc:
+        raise EngineError(f"STEP dosyası okunamadı: {src} ({exc})") from exc
+    if b"ISO-10303-21" not in head:
+        raise EngineError(f"STEP dosyası değil (ISO-10303-21 başlığı yok): {src}")
+    d = Path(cell_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    stem = src.stem or "geometri"
+    copy_name = src.name if src.name.lower() not in _RESERVED else f"{stem}_kaynak{src.suffix}"
+    dst_step = d / copy_name
+    if not (dst_step.exists() and dst_step.resolve() == src.resolve()):
+        shutil.copyfile(src, dst_step)
+    doc = d / name
+    if doc.is_file():
+        import datetime
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        shutil.copyfile(doc, d / f"{doc.stem}_{stamp}.pcad.bak")
+    props = {"path": copy_name, "relative": "1", "absPath": str(dst_step.resolve())}
+    props.update({k: str(v) for k, v in (feature_props or {}).items()})
+    data = {"schema": "persistcad/1", "name": stem, "parameters": [],
+            "features": [{"id": "ImportStep1", "type": "ImportStep", "suppressed": False, "props": props, "refs": []}]}
+    tmp = doc.with_suffix(".pcad.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, doc)
+    return doc
+
+
+def import_step_files(pcad: str | os.PathLike) -> list[Path]:
+    """Belgedeki ImportStep özelliklerinin GÖRELİ STEP yolları (belge klasörüne göre, var olanlar)."""
+    try:
+        data = json.loads(Path(pcad).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for f in data.get("features", []) or []:
+        if not isinstance(f, dict) or f.get("type") != "ImportStep":
+            continue
+        rel = str((f.get("props") or {}).get("path") or "")
+        if not rel or os.path.isabs(rel) or (len(rel) > 1 and rel[1] == ":"):
+            continue
+        p = Path(pcad).parent / rel
+        if p.is_file():
+            out.append(Path(rel))
+    return out
+
+
+def has_import_step(pcad: str | os.PathLike) -> bool:
+    try:
+        data = json.loads(Path(pcad).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return any(isinstance(f, dict) and f.get("type") == "ImportStep" for f in data.get("features", []) or [])
+
+
 def owned_settings(path: str | os.PathLike) -> dict:
     """Hücrenin kendi belgesini gösteren ayarlar (eski çalışma kopyası / kayıt bilgileri temizlenir)."""
     return {"pcad": str(path), "pcad_owned": True, "pcad_work": "", "pcad_work_of": "", "param_values": {},
@@ -264,6 +336,10 @@ class PersistCadEngine(CellEngine):
         if self.is_owned(ctx):
             if work != Path(src):
                 shutil.copyfile(src, work)
+                for rel in import_step_files(src):      # ImportStep: göreli STEP'ler belgeyle birlikte gider
+                    dst = work.parent / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(Path(src).parent / rel, dst)
             return work
         edited = work.is_file() and st.get("pcad_work_of") == str(src)
         if force or not edited:
@@ -390,7 +466,11 @@ class PersistCadEngine(CellEngine):
                          env=env, log=ctx.log, cancel=ctx.cancel)
         check_cancel(ctx)
         if rc != 0 or not pcapp.is_file():
-            raise EngineError(f"pc_mkapp başarısız (kod {rc}): .pcapp üretilemedi.")
+            hint = ""
+            if has_import_step(work):
+                hint = (" Belge 'STEP İçe Aktar' (ImportStep) özelliği içeriyor: persistCAD ikilileri bu özellikten eski "
+                        "olabilir — Araçlar > Bileşenleri Derle ve Güncelle ile persistCAD'i yeniden derleyin.")
+            raise EngineError(f"pc_mkapp başarısız (kod {rc}): .pcapp üretilemedi.{hint}")
         # 2) STEP + adlandırılmış seçimler (tek çağrı; stdout = JSON rapor)
         step = ctx.workdir / "geometry.step"
         step.unlink(missing_ok=True)
@@ -469,6 +549,12 @@ class PersistCadEngine(CellEngine):
 
     def import_document(self, ctx, src) -> Path:
         return import_document(ctx.workdir, src)
+
+    def import_step(self, ctx, step) -> Path:
+        """Sağ tık > STEP İçe Aktar (persistCAD): STEP'i hücre dizinine kopyala, ImportStep'li yeni belge yaz."""
+        if self.swirler_source(ctx) is not None:
+            raise EngineError("Swirler Tasarımı bağlı: geometri swirler'dan gelir, STEP içe aktarılamaz.")
+        return import_step_document(ctx.workdir, step)
 
     def edit(self, ctx):
         sw = self.swirler_source(ctx)

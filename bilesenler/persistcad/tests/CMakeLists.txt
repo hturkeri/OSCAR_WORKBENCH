@@ -26,6 +26,13 @@ if(PC_BUILD_GUI AND TARGET test_named_selection)
   add_dependencies(test_named_selection persistcad_runner)
 endif()
 
+# ImportStep: runner round trip (.pcad directly and pc_mkapp -> .pcapp -> runner --export-step --named-selections).
+if(PC_BUILD_GUI AND TARGET test_import_step)
+  target_compile_definitions(test_import_step PRIVATE PC_RUNNER_EXE="${CMAKE_BINARY_DIR}/bin/persistcad_runner"
+                             PC_MKAPP_EXE="$<TARGET_FILE:pc_mkapp>")
+  add_dependencies(test_import_step persistcad_runner pc_mkapp)
+endif()
+
 # Pull on faces (docs/spaceclaim_ux/PULL_FACE_FIX.md): PullMapping decisions + regenerated model (gtest, no display).
 if(PC_BUILD_GUI)
   add_executable(test_pull_face ${CMAKE_CURRENT_SOURCE_DIR}/test_pull_face.cpp)

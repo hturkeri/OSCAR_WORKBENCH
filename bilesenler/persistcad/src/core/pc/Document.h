@@ -38,6 +38,9 @@ struct Document {
   std::vector<NamedSelection> namedSelections;   // user-named face/edge/body sets (pc/NamedSelection.h)
   ViewState view;                     // hidden / transparent faces and bodies (view state, see above)
   LayerTable layers;                  // SC-2D-IMPORT: layers (pc/Layers.h), view state; key "layers" omitted when empty
+  // Folder of the .pcad this document was loaded from (UTF-8, absolute; "" = never saved / from a package).
+  // RUNTIME ONLY (never serialised): relative file references (ImportStep `path`) are resolved against it.
+  std::string baseDir;
 
   Feature* feature(const std::string& id);
   const Feature* feature(const std::string& id) const;
@@ -55,6 +58,8 @@ struct Document {
 
 nlohmann::json toJson(const Document& d);
 Document documentFromJson(const nlohmann::json& j);       // throws std::runtime_error
+// saveDocument: ImportStep file references with relative=1 are written relative to the folder of `path`
+// (pc/ImportFile.h, rebase); `d` itself is not changed. loadDocument sets d.baseDir to the folder of `path`.
 bool saveDocument(const Document& d, const std::string& path, std::string* err = nullptr);
 bool loadDocument(Document& d, const std::string& path, std::string* err = nullptr);
 
