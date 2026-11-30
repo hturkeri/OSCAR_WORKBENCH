@@ -25,8 +25,10 @@ run_windows.bat         :: Workbench'i açar
 run_windows_demo.bat    :: sahte motorlarla (bileşen ikilileri olmadan) deneme
 ```
 
-Derlenmiş ikililer (persistcad.exe, polyMesher.exe, gmsh DLL, OpenFOAM Windows çalışma zamanı) depoda
-**yoktur**; kaynaktan derleme ve yerleştirme: [docs/DERLEME.md](docs/DERLEME.md).
+Derlenmiş Windows ikilileri depoda hazırdır: persistCAD (+ Qt6/OpenCASCADE/OpenCV/Tesseract çalışma zamanı
+DLL'leri ve Qt eklentileri, `bilesenler/persistcad/bin`), polyMesher + Gmsh, OpenFOAM v2106 çalışma zamanı + MS-MPI.
+MSYS2 gerekmez. Yönetici yetkisiz tek dosya kurulum: [kurulum/](kurulum/OKUBENI.md). Kaynaktan yeniden derleme:
+[docs/DERLEME.md](docs/DERLEME.md).
 
 ## Testler
 

@@ -1,7 +1,8 @@
 # Bileşen ikililerini derleme ve yerleştirme
 
-Depo yalnız kaynak kod içerir. Workbench'in gerçek motorlarla çalışması için aşağıdaki ikililer derlenip
-belirtilen yerlere konmalıdır (`.gitignore` bunları dışarıda tutar). İkililer yokken Workbench açılır;
+Depo kaynak kodla birlikte derlenmiş Windows ikililerini de içerir. Aşağıdakiler ikilileri kaynaktan yeniden
+üretmek içindir. persistCAD çalışma zamanı DLL'leri `kurulum/kaynak/dll_closure.py <msys64/clang64> bilesenler/persistcad/bin`
+ile toplanır (Qt eklentileri + `qt.conf`). İkililer yokken Workbench açılır;
 ilgili hücre "bileşen bulunamadı" uyarısı verir. `run_windows_demo.bat` sahte motorlarla çalışır.
 
 ## persistCAD → `bilesenler/persistcad/bin/`
