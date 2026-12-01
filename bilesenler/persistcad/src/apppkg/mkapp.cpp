@@ -1,6 +1,13 @@
 // pc_mkapp — command-line "Save as App": pc_mkapp in.pcad runner_exe out_base [--name N] [--version V]
 //            [--author A] [--desc D] [--no-exe] [--no-pcapp]
 // Uses the exposure flags stored in the .pcad parameters. Writes out_base (standalone) and out_base.pcapp.
+// windows.h, persistCAD/OCCT başlıklarından ÖNCE: OCCT windows.h'i NONLS ile içerebiliyor ve o durumda
+// CP_UTF8 / WideCharToMultiByte (winnls.h) bildirilmemiş kalıyor (bkz. src/model/External.cpp).
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#endif
 #include "pc/AppLint.h"
 #include "pc/AppPackage.h"
 #include "pc/ImportStep.h"
@@ -8,11 +15,6 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <shellapi.h>
-#endif
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
