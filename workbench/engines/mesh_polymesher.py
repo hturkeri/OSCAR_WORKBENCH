@@ -10,9 +10,16 @@ Gerçek arayüzler (ref/Claude_Mesher_BL):
 * `polyMesher.exe case.cfg`; stdout'ta `[STAGE]`, `[TETQ]`, `[POLYQ]`, son satır `RESULT: ...`.
 * Arayüz: `python polymesher_gui.py [project.json]`. v30 kopyasında `DESIGNLOOP_SAVE_TO` kancası YOK (docs/BILESEN_EKSIKLERI.md);
   kanca varsa o dosya, yoksa GUI'nin "Projeyi kaydet" ile yazdığı project.json okunur.
+* GUI'de üretilen ağın benimsenmesi (ANSYS Meshing gibi): GUI kaydederken proje dosyasına `workflow` kaydı yazar
+  (görev durumları + hacim ağının üretildiği ayar parmak izi ve `polyMesh/faces` dosya damgası; v29+). Kaydedilen
+  ayarlar ağı üreten ayarlarla aynıysa, ağ geçerliyse (`status[Hacim]=="done"`, `polyMesher_kayit.json` sonuç
+  "tamam") ve geometri ağın üretildiği geometriyle aynıysa (`girdi.sha256` / açılıştaki STEP özeti) ağ hücre çıktısı
+  olarak benimsenir (`edit_outcome`), polyMesher yeniden çalıştırılmaz. Aksi hâlde hücre "güncelleme gerekiyor" olur;
+  ağ üretimi otomatik başlatılmaz.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -23,12 +30,17 @@ from workbench.core import fsutil
 from workbench.core.registry import CellType
 
 from . import mesher_cfg as mc
-from .base import (gui_python_exe, CellEngine, EngineContext, EngineError, EngineResult, check_cancel, find_exe, guarded, launch_gui,
-                   read_json_atomic, reset_dir, run_process, tool_setting, upstream_output, write_json_atomic)
+from .base import (gui_python_exe, CellEngine, EditOutcome, EngineContext, EngineError, EngineResult, check_cancel, file_sha256,
+                   file_stamp, find_exe, guarded, launch_gui, read_json_atomic, reset_dir, run_process, settled, text_sha256,
+                   tool_setting, upstream_output, write_json_atomic)
 from .foamtools import has_polymesh, patches_of, read_counts
 
 STAGE = ".pm_stage"
 SURF = "surface.pmsurf"
+EDIT_STAMP = ".pm_edit_stamp.json"          # düzenleme açılışındaki dosya damgaları / ayar ve geometri özetleri
+GUI_T_VOLUME = 6                            # polymesher_gui görev sırası: T_IMPORT ... T_VOLUME
+GUI_RECORD = "polyMesher_kayit.json"        # polyMesher yeniden üretilebilirlik kaydı (ağ klasöründe)
+_GUI_STATE_DROP = ("geometry", "workdir", "workflow")   # hücre ayarlarına yazılmayan GUI durum anahtarları
 _GENERIC_LABEL = __import__("re").compile(r"^((face|f|surface|s)[_ .\-]?\d+|(scdoc|sab):.*)$", __import__("re").I)
 
 
@@ -451,6 +463,15 @@ class PolyMesherEngine(CellEngine):
     def project_path(self, ctx) -> Path:
         return ctx.workdir / "mesher_project.json"
 
+    def stamp_path(self, ctx) -> Path:
+        return ctx.workdir / EDIT_STAMP
+
+    #: GUI açıkken "Kaydet": damga değiştiyse sonuç hemen alınır (pencere açık kalabilir)
+    live_collect = True
+    #: ayarlara yazılmayan anahtarlar (param_values: açığa çıkarılmış parametrelere yansıtılır)
+    settings_exclude = ("param_values",)
+    edit_volatile_keys = ("state_source",)
+
     def edit(self, ctx):
         _c, step_src = upstream_output(ctx, "step")
         if not step_src or not os.path.isfile(step_src):
@@ -464,10 +485,21 @@ class PolyMesherEngine(CellEngine):
         st = ctx.cell.settings or {}
         # hücrenin güncel ayarları (parametre/DP değerleri uygulanmış) GUI durumuna; önceki GUI durumu taban
         lines, _bad = mc.apply_params(self._template(ctx), ctx.params or {})
-        state = mc.state_from_cfg(lines, st.get("state") or {})
+        base = {k: v for k, v in (st.get("state") or {}).items() if k != "workflow"}
+        state = mc.state_from_cfg(lines, base)
         state["volume"]["fluent"] = bool(st.get("fluent", True))
         state["geometry"] = str(step)
         state["workdir"] = str(wd / "gui")
+        if base.get("volume") is not None:
+            # son GUI kaydı hücrenin güncel ayarlarıyla (parametreler dahil) aynı cfg'yi veriyorsa GUI durumu AYNEN
+            # verilir: cfg -> durum dönüşümü sayı türlerini/varsayılanları değiştirip GUI'nin ağ parmak izini bozmasın
+            # (yoksa GUI kendi ağını "güncel değil" sayar ve kaydedince benimsenmez)
+            exact = json.loads(json.dumps(base))
+            exact["geometry"], exact["workdir"] = state["geometry"], state["workdir"]
+            exact.setdefault("volume", {})["fluent"] = state["volume"]["fluent"]
+            mdir = self.mesher_dir(ctx)
+            if mc.cfg_from_state(exact, mdir) == mc.cfg_from_state(state, mdir):
+                state = exact
         if not state.get("zones"):
             try:
                 backend = self.backend(ctx)
@@ -477,8 +509,18 @@ class PolyMesherEngine(CellEngine):
                     state["zones"] = [{"name": n, "type": t, "faces": ids} for n, t, ids in patches]
             except EngineError:
                 pass
+        # önceki GUI kaydının sonuç kaydı (workflow) korunur: GUI, ayar parmak izi ve dosya damgası tutuyorsa
+        # önceki ağı yeniden gösterir (kendi denetimi); tutmuyorsa yok sayar
+        old = read_json_atomic(self.project_path(ctx), retries=1)
+        if isinstance(old, dict) and isinstance(old.get("workflow"), dict):
+            state["workflow"] = self._carry_workflow(old, state, step)
         write_json_atomic(self.project_path(ctx), state)
         self.save_path(ctx).unlink(missing_ok=True)
+        cfg0, meta0 = mc.cfg_from_state(state, self.mesher_dir(ctx))
+        write_json_atomic(self.stamp_path(ctx), {
+            "project": file_stamp(self.project_path(ctx)), "save": None,
+            "settings_sha": self._settings_sha("\n".join(cfg0) + "\n", meta0),
+            "step_sha": file_sha256(step), "mesh": self._gui_mesh_stamp(state)})
         env = dict(os.environ)
         env["DESIGNLOOP_SAVE_TO"] = str(self.save_path(ctx))
         env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-4.15.dll
@@ -490,7 +532,59 @@ class PolyMesherEngine(CellEngine):
         ctx.log("> " + " ".join(cmd) + f"   (DESIGNLOOP_SAVE_TO={self.save_path(ctx)})")
         return launch_gui(cmd, env=env, cwd=self.mesher_dir(ctx))
 
+    def _carry_workflow(self, old: dict, state: dict, step: Path) -> dict:
+        """Önceki GUI kaydının workflow'u. Proje taşındıysa (Farklı Kaydet: hücre dizini değişti) GUI'nin ağ parmak
+        izi yalnız geometri YOLU yüzünden tutmaz: içerik aynıysa parmak izi yeni yola çevrilir ve GUI çalışma
+        klasörünün kaynak işareti (pmgui.project_paths.MARKER) yeni geometri yoluna yazılır; ağ yeniden üretilmez."""
+        wf = json.loads(json.dumps(old["workflow"]))
+        vol = (wf.get("results") or {}).get("volume")
+        if not isinstance(vol, dict) or str(old.get("geometry") or "") == state["geometry"]:
+            return wf
+        gui_wd = Path(state["workdir"])
+        if file_sha256(gui_wd / "geometry.step") != file_sha256(step):
+            return wf                                         # geometri içeriği farklı: GUI kendisi karar verir
+        if vol.get("fingerprint") == self.gui_fingerprint(old):
+            moved = dict(old)
+            moved["geometry"] = state["geometry"]
+            if self.gui_fingerprint(moved) == self.gui_fingerprint(state):
+                vol["fingerprint"] = self.gui_fingerprint(state)
+        marker = gui_wd / "kaynak_geometri.txt"
+        if marker.is_file():
+            try:
+                marker.write_text(os.path.abspath(state["geometry"]) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+        return wf
+
+    # ------------------------------------------------------------------ düzenleme damgası / değişiklik algılama
+    @staticmethod
+    def _settings_sha(cfg_text: str, meta: dict) -> str:
+        return text_sha256(json.dumps({"cfg": cfg_text, "zones": meta.get("zones"), "fluent": bool(meta.get("fluent")),
+                                       "patch_map": meta.get("patch_map")}, sort_keys=True))
+
+    def _file_stamps(self, ctx) -> dict:
+        return {"project": file_stamp(self.project_path(ctx)), "save": file_stamp(self.save_path(ctx))}
+
+    def edit_changed(self, ctx) -> bool:
+        """GUI açıkken: proje dosyası ya da DESIGNLOOP_SAVE_TO kaydı son işlenenden sonra değişti mi?"""
+        rec = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if not isinstance(rec, dict):
+            return False
+        cur = self._file_stamps(ctx)
+        changed = rec.get("project") != cur["project"] or rec.get("save") != cur["save"]
+        return changed and settled(self.project_path(ctx), self.save_path(ctx))
+
+    def end_edit(self, ctx) -> None:
+        self.stamp_path(ctx).unlink(missing_ok=True)
+
     def collect_edit(self, ctx):
+        rec = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if isinstance(rec, dict):
+            cur = self._file_stamps(ctx)
+            if rec.get("project") == cur["project"] and rec.get("save") == cur["save"]:
+                return None                      # açılıştan / son işlenen kayıttan beri kaydedilmedi
+            rec.update(cur)                      # aynı kayıt iki kez işlenmesin
+            write_json_atomic(self.stamp_path(ctx), rec)
         cands = [p for p in (self.save_path(ctx), self.project_path(ctx)) if p.is_file()]
         if not cands:
             return None
@@ -502,6 +596,164 @@ class PolyMesherEngine(CellEngine):
         else:
             return None
         lines, meta = mc.cfg_from_state(state, self.mesher_dir(ctx))
-        keep = {k: v for k, v in state.items() if k not in ("geometry", "workdir")}
+        keep = {k: v for k, v in state.items() if k not in _GUI_STATE_DROP}
+        values = {}
+        for key in {**mc.SCALAR_PARAMS, **mc.LAYER_PARAMS}:
+            v = mc.get_param(lines, key)
+            if v is not None:
+                values[key] = v
         return {"cfg_text": "\n".join(lines) + "\n", "patch_map": meta["patch_map"], "zones": meta["zones"],
-                "fluent": meta["fluent"], "state": keep, "state_source": str(p)}
+                "fluent": meta["fluent"], "state": keep, "state_source": str(p), "param_values": values}
+
+    def edit_settings_changed(self, ctx, new: dict) -> bool:
+        """Kaydedilen GUI ayarları anlamca değişti mi? Hücrenin ayarlarıyla ya da açılışta GUI'ye yazılan durumla
+        (cfg + yamalar + Fluent) aynıysa değişmemiştir (GUI açılıp kaydedildi ama bir şey değiştirilmedi)."""
+        cur = ctx.cell.settings or {}
+        keys = ("cfg_text", "patch_map", "zones", "fluent")
+        if all(cur.get(k) == new.get(k) for k in keys):
+            return False
+        rec = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if isinstance(rec, dict) and rec.get("settings_sha"):
+            return self._settings_sha(new.get("cfg_text", ""), new) != rec["settings_sha"]
+        return True
+
+    # ------------------------------------------------------------------ GUI'de üretilen ağın benimsenmesi
+    @staticmethod
+    def _gui_paths(state: dict) -> tuple[Path, Path, Path]:
+        gui_wd = Path(str(state.get("workdir") or ""))
+        foam = gui_wd / str((state.get("volume") or {}).get("foamCase") or "foamCase")
+        return gui_wd, foam, foam / "constant" / "polyMesh" / "faces"
+
+    def _gui_mesh_stamp(self, state: dict):
+        if not state.get("workdir"):
+            return None
+        return file_stamp(self._gui_paths(state)[2])
+
+    @staticmethod
+    def gui_fingerprint(state: dict) -> str | None:
+        """polymesher_gui.MainWindow._fingerprint('volume') ile aynı (ağın üretildiği ayarların parmak izi)."""
+        keys = ["geometry", "unit", "zones", "periodics", "local", "sizing", "layers", "volume"]
+        try:
+            sub = {k: state[k] for k in keys}
+            sub["volume"] = {k: v for k, v in state["volume"].items() if k not in ("threads", "tetThreads")}
+        except (KeyError, AttributeError, TypeError):
+            return None
+        return json.dumps(sub, sort_keys=True)
+
+    def edit_outcome(self, ctx, new):
+        rec = read_json_atomic(self.stamp_path(ctx), retries=1)
+        rec = rec if isinstance(rec, dict) else {}
+        if new is None:
+            # kaydedilmeden kapatıldı: GUI'de yeni ağ üretildiyse kullanıcıya söyle (benimsenmez)
+            st = mc.extract_state(read_json_atomic(self.project_path(ctx), retries=1)) or {}
+            if rec and st.get("workdir"):
+                now = self._gui_mesh_stamp(st)
+                if now is not None and now != rec.get("mesh"):
+                    rec["mesh"] = now
+                    write_json_atomic(self.stamp_path(ctx), rec)
+                    out = ctx.cell.outputs or {}
+                    own = out.get("source") == "polymesher_gui" and \
+                        os.path.normcase(str(out.get("foam_case") or "")) == os.path.normcase(str(self._gui_paths(st)[1]))
+                    msg = ("polyMesher'da yeni ağ üretildi ama proje kaydedilmedi; ağ benimsenmedi (benimsetmek için "
+                           "polyMesher'ı açıp Kaydet'e basın)")
+                    if own:
+                        msg += "; hücrenin benimsenmiş ağı GUI'de değiştirildi"
+                    return EditOutcome(False, mark_update=own, level="warning", message=msg)
+            return None
+        src = new.get("state_source") or ""
+        data = read_json_atomic(src) if src else None
+        state = mc.extract_state(data) or {}
+        wf = state.get("workflow") if isinstance(state.get("workflow"), dict) else \
+            (data.get("workflow") if isinstance(data, dict) else None)
+        if not isinstance(wf, dict):
+            return None                          # eski GUI / sonuç kaydı yok: yalnız ayarlar alınır
+        status = list(wf.get("status") or [])
+        vstat = status[GUI_T_VOLUME] if len(status) > GUI_T_VOLUME else None
+        res = (wf.get("results") or {}).get("volume")
+        if vstat in (None, "todo") and not res:
+            return None                          # GUI'de hacim ağı üretilmedi
+        gui_wd, foam, faces = self._gui_paths(state)
+        if rec.get("mesh") != self._gui_mesh_stamp(state):
+            rec["mesh"] = self._gui_mesh_stamp(state)
+            write_json_atomic(self.stamp_path(ctx), rec)
+
+        def no(msg):
+            return EditOutcome(False, message=msg, level="warning")
+        if vstat == "failed":
+            inv = foam.with_name(foam.name + "_invalid")
+            why = "GEÇERSİZ (RESULT: MESH INVALID)" if inv.is_dir() else "başarısız ya da geçersiz"
+            return no(f"polyMesher'da son hacim ağı üretimi {why}; ağ benimsenmedi")
+        if vstat == "stale":
+            return no("polyMesher'da ayarlar ağ üretildikten sonra değişti; ağ benimsenmedi")
+        if vstat != "done" or not isinstance(res, dict):
+            return no(f"polyMesher'da hacim ağı tamamlanmadı (durum: {vstat or '?'}); ağ benimsenmedi")
+        fp = self.gui_fingerprint(state)
+        if fp is None or fp != res.get("fingerprint"):
+            return no("polyMesher'da kaydedilen ayarlar ağı üreten ayarlardan farklı; ağ benimsenmedi")
+        try:
+            fst = os.stat(faces)
+        except OSError:
+            return no(f"polyMesher ağı bulunamadı ({faces}); ağ benimsenmedi")
+        if fst.st_size != res.get("size") or abs(fst.st_mtime - float(res.get("mtime") or 0.0)) >= 2.0:
+            return no("polyMesher ağ dosyası kayıttan sonra değişmiş; polyMesher'da yeniden Kaydet'e basın")
+        record = read_json_atomic(foam / GUI_RECORD, retries=1)
+        record = record if isinstance(record, dict) else {}
+        if record and not str(record.get("sonuc", "tamam")).startswith("tamam"):
+            return no(f"polyMesher kaydı ağın geçersiz olduğunu söylüyor (sonuc: {record.get('sonuc')}); ağ benimsenmedi")
+        # girdi: geometri GUI açıkken değişmemeli ve ağ şimdiki geometriden üretilmiş olmalı
+        up_cell, up_step = upstream_output(ctx, "step")
+        if up_cell is not None and str(getattr(up_cell.state, "value", up_cell.state)) != "uptodate":
+            return no(f"üst hücre {up_cell.uid} güncel değil (geometri değişti); ağ benimsenmedi")
+        cur_sha = file_sha256(up_step) if up_step else None
+        if cur_sha is None:
+            return no("üst hücrede STEP yok; ağ benimsenmedi")
+        if rec.get("step_sha") and rec["step_sha"] != cur_sha:
+            return no("geometri polyMesher açıkken değişti; ağ eski geometriden üretildi, benimsenmedi")
+        meshed = ((record.get("girdi") or {}).get("sha256") or file_sha256(gui_wd / "geometry.step") or "").lower()
+        if meshed and meshed != cur_sha:
+            return no("ağ, üst hücrenin şimdiki geometrisinden üretilmemiş; ağ benimsenmedi")
+        return self._adopt_outputs(ctx, state, wf, res, foam, record, fp, meshed or cur_sha)
+
+    def _adopt_outputs(self, ctx, state, wf, res, foam: Path, record: dict, fp: str, geo_sha: str) -> EditOutcome:
+        vol = state.get("volume") or {}
+        gui_wd = foam.parent
+        zones = state.get("zones") or []
+        hints = {z["name"]: z.get("type", "wall") for z in zones if isinstance(z, dict) and z.get("name")}
+        hints.setdefault(mc.DEFAULT_PATCH, "wall")
+        plist = patches_of(foam, hints)
+        counts = read_counts(foam)
+        lines = str(wf.get("quality") or "").splitlines()
+        bl = wf.get("blLog") if isinstance(wf.get("blLog"), dict) else {}
+        lines += [str(x) for x in bl.get("lines") or []]
+        parsed = mc.parse_mesher_log(lines)
+        s = parsed["summary"]
+        cells = int(counts.get("nCells") or s.get("cells") or 0)
+        metrics = {"cells": float(cells)}
+        if "nonOrthoMax" in s:
+            metrics["non_orthogonality_max"] = s["nonOrthoMax"]
+        if "skewnessMax" in s:
+            metrics["skewness_max"] = s["skewnessMax"]
+        if "min" in parsed["polyq"]:
+            metrics["orthogonal_quality_min"] = float(parsed["polyq"]["min"])
+        if parsed["tetq"] and "min" in parsed["tetq"][0]:
+            metrics["tet_quality_min"] = float(parsed["tetq"][0]["min"])
+        fluent = None
+        if vol.get("fluent", True) and vol.get("fluentFile"):
+            f = gui_wd / str(vol["fluentFile"])
+            fluent = str(f) if f.is_file() else None
+        surf = gui_wd / SURF
+        cfg = gui_wd / "mesh.cfg"
+        outputs = {"foam_case": str(foam), "fluent_msh": fluent, "patches": plist, "cells": cells,
+                   "step": str(ctx.workdir / "geometry.step"), "surface_file": str(surf) if surf.is_file() else None,
+                   "metrics": metrics, "cfg": str(cfg) if cfg.is_file() else None,
+                   "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t in hints.items()
+                                        if n != mc.DEFAULT_PATCH],
+                   "source": "polymesher_gui"}
+        if record.get("cfg", {}).get("sha256"):
+            outputs["cfg_sha256"] = record["cfg"]["sha256"]
+        # sonuç kimliği yoldan bağımsız (proje taşınınca aynı ağ yeniden "yeni sonuç" sayılmasın)
+        fp_rel = json.loads(fp)
+        fp_rel.pop("geometry", None)
+        key = text_sha256(json.dumps([res.get("size"), res.get("mtime"), geo_sha, fp_rel], sort_keys=True))
+        msg = f"polyMesher'da üretilen ağ benimsendi ({cells} hücre, geçerli)"
+        return EditOutcome(True, outputs=outputs, out_params=dict(metrics), message=msg, key=key)

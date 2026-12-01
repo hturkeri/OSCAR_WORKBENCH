@@ -178,11 +178,24 @@ Diğerleri: `system_added {system, sid}`, `system_removed {system, sid}`, `link_
   `engines/templates/bos.pcad`) ya da İçe Aktar ile kopyalanan dosya. dp0'da doğrudan kullanılır (`model.pcad`
   çalışma kopyası yalnız eski dış belgeler ve DP dizinleri için). Tasarımcı `--set`'i yalnız belgedekinden farklı
   değerler için alır.
-- `edit` belgenin mtime_ns/boyutunu `.pcad_edit_stamp.json`'a yazar; `collect_edit` damga değiştiyse ya da
-  DESIGNLOOP_SAVE_TO yazıldıysa ayar döndürür, yoksa None. `CellEngine.auto_update_after_edit=True` olan motorda
+- `edit` belgenin mtime_ns/boyutunu ve içerik özetini `.pcad_edit_stamp.json`'a yazar (silme: `end_edit`);
+  `collect_edit` damga değiştiyse ya da DESIGNLOOP_SAVE_TO yazıldıysa ve İÇERİK değiştiyse ayar döndürür, yoksa None. `CellEngine.auto_update_after_edit=True` olan motorda
   denetleyici ayarları uygular, açığa çıkarılmış giriş parametrelerini belgedeki değerlere eşitler
   (`_sync_parameters`) ve hücreyi arka planda günceller (güncelleme sürüyorsa kuyruğa alır). Güncelleme sürerken
   kapanan yazılımın sonucu güncelleme bitince alınır.
+- Düzenleme sonucunun benimsenmesi (2026-12-01): `CellEngine.edit_outcome(ctx, new) -> EditOutcome | None`
+  (`engines/base.py`), `edit_settings_changed(ctx, new)` (varsayılan: `edit_volatile_keys` / `settings_exclude`
+  dışındaki anahtarların eşitliği) ve `Project.adopt_cell_result(uid, settings, outputs, out_params, message)` (motor
+  çalıştırmadan hücre GÜNCEL; alt hücreler ≥ REFRESH, DP0 dışı DP'ler `update`). Denetleyici `_collect`:
+  `EditOutcome.adopt` -> önce `_sync_parameters`, sonra `adopt_cell_result` (aynı `edit_result_key` + ayar
+  değişmedi + güncel -> hiçbir şey); `adopt=False` -> ayarlar değiştiyse `set_cell_settings`, değişmediyse
+  `mark_update` ise `mark_changed`; otomatik güncelleme yok. Sonuç yoksa ve ayarlar anlamca aynıysa durum değişmez.
+  polyMesher: `live_collect`, `.pm_edit_stamp.json` (proje/kayıt dosya damgaları, açılış ayar özeti, STEP SHA-256,
+  GUI ağ damgası); benimseme GUI proje dosyasındaki `workflow` kaydından (görev durumu, ağ parmak izi = GUI
+  `_fingerprint('volume')`, `polyMesh/faces` boyut/mtime) + `<gui>/foamCase/polyMesher_kayit.json` (`sonuc`,
+  `girdi.sha256`). Açılışta son GUI durumu aynı cfg'yi veriyorsa AYNEN yazılır, workflow taşınır (proje taşındıysa
+  parmak izi yeni geometri yoluna çevrilir). persistCAD: `live_collect`; `collect_edit` belge içerik özeti
+  (`json_content_sha256`) değişmediyse None; `update` çıktısında `pcad_sha`.
 - Denetleyici: `create_geometry_document`, `import_geometry`, `cell_folder`, `open_cell_folder`. Hücre menüsü:
   `act_import_geometry` ("Geometri İçe Aktar (.pcad)…"), `act_open_folder` ("Dosya Konumunu Aç").
 - polyMesher arayüz Python'u: ayar > Workbench ortamı (PyQt5+vtk `find_spec`) > `<mesher_dir>/.venv` >

@@ -104,6 +104,14 @@ Bu örnek bir boru akışı analizini baştan sona anlatır.
 4. Modeli persistCAD'de oluşturun ya da düzenleyin ve **Ctrl+S** (ya da **designLoop için kaydet**) ile kaydedin. Ardından pencereyi kapatın. Kaydettiyseniz Geometri hücresi arka planda otomatik güncellenir. Yeni STEP ve adlandırılmış seçimler Ağ hücresine geçer.
 5. Geometride tanımlı **adlandırılmış seçimler** (yüzler) ağ aşamasında yama olarak kullanılır. Yüz adları birbirinin alt dizesi olmamalıdır. Örneğin `inlet` ve `inlet2` çakışır. Eşleşme alt dizeyle yapılır ve çakışmada günlüğe uyarı düşer.
 6. **Ağ (A2)** hücresine çift tıklayın (ya da sağ tıklayıp **Düzenle…** seçin). Geometri güncel değilse önce o güncellenir. Ardından gömülü polyMesher arayüzü geometri, yamalar ve hücre ayarlarıyla dolu olarak açılır. Yama tiplerini ve ağ ayarlarını yapın. Kapatmadan önce mutlaka **Projeyi kaydet** düğmesine basın. Kayıt yapılmadan kapatılırsa ayarlar alınmaz.
+   polyMesher'da hacim ağını üretip **Kaydet**'e bastığınızda Workbench bu ağı **benimser** (ANSYS Meshing gibi): ağ
+   geçerliyse, kaydedilen ayarlar ağı üreten ayarlarla aynıysa ve geometri ağın üretildiği geometriyle aynıysa Ağ
+   hücresi hemen **Güncel** olur, polyMesher yeniden çalıştırılmaz; Mesajlar panelinde "polyMesher'da üretilen ağ
+   benimsendi (N hücre, geçerli) — A2 güncel; alt hücreler güncelleme bekliyor" görünür. Kayıt pencere açıkken de
+   alınır (kapatmanız gerekmez). Ağ geçersizse (MESH INVALID), ayarları ağı ürettikten sonra değiştirdiyseniz, ağ hiç
+   üretilmediyse ya da polyMesher açıkken geometri değiştiyse ağ benimsenmez: hücre "güncelleme gerekli" olur ve nedeni
+   Mesajlar panelinde yazar. Uzun ağ üretimi **kendiliğinden başlatılmaz**; **Güncelle** ile siz başlatırsınız.
+   Hiçbir şeyi değiştirmeden açıp kapatır ya da aynen kaydederseniz hücre ve alt hücrelerin durumu değişmez.
 7. **Kurulum (A3)** hücresine sağ tıklayıp **Düzenle…** seçin. FoamStudio açılır. Sınır koşullarını ve çözücü ayarlarını girin, kaydedin ve pencereyi kapatın.
 8. **Araçlar ▸ Proje Güncelle** (F5) ile güncel olmayan tüm hücreleri çalıştırın. İlerleme panelinden ve Mesajlar sekmesinden takip edebilirsiniz.
 9. Çözüm bittikten sonra **Sonuçlar (A5)** hücresine çift tıklayın ya da sağ tık ▸ **Sonuçları Görüntüle** seçin.
@@ -126,8 +134,9 @@ ANSYS Workbench'te olduğu gibi geometri projeye aittir:
   persistCAD exe'lerinin bu sürümün kaynağından derlenmiş olması gerekir (bkz. 1.1, **Bileşenleri Derle ve Güncelle**);
   eski exe ile güncelleme "pc_mkapp başarısız … ImportStep" iletisi verir.
 - **Dosya Konumunu Aç (sağ tık):** belgenin bulunduğu klasörü Gezgin'de açar.
-- **Kaydetme algılama:** persistCAD kapandığında `.pcad` dosyasının değiştirilme zamanına ve boyutuna bakılır.
-  **designLoop için kaydet** de algılanır. Kaydettiyseniz parametre listesi yenilenir. Açığa çıkarılmış parametrelerin
+- **Kaydetme algılama:** persistCAD'de kaydettiğinizde (pencere açıkken de) `.pcad` belgesinin **içeriğine** bakılır.
+  **designLoop için kaydet** de algılanır. İçerik değişmediyse (yalnız Ctrl+S) hiçbir şey yeniden üretilmez ve
+  durumlar değişmez. İçerik değiştiyse parametre listesi yenilenir. Açığa çıkarılmış parametrelerin
   değeri belgedeki yeni değere eşitlenir. Geometri hücresi otomatik güncellenir (persistCAD ile STEP ve
   adlandırılmış seçimler üretilir). Mesajlar panelinde "otomatik güncelleniyor" satırı görünür. Ağ hücresi "güncelleme
   gerekli" olur ve sonraki açılışta yeni geometriyi alır. Kaydetmeden kapatırsanız hiçbir şey değişmez.
@@ -404,6 +413,7 @@ boru_files\
 |---|---|
 | Geometri düzenlemesi sonuca yansımadı. | persistCAD'de **designLoop için kaydet** yapılmadan pencere kapatılmıştır. Kaydedip yeniden kapatın. |
 | Ağ ayarları alınmadı. | polyMesher'de **Projeyi kaydet** yapılmamıştır. Kaydedip GUI'yi kapatın. |
+| polyMesher'da ağ ürettim ama Ağ hücresi güncel görünmüyor. | Mesajlar panelindeki nedene bakın: ağ geçersiz, ayarlar ağdan sonra değişti, geometri değişti ya da proje kaydedilmedi. Geçerli ağı üretip polyMesher'da **Kaydet**'e basın ya da Workbench'te **Güncelle** ile ağı ürettirin. |
 | Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
 | `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
 | Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve `mapFields` hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |

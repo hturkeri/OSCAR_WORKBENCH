@@ -953,6 +953,40 @@ class Project:
         self._mark_changed(c)
         self.emit("cell_changed", cell=c.uid, cid=c.cid)
 
+    @journaled
+    def adopt_cell_result(self, cell_uid: str, settings: dict | None, outputs: dict, out_params: dict | None = None,
+                          message: str = "") -> None:
+        """Bileşen arayüzünde (GUI) üretilip kaydedilen sonucu hücre çıktısı olarak benimse (ANSYS: Meshing'de
+        üretilen ağ). Yalnız geçerli tasarım noktası (DP0) için: hücre ayarları birleştirilir, çıktılar yazılır ve
+        hücre GÜNCEL olur (motor çalıştırılmaz); alt hücreler ≥ YENİLEME GEREKİYOR, diğer DP'ler 'update'."""
+        c = self.get_cell(cell_uid)
+        if c.state == CellState.UNFULFILLED:
+            raise ValueError(f"{c.uid}: giriş verisi yok, sonuç benimsenemez")
+        if settings:
+            c.settings.update(copy.deepcopy(dict(settings)))
+        c.outputs = copy.deepcopy(dict(outputs or {}))
+        outp = copy.deepcopy(dict(out_params or {}))
+        c.last_out_params = copy.deepcopy(outp)
+        dp0 = self.dp0()
+        for p in self.parameters.values():
+            if p.owner_cid == c.cid and p.direction == "output" and (p.key or p.name) in outp:
+                p.value = outp[p.key or p.name]
+                dp0.values[p.id] = p.value
+        self._recompute_derived()
+        self._set_state(c, CellState.UP_TO_DATE, message or "")
+        for d in self.downstream(c):
+            if d.state in (CellState.UP_TO_DATE, CellState.INTERRUPTED):
+                self._set_state(d, CellState.REFRESH_REQUIRED)
+        self._requirement_consumers_changed(c)
+        for dp in self.design_points:
+            if dp is not dp0:
+                dp.state = "update"
+        dp0.state = "uptodate" if all(x.state == CellState.UP_TO_DATE for x in self._cells.values()
+                                      if not CELL_INFO[x.type].dx and x.state != CellState.UNFULFILLED) else "update"
+        self.emit("cell_changed", cell=c.uid, cid=c.cid)
+        self.emit("parameters")
+        self.emit("design_points")
+
     # ------------------------------------------------------------------ parametreler
     def _new_pid(self) -> str:
         pid = f"P{self._next_pid}"

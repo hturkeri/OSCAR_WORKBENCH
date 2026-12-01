@@ -77,6 +77,7 @@ class ProjectController(QObject):
         self._redo: list[str] = []
         self._edits: dict[str, tuple] = {}
         self._queued_updates: list[str] = []
+        self._edit_seen: set[str] = set()        # açık düzenlemede kaydı alınmış hücreler (kapanış iletisi için)
         self._edit_timer = QTimer(self)
         self._edit_timer.setInterval(500)
         self._edit_timer.timeout.connect(self._poll_edits)
@@ -600,7 +601,22 @@ class ProjectController(QObject):
         except Exception as exc:  # noqa: BLE001
             self.logMessage.emit("error", f"{uid}: düzenleme sonucu okunamadı: {exc}")
             new = None
-        if new:
+        outcome = None
+        if callable(getattr(eng, "edit_outcome", None)) and uid in self.project.cells:
+            try:
+                ctx.cell = self.project.cells[uid]          # açılıştan beri hücre güncellenmiş olabilir
+                ctx.inputs = self.project.inputs(uid)
+                outcome = eng.edit_outcome(ctx, new)
+            except Exception as exc:  # noqa: BLE001
+                self.logMessage.emit("error", f"{uid}: arayüzde kaydedilen sonuç değerlendirilemedi: {exc}")
+                outcome = None
+        changed = bool(new) and self._edit_changed_settings(eng, ctx, new)
+        if outcome is not None:
+            self._apply_outcome(uid, eng, new, outcome, changed)
+        elif new and not changed:
+            # kaydedildi ama ayarlar aynı (ANSYS: değişiklik yoksa hücre durumu değişmez)
+            self.logMessage.emit("info", f"{uid}: kaydedildi, ayarlarda değişiklik yok — durum değişmedi")
+        elif new:
             new = dict(new)
             p = self.project
             values = new.get("param_values") or {}
@@ -617,9 +633,14 @@ class ProjectController(QObject):
                 self.logMessage.emit("info", f"{uid}: {getattr(eng, 'title', 'yazılım')} belgesi kaydedildi — hücre "
                                              "arka planda otomatik güncelleniyor (alt hücreler yeni veriyi alacak)")
                 self._queue_update(uid)
+        elif final and uid in self._edit_seen:
+            self.logMessage.emit("info", f"{uid}: yazılım kapatıldı (son kayıt zaten alınmıştı)")
         elif final and (new is not None or getattr(eng, "auto_update_after_edit", False)):
             self.logMessage.emit("info", f"{uid}: kaydedilmeden kapatıldı, değişiklik yok")
+        if new or outcome is not None:
+            self._edit_seen.add(uid)
         if final:
+            self._edit_seen.discard(uid)
             end = getattr(eng, "end_edit", None)
             if callable(end):
                 try:
@@ -627,6 +648,62 @@ class ProjectController(QObject):
                 except Exception:  # noqa: BLE001
                     pass
             self.editFinished.emit(uid)
+
+    @staticmethod
+    def _edit_changed_settings(eng, ctx, new) -> bool:
+        fn = getattr(eng, "edit_settings_changed", None)
+        if not callable(fn):
+            return True
+        try:
+            return bool(fn(ctx, new))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _apply_outcome(self, uid, eng, new, outcome, changed: bool):
+        """Arayüzde kaydedilen sonuç (EditOutcome): benimse (hücre güncel, alt hücreler yenileme/güncelleme bekler)
+        ya da nedenini bildirip hücreyi 'güncelleme gerekiyor' yap. Hiçbir durumda otomatik güncelleme başlatılmaz."""
+        p = self.project
+        cell = p.cells[uid]
+        settings = dict(new or {})
+        values = settings.get("param_values") or {}
+        for k in getattr(eng, "settings_exclude", ()):
+            settings.pop(k, None)
+        from .icons import norm_state as _ns
+        if outcome.adopt:
+            key = outcome.key or ""
+            if key and key == (cell.outputs or {}).get("edit_result_key") and not changed \
+                    and _ns(cell.state) == "uptodate":
+                self.logMessage.emit("info", f"{uid}: arayüzdeki sonuç zaten benimsenmiş, değişiklik yok — durum değişmedi")
+                return
+            outputs = dict(outcome.outputs or {})
+            if key:
+                outputs["edit_result_key"] = key
+
+            def do():
+                self._sync_parameters(uid, values)        # önce: parametre eşitlemesi hücreyi 'update' yapar
+                p.adopt_cell_result(uid, settings, outputs, dict(outcome.out_params or {}), outcome.message)
+                return True
+            if self._op("Arayüz sonucu benimsenemedi", do):
+                downs = [d.uid for d in p.downstream(uid)]
+                tail = "; alt hücreler güncelleme bekliyor" if downs else ""
+                self.logMessage.emit("info", f"{uid}: {outcome.message} — {uid} güncel{tail}")
+                self.statusMessage.emit(f"{uid}: {outcome.message}")
+            return
+        level = outcome.level if outcome.level in ("info", "warning", "error") else "warning"
+        if not changed and not outcome.mark_update:
+            self.logMessage.emit(level, f"{uid}: {outcome.message}")
+            return
+
+        def do2():
+            if changed:
+                p.set_cell_settings(uid, settings)         # birleştirir + mark_changed
+            else:
+                p.mark_changed(uid)
+            self._sync_parameters(uid, values)
+            return True
+        self._op("Düzenleme ayarları uygulanamadı", do2)
+        self.logMessage.emit(level, f"{uid}: {outcome.message} — hücre 'güncelleme gerekiyor' (otomatik "
+                                    "güncelleme başlatılmadı; Güncelle ile çalıştırın)")
 
     def _sync_parameters(self, uid, values: dict):
         """Belgede değişen değerleri açığa çıkarılmış giriş parametrelerine yansıt (ANSYS: DM'de değişen parametre)."""

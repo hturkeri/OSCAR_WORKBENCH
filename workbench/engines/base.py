@@ -55,6 +55,23 @@ class EngineResult:
     message: str = ""
 
 
+@dataclass
+class EditOutcome:
+    """Bileşen arayüzünde kaydedilen SONUCUN (ör. GUI'de üretilen ağ) değerlendirmesi (`CellEngine.edit_outcome`).
+
+    adopt=True: sonuç hücre çıktısı olarak benimsenir, hücre GÜNCEL olur (motor yeniden çalıştırılmaz).
+    adopt=False: benimsenmedi; `message` nedeni söyler. mark_update=True ise ayar değişmese de hücre
+    "güncelleme gerekiyor" olur (geçersiz ağ, girdi değişti...). Otomatik güncelleme BAŞLATILMAZ.
+    key: benimsenen sonucun kimliği (hücre çıktısında `edit_result_key`); aynı sonuç ikinci kez işlenmez."""
+    adopt: bool
+    outputs: dict = field(default_factory=dict)
+    out_params: dict = field(default_factory=dict)
+    message: str = ""
+    key: str = ""
+    mark_update: bool = True
+    level: str = "info"
+
+
 class EngineError(Exception):
     """Motorun kullanıcıya gösterilecek hata iletisi (update içinde EngineResult(False) olur)."""
 
@@ -90,6 +107,20 @@ class CellEngine:
 
     def collect_edit(self, ctx: EngineContext):
         """Arayüz kapanınca: hücre ayarlarına eklenecek/üzerine yazılacak anahtarlar (dict) ya da None."""
+        return None
+
+    #: collect_edit sonucunda "değişiklik var mı" karşılaştırmasına girmeyen anahtarlar (kayıt yolu, zaman...)
+    edit_volatile_keys: tuple = ()
+
+    def edit_settings_changed(self, ctx: EngineContext, new: dict) -> bool:
+        """collect_edit'in döndürdüğü ayarlar hücrenin güncel ayarlarından farklı mı (motor anlamsal karşılaştırma
+        yapabilir; varsayılan: uçucu olmayan anahtarların eşitliği)."""
+        cur = ctx.cell.settings or {}
+        skip = set(self.edit_volatile_keys) | set(getattr(self, "settings_exclude", ()) or ())
+        return any(cur.get(k) != v for k, v in (new or {}).items() if k not in skip)
+
+    def edit_outcome(self, ctx: EngineContext, new: dict | None) -> "EditOutcome | None":
+        """Arayüzde kaydedilen sonucun benimsenip benimsenmeyeceği (bkz. EditOutcome); sonuç yoksa None."""
         return None
 
     def open_results(self, ctx: EngineContext) -> None:
@@ -447,6 +478,56 @@ def write_json_atomic(path: str | os.PathLike, data) -> Path:
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     fsutil.replace(tmp, p)       # Windows kilidinde kısa geri çekilmeli yeniden deneme
     return p
+
+
+def file_sha256(path: str | os.PathLike, chunk: int = 1 << 20) -> str | None:
+    """Dosyanın SHA-256'sı (onaltılık); okunamazsa None."""
+    import hashlib
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(chunk), b""):
+                h.update(b)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def text_sha256(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
+def json_content_sha256(path: str | os.PathLike) -> str | None:
+    """JSON belgesinin İÇERİK özeti (biçimlendirme/anahtar sırasından bağımsız); JSON değilse ham bayt özeti."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return file_sha256(path)
+    return text_sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+
+
+def file_stamp(path: str | os.PathLike) -> list | None:
+    """[mtime_ns, boyut]; dosya yoksa None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [int(st.st_mtime_ns), int(st.st_size)]
+
+
+def settled(*paths: str | os.PathLike, age: float = 0.3) -> bool:
+    """Dosyalar en az `age` saniyedir değişmedi mi (yazım sürüyor olabilir: canlı toplama bir sonraki turu bekler)."""
+    now = time.time()
+    for p in paths:
+        try:
+            if now - os.stat(p).st_mtime < age:
+                return False
+        except OSError:
+            continue
+    return True
 
 
 def reset_dir(p: str | os.PathLike) -> Path:

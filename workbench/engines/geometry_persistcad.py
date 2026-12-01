@@ -30,13 +30,14 @@ from workbench.core.registry import CellType
 
 from . import base as _base
 from .base import (open_with_system, CellEngine, EngineContext, EngineError, EngineResult, check_cancel, find_exe, fmt_num, guarded,
-                   launch_gui, num, read_json_atomic, run_process, tool_setting, upstream_output, write_json_atomic)
+                   json_content_sha256, launch_gui, num, read_json_atomic, run_process, settled, tool_setting,
+                   upstream_output, write_json_atomic)
 
 UNIT_OF_KIND = {"length": "mm", "angle": "deg", "count": "", "scalar": ""}
 SAVE_SCHEMA = "designloop-oscarcad/1"
 DOC_NAME = "geometri.pcad"                                    # hücre dizinindeki proje belgesi
 TEMPLATE = Path(__file__).with_name("templates") / "bos.pcad"  # en küçük geçerli persistCAD belgesi
-STAMP = ".pcad_edit_stamp.json"                               # düzenleme başlarken belgenin mtime/boyutu
+STAMP = ".pcad_edit_stamp.json"                               # düzenleme başlarken belgenin damgası + içerik özeti
 
 
 # --------------------------------------------------------------------------------------------- proje belgesi
@@ -529,13 +530,17 @@ class PersistCadEngine(CellEngine):
             else:
                 ctx.log("UYARI: --validate-only raporu okunamadı; hacim/gövde sayısı çıkış parametreleri yok.")
         metrics["n_named_selections"] = float(len(sels))
-        outputs = {"step": str(step), "pcad": str(work), "named_selections": sels, "bodies": bodies, "metrics": metrics}
+        outputs = {"step": str(step), "pcad": str(work), "named_selections": sels, "bodies": bodies, "metrics": metrics,
+                   "pcad_sha": json_content_sha256(work) or "", "pcad_sets": sets}
         msg = "STEP üretildi" + (f"; dikkat: {'; '.join(warns)}" if warns else "")
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
 
     # ------------------------------------------------------------------ düzenle
     #: arayüz kapanıp collect_edit ayar döndürünce hücre otomatik güncellenir (Ağ yeni STEP'i hemen alabilsin)
     auto_update_after_edit = True
+    #: tasarımcı açıkken "designLoop için kaydet" / Ctrl+S: belge değiştiyse hemen alınır (pencere açık kalabilir)
+    live_collect = True
+    edit_volatile_keys = ("saved_at",)
 
     def save_path(self, ctx) -> Path:
         return ctx.workdir / "edit_save.json"
@@ -584,7 +589,8 @@ class PersistCadEngine(CellEngine):
         sp = self.save_path(ctx)
         sp.unlink(missing_ok=True)
         env["DESIGNLOOP_SAVE_TO"] = str(sp)
-        write_json_atomic(self.stamp_path(ctx), {"pcad": str(work), "stamp": file_stamp(work)})
+        write_json_atomic(self.stamp_path(ctx), {"pcad": str(work), "stamp": file_stamp(work), "save": None,
+                                                 "sha": json_content_sha256(work)})
         try:
             current = {p["key"]: p["value"] for p in read_pcad_parameters(work)}
         except (OSError, ValueError, KeyError):
@@ -612,18 +618,48 @@ class PersistCadEngine(CellEngine):
         ctx.log(f"persistCAD'de salt görüntüleme: {pc} (kaynak {step})")
         return launch_gui([exe, str(pc)], env=self._env(ctx), cwd=Path(exe).parent)
 
+    def edit_changed(self, ctx) -> bool:
+        """Tasarımcı açıkken: belge ya da DESIGNLOOP_SAVE_TO kaydı son işlenenden sonra yazıldı mı?"""
+        stamp = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if not isinstance(stamp, dict):
+            return False
+        work = Path(stamp.get("pcad") or self.work_pcad(ctx))
+        changed = stamp.get("stamp") != file_stamp(work) or stamp.get("save") != file_stamp(self.save_path(ctx))
+        return changed and settled(work, self.save_path(ctx))
+
+    def end_edit(self, ctx) -> None:
+        self.stamp_path(ctx).unlink(missing_ok=True)
+
+    def edit_settings_changed(self, ctx, new) -> bool:
+        # collect_edit yalnız belge içeriği değiştiğinde ayar döndürür (parametreler aynı kalsa da geometri değişmiştir)
+        return bool(new)
+
     def collect_edit(self, ctx):
-        """Tasarımcı kapandı: belge kaydedildiyse (mtime/boyut değişti ya da DESIGNLOOP_SAVE_TO yazıldı) yeni ayarlar,
-        kaydedilmeden kapatıldıysa None."""
+        """Tasarımcıda kaydedildi: belge İÇERİĞİ değiştiyse yeni ayarlar; kaydedilmedi ya da içerik aynıysa None
+        (yalnız zaman damgası değişen Ctrl+S hiçbir şeyi yeniden üretmez). Aynı kayıt iki kez işlenmez (damga
+        güncellenir; damga dosyası end_edit'te silinir)."""
         data = read_json_atomic(self.save_path(ctx))
         if not (isinstance(data, dict) and data.get("parameters") is not None and data.get("schema", SAVE_SCHEMA)
                 == SAVE_SCHEMA):
             data = None
         stamp = read_json_atomic(self.stamp_path(ctx)) or {}
-        self.stamp_path(ctx).unlink(missing_ok=True)
         work = Path(stamp.get("pcad") or (data or {}).get("pcad") or self.work_pcad(ctx))
-        saved = bool(stamp) and stamp.get("stamp") != file_stamp(work)
-        if data is None and not saved:
+        now_stamp, now_save = file_stamp(work), file_stamp(self.save_path(ctx))
+        if stamp:
+            if stamp.get("stamp") == now_stamp and stamp.get("save") == now_save:
+                return None                                    # açılıştan / son işlenenden beri kaydedilmedi
+            sha = json_content_sha256(work)
+            same = bool(sha) and sha == stamp.get("sha")
+            out = ctx.cell.outputs or {}
+            st = str(getattr(ctx.cell.state, "value", ctx.cell.state))
+            if not same and sha and sha == out.get("pcad_sha") and st == "uptodate" and not out.get("pcad_sets"):
+                same = True                                    # belge, hücre çıktısını üreten içerikle aynı
+            stamp.update({"stamp": now_stamp, "save": now_save, "sha": sha})
+            write_json_atomic(self.stamp_path(ctx), stamp)
+            if same:
+                ctx.log("persistCAD kaydı: belge içeriği değişmedi, yeniden üretim gerekmiyor")
+                return None
+        elif data is None:
             return None
         if data is not None:
             snap = params_from_save_json(data)
