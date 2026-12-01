@@ -132,7 +132,46 @@ class PolyMesherEngine(CellEngine):
         return out
 
     # ------------------------------------------------------------------ yardımcılar
+    FACE_CACHE = ".pm_yuz_onbellek.pkl"
+
+    def _face_cache_key(self, ctx, backend: str, step: Path) -> str:
+        _c, ident = upstream_output(ctx, "face_identities")
+        try:
+            bst = os.stat(backend)
+            be = f"{bst.st_size}:{int(bst.st_mtime)}"
+        except OSError:
+            be = "?"
+        idsha = file_sha256(Path(ident)) if ident and os.path.isfile(ident) else ""
+        return "v1|" + file_sha256(step) + "|" + be + "|" + idsha
+
     def _list_faces(self, ctx, backend: str, step: Path) -> dict:
+        """Yüz listesi ve STEP ad eşlemesi; aynı STEP (sha256) + aynı polyMesher için önbellekten.
+
+        `--list` + `--tessellate` büyük geometrilerde onlarca saniye sürer ve hem güncellemede hem çift tıkta
+        (GUI açılmadan önce) çalışıyordu; geometri değişmediyse sonuç yeniden kullanılır. Önbellek kaçarsa eski
+        cad.vtk silinir (geometri değiştiyse bayat üçgenleme ile eşleme yapılmasın)."""
+        import pickle
+        cache = step.parent / self.FACE_CACHE
+        key = self._face_cache_key(ctx, backend, step)
+        try:
+            with open(cache, "rb") as fh:
+                data = pickle.load(fh)
+            if isinstance(data, dict) and data.get("key") == key and (
+                    not data.get("needs_vtk") or (step.parent / "cad.vtk").is_file()):
+                ctx.log("Yüz listesi önbellekten (geometri değişmedi): polyMesher --list/--tessellate atlandı")
+                return data["info"]
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, KeyError, TypeError, ValueError):
+            pass
+        (step.parent / "cad.vtk").unlink(missing_ok=True)
+        info = self._list_faces_uncached(ctx, backend, step)
+        try:
+            with open(cache, "wb") as fh:
+                pickle.dump({"key": key, "info": info, "needs_vtk": (step.parent / "cad.vtk").is_file()}, fh)
+        except OSError:
+            pass
+        return info
+
+    def _list_faces_uncached(self, ctx, backend: str, step: Path) -> dict:
         _c, ident = upstream_output(ctx, "face_identities")
         if ident and os.path.isfile(ident):
             # SCDOC kaynağı: GUI'deki gibi --tessellate + face_identities -> "MATCH <yüz> <moniker>"
