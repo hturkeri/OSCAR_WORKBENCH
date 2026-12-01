@@ -9,6 +9,9 @@ Consumed lines (format of polyMesher.cpp / pm_blhost.hpp, see docs/bl_once_mimar
   [POLYQ] metric=orthogonal_quality yon=high min= esik= esik_alti=
   [PLANAR] yuz= tolerans= olcut= ustu_once= tasinan_nokta= tasima_sonrasi_ustu= bolunen_yuz= eklenen_yuz= ustu_sonra= en_kotu= ...
   [BLRECORD] <path>, [RECORD] <path>
+  [AUTO-BL] ... (v31: automatic BL repairs; 'ozet k=v ...' summary; '... built again' starts a new pass)
+  [AUTO-SURF] ... (v32: CAD micro features collapsed after a failed pass; 'ozet k=v ...' summary; '... built again'
+                  starts a new pass)
   NOTE: ..., WARNING: ..., [1]..[7] headers, RESULT: ...
 Unknown lines are ignored; a log without [STAGE] lines (older backend) leaves ``has_stages`` False."""
 import re
@@ -24,6 +27,7 @@ STAGES = (
     ("BLJOIN", "BL birleşimi"),
     ("POLYQUALITY", "Poly kalite"),
     ("PLANAR", "Yüz düzleştirme"),
+    ("AUTOREPAIR", "Otomatik onarım"),
     ("CHECK", "Denetim"),
     ("WRITE", "Yazma"),
 )
@@ -40,6 +44,9 @@ STAGE_HELP = {
     "POLYQUALITY": "Birleşik ağın kalitesi iyileştirilir (nokta taşıma, orthogonal quality cilası).",
     "PLANAR": "Yüz eğriliği (W = d / D_h) ölçülür; iç noktalar kalite denetimi altında taşınır, toleransın üstünde kalan "
               "yüzler mevcut köşeleri arasındaki köşegenlerle parçalara bölünür.",
+    "AUTOREPAIR": "Ağ kalite sınırlarını tutturamazsa otomatik onarım: ters dönen katmanlar geri kaldırılır, kötü yüzlerin "
+                  "çevresi yerel olarak onarılır; gerekirse ağ (kısa CAD kenarları temizlenerek ya da BL inceltilerek) "
+                  "yeniden kurulur ve aşamalar baştan dolar.",
     "CHECK": "Topoloji, hacim, kalite, etiket ve katman denetimleri; katmanlar nihai ağda yeniden ölçülür.",
     "WRITE": "OpenFOAM / Fluent dosyaları ve kayıtlar yazılır.",
 }
@@ -130,6 +137,8 @@ class BLLog:
         self.headers = []  # numbers of the [1]..[7] headers seen
         self.result = ""
         self.errors = []
+        self.auto_bl = {}  # [AUTO-BL] ozet k=v (what the automatic BL repairs did; empty: nothing was needed)
+        self.auto_surf = {}  # [AUTO-SURF] ozet k=v (CAD micro features collapsed after a failed pass; empty: not needed)
         self.tag_lines = []  # the recognised machine-readable lines (stored with a project to show the result again)
         self._buf = ""
 
@@ -163,6 +172,17 @@ class BLLog:
         m = _STAGE_RE.match(s)
         if m:
             return self._stage(m.group(1), m.group(2), m.group(3).strip())
+        if s.startswith(("[JT] pass ", "[AUTO-BL] ", "[AUTO-SURF] ")) and "built again" in s:
+            # layerJunctionThinning (on / automatic pass): the backend starts the next pass; the summaries of the
+            # finished pass are dropped
+            self.bl_request.clear(), self.tetq.clear(), self.polyq.clear(), self.planar.clear(), self.bl_final.clear()
+            return
+        if s.startswith("[AUTO-SURF] ozet "):
+            self.auto_surf = parse_kv(s[len("[AUTO-SURF] ozet "):].split(" reddedildi:")[0])
+            return
+        if s.startswith("[AUTO-BL] ozet "):
+            self.auto_bl = parse_kv(s[len("[AUTO-BL] ozet "):])
+            return
         if s.startswith("[BL] final "):
             d = parse_kv(s[len("[BL] final "):])
             if "patch" in d:
@@ -383,6 +403,26 @@ def summary_warnings(log):
         v = q.get("esik_alti")
         if isinstance(v, (int, float)) and v:
             out.append(f"{'tet' if kind == 'tet' else 'poly'} kalitesi: eşik {_fmt(q.get('esik'))} altında {v} hücre")
+    a = getattr(log, "auto_bl", {}) or {}
+    if a:
+        parts = []
+        if a.get("sira_onarilan_sutun"):
+            parts.append(f"{a['sira_onarilan_sutun']} sütunda sırası bozulan katman adımı düzeltildi")
+        if a.get("tutulan"):
+            parts.append(f"yerel onarım {a.get('yerel_nokta', 0)} nokta taşıdı")
+        if a.get("birlesim_inceltme") == "evet":
+            parts.append("birleşimlerde inceltmeli ikinci geçiş kullanıldı")
+        if parts:
+            out.append("otomatik BL onarımı: " + ", ".join(parts))
+    sf = getattr(log, "auto_surf", {}) or {}
+    if sf:
+        if sf.get("tutulan") == "temiz":
+            out.append(f"CAD mikro kenarları: {sf.get('bolge', 0)} bölgede {sf.get('mikro_kenar', 0)} mikro kenar / {sf.get('kanat', 0)} kanat "
+                       f"bulundu, ilk geçiş başarısız olduğu için yüzey ağında çökertildi ({sf.get('cokertilen_mikro', 0)} + "
+                       f"{sf.get('cokertilen_kanat', 0)} kenar); CAD modelinde küçük kenar onarımı önerilir")
+        else:
+            out.append(f"CAD mikro kenarları: {sf.get('mikro_kenar', 0)} mikro kenar / {sf.get('kanat', 0)} kanat; çökertilmiş yüzey daha iyi "
+                       f"olmadığı için ham yüzey kullanıldı; CAD modelinde küçük kenar onarımı önerilir")
     for p in getattr(log, "planar", [])[-1:]:
         v = p.get("ustu_sonra")
         if isinstance(v, (int, float)) and v:
@@ -444,7 +484,7 @@ def surface_reuse_text(d):
 
 
 TAG_PREFIXES = ("[STAGE]", "[BL] ", "[SURFACE] yeniden_kullanim=", "[TETQ]", "[POLYQ]", "[PLANAR]", "[BLRECORD]", "[RECORD]", "[SURF]", "[VOLRATIO]",
-                "[IFACE]")
+                "[IFACE]", "[AUTO-BL]", "[AUTO-SURF]")
 _MACHINE_TAG = re.compile(r"^\[[A-Z][A-Z0-9_]*\]")  # [OQ], [TOPO], [FACEGEOM], [SIZE], [BLCAP], [DUAL], [SMOOTH] ...
 
 

@@ -1,0 +1,95 @@
+polyMesher v32 - CAD mikro kenarlarinin otomatik temizligi [AUTO-SURF] (2026-11-30)
+==================================================================================
+
+Varsayilan cikti v31 ile bayt bayt ayni: ilk geciste sinirlari saglayan ag ya da mikro kenari olmayan yuzey hicbir yeni
+adima girmez (kutu, pah 0.2 mm, swirler, SSAM-Gen5 vL: polyMesh ve .msh ayni; bu aglarin loglarinda yeni satir yok).
+Yeni adim yalniz ag aksi halde basarisiz olacaksa ve yuzey aginda CAD mikro kenari varsa calisir; kullanicidan parametre
+istemez.
+
+Neden
+-----
+Kullanicinin SSAM-Gen5 dis akis cfg'si (minSize 1.88, walls 5.4, 3 katman, maxNonOrtho 70) v31 ile basarisiz:CHECK
+veriyordu (371 bin hucre, 78 yuz > 70 derece, en buyuk 93.3, 26 ters yuz piramidi, hacim orani 3.2e6 / max-double).
+Kok neden BL ya da dual degil, CAD modeli (sinif H): kanat / chine birlesim cizgisinde (y = +-96.4466) alti noktada
+birbirine 1e-4 .. 1.3e-3 mm uzak CAD kose noktalari ve aralarinda 1e-4 .. 1e-3 mm'lik CAD egrileri var:
+  (745.078, +-96.4466, 2.027)   (645.040, +-96.4466, 6.376)   (609.456, +-96.4466, 7.245)
+Yuzey aginda: 24 mikro kenar (5.6e-5 .. 5.0e-4 mm), 40 igne ucgen (1 : 30 000'e kadar), x = 745.077'de 2 "kanat"
+(arka arkaya iki ucgen; duvara dik, 3.3e-4 mm genis bir yarik). BL ve dual bunlarin uzerinde 1e-10 mm3'luk hucreler
+kuruyordu; duvar noktalari 1e-4 mm aralikla sabit oldugu icin nokta tasiyan hicbir onarim (yerel onarim, birlesim
+inceltme gecisi) bunlari duzeltemez. 87 bozuk yuzden 86'si bu alti noktadaydi.
+v31'in bozuk ucgen onarimi (REGIONS) yalniz yuksekligi 1e-9 x kosegen altindaki ucgenlere bakiyor ve iki CAD kose
+noktasini birlestirmiyordu: 40 igneden 4'unu kaldirabildi. (SSAM vL gecmisti, cunku onun STEP'i domain.py ile
+FixSmallEdges uygulanarak uretilmisti; kullanicinin STEP'i ham.)
+
+Yeni (anahtar yok, otomatik)
+----------------------------
+- Mikro kenar sayimi (REGIONS, her kosuda, salt okunur; yalniz bulunursa bir log satiri):
+    mikro kenar: |e| <= 1e-3 x minSize  ya da  (|e| <= 1e-2 x minSize ve |e| <= 1e-3 x kenarin ucgenlerinin en uzun kenari)
+    kanat: bir kenarin iki ucgeninin tepe noktalari 1e-2 x minSize'dan yakin, aralarinda kenar yok, normaller arka arkaya
+           (nokta carpim < -0.5)
+  Log: '    CAD micro features: N micro edge(s) ..., M needle triangle(s), K fin(s) at S site(s): (x, y, z) ...'
+- [AUTO-SURF]: ilk gecis (v31'in yerel onarimindan sonra) hala basarisizsa ve yuzeyde mikro kenar / kanat varsa ag bir kez
+  daha uretilir; bu geciste REGIONS'ta (bl::repairDegenerateTriangles, MicroOptions ile):
+    1. mikro kenarlar en kisadan baslayarak cokertilir. v31'in kurallari aynen (CAD siniflandirmasi, baglanti kosulu,
+       60 derece donme siniri, egri kenari tutarliligi); tek ek: bir CAD kose noktasi baska bir CAD kose noktasina,
+       aralarindaki kenar o CAD egrisinin TEK ag kenariysa birlesebilir (mikro egri yok olur)
+    2. kanat noktalari kanadin taban kenarinin, daha iyi ucgen birakan ucuna cokertilir
+    3. kalan bozuk ucgenler v31'deki gibi
+  Gmsh agina uygulanmasi (applyMergesToGmsh): kaldirilan CAD kose noktasinin nokta varligi bos kalir (dugum ve nokta
+  elemani yok); egriler / yuzler v31'deki gibi yeniden kurulur, yuzey yeniden okunup planla karsilastirilir.
+  Temizlenmis gecis puanla (1e9 x acik hucre + 1e6 x ters adim + 1000 x gecersiz yuz + sinir disi hucre) ham gecisle
+  karsilastirilir; kotu ise ham yuzey bir kez daha uretilir. Sonra v31'in otomatik birlesim inceltme gecisi tutulan yuzey
+  uzerinde aynen calisir. Temizlik reddedilirse (log: '[AUTO-SURF] cleanup ... refused') yuzey oldugu gibi kullanilir.
+  surface.pmsurf (surfaceLoad / surfaceSave) her geciste ham yuzeyi tasir; kayit dosyasi gecerli kalir.
+- Log: '[AUTO-SURF] ...' satirlari ve '[AUTO-SURF] ozet ...'; calisma kaydinda 'yuzey_mikro' (yalniz temizlenmis gecis
+  kurulduysa: sayilar, en kisa kenar once / sonra, puanlar, tutulan = temiz | ham).
+- GUI: '[AUTO-SURF] ... built again' yeni gecis baslatir (eski ozetler silinir); sonuc ozetinde "CAD mikro kenarlari"
+  satiri ve CAD'de kucuk kenar onarimi onerisi.
+- Test kancasi (yalniz PM_TEST_HOOKS=1 ile okunur): PM_AUTOSURF_FORCE=1 temizlenmis gecisi kotu sayar (ham yuzey yeniden).
+
+Olcum: kullanicinin SSAM-Gen5 cfg'si (/tmp/g5, cfg degismeden; Linux, 2 cekirdek)
+---------------------------------------------------------------------------------
+                                     run0 (v31 Windows)   v31 Linux           v32 Linux
+  sonuc                              basarisiz:CHECK      MESH INVALID        mesh valid, all quality limits met
+  hucre                              371 239              ~371 000            370 394
+  non-ortho max / > 70 derece yuz    93.3 / 78            96.75 / 77          69.18 / 0
+  ters yuz piramidi                  26                   (gecersiz yuz 24)   0
+  sinir disi hucre                   -                    66                  0
+  V_min (mm3)                        2.8e-10              -                   2.2e-3
+  hacim orani azami                  1.6e10 (max-double)  -                   2.2e3
+  orthogonal quality min             -                    -                   0.0029
+  skewness max                       -                    -                   3.780
+  katmansiz duvar yuzu               -                    -                   18 / 38 682 (BL %99.95)
+  gecis                              3                    3                   2 (ham + temiz)
+  sure                               -                    1051 s              660 s
+Temizlik: 20 mikro kenar (10'u kose-kose birlesimi) + 4 kanat noktasi cokertildi, 48 ucgen ve 24 dugum kaldirildi;
+en kisa yuzey kenari 5.6e-5 -> 0.1021 mm. 67 derecenin ustundeki 8 yuzun hicbiri mikro noktalara 48 mm'den yakin degil
+(en kotu 69.18: gercek dar yuzler 30 / 99, (782.4, 67.8, 14.7); v31'in yerel onarimi isliyor).
+Karsilastirma: ayni cfg ile OCC'de iyilestirilmis STEP (FixSmallEdges, /tmp/fable_g5/case_healed) v31 ile tek geciste
+gecerli (258 s, OQ min 0.0247): sinif H tani dogrulandi.
+
+Testler
+-------
+- tests/cpp/surf_repair_tests.cpp: 24 yeni denetim (bolum 5): mikro egri kose-kose birlesimiyle tamamen kalkar, kup
+  ucgenleri aynen geri gelir; secenek verilmezse v31 kurali (kose noktalari birlesmez); kanat bulunur ve kalkar; duzgun
+  yuzeyde sayim bos, temizlik hicbir sey degistirmez. Toplam 55 / 55.
+- tests/test_bl_log.py: [AUTO-SURF] yeni gecis, ozet, uyari metni (temiz / ham).
+
+Bilinen sinirlar
+----------------
+- Temizlik yalniz basarisiz bir gecisten sonra yapilir: mikro kenarli bir model bir gecis (bu modelde ~5 dk) fazla surer.
+  Kalici cozum CAD'de kucuk kenar / kose birlestirme onarimidir (ornegin 0.01 mm tolerans); log ve sonuc ozeti bunu soyler.
+- Kanat noktasi taban kenarinin ucuna tasinir (bu modelde 2.36 mm, kanat boyunca); dugum CAD yuzeyinden cikmaz.
+- Linux / Windows bit esitligi denenmedi (v31 gibi); Windows sonucu ayni gecis sirasini izler.
+- PM_AUTOSURF_FORCE ile zorlanan "temiz gecis kotu" yolunda ham yuzey yeniden kurulur, ardindan v31'in birlesim
+  inceltme gecisleri calisir (en kotu 5 gecis).
+
+v32.1 (2026-12-01) - "Otomatik onarim" asamasi
+=============================================
+- PLANAR ile CHECK arasindaki otomatik onarimlar ([AUTO-BL] katman sirasi kaldirma, yerel onarim; basarisiz gecisten sonra
+  [AUTO-SURF] / birlesim inceltme ile yeniden kurma karari) artik kendi asamasidir: [STAGE] AUTOREPAIR begin / end
+  (end satirinda yerel_onarim=gerekmedi|tutuldu|geri_alindi). Katmansiz agda "atlandi (katman_yok)".
+- GUI asama listesinde "Yuz duzlestirme" ile "Denetim" arasinda "Otomatik onarim" satiri: onarim surerken "calisiyor"
+  gorunur (once hicbir satir calisiyor gorunmuyordu). Eski log'larda bu satir "bekliyor" kalir.
+- Ag degismez: kutu, pah_0p2, swirler v29 referanslari ve SSAM vL bayt bayt ayni. Yalniz log ve kayit (asamalar) degisir.
+- Testler: test_bl_log.py (yeni: test_autorepair_stage_shows_running), test_run_log.py, test_ayar_gui.py asama sirasi.

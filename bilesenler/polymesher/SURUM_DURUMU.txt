@@ -1,0 +1,10 @@
+polyMesher sürüm durumu (MTAG Workbench içinde)
+===============================================
+- polyMesher.exe ............ v32.1 (2026-12-01; [AUTO-SURF] CAD mikro kenar temizliği, [STAGE] AUTOREPAIR aşaması)
+- polymesher_gui.py, pmgui/ . v32.1 (Otomatik onarım aşaması GUI'de)
+- Sürüm notları ............. SURUM_NOTLARI_v31.txt, SURUM_NOTLARI_v32.txt (v32.1 bölümü dahil)
+- C++ kaynağı (polyMesher.cpp, pm_*.hpp) .... v30
+
+DİKKAT: v31–v32.1 C++ değişiklikleri bu depoda henüz yok; exe geliştirme klasöründe (Claude_Mesher_BL)
+derlenmiş olarak alındı. Bu kaynaktan derlenen polyMesher v30 davranışını üretir. v32.1 C++ kaynağı
+eklenince bu dosya kaldırılmalıdır.

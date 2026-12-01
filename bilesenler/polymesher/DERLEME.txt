@@ -21,6 +21,58 @@ cfg anahtarlari (hepsi istege bagli):
                                    duser; katman h1'den incelmez. on: ust katmanlar tek carpanla sikistirilir (h1'den
                                    ince olabilir, son optimizasyonda 1. seviye noktalari dondurulur)
   layerBlendSlope                  duvar boyunca kalinlik degisim siniri (local 0.2, face 0.3)
+  layerJunctionThinning auto|on|off [end 0.65] [passes 1] [factor 0.5] [rings 2]
+                                   varsayilan auto (v31; GUI'de secenek yok). Birlesimlerde (keskin / icbukey kenar, kesisen
+                                   BL cepheleri, dar yarik) yerel BL inceltme: (1) BL gecerlilik turlarinin istegin 'end' katinin
+                                   altina sikistirdigi sutunlar sonlanir, komsular rampayla iner; (2) hacim gecisi iyilestirmesi
+                                   sinirlari saglayan bir hucreyi sinir disina itemez. auto: ilk gecis inceltmesiz; ag yerel
+                                   onarimdan ([AUTO-BL], asagida) sonra hala gecersiz / sinir disiysa ve bozuk hucreler katmanda
+                                   ya da katmana komsuysa ag inceltmeyle bir kez daha uretilir, iyi olan gecis tutulur (gerekirse
+                                   ilk gecis yeniden uretilir). Sinirlari ilk geciste saglayan ag hic degismez (bayt bayt ayni).
+                                   on: ilk gecisten itibaren (eski davranis; passes > 1 geri besleme gecisleri yalniz on ile).
+                                   off: otomatik ikinci gecis yok. PM_JT_DIAG=1: sinir disi yuzler (on ile)
+  [AUTO-BL] (v31, anahtar yok)     yalniz ag aksi halde basarisiz olacaksa (ters donmus katman adimi, gecersiz yuz ya da
+                                   maxNonOrtho / maxSkewness disi hucre) PLANAR'dan sonra calisir; sinirlari saglayan aga
+                                   dokunulmaz (kutu, pah_0p2, swirler bayt bayt ayni):
+                                   1. katman sirasi: optimizasyonun ters cevirdigi adim (son denetimde 'sira_ihlali', ag
+                                      GECERSIZ) birlesimdeki yonunde adimin %10'una geri kaldirilir (ustundeki noktalar birlikte)
+                                   2. yerel onarim (pm_localrepair.hpp): bozuk yuzlerin hucreleri + 1 halka; noktalar 26 yonde
+                                      desen aramasiyla tasinir. Ceza: hedef aci maxNonOrtho - min(2, 0.03 x maxNonOrtho) ustu,
+                                      carpiklik, ters piramit (derinlikle), orthogonal quality < 0.1, yuz duzlemselligi
+                                      min(baslangic, 0.9) alti, yeni kotu ayrisim teti. Kisitlar: katman sirasi, katman noktasi
+                                      basina yer degistirme (1 x sutun yuksekligi, sonlanmis kose iceren yiginda 3 x), sinir
+                                      noktalari sabit; yalniz tek yamali ve yuz normalleri 0.5 derece icinde olan noktalar o
+                                      duzlemde en cok 0.5 x en kisa kenar kayar (duvardan sapma < 0.005 x kenar); periyodik yuzlu
+                                      hucrelerin noktalari sabit. 20000'den (ya da yuzlerin 1/50'sinden) fazla bozuk yuz: yerel
+                                      kusur sayilmaz, denenmez
+                                   3. pay asamasi: bolgede maxNonOrtho - min(3, 0.05 x maxNonOrtho) ustu yuzler icin hedef
+                                      maxNonOrtho - min(8, 0.12 x maxNonOrtho), diger yuzler baslangic + 0.5 dereceyi gecemez;
+                                      bolgenin en kotu acisi 0.5 dereceden fazla dusmezse geri alinir
+                                   Her adim tam denetimle karsilastirilir (goreli sayilar, onceye gore): acik hucre, yuz sirasi,
+                                   ters adim artamaz; 1000 x gecersiz yuz + sinir disi hucre azalmali. Kotu ayrisim teti ve
+                                   cok egri yuz (yalniz raporlanir) ancak iki katini asarsa veto eder. Geri alma kopyasiz
+                                   (tasinan noktalarin eski konumlari).
+                                   4. sonra gerekirse otomatik layerJunctionThinning gecisi (yukarida; 5 milyon hucre ustu
+                                      otomatik yapilmaz, logda yazar; esitlikte inceltmesiz ag tutulur)
+                                   Logda '[AUTO-BL] ...' satirlari ve '[AUTO-BL] ozet ...'; kayitta 'otomatik_bl'.
+                                   SSAM-Gen5 (3 katman, anahtarsiz): MESH INVALID (sira ihlali 21, >70 derece 52 yuz) ->
+                                   mesh valid, all quality limits met; ayrinti SURUM_NOTLARI_v31.txt.
+                                   PM_BAD_DIAG=1: onarimdan sonra kalan bozuk yuzler; PM_ORDER_DIAG=1: asama basina sira ihlali.
+                                   Test kancasi (yalniz PM_TEST_HOOKS=1 ile okunur): PM_AUTOBL_FORCE=2 / 3 ikinci gecisi zorlar.
+  [AUTO-SURF] (v32, anahtar yok)   CAD mikro kenarlari: REGIONS her kosuda yuzey aginda mikro kenar (|e| <= 1e-3 x minSize ya da
+                                   |e| <= 1e-2 x minSize ve 1e-3 x ucgenlerinin en uzun kenari) ve 'kanat' (bir kenarin iki ucgeninin
+                                   tepeleri 1e-2 x minSize'dan yakin, arka arkaya) sayar; bulursa logda 'CAD micro features: ...'
+                                   (yalniz log). Ilk gecis (yerel onarimdan sonra) basarisizsa ve mikro kenar / kanat varsa ag bir kez
+                                   daha uretilir: REGIONS'ta mikro kenarlar cokertilir (tek ag kenarli mikro CAD egrisinin iki kose
+                                   noktasi birlesir), kanat noktalari taban kenarina cokertilir; sonra v31'in bozuk ucgen onarimi.
+                                   Temiz gecis puanla ham gecisle karsilastirilir, kotuyse ham yuzey yeniden; ardindan [AUTO-BL]
+                                   birlesim inceltme gecisi aynen. Sinirlari saglayan ag / mikro kenarsiz yuzey: bayt bayt ayni.
+                                   Logda '[AUTO-SURF] ...', '[AUTO-SURF] ozet ...'; kayitta 'yuzey_mikro'. Kullanicinin SSAM-Gen5
+                                   cfg'si: basarisiz:CHECK (93.3 derece, 26 ters piramit) -> mesh valid (69.18); SURUM_NOTLARI_v32.txt.
+                                   Test kancasi (yalniz PM_TEST_HOOKS=1 ile): PM_AUTOSURF_FORCE=1 temiz gecisi kotu sayar.
+  Tekrarli noktali yuz (v31)       kisa kenar / kucuk yuz cokertmesi ve BL birlesimi a-b-a sivri uclarini siler (onceden yalniz
+                                   ardisik tekrarlar siliniyordu; CRM'de 'a b c b' yuzleri); CHECK tekrarli noktali yuzu sayar
+                                   ([TOPOCHECK] tekrarli_nokta_yuz=N), N > 0 ise ag gecersiz.
   faceTetPolish on|off             varsayilan on; off: parcacik takibi yoksa sure kazandirir
   faceTetGate tolerant|strict|repair   varsayilan tolerant (v28). strict (v29): hacim gecisi iyilestirmesi (POLYQUALITY)
                                    kotu ayrisim tetli (face-tet) yeni yuz uretmez (pah setinde 13/0/9 -> 0/0/0; swirler'de hacim

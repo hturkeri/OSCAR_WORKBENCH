@@ -1,0 +1,80 @@
+polyMesher v31 - otomatik BL onarimi [AUTO-BL] (2026-11-30)
+=============================================================
+
+Varsayilan cikti v30 ile bayt bayt ayni: sinirlari saglayan aga hicbir yeni adim dokunmaz (kutu, pah 0.2 mm, swirler:
+outCase/constant/polyMesh ve out.msh ayni; logda [AUTO-BL] satiri yok). Yeni adimlar yalniz ag aksi halde basarisiz
+olacaksa calisir ve kullanicidan parametre istemez.
+
+Neden
+-----
+SSAM-Gen5 (3 katman) anahtarsiz cfg ile MESH INVALID veriyordu. Iki ayri kok neden:
+1. Katman sirasi: POLYQUALITY'de katman noktalarini da tasiyan optimizasyon her turdan sonra sutunlari denetler, ama
+   4 turun sonuncusundan sonra denetim yoktu. Son turun ters cevirdigi 7 katman adimi (son olcumde sira_ihlali=21)
+   agi GECERSIZ yapiyordu. (layerJunctionThinning on ile de 6 kaliyordu.)
+2. Birlesimlerde (bicak gibi keskin kenar / govde-kanat koku, sonlanan sutunun kama yigini, icbukey kosede yakinsayan
+   ince sutunlar, kalinlik rampasi) 52 yuz > 70 derece. Kok, tet cekirdegi BL ustunu saran tek bir dual hucre ya da cok
+   ince sutunlar arasi yan yuzler; global optimizasyon cezasi bu birkac yuzu cozemiyor, global yeniden aglama
+   (layerJunctionThinning geri besleme gecisleri) bozuk yuzleri baska yere tasiyordu.
+
+Yeni (anahtar yok, otomatik)
+----------------------------
+- [AUTO-BL] katman sirasi: ters donmus adim, birlesimdeki yonunde adimin %10'una geri kaldirilir (ustundeki noktalar
+  birlikte). PLANAR'dan sonra, yalniz son denetim aksi halde basarisizsa.
+- [AUTO-BL] yerel onarim (yeni pm_localrepair.hpp): bozuk yuzlerin hucreleri + 1 halka; 26 yonlu desen aramasi.
+  Ceza: hedef aci (maxNonOrtho - min(2, 0.03 maxNonOrtho)) ustu, carpiklik, ters piramit (derinlikle egimli), orthogonal
+  quality < 0.1, yuz duzlemselligi min(baslangic, 0.9) alti, yeni kotu ayrisim teti. Kisitlar: katman sirasi, katman
+  noktasi basina yer degistirme siniri, sinir noktalari sabit (yalniz duzlemsel komsulukta, en cok 0.5 x en kisa kenar
+  kayar), periyodik yuzlu hucreler sabit. Pay asamasi: bolgede sinira yakin yuzler daha alt hedefe indirilir, iyi yuzler
+  0.5 dereceden fazla kotulesmez; en kotu aci 0.5 dereceden fazla dusmezse geri alinir. Her adim tam denetimle
+  karsilastirilir (onceye gore: acik hucre, yuz sirasi, ters adim artamaz; gecersiz yuz / sinir disi hucre azalmali);
+  kotu ayrisim teti ve cok egri yuz yalniz iki katini asarsa veto eder (son denetimde hata sayilmazlar).
+- layerJunctionThinning auto (yeni varsayilan): yerel onarimdan sonra hala basarisiz ve bozuk hucreler katmanda /
+  katmana komsu ise ag birlesim inceltmesiyle bir kez daha uretilir; kesin daha iyiyse tutulur, degilse ilk gecis yeniden
+  uretilir (5 milyon hucre ustunde otomatik degil, logda yazar). on: eski davranis (ilk gecisten), off: ikinci gecis yok.
+  Eski cfg'ler ('on' / 'off') aynen okunur.
+- Tekrarli noktali yuz (CRM analizinden): nokta birlestirmeleri a-b-a sivri uclarini da siler (pmd::despikeLoop:
+  collapseTinyBadFaces, BL birlesimi, eski yontem); CHECK tekrarli noktali yuzleri sayar ([TOPOCHECK]
+  tekrarli_nokta_yuz=N), N > 0 ise ag gecersiz.
+- GUI: BL Gelismis'teki "Keskin / icbukey birlesimlerde yerel inceltme" kutusu kaldirildi (karar arka uçta). Kutusu
+  isaretli eski projeler hatasiz acilir; anahtar okunurken atilir, cfg'ye yazilmaz. Sonuc ozetinde "otomatik BL
+  onarimi" satiri ([AUTO-BL] ozet), ikinci gecis baslayinca eski ozetler silinir.
+- Log: '[AUTO-BL] ...' satirlari, '[AUTO-BL] ozet ...'; calisma kaydinda 'otomatik_bl' (yalniz bir sey yapildiysa).
+
+Olcum: SSAM-Gen5, 3 katman, anahtarsiz cfg (vI -> vL)
+-----------------------------------------------------
+                                     vI (v30)        vL (v31)
+  sonuc                              MESH INVALID    mesh valid, all quality limits met
+  hucre                              288 949         288 949
+  non-ortho max / > 70 derece yuz    84.16 / 52      69.90 / 0
+  sira ihlali (katman adimi)         21              0
+  sinir disi hucre                   66              0
+  skewness max                       3.731           3.715
+  orthogonal quality min             0.0068          0.0172
+  OQ < 0.10 hucre                    165             123
+  negatif hacim / piramit            0 / 0           0 / 0
+  yuz duzlemselligi min              0.446           0.529
+  kotu ayrisim teti (yalniz rapor)   808             1047
+  katmansiz duvar yuzu               12 / 25554      12 / 25554 (BL %99.95)
+  sure                               146.8 s         216.0 s (yerel onarim 80 s)
+Eski bozuk bolgelerde en kotu aci (vI -> vL): (777.7, +96.5) 72.0 -> 63.5; (305.7, 96.6) 80.6 -> 62.2;
+(783.8, 67.7, 14.5) 80.0 -> 64.5. Kalan 69.x yuzler (ornegin 996.9, +-146.9) v30'da da vardi; global optimizasyonun
+sinira yakin biraktigi yuzler, onarim bolgesinin disinda. Yuz sayisi > 68 derece: 88 -> 24 (yaklasik olcu).
+
+Stres testi: kutu_silindir, maxNonOrtho 22: 4762 bozuk yuz, 108 ters adim -> mesh valid, all quality limits met
+(yerel onarim tek basina; pay asamasi 2000 yuzden fazla oldugu icin denenmez).
+
+Testler
+-------
+- tests/cpp/localrepair_tests.cpp (yeni, 32 denetim): yuz geometrisi, duzenli agda hicbir nokta oynamaz, bozuk agin
+  onarimi, belirlenimcilik, sinir noktalari, bolge disi nokta, sira kisiti, yer degistirme siniri, duzlemde kayma,
+  tutma kurali (goreli sayilar, tet / egri yuz yalniz iki katinda veto), olcu = denetci formulleri.
+- tests/cpp/dual_tests.cpp: despikeLoop (5 denetim).
+- tests/test_bl_log.py: [AUTO-BL] ikinci gecis ozetleri siler, ozet uyarisi; eski projenin junctionThinning anahtari
+  atilir.
+
+Bilinen sinirlar
+----------------
+- Kayan sinir noktalari CAD'e yeniden izdusurulmez (Gmsh modeli BL birlesiminden sonra bosaltilir); kayma yalniz
+  yuz normalleri 0.5 derece icinde olan duzlemsel komsulukta ve 0.5 x kenar ile sinirli (sapma < 0.005 x kenar).
+- Onarilan agin Linux / Windows bit esitligi denenmedi (karar yolunda acos yok; hedef acinin kosinusu bir kez hesaplanir).
+- 'PLANAR' ozeti onarimdan onceki olcumdur (logda belirtilir).

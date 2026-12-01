@@ -14,6 +14,8 @@ State keys (``state["layers"]``), all persisted in the project file:
   offsetCorrection  - layerOffsetCorrection on|off
   termination       - layerTermination full|stair
   blRecord          - True: BL record written (backend default path), False: ``blRecord off``
+  (junctionThinning - removed in v31: the backend thins / ends the layers at failing junctions automatically
+                      (layerJunctionThinning auto); an old project's key is dropped on load, never written)
 
 Backend keywords and defaults were checked against ``readConfig`` in polyMesher.cpp."""
 
@@ -44,6 +46,7 @@ def normalize_layers(loaded):
     out["zones"] = []
     loaded = dict(loaded or {})
     out.update(loaded)
+    out.pop("junctionThinning", None)  # v31: automatic in the backend, no GUI setting any more
     if "mode" not in loaded:
         out["mode"] = _OLD_TO_MODE.get(loaded.get("method", "smooth-transition"), "transition")
     if out["mode"] not in MODES:
