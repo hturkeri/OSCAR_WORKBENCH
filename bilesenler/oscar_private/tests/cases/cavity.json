@@ -1,0 +1,11 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [64, 64, 1], "min": [0, 0, 0], "max": [1, 1, 0.01],
+          "faces": {"xmin": "walls", "xmax": "walls", "ymin": "walls", "ymax": "lid", "zmin": "frontBack", "zmax": "frontBack"},
+          "types": {"walls": "wall", "lid": "wall", "frontBack": "empty"}},
+ "fluid": {"rho": 1.0, "mu": 0.01},
+ "boundaries": {"lid": {"type": "wall", "wall_velocity": [1, 0, 0]}, "walls": {"type": "wall"}},
+ "numerics": {"convection": "linearUpwind", "relax": {"U": 0.7, "p": 0.3}},
+ "control": {"iterations": 3000, "tolerance": {"U": 1e-6, "p": 1e-6}, "log_interval": 200},
+ "output": {"dir": "out_cavity"}
+}

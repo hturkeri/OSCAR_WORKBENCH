@@ -1,0 +1,86 @@
+{
+ "converged": true,
+ "elapsed_s": 9.444380285,
+ "energy": false,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "inlet_mass_flow": 0.01225,
+  "mass_imbalance": 2.01921812604e-13,
+  "mass_imbalance_rel": 1.64834132738e-11,
+  "p_inlet_avg": 65.6432476249,
+  "p_outlet_avg": 0,
+  "pressure_drop": 65.6432476249
+ },
+ "iterations": 375,
+ "mesh": {
+  "cells": 12000,
+  "faces": 48620,
+  "max_non_orthogonality_deg": 0,
+  "max_skewness": 1.06581416011e-12,
+  "min_volume": 1e-06,
+  "points": 25242,
+  "volume": 0.012
+ },
+ "patches": [
+  {
+   "U_avg": [10, 0, 0],
+   "area": 0.001,
+   "faces": 20,
+   "force": [0, 0, 0],
+   "mass_flow": -0.01225,
+   "name": "inlet",
+   "p_avg": 65.6432476249,
+   "type": "velocity-inlet"
+  },
+  {
+   "U_avg": [10.0001389004, 5.52231267179e-08, 0],
+   "area": 0.001,
+   "faces": 20,
+   "force": [0, 0, 0],
+   "mass_flow": 0.0122500000002,
+   "name": "outlet",
+   "p_avg": 0,
+   "type": "pressure"
+  },
+  {
+   "U_avg": [0, 0, 0],
+   "area": 0.24,
+   "faces": 1200,
+   "force": [0.0644761857687, 3.91854410222e-09, 0],
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 32.0054463966,
+   "type": "wall/adiabatic",
+   "yplus_avg": 78.8788372121,
+   "yplus_max": 84.9251388619
+  },
+  {
+   "U_avg": [0, 0, 0],
+   "area": 0,
+   "faces": 24000,
+   "force": [0, 0, 0],
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "Ux": 3.72570811823e-08,
+  "Uy": 9.98649938533e-07,
+  "Uz": 0,
+  "continuity": 2.01792396467e-10,
+  "k": 2.41779017983e-08,
+  "omega": 1.61529393536e-09,
+  "p": 1.86237831004e-08
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "k-omega-sst",
+ "warnings": []
+}

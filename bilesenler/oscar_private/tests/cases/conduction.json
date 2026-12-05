@@ -1,0 +1,14 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [50, 4, 1], "min": [0, 0, 0], "max": [0.5, 0.04, 0.01],
+          "faces": {"xmin": "hot", "xmax": "cold", "ymin": "side", "ymax": "side", "zmin": "fb", "zmax": "fb"},
+          "types": {"hot": "wall", "cold": "wall", "side": "wall", "fb": "empty"}},
+ "physics": {"flow": false, "energy": true, "heat_source": 20000},
+ "fluid": {"rho": 7800, "mu": 1, "cp": 500, "k": 10},
+ "boundaries": {"hot": {"type": "wall", "thermal": "heat-flux", "heat_flux": 1000},
+                "cold": {"type": "wall", "thermal": "temperature", "wall_temperature": 300},
+                "side": {"type": "wall", "thermal": "adiabatic"}},
+ "initial": {"temperature": 300},
+ "control": {"iterations": 20, "tolerance": {"T": 1e-10}},
+ "output": {"dir": "out_conduction"}
+}

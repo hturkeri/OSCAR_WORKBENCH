@@ -1,0 +1,97 @@
+{
+ "converged": true,
+ "elapsed_s": 2.609697809,
+ "energy": true,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "heat_imbalance": 6.41999804429e-07,
+  "heat_source_total": 0,
+  "inlet_mass_flow": 0.001,
+  "mass_imbalance": -3.05745012641e-15,
+  "mass_imbalance_rel": -3.05745012641e-12,
+  "p_inlet_avg": 48.6711357803,
+  "p_outlet_avg": 0,
+  "pressure_drop": 48.6711357803
+ },
+ "iterations": 166,
+ "mesh": {
+  "cells": 10240,
+  "faces": 41312,
+  "max_non_orthogonality_deg": 0,
+  "max_skewness": 4.26325731806e-13,
+  "min_volume": 3.90625e-07,
+  "points": 21186,
+  "volume": 0.004
+ },
+ "patches": [
+  {
+   "T_avg_area": 300,
+   "T_avg_mass": 300,
+   "U_avg": [1, 0, 0],
+   "area": 0.001,
+   "faces": 32,
+   "force": [0, 0, 0],
+   "heat_rate": 298.93722848,
+   "mass_flow": -0.001,
+   "name": "inlet",
+   "p_avg": 48.6711357803,
+   "type": "velocity-inlet"
+  },
+  {
+   "T_avg_area": 396.402847137,
+   "T_avg_mass": 395.60265427,
+   "U_avg": [0.999999999989, -2.38683902831e-09, 0],
+   "area": 0.001,
+   "faces": 32,
+   "force": [0, 0, 0],
+   "heat_rate": -395.602654269,
+   "mass_flow": 0.000999999999997,
+   "name": "outlet",
+   "p_avg": 0,
+   "type": "pressure"
+  },
+  {
+   "T_avg_area": 400,
+   "T_avg_mass": 400,
+   "U_avg": [0, 0, 0],
+   "area": 0.08,
+   "faces": 640,
+   "force": [0.0485281497843, 8.66665015679e-11, 0],
+   "heat_rate": 96.6654264304,
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 23.9619730958,
+   "type": "wall/temperature"
+  },
+  {
+   "T_avg_area": 0,
+   "T_avg_mass": 0,
+   "U_avg": [0, 0, 0],
+   "area": 0,
+   "faces": 20480,
+   "force": [0, 0, 0],
+   "heat_rate": 0,
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "T": 9.47417932345e-10,
+  "Ux": 5.33695458167e-09,
+  "Uy": 2.58934104091e-08,
+  "Uz": 0,
+  "continuity": 1.4576212149e-09,
+  "p": 1.20461206377e-09
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "laminar",
+ "warnings": []
+}

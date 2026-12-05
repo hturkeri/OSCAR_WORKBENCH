@@ -1,0 +1,16 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [300, 80, 1], "min": [0, 0, 0], "max": [12.0, 0.05, 0.01], "grading": [1, 469.393, 1],
+          "faces": {"xmin": "inlet", "xmax": "outlet", "ymin": "walls", "ymax": "sym", "zmin": "frontBack", "zmax": "frontBack"},
+          "types": {"walls": "wall", "frontBack": "empty", "sym": "symmetry"}},
+ "physics": {"flow": true, "energy": false, "turbulence": "k-omega-sst"},
+ "turbulence": {"intensity": 0.05, "length_scale": 0.007, "omega_wall": "menter"},
+ "fluid": {"rho": 1.225, "mu": 1.7894e-05},
+ "boundaries": {"inlet": {"type": "velocity-inlet", "velocity_magnitude": 10.0},
+                "outlet": {"type": "pressure-outlet", "pressure": 0},
+                "walls": {"type": "wall"}, "sym": {"type": "symmetry"}},
+ "initial": {"velocity": [10, 0, 0]},
+ "numerics": {"convection": "linearUpwind", "relax": {"U": 0.7, "p": 0.3, "turbulence": 0.8}},
+ "control": {"iterations": 8000, "tolerance": {"U": 1e-6, "p": 1e-5, "turbulence": 1e-6}, "log_interval": 200},
+ "output": {"dir": "out_turb_channel_resolved"}
+}
