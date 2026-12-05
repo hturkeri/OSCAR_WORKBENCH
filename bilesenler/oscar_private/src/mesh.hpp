@@ -47,6 +47,10 @@ public:
     std::vector<scalar> w;       // iç yüz enterpolasyon ağırlığı (sahip için)
     std::vector<scalar> deltaCoeff;  // 1/(n·d) (iç ve sınır)
     std::vector<Vec3> corrVec;       // aşırı gevşetilmiş non-ortogonal düzeltme vektörü n - d/(n·d) (iç yüzler)
+    // iç yüz çarpıklık vektörü k = Cf - x_i,  x_i = C_O + (1-w) d: doğrusal enterpolasyonun değerlendirildiği P-N
+    // doğrusu üzerindeki nokta (yüz düzlemi üzerinde). Yüz merkezindeki değer = enterpole değer + k·(∇φ)_f.
+    // Sayısal gürültü düzeyindeki (|k| <= 1e-8 |d|) vektörler tam sıfırlanır (dik/düzgün ağlarda sonuç bitbit aynı).
+    std::vector<Vec3> skewVec;
     std::vector<scalar> wallDist;    // sınır yüzü: n·d (hücre merkezinden normal uzaklık)
     std::vector<std::vector<label>> cellFaces;   // hücre -> yüzler
 
@@ -72,6 +76,8 @@ Mesh readPolyMesh(const std::string& path);
 void writePolyMesh(const Mesh& m, const std::string& dir);
 // Kartezyen kutu ağı (doğrulama vakaları için): {"n":[nx,ny,nz],"min":[..],"max":[..],"grading":[..],
 //   "faces":{"xmin":"inlet",...},"types":{"wall":"wall","frontBack":"empty"}}
+// İsteğe bağlı doğrulama çarpıtmaları: "skew" (sinüs, bkz. mesh.cpp) ya da "zigzag" (derece; y-çizgileri x boyunca
+// 2 hücre periyotlu zikzak). İkisi birlikte verilemez.
 Mesh makeBoxMesh(const Json& spec);
 
 }  // namespace oscar

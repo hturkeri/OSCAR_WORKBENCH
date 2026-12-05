@@ -1,3 +1,4 @@
+# KULLANIM DIŞI: OSCAR Private artık FoamStudio kopyasını (bilesenler/oscar_private/GUI) kullanır; bu modül yalnız geriye dönük uyumluluk/testler için durur.
 """OSCAR Private sonuç görüntüleyicisinin Qt'siz VERİ katmanı (İP-7).
 
 `summary.json` (oscar-private-result/1), `residuals.csv` ve VTK XML dosyalarının başlıklarını okur; özet/yama tablosu

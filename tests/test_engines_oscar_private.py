@@ -478,7 +478,12 @@ def test_setup_type_inference_from_names_hints_and_foam_types(tmp_path):
     assert b["outlet"]["type"] == "pressure-outlet"
     assert b["walls"]["type"] == "wall" and b["frontBack"]["type"] == "empty"          # foam 'empty' -> empty
     assert case["schema"] == opc.CASE_SCHEMA and case["mesh"] == {"type": "polyMesh", "path": "constant/polyMesh", "scale": 1.0}
-    assert case["output"] == {"dir": "results", "vtu": True}
+    assert case["output"]["dir"] == "results" and case["output"]["vtu"] is True and case["output"]["foam"]["enabled"] is True
+    # İP-F4: Kurulum FoamStudio vakası yazar (OSCAR ile aynı dosyalar) + case.json; model hücre ayarına çevrildi (eski 'case')
+    cd = Path(res.outputs["case_dir"])
+    for f in ("foamstudio.json", "0/U", "0/p", "system/controlDict", "case.json"):
+        assert (cd / f).is_file(), f
+    assert res.outputs["model"] == str(cd / "foamstudio.json")
     assert res.outputs["solver"] == "oscar_private" and res.outputs["cells"] == 4
     assert {x["name"]: x["zone"] for x in res.outputs["boundaries"]} == {"inlet": "inlet", "outlet": "outlet", "walls": "wall",
                                                                           "frontBack": "empty"}
@@ -553,32 +558,30 @@ def test_setup_from_upstream_setup_inherits_base_case(tmp_path):
 
 # =============================================================================================== 8) Kurulum: eksik sınır koşulu
 def test_setup_missing_boundary_condition_errors(tmp_path):
+    """İP-F4: sınır koşulları FoamStudio kurallarıyla tamamlanır (tanımsız yama -> ad/ağ tipinden tahmin, değer -> FoamStudio
+    varsayılanı); OSCAR Private'ın desteklemediği seçenekler FoamStudio alan yoluyla EngineError."""
     exe = stub_exe(tmp_path)
-    # (a) tipi belirlenemeyen yama
+    # (a) tipi belirlenemeyen yama: FoamStudio gibi duvar
     m = mesh_cell(tmp_path, PATCHES + [("xyz", "patch", 4)], name="m_a")
     eng, ctx, res = run_setup(tmp_path, m, exe, case=default_bc(), wd="s_a")
-    assert not res.ok and res.message.startswith("Eksik sınır koşulu: ")
-    assert "yama 'xyz'" in res.message and "sınır tipi belirlenemedi" in res.message
-    assert not (Path(ctx.workdir) / "case" / "case.json").exists()          # yarım vaka bırakılmadı
-    msgs = eng.validate(ctx)
-    assert any(x.startswith("Eksik sınır koşulu: ") and "'xyz'" in x for x in msgs)
-    # (b) giriş hızı tanımsız
+    assert res.ok, res.message
+    assert written_case(res)["boundaries"]["xyz"]["type"] == "wall"
+    # (b) giriş hızı tanımsız (eski ayar): FoamStudio varsayılanı + çeviri notu
     _e, ctx_b, res_b = run_setup(tmp_path, mesh_cell(tmp_path, name="m_b"), exe, case={}, wd="s_b")
-    assert not res_b.ok and "Eksik sınır koşulu: giriş 'inlet': hız tanımlı değil" in res_b.message
-    assert "boundaries.inlet.velocity" in res_b.message
-    # (c) kütle debili giriş, debi tanımsız
-    _e, _c2, res_c = run_setup(tmp_path, mesh_cell(tmp_path, name="m_c"), exe, wd="s_c",
-                               case={"boundaries": {"inlet": {"type": "mass-flow-inlet"}}})
-    assert not res_c.ok and "kütle debisi tanımlı değil" in res_c.message
-    # (d) desteklenmeyen yama tipi
+    assert res_b.ok and written_case(res_b)["boundaries"]["inlet"]["velocity_magnitude"] == 1.0
+    assert any("giriş hızı tanımsızdı" in x for x in ctx_b.lines)
+    # (c) desteklenmeyen yama tipi -> hata (FoamStudio alan yolu ile)
     m_d = mesh_cell(tmp_path, PATCHES + [("per1", "cyclic", 4)], name="m_d")
-    _e, _c3, res_d = run_setup(tmp_path, m_d, exe, case=default_bc(), wd="s_d")
-    assert not res_d.ok and "cyclic tipi OSCAR Private'ta desteklenmiyor" in res_d.message
-    # (e) birden çok eksik: hepsi tek iletide
-    m_e = mesh_cell(tmp_path, PATCHES + [("q1", "patch", 4), ("q2", "patch", 4)], name="m_e")
-    _e, _c4, res_e = run_setup(tmp_path, m_e, exe, case=default_bc(), wd="s_e")
-    assert "'q1'" in res_e.message and "'q2'" in res_e.message
-    # (f) çözüm param ile tamamlanır -> hata gider
+    _e, c3, res_d = run_setup(tmp_path, m_d, exe, case=default_bc(), wd="s_d")
+    assert not res_d.ok and "desteklemiyor" in res_d.message and "per1" in res_d.message
+    assert not (Path(c3.workdir) / "case" / "case.json").exists()          # yarım vaka (case.json) bırakılmadı
+    # (d) desteklenmeyen FoamStudio modeli: k-epsilon, zamana bağlı -> hepsi tek iletide, alan yollarıyla
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup",
+                     settings={"model": {"general": {"time": "transient"}, "models": {"viscous": {"model": "k-epsilon"}}}})
+    ctx_e = make_ctx(cell, tmp_path / "s_e", inputs=[mesh_cell(tmp_path, name="m_e")], tool_settings=tsettings(exe))
+    res_e = OscarPrivateSetupEngine().update(ctx_e)
+    assert not res_e.ok and "general.time" in res_e.message and "models.viscous.model" in res_e.message
+    # (e) parametre ile değer verilir
     _e, _c5, res_f = run_setup(tmp_path, mesh_cell(tmp_path, name="m_f"), exe, case={}, wd="s_f",
                                params={"boundaries.inlet.velocity": 1.5})
     assert res_f.ok and written_case(res_f)["boundaries"]["inlet"]["velocity_magnitude"] == 1.5
@@ -602,6 +605,7 @@ def test_setup_error_paths_no_mesh_no_exe_and_check_failure(tmp_path):
 
 # =============================================================================================== 9) Kurulum: parametre uygulama
 def test_setup_parameters_listed_and_applied_roundtrip(tmp_path):
+    """İP-F4: parametreler OSCAR Kurulum ile aynı (FoamStudio model yolları); eski Private anahtarları da uygulanır."""
     exe = stub_exe(tmp_path)
     patches = [("inlet", "patch", 4), ("outlet", "patch", 4), ("hot", "wall", 4), ("flux", "wall", 4), ("sym1", "patch", 4)]
     case = {"boundaries": {"inlet": {"velocity_magnitude": 2.0, "temperature": 310.0},
@@ -612,30 +616,29 @@ def test_setup_parameters_listed_and_applied_roundtrip(tmp_path):
     assert res.ok, res.message
     recs = {r["key"]: r for r in eng.available_parameters(ctx)}
     for k in ("boundaries.inlet.velocity", "boundaries.inlet.temperature", "boundaries.outlet.pressure",
-              "boundaries.hot.wall_temperature", "boundaries.flux.heat_flux", "fluid.rho", "fluid.mu", "fluid.cp", "fluid.k",
-              "run.iterations"):
+              "boundaries.hot.wall_temperature", "run.iterations"):
         assert k in recs, k
         assert recs[k]["direction"] == "input"
     assert recs["boundaries.inlet.velocity"]["value"] == 2.0 and recs["boundaries.hot.wall_temperature"]["value"] == 400.0
-    assert recs["boundaries.flux.heat_flux"]["unit"] == "W/m2" and recs["run.iterations"]["value"] == 500
+    assert recs["run.iterations"]["value"] == 200                       # FoamStudio varsayılanı
     # Her kayıt anahtarı verilen değeri vakada gerçekten değiştirmeli (anahtar ↔ uygulama sözleşmesi)
-    where = {"velocity": ("velocity_magnitude",), "temperature": ("temperature",), "pressure": ("pressure",),
-             "wall_temperature": ("wall_temperature",), "heat_flux": ("heat_flux",), "mass_flow": ("mass_flow",)}
+    where = {"velocity": "velocity_magnitude", "temperature": "temperature", "pressure": "pressure",
+             "wall_temperature": "wall_temperature"}          # turb_intensity: laminer vakada çözücüye gitmez
     params = {k: (r["value"] or 0.0) + 11.0 for k, r in recs.items()}
-    _e, _c, res2 = run_setup(tmp_path, m, exe, case=case, params=params, wd="setup2")
+    params.update({"fluid.rho": 2.5, "boundaries.flux.heat_flux": 77.0})            # eski Private anahtarları
+    cell2 = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": case})
+    ctx2 = make_ctx(cell2, tmp_path / "setup2", inputs=[m], params=params, tool_settings=tsettings(exe))
+    res2 = OscarPrivateSetupEngine().update(ctx2)
     assert res2.ok, res2.message
     out = written_case(res2)
     for k, v in params.items():
-        if k.startswith("boundaries."):
+        if k.startswith("boundaries.") and k.split(".")[2] in where:
             _b, n, fld = k.split(".")
-            assert out["boundaries"][n][where[fld][0]] == pytest.approx(v), k
-        elif k.startswith("fluid."):
-            assert out["fluid"][k.split(".")[1]] == pytest.approx(v), k
-        else:
-            assert out["control"]["iterations"] == int(round(v))
-    assert out["control"]["iterations"] == 511
-    # çıkış metrikleri kurulumdaki iterasyonu yansıtır
-    assert res2.outputs["metrics"]["iterations_set"] == 511.0
+            assert out["boundaries"][n][where[fld]] == pytest.approx(v), k
+    assert out["control"]["iterations"] == 211 and res2.outputs["metrics"]["iterations_set"] == 211.0
+    assert out["fluid"]["rho"] == 2.5 and out["boundaries"]["flux"]["heat_flux"] == 77.0
+    # çevrilmiş model hücre ayarında (bir kerelik); parametre değerleri ayara yazılmaz
+    assert ctx2.cell.settings["model"]["boundaries"][0]["vel_mag"] == 2.0
 
 
 def test_setup_param_edge_cases_warn_and_do_not_corrupt(tmp_path):
@@ -1016,6 +1019,18 @@ def test_real_binary_end_to_end_setup_solution_results(tmp_path, op_env):
     for k in ("result_vtu", "boundary_vtp", "residuals_csv", "summary"):
         assert Path(r.outputs[k]).is_file() and Path(r.outputs[k]).stat().st_size > 0, k
     assert not stop_leftovers(Path(r.outputs["case_dir"]))
+    # İP-F4: FoamStudio'nun sonuçları görebileceği dosyalar (vaka kökünde <N>/ alanları, kalıntı geçmişi, .foam, raporlar)
+    cd = Path(r.outputs["case_dir"])
+    n = int(m["iterations_done"])
+    assert r.outputs["latest_time"] == str(n) and (cd / str(n) / "U").is_file() and (cd / str(n) / "p").is_file()
+    hist = json.loads((cd / "foamstudio_residuals.json").read_text(encoding="utf-8"))
+    assert len(hist) == n and hist[-1]["i"] == n and "continuity" in hist[-1]["r"] and "x-velocity" in hist[-1]["r"]
+    assert json.loads((cd / "foamstudio.json").read_text(encoding="utf-8"))["iteration_count"] == n
+    assert Path(r.outputs["foam_file"]) == cd / "case.foam" and (cd / "case.foam").is_file()
+    oc = json.loads((cd / "case.json").read_text(encoding="utf-8"))["output"]["foam"]
+    assert oc["enabled"] is True and Path(oc["case_dir"]) == cd.resolve()
+    for fo in ("p_inlet", "mdot_inlet", "p_outlet"):                       # FoamStudio otomatik raporları (İP-F2)
+        assert (cd / "postProcessing" / fo / "0" / "surfaceFieldValue.dat").is_file(), fo
     # --- Sonuçlar
     scell.outputs = r.outputs
     rcell = make_cell("A5", C.RESULTS, "oscar_private_results")
@@ -1023,6 +1038,8 @@ def test_real_binary_end_to_end_setup_solution_results(tmp_path, op_env):
     assert rres.ok, rres.message
     for k in ("pressure_drop", "iterations_done", "inlet_mass_flow"):
         assert rres.out_params[k] == pytest.approx(m[k])
+    # postProcessing raporu (FoamStudio kuralı: mdot içeri +, hacimsel debi x rho) summary ile tutarlı
+    assert rres.out_params["mdot_inlet"] == pytest.approx(m["inlet_mass_flow"], rel=1e-3)
     assert Path(rres.outputs["report_csv"]).is_file()
     # iterasyon üst sınırı Çözüm parametresiyle düşürülür
     scell2 = make_cell("A4", C.SOLUTION, "oscar_private_solution")
@@ -1033,22 +1050,31 @@ def test_real_binary_end_to_end_setup_solution_results(tmp_path, op_env):
 
 def test_real_binary_setup_errors_and_check(tmp_path, op_env):
     st = tsettings()
-    # gerçek ikili: hız tanımsız -> Workbench ön denetimi; tipi bilinmeyen yama -> Eksik sınır koşulu
     mesh = box_mesh(tmp_path, op_env, n=(4, 2, 1))
-    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": {}})
+    # desteklenmeyen FoamStudio seçeneği -> Workbench ön denetimi (alan yolu)
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"model": {"models": {"species": "fgm"}}})
     res = OscarPrivateSetupEngine().update(make_ctx(cell, tmp_path / "s1", inputs=[mesh], tool_settings=st))
-    assert not res.ok and "hız tanımlı değil" in res.message
+    assert not res.ok and "models.species" in res.message
     # Workbench'in yazdığı vakayı çözücü kendisi de kabul eder (uyarısız): sözleşme uyumu
     cell2 = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": REAL_CASE})
     ok = OscarPrivateSetupEngine().update(make_ctx(cell2, tmp_path / "s2", inputs=[mesh], tool_settings=st))
     assert ok.ok, ok.message
     r = subprocess.run([str(op_env), ok.outputs["case_file"], "--check"], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and "UYARI" not in r.stdout and "KONTROL TAMAM" in r.stdout, r.stdout
-    assert not [w for w in r.stdout.splitlines() if "bilinmeyen anahtar" in w]
-    # bozuk sözleşme dışı anahtar -> çözücü ön denetimi hatayı yakalar ve Workbench iletir
-    bad = dict(REAL_CASE, physics={"turbulence": "xyz"})
-    cell3 = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": bad})
-    res3 = OscarPrivateSetupEngine().update(make_ctx(cell3, tmp_path / "s3", inputs=[mesh], tool_settings=st))
+    assert r.returncode == 0 and "KONTROL TAMAM" in r.stdout and "UYARI" not in r.stdout, r.stdout
+    # çözücü ön denetimi hatayı yakalar ve Workbench iletir (vakayı çözücünün reddettiği değerle bozan sahte çeviri)
+    import workbench.engines.setup_oscar_private as SP
+    real = SP.translate
+
+    def bad(model, patches, settings=None):
+        case, issues = real(model, patches, settings)
+        case["physics"]["turbulence"] = "xyz"
+        return case, issues
+    SP.translate = bad
+    try:
+        cell3 = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": REAL_CASE})
+        res3 = OscarPrivateSetupEngine().update(make_ctx(cell3, tmp_path / "s3", inputs=[mesh], tool_settings=st))
+    finally:
+        SP.translate = real
     assert not res3.ok and res3.message.startswith("Vaka denetimi başarısız:") and "turbulence" in res3.message
 
 
@@ -1432,13 +1458,186 @@ def test_b7_zero_velocity_param_override_and_ignored_for_wrong_type():
 
 
 def test_b7_setup_engine_accepts_zero_velocity_and_reports_bad_values(tmp_path):
+    """İP-F4: eski ayar FoamStudio modeline çevrilir; sıfır hız geçerli, sayı olmayan / NaN değer FoamStudio varsayılanıyla
+    değiştirilir ve çeviri notu yazılır; negatif hız FoamStudio gibi büyüklük olarak alınır."""
     exe = stub_exe(tmp_path)
     eng, ctx, res = run_setup(tmp_path, mesh_cell(tmp_path), exe, case=default_bc(0.0))
     assert res.ok, res.message
     assert written_case(res)["boundaries"]["inlet"]["velocity_magnitude"] == 0.0
     assert eng.validate(ctx) == []
-    for i, (v, frag) in enumerate([(None, "hız tanımlı değil"), (float("nan"), "NaN"), (-1.0, "negatif"), ("x", "sayı değil")]):
-        e2, c2, r2 = run_setup(tmp_path, mesh_cell(tmp_path, name=f"m{i}"), exe, case={"boundaries": {"inlet": {"velocity_magnitude": v}}},
-                               wd=f"s{i}")
-        assert not r2.ok and r2.message.startswith("Eksik sınır koşulu:") and frag in r2.message, r2.message
-        assert any(frag in m for m in e2.validate(c2))
+    for i, (v, want) in enumerate([(None, 1.0), (float("nan"), 1.0), (-1.0, 1.0), ("x", 1.0)]):
+        e2, c2, r2 = run_setup(tmp_path, mesh_cell(tmp_path, name=f"m{i}"), exe,
+                               case={"boundaries": {"inlet": {"velocity_magnitude": v}}}, wd=f"s{i}")
+        assert r2.ok, r2.message
+        assert written_case(r2)["boundaries"]["inlet"]["velocity_magnitude"] == want
+        if v != -1.0:
+            assert any("giriş hızı tanımsızdı" in x for x in c2.lines)
+
+
+# =============================================================================================== 17) İP-F4: FoamStudio kopyası
+PRIVATE_GUI = REPO / "bilesenler" / "oscar_private" / "GUI"
+
+
+def _fake_py(tmp: Path) -> Path:
+    p = tmp / "oscar_env" / "python"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x")
+    return p
+
+
+def test_f4_foamstudio_modules_come_from_private_copy_and_no_openfoam_needed(tmp_path, monkeypatch):
+    import workbench.engines.setup_oscar as so
+    import workbench.engines.oscar_common as oc
+    monkeypatch.setattr(so, "find_installation", lambda *a, **k: pytest.fail("OpenFOAM aranmamalı"))
+    monkeypatch.setattr(oc, "find_installation", lambda *a, **k: pytest.fail("OpenFOAM aranmamalı"))
+    fs = opc.load_private_foamstudio(tsettings())
+    assert Path(fs.model.__file__).resolve().is_relative_to(PRIVATE_GUI.resolve())
+    exe = stub_exe(tmp_path)
+    _e, ctx, res = run_setup(tmp_path, mesh_cell(tmp_path), exe, case=default_bc(2.0))
+    assert res.ok, res.message
+    import foamstudio.core.model as fm
+    assert Path(fm.__file__).resolve().is_relative_to(PRIVATE_GUI.resolve())
+    # OSCAR motoru kendi kopyasını yeniden yükleyebilir (karışma yok)
+    fo = oc.load_foamstudio(settings())
+    assert Path(fo.model.__file__).resolve().is_relative_to((REPO / "bilesenler" / "oscar" / "GUI").resolve())
+
+
+def test_f4_setup_edit_launches_private_foamstudio_with_designloop_save_to(tmp_path, monkeypatch):
+    import workbench.engines.setup_oscar_private as sop
+    exe = stub_exe(tmp_path)
+    seen = {}
+
+    def fake_launch(cmd, env=None, cwd=None, **kw):
+        seen.update(cmd=list(cmd), env=env, cwd=cwd)
+        return "PROC"
+    monkeypatch.setattr(sop, "launch_gui", fake_launch)
+    py = _fake_py(tmp_path)
+    # desteklenmeyen seçenek olsa da (k-epsilon) düzenleyici açılır: FoamStudio'da düzeltilebilsin
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"model": {"models": {"viscous": {"model": "k-epsilon"}}}})
+    ctx = make_ctx(cell, tmp_path / "stp", inputs=[mesh_cell(tmp_path)], tool_settings=tsettings(exe, solver_python=str(py)))
+    eng = OscarPrivateSetupEngine()
+    stale = eng.save_path(ctx)
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("{}")
+    assert eng.edit(ctx) == "PROC"
+    cmd = seen["cmd"]
+    assert cmd[0] == str(py) and Path(cmd[1]) == PRIVATE_GUI / "run_foamstudio.py"
+    assert Path(cmd[2]) == ctx.workdir / "case" and cmd[3] == "--no-launcher"
+    assert seen["env"]["DESIGNLOOP_SAVE_TO"] == str(eng.save_path(ctx)) and not stale.exists()
+    assert seen["env"]["MTAGWB_OSCAR_PRIVATE_EXE"] == str(exe) and Path(seen["cwd"]) == PRIVATE_GUI
+    assert (ctx.workdir / "case" / "foamstudio.json").is_file()
+    assert any("models.viscous.model" in l for l in ctx.lines)
+    # kayıt (FoamStudio "Save for designLoop") hücre ayarına döner
+    stale.write_text(json.dumps({"format": "oscar-case-model/1", "model": {"run": {"iterations": 12}}, "solver": "x"}))
+    assert eng.collect_edit(ctx)["model"] == {"run": {"iterations": 12}}
+
+
+def test_f4_fluent_mesh_rejected(tmp_path):
+    eng = OscarPrivateSetupEngine()
+    ext = _c(C.EXTERNAL_DATA, "external_data", outputs={"fluent_msh": str(tmp_path / "a.msh")})
+    assert not eng.accepts(ext)
+    (tmp_path / "a.msh").write_text("x")
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={})
+    ctx = make_ctx(cell, tmp_path / "stp", inputs=[ext], tool_settings=tsettings(stub_exe(tmp_path)))
+    res = eng.update(ctx)
+    assert not res.ok and "Fluent .msh" in res.message
+    assert any("Fluent .msh" in m for m in eng.validate(ctx))
+
+
+def test_f4_legacy_case_migrated_once_with_notes(tmp_path):
+    exe = stub_exe(tmp_path)
+    legacy = {"physics": {"energy": True, "turbulence": "k-omega-sst"}, "fluid": {"rho": 1.1, "mu": 2e-5, "zz": 1},
+              "boundaries": {"inlet": {"type": "mass-flow-inlet", "mass_flow": 0.2, "temperature": 320.0},
+                             "walls": {"thermal": "convection", "htc": 15.0, "t_inf": 280.0}, "hayalet": {"type": "wall"}},
+              "numerics": {"convection": "upwind", "relax": {"p": 0.2}}, "control": {"iterations": 33,
+                                                                                    "tolerance": {"p": 1e-5}},
+              "ekstra": {}}
+    eng, ctx, res = run_setup(tmp_path, mesh_cell(tmp_path), exe, case=legacy)
+    assert res.ok, res.message
+    model = ctx.cell.settings["model"]
+    assert ctx.cell.settings["case"] == legacy                                   # eski ayar silinmez
+    b = {x["name"]: x for x in model["boundaries"]}
+    assert b["inlet"]["zone_type"] == "mass-flow-inlet" and b["inlet"]["mass_flow"] == 0.2
+    assert b["walls"]["thermal_condition"] == "convection" and b["walls"]["free_stream_temperature"] == 280.0
+    assert model["models"]["viscous"] == {"model": "k-omega", "kw_variant": "sst"} and model["run"]["iterations"] == 33
+    out = written_case(res)
+    assert out["physics"] == {"flow": True, "energy": True, "turbulence": "k-omega-sst"}
+    assert out["numerics"]["convection"] == "upwind" and out["numerics"]["relax"]["p"] == 0.2
+    assert out["control"]["tolerance"]["p"] == 1e-5 and out["fluid"]["rho"] == 1.1
+    assert out["boundaries"]["walls"]["thermal"] == "convection" and out["boundaries"]["walls"]["htc"] == 15.0
+    notes = "\n".join(ctx.lines)
+    assert "MiHAD CFD modeline çevrildi" in notes
+    for frag in ("fluid.zz", "hayalet", "'ekstra'"):
+        assert frag in notes, frag
+    # ikinci güncelleme yeniden çevirmez (model artık var)
+    ctx.lines.clear()
+    res2 = eng.update(ctx)
+    assert res2.ok and not any("çevrildi" in l for l in ctx.lines)
+
+
+def test_f4_solution_retranslates_cleans_copy_and_edit_opens_copy(tmp_path, monkeypatch):
+    import workbench.engines.solution_oscar_private as solp
+    exe = stub_exe(tmp_path)
+    _e, sctx, sres = run_setup(tmp_path, mesh_cell(tmp_path), exe, case=default_bc(1.0))
+    assert sres.ok
+    scell = sctx.cell
+    scell.outputs = sres.outputs
+    sd = Path(sres.outputs["case_dir"])
+    # FoamStudio'da Workbench dışında kaydedilmiş değişiklik (iterasyon) Çözüm'de yeniden çeviriyle alınır
+    md = json.loads((sd / "foamstudio.json").read_text(encoding="utf-8"))
+    md["run"]["iterations"] = 17
+    (sd / "foamstudio.json").write_text(json.dumps(md), encoding="utf-8")
+    # Kurulum dizininde eski (OpenFOAM koşusundan kalma) sonuçlar: çözüm kopyasına taşınmaz, Kurulum'a dokunulmaz
+    (sd / "postProcessing" / "p_inlet" / "250").mkdir(parents=True)
+    (sd / "250").mkdir()
+    # önceki çözüm koşusundan kalanlar da temizlenir
+    old = tmp_path / "sol" / "case"
+    (old / "postProcessing" / "p_inlet" / "99").mkdir(parents=True)
+    (old / "99").mkdir()
+    _e2, ctx, r = run_solution(tmp_path, scell, exe)
+    assert r.ok, r.message
+    assert (exe.parent / "iters_seen.txt").read_text() == "17"
+    cd = Path(r.outputs["case_dir"])
+    assert not (cd / "postProcessing").exists() and not (cd / "250").exists() and not (cd / "99").exists()
+    assert (cd / "0").is_dir() and (sd / "250").is_dir() and (sd / "postProcessing" / "p_inlet" / "250").is_dir()
+    assert json.loads((cd / "foamstudio.json").read_text())["iteration_count"] == 17
+    assert (cd / "case.foam").is_file() and r.outputs["model"] == str(cd / "foamstudio.json")
+    # parametre iterasyonu modele ve vakaya işlenir
+    _e3, _c3, r3 = run_solution(tmp_path, scell, exe, params={"iterations": 4}, wd="sol2")
+    assert r3.ok and json.loads(Path(r3.outputs["case_file"]).read_text())["control"]["iterations"] == 4
+    assert json.loads((Path(r3.outputs["case_dir"]) / "foamstudio.json").read_text())["run"]["iterations"] == 4
+    # Düzenle: vakayı FoamStudio kopyasında açar
+    seen = {}
+    monkeypatch.setattr(solp, "launch_gui", lambda cmd, **kw: seen.update(cmd=list(cmd), **kw))
+    ctx.cell.outputs = r.outputs
+    ctx.settings.extra["solver_python"] = str(_fake_py(tmp_path))
+    OscarPrivateSolutionEngine().edit(ctx)
+    assert Path(seen["cmd"][1]) == PRIVATE_GUI / "run_foamstudio.py" and seen["cmd"][2] == str(cd)
+
+
+def test_f4_results_union_of_postprocessing_and_summary(tmp_path):
+    cd = tmp_path / "sol" / "case"
+    (cd / "results").mkdir(parents=True)
+    model = {"models": {"energy": False}, "materials": [{"name": "air", "density": 2.0}],
+             "cell_zones": [{"name": "fluid", "material": "air"}],
+             "reports": [{"name": "p_in", "kind": "surface", "operation": "area-weighted-average", "quantity": "p",
+                          "surfaces": ["inlet"]},
+                         {"name": "mdot_inlet", "kind": "surface", "operation": "mass-flow-rate", "quantity": "p",
+                          "surfaces": ["inlet"]}]}
+    (cd / "foamstudio.json").write_text(json.dumps(model))
+    for fo, val in (("p_in", "5.0"), ("mdot_inlet", "-0.25")):
+        d = cd / "postProcessing" / fo / "0"
+        d.mkdir(parents=True)
+        (d / "surfaceFieldValue.dat").write_text(f"# Time  value\n1  1.0\n2  {val}\n")
+    summ = {"status": "converged", "converged": True, "iterations": 2, "residuals": {"p": 1e-6},
+            "global": {"inlet_mass_flow": 0.5, "pressure_drop": 12.5}}
+    (cd / "results" / "summary.json").write_text(json.dumps(summ))
+    sol = make_cell("B2", C.SOLUTION, "oscar_private_solution",
+                    outputs={"case_dir": str(cd), "summary": str(cd / "results" / "summary.json"), "metrics": {}})
+    rcell = make_cell("B3", C.RESULTS, "oscar_private_results", settings={"derived": {"dp2": "pressure_drop*2"}})
+    r = OscarPrivateResultsEngine().update(make_ctx(rcell, tmp_path / "res", inputs=[sol], tool_settings=tsettings()))
+    assert r.ok, r.message
+    m = r.out_params
+    assert m["p_in"] == pytest.approx(10.0) and m["mdot_inlet"] == pytest.approx(0.5)      # FoamStudio kuralı (ρ ile)
+    assert m["pressure_drop"] == 12.5 and m["inlet_mass_flow"] == 0.5 and m["res_p"] == 1e-6 and m["dp2"] == 25.0
+    assert r.outputs["foam_file"] == str(cd / "case.foam") and r.outputs["solver"] == "oscar_private"

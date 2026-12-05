@@ -499,3 +499,79 @@ def find_paraview(settings) -> str | None:
     hits = glob.glob(r"C:\Program Files\ParaView*\bin\paraview.exe") + glob.glob(
         r"C:\Program Files (x86)\ParaView*\bin\paraview.exe")
     return sorted(hits)[-1] if hits else None
+
+
+# --------------------------------------------------------------------------------------------- FoamStudio (OSCAR Private kopyası) — İP-F4
+# OSCAR Private sistemleri OSCAR'ın GUI'si FoamStudio'nun OSCAR Private'a ait kopyasını (bilesenler/oscar_private/GUI) kullanır.
+# Modüller ve komut bu kopyadan yüklenir (OSCAR'ın gui_dir'i değil); Python yorumlayıcısı OSCAR'ın FoamStudio ortamıdır
+# (oscar_common.foamstudio_command ile aynı öncelik; ayrı venv gerekmez). OpenFOAM kurulumu GEREKMEZ.
+FOAMSTUDIO_SCRIPT = "run_foamstudio.py"
+
+
+def private_gui_dir(settings) -> Path:
+    """OSCAR Private FoamStudio kopyası: <oscar_private_dir>/GUI."""
+    return solver_dir(settings) / "GUI"
+
+
+def load_private_foamstudio(settings):
+    """foamstudio.core modüllerini OSCAR Private kopyasından yükler (oscar_common.load_foamstudio, solver_dir yerine
+    oscar_private_dir ile). EngineError: kopya yoksa."""
+    from .oscar_common import load_foamstudio
+    gui = private_gui_dir(settings)
+    if not (gui / "foamstudio" / "core" / "model.py").is_file():
+        raise EngineError(f"OSCAR Private MiHAD CFD kopyası bulunamadı: {gui} (Seçenekler > OSCAR Private klasörü).")
+    return load_foamstudio({"solver_dir": str(solver_dir(settings))})
+
+
+def private_foamstudio_command(settings, case_dir) -> list[str]:
+    """OSCAR Private FoamStudio kopyasını vaka ile açan komut. Python: Çözücü Python ayarı > OSCAR (bilesenler/oscar) ortamı
+    > Workbench ortamı (PySide6+vtk+pyvista) > OSCAR_v2106 / OSCAR Setup kurulumları; betik daima OSCAR Private kopyasının
+    run_foamstudio.py'si. Yoksa kopyanın dondurulmuş FoamStudio.exe'si."""
+    import sys
+    from .base import gui_python_exe
+    from . import oscar_common as oc
+    gui = private_gui_dir(settings)
+    script = gui / FOAMSTUDIO_SCRIPT
+    tail = [str(case_dir), "--no-launcher"]
+    if script.is_file():
+        for c in oc._local_candidates(settings):
+            if c.is_file():
+                return [gui_python_exe(c), str(script), *tail]
+        if oc.workbench_env_has_foamstudio():
+            return [gui_python_exe(sys.executable), str(script), *tail]
+        for c in oc._external_candidates():
+            if c.is_file():
+                return [gui_python_exe(c), str(script), *tail]
+    frozen = gui / "dist" / "FoamStudio" / "FoamStudio.exe"
+    if frozen.is_file():
+        return [str(frozen), *tail]
+    if not script.is_file():
+        raise EngineError(f"OSCAR Private MiHAD CFD kopyası bulunamadı: {script} (Seçenekler > OSCAR Private klasörü).")
+    raise EngineError("MiHAD CFD için Python ortamı bulunamadı. install_windows.bat'ı yeniden çalıştırıp MiHAD CFD "
+                      "bağımlılıklarını kurun (E) ya da Seçenekler > Çözücü Python'a MiHAD CFD'nin python(w).exe yolunu yazın.")
+
+
+def private_foamstudio_env(settings) -> dict:
+    """FoamStudio kopyasının ortamı: QT_API + çözücü yolu (kopyanın private_backend'i MTAGWB_OSCAR_PRIVATE_EXE'yi okur).
+    FOAMSTUDIO_FOAM_ROOT verilmez (OpenFOAM gerekmez)."""
+    env = dict(os.environ)
+    env.setdefault("QT_API", "pyside6")
+    exe = solver_exe(settings)
+    if os.path.isfile(exe):
+        env["MTAGWB_OSCAR_PRIVATE_EXE"] = str(exe)
+    return env
+
+
+def patches_from_polymesh(case_dir) -> list[tuple[str, str]]:
+    """constant/polyMesh/boundary -> [(ad, polyMesh tipi)] (translate() yama listesi; FoamStudio gerekmez)."""
+    from .foamtools import read_boundary
+    return [(p["name"], p.get("foam_type") or "patch") for p in read_boundary(case_dir)]
+
+
+def boundary_summary(case: dict) -> list[dict]:
+    """Vaka sınırları -> [{name, type (vaka tipi), zone (inlet|outlet|wall|symmetry|empty)}] (eski çıktı biçimi)."""
+    out = []
+    for n, b in (case.get("boundaries") or {}).items():
+        t = (b or {}).get("type", "wall")
+        out.append({"name": n, "type": t, "zone": "inlet" if is_inlet_type(t) else "outlet" if t == "pressure-outlet" else t})
+    return out

@@ -117,6 +117,14 @@ Sınır anahtarları (tümü isteğe bağlı):
 | `turb_intensity` | number | – | giriş/geri akış | Şiddet **yüzde** olarak; varsa `/100` ile yukarıdakini ezer. |
 | `length_scale` | number | `-1` | giriş/geri akış | m; `<=0`: `turbulence.length_scale`. |
 | `hydraulic_diameter` | number | – | giriş/geri akış | `length_scale` verilmemişse `0.07 * Dh` kullanılır. |
+| `viscosity_ratio` | number > 0 | – | giriş/geri akış | İP-F2. Türbülans viskozite oranı r = ν_t/ν: **ω = k / (ν · max(r, 1e-6))**, ν = `fluid.mu/fluid.rho` (FoamStudio casewriter `turbulence_values` ile aynı). k yine şiddetten: girişte k = 1.5 (|U_yüz| I)², geri akışta mevcut kural. Verilirse `length_scale`/`hydraulic_diameter` ω için kullanılmaz (ikisi birden verilirse UYARI). ≤0 / sonlu değil -> HATA. |
+| `k_value` | number > 0 | – | giriş/geri akış | İP-F2. k [m²/s²] doğrudan (şiddetten türetilmez; şiddet de verilirse UYARI). ≤0 -> HATA. |
+| `omega_value` | number > 0 | – | giriş/geri akış | İP-F2. ω [1/s] doğrudan; `viscosity_ratio` ve uzunluk ölçeğinden önceliklidir. ≤0 -> HATA. |
+
+Türbülans girişi öncelik sırası (yalnız `k-omega-sst`; duvar/simetri/empty'de bu anahtarlar etkisizdir):
+k: `k_value` > şiddet (`turb_intensity` / `turbulent_intensity` / `turbulence.intensity`);
+ω: `omega_value` > `viscosity_ratio` > uzunluk ölçeği (`length_scale` / `0.07·hydraulic_diameter` / `turbulence.length_scale`;
+basınç sınırında uzunluk ölçeği verilmemişse girişlerin alan ortalaması ω).
 
 Isıl davranış: duvarda `thermal`'e göre; velocity-inlet / mass-flow-inlet'te her zaman sabit sıcaklık (`temperature`);
 basınç sınırında çıkışta sıfır gradyan, geri akışta `temperature`. `symmetry` ve `empty` adyabatiktir.
@@ -134,6 +142,7 @@ basınç sınırında çıkışta sıfır gradyan, geri akışta `temperature`. 
 | `numerics.non_orth_correctors` | int | `1` | Non-ortogonal düzeltici sayısı. |
 | `numerics.pressure_solver` | string | `"GAMG"` | `GAMG` ise AMG; başka herhangi bir değer PCG kullanır (doğrulanmaz). |
 | `numerics.p_rel_tol` | number | `0.05` | Basınç doğrusal çözücü bağıl toleransı. |
+| `numerics.skew_correction` | object | `{"enabled": true, "limit": 0.5, "bound": "neighbours"}` | İP-3z2, isteğe bağlı anahtar. **DİKKAT — davranış değişikliği (mimar onaylı, 2026-12-05):** anahtar yokken varsayılan AÇIKTIR; bu nedenle çarpık ağlarda sonuçlar İP-3z öncesinden farklıdır (ör. zigzag_poiseuille: 479 it / dp 1.2745 Pa, `enabled:false` ile 370 it / dp 2.1461 Pa). Dik ağlarda (k = 0) sonuç değişmez. Eski davranış `{"enabled": false}` ile geri alınır. Rhie–Chow yüz akısında (HbyA)_f çarpıklık düzeltmesi δ = k·(∇U)_f, k = C_f − (C_P + (1−w)d) ve sınırlayıcısı. Alt anahtarlar (bilinmeyen alt anahtar UYARI): `enabled` (bool; `false` -> düzeltme yok, İP-3z öncesi davranış), `limit` (number, 0 < limit ≤ 10, aksi HATA; \|k\| > limit·\|d\| ise k yönü korunarak limit·\|d\|'ye kırpılır; 10 pratikte kırpmasız), `bound` (`none` \| `cell` \| `neighbours`, başka -> HATA; düzeltilmiş yüz hızı U_lin+δ bileşen bazında `cell`: [min,max](U_P,U_N), `neighbours`: P, N ve tüm yüz komşuları (sınır yüz değerleri dahil) üzerindeki [min,max] aralığına kıstırılır). Dik/çarpık olmayan ağlarda (k = 0) hiçbir ayar sonucu değiştirmez. `cell` önerilmez: zikzak ağda C_f, P–N doğrusunun dışında olduğundan doğru düzeltmeyi de siler (L1z dp/dx hatası %55/%73/%82). Varsayılanın seçim ölçümleri: `tests/regresyon.py` başlık belgesi (İP-3z2). |
 
 Doğrusal çözücü ayarları (U/T: PBiCGStab, mutlak tol 1e-10/1e-12, bağıl 0.1, azami 200; p: bağıl `p_rel_tol`, mutlak 1e-9, azami 2000) vaka dosyasından **ayarlanamaz**.
 
@@ -161,6 +170,13 @@ Yakınsama: tüm etkin denklemlerin kalıntıları ölçütün altında ve itera
 |---|---|---|---|
 | `output.dir` | string | `"results"` | Göreli ise **vaka dosyasının dizinine** göredir; mutlak yol (`/`, `\`, `X:` ile başlayan) olduğu gibi kullanılır. Yoksa oluşturulur. |
 | `output.vtu` | bool | `true` | `false` ise `result.vtu` ve `boundary.vtp` yazılmaz (summary `files` yalnız `history` içerir). |
+| `output.foam` | object \| bool | yok | İP-F1, isteğe bağlı. Verilirse çözüm sonunda alanlar **OpenFOAM vaka dizini biçiminde** de yazılır (bkz. (e)). **Anahtar yoksa davranış birebir aynıdır.** `true` = `{"enabled": true}`; `false` = kapalı. |
+| `output.foam.enabled` | bool | `true` (blok varsa) | `false` ise yazılmaz. |
+| `output.foam.format` | string | `"ascii"` | `ascii` \| `binary` (başka değer HATA). |
+| `output.foam.pressure` | string | `"kinematic"` | `kinematic`: `p` = p_gauge/rho [m²/s²]; `absolute`: `p` = p_gauge + `operating_pressure` [Pa] (başka değer HATA). |
+| `output.foam.operating_pressure` | number | `101325` | Pa; yalnız `pressure="absolute"` ile kullanılır (aksi UYARI, yok sayılır). |
+| `output.foam.case_dir` | string | yok | OpenFOAM vaka kökü. Göreli ise vaka dosyasının dizinine göre. Yoksa `mesh.path`'ten türetilir (`…/constant/polyMesh` → iki üstü; `…/constant` → bir üstü; `constant/polyMesh/boundary` içeren dizin → kendisi). Kutu ağında (`mesh.type=box`) `case_dir` yoksa yazılmaz (UYARI). |
+| `output.reports` | array | yok | İP-F2, isteğe bağlı. Rapor tanımları `[{name, kind, operation, field, patch \| patches}]`; her iterasyonda `postProcessing/<name>/0/<dosya>.dat`'a bir satır eklenir (bkz. (e2)). **Anahtar yoksa (ya da boş dizi) davranış birebir aynıdır; raporlar çözümü değiştirmez.** |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -211,6 +227,7 @@ Sıra her zaman yukarıdaki gibidir. Başlık adları stdout satırındaki etike
 
 ### stdout (UTF-8, satır tamponlu; her satır `\n` ile biter)
 Başlangıç: `====...` ve ` OSCAR Private 0.1.0 — ...` başlığı, `Vaka: <yol>`, ağ bilgisi/kalitesi, `UYARI: <metin>` satırları, `Fizik: ...`, `Sayısal: ...`, `  sınır ...`.
+Çarpık iç yüz varsa (İP-3z2) ayrıca: `Çarpıklık düzeltmesi: <n> iç yüz, <m> yüzde |k| <limit>|d|'ye kırpıldı, sınır: <bound>` (bilgi satırı; ayrıştırılması gerekmez).
 
 İlerleme satırı (iterasyon 1'de, her `log_interval`'da ve yakınsadığı iterasyonda):
 
@@ -268,3 +285,93 @@ Biçim: VTK XML, `byte_order="LittleEndian"`, `header_type="UInt64"`, veri `appe
 **boundary.vtp** (PolyData, her sınır yüzü bir çokgen): **`empty` yamaların yüzleri yazılmaz.** `CellData` (sırayla): `patchId` (Int32, ağ yama sırası), `p`, `U` (3), `wallShearStress` (3; duvar dışında 0), `magWallShearStress`, `yPlus` (yalnız `k-omega-sst`), `T` ve `wallHeatFlux` (yalnız `energy`; W/m², akışkana doğru +).
 
 ---------------------------------------------------------------------------------------------------
+
+## (e) OpenFOAM biçiminde alan çıktısı (`output.foam`, İP-F1; kaynak `src/foam_output.cpp`)
+
+FoamStudio / ParaView'in OpenFOAM okuyucusu (`<vaka>.foam`) sonuçları vaka dizininden okusun diye yazılır.
+OpenFOAM yalnız **dosya biçimi** olarak kullanılır (kod özgündür, bağımlılık yoktur).
+
+- **Koşul:** vaka kökünde `0/` dizini **yoksa hiçbir şey yazılmaz** (stdout + summary `warnings`:
+  `output.foam: vaka kökünde 0/ dizini yok (...)`). `0/`, `constant/`, `system/` ve `<vaka>.foam` dosyasına
+  **hiç dokunulmaz** (Workbench/FoamStudio yazar). Yazılırsa stdout'a `OpenFOAM biçiminde alanlar: <dizin>` basılır.
+- **Zaman dizini:** `<vaka kökü>/<N>/`, N = yapılan iterasyon sayısı (summary `iterations`). Yalnız çözüm sonunda
+  yazılır (`write_interval` ara yazımı yok). `<N>/uniform/time` yazılmaz. Aynı N varsa dosyalar üzerine yazılır.
+- **Dosyalar:** `U` (volVectorField), `p`; `k`, `omega`, `nut` (yalnız `k-omega-sst`); `T` (yalnız `energy`);
+  `yPlus` (akış açıksa); `wallHeatFlux` (yalnız `energy`). `flow=false` ise `U`, `p`, `yPlus` yazılmaz.
+
+| Alan | dimensions | Not |
+|---|---|---|
+| `U` | `[0 1 -1 0 0 0 0]` | |
+| `p` | `[0 2 -2 0 0 0 0]` / `[1 -1 -2 0 0 0 0]` | kinematic: p/rho; absolute: p + operating_pressure |
+| `k`, `omega`, `nut` | `[0 2 -2 …]`, `[0 0 -1 …]`, `[0 2 -1 …]` | nut = mut/rho |
+| `T` | `[0 0 0 1 0 0 0]` | |
+| `yPlus` | `[0 0 0 0 0 0 0]` | iç alan 0; yalnız duvar (`wall` koşullu) yüzlerde dolu: SST'de duvar fonksiyonu y+, laminerde y·sqrt(|τw|/ρ)/ν |
+| `wallHeatFlux` | `[1 0 -3 0 0 0 0]` | W/m², duvardan akışkana +; iç alan ve duvar dışı yamalar 0 |
+
+- **Başlık:** `FoamFile { version 2.0; format ascii|binary; [arch "LSB;label=32;scalar=64";] class vol…Field;
+  location "N"; object <ad>; }` (`arch` yalnız binary). İç alan her zaman `nonuniform List<scalar|vector> n (...)`.
+  ascii: 15 anlamlı basamak; binary: `n` + `(` + ham küçük-endian float64 + `)`. Boş liste her iki biçimde `0()`.
+- **boundaryField:** yama adları ve sırası `polyMesh/boundary` ile aynı. Tip ağdaki yama tipine göre:
+  `empty` → `type empty;`, `symmetry` → `type symmetry;`, `symmetryPlane` → `type symmetryPlane;`, `wedge` → `type wedge;`
+  (değersiz); diğer tüm yamalar `type calculated; value nonuniform List<…> n (...)` gerçek yüz değerleriyle
+  (`boundary.vtp` ile aynı: duvarda U = duvar hızı, girişte uygulanan değer, çıkışta ekstrapole).
+- **Atomik yazım:** her dosya `<dosya>.oscar_tmp`'ye yazılıp yeniden adlandırılır (Windows: `MoveFileEx`, üzerine yazar).
+- **Doğrulama:** `python3 -B tests/foam_cikti_testi.py <ikili> [calisma_dizini]` (bağımsız okuyucu ↔ result.vtu,
+  pyvista/vtk OpenFOAMReader, varsa OpenFOAM `foamToVTK` / `foamFormatConvert`).
+
+---------------------------------------------------------------------------------------------------
+
+## (e2) Rapor çıktısı (`output.reports`, İP-F2; kaynak `src/foam_reports.cpp`)
+
+FoamStudio / Workbench rapor okuyucuları (`results_oscar.parse_dat_last`, `read_fo_header`, `collect_metrics`) OpenFOAM
+işlev nesnesi çıktılarını okur; OSCAR Private aynı **dosya biçimini** yazar (kod özgündür).
+
+**Tanım** (`output.reports[i]`; bilinmeyen anahtar UYARI):
+
+| Anahtar | Tip | Açıklama |
+|---|---|---|
+| `name` | string | Zorunlu; dizin adı olur (`/ \ : * ? " < > \|` içeremez, `.`/`..` olamaz; büyük/küçük harf duyarsız tekil, aksi HATA). |
+| `kind` | string | `surface` (varsayılan) \| `volume` \| `force`; başka -> HATA. |
+| `operation` | string | surface: `area-weighted-average`, `mass-weighted-average`, `mass-flow-rate`, `volume-flow-rate`, `integral`, `sum`, `min`, `max`, `facet-average`, `uniformity-index`, `area`; volume: `volume-average`, `volume-integral`, `mass-weighted-average`, `min`, `max`; force: `force` (varsayılan). Başka -> HATA. |
+| `field` | string | `p` \| `U` \| `T` \| `k` \| `omega` \| `nut` \| `phi` (phi yalnız surface). Debi işlemlerinde `phi` (başka değer UYARI, phi kullanılır); `area`/`force`'ta yok sayılır; diğer işlemlerde zorunlu (yoksa/tanınmazsa HATA). Alan bu fizikte yoksa (T enerji kapalı, k/omega/nut laminer, p/U/phi akış kapalı) UYARI ve rapor yazılmaz. |
+| `patch` / `patches` | string / [string] | surface: tek yama (zorunlu); force: bir ya da daha çok yama (zorunlu); volume: yok sayılır (UYARI; tüm hacim). Ağda olmayan yama UYARI ile atlanır; geçerli yama kalmazsa rapor yazılmaz. Kuvvet raporunda duvar olmayan yama UYARI (katkısı 0). |
+
+**Dizin:** `<kök>/postProcessing/<name>/0/` — kök: `output.foam` vaka kökü (`case_dir` ya da `mesh.path`'ten türetilir;
+`output.foam` kapalı olsa da aynı kural), çözülemezse (kutu ağı, `case_dir` yok) `output.dir`. Dizinler yoksa oluşturulur.
+Dosyalar **koşu başında yeniden oluşturulur** (eski içerik silinir; `postProcessing/<name>/` altındaki BAŞKA zaman dizinlerine
+dokunulmaz — eski bir OpenFOAM koşusunun `<t>/` dizini kalmışsa okuyucular en büyük zamanı seçebilir). Her iterasyonun sonunda
+(sınır değerleri güncel; `log_interval`'dan bağımsız) bir satır eklenir ve diske boşaltılır. `--check` dosya yazmaz.
+
+**Biçim** (sekme `\t`; skaler `%.14e`; vektör `(x y z)`; zaman sütunu iterasyon, 16 karaktere sola yaslı):
+```
+surfaceFieldValue.dat                         volFieldValue.dat              force.dat
+# Region type : patch <yama>                  # Region type : all            # Force
+# Faces         : <n>                         # Cells         : <n>          # CofR          : (0 0 0)
+# Area          : <alan>                      # Volume        : <hacim>      # Patches       : (<yama> ...)
+# Scale factor  : 1.00000000000000e+00        # Scale factor  : 1.0...e+00   #
+# Time          \t<sütun>                     # Time          \t<sütun>      # Time          \t(total_x total_y total_z)\t(pressure_x pressure_y pressure_z)\t(viscous_x viscous_y viscous_z)
+1               \t<değer>                     1               \t<değer>      1               \t(Fx Fy Fz)\t(Px Py Pz)\t(Vx Vy Vz)
+```
+
+| İşlem | Sütun | Tanım (yama yüzleri f, alan A_f; hücreler c, hacim V_c) |
+|---|---|---|
+| area-weighted-average | `areaAverage(f)` | Σ φ A / Σ A |
+| mass-weighted-average (surface) | `weightedAverage(f)` | Σ φ_f·φ / Σ φ_f (işaretli akı ağırlığı); \|Σ φ_f\| ≤ 1e-300 ise alan ortalaması (summary `T_avg_mass` ile aynı) |
+| mass-flow-rate, volume-flow-rate, sum | `sum(f)` | Σ φ (debilerde f = phi) |
+| integral | `areaIntegrate(f)` | Σ φ A |
+| min / max | `min(f)` / `max(f)` | bileşen bazında |
+| facet-average | `average(f)` | Σ φ / n |
+| uniformity-index | `uniformity(f)` | γ = 1 − Σ\|φ − φ̄\|A / (2\|φ̄\| Σ A), φ̄ alan ortalaması; vektörde yüz normali bileşeni (U·n) |
+| area | `area` | Σ A |
+| volume-average / volume-integral | `volAverage(f)` / `volIntegrate(f)` | Σ φV/ΣV, Σ φV |
+| mass-weighted-average (volume) | `weightedVolAverage(f)` | Σ ρφV/Σ ρV |
+| min / max (volume) | `min(f)` / `max(f)` | hücre değerleri, bileşen bazında |
+| force | 3 vektör | summary `patches[].force` ile aynı tanım, yamalar toplamı: basınç Σ p_gauge S_f + viskoz Σ (μ+μ_t) A/d ·(U_P − U_w)_teğet; yalnız duvar yamaları (diğerleri 0). total = pressure + viscous. Birim N (her iki kipte). |
+
+**Birim ve işaret** (`output.foam.pressure`, blok kapalı olsa da okunur; varsayılan `kinematic`): yüz akısı `phi` dışarı
+doğru **+** (giriş negatif). `kinematic`: phi hacimsel [m³/s] (= kütle akısı/ρ), `p` kinematik [m²/s²] (p_gauge/ρ) — simpleFoam
+gibi; `absolute`: phi kütlesel [kg/s], `p` mutlak [Pa] (p_gauge + `operating_pressure`) — rhoSimpleFoam gibi. Diğer alanlar SI
+(`nut` = μ_t/ρ). Son satır summary.json ile tutarlıdır: sum(phi)·(ρ | 1) = `mass_flow`, areaAverage(p)·ρ ya da − p_op =
+`p_avg`, areaAverage(T) = `T_avg_area`, weightedAverage(T) = `T_avg_mass`, areaAverage(U) = `U_avg`, force total = `force`.
+Workbench gösterimi (`results_oscar.display_value`): debi = −sum(phi)·(ρ sıkıştırılamazda), p = areaAverage·ρ ya da − p_op.
+- **Doğrulama:** `python3 -B tests/rapor_testi.py <ikili> [calisma_dizini] [--workbench <kök>] [--catal <dizin>]`.

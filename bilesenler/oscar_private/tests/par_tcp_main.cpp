@@ -17,9 +17,14 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <map>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/amg.hpp"
+#include "../src/cluster.hpp"
 #include "../src/comm_tcp.hpp"
+#include "../src/linsolve.hpp"
 #include "../src/decomp.hpp"
 #include "../src/launcher.hpp"
 #include "../src/partition.hpp"
@@ -85,7 +90,11 @@ struct MeshCase {
 std::shared_ptr<MeshCase> makeCase(const std::string& kind, int P) {
     auto mc = std::make_shared<MeshCase>();
     mc->P = P;
-    if (kind == "box")
+    if (kind == "poisson")
+        mc->g = makeBoxMesh(Json::parse(
+            R"({"n":[20,20,20],"min":[0,0,0],"max":[1,1,1],"faces":{"xmin":"xmin","xmax":"xmax","ymin":"w","ymax":"w","zmin":"w","zmax":"w"},)"
+            R"("types":{"w":"wall"}})"));
+    else if (kind == "box")
         mc->g = makeBoxMesh(Json::parse(
             R"({"n":[40,30,20],"min":[0,0,0],"max":[2,1.5,1],"grading":[3,1,0.5],)"
             R"("faces":{"xmin":"inlet","xmax":"outlet"},"types":{"ymin":"wall","ymax":"wall"}})"));
@@ -202,6 +211,73 @@ std::string scCollective(Comm& c) {
         }
     }
     c.barrier();
+    return dg.s;
+}
+
+
+// ---- dağıtık lineer cebir: Poisson (par_poisson_main.cpp ile aynı ayrıklaştırma) PCG + GAMG; TCP = ThreadWorld bit düzeyinde
+double poissonCoeff(const Vec3& Sf, double magSf, const Vec3& d) { return magSf * magSf / std::max(1e-300, std::fabs(dot(Sf, d))); }
+
+std::string scPoisson(Comm& c, const MeshCase& mc) {
+    SubMesh s = decomposeRank(mc.g, mc.part, mc.P, c.rank());
+    s.mesh.computeGeometry();
+    syncProcFaceGeometry(s, c);
+    const Mesh& m = s.mesh;
+    const label nInt = m.nInternalFaces();
+    std::vector<label> lo(m.owner.begin(), m.owner.begin() + nInt);
+    LduAddr addr;
+    addr.lo = &lo;
+    addr.up = &m.neighbour;
+    addr.nCells = m.nCells;
+    LduMatrix A(addr);
+    A.symmetric = true;
+    std::vector<scalar> b(size_t(m.nCells), 0.0);
+    for (label f = 0; f < nInt; ++f) {
+        const label P = m.owner[f], N = m.neighbour[f];
+        const double a = poissonCoeff(m.Sf[f], m.magSf[f], m.C[N] - m.C[P]);
+        A.upper[f] = A.lower[f] = -a;
+        A.diag[P] += a;
+        A.diag[N] += a;
+    }
+    for (int p = 0; p < s.nOrigPatches; ++p) {
+        const Patch& pt = m.patches[size_t(p)];
+        double val;
+        if (pt.name == "xmin") val = 0.0; else if (pt.name == "xmax") val = 1.0; else continue;
+        for (label f = pt.start; f < pt.start + pt.size; ++f) {
+            const label P = m.owner[f];
+            const double a = poissonCoeff(m.Sf[f], m.magSf[f], m.Cf[f] - m.C[P]);
+            A.diag[P] += a;
+            b[P] += a * val;
+        }
+    }
+    for (label cc = 0; cc < m.nCells; ++cc) b[cc] -= std::sin(0.01 * double(s.cellMap[size_t(cc)])) * m.V[cc];
+    Halo halo(s);
+    std::vector<std::vector<Vec3>> nbrC;
+    halo.exchange(c, m.C, nbrC, 7301);
+    A.interfaces = makeInterfaces(s.procPatches);
+    for (size_t i = 0; i < s.procPatches.size(); ++i) {
+        const ProcPatch& pp = s.procPatches[i];
+        const Patch& pt = m.patches[size_t(pp.patch)];
+        for (size_t k = 0; k < pp.faceCells.size(); ++k) {
+            const label f = pt.start + label(k), P = pp.faceCells[k];
+            const double a = poissonCoeff(m.Sf[f], m.magSf[f], nbrC[i][k] - m.C[P]);
+            A.diag[P] += a;
+            A.interfaces[i].coeffs[k] = -a;
+        }
+    }
+    A.setComm(&c);
+    Dig dg;
+    for (const char* method : {"PCG", "PBiCGStab", "GAMG"}) {
+        Gamg g;
+        std::vector<scalar> x(size_t(m.nCells), 0.0);
+        SolveStats st;
+        if (std::string(method) == "GAMG") st = g.solve(A, x, b, SolverControls{"PCG", 1e-10, 0.0, 400});
+        else st = A.solve(x, b, SolverControls{method, 1e-10, 0.0, 2000});
+        dg.vec(x);
+        dg.ll(st.iterations);
+        dg.d(st.finalResidual);
+        if (!(st.finalResidual < 1e-8)) throw Error(std::string("poisson: ") + method + " yakınsamadı");
+    }
     return dg.s;
 }
 
@@ -383,6 +459,7 @@ std::string runScenario(const std::string& name, Comm& c, const std::string& out
     if (name == "big") return scBig(c);
     if (name == "bench") return scBench(c);
     if (name == "halo-box" || name == "halo-catal") return scHalo(c, *mc);
+    if (name == "poisson") return scPoisson(c, *mc);
     if (name == "noop") { c.barrier(); return ""; }
     if (name == "exc") {   // rank 2 hata atar, diğerleri asla gelmeyecek iletiyi/barrier'ı bekler
         try {
@@ -432,6 +509,7 @@ int workerMain(const TcpCli& cli) {
     return runAsWorker(cli, [&](Comm& c) {
         std::shared_ptr<MeshCase> mc;
         if (sc == "halo-box") mc = makeCase("box", c.size());
+        if (sc == "poisson") mc = makeCase("poisson", c.size());
         if (sc == "halo-catal") mc = makeCase("catal", c.size());
         std::string dg = runScenario(sc, c, out, mc);
         if (!out.empty()) writeFile(out + "/" + sc + "_" + std::to_string(c.rank()) + ".bin", dg);
@@ -443,6 +521,7 @@ std::vector<std::string> runThreads(const std::string& sc, int P, double* secs =
     std::vector<std::string> res(static_cast<size_t>(P));
     std::shared_ptr<MeshCase> mc;
     if (sc == "halo-box") mc = makeCase("box", P);
+    if (sc == "poisson") mc = makeCase("poisson", P);
     if (sc == "halo-catal") mc = makeCase("catal", P);
     ThreadWorld w(P, 120.0);
     const double t0 = now();
@@ -479,7 +558,7 @@ void testEquiv(const std::vector<int>& Ps) {
     std::printf("\n== E: bellek içi (ThreadWorld) ile TCP (ayrı süreçler) bit düzeyinde eşdeğerlik\n");
     std::printf("%-12s %3s %10s %10s  %s\n", "senaryo", "P", "thread_s", "tcp_s", "sonuç");
     std::vector<std::pair<std::string, std::vector<int>>> plan = {
-        {"traffic", Ps}, {"allreduce", Ps}, {"collective", Ps}, {"big", {2, 4}}, {"halo-box", {2, 3, 4, 8}}};
+        {"traffic", Ps}, {"allreduce", Ps}, {"collective", Ps}, {"big", {2, 4}}, {"halo-box", {2, 3, 4, 8}}, {"poisson", {2, 4}}};
     if (!gCatal.empty()) plan.push_back({"halo-catal", {4, 8}});
     plan.push_back({"traffic", {1}});
     for (auto& pl : plan)
@@ -805,6 +884,351 @@ void testBench() {
     jsonRow("{\"test\":\"bench\",\"tcp\":\"" + [&] { std::string s = readFile(dir + "/bench_0.bin"), o; for (char ch : s) o += ch == '\n' ? std::string("\\n") : std::string(1, ch); return o; }() + "\"}");
 }
 
+
+// ============================================================================================ S: saldırı / bozuk paket (İP-8c2)
+long rssMB() {
+    long pages = 0, rss = 0;
+    std::FILE* f = std::fopen("/proc/self/statm", "r");
+    if (f) { if (std::fscanf(f, "%ld %ld", &pages, &rss) != 2) rss = 0; std::fclose(f); }
+    return rss * 4096L / (1024L * 1024L);
+}
+
+void le32(std::string& s, std::uint32_t v) { for (int i = 0; i < 4; ++i) s.push_back(char((v >> (8 * i)) & 0xff)); }
+void le16(std::string& s, unsigned v) { s.push_back(char(v & 0xff)); s.push_back(char((v >> 8) & 0xff)); }
+std::string frameHdr(unsigned char type, int src, int tag, std::uint64_t len) {
+    std::string h(20, '\0');
+    h[0] = char(type);
+    for (int i = 0; i < 4; ++i) { h[4 + size_t(i)] = char((std::uint32_t(src) >> (8 * i)) & 0xff); h[8 + size_t(i)] = char((std::uint32_t(tag) >> (8 * i)) & 0xff); }
+    for (int i = 0; i < 8; ++i) h[12 + size_t(i)] = char((len >> (8 * i)) & 0xff);
+    return h;
+}
+
+// rank 'rank' gibi davranan ham istemci: master'a bağlan, (doğru ya da yanlış belirteçle) el sıkış, tabloyu oku.
+// Dönüş: 0 tamam, 1 ret, 2 G/Ç hatası
+int rawJoin(int port, const std::string& token, int rank, int size, net::Socket& out, int claimRank = -1, int claimSize = -1) {
+    net::Socket s = net::kInvalid;
+    for (double t0 = now(); s == net::kInvalid && now() - t0 < 5.0;) {   // rank 0 henüz dinlemiyor olabilir
+        s = net::connectTo("127.0.0.1", port, 2.0);
+        if (s == net::kInvalid) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (s == net::kInvalid) return 2;
+    char ch[20];
+    if (!net::recvAllDeadline(s, ch, 20, net::steadyNowSec() + 3)) { net::closeSocket(s); return 2; }
+    std::string body;
+    le32(body, std::uint32_t(claimRank >= 0 ? claimRank : rank));
+    le32(body, std::uint32_t(claimSize >= 0 ? claimSize : size));
+    le32(body, 0);
+    std::string macMsg = "C";
+    macMsg.append(ch + 4, 16);
+    macMsg += body;
+    std::string o = "OSC1" + body;
+    le16(o, 0);
+    o += hmacSha256(token, macMsg);
+    net::sendAll(s, o.data(), o.size());
+    char st;
+    if (!net::recvAllDeadline(s, &st, 1, net::steadyNowSec() + 3)) { net::closeSocket(s); return 2; }
+    if (st != 1) { net::closeSocket(s); return 1; }
+    char ms[32];
+    net::recvAllDeadline(s, ms, 32, net::steadyNowSec() + 3);
+    // tablo (size girdi)
+    char nb[4];
+    if (!net::recvAllDeadline(s, nb, 4, net::steadyNowSec() + 5)) { net::closeSocket(s); return 2; }
+    for (int i = 0; i < size; ++i) {
+        char lb[2];
+        net::recvAllDeadline(s, lb, 2, net::steadyNowSec() + 3);
+        std::string host(size_t(unsigned(static_cast<unsigned char>(lb[0])) | (unsigned(static_cast<unsigned char>(lb[1])) << 8)), '\0');
+        if (!host.empty()) net::recvAllDeadline(s, &host[0], host.size(), net::steadyNowSec() + 3);
+        char pb[4];
+        net::recvAllDeadline(s, pb, 4, net::steadyNowSec() + 3);
+    }
+    out = s;
+    return 0;
+}
+
+int freePort() {
+    int port = 0;
+    net::Socket l = net::listenOn("127.0.0.1", 0, port);
+    net::closeSocket(l);
+    return port;
+}
+
+// rank 0'ı arka planda kurar
+struct Rank0 {
+    std::unique_ptr<TcpComm> comm;
+    std::string err;
+    std::thread th;
+    void start(const TcpOptions& o) {
+        th = std::thread([this, o] {
+            try { comm = TcpComm::create(o); } catch (const std::exception& e) { err = e.what(); }
+        });
+    }
+    void wait() { if (th.joinable()) th.join(); }
+};
+
+// rank 0 raw rank 1 ile kurulmuş; rogue çerçeve gönder; rank 0 iptal etmeli (recv CommAborted) ve bellek şişmemeli
+// dönüş: {iptal oldu mu, RSS artışı MB, süre}
+struct RogueRes { bool aborted = false; long dRss = 0; double sec = 0; std::string why; };
+RogueRes rogueFrame(const std::string& hdr, const std::string& extra, std::uint64_t maxMsg, double holdSec = 0.0) {
+    RogueRes rr;
+    const int port = freePort();
+    TcpOptions o;
+    o.rank = 0; o.size = 2; o.master = "127.0.0.1:" + std::to_string(port); o.token = "gizli-belirtec"; o.connectTimeoutSec = 10;
+    o.maxMsgBytes = maxMsg; o.deadAfterSec = 5.0;
+    Rank0 r0;
+    r0.start(o);
+    net::Socket s = net::kInvalid;
+    const int rc = rawJoin(port, o.token, 1, 2, s);
+    r0.wait();
+    if (rc != 0 || !r0.comm) { rr.why = "kurulum başarısız: " + r0.err; return rr; }
+    const long before = rssMB();
+    const double t0 = now();
+    net::sendAll(s, hdr.data(), hdr.size());
+    if (!extra.empty()) net::sendAll(s, extra.data(), extra.size());
+    if (holdSec > 0) std::this_thread::sleep_for(std::chrono::milliseconds(int(holdSec * 1000)));
+    long peak = rssMB();
+    if (holdSec > 0) peak = std::max(peak, rssMB());
+    bool abortedOk = false;
+    std::thread th([&] {
+        try { r0.comm->recv(1, 77); } catch (const CommAborted& e) { abortedOk = true; rr.why = e.what(); } catch (const std::exception& e) { rr.why = e.what(); }
+    });
+    // hold>0 ise rogue bağlantıyı kapat -> EOF ile iptal; değilse çerçeve geçersizliği kendiliğinden iptal ettirmeli
+    if (holdSec > 0) { peak = std::max(peak, rssMB()); net::closeSocket(s); s = net::kInvalid; }
+    th.join();
+    rr.sec = now() - t0;
+    rr.aborted = abortedOk;
+    rr.dRss = peak - before;
+    if (s != net::kInvalid) net::closeSocket(s);
+    return rr;
+}
+
+void testAttack() {
+    std::printf("\n== S: saldırı / bozuk paket sertleştirme (İP-8c2)\n");
+    // ---- S1: boşta bağlantı seli: ön-kimlik sınırı + zaman aşımı; meşru rank yine de ~hemen katılır
+    {
+        const int port = freePort();
+        TcpOptions o;
+        o.rank = 0; o.size = 2; o.master = "127.0.0.1:" + std::to_string(port); o.token = "gizli-belirtec"; o.connectTimeoutSec = 20;
+        o.handshakeTimeoutSec = 1.0; o.maxPreAuth = 4;
+        Rank0 r0;
+        r0.start(o);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        const double t0 = now();
+        std::vector<net::Socket> idle;
+        for (int i = 0; i < 40; ++i) {
+            net::Socket s = net::connectTo("127.0.0.1", port, 1.0);
+            if (s != net::kInvalid) idle.push_back(s);
+        }
+        // meşru rank 1 sel sürerken katılır
+        TcpOptions o1 = o;
+        o1.rank = 1;
+        std::string e1;
+        std::unique_ptr<TcpComm> c1;
+        std::thread t1([&] { try { c1 = TcpComm::create(o1); } catch (const std::exception& e) { e1 = e.what(); } });
+        t1.join();
+        r0.wait();
+        const double tJoin = now() - t0;
+        // sınır: aynı anda en çok 4 bağlantı meydan okuma (20 bayt) aldı; kalan >= 30 bağlantı hemen kapatıldı
+        int challenged = 0, closedNow = 0;
+        for (net::Socket s : idle) {
+            char b[20];
+            const double t = now();
+            if (net::recvAllDeadline(s, b, 20, net::steadyNowSec() + 0.05)) ++challenged;
+            else if (now() - t < 0.04) ++closedNow;
+        }
+        std::printf("  boşta sel: 40 bağlantı, meşru rank %.2f s'de katıldı; meydan okuma alan %d, hemen kapatılan %d\n", tJoin, challenged, closedNow);
+        check(r0.comm && c1 && e1.empty() && tJoin < 5.0, "boşta bağlantı seli meşru kurulumu geciktirmez/bozmaz (<5 s)");
+        check(challenged <= 4 + 4 && closedNow >= 28, "ön-kimlik bağlantı sınırı: fazla bağlantılar hemen kapatıldı");
+        for (net::Socket s : idle) net::closeSocket(s);
+        if (r0.comm && c1) {
+            std::thread f1([&] { try { c1->finalize(); } catch (...) {} });
+            try { r0.comm->finalize(); } catch (...) {}
+            f1.join();
+        }
+    }
+    // ---- S2: yavaş-damla (slowloris) + çöp paketler; sunucu hepsini toplam süre sınırıyla keser
+    {
+        const int port = freePort();
+        TcpOptions o;
+        o.rank = 0; o.size = 2; o.master = "127.0.0.1:" + std::to_string(port); o.token = "gizli-belirtec"; o.connectTimeoutSec = 12;
+        o.handshakeTimeoutSec = 1.0; o.maxPreAuth = 8;
+        Rank0 r0;
+        r0.start(o);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        double dripSec = -1;
+        std::thread drip([&] {   // 1 bayt / 0.25 s damlat: eski (çağrı başına zaman aşımı) davranışta çok uzun yaşardı
+            net::Socket s = net::connectTo("127.0.0.1", port, 1.0);
+            if (s == net::kInvalid) return;
+            const double t = now();
+            char b[20];
+            net::recvAllDeadline(s, b, 20, net::steadyNowSec() + 2);
+            const char junk[1] = {'O'};
+            for (int i = 0; i < 40; ++i) {
+                if (!net::sendAll(s, junk, 1)) break;
+                char c;
+                if (net::recvAllDeadline(s, &c, 1, net::steadyNowSec() + 0.25) || now() - t > 6) break;   // sunucu kapattıysa EOF (çabuk false)
+                if (now() - t > 0.3 && !net::sendAll(s, junk, 0)) break;
+            }
+            // kapanma: EOF görene dek bekle
+            char c;
+            const double w = now();
+            while (now() - w < 5 && !(net::recvAllDeadline(s, &c, 1, net::steadyNowSec() + 0.1) == false && now() - w < 0.09)) {
+                if (!net::sendAll(s, junk, 1)) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+            dripSec = now() - t;
+            net::closeSocket(s);
+        });
+        // çöp paketler (sırayla): yanlış sihir, advLen>255, kesik, rastgele, geçerli yapı + yanlış MAC, aşırı büyük advLen alanı
+        auto garbage = [&](const std::string& payload, bool readChallenge) {
+            net::Socket s = net::connectTo("127.0.0.1", port, 1.0);
+            if (s == net::kInvalid) return;
+            char b[20];
+            if (readChallenge) net::recvAllDeadline(s, b, 20, net::steadyNowSec() + 1);
+            net::sendAll(s, payload.data(), payload.size());
+            char c;
+            net::recvAllDeadline(s, &c, 1, net::steadyNowSec() + 0.3);   // sunucu kapatmalı / ret yanıtı
+            net::closeSocket(s);
+        };
+        garbage("GET / HTTP/1.0\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n", true);
+        { std::string p = "OSC1"; le32(p, 1); le32(p, 2); le32(p, 0); le16(p, 65535); p += std::string(80, 'A'); garbage(p, true); }   // advLen 65535
+        { std::string p = "OSC1"; le32(p, 1); le32(p, 2); le32(p, 0); le16(p, 255); p += std::string(10, 'A'); garbage(p, true); }       // kesik adv
+        { std::string p = "OSC1"; le32(p, 1); le32(p, 2); le32(p, 0); le16(p, 0); p += std::string(32, 'M'); garbage(p, true); }          // yanlış MAC
+        { std::string p = "OSC1"; le32(p, 0xffffffffu); le32(p, 0xffffffffu); le32(p, 0xffffffffu); le16(p, 0); p += std::string(32, 'M'); garbage(p, true); }
+        { std::string p(4096, '\xff'); garbage(p, true); }
+        garbage(std::string(), false);                            // hiç meydan okuma okumadan kapat
+        garbage(std::string(1, 'O'), false);                      // 1 bayt
+        // geçerli belirteç ama geçersiz rank/size iddiaları: reddedilmeli (rank 0 iddiası, size uyuşmazlığı, aralık dışı)
+        for (auto cl : std::vector<std::pair<int, int>>{{0, 2}, {1, 3}, {7, 2}}) {
+            net::Socket s = net::kInvalid;
+            const int rc = rawJoin(port, o.token, 1, 2, s, cl.first, cl.second);
+            check(rc == 1, "geçerli belirteç + geçersiz rank/size iddiası (" + std::to_string(cl.first) + "/" + std::to_string(cl.second) + ") reddedilir");
+            if (rc == 0) net::closeSocket(s);
+        }
+        drip.join();
+        // sonunda meşru rank katılabilmeli
+        TcpOptions o1 = o;
+        o1.rank = 1;
+        std::unique_ptr<TcpComm> c1;
+        std::string e1;
+        try { c1 = TcpComm::create(o1); } catch (const std::exception& e) { e1 = e.what(); }
+        r0.wait();
+        std::printf("  yavaş-damla bağlantı %.2f s sonra kesildi (sınır 1.0 s); çöp paketlerden sonra meşru kurulum: %s\n", dripSec, (r0.comm && c1) ? "tamam" : (e1 + r0.err).c_str());
+        check(dripSec > 0 && dripSec < 3.0, "yavaş-damla (slowloris) bağlantı toplam süre sınırıyla kesilir");
+        check(r0.comm && c1, "çöp/bozuk kimlik paketlerinden sonra meşru kurulum tamamlanır");
+        if (r0.comm && c1) {
+            std::thread f1([&] { try { c1->finalize(); } catch (...) {} });
+            try { r0.comm->finalize(); } catch (...) {}
+            f1.join();
+        }
+    }
+    // ---- S3: kimlik doğrulanmış ama bozuk/kötü niyetli çerçeveler (16 GiB uzunluk, geçersiz tür, ...)
+    {
+        const long rss0 = rssMB();
+        RogueRes a = rogueFrame(frameHdr(1, 1, 77, 16ull << 30), "", 2ull << 30);                 // 16 GiB > sınır: ayırma yok, iptal
+        std::printf("  16 GiB uzunluk iddiası: iptal=%s, RSS artışı %ld MB, %.2f s [%s]\n", a.aborted ? "evet" : "HAYIR", a.dRss, a.sec, a.why.c_str());
+        check(a.aborted && a.dRss < 64 && a.sec < 3.0, "16 GiB uzunluklu çerçeve: bellek ayrılmadan reddedilir, rank iptal olur");
+        RogueRes b = rogueFrame(frameHdr(1, 1, 77, 1ull << 30), std::string(1024, 'x'), 2ull << 30, 0.8);   // sınır altı 1 GiB iddia + 1 KiB veri, sonra kopar
+        std::printf("  1 GiB iddia, 1 KiB gerçek veri: iptal=%s, RSS artışı %ld MB, %.2f s\n", b.aborted ? "evet" : "HAYIR", b.dRss, b.sec);
+        check(b.aborted && b.dRss < 64, "sınır altı uzunluk iddiası: bellek gerçekten gelen bayt kadar büyür (önceden ayırma yok)");
+        RogueRes c = rogueFrame(frameHdr(1, 1, 77, 2u << 20), "", 1ull << 20);                    // 2 MiB > özel sınır 1 MiB
+        check(c.aborted && c.sec < 3.0, "maxMsgBytes (özel, 1 MiB) aşan çerçeve reddedilir");
+        RogueRes d = rogueFrame(frameHdr(9, 1, 77, 0), "", 1ull << 30);                            // geçersiz tür
+        check(d.aborted && d.sec < 3.0, "geçersiz çerçeve türü reddedilir");
+        RogueRes e = rogueFrame(frameHdr(1, 5, 77, 4), "abcd", 1ull << 30);                        // sahte kaynak rank
+        check(e.aborted && e.sec < 3.0, "sahte kaynak rank'lı çerçeve reddedilir");
+        RogueRes f = rogueFrame(frameHdr(4, 1, 1, 1ull << 20), "", 1ull << 30);                    // ABORT yükü 1 MiB > 64 KiB
+        check(f.aborted && f.sec < 3.0 && f.dRss < 64, "aşırı büyük ABORT yükü reddedilir");
+        RogueRes g = rogueFrame(frameHdr(2, 1, 0, 1000), "", 1ull << 30);                          // HEARTBEAT yüklü
+        check(g.aborted && g.sec < 3.0, "yüklü HEARTBEAT reddedilir");
+        RogueRes h = rogueFrame(frameHdr(1, 1, 77, 100), std::string(30, 'z'), 1ull << 30, 0.3);   // yarım çerçeve sonra kopma
+        check(h.aborted, "yarım çerçeve + kopma: temiz iptal");
+        std::printf("  RSS: %ld -> %ld MB (tüm saldırılar sonrası)\n", rss0, rssMB());
+        check(rssMB() - rss0 < 200, "saldırı serisi sonunda bellek şişmesi yok");
+    }
+    // ---- S4: meşru gönderen için üst sınır: aşan ileti açık hata verir, bağlantı bozulmaz
+    {
+        const int port = freePort();
+        TcpOptions o;
+        o.rank = 0; o.size = 2; o.master = "127.0.0.1:" + std::to_string(port); o.token = "gizli-belirtec"; o.connectTimeoutSec = 10;
+        o.maxMsgBytes = 1u << 20;
+        Rank0 r0;
+        r0.start(o);
+        TcpOptions o1 = o;
+        o1.rank = 1;
+        std::unique_ptr<TcpComm> c1 = TcpComm::create(o1);
+        r0.wait();
+        bool thrown = false;
+        try { std::vector<char> big((1u << 20) + 1); r0.comm->send(1, 1, big.data(), big.size()); } catch (const Error&) { thrown = true; }
+        std::vector<char> ok(1u << 20, 'k');
+        r0.comm->send(1, 2, ok.data(), ok.size());
+        const std::vector<char> got = c1->recv(0, 2);
+        check(thrown && got == ok && !r0.comm->aborted(), "send üst sınırı aşınca Error; sınırdaki ileti sorunsuz");
+        std::thread f1([&] { try { c1->finalize(); } catch (...) {} });
+        try { r0.comm->finalize(); } catch (...) {}
+        f1.join();
+    }
+}
+
+
+// ============================================================================================ H: küme başlatma (env -> TcpOptions)
+void testHpc() {
+    std::printf("\n== H: HPC başlatma yolu (Slurm/PBS ortamı, düğüm listesi, sır dosyası)\n");
+    auto eq = [](std::vector<std::string> a, std::vector<std::string> b) { return a == b; };
+    check(eq(expandSlurmNodeList("n[001-003,007],gpu5"), {"n001", "n002", "n003", "n007", "gpu5"}), "düğüm listesi: n[001-003,007],gpu5 (sıfır dolgusu korunur)");
+    check(eq(expandSlurmNodeList("a1"), {"a1"}), "düğüm listesi: tek düğüm");
+    check(eq(expandSlurmNodeList("r[1-2]c[01-02]"), {"r1c01", "r1c02", "r2c01", "r2c02"}), "düğüm listesi: çoklu köşeli parantez (kartezyen)");
+    check(eq(expandSlurmNodeList("x[9-11]"), {"x9", "x10", "x11"}), "düğüm listesi: dolgusuz aralık 9-11");
+    check(expandSlurmNodeList("n[3-1]").empty() && expandSlurmNodeList("n[1-").empty() && expandSlurmNodeList("n[a-b]").empty(), "düğüm listesi: bozuk girdiler boş döner");
+    check(expandSlurmNodeList("n[1-999999999]").empty(), "düğüm listesi: aşırı büyük aralık reddedilir (bellek patlaması yok)");
+    // sır dosyası
+    const std::string sf = mkdir("hpc") + "/sir";
+    std::string err, warn, sec;
+    check(writeSecretFile(sf, err) && readSecretFile(sf, sec, warn, err) && sec.size() == 64 && warn.empty(), "sır dosyası üret/oku (64 karakter, izin 0600 uyarısız)");
+    check(!writeSecretFile(sf, err), "var olan sır dosyası ezilmez");
+    { std::ofstream f(mkdir("hpc") + "/kisa"); f << "abc\n"; }
+    check(!readSecretFile(mkdir("hpc") + "/kisa", sec, warn, err), "kısa sır reddedilir");
+    chmod(sf.c_str(), 0644);
+    readSecretFile(sf, sec, warn, err);
+    check(!warn.empty(), "gevşek izinli sır dosyası uyarı üretir");
+    chmod(sf.c_str(), 0600);
+    check(deriveClusterToken("s", "1") != deriveClusterToken("s", "2") && deriveClusterToken("s", "1") == deriveClusterToken("s", "1") && deriveClusterToken("s", "") == "s",
+          "HMAC anahtarı iş kimliğine bağlı (aynı sır, farklı iş -> farklı anahtar)");
+    // Slurm ortamı (çok düğüm)
+    std::map<std::string, std::string> env = {{"SLURM_PROCID", "5"}, {"SLURM_NTASKS", "8"}, {"SLURM_JOB_NODELIST", "n[01-02]"}, {"SLURM_JOB_ID", "1234"}, {"SLURMD_NODENAME", "n02"}};
+    auto envFn = [&](const char* k) -> const char* { auto it = env.find(k); return it == env.end() ? nullptr : it->second.c_str(); };
+    TcpCli cli;
+    cli.cluster = true;
+    cli.secretFile = sf;
+    ClusterInfo info;
+    check(configureCluster(cli, err, &info, envFn), "Slurm çok düğüm: yapılandırıldı (" + err + ")");
+    check(cli.opt.rank == 5 && cli.opt.size == 8 && cli.opt.master == "n01:" + std::to_string(20000 + 1234) && cli.opt.bind == "0.0.0.0" && cli.opt.advertise == "n02" &&
+              info.multiNode && info.scheduler == "slurm" && cli.opt.token.size() == 64,
+          "Slurm çok düğüm: rank 5/8, master n01:21234, bind 0.0.0.0, advertise n02, belirteç türetildi");
+    // STEP nodelist önceliği, tek düğüm -> loopback
+    env["SLURM_STEP_NODELIST"] = "n02";
+    TcpCli c2; c2.cluster = true; c2.secretFile = sf; c2.port = 31000;
+    check(configureCluster(c2, err, &info, envFn) && c2.opt.master == "127.0.0.1:31000" && c2.opt.bind == "127.0.0.1" && !info.multiNode, "Slurm tek düğüm: master 127.0.0.1, loopback bind; --port korunur");
+    // eksik/bozuk
+    env.erase("SLURM_NTASKS");
+    TcpCli c3; c3.cluster = true; c3.secretFile = sf;
+    check(!configureCluster(c3, err, nullptr, envFn) && err.find("SLURM_NTASKS") != std::string::npos, "SLURM_NTASKS yoksa anlaşılır hata");
+    env["SLURM_NTASKS"] = "4";
+    env["SLURM_PROCID"] = "1";
+    TcpCli c4; c4.cluster = true;   // sır dosyası yok
+    check(!configureCluster(c4, err, nullptr, envFn) && err.find("sır dosyası") != std::string::npos, "sır dosyası yoksa hata");
+    env["SLURM_PROCID"] = "9";
+    TcpCli c5; c5.cluster = true; c5.secretFile = sf;
+    check(!configureCluster(c5, err, nullptr, envFn) && err.find("geçersiz rank/size") != std::string::npos, "rank >= size reddedilir");
+    // PBS
+    const std::string nfile = mkdir("hpc") + "/nodefile";
+    { std::ofstream f(nfile); f << "h1\nh1\nh2\nh2\n"; }
+    std::map<std::string, std::string> penv = {{"PBS_NODEFILE", nfile}, {"PBS_VNODENUM", "3"}, {"PBS_JOBID", "99.srv"}};
+    auto penvFn = [&](const char* k) -> const char* { auto it = penv.find(k); return it == penv.end() ? nullptr : it->second.c_str(); };
+    TcpCli c6; c6.cluster = true; c6.secretFile = sf;
+    check(configureCluster(c6, err, &info, penvFn) && c6.opt.rank == 3 && c6.opt.size == 4 && info.hosts.size() == 2 && c6.opt.master.rfind("h1:", 0) == 0 && info.scheduler == "pbs",
+          "PBS: PBS_NODEFILE 4 satır -> size 4, master h1, rank PBS_VNODENUM=3");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -816,7 +1240,7 @@ int main(int argc, char** argv) {
     }
     if (cli.worker) return workerMain(cli);
     if (cli.launch) return launchSelf(cli, argv[0]);
-    std::string only = "equiv,exc,kill,auth,port,fin,bench", jsonOut;
+    std::string only = "equiv,exc,kill,auth,attack,hpc,port,fin,bench", jsonOut;
     std::vector<int> Ps = {2, 3, 4, 8};
     for (size_t i = 0; i < cli.rest.size(); ++i) {
         const std::string& a = cli.rest[i];
@@ -834,6 +1258,8 @@ int main(int argc, char** argv) {
         if (has("exc")) testExc();
         if (has("kill")) testKill();
         if (has("auth")) testAuth();
+        if (has("attack")) testAttack();
+        if (has("hpc")) testHpc();
         if (has("port")) testPort();
         if (has("fin") || has("thread")) testFin(has("fin"));
         if (has("bench")) testBench();

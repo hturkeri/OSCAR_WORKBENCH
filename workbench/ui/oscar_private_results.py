@@ -1,3 +1,4 @@
+# KULLANIM DIŞI: OSCAR Private artık FoamStudio kopyasını (bilesenler/oscar_private/GUI) kullanır; bu modül yalnız geriye dönük uyumluluk/testler için durur.
 """OSCAR Private sonuç penceresi (İP-7) — Workbench'ten AYRI süreçte açılır:
 
     python -m workbench.ui.oscar_private_results --results <sonuç dizini> [--paraview <exe>] [--log <dosya>]

@@ -1,0 +1,44 @@
+{
+ "schema": "oscar-private-reference/1",
+ "vaka": "catal (ornekler/catal, dp0/FFF, 99 416 hücre), simpleFoam k-omega SST, 1000 iterasyon, son 500 iterasyon (yazım aralığı 50) ortalaması",
+ "kaynak": "OpenFOAM v1912 (Ubuntu paketi) bulut Linux, seri; vaka dosyaları FoamStudio çıktısı, yalnız fonksiyon nesneleri çıkarıldı (v1912 paketinde functionObjectList sha1 hatası). Debi: yama phi toplamı; p: giriş alan ortalaması (zeroGradient -> komşu hücre), rho = 1.225",
+ "tarih": "2026-12-05",
+ "standart_nutkWallFunction": {
+  "oran_kat2": 0.30044,
+  "oran_bant_yuzde": 0.155,
+  "p_giris_Pa": 45.37,
+  "p_bant_yuzde": 0.681
+ },
+ "spalding_nutUSpaldingWallFunction": {
+  "oran_kat2": 0.29327,
+  "oran_bant_yuzde": 0.132,
+  "p_giris_Pa": 46.751,
+  "p_bant_yuzde": 0.664
+ },
+ "capraz_kontrol_v2106_Windows_standart_t1000": {
+  "oran_kat2": 0.30013,
+  "p_giris_Pa": 45.442
+ },
+ "skewCorrected_linear_spalding": {
+  "oran_kat2": 0.29934,
+  "p_giris_Pa": 46.22,
+  "not": "OpenFOAM v1912, interpolationSchemes default skewCorrected linear, nutUSpaldingWallFunction, 500-1000 ortalaması (bağımsız denetim, 2026-12-05)"
+ },
+ "uyari": "Bu ağ çarpık (|k|/|d| p90 0.114, en büyük 1.10; 338 yüz > 0.5). OpenFOAM 'Gauss linear' aynı denetimde 25° zikzak Poiseuille'de dp/dx hatası %69/%93/%107 (ağ inceldikçe büyüyor) verdi; 'skewCorrected linear' %18/%23. Bu nedenle buradaki OpenFOAM değerleri çatal için kesin doğruluk referansı DEĞİLDİR; yalnız yönelim/büyüklük karşılaştırması için kullanılmalı. Gerçek referans için ağ inceltme çalışması planlandı.",
+ "oscar_private_skew_limited": {
+  "oran_kat2": 0.2987,
+  "oran_bant_yuzde": 0.098,
+  "p_giris_Pa": 45.498,
+  "p_bant_yuzde": 0.375,
+  "kalinti_dususu_log10_r1_r2000": {
+   "Ux": 2.94,
+   "Uy": 2.36,
+   "Uz": 3.58,
+   "p": 2.29,
+   "k": 2.9,
+   "omega": 2.96
+  },
+  "kalinti_dususu_OF_orani_min": 0.99,
+  "not": "OSCAR Private İP-3z2 (2026-12-05), varsayılan numerics.skew_correction (limit 0.5 + bound neighbours; 338 yüz kırpıldı). regresyon.py catal_vaka tanımı (SST, Spalding varsayılanı, linearUpwind, relax 0.7/0.3/0.8), 2000 iterasyon, seri; her iterasyonda output.reports (phi inlet/outlet_kat2, alan ortalamalı p inlet; Pa) -> iterasyon 1501-2000 ortalaması, bant = (maks-min)/(2|ort|). Karşılaştırma (aynı yöntem): düzeltmesiz 0.29535/45.504, sınırsız İP-3z 0.30208/44.916, yalnız kırpma 0.5 0.29956/45.344, yalnız neighbours 0.29906/45.438, kırpma 0.25 0.29773/45.665 (bant 2 kat)."
+ }
+}

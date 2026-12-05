@@ -35,6 +35,12 @@ struct TcpCli {
     int ranks = 0;              // --ranks N (başlatıcı)
     int port = 0;               // --port P (başlatıcı: master portu; 0 = boş port seç)
     double graceSec = 10;       // --launch-grace S : ilk hatadan sonra işçilere tanınan süre, sonra SIGKILL
+    // --- İP-8c2: küme kipi (--comm tcp; ayrıntı cluster.hpp) ---
+    bool cluster = false;       // --comm tcp : rank/size/master zamanlayıcı ortamından (Slurm/PBS) ya da OSCAR_* değişkenlerinden
+    std::string scheduler = "auto";   // --scheduler auto|slurm|pbs|env
+    std::string secretFile;     // --secret-file F (ya da OSCAR_SECRET_FILE): paylaşılan sır dosyası -> HMAC anahtarı
+    bool commCheck = false;     // --comm-check : iletişim öz denetimi (barrier/allreduce/halo/gecikme) çalıştır
+    bool rankGiven = false, sizeGiven = false;
     TcpOptions opt;             // işçi: rank/size/master/nodes/token/bind/advertise/zaman aşımları
     std::vector<std::string> rest;   // tanınmayan argümanlar (uygulamanın kendi argümanları, sırayla)
 };

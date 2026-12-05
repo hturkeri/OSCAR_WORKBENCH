@@ -19,8 +19,11 @@ Kullanım:
                   D = OpenFOAM polyMesh dizini. Ayrıntı: catal_t3b() belgesi.
 
 Yapılanlar:
-  1. tests/cases/{poiseuille,cavity,conduction,heated_channel,turb_channel_20}.json çalışma dizinine kopyalanıp
-     koşulur. Ek olarak cavity.json'dan koşu anında 128x128 türev vaka (cavity128) üretilip koşulur (bkz. KAVITE128).
+  1. tests/cases/{poiseuille,zigzag_poiseuille,cavity,conduction,heated_channel,turb_channel_20,
+     turb_channel_20_standard}.json çalışma dizinine kopyalanıp koşulur. Ek olarak cavity.json'dan koşu anında
+     128x128 türev vaka (cavity128), zigzag_poiseuille.json'dan 100x20 türev vaka (zigzag100) ve 30° döndürülmüş
+     polyMesh türevleri (zigzag_rot30 200x40, zigzag_rot30_100 100x20) üretilip koşulur (bkz. KAVITE128, ZIKZAK100,
+     DONDURULMUS).
   2. summary.json, tests/referans/<vaka>.json ile aşağıdaki KARŞILAŞTIRMA KURALI ile karşılaştırılır.
   3. numpy varsa L1-L4, T1b, T2 analitik/literatür ölçütleri hesaplanır (result.vtu / boundary.vtp, tests/vturead.py).
      numpy yoksa yalnız summary karşılaştırma kipi çalışır (ölçüt satırları 'ATLANDI', GENEL sonucu etkilemez).
@@ -54,6 +57,18 @@ KARŞILAŞTIRMA KURALI (mimar kararı, 2026-12-05; summary.json düzleştirilmi�
   L1 Poiseuille     dp/dx bağıl hata (x 0.5-0.9)                                  <= 1e-2
                     profil en büyük sapma max|u-u_a|/u_max, gelişmiş bölgede
                     (0.5<x<0.9) en kötü sütun; u_max = 1.5 U_b                     <= 5e-3
+  L1z Zikzak        zigzag_poiseuille: 200x40, mesh.zigzag = 25 derece (y-çizgileri x boyunca 2 hücre periyotlu
+                    zikzak; y-yüzleri 25° non-ortogonal, x-yüzleri çarpık, çarpıklık 0.233)
+                    dp/dx bağıl hata (x 0.5-0.9)                                  <= 2e-2
+                    profil en büyük sapma (L1 ile aynı tanım)                     <= 5e-3
+                    hata(200x40) / hata(100x20, zigzag100) (ağla azalmalı)        <  1
+  L1r Döndürülmüş   zigzag_rot30 / zigzag_rot30_100 (İP-3z2): L1z ağları --check-mesh --write-mesh ile polyMesh
+      zikzak        olarak yazılır, noktalar z ekseni çevresinde 30° döndürülür, vaka mesh.type=polyMesh ile koşulur
+                    (polyMesh okuma yolu + eksenle hizalı olmayan çarpık ağ). Ölçütler hücre merkezleri ve U
+                    -30° geri döndürülerek L1z ile aynı tanımla:
+                    dp/dx bağıl hata (200x40)                                     <= 2e-2
+                    profil en büyük sapma (200x40)                                <= 5e-3
+                    hata(200x40) / hata(100x20)                                   <  1
   L2 Kavite Re=100  64²:  |u_min - ref|, |v_min - ref| (merkez hatları)            <= 2e-3
                     128²: sapma(128²) / sapma(64²) (u_min ve v_min ayrı ayrı)      <  1
                     Ghia u(x=0.5) maks |hata| (bilgi satırı, eşikli)               <= 6e-3
@@ -70,10 +85,32 @@ KARŞILAŞTIRMA KURALI (mimar kararı, 2026-12-05; summary.json düzleştirilmi�
                     |Cf/Cf_Dean - 1|                                                <= 0.05
                     aynı yüzlerde y+ aralığı (ölçüt geçerlilik koşulu)              50 <= y+ <= 100
                     Cf(dp/dx) = -(dp/dx)·(H/2)/(0.5 rho U_b^2), Cf(x=8)/Cf(x=11.5)-1 (gelişmişlik) yalnız rapor
+                    turb_channel_20_standard (wall_function standard; İP-3 öncesi varsayılan) aynı T1b ölçütleri.
   T2  Türb. kanal   U_max/U_b (her sütunda merkez çevresi 3 noktalı parabol tepesi, x 8-11.5 ortalaması)
                                                                                     1.08 <= . <= 1.10
   T3b Çatal (ayrı)  bkz. catal_t3b(): son 500 iterasyonda debi oranı bandı <= ±%0.5, giriş basıncı bandı <= ±%1.5,
                     her alanın kalıntı düşüşü >= 0.9 x OpenFOAM simpleFoam düşüşü.
+
+İP-3z2 ÇARPIKLIK DÜZELTMESİ SINIRLAYICI SEÇİMİ (2026-12-05; varsayılan numerics.skew_correction = limit 0.5 +
+bound neighbours, bkz. docs/SOZLESME.md). Zikzak 25° (|k|/|d| = 0.233): dp/dx bağıl hata 100x20 / 200x40 / 400x80;
+çatal (99 416 hücre, SST, Spalding, 2000 iterasyon, her iterasyon output.reports): son 500 iterasyon ortalaması,
+bant = (maks-min)/(2|ort|), kalıntı düşüşü log10(r1/r2000)/OpenFOAM düşüşü (en küçük oran).
+  seçenek                 zikzak 0°              zikzak 30° döndürülmüş   çatal oran kat2 (bant)  p_giriş Pa (bant)   düşüş min
+  düzeltme yok            %55.4 / %73.0 / %82.2  -                        0.29535 (±%0.155)       45.504 (±%0.725)    0.93 Uy
+  sınırsız (İP-3z)        %1.281 / %0.344 / %0.089  %1.281/%0.344/%0.087  0.30208 (±%0.083)       44.916 (±%0.304)    0.96 Uy
+  (a) kırpma c=0.25       = sınırsız              = sınırsız              0.29773 (±%0.198)       45.665 (±%0.733)    0.95 Uz
+  (a) kırpma c=0.5        = sınırsız              = sınırsız              0.29956 (±%0.088)       45.344 (±%0.332)    0.96 Uy
+  (b) cell [P,N]          %55.4 / %73.0 / %82.2   %40.6 / %59.3 / %72.7   (koşulmadı: zikzakta düzeltmeyi siler)
+  (b') neighbours         %1.217 / %0.336 / %0.088  %1.223/%0.336/%0.086  0.29906 (±%0.088)       45.438 (±%0.328)    0.96 Uy
+  (c) c=0.5+neighbours *  %1.217 / %0.336 / %0.088  %1.223/%0.336/%0.086  0.29870 (±%0.098)       45.498 (±%0.375)    0.99 Ux
+  (c) c=0.25+neighbours   = (b')                  = (b')                  0.29775 (±%0.177)       45.644 (±%0.613)    1.00 k
+  OpenFOAM skewCorrected linear (Spalding, ayrı denetim): 0.29934 / 46.22 Pa.
+Gerekçe: (b) P–N aralığı, yüz merkezi P–N doğrusu dışında olduğundan doğru düzeltmeyi de siler (L1z bozulur) -> ret.
+c=0.25, |k|/|d| 0.25-0.5 aralığındaki ~960 güvenilir yüzü de kırpar ve çatalda salınım bandını ~2 katına çıkarır -> ret.
+Sınırsız sürüm 338 yüzde (|k|/|d| > 0.5, en büyük 1.10) P–N segmenti dışına dışkestirim yapar ve oranı kümenin %1 dışına
+iter. c=0.5, neighbours ve ikisi birlikte birbirinin %0.15'i içinde, bantlar dar, zikzak/döndürülmüş ölçütler korunur;
+(c) iki bağımsız korumayı (geometrik: dışkestirim mesafesi, değer: komşu min/max dışına taşma yok) birleştirdiği için
+varsayılan seçildi.
 
 Kaynaklar:
   Ghia, U., Ghia, K. N., Shin, C. T. (1982). High-Re solutions for incompressible flow using the
@@ -111,9 +148,11 @@ try:
 except Exception:  # numpy yok
     HAVE_NP = False
 
-VAKALAR = ["poiseuille", "cavity", "cavity128", "conduction", "heated_channel", "turb_channel_20"]
-YAVAS = {"turb_channel_20"}          # --hizli ile atlanır
-ATLA = {"elapsed_s"}
+VAKALAR = ["poiseuille", "zigzag_poiseuille", "zigzag100", "zigzag_rot30", "zigzag_rot30_100", "cavity", "cavity128",
+           "conduction", "heated_channel", "turb_channel_20", "turb_channel_20_standard"]
+YAVAS = {"turb_channel_20", "turb_channel_20_standard"}          # --hizli ile atlanır
+# referans_notu: referans dosyasına elle eklenen gerekçe notu (summary'de yok; karşılaştırılmaz)
+ATLA = {"elapsed_s", "referans_notu"}
 
 # karşılaştırma kuralı (bkz. belge başı)
 BAGIL_TOL = 1e-8          # fiziksel: bağıl
@@ -134,6 +173,16 @@ KAVITE128 = {"mesh/n": [128, 128, 1], "numerics/relax": {"U": 0.9, "p": 0.1},
              "control/iterations": 4000, "control/tolerance": {"U": 1e-7, "p": 1e-7},
              "output/dir": "out_cavity128"}
 
+# 100x20 zikzak: zigzag_poiseuille.json'dan yalnız n ve çıktı dizini değiştirilerek türetilir (ağ yakınsaması ölçütü).
+ZIKZAK100 = {"mesh/n": [100, 20, 1], "output/dir": "out_zigzag100"}
+
+# İP-3z2: 30° döndürülmüş zikzak (polyMesh yolu). (kaynak vaka, değişiklikler, açı [derece]); ağ koşu anında üretilir:
+# kutu vakası --check-mesh --write-mesh ile <çalışma>/<vaka>_mesh/constant/polyMesh'e yazılır, points z ekseni
+# çevresinde döndürülür (%.17g), vaka mesh.type=polyMesh ve frontBack 'empty' sınırıyla koşulur.
+DONDURULMUS = {"zigzag_rot30": ("zigzag_poiseuille", {"output/dir": "out_zigzag_rot30"}, 30.0),
+               "zigzag_rot30_100": ("zigzag_poiseuille", {"mesh/n": [100, 20, 1], "output/dir": "out_zigzag_rot30_100"},
+                                    30.0)}
+
 # Ghia, Ghia & Shin (1982), Re=100: u(x=0.5, y) ve v(x, y=0.5)
 GHIA_U = [(0.9766, 0.84123), (0.9688, 0.78871), (0.9609, 0.73722), (0.9531, 0.68717), (0.8516, 0.23151),
           (0.7344, 0.00332), (0.6172, -0.13641), (0.5000, -0.20581), (0.4531, -0.21090), (0.2813, -0.15662),
@@ -152,6 +201,7 @@ MARCHI_VMAX = 0.179572814    # (2.7e-8), x = 0.23682
 NU_REF = 7.54070             # Shah & London (1978)
 
 L1_DPDX, L1_PROFIL = 1e-2, 5e-3
+L1Z_DPDX, L1Z_PROFIL = 2e-2, 5e-3
 L2_EXT, L2_GHIA_U = 2e-3, 6e-3
 L3_T, L3_DENGE = 0.05, 1e-10
 L4_NU, L4_DENGE = 5e-3, 1e-6
@@ -339,30 +389,96 @@ def tepe(x, f, isaret):
 
 
 # ---------------------------------------------------------------- L1
-def olcut_poiseuille(d):
-    v = yukle(d, "out_poiseuille", "result.vtu")
+def poiseuille_hata(d, out, aci=0.0):
+    """(dp/dx bağıl hata, profil en büyük sapma, en kötü sütun x). Hücre merkezi = köşe ortalaması (vturead): dik ve
+    zikzak ağda sütunlar aynı x'te; zikzak duvar satırı yamuklarında ağırlık merkezinden sapma s²/(6Δy) (~0.04Δy).
+    aci != 0: ağ z çevresinde 'aci' derece döndürülmüş; merkezler ve U -aci ile geri döndürülür, sütunlar 1e-7
+    toleransla gruplanır (döndürme yuvarlaması)."""
+    v = yukle(d, out, "result.vtu")
     c = vturead.cell_centres(v)
     U, p = v["cell"]["U"], v["cell"]["p"]
+    tol, hane = 1e-9, 12
+    if aci:
+        a = math.radians(-aci)
+        R = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
+        c, U = c @ R.T, U @ R.T
+        tol, hane = 1e-7, 9
     H, mu, Ub = 0.1, 0.01, 0.1
     umax = 1.5 * Ub
     gelismis = (c[:, 0] > 0.5) & (c[:, 0] < 0.9)
-    xs = np.unique(np.round(c[gelismis, 0], 12))
+    xs = np.unique(np.round(c[gelismis, 0], hane))
     # dp/dx: her x sütununda ortalama p; eğim doğrusal uyum
-    pm = np.array([p[gelismis & (np.abs(c[:, 0] - x) < 1e-9)].mean() for x in xs])
+    pm = np.array([p[gelismis & (np.abs(c[:, 0] - x) < tol)].mean() for x in xs])
     egim = np.polyfit(xs, pm, 1)[0]
     ana = -12.0 * mu * Ub / H ** 2
     r1 = abs(egim - ana) / abs(ana)
     # profil: gelişmiş bölgedeki her sütunda max|u-u_a|/u_max; en kötü sütun
     en, xen = -1.0, None
     for x in xs:
-        m = np.abs(c[:, 0] - x) < 1e-9
+        m = np.abs(c[:, 0] - x) < tol
         y = c[m, 1]
         ua = umax * (1.0 - (2.0 * y / H - 1.0) ** 2)
         e = float(np.max(np.abs(U[m, 0] - ua)) / umax)
         if e > en:
             en, xen = e, x
+    return r1, en, xen
+
+
+def olcut_poiseuille(d):
+    r1, en, xen = poiseuille_hata(d, "out_poiseuille")
     return [satir("L1 dp/dx bağıl hata (x 0.5-0.9)", r1, L1_DPDX),
             satir("L1 profil max|u-u_a|/u_max (en kötü sütun x=%.3f)" % xen, en, L1_PROFIL)]
+
+
+def olcut_zigzag(d):
+    r2, en, xen = poiseuille_hata(d, "out_zigzag_poiseuille")
+    r1, _, _ = poiseuille_hata(d, "out_zigzag100")
+    return [satir("L1z zikzak 25° 200x40 dp/dx bağıl hata (x 0.5-0.9)", r2, L1Z_DPDX),
+            satir("L1z zikzak 200x40 profil max|u-u_a|/u_max (x=%.3f)" % xen, en, L1Z_PROFIL),
+            satir("L1z zikzak 100x20 dp/dx bağıl hata (bilgi)", r1, None, "bilgi"),
+            satir("L1z hata oranı 200x40/100x20 (<1: ağla azalır)", r2 / max(r1, 1e-300), 1.0, "<")]
+
+
+def olcut_zigzag_rot(d):
+    r2, en, xen = poiseuille_hata(d, "out_zigzag_rot30", 30.0)
+    r1, _, _ = poiseuille_hata(d, "out_zigzag_rot30_100", 30.0)
+    return [satir("L1r döndürülmüş (30°) zikzak 200x40 dp/dx bağıl hata", r2, L1Z_DPDX),
+            satir("L1r döndürülmüş 200x40 profil max|u-u_a|/u_max (x'=%.3f)" % xen, en, L1Z_PROFIL),
+            satir("L1r döndürülmüş 100x20 dp/dx bağıl hata (bilgi)", r1, None, "bilgi"),
+            satir("L1r hata oranı 200x40/100x20 (<1: ağla azalır)", r2 / max(r1, 1e-300), 1.0, "<")]
+
+
+def dondurulmus_ag(cozucu, cal, v, c):
+    """DONDURULMUS vakası için polyMesh'i üretir (kutu ağı yaz + döndür) ve vaka sözlüğünü polyMesh'e çevirir."""
+    aci = DONDURULMUS[v][2]
+    pm = os.path.join(cal, v + "_mesh", "constant", "polyMesh")
+    if os.path.isdir(pm):
+        shutil.rmtree(pm)
+    os.makedirs(pm)
+    kutu = os.path.join(cal, v + "_kutu.json")
+    ck = copy.deepcopy(c)
+    ck["output"]["dir"] = c["output"]["dir"] + "_kutu"
+    with open(kutu, "w", encoding="utf-8") as f:
+        json.dump(ck, f, indent=1, ensure_ascii=False)
+    with open(os.path.join(cal, v + "_kutu.log"), "w", encoding="utf-8") as f:
+        r = subprocess.run([cozucu, kutu, "--check-mesh", "--write-mesh", pm], stdout=f, stderr=subprocess.STDOUT)
+    if r.returncode != 0 or not os.path.isfile(os.path.join(pm, "points")):
+        raise RuntimeError("polyMesh yazılamadı (%s)" % v)
+    yol = os.path.join(pm, "points")
+    t = open(yol, encoding="utf-8").read()
+    a = math.radians(aci)
+    ca, sa = math.cos(a), math.sin(a)
+    i = t.index("(\n") + 2
+    satirlar = t[i:].split("\n")
+    for j, l in enumerate(satirlar):
+        if l.startswith("(") and l.endswith(")"):
+            x, y, z = (float(q) for q in l[1:-1].split())
+            satirlar[j] = "(%.17g %.17g %.17g)" % (ca * x - sa * y, sa * x + ca * y, z)
+    with open(yol, "w", encoding="utf-8") as f:
+        f.write(t[:i] + "\n".join(satirlar))
+    c["mesh"] = {"type": "polyMesh", "path": pm}
+    c["boundaries"]["frontBack"] = {"type": "empty"}
+    return c
 
 
 # ---------------------------------------------------------------- L2
@@ -544,11 +660,14 @@ def calistir(cozucu, vaka_json, log):
 
 
 def vaka_json(v):
-    """Vaka sözlüğü (cavity128 cavity.json'dan türetilir)."""
-    if v == "cavity128":
-        c = json.load(open(os.path.join(HERE, "cases", "cavity.json"), encoding="utf-8"))
+    """Vaka sözlüğü (cavity128 cavity.json'dan, zigzag100 zigzag_poiseuille.json'dan türetilir)."""
+    turev = {"cavity128": ("cavity", KAVITE128), "zigzag100": ("zigzag_poiseuille", ZIKZAK100)}
+    turev.update({k: (a, b) for k, (a, b, _) in DONDURULMUS.items()})
+    if v in turev:
+        kaynak, degisim = turev[v]
+        c = json.load(open(os.path.join(HERE, "cases", kaynak + ".json"), encoding="utf-8"))
         c = copy.deepcopy(c)
-        for yol, deger in KAVITE128.items():
+        for yol, deger in degisim.items():
             a, b = yol.split("/")
             c.setdefault(a, {})[b] = deger
         return c
@@ -678,10 +797,10 @@ def catal_t3b(cozucu, cal, mesh_dir, noktalar, isci):
 
 # ---------------------------------------------------------------- ana akış
 def tablo(sonuc):
-    print("%-15s | %-64s | %-11s | %-11s | %s" % ("vaka", "ölçüt", "değer", "eşik", "durum"))
-    print("-" * 120)
+    print("%-24s | %-64s | %-11s | %-11s | %s" % ("vaka", "ölçüt", "değer", "eşik", "durum"))
+    print("-" * 129)
     for (v, ad, val, esik, d) in sonuc:
-        print("%-15s | %-64s | %-11.4e | %-11s | %s" % (v, ad[:64], val, esik, d))
+        print("%-24s | %-64s | %-11.4e | %-11s | %s" % (v, ad[:64], val, esik, d))
 
 
 def degerlendir(v, satirlar, sonuc):
@@ -782,6 +901,13 @@ def main(argv):
             sonuc.append((v, "--hizli: atlandı", float("nan"), "-", "ATLANDI"))
     for v in kos:
         cj = vaka_json(v)
+        if v in DONDURULMUS:
+            try:
+                cj = dondurulmus_ag(cozucu, cal, v, cj)
+            except Exception as ex:
+                sonuc.append((v, "döndürülmüş ağ üretilemedi: %s" % ex, float("nan"), "-", "KALDI"))
+                ok = False
+                continue
         vakalar[v] = cj
         hedef = os.path.join(cal, v + ".json")
         with open(hedef, "w", encoding="utf-8") as f:
@@ -828,11 +954,15 @@ def main(argv):
 
     if HAVE_NP:
         isler = [("poiseuille", lambda d: olcut_poiseuille(d), ["poiseuille"]),
+                 ("zigzag_poiseuille", lambda d: olcut_zigzag(d), ["zigzag_poiseuille", "zigzag100"]),
+                 ("zigzag_rot30", lambda d: olcut_zigzag_rot(d), ["zigzag_rot30", "zigzag_rot30_100"]),
                  ("cavity", lambda d: olcut_cavity(d), ["cavity"]),
                  ("cavity128", lambda d: olcut_cavity128(d), ["cavity", "cavity128"]),
                  ("conduction", lambda d: olcut_conduction(d, vakalar["conduction"]), ["conduction"]),
                  ("heated_channel", lambda d: olcut_heated(d, vakalar["heated_channel"]), ["heated_channel"]),
-                 ("turb_channel_20", lambda d: olcut_turb_kanal(d, vakalar["turb_channel_20"]), ["turb_channel_20"])]
+                 ("turb_channel_20", lambda d: olcut_turb_kanal(d, vakalar["turb_channel_20"]), ["turb_channel_20"]),
+                 ("turb_channel_20_standard", lambda d: olcut_turb_kanal(d, vakalar["turb_channel_20_standard"]),
+                  ["turb_channel_20_standard"])]
         for v, f, gerek in isler:
             if v not in kos:
                 continue

@@ -192,13 +192,14 @@ def test_setup_window_save_writes_collectable_file_and_clears_dirty(setup_win, s
     d = json.loads(sv.read_text(encoding="utf-8"))
     assert d["format"] == M.SAVE_FORMAT and d["case"] == w.model.to_case() and d["case"]["boundaries"]["inlet"]["velocity_magnitude"] == 0.5
     assert [p.name for p in sv.parent.iterdir()] == ["edit_save.json"]
-    # collect_edit sözleşmesi: dosyadan hücre ayarı
+    # İP-F4: bu eski özel pencere artık Kurulum motoruna bağlı değil (Kurulum FoamStudio kopyasını açar); motor yalnız
+    # FoamStudio kaydını ("oscar-case-model/1") alır, eski "oscar-private-setup/1" kaydını almaz
     from test_oscar_private_setup_model import mesh_cell_for, setup_ctx
     from workbench.engines.setup_oscar_private import OscarPrivateSetupEngine
     ctx = setup_ctx(sv.parent.parent, mesh_cell_for(sv.parent.parent))
     eng = OscarPrivateSetupEngine()
     monkeypatch.setattr(eng, "save_path", lambda c: sv)
-    assert eng.collect_edit(ctx) == {"case": w.model.to_case()}
+    assert eng.collect_edit(ctx) is None
 
 
 def test_setup_window_save_with_errors_asks_and_respects_no(setup_win, setup_files, monkeypatch):

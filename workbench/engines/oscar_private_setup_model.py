@@ -1,3 +1,4 @@
+# KULLANIM DIŞI: OSCAR Private artık FoamStudio kopyasını (bilesenler/oscar_private/GUI) kullanır; bu modül yalnız geriye dönük uyumluluk/testler için durur.
 """OSCAR Private Kurulum düzenleyicisinin Qt'siz model katmanı (İP-6).
 
 `workbench/ui/oscar_private_setup.py` (PySide6 penceresi) yalnız bu modeli görüntüler; tüm kurallar (yama tipi tahmini,
@@ -381,7 +382,11 @@ class SetupModel:
 
     def set(self, path: str, value) -> None:
         if value is None:
-            _del_path(self.g, path)                      # boş = sözleşme varsayılanı (ya da "otomatik")
+            f = GLOBAL_FIELDS.get(path)
+            if f is not None and f.default is not None:
+                _set_path(self.g, path, copy.deepcopy(f.default))   # boş = sözleşme varsayılanı AÇIKÇA yazılır (to_case "varsayılanlar açık")
+            else:
+                _del_path(self.g, path)                  # varsayılanı olmayan alan: boş = "otomatik" (anahtar yok)
         else:
             _set_path(self.g, path, value)
 

@@ -13,10 +13,13 @@ başlıklar ve standart başlıklar olabilir. Test betikleri yalnız Python stan
 ```
 oscar_private/
   src/                 tüm C++ kaynağı (*.hpp, *.cpp)
-  tests/cases/*.json   doğrulama vakaları (poiseuille, cavity, conduction, heated_channel, turbulent_channel)
-  tests/referans/*.json  regresyon referansları (summary.json) — 4 laminer/ısıl vaka
+  tests/cases/*.json   doğrulama vakaları (poiseuille, zigzag_poiseuille, cavity, conduction, heated_channel, turbulent_channel,
+                       turb_channel_20, turb_channel_20_standard ...)
+  tests/referans/*.json  regresyon referansları (summary.json; elle eklenen "referans_notu" alanı karşılaştırılmaz)
   tests/vturead.py     result.vtu / boundary.vtp okuyucu (numpy)
   tests/regresyon.py   L1-L4 regresyon betiği
+  tests/foam_cikti_testi.py  OpenFOAM biçiminde alan çıktısı testi (output.foam, İP-F1)
+  tests/rapor_testi.py  rapor çıktısı (output.reports) + sınır türbülans girişleri testi (İP-F2)
   derle.sh             Linux/VM derleme (çıktı klasör DIŞINA)
   derle_windows.sh     MinGW-w64 ile statik Windows exe (çıktı bin/oscar_private.exe; İP-4)
   docs/SOZLESME.md     Python <-> çözücü dosya sözleşmesi (DONDURULDU)
@@ -47,5 +50,47 @@ python3 tests/regresyon.py $HOME/op_build/oscar_private [$HOME/op_runs]
 ```
 Vakaları çalışma dizinine (varsayılan `$HOME/op_runs`, OP/ dışında) kopyalayıp koşar; summary.json'u `tests/referans/` ile
 (bağıl fark, eşik 1e-10, `elapsed_s` hariç) karşılaştırır; numpy varsa analitik ölçütleri (Poiseuille dp/dx ve profil,
+zikzak 25° ağda Poiseuille dp/dx ve ağ yakınsaması, aynı ağın 30° döndürülüp polyMesh olarak okunan
+türevi (zigzag_rot30, zigzag_rot30_100), türbülanslı kanal T1b/T2 (Spalding ve `wall_function: standard`),
 kavite Ghia Re=100, iletim analitik, ısıtılan kanal Nu=7.541) tablo olarak yazar. Referansları bilinçli yenilemek için
 `--referans-olustur` (yalnız mimar onayıyla).
+
+## HPC / TCP iletişimi (İP-8c, İP-8c2)
+`oscar_private <vaka.json> --comm tcp` : Slurm/PBS kümesinde rank'lar TCP ile bağlanır (MPI yok; HMAC-SHA256 kimlikli, paylaşılan sır dosyası).
+Çözücü hâlâ seridir (rank 0 çözer). Slurm iş betiği, PBS örneği, yerel benzetim ve ağ sertleştirme ayrıntıları: `hpc/OKUBENI.md`.
+`oscar_private --make-secret <dosya>` sır dosyası üretir. Testler: `python3 tests/par_tcp_calistir.py`, `python3 tests/hpc_simulasyon.py <ikili>`.
+
+## OpenFOAM biçiminde sonuç (FoamStudio) — `output.foam` (İP-F1)
+Vaka JSON'unda isteğe bağlı:
+```
+"output": {"dir": "results",
+           "foam": {"enabled": true, "format": "ascii", "pressure": "kinematic", "operating_pressure": 101325}}
+```
+Çözüm sonunda alanlar (`U p [k omega nut] [T] yPlus [wallHeatFlux]`) OpenFOAM vaka kökünde `<N>/` (N = iterasyon
+sayısı) dizinine yazılır; vaka kökü `mesh.path`'in iki üstüdür (`…/constant/polyMesh`) ya da `output.foam.case_dir`.
+Vaka kökünde `0/` yoksa yazılmaz (uyarı); `0/`'a dokunulmaz. `format`: `ascii` | `binary`; `pressure`: `kinematic`
+(p/rho) | `absolute` (Pa + `operating_pressure`). Anahtar yoksa davranış değişmez. Ayrıntı: `docs/SOZLESME.md` (e).
+Test: `python3 -B tests/foam_cikti_testi.py $HOME/op_build/oscar_private [$HOME/op_runs_foam]`.
+
+## Raporlar (FoamStudio) — `output.reports` ve sınır türbülans girişleri (İP-F2)
+Vaka JSON'unda isteğe bağlı rapor listesi (FoamStudio rapor tanımlarının çevirisi):
+```
+"output": {"reports": [
+  {"name": "mdot_inlet", "kind": "surface", "operation": "mass-flow-rate", "field": "phi", "patch": "inlet"},
+  {"name": "p_inlet",    "kind": "surface", "operation": "area-weighted-average", "field": "p", "patch": "inlet"},
+  {"name": "T_ort",      "kind": "volume",  "operation": "volume-average", "field": "T"},
+  {"name": "F_duvar",    "kind": "force",   "operation": "force", "patches": ["walls"]}]}
+```
+Her iterasyonda `<vaka kökü>/postProcessing/<name>/0/{surfaceFieldValue,volFieldValue,force}.dat` dosyasına OpenFOAM
+işlev nesnesi biçiminde bir satır eklenir (kutu ağında `case_dir` yoksa `output.dir/postProcessing`); dosyalar koşu
+başında yeniden oluşturulur. `phi`/`p` birimi `output.foam.pressure`'a göre: `kinematic` (m³/s, m²/s²) | `absolute`
+(kg/s, Pa mutlak). Anahtar yoksa davranış birebir aynıdır. Ayrıntı: `docs/SOZLESME.md` (e2).
+Sınır anahtarları: `viscosity_ratio` (ω = k/(ν r)), `k_value`, `omega_value` (doğrudan) — giriş ve basınç sınırı
+geri akışı için. Test: `python3 -B tests/rapor_testi.py $HOME/op_build/oscar_private [$HOME/op_runs_rapor] [--workbench <kök>]`.
+
+## Çarpıklık düzeltmesi (İP-3z, İP-3z2) — `numerics.skew_correction`
+Rhie–Chow yüz akısında (HbyA)_f, yüz merkezine k·(∇U)_f ile taşınır (k = C_f − (C_P + (1−w)d)). İP-3z2 sınırlayıcısı
+(varsayılan, anahtar gerekmez): |k| ≤ 0.5|d| kırpması + düzeltilmiş yüz hızının P, N ve yüz komşularının [min,max]
+aralığına kıstırılması. İsteğe bağlı: `"numerics": {"skew_correction": {"enabled": true, "limit": 0.5, "bound": "neighbours"}}`
+(`bound`: `none` | `cell` | `neighbours`; `enabled: false` düzeltmeyi kapatır). Seçim ölçümleri `tests/regresyon.py` başlık
+belgesinde; sözleşme `docs/SOZLESME.md` (numerics).

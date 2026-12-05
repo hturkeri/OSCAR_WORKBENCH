@@ -1,3 +1,4 @@
+# KULLANIM DIŞI: OSCAR Private artık FoamStudio kopyasını (bilesenler/oscar_private/GUI) kullanır; bu modül yalnız geriye dönük uyumluluk/testler için durur.
 """OSCAR Private Kurulum düzenleyicisi — bağımsız PySide6 penceresi (İP-6).
 
     python -m workbench.ui.oscar_private_setup --patches <yamalar.json> [--case <case.json>] --save-to <kayit.json>

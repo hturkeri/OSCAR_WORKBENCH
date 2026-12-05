@@ -58,9 +58,11 @@ else
   echo "  (taban verilmedi: --taban DIZIN ile karşılaştırma yapılır)"
 fi
 # istenmeyen dosyalar
-ISTENMEYEN=$(find "$OP" \( -name '__pycache__' -o -name '*.pyc' -o -name '*.o' -o -name '*.obj' -o -name '*.a' -o -name '*.so' \
+# GUI/ (FoamStudio kopyası, OSCAR Private arayüzü) bu çözücü denetiminin dosya-hijyeni adımlarına girmez:
+# görseller (png/ico), CRLF betikleri vardır; kendi testleri GUI/tests altındadır. Kişisel yol taraması GUI'yi de kapsar.
+ISTENMEYEN=$(find "$OP" -path "$OP/GUI" -prune -o \( -name '__pycache__' -o -name '*.pyc' -o -name '*.o' -o -name '*.obj' -o -name '*.a' -o -name '*.so' \
   -o -name '*.exe' -o -name '*.dll' -o -name '*.out' -o -name 'a.out' -o -name '*.log' -o -name '*.stop' -o -name '*.vtu' -o -name '*.vtp' \
-  -o -name 'out_*' -o -name 'results' -o -name 'build' -o -name 'bin' -o -name '.git' -o -name '*.orig' -o -name '*.rej' -o -name '*~' \) 2>/dev/null)
+  -o -name 'out_*' -o -name 'results' -o -name 'build' -o -name 'bin' -o -name '.git' -o -name '*.orig' -o -name '*.rej' -o -name '*~' \) -print 2>/dev/null)
 if [ -z "$ISTENMEYEN" ]; then gec "istenmeyen dosya/dizin yok (__pycache__, out_*, ikili, derleme artığı)"
 else
   # bin/ yalnız derle_windows.sh çıktısıdır -> UYARI; diğerleri GEÇMEDİ
@@ -74,10 +76,10 @@ IKILI=""
 while IFS= read -r f; do
   case "$f" in "$OP/bin/oscar_private.exe") continue;; esac   # beklenen derleme çıktısı (yukarıda UYARI)
   if [ -s "$f" ] && [ "$(head -c 4096 "$f" | tr -d '\000' | wc -c)" != "$(head -c 4096 "$f" | wc -c)" ]; then IKILI="$IKILI ${f#$OP/}"; fi
-done < <(find "$OP" -type f)
+done < <(find "$OP" -path "$OP/GUI" -prune -o -type f -print)
 [ -z "$IKILI" ] && gec "ikili (NUL baytlı) dosya yok" || gecmez "ikili dosya(lar):$IKILI"
 # CRLF / BOM
-CR=$(grep -rlI $'\r' "$OP" 2>/dev/null | sed "s|$OP/||" | tr '\n' ' ')
+CR=$(grep -rlI --exclude-dir=GUI $'\r' "$OP" 2>/dev/null | sed "s|$OP/||" | tr '\n' ' ')
 [ -z "$CR" ] && gec "CRLF satır sonu yok" || uyari "CRLF satır sonu: $CR"
 # beklenen üst düzey yapı
 for d in src tests docs; do [ -d "$OP/$d" ] || gecmez "beklenen dizin yok: $d"; done
@@ -125,7 +127,16 @@ if [ -z "$LIC" ]; then gec "lisans/telif/kopya ifadesi yok (src, betikler)"; els
 OF=$(grep -rnIiE 'openfoam' "$OP/src" | sed "s|$OP/||")
 [ -n "$OF" ] && { echo "  OpenFOAM anmaları (yalnız dosya biçimi uyumu kabul; her satırı değerlendir):"; echo "$OF" | sed 's/^/      /'; }
 # OpenFOAM kodu izi: FOAM_ makroları / Foam:: ad alanı / fvCFD
-FOAMKOD=$(grep -rnIE 'Foam::|namespace Foam|fvCFD|fvMesh|volScalarField|FOAM_|WM_PROJECT|#include *"(fv|vol|surface)[A-Za-z]*\.H"' "$OP/src" | sed "s|$OP/||")
+# İstisna (kontrollü): src/foam_output.cpp'de OpenFOAM DOSYA BİÇİMİ başlığı için zorunlu sınıf adı dizgileri
+# ("volScalarField"/"volVectorField", tırnak içinde). Bu dizgiler satırdan silinip desen yeniden aranır; satırda
+# başka bir iz kalırsa yine GEÇMEZ.
+FOAMDESEN='Foam::|namespace Foam|fvCFD|fvMesh|volScalarField|FOAM_|WM_PROJECT|#include *"(fv|vol|surface)[A-Za-z]*\.H"'
+FOAMKOD=$(grep -rnIE "$FOAMDESEN" "$OP/src" | sed "s|$OP/||" | while IFS= read -r satir; do
+  case "$satir" in
+    src/foam_output.cpp:*) printf '%s\n' "$satir" | sed -E 's/"vol(Scalar|Vector)Field"//g' | grep -qE "$FOAMDESEN" && printf '%s\n' "$satir" ;;
+    *) printf '%s\n' "$satir" ;;
+  esac
+done)
 [ -z "$FOAMKOD" ] && gec "OpenFOAM kod izi yok (Foam::, fvMesh, volScalarField, FOAM_*)" || gecmez "OpenFOAM kod izi: $FOAMKOD"
 # kişisel yol / gizli bilgi taraması (OP/ içindeki tüm metin dosyaları; D-3 Dalga 1 eklemesi)
 KISISEL=$(grep -rnIE 'C:\\\\Users|C:/Users|/sessions/|/home/claude|ghp_|sk-[A-Za-z0-9]{20}|BEGIN (RSA|PRIVATE)' "$OP" --exclude-dir=__pycache__ --exclude=denetim.sh 2>/dev/null | sed "s|$OP/||")
@@ -167,7 +178,7 @@ if { [ -x "$SAN" ] && [ -z "$(find "$SRC" -newer "$SAN" -type f)" ]; } || "$CXX"
   gec "sanitizer derlemesi başarılı"
   RUN="$IS/runs"; mkdir -p "$RUN"; cp -r "$OP/tests/cases/." "$RUN/"   # önceki koşunun çıktıları (out_*) kalır; summary.json yeniden yazılır
   # (vaka:iterasyon) — iterasyon verilirse kısa koşu için "iterations" sed ile değiştirilir (kopya üzerinde)
-  VAKALAR="poiseuille:0 conduction:0 heated_channel:0 turb_channel_20:40 thermal_turb_channel:40 skew_poiseuille:150"
+  VAKALAR="poiseuille:0 conduction:0 heated_channel:0 turb_channel_20:40 thermal_turb_channel:40 skew_poiseuille:150 zigzag_poiseuille:150"
   [ "$HEPSI" -eq 1 ] && VAKALAR="$VAKALAR cavity:0 turbulent_channel:0 turb_channel_44:0 turb_channel_62:0 turb_channel_resolved:0"
   for cv in $VAKALAR; do
     c="${cv%%:*}"; it="${cv##*:}"; cf="$RUN/$c.json"
@@ -207,13 +218,30 @@ mk('skew_metin', lambda c: c['mesh'].update(skew='x'))
 mk('skew_dizi', lambda c: c['mesh'].update(skew=[0.1]))
 mk('skew_n1', lambda c: c['mesh'].update(skew=0.5, n=[1, 20, 1]))
 mk('skew_n2', lambda c: c['mesh'].update(skew=0.9, n=[2, 2, 1]))
+mk('zigzag_negatif', lambda c: c['mesh'].update(zigzag=-5))
+mk('zigzag_buyuk', lambda c: c['mesh'].update(zigzag=50))
+mk('zigzag_inf', lambda c: c['mesh'].update(zigzag=1e999))
+mk('zigzag_skew', lambda c: c['mesh'].update(zigzag=25, skew=0.5))
+mk('zigzag_ters', lambda c: c['mesh'].update(zigzag=45, n=[10, 40, 1]))
+mk('zigzag_n1', lambda c: c['mesh'].update(zigzag=25, n=[3, 1, 1]))
+# İP-3z2: numerics.skew_correction
+mk('sc_limit_sifir', lambda c: c['numerics'].update(skew_correction={'limit': 0}))
+mk('sc_limit_negatif', lambda c: c['numerics'].update(skew_correction={'limit': -0.5}))
+mk('sc_limit_buyuk', lambda c: c['numerics'].update(skew_correction={'limit': 11}))
+mk('sc_limit_inf', lambda c: c['numerics'].update(skew_correction={'limit': 1e999}))
+mk('sc_bound_sacma', lambda c: c['numerics'].update(skew_correction={'bound': 'xyz'}))
+mk('sc_dizi', lambda c: c['numerics'].update(skew_correction=[0.5]))
+mk('sc_metin', lambda c: c['numerics'].update(skew_correction='neighbours'))
+mk('sc_bilinmeyen', lambda c: c['numerics'].update(skew_correction={'limit': 0.5, 'bund': 'cell'}))
+mk('sc_kapali', lambda c: c['numerics'].update(skew_correction={'enabled': False}))
+mk('sc_gecerli', lambda c: c['numerics'].update(skew_correction={'enabled': True, 'limit': 10, 'bound': 'cell'}))
 PYEOF
   for f in "$IS"/gecersiz/*.json; do
     b=$(basename "$f" .json)
     "$SAN" "$f" --check > "$IS/gecersiz/$b.log" 2>&1; rc=$?
     nb=$(grep -ciE 'runtime error|AddressSanitizer|LeakSanitizer' "$IS/gecersiz/$b.log")
     case "$b" in
-      skew_n1|skew_n2|bilinmeyen_anahtar) exp_ok=1;;   # geçerli sınır durumu / yalnız UYARI verilen bilinmeyen anahtar: çıkış 0 beklenir
+      skew_n1|skew_n2|zigzag_n1|bilinmeyen_anahtar|sc_bilinmeyen|sc_kapali|sc_gecerli) exp_ok=1;;   # geçerli sınır durumu / yalnız UYARI verilen bilinmeyen anahtar: çıkış 0 beklenir
       E_metin|skew_metin|skew_dizi|wsc_metin) exp_ok=2;;   # tür uyuşmazlığı: Json::num/boolean sessizce varsayılana düşer (UYARI olarak raporla)
       *) exp_ok=0;;
     esac

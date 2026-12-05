@@ -437,3 +437,57 @@ Bileşen araçları kurulu değilse ya da uygulamayı denemek istiyorsanız saht
 - Sahte motorlarda hata üretmek için `workbench\engines\fake.py` içindeki `fail` ayarına bakın.
 
 Geliştiriciler için: Test paketi Linux'ta `QT_QPA_PLATFORM=offscreen` ile çalışır.
+
+## 11. OSCAR Private ile akış analizi
+
+OSCAR Private, TEI'nin özgün C++ sonlu hacim çözücüsüdür; OpenFOAM kurulumu gerektirmez. Workbench'te iki şablonla kullanılır: **Akış Analizi (OSCAR Private)** (`fluid_flow_private`: Geometri, Ağ, Kurulum, Çözüm, Sonuçlar) ve bileşen olarak **OSCAR Private Çözücü** (`oscar_private`: Kurulum, Çözüm, Sonuçlar). Kurulum ve sonuç arayüzü OSCAR Private'a ait MiHAD CFD kopyasıdır (`bilesenler\oscar_private\GUI`, pencere başlığı "OSCAR Private CFD"); MiHAD CFD'deki MiHAD CFD ile aynı görünür.
+
+### 11.1 Akış
+
+1. **Kurulum**: Hücreye çift tıklayın; MiHAD CFD kopyası açılır. Modeli kurup kaydedin (`foamstudio.json`). **Güncelle** ile `workbench\engines\oscar_private_foamstudio.py` bu modeli OSCAR Private vakasına (`case.json`) çevirir ve `oscar_private --check` ile denetler. Desteklenmeyen bir seçim hata olarak Mesajlar'a düşer (aşağıdaki tablo).
+2. **Çözüm**: Kurulum vakasını kopyalar, modeli yeniden çevirir ve OSCAR Private çözücüsünü koşar. Sonuçlar OpenFOAM biçimli `<N>/` alan dizinleri, `postProcessing` raporları ve `foamstudio_residuals.json` (MiHAD CFD kalıntı grafiği) olarak yazılır.
+3. **Sonuçlar**: Hücreye çift tıklayınca MiHAD CFD kopyası (ya da hücre ayarına göre ParaView) açılır. Rapor tanımları (kütle debisi, ortalama basınç vb.) parametre olarak dışarı verilebilir.
+
+Sınır koşulu, malzeme, iterasyon sayısı gibi değerleri parametre yapmak MiHAD CFD akışındakiyle aynıdır (`boundaries.<ad>.velocity` vb.). Örnek: `ornekler\catal\olustur_private.py` (çatallanma örneğinin OSCAR Private sürümü).
+
+### 11.2 MiHAD CFD kopyasında desteklenenler ve desteklenmeyenler
+
+Desteklenmeyen seçenekler kopyada gri ve seçilemezdir (ipucu: "OSCAR Private bu seçeneği desteklemiyor"). Tablonun kaynağı `bilesenler\oscar_private\GUI\foamstudio\core\capabilities.py` ile çevirici `oscar_private_foamstudio.py`dir; ikisi birebir eşleşir.
+
+| Konu | Desteklenen | Desteklenmeyen (çeviride hata) |
+|---|---|---|
+| Çözücü / zaman | Basınç tabanlı, sürekli rejim, SIMPLE | Yoğunluk tabanlı çözücü, zamana bağlı çözüm |
+| Yerçekimi | Enerji kapalıyken | Enerji açıkken yerçekimi (kaldırma) |
+| Türbülans | Laminer, k-ω SST | k-ε türleri, Spalart-Allmaras, LES (SAS/DES, RSM, geçiş, inviscid), standart k-ω |
+| Duvar yaklaşımı | standard, spalding, low-re | Enhanced Wall Treatment |
+| Enerji | Açık/kapalı (sabit özellikli akışkan), tek bölgeye ısı kaynağı (tüm alana uygulanır) | Birden çok bölgede ısı kaynağı |
+| Malzeme | Sabit yoğunluk ve viskozite, tek akışkan | İdeal gaz, Boussinesq, Sutherland; birden çok malzemeli bölge |
+| Fizik modelleri | - | Tür / FGM yanma, ayrık faz (sprey/DPM), ateşleme |
+| Sınırlar | velocity-inlet, mass-flow-inlet, pressure-outlet, symmetry, empty; duvar no-slip / hareketli | pressure-inlet (toplam basınç), cyclic, wedge, constraint; kaymalı (zero-shear) duvar |
+| Isıl duvar koşulu | heat-flux, temperature, convection | - |
+| Giriş türbülansı | intensity + length-scale / hydraulic-diameter / viscosity-ratio, k-ω değerleri | - |
+| Yöntemler | Momentum birinci / ikinci mertebe upwind; kalıntı ölçütleri | quick, bounded-central, central |
+| Başlatma | Standart | Hibrit (potentialFoam), bölgesel başlatma (Patch / setFields) |
+| Raporlar | Yüzey, hacim, kuvvet raporları | - |
+| Ağ | Hazır polyMesh klasörü, MiHAD Mesher çıktısı | Fluent `.msh` doğrudan içe aktarma ve OpenFOAM aracı gerektiren menüler (Check, Quality, Scale, Transform, Renumber, Box Mesh, Reconstruct Case, VTK, decomposePar) |
+| Workbench ayarları | - | Serbest akım (`freestream`), kuvvet katsayısı (`forceCoeffs`) ayarları |
+
+### 11.3 Uyarılar
+
+- **Her çözüm baştan başlar.** OSCAR Private her koşuda başlangıç değerlerinden başlar; önceki çözümden devam (restart) yoktur. Workbench Çözüm hücresi de eski sonuçları temizleyip yeniden çevirir.
+- **Seri çözücü.** Çekirdek sayısı 1'den büyük istenirse çeviri "seri çalışır" uyarısı verir; paralel (decomposePar) yoktur. Yakınsama sonrası ortalama (`average_iterations`) da desteklenmez.
+- **Isıl duvar fonksiyonu.** OSCAR Private ısıl duvar fonksiyonu Jayatilleke (P-fonksiyonlu) kullanır; FoamStudio/OpenFOAM `alphatWallFunction` kullanır. Enerji açık, türbülanslı ve ısı geçişli duvarlarda (low-re hariç) duvar ısı geçişi OpenFOAM sonuçlarından farklı çıkabilir; çeviri bunu bilgi olarak bildirir. Isı geçişi karşılaştırmalarında bu farkı hesaba katın.
+- **Çarpık / dik olmayan ağlarda karşılaştırma.** OSCAR Private gradyanı ağırlıklı en küçük karelerdir; OpenFOAM varsayılanı Gauss linear'dır. k-ω konveksiyonu her zaman birinci mertebe upwind'dir. Yüksek çarpıklık ya da dik olmama olan ağlarda OpenFOAM (Gauss linear) ile sonuçlar birebir örtüşmez; kıyaslarken ağ kalitesini (max non-orthogonality, skewness) kontrol edin ve farkı çözücü farkı olarak yorumlamadan önce ağı iyileştirin.
+- **Hız ölçütleri.** U bileşenleri ve k/omega için ayrı ölçütler verilse de OSCAR Private tek ölçüt olarak en büyüğünü kullanır.
+
+### 11.4 MiHAD CFD'deki Calculate ile Workbench Çözüm hücresi
+
+| | MiHAD CFD kopyasında **Calculate** | Workbench **Çözüm** hücresi |
+|---|---|---|
+| Nerede koşar | Kurulum vakası dizininde (Kurulum hücresinin vakası) | Kurulum vakasının kopyasında (hücrenin kendi çalışma dizini) |
+| Eski sonuçlar | Vaka dizinindeki eski `<N>/` ve `postProcessing` silinir | Kopyada eski sonuçlar temizlenir; Kurulum vakası değişmez |
+| Parametreler | Modeldeki değerler | Parametre kümesi / DOE / optimizasyon değerleri (ör. iterasyon sayısı) uygulanarak yeniden çevrilir |
+| Hücre durumu / çıktılar | Workbench hücre durumunu ve çıktı parametrelerini güncellemez | Durum, yakınsama, kalıntılar ve çıktı parametreleri hücreye işlenir; DOE ve optimizasyon yalnız bunu kullanır |
+| Kullanım | Kurulumu denemek, kalıntıları canlı izlemek | Kayıtlı sonuç ve tasarım noktası hesabı |
+
+Calculate sonuçları Workbench parametrelerine yansımaz; tasarım noktası ve optimizasyon için Çözüm hücresini güncelleyin.

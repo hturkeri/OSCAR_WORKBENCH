@@ -26,6 +26,7 @@ struct PatchReport {
     label nFaces = 0;
     scalar area = 0, massFlow = 0, pAvg = 0, TAvgArea = 0, TAvgMass = 0, heatRate = 0;
     Vec3 force, Uavg;
+    Vec3 forcePressure, forceViscous;   // force'un basınç ve viskoz parçaları (İP-F2 kuvvet raporu)
     scalar yPlusAvg = 0, yPlusMax = 0;
 };
 
@@ -34,6 +35,8 @@ public:
     Solver(const Mesh& mesh, CaseSpec& cs);
     // döner: 0 yakınsadı, 1 iterasyon sınırı, 2 durduruldu
     int run(const std::function<bool()>& stopRequested);
+    // İP-F2: her tamamlanan iterasyonun sonunda (sınır değerleri güncel) çağrılır; boşsa davranış değişmez
+    std::function<void(int)> onIteration;
 
     std::vector<PatchReport> reports() const;
     const Residuals& lastResiduals() const { return res_; }
@@ -66,6 +69,7 @@ private:
     // denklemler
     void momentumPredictor();
     void pressureCorrector();
+    std::vector<Vec3> skewCorrection() const;   // İP-3z2: sınırlı (HbyA)_f çarpıklık düzeltmesi (iç yüzler)
     void energyEquation();
     // türbülans (turbulence.cpp)
     void initTurbulence();
@@ -107,6 +111,10 @@ private:
     std::vector<Vec3> HbyA_;
     std::vector<Vec3> gradP_;
     std::vector<Vec3> gradU_[3];
+    // İP-3z2: kırpılmış çarpıklık vektörleri (|k| <= limit·|d|); skewFaces_: k ≠ 0 olan iç yüzler
+    std::vector<Vec3> skewK_;
+    std::vector<label> skewFaces_;
+    label nSkewClipped_ = 0;
     Residuals res_;
     int iter_ = 0;
     bool converged_ = false;

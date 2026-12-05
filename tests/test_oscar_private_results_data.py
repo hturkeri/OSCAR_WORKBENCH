@@ -547,35 +547,36 @@ def fake_pv(tmp: Path) -> Path:
     return p
 
 
-def test_results_dir_prefers_cell_outputs_then_upstream(runs, tmp_path):
-    eng = OscarPrivateResultsEngine()
-    sol = sol_cell_from(runs["heat"])
-    assert eng.results_dir(results_ctx(tmp_path, sol)) == runs["heat"]
-    other = tmp_path / "baska"
-    other.mkdir()
-    ctx = results_ctx(tmp_path, sol, cell_outputs={"results_dir": str(other)})
-    assert eng.results_dir(ctx) == other                                                   # hücrenin kendi çıktısı önce
-    ctx = results_ctx(tmp_path, sol, cell_outputs={"results_dir": str(tmp_path / "yok")})
-    assert eng.results_dir(ctx) == runs["heat"]                                           # yoksa yukarı akış
-    only_summary = make_cell("A4", C.SOLUTION, "oscar_private_solution", outputs={"case_dir": str(runs["iso"].parent),
-                                                                                                 "summary": str(runs["iso"] / "summary.json")})
-    assert eng.results_dir(results_ctx(tmp_path, only_summary)) == runs["iso"]            # summary -> üst dizin
-    assert eng.results_dir(results_ctx(tmp_path, None)) is None
-    assert eng.results_dir(results_ctx(tmp_path, make_cell("A4", C.SOLUTION, "oscar_private_solution"))) is None
+def fake_py(tmp: Path) -> Path:
+    """OSCAR'ın FoamStudio Python'unu taklit eden dosya (Çözücü Python ayarı)."""
+    p = tmp / "oscar_env" / "python"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x")
+    return p
 
 
-def test_viewer_command_builtin_window(runs, tmp_path):
+PRIVATE_FS = REPO / "bilesenler" / "oscar_private" / "GUI" / "run_foamstudio.py"
+
+
+def test_engines_no_longer_bound_to_old_private_windows():
+    """İP-F4: Kurulum/Sonuçlar motorları FoamStudio kopyasını kullanır; eski özel pencereler (ve veri katmanı) motorlara
+    bağlı değil (silinmedi, kendi testleri sürüyor)."""
+    import workbench.engines.setup_oscar_private as sop
+    for mod in (rop, sop):
+        src = Path(mod.__file__).read_text(encoding="utf-8")
+        for old in ("workbench.ui.oscar_private_setup", "workbench.ui.oscar_private_results", "import oscar_private_setup_model",
+                    "import oscar_private_results_data", "from .oscar_private_setup_model", "from .oscar_private_results_data"):
+            assert old not in src, (mod.__name__, old)
+
+
+def test_viewer_command_private_foamstudio_copy(runs, tmp_path):
     eng = OscarPrivateResultsEngine()
     sol = sol_cell_from(runs["heat"])
-    cmd = eng.viewer_command(results_ctx(tmp_path, sol))
-    assert cmd[1:4] == ["-m", "workbench.ui.oscar_private_results", "--results"] and cmd[4] == str(runs["heat"])
-    assert cmd[cmd.index("--log") + 1] == str(runs["heat"].parent / "log.oscar_private") and "--paraview" not in cmd
-    pv = fake_pv(tmp_path)
-    cmd = eng.viewer_command(results_ctx(tmp_path, sol, paraview_exe=str(pv)))
-    assert cmd[cmd.index("--paraview") + 1] == str(pv)
-    cmd = eng.viewer_command(results_ctx(tmp_path, sol_cell_from(runs["heat"], with_log=False)))
-    assert "--log" not in cmd
-    assert eng.viewer_command(results_ctx(tmp_path, None)) is None
+    py = fake_py(tmp_path)
+    cmd = eng.viewer_command(results_ctx(tmp_path, sol, solver_python=str(py)))
+    assert cmd[1] == str(PRIVATE_FS) and cmd[2] == str(runs["heat"].parent) and cmd[3] == "--no-launcher"
+    assert "bilesenler/oscar/GUI" not in Path(cmd[1]).as_posix()                       # OSCAR'ın kopyası değil
+    assert eng.viewer_command(results_ctx(tmp_path, None, solver_python=str(py))) is None
 
 
 def test_viewer_command_paraview_branch(runs, tmp_path):
@@ -583,25 +584,24 @@ def test_viewer_command_paraview_branch(runs, tmp_path):
     sol = sol_cell_from(runs["heat"])
     pv = fake_pv(tmp_path)
     ctx = results_ctx(tmp_path, sol, cell_settings={"viewer": "paraview"}, paraview_exe=str(pv))
-    assert eng.viewer_command(ctx) == [str(pv), str(runs["heat"] / "result.vtu")]
-    assert eng.viewer_command(results_ctx(tmp_path, sol, cell_settings={"viewer": "paraview"})) is None        # ParaView yok
-    nov = sol_cell_from(runs["error"])                                                    # VTU yok (hata koşusu)
-    assert eng.viewer_command(results_ctx(tmp_path, nov, cell_settings={"viewer": "paraview"}, paraview_exe=str(pv))) is None
+    foam = runs["heat"].parent / f"{runs['heat'].parent.name}.foam"
+    assert eng.viewer_command(ctx) == [str(pv), str(foam)] and foam.is_file()
+    py = fake_py(tmp_path)
+    ctx = results_ctx(tmp_path, sol, cell_settings={"viewer": "paraview"}, solver_python=str(py))      # ParaView yok
+    assert eng.viewer_command(ctx)[1] == str(PRIVATE_FS) and any("ParaView bulunamadı" in l for l in ctx.lines)
     ctx2 = results_ctx(tmp_path, None, cell_settings={"viewer": "paraview"}, paraview_exe=str(pv))
     assert eng.viewer_command(ctx2) is None
 
 
-def test_open_results_launches_builtin_window_in_separate_process(runs, tmp_path, monkeypatch):
+def test_open_results_launches_private_foamstudio(runs, tmp_path, monkeypatch):
     eng = OscarPrivateResultsEngine()
     calls = []
     monkeypatch.setattr(rop, "launch_gui", lambda cmd, **kw: calls.append((list(cmd), kw)))
     monkeypatch.setattr(rop, "open_with_system", lambda p: pytest.fail("sistem uygulaması çağrılmamalı"))
-    monkeypatch.delattr(sys, "frozen", raising=False)
-    ctx = results_ctx(tmp_path, sol_cell_from(runs["heat"]))
+    ctx = results_ctx(tmp_path, sol_cell_from(runs["heat"]), solver_python=str(fake_py(tmp_path)))
     assert eng.open_results(ctx) is None
     (cmd, kw), = calls
-    assert "workbench.ui.oscar_private_results" in cmd and kw["env"]["QT_API"] == "pyside6"
-    assert str(REPO) in kw["env"]["PYTHONPATH"].split(os.pathsep) and Path(kw["cwd"]) == REPO
+    assert cmd[1] == str(PRIVATE_FS) and kw["env"]["QT_API"] == "pyside6" and Path(kw["cwd"]) == PRIVATE_FS.parent
     assert any(l.startswith("> ") for l in ctx.lines)
 
 
@@ -614,20 +614,16 @@ def test_open_results_paraview_and_system_fallbacks(runs, tmp_path, monkeypatch)
     pv = fake_pv(tmp_path)
     vtu = str(runs["heat"] / "result.vtu")
     eng.open_results(results_ctx(tmp_path, sol, cell_settings={"viewer": "paraview"}, paraview_exe=str(pv)))
-    assert launched == [[str(pv), vtu]] and not opened
+    assert launched and launched[0][0] == str(pv) and launched[0][1].endswith(".foam") and not opened
     launched.clear()
-    ctx = results_ctx(tmp_path, sol, cell_settings={"viewer": "paraview"})                 # ParaView yok -> sistem
-    eng.open_results(ctx)
-    assert not launched and opened == [vtu] and any("ParaView bulunamadı" in l for l in ctx.lines)
-    opened.clear()
-    monkeypatch.setattr(sys, "frozen", True, raising=False)                                # donmuş uygulama: python -m yok
+    # FoamStudio Python ortamı da ParaView de yok -> result.vtu sistem uygulamasıyla
+    import workbench.engines.oscar_common as oc
+    monkeypatch.setattr(oc, "_local_candidates", lambda st: [])
+    monkeypatch.setattr(oc, "_external_candidates", lambda: [])
+    monkeypatch.setattr(oc, "workbench_env_has_foamstudio", lambda: False)
     ctx = results_ctx(tmp_path, sol)
     eng.open_results(ctx)
-    assert not launched and opened == [vtu] and any("donmuş uygulamada yok" in l for l in ctx.lines)
-    opened.clear()
-    eng.open_results(results_ctx(tmp_path, sol, paraview_exe=str(pv)))                      # donmuş: viewer=paraview istenmedi
-    assert not launched and opened == [vtu]
-    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert not launched and opened == [vtu] and any("Python ortamı bulunamadı" in l for l in ctx.lines)
 
 
 def test_open_results_without_files_only_logs(runs, tmp_path, monkeypatch):
@@ -636,11 +632,6 @@ def test_open_results_without_files_only_logs(runs, tmp_path, monkeypatch):
     monkeypatch.setattr(rop, "open_with_system", lambda p: pytest.fail("açılmamalı"))
     ctx = results_ctx(tmp_path, None)
     assert eng.open_results(ctx) is None and any("Sonuç dizini yok" in l for l in ctx.lines)
-    nov = sol_cell_from(runs["error"])                                                      # dizin var ama VTU yok
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    ctx = results_ctx(tmp_path, nov)
-    assert eng.open_results(ctx) is None and any("result.vtu" in l for l in ctx.lines)
-    monkeypatch.delattr(sys, "frozen", raising=False)
 
 
 # =============================================================================================== 11) gerçek ikili zincir: Çözüm çıktıları -> veri katmanı
@@ -673,6 +664,7 @@ def test_solution_engine_outputs_feed_data_layer_and_match_metrics(real_exe_d2, 
     assert d.residuals.iterations[-1] == s["iterations"]
     # Sonuçlar hücresi (Private) aynı çözümü açabilir
     solc.outputs = r.outputs
-    ctx = results_ctx(tmp_path, solc)
-    assert OscarPrivateResultsEngine().results_dir(ctx) == Path(r.outputs["results_dir"])
+    rr = OscarPrivateResultsEngine().update(results_ctx(tmp_path, solc))
+    assert rr.ok and rr.outputs["results_dir"] == r.outputs["results_dir"]
+    assert D.files_from_outputs(rr.outputs).result_vtu == Path(r.outputs["result_vtu"])
     assert D.files_from_outputs({"results_dir": r.outputs["results_dir"]}).result_vtu == Path(r.outputs["result_vtu"])

@@ -163,6 +163,9 @@ void Solver::initTurbulence() {
     const Turbulence& t = cs_.turb;
     auto kOf = [](scalar I, scalar Umag) { return std::max(1.5 * (I * Umag) * (I * Umag), 1e-10); };
     auto wOf = [](scalar kk, scalar L) { return std::sqrt(kk) / (kCmu25 * std::max(L, 1e-12)); };
+    // İP-F2: türbülans viskozite oranı r = ν_t/ν -> ω = k / (ν r)   (ν = μ/ρ)
+    const scalar nuLam = cs_.fluid.mu / cs_.fluid.rho;
+    auto wOfRatio = [nuLam](scalar kk, scalar r) { return kk / (nuLam * std::max(r, 1e-6)); };
     // giriş değerleri; referans (ilk girişin alan ortalaması) başlangıç ve geri akış için
     scalar kRef = -1, wRef = -1, aRef = 0, kSum = 0, wSum = 0;
     for (label f = nI; f < nF; ++f) {
@@ -171,8 +174,9 @@ void Solver::initTurbulence() {
         scalar I = b.turbIntensity >= 0 ? b.turbIntensity : t.intensity;
         scalar L = b.turbLength > 0 ? b.turbLength : t.lengthScale;
         if (b.flow == FlowBc::VelocityInlet || b.flow == FlowBc::MassFlowInlet) {
-            kIn_[bf] = kOf(I, mag(Ub[bf]));
-            omegaIn_[bf] = wOf(kIn_[bf], L);
+            kIn_[bf] = b.kValue > 0 ? b.kValue : kOf(I, mag(Ub[bf]));
+            omegaIn_[bf] = b.omegaValue > 0 ? b.omegaValue
+                           : b.viscosityRatio > 0 ? wOfRatio(kIn_[bf], b.viscosityRatio) : wOf(kIn_[bf], L);
             kSum += kIn_[bf] * m_.magSf[f];
             wSum += omegaIn_[bf] * m_.magSf[f];
             aRef += m_.magSf[f];
@@ -193,8 +197,12 @@ void Solver::initTurbulence() {
         if (b.flow == FlowBc::Pressure) {
             scalar I = b.turbIntensity >= 0 ? b.turbIntensity : -1;
             scalar L = b.turbLength > 0 ? b.turbLength : t.lengthScale;
-            kBack_[bf] = I >= 0 ? kOf(I, std::sqrt(kRef / 1.5) / std::max(t.intensity, 1e-6)) : kRef;
-            omegaBack_[bf] = b.turbLength > 0 ? wOf(kBack_[bf], L) : wRef;
+            kBack_[bf] = b.kValue > 0 ? b.kValue
+                         : I >= 0 ? kOf(I, std::sqrt(kRef / 1.5) / std::max(t.intensity, 1e-6)) : kRef;
+            omegaBack_[bf] = b.omegaValue > 0       ? b.omegaValue
+                             : b.viscosityRatio > 0 ? wOfRatio(kBack_[bf], b.viscosityRatio)
+                             : b.turbLength > 0     ? wOf(kBack_[bf], L)
+                                                    : wRef;
         }
     }
     const scalar rho = cs_.fluid.rho;

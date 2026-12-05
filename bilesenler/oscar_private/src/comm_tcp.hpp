@@ -58,6 +58,10 @@ struct TcpOptions {
     double deadAfterSec = 5.0;          // bu kadar süre hiç bayt gelmezse eş ölü sayılır (<= 0: kapalı)
     double finalizeTimeoutSec = 30;     // finalize(): eşlerin BYE'sini bekleme sınırı
     double recvTimeoutSec = 0;          // > 0: recv için kilitlenme güvenlik ağı (0: sınırsız)
+    // --- İP-8c2 sertleştirme ---
+    double handshakeTimeoutSec = 3.0;   // kimlik doğrulama öncesi (yabancı/boşta) bağlantı için TOPLAM süre sınırı (yavaş-damla saldırısı dahil)
+    int maxPreAuth = 8;                 // aynı anda kimlik doğrulaması süren (doğrulanmamış) en çok bağlantı; fazlası hemen kapatılır
+    std::uint64_t maxMsgBytes = 1ull << 31;   // tek DATA iletisi yük üst sınırı (varsayılan 2 GiB); ABORT yükü 64 KiB ile sınırlı
 };
 
 class TcpComm final : public Comm {
@@ -97,6 +101,7 @@ std::string tcpRandomToken();
 namespace net {
 using Socket = long long;
 constexpr Socket kInvalid = -1;
+std::string hostName();                               // bu makinenin adı (gethostname)
 void init();                                          // Winsock başlat (POSIX'te boş); çoklu çağrı güvenli
 std::string lastError();                              // son soket hatası metni
 bool parseHostPort(const std::string& s, std::string& host, int& port);
@@ -105,6 +110,9 @@ Socket connectTo(const std::string& host, int port, double timeoutSec, std::stri
 Socket acceptOne(Socket listener, double timeoutSec, std::string* peerAddr = nullptr);   // kInvalid: zaman aşımı/hata
 bool sendAll(Socket s, const void* data, std::size_t n);
 bool recvAll(Socket s, void* data, std::size_t n);    // false: EOF / hata / zaman aşımı
+// recvAll + MUTLAK süre sınırı (steadyNowSec() tabanlı 'deadlineSec'): bayt damlatan karşı taraf toplam süreyi uzatamaz
+bool recvAllDeadline(Socket s, void* data, std::size_t n, double deadlineSec);
+double steadyNowSec();
 void setNoDelay(Socket s);
 void setRecvTimeoutMs(Socket s, int ms);              // 0: sınırsız
 void shutdownBoth(Socket s);

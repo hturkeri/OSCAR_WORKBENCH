@@ -125,6 +125,7 @@ void Mesh::computeGeometry() {
     w.assign(nI, 0.5);
     deltaCoeff.assign(nF, 0.0);
     corrVec.assign(nI, Vec3());
+    skewVec.assign(nI, Vec3());
     wallDist.assign(nF, 0.0);
     for (label f = 0; f < nI; ++f) {
         const Vec3 n = Sf[f] / std::max(magSf[f], VSMALL);
@@ -137,6 +138,8 @@ void Mesh::computeGeometry() {
         scalar nd = std::max(dot(n, d), 0.05 * mag(d));
         deltaCoeff[f] = 1.0 / std::max(nd, VSMALL);
         corrVec[f] = n - d * deltaCoeff[f];
+        const Vec3 k = Cf[f] - (C[owner[f]] + (1.0 - w[f]) * d);
+        if (mag(k) > 1e-8 * mag(d)) skewVec[f] = k;
     }
     for (label f = nI; f < nF; ++f) {
         const Vec3 n = Sf[f] / std::max(magSf[f], VSMALL);
@@ -248,6 +251,29 @@ Mesh makeBoxMesh(const Json& spec) {
     // a = 0.75 -> 25.2°). a < 1 hücre ters dönmesini önler. Δx_i: düğüme komşu iki hücre boyunun küçüğü.
     const scalar skew = spec.num("skew", 0.0);
     if (!std::isfinite(skew) || skew < 0.0 || skew > 0.9) throw Error("mesh.skew: 0 ile 0.9 arasında olmalı");
+    // İsteğe bağlı zikzak çarpıtma ("zigzag": a derece, 0 <= a <= 45): y = sabit ağ çizgileri x (akış) yönünde 2 hücre
+    // periyotlu zikzak olur. İç düğüm satırları (0 < j < ny) tek i'de +s_i, çift i'de -s_i kayar (y yönünde),
+    //   s_i = 0.5 tan(a) Δx_i,   Δx_i: düğüme komşu hücre boylarının küçüğü (uçlarda tek komşu).
+    // Düzgün x aralığında her y-yüzü x eksenine ±a eğimli (non-ortogonallik a), x-yüzleri dik kalır ama yüz merkezi P-N
+    // doğrusundan s kadar kayar (çarpıklık s/Δx = 0.5 tan a). Duvar satırları (j = 0, ny) kaymaz: duvara bitişik hücreler
+    // yamuk olur. Bir sütundaki tüm iç düğümler aynı kaydığı için iç hücreler paralelkenardır; ters dönme yalnız duvar
+    // satırında olabilir, bu yüzden s_i < 0.9 min(Δy_ilk, Δy_son) şartı aranır. Kayma k'den bağımsız (2B ekstrüzyon korunur).
+    const scalar zigzag = spec.num("zigzag", 0.0);
+    if (!std::isfinite(zigzag) || zigzag < 0.0 || zigzag > 45.0) throw Error("mesh.zigzag: 0 ile 45 derece arasında olmalı");
+    if (zigzag > 0 && skew > 0) throw Error("mesh.zigzag ve mesh.skew birlikte verilemez");
+    if (zigzag > 0 && ny > 1) {
+        const scalar tg = std::tan(zigzag * 3.14159265358979323846 / 180.0);
+        const scalar dyMin = std::min(ys[1] - ys[0], ys[size_t(ny)] - ys[size_t(ny - 1)]);
+        for (label i = 0; i <= nx; ++i) {
+            scalar dx = i == 0 ? xs[1] - xs[0] : (i == nx ? xs[size_t(nx)] - xs[size_t(nx - 1)]
+                                                          : std::min(xs[size_t(i)] - xs[size_t(i - 1)], xs[size_t(i + 1)] - xs[size_t(i)]));
+            const scalar s = 0.5 * tg * dx;
+            if (s >= 0.9 * dyMin)
+                throw Error("mesh.zigzag: açı bu ağ en-boy oranı için çok büyük (duvar hücresi ters döner); açıyı küçültün");
+            for (label k = 0; k <= nz; ++k)
+                for (label j = 1; j < ny; ++j) m.points[size_t(pid(i, j, k))].y += (i % 2 ? s : -s);
+        }
+    }
     if (skew > 0) {
         const scalar twoPi = 6.283185307179586;
         const scalar Lx = std::max(hi.x - lo.x, VSMALL), Ly = std::max(hi.y - lo.y, VSMALL);

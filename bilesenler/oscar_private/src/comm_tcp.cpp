@@ -21,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <list>
 #include <map>
 #include <mutex>
 #include <random>
@@ -212,6 +213,13 @@ void init() {
     static std::once_flag once;
     std::call_once(once, [] { signal(SIGPIPE, SIG_IGN); });   // yazma hatası EPIPE olarak dönsün
 #endif
+}
+
+std::string hostName() {
+    init();
+    char buf[256] = {0};
+    if (gethostname(buf, sizeof(buf) - 1) != 0) return "localhost";
+    return buf;
 }
 
 std::string lastError() {
@@ -480,6 +488,32 @@ bool recvAllProgress(net::Socket s, void* data, std::size_t n, std::atomic<long 
 
 namespace net {
 bool recvAll(Socket s, void* data, std::size_t n) { return recvAllProgress(s, data, n, nullptr); }
+
+double steadyNowSec() { return nowSec(); }
+
+// poll + recv; her bekleme MUTLAK son tarihe göre: 1 bayt/sn damlatan (slowloris) bağlantı toplam süreyi uzatamaz
+bool recvAllDeadline(Socket s, void* data, std::size_t n, double deadlineSec) {
+    char* p = static_cast<char*>(data);
+    while (n > 0) {
+        const double left = deadlineSec - nowSec();
+        if (left <= 0) return false;
+        const int ms = static_cast<int>(std::min(left * 1000.0 + 1.0, 1000.0));
+        const int w = waitFd(S(s), false, ms);
+        if (w < 0) return false;
+        if (w == 0) continue;
+        const std::size_t chunk = std::min<std::size_t>(n, 1u << 20);
+#ifdef _WIN32
+        const int r = recv(S(s), p, static_cast<int>(chunk), 0);
+#else
+        const ssize_t r = recv(S(s), p, chunk, 0);
+        if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+#endif
+        if (r <= 0) return false;
+        p += r;
+        n -= static_cast<std::size_t>(r);
+    }
+    return true;
+}
 }  // namespace net
 
 // =================================================================================================== el sıkışma
@@ -495,16 +529,17 @@ struct AuthInfo {
 };
 
 // Sunucu tarafı. rankCheck: istenen rank kabul edilebilir mi (boş döndürürse tamam, değilse ret nedeni).
+// deadline: nowSec() tabanlı MUTLAK son tarih (yavaş-damla saldırısına karşı toplam süre sınırı).
 Hs serverHandshake(net::Socket s, const std::string& token, int expectSize, const std::function<std::string(int)>& rankCheck,
-                   AuthInfo& out, std::string& err, int rcvTimeoutMs) {
-    net::setRecvTimeoutMs(s, rcvTimeoutMs);
+                   AuthInfo& out, std::string& err, double deadline) {
+    auto rd = [&](void* d, std::size_t n) { return net::recvAllDeadline(s, d, n, deadline); };
     char nonce[16];
     randomBytes(nonce, sizeof(nonce));
     std::string ch(kMagic, 4);
     ch.append(nonce, sizeof(nonce));
     if (!net::sendAll(s, ch.data(), ch.size())) { err = "meydan okuma gönderilemedi"; return Hs::IoError; }
     char head[18];
-    if (!net::recvAll(s, head, sizeof(head))) { err = "kimlik yanıtı gelmedi (zaman aşımı/EOF)"; return Hs::IoError; }
+    if (!rd(head, sizeof(head))) { err = "kimlik yanıtı gelmedi (zaman aşımı/EOF)"; return Hs::IoError; }
     if (std::memcmp(head, kMagic, 4) != 0) { err = "OSCAR protokolü değil"; return Hs::IoError; }
     AuthInfo a;
     a.rank = static_cast<int>(getU32(head + 4));
@@ -513,9 +548,9 @@ Hs serverHandshake(net::Socket s, const std::string& token, int expectSize, cons
     const unsigned advLen = getU16(head + 16);
     if (advLen > 255) { err = "geçersiz başlık"; return Hs::IoError; }
     std::string adv(advLen, '\0');
-    if (advLen && !net::recvAll(s, &adv[0], advLen)) { err = "kimlik kesildi"; return Hs::IoError; }
+    if (advLen && !rd(&adv[0], advLen)) { err = "kimlik kesildi"; return Hs::IoError; }
     char mac[32];
-    if (!net::recvAll(s, mac, sizeof(mac))) { err = "kimlik kesildi"; return Hs::IoError; }
+    if (!rd(mac, sizeof(mac))) { err = "kimlik kesildi"; return Hs::IoError; }
     a.adv = adv;
     std::string msg = "C";
     msg.append(nonce, sizeof(nonce));
@@ -555,16 +590,15 @@ Hs serverHandshake(net::Socket s, const std::string& token, int expectSize, cons
     ms += got;
     ok += hmacSha256(token, ms);
     if (!net::sendAll(s, ok.data(), ok.size())) { err = "yanıt gönderilemedi"; return Hs::IoError; }
-    net::setRecvTimeoutMs(s, 0);
     out = a;
     return Hs::Ok;
 }
 
 Hs clientHandshake(net::Socket s, const std::string& token, int myRank, int size, int listenPort, const std::string& adv,
-                   std::string& err, int rcvTimeoutMs) {
-    net::setRecvTimeoutMs(s, rcvTimeoutMs);
+                   std::string& err, double deadline) {
+    auto rd = [&](void* d, std::size_t n) { return net::recvAllDeadline(s, d, n, deadline); };
     char ch[20];
-    if (!net::recvAll(s, ch, sizeof(ch))) { err = "sunucu meydan okuması göndermedi (zaman aşımı/EOF)"; return Hs::IoError; }
+    if (!rd(ch, sizeof(ch))) { err = "sunucu meydan okuması göndermedi (zaman aşımı/EOF)"; return Hs::IoError; }
     if (std::memcmp(ch, kMagic, 4) != 0) { err = "karşı taraf OSCAR protokolü konuşmuyor"; return Hs::IoError; }
     const char* nonce = ch + 4;
     std::string body;
@@ -583,21 +617,21 @@ Hs clientHandshake(net::Socket s, const std::string& token, int myRank, int size
     out += mac;
     if (!net::sendAll(s, out.data(), out.size())) { err = "kimlik gönderilemedi"; return Hs::IoError; }
     char st;
-    if (!net::recvAll(s, &st, 1)) { err = "sunucu yanıt vermedi (EOF/zaman aşımı)"; return Hs::IoError; }
+    if (!rd(&st, 1)) { err = "sunucu yanıt vermedi (EOF/zaman aşımı)"; return Hs::IoError; }
     if (st == 0) { err = "kimlik doğrulama reddedildi: belirteç yanlış"; return Hs::AuthRejected; }
     if (st == 2) {
         char lb[2];
         std::string txt;
-        if (net::recvAll(s, lb, 2)) {
+        if (rd(lb, 2)) {
             txt.resize(getU16(lb));
-            if (!txt.empty()) net::recvAll(s, &txt[0], txt.size());
+            if (!txt.empty()) rd(&txt[0], txt.size());
         }
         err = "bağlantı reddedildi: " + txt;
         return Hs::Rejected;
     }
     if (st != 1) { err = "geçersiz el sıkışma durumu"; return Hs::IoError; }
     char ms[32];
-    if (!net::recvAll(s, ms, sizeof(ms))) { err = "sunucu kanıtı gelmedi"; return Hs::IoError; }
+    if (!rd(ms, sizeof(ms))) { err = "sunucu kanıtı gelmedi"; return Hs::IoError; }
     std::string sm = "S";
     sm.append(nonce, 16);
     sm += mac;
@@ -605,13 +639,12 @@ Hs clientHandshake(net::Socket s, const std::string& token, int myRank, int size
         err = "sunucu belirteci bilmiyor (sahte master?)";
         return Hs::AuthRejected;
     }
-    net::setRecvTimeoutMs(s, 0);
     return Hs::Ok;
 }
 
 // ----------------------------------------------------------------------------------- çerçeve
 constexpr std::size_t kHdr = 20;
-constexpr std::uint64_t kMaxMsg = 1ull << 34;
+constexpr std::uint64_t kMaxAbortBytes = 1ull << 16;   // ABORT neden metni üst sınırı (64 KiB)
 enum : unsigned char { T_DATA = 1, T_HB = 2, T_BYE = 3, T_ABORT = 4 };
 
 std::vector<char> makeFrame(unsigned char type, int src, int tag, const void* d, std::size_t n) {
@@ -718,20 +751,32 @@ struct TcpComm::Impl {
             const int src = static_cast<int>(getU32(h + 4));
             const int tag = static_cast<int>(getU32(h + 8));
             const std::uint64_t len = getU64(h + 12);
-            if (len > kMaxMsg || (type != T_DATA && type != T_ABORT && len != 0) || src != L.peer || type < T_DATA || type > T_ABORT) {
-                linkLost(L, "geçersiz çerçeve başlığı");
+            // Üst sınırlar tür bazında; uzunluk alanına GÜVENİP bellek ayrılmaz (aşağıda yük okundukça büyür)
+            const std::uint64_t cap = type == T_DATA ? o.maxMsgBytes : (type == T_ABORT ? kMaxAbortBytes : 0);
+            if (type < T_DATA || type > T_ABORT || src != L.peer || len > cap) {
+                linkLost(L, "geçersiz çerçeve başlığı (tür " + std::to_string(type) + ", uzunluk " + std::to_string(len) + ")");
                 return;
             }
             std::vector<char> payload;
-            try {
-                payload.resize(static_cast<std::size_t>(len));
-            } catch (const std::bad_alloc&) {
-                abortLocal(rank, "rank " + std::to_string(rank) + ": " + std::to_string(len) + " baytlık ileti için bellek yok", true);
-                return;
-            }
-            if (len && !recvAllProgress(L.sock, payload.data(), payload.size(), &L.lastRecv)) {
-                linkLost(L, "yük okunamadı");
-                return;
+            if (len) {
+                try {
+                    // artımlı okuma: tampon yalnız gerçekten gelen bayt kadar büyür (ilk adım 1 MiB, sonra ikiye katlama)
+                    std::size_t have = 0;
+                    const std::size_t total = static_cast<std::size_t>(len);
+                    payload.resize(std::min<std::size_t>(total, 1u << 20));
+                    while (have < total) {
+                        if (have == payload.size()) payload.resize(std::min<std::size_t>(total, payload.size() * 2));
+                        const std::size_t want = payload.size() - have;
+                        if (!recvAllProgress(L.sock, payload.data() + have, want, &L.lastRecv)) {
+                            linkLost(L, "yük okunamadı");
+                            return;
+                        }
+                        have += want;
+                    }
+                } catch (const std::bad_alloc&) {
+                    abortLocal(rank, "rank " + std::to_string(rank) + ": " + std::to_string(len) + " baytlık ileti için bellek yok", true);
+                    return;
+                }
             }
             L.lastRecv.store(nowNs());
             if (type == T_DATA) {
@@ -912,8 +957,8 @@ struct TcpComm::Impl {
                 sleepMs(50);
                 continue;
             }
-            const int to = static_cast<int>(std::max(500.0, std::min(remaining, 10.0) * 1000.0));
-            const Hs r = clientHandshake(s, o.token, rank, size, myListenPort, o.advertise, err, to);
+            const double hsDeadline = nowSec() + std::max(0.5, std::min(remaining, 10.0));
+            const Hs r = clientHandshake(s, o.token, rank, size, myListenPort, o.advertise, err, hsDeadline);
             if (r == Hs::Ok) return s;
             net::closeSocket(s);
             if (r == Hs::AuthRejected) throw TcpAuthError("tcp: rank " + std::to_string(rank) + ": " + what + " " + ep.host + ":" + std::to_string(ep.port) + ": " + err);
@@ -923,43 +968,118 @@ struct TcpComm::Impl {
         }
     }
 
-    // 'count' adet bağlantı kabul et; kayıt kipinde uç noktaları da kaydet
+    // 'count' adet bağlantı kabul et; kayıt kipinde uç noktaları da kaydet.
+    // SERTLEŞTİRME (İP-8c2): her kabul edilen bağlantının el sıkışması AYRI iş parçacığında, MUTLAK süre sınırıyla
+    // (handshakeTimeoutSec) yürür -> boşta/yavaş-damla bağlantılar kabul döngüsünü ve meşru rank'ları oyalayamaz.
+    // Aynı anda en çok maxPreAuth doğrulanmamış bağlantı; fazlası hemen kapatılır (fd/iş parçacığı tükenmesi yok).
+    struct Pending {
+        net::Socket s = net::kInvalid;
+        std::thread th;
+        std::atomic<bool> done{false};
+        bool ok = false;
+    };
     void acceptLinks(int count, int minRank, double deadline, std::vector<Endpoint>* registry) {
+        std::mutex hm;                                   // links[] / registry / reserved / got
+        std::vector<char> reserved(static_cast<std::size_t>(size), 0);
         int got = 0;
-        while (got < count) {
+        std::atomic<int> active{0};
+        std::list<std::unique_ptr<Pending>> pend;
+        double lastOverLog = 0;
+        long long overCount = 0;
+        const double hsTime = std::max(0.2, o.handshakeTimeoutSec);
+        const int maxPre = std::max(1, o.maxPreAuth);
+
+        auto reap = [&](bool all) {
+            for (auto it = pend.begin(); it != pend.end();) {
+                Pending& p = **it;
+                if (all || p.done.load()) {
+                    if (all && !p.done.load()) net::shutdownBoth(p.s);   // takılı el sıkışmayı uyandır (soket henüz kapalı değil)
+                    if (p.th.joinable()) p.th.join();
+                    if (!p.ok) net::closeSocket(p.s);
+                    it = pend.erase(it);
+                } else ++it;
+            }
+        };
+
+        for (;;) {
+            reap(false);
+            {
+                std::lock_guard<std::mutex> lk(hm);
+                if (got >= count) break;
+            }
             const double remaining = deadline - nowSec();
             if (remaining <= 0) {
+                reap(true);
                 std::string missing;
-                for (int r = 0; r < size; ++r)
-                    if (r != rank && r >= minRank && !links[static_cast<std::size_t>(r)]) missing += (missing.empty() ? "" : ",") + std::to_string(r);
-                failSetup("kurulum zaman aşımı: " + std::to_string(count - got) + " rank bağlanmadı (eksik: " + missing + ")");
+                int missingN;
+                {
+                    std::lock_guard<std::mutex> lk(hm);
+                    missingN = count - got;
+                    for (int r = 0; r < size; ++r)
+                        if (r != rank && r >= minRank && !links[static_cast<std::size_t>(r)]) missing += (missing.empty() ? "" : ",") + std::to_string(r);
+                }
+                failSetup("kurulum zaman aşımı: " + std::to_string(missingN) + " rank bağlanmadı (eksik: " + missing + ")");
             }
             std::string peerAddr;
-            net::Socket s = net::acceptOne(listener, std::min(remaining, 0.25), &peerAddr);
+            net::Socket s = net::acceptOne(listener, std::min(remaining, 0.1), &peerAddr);
             if (s == net::kInvalid) continue;
-            AuthInfo a;
-            std::string err;
-            const int to = static_cast<int>(std::max(300.0, std::min(remaining, 3.0) * 1000.0));   // yabancı/boşta bağlantı en çok 3 s oyalar
-            const Hs r = serverHandshake(
-                s, o.token, size,
-                [&](int cr) -> std::string {
-                    if (cr < minRank || cr >= size || cr == rank) return "rank " + std::to_string(cr) + " bu bağlantı için geçersiz";
-                    if (links[static_cast<std::size_t>(cr)]) return "rank " + std::to_string(cr) + " zaten bağlı";
-                    return "";
-                },
-                a, err, to);
-            if (r != Hs::Ok) {
-                log("bağlantı reddedildi (" + peerAddr + "): " + err);
+            if (active.load() >= maxPre) {   // ön-kimlik bağlantı sınırı: hemen kapat
+                net::closeSocket(s);
+                ++overCount;
+                if (nowSec() - lastOverLog > 1.0) {
+                    lastOverLog = nowSec();
+                    log("ön-kimlik bağlantı sınırı (" + std::to_string(maxPre) + ") aşıldı: bağlantı kapatıldı (" + peerAddr + ", toplam " + std::to_string(overCount) + ")");
+                }
+                continue;
+            }
+            std::unique_ptr<Pending> P(new Pending);
+            P->s = s;
+            Pending* pp = P.get();
+            ++active;
+            try {
+                P->th = std::thread([&, pp, peerAddr, s] {
+                    AuthInfo a;
+                    std::string err;
+                    int reservedRank = -1;
+                    const double hsDeadline = nowSec() + hsTime;
+                    const Hs r = serverHandshake(
+                        s, o.token, size,
+                        [&](int cr) -> std::string {
+                            if (cr < minRank || cr >= size || cr == rank) return "rank " + std::to_string(cr) + " bu bağlantı için geçersiz";
+                            std::lock_guard<std::mutex> lk(hm);
+                            if (links[static_cast<std::size_t>(cr)] || reserved[static_cast<std::size_t>(cr)]) return "rank " + std::to_string(cr) + " zaten bağlı";
+                            reserved[static_cast<std::size_t>(cr)] = 1;
+                            reservedRank = cr;
+                            return "";
+                        },
+                        a, err, hsDeadline);
+                    if (r == Hs::Ok) {
+                        auto L = std::unique_ptr<Link>(new Link);
+                        L->peer = a.rank;
+                        L->sock = s;
+                        std::lock_guard<std::mutex> lk(hm);
+                        links[static_cast<std::size_t>(a.rank)] = std::move(L);
+                        if (registry) (*registry)[static_cast<std::size_t>(a.rank)] = Endpoint{a.adv.empty() ? peerAddr : a.adv, a.listenPort};
+                        ++got;
+                        pp->ok = true;
+                    } else {
+                        if (reservedRank >= 0) {
+                            std::lock_guard<std::mutex> lk(hm);
+                            reserved[static_cast<std::size_t>(reservedRank)] = 0;
+                        }
+                        log("bağlantı reddedildi (" + peerAddr + "): " + err);
+                    }
+                    --active;
+                    pp->done.store(true);
+                });
+            } catch (const std::exception&) {
+                --active;
                 net::closeSocket(s);
                 continue;
             }
-            auto L = std::unique_ptr<Link>(new Link);
-            L->peer = a.rank;
-            L->sock = s;
-            links[static_cast<std::size_t>(a.rank)] = std::move(L);
-            if (registry) (*registry)[static_cast<std::size_t>(a.rank)] = Endpoint{a.adv.empty() ? peerAddr : a.adv, a.listenPort};
-            ++got;
+            pend.push_back(std::move(P));
         }
+        reap(true);
     }
 
     void addLink(int peer, net::Socket s) {
@@ -1049,6 +1169,8 @@ std::unique_ptr<TcpComm> TcpComm::create(const TcpOptions& o) {
     std::unique_ptr<TcpComm> c(new TcpComm);
     c->impl_.reset(new Impl(o));
     c->impl_->setup();     // hata: Impl yıkıcısı soketleri kapatır
+    net::closeSocket(c->impl_->listener);   // kurulum bitti: dinleme soketi açık kalmaz (saldırı yüzeyi)
+    c->impl_->listener = net::kInvalid;
     c->impl_->start();
     return c;
 }
@@ -1096,6 +1218,8 @@ void TcpComm::send(int dest, int tag, const void* data, std::size_t bytes) {
         I.mcv.notify_all();
         return;
     }
+    if (static_cast<std::uint64_t>(bytes) > I.o.maxMsgBytes)
+        throw Error("iletişim: ileti " + std::to_string(bytes) + " bayt, üst sınır " + std::to_string(I.o.maxMsgBytes) + " (TcpOptions::maxMsgBytes)");
     Impl::Link& L = *I.links[static_cast<std::size_t>(dest)];
     if (L.peerBye.load()) return;   // karşı rank bitti: ileti alınmayacak (sessizce at)
     std::vector<char> f = makeFrame(T_DATA, I.rank, tag, data, bytes);

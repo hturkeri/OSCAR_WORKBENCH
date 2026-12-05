@@ -8,10 +8,15 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <new>
 #include <string>
 
 #include "case.hpp"
+#include "cluster.hpp"
+#include "foam_output.hpp"
+#include "foam_reports.hpp"
+#include "launcher.hpp"
 #include "mesh.hpp"
 #include "output.hpp"
 #include "solver.hpp"
@@ -36,10 +41,13 @@ bool fileExists(const std::string& p) {
 void printUsage() {
     std::printf("Kullanım: oscar_private <vaka.json> [--check] [--check-mesh] [--write-mesh <dizin>]\n");
     std::printf("          oscar_private --version\n");
+    std::printf("          oscar_private <vaka.json> --comm tcp [--secret-file F] [--port P] [--scheduler auto|slurm|pbs|env] [--comm-check]\n");
+    std::printf("          oscar_private --make-secret <dosya>   (küme kipi için paylaşılan sır dosyası üretir)\n");
     std::printf("  --check        vaka, ağ ve sınır koşulu eşlemesini doğrular; çözmez\n");
     std::printf("  --check-mesh   yalnız ağı okur ve kalite raporu verir\n");
     std::printf("  --write-mesh D ağı D dizinine OpenFOAM polyMesh olarak yazar\n");
     std::printf("  --version      sürümü yazar\n");
+    std::printf("  --comm tcp     HPC kümesinde (Slurm: srun ile) TCP iletişimi kur; çözücü seri: rank 0 çözer (hpc/OKUBENI.md)\n");
 }
 
 int usageError(const std::string& msg) {
@@ -75,7 +83,7 @@ void tryWriteErrorSummary(const std::string& dir, const std::string& msg) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+static int serialMain(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
 #endif
@@ -136,6 +144,7 @@ int main(int argc, char** argv) {
 
         std::vector<std::string> bindWarnings;
         cs.bind(mesh, bindWarnings);
+        if (!cs.reports.empty()) bindReports(cs, mesh, bindWarnings);   // İP-F2: rapor yamaları ağa göre
         for (auto& w : bindWarnings) {
             std::printf("UYARI: %s\n", w.c_str());
             warnings.push_back(w);
@@ -165,6 +174,13 @@ int main(int argc, char** argv) {
         }
 
         Solver solver(mesh, cs);
+        std::unique_ptr<ReportWriter> reportWriter;   // İP-F2: output.reports (yoksa hiçbir şey yazılmaz)
+        if (!cs.reports.empty()) {
+            reportWriter = std::make_unique<ReportWriter>(solver, cs);
+            ReportWriter* rw = reportWriter.get();
+            solver.onIteration = [rw](int it) { rw->write(it); };
+            std::printf("Raporlar (%zu, her iterasyon): %s\n", rw->count(), rw->directory().c_str());
+        }
         const std::string stop1 = cs.caseDir + "/oscar_private.stop";
         const std::string stop2 = cs.outputDir + "/oscar_private.stop";
         int status = solver.run([&] { return fileExists(stop1) || fileExists(stop2); });
@@ -179,6 +195,15 @@ int main(int argc, char** argv) {
             writeBoundaryVtp(solver, cs, cs.outputDir + "/boundary.vtp");
         }
         writeHistory(solver, cs.outputDir + "/residuals.csv");
+        if (cs.foam.enabled) {   // İP-F1: OpenFOAM biçiminde alanlar (<vaka kökü>/<N>/); anahtar yoksa atlanır
+            std::vector<std::string> fw;
+            const std::string td = writeFoamFields(solver, cs, fw);
+            for (auto& w : fw) {
+                std::printf("UYARI: %s\n", w.c_str());
+                warnings.push_back(w);
+            }
+            if (!td.empty()) std::printf("OpenFOAM biçiminde alanlar: %s\n", td.c_str());
+        }
         writeSummary(solver, cs, cs.outputDir + "/summary.json", status, secs, warnings);
 
         // kısa rapor
@@ -213,4 +238,31 @@ int main(int argc, char** argv) {
         if (solveMode) tryWriteErrorSummary(outDir.empty() ? CaseSpec::peekOutputDir(caseFile) : outDir, msg);
         return 1;
     }
+}
+
+// İP-8c2: giriş. '--comm' yoksa önceki (seri) davranış BİREBİR korunur.
+int main(int argc, char** argv) {
+    bool wantComm = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--make-secret") {
+            if (i + 1 >= argc) return usageError("--make-secret bir dosya yolu ister");
+            std::string err;
+            if (!writeSecretFile(argv[i + 1], err)) {
+                std::fprintf(stderr, "HATA: %s\n", err.c_str());
+                return 1;
+            }
+            std::printf("Sır dosyası yazıldı: %s (içeriğini paylaşmayın; yalnız küme düğümlerinden okunabilir olsun)\n", argv[i + 1]);
+            return 0;
+        }
+        if (a == "--comm") wantComm = true;
+    }
+    if (!wantComm) return serialMain(argc, argv);
+    TcpCli cli;
+    std::string err;
+    if (!parseTcpCli(argc, argv, cli, err)) {
+        std::fprintf(stderr, "HATA: %s\n%s", err.c_str(), tcpUsage().c_str());
+        return 2;
+    }
+    return runClusterMain(cli, argv[0], serialMain);
 }

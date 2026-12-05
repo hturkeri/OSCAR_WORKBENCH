@@ -78,7 +78,8 @@ int getInt(const Json& j, const char* path, const char* key, int dflt, long long
 const std::initializer_list<const char*> kBoundaryKeys = {
     "type", "velocity_magnitude", "vel_mag", "velocity", "mass_flow", "pressure", "gauge_pressure", "wall_velocity",
     "temperature", "thermal", "wall_temperature", "heat_flux", "htc", "free_stream_temperature", "t_inf",
-    "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter"};
+    "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter",
+    "viscosity_ratio", "k_value", "omega_value"};
 
 BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     BoundarySpec b;
@@ -107,6 +108,17 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     if (j.has("turb_intensity")) b.turbIntensity = j.num("turb_intensity", 5.0) / 100.0;   // yüzde cinsinden
     b.turbLength = j.num("length_scale", -1.0);
     if (b.turbLength < 0 && j.has("hydraulic_diameter")) b.turbLength = 0.07 * j.num("hydraulic_diameter", 0.1);
+    // İP-F2: viskozite oranı ve doğrudan k / ω değerleri (verilirse pozitif ve sonlu olmalı)
+    auto positive = [&](const char* key) {
+        if (!j.has(key)) return -1.0;
+        const double v = j[key].num(-1.0);
+        if (!std::isfinite(v) || !(v > 0.0))
+            throw Error("sınır '" + name + "': " + key + " pozitif bir sayı olmalı");
+        return v;
+    };
+    b.viscosityRatio = positive("viscosity_ratio");
+    b.kValue = positive("k_value");
+    b.omegaValue = positive("omega_value");
 
     std::string th = lower(j.str("thermal", ""));
     if (b.flow == FlowBc::Wall) {
@@ -133,6 +145,93 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     return b;
 }
 
+bool oneOf(const std::string& v, std::initializer_list<const char*> set) {
+    for (const char* k : set)
+        if (v == k) return true;
+    return false;
+}
+
+// İP-F2: output.reports = [{name, kind, operation, field, patch | patches}]
+void parseReports(const Json& arr, CaseSpec& c, std::vector<std::string>& lw) {
+    if (arr.isNull()) return;
+    if (!arr.isArray()) throw Error("output.reports: dizi ([{...}, ...]) olmalı");
+    for (size_t i = 0; i < arr.size(); ++i) {
+        const Json& j = arr[i];
+        const std::string path = "output.reports[" + std::to_string(i) + "]";
+        if (!j.isObject()) throw Error(path + ": nesne olmalı");
+        checkKeys(j, path, {"name", "kind", "operation", "field", "patch", "patches"}, lw);
+        ReportSpec rs;
+        rs.name = j.str("name", "");
+        if (rs.name.empty() || rs.name == "." || rs.name == ".." ||
+            rs.name.find_first_of("/\\:*?\"<>|") != std::string::npos)
+            throw Error(path + ".name: boş olmayan, yol ayırıcısı içermeyen bir ad olmalı (dizin adı olur)");
+        for (const ReportSpec& o : c.reports)
+            if (lower(o.name) == lower(rs.name)) throw Error(path + ".name: '" + rs.name + "' adı birden çok raporda");
+        const std::string where = path + " ('" + rs.name + "')";
+        rs.kind = lower(j.str("kind", "surface"));
+        rs.operation = lower(j.str("operation", rs.kind == "force" ? "force" : ""));
+        if (rs.kind == "surface") {
+            if (!oneOf(rs.operation, {"area-weighted-average", "mass-weighted-average", "mass-flow-rate",
+                                      "volume-flow-rate", "integral", "sum", "min", "max", "facet-average",
+                                      "uniformity-index", "area"}))
+                throw Error(where + ".operation: yüzey işlemi tanınmadı: '" + rs.operation + "'");
+        } else if (rs.kind == "volume") {
+            if (!oneOf(rs.operation, {"volume-average", "volume-integral", "mass-weighted-average", "min", "max"}))
+                throw Error(where + ".operation: hacim işlemi tanınmadı: '" + rs.operation + "'");
+        } else if (rs.kind == "force") {
+            if (rs.operation != "force") throw Error(where + ".operation: kuvvet raporunda yalnız 'force'");
+        } else {
+            throw Error(where + ".kind: surface | volume | force");
+        }
+        // yamalar
+        if (j.has("patch")) {
+            if (!j["patch"].isString() || j["patch"].str("").empty()) throw Error(where + ".patch: yama adı olmalı");
+            rs.patches.push_back(j["patch"].str(""));
+        }
+        if (j.has("patches")) {
+            const Json& pj = j["patches"];
+            if (!pj.isArray()) throw Error(where + ".patches: yama adları dizisi olmalı");
+            for (const Json& e : pj.elements()) {
+                if (!e.isString() || e.str("").empty()) throw Error(where + ".patches: yama adları dizisi olmalı");
+                if (std::find(rs.patches.begin(), rs.patches.end(), e.str("")) == rs.patches.end())
+                    rs.patches.push_back(e.str(""));
+            }
+        }
+        if (rs.kind == "surface" && rs.patches.size() != 1)
+            throw Error(where + ": yüzey raporu tek bir yama ister ('patch')");
+        if (rs.kind == "force" && rs.patches.empty()) throw Error(where + ": kuvvet raporu en az bir yama ister ('patches')");
+        if (rs.kind == "volume" && !rs.patches.empty()) {
+            lw.push_back(where + ": hacim raporunda patch/patches yok sayıldı (tüm hacim)");
+            rs.patches.clear();
+        }
+        // alan
+        const std::string fld = j.str("field", "");
+        if (rs.kind == "force" || rs.operation == "area") {
+            if (!fld.empty()) lw.push_back(where + ": '" + rs.operation + "' işleminde field yok sayıldı");
+        } else if (rs.operation == "mass-flow-rate" || rs.operation == "volume-flow-rate") {
+            if (!fld.empty() && fld != "phi") lw.push_back(where + ": debi işlemi phi üzerinden; field '" + fld + "' yok sayıldı");
+            rs.field = "phi";
+        } else {
+            if (fld.empty()) throw Error(where + ".field: alan adı gerekli (p | U | T | k | omega | nut | phi)");
+            if (!oneOf(fld, {"p", "U", "T", "k", "omega", "nut", "phi"}))
+                throw Error(where + ".field: tanınmayan alan '" + fld + "' (p | U | T | k | omega | nut | phi)");
+            if (fld == "phi" && rs.kind == "volume") throw Error(where + ".field: phi yüz alanıdır; hacim raporunda kullanılamaz");
+            rs.field = fld;
+        }
+        // alanın bu fizikte bulunup bulunmadığı: yoksa rapor atlanır (uyarı)
+        const std::string& f = rs.field;
+        const char* why = nullptr;
+        if ((f == "p" || f == "U" || f == "phi" || rs.kind == "force") && !c.flow) why = "akış kapalı";
+        else if (f == "T" && !c.energy) why = "enerji kapalı (T yok)";
+        else if ((f == "k" || f == "omega" || f == "nut") && !c.turb.on()) why = "laminer akış (türbülans alanı yok)";
+        if (why) {
+            lw.push_back(where + ": " + why + "; rapor yazılmayacak");
+            continue;
+        }
+        c.reports.push_back(rs);
+    }
+}
+
 }  // namespace
 
 std::string CaseSpec::peekOutputDir(const std::string& file) {
@@ -157,7 +256,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
     // bilinen anahtar kümelerine göre bilinmeyen anahtar denetimi (iç içe bloklar dahil)
     checkKeys(r, "", {"schema", "mesh", "physics", "fluid", "turbulence", "initial", "boundaries", "numerics",
                       "control", "output"}, lw);
-    checkKeys(r["mesh"], "mesh", {"type", "scale", "path", "n", "min", "max", "grading", "faces", "types", "skew"}, lw);
+    checkKeys(r["mesh"], "mesh", {"type", "scale", "path", "n", "min", "max", "grading", "faces", "types", "skew", "zigzag"}, lw);
     checkKeys(r["mesh"]["faces"], "mesh.faces", {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}, lw);
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
     checkKeys(r["fluid"], "fluid", {"rho", "mu", "cp", "k"}, lw);
@@ -165,13 +264,23 @@ CaseSpec CaseSpec::load(const std::string& file) {
                                               "wall_function", "omega_wall"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
     checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
-                                          "pressure_solver", "p_rel_tol"}, lw);
+                                          "pressure_solver", "p_rel_tol", "skew_correction"}, lw);
+    checkKeys(r["numerics"]["skew_correction"], "numerics.skew_correction", {"enabled", "limit", "bound"}, lw);
     checkKeys(r["numerics"]["relax"], "numerics.relax", {"U", "p", "T", "turbulence", "k"}, lw);
     checkKeys(r["control"], "control", {"iterations", "tolerance", "write_interval", "log_interval"}, lw);
     checkKeys(r["control"]["tolerance"], "control.tolerance", {"U", "p", "T", "continuity", "turbulence", "k"}, lw);
-    checkKeys(r["output"], "output", {"dir", "vtu"}, lw);
+    checkKeys(r["output"], "output", {"dir", "vtu", "foam", "reports"}, lw);
+    checkKeys(r["output"]["foam"], "output.foam", {"enabled", "format", "pressure", "operating_pressure", "case_dir"}, lw);
     if (r["boundaries"].isObject())
-        for (auto& kv : r["boundaries"].items()) checkKeys(kv.second, "boundaries." + kv.first, kBoundaryKeys, lw);
+        for (auto& kv : r["boundaries"].items()) {
+            checkKeys(kv.second, "boundaries." + kv.first, kBoundaryKeys, lw);
+            const Json& bj = kv.second;
+            if (bj.has("viscosity_ratio") && (bj.has("length_scale") || bj.has("hydraulic_diameter")))
+                lw.push_back("boundaries." + kv.first + ": viscosity_ratio verildi; length_scale/hydraulic_diameter "
+                             "ω için kullanılmaz");
+            if (bj.has("k_value") && (bj.has("turb_intensity") || bj.has("turbulent_intensity") || bj.has("turb_intensity_frac")))
+                lw.push_back("boundaries." + kv.first + ": k_value verildi; türbülans şiddeti k için kullanılmaz");
+        }
     std::string schema = r.str("schema", "oscar-private-case/1");
     if (schema.rfind("oscar-private-case/", 0) != 0) throw Error("vaka şeması tanınmadı: " + schema);
 
@@ -227,6 +336,17 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.num.nonOrthCorrectors = getInt(nu, "numerics", "non_orth_correctors", c.num.nonOrthCorrectors, 0, 50, lw);
     c.num.pressureSolver = nu.str("pressure_solver", c.num.pressureSolver);
     c.num.solP.relTol = nu.num("p_rel_tol", c.num.solP.relTol);
+    if (nu.has("skew_correction")) {   // İP-3z2: isteğe bağlı; yoksa varsayılanlar (açık, limit 0.5, bound neighbours)
+        const Json& sk = nu["skew_correction"];
+        if (!sk.isObject()) throw Error("numerics.skew_correction: nesne olmalı ({enabled, limit, bound})");
+        c.num.skewCorrection = sk.boolean("enabled", c.num.skewCorrection);
+        c.num.skewLimit = sk.num("limit", c.num.skewLimit);
+        if (!std::isfinite(c.num.skewLimit) || c.num.skewLimit <= 0.0 || c.num.skewLimit > 10.0)
+            throw Error("numerics.skew_correction.limit: 0 < limit <= 10 olmalı");
+        c.num.skewBound = sk.str("bound", c.num.skewBound);
+        if (c.num.skewBound != "none" && c.num.skewBound != "cell" && c.num.skewBound != "neighbours")
+            throw Error("numerics.skew_correction.bound: none | cell | neighbours");
+    }
 
     const Json& ct = r["control"];
     c.ctl.iterations = getInt(ct, "control", "iterations", c.ctl.iterations, 1, 100000000, lw);
@@ -243,6 +363,29 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.outputDir = out.str("dir", "results");
     if (!isAbs(c.outputDir)) c.outputDir = c.caseDir + "/" + c.outputDir;
     c.writeVtu = out.boolean("vtu", true);
+    // İP-F1: output.foam = {enabled, format, pressure, operating_pressure, case_dir} (ya da true/false kısaltması)
+    const Json& fo = out["foam"];
+    if (fo.isBool()) {
+        c.foam.enabled = fo.boolean(false);
+    } else if (fo.isObject()) {
+        c.foam.enabled = fo.boolean("enabled", true);
+        const std::string fmt = lower(fo.str("format", "ascii"));
+        if (fmt != "ascii" && fmt != "binary") throw Error("output.foam.format: ascii | binary");
+        c.foam.binary = fmt == "binary";
+        const std::string pm = lower(fo.str("pressure", "kinematic"));
+        if (pm != "kinematic" && pm != "absolute") throw Error("output.foam.pressure: kinematic | absolute");
+        c.foam.absolutePressure = pm == "absolute";
+        c.foam.operatingPressure = fo.num("operating_pressure", c.foam.operatingPressure);
+        if (!std::isfinite(c.foam.operatingPressure)) throw Error("output.foam.operating_pressure: sonlu bir sayı olmalı");
+        if (fo.has("operating_pressure") && !c.foam.absolutePressure)
+            lw.push_back("output.foam.operating_pressure yalnız pressure=\"absolute\" ile kullanılır (yok sayıldı)");
+        std::string cd = fo.str("case_dir", "");
+        if (!cd.empty() && !isAbs(cd)) cd = c.caseDir + "/" + cd;
+        c.foam.caseDir = cd;
+    } else if (!fo.isNull()) {
+        throw Error("output.foam: nesne ({\"enabled\": true, ...}) ya da true/false olmalı");
+    }
+    parseReports(out["reports"], c, lw);
     return c;
 }
 

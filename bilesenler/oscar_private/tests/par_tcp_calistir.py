@@ -9,7 +9,7 @@ import argparse, os, platform, subprocess, sys
 
 OP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = [os.path.join(OP, 'tests', 'par_tcp_main.cpp')] + [os.path.join(OP, 'src', f) for f in
-       ('comm_tcp.cpp', 'launcher.cpp', 'comm_thread.cpp', 'partition.cpp', 'decomp.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
+       ('comm_tcp.cpp', 'launcher.cpp', 'cluster.cpp', 'linsolve.cpp', 'amg.cpp', 'comm_thread.cpp', 'partition.cpp', 'decomp.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
 
 def build(out, extra):
     cmd = ['g++', '-std=c++17', '-Wall', '-Wextra', '-pthread', '-I' + os.path.join(OP, 'src')] + extra + SRC + ['-o', out]
@@ -23,7 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--catal', default='')
     ap.add_argument('--build', default=os.path.expanduser('~/op_build_ip8c'))
-    ap.add_argument('--only', default='equiv,exc,kill,auth,port,fin,bench')
+    ap.add_argument('--only', default='equiv,exc,kill,auth,attack,hpc,port,fin,bench')
     ap.add_argument('--tsan', action='store_true')
     a = ap.parse_args()
     bd = os.path.realpath(a.build)

@@ -39,6 +39,8 @@ std::string tcpUsage() {
            "  --worker --rank R --size N --master host:port --token T    tek rank (çok düğümde elle/ssh ile)\n"
            "  --worker --rank R --size N --nodes h:p,h:p,...  --token T  düğüm listesi kipi (rank r nodes[r]'de dinler)\n"
            "  --bind ADDR (varsayılan 127.0.0.1; çok düğüm: 0.0.0.0)  --advertise HOST  --connect-timeout S  --dead-after S\n"
+           "  sertleştirme: --handshake-timeout S (kimlik öncesi toplam süre, vars. 3)  --max-preauth N (vars. 8)  --max-msg-mb M (vars. 2048)\n"
+           "  küme kipi: --comm tcp [--scheduler auto|slurm|pbs|env] [--secret-file F] [--port P] [--comm-check]   (Slurm: srun ile; ayrıntı hpc/OKUBENI.md)\n"
            "  belirteç: --token T ya da ortam değişkeni OSCAR_TOKEN (ps çıktısında görünmesin diye ortam önerilir)\n";
 }
 
@@ -57,12 +59,20 @@ bool parseTcpCli(int argc, char** argv, TcpCli& cli, std::string& err) {
         const char* v = nullptr;
         try {
             if (a == "--tcp") cli.launch = true;
+            else if (a == "--comm") {
+                if (!(v = need(i, "--comm"))) return false;
+                if (std::string(v) != "tcp") { err = "--comm yalnız 'tcp' değerini alır (verilen: " + std::string(v) + ")"; return false; }
+                cli.cluster = true;
+            }
+            else if (a == "--scheduler") { if (!(v = need(i, "--scheduler"))) return false; cli.scheduler = v; }
+            else if (a == "--secret-file") { if (!(v = need(i, "--secret-file"))) return false; cli.secretFile = v; }
+            else if (a == "--comm-check") cli.commCheck = true;
             else if (a == "--worker") cli.worker = true;
             else if (a == "--ranks") { if (!(v = need(i, "--ranks"))) return false; cli.ranks = std::stoi(v); }
             else if (a == "--port") { if (!(v = need(i, "--port"))) return false; cli.port = std::stoi(v); }
             else if (a == "--launch-grace") { if (!(v = need(i, "--launch-grace"))) return false; cli.graceSec = std::stod(v); }
-            else if (a == "--rank") { if (!(v = need(i, "--rank"))) return false; cli.opt.rank = std::stoi(v); haveRank = true; }
-            else if (a == "--size") { if (!(v = need(i, "--size"))) return false; cli.opt.size = std::stoi(v); haveSize = true; }
+            else if (a == "--rank") { if (!(v = need(i, "--rank"))) return false; cli.opt.rank = std::stoi(v); haveRank = true; cli.rankGiven = true; }
+            else if (a == "--size") { if (!(v = need(i, "--size"))) return false; cli.opt.size = std::stoi(v); haveSize = true; cli.sizeGiven = true; }
             else if (a == "--master") { if (!(v = need(i, "--master"))) return false; cli.opt.master = v; }
             else if (a == "--nodes") {
                 if (!(v = need(i, "--nodes"))) return false;
@@ -75,12 +85,16 @@ bool parseTcpCli(int argc, char** argv, TcpCli& cli, std::string& err) {
             else if (a == "--advertise") { if (!(v = need(i, "--advertise"))) return false; cli.opt.advertise = v; }
             else if (a == "--connect-timeout") { if (!(v = need(i, "--connect-timeout"))) return false; cli.opt.connectTimeoutSec = std::stod(v); }
             else if (a == "--dead-after") { if (!(v = need(i, "--dead-after"))) return false; cli.opt.deadAfterSec = std::stod(v); }
+            else if (a == "--handshake-timeout") { if (!(v = need(i, "--handshake-timeout"))) return false; cli.opt.handshakeTimeoutSec = std::stod(v); }
+            else if (a == "--max-preauth") { if (!(v = need(i, "--max-preauth"))) return false; cli.opt.maxPreAuth = std::stoi(v); }
+            else if (a == "--max-msg-mb") { if (!(v = need(i, "--max-msg-mb"))) return false; cli.opt.maxMsgBytes = static_cast<std::uint64_t>(std::stod(v) * 1048576.0); }
             else cli.rest.push_back(a);
         } catch (const std::exception&) {
             err = "geçersiz sayı: " + a + " " + (v ? v : "");
             return false;
         }
     }
+    if (cli.cluster && (cli.launch || cli.worker)) { err = "--comm tcp, --tcp/--worker ile birlikte verilemez"; return false; }
     if (cli.launch && cli.worker) { err = "--tcp ve --worker birlikte verilemez"; return false; }
     if (cli.launch && cli.ranks < 1) { err = "--tcp için --ranks N (N >= 1) gerekli"; return false; }
     if (cli.worker) {

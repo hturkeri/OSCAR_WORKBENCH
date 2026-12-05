@@ -31,6 +31,17 @@ struct BoundarySpec {
     scalar htc = 0, tInf = 300;      // taşınım: h [W/m²K], T∞
     // türbülans (giriş ve geri akış değerleri): şiddet [-], uzunluk ölçeği [m]; <0: vaka varsayılanı
     scalar turbIntensity = -1, turbLength = -1;
+    // İP-F2: türbülans viskozite oranı ν_t/ν (ω = k/(ν·oran)) ve doğrudan değerler; <0: verilmedi
+    scalar viscosityRatio = -1, kValue = -1, omegaValue = -1;
+};
+
+// İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır
+struct ReportSpec {
+    std::string name;
+    std::string kind;        // surface | volume | force
+    std::string operation;   // bkz. SOZLESME.md (e2)
+    std::string field;       // p | U | T | k | omega | nut | phi ("" : area / force)
+    std::vector<std::string> patches;   // surface: tek yama; force: bir ya da daha çok yama; volume: boş
 };
 
 struct Turbulence {
@@ -54,6 +65,13 @@ struct Numerics {
     scalar relaxU = 0.7, relaxP = 0.3, relaxT = 0.9, relaxTurb = 0.8;
     int nonOrthCorrectors = 1;
     std::string pressureSolver = "GAMG";   // GAMG | PCG
+    // İP-3z2: Rhie–Chow (HbyA)_f çarpıklık düzeltmesi k·(∇U)_f ve sınırlayıcısı (numerics.skew_correction).
+    // skewLimit: |k| <= skewLimit·|d| kırpması (k yönü korunur); skewBound: none | cell | neighbours
+    // (düzeltilmiş yüz U değeri P,N [cell] ya da P,N ve yüz komşuları [neighbours] aralığına, bileşen bazında).
+    // Varsayılan (ölçümle seçildi, bkz. docs/SOZLESME.md numerics): kırpma 0.5 + neighbours sınırı.
+    bool skewCorrection = true;
+    scalar skewLimit = 0.5;
+    std::string skewBound = "neighbours";
     SolverControls solU{"PBiCGStab", 1e-10, 0.1, 200};
     SolverControls solP{"PCG", 1e-9, 0.05, 2000};
     SolverControls solT{"PBiCGStab", 1e-12, 0.1, 200};
@@ -64,6 +82,15 @@ struct Controls {
     scalar tolU = 1e-5, tolP = 1e-4, tolT = 1e-6, tolCont = 1e-6, tolTurb = 1e-4;
     int writeInterval = 0;      // 0: yalnız sonda
     int logInterval = 1;
+};
+
+// İP-F1: OpenFOAM biçiminde alan çıktısı (output.foam). Anahtar yoksa enabled=false: davranış değişmez.
+struct FoamOutputSpec {
+    bool enabled = false;
+    bool binary = false;              // format: ascii | binary
+    bool absolutePressure = false;    // pressure: kinematic (p/rho, m2/s2) | absolute (Pa, + operating_pressure)
+    scalar operatingPressure = 101325;
+    std::string caseDir;              // açık vaka kökü (çözülmüş); "" ise mesh.path'in iki üstü
 };
 
 struct CaseSpec {
@@ -80,6 +107,8 @@ struct CaseSpec {
     Controls ctl;
     std::string outputDir = "results";
     bool writeVtu = true;
+    FoamOutputSpec foam;
+    std::vector<ReportSpec> reports;          // İP-F2: output.reports (yoksa boş: davranış değişmez)
     std::vector<std::string> loadWarnings;   // load() uyarıları (bilinmeyen anahtar vb.); main stdout/summary'ye yazar
 
     // JSON okunabiliyorsa çıktı dizinini (mutlak/vaka dizinine göre çözülmüş) döndürür; yoksa "" (hata summary'si için)

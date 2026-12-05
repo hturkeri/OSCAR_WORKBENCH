@@ -6,7 +6,6 @@ Hiçbir test depo klasörüne yazmaz; ağ olarak çatal örneğinin yalnız `bou
 """
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
@@ -716,59 +715,24 @@ def setup_ctx(tmp: Path, mesh, case=None, params=None, log=None, wd="stp"):
     return make_ctx(cell, tmp / wd, inputs=[mesh], params=params, tool_settings=settings(extra={}), log=log)
 
 
-def test_edit_launches_editor_with_patches_and_case_files(tmp_path, monkeypatch):
+def test_edit_no_longer_launches_old_private_window(tmp_path, monkeypatch):
+    """İP-F4: Kurulum 'Düzenle' artık bu modelin penceresini değil OSCAR Private FoamStudio kopyasını açar (eski pencere ve
+    model silinmedi; kendi testleri bu dosyada)."""
     mesh = mesh_cell_for(tmp_path, hints={"inlet": "inlet", "outlet": "outlet"})
-    case = {"fluid": {"rho": 2.0}, "boundaries": {"inlet": {"velocity_magnitude": 0.5}, "ghost": {"type": "wall"}}}
     seen = {}
-
-    def fake_launch(cmd, env=None, cwd=None, log_path=None):
-        seen.update(cmd=list(cmd), env=env, cwd=cwd, log_path=log_path)
-        return "PROC"
-    monkeypatch.setattr(sop, "launch_gui", fake_launch)
-    ctx = setup_ctx(tmp_path, mesh, case, params={"boundaries.inlet.velocity": 9.0})
-    eng = OscarPrivateSetupEngine()
-    stale = eng.save_path(ctx)
-    stale.parent.mkdir(parents=True, exist_ok=True)
-    stale.write_text("{\"case\": {}}")                                              # eski kayıt silinmeli
-    assert eng.edit(ctx) == "PROC"
-    assert not stale.exists()
-    cmd = seen["cmd"]
-    assert cmd[cmd.index("-m") + 1] == "workbench.ui.oscar_private_setup"
-    pf, cf, st = (cmd[cmd.index(a) + 1] for a in ("--patches", "--case", "--save-to"))
-    assert Path(st) == eng.save_path(ctx) == ctx.workdir / sop.EDIT_SAVE
-    pl = json.loads(Path(pf).read_text(encoding="utf-8"))
-    assert [(p["name"], p["type"], p["foam_type"], p["nFaces"]) for p in pl] == [
-        ("inlet", "inlet", "patch", 4), ("outlet", "outlet", "patch", 4), ("walls", "", "wall", 8), ("frontBack", "", "empty", 8)]
-    cdict = json.loads(Path(cf).read_text(encoding="utf-8"))
-    assert cdict["fluid"]["rho"] == 2.0 and cdict["boundaries"]["inlet"]["velocity_magnitude"] == 0.5
-    assert cdict["boundaries"]["inlet"]["type"] == "velocity-inlet"
-    assert cdict["boundaries"]["inlet"]["velocity_magnitude"] != 9.0                  # parametre düzenleyiciye EKLENMEZ
-    assert any("parametre kümesindeki" in l and "boundaries.inlet.velocity" in l for l in ctx.lines)
-    assert str(REPO) in seen["env"]["PYTHONPATH"].split(os.pathsep) and Path(seen["cwd"]) == REPO
-    assert Path(seen["log_path"]) == ctx.workdir / "edit_gui.log"
-    # düzenleyicinin okuyacağı iki dosya SetupModel'e verilebilir ve geçerli bir pencere modeli oluşturur
-    m = M.SetupModel(M.load_patches(pl), M.case_from_file(cf))
-    assert m.bc_type("inlet") == "velocity-inlet" and m.bc_type("outlet") == "pressure-outlet"
-
-
-@pytest.mark.xfail(strict=True, reason="BULGU F2 (İP-6): edit() düzenleyiciye vakayı build_case'ten geçirerek verir; build_case ağda olmayan "
-                                       "sınırları siler -> düzenleyicide 'orphans korunur' hiç devreye girmez, kaydedince hücre ayarından "
-                                       "ağda olmayan sınır girdileri sessizce kaybolur.")
-def test_edit_preserves_boundaries_of_patches_missing_from_mesh(tmp_path, monkeypatch):
-    mesh = mesh_cell_for(tmp_path)
-    case = {"boundaries": {"inlet": {"velocity_magnitude": 0.5}, "ghost": {"type": "wall", "thermal": "temperature",
-                                                                           "wall_temperature": 350.0}}}
-    seen = {}
-    monkeypatch.setattr(sop, "launch_gui", lambda cmd, **k: seen.setdefault("cmd", list(cmd)))
-    ctx = setup_ctx(tmp_path, mesh, case)
+    monkeypatch.setattr(sop, "launch_gui", lambda cmd, **k: seen.setdefault("cmd", list(cmd)) and "PROC")
+    py = tmp_path / "py" / "python"
+    py.parent.mkdir()
+    py.write_text("x")
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": {"boundaries": {"inlet": {"velocity_magnitude": 0.5}}}})
+    ctx = make_ctx(cell, tmp_path / "stp", inputs=[mesh], tool_settings=settings(extra={"solver_python": str(py)}))
     OscarPrivateSetupEngine().edit(ctx)
-    cf = seen["cmd"][seen["cmd"].index("--case") + 1]
-    assert "ghost" in json.loads(Path(cf).read_text(encoding="utf-8"))["boundaries"]
+    cmd = seen["cmd"]
+    assert "-m" not in cmd and "workbench.ui.oscar_private_setup" not in cmd and "--patches" not in cmd
+    assert Path(cmd[1]).name == "run_foamstudio.py" and Path(cmd[1]).parent.name == "GUI"
+    assert Path(cmd[1]).parent.parent.name == "oscar_private"
 
 
-@pytest.mark.xfail(strict=True, reason="BULGU F1 (İP-6): set(yol, None)/set_text(yol, '') varsayılanı olan küresel alanı to_case()'ten "
-                                       "SİLİYOR (to_case 'varsayılanlar açık' sözleşmesi bozulur): dirty=True ve "
-                                       "SetupModel(p, m.to_case()).to_case() != m.to_case().")
 def test_clearing_defaulted_global_field_stays_lossless_and_clean():
     m = std_model(velocity_magnitude=1.0)
     m.set_text("fluid.rho", "")
@@ -786,71 +750,39 @@ def test_edit_without_mesh_raises(tmp_path, monkeypatch):
 
 
 def test_collect_edit_contract(tmp_path):
+    """İP-F4: motor yalnız FoamStudio kaydını ("oscar-case-model/1") alır; bu modelin kayıt dosyası artık hücreye alınmaz."""
     mesh = mesh_cell_for(tmp_path)
     ctx = setup_ctx(tmp_path, mesh)
     eng = OscarPrivateSetupEngine()
     ctx.workdir.mkdir(parents=True, exist_ok=True)
     assert eng.collect_edit(ctx) is None                                            # kayıt yok
     sp = eng.save_path(ctx)
-    case = full_model().to_case()
-    M.write_save_file(sp, case)
-    assert eng.collect_edit(ctx) == {"case": case}
-    sp.write_text(json.dumps({"case": {"physics": {}}}))                            # 'format' yoksa kabul
-    assert eng.collect_edit(ctx) == {"case": {"physics": {}}}
-    sp.write_text(json.dumps({"format": "baska/1", "case": {}}))
-    assert eng.collect_edit(ctx) is None
-    sp.write_text(json.dumps({"format": M.SAVE_FORMAT, "case": [1]}))
-    assert eng.collect_edit(ctx) is None
+    M.write_save_file(sp, full_model().to_case())
+    assert eng.collect_edit(ctx) is None                                            # eski pencerenin biçimi
+    sp.write_text(json.dumps({"format": "oscar-case-model/1", "model": {"run": {"iterations": 9}}, "solver": "x"}))
+    got = eng.collect_edit(ctx)
+    assert got["model"] == {"run": {"iterations": 9}}
     sp.write_text("{yarım")
     assert eng.collect_edit(ctx) is None
-    sp.write_text("[]")
-    assert eng.collect_edit(ctx) is None
-    assert "saved" in eng.edit_volatile_keys
 
 
-def test_edit_settings_changed_is_semantic(tmp_path):
-    mesh = mesh_cell_for(tmp_path, hints={"inlet": "inlet", "outlet": "outlet"})
-    case = {"fluid": {"rho": 2.0}, "boundaries": {"inlet": {"velocity_magnitude": 0.5}}}
-    ctx = setup_ctx(tmp_path, mesh, case)
-    eng = OscarPrivateSetupEngine()
-    patches, given = eng._editor_inputs(ctx)
-    same = M.SetupModel(M.load_patches(patches), given).to_case()
-    assert eng.edit_settings_changed(ctx, {"case": same}) is False                   # değişmedi
-    assert eng.edit_settings_changed(ctx, {"case": given}) is False                  # ham verilen vaka da aynı
-    cosmetic = copy.deepcopy(same)
-    cosmetic["boundaries"]["inlet"]["vel_mag"] = cosmetic["boundaries"]["inlet"].pop("velocity_magnitude")
-    assert eng.edit_settings_changed(ctx, {"case": cosmetic}) is False               # takma ad = aynı anlam
-    changed = copy.deepcopy(same)
-    changed["boundaries"]["inlet"]["velocity_magnitude"] = 0.6
-    assert eng.edit_settings_changed(ctx, {"case": changed}) is True
-    changed2 = copy.deepcopy(same)
-    changed2["physics"]["energy"] = True
-    assert eng.edit_settings_changed(ctx, {"case": changed2}) is True
-    assert isinstance(eng.edit_settings_changed(ctx, None), bool)                    # bozuk girdide çökmemeli
-    ctx_nomesh = make_ctx(make_cell("A3", C.SETUP, "oscar_private_setup"), tmp_path / "x", inputs=[], tool_settings=settings(extra={}))
-    assert eng.edit_settings_changed(ctx_nomesh, {"case": same}) is True             # hesaplanamıyorsa değişti say
-
-
-def test_editor_roundtrip_feeds_update_with_zero_velocity(tmp_path):
-    """Düzenleyici akışı: model -> save dosyası -> collect_edit -> hücre ayarı -> update (sahte çözücü); sıfır hız geçerli."""
+def test_old_window_case_feeds_update_through_legacy_migration(tmp_path):
+    """Eski pencerenin ürettiği vaka (hücre ayarı `case`) Kurulum güncellemesinde bir kerelik FoamStudio modeline çevrilir;
+    sıfır hız geçerli kalır (eski projelerle uyum)."""
     from test_engines_oscar_private import stub_exe, tsettings
     exe = stub_exe(tmp_path)
     mesh = mesh_cell_for(tmp_path, hints={"inlet": "inlet", "outlet": "outlet"})
-    eng = OscarPrivateSetupEngine()
-    ctx0 = setup_ctx(tmp_path, mesh)
-    patches, base = eng._editor_inputs(ctx0)
-    m = M.SetupModel(M.load_patches(patches), base)
-    assert any(i.key == "velocity_magnitude" for i in m.errors())                    # henüz hız yok
+    patches = [{"name": p["name"], "type": h, "foam_type": p["foam_type"], "nFaces": p["nFaces"]}
+               for p, h in zip(read_boundary(mesh.outputs["foam_case"]), ("inlet", "outlet", "", ""))]
+    m = M.SetupModel(M.load_patches(patches), {})
     m.set_bc_text("inlet", "velocity_magnitude", "0")
     m.set_text("control.iterations", "7")
-    ctx0.workdir.mkdir(parents=True, exist_ok=True)
-    M.write_save_file(eng.save_path(ctx0), m.to_case())
-    got = eng.collect_edit(ctx0)
-    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings=got)
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"case": m.to_case()})
     ctx = make_ctx(cell, tmp_path / "stp2", inputs=[mesh], tool_settings=tsettings(exe))
+    eng = OscarPrivateSetupEngine()
     assert eng.validate(ctx) == []
     res = eng.update(ctx)
     assert res.ok, res.message
     written = json.loads(Path(res.outputs["case_file"]).read_text(encoding="utf-8"))
     assert written["boundaries"]["inlet"]["velocity_magnitude"] == 0.0 and written["control"]["iterations"] == 7
-    assert eng.edit_settings_changed(ctx, got) is False
+    assert cell.settings["model"]["run"]["iterations"] == 7 and any("MiHAD CFD modeline çevrildi" in l for l in ctx.lines)

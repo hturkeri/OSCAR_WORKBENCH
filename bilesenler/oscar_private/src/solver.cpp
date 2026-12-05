@@ -43,6 +43,28 @@ Solver::Solver(const Mesh& mesh, CaseSpec& cs) : m_(mesh), cs_(cs) {
         for (int i = 1; i < 3; ++i)
             if (en[i] > en[skipDir_]) skipDir_ = i;
     }
+    // İP-3z2: çarpıklık düzeltme vektörleri. k = Cf − (C_O + (1−w)d) (Mesh::skewVec); |k|/|d| büyüdükçe Cf, P–N
+    // segmentinin dışına düşer ve k·(∇U)_f doğrusal dışkestirimi güvenilmezleşir: k, yönü korunarak limit·|d|'ye kırpılır.
+    skewK_.assign(static_cast<size_t>(nI), Vec3());
+    skewFaces_.clear();
+    nSkewClipped_ = 0;
+    if (cs_.num.skewCorrection)
+        for (label f = 0; f < nI; ++f) {
+            const Vec3& kf = m_.skewVec[f];
+            if (kf.x == 0.0 && kf.y == 0.0 && kf.z == 0.0) continue;
+            const scalar dk = mag(kf), dd = mag(m_.C[m_.neighbour[f]] - m_.C[m_.owner[f]]);
+            const scalar kmax = cs_.num.skewLimit * dd;
+            if (dk > kmax) {
+                skewK_[f] = (kmax / dk) * kf;
+                ++nSkewClipped_;
+            } else {
+                skewK_[f] = kf;
+            }
+            skewFaces_.push_back(f);
+        }
+    if (!skewFaces_.empty())
+        std::printf("Çarpıklık düzeltmesi: %zu iç yüz, %ld yüzde |k| %g|d|'ye kırpıldı, sınır: %s\n", skewFaces_.size(),
+                    static_cast<long>(nSkewClipped_), cs_.num.skewLimit, cs_.num.skewBound.c_str());
     buildLsq();
     initFields();
     initTurbulence();
@@ -373,6 +395,63 @@ void Solver::momentumPredictor() {
     for (label c = 0; c < nC; ++c) rAUV_[c] = m_.V[c] / M.diag[c];
 }
 
+// ------------------------------------------------------------------------------------------- çarpıklık düzeltmesi
+// İP-3z2: iç yüz başına (HbyA)_f düzeltmesi δ = k_lim·(∇U)_f (k_lim: kurucuda kırpılmış k). bound != none ise δ bileşen
+// bazında, düzeltilmiş yüz hızı U_lin + δ belirlenen aralıkta kalacak şekilde kesilir:
+//   cell       [min(U_P, U_N), max(U_P, U_N)]
+//   neighbours P ve N hücreleri ile tüm yüz komşuları (sınır yüz değerleri dahil) üzerindeki [min, max]
+// (∇U momentum adımındaki sınırlandırılmamış LSQ gradyanı; U güncel momentum tahmini.) Düzeltilecek yüz yoksa boş döner.
+std::vector<Vec3> Solver::skewCorrection() const {
+    std::vector<Vec3> d;
+    if (skewFaces_.empty()) return d;
+    const label nI = m_.nInternalFaces(), nF = m_.nFaces();
+    d.assign(static_cast<size_t>(nI), Vec3());
+    const std::string& bound = cs_.num.skewBound;
+    std::vector<Vec3> lo, hi;
+    if (bound == "neighbours") {
+        lo = U;
+        hi = U;
+        auto upd = [](Vec3& l, Vec3& h, const Vec3& v) {
+            for (int i = 0; i < 3; ++i) {
+                l[i] = std::min(l[i], v[i]);
+                h[i] = std::max(h[i], v[i]);
+            }
+        };
+        for (label f = 0; f < nI; ++f) {
+            const label o = m_.owner[f], n = m_.neighbour[f];
+            upd(lo[o], hi[o], U[n]);
+            upd(lo[n], hi[n], U[o]);
+        }
+        for (label f = nI; f < nF; ++f) {
+            const label c = m_.owner[f];
+            upd(lo[c], hi[c], Ub[size_t(f - nI)]);
+        }
+    }
+    for (label f : skewFaces_) {
+        const label o = m_.owner[f], n = m_.neighbour[f];
+        const scalar w = m_.w[f];
+        const Vec3& kv = skewK_[f];
+        Vec3 del;
+        for (int i = 0; i < 3; ++i) del[i] = dot(w * gradU_[i][o] + (1 - w) * gradU_[i][n], kv);
+        if (bound != "none") {
+            for (int i = 0; i < 3; ++i) {
+                const scalar ul = w * U[o][i] + (1 - w) * U[n][i];
+                scalar a, b;
+                if (bound == "cell") {
+                    a = std::min(U[o][i], U[n][i]);
+                    b = std::max(U[o][i], U[n][i]);
+                } else {
+                    a = std::min(lo[o][i], lo[n][i]);
+                    b = std::max(hi[o][i], hi[n][i]);
+                }
+                del[i] = std::min(std::max(ul + del[i], a), b) - ul;
+            }
+        }
+        d[size_t(f)] = del;
+    }
+    return d;
+}
+
 // ------------------------------------------------------------------------------------------- basınç düzeltme
 void Solver::pressureCorrector() {
     const label nC = m_.nCells, nI = m_.nInternalFaces(), nF = m_.nFaces();
@@ -381,10 +460,22 @@ void Solver::pressureCorrector() {
     M.zero();
     std::vector<scalar> phiHbyA(static_cast<size_t>(nF), 0.0), aF(static_cast<size_t>(nF), 0.0), rAUf(static_cast<size_t>(nI));
     std::vector<scalar> b0(static_cast<size_t>(nC), 0.0);
+    const std::vector<Vec3> skewCorr = skewCorrection();
     for (label f = 0; f < nI; ++f) {
         const label o = m_.owner[f], n = m_.neighbour[f];
         const scalar w = m_.w[f];
-        phiHbyA[f] = rho * dot(w * HbyA_[o] + (1 - w) * HbyA_[n], m_.Sf[f]);
+        // Çarpıklık düzeltmesi: HbyA yüz MERKEZİNE taşınır, (HbyA)_f = enterpolasyon + k·(∇U)_f. Düzeltmesiz doğrusal
+        // enterpolasyon değeri P-N doğrusu üzerindeki x_i noktasında verir; çarpık yüzde (Cf ≠ x_i) akı k·∇u kadar
+        // hatalıdır ve bu, ağ incelince KÜÇÜLMEYEN (hacme oranla O(1)) bir süreklilik hatası doğurur. Basınç denklemi bunu
+        // hücre-ölçekli salınımlı bir basınç kipiyle (zikzak ağda sütun-sütun ±, y'de doğrusal) giderir; bu kip Green–Gauss
+        // ∇p'ye düzgün bir sahte x bileşeni ekler ve dp/dx'i bozar (Poiseuille zikzak 25°: 100x20 %55 -> 400x80 %82,
+        // ağ inceldikçe artan).
+        // ∇U: momentumPredictor'daki LSQ gradyanı (yakınsamada güncel alanınki). rAU∇p kısmına düzeltme gerekmez:
+        // Rhie–Chow terimi doğrusal p için zaten sıfırdır. Dik/düzgün ağlarda skewVec = 0 (davranış değişmez).
+        // Sınırlayıcı (İP-3z2): bkz. skewCorrection().
+        Vec3 hf = w * HbyA_[o] + (1 - w) * HbyA_[n];
+        if (!skewCorr.empty()) hf += skewCorr[size_t(f)];
+        phiHbyA[f] = rho * dot(hf, m_.Sf[f]);
         rAUf[f] = w * rAUV_[o] + (1 - w) * rAUV_[n];
         const scalar a = rho * rAUf[f] * m_.magSf[f] * m_.deltaCoeff[f];
         aF[f] = a;
@@ -645,6 +736,7 @@ int Solver::run(const std::function<bool()>& stopRequested) {
         bad = bad || !std::isfinite(res_.p) || !std::isfinite(res_.T) || !std::isfinite(res_.k) ||
               !std::isfinite(res_.omega);
         if (bad) throw Error("çözüm ıraksadı (NaN/Inf). Gevşetme katsayılarını düşürün ya da ağı denetleyin.");
+        if (onIteration) onIteration(iter_);
         if (ok && iter_ > 1) {
             converged_ = true;
             status = 0;
@@ -694,7 +786,10 @@ std::vector<PatchReport> Solver::reports() const {
                 Vec3 du = U[c] - Ub[bf];
                 du -= dot(du, n) * n;
                 scalar muW = mu + (turbulent() ? mutb[bf] : 0.0);
-                r.force += pb[bf] * m_.Sf[f] + muW * A / m_.wallDist[f] * du;
+                const Vec3 fP = pb[bf] * m_.Sf[f], fV = muW * A / m_.wallDist[f] * du;
+                r.force += fP + fV;
+                r.forcePressure += fP;
+                r.forceViscous += fV;
                 if (turbulent()) {
                     r.yPlusAvg += yPlusb[bf] * A;
                     r.yPlusMax = std::max(r.yPlusMax, yPlusb[bf]);
