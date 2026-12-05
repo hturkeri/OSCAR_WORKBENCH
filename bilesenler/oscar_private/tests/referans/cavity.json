@@ -1,0 +1,69 @@
+{
+ "converged": true,
+ "elapsed_s": 7.250933121,
+ "energy": false,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "inlet_mass_flow": 0,
+  "mass_imbalance": 0,
+  "mass_imbalance_rel": 0
+ },
+ "iterations": 1167,
+ "mesh": {
+  "cells": 4096,
+  "faces": 16512,
+  "max_non_orthogonality_deg": 0,
+  "max_skewness": 2.84217636405e-14,
+  "min_volume": 2.44140625e-06,
+  "points": 8450,
+  "volume": 0.01
+ },
+ "patches": [
+  {
+   "U_avg": [0, 0, 0],
+   "area": 0.03,
+   "faces": 192,
+   "force": [0.00181702750836, -0.000321766625607, 0],
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 0.0141104700527,
+   "type": "wall/adiabatic"
+  },
+  {
+   "U_avg": [1, 0, 0],
+   "area": 0.01,
+   "faces": 64,
+   "force": [-0.00188269908412, 0.000312532286666, 0],
+   "mass_flow": 0,
+   "name": "lid",
+   "p_avg": 0.0312532286666,
+   "type": "wall/adiabatic"
+  },
+  {
+   "U_avg": [0, 0, 0],
+   "area": 0,
+   "faces": 8192,
+   "force": [0, 0, 0],
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "Ux": 6.16051684263e-07,
+  "Uy": 7.81539781036e-07,
+  "Uz": 0,
+  "continuity": 3.71977198136e-12,
+  "p": 9.93203575049e-07
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "laminar",
+ "warnings": []
+}

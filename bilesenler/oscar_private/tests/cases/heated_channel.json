@@ -1,0 +1,15 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [320, 32, 1], "min": [0, 0, 0], "max": [4.0, 0.1, 0.01],
+          "faces": {"xmin": "inlet", "xmax": "outlet", "ymin": "walls", "ymax": "walls", "zmin": "frontBack", "zmax": "frontBack"},
+          "types": {"walls": "wall", "frontBack": "empty"}},
+ "physics": {"flow": true, "energy": true},
+ "fluid": {"rho": 1.0, "mu": 0.01, "cp": 1000, "k": 1.0},
+ "boundaries": {"inlet": {"type": "velocity-inlet", "velocity_magnitude": 1.0, "temperature": 300},
+                "outlet": {"type": "pressure-outlet", "pressure": 0, "temperature": 300},
+                "walls": {"type": "wall", "thermal": "temperature", "wall_temperature": 400}},
+ "initial": {"velocity": [1, 0, 0], "temperature": 300},
+ "numerics": {"convection": "linearUpwind", "relax": {"U": 0.8, "p": 0.3, "T": 0.95}},
+ "control": {"iterations": 3000, "tolerance": {"U": 1e-7, "p": 1e-6, "T": 1e-9}, "log_interval": 250},
+ "output": {"dir": "out_heated_channel"}
+}

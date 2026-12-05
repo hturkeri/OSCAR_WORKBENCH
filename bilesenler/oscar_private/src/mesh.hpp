@@ -1,0 +1,77 @@
+// OSCAR Private — yüz tabanlı (polihedral) sonlu hacim ağı.
+// Adresleme OpenFOAM polyMesh ile aynı sözleşmeyi izler (yüz sahibi/komşusu, iç yüzler üst üçgen sırada,
+// sınır yüzleri yamalara göre gruplu); böylece polyMesher çıktısı doğrudan okunur. Kod tamamen özgündür.
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "core.hpp"
+#include "json.hpp"
+
+namespace oscar {
+
+struct Patch {
+    std::string name;
+    std::string type;   // patch | wall | empty | symmetry | symmetryPlane | ...
+    label start = 0;
+    label size = 0;
+    bool isEmpty() const { return type == "empty"; }
+};
+
+struct MeshQuality {
+    scalar maxNonOrthDeg = 0, avgNonOrthDeg = 0, maxSkewness = 0;
+    scalar minVolume = 0, maxVolume = 0, totalVolume = 0;
+    label nNegativeVolume = 0, nHighNonOrth = 0;
+    Vec3 bbMin, bbMax;
+};
+
+class Mesh {
+public:
+    // topoloji
+    std::vector<Vec3> points;
+    std::vector<label> faceOffsets;   // nFaces+1
+    std::vector<label> faceConn;
+    std::vector<label> owner;         // nFaces
+    std::vector<label> neighbour;     // nInternalFaces
+    std::vector<Patch> patches;
+    label nCells = 0;
+
+    // geometri
+    std::vector<Vec3> Sf;        // yüz alan vektörü (sahipten dışarı)
+    std::vector<scalar> magSf;
+    std::vector<Vec3> Cf;        // yüz merkezi
+    std::vector<Vec3> C;         // hücre merkezi
+    std::vector<scalar> V;       // hücre hacmi
+    std::vector<scalar> w;       // iç yüz enterpolasyon ağırlığı (sahip için)
+    std::vector<scalar> deltaCoeff;  // 1/(n·d) (iç ve sınır)
+    std::vector<Vec3> corrVec;       // aşırı gevşetilmiş non-ortogonal düzeltme vektörü n - d/(n·d) (iç yüzler)
+    std::vector<scalar> wallDist;    // sınır yüzü: n·d (hücre merkezinden normal uzaklık)
+    std::vector<std::vector<label>> cellFaces;   // hücre -> yüzler
+
+    label nFaces() const { return label(owner.size()); }
+    label nInternalFaces() const { return label(neighbour.size()); }
+    label faceSize(label f) const { return faceOffsets[f + 1] - faceOffsets[f]; }
+    const label* facePoints(label f) const { return faceConn.data() + faceOffsets[f]; }
+    label patchOfFace(label f) const;   // sınır yüzü -> yama indisi
+    int patchIndex(const std::string& name) const;
+    bool hasEmpty() const;
+
+    void scale(scalar s);
+    void computeGeometry();
+    MeshQuality quality() const;
+    void check() const;   // tutarlılık denetimi (Error fırlatır)
+
+    std::string info() const;
+};
+
+// polyMesh dizinini oku (ascii / binary; faceList / faceCompactList). path: vaka dizini, constant/ ya da polyMesh/
+Mesh readPolyMesh(const std::string& path);
+// polyMesh yaz (ascii) — kutu ağını polyMesher/OpenFOAM araçlarıyla incelemek için
+void writePolyMesh(const Mesh& m, const std::string& dir);
+// Kartezyen kutu ağı (doğrulama vakaları için): {"n":[nx,ny,nz],"min":[..],"max":[..],"grading":[..],
+//   "faces":{"xmin":"inlet",...},"types":{"wall":"wall","frontBack":"empty"}}
+Mesh makeBoxMesh(const Json& spec);
+
+}  // namespace oscar

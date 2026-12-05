@@ -12,7 +12,8 @@ _DL = str(Path.home() / "Downloads")   # eski (depo öncesi) dış konumlar; yal
 
 #: Workbench'in içine kopyalanan bileşen klasörleri: <uygulama kökü>/bilesenler/<ad>
 BUNDLED = {"persistcad_dir": "persistcad", "mesher_dir": "polymesher", "solver_dir": "oscar",
-           "swirler_dir": "swirler"}
+           "swirler_dir": "swirler",
+           "oscar_private_dir": "oscar_private"}
 #: Eski sürümlerin varsayılan (Workbench dışı) konumları; settings.json'da bunlar ya da boş değer varsa ve gömülü
 #: klasör mevcutsa gömülü klasöre geçilir (kullanıcının bilerek seçtiği başka yollara dokunulmaz). Herhangi bir
 #: kullanıcı adı / sürücü harfi eşleşir; karşılaştırma '/' ile ve büyük/küçük harfe duyarsız.
@@ -91,6 +92,7 @@ class WorkbenchSettings:
     mesher_dir: str = field(default_factory=lambda: default_tool_dir("mesher_dir"))
     solver_dir: str = field(default_factory=lambda: default_tool_dir("solver_dir"))
     swirler_dir: str = field(default_factory=lambda: default_tool_dir("swirler_dir"))   # Swirler Designer (Tasarım Araçları)
+    oscar_private_dir: str = field(default_factory=lambda: default_tool_dir("oscar_private_dir"))   # OSCAR Private (bin/oscar_private[.exe])
     mesher_python: str = ""      # boş: Workbench ortamı (PyQt5+vtk varsa) > <mesher_dir>\.venv > Downloads\Claude_Mesher_BL\.venv
     solver_python: str = "python"
     swirler_python: str = ""     # boş: Workbench ortamı (OCP varsa) > <swirler_dir>\.venv > PATH'teki python
