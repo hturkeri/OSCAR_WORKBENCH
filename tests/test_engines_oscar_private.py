@@ -391,9 +391,7 @@ def test_project_connections_do_not_mix_engines(tmp_path, fake):
     assert not tr & set(c.cells)
 
 
-# =============================================================================================== 5) share açığı (mimar kararı bekleniyor)
-@pytest.mark.xfail(strict=True, reason="BİLİNEN AÇIK (İP-5 beyanı, mimar kararı bekleniyor): share bağı motor (accepts) kuralını "
-                                       "atlıyor; OpenFOAM Kurulum hücresi Private şablona paylaşılabiliyor.")
+# =============================================================================================== 5) share bağı motor ailesi (OSCAR ↔ OSCAR Private) — core/project.py düzeltmesi
 def test_share_link_must_respect_engine_family(tmp_path):
     p = _project(tmp_path)
     foam = p.add_system("oscar")                    # C1: OpenFOAM Kurulum

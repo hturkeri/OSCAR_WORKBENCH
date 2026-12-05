@@ -226,6 +226,16 @@ class Project:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _engine_family_clash(engine_a: str, engine_b: str) -> bool:
+        """OSCAR (OpenFOAM) ile OSCAR Private motorları paylaşım bağıyla karışamaz. Yalnız bu iki aile denetlenir;
+        diğer tüm motorların paylaşım davranışı değişmez."""
+        from .registry import is_private_engine
+        a, b = str(engine_a or ""), str(engine_b or "")
+        if not (a.startswith("oscar") and b.startswith("oscar")):
+            return False
+        return is_private_engine(a) != is_private_engine(b)
+
     def _engine_accepts(self, engine_id: str, src: Cell) -> bool:
         eng = self._engine(engine_id)
         if eng is None or not hasattr(eng, "accepts"):
@@ -517,6 +527,9 @@ class Project:
             match = [c for c in avail if c.type == t.cells[i]]
             if match:
                 plan[i] = match[-1]
+        for i, c in plan.items():
+            if self._engine_family_clash(c.engine_id, t.engine_ids[t.cells[i]]):
+                raise ValueError("OSCAR (OpenFOAM) ve OSCAR Private hücreleri birbirine paylaşılamaz")
         return plan, k
 
     def _transfer_receiver_index(self, t: SystemTemplate, src: Cell) -> int | None:
@@ -591,6 +604,8 @@ class Project:
                 return False, "Paylaşım yalnız aynı tipteki hücreler arasında"
             if d.shared_sids:
                 return False, "Hedef hücre başka sistemlerce paylaşılıyor"
+            if self._engine_family_clash(s.engine_id, d.engine_id):
+                return False, "OSCAR (OpenFOAM) ve OSCAR Private hücreleri birbirine paylaşılamaz"
             if s.cid in self._ancestors(d.cid):
                 return False, "Kaynak zaten hedefin üstünde"
             return True, ""
