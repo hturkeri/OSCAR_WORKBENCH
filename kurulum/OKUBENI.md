@@ -1,21 +1,28 @@
-## MTAG Workbench — Windows kurulumu (2026.11.30)
+## MiHAD Workbench — Windows kurulumu (2026.12.07)
 
 **Kurulum:** bu klasörü indirin (ya da depoyu klonlayın) ve `birlestir_ve_kur.bat`'a çift tıklayın. Betik
-4 parçayı (`*.exe.parca00..03`, GitHub'ın 100 MB dosya sınırı nedeniyle bölündü) birleştirir, SHA-256'yı
-doğrular ve kurulumu başlatır. Elle: `copy /b MTAG_Workbench_Kurulum_2026.11.30.exe.parca00+...parca01+...parca02+...parca03 MTAG_Workbench_Kurulum_2026.11.30.exe`.
+`MiHAD_Workbench_Kurulum_2026.12.07.exe.parca00 ..` parçalarını (GitHub'ın 100 MB dosya sınırı nedeniyle bölündü)
+birleştirir, SHA-256'yı doğrular ve kurulumu başlatır. Elle: `copy /b <parca00>+<parca01>+... MiHAD_Workbench_Kurulum_2026.12.07.exe`.
 
-Yönetici yetkisi gerektirmeyen, kullanıcı başına kurulum. Kurulumdan sonra ek paket gerekmez.
+Yönetici yetkisi gerektirmeyen, kullanıcı başına kurulum. **Hiçbir ek paket gerekmez** (Python, MSYS2, Node, Qt, OpenFOAM
+kurulu olmasa da çalışır). Sessiz kurulum: `MiHAD_Workbench_Kurulum_2026.12.07.exe /S /D=C:\Yol\MiHAD`.
 
-- Kurulum yeri: `%LOCALAPPDATA%\Programs\MTAG Workbench` (değiştirilebilir)
-- Başlat menüsü ve masaüstü kısayolu, `.wbpj` / `.wbpz` ilişkilendirmesi (yalnız bu kullanıcı)
-- Denetim Masası ▸ Programlar'dan kaldırılabilir (`logs/` ve kullanıcı dosyaları korunur)
+- Kurulum yeri: `%LOCALAPPDATA%\Programs\MiHAD Workbench` (değiştirilebilir)
+- Başlat menüsü: MiHAD Workbench, **opencode (MiHAD)**, **opencode ayari ve sinama**, Kullanım Kılavuzu, Kaldır
+- `.wbpj` / `.wbpz` ilişkilendirmesi (yalnız bu kullanıcı); Denetim Masası ▸ Programlar'dan kaldırılabilir
+  (`logs/`, `calisma/`, `calisma_mcp/` ve kullanıcı dosyaları korunur)
 
-**İçerik:** gömülü Python 3.11 (PySide6, PyQt5, VTK, OCP, NumPy, SciPy, Matplotlib, PyVista, pyqtgraph, h5py,
-Cantera, openpyxl; MSVC çalışma zamanı dahil), OpenFOAM v2106 Windows çalışma zamanı + MS-MPI (app-local),
-polyMesher + Gmsh 4.15, persistCAD, Swirler Designer, OSCAR FoamStudio. Komut satırı/journal: `mtagwb.bat`.
+**İçerik:** gömülü Python 3.11 (PySide6, PyQt5, VTK, OCP, NumPy, SciPy, Matplotlib, PyVista, pyqtgraph, h5py, Cantera,
+openpyxl, **mcp 2.3.0**; MSVC çalışma zamanı dahil), OpenFOAM v2106 Windows çalışma zamanı + MS-MPI (app-local),
+OSCAR FoamStudio (+ OSCAR Private arayüz kopyası), polyMesher **v33.5** + Gmsh 4.15, **MitCad 0.81** (taşınabilir),
+persistCAD (**Qt6/OpenCASCADE DLL'leri artık gömülü**, MSYS2 gerekmez), Swirler Designer. Komut satırı/journal: `mtagwb.bat`.
 
-**Bilinen eksik:** persistCAD'in Qt6/OpenCASCADE DLL'leri bu sürümde gömülü değil. MSYS2 CLANG64
-(`%USERPROFILE%\msys64`) kurulu olmayan bilgisayarlarda Geometri hücresinde persistCAD açılmaz; diğer her şey
-(Swirler Designer → polyMesher → OSCAR dahil) çalışır. Bir sonraki sürümde eklenecek.
+**opencode:** kurulum, kurulum yollarıyla `opencode.json` yazar: `workbench` (35 araç), `polymesher` (26 araç) ve `mitcad`
+MCP sunucuları gömülü Python ile açılır; OSCAR çözücüsü workbench sunucusu üzerinden sürülür. opencode'u Başlat menüsündeki
+**opencode (MiHAD)** ile açın (opencode bilgisayarda kurulu olmalı). Ayrıntı: kurulum klasöründe `OPENCODE.md` ve `AGENTS.md`.
+Başka klasörlerde de kullanmak için `opencode_ayarla.bat genel`.
 
-SHA-256: `e7e7e33ecf2a57387e91c98fce2fa10fb1eb603aa3c1d3066fdc1ba38f7ceda8`
+**2026.11.30'a göre değişenler:** MitCad eklendi; persistCAD çalışma zamanı gömüldü; polyMesher v33.5 (izdüşüm önbelleği,
+hacim oranı düzeltmesi); MCP sunucuları ve opencode yapılandırması; örnek betikleri gömülü Python'u kullanır.
+
+SHA-256 (exe): `27a38b5288e2fe2f95fef791043ed8925ee099473a2db8f9dd4cd6c59644bba8`
