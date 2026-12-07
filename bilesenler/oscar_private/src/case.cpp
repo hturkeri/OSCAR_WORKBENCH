@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <initializer_list>
 
+#include "amg.hpp"   // İP-8a2: Gamg::setProcessDefaults
+
 namespace oscar {
 
 const char* flowBcName(FlowBc b) {
@@ -261,16 +263,17 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
     checkKeys(r["fluid"], "fluid", {"rho", "mu", "cp", "k"}, lw);
     checkKeys(r["turbulence"], "turbulence", {"intensity", "length_scale", "prt", "E", "kappa", "wall_strain_correction",
-                                              "wall_function", "omega_wall"}, lw);
+                                              "wall_function", "omega_wall", "wall_distance"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
     checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
-                                          "pressure_solver", "p_rel_tol", "skew_correction"}, lw);
+                                          "pressure_solver", "p_rel_tol", "skew_correction",
+                                          "amg_aggregation", "amg_coarse_scaling"}, lw);   // İP-8a2: amg_*
     checkKeys(r["numerics"]["skew_correction"], "numerics.skew_correction", {"enabled", "limit", "bound"}, lw);
     checkKeys(r["numerics"]["relax"], "numerics.relax", {"U", "p", "T", "turbulence", "k"}, lw);
     checkKeys(r["control"], "control", {"iterations", "tolerance", "write_interval", "log_interval"}, lw);
     checkKeys(r["control"]["tolerance"], "control.tolerance", {"U", "p", "T", "continuity", "turbulence", "k"}, lw);
     checkKeys(r["output"], "output", {"dir", "vtu", "foam", "reports"}, lw);
-    checkKeys(r["output"]["foam"], "output.foam", {"enabled", "format", "pressure", "operating_pressure", "case_dir"}, lw);
+    checkKeys(r["output"]["foam"], "output.foam", {"enabled", "format", "pressure", "operating_pressure", "case_dir", "keep"}, lw);
     if (r["boundaries"].isObject())
         for (auto& kv : r["boundaries"].items()) {
             checkKeys(kv.second, "boundaries." + kv.first, kBoundaryKeys, lw);
@@ -301,12 +304,15 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.turb.wallStrainCorrection = tu.boolean("wall_strain_correction", c.turb.wallStrainCorrection);
     c.turb.wallFunction = lower(tu.str("wall_function", c.turb.wallFunction));
     c.turb.omegaWall = lower(tu.str("omega_wall", c.turb.omegaWall));
+    c.turb.wallDistance = lower(tu.str("wall_distance", c.turb.wallDistance));
     if (!(c.turb.E > 1.0) || !std::isfinite(c.turb.E)) throw Error("turbulence.E: 1'den büyük olmalı");
     if (!(c.turb.kappa > 0.0) || !std::isfinite(c.turb.kappa)) throw Error("turbulence.kappa: pozitif olmalı");
     if (c.turb.wallFunction != "spalding" && c.turb.wallFunction != "standard")
         throw Error("turbulence.wall_function: spalding | standard");
     if (c.turb.omegaWall != "wall-function" && c.turb.omegaWall != "menter")
         throw Error("turbulence.omega_wall: wall-function | menter");
+    if (c.turb.wallDistance != "exact" && c.turb.wallDistance != "meshwave")
+        throw Error("turbulence.wall_distance: exact | meshwave");
 
     const Json& fl = r["fluid"];
     c.fluid.rho = fl.num("rho", c.fluid.rho);
@@ -348,6 +354,19 @@ CaseSpec CaseSpec::load(const std::string& file) {
             throw Error("numerics.skew_correction.bound: none | cell | neighbours");
     }
 
+    // İP-8a2: GAMG kümeleme kipi ve kaba seviye ölçeklemesi (isteğe bağlı). Değerler süreç varsayılanı olarak
+    // Gamg'ye verilir (setOptions çağrılmamış tüm Gamg nesneleri; her load() yeniden ayarlar).
+    c.num.amgAggregation = nu.str("amg_aggregation", c.num.amgAggregation);
+    if (c.num.amgAggregation != "pair" && c.num.amgAggregation != "quad")
+        throw Error("numerics.amg_aggregation: pair | quad");
+    c.num.amgCoarseScaling = nu.boolean("amg_coarse_scaling", c.num.amgCoarseScaling);
+    {
+        GamgOptions go;
+        go.quadAggregation = c.num.amgAggregation == "quad";
+        go.coarseScaling = c.num.amgCoarseScaling;
+        Gamg::setProcessDefaults(go);
+    }
+
     const Json& ct = r["control"];
     c.ctl.iterations = getInt(ct, "control", "iterations", c.ctl.iterations, 1, 100000000, lw);
     const Json& tl = ct["tolerance"];
@@ -363,6 +382,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.outputDir = out.str("dir", "results");
     if (!isAbs(c.outputDir)) c.outputDir = c.caseDir + "/" + c.outputDir;
     c.writeVtu = out.boolean("vtu", true);
+    c.vtuExplicit = out.has("vtu");
     // İP-F1: output.foam = {enabled, format, pressure, operating_pressure, case_dir} (ya da true/false kısaltması)
     const Json& fo = out["foam"];
     if (fo.isBool()) {
@@ -382,6 +402,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
         std::string cd = fo.str("case_dir", "");
         if (!cd.empty() && !isAbs(cd)) cd = c.caseDir + "/" + cd;
         c.foam.caseDir = cd;
+        c.foam.keep = getInt(fo, "output.foam", "keep", 0, 0, 1000000, lw);
     } else if (!fo.isNull()) {
         throw Error("output.foam: nesne ({\"enabled\": true, ...}) ya da true/false olmalı");
     }

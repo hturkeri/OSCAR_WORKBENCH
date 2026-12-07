@@ -52,6 +52,7 @@ struct Turbulence {
     bool wallStrainCorrection = true;           // duvar hücresinde S'e log-yasası duvar-normal türevi
     std::string wallFunction = "spalding";      // spalding | standard (iki katmanlı: y+_lam altı laminer)
     std::string omegaWall = "wall-function";    // wall-function | menter (duvara kadar çözümlü: yüzde 60ν/(β1 y²))
+    std::string wallDistance = "exact";         // İP-8b4: exact (kesin, P'den bağımsız) | meshwave (eski yayılım)
     bool on() const { return model != "laminar"; }
 };
 
@@ -72,6 +73,11 @@ struct Numerics {
     bool skewCorrection = true;
     scalar skewLimit = 0.5;
     std::string skewBound = "neighbours";
+    // İP-8a2: GAMG seçenekleri (isteğe bağlı anahtarlar; yoksa eski davranış, bit uyumlu).
+    // amgAggregation: pair (ikili, varsayılan) | quad (iki kez ikili eşleme, ~4 hücrelik küme)
+    // amgCoarseScaling: false -> paralelde kaba dağıtık seviyelerde düzeltme ölçeklemesi yok (α = 1)
+    std::string amgAggregation = "pair";
+    bool amgCoarseScaling = true;
     SolverControls solU{"PBiCGStab", 1e-10, 0.1, 200};
     SolverControls solP{"PCG", 1e-9, 0.05, 2000};
     SolverControls solT{"PBiCGStab", 1e-12, 0.1, 200};
@@ -91,6 +97,10 @@ struct FoamOutputSpec {
     bool absolutePressure = false;    // pressure: kinematic (p/rho, m2/s2) | absolute (Pa, + operating_pressure)
     scalar operatingPressure = 101325;
     std::string caseDir;              // açık vaka kökü (çözülmüş); "" ise mesh.path'in iki üstü
+    // İP-8o1: output.foam.keep = k > 0 ise zaman dizini yazıldıktan sonra ÇÖZÜCÜNÜN KENDİ yazdığı (içinde
+    // oscar_written.lst işaret dosyası olan) en yeni k zaman dizini kalır, daha eskilerinin yalnız çözücünün yazdığı dosyaları
+    // kaldırılır. 0 (varsayılan) = hiçbir şey silinmez. Kullanıcının/OpenFOAM'ın dizinleri (işaretsiz; 0/ dahil) asla silinmez.
+    int keep = 0;
 };
 
 struct CaseSpec {
@@ -107,6 +117,7 @@ struct CaseSpec {
     Controls ctl;
     std::string outputDir = "results";
     bool writeVtu = true;
+    bool vtuExplicit = false;   // İP-8o1: output.vtu anahtarı vakada AÇIKÇA verildi (kümede VTU varsayılanı kapalıdır)
     FoamOutputSpec foam;
     std::vector<ReportSpec> reports;          // İP-F2: output.reports (yoksa boş: davranış değişmez)
     std::vector<std::string> loadWarnings;   // load() uyarıları (bilinmeyen anahtar vb.); main stdout/summary'ye yazar

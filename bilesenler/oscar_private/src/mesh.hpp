@@ -52,7 +52,20 @@ public:
     // Sayısal gürültü düzeyindeki (|k| <= 1e-8 |d|) vektörler tam sıfırlanır (dik/düzgün ağlarda sonuç bitbit aynı).
     std::vector<Vec3> skewVec;
     std::vector<scalar> wallDist;    // sınır yüzü: n·d (hücre merkezinden normal uzaklık)
-    std::vector<std::vector<label>> cellFaces;   // hücre -> yüzler
+    // hücre -> yüzler, KANONİK HÜCRE YÜZ SIRASIYLA (bkz. computeGeometry): önce hücrenin global-sahip rolündeki yüzleri
+    // global yüz numarası artan, sonra global-komşu rolündeki yüzleri global yüz numarası artan.
+    std::vector<std::vector<label>> cellFaces;
+
+    // İP-8g1: alt ağ (işlemci parçası) bilgisi. İkisi de BOŞ ise seri/global ağdır (yerel yüz f = global yüz f, yön aynı).
+    // Doluysa (nFaces boyutlu): faceGlobalId[f] = global yüz numarası; faceGlobalFlip[f] = +1 yerel yüz global yüzle aynı
+    // yönde, -1 ters (yerel nokta sırası [p0, p(n-1) ... p1], yani global sıranın ilk noktası korunmuş tersi).
+    // computeGeometry bu bilgiyle yüz geometrisini global nokta sırasıyla hesaplar ve hücre birikimlerini kanonik sırada
+    // yapar -> alt ağda C/V/Cf global ağla bit aynı, ters yüzde Sf tam olarak -Sf_global.
+    std::vector<label> faceGlobalId;
+    std::vector<signed char> faceGlobalFlip;
+    bool hasGlobalFaceInfo() const { return !faceGlobalId.empty(); }
+    label globalFace(label f) const { return faceGlobalId.empty() ? f : faceGlobalId[static_cast<size_t>(f)]; }
+    signed char globalFlip(label f) const { return faceGlobalFlip.empty() ? 1 : faceGlobalFlip[static_cast<size_t>(f)]; }
 
     label nFaces() const { return label(owner.size()); }
     label nInternalFaces() const { return label(neighbour.size()); }
@@ -63,7 +76,15 @@ public:
     bool hasEmpty() const;
 
     void scale(scalar s);
+    // Geometri. Tanım (seri ve alt ağ için ortak, bit düzeyinde belirlenimli):
+    //  * Yüz: global nokta sırası q0..q(n-1) ile (ters yüzde yerel [p0, p(n-1) ... p1] dizisi geri çevrilerek) üçgen ya da
+    //    ortalama-noktalı üçgen yelpazesi formülü; Cf aynen, Sf ters yüzde işaret çevrilerek alınır (IEEE'de tam).
+    //  * Hücre: cEst (yüz merkezleri ortalaması), piramit toplamları (V, C) KANONİK HÜCRE YÜZ SIRASIYLA birikir
+    //    (cellFaces; önce global-sahip rolü global yüz artan, sonra global-komşu rolü global yüz artan). Seride bu sıra
+    //    "önce sahip olduğu yüzler f artan, sonra komşu olduğu yüzler f artan" sırasıdır (İP-8g1 öncesi döngü sırası).
     void computeGeometry();
+    // Kanonik hücre yüz sırasını (cellFaces) kurar; computeGeometry bunu çağırır.
+    void buildCanonicalCellFaces();
     MeshQuality quality() const;
     void check() const;   // tutarlılık denetimi (Error fırlatır)
 

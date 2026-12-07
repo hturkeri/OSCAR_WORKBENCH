@@ -102,13 +102,14 @@ FNR==1 { depth=0 }
   if (match(line,/^[ \t]*#[ \t]*endif/)) { if(depth>0) depth--; next }
   if (match(line,/^[ \t]*#[ \t]*include[ \t]*[<"]/)) {
     h=line; sub(/^[ \t]*#[ \t]*include[ \t]*/,"",h); q=substr(h,1,1); sub(/^[<"]/,"",h); sub(/[>"].*/,"",h)
-    win=0; nonwin=0; lin=0; for(i=1;i<=depth;i++){ if(cond[i]=="_WIN32"||cond[i]=="defined(_WIN32)") win=1; if(cond[i]=="!_WIN32"||cond[i]=="!defined(_WIN32)") nonwin=1; if(cond[i]=="__linux__"||cond[i]=="defined(__linux__)") lin=1 }
+    win=0; nonwin=0; lin=0; mpi=0; for(i=1;i<=depth;i++){ if(cond[i]=="_WIN32"||cond[i]=="defined(_WIN32)") win=1; if(cond[i]=="!_WIN32"||cond[i]=="!defined(_WIN32)") nonwin=1; if(cond[i]=="__linux__"||cond[i]=="defined(__linux__)") lin=1; if(cond[i]=="OSCAR_WITH_MPI"||cond[i]=="defined(OSCAR_WITH_MPI)") mpi=1 }
     sinif="";
     if (q=="\"") { if ((getline t < (srcdir "/" h)) >= 0) { sinif="YEREL" } else sinif="YASAK(yerel dosya yok)"; close(srcdir "/" h) }
     else if (h in S) sinif="STD"
     else if (h in WINH) sinif= win ? "PLATFORM(_WIN32)" : "YASAK(_WIN32 dışında Windows başlığı)"
     else if (h in CSTD) sinif="STD(C)"
     else if (h=="sys/prctl.h") sinif= (nonwin && lin) ? "PLATFORM(POSIX+__linux__)" : "YASAK(POSIX/__linux__ kolu dışında sys/prctl.h)"
+    else if (h=="mpi.h") sinif= mpi ? "KOSULLU(OSCAR_WITH_MPI; kümenin MPI kurulumu, varsayılan derlemede yok)" : "YASAK(OSCAR_WITH_MPI dışında mpi.h)"
     else if (h in POSIXH) sinif= nonwin ? "PLATFORM(POSIX)" : "YASAK(POSIX kolu dışında " h ")"
     else sinif="YASAK(standart dışı)"
     printf "%s:%d\t%s\t%s\t%s\n", FILENAME, FNR, h, (q=="\""?"\"\"":"<>"), sinif

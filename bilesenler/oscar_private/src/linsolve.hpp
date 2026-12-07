@@ -6,7 +6,7 @@
 //    sonucu verir (yerel aritmetik aynı sırada yapılır; yalnız indirgemelerin ardına allreduce eklenir).
 //  * Paralel kullanım: her rank kendi alt ağının LduMatrix'ini kurar, işlemci yamaları için 'interfaces'
 //    doldurur ve setComm(&comm) çağırır. Bundan sonra Amul/residual/normFactor/solve TOPLU işlemlerdir
-//    (tüm rank'lar aynı sırada çağırmalı). Global indirgemeler Comm::allreduceSum ile (rank sıralı,
+//    (tüm rank'lar aynı sırada çağırmalı). Global indirgemeler Comm::allreduceSum ile (binomial ağaç, İP-8k1;
 //    deterministik) yapılır; sonuç rank sayısı ve thread zamanlamasından bağımsız olarak tekrarlanabilir.
 //  * Arayüz katsayısı sözleşmesi: interfaces[i].coeffs[k] = A(faceCells[k], karşı hücre) — MATRİS GİRDİSİ
 //    (iç yüzlerdeki upper/lower ile aynı işaret; Laplace için negatif). Amul: y[c] += coeffs[k] * x_komşu.
@@ -84,7 +84,7 @@ public:
     // Komşu değerlerini al: nbr[i][k] = komşu rank'taki karşı hücrenin x değeri (toplu)
     void exchangeInterfaces(const std::vector<scalar>& x, std::vector<std::vector<scalar>>& nbr) const;
 
-    // global indirgemeler (seride yerel değer; paralelde rank sıralı allreduce)
+    // global indirgemeler (seride yerel değer; paralelde binomial ağaç allreduce, İP-8k1)
     scalar gSum(scalar localValue) const;
     void gSum(std::vector<scalar>& localValues) const;
 
@@ -98,12 +98,17 @@ private:
     void dicPrecond(const std::vector<scalar>& rD, const std::vector<scalar>& r, std::vector<scalar>& w) const;
     void diluFactor(std::vector<scalar>& rD) const;
     void diluPrecond(const std::vector<scalar>& rD, const std::vector<scalar>& r, std::vector<scalar>& w) const;
+    // normFactor + residual + ilk kalıntı normu birleşik (Krylov/GS başlangıcı; bkz. linsolve.cpp)
+    scalar startResidual(const std::vector<scalar>& x, const std::vector<scalar>& b, std::vector<scalar>& r,
+                         scalar& res0) const;
     void sendInterfaces(const std::vector<scalar>& x) const;
     void recvAddInterfaces(std::vector<scalar>& y) const;
     LduAddr a_;
     Comm* comm_ = nullptr;
     int haloTag_ = kDefaultHaloTag;
-    mutable std::vector<scalar> sendBuf_;
+    mutable std::vector<scalar> sendBuf_;   // halo gönderim tamponu (yeniden kullanılır)
+    mutable std::vector<scalar> recvBuf_;   // halo alım tamponu (yeniden kullanılır)
+    mutable std::vector<scalar> redBuf_;    // birleşik indirgeme tamponu (<= 3 skaler; yeniden kullanılır)
 };
 
 }  // namespace oscar

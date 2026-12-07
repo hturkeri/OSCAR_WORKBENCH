@@ -8,6 +8,7 @@ DIR="$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")"
 PARENT="$(dirname -- "$DIR")"
 OUT="${1:-$HOME/op_build/oscar_private}"
 CXX="${CXX:-g++}"
+# -ffp-contract=off: FMA birleştirmesi (-march=native/EXTRA_FLAGS) seri ve paralel yollarda farklı ifadeleri farklı birleştirip bit eşitliğini bozmasın.
 # göreli yol cwd'ye göre TEK SEFERDE çözülür; günlük yolu bu çözülmüş yoldan türetilir
 OUT_ABS="$(realpath -m -- "$OUT")"
 OUT_DIR="$(dirname -- "$OUT_ABS")"
@@ -21,7 +22,7 @@ OUT="$OUT_ABS"
 mkdir -p "$OUT_DIR"
 LOG="$OUT_DIR/derle.log"
 echo "Derleniyor: $CXX -> $OUT"
-"$CXX" -std=c++17 -O2 -Wall -Wextra -o "$OUT" "$DIR"/src/*.cpp >"$LOG" 2>&1
+"$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -o "$OUT" "$DIR"/src/*.cpp >"$LOG" 2>&1
 rc=$?
 NW=$(grep -c "warning:" "$LOG")
 NE=$(grep -c "error:" "$LOG")

@@ -147,19 +147,14 @@ std::string scAllreduce(Comm& c) {
     std::uniform_real_distribution<double> u(-1, 1);
     for (int r = 0; r < P; ++r)
         for (int i = 0; i < N; ++i) vals[size_t(r)][size_t(i)] = u(rng) * std::pow(10.0, double(int(rng() % 30u)) - 15.0);
-    std::vector<double> serial(N);
-    for (int i = 0; i < N; ++i) {
-        double s = vals[0][size_t(i)];
-        for (int r = 1; r < P; ++r) s += vals[size_t(r)][size_t(i)];
-        serial[size_t(i)] = s;
-    }
+    const std::vector<double> serial = Comm::referenceReduce(vals, ReduceOp::Sum);   // İP-8k1: binomial ağaç sırası
     Dig dg;
     for (int rep = 0; rep < 5; ++rep) {
         std::mt19937 jr(unsigned(rep * 31 + c.rank()));
         std::this_thread::sleep_for(std::chrono::microseconds(jr() % 2000u));
         std::vector<double> v = vals[size_t(c.rank())];
         c.allreduceSum(v);
-        if (std::memcmp(v.data(), serial.data(), N * sizeof(double)) != 0) throw Error("allreduce: rank sıralı seri toplamdan farklı");
+        if (std::memcmp(v.data(), serial.data(), N * sizeof(double)) != 0) throw Error("allreduce: binomial ağaç referansından (Comm::referenceReduce) farklı");
         dg.vec(v);
         const double sc = c.allreduceSum(vals[size_t(c.rank())][0] * 1e-3 + 0.1 * c.rank());
         const double mx = c.allreduceMax(double(c.rank()) * 1.5), mn = c.allreduceMin(double(c.rank()) - 0.25);

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <utility>
 
 namespace oscar {
 
@@ -54,67 +55,110 @@ void Mesh::check() const {
     if (covered != nF) throw Error("ağ: sınır yamaları tüm sınır yüzlerini kapsamıyor");
 }
 
+namespace {
+
+// Tek yüzün geometrisi; pt(k) global nokta sırasındaki k. noktanın indisini verir. Formül İP-8g1 öncesiyle aynı
+// (aynı işlem sırası) -> seride bit aynı.
+template <class PointIndex>
+void faceGeometry(const std::vector<Vec3>& points, label n, PointIndex pt, Vec3& Cf, Vec3& Sf) {
+    if (n == 3) {
+        const Vec3 &a = points[static_cast<size_t>(pt(0))], &b = points[static_cast<size_t>(pt(1))],
+                   &c = points[static_cast<size_t>(pt(2))];
+        Cf = (a + b + c) / 3.0;
+        Sf = 0.5 * cross(b - a, c - a);
+        return;
+    }
+    Vec3 pAvg;
+    for (label k = 0; k < n; ++k) pAvg += points[static_cast<size_t>(pt(k))];
+    pAvg /= scalar(n);
+    Vec3 sumN, sumAc;
+    scalar sumA = 0;
+    for (label k = 0; k < n; ++k) {
+        const Vec3& p0 = points[static_cast<size_t>(pt(k))];
+        const Vec3& p1 = points[static_cast<size_t>(pt((k + 1) % n))];
+        sumN += cross(p1 - p0, pAvg - p0);
+    }
+    scalar nm = mag(sumN);
+    Vec3 nh = nm > VSMALL ? sumN / nm : Vec3();
+    for (label k = 0; k < n; ++k) {
+        const Vec3& p0 = points[static_cast<size_t>(pt(k))];
+        const Vec3& p1 = points[static_cast<size_t>(pt((k + 1) % n))];
+        Vec3 c = p0 + p1 + pAvg;
+        scalar a = dot(cross(p1 - p0, pAvg - p0), nh);   // işaretli alan (çarpık yüzde sağlam)
+        sumA += a;
+        sumAc += a * c;
+    }
+    Cf = std::fabs(sumA) > VSMALL ? sumAc / (3.0 * sumA) : pAvg;
+    Sf = 0.5 * sumN;
+}
+
+}  // namespace
+
+void Mesh::buildCanonicalCellFaces() {
+    const label nF = nFaces(), nI = nInternalFaces();
+    std::vector<label> nCellFaces(static_cast<size_t>(nCells), 0);
+    for (label f = 0; f < nF; ++f) ++nCellFaces[static_cast<size_t>(owner[static_cast<size_t>(f)])];
+    for (label f = 0; f < nI; ++f) ++nCellFaces[static_cast<size_t>(neighbour[static_cast<size_t>(f)])];
+    cellFaces.assign(static_cast<size_t>(nCells), {});
+    for (label c = 0; c < nCells; ++c) cellFaces[static_cast<size_t>(c)].reserve(static_cast<size_t>(nCellFaces[static_cast<size_t>(c)]));
+    for (label f = 0; f < nF; ++f) cellFaces[static_cast<size_t>(owner[static_cast<size_t>(f)])].push_back(f);
+    for (label f = 0; f < nI; ++f) cellFaces[static_cast<size_t>(neighbour[static_cast<size_t>(f)])].push_back(f);
+    // Seri ağ: yukarıdaki sıra zaten kanonik (global-sahip rolü f artan, sonra global-komşu rolü f artan).
+    if (!hasGlobalFaceInfo()) return;
+    // Alt ağ: rol global yöne göre belirlenir (ters yüzde yerel sahip = global komşu), sonra global yüz artan.
+    for (label c = 0; c < nCells; ++c) {
+        auto& cf = cellFaces[static_cast<size_t>(c)];
+        auto key = [&](label f) {
+            const bool localOwner = owner[static_cast<size_t>(f)] == c;
+            const bool globalOwnerRole = localOwner == (faceGlobalFlip[static_cast<size_t>(f)] > 0);
+            return std::make_pair(globalOwnerRole ? 0 : 1, faceGlobalId[static_cast<size_t>(f)]);
+        };
+        std::sort(cf.begin(), cf.end(), [&](label a, label b) { return key(a) < key(b); });
+    }
+}
+
 void Mesh::computeGeometry() {
     const label nF = nFaces(), nI = nInternalFaces();
+    const bool sub = hasGlobalFaceInfo();
+    if (sub && (label(faceGlobalId.size()) != nF || label(faceGlobalFlip.size()) != nF))
+        throw Error("ağ: faceGlobalId/faceGlobalFlip boyutu yüz sayısından farklı");
     Sf.assign(nF, Vec3());
     magSf.assign(nF, 0.0);
     Cf.assign(nF, Vec3());
     for (label f = 0; f < nF; ++f) {
         const label n = faceSize(f);
         const label* fp = facePoints(f);
-        if (n == 3) {
-            const Vec3 &a = points[fp[0]], &b = points[fp[1]], &c = points[fp[2]];
-            Cf[f] = (a + b + c) / 3.0;
-            Sf[f] = 0.5 * cross(b - a, c - a);
+        if (sub && faceGlobalFlip[static_cast<size_t>(f)] < 0) {
+            // yerel sıra [q0, q(n-1) ... q1] -> global sıra q_k = yerel[(n-k) mod n]
+            faceGeometry(points, n, [fp, n](label k) { return fp[k == 0 ? 0 : n - k]; }, Cf[f], Sf[f]);
+            Sf[f] = -Sf[f];
         } else {
-            Vec3 pAvg;
-            for (label k = 0; k < n; ++k) pAvg += points[fp[k]];
-            pAvg /= scalar(n);
-            Vec3 sumN, sumAc;
-            scalar sumA = 0;
-            for (label k = 0; k < n; ++k) {
-                const Vec3& p0 = points[fp[k]];
-                const Vec3& p1 = points[fp[(k + 1) % n]];
-                sumN += cross(p1 - p0, pAvg - p0);
-            }
-            scalar nm = mag(sumN);
-            Vec3 nh = nm > VSMALL ? sumN / nm : Vec3();
-            for (label k = 0; k < n; ++k) {
-                const Vec3& p0 = points[fp[k]];
-                const Vec3& p1 = points[fp[(k + 1) % n]];
-                Vec3 c = p0 + p1 + pAvg;
-                scalar a = dot(cross(p1 - p0, pAvg - p0), nh);   // işaretli alan (çarpık yüzde sağlam)
-                sumA += a;
-                sumAc += a * c;
-            }
-            Cf[f] = std::fabs(sumA) > VSMALL ? sumAc / (3.0 * sumA) : pAvg;
-            Sf[f] = 0.5 * sumN;
+            faceGeometry(points, n, [fp](label k) { return fp[k]; }, Cf[f], Sf[f]);
         }
         magSf[f] = mag(Sf[f]);
     }
 
-    // hücre merkezleri ve hacimleri (piramit ayrıştırması)
+    // hücre merkezleri ve hacimleri (piramit ayrıştırması), KANONİK hücre yüz sırasıyla
+    buildCanonicalCellFaces();
     std::vector<Vec3> cEst(nCells);
-    std::vector<label> nCellFaces(nCells, 0);
-    for (label f = 0; f < nF; ++f) {
-        cEst[owner[f]] += Cf[f];
-        ++nCellFaces[owner[f]];
+    for (label c = 0; c < nCells; ++c) {
+        const auto& cf = cellFaces[static_cast<size_t>(c)];
+        for (label f : cf) cEst[c] += Cf[f];
+        cEst[c] /= scalar(std::max<label>(1, label(cf.size())));
     }
-    for (label f = 0; f < nI; ++f) {
-        cEst[neighbour[f]] += Cf[f];
-        ++nCellFaces[neighbour[f]];
-    }
-    for (label c = 0; c < nCells; ++c) cEst[c] /= scalar(std::max<label>(1, nCellFaces[c]));
     C.assign(nCells, Vec3());
     V.assign(nCells, 0.0);
-    auto addPyr = [&](label c, label f, scalar sign) {
-        scalar pv = sign * dot(Sf[f], Cf[f] - cEst[c]);
-        Vec3 pc = 0.75 * Cf[f] + 0.25 * cEst[c];
-        C[c] += pv * pc;
-        V[c] += pv;
-    };
-    for (label f = 0; f < nF; ++f) addPyr(owner[f], f, 1.0);
-    for (label f = 0; f < nI; ++f) addPyr(neighbour[f], f, -1.0);
+    for (label c = 0; c < nCells; ++c) {
+        // yerel sahip: +1 (yerel Sf dışarı); yerel komşu: -1. Ters yüzde yerel Sf = -Sf_global olduğundan
+        // +1 * dot(-S, d) = -1 * dot(S, d) bit aynı (IEEE işaret simetrisi).
+        for (label f : cellFaces[static_cast<size_t>(c)]) {
+            const scalar sign = owner[f] == c ? 1.0 : -1.0;
+            scalar pv = sign * dot(Sf[f], Cf[f] - cEst[c]);
+            Vec3 pc = 0.75 * Cf[f] + 0.25 * cEst[c];
+            C[c] += pv * pc;
+            V[c] += pv;
+        }
+    }
     for (label c = 0; c < nCells; ++c) {
         if (std::fabs(V[c]) > VSMALL) C[c] /= V[c];
         else C[c] = cEst[c];
@@ -149,10 +193,6 @@ void Mesh::computeGeometry() {
         deltaCoeff[f] = 1.0 / wallDist[f];
     }
 
-    cellFaces.assign(nCells, {});
-    for (label c = 0; c < nCells; ++c) cellFaces[c].reserve(static_cast<size_t>(nCellFaces[c]));
-    for (label f = 0; f < nF; ++f) cellFaces[owner[f]].push_back(f);
-    for (label f = 0; f < nI; ++f) cellFaces[neighbour[f]].push_back(f);
 }
 
 MeshQuality Mesh::quality() const {

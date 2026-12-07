@@ -69,6 +69,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `turbulence.intensity` | number | `0.05` | Türbülans şiddeti [-] (giriş/geri akış varsayılanı). |
 | `turbulence.length_scale` | number | `0.01` | Türbülans uzunluk ölçeği [m]. |
 | `turbulence.prt` | number | `0.85` | Türbülans Prandtl sayısı. |
+| `turbulence.wall_distance` | string | `"exact"` | İP-8b4. Duvar uzaklığı (F1/F2 harmanları): `exact` = her hücre merkezinden EN YAKIN DUVAR YÜZÜ MERKEZİNE kesin uzaklık (tüm duvar yüzü merkezleri her rank'ta, k-d ağacı; eşitlikte (d², global yüz no) toplam sırası -> rank sayısından, ayrıştırmadan ve arka uçtan bağımsız, bit aynı); `meshwave` = eski en yakın duvar yüzü yayılımı (Gauss–Seidel taramaları; seride İP-8b4 öncesiyle bit aynı, ancak yaklaşık ve sıraya bağlı: çatal ağında kesin değerden %13'e varan sapma ve P'ye bağlı sonuç). Her ikisinde duvara bitişik hücrede yüze dik geometrik uzaklıkla min alınır. Kutu kanal vakalarında ikisi bit aynıdır. Başka değer HATA ("turbulence.wall_distance: exact \| meshwave"). |
 
 ### initial
 
@@ -143,6 +144,8 @@ basınç sınırında çıkışta sıfır gradyan, geri akışta `temperature`. 
 | `numerics.pressure_solver` | string | `"GAMG"` | `GAMG` ise AMG; başka herhangi bir değer PCG kullanır (doğrulanmaz). |
 | `numerics.p_rel_tol` | number | `0.05` | Basınç doğrusal çözücü bağıl toleransı. |
 | `numerics.skew_correction` | object | `{"enabled": true, "limit": 0.5, "bound": "neighbours"}` | İP-3z2, isteğe bağlı anahtar. **DİKKAT — davranış değişikliği (mimar onaylı, 2026-12-05):** anahtar yokken varsayılan AÇIKTIR; bu nedenle çarpık ağlarda sonuçlar İP-3z öncesinden farklıdır (ör. zigzag_poiseuille: 479 it / dp 1.2745 Pa, `enabled:false` ile 370 it / dp 2.1461 Pa). Dik ağlarda (k = 0) sonuç değişmez. Eski davranış `{"enabled": false}` ile geri alınır. Rhie–Chow yüz akısında (HbyA)_f çarpıklık düzeltmesi δ = k·(∇U)_f, k = C_f − (C_P + (1−w)d) ve sınırlayıcısı. Alt anahtarlar (bilinmeyen alt anahtar UYARI): `enabled` (bool; `false` -> düzeltme yok, İP-3z öncesi davranış), `limit` (number, 0 < limit ≤ 10, aksi HATA; \|k\| > limit·\|d\| ise k yönü korunarak limit·\|d\|'ye kırpılır; 10 pratikte kırpmasız), `bound` (`none` \| `cell` \| `neighbours`, başka -> HATA; düzeltilmiş yüz hızı U_lin+δ bileşen bazında `cell`: [min,max](U_P,U_N), `neighbours`: P, N ve tüm yüz komşuları (sınır yüz değerleri dahil) üzerindeki [min,max] aralığına kıstırılır). Dik/çarpık olmayan ağlarda (k = 0) hiçbir ayar sonucu değiştirmez. `cell` önerilmez: zikzak ağda C_f, P–N doğrusunun dışında olduğundan doğru düzeltmeyi de siler (L1z dp/dx hatası %55/%73/%82). Varsayılanın seçim ölçümleri: `tests/regresyon.py` başlık belgesi (İP-3z2). |
+| `numerics.amg_aggregation` | string | `"pair"` | İP-8a2, isteğe bağlı. GAMG kümeleme kipi: `pair` (ikili eşleme; anahtar yokken eski davranış, bit düzeyinde aynı) \| `quad` (her seviyede ikili eşleme iki kez — ikinci eşleme ilk eşlemenin Galerkin kaba matrisinin bağ güçleriyle; ~4 hücrelik küme, seviye sayısı ~yarı, operatör karmaşıklığı ~1.3–1.6, GAMG belleği ~%30–35 az, FCG yineleme sayısı ~%40–55 fazla (ölçüm: tests/par_amg_olcek.sh)); başka -> HATA. Basınç ve saf iletim (T) GAMG'sinin tümüne uygulanır (seri ve paralel). Paralel toplama eşiği (İP-8a2): global boyut max(4000, 16·P) hücrenin altına inince kaba seviyeler rank 0'a toplanır (P < 251'de 4000, eski değer); `OSCAR_AMG_GATHER` ortam değişkeni verilirse o sürer (alt sınır 120). |
+| `numerics.amg_coarse_scaling` | bool | `true` | İP-8a2, isteğe bağlı; YALNIZ paralelde etkili. `false`: seviye 0 dışındaki ve global boyutu P·1000 hücrenin (rank başına ortalama 1000; `OSCAR_AMG_SCALE_CUT` ile değişir) altında kalan dağıtık GAMG seviyelerinde V-döngüsü düzeltme ölçeklemesi kapatılır (α = 1; o seviyede 1 allreduce + 1 halo kalkar; yineleme sayısı biraz artabilir). `true` (varsayılan): eski davranış. Profil: `OSCAR_AMG_PROFILE=1` ortam değişkeni rank 0'da seviye başına global hücre/süre/iletişim payı ve kuyruk süresini stderr'e yazar (sonuçları değiştirmez). |
 
 Doğrusal çözücü ayarları (U/T: PBiCGStab, mutlak tol 1e-10/1e-12, bağıl 0.1, azami 200; p: bağıl `p_rel_tol`, mutlak 1e-9, azami 2000) vaka dosyasından **ayarlanamaz**.
 
@@ -176,6 +179,7 @@ Yakınsama: tüm etkin denklemlerin kalıntıları ölçütün altında ve itera
 | `output.foam.pressure` | string | `"kinematic"` | `kinematic`: `p` = p_gauge/rho [m²/s²]; `absolute`: `p` = p_gauge + `operating_pressure` [Pa] (başka değer HATA). |
 | `output.foam.operating_pressure` | number | `101325` | Pa; yalnız `pressure="absolute"` ile kullanılır (aksi UYARI, yok sayılır). |
 | `output.foam.case_dir` | string | yok | OpenFOAM vaka kökü. Göreli ise vaka dosyasının dizinine göre. Yoksa `mesh.path`'ten türetilir (`…/constant/polyMesh` → iki üstü; `…/constant` → bir üstü; `constant/polyMesh/boundary` içeren dizin → kendisi). Kutu ağında (`mesh.type=box`) `case_dir` yoksa yazılmaz (UYARI). |
+| `output.foam.keep` | int | `0` | İP-8o1. `k > 0`: zaman dizini yazıldıktan sonra çözücünün KENDİ yazdığı (içinde `oscar_written.lst` işareti olan) en yeni `k` zaman dizini kalır; daha eskilerinde yalnız çözücünün yazdığı alan dosyaları + işaret silinir (dizin boşalırsa kalkar). İşaretsiz dizinlere (`0/`, kullanıcı/OpenFOAM) ASLA dokunulmaz. `0`: hiçbir şey silinmez, işaret yazılmaz. Küme kipinde her `processor<K>/` için ayrı uygulanır. |
 | `output.reports` | array | yok | İP-F2, isteğe bağlı. Rapor tanımları `[{name, kind, operation, field, patch \| patches}]`; her iterasyonda `postProcessing/<name>/0/<dosya>.dat`'a bir satır eklenir (bkz. (e2)). **Anahtar yoksa (ya da boş dizi) davranış birebir aynıdır; raporlar çözümü değiştirmez.** |
 
 ---------------------------------------------------------------------------------------------------
@@ -272,6 +276,97 @@ Tamsayı anahtarlarda aralık denetimi (aralık dışı/NaN -> HATA): `control.i
 Bilinmeyen anahtar denetimi (iç içe bloklar dahil, `boundaries.<yama>` anahtarları dahil; `mesh.types` ve yama adları serbest): `UYARI: bilinmeyen anahtar 'control.itrations' (yok sayıldı)`.
 Çalışma dizini serbesttir; göreli yollar vaka dosyasının dizinine göre çözülür.
 
+**Küme kipleri (ek; yukarıdaki seri sözleşme değişmez).** `--comm` verilmezse davranış birebir yukarıdaki gibidir.
+* `oscar_private <vaka.json> --comm tcp [--secret-file F] [--port P] [--scheduler auto|slurm|pbs|env] [--comm-check]` (İP-8c2; her ikilide).
+  `--help` tüm kipleri listeler (`--np`, `--comm`, `--reduce`, `--decompose`, `--regions`, `--reconstruct`).
+* `oscar_private <vaka.json> --comm mpi [--comm-check] [--reduce tree|mpi]` (İP-8m; **yalnız MPI derlemesi**, `derle_mpi.sh`; `srun --mpi=pmix` ya da `mpirun -n N` ile
+  başlatılır). `--reduce` (İP-8k1): `tree` (varsayılan; binomial ağaç, bit-aynı) | `mpi` (yerel MPI toplu işlemleri, D4; garanti yok);
+  başka değer ya da eksik değer -> kullanım hatası (stderr `HATA: --reduce ...`, çıkış 2). Rank/size MPI'dan gelir; TCP'ye özgü bayraklar (`--secret-file`, `--port`, `--scheduler`, `--rank`, `--size`, `--master`, ...)
+  MPI kipinde kullanım hatasıdır (stderr `HATA: ...`, çıkış 2). `--comm-check` vaka olmadan yalnız iletişim denetimi yapar.
+  MPI'sız (varsayılan) ikilide `--comm mpi` -> stderr `HATA: bu ikili MPI desteği olmadan derlendi ...`, çıkış 2.
+* **Dağıtık çözüm (İP-8b7).** Her iki kipte her rank yalnız `<vaka kökü>/processor<rank>/` alt ağını okur (global ağ hiçbir rank'ta
+  kurulmaz; vaka kökü `output.foam` kökü kuralıyla, bkz. (e3)). Önce `--decompose N` (ya da `--decompose N --regions`) gerekir:
+  `decomp.json` yoksa/bozuksa, `nParts` ≠ rank sayısı ise ya da bir rank'ın processor dizini eksikse **tüm rank'larda**
+  `HATA: küme kipi: ...` (+ öneri satırı), summary `status=error`, çıkış 1 (toplu karar; asılı kalma yok). Vaka/processor ağı okuma
+  hatası da toplu karara bağlanır (en küçük hatalı rank'ın iletisi, çıkış 1). Çözüm sırasında bir rank'ın hatası: TCP'de iptal yayılımı
+  (çıkış 1/5), MPI'da `MPI_Abort`.
+* **Çıktılar.** stdout, `summary.json`, `residuals.csv` yalnız rank 0. `summary.json` biçimi seriyle aynıdır; değerler dağıtık
+  hesaplanır: yama raporları `Solver::globalReports()` (tek vektör indirgemesi), `mesh` bölümü toplu indirgemeyle (hücre/yüz sayısı,
+  hacim toplamı, en büyük non-ortogonallik/çarpıklık — işlemci yüzleri dahil, seriyle bit aynı maks —, `points` = pointProcAddressing
+  maks + 1), `heat_source_total` gSum. `files`: `history` (+ VTU açıksa `result.pvtu`/`boundary.pvtp`). postProcessing raporları
+  `ReportWriter` ile (tüm rank'larda kurulur/çağrılır, yalnız rank 0 yazar). Alanlar `processor<K>/<N>/` (`output.foam`, (e3));
+  VTU yalnız `output.vtu` açıkça `true` ise. `Rapor ...` satırları globalReports'tan. Ek stdout: `OSCAR küme kipi: ...`,
+  `Paralel: küme tcp|mpi, P rank (processor dizinleri: <kök>)`, global ağ özeti.
+* `--check`, `--check-mesh`, `--write-mesh` küme kipinde seri yoldan yalnız rank 0'da koşar (diğerleri bekler).
+* Ortam: `OSCAR_MPI_RECV_TIMEOUT=<s>` (recv güvenlik ağı, vars. kapalı), `OSCAR_MPI_ALL_STDOUT=1` (tanı). MPI başlatılamazsa çıkış 6.
+
+**Masaüstü paralel kip (İP-8b7).** `oscar_private <vaka.json> --np N` (1 ≤ N ≤ min(4096, hücre sayısı); geçersiz/eksik değer,
+`--comm` ile birlikte -> `HATA: ...` + kullanım, çıkış 2; `--version` önceliklidir; `--check`/`--check-mesh`/`--write-mesh` ile seri yol).
+* Tek süreç, N rank (bellek içi `ThreadWorld`). Vaka ve GLOBAL ağ bu süreçte okunur (masaüstünde kabul); hücre -> parça ataması
+  `--decompose N` aracıyla AYNIDIR (RCB, varsayılan seçenekler, yaklaşık hücre merkezleri: yüz nokta ortalamalarının ortalaması),
+  bellek içinde kurulur (`ParContext::fromDecompose`); processor dizinleri OKUNMAZ ve YAZILMAZ.
+* Çözüm, rapor yazıcı ve `summary.json` değerleri küme kipiyle aynı dağıtık koddan geçer: **aynı N'de `--np` ≡ `--comm tcp` ≡ `--comm mpi`
+  (varsayılan `--reduce tree`) BİT AYNIDIR** (alanlar, residuals.csv, postProcessing, summary.json — `elapsed_s` ve `files` hariç).
+* Çıktı TEK PARÇA ve seri kiple aynı yerde: alanlar rank'lardan global sıraya toplanır, çözmeyen birleştirilmiş çözücü
+  (`Solver(GatheredTag)`) ile seri yazıcılar `result.vtu`/`boundary.vtp` (seri varsayılanı), `<kök>/<N>/` (`output.foam`; küme
+  çıktısının `--reconstruct`'ı ile bayt aynı) yazar. `--np 1` seri yolu kullanır (çıktı seriyle bayt aynı). Not: tek parçalı ayrıştırma
+  bile iç yüzleri üst üçgen (sahip, komşu) sırasına dizer; ağ bu sırada değilse (ör. polyMesher çatal ağı) 1 rank'lık küme koşusu
+  (`--decompose 1` + `--comm`) seriden yuvarlama düzeyinde ayrışır.
+* Ek stdout: `Paralel: masaüstü --np (ThreadWorld), N rank (...)`, global ağ özeti.
+* **Seriyle fark (D3).** N > 1'de toplama sırası ve rank'lar arası blok-Jacobi önkoşulu (U/T/k/ω doğrusal çözücü bağıl toleransı 0.1)
+  nedeniyle ara iterasyonlar seriden farklıdır; yakınsamış çözümler tolerans düzeyinde uyar (varsayılan ayar ≤ 1e-4; sıkı ayar —
+  tüm `control.tolerance` 1e-12, `p_rel_tol` 0 — laminer ≤ 1e-9, türbülanslı ≤ 1e-7). Yakınsamayan (salınımlı) vakalarda (ör. çatal
+  SST) N > 1 yörüngesi seriden ayrışır; yalnız istatistiksel uyum beklenir. Doğrulama: `bash tests/surucu_testi.sh --catal <polyMesh>`.
+  **Bant ortalaması kuralı (yakınsamayan vakalar; K1/K2'nin karşılığı).** Fark iterasyon sonu alanlarıyla değil, son N (ör. 500)
+  iterasyonun bant ortalamasıyla ölçülür: |ort_paralel − ort_seri| ≤ 0.2·σ_bant (σ_bant: iki bandın örnek standart sapmalarının
+  havuzlanmışı) ise vaka "istatistiksel eşdeğer" sayılır. Ölçütler: çıkış/geri akış debi oranı, giriş basıncı, viskoz (duvar) kuvvet.
+  Araç: `python3 -B tests/catal_uzun_karsilastir.py`; çatal sonucu: `tests/referans/catal_seri_paralel.json`.
+
+**Ön ayrıştırma (ek; İP-8d2, kaynak `src/decomp_tool.*`).** `oscar_private <vaka.json> --decompose N [--method rcb|graph] [--threads T]`
+* Vakanın ağını (`mesh.type=polyMesh`: `mesh.path`; `box`: bellek içi kutu ağı; `mesh.scale` uygulanır) N parçaya böler ve
+  `<vaka kökü>/processor<K>/constant/polyMesh/{points,faces,owner,neighbour}` (ikili, `LSB;label=32|64;scalar=64`, faceCompactList),
+  `boundary` (ascii; özgün yamalar + `procBoundary<K>to<M>`), `{cell,face,point,boundary}ProcAddressing` yazar (kanonik sözleşme:
+  `src/decomp.hpp` başı; dosyalar bellek içi `decompose()+writeProcessorMeshes` ile aynı atamada **bayt aynı**). **Vaka kökü:**
+  polyMesh dizini `…/constant/polyMesh` ise iki üstü; değilse ve kutu ağında vaka dosyasının dizini.
+* Kökte en son `decomp.json` (şema `oscar-private-decomp/1`) yazılır: `nParts`, `method`, `tool`, `global` (`nCells`, `nFaces`,
+  `nInternalFaces`, `nPoints`, `nPatches`), `source` (`path`, `bytes`, `mtime_utc`), `options`, `partStats` (dengesizlik, kesik yüz,
+  parça başına hücre/işlemci yüzü/komşu/bileşen), `output`. Süre ve iş parçacığı sayısı içermez: çıktı T'den bağımsız, bayt aynı.
+  `decomp.json` yoksa ayrıştırma yarım kalmıştır. Paralel çözücü (İP-8b1) `nParts`ı rank sayısıyla karşılaştırmak içindir (P≠nParts -> HATA beklenir).
+* **Üzerine yazma yok:** kökte `processor<sayı>` dizini varsa `HATA: vaka kökünde önceki ayrıştırmaya ait processor dizinleri var ...`,
+  çıkış 1 (araç hiçbir şey silmez; eski dizinleri kullanıcı siler/taşır). `--force` yoktur.
+* Bölümleme varsayılanı RCB + sınır iyileştirme + bağlantı onarımı (`src/partition.hpp`); hücre merkezi = yüz nokta ortalamalarının
+  ortalaması. Bozuk ağ (kesik dosya, aralık dışı indis, üst üçgen dışı sıra, yama sırası) -> `HATA: <dosya>: ...`, çıkış 1.
+  Geçersiz/eksik `N`, `--method`, `--threads` (1..1024), bilinmeyen bayrak, vaka yok -> `HATA: ...` + kullanım, çıkış 2.
+
+### Paralel iletişim: toplu işlemler, determinizm ve etiketler (İP-8k1; kaynak `src/comm.hpp`)
+Tüm arka uçlar (bellek içi `ThreadWorld`, TCP `TcpComm`, MPI `MpiComm`) toplu işlemleri **aynı** `Comm` koduyla, `send`/`recv` üzerine
+kurulu **sabit binomial ağaç** ile yapar (allreduce Sum/Max/Min — tek değer, vektör, işlem başına karışık vektör, `long long` —,
+broadcast, broadcastVec, gather, gatherVec, barrier).
+* **Ağaç biçimi.** Göreli rank `q = (rank − kök + P) mod P` (allreduce'ta kök 0). `ebeveyn(q) = q − (q & −q)`;
+  `çocuklar(q) = q + 2^k` (`2^k < (q & −q)`, kök için `2^k < P`; `q + 2^k < P`), artan sırada. Derinlik (kökün ardışık adım sayısı)
+  `⌈log2 P⌉`; bir allreduce `2⌈log2 P⌉` ileti adımıdır (eski rank 0 yıldızı: `2(P−1)` ileti kökte sıralı).
+* **Birleştirme sırası (sabit).** Her düğüm: `acc = kendi değeri`; ardından her çocuğun alt ağaç sonucu **artan rank sırasıyla**
+  `acc = op(acc, alt(çocuk))`. Örnek: P=4 `(v0+v1)+(v2+v3)`; P=5 `((v0+v1)+(v2+v3))+v4`; P=8 `((v0+v1)+(v2+v3))+((v4+v5)+(v6+v7))`.
+  Max/Min: `acc = acc < x ? x : acc` / `acc = x < acc ? x : acc`. Sonuç kökten aynı ağaçla aşağı yayınlanır (tüm rank'larda aynı bitler).
+  `Comm::referenceReduce(perRank, op)` bu sırayı seri olarak taklit eder; testler buna karşı bit düzeyinde karşılaştırır.
+  P ≤ 3'te sıra eski rank 0 yıldızıyla (`((v0+v1)+v2)`) aynıdır; P ≥ 4'te toplama sırası değişmiştir (İP-8k1 öncesi paralel sonuçlarla
+  P ≥ 4'te bit-aynılık beklenmez, yalnız tolerans).
+* **gather/gatherVec** aynı ağaçla yapılır: her düğüm alt ağacını `[u64 uzunluk][veri]` kayıtları olarak göreli rank sırasıyla paketler
+  (ara düğüm alt ağacının verisini taşır; tek ileti TCP `maxMsgBytes` sınırına — vars. 2 GiB — tabidir).
+* **Determinizm sözleşmesi.**
+  * **D1** Aynı ayrıştırma + aynı P + aynı iş parçacığı sayısı T + aynı ikili ile tekrarlanan koşular **bit düzeyinde aynıdır**
+    (zamanlama, ağ gecikmesi, iş parçacığı sırası sonucu etkilemez). P=1 seri yol dahil.
+  * **D2** Aynı P'de arka uçlar arası: ThreadWorld ≡ TCP ≡ MPI (varsayılan politika) **bit düzeyinde aynıdır** (aynı ağaç kodu).
+  * **D3** Farklı P'ler arasında yalnız **tolerans** düzeyinde uyum garanti edilir (toplama sırası P'ye bağlıdır).
+  * **D4** `CollectivePolicy::Native` (`--comm mpi --reduce mpi`): yerel MPI toplu işlemleri (`MPI_Allreduce`/`MPI_Bcast`/`MPI_Gatherv`)
+    kullanılır. **Hiçbir bit-aynılık garantisi yoktur** (sabit P ve sabit kitaplık ayarında tekrar edilebilir olabilir ama ağaçla ve
+    diğer arka uçlarla aynı olmayabilir; MPI kitaplığı/algoritma seçimi/hcoll/düğüm yerleşimi sonucu değiştirebilir). Native yalnız
+    açıkça istenince etkinleşir; `--comm-check` bu kipte farkı hata değil `BİLGİ:` satırı olarak raporlar.
+* **Etiketler.** Kullanıcı (noktadan noktaya) etiketleri `0 ≤ etiket ≤ 32767 − 4 = 32763` (`Comm::kMaxPortableUserTag`) olmalıdır:
+  MPI standardı yalnız `MPI_TAG_UB ≥ 32767` garanti eder ve MPI arka ucu etiketleri +4 kaydırır. Negatif etiketler `−1..−4`
+  (`kTagReduce`, `kTagBcast`, `kTagGather`, `kTagBarrier`) toplu işlemlere ayrılmıştır. Toplu işlemler tüm rank'larca aynı sırada ve
+  aynı argüman boyutlarıyla çağrılmalıdır.
+
 ---------------------------------------------------------------------------------------------------
 
 ## (d) VTK çıktıları (`result.vtu`, `boundary.vtp`; yalnız `output.vtu=true`)
@@ -320,6 +415,28 @@ OpenFOAM yalnız **dosya biçimi** olarak kullanılır (kod özgündür, bağım
   pyvista/vtk OpenFOAMReader, varsa OpenFOAM `foamToVTK` / `foamFormatConvert`).
 
 ---------------------------------------------------------------------------------------------------
+
+## (e3) Küme kipi çıktısı: parça başına yazım ve `--reconstruct` (İP-8o1; `src/foam_output.cpp`, `src/reconstruct.cpp`, `src/output.cpp`)
+
+- **Parça başına yazım:** ParContext'li ve P > 1 bir Solver için `writeFoamFields` TOPLU çalışır (tüm rank'lar çağırır); her rank
+  `<kök>/processor<K>/<N>/` altına seri çıktıyla AYNI alan dosyalarını (U, p, T, k, omega, nut, yPlus, wallHeatFlux), aynı biçimde
+  (`output.foam.format`, `pressure`) yazar. Kök = `output.foam.case_dir` / `mesh.path`'ten türetilen kök / (kutu ağı) vaka dizini.
+  Kümede `format="binary"` önerilir (>= 1 M hücrede ascii için UYARI). `processor<K>` eksikse hiçbir rank yazmaz (toplu karar + UYARI);
+  bir rank yazamazsa tüm rank'larda Error (kilitlenme yok). `0/` aranmaz.
+- **Yamalar:** özgün yamalar özgün sırada (yüzü olmayan dahil): `calculated` + gerçek yüz değerleri; `empty/symmetry/symmetryPlane/wedge`
+  değersiz. İşlemci yamaları `type processor; value nonuniform List<T> n(...)` ve değer = **YÜZ değeri** `w*sahip + (1-w)*komşu`
+  (OpenFOAM `processorFvPatchField` değerlendirmesi; global yönde, iki rank'ta bit aynı; `w` = ağ ağırlığı). Komşu hücre değeri tek halo
+  iletisiyle (`partag::kOutput`) alınır. OpenFOAM v1912 `reconstructPar` ve ParaView `decomposed` okuyucusu dosyaları kabul eder.
+- **`output.foam.keep`:** bkz. (a) tablosu. Çözücünün kendi yazdığı çıktıyı döndürmesi çalışma zamanı davranışıdır; kullanıcı dosyaları silinmez.
+- **VTU (küme):** varsayılan KAPALI; yalnız `output.vtu` vakada açıkça `true` ise (`CaseSpec::vtuExplicit && writeVtu`) sürücü
+  `writeVtuParallel` çağırır: `result_<K>.vtu`, `result.pvtu` (ve `boundary_<K>.vtp`, `boundary.pvtp`; işlemci yüzleri hariç). Nokta verisi
+  parça içi ağırlıklıdır (arayüzde süreksiz olabilir).
+- **`--reconstruct [--time N] [--fields U,p]`:** `oscar_private <vaka.json | kök dizini> --reconstruct` (`src/main.cpp` bağlantısı İP-8b7;
+  `--version` önceliklidir). Tek düğümde `cellProcAddressing`,
+  `boundaryProcAddressing` ve `faceProcAddressing` ile `<kök>/<N>/` altına birleştirir (kökte `constant/polyMesh/boundary` gerekir; global ağ
+  okunmaz). `--time` yoksa processor0'daki en büyük (0 hariç) zaman. Bellek: tek alan + parça başına 32 bit hücre haritası; dosyalar akışlı yazılır.
+  Çıktı seri tek parça çıktıyla BAYT AYNIDIR (aynı yazıcı; ascii `%.15g` gidiş-dönüşte kayıpsız). Eksik/çift hücre ya da yüz -> Error.
+- **Doğrulama:** `bash tests/par_cikti_testi.sh` (`tests/par_cikti_main.cpp` + `tests/par_cikti_kontrol.py`).
 
 ## (e2) Rapor çıktısı (`output.reports`, İP-F2; kaynak `src/foam_reports.cpp`)
 
@@ -375,3 +492,67 @@ gibi; `absolute`: phi kütlesel [kg/s], `p` mutlak [Pa] (p_gauge + `operating_pr
 `p_avg`, areaAverage(T) = `T_avg_area`, weightedAverage(T) = `T_avg_mass`, areaAverage(U) = `U_avg`, force total = `force`.
 Workbench gösterimi (`results_oscar.display_value`): debi = −sum(phi)·(ρ sıkıştırılamazda), p = areaAverage·ρ ya da − p_op.
 - **Doğrulama:** `python3 -B tests/rapor_testi.py <ikili> [calisma_dizini] [--workbench <kök>] [--catal <dizin>]`.
+
+---------------------------------------------------------------------------------------------------
+
+## (f) Bölgeli ön ayrıştırma — `--decompose N --regions` (OP-B1; kaynak `src/decomp_regions.*`) — sözleşme v1 (A1)
+
+**Tek kaynak:** polyMesher deposunda `docs/bolgeli_ag_sozlesmesi.md` (v1, 2026-12-07): `.pmif` arayüz kaydı, `bolgeler.json` v1
+(aşağıdaki OSCAR anahtarları + polyMesher ekleri), global numaralama ve 64 bit kuralları, arayüz yönü / nokta eşleme, bit-aynılık
+sınıfları (özdeş dönüşüm: bit aynı; dönel/öteleme: `match_tolerance`), periyodik + arayüz kesişim kuralı. Bu bölüm OSCAR'ın o
+sözleşmeden okuduğu kısmın özetidir; çelişki olursa ortak belge geçerlidir. v1 manifest uyumu (A1): `schema` tam olarak
+`oscar-private-regions/1` olmalı (başka sürüm HATA); `contract`, `regions` (nesne), `instances[].region`,
+`interfaces[].{kind (region|periodic), pmif, writer, n_faces, pmif_poly_sha256}` uyarısız kabul edilir, OSCAR'ca okunmaz
+(`kind` başka değer HATA; `instances[].region` `regions`'ta yoksa UYARI).
+
+`oscar_private [<vaka.json>] --decompose N --regions bolgeler.json [--root D] [--method rcb|graph] [--threads T]`
+(`src/main.cpp`, İP-8b7: `wantsDecompose && wantsRegions` -> `decomposeRegionsMain`; `--version` önceliklidir).
+polyMesher'ın ayrı ikili polyMesh olarak ürettiği bölgelerden GLOBAL AĞ KURMADAN `<kök>/processor<K>/constant/polyMesh`
+(+ `*ProcAddressing`, `decomp.json`) yazar. Dosya biçimi ve processor dizini sözleşmesi `--decompose` ile aynıdır (label=32
+otomatik: tüm sayılar < 2^31 ise; OpenFOAM v1912 okur). Kök: `--root` > vaka dosyasının dizini > manifest `root` > manifest dizini.
+Kökte `processor<sayı>` varsa HATA (üzerine yazmaz, silmez). Çıkış: 0 / 1 (`HATA: ...`) / 2 (kullanım).
+
+**Manifest `bolgeler.json`** (şema `oscar-private-regions/1`; göreli yollar manifest dizinine göre; bilinmeyen anahtar UYARI):
+
+| Anahtar | Tip | Açıklama |
+|---|---|---|
+| `schema` | string | `oscar-private-regions/` ile başlamalı (yoksa kabul) |
+| `scale` | number > 0 | vars. 1; dönüşümden ÖNCE noktalara çarpılır |
+| `root` | string | isteğe bağlı çıktı kökü |
+| `match_tolerance` | number (0, 0.1] | vars. 1e-6; arayüz noktası eşleşmesi, yüz boyuna göre bağıl |
+| `instances[]` | dizi (≥1) | `{name, path, transform, parts}` — sıra = global örnek sırası |
+| `instances[].name` | string | vars. `i<k>`, tekil |
+| `instances[].path` | string | bölge artefaktı: polyMesh dizini (ya da `constant/` / vaka dizini) |
+| `instances[].transform` | object | `{"type":"identity"}` (vars.; bitler değişmez) \| `{"type":"rotation","axis":[x,y,z],"origin":[x,y,z],"angle_deg":a}` \| `{"type":"translation","vector":[x,y,z]}` |
+| `instances[].parts` | int 1..65535 | isteğe bağlı sabit parça sayısı |
+| `interfaces[]` | dizi | `{"id", "a": {"instance": ad\|indis, "patch": ad}, "b": {...}}` |
+
+Dönme: n = eksen/|eksen|, θ = a·(π/180), R = cI + s[n]× + (1−c)nnᵀ; p' = o + ((R₀₀dx + R₀₁dy) + R₀₂dz) ... (bu işlem sırası
+sözleşmedir; Python birleştiricisi `tests/bolge_uret.py` aynı sırayla bit aynı üretir). Aynı artefakt birden çok örnekte
+kullanılabilir (dönel çoğaltma); (artefakt, N_r) bir kez bölümlenir (artefaktın yerel koordinatlarında).
+
+**Arayüz sözleşmesi.** `a` ve `b` yamalarının yüz sayıları eşit; i. yüzler aynı fiziksel yüz, her taraf KENDİ hücresinden
+dışarı bakar. Nokta eşlemesi B_i[k] = A_i[(s − k) mod n] (s yüz başına en yakın noktadan bulunur; kanonik s = 0:
+B = [a0, a(n−1) … a1]); dönüşümden sonra sapma ≤ `match_tolerance`·yüz boyu olmalı (aynı yönlü yüzde açık HATA). Bir yama
+en çok bir arayüzde. Arayüzde kullanılmayan yamalar (ör. açık halkanın uç `arayuz_*` yamaları) sıradan sınır yamasıdır.
+
+**Global numaralama** (processor dosyaları bu birleştirilmiş ağın `decompose()+writeProcessorMesh` çıktısıyla BAYT AYNIDIR):
+* hücre = örnek ofseti + yerel hücre;
+* nokta: örnekler sırayla, her örneğin kalan noktaları yerel sırayla; arayüz noktaları birleşim-bul ile eşlenir, temsilci en
+  küçük (örnek, yerel nokta) — düşük numaralı örnek tarafı; atılan noktalar temsilcinin numara ve koordinatını alır;
+* iç yüzler: örnek i bloğu = i'nin bölge iç yüzleri ∪ global sahibi i'de olan arayüz yüzleri, (global sahip, global komşu)
+  üst üçgen birleşimi; eşit anahtarda bölge yüzü önce, arayüz yüzleri (arayüz sırası, yüz sırası). Arayüz yüzünün nokta
+  sırası global sahip tarafının yamasındaki gibidir;
+* sınır: yamalar ADA göre birleşir (ilk görülme: örnek, yama sırası; tipler aynı olmalı), yüzler örnek sırasıyla;
+* parçalar: N_r örnek başına (≥1; kalan parçalar en büyük hücre/parça yüküne tek tek), numaralar örnek sırasıyla ardışık.
+  **N ≥ örnek sayısı** olmalıdır (bir parça tek örnekte kalır). Tek örnekli özdeş manifest = `--decompose` (bayt aynı).
+
+**Bellek.** Aynı anda yalnız bir bölge (kompakt 32 bit indisli diziler) + arayüz tabloları + (artefakt, N_r) başına 2 bayt/hücre
+parça önbelleği. Bölgeler iki kez okunur (bölümleme, yazım) ve bir sayım geçişi (owner/neighbour).
+
+**`decomp.json`** `--decompose` anahtarlarına ek `regions`: `schema`, `manifest`, `scale`, `numbering`, `instances[]`
+(`name, path, meshDir, transform, nCells, nFaces, nInternalFaces, nPoints, nPointsShared, cellOffset, pointOffset,
+faceBlockStart, nParts, partOffset`), `interfaces[]` (`id, a, b, nFaces, nPointPairsNotBitIdentical, maxPointDistRel`),
+`warnings`. `partStats` bölgeli sayımlardır (`nComponents` örnek içi bölümleme istatistiğinden).
+- **Doğrulama:** `bash tests/decomp_regions_testi.sh [--catal <polyMesh>]` (`tests/decomp_regions_test_main.cpp`,
+  üreteç/birleştirici `tests/bolge_uret.py`).

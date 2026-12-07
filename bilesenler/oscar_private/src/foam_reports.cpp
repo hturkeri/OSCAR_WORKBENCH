@@ -12,6 +12,7 @@
 
 #include "foam_output.hpp"
 #include "output.hpp"
+#include "parctx.hpp"
 
 namespace oscar {
 
@@ -85,6 +86,13 @@ std::string timeCell(int it) {
     return t;
 }
 
+// İP-8b7a: bir raporun yerel kısmi vektörü (tek gReduce ile global): 9 toplam + 3 min + 3 max.
+// Yüzey/hacim: sArea = alan | hacim, sW = Σφ | Σρ V, sN = öğe sayısı, sAcc = Σ(değer·ağırlık) (3 bileşen),
+// sAccA = Σ(değer·A) (kütle ağırlıklı ortalamanın akı~0 yedeği); sMin/sMax = bileşen min/max.
+// Kuvvet: sAcc.. = toplam (0..2), basınç (3..5), viskoz (6..8) bileşenleri.
+constexpr int kSlots = 15;
+enum Slot { sArea = 0, sW = 1, sN = 2, sAcc = 3, sAccA = 6, sMin = 9, sMax = 12 };
+
 // skaler ya da vektör değer
 struct Val {
     double v[3] = {0, 0, 0};
@@ -132,49 +140,83 @@ void bindReports(CaseSpec& cs, const Mesh& m, std::vector<std::string>& warnings
 }
 
 ReportWriter::ReportWriter(const Solver& s, const CaseSpec& cs) : s_(s), cs_(cs) {
+    par_ = s.parContext();
+    lead_ = !par_ || par_->master();
+    const bool dist = par_ && par_->parallel();
     dir_ = reportsRoot(cs) + "/postProcessing";
     const Mesh& m = s.mesh();
+    // yerel başlık büyüklükleri (rapor başına 2: öğe sayısı, alan | hacim); yalnız yüzey/hacim raporları
+    std::vector<double> hv;
+    for (const ReportSpec& r : cs.reports) {
+        double cnt = 0, meas = 0;
+        if (r.kind == "surface") {
+            const Patch& pt = m.patches[size_t(m.patchIndex(r.patches[0]))];
+            scalar area = 0;
+            for (label f = pt.start; f < pt.start + pt.size; ++f) area += m.magSf[f];
+            cnt = double(pt.size);
+            meas = area;
+        } else if (r.kind == "volume") {
+            scalar vol = 0;
+            for (label c = 0; c < m.nCells; ++c) vol += m.V[size_t(c)];
+            cnt = double(m.nCells);
+            meas = vol;
+        }
+        hv.push_back(cnt);
+        hv.push_back(meas);
+    }
+    if (dist && !hv.empty()) par_->gSum(hv);   // TOPLU: global Faces/Cells/Area/Volume
+    std::string openErr;
+    size_t ri = 0;
     for (const ReportSpec& r : cs.reports) {
         auto it = std::make_unique<Item>();
         it->spec = r;
         it->op = opOf(r);
         for (const std::string& p : r.patches) it->patches.push_back(m.patchIndex(p));
         it->ncomp = (r.field == "U" && it->op != Op::Uniformity) || it->op == Op::Force ? 3 : 1;
-        const std::string d = dir_ + "/" + r.name + "/0";
-        ensureDir(d);
-        const char* fname = r.kind == "force" ? "force.dat" : (r.kind == "volume" ? "volFieldValue.dat" : "surfaceFieldValue.dat");
-        const std::string file = d + "/" + fname;
-        it->out.open(file, std::ios::out | std::ios::trunc | std::ios::binary);
-        if (!it->out) throw Error("rapor dosyası açılamadı: " + file);
-        std::string h;
-        if (r.kind == "surface") {
-            const Patch& pt = m.patches[size_t(it->patches[0])];
-            scalar area = 0;
-            for (label f = pt.start; f < pt.start + pt.size; ++f) area += m.magSf[f];
-            h += "# Region type : patch " + pt.name + "\n";
-            h += headerLine("Faces", std::to_string(pt.size));
-            h += headerLine("Area", num(area));
-            h += headerLine("Scale factor", num(1.0));
-        } else if (r.kind == "volume") {
-            scalar vol = 0;
-            for (label c = 0; c < m.nCells; ++c) vol += m.V[size_t(c)];
-            h += "# Region type : all\n";
-            h += headerLine("Cells", std::to_string(m.nCells));
-            h += headerLine("Volume", num(vol));
-            h += headerLine("Scale factor", num(1.0));
-        } else {
-            std::string pl;
-            for (const std::string& p : r.patches) pl += (pl.empty() ? "" : " ") + p;
-            h += "# Force\n";
-            h += headerLine("CofR", vec(Vec3()));
-            h += headerLine("Patches", "(" + pl + ")");
-            h += "#\n";
+        const double gCnt = hv[2 * ri], gMeas = hv[2 * ri + 1];
+        ++ri;
+        if (lead_ && openErr.empty()) {
+            const std::string d = dir_ + "/" + r.name + "/0";
+            ensureDir(d);
+            const char* fname = r.kind == "force" ? "force.dat" : (r.kind == "volume" ? "volFieldValue.dat" : "surfaceFieldValue.dat");
+            const std::string file = d + "/" + fname;
+            it->out.open(file, std::ios::out | std::ios::trunc | std::ios::binary);
+            if (!it->out) {
+                openErr = "rapor dosyası açılamadı: " + file;
+            } else {
+                std::string h;
+                if (r.kind == "surface") {
+                    const Patch& pt = m.patches[size_t(it->patches[0])];
+                    h += "# Region type : patch " + pt.name + "\n";
+                    h += headerLine("Faces", std::to_string((long long)gCnt));
+                    h += headerLine("Area", num(gMeas));
+                    h += headerLine("Scale factor", num(1.0));
+                } else if (r.kind == "volume") {
+                    h += "# Region type : all\n";
+                    h += headerLine("Cells", std::to_string((long long)gCnt));
+                    h += headerLine("Volume", num(gMeas));
+                    h += headerLine("Scale factor", num(1.0));
+                } else {
+                    std::string pl;
+                    for (const std::string& p : r.patches) pl += (pl.empty() ? "" : " ") + p;
+                    h += "# Force\n";
+                    h += headerLine("CofR", vec(Vec3()));
+                    h += headerLine("Patches", "(" + pl + ")");
+                    h += "#\n";
+                }
+                h += "# Time          \t" + columnOf(it->op, r.field) + "\n";
+                it->out << h;
+                it->out.flush();
+                if (!it->out) openErr = "rapor dosyası yazılamadı: " + file;
+            }
         }
-        h += "# Time          \t" + columnOf(it->op, r.field) + "\n";
-        it->out << h;
-        it->out.flush();
-        if (!it->out) throw Error("rapor dosyası yazılamadı: " + file);
         items_.push_back(std::move(it));
+    }
+    if (dist) {   // rank 0'daki G/Ç hatası TÜM rank'larda Error olsun (kilitlenme yok)
+        const bool bad = par_->gMax(openErr.empty() ? 0.0 : 1.0) > 0.5;
+        if (bad) throw Error(openErr.empty() ? std::string("rapor dosyası açılamadı (rank 0)") : openErr);
+    } else if (!openErr.empty()) {
+        throw Error(openErr);
     }
 }
 
@@ -187,6 +229,7 @@ void ReportWriter::write(int iteration) {
     const bool absP = cs_.foam.absolutePressure;
     const scalar pSc = absP ? 1.0 : 1.0 / rho, pAdd = absP ? cs_.foam.operatingPressure : 0.0;
     const scalar phiSc = absP ? 1.0 : 1.0 / rho;
+    const bool dist = par_ && par_->parallel();
 
     auto faceVal = [&](const std::string& f, label face) {
         const size_t b = size_t(face - nI);
@@ -216,54 +259,146 @@ void ReportWriter::write(int iteration) {
         }
         return v;
     };
+    // uniformity-index için yüz skaleri (vektörde yüz normali bileşeni)
+    auto uniVal = [&](const std::string& fld, label f) {
+        Val v = faceVal(fld, f);
+        double sv = v.v[0];
+        if (v.n == 3) {
+            const Vec3 n = m.Sf[f] / std::max(m.magSf[f], VSMALL);
+            sv = v.v[0] * n.x + v.v[1] * n.y + v.v[2] * n.z;
+        }
+        return sv;
+    };
 
+    // ---- 1. geçiş: yerel kısmi vektörler (tüm rank'lar) --------------------------------------------------------
+    const size_t nIt = items_.size();
+    std::vector<double> buf(nIt * size_t(kSlots), 0.0);
+    std::vector<ReduceOp> ops(buf.size(), ReduceOp::Sum);
     std::vector<PatchReport> pr;
     bool havePr = false;
-    for (auto& itp : items_) {
-        Item& it = *itp;
+    for (size_t k = 0; k < nIt; ++k) {
+        Item& it = *items_[k];
+        double* p = &buf[k * size_t(kSlots)];
+        for (int i = 0; i < 3; ++i) {
+            ops[k * size_t(kSlots) + size_t(sMin + i)] = ReduceOp::Min;
+            ops[k * size_t(kSlots) + size_t(sMax + i)] = ReduceOp::Max;
+            p[sMin + i] = GREAT;
+            p[sMax + i] = -GREAT;
+        }
         const std::string& fld = it.spec.field;
-        std::string line = timeCell(iteration);
         if (it.op == Op::Force) {
-            if (!havePr) { pr = s_.reports(); havePr = true; }
+            if (!havePr) { pr = s_.reports(); havePr = true; }   // yerel kısmi (rank'ın kendi yüzleri)
             Vec3 tot, fp, fv;
             for (int pi : it.patches) {
                 tot += pr[size_t(pi)].force;
                 fp += pr[size_t(pi)].forcePressure;
                 fv += pr[size_t(pi)].forceViscous;
             }
-            line += "\t" + vec(tot) + "\t" + vec(fp) + "\t" + vec(fv);
+            p[0] = tot.x; p[1] = tot.y; p[2] = tot.z;
+            p[3] = fp.x; p[4] = fp.y; p[5] = fp.z;
+            p[6] = fv.x; p[7] = fv.y; p[8] = fv.z;
+            continue;
+        }
+        const int nc = it.ncomp;
+        double acc[3] = {0, 0, 0}, accA[3] = {0, 0, 0}, mn[3], mx[3];
+        for (int i = 0; i < 3; ++i) { mn[i] = GREAT; mx[i] = -GREAT; }
+        label nItems = 0;
+        double wsum = 0;
+        if (it.spec.kind == "surface") {
+            const Patch& pt = m.patches[size_t(it.patches[0])];
+            double area = 0, wphi = 0;
+            for (label f = pt.start; f < pt.start + pt.size; ++f) {
+                const scalar A = m.magSf[f];
+                area += A;
+                ++nItems;
+                if (it.op == Op::Area) continue;
+                Val v = faceVal(fld, f);
+                if (it.op == Op::Uniformity && v.n == 3) {   // vektör: yüz normali bileşeni
+                    const Vec3 n = m.Sf[f] / std::max(A, VSMALL);
+                    v.v[0] = v.v[0] * n.x + v.v[1] * n.y + v.v[2] * n.z;
+                    v.n = 1;
+                }
+                for (int i = 0; i < nc; ++i) {
+                    switch (it.op) {
+                        case Op::AreaAverage: case Op::Integral: case Op::Uniformity: acc[i] += v.v[i] * A; break;
+                        case Op::MassAverage: acc[i] += s_.phi[size_t(f)] * v.v[i]; accA[i] += v.v[i] * A; break;
+                        case Op::Sum: case Op::FacetAverage: acc[i] += v.v[i]; break;
+                        case Op::Min: mn[i] = std::min(mn[i], v.v[i]); break;
+                        case Op::Max: mx[i] = std::max(mx[i], v.v[i]); break;
+                        default: break;
+                    }
+                }
+                if (it.op == Op::MassAverage) wphi += s_.phi[size_t(f)];
+            }
+            p[sArea] = area;
+            p[sW] = wphi;
+        } else {   // hacim
+            double vol = 0;
+            for (size_t c = 0; c < size_t(m.nCells); ++c) {
+                const scalar V = m.V[c];
+                const Val v = cellVal(fld, c);
+                ++nItems;
+                for (int i = 0; i < nc; ++i) {
+                    switch (it.op) {
+                        case Op::VolAverage: case Op::VolIntegral: acc[i] += v.v[i] * V; break;
+                        case Op::VolMassAverage: acc[i] += rho * v.v[i] * V; break;
+                        case Op::VolMin: mn[i] = std::min(mn[i], v.v[i]); break;
+                        case Op::VolMax: mx[i] = std::max(mx[i], v.v[i]); break;
+                        default: break;
+                    }
+                }
+                vol += V;
+                wsum += rho * V;
+            }
+            p[sArea] = vol;
+            p[sW] = wsum;
+        }
+        p[sN] = double(nItems);
+        for (int i = 0; i < 3; ++i) {
+            p[sAcc + i] = acc[i];
+            p[sAccA + i] = accA[i];
+            p[sMin + i] = mn[i];
+            p[sMax + i] = mx[i];
+        }
+    }
+
+    // ---- 2. TEK toplu indirgeme (toplam + min + max); P=1 / par yok: kimlik ----------------------------------------
+    if (dist && nIt) par_->gReduce(buf, ops);
+
+    // ---- 3. uniformity-index ikinci geçiş: global ortalamadan sapma toplamı (tek gSum) -----------------------------------
+    std::vector<double> dev;
+    std::vector<size_t> uni;
+    for (size_t k = 0; k < nIt; ++k)
+        if (items_[k]->op == Op::Uniformity) uni.push_back(k);
+    for (size_t k : uni) {
+        Item& it = *items_[k];
+        const double* p = &buf[k * size_t(kSlots)];
+        const double area = p[sArea];
+        const double mean = area > 0 ? p[sAcc] / area : 0.0;
+        const Patch& pt = m.patches[size_t(it.patches[0])];
+        double d = 0;
+        for (label f = pt.start; f < pt.start + pt.size; ++f) d += std::fabs(uniVal(it.spec.field, f) - mean) * m.magSf[f];
+        dev.push_back(d);
+    }
+    if (dist && !dev.empty()) par_->gSum(dev);
+
+    if (!lead_) return;   // yalnız rank 0 yazar
+
+    // ---- 4. biçimlendirme ve yazma (rank 0 / seri) -----------------------------------------------------------------
+    size_t ui = 0;
+    for (size_t k = 0; k < nIt; ++k) {
+        Item& it = *items_[k];
+        const double* p = &buf[k * size_t(kSlots)];
+        std::string line = timeCell(iteration);
+        if (it.op == Op::Force) {
+            line += "\t" + vec(Vec3(p[0], p[1], p[2])) + "\t" + vec(Vec3(p[3], p[4], p[5])) + "\t" + vec(Vec3(p[6], p[7], p[8]));
         } else {
             const int nc = it.ncomp;
-            double acc[3] = {0, 0, 0}, wsum = 0, mn[3], mx[3];
-            for (int i = 0; i < 3; ++i) { mn[i] = GREAT; mx[i] = -GREAT; }
-            label nItems = 0;
+            const label nItems = label(p[sN]);
+            const double *acc = p + sAcc, *accA = p + sAccA, *mn = p + sMin, *mx = p + sMax;
+            double res[3] = {0, 0, 0};
             if (it.spec.kind == "surface") {
-                const Patch& pt = m.patches[size_t(it.patches[0])];
-                double area = 0, wphi = 0, accA[3] = {0, 0, 0};
-                for (label f = pt.start; f < pt.start + pt.size; ++f) {
-                    const scalar A = m.magSf[f];
-                    area += A;
-                    ++nItems;
-                    if (it.op == Op::Area) continue;
-                    Val v = faceVal(fld, f);
-                    if (it.op == Op::Uniformity && v.n == 3) {   // vektör: yüz normali bileşeni
-                        const Vec3 n = m.Sf[f] / std::max(A, VSMALL);
-                        v.v[0] = v.v[0] * n.x + v.v[1] * n.y + v.v[2] * n.z;
-                        v.n = 1;
-                    }
-                    for (int i = 0; i < nc; ++i) {
-                        switch (it.op) {
-                            case Op::AreaAverage: case Op::Integral: case Op::Uniformity: acc[i] += v.v[i] * A; break;
-                            case Op::MassAverage: acc[i] += s_.phi[size_t(f)] * v.v[i]; accA[i] += v.v[i] * A; break;
-                            case Op::Sum: case Op::FacetAverage: acc[i] += v.v[i]; break;
-                            case Op::Min: mn[i] = std::min(mn[i], v.v[i]); break;
-                            case Op::Max: mx[i] = std::max(mx[i], v.v[i]); break;
-                            default: break;
-                        }
-                    }
-                    if (it.op == Op::MassAverage) wphi += s_.phi[size_t(f)];
-                }
-                double res[3] = {0, 0, 0};
+                const double area = p[sArea], wphi = p[sW];
                 for (int i = 0; i < nc; ++i) {
                     switch (it.op) {
                         case Op::AreaAverage: res[i] = area > 0 ? acc[i] / area : 0.0; break;
@@ -281,39 +416,10 @@ void ReportWriter::write(int iteration) {
                     res[0] = area;
                 } else if (it.op == Op::Uniformity) {   // γ = 1 - Σ|φ-φ̄|A / (2 |φ̄| ΣA),  φ̄ alan ortalaması
                     const double mean = area > 0 ? acc[0] / area : 0.0;
-                    double dev = 0;
-                    for (label f = pt.start; f < pt.start + pt.size; ++f) {
-                        Val v = faceVal(fld, f);
-                        double sv = v.v[0];
-                        if (v.n == 3) {
-                            const Vec3 n = m.Sf[f] / std::max(m.magSf[f], VSMALL);
-                            sv = v.v[0] * n.x + v.v[1] * n.y + v.v[2] * n.z;
-                        }
-                        dev += std::fabs(sv - mean) * m.magSf[f];
-                    }
-                    res[0] = 1.0 - dev / (2.0 * std::fabs(mean * area) + 1e-300);
+                    res[0] = 1.0 - dev[ui++] / (2.0 * std::fabs(mean * area) + 1e-300);
                 }
-                if (nc == 3) line += "\t" + vec(Vec3(res[0], res[1], res[2]));
-                else line += "\t" + num(res[0]);
             } else {   // hacim
-                double vol = 0;
-                for (size_t c = 0; c < size_t(m.nCells); ++c) {
-                    const scalar V = m.V[c];
-                    const Val v = cellVal(fld, c);
-                    ++nItems;
-                    for (int i = 0; i < nc; ++i) {
-                        switch (it.op) {
-                            case Op::VolAverage: case Op::VolIntegral: acc[i] += v.v[i] * V; break;
-                            case Op::VolMassAverage: acc[i] += rho * v.v[i] * V; break;
-                            case Op::VolMin: mn[i] = std::min(mn[i], v.v[i]); break;
-                            case Op::VolMax: mx[i] = std::max(mx[i], v.v[i]); break;
-                            default: break;
-                        }
-                    }
-                    vol += V;
-                    wsum += rho * V;
-                }
-                double res[3] = {0, 0, 0};
+                const double vol = p[sArea], wsum = p[sW];
                 for (int i = 0; i < nc; ++i) {
                     switch (it.op) {
                         case Op::VolAverage: res[i] = vol > 0 ? acc[i] / vol : 0.0; break;
@@ -324,9 +430,9 @@ void ReportWriter::write(int iteration) {
                         default: break;
                     }
                 }
-                if (nc == 3) line += "\t" + vec(Vec3(res[0], res[1], res[2]));
-                else line += "\t" + num(res[0]);
             }
+            if (nc == 3) line += "\t" + vec(Vec3(res[0], res[1], res[2]));
+            else line += "\t" + num(res[0]);
         }
         line += "\n";
         it.out << line;

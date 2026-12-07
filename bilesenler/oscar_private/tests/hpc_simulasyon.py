@@ -3,7 +3,7 @@
 Gerçek oscar_private ikilisini Slurm/PBS ortam değişkenleriyle (SLURM_PROCID, SLURM_NTASKS, SLURM_JOB_NODELIST,
 PBS_NODEFILE, PBS_VNODENUM) YEREL süreçler olarak başlatır; gerçek srun/sbatch gerekmez.
 Kullanım: python3 tests/hpc_simulasyon.py <oscar_private ikilisi> [çalışma dizini]
-Denetimler: --comm-check (4 rank, Slurm ve PBS), serial çözümle bit düzeyinde aynı summary.json, yanlış/eksik sır,
+Denetimler: --comm-check (4 rank, Slurm ve PBS), İP-8b7 dağıtık çözüm (--decompose + TCP; seriyle K2, --np ile BİT), yanlış/eksik sır,
 rank sayısı uyuşmazlığı, rank 0 hatasının tüm rank'lara yayılması.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -69,30 +69,58 @@ def main():
     res = run_all(procs)
     check(all(c == 0 for c, _, _ in res) and 'COMM-CHECK TAMAM: 4 rank' in res[0][1], 'PBS 4 rank comm-check tamam')
 
-    print('== H3: seri çözücü ile bit düzeyinde aynı summary.json (Slurm benzetimi, 4 rank)')
+    print('== H3: dağıtık çözüm (İP-8b7): --decompose 4 -> Slurm benzetimi 4 rank TCP; summary seriyle K2 (1e-4), --np 4 ile BİT aynı')
     cases = os.path.join(OP, 'tests', 'cases')
+    def load(d, name):
+        for root, _, files in os.walk(d):
+            if 'summary.json' in files: return json.load(open(os.path.join(root, 'summary.json')))
+        return None
+    def nums(x, pre=''):
+        if isinstance(x, dict):
+            out = {}
+            for k, v in x.items():
+                if k not in ('elapsed_s', 'residuals', 'files'): out.update(nums(v, pre + '.' + k))
+            return out
+        if isinstance(x, list):
+            out = {}
+            for i, v in enumerate(x): out.update(nums(v, pre + '[%d]' % i))
+            return out
+        return {pre: x}
+    def strip(x):
+        if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if k not in ('elapsed_s', 'files')}
+        if isinstance(x, list): return [strip(v) for v in x]
+        return x
     for name in ('poiseuille', 'conduction'):
         dirs = {}
-        for tag in ('seri', 'tcp'):
+        for tag in ('seri', 'tcp', 'np', 'yok'):
             d = os.path.join(work, tag + '_' + name); shutil.rmtree(d, ignore_errors=True); shutil.copytree(cases, d)
             dirs[tag] = d
-        s = subprocess.run([exe, os.path.join(dirs['seri'], name + '.json')], capture_output=True, text=True)
-        procs = [spawn(exe, [os.path.join(dirs['tcp'], name + '.json'), '--comm', 'tcp', '--secret-file', secret, '--port', str(port + 2)], slurm_env(r, P), work) for r in range(P)]
+        cj = lambda t: os.path.join(dirs[t], name + '.json')
+        s = subprocess.run([exe, cj('seri')], capture_output=True, text=True)
+        n = subprocess.run([exe, cj('np'), '--np', str(P)], capture_output=True, text=True)
+        dc = subprocess.run([exe, cj('tcp'), '--decompose', str(P)], capture_output=True, text=True)
+        procs = [spawn(exe, [cj('tcp'), '--comm', 'tcp', '--secret-file', secret, '--port', str(port + 2)], slurm_env(r, P), work) for r in range(P)]
+        res = run_all(procs, 300)
+        a, b, c = load(dirs['seri'], name), load(dirs['tcp'], name), load(dirs['np'], name)
+        ok = s.returncode == 0 and n.returncode == 0 and dc.returncode == 0 and all(x == 0 for x, _, _ in res) and None not in (a, b, c)
+        worst = float('inf')
+        if ok:   # ölçek kuralı tests/surucu_kontrol.py ile aynı (yama anahtarı başına maks |değer|; dengesizlik giriş debisine göre)
+            sys.path.insert(0, os.path.join(OP, 'tests'))
+            sys.dont_write_bytecode = True
+            import surucu_kontrol as SK
+            fa = {x[0]: x for x in SK.flat_summary(a)}
+            fb = {x[0]: x for x in SK.flat_summary(b)}
+            worst = 0.0 if set(fa) == set(fb) else float('inf')
+            for key, (_, x, sc) in fa.items():
+                if key in fb and x != fb[key][1]:
+                    worst = max(worst, abs(x - fb[key][1]) / max(sc, 1e-300))
+        check(ok and worst <= 1e-4, '%s: --decompose %d + 4 rank TCP çıkış 0; summary seriyle bağıl fark %.2e <= 1e-4 (surucu_kontrol ölçek kuralı)' % (name, P, worst))
+        check(ok and strip(b) == strip(c), '%s: TCP summary.json --np %d ile BİT aynı (elapsed_s, files hariç)' % (name, P))
+        check('UYARI: çözücü henüz SERİ' not in res[0][1] and res[0][1].count('Bitti:') == 1, '%s: rank 0 dağıtık çözüm satırları (bir kez)' % name)
+        procs = [spawn(exe, [cj('yok'), '--comm', 'tcp', '--secret-file', secret, '--port', str(port + 5)], slurm_env(r, P), work) for r in range(P)]
         res = run_all(procs, 120)
-        def load(d):
-            cj = json.load(open(os.path.join(d, name + '.json')))
-            od = os.path.join(d, cj.get('output', {}).get('dir', 'out')) if isinstance(cj.get('output'), dict) else d
-            for root, _, files in os.walk(d):
-                if 'summary.json' in files: return json.load(open(os.path.join(root, 'summary.json')))
-            return None
-        a, b = load(dirs['seri']), load(dirs['tcp'])
-        def strip(x):
-            if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if k != 'elapsed_s'}
-            if isinstance(x, list): return [strip(v) for v in x]
-            return x
-        check(s.returncode == 0 and all(c == 0 for c, _, _ in res) and a is not None and strip(a) == strip(b),
-              '%s: 4 rank TCP kipinde çıkış 0 ve summary.json seri ile aynı (elapsed_s hariç)' % name)
-        check('SERİ' in res[0][1], '%s: rank 0 seri çözücü uyarısı bastı' % name)
+        check(all(x == 1 for x, _, _ in res) and 'HATA: küme kipi' in res[0][1],
+              '%s: --decompose yapılmadan küme kipi -> açık HATA, tüm rank\'lar çıkış 1: %s' % (name, [x for x, _, _ in res]))
 
     print('== H4: hata durumları')
     procs = [spawn(exe, ['--comm', 'tcp', '--comm-check', '--secret-file', (secret2 if r == 2 else secret), '--port', str(port + 3), '--connect-timeout', '6'], slurm_env(r, P), work) for r in range(P)]
@@ -106,7 +134,7 @@ def main():
     # rank 0 hatası: var olmayan vaka -> rank 0 kod 1; diğerleri iptal (5) ya da 0 değil
     procs = [spawn(exe, [os.path.join(work, 'yok.json'), '--comm', 'tcp', '--secret-file', secret, '--port', str(port + 4)], slurm_env(r, 3), work) for r in range(3)]
     res = run_all(procs)
-    check(res[0][0] == 1 and all(c != 0 for c, _, _ in res), 'rank 0 hatası (vaka yok) çıkış kodu 1, tüm rank\'lar başarısız çıkar: %s' % [c for c, _, _ in res])
+    check(res[0][0] == 1 and all(c != 0 for c, _, _ in res), 'vaka yok: rank 0 çıkış kodu 1, tüm rank\'lar başarısız çıkar: %s' % [c for c, _, _ in res])
     # eski kullanım bozulmadı
     s = subprocess.run([exe, '--version'], capture_output=True, text=True); check(s.returncode == 0 and 'OSCAR Private' in s.stdout, '--version çalışır')
     print('SONUÇ:', 'BAŞARILI' if fails == 0 else '%d HATA' % fails)

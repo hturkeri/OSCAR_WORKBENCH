@@ -2,8 +2,8 @@
 """OSCAR Private — İP-8p test koşucusu (yalnız Python std).
 
 Kullanım: python3 tests/par_calistir.py [--catal <polyMesh>] [--build <dizin>] [--tsan] [--parts 2,3,4,8]
-  * par_test'i -O2 -Wall -Wextra ile derler (0 uyarı şart), comm+kutu+çatal testlerini koşar.
-  * --tsan: ayrıca -fsanitize=thread ile derleyip comm+kutu (+ çatal 4,8) testlerini ASLR kapalı koşar.
+  * par_test'i -O2 -Wall -Wextra ile derler (0 uyarı şart), comm+ağaç(İP-8k1, P=1..512)+kutu+çatal testlerini koşar.
+  * --tsan: ayrıca -fsanitize=thread ile derleyip comm+ağaç(P<=64)+kutu (+ çatal 4,8) testlerini ASLR kapalı koşar.
 Çıktılar OP/ DIŞINA (varsayılan $HOME/op_build_ip8p) yazılır.
 """
 import argparse, os, platform, subprocess, sys
@@ -41,7 +41,7 @@ def main():
     os.makedirs(bd, exist_ok=True)
     exe = os.path.join(bd, 'par_test')
     build(exe, ['-O2'])
-    only = 'comm,box' + (',catal' if a.catal else '')
+    only = 'comm,tree,box' + (',catal' if a.catal else '')
     args = [exe, '--only', only, '--parts', a.parts, '--json', os.path.join(bd, 'par_sonuc.json')]
     if a.catal:
         args += ['--catal', a.catal]
@@ -51,7 +51,7 @@ def main():
         build(tex, ['-O1', '-g', '-fsanitize=thread'])
         env = dict(os.environ, TSAN_OPTIONS='halt_on_error=1')
         pre = ['setarch', platform.machine(), '-R']   # GCC 11 TSan + yüksek mmap_rnd_bits: ASLR kapalı koş
-        rc |= subprocess.run(pre + [tex, '--only', 'comm,box'], env=env).returncode
+        rc |= subprocess.run(pre + [tex, '--only', 'comm,tree,box', '--tree-max', '64'], env=env).returncode
         if a.catal:
             rc |= subprocess.run(pre + [tex, '--only', 'catal', '--parts', '4,8', '--catal', a.catal], env=env).returncode
     print('GENEL:', 'BAŞARILI' if rc == 0 else 'BAŞARISIZ')

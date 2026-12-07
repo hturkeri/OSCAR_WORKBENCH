@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "comm.hpp"
 #include "decomp.hpp"
@@ -49,11 +50,15 @@ void LduMatrix::sendInterfaces(const std::vector<scalar>& x) const {
 void LduMatrix::recvAddInterfaces(std::vector<scalar>& y) const {
     if (!comm_) return;
     for (const auto& itf : interfaces) {
-        std::vector<scalar> nb = comm_->recvVec<scalar>(itf.nbrRank, haloTag_);
-        if (nb.size() != itf.faceCells.size())
+        // recv() tek ayırma yapar; veri yeniden kullanılan recvBuf_'a kopyalanır (her çağrıda ikinci vector ayrılmaz)
+        const std::vector<char> raw = comm_->recv(itf.nbrRank, haloTag_);
+        const size_t m = itf.faceCells.size();
+        if (raw.size() != m * sizeof(scalar))
             throw Error("LduMatrix: arayüz boyutu uyuşmuyor (rank " + std::to_string(comm_->rank()) + " <- " +
                         std::to_string(itf.nbrRank) + ")");
-        for (size_t k = 0; k < nb.size(); ++k) y[size_t(itf.faceCells[k])] += itf.coeffs[k] * nb[k];
+        recvBuf_.resize(m);
+        if (m) std::memcpy(recvBuf_.data(), raw.data(), raw.size());
+        for (size_t k = 0; k < m; ++k) y[size_t(itf.faceCells[k])] += itf.coeffs[k] * recvBuf_[k];
     }
 }
 
@@ -65,10 +70,13 @@ void LduMatrix::exchangeInterfaces(const std::vector<scalar>& x, std::vector<std
     }
     sendInterfaces(x);
     for (size_t i = 0; i < interfaces.size(); ++i) {
-        nbr[i] = comm_->recvVec<scalar>(interfaces[i].nbrRank, haloTag_);
-        if (nbr[i].size() != interfaces[i].faceCells.size())
+        const std::vector<char> raw = comm_->recv(interfaces[i].nbrRank, haloTag_);
+        const size_t m = interfaces[i].faceCells.size();
+        if (raw.size() != m * sizeof(scalar))
             throw Error("LduMatrix: arayüz boyutu uyuşmuyor (rank " + std::to_string(comm_->rank()) + " <- " +
                         std::to_string(interfaces[i].nbrRank) + ")");
+        nbr[i].resize(m);   // çağıranın tamponu: kapasite korunur (GS taramaları arasında yeniden ayırma yok)
+        if (m) std::memcpy(nbr[i].data(), raw.data(), raw.size());
     }
 }
 
@@ -132,6 +140,46 @@ scalar LduMatrix::normFactor(const std::vector<scalar>& x, const std::vector<sca
     scalar s = 0;
     for (label c = 0; c < n; ++c) s += std::fabs(Ax[c] - Aref[c]) + std::fabs(b[c] - Aref[c]);
     return gSum(s) + 1e-20;
+}
+
+// normFactor(x,b) + residual(x,b,r) + ilk kalıntı normu BİRLEŞİK: normFactor'ın sonundaki Amul(x) sonucu r'ye
+// yeniden kullanılır (ikinci Amul/halo yok) ve ||r||_1 ile normFactor toplamı AYNI allreduce'ta indirgenir.
+// Her skaler için yerel toplama sırası ve ağaç sırası normFactor()/residual()/gSum() ile aynıdır -> bitler aynı.
+// Toplu işlemdir (tüm rank'lar aynı sırada çağırmalı). res0 = ||r||_1 / norm.
+scalar LduMatrix::startResidual(const std::vector<scalar>& x, const std::vector<scalar>& b, std::vector<scalar>& r,
+                                scalar& res0) const {
+    const label n = a_.nCells;
+    scalar xRef = 0;
+    for (label c = 0; c < n; ++c) xRef += x[c];
+    scalar nTot = scalar(std::max<label>(1, n));
+    if (comm_) {   // global ortalama
+        redBuf_.resize(2);
+        redBuf_[0] = xRef;
+        redBuf_[1] = scalar(n);
+        comm_->allreduceSum(redBuf_);
+        xRef = redBuf_[0];
+        nTot = std::max<scalar>(1.0, redBuf_[1]);
+    }
+    xRef /= nTot;
+    std::vector<scalar> ArefV(static_cast<size_t>(n), xRef), Aref;
+    Amul(x, r);   // r = A x (geçici)
+    Amul(ArefV, Aref);
+    scalar s = 0;
+    for (label c = 0; c < n; ++c) s += std::fabs(r[c] - Aref[c]) + std::fabs(b[c] - Aref[c]);
+    for (size_t c = 0; c < r.size(); ++c) r[c] = b[c] - r[c];
+    scalar rs = 0;
+    for (scalar v : r) rs += std::fabs(v);
+    if (comm_) {
+        redBuf_.resize(2);
+        redBuf_[0] = s;
+        redBuf_[1] = rs;
+        comm_->allreduceSum(redBuf_);
+        s = redBuf_[0];
+        rs = redBuf_[1];
+    }
+    const scalar norm = s + 1e-20;
+    res0 = rs / norm;
+    return norm;
 }
 
 static scalar sumMag(const std::vector<scalar>& v) {
@@ -199,9 +247,9 @@ SolveStats LduMatrix::pcg(std::vector<scalar>& x, const std::vector<scalar>& b, 
     SolveStats st;
     const size_t n = size_t(a_.nCells);
     std::vector<scalar> r(n), w(n), p(n, 0.0), q(n), rD;
-    scalar norm = normFactor(x, b);
-    residual(x, b, r);
-    st.initialResidual = st.finalResidual = gSum(sumMag(r)) / norm;
+    scalar res0 = 0;
+    const scalar norm = startResidual(x, b, r, res0);
+    st.initialResidual = st.finalResidual = res0;
     if (st.initialResidual < c.tolerance) return st;
     dicFactor(rD);
     const bool fused = comm_ != nullptr;
@@ -214,12 +262,14 @@ SolveStats LduMatrix::pcg(std::vector<scalar>& x, const std::vector<scalar>& b, 
         dicPrecond(rD, r, w);
         scalar wArA = dotp(w, r);
         if (fused) {
-            std::vector<scalar> red{wArA, pending ? sumMag(r) : 0.0};
-            comm_->allreduceSum(red);
-            wArA = red[0];
+            redBuf_.resize(2);
+            redBuf_[0] = wArA;
+            redBuf_[1] = pending ? sumMag(r) : 0.0;
+            comm_->allreduceSum(redBuf_);
+            wArA = redBuf_[0];
             if (pending) {
                 pending = false;
-                st.finalResidual = red[1] / norm;
+                st.finalResidual = redBuf_[1] / norm;
                 if (converged()) break;
             }
         }
@@ -254,9 +304,9 @@ SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>
     SolveStats st;
     const size_t n = size_t(a_.nCells);
     std::vector<scalar> r(n), r0(n), p(n, 0.0), v(n, 0.0), y(n), s(n), z(n), t(n), rD;
-    scalar norm = normFactor(x, b);
-    residual(x, b, r);
-    st.initialResidual = st.finalResidual = gSum(sumMag(r)) / norm;
+    scalar res0 = 0;
+    const scalar norm = startResidual(x, b, r, res0);
+    st.initialResidual = st.finalResidual = res0;
     if (st.initialResidual < c.tolerance) return st;
     diluFactor(rD);
     r0 = r;
@@ -267,12 +317,14 @@ SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>
     for (int it = 0; it < c.maxIter; ++it) {
         scalar rhoNew = dotp(r0, r);
         if (fused) {
-            std::vector<scalar> red{rhoNew, pending ? sumMag(r) : 0.0};
-            comm_->allreduceSum(red);
-            rhoNew = red[0];
+            redBuf_.resize(2);
+            redBuf_[0] = rhoNew;
+            redBuf_[1] = pending ? sumMag(r) : 0.0;
+            comm_->allreduceSum(redBuf_);
+            rhoNew = redBuf_[0];
             if (pending) {
                 pending = false;
-                st.finalResidual = red[1] / norm;
+                st.finalResidual = redBuf_[1] / norm;
                 if (converged(st.finalResidual)) break;
                 if (omega == 0.0) break;
             }
@@ -296,15 +348,18 @@ SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>
             // s-kalıntı denetimi t = A M⁻¹ s ile aynı indirgemede (son yinelemede bir önkoşul+Amul boşa gider)
             diluPrecond(rD, s, z);
             Amul(z, t);
-            std::vector<scalar> red{sumMag(s), dotp(t, t), dotp(t, s)};
-            comm_->allreduceSum(red);
-            sres = red[0] / norm;
+            redBuf_.resize(3);
+            redBuf_[0] = sumMag(s);
+            redBuf_[1] = dotp(t, t);
+            redBuf_[2] = dotp(t, s);
+            comm_->allreduceSum(redBuf_);
+            sres = redBuf_[0] / norm;
             if (converged(sres)) {
                 for (size_t i = 0; i < n; ++i) x[i] += alpha * y[i];
                 st.finalResidual = sres;
                 break;
             }
-            omega = red[1] > 1e-300 ? red[2] / red[1] : 0.0;
+            omega = redBuf_[1] > 1e-300 ? redBuf_[2] / redBuf_[1] : 0.0;
         } else {
             sres = sumMag(s) / norm;
             if (converged(sres)) {
@@ -350,9 +405,9 @@ SolveStats LduMatrix::gaussSeidel(std::vector<scalar>& x, const std::vector<scal
         nb[size_t(fill[u[f]])] = l[f]; cf[size_t(fill[u[f]]++)] = lower[f];
     }
     std::vector<scalar> r(static_cast<size_t>(n));
-    scalar norm = normFactor(x, b);
-    residual(x, b, r);
-    st.initialResidual = st.finalResidual = gSum(sumMag(r)) / norm;
+    scalar res0 = 0;
+    const scalar norm = startResidual(x, b, r, res0);
+    st.initialResidual = st.finalResidual = res0;
     if (st.initialResidual < c.tolerance) return st;
     // paralel: arayüz komşu değerleri tarama başında alınır (rank'lar arası Jacobi), etkin sağ taraf bEff
     const std::vector<scalar>* rhs = &b;

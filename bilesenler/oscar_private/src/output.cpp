@@ -7,6 +7,8 @@
 #include <map>
 #include <sstream>
 
+#include "parctx.hpp"
+
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -68,6 +70,11 @@ void writeFile(const std::string& file, const std::string& xmlHead, const std::s
     o << "\n  </AppendedData>\n" << xmlTail;
 }
 
+// fiziksel sınır yüzü sonu: seride nFaces; paralelde (ParContext) işlemci yüzlerinden önceki son
+label physFaceEnd(const Solver& s) {
+    return s.parContext() ? s.parContext()->nPhysFaces() : s.mesh().nFaces();
+}
+
 bool isEmptyFace(const Solver& s, const CaseSpec& cs, label f) {
     const Mesh& m = s.mesh();
     label p = m.patchOfFace(f);
@@ -78,7 +85,7 @@ bool isEmptyFace(const Solver& s, const CaseSpec& cs, label f) {
 
 void writeVtu(const Solver& s, const CaseSpec& cs, const std::string& file) {
     const Mesh& m = s.mesh();
-    const label nC = m.nCells, nI = m.nInternalFaces(), nF = m.nFaces(), nP = label(m.points.size());
+    const label nC = m.nCells, nI = m.nInternalFaces(), nP = label(m.points.size());
     std::vector<std::int64_t> conn, offs, faces, faceOffs;
     std::vector<std::uint8_t> types(static_cast<size_t>(nC), 42);
     std::vector<label> mark(static_cast<size_t>(nP), -1);
@@ -114,7 +121,8 @@ void writeVtu(const Solver& s, const CaseSpec& cs, const std::string& file) {
             }
     std::vector<double> bw(static_cast<size_t>(nP), 0.0), bp(static_cast<size_t>(nP), 0.0), bT(static_cast<size_t>(nP), 0.0);
     std::vector<Vec3> bU(static_cast<size_t>(nP));
-    for (label f = nI; f < nF; ++f) {
+    const label nPhys = physFaceEnd(s);   // İP-8o1: işlemci yüzleri fiziksel sınır değildir
+    for (label f = nI; f < nPhys; ++f) {
         if (isEmptyFace(s, cs, f)) continue;
         const size_t bf = size_t(f - nI);
         for (label k = 0; k < m.faceSize(f); ++k) {
@@ -169,7 +177,7 @@ void writeVtu(const Solver& s, const CaseSpec& cs, const std::string& file) {
 
 void writeBoundaryVtp(const Solver& s, const CaseSpec& cs, const std::string& file) {
     const Mesh& m = s.mesh();
-    const label nI = m.nInternalFaces(), nF = m.nFaces();
+    const label nI = m.nInternalFaces(), nF = physFaceEnd(s);   // İP-8o1: işlemci yüzleri fiziksel sınır değildir
     std::vector<label> pmap(m.points.size(), -1);
     std::vector<Vec3> pts;
     std::vector<std::int64_t> conn, offs;
@@ -225,6 +233,117 @@ void writeBoundaryVtp(const Solver& s, const CaseSpec& cs, const std::string& fi
     writeFile(file, x.str(), "</VTKFile>\n", ap);
 }
 
+namespace {
+
+std::string pvtuText(const CaseSpec& cs, const std::vector<std::string>& pieces) {
+    std::ostringstream x;
+    auto arr = [&](const char* type, const char* name, int nc) {
+        x << "   <PDataArray type=\"" << type << "\" Name=\"" << name << "\"";
+        if (nc > 1) x << " NumberOfComponents=\"" << nc << "\"";
+        x << "/>\n";
+    };
+    x << "<?xml version=\"1.0\"?>\n<VTKFile type=\"PUnstructuredGrid\" version=\"1.0\" byte_order=\"LittleEndian\" "
+         "header_type=\"UInt64\">\n <PUnstructuredGrid GhostLevel=\"0\">\n  <PPointData Scalars=\"p\" Vectors=\"U\">\n";
+    arr("Float64", "p", 1);
+    arr("Float64", "U", 3);
+    if (cs.energy) arr("Float64", "T", 1);
+    x << "  </PPointData>\n  <PCellData Scalars=\"p\" Vectors=\"U\">\n";
+    arr("Float64", "p", 1);
+    arr("Float64", "U", 3);
+    arr("Float64", "magU", 1);
+    if (cs.energy) arr("Float64", "T", 1);
+    arr("Float64", "cellVolume", 1);
+    if (cs.turb.on()) {
+        arr("Float64", "k", 1);
+        arr("Float64", "omega", 1);
+        arr("Float64", "nut", 1);
+        arr("Float64", "wallDistance", 1);
+    }
+    arr("Float64", "massImbalance", 1);
+    x << "  </PCellData>\n  <PPoints>\n";
+    arr("Float64", "Points", 3);
+    x << "  </PPoints>\n";
+    for (const std::string& p : pieces) x << "  <Piece Source=\"" << p << "\"/>\n";
+    x << " </PUnstructuredGrid>\n</VTKFile>\n";
+    return x.str();
+}
+
+std::string pvtpText(const CaseSpec& cs, const std::vector<std::string>& pieces) {
+    std::ostringstream x;
+    auto arr = [&](const char* type, const char* name, int nc) {
+        x << "   <PDataArray type=\"" << type << "\" Name=\"" << name << "\"";
+        if (nc > 1) x << " NumberOfComponents=\"" << nc << "\"";
+        x << "/>\n";
+    };
+    x << "<?xml version=\"1.0\"?>\n<VTKFile type=\"PPolyData\" version=\"1.0\" byte_order=\"LittleEndian\" "
+         "header_type=\"UInt64\">\n <PPolyData GhostLevel=\"0\">\n  <PCellData Scalars=\"p\">\n";
+    arr("Int32", "patchId", 1);
+    arr("Float64", "p", 1);
+    arr("Float64", "U", 3);
+    arr("Float64", "wallShearStress", 3);
+    arr("Float64", "magWallShearStress", 1);
+    if (cs.turb.on()) arr("Float64", "yPlus", 1);
+    if (cs.energy) {
+        arr("Float64", "T", 1);
+        arr("Float64", "wallHeatFlux", 1);
+    }
+    x << "  </PCellData>\n  <PPoints>\n";
+    arr("Float64", "Points", 3);
+    x << "  </PPoints>\n";
+    for (const std::string& p : pieces) x << "  <Piece Source=\"" << p << "\"/>\n";
+    x << " </PPolyData>\n</VTKFile>\n";
+    return x.str();
+}
+
+void writeTextFile(const std::string& file, const std::string& t) {
+    std::ofstream o(file, std::ios::binary);
+    if (!o) throw Error("yazılamadı: " + file);
+    o << t;
+}
+
+}  // namespace
+
+void writeVtuParallel(const Solver& s, const CaseSpec& cs, const std::string& dir, bool boundary) {
+    ParContext* X = s.parContext();
+    if (!X || !X->parallel()) {
+        ensureDir(dir);
+        writeVtu(s, cs, dir + "/result.vtu");
+        if (boundary) writeBoundaryVtp(s, cs, dir + "/boundary.vtp");
+        return;
+    }
+    const int P = X->nRanks(), K = X->rank();
+    const Mesh& m = s.mesh();
+    label nb = 0;
+    for (label f = m.nInternalFaces(); f < X->nPhysFaces(); ++f)
+        if (!isEmptyFace(s, cs, f)) ++nb;
+    std::string err;
+    try {
+        ensureDir(dir);
+        if (m.nCells > 0) writeVtu(s, cs, dir + "/result_" + std::to_string(K) + ".vtu");
+        if (boundary && nb > 0) writeBoundaryVtp(s, cs, dir + "/boundary_" + std::to_string(K) + ".vtp");
+    } catch (const std::exception& e) {
+        err = e.what();
+    }
+    std::vector<scalar> cnt(size_t(2 * P), 0.0);
+    cnt[size_t(K)] = double(m.nCells);
+    cnt[size_t(P + K)] = double(nb);
+    cnt.push_back(err.empty() ? 0.0 : 1.0);
+    X->gSum(cnt);
+    if (cnt.back() > 0.5) {
+        if (!err.empty()) throw Error("VTU (rank " + std::to_string(K) + "): " + err);
+        throw Error("VTU: başka bir rank'ta yazım hatası");
+    }
+    if (X->master()) {
+        std::vector<std::string> pu, pp;
+        for (int r = 0; r < P; ++r) {
+            if (cnt[size_t(r)] > 0) pu.push_back("result_" + std::to_string(r) + ".vtu");
+            if (cnt[size_t(P + r)] > 0) pp.push_back("boundary_" + std::to_string(r) + ".vtp");
+        }
+        writeTextFile(dir + "/result.pvtu", pvtuText(cs, pu));
+        if (boundary && !pp.empty()) writeTextFile(dir + "/boundary.pvtp", pvtpText(cs, pp));
+    }
+}
+
 void writeHistory(const Solver& s, const std::string& file) {
     std::ofstream o(file, std::ios::binary);   // Windows'ta da yalnız "\n" (CRLF yok)
     if (!o) throw Error("yazılamadı: " + file);
@@ -249,9 +368,35 @@ void writeHistory(const Solver& s, const std::string& file) {
     }
 }
 
+// İP-8b7: seri giriş. Ağ istatistikleri ve yama raporları yerel ağ/Solver::reports()'tan (seride global); paralel sürücü
+// SummaryGlobals'ı kendisi (toplu) doldurup aşağıdaki aşırı yüklemeyi çağırır. Seride çıktı İP-8b7 öncesiyle bayt aynıdır.
 void writeSummary(const Solver& s, const CaseSpec& cs, const std::string& file, int status, double seconds,
                   const std::vector<std::string>& warnings) {
     const Mesh& m = s.mesh();
+    SummaryGlobals g;
+    MeshQuality q = m.quality();
+    g.cells = double(m.nCells);
+    g.faces = double(m.nFaces());
+    g.points = double(m.points.size());
+    g.volume = q.totalVolume;
+    g.maxNonOrthDeg = q.maxNonOrthDeg;
+    g.maxSkewness = q.maxSkewness;
+    g.minVolume = q.minVolume;
+    g.reports = s.reports();
+    if (cs.energy) {
+        scalar src = 0;
+        for (label c = 0; c < m.nCells; ++c) src += cs.heatSource * m.V[c];
+        g.heatSourceTotal = src;
+    }
+    if (cs.writeVtu) {
+        g.volumeFile = "result.vtu";
+        g.boundaryFile = "boundary.vtp";
+    }
+    writeSummary(s, cs, file, status, seconds, warnings, g);
+}
+
+void writeSummary(const Solver& s, const CaseSpec& cs, const std::string& file, int status, double seconds,
+                  const std::vector<std::string>& warnings, const SummaryGlobals& gl) {
     Json j = Json::object();
     j.set("schema", "oscar-private-result/1");
     j.set("solver", "OSCAR Private");
@@ -270,18 +415,17 @@ void writeSummary(const Solver& s, const CaseSpec& cs, const std::string& file, 
     }
     if (cs.energy) res.set("T", r.T);
     j.set("residuals", res);
-    MeshQuality q = m.quality();
     Json mj = Json::object();
-    mj.set("cells", double(m.nCells));
-    mj.set("faces", double(m.nFaces()));
-    mj.set("points", double(m.points.size()));
-    mj.set("volume", q.totalVolume);
-    mj.set("max_non_orthogonality_deg", q.maxNonOrthDeg);
-    mj.set("max_skewness", q.maxSkewness);
-    mj.set("min_volume", q.minVolume);
+    mj.set("cells", gl.cells);
+    mj.set("faces", gl.faces);
+    mj.set("points", gl.points);
+    mj.set("volume", gl.volume);
+    mj.set("max_non_orthogonality_deg", gl.maxNonOrthDeg);
+    mj.set("max_skewness", gl.maxSkewness);
+    mj.set("min_volume", gl.minVolume);
     j.set("mesh", mj);
 
-    auto reps = s.reports();
+    const std::vector<PatchReport>& reps = gl.reports;
     Json pa = Json::array();
     scalar inA = 0, inP = 0, outA = 0, outP = 0, netM = 0, netQ = 0, inMass = 0;
     for (size_t i = 0; i < reps.size(); ++i) {
@@ -328,8 +472,7 @@ void writeSummary(const Solver& s, const CaseSpec& cs, const std::string& file, 
         if (inA > 0 && outA > 0) g.set("pressure_drop", inP / inA - outP / outA);
     }
     if (cs.energy) {
-        scalar src = 0;
-        for (label c = 0; c < m.nCells; ++c) src += cs.heatSource * m.V[c];
+        const scalar src = gl.heatSourceTotal;
         g.set("heat_imbalance", netQ + src);
         g.set("heat_source_total", src);
     }
@@ -338,7 +481,8 @@ void writeSummary(const Solver& s, const CaseSpec& cs, const std::string& file, 
     for (auto& s2 : warnings) w.push(s2);
     j.set("warnings", w);
     Json files = Json::object();
-    if (cs.writeVtu) { files.set("volume", "result.vtu"); files.set("boundary", "boundary.vtp"); }
+    if (!gl.volumeFile.empty()) files.set("volume", gl.volumeFile);
+    if (!gl.boundaryFile.empty()) files.set("boundary", gl.boundaryFile);
     files.set("history", "residuals.csv");
     j.set("files", files);
 

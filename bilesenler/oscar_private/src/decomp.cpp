@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <tuple>
 
@@ -110,6 +113,9 @@ SubMesh buildRank(const Mesh& g, const std::vector<int>& cellRank, int nRanks, i
     m.faceConn.resize(gPts.size());
     for (size_t i = 0; i < gPts.size(); ++i)
         m.faceConn[i] = label(std::lower_bound(s.pointMap.begin(), s.pointMap.end(), gPts[i]) - s.pointMap.begin());
+    // İP-8g1: yön-duyarlı geometri ve kanonik hücre yüz sırası için global yüz bilgisi
+    m.faceGlobalId = s.faceMap;
+    m.faceGlobalFlip = s.faceFlip;
     return s;
 }
 
@@ -268,25 +274,8 @@ DecompCheck checkDecomposition(const Mesh& g, const std::vector<SubMesh>& subs, 
 }
 
 namespace {
-void applyAuthoritative(SubMesh& s, size_t pi, const std::vector<Vec3>& nbrCfSf) {
-    Mesh& m = s.mesh;
-    const ProcPatch& pp = s.procPatches[pi];
-    const Patch& lp = m.patches[z(pp.patch)];
-    if (nbrCfSf.size() != 2 * pp.faceCells.size()) throw Error("syncProcFaceGeometry: boyut uyuşmuyor");
-    for (size_t i = 0; i < pp.faceCells.size(); ++i) {
-        const label f = lp.start + label(i);
-        if (s.faceFlip[z(f)] > 0) continue;   // yetkili taraf bu rank
-        m.Cf[z(f)] = nbrCfSf[2 * i];
-        m.Sf[z(f)] = -nbrCfSf[2 * i + 1];
-        m.magSf[z(f)] = mag(m.Sf[z(f)]);
-        // computeGeometry'deki sınır yüzü formülleriyle aynı
-        const Vec3 n = m.Sf[z(f)] / std::max(m.magSf[z(f)], VSMALL);
-        const Vec3 d = m.Cf[z(f)] - m.C[z(m.owner[z(f)])];
-        const scalar nd = std::max(dot(n, d), 0.05 * mag(d));
-        if (z(f) < m.wallDist.size()) m.wallDist[z(f)] = std::max(nd, VSMALL);
-        if (z(f) < m.deltaCoeff.size()) m.deltaCoeff[z(f)] = 1.0 / std::max(nd, VSMALL);
-    }
-}
+bool sameBits(const Vec3& a, const Vec3& b) { return std::memcmp(&a, &b, sizeof(Vec3)) == 0; }
+
 std::vector<Vec3> packCfSf(const SubMesh& s, size_t pi) {
     const ProcPatch& pp = s.procPatches[pi];
     const Patch& lp = s.mesh.patches[z(pp.patch)];
@@ -297,27 +286,256 @@ std::vector<Vec3> packCfSf(const SubMesh& s, size_t pi) {
     }
     return b;
 }
-}  // namespace
 
-void syncProcFaceGeometry(SubMesh& s, Comm& comm, int tag) {
-    if (s.mesh.Cf.size() != size_t(s.mesh.nFaces())) throw Error("syncProcFaceGeometry: geometri hesaplanmamış");
-    for (size_t i = 0; i < s.procPatches.size(); ++i) comm.sendVec(s.procPatches[i].nbrRank, tag, packCfSf(s, i));
-    for (size_t i = 0; i < s.procPatches.size(); ++i)
-        applyAuthoritative(s, i, comm.recvVec<Vec3>(s.procPatches[i].nbrRank, tag));
+// komşudan gelen (Cf, Sf) ile kendi (Cf, -Sf) bitlerini karşılaştırır; farklı yüz sayısını döndürür
+label countMismatch(const SubMesh& s, size_t pi, const std::vector<Vec3>& nbrCfSf) {
+    const Mesh& m = s.mesh;
+    const ProcPatch& pp = s.procPatches[pi];
+    const Patch& lp = m.patches[z(pp.patch)];
+    if (nbrCfSf.size() != 2 * pp.faceCells.size())
+        throw Error("syncProcFaceGeometry: rank " + std::to_string(s.rank) + " <- " + std::to_string(pp.nbrRank) +
+                    " işlemci yaması boyutu uyuşmuyor");
+    label bad = 0;
+    for (size_t i = 0; i < pp.faceCells.size(); ++i) {
+        const size_t f = z(lp.start) + i;
+        if (!sameBits(m.Cf[f], nbrCfSf[2 * i]) || !sameBits(m.Sf[f], -nbrCfSf[2 * i + 1])) ++bad;
+    }
+    return bad;
 }
 
-void syncProcFaceGeometry(std::vector<SubMesh>& subs) {
-    // önce tüm paketler (yetkili değerler değişmeden okunur), sonra uygula
-    std::vector<std::vector<std::vector<Vec3>>> packs(subs.size());
-    for (size_t r = 0; r < subs.size(); ++r)
-        for (size_t i = 0; i < subs[r].procPatches.size(); ++i) packs[r].push_back(packCfSf(subs[r], i));
-    for (size_t r = 0; r < subs.size(); ++r)
+void throwIfMismatch(const SubMesh& s, const std::vector<label>& bad) {
+    std::string msg;
+    for (size_t i = 0; i < bad.size(); ++i)
+        if (bad[i])
+            msg += " " + std::to_string(s.rank) + "<->" + std::to_string(s.procPatches[i].nbrRank) + ": " +
+                   std::to_string(bad[i]) + "/" + std::to_string(s.procPatches[i].faceCells.size()) + " yüz;";
+    if (!msg.empty())
+        throw Error("işlemci yüzü geometri doğrulaması BAŞARISIZ (Cf/Sf bitleri iki tarafta tutarsız; yön-duyarlı "
+                    "geometri kullanılmamış ya da noktalar kayıplı):" + msg);
+}
+}  // namespace
+
+label syncProcFaceGeometry(SubMesh& s, Comm& comm, int tag) {
+    if (s.mesh.Cf.size() != size_t(s.mesh.nFaces())) throw Error("syncProcFaceGeometry: geometri hesaplanmamış");
+    for (size_t i = 0; i < s.procPatches.size(); ++i) comm.sendVec(s.procPatches[i].nbrRank, tag, packCfSf(s, i));
+    // önce tüm alımlar (hata olsa da iletiler tüketilir), sonra karar
+    std::vector<label> bad(s.procPatches.size(), 0);
+    label n = 0;
+    for (size_t i = 0; i < s.procPatches.size(); ++i) {
+        bad[i] = countMismatch(s, i, comm.recvVec<Vec3>(s.procPatches[i].nbrRank, tag));
+        n += label(s.procPatches[i].faceCells.size());
+    }
+    throwIfMismatch(s, bad);
+    return n;
+}
+
+label syncProcFaceGeometry(std::vector<SubMesh>& subs) {
+    label n = 0;
+    for (size_t r = 0; r < subs.size(); ++r) {
+        if (subs[r].mesh.Cf.size() != size_t(subs[r].mesh.nFaces())) throw Error("syncProcFaceGeometry: geometri hesaplanmamış");
+        std::vector<label> bad(subs[r].procPatches.size(), 0);
         for (size_t i = 0; i < subs[r].procPatches.size(); ++i) {
             const int nb = subs[r].procPatches[i].nbrRank;
             size_t j = 0;
-            while (subs[z(nb)].procPatches[j].nbrRank != int(r)) ++j;
-            applyAuthoritative(subs[r], i, packs[z(nb)][j]);
+            while (j < subs[z(nb)].procPatches.size() && subs[z(nb)].procPatches[j].nbrRank != int(r)) ++j;
+            if (j == subs[z(nb)].procPatches.size()) throw Error("syncProcFaceGeometry: karşı tarafta işlemci yaması yok");
+            bad[i] = countMismatch(subs[r], i, packCfSf(subs[z(nb)], j));
+            n += label(subs[r].procPatches[i].faceCells.size());
         }
+        throwIfMismatch(subs[r], bad);
+    }
+    return n;
+}
+
+// ------------------------------------------------------------------------------------ işlemci dizinleri
+namespace {
+namespace fs = std::filesystem;
+
+const char* const kProcPrefix = "procBoundary";
+
+// "procBoundary<a>to<b>" -> (a, b); biçim dışıysa false
+bool parseProcPatchName(const std::string& n, int& a, int& b) {
+    const std::string pre = kProcPrefix;
+    if (n.compare(0, pre.size(), pre) != 0) return false;
+    size_t i = pre.size();
+    auto num = [&](int& v) {
+        const size_t s0 = i;
+        long long x = 0;
+        while (i < n.size() && n[i] >= '0' && n[i] <= '9' && i - s0 < 9) x = x * 10 + (n[i++] - '0');
+        v = int(x);
+        return i > s0;
+    };
+    if (!num(a)) return false;
+    if (n.compare(i, 2, "to") != 0) return false;
+    i += 2;
+    return num(b) && i == n.size();
+}
+
+std::string boundaryText(const SubMesh& s) {
+    const Mesh& m = s.mesh;
+    std::string t =
+        "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       polyBoundaryMesh;\n"
+        "    location    \"constant/polyMesh\";\n    object      boundary;\n}\n\n";
+    t += std::to_string(m.patches.size()) + "\n(\n";
+    size_t pi = 0;
+    for (size_t p = 0; p < m.patches.size(); ++p) {
+        const Patch& pt = m.patches[p];
+        t += "    " + pt.name + "\n    {\n        type            " + pt.type + ";\n";
+        if (int(p) >= s.nOrigPatches) t += "        inGroups        List<word> 1(processor);\n";
+        t += "        nFaces          " + std::to_string(pt.size) + ";\n        startFace       " + std::to_string(pt.start) + ";\n";
+        if (int(p) >= s.nOrigPatches) {
+            const ProcPatch& pp = s.procPatches[pi++];
+            t += "        matchTolerance  0.0001;\n        transform       unknown;\n        myProcNo        " +
+                 std::to_string(s.rank) + ";\n        neighbProcNo    " + std::to_string(pp.nbrRank) + ";\n";
+        }
+        t += "    }\n";
+    }
+    t += ")\n";
+    return t;
+}
+
+void writeTextAtomic(const std::string& file, const std::string& text) {
+    const std::string tmp = file + ".tmp";
+    {
+        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+        if (!o) throw Error("yazılamadı: " + tmp);
+        o.write(text.data(), std::streamsize(text.size()));
+        o.close();
+        if (!o) throw Error("yazma hatası: " + tmp);
+    }
+    std::error_code ec;
+    fs::rename(tmp, file, ec);
+    if (ec) throw Error("yeniden adlandırılamadı: " + tmp + " -> " + file + " (" + ec.message() + ")");
+}
+
+void validateSubMesh(const SubMesh& s) {
+    const Mesh& m = s.mesh;
+    if (label(s.cellMap.size()) != m.nCells || s.pointMap.size() != m.points.size() ||
+        label(s.faceMap.size()) != m.nFaces() || label(s.faceFlip.size()) != m.nFaces())
+        throw Error("writeProcessorMesh: rank " + std::to_string(s.rank) + " adresleme dizileri ağ boyutlarıyla uyuşmuyor");
+    if (s.nOrigPatches < 0 || size_t(s.nOrigPatches) + s.procPatches.size() != m.patches.size())
+        throw Error("writeProcessorMesh: yama sayısı (özgün + işlemci) tutarsız");
+    for (size_t i = 0; i < s.procPatches.size(); ++i)
+        if (s.procPatches[i].patch != s.nOrigPatches + int(i) || m.patches[z(s.procPatches[i].patch)].type != "processor")
+            throw Error("writeProcessorMesh: işlemci yamaları özgün yamalardan sonra sırayla gelmeli");
+}
+}  // namespace
+
+std::string processorDir(const std::string& caseDir, int rank) { return caseDir + "/processor" + std::to_string(rank); }
+
+void writeProcessorMesh(const SubMesh& s, const std::string& procDir, const ProcessorMeshWriteOptions& opt) {
+    validateSubMesh(s);
+    const Mesh& m = s.mesh;
+    const std::string pm = procDir + "/constant/polyMesh";
+    std::error_code ec;
+    fs::create_directories(pm, ec);
+    if (ec) throw Error("dizin oluşturulamadı: " + pm + " (" + ec.message() + ")");
+    int bits = opt.labelBits;
+    if (!opt.binary) bits = 64;
+    if (bits == 0) {
+        // tek label genişliği: yerel boyutlar + global numaralar (faceProcAddressing 1 tabanlı)
+        label mx = std::max<label>({label(m.points.size()), m.nCells, m.nFaces(), label(m.faceConn.size()),
+                                    label(m.faceOffsets.size()), label(m.patches.size())});
+        for (label v : s.cellMap) mx = std::max(mx, v);
+        for (label v : s.pointMap) mx = std::max(mx, v);
+        for (label v : s.faceMap) mx = std::max(mx, v + 1);
+        bits = mx <= label(0x7fffffff) ? 32 : 64;
+    }
+    if (bits != 32 && bits != 64) throw Error("writeProcessorMesh: labelBits 0, 32 ya da 64 olmalı");
+    PolyMeshWriteOptions po;
+    po.binary = opt.binary;
+    po.labelBits = bits;
+    po.location = "constant/polyMesh";
+    writePolyMesh(m, pm, po);
+    writeTextAtomic(pm + "/boundary", boundaryText(s));   // işlemci yamalarının myProcNo/neighbProcNo girdileri
+    LabelListOptions lo;
+    lo.binary = opt.binary;
+    lo.labelBits = bits;
+    lo.location = "constant/polyMesh";
+    writeLabelList(pm + "/cellProcAddressing", s.cellMap, lo);
+    writeLabelList(pm + "/pointProcAddressing", s.pointMap, lo);
+    {
+        std::vector<label> fpa(s.faceMap.size());
+        for (size_t f = 0; f < fpa.size(); ++f) fpa[f] = encodeFaceProc(s.faceMap[f], s.faceFlip[f] < 0);
+        writeLabelList(pm + "/faceProcAddressing", fpa, lo);
+    }
+    {
+        std::vector<label> bpa(m.patches.size(), -1);
+        for (int p = 0; p < s.nOrigPatches; ++p) bpa[z(p)] = p;
+        writeLabelList(pm + "/boundaryProcAddressing", bpa, lo);
+    }
+}
+
+void writeProcessorMeshes(const std::vector<SubMesh>& subs, const std::string& caseDir, const ProcessorMeshWriteOptions& opt) {
+    for (size_t r = 0; r < subs.size(); ++r) {
+        if (subs[r].rank != int(r)) throw Error("writeProcessorMeshes: alt ağlar rank sırasında olmalı");
+        writeProcessorMesh(subs[r], processorDir(caseDir, int(r)), opt);
+    }
+}
+
+SubMesh readProcessorMesh(const std::string& caseDir, int rank, int nRanks, const PolyMeshReadOptions& opt) {
+    if (nRanks < 0) {
+        nRanks = 0;
+        std::error_code ec;
+        while (fs::is_directory(processorDir(caseDir, nRanks), ec)) ++nRanks;
+    }
+    if (rank < 0 || rank >= nRanks)
+        throw Error("readProcessorMesh: rank " + std::to_string(rank) + " geçersiz (" + std::to_string(nRanks) + " rank; " +
+                    caseDir + "/processor* var mı?)");
+    const std::string pm = processorDir(caseDir, rank) + "/constant/polyMesh";
+    const std::string tag = "readProcessorMesh(" + pm + "): ";
+    SubMesh s;
+    s.rank = rank;
+    s.nRanks = nRanks;
+    s.mesh = readPolyMesh(pm, opt);
+    Mesh& m = s.mesh;
+    s.cellMap = readLabelList(pm + "/cellProcAddressing", opt);
+    s.pointMap = readLabelList(pm + "/pointProcAddressing", opt);
+    const std::vector<label> fpa = readLabelList(pm + "/faceProcAddressing", opt);
+    const std::vector<label> bpa = readLabelList(pm + "/boundaryProcAddressing", opt);
+    if (label(s.cellMap.size()) != m.nCells) throw Error(tag + "cellProcAddressing boyutu hücre sayısından farklı");
+    if (s.pointMap.size() != m.points.size()) throw Error(tag + "pointProcAddressing boyutu nokta sayısından farklı");
+    if (label(fpa.size()) != m.nFaces()) throw Error(tag + "faceProcAddressing boyutu yüz sayısından farklı");
+    if (bpa.size() != m.patches.size()) throw Error(tag + "boundaryProcAddressing boyutu yama sayısından farklı");
+    for (size_t c = 1; c < s.cellMap.size(); ++c)
+        if (s.cellMap[c] <= s.cellMap[c - 1]) throw Error(tag + "cellProcAddressing artan değil (sözleşme)");
+    s.faceMap.resize(fpa.size());
+    s.faceFlip.resize(fpa.size());
+    for (size_t f = 0; f < fpa.size(); ++f) {
+        if (fpa[f] == 0) throw Error(tag + "faceProcAddressing'de 0 (1 tabanlı olmalı)");
+        bool flipped = false;
+        decodeFaceProc(fpa[f], s.faceMap[f], flipped);
+        s.faceFlip[f] = flipped ? -1 : 1;
+    }
+    // yamalar: önce özgün (boundaryProcAddressing = kendi indisi), sonra işlemci (komşu rank artan)
+    int p = 0;
+    while (p < int(m.patches.size()) && m.patches[z(p)].type != "processor") {
+        if (bpa[z(p)] != p) throw Error(tag + "boundaryProcAddressing özgün yama sırasıyla uyuşmuyor (yama " + m.patches[z(p)].name + ")");
+        ++p;
+    }
+    s.nOrigPatches = p;
+    int prevNbr = -1;
+    for (; p < int(m.patches.size()); ++p) {
+        const Patch& lp = m.patches[z(p)];
+        int a = -1, b = -1;
+        if (lp.type != "processor" || !parseProcPatchName(lp.name, a, b))
+            throw Error(tag + "özgün yama işlemci yamalarından sonra geliyor ya da ad biçimi hatalı: " + lp.name);
+        if (a != rank || b == rank || b < 0 || b >= nRanks || b <= prevNbr)
+            throw Error(tag + "işlemci yaması " + lp.name + " rank/komşu sırası hatalı");
+        if (bpa[z(p)] != -1) throw Error(tag + "işlemci yaması için boundaryProcAddressing -1 olmalı");
+        prevNbr = b;
+        ProcPatch pp;
+        pp.patch = p;
+        pp.nbrRank = b;
+        pp.faceCells.assign(m.owner.begin() + lp.start, m.owner.begin() + lp.start + lp.size);
+        pp.globalFaces.assign(s.faceMap.begin() + lp.start, s.faceMap.begin() + lp.start + lp.size);
+        for (size_t i = 1; i < pp.globalFaces.size(); ++i)
+            if (pp.globalFaces[i] <= pp.globalFaces[i - 1]) throw Error(tag + lp.name + " yüzleri global yüz artan değil (sözleşme)");
+        s.procPatches.push_back(std::move(pp));   // nbrCells: halo değişimiyle doldurulur
+    }
+    m.faceGlobalId = s.faceMap;
+    m.faceGlobalFlip = s.faceFlip;
+    return s;
 }
 
 Halo::Halo(const SubMesh& s) {

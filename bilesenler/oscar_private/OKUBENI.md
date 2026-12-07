@@ -20,6 +20,7 @@ oscar_private/
   tests/regresyon.py   L1-L4 regresyon betiği
   tests/foam_cikti_testi.py  OpenFOAM biçiminde alan çıktısı testi (output.foam, İP-F1)
   tests/rapor_testi.py  rapor çıktısı (output.reports) + sınır türbülans girişleri testi (İP-F2)
+  tests/decomp_tool_testi.sh  ön ayrıştırma aracı (--decompose) eşdeğerlik/doğrulama testi (İP-8d2)
   derle.sh             Linux/VM derleme (çıktı klasör DIŞINA)
   derle_windows.sh     MinGW-w64 ile statik Windows exe (çıktı bin/oscar_private.exe; İP-4)
   docs/SOZLESME.md     Python <-> çözücü dosya sözleşmesi (DONDURULDU)
@@ -39,6 +40,10 @@ Windows exe (bulutta/Linux'ta, `x86_64-w64-mingw32-g++` ile): `bash derle_window
 ```
 oscar_private <vaka.json> [--check] [--check-mesh] [--write-mesh <dizin>]
 oscar_private --version
+oscar_private <vaka.json> --np N                      # masaüstü paralel (tek süreç, N rank; tek parça çıktı)
+oscar_private <vaka.json> --decompose N [--regions bolgeler.json]   # küme için ön ayrıştırma (processor<K>/)
+oscar_private <vaka.json> --comm tcp|mpi [--reduce tree|mpi]        # küme: dağıtık çözüm (processor<rank>/ okur)
+oscar_private <vaka.json | kök> --reconstruct [--time N]           # processor<K>/<N>/ -> <kök>/<N>/
 ```
 Göreli yollar (ağ yolu, `output.dir`) vaka dosyasının dizinine göredir. Çıktılar `output.dir` içine yazılır.
 Durdurmak için vaka dizinine ya da çıktı dizinine `oscar_private.stop` dosyası konur. Çıkış kodları: 0 başarı, 1 hata, 2 kullanım. `--check` vakayı çözmeden doğrular. Hata durumunda çıktı dizinine `summary.json` (`status: error`) yazılır.
@@ -57,8 +62,15 @@ kavite Ghia Re=100, iletim analitik, ısıtılan kanal Nu=7.541) tablo olarak ya
 
 ## HPC / TCP iletişimi (İP-8c, İP-8c2)
 `oscar_private <vaka.json> --comm tcp` : Slurm/PBS kümesinde rank'lar TCP ile bağlanır (MPI yok; HMAC-SHA256 kimlikli, paylaşılan sır dosyası).
-Çözücü hâlâ seridir (rank 0 çözer). Slurm iş betiği, PBS örneği, yerel benzetim ve ağ sertleştirme ayrıntıları: `hpc/OKUBENI.md`.
+İP-8b7'den beri çözüm dağıtıktır: önce `--decompose N` (N = rank sayısı), sonra her rank yalnız `processor<rank>/` okur. Slurm iş betiği, PBS örneği, yerel benzetim ve ağ sertleştirme ayrıntıları: `hpc/OKUBENI.md`.
 `oscar_private --make-secret <dosya>` sır dosyası üretir. Testler: `python3 tests/par_tcp_calistir.py`, `python3 tests/hpc_simulasyon.py <ikili>`.
+
+## Ön ayrıştırma (İP-8d2) — `--decompose`
+`oscar_private <vaka.json> --decompose N [--method rcb|graph] [--threads T]` : büyük ağı (hedef 80-100 M polihedral hücre, tek
+düğüm, çok iş parçacıklı) N parçaya böler; `<vaka kökü>/processor<K>/constant/polyMesh` (ikili) + `*ProcAddressing` + kökte
+`decomp.json` yazar. Global `Mesh` kurulmaz: ikili polyMesh akışlı olarak 32 bit kompakt dizilere okunur (ölçülen tepe bellek
+~0.25 kB/hücre altıyüzlü, ~0.35 kB/hücre polihedral). Kökte `processor*` varsa HATA verir (silmez, üzerine yazmaz).
+Ayrıntı: `docs/SOZLESME.md` (Komut satırı), test: `bash tests/decomp_tool_testi.sh [--catal <polyMesh>]`.
 
 ## OpenFOAM biçiminde sonuç (FoamStudio) — `output.foam` (İP-F1)
 Vaka JSON'unda isteğe bağlı:

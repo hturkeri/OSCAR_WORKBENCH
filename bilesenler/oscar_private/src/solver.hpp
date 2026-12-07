@@ -4,9 +4,11 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "amg.hpp"
@@ -15,6 +17,9 @@
 #include "mesh.hpp"
 
 namespace oscar {
+
+class ParContext;   // parctx.hpp (İP-8b1): paralel bağlam; nullptr = seri
+class ThreadPool;   // ileride (İP-8t): hücre/yüz döngüleri için iş parçacığı havuzu
 
 struct Residuals {
     scalar U[3] = {0, 0, 0}, p = 0, T = 0, cont = 0, k = 0, omega = 0;
@@ -30,15 +35,39 @@ struct PatchReport {
     scalar yPlusAvg = 0, yPlusMax = 0;
 };
 
+// İP-8b1: GatheredTag kurucusu ve adoptState için tüm çözüm alanlarının taşıyıcısı (global hücre/yüz sırasıyla)
+struct SolverState {
+    std::vector<Vec3> U, Ub;
+    std::vector<scalar> p, T, pb, Tb, qWall, phi;
+    std::vector<scalar> k, omega, mut, yWall, kb, omegab, mutb, yPlusb;
+    Residuals res;
+    int iterations = 0;
+    bool converged = false;
+    std::vector<std::string> history;
+};
+
 class Solver {
 public:
-    Solver(const Mesh& mesh, CaseSpec& cs);
+    // par == nullptr: seri (davranış İP-8b1 öncesiyle bit aynı). par != nullptr: mesh, par->mesh() (yerel alt ağ)
+    // OLMALIDIR; fiziksel sınır döngüleri [nI, nPhys_) aralığındadır, işlemci yüzleri [nPhys_, nF) ayrı ele alınır.
+    // Paralel kurucu TOPLUDUR (tüm rank'lar aynı sırada çağırır).
+    Solver(const Mesh& mesh, CaseSpec& cs, ParContext* par = nullptr);
+    // Masaüstü --np kipi: rank 0'da GLOBAL ağ üzerinde, çözmeyen "birleştirilmiş" çözücü (yalnız çıktı/rapor için).
+    // Kurulum seri kurucu ile aynıdır ama türbülans duvar mesafesi hesaplanmaz; alanlar adoptState ile gelir.
+    struct GatheredTag {};
+    Solver(const Mesh& globalMesh, CaseSpec& cs, GatheredTag);
+    // Birleştirilmiş (global sıralı) alanları devralır; boyutlar global ağla uyuşmalıdır (Error).
+    void adoptState(SolverState&& st);
+    bool gathered() const { return gathered_; }
+    ParContext* parContext() const { return par_; }
     // döner: 0 yakınsadı, 1 iterasyon sınırı, 2 durduruldu
     int run(const std::function<bool()>& stopRequested);
     // İP-F2: her tamamlanan iterasyonun sonunda (sınır değerleri güncel) çağrılır; boşsa davranış değişmez
     std::function<void(int)> onIteration;
 
+    // reports(): YEREL-KISMİ (rank'ın kendi yüzleri; bkz. solver_reports.cpp); globalReports(): TOPLU, global değerler
     std::vector<PatchReport> reports() const;
+    std::vector<PatchReport> globalReports() const;
     const Residuals& lastResiduals() const { return res_; }
     int iterationsDone() const { return iter_; }
     bool converged() const { return converged_; }
@@ -56,6 +85,13 @@ public:
     std::vector<scalar> k, omega, mut, yWall;
     std::vector<scalar> kb, omegab, mutb, yPlusb;
     bool turbulent() const { return cs_.turb.on(); }
+    // İP-8b4 test kancaları (yalnız test sürücüleri). turbulenceStepForTest: mut halo önbelleğini tazeler ve
+    // turbulenceCorrect'i bir kez koşar (paralelde TOPLU). onParCheck: türbülans PARCHECK noktalarında (ad, hücre alanı)
+    // ile çağrılır (tüm rank'larda aynı sırada; boşsa çağrılmaz). testCorruptProcKernel != 0: işlemci yüzü enterpolasyonu
+    // ve akı yönü kanonik olmayan (yerel) yönde alınır — yalnız bozma testi içindir.
+    void turbulenceStepForTest();
+    std::function<void(const std::string&, const std::vector<scalar>&)> onParCheck;
+    static int testCorruptProcKernel;
 
 private:
     void initFields();
@@ -84,9 +120,28 @@ private:
         return turbulent() ? m_.w[f] * mut[m_.owner[f]] + (1 - m_.w[f]) * mut[m_.neighbour[f]] : 0.0;
     }
     scalar continuityError() const;
+    // İP-8b1: kurucular arası ortak kurulum (faceBc_, hasPressureBc_, skipDir_, çarpıklık vektörleri)
+    void setupCommon();
+    // İP-8b1: TEK NOKTADAN basınç çözümü (GAMG | PCG/... ; ileride gpu). pressureCorrector bunu çağırır.
+    SolveStats solvePressure(LduMatrix& M, std::vector<scalar>& x, const std::vector<scalar>& b);
+    // İP-8b1: global indirgemeler (seride kimlik)
+    scalar gSum(scalar x) const;
+    scalar gMax(scalar x) const;
+    void gSum(std::vector<scalar>& v) const;
+    bool master() const;
 
     const Mesh& m_;
     CaseSpec& cs_;
+    ParContext* par_ = nullptr;           // İP-8b1: nullptr = seri
+    ThreadPool* pool_ = nullptr;          // İP-8t: ileride forRange'e bağlanacak
+    bool gathered_ = false;               // GatheredTag kurucusu (çözmez)
+    label nPhys_ = 0;                     // fiziksel yüz sonu: [nI, nPhys_) fiziksel sınır, [nPhys_, nF) işlemci yüzleri
+    int nOrigPatches_ = 0;                // cs_.boundaries ile eşleşen (özgün) yama sayısı
+    // İP-8b1: halo önbellekleri (işlemci yüzü indisi pf = f - nPhys_; ParContext::HaloPack ile doldurulur, sonraki paketler)
+    std::vector<Vec3> haloU_, haloHbyA_, haloGradP_;
+    std::vector<Vec3> haloGradU_[3];
+    std::vector<scalar> haloP_, haloT_, haloRAUV_, haloK_, haloOmega_, haloMut_;
+    std::vector<Vec3> haloGradT_, haloGradTL_;   // İP-8b5: enerji (∇T ve sınırlı ∇T'nin işlemci yüzü halosu; H17)
     std::vector<int> bcOfPatch_;          // yama -> boundaries indisi
     std::vector<int> faceBc_;             // sınır yüzü (f - nI) -> yama
     std::vector<label> lduLo_;            // iç yüzlerin sahipleri (LDU alt adresleme)
@@ -120,8 +175,51 @@ private:
     bool converged_ = false;
     bool hasPressureBc_ = false;
     label pRefCell_ = 0;
+    // İP-8b3 (solver_pressure.cpp): dağıtık basınç düzeltmesi. pRefCell_ GLOBAL hücre numarasıdır; paralelde yalnız
+    // onun sahibi rank (pRefLocal_ >= 0) referansı uygular. skewKProc_/skewProcFaces_: işlemci yüzü (pf) kırpılmış
+    // çarpıklık vektörleri (GLOBAL yön) ve k ≠ 0 olan pf'ler; skewProcAny_: herhangi bir rank'ta çarpık işlemci yüzü var
+    // (global; toplu halo kararları buna bağlı). pCheckLog_: OSCAR_PAR_CHECK=1 iken basılan (ad, özet) çiftleri (test).
+    friend struct SolverTestAccess;   // yalnız test sürücüleri (tests/par_p_main.cpp)
+    void setupPressurePar();
+    void pressureCorrectorPar();
+    bool pParReady_ = false, skewAny_ = false, skewProcAny_ = false;   // skewAny_: global, iç ya da işlemci yüzünde k ≠ 0
+    label pRefLocal_ = -1;
+    std::vector<Vec3> skewKProc_;
+    std::vector<label> skewProcFaces_;
+    std::vector<std::pair<std::string, std::uint64_t>> pCheckLog_;
     scalar inflowMass_ = 0;
     std::vector<std::string> history_;
+    std::vector<PatchReport> reportsImpl(bool global) const;
+    friend struct EnergyTestAccess;   // İP-8b5: tests/par_energy_main.cpp
+    // İP-8b4 (turbulence.cpp): kesin duvar uzaklığı, türbülans PARCHECK yardımcısı, F1 halosu
+    void computeWallDistanceExact();       // turbulence.wall_distance = exact (varsayılan)
+    void turbParCheck(const std::string& name, const std::vector<scalar>& v) const;
+    std::vector<scalar> haloF1_;           // F1 halosu (H12)
+
+    // ---- İP-8b2 (dağıtık momentum + gradyanlar) eklemeleri
+    // Halo'yu açıkça alan gradyan biçimleri: phiH[pf] = işlemci yüzü pf'nin karşı (komşu rank) hücresindeki değer
+    // (boyut >= nProcFaces; seride boş). Üç argümanlı biçimler paralelde phiC'yi kendileri halo'lar (TOPLU, partag::kHalo).
+    void gradScalar(const std::vector<scalar>& phiC, const std::vector<scalar>& phiB, const std::vector<scalar>& phiH,
+                    std::vector<Vec3>& g) const;
+    void gradGauss(const std::vector<scalar>& phiC, const std::vector<scalar>& phiB, const std::vector<scalar>& phiH,
+                   std::vector<Vec3>& g) const;
+    void limit(const std::vector<scalar>& phiC, const std::vector<scalar>& phiB, const std::vector<scalar>& phiH,
+               std::vector<Vec3>& g) const;
+    // Hücre-topla CSR görünümü: paralelde ParContext kanonik CSR'ı, seride serCf* (hücre başına yerel yüz f artan;
+    // iç yüzler sınırdan önce; işaret sahip ? +1 : -1). start[c]..start[c+1] aralığı.
+    struct GatherCsr {
+        const label* start = nullptr;
+        const label* idx = nullptr;
+        const signed char* sign = nullptr;
+    };
+    GatherCsr gatherCsr() const;
+    void buildSerialGatherCsr();
+    std::vector<label> serCfStart_, serCfIdx_;
+    std::vector<signed char> serCfSign_;
+    // test kancası (tests/par_mom_main.cpp): 1 = H1 (U) halo'sunun, 2 = H2 (∇U) halo'sunun, 3 = H3 (çözülmüş U) halo'sunun
+    // ilk işlemci yüzü değerini "atla" (sıfır bırak). 0 = kapalı (üretim).
+    int parTestSkipHalo_ = 0;
+    // (friend struct SolverTestAccess: yukarıda İP-8b3 bloğunda; tests/par_mom_main.cpp de kullanır)
 };
 
 }  // namespace oscar

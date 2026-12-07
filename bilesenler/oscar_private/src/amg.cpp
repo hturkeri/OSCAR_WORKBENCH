@@ -1,9 +1,12 @@
 #include "amg.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <utility>
 
 #include "comm.hpp"
@@ -24,7 +27,184 @@ scalar sumMag(const std::vector<scalar>& v) {
     for (scalar x : v) s += std::fabs(x);
     return s;
 }
+
+// İP-8a2: süreç varsayılanları (CaseSpec::load ayarlar; ThreadWorld rank'ları aynı süreçte -> atomik)
+std::atomic<bool> gDefQuad{false};
+std::atomic<bool> gDefCoarseScaling{true};
+
+double nowSec() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+label envLabel(const char* name, label fallback) {
+    const char* e = std::getenv(name);
+    if (!e || !*e) return fallback;
+    return label(std::atol(e));
+}
+
+// ikili eşleme: en güçlü (en negatif) bağlantılı eşlenmemiş komşu (yalnız rank içi). Döner: küme sayısı.
+template <class C>
+label pairMatch(const C& a, std::vector<label>& agg) {
+    agg.assign(static_cast<size_t>(a.n), -1);
+    label nc = 0;
+    for (label i = 0; i < a.n; ++i) {
+        if (agg[size_t(i)] >= 0) continue;
+        label best = -1;
+        scalar bestS = 0;
+        for (label k = a.start[size_t(i)]; k < a.start[size_t(i) + 1]; ++k) {
+            label j = a.col[size_t(k)];
+            scalar s = -a.val[size_t(k)];
+            if (agg[size_t(j)] < 0 && j != i && s > bestS) { bestS = s; best = j; }
+        }
+        if (best >= 0) {
+            agg[size_t(i)] = agg[size_t(best)] = nc++;
+        } else {
+            // eşleşecek komşu yok: en güçlü komşunun kümesine katıl (yoksa tekil kal)
+            label bj = -1;
+            bestS = 0;
+            for (label k = a.start[size_t(i)]; k < a.start[size_t(i) + 1]; ++k) {
+                scalar s = -a.val[size_t(k)];
+                if (s > bestS && agg[size_t(a.col[size_t(k)])] >= 0) { bestS = s; bj = a.col[size_t(k)]; }
+            }
+            agg[size_t(i)] = bj >= 0 ? agg[size_t(bj)] : nc++;
+        }
+    }
+    return nc;
+}
+
+// kaba desen: her kaba satır için komşu kümeleri; coarseIdx: ince CSR girdisi -> kaba CSR girdisi (-1: köşegen)
+template <class C>
+void coarsePattern(const C& a, const std::vector<label>& agg, label nc, C& c, std::vector<label>& coarseIdx) {
+    std::vector<std::vector<label>> members(static_cast<size_t>(nc));
+    for (label i = 0; i < a.n; ++i) members[size_t(agg[size_t(i)])].push_back(i);
+    c.n = nc;
+    c.start.assign(static_cast<size_t>(nc) + 1, 0);
+    c.col.clear();
+    std::vector<label> marker(static_cast<size_t>(nc), -1);
+    coarseIdx.assign(a.col.size(), -1);
+    for (label I = 0; I < nc; ++I) {
+        label rowStart = label(c.col.size());
+        c.start[size_t(I)] = rowStart;
+        for (label i : members[size_t(I)])
+            for (label k = a.start[size_t(i)]; k < a.start[size_t(i) + 1]; ++k) {
+                label J = agg[size_t(a.col[size_t(k)])];
+                if (J == I) { coarseIdx[size_t(k)] = -1; continue; }
+                if (marker[size_t(J)] < rowStart) {
+                    marker[size_t(J)] = label(c.col.size());
+                    c.col.push_back(J);
+                }
+                coarseIdx[size_t(k)] = marker[size_t(J)];
+            }
+    }
+    c.start[size_t(nc)] = label(c.col.size());
+    c.val.assign(c.col.size(), 0.0);
+    c.diag.assign(static_cast<size_t>(nc), 0.0);
+}
 }  // namespace
+
+// ----------------------------------------------------------------------------------------- İP-8a2 profil
+struct Gamg::Profile {
+    std::vector<double> tLev, tComm;      // seviye başına dışlayıcı süre ve iletişim (halo + indirgeme) süresi
+    std::vector<long long> nVisit;
+    std::vector<label> gN;
+    double tGather = 0, tTail = 0, tScatter = 0, tSolve = 0, tVcycle = 0;
+    long long nSolve = 0, nIter = 0, nV = 0;
+    int P = 1, tailLevels = 0, unscaled = 0;
+    label tailN = 0;
+    bool quad = false;
+    double opc = 1;
+    std::size_t bytes = 0;
+    void resize(size_t L) {
+        if (tLev.size() != L) { tLev.assign(L, 0); tComm.assign(L, 0); nVisit.assign(L, 0); }
+    }
+    void print() const {
+        if (nSolve == 0) return;
+        std::fprintf(stderr, "GAMG profili (rank 0, P=%d, kümeleme %s): %lld çözüm, %lld FCG yinelemesi, %lld V-döngüsü, "
+                     "çözüm %.4f s, V-döngüsü %.4f s; op. karmaşıklığı (yerel) %.3f, bellek (rank 0) %.2f MB, "
+                     "ölçeklemesiz seviye %d\n", P, quad ? "quad" : "pair", nSolve, nIter, nV, tSolve, tVcycle, opc,
+                     double(bytes) / 1048576.0, unscaled);
+        std::fprintf(stderr, "  seviye  global_hücre   süre_s    iletişim_s  iletişim%%\n");
+        double tc = 0, tl = 0;
+        for (size_t l = 0; l < tLev.size(); ++l) {
+            tc += tComm[l];
+            tl += tLev[l];
+            std::fprintf(stderr, "  %5zu  %12lld  %9.4f  %10.4f  %8.1f\n", l, (long long)(l < gN.size() ? gN[l] : 0),
+                         tLev[l], tComm[l], tLev[l] > 0 ? 100.0 * tComm[l] / tLev[l] : 0.0);
+        }
+        const double tq = tGather + tTail + tScatter;
+        std::fprintf(stderr, "  toplama %.4f s, rank 0 kuyruğu %.4f s (%d seviye, %lld hücre), saçma %.4f s\n", tGather,
+                     tTail, tailLevels, (long long)tailN, tScatter);
+        const double tv = tl + tq;
+        std::fprintf(stderr, "  V-döngüsü içi halo/indirgeme payı: %.1f%% (dağıtık seviyeler), toplama+kuyruk+saçma payı: %.1f%%\n",
+                     tv > 0 ? 100.0 * tc / tv : 0.0, tv > 0 ? 100.0 * tq / tv : 0.0);
+    }
+};
+
+void Gamg::ProfileDeleter::operator()(Profile* p) const {
+    if (p) p->print();
+    delete p;
+}
+
+// ----------------------------------------------------------------------------------------- İP-8a2 seçenekler
+void Gamg::setOptions(const GamgOptions& o) {
+    opts_ = o;
+    optsExplicit_ = true;
+}
+
+void Gamg::setProcessDefaults(const GamgOptions& o) {
+    gDefQuad.store(o.quadAggregation);
+    gDefCoarseScaling.store(o.coarseScaling);
+}
+
+GamgOptions Gamg::processDefaults() {
+    GamgOptions o;
+    o.quadAggregation = gDefQuad.load();
+    o.coarseScaling = gDefCoarseScaling.load();
+    return o;
+}
+
+label Gamg::gatherThreshold(int nRanks) {
+    if (const char* e = std::getenv("OSCAR_AMG_GATHER"))
+        if (*e) return std::max<label>(kCoarsestMax, std::atol(e));
+    return std::max<label>(kGatherMaxDefault, kGatherPerRank * label(nRanks));
+}
+
+double Gamg::operatorComplexity() const {
+    if (levels_.empty()) return 0;
+    double s = 0;
+    for (const Level& L : levels_) s += double(L.A.n) + double(L.A.col.size());
+    const double s0 = double(levels_[0].A.n) + double(levels_[0].A.col.size());
+    return s0 > 0 ? s / s0 : 0;
+}
+
+std::size_t Gamg::memoryBytes() const {
+    const std::size_t sl = sizeof(label), ss = sizeof(scalar);
+    std::size_t b = (posUpper_.size() + posLower_.size()) * sl;
+    for (size_t l = 0; l < levels_.size(); ++l) {
+        const Level& L = levels_[l];
+        b += (L.A.start.size() + L.A.col.size() + L.agg.size() + L.coarseIdx.size()) * sl;
+        b += (L.A.val.size() + L.A.diag.size()) * ss;
+        for (const Iface& f : L.ifs)
+            b += (f.faceCells.size() + f.nbrCells.size() + f.coarseFace.size()) * sl + f.coeffs.size() * ss;
+        b += 5 * size_t(L.A.n) * ss;   // r_, e_, bc_, xc_, Ae_
+    }
+    b += lu_.size() * ss + piv_.size() * sl;
+    b += (gatherOffsets_.size() + packKind_.size() + packIdx_.size() + tailLo_.size() + tailUp_.size()) * sl;
+    if (tailA_) b += (tailA_->diag.size() + tailA_->upper.size() + tailA_->lower.size()) * ss;
+    if (tail_) b += tail_->memoryBytes();
+    return b;
+}
+
+int Gamg::nUnscaledLevels() const {
+    int k = 0;
+    for (size_t l = 0; l + 1 < levels_.size(); ++l)
+        if (!scaleLevel(l)) ++k;
+    return k;
+}
+
+bool Gamg::scaleLevel(size_t l) const {
+    return scaleCut_ <= 0 || l == 0 || l >= gN_.size() || gN_[l] >= scaleCut_;
+}
 
 void Gamg::Csr::mul(const std::vector<scalar>& x, std::vector<scalar>& y) const {
     y.resize(static_cast<size_t>(n));
@@ -67,9 +247,16 @@ void Gamg::mulFull(size_t l, const std::vector<scalar>& x, std::vector<scalar>& 
         L.A.mul(x, y);
         return;
     }
+    double t0 = prof_ ? nowSec() : 0.0;
     haloSend(l, x);
+    if (prof_) {
+        const double t1 = nowSec();
+        prof_->tComm[l] += t1 - t0;
+    }
     L.A.mul(x, y);
+    if (prof_) t0 = nowSec();
     haloRecv(l, nb_);
+    if (prof_) prof_->tComm[l] += nowSec() - t0;
     for (size_t i = 0; i < L.ifs.size(); ++i) {
         const Iface& f = L.ifs[i];
         for (size_t k = 0; k < f.faceCells.size(); ++k) y[size_t(f.faceCells[k])] += f.coeffs[k] * nb_[i][k];
@@ -204,24 +391,47 @@ void Gamg::gatherValues() {
     tail_->updateValues(T);
 }
 
-// son dağıtık seviyede "kaba çözüm": rank 0'da seri alt V-döngüsü
+// son dağıtık seviyede "kaba çözüm": rank 0'da seri alt V-döngüsü.
+// Toplama: Comm::gatherVec (binomial ağaç). Dağıtma (İP-8a2): aynı binomial ağaçla dilimli saçma — göreli rank q
+// (kök 0, q = rank) alt ağacı [q, q + min(enDüşükBit(q), P - q)) rank'larının dilimlerini ebeveyninden alır, her
+// çocuğuna (artan sırada) çocuğun alt ağacının bitişik dilimini gönderir ve kendi dilimini tutar. Değerler yalnız
+// kopyalanır: sonuç eski yıldız dağıtımıyla bit düzeyinde aynıdır; rank 0'ın gönderim sayısı P-1 -> ceil(log2 P).
 void Gamg::gatherSolve(const std::vector<scalar>& b, std::vector<scalar>& x) {
+    double t0 = prof_ ? nowSec() : 0.0;
     std::vector<std::vector<scalar>> all = comm_->gatherVec(b, 0);
     const int P = comm_->size();
-    if (comm_->rank() == 0) {
-        std::vector<scalar> g, xg(size_t(gatherOffsets_.back()), 0.0);
+    const int q = comm_->rank();
+    const auto span = [P](int r) { return r == 0 ? P : std::min(Comm::treeLowBit(r), P - r); };
+    const auto off = [this](int r) { return gatherOffsets_[size_t(r)]; };
+    std::vector<scalar> blk;   // alt ağacın dilimleri: global [off(q), off(q + span(q)))
+    if (q == 0) {
+        std::vector<scalar> g;
+        blk.assign(size_t(gatherOffsets_.back()), 0.0);
         g.reserve(size_t(gatherOffsets_.back()));
         for (const auto& v : all) g.insert(g.end(), v.begin(), v.end());
-        tail_->vcycle(0, g, xg);
-        for (int r = 1; r < P; ++r) {
-            std::vector<scalar> sl(xg.begin() + gatherOffsets_[size_t(r)], xg.begin() + gatherOffsets_[size_t(r) + 1]);
-            comm_->sendVec(r, kTagCoarse, sl);
+        if (prof_) {
+            const double t1 = nowSec();
+            prof_->tGather += t1 - t0;
+            t0 = t1;
         }
-        x.assign(xg.begin(), xg.begin() + gatherOffsets_[1]);
+        tail_->vcycle(0, g, blk);
+        if (prof_) {
+            const double t1 = nowSec();
+            prof_->tTail += t1 - t0;
+            t0 = t1;
+        }
     } else {
-        x = comm_->recvVec<scalar>(0, kTagCoarse);
-        if (x.size() != b.size()) throw Error("GAMG: toplanan seviye dilim boyutu uyuşmuyor");
+        blk = comm_->recvVec<scalar>(Comm::treeParent(q), kTagCoarse);
+        if (blk.size() != size_t(off(q + span(q)) - off(q))) throw Error("GAMG: toplanan seviye dilim boyutu uyuşmuyor");
     }
+    const label base = off(q);
+    for (int c : Comm::treeChildren(q, P)) {
+        std::vector<scalar> sl(blk.begin() + (off(c) - base), blk.begin() + (off(c + span(c)) - base));
+        comm_->sendVec(c, kTagCoarse, sl);
+    }
+    x.assign(blk.begin(), blk.begin() + (off(q + 1) - base));
+    if (x.size() != b.size()) throw Error("GAMG: toplanan seviye dilim boyutu uyuşmuyor");
+    if (prof_) prof_->tScatter += nowSec() - t0;
 }
 
 // ----------------------------------------------------------------------------------------- kurulum
@@ -271,66 +481,36 @@ void Gamg::build(const LduMatrix& A) {
     // kaba seviyeler (durma ölçütü global: tüm rank'larda aynı seviye sayısı). Paralelde dağıtık kabalaşma
     // global boyut gatherMax'a inince durur; gerisi rank 0'da seri alt hiyerarşide.
     label stopAt = kCoarsestMax;
-    if (distributed()) {
-        stopAt = kGatherMaxDefault;
-        if (const char* e = std::getenv("OSCAR_AMG_GATHER")) stopAt = std::max<label>(kCoarsestMax, std::atol(e));
-    }
+    if (distributed()) stopAt = gatherThreshold(comm_->size());   // İP-8a2: max(4000, 16·P) | OSCAR_AMG_GATHER
+    const bool quad = opts_.quadAggregation;
     while (levels_.size() < kMaxLevels && globalCount(levels_.back().A.n) > stopAt) {
         Level& F = levels_.back();
         const Csr& a = F.A;
-        // ikili eşleme: en güçlü (en negatif) bağlantılı eşlenmemiş komşu (yalnız rank içi)
-        std::vector<label> agg(static_cast<size_t>(a.n), -1);
-        label nc = 0;
-        for (label i = 0; i < a.n; ++i) {
-            if (agg[i] >= 0) continue;
-            label best = -1;
-            scalar bestS = 0;
-            for (label k = a.start[i]; k < a.start[i + 1]; ++k) {
-                label j = a.col[k];
-                scalar s = -a.val[k];
-                if (agg[j] < 0 && j != i && s > bestS) { bestS = s; best = j; }
-            }
-            if (best >= 0) {
-                agg[i] = agg[best] = nc++;
-            } else {
-                // eşleşecek komşu yok: en güçlü komşunun kümesine katıl (yoksa tekil kal)
-                label bj = -1;
-                bestS = 0;
-                for (label k = a.start[i]; k < a.start[i + 1]; ++k) {
-                    scalar s = -a.val[k];
-                    if (s > bestS && agg[a.col[k]] >= 0) { bestS = s; bj = a.col[k]; }
+        std::vector<label> agg;
+        label nc = pairMatch(a, agg);
+        if (quad && nc > 0) {
+            // İP-8a2 dörtlü kümeleme: ilk eşlemenin Galerkin kaba matrisinde (yerel) ikinci ikili eşleme
+            Csr t;
+            std::vector<label> tIdx;
+            coarsePattern(a, agg, nc, t, tIdx);
+            for (label i = 0; i < a.n; ++i) {
+                const label I = agg[size_t(i)];
+                t.diag[size_t(I)] += a.diag[size_t(i)];
+                for (label k = a.start[size_t(i)]; k < a.start[size_t(i) + 1]; ++k) {
+                    const label ci = tIdx[size_t(k)];
+                    if (ci < 0) t.diag[size_t(I)] += a.val[size_t(k)];
+                    else t.val[size_t(ci)] += a.val[size_t(k)];
                 }
-                agg[i] = bj >= 0 ? agg[bj] : nc++;
             }
+            std::vector<label> agg2;
+            const label nc2 = pairMatch(t, agg2);
+            for (label& g : agg) g = agg2[size_t(g)];
+            nc = nc2;
         }
         const label gnc = globalCount(nc), gn = globalCount(a.n);
         if (scalar(gnc) > 0.85 * scalar(gn) || gnc < 1) break;   // kabalaşma durdu
-        // kaba desen: her kaba satır için komşu kümeleri
-        std::vector<std::vector<label>> members(static_cast<size_t>(nc));
-        for (label i = 0; i < a.n; ++i) members[agg[i]].push_back(i);
         Level C;
-        Csr& c = C.A;
-        c.n = nc;
-        c.start.assign(static_cast<size_t>(nc) + 1, 0);
-        std::vector<label> marker(static_cast<size_t>(nc), -1);
-        F.coarseIdx.assign(a.col.size(), -1);
-        for (label I = 0; I < nc; ++I) {
-            label rowStart = label(c.col.size());
-            c.start[I] = rowStart;
-            for (label i : members[I])
-                for (label k = a.start[i]; k < a.start[i + 1]; ++k) {
-                    label J = agg[a.col[k]];
-                    if (J == I) { F.coarseIdx[k] = -1; continue; }
-                    if (marker[J] < rowStart) {
-                        marker[J] = label(c.col.size());
-                        c.col.push_back(J);
-                    }
-                    F.coarseIdx[k] = marker[J];
-                }
-        }
-        c.start[nc] = label(c.col.size());
-        c.val.assign(c.col.size(), 0.0);
-        c.diag.assign(static_cast<size_t>(nc), 0.0);
+        coarsePattern(a, agg, nc, C.A, F.coarseIdx);
         F.agg = std::move(agg);
         levels_.push_back(std::move(C));
         if (comm_) buildCoarseIfaces(levels_.size() - 2);
@@ -340,11 +520,26 @@ void Gamg::build(const LduMatrix& A) {
     nFacesBuilt_ = lo.size();
     commBuilt_ = comm_;
     nCoarsestGlobal_ = globalCount(levels_.back().A.n);
-    if (distributed()) setupGather();
+    quadBuilt_ = quad;
+    gN_.resize(levels_.size());
+    for (size_t l = 0; l < levels_.size(); ++l) gN_[l] = levels_[l].A.n;
+    scaleCut_ = 0;
+    if (distributed()) {
+        std::vector<long long> g(gN_.begin(), gN_.end());
+        comm_->allreduce(g, ReduceOp::Sum);
+        for (size_t l = 0; l < g.size(); ++l) gN_[l] = label(g[l]);
+        if (!opts_.coarseScaling)
+            scaleCut_ = std::max<label>(1, envLabel("OSCAR_AMG_SCALE_CUT", kScaleCutPerRank)) * label(comm_->size());
+        setupGather();
+        if (tail_) tail_->setOptions(opts_);
+    }
     if (std::getenv("OSCAR_AMG_DEBUG") && (!comm_ || comm_->rank() == 0)) {
         std::fprintf(stderr, "GAMG seviyeleri (rank 0):");
         for (auto& L : levels_) std::fprintf(stderr, " %ld", long(L.A.n));
         std::fprintf(stderr, "  | son dağıtık seviye global: %ld\n", long(nCoarsestGlobal_));
+        std::fprintf(stderr, "GAMG İP-8a2: kümeleme %s, toplama eşiği %ld, op. karmaşıklığı (rank 0, yerel) %.3f, "
+                     "ölçeklemesiz seviye %d\n", quad ? "quad" : "pair", long(stopAt), operatorComplexity(),
+                     nUnscaledLevels());
     }
     size_t L = levels_.size();
     r_.assign(L, {}); e_.assign(L, {}); bc_.assign(L, {}); xc_.assign(L, {}); Ae_.assign(L, {});
@@ -440,8 +635,10 @@ void Gamg::smooth(size_t l, std::vector<scalar>& b, std::vector<scalar>& x, bool
         // özgün değerler yüz sırasıyla saklanır ve ters sırada geri yüklenir (bit düzeyinde aynı b).
         const bool useIf = !L.ifs.empty() && !(xIsZero && s == 0);
         if (useIf) {
+            const double t0 = prof_ ? nowSec() : 0.0;
             haloSend(l, x);
             haloRecv(l, nb_);
+            if (prof_) prof_->tComm[l] += nowSec() - t0;
             saved_.clear();
             for (size_t i = 0; i < L.ifs.size(); ++i) {
                 const Iface& f = L.ifs[i];
@@ -478,9 +675,18 @@ void Gamg::smooth(size_t l, std::vector<scalar>& b, std::vector<scalar>& x, bool
 void Gamg::vcycle(size_t l, std::vector<scalar>& b, std::vector<scalar>& x) {
     if (l + 1 == levels_.size()) {
         if (distributed()) gatherSolve(b, x);
-        else solveCoarsest(b, x);
+        else {
+            const double t0 = prof_ ? nowSec() : 0.0;
+            solveCoarsest(b, x);
+            if (prof_) {
+                prof_->tLev[l] += nowSec() - t0;
+                ++prof_->nVisit[l];
+            }
+        }
         return;
     }
+    double tIn = prof_ ? nowSec() : 0.0;
+    if (prof_) ++prof_->nVisit[l];
     const Level& L = levels_[l];
     const Csr& A = L.A;
     std::fill(x.begin(), x.end(), 0.0);
@@ -492,29 +698,41 @@ void Gamg::vcycle(size_t l, std::vector<scalar>& b, std::vector<scalar>& x) {
     std::fill(bc.begin(), bc.end(), 0.0);
     for (label i = 0; i < A.n; ++i) bc[L.agg[i]] += r[i];
     auto& xc = xc_[l + 1];
+    if (prof_) prof_->tLev[l] += nowSec() - tIn;
     vcycle(l + 1, bc, xc);
+    if (prof_) tIn = nowSec();
     auto& e = e_[l];
     for (label i = 0; i < A.n; ++i) e[i] = xc[L.agg[i]];
-    // düzeltme ölçekleme (enerji normunda en iyi adım; paralelde global)
-    auto& Ae = Ae_[l];
-    mulFull(l, e, Ae);
-    scalar eAe = dotp(e, Ae), er = dotp(e, r);
-    if (comm_) {
-        std::vector<scalar> v{eAe, er};
-        comm_->allreduceSum(v);
-        eAe = v[0];
-        er = v[1];
+    if (!scaleLevel(l)) {
+        // İP-8a2: kaba dağıtık seviyede ölçekleme kapalı (α = 1; A·e halosu ve indirgeme yok)
+        for (label i = 0; i < A.n; ++i) x[i] += e[i];
+    } else {
+        // düzeltme ölçekleme (enerji normunda en iyi adım; paralelde global)
+        auto& Ae = Ae_[l];
+        mulFull(l, e, Ae);
+        scalar eAe = dotp(e, Ae), er = dotp(e, r);
+        if (comm_) {
+            std::vector<scalar> v{eAe, er};
+            const double t0 = prof_ ? nowSec() : 0.0;
+            comm_->allreduceSum(v);
+            if (prof_) prof_->tComm[l] += nowSec() - t0;
+            eAe = v[0];
+            er = v[1];
+        }
+        scalar alpha = (eAe > 1e-300 && er > 0) ? er / eAe : 1.0;
+        alpha = std::min(std::max(alpha, 0.3), 2.5);
+        for (label i = 0; i < A.n; ++i) x[i] += alpha * e[i];
     }
-    scalar alpha = (eAe > 1e-300 && er > 0) ? er / eAe : 1.0;
-    alpha = std::min(std::max(alpha, 0.3), 2.5);
-    for (label i = 0; i < A.n; ++i) x[i] += alpha * e[i];
     smooth(l, b, x, false, 2, false);
+    if (prof_) prof_->tLev[l] += nowSec() - tIn;
 }
 
 SolveStats Gamg::solve(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b,
                        const SolverControls& c) {
     comm_ = A.comm();
-    bool rebuild = nBuilt_ != A.n() || nFacesBuilt_ != A.addr().lo->size() || commBuilt_ != comm_;
+    if (!optsExplicit_) opts_ = processDefaults();
+    bool rebuild = nBuilt_ != A.n() || nFacesBuilt_ != A.addr().lo->size() || commBuilt_ != comm_ ||
+                   quadBuilt_ != opts_.quadAggregation;
     if (comm_) {
         if (ifSizesBuilt_.size() != A.interfaces.size()) rebuild = true;
         else
@@ -522,8 +740,35 @@ SolveStats Gamg::solve(const LduMatrix& A, std::vector<scalar>& x, const std::ve
                 if (ifSizesBuilt_[i] != A.interfaces[i].faceCells.size()) rebuild = true;
         rebuild = comm_->allreduceMax(rebuild ? 1.0 : 0.0) > 0.5;   // toplu karar: hepsi birlikte kurar
     }
+    const char* profEnv = std::getenv("OSCAR_AMG_PROFILE");
+    const int profLevel = profEnv ? std::atoi(profEnv) : 0;
+    if (profLevel > 0 && (!comm_ || comm_->rank() == 0) && !prof_) prof_.reset(new Profile);
+    const double tSolve0 = prof_ ? nowSec() : 0.0;
     if (rebuild) build(A);
     updateValues(A);
+    if (prof_) {
+        prof_->resize(levels_.size());
+        prof_->gN = gN_;
+        prof_->P = comm_ ? comm_->size() : 1;
+        prof_->quad = quadBuilt_;
+        prof_->tailLevels = nTailLevels();
+        prof_->tailN = distributed() ? nCoarsestGlobal_ : 0;
+        prof_->unscaled = nUnscaledLevels();
+        prof_->opc = operatorComplexity();
+        prof_->bytes = memoryBytes();
+    }
+    SolveStats st = solveCycles(A, x, b, c);
+    if (prof_) {
+        prof_->tSolve += nowSec() - tSolve0;
+        ++prof_->nSolve;
+        prof_->nIter += st.iterations;
+        if (profLevel >= 2) prof_->print();
+    }
+    return st;
+}
+
+SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b,
+                             const SolverControls& c) {
     SolveStats st;
     const size_t n = size_t(A.n());
     std::vector<scalar> r(n), w(n), p(n, 0.0), q(n), rOld(n), wOld(n);
@@ -538,7 +783,12 @@ SolveStats Gamg::solve(const LduMatrix& A, std::vector<scalar>& x, const std::ve
         return st.finalResidual < c.tolerance || st.finalResidual < c.relTol * st.initialResidual;
     };
     for (int it = 0; it < c.maxIter; ++it) {
+        const double tv0 = prof_ ? nowSec() : 0.0;
         vcycle(0, r, w);
+        if (prof_) {
+            prof_->tVcycle += nowSec() - tv0;
+            ++prof_->nV;
+        }
         if (it == 0) {
             p = w;
         } else {   // esnek CG (Polak–Ribière)

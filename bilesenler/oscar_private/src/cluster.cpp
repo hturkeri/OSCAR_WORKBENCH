@@ -14,6 +14,14 @@
 #include <sys/stat.h>
 #endif
 
+#ifdef OSCAR_WITH_MPI
+#include <cmath>
+#include <cstdint>
+#include <memory>
+
+#include "comm_mpi.hpp"
+#endif
+
 namespace oscar {
 
 // ================================================================================================= düğüm listesi
@@ -241,19 +249,32 @@ bool configureCluster(TcpCli& cli, std::string& err, ClusterInfo* infoOut, const
 void clusterCommCheck(Comm& c) {
     using clk = std::chrono::steady_clock;
     const int P = c.size(), me = c.rank();
+    const bool det = c.collectivesDeterministic();
     const auto t0 = clk::now();
     c.barrier();
-    // 1) rank sıralı toplam bit düzeyinde (rank 0 değeriyle başla, 1..P-1 sırayla)
-    std::vector<double> v(64);
-    for (std::size_t i = 0; i < v.size(); ++i) v[i] = 0.1 * (me + 1) * (1.0 + static_cast<double>(i)) / 3.0;
-    std::vector<double> want(64);
-    for (std::size_t i = 0; i < want.size(); ++i) {
-        double s = 0.1 * 1 * (1.0 + static_cast<double>(i)) / 3.0;
-        for (int r = 1; r < P; ++r) s += 0.1 * (r + 1) * (1.0 + static_cast<double>(i)) / 3.0;
-        want[i] = s;
-    }
+    // 1) allreduce: binomial ağaç referansıyla (Comm::referenceReduce) bit düzeyinde; karışık Sum/Max/Min tek çağrı; long long
+    auto val = [](int r, std::size_t i) { return 0.1 * (r + 1) * (1.0 + static_cast<double>(i)) / 3.0; };
+    const std::size_t nV = 64;
+    std::vector<std::vector<double>> per(static_cast<std::size_t>(P), std::vector<double>(nV));
+    for (int r = 0; r < P; ++r)
+        for (std::size_t i = 0; i < nV; ++i) per[static_cast<std::size_t>(r)][i] = val(r, i);
+    const std::vector<double> want = Comm::referenceReduce(per, ReduceOp::Sum);
+    std::vector<double> v = per[static_cast<std::size_t>(me)];
     c.allreduceSum(v);
-    if (std::memcmp(v.data(), want.data(), v.size() * sizeof(double)) != 0) throw Error("comm-check: allreduceSum rank sıralı seri toplamdan farklı");
+    std::vector<double> v2 = per[static_cast<std::size_t>(me)];
+    c.allreduceSum(v2);
+    std::size_t diffTree = 0;
+    for (std::size_t i = 0; i < nV; ++i) diffTree += std::memcmp(&v[i], &want[i], sizeof(double)) != 0;
+    const bool repSame = std::memcmp(v.data(), v2.data(), nV * sizeof(double)) == 0;
+    if (det && diffTree) throw Error("comm-check: allreduceSum binomial ağaç referansından farklı (" + std::to_string(diffTree) + "/64 eleman)");
+    if (det && !repSame) throw Error("comm-check: allreduceSum tekrarlar arası farklı");
+    {
+        std::vector<double> m{static_cast<double>(me) * 1.5, static_cast<double>(me) - 0.25, 1.0};
+        c.allreduce(m, std::vector<ReduceOp>{ReduceOp::Max, ReduceOp::Min, ReduceOp::Sum});
+        if (m[0] != 1.5 * (P - 1) || m[1] != -0.25 || m[2] != static_cast<double>(P)) throw Error("comm-check: karışık Sum/Max/Min allreduce hatalı");
+        const long long ls = c.allreduceSum(static_cast<long long>(me) * 1000003LL);
+        if (ls != 1000003LL * (static_cast<long long>(P) * (P - 1) / 2)) throw Error("comm-check: allreduceSum(long long) hatalı");
+    }
     // 2) broadcast
     long long tok = me == P - 1 ? 0x5ca1ab1e12345LL : -1;
     c.broadcast(&tok, sizeof(tok), P - 1);
@@ -292,14 +313,54 @@ void clusterCommCheck(Comm& c) {
     if (me == 0) {
         std::string hs;
         for (int r = 0; r < P; ++r) hs += (r ? "," : "") + std::string(hosts[static_cast<std::size_t>(r)].data());
-        std::printf("COMM-CHECK TAMAM: %d rank, allreduce bit düzeyinde rank sıralı, broadcast+halka(1 MiB) doğru, rank0<->1 RTT %.1f us, %.2f s | düğümler: %s\n",
-                    P, rtt * 1e6, std::chrono::duration<double>(clk::now() - t0).count(), hs.c_str());
+        if (det)
+            std::printf("COMM-CHECK TAMAM: %d rank, allreduce bit düzeyinde binomial ağaç referansıyla aynı (derinlik %d), broadcast+halka(1 MiB) "
+                        "doğru, rank0<->1 RTT %.1f us, %.2f s | düğümler: %s\n",
+                        P, Comm::treeDepth(P), rtt * 1e6, std::chrono::duration<double>(clk::now() - t0).count(), hs.c_str());
+        else
+            std::printf("COMM-CHECK TAMAM: %d rank, toplu işlemler YEREL (Native, --reduce mpi): broadcast+halka(1 MiB) doğru, rank0<->1 RTT "
+                        "%.1f us, %.2f s | düğümler: %s\n",
+                        P, rtt * 1e6, std::chrono::duration<double>(clk::now() - t0).count(), hs.c_str());
+        if (!det)
+            std::printf("BİLGİ: Native politika: allreduce tekrarlanabilir (%s, aynı P ve kitaplık ayarında) ama binomial ağaçla aynı "
+                        "olmayabilir (ağaç referansından farklı eleman %zu/64). Bit-aynılık (D1/D2) yalnız varsayılan --reduce tree'de "
+                        "garanti edilir (docs/SOZLESME.md D4).\n",
+                        repSame ? "bu koşuda EVET" : "bu koşuda HAYIR", diffTree);
         std::fflush(stdout);
     }
 }
 
 // ================================================================================================= giriş noktası
-int runClusterMain(TcpCli& cli, const char* argv0, const std::function<int(int, char**)>& serial) {
+int runOnRankZero(Comm& c, const std::function<int()>& fn) {
+    int code = 0;
+#ifdef OSCAR_WITH_MPI
+    MpiComm* mc = dynamic_cast<MpiComm*>(&c);
+#endif
+    if (c.rank() == 0) {
+        code = fn();
+    } else {
+#ifdef OSCAR_WITH_MPI
+        if (mc) mc->setPoliteWait(true);   // uzun seri bölümde boşta rank'lar CPU yakmasın
+#endif
+    }
+#ifdef OSCAR_WITH_MPI
+    CollectivePolicy pol = CollectivePolicy::Portable;
+    if (mc) {
+        pol = mc->collectivePolicy();
+        mc->setCollectivePolicy(CollectivePolicy::Portable);   // bitiş kodu: ağaç yolu (polite recv; MPI_Bcast meşgul bekler)
+    }
+#endif
+    c.broadcast(&code, sizeof(code), 0);   // rank 0 bitinceye dek bekle; rank 0 çökerse iptal yayılır (CommAborted)
+#ifdef OSCAR_WITH_MPI
+    if (mc) {
+        mc->setCollectivePolicy(pol);
+        mc->setPoliteWait(false);
+    }
+#endif
+    return code;
+}
+
+int runClusterMain(TcpCli& cli, const char* argv0, const ClusterBody& body) {
     std::string err;
     ClusterInfo info;
     if (!configureCluster(cli, err, &info)) {
@@ -309,8 +370,6 @@ int runClusterMain(TcpCli& cli, const char* argv0, const std::function<int(int, 
     if (cli.opt.rank == 0) {
         std::printf("OSCAR küme kipi: %s, %d rank, master %s%s, bind %s\n", info.scheduler.c_str(), cli.opt.size,
                     cli.opt.master.empty() ? "-" : cli.opt.master.c_str(), info.multiNode ? " (çok düğüm)" : "", cli.opt.bind.c_str());
-        if (!cli.commCheck && cli.opt.size > 1)
-            std::printf("UYARI: çözücü henüz SERİ: yalnız rank 0 vakayı çözer, diğer rank'lar bitişi bekler (iletişim/hata yayılımı etkin).\n");
         std::fflush(stdout);
     }
     int solverCode = 0;
@@ -318,20 +377,152 @@ int runClusterMain(TcpCli& cli, const char* argv0, const std::function<int(int, 
         if (cli.commCheck) clusterCommCheck(c);
         const bool haveCase = !cli.rest.empty();
         if (cli.commCheck && !haveCase) return;
-        if (c.rank() == 0) {
-            std::vector<std::string> args;
-            args.push_back(argv0 ? argv0 : "oscar_private");
-            for (auto& a : cli.rest) args.push_back(a);
-            std::vector<char*> av;
-            for (auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
-            av.push_back(nullptr);
-            solverCode = serial(static_cast<int>(args.size()), av.data());
-        }
-        int code = solverCode;
-        c.broadcast(&code, sizeof(code), 0);   // rank 0 çözünceye dek bekle; rank 0 çökerse iptal yayılır (CommAborted)
+        std::vector<std::string> args;
+        args.push_back(argv0 ? argv0 : "oscar_private");
+        for (auto& a : cli.rest) args.push_back(a);
+        int code = body(c, args);
+        c.broadcast(&code, sizeof(code), 0);   // tüm rank'larda rank 0'ın kodu
         solverCode = code;
     });
     return rc != 0 ? rc : solverCode;
+}
+
+// ================================================================================================= İP-8m: MPI kipi
+#ifdef OSCAR_WITH_MPI
+namespace {
+
+std::uint64_t fnvBytes(const void* p, std::size_t n) {
+    std::uint64_t h = 1469598103934665603ULL;
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (std::size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+// Tanı (yalnız --comm-check): MPI_Allreduce'un sabit P'de tekrar edilebilirliği ve binomial ağaç referansıyla ilişkisi.
+// Varsayılan (--reduce tree) toplu işlemler bu yolu KULLANMAZ (ağaç, bit-aynı); --reduce mpi ile Native politika seçilir.
+void mpiNativeAllreduceReport(MpiComm& c) {
+    const int P = c.size(), me = c.rank();
+    const std::size_t N = 4096;
+    auto val = [](int r, std::size_t i) {   // geniş dinamik aralık: toplama sırası bitleri değiştirir
+        const double s = ((i * 2654435761u + static_cast<std::size_t>(r) * 40503u) % 1000) / 999.0 - 0.5;
+        return s * std::pow(10.0, static_cast<double>((i + static_cast<std::size_t>(r) * 7) % 25) - 12.0);
+    };
+    std::vector<double> mine(N);
+    std::vector<std::vector<double>> per(static_cast<std::size_t>(P), std::vector<double>(N));
+    for (int r = 0; r < P; ++r)
+        for (std::size_t i = 0; i < N; ++i) per[static_cast<std::size_t>(r)][i] = val(r, i);
+    mine = per[static_cast<std::size_t>(me)];
+    const std::vector<double> tree = Comm::referenceReduce(per, ReduceOp::Sum);
+    const int reps = 20;
+    std::vector<double> first;
+    int sameReps = 0;
+    for (int k = 0; k < reps; ++k) {
+        std::vector<double> v = mine;
+        c.nativeAllreduce(v.data(), N, ReduceOp::Sum);
+        if (k == 0) first = v;
+        sameReps += std::memcmp(v.data(), first.data(), N * sizeof(double)) == 0;
+    }
+    std::size_t diffTree = 0;
+    for (std::size_t i = 0; i < N; ++i) diffTree += std::memcmp(&first[i], &tree[i], sizeof(double)) != 0;
+    const unsigned long long h = fnvBytes(first.data(), N * sizeof(double));
+    auto hs = c.gather(h, 0);
+    auto rs = c.gather(sameReps, 0);
+    if (me == 0) {
+        bool ranksSame = true, repsAll = true;
+        for (int r = 0; r < P; ++r) {
+            ranksSame = ranksSame && hs[static_cast<std::size_t>(r)] == hs[0];
+            repsAll = repsAll && rs[static_cast<std::size_t>(r)] == reps;
+        }
+        std::printf("MPI-ALLREDUCE BULGUSU (P=%d, %zu double, %d tekrar): tekrarlar arası aynı bit %s, rank'lar arası aynı bit %s, "
+                    "binomial ağaç referansından farklı eleman %zu/%zu. Toplu işlem politikası: %s.\n",
+                    P, N, reps, repsAll ? "EVET" : "HAYIR", ranksSame ? "EVET" : "HAYIR", diffTree, N,
+                    c.collectivesDeterministic() ? "ağaç (--reduce tree, bit-aynı)" : "YEREL MPI (--reduce mpi, garanti yok)");
+        std::fflush(stdout);
+    }
+}
+
+}  // namespace
+#endif
+
+int runMpiClusterMain(int argc, char** argv, const ClusterBody& body) {
+    static const char* const tcpOnly[] = {"--tcp", "--worker", "--ranks", "--port", "--launch-grace", "--scheduler",
+                                          "--secret-file", "--rank", "--size", "--master", "--nodes", "--token", "--bind",
+                                          "--advertise", "--connect-timeout", "--dead-after", "--handshake-timeout",
+                                          "--max-preauth", "--max-msg-mb"};
+    bool commCheck = false, nativeReduce = false;
+    std::vector<std::string> rest;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--comm") {
+            if (i + 1 >= argc) { std::fprintf(stderr, "HATA: --comm için değer gerekli (tcp|mpi)\n"); return kExitUsage; }
+            const std::string v = argv[++i];
+            if (v != "mpi") { std::fprintf(stderr, "HATA: --comm mpi ile --comm %s birlikte verilemez\n", v.c_str()); return kExitUsage; }
+            continue;
+        }
+        if (a == "--comm-check") { commCheck = true; continue; }
+        if (a == "--reduce") {   // İP-8k1: tree (varsayılan, binomial ağaç, bit-aynı) | mpi (yerel MPI toplu işlemleri, D4)
+            if (i + 1 >= argc) { std::fprintf(stderr, "HATA: --reduce için değer gerekli (tree|mpi)\n"); return kExitUsage; }
+            const std::string v = argv[++i];
+            if (v == "mpi") nativeReduce = true;
+            else if (v == "tree") nativeReduce = false;
+            else { std::fprintf(stderr, "HATA: --reduce değeri '%s' geçersiz (tree|mpi)\n", v.c_str()); return kExitUsage; }
+            continue;
+        }
+        for (const char* t : tcpOnly)
+            if (a == t) {
+                std::fprintf(stderr, "HATA: %s yalnız --comm tcp kipinde geçerli (MPI kipinde rank/size/taşıma MPI'dan gelir)\n", a.c_str());
+                return kExitUsage;
+            }
+        rest.push_back(a);
+    }
+#ifndef OSCAR_WITH_MPI
+    (void)body;
+    (void)commCheck;
+    (void)nativeReduce;
+    std::fprintf(stderr, "HATA: bu ikili MPI desteği olmadan derlendi; --comm mpi kullanılamaz. Kümede 'bash derle_mpi.sh' ile derleyin "
+                         "(kümenin kendi MPI'ı, mpicxx) ya da --comm tcp kullanın (hpc/OKUBENI.md).\n");
+    return kExitUsage;
+#else
+    std::unique_ptr<MpiComm> comm;
+    try {
+        comm.reset(new MpiComm(&argc, &argv));
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "HATA: MPI kurulamadı: %s\n", e.what());
+        return kExitSetup;
+    }
+    const int me = comm->rank(), P = comm->size();
+    if (nativeReduce) comm->setCollectivePolicy(CollectivePolicy::Native);
+    if (me == 0) {
+        std::printf("OSCAR küme kipi: mpi, %d rank | %s | iş parçacığı düzeyi %s | MPI_TAG_UB %d | toplu işlemler: %s\n", P,
+                    MpiComm::libraryVersion().c_str(), comm->threadLevelName().c_str(), comm->tagUpperBound(),
+                    nativeReduce ? "YEREL MPI (--reduce mpi; tekrarlanabilir olabilir, ağaçla bit-aynı garanti YOK)"
+                                 : "binomial ağaç (bit-aynı)");
+        std::fflush(stdout);
+    }
+    int solverCode = 0;
+    try {
+        if (commCheck) {
+            clusterCommCheck(*comm);
+            mpiNativeAllreduceReport(*comm);
+        }
+        if (!(commCheck && rest.empty())) {
+            std::vector<std::string> args;
+            args.push_back(argv[0] ? argv[0] : "oscar_private");
+            for (auto& a : rest) args.push_back(a);
+            int code = body(*comm, args);
+            const CollectivePolicy pol = comm->collectivePolicy();
+            comm->setCollectivePolicy(CollectivePolicy::Portable);   // bitiş kodu: ağaç yolu
+            comm->broadcast(&code, sizeof(code), 0);
+            comm->setCollectivePolicy(pol);
+            solverCode = code;
+        }
+        comm->finalize();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "[rank %d] HATA: %s\n", me, e.what());
+        comm->abort(e.what());   // MPI_Abort: tüm iş sonlanır (dönmez)
+    }
+    return solverCode;
+#endif
 }
 
 }  // namespace oscar

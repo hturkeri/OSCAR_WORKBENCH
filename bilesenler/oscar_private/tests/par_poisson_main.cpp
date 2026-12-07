@@ -15,10 +15,13 @@
 //   --det K       : her yapılandırmayı K kez baştan (ThreadWorld + kurulum + çözüm) koşup bit düzeyinde karşılaştır
 //   --serial-check: 1 rank'ta paralel yol ile seri yolun (comm=nullptr) bit düzeyinde aynılığını denetle
 //   --acc-limit E : n-rank çözümünün 1-rank'a bağıl farkı (max|Δφ|/max|φ1|) için kabul sınırı (varsayılan 1e-8)
+//   --verify-reduce: (İP-8k1) çözücünün HER double allreduce'u ağaç sonucu ile Comm::referenceReduce (tüm rank girdileri
+//                   rank 0'da toplanıp seri ağaç sırasıyla) bit düzeyinde karşılaştırılır; fark = hata. Sonuç bitleri değişmez.
 //   Yöntemler: PCG | PBiCGStab | GaussSeidel | GAMG ; "<yöntem>-yerel" = iletişimsiz donanım tavanı ölçümü
 //   (her rank kendi bloğunu comm=nullptr ile --maxiter sabit yinelemeyle çözer).
 // Çıkış kodu: 0 = tüm denetimler geçti, 1 = en az biri kaldı, 2 = kullanım hatası.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +73,38 @@ long peakRssMB() {
         if (line.rfind("VmHWM:", 0) == 0) return std::stol(line.substr(6)) / 1024;
     return -1;
 }
+
+// İP-8k1: doğrulayıcı sarmalayıcı. İç Comm'u (Portable: binomial ağaç) aynen kullanır; Native politikada her double indirgeme
+// kancası (reduceImpl) önce girdileri gatherVec ile toplar, rank 0'da referenceReduce hesaplar ve yayar, sonra iç ağaç allreduce'u
+// yapar ve iki sonucu bit düzeyinde karşılaştırır. Dönen sonuç ağaç sonucudur (çözüm bitleri sarmalayıcısız koşuyla aynı).
+std::atomic<long long> gVerifyCalls{0}, gVerifyMismatch{0};
+class VerifyComm : public Comm {
+public:
+    explicit VerifyComm(Comm& in) : in_(in) { setCollectivePolicy(CollectivePolicy::Native); }
+    int rank() const override { return in_.rank(); }
+    int size() const override { return in_.size(); }
+    void send(int d, int t, const void* p, std::size_t b) override { in_.send(d, t, p, b); }
+    std::vector<char> recv(int s2, int t) override { return in_.recv(s2, t); }
+    void abort(const std::string& w) override { in_.abort(w); }
+    void barrier() override { in_.barrier(); }
+    bool hasNativeCollectives() const override { return true; }
+    bool reduceImpl(double* v, std::size_t n, ReduceOp op) override {
+        std::vector<double> mine(v, v + n);
+        auto all = in_.gatherVec(mine, 0);
+        std::vector<double> ref;
+        if (in_.rank() == 0) ref = Comm::referenceReduce(all, op);
+        in_.broadcastVec(ref, 0);
+        in_.allreduce(mine, op);
+        if (ref.size() != n || (n && std::memcmp(ref.data(), mine.data(), n * sizeof(double)) != 0)) ++gVerifyMismatch;
+        if (in_.rank() == 0) ++gVerifyCalls;
+        if (n) std::memcpy(v, mine.data(), n * sizeof(double));
+        return true;
+    }
+
+private:
+    Comm& in_;
+};
+bool gVerify = false;
 
 struct Problem {
     std::map<std::string, double> dirichlet;   // yama adı -> değer
@@ -167,7 +202,10 @@ RunResult runConfig(std::vector<SubMesh>& subs, const Mesh& global, const Proble
     RunResult res;
     res.phi.assign(size_t(global.nCells), 0.0);
     ThreadWorld world(nRanks, 600.0);
-    world.run([&](Comm& comm) {
+    world.run([&](Comm& comm0) {
+        std::unique_ptr<VerifyComm> vc;
+        if (gVerify) vc.reset(new VerifyComm(comm0));
+        Comm& comm = vc ? static_cast<Comm&>(*vc) : comm0;
         SubMesh& s = subs[size_t(comm.rank())];
         comm.barrier();
         double ta = now();
@@ -272,6 +310,7 @@ int main(int argc, char** argv) {
         else if (a == "--json") jsonOut = next();
         else if (a == "--tag") tagName = next();
         else if (a == "--acc-limit") accLimit = std::stod(next());
+        else if (a == "--verify-reduce") gVerify = true;
         else { std::fprintf(stderr, "bilinmeyen argüman: %s\n", a.c_str()); return 2; }
     }
     if ((boxN > 0) == !polyDir.empty()) { std::fprintf(stderr, "--box N veya --polymesh DIZIN (yalnız biri)\n"); return 2; }
@@ -405,6 +444,11 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::printf("İSTİSNA: %s\n", e.what());
         return 1;
+    }
+    if (gVerify) {
+        std::printf("İP-8k1 indirgeme doğrulaması: %lld allreduce çağrısı, referenceReduce'tan farklı %lld\n", gVerifyCalls.load(),
+                    gVerifyMismatch.load());
+        if (gVerifyMismatch.load() != 0 || gVerifyCalls.load() == 0) ++gFail;
     }
     std::printf("SONUÇ: %s (%d hata)\n", gFail ? "KALDI" : "GEÇTİ", gFail);
     return gFail ? 1 : 0;

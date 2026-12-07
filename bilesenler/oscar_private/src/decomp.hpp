@@ -7,9 +7,20 @@
 //    başına bir "processor" yaması, komşu rank artan sırada: ad "procBoundary<a>to<b>" (a = bu rank, b = komşu).
 //  * İşlemci yaması yüzleri her iki tarafta da global yüz numarası artan sırada -> i. yüz iki tarafta aynı yüzdür.
 //    Yön: her iki tarafta da yerel sahipten dışarı. Global sahibi bu rank'ta olan taraf yüzü olduğu gibi alır
-//    (faceFlip=+1); diğer taraf nokta sırasını ters çevirir (ilk nokta korunur; faceFlip=-1). Sonuç:
-//    Cf iki tarafta aynı, Sf_a = -Sf_b (yuvarlama düzeyinde).
+//    (faceFlip=+1); diğer taraf nokta sırasını ters çevirir (ilk nokta korunur; faceFlip=-1).
+//  * İP-8g1: mesh.faceGlobalId / mesh.faceGlobalFlip (= faceMap / faceFlip) doldurulur; Mesh::computeGeometry yüzü
+//    global nokta sırasıyla, hücreyi kanonik hücre yüz sırasıyla hesaplar -> alt ağda C/V/Cf global ağla BİT AYNI,
+//    Sf = faceFlip * Sf_global TAM (iletişimsiz, global ağsız). Dolayısıyla Cf iki tarafta aynı, Sf_a = -Sf_b bit düzeyinde.
 //  * Noktalar: kullanılan global noktalar global sıra ile.
+//
+// İşlemci dizini düzeni (OpenFOAM decomposePar ile aynı; writeProcessorMesh / readProcessorMesh):
+//   <vaka>/processor<K>/constant/polyMesh/{points, faces (faceCompactList), owner, neighbour}: ikili; label=32 (tüm sayılar
+//     ve global numaralar < 2^31) ya da 64; scalar=64 (koordinatlar kayıpsız).
+//   boundary (ascii): özgün yamaların TAMAMI özgün sırada (nFaces 0 olabilir), ardından komşu rank artan sırada
+//     procBoundary<K>to<N> { type processor; myProcNo K; neighbProcNo N; }.
+//   cellProcAddressing (cellMap), pointProcAddressing (pointMap), boundaryProcAddressing (özgün yama indisi; işlemci
+//     yaması -1), faceProcAddressing (encodeFaceProc: 1 tabanlı global yüz, ters yönlü yüz negatif).
+//   ProcPatch.nbrCells dosyada YOKTUR; okumadan sonra tek halo değişimiyle (yerel hücre indisleri) doldurulur.
 #pragma once
 
 #include <cstring>
@@ -18,6 +29,7 @@
 
 #include "comm.hpp"
 #include "mesh.hpp"
+#include "polymesh_io.hpp"
 
 namespace oscar {
 
@@ -62,12 +74,33 @@ struct DecompCheck {
 };
 DecompCheck checkDecomposition(const Mesh& global, const std::vector<SubMesh>& subs, double tol = 1e-12);
 
-// İşlemci yüzü geometrisini iki tarafta BİT DÜZEYİNDE eşitler (computeGeometry'den sonra çağrılır).
-// Neden: ters çevrilmiş nokta sırası Cf'yi yuvarlama düzeyinde (çatalda ~3e-12 x yüz boyu) farklı hesaplatır.
-// Global sahibin tarafı (faceFlip=+1) yetkilidir; diğer taraf Cf'yi aynen, Sf'yi ters işaretle alır; magSf,
-// wallDist, deltaCoeff bu yüzler için yeniden hesaplanır. Hücre hacmi/merkezi DEĞİŞMEZ.
-void syncProcFaceGeometry(SubMesh& s, Comm& comm, int tag = 7101);   // her rank kendi alt ağı için (taşıma bağımsız)
-void syncProcFaceGeometry(std::vector<SubMesh>& subs);              // tek süreç, tüm alt ağlar
+// İşlemci yüzü geometrisi DOĞRULAMASI (açılışta, computeGeometry'den sonra çağrılır). İP-8g1'den beri geometri
+// yön-duyarlı hesaplandığından iki taraf zaten bit düzeyinde tutarlıdır; bu işlev artık DÜZELTME YAPMAZ: komşudan gelen
+// (Cf, Sf) ile kendi (Cf, -Sf) bitlerini karşılaştırır, tek bir fark bile varsa Error fırlatır. Geometri değişmez.
+// Dönüş: bu rank'ta (tek süreç sürümünde tüm rank'larda) karşılaştırılan işlemci yüzü sayısı.
+label syncProcFaceGeometry(SubMesh& s, Comm& comm, int tag = 7101);   // her rank kendi alt ağı için (taşıma bağımsız)
+label syncProcFaceGeometry(std::vector<SubMesh>& subs);              // tek süreç, tüm alt ağlar
+
+// ------------------------------------------------------------------- işlemci dizinleri (İP-8g1)
+// "<caseDir>/processor<rank>"
+std::string processorDir(const std::string& caseDir, int rank);
+
+struct ProcessorMeshWriteOptions {
+    bool binary = true;   // false: ascii (yalnız hata ayıklama)
+    int labelBits = 0;    // 0: tüm sayılar (yerel boyutlar ve global numaralar) < 2^31 ise 32, değilse 64; ya da 32 | 64
+};
+// Tek rank'ın alt ağını procDir/constant/polyMesh altına yazar (dizinler oluşturulur). Global ağ GEREKMEZ.
+void writeProcessorMesh(const SubMesh& s, const std::string& procDir,
+                        const ProcessorMeshWriteOptions& opt = ProcessorMeshWriteOptions());
+// Tüm alt ağlar: caseDir/processor<K> (K = 0..P-1)
+void writeProcessorMeshes(const std::vector<SubMesh>& subs, const std::string& caseDir,
+                          const ProcessorMeshWriteOptions& opt = ProcessorMeshWriteOptions());
+// caseDir/processor<rank>'ı okur (yalnız kendi parçası; global ağ gerekmez). nRanks < 0 ise processor0.. dizinleri
+// sayılarak bulunur (paralelde comm.size() verin). Mesh geometrisi hesaplanmaz. ProcPatch.nbrCells BOŞ döner
+// (tek halo değişimiyle doldurulur; bkz. decomp.hpp başı). Sözleşme ihlalinde (yama sırası, artan olmayan arayüz yüzleri,
+// boyut uyuşmazlığı) Error.
+SubMesh readProcessorMesh(const std::string& caseDir, int rank, int nRanks = -1,
+                          const PolyMeshReadOptions& opt = PolyMeshReadOptions());
 
 // -------------------------------------------------------------------------------- halo değişimi
 // İşlemci yamaları için hücre değerlerini komşularla değiş tokuş eder. Tek çağrıda tüm komşular:

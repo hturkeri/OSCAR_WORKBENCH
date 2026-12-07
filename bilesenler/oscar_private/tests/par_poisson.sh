@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # OSCAR Private — İP-8a dağıtık lineer cebir Poisson testi: derleme + çalıştırma.
-# Kullanım: bash tests/par_poisson.sh [derle|tsan|kutu N|catal|det|hepsi] [çıktı dizini]
+# Kullanım: bash tests/par_poisson.sh [derle|tsan|kutu N|catal|det|agac|hepsi] [çıktı dizini]
 #   derle     : -O2 -Wall -Wextra ile par_poisson derle (0 uyarı şartı)
 #   tsan      : -fsanitize=thread ile derleyip küçük kutu (16^3), 1/2/4 rank, tüm yöntemler (setarch -R ile)
 #   kutu N    : N^3 kutu, 1/2/4 rank, PCG+GAMG (her yöntem ayrı süreçte; 1-rank referansı dosyadan)
 #   catal     : çatal ağı ($CATAL ya da varsayılan yol), 1/2/4 rank, PCG+GAMG
 #   det       : çatal ve 32^3 kutu, 4 rank, 20 koşu bit düzeyinde aynılık
+#   agac      : (İP-8k1) 24^3 kutu, P=3,5,8,16,64,128,512, PCG+GAMG(+PBiCGStab): çözücünün her allreduce'u
+#               Comm::referenceReduce ile bit düzeyinde (--verify-reduce) + 3 koşu determinizm
 # Çıktılar (ikili, .bin, .json, günlük) yalnız çıktı dizinine yazılır: $OP_PAR_OUT (varsayılan /tmp/op_par_poisson; OP/ dışı).
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,6 +45,10 @@ case "$CMD" in
     [ -x "$OUT/par_poisson" ] || derle
     "$OUT/par_poisson" --polymesh "$CATAL" --tag catal --ranks 4 --methods PCG,GAMG --repeat 1 --det 20
     "$OUT/par_poisson" --box 32 --ranks 4 --methods PCG,GAMG,PBiCGStab --repeat 1 --det 20;;
-  hepsi) derle; bash "$0" catal; bash "$0" kutu 100; bash "$0" det; bash "$0" tsan;;
+  agac)
+    [ -x "$OUT/par_poisson" ] || derle
+    "$OUT/par_poisson" --box 24 --ranks 3,5,8,16,64 --methods PCG,GAMG,PBiCGStab --repeat 1 --det 3 --verify-reduce --acc-limit 1e-6
+    "$OUT/par_poisson" --box 24 --ranks 128,512 --methods PCG,GAMG --repeat 1 --det 2 --verify-reduce --acc-limit 1e-6;;
+  hepsi) derle; bash "$0" catal; bash "$0" kutu 100; bash "$0" det; bash "$0" agac; bash "$0" tsan;;
   *) echo "bilinmeyen komut: $CMD" >&2; exit 2;;
 esac

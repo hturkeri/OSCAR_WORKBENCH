@@ -16,8 +16,25 @@
 //    gecikme baskın iletişim ortadan kalkar.
 //  * Dış yineleme (esnek CG) global indirgemelerle; tüm indirgemeler Comm::allreduceSum (deterministik).
 //  * Etiketler: 7211 (V-döngüsü halo), 7212 (kurulum), 7213 (en kaba seviye dağıtımı).
+//
+// İP-8a2 — 400–500 rank ölçeklemesi (varsayılanlarla P < 251'de sonuç bit düzeyinde değişmez):
+//  * Toplama eşiği: max(4000, 16·P) global hücre (OSCAR_AMG_GATHER verilirse o sürer, alt sınır 120). Toplama
+//    Comm::gatherVec (binomial ağaç), düzeltmenin geri dağıtımı aynı ağaçla dilimli saçma (scatter): her düğüm
+//    yalnız alt ağacının dilimini alır ve çocuklarına iletir (rank 0'dan P-1 ayrı gönderim yerine log2 P derinlik).
+//  * GamgOptions::quadAggregation (numerics.amg_aggregation: "quad"): her seviyede ikili eşleme iki kez uygulanır
+//    (ikinci eşleme ilk eşlemenin Galerkin kaba matrisinin bağ güçleriyle; küme ≈ 4 hücre). Seviye sayısı ~yarıya,
+//    operatör karmaşıklığı ~1.33. Varsayılan "pair" (eski davranış, bit uyumlu).
+//  * GamgOptions::coarseScaling = false (numerics.amg_coarse_scaling: false): YALNIZ paralelde, seviye 0 dışındaki
+//    ve global boyutu rank başına ortalama kScaleCutPerRank (1000; OSCAR_AMG_SCALE_CUT) hücrenin altında kalan
+//    dağıtık seviyelerde düzeltme ölçeklemesi kapatılır (α = 1): o seviyede 1 allreduce + 1 halo (A·e) kalkar.
+//  * Seçenekler: setOptions() ile açıkça; verilmemişse süreç varsayılanları (setProcessDefaults — CaseSpec::load
+//    vaka anahtarlarından ayarlar). Seçenekler tüm rank'larda aynı olmalıdır (vaka dosyası ortak).
+//  * OSCAR_AMG_PROFILE=1: rank 0 seviye başına global hücre sayısı, dışlayıcı süre ve iletişim (halo + indirgeme)
+//    süresini, toplama/rank 0 kuyruk/saçma sürelerini Gamg yok edilirken stderr'e yazar (=2: her çözümden sonra da).
+//    Süreler rank 0'ın duvar saatidir (iletişim süresi = bekleme dahil).
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -25,8 +42,32 @@
 
 namespace oscar {
 
+// İP-8a2: GAMG seçenekleri (vaka: numerics.amg_aggregation, numerics.amg_coarse_scaling)
+struct GamgOptions {
+    bool quadAggregation = false;   // false: ikili (pair, varsayılan) | true: dörtlü (iki kez ikili eşleme)
+    bool coarseScaling = true;      // false: paralelde kaba seviyelerde düzeltme ölçeklemesi yok (α = 1)
+};
+
 class Gamg {
 public:
+    // açık seçenekler (süreç varsayılanlarını geçersiz kılar); kümeleme kipi değişirse sonraki çözüm yeniden kurar
+    void setOptions(const GamgOptions& o);
+    // süreç varsayılanları (setOptions çağrılmamış tüm Gamg nesneleri; iş parçacığı güvenli)
+    static void setProcessDefaults(const GamgOptions& o);
+    static GamgOptions processDefaults();
+    // paralel toplama eşiği: OSCAR_AMG_GATHER (>= 120) ya da max(kGatherMaxDefault, kGatherPerRank·P)
+    static label gatherThreshold(int nRanks);
+    static constexpr label kGatherPerRank = 16;
+    static constexpr label kScaleCutPerRank = 1000;
+    // yerel hiyerarşi istatistikleri (bu rank; rank 0'da seri alt hiyerarşi dahil değil / dahil)
+    // operatör karmaşıklığı: Σ_l (n_l + nnz_l) / (n_0 + nnz_0), dağıtık seviyeler, yerel
+    double operatorComplexity() const;
+    // GAMG'nin bu rank'taki yaklaşık bellek kullanımı [bayt] (seviyeler + arayüzler + çalışma dizileri + rank 0 kuyruğu)
+    std::size_t memoryBytes() const;
+    // seviye l'nin global hücre sayısı (paralelde kurulumda indirgenir; seride yerel)
+    label levelGlobalSize(size_t l) const { return l < gN_.size() ? gN_[l] : 0; }
+    // bu kurulumda düzeltme ölçeklemesi kapatılan seviye sayısı (paralel, coarseScaling=false)
+    int nUnscaledLevels() const;
     SolveStats solve(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b, const SolverControls& c);
     int nLevels() const { return int(levels_.size()); }
     // son dağıtık seviyenin global boyutu (paralelde rank 0'a toplanan seviye; seride en kaba seviye)
@@ -58,6 +99,8 @@ private:
         std::vector<Iface> ifs;        // yalnız paralel
     };
     void build(const LduMatrix& A);
+    SolveStats solveCycles(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b,
+                           const SolverControls& c);
     void updateValues(const LduMatrix& A);
     void galerkin(size_t l);
     // b: paralel düzleştirici arayüz hücrelerinde b'yi geçici olarak değiştirir, çıkışta bit düzeyinde geri yükler
@@ -76,6 +119,9 @@ private:
     void gatherValues();
     void gatherSolve(const std::vector<scalar>& b, std::vector<scalar>& x);
     bool distributed() const;
+    bool scaleLevel(size_t l) const;   // seviye l'de düzeltme ölçeklemesi yapılır mı
+    struct Profile;                    // OSCAR_AMG_PROFILE (yalnız rank 0 / seri)
+    struct ProfileDeleter { void operator()(Profile* p) const; };
 
     std::vector<Level> levels_;
     std::vector<label> posUpper_, posLower_;   // LDU yüz -> seviye-0 CSR girdisi
@@ -100,6 +146,13 @@ private:
     std::vector<std::vector<scalar>> r_, e_, bc_, xc_, Ae_;
     std::vector<scalar> saved_;
     mutable std::vector<std::vector<scalar>> nb_;
+    // İP-8a2
+    GamgOptions opts_;              // etkin seçenekler (solve başında belirlenir)
+    bool optsExplicit_ = false;
+    bool quadBuilt_ = false;        // kurulan hiyerarşinin kümeleme kipi
+    std::vector<label> gN_;         // seviye -> global hücre sayısı
+    label scaleCut_ = 0;            // global boyut bu değerin altındaysa (l >= 1) ölçekleme yok; 0: hep ölçekle
+    std::unique_ptr<Profile, ProfileDeleter> prof_;
 };
 
 }  // namespace oscar

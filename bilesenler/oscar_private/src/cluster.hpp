@@ -8,7 +8,11 @@
 //   env   : OSCAR_RANK, OSCAR_SIZE, OSCAR_MASTER (host:port)
 // Güvenlik: paylaşılan sır DOSYASI (komut satırında/ortamda düz sır yok). HMAC anahtarı = HMAC-SHA256(sır, "OSCAR-TCP-v1|"+iş kimliği);
 // böylece aynı sır dosyası farklı işlerde farklı anahtar üretir (iş kimliği yoksa sır olduğu gibi kullanılır).
-// Çözücü hâlâ seridir: rank 0 vakayı çözer, diğer rank'lar bitiş koduna kadar bekler (iletişim + hata yayılımı tam çalışır).
+// İP-8b7: çözüm DAĞITIKTIR: her rank <vaka kökü>/processor<rank>'ı okur (önce --decompose), body tüm rank'larda koşar.
+//
+// İP-8m: MPI kipi `oscar_private vaka.json --comm mpi [--comm-check]` (yalnız -DOSCAR_WITH_MPI derlemesi: derle_mpi.sh).
+// Rank/size MPI'dan (srun --mpi=pmix | mpirun) gelir; sır dosyası/port gerekmez (MPI kendi taşımasını kurar: UCX/InfiniBand).
+// Varsayılan (MPI'sız) ikilide `--comm mpi` açıklayıcı HATA + çıkış 2 verir; diğer tüm davranış değişmez.
 #pragma once
 
 #include <functional>
@@ -40,11 +44,25 @@ struct ClusterInfo {
 bool configureCluster(TcpCli& cli, std::string& err, ClusterInfo* info = nullptr,
                       const std::function<const char*(const char*)>& env = nullptr);
 
-// İletişim öz denetimi: barrier, rank sıralı allreduce (bit düzeyinde), broadcast, halka (1 MiB) + gecikme; rank 0 rapor basar. Hata: Error.
+// İletişim öz denetimi: barrier, allreduce (binomial ağaç referansıyla bit düzeyinde; karışık Sum/Max/Min; long long), broadcast,
+// halka (1 MiB) + gecikme; rank 0 rapor basar. Hata: Error. Native politikada (--reduce mpi) ağaçla farklılık hata değil, BİLGİ satırıdır.
 void clusterCommCheck(Comm& c);
 
-// Küme kipi giriş noktası: configureCluster + Comm kur + (--comm-check) + seri çözücü rank 0'da, diğerleri bekler.
-// serial(args): rank 0'da çalışan seri çözücü (argv[0] + cli.rest). Dönüş: çıkış kodu (kExit* ya da serial kodu).
-int runClusterMain(TcpCli& cli, const char* argv0, const std::function<int(int, char**)>& serial);
+// İP-8b7: küme kipi gövdesi. TÜM rank'larda (toplu) çağrılır: args = argv[0] + tanınmayan argümanlar (vaka dosyası, ...).
+// Dönüş: çıkış kodu; rank 0'ınki tüm rank'lara yayınlanır. İstisna: TCP'de iptal yayılımı (kExitError/kExitAborted), MPI'da MPI_Abort.
+using ClusterBody = std::function<int(Comm&, const std::vector<std::string>& args)>;
+
+// Yalnız rank 0'da fn'i çalıştırır, diğer rank'lar bitişi bekler (MPI'da CPU yakmadan); fn'in kodu tüm rank'lara yayınlanır. TOPLU.
+// (--check / --check-mesh / --write-mesh gibi seri işlemler için.)
+int runOnRankZero(Comm& c, const std::function<int()>& fn);
+
+// Küme kipi giriş noktası: configureCluster + Comm kur + (--comm-check) + body (tüm rank'larda; dağıtık çözüm).
+int runClusterMain(TcpCli& cli, const char* argv0, const ClusterBody& body);
+
+// İP-8m: MPI küme kipi giriş noktası (argv içinde `--comm mpi` bulunduğunda main çağırır). Tanınan: --comm mpi, --comm-check,
+// --reduce tree|mpi (İP-8k1; mpi = yerel MPI toplu işlemleri, Native politika, bit-aynılık garantisi yok);
+// TCP'ye özgü bayraklar (--secret-file, --port, --scheduler, --rank, ...) kullanım hatasıdır. Diğer argümanlar body'ye gider.
+// Dönüş: çıkış kodu (kExit* ya da body kodu; tüm rank'larda aynı). OSCAR_WITH_MPI yoksa: HATA + kExitUsage.
+int runMpiClusterMain(int argc, char** argv, const ClusterBody& body);
 
 }  // namespace oscar
