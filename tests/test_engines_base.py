@@ -15,7 +15,7 @@ from workbench.engines import default_registry  # noqa: E402
 
 def test_run_process_lines_and_capture(tmp_path):
     out, cap = [], []
-    rc = base.run_process([sys.executable, "-c", "import sys;print('a');print('b',file=sys.stderr);sys.exit(3)"],
+    rc = base.run_process([sys.executable, "-u", "-c", "import sys;print('a');print('b',file=sys.stderr);sys.exit(3)"],
                           cwd=tmp_path, log=out.append, capture=cap, log_file=tmp_path / "l.txt")
     assert rc == 3
     assert cap == ["a", "b"]
