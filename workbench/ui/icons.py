@@ -368,6 +368,8 @@ TEMPLATE_MAIN_TYPE = {
     "geometry": "geometry",
     "mesh": "mesh",
     "oscar": "setup",
+    "oscar_private": "setup",
+    "fluid_flow_private": "fluid_flow",
     "results": "results",
     "external_data": "external_data",
     "doe": "doe",
@@ -377,7 +379,35 @@ TEMPLATE_MAIN_TYPE = {
 }
 
 
+#: OSCAR Private şablonları: OpenFOAM'lu eşleniğinin simgesi + sağ altta "P" rozeti
+PRIVATE_TEMPLATES = ("oscar_private", "fluid_flow_private")
+
+
+def _paint_private_badge(p: QPainter, rect: QRectF) -> None:
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    side = min(rect.width(), rect.height())
+    p.translate(rect.center().x() - side / 2, rect.center().y() - side / 2)
+    p.scale(side / 16.0, side / 16.0)
+    p.setPen(_pen("#4a0d67", 0.7))
+    p.setBrush(QColor("#8e24aa"))
+    p.drawEllipse(QRectF(8.2, 8.2, 7.6, 7.6))
+    f = QFont("Arial")
+    f.setPixelSize(6)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(QRectF(8.2, 8.2, 7.6, 7.6), Qt.AlignCenter, "P")
+    p.restore()
+
+
 def paint_template(p: QPainter, rect: QRectF, template_id: str) -> None:
+    _paint_template_base(p, rect, template_id)
+    if template_id in PRIVATE_TEMPLATES:
+        _paint_private_badge(p, rect)
+
+
+def _paint_template_base(p: QPainter, rect: QRectF, template_id: str) -> None:
     key = TEMPLATE_MAIN_TYPE.get(template_id, template_id)
     if key == "fluid_flow":
         p.save()

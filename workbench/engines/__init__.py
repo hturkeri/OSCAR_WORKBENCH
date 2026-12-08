@@ -12,7 +12,9 @@ OPT_IDS = ("optimization", "dx_opt", "dx_optimization")
 #: SystemTemplate'ın başka adlar kullanması ihtimaline karşı gerçek motorların takma adları
 ALIASES = {"persistcad": ("geometry_persistcad", "persistCAD"), "polymesher": ("mesh_polymesher", "polyMesher"),
            "oscar_setup": ("setup_oscar",), "oscar_solution": ("solution_oscar",), "oscar_results": ("results_oscar",),
-           "swirler_design": ("swirler", "swirler_designer")}
+           "swirler_design": ("swirler", "swirler_designer"),
+           "oscar_private_setup": ("setup_oscar_private",), "oscar_private_solution": ("solution_oscar_private",),
+           "oscar_private_results": ("results_oscar_private",)}
 
 
 def _fake_requested(fake: bool) -> bool:
@@ -27,17 +29,24 @@ def default_registry(fake: bool = False) -> EngineRegistry:
     if _fake_requested(fake):
         from . import fake as f
         engines = [f.FakeGeometry(), f.FakeMesh(), f.FakeSetup(), f.FakeSolution(), f.FakeResults(),
-                   f.FakeSwirlerDesign()]
+                   f.FakeSwirlerDesign(), f.FakePrivateSetup(), f.FakePrivateSolution(), f.FakePrivateResults()]
     else:
         from .geometry_persistcad import PersistCadEngine
         from .mesh_polymesher import PolyMesherEngine
+        from .results_oscar_private import OscarPrivateResultsEngine
+        from .setup_oscar_private import OscarPrivateSetupEngine
+        from .solution_oscar_private import OscarPrivateSolutionEngine
         from .results_oscar import OscarResultsEngine
         from .setup_oscar import OscarSetupEngine
         from .solution_oscar import OscarSolutionEngine
         from .swirler_design import SwirlerDesignEngine
         engines = [PersistCadEngine(), PolyMesherEngine(), OscarSetupEngine(), OscarSolutionEngine(),
-                   OscarResultsEngine(), SwirlerDesignEngine()]
+                   OscarResultsEngine(), SwirlerDesignEngine(),
+                   OscarPrivateSetupEngine(), OscarPrivateSolutionEngine(), OscarPrivateResultsEngine()]
+    from .oscar_private_common import exclude_private
     for e in engines:
+        if e.engine_id in ("oscar_setup", "oscar_solution", "oscar_results"):
+            exclude_private(e)         # OpenFOAM hücreleri OSCAR Private hücrelerinden veri almaz (karışma yok)
         reg.register(e, *ALIASES.get(e.engine_id, ()))
     reg.register(ExternalDataEngine())
     reg.register(RequirementsEngine(), "isterler")

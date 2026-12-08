@@ -1,0 +1,19 @@
+#!/bin/bash
+# OSCAR Private — PBS/Torque iş betiği örneği (İP-8c2; ikincil destek). Gönderim:  qsub -v CASE=/yol/vaka.json hpc/pbs_oscar.pbs
+# pbsdsh her slot için bir süreç başlatır ve PBS_VNODENUM (0..N-1, PBS_NODEFILE satır sırası) ayarlar -> rank.
+# size = PBS_NODEFILE satır sayısı; rank 0 = ilk satırın düğümü (master).
+#PBS -N oscar
+#PBS -l select=2:ncpus=4:mpiprocs=4
+#PBS -l walltime=01:00:00
+#PBS -j oe
+set -eu
+cd "${PBS_O_WORKDIR:-$PWD}"
+OSCAR="${OSCAR:-$HOME/oscar/oscar_private}"
+CASE="${CASE:?qsub -v CASE=vaka.json ile verin}"
+export OSCAR_SECRET_FILE="${OSCAR_SECRET_FILE:-$HOME/.oscar_secret}"   # önceden: $OSCAR --make-secret $HOME/.oscar_secret
+PORT=$((20000 + $(echo "$PBS_JOBID" | tr -dc '0-9' | cut -c1-5) % 20000))
+
+# pbsdsh yeni bir ortamla çalışır: gereken değişkenleri açıkça aktar
+RUN="env PBS_NODEFILE=$PBS_NODEFILE PBS_JOBID=$PBS_JOBID OSCAR_SECRET_FILE=$OSCAR_SECRET_FILE"
+pbsdsh -- bash -c "exec $RUN $OSCAR --comm tcp --comm-check --port $PORT"
+pbsdsh -- bash -c "exec $RUN $OSCAR $CASE --comm tcp --port $PORT"

@@ -130,6 +130,22 @@ def _tmpl(tid: str, title: str, group: str, cells: list[CellType], dirname: str,
     )
 
 
+#: OSCAR Private (özgün C++ çözücü) motorları: hücre TİPİ aynı (Kurulum/Çözüm/Sonuçlar), yalnız engine_id farklı.
+#: Gerekçe: UI (simge, düzenleyici, DX izleme, günlük tahmini) hücre tipine göre dallanır; yeni tip, hepsini çoğaltırdı.
+#: OpenFOAM ↔ Private karışmasını motorların accepts() kuralı engeller (bkz. engines/oscar_private_common.py).
+OSCAR_PRIVATE_ENGINE_IDS: dict[CellType, str] = {
+    CellType.SETUP: "oscar_private_setup",
+    CellType.SOLUTION: "oscar_private_solution",
+    CellType.RESULTS: "oscar_private_results",
+}
+PRIVATE_ENGINE_PREFIX = "oscar_private"
+
+
+def is_private_engine(engine_id: str) -> bool:
+    """engine_id OSCAR Private motorlarından biri mi."""
+    return str(engine_id or "").startswith(PRIVATE_ENGINE_PREFIX)
+
+
 C = CellType
 TEMPLATES: dict[str, SystemTemplate] = {
     t.id: t
@@ -137,12 +153,17 @@ TEMPLATES: dict[str, SystemTemplate] = {
         _tmpl("fluid_flow", "Akış Analizi (OSCAR)", GROUP_ANALYSIS,
               [C.GEOMETRY, C.MESH, C.SETUP, C.SOLUTION, C.RESULTS], "FFF",
               "persistCAD → polyMesher → OSCAR/OpenFOAM tam akış analizi"),
+        _tmpl("fluid_flow_private", "Akış Analizi (OSCAR Private)", GROUP_ANALYSIS,
+              [C.GEOMETRY, C.MESH, C.SETUP, C.SOLUTION, C.RESULTS], "FFP",
+              "persistCAD → polyMesher → OSCAR Private (özgün C++ çözücü) tam akış analizi"),
         _tmpl("geometry", "Geometri (persistCAD)", GROUP_COMPONENT, [C.GEOMETRY], "Geom",
               "persistCAD parametrik geometri"),
         _tmpl("mesh", "Ağ (polyMesher)", GROUP_COMPONENT, [C.GEOMETRY, C.MESH], "Mesh",
               "polyMesher ağ üretimi"),
         _tmpl("oscar", "OSCAR Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OSCAR",
               "OSCAR/FoamStudio kurulum, çözüm ve sonuçlar"),
+        _tmpl("oscar_private", "OSCAR Private Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OPRV",
+              "OSCAR Private (özgün C++ sonlu hacim çözücüsü) kurulum, çözüm ve sonuçlar; ağ OpenFOAM polyMesh"),
         _tmpl("results", "Sonuçlar", GROUP_COMPONENT, [C.RESULTS], "Post",
               "Sonuç görüntüleme / karşılaştırma"),
         _tmpl("external_data", "Dış Veri", GROUP_COMPONENT, [C.EXTERNAL_DATA], "ExtData",
@@ -162,12 +183,17 @@ TEMPLATES: dict[str, SystemTemplate] = {
 }
 TEMPLATES["swirler_designer"].feeds_on_drop = True
 TEMPLATES["requirements"].feeds_on_drop = True
+for _tid in ("oscar_private", "fluid_flow_private"):
+    for _ct, _eid in OSCAR_PRIVATE_ENGINE_IDS.items():
+        if _ct in TEMPLATES[_tid].engine_ids:
+            TEMPLATES[_tid].engine_ids[_ct] = _eid
+del _tid, _ct, _eid
 del C
 
 # Araç kutusu sırası: (grup başlığı, [şablon id'leri])
 TOOLBOX: list[tuple[str, list[str]]] = [
-    (GROUP_ANALYSIS, ["fluid_flow"]),
-    (GROUP_COMPONENT, ["geometry", "mesh", "oscar", "results", "external_data"]),
+    (GROUP_ANALYSIS, ["fluid_flow", "fluid_flow_private"]),
+    (GROUP_COMPONENT, ["geometry", "mesh", "oscar", "oscar_private", "results", "external_data"]),
     (GROUP_TOOLS, ["requirements", "swirler_designer"]),
     (GROUP_DX, ["doe", "direct_opt"]),
 ]

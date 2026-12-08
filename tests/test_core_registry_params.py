@@ -12,9 +12,8 @@ from workbench.core.settings import WorkbenchSettings, default_config_path
 
 def test_templates_and_toolbox():
     ids = [t for _, ts in TOOLBOX for t in ts]
-    assert ids == ["fluid_flow", "geometry", "mesh", "oscar", "results", "external_data", "requirements",
-                   "swirler_designer", "doe",
-                   "direct_opt"]
+    assert ids == ["fluid_flow", "fluid_flow_private", "geometry", "mesh", "oscar", "oscar_private",
+                   "results", "external_data", "requirements", "swirler_designer", "doe", "direct_opt"]
     ff = TEMPLATES["fluid_flow"]
     assert ff.cells == [CellType.GEOMETRY, CellType.MESH, CellType.SETUP, CellType.SOLUTION, CellType.RESULTS]
     assert ff.engine_ids[CellType.MESH] == "polymesher"
