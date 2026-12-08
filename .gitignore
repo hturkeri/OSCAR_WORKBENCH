@@ -26,3 +26,10 @@ bilesenler/polymesher/ornek/CRM_*.step
 ornekler/**/processor*/
 ornekler/**/postProcessing/
 
+
+# Kurulum exe'leri ve parçaları depoya girmez: GitHub Releases'e yüklenir (kurulum/OKUBENI.md)
+kurulum/*.exe
+*.parca[0-9]*
+/*_Kurulum_*.exe
+/*.tgz
+/*.zip

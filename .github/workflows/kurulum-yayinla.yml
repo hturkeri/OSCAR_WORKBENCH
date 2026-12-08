@@ -1,0 +1,53 @@
+# Kurulum exe'sini GitHub Releases'e yukler (elle tetiklenir: Actions > "Kurulum: Release'e yukle" > Run workflow).
+# Parcalari depodaki eski bir commit'ten alir, birlestirir, SHA-256'yi dogrular ve tek dosya olarak yukler.
+# Etiket (tag) varsayilan dalin SON commit'ine konur; eski commit'e konsaydi gecmis temizligi parcalari silemezdi.
+name: "Kurulum: Release'e yukle"
+
+on:
+  workflow_dispatch:
+    inputs:
+      parca_commit:
+        description: "Kurulum parcalarinin (kurulum/*.parca*) bulundugu commit"
+        default: "178093b4"
+        required: true
+      surum:
+        description: "Surum (dosya adindaki tarih)"
+        default: "2026.12.07"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  yayinla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.parca_commit }}
+          sparse-checkout: kurulum
+      - name: Parcalari birlestir ve dogrula
+        env:
+          SURUM: ${{ inputs.surum }}
+        run: |
+          set -euo pipefail
+          cd kurulum
+          EXE="$(ls *_Kurulum_"$SURUM".exe.parca00 | sed 's/\.parca00$//')"
+          cat "$EXE".parca* > "$EXE"
+          grep " $EXE\$" SHA256SUMS.txt | sha256sum -c -
+          echo "EXE=$EXE" >> "$GITHUB_ENV"
+          ls -l "$EXE"
+      - name: Release olustur
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ inputs.surum }}
+        run: |
+          set -euo pipefail
+          cd kurulum
+          H="$(sha256sum "$EXE" | cut -d' ' -f1)"
+          printf 'Windows kurulumu %s (yonetici yetkisiz, kullanici basina). Ek paket gerekmez.\n\nSHA-256: `%s`\n\nDogrulama: `certutil -hashfile %s SHA256`\n\nSessiz kurulum: `%s /S /D=C:\\Yol\\MiHAD`\n\nAyrinti: `kurulum/OKUBENI.md`.\n' \
+            "$SURUM" "$H" "$EXE" "$EXE" > notlar.md
+          gh release create "kurulum-$SURUM" "$EXE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ github.event.repository.default_branch }}" \
+            --title "Kurulum $SURUM" --notes-file notlar.md
