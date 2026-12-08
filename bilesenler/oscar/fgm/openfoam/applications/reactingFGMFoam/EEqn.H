@@ -14,7 +14,6 @@
         EEqn += fvc::div(rotationFlux, p);
     }
     EEqn.relax();fvOptions.constrain(EEqn);EEqn.solve();fvOptions.correct(ha);
-    ha.correctBoundaryConditions();
     thermo.correct();
     Info<<"min/max(T) = "<<min(T).value()<<", "<<max(T).value()<<nl;
 }

@@ -37,6 +37,8 @@ def create_initial_files(stage,case,o,report,solid_names):
         'C':('0 0 0 0 0 0 0',progress),'ha':('0 2 -2 0 0 0 0',enthalpy),
         'T':('0 0 0 1 0 0 0',temperature),'p':('1 -1 -2 0 0 0 0',o.pressure),
         'alphat':('1 -1 -1 0 0 0 0',0)}
+    # CHT FGM solvers solve p_rgh (chtMultiRegionFoam); p is updated from p_rgh+rho*gh.
+    if cht:scalars['p_rgh']=('1 -1 -2 0 0 0 0',o.pressure)
     if spray:scalars['Ydefault.carrier']=('0 0 0 0 0 0 0',0)
     if o.turbulence!='laminar':scalars.update(k=('0 2 -2 0 0 0 0',1e-6),epsilon=('0 2 -3 0 0 0 0',1e-6),nut=('0 2 -1 0 0 0 0',0))
     if o.radiation:scalars['G']=('1 0 -3 0 0 0 0',4*5.670374419e-8*temperature**4)
@@ -47,12 +49,12 @@ def create_initial_files(stage,case,o,report,solid_names):
         divs=' '.join(f'div(phi,{n}) Gauss upwind;' for n in ('U','Zmean','Zvar','C','ha','K','k','epsilon'))
         write(Path('system')/region/'fvSchemes',f'ddtSchemes {{ default {scheme}; }}\ngradSchemes {{ default Gauss linear; }}\n'
             f'divSchemes {{ default none; {divs} div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; div((muEff*dev2(T(grad(U))))) Gauss linear; }}\n'
-            'laplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\nfluxRequired { default no; p; }\nwallDist { method meshWave; }')
-        write(Path('system')/region/'fvSolution','solvers { "p(Final)?" { solver GAMG; smoother GaussSeidel; tolerance 1e-8; relTol 0; }\n'
+            'laplacianSchemes { default Gauss linear corrected; }\ninterpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\nfluxRequired { default no; p; p_rgh; }\nwallDist { method meshWave; }')
+        write(Path('system')/region/'fvSolution','solvers { "(p|p_rgh)(Final)?" { solver GAMG; smoother GaussSeidel; tolerance 1e-8; relTol 0; }\n'
             '"(U|Zmean|Zvar|C|ha|h|rho|k|epsilon)(Final)?" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; }\n'
             '"G(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-10; relTol 0; } }\n'
             f'{algorithm} {{ nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; pRefCell 0; pRefValue {o.pressure}; }}\n'
-            'relaxationFactors { fields { p '+('.3' if steady else '1')+'; } equations { ".*" '+('.5' if steady else '1')+'; } }')
+            'relaxationFactors { fields { p '+('.3' if steady else '1')+'; p_rgh '+('.3' if steady else '1')+'; } equations { ".*" '+('.5' if steady else '1')+'; } }')
         write(Path('system')/region/'decomposeParDict','numberOfSubdomains 1; method scotch;')
     numerics(o.region)
     if cht:
@@ -61,10 +63,13 @@ def create_initial_files(stage,case,o,report,solid_names):
             field(region,'T','0 0 0 1 0 0 0',f'{temperature:.17g}');numerics(region,True)
             write(Path('constant')/region/'radiationProperties','radiation off; radiationModel none;')
         write('system/decomposeParDict','numberOfSubdomains 1; method scotch;')
+        # Region coupling iterations, read like chtMultiRegion(Simple)Foam.
+        write('system/fvSolution','SIMPLE { energyCoupling { iterations 0; } }' if steady
+            else 'PIMPLE { nOuterCorrectors 3; energyCoupling { iterations 0; } }')
     physical_time = not steady or o.solver == 'simpleSprayFGMFOAM'
     write('system/controlDict',f'application {o.solver};\nstartFrom startTime; startTime 0; stopAt endTime;\n'
         f'endTime {.001 if physical_time else 1000}; deltaT {1e-6 if physical_time else 1}; writeControl timeStep; writeInterval {100 if steady else 10};\n'
-        'purgeWrite 0; writeFormat ascii; writePrecision 12; runTimeModifiable true; adjustTimeStep no; nCouplingCorrectors 3;\n'
+        'purgeWrite 0; writeFormat ascii; writePrecision 12; runTimeModifiable true; adjustTimeStep no;\n'
         'libs ('+' '.join('"'+lib+'"' for lib in report['libraries'])+');')
     write('system/FGM_BOUNDARY_SETUP.txt','// This file is guidance, not an OpenFOAM dictionary include.\n'
         '// No mesh is generated. Review all 0/* boundaryField entries for your actual patches.\n'

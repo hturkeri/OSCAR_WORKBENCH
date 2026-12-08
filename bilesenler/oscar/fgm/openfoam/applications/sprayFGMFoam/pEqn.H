@@ -1,31 +1,112 @@
-// GPL-3.0-or-later. Based on OpenCFD v2412 reactingParcelFoam pressure correction.
-// Static mesh, absolute pressure; gravity enters momentum directly.
-rho=thermo.rho();
+// GPL-3.0-or-later. OpenFOAM v2106 sprayFoam pEqn.H, unchanged algorithm:
+// Copyright (C) 2011-2017 OpenFOAM Foundation. FGM thermo supplies psi/rho.
+rho = thermo.rho();
+rho = max(rho, rhoMin);
+rho = min(rho, rhoMax);
+rho.relax();
+
 volScalarField rAU(1.0/UEqn.A());
-surfaceScalarField rhorAUf("rhorAUf",fvc::interpolate(rho*rAU));
-volVectorField HbyA(constrainHbyA(rAU*UEqn.H(),U,p));
-surfaceScalarField phiHbyA("phiHbyA",fvc::flux(rho*HbyA)+MRF.zeroFilter(rhorAUf*fvc::ddtCorr(rho,U,phi)));
-MRF.makeRelative(fvc::interpolate(rho),phiHbyA);
-constrainPressure(p,rho,U,phiHbyA,rhorAUf,MRF);
-// Retain the density change caused by updated table coordinates. A psi-only
-// time derivative would omit this contribution in a closed, evaporating bomb.
-fvScalarMatrix pDDtEqn
-(
-    fvc::ddt(rho)+psi*correction(fvm::ddt(p))+fvc::div(phiHbyA)
- == parcels.Srho()+fvOptions(psi,p,rho.name())
-);
-while(pimple.correctNonOrthogonal())
+surfaceScalarField rhorAUf("rhorAUf", fvc::interpolate(rho*rAU));
+volVectorField HbyA(constrainHbyA(rAU*UEqn.H(), U, p));
+
+if (pimple.nCorrPISO() <= 1)
 {
-    fvScalarMatrix pEqn(pDDtEqn-fvm::laplacian(rhorAUf,p));
-    pEqn.solve(mesh.solver(p.select(pimple.finalInnerIter())));
-    if(pimple.finalNonOrthogonalIter()) phi=phiHbyA+pEqn.flux();
+    tUEqn.clear();
 }
-p.relax();
-U=HbyA-rAU*fvc::grad(p);
-U.correctBoundaryConditions();fvOptions.correct(U);K=.5*magSqr(U);
-if(pressureControl.limit(p))p.correctBoundaryConditions();
-thermo.correct();
+
+if (pimple.transonic())
+{
+    surfaceScalarField phid
+    (
+        "phid",
+        fvc::interpolate(psi)
+       *(
+            fvc::flux(HbyA)
+          + MRF.zeroFilter
+            (
+                rhorAUf*fvc::ddtCorr(rho, U, phi)/fvc::interpolate(rho)
+            )
+        )
+    );
+
+    MRF.makeRelative(fvc::interpolate(psi), phid);
+
+    while (pimple.correctNonOrthogonal())
+    {
+        fvScalarMatrix pEqn
+        (
+            fvm::ddt(psi, p)
+          + fvm::div(phid, p)
+          - fvm::laplacian(rhorAUf, p)
+         ==
+            parcels.Srho()
+          + fvOptions(psi, p, rho.name())
+        );
+
+        pEqn.solve(mesh.solver(p.select(pimple.finalInnerIter())));
+
+        if (pimple.finalNonOrthogonalIter())
+        {
+            phi == pEqn.flux();
+        }
+    }
+}
+else
+{
+    surfaceScalarField phiHbyA
+    (
+        "phiHbyA",
+        (
+            fvc::flux(rho*HbyA)
+          + rhorAUf*fvc::ddtCorr(rho, U, phi)
+        )
+    );
+
+    MRF.makeRelative(fvc::interpolate(rho), phiHbyA);
+
+    // Update the pressure BCs to ensure flux consistency
+    constrainPressure(p, rho, U, phiHbyA, rhorAUf, MRF);
+
+    while (pimple.correctNonOrthogonal())
+    {
+        fvScalarMatrix pEqn
+        (
+            fvm::ddt(psi, p)
+          + fvc::div(phiHbyA)
+          - fvm::laplacian(rhorAUf, p)
+         ==
+            parcels.Srho()
+          + fvOptions(psi, p, rho.name())
+        );
+
+        pEqn.solve(mesh.solver(p.select(pimple.finalInnerIter())));
+
+        if (pimple.finalNonOrthogonalIter())
+        {
+            phi = phiHbyA + pEqn.flux();
+        }
+    }
+}
+
 #include "rhoEqn.H"
 #include "compressibleContinuityErrs.H"
-rho=thermo.rho();
-if(thermo.dpdt())dpdt=fvc::ddt(p);
+
+// Explicitly relax pressure for momentum corrector
+p.relax();
+
+// Recalculate density from the relaxed pressure
+rho = thermo.rho();
+rho = max(rho, rhoMin);
+rho = min(rho, rhoMax);
+rho.relax();
+Info<< "rho min/max : " << min(rho).value() << " " << max(rho).value() << endl;
+
+U = HbyA - rAU*fvc::grad(p);
+U.correctBoundaryConditions();
+fvOptions.correct(U);
+K = 0.5*magSqr(U);
+
+if (thermo.dpdt())
+{
+    dpdt = fvc::ddt(p);
+}

@@ -42,8 +42,8 @@ int main(int argc,char *argv[])
             }
             if(pimple.turbCorr())turbulence->correct();
         }
-        thermo.correct();
         rho=thermo.rho();
+        thermo.checkPressure();
         runTime.write();
         runTime.printExecutionTime(Info);
     }

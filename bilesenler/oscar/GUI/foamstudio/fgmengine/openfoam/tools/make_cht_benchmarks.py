@@ -75,7 +75,7 @@ def make(name, transient, fgm, n=8):
     write(case/'system/controlDict',f'''application {solver}; startFrom startTime; startTime 0;
 stopAt endTime; endTime {end}; deltaT {dt}; writeControl timeStep; writeInterval {20 if transient else 500};
 purgeWrite 0; writeFormat ascii; writePrecision 14; runTimeModifiable false;
-adjustTimeStep no; maxCo 1; maxDi 10; nCouplingCorrectors {12 if transient else 3};
+adjustTimeStep no; maxCo 1; maxDi 10;
 libs ("libfgmThermalCoupling.so");''')
     write(case/'constant/regionProperties','regions (fluid (gas) solid (wall));')
     write(case/'constant/g','dimensions [0 1 -2 0 0 0 0]; value (0 0 0);','uniformDimensionedVectorField')
@@ -135,7 +135,8 @@ transport {{ mu 1e-5; Pr .1; }} }}''')
     write(const/'radiationProperties','radiationModel none;')
     pats={k:'type symmetry;' for k in ('sides','front','back')}
     field(case/'0/gas/U','[0 1 -1 0 0 0 0]','(0 0 0)',dict(pats,outside='type pressureInletOutletVelocity; value uniform (0 0 0);',interface='type fixedValue; value uniform (0 0 0);'),True)
-    for name in ('p',) if fgm else ('p','p_rgh'):
+    # FGM CHT solvers solve p_rgh like chtMultiRegionFoam; p and p_rgh share BCs here.
+    for name in ('p','p_rgh'):
         field(case/'0/gas'/name,'[1 -1 -2 0 0 0 0]',101325,dict(pats,outside='type fixedValue; value uniform 101325;',interface='type zeroGradient;'))
     field(case/'0/gas/alphat','[1 -1 -1 0 0 0 0]',0,dict(pats,outside='type calculated; value uniform 0;',interface='type calculated; value uniform 0;'))
     (case/'Allrun').write_text(f'''#!/bin/bash

@@ -38,9 +38,11 @@ Kinetik enerji ve basınç işi terimleri enerji denkleminde bulunur.
 Damlacık kütle, momentum ve enerji kaynakları gaz denklemlerine girer.
 `parcels.evolve()` her fiziksel zaman adımında **bir kez**, PIMPLE döngüsünün
 dışında çağrılır. Aynı adımın buharlaşma kaynakları dış düzelticiler boyunca
-yeniden kullanılır; yeni enjeksiyon yapılmaz. Basınç denkleminde
-`ddt(rho)+psi*correction(ddt(p))` kullanılarak FGM bileşim/entalpi değişiminin
-yoğunluğa etkisi korunur. Kapalı hacimde kütle birikimi böyle hesaba katılır.
+yeniden kullanılır; yeni enjeksiyon yapılmaz. Basınç denklemi
+ve rho/p güncelleme sırası OpenFOAM v2106 `sprayFoam` ile aynıdır
+(`fvm::ddt(psi,p)`; psi'nin eski zaman değeri saklandığı için FGM bileşim/entalpi
+değişiminin yoğunluğa etkisi bu terimde yer alır). PIMPLE `rhoMin`/`rhoMax`
+okunur ve rho relaksasyonu uygulanır.
 
 Basınç değişkeni mutlak `p`'dir; özgün solver'ın `p_rgh` ayrımı yerine
 yerçekimi momentum denkleminde doğrudan yer alır. Gaz sınırları adyabatiktir:

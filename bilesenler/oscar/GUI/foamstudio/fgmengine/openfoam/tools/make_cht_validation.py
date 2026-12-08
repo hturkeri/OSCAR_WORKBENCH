@@ -23,7 +23,7 @@ def prepare(name,transient):
         row=v[0,0,0,int(np.argmin(abs(a['eta'])))];z=0.;pressure=101325.
     state={n:float(row[names.index(n)]) for n in ('T_K','h_J_kg','C','omega_C_kg_m3_s')}
     temp=state['T_K'];h=state['h_J_kg'];C=state['C'];cold=temp-50
-    for name,value in [('Zmean',z),('Zvar',0),('C',C),('ha',h),('p',pressure),('T',temp)]:
+    for name,value in [('Zmean',z),('Zvar',0),('C',C),('ha',h),('p',pressure),('p_rgh',pressure),('T',temp)]:
         p=case/'0/gas'/name
         s=p.read_text()
         import re
@@ -33,10 +33,13 @@ def prepare(name,transient):
         if name=='T':s=s.replace('value uniform 350;',f'value uniform {temp:.16g};')
         p.write_text(s,newline='\n')
     p=case/'0/wall/T';s=p.read_text().replace('internalField uniform 350;',f'internalField uniform {cold:.16g};').replace('value uniform 300;',f'value uniform {cold:.16g};').replace('value uniform 350;',f'value uniform {cold:.16g};');p.write_text(s,newline='\n')
-    p=case/'system/controlDict';s=p.read_text().replace('nCouplingCorrectors 12','nCouplingCorrectors 4').replace('nCouplingCorrectors 3','nCouplingCorrectors 4')
+    # Coupling iterations live in system/fvSolution as in chtMultiRegionFoam.
+    psys=case/'system/fvSolution'
+    if transient:psys.write_text(psys.read_text().replace('nOuterCorrectors 12','nOuterCorrectors 4'),newline='\n')
+    p=case/'system/controlDict';s=p.read_text()
     if transient:s=s.replace('endTime 0.02','endTime 0.000002').replace('deltaT 0.001','deltaT 0.0000001')
     else:
-        s=s.replace('endTime 500','endTime 100').replace('writeInterval 500','writeInterval 100').replace('nCouplingCorrectors 4','nCouplingCorrectors 12')
+        s=s.replace('endTime 500','endTime 100').replace('writeInterval 500','writeInterval 100')
         shutil.copy2(source/'sprayCloudProperties',dest/'sprayCloudProperties')
         pcloud=dest/'sprayCloudProperties';text=pcloud.read_text().replace('massFlowRate constant 1e-7','massFlowRate constant 1e-10')
         pcloud.write_text(text,newline='\n')

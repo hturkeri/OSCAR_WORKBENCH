@@ -16,7 +16,7 @@ for name in ('methanolSprayWall','reactingGasWall'):
         shutil.copy2(source/file,case/file)
     add_radiation(case)
     if name=='reactingGasWall':
-        path=case/'system/controlDict'
-        path.write_text(path.read_text().replace('nCouplingCorrectors 4;',
-                                                'nCouplingCorrectors 20;'),newline='\n')
+        path=case/'system/fvSolution'
+        path.write_text(path.read_text().replace('nOuterCorrectors 4;',
+                                                'nOuterCorrectors 20;'),newline='\n')
     print(case)

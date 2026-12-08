@@ -1,6 +1,9 @@
+// GPL-3.0-or-later. OpenFOAM v2106 simpleReactingParcelFoam pEqn.H, unchanged.
+// Copyright (C) 2011-2017 OpenFOAM Foundation, 2018 OpenCFD Ltd.
+// psiThermo::correctRho is a no-op; rho follows psi*p from the FGM table.
 // Thermodynamic density needs to be updated by psi*d(p) after the
 // pressure solution
-
+const volScalarField psip0(psi*p);
 
 volScalarField rAU(1.0/UEqn.A());
 surfaceScalarField rhorAUf("rhorAUf", fvc::interpolate(rho*rAU));
@@ -39,7 +42,7 @@ while (simple.correctNonOrthogonal())
 p.relax();
 
 // Thermodynamic density update
-thermo.correct();
+thermo.correctRho(psi*p - psip0);
 
 #include "compressibleContinuityErrs.H"
 

@@ -17,6 +17,7 @@ FGMThermo::FGMThermo(const fvMesh& mesh,FGMCombustion& chemistry,volScalarField&
     chemistry_.table().field("cv_J_kg_K");
     chemistry_.table().field("hc_J_kg");
     correct();
+    checkPressure();
     psi_.oldTime();
 }
 void FGMThermo::correct()
@@ -49,6 +50,9 @@ void FGMThermo::correct()
     psi_==chemistry_.property("rho_kg_m3")/dimensionedScalar("pRef",dimPressure,referencePressure_);
     mu_==chemistry_.property("mu_Pa_s");
     alpha_==chemistry_.property("lambda_W_m_K")/chemistry_.property("cp_J_kg_K");
+}
+void FGMThermo::checkPressure() const
+{
     scalar error=max(mag(p_.primitiveField()/referencePressure_-1));
     forAll(p_.boundaryField(),p)
         if(p_.boundaryField()[p].size())error=max(error,max(mag(p_.boundaryField()[p]/referencePressure_-1)));

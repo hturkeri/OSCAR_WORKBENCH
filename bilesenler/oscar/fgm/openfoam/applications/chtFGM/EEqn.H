@@ -1,3 +1,4 @@
+// Based on OpenFOAM v2106 chtMultiRegionFoam fluid/EEqn.H. GPL-3.0-or-later.
 {
     // Absolute enthalpy includes formation energy. NO additional chemical Qdot.
     fvScalarMatrix EEqn
@@ -13,9 +14,11 @@
         MRF.makeAbsolute(rotationFlux);
         EEqn += fvc::div(rotationFlux, p);
     }
-    EEqn.relax();fvOptions.constrain(EEqn);EEqn.solve();fvOptions.correct(ha);
-    ha.correctBoundaryConditions();
+    EEqn.relax();
+    fvOptions.constrain(EEqn);
+    EEqn.solve(mesh.solver(ha.select(finalIter)));
+    fvOptions.correct(ha);
     thermo.correct();
     radiation->correct();
-    Info<<"min/max(T) = "<<min(T).value()<<", "<<max(T).value()<<nl;
+    Info<<"Min/max T:"<<min(T).value()<<' '<<max(T).value()<<nl;
 }
