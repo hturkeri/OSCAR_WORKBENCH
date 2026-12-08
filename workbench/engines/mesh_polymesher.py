@@ -482,6 +482,11 @@ class PolyMesherEngine(CellEngine):
         msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s)"
         if verdict == "valid_limits_exceeded":
             msg += f"; kalite sınırları aşıldı: {parsed['result']}"
+        if any("using layerMethod legacy" in l for l in out_lines):
+            outputs["bl_legacy_fallback"] = True
+            ctx.log("UYARI: periyodik yamalar nedeniyle sınır tabakası eski yöntemle (poly ağından SONRA) eklendi; "
+                    "BL-çekirdek geçişi BL-önce yönteminden daha zayıf olabilir.")
+            msg += "; BL eski yöntemle (periyodik)"
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
 
     def _supports_reuse(self, backend: str) -> bool:
