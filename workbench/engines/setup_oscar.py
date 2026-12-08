@@ -255,6 +255,42 @@ class OscarSetupEngine(CellEngine):
         mat = model.materials[0].name
         model.cell_zones = [oldz.get(z) or fs.model.CellZone(z, mat) for z in zones]
 
+    def _non_ortho_methods(self, ctx, model) -> None:
+        """Üst ağ hücresinin azami non-ortogonalliğine göre laplasyen düzeltmesini ve non-ortogonal düzeltici sayısını
+        ayarlar (OpenFOAM pratiği): 60-70 derece -> 'limited corrected 0.5' + en az 1 düzeltici; 70 derece ve üstü ->
+        'limited corrected 0.33' + en az 2 düzeltici. Yalnız güçlendirir: kullanıcının seçtiği daha sıkı ayar ya da
+        daha çok düzeltici korunur. Ağ kalite sınırlarını aşmışsa (polyMesher 'valid_limits_exceeded') uyarı yazar."""
+        cell, metrics = upstream_output(ctx, "metrics", types=(CellType.MESH,))
+        if not isinstance(metrics, dict):
+            return
+        msg = str((cell.outputs or {}).get("verdict") or "") if cell is not None else ""
+        if msg == "valid_limits_exceeded":
+            ctx.log("UYARI: ağ geçerli ama kalite sınırlarını aşıyor (polyMesher); çözüm yakınsamayabilir.")
+        no = metrics.get("non_orthogonality_max")
+        try:
+            no = float(no)
+        except (TypeError, ValueError):
+            return
+        me = model.methods
+        if no >= 70.0:
+            want, ncorr = "limited-0.33", 2
+        elif no >= 60.0:
+            want, ncorr = "limited-0.5", 1
+        else:
+            return
+        order = ("corrected", "limited-0.5", "limited-0.33", "uncorrected")
+        cur = me.non_orthogonal if me.non_orthogonal in order else "corrected"
+        changed = []
+        if order.index(cur) < order.index(want):
+            me.non_orthogonal = want
+            changed.append(f"laplasyen düzeltmesi {cur} -> {want}")
+        if int(me.n_non_orth_correctors or 0) < ncorr:
+            changed.append(f"non-ortogonal düzeltici {int(me.n_non_orth_correctors or 0)} -> {ncorr}")
+            me.n_non_orth_correctors = ncorr
+        if changed:
+            ctx.log(f"Ağ azami non-ortogonalliği {no:.1f} derece: " + ", ".join(changed)
+                    + " (ayar: auto_non_ortho)")
+
     def _auto_reports(self, fs, model) -> None:
         if model.reports:
             return
@@ -313,6 +349,8 @@ class OscarSetupEngine(CellEngine):
                 applied.append(k)
             except (KeyError, AttributeError, ValueError, TypeError) as exc:
                 ctx.log(f"UYARI: parametre '{k}' uygulanamadı: {exc}")
+        if st.get("auto_non_ortho", True):
+            self._non_ortho_methods(ctx, model)
         if st.get("auto_reports", True):
             self._auto_reports(fs, model)
         areas = dict(st.get("patch_areas") or {})

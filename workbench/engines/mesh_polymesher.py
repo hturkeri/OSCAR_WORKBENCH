@@ -447,6 +447,7 @@ class PolyMesherEngine(CellEngine):
             metrics["tet_quality_min"] = float(parsed["tetq"][0]["min"])
         outputs = {"foam_case": str(wd / "foamCase"), "fluent_msh": fluent_path, "patches": plist, "cells": cells,
                    "step": str(step), "surface_file": surf_path, "metrics": metrics, "cfg": str(wd / "mesh.cfg"),
+                   "verdict": verdict,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t, _ in patches]}
         msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s)"
         if verdict == "valid_limits_exceeded":
@@ -787,7 +788,7 @@ class PolyMesherEngine(CellEngine):
                    "metrics": metrics, "cfg": str(cfg) if cfg.is_file() else None,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t in hints.items()
                                         if n != mc.DEFAULT_PATCH],
-                   "source": "polymesher_gui"}
+                   "source": "polymesher_gui", "verdict": parsed.get("verdict")}
         if record.get("cfg", {}).get("sha256"):
             outputs["cfg_sha256"] = record["cfg"]["sha256"]
         # sonuç kimliği yoldan bağımsız (proje taşınınca aynı ağ yeniden "yeni sonuç" sayılmasın)
