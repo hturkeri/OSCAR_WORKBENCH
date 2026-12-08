@@ -10135,14 +10135,23 @@ static bool readFileBytes(const std::string& file, std::string& out)
     return bool(is) || is.eof();
 }
 
+// Version of this source; "polyMesher --version" prints it (Workbench / MCP read it instead of guessing from file names).
+// Raise it together with SURUM_NOTLARI_v<version>.txt.
+static const char* const kPolyMesherVersion = "33.6";
+
 int main(int argc, char** argv)
 {
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     auto elapsed = [&] { return std::chrono::duration<double>(clk::now() - t0).count(); };
+    if (argc == 2 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v"))
+    {
+        std::printf("polyMesher v%s\n", kPolyMesherVersion);
+        return 0;
+    }
     if (argc < 2 || (std::string(argv[1]) == "--list" && argc < 3))
     {
-        std::cerr << "usage: polyMesher --list model.step | polyMesher --tessellate model.step out.vtk [face-identities.txt] | polyMesher case.cfg\n";
+        std::cerr << "usage: polyMesher --version | polyMesher --list model.step | polyMesher --tessellate model.step out.vtk [face-identities.txt] | polyMesher case.cfg\n";
         return 2;
     }
 #ifdef _WIN32

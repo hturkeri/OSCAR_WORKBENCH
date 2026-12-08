@@ -53,6 +53,34 @@ def has_gui_modules() -> bool:
         return False
 
 
+_VERSION_CACHE: dict = {}
+
+
+def mesher_version(backend: str) -> str | None:
+    """`polyMesher --version` çıktısındaki sürüm ("33.6"); desteklemeyen eski exe ya da hata -> None.
+    Exe yolu + boyut + değişiklik zamanına göre önbelleğe alınır."""
+    import re
+    import subprocess
+    try:
+        stt = os.stat(backend)
+    except OSError:
+        return None
+    key = (os.path.abspath(backend), stt.st_size, int(stt.st_mtime))
+    if key in _VERSION_CACHE:
+        return _VERSION_CACHE[key]
+    ver = None
+    try:
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}      # CREATE_NO_WINDOW
+        p = subprocess.run([backend, "--version"], capture_output=True, text=True, timeout=15, **kw)
+        m = re.search(r"polyMesher v(\d+(?:\.\d+)*)", p.stdout or "")
+        if p.returncode == 0 and m:
+            ver = m.group(1)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        ver = None
+    _VERSION_CACHE[key] = ver
+    return ver
+
+
 class PolyMesherEngine(CellEngine):
     engine_id = "polymesher"
     cell_type = CellType.MESH
@@ -383,6 +411,8 @@ class PolyMesherEngine(CellEngine):
         lines = mc.resolve_walls(lines, wall_names)
         fluent = bool(st.get("fluent", True))
         # yüzey ağı yeniden kullanımı (polyMesher parmak izini kendisi doğrular)
+        ver = mesher_version(backend)
+        ctx.log(f"polyMesher sürümü: {ver or 'bilinmiyor (exe --version desteklemiyor; v33.6 öncesi)'} ({backend})")
         reuse = self._supports_reuse(backend)
         surface_load = None
         if reuse:
@@ -447,7 +477,7 @@ class PolyMesherEngine(CellEngine):
             metrics["tet_quality_min"] = float(parsed["tetq"][0]["min"])
         outputs = {"foam_case": str(wd / "foamCase"), "fluent_msh": fluent_path, "patches": plist, "cells": cells,
                    "step": str(step), "surface_file": surf_path, "metrics": metrics, "cfg": str(wd / "mesh.cfg"),
-                   "verdict": verdict,
+                   "verdict": verdict, "mesher_version": ver,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t, _ in patches]}
         msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s)"
         if verdict == "valid_limits_exceeded":

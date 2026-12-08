@@ -60,3 +60,21 @@ def test_limits_exceeded_warning(tmp_path):
     ctx, logs = _ctx(tmp_path, {"non_orthogonality_max": 50.0}, verdict="valid_limits_exceeded")
     OscarSetupEngine()._non_ortho_methods(ctx, _model())
     assert any("kalite sınırlarını aşıyor" in l for l in logs)
+
+
+def test_mesher_version(tmp_path):
+    import os
+    import stat
+    import sys
+    from workbench.engines.mesh_polymesher import mesher_version
+    if os.name == "nt":
+        pytest.skip("kabuk betiği gerekiyor")
+    new = tmp_path / "pm_new"
+    new.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo 'polyMesher v33.6' && exit 0\nexit 2\n")
+    old = tmp_path / "pm_old"
+    old.write_text("#!/bin/sh\necho 'usage: polyMesher --list model.step' >&2\nexit 2\n")
+    for f in (new, old):
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    assert mesher_version(str(new)) == "33.6"
+    assert mesher_version(str(old)) is None
+    assert mesher_version(str(tmp_path / "yok")) is None
