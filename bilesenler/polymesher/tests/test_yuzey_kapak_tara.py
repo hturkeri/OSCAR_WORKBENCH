@@ -251,6 +251,8 @@ class MikroKoseTest(unittest.TestCase):
         pm = _polymesher()
         if pm is None:
             self.skipTest("polyMesher ikilisi yok (PM_BINARY)")
+        if not os.path.isfile(MIKRO_KOSE):
+            self.skipTest("run/accept/mikro_kose.step yok (tools/mikro_kose_kes.py ile gen5_full'dan üretilir)")
         with tempfile.TemporaryDirectory() as d:
             r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "kabul_kapak_vaka.py"), "--backend", pm,
                                 "--is-dizini", d, "--bekle", "v33"], capture_output=True, text=True, timeout=300)

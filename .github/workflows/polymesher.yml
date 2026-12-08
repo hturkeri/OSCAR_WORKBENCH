@@ -1,0 +1,93 @@
+# polyMesher: kaynaktan Linux derlemesi, C++ birim testleri, Python testleri (Linux ikilisiyle) ve
+# örnek ağların bağımsız non-ortogonallik denetimi. Windows exe'si burada derlenmez.
+name: polyMesher
+
+on:
+  push:
+    branches: [main]
+    paths: ["bilesenler/polymesher/**", ".github/workflows/polymesher.yml"]
+  pull_request:
+    paths: ["bilesenler/polymesher/**", ".github/workflows/polymesher.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: polymesher-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Yalnız bilesenler/polymesher; büyük örnek STEP'ler ve ikililer indirilmez.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/polymesher/
+            /.github/
+            !*.dll
+            !*.exe
+            !/bilesenler/polymesher/ornek/CRM_*
+            !*.msh
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .github/workflows/polymesher.yml
+
+      - name: Sistem kitaplıkları (gmsh, Qt)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglu1-mesa libxcursor1 libxinerama1 libxft2 libxrender1 libgl1 \
+            libegl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3
+
+      # gmsh 4.15.2 tekerleği gmsh.h ve libgmsh.so taşır (DERLEME.txt: gmsh.h sürümü DLL ile aynı olmalı)
+      - name: Python bağımlılıkları ve gmsh SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "gmsh==4.15.2" numpy scipy pytest PyQt5 vtk
+          python -m pip download "gmsh==4.15.2" --no-deps -d /tmp/gmsh_whl -q
+          mkdir -p /tmp/gmsh && cd /tmp/gmsh && unzip -q /tmp/gmsh_whl/*.whl
+          echo "GMSH=/tmp/gmsh/gmsh-4.15.2.data/data" >> "$GITHUB_ENV"
+
+      - name: polyMesher derle (Linux, -Wall -Wextra)
+        working-directory: bilesenler/polymesher
+        run: |
+          ln -sf "$GMSH/lib/libgmsh.so.4.15" /tmp/gmsh/libgmsh.so
+          g++ -O2 -std=c++17 -fopenmp -Wall -Wextra polyMesher.cpp -I"$GMSH/include" -L/tmp/gmsh -lgmsh \
+            -Wl,-rpath,"$GMSH/lib" -o polyMesher
+          ./polyMesher 2>&1 | head -1
+
+      - name: C++ birim testleri
+        working-directory: bilesenler/polymesher
+        run: |
+          fail=0
+          for f in tests/cpp/*.cpp; do
+            n=$(basename "$f" .cpp)
+            g++ -O1 -std=c++17 -fopenmp -I. "$f" -o "/tmp/$n"
+            if "/tmp/$n" > "/tmp/$n.log" 2>&1; then echo "$n: $(tail -1 /tmp/$n.log)"; else echo "::error::$n"; tail -30 "/tmp/$n.log"; fail=1; fi
+          done
+          exit $fail
+
+      - name: Örnek ağlar (sektör + kutu-silindir) ve sonuç denetimi
+        working-directory: bilesenler/polymesher
+        run: |
+          mkdir -p /tmp/ornek && cp ornek/sektor.step ornek/sektor.cfg ornek/kutu_silindir.step /tmp/ornek/
+          cd /tmp/ornek
+          sed -i '/^output fluent/d' sektor.cfg
+          "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" sektor.cfg | tee sektor.log | grep -E '^RESULT|non-orthogonality max'
+          grep -q '^RESULT: mesh valid' sektor.log
+
+      - name: Python testleri
+        working-directory: bilesenler/polymesher
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PM_SKIP_SLOW: "1"
+        run: python -m pytest -q -p no:cacheprovider tests
