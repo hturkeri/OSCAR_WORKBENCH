@@ -42,8 +42,13 @@ from pmgui.settings import ViewerPrefs, settings  # noqa: E402
 from pmgui.theme import TOKENS, TYPE_COLORS, ZONE_PALETTE, Sizes, ensure_theme, rgb01, rgb255  # noqa: E402
 from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT,  # noqa: E402
                             TASKS_EN, TASKS_TR, WorkflowTree, display_status, task_title)
+try:  # detached surface / volume runs and live watching (pmgui/job_watch.py); without them runs use QProcess
+    from pmgui import detjob, job_watch  # noqa: E402
+    from pmgui import pmsurf  # noqa: E402
+except Exception:  # noqa: BLE001
+    detjob = job_watch = pmsurf = None
 
-APP_NAME = "polyMesher"
+APP_NAME = "MiHAD Mesher"
 APP_VERSION = "2026.11"
 TASKS = list(TASKS_EN)  # English task names (backend / log compatibility); the GUI shows TASKS_TR
 T_IMPORT, T_ZONES, T_PERIODIC, T_LOCAL, T_SURFACE, T_LAYERS, T_VOLUME = range(7)
@@ -105,7 +110,7 @@ def default_state():
                    # pmgui.run_settings.VOLUME_DEFAULTS (checked by a test)
                    "maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": False, "capThicknessRatio": 3.0,
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric",
-                   "volumeSizeScale": 1.0, "featureEdges": "union", "planarFaces": True, "facePlanarTol": 0.05,
+                   "volumeSizeScale": 1.0, "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05,
                    "planarSplit": True, "planarStrict": False, "edgeMerge": True, "smallFace": True,
                    "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary"},
     }
@@ -1875,6 +1880,10 @@ class MainWindow(QtWidgets.QMainWindow):
         ensure_theme()
         self.sz = Sizes()
         self.setWindowIcon(icons.app_icon())
+        from pmgui import taskbar_identity
+        taskbar_identity.apply_to_window(   # görev çubuğunda polyMesher logosu (pythonw ikonu yerine)
+            self, "MiHAD.polyMesher", os.path.join(os.path.dirname(icons.__file__), "resources", "polymesher_mihad.ico"),
+            APP_NAME, taskbar_identity.python_command(os.path.abspath(__file__)))
         self.resize(1500, 920)
         self.state = default_state()
         self.project_file = ""
@@ -1915,6 +1924,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._job = None  # running backend job: {task, label, rev, t0, cleanup}
         self._last_job = None
         self._cancelled = False
+        self._watch_info = None  # attached detached job {job_id, own, state, title, owner} (MCP status), else None
+        # progress of a watched job (MiHAD / MCP) read from its log: the task running now, the tasks its stages
+        # finished, its work folder (anchor) and saved surface file; shown in the task list, kept after the job ends
+        self._wt = None
+        self._stage_name = STAGE_DIR  # stage folder name; the import uses another one while a detached job owns it
         self._loading = False  # widgets are being filled by the program: no stale marking
         self._rule_targets = {}  # rule key -> [(widget or action, base tooltip)]
         self._len_spins = []  # (spin box, label text) of lengths: unit suffix follows the CAD unit
@@ -1931,6 +1945,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_title()
         self._restore_ui_state()
         self._apply_rules()
+        self._init_job_watch()
 
     # ------------------------------------------------------------------ UI construction
     def _build_ui(self):
@@ -2086,7 +2101,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act = {}
         A = self._action
         A("new", "&Yeni proje", self._new_project, "file.new", "Boş bir proje başlat", "Ctrl+N")
-        A("open", "Proje &aç...", self._open_project, "file.open", "Kaydedilmiş bir polyMesher projesini (.json) aç",
+        A("open", "Proje &aç...", self._open_project, "file.open", "Kaydedilmiş bir MiHAD Mesher projesini (.json) aç",
           QtGui.QKeySequence.Open, "open")
         A("save", "&Kaydet", self._save_project, "file.save", "Projeyi kaydet", QtGui.QKeySequence.Save, "save")
         A("saveas", "&Farklı kaydet...", lambda: self._save_project(True), "file.saveas", "Projeyi yeni bir dosyaya kaydet",
@@ -2098,7 +2113,7 @@ class MainWindow(QtWidgets.QMainWindow):
         A("convert", "SCDOC'u STEP'e dönüştür...", self._convert_scdoc_dialog, "file.convert",
           "SpaceClaim belgesini bağımsız okuyucuyla STEP'e dönüştür")
         A("backend", "Arka uç programını seç...", self._choose_backend, "file.backend",
-          "polyMesher arka uç (backend) yürütülebilir dosyasını seç")
+          "MiHAD Mesher arka uç (backend) yürütülebilir dosyasını seç")
         A("screenshot", "Ekran görüntüsü kaydet (PNG)...", self._save_screenshot, "file.screenshot",
           "3B görünümün görüntüsünü PNG olarak kaydet", "F12", "camera")
         A("exit", "Çı&kış", self.close, "file.exit", "Programı kapat", "Ctrl+Q")
@@ -2513,7 +2528,11 @@ class MainWindow(QtWidgets.QMainWindow):
         qs.sync()
 
     def closeEvent(self, ev):
-        if self.proc is not None:
+        if job_watch is not None and isinstance(self.proc, job_watch.DetachedProc):
+            if not self._close_detached():
+                ev.ignore()
+                return
+        elif self.proc is not None:
             box = QtWidgets.QMessageBox(self)
             box.setIcon(QtWidgets.QMessageBox.Question)
             box.setWindowTitle(APP_NAME)
@@ -2892,6 +2911,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_feature.addItem("kapak + duvarda keskin (union)", "union")
         self.cb_feature.setAccessibleName("Özellik kenarı kararı")
         self.cb_feature.setToolTip(T["featureEdges"])
+        self.chk_cad_features = QtWidgets.QCheckBox("CAD yüz sınırı özellik kenarı (cadFeatures)")
+        self.chk_cad_features.setChecked(True)
+        self.chk_cad_features.setToolTip(T["cadFeatures"])
+        self.chk_cad_features.setAccessibleName("CAD yüz sınırı özellik kenarı")
         self.chk_surf_improve = QtWidgets.QCheckBox("Yüzey iyileştirme (surfaceImprove)")
         self.chk_surf_improve.setToolTip(T["surfaceImprove"])
         self.chk_boi_below = QtWidgets.QCheckBox("BOI boyutu minSize altına inebilir (boiBelowMinSize)")
@@ -2910,6 +2933,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._add_opt_row(fa, "Dar yüz hücresi (narrowFaceCells)", self.sp_narrow, self.sp_narrow)
         self._add_opt_row(fa, "Dar yüz yayılması (narrowFaceSpread)", self.sp_narrow_spread, self.sp_narrow_spread)
         self._add_opt_row(fa, "Özellik kenarı kararı", self.cb_feature, self.cb_feature)
+        fa.addRow(self.chk_cad_features)
         fa.addRow(self.chk_surf_improve)
         fa.addRow(self.chk_boi_below)
         fa.addRow(hint_label("Sınırlar: gapCells şu an dar aralıklı vakalarda BL aralık payıyla kötü etkileşir; "
@@ -3103,7 +3127,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ed_foam = QtWidgets.QLineEdit("foamCase")
         self.ed_foam.setAccessibleName("OpenFOAM durum klasörü")
         self.ed_foam.setToolTip("Çalışma klasöründe OpenFOAM durum (case) klasörü; ağ <klasör>/constant/polyMesh'e yazılır.")
-        self.sp_threads = self._int_spin(0, 0, 256, "polyMesher'ın kendi döngülerinin iş parçacığı sayısı (kalite "
+        self.sp_threads = self._int_spin(0, 0, 256, "MiHAD Mesher'ın kendi döngülerinin iş parçacığı sayısı (kalite "
                                          "kontrolü, iyileştirici). Ağ bu değere bağlı değildir.", "İş parçacığı",
                                          "0 (tümü)")
         self.sp_cell_max = self._spin(0.0, 0.0, 1e9, 4, unit="len", name="En büyük hücre boyutu",
@@ -3304,7 +3328,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_layer_growth.setText(f"{self.sp_bl_growth.value():g}  (Sınır Tabakası panelinde)")
         self.chk_planar_strict.toggled.connect(lambda on: self.lbl_planar_warn.setVisible(on))
         for c in (self.chk_surf_curv, self.chk_cap_start, self.chk_planar, self.chk_planar_split,
-                  self.chk_surf_improve, self.chk_boi_below):
+                  self.chk_surf_improve, self.chk_boi_below, self.chk_cad_features):
             c.toggled.connect(self._options_changed)
         for c in (self.cb_surf_growth, self.cb_size_growth, self.cb_size_mode, self.cb_size_sources, self.cb_face_sizing,
                   self.cb_bl_algo, self.cb_bl_mode, self.cb_feature):
@@ -3394,7 +3418,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.chk_polish, self.chk_renumber,
              self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
              self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
-             self.cb_feature, self.chk_planar, self.sp_planar_tol, self.chk_planar_split, self.chk_planar_strict,
+             self.cb_feature, self.chk_cad_features, self.chk_planar, self.sp_planar_tol, self.chk_planar_split, self.chk_planar_strict,
              self.chk_edge_merge, self.chk_small_face, self.chk_smooth_target, self.chk_smooth_perturb)
         for sp in (self.sp_min, self.sp_max):
             sp.valueChanged.connect(lambda *_: self._apply_rules())
@@ -3468,6 +3492,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cb_size_mode.setCurrentIndex(max(0, self.cb_size_mode.findData(X["sizeFieldMode"])))
             self.sp_vol_scale.setValue(X["volumeSizeScale"])
             self.cb_feature.setCurrentIndex(max(0, self.cb_feature.findData(X["featureEdges"])))
+            self.chk_cad_features.setChecked(X["cadFeatures"])
             self.chk_planar.setChecked(X["planarFaces"])
             self.sp_planar_tol.setValue(X["facePlanarTol"])
             self.chk_planar_split.setChecked(X["planarSplit"])
@@ -3523,6 +3548,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def display_status(self, i):
         """Displayed status key of task i: done / pending / running / stale / failed / blocked."""
         running = self._job is not None and self._job["task"] == i
+        wt = self._wt
+        if wt is not None:  # a watched job's own progress (its stages), not this project's results
+            if self._job is not None and self._job.get("watch") and wt["running"] == i:
+                return "running"
+            if wt.get("failed") == i:
+                return "failed"
+            if i in wt["done"]:
+                return "done"
         return display_status(self.status[i], running, self._blocked_reason(i))
 
     def _refresh_tasks(self):
@@ -3734,6 +3767,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "capThicknessRatio": self.sp_cap_ratio.value(), "capGapCells": self.sp_cap_gap.value(),
                        "sizeGrowth": self.cb_size_growth.currentData(), "sizeFieldMode": self.cb_size_mode.currentData(),
                        "volumeSizeScale": self.sp_vol_scale.value(), "featureEdges": self.cb_feature.currentData(),
+                       "cadFeatures": self.chk_cad_features.isChecked(),
                        "planarFaces": self.chk_planar.isChecked(), "facePlanarTol": self.sp_planar_tol.value(),
                        "planarSplit": self.chk_planar_split.isChecked(),
                        "planarStrict": self.chk_planar_strict.isChecked(), "edgeMerge": self.chk_edge_merge.isChecked(),
@@ -3908,7 +3942,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Out-of-date notice in the 3D view and its header when the displayed mesh no longer matches the settings."""
         mode = self.display_mode.currentIndex()
         msg = ""
-        if mode == 2 and self.mesh is not None:
+        if mode == 2 and self.mesh is not None and self._shown_rev.get(id(self.mesh)) == -1:
+            msg = ("İzlenen işin ağı GEÇERSİZ (yalnız görüntüleme; bu pencerenin projesine aktarılmaz)" if self.mesh_invalid
+                   else "İzlenen işin ağı (yalnız görüntüleme; bu pencerenin projesine aktarılmaz)")
+        elif mode == 1 and self.surf is not None and self._shown_rev.get(id(self.surf)) == -1:
+            msg = "İzlenen işin yüzey ağı (yalnız görüntüleme)"
+        elif mode == 2 and self.mesh is not None:
             if self.mesh_invalid:
                 msg = "Gösterilen hacim ağı GEÇERSİZ (geçerlilik kontrollerini geçmedi)"
             elif self.status[T_VOLUME] == "stale" or self._shown_rev.get(id(self.mesh)) != self._rev[T_VOLUME]:
@@ -4815,18 +4854,22 @@ class MainWindow(QtWidgets.QMainWindow):
                  f"ve {os.path.basename(dst)}.json (adlandırılmış seçimler: {', '.join(manifest['named_selections']) or 'yok'})")
 
     def _choose_backend(self):
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "polyMesher arka uç programı")
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "MiHAD Mesher arka uç programı")
         if p:
             self.backend = p
             self._apply_rules()
 
-    def run_backend(self, args, on_done, label, task=None, cleanup=None):
+    def run_backend(self, args, on_done, label, task=None, cleanup=None, detach=False, role=None):
         """Start the backend asynchronously (QProcess); on_done(ok, output) runs when it ends (not after a cancel).
-        task: workflow task shown as running; cleanup(): called after a cancel (staged outputs are discarded)."""
+        task: workflow task shown as running; cleanup(): called after a cancel (staged outputs are discarded).
+        detach: run as a detached job (pmgui.detjob) that survives closing the GUI; role: 'surface' | 'volume'."""
         if self.proc is not None:
             return self._error("Bir ağ oluşturma işi zaten çalışıyor.")
+        self._wt = None
         if not self.backend or not os.path.isfile(self.backend):
-            return self._error("polyMesher arka uç programı bulunamadı. Dosya > Arka uç programını seç... ile belirtin.")
+            return self._error("MiHAD Mesher arka uç programı bulunamadı. Dosya > Arka uç programını seç... ile belirtin.")
+        if detach and job_watch is not None and os.environ.get("POLYMESHER_DETACH", "1") != "0":
+            return self._run_detached(args, on_done, label, task, cleanup, role)
         self.log(f"\n>>> {label}")
         self._out, self._on_done = "", on_done
         self._cancelled = False
@@ -4866,6 +4909,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Stop the running backend job. Outputs are staged, so the previous valid results stay active and shown."""
         if self.proc is None:
             return
+        if self._job and self._job.get("watch") and not self._confirm_stop_watched():
+            return
         self._cancelled = True
         self.log("İptal isteniyor...")
         self.proc.kill()
@@ -4875,12 +4920,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         text = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
         self._out += text
-        if self._bl_log is not None and self._job and self._job.get("task") == T_VOLUME:
+        if self._bl_log is not None and self._job and (self._job.get("task") == T_VOLUME or self._job.get("watch")):
             self._bl_log.feed(text)
             self.stage_list.update_from(self._bl_log)
+        watched = self._wt is not None and self._job is not None and self._job.get("watch")
         for line in text.splitlines():
             if line.startswith(("FACE ", "VOLUME ", "BBOX ", "MATCH ", "FACEVOL ")):
                 continue
+            if watched:
+                self._watch_line(line)
             self.log(line)
             m = re.match(r"\[(\d)\]", line)
             if m:
@@ -4911,6 +4959,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.proc is None:
             return
         self._proc_output()
+        detached = self._detached_finished(_status)
         self.proc.deleteLater()
         self.proc = None
         self.unsetCursor()
@@ -4920,7 +4969,7 @@ class MainWindow(QtWidgets.QMainWindow):
         took = int(time.monotonic() - job["t0"]) if job else 0
         took_s = f"{took // 60}:{took % 60:02d}"
         cb, self._on_done = self._on_done, None
-        if self._bl_log is not None and job and job.get("task") == T_VOLUME:
+        if self._bl_log is not None and job and (job.get("task") == T_VOLUME or job.get("watch")):
             self._bl_log.finish(cancelled=self._cancelled)
             self.stage_list.update_from(self._bl_log, finished=True)
             if self._cancelled:
@@ -4928,8 +4977,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._cancelled:
             self._cancelled = False
             self.progress.setValue(0)
+            if detached:
+                self._detached_collected(detached, job)
             if job and job.get("cleanup"):
                 job["cleanup"]()
+            self._stage_name = STAGE_DIR  # after an import into a side stage (a detached job owns STAGE_DIR)
             self.log(f"İptal edildi: {job['label'] if job else ''} ({took_s}). Önceki geçerli sonuçlar korunuyor.")
             self.lbl_job.setText(f"İptal edildi ({took_s})")
             self._refresh_tasks()
@@ -4942,11 +4994,404 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fail_info[job["task"]] = self.error_summary(self._out)
         if cb:
             cb(ok, self._out)
+        if job and job.get("task") == T_IMPORT:
+            self._stage_name = STAGE_DIR  # after an import into a side stage (a detached job owns STAGE_DIR)
+        if detached:
+            self._detached_collected(detached, job)
         self._refresh_tasks()
         QtCore.QTimer.singleShot(0, self._pump_boi)  # start queued BOI tessellations
 
     def busy(self):
         return self.proc is not None
+
+    # --- detached runs (pmgui.detjob): the backend survives closing the GUI; the GUI attaches to running jobs
+    def _init_job_watch(self):
+        """Watch strip (shown while a job of MiHAD / MCP is watched) and the scanner that attaches to jobs of the work
+        folder: at start (DETJOB_WATCH, own job left running or finished while the GUI was closed) and later."""
+        self._job_scanner = None
+        if job_watch is None:
+            return
+        bar = QtWidgets.QFrame()
+        bar.setObjectName("watchStrip")
+        h = QtWidgets.QHBoxLayout(bar)
+        h.setContentsMargins(self.sz.em(0.6), 2, self.sz.em(0.6), 2)
+        self.lbl_watch = QtWidgets.QLabel("")
+        self.lbl_watch.setAccessibleName("İzlenen iş")
+        f = self.lbl_watch.font()
+        f.setBold(True)
+        self.lbl_watch.setFont(f)
+        self.btn_release_watch = QtWidgets.QPushButton("İzlemeyi bırak")
+        self.btn_release_watch.setToolTip("Bu işi izlemeyi bırak; iş arka planda sürer (durdurulmaz)")
+        self.btn_release_watch.clicked.connect(self._release_watch)
+        h.addWidget(self.lbl_watch, 1)
+        h.addWidget(self.btn_release_watch)
+        bar.setVisible(False)
+        self.watch_strip = bar
+        self.centralWidget().layout().insertWidget(1, bar)
+        self._job_scanner = job_watch.JobScanner(lambda: (self.workdir(), self.project_file),
+                                                 lambda: self.proc is None and not self._loading, self)
+        self._job_scanner.jobFound.connect(self._attach_job)
+        self._job_scanner.start()
+        QtCore.QTimer.singleShot(0, self._job_scanner.scan)
+
+    def _run_detached(self, args, on_done, label, task, cleanup, role):
+        """run_backend as a detached job; returns False when it could not be started (run_backend then uses QProcess)."""
+        wd = self.workdir()
+        kind = role if role in ("surface", "volume") else None
+        meta = {"role": role, "task": task, "label": label, "rev": list(self._rev),
+                "fingerprint": self._fingerprint(kind) if kind else "", "stage": self._stage_name}
+        try:
+            job = detjob.start_chain(wd, job_watch.build_steps(self.backend, args, wd, os.path.join(wd, job_watch.LOG_NAME)),
+                                     tool="polymesher", title=label, owner={"app": job_watch.GUI_APP, "pid": os.getpid()},
+                                     meta=meta)
+        except detjob.JobBusy as e:
+            other = getattr(e, "job", None)
+            self._error("Bu çalışma klasöründe başka bir arka plan işi sürüyor"
+                        + (f" ({other.title}, {job_watch.owner_text(other)})" if other is not None else "")
+                        + ". Bitmesini bekleyin ya da o işi durdurun.")
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.log(f"UYARI: arka plan işi başlatılamadı ({e}); iş bu programa bağlı çalıştırılıyor.")
+            return False
+        self.log(f"\n>>> {label}")
+        self._out, self._on_done = "", on_done
+        self._cancelled = False
+        self._job = {"task": task, "label": label, "rev": list(self._rev), "t0": time.monotonic(), "cleanup": cleanup,
+                     "job_id": job.job_id, "own": True, "role": role, "fingerprint": meta["fingerprint"]}
+        self.progress.setValue(0)
+        self.lbl_job.setText(f"{label}: 0:00")
+        self.statusBar().showMessage("")
+        self.setCursor(Qt.BusyCursor)
+        self._watch_proc(job, True)
+        if not getattr(job, "survives_parent_exit", True):
+            self.log("UYARI: bu sistemde arka plan işi program kapanınca sonlanabilir (işletim sistemi iş nesnesi).")
+        self._job_timer.start()
+        self._refresh_tasks()
+        return True
+
+    def _watch_proc(self, job, own):
+        p = job_watch.DetachedProc(job, self, from_start=True)
+        p.readyReadStandardOutput.connect(self._proc_output)
+        p.finished.connect(self._proc_finished)
+        p.stateChanged.connect(self._watch_state)
+        self.proc = p
+        self._watch_info = {"job_id": job.job_id, "own": bool(own), "state": job.state, "title": job.title,
+                            "owner": job_watch.owner_app(job), "job_dir": job.job_dir}
+        if self._job_scanner is not None:
+            self._job_scanner.mark_seen(job.job_id)
+        if not own:
+            self.lbl_watch.setText(f"İzleniyor: {job.title} ({job_watch.owner_text(job)})")
+            self.btn_release_watch.setVisible(True)
+            self.watch_strip.setVisible(True)
+
+    def _watch_state(self, state):
+        if self._watch_info is not None:
+            self._watch_info["state"] = state
+        if state == "stopping" and self._job:
+            self.lbl_job.setText(f"{self._job['label']}: durduruluyor")
+
+    def _attach_job(self, job, own):
+        """Attach to a detached job (JobScanner.jobFound). own: a job of this GUI for this work folder - its result is
+        taken over as after a normal run (on_done once, also when it finished while the GUI was closed); otherwise
+        the job is only watched (log, stages, progress; at the end its mesh is shown, nothing is taken over)."""
+        if job_watch is None or self.proc is not None:
+            return False
+        meta = job.meta or {}
+        role = meta.get("role")
+        on_done = {"surface": self._surface_done, "volume": self._volume_done}.get(role) if own else self._watched_done
+        if on_done is None:
+            self.log(f"NOT: arka plan işi {job.job_id} tanınmadı (rol: {role}); bağlanılmadı.")
+            return False
+        if own:
+            # only the two known stage names: the job record is a file on disk (no path taken from it is cleaned)
+            st = meta.get("stage")
+            self._stage_name = st if st in (STAGE_DIR, STAGE_DIR + "_import") else STAGE_DIR
+            label = meta.get("label") or job.title
+        else:
+            label = f"İzleniyor: {job.title}"
+            self._reload_watched_settings()
+            self._wt = {"running": None, "done": set(), "failed": None, "anchor": getattr(job, "anchor", "") or "",
+                        "surf": None, "shown": False}
+        start = job.started_ts or job.created_ts or time.time()
+        self.log(f"\n>>> {label} (arka plan işi {job.job_id}, {job_watch.owner_text(job)}; "
+                 + ("sürüyor" if job.active() else "program kapalıyken bitti") + ")")
+        self._out, self._on_done = "", on_done
+        self._cancelled = False
+        self._job = {"task": meta.get("task") if own else None, "label": label, "rev": list(self._rev),
+                     "t0": time.monotonic() - max(0.0, time.time() - float(start)),
+                     "cleanup": self._clean_stage if own else None, "job_id": job.job_id, "own": bool(own),
+                     "role": role, "fingerprint": meta.get("fingerprint", "") if own else "", "watch": not own}
+        if role == "volume" or not own:
+            self._bl_log = bl_log.BLLog()
+            self.stage_list.reset(active=True)
+            self.stage_list.setVisible(True)
+            if own:
+                self.bl_summary.clear()
+                self.planar_summary.clear()
+                self.volratio_summary.clear()
+        self.progress.setValue(0)
+        self.lbl_job.setText(f"{label}: {self._elapsed_text()}")
+        self._watch_proc(job, own)
+        self._job_timer.start()
+        self._refresh_tasks()
+        return True
+
+    def _detached_finished(self, info):
+        """In _proc_finished: final JobInfo of a detached job (None for a QProcess run); a job stopped from outside
+        counts as cancelled."""
+        if job_watch is None or not isinstance(self.proc, job_watch.DetachedProc):
+            return None
+        info = info if info is not None and hasattr(info, "state") else self.proc.info
+        if getattr(info, "state", "") == "lost":
+            try:
+                info = detjob.reap(info)
+            except Exception:  # noqa: BLE001
+                pass
+            self.log("UYARI: arka plan işinin koşucusu kayboldu; iş başarısız sayıldı.")
+        if getattr(info, "state", "") == "cancelled":
+            self._cancelled = True
+        self._last_watch = dict(self.proc.watch, anchor=getattr(info, "anchor", ""))
+        if self._watch_info is not None:
+            self._watch_info["state"] = getattr(info, "state", "")
+        if self._watch_info is not None and not self._watch_info.get("own"):
+            # a watched job of MiHAD / MCP ended: the strip stays as a reminder that this window only displays it -
+            # meshes produced here are not handed back to MiHAD Workbench
+            self.lbl_watch.setText(f"İzlenen iş bitti: {self._watch_info.get('title', '')}. Bu pencerede üretilen ağ "
+                                   "MiHAD Workbench'e aktarılmaz; ayar değiştirmek için hücreyi Workbench'te "
+                                   "Düzenle ile açın.")
+            self.btn_release_watch.setVisible(False)
+            self.watch_strip.setVisible(True)
+        else:
+            self.watch_strip.setVisible(False)
+        return info
+
+    def _detached_collected(self, info, job):
+        """After the own job's result was handled: mark it collected (not handled again at the next start) and keep
+        the job's settings fingerprint in the workflow record (settings changed meanwhile -> stale)."""
+        if not job or not job.get("own"):
+            return
+        try:
+            detjob.mark_collected(info, job_watch.GUI_APP)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"UYARI: arka plan işi alındı olarak işaretlenemedi: {e}")
+        kind, fp = job.get("role"), job.get("fingerprint")
+        res = getattr(self, "_results", {})
+        if fp and kind in ("surface", "volume") and kind in res:
+            res[kind]["fingerprint"] = fp
+            task = T_SURFACE if kind == "surface" else T_VOLUME
+            if fp != self._fingerprint(kind) and self.status[task] == "done":
+                self.log("NOT: iş başlatıldıktan sonra ayarlar değişmiş; sonuç güncel değil.")
+                self._mark(task, "stale", task)
+        try:
+            detjob.prune(self.workdir(), keep=5)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _watched_done(self, ok, out):
+        """End of a watched (MiHAD / MCP) job: show its mesh only."""
+        w = getattr(self, "_last_watch", {}) or {}
+        bad = (not ok) or "MESH INVALID" in out
+        written = self._written_polymesh(out, w.get("anchor"))
+        if bad:
+            # the job's permanent result folder (result_dir) still holds the PREVIOUS run's mesh after a failure:
+            # only a mesh this run wrote itself (an invalid one stays in the stage folder) is shown
+            pm = written
+        elif w.get("result_dir"):
+            pm = os.path.join(w["result_dir"], "constant", "polyMesh")
+        else:
+            pm = written
+        self.log("İzlenen iş bitti" + (" (başarısız)." if not ok else " (ağ GEÇERSİZ)." if bad else "."))
+        if self._wt is not None:
+            if bad:
+                t = self._wt["running"]
+                if t is None:
+                    t = T_VOLUME if T_SURFACE in self._wt["done"] else T_SURFACE
+                self._wt["failed"] = t
+                self._wt["done"].discard(t)
+                self._fail_info[t] = self.error_summary(out)
+            else:
+                self._wt["done"].add(T_VOLUME)
+            self._wt["running"] = None
+            self._refresh_tasks()
+        if bad and pm is None and self.mesh is not None and self._shown_rev.get(id(self.mesh)) == -1:
+            self.log("NOT: bu koşu ağ yazmadı; görünümdeki ağ önceki izlenen koşunundur.")
+        self._present_volume(out, pm)
+
+    @staticmethod
+    def _written_polymesh(out, anchor):
+        """polyMesh folder the run wrote, from its log line '  wrote OpenFOAM mesh  <dir>' (<dir> is the case or
+        already its constant/polyMesh; relative to the job's work folder), or None."""
+        hits = re.findall(r"^\s*wrote OpenFOAM mesh\s+(.+?)\s*$", out, re.M)
+        if not hits:
+            return None
+        d = hits[-1].strip().strip('"')
+        d = d if os.path.isabs(d) else os.path.join(anchor or "", d)
+        d = os.path.normpath(d)
+        if os.path.basename(d.rstrip("/\\")) != "polyMesh":
+            d = os.path.join(d, "constant", "polyMesh")
+        return d
+
+    WATCH_SETTING_KEYS = ("sizing", "volume", "layers", "local", "zones", "periodics")
+
+    def _reload_watched_settings(self):
+        """Before watching a job: if the project file changed on disk since it was loaded (MiHAD rewrites it with
+        the settings of each run it starts), take its settings into the panels - only the settings, without
+        importing the geometry again, so the window shows the settings the watched job runs with (e.g. the number of
+        layers). Nothing is marked stale and nothing is saved."""
+        path = self.project_file
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            return
+        if mt == getattr(self, "_project_mtime", None):
+            return
+        try:
+            with open(path) as f:
+                loaded = json.load(f)
+        except (OSError, ValueError) as exc:
+            self.log(f"NOT: proje dosyası yeniden okunamadı ({exc}); paneller önceki ayarları gösteriyor.")
+            return
+        self._project_mtime = mt
+        before = (self.state.get("layers") or {}).get("n")
+        for k in self.WATCH_SETTING_KEYS:
+            if k not in loaded:
+                continue
+            v = json.loads(json.dumps(loaded[k]))
+            if k == "layers":
+                v = bl_settings.normalize_layers(v)
+            elif k == "sizing":
+                v = run_settings.normalize_sizing(v)
+            elif k == "volume":
+                vol = dict(self.state.get("volume") or {})
+                vol.update(v)
+                v = dict(vol, **run_settings.normalize_volume(vol))
+            elif k == "local":
+                for l in v:
+                    if l.get("kind") == "boi":
+                        l.setdefault("source", "box")
+            self.state[k] = v
+        was, self._loading = self._loading, True
+        try:
+            self._refresh_all()
+        finally:
+            self._loading = was
+        after = (self.state.get("layers") or {}).get("n")
+        note = f" (katman sayısı {before} -> {after})" if before != after else ""
+        self.log(f"İzlenen işin ayarları proje dosyasından yeniden okundu{note}.")
+
+    # backend stages -> workflow tasks, for a watched job's progress in the task list
+    WATCH_STAGE_TASK = {"SURFACE": T_SURFACE, "BL": T_LAYERS}
+    WATCH_STAGE_SKIP = ("REGIONS",)  # between surface and layers: no task of its own
+
+    def _watch_line(self, line):
+        """One line of a watched job's log: '[STAGE] X begin/end' moves the task list along (SURFACE -> surface,
+        BL -> layers, every later stage -> volume); at the end of SURFACE the saved surface mesh
+        ('[SURFACE] kayit dosya="..."', surface.pmsurf) is read and shown, as after the GUI's own surface step."""
+        wt = self._wt
+        if line.startswith("[SURFACE] kayit dosya="):
+            m = re.search(r'dosya="([^"]+)"', line)
+            if m:
+                wt["surf"] = m.group(1)
+            return
+        m = re.match(r"\[STAGE\] (\w+) (begin|end)\b", line)
+        if not m:
+            return
+        stage, what = m.group(1), m.group(2)
+        if stage in self.WATCH_STAGE_SKIP:
+            return
+        task = self.WATCH_STAGE_TASK.get(stage, T_VOLUME)
+        if what == "begin":
+            if task == T_SURFACE:  # a new pass of the chain (e.g. after AUTOREPAIR): its tasks start over
+                wt["done"].clear()
+                wt["failed"] = None
+                # the window may have attached before MiHAD wrote this run's settings: look at the project file again
+                self._reload_watched_settings()
+            wt["running"] = task
+            if task > T_SURFACE:  # a later stage: the surface stage is over
+                wt["done"].add(T_SURFACE)
+        else:
+            if task != T_VOLUME:
+                wt["done"].add(task)
+            if wt["running"] == task and task != T_VOLUME:
+                wt["running"] = None
+            if stage == "SURFACE":
+                self._show_watched_surface()
+        self._refresh_tasks()
+
+    def _show_watched_surface(self):
+        """Show a watched job's surface mesh from its saved file (surface.pmsurf); nothing is copied or taken over."""
+        wt = self._wt
+        if wt is None or pmsurf is None:
+            return
+        anchor = wt.get("anchor") or self.workdir() or ""
+        cands = []
+        if wt.get("surf"):
+            cands.append(wt["surf"] if os.path.isabs(wt["surf"]) else os.path.join(anchor, wt["surf"]))
+        cands += [os.path.join(anchor, STAGE_DIR, SURF_SAVE), os.path.join(anchor, SURF_SAVE)]
+        for f in cands:
+            if not os.path.isfile(f):
+                continue
+            try:
+                self.surf = pmsurf.read_pmsurf(f)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"NOT: izlenen işin yüzey ağı okunamadı ({os.path.basename(f)}: {exc})")
+                continue
+            wt["shown"] = True
+            self._shown_rev[id(self.surf)] = -1  # not a result of this window's settings (view notice says so)
+            self.lbl_surf.setText(f"{len(self.surf[1])} üçgen, {len(np.unique(self.surf[2]))} yüz (izlenen iş)")
+            self.display_mode.setCurrentIndex(1)
+            self._redraw()
+            self.log(f"Yüzey ağı gösteriliyor: {len(self.surf[1]):,} üçgen (izlenen işin {os.path.basename(f)} dosyası)")
+            return
+        self.log("NOT: izlenen işin yüzey ağı dosyası bulunamadı; ağ iş bitince gösterilecek.")
+
+    def _confirm_stop_watched(self):
+        info = self._watch_info or {}
+        r = QtWidgets.QMessageBox.question(
+            self, APP_NAME, f"Bu iş başka bir program tarafından başlatıldı ({info.get('title', '')}).\n"
+            "İş durdurulsun mu? Başlatan program işi başarısız/iptal olarak görür.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        return r == QtWidgets.QMessageBox.Yes
+
+    def _release_watch(self):
+        """'İzlemeyi bırak': stop watching the job; it keeps running and is not attached again in this session."""
+        p = self.proc
+        if job_watch is None or not isinstance(p, job_watch.DetachedProc):
+            return
+        p.detach()
+        self._proc_output()
+        p.deleteLater()
+        self.proc, self._job, self._on_done = None, None, None
+        self._job_timer.stop()
+        self.unsetCursor()
+        self.progress.setValue(0)
+        self.lbl_job.setText("İzleme bırakıldı")
+        self.watch_strip.setVisible(False)
+        self._watch_info = None
+        self._wt = None
+        self.log("İzleme bırakıldı; iş arka planda sürüyor.")
+        self._refresh_tasks()
+
+    def _close_detached(self):
+        """closeEvent with a detached job attached: no cancel - the job goes on and is taken over at the next start.
+        Returns False when the user keeps the window open."""
+        p = self.proc
+        own = bool(self._job and self._job.get("own"))
+        if own and getattr(p.job, "survives_parent_exit", True) is False \
+                and not getattr(self, "_close_without_asking", False):
+            r = QtWidgets.QMessageBox.question(
+                self, APP_NAME, "Bu sistemde arka plan işi program kapanınca sonlanabilir. Yine de kapatılsın mı?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+            if r != QtWidgets.QMessageBox.Yes:
+                return False
+        p.detach()
+        if self._job_scanner is not None:
+            self._job_scanner.stop()
+        self.statusBar().showMessage("İş arka planda sürüyor")
+        self.log("İş arka planda sürüyor" + ("; program yeniden açıldığında sonucu alınır." if own else "."))
+        return True
 
     def _job_params_changed(self, task):
         """True when parameters of task changed while its job was running (the result is then already stale)."""
@@ -4955,7 +5400,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # --- staged outputs: the backend writes into STAGE_DIR, results are moved into place only on success
     def _stage(self, *parts):
-        return os.path.join(self.workdir(), STAGE_DIR, *parts)
+        return os.path.join(self.workdir(), self._stage_name, *parts)
 
     def _clean_stage(self):
         shutil.rmtree(self._stage(), ignore_errors=True)
@@ -5130,9 +5575,11 @@ class MainWindow(QtWidgets.QMainWindow):
             s["workdir"] = wd
             self.ed_workdir.setText(wd)
         os.makedirs(s["workdir"], exist_ok=True)
+        if job_watch is not None and job_watch.stage_in_use(s["workdir"]):
+            self._stage_name = STAGE_DIR + "_import"  # a detached run's outputs are in STAGE_DIR: leave them alone
         self._new_stage()
         dst = self._stage("geometry.step")
-        args = ["--tessellate", os.path.join(STAGE_DIR, "geometry.step"), os.path.join(STAGE_DIR, "cad.vtk")]
+        args = ["--tessellate", os.path.join(self._stage_name, "geometry.step"), os.path.join(self._stage_name, "cad.vtk")]
         named = {}
         staged = ["geometry.step", "cad.vtk"]
         if is_scdoc(s["geometry"]):
@@ -5150,7 +5597,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                                     "body_name", "document_units", "face_record_monikers")}, f, indent=1)
             write_face_identities(manifest, self._stage("face_identities.txt"))
             named = dict(manifest["named_selections"])
-            args.append(os.path.join(STAGE_DIR, "face_identities.txt"))
+            args.append(os.path.join(self._stage_name, "face_identities.txt"))
             staged += ["geometry_scdoc.json", "face_identities.txt"]
             self.cb_unit.blockSignals(True)
             self.cb_unit.setCurrentText("mm")  # the generated STEP is imported in millimetres
@@ -5322,7 +5769,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._new_stage()
         cfg = self.write_cfg(True, staged=True)
         self.run_backend([os.path.relpath(cfg, self.workdir())], self._surface_done, "Yüzey Ağını Üret", T_SURFACE,
-                         self._clean_stage)
+                         self._clean_stage, detach=True, role="surface")
 
     def _surface_done(self, ok, out):
         if not ok or not os.path.isfile(self._stage("surface.vtk")):
@@ -5379,7 +5826,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.planar_summary.clear()
         self.volratio_summary.clear()
         self.run_backend([os.path.relpath(cfg, self.workdir())], self._volume_done, "Hacim Ağını Üret", T_VOLUME,
-                         self._clean_stage)
+                         self._clean_stage, detach=True, role="volume")
 
     _RECORD_LABEL = {"bl": "BL kaydı", "run": "Çalışma kaydı"}
 
@@ -5421,9 +5868,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _volume_done(self, ok, out):
         if self._bl_log is None:  # job started without generate_volume (tests): parse the whole output
             self._bl_log = bl_log.BLLog().feed(out).finish()
-        if "[7] final mesh" in out:
-            rep = bl_log.strip_tag_lines(out[out.index("[7] final mesh"):].splitlines()[1:])
-            self.lbl_quality.setText("\n".join(l.strip() for l in rep if l.strip()))
+        self._present_volume(out)
         written = "wrote OpenFOAM mesh" in out and os.path.isdir(self._stage("foamCase", "constant", "polyMesh"))
         self._log_surface_reuse(self._bl_log)
         self._commit_saved_surface()  # a surface saved by this run is valid even when a later stage failed
@@ -5478,6 +5923,30 @@ class MainWindow(QtWidgets.QMainWindow):
             self._error("Ağ yazıldı ancak tüm geçerlilik kontrollerini geçmiyor - kalite raporuna bakın.\n"
                         f"İnceleme için '{self.state['volume']['foamCase']}_invalid' klasörüne yazıldı ve gösteriliyor; "
                         "etkin (önceki) ağ değiştirilmedi.")
+
+    def _present_volume(self, out, polymesh_dir=None):
+        """Show a volume run's result without taking it over: the quality report of its output and, with
+        polymesh_dir, the mesh in the viewer (watched jobs of MiHAD / MCP). Statuses, workflow record and the stage
+        folder are not touched. Returns the loaded mesh or None."""
+        if "[7] final mesh" in out:
+            rep = bl_log.strip_tag_lines(out[out.index("[7] final mesh"):].splitlines()[1:])
+            self.lbl_quality.setText("\n".join(l.strip() for l in rep if l.strip()))
+        if not polymesh_dir:
+            return None
+        if not os.path.isfile(os.path.join(polymesh_dir, "faces")):
+            self.log(f"NOT: izlenen işin ağı bulunamadı ({polymesh_dir}).")
+            return None
+        try:
+            mesh = self._load_polymesh(polymesh_dir)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"UYARI: izlenen işin ağı gösterilemedi: {e}")
+            return None
+        self.mesh, self.mesh_invalid = mesh, "MESH INVALID" in out
+        self._shown_rev[id(mesh)] = -1  # not a result of this window's settings
+        self.log(f"İzlenen işin ağı gösteriliyor (yalnız görüntüleme): {polymesh_dir}")
+        self.display_mode.setCurrentIndex(2)
+        self._redraw()
+        return mesh
 
     # ------------------------------------------------------------------ drawing
     def _load_polymesh(self, polymesh_dir):
@@ -5873,7 +6342,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._collect_widgets()
         if ask or not self.project_file:
             start = os.path.join(self.workdir() or "", "project.json")
-            p, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Projeyi kaydet", start, "polyMesher projesi (*.json)")
+            p, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Projeyi kaydet", start, "MiHAD Mesher projesi (*.json)")
             if not p:
                 return
             self.project_file = p
@@ -5885,7 +6354,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage("Kaydedildi: " + self.project_file, 5000)
 
     def _open_project(self):
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Proje aç", "", "polyMesher projesi (*.json)")
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Proje aç", "", "MiHAD Mesher projesi (*.json)")
         if p:
             self.load_project(p)
 
@@ -5906,6 +6375,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if l.get("kind") == "boi":
                 l.setdefault("source", "box")
         self.state, self.project_file = st, path
+        try:
+            self._project_mtime = os.path.getmtime(path)
+        except OSError:
+            self._project_mtime = None
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
         self._results = {}
         self._restore_after_import = rec if isinstance(rec, dict) else None
@@ -5921,6 +6394,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--detjob-run" and detjob is not None:
+        # detached job runner of a frozen build (pmgui.detjob.start_chain: <exe> --detjob-run <job_dir>)
+        sys.exit(detjob.runner_main(sys.argv[2]))
     # high-DPI: must be set before the QApplication exists
     if hasattr(Qt, "AA_EnableHighDpiScaling"):
         QtWidgets.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -5928,9 +6404,11 @@ def main():
         QtWidgets.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     if hasattr(QtGui.QGuiApplication, "setHighDpiScaleFactorRoundingPolicy"):
         QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    from pmgui import taskbar_identity
+    taskbar_identity.set_process_app_id("MiHAD.polyMesher")   # kendi görev çubuğu grubu / ikonu
     app = QtWidgets.QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_NAME)
+    app.setApplicationName("polyMesher")   # depolama adı (QSettings / AppData); görünen ad APP_NAME
+    app.setOrganizationName("polyMesher")
     ensure_theme(app)
     app.setWindowIcon(icons.app_icon())
     win = MainWindow()

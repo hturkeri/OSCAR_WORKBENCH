@@ -54,7 +54,7 @@ def compute(c: RuleContext):
     r = {}
     idle = (not c.busy, BUSY)
     geo = (c.has_geometry, GEO)
-    backend = (c.backend_ok, "polyMesher arka uç programı bulunamadı: Dosya > Arka uç programını seç.")
+    backend = (c.backend_ok, "MiHAD Mesher arka uç programı bulunamadı: Dosya > Arka uç programını seç.")
     sizes = (c.sizes_ok, "Minimum ve maksimum boyut pozitif olmalı (Yüzey Ağını Üret görevi).")
     model = (c.viewer_has_model, NO_MODEL)
     sel = (c.selection_n > 0, NO_SEL)

@@ -18,6 +18,8 @@ Where the values live in the GUI project state (all persisted in the project fil
       sizeSources, capStart, capThicknessRatio, capGapCells, sizeGrowth, sizeFieldMode, volumeSizeScale
       featureEdges         featureEdges wall | union (decided on the wall surface / cap + sharp wall edges; volume
                            only, needs BL-first + layers)
+      cadFeatures          cadFeatures off  (v33.2; on = default = nothing written; off = v33.1 feature edge rule: an edge
+                           between two CAD faces is no feature edge unless patch / angle says so; all runs, all methods)
       planarFaces, facePlanarTol, planarSplit, planarStrict
       edgeMerge, smallFace, smoothTarget, smoothPerturb
       meshFormat           meshFormat ascii      (binary = default since v27.1 = nothing written)
@@ -44,7 +46,7 @@ SIZING_DEFAULTS = {"surfaceCurvature": False, "surfaceGrowthMode": "default", "s
                    "surfaceImprove": False, "boiBelowMinSize": False}
 VOLUME_DEFAULTS = {"maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": False, "capThicknessRatio": 3.0,
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric", "volumeSizeScale": 1.0,
-                   "featureEdges": "union", "planarFaces": True, "facePlanarTol": 0.05, "planarSplit": True,
+                   "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05, "planarSplit": True,
                    "planarStrict": False, "edgeMerge": True, "smallFace": True, "smoothTarget": True,
                    "smoothPerturb": True, "meshFormat": "binary"}
 GROWTH_DEFAULT = 1.2
@@ -157,6 +159,13 @@ TIPS = {
                     "kenarın üstünden kıvrılır, BL sütunları bükülür (checkMesh face-tet, PLANAR kesimleri). union bunu "
                     "önler; kapağın kaybetmediği geometrilerde (kutu, swirler) ağ cap ile bayt bayt aynıdır. Yalnız "
                     "BL-önce yöntemi ve katman varken etkilidir; yalnız hacim ağını etkiler.",
+    "cadFeatures": "cadFeatures on|off (varsayılan açık, v33.2): iki üçgenin CAD yüzü farklıysa (yama ve açı ne derse "
+                   "desin; teğet dikişler dahil, açı eşiği yok) kenar özellik kenarıdır; duvar çokgeni CAD yüz "
+                   "sınırını aşmaz, her duvar yüzü tek CAD yüzüne ait kalır. Maliyet: duvar çokgeni yaklaşık +%3–6, "
+                   "toplam hücre +%2–3, kalite aynı. Yüzü ağ boyutunun çok altında kalan iğne üçgenli dar uçlarda "
+                   "kenar yalnız CAD sebebiyle özellik yapılmaz (iç sabit, kullanıcı parametresi değil). Kapalıyken "
+                   "v33.1 davranışı (bayt bayt aynı). Kapak / duvar / katmansız her yöntemde geçerlidir; yalnız hacim "
+                   "ağını etkiler. cfg'ye yalnız off iken yazılır.",
     "boiBelowMinSize": "boiBelowMinSize on|off (varsayılan kapalı; kapalıyken ağ önceki sürümle bayt bayt aynı): kutu "
                        "BOI ve gövde BOI (etki gövdesi) hedef boyutu minSize'ın altına inebilir. Alt sınır konuma "
                        "bağlı olur: BOI içinde BOI boyutu, çevresinde büyüme oranıyla minSize'a geri döner; BOI'lerden "
@@ -225,7 +234,7 @@ def normalize_volume(loaded):
     out["capGapCells"] = _num(out["capGapCells"], 2.0, 0.0)
     out["volumeSizeScale"] = _num(out["volumeSizeScale"], 1.0, 1e-9, 1.0)
     out["facePlanarTol"] = _num(out["facePlanarTol"], 0.05, 1e-12)
-    for k in ("capStart", "planarFaces", "planarSplit", "planarStrict", "edgeMerge", "smallFace", "smoothTarget",
+    for k in ("capStart", "cadFeatures", "planarFaces", "planarSplit", "planarStrict", "edgeMerge", "smallFace", "smoothTarget",
               "smoothPerturb"):
         out[k] = bool(out[k])
     return out
@@ -380,6 +389,8 @@ def volume_cfg_lines(volume, sizing, layers, zones, has_periodics=False):
         out.append(f"volumeSizeScale {v['volumeSizeScale']:g}")
     if eff["featureEdges"][0] and v["featureEdges"] != "union":
         out.append(f"featureEdges {v['featureEdges']}")
+    if not v["cadFeatures"]:  # on is the default: no line (the cfg of an old project stays byte-identical)
+        out.append("cadFeatures off")
     if not v["planarFaces"]:
         out.append("planarFaces off")
     else:

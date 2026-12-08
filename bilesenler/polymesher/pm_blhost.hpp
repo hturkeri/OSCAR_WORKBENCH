@@ -115,7 +115,8 @@ static const StageDef kStages[] = {
     {"BLJOIN", "POLY BL", "core dual, prism columns", "one conformal mesh: core polyhedra + polygonal prism layers"},
     {"POLYQUALITY", "BLJOIN", "joined mesh", "improved mesh, quality report"},
     {"PLANAR", "POLYQUALITY", "improved mesh, face planarity tolerance", "faces within the warp tolerance (points moved under the quality validation, remaining faces cut)"},
-    {"CHECK", "PLANAR", "final mesh", "topology / volume / quality / label / layer checks"},
+    {"AUTOREPAIR", "PLANAR", "planar mesh, quality limits", "mesh repaired only where it would fail the limits (layer-order lift, local repair; a failed pass may be built again)"},
+    {"CHECK", "AUTOREPAIR", "final mesh", "topology / volume / quality / label / layer checks"},
     {"WRITE", "CHECK", "checked mesh", "OpenFOAM / Fluent files, records"}};
 struct StageLog
 {
@@ -149,12 +150,13 @@ struct StageLog
         }
         for (const TimerEntry& t : timerTable())
         {
-            double self0 = 0, sec0 = 0;
+            double self0 = 0, sec0 = 0, ser0 = 0;
             long calls0 = 0;
             for (const TimerEntry& o : profSnap)
-                if (o.name == t.name) self0 = o.self, sec0 = o.sec, calls0 = o.calls;
+                if (o.name == t.name) self0 = o.self, sec0 = o.sec, calls0 = o.calls, ser0 = o.selfSer;
             if (t.calls > calls0)
-                std::printf("[PROF] %s   %-40s %7.3fs self %7.3fs (%ld)\n", n, t.name, t.sec - sec0, t.self - self0, t.calls - calls0);
+                std::printf("[PROF] %s   %-40s %7.3fs self %7.3fs (%ld) self_seri %7.3fs\n", n, t.name, t.sec - sec0, t.self - self0, t.calls - calls0,
+                            t.selfSer - ser0);
         }
     }
     bool enforce = true; // false: legacy layer method (order violated on purpose, reported)
@@ -324,7 +326,9 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
     for (auto& [b, a] : merged)
     {
         const int d = m.s.nodeDim[size_t(b)], t = m.s.nodeTag[size_t(b)];
-        if (d != 1 && d != 2) return "a removed node is not classified on a curve or a face";
+        // a CAD vertex (dim 0) is removed only by the micro-feature cleanup ([AUTO-SURF], v32): its point entity keeps
+        // no node and no point element; the curves using its node are found below
+        if (d != 0 && d != 1 && d != 2) return "a removed node is not classified on a CAD vertex, a curve or a face";
         S.insert({d, t});
         if (d == 1)
         {
@@ -376,7 +380,7 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
             if (ty != 1 && ty != 2 && ty != 15) return "an entity involved has elements other than linear lines / triangles";
         snaps.push_back(std::move(s));
     }
-    for (int dim : {2, 1})
+    for (int dim : {2, 1, 0})
     {
         gmsh::vectorpair c;
         for (auto& s : snaps)
@@ -414,11 +418,163 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
             for (size_t e = 0; e < s.et[k].size(); ++e)
             {
                 std::vector<std::size_t> q(s.en[k].begin() + long(nv * e), s.en[k].begin() + long(nv * e + nv));
+                if (s.dim == 0 && to.count(q[0])) continue; // point element of a removed CAD vertex node
                 for (auto& v : q) v = mapTag(v);
                 bool rep = false;
                 for (size_t i = 0; i < nv; ++i)
                     for (size_t j = i + 1; j < nv; ++j) rep = rep || q[i] == q[j];
                 if (rep) continue; // collapsed: the two triangles on the edge, the line element of the edge
+                et.push_back(s.et[k][e]), en.insert(en.end(), q.begin(), q.end());
+            }
+            if (!et.empty()) gmsh::model::mesh::addElementsByType(s.tag, s.types[k], et, en);
+        }
+    }
+    gmsh::model::mesh::rebuildNodeCache(false);
+    gmsh::model::mesh::rebuildElementCache(false);
+    return "";
+}
+
+// [AUTO-SURF] (v33.1) the cap options of the host: the curve distance from Gmsh (getClosestPoint on the CAD curve) and
+// the CAD curves / faces with a periodic mesh (master or slave: their mesh must not change)
+static bl::CapOptions gmshCapOptions(double minSize)
+{
+    bl::CapOptions o;
+    o.maxDist = 1e-2 * minSize;
+    o.closest = [](int C, const blm::V3& x, blm::V3& P, double& par) {
+        std::vector<double> cl, pr;
+        try { gmsh::model::getClosestPoint(1, C, {x.x, x.y, x.z}, cl, pr); }
+        catch (...) { return false; }
+        if (cl.size() != 3 || pr.size() != 1) return false;
+        P = blm::V3{cl[0], cl[1], cl[2]}, par = pr[0];
+        return true;
+    };
+    for (int dim = 1; dim <= 2; ++dim)
+    {
+        gmsh::vectorpair ents;
+        gmsh::model::getEntities(ents, dim);
+        std::vector<int> tags, master;
+        for (auto& e : ents) tags.push_back(e.second);
+        gmsh::model::mesh::getPeriodic(dim, tags, master);
+        for (size_t i = 0; i < tags.size() && i < master.size(); ++i)
+            if (master[i] != tags[i]) (dim == 1 ? o.periodicCurves : o.periodicFaces).insert({tags[i], master[i]});
+    }
+    return o;
+}
+
+// [AUTO-SURF] cap triangles (v33.1, bl::findCaps): the edge split of one cap in the Gmsh mesh. The apex c (a node of the
+// cap's CAD face F1) moves onto the curve C of the cap's curve edge (a, b) at parameter u (xyz = the curve point), the
+// line element (p, q) of C becomes (p, c) (same tag) + (c, q) (new tag), the cap is deleted from F1 and the triangle
+// (p', q', d) across (a, b) in face F2 becomes (p', c, d) (same tag) + (c, q', d) (new tag), both in its own vertex
+// order (orientation kept). C and every face on C are snapshot, cleared and re-added as in applyMergesToGmsh.
+static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size_t tc, std::size_t td, int C, int F1, int F2, double u,
+                                       const double xyz[3])
+{
+    std::set<std::pair<int, int>> S{{1, C}, {2, F1}, {2, F2}};
+    {
+        std::vector<int> up, down;
+        gmsh::model::getAdjacencies(1, C, up, down);
+        for (int f : up) S.insert({2, f});
+    }
+    for (int dim = 1; dim <= 2; ++dim)
+    {
+        gmsh::vectorpair ents;
+        gmsh::model::getEntities(ents, dim);
+        std::vector<int> tags, master;
+        for (auto& e : ents) tags.push_back(e.second);
+        gmsh::model::mesh::getPeriodic(dim, tags, master);
+        for (size_t i = 0; i < tags.size() && i < master.size(); ++i)
+            if (master[i] != tags[i] && (S.count({dim, tags[i]}) || S.count({dim, master[i]})))
+                return "a CAD entity involved is periodic (" + std::to_string(dim) + ", " + std::to_string(tags[i]) + ")";
+    }
+    struct Snap
+    {
+        int dim, tag;
+        std::vector<std::size_t> nodes;
+        std::vector<double> xyz, par;
+        std::vector<int> types;
+        std::vector<std::vector<std::size_t>> et, en;
+    };
+    std::vector<Snap> snaps;
+    for (auto& [d, t] : S)
+    {
+        Snap s{d, t, {}, {}, {}, {}, {}, {}};
+        gmsh::model::mesh::getNodes(s.nodes, s.xyz, s.par, d, t, false, true);
+        gmsh::model::mesh::getElements(s.types, s.et, s.en, d, t);
+        for (int ty : s.types)
+            if (ty != 1 && ty != 2) return "an entity involved has elements other than linear lines / triangles";
+        snaps.push_back(std::move(s));
+    }
+    // the elements to change must exist exactly once: line (a, b) in C, cap (a, b, c) in F1, (a, b, d) in F2
+    auto has = [](const std::vector<std::size_t>& q, std::size_t v) { return std::find(q.begin(), q.end(), v) != q.end(); };
+    int nLine = 0, nCap = 0, nOpp = 0;
+    bool cInF1 = false;
+    for (auto& s : snaps)
+    {
+        if (s.dim == 2 && s.tag == F1) cInF1 = has(s.nodes, tc);
+        for (size_t k = 0; k < s.types.size(); ++k)
+        {
+            const size_t nv = s.types[k] == 1 ? 2 : 3;
+            for (size_t e = 0; e < s.et[k].size(); ++e)
+            {
+                std::vector<std::size_t> q(s.en[k].begin() + long(nv * e), s.en[k].begin() + long(nv * e + nv));
+                const bool ab = has(q, ta) && has(q, tb);
+                if (!ab) continue;
+                if (s.dim == 1 && s.tag == C && nv == 2) ++nLine;
+                else if (s.dim == 2 && s.tag == F1 && has(q, tc)) ++nCap;
+                else if (s.dim == 2 && s.tag == F2 && has(q, td)) ++nOpp;
+                else return "the curve edge of the cap has another element";
+            }
+        }
+    }
+    if (nLine != 1 || nCap != 1 || nOpp != 1 || !cInF1) return "the cap's elements are not as expected";
+    std::size_t nextTag = 0;
+    gmsh::model::mesh::getMaxElementTag(nextTag);
+    for (int dim : {2, 1})
+    {
+        gmsh::vectorpair c;
+        for (auto& s : snaps)
+            if (s.dim == dim) c.push_back({s.dim, s.tag});
+        if (!c.empty()) gmsh::model::mesh::clear(c);
+    }
+    for (auto& s : snaps) // curves first (std::set order: dim 1 before dim 2)
+    {
+        std::vector<std::size_t> nt;
+        std::vector<double> x, p;
+        const size_t np = s.par.size() == size_t(s.dim) * s.nodes.size() ? size_t(s.dim) : 0;
+        for (size_t i = 0; i < s.nodes.size(); ++i)
+        {
+            if (s.dim == 2 && s.nodes[i] == tc) continue; // c leaves F1
+            nt.push_back(s.nodes[i]);
+            x.insert(x.end(), s.xyz.begin() + long(3 * i), s.xyz.begin() + long(3 * i + 3));
+            p.insert(p.end(), s.par.begin() + long(np * i), s.par.begin() + long(np * i + np));
+        }
+        if (s.dim == 1 && s.tag == C) // c joins C
+        {
+            nt.push_back(tc);
+            x.insert(x.end(), xyz, xyz + 3);
+            if (np == 1) p.push_back(u);
+        }
+        if (!nt.empty()) gmsh::model::mesh::addNodes(s.dim, s.tag, nt, x, p);
+        for (size_t k = 0; k < s.types.size(); ++k)
+        {
+            const size_t nv = s.types[k] == 1 ? 2 : 3;
+            std::vector<std::size_t> et, en;
+            for (size_t e = 0; e < s.et[k].size(); ++e)
+            {
+                std::vector<std::size_t> q(s.en[k].begin() + long(nv * e), s.en[k].begin() + long(nv * e + nv));
+                const bool ab = has(q, ta) && has(q, tb);
+                if (ab && s.dim == 2 && s.tag == F1 && has(q, tc)) continue; // the cap
+                if (ab && ((s.dim == 1 && s.tag == C) || (s.dim == 2 && s.tag == F2)))
+                {
+                    // rotate to (p, q[, d]) with p -> q the element's own direction of the edge
+                    if (nv == 3)
+                        while (q[2] == ta || q[2] == tb) q = {q[2], q[0], q[1]};
+                    std::vector<std::size_t> q1 = q, q2 = q;
+                    q1[1] = tc, q2[0] = tc;
+                    et.push_back(s.et[k][e]), en.insert(en.end(), q1.begin(), q1.end());
+                    et.push_back(++nextTag), en.insert(en.end(), q2.begin(), q2.end());
+                    continue;
+                }
                 et.push_back(s.et[k][e]), en.insert(en.end(), q.begin(), q.end());
             }
             if (!et.empty()) gmsh::model::mesh::addElementsByType(s.tag, s.types[k], et, en);
@@ -440,6 +596,8 @@ struct BlFirst
     std::vector<bl::PatchSummary> summary;
     std::vector<char> patchBL; // per patch: selected for layers
     long nRepairCollapses = 0; // REGIONS: edges collapsed by the repair of degenerate surface triangles (0: surface untouched)
+    long nMicroFeatures = 0;   // REGIONS: CAD micro edges + fins of the surface before any repair ([AUTO-SURF], v32)
+    std::vector<int> standingNodes; // REGIONS (v33.1, surfaceCleanup first): nodes of the standing triangles left (BL diagnosis)
     std::vector<std::pair<int, int>> splitEdges; // surface node pairs: wall edges that split a polygon around a sharp solid edge
     std::string recordFile;
     // filled after the tets: surface node of every tet-mesh vertex (-1: interior)
@@ -924,12 +1082,13 @@ static BlJoin blPrepareJoin(const BlFirst& B, const TetMesh& tm, DualOut& d, con
 
 // Stack the polygonal prism layers under the boundary polygons of the core dual.  'base' is the finished core
 // (its boundary points are those of the dual: the raised ones are the BL top).  Returns the joined mesh.
-static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const Projector& project)
+// base: its points are taken over (moved; the caller discards 'base' afterwards), its faces only read.
+static PolyMesh blJoin(const BlFirst& B, PolyMesh& base, BlJoin& J, const Projector& project)
 {
     ScopedTimer timer_("BL join: polygonal prism layers");
     ProfMarks pmkT("blJoin");
-    const int N = B.par.N, nI = base.nInternal(), nF = int(base.faces.size());
-    std::vector<Vec3> pts = base.pts;
+    const int N = B.par.N, nI = base.nInternal(), nF = int(base.faces.size()), nBasePts = int(base.pts.size());
+    std::vector<Vec3> pts = std::move(base.pts);
     const std::vector<int> fp = facePatchIds(base);
     // level points of the entities
     for (auto& e : J.ent) e.lev.assign(N + 1, -1);
@@ -963,28 +1122,15 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
             if (entTop[size_t(i)] >= 0 && projected(J.ent[size_t(i)])) levels(i);
     }
     pmkT.mark("seviye noktalari");
-    const std::vector<int>& bs = base.faces.starts();
+    const std::vector<int64_t>& bs = base.faces.starts();
     const std::vector<int>& bn = base.faces.nodes();
-    RawFaces rf;
-    {
-        // the internal faces of the core, copied as whole arrays (the lists the per-face push_back loop gave), with
-        // room for the layer faces as before
-        std::vector<int> st, nd;
-        st.reserve(size_t(nF) * 2 + 1), nd.reserve(base.faces.nodeCount() * 2);
-        st.assign(bs.begin(), bs.begin() + nI + 1);
-        nd.assign(bn.begin(), bn.begin() + bs[nI]);
-        rf.v.give(st, nd);
-        rf.c0.reserve(size_t(nF) * 2), rf.c1.reserve(size_t(nF) * 2), rf.patch.reserve(size_t(nF) * 2);
-        rf.c0.assign(base.owner.begin(), base.owner.begin() + nI);
-        rf.c1.assign(base.neigh.begin(), base.neigh.begin() + nI);
-        rf.patch.assign(size_t(nI), -1);
-    }
     // The boundary polygons are processed in parallel with the result of the serial loop over them (faces in polygon
     // order; a layer side face is created by the first polygon producing it and gets the cell of the second one).
     // Polygon edges: occurrence o = position of the edge's first node in the boundary part of the face node array
     // (= the order of the serial loop), grouped by edge (rows of the smaller node, each sorted by (larger node, o)):
     // every edge sees all the polygons using it, in loop order.
-    const int nB = nF - nI, o0 = bs[nI], nOcc = bs[nF] - bs[nI];
+    const int nB = nF - nI, nOcc = int(bs[nF] - bs[nI]); // boundary face vertices (below 2^31)
+    const int64_t o0 = bs[nI];                            // (64-bit offset of the first boundary face, v33.3)
     std::vector<int> occFace(static_cast<size_t>(nOcc)), nLay(size_t(nB), 0); // face of an occurrence; layers of a polygon (0: none)
     {
         ParScope ps(nB, 2000);
@@ -992,7 +1138,7 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
         for (int b = 0; b < nB; ++b)
         {
             const int f = nI + b;
-            for (int o = bs[f] - o0; o < bs[f + 1] - o0; ++o) occFace[size_t(o)] = f;
+            for (int o = int(bs[f] - o0); o < int(bs[f + 1] - o0); ++o) occFace[size_t(o)] = f;
             int n = 0;
             if (B.patchBL[fp[f]])
                 for (int p : base.faces[f])
@@ -1001,18 +1147,19 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
         }
     }
     auto occEdge = [&](int o, int& p, int& q) { // nodes of the polygon edge starting at occurrence o
-        const int f = occFace[size_t(o)], g = o0 + o;
+        const int f = occFace[size_t(o)];
+        const int64_t g = o0 + o;
         p = bn[size_t(g)], q = bn[size_t(g + 1 < bs[f + 1] ? g + 1 : bs[f])];
     };
     std::vector<int> oStart, oList, gB(static_cast<size_t>(nOcc)), gE(static_cast<size_t>(nOcc)); // group [gB, gE) of oList of every occurrence
-    itemRows(int(base.pts.size()), nOcc, oStart, oList, [&](int o) {
+    itemRows(nBasePts, nOcc, oStart, oList, [&](int o) {
         int p, q;
         occEdge(o, p, q);
         return std::min(p, q);
     });
     {
         const int nTh = ompThreadsFor(nOcc, 20000), nCh = nTh > 1 ? 16 * nTh : 1;
-        const std::vector<int> rb = rowChunks(oStart, int(base.pts.size()), nCh);
+        const std::vector<int> rb = rowChunks(oStart, nBasePts, nCh);
         ParScope ps(nOcc, 20000);
         forChunks(nCh, nTh, [&](int ch) {
             std::vector<uint64_t> loc; // (larger node, occurrence)
@@ -1059,6 +1206,7 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
             if (o.empty() || o.back() != p) o.push_back(p);
         while (o.size() > 1 && o.front() == o.back()) o.pop_back();
         v.swap(o);
+        if (v.size() >= 3) pmd::despikeLoop(v); // spikes a-b-a (repeated point in non-consecutive positions)
     };
     const int nChunk = nB / 512 + 1;
     std::vector<RawFaces> chunkFaces(static_cast<size_t>(nChunk));
@@ -1107,7 +1255,7 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
                     }
                     for (size_t i = 0; i < v.size(); ++i)
                     {
-                        const int p = v[i], q = v[(i + 1) % v.size()], o = bs[f] - o0 + int(i);
+                        const int p = v[i], q = v[(i + 1) % v.size()], o = int(bs[f] - o0) + int(i);
                         for (int k = 1; k <= n; ++k)
                         {
                             quad.assign({levelId(p, k), levelId(q, k), levelId(q, k - 1), levelId(p, k - 1)});
@@ -1149,17 +1297,22 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
                         }
                     }
                     {
-                        // the node of the polygon: the surface node common to all its layer entities
-                        std::map<int, int> cnt;
+                        // the node of the polygon: the surface node common to all its layer entities (the smallest one
+                        // counted nEnt times: the nodes sorted, runs counted - no map per stack)
+                        tmp.clear();
                         int nEnt = 0;
                         for (int e : st.ents)
                             if (e >= 0)
                             {
                                 ++nEnt;
-                                for (int i = 0; i < J.ent[e].nNodes; ++i) cnt[J.ent[e].nd[i]]++;
+                                for (int i = 0; i < J.ent[e].nNodes; ++i) tmp.push_back(J.ent[e].nd[i]);
                             }
-                        for (auto& [nd, c] : cnt)
-                            if (c == nEnt && st.node < 0) st.node = nd;
+                        std::sort(tmp.begin(), tmp.end());
+                        for (size_t i = 0, j; i < tmp.size() && st.node < 0; i = j)
+                        {
+                            for (j = i + 1; j < tmp.size() && tmp[j] == tmp[i]; ++j) {}
+                            if (int(j - i) == nEnt) st.node = tmp[i];
+                        }
                     }
                     cTrans[size_t(ch)] += transition ? n : 0;
                 }
@@ -1175,8 +1328,8 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
     for (auto& e : err2)
         if (e) std::rethrow_exception(e);
     {
-        // chunk-local wall face indices -> indices in rf
-        size_t off = rf.size();
+        // chunk-local wall face indices -> indices in the raw list (core internal faces, then the chunks)
+        size_t off = size_t(nI);
         for (int ch = 0; ch < nChunk; ++ch)
         {
             for (int b = int(int64_t(nB) * ch / nChunk); b < int(int64_t(nB) * (ch + 1) / nChunk); ++b)
@@ -1186,7 +1339,6 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
         }
     }
     J.nInterfaceFaces += nStacks;
-    appendRawFaces(rf, chunkFaces);
     J.nBlCells = nCells - base.nCells;
     pmkT.mark("yigin sutunlari");
     J.fixedPts.assign(pts.size(), 0);
@@ -1201,7 +1353,165 @@ static PolyMesh blJoin(const BlFirst& B, const PolyMesh& base, BlJoin& J, const 
         for (int id : st.wallPts) J.startPos.add(id, pts[size_t(id)]);
     J.startPos.pos.shrink_to_fit();
     pmkT.mark("sabit noktalar + baslangic konumlari");
-    return assemble(std::move(pts), rf, nCells, base.patches);
+    // The joined mesh in assemble() order without copying the core into a raw list and sorting it again: the raw list
+    // was the core internal faces (sorted by (owner, neighbour), all cells < nCore) followed by the chunk faces.  Every
+    // new internal face has a layer cell (>= nCore) as its higher cell, so in (lower, higher, list index) order a new
+    // face (lo, hi) follows all core faces with owner <= lo; only the new internal faces are sorted (key, list index).
+    // Boundary faces (all new): by patch, list order within a patch (per chunk and patch counts, offsets).
+    const int nCore = base.nCells, nChunkF = nChunk;
+    std::vector<int64_t> chunkFirst(size_t(nChunkF) + 1, 0); // first raw index (minus nI) of every chunk
+    for (int ch = 0; ch < nChunkF; ++ch) chunkFirst[size_t(ch) + 1] = chunkFirst[size_t(ch)] + int64_t(chunkFaces[size_t(ch)].size());
+    const int nPatch = int(base.patches.size());
+    std::vector<int64_t> nInC(size_t(nChunkF) + 1, 0), pc(size_t(nChunkF) * size_t(nPatch) + 1, 0);
+    for (int ch = 0; ch < nChunkF; ++ch)
+    {
+        const RawFaces& F = chunkFaces[size_t(ch)];
+        int64_t a = 0;
+        for (size_t k = 0; k < F.size(); ++k)
+            if (F.c1[k] >= 0) ++a;
+            else pc[size_t(ch) * size_t(nPatch) + size_t(F.patch[k])]++;
+        nInC[size_t(ch) + 1] = nInC[size_t(ch)] + a;
+    }
+    const int64_t nNew = nInC[size_t(nChunkF)];
+    std::vector<std::pair<uint64_t, int>> NI(static_cast<size_t>(nNew)); // (lo, hi) key, raw index (minus nI)
+    {
+        ParScope ps(long(nNew), 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(long(nNew), 20000)) schedule(dynamic, 1)
+        for (int ch = 0; ch < nChunkF; ++ch)
+        {
+            const RawFaces& F = chunkFaces[size_t(ch)];
+            int64_t a = nInC[size_t(ch)];
+            for (size_t k = 0; k < F.size(); ++k)
+                if (F.c1[k] >= 0)
+                {
+                    const int lo = std::min(F.c0[k], F.c1[k]), hi = std::max(F.c0[k], F.c1[k]);
+                    NI[size_t(a++)] = {uint64_t(uint32_t(lo)) << 32 | uint32_t(hi), int(chunkFirst[size_t(ch)] + int64_t(k))};
+                }
+        }
+    }
+    parallelSort(NI);
+    const int64_t nIn = int64_t(nI) + nNew;
+    std::vector<int64_t> pOff(size_t(nPatch) + 1, nIn);
+    for (int p = 0; p < nPatch; ++p)
+    {
+        int64_t t = 0;
+        for (int ch = 0; ch < nChunkF; ++ch) t += pc[size_t(ch) * size_t(nPatch) + size_t(p)];
+        pOff[size_t(p) + 1] = pOff[size_t(p)] + t;
+    }
+    for (int p = 0; p < nPatch; ++p) // pc: first slot of (chunk, patch)
+    {
+        int64_t o = pOff[size_t(p)];
+        for (int ch = 0; ch < nChunkF; ++ch)
+        {
+            int64_t& c = pc[size_t(ch) * size_t(nPatch) + size_t(p)];
+            const int64_t n = c;
+            c = o, o += n;
+        }
+    }
+    const int64_t nAll = pOff[size_t(nPatch)];
+    if (nAll > 0x7fffffff) throw std::length_error("too many faces");
+    // final slot of every new face (raw order) and of every core internal face
+    std::vector<int> slotNew(static_cast<size_t>(chunkFirst[size_t(nChunkF)]), -1);
+    {
+        const long nNI = long(nNew);
+        ParScope ps(nNI, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nNI, 20000)) schedule(static)
+        for (long i = 0; i < nNI; ++i)
+        {
+            const int lo = int(NI[size_t(i)].first >> 32);
+            // core faces with owner <= lo (base.owner of the internal faces is ascending)
+            const int64_t nCoreBefore = lo >= nCore ? nI : int64_t(std::upper_bound(base.owner.begin(), base.owner.begin() + nI, lo) - base.owner.begin());
+            slotNew[size_t(NI[size_t(i)].second)] = int(int64_t(i) + nCoreBefore);
+        }
+        for (int ch = 0; ch < nChunkF; ++ch)
+        {
+            const RawFaces& F = chunkFaces[size_t(ch)];
+            for (size_t k = 0; k < F.size(); ++k)
+                if (F.c1[k] < 0) slotNew[size_t(chunkFirst[size_t(ch)]) + k] = int(pc[size_t(ch) * size_t(nPatch) + size_t(F.patch[k])]++);
+        }
+    }
+    std::vector<int> slotCore(static_cast<size_t>(nI));
+    {
+        // + the new faces with lo < owner: blocks of core faces, a binary search at the block start, then a walk
+        const int nTh = ompThreadsFor(nI, 20000);
+        ParScope ps(nI, 20000);
+        forBlocks(nI, nTh, [&](int, long f0, long f1) {
+            if (f0 >= f1) return;
+            size_t ptr = size_t(std::lower_bound(NI.begin(), NI.end(), std::make_pair(uint64_t(uint32_t(base.owner[size_t(f0)])) << 32, -1)) - NI.begin());
+            for (long f = f0; f < f1; ++f)
+            {
+                const uint64_t lim = uint64_t(uint32_t(base.owner[size_t(f)])) << 32;
+                while (ptr < NI.size() && NI[ptr].first < lim) ++ptr;
+                slotCore[size_t(f)] = int(int64_t(f) + int64_t(ptr));
+            }
+        });
+    }
+    std::vector<std::pair<uint64_t, int>>().swap(NI);
+    // sizes at the final slots, prefix sums (block totals, then each block from its offset), then every face copied
+    std::vector<int64_t> start(static_cast<size_t>(nAll) + 1, 0); // 64-bit face offsets (v33.3)
+    {
+        ParScope ps(nI, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nI, 20000)) schedule(static)
+        for (int f = 0; f < nI; ++f) start[size_t(slotCore[size_t(f)]) + 1] = bs[f + 1] - bs[f];
+    }
+    for (int ch = 0; ch < nChunkF; ++ch)
+    {
+        const RawFaces& F = chunkFaces[size_t(ch)];
+        for (size_t k = 0; k < F.size(); ++k) start[size_t(slotNew[size_t(chunkFirst[size_t(ch)]) + k]) + 1] = F.v.faceSize(k);
+    }
+    {
+        const int nTp = ompThreadsFor(long(nAll), 20000), nBk = std::max(1, nTp);
+        std::vector<int64_t> blk(size_t(nBk) + 1, 0);
+        forBlocks(long(nAll), nTp, [&](int b, long k0, long k1) {
+            int64_t t = 0;
+            for (long k = k0; k < k1; ++k) t += start[size_t(k) + 1];
+            blk[size_t(b) + 1] = t;
+        });
+        for (int b = 0; b < nBk; ++b) blk[size_t(b) + 1] += blk[size_t(b)];
+        forBlocks(long(nAll), nTp, [&](int b, long k0, long k1) {
+            int64_t t = blk[size_t(b)];
+            for (long k = k0; k < k1; ++k) t += start[size_t(k) + 1], start[size_t(k) + 1] = t;
+        });
+    }
+    PolyMesh pm;
+    pm.nCells = nCells;
+    pm.patches = base.patches;
+    for (int p = 0; p < nPatch; ++p) pm.patches[size_t(p)].start = int(pOff[size_t(p)]), pm.patches[size_t(p)].size = int(pOff[size_t(p) + 1] - pOff[size_t(p)]);
+    std::vector<int> nodes(static_cast<size_t>(start[size_t(nAll)]));
+    pm.owner.resize(static_cast<size_t>(nAll)), pm.neigh.resize(static_cast<size_t>(nIn));
+    {
+        ParScope ps(nI, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nI, 20000)) schedule(static)
+        for (int f = 0; f < nI; ++f)
+        {
+            const int k = slotCore[size_t(f)];
+            std::copy(bn.begin() + bs[f], bn.begin() + bs[f + 1], nodes.begin() + start[size_t(k)]);
+            pm.owner[size_t(k)] = base.owner[size_t(f)], pm.neigh[size_t(k)] = base.neigh[size_t(f)];
+        }
+    }
+    std::vector<int>().swap(slotCore);
+    {
+        ParScope ps(nB, 2000);
+#pragma omp parallel for num_threads(ompThreadsFor(nB, 2000)) schedule(dynamic, 1)
+        for (int ch = 0; ch < nChunkF; ++ch)
+        {
+            RawFaces& F = chunkFaces[size_t(ch)];
+            for (size_t k = 0; k < F.size(); ++k)
+            {
+                const int s = slotNew[size_t(chunkFirst[size_t(ch)]) + k];
+                const FaceView v = F.v[k];
+                const bool sw = F.c1[k] >= 0 && F.c0[k] > F.c1[k];
+                if (sw) std::reverse_copy(v.begin(), v.end(), nodes.begin() + start[size_t(s)]);
+                else std::copy(v.begin(), v.end(), nodes.begin() + start[size_t(s)]);
+                if (F.c1[k] >= 0) pm.owner[size_t(s)] = sw ? F.c1[k] : F.c0[k], pm.neigh[size_t(s)] = sw ? F.c0[k] : F.c1[k];
+                else pm.owner[size_t(s)] = F.c0[k];
+            }
+            F.release();
+        }
+    }
+    pm.faces.give(start, nodes);
+    pm.pts = std::move(pts);
+    return pm;
 }
 
 // Validation of the layer columns after a point relocation (specification sections 7, 11.4): for every column of
@@ -1264,6 +1574,53 @@ static long blValidateColumns(const BlJoin& J, PolyMesh& mesh, std::vector<char>
         for (int k = 0; k <= e.nmax; ++k) mesh.pts[e.lev[k]] = J.startPos[e.lev[k]], prot[e.lev[k]] = 1;
     }
     return n;
+}
+
+// Columns whose layer order is broken in the sense of the final check (blMeasureFinal: a step that does not point
+// along its direction of the join any more, dot <= 0).  Such a mesh is reported invalid; the validation above uses a
+// stricter test (10 % of the step) and is the one that puts columns back.  list: the entity indices (optional).
+static long blOrderBroken(const BlJoin& J, const PolyMesh& mesh, std::vector<int>* list = nullptr)
+{
+    long n = 0;
+    for (size_t i = 0; i < J.ent.size(); ++i)
+    {
+        const BlEntity& e = J.ent[i];
+        if (e.lev.empty() || e.lev[0] < 0) continue;
+        bool bad = false;
+        for (int k = 1; k <= e.nmax && !bad; ++k)
+            bad = !(dot(mesh.pts[e.lev[k]] - mesh.pts[e.lev[k - 1]], J.startPos[e.lev[k]] - J.startPos[e.lev[k - 1]]) > 0);
+        if (!bad) continue;
+        ++n;
+        if (list) list->push_back(int(i));
+    }
+    return n;
+}
+
+// Smallest repair of a turned-over layer step: the step k of an entity whose projection on its direction of the join
+// u = start(k) - start(k-1) fell below 10 % of |u|^2 (blValidateColumns' test) is lifted along u to exactly that; the
+// points above it move by the same vector (their own steps unchanged), nothing else moves.  Only entities with a step
+// that is really turned over (dot <= 0, blOrderBroken) are touched; their points are frozen (prot).  Returns the
+// number of entities lifted.
+static long blLiftTurned(const BlJoin& J, PolyMesh& mesh, std::vector<char>& prot)
+{
+    std::vector<int> list;
+    blOrderBroken(J, mesh, &list);
+    for (int ei : list)
+    {
+        const BlEntity& e = J.ent[ei];
+        for (int k = 1; k <= e.nmax; ++k)
+        {
+            const Vec3 u = J.startPos[e.lev[k]] - J.startPos[e.lev[k - 1]];
+            const double uu = dot(u, u);
+            if (!(uu > 0)) continue;
+            const double have = dot(mesh.pts[e.lev[k]] - mesh.pts[e.lev[k - 1]], u);
+            if (have >= 0.1 * uu) continue;
+            const Vec3 shift = ((0.1 * uu - have) / uu) * u;
+            for (int m = k; m <= e.nmax; ++m) mesh.pts[e.lev[m]] = mesh.pts[e.lev[m]] + shift;
+        }
+        for (int k = 0; k <= e.nmax; ++k) prot[e.lev[k]] = 1;
+    }
+    return long(list.size());
 }
 
 // ---------------------------------------------------------------- re-measurement on the final mesh [6, 12, 14, 19]
@@ -1386,30 +1743,29 @@ static OrthoQuality orthogonalQuality(const PolyMesh& pm)
 {
     ScopedTimer timer_("orthogonal quality report");
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells;
-    std::vector<Vec3> fC(nF), fS(nF), est(nC), cC(nC);
-    std::vector<int> cnt(nC, 0);
-    std::vector<double> vol(nC, 0);
-    // Per-face work (face centre / area vector here, the three cosines below) is independent of every other face: done
-    // in parallel into per-face slots.  Everything that accumulates into cells stays serial in face order, so each
-    // cell sees the same sequence of floating-point operations as before, for any thread count.
+    std::vector<Vec3> fC(nF), fS(nF), cC(nC);
+    // Per-face work (face centre / area vector) is independent of every other face: parallel into per-face slots.
+    // Everything that accumulates into cells is done per cell from the cell -> faces CSR in ascending face order
+    // (cellGeomExact: the same sequence of floating-point operations per cell as the former serial face-order scatter
+    // loops), so the result is bit for bit the old one for any thread count.
     const int nT = ompThreadsFor(nF);
     (void)nT; // unused without OpenMP
 #pragma omp parallel for num_threads(nT) schedule(static)
     for (int f = 0; f < nF; ++f) faceGeom(pm.pts, pm.faces[f], fC[f], fS[f]);
-    for (int f = 0; f < nF; ++f)
+    std::vector<int> cfS, cfL;
+    cellFacesAscending(pm, cfS, cfL);
+    const int nTc = ompThreadsFor(nC, 2000);
+    (void)nTc;
     {
-        est[pm.owner[f]] = est[pm.owner[f]] + fC[f], cnt[pm.owner[f]]++;
-        if (f < nI) est[pm.neigh[f]] = est[pm.neigh[f]] + fC[f], cnt[pm.neigh[f]]++;
-    }
-    for (int c = 0; c < nC; ++c) est[c] = (1.0 / std::max(1, cnt[c])) * est[c];
-    for (int f = 0; f < nF; ++f)
-        for (int side = 0; side < (f < nI ? 2 : 1); ++side)
+        ParScope ps(nC, 2000);
+#pragma omp parallel for num_threads(nTc) schedule(static)
+        for (int c = 0; c < nC; ++c)
         {
-            const int c = side ? pm.neigh[f] : pm.owner[f];
-            const double pv = (side ? -1.0 : 1.0) * dot(fS[f], fC[f] - est[c]) / 3.0;
-            vol[c] += pv, cC[c] = cC[c] + pv * (0.75 * fC[f] + 0.25 * est[c]);
+            Vec3 est;
+            double vol;
+            cellGeomExact(pm, cfS, cfL, fC, fS, c, est, vol, cC[c]);
         }
-    for (int c = 0; c < nC; ++c) cC[c] = vol[c] > 0 ? (1.0 / vol[c]) * cC[c] : est[c];
+    }
     OrthoQuality q;
     q.cell.assign(nC, 1.0);
     auto cosv = [](const Vec3& a, const Vec3& b) { return dot(a, b) / (mag(a) * mag(b) + 1e-300); };
@@ -1426,27 +1782,57 @@ static OrthoQuality orthogonalQuality(const PolyMesh& pm)
             cNb[f] = cosv(-1.0 * fS[f], fC[f] - cC[n]);
         }
     }
-    for (int f = 0; f < nF; ++f)
+    // Per cell, min over its faces in ascending face order (the order of the old face loop): the owner side takes the
+    // owner-side and the centre-to-centre cosine, the neighbour side the centre-to-centre and the neighbour-side cosine
+    // (a face listed twice: owner entry first).
     {
-        const int o = pm.owner[f];
-        q.cell[o] = std::min(q.cell[o], cOwn[f]);
-        if (f < nI)
+        ParScope ps(nC, 2000);
+#pragma omp parallel for num_threads(nTc) schedule(static)
+        for (int c = 0; c < nC; ++c)
         {
-            const int n = pm.neigh[f];
-            const double cc = cCen[f];
-            q.cell[o] = std::min(q.cell[o], cc);
-            q.cell[n] = std::min({q.cell[n], cc, cNb[f]});
+            double m = 1.0;
+            const int* row = cfL.data() + cfS[c];
+            const int n = cfS[c + 1] - cfS[c];
+            for (int k = 0; k < n; ++k)
+            {
+                const int f = row[k];
+                if (cellFaceSign(pm, row, k, c) > 0)
+                {
+                    m = std::min(m, cOwn[f]);
+                    if (f < nI) m = std::min(m, cCen[f]);
+                }
+                else m = std::min({m, cCen[f], cNb[f]});
+            }
+            q.cell[c] = m;
         }
     }
-    std::vector<double> v = q.cell;
-    std::sort(v.begin(), v.end());
-    if (!v.empty())
+    if (nC > 0)
     {
-        q.min = v[0];
+        // minimum and the 1 / 5 / 25 / 50 / 75 % quantiles by selection (the values at the sorted positions: the same
+        // numbers a full sort gave), instead of a full serial sort
+        std::vector<double> v = q.cell;
         const double qs[5] = {0.01, 0.05, 0.25, 0.5, 0.75};
-        for (int i = 0; i < 5; ++i) q.pct[i] = v[size_t(qs[i] * double(v.size() - 1))];
+        size_t idx[5];
+        for (int i = 0; i < 5; ++i) idx[i] = size_t(qs[i] * double(v.size() - 1));
+        size_t lo = 0;
+        for (int i = 0; i < 5; ++i)
+        {
+            std::nth_element(v.begin() + lo, v.begin() + idx[i], v.end());
+            q.pct[i] = v[idx[i]];
+            lo = idx[i];
+        }
+        q.min = *std::min_element(v.begin(), v.end());
     }
-    for (double x : v) q.below01 += x < 0.1, q.below02 += x < 0.2, q.below025 += x < 0.25;
+    {
+        long b1 = 0, b2 = 0, b3 = 0;
+#pragma omp parallel for num_threads(nTc) schedule(static) reduction(+ : b1, b2, b3)
+        for (int c = 0; c < nC; ++c)
+        {
+            const double x = q.cell[c];
+            b1 += x < 0.1, b2 += x < 0.2, b3 += x < 0.25;
+        }
+        q.below01 = b1, q.below02 = b2, q.below025 = b3;
+    }
     return q;
 }
 

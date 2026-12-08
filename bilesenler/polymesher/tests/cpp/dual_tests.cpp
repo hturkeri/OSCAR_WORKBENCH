@@ -1,5 +1,5 @@
 // dual_tests.cpp - unit tests of pm_dual.hpp (tet -> poly conversion rules, candidate rules, smoothing formulas,
-// gated merge with rollback).  Plain main(), no framework.  Build and run (from the repository root):
+// gated merge with rollback, split piece guard).  Plain main(), no framework.  Build and run (from the repository root):
 //   g++ -O1 -std=c++17 -I. tests/cpp/dual_tests.cpp -o dual_tests && ./dual_tests
 // Every check prints: name | input | expected | actual | tolerance | PASS/FAIL.  Exit code 1 if any check fails.
 // These are tests of THIS implementation; they prove no equivalence with any other software.
@@ -76,6 +76,82 @@ static bool sameMesh(const Work& a, const Work& b)
     for (size_t i = 0; i < a.cV.size(); ++i)
         if (a.cV[i] != b.cV[i] || a.cC[i].x != b.cC[i].x) return false;
     return true;
+}
+
+// (v33.2) boundary polygons of a flat wall as the dual builds them: per node, the fan of its triangles (counter-
+// clockwise) cut at feature edges into sectors; corners: triangle centres (point nT0 + t) and, on an open sector,
+// the two feature edge middles (points -1: not a triangle).  n x n grid of the unit square, two triangles per quad;
+// CAD face 1 for x < xs, face 2 beyond (the seam on the grid line x = xs).
+struct FlatWall
+{
+    std::vector<std::array<double, 2>> x;
+    std::vector<std::array<int, 3>> tri;
+    std::vector<int> face;
+};
+static FlatWall flatWall(int n, int seamCol)
+{
+    FlatWall w;
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) w.x.push_back({double(i), double(j)});
+    auto id = [&](int i, int j) { return j * (n + 1) + i; };
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+        {
+            const int f = i < seamCol ? 1 : 2;
+            w.tri.push_back({id(i, j), id(i + 1, j), id(i + 1, j + 1)}), w.face.push_back(f);
+            w.tri.push_back({id(i, j), id(i + 1, j + 1), id(i, j + 1)}), w.face.push_back(f);
+        }
+    return w;
+}
+static uint64_t fwKey(int a, int b) { return a < b ? (uint64_t(uint32_t(a)) << 32) | uint32_t(b) : (uint64_t(uint32_t(b)) << 32) | uint32_t(a); }
+static void flatWallPolygons(const FlatWall& w, const std::vector<uint64_t>& feat, int nT0, std::vector<int>& fStart, std::vector<int>& fNodes)
+{
+    fStart.assign(1, 0), fNodes.clear();
+    const int nV = int(w.x.size());
+    for (int v = 0; v < nV; ++v)
+    {
+        std::vector<std::pair<double, int>> ring;
+        for (int t = 0; t < int(w.tri.size()); ++t)
+        {
+            const auto& q = w.tri[size_t(t)];
+            if (q[0] != v && q[1] != v && q[2] != v) continue;
+            const double cx = (w.x[size_t(q[0])][0] + w.x[size_t(q[1])][0] + w.x[size_t(q[2])][0]) / 3 - w.x[size_t(v)][0];
+            const double cy = (w.x[size_t(q[0])][1] + w.x[size_t(q[1])][1] + w.x[size_t(q[2])][1]) / 3 - w.x[size_t(v)][1];
+            ring.push_back({std::atan2(cy, cx), t});
+        }
+        std::sort(ring.begin(), ring.end());
+        const int deg = int(ring.size());
+        if (deg < 6) continue; // interior nodes only (a closed fan)
+        auto shared = [&](int ta, int tb) { // the far node of the edge (v, w) shared by two triangles
+            for (int a : w.tri[size_t(ta)])
+                for (int b : w.tri[size_t(tb)])
+                    if (a == b && a != v) return a;
+            return -1;
+        };
+        std::vector<char> cut(size_t(deg), 0); // cut[i]: the edge between ring i and i + 1 is a feature
+        int nCut = 0;
+        for (int i = 0; i < deg; ++i)
+        {
+            const int o = shared(ring[size_t(i)].second, ring[size_t((i + 1) % deg)].second);
+            cut[size_t(i)] = std::binary_search(feat.begin(), feat.end(), fwKey(v, o));
+            nCut += cut[size_t(i)];
+        }
+        if (!nCut)
+        {
+            for (auto& r : ring) fNodes.push_back(nT0 + r.second);
+            fStart.push_back(int(fNodes.size()));
+            continue;
+        }
+        int start = 0;
+        while (!cut[size_t(start)]) ++start;
+        for (int k = 1; k <= deg; ++k)
+        {
+            const int i = (start + k) % deg;
+            if (fNodes.size() == size_t(fStart.back())) fNodes.push_back(-1); // middle of the entering feature edge
+            fNodes.push_back(nT0 + ring[size_t(i)].second);
+            if (cut[size_t(i)]) fNodes.push_back(-1), fStart.push_back(int(fNodes.size()));
+        }
+    }
 }
 
 int main()
@@ -357,6 +433,12 @@ int main()
         check("sliver scale: N = 4", "", 2.5e-5, sliverArea(100, 4), 1e-18);
         check("sliver scale: N < 1 -> 0", "N = 0.5", 0, sliverArea(100, 0.5), 0);
         check("sliver scale in m = 1e-6 x in mm", "L_min = 0.1", 1e-10, sliverArea(0.1, 1), 1e-24);
+        // (v33.2) cap (minSize / 4)^2 / N: only when L_min / minSize > 2500; below it the v33.1 value bit for bit
+        checkTrue("sliver cap off below L_min / minSize = 2500: v33.1 value", "gen5 L_min 2227, minSize 1", "bit equal", sliverArea(2227, 1, 1) == 1e-8 * 2227 * 2227 / 1 && !sliverAreaCapped(2227, 1));
+        check("sliver cap: far field 50 m, minSize 1 mm", "L_min 50000", 0.0625, sliverArea(50000, 1, 1), 1e-18);
+        check("sliver cap with N = 4", "L_min 50000", 0.0625 / 4, sliverArea(50000, 4, 1), 1e-18);
+        checkTrue("sliver cap: same for L_min 5e4 and 5e6", "minSize 1", "equal", sliverArea(5e4, 1, 1) == sliverArea(5e6, 1, 1) && sliverAreaCapped(5e6, 1));
+        check("sliver: minSize 0 -> no cap", "L_min 50000", 25, sliverArea(50000, 1, 0), 1e-12);
         FaceGate g;
         g.Alim = 1e-4, g.fc = 1e-3, g.Rf = 1e3, g.gamma = 20, g.fn = 1e-3;
         checkTrue("absolute gate", "A = 5e-5 < A_lim", "1", smallFaceCandidate(5e-5, 6, 1, 2, 6, g) == 1);
@@ -732,6 +814,130 @@ int main()
                   "same mesh and counts", sameMesh(Ea, Eb) && ma.candidates == mb.candidates && ma.applied == mb.applied && ma.applied > 0);
     }
 
+    // ---- despikeLoop: faces after point merges (v31; CRM: 'a b c b' faces with zero area)
+    {
+        auto eq = [](const std::vector<int>& a, const std::vector<int>& b) { return a == b; };
+        std::vector<int> v = {1, 2, 3, 2};
+        bool ok = pmd::despikeLoop(v);
+        checkTrue("despikeLoop: spike b-c-b removed", "1 2 3 2", "vanished", v.size() < 3);
+        (void)ok;
+        v = {1, 2, 3, 4, 3, 5};
+        ok = pmd::despikeLoop(v);
+        checkTrue("despikeLoop: inner spike removed", "1 2 3 4 3 5", "1 2 3 5, distinct", ok && eq(v, {1, 2, 3, 5}));
+        v = {1, 2, 2, 3, 1};
+        ok = pmd::despikeLoop(v);
+        checkTrue("despikeLoop: cyclic and consecutive repeats", "1 2 2 3 1", "2 3 1, distinct", ok && v.size() == 3);
+        v = {1, 2, 3, 4};
+        ok = pmd::despikeLoop(v);
+        checkTrue("despikeLoop: clean face unchanged", "1 2 3 4", "1 2 3 4", ok && eq(v, {1, 2, 3, 4}));
+        v = {1, 2, 3, 1, 4, 5};
+        ok = pmd::despikeLoop(v);
+        checkTrue("despikeLoop: figure of eight reported", "1 2 3 1 4 5", "false", !ok && v.size() == 6);
+    }
+    std::printf("=== P. split piece guard (buildDual safety net: degenerate piece of a reflex edge split)\n");
+    {
+        // an axis box [x0,x1] x [y0,y1] x [z0,z1] as a piece: global points (appended) and 6 outward faces
+        auto box = [](std::vector<V3>& P, double x0, double x1, double y0, double y1, double z0, double z1, std::vector<std::vector<int>>& F) {
+            const int b = int(P.size());
+            for (int k = 0; k < 8; ++k) P.push_back({k & 1 ? x1 : x0, k & 2 ? y1 : y0, k & 4 ? z1 : z0});
+            F = {{b + 0, b + 2, b + 3, b + 1}, {b + 4, b + 5, b + 7, b + 6}, {b + 0, b + 1, b + 5, b + 4},
+                 {b + 2, b + 6, b + 7, b + 3}, {b + 0, b + 4, b + 6, b + 2}, {b + 1, b + 3, b + 7, b + 5}};
+        };
+        double L = 1; // reference point near the piece (as buildDual: the cell's vertex), scaled with it
+        auto vol = [&L](const std::vector<V3>& P, const std::vector<std::vector<int>>& F) {
+            std::vector<std::vector<V3>> f;
+            for (auto& g : F)
+            {
+                f.emplace_back();
+                for (int i : g) f.back().push_back(P[size_t(i)]);
+            }
+            return closedCellVolume(f, V3{0.3 * L, -0.7 * L, 2.1 * L});
+        };
+        for (double Ls : {1.0, 1e-3, 1e3}) // the same decisions in m, mm and km: dimensionless rule
+        {
+            L = Ls;
+            const std::string u = fmt("scale %g", L);
+            std::vector<V3> P;
+            std::vector<std::vector<int>> A, B;
+            box(P, 0, 0.5 * L, 0, L, 0, L, A), box(P, 0.5 * L, L, 0, L, 0, L, B);
+            const double va = vol(P, A), vb = vol(P, B), ref = std::abs(va) + std::abs(vb);
+            check("closedCellVolume: half of a cube", u, 0.5 * L * L * L, va, 1e-12 * L * L * L);
+            checkTrue("guard: healthy split (two halves) kept", u, "not degenerate", !splitPieceDegenerate(A, va, ref) && !splitPieceDegenerate(B, vb, ref));
+            // zero-thickness slab beside the wall (the cap / needle trace: 1e-9 of the cell)
+            std::vector<std::vector<int>> T;
+            P.clear(), box(P, 0, 1e-9 * L, 0, L, 0, L, T);
+            const double vt = vol(P, T);
+            checkTrue("guard: zero-thickness piece (1e-9) refused", u, "degenerate", splitPieceDegenerate(T, vt, L * L * L));
+            // thin but real piece (1e-3 of the cell: far below every healthy split measured, 0.07)
+            P.clear(), box(P, 0, 1e-3 * L, 0, L, 0, L, T);
+            checkTrue("guard: thin piece (1e-3) kept", u, "not degenerate", !splitPieceDegenerate(T, vol(P, T), L * L * L));
+            // reversed piece: negative volume
+            for (auto& f : A) std::reverse(f.begin(), f.end());
+            P.clear(), box(P, 0, 0.5 * L, 0, L, 0, L, B);
+            for (auto& f : B) std::reverse(f.begin(), f.end());
+            const double vr = vol(P, B);
+            check("closedCellVolume: reversed faces", u, -0.5 * L * L * L, vr, 1e-12 * L * L * L);
+            checkTrue("guard: inverted piece refused", u, "degenerate", splitPieceDegenerate(B, vr, L * L * L));
+        }
+        // the 2-face cell of gen5: wall face and split face on the same four points (opposite orientation), volume 0
+        const std::vector<std::vector<int>> two = {{1, 2, 3, 4}, {4, 3, 2, 1}};
+        checkTrue("guard: 2-face cell refused", "faces {1 2 3 4} {4 3 2 1}, V=4.9e-18", "degenerate", splitPieceDegenerate(two, 4.9e-18, 1.0));
+        checkTrue("guard: 2-face cell refused even with a volume", "same, V=0.5", "degenerate", splitPieceDegenerate(two, 0.5, 1.0));
+        // 4 faces, positive volume, but two of them on the same point set (zero-thickness fold)
+        const std::vector<std::vector<int>> fold = {{1, 2, 3, 4}, {2, 1, 5}, {3, 2, 5, 6}, {4, 3, 2, 1}};
+        checkTrue("guard: two faces on the same points refused", "{1 2 3 4} twice of 4 faces", "degenerate", splitPieceDegenerate(fold, 0.3, 1.0));
+        checkTrue("guard: NaN volume refused", "V = NaN", "degenerate", splitPieceDegenerate({{1, 2, 3}, {1, 3, 4}, {1, 4, 2}, {2, 4, 3}}, std::nan(""), 1.0));
+        // the pieces measured in the gen5 surface without cleanup (katmansiz, faceSize walls 3; V / ref):
+        // micro edge -2.1e-7 .. -1.5e-7 and 4.1e-10 refused; cap base (inverted) -490 .. -24 refused; 4.2e-5 (cap side) kept
+        const std::vector<std::vector<int>> six = {{1, 2, 3}, {1, 3, 4}, {1, 4, 5}, {1, 5, 2}, {2, 5, 6}, {2, 6, 3}};
+        checkTrue("guard: gen5 micro edge piece (4.1e-10) refused", "6 faces, V/ref 4.1e-10", "degenerate", splitPieceDegenerate(six, 4.1e-10, 1.0));
+        checkTrue("guard: gen5 micro edge piece (-2.1e-7) refused", "6 faces, V/ref -2.1e-7", "degenerate", splitPieceDegenerate(six, -2.1e-7, 1.0));
+        checkTrue("guard: gen5 cap side piece (4.2e-5) kept", "6 faces, V/ref 4.2e-5", "not degenerate", !splitPieceDegenerate(six, 4.2e-5, 1.0));
+    }
+    std::printf("=== v33.2. CAD faces per boundary polygon ([FEAT] counter, cadFaceCrossing)\n");
+    {
+        const int n = 6, nT0 = 1000;
+        const FlatWall w = flatWall(n, 3);
+        std::vector<uint64_t> seam;
+        for (const auto& q : w.tri)
+            for (int e = 0; e < 3; ++e)
+            {
+                const int a = q[size_t(e)], b = q[size_t((e + 1) % 3)];
+                if (w.x[size_t(a)][0] == 3 && w.x[size_t(b)][0] == 3) seam.push_back(fwKey(a, b));
+            }
+        std::sort(seam.begin(), seam.end()), seam.erase(std::unique(seam.begin(), seam.end()), seam.end());
+        auto triOf = [&](int p) { return p >= nT0 && p < nT0 + int(w.tri.size()) ? p - nT0 : -1; };
+        auto nodes = [&](int t) { return w.tri[size_t(t)]; };
+        std::vector<int> fs, fn;
+        const std::vector<uint64_t> none;
+        // v33.1 rule: the seam (same patch, 0 deg) is no feature -> the polygons of the interior seam nodes span both faces
+        flatWallPolygons(w, none, nT0, fs, fn);
+        CadCrossing c0 = cadFaceCrossing(fs, fn, 0, int(fs.size()) - 1, triOf, w.face, nodes, none);
+        check("seam not a feature: polygons over 2 CAD faces", "6 x 6 wall, seam x = 3: interior seam nodes", n - 1, double(c0.nCross), 0);
+        check("seam not a feature: all of them 'other'", "no needle edges", n - 1, double(c0.nCrossOther), 0);
+        check("polygons examined", "interior nodes", (n - 1) * (n - 1), double(c0.nFaces), 0);
+        // the CAD face rule: the seam edges are features -> two polygons per seam node, each on one face
+        flatWallPolygons(w, seam, nT0, fs, fn);
+        CadCrossing c1 = cadFaceCrossing(fs, fn, 0, int(fs.size()) - 1, triOf, w.face, nodes, none);
+        check("seam a feature: no polygon over 2 faces", "CAD face rule", 0, double(c1.nCross), 0);
+        check("seam a feature: one more polygon per interior seam node", "polygons", (n - 1) * (n - 1) + (n - 1), double(c1.nFaces), 0);
+        // needle guard left the seam out: the crossings are needle crossings, not 'other'
+        flatWallPolygons(w, none, nT0, fs, fn);
+        CadCrossing c2 = cadFaceCrossing(fs, fn, 0, int(fs.size()) - 1, triOf, w.face, nodes, seam);
+        checkTrue("seam left out by the needle guard: needle crossings only", "needle keys = seam edges", "needle 5, other 0",
+                  c2.nCross == n - 1 && c2.nCrossNeedle == n - 1 && c2.nCrossOther == 0);
+        // only part of the seam is a needle edge: a polygon crossing one needle and one other edge is 'other'
+        std::vector<uint64_t> half(seam.begin(), seam.begin() + 2);
+        CadCrossing c3 = cadFaceCrossing(fs, fn, 0, int(fs.size()) - 1, triOf, w.face, nodes, half);
+        checkTrue("part of the seam needle: mixed polygons are 'other'", "needle keys = 2 lowest seam edges", "needle + other = 5, other >= 1",
+                  c3.nCross == n - 1 && c3.nCrossNeedle + c3.nCrossOther == n - 1 && c3.nCrossOther >= 1 && c3.nCrossNeedle >= 1);
+        // unknown CAD face (< 0) never counts as a different face
+        FlatWall wu = w;
+        for (auto& f : wu.face)
+            if (f == 2) f = -1;
+        CadCrossing c4 = cadFaceCrossing(fs, fn, 0, int(fs.size()) - 1, triOf, wu.face, nodes, none);
+        check("unknown CAD face ids are ignored", "face 2 -> -1", 0, double(c4.nCross), 0);
+    }
     std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
     return nFail ? 1 : 0;
 }

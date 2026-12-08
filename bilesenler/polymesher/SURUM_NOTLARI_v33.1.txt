@@ -1,0 +1,74 @@
+polyMesher v33.1 - gen5_full "kapak ucgeni" duzeltmesi (2026-12-02)
+==================================================================
+
+SINIF B DEGISIKLIK: CAD mikro kenari / kanat / kapak ucgeni iceren yuzeylerde varsayilan cikti DEGISIR (yuzey hijyeni artik
+ilk gecista). Bu ozellikleri icermeyen yuzeylerde (census bos) cikti v33 ile bayt bayt ayni ve is parcacigi sayisindan
+bagimsizdir (sinif A): REG-A, kabul varyantlari, kutu_300k, swirler_255k ile dogrulandi.
+Ayrintilar: docs/v33.1/DEGISIKLIK_wp12.md (WP1+WP2), _wp3.md, _wp4.md, _wp5.md, _wp8.md; mimari plani gen5/plan/MIMAR_PLANI.md.
+
+Kok sebep (v33.1 analizi, onceki notlari duzeltir)
+- Kapak ucgeni (iki yuzu aynı sinir segmentine oturan ~178 derece ucgen) "1B/2B boyut uyumsuzlugu"ndan DEGIL, CAD mikro
+  kenarindan dogar: boyut alani o noktada egri ve yuz icin aynidir (3.0); kapak Gmsh 2B algoritmalarindan bagimsiz ve saf
+  Gmsh'te de ayni yerde olusur. Dual (poligonal) agda kapak sifir kalinlikli / 2 yuzlu hucre uretir.
+- Kapak sistematiktir (gen5 faceSize 2..8 taramasinda 13 degerin 12'sinde); "walls 5 geciyor" bir istisnadir.
+- BL zincirin zorunlu halkasi degil: katmansiz kosu da gecersizdi (v33: 3 negatif hacim).
+- "CHECK 2 yuzlu hucreyi saymiyor" kismen yanlisti: [TOPOCHECK] cift_yuz yakaliyordu, ama onarim puanina girmiyordu.
+
+Degisiklikler
+1. Yuzey hijyeni ilk gecista, BL'den bagimsiz (WP1+WP2; yeni anahtar)
+   surfaceCleanup first|onFail|off   varsayilan first.
+   first: REGIONS census'u (salt okuma) mikro kenar, kanat ve kapak ucgeni bulursa temizlik ILK gecista yapilir; katmanli
+   ve katmansiz her kosuda; "kotuyse ham yuzeye don" yargisi yoktur. onFail: v33 akisi (yalniz BL-first, yalniz basarisiz
+   gecisten sonra); off: hic. Log: '[AUTO-SURF] surface cleanup at the first pass (...)'; kayit yuzey_mikro.mod / tur /
+   dik_ucgen_kalan.
+   Kapak tespiti genellestirildi: CAD egrisi cizgi elemani (a,b) uzerindeki ucgenin yuz dugumu tepesinin EGRIYE uzakligi
+   <= min(1e-2 x minSize, 1e-3 x |ab|) (v33 prototipi kirise gore olcuyordu: faceSize 8'de kapagi kaciriyordu). Dikis egrileri
+   (iki yani ayni yuz) dahil. Onarim: egri noktasi |ab|'nin [0.1,0.9]'unda ise kenar bolme; uca yakin ya da periyodik
+   egri/karsi yuz ise yakin uca cokertme; kapagin kendi yuzu periyodik ise yalniz rapor. Cift kapak bolme + sonraki tur
+   birlesimi; en cok 3 tur.
+   Degismez: temizlikten sonra "duvara dik ucgen" (en buyuk aci > 150, normali tum komsulardan > 60 derece sapan) = 0;
+   kalirsa '[SURF] WARNING N standing triangle(s) left at ...' (ag uretimi surer).
+   Geri donus: 'surfaceCleanup onFail' (kapaksiz yuzeylerde v33 ile bayt bayt ayni) ya da 'off'.
+2. Dual guvenlik agi (WP3): buildDual'da yansiyan kenar bolmesi, parcalardan biri dejenere ise (yuz < 4, ayni nokta kumeli
+   iki yuz, hacim <= 1e-6 x referans ya da ters) reddedilir; dual yeniden kurulur. Log yalniz ret varsa
+   '[DUAL] reflex splits refused (degenerate piece): N at ...', kayit 'dual'. Regresyon + swirler + kutu_300k'da ret = 0.
+   Test kancasi: PM_TEST_HOOKS=1 PM_DUAL_GUARD=0.
+3. CHECK kurallari (WP4): 4'ten az yuzlu hucre gecersizdir ([CHECK] yuz_az_hucre=N); topoloji hatalari ve bu hucreler
+   AUTO-SURF / AUTO-BL / JT onarim puanina girer; goreli hacim ([CHECK] hacim_goreli_min) YALNIZ RAPOR (esik yok);
+   Gmsh "N elements remain invalid in surface S" uyarisi '[SURFACE] gmsh_gecersiz_eleman ...' ve kayitla raporlanir
+   (yalniz tani). Yeni satir / kayit alani yalniz olay varken yazilir.
+4. Kabul vakasi + arac (WP5): run/accept/mikro_kose*.cfg (gen5 kesiti, kapak ucgeni; v33'te MESH INVALID, ~1 s),
+   tools/yuzey_kapak_tara.py (kapak / igne / mikro kenar / duvara dik sayimi), tools/kabul_kapak_vaka.py.
+5. HXT tekrarlanamazligi (WP8; Linux): kama_aralik'te ara sira gorulen bayt farki (TET: 2971 / 2972 tet) polyMesher'da
+   yaris kosulu DEGIL; Gmsh 4.15 HXT tet iyilestiricisinde ILKLENMEMIS BELLEK okumasi (hxt_edgeRemoval / hxt_smoothing
+   kayit {creation, check} ciftinin yalniz creation yarisini yazar; HXTSPR 'check'i okur; icerik eski yigin isaretcilerine
+   ve ASLR'ye bagli, ~1/16 olasilikla SPR denemesi yapilir). Gecici cozum (Linux, sinif A): generate(3) suresince
+   mallopt(M_PERTURB, 1) (ayrilan bellek 0xFE ile dolar); PM_HEAPFILL=0 kapatir; cikista kullanicinin MALLOC_PERTURB_
+   degeri geri yazilir. Windows'ta mallopt yok: kalici cozum Gmsh DLL yamasi (iki gecis .check'i de yazsin ya da
+   date.values ayirmasi sifirlansin; ust akim hatasi olarak bildirilebilir). Windows exe'de bu belirsizlik surer.
+   tetThreads > 1 baska (bilinen) HXT belirsizligine sahiptir: sayilar kosudan kosuya farkli olabilir; v33.1 bunu cozmez.
+
+Dogrulama (Linux, 2 cekirdek; ayrintili tablo: docs/v33.1/DOGRULAMA_MATRISI.md)
+- perf_karsilastir, ref v33: REG-A 9 vaka x nt 1,2 (18/18), kabul varyantlari *_first / *_ar / *_bl_yok (43 cfg x 2 = 86
+  kosu; 6'si swirler_* geometrisiz kod=1, ref ile ayni), kutu_300k, swirler_255k: "SONUC: fark yok".
+- gen5 walls 3 (kullanicinin pmsurf'u), BL, tetThreads 1: mesh valid, all quality limits met, 2 gecis, 591 s; tetThreads 20
+  iki kosu: ikisi de all quality limits met (594 s, 512 s). Katmansiz: valid (84 s; v33: MESH INVALID).
+  surfaceCleanup onFail: 3 gecis, valid (v33 prototip akisi). surfaceCleanup off katmansiz: negatif hacim 0, < 4 yuz 0, cift
+  yuz 0, 9 bolme reddedildi; ters piramit 27 / > 70 derece 28 yuz kaldigindan MESH INVALID (bkz. bilinen kalanlar).
+- gen5 yuzey taramasi faceSize 2..8 (13 deger): temizlik sonrasi dik ucgen 0, '[SURF] WARNING' yok, kalan kapak 0.
+- tests/cpp 13 paket gecti; pytest (PyQt5 isteyen 7 dosya hariç) 310 gecti, 24 atlandi, 4 hata (test_yuzey_alani: run/kutu.cfg,
+  run/sec.cfg depoda yok - ortam).
+- Windows MinGW-w64 GCC 13 posix derlemesi uyarisiz; polyMesher.exe bu kaynaktan uretildi. Wine bu ortamda calismadi: exe
+  CALISTIRILMADI (mikro_kose / kutu_silindir Windows sonucu dogrulanmadi).
+
+Bilinen kalanlar
+- gen5 faceSize walls 5: v33 de v33.1 de 'mesh valid, some cells exceed the quality limits' (non-ortho max 80.89, 5 yuz > 70)
+  verir; ayni son ag. v33.1 yalnizca bir gecisi eler (3 -> 2 ag kurulumu; tetThreads 1: 791 s -> 440 s). Gerileme degil.
+- WP6: periyodik yuzde kapak (kapagin kendi yuzu periyodik) yalniz raporlanir, onarilmaz; periyodik egri / karsi yuzde
+  cokertme kullanilir.
+- WP9: gen5'te kapak disi BL birlesim kusurlari (917, +-66.8) dar serit yuz ucu ve faceSize 6'da (302.5, 21.5, 42.2):
+  faceSize 6 ve baska boyutlarda MESH INVALID / sinir asimi surebilir; "gen5 her faceSize'da gecerli" iddia edilmez.
+- WP10: mikro egrilerin Gmsh bilesik egrisiyle kaynakta yok edilmesi (v34 Ar-Ge).
+- surfaceCleanup off ile katmansiz gen5'te 4.7e-18 goreli hacimli bir hucre kalir (yalniz rapor; esik kurali yok).
+- Gmsh getClosestPoint MinGW'de ayni noktayi vermezse kapak delta degeri degisir (esikler bol paylidir).
+- tetThreads > 1: HXT tekrarlanamazligi (yukari).

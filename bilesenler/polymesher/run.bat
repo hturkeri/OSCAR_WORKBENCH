@@ -1,6 +1,6 @@
 @echo off
 rem ===========================================================================
-rem  polyMesher - Fluent-Meshing tarzi polyhedral mesh uretici
+rem  MiHAD Mesher (polyMesher) - Fluent-Meshing tarzi polyhedral mesh uretici
 rem
 rem  Cift tikla calistir. Ilk calistirmada bu klasorde ".venv" adinda bir Python
 rem  ortami kurulur (PyQt5 + VTK + numpy, ~250 MB, birkac dakika). Sonraki
@@ -15,7 +15,7 @@ rem  - Ortami sifirlamak icin ".venv" klasorunu sil.
 rem ===========================================================================
 setlocal EnableExtensions
 chcp 65001 >nul
-title polyMesher
+title MiHAD Mesher
 cd /d "%~dp0"
 
 set "APPDIR=%~dp0"

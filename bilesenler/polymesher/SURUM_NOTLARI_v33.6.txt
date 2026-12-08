@@ -1,0 +1,80 @@
+polyMesher v33.6 - A1: bolgeli ag sozlesmesi v1 + DENEYSEL arayuz anahtarlari (2026-12-07)
+=========================================================================================
+
+Anahtarlar verilmezse cikti v33.5 ile (ve v33.4 ile) bayt bayt aynidir (bolum 5). Yeni cfg anahtarlari DENEYSELDIR: bicimler
+(docs/bolgeli_ag_sozlesmesi.md, .pmif v1, bolgeler.json v1) dondurulmustur; anahtar adlari ve [BOLGE] gunluk satirlari A2'de
+degisebilir. DERLEME.txt'ye bu nedenle eklenmedi; tam tanim sozlesme belgesinin 8. bolumunde ve polyMesher.cpp basinda.
+
+1. Ne degisti
+   Sozlesme: docs/bolgeli_ag_sozlesmesi.md (yeni, TEK KAYNAK; OSCAR docs/SOZLESME.md (f) buna referans verir).
+   DENEYSEL cfg anahtarlari (A0'nun gizli a0InterfaceWrite / a0InterfaceRead anahtarlarinin yerine; eski adlar NOT satiriyla kabul):
+     interfaceWrite <yama> <dosya.pmif>   bu bolge arayuzu yazar: SURFACE sonu yuzey agi, CHECK'te BL sonucu + poly yuzleri
+     interfaceRead  <yama> <dosya.pmif>   bu bolge kayda gore aglar; arayuz noktalari yazaninkilerle BIT BIT ayni cikar,
+                                          yama yuzleri kayit sirasinda (kanonik s = 0). Birden cok satir olabilir.
+     regionName <ad>                      bolge adi (.pmif, bolge_artefakt.json, manifest); varsayilan cfg dosya adi
+     interfaceSnap on|off                 vars. on: bit-aynilik tutmazsa noktalar kayda oturtulur ve SAYILIR (gecici guvenlik
+                                          agi); off: boyle bir ag gecersiz. Olcumlerde snap hic devreye girmedi (0 nokta).
+   Test kancasi olmadan calisir (A0: PM_TEST_HOOKS yalniz asama dokumu icindi; dokum hala PM_TEST_HOOKS=1 PM_A0_DIAG=1 ile).
+   Cikti: <foamCase>/bolge_artefakt.json (sema polymesher-region-artifact/1). Gunluk: [BOLGE] satirlari.
+   Kod: pm_ifacefmt.hpp (yeni, bagimsiz: .pmif v1 metin bicimi, kendi kesin hex-float kodlayici/cozucusu, SHA-256, yazici
+   .tmp + yeniden adlandirma, okuyucu satir numarali hata), pm_iface.hpp (yeni; pm_a0iface.hpp'nin yerine - o dosya artik
+   derlenmez), polyMesher.cpp (anahtarlar, denetimler, yuzey gecis 2, BL kancasi, cekirdek dual merkez kancasi, CHECK, artefakt).
+   Araclar: tools/bolge_manifest.py (artefaktlardan bolgeler.json v1), tools/bolge_kok_boundary.py (bolgeli kokte global yama
+   listesi, OSCAR --reconstruct icin), tools/bolge_uctan_uca.sh (iki bolgeli uctan uca zincir). Testler: tests/cpp/iface_tests.cpp
+   (74 denetim), tests/data/bolge/catal_laminer.json (OSCAR vaka sablonu). tests/a0_regresyon.sh: *.pmproj (v33.5 onbellegi;
+   basliginda ikili SHA'si var) SHA listesinden cikarildi.
+
+2. Snap yerine temiz cozum (A0 bulgularinin kok nedeni ve giderilmesi)
+   Asama asama olcum (PM_TEST_HOOKS=1 PM_A0_DIAG=1, v33.5 + A0 anahtarlari, tetAlgorithm delaunay):
+     catal x = 700: 1_dual'da bile 425 arayuz noktasinin 0'i bit ayni, en buyuk sapma 0.344 mm; kutu_silindir x = 25: 2676'dan
+     518'i, 0.0574. Neden: BL-ONCE asamasi BL'siz komsu siniri uyarlar (kavsak dugumu sutun tepesine cikar, sonraki 8 halka
+     sonumlenir; docs/bl_once_mimari.md 3.7). Her bolge bunu KENDI sutun yukseklikleriyle yapar. (A0 raporundaki "legacy BL
+     buzmesi" bu vakalarda BL-once yolunun bu uyarlamasidir: catal / kutu layerMethod first ile kosar.)
+   Cozum:
+     a. Okuyan, BL ureticisinden hemen sonra arayuzun her yuzey dugumunun cekirdek-siniri konumunu ve arayuzdeki kavsak
+        sutunlarinin (n, h, seviye konumlari) yazanin TUTULAN gecisindeki degerlerini kayittan alir (.pmif 'bl' bolumu;
+        anahtar = dugumun bit-kesin yuzey konumu). Periyodik ciftteki "identical motion"in dosyadan beslenen hali.
+     b. Arayuz yamasindaki sinir ucgenlerinin dual noktasi (a+b+c)/3 koseler koordinata gore SIRALANARAK toplanir (iki bolge
+        ucgeni ters yonlu gorur). Varsayilan yol degismez (yalniz arayuz yamalari).
+   Sonuc (snap'siz, HXT, PM_THREADS=2): her asamada (1_dual .. 7_check) bit ayni:
+     catal x = 700:          707 / 707 nokta, 472 / 472 yuz bit ayni (yazilan polyMesh dosyalarinda da: kanonik s = 0, 472 / 472)
+     kutu_silindir x = 25:  3468 / 3468 nokta, 2065 / 2065 yuz bit ayni (dosyalarda 2065 / 2065)
+   Snap kodu yalniz guvenlik agi olarak kaldi (interfaceSnap on); olcumlerde 0 nokta oturtuldu.
+
+3. Bulunan ve giderilen hata: HXT asilmasi (A0 yolu, v33.5)
+   a0InterfaceRead + BL-once + HXT: surec 2 TET generate(3) icinde asili kaliyordu (kutu_silindir, catal; >8 dk, gdb: Gmsh
+   icinde). Neden: dondurulan yuz yeniden orulmesin diye kosu sonuna kadar Mesh.MeshOnlyEmpty = 1; bu, kap tohumlari zincir
+   egri olarak gomulunce HXT'yi asiyor (capSeed off ya da PM_CAPSEED_POINTS ile asilmiyor). Yeni yol: yuzey gecis 2'den sonra
+   dondurulan yuzler gizlenir (Mesh.MeshOnlyVisible 1) ve MeshOnlyEmpty 0'a doner: Gmsh onlari yeniden ormez, tet orucusu
+   ucgenlerini gorur. catal / kutu_silindir HXT ile 6-10 s'de biter.
+
+4. Sozlesme kararlari (ayrinti docs/bolgeli_ag_sozlesmesi.md)
+   - .pmif v1 METIN + kesin hex-float (ikili degil): bit kesinligi platform / C kutuphanesi / yerel ayardan bagimsiz, diff ve
+     Python ile denetlenebilir, bolum basina SHA-256; boyut ~250 B / arayuz yuzu (100 M hucrede ~75-250 MB) kabul. 'PMIF 2'
+     (ikili govde) ayrildi.
+   - Arayuz periyodik yamayla KESISEMEZ (acik hata); theta = sabit kesiminde periyodik cift bolgeler arasinda arayuz olur.
+   - layerMethod legacy + arayuz: acik hata (legacy buzme bolgeye bagli kaydirir, kayittan beslenmesi yok).
+   - Bit siniflari: ozdes donusumlu region arayuzu A (bit ayni), donel / oteleme ornekleri B (match_tolerance).
+   - Diger acik hatalar: interfaceRead + surfaceLoad, interfaceRead + surfaceImprove on, arayuz yamasi layers listesinde ya da
+     periyodik, .pmif baska yamanin / farkli scale / bozuk (SHA) / kesik, BL secimi arayuzde uyusmuyor, katman sayisi farkli.
+
+5. Dogrulama (Linux g++ 13.3 + Gmsh 4.15.2 PyPI, 2 cekirdek)
+   - tests/a0_regresyon.sh, 20 vaka, PM_THREADS=2, yeni anahtarlar KAPALI: 103 cikti dosyasi v33.5 (cihazdaki kaynak) ve v33.4
+     (A0 oncesi kaynak) ile SHA-256 bayt bayt ayni (fark yalniz surface.pmsurf.pmproj: v33.5 onbellek dosyasi, basliginda ikili
+     SHA'si; artik listeye girmiyor).
+   - tests/cpp: 16 birim testi (15 eski + iface_tests) gecti.
+   - -Wall -Wextra uyari sayisi: 8 (v33.5: 8). MinGW-w64 GCC 13 posix -fsyntax-only -Wall -Wextra: 0 hata, 7 uyari (v33.5: 7).
+   - Uctan uca (tools/bolge_uctan_uca.sh, catal x = 700, laminer, giris 0.05 m/s, tests/data/bolge/catal_laminer.json):
+       polyMesher b1 (interfaceWrite) 66 505 hucre 10 s, b2 (interfaceRead) 34 352 hucre 6 s, ikisi gecerli; bolgeler.json v1;
+       OSCAR --decompose 4 --regions: 100 857 hucre, arayuz 472 yuz, bit-ayni olmayan nokta cifti 0, UYARI yok;
+       mpirun -np 4 checkMesh -parallel: Mesh OK; --comm mpi 4 rank: 304 iterasyonda yakinsadi; --reconstruct: reg/304;
+       tek surec agi (100 036 hucre) --np 4: 307 iterasyon. Fiziksel buyukluk farki (bolgeli / tek): debi_ana %0.02,
+       debi_kat2 %0.15, giris ortalama p %0.06, duvar kuvveti x %0.05 (basinc %0.12, viskoz %0.09), hacim ortalama Ux %0.01
+       (simetri nedeniyle ~0 olan y / z bilesenleri haric) - aglar farkli oldugundan beklenen duzeyde.
+
+6. Bilinen sinirlar / A2'ye
+   - Windows (MinGW) calisma zamani ve karisik platform (yazan Linux, okuyan Windows) bit-aynilik olcumu yapilmadi.
+   - fingerprint alani (artefakt, manifest) null; onbellek ve --propose-regions yok.
+   - OSCAR --regions kokte global constant/polyMesh/boundary yazmiyor (betik yaziyor).
+   - Iki okunan arayuz ayni CAD egrisini paylasamaz (nokta paylasabilir).
+   - Arayuz yamasinin yuzey temizligi (surfaceCleanup) iki bolgede ayni karari vermezse okuyan acik hatayla durur.

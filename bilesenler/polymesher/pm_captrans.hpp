@@ -430,15 +430,55 @@ struct TriGrid // triangles in every grid cell their bounding box overlaps
 {
     double h = 1;
     std::unordered_map<uint64_t, std::vector<int>> cell;
+    // (v33.2) a triangle whose bounding box covers more than bigCells cells goes into a coarse grid (cell coarse x h)
+    // instead: far-field triangles of a large box (gen5 with a 50 m box: 1250 mm triangles, 10 mm cells) put ~1e8
+    // entries into the fine grid (6 GB, out of memory).  Only the candidates change: every triangle whose bounding box
+    // meets the query box is still visited and the caller decides by the exact distance (an "any" test: the result does
+    // not depend on the order or on repeated visits).
+    static constexpr long bigCells = 4096, coarse = 64;
+    std::unordered_map<uint64_t, std::vector<int>> cellC;
     long idx(double v) const { return long(std::floor(v / h)); }
+    long idxC(double v) const { return long(std::floor(v / (h * coarse))); }
     void add(int t, const V3& a, const V3& b, const V3& c)
     {
         const long i0 = idx(std::min({a.x, b.x, c.x})), i1 = idx(std::max({a.x, b.x, c.x}));
         const long j0 = idx(std::min({a.y, b.y, c.y})), j1 = idx(std::max({a.y, b.y, c.y}));
         const long k0 = idx(std::min({a.z, b.z, c.z})), k1 = idx(std::max({a.z, b.z, c.z}));
+        if (double(i1 - i0 + 1) * double(j1 - j0 + 1) * double(k1 - k0 + 1) > double(bigCells))
+        {
+            const long I0 = idxC(std::min({a.x, b.x, c.x})), I1 = idxC(std::max({a.x, b.x, c.x}));
+            const long J0 = idxC(std::min({a.y, b.y, c.y})), J1 = idxC(std::max({a.y, b.y, c.y}));
+            const long K0 = idxC(std::min({a.z, b.z, c.z})), K1 = idxC(std::max({a.z, b.z, c.z}));
+            for (long i = I0; i <= I1; ++i)
+                for (long j = J0; j <= J1; ++j)
+                    for (long k = K0; k <= K1; ++k) cellC[Grid::key(i, j, k)].push_back(t);
+            return;
+        }
         for (long i = i0; i <= i1; ++i)
             for (long j = j0; j <= j1; ++j)
                 for (long k = k0; k <= k1; ++k) cell[Grid::key(i, j, k)].push_back(t);
+    }
+    // f(t) for the triangles of every cell that meets the box [lo, hi] (fine, then coarse); true as soon as f is true
+    template <class F>
+    bool any(const V3& lo, const V3& hi, F&& f) const
+    {
+        for (int g = 0; g < 2; ++g)
+        {
+            const auto& m = g == 0 ? cell : cellC;
+            if (m.empty()) continue;
+            auto ix = [&](double v) { return g == 0 ? idx(v) : idxC(v); };
+            const long i0 = ix(lo.x), i1 = ix(hi.x), j0 = ix(lo.y), j1 = ix(hi.y), k0 = ix(lo.z), k1 = ix(hi.z);
+            for (long a = i0; a <= i1; ++a)
+                for (long b = j0; b <= j1; ++b)
+                    for (long c = k0; c <= k1; ++c)
+                    {
+                        const auto it = m.find(Grid::key(a, b, c));
+                        if (it == m.end()) continue;
+                        for (int t : it->second)
+                            if (f(t)) return true;
+                    }
+        }
+        return false;
     }
 };
 } // namespace detail
@@ -471,21 +511,11 @@ inline SeedPlan planSeeds(const std::vector<SeedNode>& nodes, const Options& o, 
     auto faceNear = [&](const V3& p, double z, int i) {
         if (!tris || !(o.clearance > 0)) return false;
         const double r = o.clearance * z;
-        const long i0 = gt.idx(p.x - r), i1 = gt.idx(p.x + r), j0 = gt.idx(p.y - r), j1 = gt.idx(p.y + r), k0 = gt.idx(p.z - r), k1 = gt.idx(p.z + r);
-        for (long a = i0; a <= i1; ++a)
-            for (long b = j0; b <= j1; ++b)
-                for (long c = k0; c <= k1; ++c)
-                {
-                    const auto it = gt.cell.find(detail::Grid::key(a, b, c));
-                    if (it == gt.cell.end()) continue;
-                    for (int t : it->second)
-                    {
-                        const auto& q = (*tris)[t];
-                        const bool own = q[0] == i || q[1] == i || q[2] == i;
-                        if (pointTriangleDistance(p, nodes[q[0]].pos, nodes[q[1]].pos, nodes[q[2]].pos) < (own ? 0.5 * r : r)) return true;
-                    }
-                }
-        return false;
+        return gt.any(p - V3{r, r, r}, p + V3{r, r, r}, [&](int t) {
+            const auto& q = (*tris)[t];
+            const bool own = q[0] == i || q[1] == i || q[2] == i;
+            return pointTriangleDistance(p, nodes[q[0]].pos, nodes[q[1]].pos, nodes[q[2]].pos) < (own ? 0.5 * r : r);
+        });
     };
     std::vector<SeedHeight> sh(n);
     for (int i = 0; i < n; ++i)

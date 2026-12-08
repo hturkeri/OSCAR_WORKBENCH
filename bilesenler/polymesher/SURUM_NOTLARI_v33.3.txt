@@ -1,0 +1,83 @@
+polyMesher v33.3 - 64 bit yuz listesi ofsetleri + binary polyMesh label=64 (2026-12-06)
+=========================================================================================
+
+SINIF A: mevcut aglarin ciktisi v33.2 ile bayt bayt ayni (label=32 yolu). Yalniz yuz-dugum girisi 2^31 - 1'i asan
+aglar (eskiden 'FaceList: more than 2^31 face vertices in one list' ya da 'use meshFormat ascii' hatasiyla duruyordu)
+artik uretilir ve yazilir. Yeni cfg anahtari yok.
+
+1. Sorun
+   Yuz listesi (FaceList, duz CSR) ofsetleri int idi; toplam yuz-dugum girisi 2^31 - 1'e (2 147 483 647) ulasinca
+   liste kurulurken hata. Binary yazici 'arch "LSB;label=32;scalar=64"' ile ayni siniri ayrica denetliyor, 'use meshFormat
+   ascii' diyordu. Hucre basina yuz-dugum girisi: catal (BL agirlikli, %48 prizma) 26.7, sektor 23.6, saf poly kutu
+   (595 k hucre) 36.8 -> sinir catal oraninda ~80 M, saf polyde ~58 M hucre.
+
+2. Tasarim
+   - Yalniz OFSETLER 64 bit (int64_t): FaceList::start_ ve yuz-dugum sayisi kadar giris tutan turev CSR'larin satir
+     baslari. Dugum / hucre / yuz INDISLERI ve owner / neighbour 32 bit kaldi: 100 M hucrede nokta ~400-610 M, yuz
+     ~550-715 M, hucre 100 M, hepsi 2^31'in altinda; 64 bit indis bellegi ~%40 artirirdi (yuz-dugum dizisi en buyuk
+     dizi). Yuz boyutu (FaceView::size) int.
+   - 64 bite gecen satir baslari (toplami yuz-dugum sayisi ya da benzeri olanlar):
+       FaceList::start_ (pm_facelist.hpp); DualOut::mesh.fStart (buildDual); assemble, renumberCells, dualDirectMesh,
+       blJoin (pm_blhost), planar parca agi (pm_planarhost), collapse yeniden kurulumu (polyMesher.cpp ~5860)
+       kurucularinin ofsetleri; pmd::RowList::start_ (pm_dual.hpp; Work.faces / pf / cf);
+       QualityTracker pfStart (nokta -> yuz, toplam = yuz-dugum) ve pcStart (nokta -> hucre, saf polyde 24 / hucre);
+       TrackerSeed.pfStart; pmv::VolTopo::pfStart (pm_volratio.hpp, const int64_t*); planar cvStart (hucre -> dugum)
+       ve dgS; pfc::checkFaceFaces nokta -> yuz (pm_facecheck.hpp).
+     Bunlari okuyan donguler int64_t indisle. cfStart (hucre -> yuz, ~14 / hucre: 150 M hucreye kadar yeterli) 32 bit
+     kaldi. Windows'ta long 32 bit oldugundan yuz-dugum toplamlari int64_t ile (collapse kurulumunda 'long' vardi).
+   - Kaldirilan hata denetimleri: 'FaceList: more than 2^31 face vertices in one list' (7 yer). 'too many faces'
+     (yuz sayisi > 2^31) ve 'itemRows: more than 2^31 items' (tet yuz / kenar listesi) KALDI (bkz. 5).
+   - Yeni korumalar (sessiz tasma yerine acik hata): RowList'in 32 bit cikisi (surrender(vector<int>)),
+     PM_PLANAR_DUMP (2^31 ustunde yazmaz), siralı tarama bagimlilik listeleri (runOrdered pred, 2 yer).
+   - Uyumluluk: FaceList::give(vector<int>) ve RowList::adopt / surrender / copyFrom 32 bit girdiyi de alir
+     (tools/planar_bench.cpp, tests/cpp degismeden derlenir; planar_bench'in hash'i 8 baytlik ofsetleri karistirdigi
+     icin v33.2'den farkli bir sayi verir). cadFaceCrossing ofset tipine sablon.
+
+3. Yazici (writeOpenFoam)
+   - Yuz-dugum girisi <= 2^31 - 1: bugunku gibi label=32, butun polyMesh dosyalari bayt bayt ayni.
+   - Asarsa: BUTUN polyMesh dosyalari (points, faces, owner, neighbour, boundary basliklari)
+     'arch "LSB;label=64;scalar=64"'; faces faceCompactList ofsetleri (nF + 1) ve dugumleri, owner / neighbour int64.
+     Logda: '    binary polyMesh: N face-node entries > L: arch "LSB;label=64;scalar=64" (64-bit labels in every file)'.
+     'use meshFormat ascii' hatasi kalkti.
+   - meshFormat ascii: yuz listesi faceList (n(...)) yazildigi icin ofset yok; sayilar long long ile yaziliyordu,
+     degismedi.
+   - Fluent .msh (ascii / binary): ofset yok, indisler 32 bit (Fluent bicimi); degismedi.
+   - Okuyucular: OpenFOAM v1912 label=32 derlemesi label=64 dosyayi okur (donusturur) ama 2^31 ustu yuz-dugumu
+     tutamaz: gercek > 2^31 ag icin WM_LABEL_SIZE=64 OpenFOAM gerekir. OSCAR Private (src/polymesh_io.cpp) label 32/64
+     okur, Mesh label int64. pmgui/meshio_poly arch'tan label genisligini okur.
+   - Test kancasi (yalniz PM_TEST_HOOKS=1 ile): PM_LABEL64_LIMIT=n -> yuz-dugum girisi n'yi asan binary ag label=64
+     yazilir (n = 0: her ag). PM_TEST_HOOKS olmadan okunmaz.
+
+4. Dogrulama (bulut, Linux g++ 13.3 + Gmsh 4.15.2 SDK (PyPI tekerlegi), 2 cekirdek; 2026-12-06)
+   - Bayt ozdesligi (label=32 yolu), v33.2 (bu klasordeki kaynak) ile, PM_THREADS=2: 18 vaka, butun cikti dosyalari
+     (polyMesh, .msh, csv; log / json haric) ayni: catal (ornekler/catal dp0 mesh.cfg), run/accept boru, boru_bl_yok,
+     kutu_silindir, kutu_silindir_bl_yok, l_kanal, l_kanal_first, kutu_tek_duvar(_cm), kutu_bl_yok, basamak,
+     keskin_kama_ar, kama_aralik, ince_plaka, aralik_1x, ornek/sektor (periyodik + Fluent binary), boru meshFormat ascii
+     + Fluent ascii, kutu_silindir_bl_yok + Fluent binary. PM_THREADS=4 (rowsAscending paralel yolu): catal, sektor,
+     kutu_silindir, boru ayni (ve 2 is parcacigiyla ayni). Buyuk: kutu 183 k ve 595 k hucre (saf poly) ayni.
+     Log: sure satirlari disinda ayni.
+   - Zorlanmis 64 bit yol (PM_TEST_HOOKS=1 PM_LABEL64_LIMIT=0): catal, sektor, boru, kutu_silindir,
+     kutu_silindir_bl_yok: dizi icerikleri label=32 ciktisiyla ayni, OpenFOAM v1912 checkMesh 'Mesh OK' (checkMesh
+     gunlugu label=32 ile ayni), OSCAR Private 'oscar_private case.json --check-mesh' catal'da label=32 ile ayni rapor;
+     Fluent .msh degismedi. Sinir: LIMIT = toplam -> label=32 (varsayilanla ayni), LIMIT = toplam - 1 -> label=64.
+   - Birim testleri 14/14 (tests/cpp; volratio_tests yeni VolTopo tipine uyarlandi). -Wconversion uyarilari 51 = 51
+     (yeni uyari yok), -Wall -Wextra 7 = 7; DERLEME.txt bayraklariyla 0.
+   - Windows: DERLEME.txt'deki MinGW-w64 (x86_64-w64-mingw32-g++-posix 13, -static, Gmsh 4.15.2 DLL) derlemesi basarili,
+     0 uyari (v33.2 ile ayni). Wine yok: polyMesher.exe calistirilamadi; Windows'ta duman testi onerilir.
+
+5. Bellek etkisi (olculen, tepe RSS)
+   - catal (100 k, BL): ~279 -> ~283 MB (+%1.6, 3 kosunun en kucugu; gurultu ~%2).
+   - kutu saf poly 595 k: [MEM] tepe 1664.1 -> 1672.1 MB (+%0.5); ru_maxrss 1712 / 1704 MB (gurultu icinde).
+   - kutu 183 k: tepe 542 -> 574 MB (+%6; POLY / PLANAR asama sonu RSS'i +31 MB).
+   - Ust sinir (cozumleme): satir basi basina +4 bayt; ayni anda yasayan yapilarla saf polyde ~160-170 B / hucre,
+     BL agirlikli agda ~100 B / hucre (tepe ~2.7 KB / hucrenin %2-6'si). Tepe cogunlukla PLANAR asamasinda ve 595 k'da
+     artis %0.5'te kaldi.
+
+6. Bilinen kalanlar (sonraki 2^31 duvarlari)
+   - Tet kenar listesi itemRows(6 x nT) ve tet yuz listesi itemRows(4 x nT) (buildDual): ogeler int (6t+e, 4t+f).
+     Acik hata 'itemRows: more than 2^31 items' verir. Tet / dugum ~5.9 (595 k kutu) -> cekirdek (tet kaynakli) poly
+     hucre ~61 M'de durur (saf poly ag: ~61 M; catal oraninda BL ile toplam ~115-120 M). Cozum onerisi: ogeler uint32
+     (6 x nT < 4.29 G -> cekirdek ~120 M), satir baslari int64.
+   - cfStart (hucre -> yuz) 32 bit: ~150 M hucre.
+   - Bellek: ~2.7 GB / M hucre (saf poly, 2 is parcacigi, 183 k - 595 k egimi); 100 M ~270 GB. 128 GB dugumde tek parca
+     sinir ~45 M (saf poly) - ~55 M (BL agirlikli).

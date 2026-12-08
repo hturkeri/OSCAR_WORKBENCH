@@ -779,29 +779,47 @@ inline WidthResult narrowWidth(const Carrier& c, const std::vector<char>& onBoun
 }
 
 // ------------------------------------------------------------------ feature-edge classification of the wall surface
-// [KOD] One decision per ORIGINAL surface edge, taken on the surface the CAD describes (before any layer lifts it):
-//   feature = the two triangles are on different patches, OR their normals differ by more than featureAngle.
-// This is the same rule the boundary-layer generator applies on the wall (pm_bl.hpp nodeRing), so the wall and the
-// dual see the same edges.  The CAD curve id (or -1 inside a CAD face) travels with the edge: a smooth CAD seam
-// (same patch, angle below featureAngle) is NOT a feature; an edge inside one patch on a sharp CAD curve IS; an edge
-// inside a CAD face becomes a feature only by the angle (under-resolved curvature - kept as an exception, reported).
+// [KOD] One decision per ORIGINAL surface edge, taken on the surface the CAD describes (before any layer lifts it).
+// For an edge e shared by the triangles t0, t1:
+//   patchDiffer = triPatch[t0] != triPatch[t1]
+//   byAngle     = the two normals differ by more than featureAngle
+//   faceDiffer  = triFace[t0] != triFace[t1]            (CAD face ids; a label < 0 never differs)
+//   needle      = t0 or t1 spans its CAD face as a needle at e: its far node lies on the border of its CAD face
+//                 (the triangles at that node carry >= 2 CAD face ids) AND height(far node, e) < needleRatio * |e|
+//                 (|e| = 0 counts as a needle).  The face is narrower there than a quarter of the mesh size: it cannot
+//                 hold a cell row, the unresolved part joins its neighbour.
+//   cad         = cadFeatures && faceDiffer && !patchDiffer && !byAngle && !needle     (the CAD face rule)
+//   feature     = patchDiffer || byAngle || cad
+// The CAD face rule has no angle threshold: tangent CAD seams between two faces are features too, a seam of ONE face
+// (cylinder / profile / periodic parameter seam: the same face on both sides) is not.  The needle guard is only ever
+// applied to the CAD face rule (an edge that is a feature by patch or angle stays one: cadFeatures off == v33.1).
+// The decision is local and sequential (independent of threads and of node numbering).  This is the same set the
+// boundary-layer generator reads on the wall (pm_bl.hpp nodeRing, bl::Params::featureEdges), so the wall and the dual
+// see the same edges.  The CAD curve id (or -1) travels with the edge for the log only; the rule never reads it.
 inline uint64_t edgeKey(int a, int b) { return a < b ? (uint64_t(uint32_t(a)) << 32) | uint32_t(b) : (uint64_t(uint32_t(b)) << 32) | uint32_t(a); }
 struct EdgeClass
 {
-    int a = -1, b = -1, curve = -1; // nodes (a < b), CAD curve id (-1: inside a CAD face)
+    int a = -1, b = -1, curve = -1; // nodes (a < b), CAD curve id (-1: none known)
     char feature = 0, patchDiffer = 0;
     double angleDeg = 0;            // angle between the two triangle normals
+    char faceDiffer = 0, cad = 0, needle = 0; // cad: a feature by the CAD face rule only; needle: left out by the needle guard
+};
+struct EdgeClassOptions
+{
+    double featureAngleDeg = 40;
+    bool cadFeatures = false;  // the CAD face rule ('cadFeatures on'); false: v33.1 decision
+    double needleRatio = 0.25; // needle guard: height / edge below this (internal constant, not a user setting)
 };
 struct EdgeClassResult
 {
     std::vector<EdgeClass> edges; // sorted by (a, b)
     long nFeature = 0, nPatch = 0, nAngle = 0, nOnCurve = 0, nCurveFeature = 0, nCurveSmooth = 0, nInteriorAngle = 0, nNonManifold = 0;
+    long nFaceDiffer = 0, nCad = 0, nNeedle = 0; // CAD face border edges (any class); features by the CAD face rule; left out by the needle guard
 };
 template <class Vec, class CurveMap>
 inline EdgeClassResult classifyEdges(const std::vector<Vec>& x, const std::vector<std::array<int, 3>>& tri, const std::vector<int>& triPatch,
-                                     const std::vector<int>& triFace, const CurveMap& curveOf, double featureAngleDeg)
+                                     const std::vector<int>& triFace, const CurveMap& curveOf, const EdgeClassOptions& o)
 {
-    (void)triFace;
     EdgeClassResult r;
     struct Half
     {
@@ -809,10 +827,21 @@ inline EdgeClassResult classifyEdges(const std::vector<Vec>& x, const std::vecto
         int t, e;
     };
     std::vector<Half> hs;
+    hs.reserve(3 * tri.size());
     for (size_t t = 0; t < tri.size(); ++t)
         for (int e = 0; e < 3; ++e) hs.push_back({edgeKey(tri[t][e], tri[t][(e + 1) % 3]), int(t), e});
     std::sort(hs.begin(), hs.end(), [](const Half& p, const Half& q) { return p.key < q.key || (p.key == q.key && p.t < q.t); });
-    const double cosF = std::cos(featureAngleDeg * 3.14159265358979323846 / 180.0);
+    // CAD face border nodes (needle guard): the smallest and largest face id (>= 0) of the triangles at each node
+    std::vector<int> fLo, fHi;
+    if (o.cadFeatures)
+    {
+        fLo.assign(x.size(), INT32_MAX), fHi.assign(x.size(), -1);
+        for (size_t t = 0; t < tri.size(); ++t)
+            if (triFace[t] >= 0)
+                for (int v : tri[t]) fLo[v] = std::min(fLo[v], triFace[t]), fHi[v] = std::max(fHi[v], triFace[t]);
+    }
+    auto onFaceBorder = [&](int v) { return fHi[v] >= 0 && fLo[v] != fHi[v]; };
+    const double cosF = std::cos(o.featureAngleDeg * 3.14159265358979323846 / 180.0);
     auto P = [&](int i) { return V3{x[i].x, x[i].y, x[i].z}; };
     for (size_t i = 0; i < hs.size();)
     {
@@ -827,23 +856,51 @@ inline EdgeClassResult classifyEdges(const std::vector<Vec>& x, const std::vecto
         EdgeClass c;
         c.a = int(hs[i].key >> 32), c.b = int(hs[i].key & 0xffffffffu);
         const int t0 = hs[i].t, t1 = hs[i + 1].t;
-        const V3 pa = P(c.a), pb = P(c.b), o0 = P(tri[t0][(hs[i].e + 2) % 3]), o1 = P(tri[t1][(hs[i + 1].e + 2) % 3]);
+        const int io0 = tri[t0][(hs[i].e + 2) % 3], io1 = tri[t1][(hs[i + 1].e + 2) % 3];
+        const V3 pa = P(c.a), pb = P(c.b), o0 = P(io0), o1 = P(io1);
         // normals made consistent through the shared edge (independent of the stored orientation)
         const V3 n0 = cross(pb - pa, o0 - pa), n1 = cross(o1 - pa, pb - pa);
         const double m = norm(n0) * norm(n1), d = m > 0 ? dot(n0, n1) / m : 1.0;
         c.angleDeg = std::acos(std::max(-1.0, std::min(1.0, d))) * 180.0 / 3.14159265358979323846;
         c.patchDiffer = triPatch[t0] != triPatch[t1];
         const bool byAngle = d < cosF;
-        c.feature = c.patchDiffer || byAngle;
+        c.faceDiffer = triFace[t0] >= 0 && triFace[t1] >= 0 && triFace[t0] != triFace[t1];
+        if (o.cadFeatures && c.faceDiffer && !c.patchDiffer && !byAngle)
+        {
+            // height of the far node over e = |n| / |e|; needle when height < ratio * |e|, i.e. |n| < ratio * |e|^2
+            const double le2 = dot(pb - pa, pb - pa), lim = o.needleRatio * le2;
+            c.needle = le2 <= 0 || (onFaceBorder(io0) && norm(n0) < lim) || (onFaceBorder(io1) && norm(n1) < lim);
+            c.cad = !c.needle;
+        }
+        c.feature = c.patchDiffer || byAngle || c.cad;
         auto it = curveOf.find(hs[i].key);
         c.curve = it == curveOf.end() ? -1 : int(it->second);
         r.nFeature += c.feature, r.nPatch += c.patchDiffer, r.nAngle += !c.patchDiffer && byAngle;
+        r.nFaceDiffer += c.faceDiffer, r.nCad += c.cad, r.nNeedle += c.needle;
         if (c.curve >= 0) ++r.nOnCurve, r.nCurveFeature += c.feature, r.nCurveSmooth += !c.feature;
-        else r.nInteriorAngle += c.feature;
+        else r.nInteriorAngle += c.feature && !c.cad; // patch / angle features off any known CAD curve
         r.edges.push_back(c);
         i = j;
     }
     return r;
+}
+// v33.1 signature: angle + patch rule only (cadFeatures off), field by field the v33.1 result
+template <class Vec, class CurveMap>
+inline EdgeClassResult classifyEdges(const std::vector<Vec>& x, const std::vector<std::array<int, 3>>& tri, const std::vector<int>& triPatch,
+                                     const std::vector<int>& triFace, const CurveMap& curveOf, double featureAngleDeg)
+{
+    EdgeClassOptions o;
+    o.featureAngleDeg = featureAngleDeg, o.cadFeatures = false;
+    return classifyEdges(x, tri, triPatch, triFace, curveOf, o);
+}
+// the feature edges of a classification as sorted pmsf::edgeKey (bl::Params::featureEdges, wall / cap feature lists)
+inline std::vector<uint64_t> featureKeys(const EdgeClassResult& r)
+{
+    std::vector<uint64_t> k;
+    for (const EdgeClass& c : r.edges)
+        if (c.feature) k.push_back(edgeKey(c.a, c.b));
+    std::sort(k.begin(), k.end()); // already sorted by (a, b); kept explicit for callers that rely on it
+    return k;
 }
 
 // ------------------------------------------------------------------ CAD-constrained node regularisation  [TERCIH]

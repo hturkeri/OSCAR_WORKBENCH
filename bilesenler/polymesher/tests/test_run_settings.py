@@ -151,6 +151,8 @@ class TestVolumeLines(unittest.TestCase):
             (V(volumeSizeScale=0.8), ["volumeSizeScale 0.8"]),
             (V(featureEdges="wall"), ["featureEdges wall"]),
             (V(featureEdges="cap"), ["featureEdges cap"]),
+            (V(cadFeatures=False), ["cadFeatures off"]),
+            (V(cadFeatures=False, featureEdges="wall"), ["featureEdges wall", "cadFeatures off"]),
             (V(planarFaces=False), ["planarFaces off"]),
             (V(facePlanarTol=0.02), ["facePlanarTol 0.02"]),
             (V(planarSplit=False), ["planarSplit off"]),
@@ -164,6 +166,21 @@ class TestVolumeLines(unittest.TestCase):
         ]
         for vol, want in cases:
             self.assertEqual(vlines(vol), want, vol)
+
+    def test_cad_features_is_written_only_when_off_in_every_method(self):
+        # v33.2: on is the backend default, so an old project's cfg stays byte-identical; the key is not an
+        # "effects" control: the backend decides the CAD face border in every method (BL-first, legacy, no layers)
+        self.assertEqual(rs.VOLUME_DEFAULTS["cadFeatures"], True)
+        self.assertEqual(vlines(V()), [])
+        self.assertEqual(vlines(V(cadFeatures=True)), [])
+        self.assertNotIn("cadFeatures", rs.effects(S(), V(), LAY, WALLS))
+        for layers, zones in ((LAY, WALLS), ({"enabled": False}, [])):
+            self.assertEqual(rs.volume_cfg_lines(V(cadFeatures=False), S(), layers, zones), ["cadFeatures off"])
+        # a project saved before v33.2 has no key: loads as on
+        old = dict(rs.VOLUME_DEFAULTS)
+        del old["cadFeatures"]
+        self.assertTrue(rs.normalize_volume(old)["cadFeatures"])
+        self.assertIs(rs.normalize_volume({"cadFeatures": 0})["cadFeatures"], False)
 
     def test_cap_start_implies_cap_sources_so_only_capstart_is_written(self):
         self.assertEqual(vlines(V(sizeSources="cap", capStart=True)), ["capStart on"])
@@ -285,8 +302,8 @@ class TestDependencyRules(unittest.TestCase):
         for k in rs.VOLUME_DEFAULTS:
             self.assertEqual(rev_deps.classify_key("volume." + k)[0], ("volume",), k)
         for kw in ("maxVolumeRatio", "sizeSources", "capStart", "capThicknessRatio", "capGapCells", "sizeGrowth",
-                   "sizeFieldMode", "volumeSizeScale", "featureEdges", "planarFaces", "facePlanarTol", "planarSplit",
-                   "planarStrict", "edgeMerge", "smallFace", "smoothTarget", "smoothPerturb"):
+                   "sizeFieldMode", "volumeSizeScale", "featureEdges", "cadFeatures", "planarFaces", "facePlanarTol",
+                   "planarSplit", "planarStrict", "edgeMerge", "smallFace", "smoothTarget", "smoothPerturb"):
             self.assertEqual(rev_deps.CFG_RULES[kw], ("volume",), kw)
         old = "growthRate 1.2\n"
         self.assertEqual(rev_deps.diff_cfg(old, old + "maxVolumeRatio 5\n", "surface"), [])
@@ -387,15 +404,35 @@ class TestBackendAcceptsTheLines(unittest.TestCase):
             p, _ = self.run_cfg(layers + [bad])
             self.assertNotEqual(p.returncode, 0, bad)
 
+    def test_surface_cleanup_modes(self):
+        # v33.1 surfaceCleanup first (default) | onFail (v33) | off: the box-cylinder has no CAD micro feature, so the three
+        # modes give the same mesh, with and without layers, and no [AUTO-SURF] line
+        for layers in (["layers n 3 growth 1.2 transition 0.272 patches walls"], []):
+            a, da = self.run_cfg(layers)
+            self.assertEqual(a.returncode, 0, a.stdout[-600:])
+            self.assertNotIn("[AUTO-SURF]", a.stdout)
+            pa = os.path.join(da, "case", "constant", "polyMesh")
+            for mode in ("first", "onFail", "off"):
+                b, db = self.run_cfg(layers + ["surfaceCleanup " + mode])
+                self.assertEqual(b.returncode, 0, b.stdout[-600:])
+                self.assertNotIn("[AUTO-SURF]", b.stdout)
+                pb = os.path.join(db, "case", "constant", "polyMesh")
+                for n in sorted(os.listdir(pa)):
+                    self.assertTrue(filecmp.cmp(os.path.join(pa, n), os.path.join(pb, n), shallow=False), (mode, n))
+        for bad in ("surfaceCleanup always", "surfaceCleanup"):
+            p, _ = self.run_cfg([bad], surface_only=True)
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("surfaceCleanup", p.stdout + p.stderr, bad)
+
     def test_explicit_defaults_give_the_same_mesh_as_no_lines(self):
         layers = ["layers n 3 growth 1.2 transition 0.272 patches walls"]
         explicit = ["maxVolumeRatio off", "sizeGrowth envelope", "sizeFieldMode geometric", "sizeSources wall",
-                    "capStart off", "capThicknessRatio 3", "capGapCells 2", "volumeSizeScale 1", "featureEdges cap",
+                    "capStart off", "capThicknessRatio 3", "capGapCells 2", "volumeSizeScale 1", "featureEdges cap", "cadFeatures on",
                     "planarFaces on", "facePlanarTol 0.05", "planarSplit on", "planarStrict off", "edgeMerge on",
                     "smallFace on", "smoothTarget on", "smoothPerturb on", "surfaceCurvature off", "gapCells 0",
                     "narrowFaceCells 0", "narrowFaceSpread 0", "surfaceImprove off", "boiBelowMinSize off", "surfaceGrowth 1.2",
                     "meshFormat binary",
-                    "faceTetGate tolerant"]
+                    "faceTetGate tolerant", "surfaceCleanup first"]
         a, da = self.run_cfg(layers)
         b, db = self.run_cfg(layers + explicit)
         self.assertEqual((a.returncode, b.returncode), (0, 0), b.stdout[-600:])

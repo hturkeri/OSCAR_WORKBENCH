@@ -503,6 +503,26 @@ class TestValidationAndIssues(unittest.TestCase):
         self.assertIn("patch_coverage", [e.code for e in validate_mesh(gap).errors])
         self.assertTrue(validate_mesh(m).ok)
 
+    def test_cells_with_fewer_than_four_faces_are_invalid(self):
+        """WP4 (v33.1): a cell with 2 or 3 faces is a zero-thickness sheet, never valid (polyMesher CHECK 'yuz_az_hucre')."""
+        # two faces (different vertex sets) around one cell: not a closed polyhedron
+        pts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+        two = single(pts, [[0, 1, 2], [0, 2, 3]])
+        rep = validate_mesh(two, topology=False)
+        self.assertFalse(rep.ok)
+        self.assertEqual([e.count for e in rep.errors if e.code == "cell_faces"], [1])
+        # the zero-thickness sheet itself (two faces on the same vertex set) is merged by build_polymesh into one
+        # internal face of one cell with itself: invalid as well
+        sheet = single(pts[:3], [[0, 1, 2], [0, 2, 1]])
+        self.assertFalse(validate_mesh(sheet, topology=False).ok)
+        # three faces around one corner point: also not a closed polyhedron
+        pts3 = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        three = single(pts3, [[0, 2, 1], [0, 1, 3], [0, 3, 2]])
+        self.assertIn("cell_faces", [e.code for e in validate_mesh(three, topology=False).errors])
+        # a tetrahedron (4 faces) is not flagged
+        tet = single(pts3, tet_faces([0, 1, 2, 3]))
+        self.assertNotIn("cell_faces", [e.code for e in validate_mesh(tet, topology=False).errors + validate_mesh(tet, topology=False).warnings])
+
     def test_registry_lists_every_ui_name(self):
         cell_list = ["Orthogonal", "Skewness", "Volume", "Size Change", "Aspect Ratio", "ICEMCFD"]
         panel = ["Orthogonal Quality", "Skewness", "Size Change", "Edge Ratio", "Aspect Ratio", "Squish", "Warp",

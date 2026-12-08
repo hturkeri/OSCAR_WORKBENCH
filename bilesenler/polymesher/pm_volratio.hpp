@@ -17,7 +17,7 @@
 //   pair      R_ij = max(V_i / V_j, V_j / V_i) >= 1 over a shared (internal) face; boundary faces are skipped
 //   cell      SC_i = max_j R_ij over the face neighbours; a cell without a comparable neighbour returns 0 and is counted
 //             separately ("no neighbour"), never as a perfect transition
-//   guard     compatibility guard of the ratio: V* = clamp(V, eps, DBL_MAX), q = V_i* / V_j*;
+//   guard     compatibility guard of the ratio: V* = clamp(V, eps, DBL_MAX), q = V_i* / V_j*;  (v33.5: DBL_MAX only with a clamped volume)
 //             q < eps -> DBL_MAX, q < 1 -> 1 / q, otherwise q.  The guard keeps the arithmetic finite; it does not make
 //             a non-positive volume valid (those are counted in nNonPositive and fail the physical check elsewhere).
 //             eps has the unit of a volume ratio after clamping volumes at eps [length^3]: it depends on the unit and
@@ -34,6 +34,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "pm_itemrows.hpp" // pmir::rowStartsPrefix (64-bit prefix sum with an explicit overflow error)
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -47,7 +49,13 @@ inline double clampVolume(double v, double eps) { return v < eps ? eps : (v > DB
 inline double guardedRatio(double vi, double vj, double eps)
 {
     const double q = clampVolume(vi, eps) / clampVolume(vj, eps);
-    if (q < eps) return DBL_MAX;
+    // (v33.5) 'q < eps' compares a dimensionless ratio with a VOLUME (eps = 1e-12 x mean cell volume, model units^3).
+    // On large models in mm (NASA CRM: mean 6.5e9 mm3 -> eps 0.0065) every honest pair ratio above 1 / eps (~155)
+    // became DBL_MAX: the statistics showed max = 1.8e308 and the local improvement never saw its excess sum go down
+    // (inf -> inf: every round rolled back).  The DBL_MAX guard now applies only when a volume was clamped (degenerate /
+    // inverted cell, as the header says); two cells with V >= eps give their real ratio.  Models whose mean cell volume
+    // keeps 1 / eps above every pair ratio (all of the reference cases) are byte-identical.
+    if (q < eps && (vi < eps || vj < eps)) return DBL_MAX;
     return q < 1.0 ? 1.0 / q : q;
 }
 
@@ -625,7 +633,8 @@ inline CoreState coreState(const std::vector<double>& vol, const std::vector<int
 // cell -> faces in ASCENDING face order (cfStart / cfList, nCells + 1 / ...) and point -> faces (pfStart / pfList).
 struct VolTopo
 {
-    const int *cfStart = nullptr, *cfList = nullptr, *pfStart = nullptr, *pfList = nullptr;
+    const int *cfStart = nullptr, *cfList = nullptr, *pfList = nullptr;
+    const int64_t* pfStart = nullptr; // 64-bit row starts (v33.3): point -> faces holds every face vertex
 };
 namespace detail
 {
@@ -774,7 +783,8 @@ inline ImproveResult improveVolumeTransition(std::vector<P>& pts, const FL& face
     res.facesAboveBefore = res.facesAboveAfter = cur.above, res.excessBefore = res.excessAfter = cur.excess;
     res.scMaxBefore = res.scMaxAfter = cur.scMax, res.vTotBefore = res.vTotAfter = cur.vTot;
     // topology lists (the caller's, or built here once)
-    std::vector<int> cfS, cfL, pfS, pfL;
+    std::vector<int> cfS, cfL, pfL;
+    std::vector<int64_t> pfS;
     VolTopo T;
     if (topo) T = *topo;
     else
@@ -786,15 +796,16 @@ inline ImproveResult improveVolumeTransition(std::vector<P>& pts, const FL& face
             if (f < nI) cfS[neigh[f] + 1]++;
             for (int v : faces[f]) pfS[v + 1]++;
         }
-        for (int c = 0; c < nCells; ++c) cfS[c + 1] += cfS[c];
+        pmir::rowStartsPrefix(cfS, nCells); // v33.4: more than 2^31 - 1 cell -> face entries: error, no wrap
         for (int v = 0; v < nP; ++v) pfS[v + 1] += pfS[v];
-        cfL.resize(cfS[nCells]), pfL.resize(pfS[nP]);
-        std::vector<int> fc(cfS.begin(), cfS.end() - 1), fp(pfS.begin(), pfS.end() - 1);
+        cfL.resize(cfS[nCells]), pfL.resize(std::size_t(pfS[nP]));
+        std::vector<int> fc(cfS.begin(), cfS.end() - 1);
+        std::vector<int64_t> fp(pfS.begin(), pfS.end() - 1);
         for (int f = 0; f < nF; ++f)
         {
             cfL[fc[owner[f]]++] = f;
             if (f < nI) cfL[fc[neigh[f]]++] = f;
-            for (int v : faces[f]) pfL[fp[v]++] = f;
+            for (int v : faces[f]) pfL[std::size_t(fp[v]++)] = f;
         }
         T.cfStart = cfS.data(), T.cfList = cfL.data(), T.pfStart = pfS.data(), T.pfList = pfL.data();
     }
@@ -894,7 +905,7 @@ inline ImproveResult improveVolumeTransition(std::vector<P>& pts, const FL& face
         {
             // new volumes of the cells of the faces of the moved points (no other cell has a face that changed)
             for (int v : dPts)
-                for (int i = T.pfStart[v]; i < T.pfStart[v + 1]; ++i)
+                for (int64_t i = T.pfStart[v]; i < T.pfStart[v + 1]; ++i)
                 {
                     const int f = T.pfList[i];
                     for (int c : {owner[f], f < nI ? neigh[f] : -1})

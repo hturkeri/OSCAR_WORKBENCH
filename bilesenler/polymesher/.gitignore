@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+run/
+polyMesher
+polyMesher_serial
+pv/
+bench/d130/
+pm_new
+pm_arch*
+pm_f2*
+pm_tolg3*
+pm_v33*

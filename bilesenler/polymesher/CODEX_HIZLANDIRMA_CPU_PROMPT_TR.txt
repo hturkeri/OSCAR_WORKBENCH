@@ -1,0 +1,122 @@
+POLYMESHER — CPU HIZLANDIRMA TURU (v31) — CODEX TALİMATLARI
+===========================================================
+Tarih: 2026-11-30
+Çalışma klasörü: Claude_Mesher_BL (geliştirme forku). Kararlı sürüm klasörü Claude_Mesher'a DOKUNMA.
+Taban: v30.1 (SURUM_NOTLARI_v30.txt). GitHub deposu: hturkeri/polyMesh (derlenmiş dosyalar depoda tutulur,
+program run.bat ile açılabilmelidir).
+
+0. ÇALIŞMA BİÇİMİ
+-----------------
+- İşi aşağıdaki iş paketlerine (İP) böl, her paketi ayrı bir alt ajana ver; her alt ajan için işe uygun modeli
+  sen seç (kod analizi / paralel algoritma için en güçlü model, ölçüm betikleri ve belge için daha hafif model).
+- KOD DEĞİŞTİRMEDEN ÖNCE: yapacaklarının kısa bir özetini (paket, değişecek fonksiyonlar, beklenen kazanç, sonucu
+  değiştirir mi) bana yaz ve ONAYIMI BEKLE.
+- Benden ölçüm, ek parametre ya da ayar isteme: 24 çekirdekli makinemden süre ölçümü veremiyorum. Gereken
+  ölçümü programın kendisi logda üretmeli (bkz. İP1).
+- Önce yedek al: mevcut kaynak + exe'yi yedek_v30_son/ klasörüne kopyala ve referans ikiliyi polyMesher_ref
+  olarak sakla (tools/is_parcacigi_esitligi.py ve tools/perf_karsilastir.py bunu kullanır).
+
+1. AMAÇ VE GEREKÇE
+------------------
+Hedef: sahibin swirler vakasında (13,8 M hücre, 94,5 M yüz, 24 fiziksel çekirdek, 128 GB, Windows) toplam
+sürenin ~2 kat kısalması.
+GPU bu turda KAPSAM DIŞI. Yapılan analizde: kod tamamen double; RTX/Ada kartlarında FP64 hızı FP32'nin 1/64'ü
+(24 çekirdekli CPU düzeyi); tet sonrası aşamaların 24 çekirdek tahmini süresinin ~%80'i SERİ koddan geliyor
+(docs/paralel_asamalar.md §5.1); tet öncesi süre Gmsh/HXT/OCC içinde (yalnız CPU). GPU'nun en iyi durumda
+kazancı ~1–3 dk, CPU tarafındaki seri bölümleri paralelleştirmenin kazancı bunun 2–3 katı. Bu yüzden bu tur
+yalnız CPU.
+
+2. DEĞİŞMEZ KURALLAR
+--------------------
+K1. Varsayılan ayarlarla üretilen ağ ve bütün çıktı dosyaları v30.1 ile BAYT BAYT AYNI kalmalı (A sınıfı
+    değişiklik). Denetim: kutu, buyuk, run/bench/swirler_255k.cfg, run/sahip/swirler.cfg, ornek/sektor.cfg;
+    tools/is_parcacigi_esitligi.py ile PM_THREADS 1,2,4,8 ve seri derleme.
+K2. Sonucu değiştiren (B sınıfı) her değişiklik bir cfg anahtarının arkasında, VARSAYILAN KAPALI olur;
+    tools/b_kalite.py --checkmesh ile kalite karşılaştırması yapılmadan varsayılan yapılamaz.
+K3. Sonuç iş parçacığı sayısından bağımsız olmalı. Kayan nokta toplamlarının sırası değişmez (blok sırası
+    birleştirme, hücre başına artan yüz sırası; docs/paralel_asamalar.md §2 yapı taşlarını kullan:
+    forBlocks, rowsAscending, cellGeomExact, sortTotal, parallelSort, writeItems). Float atomiği yok.
+    -ffast-math yok; -ffp-contract=off korunur.
+K4. Paylaşılan veri yapılarının yerleşimi (PolyMesh, faceGeom imzası, Quality, RawFace) değişmez ya da
+    değişirse bütün testler (tests/cpp/*, tests/*.py) güncellenip geçer.
+K5. GUI (polymesher_gui.py, pmgui/) logu okumaya devam eder; [STAGE] satırlarının mevcut anahtarları değişmez,
+    yalnız sona yeni anahtar eklenebilir (pmgui/bl_log.py).
+K6. Derleme DERLEME.txt'deki MinGW-w64 GCC 13 posix çapraz derlemesiyle; exe statik, gmsh-4.15.dll ile.
+    Derlenmiş exe depoya konur, run.bat çalışır.
+K7. Bu makinede (2 çekirdek, paylaşımlı) 24 çekirdek süresi ÖLÇÜLEMEZ: 24 çekirdek rakamlarını yalnız
+    "tahmin" (tools/amdahl.py) olarak ver; ölçülen ile tahmini her yerde ayır.
+
+3. İŞ PAKETLERİ
+---------------
+İP1 — Otomatik profil (ilk yapılacak; sonraki paketler bunun çıktısına göre önceliklenir)
+  - PM_PROF'un aşama özetini ([PROF] <AŞAMA> paralel_bolge_s / seri_s / paralel_oran ve en büyük 5 seri
+    zamanlayıcı) `diagnostics light` varsayılanında da, ucuz biçimde logun sonuna yaz (ayrıntılı zamanlayıcı
+    dökümü PM_PROF=1'de kalsın). Ölçüm ağı etkilemez (K1).
+  - Sahibin 13,8 M logunda hiçbir zamanlayıcının kapsamadığı ~137 s var: aşamalar arası boşlukları
+    (ayırma/serbest bırakma, kopyalar, Gmsh veri okuma, kayıt dosyası yazımı) zamanlayıcıyla kapsa; logda
+    "zamanlayıcı_disi_s=" toplamı aşama başına görünsün.
+  - Böylece kullanıcının normal bir koşusunun logu 24 çekirdekteki seri payı doğrudan verir.
+
+İP2 — Kalan seri sıcak noktaları A sınıfı paralelleştirme (en büyük kazanç)
+  (Analizdeki 13,8 M tahmini seri payları parantezde; İP1 ve buyuk.cfg PM_PROF ölçümüyle doğrula.)
+  a) BLJOIN katman sütunları / yan yüz eşleştirmesi (pm_blhost.hpp ~927, ~31–38 s): hash tablosunda "ilk gelen
+     kazanır" yerine (kenar anahtarı, yüz indeksi) çiftlerinin paralel sıralaması + paralel eşleme; aynı
+     sonucu vermesi için eşitlikte en küçük indeks = seri döngüde ilk gelen olmalı. Bayt bayt aynılığı kanıtla.
+  b) computeStats'ın yüz döngüsü (hacim geçişi / VOLRATIO / IFACE raporları, polyMesher.cpp ~8237–8284,
+     ~16 s): hücre→yüz CSR üzerinden hücre başına, artan yüz sırasıyla.
+  c) CAPTRANS kap başına ölçüm (~29 s): iş parçacığı başına işaret dizileri, kaplar paralel, sonuç kap
+     sırasıyla birleştirilir.
+  d) PLANAR doğrulama + kesmenin kalan seri kısmı (~31 s) ve POLYQUALITY'nin seri payı (~96 s; yumuşatma
+     kopyası, aday listeleri, muhasebe): İP1 profiline göre en büyük kalemlerden başla.
+  e) renumberCells Cuthill-McKee kuyruğu seri kalır (sonuç kuyruğun sırası) — dokunma.
+  Her alt madde için: önce/sonra 1 iş parçacığı PM_PROF seri_s, 2 iş parçacığı cpu_s/süre, amdahl.py 24 çekirdek
+  tahmini; K1 denetimi.
+
+İP3 — Bellek ayırıcı ve OpenMP çalışma zamanı (sonucu değiştirmez)
+  - mimalloc (ya da rpmalloc) statik bağla; MinGW msvcrt malloc'u çok iş parçacığında kilitleniyor. Ziyaret
+    başına oluşturulan std::vector / std::map'leri iş parçacığı başına yeniden kullanılan tamponlara çevir
+    (özellikle iyileştirici eval/prepare, düzlem visit).
+  - Büyük dizilerin ilk dokunuşu paralel olsun (çift soketli / NUMA makinede bellek tek düğüme yığılmasın).
+  - OMP_PROC_BIND / OMP_WAIT_POLICY ve küçük paralel bölgelerin başlatma yükünü ölç; yararlıysa program
+    içinden ayarla (kullanıcıdan ortam değişkeni isteme).
+  - Tepe RSS'i (PM_MEM=1) önce/sonra raporla; bellek artmamalı.
+
+İP4 — Derleme bayrakları
+  - -O3 (genel x86-64) ve -O3 -march=x86-64-v3 (AVX2/FMA) + -ffp-contract=off varyantlarını ölç; her ikisi de
+    K1'i sağlamalı. -march=native KULLANMA (exe başka makinelerde de çalışmalı). x86-64-v3 yalnız ölçülen kazanç
+    belirginse ve bütün hedef makinelerde AVX2 varsa önerilsin; aksi halde genel derleme kalır. Kararı ve
+    ölçümü DERLEME.txt'ye yaz.
+
+İP5 — TET aşaması (değerlendirme; varsayılanı değiştirme)
+  - tetThreads 1 (varsayılan, tekrarlanabilir) ile tetThreads 20 + tetReproducible 1 karşılaştırmasını
+    docs/tet_asamasi.md'deki ölçümlerle birlikte belgele; ağ iş parçacığı sayısına göre farklı olduğu için
+    varsayılan DEĞİŞMEZ. GUI'de "Tet iş parçacığı" notunu kazanç ve tekrarlanabilirlik koşuluyla güncelle.
+  - Gmsh evre sürelerini (General.Verbosity 5) logdaki [TET] özetine ekle (tBndRecovery, tConvertMesh, tRefine)
+    ki 24 çekirdekte seri evreler görünsün.
+  - Çekirdek hacmi alt bölgelere bölüp ayrı Gmsh süreçlerinde ören yaklaşım bu turda YAPILMAZ; yalnız
+    fizibilite notu (arayüz uyumu, kap tohumları, beklenen kazanç) docs/ altına yazılabilir.
+
+İP6 — (İsteğe bağlı, B sınıfı) Topolojik temizlikte bağımsız birleştirme kümeleri
+  - tryMerge dizisini (pm_dual.hpp ~1248) birbirine dokunmayan birleştirme kümeleri halinde paralel yürüt;
+    cfg anahtarı (örn. cleanupColoring on|off), varsayılan KAPALI. b_kalite.py --checkmesh ile kutu, new3ar,
+    sahip/hxt, buyuk karşılaştırması; kalite tabanı korunmuyorsa kapalı kalır (optimizeColoring örneğindeki
+    gibi, docs/paralel_asamalar.md §4.2).
+
+İP7 — Doğrulama, belge, teslim
+  - tests/cpp/* ve tests/*.py geçer; tools/is_parcacigi_esitligi.py (1,2,4,8) ve seri derleme bayt bayt aynı.
+  - tools/perf_karsilastir.py ile v30.1 ↔ v31 aşama tablosu (ölçülen, bu makine) + amdahl.py 24 çekirdek
+    tahmini (13,8 M'ye --olcek ile).
+  - SURUM_NOTLARI_v31.txt (mevcut sürüm notlarının biçiminde, Türkçe): ne değişti, A/B sınıfı, ölçülen ve
+    tahmini kazançlar ayrı, varsayılan çıktının v30.1 ile bayt bayt aynı olduğu kanıtı.
+  - docs/paralel_asamalar.md'ye yeni bölüm; DERLEME.txt güncel.
+  - Derlenmiş polyMesher.exe depoya; run.bat ile GUI açılıp kutu vakası uçtan uca çalıştırılarak denetlenir.
+  - GitHub hturkeri/polyMesh'e ayrı dalda (örn. v31-cpu-hiz) gönder, ana dala birleştirmeden önce bana özet ver.
+
+4. TESLİMDE İSTEDİĞİM ÖZET
+--------------------------
+- Her İP için: yapılan, değişen dosya/fonksiyonlar, A/B sınıfı, ölçülen kazanç (bu makine), 24 çekirdek
+  tahmini, risk.
+- 13,8 M swirler için tahmini toplam süre: v30.1 ↔ v31 (aşama aşama), tahmin olduğu açıkça belirtilerek.
+- Yapılmayan / ertelenen işler ve nedenleri; bir sonraki turda GPU'nun yeniden değerlendirilmesi için ölçüt:
+  seri pay %20'nin altına inerse ve 24–48 GB kart varsa yalnız checkQuality / orthogonalQuality /
+  cellVolumes için 1–2 haftalık kanıt-kavram (CUDA Driver API + Linux'ta üretilen PTX, GPU yoksa CPU yolu).

@@ -121,6 +121,19 @@ class TestOptionGroups(unittest.TestCase):
         self.assertNotIn("featureEdges wall", self.cfg(False))
         self.assertIn("Kullanılamıyor", w.cb_feature.toolTip())
 
+    def test_cad_features_checkbox_writes_only_off(self):
+        w = self.w
+        self.assertTrue(w.chk_cad_features.isChecked())
+        self.assertFalse(any(l.startswith("cadFeatures") for l in self.cfg(False)))
+        w.chk_cad_features.setChecked(False)
+        self.assertIn("cadFeatures off", self.cfg(False))
+        self.assertFalse(any(l.startswith("cadFeatures") for l in self.cfg(True)))  # volume run only
+        w.cb_bl_algo.setCurrentIndex(w.cb_bl_algo.findData("legacy"))
+        self.assertTrue(w.chk_cad_features.isEnabled())
+        self.assertIn("cadFeatures off", self.cfg(False))
+        w.chk_cad_features.setChecked(True)
+        self.assertFalse(any(l.startswith("cadFeatures") for l in self.cfg(False)))
+
     def test_volume_widgets(self):
         w = self.w
         w.sp_vol_ratio.setValue(4.0)
@@ -330,7 +343,8 @@ class TestOptionGroups(unittest.TestCase):
             self.assertEqual((w.status[g.T_SURFACE], w.status[g.T_VOLUME]), ("stale", "stale"), change)
         volume_changes = (lambda: w.sp_vol_ratio.setValue(5), lambda: w.chk_cap_start.setChecked(True),
                           lambda: w.cb_size_growth.setCurrentIndex(1), lambda: w.sp_vol_scale.setValue(0.9),
-                          lambda: w.cb_feature.setCurrentIndex(1), lambda: w.chk_planar.setChecked(False),
+                          lambda: w.cb_feature.setCurrentIndex(1), lambda: w.chk_cad_features.setChecked(False),
+                          lambda: w.chk_planar.setChecked(False),
                           lambda: w.chk_edge_merge.setChecked(False), lambda: w.chk_smooth_perturb.setChecked(False))
         for change in volume_changes:
             fresh()
@@ -445,7 +459,8 @@ class TestSummaryWidgets(unittest.TestCase):
         sl = self.w.stage_list
         names = list(sl.rows)
         self.assertEqual(names.index("PLANAR"), names.index("POLYQUALITY") + 1)
-        self.assertEqual(names.index("CHECK"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("AUTOREPAIR"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("CHECK"), names.index("AUTOREPAIR") + 1)
         self.assertEqual(sl.rows["PLANAR"][1].text(), "Yüz düzleştirme")
         sl.update_from(runlog("kutu_varsayilan.log"), finished=True)
         self.assertTrue(sl.states()["PLANAR"].startswith("bitti"))

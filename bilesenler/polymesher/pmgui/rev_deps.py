@@ -57,10 +57,10 @@ CFG_RULES = {
     # surface size options (pmgui.run_settings; the surface run writes them, the volume run builds the surface again)
     "surfaceCurvature": SV, "surfaceGrowth": SV, "gapCells": SV, "gapAngle": SV, "narrowFaceCells": SV, "narrowFaceSpread": SV,
     "surfaceImprove": SV, "boiBelowMinSize": SV, "surfaceImproveSweeps": SV, "surfaceImproveGain": SV,
-    # volume size field, volume transition, planarity, dual cleanup: the volume run only.  featureEdges is decided
-    # in the dual stage (never touches the surface mesh).
+    # volume size field, volume transition, planarity, dual cleanup: the volume run only.  featureEdges and
+    # cadFeatures are decided in the dual stage (never touch the surface mesh).
     "sizeSources": V, "capStart": V, "capThicknessRatio": V, "capGapCells": V, "sizeGrowth": V, "sizeFieldMode": V,
-    "volumeSizeScale": V, "maxVolumeRatio": V, "featureEdges": V,
+    "volumeSizeScale": V, "maxVolumeRatio": V, "featureEdges": V, "cadFeatures": V,
     "planarFaces": V, "facePlanarTol": V, "planarSplit": V, "planarStrict": V,
     "edgeMerge": V, "smallFace": V, "smoothTarget": V, "smoothPerturb": V,
     # v21 / v22 volume options and the output file format (changes the written files)
@@ -75,6 +75,8 @@ CFG_RULES = {
     "tetReproducible": V,
     # v29: face-tet gate of the volume-transition improvement (cfg only, not in the GUI)
     "faceTetGate": V,
+    # v33.1: surface cleanup of CAD micro features at REGIONS of the volume run (cfg only, rollback / A-B switch)
+    "surfaceCleanup": V,
 }
 
 # kinds whose staleness is also triggered by a change of the PARENT's content fingerprint.  The volume run meshes

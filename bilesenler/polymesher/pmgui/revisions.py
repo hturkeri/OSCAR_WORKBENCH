@@ -93,7 +93,7 @@ def _os_lock(fh, timeout):
             return
         except OSError:
             if time.time() > end:
-                raise StoreBusyError("The revision store is locked by another polyMesher process (or a stuck "
+                raise StoreBusyError("The revision store is locked by another MiHAD Mesher process (or a stuck "
                                      "operation); try again in a moment.") from None
             time.sleep(0.05)
 
@@ -425,10 +425,10 @@ class RevisionStore:
                 with open(lp(self._idx_path), "rb") as f:
                     idx = json.loads(f.read().decode("utf-8"))
                 if idx.get("schema", 1) > SCHEMA:
-                    raise StoreError("this revision store was written by a newer polyMesher version")
+                    raise StoreError("this revision store was written by a newer MiHAD Mesher version")
                 return idx
             except FileNotFoundError:
-                raise StoreError(f"not a polyMesher revision store (no {self._idx_path}); use "
+                raise StoreError(f"not a MiHAD Mesher revision store (no {self._idx_path}); use "
                                  f"RevisionStore.open()") from None
             except (OSError, ValueError) as e:
                 last = e
@@ -1307,7 +1307,7 @@ class RevisionStore:
             self._event("detach", kind=kind, rev=rid, files=out)
             return out
 
-    def adopt_external(self, kind, label="modified outside polyMesher"):
+    def adopt_external(self, kind, label="modified outside MiHAD Mesher"):
         """Store the CURRENT legacy files of ``kind`` (edited by an external tool) as a new revision
         (status 'adopted', parent = the previously active one) and make it active.  Unchanged files are shared
         with the previous revision by hard link (no copy)."""
@@ -1692,7 +1692,7 @@ def _fmt_rev(r):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m pmgui.revisions", description="polyMesher revision store tool")
+    ap = argparse.ArgumentParser(prog="python -m pmgui.revisions", description="MiHAD Mesher revision store tool")
     ap.add_argument("workdir")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")

@@ -93,8 +93,10 @@ struct PlanarCount
     double worst = 0, flat = 1, angle = 0, kindWorst[5] = {0, 0, 0, 0, 0};
 };
 // planarity of all faces (W per face; counts above tol)
+// flOut / anOut (optional, full only): the per-face flatness ratio / fan-normal angle handed out (moved)
 static PlanarCount planarCount(const PolyMesh& pm, double tol, std::vector<double>& W, const std::vector<int>* cellLayer = nullptr,
-                               const std::vector<int>* cellColumn = nullptr, bool full = true)
+                               const std::vector<int>* cellColumn = nullptr, bool full = true, std::vector<double>* flOut = nullptr,
+                               std::vector<double>* anOut = nullptr)
 {
     const int nF = int(pm.faces.size());
     W.assign(nF, 0.0);
@@ -121,7 +123,7 @@ static PlanarCount planarCount(const PolyMesh& pm, double tol, std::vector<doubl
     {
     ParScope ps(nF, 20000);
     forBlocks(nF, nT, [&](int t, long f0, long f1) {
-        PlanarCount& c = part[t];
+        PlanarCount c; // local (the partial results of neighbouring threads share cache lines)
         for (long fl_ = f0; fl_ < f1; ++fl_)
         {
             const int f = int(fl_);
@@ -131,6 +133,7 @@ static PlanarCount planarCount(const PolyMesh& pm, double tol, std::vector<doubl
             if (pln::needsWork(W[f], tol)) c.above++, c.kindAbove[k]++;
             if (full) c.flat = std::min(c.flat, fl[f]), c.angle = std::max(c.angle, an[f]), c.flatBelow08 += fl[f] < 0.8;
         }
+        part[t] = c;
     });
     }
     PlanarCount c;
@@ -141,7 +144,22 @@ static PlanarCount planarCount(const PolyMesh& pm, double tol, std::vector<doubl
         for (int k = 0; k < 5; ++k)
             c.kindAbove[k] += P.kindAbove[k], c.kindFaces[k] += P.kindFaces[k], c.kindWorst[k] = std::max(c.kindWorst[k], P.kindWorst[k]);
     }
+    if (full && flOut) flOut->swap(fl);
+    if (full && anOut) anOut->swap(an);
     return c;
+}
+// One face's share of the whole-mesh counts of planarCount (above, worst, flatness, angle; the per-kind fields are
+// not used): planarCount's operations, so partial counts combined in any grouping give its result
+static void planarCountAdd(PlanarCount& c, double W, double fl, double an, double tol)
+{
+    c.worst = std::max(c.worst, W);
+    if (pln::needsWork(W, tol)) c.above++;
+    c.flat = std::min(c.flat, fl), c.angle = std::max(c.angle, an), c.flatBelow08 += fl < 0.8;
+}
+static void planarCountMerge(PlanarCount& c, const PlanarCount& P)
+{
+    c.above += P.above, c.flatBelow08 += P.flatBelow08;
+    c.worst = std::max(c.worst, P.worst), c.flat = std::min(c.flat, P.flat), c.angle = std::max(c.angle, P.angle);
 }
 
 // ----------------------------------------------------------------------------------------------- 1. point motion
@@ -160,7 +178,12 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nP = int(pm.pts.size()), nC = pm.nCells;
     const double kLim = cfg.optimizeMargin > 0 && cfg.optimizeMargin < 1 ? cfg.optimizeMargin : 1.0;
     std::vector<char> fixed(nP, 0);
-    for (int v = 0; v < nP && v < int(fixedIn.size()); ++v) fixed[v] = fixedIn[v] ? 2 : 0;
+    {
+        const int nPi = std::min(nP, int(fixedIn.size()));
+        ParScope ps(nPi, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nPi, 20000)) schedule(static)
+        for (int v = 0; v < nPi; ++v) fixed[v] = fixedIn[v] ? 2 : 0;
+    }
     for (int f = nI; f < nF; ++f)
         for (int v : pm.faces[f]) fixed[v] = 1;
     std::unique_ptr<QT> ownT;
@@ -181,7 +204,13 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
                     for (int v : pm.faces[f])
                         if (!fixed[v]) fixed[v] = 3;
     }
-    for (int v = 0; v < nP; ++v) info.fixedBoundary += fixed[v] == 1, info.fixedLayer += fixed[v] == 2, info.fixedPeriodic += fixed[v] == 3;
+    {
+        long fb = 0, fl = 0, fp = 0; // integer counts: any grouping
+        ParScope ps(nP, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nP, 20000)) schedule(static) reduction(+ : fb, fl, fp)
+        for (int v = 0; v < nP; ++v) fb += fixed[v] == 1, fl += fixed[v] == 2, fp += fixed[v] == 3;
+        info.fixedBoundary += fb, info.fixedLayer += fl, info.fixedPeriodic += fp;
+    }
     // Start positions: only of the points that moved (a point changes its coordinates only through an accepted
     // move of its visit; a put-back restores the position before the pass bit for bit), recorded at their first
     // accepted move - the full copy of the points is not kept (memory).
@@ -204,15 +233,23 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
     // Vertices of every cell around a node that may move (each once): the step limit of a visit is the
     // smallest distance to these; the minimum over the face lists of the cells (every vertex several times) is the
     // same number, the lists only spare the repeated vertices and the face indirection.
-    std::vector<int> cvStart, cvList;
+    std::vector<int64_t> cvStart; // 64-bit row starts (v33.3): ~17 vertices per polyhedron
+    std::vector<int> cvList;
     {
         std::vector<char> needC(nC, 0);
-        for (int p = 0; p < nP; ++p)
-            if (!fixed[p])
-                for (int i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i) needC[T.pcList[i]] = 1;
+        {
+            // (the same value stored by every thread that reaches a cell: relaxed atomic stores)
+            ParScope ps(nP, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nP, 20000)) schedule(static)
+            for (int p = 0; p < nP; ++p)
+                if (!fixed[p])
+                    for (int64_t i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i) __atomic_store_n(&needC[T.pcList[i]], char(1), __ATOMIC_RELAXED);
+        }
         cvStart.assign(nC + 1, 0);
-        // each thread a block of cells into its own list (repeated vertices dropped with a stamp per point), then
-        // copied in cell order (the order inside a cell does not matter: only the minimum distance is taken)
+        // each thread a block of cells into its own list (the vertices of a cell sorted, repeated ones dropped: no
+        // per-thread O(points) stamp array - at 24 threads and 60 - 80 M points that was 6 - 8 GB), then copied in
+        // cell order (the order inside a cell does not matter: only the minimum distance is taken, and the tile
+        // schedule takes the vertices of a cell in any order)
         {
             ParScope ps(nC, 2000);
 #pragma omp parallel num_threads(ompThreadsFor(nC, 2000))
@@ -222,22 +259,22 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
             t = omp_get_thread_num(), nt = omp_get_num_threads();
 #endif
             const int c0 = int(int64_t(nC) * t / nt), c1 = int(int64_t(nC) * (t + 1) / nt);
-            std::vector<int> loc, stamp(nP, -1);
+            std::vector<int> loc;
             for (int c = c0; c < c1; ++c)
             {
                 if (!needC[c]) continue;
                 const size_t b = loc.size();
                 for (int k = T.cfStart[c]; k < T.cfStart[c + 1]; ++k)
-                    for (int v : pm.faces[T.cfList[k]])
-                        if (stamp[v] != c) stamp[v] = c, loc.push_back(v);
+                    for (int v : pm.faces[T.cfList[k]]) loc.push_back(v);
+                std::sort(loc.begin() + long(b), loc.end());
+                loc.erase(std::unique(loc.begin() + long(b), loc.end()), loc.end());
                 cvStart[c + 1] = int(loc.size() - b);
             }
-            std::vector<int>().swap(stamp);
 #pragma omp barrier
 #pragma omp single
             {
                 for (int c = 0; c < nC; ++c) cvStart[c + 1] += cvStart[c];
-                cvList.resize(cvStart[nC]);
+                cvList.resize(size_t(cvStart[nC]));
             }
             std::copy(loc.begin(), loc.end(), cvList.begin() + cvStart[c0]);
         }
@@ -259,7 +296,7 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
     auto planesAround = [&](const std::vector<int>& ptsList) {
         fl.clear(), ++fmk;
         for (int p : ptsList)
-            for (int i = T.pfStart[p]; i < T.pfStart[p + 1]; ++i)
+            for (int64_t i = T.pfStart[p]; i < T.pfStart[p + 1]; ++i)
                 if (fm[T.pfList[i]] != fmk) fm[T.pfList[i]] = fmk, fl.push_back(T.pfList[i]);
         const int n = int(fl.size());
         {
@@ -308,11 +345,31 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
     // these, in the same ascending order as the full scan, so the same cells come out with the same reasons.
     std::vector<char> touchF(nF, 0), touchC(nC, 0);
     std::vector<int> touchFl, touchCl;
+    // (the tracker's lists are sets: every entry is handled by one block, the new ones appended in block order -
+    // counted per block first, then written straight into the list: no per-thread copies)
+    std::vector<long> touchAt;
+    auto touchAdd = [&](const std::vector<int>& src, std::vector<char>& mark, std::vector<int>& dst) {
+        const long n = long(src.size());
+        const int nTt = ompThreadsFor(n, 20000);
+        touchAt.assign(size_t(nTt) + 1, 0);
+        ParScope ps(n, 20000);
+        forBlocks(n, nTt, [&](int t, long i0, long i1) {
+            long k = 0;
+            for (long i = i0; i < i1; ++i) k += !mark[src[i]];
+            touchAt[size_t(t) + 1] = k;
+        });
+        const size_t d0 = dst.size();
+        for (int t = 0; t < nTt; ++t) touchAt[size_t(t) + 1] += touchAt[size_t(t)];
+        dst.resize(d0 + size_t(touchAt[size_t(nTt)]));
+        forBlocks(n, nTt, [&](int t, long i0, long i1) {
+            size_t k = d0 + size_t(touchAt[size_t(t)]);
+            for (long i = i0; i < i1; ++i)
+                if (!mark[src[i]]) mark[src[i]] = 1, dst[k++] = src[i];
+        });
+    };
     auto touchUpdated = [&]() {
-        for (int f : T.updFaces)
-            if (!touchF[f]) touchF[f] = 1, touchFl.push_back(f);
-        for (int c : T.updCells2)
-            if (!touchC[c]) touchC[c] = 1, touchCl.push_back(c);
+        touchAdd(T.updFaces, touchF, touchFl);
+        touchAdd(T.updCells2, touchC, touchCl);
     };
     // The reference state is copied whole once; afterwards only the touched faces / cells can differ from it (see
     // above: the pass and the put-backs change W only on faces of moved points, which update() evaluates again), so
@@ -338,21 +395,20 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
                 for (int i = 0; i < nTf; ++i)
                 {
                     const int f = touchFl[i];
-                    ang0[f] = T.ang[f], skew0[f] = T.skew[f], ff0[f] = T.ff[f], W0[f] = W[f];
+                    ang0[f] = T.ang[f], skew0[f] = T.skew[f], ff0[f] = T.ff[f], W0[f] = W[f], touchF[f] = 0;
                 }
 #pragma omp for schedule(static)
                 for (int i = 0; i < nTcl; ++i)
                 {
                     const int c = touchCl[i];
-                    volOk0[c] = T.vol[c] > 0, vol0[c] = T.vol[c], oq0[c] = oqNow[c];
+                    volOk0[c] = T.vol[c] > 0, vol0[c] = T.vol[c], oq0[c] = oqNow[c], touchC[c] = 0;
                 }
             }
             }
         }
         if (std::getenv("PM_VERIFY") && (ang0 != T.ang || skew0 != T.skew || ff0 != T.ff || W0 != W || vol0 != T.vol || oq0 != oqNow))
             throw std::runtime_error("internal error: planar point motion: incremental reference state differs");
-        for (int f : touchFl) touchF[f] = 0;
-        for (int c : touchCl) touchC[c] = 0;
+        // (the marks of the touched entries were cleared in the copy loops above; the first call has none)
         touchFl.clear(), touchCl.clear();
     };
     std::vector<int> cm(nC, 0);
@@ -374,8 +430,8 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
         if (int(hitPart.size()) < nT) hitPart.resize(nT);
         ParScope ps(m, 4000);
         forBlocks(m, nT, [&](int t, long i0, long i1) {
-            auto& h = hitPart[t];
-            h.clear();
+            std::vector<std::pair<int, int>> h; // local (no shared vector header written in the loop), capacity reused
+            h.swap(hitPart[t]), h.clear();
             for (long k = i0; k < i1; ++k)
             {
                 const int i = useList ? (*lst)[k] : int(k);
@@ -383,6 +439,7 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
                 const int c = code(i);
                 if (c) h.push_back({i, c});
             }
+            hitPart[t].swap(h);
         });
         for (int t = 0; t < nT; ++t)
             for (auto& e : hitPart[t]) apply(e.first, e.second);
@@ -446,7 +503,8 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
         for (int k = 0; k < nBack[p]; ++k) s *= 0.5;
         return s;
     };
-    std::vector<int> active, moved, vc, back, prevOf(nP, -1);
+    std::vector<int> active, actCand, moved, vc, back, prevOf(nP, -1);
+    static const bool verify = std::getenv("PM_VERIFY") != nullptr;
     std::vector<Vec3> prev;
     // The pass can run on several threads with exactly the result of the sequential pass (see below); it is off by
     // default and switched on with the environment variable PM_PLANAR_PARALLEL=1: the dependency chains of the
@@ -457,7 +515,7 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
         const char* e = std::getenv("PM_PLANAR_PARALLEL");
         return e && *e && std::atoi(e) != 0;
     }();
-    struct PassScratch // working data of one visit (one per thread)
+    struct alignas(64) PassScratch // working data of one visit (one per thread; own cache lines: cnt is written every visit)
     {
         std::vector<pln::PlaneRef> pl;
         std::vector<double> wOld, wNew;
@@ -485,13 +543,13 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
         // the cells of a movable node are exactly the cells with a vertex list here (cvStart / cvList: the vertices
         // of every cell around a movable node), so the adjacency is that of the cells of the nodes
         buildTileScheduleCells(tiles, pm.pts, mov, nC, [&](int c, auto&& fn) {
-            for (int k = cvStart[c]; k < cvStart[c + 1]; ++k) fn(cvList[k]);
+            for (int64_t k = cvStart[c]; k < cvStart[c + 1]; ++k) fn(cvList[k]);
         });
         if (std::getenv("PM_VERIFY"))
         {
             TileSchedule t2;
             buildTileSchedule(t2, pm.pts, mov, [&](int p, auto&& fn) {
-                for (int i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i) fn(T.pcList[i]);
+                for (int64_t i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i) fn(T.pcList[i]);
             });
             if (t2.colour != tiles.colour || t2.tileOf != tiles.tileOf || t2.rank != tiles.rank)
                 throw std::runtime_error("internal error: planar tile schedule from the cells differs");
@@ -518,23 +576,104 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
         // only nodes with a face above the tolerance: no move where the neighbourhood is already within it
         ph(8);
         // (the nodes in ascending order: each block of nodes into its own list, the lists in block order)
-        active.clear();
+        // Incremental after the first sweep (R4, exact): between two sweeps W changes only on faces whose W differs
+        // from the reference copy W0 (taken at the start of the sweep; the faces evaluated by the sweep's updates,
+        // touchFl, are a superset of them), and 'frozen' is only ever set, on nodes of the sweep's active set.  A
+        // node outside the old active set and off every changed face keeps its (inactive) state, so the new set is
+        // the test applied to: the old set + the movable vertices of the changed faces (sorted, unique).  When that
+        // is not much smaller than the node range, the full scan.
+        bool incr = it > 0 && touchFl.size() < size_t(nP);
+        auto activeTest = [&](int p) {
+            if (fixed[p] || frozen[p]) return false;
+            for (int64_t i = T.pfStart[p]; i < T.pfStart[p + 1]; ++i)
+                if (pln::needsWork(W[T.pfList[i]], tol)) return true;
+            return false;
+        };
+        auto changedVerts = [&](int f) { // movable vertices of a face whose W changed in the last sweep (0: unchanged)
+            if (std::memcmp(&W[f], &W0[f], sizeof(double)) == 0) return 0;
+            int k = 0;
+            for (int v : pm.faces[f]) k += !fixed[v];
+            return k;
+        };
+        if (incr)
         {
+            // size of the candidate list first (it is built only when small: no large transient list)
+            const long nTf = long(touchFl.size());
+            long nCand = long(active.size());
+            {
+                ParScope ps(nTf, 5000);
+#pragma omp parallel for num_threads(ompThreadsFor(nTf, 5000)) schedule(static) reduction(+ : nCand)
+                for (long i = 0; i < nTf; ++i) nCand += changedVerts(touchFl[i]);
+            }
+            incr = nCand * 3 < long(nP); // (else the full scan is cheaper than the sort)
+        }
+        if (incr)
+        {
+            std::vector<int>& cand = actCand;
+            cand.assign(active.begin(), active.end()); // the old set (a copy only on this path: late sweeps, small sets)
+            const long nTf = long(touchFl.size());
+            const int nTa = ompThreadsFor(nTf, 5000);
+            if (int(actPart.size()) < nTa) actPart.resize(nTa);
+            {
+                ParScope ps(nTf, 5000);
+                forBlocks(nTf, nTa, [&](int t, long i0, long i1) {
+                    std::vector<int> l;
+                    l.swap(actPart[t]), l.clear();
+                    for (long i = i0; i < i1; ++i)
+                    {
+                        const int f = touchFl[i];
+                        if (std::memcmp(&W[f], &W0[f], sizeof(double)) == 0) continue;
+                        for (int v : pm.faces[f])
+                            if (!fixed[v]) l.push_back(v);
+                    }
+                    actPart[t].swap(l);
+                });
+            }
+            for (int t = 0; t < nTa; ++t) cand.insert(cand.end(), actPart[t].begin(), actPart[t].end());
+        }
+        active.clear();
+        if (incr)
+        {
+            std::vector<int>& cand = actCand;
+            {
+                ParScope ps(long(cand.size()), 50000);
+                parallelSort(cand);
+            }
+            cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+            const long nCd = long(cand.size());
+            const int nTc = ompThreadsFor(nCd, 5000);
+            if (int(actPart.size()) < nTc) actPart.resize(nTc);
+            {
+                ParScope ps(nCd, 5000);
+                forBlocks(nCd, nTc, [&](int t, long i0, long i1) {
+                    std::vector<int> l;
+                    l.swap(actPart[t]), l.clear();
+                    for (long i = i0; i < i1; ++i)
+                        if (activeTest(cand[i])) l.push_back(cand[i]);
+                    actPart[t].swap(l);
+                });
+            }
+            for (int t = 0; t < nTc; ++t) active.insert(active.end(), actPart[t].begin(), actPart[t].end());
+        }
+        if (!incr || verify)
+        {
+            // full scan (into 'active' itself, as before: its capacity and the block lists' are reused across sweeps)
+            std::vector<int> fullV;
+            std::vector<int>& full = incr ? fullV : active;
             const int nTa = ompThreadsFor(nP, 20000);
             if (int(actPart.size()) < nTa) actPart.resize(nTa);
-            ParScope ps(nP, 20000);
-            forBlocks(nP, nTa, [&](int t, long p0, long p1) {
-                auto& l = actPart[t];
-                l.clear();
-                for (long pl = p0; pl < p1; ++pl)
-                {
-                    const int p = int(pl);
-                    if (fixed[p] || frozen[p]) continue;
-                    for (int i = T.pfStart[p]; i < T.pfStart[p + 1]; ++i)
-                        if (pln::needsWork(W[T.pfList[i]], tol)) { l.push_back(p); break; }
-                }
-            });
-            for (int t = 0; t < nTa; ++t) active.insert(active.end(), actPart[t].begin(), actPart[t].end());
+            {
+                ParScope ps(nP, 20000);
+                forBlocks(nP, nTa, [&](int t, long p0, long p1) {
+                    std::vector<int> l; // local (no shared vector header written in the loop), capacity reused
+                    l.swap(actPart[t]), l.clear();
+                    for (long pl = p0; pl < p1; ++pl)
+                        if (activeTest(int(pl))) l.push_back(int(pl));
+                    actPart[t].swap(l);
+                });
+            }
+            for (int t = 0; t < nTa; ++t) full.insert(full.end(), actPart[t].begin(), actPart[t].end());
+            if (incr && full != active) throw std::runtime_error("internal error: planar point motion: incremental active set differs from the full scan");
         }
         if (active.empty()) break;
         ph(0);
@@ -564,7 +703,8 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
             const int p = active[a];
             const Vec3 x = pm.pts[p];
             prev[a] = x, prevOf[p] = a;
-            const int f0 = T.pfStart[p], nPf = T.pfStart[p + 1] - f0;
+            const int64_t f0 = T.pfStart[p];
+            const int nPf = int(T.pfStart[p + 1] - f0);
             auto &pl = sc.pl;
             auto &wOld = sc.wOld, &wNew = sc.wNew;
             auto& mNew = sc.mNew;
@@ -586,10 +726,10 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
                 if (!changed) { sc.cnt[2]++; return; }
             }
             double dmin = 1e300;
-            for (int i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i)
+            for (int64_t i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i)
             {
                 const int c = T.pcList[i];
-                for (int k = cvStart[c]; k < cvStart[c + 1]; ++k)
+                for (int64_t k = cvStart[c]; k < cvStart[c + 1]; ++k)
                 {
                     const int v = cvList[k];
                     if (v == p) continue;
@@ -686,7 +826,7 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
             for (int a = 0; a < nA; ++a)
             {
                 const int p = active[a], b = int(pred.size());
-                for (int i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i)
+                for (int64_t i = T.pcStart[p]; i < T.pcStart[p + 1]; ++i)
                 {
                     const int c = T.pcList[i];
                     if (lastOfCell[c] >= 0) pred.push_back(lastOfCell[c]);
@@ -694,19 +834,45 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
                 }
                 std::sort(pred.begin() + b, pred.end());
                 pred.erase(std::unique(pred.begin() + b, pred.end()), pred.end());
+                if (pred.size() > size_t(0x7fffffff)) throw std::length_error("sweep dependency list: more than 2^31 entries"); // (int CSR, v33.3 guard)
                 predStart[a + 1] = int(pred.size());
             }
             runOrdered(nA, predStart, pred, nT, [&](int a, int thread) { visit(a, a, passScratch[thread]); });
         }
         tick = tick0 + nA;
         ph(3);
-        for (int a = 0; a < nA; ++a)
         {
-            info.reason[0] += passRejects[a];
-            if (!passMoved[a]) continue;
-            const int p = active[a];
-            movedNow[p] = 1, moved.push_back(p);
-            if (!everMoved[p]) everMoved[p] = 1, startPt.push_back(p), startPos.push_back(prev[a]); // prev[a]: position before the first accepted move
+            // blocks of the visits (every node once in 'active'): the lists in block order = the serial loop's lists
+            // (counted per block, then written straight into the lists: no per-thread copies)
+            const int nTp = ompThreadsFor(nA, 20000);
+            std::vector<std::array<long, 3>> cnt(size_t(std::max(1, nTp)) + 1, std::array<long, 3>{0, 0, 0}); // rejects, moved, new start
+            ParScope ps(nA, 20000);
+            forBlocks(nA, nTp, [&](int t, long a0, long a1) {
+                std::array<long, 3> c{0, 0, 0};
+                for (long a = a0; a < a1; ++a)
+                {
+                    c[0] += passRejects[a];
+                    if (passMoved[a]) c[1]++, c[2] += !everMoved[active[a]];
+                }
+                cnt[size_t(t) + 1] = c;
+            });
+            for (int t = 0; t < nTp; ++t)
+                for (int k = 0; k < 3; ++k) cnt[size_t(t) + 1][k] += cnt[size_t(t)][k];
+            info.reason[0] += cnt[size_t(nTp)][0];
+            const size_t m0 = moved.size(), s0 = startPt.size();
+            moved.resize(m0 + size_t(cnt[size_t(nTp)][1]));
+            startPt.resize(s0 + size_t(cnt[size_t(nTp)][2])), startPos.resize(s0 + size_t(cnt[size_t(nTp)][2]));
+            forBlocks(nA, nTp, [&](int t, long a0, long a1) {
+                size_t im = m0 + size_t(cnt[size_t(t)][1]), is = s0 + size_t(cnt[size_t(t)][2]);
+                for (long al = a0; al < a1; ++al)
+                {
+                    const int a = int(al);
+                    if (!passMoved[a]) continue;
+                    const int p = active[a];
+                    movedNow[p] = 1, moved[im++] = p;
+                    if (!everMoved[p]) everMoved[p] = 1, startPt[is] = p, startPos[is] = prev[a], ++is; // prev[a]: position before the first accepted move
+                }
+            });
         }
         if (moved.empty()) break;
         const auto tB = std::chrono::steady_clock::now();
@@ -779,12 +945,27 @@ static long planarMove(PolyMesh& pm, const Config& cfg, const std::vector<char>&
             ph(5);
         }
         for (int v : moved) movedNow[v] = 0;
-        const long a2 = countAbove();
+        // faces above the tolerance (R4, exact): W changed only on faces evaluated by the sweep's updates (touchFl)
+        // and W0 holds every face's value at the start of the sweep, so the count changes by the difference there
+        long a2 = above;
+        {
+            const long nTf = long(touchFl.size());
+            long d = 0;
+            ParScope ps(nTf, 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(nTf, 20000)) schedule(static) reduction(+ : d)
+            for (long i = 0; i < nTf; ++i)
+            {
+                const int f = touchFl[i];
+                if (movable[f]) d += long(pln::needsWork(W[f], tol)) - long(pln::needsWork(W0[f], tol));
+            }
+            a2 += d;
+        }
+        if (verify && a2 != countAbove()) throw std::runtime_error("internal error: planar point motion: incremental count above the tolerance differs");
         ph(8);
         info.sweeps = it + 1;
         if (std::getenv("PM_DIAG"))
-            std::printf("    PM_DIAG planar sweep %d: active %d, moved %zu, faces above the tolerance %ld -> %ld; pass %.3fs, validation %.3fs (%d rounds)\n",
-                        it + 1, nA, moved.size(), above, a2, std::chrono::duration<double>(tB - tA).count(),
+            std::printf("    PM_DIAG planar sweep %d: active %d (%s), moved %zu, faces above the tolerance %ld -> %ld; pass %.3fs, validation %.3fs (%d rounds)\n",
+                        it + 1, nA, incr ? "incremental" : "full scan", moved.size(), above, a2, std::chrono::duration<double>(tB - tA).count(),
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - tB).count(), nRounds);
         if (diag)
         {
@@ -988,7 +1169,7 @@ struct SplitCheck
                 cS[c + 1] = k;
             }
         }
-        for (int c = 0; c < nC; ++c) cS[c + 1] += cS[c];
+        pmir::rowStartsPrefix(cS, nC); // v33.4: more than 2^31 - 1 cell -> slot entries: error, no wrap
         cL.resize(size_t(cS[nC]));
         ParScope ps(nC, 20000);
 #pragma omp parallel for num_threads(nT) schedule(static)
@@ -1046,12 +1227,28 @@ struct SplitCheck
         }
         // faces whose cut was taken back (the only change: a cut never changes, it is only undone)
         std::vector<int> back;
-        for (int f = 0; f < nF0; ++f)
-            if (nNew[f] != prevNew[f])
+        {
+            // blocks of faces, the lists in block order (ascending)
+            const int nTb = ompThreadsFor(nF0, 20000);
+            std::vector<std::vector<int>> part(std::max(1, nTb));
+            std::vector<char> err(std::max(1, nTb), 0);
             {
-                if (nNew[f] != 1 || prevNew[f] < 2) throw std::logic_error("planar split: a cut changed between rounds");
-                back.push_back(f);
+                ParScope ps(nF0, 20000);
+                forBlocks(nF0, nTb, [&](int t, long f0, long f1) {
+                    std::vector<int> loc;
+                    for (long f = f0; f < f1; ++f)
+                        if (nNew[f] != prevNew[f])
+                        {
+                            if (nNew[f] != 1 || prevNew[f] < 2) err[t] = 1;
+                            loc.push_back(int(f));
+                        }
+                    part[t].swap(loc);
+                });
             }
+            for (char e : err)
+                if (e) throw std::logic_error("planar split: a cut changed between rounds");
+            for (auto& v : part) back.insert(back.end(), v.begin(), v.end());
+        }
         prevNew = nNew;
         if (back.empty()) return;
         buildRows(nNew, false);
@@ -1196,7 +1393,11 @@ static bool sameQuality(const Quality& a, const Quality& b)
 // quality are taken over and the tracker is released (the meshes built here have another topology).
 static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, const Config& cfg, double tol, double minAreaFrac, bool keepLimits, double oqThr,
                         Quality& q, PlanarInfo& info, const std::vector<int>* cellLayer, const std::vector<int>* cellColumn,
-                        std::unique_ptr<QualityTracker>* live = nullptr, std::vector<double>* Win = nullptr)
+                        std::unique_ptr<QualityTracker>* live = nullptr, std::vector<double>* Win = nullptr,
+                        std::vector<double>* flIn = nullptr, std::vector<double>* anIn = nullptr, PlanarCount* after = nullptr, bool* afterSet = nullptr)
+// flIn / anIn (optional, with Win): flatness ratio / fan-normal angle of every face as planarCount gives them; with
+// them 'after' gets planarCount(result) (the counts, worst, flatness, angle; *afterSet = true) without measuring the
+// faces that were not cut again (released here, like Win)
 {
     ScopedTimer timer_("planar faces: splitting");
     ScopedTimer tPrep("planar split: preparation");
@@ -1209,10 +1410,11 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
         {
             ParScope ps(n, minPer);
             forBlocks(n, nTh, [&](int t, long i0, long i1) {
-                auto& h = hitPart[t];
-                h.clear();
+                std::vector<int> h; // local (no shared vector header written in the loop), capacity reused
+                h.swap(hitPart[t]), h.clear();
                 for (long i = i0; i < i1; ++i)
                     if (hit(int(i))) h.push_back(int(i));
+                hitPart[t].swap(h);
             });
         }
         for (int t = 0; t < nTh; ++t)
@@ -1233,12 +1435,16 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
                 partner[A.start + i] = B.start + i, partner[B.start + i] = A.start + i, isB[B.start + i] = 1;
     }
     std::vector<int> todo; // faces to cut (of a periodic pair: the A side decides for both)
-    for (int f = 0; f < nF; ++f)
-    {
-        if (pm.faces[f].size() <= 3 || isB[f]) continue;
-        if (pln::needsWork(W[f], tol) || (partner[f] >= 0 && pln::needsWork(W[partner[f]], tol))) todo.push_back(f);
-    }
-    std::vector<double>().swap(W); // (memory)
+    hitsAscending(nF, 20000, [&](int f) {
+        if (pm.faces[f].size() <= 3 || isB[f]) return false;
+        return pln::needsWork(W[f], tol) || (partner[f] >= 0 && pln::needsWork(W[partner[f]], tol));
+    }, [&](int f) { todo.push_back(f); });
+    // per-face flatness / angle of the caller (planarCount of this mesh): the counts after the cuts are taken from them
+    // for the faces that stay as they are (below), only the pieces are measured
+    const bool countAfter = after && flIn && anIn && int(flIn->size()) == nF && int(anIn->size()) == nF && int(W.size()) == nF;
+    std::vector<double> flF, anF;
+    if (countAfter) flF.swap(*flIn), anF.swap(*anIn);
+    auto releaseW = [&]() { std::vector<double>().swap(W), std::vector<double>().swap(flF), std::vector<double>().swap(anF); };
     // faces with a poor decomposition tet are candidates too (cfg.planarTetSplit): they need the tracker's flags
     if (todo.empty() && !(cfg.planarTetSplit && live && *live)) return 0;
     // 'pm' is the mesh being cut ('orig'); it is replaced at the very end.  Its points are lent to the mesh with the
@@ -1254,6 +1460,11 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
     std::vector<Vec3> cC;
     std::vector<unsigned char> ffOrig; // flags of the uncut faces (decomposition tet)
     std::vector<double> oqCell; // a piece may not take a cell below the threshold
+    // Point -> faces of 'orig' (CSR, ascending faces): the diagonal rule below.  Taken over from the tracker (its
+    // lists of this mesh: the rows a counting pass over the faces gives) instead of two serial passes over every face
+    // vertex; released after the cuts of the first round (the only user).
+    std::vector<int64_t> dgS;
+    std::vector<int> dgL;
     if (live && *live)
     {
         // the tracker's data of the mesh as it is now: the values a new tracker / orthogonalQuality(orig) would give
@@ -1262,6 +1473,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
         T.setLimits(cfg.maxNonOrtho, cfg.maxSkewness);
         oqCell = T.orthoCells();
         cC.swap(T.cC), ffOrig.swap(T.ff);
+        dgS.swap(T.pfStart), dgL.swap(T.pfList);
         live->reset();
     }
     else
@@ -1269,6 +1481,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
         {
             QualityTracker T(orig, cfg.maxNonOrtho, cfg.maxSkewness);
             cC.swap(T.cC), ffOrig.swap(T.ff);
+            dgS.swap(T.pfStart), dgL.swap(T.pfList);
         }
         oqCell = orthogonalQuality(orig).cell;
     }
@@ -1281,19 +1494,51 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
     if (cfg.planarTetSplit)
     {
         const size_t n0 = todo.size();
-        for (int f = 0; f < nF; ++f)
-            if ((ffOrig[f] & QualityTracker::FTET) && orig.faces[f].size() > 3 && partner[f] < 0 && !isB[f])
-            {
-                tetTarget[f] = 1, info.tetTargets++;
-                if (!std::binary_search(todo.begin(), todo.begin() + long(n0), f)) todo.push_back(f);
-            }
+        hitsAscending(nF, 20000, [&](int f) { return (ffOrig[f] & QualityTracker::FTET) && orig.faces[f].size() > 3 && partner[f] < 0 && !isB[f]; },
+                      [&](int f) {
+                          tetTarget[f] = 1, info.tetTargets++;
+                          if (!std::binary_search(todo.begin(), todo.begin() + long(n0), f)) todo.push_back(f);
+                      });
         std::sort(todo.begin(), todo.end());
     }
     if (todo.empty())
     {
+        releaseW();
         q = checkQuality(orig, cfg.maxNonOrtho, cfg.maxSkewness);
         return 0;
     }
+    // Counts after the cuts (R3): only the faces of 'todo' and their periodic partners can be cut.  Every other face
+    // stays as it is (same vertices, same points), so its share of planarCount(result) is that of the caller's
+    // values, taken now; the values of the candidates are kept (they may stay uncut), the pieces are measured in the
+    // bookkeeping.  (A face outside the candidates is never above the tolerance: a non-B face above it is in todo, a
+    // B face above it makes its A face a todo face.)
+    PlanarCount cntRest;
+    std::vector<std::array<double, 3>> candVal; // W, flatness, angle of todo[t] (2t) and of its partner (2t + 1)
+    if (countAfter)
+    {
+        std::vector<char> isCand(nF, 0);
+        const int nTd = int(todo.size());
+        candVal.resize(2 * size_t(nTd));
+        for (int t = 0; t < nTd; ++t)
+        {
+            const int f = todo[t], g = partner[f];
+            isCand[f] = 1, candVal[2 * t] = {W[f], flF[f], anF[f]};
+            if (g >= 0) isCand[g] = 1, candVal[2 * t + 1] = {W[g], flF[g], anF[g]};
+        }
+        const int nTb = ompThreadsFor(nF, 20000);
+        std::vector<PlanarCount> part(std::max(1, nTb));
+        {
+            ParScope ps(nF, 20000);
+            forBlocks(nF, nTb, [&](int b, long f0, long f1) {
+                PlanarCount c;
+                for (long f = f0; f < f1; ++f)
+                    if (!isCand[f]) planarCountAdd(c, W[f], flF[f], anF[f], tol);
+                part[b] = c;
+            });
+        }
+        for (const PlanarCount& P : part) planarCountMerge(cntRest, P);
+    }
+    releaseW();
     const int nT = int(todo.size());
     std::vector<std::vector<pln::Piece>> chosen(nT);
     std::vector<pln::CutStats> cst(nT);
@@ -1304,29 +1549,10 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
     // whose vertices all lie on h - OpenFOAM checkMesh -allTopology: "duplicate (not baffle) faces" and "faces with
     // non-consecutive shared points" (the rest of f shares a and b, not consecutive, with h).  Measured on the
     // swirler: 31 such pieces (r ~ 22 mm, the outer radius of the swirler, and r ~ 7 - 11 mm), all from PLANAR.
-    // Point -> faces of 'orig' for the points of the faces that may be cut (CSR; empty rows elsewhere).
-    std::vector<int> dgS, dgL;
-    {
-        std::vector<char> mk(orig.pts.size(), 0);
-        for (int f : todo)
-        {
-            for (int v : orig.faces[f]) mk[v] = 1;
-            if (partner[f] >= 0)
-                for (int v : orig.faces[partner[f]]) mk[v] = 1;
-        }
-        dgS.assign(orig.pts.size() + 1, 0);
-        for (int f = 0; f < nF; ++f)
-            for (int v : orig.faces[f])
-                if (mk[v]) dgS[size_t(v) + 1]++;
-        for (size_t v = 0; v < orig.pts.size(); ++v) dgS[v + 1] += dgS[v];
-        dgL.resize(size_t(dgS.back()));
-        std::vector<int> fill(dgS.begin(), dgS.end() - 1);
-        for (int f = 0; f < nF; ++f)
-            for (int v : orig.faces[f])
-                if (mk[v]) dgL[size_t(fill[v]++)] = f;
-    }
+    // Point -> faces of 'orig': dgS / dgL above (every row; only the rows of the vertices of the faces that may be
+    // cut are read).
     auto diagShared = [&](int f, int a, int b) { // another face than f has both a and b
-        for (int i = dgS[a]; i < dgS[a + 1]; ++i)
+        for (int64_t i = dgS[a]; i < dgS[a + 1]; ++i)
         {
             const int h = dgL[i];
             if (h == f) continue;
@@ -1567,6 +1793,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
         }
         }
         tCut.done();
+        if (round == 0) std::vector<int64_t>().swap(dgS), std::vector<int>().swap(dgL); // (memory: the cuts of later rounds are kept)
         // the mesh with the pieces in place of the faces
         ScopedTimer tMesh("planar split: mesh with the pieces");
         std::vector<int> slot(nF, -1);
@@ -1584,7 +1811,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
             // In face order: the face itself (copied: 'orig' keeps its faces for the next round) or its pieces.  The
             // number of new faces / vertices of every face first, their offsets (exclusive sums in blocks), then
             // every face writes its own entries (in parallel; the same lists as appending face by face).
-            std::vector<int> nodeStart(size_t(nF), 0); // (int: the total is checked below)
+            std::vector<int64_t> nodeStart(size_t(nF), 0); // 64-bit face offsets (v33.3)
             const int nTb = ompThreadsFor(nF, 20000);
             std::vector<int64_t> blkF(nTb + 1, 0), blkN(nTb + 1, 0);
             {
@@ -1603,7 +1830,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
                         nNew[f] = int(chosen[t].size());
                         for (const pln::Piece& pc : chosen[t]) nn += int(pc.size());
                     }
-                    firstNew[f] = int(sf), nodeStart[f] = int(std::min<int64_t>(sn, 0x7fffffff)); // offsets inside the block for now
+                    firstNew[f] = int(sf), nodeStart[f] = sn; // offsets inside the block for now
                     sf += nNew[f], sn += nn;
                 }
                 blkF[b + 1] = sf, blkN[b + 1] = sn;
@@ -1611,17 +1838,17 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
             }
             for (int b = 0; b < nTb; ++b) blkF[b + 1] += blkF[b], blkN[b + 1] += blkN[b];
             const int64_t nTot = blkF[nTb], nNodes = blkN[nTb];
-            if (nNodes > int64_t(0x7fffffff)) throw std::length_error("FaceList: more than 2^31 face vertices in one list");
             int64_t nTotI = 0;
             {
             ParScope ps(nF, 20000);
             forBlocks(nF, nTb, [&](int b, long f0, long f1) {
-                for (long fl_ = f0; fl_ < f1; ++fl_) firstNew[fl_] += int(blkF[b]), nodeStart[fl_] += int(blkN[b]);
+                for (long fl_ = f0; fl_ < f1; ++fl_) firstNew[fl_] += int(blkF[b]), nodeStart[fl_] += blkN[b];
             });
             }
             nTotI = nI > 0 ? int64_t(firstNew[nI - 1]) + nNew[nI - 1] : 0;
-            std::vector<int> fStart(static_cast<size_t>(nTot) + 1), fNodes(static_cast<size_t>(nNodes));
-            fStart[size_t(nTot)] = int(nNodes);
+            std::vector<int64_t> fStart(static_cast<size_t>(nTot) + 1);
+            std::vector<int> fNodes(static_cast<size_t>(nNodes));
+            fStart[size_t(nTot)] = nNodes;
             m.owner.resize(size_t(nTot)), m.neigh.resize(size_t(nTotI));
             {
                 ParScope ps(nF, 20000);
@@ -1637,7 +1864,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
                     int64_t at = nodeStart[f];
                     if (t < 0)
                     {
-                        fStart[g] = int(at);
+                        fStart[g] = at;
                         std::copy(fv.begin(), fv.end(), fNodes.begin() + at);
                         m.owner[g] = orig.owner[f];
                         if (f < nI) m.neigh[g] = orig.neigh[f];
@@ -1646,7 +1873,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
                     const std::vector<pln::Piece> pcs = mirror ? pln::mirrorPieces(chosen[t], int(fv.size())) : chosen[t];
                     for (const pln::Piece& pc : pcs)
                     {
-                        fStart[g] = int(at);
+                        fStart[g] = at;
                         for (size_t i = 0; i < pc.size(); ++i) fNodes[at + i] = fv[pc[i]];
                         at += int64_t(pc.size());
                         m.owner[g] = orig.owner[f];
@@ -1662,9 +1889,12 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
             int startF = int(m.neigh.size());
             for (size_t p = 0; p < m.patches.size(); ++p)
             {
-                int sz = 0;
-                for (int f = orig.patches[p].start; f < orig.patches[p].start + orig.patches[p].size; ++f) sz += nNew[f];
-                m.patches[p].start = startF, m.patches[p].size = sz, startF += sz;
+                const int b = orig.patches[p].start, n = orig.patches[p].size;
+                long sz = 0; // integer sum: any grouping
+                ParScope ps(n, 50000);
+#pragma omp parallel for num_threads(ompThreadsFor(n, 50000)) schedule(static) reduction(+ : sz)
+                for (int f = b; f < b + n; ++f) sz += nNew[f];
+                m.patches[p].start = startF, m.patches[p].size = int(sz), startF += int(sz);
             }
         }
         m.pts = std::move(pm.pts); // lent as well (the cuts of this round are made)
@@ -1798,15 +2028,30 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
             };
             std::vector<Entry> keys;
             std::vector<char> pieceMin(cm.pts.size(), 0), isPiece(cm.faces.size(), 0);
-            for (int f = 0; f < nF; ++f)
-                if (nNew[f] > 1)
-                    for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g)
-                    {
-                        isPiece[g] = 1;
-                        if (cm.faces[g].size() > 4) continue;
-                        keys.push_back({keyOf(g), g, f});
-                        pieceMin[keys.back().k[0]] = 1;
-                    }
+            {
+                // the cut faces in blocks (every piece written by its own face; the keys in block order = face order)
+                const int nTb = ompThreadsFor(nF, 20000);
+                std::vector<std::vector<Entry>> kp(std::max(1, nTb));
+                {
+                    ParScope ps(nF, 20000);
+                    forBlocks(nF, nTb, [&](int b, long f0, long f1) {
+                        std::vector<Entry> loc;
+                        for (long fl_ = f0; fl_ < f1; ++fl_)
+                        {
+                            const int f = int(fl_);
+                            if (nNew[f] <= 1) continue;
+                            for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g)
+                            {
+                                isPiece[g] = 1;
+                                if (cm.faces[g].size() <= 4) loc.push_back({keyOf(g), g, f});
+                            }
+                        }
+                        kp[b].swap(loc);
+                    });
+                }
+                for (auto& v : kp) keys.insert(keys.end(), v.begin(), v.end());
+                for (const Entry& e : keys) pieceMin[e.k[0]] = 1;
+            }
             std::vector<Key> pieceKeys(keys.size());
             for (size_t i = 0; i < keys.size(); ++i) pieceKeys[i] = keys[i].k;
             std::sort(pieceKeys.begin(), pieceKeys.end());
@@ -1837,63 +2082,101 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
         if (!nUndo || round == 7)
         {
             ScopedTimer tBook("planar split: bookkeeping");
-            // bookkeeping of the kept round
+            // bookkeeping of the kept round: blocks of faces in parallel, integer counts / maxima added and the
+            // lists concatenated in block order (the serial loops' results)
             info.splitFaces = info.addedFaces = info.triangulated = info.pieces = info.maxPieces = info.splitPeriodicPairs = 0;
             info.cuts = info.deeperCuts = info.relaxedArea = info.unresolved = info.keptForLimits = 0;
             for (int k = 0; k < 5; ++k) info.kindSplit[k] = info.kindAdded[k] = 0;
             for (int t = 0; t < nT; ++t)
                 info.cuts += cst[t].cuts, info.deeperCuts += cst[t].deeper, info.relaxedArea += cst[t].relaxedArea, info.unresolved += cst[t].unresolved, info.keptForLimits += cst[t].limitBroken;
-            for (int f = 0; f < nF; ++f)
-            {
-                if (nNew[f] <= 1) continue;
-                const int k = planarKind(orig, f, cellLayer, cellColumn);
-                info.splitFaces++, info.addedFaces += nNew[f] - 1, info.pieces += nNew[f], info.kindSplit[k]++, info.kindAdded[k] += nNew[f] - 1;
-                info.maxPieces = std::max<long>(info.maxPieces, nNew[f]);
-                info.triangulated += nNew[f] == int(orig.faces[f].size()) - 2;
-                info.splitPeriodicPairs += isB[f];
-            }
             info.qualityOver = 0;
             for (int k = 0; k < 5; ++k) info.kindLeft[k] = 0;
+            info.tetCut = 0;
+            info.pieceKey.clear(), info.pieceGroup.clear();
+            // t of every candidate face (todo[t] or its partner), for the kept values (countAfter)
+            auto candOf = [&](int f, int& t) {
+                t = slot[f];
+                if (t >= 0) return 0;
+                if (isB[f] && slot[partner[f]] >= 0) { t = slot[partner[f]]; return 1; }
+                return -1;
+            };
+            struct Book
             {
-                // integer counts: blocks of faces in parallel, then added
-                const int nTb = ompThreadsFor(nF, 5000);
-                std::vector<std::array<long, 6>> part(nTb);
-                {
+                long split = 0, added = 0, tri = 0, pieces = 0, maxP = 0, perPairs = 0, tetCut = 0, qOver = 0;
+                long kindSplit[5] = {0, 0, 0, 0, 0}, kindAdded[5] = {0, 0, 0, 0, 0}, kindLeft[5] = {0, 0, 0, 0, 0};
+                PlanarCount cnt;
+                std::vector<std::vector<int>> keys;
+                std::vector<int> grp;
+            };
+            const int nTb = ompThreadsFor(nF, 5000);
+            std::vector<Book> part(std::max(1, nTb));
+            {
                 ParScope ps(nF, 5000);
                 forBlocks(nF, nTb, [&](int b, long f0, long f1) {
                     std::vector<pln::V> buf;
-                    auto& P = part[b];
-                    P.fill(0);
+                    Book B;
                     for (long fl_ = f0; fl_ < f1; ++fl_)
                     {
                         const int f = int(fl_);
                         const int k = planarKind(orig, f, cellLayer, cellColumn);
+                        for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g) B.qOver += qm.badFace[g] != 0;
+                        if (nNew[f] <= 1)
+                        {
+                            // the face as it was: its warp of the caller's planarCount (R3; not measured again).  A face
+                            // that cannot be cut is within the tolerance (see cntRest above).
+                            int t;
+                            const int side = countAfter ? candOf(f, t) : -1;
+                            bool left = false;
+                            if (side >= 0)
+                            {
+                                const auto& v = candVal[2 * size_t(t) + size_t(side)];
+                                left = best.faces[firstNew[f]].size() > 3 && pln::needsWork(v[0], tol);
+                                planarCountAdd(B.cnt, v[0], v[1], v[2], tol);
+                            }
+                            else if (!countAfter)
+                                left = best.faces[firstNew[f]].size() > 3 && pln::needsWork(planarFaceMeasure(best, firstNew[f], buf).W, tol);
+                            B.kindLeft[k] += left;
+                            continue;
+                        }
+                        B.split++, B.added += nNew[f] - 1, B.pieces += nNew[f], B.kindSplit[k]++, B.kindAdded[k] += nNew[f] - 1;
+                        B.maxP = std::max<long>(B.maxP, nNew[f]);
+                        B.tri += nNew[f] == int(orig.faces[f].size()) - 2;
+                        B.perPairs += isB[f];
+                        B.tetCut += tetTarget[f] != 0;
                         bool left = false;
-                        for (int g = firstNew[f]; g < firstNew[f] + nNew[f] && !left; ++g)
-                            left = best.faces[g].size() > 3 && pln::needsWork(planarFaceMeasure(best, g, buf).W, tol);
-                        P[k] += left;
-                        for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g) P[5] += qm.badFace[g] != 0;
+                        for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g)
+                        {
+                            // pieces: measured (planarCount's operations: triangles 0 / 1 / 0, the others in full)
+                            double w = 0, fl = 1, an = 0;
+                            if (best.faces[g].size() > 3)
+                            {
+                                const pln::Measure m = planarFaceMeasure(best, g, buf, countAfter);
+                                w = m.W, fl = m.flat, an = m.angleDeg;
+                                left = left || pln::needsWork(w, tol);
+                            }
+                            if (countAfter) planarCountAdd(B.cnt, w, fl, an, tol);
+                            std::vector<int> key = best.faces[g];
+                            std::sort(key.begin(), key.end());
+                            B.keys.push_back(std::move(key)), B.grp.push_back(f);
+                        }
+                        B.kindLeft[k] += left;
                     }
+                    part[b] = std::move(B);
                 });
-                }
-                for (auto& P : part)
-                {
-                    for (int k = 0; k < 5; ++k) info.kindLeft[k] += P[k];
-                    info.qualityOver += P[5];
-                }
+            }
+            PlanarCount cntAfter = cntRest;
+            for (Book& B : part)
+            {
+                info.splitFaces += B.split, info.addedFaces += B.added, info.pieces += B.pieces, info.triangulated += B.tri;
+                info.maxPieces = std::max(info.maxPieces, B.maxP), info.splitPeriodicPairs += B.perPairs, info.tetCut += B.tetCut;
+                info.qualityOver += B.qOver;
+                for (int k = 0; k < 5; ++k) info.kindSplit[k] += B.kindSplit[k], info.kindAdded[k] += B.kindAdded[k], info.kindLeft[k] += B.kindLeft[k];
+                planarCountMerge(cntAfter, B.cnt);
+                for (auto& key : B.keys) info.pieceKey.push_back(std::move(key));
+                info.pieceGroup.insert(info.pieceGroup.end(), B.grp.begin(), B.grp.end());
             }
             info.splitRounds = round + 1;
-            info.tetCut = 0;
-            for (int f = 0; f < nF; ++f) info.tetCut += tetTarget[f] && nNew[f] > 1;
-            info.pieceKey.clear(), info.pieceGroup.clear();
-            for (int f = 0; f < nF; ++f)
-                if (nNew[f] > 1)
-                    for (int g = firstNew[f]; g < firstNew[f] + nNew[f]; ++g)
-                    {
-                        std::vector<int> key = best.faces[g];
-                        std::sort(key.begin(), key.end());
-                        info.pieceKey.push_back(std::move(key)), info.pieceGroup.push_back(f);
-                    }
+            if (countAfter) *after = cntAfter, *afterSet = true;
         }
         if (!nUndo) break;
         if (round < 7)
@@ -1915,13 +2198,16 @@ static void planarDump(const char* file, const PolyMesh& pm, const std::vector<P
                        const std::vector<int>* cellLayer, const std::vector<int>* cellColumn)
 {
     if (!links.empty()) { std::printf("    PM_PLANAR_DUMP: periodic links are not supported, nothing written\n"); return; }
+    if (pm.faces.nodeCount() > size_t(0x7fffffff)) { std::printf("    PM_PLANAR_DUMP: more than 2^31 face vertices, nothing written\n"); return; }
     std::FILE* f = std::fopen(file, "wb");
     if (!f) return;
     auto wi = [&](int64_t v) { std::fwrite(&v, sizeof v, 1, f); };
     auto wv = [&](const auto& v) { wi(int64_t(v.size())); if (!v.empty()) std::fwrite(v.data(), sizeof(v[0]), v.size(), f); };
     auto ws = [&](const std::string& s) { wi(int64_t(s.size())); std::fwrite(s.data(), 1, s.size(), f); };
     wi(0x504c414e44554d50LL); // "PLANDUMP"
-    wv(pm.pts), wv(pm.faces.starts()), wv(pm.faces.nodes()), wv(pm.owner), wv(pm.neigh), wi(pm.nCells);
+    // face starts as 32-bit ints (the dump format of tools/planar_bench.cpp; refused beyond 2^31 face vertices)
+    const std::vector<int> st32(pm.faces.starts().begin(), pm.faces.starts().end());
+    wv(pm.pts), wv(st32), wv(pm.faces.nodes()), wv(pm.owner), wv(pm.neigh), wi(pm.nCells);
     wi(int64_t(pm.patches.size()));
     for (const Patch& p : pm.patches) ws(p.name), ws(p.type), wi(p.start), wi(p.size), wi(p.partner), wi(p.link), wi(p.isMaster);
     wv(fixedPts);
@@ -1952,17 +2238,31 @@ static void planarFaces(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
     if (sweeps > 0 && c0.above > 0) planarMove(pm, cfg, fixedPts, tol, sweeps, oqThr, q, info, live ? live->get() : nullptr, &W);
     std::vector<double>().swap(W); // (memory)
     info.secMove = std::chrono::duration<double>(clk::now() - t0).count();
-    const PlanarCount c1 = planarCount(pm, tol, W, cellLayer, cellColumn);
+    std::vector<double> fl1, an1; // per-face flatness / angle of c1: handed to the cuts (counts after them, R3)
+    const PlanarCount c1 = planarCount(pm, tol, W, cellLayer, cellColumn, true, split ? &fl1 : nullptr, split ? &an1 : nullptr);
     info.flatMove = c1.flat, info.flatBelow08Move = c1.flatBelow08;
     info.aboveMove = c1.above, info.worstMove = c1.worst, info.byMotion = c0.above - c1.above;
     for (int k = 0; k < 5; ++k) info.kindAboveMove[k] = c1.kindAbove[k];
     // W: the warp of the mesh the cuts start from, handed to planarSplit (not measured again)
     t0 = clk::now();
-    if (split && c1.above > 0) planarSplit(pm, links, cfg, tol, minAreaFrac, keepLimits, oqThr, q, info, cellLayer, cellColumn, live, &W);
-    std::vector<double>().swap(W); // (memory)
+    // counts of the result: without cuts the mesh is the one c1 measured (c1's whole-mesh counts are planarCount's
+    // without the layer split); with cuts planarSplit gives them from c1's values and the measured pieces (R3)
+    PlanarCount c2 = c1;
+    bool c2Set = false;
+    if (split && c1.above > 0)
+        planarSplit(pm, links, cfg, tol, minAreaFrac, keepLimits, oqThr, q, info, cellLayer, cellColumn, live, &W, &fl1, &an1, &c2, &c2Set);
+    std::vector<double>().swap(W), std::vector<double>().swap(fl1), std::vector<double>().swap(an1); // (memory)
     if (live) live->reset(); // the topology may have changed
     info.secSplit = std::chrono::duration<double>(clk::now() - t0).count();
-    const PlanarCount c2 = planarCount(pm, tol, W);
+    if (split && c1.above > 0 && !c2Set) c2 = planarCount(pm, tol, W); // (cuts made without the caller's values: measured)
+    if (std::getenv("PM_VERIFY"))
+    {
+        const PlanarCount cv = planarCount(pm, tol, W);
+        auto eqd = [](double x, double y) { return std::memcmp(&x, &y, sizeof x) == 0; };
+        if (cv.above != c2.above || cv.flatBelow08 != c2.flatBelow08 || !eqd(cv.worst, c2.worst) || !eqd(cv.flat, c2.flat) || !eqd(cv.angle, c2.angle))
+            throw std::runtime_error("internal error: planar counts after the cuts differ from planarCount()");
+        std::vector<double>().swap(W);
+    }
     info.faces1 = long(pm.faces.size()), info.above1 = c2.above, info.worst1 = c2.worst, info.flat1 = c2.flat, info.angle1 = c2.angle;
     info.flatBelow08_1 = c2.flatBelow08;
 }
@@ -1973,25 +2273,34 @@ static void planarFaces(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
 // pieces of a face as one face again (tools/bl_olcum.py).
 static std::vector<std::pair<int, int>> planarPieceRuns(const PolyMesh& pm, const PlanarInfo& info)
 {
-    std::map<std::vector<int>, int> grp;
-    for (size_t i = 0; i < info.pieceKey.size(); ++i) grp[info.pieceKey[i]] = info.pieceGroup[i];
     std::vector<std::pair<int, int>> runs;
-    if (grp.empty()) return runs;
-    // group of every face: the sorted vertex list is looked up in grp; a hash of the sorted list (binary search in the sorted
-    // hashes of the keys) rejects almost every face first, and the faces are independent, so this runs in parallel
+    const size_t nK = info.pieceKey.size();
+    if (nK == 0) return runs;
+    // group of every face: its sorted vertex list looked up among the keys of the pieces.  The keys are hashed and
+    // sorted by (hash, index) in parallel (no ordered map of vectors: serial and one heap block per entry); among
+    // equal keys the last one counts (what the map assignment in key order gave).  The faces are independent, so
+    // they are looked up in parallel.
     auto hashKey = [](const int* a, size_t n) {
         uint64_t h = 1469598103934665603ULL ^ uint64_t(n);
         for (size_t i = 0; i < n; ++i) h = (h ^ uint64_t(uint32_t(a[i]))) * 1099511628211ULL, h ^= h >> 29;
         return h;
     };
-    std::vector<uint64_t> hs;
-    hs.reserve(grp.size());
-    for (const auto& kv : grp) hs.push_back(hashKey(kv.first.data(), kv.first.size()));
-    std::sort(hs.begin(), hs.end());
+    std::vector<std::pair<uint64_t, int>> hs(nK);
+    {
+        ParScope ps(long(nK), 20000);
+#pragma omp parallel for num_threads(ompThreadsFor(long(nK), 20000)) schedule(static)
+        for (long i = 0; i < long(nK); ++i) hs[size_t(i)] = {hashKey(info.pieceKey[size_t(i)].data(), info.pieceKey[size_t(i)].size()), int(i)};
+    }
+    {
+        ParScope ps(long(nK), 50000);
+        parallelSort(hs); // unique pairs
+    }
     const int nF = int(pm.faces.size());
     std::vector<int> gOf(size_t(nF), -1);
     const int nT = ompThreadsFor(nF, 20000);
     (void)nT;
+    {
+    ParScope ps(nF, 20000);
 #pragma omp parallel num_threads(nT)
     {
         std::vector<int> key;
@@ -2001,10 +2310,14 @@ static std::vector<std::pair<int, int>> planarPieceRuns(const PolyMesh& pm, cons
             const FaceView fv = pm.faces[f];
             key.assign(fv.begin(), fv.end());
             std::sort(key.begin(), key.end());
-            if (!std::binary_search(hs.begin(), hs.end(), hashKey(key.data(), key.size()))) continue;
-            const auto it = grp.find(key);
-            if (it != grp.end()) gOf[size_t(f)] = it->second;
+            const uint64_t h = hashKey(key.data(), key.size());
+            auto it = std::lower_bound(hs.begin(), hs.end(), std::pair<uint64_t, int>(h, -1));
+            int found = -1;
+            for (; it != hs.end() && it->first == h; ++it)
+                if (info.pieceKey[size_t(it->second)] == key) found = it->second; // ascending index: the last equal key wins
+            if (found >= 0) gOf[size_t(f)] = info.pieceGroup[size_t(found)];
         }
+    }
     }
     int prev = -1;
     for (int f = 0; f < nF; ++f)

@@ -76,13 +76,15 @@ struct DualFaceLoan
     pmd::Work& W;
     DualFaceLoan(PolyMesh& m, pmd::Work& w) : pm(m), W(w)
     {
-        std::vector<int> st, nd;
+        std::vector<int64_t> st;
+        std::vector<int> nd;
         pm.faces.take(st, nd);
         W.faces.adopt(st, nd); // the flat arrays move over (no copy)
     }
     ~DualFaceLoan()
     {
-        std::vector<int> st, nd;
+        std::vector<int64_t> st;
+        std::vector<int> nd;
         W.faces.surrender(st, nd); // positions only changed: the same arrays come back
         pm.faces.give(st, nd);
     }
@@ -784,7 +786,7 @@ static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId
 {
     const long nF = long(W.faces.size());
     const int nT = ompThreadsFor(nF, 50000), nB = std::max(1, nT);
-    // 64-bit sums: the face-vertex total is checked against 2^31 below (long is 32 bits on Windows)
+    // 64-bit sums (long is 32 bits on Windows); 64-bit face offsets (v33.3)
     std::vector<int64_t> nFb(size_t(nB) + 1, 0), nNb(size_t(nB) + 1, 0), nIb(size_t(nB) + 1, 0);
     ParScope ps(nF, 50000);
     forBlocks(nF, nT, [&](int t, long f0, long f1) {
@@ -795,13 +797,12 @@ static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId
     });
     for (int t = 0; t < nB; ++t) nFb[t + 1] += nFb[t], nNb[t + 1] += nNb[t], nIb[t + 1] += nIb[t];
     const long nAll = long(nFb[nB]), nIn = long(nIb[nB]);
-    if (nNb[nB] > int64_t(0x7fffffff)) throw std::length_error("FaceList: more than 2^31 face vertices in one list");
     PolyMesh out;
     out.pts = std::move(pts);
     out.nCells = pm.nCells;
     out.patches = pm.patches;
     for (auto& p : out.patches) p.start = p.size = 0;
-    std::vector<int> start(size_t(nAll) + 1, 0);
+    std::vector<int64_t> start(size_t(nAll) + 1, 0);
     std::vector<int> nodes(static_cast<size_t>(nNb[nB]));
     out.owner.resize(size_t(nAll)), out.neigh.resize(size_t(nIn));
     forBlocks(nF, nT, [&](int t, long f0, long f1) {
@@ -811,7 +812,7 @@ static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId
             if (W.fDead[f]) continue;
             const auto fv = W.faces[f];
             for (int v : fv) nodes[size_t(n++)] = newId[v];
-            start[size_t(k) + 1] = int(n);
+            start[size_t(k) + 1] = n;
             out.owner[size_t(k)] = W.c0[f];
             if (k < nIn) out.neigh[size_t(k)] = W.c1[f];
             ++k;
@@ -864,16 +865,17 @@ static void dualSeed(pmd::Work& W, const std::vector<int>& newId, int nPnew, Tra
     W.faces.release();
     std::vector<int>().swap(W.c0), std::vector<int>().swap(W.c1), std::vector<int>().swap(W.patch);
     // rows -> CSR with the new ids (row lengths, prefix sums, rows filled in parallel)
-    auto rows = [&](pmd::RowList& L, int nRows, auto&& rowOf, std::vector<int>& start, std::vector<int>& list) {
+    auto rows = [&](pmd::RowList& L, int nRows, auto&& rowOf, auto& start, std::vector<int>& list) { // start: int / int64_t
+        using Off = typename std::decay_t<decltype(start)>::value_type;
         start.assign(size_t(nRows) + 1, 0);
-        for (int r = 0; r < nRows; ++r) start[r + 1] = start[r] + int(L[rowOf(r)].size());
+        for (int r = 0; r < nRows; ++r) start[r + 1] = start[r] + Off(L[rowOf(r)].size());
         list.resize(size_t(start[nRows]));
         const int nT = ompThreadsFor(nRows, 20000);
         ParScope ps(nRows, 20000);
 #pragma omp parallel for num_threads(nT) schedule(static)
         for (int r = 0; r < nRows; ++r)
         {
-            int k = start[r];
+            Off k = start[r];
             for (int f : L[rowOf(r)]) list[size_t(k++)] = newF[f];
         }
         L.release();
@@ -962,7 +964,8 @@ static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector
     tCopy.done();
     const double Jgate = 1.0 - s.cleanupMinQuality;
     pmd::FaceGate g;
-    g.Alim = s.faceMinArea >= 0 ? s.faceMinArea : pmd::sliverArea(bboxMin, s.sliverCount);
+    g.Alim = s.faceMinArea >= 0 ? s.faceMinArea : pmd::sliverArea(bboxMin, s.sliverCount, cfg.minSize);
+    const char* alimHow = s.faceMinArea >= 0 ? "kullanici" : pmd::sliverAreaCapped(bboxMin, cfg.minSize) ? "(minSize/4)^2/N < 1e-8 Lmin^2/N" : "1e-8 Lmin^2/N";
     g.fc = s.faceCellFraction, g.Rf = s.faceMaxRatio, g.gamma = s.faceGamma, g.fn = s.faceNeighbourFraction;
     long applied = 0;
     for (int pass = 0; pass < s.cleanupPasses; ++pass)
@@ -997,7 +1000,7 @@ static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector
             tFace.done();
             std::printf("[TOPO] kucuk_yuz tur=%d A_lim=%.6g (%s%s) f_c=%g R_f=%g gamma=%g f_n=%g aday=%ld (mutlak %ld, goreli %ld; ucgen %ld, dortgen %ld, cokgen %ld; "
                         "prizma komsusu nedeniyle aday olmayan %ld, sinir yuzu %ld) kaldirilan=%ld birakilan=%ld",
-                        pass + 1, g.Alim, s.faceMinArea >= 0 ? "kullanici" : "1e-8 Lmin^2/N",
+                        pass + 1, g.Alim, alimHow,
                         W.faceAlimScale ? "; BOI icinde x (taban/minSize)^2" : "", g.fc, g.Rf, g.gamma, g.fn, ms.candidates, fs.absolute, fs.relative, fs.tri,
                         fs.quad, fs.polygon, fs.prismRejected, fs.boundary, ms.applied, ms.rejectedTotal());
             for (int r = 1; r < pmd::R_NREASON; ++r) std::printf(" %s=%ld", pmd::rejectName(r), ms.rejected[r]);

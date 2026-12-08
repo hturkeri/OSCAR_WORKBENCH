@@ -1,0 +1,105 @@
+polyMesher v33.4 - tet yuz / kenar listeleri 64 bit satir basi (buildDual) + kalan 2^31 sinirlari icin acik hata (2026-12-06)
+=========================================================================================================================
+
+SINIF A: mevcut aglarin ciktisi v33.3 ile bayt bayt ayni. Yalniz 6 x tet >= 2^31 olan (saf polihedral aglarda ~61 M cekirdek
+hucre ustu) aglar artik buildDual'dan gecer: tet kenar / yuz listesi siniri 2^31 - 1 ogeden 2^32 - 1 ogeye cikti (~121 M cekirdek
+hucre). Yeni cfg anahtari yok.
+
+1. Sorun
+   buildDual tet yuzlerini (oge 4t + f) ve tet kenarlarini (oge 6t + e) en kucuk dugume gore satirlara dizer (itemRows: CSR,
+   sayarak siralama). Oge numaralari ve satir baslari int idi: 4 x nT ya da 6 x nT 2^31 - 1'i asinca 'itemRows: more than 2^31
+   items' hatasi. Saf polyde (tet / hucre 5.9): yuz listesi ~91 M, kenar listesi ~61 M hucrede duruyordu.
+
+2. Tasarim (buildDual)
+   - Satir baslari int64_t (liste ici konum 2^32 - 1'e kadar cikar: int'i asar), OGELER uint32_t (4 x nT ve 6 x nT < 2^32:
+     715 827 882 tete kadar; ogeler t = oge / 6 ya da oge >> 2 ile cozulur, bu hesaplar uint32'de yapilir).
+     Tet / dugum / yuz / hucre INDISLERI int kaldi (tet <= 715 M, dugum < tet, nokta ~6 / hucre).
+   - Degisen diziler (polyMesher.cpp, buildDualOnce): fStart / fList (tet yuz listesi) ve eStart / eList (tet kenar listesi):
+     std::vector<int> -> std::vector<int64_t> / std::vector<uint32_t>. Bunlari okuyan her yer (yuz siralama anahtari
+     'Key.i', eOther, buildRingL, edgeRange, plainEdge, uc kenar dongusu) uint32 ogeyle / size_t konumla yeniden yazildi.
+     rowChunks(...) satir baslarinin tipine sablon oldu (int / int64_t).
+   - itemRows yeni baslikta: pm_itemrows.hpp (pmir::itemRows). Sablon: satir basi tipi Off, oge tipi Item. pm_blhost.hpp'in
+     sinir yuz dugumu cagrisi (int / int) degismeden derlenir. Oge sayisi Item'in tasiyabildigini asarsa std::length_error
+     ('itemRows: more than N items'), bellek ayrilmadan once.
+   - Bellek: fStart / eStart dugum basina +4 bayt (int -> int64_t; itemRows icinde gecici 'fill' dizisi de +4 B, bitince serbest).
+     121 M cekirdek hucrede ~+0.5 GB kalici, ~+1 GB gecici - toplam ~2.7 KB / hucrenin %0.2 - 0.3'u. Olculen tepe RSS icin bkz. 6.
+
+3. Aciga cikan (sessiz tasma yerine) hatalar
+   - checkTetListLimits (yeni): tet ag tamamlandiginda (TET asamasi, '... nodes, ... tets' satirindan hemen sonra) ve buildDual
+     basinda: tet sayisi > 715 827 882 (6 x tet >= 2^32) ya da dugum sayisi > 2^31 - 1 ise
+       'tet mesh: N tets - the tet edge list (6 x tets items, uint32) holds at most 2^32 - 1 items, i.e. 715827882 tets
+        (about 120 million polyhedral core cells); mesh the domain in smaller parts or use a coarser size'
+     Saatler sonraki asamalarda degil, TET'ten hemen sonra durur.
+   - pmir::rowStartsPrefix (yeni; 64 bit toplam): int satir baslarinin toplami 2^31 - 1'i asarsa std::length_error
+     ('CSR list with int row starts: more than 2^31 - 1 entries ...'). Kullanildigi yerler: rowsAscending (cellFacesAscending,
+     renumberCells komsuluk listesi 2 x ic yuz, dualVerify / dualRingReport tanilari), QualityTracker seri cfStart kurulusu,
+     pm_volratio.hpp (VolTopo seri cfS), pm_planarhost.hpp (cS), pm_size.hpp (adjStart).
+   - buildDual: sinir ucgeni sayisi > 2^31 / 3 (sinir kenar / dugum listeleri 3 x ucgen, int) ve ham yuz listesi konumu > 2^31 - 1:
+     'too many faces' (yuz sayisi denetimi zaten vardi; ham liste sayaci int idi, simdi denetimli).
+   Hepsi std::length_error: 'error: ...' satiri ve cikis kodu 1 (sessiz tasma / negatif indis yok).
+
+4. Kalan 2^31 sinirlari ve hucre karsiliklari (olculen oranlar: saf poly kutu 589 k hucre: 5.90 tet, 6.12 nokta, 7.03 ic yuz,
+   7.14 yuz, 36.9 yuz-dugum, 14.2 hucre-yuz girisi / hucre; catal (BL agirlikli, 100 k hucre): 3.98 nokta, 5.29 ic yuz,
+   ~10.7 hucre-yuz girisi / hucre; BL hucreleri tet uretmez)
+     sinir (int / uint32 olan)                                   saf poly         catal orani      nerede / durum
+     tet kenar listesi 6 x nT < 2^32 (715.8 M tet)               ~121 M cekirdek  (diger sinirlar onde)  checkTetListLimits: acik hata (YENI SINIR)
+     tet yuz listesi 4 x nT < 2^32 (1.07 G tet)                  ~182 M           -                kenar listesinden sonra
+     yuz sayisi (ic yuz, ham liste) <= 2^31 - 1                  ~305 M           ~405 M           'too many faces' (vardi)
+     nokta sayisi (int)                                          ~350 M           ~540 M           yuz sayisi sinirindan sonra gelir
+     hucre -> yuz CSR (int: cfStart, rowsAscending, renumber
+       komsuluk 2 x ic yuz, planar cS, VolTopo cfS)              ~150 M           ~200 M           rowStartsPrefix: acik hata (YENI)
+     dugum komsuluk CSR (pm_size.hpp adjStart, 2 x kenar)       ~150 M dugum     -                rowStartsPrefix: acik hata (YENI)
+     sinir ucgeni x 3 (yuzey agi)                                715 M ucgen      -                acik hata (YENI)
+   Yani saf poly agda ilk duvar ~121 M (tet kenar listesi), ardindan ~150 M (hucre -> yuz). Bellek: ~2.7 GB / M hucre (183 k - 595 k
+   egimi) -> 121 M hucre ~330 GB; pratik sinir 2^31 degil bellektir. v33.3 yuz-dugum / owner / neighbour 64 bit yolu bu sinirlarin
+   ustunde (yuz-dugum girisi int64, binary label=64 yazim).
+   Not (tanilama): dualVerify (cfg) ve dualRingReport int CSR listeleri kullanir (nokta -> yuz girisleri dahil: ~58 M hucrede
+   2^31); buyuk aglarda rowStartsPrefix hatasi verirler (tanilama, uretim yolu degil).
+
+5. Dogrulama (bulut, Linux g++ 13.3 + Gmsh 4.15.2 SDK (PyPI tekerlegi); 2 cekirdek, paylasimli kapsayici; 2026-12-06)
+   - Bayt ozdesligi, v33.3 (bu klasorun onceki kaynagi, ayni derleme) ile; butun cikti dosyalari (polyMesh, .msh) ayni, log / json haric:
+     20 vaka PM_THREADS=2: catal (ornekler/catal dp0 mesh.cfg, 100036 hucre), run/accept boru, boru_bl_yok, kutu_silindir,
+     kutu_silindir_bl_yok, l_kanal, l_kanal_first, kutu_tek_duvar, kutu_tek_duvar_cm, kutu_bl_yok, basamak, keskin_kama_ar,
+     kama_aralik, ince_plaka, aralik_1x, ornek/sektor (periyodik, 8100 hucre), boru meshFormat ascii + Fluent ascii,
+     kutu_silindir_bl_yok + Fluent binary, saf poly kutu 180654 hucre ve 588574 hucre. PM_THREADS=4 (atomik paralel yol):
+     catal, sektor, kutu_silindir, boru ayni.
+   - Zorlanmis 64 bit yol (PM_TEST_HOOKS=1 PM_TETROWS_BIAS=1): tet yuz / kenar listelerinin satir baslari 2^33 + 5'ten baslar,
+     oge numaralari 2^31 - n/2'den baslar (oge numaralari 2^31'in iki yaninda; kucuk agda uint32 yolu ve 64 bit konumlar
+     calisir). Ayni 20 vaka (PM_THREADS=2) + 5 vaka (PM_THREADS=4, kutu 181 k dahil): cikti v33.3 ile BAYT BAYT AYNI. Logda
+     '[TEST] PM_TETROWS_BIAS=1: ...' satiri her vakada var (kanca gercekten calisti). Kanca PM_TEST_HOOKS olmadan okunmaz.
+   - Hata yolu (PM_TEST_HOOKS=1 PM_TETLIST_LIMIT=1000, boru_bl_yok, 8138 tet): TET'ten hemen sonra
+     'error: tet mesh: 8138 tets - the tet edge list ... holds at most ... 1000 tets ...', cikis kodu 1, cikti dizini yok.
+   - Birim testleri 15/15 (14 onceki + yeni tests/cpp/itemrows_tests.cpp, 30 kontrol: pmir::itemRows 1 / 2 / 4 / 8 is parcacigi,
+     posBase / idBase ofsetleri (oge numarasi 2^31'in iki yaninda, baslar > 2^32), int / int cagrisi, 2^32 / 2^31 oge hatalari ve
+     bellek ayrilmamasi, rowStartsPrefix int tasmasi).
+   - Uyarilar: -Wconversion 51 = 51, -Wall -Wextra 7 = 7 (ayni kume: yeni uyari yok; yeni baslikta -Wall -Wextra -Wconversion 0);
+     DERLEME.txt bayraklariyla (g++ -O2 -std=c++17 -fopenmp) 0 uyari.
+   - Windows: DERLEME.txt'deki MinGW-w64 (x86_64-w64-mingw32-g++-posix 13, -static, Gmsh 4.15.2 DLL) derlemesi basarili, 0 uyari.
+     Wine yok: polyMesher.exe calistirilamadi, degistirilmedi (Windows'ta yeniden derleyin; duman testi onerilir).
+
+6. Bellek etkisi (olculen, tepe RSS = ru_maxrss; PM_THREADS=2; ayni makine, bos degil)
+   - kutu 181 k: v33.3 535 / 551 MB, v33.4 549 / 549 MB (gurultu +-15 MB).
+   - kutu 589 k: v33.3 1664.1 MB, v33.4 1661.3 MB (-%0.2); POLY asama tepesi 1431.3 -> 1430.4 MB.
+   - catal 100 k: v33.3 279.3 / 279.6 MB, v33.4 281.7 / 277.6 MB.
+   Tepe PLANAR asamasindadir; buildDual'in gecici satir basi dizileri tepede degil. Cozumleme: +4 B / dugum (fStart ya da eStart,
+   ikisi ayni anda canli degil) kalici ~+0.5 GB, itemRows icinde gecici ~+1 GB @ 121 M.
+
+7. Sonraki duvarlar (v33.5 icin)
+   - ~150 M hucre: hucre -> yuz CSR'lari (int) 64 bit satir basina; ~305 M: yuz sayisi (owner / neighbour / yuz indisi int64).
+   - Gercek sinir bellek: 128 GB dugumde tek parca ~45 M (saf poly) - ~55 M (BL agirlikli).
+
+EK (2026-12-06): deneysel A0 anahtarlari (bolgeli ag kanit deneyi; uretim ozelligi DEGIL, surum numarasi degismedi)
+-------------------------------------------------------------------------------------------------------------------
+Gizli cfg anahtarlari (DERLEME.txt'de yok; verilmezse cikti bayt bayt ayni: 20 vaka PM_THREADS=2, 103 cikti dosyasi):
+  a0InterfaceWrite <yama> <dosya.pmif>  surec 1: yamanin yuzey agi (Gmsh dugumleri bit-exact, ucgen / cizgi elemanlari; SURFACE
+                                        sonu) ve son poly yuzleri / noktalari (CHECK basi) .pmif'e yazilir
+  a0InterfaceRead  <yama> <dosya.pmif>  surec 2: yuzey gecis 2 = generate(1) + kayitli egri / yuz aglari geometriyle eslenen CAD
+                                        varliklarina konur + generate(2) (Mesh.MeshOnlyEmpty=1, kosu sonuna kadar 1 kalir);
+                                        CHECK basinda yamanin noktalari kayitla eslenir (bit-yakin capa + yuz yuruyusu), sapma ve
+                                        topoloji raporlanir, noktalar kayda oturtulur, yuzler kayit sirasina konur ('[A0] ...')
+Test kancasi (PM_TEST_HOOKS=1 PM_A0_DIAG=1, yalniz bir a0 anahtariyla): arayuz yuzleri asama asama <pmif>.w|r.<asama>.txt.
+Kod: pm_a0iface.hpp (yeni), polyMesher.cpp (ayristirma, yuzey gecis 2, SURFACE sonu kaydi, CHECK basi, gecerlilik && a0Ok).
+Betikler: tools/a0_bolge_bol.py (Gmsh/OCC fragment ile bolme, 'arayuz_1'), a0_polymesh.py, a0_arayuz_karsilastir.py,
+a0_asama_karsilastir.py, a0_birlestir.py, a0_kalite.py, a0_donel_kopya.py; tests/a0_regresyon.sh.
+Bilinen sinir: arayuz egrisi periyodik bir yamanin slave egrisiyse (sektoru eksenel kesmek) surec 2 duruyor (Gmsh, API ile
+konan ve 'DONE' sayilmayan master'dan kopyalamiyor). Sonuclar: A0 raporu.

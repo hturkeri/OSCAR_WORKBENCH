@@ -47,9 +47,11 @@ class TestStages(unittest.TestCase):
     def test_swirler_all_stages_done_in_pipeline_order(self):
         log = load("swirler_ar.log", chunk=113)
         self.assertTrue(log.has_stages)
-        # a log of the backend before the PLANAR stage: every stage it has is done, PLANAR never appears
-        self.assertEqual(log.stage_order, [n for n in bl_log.STAGE_NAMES if n != "PLANAR"])
-        self.assertTrue(all(s == bl_log.DONE for n, s in states(log).items() if n != "PLANAR"), states(log))
+        # a log of the backend before the PLANAR stage: every stage it has is done, PLANAR (and the v32.1 AUTOREPAIR
+        # stage) never appear
+        self.assertEqual(log.stage_order, [n for n in bl_log.STAGE_NAMES if n not in ("PLANAR", "AUTOREPAIR")])
+        self.assertTrue(all(s == bl_log.DONE for n, s in states(log).items() if n not in ("PLANAR", "AUTOREPAIR")),
+                        states(log))
         self.assertEqual(log.stages["PLANAR"].state, bl_log.WAITING)
         self.assertEqual(log.planar, [])
         bl = log.stages["BL"]
@@ -136,16 +138,29 @@ class TestStages(unittest.TestCase):
 
     def test_planar_stage_in_pipeline_order(self):
         log = load("kutu_tr_duzlem.log", chunk=97)
-        self.assertEqual(log.stage_order, list(bl_log.STAGE_NAMES))
-        self.assertTrue(all(s == bl_log.DONE for s in states(log).values()), states(log))
+        # a log of the backend before v32.1: it has no AUTOREPAIR stage
+        self.assertEqual(log.stage_order, [n for n in bl_log.STAGE_NAMES if n != "AUTOREPAIR"])
+        self.assertTrue(all(s == bl_log.DONE for n, s in states(log).items() if n != "AUTOREPAIR"), states(log))
         self.assertEqual(bl_log.STAGE_TR["PLANAR"], "Yüz düzleştirme")
         names = list(bl_log.STAGE_NAMES)
         self.assertEqual(names.index("PLANAR"), names.index("POLYQUALITY") + 1)
-        self.assertEqual(names.index("CHECK"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("AUTOREPAIR"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("CHECK"), names.index("AUTOREPAIR") + 1)
         st = log.stages["PLANAR"]
         self.assertEqual(st.info["ustu_once"], 21512)
         self.assertEqual(st.info["ustu_sonra"], 43)
         self.assertIn("PLANAR", bl_log.STAGE_HELP)
+
+    def test_autorepair_stage_shows_running(self):
+        # v32.1: the automatic repairs between PLANAR and CHECK are their own stage, so the GUI has a running row
+        log = bl_log.BLLog().feed("[STAGE] PLANAR begin\n[STAGE] PLANAR end 0.1s\n[STAGE] AUTOREPAIR begin\n")
+        self.assertEqual(log.running_stage().name, "AUTOREPAIR")
+        self.assertEqual(bl_log.STAGE_TR["AUTOREPAIR"], "Otomatik onarım")
+        self.assertIn("AUTOREPAIR", bl_log.STAGE_HELP)
+        log.feed("[STAGE] AUTOREPAIR end 95.2s yerel_onarim=tutuldu\n[STAGE] CHECK begin\n")
+        self.assertEqual(log.stages["AUTOREPAIR"].state, bl_log.DONE)
+        self.assertEqual(log.stages["AUTOREPAIR"].info["yerel_onarim"], "tutuldu")
+        self.assertEqual(log.running_stage().name, "CHECK")
 
     def test_planar_stage_switched_off(self):
         log = bl_log.BLLog().feed("[STAGE] POLYQUALITY begin\n[STAGE] POLYQUALITY end 0.1s\n[STAGE] PLANAR skip kapali\n").finish()
@@ -303,6 +318,11 @@ class TestLayerSettings(unittest.TestCase):
                                               blRecord=False, thickness="face"), ["walls"])
         self.assertEqual(lines[:6], ["layerMethod first", "layerThickness face", "layerKeepFirstHeight grow",
                                      "layerOffsetCorrection on", "layerTermination stair", "blRecord off"])
+        self.assertFalse(any(l.startswith("layerJunctionThinning") for l in lines))  # v31: automatic in the backend
+        # an old project saved with the (removed) checkbox ticked: the key is dropped on load and never written
+        old = bl_settings.normalize_layers({"junctionThinning": True, "n": 3})
+        self.assertNotIn("junctionThinning", old)
+        self.assertFalse(any(l.startswith("layerJunctionThinning") for l in bl_settings.layer_cfg_lines(old, ["walls"])))
 
     def test_last_ratio_and_keep_first_grow(self):
         lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, transition=0.272, n=5,
@@ -352,11 +372,89 @@ class TestLayerSettings(unittest.TestCase):
         # the old 'method' key stays consistent for older GUI versions
         self.assertEqual(bl_settings.normalize_layers({"mode": "aspectRatio"})["method"], "aspect-ratio")
 
+    def test_junction_thinning_pass_restart_drops_the_old_summaries(self):
+        log = bl_log.BLLog().feed("[BL] patch=w n_istenen=3\n[TETQ] min=0.1\n"
+                                  "[JT] pass 1 -> 2: 3 seed columns (0 squeezed ...), 30 columns get a factor ramped over 2 rings; "
+                                  "the mesh is built again\n[BL] patch=w n_istenen=3\n").finish()
+        self.assertEqual(len(log.bl_request), 1)
+        self.assertEqual(log.tetq, [])
+
+    def test_auto_bl_restart_and_summary(self):
+        log = bl_log.BLLog().feed("[BL] patch=w n_istenen=3\n[TETQ] min=0.1\n[BL] final patch=w n_istenen=3 sira_ihlali=2\n"
+                                  "[AUTO-BL] pass 1 fails after the local repair (turned-over layer steps 0, invalid faces 0, cells beyond the "
+                                  "limits 4): junction thinning on, the mesh is built again\n[BL] patch=w n_istenen=3\n"
+                                  "[BL] final patch=w n_istenen=3 sira_ihlali=0\n"
+                                  "[AUTO-BL] ozet sira_onarilan_sutun=7 yerel_onarim=1 tutulan=1 yerel_nokta=622 birlesim_inceltme=evet gecis=2\n"
+                                  "RESULT: mesh valid, all quality limits met  (1.0s)\n").finish()
+        self.assertEqual(len(log.bl_request), 1)
+        self.assertEqual(log.tetq, [])
+        self.assertEqual([d["sira_ihlali"] for d in log.bl_final], [0])
+        self.assertEqual(log.auto_bl["yerel_nokta"], 622)
+        w = " ".join(bl_log.summary_warnings(log))
+        self.assertIn("otomatik BL onarımı", w)
+        self.assertIn("7 sütunda", w)
+        self.assertIn("ikinci geçiş", w)
+        self.assertTrue(any(l.startswith("[AUTO-BL]") for l in log.tag_lines))
+        self.assertEqual(bl_log.strip_tag_lines(["[AUTO-BL] local repair: x", "  points 1"]), ["  points 1"])
+        # a mesh that needed nothing: no summary line, no warning
+        log = bl_log.BLLog().feed("RESULT: mesh valid, all quality limits met  (1.0s)\n").finish()
+        self.assertEqual(log.auto_bl, {})
+        self.assertFalse(any("otomatik" in x for x in bl_log.summary_warnings(log)))
+
+    def test_auto_bl_pass1_restored(self):
+        # v33: the junction-thinning pass is not better; the backend restores the first pass (not built again): the
+        # summaries of the first pass come back, the CHECK lines that follow are added to them
+        log = bl_log.BLLog().feed("[BL] patch=w n_istenen=3 sikistirilan=1\n[TETQ] min=0.1\n"
+                                  "[AUTO-BL] pass 1 fails after the local repair (turned-over layer steps 0, invalid faces 0, cells beyond the "
+                                  "limits 4): junction thinning on, the mesh is built again\n[BL] patch=w n_istenen=3 sikistirilan=2\n[TETQ] min=0.2\n"
+                                  "[AUTO-BL] junction-thinning pass: score 5 (pass 1: 4; score = ...): not better, pass 1 is restored "
+                                  "(kept in memory, not meshed again)\n"
+                                  "[BL] final patch=w n_istenen=3 sira_ihlali=0\n"
+                                  "[AUTO-BL] ozet sira_onarilan_sutun=0 yerel_onarim=1 tutulan=0 yerel_nokta=0 birlesim_inceltme=hayir gecis=3\n"
+                                  "RESULT: mesh valid, some cells exceed the quality limits  (1.0s)\n").finish()
+        self.assertEqual([d["sikistirilan"] for d in log.bl_request], [1])
+        self.assertEqual(len(log.tetq), 1)
+        self.assertEqual([d["sira_ihlali"] for d in log.bl_final], [0])
+        self.assertEqual(log.auto_bl["birlesim_inceltme"], "hayir")
+        # the pass that would build the same mesh is not built: nothing is dropped
+        log = bl_log.BLLog().feed("[BL] patch=w n_istenen=3\n[TETQ] min=0.1\n"
+                                  "[AUTO-BL] pass 1 fails after the local repair (turned-over layer steps 0, invalid faces 0, cells beyond the "
+                                  "limits 4), but a junction-thinning pass would build the same mesh (...): not built, pass 1 is kept\n").finish()
+        self.assertEqual((len(log.bl_request), len(log.tetq)), (1, 1))
+
+    def test_auto_surf_restart_and_summary(self):
+        # v32 [AUTO-SURF]: the failed raw pass is dropped, the summary of the cleaned pass is shown
+        log = bl_log.BLLog().feed("[BL] patch=w n_istenen=3\n[TETQ] min=0.1\n"
+                                  "[AUTO-SURF] pass 1 fails (open cells yes, turned-over layer steps 0, invalid faces 24, cells beyond the limits 66) "
+                                  "and the surface has 24 CAD micro edge(s) / 2 fin(s) at 8 site(s): they are collapsed and the mesh is built again\n"
+                                  "[BL] patch=w n_istenen=3\n"
+                                  "[AUTO-SURF] ozet mikro_kenar=24 igne_ucgen=40 kanat=2 bolge=8 cokertilen_mikro=20 kose_birlesimi=10 cokertilen_kanat=4 "
+                                  "kalan=0 tutulan=temiz gecis=2\n"
+                                  "RESULT: mesh valid, all quality limits met  (1.0s)\n").finish()
+        self.assertEqual(len(log.bl_request), 1)
+        self.assertEqual(log.tetq, [])
+        self.assertEqual(log.auto_surf["mikro_kenar"], 24)
+        self.assertEqual(log.auto_surf["tutulan"], "temiz")
+        w = " ".join(bl_log.summary_warnings(log))
+        self.assertIn("CAD mikro kenarları", w)
+        self.assertIn("8 bölgede", w)
+        self.assertTrue(any(l.startswith("[AUTO-SURF]") for l in log.tag_lines))
+        self.assertEqual(bl_log.strip_tag_lines(["[AUTO-SURF] surface cleanup: x", "  points 1"]), ["  points 1"])
+        log = bl_log.BLLog().feed("[AUTO-SURF] ozet mikro_kenar=3 igne_ucgen=4 kanat=0 bolge=1 cokertilen_mikro=0 kose_birlesimi=0 "
+                                  "cokertilen_kanat=0 kalan=3 tutulan=ham gecis=3 reddedildi: x y\n").finish()
+        self.assertEqual(log.auto_surf["tutulan"], "ham")
+        self.assertIn("ham yüzey", " ".join(bl_log.summary_warnings(log)))
+        # nothing needed: no summary
+        log = bl_log.BLLog().feed("RESULT: mesh valid, all quality limits met  (1.0s)\n").finish()
+        self.assertEqual(log.auto_surf, {})
+        self.assertFalse(any("mikro" in x for x in bl_log.summary_warnings(log)))
+
     def test_new_keys_mark_only_the_volume_stale(self):
         for k in ("layerMethod", "mode", "aspectRatio", "keepFirstHeight", "offsetCorrection", "termination", "blRecord"):
             self.assertEqual(rev_deps.classify_key("layers." + k), (("volume",), "layers.*"), k)
             self.assertEqual(rev_deps.classify_key("layers." + k), rev_deps.classify_key("layers.transition"))
-        for kw in ("layerMethod", "layerKeepFirstHeight", "layerOffsetCorrection", "layerTermination", "blRecord"):
+        for kw in ("layerMethod", "layerKeepFirstHeight", "layerOffsetCorrection", "layerTermination", "blRecord",
+                   "layerJunctionThinning"):
             self.assertEqual(rev_deps.CFG_RULES[kw], rev_deps.CFG_RULES["layers"], kw)
         old = "layers n 4 growth 1.2 transition 0.272 patches walls\n"
         new = "layerMethod legacy\n" + old

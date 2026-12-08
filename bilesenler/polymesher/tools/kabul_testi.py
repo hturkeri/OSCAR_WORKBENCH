@@ -339,6 +339,7 @@ def testi_calistir(backend, cfg_path, man, varyant, workroot, T: Tablo, a, oncek
         if radii:  # kiriş hatası: düz çokgen yüzler, kenar h, yarıçap R -> bağıl hacim açığı ~ (h/R)^2/6
             h = cfg.get("maxSize") or 1.0
             tol = max(TOL["hacim_cad_egri"], (h / min(radii)) ** 2 / 6.0)
+        tol = man.get("hacim_bagil_tol", tol)   # manifest: eğri yüzü yüklemsiz (yamalar'da silindir yok) vakalar için
         rel = abs(vs - cad) / cad
         T.ekle(ad, "hacim_cad", "analitik CAD hacmi (manifest) x scale^3", f"{cad:.9g} m^3", f"{vs:.9g} (bağıl {rel:.2e})",
                f"bağıl {tol:g}", GECTI if rel <= tol else KALDI)
@@ -368,6 +369,8 @@ def testi_calistir(backend, cfg_path, man, varyant, workroot, T: Tablo, a, oncek
         for nm, P in man["yamalar"].items():
             if nm not in pnames:
                 kotu.append(f"{nm}: yok")
+                continue
+            if not P["yuzeyler"]:  # analitik yüklemi olmayan yama (örn. B-spline duvarlar): CAD yüzeyi denetimi yok
                 continue
             nbad_, dm = MD.yama_cad_denetimi(mesh, nm, P["yuzeyler"], 1.0 / sc, TOL["yama_cad"] * diag)
             dmax = max(dmax, dm)
@@ -537,7 +540,62 @@ def testi_calistir(backend, cfg_path, man, varyant, workroot, T: Tablo, a, oncek
             T.ekle(ad, "birim_esdegerligi", f"eş: {esi} (scale farklı)", "fiziksel olarak eşdeğer",
                    "; ".join(msg), f"hücre {TOL['birim_hucre']}, hacim {TOL['birim_hacim']}, BL {TOL['birim_bl']}",
                    GECTI if ok else KALDI)
+    if man and man.get("ozellik"):
+        _ozellik_denetimi(backend, ad, man, wd, case, log, T, a, res)
     return res
+
+
+def _feat_arac(a):
+    for c in (a.feat_ihlal, os.path.join(ROOT, "tools", "feat_ihlal.py"), os.environ.get("PM_FEAT_IHLAL"),
+              "/home/claude/feat/arac/feat_ihlal.py"):
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def _ozellik_denetimi(backend, ad, man, wd, case, log, T, a, res):
+    """Özellik kenarı (CAD yüz sınırı) ihlali: ölçüm aracı (feat_ihlal.py) çalıştırılır; v33.1'de kusur görülür (> sınır),
+    v33.2'de yumuşak + teğet <= sınır, `asan_diger = 0` (günlükte [FEAT] varsa) ve süre.  Sayılar manifestte ('ozellik')."""
+    oz = man["ozellik"]
+    arac = _feat_arac(a)
+    sure_max = oz.get("sure_s_en_cok", 10)
+    T.ekle(ad, "sure", "koşma süresi", f"<= {sure_max} s", f"{res['sure_s']:.1f} s", "-",
+           GECTI if res["sure_s"] <= sure_max else KALDI, False)
+    if not arac:
+        T.ekle(ad, "ozellik_ihlali", "feat_ihlal.py", "ölçüm aracı", "araç bulunamadı (--feat-ihlal)", "-", NA)
+        return
+    step = os.path.join(ACCEPT, man["geometri"])
+    vtk = os.path.join(wd, "cad.vtk")
+    subprocess.run([backend, "--tessellate", step, vtk], capture_output=True, text=True, timeout=120)
+    r = subprocess.run([sys.executable, arac, "--mesh", case, "--cad", vtk, "--olcek", str(oz.get("cad_olcek_carpani", 1000.0)),
+                        "--patch", oz.get("yama", "walls"), "--feature-angle", str(oz.get("featureAngle", 40))],
+                       capture_output=True, text=True, timeout=600)
+    m = re.search(r"IHLAL toplam=(\d+) keskin=(\d+) yumusak=(\d+) teget=(\d+)", r.stdout)
+    if not m:
+        T.ekle(ad, "ozellik_ihlali", os.path.basename(arac), "IHLAL satırı", (r.stdout + r.stderr)[-160:], "-", KALDI)
+        return
+    tot, kes, yum, teg = map(int, m.groups())
+    res["ozellik_ihlali"] = {"toplam": tot, "keskin": kes, "yumusak": yum, "teget": teg}
+    ys = yum + teg
+    bek = oz["beklenen"]
+    ver = "v332" if a.v332 else "v331"
+    if ver == "v332":
+        b = bek["v332"]
+        ok = ys <= b["yumusak_teget_en_cok"] and kes <= b["keskin_taban_en_cok"]
+        T.ekle(ad, "ozellik_ihlali", f"{os.path.basename(arac)} (v33.2)",
+               f"yumuşak+teğet <= {b['yumusak_teget_en_cok']}, keskin <= {b['keskin_taban_en_cok']} (ölçüm tabanı)",
+               f"yumuşak {yum}, teğet {teg}, keskin {kes}", "-", GECTI if ok else KALDI)
+        mm = re.search(r"asan_diger=(\d+)", log)
+        if mm:
+            T.ekle(ad, "asan_diger", "günlük [FEAT]", "0", mm.group(1), "-", GECTI if mm.group(1) == "0" else KALDI)
+        mi = re.search(r"igne_korumasi=(\d+)", log)
+        T.ekle(ad, "igne_korumasi", "günlük [SURF]", f">= {b['igne_korumasi_en_az']} (sivri uç)", mi.group(1) if mi else "alan yok",
+               "-", GECTI if mi and int(mi.group(1)) >= b["igne_korumasi_en_az"] else (BILGI if not mi else KALDI), False)
+    else:
+        b = bek["v331"]
+        T.ekle(ad, "ozellik_ihlali", f"{os.path.basename(arac)} (v33.1: kusur yeniden üretilir)",
+               f"yumuşak+teğet >= {b['yumusak_teget_en_az']}", f"yumuşak {yum}, teğet {teg}, keskin {kes}", "-",
+               GECTI if ys >= b["yumusak_teget_en_az"] else BILGI, False)
 
 
 def _aralik_denetimi(ad, man, mesh, yur, o, out, N, L, sc, T):
@@ -626,7 +684,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="BL->TET->POLY kabul testleri (bölüm 9, 19)")
     ap.add_argument("cfg", nargs="*")
     ap.add_argument("--backend", default=os.path.join(ROOT, "polyMesher"))
-    ap.add_argument("--hepsi", action="store_true", help="manifestteki bütün testler")
+    ap.add_argument("--hepsi", action="store_true", help="manifestteki bütün testler (v33.1'den itibaren geçerli olması "
+                    "gerekenler hariç: --v331)")
+    ap.add_argument("--v331", action="store_true",
+                    help="--hepsi ile birlikte manifestte \"v331\": true olan testleri de çalıştır (mikro_kose: v33'te "
+                         "MESH INVALID beklenir, v33.1'den itibaren geçerli olmalı)")
+    ap.add_argument("--v332", action="store_true",
+                    help="--hepsi ile birlikte manifestte \"v332\": true olan testleri (cad_dikis*) de çalıştır; ikili "
+                         "v33.2 (cadFeatures) kabul edilir: özellik-kenarı ihlali beklentisi 'v332' (yumuşak + teğet <= sınır). "
+                         "Bayraksız elle verilen cfg'de beklenti 'v331' (kusur yeniden üretilir: ihlal > sınır; BİLGİ satırı)")
+    ap.add_argument("--feat-ihlal", default=None,
+                    help="özellik-kenarı ölçüm aracı (varsayılan: tools/feat_ihlal.py, yoksa $PM_FEAT_IHLAL, "
+                         "yoksa /home/claude/feat/arac/feat_ihlal.py)")
     ap.add_argument("--varyant", default="mevcut", choices=("mevcut", "first", "ar"))
     ap.add_argument("--is-dizini", default=os.path.join(ACCEPT, "_sonuc"))
     ap.add_argument("--threads", type=int, default=1)
@@ -649,6 +718,10 @@ def main(argv=None):
     cfgs = []
     if a.hepsi:
         for t in M["testler"]:
+            if t.get("v331") and not a.v331:
+                continue
+            if t.get("v332") and not a.v332:
+                continue
             fn = t["cfg"].get(a.varyant)
             if fn:
                 cfgs.append(os.path.join(ACCEPT, fn))

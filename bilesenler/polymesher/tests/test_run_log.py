@@ -137,7 +137,8 @@ class TestPlanar(unittest.TestCase):
         log = load("kutu_varsayilan.log")
         names = [s.name for s in log.ordered_stages()]
         self.assertEqual(names.index("PLANAR"), names.index("POLYQUALITY") + 1)
-        self.assertEqual(names.index("CHECK"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("AUTOREPAIR"), names.index("PLANAR") + 1)
+        self.assertEqual(names.index("CHECK"), names.index("AUTOREPAIR") + 1)
         self.assertEqual(log.stages["PLANAR"].state, bl_log.DONE)
         self.assertEqual(bl_log.STAGE_TR["PLANAR"], "Yüz düzleştirme")
         off = load("kutu_planar_kapali.log")
@@ -187,6 +188,20 @@ class TestSurf(unittest.TestCase):
         self.assertIn("15543 kenardan 372 özellik", t)
         # the readable surface list leaves it out
         self.assertFalse(any("Özellik kenarı" in x for x, _w in run_log.surf_lines_tr(load("kutu_ayarli.log").surf)))
+
+    def test_feature_edge_line_with_cad_face_rule(self):
+        # v33.2 'cadFeatures on': the two fields are appended only when the CAD face rule promoted / left out an edge
+        line = ("[SURF] ozellik_kenari kaynak=kapak+duvar (featureEdges union) kenar=9258 ozellik=443 (yama_siniri=201 aci=110) "
+                "CAD_egrisi_uzerinde=443 (ozellik=443 puruzsuz_dikis=0) yuz_ici_aci_ozelligi=0 | kalkmis_kenar=6633 kapak_acisi_farkli: "
+                "yalniz_kapakta=0 yalniz_duvarda=126 cad_siniri=132 igne_korumasi=0")
+        d = run_log.parse_surf_line(line)
+        self.assertEqual((d["tip"], d["kenar"], d["ozellik"], d["yalniz_duvarda"]), ("ozellik_kenari", 9258, 443, 126))
+        self.assertEqual((d["cad_siniri"], d["igne_korumasi"]), (132, 0))
+        t = run_log.feature_edge_text([d])
+        self.assertIn("9258 kenardan 443 özellik", t)
+        self.assertIn("CAD yüz sınırı: 132 kenar", t)
+        # without the fields (cadFeatures off / no CAD face border edge): the v33.1 text
+        self.assertNotIn("CAD yüz", run_log.feature_edge_text(load("kutu_ayarli.log").surf))
 
     def test_default_run_has_no_surf_lines(self):
         self.assertEqual(load("kutu_varsayilan.log").surf, [])

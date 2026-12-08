@@ -1,0 +1,69 @@
+polyMesher v33.2 - CAD yuz siniri ozellik kurali + olcekten bagimsiz yuzey tolerans duzeltmesi (2026-12-03)
+==========================================================================================================
+
+Iki bagimsiz degisiklik grubu. (1) SINIF A: yalniz eskiden durulan / bellek asan / yavaslayan buyuk-olcek vakalarini duzeltir,
+diger vakalarda cikti v33.1 ile bayt bayt ayni. (2) SINIF B: varsayilan acik; CAD yuz siniri featureAngle altinda kalan
+geometrilerde cikti DEGISIR. cadFeatures off = v33.1 davranisi (bayt bayt ayni).
+Ayrintilar: docs/v33.2/DEGISIKLIK_tolg3.md, DEGISIKLIK_f1.md, _f2.md, _f3.md, _f4.md, _f5.md; plan: feat/plan/PLAN.md.
+
+1. Tolerans / olcek duzeltmesi (SINIF A; dal fix/tol-g3)
+   Sorun: yalniz uzak alan kutusu buyutulunce (gen5: +-1.36 m -> +-25 m, ucak ayni) REGIONS'ta duruyordu ('coincident nodes',
+   'the surface is not a closed, oriented 2-manifold'). Kok sebep: mergeTol = 1e-9 x kosegen kutuyla birlikte buyuyor, CAD
+   mikro kenarlari 'cakisik dugum' / 'bozuk ucgen' sayiliyor, temizlik kapisi reddediyordu. Uc yerde duzeltildi:
+   a) Yuzey denetimi: baglantili cakisik dugum cifti (ag kenariyla bagli = mikro kenar) topoloji kusuru degildir; kapi
+      SurfaceCheck::topologyOk() (kapali, yonlu, manifold, yinelenen ucgen yok, bagli olmayan cakisik dugum yok, hacim > 0);
+      temizlikten sonra yuzey yeniden denetlenir ve ok() sarti degismedi. Tavan: mergeTol = min(1e-9 x kosegen, 1e-4 x minSize)
+      (yalniz kosegen/minSize > 1e5 iken devrede). Onarimin ara adimi (ardisik cokertme) artik reddedilmiyor.
+   b) Kap tohum izgarasi bellek tasmasi (pm_captrans.hpp planSeeds): cok hucre kaplayan buyuk uzak alan ucgenleri 64 kat iri
+      ikinci izgaraya konur; sonuc bayt bayt ayni (g3 koşusu 6.3 GB RSS ile OOM oluyordu).
+   c) POLYQUALITY kucuk yuz esigi: A_lim = min(1e-8 L_min^2, (minSize/4)^2) / N; uzak alanla A_lim buyumesi POLYQUALITY'yi
+      63 s -> 869 s yapiyordu. Tavan yalniz L_min/minSize > 2500 iken devrede.
+   Etki: yalniz bu olcek bolgesi; diger vakalar bayt bayt ayni.
+
+2. CAD yuz siniri ozellik kurali + igne korumasi (SINIF B; cadFeatures on|off, varsayilan on; dallar feat/f1, f2)
+   Kural: iki ucgenin CAD yuzu farkliysa kenar ozellik kenaridir (aci esigi yok; teget dikisler dahil; tek yuzun kendi
+   dikisi degil). Duvar cokgeni CAD yuz sinirini asmaz. Karar tek yerde, BL'den once verilir; BL cekirdegi, buildDual
+   (featureEdges cap/wall/union) ve katmansiz / legacy yol ayni karari kullanir.
+   Igne korumasi: yukseklik/kenar < 0.25 (ic sabit) olan cok dar yuz uclarinda kenar yalnizca CAD sebebiyle ozellik olmaz.
+   Log: '[FEAT] cad_siniri duvar_yuzu=N cad_ozellik_kenari=K igne_korumasi=M asan_yuz=A (igne=A1 diger=A2)' yalniz olay varken;
+   A2 > 0 ise WARNING. [SURF] ozellik_kenari satirina cad_siniri / igne_korumasi eklenir.
+   Kayit (run kaydi): 'cad_ozellik' {kenar, igne, duvar_yuzu, asan_yuz, asan_igne, asan_diger, igne_noktalari (ilk 32, CAD birimi)};
+   ayarlarda cadFeatures yalniz off iken ya da olay varken. Olay yoksa log ve kayit v33.1 ile ayni.
+   SINIF B ETKISI (CAD yuz siniri featureAngle altinda kalan geometrilerde cikti degisir). Olculen:
+     gen5 : feature cizgisi ihlali 5345 -> ~17 (igne) / 0 ; hucre +%2.3
+     swirler : ihlal 2203 -> 0 ; hucre +%2.6 ; kalite ayni (non-ortho, skewness, hacim orani limitlerin icinde)
+   Maliyet: duvar cokgeni ~+%3-6, toplam hucre ~+%2-3. Geri donus: cadFeatures off.
+
+3. Yeni kabul vakalari, arac, GUI
+   - Kabul vakalari run/accept/cad_dikis*.cfg (cad_dikis, _first, _ar, _bl_yok, _bl_yok_first, _dar, _dar_ar, _dar_first);
+     uretec + manifest (v332/ozellik), kabul_testi --v332, tests/test_kabul_cad_dikis.py.
+   - Olcum araci tools/feat_ihlal.py (olcekten bagimsiz, kesin en yakin ucgenli feature cizgisi ihlali; kayittaki
+     igne_noktalari okunur), tools/feat_goster.py.
+   - GUI: 'cadFeatures' onay kutusu (cfg'ye yalniz off iken yazilir); revizyon bagimliliklari: yalniz hacim eskir.
+   - Yeni birim testleri: tests/cpp/surf_tol_tests.cpp, surf_tests, dual_tests, bl_gen_tests, captrans_tests genislemeleri.
+   - Temizlik: pm_new (yanlislikla commit'lenmis Linux ikilisi) izlemeden cikarildi, .gitignore'a pm_* test ikili kaliplari
+     eklendi; DERLEME.txt featureEdges varsayilani 'union' olarak duzeltildi; DEGISIKLIK_*.md docs/v33.2/ altina tasindi.
+
+4. Bilinen kalanlar
+   - Kosegene bagli diger toleranslar duzeltilmedi: periyodik eslesme, yuzey yeniden kullanim karsilastirmasi, duzlemsellik.
+   - Cozulmemis cok dar CAD seritleri (genislik << minSize; g3'te 0.13 mm): olcum aracinda birkac tegetsel cokgen kalir
+     (derinlik <= 0.04 mm), kod ici sayac bunlari gormez (yuzey agi seridi cozmez). Igne noktasina 2 h'den biraz uzak
+     kucuk cokgenler aracta yumusak sayilabilir (gen5'te 1). Ikisi de v34'e ertelendi (sanal topoloji / igne siniflamasi).
+   - Sanal topoloji yok (CAD yuzu kumeleri v34 adayi): ozellik cizgisi CAD yuzu sinirina dayanir.
+   - WP8: Gmsh HXT ilklenmemis bellek (kama_aralik'te ara sira bayt farki) Windows'ta suruyor.
+   - tetThreads > 1 tekrarlanamazlik surer.
+   - gen5 walls 5: v33'ten kalan 5 yuz.
+
+Dogrulama (bagimsiz test ajani, 2026-12-03; /home/claude/feat/test/TEST_RAPORU.md)
+- Ikili: rel/v33.2 7061134, Linux derlemesi tekrar uretildi (bayt ayni). Referans v33.1.
+- Sinif A: 55 kabul/REG-A cfg x 1,2 is parcacigi, kutu_300k, swirler_255k, gen5 (+-1.36 m, tetThreads 1):
+  cadFeatures off ciktisi v33.1 ile bayt bayt ayni (gunluk dahil). Varsayilan (on): CAD kenari yukselmeyen 50 cfg ve
+  kutu_300k bayt ayni; yalniz mikro_kose* (beklenen, 4 kenar) degisir.
+- Tolerans duzeltmesi: gen5 +-25 m (g3) tetThreads 1 ve 20: mesh valid, all quality limits met (306 / 319 s).
+- Ozellik kurali: kesin sayac asan_diger = 0 (cad_dikis 8 cfg, featureEdges cap/wall/union, layerCellCheck, legacy,
+  katmansiz, swirler, gen5, g3, periyodik). Olcum araci: swirler 2203 -> 0, gen5 5418 -> 1 (+16 igne), cad_dikis 148 -> 0
+  (+4 igne). g3'te 0.13 mm cozulmemis seritte 4 tegetsel cokgen (derinlik <= 0.04 mm) kalir.
+- Kalite: gen5 sinir alti hucre 8 -> 2, >70 derece yuz 4 -> 1, sure x0.90, hucre +%2.3; swirler limitler icinde, hucre +%2.6.
+- Belirlenimcilik: 1 = 2 is parcacigi bayt ayni; tetThreads 20 iki kosu gecerli (kalite kosudan kosuya degisir).
+- Birim testleri 14/14, pytest 422 gecti / 26 atlandi (veri dosyasi yok). MinGW derlemesi: yalniz v33.1'den kalan 6 uyari.
+  polyMesher.exe bu ortamda calistirilamadi (Wine yok); Windows'ta duman testi onerilir.

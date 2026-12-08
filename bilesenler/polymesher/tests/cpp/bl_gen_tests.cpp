@@ -227,6 +227,70 @@ int main()
         if (mode == 0) check("flat plate (firstHeight): prism volume = slab", "8 x 6 x 0.364", 8 * 6 * 0.364, R.prismVolume, 1e-9);
     }
     {
+        // layerJunctionThinning: a per-node factor on the requested total (same layers, proportional heights), the
+        // thickness ramp spreads it to the neighbours without a step; an empty factor list changes nothing
+        Box3 b = makeBox(8, 6, 5, 8, 6, 5, {1});
+        bl::checkSurface(b.s, 1e-9);
+        bl::Params P;
+        P.N = 3, P.growth = 1.2, P.mode = bl::Mode::FirstHeight, P.value = 0.1;
+        int mid = -1;
+        for (size_t v = 0; v < b.s.x.size(); ++v)
+            if (b.s.x[v].x == 4 && b.s.x[v].y == 3 && b.s.x[v].z == 0) mid = int(v);
+        bl::Generator g0(b.s, P, planeProjector(b));
+        const bl::Result R0 = g0.run();
+        bl::Params P1 = P;
+        P1.thinFactor.assign(b.s.x.size(), 1.0);
+        P1.thinFactor[size_t(mid)] = 0.5;
+        bl::Generator g1(b.s, P1, planeProjector(b));
+        const bl::Result R1 = g1.run();
+        checkTrue("junction thinning: stage succeeds", "8 x 6 plate, factor 0.5 at (4, 3, 0)", "ok", R0.ok && R1.ok && mid >= 0);
+        if (R0.ok && R1.ok && mid >= 0)
+        {
+            const bl::Column& c = R1.col[size_t(R1.colOf[size_t(mid)])];
+            check("junction thinning: total of the thinned column", "0.5 x 0.364", 0.5 * 0.364, c.total(), 1e-12);
+            check("junction thinning: layers kept", "column at the seed", 3, c.n, 0);
+            check("junction thinning: proportional heights (growth kept)", "h_3 / h_1", 1.44, c.h[2] / c.h[0], 1e-12);
+            checkTrue("junction thinning: column flagged", "reason junction-thinning, 1 column counted", "flag",
+                      (c.reasons & bl::R_Junction) != 0 && R1.nJunctionThinned == 1);
+            double slope = 0, farDiff = 0;
+            for (size_t t = 0; t < b.s.tri.size(); ++t)
+                if (b.s.triBL[t])
+                    for (int e = 0; e < 3; ++e)
+                    {
+                        const int a = b.s.tri[t][e], d = b.s.tri[t][(e + 1) % 3];
+                        slope = std::max(slope, std::abs(R1.col[size_t(R1.colOf[size_t(a)])].total() - R1.col[size_t(R1.colOf[size_t(d)])].total()) /
+                                                    blm::norm(b.s.x[size_t(a)] - b.s.x[size_t(d)]));
+                    }
+            for (size_t i = 0; i < R1.col.size(); ++i)
+                if (blm::norm(b.s.x[size_t(R1.col[i].node)] - b.s.x[size_t(mid)]) > 1.0)
+                    farDiff = std::max(farDiff, std::abs(R1.col[i].total() - R0.col[i].total()));
+            checkTrue("junction thinning: no step (|dT|/d <= ramp 0.3)", "over the wall edges", "<= 0.3", slope <= 0.3 + 1e-12);
+            // squeezeEnd: nothing squeezed by the validity rounds on a flat plate -> the same columns as without it
+            bl::Params P2 = P;
+            P2.squeezeEnd = 0.35;
+            bl::Generator g2(b.s, P2, planeProjector(b));
+            const bl::Result R2 = g2.run();
+            bool same = R2.ok && R2.col.size() == R0.col.size() && R2.nSqueezeEnded == 0 && R2.prismVolume == R0.prismVolume;
+            for (size_t i = 0; same && i < R2.col.size(); ++i)
+                for (size_t k = 0; same && k < R2.col[i].pos.size(); ++k)
+                    same = blm::norm(R2.col[i].pos[k] - R0.col[i].pos[k]) == 0;
+            checkTrue("junction thinning: squeezeEnd without squeezed columns", "flat plate, squeezeEnd 0.35", "identical", same);
+            // v33 squeezeCount: read only - the columns squeezeEnd would end are counted, the columns are those without it
+            bl::Params P3 = P;
+            P3.squeezeCount = 0.35;
+            bl::Generator g3(b.s, P3, planeProjector(b));
+            const bl::Result R3 = g3.run();
+            bool same3 = R3.ok && R3.col.size() == R0.col.size() && R3.prismVolume == R0.prismVolume && R3.nSqueezeEnded == 0;
+            for (size_t i = 0; same3 && i < R3.col.size(); ++i)
+                for (size_t k = 0; same3 && k < R3.col[i].pos.size(); ++k)
+                    same3 = blm::norm(R3.col[i].pos[k] - R0.col[i].pos[k]) == 0 && R3.col[i].reasons == R0.col[i].reasons;
+            checkTrue("junction thinning: squeezeCount changes no column", "flat plate, squeezeCount 0.35", "identical", same3);
+            check("junction thinning: squeezeCount = what squeezeEnd ended", "flat plate", double(R2.nSqueezeEnded), double(R3.nSqueezeWouldEnd), 0);
+            check("junction thinning: not counted without squeezeCount", "flat plate", -1, double(R0.nSqueezeWouldEnd), 0);
+            check("junction thinning: columns beyond the ramp unchanged", "farther than 0.182/0.3 from the seed", 0, farDiff, 0);
+        }
+    }
+    {
         // aspect-ratio mode uses the LOCAL base size: a graded plate gives graded heights
         Box3 b = makeBox(8, 6, 5, 8, 6, 5, {1});
         for (auto& p : b.s.x) p.x = 8 * std::pow(p.x / 8, 1.6); // stretch in x: cell sizes vary
@@ -461,6 +525,51 @@ int main()
             for (size_t k = 0; same && k < R6.col[i].pos.size(); ++k)
                 same = R6.col[i].pos[k].x == R7.col[i].pos[k].x && R6.col[i].pos[k].y == R7.col[i].pos[k].y && R6.col[i].pos[k].z == R7.col[i].pos[k].z;
         checkTrue("smooth + narrow edges: 4 threads = 1 thread", "chamfered channel", "bit-identical columns", same);
+    }
+    std::printf("=== v33.2. CAD face borders as feature edges of the sector rule (Params::featureEdges, nodeRing)\n");
+    {
+        // flat plate, the bottom split into two CAD faces at x = 4 (same patch, 0 deg): the patch / angle rule sees no
+        // feature there; listed, every node of the seam gets one more layer sector (one more predicted cell per layer)
+        Box3 b = makeBox(8, 6, 5, 8, 6, 5, {1});
+        for (size_t t = 0; t < b.s.tri.size(); ++t)
+        {
+            const auto& q = b.s.tri[t];
+            const V3 c = (1.0 / 3.0) * (b.s.x[q[0]] + b.s.x[q[1]] + b.s.x[q[2]]);
+            if (b.s.triFace[t] == 1 && c.x < 4) b.s.triFace[t] = 7;
+        }
+        bl::checkSurface(b.s, 1e-9);
+        std::vector<uint64_t> seam, sharpOnly;
+        auto key = [](int a, int c) { return a < c ? (uint64_t(uint32_t(a)) << 32) | uint32_t(c) : (uint64_t(uint32_t(c)) << 32) | uint32_t(a); };
+        int nSeamNodes = 0;
+        for (size_t v = 0; v < b.s.x.size(); ++v) nSeamNodes += b.s.x[v].x == 4 && b.s.x[v].z == 0;
+        for (size_t t = 0; t < b.s.tri.size(); ++t)
+            for (int e = 0; e < 3; ++e)
+            {
+                const int a = b.s.tri[t][e], c = b.s.tri[t][(e + 1) % 3];
+                const V3 &pa = b.s.x[a], &pc = b.s.x[c];
+                if (pa.x == 4 && pc.x == 4 && pa.z == 0 && pc.z == 0) seam.push_back(key(a, c));
+                if (pa.z == 0 && pc.z == 0 && pa.y == 0 && pc.y == 0) sharpOnly.push_back(key(a, c)); // already sharp (box edge)
+            }
+        for (auto* l : {&seam, &sharpOnly}) std::sort(l->begin(), l->end()), l->erase(std::unique(l->begin(), l->end()), l->end());
+        auto run = [&](const std::vector<uint64_t>* list, int threads) {
+            bl::Params P;
+            P.N = 3, P.growth = 1.2, P.mode = bl::Mode::FirstHeight, P.value = 0.1, P.checkCells = true, P.threads = threads;
+            P.featureEdges = list;
+            bl::Generator g(b.s, P, planeProjector(b));
+            return g.run();
+        };
+        const bl::Result R0 = run(nullptr, 1), R1 = run(&seam, 1), R2 = run(&sharpOnly, 1), R3 = run(&seam, 2);
+        checkTrue("CAD seam list: stage succeeds", "8 x 6 plate, bottom = two CAD faces", "ok", R0.ok && R1.ok && R2.ok && R3.ok);
+        check("CAD seam list: seam edges / nodes", "x = 4 on the bottom", 7, double(nSeamNodes), 0);
+        check("CAD seam list: one more sector per seam node", "cells checked (list) - (no list), 3 layers", 3.0 * nSeamNodes,
+              double(R1.nCellsChecked - R0.nCellsChecked), 0);
+        check("no list = v33.1 rule; already-sharp edges listed change nothing", "cells checked", double(R0.nCellsChecked), double(R2.nCellsChecked), 0);
+        check("CAD seam list: 2 threads = 1 thread", "cells checked", double(R1.nCellsChecked), double(R3.nCellsChecked), 0);
+        bool same = R0.col.size() == R1.col.size();
+        for (size_t i = 0; same && i < R0.col.size(); ++i)
+            for (size_t k = 0; same && k < R0.col[i].pos.size(); ++k)
+                same = R0.col[i].pos[k].x == R1.col[i].pos[k].x && R0.col[i].pos[k].y == R1.col[i].pos[k].y && R0.col[i].pos[k].z == R1.col[i].pos[k].z;
+        checkTrue("CAD seam list: the columns themselves are unchanged", "flat seam (no cell fails)", "bit-identical columns", same);
     }
     std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
     return nFail ? 1 : 0;

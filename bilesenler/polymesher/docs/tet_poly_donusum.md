@@ -5,7 +5,7 @@ alan/merkez, ortogonal kalite, kısa kenar birleştirme, küçük yüz kaldırma
 (warp) aşaması bu belgenin konusu değildir (`pm_planar.hpp`, ayrı dal).
 
 Kaynak: `pm_dual.hpp` (kurallar ve düzenlenebilir ağ; yalnız standart kütüphane), `pm_dualhost.hpp`
-(`polyMesher.cpp` içine gömülü yapıştırıcı: raporlar, aşamalar), `tests/cpp/dual_tests.cpp` (191 denetim).
+(`polyMesher.cpp` içine gömülü yapıştırıcı: raporlar, aşamalar), `tests/cpp/dual_tests.cpp` (225 denetim).
 
 Etiketler
 
@@ -50,6 +50,53 @@ Bulgu: topoloji tanıma uyuyor. Geometrik olarak hücre, ağırlık merkezli alt
 birleşimine **eşit değildir**: yüzler kenar ortası / yüz merkezi noktalarını içermez, dual noktalar çevrel
 merkeze yakındır; oran 0.79–1.28 arasında dağılır. Σhücre/Σtet farkı sınır noktalarının CAD'e izdüşümünden gelir.
 Tet/hücre oranı yalnız bilgidir.
+
+## 2a. Yansıyan kenar bölmesinin güvenlik ağı (`[DUAL] reflex splits refused`, kayıt `dual`; v33.1 WP3)
+
+Keskin iç-bükey (yansıyan, akışkan açısı > `splitAngle`) kenar zincirindeki bir tet düğümünün hücresi, açıortaya yakın
+bir tet yüzü yelpazesi boyunca ikiye bölünür (`buildDual`: halka / bölme konumu, `decide`, kabul döngüsü). Yüzey ağında
+duvara dik duran bir üçgen (kapak üçgeni, mikro kenar iğnesi; `docs/yuzey_denetim.md`) varsa bölmenin bir parçası
+**dejenere** olur: sıfır kalınlıklı 2 yüzlü hücre (duvar yüzü ile bölme yüzü aynı dört nokta), komşularının 1e-10'u
+kadar hacimli ya da ters dönmüş hücre. Bu parçaların bütün noktaları sınır noktası olduğundan sonraki aşamalar
+(POLYQUALITY, PLANAR, AUTO-BL yerel onarım) onaramaz.
+
+Kural (**PROJE KARARI**, `pmd::splitPieceDegenerate`, `pm_dual.hpp` bölüm 8): bir parça dejeneredir, eğer
+(1) yüz sayısı < 4, ya da (2) iki yüzü aynı nokta kümesinde, ya da (3) hacmi V_k ≤ 1e-6 × ref (ref = |V_1| + |V_2|
+ile köşenin tet hacim payı Σ V_tet / 4'ün büyüğü; negatif ya da NaN hacim dejeneredir). Hacim CHECK ile aynı
+`faceGeom` ile, kapalı parçanın yüzleri üzerinden diverjans toplamıdır; ölçeksizdir (mm / m aynı karar).
+
+Uygulama: dual bir kez kurulur (`buildDualOnce`); bitmiş ağda bölünmüş her hücrenin iki parçası seri olarak
+denetlenir (`dualDegenerateSplits`, yalnız okuma: iş parçacığı sayısından bağımsız). Dejenere parça yoksa ağ olduğu
+gibi döner (**sınıf A**: log ve kayıt da değişmez). Varsa o köşelerin bölmesi reddedilir (hücre bölünmeden kalır)
+ve dual yeniden kurulur; sınır noktalarının CAD izdüşümleri ilk kurulumdan yeniden kullanılır (yeni `closestPoint`
+çağrısı yok). En çok iki ek tur; sonda kalan dejenere parça sayısı raporlanır. Test kancası (yalnız karşılaştırma):
+`PM_TEST_HOOKS=1 PM_DUAL_GUARD=0` ağı kapatır.
+
+POLY onarım döngüsü (kötü hücrelerin tetlerinde α → 0.5 → 0, `redualPoints`) dual noktalarını taşır; bir parça
+ancak bundan sonra dejenere olabilir. Bu yüzden aynı denetim onarım döngüsünün sonunda (kısa yüz çökertmesinden
+önce) bir kez daha yapılır: bulunursa o bölmeler de reddedilerek dual (gevşetilmiş α ile) yeniden kurulur ve onarım
+döngüsü tekrarlanır (en çok iki tur; log: `    [DUAL] N reflex split(s) with a piece made degenerate by the repair:
+built again without them`). Dejenere parça yoksa bu denetim de yalnız okur.
+
+Log / kayıt (yalnız ret olduğunda): `    [DUAL] reflex splits refused (degenerate piece): N at (x, y, z) ...`;
+`polyMesher_kayit.json` → `"dual": {"reddedilen_bolme": N, "kalan_dejenere_parca": M, "gecis": p, "konum": [...]}`
+(son kurulan POLY'nin; `gecis` AUTO-SURF / AUTO-BL geçişi).
+
+Ölçülen marj (en küçük sağlıklı parça V_k / ref): swirler_255k 0.072 (1649 bölme), run/accept basamak 0.40,
+l_kanal 0.42; gen5 katmansız yüzeyinde kusur dışındaki en küçük 0.027, kapak yanındaki ince ama geçerli parçalar
+4.2e-5 … 1.7e-4 (kabul). Reddedilenler: mikro kenar −2.1e-7 … −1.5e-7 ve 4.1e-10, kapak taban düğümü −490 … −24
+(ters, tet payına göre).
+
+Etkisi (temizliksiz kapaklı yüzey):
+
+| Vaka | v33 | WP3 |
+|---|---|---|
+| gen5 walls 3 katmansız (`surface.pmsurf`, 2 iş parçacığı) | 2453 bölme; negatif hacim 3, ters piramit 55, açıklık 0.99, > 70° 49 yüz | 9 bölme reddedildi (745 ±96.4, 645 ±96.4, 609.46 ±96.4); negatif hacim 0, < 4 yüzlü hücre 0, `cift_yuz` 0, açıklık 1.8e-16; ters piramit 27, > 70° 28 yüz (kalite sınırı aşımı kalıyor: MESH INVALID) |
+| run/accept mikro_kose_bl_yok (WP5) | negatif hacim 1, `cift_yuz` 1 (2 yüzlü hücre), ters piramit 6 | 2 bölme reddedildi; negatif hacim 0, `cift_yuz` 0; ters piramit 8 |
+
+Sınır: ağ dejenere hücreyi önler, kapağı gidermez. Bölünmeden kalan kapak taban hücresi 270° sarar, içbükeydir; yüz
+piramitleri negatif kalabilir (ağ yine geçersiz sayılır). Asıl çözüm yüzey hijyenidir (K1: kapak / mikro kenar
+temizliği); bu ağ yalnız onun kaçırdığı kusurun sıfır kalınlıklı hücreye dönüşmesini engeller.
 
 ## 3. Tet merkezi ve dejenerasyon
 
@@ -140,6 +187,11 @@ Test: R = 20, uzun 1 mm: 0.049 mm aday, 0.05 mm değil (mm ve m'de).
 ## 8. Küçük yüz adayları ve kaldırma (`smallFace on`, `[TOPO] kucuk_yuz`)
 
 - **NETLEŞMİŞ YEREL KURAL** A_sliver = 1e-8 L_min²/N, L_min = sınır kutusunun en küçük boyutu; N < 1 → 0.
+  (v33.2) `minSize` verilmişse tavan: A_sliver = min(1e-8 L_min², (minSize/4)²) / N. Gerekçe: L_min yalnız uzak alanla
+  büyür; gen5'te kutu ±1.36 m → ±25 m iken A_lim 0.0496 → 25 mm² oldu, 5 mm'lik duvar ağının 2.1 milyon yüzü "mutlak"
+  aday sayıldı (494 bin kaldırma, kalite geri alındı, kısmi kabul turları). Tavan yalnız L_min / minSize > 2500 iken devrede
+  (ölçülen en büyük oran gen5: 2227; tüm REG-A / kabul / bench vakalarında değer bit bit aynı). Günlük etiketi tavan
+  devredeyse `(minSize/4)^2/N < 1e-8 Lmin^2/N`.
   **KESİNLEŞMEYEN**: N'nin anlamı; `smallFaceSliverCount 1` kullanılır. `smallFaceMinArea` verilirse o geçerlidir.
 - **NETLEŞMİŞ YEREL KURAL** göreli kapı: (A_f < f_c S_c ve S_c/A_f > 10γ) veya (A_max/A_f > R_f ve A_max/A_f > 5γ);
   komşu yoksa kabul, prizma komşusu ret, diğer komşu: A_f < f_n S_n veya S_c > 50 S_n.
@@ -279,7 +331,7 @@ ortogonallik + arayüz uyumunu birlikte tartarak iyileştiren ayrı bir aday **y
 | `edgeMerge` | **on** | PROJE KARARI |
 | `edgeMergeRatio`, `edgeMergeMinLength` | 20, 0 | PROJE KARARI |
 | `smallFace` | **on** | PROJE KARARI |
-| `smallFaceMinArea`, `smallFaceSliverCount` | −1 (→ 1e-8 L_min²/N), 1 | kural: NETLEŞMİŞ YEREL KURAL; N: KESİNLEŞMEYEN |
+| `smallFaceMinArea`, `smallFaceSliverCount` | −1 (→ min(1e-8 L_min², (minSize/4)²)/N), 1 | kural: NETLEŞMİŞ YEREL KURAL; N: KESİNLEŞMEYEN |
 | `smallFaceCellFraction`, `smallFaceMaxRatio`, `smallFaceGamma`, `smallFaceNeighbourFraction` | 1e-3, 1e3, 20, 1e-3 | PROJE KARARI (10γ, 5γ, 50 çarpanları: NETLEŞMİŞ YEREL KURAL) |
 | `cleanupMinQuality`, `cleanupPasses` | 0.2, 2 | PROJE KARARI |
 | `smoothTarget`, `smoothPerturb` | **on**, **on** | on örnek ve üreteç: NETLEŞMİŞ YEREL KURAL; açık olması: PROJE KARARI |
@@ -340,3 +392,22 @@ kalan ikisi kama_aralik ve keskin_kama OQ; kama_aralik 0.1 altı 65 → 56).
 6. Kapak yakınında dual nokta yerleşimi için çok ölçütlü aday yok (bölüm 10).
 7. Legacy yöntemde yumuşatma sonrası BL kalınlığı ölçülmedi.
 8. Cyclic yüzde komşu terimi arka uç OQ raporunda yok (GUI'de var).
+9. Yansıyan kenar bölmesinin güvenlik ağı (bölüm 2a) dejenere parçalı bölmeyi reddeder ama alternatif bir bölme
+   yüzeyi aramaz; reddedilen hücre içbükey kalır (ters yüz piramidi olabilir).
+
+## Özellik kenarı kuralı ve `cadFeatures` (v33.2)
+
+- **PROJE KARARI** Dual duvar çokgenlerinin sektör sınırları özellik kenarlarıdır. Özellik kenarı: iki üçgen farklı yamada,
+  veya yüzler arası açı > `featureAngle`, veya (`cadFeatures on`, varsayılan) iki üçgenin CAD yüzü farklı. CAD yüzü
+  kararında açı eşiği yoktur; teğet dikişler dahildir; tek yüzün kendi dikişi özellik değildir. Böylece duvar çokgeni CAD yüz
+  sınırını aşmaz. `cadFeatures off` = v33.1 (CAD yüzü kararı yok, bayt eşit).
+- **PROJE KARARI** İğne koruması: karşı düğüm kendi CAD yüzünün sınırında ve yükseklik / kenar < 0.25 ise kenar yalnız CAD
+  sebebiyle özellik yapılmaz (yüz o noktada ağ boyutunun altındadır). İç sabittir; kullanıcı parametresi yoktur.
+- Karar katmansız / legacy yolda da aynı sınıflandırmayla (tet ağının sınır üçgenleri) verilir; `buildDual`'a `extraFeature`
+  listesi olarak geçer. Dual nokta ve birleştirme kapıları değişmez: sınır noktaları taşınmaz, özellik kenarı / yama sınırı
+  noktaları `edgeMerge` ve `smallFace` tarafından korunur (`ozellik_kenari`).
+- Doğrulama sayacı: `[FEAT] cad_siniri duvar_yuzu=N cad_ozellik_kenari=K igne_korumasi=M asan_yuz=A (igne=A1 diger=A2)`;
+  `A2 = 0` değişmezdir (yalnız `cad + igne > 0` iken yazılır).
+- Ölçülen maliyet (planlayıcı raporu, v33.1'e göre): swirler duvar çokgeni +%6.4, toplam hücre +%2.6; gen5 duvar çokgeni
+  +%4.9, toplam hücre +%2.3; kalite aynı. Kalan: iğne korumasıyla dışarıda kalan dar yüz uçlarında birkaç çokgen CAD yüz
+  sınırını aşmaya devam eder (kayıtta listelenir); yüzey ağı aşamasında sanal topoloji (dilim yüzü komşuya katılması) yoktur.

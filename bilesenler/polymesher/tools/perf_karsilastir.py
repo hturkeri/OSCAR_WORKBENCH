@@ -48,7 +48,7 @@ def gunluk_normal(metin):
     return out
 
 
-YENI_ANAHTAR = ("planarColoring", "optimizeColoring", "cleanupPartial")  # referansta olmayan cfg anahtarlari: kayitta ve cfg metninde yok sayilir
+YENI_ANAHTAR = ("planarColoring", "optimizeColoring", "cleanupPartial", "surfaceCleanup", "cadFeatures")  # referansta olmayan cfg anahtarlari: kayitta ve cfg metninde yok sayilir
 
 
 def kayit_normal(metin):
@@ -56,7 +56,7 @@ def kayit_normal(metin):
     metin = re.sub(r'("(?:sure|sure_s|sec|saniye|toplam_s|zaman|tarih|wall|cpu)[^"]*":\s*)("[^"]*"|[-0-9.e+]+)', r"\1<t>", metin)
     for k in YENI_ANAHTAR:
         metin = re.sub(r',?\s*"%s":\s*(true|false)' % k, "", metin)
-        metin = re.sub(r"%s (on|off)\\n" % k, "", metin)
+        metin = re.sub(r"%s (on|off|first|onFail)\\n" % k, "", metin)
     # cfg dosyasinin ozeti (sha256) ek satirla degisir: ozetler yok sayilir
     metin = re.sub(r'("cfg":\s*\{"yol":\s*"[^"]*",\s*"sha256":\s*)"[0-9a-f]*"', r"\1<sha>", metin)
     return metin

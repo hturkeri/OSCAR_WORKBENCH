@@ -1,0 +1,66 @@
+polyMesher v33 - performans turu (2026-12-02)
+=============================================
+
+Varsayilan cikti v32.1 ile bayt bayt ayni (sinif A) ve is parcacigi sayisindan bagimsiz: polyMesh, .msh,
+bl_kayit.json, kap_arayuz.csv, duzlem_parcalar.json, polyMesher_kayit.json (sureler disinda). Yeni cfg anahtari yok.
+Kaynak: literatur / kod karsilastirmasi (Ye 2020, AFLR3, Garimella 2013, HXT/Marot 2019, OpenFOAM meshDualiser,
+checkMesh) sonucu cikan "veri akisi, seri bolum ve tekrarlanan is" maddeleri. Ayrintilar ve file:line referanslari:
+docs/v33/DEGISIKLIK_autobl.md, DEGISIKLIK_poly.md, DEGISIKLIK_planar.md, DEGISIKLIK_misc.md.
+
+1. [AUTO-BL] birlesim inceltme gecisi (polyMesher.cpp AutoBlPass1, pm_bl.hpp squeezeCount)
+   - 2. gecis daha iyi degilse 1. gecis artik ucuncu kez CAD'den uretilmiyor: 1. gecisin CHECK/WRITE'in okudugu
+     butun durumu bellekte tutulur (std::move) ve geri yuklenir.
+   - 2. gecis 1. gecisle ayni agi kuracaksa (squeezeEnd hicbir sutunu sonlandirmiyor ve strictLimits kapisi
+     kullanici sinirlarinin altinda) hic kurulmaz.
+   - Olculen (2 cekirdek): dogal tetiklenen keskin_kama (maxNonOrtho 30) 1300.7 s -> 354.3 s (%73); swirler_255k
+     zorlanmis yol %35. Dosyalar ve kayit ayni; YALNIZ LOG degisir (3. gecis satirlari yerine "bellekte tutuldu" /
+     "ayni agi kuracakti: kurulmadi" satiri). Bedel: 2. gecis surerken 1. gecis bellekte (swirler tepe RSS +%24).
+   - Test kancasi: PM_TEST_HOOKS=1 PM_AUTOBL_FORCE=1 (kisayola izin verir), 2/3 eskisi gibi gercek 2. gecis.
+   - GUI: pmgui/bl_log.py 1. gecis ozetlerini geri yukleme satirinda geri getirir.
+
+2. POLY / BLJOIN (polyMesher.cpp buildDual, collapseTinyBadFaces; pm_blhost.hpp blJoin)
+   - Ic yuzler dogrudan son (owner, neighbour) sirasinda uretilir: sayim -> onek toplam -> doldurma. appendRawFaces,
+     assemble siralamasi/kopyasi ve DualOut::faces kalkti; d.pts tasinir (kopya yok).
+   - Halka dongusunde hash aramasi ve yuz basina bellek ayirma yok (BEdgeTab, is parcacigi basina tamponlar).
+   - collapseTinyBadFaces: kotu ic yuz yoksa hemen cikar; geri kalani paralel (union-find bilerek seri ve yuz
+     sirali: koklerin sirasi baytlari belirler). v32.1'de belgede "paralel" yaziyordu ama seriydi; belge duzeltildi.
+   - Seyrek cellOver (-16 B/tet), tet basina dual nokta dali (1 B/tet; [DUAL] sayimi tekrar hesaplamaz), tam boyutlama.
+   - BLJOIN: cekirdek yuzleri yeniden siralanmaz; yalniz yeni katman yuzleri siralanip yerine birlestirilir.
+   - Olculen: POLY asamasi tepe bellegi ~80-105 B/tet az; buildDual %25-40, BLJOIN %30-45 hizli.
+
+3. PLANAR (pm_planarhost.hpp, polyMesher.cpp QualityTracker)
+   - Seri bolumler paralel: tracker guncelleme listeleri, bolmenin nokta->yuz listeleri (tracker'dan), bolmenin tum-yuz
+     donguleri ve defter tutma. Nokta hareketinden gelen W / duzlemsellik degerleri bolmeye aktarilir; yalniz parcalar
+     yeniden olculur. Aktif dugum kumesi ve tolerans ustu sayim taramalar arasinda artimli (PM_VERIFY ile denetli).
+   - False sharing: PassScratch ve QualityOptimizer::Scratch alignas(64); is parcacigi listeleri yerelde kurulur.
+   - Is parcacigi basina stamp(nP) dizisi kalkti (24 is parcaciginda GB duzeyinde gecici bellek).
+   - planarPieceRuns'ta seri std::map yerine paralel siralama.
+   - Olculen (1 is parcacigi, PM_PROF): PLANAR seri kismi 0.87 -> 0.36 s (kutu_300k), 1.75 -> 0.74 s (swirler);
+     PLANAR'in %7.4'unden %3.1'ine. 24 cekirdek tahmini (olcum degil): 13.8M swirler'da PLANAR ~62 s -> ~39 s.
+   - Yeni tani: [PLANARDIAG] (yalniz diagnostics full ya da PM_PROF=2): POLY sonundan PLANAR girisine kadar her
+     isaretde tolerans ustu yuz sayisi. PM_PROF zamanlayicilari self_seri gosterir.
+
+4. CHECK / TETREFINE / siralama (pm_blhost.hpp orthogonalQuality, pm_captranshost.hpp GmshTets::fetch, parallelSort)
+   - orthogonalQuality(PolyMesh) hucre basina paralel (ayni kayan nokta islem sirasi), ceyrekler nth_element.
+   - Gmsh'ten tet listesi paralel cekilir (preallocateElementsByType + getElementsByType numTasks; esik 100000 tet /
+     is parcacigi; PM_GMSH_SERIAL_FETCH=1 eski tek cagri).
+   - parallelSort / sortTotal son birlestirme seviyesi de paralel (merge path).
+   - Belge duzeltmeleri: layerBlendSlope varsayilani BL-first'te 0.3 (0.2 yalniz eski addLayers); performans_bellek.md
+     §8 FaceList CSR. DERLEME.txt: istege bagli mimalloc notu (varsayilan derleme degismedi).
+
+Dogrulama (Linux derleme, 2 cekirdek; Windows exe MinGW-w64 GCC 13 posix ile ayni kaynaktan)
+- perf_karsilastir v32.1 ref ile: kutu_silindir, keskin_kama, aralik_1x, aralik_2x, basamak, boru, ince_plaka, l_kanal,
+  kutu_tum_duvar (1 ve 2 is parcacigi), kutu_300k, swirler_255k: OZDES. PM_AUTOBL_FORCE=2 ile kutu_silindir, aralik_2x:
+  log dahil OZDES. is_parcacigi_esitligi 1/2/4/8/24: OZDES. pytest 312 gecti / 78 atlandi; tests/cpp 12 paket hepsi gecti.
+- Sakin makinede uctan uca sure (asama toplamindaki kazanc 2 cekirdekte kucuk; asil kazanc 24 cekirdekte ve AUTO-BL'de):
+    kutu_300k   1 ip: 35.4 -> 33.0 s    2 ip: 24.0 -> 22.9 s
+    swirler_255k 1 ip: 41.8 -> 39.8 s   2 ip: 31.7 -> 29.9 s   (PLANAR 7.30 -> 5.90 s, POLY 4.29 -> 3.25 s)
+
+Bilinen (v32.1'den beri var, bu surumde degismedi)
+- kama_aralik: ayni ikili ve girdiyle TET/CAPTRANS tohum denetimi kosudan kosuya 2971 ya da 2972 tet veriyor
+  (~1/6-1/15 kosu, 1 is parcaciginda da); sonra ag farkli cikar. v32.1 ikilisi de ayni davranisi gosteriyor. Kaynagi
+  HXT + kap tohumlari tarafinda; ayrica incelenmeli.
+- OpenMP'siz derleme v32.1'de de kirik (omp_get_max_threads, polyMesher.cpp TETREFINE civari).
+
+Yapilmayanlar (sonraki tur): Gmsh boyut callback'inin ayri is parcacigi sayisiyla calismasi (Gmsh DLL yamasi),
+GridCand, PLANAR -> CHECK OQ devri, kesik agin bir kez kurulmasi, P5 halka yuruyusu, B sinifi maddeler.

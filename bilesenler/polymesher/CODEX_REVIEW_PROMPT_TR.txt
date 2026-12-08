@@ -1,0 +1,61 @@
+polyMesher v33.2 - BAGIMSIZ KOD INCELEMESI (Codex icin talimat)
+=================================================================
+
+Rolun: kidemli C++ / sayisal geometri / CFD ag uretimi kod inceleyicisi. Bu klasordeki polyMesher projesini (kurum ici
+OpenFOAM polyhedral ag ureticisi) incele. KOD DEGISTIRME, commit atma, dosya silme YOK: yalnizca oku, gerekirse derleyip
+kucuk vakalari kos, ve bulgularini CODEX_REVIEW_RAPORU.md dosyasina yaz (bu klasorun kokunde). Baska dosya yazma.
+
+Proje ozeti
+- Akis: CAD (STEP, Gmsh 4.15.2 OCC) -> yuzey agi -> REGIONS (yuzey hijyeni: mikro kenar / kanat / kapak ucgeni temizligi)
+  -> BL prizma sutunlari (BL-once) -> HXT cekirdek tet -> dual polyhedra (buildDual) -> BLJOIN -> POLYQUALITY -> PLANAR
+  (duzlemsel yuz zorunlu) -> AUTOREPAIR (AUTO-BL / AUTO-SURF) -> CHECK -> WRITE (OpenFOAM polyMesh, Fluent .msh).
+- Ana kaynak: polyMesher.cpp (~13k satir) ve pm_*.hpp (pm_bl, pm_blhost, pm_blmath, pm_surf, pm_surfhost, pm_surfreuse,
+  pm_dual, pm_dualhost, pm_planar, pm_planarhost, pm_captrans, pm_captranshost, pm_volratio, pm_localrepair, pm_size,
+  pm_sizehost, pm_tetextract, pm_facecheck, pm_facelist, pm_topocheck). GUI: polymesher_gui.py + pmgui/. Testler: tests/
+  (pytest) ve tests/cpp/*_tests.cpp. Araclar: tools/.
+- Derleme: DERLEME.txt (Windows: MinGW-w64 GCC 13 posix, -O2 -std=c++17 -fopenmp, gmsh-4.15.dll'e bagli, -static).
+- Surum gecmisi ve tasarim: SURUM_NOTLARI_v30..v33.2.txt, docs/ (ozellikle docs/v33/, docs/v33.1/, docs/v33.2/
+  DEGISIKLIK_*.md, docs/bl_once_mimari.md, docs/tet_poly_donusum.md, docs/yuzey_denetim.md, docs/kalite_metrikleri.md,
+  docs/paralel_asamalar.md).
+
+Proje kurallari (incelemede bunlara aykiri durumlari bul)
+1. Belirlenimcilik: varsayilan cikti is parcacigi sayisindan bagimsiz ve bayt bayt tekrarlanabilir olmali (OpenMP
+   bolgelerinde sira, kayan nokta toplama sirasi, unordered_map dolasimi, isaretci adresine bagli siralama, atomikler).
+2. Sinif A / B: yeni bir ozellik, kosulu olusmayan aglarda ciktiyi bayt bayt degistirmemeli.
+3. Duzlemsel yuz zorunlulugu; yuzey CAD'e sadik kalmali; kullanicidan ek parametre istemeden otomatik onarim.
+4. Olcekten bagimsizlik: toleranslar model boyutuna (sinir kutusu kosegeni) degil yerel olcege dayanmali
+   (v33.2'de uc yer duzeltildi; digerleri bilinen kalan: periyodik esleme, yuzey yeniden kullanim karsilastirmasi,
+   duzlemsellik - polyMesher.cpp icinde 1e-?*diag aramasi yap).
+5. Windows/MinGW uyumu.
+
+Oncelikli inceleme alanlari (son uc surumde degisen kod; git log/diff: v33 e95e933, v33.1 c651651, v33.2 7a45612)
+A. v33.2 CAD yuz siniri ozellik kurali + igne korumasi (pm_surf.hpp classifyEdges, polyMesher.cpp wallFeature / cap
+   extraFeature / katmansiz yol, pm_bl.hpp nodeRing, pm_dual.hpp cadFaceCrossing sayaci): mantik hatasi, kenar durumlari
+   (-1 yuz etiketi, periyodik yuzler, cok kisa CAD egrileri, dar seritler), tutarlilik.
+B. v33.2 olcek/tolerans duzeltmesi (pm_bl.hpp checkSurface / topologyOk / surfaceMergeTol, polyMesher.cpp ~10981-11277,
+   pm_captrans.hpp iki duzeyli izgara, pm_dual.hpp A_lim tavani): gercek topoloji hatasini kacirma riski.
+C. v33.1 yuzey hijyeni (bl::findCaps, applyCapSplits / applyCapSplitToGmsh, surfaceCleanup first|onFail|off), DualGuard
+   (buildDual sarmalayici, splitPieceDegenerate), CHECK kurallari (nFewFaces, topoloji onarim puani), Gmsh 'invalid
+   elements' yakalama, WP8 HXT M_PERTURB gecici cozumu (yalniz glibc).
+D. v33 performans degisiklikleri: AUTO-BL gecis tutma (AutoBlPass1 ile durumun tasinip geri yuklenmesi), buildDual'in
+   son sirada yuz uretmesi (count -> prefix -> fill), paralel collapseTinyBadFaces, PLANAR seri bolum paralellestirmesi,
+   false sharing / alignas, mergeRunsParallel, GmshTets::fetch paralel.
+E. Genel: bellek guvenligi (sinir disi erisim, gecersiz iterator, yasam suresi), tamsayi tasmasi (32-bit etiketler,
+   >2^31 yuz/nokta), istisna guvenligi, OpenMP veri yarisi, hata yollari, kaynak sizintisi, GUI (pmgui) ile cfg anahtarlari
+   arasindaki tutarlilik, testlerin kapsadigi / kapsamadigi kritik yollar.
+
+Calisma bicimi
+- Once mimariyi ve son uc surumun degisikliklerini anla, sonra derinlemesine incele. Iddia ettigin her hata icin kodu
+  oku ve mumkunse kucuk bir yeniden uretim / birim testi ile dogrula; dogrulayamadiklarini "suphe" olarak isaretle.
+- Gerekirse derle (DERLEME.txt) ve run/accept altindaki kucuk vakalari kos (kutu_silindir, keskin_kama, cad_dikis,
+  mikro_kose; birkac saniye). Buyuk vakalari kosma.
+
+CODEX_REVIEW_RAPORU.md bicimi (Turkce)
+1. Ozet (en kritik 5 bulgu, genel degerlendirme).
+2. Bulgular tablosu: No | Ciddiyet (kritik / yuksek / orta / dusuk) | Kategori (dogruluk, belirlenimcilik, bellek,
+   performans, olcek, uyumluluk, test, okunabilirlik) | Dosya:satir | Aciklama | Somut hata senaryosu (girdi -> yanlis
+   cikti/cokme) | Dogrulama durumu (yeniden uretildi / kod okumasi / suphe) | Onerilen duzeltme.
+3. Proje kurallarina (yukaridaki 1-5) uyum degerlendirmesi.
+4. Test kapsami bosluklari ve onerilen yeni testler.
+5. Mimari / bakim onerileri (kisa).
+Yanlis pozitiften kacin: emin olmadigin maddeyi "suphe" olarak yaz, gerekcesini ver.

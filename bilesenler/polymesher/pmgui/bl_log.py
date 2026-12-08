@@ -9,7 +9,8 @@ Consumed lines (format of polyMesher.cpp / pm_blhost.hpp, see docs/bl_once_mimar
   [POLYQ] metric=orthogonal_quality yon=high min= esik= esik_alti=
   [PLANAR] yuz= tolerans= olcut= ustu_once= tasinan_nokta= tasima_sonrasi_ustu= bolunen_yuz= eklenen_yuz= ustu_sonra= en_kotu= ...
   [BLRECORD] <path>, [RECORD] <path>
-  [AUTO-BL] ... (v31: automatic BL repairs; 'ozet k=v ...' summary; '... built again' starts a new pass)
+  [AUTO-BL] ... (v31: automatic BL repairs; 'ozet k=v ...' summary; '... built again' starts a new pass;
+                v33: '... pass 1 is restored ...' brings the summaries of the first pass back)
   [AUTO-SURF] ... (v32: CAD micro features collapsed after a failed pass; 'ozet k=v ...' summary; '... built again'
                   starts a new pass)
   NOTE: ..., WARNING: ..., [1]..[7] headers, RESULT: ...
@@ -139,6 +140,7 @@ class BLLog:
         self.errors = []
         self.auto_bl = {}  # [AUTO-BL] ozet k=v (what the automatic BL repairs did; empty: nothing was needed)
         self.auto_surf = {}  # [AUTO-SURF] ozet k=v (CAD micro features collapsed after a failed pass; empty: not needed)
+        self._auto_bl_pass1 = None  # summaries of the first pass while the automatic junction-thinning pass runs (v33)
         self.tag_lines = []  # the recognised machine-readable lines (stored with a project to show the result again)
         self._buf = ""
 
@@ -174,8 +176,16 @@ class BLLog:
             return self._stage(m.group(1), m.group(2), m.group(3).strip())
         if s.startswith(("[JT] pass ", "[AUTO-BL] ", "[AUTO-SURF] ")) and "built again" in s:
             # layerJunctionThinning (on / automatic pass): the backend starts the next pass; the summaries of the
-            # finished pass are dropped
+            # finished pass are dropped (v33: those of the first pass are kept aside: the automatic pass may restore it)
+            if s.startswith("[AUTO-BL] "):
+                self._auto_bl_pass1 = (list(self.bl_request), list(self.tetq), list(self.polyq), list(self.planar), list(self.bl_final))
             self.bl_request.clear(), self.tetq.clear(), self.polyq.clear(), self.planar.clear(), self.bl_final.clear()
+            return
+        if s.startswith("[AUTO-BL] ") and "pass 1 is restored" in s and self._auto_bl_pass1 is not None:
+            # v33: the junction-thinning pass was not better and the first pass (kept by the backend, not built again)
+            # goes on to CHECK: its summaries are shown again
+            self.bl_request, self.tetq, self.polyq, self.planar, self.bl_final = (list(x) for x in self._auto_bl_pass1)
+            self._auto_bl_pass1 = None
             return
         if s.startswith("[AUTO-SURF] ozet "):
             self.auto_surf = parse_kv(s[len("[AUTO-SURF] ozet "):].split(" reddedildi:")[0])
@@ -440,7 +450,7 @@ _REUSE_REASON_TR = (
     ("dosya bicimi taninmadi", "kayıtlı yüzey ağı dosyasının biçimi tanınmadı"),
     ("dosya bozuk", "kayıtlı yüzey ağı dosyası bozuk"),
     ("kayit bicimi farkli", "kayıt biçimi farklı"),
-    ("program farkli", "arka uç programı (polyMesher / Gmsh) değişti"),
+    ("program farkli", "arka uç programı (MiHAD Mesher / Gmsh) değişti"),
     ("geometri dosyasi degismis", "geometri dosyası değişti"),
     ("ayar degismis: ", "yüzey ayarları değişti: "),
     ("gecici ag dosyasi", "geçici ağ dosyası yazılamadı"),

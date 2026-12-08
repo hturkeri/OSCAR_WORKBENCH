@@ -83,13 +83,14 @@ inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& face
 {
     FaceFaceResult r;
     // point -> faces (CSR, ascending face ids)
-    std::vector<int> ps(size_t(nPoints) + 1, 0), pf;
+    std::vector<int64_t> ps(size_t(nPoints) + 1, 0); // 64-bit row starts: every face vertex (v33.3)
+    std::vector<int> pf;
     for (int f = 0; f < nFaces; ++f)
         for (int v : faceOf(f)) ps[size_t(v) + 1]++;
     for (int p = 0; p < nPoints; ++p) ps[p + 1] += ps[p];
     pf.resize(size_t(ps[nPoints]));
     {
-        std::vector<int> fill(ps.begin(), ps.end() - 1);
+        std::vector<int64_t> fill(ps.begin(), ps.end() - 1);
         for (int f = 0; f < nFaces; ++f)
             for (int v : faceOf(f)) pf[size_t(fill[v]++)] = f;
     }
@@ -108,7 +109,7 @@ inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& face
             nb.clear();
             const auto A = faceOf(f);
             for (int v : A)
-                for (int k = ps[v]; k < ps[v + 1]; ++k)
+                for (int64_t k = ps[v]; k < ps[v + 1]; ++k)
                     if (pf[size_t(k)] > f) nb.push_back(pf[size_t(k)]);
             std::sort(nb.begin(), nb.end());
             char bits = 0;
@@ -135,7 +136,7 @@ inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& face
             std::vector<int> nb;
             const auto A = faceOf(f);
             for (int v : A)
-                for (int k = ps[v]; k < ps[v + 1]; ++k)
+                for (int64_t k = ps[v]; k < ps[v + 1]; ++k)
                     if (pf[size_t(k)] > f) nb.push_back(pf[size_t(k)]);
             std::sort(nb.begin(), nb.end());
             for (size_t i = 0; i < nb.size();)
