@@ -1,7 +1,7 @@
 // MiMesh tet cekirdegi baslangici (mimesh/mm_tet.hpp) - bagimsiz birim testleri: 3B Delaunay (Bowyer-Watson) gecerli,
 // Delaunay ozelligi tam (komsu kuresi icinde nokta yok, tam predikatla denetlenir), dejenere girdiler (izgara: esduzlemli /
 // eskureli, tekrarlanan nokta), hacim korunumu, sinir uygunluk hasadi.
-#include "mimesh/mm_tet.hpp"
+#include "mimesh/mm_tetmesh.hpp"
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -98,6 +98,29 @@ int main()
         const auto rr = harvestConformity(in, false, true);
         check("kup yuzeyi: takas + ic Steiner ile kurtarma tam", rr.edgeStuck + rr.edgeCol + rr.faceStuck + rr.faceCol == 0 && rr.structureAfter);
         check("kup yuzeyi: kurtarilacak kenar vardi", r.missingEdges > 0 || rr.edgeRec == 0);
+        // full volume mesh with a size of 0.4 (edge 2): volume exact, every tet in volume 1, no slivers after the
+        // quality pass
+        in.size = [](double, double, double) { return 0.4; };
+        TetOutput out;
+        const auto m = meshTets(in, out);
+        double V = 0;
+        bool tagged = true;
+        for (std::size_t t = 0; t < out.tetVolume.size(); ++t)
+        {
+            const double* P[4];
+            for (int k = 0; k < 4; ++k)
+            {
+                const int q = out.tet[4 * t + std::size_t(k)];
+                P[k] = q < int(in.numPoints()) ? &in.xyz[3 * std::size_t(q)] : &out.newXyz[3 * std::size_t(q - int(in.numPoints()))];
+            }
+            V += pred::orient3d(P[0], P[1], P[2], P[3]) / 6;
+            tagged = tagged && out.tetVolume[t] == 1;
+        }
+        check("kup hacim agi: basarili", m.ok && out.failures.empty());
+        check("kup hacim agi: hacim 8", std::fabs(V - 8) < 1e-9);
+        check("kup hacim agi: ic noktalar eklendi", m.newPoints > 20 && out.newVolume.size() == m.newPoints);
+        check("kup hacim agi: tetler hacim 1'de", tagged);
+        check("kup hacim agi: en kucuk dihedral > 10 derece", m.minDihedral > 10);
     }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;

@@ -171,6 +171,90 @@ class Delaunay3
     }
     void protectEdge(int a, int b) { cEdge_.insert(ekey(a, b)); }
     void protectFace(int a, int b, int c) { cFace_.insert(tkey(a, b, c)); }
+    // ---- quality improvement (after recovery and classification). region[t] >= 0: a tet of the mesh; flips stay in
+    // one region (protected faces separate regions and are never removed).
+    // shape measure: 6 sqrt(2) V / l_rms^3 (1 for the regular tet, 0 for a flat one, negative if inverted)
+    double quality(int a, int b, int c, int d) const
+    {
+        const double* X[4] = {P(a), P(b), P(c), P(d)};
+        double l2 = 0;
+        for (int i = 0; i < 4; ++i)
+            for (int j = i + 1; j < 4; ++j)
+                l2 += (X[i][0] - X[j][0]) * (X[i][0] - X[j][0]) + (X[i][1] - X[j][1]) * (X[i][1] - X[j][1]) + (X[i][2] - X[j][2]) * (X[i][2] - X[j][2]);
+        const double lr = std::sqrt(l2 / 6);
+        if (!(lr > 0)) return 0;
+        return 6 * std::sqrt(2.0) * (pred::orient3d(X[0], X[1], X[2], X[3]) / 6) / (lr * lr * lr);
+    }
+    double quality(int t) const
+    {
+        const int* v = &tv_[4 * std::size_t(t)];
+        return quality(v[0], v[1], v[2], v[3]);
+    }
+    struct ImproveStats
+    {
+        std::size_t edgeFlips = 0, faceFlips = 0, moves = 0, sweeps = 0;
+    };
+    // flips (edge removal with the best ring triangulation, 2-3 face flips) and moves of the free points (index >=
+    // firstFree, e.g. the Steiner and refinement points) on the tets with quality below 'thresh'
+    ImproveStats improve(std::vector<int>& region, double thresh, int sweeps, int firstFree)
+    {
+        ImproveStats st;
+        auto grow = [&] {
+            if (region.size() < alive_.size()) region.resize(alive_.size(), -1);
+        };
+        auto setRegion = [&](const std::vector<int>& made, int r) {
+            grow();
+            for (int t : made) region[std::size_t(t)] = r;
+        };
+        for (int sw = 0; sw < sweeps; ++sw)
+        {
+            ++st.sweeps;
+            std::vector<std::pair<double, int>> bad;
+            for (std::size_t t = 0; t < alive_.size(); ++t)
+                if (alive_[t] && t < region.size() && region[t] >= 0)
+                {
+                    const double q = quality(int(t));
+                    if (q < thresh) bad.push_back({q, int(t)});
+                }
+            if (bad.empty()) break;
+            std::sort(bad.begin(), bad.end());
+            std::size_t changed = 0;
+            std::set<int> movers;
+            for (auto& [q0, T] : bad)
+            {
+                if (!alive_[std::size_t(T)] || std::abs(quality(T) - q0) > 1e-14) continue; // replaced meanwhile
+                const int reg = region[std::size_t(T)];
+                bool done = false;
+                const int v[4] = {tv_[4 * std::size_t(T)], tv_[4 * std::size_t(T) + 1], tv_[4 * std::size_t(T) + 2], tv_[4 * std::size_t(T) + 3]};
+                // edges
+                for (int i = 0; i < 4 && !done; ++i)
+                    for (int j = i + 1; j < 4 && !done; ++j)
+                        if (improveEdge(v[i], v[j], region, reg)) done = true, ++st.edgeFlips;
+                // faces
+                for (int i = 0; i < 4 && !done; ++i)
+                {
+                    const int u = tn_[4 * std::size_t(T) + std::size_t(i)];
+                    if (u < 0 || std::size_t(u) >= region.size() || region[std::size_t(u)] != reg) continue;
+                    const double qOld = std::min(quality(T), quality(u));
+                    std::vector<int> made;
+                    std::vector<std::array<int, 4>> old;
+                    if (!flip23(T, i, made, old)) continue;
+                    double qNew = 1e300;
+                    for (int m : made) qNew = std::min(qNew, quality(m));
+                    if (qNew > qOld + 1e-12) setRegion(made, reg), done = true, ++st.faceFlips;
+                    else undo(made, old), --fs_.flips23, --fs_.undone;
+                }
+                if (done) ++changed;
+                else
+                    for (int x : v)
+                        if (x >= firstFree) movers.insert(x);
+            }
+            for (int x : movers)
+                if (smooth(x, region)) ++changed, ++st.moves;
+            if (!changed) break;
+        }
+        return st;
+    }
     struct FlipStats
     {
         std::size_t flips23 = 0, flips32 = 0, undone = 0;
@@ -386,6 +470,102 @@ class Delaunay3
         std::vector<std::array<int, 4>> o2;
         replace(made, oldv, m2, o2);
         ++fs_.undone;
+    }
+    // remove edge st when the best triangulation of its (closed) ring raises the worst quality of the ring tets
+    bool improveEdge(int s, int t, std::vector<int>& region, int reg)
+    {
+        if (cEdge_.count(ekey(s, t))) return false;
+        std::vector<int> T, V;
+        if (!ring(s, t, T, V) || V.size() != T.size() || V.size() > 7) return false;
+        double qOld = 1e300;
+        for (int x : T)
+        {
+            if (std::size_t(x) >= region.size() || region[std::size_t(x)] != reg) return false;
+            qOld = std::min(qOld, quality(x));
+        }
+        const int n = int(V.size());
+        double bestQ = -1;
+        std::vector<std::array<int, 4>> bestNv;
+        for (int sigma : {1, -1})
+        {
+            std::vector<std::vector<double>> q(std::size_t(n), std::vector<double>(std::size_t(n), -1));
+            std::vector<std::vector<int>> via(std::size_t(n), std::vector<int>(std::size_t(n), -1));
+            for (int i = 0; i + 1 < n; ++i) q[std::size_t(i)][std::size_t(i + 1)] = 1e300;
+            for (int len = 2; len < n; ++len)
+                for (int i = 0; i + len < n; ++i)
+                {
+                    const int k = i + len;
+                    for (int j = i + 1; j < k; ++j)
+                    {
+                        const double a = q[std::size_t(i)][std::size_t(j)], b = q[std::size_t(j)][std::size_t(k)];
+                        if (a < 0 || b < 0) continue;
+                        const int A = V[std::size_t(i)], B = V[std::size_t(j)], C = V[std::size_t(k)];
+                        const double qs = sigma > 0 ? quality(A, B, C, s) : quality(B, A, C, s), qt = sigma > 0 ? quality(B, A, C, t) : quality(A, B, C, t);
+                        if (!(qs > 0 && qt > 0)) continue;
+                        const double m = std::min(std::min(a, b), std::min(qs, qt));
+                        if (m > q[std::size_t(i)][std::size_t(k)]) q[std::size_t(i)][std::size_t(k)] = m, via[std::size_t(i)][std::size_t(k)] = j;
+                    }
+                }
+            const double Q = q[0][std::size_t(n - 1)];
+            if (Q <= bestQ) continue;
+            std::vector<std::array<int, 4>> nv;
+            std::vector<std::pair<int, int>> stack{{0, n - 1}};
+            bool okAll = true;
+            while (!stack.empty() && okAll)
+            {
+                auto [i, k] = stack.back();
+                stack.pop_back();
+                if (k - i < 2) continue;
+                const int j = via[std::size_t(i)][std::size_t(k)];
+                if (j < 0) { okAll = false; break; }
+                std::array<int, 4> a{V[std::size_t(i)], V[std::size_t(j)], V[std::size_t(k)], s}, b{V[std::size_t(i)], V[std::size_t(j)], V[std::size_t(k)], t};
+                if (!positive(a) || !positive(b)) { okAll = false; break; }
+                nv.push_back(a), nv.push_back(b);
+                stack.push_back({i, j}), stack.push_back({j, k});
+            }
+            if (okAll) bestQ = Q, bestNv = nv;
+        }
+        if (!(bestQ > qOld + 1e-12)) return false;
+        std::vector<int> made;
+        std::vector<std::array<int, 4>> old;
+        if (!replace(T, bestNv, made, old)) return false;
+        ++fs_.flips32;
+        if (region.size() < alive_.size()) region.resize(alive_.size(), -1);
+        for (int m : made) region[std::size_t(m)] = reg;
+        return true;
+    }
+    // move free vertex x towards the centre of its star (several step lengths) when that raises the worst quality
+    bool smooth(int x, std::vector<int>& region)
+    {
+        std::vector<int> S = star(x);
+        if (S.empty()) return false;
+        double qOld = 1e300, c[3] = {0, 0, 0};
+        std::unordered_set<int> nb;
+        for (int t : S)
+        {
+            if (std::size_t(t) >= region.size() || region[std::size_t(t)] < 0) return false;
+            qOld = std::min(qOld, quality(t));
+            for (int i = 0; i < 4; ++i)
+            {
+                const int v = tv_[4 * std::size_t(t) + std::size_t(i)];
+                if (v != x && isFar(v)) return false;
+                if (v != x) nb.insert(v);
+            }
+        }
+        for (int v : nb)
+            for (int k = 0; k < 3; ++k) c[k] += P(v)[k] / double(nb.size());
+        double* p = &p_[3 * std::size_t(x)];
+        const double o[3] = {p[0], p[1], p[2]};
+        double bestQ = qOld, best[3] = {o[0], o[1], o[2]};
+        for (double w : {1.0, 0.5, 0.25, 0.1})
+        {
+            for (int k = 0; k < 3; ++k) p[k] = o[k] + w * (c[k] - o[k]);
+            double q = 1e300;
+            for (int t : S) q = std::min(q, quality(t));
+            if (q > bestQ + 1e-12) bestQ = q, best[0] = p[0], best[1] = p[1], best[2] = p[2];
+        }
+        p[0] = best[0], p[1] = best[1], p[2] = best[2];
+        return bestQ > qOld + 1e-12;
     }
     // orient (a, b, c, d) positively; false if flat
     bool positive(std::array<int, 4>& v) const

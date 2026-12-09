@@ -24,6 +24,7 @@ struct TetMeshReport
     std::size_t tets = 0, newPoints = 0, passes = 0, unreached = 0;
     double minDihedral = 180, seconds = 0;
     std::size_t below5 = 0, below10 = 0, below20 = 0;
+    std::size_t edgeFlips = 0, faceFlips = 0, moves = 0, splits = 0;
 };
 
 namespace tetdetail
@@ -231,6 +232,40 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out)
         }
         if (!added) break;
     }
+    // quality: flips and moves of the inner points on the poor tets
+    // slivers between four surface points can be neither flipped (all their vertices are fixed and the flips keep the
+    // surface) nor smoothed: a point at their centroid splits them, then its moves repair the neighbourhood
+    for (int round = 0; round < 3; ++round)
+    {
+        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()) + 4);
+        rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
+        std::vector<std::array<double, 3>> split;
+        for (std::size_t t = 0; t < dt.slots(); ++t)
+        {
+            if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0 || dt.quality(int(t)) >= 0.1) continue;
+            bool fixed = true;
+            for (int i = 0; i < 4; ++i) fixed = fixed && dt.vert(int(t), i) < int(in.numPoints());
+            if (!fixed) continue; // a free vertex: the moves handle it
+            std::array<double, 3> g{0, 0, 0};
+            for (int i = 0; i < 4; ++i)
+                for (int k = 0; k < 3; ++k) g[std::size_t(k)] += dt.point(dt.vert(int(t), i))[k] / 4;
+            split.push_back(g);
+        }
+        if (split.empty()) break;
+        std::size_t added = 0;
+        for (auto& g : split)
+            if (dt.addSteiner(g[0], g[1], g[2]) >= 0) ++added, ++rep.splits;
+        if (!added) break;
+        if (!classifyTets(dt, in, region, rep.unreached))
+        {
+            rep.why = "kalite bolmesinde alan ayrimi bozuldu";
+            return rep;
+        }
+    }
+    {
+        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()) + 4);
+        rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
+    }
     // output
     const int n = int(in.numPoints());
     std::unordered_map<int, int> newIndex;
@@ -268,8 +303,9 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out)
 
 inline void printTetMesh(const char* model, const TetMeshReport& r)
 {
-    std::fprintf(stderr, "[MIMESH-TET] %s ag: %s%s; %zu tet, %zu ic nokta, %zu tur, en kucuk dihedral %.2f, <5: %zu, <10: %zu, <20: %zu; %.3f s\n", model,
-                 r.ok ? "tamam" : "BASARISIZ ", r.ok ? "" : r.why.c_str(), r.tets, r.newPoints, r.passes, r.minDihedral, r.below5, r.below10, r.below20, r.seconds);
+    std::fprintf(stderr, "[MIMESH-TET] %s ag: %s%s; %zu tet, %zu ic nokta, %zu tur, en kucuk dihedral %.2f, <5: %zu, <10: %zu, <20: %zu; kalite: %zu kenar + %zu yuz takasi, %zu tasima, %zu bolme; %.3f s\n", model,
+                 r.ok ? "tamam" : "BASARISIZ ", r.ok ? "" : r.why.c_str(), r.tets, r.newPoints, r.passes, r.minDihedral, r.below5, r.below10, r.below20, r.edgeFlips,
+                 r.faceFlips, r.moves, r.splits, r.seconds);
 }
 
 }} // namespace pm::mimesh
