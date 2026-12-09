@@ -152,6 +152,14 @@ class Delaunay3
         for (int& h : hint_)
             if (h >= 0 && !alive_[std::size_t(h)]) h = -1;
     }
+    // raw access for the mesher on top (mm_tetmesh.hpp)
+    std::size_t slots() const { return alive_.size(); }
+    bool alive(int t) const { return alive_[std::size_t(t)] != 0; }
+    int vert(int t, int i) const { return tv_[4 * std::size_t(t) + std::size_t(i)]; }
+    int nbr(int t, int i) const { return tn_[4 * std::size_t(t) + std::size_t(i)]; }
+    bool isProtectedFace(int a, int b, int c) const { return cFace_.count(tkey(a, b, c)) > 0; }
+    int locateTet(const double* x) { return locate(x); }
+    std::size_t numAllPoints() const { return p_.size() / 3; }
     // a Steiner point inside the tetrahedralization (boundary recovery); its index, or -1 if it could not be inserted
     int addSteiner(double x, double y, double z)
     {
@@ -894,10 +902,9 @@ struct ConformityReport
     double recoverSeconds = 0;
 };
 
-inline ConformityReport harvestConformity(const TetInput& in, bool checkDelaunay = false, bool recover = false)
+inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, bool checkDelaunay, bool recover)
 {
     ConformityReport r;
-    Delaunay3 dt(in.xyz);
     r.points = in.numPoints(), r.duplicates = dt.stats().duplicates, r.seconds = dt.stats().seconds;
     r.cavityMean = dt.stats().inserted ? double(dt.stats().cavityTets) / double(dt.stats().inserted) : 0;
     r.walkMean = dt.stats().inserted ? double(dt.stats().walkSteps) / double(dt.stats().inserted) : 0;
@@ -1041,6 +1048,12 @@ inline ConformityReport harvestConformity(const TetInput& in, bool checkDelaunay
     r.structureAfter = dt.valid(&r.why);
     r.recoverSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return r;
+}
+
+inline ConformityReport harvestConformity(const TetInput& in, bool checkDelaunay = false, bool recover = false)
+{
+    Delaunay3 dt(in.xyz);
+    return harvestConformity(in, dt, checkDelaunay, recover);
 }
 
 inline void printConformity(const char* model, const ConformityReport& r, const std::vector<TetFailure>& closed)
