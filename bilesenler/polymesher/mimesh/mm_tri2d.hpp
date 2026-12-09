@@ -5,7 +5,8 @@
 //     (George & Borouchaki, "Delaunay Triangulation and Meshing", 1998),
 //   - sinir kenarlarinin kenar cevirmeyle geri kazanilmasi (Sloan 1993),
 //   - cepheden ilerleyen Delaunay nokta yerlestirme (Rebay 1993, J. Comput. Phys. 106),
-//   - kenar cevirme + Laplace duzgunlestirme.
+//   - kenar cevirme + Laplace duzgunlestirme,
+//   - yon ve cevrel cember testleri tam isaretli predikatlarla (mm_predicates.hpp, Shewchuk 1997 yontemi).
 //
 // Girdi: parametre duzleminde (u, v) kapali sinir donguleri (her dongu nokta dizisi; dis dongu ve delikler, yon onemsiz)
 // ve her noktada bir metrik M(u, v) (2x2 simetrik pozitif tanimli; birim uzunluk = istenen ag boyu). Cikti: ucgenler
@@ -24,6 +25,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "mm_predicates.hpp"
 
 namespace pm::mimesh::tri2d
 {
@@ -56,7 +59,12 @@ struct Result
 
 namespace detail
 {
-inline double orient(const V2& a, const V2& b, const V2& c) { return (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u); }
+// exact sign (mm_predicates.hpp): > 0 counter-clockwise
+inline double orient(const V2& a, const V2& b, const V2& c)
+{
+    const double A[2] = {a.u, a.v}, B[2] = {b.u, b.v}, C[2] = {c.u, c.v};
+    return pred::orient2d(A, B, C);
+}
 
 // Cholesky-like map of the metric: x -> L x with |L x|^2 = x^T M x
 struct Map
@@ -249,12 +257,18 @@ class Mesher
 
     bool inCircle(int t, int p, const detail::Map& L) const
     {
+        // incircle in the metric: points mapped by L around p (p at the origin), exact sign on the mapped points;
+        // co-circular is outside (the cavity stays the smallest valid one)
         const auto& v = T_[t].v;
-        V2 c;
-        double r2;
-        if (!detail::circum(L, P_[v[0]], P_[v[1]], P_[v[2]], c, r2)) return true;
-        const V2 d = L.to(P_[p].u - c.u, P_[p].v - c.v);
-        return d.u * d.u + d.v * d.v < r2 * (1 - 1e-12);
+        double X[3][2];
+        for (int k = 0; k < 3; ++k)
+        {
+            const V2 m = L.to(P_[v[k]].u - P_[p].u, P_[v[k]].v - P_[p].v);
+            X[k][0] = m.u, X[k][1] = m.v;
+        }
+        const double O[2] = {0, 0};
+        if (pred::orient2d(X[0], X[1], X[2]) <= 0) return true; // flat after mapping: let the cavity take it
+        return pred::incircle(X[0], X[1], X[2], O) > 0;
     }
 
     bool insert(int p, int t0, const detail::Map& L)

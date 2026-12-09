@@ -1,0 +1,215 @@
+// mimesh/mm_predicates.hpp - MiMesh saglam geometrik predikatlar: orient2d, incircle, orient3d, insphere (MiMesh Faz 2d)
+//
+// Lisans: bagimsiz yazildi. Yontem yayimlanmis makaleden: J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic
+// and Fast Robust Geometric Predicates", Discrete & Computational Geometry 18 (1997) 305-363. Makaledeki fikirler
+// kullanildi: (1) once cift duyarlikla hizli deger ve makalenin statik hata siniri (A siniri) ile isaret kesin mi
+// denetimi, (2) degilse genisleme (expansion) aritmetigiyle tam deger: Two-Sum (Knuth), Two-Product (burada FMA ile),
+// Grow-Expansion, skaler carpim. Makalenin uyarlamali ara asamalari (B, C sinirlari) yok: tam yol dogrudan ozgun
+// koordinatlarla acilmis determinanttan hesaplanir (yavas ama nadir; dogrulugu basit).
+//
+// Donus degerleri: isareti kesin (tam aritmetikte determinantin isareti), buyuklugu yaklasik.
+//   orient2d(a, b, c) > 0 : a, b, c saat yonunun tersine
+//   incircle(a, b, c, d) > 0 : d, saat yonunun tersine a, b, c'nin cevrel cemberinin icinde
+//   orient3d(a, b, c, d) > 0 : d, a, b, c duzleminin altinda (a, b, c ustten bakista saat yonunun tersine)
+//   insphere(a, b, c, d, e) > 0 : e, orient3d(a, b, c, d) > 0 olan dortyuzlunun cevrel kuresinin icinde
+// Tasma / alttasma (|x| > ~1e150 ya da < ~1e-150 koordinat) kapsam disi.
+#pragma once
+#include <cmath>
+#include <vector>
+
+namespace pm::mimesh::pred
+{
+namespace detail
+{
+using Exp = std::vector<double>; // non-overlapping components, increasing magnitude, no zeros (except a single 0)
+
+inline void twoSum(double a, double b, double& x, double& y)
+{
+    x = a + b;
+    const double bv = x - a, av = x - bv;
+    y = (a - av) + (b - bv);
+}
+inline void twoProd(double a, double b, double& x, double& y)
+{
+    x = a * b;
+    y = std::fma(a, b, -x);
+}
+inline Exp grow(const Exp& e, double b)
+{
+    Exp h;
+    h.reserve(e.size() + 1);
+    double q = b;
+    for (double c : e)
+    {
+        double s, t;
+        twoSum(q, c, s, t);
+        if (t != 0) h.push_back(t);
+        q = s;
+    }
+    if (q != 0 || h.empty()) h.push_back(q);
+    return h;
+}
+inline Exp add(const Exp& e, const Exp& f)
+{
+    Exp h = e;
+    for (double c : f) h = grow(h, c);
+    return h;
+}
+inline Exp neg(Exp e)
+{
+    for (double& c : e) c = -c;
+    return e;
+}
+inline Exp scale(const Exp& e, double b)
+{
+    Exp h{0.0};
+    for (double c : e)
+    {
+        double p, q;
+        twoProd(c, b, p, q);
+        h = grow(grow(h, q), p);
+    }
+    return h;
+}
+inline Exp mul(const Exp& e, const Exp& f)
+{
+    Exp h{0.0};
+    for (double c : f) h = add(h, scale(e, c));
+    return h;
+}
+inline Exp prod(double a, double b)
+{
+    double x, y;
+    twoProd(a, b, x, y);
+    return grow(Exp{y}, x);
+}
+inline double top(const Exp& e) { return e.empty() ? 0.0 : e.back(); } // sign of the exact value
+
+// exact 3x3 determinant | x y 1 | of three rows (2D points)
+inline Exp det3xy1(const double* a, const double* b, const double* c)
+{
+    Exp s = prod(a[0], b[1]);
+    s = add(s, neg(prod(a[0], c[1])));
+    s = add(s, neg(prod(a[1], b[0])));
+    s = add(s, prod(a[1], c[0]));
+    s = add(s, prod(b[0], c[1]));
+    s = add(s, neg(prod(b[1], c[0])));
+    return s;
+}
+// exact 3x3 determinant | x y z | of three rows
+inline Exp det3xyz(const double* a, const double* b, const double* c)
+{
+    Exp s = scale(prod(b[1], c[2]), a[0]);
+    s = add(s, neg(scale(prod(b[2], c[1]), a[0])));
+    s = add(s, neg(scale(prod(b[0], c[2]), a[1])));
+    s = add(s, scale(prod(b[2], c[0]), a[1]));
+    s = add(s, scale(prod(b[0], c[1]), a[2]));
+    s = add(s, neg(scale(prod(b[1], c[0]), a[2])));
+    return s;
+}
+// exact 4x4 determinant | x y z 1 | of four rows: cofactors along the column of ones
+inline Exp det4xyz1(const double* a, const double* b, const double* c, const double* d)
+{
+    // | a;b;c;d | with last column 1: = -det(b,c,d) + det(a,c,d) - det(a,b,d) + det(a,b,c)
+    Exp s = neg(det3xyz(b, c, d));
+    s = add(s, det3xyz(a, c, d));
+    s = add(s, neg(det3xyz(a, b, d)));
+    s = add(s, det3xyz(a, b, c));
+    return s;
+}
+inline Exp lift2(const double* p) { return add(prod(p[0], p[0]), prod(p[1], p[1])); }
+inline Exp lift3(const double* p) { return add(add(prod(p[0], p[0]), prod(p[1], p[1])), prod(p[2], p[2])); }
+
+constexpr double kEps = 1.1102230246251565e-16; // 2^-53
+constexpr double kOrient2 = (3.0 + 16.0 * kEps) * kEps;
+constexpr double kInCircle = (10.0 + 96.0 * kEps) * kEps;
+constexpr double kOrient3 = (7.0 + 56.0 * kEps) * kEps;
+constexpr double kInSphere = (16.0 + 224.0 * kEps) * kEps;
+} // namespace detail
+
+inline double orient2dExact(const double* a, const double* b, const double* c) { return detail::top(detail::det3xy1(a, b, c)); }
+inline double orient2d(const double* a, const double* b, const double* c)
+{
+    const double l = (a[0] - c[0]) * (b[1] - c[1]), r = (a[1] - c[1]) * (b[0] - c[0]);
+    const double det = l - r;
+    const double bound = detail::kOrient2 * (std::abs(l) + std::abs(r));
+    if (det > bound || -det > bound) return det;
+    return orient2dExact(a, b, c);
+}
+
+inline double incircleExact(const double* a, const double* b, const double* c, const double* d)
+{
+    using namespace detail;
+    // | x y x^2+y^2 1 | rows a, b, c, d, along the lift column: +la*O(bcd) - lb*O(acd) + lc*O(abd) - ld*O(abc)
+    Exp s = mul(lift2(a), det3xy1(b, c, d));
+    s = add(s, neg(mul(lift2(b), det3xy1(a, c, d))));
+    s = add(s, mul(lift2(c), det3xy1(a, b, d)));
+    s = add(s, neg(mul(lift2(d), det3xy1(a, b, c))));
+    return top(s); // positive inside (sign checked against the translated form, tests/cpp/mimesh_predicates_tests.cpp)
+}
+inline double incircle(const double* a, const double* b, const double* c, const double* d)
+{
+    const double adx = a[0] - d[0], ady = a[1] - d[1], bdx = b[0] - d[0], bdy = b[1] - d[1], cdx = c[0] - d[0], cdy = c[1] - d[1];
+    const double bc = bdx * cdy - cdx * bdy, ca = cdx * ady - adx * cdy, ab = adx * bdy - bdx * ady;
+    const double la = adx * adx + ady * ady, lb = bdx * bdx + bdy * bdy, lc = cdx * cdx + cdy * cdy;
+    const double det = la * bc + lb * ca + lc * ab;
+    const double perm = (std::abs(bdx * cdy) + std::abs(cdx * bdy)) * la + (std::abs(cdx * ady) + std::abs(adx * cdy)) * lb +
+                        (std::abs(adx * bdy) + std::abs(bdx * ady)) * lc;
+    const double bound = detail::kInCircle * perm;
+    if (det > bound || -det > bound) return det;
+    return incircleExact(a, b, c, d);
+}
+
+inline double orient3dExact(const double* a, const double* b, const double* c, const double* d)
+{
+    return detail::top(detail::det4xyz1(a, b, c, d)); // sign convention checked in the tests
+}
+inline double orient3d(const double* a, const double* b, const double* c, const double* d)
+{
+    const double adx = a[0] - d[0], ady = a[1] - d[1], adz = a[2] - d[2];
+    const double bdx = b[0] - d[0], bdy = b[1] - d[1], bdz = b[2] - d[2];
+    const double cdx = c[0] - d[0], cdy = c[1] - d[1], cdz = c[2] - d[2];
+    const double bc = bdy * cdz - bdz * cdy, ca = cdy * adz - cdz * ady, ab = ady * bdz - adz * bdy;
+    const double det = adx * bc + bdx * ca + cdx * ab;
+    const double perm = (std::abs(bdy * cdz) + std::abs(bdz * cdy)) * std::abs(adx) + (std::abs(cdy * adz) + std::abs(cdz * ady)) * std::abs(bdx) +
+                        (std::abs(ady * bdz) + std::abs(adz * bdy)) * std::abs(cdx);
+    const double bound = detail::kOrient3 * perm;
+    if (det > bound || -det > bound) return det;
+    return orient3dExact(a, b, c, d);
+}
+
+inline double insphereExact(const double* a, const double* b, const double* c, const double* d, const double* e)
+{
+    using namespace detail;
+    // | x y z l 1 | rows a..e, along the lift column (index 3): sum_i (-1)^(i+3) l_i M_i, M_i = | x y z 1 | of the others
+    Exp s = neg(mul(lift3(a), det4xyz1(b, c, d, e)));
+    s = add(s, mul(lift3(b), det4xyz1(a, c, d, e)));
+    s = add(s, neg(mul(lift3(c), det4xyz1(a, b, d, e))));
+    s = add(s, mul(lift3(d), det4xyz1(a, b, c, e)));
+    s = add(s, neg(mul(lift3(e), det4xyz1(a, b, c, d))));
+    return top(s); // sign convention checked in the tests
+}
+inline double insphere(const double* a, const double* b, const double* c, const double* d, const double* e)
+{
+    const double aex = a[0] - e[0], aey = a[1] - e[1], aez = a[2] - e[2];
+    const double bex = b[0] - e[0], bey = b[1] - e[1], bez = b[2] - e[2];
+    const double cex = c[0] - e[0], cey = c[1] - e[1], cez = c[2] - e[2];
+    const double dex = d[0] - e[0], dey = d[1] - e[1], dez = d[2] - e[2];
+    const double ab = aex * bey - bex * aey, bc = bex * cey - cex * bey, cd = cex * dey - dex * cey;
+    const double da = dex * aey - aex * dey, ac = aex * cey - cex * aey, bd = bex * dey - dex * bey;
+    const double abc = aez * bc - bez * ac + cez * ab, bcd = bez * cd - cez * bd + dez * bc;
+    const double cda = cez * da + dez * ac + aez * cd, dab = dez * ab + aez * bd + bez * da;
+    const double la = aex * aex + aey * aey + aez * aez, lb = bex * bex + bey * bey + bez * bez;
+    const double lc = cex * cex + cey * cey + cez * cez, ld = dex * dex + dey * dey + dez * dez;
+    const double det = (ld * abc - lc * dab) + (lb * cda - la * bcd);
+    // permanent: the same sum with absolute values everywhere
+    const double aAB = std::abs(aex * bey) + std::abs(bex * aey), aBC = std::abs(bex * cey) + std::abs(cex * bey), aCD = std::abs(cex * dey) + std::abs(dex * cey);
+    const double aDA = std::abs(dex * aey) + std::abs(aex * dey), aAC = std::abs(aex * cey) + std::abs(cex * aey), aBD = std::abs(bex * dey) + std::abs(dex * bey);
+    const double pABC = std::abs(aez) * aBC + std::abs(bez) * aAC + std::abs(cez) * aAB, pBCD = std::abs(bez) * aCD + std::abs(cez) * aBD + std::abs(dez) * aBC;
+    const double pCDA = std::abs(cez) * aDA + std::abs(dez) * aAC + std::abs(aez) * aCD, pDAB = std::abs(dez) * aAB + std::abs(aez) * aBD + std::abs(bez) * aDA;
+    const double perm = ld * pABC + lc * pDAB + lb * pCDA + la * pBCD;
+    const double bound = detail::kInSphere * perm;
+    if (det > bound || -det > bound) return det;
+    return insphereExact(a, b, c, d, e);
+}
+} // namespace pm::mimesh::pred

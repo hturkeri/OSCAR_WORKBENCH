@@ -627,7 +627,7 @@ inline V3 tangentCandidate(V3 x, V3 u, double H, V3 n) { return 0.5 * (x + u + H
 // reasons a merge is rejected with
 enum Reject
 {
-    R_OK = 0,
+    R_ACCEPT = 0, // (was R_OK: <unistd.h> defines R_OK as a macro on MinGW and with OCCT)
     R_BOUNDARY,  // both points on the boundary
     R_FEATURE,   // both protected, one on a feature edge / corner or patch border
     R_PRISM,     // both protected, one belongs to the boundary-layer structure
@@ -1248,7 +1248,7 @@ struct Work
         int n = 0, worst = 0;
         for (int p : g)
             if (prot[p]) ++n, worst = std::max(worst, int(prot[p]));
-        if (n < 2) return R_OK;
+        if (n < 2) return R_ACCEPT;
         return worst == 3 ? R_PRISM : worst == 2 ? R_FEATURE : R_BOUNDARY;
     }
     bool cellClosed(int c, std::vector<std::pair<uint64_t, int>>& scratch) const
@@ -1368,7 +1368,7 @@ struct Work
             std::sort(srt.begin(), srt.end());
             if (std::adjacent_find(srt.begin(), srt.end()) != srt.end()) pinched = true;
         }
-        int rej = pinched ? R_CONNECT : R_OK;
+        int rej = pinched ? R_CONNECT : R_ACCEPT;
         std::vector<std::pair<uint64_t, int>> scratch;
         if (!rej)
             for (int c : cells)
@@ -1541,7 +1541,7 @@ struct Work
         for (auto& e : cand)
         {
             int r = edgeExists(e.a, e.b) ? tryMerge({{e.a, e.b}}, Jgate) : R_STALE;
-            if (r == R_OK) ms.applied++;
+            if (r == R_ACCEPT) ms.applied++;
             else ms.rejected[r]++;
         }
     }
@@ -1655,7 +1655,7 @@ struct Work
     //   quad:     the pair of opposite edges with the smaller total length is merged (the face becomes an edge);
     //             then the other pair; last the whole face to one point
     //   polygon:  the whole face to one point
-    // Returns R_OK or the reason of the LAST path tried.
+    // Returns R_ACCEPT or the reason of the LAST path tried.
     int removeFace(int f, double Jgate)
     {
         if (fDead[f]) return R_STALE;
@@ -1670,7 +1670,7 @@ struct Work
             for (auto& [l, i] : e)
             {
                 r = tryMerge({{fv[i], fv[(i + 1) % 3]}}, Jgate);
-                if (r == R_OK) return r;
+                if (r == R_ACCEPT) return r;
             }
         }
         else if (n == 4)
@@ -1681,7 +1681,7 @@ struct Work
             for (int k : {first, 1 - first})
             {
                 r = tryMerge({{fv[k], fv[k + 1]}, {fv[k + 2], fv[(k + 3) % 4]}}, Jgate);
-                if (r == R_OK) return r;
+                if (r == R_ACCEPT) return r;
             }
         }
         (void)r;
@@ -1694,7 +1694,7 @@ struct Work
         for (auto& c : cand)
         {
             const int r = removeFace(c.f, Jgate);
-            if (r == R_OK) ms.applied++;
+            if (r == R_ACCEPT) ms.applied++;
             else ms.rejected[r]++;
         }
     }

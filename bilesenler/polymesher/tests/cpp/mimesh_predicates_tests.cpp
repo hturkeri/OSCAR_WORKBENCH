@@ -1,0 +1,155 @@
+// MiMesh saglam predikatlar (mimesh/mm_predicates.hpp) - bagimsiz birim testleri. Tam isaret, tamsayi koordinatlarla
+// __int128 uzerinden hesaplanan kesin determinantla karsilastirilir (hizli cift duyarlik formulunun yanildigi yakin-dejenere
+// girdiler dahil).
+#include "mimesh/mm_predicates.hpp"
+#include <cstdio>
+#include <random>
+
+using namespace pm::mimesh::pred;
+using i128 = __int128;
+static int nPass = 0, nFail = 0;
+static void check(const char* what, bool ok, const char* detail = "")
+{
+    std::printf("%s %s %s\n", ok ? "PASS" : "FAIL", what, detail);
+    (ok ? nPass : nFail)++;
+}
+static int sgn(double x) { return (x > 0) - (x < 0); }
+static int sgn(i128 x) { return (x > 0) - (x < 0); }
+
+// exact references with integer coordinates (translated forms: differences exact for |x| < 2^53)
+static i128 o2(const long long* a, const long long* b, const long long* c)
+{
+    return i128(a[0] - c[0]) * (b[1] - c[1]) - i128(a[1] - c[1]) * (b[0] - c[0]);
+}
+static i128 ic(const long long* a, const long long* b, const long long* c, const long long* d)
+{
+    const i128 adx = a[0] - d[0], ady = a[1] - d[1], bdx = b[0] - d[0], bdy = b[1] - d[1], cdx = c[0] - d[0], cdy = c[1] - d[1];
+    return (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy) + (bdx * bdx + bdy * bdy) * (cdx * ady - adx * cdy) + (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady);
+}
+static i128 o3(const long long* a, const long long* b, const long long* c, const long long* d)
+{
+    const i128 adx = a[0] - d[0], ady = a[1] - d[1], adz = a[2] - d[2], bdx = b[0] - d[0], bdy = b[1] - d[1], bdz = b[2] - d[2];
+    const i128 cdx = c[0] - d[0], cdy = c[1] - d[1], cdz = c[2] - d[2];
+    return adx * (bdy * cdz - bdz * cdy) + bdx * (cdy * adz - cdz * ady) + cdx * (ady * bdz - adz * bdy);
+}
+static i128 is(const long long* a, const long long* b, const long long* c, const long long* d, const long long* e)
+{
+    i128 m[4][4];
+    const long long* p[4] = {a, b, c, d};
+    for (int i = 0; i < 4; ++i)
+    {
+        for (int k = 0; k < 3; ++k) m[i][k] = i128(p[i][k]) - e[k];
+        m[i][3] = m[i][0] * m[i][0] + m[i][1] * m[i][1] + m[i][2] * m[i][2];
+    }
+    // 4x4 determinant by cofactors along the lift column; sign as the double formula (positive inside)
+    auto d3 = [&](int r0, int r1, int r2) {
+        return m[r0][0] * (m[r1][1] * m[r2][2] - m[r1][2] * m[r2][1]) - m[r0][1] * (m[r1][0] * m[r2][2] - m[r1][2] * m[r2][0]) +
+               m[r0][2] * (m[r1][0] * m[r2][1] - m[r1][1] * m[r2][0]);
+    };
+    return -(m[0][3] * d3(1, 2, 3)) + m[1][3] * d3(0, 2, 3) - m[2][3] * d3(0, 1, 3) + m[3][3] * d3(0, 1, 2);
+}
+static void toD(const long long* x, double* y, int n)
+{
+    for (int k = 0; k < n; ++k) y[k] = double(x[k]);
+}
+
+int main()
+{
+    std::mt19937_64 rng(12345);
+    // 1. random points: the double formulas and the exact fall-backs agree in sign with the references
+    {
+        std::uniform_int_distribution<long long> U(-1000000, 1000000);
+        int bad2 = 0, badc = 0, bad3 = 0, bads = 0;
+        for (int it = 0; it < 20000; ++it)
+        {
+            long long P[5][3];
+            double D[5][3];
+            for (int i = 0; i < 5; ++i)
+                for (int k = 0; k < 3; ++k) P[i][k] = U(rng);
+            for (int i = 0; i < 5; ++i) toD(P[i], D[i], 3);
+            bad2 += sgn(orient2d(D[0], D[1], D[2])) != sgn(o2(P[0], P[1], P[2])) || sgn(orient2dExact(D[0], D[1], D[2])) != sgn(o2(P[0], P[1], P[2]));
+            badc += sgn(incircle(D[0], D[1], D[2], D[3])) != sgn(ic(P[0], P[1], P[2], P[3])) || sgn(incircleExact(D[0], D[1], D[2], D[3])) != sgn(ic(P[0], P[1], P[2], P[3]));
+            bad3 += sgn(orient3d(D[0], D[1], D[2], D[3])) != sgn(o3(P[0], P[1], P[2], P[3])) ||
+                    sgn(orient3dExact(D[0], D[1], D[2], D[3])) != sgn(o3(P[0], P[1], P[2], P[3]));
+            bads += sgn(insphere(D[0], D[1], D[2], D[3], D[4])) != sgn(is(P[0], P[1], P[2], P[3], P[4])) ||
+                    sgn(insphereExact(D[0], D[1], D[2], D[3], D[4])) != sgn(is(P[0], P[1], P[2], P[3], P[4]));
+        }
+        char d[128];
+        std::snprintf(d, sizeof d, "(20000 random integer configurations; wrong signs %d %d %d %d)", bad2, badc, bad3, bads);
+        check("random: orient2d / incircle / orient3d / insphere signs exact", bad2 + badc + bad3 + bads == 0, d);
+    }
+    // 2. nearly collinear points with large coordinates: the plain double formula fails, the predicate does not
+    {
+        std::uniform_int_distribution<long long> U(0, 1000);
+        const long long B = 1LL << 50;
+        int bad = 0, naiveBad = 0, zeros = 0;
+        for (int it = 0; it < 20000; ++it)
+        {
+            const long long t = U(rng), s = U(rng);
+            long long a[2] = {B, B}, b[2] = {B + 2 * t + 2, B + 2 * t + 2}, c[2] = {B + s, B + s + (it % 3) - 1}; // c on / beside the diagonal
+            double A[2], Bd[2], C[2];
+            toD(a, A, 2), toD(b, Bd, 2), toD(c, C, 2);
+            const int ref = sgn(o2(a, b, c));
+            zeros += ref == 0;
+            bad += sgn(orient2d(A, Bd, C)) != ref;
+            const double naive = (Bd[0] - A[0]) * (C[1] - A[1]) - (Bd[1] - A[1]) * (C[0] - A[0]); // exact here (differences small)
+            naiveBad += sgn(naive) != ref;
+        }
+        char d[128];
+        std::snprintf(d, sizeof d, "(20000 near-collinear, %d exactly collinear; wrong %d)", zeros, bad);
+        check("orient2d near-collinear at 2^50", bad == 0 && zeros > 0, d);
+        // c = k (b - a) + (e, 0), e in {-1, 0, 1}: the exact value is -e * dy, the products are ~k^2 dx dy, so with
+        // k^2 dx > 2^53 the plain double formula loses the sign
+        int badF = 0, wrongFast = 0;
+        std::uniform_int_distribution<long long> DX(1LL << 34, 1LL << 35), DY(1, 1000), K(1LL << 10, 1LL << 11);
+        for (int it = 0; it < 20000; ++it)
+        {
+            const long long dx = DX(rng), dy = DY(rng), k = K(rng);
+            long long a[2] = {0, 0}, b[2] = {dx, dy}, c[2] = {k * dx + (it % 3) - 1, k * dy};
+            double A[2], Bd[2], C[2];
+            toD(a, A, 2), toD(b, Bd, 2), toD(c, C, 2);
+            const int ref = sgn(o2(a, b, c));
+            badF += sgn(orient2d(A, Bd, C)) != ref;
+            const double l = (A[0] - C[0]) * (Bd[1] - C[1]), r = (A[1] - C[1]) * (Bd[0] - C[0]);
+            wrongFast += sgn(l - r) != ref;
+        }
+        std::snprintf(d, sizeof d, "(20000 cases; plain double wrong %d, predicate wrong %d)", wrongFast, badF);
+        check("orient2d where plain double arithmetic fails", badF == 0 && wrongFast > 0, d);
+    }
+    // 3. exactly co-circular / co-spherical points, shifted far from the origin: exact zero
+    {
+        long long pts[4][2] = {{5, 0}, {3, 4}, {0, 5}, {-4, 3}};
+        int bad = 0;
+        for (long long off : {0LL, 1LL << 20, (1LL << 24) + 7})
+            for (long long sc : {1LL, 1000LL})
+            {
+                double D[4][2];
+                for (int i = 0; i < 4; ++i) D[i][0] = double(pts[i][0] * sc + off), D[i][1] = double(pts[i][1] * sc - off);
+                bad += incircle(D[0], D[1], D[2], D[3]) != 0;
+            }
+        check("incircle: co-circular points give exactly 0", bad == 0);
+        long long sp[5][3] = {{3, 0, 4}, {0, 5, 0}, {-4, 0, 3}, {0, -3, 4}, {5, 0, 0}};
+        bad = 0;
+        for (long long off : {0LL, 1LL << 16, (1LL << 18) + 3})
+        {
+            double D[5][3];
+            for (int i = 0; i < 5; ++i)
+                for (int k = 0; k < 3; ++k) D[i][k] = double(sp[i][k] + off);
+            bad += insphere(D[0], D[1], D[2], D[3], D[4]) != 0;
+        }
+        check("insphere: co-spherical points give exactly 0", bad == 0);
+        double a[3] = {1e8 + 1, 2e8, 3}, b[3] = {1e8 + 2, 2e8 + 1, 3}, c[3] = {1e8, 2e8 + 5, 3}, d[3] = {1e8 + 9, 2e8 - 4, 3};
+        check("orient3d: coplanar points give exactly 0", orient3d(a, b, c, d) == 0);
+    }
+    // 4. orientation conventions
+    {
+        double a[2] = {0, 0}, b[2] = {1, 0}, c[2] = {0, 1}, in[2] = {0.2, 0.2}, out[2] = {2, 2};
+        check("orient2d > 0 for counter-clockwise", orient2d(a, b, c) > 0 && orient2d(a, c, b) < 0);
+        check("incircle > 0 inside, < 0 outside", incircle(a, b, c, in) > 0 && incircle(a, b, c, out) < 0);
+        double A[3] = {0, 0, 0}, B[3] = {1, 0, 0}, C[3] = {0, 1, 0}, D[3] = {0, 0, -1}, E[3] = {0.1, 0.1, -0.1}, F[3] = {3, 3, 3};
+        check("orient3d > 0 below the counter-clockwise plane", orient3d(A, B, C, D) > 0);
+        check("insphere > 0 inside, < 0 outside", insphere(A, B, C, D, E) > 0 && insphere(A, B, C, D, F) < 0);
+    }
+    std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
+    return nFail ? 1 : 0;
+}

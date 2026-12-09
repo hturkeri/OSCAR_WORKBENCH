@@ -170,6 +170,21 @@ MiMesh ile aynı, `kama_aralik` / `keskin_kama` küçük farklı (izdüşümler:
 periyodik arayüzü 41.0° (yukarıda: bu ölçüt çok gürültülü). Kapı (onarım öncesi sayaçlar + surfaceLoad) geçiyor. CI:
 `mimesh-geom` işi OCCT'li polyMesher'ı derleyip kapıyı koşar (OCCT 7.9). Windows: `polymesher-windows-occt.yml` (MSYS2).
 
+## Faz 2d: sağlam geometrik predikatlar (2026-12-09)
+
+`mimesh/mm_predicates.hpp`: `orient2d`, `incircle`, `orient3d`, `insphere`. Bağımsız yazıldı; yöntem Shewchuk 1997
+makalesinden (Discrete & Computational Geometry 18): önce çift duyarlıklı değer ve makalenin statik hata sınırı, sınırın
+altında kalırsa genişleme aritmetiğiyle (Two-Sum, FMA ile Two-Product, Grow-Expansion) açılmış determinantın tam işareti.
+Makalenin uyarlamalı ara aşamaları yok (tam yol nadir). `mm_tri2d.hpp`'nin bütün yön testleri (yer bulma, çevirme
+geçerliliği, kesişme, yıldız biçimi) ve boşluk (cavity) testi bunlarla: metrik boşluk testi noktalar eklenen noktanın
+metriğiyle eşlendikten sonra tam `incircle` (eşçemberli = dışarıda; eski 1e-12 paylı yarıçap karşılaştırması kalktı).
+Tet çekirdeği (Faz 3) `orient3d` / `insphere`'i kullanacak.
+
+Testler (`tests/cpp/mimesh_predicates_tests.cpp`, 10 denetim): tamsayı koordinatlarla `__int128` üzerinden kesin
+determinantla karşılaştırma (20000 rastgele yapılandırma, 4 predikat), 2^50 civarında neredeyse doğrusal noktalar, düz
+çift duyarlık formülünün 20000 girdinin 11730'unda işareti yanlış verdiği durum (predikat 0 hata), eşçemberli /
+eşküresel / eşdüzlemli noktalarda tam 0, işaret kuralları. 18 kabul vakası geçerli; kapı (onarım öncesi sayaçlar) geçiyor.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
