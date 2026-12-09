@@ -17,6 +17,8 @@
 #include "../pm_kernel.hpp"
 
 #include <algorithm>
+#include <array>
+#include <stdexcept>
 #include <cstdio>
 #include <cmath>
 #include <cstdint>
@@ -273,13 +275,32 @@ inline TetInput collectTetInput(kern::Geom& g, kern::MeshStore& m, const std::ve
         m.getNodes(t, x, p, dim, tag, true, false);
         for (std::size_t i = 0; i < t.size(); ++i) point(t[i], &x[3 * i]);
     };
+    // a triangle node classified on an entity outside the face's closure (polyMesher's discrete core surfaces after
+    // the boundary layers): looked up among all the nodes of the store
+    std::unordered_map<std::size_t, std::array<double, 3>> all;
+    std::string where;
+    auto idx = [&](std::size_t tag) {
+        auto it = index.find(tag);
+        if (it != index.end()) return it->second;
+        if (all.empty())
+        {
+            std::vector<std::size_t> t;
+            std::vector<double> x, p;
+            m.getNodes(t, x, p, -1, -1, true, false);
+            for (std::size_t i = 0; i < t.size(); ++i) all[t[i]] = {x[3 * i], x[3 * i + 1], x[3 * i + 2]};
+        }
+        auto a = all.find(tag);
+        if (a == all.end()) throw std::runtime_error("tet girdisi: dugum " + std::to_string(tag) + " depoda yok (" + where + ")");
+        return point(tag, a->second.data());
+    };
     std::set<int> facesDone;
     auto faceTris = [&](int f) {
         if (!facesDone.insert(f).second) return;
         nodesOf(2, f);
         std::vector<std::size_t> et, en;
         m.getElementsByType(2, et, en, f);
-        for (std::size_t k = 0; k < en.size(); ++k) in.tri.push_back(index.at(en[k]));
+        where = "yuz " + std::to_string(f) + ", " + std::to_string(et.size()) + " ucgen, " + std::to_string(en.size()) + " dugum";
+        for (std::size_t k = 0; k < en.size(); ++k) in.tri.push_back(idx(en[k]));
         in.triFace.insert(in.triFace.end(), et.size(), f);
     };
     for (int vt : volumes)
@@ -310,8 +331,9 @@ inline TetInput collectTetInput(kern::Geom& g, kern::MeshStore& m, const std::ve
                     nodesOf(1, t);
                     std::vector<std::size_t> et, en;
                     m.getElementsByType(1, et, en, t);
-                    for (std::size_t k = 0; k + 1 < en.size(); k += 2) v.embeddedEdges.push_back({index.at(en[k]), index.at(en[k + 1])});
-                    for (std::size_t k = 0; k < en.size(); ++k) v.embeddedPoints.push_back(index.at(en[k]));
+                    where = "gomulu egri " + std::to_string(t) + ", " + std::to_string(et.size()) + " cizgi, " + std::to_string(en.size()) + " dugum";
+                    for (std::size_t k = 0; k + 1 < en.size(); k += 2) v.embeddedEdges.push_back({idx(en[k]), idx(en[k + 1])});
+                    for (std::size_t k = 0; k < en.size(); ++k) v.embeddedPoints.push_back(idx(en[k]));
                 }
                 else if (d == 0)
                 {

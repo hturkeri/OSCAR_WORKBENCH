@@ -12,10 +12,18 @@
 #include "mm_surfmesh.hpp"
 #include "mm_tetmesh.hpp"
 #include "mm_dualest.hpp"
+#include "mm_parallel.hpp"
 #include <cstdlib>
 
 namespace pm::mimesh
 {
+// a geometry whose queries may run on several threads at once (the OCCT model of mm_dualgeom.hpp); nullptr: the
+// queries go to the back end (Gmsh), the work stays on one thread
+struct ParallelGeomSource
+{
+    virtual ~ParallelGeomSource() = default;
+    virtual kern::Geom* parallelGeom() = 0;
+};
 class HybridMesher final : public kern::Mesher
 {
   public:
@@ -522,7 +530,7 @@ class HybridMesher final : public kern::Mesher
         const int nBand = alignNarrowBands(g_, todo);
         for (auto& [c, C] : todo)
         {
-            if (C.degenerate) { ++nBack; continue; }
+            if (C.degenerate) { M().ours.insert({1, c}), ++nC; continue; } // pole: no elements (the faces use its point)
             std::size_t a = pointNode(C.v0), b = pointNode(C.v1);
             if (!a || !b) { ++nBack; continue; }
             std::vector<std::size_t> ids;
@@ -546,7 +554,7 @@ class HybridMesher final : public kern::Mesher
         if (nBack) backFill(1);
         if (nC + nBack + nP == 0) return; // nothing was empty (e.g. the call before the tets)
         if (nBand) std::printf("[MIMESH] 1B: %d dar bant yuzunde karsi egri dugumleri hizalandi\n", nBand);
-        std::printf("[MIMESH] 1B: %d egri MiMesh%s, %d nokta   %.2fs\n", nC, nBack ? (", " + std::to_string(nBack) + " egri arka uc (periyodik / dejenere)").c_str() : "", nP,
+        std::printf("[MIMESH] 1B: %d egri MiMesh%s, %d nokta   %.2fs\n", nC, nBack ? (", " + std::to_string(nBack) + " egri arka uc (periyodik)").c_str() : "", nP,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
 
@@ -570,7 +578,13 @@ class HybridMesher final : public kern::Mesher
         kern::vectorpair b;
         g_.getBoundary({{1, c}}, b, false, false, false);
         if (!b.empty()) C.v0 = std::abs(b.front().second), C.v1 = std::abs(b.back().second);
-        if (type == "Unknown" || type == "Degenerated") { C.degenerate = true; return true; }
+        if (type == "Unknown" || type == "Degenerated")
+        {
+            // a pole: no mesh of its own (as in Gmsh), its one node is the CAD point's
+            C.degenerate = true;
+            if (const std::size_t p = pointNode(C.v0)) N.ids = {p};
+            return true;
+        }
         std::vector<std::size_t> et, en;
         m_.getElementsByType(1, et, en, c, 0, 1);
         if (en.empty()) return false;
@@ -625,6 +639,14 @@ class HybridMesher final : public kern::Mesher
     }
 
     // -------------------------------------------------------------------------------- 2D
+    static void putFaceMesh(par::Buffer& b, const FaceMesh& F)
+    {
+        b.put<int>(F.tag), b.putVec(F.bnd), b.putVec(F.uv), b.putVec(F.x), b.putVec(F.tri), b.put<std::uint64_t>(F.nB), b.putStr(F.error);
+    }
+    static void getFaceMesh(par::Buffer& b, FaceMesh& F)
+    {
+        F.tag = b.get<int>(), b.getVec(F.bnd), b.getVec(F.uv), b.getVec(F.x), b.getVec(F.tri), F.nB = std::size_t(b.get<std::uint64_t>()), F.error = b.getStr();
+    }
     void meshFaces()
     {
         const auto t0 = std::chrono::steady_clock::now();
@@ -633,11 +655,18 @@ class HybridMesher final : public kern::Mesher
         std::map<int, CurveMesh> curves;
         std::map<int, CurveNodes> cnodes;
         std::map<std::string, int> why;
+        std::map<std::string, std::string> whyTags; // faces of each reason (log)
         int nF = 0, nBack = 0;
         std::size_t nTri = 0;
-        FaceMesher fm(g_, M().sf);
+        // the faces are meshed in parallel (threads, MPI ranks: mm_parallel.hpp) on a thread-safe geometry, then
+        // stored in the face order: the same node and element numbers for any thread / rank count
+        kern::Geom* pg = nullptr;
+        if (auto* src = dynamic_cast<ParallelGeomSource*>(&g_)) pg = src->parallelGeom();
+        SizeField sfPar(pg ? *pg : g_);
+        sfPar.copyFrom(M().sf);
+        FaceMesher fm(pg ? *pg : g_, sfPar);
         std::size_t next = maxNodeInUse();
-        std::vector<int> slaves;
+        std::vector<int> slaves, todo;
         for (auto& [d, f] : fs)
         {
             if (hasElements(2, f)) continue;
@@ -660,15 +689,34 @@ class HybridMesher final : public kern::Mesher
                     curves[ac] = C, cnodes[ac] = N;
                 }
             }
-            FaceMesh F;
-            if (reason.empty())
-            {
-                F = fm.mesh(f, curves, cnodes, faceOptions);
-                if (!F.error.empty()) reason = F.error;
-            }
             if (!reason.empty())
             {
-                ++nBack, why[reason]++;
+                ++nBack, why[reason]++, whyTags[reason] += " " + std::to_string(f);
+                continue;
+            }
+            todo.push_back(f);
+        }
+        std::vector<FaceMesh> FM(todo.size());
+        // cost estimate: boundary nodes of the face (dynamic schedule, largest first)
+        std::vector<double> cost(todo.size(), 1.0);
+        for (std::size_t i = 0; i < todo.size(); ++i)
+        {
+            kern::vectorpair b;
+            g_.getBoundary({{2, todo[i]}}, b, false, false, false);
+            double nb = 0;
+            for (auto& [dd, c] : b) nb += double(cnodes[std::abs(c)].ids.size());
+            cost[i] = nb * nb; // inner points grow with the square of the boundary nodes
+        }
+        par::Work W = par::work("2B", pg != nullptr);
+        par::run(W, todo.size(), cost, [&](std::size_t i) { FM[i] = fm.mesh(todo[i], curves, cnodes, faceOptions); },
+                 [&](std::size_t i, par::Buffer& b) { putFaceMesh(b, FM[i]); }, [&](std::size_t i, par::Buffer& b) { getFaceMesh(b, FM[i]); });
+        for (std::size_t k = 0; k < todo.size(); ++k)
+        {
+            const int f = todo[k];
+            FaceMesh& F = FM[k];
+            if (!F.error.empty())
+            {
+                ++nBack, why[F.error]++, whyTags[F.error] += " " + std::to_string(f);
                 continue;
             }
             std::vector<std::size_t> id(F.uv.size()), inner;
@@ -692,13 +740,13 @@ class HybridMesher final : public kern::Mesher
         {
             std::string reason;
             if (copyPeriodicFace(f, next, nTri, reason)) ++nF, ++nCopy;
-            else ++nBack, why[reason]++;
+            else ++nBack, why[reason]++, whyTags[reason] += " " + std::to_string(f);
         }
         if (nBack) backFill(2);
         if (nF + nBack == 0) return;
         std::printf("[MIMESH] 2B: %d yuz MiMesh%s (%zu ucgen)%s   %.2fs\n", nF, nCopy ? (", " + std::to_string(nCopy) + " periyodik kopya").c_str() : "", nTri, nBack ? (", " + std::to_string(nBack) + " yuz arka uc").c_str() : "",
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-        for (auto& [r, n] : why) std::printf("[MIMESH]   arka uc nedeni: %s (%d yuz)\n", r.c_str(), n);
+        for (auto& [r, n] : why) std::printf("[MIMESH]   arka uc nedeni: %s (%d yuz:%s)\n", r.c_str(), n, whyTags[r].c_str());
     }
 
     // -------------------------------------------------------------------------------- 3D (back end)
@@ -762,7 +810,16 @@ class HybridMesher final : public kern::Mesher
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_EKLE")) o.fillInsert = std::atoi(e) != 0;
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_OLCEK")) o.latticeScale = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_BOSLUK")) o.latticeGap = std::atof(e);
+        o.blocks = 8, o.threads = par::threads(); // parallel insertion in 8 fixed blocks (same mesh for every thread count)
+        if (const char* e = std::getenv("MIMESH_TET_BLOK")) o.blocks = std::atoi(e);
         int odtDone = o.odtRounds;
+        // inputs from the store (one thread), meshes in parallel (threads, MPI ranks), stored in the volume order
+        kern::Geom* pg = nullptr;
+        if (auto* src = dynamic_cast<ParallelGeomSource*>(&g_)) pg = src->parallelGeom();
+        SizeField sfPar(pg ? *pg : g_);
+        sfPar.copyFrom(M().sf);
+        std::vector<int> todo;
+        std::vector<TetInput> ins;
         for (auto& [d, v] : vols)
         {
             if (hasElements(3, v)) continue;
@@ -772,24 +829,63 @@ class HybridMesher final : public kern::Mesher
                 auto it = M().embeddedIn.find(v);
                 if (it != M().embeddedIn.end()) emb[v] = it->second;
                 TetInput in = collectTetInput(g_, m_, {v}, emb);
-                const SizeField& sf = M().sf;
-                in.size = [&sf, v](double x, double y, double z) { return sf(3, v, P3{x, y, z}, 0.0); };
-                TetOutput out;
-                const TetMeshReport r = meshTets(in, out, o);
-                if (!r.ok)
-                {
-                    ++nBack, why = r.why;
-                    continue;
-                }
-                storeTetOutput(m_, in, out, maxNodeInUse());
-                nWell += r.wellCentred, nIn += in.numPoints(), nNew += r.newPoints, nSplit += r.splits, odtDone = std::min(odtDone, int(r.odtRounds));
-                if (!r.odtStop.empty()) odtWhy = r.odtStop;
-                M().ours.insert({3, v}), ++nOwn, nTet += r.tets;
+                const int vv = v;
+                in.size = [&sfPar, vv](double x, double y, double z) { return sfPar(3, vv, P3{x, y, z}, 0.0); };
+                ins.push_back(std::move(in)), todo.push_back(v);
             }
             catch (const std::exception& e)
             {
                 ++nBack, why = e.what();
             }
+        }
+        std::vector<TetOutput> outs(todo.size());
+        std::vector<TetMeshReport> reps(todo.size());
+        std::vector<double> cost(todo.size());
+        for (std::size_t i = 0; i < todo.size(); ++i) cost[i] = double(ins[i].numPoints());
+        par::run(par::work("3B", pg != nullptr), todo.size(), cost,
+                 [&](std::size_t i) {
+                     try
+                     {
+                         reps[i] = meshTets(ins[i], outs[i], o);
+                     }
+                     catch (const std::exception& e)
+                     {
+                         reps[i] = TetMeshReport{}, reps[i].why = e.what();
+                     }
+                 },
+                 [&](std::size_t i, par::Buffer& b) {
+                     const TetMeshReport& r = reps[i];
+                     b.put<char>(r.ok), b.putStr(r.why), b.putStr(r.odtStop);
+                     for (std::size_t x : {r.tets, r.newPoints, r.splits, r.odtRounds, r.wellCentred}) b.put<std::uint64_t>(x);
+                     b.putVec(outs[i].newXyz), b.putVec(outs[i].newVolume), b.putVec(outs[i].tet), b.putVec(outs[i].tetVolume);
+                 },
+                 [&](std::size_t i, par::Buffer& b) {
+                     TetMeshReport& r = reps[i];
+                     r.ok = b.get<char>(), r.why = b.getStr(), r.odtStop = b.getStr();
+                     for (std::size_t* x : {&r.tets, &r.newPoints, &r.splits, &r.odtRounds, &r.wellCentred}) *x = std::size_t(b.get<std::uint64_t>());
+                     b.getVec(outs[i].newXyz), b.getVec(outs[i].newVolume), b.getVec(outs[i].tet), b.getVec(outs[i].tetVolume);
+                 });
+        for (std::size_t i = 0; i < todo.size(); ++i)
+        {
+            const int v = todo[i];
+            const TetMeshReport& r = reps[i];
+            if (!r.ok)
+            {
+                ++nBack, why = r.why;
+                continue;
+            }
+            try
+            {
+                storeTetOutput(m_, ins[i], outs[i], maxNodeInUse());
+            }
+            catch (const std::exception& e)
+            {
+                ++nBack, why = e.what();
+                continue;
+            }
+            nWell += r.wellCentred, nIn += ins[i].numPoints(), nNew += r.newPoints, nSplit += r.splits, odtDone = std::min(odtDone, int(r.odtRounds));
+            if (!r.odtStop.empty()) odtWhy = r.odtStop;
+            M().ours.insert({3, v}), ++nOwn, nTet += r.tets;
         }
         std::printf("[MIMESH] 3B: %d hacim MiMesh (%zu tet, %zu sinir/gomulu + %zu ic nokta (%zu ince tet bolme), cevrel %.3f, ODT %d/%d tur%s%s)%s   %.2fs\n", nOwn, nTet, nIn, nNew, nSplit,
                     nTet ? double(nWell) / double(nTet) : 0.0, nOwn ? odtDone : 0, o.odtRounds, odtWhy.empty() ? "" : ": ", odtWhy.c_str(),

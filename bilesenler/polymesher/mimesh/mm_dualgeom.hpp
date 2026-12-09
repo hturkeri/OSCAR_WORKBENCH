@@ -19,9 +19,17 @@
 
 namespace pm { namespace mimesh {
 
-class DualGeom final : public kern::Geom, public ModelListener
+class DualGeom final : public kern::Geom, public ModelListener, public ParallelGeomSource
 {
   public:
+    // the OCCT model when the queries go there (its queries are thread-safe: per-thread projection caches)
+    kern::Geom* parallelGeom() override
+    {
+        Model* m = find();
+        if (!m || !m->ok) return nullptr;
+        if (!m->verified) verify(*m);
+        return m->ok ? m->occ.get() : nullptr;
+    }
     DualGeom(kern::Session& s, kern::Geom& gmsh) : s_(s), gm_(gmsh) {}
 
     // ---- model life cycle (HybridSession)

@@ -133,6 +133,14 @@ class SizeField
     std::map<int, Field> fields;
     int background = -1;
 
+    // everything but the geometry (a copy on another, thread-safe geometry: mm_hybrid.hpp)
+    void copyFrom(const SizeField& o)
+    {
+        sizeMin = o.sizeMin, sizeMax = o.sizeMax, factor = o.factor, fromCurvature = o.fromCurvature;
+        extendFromBoundary = o.extendFromBoundary, minCircleNodes = o.minCircleNodes, minCurveNodes = o.minCurveNodes;
+        callback = o.callback, fields = o.fields, background = o.background;
+    }
+
     int add(const std::string& type, int tag)
     {
         if (tag < 0) tag = fields.empty() ? 1 : fields.rbegin()->first + 1;
@@ -562,6 +570,56 @@ class FaceMesher
     kern::Geom& g_;
     const SizeField& h_;
 
+    // first fundamental form x scale; a pole (|S_u| or |S_v| -> 0) is kept positive definite
+    static tri2d::Metric firstForm(const std::vector<double>& d, double scale)
+    {
+        double E = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], F = d[0] * d[3] + d[1] * d[4] + d[2] * d[5], G = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
+        const double floor = 1e-8 * (E + G);
+        E = std::max(E, floor), G = std::max(G, floor);
+        const double fm = 0.999999 * std::sqrt(E * G);
+        F = std::clamp(F, -fm, fm);
+        return tri2d::Metric{E * scale, F * scale, G * scale};
+    }
+    // a gap between two (u, v) ends of a loop that is only the model's tolerance in 3D (repaired STEP: vertices with a
+    // tolerance, the curves' ends a little apart): below a fifth of the local size
+    // surface derivatives; on a pole (one of |S_u|, |S_v| vanishes) taken a little towards the middle of the
+    // parameter box, so the metric of the pole's points is that of the first row next to it
+    struct Pole
+    {
+        tri2d::V2 a, b, t, n; // (u, v) segment, its direction, the inward normal
+        double len = 0, depth = 0; // length, depth of the first row
+    };
+    std::vector<double> derivNoPole(int tag, double u, double v, const std::vector<double>& lo, const std::vector<double>& hi, const std::vector<Pole>& poles) const
+    {
+        for (const Pole& P : poles)
+        {
+            const double du = u - P.a.u, dv = v - P.a.v;
+            const double s = du * P.t.u + dv * P.t.v, h = du * P.n.u + dv * P.n.v;
+            if (s < -P.depth || s > P.len + P.depth || h >= P.depth) continue;
+            const double sc = std::clamp(s, 0.0, P.len);
+            u = P.a.u + sc * P.t.u + P.depth * P.n.u, v = P.a.v + sc * P.t.v + P.depth * P.n.v;
+            break;
+        }
+        std::vector<double> d;
+        g_.getDerivative(2, tag, {u, v}, d);
+        for (double w : {1e-4, 1e-3, 1e-2, 5e-2})
+        {
+            const double E = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], G = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
+            if (E > 1e-8 * G && G > 1e-8 * E) break;
+            const double uc = 0.5 * (lo[0] + hi[0]), vc = 0.5 * (lo[1] + hi[1]);
+            g_.getDerivative(2, tag, {u + w * (uc - u), v + w * (vc - v)}, d);
+        }
+        return d;
+    }
+    bool smallGap(int tag, const tri2d::V2& a, const tri2d::V2& b) const
+    {
+        std::vector<double> x;
+        g_.getValue(2, tag, {a.u, a.v, b.u, b.v}, x);
+        if (x.size() < 6) return false;
+        const P3 pa{x[0], x[1], x[2]}, pb{x[3], x[4], x[5]};
+        return dist(pa, pb) < 0.2 * h_(2, tag, pa, 0.0);
+    }
+
     struct Seg
     {
         int c;        // signed curve tag
@@ -581,8 +639,8 @@ class FaceMesher
             const int ac = std::abs(c);
             auto it = curves.find(ac);
             if (it == curves.end()) throw std::runtime_error("egri agi yok: " + std::to_string(ac));
-            if (it->second.degenerate) throw std::runtime_error("dejenere kenar (kutup) - Faz 2a disi");
             const auto& ids = cnodes.at(ac).ids;
+            if (ids.empty()) throw std::runtime_error("egri dugumleri yok: " + std::to_string(ac));
             pool.push_back({c, c > 0 ? ids.front() : ids.back(), c > 0 ? ids.back() : ids.front()});
         }
         // chain the oriented curves into closed loops
@@ -611,12 +669,38 @@ class FaceMesher
             }
             loops.push_back(L);
         }
+        auto isDeg = [&](const Seg& g) { return curves.at(std::abs(g.c)).degenerate; };
+        for (size_t l = 0; l < loops.size(); ++l)
+        {
+            bool allDeg = true;
+            for (auto& g : loops[l]) allDeg = allDeg && isDeg(g);
+            if (!allDeg) continue;
+            // a pole left alone (the loop through it closed before it): into the loop that passes its point
+            bool put = false;
+            for (size_t m = 0; m < loops.size() && !put; ++m)
+            {
+                if (m == l) continue;
+                for (size_t k = 0; k < loops[m].size() && !put; ++k)
+                    if (loops[m][k].b == loops[l].front().a)
+                        loops[m].insert(loops[m].begin() + long(k + 1), loops[l].begin(), loops[l].end()), put = true;
+            }
+            if (!put) throw std::runtime_error("yalniz kutuptan olusan sinir dongusu");
+            loops.erase(loops.begin() + long(l)), --l;
+        }
+        for (auto& L : loops)
+        {
+            size_t k0 = 0;
+            while (k0 < L.size() && isDeg(L[k0])) ++k0;
+            if (k0 == L.size()) throw std::runtime_error("yalniz kutuptan olusan sinir dongusu");
+            std::rotate(L.begin(), L.begin() + long(k0), L.end());
+        }
         // (u, v) of every loop point from the pcurves; a seam curve (twice in the boundary) takes the side that
         // continues the loop
         std::vector<double> lo, hi;
         g_.getParametrizationBounds(2, tag, lo, hi);
         const double span = std::max(hi[0] - lo[0], hi[1] - lo[1]);
         std::vector<std::vector<tri2d::V2>> uvLoops;
+        std::vector<Pole> poles;
         for (auto& L : loops)
         {
             std::vector<tri2d::V2> U;
@@ -628,6 +712,62 @@ class FaceMesher
                 const Seg& s = L[k];
                 const int ac = std::abs(s.c);
                 const CurveMesh& C = curves.at(ac);
+                if (C.degenerate)
+                {
+                    // pole: a straight (u, v) segment from the previous curve's end to the next curve's start, all its
+                    // points on the pole's one node; the triangles that collapse on it are dropped below
+                    const Seg& nx = L[(k + 1) % L.size()];
+                    const CurveMesh& N = curves.at(std::abs(nx.c));
+                    if (N.degenerate) throw std::runtime_error("ardisik iki kutup egrisi");
+                    std::vector<double> t1{nx.c > 0 ? N.t.front() : N.t.back()}, u1;
+                    g_.reparametrizeOnSurface(1, std::abs(nx.c), t1, tag, u1, 0);
+                    if (count[std::abs(nx.c)] > 1)
+                    {
+                        std::vector<double> u2;
+                        g_.reparametrizeOnSurface(1, std::abs(nx.c), t1, tag, u2, 1);
+                        if (std::hypot(u2[0] - prev.u, u2[1] - prev.v) < std::hypot(u1[0] - prev.u, u1[1] - prev.v)) u1 = u2;
+                    }
+                    // subdivisions: the 3D length of the parallel to the pole one boundary step inside the face (the
+                    // first row of triangles) over the size at the pole
+                    int n = 1;
+                    if (!U.empty())
+                    {
+                        const double ou = U.back().u - prev.u, ov = U.back().v - prev.v;
+                        std::vector<double> par, xx;
+                        const int m = 32;
+                        for (int i = 0; i <= m; ++i)
+                            par.push_back(prev.u + (u1[0] - prev.u) * i / m + ou), par.push_back(prev.v + (u1[1] - prev.v) * i / m + ov);
+                        g_.getValue(2, tag, par, xx);
+                        double L = 0;
+                        for (int i = 0; i < m; ++i)
+                            L += dist({xx[3 * std::size_t(i)], xx[3 * std::size_t(i) + 1], xx[3 * std::size_t(i) + 2]},
+                                      {xx[3 * std::size_t(i) + 3], xx[3 * std::size_t(i) + 4], xx[3 * std::size_t(i) + 5]});
+                        std::vector<double> xp;
+                        g_.getValue(2, tag, {prev.u, prev.v}, xp);
+                        const double hp = h_(2, tag, {xp[0], xp[1], xp[2]}, 0.0);
+                        n = std::clamp(int(std::lround(L / std::max(hp, 1e-300))), 1, 400);
+                        // the metric within one row of the pole is the first row's (pole: no metric of its own)
+                        Pole P;
+                        P.a = prev, P.b = {u1[0], u1[1]};
+                        const double lu = P.b.u - P.a.u, lv = P.b.v - P.a.v, ll = std::hypot(lu, lv);
+                        if (ll > 0)
+                        {
+                            P.t = {lu / ll, lv / ll};
+                            P.n = {-P.t.v, P.t.u};
+                            if (P.n.u * ou + P.n.v * ov < 0) P.n = {-P.n.u, -P.n.v};
+                            P.len = ll, P.depth = std::abs(P.n.u * ou + P.n.v * ov);
+                            if (P.depth > 0) poles.push_back(P);
+                        }
+                    }
+                    const std::size_t pole = cnodes.at(ac).ids.front();
+                    for (int i = 0; i < n; ++i)
+                    {
+                        U.push_back({prev.u + (u1[0] - prev.u) * i / n, prev.v + (u1[1] - prev.v) * i / n});
+                        R.bnd.push_back(pole);
+                    }
+                    prev = {u1[0], u1[1]};
+                    continue;
+                }
                 std::vector<double> uv0, uv1;
                 g_.reparametrizeOnSurface(1, ac, C.t, tag, uv0, 0);
                 if (count[ac] > 1) g_.reparametrizeOnSurface(1, ac, C.t, tag, uv1, 1);
@@ -658,7 +798,7 @@ class FaceMesher
                         if (dF(B) < dF(A)) A.swap(B);
                     }
                 }
-                if (havePrev && std::hypot(A.front().u - prev.u, A.front().v - prev.v) > 1e-6 * std::max(span, 1e-300))
+                if (havePrev && std::hypot(A.front().u - prev.u, A.front().v - prev.v) > 1e-6 * std::max(span, 1e-300) && !smallGap(tag, prev, A.front()))
                     throw std::runtime_error("sinir dongusu (u, v)'de kopuk (egri " + std::to_string(ac) + ")");
                 if (!havePrev) first = A.front();
                 for (size_t i = 0; i + 1 < A.size(); ++i) U.push_back(A[i]);
@@ -670,7 +810,7 @@ class FaceMesher
                 prev = A.back();
                 havePrev = true;
             }
-            if (std::hypot(prev.u - first.u, prev.v - first.v) > 1e-6 * std::max(span, 1e-300))
+            if (std::hypot(prev.u - first.u, prev.v - first.v) > 1e-6 * std::max(span, 1e-300) && !smallGap(tag, prev, first))
                 throw std::runtime_error("sinir dongusu (u, v)'de kapanmiyor (periyodik yuz, dikissiz?)");
             uvLoops.push_back(std::move(U));
         }
@@ -690,10 +830,28 @@ class FaceMesher
             for (auto& U : uvLoops)
             {
                 const size_t n = U.size();
+                // a segment far shorter than the loop's longest is a pole's (its points coincide in 3D up to rounding)
+                double lmax = 0;
+                for (size_t i = 0; i < n; ++i) lmax = std::max(lmax, dist(bx[base + i], bx[base + (i + 1) % n]));
                 for (size_t i = 0; i < n; ++i)
                 {
-                    const double a = dist(bx[base + i], bx[base + (i + 1) % n]), b = dist(bx[base + i], bx[base + (i + n - 1) % n]);
-                    bh[base + i] = 0.5 * (a + b);
+                    double a = dist(bx[base + i], bx[base + (i + 1) % n]), b = dist(bx[base + i], bx[base + (i + n - 1) % n]);
+                    if (a < 1e-9 * lmax) a = 0;
+                    if (b < 1e-9 * lmax) b = 0;
+                    bh[base + i] = a > 0 && b > 0 ? 0.5 * (a + b) : std::max(a, b);
+                }
+                // pole points (zero-length segments on both sides): the size of the nearest point with one
+                for (int sweep = 0; sweep < int(n); ++sweep)
+                {
+                    bool left = false;
+                    for (size_t i = 0; i < n; ++i)
+                        if (!(bh[base + i] > 0))
+                        {
+                            const double l = bh[base + (i + n - 1) % n], r = bh[base + (i + 1) % n];
+                            if (l > 0 || r > 0) bh[base + i] = std::max(l, r);
+                            else left = true;
+                        }
+                    if (!left) break;
                 }
                 base += n;
             }
@@ -707,24 +865,20 @@ class FaceMesher
             bo.smoothIters = 0;
             bo.rescueQuality = -1; // boundary points only
             auto r = bm.run(uvLoops, [&](double u, double v) { // first fundamental form: Delaunay as on the surface
-                std::vector<double> d;
-                g_.getDerivative(2, tag, {u, v}, d);
-                return tri2d::Metric{d[0] * d[0] + d[1] * d[1] + d[2] * d[2], d[0] * d[3] + d[1] * d[4] + d[2] * d[5], d[3] * d[3] + d[4] * d[4] + d[5] * d[5]};
+                return firstForm(derivNoPole(tag, u, v, lo, hi, poles), 1.0);
             }, bo);
             if (!r.error.empty()) throw std::runtime_error("sinir ucgenlemesi: " + r.error);
             ext.build(r, bh);
         }
         // the metric: first fundamental form / h^2
         auto metric = [&](double u, double v) {
-            std::vector<double> d, x, k;
-            g_.getDerivative(2, tag, {u, v}, d);
+            std::vector<double> x, k;
+            const std::vector<double> d = derivNoPole(tag, u, v, lo, hi, poles);
             g_.getValue(2, tag, {u, v}, x);
             if (h_.fromCurvature > 0) g_.getCurvature(2, tag, {u, v}, k);
             const double ext0 = h_.extendFromBoundary ? ext.at(u, v) : 0;
             const double h = h_(2, tag, {x[0], x[1], x[2]}, k.empty() ? 0.0 : k[0], ext0);
-            const double E = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], F = d[0] * d[3] + d[1] * d[4] + d[2] * d[5], G = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
-            const double s = 1 / (h * h);
-            return tri2d::Metric{E * s, F * s, G * s};
+            return firstForm(d, 1 / (h * h));
         };
         tri2d::Mesher m;
         tri2d::Options o2 = opt;
@@ -745,7 +899,14 @@ class FaceMesher
             }
         R.nB = r.nBoundary;
         R.uv = r.pts;
-        R.tri = r.tris;
+        R.tri.clear();
+        for (const auto& t : r.tris)
+        {
+            auto id = [&](int i) { return std::size_t(i) < R.nB ? R.bnd[std::size_t(i)] : std::size_t(0) - 1 - std::size_t(i); };
+            if (id(t[0]) == id(t[1]) || id(t[1]) == id(t[2]) || id(t[2]) == id(t[0])) continue; // collapsed on a pole
+            R.tri.push_back(t);
+        }
+        if (R.tri.empty()) throw std::runtime_error("yuzde ucgen kalmadi");
         // orientation: the triangles follow the face normal (getNormal: outward side of the face as used in the model);
         // tri2d gives them ccw in (u, v), i.e. along du x dv
         {

@@ -711,7 +711,12 @@ class Mesher
         std::size_t guard = 0;
         while (!pq.empty())
         {
-            if (P_.size() > opt_.maxPoints) throw std::runtime_error("tri2d: nokta siniri asildi");
+            if (P_.size() > opt_.maxPoints)
+            {
+                if (std::getenv("MIMESH_TRI2D_DUMP"))
+                    for (std::size_t i = P_.size() - 20; i < P_.size(); ++i) std::fprintf(stderr, "[TRI2D] son nokta %.6g %.6g\n", P_[i].u, P_[i].v);
+                throw std::runtime_error("tri2d: nokta siniri asildi");
+            }
             if (++guard > 50 * opt_.maxPoints) throw std::runtime_error("tri2d: iyilestirme yakinsamadi");
             auto [r, ts] = pq.top();
             pq.pop();
@@ -760,6 +765,8 @@ class Mesher
                 chk(at);
                 for (int k = 0; k < 3; ++k)
                     if (T_[at].n[k] >= 0) chk(T_[at].n[k]);
+                if (!close && std::getenv("MIMESH_TRI2D_DUMP") && x.v < 1e-6 && P_.size() % 2000 == 0)
+                    std::fprintf(stderr, "[TRI2D] x=(%.4g %.4g) a=(%.4g %.4g) b=(%.4g %.4g) c=(%.4g %.4g) r=%.3g p=%.3g d=%.3g q=%.3g M=(%.3g %.3g %.3g)\n", x.u, x.v, a.u, a.v, b.u, b.v, P_[ic].u, P_[ic].v, r, p, d, q, mm.a, mm.b, mm.c);
                 if (!close)
                 {
                     const int pi = addPoint(x);

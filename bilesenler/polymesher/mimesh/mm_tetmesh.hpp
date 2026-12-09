@@ -34,6 +34,53 @@ struct TetMeshReport
     std::string odtStop; // why the ODT rounds ended early (empty: all rounds done or nothing to move)
 };
 
+// points on hash grids of doubling cell size (c0, 2 c0, 4 c0, ...): a query of radius r looks at the level whose
+// cell is at least r/2, so it visits at most 5^3 cells whatever r is (a single fine grid needs (2r/c0)^3 lookups,
+// which in a far field with a large size and a fine surface is millions per query)
+struct MultiGrid
+{
+    double c0 = 1;
+    std::vector<std::unordered_map<std::uint64_t, std::vector<int>>> lv;
+    std::vector<double> xyz; // the points (x, y, z per index)
+    MultiGrid(double cell, int levels) : c0(std::max(cell, 1e-300)), lv(std::size_t(std::max(1, levels))) {}
+    static std::uint64_t key(long i, long j, long k) { return (std::uint64_t(i & 0x1fffff) << 42) | (std::uint64_t(j & 0x1fffff) << 21) | std::uint64_t(k & 0x1fffff); }
+    void add(const double* x)
+    {
+        const int id = int(xyz.size() / 3);
+        xyz.insert(xyz.end(), x, x + 3);
+        double c = c0;
+        for (auto& g : lv)
+        {
+            g[key(long(std::floor(x[0] / c)), long(std::floor(x[1] / c)), long(std::floor(x[2] / c)))].push_back(id);
+            c *= 2;
+        }
+    }
+    // f(id, squared distance) for the points within r of x (and some beyond); stops when f returns true
+    template <class F>
+    bool any(const double* x, double r, F f) const
+    {
+        std::size_t L = 0;
+        double c = c0;
+        while (L + 1 < lv.size() && c < 0.5 * r) c *= 2, ++L;
+        const long reach = long(std::ceil(r / c));
+        const long gi = long(std::floor(x[0] / c)), gj = long(std::floor(x[1] / c)), gl = long(std::floor(x[2] / c));
+        for (long i = gi - reach; i <= gi + reach; ++i)
+            for (long j = gj - reach; j <= gj + reach; ++j)
+                for (long l = gl - reach; l <= gl + reach; ++l)
+                {
+                    auto it = lv[L].find(key(i, j, l));
+                    if (it == lv[L].end()) continue;
+                    for (int id : it->second)
+                    {
+                        const double* q = &xyz[3 * std::size_t(id)];
+                        const double d2 = (q[0] - x[0]) * (q[0] - x[0]) + (q[1] - x[1]) * (q[1] - x[1]) + (q[2] - x[2]) * (q[2] - x[2]);
+                        if (f(id, d2)) return true;
+                    }
+                }
+        return false;
+    }
+};
+
 namespace tetdetail
 {
 inline void circumcenter(const double* a, const double* b, const double* c, const double* d, double* cc, double& r)
@@ -151,6 +198,8 @@ struct TetMeshOptions
     double sliverSplit = 0.1;  // ODT rounds: slivers of four surface points below this quality get a point at their centroid
     int fill = 0;              // 1: inner points at once from a size-graded cell grid, one new Delaunay (then refinement)
     double latticeScale = 1.0; // fill 1: cell side = latticeScale x size
+    int blocks = 1;  // > 1: parallel insertion in this many fixed spatial blocks (Delaunay3::insertBatch)
+    int threads = 1; // threads of the parallel parts (the mesh does not depend on it)
     bool fillInsert = true;    // fill 1: grid points inserted into the recovered mesh (else one new Delaunay + recovery)
     int fillRefinePasses = 2;  // fill 1: circumcentre refinement passes after the grid (the gaps by the boundary)
     double latticeGap = 0.6;   // fill 1: no point closer than latticeGap x (mean of the two sizes) to a boundary point
@@ -176,7 +225,8 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
     const ConformityReport& b = rep.boundary;
     if (b.edgeStuck + b.edgeCol + b.faceStuck + b.faceCol > 0 || !b.structureAfter)
     {
-        rep.why = "sinir kurtarilamadi";
+        rep.why = "sinir kurtarilamadi (kenar: " + std::to_string(b.edgeStuck) + " takili, " + std::to_string(b.edgeCol) + " ici nokta; yuz: " +
+                  std::to_string(b.faceStuck) + " takili, " + std::to_string(b.faceCol) + " ici nokta" + (b.structureAfter ? "" : "; yapi bozuk") + ")";
         for (auto& v : in.volumes) out.failures.push_back({v.tag, "sinir_kurtarma", 0, 0, 0, rep.why});
         return rep;
     }
@@ -226,61 +276,121 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], in.xyz[3 * i + std::size_t(k)]), hi[k] = std::max(hi[k], in.xyz[3 * i + std::size_t(k)]);
         // boundary points on a hash grid (cell = mean boundary edge)
         const double g = std::max(meanEdge, 1e-300);
-        auto gk = [&](long i, long j, long k) { return (std::uint64_t(i & 0x1fffff) << 42) | (std::uint64_t(j & 0x1fffff) << 21) | std::uint64_t(k & 0x1fffff); };
-        std::unordered_map<std::uint64_t, std::vector<int>> bgrid;
-        for (std::size_t i = 0; i < nIn; ++i)
-        {
-            const double* x = &in.xyz[3 * i];
-            bgrid[gk(long(std::floor(x[0] / g)), long(std::floor(x[1] / g)), long(std::floor(x[2] / g)))].push_back(int(i));
-        }
-        std::vector<double> pts;
-        std::mt19937 rng(7);
-        std::uniform_real_distribution<double> U(-0.15, 0.15);
-        int hint = -1;
-        for (std::size_t t = 0; t < dt.slots() && hint < 0; ++t)
-            if (dt.alive(int(t)) && region[t] >= 0) hint = int(t);
-        std::size_t nCells = 0;
+        MultiGrid bgrid(g, 20);
+        for (std::size_t i = 0; i < nIn; ++i) bgrid.add(&in.xyz[3 * i]);
+        // the size at every boundary point first (the leaves read them from several threads)
+        if (hv.size() < dt.numAllPoints()) hv.resize(dt.numAllPoints(), -1.0);
+#pragma omp parallel for schedule(dynamic, 1024) num_threads(std::max(1, opt.threads))
+        for (long i = 0; i < long(nIn); ++i) hv[std::size_t(i)] = size(dt.point(int(i)));
+        double hMaxB = 0;
+        for (std::size_t i = 0; i < nIn; ++i) hMaxB = std::max(hMaxB, hv[i]);
+        int hint0 = -1;
+        for (std::size_t t = 0; t < dt.slots() && hint0 < 0; ++t)
+            if (dt.alive(int(t)) && region[t] >= 0) hint0 = int(t);
         const double L = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) * 1.001;
         const double minSide = 1e-4 * L;
-        std::function<void(double, double, double, double)> cell = [&](double cx, double cy, double cz, double sd) {
-            ++nCells;
-            const double c[3] = {cx, cy, cz};
-            const double h = size(c);
-            const int n = int(std::ceil(sd / (opt.latticeScale * h) - 1e-9));
-            if (n > 1 && sd > minSide)
-            {
-                const double s2 = sd / n;
-                for (int i = 0; i < n; ++i)
-                    for (int j = 0; j < n; ++j)
-                        for (int k = 0; k < n; ++k)
-                            cell(cx - sd / 2 + (i + 0.5) * s2, cy - sd / 2 + (j + 0.5) * s2, cz - sd / 2 + (k + 0.5) * s2, s2);
-                return;
-            }
-            const double x[3] = {cx + U(rng) * sd, cy + U(rng) * sd, cz + U(rng) * sd};
-            if (x[0] < lo[0] || x[1] < lo[1] || x[2] < lo[2] || x[0] > hi[0] || x[1] > hi[1] || x[2] > hi[2]) return;
-            const int T = dt.locateWalk(x, hint);
-            if (T < 0 || std::size_t(T) >= region.size() || region[std::size_t(T)] < 0) return;
-            hint = T;
-            const double hx = size(x);
-            const long reach = long(std::ceil(opt.latticeGap * std::max(hx, meanEdge) * 2 / g)) + 1;
-            const long gi = long(std::floor(x[0] / g)), gj = long(std::floor(x[1] / g)), gl = long(std::floor(x[2] / g));
-            for (long i = gi - reach; i <= gi + reach; ++i)
-                for (long j = gj - reach; j <= gj + reach; ++j)
-                    for (long l = gl - reach; l <= gl + reach; ++l)
-                    {
-                        auto it = bgrid.find(gk(i, j, l));
-                        if (it == bgrid.end()) continue;
-                        for (int b : it->second)
-                        {
-                            const double* q = &in.xyz[3 * std::size_t(b)];
-                            const double d2 = (q[0] - x[0]) * (q[0] - x[0]) + (q[1] - x[1]) * (q[1] - x[1]) + (q[2] - x[2]) * (q[2] - x[2]);
-                            const double r = opt.latticeGap * 0.5 * (hx + hVert(b));
-                            if (d2 < r * r) return;
-                        }
-                    }
-            pts.insert(pts.end(), x, x + 3);
+        // a cell is cut in n^3 (n = ceil(side / (latticeScale x size at its centre))); one much larger than the size
+        // at its centre is halved (octree): the size grows away from the surface, so cutting it straight into n^3
+        // cells of the centre size would fill a far field with them
+        auto cuts = [&](const std::array<double, 4>& C) {
+            const double c[3] = {C[0], C[1], C[2]};
+            int n = int(std::ceil(C[3] / (opt.latticeScale * size(c)) - 1e-9));
+            if (n > 4) n = 2;
+            return (n > 1 && C[3] > minSide) ? n : 1;
         };
-        cell((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, L);
+        auto children = [&](const std::array<double, 4>& C, int n, std::vector<std::array<double, 4>>& out) {
+            const double sd = C[3], s2 = sd / n;
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j)
+                    for (int k = 0; k < n; ++k)
+                        out.push_back({C[0] - sd / 2 + (i + 0.5) * s2, C[1] - sd / 2 + (j + 0.5) * s2, C[2] - sd / 2 + (k + 0.5) * s2, s2});
+        };
+        // tasks: the cells of the first levels (the same list for every thread count), each one a subtree with its
+        // own random sequence; the points are joined in task order, so the result does not depend on the threads
+        std::vector<std::array<double, 4>> tasks{{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, L}};
+        std::size_t nCells = 0;
+        for (int level = 0; level < 6 && tasks.size() < 512; ++level)
+        {
+            std::vector<std::array<double, 4>> next;
+            bool split = false;
+            for (auto& C : tasks)
+            {
+                const int n = cuts(C);
+                if (n > 1) children(C, n, next), split = true, ++nCells;
+                else next.push_back(C);
+            }
+            tasks.swap(next);
+            if (!split) break;
+        }
+        // a start tet for each task's walks: a tet of the boundary point nearest its centre (among a sample)
+        std::vector<int> vt(nIn, -1);
+        for (std::size_t t = 0; t < dt.slots(); ++t)
+            if (dt.alive(int(t)) && t < region.size() && region[t] >= 0)
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int v = dt.vert(int(t), i);
+                    if (v >= 0 && std::size_t(v) < nIn && vt[std::size_t(v)] < 0) vt[std::size_t(v)] = int(t);
+                }
+        std::vector<int> sample;
+        for (std::size_t i = 0; i < nIn; i += std::max<std::size_t>(1, nIn / 4096))
+            if (vt[i] >= 0) sample.push_back(int(i));
+        std::vector<int> start(tasks.size(), hint0);
+#pragma omp parallel for schedule(dynamic, 8) num_threads(std::max(1, opt.threads))
+        for (long ti = 0; ti < long(tasks.size()); ++ti)
+        {
+            double best = 1e300;
+            for (int v : sample)
+            {
+                const double* q = &in.xyz[3 * std::size_t(v)];
+                const auto& C = tasks[std::size_t(ti)];
+                const double d2 = (q[0] - C[0]) * (q[0] - C[0]) + (q[1] - C[1]) * (q[1] - C[1]) + (q[2] - C[2]) * (q[2] - C[2]);
+                if (d2 < best) best = d2, start[std::size_t(ti)] = vt[std::size_t(v)];
+            }
+        }
+        std::vector<std::vector<double>> tpts(tasks.size());
+        std::vector<std::size_t> tcells(tasks.size(), 0);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, opt.threads))
+        for (long ti = 0; ti < long(tasks.size()); ++ti)
+        {
+            std::mt19937 rng(std::uint32_t(7 + 7919 * ti));
+            std::uniform_real_distribution<double> U(-0.15, 0.15);
+            std::uint64_t wr = 0x9E3779B97F4A7C15ull ^ std::uint64_t(ti + 1);
+            const int h0 = start[std::size_t(ti)];
+            int hint = h0;
+            auto& pts = tpts[std::size_t(ti)];
+            std::size_t& nc = tcells[std::size_t(ti)];
+            std::vector<std::array<double, 4>> stack{tasks[std::size_t(ti)]}, kids;
+            while (!stack.empty())
+            {
+                const auto C = stack.back();
+                stack.pop_back();
+                ++nc;
+                const int n = cuts(C);
+                if (n > 1)
+                {
+                    kids.clear(), children(C, n, kids);
+                    stack.insert(stack.end(), kids.rbegin(), kids.rend()); // depth first, in the serial order
+                    continue;
+                }
+                const double sd = C[3];
+                const double x[3] = {C[0] + U(rng) * sd, C[1] + U(rng) * sd, C[2] + U(rng) * sd};
+                if (x[0] < lo[0] || x[1] < lo[1] || x[2] < lo[2] || x[0] > hi[0] || x[1] > hi[1] || x[2] > hi[2]) continue;
+                int T = dt.walkConst(x, hint, wr);
+                if (T < 0 && hint != h0) T = dt.walkConst(x, h0, wr);
+                if (T < 0 || std::size_t(T) >= region.size() || region[std::size_t(T)] < 0) continue;
+                hint = T;
+                const double hx = size(x);
+                // a boundary point b closer than latticeGap x (mean of the two sizes); r bounds that radius
+                const double r = opt.latticeGap * 0.5 * (hx + hMaxB);
+                const bool near = bgrid.any(x, r, [&](int bp, double d2) {
+                    const double rb = opt.latticeGap * 0.5 * (hx + hv[std::size_t(bp)]);
+                    return d2 < rb * rb;
+                });
+                if (!near) pts.insert(pts.end(), x, x + 3);
+            }
+        }
+        std::vector<double> pts;
+        for (std::size_t ti = 0; ti < tasks.size(); ++ti) pts.insert(pts.end(), tpts[ti].begin(), tpts[ti].end()), nCells += tcells[ti];
         phase("izgara");
         if (zaman) std::fprintf(stderr, "  [tet] izgara: %zu hucre, %zu nokta\n", nCells, pts.size() / 3);
         if (opt.fillInsert)
@@ -288,8 +398,20 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             // the grid points go into the recovered mesh one by one (protected faces and edges stay; no new Delaunay,
             // no recovery): in the cell order, which is spatially coherent
             std::size_t added = 0;
-            for (std::size_t i = 0; 3 * i + 2 < pts.size(); ++i)
-                if (dt.addSteiner(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]) >= 0) ++added;
+            if (opt.blocks > 1)
+            {
+                // parallel: fixed spatial blocks (the same mesh for every thread count); a point that is not
+                // inserted stays an unused entry of the point array (removed from the output)
+                std::vector<int> ids;
+                for (std::size_t i = 0; 3 * i + 2 < pts.size(); ++i) ids.push_back(dt.addPoint(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]));
+                std::vector<char> ok;
+                const auto bs = dt.insertBatch(ids, ok, opt.blocks, opt.threads);
+                added = bs.inserted;
+                if (zaman) std::fprintf(stderr, "  [tet] izgara blok: %zu nokta, ertelenen %zu (%zu tur; yuruyus %zu, bosluk %zu, yuva %zu), %.3f s\n", bs.points, bs.deferred1, bs.deferred2, dt.stats().deferWalk, dt.stats().deferCavity, dt.stats().deferSlots, bs.seconds);
+            }
+            else
+                for (std::size_t i = 0; 3 * i + 2 < pts.size(); ++i)
+                    if (dt.addSteiner(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]) >= 0) ++added;
             if (region.size() < dt.slots()) region.resize(dt.slots(), -1);
             if (!classifyTets(dt, in, region, rep.unreached))
             {
@@ -335,9 +457,14 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         struct Cand
         {
             double r, x[3], h;
-            int region, tet;
+            int region, tet, v0;
         };
         std::vector<Cand> cand;
+        // the sizes of the new points at once, on all threads (the size function is thread safe)
+        if (hv.size() < dt.numAllPoints()) hv.resize(dt.numAllPoints(), -1.0);
+#pragma omp parallel for schedule(dynamic, 1024) num_threads(std::max(1, opt.threads))
+        for (long v = 0; v < long(hv.size()); ++v)
+            if (hv[std::size_t(v)] < 0 && !(v >= long(in.numPoints()) && v < long(in.numPoints()) + 4)) hv[std::size_t(v)] = size(dt.point(int(v)));
         for (std::size_t t = 0; t < dt.slots(); ++t)
         {
             if (!dt.alive(int(t)) || region[t] < 0) continue;
@@ -345,19 +472,42 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             Cand k;
             tetdetail::circumcenter(a, b2, c, d, k.x, k.r);
             k.h = (hVert(dt.vert(int(t), 0)) + hVert(dt.vert(int(t), 1)) + hVert(dt.vert(int(t), 2)) + hVert(dt.vert(int(t), 3))) / 4;
-            k.region = region[t], k.tet = int(t);
-            if (k.r > opt.refine * k.h) cand.push_back(k);
+            k.region = region[t], k.tet = int(t), k.v0 = dt.vert(int(t), 0);
+            if (!(k.r > opt.refine * k.h)) continue;
+            // a circumcentre far outside its tet (a flat tet: the centre is many edge lengths away) is not a point
+            // that refines this tet; it is skipped (it also costs a long walk)
+            double e2 = 0, m[3];
+            const double* X[4] = {a, b2, c, d};
+            for (int q = 0; q < 3; ++q) m[q] = (a[q] + b2[q] + c[q] + d[q]) / 4;
+            for (int i = 0; i < 4; ++i)
+                for (int j = i + 1; j < 4; ++j)
+                    e2 = std::max(e2, (X[i][0] - X[j][0]) * (X[i][0] - X[j][0]) + (X[i][1] - X[j][1]) * (X[i][1] - X[j][1]) + (X[i][2] - X[j][2]) * (X[i][2] - X[j][2]));
+            const double dc2 = (k.x[0] - m[0]) * (k.x[0] - m[0]) + (k.x[1] - m[1]) * (k.x[1] - m[1]) + (k.x[2] - m[2]) * (k.x[2] - m[2]);
+            if (dc2 > 4 * e2) continue;
+            cand.push_back(k);
         }
         if (cand.empty()) break;
         std::sort(cand.begin(), cand.end(), [](const Cand& x, const Cand& y) { return x.r > y.r; });
         // points of this pass on a grid: two new points closer than 0.5 h are not both taken
-        const double cell = std::max(1e-300, 0.5 * cand.back().h);
-        std::unordered_map<std::uint64_t, std::vector<std::array<double, 4>>> grid;
-        auto gkey = [&](long i, long j, long k) { return (std::uint64_t(i & 0x1fffff) << 42) | (std::uint64_t(j & 0x1fffff) << 21) | std::uint64_t(k & 0x1fffff); };
-        std::size_t added = 0;
+        double hMinC = cand[0].h;
+        for (const Cand& k : cand) hMinC = std::min(hMinC, k.h);
+        MultiGrid grid(0.5 * hMinC, 24);
+        std::vector<double> gridH;
+        std::size_t added = 0, seenC = 0;
+        const auto tc0 = std::chrono::steady_clock::now();
+        if (zaman) std::fprintf(stderr, "  [tet] inceltme turu %d: %zu aday\n", pass, cand.size());
         for (const Cand& k : cand)
         {
-            const int T = dt.locateTet(k.x, k.tet);
+            if (zaman && ++seenC % 1000000 == 0)
+                std::fprintf(stderr, "    %zu aday, %zu eklendi, %.1f s\n", seenC, added, std::chrono::duration<double>(std::chrono::steady_clock::now() - tc0).count());
+            // a short walk from its tet: a circumcentre the walk does not reach soon lies beyond a concave part of the
+            // boundary or far away (the centre of a flat tet near the surface); such a candidate is skipped (a full
+            // search of the tets, or a walk across the mesh, per candidate is O(tets) on large meshes)
+            // its tet may be gone (an earlier insertion of this pass) and the slot reused far away: start then
+            // from a tet of one of its vertices
+            int t0 = k.tet;
+            if (!dt.alive(t0) || (dt.vert(t0, 0) != k.v0 && dt.vert(t0, 1) != k.v0 && dt.vert(t0, 2) != k.v0 && dt.vert(t0, 3) != k.v0)) t0 = dt.tetOf(k.v0);
+            const int T = dt.locateWalk(k.x, t0, 200);
             if (T < 0 || std::size_t(T) >= region.size() || region[std::size_t(T)] != k.region) continue; // outside its volume
             bool close = false;
             for (int i = 0; i < 4 && !close; ++i)
@@ -365,24 +515,13 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 const double* q = dt.point(dt.vert(T, i));
                 close = (q[0] - k.x[0]) * (q[0] - k.x[0]) + (q[1] - k.x[1]) * (q[1] - k.x[1]) + (q[2] - k.x[2]) * (q[2] - k.x[2]) < 0.25 * k.h * k.h;
             }
-            const long gi = long(std::floor(k.x[0] / cell)), gj = long(std::floor(k.x[1] / cell)), gk = long(std::floor(k.x[2] / cell));
-            const long reach = long(std::ceil(0.5 * k.h / cell));
-            for (long i = gi - reach; i <= gi + reach && !close; ++i)
-                for (long j = gj - reach; j <= gj + reach && !close; ++j)
-                    for (long l = gk - reach; l <= gk + reach && !close; ++l)
-                    {
-                        auto it = grid.find(gkey(i, j, l));
-                        if (it == grid.end()) continue;
-                        for (auto& q : it->second)
-                            if ((q[0] - k.x[0]) * (q[0] - k.x[0]) + (q[1] - k.x[1]) * (q[1] - k.x[1]) + (q[2] - k.x[2]) * (q[2] - k.x[2]) < 0.25 * std::min(k.h, q[3]) * std::min(k.h, q[3]))
-                            {
-                                close = true;
-                                break;
-                            }
-                    }
+            close = close || grid.any(k.x, 0.5 * k.h, [&](int id, double d2) {
+                const double m = std::min(k.h, gridH[std::size_t(id)]);
+                return d2 < 0.25 * m * m;
+            });
             if (close) continue;
-            if (dt.addSteiner(k.x[0], k.x[1], k.x[2]) < 0) continue;
-            grid[gkey(gi, gj, gk)].push_back({k.x[0], k.x[1], k.x[2], k.h});
+            if (dt.addSteinerNear(k.x[0], k.x[1], k.x[2], T) < 0) continue;
+            grid.add(k.x), gridH.push_back(k.h);
             ++added;
             if (region.size() < dt.slots()) region.resize(dt.slots(), -1);
         }
@@ -493,7 +632,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             {
                 if (!seen[x] || outV[x] || (x < pinned.size() && pinned[x]) || !(acc[x][3] > 0)) continue;
                 const double m[3] = {acc[x][0] / acc[x][3], acc[x][1] / acc[x][3], acc[x][2] / acc[x][3]};
-                const int T = dt.locateTet(m, vtet[x]);
+                const int T = dt.locateWalk(m, vtet[x]);
                 const int rx = T >= 0 && std::size_t(T) < region.size() ? region[std::size_t(T)] : -1;
                 if (rx >= 0 && rx == vreg[x]) pos[x] = {m[0], m[1], m[2]}, movedV[x] = 1;
             }

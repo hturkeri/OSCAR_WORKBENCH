@@ -10152,6 +10152,9 @@ static const char* const kPolyMesherVersion = "33.6";
 
 int main(int argc, char** argv)
 {
+    // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
+    pm::mimesh::par::init(&argc, &argv);
+    std::atexit([] { pm::mimesh::par::finalize(); });
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     auto elapsed = [&] { return std::chrono::duration<double>(clk::now() - t0).count(); };
@@ -12442,6 +12445,7 @@ int main(int argc, char** argv)
             std::_Exit(0);
         }
         // --------------------------------------------------- 6. polyhedral dual
+        pm::mimesh::par::releaseWorkers(); // the MPI worker ranks are only needed for the MiMesh surface and volume meshes
         stages.begin("POLY");
         if (B.active) std::printf("[6] polyhedral dual of the core, then BL / core join   %.1fs\n", elapsed());
         else std::printf("[5] polyhedral dual                                  %.1fs\n", elapsed());
