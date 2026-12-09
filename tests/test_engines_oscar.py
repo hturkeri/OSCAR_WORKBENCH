@@ -56,6 +56,8 @@ if base in ("simpleFoam", "rhoSimpleFoam"):
         print(f"Time = {i}\\n\\nsmoothSolver:  Solving for Ux, Initial residual = {r:g}, Final residual = {r / 10:g}, No Iterations 1")
         print(f"GAMG:  Solving for p, Initial residual = {2 * r:g}, Final residual = {r / 5:g}, No Iterations 3")
         print(f"ExecutionTime = {0.1 * i:g} s  ClockTime = {i} s\\n")
+        if "TRIGGER" in mode and i == 2:
+            print("    Setting trigger 1")
     if "NOCONV" not in mode:
         print(f"SIMPLE solution converged in {n} iterations\\n")
     print("End\\n")
@@ -63,6 +65,10 @@ if base in ("simpleFoam", "rhoSimpleFoam"):
     t.mkdir(exist_ok=True)
     (t / "U").write_text("x")
     (t / "p").write_text("x")
+    if "TRIGGER" in mode:
+        bf = "boundaryField\\n{\\n    inlet { type calculated; value uniform %s; }\\n    outlet { type calculated; value uniform %s; }\\n}\\n"
+        (t / "pMean").write_text("internalField uniform 0;\\n" + bf % (4.0, 0.25))
+        (t / "phiMean").write_text("internalField uniform 0;\\n" + bf % ("-0.02", "0.02"))
     model = json.loads((case / "foamstudio.json").read_text())
     vals = {"p_inlet": 2.0, "p_outlet": 0.5, "mdot_inlet": -0.01}
     for rep in model["reports"]:
@@ -440,3 +446,81 @@ def test_foamtools_boundary_and_counts(tmp_path):
     assert b[1] == {"name": "w", "foam_type": "wall", "nFaces": 9, "startFace": 33}
     assert read_counts(tmp_path / "c")["nCells"] == 10
     assert patches_of(tmp_path / "c", {"a": "inlet"})[0]["type"] == "inlet"
+
+
+# ------------------------------------------------------------------------------------------ Yakınsama sonrası ortalama
+def _make_ewt(setup):
+    mp = Path(setup.outputs["model"])
+    d = json.loads(mp.read_text())
+    m = d["model"] if "model" in d and "models" not in d else d
+    m["models"]["viscous"].update({"model": "k-epsilon", "ke_variant": "realizable", "near_wall": "enhanced"})
+    m["residuals"]["check_convergence"] = True
+    mp.write_text(json.dumps(d))
+
+
+def _fv_solution(case):
+    return (case / "system" / "fvSolution").read_text()
+
+
+def test_solution_ewt_default_average(tmp_path, solver_dir):
+    setup, _c, _r = run_setup(tmp_path, solver_dir)
+    _make_ewt(setup)
+    cell, ctx, r = run_solution(tmp_path, solver_dir, setup, params={"iterations": 6})
+    assert r.ok, r.message
+    case = tmp_path / "A5" / "case"
+    cd = (case / "system" / "controlDict").read_text()
+    assert "convergenceTrigger" in cd and "convergenceEnd" in cd and "residualControl" not in _fv_solution(case)
+    # tetik en başta değil ama ortalamadan önce; bitiş listenin sonunda
+    assert cd.index("convergenceTrigger") < cd.index("convergenceAverage") < cd.index("convergenceEnd")
+    fo_names_in_order = re.findall(r"^    (\w+)\s*$", cd[cd.index("functions"):], re.M)
+    assert fo_names_in_order[-1] == "convergenceEnd"
+    assert "maxDuration" in cd and re.search(r"duration\s+300;", cd)
+    m = json.loads((case / "foamstudio.json").read_text())
+    m = m.get("model", m)
+    assert m["residuals"]["average_iterations"] == 300
+    assert any("300 iterasyon" in l for l in ctx.lines)
+
+
+def test_solution_average_param_zero_keeps_residual_control(tmp_path, solver_dir):
+    setup, _c, _r = run_setup(tmp_path, solver_dir)
+    _make_ewt(setup)
+    cell, ctx, r = run_solution(tmp_path, solver_dir, setup, params={"iterations": 6, "average_iterations": 0})
+    assert r.ok, r.message
+    case = tmp_path / "A5" / "case"
+    fv = _fv_solution(case)
+    assert "residualControl" in fv and "epsilon" not in fv[fv.index("residualControl"):].split("}")[0]
+    assert "convergenceTrigger" not in (case / "system" / "controlDict").read_text()
+    assert any("ortalamasız durur" in l for l in ctx.lines)
+
+
+def test_solution_non_ewt_unchanged(tmp_path, solver_dir):
+    setup, _c, _r = run_setup(tmp_path, solver_dir)
+    cell, ctx, r = run_solution(tmp_path, solver_dir, setup, params={"iterations": 6})
+    assert r.ok, r.message
+    case = tmp_path / "A5" / "case"
+    assert "residualControl" in _fv_solution(case)
+    assert "convergenceTrigger" not in (case / "system" / "controlDict").read_text()
+    assert r.outputs["averaged_reports"] is False
+
+
+def test_solution_reports_from_mean_fields(tmp_path, solver_dir, monkeypatch):
+    import numpy as np
+    from workbench.engines import foam_fallback as ff
+    monkeypatch.setattr(ff, "_patch_areas_vec", lambda c, m, n: {
+        "inlet": (np.array([1.0, 3.0]), np.array([0, 1])), "outlet": (np.array([2.0]), np.array([0]))})
+    setup, _c, _r = run_setup(tmp_path, solver_dir)
+    _make_ewt(setup)
+    (solver_dir / "openfoam" / "bin" / "mode.txt").write_text("NOCONV TRIGGER")
+    cell, ctx, r = run_solution(tmp_path, solver_dir, setup, params={"iterations": 6})
+    assert r.ok, r.message
+    assert r.outputs["converged"] is True and r.outputs["averaged_reports"] is True
+    case = tmp_path / "A5" / "case"
+    model = json.loads((case / "foamstudio.json").read_text())
+    model = model.get("model", model)
+    got = collect_metrics(case, model, "simpleFoam")
+    reps = {x["name"]: x for x in model["reports"]}
+    # anlık değerler 2.0 / 0.5 / -0.01 idi; ortalama alanlardan 4.0 / 0.25 / -0.02*2 yüz
+    assert got["p_inlet"] == pytest.approx(display_value(reps["p_inlet"], [4.0], model, True))
+    assert got["p_outlet"] == pytest.approx(display_value(reps["p_outlet"], [0.25], model, True))
+    assert got["mdot_inlet"] == pytest.approx(display_value(reps["mdot_inlet"], [-0.04], model, True))
+    assert (case / "postProcessing" / "p_inlet" / "6" / "surfaceFieldValue.dat").is_file()

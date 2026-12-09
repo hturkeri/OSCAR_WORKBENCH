@@ -4,6 +4,9 @@ dizinindeki alanlardan hesaplanıp `postProcessing/<fo>/0/surfaceFieldValue.dat`
 
 Desteklenen: kind=surface, işlem area-weighted-average / sum / mass-flow-rate / integral; skaler alan (p, phi...).
 Tek bir son zaman değeri yazılır (iterasyon geçmişi yok).
+
+`write_mean_reports` aynı hesabı yakınsama sonrası ortalama alanlarla (pMean, phiMean, TMean, rhoMean) yapar ve sonucu
+`postProcessing/<fo>/<son zaman>/` altına yazar; results_oscar en son zaman dizinini okuduğu için anlık değerin yerini alır.
 """
 from __future__ import annotations
 
@@ -75,17 +78,41 @@ def read_internal_scalar(field_file: Path):
     return ("list", [float(x) for x in m.group(3).split()])
 
 
+_SUPPORTED = ("area-weighted-average", "areaAverage", "mass-flow-rate", "sum", "integral", "areaIntegrate")
+
+
+def _report_field(rep: dict) -> str:
+    return "phi" if rep.get("operation", "") in ("mass-flow-rate", "volume-flow-rate") else (rep.get("quantity") or "p")
+
+
+def write_mean_reports(case, mesher_dir, log=lambda s: None) -> list[str]:
+    """Yakınsama sonrası ortalama alanlardan (pMean, phiMean, ...) yüzey raporları; bkz. modül açıklaması."""
+    return write_surface_reports(case, mesher_dir, log, field_map=dict(MEAN_FIELDS), time_subdir=True)
+
+
 def _dat(path: Path, header: str, t: float, val: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"# {header}\n# Time\t{header}\n{t:g}\t{val:.10g}\n", encoding="utf-8")
 
 
-def write_surface_reports(case, mesher_dir, log=lambda s: None) -> list[str]:
-    """Yazılan fonksiyon-objesi adları. Hesaplanamayan raporlar için günlüğe uyarı."""
+# casewriter.convergence_functions -> convergenceAverage: ortalaması alınan alanlar (U vektör; yedek hesap yalnız skaler)
+MEAN_FIELDS = {"p": "pMean", "phi": "phiMean", "T": "TMean", "rho": "rhoMean"}
+
+
+def write_surface_reports(case, mesher_dir, log=lambda s: None, field_map: dict | None = None,
+                          time_subdir: bool = False) -> list[str]:
+    """Yazılan fonksiyon-objesi adları. Hesaplanamayan raporlar için günlüğe uyarı.
+
+    field_map: rapor alanı -> okunacak alan (ör. p -> pMean); eşlenen alan son zamanda yoksa rapor atlanır.
+    time_subdir: True ise .dat `postProcessing/<fo>/<son zaman>/` altına, değilse `.../0/` altına yazılır."""
     case = Path(case)
     model = read_json_atomic(case / "foamstudio.json") or {}
     reps = [r for r in model.get("reports", []) or [] if r.get("kind", "surface") == "surface"]
     t = latest_time_dir(case)
+    if field_map is not None:
+        if t:
+            field_map = {k: v for k, v in field_map.items() if (case / t / v).is_file()}
+        reps = [r for r in reps if _report_field(r) in (field_map or {})]
     if not reps or not t:
         return []
     try:
@@ -98,7 +125,11 @@ def write_surface_reports(case, mesher_dir, log=lambda s: None) -> list[str]:
     written = []
     for rep in reps:
         op = rep.get("operation", "")
-        field = "phi" if op == "mass-flow-rate" else (rep.get("quantity") or "p")
+        field = _report_field(rep)
+        if field_map is not None:
+            if op not in _SUPPORTED:
+                continue                          # anlık değer (çözücünün fonksiyon objesi) kalır
+            field = field_map[field]
         for fo, surf in fo_names(rep):
             if (surf or "") not in areas:
                 log(f"UYARI: rapor '{rep['name']}': yama '{surf}' bulunamadı")
@@ -122,8 +153,13 @@ def write_surface_reports(case, mesher_dir, log=lambda s: None) -> list[str]:
             else:
                 log(f"UYARI: rapor '{rep['name']}': işlem '{op}' yedek son-işlemde desteklenmiyor")
                 continue
-            _dat(case / "postProcessing" / fo / "0" / "surfaceFieldValue.dat", f"{op}({surf},{field})", float(t), v)
+            _dat(case / "postProcessing" / fo / (t if time_subdir else "0") / "surfaceFieldValue.dat",
+                 f"{op}({surf},{field})", float(t), v)
             written.append(fo)
+    if field_map is not None:
+        if written:
+            log(f"NOT: raporlar yakınsama sonrası ortalama alanlardan ({t}) hesaplandı: {', '.join(written)}")
+        return written
     if written:
         log(f"NOT: fonksiyon objeleri kapalı; raporlar son zaman ({t}) alanlarından hesaplandı: {', '.join(written)}")
     return written
