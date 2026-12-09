@@ -3,7 +3,8 @@
 // 1B (egri) ve 2B (yuz) aglari MiMesh uretir (mm_surfmesh.hpp) ve ag deposuna (pm::kern::MeshStore) yazar; geometri,
 // depo ve 3B tet bu fazda henuz arka uctadir (Gmsh). Arka uca kalan isler, her generate'te gunluge yazilir:
 //   - 3B (tet) ve tet eniyilestirme (Faz 3-4'te MiMesh'e gelecek)
-//   - periyodik eslenmis yuzler ve egrileri (Faz 5), dejenere kenarli (kutup) yuzler, MiMesh'in basaramadigi yuzler,
+//   - eslesmeyen periyodik yuz esleri (eslesenler MiMesh'te: ana yuz aglanir, es yuz kopyasi), dejenere kenarli (kutup) yuzler,
+//     MiMesh'in basaramadigi yuzler,
 //     yuze gomulu (embed) nokta / egri tasiyan yuzler.
 // generate(d) yalniz agsiz varliklari agar (Gmsh'in Mesh.MeshOnlyEmpty = 1 davranisi): polyMesher her yeni gecisten
 // once depoyu temizler (clearMesh), bu yuzden sonuc ayni.
@@ -25,11 +26,25 @@ class HybridMesher final : public kern::Mesher
     void modelAdded(const std::string& name) { models_.erase(name); }
     void modelRemoved() { models_.erase(currentName()); }
     void allCleared() { models_.clear(); }
+    // the back end renames an unnamed model when a mesh file is merged into it (surfaceLoad: '' -> the file's base
+    // name); the state follows the model, not the name
+    void modelRenamed(const std::string& from, const std::string& to)
+    {
+        if (from == to) return;
+        auto it = models_.find(from);
+        if (it == models_.end()) return;
+        models_.erase(to);
+        auto node = models_.extract(it);
+        node.key() = to;
+        models_.insert(std::move(node));
+    }
+    std::string currentModelName() { return currentName(); }
 
     // ---- kern::Mesher
     void generate(const int dim = 3) override
     {
         readOptions(M().sf);
+        if (dim >= 1) matchPeriodic();
         if (dim >= 1) meshCurves();
         if (dim >= 2) meshFaces();
         if (dim >= 3) meshVolumes();
@@ -57,15 +72,8 @@ class HybridMesher final : public kern::Mesher
     }
     void setPeriodic(const int dim, const std::vector<int>& tags, const std::vector<int>& tagsMaster, const std::vector<double>& affineTransform) override
     {
-        if (dim == 2)
-            for (auto* v : {&tags, &tagsMaster})
-                for (int f : *v)
-                {
-                    M().periodicFaces.insert(f);
-                    kern::vectorpair b;
-                    g_.getBoundary({{2, f}}, b, false, false, false);
-                    for (auto& [d, c] : b) M().periodicCurves.insert(std::abs(c));
-                }
+        if (dim == 2 && affineTransform.size() == 16)
+            for (size_t i = 0; i < tags.size() && i < tagsMaster.size(); ++i) M().perSlave[tags[i]] = {tagsMaster[i], affineTransform};
         if (dim == 1)
             for (auto* v : {&tags, &tagsMaster})
                 for (int c : *v) M().periodicCurves.insert(c);
@@ -109,7 +117,15 @@ class HybridMesher final : public kern::Mesher
     {
         explicit ModelState(kern::Geom& g) : sf(g) {}
         SizeField sf; // fields + background of the model (options and callback are copied in before each generate)
-        std::set<int> periodicFaces, periodicCurves, embeddedFaces;
+        std::set<int> periodicFaces, periodicCurves, embeddedFaces; // periodic*: left to the back end
+        struct PerPair
+        {
+            int master = 0;
+            std::vector<double> T; // 4x4 by row, x_slave = T x_master (the back end's convention)
+        };
+        std::map<int, PerPair> perSlave;                // slave face -> master face (setPeriodic)
+        std::map<int, std::pair<int, bool>> perCurve;   // slave curve -> (master curve, reversed): MiMesh copies
+        std::map<int, int> perCurveFace;                // slave curve -> its slave face (for the transform)
         std::set<std::pair<int, int>> ours; // entities meshed by MiMesh (hidden from the back end's 3D pass)
     };
     std::map<std::string, ModelState> models_;
@@ -128,11 +144,11 @@ class HybridMesher final : public kern::Mesher
     }
     // development aid: MIMESH_ARKA_YUZ="3,7,..." sends these faces to the back end (curves stay MiMesh) to bisect
     // which faces' MiMesh triangles cause a difference further down the pipeline
-    static const std::set<int>& debugBackFaces()
+    // MIMESH_ARKA_EGRI="..." the same for curves; -1 in a list means every entity of that dimension
+    static std::set<int> envList(const char* name)
     {
-        static const std::set<int> s = [] {
             std::set<int> r;
-            if (const char* e = std::getenv("MIMESH_ARKA_YUZ"))
+            if (const char* e = std::getenv(name))
                 for (const char* p = e; *p;)
                 {
                     char* q;
@@ -141,8 +157,12 @@ class HybridMesher final : public kern::Mesher
                     r.insert(int(v)), p = q;
                 }
             return r;
-        }();
-        return s;
+    }
+    static bool debugBack(int dim, int tag)
+    {
+        static const std::set<int> f = envList("MIMESH_ARKA_YUZ"), c = envList("MIMESH_ARKA_EGRI");
+        const std::set<int>& s = dim == 2 ? f : c;
+        return s.count(tag) || s.count(-1);
     }
 
     double opt(const char* name, double def)
@@ -210,6 +230,254 @@ class HybridMesher final : public kern::Mesher
         s_.setOptionNumber("Mesh.MeshOnlyEmpty", old);
     }
 
+
+    // -------------------------------------------------------------------------------- periodic pairs
+    static P3 xform(const std::vector<double>& T, const P3& x)
+    {
+        return {T[0] * x[0] + T[1] * x[1] + T[2] * x[2] + T[3], T[4] * x[0] + T[5] * x[1] + T[6] * x[2] + T[7],
+                T[8] * x[0] + T[9] * x[1] + T[10] * x[2] + T[11]};
+    }
+    P3 curvePoint(int c, double t)
+    {
+        std::vector<double> x;
+        g_.getValue(1, c, {t}, x);
+        return x.size() >= 3 ? P3{x[0], x[1], x[2]} : P3{1e300, 1e300, 1e300};
+    }
+    double modelTol()
+    {
+        double x0, y0, z0, x1, y1, z1;
+        g_.getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+        return 1e-7 * std::max(1e-300, std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)));
+    }
+    // slave parameter of master parameter t (linear map between the parameter ranges, possibly reversed)
+    struct ParMap
+    {
+        double lm = 0, hm = 1, ls = 0, hs = 1;
+        bool rev = false;
+        double operator()(double t) const
+        {
+            const double r = (t - lm) / (hm - lm);
+            return rev ? hs - r * (hs - ls) : ls + r * (hs - ls);
+        }
+    };
+    bool parMap(int cm, int cs, bool rev, ParMap& pm)
+    {
+        std::vector<double> lo, hi;
+        g_.getParametrizationBounds(1, cm, lo, hi);
+        pm.lm = lo[0], pm.hm = hi[0];
+        g_.getParametrizationBounds(1, cs, lo, hi);
+        pm.ls = lo[0], pm.hs = hi[0], pm.rev = rev;
+        return pm.hm > pm.lm && pm.hs > pm.ls;
+    }
+
+    // Which periodic face pairs MiMesh meshes itself: the master face is meshed, the slave face is its transformed copy
+    // (curves too), and the back end is told the node correspondence afterwards (setPeriodic after meshing). Each
+    // slave curve must be the image of one master curve under T, with a linear parameter map (checked at 9 points).
+    // Anything else (shared curves, chains, closed or degenerate curves, curved maps) stays with the back end.
+    void matchPeriodic()
+    {
+        auto& S = M();
+        S.periodicFaces.clear(), S.periodicCurves.clear(), S.perCurve.clear(), S.perCurveFace.clear();
+        if (S.perSlave.empty()) return;
+        const double tol = modelTol();
+        std::set<int> masters;
+        for (auto& [sl, p] : S.perSlave) masters.insert(p.master);
+        auto bound = [&](int f) {
+            kern::vectorpair b;
+            g_.getBoundary({{2, f}}, b, false, false, false);
+            std::vector<int> r;
+            for (auto& [d, c] : b) r.push_back(std::abs(c));
+            return r;
+        };
+        auto giveUp = [&](int sl, int ma) {
+            for (int f : {sl, ma})
+            {
+                S.periodicFaces.insert(f);
+                for (int c : bound(f)) S.periodicCurves.insert(c);
+            }
+        };
+        std::set<int> usedMasterCurve;
+        for (auto& [sl, p] : S.perSlave)
+        {
+            const std::vector<int> bs = bound(sl), bm = bound(p.master);
+            bool ok = !masters.count(sl) && !S.perSlave.count(p.master) && !S.embeddedFaces.count(sl) && !S.embeddedFaces.count(p.master) && !debugBack(2, sl) &&
+                      !debugBack(2, p.master);
+            for (int c : bs)
+                ok = ok && std::find(bm.begin(), bm.end(), c) == bm.end() && !S.perCurve.count(c);
+            std::map<int, std::pair<int, bool>> found;
+            for (int cs : bs)
+            {
+                if (!ok) break;
+                std::string ts;
+                g_.getType(1, cs, ts);
+                kern::vectorpair vb;
+                g_.getBoundary({{1, cs}}, vb, false, false, false);
+                if (ts == "Unknown" || ts == "Degenerated" || vb.size() != 2 || vb[0].second == vb[1].second) { ok = false; break; }
+                bool hit = false;
+                for (int cm : bm)
+                {
+                    if (usedMasterCurve.count(cm)) continue;
+                    for (bool rev : {false, true})
+                    {
+                        ParMap pm;
+                        if (!parMap(cm, cs, rev, pm)) continue;
+                        bool same = true;
+                        for (int k = 0; k <= 8 && same; ++k)
+                        {
+                            const double t = pm.lm + (pm.hm - pm.lm) * k / 8;
+                            same = dist(xform(p.T, curvePoint(cm, t)), curvePoint(cs, pm(t))) <= 100 * tol;
+                        }
+                        if (same) { found[cs] = {cm, rev}, hit = true; break; }
+                    }
+                    if (hit) break;
+                }
+                ok = hit;
+            }
+            if (!ok) { giveUp(sl, p.master); continue; }
+            for (auto& [cs, mr] : found) S.perCurve[cs] = mr, S.perCurveFace[cs] = sl, usedMasterCurve.insert(mr.first);
+        }
+        // a curve left to the back end on one side of a pair takes the whole pair along
+        for (bool again = true; again;)
+        {
+            again = false;
+            for (auto& [sl, p] : S.perSlave)
+            {
+                if (S.periodicFaces.count(sl)) continue;
+                bool bad = false;
+                for (int f : {sl, p.master})
+                    for (int c : bound(f)) bad = bad || S.periodicCurves.count(c) || debugBack(1, c);
+                if (!bad) continue;
+                for (auto it = S.perCurve.begin(); it != S.perCurve.end();)
+                    it = S.perCurveFace[it->first] == sl ? S.perCurve.erase(it) : std::next(it);
+                giveUp(sl, p.master), again = true;
+            }
+        }
+    }
+
+    // slave curves: transformed copies of their (already meshed) master curves
+    int copyPeriodicCurves(std::size_t& next)
+    {
+        auto& S = M();
+        int n = 0;
+        for (auto& [cs, mr] : S.perCurve)
+        {
+            if (hasElements(1, cs)) continue;
+            const int cm = mr.first;
+            const bool rev = mr.second;
+            CurveMesh C;
+            CurveNodes N;
+            if (!readCurve(cm, C, N) || C.degenerate) continue; // the back end fills it (not periodic then: reported by the check)
+            const auto& T = S.perSlave.at(S.perCurveFace.at(cs)).T;
+            ParMap pm;
+            parMap(cm, cs, rev, pm);
+            kern::vectorpair vb;
+            g_.getBoundary({{1, cs}}, vb, false, false, false);
+            const std::size_t a = pointNode(std::abs(vb.front().second)), b = pointNode(std::abs(vb.back().second));
+            if (!a || !b) continue;
+            std::vector<std::size_t> ids;
+            std::vector<double> xyz, par;
+            const size_t m = C.t.size();
+            for (size_t k = 1; k + 1 < m; ++k)
+            {
+                const size_t i = rev ? m - 1 - k : k; // slave runs from its v0: the master's v1 end when reversed
+                const P3 x = xform(T, C.x[i]);
+                ids.push_back(++next);
+                xyz.insert(xyz.end(), x.begin(), x.end());
+                par.push_back(pm(C.t[i]));
+            }
+            if (!ids.empty()) m_.addNodes(1, cs, ids, xyz, par);
+            std::vector<std::size_t> conn;
+            std::size_t prev = a;
+            for (std::size_t id : ids) conn.push_back(prev), conn.push_back(id), prev = id;
+            conn.push_back(prev), conn.push_back(b);
+            m_.addElementsByType(cs, 1, {}, conn);
+            M().ours.insert({1, cs});
+            back_.setPeriodic(1, {cs}, {cm}, T); // after meshing: the back end records the node correspondence
+            ++n;
+        }
+        return n;
+    }
+
+    // slave face: transformed copy of the master face mesh; boundary nodes are the (copied) slave curve nodes
+    bool copyPeriodicFace(int sl, std::size_t& next, std::size_t& nTri, std::string& why)
+    {
+        auto& S = M();
+        const auto& P = S.perSlave.at(sl);
+        std::vector<int> types;
+        std::vector<std::vector<std::size_t>> et, en;
+        m_.getElements(types, et, en, 2, P.master);
+        if (types.size() != 1 || types[0] != 2) { why = "periyodik ana yuz agi ucgen degil"; return false; }
+        std::vector<std::size_t> mt;
+        std::vector<double> mx, mp;
+        m_.getNodes(mt, mx, mp, 2, P.master, true, false);
+        // slave boundary nodes, sorted along x for a window search
+        std::vector<std::pair<P3, std::size_t>> sb;
+        {
+            kern::vectorpair b;
+            g_.getBoundary({{2, sl}}, b, false, false, false);
+            for (auto& [d, c] : b)
+            {
+                std::vector<std::size_t> nt;
+                std::vector<double> x, p;
+                m_.getNodes(nt, x, p, 1, std::abs(c), true, false);
+                for (size_t i = 0; i < nt.size(); ++i) sb.push_back({{x[3 * i], x[3 * i + 1], x[3 * i + 2]}, nt[i]});
+            }
+        }
+        std::sort(sb.begin(), sb.end(), [](auto& a, auto& b) { return a.first[0] < b.first[0]; });
+        const double tol = 1000 * modelTol();
+        std::map<std::size_t, std::size_t> id; // master node -> slave node
+        std::vector<std::size_t> inner;
+        std::vector<double> xyz;
+        std::size_t nBnd = 0;
+        for (size_t i = 0; i < mt.size(); ++i)
+        {
+            const P3 y = xform(P.T, {mx[3 * i], mx[3 * i + 1], mx[3 * i + 2]});
+            auto lo = std::lower_bound(sb.begin(), sb.end(), y[0] - tol, [](auto& e, double v) { return e.first[0] < v; });
+            std::size_t hit = 0;
+            for (auto it = lo; it != sb.end() && it->first[0] <= y[0] + tol && !hit; ++it)
+                if (dist(it->first, y) <= tol) hit = it->second;
+            if (hit) id[mt[i]] = hit, ++nBnd;
+            else id[mt[i]] = ++next, inner.push_back(next), xyz.insert(xyz.end(), y.begin(), y.end());
+        }
+        // every slave boundary node must be hit (else the boundaries do not match)
+        std::set<std::size_t> sbn;
+        for (auto& e : sb) sbn.insert(e.second);
+        if (nBnd != sbn.size()) { why = "periyodik sinir dugumleri eslesmedi"; next -= inner.size(); return false; }
+        std::vector<double> par, cl;
+        if (!xyz.empty()) g_.getClosestPoint(2, sl, xyz, cl, par);
+        if (par.size() != 2 * inner.size()) par.clear();
+        // orientation: the slave triangles follow the slave face normal (like every MiMesh / back end face)
+        const auto& conn0 = en[0];
+        std::vector<std::size_t> conn;
+        conn.reserve(conn0.size());
+        for (std::size_t k : conn0) conn.push_back(id.at(k));
+        bool flip = false;
+        if (conn0.size() >= 3)
+        {
+            P3 v[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                const auto it = std::find(mt.begin(), mt.end(), conn0[k]);
+                const size_t i = size_t(it - mt.begin());
+                v[k] = xform(P.T, {mx[3 * i], mx[3 * i + 1], mx[3 * i + 2]});
+            }
+            const P3 u{v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]}, w{v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]};
+            const P3 nt{u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+            std::vector<double> c{(v[0][0] + v[1][0] + v[2][0]) / 3, (v[0][1] + v[1][1] + v[2][1]) / 3, (v[0][2] + v[1][2] + v[2][2]) / 3}, cc, cp, nn;
+            g_.getClosestPoint(2, sl, c, cc, cp);
+            g_.getNormal(sl, cp, nn);
+            flip = nn.size() >= 3 && nt[0] * nn[0] + nt[1] * nn[1] + nt[2] * nn[2] < 0;
+        }
+        if (flip)
+            for (size_t k = 0; k + 2 < conn.size(); k += 3) std::swap(conn[k + 1], conn[k + 2]);
+        if (!inner.empty()) m_.addNodes(2, sl, inner, xyz, par);
+        m_.addElementsByType(sl, 2, {}, conn);
+        M().ours.insert({2, sl});
+        back_.setPeriodic(2, {sl}, {P.master}, P.T);
+        nTri += conn.size() / 3;
+        return true;
+    }
+
     // -------------------------------------------------------------------------------- 1D
     void meshCurves()
     {
@@ -234,7 +502,8 @@ class HybridMesher final : public kern::Mesher
         for (auto& [d, c] : cs)
         {
             if (hasElements(1, c)) continue;
-            if (M().periodicCurves.count(c)) { ++nBack; continue; }
+            if (M().periodicCurves.count(c) || debugBack(1, c)) { ++nBack; continue; }
+            if (M().perCurve.count(c)) continue; // periodic copy of a master curve, below
             CurveMesh C = cm.mesh(c);
             if (C.degenerate) { ++nBack; continue; }
             std::size_t a = pointNode(C.v0), b = pointNode(C.v1);
@@ -255,6 +524,8 @@ class HybridMesher final : public kern::Mesher
             m_.addElementsByType(c, 1, {}, conn);
             M().ours.insert({1, c}), ++nC;
         }
+        const int nCopy = copyPeriodicCurves(next);
+        nC += nCopy;
         if (nBack) backFill(1);
         if (nC + nBack + nP == 0) return; // nothing was empty (e.g. the call before the tets)
         std::printf("[MIMESH] 1B: %d egri MiMesh%s, %d nokta   %.2fs\n", nC, nBack ? (", " + std::to_string(nBack) + " egri arka uc (periyodik / dejenere)").c_str() : "", nP,
@@ -348,13 +619,15 @@ class HybridMesher final : public kern::Mesher
         std::size_t nTri = 0;
         FaceMesher fm(g_, M().sf);
         std::size_t next = maxNodeInUse();
+        std::vector<int> slaves;
         for (auto& [d, f] : fs)
         {
             if (hasElements(2, f)) continue;
+            if (M().perSlave.count(f) && !M().periodicFaces.count(f)) { slaves.push_back(f); continue; } // after its master
             std::string reason;
             if (M().periodicFaces.count(f)) reason = "periyodik";
             else if (M().embeddedFaces.count(f)) reason = "gomulu nokta / egri";
-            else if (debugBackFaces().count(f)) reason = "MIMESH_ARKA_YUZ";
+            else if (debugBack(2, f)) reason = "MIMESH_ARKA_YUZ";
             if (reason.empty())
             {
                 kern::vectorpair b;
@@ -396,9 +669,16 @@ class HybridMesher final : public kern::Mesher
             m_.addElementsByType(f, 2, {}, conn);
             M().ours.insert({2, f}), ++nF, nTri += F.tri.size();
         }
+        int nCopy = 0;
+        for (int f : slaves)
+        {
+            std::string reason;
+            if (copyPeriodicFace(f, next, nTri, reason)) ++nF, ++nCopy;
+            else ++nBack, why[reason]++;
+        }
         if (nBack) backFill(2);
         if (nF + nBack == 0) return;
-        std::printf("[MIMESH] 2B: %d yuz MiMesh (%zu ucgen)%s   %.2fs\n", nF, nTri, nBack ? (", " + std::to_string(nBack) + " yuz arka uc").c_str() : "",
+        std::printf("[MIMESH] 2B: %d yuz MiMesh%s (%zu ucgen)%s   %.2fs\n", nF, nCopy ? (", " + std::to_string(nCopy) + " periyodik kopya").c_str() : "", nTri, nBack ? (", " + std::to_string(nBack) + " yuz arka uc").c_str() : "",
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         for (auto& [r, n] : why) std::printf("[MIMESH]   arka uc nedeni: %s (%d yuz)\n", r.c_str(), n);
     }
@@ -442,7 +722,12 @@ class HybridSession final : public kern::Session
     }
     void finalize() override { h_.allCleared(), b_.finalize(); }
     void clearAll() override { h_.allCleared(), b_.clearAll(); }
-    void merge(const std::string& fileName) override { b_.merge(fileName); }
+    void merge(const std::string& fileName) override
+    {
+        const std::string before = h_.currentModelName();
+        b_.merge(fileName);
+        h_.modelRenamed(before, h_.currentModelName());
+    }
     void write(const std::string& fileName) override { b_.write(fileName); }
     void logStart() override { b_.logStart(); }
     void logStop() override { b_.logStop(); }

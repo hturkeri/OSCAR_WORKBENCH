@@ -3,7 +3,7 @@
 // polyMesher iki cekirdekle calisacak sekilde kuruldu:
 //   gmsh    (varsayilan) Gmsh 4.15: CAD ice aktarma, yuzey agi ve cekirdek tet Gmsh'te. Bugunku davranis, bayt bayt ayni.
 //   mimesh  ozgun cekirdek (MiMesh). Fazlar halinde gelir. Faz 2: egri ve yuz aglari MiMesh'te (mimesh/mm_hybrid.hpp);
-//           CAD ice aktarma / sorgular, ag deposu, tet ve MiMesh'in henuz yapamadigi yuzler (periyodik, kutuplu) gecici
+//           CAD ice aktarma / sorgular, ag deposu, tet ve MiMesh'in henuz yapamadigi yuzler (kutuplu, eslesmeyen periyodik) gecici
 //           olarak Gmsh'te. Her generate'te '[MIMESH]' satirlari neyin nerede uretildigini yazar.
 // Gmsh secenegi kaldirilmayacak: MiMesh hazir oldugunda da 'mesher gmsh' calismaya devam eder.
 #pragma once

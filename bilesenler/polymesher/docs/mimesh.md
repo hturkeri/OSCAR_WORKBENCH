@@ -5,7 +5,7 @@ polyMesher iki ağ çekirdeğiyle çalışacak şekilde kuruludur. Seçim cfg'de
 | `mesher` | Ne yapar | Durum |
 | --- | --- | --- |
 | `gmsh` (varsayılan) | CAD içe aktarma, yüzey ağı ve çekirdek tet Gmsh 4.15'te | Bugünkü davranış, bayt bayt aynı |
-| `mimesh` | Özgün çekirdek MiMesh | Faz 2: eğri ve yüz ağları MiMesh'te; CAD, ağ deposu, tet ile periyodik ve kutuplu yüzler henüz Gmsh'te |
+| `mimesh` | Özgün çekirdek MiMesh | Faz 2: eğri ve yüz ağları (periyodik eşler dahil) MiMesh'te; CAD, ağ deposu, tet ve kutuplu yüzler henüz Gmsh'te |
 
 Gmsh seçeneği kaldırılmayacak: MiMesh hazır olduğunda da `mesher gmsh` çalışmaya devam eder.
 
@@ -77,9 +77,8 @@ yüzden polyMesher'ın Windows derlemesi OCCT gerektirmez.
 henüz yapamadığı yüzler geçici olarak Gmsh'tedir. Her `generate` çağrısı ne yapıldığını yazar:
 
 ```
-[MIMESH] 1B: 12 egri MiMesh, 8 nokta   0.00s
-[MIMESH] 2B: 5 yuz MiMesh (1662 ucgen), 2 yuz arka uc   0.06s
-[MIMESH]   arka uc nedeni: periyodik (2 yuz)
+[MIMESH] 1B: 15 egri MiMesh, 10 nokta   0.00s
+[MIMESH] 2B: 7 yuz MiMesh, 1 periyodik kopya (3836 ucgen)   0.02s
 ```
 
 Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
@@ -105,19 +104,31 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
   (Gmsh'in `getMaxNodeTag`'i temizlikten sonra eski değeri verir; boşluk kalırsa Gmsh sonraki generate'te bütün
   düğümleri yeniden numaralar ve polyMesher'ın aşamalar arası tuttuğu numaralar bozulur). Periyodik / gömülü kısıtlar,
   boyut alanları ve MiMesh'in ağladığı varlıklar model başına tutulur (`HybridSession` model yaşam döngüsünü bildirir:
-  `addModel` yeni durum, `removeModel` / `clearAll` / `finalize` siler); BOI gövdesinin geçici modeli ana modelin
-  kısıtlarını görmez. Arka uca giden `MeshOnlyEmpty` / `MeshOnlyVisible` seçenekleri hata olsa da geri yüklenir.
+  `addModel` yeni durum, `removeModel` / `clearAll` / `finalize` siler, `merge` Gmsh'in adsız modele verdiği yeni adı
+  izler: `surfaceLoad` modeli yeniden adlandırır ve durum kaybolursa 3B'de Gmsh takılır); BOI gövdesinin geçici modeli
+  ana modelin kısıtlarını görmez.
+- Periyodik yüz eşleri (`setPeriodic(2, ...)`, dönme ve öteleme): ana yüz MiMesh'te ağlanır, eş yüz onun dönüşümle
+  kopyasıdır. Eş yüzün her eğrisi ana yüzün bir eğrisinin görüntüsü olmalı (uç ve 7 ara noktada denetlenir, parametre
+  doğrusal eşlenir, yön ters olabilir); eğriler de kopyalanır. Ağ yazıldıktan sonra Gmsh'e `setPeriodic` yeniden
+  verilir ("ağdan sonra çağrılırsa düğüm eşlerini üretir", Gmsh API belgesi), böylece `getPeriodicNodes` dolu kalır.
+  Eşleşmeyen eşler (ortak eğri, zincir, kapalı / dejenere eğri) Gmsh'e kalır. `fragment` gerekmedi. Arka uca giden `MeshOnlyEmpty` / `MeshOnlyVisible` seçenekleri hata olsa da geri yüklenir.
 
-Gmsh'e bırakılanlar (Faz 2a sınırları): periyodik eşlenmiş yüzler ve eğrileri (Faz 5), dejenere kenarlı (kutup) yüzler,
-yüze gömülü nokta / eğri taşıyan yüzler ve MiMesh'in başaramadığı yüzler.
+Gmsh'e bırakılanlar: eşleşmeyen periyodik yüz eşleri, dejenere kenarlı (kutup) yüzler, yüze gömülü nokta / eğri taşıyan
+yüzler ve MiMesh'in başaramadığı yüzler.
 
 ### Faz 2 doğrulaması
 
 - `mesher gmsh`: 18 kabul vakasında çıktılar Faz 1 ikilisiyle bayt bayt aynı (`tests/a0_regresyon.sh`).
 - `mesher mimesh`, 16 kabul vakası: hepsi `RESULT: mesh valid, all quality limits met`. Hücre sayıları Gmsh seçeneğinin
   -%9 ile +%0.3 arasında (çoğu -%1..-%3); en büyük non-ortogonallik 54-68° (Gmsh 58-69°), en kötü ortogonal kalite
-  çoğunda Gmsh'e yakın. Farklar: `sektor`'de periyodik yüzler Gmsh'te kaldığı için periyodik arayüzde non-ortogonallik
-  39.7° (Gmsh 21.8°).
+  çoğunda Gmsh'e yakın.
+- `sektor` periyodik arayüz non-ortogonalliği (cyclic, en büyük değer): neden MiMesh üçgenleri değil. Bütün eğri ve yüzler
+  hibrit akışta Gmsh'e bırakıldığında da 34.6° (tek çağrılı Gmsh 21.8°). En kötü yüzler kanat (yüz 6) ile periyodik
+  düzlem arasındaki dar aralıkta (3.46°, r = 20'de ~1.2 birim) göbek-kanat-periyodik köşesindeki eski yöntem (legacy) BL
+  prizma yüzleri; değer yüzey ağına çok duyarlı. maxSize 2.8 / 2.9 / 3.0 / 3.1 / 3.2 ile: Gmsh 21.8 / 28.1 / 21.8 /
+  23.4 / 17.6°; MiMesh (Gmsh'te periyodik) 40.6 / 31.4 / 39.7 / 36.1 / 31.5°; MiMesh periyodik kopyayla 33.3 / 20.4 /
+  25.9 / 21.5 / 43.3°. Kalıcı çözüm polyMesher tarafında: periyodik yamalar için BL-önce yöntemi (değerlendirme
+  belgesindeki plan). Öteleme periyodiği (kutu, yüz 3-4): MiMesh 14.7°, Gmsh 16.2°.
 - Onarım öncesi kapı (`tests/mimesh_kapi.sh`, CI'da): polyMesher'ın onarım adımı kötü yüzey ağını gizleyebildiği için
   `[STAGE] POLYQUALITY end sinir_alti_hucre=` (onarım öncesi sınır altı hücre) iki çekirdekte karşılaştırılır; MiMesh
   yolu Gmsh yolundan kötüyse hata. Vakalar: sektor, boru, kutu_silindir_bl_yok, aralik_1x, cad_dikis, cad_dikis_dar,
@@ -140,4 +151,4 @@ yüze gömülü nokta / eğri taşıyan yüzler ve MiMesh'in başaramadığı y�
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
 2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği ve iyileştirme.
-3. Faz 5: periyodik eşleme (`fragment`), `MeshStore`'un özgün uygulaması ve Gmsh'siz kurulum seçeneği.
+3. Faz 5: `MeshStore`'un özgün uygulaması ve Gmsh'siz kurulum seçeneği.

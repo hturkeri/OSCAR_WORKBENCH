@@ -32,4 +32,18 @@ for v in $VAKALAR; do
     fi
   done
 done
+# surfaceSave / surfaceLoad with MiMesh (merge renames the back end's model: the hybrid state must follow it): the
+# loading run must finish and write the same files as the saving run
+d=$OUT/yukle; rm -rf "$d"; mkdir -p "$d"
+cp ornek/sektor.cfg "$d/c.cfg"; cp ornek/sektor.step "$d/"; sed -i '/^output fluent/d' "$d/c.cfg"
+printf 'mesher mimesh\nsurfaceSave yuzey.pms\n' >> "$d/c.cfg"
+(cd "$d" && "$BIN" c.cfg > kaydet.log 2>&1 && mv sektorCase kaydet) || true
+sed -i 's/^surfaceSave .*/surfaceLoad yuzey.pms/' "$d/c.cfg"
+(cd "$d" && timeout 300 "$BIN" c.cfg > yukle.log 2>&1) || true
+fark=$(cd "$d" && for f in $(cd kaydet 2>/dev/null && find . -type f ! -name '*kayit.json'); do cmp -s "kaydet/$f" "sektorCase/$f" || echo "$f"; done)
+if grep -q '^RESULT: mesh valid' "$d/yukle.log" && [ -d "$d/kaydet" ] && [ -z "$fark" ] && ! grep -q 'WARNING: surfaceLoad' "$d/yukle.log"; then
+  echo "surfaceLoad (mimesh, sektor): kayitli yuzeyle ayni ag"
+else
+  echo "HATA surfaceLoad (mimesh, sektor): yukleyen kosu farkli / basarisiz ${fark}"; tail -5 "$d/yukle.log"; fail=1
+fi
 exit $fail
