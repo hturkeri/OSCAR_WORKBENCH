@@ -510,12 +510,17 @@ class HybridMesher final : public kern::Mesher
         }
         CurveMesher cm(g_, M().sf);
         int nC = 0, nBack = 0;
+        std::map<int, CurveMesh> todo;
         for (auto& [d, c] : cs)
         {
             if (hasElements(1, c)) continue;
             if (M().periodicCurves.count(c) || debugBack(1, c)) { ++nBack; continue; }
             if (M().perCurve.count(c)) continue; // periodic copy of a master curve, below
-            CurveMesh C = cm.mesh(c);
+            todo[c] = cm.mesh(c);
+        }
+        const int nBand = alignNarrowBands(g_, todo);
+        for (auto& [c, C] : todo)
+        {
             if (C.degenerate) { ++nBack; continue; }
             std::size_t a = pointNode(C.v0), b = pointNode(C.v1);
             if (!a || !b) { ++nBack; continue; }
@@ -539,6 +544,7 @@ class HybridMesher final : public kern::Mesher
         nC += nCopy;
         if (nBack) backFill(1);
         if (nC + nBack + nP == 0) return; // nothing was empty (e.g. the call before the tets)
+        if (nBand) std::printf("[MIMESH] 1B: %d dar bant yuzunde karsi egri dugumleri hizalandi\n", nBand);
         std::printf("[MIMESH] 1B: %d egri MiMesh%s, %d nokta   %.2fs\n", nC, nBack ? (", " + std::to_string(nBack) + " egri arka uc (periyodik / dejenere)").c_str() : "", nP,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }

@@ -257,6 +257,12 @@ takaslar tekrarlanır. Üçgenler kenarları gelince kendiliğinden geliyor.
 Süre ≤ 0,6 s. Yapı her vakada geçerli. Sırada: kalan durum, alan içi / dışı ayrımı, boyut alanına göre iç nokta
 ekleme, kalite iyileştirme ve depoya yazma (Gmsh tet yerine, başaramayan hacim Gmsh'e).
 
+### MiMesh ve Gmsh karşılaştırması sonrası düzeltmeler (2026-12-09)
+
+- **OCCT yüzey izdüşümü:** `GeomAPI_ProjectPointOnSurf` her çağrıda global extrema araması yapıyordu (B-spline yüzeyde ~0,6 ms). Serbest biçimli yüzeylerde artık yüzün uv kutusundaki 17x17 örneğin en yakınından Newton ile iniliyor; başarısız olursa eski global arama devreye giriyor. Eğri ve yüzey projektörleri iş parçacığı başına önbellekte. linkrods'ta dual aşamasındaki CAD closestPoint süresi 37,6 sn'den 0,12 sn'ye, toplam süre 41 sn'den 4,5 sn'ye indi (Gmsh 14 sn). Hücre sayıları değişmedi ve geometri karşılaştırması 21/21 eşit kaldı.
+- **Dar bant hizalaması (`alignNarrowBands`):** iki kapalı eğri arasında kalan ve genişliği düğüm aralığının 0,3 katından küçük olan yüzlerde (kısa silindir veya koni şeridi, varsa bir dikiş eğrisiyle) karşı eğri, daha çok düğümlü eğrinin düğümlerinin en yakın noktalarını alıyor. Aksi halde şeritte 150-180° açılı "ayakta" üçgenler oluşuyordu. enjektor_akis'teki yüz 44 (0,02 genişlikte) bunun örneği. Tanı için `MIMESH_BANT_DEBUG=1`.
+- **enjektor_akis:** düzeltmeden sonra onarım öncesi kötü hücre sayısı 7'den 4'e indi. Boyut taramasında (maxSize x 0,90-1,15, 8 nokta) toplam kötü hücre MiMesh'te 50'den 23'e düştü; Gmsh'te bu sayı 31. Geçersiz kalan koşular MiMesh'te 3/8'den 2/8'e indi, Gmsh'te 1/8. Kalan kötü hücreler 12,4 mm civarındaki yarık bölgesinde (koni + düzlem kesişimleri, hiperbol kenarları, minSize'dan kısa daireler) ve küçük bozulmalara çok duyarlı: tek tek eğrileri Gmsh'e göndermek de sonucu 0'a çekiyor. Bu yüzden belirli bir hata değil, sınırda bir model; kapıya eklenmedi.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

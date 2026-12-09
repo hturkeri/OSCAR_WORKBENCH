@@ -406,6 +406,119 @@ class CurveMesher
     const SizeField& h_;
 };
 
+// ------------------------------------------------------------------------------------------------ narrow bands
+// A face bounded by exactly two closed curves that lie much closer to each
+// other than the node spacing (a short cylinder / cone strip, a thin ring) can
+// only be triangulated without 150-180 degree triangles when the nodes of both
+// curves face each other. The curve with more nodes is kept; the other one gets
+// the nearest points of those nodes, its CAD point staying at its own start.
+// Returns the number of curves re-distributed.
+inline int alignNarrowBands(kern::Geom& g, std::map<int, CurveMesh>& curves, double ratio = 0.3)
+{
+    kern::vectorpair fs;
+    g.getEntities(fs, 2);
+    std::set<int> fixed;
+    int n = 0;
+    // nearest parameter on curve c to each point, by dense sampling + local refinement
+    auto nearestParams = [&](int c, const std::vector<P3>& pts, double t0, double t1, std::vector<double>& out, double& maxD) {
+        const int S = 2048;
+        std::vector<double> ts(S + 1), xx;
+        for (int i = 0; i <= S; ++i) ts[i] = t0 + (t1 - t0) * i / S;
+        g.getValue(1, c, ts, xx);
+        out.assign(pts.size(), t0);
+        maxD = 0;
+        std::vector<double> loc;
+        std::vector<int> best(pts.size());
+        for (size_t k = 0; k < pts.size(); ++k)
+        {
+            double bd = 1e300;
+            for (int i = 0; i <= S; ++i)
+            {
+                const double d = dist(pts[k], {xx[3 * i], xx[3 * i + 1], xx[3 * i + 2]});
+                if (d < bd) bd = d, best[k] = i;
+            }
+            const int R = 32;
+            for (int j = -R; j <= R; ++j)
+                loc.push_back(t0 + (t1 - t0) * (best[k] + double(j) / R) / S);
+        }
+        for (double& t : loc) t = std::min(t1, std::max(t0, t));
+        std::vector<double> yy;
+        g.getValue(1, c, loc, yy);
+        for (size_t k = 0; k < pts.size(); ++k)
+        {
+            double bd = 1e300;
+            for (int j = 0; j <= 64; ++j)
+            {
+                const size_t q = k * 65 + j;
+                const double d = dist(pts[k], {yy[3 * q], yy[3 * q + 1], yy[3 * q + 2]});
+                if (d < bd) bd = d, out[k] = loc[q];
+            }
+            maxD = std::max(maxD, bd);
+        }
+    };
+    for (auto& [d, f] : fs)
+    {
+        kern::vectorpair b;
+        g.getBoundary({{2, f}}, b, false, false, false);
+        // the two rims appear once each; a seam (cylinder, cone) appears twice
+        std::map<int, int> use;
+        for (auto& [bd, c] : b) ++use[std::abs(c)];
+        std::set<int> cs;
+        int seams = 0;
+        for (auto& [c, k] : use) k == 1 ? (void)cs.insert(c) : (void)(seams += k == 2 ? 1 : 99);
+        if (cs.size() != 2 || seams > 1) continue;
+        auto ia = curves.find(*cs.begin()), ib = curves.find(*cs.rbegin());
+        if (ia == curves.end() || ib == curves.end()) continue;
+        CurveMesh* A = &ia->second;
+        CurveMesh* B = &ib->second;
+        if (A->degenerate || B->degenerate || A->t.size() < 3 || B->t.size() < 3) continue;
+        if (!(A->v0 && A->v0 == A->v1 && B->v0 && B->v0 == B->v1)) continue;
+        if (B->t.size() > A->t.size() || (B->t.size() == A->t.size() && B->tag < A->tag)) std::swap(A, B);
+        if (fixed.count(B->tag)) continue;
+        auto spacing = [](const CurveMesh& C) {
+            double L = 0;
+            for (size_t i = 0; i + 1 < C.x.size(); ++i) L += dist(C.x[i], C.x[i + 1]);
+            return L / double(C.x.size() - 1);
+        };
+        const double s = std::min(spacing(*A), spacing(*B));
+        std::vector<double> lo, hi;
+        g.getParametrizationBounds(1, B->tag, lo, hi);
+        const double t0 = lo.at(0), t1 = hi.at(0);
+        std::vector<P3> pts(A->x.begin(), A->x.end() - 1); // closed: last node = first
+        std::vector<double> tp;
+        double w = 0;
+        nearestParams(B->tag, pts, t0, t1, tp, w);
+        if (!(w < ratio * s)) continue;
+        // closed curve: the parameter nearest the start (cyclically) becomes the CAD point
+        size_t k0 = 0;
+        double bd = 1e300;
+        for (size_t k = 0; k < tp.size(); ++k)
+        {
+            const double dd = std::min(tp[k] - t0, t1 - tp[k]);
+            if (dd < bd) bd = dd, k0 = k;
+        }
+        tp.erase(tp.begin() + k0);
+        std::sort(tp.begin(), tp.end());
+        std::vector<double> t{t0};
+        const double eps = 1e-9 * (t1 - t0);
+        for (double x : tp)
+            if (x > t.back() + eps && x < t1 - eps) t.push_back(x);
+        t.push_back(t1);
+        if (t.size() < 4) continue;
+        std::vector<double> xx;
+        g.getValue(1, B->tag, t, xx);
+        const P3 first = B->x.front(), last = B->x.back();
+        B->t = t;
+        B->x.resize(t.size());
+        for (size_t i = 0; i < t.size(); ++i) B->x[i] = {xx[3 * i], xx[3 * i + 1], xx[3 * i + 2]};
+        B->x.front() = first, B->x.back() = last;
+        fixed.insert(B->tag), fixed.insert(A->tag);
+        if (std::getenv("MIMESH_BANT_DEBUG")) std::fprintf(stderr, "[MIMESH-BANT] yuz %d: egri %d (%zu dugum) -> egri %d (%zu dugum), genislik %g, aralik %g\n", f, A->tag, A->t.size(), B->tag, t.size(), w, s);
+        ++n;
+    }
+    return n;
+}
+
 // ------------------------------------------------------------------------------------------------ face meshing
 struct FaceMesh
 {
