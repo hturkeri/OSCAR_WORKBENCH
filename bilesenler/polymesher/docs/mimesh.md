@@ -296,6 +296,46 @@ kötü hücre 0; kapı (`MIMESH_TET=1 tests/mimesh_kapi.sh`) geçer. CAD: as1 8.
 7.29 / 6.13. Açık: screw ve t20'de hücre 1.6-2.8 kat (BL yok, ince yüzey ayrıntısı), tet aşaması Gmsh HXT'den 3-8 kat yavaş
 (Delaunay eklemesi ~10 µs/nokta, inceltme ve ODT yeniden kurulumları). Yüzey üçgenleri zaten uygun (geniş açılı ≤ %1.2).
 
+### Tet aşamasının hızlandırılması (Faz 3d, 2026-12-09)
+Kişi: "Meshleme süresinin uzun olması kabul edilemez". Değişiklikler (`mm_tetmesh.hpp`, `mm_tet.hpp`, `mm_predicates.hpp`,
+`mm_tri2d.hpp`):
+- **Izgara doldurma** (`fill=1`, `latticeScale` 2.2, `latticeGap` 0.9): iç noktalar tek seferde, boyuta göre bölünen
+  sekizli ağaç hücrelerinden (hücre başına bir sarsılmış nokta, sınır noktalarına `latticeGap`·h'den yakın olanlar
+  atılır); kurtarılmış ağa `addSteiner` ile eklenir (yeni Delaunay ve kurtarma yok), ardından 2 inceltme turu.
+- **Yerinde ODT** (`odtInPlace`, varsayılan 4 tur): nokta yıldızı pozitif kaldıkça taşınır, sonra yerel Lawson 2-3/3-2
+  Delaunay takasları; her turda yeniden kurulum yok.
+- **Çevrel küre önbelleği** (`Delaunay3::inSphere`): iyi koşullu pozitif tetin merkezi/yarıçapı saklanır; nokta 1e-6
+  bağıl payla açıkça içte/dışta değilse kesin predikat. Sonuç birebir aynı, ~%15 daha az işlem.
+- Kesin predikatlarda hızlı yol: farklar kesinse determinant farklardan (≈4x ucuz).
+- Delaunay3: damga tabanlı boşluk/yıldız işaretleri, açık adresli kenar eşleme, korunmuş öğeler için tepe ön süzgeci,
+  kurtarma taramaları yalnız sınır tepelerinde.
+- **Yüzey metriği** (`Options::sizeMean`): köşe metriklerinin ortalaması biçim (birim determinant) ve uzunluk
+  (det^-1/4) ayrı ortalanır; eski M = F/h² ortalaması en küçük h'ye kayıyor, dar şerit yüzleri aşırı inceltiyordu
+  (screw, t20 hücre patlaması). Eskisi: `MIMESH_METRIK_ORT=1`.
+- Yeni ortam değişkenleri: `MIMESH_TET_IZGARA`, `_IZGARA_OLCEK`, `_IZGARA_BOSLUK`, `_IZGARA_INCE`, `_IZGARA_EKLE`,
+  `_ODT_YERINDE`, `_ODT_IC`; `MIMESH_YUZ_DUMP=<etiket>`; polyMesher `PM_YUZ_BOYUT_DEBUG`.
+
+Ölçüm (polyMesher, MIMESH_TET=1, PM_THREADS=2, 2-3 tekrarın en küçüğü; tet aşaması s / toplam s / hücre / non-ortho ort.):
+
+| vaka | Gmsh | MiMesh önce (4639a0f) | MiMesh sonra |
+|---|---|---|---|
+| boru | 0.09 / 0.55 / 7378 / 6.01 | 0.39 / 0.79 / 7404 / 5.11 | 0.14 / 0.45 / 6728 / 5.09 |
+| kutu_silindir | 0.44 / 2.54 / 35033 / 6.14 | 2.70 / 4.35 / 35636 / 4.96 | 0.92 / 2.32 / 33537 / 4.91 |
+| cad_dikis | 0.27 / 1.82 / 22781 / 9.19 | 1.12 / 2.36 / 23460 / 8.26 | 0.44 / 1.47 / 22512 / 8.51 |
+| l_kanal | 0.05 / 0.55 / 6934 / 11.51 | 0.25 / 0.61 / 6784 / 10.85 | 0.09 / 0.41 / 6633 / 11.04 |
+| basamak | 0.05 / 0.49 / 5223 / 12.11 | 0.15 / 0.48 / 5114 / 11.95 | 0.08 / 0.38 / 5015 / 12.02 |
+| ince_plaka | 0.04 / 0.40 / 4757 / 13.05 | 0.21 / 0.60 / 4676 / 12.79 | 0.05 / 0.34 / 4521 / 12.59 |
+| keskin_kama | 0.04 / 0.84 / 2434 / 10.40 | 0.08 / 1.07 / 2380 / 10.06 | 0.03 / 0.92 / 2379 / 9.88 |
+| screw | 0.05 / 0.56 / 1978 / 7.94 | 0.76 / 1.35 / 5605 / 5.80 | 0.12 / 0.44 / 2574 / 6.86 |
+| t20 | 0.09 / 1.75 / 4403 / 8.30 | 1.27 / 2.13 / 7021 / 5.87 | 0.20 / 0.74 / 3981 / 5.74 |
+| linkrods | 0.83 / 10.35 / 27400 / 7.29 | 3.79 / 7.46 / 22552 / 6.13 | 1.22 / 4.23 / 18930 / 6.09 |
+| as1 | 0.33 / 9.53 / 19960 / 8.69 | 2.17 / 4.74 / 22878 / 6.95 | 0.97 / 3.49 / 20056 / 7.57 |
+| toplam | 2.28 / 29.4 | 12.9 / 25.9 | 4.26 / 15.2 |
+
+Toplam süre 11 vakanın 10'unda Gmsh'ten kısa (keskin_kama ölçüm gürültüsü içinde); non-ortho hepsinde Gmsh'ten düşük;
+kötü hücre 0; iki kapı (`tests/mimesh_kapi.sh`, varsayılan ve `MIMESH_TET=1`) geçer. Açık: tet aşaması tek başına hâlâ
+HXT'nin ~1.9 katı (HXT çok iş parçacıklı; MiMesh tek); screw hücresi Gmsh'in 1.3 katı (dar yüzlerin küçük daire uçları).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

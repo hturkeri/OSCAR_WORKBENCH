@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <limits>
 #include <random>
 #include <set>
 #include <unordered_map>
@@ -159,6 +161,12 @@ class Delaunay3
     int nbr(int t, int i) const { return tn_[4 * std::size_t(t) + std::size_t(i)]; }
     bool isProtectedFace(int a, int b, int c) const { return cFace_.count(tkey(a, b, c)) > 0; }
     int locateTet(const double* x) { return locate(x); }
+    // walk only (no search of all tets): -1 when the walk leaves the triangulation (outside, or a concave hull between)
+    int locateWalk(const double* x, int hint)
+    {
+        if (hint >= 0 && std::size_t(hint) < alive_.size() && alive_[std::size_t(hint)]) last_ = hint;
+        return locate(x, false);
+    }
     // the walk starts at tet 'hint' when it is alive (a tet near x: far shorter walks than from the last insertion)
     int locateTet(const double* x, int hint)
     {
@@ -175,8 +183,16 @@ class Delaunay3
         p_.resize(p_.size() - 3);
         return -1;
     }
-    void protectEdge(int a, int b) { cEdge_.insert(ekey(a, b)); }
-    void protectFace(int a, int b, int c) { cFace_.insert(tkey(a, b, c)); }
+    void protectEdge(int a, int b) { cEdge_.insert(ekey(a, b)), markC(a), markC(b); }
+    void protectFace(int a, int b, int c) { cFace_.insert(tkey(a, b, c)), markC(a), markC(b), markC(c); }
+    // vertices of protected entities (cheap filter before the hash lookups)
+    std::vector<char> cVert_;
+    void markC(int v)
+    {
+        if (cVert_.size() <= std::size_t(v)) cVert_.resize(std::size_t(v) + 1 + cVert_.size() / 2, 0);
+        cVert_[std::size_t(v)] = 1;
+    }
+    bool isC(int v) const { return std::size_t(v) < cVert_.size() && cVert_[std::size_t(v)]; }
     // ---- quality improvement (after recovery and classification). region[t] >= 0: a tet of the mesh; flips stay in
     // one region (protected faces separate regions and are never removed).
     // shape measure: 6 sqrt(2) V / l_rms^3 (1 for the regular tet, 0 for a flat one, negative if inverted)
@@ -261,6 +277,89 @@ class Delaunay3
         }
         return st;
     }
+    // ---- in-place smoothing with Delaunay repair (ODT without a new tetrahedralization)
+    // move vertex x to m (or 1/2, 1/4 of the way) when its star stays positively oriented
+    bool moveVertex(int x, const double* m, const std::vector<int>& S)
+    {
+        if (S.empty()) return false;
+        double* p = &p_[3 * std::size_t(x)];
+        const double o[3] = {p[0], p[1], p[2]};
+        for (double w : {1.0, 0.5, 0.25})
+        {
+            for (int k = 0; k < 3; ++k) p[k] = o[k] + w * (m[k] - o[k]);
+            bool ok = true;
+            for (int t : S)
+            {
+                const int* v = &tv_[4 * std::size_t(t)];
+                if (!(pred::orient3d(P(v[0]), P(v[1]), P(v[2]), P(v[3])) > 0))
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                for (int t : S) dropSphere(t);
+                return true;
+            }
+        }
+        p[0] = o[0], p[1] = o[1], p[2] = o[2];
+        return false;
+    }
+    // Lawson flips towards the Delaunay property inside the regions: a face whose opposite vertex is inside the
+    // circumsphere is flipped (2-3, or 3-2 through one of its edges of degree 3); protected faces / edges and faces
+    // between regions stay. Every flip lowers the lifted surface, so this ends; faces that cannot be flipped stay.
+    std::size_t delaunayFlips(std::vector<int>& region, std::vector<int> queue, std::size_t maxFlips)
+    {
+        std::size_t flips = 0;
+        std::vector<int> made;
+        std::vector<std::array<int, 4>> old, nv;
+        std::vector<int> rt, rv;
+        auto reg = [&](int t) { return std::size_t(t) < region.size() ? region[std::size_t(t)] : -1; };
+        auto setReg = [&](int r) {
+            if (region.size() < alive_.size()) region.resize(alive_.size(), -1);
+            for (int m : made) region[std::size_t(m)] = r, queue.push_back(m);
+        };
+        while (!queue.empty() && flips < maxFlips)
+        {
+            const int t = queue.back();
+            queue.pop_back();
+            if (std::size_t(t) >= alive_.size() || !alive_[std::size_t(t)]) continue;
+            const int r = reg(t);
+            if (r < 0) continue;
+            for (int i = 0; i < 4; ++i)
+            {
+                const int u = tn_[4 * std::size_t(t) + std::size_t(i)];
+                if (u < 0 || reg(u) != r) continue;
+                const int* v = &tv_[4 * std::size_t(t)];
+                const int q = opposite(u, t);
+                if (!inSphere(t, P(q))) continue;
+                const int a = v[F[i][0]], b = v[F[i][1]], c = v[F[i][2]], ap = v[i];
+                if (isC(a) && isC(b) && isC(c) && cFace_.count(tkey(a, b, c))) continue;
+                if (flip23(t, i, made, old))
+                {
+                    setReg(r), ++flips;
+                    break;
+                }
+                // 3-2 through an edge of the face whose ring is exactly 3 tets (t, u and one more)
+                bool done = false;
+                const int ed[3][2] = {{a, b}, {b, c}, {c, a}};
+                for (auto& e : ed)
+                {
+                    if (isC(e[0]) && isC(e[1]) && cEdge_.count(ekey(e[0], e[1]))) continue;
+                    if (!ring(e[0], e[1], rt, rv) || rt.size() != 3 || rv.size() != 3) continue;
+                    if (reg(rt[0]) != r || reg(rt[1]) != r || reg(rt[2]) != r) continue;
+                    if (!ringTriangulation(e[0], e[1], rv, nv)) continue;
+                    if (!replace(rt, nv, made, old)) continue;
+                    ++fs_.flips32, setReg(r), ++flips, done = true;
+                    break;
+                }
+                (void)ap;
+                if (done) break;
+            }
+        }
+        return flips;
+    }
     struct FlipStats
     {
         std::size_t flips23 = 0, flips32 = 0, undone = 0;
@@ -279,13 +378,16 @@ class Delaunay3
             if (t0 < 0) return {};
         }
         std::vector<int> out{t0};
-        std::unordered_set<int> seen{t0};
+        if (mark_.size() < alive_.size()) mark_.resize(alive_.size() + alive_.size() / 2 + 16, 0);
+        if (++stamp_ == 0) std::fill(mark_.begin(), mark_.end(), 0u), stamp_ = 1;
+        const unsigned st = stamp_;
+        mark_[std::size_t(t0)] = st;
         for (std::size_t k = 0; k < out.size(); ++k)
             for (int i = 0; i < 4; ++i)
             {
                 if (tv_[4 * std::size_t(out[k]) + std::size_t(i)] == a) continue; // the face opposite a does not contain a
                 const int u = tn_[4 * std::size_t(out[k]) + std::size_t(i)];
-                if (u >= 0 && seen.insert(u).second) out.push_back(u);
+                if (u >= 0 && mark_[std::size_t(u)] != st) mark_[std::size_t(u)] = st, out.push_back(u);
             }
         return out;
     }
@@ -403,17 +505,23 @@ class Delaunay3
     // protected edge or face would disappear. 'made' receives the new tets, 'oldv' the old vertex lists (for undo).
     bool replace(const std::vector<int>& old, const std::vector<std::array<int, 4>>& nv, std::vector<int>& made, std::vector<std::array<int, 4>>& oldv)
     {
-        std::unordered_set<Tri, TriHash> newF;
-        std::unordered_set<std::uint64_t> newE;
+        // small sets (a flip or a ring of a few tets): linear searches, no hashing
+        std::vector<Tri>& newF = rF_;
+        std::vector<std::uint64_t>& newE = rE_;
+        newF.clear(), newE.clear();
         for (auto& v : nv)
         {
-            for (int i = 0; i < 4; ++i) newF.insert(tkey(v[std::size_t(F[i][0])], v[std::size_t(F[i][1])], v[std::size_t(F[i][2])]));
+            for (int i = 0; i < 4; ++i) newF.push_back(tkey(v[std::size_t(F[i][0])], v[std::size_t(F[i][1])], v[std::size_t(F[i][2])]));
             for (int i = 0; i < 4; ++i)
-                for (int j = i + 1; j < 4; ++j) newE.insert(ekey(v[std::size_t(i)], v[std::size_t(j)]));
+                for (int j = i + 1; j < 4; ++j) newE.push_back(ekey(v[std::size_t(i)], v[std::size_t(j)]));
         }
-        std::unordered_set<int> oldSet(old.begin(), old.end());
-        // outer faces of the old set: key -> (outside tet, its slot)
-        std::unordered_map<Tri, std::pair<int, int>, TriHash> outer;
+        auto hasF = [&](const Tri& k) { return std::find(newF.begin(), newF.end(), k) != newF.end(); };
+        auto hasE = [&](std::uint64_t k) { return std::find(newE.begin(), newE.end(), k) != newE.end(); };
+        auto isOld = [&](int u) { return std::find(old.begin(), old.end(), u) != old.end(); };
+        // outer faces of the old set: (key, outside tet, its slot)
+        using OF = ROF;
+        std::vector<OF>& outer = rO_;
+        outer.clear();
         for (int t : old)
         {
             const int* v = &tv_[4 * std::size_t(t)];
@@ -421,17 +529,20 @@ class Delaunay3
             {
                 const Tri k = tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]]);
                 const int u = tn_[4 * std::size_t(t) + std::size_t(i)];
-                if (u >= 0 && oldSet.count(u)) continue;
-                outer[k] = {u, u >= 0 ? slotOf(u, t) : -1};
+                if (u >= 0 && isOld(u)) continue;
+                outer.push_back({k, u, u >= 0 ? slotOf(u, t) : -1});
                 // an interior outer face must stay (same region); a hull face may change (open edge rings)
-                if (u >= 0 && !newF.count(k)) return false;
+                if (u >= 0 && !hasF(k)) return false;
             }
             for (int i = 0; i < 4; ++i)
             {
-                const Tri k = tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]]);
-                if (cFace_.count(k) && !newF.count(k)) return false;
+                if (isC(v[F[i][0]]) && isC(v[F[i][1]]) && isC(v[F[i][2]]))
+                {
+                    const Tri k = tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]]);
+                    if (cFace_.count(k) && !hasF(k)) return false;
+                }
                 for (int j = i + 1; j < 4; ++j)
-                    if (cEdge_.count(ekey(v[i], v[j])) && !newE.count(ekey(v[i], v[j]))) return false;
+                    if (isC(v[i]) && isC(v[j]) && cEdge_.count(ekey(v[i], v[j])) && !hasE(ekey(v[i], v[j]))) return false;
             }
         }
         oldv.clear();
@@ -442,7 +553,9 @@ class Delaunay3
             alive_[std::size_t(t)] = 0;
         }
         made.clear();
-        std::unordered_map<Tri, std::pair<int, int>, TriHash> inner;
+        using IF = RIF;
+        std::vector<IF>& inner = rI_;
+        inner.clear();
         for (auto& v : nv)
         {
             const int t = newTet(v[0], v[1], v[2], v[3]);
@@ -450,20 +563,20 @@ class Delaunay3
             for (int i = 0; i < 4; ++i)
             {
                 const Tri k = tkey(v[std::size_t(F[i][0])], v[std::size_t(F[i][1])], v[std::size_t(F[i][2])]);
-                auto o = outer.find(k);
+                auto o = std::find_if(outer.begin(), outer.end(), [&](const OF& f) { return f.k == k; });
                 if (o != outer.end())
                 {
-                    tn_[4 * std::size_t(t) + std::size_t(i)] = o->second.first;
-                    if (o->second.first >= 0) tn_[4 * std::size_t(o->second.first) + std::size_t(o->second.second)] = t;
+                    tn_[4 * std::size_t(t) + std::size_t(i)] = o->u;
+                    if (o->u >= 0) tn_[4 * std::size_t(o->u) + std::size_t(o->slot)] = t;
                     continue;
                 }
-                auto in = inner.find(k);
-                if (in == inner.end()) inner.emplace(k, std::make_pair(t, i));
+                auto in = std::find_if(inner.begin(), inner.end(), [&](const IF& f) { return f.k == k; });
+                if (in == inner.end()) inner.push_back({k, t, i});
                 else
                 {
-                    tn_[4 * std::size_t(t) + std::size_t(i)] = in->second.first;
-                    tn_[4 * std::size_t(in->second.first) + std::size_t(in->second.second)] = t;
-                    inner.erase(in);
+                    tn_[4 * std::size_t(t) + std::size_t(i)] = in->t;
+                    tn_[4 * std::size_t(in->t) + std::size_t(in->i)] = t;
+                    *in = inner.back(), inner.pop_back();
                 }
             }
         }
@@ -571,6 +684,7 @@ class Delaunay3
             if (q > bestQ + 1e-12) bestQ = q, best[0] = p[0], best[1] = p[1], best[2] = p[2];
         }
         p[0] = best[0], p[1] = best[1], p[2] = best[2];
+        for (int t : S) dropSphere(t);
         return bestQ > qOld + 1e-12;
     }
     // orient (a, b, c, d) positively; false if flat
@@ -865,6 +979,15 @@ class Delaunay3
     std::vector<int> cavBuf_;
     std::vector<BF> bndBuf_;
     std::vector<std::pair<std::uint64_t, int>> pairBuf_; // (edge key, 4 * tet + face)
+    std::vector<std::pair<std::uint64_t, int>> ptab_;    // pairing table
+    std::vector<std::uint64_t> edgeBuf_;
+    // replace() scratch
+    std::vector<std::array<int, 3>> rF_;
+    std::vector<std::uint64_t> rE_;
+    struct ROF { std::array<int, 3> k; int u, slot; };
+    struct RIF { std::array<int, 3> k; int t, i; };
+    std::vector<ROF> rO_;
+    std::vector<RIF> rI_;
 
     const double* P(int v) const { return &p_[3 * std::size_t(v)]; }
     int opposite(int u, int t) const // the vertex of u not on its face shared with t
@@ -879,6 +1002,8 @@ class Delaunay3
         if (!free_.empty()) t = free_.back(), free_.pop_back(), alive_[std::size_t(t)] = 1;
         else t = int(alive_.size()), alive_.push_back(1), tv_.resize(tv_.size() + 4), tn_.resize(tn_.size() + 4);
         tv_[4 * std::size_t(t)] = a, tv_[4 * std::size_t(t) + 1] = b, tv_[4 * std::size_t(t) + 2] = c, tv_[4 * std::size_t(t) + 3] = d;
+        if (cs_.size() < tv_.size()) cs_.resize(tv_.size());
+        dropSphere(t);
         for (int i = 0; i < 4; ++i) tn_[4 * std::size_t(t) + std::size_t(i)] = -1;
         for (int v : {a, b, c, d})
         {
@@ -900,6 +1025,8 @@ class Delaunay3
         // far tetrahedron (regular-ish) around the box
         const double farP[4][3] = {{c[0] + L, c[1] + L, c[2] + L}, {c[0] - L, c[1] - L, c[2] + L}, {c[0] - L, c[1] + L, c[2] - L}, {c[0] + L, c[1] - L, c[2] - L}};
         for (auto& f : farP) p_.insert(p_.end(), f, f + 3);
+        alive_.reserve(7 * n_ + 64), tv_.reserve(4 * (7 * n_ + 64)), tn_.reserve(4 * (7 * n_ + 64));
+        hint_.assign(n_ + 4, -1);
         const int a = int(n_), b = a + 1, cc = a + 2, d = a + 3;
         last_ = pred::orient3d(P(a), P(b), P(cc), P(d)) > 0 ? newTet(a, b, cc, d) : newTet(a, cc, b, d);
         for (int v : order()) insert(v);
@@ -940,7 +1067,7 @@ class Delaunay3
     }
 
     // walk from the last tet towards p; returns the tet containing p (on its boundary counts)
-    int locate(const double* p)
+    int locate(const double* p, bool scan = true)
     {
         int t = last_;
         if (t < 0 || std::size_t(t) >= alive_.size() || !alive_[std::size_t(t)])
@@ -979,6 +1106,7 @@ class Delaunay3
             // concave (the walk leaves it or circles): search all tets
             if (next < 0 || guard > 20000)
             {
+                if (!scan) return -1;
                 for (std::size_t k = 0; k < alive_.size(); ++k)
                     if (alive_[k] && inside(int(k))) return int(k);
                 return t; // outside every tet
@@ -987,11 +1115,47 @@ class Delaunay3
         }
     }
 
-    bool conflict(int t, const double* p) const
+    bool conflict(int t, const double* p) { return inSphere(t, p); }
+    // p strictly inside the circumsphere of tet t (= pred::insphere > 0 of a positive tet). The circumsphere of a
+    // well-conditioned positive tet is cached per slot: a point clearly inside or outside (1e-6 relative margin on
+    // the squared distance, ~1e3 x the floating-point error of the centre) is decided by it, the rest by the exact
+    // predicate, so every answer equals the exact one.
+    std::vector<double> cs_; // cx, cy, cz, r^2 per slot; r^2 NaN: not computed yet, -1: always exact
+    bool inSphere(int t, const double* p)
     {
         const int* v = &tv_[4 * std::size_t(t)];
+        double* s = &cs_[4 * std::size_t(t)];
+        if (s[3] != s[3]) sphere(v, s);
+        if (s[3] > 0)
+        {
+            const double dx = p[0] - s[0], dy = p[1] - s[1], dz = p[2] - s[2], d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < s[3] * (1 - 1e-6)) return true;
+            if (d2 > s[3] * (1 + 1e-6)) return false;
+        }
         return pred::insphere(P(v[0]), P(v[1]), P(v[2]), P(v[3]), p) > 0;
     }
+    void sphere(const int* v, double* s) const
+    {
+        s[3] = -1;
+        const double *a = P(v[0]), *b = P(v[1]), *c = P(v[2]), *d = P(v[3]);
+        const double B[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, C[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]},
+                     D[3] = {d[0] - a[0], d[1] - a[1], d[2] - a[2]};
+        const double CxD[3] = {C[1] * D[2] - C[2] * D[1], C[2] * D[0] - C[0] * D[2], C[0] * D[1] - C[1] * D[0]};
+        const double DxB[3] = {D[1] * B[2] - D[2] * B[1], D[2] * B[0] - D[0] * B[2], D[0] * B[1] - D[1] * B[0]};
+        const double BxC[3] = {B[1] * C[2] - B[2] * C[1], B[2] * C[0] - B[0] * C[2], B[0] * C[1] - B[1] * C[0]};
+        const double det = B[0] * CxD[0] + B[1] * CxD[1] + B[2] * CxD[2];
+        const double b2 = B[0] * B[0] + B[1] * B[1] + B[2] * B[2], c2 = C[0] * C[0] + C[1] * C[1] + C[2] * C[2], d2 = D[0] * D[0] + D[1] * D[1] + D[2] * D[2];
+        const double L2 = std::max({b2, c2, d2});
+        if (!(std::abs(det) >= 1e-4 * L2 * std::sqrt(L2))) return; // badly conditioned centre
+        if (!(pred::orient3d(a, b, c, d) > 0)) return;              // the insphere sign means 'inside' only for positive tets
+        const double k = 0.5 / det;
+        double o[3];
+        for (int i = 0; i < 3; ++i) o[i] = k * (b2 * CxD[i] + c2 * DxB[i] + d2 * BxC[i]);
+        s[0] = a[0] + o[0], s[1] = a[1] + o[1], s[2] = a[2] + o[2];
+        s[3] = o[0] * o[0] + o[1] * o[1] + o[2] * o[2];
+        if (!(s[3] > 0) || !std::isfinite(s[3])) s[3] = -1;
+    }
+    void dropSphere(int t) { cs_[4 * std::size_t(t) + 3] = std::numeric_limits<double>::quiet_NaN(); }
 
     // Bowyer-Watson insertion; with protected entities (boundary recovery) the cavity does not cross a protected face
     // and must keep every protected edge, else nothing changes and false is returned
@@ -1017,6 +1181,7 @@ class Delaunay3
         auto protectedFace = [&](int t, int i) {
             if (!constrained) return false;
             const int* v = &tv_[4 * std::size_t(t)];
+            if (!isC(v[F[i][0]]) || !isC(v[F[i][1]]) || !isC(v[F[i][2]])) return false;
             return cFace_.count(tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]])) > 0;
         };
         // cavity: tets whose circumsphere contains p, connected to t0
@@ -1061,14 +1226,22 @@ class Delaunay3
         if (constrained && !cEdge_.empty())
         {
             // a protected edge inside the cavity would disappear: it must lie on the cavity boundary
-            std::unordered_set<std::uint64_t> onB;
-            for (const BF& f : bnd) onB.insert(ekey(f.a, f.b)), onB.insert(ekey(f.b, f.c)), onB.insert(ekey(f.c, f.a));
+            std::vector<std::uint64_t>& onB = edgeBuf_;
+            onB.clear();
+            for (const BF& f : bnd) onB.push_back(ekey(f.a, f.b)), onB.push_back(ekey(f.b, f.c)), onB.push_back(ekey(f.c, f.a));
+            bool sorted = false;
             for (int t : cav)
             {
                 const int* v = &tv_[4 * std::size_t(t)];
                 for (int i = 0; i < 4; ++i)
                     for (int j = i + 1; j < 4; ++j)
-                        if (cEdge_.count(ekey(v[i], v[j])) && !onB.count(ekey(v[i], v[j]))) return false;
+                    {
+                        if (!isC(v[i]) || !isC(v[j])) continue;
+                        const std::uint64_t e = ekey(v[i], v[j]);
+                        if (!cEdge_.count(e)) continue;
+                        if (!sorted) std::sort(onB.begin(), onB.end()), sorted = true;
+                        if (!std::binary_search(onB.begin(), onB.end(), e)) return false;
+                    }
             }
         }
         st_.cavityTets += cav.size();
@@ -1099,14 +1272,34 @@ class Delaunay3
             for (int i = 0; i < 3; ++i) pairs.push_back({key(vv[(i + 1) % 3], vv[(i + 2) % 3]), 4 * t + i});
             last_ = t;
         }
-        std::sort(pairs.begin(), pairs.end());
-        for (std::size_t k = 0; k + 1 < pairs.size(); ++k)
-            if (pairs[k].first == pairs[k + 1].first)
+        // pair by an open-addressing table (each edge key comes twice)
+        {
+            std::size_t cap = 64;
+            while (cap < 2 * pairs.size()) cap *= 2;
+            if (ptab_.size() < cap) ptab_.resize(cap);
+            const std::uint64_t mask = cap - 1;
+            for (std::size_t k = 0; k < cap; ++k) ptab_[k].second = -1;
+            for (auto& [key2, slot] : pairs)
             {
-                const int x = pairs[k].second, y = pairs[k + 1].second;
-                tn_[std::size_t(x)] = y / 4, tn_[std::size_t(y)] = x / 4;
-                ++k;
+                std::uint64_t hsh = (key2 * 0x9E3779B97F4A7C15ull) >> 20;
+                while (true)
+                {
+                    auto& e = ptab_[hsh & mask];
+                    if (e.second < 0)
+                    {
+                        e = {key2, slot};
+                        break;
+                    }
+                    if (e.first == key2)
+                    {
+                        tn_[std::size_t(slot)] = e.second / 4, tn_[std::size_t(e.second)] = slot / 4;
+                        e.first = ~0ull; // keep the probe chain; the key is consumed
+                        break;
+                    }
+                    ++hsh;
+                }
             }
+        }
         for (int t : cav) free_.push_back(t);
         ++st_.inserted;
         return true;
@@ -1133,11 +1326,20 @@ struct ConformityReport
 
 inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, bool checkDelaunay, bool recover)
 {
+    const bool hz = std::getenv("MIMESH_TET_ZAMAN") != nullptr;
+    auto H0 = std::chrono::steady_clock::now();
+    auto hp = [&](const char* w) {
+        if (!hz) return;
+        const auto n = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "    [sinir] %-10s %.3f\n", w, std::chrono::duration<double>(n - H0).count());
+        H0 = n;
+    };
     ConformityReport r;
     r.points = in.numPoints(), r.duplicates = dt.stats().duplicates, r.seconds = dt.stats().seconds;
     r.cavityMean = dt.stats().inserted ? double(dt.stats().cavityTets) / double(dt.stats().inserted) : 0;
     r.walkMean = dt.stats().inserted ? double(dt.stats().walkSteps) / double(dt.stats().inserted) : 0;
     r.structureOk = dt.valid(&r.why);
+    hp("gecerlilik");
     if (checkDelaunay) r.nonDelaunay = dt.nonDelaunayFaces();
     auto k2 = [](int a, int b) { return a < b ? (std::uint64_t(std::uint32_t(a)) << 32) | std::uint32_t(b) : (std::uint64_t(std::uint32_t(b)) << 32) | std::uint32_t(a); };
     struct H
@@ -1156,11 +1358,17 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     }
     for (const TetVolume& v : in.volumes)
         for (auto& [a, b] : v.embeddedEdges) QE.insert(k2(a, b));
+    // only vertices of input edges / triangles can make them (most tets have an inner vertex: skipped cheaply)
+    std::vector<char> onB(dt.numAllPoints() + 8, 0);
+    for (auto e : QE) onB[std::size_t(e >> 32)] = onB[std::size_t(e & 0xffffffffu)] = 1;
+    auto isB = [&](int v) { return std::size_t(v) < onB.size() && onB[std::size_t(v)]; };
     auto scanEdges = [&] {
         dt.forEachTet([&](const int* v) {
+            const bool b[4] = {isB(v[0]), isB(v[1]), isB(v[2]), isB(v[3])};
             for (int i = 0; i < 4; ++i)
                 for (int j = i + 1; j < 4; ++j)
                 {
+                    if (!b[i] || !b[j]) continue;
                     const std::uint64_t e = k2(v[i], v[j]);
                     if (QE.count(e)) E.insert(e);
                 }
@@ -1168,8 +1376,10 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     };
     auto scanFaces = [&] {
         dt.forEachTet([&](const int* v) {
+            const bool b[4] = {isB(v[0]), isB(v[1]), isB(v[2]), isB(v[3])};
             for (int i = 0; i < 4; ++i)
             {
+                if (!b[Delaunay3::F[i][0]] || !b[Delaunay3::F[i][1]] || !b[Delaunay3::F[i][2]]) continue;
                 std::array<int, 3> f{v[Delaunay3::F[i][0]], v[Delaunay3::F[i][1]], v[Delaunay3::F[i][2]]};
                 std::sort(f.begin(), f.end());
                 if (QT.count(f)) T.insert(f);
@@ -1178,6 +1388,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     };
     dt.forEachTet([&](const int*) { ++r.tets; });
     scanEdges(), scanFaces();
+    hp("tarama");
     std::unordered_set<std::uint64_t> inEdges;
     std::map<int, std::size_t> missByFace;
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
@@ -1201,6 +1412,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     const auto t0 = std::chrono::steady_clock::now();
     r.recovered = true;
     dt.dropFar();
+    hp("uzak");
     std::vector<std::pair<int, int>> edges;
     for (auto e : inEdges) edges.push_back({int(e >> 32), int(e & 0xffffffffu)});
     for (const TetVolume& v : in.volumes)
@@ -1288,6 +1500,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 }
             }
     }
+    hp("kurtarma");
     // final check over all edges and triangles from one pass over the tets
     E.clear(), T.clear();
     scanEdges();
@@ -1316,7 +1529,9 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         else ++r.faceStuck;
     }
     r.flips = dt.flipStats().flips23 + dt.flipStats().flips32, r.undone = dt.flipStats().undone;
+    hp("son_tarama");
     r.structureAfter = dt.valid(&r.why);
+    hp("gecerlilik2");
     r.recoverSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return r;
 }

@@ -108,8 +108,53 @@ static void surfaceMetrics(const char* k, double seconds, mimesh::OccGeom& occ, 
             for (std::size_t i = 0; i < fx.size() / 3; ++i) maxDevN = std::max(maxDevN, d3(&fx[3 * i], &fc[3 * i]));
         }
     }
+    // polyMesher's pass-1 size of a node (mean length of its edges) and of a face (25th percentile over its nodes)
+    std::string faceP25;
+    {
+        std::vector<std::size_t> et, en;
+        m.getElementsByType(2, et, en);
+        std::set<std::pair<std::size_t, std::size_t>> E;
+        for (std::size_t i = 0; i + 2 < en.size(); i += 3)
+            for (int e = 0; e < 3; ++e) E.insert(std::minmax(at[en[i + std::size_t(e)]], at[en[i + std::size_t((e + 1) % 3)]]));
+        std::vector<double> sum(nt.size(), 0), cnt(nt.size(), 0);
+        for (auto& [a, b] : E)
+        {
+            const double l = d3(&xyz[3 * a], &xyz[3 * b]);
+            sum[a] += l, sum[b] += l, cnt[a] += 1, cnt[b] += 1;
+        }
+        std::vector<double> all;
+        for (std::size_t i = 0; i < nt.size(); ++i)
+            if (cnt[i] > 0) all.push_back(sum[i] / cnt[i] / h);
+        std::sort(all.begin(), all.end());
+        std::vector<double> fp;
+        for (auto& [d, f] : fs)
+        {
+            std::vector<std::size_t> fn;
+            std::vector<double> fx, fq;
+            m.getNodes(fn, fx, fq, 2, f, true, false);
+            std::vector<double> hs;
+            for (auto t : fn)
+                if (cnt[at[t]] > 0) hs.push_back(sum[at[t]] / cnt[at[t]] / h);
+            std::sort(hs.begin(), hs.end());
+            if (!hs.empty()) fp.push_back(hs[std::size_t(0.25 * double(hs.size() - 1))]);
+            if (std::getenv("MIMESH_ISLEM_YUZ"))
+            {
+                std::vector<std::size_t> in2;
+                std::vector<double> x2, q2;
+                m.getNodes(in2, x2, q2, 2, f, false, false);
+                std::vector<double> h2;
+                for (auto t : in2)
+                    if (cnt[at[t]] > 0) h2.push_back(sum[at[t]] / cnt[at[t]]);
+                std::sort(h2.begin(), h2.end());
+                std::fprintf(stderr, "[YUZ] %s yuz=%d ic=%zu p25=%.4g\n", k, f, in2.size(), h2.empty() ? 0.0 : h2[std::size_t(0.25 * double(h2.size() - 1))]);
+            }
+        }
+        std::sort(fp.begin(), fp.end());
+        faceP25 = kv("dugum_kenar_p25_h", all.empty() ? 0 : all[all.size() / 4]) + kv("dugum_kenar_p50_h", all.empty() ? 0 : all[all.size() / 2]) +
+                  kv("yuz_p25_min_h", fp.empty() ? 0 : fp.front()) + kv("yuz_p25_medyan_h", fp.empty() ? 0 : fp[fp.size() / 2]);
+    }
     line("yuzey_agi", k, 1, seconds,
-         kv("ucgen", double(nTri)) + kv("alan_hata_yuzde", 100 * (aMesh - aCad) / aCad) + kv("dugum_sapma_kosegen", maxDevN / diag) +
+         faceP25 + kv("ucgen", double(nTri)) + kv("alan_hata_yuzde", 100 * (aMesh - aCad) / aCad) + kv("dugum_sapma_kosegen", maxDevN / diag) +
              kv("merkez_sapma_max_h", maxDevC / h) + kv("merkez_sapma_ort_h", nC ? sumDevC / double(nC) / h : 0) + kv("en_kucuk_aci", minAng) +
              kv("aci20_alti_yuzde", nTri ? 100.0 * double(below20) / double(nTri) : 0) + kv("genis_aci_yuzde", nTri ? 100.0 * double(obtuse) / double(nTri) : 0));
 }
@@ -349,7 +394,7 @@ int main(int argc, char** argv)
     auto setSizes = [&] {
         kern::session().setOptionNumber("Mesh.MeshSizeMax", h);
         kern::session().setOptionNumber("Mesh.MeshSizeMin", h / 4);
-        kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", 0);
+        kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", std::getenv("MIMESH_ISLEM_EGRILIK") ? std::atof(std::getenv("MIMESH_ISLEM_EGRILIK")) : 0.0);
         kern::session().setOptionNumber("Mesh.Algorithm", 6);
     };
     for (const char* k : {"gmsh", "mimesh"})

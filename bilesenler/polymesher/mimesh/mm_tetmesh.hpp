@@ -13,6 +13,8 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <random>
 #include <array>
 #include <unordered_map>
 #include <unordered_set>
@@ -143,8 +145,15 @@ struct TetMeshOptions
 {
     double refine = 0.8;    // a tet is refined when its circumradius exceeds refine x the target size
     int odtRounds = 0;      // ODT rounds (inner point moves + new Delaunay)
+    bool odtInPlace = false; // ODT moves in place + Lawson flips (no new Delaunay, no recovery) instead of a rebuild
+    int odtInner = 1;       // ODT moves per round on the round's connectivity (one Delaunay rebuild per round)
     bool qualityFlips = true; // flips / moves / sliver splits of Delaunay3::improve (not Delaunay afterwards)
     double sliverSplit = 0.1;  // ODT rounds: slivers of four surface points below this quality get a point at their centroid
+    int fill = 0;              // 1: inner points at once from a size-graded cell grid, one new Delaunay (then refinement)
+    double latticeScale = 1.0; // fill 1: cell side = latticeScale x size
+    bool fillInsert = true;    // fill 1: grid points inserted into the recovered mesh (else one new Delaunay + recovery)
+    int fillRefinePasses = 2;  // fill 1: circumcentre refinement passes after the grid (the gaps by the boundary)
+    double latticeGap = 0.6;   // fill 1: no point closer than latticeGap x (mean of the two sizes) to a boundary point
     double sliverFix = 0;      // without qualityFlips: flips / moves on the tets below this quality only (local, after ODT)
 };
 
@@ -206,8 +215,122 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         for (auto& v : in.volumes) out.failures.push_back({v.tag, "alan_ayrimi", 0, 0, 0, rep.why});
         return rep;
     }
+    // fill 1: the inner points at once. Cells of side ~latticeScale x size (a cell larger than that is cut in n^3,
+    // n = ceil(side / (latticeScale x size at its centre))), one jittered point per cell, kept if it is inside a volume
+    // (walk in the boundary-only mesh) and not too close to a boundary point; then one Delaunay of all the points
+    if (opt.fill == 1)
+    {
+        const std::size_t nIn = in.numPoints();
+        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+        for (std::size_t i = 0; i < nIn; ++i)
+            for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], in.xyz[3 * i + std::size_t(k)]), hi[k] = std::max(hi[k], in.xyz[3 * i + std::size_t(k)]);
+        // boundary points on a hash grid (cell = mean boundary edge)
+        const double g = std::max(meanEdge, 1e-300);
+        auto gk = [&](long i, long j, long k) { return (std::uint64_t(i & 0x1fffff) << 42) | (std::uint64_t(j & 0x1fffff) << 21) | std::uint64_t(k & 0x1fffff); };
+        std::unordered_map<std::uint64_t, std::vector<int>> bgrid;
+        for (std::size_t i = 0; i < nIn; ++i)
+        {
+            const double* x = &in.xyz[3 * i];
+            bgrid[gk(long(std::floor(x[0] / g)), long(std::floor(x[1] / g)), long(std::floor(x[2] / g)))].push_back(int(i));
+        }
+        std::vector<double> pts;
+        std::mt19937 rng(7);
+        std::uniform_real_distribution<double> U(-0.15, 0.15);
+        int hint = -1;
+        for (std::size_t t = 0; t < dt.slots() && hint < 0; ++t)
+            if (dt.alive(int(t)) && region[t] >= 0) hint = int(t);
+        std::size_t nCells = 0;
+        const double L = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) * 1.001;
+        const double minSide = 1e-4 * L;
+        std::function<void(double, double, double, double)> cell = [&](double cx, double cy, double cz, double sd) {
+            ++nCells;
+            const double c[3] = {cx, cy, cz};
+            const double h = size(c);
+            const int n = int(std::ceil(sd / (opt.latticeScale * h) - 1e-9));
+            if (n > 1 && sd > minSide)
+            {
+                const double s2 = sd / n;
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j)
+                        for (int k = 0; k < n; ++k)
+                            cell(cx - sd / 2 + (i + 0.5) * s2, cy - sd / 2 + (j + 0.5) * s2, cz - sd / 2 + (k + 0.5) * s2, s2);
+                return;
+            }
+            const double x[3] = {cx + U(rng) * sd, cy + U(rng) * sd, cz + U(rng) * sd};
+            if (x[0] < lo[0] || x[1] < lo[1] || x[2] < lo[2] || x[0] > hi[0] || x[1] > hi[1] || x[2] > hi[2]) return;
+            const int T = dt.locateWalk(x, hint);
+            if (T < 0 || std::size_t(T) >= region.size() || region[std::size_t(T)] < 0) return;
+            hint = T;
+            const double hx = size(x);
+            const long reach = long(std::ceil(opt.latticeGap * std::max(hx, meanEdge) * 2 / g)) + 1;
+            const long gi = long(std::floor(x[0] / g)), gj = long(std::floor(x[1] / g)), gl = long(std::floor(x[2] / g));
+            for (long i = gi - reach; i <= gi + reach; ++i)
+                for (long j = gj - reach; j <= gj + reach; ++j)
+                    for (long l = gl - reach; l <= gl + reach; ++l)
+                    {
+                        auto it = bgrid.find(gk(i, j, l));
+                        if (it == bgrid.end()) continue;
+                        for (int b : it->second)
+                        {
+                            const double* q = &in.xyz[3 * std::size_t(b)];
+                            const double d2 = (q[0] - x[0]) * (q[0] - x[0]) + (q[1] - x[1]) * (q[1] - x[1]) + (q[2] - x[2]) * (q[2] - x[2]);
+                            const double r = opt.latticeGap * 0.5 * (hx + hVert(b));
+                            if (d2 < r * r) return;
+                        }
+                    }
+            pts.insert(pts.end(), x, x + 3);
+        };
+        cell((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, L);
+        phase("izgara");
+        if (zaman) std::fprintf(stderr, "  [tet] izgara: %zu hucre, %zu nokta\n", nCells, pts.size() / 3);
+        if (opt.fillInsert)
+        {
+            // the grid points go into the recovered mesh one by one (protected faces and edges stay; no new Delaunay,
+            // no recovery): in the cell order, which is spatially coherent
+            std::size_t added = 0;
+            for (std::size_t i = 0; 3 * i + 2 < pts.size(); ++i)
+                if (dt.addSteiner(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]) >= 0) ++added;
+            if (region.size() < dt.slots()) region.resize(dt.slots(), -1);
+            if (!classifyTets(dt, in, region, rep.unreached))
+            {
+                rep.why = "izgarada alan ayrimi bozuldu";
+                return rep;
+            }
+            if (zaman) std::fprintf(stderr, "  [tet] izgara eklendi: %zu\n", added);
+        }
+        else
+        {
+        // one Delaunay of boundary + recovery Steiner + grid points
+        std::vector<double> ext = in.xyz;
+        std::vector<char> pin2(nIn, 0);
+        for (std::size_t v = nIn + 4; v < dt.numAllPoints(); ++v)
+        {
+            const double* p = dt.point(int(v));
+            ext.insert(ext.end(), p, p + 3), pin2.push_back(1);
+        }
+        ext.insert(ext.end(), pts.begin(), pts.end());
+        pin2.resize(ext.size() / 3, 0);
+        TetInput in2 = in;
+        in2.xyz = ext;
+        Delaunay3 d2(in2.xyz);
+        const ConformityReport b2 = harvestConformity(in2, d2, false, true);
+        std::vector<int> reg2;
+        std::size_t un2 = 0;
+        if (b2.edgeStuck + b2.edgeCol + b2.faceStuck + b2.faceCol == 0 && b2.structureAfter && classifyTets(d2, in2, reg2, un2) && !un2)
+        {
+            pin2.resize(d2.numPoints() + 4, char(0));
+            pin2.resize(d2.numPoints() + 4 + d2.numSteiner(), char(1));
+            pinned.swap(pin2);
+            dt = std::move(d2), region.swap(reg2);
+            hv.clear();
+        }
+        else if (zaman)
+            std::fprintf(stderr, "  [tet] izgara agi kurtarilamadi, inceltmeyle devam\n");
+        }
+        phase("izgara_dt");
+    }
     // refinement by circumcenters
-    for (int pass = 0; pass < 40; ++pass)
+    for (int pass = 0; pass < (opt.fill == 1 ? opt.fillRefinePasses : 40); ++pass)
     {
         struct Cand
         {
@@ -282,62 +405,107 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         const int n0 = int(in.numPoints());
         auto TZ = std::chrono::steady_clock::now();
         auto tz = [&](const char* w) { if (std::getenv("MIMESH_TET_ZAMAN")) { auto n = std::chrono::steady_clock::now(); std::fprintf(stderr, "  [odt %d] %s %.3f\n", round, w, std::chrono::duration<double>(n - TZ).count()); TZ = n; } };
-        std::unordered_map<int, std::array<double, 4>> acc; // sum |t| c, sum |t|
-        std::unordered_set<int> outside;                    // a vertex of an outside tet (a far vertex's neighbour)
+        // ODT moves on the connectivity of dt: opt.odtInner Jacobi steps (circumcentres from the moved positions), each
+        // move kept only if it stays in the vertex's volume (walk in dt: its boundary does not move); then one rebuild
+        const std::size_t NP = dt.numAllPoints();
+        std::vector<std::array<double, 3>> pos(NP);
+        for (std::size_t v = 0; v < NP; ++v)
+        {
+            const double* p = dt.point(int(v));
+            pos[v] = {p[0], p[1], p[2]};
+        }
+        std::vector<char> outV(NP, 0), seen(NP, 0), movedV(NP, 0);
+        std::vector<int> vreg(NP, -1), vtet(NP, -1);
         for (std::size_t t = 0; t < dt.slots(); ++t)
         {
             if (!dt.alive(int(t))) continue;
             const bool inside = t < region.size() && region[t] >= 0;
-            int v[4];
-            for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
-            if (!inside)
+            for (int i = 0; i < 4; ++i)
             {
-                for (int x : v) outside.insert(x);
-                continue;
-            }
-            const double *a = dt.point(v[0]), *b = dt.point(v[1]), *c = dt.point(v[2]), *d = dt.point(v[3]);
-            double cc[3], r;
-            tetdetail::circumcenter(a, b, c, d, cc, r);
-            const double vol = std::fabs(pred::orient3d(a, b, c, d)) / 6;
-            if (!(r < 1e300) || !(vol > 0)) continue;
-            for (int x : v)
-            {
-                if (x < n0) continue;
-                auto& s4 = acc[x];
-                s4[0] += vol * cc[0], s4[1] += vol * cc[1], s4[2] += vol * cc[2], s4[3] += vol;
+                const int x = dt.vert(int(t), i);
+                if (!inside) outV[std::size_t(x)] = 1;
+                else seen[std::size_t(x)] = 1, vreg[std::size_t(x)] = region[t], vtet[std::size_t(x)] = int(t);
             }
         }
-        tz("birikim");
+        std::vector<std::array<double, 4>> acc(NP);
+        if (opt.odtInPlace)
+        {
+            // targets from the current mesh, moves in place (star stays positive), then Lawson flips back towards Delaunay
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+            {
+                if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0) continue;
+                int v[4];
+                for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
+                const double *a = dt.point(v[0]), *b = dt.point(v[1]), *c = dt.point(v[2]), *d = dt.point(v[3]);
+                double cc[3], r;
+                tetdetail::circumcenter(a, b, c, d, cc, r);
+                const double vol = pred::orient3d(a, b, c, d) / 6;
+                if (!(r < 1e300) || !(vol > 0)) continue;
+                for (int x : v)
+                    if (x >= n0)
+                    {
+                        auto& s4 = acc[std::size_t(x)];
+                        s4[0] += vol * cc[0], s4[1] += vol * cc[1], s4[2] += vol * cc[2], s4[3] += vol;
+                    }
+            }
+            std::vector<int> queue;
+            std::size_t movedN = 0;
+            for (std::size_t x = std::size_t(n0); x < NP; ++x)
+            {
+                if (!seen[x] || outV[x] || (x < pinned.size() && pinned[x]) || !(acc[x][3] > 0)) continue;
+                const double m[3] = {acc[x][0] / acc[x][3], acc[x][1] / acc[x][3], acc[x][2] / acc[x][3]};
+                const std::vector<int> S = dt.star(int(x));
+                bool inside = !S.empty();
+                for (int t : S) inside = inside && std::size_t(t) < region.size() && region[std::size_t(t)] == vreg[x];
+                if (!inside || !dt.moveVertex(int(x), m, S)) continue;
+                ++movedN;
+                queue.insert(queue.end(), S.begin(), S.end());
+            }
+            tz("tasima");
+            const std::size_t fl = dt.delaunayFlips(region, queue, 50 * NP);
+            tz("takas");
+            if (zaman) std::fprintf(stderr, "  [odt %d] yerinde: %zu nokta, %zu takas\n", round, movedN, fl);
+            ++rep.odtRounds;
+            if (!movedN) break;
+            continue;
+        }
+        for (int it = 0; it < std::max(1, opt.odtInner); ++it)
+        {
+            std::fill(acc.begin(), acc.end(), std::array<double, 4>{0, 0, 0, 0});
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+            {
+                if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0) continue;
+                int v[4];
+                for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
+                const double *a = pos[std::size_t(v[0])].data(), *b = pos[std::size_t(v[1])].data(), *c = pos[std::size_t(v[2])].data(), *d = pos[std::size_t(v[3])].data();
+                double cc[3], r;
+                tetdetail::circumcenter(a, b, c, d, cc, r);
+                const double vol = pred::orient3d(a, b, c, d) / 6;
+                if (!(r < 1e300) || !(vol > 0)) continue;
+                for (int x : v)
+                {
+                    if (x < n0) continue;
+                    auto& s4 = acc[std::size_t(x)];
+                    s4[0] += vol * cc[0], s4[1] += vol * cc[1], s4[2] += vol * cc[2], s4[3] += vol;
+                }
+            }
+            for (std::size_t x = std::size_t(n0); x < NP; ++x)
+            {
+                if (!seen[x] || outV[x] || (x < pinned.size() && pinned[x]) || !(acc[x][3] > 0)) continue;
+                const double m[3] = {acc[x][0] / acc[x][3], acc[x][1] / acc[x][3], acc[x][2] / acc[x][3]};
+                const int T = dt.locateTet(m, vtet[x]);
+                const int rx = T >= 0 && std::size_t(T) < region.size() ? region[std::size_t(T)] : -1;
+                if (rx >= 0 && rx == vreg[x]) pos[x] = {m[0], m[1], m[2]}, movedV[x] = 1;
+            }
+        }
+        tz("tasima");
         std::vector<double> ext = in.xyz;
         std::vector<char> pin2(in.numPoints(), 0); // d2 order: input points, ext points, 4 far vertices, Steiner points
         std::size_t moved = 0;
-        // pinned points first (unmoved), then the others
-        for (auto& [x, s4] : acc)
-            if (std::size_t(x) < pinned.size() && pinned[std::size_t(x)])
-            {
-                const double* p = dt.point(x);
-                ext.insert(ext.end(), p, p + 3);
-                pin2.push_back(1);
-            }
-        for (auto& [x, s4] : acc)
-        {
-            if (std::size_t(x) < pinned.size() && pinned[std::size_t(x)]) continue;
-            const double* p = dt.point(x);
-            double q[3] = {p[0], p[1], p[2]};
-            pin2.push_back(0);
-            if (!outside.count(x) && s4[3] > 0)
-            {
-                const double m[3] = {s4[0] / s4[3], s4[1] / s4[3], s4[2] / s4[3]};
-                const std::vector<int> st = dt.star(x);
-                const int T = dt.locateTet(m, st.empty() ? -1 : st[0]);
-                // the new place must be inside the same volume (a move across the boundary would leave the domain)
-                const int rx = T >= 0 && std::size_t(T) < region.size() ? region[std::size_t(T)] : -1;
-                int ro = -1;
-                for (int t : st) ro = std::size_t(t) < region.size() ? region[std::size_t(t)] : -1;
-                if (rx >= 0 && rx == ro) q[0] = m[0], q[1] = m[1], q[2] = m[2], ++moved;
-            }
-            ext.insert(ext.end(), q, q + 3);
-        }
+        for (std::size_t x = std::size_t(n0); x < NP; ++x) // pinned points first (unmoved), then the others
+            if (seen[x] && x < pinned.size() && pinned[x]) ext.insert(ext.end(), pos[x].begin(), pos[x].end()), pin2.push_back(1);
+        for (std::size_t x = std::size_t(n0); x < NP; ++x)
+            if (seen[x] && !(x < pinned.size() && pinned[x])) ext.insert(ext.end(), pos[x].begin(), pos[x].end()), pin2.push_back(0), moved += movedV[x];
         // slivers of four fixed (surface) points: their centroid joins as an inner point (it lies in their circumsphere,
         // so the new Delaunay does not form them again) and moves with the others in the next rounds
         const std::size_t extMoved = ext.size(), pinMoved = pin2.size();
@@ -358,7 +526,6 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             ++moved, ++splitsNow;
         }
         if (!moved) break;
-        tz("tasima");
         TetInput in2 = in;
         in2.xyz = ext;
         Delaunay3 d2(in2.xyz);

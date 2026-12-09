@@ -727,8 +727,22 @@ class FaceMesher
             return tri2d::Metric{E * s, F * s, G * s};
         };
         tri2d::Mesher m;
-        tri2d::Result r = m.run(uvLoops, metric, opt);
+        tri2d::Options o2 = opt;
+        if (std::getenv("MIMESH_METRIK_ORT")) o2.sizeMean = false; // the old rule (mean of the metrics), for comparison
+        tri2d::Result r = m.run(uvLoops, metric, o2);
         if (!r.error.empty()) throw std::runtime_error(r.error);
+        if (const char* dd = std::getenv("MIMESH_YUZ_DUMP"))
+            if (std::atoi(dd) == tag)
+            {
+                for (size_t i = 0; i < bh.size(); ++i) std::fprintf(stderr, "[YUZDUMP] sinir %zu x=%.3f %.3f %.3f bh=%.4f\n", i, bx[i][0], bx[i][1], bx[i][2], bh[i]);
+                for (size_t i = r.nBoundary; i < r.pts.size(); ++i)
+                {
+                    std::vector<double> x;
+                    g_.getValue(2, tag, {r.pts[i].u, r.pts[i].v}, x);
+                    const double e0 = h_.extendFromBoundary ? ext.at(r.pts[i].u, r.pts[i].v) : 0;
+                    std::fprintf(stderr, "[YUZDUMP] ic x=%.3f %.3f %.3f ext=%.4f h=%.4f\n", x[0], x[1], x[2], e0, h_(2, tag, {x[0], x[1], x[2]}, 0.0, e0));
+                }
+            }
         R.nB = r.nBoundary;
         R.uv = r.pts;
         R.tri = r.tris;

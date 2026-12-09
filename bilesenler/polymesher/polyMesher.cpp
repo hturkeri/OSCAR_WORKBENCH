@@ -10963,6 +10963,8 @@ int main(int argc, char** argv)
                         // intermediate request: stays >= minSize also with boiBelowMinSize (the BOI cap and the local
                         // floor are applied by the size callback; see SizeFloor)
                         faceH[f.tag] = std::max(cfg.minSize, std::min(cfg.maxSize, h));
+                        if (std::getenv("PM_YUZ_BOYUT_DEBUG"))
+                            std::printf("[YUZBOYUT] yuz=%d ic_dugum=%zu p25=%.4g\n", f.tag, hs.size(), h);
                     }
                     for (auto& [name, size] : cfg.faceSizes)
                         for (auto* f : patchFaces(name)) faceH[f->tag] = std::max(cfg.minSize, std::min(faceH[f->tag], size));

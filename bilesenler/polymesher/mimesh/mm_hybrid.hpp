@@ -747,13 +747,21 @@ class HybridMesher final : public kern::Mesher
         std::size_t nTet = 0, nWell = 0, nIn = 0, nNew = 0, nSplit = 0;
         std::string why, odtWhy;
         TetMeshOptions o;
-        // poly-friendly defaults: Gmsh-like point density (circumradius > 1.2 h refined) and 3 ODT rounds, no flips
+        // poly-friendly defaults: Gmsh-like point density (circumradius > 1.2 h refined) and  4 in-place ODT rounds, no flips
         // (the flips leave non-Delaunay tets, whose dual cells are not orthogonal)
-        o.odtRounds = 3, o.qualityFlips = false, o.refine = 1.2, o.sliverFix = 0.3, o.sliverSplit = 0;
+        o.odtRounds = 4, o.odtInPlace = true, o.qualityFlips = false, o.refine = 1.2, o.sliverFix = 0.3, o.sliverSplit = 0;
+        o.fill = 1, o.latticeScale = 2.2, o.latticeGap = 0.9; // inner points at once from a graded grid
         if (const char* e = std::getenv("MIMESH_TET_ODT")) o.odtRounds = std::atoi(e), o.qualityFlips = o.odtRounds == 0;
         if (const char* e = std::getenv("MIMESH_TET_INCE")) o.refine = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_SLIVER")) o.sliverFix = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_BOLME")) o.sliverSplit = std::atof(e);
+        if (const char* e = std::getenv("MIMESH_TET_IZGARA")) o.fill = std::atoi(e);
+        if (const char* e = std::getenv("MIMESH_TET_ODT_IC")) o.odtInner = std::atoi(e);
+        if (const char* e = std::getenv("MIMESH_TET_ODT_YERINDE")) o.odtInPlace = std::atoi(e) != 0;
+        if (const char* e = std::getenv("MIMESH_TET_IZGARA_INCE")) o.fillRefinePasses = std::atoi(e);
+        if (const char* e = std::getenv("MIMESH_TET_IZGARA_EKLE")) o.fillInsert = std::atoi(e) != 0;
+        if (const char* e = std::getenv("MIMESH_TET_IZGARA_OLCEK")) o.latticeScale = std::atof(e);
+        if (const char* e = std::getenv("MIMESH_TET_IZGARA_BOSLUK")) o.latticeGap = std::atof(e);
         int odtDone = o.odtRounds;
         for (auto& [d, v] : vols)
         {

@@ -160,8 +160,27 @@ inline double incircle(const double* a, const double* b, const double* c, const 
     return incircleExact(a, b, c, d);
 }
 
+// exact differences (Sterbenz: nearby coordinates subtract without rounding; then the translated determinant is exact
+// from far fewer expansion operations): true when every x - y of the rows is exact
+inline bool exactDiffs(const double* const* r, int n, const double* o, double (*out)[3])
+{
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k)
+        {
+            double x, y;
+            detail::twoSum(r[i][k], -o[k], x, y);
+            if (y != 0) return false;
+            out[i][k] = x;
+        }
+    return true;
+}
 inline double orient3dExact(const double* a, const double* b, const double* c, const double* d)
 {
+    {
+        const double* r[3] = {a, b, c};
+        double t[3][3];
+        if (exactDiffs(r, 3, d, t)) return detail::top(detail::det3xyz(t[0], t[1], t[2]));
+    }
     return detail::top(detail::det4xyz1(a, b, c, d)); // sign convention checked in the tests
 }
 inline double orient3d(const double* a, const double* b, const double* c, const double* d)
@@ -181,6 +200,20 @@ inline double orient3d(const double* a, const double* b, const double* c, const 
 inline double insphereExact(const double* a, const double* b, const double* c, const double* d, const double* e)
 {
     using namespace detail;
+    {
+        const double* r[4] = {a, b, c, d};
+        double t[4][3];
+        if (exactDiffs(r, 4, e, t))
+        {
+            // the filtered formula on exact differences: (ld abc - lc dab) + (lb cda - la bcd), xyz = det of the rows
+            const Exp abc = det3xyz(t[0], t[1], t[2]), bcd = det3xyz(t[1], t[2], t[3]), cda = det3xyz(t[2], t[3], t[0]), dab = det3xyz(t[3], t[0], t[1]);
+            Exp s = mul(lift3(t[3]), abc);
+            s = add(s, neg(mul(lift3(t[2]), dab)));
+            s = add(s, mul(lift3(t[1]), cda));
+            s = add(s, neg(mul(lift3(t[0]), bcd)));
+            return top(s);
+        }
+    }
     // | x y z l 1 | rows a..e, along the lift column (index 3): sum_i (-1)^(i+3) l_i M_i, M_i = | x y z 1 | of the others
     Exp s = neg(mul(lift3(a), det4xyz1(b, c, d, e)));
     s = add(s, mul(lift3(b), det4xyz1(a, c, d, e)));

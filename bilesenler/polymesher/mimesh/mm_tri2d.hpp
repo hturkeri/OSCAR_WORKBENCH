@@ -41,6 +41,7 @@ struct Metric // [a b; b c]
 
 struct Options
 {
+    bool sizeMean = true;        // triangle size = mean of the vertex sizes (avgSize), not the mean of their metrics
     double acceptRadius = 0.70;  // ucgen kabul: metrikte cevrel yaricap <= bu (eskenar, kenar 1: 0.577); 0.70 ile
                                  // ortalama kenar boyu istenen boya ~%1 yakin (Gmsh ile ayni ucgen sayisi, accept modelleri)
     double minPointDist = 0.55;  // yeni nokta mevcut bir noktaya metrikte bundan yakinsa eklenmez
@@ -87,6 +88,21 @@ struct Map
 
 inline double len2(const Metric& m, double du, double dv) { return m.a * du * du + 2 * m.b * du * dv + m.c * dv * dv; }
 inline Metric avg(const Metric& x, const Metric& y, const Metric& z) { return {(x.a + y.a + z.a) / 3, (x.b + y.b + z.b) / 3, (x.c + y.c + z.c) / 3}; }
+// mean of the sizes, not of the metrics: the mean of M = F / h^2 is dominated by the smallest h (one vertex at h / 7
+// makes the triangle's size ~h / 4); here the shapes (unit determinant) and the lengths det^-1/4 are averaged apart,
+// so the size varies linearly between the vertices as with Gmsh's interpolated mesh sizes
+inline Metric avgSize(const Metric& x, const Metric& y, const Metric& z)
+{
+    const Metric* m[3] = {&x, &y, &z};
+    double a = 0, b = 0, c = 0, s = 0;
+    for (const Metric* q : m)
+    {
+        const double d = std::sqrt(std::max(q->a * q->c - q->b * q->b, 1e-300));
+        a += q->a / d, b += q->b / d, c += q->c / d, s += 1 / std::sqrt(d);
+    }
+    const double dn = std::sqrt(std::max(a * c - b * b, 1e-300)), sm = s / 3, k = 1 / (dn * sm * sm);
+    return {a * k, b * k, c * k};
+}
 
 // circumcentre of (a, b, c) after the map; returns radius^2 and the centre in uv
 inline bool circum(const Map& L, const V2& a, const V2& b, const V2& c, V2& centre, double& r2)
@@ -209,7 +225,7 @@ class Mesher
     Metric triMetric(int t) const
     {
         const auto& v = T_[t].v;
-        return detail::avg(M_[v[0]], M_[v[1]], M_[v[2]]);
+        return opt_.sizeMean ? detail::avgSize(M_[v[0]], M_[v[1]], M_[v[2]]) : detail::avg(M_[v[0]], M_[v[1]], M_[v[2]]);
     }
     int addPoint(const V2& p)
     {
@@ -667,7 +683,8 @@ class Mesher
             const int s = T.n[i];
             if (s >= 0 && !T_[s].accepted && !T.c[i]) continue;
             const V2 &a = P_[T.v[(i + 1) % 3]], &b = P_[T.v[(i + 2) % 3]];
-            const Metric m = detail::avg(M_[T.v[(i + 1) % 3]], M_[T.v[(i + 2) % 3]], M_[T.v[(i + 1) % 3]]);
+            const Metric m = opt_.sizeMean ? detail::avgSize(M_[T.v[(i + 1) % 3]], M_[T.v[(i + 2) % 3]], M_[T.v[(i + 1) % 3]])
+                                           : detail::avg(M_[T.v[(i + 1) % 3]], M_[T.v[(i + 2) % 3]], M_[T.v[(i + 1) % 3]]);
             const double l = detail::len2(m, b.u - a.u, b.v - a.v);
             if (l > best) best = l, edge = i;
         }
