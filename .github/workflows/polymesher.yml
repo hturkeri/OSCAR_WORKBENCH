@@ -91,3 +91,44 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PM_SKIP_SLOW: "1"
         run: python -m pytest -q -p no:cacheprovider tests
+
+  mimesh-geom:
+    # MiMesh Faz 1: OCCT geometri cekirdegi (mimesh/mm_geom.hpp) Gmsh ile ayni sonucu veriyor mu
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/polymesher/*.hpp
+            /bilesenler/polymesher/mimesh/
+            /bilesenler/polymesher/run/accept/*.step
+            /bilesenler/polymesher/ornek/*.step
+            /bilesenler/persistcad/samples/*.step
+            /bilesenler/persistcad/tests/drawing/real/ground_truth/*.step
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: OCCT ve gmsh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglu1-mesa libxcursor1 libxinerama1 libxft2 libxrender1 libgl1 \
+            libocct-data-exchange-dev libocct-modeling-algorithms-dev libocct-foundation-dev libocct-modeling-data-dev \
+            libocct-ocaf-dev libocct-visualization-dev
+          python -m pip install --upgrade pip
+          python -m pip install "gmsh==4.15.2"
+
+      - name: mm_geom_dump derle (-Wall -Wextra)
+        working-directory: bilesenler/polymesher
+        run: bash mimesh/derle.sh /tmp/mm_geom_dump
+
+      - name: MiMesh geometri cekirdegi ile Gmsh karsilastirmasi
+        working-directory: bilesenler/polymesher
+        run: |
+          python mimesh/tools/mimesh_geom_karsilastir.py /tmp/mm_geom_dump run/accept/*.step ornek/*.step \
+            ../persistcad/samples/*.step ../persistcad/tests/drawing/real/ground_truth/*.step

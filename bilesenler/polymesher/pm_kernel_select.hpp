@@ -2,8 +2,8 @@
 //
 // polyMesher iki cekirdekle calisacak sekilde kuruldu:
 //   gmsh    (varsayilan) Gmsh 4.15: CAD ice aktarma, yuzey agi ve cekirdek tet Gmsh'te. Bugunku davranis, bayt bayt ayni.
-//   mimesh  ozgun cekirdek (MiMesh). Fazlar halinde gelir; Faz 0'da yalniz arayuz hazir, hicbir parcasi yazilmadi.
-//           Bu yuzden 'mesher mimesh' simdilik acik bir hatayla durur; bir parca hazir oldukca burada etkinlesir.
+//   mimesh  ozgun cekirdek (MiMesh). Fazlar halinde gelir. Faz 1'de geometri cekirdegi (mimesh/mm_geom.hpp) hazir, ama ag
+//           uretimi henuz yok; bu yuzden 'mesher mimesh' simdilik acik bir hatayla durur.
 // Gmsh secenegi kaldirilmayacak: MiMesh hazir oldugunda da 'mesher gmsh' calismaya devam eder.
 #pragma once
 #include <string>
@@ -40,8 +40,8 @@ inline bool select(const std::string& kernelName, std::string& why)
     }
     if (kernelName == "mimesh")
     {
-        why = "mesher mimesh: MiMesh cekirdegi henuz hazir degil (Faz 0: yalniz arayuzler). "
-              "Ilk calisan parca Faz 1'deki OCCT geometri cekirdegi olacak. Simdilik 'mesher gmsh' kullanin.";
+        why = "mesher mimesh: MiMesh henuz ag uretemiyor. Hazir olan: geometri cekirdegi (Faz 1, mimesh/mm_geom.hpp, "
+              "Gmsh ile karsilastirmali dogrulandi); yuzey agi Faz 2'de gelecek. Simdilik 'mesher gmsh' kullanin.";
         return false;
     }
     why = "mesher: gmsh | mimesh (verilen: '" + kernelName + "')";
