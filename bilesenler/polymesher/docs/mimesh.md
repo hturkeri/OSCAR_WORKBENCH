@@ -263,6 +263,20 @@ ekleme, kalite iyileştirme ve depoya yazma (Gmsh tet yerine, başaramayan hacim
 - **Dar bant hizalaması (`alignNarrowBands`):** iki kapalı eğri arasında kalan ve genişliği düğüm aralığının 0,3 katından küçük olan yüzlerde (kısa silindir veya koni şeridi, varsa bir dikiş eğrisiyle) karşı eğri, daha çok düğümlü eğrinin düğümlerinin en yakın noktalarını alıyor. Aksi halde şeritte 150-180° açılı "ayakta" üçgenler oluşuyordu. enjektor_akis'teki yüz 44 (0,02 genişlikte) bunun örneği. Tanı için `MIMESH_BANT_DEBUG=1`.
 - **enjektor_akis:** düzeltmeden sonra onarım öncesi kötü hücre sayısı 7'den 4'e indi. Boyut taramasında (maxSize x 0,90-1,15, 8 nokta) toplam kötü hücre MiMesh'te 50'den 23'e düştü; Gmsh'te bu sayı 31. Geçersiz kalan koşular MiMesh'te 3/8'den 2/8'e indi, Gmsh'te 1/8. Kalan kötü hücreler 12,4 mm civarındaki yarık bölgesinde (koni + düzlem kesişimleri, hiperbol kenarları, minSize'dan kısa daireler) ve küçük bozulmalara çok duyarlı: tek tek eğrileri Gmsh'e göndermek de sonucu 0'a çekiyor. Bu yüzden belirli bir hata değil, sınırda bir model; kapıya eklenmedi.
 
+### İşlem bazında MiMesh / Gmsh karşılaştırması (2026-12-09)
+
+- **Profil katmanı:** `MIMESH_PROFIL=<dosya>` etkin çekirdeğin (gmsh ya da mimesh) önüne `pm::kern` arayüzlerinin her yöntemi için çağrı, süre ve öğe sayacı takar; dosya program sonunda yazılır. Katman `mimesh/tools/profil_uret.py` ile `pm_kernel.hpp`'den üretilir (`mimesh/mm_profile.hpp`). Toplama aracı: `mimesh/tools/profil_ozet.py <kök>`.
+- **İşlem ölçüm aracı:** `mimesh/tools/mm_islem_karsilastir.cpp`; derleme `bash mimesh/tools/islem_derle.sh <gmsh-sdk>`. Bir STEP modelinde şunları ölçer: STEP okuma, eğri ve yüzey sorguları (tek noktalı çağrı, polyMesher gibi), sınır kutusu ve kütle, eğri ve yüzey ağı (alan hatası, sapma, açılar), aynı yüzey ağı üzerinde tet ağı (MiMesh `meshTets` ve Gmsh `generate(3)`), ağ deposu yazma ve okuma. Özet: `mimesh/tools/islem_ozet.py`.
+- **Bu ölçümle bulunan ve düzeltilen sorunlar:**
+  - B-spline yüzeyde parametreleme çağrı başına 1-8 ms sürüyordu. Nedeni, yüzey üzerindeki noktada Newton'un yakınsama ölçütünün sağlanamamasıydı; şimdi 1-20 µs.
+  - Eğri izdüşümü uç noktaları da karşılaştırıyor.
+  - `getAdjacencies` önbellekli: 107 µs'den 1,8 µs'ye indi.
+  - `Delaunay3::locate`, `dropFar` sonrasında içbükey kalan kabukta yürüyüşü bırakıp tam taramaya geçiyor (as1'de takılma). Kabuk dışındaki nokta eklenmiyor.
+- **Kalanlar:**
+  - Tet sınır kurtarma 21 modelin 18'inde tam; as1 (çok parçalı montaj), atm_ps ve enjektor_akis'te kurtarma tamamlanmıyor, bu hacimler Gmsh'e gidecek.
+  - MiMesh tet ağı aynı h ile Gmsh'ten yaklaşık 2 kat fazla tet üretiyor; Gmsh iç boyutu sınırdan büyütüyor, MiMesh'te bu boyut dereceleme yok.
+  - screw modelinde sınır kutusu farkı var (bilinen OCCT / Gmsh model uyuşmazlığı).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

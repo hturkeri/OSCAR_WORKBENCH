@@ -222,14 +222,29 @@ class OccGeom final : public kern::Geom
         upward.clear(), downward.clear();
         if (dim < 3)
         {
-            const TopoDS_Shape& s = shape(dim, tag);
-            for (size_t i = 0; i < ent_[dim + 1].size(); ++i)
+            shape(dim, tag); // throws for a missing entity
+            // parents of every entity of this dimension, rebuilt when the entities of either dimension change
+            auto& c = upCache_[dim];
+            std::size_t sig = ent_[dim].size() * 1000003u + ent_[dim + 1].size();
+            for (int d : {dim, dim + 1})
+                for (char a : alive_[d]) sig = sig * 31u + std::size_t(a);
+            if (!c.valid || c.sig != sig)
             {
-                if (!alive_[dim + 1][i]) continue;
-                TopTools_IndexedMapOfShape m;
-                TopExp::MapShapes(ent_[dim + 1][i], type(dim), m);
-                if (m.Contains(s)) upward.push_back(int(i) + 1);
+                c.up.assign(ent_[dim].size(), {});
+                for (size_t i = 0; i < ent_[dim + 1].size(); ++i)
+                {
+                    if (!alive_[dim + 1][i]) continue;
+                    TopTools_IndexedMapOfShape m;
+                    TopExp::MapShapes(ent_[dim + 1][i], type(dim), m);
+                    for (int k = 1; k <= m.Extent(); ++k)
+                    {
+                        const int t = tagOf(dim, m(k));
+                        if (t > 0) c.up[std::size_t(t - 1)].push_back(int(i) + 1);
+                    }
+                }
+                c.sig = sig, c.valid = true;
             }
+            upward = c.up[std::size_t(tag - 1)];
         }
         if (dim > 0)
             for (int c : children(dim, tag, false)) downward.push_back(c);
@@ -524,6 +539,13 @@ class OccGeom final : public kern::Geom
     const std::map<int, std::string>& stepFaceNames() const { return faceName_; }
 
   private:
+    struct UpCache
+    {
+        bool valid = false;
+        std::size_t sig = 0;
+        std::vector<std::vector<int>> up;
+    };
+    UpCache upCache_[3];
     std::vector<TopoDS_Shape> ent_[4];
     std::vector<char> alive_[4];
     TopTools_IndexedMapOfShape index_[4];
@@ -682,10 +704,16 @@ class OccGeom final : public kern::Geom
         const Handle(Geom_Curve)& c = slot->c;
         const double a = slot->a, b = slot->b;
         GeomAPI_ProjectPointOnCurve& pr = slot->pr;
+        // nearest of the orthogonal feet inside the range and the two ends (an end can be nearer than every foot)
+        double best = c->Value(a).SquareDistance(p) <= c->Value(b).SquareDistance(p) ? a : b;
+        double bd = c->Value(best).SquareDistance(p);
         pr.Perform(p);
-        if (pr.NbPoints() > 0) return pr.LowerDistanceParameter();
-        // no orthogonal foot inside the range: nearer end
-        return c->Value(a).SquareDistance(p) <= c->Value(b).SquareDistance(p) ? a : b;
+        if (pr.NbPoints() > 0)
+        {
+            const double t = pr.LowerDistanceParameter(), d = c->Value(t).SquareDistance(p);
+            if (d <= bd) best = t;
+        }
+        return best;
     }
 
     // Per-face projection state, cached per thread. OCCT's global extrema
@@ -773,6 +801,8 @@ class OccGeom final : public kern::Geom
                 const gp_Vec r2(p, q2);
                 const double g2u = r2.Dot(Su2), g2v = r2.Dot(Sv2);
                 const double tol = 1e-9 * (r2.Magnitude() + 1e-12) * std::sqrt(Su2.Dot(Su2) + Sv2.Dot(Sv2));
+                // on the surface (the residual is rounding noise in an arbitrary direction): converged
+                if (r2.Magnitude() <= 1e-10 * (std::sqrt(Su2.Dot(Su2)) * du + std::sqrt(Sv2.Dot(Sv2)) * dv)) return true;
                 const bool okU = std::fabs(g2u) <= tol || (u <= sp.u0 && g2u > 0) || (u >= sp.u1 && g2u < 0);
                 const bool okV = std::fabs(g2v) <= tol || (v <= sp.v0 && g2v > 0) || (v >= sp.v1 && g2v < 0);
                 return okU && okV;

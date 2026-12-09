@@ -11,6 +11,8 @@
 #include "pm_kernel_gmsh.hpp"
 #include "mimesh/mm_hybrid.hpp"
 #include "mimesh/mm_store_mirror.hpp"
+#include "mimesh/mm_profile.hpp"
+#include <cstdlib>
 #ifdef PM_OCCT
 #include "mimesh/mm_occ.hpp"
 #endif
@@ -36,7 +38,31 @@ inline MeshStore& store() { return *detail::active().m; }
 inline Mesher& mesher() { return *detail::active().h; }
 inline const std::string& name() { return detail::active().name; }
 
+// MIMESH_PROFIL=<file>: time / call / item counters in front of the active kernel, written at exit
+inline void wrapProfile()
+{
+    if (!pm::mimesh::profileRequested()) return;
+    auto& a = detail::active();
+    static pm::mimesh::ProfSession* ps = nullptr;
+    static pm::mimesh::ProfGeom* pg = nullptr;
+    static pm::mimesh::ProfMeshStore* pm_ = nullptr;
+    static pm::mimesh::ProfMesher* ph = nullptr;
+    delete ps, delete pg, delete pm_, delete ph;
+    ps = new pm::mimesh::ProfSession(*a.s), pg = new pm::mimesh::ProfGeom(*a.g), pm_ = new pm::mimesh::ProfMeshStore(*a.m), ph = new pm::mimesh::ProfMesher(*a.h);
+    a.s = ps, a.g = pg, a.m = pm_, a.h = ph;
+    pm::mimesh::profTable(); // constructed before the exit handler, so destroyed after it
+    static const bool once = (std::atexit([] { pm::mimesh::profTable().dump(detail::active().name.c_str(), pm::mimesh::profileRequested()); }), true);
+    (void)once;
+}
+
+inline bool selectRaw(const std::string& kernelName, std::string& why);
 inline bool select(const std::string& kernelName, std::string& why)
+{
+    if (!selectRaw(kernelName, why)) return false;
+    wrapProfile();
+    return true;
+}
+inline bool selectRaw(const std::string& kernelName, std::string& why)
 {
     if (kernelName == "gmsh")
     {

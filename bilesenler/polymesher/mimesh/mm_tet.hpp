@@ -926,20 +926,46 @@ class Delaunay3
     int locate(const double* p)
     {
         int t = last_;
+        if (t < 0 || std::size_t(t) >= alive_.size() || !alive_[std::size_t(t)])
+        {
+            t = -1;
+            for (std::size_t k = 0; k < alive_.size() && t < 0; ++k)
+                if (alive_[k]) t = int(k);
+            if (t < 0) return -1;
+        }
+        auto inside = [&](int T) {
+            const int* v = &tv_[4 * std::size_t(T)];
+            for (int i = 0; i < 4; ++i)
+                if (pred::orient3d(P(v[F[i][0]]), P(v[F[i][1]]), P(v[F[i][2]]), p) < 0) return false;
+            return true;
+        };
         std::size_t guard = 0;
         while (true)
         {
             const int r = int(rng_() & 3);
             int next = -1;
+            bool blocked = false;
             for (int k = 0; k < 4 && next < 0; ++k)
             {
                 const int i = (r + k) & 3;
                 const int* v = &tv_[4 * std::size_t(t)];
-                if (pred::orient3d(P(v[F[i][0]]), P(v[F[i][1]]), P(v[F[i][2]]), p) < 0) next = tn_[4 * std::size_t(t) + std::size_t(i)];
+                if (pred::orient3d(P(v[F[i][0]]), P(v[F[i][1]]), P(v[F[i][2]]), p) < 0)
+                {
+                    next = tn_[4 * std::size_t(t) + std::size_t(i)];
+                    blocked = blocked || next < 0;
+                }
             }
-            if (next < 0) return t;
+            if (next < 0 && !blocked) return t;
+            ++guard;
+            // the walk is exact in a convex triangulation; after dropFar the hull is the domain's and may be
+            // concave (the walk leaves it or circles): search all tets
+            if (next < 0 || guard > 20000)
+            {
+                for (std::size_t k = 0; k < alive_.size(); ++k)
+                    if (alive_[k] && inside(int(k))) return int(k);
+                return t; // outside every tet
+            }
             t = next, ++st_.walkSteps;
-            if (++guard > 4 * alive_.size() + 100) return t; // cannot happen with exact predicates; safety
         }
     }
 
@@ -955,6 +981,11 @@ class Delaunay3
     {
         const double* p = P(pv);
         const int t0 = locate(p);
+        if (t0 < 0) return false;
+        for (int i = 0; i < 4; ++i) // outside the (dropFar-trimmed) triangulation: not inserted
+            if (pred::orient3d(P(tv_[4 * std::size_t(t0) + std::size_t(F[i][0])]), P(tv_[4 * std::size_t(t0) + std::size_t(F[i][1])]),
+                               P(tv_[4 * std::size_t(t0) + std::size_t(F[i][2])]), p) < 0)
+                return false;
         for (int i = 0; i < 4; ++i)
         {
             const double* q = P(tv_[4 * std::size_t(t0) + std::size_t(i)]);
