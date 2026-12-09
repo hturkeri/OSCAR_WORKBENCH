@@ -3,6 +3,7 @@
 icon(name, size) returns a QIcon rendered at the screen's device pixel ratio; status icons are used together
 with a status text everywhere (state is never shown by colour alone)."""
 import math
+import os
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import QPointF, QRectF, Qt
@@ -424,6 +425,34 @@ _PAINTERS = {
 }
 
 
+# MiHAD simge paketi (pmgui/resources/mihad_icons/<tema>/<ad>.svg, 24x24 çizgi simgeler).
+# Eşleşen adlar paketten çizilir; durum simgeleri ve paketteki karşılığı olmayanlar yukarıdaki çizimleri kullanır.
+PACK_THEME = "light"
+_PACK_MAP = {"open": "open", "save": "save", "import": "import", "task_import": "import", "undo": "undo",
+             "stop": "stop", "prefs": "settings", "iso": "geometry", "clip": "section", "select": "select_face",
+             "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search"}
+_RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+_svg_cache = {}
+
+
+def _pack_renderer(name):
+    pack = _PACK_MAP.get(name)
+    if not pack:
+        return None
+    if pack not in _svg_cache:
+        r = None
+        path = os.path.join(_RES, "mihad_icons", PACK_THEME, pack + ".svg")
+        if os.path.isfile(path):
+            try:
+                from PyQt5.QtSvg import QSvgRenderer
+                r = QSvgRenderer(path)
+                r = r if r.isValid() else None
+            except ImportError:
+                r = None
+        _svg_cache[pack] = r
+    return _svg_cache[pack]
+
+
 def pixmap(name, size=16, dpr=None):
     dpr = dpr or _dpr()
     key = ("pm", name, size, dpr)
@@ -435,7 +464,11 @@ def pixmap(name, size=16, dpr=None):
     p = QtGui.QPainter(pm)
     p.setRenderHint(QtGui.QPainter.Antialiasing)
     p.scale(size / 16.0, size / 16.0)
-    _PAINTERS.get(name, _status_none)(p)
+    r = _pack_renderer(name)
+    if r is not None:
+        r.render(p, QRectF(0, 0, 16, 16))
+    else:
+        _PAINTERS.get(name, _status_none)(p)
     p.end()
     _cache[key] = pm
     return pm
@@ -471,8 +504,14 @@ def combined(names, size=16, gap=3):
 
 
 def app_icon():
-    """Window icon of the product: three polyhedral cells."""
+    """polyMesher logosu: MiHAD logosu + yeşil ağ rozeti (resources/polymesher_<boyut>.png)."""
     ic = QtGui.QIcon()
+    for s in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        f = os.path.join(_RES, "polymesher_%d.png" % s)
+        if os.path.isfile(f):
+            ic.addFile(f, QtCore.QSize(s, s))
+    if not ic.isNull():
+        return ic
     for s in (16, 24, 32, 48, 64):
         ic.addPixmap(pixmap("task_volume", s, 1.0))
     return ic

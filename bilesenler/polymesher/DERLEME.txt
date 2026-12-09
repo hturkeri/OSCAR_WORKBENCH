@@ -7,6 +7,12 @@ Windows'ta MSYS2/MinGW-w64 ile:
   g++ -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>\include gmsh-4.15.dll -static
 
 -fopenmp olmadan da derlenir (tek cekirdek, ayni sonuc). gmsh.h surumu DLL ile ayni olmali (4.15.2).
+
+Istege bagli: bellek ayirici (mimalloc). VARSAYILAN DEGISMEDI; yalniz denemek isteyenler icin. Linux'ta kaynak koda dokunmadan
+  LD_PRELOAD=/yol/libmimalloc.so ./pm_new vaka.cfg   (mimalloc'u GitHub kaynagindan cmake ile derleyin).
+  Olcum (kutu_300k, 2 is parcacigi, yuklu 2 cekirdekli makine, bkz. docs/v33/DEGISIKLIK_misc.md): kullanici CPU suresi ~%7 az, tepe RSS +%2..9,
+  cikti bayt bayt ayni; duvar suresi gurultu icinde. Windows icin bu tur kanitlanmadi: MinGW'de mimalloc'u statik baglayip
+  (mimalloc-override, -static) calisma zamaninda dogrulamadan varsayilan yapmayin.
 -march=native / AVX2 / FMA eklenirse -ffp-contract=off da ekleyin (is parcacigi sayisindan bagimsiz ayni sonuc icin).
 
 cfg anahtarlari (hepsi istege bagli):
@@ -20,7 +26,8 @@ cfg anahtarlari (hepsi istege bagli):
                                    korunur, sutunun buyume orani 1'e kadar dusurulur, yine sigmazsa ust katmanlar
                                    duser; katman h1'den incelmez. on: ust katmanlar tek carpanla sikistirilir (h1'den
                                    ince olabilir, son optimizasyonda 1. seviye noktalari dondurulur)
-  layerBlendSlope                  duvar boyunca kalinlik degisim siniri (local 0.2, face 0.3)
+  layerBlendSlope                  duvar boyunca kalinlik degisim siniri (BL-first: 0.3, hem local hem face;
+                                   yalniz eski tet-first yolunda (layerFirst off) local 0.2, face 0.3)
   layerJunctionThinning auto|on|off [end 0.65] [passes 1] [factor 0.5] [rings 2]
                                    varsayilan auto (v31; GUI'de secenek yok). Birlesimlerde (keskin / icbukey kenar, kesisen
                                    BL cepheleri, dar yarik) yerel BL inceltme: (1) BL gecerlilik turlarinin istegin 'end' katinin
@@ -59,7 +66,7 @@ cfg anahtarlari (hepsi istege bagli):
                                    mesh valid, all quality limits met; ayrinti SURUM_NOTLARI_v31.txt.
                                    PM_BAD_DIAG=1: onarimdan sonra kalan bozuk yuzler; PM_ORDER_DIAG=1: asama basina sira ihlali.
                                    Test kancasi (yalniz PM_TEST_HOOKS=1 ile okunur): PM_AUTOBL_FORCE=2 / 3 ikinci gecisi zorlar.
-  [AUTO-SURF] (v32, anahtar yok)   CAD mikro kenarlari: REGIONS her kosuda yuzey aginda mikro kenar (|e| <= 1e-3 x minSize ya da
+  [AUTO-SURF] (v32; v33.1: surfaceCleanup) CAD mikro kenarlari: REGIONS her kosuda yuzey aginda mikro kenar (|e| <= 1e-3 x minSize ya da
                                    |e| <= 1e-2 x minSize ve 1e-3 x ucgenlerinin en uzun kenari) ve 'kanat' (bir kenarin iki ucgeninin
                                    tepeleri 1e-2 x minSize'dan yakin, arka arkaya) sayar; bulursa logda 'CAD micro features: ...'
                                    (yalniz log). Ilk gecis (yerel onarimdan sonra) basarisizsa ve mikro kenar / kanat varsa ag bir kez
@@ -70,15 +77,56 @@ cfg anahtarlari (hepsi istege bagli):
                                    Logda '[AUTO-SURF] ...', '[AUTO-SURF] ozet ...'; kayitta 'yuzey_mikro'. Kullanicinin SSAM-Gen5
                                    cfg'si: basarisiz:CHECK (93.3 derece, 26 ters piramit) -> mesh valid (69.18); SURUM_NOTLARI_v32.txt.
                                    Test kancasi (yalniz PM_TEST_HOOKS=1 ile): PM_AUTOSURF_FORCE=1 temiz gecisi kotu sayar.
+                                   v33.1 kapak ucgeni: bir CAD egrisi cizgi elemani (a,b) uzerindeki (iki yani ayri yuz ya da ayni
+                                   yuz = dikis) ucgen; tepesi c yuz dugumu ve c'nin EGRIYE uzakligi (Gmsh getClosestPoint)
+                                   <= min(1e-2 x minSize, 1e-3 x |ab|) (kirise uzaklik yalniz on eleme: <= 0.05 |ab|; eski
+                                   0.02 |ab| kiris kurali egri sarkmasini olcuyordu, faceSize 8'de kapagi kaciriyordu).
+                                   Onarim: egri noktasi ab'nin [0.1, 0.9] araliginda -> kenar bolme (c egriye izdusurulur, karsi
+                                   ucgen ikiye bolunur); uca yakin ya da egri / karsi yuz periyodik -> c yakin uca cokertilir (egri
+                                   agi degismez); kapagin kendi yuzu periyodik -> onarilmaz, raporlanir. Cift kapak (ayni egri
+                                   kenarinin iki yaninda): kanat cokertmesi yerine bolme, ikinci tepe sonraki turda yeni egri
+                                   dugumune birlesir. Bir sey degistikce en cok 3 tur. Log '[AUTO-SURF] cap triangles: N split,
+                                   M collapsed ...'; kayitta yuzey_mikro.kapak_ucgeni / bolunen_kapak / cokertilen_kapak /
+                                   kalan_kapak. Degismez: 'duvara dik ucgen' (en buyuk aci > 150 derece, normali tum
+                                   komsularindan > 60 derece sapan) temizlikten sonra 0 olmali; kalirsa
+                                   '[SURF] WARNING N standing triangle(s) left at ...', kayitta yuzey_mikro.dik_ucgen_kalan.
+                                   BL sutunu boyle bir ucgenin dugumunde invalid-prism ile biterse '[BL] note: ...' (yalniz tani).
+  surfaceCleanup first|onFail|off  varsayilan first (v33.1). first: mikro kenar / kanat / kapak temizligi REGIONS'ta ilk
+                                   geciste, katmanli (BL-first, legacy) ve katmansiz her kosuda; 'kotuyse ham yuzeye don'
+                                   yargisi yok, temiz gecis basarisizsa akis dogrudan [AUTO-BL]'ye gecer. Log '[AUTO-SURF]
+                                   surface cleanup at the first pass (...)'; kayitta yuzey_mikro.mod=first, tur. onFail: v33
+                                   akisi (yalniz BL-first, yalniz basarisiz gecisten sonra, puan yargisi; kapak tespiti v33.1);
+                                   kapaksiz yuzeylerde v33 ile bayt bayt ayni. off: hic. Mikro ozelliksiz yuzeyde (census bos)
+                                   uc mod da ayni cikti (sinif A); mikro ozellikli yuzeyde first ciktiyi degistirir (sinif B).
+                                   Test kancasi (yalniz PM_TEST_HOOKS=1 ve onFail ile): PM_AUTOSURF_START=1 temizligi ilk
+                                   gecisten baslatir.
   Tekrarli noktali yuz (v31)       kisa kenar / kucuk yuz cokertmesi ve BL birlesimi a-b-a sivri uclarini siler (onceden yalniz
                                    ardisik tekrarlar siliniyordu; CRM'de 'a b c b' yuzleri); CHECK tekrarli noktali yuzu sayar
                                    ([TOPOCHECK] tekrarli_nokta_yuz=N), N > 0 ise ag gecersiz.
+  CHECK kurallari (v33.1)          4'ten az yuzlu hucre ([CHECK] yuz_az_hucre=N; Quality.nFewFaces) gecersizdir (kapali cokyuzlu degil;
+                                   iki yuzlu hucre sifir kalinlikli levhadir, hacmi 0 ya da yuvarlama artigi). Topoloji hatalari
+                                   ([TOPOCHECK]: cift yuz, manifold disi / ters yonlu sinir kenari, tekrarli nokta) ve 4'ten az
+                                   yuzlu hucreler AUTO-SURF / AUTO-BL / JT puanina girer (1000 x ...): onceden TOPOCHECK puandan
+                                   sonra calistigindan tek kusuru cift yuz olan ag puan 0 alir, onarim tetiklenmezdi. Gecerli
+                                   aglarda puan ve log ayni. Goreli hacim ([CHECK] hacim_goreli_min, hacim_alan_orani_min)
+                                   YALNIZ RAPOR (esik yok: gecerli BL hucreleri 1e-4..1e-9'a iner); yalniz gecersiz agda ya da
+                                   'diagnostics full'da yazilir. Gmsh "N elements remain invalid in surface S" uyarisi yakalanir
+                                   ([SURFACE] gmsh_gecersiz_eleman yuz=S adet=N gecis=P; kayit: gmsh_gecersiz_eleman); yalniz tani.
+                                   Kayit: kalite_ek {yuz_az_hucre, topoloji_kusuru, hacim_goreli_*} yalniz deger varken.
+                                   Test kancasi: PM_TEST_HOOKS=1 PM_TOPO_FORCE=n puana n topoloji kusuru ekler.
   faceTetPolish on|off             varsayilan on; off: parcacik takibi yoksa sure kazandirir
   faceTetGate tolerant|strict|repair   varsayilan tolerant (v28). strict (v29): hacim gecisi iyilestirmesi (POLYQUALITY)
                                    kotu ayrisim tetli (face-tet) yeni yuz uretmez (pah setinde 13/0/9 -> 0/0/0; swirler'de hacim
                                    orani azami 53 -> 108, varsayilan degil). repair: sonra yerel face-tet gecisi bir kez daha
-  featureEdges cap|wall|union      varsayilan cap. union (v29): kapak karari + duvarda keskin her kenar (kucuk pah / yakin iki
-                                   keskin kenar: kapak yuvarlaninca kenar kaybolmaz); kutu/swirler'de cap ile bayt bayt ayni
+  featureEdges cap|wall|union      varsayilan union (v29'dan beri). union: kapak karari + duvarda keskin her kenar (kucuk pah / yakin iki
+                                   keskin kenar: kapak yuvarlaninca kenar kaybolmaz); kutu/swirler'de cap ile bayt bayt ayni.
+                                   cap (v28 varsayilani): yalniz kaldirilmis kapak karari; wall: yalniz ilk duvar yuzeyi karari
+  cadFeatures on|off               varsayilan on (v33.2): iki ucgenin CAD yuzu farkliysa kenar ozellik kenaridir (aci esigi yok,
+                                   tegetli dikisler dahil; tek yuzun kendi dikisi degil), duvar cokgeni CAD yuz sinirini asmaz.
+                                   Ic igne korumasi (yukseklik/kenar < 0.25, sabit): cok dar yuz uclarinda kenar yalnizca CAD
+                                   sebebiyle ozellik olmaz. Maliyet: duvar cokgeni ~+%3-6, toplam hucre ~+%2-3, kalite ayni.
+                                   off = v33.1 davranisi (bayt bayt ayni). featureEdges cap|wall|union'in uc modunda ve
+                                   katmansiz / legacy yolda gecerli. Yeni gunluk satiri [FEAT] cad_siniri yalniz olay varken.
   cadFastParam off|on              varsayilan off. on (v30.1): yuzey boyut alani egrilik icin ic dugumlerin (u,v)'sini
                                    Gmsh'ten alir, CAD'e yeniden yansitmaz. Agir B-spline modellerde yuzey asamasi
                                    cok kisalir (CRM: 83 s -> 38 s; 20 mm'de 40+ dk -> 8 dk). Ag cok az farkli olabilir.
@@ -130,3 +178,7 @@ Eski surumler: yedek_v4 (ilk hal), yedek_v5, yedek_v6, yedek_v7, yedek_v8, yedek
 
 OpenFOAM notu: periyodik (cyclic) aglarda noktalari yeniden yazan araclar (renumberMesh, transformPoints, decomposePar...)
 icin system/controlDict icine writePrecision 12 veya ustu yazin; varsayilan 6 hane cyclic eslesmesini bozar.
+
+HXT ilklenmemis bellek (v33.1, WP8; yalniz Linux/glibc): Gmsh 4.15 HXT tet iyilestiricisi bir kayit alanini ilklemeden okur; ASLR'ye bagli
+  ara sira 1 tet farki verir. generate(3) suresince mallopt(M_PERTURB, 1) bu belirsizligi giderir (PM_HEAPFILL=0 kapatir). Windows'ta
+  yok: kalici cozum Gmsh DLL yamasi. tetThreads > 1 baska bir HXT belirsizligine sahiptir (cozulmedi). Ayrinti docs/tet_asamasi.md §8.

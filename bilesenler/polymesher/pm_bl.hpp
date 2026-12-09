@@ -22,6 +22,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <tuple>
 #include <string>
 
 namespace bl
@@ -314,6 +315,10 @@ struct SurfaceCheck
 {
     long nNodes = 0, nTris = 0, nEdges = 0;
     long nFreeEdges = 0, nNonManifoldEdges = 0, nDuplicateTris = 0, nDegenerateTris = 0, nCoincidentNodes = 0;
+    // (v33.2) of nCoincidentNodes: the pairs joined by a mesh edge, i.e. mesh edges not longer than mergeTol (CAD micro
+    // edges: the micro cleanup / degenerate repair collapses them).  Only the other pairs (coincident nodes NOT joined by
+    // an edge: two sheets touching, a seam that was not merged) are a topology defect.
+    long nCoincidentLinked = 0;
     long nFlipped = 0;      // triangles whose orientation was reversed to make the surface consistently oriented
     int nShells = 0;        // connected closed components
     int nInnerShells = 0;   // components that bound a hole inside the fluid
@@ -327,7 +332,27 @@ struct SurfaceCheck
         return closed && orientable && nNonManifoldEdges == 0 && nDuplicateTris == 0 && nDegenerateTris == 0 && nCoincidentNodes == 0 &&
                volume > 0;
     }
+    // (v33.2) a closed, oriented 2-manifold whose only possible findings are of the micro scale (degenerate triangles,
+    // coincident nodes joined by a mesh edge): the gate of the micro cleanup and of the degenerate repair; the surface
+    // they return must pass ok().  Free / non-manifold edges, duplicate triangles, coincident nodes that are not joined
+    // by an edge, an orientation conflict or a non-positive volume stop as before.
+    bool topologyOk() const
+    {
+        return closed && orientable && nNonManifoldEdges == 0 && nDuplicateTris == 0 && nCoincidentNodes - nCoincidentLinked == 0 && volume > 0;
+    }
 };
+// (v33.2) length tolerance of the surface checks (coincident nodes, degenerate triangles; geometry units): 1e-9 of the
+// bounding-box diagonal (the round-off / CAD noise floor), but never above 1e-4 x minSize = 0.1 x the micro-edge limit
+// (1e-3 x minSize).  Without the cap the tolerance grew with the far field alone: a 25 m box around a 6 m aircraft
+// (diagonal 86.6 m) turned its 5.6e-5 mm CAD micro edges into "coincident nodes".  With the cap every edge the checks
+// can flag is a micro edge the cleanup collapses, whatever the size of the far field.  Below diagonal / minSize = 1e5
+// (every model meshed so far) the value is the v33.1 one.
+inline double surfaceMergeTol(double diag, double minSize)
+{
+    const double t = 1e-9 * diag;
+    return minSize > 0 ? std::min(t, 1e-4 * minSize) : t;
+}
+inline bool surfaceMergeTolCapped(double diag, double minSize) { return minSize > 0 && 1e-4 * minSize < 1e-9 * diag; }
 inline uint64_t ekey(int a, int b) { return a < b ? (uint64_t(a) << 32) | uint32_t(b) : (uint64_t(b) << 32) | uint32_t(a); }
 
 // Checks the triangulation and orients every triangle counter-clockwise seen from outside the fluid (region
@@ -365,6 +390,7 @@ inline SurfaceCheck checkSurface(Surface& s, double mergeTol, int nThreads = 1)
         for (size_t i = 1; i < st.size(); ++i) c.nDuplicateTris += st[i] == st[i - 1];
     }
     blProf().lap("REGIONS: chk duplicate (sort)");
+    std::vector<uint64_t> coPairs; // the coincident pairs (edge keys; classified once the edges are sorted)
     // coincident nodes (distinct ids closer than the tolerance): reported, never merged here.  Sorted sweep along an
     // oblique unit direction u: every unordered pair with |a - b| <= tol is counted once (|u.(a - b)| <= |a - b|), and
     // planar faces do not put thousands of nodes into one sweep window as a sweep along x did on faces normal to x
@@ -381,7 +407,12 @@ inline SurfaceCheck checkSurface(Surface& s, double mergeTol, int nThreads = 1)
 #pragma omp parallel for num_threads(parThreads(nThreads, nO, 20000)) schedule(static, 4096) reduction(+ : nCo)
         for (int64_t i = 0; i < nO; ++i)
             for (int64_t j = i + 1; j < nO && ord[size_t(j)].first - ord[size_t(i)].first <= 2 * mergeTol; ++j)
-                if (norm(s.x[ord[size_t(j)].second] - s.x[ord[size_t(i)].second]) <= mergeTol) nCo++;
+                if (norm(s.x[ord[size_t(j)].second] - s.x[ord[size_t(i)].second]) <= mergeTol)
+                {
+                    nCo++;
+#pragma omp critical(pm_chk_coincident)
+                    coPairs.push_back(ekey(ord[size_t(i)].second, ord[size_t(j)].second));
+                }
         c.nCoincidentNodes = long(nCo);
     }
     blProf().lap("REGIONS: chk coincident (sort)");
@@ -392,6 +423,12 @@ inline SurfaceCheck checkSurface(Surface& s, double mergeTol, int nThreads = 1)
         for (int e = 0; e < 3; ++e) et.push_back({ekey(s.tri[t][e], s.tri[t][(e + 1) % 3]), t});
     sortPar(et, nThreads); // (edge, triangle) unique: a triangle with a repeated node gives identical elements
     blProf().lap("REGIONS: chk edge sort");
+    // (v33.2) coincident pairs joined by a mesh edge (micro edges); a count: independent of the order of coPairs
+    for (uint64_t k : coPairs)
+    {
+        auto it = std::lower_bound(et.begin(), et.end(), std::pair<uint64_t, int>{k, std::numeric_limits<int>::min()});
+        if (it != et.end() && it->first == k) c.nCoincidentLinked++;
+    }
     std::vector<std::array<int, 3>> nb(nT, {-1, -1, -1}); // neighbour across edge e (manifold edges only)
     for (size_t i = 0; i < et.size();)
     {
@@ -519,7 +556,404 @@ struct DegenerateRepair
     std::vector<V3> where;                  // position of every collapse (kept node)
     Surface out;                            // the repaired surface: same node indices (removed nodes unused)
     std::vector<CurveEdge> outCurves;       // the curve edges of the repaired surface
+    // micro-feature cleanup only (MicroOptions given; all zero otherwise)
+    long nMicro = 0, nFin = 0;              // collapses of micro edges / of fin nodes
+    long nVertexMerges = 0;                 // of them: CAD vertex merged into a CAD vertex (a micro CAD curve vanished)
+    long nMicroLeft = 0, nFinLeft = 0;      // micro edges / fins that no admissible collapse removed (reported only)
+    std::string leftWhy;                    // the reason for the first one left
+    // (v33.1) the displacements apart: a micro-edge collapse moves the geometry by at most the micro edge; a fin node /
+    // cap apex is a node inside its CAD face that moves to an end of an edge of its own face (no CAD deviation)
+    double maxMicroMove = 0, maxFinMove = 0, maxCapMove = 0;
+    long nCapCollapse = 0, nCapCollapseLeft = 0; // MicroOptions::capCollapses done / refused
+    std::string capLeftWhy;                      // the reason for the first refused one
 };
+
+// ---------------------------------------------------------------- CAD micro features (v32, [AUTO-SURF])
+// A CAD model can carry vertices 1e-4 .. 1e-3 mm apart (sliver curves where faces of an assembled model meet). The
+// surface mesh keeps them as micro edges with needle triangles millimetres long, and where the needles end on a
+// curve arc the two face nodes beside the chord can form a "fin": two triangles back to back, a slit a micro length
+// wide standing on the wall. The BL and the dual build cells of 1e-10 mm3 on them, which no point relocation can
+// repair (their wall points are fixed). Detection is read-only; the cleanup is only used after a pass failed.
+//   micro edge: |e| <= maxLen  or  (|e| <= maxLenR and |e| <= 1e-3 x the longest edge of the triangles on e)
+//   fin:        mesh edge (a, c) whose two triangles have apexes p != q, |p - q| <= maxLenR, p and q not joined by
+//               an edge, and unit normals back to back (dot < -0.5)
+struct MicroOptions
+{
+    double maxLen = 0, maxLenR = 0; // absolute limit (1e-3 x minSize), cap of the relative rule (1e-2 x minSize)
+    // (v33.1) caps (findCaps) inside the micro cleanup: a fin whose two apexes are the apexes of a double cap (two caps
+    // back to back on one curve edge) is left to the cap split instead of the fin collapse (which moves the face nodes
+    // by half a segment).  The apex nodes are used, not the curve edge: a micro-edge collapse at its end renames the
+    // edge before the fins are looked at.  capCollapses: face node b -> end node a of the caps that are not split (apex
+    // near an end of the curve edge, or a periodic curve / face across); done after the fins.
+    std::vector<int> capApexes;                  // sorted apex nodes (c, and d of a double cap)
+    std::vector<std::pair<int, int>> capCollapses; // (b, a)
+};
+struct MicroScan
+{
+    long nEdges = 0, nNeedles = 0, nFins = 0; // micro edges, triangles with a micro edge, fins
+    long nCaps = 0;                          // cap triangles (findCaps, v33.1; a double cap counts twice)
+    double shortest = 0, longestMicro = 0;   // shortest mesh edge; longest micro edge
+    std::vector<V3> sites;                   // one point per cluster of micro edges / fins / caps (at most 16)
+    bool any() const { return nEdges + nFins + nCaps > 0; }
+};
+inline bool microEdge(double len, double longestAround, const MicroOptions& o)
+{
+    return len <= o.maxLen || (len <= o.maxLenR && len <= 1e-3 * longestAround);
+}
+// mesh edges with their triangles (alive ones only when 'alive' is given), sorted by edge key (then triangle)
+struct EdgeTris
+{
+    std::vector<std::pair<uint64_t, int>> v; // (edge key, triangle)
+    bool has(uint64_t k) const
+    {
+        auto it = std::lower_bound(v.begin(), v.end(), std::make_pair(k, std::numeric_limits<int>::min()));
+        return it != v.end() && it->first == k;
+    }
+    template <class F> void forEach(F f) const // f(key, triangles of the edge)
+    {
+        std::vector<int> tl;
+        for (size_t i = 0; i < v.size();)
+        {
+            size_t j = i;
+            tl.clear();
+            while (j < v.size() && v[j].first == v[i].first) tl.push_back(v[j++].second);
+            f(v[i].first, tl);
+            i = j;
+        }
+    }
+};
+inline EdgeTris surfaceEdgeTris(const Surface& s, const std::vector<char>* alive = nullptr)
+{
+    EdgeTris e;
+    e.v.reserve(3 * s.tri.size());
+    for (int t = 0; t < int(s.tri.size()); ++t)
+    {
+        if (alive && !(*alive)[size_t(t)]) continue;
+        const auto& q = s.tri[size_t(t)];
+        for (int k = 0; k < 3; ++k) e.v.push_back({ekey(q[k], q[(k + 1) % 3]), t});
+    }
+    std::sort(e.v.begin(), e.v.end());
+    return e;
+}
+inline double triLongestEdge(const Surface& s, int t)
+{
+    const auto& q = s.tri[size_t(t)];
+    return std::max({norm(s.x[q[1]] - s.x[q[0]]), norm(s.x[q[2]] - s.x[q[1]]), norm(s.x[q[0]] - s.x[q[2]])});
+}
+struct FinPair
+{
+    int p = -1, q = -1, a = -1, c = -1; // the two apexes, the base edge
+};
+inline std::vector<FinPair> findFins(const Surface& s, const EdgeTris& et, const MicroOptions& o)
+{
+    std::vector<FinPair> r;
+    et.forEach([&](uint64_t k, const std::vector<int>& tl) {
+        if (tl.size() != 2) return;
+        const int a = int(k >> 32), c = int(k & 0xffffffffu);
+        int ap[2] = {-1, -1};
+        for (int i = 0; i < 2; ++i)
+            for (int w : s.tri[size_t(tl[size_t(i)])])
+                if (w != a && w != c) ap[i] = w;
+        if (ap[0] < 0 || ap[1] < 0 || ap[0] == ap[1]) return;
+        if (norm(s.x[ap[0]] - s.x[ap[1]]) > o.maxLenR) return;
+        if (et.has(ekey(ap[0], ap[1]))) return;
+        auto un = [&](int t) {
+            const auto& q = s.tri[size_t(t)];
+            const V3 n = cross(s.x[q[1]] - s.x[q[0]], s.x[q[2]] - s.x[q[0]]);
+            const double l = norm(n);
+            return l > 0 ? (1.0 / l) * n : V3{};
+        };
+        if (dot(un(tl[0]), un(tl[1])) >= -0.5) return;
+        r.push_back({std::min(ap[0], ap[1]), std::max(ap[0], ap[1]), a, c});
+    });
+    std::sort(r.begin(), r.end(), [](const FinPair& x, const FinPair& y) { return std::tie(x.p, x.q, x.a, x.c) < std::tie(y.p, y.q, y.a, y.c); });
+    return r;
+}
+// cap (v33.1, [AUTO-SURF]): triangle (a, b, c) on a mesh edge (a, b) of a CAD curve (a line element; the two triangles
+// on it may belong to two CAD faces or, on a seam, to the same one) whose apex c is a node inside a CAD face lying on
+// the curve: its distance from the CURVE (not from the chord) is at most min(maxDist, relDist x |ab|).  Gmsh puts such a
+// face node next to a long curve segment where a CAD micro edge ends (SSAM-Gen5, faceSize 3: 0.26 um from a 2.93 mm
+// segment of a section seam).  The triangle then stands across the wall (normal ~90 deg from the CAD normal, all three
+// edges sharp): the BL columns of its nodes end (invalid prism), the dual splits the cell of c at the reflex edges and
+// keeps a sliver cell of 1e-10 .. -1e-6 mm3 on the cap that no point relocation can repair (wall points fixed).
+// The distance from the chord is only a cheap pre-filter (<= preRelHeight x |ab|, above the sag of any chord that
+// curvatureAngle allows): on a curved curve it is the sag of the chord, |ab| / (8 R), and a fixed chord rule misses caps
+// on long segments (faceSize 8: 0.0207 > 0.02).  Both tolerances are lengths of the model (minSize) or relative to the
+// local segment: independent of the unit and of the scale.
+//   repair: split   - the curve point is in [splitLo, 1 - splitLo] of ab: c moves onto the curve, (a, b) is split at
+//                     c (applyCapSplits / applyCapSplitToGmsh);
+//           collapse- the curve point is near an end (or the curve / the face across is periodic: the split would
+//                     change their mesh): c merges into the nearer end (a face-node collapse inside c's own face, the
+//                     curve mesh is not touched);
+//           report  - c's own face is periodic (WP6): left, reported.
+// A double cap (the triangle across (a, b) is a cap too, apex d on the other side): c is split first; d then lies at
+// the new curve node c and leaves as a micro edge / near-end cap in the next round (both apexes end in one curve node).
+using CurveClosest = std::function<bool(int curve, const V3& x, V3& onCurve, double& param)>; // closest point of a curve
+struct CapOptions
+{
+    double maxDist = 0;          // absolute limit of the apex's distance from the curve (1e-2 x minSize); <= 0: none
+    double relDist = 1e-3;       // ... and relative to the curve edge: <= relDist x |ab|
+    double preRelHeight = 0.05;  // pre-filter: distance from the chord <= preRelHeight x |ab|
+    double splitLo = 0.1;        // split when the curve point is in [splitLo, 1 - splitLo] of ab
+    CurveClosest closest;        // empty: the chord stands in for the curve (straight curves, tests)
+    std::set<int> periodicCurves, periodicFaces; // CAD entities with a periodic mesh (master or slave)
+};
+enum class CapAction
+{
+    Split,
+    Collapse,
+    Report
+};
+struct CapTri
+{
+    int t = -1, tOpp = -1;              // the cap, the triangle across its curve edge
+    int a = -1, b = -1, c = -1, d = -1; // curve edge (a, b), apex c (face node), apex d of tOpp
+    int curve = -1;                     // CAD curve of (a, b)
+    double dist = 0, u = 0;             // distance of c from the curve; position of the curve point along ab (0 at a)
+    V3 onCurve{};                       // the curve point closest to c
+    double param = 0;                   // its curve parameter
+    bool doubleCap = false;             // the triangle across is a cap too (apex d)
+    CapAction action = CapAction::Split;
+    int keep = -1;                      // Collapse: the end node c merges into
+    std::string why;                    // Report: the reason
+};
+// curve edges as (edge key, curve) sorted by key; an edge listed by two curves is dropped (-1)
+inline std::vector<std::pair<uint64_t, int>> curveEdgeKeys(const std::vector<CurveEdge>& curves)
+{
+    std::vector<std::pair<uint64_t, int>> k;
+    k.reserve(curves.size());
+    for (auto& ce : curves) k.push_back({ekey(ce.a, ce.b), ce.curve});
+    std::sort(k.begin(), k.end());
+    std::vector<std::pair<uint64_t, int>> r;
+    for (size_t i = 0; i < k.size();)
+    {
+        size_t j = i;
+        bool same = true;
+        while (j < k.size() && k[j].first == k[i].first) same = same && k[j].second == k[i].second, ++j;
+        r.push_back({k[i].first, same ? k[i].second : -1});
+        i = j;
+    }
+    return r;
+}
+// is apex x of a triangle on the curve edge (a, b) of 'curve' a cap apex: the curve point (onCurve, param), the distance
+// and the position u along ab when it is
+inline bool capApex(const Surface& s, int a, int b, int x, int curve, const CapOptions& o, V3& P, double& par, double& dist, double& u)
+{
+    const V3 ab = s.x[b] - s.x[a], ac = s.x[x] - s.x[a];
+    const double L2 = dot(ab, ab);
+    if (!(L2 > 0)) return false;
+    const double uc = dot(ac, ab) / L2;
+    if (uc < 0 || uc > 1) return false;
+    const double L = std::sqrt(L2);
+    if (norm(ac - uc * ab) > o.preRelHeight * L) return false;
+    if (o.closest)
+    {
+        if (!o.closest(curve, s.x[x], P, par)) return false;
+    }
+    else P = s.x[a] + uc * ab, par = uc;
+    dist = norm(P - s.x[x]);
+    const double lim = o.maxDist > 0 ? std::min(o.maxDist, o.relDist * L) : o.relDist * L;
+    if (!(dist <= lim)) return false;
+    u = dot(P - s.x[a], ab) / L2;
+    return true;
+}
+// every cap of the surface, in triangle order (deterministic); a triangle / apex is listed once
+inline std::vector<CapTri> findCaps(const Surface& s, const EdgeTris& et, const std::vector<CurveEdge>& curves, const CapOptions& o)
+{
+    std::vector<CapTri> r;
+    const auto ck = curveEdgeKeys(curves);
+    auto curveOf = [&](uint64_t key) {
+        auto it = std::lower_bound(ck.begin(), ck.end(), std::make_pair(key, std::numeric_limits<int>::min()));
+        return it != ck.end() && it->first == key ? it->second : -1;
+    };
+    std::set<int> usedT, usedC;
+    for (int t = 0; t < int(s.tri.size()); ++t)
+    {
+        const auto& q = s.tri[size_t(t)];
+        for (int k = 0; k < 3; ++k)
+        {
+            const int a = q[k], b = q[(k + 1) % 3], c = q[(k + 2) % 3];
+            if (s.nodeDim[size_t(c)] != 2) continue;
+            const uint64_t key = ekey(a, b);
+            const int curve = curveOf(key);
+            if (curve < 0) continue;
+            CapTri cp;
+            if (!capApex(s, a, b, c, curve, o, cp.onCurve, cp.param, cp.dist, cp.u)) continue;
+            auto it = std::lower_bound(et.v.begin(), et.v.end(), std::make_pair(key, std::numeric_limits<int>::min()));
+            int other = -1, n = 0;
+            for (; it != et.v.end() && it->first == key; ++it, ++n)
+                if (it->second != t) other = it->second;
+            if (n != 2 || other < 0) continue;
+            int d = -1;
+            for (int w : s.tri[size_t(other)])
+                if (w != a && w != b) d = w;
+            if (d < 0 || d == c) continue;
+            if (usedT.count(t) || usedT.count(other) || usedC.count(c)) continue;
+            usedT.insert(t), usedT.insert(other), usedC.insert(c);
+            cp.t = t, cp.tOpp = other, cp.a = a, cp.b = b, cp.c = c, cp.d = d, cp.curve = curve;
+            if (s.nodeDim[size_t(d)] == 2)
+            {
+                V3 P2;
+                double p2, d2, u2;
+                cp.doubleCap = capApex(s, a, b, d, curve, o, P2, p2, d2, u2);
+                if (cp.doubleCap) usedC.insert(d);
+            }
+            const bool inside = cp.u >= o.splitLo && cp.u <= 1 - o.splitLo;
+            if (o.periodicFaces.count(s.triFace[size_t(t)]))
+                cp.action = CapAction::Report, cp.why = "the cap's CAD face " + std::to_string(s.triFace[size_t(t)]) + " is periodic";
+            else if (!inside || o.periodicCurves.count(curve) || o.periodicFaces.count(s.triFace[size_t(other)]) || et.has(ekey(c, d)))
+                cp.action = CapAction::Collapse, cp.keep = cp.u < 0.5 ? a : b;
+            else cp.action = CapAction::Split;
+            r.push_back(cp);
+        }
+    }
+    return r;
+}
+inline std::vector<int> capApexNodes(const std::vector<CapTri>& caps)
+{
+    std::vector<int> k;
+    for (auto& cp : caps)
+    {
+        k.push_back(cp.c);
+        if (cp.doubleCap) k.push_back(cp.d);
+    }
+    std::sort(k.begin(), k.end());
+    k.erase(std::unique(k.begin(), k.end()), k.end());
+    return k;
+}
+inline bool finOfCaps(const FinPair& f, const std::vector<int>& apexes) // both apexes of the fin are cap apexes: a double cap
+{
+    return std::binary_search(apexes.begin(), apexes.end(), f.p) && std::binary_search(apexes.begin(), apexes.end(), f.q);
+}
+// standing triangle (v33.1 invariant of the surface cleanup): a triangle whose largest angle exceeds maxAngleDeg and
+// whose unit normal deviates by more than minDevDeg from the normals of all its edge neighbours.  Caps and needles on
+// micro edges stand across the wall (80 .. 92 deg from every neighbour); flat slivers inside a face (0 .. 3 deg) and
+// triangles at a sharp edge (flat with at least one neighbour) do not count.  Read-only, O(triangles).
+inline long countStandingTriangles(const Surface& s, const EdgeTris& et, std::vector<V3>* where = nullptr, std::vector<int>* nodes = nullptr,
+                                   double maxAngleDeg = 150, double minDevDeg = 60)
+{
+    const double cosA = std::cos(maxAngleDeg * 3.14159265358979323846 / 180), cosD = std::cos(minDevDeg * 3.14159265358979323846 / 180);
+    auto un = [&](int t) {
+        const auto& q = s.tri[size_t(t)];
+        const V3 n = cross(s.x[q[1]] - s.x[q[0]], s.x[q[2]] - s.x[q[0]]);
+        const double l = norm(n);
+        return l > 0 ? (1.0 / l) * n : V3{};
+    };
+    long n = 0;
+    for (int t = 0; t < int(s.tri.size()); ++t)
+    {
+        const auto& q = s.tri[size_t(t)];
+        double cmin = 1;
+        for (int k = 0; k < 3; ++k)
+        {
+            const V3 e1 = s.x[q[(k + 1) % 3]] - s.x[q[k]], e2 = s.x[q[(k + 2) % 3]] - s.x[q[k]];
+            const double l = norm(e1) * norm(e2);
+            if (l > 0) cmin = std::min(cmin, dot(e1, e2) / l);
+        }
+        if (!(cmin < cosA)) continue;
+        const V3 nt = un(t);
+        bool standing = true;
+        for (int k = 0; k < 3 && standing; ++k)
+        {
+            const uint64_t key = ekey(q[k], q[(k + 1) % 3]);
+            auto it = std::lower_bound(et.v.begin(), et.v.end(), std::make_pair(key, std::numeric_limits<int>::min()));
+            for (; it != et.v.end() && it->first == key; ++it)
+                if (it->second != t && dot(nt, un(it->second)) >= cosD) standing = false;
+        }
+        if (!standing) continue;
+        ++n;
+        if (where && where->size() < 16) where->push_back((1.0 / 3) * (s.x[q[0]] + s.x[q[1]] + s.x[q[2]]));
+        if (nodes) nodes->insert(nodes->end(), q.begin(), q.end());
+    }
+    return n;
+}
+// the edge split of every cap on the surface: c moves to pos[i] (on the curve), the cap is removed, the triangle across
+// (p, q, d) (p -> q its own orientation of the curve edge) becomes (p, c, d) + (c, q, d); the curve edge (a, b) becomes
+// (a, c) + (c, b); c is classified on the curve. The new triangles are appended in the order of the caps.
+inline void applyCapSplits(Surface& s, std::vector<CurveEdge>& curves, const std::vector<CapTri>& caps, const std::vector<V3>& pos,
+                           const std::vector<int>& curveTag)
+{
+    std::vector<char> dead(s.tri.size(), 0);
+    for (size_t i = 0; i < caps.size(); ++i)
+    {
+        const CapTri& cp = caps[i];
+        dead[size_t(cp.t)] = 1;
+        auto q = s.tri[size_t(cp.tOpp)];
+        while (q[2] != cp.d) q = {q[2], q[0], q[1]}; // (p, q, d)
+        const int p0 = q[0], q0 = q[1];
+        s.tri[size_t(cp.tOpp)] = {p0, cp.c, cp.d};
+        s.tri.push_back({cp.c, q0, cp.d});
+        s.triFace.push_back(s.triFace[size_t(cp.tOpp)]);
+        if (s.triPatch.size() + 1 == s.tri.size()) s.triPatch.push_back(s.triPatch[size_t(cp.tOpp)]);
+        if (s.triBL.size() + 1 == s.tri.size()) s.triBL.push_back(s.triBL[size_t(cp.tOpp)]);
+        dead.push_back(0);
+        s.x[size_t(cp.c)] = pos[i];
+        s.nodeDim[size_t(cp.c)] = 1, s.nodeTag[size_t(cp.c)] = curveTag[i];
+        for (auto& ce : curves)
+            if (ekey(ce.a, ce.b) == ekey(cp.a, cp.b))
+            {
+                const int b0 = ce.b;
+                ce.b = cp.c;
+                curves.push_back({cp.c, b0, ce.curve});
+                break;
+            }
+    }
+    Surface o;
+    o.x = std::move(s.x), o.nodeDim = std::move(s.nodeDim), o.nodeTag = std::move(s.nodeTag);
+    for (size_t t = 0; t < s.tri.size(); ++t)
+    {
+        if (dead[t]) continue;
+        o.tri.push_back(s.tri[t]), o.triFace.push_back(s.triFace[t]);
+        if (t < s.triPatch.size()) o.triPatch.push_back(s.triPatch[t]);
+        if (t < s.triBL.size()) o.triBL.push_back(s.triBL[t]);
+    }
+    s = std::move(o);
+}
+// census of the micro features (read-only). The caps need the curve edges and the cap options (curve distance); without
+// them none are counted. A fin on the curve edge of a cap is a double cap: counted as caps, not as a fin.
+inline MicroScan scanMicroFeatures(const Surface& s, const MicroOptions& o, const std::vector<CurveEdge>* curves = nullptr,
+                                   const CapOptions* capOpt = nullptr, std::vector<CapTri>* capsOut = nullptr)
+{
+    MicroScan R;
+    const auto et = surfaceEdgeTris(s);
+    R.shortest = 1e300;
+    std::vector<int> par(s.x.size());
+    for (size_t i = 0; i < par.size(); ++i) par[i] = int(i);
+    std::function<int(int)> find = [&](int v) { return par[size_t(v)] == v ? v : par[size_t(v)] = find(par[size_t(v)]); };
+    std::vector<char> needle(s.tri.size(), 0), inSite(s.x.size(), 0);
+    et.forEach([&](uint64_t k, const std::vector<int>& tl) {
+        const int a = int(k >> 32), c = int(k & 0xffffffffu);
+        const double len = norm(s.x[a] - s.x[c]);
+        R.shortest = std::min(R.shortest, len);
+        if (len > o.maxLenR) return;
+        double lmax = 0;
+        for (int t : tl) lmax = std::max(lmax, triLongestEdge(s, t));
+        if (!microEdge(len, lmax, o)) return;
+        R.nEdges++, R.longestMicro = std::max(R.longestMicro, len);
+        for (int t : tl) needle[size_t(t)] = 1;
+        par[size_t(find(a))] = find(c), inSite[size_t(a)] = inSite[size_t(c)] = 1;
+    });
+    std::vector<CapTri> caps;
+    if (curves && capOpt) caps = findCaps(s, et, *curves, *capOpt);
+    const std::vector<int> ce = capApexNodes(caps);
+    for (auto& f : findFins(s, et, o))
+    {
+        if (finOfCaps(f, ce)) continue;
+        R.nFins++, par[size_t(find(f.p))] = find(f.q), inSite[size_t(f.p)] = inSite[size_t(f.q)] = 1;
+    }
+    for (auto& cp : caps)
+    {
+        R.nCaps += cp.doubleCap ? 2 : 1, inSite[size_t(cp.c)] = 1;
+        if (cp.doubleCap) par[size_t(find(cp.d))] = find(cp.c), inSite[size_t(cp.d)] = 1;
+    }
+    if (capsOut) *capsOut = std::move(caps);
+    for (char x : needle) R.nNeedles += x;
+    std::set<int> roots;
+    for (size_t v = 0; v < s.x.size(); ++v)
+        if (inSite[v] && roots.insert(find(int(v))).second && R.sites.size() < 16) R.sites.push_back(s.x[v]);
+    if (R.shortest > 1e299) R.shortest = 0;
+    return R;
+}
 inline bool triDegenerate(const Surface& s, const std::array<int, 3>& q, double mergeTol) // same test as checkSurface
 {
     const V3 a = s.x[q[0]], b = s.x[q[1]], d = s.x[q[2]];
@@ -528,7 +962,12 @@ inline bool triDegenerate(const Surface& s, const std::array<int, 3>& q, double 
     const bool rep = q[0] == q[1] || q[1] == q[2] || q[0] == q[2];
     return rep || !(lmax > 0) || !std::isfinite(A) || 2 * A / std::max(lmax, 1e-300) <= mergeTol;
 }
-inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::vector<CurveEdge>& curves, double mergeTol, double maxLen)
+// micro != nullptr (v32 [AUTO-SURF], only after a failed pass): before the degenerate triangles, (1) every micro edge
+// is collapsed (shortest first; a CAD vertex may then merge into a CAD vertex when the edge is the only mesh edge of
+// its CAD curve: the micro curve vanishes), (2) every fin node is collapsed into an end of the fin's base edge. All
+// other admissibility rules are those of the degenerate repair. micro == nullptr: the v31 repair, unchanged.
+inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::vector<CurveEdge>& curves, double mergeTol, double maxLen,
+                                                  const MicroOptions* micro = nullptr)
 {
     const double minNormalDot = 0.5;
     DegenerateRepair R;
@@ -563,9 +1002,18 @@ inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::v
     };
     // the collapse b -> a if it is admissible ("" ) or the reason why not
     auto admissible = [&](int b, int a) -> std::string {
-        if (m.nodeDim[b] == 0) return "both ends are CAD vertices";
         const auto ce = curveOf.find(ekey(a, b));
-        if (m.nodeDim[b] == 1)
+        if (m.nodeDim[b] == 0)
+        {
+            if (!micro) return "both ends are CAD vertices";
+            if (m.nodeDim[a] != 0) return "a CAD vertex merges only into a CAD vertex";
+            if (ce == curveOf.end()) return "no CAD curve joins the two CAD vertices";
+            const int cv = R.outCurves[size_t(ce->second)].curve;
+            int nAlive = 0;
+            for (const CurveEdge& c : R.outCurves) nAlive += c.a >= 0 && c.curve == cv;
+            if (nAlive != 1) return "the CAD curve between the two CAD vertices has other mesh edges";
+        }
+        else if (m.nodeDim[b] == 1)
         {
             if (ce == curveOf.end() || R.outCurves[size_t(ce->second)].curve != m.nodeTag[b]) return "the edge is not a mesh edge of the node's CAD curve";
             if (m.nodeDim[a] == 2 || (m.nodeDim[a] == 1 && m.nodeTag[a] != m.nodeTag[b])) return "the kept node is not on the same CAD curve";
@@ -610,7 +1058,13 @@ inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::v
             const bool deg0 = triDegenerate(m, q, mergeTol);
             for (int& v : q)
                 if (v == b) v = a;
-            if (triDegenerate(m, q, mergeTol)) return "a neighbouring triangle would become degenerate";
+            // (v33.2) a triangle that is degenerate only through an edge not longer than mergeTol (its two ends are a
+            // coincident pair joined by an edge: a micro edge still to be collapsed here, e.g. P - Q after M -> P on a
+            // micro curve P - M - Q) is a step of the cleanup, not a new defect; whatever such edge is left fails the
+            // final test below.  A surface without coincident nodes never has such an edge (collapses only move nodes
+            // onto other nodes), so for it the rule is the v33.1 one.
+            if (triDegenerate(m, q, mergeTol) && !(q[0] != q[1] && q[1] != q[2] && q[0] != q[2] && std::min({norm(m.x[q[1]] - m.x[q[0]]), norm(m.x[q[2]] - m.x[q[1]]), norm(m.x[q[0]] - m.x[q[2]])}) <= mergeTol))
+                return "a neighbouring triangle would become degenerate";
             const V3 n1 = unitNormal(q);
             if (!deg0 ? dot(n0, n1) < minNormalDot : !(dot(fan, n1) > 0)) return "a neighbouring triangle would turn by 60 degrees or more";
         }
@@ -697,9 +1151,153 @@ inline DegenerateRepair repairDegenerateTriangles(const Surface& s, const std::v
         R.maxEdge = std::max(R.maxEdge, norm(m.x[b] - m.x[a]));
         R.where.push_back(m.x[a]);
     };
+    // try b -> a, then a -> b (first the node of the higher CAD dimension, ties: the higher index); "" if collapsed
+    auto collapseEdge = [&](int p, int r) -> std::string {
+        const bool rFirst = m.nodeDim[r] != m.nodeDim[p] ? m.nodeDim[r] > m.nodeDim[p] : r > p;
+        std::string why;
+        for (int k = 0; k < 2; ++k)
+        {
+            const int b = (k == 0) == rFirst ? r : p, a = b == r ? p : r;
+            const std::string w = admissible(b, a);
+            if (w.empty())
+            {
+                if (m.nodeDim[b] == 0) R.nVertexMerges++;
+                collapse(b, a);
+                return "";
+            }
+            if (why.empty()) why = w;
+        }
+        return why;
+    };
+    auto collapseEdgeWhy = [&](int p, int r) {
+        const std::string w = admissible(p, r);
+        return w.empty() ? admissible(r, p) : w;
+    };
+    if (micro)
+    {
+        // (1) micro edges, shortest first; rounds until no admissible collapse is left (a collapse can make another
+        // one admissible); an edge whose node was removed or that no longer exists is skipped within a round
+        auto edgeAlive = [&](int a, int c) {
+            for (int t : nTris[size_t(a)])
+            {
+                const auto& q = m.tri[t];
+                if (q[0] == c || q[1] == c || q[2] == c) return true;
+            }
+            return false;
+        };
+        auto collectMicro = [&] {
+            std::vector<std::tuple<double, int, int>> cand;
+            surfaceEdgeTris(m, &alive).forEach([&](uint64_t k, const std::vector<int>& tl) {
+                const int a = int(k >> 32), c = int(k & 0xffffffffu);
+                const double len = norm(m.x[a] - m.x[c]);
+                if (len > micro->maxLenR) return;
+                double lmax = 0;
+                for (int t : tl) lmax = std::max(lmax, triLongestEdge(m, t));
+                if (microEdge(len, lmax, *micro)) cand.push_back({len, a, c});
+            });
+            std::sort(cand.begin(), cand.end());
+            return cand;
+        };
+        for (bool again = true; again;)
+        {
+            again = false;
+            for (auto& [len, a, c] : collectMicro())
+            {
+                if (!edgeAlive(a, c)) continue;
+                if (collapseEdge(a, c).empty())
+                {
+                    R.nMicro++, again = true, R.maxMicroMove = std::max(R.maxMicroMove, len);
+                    for (int t : nTris[size_t(a)].empty() ? nTris[size_t(c)] : nTris[size_t(a)]) R.faces.insert(m.triFace[t]);
+                }
+            }
+        }
+        for (auto& [len, a, c] : collectMicro())
+        {
+            R.nMicroLeft++;
+            if (R.leftWhy.empty())
+            {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "micro edge of length %.3g at (%.6g, %.6g, %.6g): ", len, m.x[a].x, m.x[a].y, m.x[a].z);
+                R.leftWhy = buf + collapseEdgeWhy(a, c);
+            }
+        }
+        // (2) fins: each apex is collapsed into the end of the base edge that leaves the better triangles
+        {
+            const auto fins = findFins(m, surfaceEdgeTris(m, &alive), *micro);
+            for (const FinPair& f : fins)
+            {
+                if (finOfCaps(f, micro->capApexes)) continue; // a double cap: split
+                for (int p : {f.p, f.q})
+                {
+                    if (nTris[size_t(p)].empty()) continue; // already removed
+                    std::vector<std::pair<double, int>> ends; // (-shape, end) best first
+                    for (int x : {f.a, f.c})
+                    {
+                        double shape = 1e300;
+                        for (int t : nTris[size_t(p)])
+                        {
+                            std::array<int, 3> q = m.tri[t];
+                            if (q[0] == x || q[1] == x || q[2] == x) continue;
+                            for (int& v : q)
+                                if (v == p) v = x;
+                            const double A2 = norm(cross(m.x[q[1]] - m.x[q[0]], m.x[q[2]] - m.x[q[0]]));
+                            const double l = std::max({norm(m.x[q[1]] - m.x[q[0]]), norm(m.x[q[2]] - m.x[q[1]]), norm(m.x[q[0]] - m.x[q[2]])});
+                            shape = std::min(shape, l > 0 ? A2 / (l * l) : 0.0);
+                        }
+                        ends.push_back({-shape, x});
+                    }
+                    std::sort(ends.begin(), ends.end());
+                    std::string why;
+                    bool done = false;
+                    for (auto& [ns, x] : ends)
+                    {
+                        const std::string w = admissible(p, x);
+                        if (w.empty())
+                        {
+                            R.maxFinMove = std::max(R.maxFinMove, norm(m.x[p] - m.x[x]));
+                            collapse(p, x), R.nFin++, done = true;
+                            for (int t : nTris[size_t(x)]) R.faces.insert(m.triFace[t]);
+                            break;
+                        }
+                        if (why.empty()) why = w;
+                    }
+                    if (!done)
+                    {
+                        R.nFinLeft++;
+                        if (R.leftWhy.empty())
+                        {
+                            char buf[160];
+                            std::snprintf(buf, sizeof buf, "fin node at (%.6g, %.6g, %.6g): ", m.x[p].x, m.x[p].y, m.x[p].z);
+                            R.leftWhy = buf + why;
+                        }
+                    }
+                }
+            }
+        }
+        // (3) caps that are not split: the apex (a face node) merges into the end of the curve edge chosen by findCaps
+        for (auto& [b, a] : micro->capCollapses)
+        {
+            if (nTris[size_t(b)].empty() || nTris[size_t(a)].empty()) continue; // removed by an earlier collapse: found again next round
+            const std::string w = admissible(b, a);
+            if (w.empty())
+            {
+                R.maxCapMove = std::max(R.maxCapMove, norm(m.x[b] - m.x[a]));
+                collapse(b, a), R.nCapCollapse++;
+                for (int t : nTris[size_t(a)]) R.faces.insert(m.triFace[t]);
+                continue;
+            }
+            R.nCapCollapseLeft++;
+            if (R.capLeftWhy.empty())
+            {
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "cap apex at (%.6g, %.6g, %.6g): ", m.x[b].x, m.x[b].y, m.x[b].z);
+                R.capLeftWhy = buf + w;
+            }
+        }
+    }
     std::vector<int> deg;
     for (int t = 0; t < nT; ++t)
-        if (triDegenerate(m, m.tri[t], mergeTol)) deg.push_back(t), R.faces.insert(m.triFace[t]);
+        if ((!micro || alive[size_t(t)]) && triDegenerate(m, m.tri[t], mergeTol)) deg.push_back(t), R.faces.insert(m.triFace[t]);
     R.nDegenerate = long(deg.size());
     for (int t : deg)
     {
@@ -827,8 +1425,19 @@ struct Params
     double maxNonOrthoDeg = 70;    // quality limits the layer cells are checked against (the mesher's limits)
     double maxSkewness = 4;
     double splitAngleDeg = 215;    // fluid angle above which the mesher splits the cell on a sharp solid edge
+    // (v33.2) the mesher's feature edges of this surface (pmsf::classifyEdges with 'cadFeatures on': patch / angle / CAD
+    // face border) as sorted pmsf::edgeKey of surface node pairs; an edge listed here separates two sectors of a node fan
+    // (nodeRing) in addition to the patch / angle rule.  nullptr (default, and whenever no CAD face border edge was
+    // promoted): the patch / angle rule alone (v33.1).  Not owned; must outlive the generator calls that read it.
+    const std::vector<uint64_t>* featureEdges = nullptr;
     // execution only (never changes the result): threads of the parallel loops
     int threads = 1;
+    // 'layerJunctionThinning on' (off by default): per surface node a factor in (0, 1] on the requested total
+    // thickness (empty: off).  Set by the host from the columns whose final layer cells failed the quality limits
+    // (feedback passes), already spread over the neighbourhood; the thickness ramp keeps it free of steps.
+    std::vector<double> thinFactor;
+    double squeezeEnd = 0;         // > 0: columns squeezed below this x request by the validity rounds are terminated
+    double squeezeCount = 0;       // > 0 (squeezeEnd 0): only count the columns squeezeEnd = this would end (Result::nSqueezeWouldEnd)
 };
 
 // reasons for a column being thinner than requested (bit flags; a column can have several)
@@ -849,20 +1458,21 @@ enum Reason : unsigned
     R_SideMesh = 1u << 12,       // the adjacent non-BL surface mesh could not follow the BL top
     R_GapVerify = 1u << 13,      // the fit was violated again after compression (floor / protection): re-fitted
     R_CellQuality = 1u << 14,    // a polygonal layer cell of the column would be invalid or beyond the quality limits
-    R_Pinch = 1u << 15           // most neighbours are terminated: terminated too (regular pinch-out region)
+    R_Pinch = 1u << 15,          // most neighbours are terminated: terminated too (regular pinch-out region)
+    R_Junction = 1u << 16        // layerJunctionThinning: thinned because its final layer cells failed the limits
 };
 inline std::string reasonText(unsigned r)
 {
     static const char* names[] = {"gap",          "gap-no-room",     "floor",            "first-height-kept", "first-height-conflict",
                                   "ramp",         "sharp-edge",      "no-direction",     "junction-corner",   "junction-tangent",
                                   "invalid-prism", "intersection",   "side-mesh",        "gap-refit",         "cell-quality",
-                                  "pinch-region"};
+                                  "pinch-region", "junction-thinning"};
     std::string s;
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < 17; ++i)
         if (r & (1u << i)) s += (s.empty() ? "" : "+") + std::string(names[i]);
     return s.empty() ? "none" : s;
 }
-constexpr int kNumReasons = 16;
+constexpr int kNumReasons = 17;
 
 struct Column
 {
@@ -931,6 +1541,9 @@ struct Result
     double cellNonOrthoMax = 0;            // largest predicted non-orthogonality between layer cells [deg]
     long nThickLowered = 0, nThickRaised = 0; // layerThicknessSmooth: columns whose request was lowered / raised
     long nJoint = 0, nJointRejected = 0;      // layerNarrowEdges: columns given the common direction / candidates rejected
+    long nJunctionThinned = 0;                // layerJunctionThinning: columns with a thinning factor < 1
+    long nSqueezeEnded = 0;                   // layerJunctionThinning: squeezed columns whose layers were ended
+    long nSqueezeWouldEnd = -1;               // Params::squeezeCount: columns squeezeEnd would end (-1: not counted)
     std::vector<std::string> log; // decisions in the order they were taken
 };
 
@@ -1315,6 +1928,19 @@ private:
         //      prisms / intersections and repeat.  A failing configuration is never returned as a success.
         std::vector<double> extra(nC, 1e300); // allowed totals from the validity rounds
         std::vector<int> nHit(nC, 0);
+        bool squeezeDone = false;
+        if (!P.thinFactor.empty()) // layerJunctionThinning: local thinning, proportional (same number of layers)
+            for (int ci = 0; ci < nC; ++ci)
+            {
+                const int v = R.col[ci].node;
+                const double f = v < int(P.thinFactor.size()) ? P.thinFactor[v] : 1.0;
+                if (f < 1.0)
+                {
+                    extra[ci] = std::max(0.0, f) * R.col[ci].totalReq();
+                    R.col[ci].reasons |= R_Junction;
+                    ++R.nJunctionThinned;
+                }
+            }
         for (int round = 0;; ++round)
         {
             R.rounds = round + 1;
@@ -1345,6 +1971,38 @@ private:
                           "(largest non-orthogonality %.1f deg) -> %ld columns to thin",
                           round + 1, R.nInvalidPrisms, R.nSideInverted, R.nIntersections, R.nBadCells, R.nCellsChecked, R.cellNonOrthoMax, nBad);
             R.log.push_back(buf);
+            if (P.squeezeEnd > 0 && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
+            {
+                // layerJunctionThinning: columns the validity rounds squeezed below squeezeEnd x their request end their
+                // layers (the ramp takes the neighbours down); one more fit / march / check follows
+                squeezeDone = true;
+                long nEnd = 0;
+                for (int ci = 0; ci < nC; ++ci)
+                {
+                    Column& c = R.col[ci];
+                    if (c.n == 0 || !(c.reasons & (R_InvalidPrism | R_Intersection | R_SideMesh | R_CellQuality))) continue;
+                    if (c.total() < P.squeezeEnd * c.totalReq()) extra[ci] = 0.0, c.reasons |= R_Junction, ++nEnd;
+                }
+                R.nSqueezeEnded = nEnd;
+                std::snprintf(buf, sizeof buf, "layerJunctionThinning: %ld columns squeezed below %g x their request by the validity rounds end their layers",
+                              nEnd, P.squeezeEnd);
+                R.log.push_back(buf);
+                if (nEnd > 0) continue;
+            }
+            else if (P.squeezeEnd <= 0 && P.squeezeCount > 0 && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
+            {
+                // read only ([AUTO-BL] automatic junction thinning): the columns the rule above would end at this round;
+                // none -> a pass with squeezeEnd builds exactly these layers
+                squeezeDone = true;
+                long nEnd = 0;
+                for (int ci = 0; ci < nC; ++ci)
+                {
+                    const Column& c = R.col[ci];
+                    if (c.n == 0 || !(c.reasons & (R_InvalidPrism | R_Intersection | R_SideMesh | R_CellQuality))) continue;
+                    if (c.total() < P.squeezeCount * c.totalReq()) ++nEnd;
+                }
+                R.nSqueezeWouldEnd = nEnd;
+            }
             if (R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0 && R.nBadCells == 0) break;
             if (R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0 && (round + 1 >= P.maxRounds || nBad == 0))
             {
@@ -1785,7 +2443,8 @@ private:
     }
     // Ordered fan of a node and its sectors.  ring: incident triangles (indices into the node's list) counter-clockwise
     // seen from outside; triangle ring[i] is (v, tin, tout); feat[i]: the edge (v, tout[ring[i]]) between ring[i] and
-    // ring[i+1] separates two sectors - a feature edge (patch border or dihedral angle above featureAngle) or the
+    // ring[i+1] separates two sectors - a feature edge (patch border, dihedral angle above featureAngle or, v33.2, an
+    // edge of Params::featureEdges: the mesher's CAD face border decision) or the
     // split of a sector that wraps around a sharp solid edge (fan angle above splitAngle; split near its bisector).
     // splits (optional): receives the far nodes of the split edges.
     bool nodeRing(int v, const std::vector<V3>& nOut, double cosFeat, std::vector<int>& tin, std::vector<int>& tout, std::vector<int>& ring,
@@ -1817,6 +2476,12 @@ private:
         {
             const int t0 = ntList[ntStart[v] + ring[i]], t1 = ntList[ntStart[v] + ring[(i + 1) % deg]];
             feat[i] = S.triPatch[t0] != S.triPatch[t1] || dot(nOut[t0], nOut[t1]) < cosFeat;
+            if (!feat[i] && P.featureEdges) // (v33.2) the mesher's decision (CAD face borders): the same edges as the dual
+            {
+                const int w = tout[ring[i]];
+                const uint64_t k = v < w ? (uint64_t(uint32_t(v)) << 32) | uint32_t(w) : (uint64_t(uint32_t(w)) << 32) | uint32_t(v);
+                feat[i] = std::binary_search(P.featureEdges->begin(), P.featureEdges->end(), k);
+            }
             nFeat += feat[i];
         }
         if (nFeat >= 1)

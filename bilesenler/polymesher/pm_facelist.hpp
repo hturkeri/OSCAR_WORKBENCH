@@ -8,12 +8,15 @@
 // order) - the builder is the list itself.  A view stays valid until the list grows (push_back / append / reserve)
 // or is cleared: never keep a view of a list while appending to the same list.
 //
-// Indices are int (as before); the total vertex count of one list must stay below 2^31 (checked when appending).
+// Vertex indices and face sizes are int (as before: points, faces and cells stay below 2^31); the face offsets
+// (start) are 64-bit (v33.3): the total vertex count of one list may exceed 2^31 (80+ million polyhedral cells at
+// ~27 face vertices per cell).  Memory: 8 instead of 4 bytes per face (~+5 % of the list).
 #ifndef PM_FACELIST_HPP
 #define PM_FACELIST_HPP
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <stdexcept>
 #include <vector>
@@ -69,27 +72,22 @@ struct FaceRef
 
 class FaceList
 {
-    std::vector<int> start_{0}; // nFaces + 1 entries
+    std::vector<int64_t> start_{0}; // nFaces + 1 entries (64-bit offsets, v33.3)
     std::vector<int> nodes_;
 
-    void grow(size_t n)
-    {
-        const size_t e = nodes_.size() + n;
-        if (e > size_t(0x7fffffff)) throw std::length_error("FaceList: more than 2^31 face vertices in one list");
-        start_.push_back(int(e));
-    }
+    void grow(size_t n) { start_.push_back(int64_t(nodes_.size() + n)); }
 
 public:
     FaceList() = default;
     size_t size() const { return start_.size() - 1; }
     bool empty() const { return start_.size() == 1; }
-    FaceView operator[](size_t f) const { return FaceView(nodes_.data() + start_[f], start_[f + 1] - start_[f]); }
-    FaceRef operator[](size_t f) { return FaceRef(nodes_.data() + start_[f], start_[f + 1] - start_[f]); }
-    int faceSize(size_t f) const { return start_[f + 1] - start_[f]; }
+    FaceView operator[](size_t f) const { return FaceView(nodes_.data() + start_[f], int(start_[f + 1] - start_[f])); }
+    FaceRef operator[](size_t f) { return FaceRef(nodes_.data() + start_[f], int(start_[f + 1] - start_[f])); }
+    int faceSize(size_t f) const { return int(start_[f + 1] - start_[f]); }
     // total number of face vertices
     size_t nodeCount() const { return nodes_.size(); }
     // raw CSR arrays (writers, adjacency builders)
-    const std::vector<int>& starts() const { return start_; }
+    const std::vector<int64_t>& starts() const { return start_; }
     const std::vector<int>& nodes() const { return nodes_; }
 
     void reserve(size_t nFaces, size_t nNodes = 0)
@@ -120,16 +118,23 @@ public:
     void shrink_to_fit() { start_.shrink_to_fit(), nodes_.shrink_to_fit(); }
     void swap(FaceList& o) { start_.swap(o.start_), nodes_.swap(o.nodes_); }
     // moves the CSR arrays out (the list is empty afterwards) / takes them over (lending without a copy)
-    void take(std::vector<int>& start, std::vector<int>& nodes)
+    void take(std::vector<int64_t>& start, std::vector<int>& nodes)
     {
         start.swap(start_), nodes.swap(nodes_);
         clear();
     }
-    void give(std::vector<int>& start, std::vector<int>& nodes)
+    void give(std::vector<int64_t>& start, std::vector<int>& nodes)
     {
-        if (start.empty() || size_t(start.back()) != nodes.size()) throw std::logic_error("FaceList::give: not a CSR face list");
+        if (start.empty() || start.back() < 0 || size_t(start.back()) != nodes.size()) throw std::logic_error("FaceList::give: not a CSR face list");
         start_.swap(start), nodes_.swap(nodes);
         start.clear(), nodes.clear();
+    }
+    // 32-bit row starts (tools / tests that build small lists): converted, the nodes move over
+    void give(std::vector<int>& start, std::vector<int>& nodes)
+    {
+        std::vector<int64_t> s(start.begin(), start.end());
+        give(s, nodes);
+        start.clear();
     }
     // faces first .. first + rows.size() - 1 replaced by the given lists (sizes may differ: then the list is rebuilt)
     void replaceRange(size_t first, const std::vector<std::vector<int>>& rows)

@@ -377,3 +377,81 @@ geçer).
   çifti eşleştirmesi yüz sırasına göredir; belirsiz durumlarda çokgen sırası farklı olabilir.
 * Arayüz tanımında 5 sütun (new3ar) iki arayüz yüzü verir (22767 son katman hücresi, 22772 arayüz yüzü); nedeni
   incelenmedi.
+
+## 19. Feature çizgisi (CAD eğrisi) ihlali ölçümü (`tools/feat_ihlal.py`, `tools/feat_goster.py`)
+
+Duvar poligonunun CAD yüz sınırını (CAD eğrisini) aşıp aşmadığını ölçen **bağımsız çapraz denetim**. Birincil kabul
+ölçütü mesher'in kesin (topolojik) sayacıdır (`cad_siniri … asan_diger`); bu araç yalnız ağı ve `cad.vtk`'yı
+(`polyMesher --tessellate geometry.step cad.vtk`) okur, mesher'in kararını / kayıtlarını kullanmaz (isteğe bağlı
+`--kayit` yalnız birim ölçeği ve `igne_noktalari` için).
+
+```
+python3 tools/feat_ihlal.py --mesh <vaka|polyMesh> --cad cad.vtk [--haric-yuz 1,2,3,4,5,6] [--patch walls[,..]]
+        [--olcek 1000] [--kayit polyMesher_kayit.json] [--json x.json] [--vtk ihlal.vtk] [--kapi]
+        [--asama <PM_STAGE_DUMP dizini>] [--egri-nokta] [--feature-angle 40] [--esik 0.10] [--esik-bagimsiz 0.15] [--hmax r_cap]
+python3 tools/feat_ihlal.py --yuzey surface.vtk --cad cad.vtk          # üçgen yüzey ağı, aynı ölçüt
+python3 tools/feat_goster.py --mesh <vaka> --cad cad.vtk --merkez x,y,z --r 15 --json x.json --png a.png
+python3 -m pytest -q tests/test_feat_ihlal.py
+```
+
+Çıkış kodu: `--kapi` ile `keskin + yumusak + teget > 0` → 1; mesh / CAD okunamazsa 2. scipy varsa `cKDTree`, yoksa numpy
+ızgarası (aynı sonuç).
+
+### 19.1 Ölçüt 1 — CAD yüz ataması
+Poligonun her köşesi **kesin** en yakın CAD üçgenine (gerçek nokta–üçgen uzaklığı; poligon normaliyle ters bakan CAD
+üçgenleri elenir) ve en yakın CAD eğrisine (gerçek nokta–doğru parçası uzaklığı) uzaklığı `dc` ile ilişkilendirilir.
+`dc > max(0.05 h, 1e-6 × CAD kutu köşegeni)` olan köşe "iç nokta"dır (`h = √poligon alanı`). İki farklı CAD yüzünde iç
+noktası olan poligon eğriyi aşar; derinlik = azınlık taraftaki en derin iç noktanın `dc`'si; **ihlal: derinlik > 0.10 h**.
+Eski araçtaki ölçek bağımlılığı kalktı: CAD'in sabit 2.0 birimle inceltilmesi ve ağırlık merkezi KD-ağacı (k = 12) yerine
+ilkel başına yarıçaplı (merkez + yarıçap) **sertifikalı arama** vardır: bir ilkel, en iyi uzaklık b iken yalnız
+`|q − c| − r < b` ise daha yakın olabilir; her yarıçap seviyesinde bu top sorgulanır ve adayların hepsi gerçek uzaklıkla
+değerlendirilir. Büyük üçgenler yalnız arama hızı için (düzlemsel → geometri aynı) ağın ortanca h'sinin 3 katı yarıçapa
+parçalanır; `--hmax` bunu ezer ve **sonucu değiştirmez** (gen5: 1.5 → 40 hep aynı sayılar; CAD üçgenleri ×4 bölününce de aynı).
+Eğri parçaları = her CAD yüzünün kendi sınır kenarlarından, komşu yüz üçgeni (başka yüzün en yakın üçgeni, ≤ 0.5 × kenar
+boyu) bulunanlar (tek yüzün kendi dikişi eğri sayılmaz); eğrinin açısı = iki yandaki üçgen normalleri arası, çift başına medyan.
+
+Sınıflar (CAD çifti açısı θ): `keskin` θ ≥ featureAngle · `yumusak` 5° ≤ θ < featureAngle · `teget` θ < 5° (eş düzlemli çift
+`aci = 0.0`) · `igne` (poligon `--kayit` içindeki `igne_noktalari`ndan birine ≤ 2 h) · `olcum_belirsiz` (θ ≥ featureAngle ve
+poligonun yelpaze-normal sapması < θ/4: neredeyse düzlemsel poligon büyük bir kırığı aşamaz → yüz ataması artefaktı) ·
+`komsu_degil` (iki CAD yüzü ortak eğri paylaşmıyor). `dar` bayrağı (bilgi): poligonun dokunduğu ya da en yakın eğrisinin
+yüzlerinden biri < 2 h genişlikte (genişlik ≈ 2A/çevre). Kapı yalnız `keskin + yumusak + teget` sayar.
+
+### 19.2 Ölçüt 2 — CAD yüz atamasına hiç dayanmayan
+* `cizgi_icinden`: CAD eğrisinden ≤ 0.25 × (p10 h) aralıkla alınan örnek noktalardan biri poligonun **iç kısmına** düşüyor
+  (poligon ortalama düzlemine ≤ 0.3 h, sınıra > 0.15 h iç; poligon normali eğrinin iki yan üçgeninden en az biriyle aynı yöne
+  bakmalı — ince levhanın ters yüzündeki eğriyi saymamak için). Sınıf: eğrinin kendi θ'sı.
+* `bukulme`: `cizgi_icinden` poligonlarından θ ≥ 5° olup yelpaze-normal sapması ≥ θ/2 olanlar (kırığın üzerinde bükülmüş;
+  teğeti yakalamaz). `bukulme_yakin`: planlayıcının tanımı (eğriye ≤ 0.5 h yakın tüm poligonlar) — yalnız yakınlık
+  olduğundan eğri yüzeylerde de tetiklenir, **ayırt ediciliği düşük** (bilgi).
+* `duzlemsellik`: köşelerin ortalama düzleme uzaklığı / h dağılımı (bilgi).
+* `--egri-nokta`: eğriye ≤ 0.25 h yakın duvar noktalarının eğriye uzaklık / h dağılımı (p50/p90/p99/p100).
+* `--asama`: `PM_STAGE_DUMP` altındaki her aşama dizini için ihlal tablosu (BLJOIN → … → PLANAR).
+
+### 19.3 Doğrulanmış sayılar (2026-12-03)
+| Ağ | Eski araç (hmax 2.0) | Planlayıcı ince ölçüm | `feat_ihlal.py` |
+|---|---|---|---|
+| swirler v33.1 | 2589 (230 / 1041 / 1318) | 2203 (0 / 1330 / 873) | **2203** (keskin 0 / 1496 / 707); bağımsız 2203 |
+| swirler prototip (`sw_0`, `sw_g`) | 655 (230 / 123 / 302) | 0 | **0**; bağımsız 0 |
+| gen5 kullanıcı ağı (v33.1) | 5511 (163 / 1878 / 3467) | 5472 (124 / 1947 / 3398) | 5371 (25 / 1948 / 3398) + 50 `olcum_belirsiz` + 2 `komsu_degil`; yumuşak + teğet **5346** |
+| gen5 prototip (`g5_0`) | 88 (hepsi keskin) | 49 (hepsi 170°) | **0**, `olcum_belirsiz` 0 |
+| gen5 iğne korumalı (`g5_g`) | – | 17 yumuşak | **17** yumuşak (`--kayit` iğne noktası yok) |
+| `run/accept` 11 vaka (prototip kuralı) | – | – | **0** hepsi |
+| `cad_dikis` mini vaka: ref / `b_new` / katmansız `n_new` | – | 139 / 0 / 139 | **139 / 0 / 139**; bağımsız aynı |
+
+gen5 kullanıcı ağındaki 25 `keskin` ihlal 40.9–43.2° çiftlerindedir (40-46, 109-115, 42-48, 111-117, 29-148, 17-79): CAD'de ≥ 40°
+ama ayrık yüzey normali yer yer 40° altında olduğu için v33.1'in açı kuralı bunları kaçırır; poligon sapması 10.4–18.6°
+(> θ/4). Aynı çiftlerde 50 poligon `olcum_belirsiz` sınıfına düşer (θ/4 süzgeci, plan F4 adım 3): sapmaları 0–8°, yani
+**PLANAR ile neredeyse düzlemsel** poligonlar; 170° çiftlerinde (g5_0 çözümsüz 49) bu süzgeç haklıdır ama 41–42° çiftlerinde düzlemsel
+bir poligonun kırığın köşesini kesmesi geometrik olarak mümkündür, yani bunlar gerçek olabilir. Süzgeç yüzden ayrı raporlanır, saklanmaz;
+`--belirsiz-oran 0` ile kapatılırsa gen5 kullanıcı ağı `keskin = 75` olur (yumuşak/teğet değişmez). Karar planlayıcıda.
+
+Performans (2 çekirdek, makine ortak kullanımda olduğundan üst değerler yükte): gen5 kullanıcı ağı (1.16 M hücre, 112 138 duvar
+poligonu, 80 k CAD üçgeni) **~6 s / tepe 0.9 GB**; CAD üçgenleri ×4 (320 k) **12 s / 1.0 GB**. Eski araç: 32 s / 1.75 GB (hmax 2.0);
+ince inceltmede 13.5 M üçgen, ~4.5 GB.
+
+### 19.4 Sınırlar
+* Eğri açısı CAD tessellation'ına bağlıdır (uzun, tek parçalı eğri kenarlarında açı iki örnekten gelir; ör. 18-64: 8.3°, ayna
+  çifti 98-133: 14.3°). Sınıf sınırına (5°, featureAngle) yakın çiftlerde yumuşak / teğet ayrımı kayabilir; toplam kayıt aynıdır.
+* `cizgi_icinden` ince levhalarda (kalınlık < 0.3 h) yalnız taraf kapısıyla (iki yan üçgen normali) korunur.
+* `igne_noktalari` CAD biriminde varsayılır; kayıt alanı F2 ile gelir (yoksa `igne` sınıfı boş kalır).
+* Dikişsiz yüzeylerde (tek yüz) ihlal tanımsızdır; tek yüzün kendi dikişi (silindir, periyodik) eğri sayılmaz.

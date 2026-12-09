@@ -23,6 +23,8 @@ def test_cpp_birim_testleri(tmp_path):
 def _kos(tmp_path, taban, ek, ad):
     if not os.path.exists(BACKEND):
         pytest.skip("polyMesher ikilisi yok")
+    if not os.path.isfile(os.path.join(ROOT, "run", taban)):
+        pytest.skip(f"run/{taban} yok (geliştirme klasöründe de yok)")
     d = tmp_path / ad
     d.mkdir()
     sat = [l for l in open(os.path.join(ROOT, "run", taban)).read().splitlines() if not l.startswith("output")]

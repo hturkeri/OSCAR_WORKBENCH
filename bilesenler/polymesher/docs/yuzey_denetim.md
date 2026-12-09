@@ -175,8 +175,10 @@ be.feature = a.patch != b.patch || dot(a.n, b.n) < cosFeat * mag(a.n) * mag(b.n)
   `pm_bl.hpp:211`), kullanım: BL izdüşümü (`pm_bl.hpp:1705-1744`). (2) tet ağında `tm.triInfo` (üçgen → yama, CAD yüz) ve `tm.edgeCurve`
   (kenar → CAD eğrisi) var; BL-önce yolunda kaldırılan düğümlerin üçgenleri için yüz = −1, kenarlar için `edgeCurve` **silinir** (`:6097-6105`),
   özgün hâli `triInfo0/edgeCurve0` olarak saklanıp yalnız duvar seviyesi **konumlandırmada** (izdüşüm) kullanılır (`pm_blhost.hpp:523-600`).
-  (3) **Karar** aşamasında CAD sınıflaması yok: özellik kenarı = yama farkı veya açı.
-- **Pürüzsüz CAD dikişleri yanlış keskin mi?** İki yönde bakılır [KOD+MAT]:
+  (3) **Karar** aşamasında CAD sınıflaması yok: özellik kenarı = yama farkı veya açı. [v33.2 notu: bu denetim v33.1 içindir;
+  v33.2'de `cadFeatures on` (varsayılan) ile CAD yüz farkı da özellik sebebidir, bkz. `bl_once_mimari.md` §5.]
+- **Pürüzsüz CAD dikişleri yanlış keskin mi?** (v33.1 durumu; v33.2'de `cadFeatures on` iken farklı CAD yüzleri arasındaki
+  pürüzsüz dikişler de özellik kenarıdır, aşağıdaki "yalnız açı ölçütü" cümlesi `cadFeatures off` için geçerlidir.) İki yönde bakılır [KOD+MAT]:
   - Farklı yamalardaki yüzlerin ortak CAD eğrisi, pürüzsüz (teğet) olsa da **her zaman özellik kenarı** olur (`a.patch != b.patch`).
     Kullanıcı yama bölünmesi (ör. swirler duvarının bir kısmını ayrı yama yapmak) pürüzsüz dikişi keskinleştirir. Bu bir tasarım seçimidir
     (yama sınırı çokgenlerce korunmalı), "yanlış" değil.
@@ -451,3 +453,22 @@ Sıra sahibin sırasıdır. Her adım için: değişecek fonksiyonlar, taşınac
 - Veri: düğüm sınıfı, eğri parametresi, komşu listesi, yüz başına kalite fonksiyonu (q = 4√3A/Σl²).
 - Risk: backend'in sonraki aşamaları (BL kolonları, tet, dual) düğümleri bu aşamadan sonra görür: BL kayıt şeması etkilenmez ama (i) VTK'sı değişir; Gmsh `Mesh.Optimize` zaten bir yumuşatma yapıyor, kazanç ölçülmeden iddia edilmemeli; süre.
 - Kabul: `kanal` ve `dik_duz` bölgelerinde üçgen `q` p5 ve min açı p5 artar; iç düğüm valans 5-7 payı bozulmaz; CAD merkez/köşe sapması taban + tolerans içinde; `kisa_kenar_orani` p5 ve `uzama` p95 (çokgen) iyileşir; hücre sayısı ve süre raporlanır. Bu adımın hücre sayısını değiştirmemesi beklenir (aynı bağlantı) — değişiyorsa nedeni açıklanmalı.
+
+---
+
+## Ek (v33.1): yüzey hijyeni ve değişmezler
+
+Bu belgenin yukarısı yalnız ölçümdür; v33.1'de backend'e eklenen yüzey denetimleri (ayrıntı `docs/bl_once_mimari.md`, `docs/v33.1/DEGISIKLIK_wp12.md`):
+
+- **[KOD]** REGIONS'ta salt okuma census: CAD mikro kenarı (|e| <= 1e-3 x minSize ya da |e| <= 1e-2 x minSize ve 1e-3 x ucgenin en uzun kenari),
+  kanat ve **kapak üçgeni** (CAD eğrisi çizgi elemanı (a,b) üzerindeki üçgenin yüz düğümü tepesinin eğriye uzaklığı
+  <= min(1e-2 x minSize, 1e-3 x |ab|); iki yanı aynı yüz olan dikiş eğrisi dahil). `surfaceCleanup first` (varsayılan) bunları ilk geçişte,
+  BL'den bağımsız temizler; `onFail` v33 akışı; `off` hiç dokunmaz.
+- **[KOD]** Değişmez: `bl::countStandingTriangles` — en büyük açısı > 150° ve normali tüm kenar komşularından > 60° sapan ("duvara dik")
+  üçgen sayısı temizlikten sonra 0 olmalıdır; kalırsa `[SURF] WARNING N standing triangle(s) left at ...` ve kayıtta
+  `yuzey_mikro.dik_ucgen_kalan`. Düz iğneler (komşu dihedral 0–3°) bu sayıma girmez.
+- **[YÖNTEM]** Bağımsız tarama: `tools/yuzey_kapak_tara.py` (VTK / pmsurf / msh; kapak, iğne, mikro kenar, duvara dik sayımı; `--json`).
+- **[KOD]** Gmsh'in "N elements remain invalid in surface S" uyarısı yakalanır: `[SURFACE] gmsh_gecersiz_eleman ...` (yalnız tanı).
+- **[KOD]** (v33.2) Denetim toleransı ölçekten bağımsız: `min(1e-9 x köşegen, 1e-4 x minSize)`; çakışık düğümlerden bir ağ kenarıyla bağlı
+  olanlar (mikro kenar) ayrı sayılır ve temizliği engellemez, bağlı olmayanlar topoloji kusurudur. Uzak alanı büyütmek uçağın yerel
+  temizliğini değiştirmez (gen5 küçük kutu ile ±25 m kutu: aynı 20 çökertme, aynı CAD varlıkları). Ayrıntı `docs/bl_once_mimari.md` §2.

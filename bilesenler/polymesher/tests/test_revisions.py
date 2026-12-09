@@ -1060,8 +1060,7 @@ class TestInPlaceModification(Base):
         if not IS_ROOT:  # stored artefacts are read-only: the edit is blocked outright
             with self.assertRaises(PermissionError):
                 open(p, "r+b")
-        else:
-            os.chmod(p, 0o644)  # root ignores the read-only bit, emulate a tool that has write access
+        os.chmod(p, 0o644)  # emulate a tool that has write access (root ignores the read-only bit anyway)
         with open(p, "r+b") as f:  # renumberMesh -overwrite style: same inode, different bytes
             f.seek(-8, 2)
             f.write(b"//EDIT\n\n")

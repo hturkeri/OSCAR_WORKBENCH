@@ -67,12 +67,13 @@ değişmeden geçer), `pmv::sortHook()` (pm_volratio.hpp; ayarlanmazsa `std::sor
 | Ne | Sınıf | Nasıl |
 |---|---|---|
 | `checkQuality` (tam tarama; POLY'de 3, PLANAR kesmede 3 kez, temizlikte 1) | A | Bütünüyle paralel: yüz geometrisi, yüz başına bütün denetimler (piramit, ayrışma teti, açı, çarpıklık, sıra hatası) tek yüz döngüsünde; hücre başına hacim / merkez / kapalılık / en-boy ve bayraklar CSR ile; sayaçlar ve min / max bloklarda; yalnız `vTot` ve ortalama açı toplamı seri (O(n) toplama). |
-| `buildDual`: tet yüz listesi ve tet kenar listesi | A | Konumları sabit (`4t+f`, `6t+e`): seri `push_back` döngüsünün dizisi, paralel doldurulur. İç yüzler zaten paraleldi. |
-| `assemble` | A | Yönlendirme ve yüz taşımaları paralel; `stable_sort`'lar `(anahtar, indeks)` paralel sıralaması. |
-| "dual: copy faces for assemble" | A | Eleman eleman paralel kopya. |
+| `buildDual`: tet yüz listesi ve tet kenar listesi | A | Konumları sabit (`4t+f`, `6t+e`): seri `push_back` döngüsünün dizisi, paralel doldurulur. |
+| `buildDual`: iç ve sınır yüzleri (v33) | A | Ağ doğrudan son (sahip, komşu) sırasında kurulur: kenar satırı parçaları başına sayım geçişi (bölünme noktası olmayan "düz" kenarlarda yüz boyu halka kurulmadan bilinir; bölünmeye değen "karmaşık" kenarlar burada bir kez kurulur), parça önek toplamları, doldurma geçişi (her parça kendi yuvalarına). Bölünmüş hücreli yüzler (S listesi, benzersiz anahtarla sıralı) alt hücrelerinin satırından sonra yerleşir; sınır yelpazeleri yama başına kararlı sayımla. Kenar halkası döngüsünde hash araması yok (sınır kenarları satır CSR'ı, `cutPt` yalnız bölünmüş düğüm varsa), yüz başına bellek ayırma yok (iş parçacığı tamponları). Hata sırası: seri döngüdeki ilk hata (sayımda hata çıkarsa ondan önceki düz kenarlar seri doğrulanır). |
+| `assemble` | A | Yönlendirme ve yüz taşımaları paralel; `stable_sort`'lar `(anahtar, indeks)` paralel sıralaması. v33'ten beri çekirdek dual için ve BLJOIN'de çağrılmaz (yukarıdaki doğrudan kurulum / aşağıdaki birleştirme). |
+| "dual: copy faces for assemble" | A | v33: kopya yok; `buildDual` sonucu (noktalar ve yüzler) `base`'e taşınır. Onarımda `redualPoints` gevşetilen tetlerin noktalarını `base`'te yerinde yazar, yönü dönen bölme yüzünü yerinde ters çevirir (izleyici yalnız o zaman bırakılır: `assemble` karşılaştırmasının sonucu). |
 | `dualVerifyReport` (topoloji doğrulaması) | A | Listeler blok başına (sıralandıkları için sıra önemsiz), `parallelSort`, grup / yüz denetimleri blok sayaçlarıyla, düğüm başına tet hacmi toplamı düğüm → tet CSR'ı üzerinden tet sırasıyla; çalışma kopyası `dualBuild` ile. |
 | `[DUAL]` dal sayımı, `dualRingReport` | A | Tet / yüz başına değerler paralel, listelere ekleme tet / yüz sırasıyla seri. |
-| `collapseTinyBadFaces` (sahipte 81,7 s) | A | Hücre başına yüz alanı toplamı (artan yüz sırası), birleştirme grupları yalnız kötü yüzlerde seri; tek üyeli gruplar ve yeni yüz listesi nokta / yüz başına paralel (sabit yuvalar, sonra sırayla sıkıştırma). |
+| `collapseTinyBadFaces` (sahipte 81,7 s) | A | (v33; v32.1'de tamamı seriydi) Kötü iç yüz yoksa hemen 0 döner (O(yüz) hazırlık yok). Kötü yüz listesi blok başına paralel; hücre alan toplamı yalnız kötü yüzlerin hücreleri için, her hücrede artan yüz sırasıyla (seri toplamın aynısı). Birleştirme (union-find) yalnız kötü yüzlerde, yüz sırasıyla SERİ kalır: kökler (hangi noktanın kaldığı, yeni numaralama) bu sıraya bağlıdır; paralel bağlı bileşen başka kökler seçer ve bayt eşitliğini bozar. Tek üyeli noktalar paralel (aynı ifade), çok üyeli gruplar seri artan nokta sırasıyla; yeni nokta numaraları blok sayımı + önek toplamı. Yeni yüzler: yüz başına boyut (paralel, iş parçacığı başına tampon; birleşen noktası olmayan ve noktaları farklı yüz yalnız yeniden numaralanır: tekrar birleştirme / despike adımlarının sonucu) → önek toplamı → her yüz kendi yuvasına; girdi zaten assemble sırasında olduğundan (iç yüzler (sahip, komşu), sınır yüzleri yama sırası) sıralama ve `assemble` kopyası yok. |
 | `optimizeQuality` (onarım) | A | Bkz. POLYQUALITY. |
 | `dualRingReport` / `dualVerifyReport` (yalnız tanı) | – | Paralel ve tam yapıldı (yukarıda); varsayılan açık kaldı. Kapatmak için `dualRingReport off`, `dualVerify off` (vardı; satırlar açıkken aynı). Sahipte 66 s + 36 s idi. |
 
@@ -80,7 +81,7 @@ değişmeden geçer), `pmv::sortHook()` (pm_volratio.hpp; ayarlanmazsa `std::sor
 
 | Ne | Sınıf | Nasıl |
 |---|---|---|
-| Çekirdek iç yüzlerinin kopyası, `assemble` | A | Paralel kopya / yukarıdaki `assemble`. |
+| Birleşik ağın kurulması (v33) | A | Çekirdek iç yüzleri ham listeye kopyalanıp (2x rezerv) yeniden sıralanmaz: yalnız yeni iç yüzler (arayüz, kapaklar, yan dörtgenler; hepsinin büyük hücresi bir katman hücresi) `(anahtar, liste indeksi)` ile `parallelSort`; bir yeni yüz (lo, hi) sahibi ≤ lo olan çekirdek yüzlerinden sonra gelir (ikili arama / blok yürüyüşü). Sınır yüzleri parça ve yama başına sayımla kararlı. Boyutlar son yuvalara, blok önek toplamı, her yüz bir kez kopyalanır. `base.pts` kopyalanmaz, taşınır. Yığın başına `std::map` yerine sıralı tampon. |
 | Katman sütunlarının kurulması (yan yüz eşleştirmesi, hash tablosu) | — | Seri kaldı (ilk gelen yan yüzün indeksi sonucu belirler). |
 
 ### POLYQUALITY
@@ -103,6 +104,9 @@ değişmeden geçer), `pmv::sortHook()` (pm_volratio.hpp; ayarlanmazsa `std::sor
 | Nokta taşıma doğrulaması: referans kopyaları, `violations()`, sayaçlar, etkin düğüm listesi, son sayımlar | A | Blok listeleri yüz / hücre sırasıyla birleştirilir; "hücre başına ilk neden" muhasebesi bu kısa listeler üzerinde aynı sırayla seri; etkin düğümler sıralı küme. |
 | Nokta taşıma geçişi | **B (`planarColoring`, varsayılan açık)** | Bkz. 4.1. |
 | Kesme: parçalı ağın kurulması, onarım kararları, muhasebe sayıları | A | Yüz sayıları / ofsetler, sonra yüz başına paralel doldurma; geri alma kararları yüz başına paralel, `noCut` muhasebesi yüz sırasıyla seri; kalan yüz / kalite sayıları blok sayaçları. Kesim adayları zaten paraleldi. |
+| v33: izleyici güncellemesi (`QualityTracker::update`, ≥ 2000 taşınan nokta) | A | Hücre / yüz / hücre2 kümeleri blok başına atomik değiş-tokuşla (`__atomic_exchange_n`) işaretlenir, sonra sıralanır (az) ya da işaretlerden indeks sırasıyla okunur (çok); bayrak / hacim / kötü hücre sayaçları blok tamsayı toplamları. Tüketiciler öğe başına çalışır: liste sırası sonucu değiştirmez. Tek iş parçacığında eski seri döngü (ilk ziyaret sırası). |
+| v33: etkin düğüm kümesi ve tolerans üstü sayısı | A | İlk taramadan sonra artımlı: eski küme + W'si değişen yüzlerin taşınabilir köşeleri (sıralı, tekil) üzerinde aynı sınama; sayım dokunulan yüzlerdeki farkla. Aday sayısı nokta sayısının üçte birini aşarsa tam tarama. `PM_VERIFY` ikisini de tam taramayla karşılaştırır. |
+| v33: kesme hazırlığı / muhasebe | A | Nokta → yüz listesi izleyiciden devralınır (iki seri tam geçiş yerine; ilk turun kesimlerinden sonra bırakılır); `todo`, `tetTarget`, yama boyları, kopya-anahtar toplama, geri alınan yüzler, muhasebe blok blok. Kesimden sonraki sayımlar ve "üstte kalan" muhasebesi c1'in yüz değerlerinden, yalnız parçalar ölçülür (`PM_VERIFY`: `planarCount` ile bit bit). |
 
 ### CHECK ve raporlar
 
@@ -373,6 +377,22 @@ OpenMP iş parçacığı başlatma maliyeti, `renumberCells`'in seri CM kuyruğu
 | yumuşatma geçişleri | 0.31 | Gauss-Seidel; renklendirilmedi |
 | CM kuyruğu (`renumberCells`) | 0.21 | doğası gereği sıralı |
 
+
+### 5.6 v33 PLANAR seri kalıntıları (dal `opt/planar`; ayrıntı `DEGISIKLIK_planar.md`)
+
+`PM_PROF=1 PM_THREADS=1`, `tools/amdahl.py --n 24` (paylaşılan makine; temiz koşu: duvar ≈ CPU):
+
+| vaka | ikili | PLANAR W s | S s (seri) | S / W | T(24) tahmini s |
+|---|---|---|---|---|---|
+| kutu_300k | v32.1 | 11.71 | 0.87 | %7,4 | 1.3 |
+| kutu_300k | v33 | 11.74 | 0.36 | %3,1 | 0.8 |
+| swirler_255k (yüklü) | v32.1 | 24.08 | 1.75 | %7,3 | 2.7 |
+| swirler_255k (yüklü) | v33 | 24.15 | 0.74 | %3,1 | 1.7 |
+
+13,8 M hücreye doğrusal ölçekle (`--olcek 47.1`, kutu_300k): PLANAR 24 çekirdek tahmini 62 s → 39 s (TAHMİN).
+Kalan seri kısım: geri koyma / neden muhasebesi (sıraya bağlı), sıralı kayan nokta toplamları (`make()`), karo
+renklendirmesinin açgözlü döngüsü, büyük dizilerin sıfırlanması. `PM_PROF` artık her zamanlayıcı için `self_seri`
+(paralel bölge dışında kalan kendi süresi) yazar.
 
 ## 6. Doğrulama
 

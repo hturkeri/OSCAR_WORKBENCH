@@ -188,9 +188,15 @@ N = 5'in gerçekleşen D/h min değeri 4.10'dur (5 değil): boyut alanı düğü
   normalleriyle ayrıca uyguluyordu (iki bağımsız karar).
 - **[KOD] `featureEdges wall`:** karar **özgün duvar yüzeyinde bir kez** verilir (`pmsf::classifyEdges`: yama farkı **veya** duvar
   üçgen normalleri arası açı > `featureAngle`; BL üretecinin kuralıyla aynı), kenar anahtarıyla dual'a taşınır; kapak açısına
-  bakılmaz. Her kenarla özgün **CAD eğri kimliği** (`edgeCurve0`; yüz içi: −1) taşınır ve raporlanır. Sonuçlar: aynı yamadaki
-  pürüzsüz CAD dikişi özellik olmaz (`puruzsuz_dikis=`); yama içindeki keskin CAD eğrisi kapakta yumuşasa da özellik kalır; yüz
-  içi kenar yalnız açıyla özellik olur (çözülememiş eğrilik istisnası, `yuz_ici_aci_ozelligi=`).
+  bakılmaz. Her kenarla özgün **CAD eğri kimliği** (`edgeCurve0`; yüz içi: −1) taşınır ve raporlanır. Sonuçlar (v33.1, yani
+  `cadFeatures off`): aynı yamadaki pürüzsüz CAD dikişi özellik olmaz (`puruzsuz_dikis=`); yama içindeki keskin CAD eğrisi kapakta
+  yumuşasa da özellik kalır; yüz içi kenar yalnız açıyla özellik olur (çözülememiş eğrilik istisnası, `yuz_ici_aci_ozelligi=`).
+- **[KOD] v33.2 (`cadFeatures on`, varsayılan):** yukarıdaki `classifyEdges` kuralına dördüncü bir sebep eklendi: iki üçgenin CAD
+  yüzü farklıysa kenar özelliktir (açı eşiği yok; teğet dikişler dahil; tek yüzün kendi dikişi değil). Böylece "aynı yamadaki
+  pürüzsüz CAD dikişi özellik olmaz" artık yalnız `cadFeatures off` için doğrudur; varsayılanda bu dikişler özellik olur ve duvar
+  çokgeni CAD yüz sınırını aşmaz (`puruzsuz_dikis` kenarları `cad_siniri` olarak sayılır). İğne koruması: yükseklik / kenar < 0.25 ve
+  karşı düğüm yüz sınırında ise kenar yalnız CAD sebebiyle özellik olmaz (iç sabit). Karar `featureEdges cap | wall | union`
+  üçünde de geçerlidir ve katmansız / legacy yolda tet ağının sınır üçgenlerinden aynı kuralla verilir.
 - **[ÖLÇÜM]** swirler taban yüzeyi: 61362 kenar, 2705 özellik (yama sınırı 460, açı 2245), CAD eğrisi üstünde 4075 (özellik 2705,
   pürüzsüz dikiş 1370), yüz içi açı özelliği 0. Kapak açısı farklı karar verirdi: **51 kenar yalnız kapakta** (26'sı yüz içi, kalanı
   2'şer kenarla eğri 87, 170, 177, ...), **32 kenar yalnız duvarda** (hepsi CAD eğrisi 275: kapak bu keskin eğrinin kimliğini
@@ -291,6 +297,7 @@ nedeni **belirlenmedi** ve kapsam dışı olduğu için düzeltilmedi. Not: `uni
 | `gapAngle <derece>` | `45` | karşı duvar sayılma açısı |
 | `narrowFaceCells <N>` | `0` (kapalı) | dar CAD yüzünde genişlik boyunca N boyut |
 | `featureEdges cap\|wall` | `cap` | özellik kenarı kararının verildiği yüzey |
+| `cadFeatures on\|off` (v33.2) | `on` | iki CAD yüzü arasındaki her kenar özelliktir (teğet dikişler dahil, iğne korumalı); `off` = v33.1 |
 | `surfaceImprove on\|off` | `off` | BL öncesi CAD'e kısıtlı düğüm düzenleme |
 | `surfaceImproveSweeps <n>` / `surfaceImproveGain <x>` | `5` / `0.01` | tur sayısı / kabul için en küçük göreli kazanç |
 
@@ -321,7 +328,8 @@ Koşu kaydı (`polyMesher_kayit.json` ayarlar): yukarıdaki anahtarlar, yalnız 
    kaçırabilir (eğik sınıfı), kama kanalda ışın D'si en kısa uzaklıktan en çok 1/cos 45° büyük olabilir. Dar yüz ölçütü yalnız
    birinci geçişte üçgenlerin kat ettiği yüzleri görür.
 6. **Kenar çevirme / böl / birleştir / yerel yeniden ağ** uygulanmadı (ölçülen ihtiyaç yok). Keskin CAD eğrisinin açı ölçütü
-   altında kaldığı durumda zorla özellik yapılması (`cad` sınıflaması) uygulanmadı: karar kuralı BL üreteciyle aynı tutuldu.
+   altında kaldığı durumda zorla özellik yapılması (`cad` sınıflaması) bu adımda uygulanmadı (v33.1); v33.2'de `cadFeatures on`
+   ile uygulandı (CAD yüzü farklı kenar özelliktir, açı eşiği yok; bkz. §6 v33.2 maddesi), `cadFeatures off` bu adımın davranışıdır.
 7. **Köşe yakını uzun / sivri hücrelerin kimlikli ayrı raporu** eklenmedi; mevcut `en_uzun_10` ve `egri_gecen_cokgen` kullanıldı.
 8. `featureEdges wall` yalnız `layerMethod first` + katman varken etkilidir (kapak yalnız orada duvardan ayrışır).
 9. Süreler paylaşımlı 2 çekirdekli makinede; 3 tekrar verildi, fark gürültü düzeyinde (±1 s). `a2`–`a5n` tam ölçümleri adım 6–7

@@ -290,6 +290,42 @@ int main()
         bool det = P2.seeds.size() == P.seeds.size();
         for (size_t i = 0; det && i < P.seeds.size(); ++i) det = P.seeds[i].node == P2.seeds[i].node && P.seeds[i].p.x == P2.seeds[i].p.x;
         checkTrue("seed plan is deterministic", "two calls", "identical", det);
+        // (v33.2) far-field triangles much larger than the grid cell (coarse grid of TriGrid): the face test still sees
+        // them, and a far one changes nothing.  Plate z = 0 (12 x 12 nodes, triangulated) + one triangle of edge 4000 h.
+        {
+            auto plate = [&](double zBig, bool big) {
+                std::vector<pct::SeedNode> nd = channel(60.0, 1.0, false);
+                nd.resize(144); // the plate z = 0 only
+                std::vector<std::array<int, 3>> tr;
+                for (int i = 0; i < 11; ++i)
+                    for (int j = 0; j < 11; ++j)
+                    {
+                        const int a = 12 * i + j, b = a + 12, c = b + 1, d = a + 1;
+                        tr.push_back({a, b, c}), tr.push_back({a, c, d});
+                    }
+                if (big)
+                {
+                    const int n0 = int(nd.size());
+                    for (auto q : {pct::V3{-2000, -2000, zBig}, pct::V3{2000, -2000, zBig}, pct::V3{0, 2000, zBig}})
+                    {
+                        pct::SeedNode n;
+                        n.pos = q, n.normal = {0, 0, -1}, n.tN = 0, n.hCap = 1, n.dCore = 60, n.eligible = false;
+                        nd.push_back(n);
+                    }
+                    tr.push_back({n0, n0 + 1, n0 + 2});
+                }
+                return std::make_pair(nd, tr);
+            };
+            const auto [n0, t0] = plate(0, false);
+            const auto [n1, t1] = plate(0.5, true);
+            const auto [n2, t2] = plate(100, true);
+            const pct::SeedPlan Q0 = pct::planSeeds(n0, o, &t0), Q1 = pct::planSeeds(n1, o, &t1), Q2 = pct::planSeeds(n2, o, &t2);
+            check("plate alone: every node seeded", "144 nodes", 144, double(Q0.seeds.size()), 0);
+            check("huge triangle 0.5 h above the plate: all seeds 'yuz_yakin'", "edge 4000 h, coarse grid", 144, double(Q1.byReason[pct::rFaceNear]), 0);
+            bool same = Q2.seeds.size() == Q0.seeds.size();
+            for (size_t i = 0; same && i < Q0.seeds.size(); ++i) same = Q0.seeds[i].node == Q2.seeds[i].node && Q0.seeds[i].p.z == Q2.seeds[i].p.z;
+            checkTrue("huge triangle far away: same plan", "z = 100 h", "identical", same);
+        }
     }
     // ------------------------------------------------------------------ 10. keywords
     {

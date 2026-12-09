@@ -4,7 +4,9 @@
 // transfer between unconnected sheets, proximity between parallel plates, thin solid plate, narrow strip, mm vs m.
 #include "pm_surf.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <random>
 #include <string>
 
 using namespace pmsf;
@@ -63,6 +65,116 @@ static ProxResult runProx(Carrier& c, double N, double hMin, double scale, std::
     ProxOptions o;
     o.cells = N, o.hMin = hMin * scale, o.dMax = 1e3 * scale;
     return proximity(c, bvh, sign, wall, wall, o);
+}
+
+// ---------------------------------------------------------------- CAD face rule fixtures (classifyEdges, v33.2)
+// v33.1 body of pmsf::classifyEdges verbatim (angle + patch rule): the reference for 'cadFeatures off'
+static EdgeClassResult classifyEdgesV331(const std::vector<V3>& x, const std::vector<std::array<int, 3>>& tri, const std::vector<int>& triPatch,
+                                         const std::map<uint64_t, int>& curveOf, double featureAngleDeg)
+{
+    EdgeClassResult r;
+    struct Half
+    {
+        uint64_t key;
+        int t, e;
+    };
+    std::vector<Half> hs;
+    for (size_t t = 0; t < tri.size(); ++t)
+        for (int e = 0; e < 3; ++e) hs.push_back({edgeKey(tri[t][e], tri[t][(e + 1) % 3]), int(t), e});
+    std::sort(hs.begin(), hs.end(), [](const Half& p, const Half& q) { return p.key < q.key || (p.key == q.key && p.t < q.t); });
+    const double cosF = std::cos(featureAngleDeg * 3.14159265358979323846 / 180.0);
+    for (size_t i = 0; i < hs.size();)
+    {
+        size_t j = i;
+        while (j < hs.size() && hs[j].key == hs[i].key) ++j;
+        if (j - i != 2)
+        {
+            ++r.nNonManifold;
+            i = j;
+            continue;
+        }
+        EdgeClass c;
+        c.a = int(hs[i].key >> 32), c.b = int(hs[i].key & 0xffffffffu);
+        const int t0 = hs[i].t, t1 = hs[i + 1].t;
+        const V3 pa = x[c.a], pb = x[c.b], o0 = x[tri[t0][(hs[i].e + 2) % 3]], o1 = x[tri[t1][(hs[i + 1].e + 2) % 3]];
+        const V3 n0 = cross(pb - pa, o0 - pa), n1 = cross(o1 - pa, pb - pa);
+        const double m = norm(n0) * norm(n1), d = m > 0 ? dot(n0, n1) / m : 1.0;
+        c.angleDeg = std::acos(std::max(-1.0, std::min(1.0, d))) * 180.0 / 3.14159265358979323846;
+        c.patchDiffer = triPatch[t0] != triPatch[t1];
+        const bool byAngle = d < cosF;
+        c.feature = c.patchDiffer || byAngle;
+        auto it = curveOf.find(hs[i].key);
+        c.curve = it == curveOf.end() ? -1 : int(it->second);
+        r.nFeature += c.feature, r.nPatch += c.patchDiffer, r.nAngle += !c.patchDiffer && byAngle;
+        if (c.curve >= 0) ++r.nOnCurve, r.nCurveFeature += c.feature, r.nCurveSmooth += !c.feature;
+        else r.nInteriorAngle += c.feature;
+        r.edges.push_back(c);
+        i = j;
+    }
+    return r;
+}
+struct TriSurf
+{
+    std::vector<V3> x;
+    std::vector<std::array<int, 3>> tri;
+    std::vector<int> patch, face;
+    void add(std::array<int, 3> t, int f, int p = 0) { tri.push_back(t), face.push_back(f), patch.push_back(p); }
+};
+// strip along y (rows j = 0..rows), profile columns x = -2, -1, 0 | then 2 columns folded down by foldDeg about the
+// y axis at x = 0; CAD face 1 left of x = 0, faceR right; seam edges (5 j + 2, 5 (j + 1) + 2)
+static TriSurf foldStrip(double foldDeg, int rows, int faceR)
+{
+    TriSurf s;
+    const double a = foldDeg * 3.14159265358979323846 / 180.0;
+    for (int j = 0; j <= rows; ++j)
+        for (int i = 0; i < 5; ++i)
+        {
+            const double u = i - 2.0;
+            s.x.push_back(u <= 0 ? V3{u, double(j), 0} : V3{u * std::cos(a), double(j), -u * std::sin(a)});
+        }
+    for (int j = 0; j < rows; ++j)
+        for (int i = 0; i < 4; ++i)
+        {
+            const int p = 5 * j + i, f = i < 2 ? 1 : faceR;
+            s.add({p, p + 1, p + 6}, f), s.add({p, p + 6, p + 5}, f);
+        }
+    return s;
+}
+// needle: edge a = 0 (0,0,0) - b = 1 (1,0,0); face 1 triangle (0, 1, 2) on the far side (folded by foldDeg about x),
+// face 2 triangle (1, 0, 3) with its far node 3 at (0.5, r, 0): height / edge = r;  node 3 also touches the
+// triangle (3, 1, 4) of CAD face 'face34' (3: node 3 on the border of face 2; 2: node 3 inside face 2)
+static TriSurf needleFix(double r, double foldDeg, int face34)
+{
+    TriSurf s;
+    const double a = foldDeg * 3.14159265358979323846 / 180.0;
+    s.x = {{0, 0, 0}, {1, 0, 0}, {0.5, -std::cos(a), -std::sin(a)}, {0.5, r, 0}, {1.5, r + 1, 0}};
+    s.add({0, 1, 2}, 1), s.add({1, 0, 3}, 2), s.add({3, 1, 4}, face34);
+    return s;
+}
+static EdgeClass findEdge(const EdgeClassResult& r, int a, int b)
+{
+    if (a > b) std::swap(a, b);
+    for (auto& e : r.edges)
+        if (e.a == a && e.b == b) return e;
+    return EdgeClass{};
+}
+static EdgeClassResult cadClassify(const TriSurf& s, double ratio = 0.25, double angle = 40, const std::map<uint64_t, int>& curveOf = {})
+{
+    EdgeClassOptions o;
+    o.featureAngleDeg = angle, o.cadFeatures = true, o.needleRatio = ratio;
+    return classifyEdges(s.x, s.tri, s.patch, s.face, curveOf, o);
+}
+static bool sameAsV331(const EdgeClassResult& n, const EdgeClassResult& v)
+{
+    if (n.edges.size() != v.edges.size()) return false;
+    for (size_t k = 0; k < n.edges.size(); ++k)
+    {
+        const EdgeClass &p = n.edges[k], &q = v.edges[k];
+        if (p.a != q.a || p.b != q.b || p.curve != q.curve || p.feature != q.feature || p.patchDiffer != q.patchDiffer || p.angleDeg != q.angleDeg) return false;
+        if (p.cad || p.needle) return false;
+    }
+    return n.nFeature == v.nFeature && n.nPatch == v.nPatch && n.nAngle == v.nAngle && n.nOnCurve == v.nOnCurve && n.nCurveFeature == v.nCurveFeature &&
+           n.nCurveSmooth == v.nCurveSmooth && n.nInteriorAngle == v.nInteriorAngle && n.nNonManifold == v.nNonManifold && n.nCad == 0 && n.nNeedle == 0;
 }
 
 int main()
@@ -423,6 +535,203 @@ int main()
         std::swap(triF[0][1], triF[0][2]);
         const EdgeClassResult wf = classifyEdges(xw, triF, onePatch, face, curveOf, 40.0);
         check("ridge: orientation independent", "one triangle reversed", double(w.nFeature), double(wf.nFeature), 0);
+    }
+    // ---------------------------------------------------------------- CAD face rule + needle guard (v33.2, classifyEdges options)
+    {
+        const int rows = 3;
+        auto seam = [](int j) { return std::make_pair(5 * j + 2, 5 * (j + 1) + 2); };
+        // (1) coplanar seam between two CAD faces, one patch: a feature by the CAD face rule (tangent seam, no threshold)
+        {
+            const TriSurf s = foldStrip(0, rows, 2);
+            const EdgeClassResult r = cadClassify(s);
+            const EdgeClass e = findEdge(r, seam(1).first, seam(1).second);
+            checkTrue("cad: coplanar seam of two faces", "0 deg, faces 1 | 2 -> cad = 1", e.faceDiffer == 1 && e.cad == 1 && e.feature == 1 && e.needle == 0);
+            check("cad: every seam edge promoted", "rows = 3", rows, double(r.nCad), 0);
+            check("cad: nothing else promoted", "nFeature = nCad", double(r.nCad), double(r.nFeature), 0);
+            check("cad: nFaceDiffer", "3 seam edges", rows, double(r.nFaceDiffer), 0);
+            check("cad: nAngle unchanged meaning", "no angle feature", 0, double(r.nAngle), 0);
+            check("cad: no curve map -> not counted as interior angle", "nInteriorAngle", 0, double(r.nInteriorAngle), 0);
+            checkTrue("cad: rule off (same surface)", "cadFeatures false -> feature 0", findEdge(classifyEdges(s.x, s.tri, s.patch, s.face, std::map<uint64_t, int>{}, 40.0), seam(1).first, seam(1).second).feature == 0);
+        }
+        // (2) soft fold 20 deg (below featureAngle 40): cad; (3) 50 deg: angle feature, not cad
+        for (double fold : {8.0, 20.0, 39.9})
+        {
+            const EdgeClass e = findEdge(cadClassify(foldStrip(fold, rows, 2)), seam(0).first, seam(0).second);
+            checkTrue("cad: soft fold " + std::to_string(int(fold)) + " deg", "< 40 -> cad = 1", e.cad == 1 && e.feature == 1 && e.patchDiffer == 0);
+        }
+        {
+            const EdgeClassResult r = cadClassify(foldStrip(50, rows, 2));
+            const EdgeClass e = findEdge(r, seam(0).first, seam(0).second);
+            checkTrue("cad: 50 deg fold is an angle feature", "cad = 0, feature = 1", e.cad == 0 && e.feature == 1 && e.faceDiffer == 1);
+            check("cad: 50 deg -> nAngle", "3 edges, nCad 0", rows, double(r.nAngle) + 100 * double(r.nCad), 0);
+        }
+        // (4) two patches: patch boundary, not cad
+        {
+            TriSurf s = foldStrip(10, rows, 2);
+            s.patch = s.face;
+            const EdgeClass e = findEdge(cadClassify(s), seam(0).first, seam(0).second);
+            checkTrue("cad: two patches", "patchDiffer = 1, cad = 0, feature = 1", e.patchDiffer == 1 && e.cad == 0 && e.feature == 1);
+        }
+        // (5) the seam of ONE face (same face both sides, CAD curve known): not a feature
+        {
+            const TriSurf s = foldStrip(5, rows, 1);
+            std::map<uint64_t, int> curveOf;
+            for (int j = 0; j < rows; ++j) curveOf[edgeKey(seam(j).first, seam(j).second)] = 9;
+            const EdgeClassResult r = cadClassify(s, 0.25, 40, curveOf);
+            const EdgeClass e = findEdge(r, seam(0).first, seam(0).second);
+            checkTrue("cad: seam of one face", "same face, curve 9 -> feature 0", e.curve == 9 && e.faceDiffer == 0 && e.cad == 0 && e.feature == 0);
+            check("cad: seam of one face counted smooth", "nCurveSmooth = 3", rows, double(r.nCurveSmooth), 0);
+            check("cad: seam of one face nFeature", "0", 0, double(r.nFeature), 0);
+        }
+        // (6) tangent seam plane -> arc (R = 1, 10 deg arc cells): the seam (5 deg between triangles) is cad, the arc's
+        //     own 10 deg edges are inside one face and stay smooth
+        {
+            TriSurf s;
+            const double d2r = 3.14159265358979323846 / 180.0;
+            std::vector<std::pair<double, double>> prof{{-2, 0}, {-1, 0}, {0, 0}};
+            for (int k = 1; k <= 3; ++k) prof.push_back({std::sin(10 * k * d2r), 1 - std::cos(10 * k * d2r)});
+            const int nc = int(prof.size());
+            for (int j = 0; j <= rows; ++j)
+                for (auto& q : prof) s.x.push_back({q.first, double(j), q.second});
+            for (int j = 0; j < rows; ++j)
+                for (int i = 0; i + 1 < nc; ++i)
+                {
+                    const int p = nc * j + i, f = i < 2 ? 1 : 2;
+                    s.add({p, p + 1, p + nc + 1}, f), s.add({p, p + nc + 1, p + nc}, f);
+                }
+            const EdgeClassResult r = cadClassify(s);
+            const EdgeClass e = findEdge(r, 2, 2 + nc), arc = findEdge(r, 3, 3 + nc);
+            checkTrue("cad: tangent seam plane | arc", "5 deg -> cad = 1", e.cad == 1 && std::abs(e.angleDeg - 5) < 1e-9);
+            checkTrue("cad: arc edge inside its face", "10 deg, one face -> feature 0", arc.feature == 0 && arc.faceDiffer == 0 && std::abs(arc.angleDeg - 10) < 1e-9);
+            check("cad: tangent seam nCad", "rows", rows, double(r.nCad), 0);
+        }
+        // (7) needle guard
+        {
+            const EdgeClass n = findEdge(cadClassify(needleFix(0.1, 0, 3)), 0, 1);
+            checkTrue("needle: h/e = 0.1, far node on face border", "needle = 1, feature = 0", n.needle == 1 && n.feature == 0 && n.cad == 0 && n.faceDiffer == 1);
+            const EdgeClassResult r = cadClassify(needleFix(0.1, 0, 3));
+            check("needle: nNeedle", "1 (edge 0-1 only)", 1, double(r.nNeedle), 0);
+            const EdgeClass in = findEdge(cadClassify(needleFix(0.1, 0, 2)), 0, 1);
+            checkTrue("needle: far node inside its face", "h/e = 0.1 -> needle = 0, cad = 1", in.needle == 0 && in.cad == 1);
+            const EdgeClass ang = findEdge(cadClassify(needleFix(0.1, 60, 3)), 0, 1);
+            checkTrue("needle: 60 deg edge keeps the angle feature", "feature = 1, needle = 0, cad = 0", ang.feature == 1 && ang.needle == 0 && ang.cad == 0);
+            TriSurf p2 = needleFix(0.1, 0, 3);
+            p2.patch = {0, 1, 1};
+            const EdgeClass pd = findEdge(cadClassify(p2), 0, 1);
+            checkTrue("needle: patch boundary never guarded", "feature = 1, needle = 0", pd.feature == 1 && pd.patchDiffer == 1 && pd.needle == 0);
+            // threshold boundaries (strict '<'): |e| = 1, so h/e = r exactly
+            checkTrue("needle: h/e 0.249 < 0.25", "needle", findEdge(cadClassify(needleFix(0.249, 0, 3)), 0, 1).needle == 1);
+            checkTrue("needle: h/e 0.25 = 0.25", "not a needle (strict)", findEdge(cadClassify(needleFix(0.25, 0, 3)), 0, 1).needle == 0);
+            checkTrue("needle: h/e 0.251 > 0.25", "cad", findEdge(cadClassify(needleFix(0.251, 0, 3)), 0, 1).cad == 1);
+            checkTrue("needle: ratio 0.15, h/e 0.2", "cad", findEdge(cadClassify(needleFix(0.2, 0, 3), 0.15), 0, 1).cad == 1);
+            checkTrue("needle: ratio 0.40, h/e 0.39", "needle", findEdge(cadClassify(needleFix(0.39, 0, 3), 0.40), 0, 1).needle == 1);
+            checkTrue("needle: ratio 0 disables the guard", "h/e 0.01 -> cad", findEdge(cadClassify(needleFix(0.01, 0, 3), 0.0), 0, 1).cad == 1);
+            // scale invariance (mm vs m): the guard is a ratio
+            for (double sc : {1e-3, 1e3})
+            {
+                TriSurf t = needleFix(0.1, 0, 3), u = needleFix(0.3, 0, 3);
+                for (auto& q : t.x) q = sc * q;
+                for (auto& q : u.x) q = sc * q;
+                checkTrue("needle: scale " + std::string(sc < 1 ? "1e-3" : "1e3"), "0.1 needle, 0.3 cad",
+                          findEdge(cadClassify(t), 0, 1).needle == 1 && findEdge(cadClassify(u), 0, 1).cad == 1);
+            }
+            // degenerate edge (|e| = 0) between two faces: needle
+            TriSurf dg;
+            dg.x = {{0, 0, 0}, {0, 0, 0}, {0, -1, 0}, {0, 1, 0}};
+            dg.add({0, 1, 2}, 1), dg.add({1, 0, 3}, 2);
+            checkTrue("needle: degenerate edge", "|e| = 0 -> needle = 1", findEdge(cadClassify(dg), 0, 1).needle == 1);
+        }
+        // (8) face label < 0 never differs (partial labels: lifted / unknown triangles)
+        {
+            TriSurf s = foldStrip(0, rows, 2);
+            for (size_t t = 0; t < s.tri.size(); ++t)
+                if (s.face[t] == 2) s.face[t] = -1;
+            const EdgeClassResult r = cadClassify(s);
+            check("cad: face -1 never differs", "nFaceDiffer = nCad = 0", 0, double(r.nFaceDiffer + r.nCad + r.nNeedle), 0);
+        }
+        // (9) cadFeatures off == v33.1 field by field (old signature and options form) on every fixture above
+        {
+            std::vector<TriSurf> all{foldStrip(0, rows, 2), foldStrip(20, rows, 2), foldStrip(45, rows, 2), foldStrip(5, rows, 1), needleFix(0.1, 0, 3),
+                                     needleFix(0.1, 60, 3), needleFix(0.3, 30, 2)};
+            all[2].patch = all[2].face;
+            std::map<uint64_t, int> curveOf{{edgeKey(2, 7), 5}, {edgeKey(7, 12), 5}, {edgeKey(0, 1), 3}};
+            bool ok = true;
+            for (const TriSurf& s : all)
+            {
+                const EdgeClassResult v = classifyEdgesV331(s.x, s.tri, s.patch, curveOf, 40.0);
+                EdgeClassOptions o;
+                o.featureAngleDeg = 40;
+                ok = ok && sameAsV331(classifyEdges(s.x, s.tri, s.patch, s.face, curveOf, 40.0), v) && sameAsV331(classifyEdges(s.x, s.tri, s.patch, s.face, curveOf, o), v);
+            }
+            checkTrue("cad off: identical to v33.1", "7 fixtures, all fields + counters", ok);
+            // and with the rule on, a surface without any CAD face border gives the v33.1 result (class A)
+            const TriSurf one = foldStrip(45, rows, 1);
+            checkTrue("cad on, one face: identical to v33.1", "no face border -> class A", sameAsV331(cadClassify(one, 0.25, 40, curveOf), classifyEdgesV331(one.x, one.tri, one.patch, curveOf, 40.0)));
+        }
+        // (10) node numbering / triangle order / vertex rotation: the same decision per geometric edge
+        {
+            TriSurf s = foldStrip(12, 4, 2);
+            // append a needle tip sharing nothing with the strip (offset)
+            const TriSurf nd = needleFix(0.1, 0, 3);
+            const int off = int(s.x.size());
+            for (auto q : nd.x) s.x.push_back(q + V3{10, 0, 0});
+            for (size_t t = 0; t < nd.tri.size(); ++t) s.add({nd.tri[t][0] + off, nd.tri[t][1] + off, nd.tri[t][2] + off}, nd.face[t] + 10);
+            const EdgeClassResult r0 = cadClassify(s);
+            std::mt19937 rng(12345);
+            bool ok = true;
+            for (int rep = 0; rep < 5; ++rep)
+            {
+                std::vector<int> perm(s.x.size());
+                std::iota(perm.begin(), perm.end(), 0);
+                std::shuffle(perm.begin(), perm.end(), rng);
+                TriSurf q;
+                q.x.resize(s.x.size());
+                for (size_t i = 0; i < s.x.size(); ++i) q.x[perm[i]] = s.x[i];
+                std::vector<int> order(s.tri.size());
+                std::iota(order.begin(), order.end(), 0);
+                std::shuffle(order.begin(), order.end(), rng);
+                for (int t : order)
+                {
+                    std::array<int, 3> v{perm[s.tri[t][0]], perm[s.tri[t][1]], perm[s.tri[t][2]]};
+                    std::rotate(v.begin(), v.begin() + (t + rep) % 3, v.end());
+                    q.add(v, s.face[t], s.patch[t]);
+                }
+                const EdgeClassResult r1 = cadClassify(q);
+                ok = ok && r1.nCad == r0.nCad && r1.nNeedle == r0.nNeedle && r1.nFeature == r0.nFeature && r1.nFaceDiffer == r0.nFaceDiffer;
+                for (const EdgeClass& e : r0.edges)
+                {
+                    const EdgeClass f = findEdge(r1, perm[e.a], perm[e.b]);
+                    ok = ok && f.feature == e.feature && f.cad == e.cad && f.needle == e.needle && f.faceDiffer == e.faceDiffer;
+                }
+            }
+            checkTrue("cad: numbering independent", "5 permutations (nodes, triangles, rotation)", ok && r0.nCad == 5 && r0.nNeedle == 1); // 4 seam edges + the 2|3 edge of the tip
+        }
+        // (11) featureKeys: sorted keys of exactly the feature edges
+        {
+            const EdgeClassResult r = cadClassify(foldStrip(0, rows, 2));
+            const std::vector<uint64_t> k = featureKeys(r);
+            bool ok = long(k.size()) == r.nFeature && std::is_sorted(k.begin(), k.end());
+            for (int j = 0; j < rows; ++j) ok = ok && std::binary_search(k.begin(), k.end(), edgeKey(seam(j).first, seam(j).second));
+            checkTrue("featureKeys: sorted seam keys", "3 keys", ok);
+        }
+        // (12) cost: 200 x 200 grid of 4 CAD faces (80 k triangles) well under a second
+        {
+            TriSurf g;
+            const int n = 200;
+            for (int j = 0; j <= n; ++j)
+                for (int i = 0; i <= n; ++i) g.x.push_back({double(i), double(j), 0.01 * std::sin(0.1 * i)});
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i)
+                {
+                    const int p = j * (n + 1) + i, f = (i < n / 2) + 2 * (j < n / 2);
+                    g.add({p, p + 1, p + n + 2}, f), g.add({p, p + n + 2, p + n + 1}, f);
+                }
+            const auto t0 = std::chrono::steady_clock::now();
+            const EdgeClassResult r = cadClassify(g);
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            check("cad: grid of 4 faces nCad", "2 seams x 200 edges", 2 * n, double(r.nCad), 0);
+            checkTrue("cad: 80 k triangles < 0.5 s", std::to_string(sec) + " s", sec < 0.5);
+        }
     }
     // ---------------------------------------------------------------- CAD-constrained node regularisation and its roll-backs
     for (double scale : {1.0, 1e-3})

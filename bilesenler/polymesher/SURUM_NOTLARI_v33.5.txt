@@ -1,0 +1,51 @@
+polyMesher v33.5 - CAD izdusum onbellegi (gmsh getClosestPoint) + hacim orani korumasi duzeltmesi (2026-12-07)
+=============================================================================================================
+
+Onbellek SINIF A: ag ciktisi v33.4 ile bayt bayt ayni (isabet, Gmsh'in ayni sorgu icin daha once dondurdugu sonucun
+kendisidir); yalniz sure kisalir. Yeni cfg anahtari: cadProjectionCache on|off|<dosya> (varsayilan on).
+Hacim orani duzeltmesi (bolum 5) SINIF A kabul vakalarinda; yalniz ortalama hucre hacmi cok buyuk modellerde (mm birimli
+dis akis: CRM) ciktisi degisebilir.
+
+1. Sorun (NASA CRM olcumu, v33.4, CRM_v31/mesh.cfg, 22 is parcacigi)
+   Toplam 3142 s'nin 2280 s'si (%73) 'CAD closestPoint (in dual)': 593 363 cagri x 3.84 ms. Cagrilar BL / cekirdek
+   birlesiminde (pm_blhost.hpp blPrepareJoin) seri: her yukseltilmis duvar ucgeninin merkezi, ozellik kenari ortasi ve
+   yan nokta CAD'e izdusurulur (Gmsh thread-safe degil). Kucuk geometride (ucak ornegi) cagri basina 41 us; CRM'in buyuk
+   B-spline yuzlerinde ~90 kat pahali. Sorgu girdileri degismeyen yuzey aginin noktalaridir, bu yuzden:
+     - layerJunctionThinning 2. gecisinde (ayni surec, ayni STEP, ayni yuzey) ayni 296 k sorgu yeniden yapilir,
+     - auto_tune turlarinda / ayni yuzeyle (surfaceLoad) yapilan her yeni kosuda yine ayni sorgular yapilir.
+
+2. Tasarim (pm_projcache.hpp, polyMesher.cpp closestPoint)
+   - Anahtar: (boyut, CAD etiketi, girdi noktasinin uc koordinati bit bit). Deger: Gmsh'in dondurdugu basari bayragi ve
+     nokta. Basarisiz izdusum de saklanir (ayni sonuc doner).
+   - Bellek: surec boyunca gecerli (JT 2. gecisi dahil). Model parmak izi degisirse bosaltilir.
+   - Disk: surfaceSave / surfaceLoad varsa <yuzey dosyasi>.pmproj (ya da 'cadProjectionCache <dosya>'). Dosya basligi,
+     yuzey yeniden kullaniminin parmak izinin SHA-256'sini tasir (program SHA-256, Gmsh surumu, geometri SHA-256, yuzey
+     asamasinin butun ayarlari). Farkli anahtar / kesik / bozuk dosya yok sayilir, kosu sonunda uzerine yazilir
+     (gecici dosya + yeniden adlandirma). Kayit 57 bayt: CRM'de ~600 k kayit ~34 MB.
+   - cadProjectionCache off: onbellek tamamen kapali (A/B denetimi icin).
+   - Log: her geciste '[CADPROJ] gecis cagri=.. isabet=.. (..%) yuklenen=.. durum=..', sonda dosya satiri.
+
+3. Dogrulama
+   - Linux g++ 13 + Gmsh 4.15.2 (PyPI tekerlegi), kabul vakalari boru ve kutu_silindir: v33.4 / v33.5 ilk kosu (bos
+     onbellek, surfaceSave) / v33.5 ikinci kosu (surfaceLoad, %100 isabet): points, faces, owner, neighbour, boundary
+     uc kosuda bayt bayt ayni.
+   - Windows (MinGW-w64 GCC 13 posix capraz derleme), CRM: bkz. calisma_mcp/crm_iyilestirme_20261206/RAPOR.md.
+
+4. Beklenen kazanc (CRM)
+   - Tek kosu, JT 2. gecisi olan: ~1140 s (2. gecisin izdusumleri bellekten).
+   - Ayni yuzeyle sonraki kosular (auto_tune turlari, katman / hacim ayari deneyleri): her geciste ~1140 s.
+
+5. Hacim orani korumasi (pm_volratio.hpp guardedRatio)
+   Hata: 'q < eps -> DBL_MAX' boyutsuz orani bir HACIMLE (eps = 1e-12 x ortalama hucre hacmi, model birimi^3) kiyasliyordu.
+   CRM (mm): ortalama hacim 6.5e9 mm3 -> eps 0.0065 -> ~155'ten buyuk her gercek komsu orani DBL_MAX (1.8e308) sayiliyordu:
+   [VOLRATIO] max / SC_max = 1.79769e+308, 'asim_toplami inf -> inf'. Duzeltme: DBL_MAX yalniz bir hacim eps'e kirpildiginda
+   (dejenere / ters hucre, baslikta yazdigi gibi); V >= eps olan iki hucre gercek oranini verir.
+   Olcum (CRM): rapor artik sonlu (SC_max 3001, 1025 ...). Yerel hacim gecisi iyilestirmesi CRM'de yine her turu geri aliyor
+   (kalite kapisi / donmus noktalar: tasinan_nokta=0) - bu ayri bir konu; duzeltme yalniz olcum / karar girdisini dogru yapar.
+
+6. Windows dogrulama
+   - ucak (denetim_pm/ucak, 2 gecisli JT vakasi): v33.4 cikti klasoru ile v33.5 points / faces / owner / neighbour / boundary
+     bayt bayt ayni; 2. geciste onbellek isabeti %96.2; closestPoint 4.54 s -> 2.26 s.
+   - CRM (calisma_mcp/crm_iyilestirme_20261206): POLY 1000 s -> 228 s (onbellek %80.7) -> 50 s (%96); toplam kosu 1285 s -> 270-540 s.
+   - Bilinen: tetThreads > 1 (Gmsh HXT cok is parcacikli) ayni cfg ile farkli tet agi verir (hucre sayisi 922080 / 922263 /
+     922333); bu surumle ilgisizdir. Tekrarlanabilir sonuc icin tetThreads 1.

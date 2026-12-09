@@ -4,6 +4,9 @@
 Kullanım:
     python3 tools/kabul_geometrileri.py [--cikti run/accept] [--backend polyMesher_ref] [vaka ...]
 
+Vaka adları verilirse yalnız o vakaların STEP/cfg dosyaları yazılır ve manifestte yalnız o kayıtlar değiştirilir / eklenir
+(örn. ``cad_dikis cad_dikis_bl_yok cad_dikis_dar``).
+
 Her geometri için ``run/accept/<geo>.step`` yazılır; her test için bir veya birden çok cfg:
 
     <test>.cfg          MEVCUT sözdizimi   (layers n N growth r transition t | firstHeight h patches ...)
@@ -130,6 +133,44 @@ def g_ince_plaka():
     b = occ.addBox(14.8, 0, 0, 0.4, 10, 6)
     out, _ = occ.cut([(3, a)], [(3, b)])
     return [t for d, t in out if d == 3][0]
+
+
+def g_cad_dikis(serit=0.5, pim_r=3.0):
+    """cad_dikis (F3): CAD yüz sınırının featureAngle ALTINDA kaldığı dikişler tek `walls` yamasında.
+
+    x-z profili y'de 10 mm ötelenir (50 x 10 x 10).  Alt duvar profili (kırık = ardışık parçalar arası açı):
+      x 0-8 düz | teğet dikiş (0°) | x 8..8+serit dar şerit yüz (0.5 mm; 0.3 mm: cad_dikis_dar) | teğet dikiş (0°) | düz -> 20° | 12° | 8° | 35° | 35° | düz
+      | R = 6 mm silindir yay (25° dönüş, 0° ve 25° teğet dikiş: eğri yüz) -> 25° eğik düz parça -> çıkış (x = 50).
+    Üst duvar (z = 10) düz tek yüzdür; üzerine occ.fragment ile sivri uçlu şerit yüz (taban 0.6 mm, boy 12 mm, tepe ~2.9°)
+    oyulur (eş düzlemli, 0° dikiş; ucu iğne üçgen üretir).  Üst duvardan `pim_r` yarıçaplı, 3 mm boylu bir silindir
+    sarkıtılır (kendi dikişi olan TEK tam silindir yüz; kapak ve kök kenarı 90°, gerçek özellik).
+    Tüm duvar yüzleri `walls` yamasında; giriş x = 0, çıkış x = 50 düzlemleridir.
+    """
+    occ = _occ()
+    tn = lambda a: math.tan(math.radians(a))
+    z1 = 6 * tn(20)
+    z2 = z1 + 6 * tn(8)
+    z3 = z2
+    z4 = z3 - 4 * tn(35)
+    xs, rr, phi = 42.0, 6.0, math.radians(25)
+    pl = [(0, 0), (8, 0), (8 + serit, 0), (14, 0), (20, z1), (26, z2), (32, z3), (36, z4), (xs, z4)]
+    pp = [occ.addPoint(x, 0, z) for x, z in pl]
+    pa = occ.addPoint(xs + rr * math.sin(phi), 0, z4 + rr * (1 - math.cos(phi)))   # yayın sonu
+    pc = occ.addPoint(xs, 0, z4 + rr)                                                # yay merkezi
+    pb = occ.addPoint(50, 0, z4 + rr * (1 - math.cos(phi)) + (50 - xs - rr * math.sin(phi)) * math.tan(phi))
+    pt = [occ.addPoint(50, 0, 10), occ.addPoint(0, 0, 10)]
+    ln = [occ.addLine(pp[i], pp[i + 1]) for i in range(len(pp) - 1)]
+    ln += [occ.addCircleArc(pp[-1], pc, pa), occ.addLine(pa, pb), occ.addLine(pb, pt[0]), occ.addLine(pt[0], pt[1]),
+           occ.addLine(pt[1], pp[0])]
+    surf = occ.addPlaneSurface([occ.addCurveLoop(ln)])
+    vol = [t for d, t in occ.extrude([(2, surf)], 0, 10, 0) if d == 3][0]
+    pin = occ.addCylinder(30, 5, 10, 0, 0, -3, pim_r)
+    out, _ = occ.cut([(3, vol)], [(3, pin)])
+    vol = [t for d, t in out if d == 3][0]
+    q = [occ.addPoint(2, 5 - 0.3, 10), occ.addPoint(2, 5 + 0.3, 10), occ.addPoint(14, 5, 10)]
+    tri = occ.addPlaneSurface([occ.addCurveLoop([occ.addLine(q[i], q[(i + 1) % 3]) for i in range(3)])])
+    occ.fragment([(3, vol)], [(2, tri)])
+    return vol
 
 
 # ------------------------------------------------------------------------------------------ vaka tanımları
@@ -265,6 +306,57 @@ def cases():
     C.append(dict(ad="keskin_kama", geo=geo, yamalar=yk3, bl=dict(fh, duvarlar=["alt_duvar", "ust_duvar"]),
                   boy={"minSize": 0.15, "maxSize": 1.0}, tur="karsit_normal",
                   aciklama="10° kama: iki BL duvarı çok dar açıda birleşir (karşıt normaller, ayrık fan, sonlandırma)"))
+    # (g) gen5 kesiti: CAD mikro kenarı + 'kapak' üçgeni (v33'te MESH INVALID; v33.1'den itibaren geçerli olmalı)
+    geo = {"ad": "mikro_kose", "hazir": True, "hacim": None}
+    ymk = {"farfield": {"tip": "patch", "yuzeyler": [plane((752, 0, 0), (1, 0, 0)), plane((738, 0, 0), (1, 0, 0)),
+                                                       plane((0, 100, 0), (0, 1, 0)), plane((0, 86, 0), (0, 1, 0)),
+                                                       plane((0, 0, 20), (0, 0, 1))]},
+           "walls": {"tip": "wall", "yuzeyler": []}}   # kalan yüzler = üç B-spline yüz (analitik yüklem yok)
+    ek_mk = ["growthRate 1.2", "curvatureAngle 18", "faceSizing local", "faceSizeRatio 1.5", "featureAngle 40",
+             "narrowFaceCells 1", "faceSize walls 5"]
+    kapak = {"yuzey_boyutu_mm": 5.0, "v33_kapak": 1, "v33_igne": 8, "v33_mikro_kenar": 4,
+             "yer_mm": [745.077, 94.86, 3.59], "gecerli_baslangic": "v33.1",
+             "aciklama": "faceSize walls 5: yüz düğümü ~0.25 um kenara oturan uzun segmentin ortasında; "
+                         "kapak bandı faceSize 4.5-6.0 (4.75, 5.25, 5.75 doğrulandı)"}
+    C.append(dict(ad="mikro_kose", geo=geo, yamalar=ymk, bl=dict(tr, duvarlar=["walls"]),
+                  boy={"minSize": 1, "maxSize": 125}, ek=ek_mk, tur="kapak_ucgeni", v331=True, kapak=kapak,
+                  aciklama="gen5 kesiti: teğet-sürekli iki B-spline yüzün dikişi keskin kenara 1e-3 mm mikro eğriyle ulaşır "
+                           "-> yüzey ağında kapak üçgeni (v33: MESH INVALID)"))
+    C.append(dict(ad="mikro_kose_bl_yok", geo=geo, yamalar=ymk, bl=None, boy={"minSize": 1, "maxSize": 125}, ek=ek_mk,
+                  tur="kapak_ucgeni", v331=True, kapak=kapak,
+                  aciklama="mikro_kose, BL kapalı: kapak yalnız yüzey -> çekirdek dual yolunda sınanır (< 1 s)"))
+    # (h) CAD yüz sınırı featureAngle'in altında kalan dikişler (F3; v33.1 duvar çokgenini eğriden geçirir; v33.2 kuralı)
+    ek_cd = ["growthRate 1.2", "curvatureAngle 18", "faceSizing local", "faceSizeRatio 1.5", "featureAngle 40",
+             "narrowFaceCells 1", "faceSize walls 0.8"]
+    ycd = {"inlet": {"tip": "inlet", "yuzeyler": [plane((0, 0, 0), (1, 0, 0))]},
+           "outlet": {"tip": "outlet", "yuzeyler": [plane((50, 0, 0), (1, 0, 0))]},
+           "walls": {"tip": "wall", "yuzeyler": []}}   # kalan yüzler = tek `walls` yaması (bütün dikişler aynı yamada)
+    # beklentiler: ölçüm /home/claude/feat/arac/feat_ihlal.py (geçici sürüm; F4 aracı tools/feat_ihlal.py gelince sayılar
+    # yeniden doğrulanır).  'keskin' 9: 90° düz kenar köşeleri / pim kenarı, v33.1 ve prototipte aynı (ölçüm tabanı).
+    def ozellik(v331_toplam, v331_ys, bl, dar=False):
+        return {"arac": "feat_ihlal.py", "cad_olcek_carpani": 1000.0, "yama": "walls", "featureAngle": 40,
+                "olculen": {"v331": {"toplam": v331_toplam, "yumusak_teget": v331_ys},
+                            "prototip": {"komut": "PM_FEAT_CAD=0 PM_FEAT_GUARD=0.25 pm_arch2",
+                                         "yumusak_teget": 35 if dar else (4 if bl else v331_ys), "igne_korumasi": 11 if bl else 0}},
+                "beklenen": {"v331": {"yumusak_teget_en_az": 100},
+                             "v332": {"yumusak_teget_en_cok": 35 if dar else 4, "asan_diger": 0,
+                                      "igne_korumasi_en_az": 1, "keskin_taban_en_cok": 11 if dar else 9}},
+                "dikis_acilari_derece": [0, 8, 12, 20, 35], "dar_serit_mm": 0.3 if dar else 0.5,
+                "sivri_uc": "ust duvar, taban 0.6 mm, boy 12 mm", "tek_yuz_dikisi": "pim (silindir, 3 mm yaricap)",
+                "sure_s_en_cok": 10}
+    geo = {"ad": "cad_dikis", "kur": lambda: g_cad_dikis(0.5), "hacim": None}
+    ac = ("x-z profili ötelenmiş 50x10x10 kanal; tek walls yamasında yumuşak kırıklar (8/12/20/35°), eş düzlemli teğet dikişler "
+          "(0°), teğet R=6 yay + eğik düz, 0.5 mm dar şerit, sivri uçlu üst şerit (iğne), 3 mm'lik tam silindir pim (kendi dikişi)")
+    C.append(dict(ad="cad_dikis", geo=geo, yamalar=ycd, bl=dict(tr, duvarlar=["walls"]), boy={"minSize": 0.2, "maxSize": 1.0},
+                  ek=ek_cd, tur="cad_dikis", v332=True, ozellik=ozellik(157, 148, True), hacim_bagil_tol=5e-3,
+                  aciklama="CAD dikişi özellik değil (v33.1): " + ac))
+    C.append(dict(ad="cad_dikis_bl_yok", geo=geo, yamalar=ycd, bl=None, boy={"minSize": 0.2, "maxSize": 1.0}, ek=ek_cd,
+                  tur="cad_dikis", v332=True, ozellik=ozellik(158, 149, False), hacim_bagil_tol=5e-3,
+                  aciklama="cad_dikis, BL kapalı (katmansız yol: tet sınır üçgenlerinden karar)"))
+    geo = {"ad": "cad_dikis_dar", "kur": lambda: g_cad_dikis(0.3), "hacim": None}
+    C.append(dict(ad="cad_dikis_dar", geo=geo, yamalar=ycd, bl=dict(tr, duvarlar=["walls"]), boy={"minSize": 0.2, "maxSize": 1.0},
+                  ek=ek_cd, tur="cad_dikis", v332=True, ozellik=ozellik(213, 202, True, dar=True), hacim_bagil_tol=5e-3,
+                  aciklama="cad_dikis, ama 0.3 mm dar şerit (h = 0.8 mm'nin çok altında; prototipte de çözülmeyen sınır vakası): " + ac))
     return C
 
 
@@ -286,6 +378,10 @@ def _scale_patches(P, s):
 def write_step(geo, outdir):
     import gmsh
     path = os.path.join(outdir, geo["ad"] + ".step")
+    if geo.get("hazir"):  # depoda hazır duran STEP (örn. gen5 kesiti: tools/mikro_kose_kes.py); yeniden yazılmaz
+        if not os.path.isfile(path):
+            raise RuntimeError(f"{path} yok (hazır STEP; tools/mikro_kose_kes.py ile üretilir)")
+        return path
     if "kopya" in geo:
         import shutil
         shutil.copyfile(geo["kopya"], path)
@@ -325,6 +421,8 @@ def classify_faces(step_path, patches, tol=1e-6):
         for name, P in patches.items():
             if any(all(surf_distance(s, p) < tol * diag for p in pts) for s in P["yuzeyler"]):
                 hit.append(name)
+        if not hit:  # yükleme uymayan yüz: tek bir "kalan" yama (yuzeyler = []) varsa ona (örn. B-spline duvarlar)
+            hit = [name for name, P in patches.items() if not P["yuzeyler"]]
         if len(hit) != 1:
             raise RuntimeError(f"{os.path.basename(step_path)}: yüz {tag} (merkez {com}) yama eşleşmesi belirsiz: {hit}")
         res[hit[0]].append(tag)
@@ -344,7 +442,7 @@ def crosscheck_list(backend, step_path, faces):
     out = subprocess.run([backend, "--list", step_path], capture_output=True, text=True, timeout=120).stdout
     lst = {}
     for line in out.splitlines():
-        m = re.match(r"\s+(\d+)\s+(\S+)\s+([-+0-9.eE]+)\s+\(", line)
+        m = re.match(r"\s+(\d+)\s+(.+?)\s+([-+0-9.eE]+)\s+\(", line)  # tür iki sözcük olabilir (BSpline surface)
         if m:
             lst[int(m.group(1))] = float(m.group(3))
     for f in faces:
@@ -374,6 +472,7 @@ def cfg_text(case, face_ids, variant):
             L.append(f"{k} {case['boy'][k]:g}")
     for name, P in case["yamalar"].items():
         L.append(f"patch {name} type {P['tip']} faces " + " ".join(map(str, sorted(face_ids[name]))))
+    L.extend(case.get("ek", []))
     if variant in ("first", "ar"):
         L.append("layerMethod first")
     if case["bl"]:
@@ -409,6 +508,8 @@ def main(argv=None):
         step = done_geo[g["ad"]]
         ids, faces, vol = classify_faces(step, case["yamalar"])
         cc = crosscheck_list(a.backend, step, faces)
+        if g["hacim"] is None:  # analitik değer yok (B-spline kesit): OCC hacmi
+            g["hacim"] = vol
         variants = ["mevcut", "first"] + (["ar"] if case["bl"] else [])
         files = {}
         for v in variants:
@@ -429,14 +530,21 @@ def main(argv=None):
                "cad_hacim_analitik": g["hacim"], "cad_hacim_occ": vol,
                "yamalar": case["yamalar"], "yuz_kimlikleri": {k: sorted(v) for k, v in ids.items()},
                "list_capraz_kontrol": cc}
-        for k in ("aralik", "birim_esi", "birim_carpani"):
+        for k in ("aralik", "birim_esi", "birim_carpani", "kapak", "v331", "v332", "ozellik", "hacim_bagil_tol"):
             if k in case:
                 rec[k] = case[k]
         manifest["testler"].append(rec)
         print(f"{case['ad']:22s} {g['ad'] + '.step':22s} V={vol:10.3f} (analitik {g['hacim']:.3f})  "
               f"{', '.join(files.values())}  [{cc}]")
     gmsh.finalize()
-    if not a.vaka:
+    if a.vaka and os.path.isfile(mpath):
+        # seçili vakalar: mevcut manifestte aynı adlı kayıtlar yerinde değiştirilir, yeniler sona eklenir (diğer kayıtlar
+        # ve STEP / cfg dosyaları dokunulmaz; tam yeniden üretim STEP zaman damgası yüzünden bayt eşit değildir)
+        eski = json.load(open(mpath, encoding="utf-8"))
+        yeni = {t["ad"]: t for t in manifest["testler"]}
+        eski["testler"] = [yeni.pop(t["ad"], t) for t in eski["testler"]] + list(yeni.values())
+        manifest = eski
+    if not a.vaka or os.path.isfile(mpath):
         with open(mpath, "w", newline="\n") as f:
             json.dump(manifest, f, indent=1, ensure_ascii=False)
         print("manifest:", mpath)

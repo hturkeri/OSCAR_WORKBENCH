@@ -226,3 +226,27 @@ keskin_kama_first orthogonal_quality; önceki durumla aynı) - kabul testlerinin
 örgü). `xvfb-run -a python3 -m pytest -q tests`: 326 geçti, 2 atlandı. `tests/cpp/*.cpp`: hepsi geçti (captrans 118 denetim:
 relaxNode için 6 yeni). `bench/test_periodic.py`: ALL PASSED. Windows çapraz derleme (MinGW posix, `thread_local` dahil): tamam;
 TSAN düzeneği yalnız Linux içindir.
+
+## 8. HXT'nin tek iş parçacığında ara sıra farklı tet ağı (WP8, v33)
+
+Belirti: aynı girdi, `tetThreads 1`, `PM_THREADS=1`, `OMP_NUM_THREADS=1` ile `run/accept/kama_aralik.cfg` koşunlarının ~%3-7'sinde
+`[CAPTRANS] tohum aday_denetimi tet=2972` (öbürlerinde 2971, `hacim_farki -6.66e-16` / `-9.99e-16`) ve sonrasında farklı poliMesh.
+v32.1 ve v33 ikilisinde aynı; yarış yok, iş parçacığı sayısından ve CPU yükünden bağımsız.
+
+Kök neden (kanıtlı): Gmsh 4.15 HXT tet iyileştiricisi. `hxt_edgeRemoval.c` (yeni tet için `date.values[t].creation = date.current`) ve
+`hxt_smoothing.c` yalnız `{creation, check}` tarih kaydının `creation` yarısını yazar; `HXTSPR.c` `hxtSPR_opti` ise
+`lastCheck = date.values[badTet].check` okuyup `verifyDates` içinde `creation >= lastCheck` ile SPR denemesini atlar ya da yapar.
+`date.values` `hxtAlignedMalloc`/realloc ile ayrılır, yalnız `[0, tetrahedra.num)` sıfırlanır; hiç kullanılmamış tet yuvalarının
+`check` alanı **ilklenmemiş yığın içeriğidir** (valgrind memcheck: TET aşamasında tek `Conditional jump depends on
+uninitialised value`, kaynağı `date.values` ayırması). İçerik eski yığın işaretçilerinin alt 16 biti olduğundan ASLR'ye bağlıdır
+(bit 12-15 rastgele; ~1/16 olasılıkla küçük değer → SPR denemesi yapılır → farklı ağ).
+
+Kanıtlar (kama_aralik, 1 iş parçacığı): ASLR açık 2/40, 4/60, 1/70 farklı; `setarch -R` (ASLR kapalı) 0/180; `PM_GMSH_VERB=5`
+ile HXT girdi özeti (`Input mesh hash`) farklı koşuda da aynı, fark `Improving ... (GSC)` turlarından sonra başlıyor; boyut geri çağrısı
+sorguları (`PM_CB_DUMP`) iki koşuda bit bit aynı; `Mesh.Reproducible 1` (`tetReproducible 1`) düzeltmiyor (2/60 farklı; tek iş
+parçacığında zaten işlevsiz); `MALLOC_PERTURB_=255` (ayrılan bellek sıfır) %100 azınlık ağını (2972) üretir, `1`/`85`/`170`
+%100 çoğunluk ağını (2971).
+
+Önlem: `HxtHeapFill` (`polyMesher.cpp`, `coreGenerate`): `generate(3)` süresince `mallopt(M_PERTURB, 1)` (ayrılan bellek 0xFE ile dolar,
+`check` büyük → tekrar SPR denemesi atlanır; olağan çıktı ile aynı). Yalnız glibc; Windows (MinGW) yığını kapsanmaz: orada kalıcı çözüm
+Gmsh'te bu iki geçişin `.check` alanını yazması (ya da HXT `date.values` ayırmasının sıfırlanması). `PM_HEAPFILL=0` kapatır.

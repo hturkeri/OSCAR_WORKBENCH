@@ -25,6 +25,7 @@
 #define PM_SIZE_HPP
 
 #include <algorithm>
+#include "pm_itemrows.hpp" // pmir::rowStartsPrefix
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -154,7 +155,7 @@ struct Carrier
         const int n = int(x.size());
         adjStart.assign(n + 1, 0);
         for (auto& [a, b] : e) adjStart[a + 1]++, adjStart[b + 1]++;
-        for (int i = 0; i < n; ++i) adjStart[i + 1] += adjStart[i];
+        pmir::rowStartsPrefix(adjStart, n); // v33.4: more than 2^31 - 1 adjacency entries (~150 M nodes): error, no wrap
         adj.resize(adjStart[n]), adjLen.resize(adjStart[n]);
         std::vector<int> fill(adjStart.begin(), adjStart.end() - 1);
         for (auto& [a, b] : e)

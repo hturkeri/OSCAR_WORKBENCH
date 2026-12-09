@@ -121,7 +121,8 @@ inline pmv::ImproveResult legacyImprove(std::vector<P>& pts, const FL& faces, co
     res.candidatesBefore = long(pmv::smallSideCandidates(vol, owner, neigh, isBl, opt.eps, opt.tau).size());
     res.candidatesAfter = res.candidatesBefore;
     // topology lists (the caller's, or built here once)
-    std::vector<int> cfS, cfL, pfS, pfL;
+    std::vector<int> cfS, cfL, pfL;
+    std::vector<int64_t> pfS; // VolTopo::pfStart is 64-bit (v33.3)
     pmv::VolTopo T;
     if (topo) T = *topo;
     else
@@ -135,8 +136,9 @@ inline pmv::ImproveResult legacyImprove(std::vector<P>& pts, const FL& faces, co
         }
         for (int c = 0; c < nCells; ++c) cfS[c + 1] += cfS[c];
         for (int v = 0; v < nP; ++v) pfS[v + 1] += pfS[v];
-        cfL.resize(cfS[nCells]), pfL.resize(pfS[nP]);
-        std::vector<int> fc(cfS.begin(), cfS.end() - 1), fp(pfS.begin(), pfS.end() - 1);
+        cfL.resize(cfS[nCells]), pfL.resize(std::size_t(pfS[nP]));
+        std::vector<int> fc(cfS.begin(), cfS.end() - 1);
+        std::vector<int64_t> fp(pfS.begin(), pfS.end() - 1);
         for (int f = 0; f < nF; ++f)
         {
             cfL[fc[owner[f]]++] = f;
@@ -231,7 +233,7 @@ inline pmv::ImproveResult legacyImprove(std::vector<P>& pts, const FL& faces, co
         {
             // new volumes of the cells of the faces of the moved points (no other cell has a face that changed)
             for (int v : dPts)
-                for (int i = T.pfStart[v]; i < T.pfStart[v + 1]; ++i)
+                for (int64_t i = T.pfStart[v]; i < T.pfStart[v + 1]; ++i)
                 {
                     const int f = T.pfList[i];
                     for (int c : {owner[f], f < nI ? neigh[f] : -1})

@@ -370,3 +370,29 @@ kapsam değiştirmek yeniden hesap gerektirmez.
 - Prizma/tet/piramit hücreleri olan mesh'lerde OQ'ya giren skewness terimi Fluent Meshing'in tür bazlı
   skewness'idir (tet: seçilen tet yöntemi); bu kombinasyon Fluent'te bağımsız olarak karşılaştırılmadı (h5
   referansı tamamen polyhedral).
+
+
+## 9. polyMesher CHECK kuralları (C++, v33.1)
+
+pmgui ölçütlerinden bağımsız, `polyMesher.cpp` CHECK aşamasının (`checkQuality`, `QualityTracker`, `report`) geçerlilik kuralları:
+
+| kural | tanım | etki |
+|---|---|---|
+| negatif hacim / negatif yüz piramidi / açıklık / sıra | `Quality::valid()` (v33'ten beri) | geçersiz |
+| **4'ten az yüzlü hücre** (`Quality::nFewFaces`) | hücrenin yüz sayısı < 4: kapalı çokyüzlü değil (2 yüzlü hücre = sıfır kalınlıklı levha; hacmi 0 ya da yuvarlama artığı olduğundan pozitif-hacim kuralı görmez) | geçersiz; hücre `bad[]` işaretli; `[CHECK] yuz_az_hucre=N` + hücre numarası ve konumu |
+| `[TOPOCHECK]` (çift yüz, manifold dışı / ters yönlü sınır kenarı, tekrarlı nokta) | `pm_topocheck.hpp` (v33.1'de report'tan taşındı, aynı sayım) | geçersiz (eskisi gibi) |
+| göreli sıfır hacim | `V / köşegen³` ve `V / A_max^1.5` en küçükleri | **yalnız rapor**: `[CHECK] hacim_goreli_min=… hucre=… hacim_alan_orani_min=…` |
+
+* Onarım puanı (AUTO-SURF, AUTO-BL, JT): `1000 × (negVol + negPyr + nFewFaces + topoloji kusuru)`. Topoloji sayımı artık puandan önce
+  yapılır (v33'te `[TOPOCHECK]` puandan sonra çalıştığından tek kusuru çift yüz olan ağ puan 0 alırdı). Çift yüzün hücreleri,
+  AUTO-BL'nin "katmana değen başarısız hücre" ölçütüne dahildir.
+* Göreli hacim neden kural değil: yüksek en-boy oranlı geçerli BL hücreleri `V / köşegen³` ölçeğinde 1e-4 … 1e-9 aralığına iner
+  (boru kabul vakası: 4e-7), gen5'teki kusurlu hücre 6e-11. Arada ölçülmüş güvenli eşik yok; eşik kararı regresyon + CRM + gen5
+  dağılımından sonra (WP7).
+* Yeni log satırları ve kayıt alanları (`kalite_ek`, `gmsh_gecersiz_eleman`) yalnız kusur varken ya da `diagnostics full`'da yazılır:
+  geçerli ağda log ve kayıt v33 ile bayt bayt aynıdır.
+* Gmsh `N elements remain invalid in surface S` uyarısı yüzey üretiminde yakalanır (`gmsh::logger`), konsola aynen basılmaya devam
+  eder; `[SURFACE] gmsh_gecersiz_eleman yuz=S adet=N gecis=P` satırı ve kayıt alanı eklenir. **Tetikleyici değildir** (aynı geometrinin
+  13 yüz boyutunda uyarı kusurlu iki koşuda yoktu, kusursuz koşularda vardı).
+* Testler: `tests/cpp/topocheck_tests.cpp` (hücre yüz sayısı, çift yüz, açık kenar, bölge sayısı, Gmsh uyarı ayrıştırma),
+  `tests/test_quality_fixtures.py::test_cells_with_fewer_than_four_faces_are_invalid` (pmgui `validate_mesh`, aynı kural).

@@ -140,9 +140,13 @@ def feature_edge_text(surf):
     for d in surf:
         if d.get("tip") == "ozellik_kenari" and "kaynak" in d:
             diff_a, diff_b = d.get("yalniz_kapakta"), d.get("yalniz_duvarda")
+            cad = ""
+            if d.get("cad_siniri") is not None:  # v33.2 'cadFeatures on' (only when the CAD face rule did something)
+                cad = (f"; CAD yüz sınırı: {fmt(d.get('cad_siniri'))} kenar özellik oldu, iğne koruması "
+                       f"{fmt(d.get('igne_korumasi'))} kenar")
             return (f"Özellik kenarı kararı ({'duvar yüzeyi' if d.get('kaynak') == 'duvar' else d.get('kaynak')}): "
                     f"{fmt(d.get('kenar'))} kenardan {fmt(d.get('ozellik'))} özellik; kapakta ve duvarda farklı karar: "
-                    f"yalnız kapakta {fmt(diff_a)}, yalnız duvarda {fmt(diff_b)}")
+                    f"yalnız kapakta {fmt(diff_a)}, yalnız duvarda {fmt(diff_b)}{cad}")
     return ""
 
 

@@ -78,6 +78,18 @@ Yazıcılar (`FastOut`) zaten 1 MB tamponla akıtıyor.
    yerine sıralı 64-bit anahtar dizisi (`TetFaceCount`), Gmsh etiket → indis için yoğun tablo (`TagIndex`). Yalnız
    tamsayı sayımlar ve üyelik sorguları okunur (sıradan bağımsız): aynı sayılar. Tet yüzü başına 8 bayt (harita
    düğümü + kova yerine).
+6. **POLY / BLJOIN (v33): çekirdek dualin tek kopyası.** `buildDual` ağı doğrudan son (sahip, komşu) sırasında kurar
+   (sayım → önek toplamı → doldurma); parça listeleri + `appendRawFaces` hedefi, `assemble`'ın çift listesi ve
+   birleştirme tamponu ve `DualOut::faces` ile `base`'in yan yana yaşaması kalktı: `d.pts` ve yüzler `base`'e taşınır,
+   onarım noktaları ve bölme yüzlerini yerinde günceller. `tetCell` (tetlerin tam kopyası, 16 B/tet) yerine yalnız
+   bölünmüş tet köşeleri; nokta dizisi tam boyutlu (2·nT rezerv + `shrink_to_fit` kopyası yok); `[DUAL]` sayımı tet
+   başına saklanan dal baytını okur. `collapseTinyBadFaces` ham liste + `assemble` kurmaz. BLJOIN çekirdek iç
+   yüzlerini 2x rezervli ham listeye kopyalayıp yeniden sıralamaz; yalnız yeni katman yüzleri sıralanır ve birleştirilir.
+   Ölçüm (2 çekirdekli paylaşılan makine, `PM_MEM=1`, POLY sonu VmHWM): kutu_300k (1,27 M tet) 628–632 → 527–533 MB
+   (1 iş parçacığı, ≈ 79 B/tet), 665 → 551 MB (2 iş parçacığı, ≈ 89 B/tet); swirler_255k (0,83 M tet) 484–501 → 403–408
+   MB (≈ 105 B/tet), 498–500 → 420–432 MB (≈ 86 B/tet). Koşunun tepesi PLANAR/POLYQUALITY'de olduğundan değişmez;
+   swirler 2 iş parçacığında POLYQUALITY RSS'i glibc'nin dinamik mmap eşiği yüzünden koşudan koşuya ±40 MB oynar
+   (`MALLOC_MMAP_THRESHOLD_=131072` ile sabitlenince yeni ikilinin tepesi 614, referansın 626 MB). Çıktılar bayt bayt aynı.
 
 ### Süre
 
@@ -193,19 +205,23 @@ Taşınabilirlik: `malloc_trim` yalnız `__GLIBC__`, `/proc` okuması yalnız `_
   güvenli değil; yapılmadı.
 - Derleme bayrakları (`-O3`, `-march`): **ölçülmedi**, öneri yok.
 
-## 8. Önerilen kap düzeyi takip işi (iki dal birleştikten sonra)
+## 8. Yüz depolaması: düz CSR (`FaceList`) — uygulandı
 
-`PolyMesh::faces` bir `std::vector<std::vector<int>>`: yüz başına 24 bayt başlık + ayrı yığın bloğu. Ölçüm (massif,
-new3ar, 691 590 yüz): yüz içerikleri 25.2 MB + başlık dizisi 16.6 MB ≈ 42 MB, yani ≈ 61 bayt / yüz. Düz CSR
-(`faceStart` 4 bayt + düğümler 4 bayt × ortalama ≈ 5 düğüm) ≈ 25 bayt / yüz ≈ 17 MB olur.
+`PolyMesh::faces` artık `FaceList` ([pm_facelist.hpp](../pm_facelist.hpp)): tek düz CSR dizisi, yüz f'nin düğümleri
+`nodes[start[f] .. start[f+1])`; `faces[f]` salt-okunur bir görünüm (`FaceView`) ya da yerinde değiştirilebilir bir
+görünüm (`FaceRef`) verir. Eski yapı `std::vector<std::vector<int>>` idi: yüz başına 24 bayt başlık + ayrı yığın
+bloğu. Ölçüm (massif, new3ar, 691 590 yüz, eski yapıda): yüz içerikleri 25.2 MB + başlık dizisi 16.6 MB ≈ 42 MB,
+yani ≈ 61 bayt / yüz. CSR: `start` 4 bayt + düğümler 4 bayt × ortalama ≈ 5 düğüm ≈ 25 bayt / yüz ≈ 17 MB; ayrıca yüz
+başına ayırma / bırakma ortadan kalktı (eski kutu callgrind: `malloc` + `free` + `operator new/delete` toplam
+komutların ≈ %7–8'i) ve yüz döngüleri önbellek dostu.
 
-**Tahmin (ölçülmedi)**: ağ kopyası başına ≈ 25 MB (new3ar). Tepe anında iki kopya (ağ + `planarSplit` kopyası
-46.0 MB) ve aynı yapıdaki ham yüz listeleri (75.8 MB) var; hepsi CSR olursa tepe yığında ≈ 90–100 MB
-(434.9 MB'ın ≈ %20'si), buyuk için orantılayarak ≈ 350 MB azalma beklenir. Ayrıca yüz başına ayırma / bırakma
-kalkar (kutu callgrind: `malloc` + `free` + `operator new/delete` toplam komutların ≈ %7–8'i) ve yüz döngüleri
-önbellek dostu olur. Bedeli: `faces[f]` kullanan bütün kod (iyileştirici, PLANAR, dual temizlik, yazıcılar,
-raporlar) bir görünüm (`span`) arayüzüne geçmeli; topolojiyi değiştiren adımlar (çökertme, yüz kesme) yeniden kurma
-gerektirir. Bu yüzden bu dalda yapılmadı.
+Kural: yüzün boyutu yerinde değişmez; topolojiyi değiştiren adımlar (çökertme, yüz kesme, dual kurulumu) yeni liste
+kurar (`push_back` / `append` yüz sırasıyla; kurucu listenin kendisidir). Görünüm, aynı liste büyüyene (`push_back`,
+`append`, `reserve`) ya da temizlenene kadar geçerlidir: aynı listeye eklerken görünüm tutulmaz. v33.3'ten beri yüz
+ofsetleri (`start`) 64 bittir: bir listedeki toplam düğüm sayısı 2^31'i aşabilir (yüz başına 8 bayt; düğüm ve hücre
+indisleri yine 32 bit; ayrıntı `SURUM_NOTLARI_v33.3.txt`). Eski tahminler (ağ kopyası başına ≈ 25 MB azalma, tepe
+anında ≈ 90–100 MB, büyük vakada ≈ 350 MB) bu uygulamadan önce yapılmış **ölçülmemiş** tahminlerdi; güncel bellek
+sayıları için bkz. §1-§7 ve [olcekleme_temel.md](olcekleme_temel.md).
 
 Aynı türden ikinci aday: `Quality` (hücre / yüz başına 5 dizi) her `checkQuality` çağrısında yeniden ayrılıyor ve
 kopyalanıyor (tepe anında ≈ 60 MB); çağıranın verdiği çalışma alanına yazmak bunu kaldırır (diğer dalın alanı).

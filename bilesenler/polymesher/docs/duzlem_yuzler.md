@@ -122,6 +122,13 @@ Aşama, noktaları oynatan her şeyden (kalite iyileştirme, BL birleşimi, cila
   `tools/kabul_testi.py` bununla bir yüzün parçalarını BL prizma topolojisi için yeniden **tek yüz** sayar; BL
   ölçütleri gevşetilmez.
 - GUI: aşama listesinde "Yüz düzleştirme", sonuç özetinde `[PLANAR]` satırı; toleransın üstünde yüz kaldıysa uyarı.
+- Eğriliğin kaynağı (v33, yalnız tanı; sınıf A, ağı değiştirmez): `diagnostics full` ya da `PM_PROF=2` ile her ara
+  aşama işaretinde (`ffDiag`: `POLY(cekirdek)` = dual'ın kendisi, `BLJOIN`, `TOPO-temizlik`, `optimize+onarim`,
+  `katman-duzeltme`, `face-tet-polish`, `orto-polish`, `smooth+volratio` = PLANAR girişi) bir satır:
+  `[PLANARDIAG] <işaret> yuz= tolerans= ustu= ic_ustu= sinir_ustu= en_kotu=`. Varsayılan (`diagnostics light`) ve
+  `PM_PROF=1` günlükleri değişmez (`PM_PROF=1`'in aşama süreleri karşılaştırılabilir kalsın diye). PLANAR'a giren
+  eğriliğin dual kurulumundan mı, sonraki nokta taşımalarından mı geldiğini ayırır (ör. keskin_kama: dual 1572 yüz,
+  temizlik sonrası 1559, orto-polish sonrası 1684, PLANAR girişi 1681).
 
 ## 5. Ölçülen etki (2026-11-20, OpenMP derlemesi, 2 çekirdek; süreler paylaşılan makinede, ±%50 oynar)
 

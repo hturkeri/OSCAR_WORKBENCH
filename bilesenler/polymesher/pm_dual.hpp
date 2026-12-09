@@ -20,6 +20,7 @@
 //   7  Work: an editable polyhedral mesh with local geometry, the local distortion measure J = 1 - orthogonal
 //      quality, the atomic point-merge operation with rollback, candidate selection and the cleanup / smoothing
 //      drivers
+//   8  split piece guard: degenerate piece of a reflex edge split (buildDual safety net)
 #ifndef PM_DUAL_HPP
 #define PM_DUAL_HPP
 
@@ -491,7 +492,17 @@ inline bool prismEdgeGuard(double lShortSq, double HminSq) { return lShortSq < H
 
 // sliver area scale (local rule): A_sliver = 1e-8 L_min^2 / N, L_min = smallest dimension of the global bounding
 // box; N < 1 gives 0 (no absolute gate).  What N counts is open: polyMesher uses the cfg value (default 1).
-inline double sliverArea(double Lmin, double N) { return N < 1 ? 0.0 : 1e-8 * Lmin * Lmin / N; }
+// (v33.2) minSize > 0: the scale is capped at (minSize / 4)^2 / N.  1e-8 L_min^2 grew with the far field alone: gen5 with
+// its box enlarged from +-1.36 m to +-25 m went from A_lim 0.05 to 25 mm^2 and 2.1 million faces of the 5 mm wall mesh
+// became "slivers" (cleanup rolled back).  Below L_min / minSize = 2500 (every model meshed so far: at most 2227) the
+// value is the v33.1 one, bit for bit.
+inline double sliverArea(double Lmin, double N, double minSize = 0)
+{
+    if (N < 1) return 0.0;
+    const double a = 1e-8 * Lmin * Lmin, cap = 0.0625 * minSize * minSize;
+    return (minSize > 0 && cap < a ? cap : a) / N;
+}
+inline bool sliverAreaCapped(double Lmin, double minSize) { return minSize > 0 && 0.0625 * minSize * minSize < 1e-8 * Lmin * Lmin; }
 
 struct FaceGate
 {
@@ -667,7 +678,9 @@ struct BlSmoothStats
 // to a block of its own (rare: a merged point takes over the faces of the points merged into it).
 class RowList
 {
-    std::vector<int> start_, len_, spillOf_; // slot [start_[i], start_[i+1]) in data_; current length; own block or -1
+    std::vector<int64_t> start_;             // slot [start_[i], start_[i+1]) in data_ (64-bit: face / point -> face rows
+                                             // of 80+ million polyhedra exceed 2^31 entries, v33.3)
+    std::vector<int> len_, spillOf_;         // current length; own block or -1
     std::vector<int> data_;
     std::vector<std::vector<int>> spill_;
     const int* ptr(int i) const { return spillOf_[i] >= 0 ? spill_[spillOf_[i]].data() : data_.data() + start_[i]; }
@@ -676,7 +689,7 @@ class RowList
     {
         const size_t n = start_.empty() ? 0 : start_.size() - 1;
         len_.resize(n), spillOf_.assign(n, -1), spill_.clear();
-        for (size_t i = 0; i < n; ++i) len_[i] = start_[i + 1] - start_[i];
+        for (size_t i = 0; i < n; ++i) len_[i] = int(start_[i + 1] - start_[i]);
     }
     void set(int i, const int* b, size_t n)
     {
@@ -780,25 +793,41 @@ public:
     void push_back(const std::vector<int>& v)
     {
         if (start_.empty()) start_.push_back(0);
-        start_.push_back(start_.back() + int(v.size()));
+        start_.push_back(start_.back() + int64_t(v.size()));
         len_.push_back(int(v.size())), spillOf_.push_back(-1);
         data_.insert(data_.end(), v.begin(), v.end());
     }
     // Flat (CSR) rows: start (rows + 1 entries) and data.  copyFrom: a copy; adopt: the arrays are taken over (no
     // copy; start / data are left empty); surrender: the rows as flat arrays again (taken back without a copy when
     // no row changed its size, otherwise compacted), the list is empty afterwards.
-    void copyFrom(const std::vector<int>& start, const std::vector<int>& data)
+    // (start: int64_t, or int for row lists below 2^31 entries - converted, data still moves without a copy)
+    template <class Off>
+    void copyFrom(const std::vector<Off>& start, const std::vector<int>& data)
     {
-        start_ = start, data_ = data;
+        start_.assign(start.begin(), start.end()), data_ = data;
+        initRows();
+    }
+    void adopt(std::vector<int64_t>& start, std::vector<int>& data)
+    {
+        start_.swap(start), data_.swap(data);
+        std::vector<int64_t>().swap(start), std::vector<int>().swap(data);
         initRows();
     }
     void adopt(std::vector<int>& start, std::vector<int>& data)
     {
-        start_.swap(start), data_.swap(data);
+        start_.assign(start.begin(), start.end()), data_.swap(data);
         std::vector<int>().swap(start), std::vector<int>().swap(data);
         initRows();
     }
+    // int start: the rows must hold fewer than 2^31 entries (checked)
     void surrender(std::vector<int>& start, std::vector<int>& data)
+    {
+        std::vector<int64_t> s;
+        surrender(s, data);
+        if (!s.empty() && s.back() > int64_t(0x7fffffff)) throw std::length_error("RowList: more than 2^31 entries for a 32-bit row start");
+        start.assign(s.begin(), s.end());
+    }
+    void surrender(std::vector<int64_t>& start, std::vector<int>& data)
     {
         const size_t n = size();
         bool same = spill_.empty();
@@ -1923,6 +1952,133 @@ struct Work
         }
     }
 };
+// Clean the point loop of a face after point merges: consecutive repeats (cyclic) and spikes a-b-a (the face runs out
+// to b and back: zero area there, and a repeated point in non-consecutive positions that OpenFOAM reports as a face
+// inside another face) are removed until none is left.  Returns true if the points left are all distinct; false: a
+// repeated point is left (figure-of-eight loop: the caller must not accept the face).  v.size() < 3: the face vanished.
+inline bool despikeLoop(std::vector<int>& v)
+{
+    for (bool changed = true; changed && v.size() >= 3;)
+    {
+        changed = false;
+        const size_t n = v.size();
+        for (size_t i = 0; i < n && !changed; ++i)
+        {
+            const size_t j = (i + 1) % n, k = (i + 2) % n;
+            if (v[i] == v[j]) v.erase(v.begin() + long(j)), changed = true;
+            else if (n >= 3 && v[i] == v[k])
+            {
+                // a b a: drop b and the second a (erase the larger index first)
+                const size_t e1 = std::max(j, k), e2 = std::min(j, k);
+                v.erase(v.begin() + long(e1)), v.erase(v.begin() + long(e2)), changed = true;
+            }
+        }
+    }
+    if (v.size() == 2 && v[0] == v[1]) v.pop_back();
+    std::vector<int> s(v);
+    std::sort(s.begin(), s.end());
+    return std::adjacent_find(s.begin(), s.end()) == s.end();
+}
+
+// ============================================================================================== 8. split piece guard
+// Safety net of the reflex edge split of the dual (polyMesher buildDual, docs/tet_poly_donusum.md): a vertex cell cut
+// in two along a fan of tet faces is kept whole when one of the two pieces is degenerate.  Such a piece is the trace of
+// a surface defect (a triangle standing on the wall: cap / micro edge needle): it has zero thickness (2-face cell: wall
+// face and split face on the same points), a volume of order 1e-10 of its neighbours or a reversed orientation, and
+// every point of it is a fixed boundary point, so no later stage repairs it.  Measured margin: the smallest piece of a
+// healthy split is 0.07 (swirler_255k), 0.4 (run/accept), 0.03 away from the defects of gen5; the defect pieces are
+// <= 1e-9 or negative.  Dimensionless: the same decision in mm and in m.
+constexpr double kSplitPieceRelVol = 1e-6;
+// Volume of a closed cell from its faces (outward oriented point loops): sum of the fan tetrahedra about the vertex
+// mean of every face and r (exact for a closed triangulated surface, independent of r; r near the cell avoids
+// cancellation).
+inline double closedCellVolume(const std::vector<std::vector<V3>>& faces, V3 r)
+{
+    double v = 0;
+    for (const auto& f : faces)
+    {
+        const V3 m = polyVertexMean(f);
+        for (size_t i = 0; i < f.size(); ++i) v += side(r, m, f[i], f[(i + 1) % f.size()]) / 6.0;
+    }
+    return v;
+}
+// The rule: degenerate when the piece has fewer than 4 faces, two faces on the same point set, or a volume not above
+// relVol * ref (ref: the size of the whole cell, e.g. |V1| + |V2| or the tet volume share of the vertex if larger;
+// a negative or NaN volume is degenerate).  faces: the point indices of every face of the piece.
+inline bool splitPieceDegenerate(const std::vector<std::vector<int>>& faces, double vol, double ref, double relVol = kSplitPieceRelVol)
+{
+    if (faces.size() < 4 || !(vol > relVol * ref)) return true;
+    std::vector<std::vector<int>> sets(faces);
+    for (auto& f : sets) std::sort(f.begin(), f.end());
+    std::sort(sets.begin(), sets.end());
+    return std::adjacent_find(sets.begin(), sets.end()) != sets.end();
+}
+
+// ------------------------------------------------------------------ (v33.2) CAD faces per boundary polygon  [KOD]
+// The exact (topological) counter of the CAD face rule ('cadFeatures on', pmsf::classifyEdges): every boundary polygon
+// of the dual is one sector (surface node, fan of boundary triangles between two feature edges); its corners that are
+// triangle centres name the triangles, so the CAD faces it covers are known without any geometry.  A polygon over more
+// than one CAD face crosses a CAD face border.  It is a needle crossing when every border it crosses inside the fan
+// (two consecutive triangle-centre corners on different faces: their shared surface edge) is an edge the needle guard
+// left out; otherwise an 'other' crossing - with the CAD face rule on the latter is always 0 (invariant, warned).
+// fStart / fNodes: polygons [f0, f1) as point lists; triOfPt(p): boundary triangle of point p (a triangle-centre
+// corner) or -1; triFace[t]: its CAD face (< 0: unknown, ignored); triNodes(t): its three surface nodes;
+// needleKeys: sorted edge keys (smaller node << 32 | larger node) of the edges the needle guard left out.
+struct CadCrossing
+{
+    long nFaces = 0;        // polygons examined
+    long nCross = 0;        // polygons over >= 2 CAD faces
+    long nCrossNeedle = 0;  // ... crossing only at needle-guard edges
+    long nCrossOther = 0;   // ... crossing elsewhere (invariant: 0 with the CAD face rule)
+    std::vector<int> crossFaces; // the 'other' polygons (first 32, ascending)
+};
+template <class Off, class TriOfPt, class TriNodes> // Off: int or int64_t (polyMesher's 64-bit face offsets, v33.3)
+inline CadCrossing cadFaceCrossing(const std::vector<Off>& fStart, const std::vector<int>& fNodes, int f0, int f1, TriOfPt triOfPt,
+                                   const std::vector<int>& triFace, TriNodes triNodes, const std::vector<uint64_t>& needleKeys)
+{
+    CadCrossing r;
+    std::vector<int> tl;
+    for (int f = f0; f < f1; ++f)
+    {
+        ++r.nFaces;
+        tl.clear();
+        for (Off k = fStart[size_t(f)]; k < fStart[size_t(f) + 1]; ++k) tl.push_back(triOfPt(fNodes[size_t(k)]));
+        int fa = -1, fb = -1; // first two distinct CAD faces
+        for (int t : tl)
+        {
+            if (t < 0 || triFace[size_t(t)] < 0) continue;
+            const int c = triFace[size_t(t)];
+            if (fa < 0) fa = c;
+            else if (c != fa) { fb = c; break; }
+        }
+        if (fb < 0) continue;
+        ++r.nCross;
+        bool other = false, seen = false;
+        const int n = int(tl.size());
+        for (int k = 0; k < n && !other; ++k)
+        {
+            const int t0 = tl[size_t(k)], t1 = tl[size_t((k + 1) % n)];
+            if (t0 < 0 || t1 < 0 || triFace[size_t(t0)] < 0 || triFace[size_t(t1)] < 0 || triFace[size_t(t0)] == triFace[size_t(t1)]) continue;
+            seen = true;
+            const std::array<int, 3> a = triNodes(t0), b = triNodes(t1);
+            int common[2], nc = 0;
+            for (int x : a)
+                if ((x == b[0] || x == b[1] || x == b[2]) && nc < 2) common[nc++] = x;
+            if (nc != 2) { other = true; break; }
+            const int lo = std::min(common[0], common[1]), hi = std::max(common[0], common[1]);
+            const uint64_t key = (uint64_t(uint32_t(lo)) << 32) | uint32_t(hi);
+            if (!std::binary_search(needleKeys.begin(), needleKeys.end(), key)) other = true;
+        }
+        if (other || !seen)
+        {
+            ++r.nCrossOther;
+            if (r.crossFaces.size() < 32) r.crossFaces.push_back(f);
+        }
+        else ++r.nCrossNeedle;
+    }
+    return r;
+}
+
 } // namespace pmd
 
 #endif

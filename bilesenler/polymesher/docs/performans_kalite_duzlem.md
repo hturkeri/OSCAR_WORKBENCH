@@ -229,6 +229,38 @@ sırasını taşır: geçişin a. ziyaretine `tick + a + 1` verilir (sıralı d�
 karşılaştırmalar aynı sonucu verir). Ret sayaçları ve taşınanlar listesi geçişten sonra düğüm sırasıyla toplanır.
 1 / 2 / 4 iş parçacığıyla bayt özdeşliği doğrulandı (bkz. 5).
 
+### 3.11 v33 (dal `opt/planar`): PLANAR'ın seri kalıntıları, yeniden ölçümler, bellek (hepsi sınıf A)
+
+24 çekirdekte PLANAR süresinin çoğu paralel olmayan koddu (Amdahl: tahmini sürenin ~%61'i). Yapılanlar:
+
+- **İzleyici güncellemesi** (`QualityTracker::update` → `updateParallel`, ≥ 2000 taşınan nokta): hücre / yüz /
+  hücre2 kümeleri blok başına atomik değiş-tokuşla işaretlenir; birden çok iş parçacığında küme sıralanır (az öğe)
+  ya da damgalardan indeks sırasıyla okunur (çok öğe; sayım + ofset + doldurma, kopya yok). Bayrak sayaçları,
+  `negVol`, `nBadCells` blok tamsayı toplamları; `seen` ve `oqDirty` blok blok. Listelerin tüketicileri öğe başına
+  çalışır, sıra sonucu değiştirmez. 1 iş parçacığında eski seri döngü (ilk ziyaret sırası) çalışır.
+- **Etkin düğüm kümesi / tolerans üstü sayısı** (R4): ilk taramadan sonra W yalnız W0'dan (taramanın başındaki
+  kopya) farklı yüzlerde değişir ve `frozen` yalnız taramanın etkin düğümlerinde kurulur; yeni küme = eski küme +
+  değişen yüzlerin taşınabilir köşeleri üzerinde aynı sınama. Sayım: dokunulan yüzlerde `needsWork(W) -
+  needsWork(W0)` toplamı. `PM_VERIFY` her taramada tam taramayla karşılaştırır.
+- **Taramadaki seri döngüler**: dokunulan yüz / hücre listeleri, referans işaretlerinin temizlenmesi, geçiş
+  sonrası taşınan / başlangıç listeleri (blok sayımı + ofset + doldurma), sabit nokta / `needC` / sayaçlar paralel.
+- **Kesme**: nokta → yüz listesi izleyicinin listesinden devralınır (iki seri tam geçiş yerine) ve ilk turun
+  kesimlerinden sonra bırakılır; `todo`, `tetTarget`, yama boyları, kopya-anahtar toplama, `SplitCheck::update`'in
+  geri alınan yüz taraması ve muhasebe blok blok (sonuç listeleri blok sırasıyla = seri döngünün sırası).
+- **Yeniden ölçüm yok** (R3): c1'in yüz başına W / flatness / açı değerleri kesmeye verilir; hiç kesilemeyecek
+  yüzlerin payı hemen toplanır, aday yüzlerin değerleri saklanır, muhasebe yalnız parçaları ölçer. Böylece
+  aşama sonundaki tam `planarCount` (c2) ve muhasebedeki tüm yüzlerin W ölçümü kalktı (kesme yoksa c2 = c1).
+  Toplamlar tamsayı / min / max: her gruplamada aynı; `PM_VERIFY` `planarCount(sonuç)` ile bit bit karşılaştırır.
+- **Bellek** (R6): `cvList` kurulumundaki iş parçacığı başına `stamp(nP)` dizisi kalktı (hücre başına sırala +
+  tekilleştir; 24 iş parçacığı ve 60 – 80 M noktada 6 – 8 GB geçici bellek).
+- **Yanlış paylaşım** (R5): `PassScratch` ve iyileştiricinin `Scratch`'i `alignas(64)`; `forBlocks` içindeki
+  iş parçacığı listeleri yerel vektörlerde kurulup sonra takılır (komşu vektör başlıklarına her `push_back` yazılmaz);
+  `planarCount` kısmi sonuçları yerel.
+- **Parça grupları** (`planarPieceRuns`, R7'nin bir kısmı): seri `std::map<vector<int>, int>` yerine (hash, indeks)
+  çiftlerinin paralel sıralaması; eşit anahtarlarda sonuncusu (haritanın atamasıyla aynı).
+- Yapılmayanlar (gerekçe `DEGISIKLIK_planar.md`): kesme turlarının parçalı ağı bir kez kurması, `SplitCheck` ilk
+  turunun izleyiciden tohumlanması, `pieceKey` yerine yüz permütasyonu.
+
 ## 4. Önce / sonra
 
 Koşullar: 2 çekirdekli makine, ölçümler sırasında diğer ajan da çalışıyordu (yük ortalaması ~2 – 2,5; 2 iş

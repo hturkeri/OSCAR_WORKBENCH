@@ -54,8 +54,22 @@ WRITE        denetlenmiş ağ                     -> OpenFOAM / Fluent dosyalar�
 `bl::checkSurface` Gmsh yüzey üçgenlemesini denetler: serbest kenar, manifold dışı kenar, yinelenen üçgen,
 bozuk üçgen (yükseklik ≤ tolerans), çakışık düğüm, yönlendirilebilirlik, kabuk sayısı, kapalı hacim.
 
-- **[K]** Tolerans geometri ölçeğine bağlıdır: `1e-9 × sınır kutusu köşegeni` (geometri birimi; günlükte metre
-  karşılığı da yazılır). Hiçbir düğüm birleştirilmez; kusur sayılır ve raporlanır.
+- **[K]** Tolerans `bl::surfaceMergeTol(köşegen, minSize) = min(1e-9 × sınır kutusu köşegeni, 1e-4 × minSize)`
+  (geometri birimi; günlükte metre karşılığı da yazılır; tavan devredeyse günlükte `1e-4 x minSize` yazar). v33.2: tavan
+  `1e-4 × minSize` = mikro kenar sınırının (1e-3 × minSize) onda biri; yalnız köşegen / minSize > 1e5 olan modellerde
+  devreye girer (bugüne kadarki tüm vakalarda değer v33.1 ile aynı). Gerekçe: yalnız uzak alanı büyütmek (gen5: kutu
+  ±1.36 m → ±25 m, köşegen 6139 → 86602 mm) toleransı 6.1e-6 → 8.7e-5 mm'ye çıkarıyor, uçaktaki 5.6e-5 mm'lik CAD mikro
+  kenarları "çakışık düğüm" / "bozuk üçgen" sayılıyor ve onları çökertecek temizlik reddediliyordu. Tavanla, denetimin
+  işaretleyebildiği her kenar temizliğin çökerttiği bir mikro kenardır. Hiçbir düğüm birleştirilmez; kusur sayılır ve
+  raporlanır.
+- **[K]** (v33.2) Çakışık düğüm çiftleri ikiye ayrılır: bir ağ kenarıyla bağlı olanlar (`SurfaceCheck::nCoincidentLinked`;
+  toleranstan kısa kenar = mikro kenar) ve bağlı olmayanlar (iki yaprağın değmesi, birleştirilmemiş dikiş: topoloji
+  kusuru). `SurfaceCheck::topologyOk()` = kapalı, yönlendirilebilir, manifold dışı kenar / yinelenen üçgen / bağlı olmayan
+  çakışık düğüm yok, hacim > 0: mikro temizliğin ve bozuk üçgen onarımının kapısı budur (bozuk üçgen ve bağlı çakışık
+  düğüm temizliğin işidir). Temizlik / onarım sonrası yüzey baştan denetlenir ve `ok()` (tüm sayımlar 0) şartı
+  değişmedi; gerçek topoloji kusurunda eskisi gibi durulur. Günlük: `coincident nodes N (M of them joined by a mesh
+  edge: micro edges)` (yalnız M > 0 iken). Test: `tests/cpp/surf_tol_tests.cpp` (aynı gövde, uzak alan kenarı 3 .. 3e6:
+  aynı sınıflandırma, aynı temizlenmiş yüzey).
 - **[K]** Normaller bölge bilgisiyle akışkana yönlendirilir: her kabuk kenar komşuluğuyla tutarlı yönlenir;
   bir kabuk tek sayıda başka kabuğun içindeyse akışkandaki bir boşluğun sınırıdır (ışın sayımı) ve ters yönlenir.
 - **[K]** BL duvarları yalnız kullanıcının `layers ... patches` listesidir. Tipi `wall` olmayan yama
@@ -64,6 +78,35 @@ bozuk üçgen (yükseklik ≤ tolerans), çakışık düğüm, yönlendirilebili
   (`[BL] decision: ...`, `[STAGE] BL skip katman-icin-duvar-secilmedi`). Eski kod da bu durumda sessizce katman
   üretmiyordu; artık karar açıkça görünür. Arayüz her zaman açık yama adları gönderir (`_layer_zones`).
 - BL istenmişse geçersiz yüzey (kapalı değil / manifold değil) hatadır; BL kapalıysa yalnız uyarıdır.
+- **[T]** Bozuk üçgen onarımı (`bl::repairDegenerateTriangles`, `applyMergesToGmsh`): yalnız BL istenmiş ve tek kusur
+  bozuk üçgen ise çalışır (başka her koşuda yüzeye dokunulmaz). CAD mikro kenarlarının (ör. kanat/pilon birleşiminde
+  0.05 mm'lik eğri, minSize 114 mm) bıraktığı düz "kapak" üçgenlerinde en kısa uygun kenar çökertilir: uçlardan biri
+  silinir (yüz düğümü > eğri düğümü; CAD köşesi asla silinmez, eğri düğümü yalnız kendi eğrisi boyunca kayar), kenarın
+  iki üçgeni kalkar, diğer üçgenler CAD yüzü / yamasını korur. Koşullar: kenar ≤ `1e-3 × minSize` (geometri en çok bu
+  kadar oynar), bağ koşulu (iki uç yalnız iki tepe düğümünü ortak komşu olarak paylaşır), komşu üçgen normali 60°'den
+  fazla dönmez ve bozulmaz (v33.2: yalnız toleranstan kısa bir kenarı yüzünden bozuk olan üçgen, yani henüz çökertilecek
+  bir mikro kenar, ara adım sayılır; böyle bir kenar kalırsa son denetim yakalar — çakışık düğümü olmayan yüzeyde bu
+  durum oluşamaz, kural v33.1 ile aynı), yüz sınırı = eğri kenarı tutarlılığı. Tüm kenarları uzun olan kapak (kenar çevirme
+  gerektirir) onarılmaz, hata kalır. Çökertme Gmsh modelinin kendisine uygulanır (ilgili yüz / eğri ağları aynı
+  düğüm / eleman etiketleriyle yeniden yazılır, silinen düğüm modelden kalkar); yüzey Gmsh'ten yeniden çıkarılır,
+  planlanan yüzeyle birebir karşılaştırılır ve `checkSurface` baştan çalışır. TET aşaması Gmsh üçgenlerinden ördüğü
+  için B.sm ile tet sınırı aynı ağdır (günlük: `surface repair: ...`, `[STAGE] REGIONS end ... onarilan_kenar=N`).
+  Testler: `tests/cpp/surf_repair_tests.cpp`.
+- **[T]** Yüzey hijyeni (`[AUTO-SURF]`, v32; v33.1 `surfaceCleanup first|onFail|off`, varsayılan `first`): REGIONS'ta
+  census (salt okuma) CAD mikro kenarlarını, kanatları ve **kapak üçgenlerini** sayar. Kapak: bir CAD eğrisi çizgi
+  elemanı (a,b) üzerindeki üçgenin yüz düğümü tepesi c'nin **eğriye** uzaklığı (Gmsh `getClosestPoint`)
+  ≤ min(1e-2 × minSize, 1e-3 × |ab|) — iki yanı aynı yüz olan dikiş eğrisi dahil; kiriş yüksekliği yalnız ön eleme
+  (≤ 0.05 |ab|). `bl::findCaps` (pm_bl.hpp) onarım türünü de seçer: eğri noktası ab'nin [0.1, 0.9]'unda → kenar
+  bölme (`applyCapSplits`, `applyCapSplitToGmsh`); uca yakın ya da eğri / karşı yüz periyodik → c yakın uca
+  çökertilir (`MicroOptions::capCollapses`, `repairDegenerateTriangles` kabul kuralları); kapağın kendi yüzü periyodik →
+  rapor. Çift kapak kanat çökertmesine girmez (`MicroOptions::capEdges`): bölünür, ikinci tepe sonraki turda yeni eğri
+  düğümüne birleşir. Bir tur bir şey değiştirdikçe en çok 3 tur; her tur Gmsh'e yazılır, yüzey yeniden çıkarılır ve
+  planlananla karşılaştırılır. `first`: census her geçişte, katmanlı ve katmansız her koşuda; mikro özellik varsa
+  temizlik ilk geçişte, puan yargısı / ham yüzeye dönüş yok. Değişmez: `bl::countStandingTriangles` (en büyük açı
+  > 150°, normali tüm komşularından > 60° sapan) temizlikten sonra 0 olmalı; kalırsa `[SURF] WARNING`, kayıtta
+  `yuzey_mikro.dik_ucgen_kalan`, böyle bir düğümde invalid-prism ile biten BL sütunu için `[BL] note` (tanı). `onFail`:
+  v33 akışı (yalnız BL-first, başarısız geçişten sonra, puanla karşılaştırma). Census'u boş yüzeyde üç mod da aynı
+  çıktı. BL normaline kapak için yama yapılmaz (dik üçgen üzerindeki prizma her yönde sıfır hacimlidir).
 - **[?]** Birden çok akışkan hacmi arasındaki iç arayüz yüzleri (manifold dışı kenar) BL-first ile desteklenmez.
 
 ## 3. BL üretimi (`bl::Generator`) [3, 11, 15–18]
@@ -189,12 +232,25 @@ yan yüzleri komşu yamanın üzerinde ve o yamanın etiketiyle yazılır.
   bölgesinin dışındaysa (en küçük barisentrik koordinat < 0.04) ağırlık merkezine doğru karıştırılır; tekil
   sistemde veya kalite onarımında ağırlık merkezi. Seçim sayıları günlükte ve `[STAGE] POLY end` satırında
   (`cevrel / karisim / agirlik`). Sonuç saf Voronoi ağı olarak adlandırılmaz.
+- **[K]** Özellik kenarı kuralı (v33.2, `cadFeatures on`, varsayılan; `pmsf::classifyEdges`): yüzey kenarının iki
+  üçgeni farklı yamadaysa **veya** yüzleri arası açı `featureAngle`'ı aşıyorsa **veya** iki üçgenin CAD yüzü farklıysa
+  kenar özelliktir. CAD yüzü kararında açı eşiği yoktur; teğet (pürüzsüz) dikişler de dahildir. Tek CAD yüzünün kendi
+  dikişi (silindir, periyodik parametre dikişi) özellik olmaz. Sonuç: duvar çokgeni (özellik kenarları arasındaki
+  sektör) CAD yüz sınırını aşmaz; her duvar çokgeni tek CAD yüzüne aittir. Karar BL'den önce son yüzeyde bir kez verilir;
+  BL-önce duvar → dual, `featureEdges cap` modu, katmansız / legacy yol ve `nodeRing` aynı kenar listesini kullanır.
+  **[T]** İğne koruması (iç sabit 0.25, kullanıcı parametresi değil): kenarın yanındaki üçgenin karşı düğümü kendi CAD
+  yüzünün sınırında ve yükseklik / kenar < 0.25 ise (yüz o noktada ağ boyutunun çok altına inmiştir) kenar yalnız CAD
+  sebebiyle özellik yapılmaz; yama ve açı özellikleri bundan etkilenmez. `cadFeatures off` = v33.1 davranışı (bayt eşit).
+  Kesin sayaç `[FEAT] cad_siniri ...` (dual sınır çokgeni başına CAD yüzü sayısı; yalnız `cad + igne > 0` iken yazılır).
 
 ## 6. BL / çekirdek birleşimi [6]
 - **[T]** Prizmalar yalnız yüzeyde dualize edilir. Çekirdek dualinin sınır çokgenleri (yüzey düğümü ve
   özellik kenarları arasındaki sektör başına bir çokgen; köşeleri üçgen merkezi / özellik kenarı ortası /
   düğüm) BL üst yüzüdür. Her köşe noktası her katman seviyesinde tekrarlanır (seviye konumu = ilgili
   düğüm sütunlarının ortalaması + duvar seviyesindeki CAD izdüşüm farkı) ve çokgenin altına N hücre dizilir.
+- **[K]** Duvar çokgenlerinin sektör sınırları özellik kenarlarıdır (§5 kuralı): CAD yüz sınırı varsayılanda sektör
+  sınırıdır, bu yüzden teğet CAD dikişi boyunca da iki sıra yarım taban oluşur (ölçülen maliyet: duvar çokgeni yaklaşık
+  +%3–6, toplam hücre +%2–3). `cadFeatures off` ile pürüzsüz dikiş sektör sınırı olmaz (v33.1).
 - **[K]** Arayüzün iki tarafı aynı nokta kimliklerini kullanır (tek iç yüz: çekirdek hücresi ↔ üst katman
   hücresi); boşluk/çakışma yapısal olarak yoktur. Ayrıca bütün hücrelerin kapalılığı ve hacim toplamı denetlenir.
 - **[K]** Sütunlar ve yama etiketleri korunur; BL yan yüzleri komşu yamanın etiketini alır. Katman kimliği

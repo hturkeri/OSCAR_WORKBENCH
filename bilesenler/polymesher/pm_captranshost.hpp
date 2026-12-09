@@ -29,7 +29,20 @@ struct GmshTets
         raw.reset(new TagIndex(nodeTags));
         {
             ScopedTimer t_("tet list: gmsh getElements (tets)");
-            gmsh::model::mesh::getElementsByType(4, et, en);
+            // Gmsh's own task split ("numTasks", C++ only): preallocate, then every task fills its slice of 'en' (the slices
+            // are fixed index ranges of the element list, so the content equals the serial call for any thread count).
+            // PM_GMSH_SERIAL_FETCH=1: the plain single call.  The element tags (et) are not read by any caller.
+            std::vector<std::size_t> etDummy;
+            gmsh::model::mesh::preallocateElementsByType(4, false, true, etDummy, en);
+            const std::size_t nTetFetch = en.size() / 4;
+            const int nTf = std::getenv("PM_GMSH_SERIAL_FETCH") ? 1 : ompThreadsFor(long(std::min<std::size_t>(nTetFetch, std::size_t(1) << 30)), 100000);
+            if (nTf <= 1) gmsh::model::mesh::getElementsByType(4, et, en);
+            else
+            {
+                ParScope ps(long(std::min<std::size_t>(nTetFetch, std::size_t(1) << 30)), 100000);
+#pragma omp parallel for num_threads(nTf) schedule(static, 1)
+                for (int task = 0; task < nTf; ++task) gmsh::model::mesh::getElementsByType(4, etDummy, en, -1, std::size_t(task), std::size_t(nTf));
+            }
         }
         valid = true;
     }

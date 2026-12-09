@@ -293,7 +293,7 @@ Sayımlar belgenin en sonundadır (tablo satırlarından betikle üretildi).
 | 5.30 | Preview -> Apply -> Compare -> Undo/Restore | EKSİK | - | 3 | L |
 | 5.31 | Semi-auto gerçek alternatif düğüm pozisyonu ve komşu hücre kalite farkı | EKSİK | - | 3 | L |
 | 5.32 | Sınır düğümleri CAD'e projeksiyon veya kısıtla taşınır | KISMİ: sınır düğümleri hiç taşınmaz; üretimde dual noktaları CAD'e izdüşürülür | `BE buildDual`, `closestPoint` 3994 | 3 | M |
-| 5.33 | Keskin kenar/köşe, adlı sınır, zone/region üyeliği korunur | KISMİ: sınır sabit olduğu için örtük korunur; kural/test yok | `BE optimizeQuality` | 3 | S |
+| 5.33 | Keskin kenar/köşe, adlı sınır, zone/region üyeliği korunur | KISMİ: sınır sabit olduğu için örtük korunur; kural/test yok. v33.2: duvar çokgeni CAD yüz sınırını aşmaz (`cadFeatures on|off`, varsayılan on: iki CAD yüzü arasındaki her kenar özelliktir, açı eşiği yok, iğne korumalı; `off` = v33.1); GUI: Yüzey paneli gelişmiş ayarlar | `BE optimizeQuality` | 3 | S |
 | 5.34 | BL ilk yükseklik/büyüme/toplam kalınlık korunur | EKSİK: BL noktaları iç nokta sayılıp taşınabilir; koruma kuralı koda yazılı değil, ölçüm gerekir | `BE optimizeQuality` (`fixed` yalnız sınır) | 3 | M |
 | 5.35 | Layer sayısı yapılandırması üretildiğinin kanıtı sayılmaz; coverage ve yerel kalınlık doğrulaması | KISMİ: backend "total thickness a..b; limited ... collapsed at N points" satırı yazar (5870); GUI okumaz, coverage metriği yok | `BE` 5870 | 3 | L |
 | 5.36 | Geçersiz hacim/ters yüz/self-intersection/topoloji kusuru üreten aday reddedilir | KISMİ: hareket ancak etkilenen yüzlerin cezası azalırsa kabul (negatif piramit 1000x ağırlık); self-intersection denetimi yok | `BE QualityOptimizer` 2098-2106 | 3 | M |

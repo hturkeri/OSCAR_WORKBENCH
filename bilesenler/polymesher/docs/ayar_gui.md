@@ -40,6 +40,7 @@ Gelişmiş (kapalı grup):
 | Boşluk açısı | `gapAngle derece` | 45 | 0-90 |
 | Dar yüz hücre sayısı | `narrowFaceCells N` | 0 | |
 | Özellik kenarı | `featureEdges wall` / `featureEdges union` (v29) | cap | yalnız BL-önce + katman; yalnız hacim çalıştırmasında yazılır |
+| CAD yüz sınırı özellik kenarı | `cadFeatures off` (v33.2) | açık | yalnız kapatılınca cfg'ye yazılır (`off` = v33.1 davranışı); her yöntemde geçerli (BL-önce, legacy, katmansız), gri olmaz; yalnız hacim çalıştırmasında yazılır |
 | Yüzey iyileştirme | `surfaceImprove on` | kapalı | yüzey çalıştırmasına da uygulanır |
 
 Sonrasında "Yüzey özeti" `[SURF]` satırlarından okunur (eğrilik, yakınlık, dar yüz, yüz içi büyüme, alan, iyileştirme). Dar yüzde
@@ -71,8 +72,10 @@ düğümler istenen boyuta ulaşamıyorsa (minSize) uyarı gösterilir.
 
 - Yüzey anahtarları (growthRate, faceSizing, surfaceCurvature, surfaceGrowth, gapCells/Patches/Angle, narrowFaceCells,
   surfaceImprove): yüzey ve sonrası eskir.
-- Hacim anahtarları (maxVolumeRatio, boyut alanı, düzleştirme, dual, **featureEdges**): yalnız hacim eskir.
-  featureEdges kontrolü yüzey panelindedir ama hacim durumunda saklanır ve yalnız hacim cfg'sine yazılır.
+- Hacim anahtarları (maxVolumeRatio, boyut alanı, düzleştirme, dual, **featureEdges**, **cadFeatures**): yalnız hacim eskir.
+  featureEdges ve cadFeatures kontrolleri yüzey panelindedir ama hacim durumunda saklanır ve yalnız hacim cfg'sine yazılır.
+  cadFeatures varsayılan açıktır ve açıkken cfg'ye satır yazılmaz (v33.2 öncesi projelerin cfg'si bayt eşit kalır);
+  eski proje dosyalarında anahtar yoksa açık okunur.
 
 ## Ekran görüntüleri (`docs/ayar_gui/`)
 
