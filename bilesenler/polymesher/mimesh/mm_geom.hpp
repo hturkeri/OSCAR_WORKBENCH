@@ -21,6 +21,7 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom2d_Curve.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomAdaptor_Curve.hxx>
@@ -427,6 +428,93 @@ class OccGeom final : public kern::Geom
             if (!pr.IsUmbilic()) pr.CurvatureDirections(a, b);
             directionMax.insert(directionMax.end(), {a.X(), a.Y(), a.Z()});
             directionMin.insert(directionMin.end(), {b.X(), b.Y(), b.Z()});
+        }
+    }
+
+    // Faz 2 (yuzey ag ureticisi icin): birinci turevler, yuzey normali, egri / kose -> yuzey parametreleri
+    void getDerivative(const int dim, const int tag, const std::vector<double>& parametricCoord, std::vector<double>& derivatives) override
+    {
+        derivatives.clear();
+        if (dim == 1)
+        {
+            GeomAdaptor_Curve c = curveAdaptor(tag);
+            for (double t : parametricCoord)
+            {
+                gp_Pnt p;
+                gp_Vec d;
+                c.D1(t, p, d);
+                derivatives.insert(derivatives.end(), {d.X(), d.Y(), d.Z()});
+            }
+        }
+        else if (dim == 2)
+        {
+            Handle(Geom_Surface) s = surface(tag);
+            for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
+            {
+                gp_Pnt p;
+                gp_Vec du, dv;
+                s->D1(parametricCoord[i], parametricCoord[i + 1], p, du, dv);
+                derivatives.insert(derivatives.end(), {du.X(), du.Y(), du.Z(), dv.X(), dv.Y(), dv.Z()});
+            }
+        }
+        else throw std::runtime_error("MiMesh: getDerivative yalniz egri ve yuzey icin");
+    }
+
+    // normal = du x dv / |du x dv|, yuz bilesikte ters yonluyse cevrilir (yuzun disari bakan yonu)
+    void getNormal(const int tag, const std::vector<double>& parametricCoord, std::vector<double>& normals) override
+    {
+        normals.clear();
+        Handle(Geom_Surface) s = surface(tag);
+        const bool rev = shape(2, tag).Orientation() == TopAbs_REVERSED;
+        for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
+        {
+            gp_Pnt p;
+            gp_Vec du, dv;
+            s->D1(parametricCoord[i], parametricCoord[i + 1], p, du, dv);
+            gp_Vec n = du.Crossed(dv);
+            const double m = n.Magnitude();
+            if (m > 0) n /= (rev ? -m : m);
+            normals.insert(normals.end(), {n.X(), n.Y(), n.Z()});
+        }
+    }
+
+    // dim 0: kosenin yuzdeki (u, v)'si; dim 1: egri parametrelerinin yuzdeki karsiliklari (pcurve). Dikis kenarinin iki
+    // pcurve'u vardir; which ikisinden birini secer (Gmsh ile ayni secim, karsilastirmayla dogrulandi).
+    void reparametrizeOnSurface(const int dim, const int tag, const std::vector<double>& parametricCoord, const int surfaceTag,
+                                std::vector<double>& surfaceParametricCoord, const int which) override
+    {
+        surfaceParametricCoord.clear();
+        // the occurrences of an edge in the face (explorer order); a seam edge occurs twice and which 0 is its LAST
+        // occurrence, which 1 the first (the choice Gmsh makes, found by comparison)
+        const TopoDS_Face f = TopoDS::Face(shape(2, surfaceTag));
+        auto pcurveOf = [&](const TopoDS_Shape& e, int w, double& a, double& b) {
+            std::vector<TopoDS_Edge> occ;
+            for (TopExp_Explorer x(f, TopAbs_EDGE); x.More(); x.Next())
+                if (x.Current().IsSame(e)) occ.push_back(TopoDS::Edge(x.Current()));
+            if (occ.empty()) return Handle(Geom2d_Curve)();
+            const TopoDS_Edge& use = occ.size() > 1 && w == 1 ? occ.front() : occ.back();
+            return BRep_Tool::CurveOnSurface(use, f, a, b);
+        };
+        if (dim == 0)
+        {
+            // a vertex on a seam has two valid (u, v); Gmsh's choice there is not documented (the comparison accepts
+            // either: same point on the surface)
+            const TopoDS_Vertex v = TopoDS::Vertex(shape(0, tag));
+            bool on = false;
+            for (TopExp_Explorer x(f, TopAbs_VERTEX); x.More() && !on; x.Next()) on = x.Current().IsSame(v);
+            if (!on) throw std::runtime_error("MiMesh: kose " + std::to_string(tag) + " yuz " + std::to_string(surfaceTag) + " uzerinde degil");
+            gp_Pnt2d uv = BRep_Tool::Parameters(v, f);
+            surfaceParametricCoord = {uv.X(), uv.Y()};
+            return;
+        }
+        if (dim != 1) throw std::runtime_error("MiMesh: reparametrizeOnSurface yalniz kose ve egri icin");
+        double a, b;
+        Handle(Geom2d_Curve) pc = pcurveOf(shape(1, tag), which, a, b);
+        if (pc.IsNull()) throw std::runtime_error("MiMesh: egri " + std::to_string(tag) + " yuz " + std::to_string(surfaceTag) + " uzerinde degil / pcurve'u yok");
+        for (double t : parametricCoord)
+        {
+            gp_Pnt2d uv = pc->Value(t);
+            surfaceParametricCoord.insert(surfaceParametricCoord.end(), {uv.X(), uv.Y()});
         }
     }
 

@@ -6,7 +6,8 @@ Gerekenler: pip install gmsh==4.15.2 (Gmsh tarafi yalniz bu karsilastirmada kull
 
 Karsilastirilanlar, her varlik icin: numara ve sayi (her boyutta), tur adi, ad, yukari/asagi komsuluklar, yonlu sinir,
 sinir kutusu, kutle ve agirlik merkezi, parametre araligi; tum modelin sinir kutusu, birlesik ve ozyinelemeli sinir; her
-yuzey ve egride 3 ornek noktanin izdusumu, parametresi, parametreden konum ve egrilik.
+yuzey ve egride 3 ornek noktanin izdusumu, parametresi, parametreden konum, egrilik, birinci turev ve (yuzeyde) normal;
+her yuzun her sinir egrisinin 3 noktasinin ve koselerinin yuzey parametreleri (Faz 2; dikiste which 0 / 1 ayri ayri).
 Topoloji tam esit olmali; sayilar goreli toleransla (varsayilan 1e-9, egrilik 1e-6) karsilastirilir.
 Cikis kodu: 0 hepsi esit, 1 fark var.
 """
@@ -92,9 +93,23 @@ def compare(step, dump_bin):
         for g, m in zip(G["samples"], M["samples"]):
             d, t = g["dim"], g["tag"]
             g["curv"] = list(gmsh.model.getCurvature(d, t, m["par"]))
+            g["der"] = list(gmsh.model.getDerivative(d, t, m["par"]))
             if d == 2:
                 kmax, kmin, dmax, dmin = gmsh.model.getPrincipalCurvatures(t, m["par"])
                 g.update(kmax=list(kmax), kmin=list(kmin), dmax=list(dmax), dmin=list(dmin))
+                g["nrm"] = list(gmsh.model.getNormal(t, m["par"]))
+        # Faz 2: egri / kose -> yuzey parametreleri, MiMesh'in sordugu her durum icin Gmsh'e de sorulur
+        G["reparam"] = []
+        for r in M.get("reparam", []):
+            try:
+                uv = list(gmsh.model.reparametrizeOnSurface(r["dim"], r["tag"], r["t"], r["f"], r["which"]))
+            except Exception:
+                uv = None
+            lo, hi = gmsh.model.getParametrizationBounds(2, r["f"])
+            same = None
+            if uv is not None and r["dim"] == 0 and len(r["uv"]) == 2:  # dikis kosesi: iki gecerli (u, v), ayni nokta
+                same = math.dist(gmsh.model.getValue(2, r["f"], uv), gmsh.model.getValue(2, r["f"], r["uv"]))
+            G["reparam"].append(dict(uv=uv, scale=max(hi[0] - lo[0], hi[1] - lo[1]), same=same))
     finally:
         gmsh.finalize()
     errs = []
@@ -145,6 +160,19 @@ def compare(step, dump_bin):
         for f in ("curv", "kmax", "kmin"):
             if f in g and not all(close(a, b, TOL_CURV, csc) for a, b in zip(g[f], m[f])):
                 errs.append("%s %s: Gmsh %r, MiMesh %r" % (k, f, g[f], m[f]))
+        dsc = max([abs(x) for x in g["der"]] + [1e-300])
+        if len(g["der"]) != len(m["der"]) or not all(close(a, b, TOL, dsc) for a, b in zip(g["der"], m["der"])):
+            errs.append("%s turev: Gmsh %r, MiMesh %r" % (k, g["der"], m["der"]))
+        if "nrm" in g and (len(g["nrm"]) != len(m["nrm"]) or not all(close(a, b, TOL, 1.0) for a, b in zip(g["nrm"], m["nrm"]))):
+            errs.append("%s normal: Gmsh %r, MiMesh %r" % (k, g["nrm"], m["nrm"]))
+    for g, m in zip(G["reparam"], M.get("reparam", [])):
+        if g["uv"] is None:
+            continue
+        k = "yuz %d %s %d which %d" % (m["f"], "egri" if m["dim"] == 1 else "kose", m["tag"], m["which"])
+        if len(g["uv"]) != len(m["uv"]) or not all(close(a, b, TOL, g["scale"]) for a, b in zip(g["uv"], m["uv"])):
+            if g["same"] is not None and g["same"] <= 1e-9 * diag:
+                continue
+            errs.append("%s uv: Gmsh %r, MiMesh %r" % (k, g["uv"], m["uv"]))
     return errs, M.get("facenames", {}), nearer
 
 

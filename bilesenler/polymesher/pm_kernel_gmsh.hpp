@@ -46,6 +46,9 @@ struct GmshGeom final : Geom
     void getValue(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & coord) override { gmsh::model::getValue(dim, tag, parametricCoord, coord); }
     void getCurvature(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & curvatures) override { gmsh::model::getCurvature(dim, tag, parametricCoord, curvatures); }
     void getPrincipalCurvatures(const int tag, const std::vector<double> & parametricCoord, std::vector<double> & curvatureMax, std::vector<double> & curvatureMin, std::vector<double> & directionMax, std::vector<double> & directionMin) override { gmsh::model::getPrincipalCurvatures(tag, parametricCoord, curvatureMax, curvatureMin, directionMax, directionMin); }
+    void getDerivative(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & derivatives) override { gmsh::model::getDerivative(dim, tag, parametricCoord, derivatives); }
+    void getNormal(const int tag, const std::vector<double> & parametricCoord, std::vector<double> & normals) override { gmsh::model::getNormal(tag, parametricCoord, normals); }
+    void reparametrizeOnSurface(const int dim, const int tag, const std::vector<double> & parametricCoord, const int surfaceTag, std::vector<double> & surfaceParametricCoord, const int which) override { gmsh::model::reparametrizeOnSurface(dim, tag, parametricCoord, surfaceTag, surfaceParametricCoord, which); }
     void removeEntities(const vectorpair & dimTags, const bool recursive) override { gmsh::model::removeEntities(dimTags, recursive); }
     void setVisibility(const vectorpair & dimTags, const int value, const bool recursive) override { gmsh::model::setVisibility(dimTags, value, recursive); }
 };
