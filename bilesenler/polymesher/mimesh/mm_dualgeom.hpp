@@ -11,6 +11,7 @@
 #include "mm_geom.hpp"
 #include "mm_hybrid.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -87,7 +88,15 @@ class DualGeom final : public kern::Geom, public ModelListener, public ParallelG
     void removeEntities(const kern::vectorpair& dimTags, const bool recursive = false) override
     {
         gm_.removeEntities(dimTags, recursive);
-        mirror([&](OccGeom& o) { o.removeEntities(dimTags, recursive); }, "removeEntities");
+        // entities that only the back end has (discrete ones polyMesher adds for the mesh, e.g. the embedded cap
+        // seed curves of CAPTRANS that a seed rollback removes) are not in the OCCT model: skipped there
+        mirror([&](OccGeom& o) {
+            kern::vectorpair have, mine;
+            o.getEntities(have, -1);
+            for (auto& dt : dimTags)
+                if (std::find(have.begin(), have.end(), std::make_pair(dt.first, std::abs(dt.second))) != have.end()) mine.push_back(dt);
+            if (!mine.empty()) o.removeEntities(mine, recursive);
+        }, "removeEntities");
         if (Model* m = find(); m && m->ok) verify(*m); // takes effect at once (no synchronize)
     }
     int addPoint(const double x, const double y, const double z, const double meshSize = 0., const int tag = -1) override

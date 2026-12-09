@@ -336,6 +336,45 @@ Toplam süre 11 vakanın 10'unda Gmsh'ten kısa (keskin_kama ölçüm gürültü
 kötü hücre 0; iki kapı (`tests/mimesh_kapi.sh`, varsayılan ve `MIMESH_TET=1`) geçer. Açık: tet aşaması tek başına hâlâ
 HXT'nin ~1.9 katı (HXT çok iş parçacıklı; MiMesh tek); screw hücresi Gmsh'in 1.3 katı (dar yüzlerin küçük daire uçları).
 
+### Paralel MiMesh ve büyük modeller: CRM_R6 (Faz 3e, 2026-12-09)
+
+**Paralel çalışma** (`mimesh/mm_parallel.hpp`):
+
+- `par::run` görevleri maliyete göre sıralar ve LPT ile rank'lere dağıtır.
+- Rank içinde OpenMP dinamik zamanlama kullanılır; sonuçlar `MPI_Allgatherv` ile paylaşılır ve görev sırasıyla saklanır.
+- Bu yüzden çıktı iş parçacığı ve rank sayısından bağımsızdır.
+- 2B yüzler ve 3B hacimler bu yolla dağıtılır.
+- MPI derlemesi: `PM_MPI=1 mimesh/derle_polymesher_occt.sh`, çalıştırma: `mpirun -np N`.
+
+**CRM_R6'da Gmsh'e düşme nedenleri ve çözümleri:**
+
+- **Yüzey:**
+  - 12/22 yüzlerinde uv halkasında 0.26 mm 3B boşluk vardı; yerel boyutun 0.2 katından küçük boşluk artık kabul ediliyor.
+  - Kutup (dejenere eğri) yüzlerinde sıfır uzunluklu segmentler boyutu yaklaşık 1e-12 yapıyordu; bu düzeltildi.
+- **Hacim sınır kurtarma:** Mevcut adaylardan sonra:
+  - takılı kenar etrafında halka Steiner noktaları denenir;
+  - Delaunay boşluğu korunan bir kenarı yutacaksa yalnız içeren tet bölünür (`splitSteiner`, 1-4);
+  - başarısız bir strateji, üçgenleştirmenin kopyası üzerinde denendiği için geri alınır. Yüzeyin iki yanına bırakılan noktalar yüzey üçgenlerini kesen kenarlar üretiyordu.
+  - CRM girdisinde (880k nokta) sonuç 0 takılı kenar ve 0 takılı üçgen.
+
+**Büyük ağ tuzakları:**
+
+- Izgara doldurma, merkezdeki boyuta göre n³ hücreye bölüyordu. Artık n>4 olduğunda octree ile bölünüyor ve çok çekirdekli çalışıyor; sonuç deterministik.
+- Yakınlık sorguları uzak alan yarıçapıyla ince ızgarada milyonlarca boş hücre arıyordu. Bu üç yerde vardı: ızgara aralığı, inceltme, `pm_captrans` Grid/TriGrid. Çözüm `MultiGrid` ve dolu blok tablosu; sonuçlar aynı.
+- İnceltmede aday tetin yuvası yeniden kullanılınca yürüyüş ağın öbür ucundan başlıyordu. Yürüyüş artık bir köşe tetinden başlıyor ve 200 adımla sınırlı. Uzak çevrel merkezli (yassı) adaylar atlanıyor.
+- CAPTRANS tohum geri alımı, yalnız Gmsh'te olan gömülü eğriyi siliyordu. Bu OCCT modelini devre dışı bırakıyor ve CAD sorgularını Gmsh'e düşürüyordu; artık bu tür varlıklar OCCT tarafında atlanıyor.
+
+**CRM_R6 süreleri** (BOI 400 mm, 4 çekirdek): yüzey 37 s (MiMesh payı 3 s), BL 5 s. Bir çekirdek tet örgüsü yaklaşık 14 dk sürüyor ve 30.7M tet, 4.7M iç nokta üretiyor:
+
+| Adım | Süre |
+|---|---|
+| Doldurma | 45 s |
+| Ekleme | 50 s |
+| İnceltme | 4 dk |
+| ODT | 7 dk |
+
+Kişinin cfg'si BOI'de 100 mm istiyor. Bu yaklaşık 70M hücre demek ve 16 GB bellekte yapılamaz.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
