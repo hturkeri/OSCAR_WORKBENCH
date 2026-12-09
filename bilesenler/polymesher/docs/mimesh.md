@@ -241,6 +241,22 @@ Bütün hacimler kapalı, Delaunay her vakada geçerli (≤ 0,12 s). Eksik üçg
 eksikler büyük ölçüde tek köşegen değişimi (yüzeydeki bir dörtgenin öbür köşegeni), en çok dar kama / aralık
 geometrilerinde. Sınır kurtarma (Faz 3b) bunları yüzeyi değiştirmeden geri getirmeli (BL kapak yüzeyi sabit).
 
+### Sınır kurtarma (Faz 3b, yüzey sabit; kişinin seçimi 2026-12-09)
+
+Yüzey ağı değişmez (BL kapak yüzeyi ve düğüm numaraları korunur). Sıra: (1) uzak tetler atılır, dışbükey örtünün
+tetlemesi kalır (örtü üzerindeki kenarların halkası açık); (2) var olan girdi kenarları / üçgenleri korunur, hiçbir
+takas onları silemez; (3) eksik kenar için onu kesen tet yüzleri 2-3 takasıyla, kesen kenarlar kenar silmeyle
+(halka çokgeninin s'yi t'den ayıran üçgenlemesi, dinamik programlama: 3-2, 4-4 ve genel n -> 2(n-2) takası; açık halkada
+örtü yüzleri değişebilir) kaldırılır; her takas yalnız kesişme sayısını azaltırsa tutulur; (4) kalan kenarlar için
+alana iç Steiner noktası: kenarın ortasından iki girdi üçgeninin iç normaline doğru kenar boyunun %25'i (olmazsa %12,
+%45) kaydırılmış nokta, kısıtlı Bowyer-Watson ile (boşluk korunan yüzü geçmez, korunan kenarı silmez) eklenir ve
+takaslar tekrarlanır. Üçgenler kenarları gelince kendiliğinden geliyor.
+
+17 kabul vakası (`MIMESH_TET_HASAT=1`): 16'sında bütün sınır kurtarıldı; kama_aralik'ta 103 eksik kenardan 1'i ve
+2 üçgen kaldı. İç Steiner noktası: kama_aralik 41, keskin_kama 7, aralik_1x / ince_plaka / l_kanal 1, diğerleri 0.
+Süre ≤ 0,6 s. Yapı her vakada geçerli. Sırada: kalan durum, alan içi / dışı ayrımı, boyut alanına göre iç nokta
+ekleme, kalite iyileştirme ve depoya yazma (Gmsh tet yerine, başaramayan hacim Gmsh'e).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

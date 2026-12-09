@@ -17,6 +17,7 @@
 #include "../pm_kernel.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -180,6 +181,75 @@ inline bool orientVolume(const TetInput& in, TetVolume& v)
         const int sign = (std::size_t(shell[i]) == outer) == (V > 0) ? 1 : -1;
         v.faces[i].second = flip[i] * sign > 0;
     }
+    return ok;
+}
+
+// ---- text dump / load of an input (debugging the tet core outside polyMesher; MIMESH_TET_DOSYA=<file>)
+inline bool saveTetInput(const TetInput& in, const std::string& file)
+{
+    FILE* f = std::fopen(file.c_str(), "w");
+    if (!f) return false;
+    std::fprintf(f, "MIMESH-TET-GIRDI 1\n%zu %zu %zu\n", in.numPoints(), in.triFace.size(), in.volumes.size());
+    for (std::size_t i = 0; i < in.numPoints(); ++i) std::fprintf(f, "%zu %.17g %.17g %.17g\n", in.tags[i], in.xyz[3 * i], in.xyz[3 * i + 1], in.xyz[3 * i + 2]);
+    for (std::size_t t = 0; t < in.triFace.size(); ++t) std::fprintf(f, "%d %d %d %d\n", in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2], in.triFace[t]);
+    for (const TetVolume& v : in.volumes)
+    {
+        std::fprintf(f, "%d %zu %zu %zu\n", v.tag, v.faces.size(), v.embeddedPoints.size(), v.embeddedEdges.size());
+        for (auto& [fc, o] : v.faces) std::fprintf(f, "%d %d\n", fc, int(o));
+        for (int p : v.embeddedPoints) std::fprintf(f, "%d\n", p);
+        for (auto& [a, b] : v.embeddedEdges) std::fprintf(f, "%d %d\n", a, b);
+    }
+    std::fclose(f);
+    return true;
+}
+inline bool loadTetInput(TetInput& in, const std::string& file)
+{
+    FILE* f = std::fopen(file.c_str(), "r");
+    if (!f) return false;
+    char tag[32];
+    int ver;
+    std::size_t np, nt, nv;
+    bool ok = std::fscanf(f, "%31s %d %zu %zu %zu", tag, &ver, &np, &nt, &nv) == 5;
+    in = TetInput();
+    for (std::size_t i = 0; ok && i < np; ++i)
+    {
+        std::size_t t;
+        double x, y, z;
+        ok = std::fscanf(f, "%zu %lf %lf %lf", &t, &x, &y, &z) == 4;
+        in.tags.push_back(t), in.xyz.push_back(x), in.xyz.push_back(y), in.xyz.push_back(z);
+    }
+    for (std::size_t i = 0; ok && i < nt; ++i)
+    {
+        int a, b, c, fc;
+        ok = std::fscanf(f, "%d %d %d %d", &a, &b, &c, &fc) == 4;
+        in.tri.push_back(a), in.tri.push_back(b), in.tri.push_back(c), in.triFace.push_back(fc);
+    }
+    for (std::size_t i = 0; ok && i < nv; ++i)
+    {
+        TetVolume v;
+        std::size_t nf, ne, nd;
+        ok = std::fscanf(f, "%d %zu %zu %zu", &v.tag, &nf, &ne, &nd) == 4;
+        for (std::size_t k = 0; ok && k < nf; ++k)
+        {
+            int fc, o;
+            ok = std::fscanf(f, "%d %d", &fc, &o) == 2;
+            v.faces.push_back({fc, o != 0});
+        }
+        for (std::size_t k = 0; ok && k < ne; ++k)
+        {
+            int p;
+            ok = std::fscanf(f, "%d", &p) == 1;
+            v.embeddedPoints.push_back(p);
+        }
+        for (std::size_t k = 0; ok && k < nd; ++k)
+        {
+            int a, b;
+            ok = std::fscanf(f, "%d %d", &a, &b) == 2;
+            v.embeddedEdges.push_back({a, b});
+        }
+        in.volumes.push_back(std::move(v));
+    }
+    std::fclose(f);
     return ok;
 }
 

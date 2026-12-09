@@ -714,8 +714,9 @@ class HybridMesher final : public kern::Mesher
         try
         {
             const TetInput in = collectTetInput(g_, m_, tags, M().embeddedIn);
+            if (const char* dump = std::getenv("MIMESH_TET_DOSYA")) saveTetInput(in, dump);
             const auto closed = checkClosed(in);
-            const ConformityReport r = harvestConformity(in);
+            const ConformityReport r = harvestConformity(in, false, true);
             printConformity(currentName().c_str(), r, closed);
         }
         catch (const std::exception& e)

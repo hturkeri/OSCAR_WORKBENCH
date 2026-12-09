@@ -94,6 +94,10 @@ int main()
         check("kup yuzeyi: hasat sayilari (48 ucgen, 72 kenar)", r.triangles == 48 && r.edges == 72);
         // a square split by either diagonal is Delaunay (4 cocircular points): only the count is fixed, not which ones
         check("kup yuzeyi: eksik ucgen her eksik kenar icin 2", r.missingTriangles == 2 * r.missingEdges);
+        // the faces' own diagonals (fixed above) are brought back by flips; the surface stays as it is
+        const auto rr = harvestConformity(in, false, true);
+        check("kup yuzeyi: takas + ic Steiner ile kurtarma tam", rr.edgeStuck + rr.edgeCol + rr.faceStuck + rr.faceCol == 0 && rr.structureAfter);
+        check("kup yuzeyi: kurtarilacak kenar vardi", r.missingEdges > 0 || rr.edgeRec == 0);
     }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
