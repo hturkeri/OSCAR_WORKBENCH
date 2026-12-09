@@ -17,4 +17,6 @@
 5. Başlatıcı: `x86_64-w64-mingw32-windres` (wb.ico) + `x86_64-w64-mingw32-gcc -O2 -municode -mwindows launcher.c -static`.
 6. `TMPDIR=<geniş disk> makensis mtagwb.nsi` (pkg/ ile aynı klasörde). Not: 2.7 GB veride `/SOLID lzma` makensis
    3.09'u "Bus error" ile düşürür; katı olmayan `lzma` kullanılır (exe ~875 MB, 2 çekirdekte ~25 dk).
-7. GitHub (100 MB sınırı): `split -b 95M -d -a 2 <exe> <exe>.parca`; SHA256SUMS.txt; `birlestir_ve_kur.bat`.
+7. Yayın: exe'yi depoya **eklemeyin** (`.gitignore` engeller). GitHub ▸ Releases ▸ *Draft a new release*, etiket
+   `kurulum-<tarih>`, exe'yi sürükleyip bırakın (dosya başına 2 GB sınırı, bölmeye gerek yok). `SHA256SUMS.txt`,
+   `dogrula_ve_kur.bat` ve `OKUBENI.md`'deki tarih/özet değerlerini güncelleyin.

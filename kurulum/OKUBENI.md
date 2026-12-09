@@ -1,8 +1,10 @@
 ## MiHAD Workbench — Windows kurulumu (2026.12.07)
 
-**Kurulum:** bu klasörü indirin (ya da depoyu klonlayın) ve `birlestir_ve_kur.bat`'a çift tıklayın. Betik
-`MiHAD_Workbench_Kurulum_2026.12.07.exe.parca00 ..` parçalarını (GitHub'ın 100 MB dosya sınırı nedeniyle bölündü)
-birleştirir, SHA-256'yı doğrular ve kurulumu başlatır. Elle: `copy /b <parca00>+<parca01>+... MiHAD_Workbench_Kurulum_2026.12.07.exe`.
+**Kurulum:** kurulum exe'si artık depoda değil, GitHub **Releases**'te tek dosya olarak duruyor:
+[Kurulum 2026.12.07](https://github.com/hturkeri/OSCAR_WORKBENCH/releases/tag/kurulum-2026.12.07) sayfasından
+`MiHAD_Workbench_Kurulum_2026.12.07.exe`'yi indirin ve çalıştırın. SHA-256'yı doğrulamak için exe'yi bu klasöre koyup
+`dogrula_ve_kur.bat`'a çift tıklayın (ya da `certutil -hashfile <exe> SHA256`). Depo özel olduğundan indirme için
+GitHub'a giriş yapmış olmanız gerekir.
 
 Yönetici yetkisi gerektirmeyen, kullanıcı başına kurulum. **Hiçbir ek paket gerekmez** (Python, MSYS2, Node, Qt, OpenFOAM
 kurulu olmasa da çalışır). Sessiz kurulum: `MiHAD_Workbench_Kurulum_2026.12.07.exe /S /D=C:\Yol\MiHAD`.
