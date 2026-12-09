@@ -10,7 +10,8 @@
 // once depoyu temizler (clearMesh), bu yuzden sonuc ayni.
 #pragma once
 #include "mm_surfmesh.hpp"
-#include "mm_tet.hpp"
+#include "mm_tetmesh.hpp"
+#include "mm_dualest.hpp"
 #include <cstdlib>
 
 namespace pm::mimesh
@@ -730,9 +731,68 @@ class HybridMesher final : public kern::Mesher
             std::fprintf(stderr, "[MIMESH-TET] hasat yapilamadi: %s\n", e.what());
         }
     }
+    // MIMESH_TET=1: the volumes are meshed by MiMesh (mm_tetmesh.hpp; ODT rounds for polyMesher's dual); a volume
+    // whose boundary cannot be recovered stays empty and goes to the back end below
+    int ownTets()
+    {
+        static const bool on = [] {
+            const char* v = std::getenv("MIMESH_TET");
+            return v && *v && std::string(v) != "0";
+        }();
+        if (!on) return 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        kern::vectorpair vols;
+        g_.getEntities(vols, 3);
+        int nOwn = 0, nBack = 0;
+        std::size_t nTet = 0, nWell = 0, nIn = 0, nNew = 0, nSplit = 0;
+        std::string why, odtWhy;
+        TetMeshOptions o;
+        // poly-friendly defaults: Gmsh-like point density (circumradius > 1.2 h refined) and 3 ODT rounds, no flips
+        // (the flips leave non-Delaunay tets, whose dual cells are not orthogonal)
+        o.odtRounds = 3, o.qualityFlips = false, o.refine = 1.2, o.sliverFix = 0.3, o.sliverSplit = 0;
+        if (const char* e = std::getenv("MIMESH_TET_ODT")) o.odtRounds = std::atoi(e), o.qualityFlips = o.odtRounds == 0;
+        if (const char* e = std::getenv("MIMESH_TET_INCE")) o.refine = std::atof(e);
+        if (const char* e = std::getenv("MIMESH_TET_SLIVER")) o.sliverFix = std::atof(e);
+        if (const char* e = std::getenv("MIMESH_TET_BOLME")) o.sliverSplit = std::atof(e);
+        int odtDone = o.odtRounds;
+        for (auto& [d, v] : vols)
+        {
+            if (hasElements(3, v)) continue;
+            try
+            {
+                std::map<int, std::vector<std::pair<int, int>>> emb;
+                auto it = M().embeddedIn.find(v);
+                if (it != M().embeddedIn.end()) emb[v] = it->second;
+                TetInput in = collectTetInput(g_, m_, {v}, emb);
+                const SizeField& sf = M().sf;
+                in.size = [&sf, v](double x, double y, double z) { return sf(3, v, P3{x, y, z}, 0.0); };
+                TetOutput out;
+                const TetMeshReport r = meshTets(in, out, o);
+                if (!r.ok)
+                {
+                    ++nBack, why = r.why;
+                    continue;
+                }
+                storeTetOutput(m_, in, out, maxNodeInUse());
+                nWell += r.wellCentred, nIn += in.numPoints(), nNew += r.newPoints, nSplit += r.splits, odtDone = std::min(odtDone, int(r.odtRounds));
+                if (!r.odtStop.empty()) odtWhy = r.odtStop;
+                M().ours.insert({3, v}), ++nOwn, nTet += r.tets;
+            }
+            catch (const std::exception& e)
+            {
+                ++nBack, why = e.what();
+            }
+        }
+        std::printf("[MIMESH] 3B: %d hacim MiMesh (%zu tet, %zu sinir/gomulu + %zu ic nokta (%zu ince tet bolme), cevrel %.3f, ODT %d/%d tur%s%s)%s   %.2fs\n", nOwn, nTet, nIn, nNew, nSplit,
+                    nTet ? double(nWell) / double(nTet) : 0.0, nOwn ? odtDone : 0, o.odtRounds, odtWhy.empty() ? "" : ": ", odtWhy.c_str(),
+                    nBack ? (", " + std::to_string(nBack) + " hacim arka uc (" + why + ")").c_str() : "",
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        return nOwn;
+    }
     void meshVolumes()
     {
         harvestTets();
+        ownTets();
         kern::vectorpair hide;
         for (auto& e : M().ours)
             if (hasElements(e.first, e.second)) hide.push_back(e);
@@ -752,6 +812,47 @@ class HybridMesher final : public kern::Mesher
             throw;
         }
         if (!hide.empty()) g_.setVisibility(hide, 1, false), s_.setOptionNumber("Mesh.MeshOnlyVisible", old);
+        if (std::getenv("MIMESH_DUAL_TAHMIN")) reportDual();
+    }
+    // MIMESH_DUAL_TAHMIN=1: estimate of polyMesher's dual of each volume's tets (mm_dualest.hpp), MiMesh or Gmsh tets
+    void reportDual()
+    {
+        std::vector<std::size_t> nt;
+        std::vector<double> xyz, par;
+        m_.getNodes(nt, xyz, par, -1, -1, true, false);
+        std::unordered_map<std::size_t, int> idx;
+        for (std::size_t i = 0; i < nt.size(); ++i) idx[nt[i]] = int(i);
+        kern::vectorpair vols;
+        g_.getEntities(vols, 3);
+        for (auto& [d, v] : vols)
+        {
+            std::vector<int> types;
+            std::vector<std::vector<std::size_t>> et, en;
+            m_.getElements(types, et, en, 3, v);
+            std::vector<int> T;
+            for (std::size_t k = 0; k < types.size(); ++k)
+                if (types[k] == 4)
+                    for (std::size_t n : en[k]) T.push_back(idx.count(n) ? idx[n] : 0);
+            if (T.empty()) continue;
+            const DualStats ds = dualEstimate(xyz, T);
+            // realised edge length / size field at the edge midpoint (median), over the edges of the tets
+            std::set<std::pair<int, int>> E;
+            for (std::size_t t = 0; 4 * t + 3 < T.size(); ++t)
+                for (int i = 0; i < 4; ++i)
+                    for (int j = i + 1; j < 4; ++j) E.insert(std::minmax(T[4 * t + std::size_t(i)], T[4 * t + std::size_t(j)]));
+            std::vector<double> ratio;
+            for (auto& [a, b] : E)
+            {
+                const double *A = &xyz[3 * std::size_t(a)], *B = &xyz[3 * std::size_t(b)];
+                const double L = std::sqrt((A[0] - B[0]) * (A[0] - B[0]) + (A[1] - B[1]) * (A[1] - B[1]) + (A[2] - B[2]) * (A[2] - B[2]));
+                const double h = M().sf(3, v, P3{(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2}, 0.0);
+                if (h > 0) ratio.push_back(L / h);
+            }
+            std::sort(ratio.begin(), ratio.end());
+            const double med = ratio.empty() ? 0 : ratio[ratio.size() / 2];
+            std::printf("[MIMESH] dual_tahmini hacim=%d kaynak=%s tet=%zu hucre=%zu cevrel=%.3f nonortho_ort=%.2f max=%.1f 40_ustu_yuzde=%.3f kenar/h_medyan=%.3f\n", v,
+                        M().ours.count({3, v}) ? "mimesh" : "gmsh", T.size() / 4, ds.cells, ds.circ, ds.avg, ds.max, ds.over40, med);
+        }
     }
 };
 

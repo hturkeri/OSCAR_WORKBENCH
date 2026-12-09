@@ -329,10 +329,11 @@ inline TetInput collectTetInput(kern::Geom& g, kern::MeshStore& m, const std::ve
 }
 
 // ---- writing the result: new nodes on the volume (fresh tags), tets as element type 4
-inline void storeTetOutput(kern::MeshStore& m, const TetInput& in, const TetOutput& out)
+// firstFree: the largest node tag in use (0: the store's getMaxNodeTag, which can be stale after a clear)
+inline void storeTetOutput(kern::MeshStore& m, const TetInput& in, const TetOutput& out, std::size_t maxInUse = 0)
 {
-    std::size_t maxTag = 0;
-    m.getMaxNodeTag(maxTag);
+    std::size_t maxTag = maxInUse;
+    if (!maxTag) m.getMaxNodeTag(maxTag);
     std::vector<std::size_t> tagOf(in.tags);
     std::map<int, std::pair<std::vector<std::size_t>, std::vector<double>>> nodesByVol;
     for (std::size_t i = 0; i < out.newVolume.size(); ++i)

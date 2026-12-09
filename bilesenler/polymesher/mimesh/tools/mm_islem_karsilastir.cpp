@@ -9,9 +9,12 @@
 #include "../mm_geom.hpp"
 #include "../mm_store.hpp"
 #include "../mm_tetmesh.hpp"
+#include "../mm_dualest.hpp"
 #include <chrono>
 #include <cstdio>
 #include <random>
+#include <set>
+#include <unordered_set>
 
 using namespace pm;
 using Clock = std::chrono::steady_clock;
@@ -43,7 +46,7 @@ static void surfaceMetrics(const char* k, double seconds, mimesh::OccGeom& occ, 
     kern::vectorpair fs;
     occ.getEntities(fs, 2);
     double aMesh = 0, aCad = 0, minAng = 180, maxDevN = 0, maxDevC = 0, sumDevC = 0;
-    std::size_t nTri = 0, below20 = 0, nC = 0;
+    std::size_t nTri = 0, below20 = 0, obtuse = 0, nC = 0;
     for (auto& [d, f] : fs)
     {
         double a;
@@ -67,7 +70,7 @@ static void surfaceMetrics(const char* k, double seconds, mimesh::OccGeom& occ, 
             const double u[3] = {P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]}, w[3] = {P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]};
             const double cr[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
             aMesh += 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
-            double tmin = 180;
+            double tmin = 180, tmax = 0;
             for (int j = 0; j < 3; ++j)
             {
                 const double* A = P[j];
@@ -75,9 +78,13 @@ static void surfaceMetrics(const char* k, double seconds, mimesh::OccGeom& occ, 
                 const double* C = P[(j + 2) % 3];
                 const double x[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]}, y[3] = {C[0] - A[0], C[1] - A[1], C[2] - A[2]};
                 const double lx = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]), ly = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
-                if (lx > 0 && ly > 0) tmin = std::min(tmin, std::acos(std::max(-1.0, std::min(1.0, (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / (lx * ly)))) * 57.29577951308232);
+                if (lx > 0 && ly > 0)
+                {
+                    const double ang = std::acos(std::max(-1.0, std::min(1.0, (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / (lx * ly)))) * 57.29577951308232;
+                    tmin = std::min(tmin, ang), tmax = std::max(tmax, ang);
+                }
             }
-            minAng = std::min(minAng, tmin), below20 += tmin < 20;
+            minAng = std::min(minAng, tmin), below20 += tmin < 20, obtuse += tmax > 90; // obtuse: circumcentre outside
             for (int q = 0; q < 3; ++q) cent.push_back((P[0][q] + P[1][q] + P[2][q]) / 3);
         }
         // centroid deviation (chord error), every 4th triangle
@@ -104,8 +111,13 @@ static void surfaceMetrics(const char* k, double seconds, mimesh::OccGeom& occ, 
     line("yuzey_agi", k, 1, seconds,
          kv("ucgen", double(nTri)) + kv("alan_hata_yuzde", 100 * (aMesh - aCad) / aCad) + kv("dugum_sapma_kosegen", maxDevN / diag) +
              kv("merkez_sapma_max_h", maxDevC / h) + kv("merkez_sapma_ort_h", nC ? sumDevC / double(nC) / h : 0) + kv("en_kucuk_aci", minAng) +
-             kv("aci20_alti_yuzde", nTri ? 100.0 * double(below20) / double(nTri) : 0));
+             kv("aci20_alti_yuzde", nTri ? 100.0 * double(below20) / double(nTri) : 0) + kv("genis_aci_yuzde", nTri ? 100.0 * double(obtuse) / double(nTri) : 0));
 }
+
+
+// polyMesher's dual (pmDual: tetDualPoint 'blend'): dual point = circumcentre, pulled towards the centroid when its
+// smallest barycentric coordinate is below beta = 0.04. A dual face per interior edge, from the dual points of the
+// tets around it in rotation order; non-orthogonality = angle between the edge and the face's area normal.
 
 static void tetMetrics(const char* k, double seconds, const std::vector<double>& X, const std::vector<int>& T, double vCad)
 {
@@ -122,6 +134,9 @@ static void tetMetrics(const char* k, double seconds, const std::vector<double>&
     line("tet_agi", k, 1, seconds,
          kv("tet", double(n)) + kv("hacim_hata_yuzde", vCad > 0 ? 100 * (V - vCad) / vCad : 0) + kv("en_kucuk_dihedral", md) +
              kv("dihedral10_alti_yuzde", n ? 100.0 * double(b10) / double(n) : 0));
+    const mimesh::DualStats ds = mimesh::dualEstimate(X, T);
+    line("dual_tahmini", k, 1, 0,
+         kv("hucre", double(ds.cells)) + kv("cevrel_pay", ds.circ) + kv("nonortho_ort", ds.avg) + kv("nonortho_max", ds.max) + kv("nonortho40_ustu_yuzde", ds.over40));
 }
 
 int main(int argc, char** argv)
@@ -382,9 +397,17 @@ int main(int argc, char** argv)
             mimesh::TetInput in = mimesh::collectTetInput(kern::geom(), kern::store(), vols);
             in.size = [&](double, double, double) { return h; };
             mimesh::TetOutput out;
+            mimesh::TetMeshOptions topt;
+            if (const char* e = std::getenv("MIMESH_TET_ODT")) topt.odtRounds = std::atoi(e), topt.qualityFlips = topt.odtRounds == 0;
+            if (const char* e = std::getenv("MIMESH_TET_INCE")) topt.refine = std::atof(e);
+            if (const char* e = std::getenv("MIMESH_TET_BOLME")) topt.sliverSplit = std::atof(e);
+            if (const char* e = std::getenv("MIMESH_TET_SLIVER")) topt.sliverFix = std::atof(e);
             a = Clock::now();
-            const auto r = mimesh::meshTets(in, out);
+            const auto r = mimesh::meshTets(in, out, topt);
             const double tm = secs(a);
+            if (topt.odtRounds)
+                std::fprintf(stderr, "[ODT] tur=%zu/%d bolme=%zu durma=%s\n", r.odtRounds, topt.odtRounds, r.splits,
+                             r.odtStop.empty() ? "-" : r.odtStop.c_str());
             if (!r.ok)
             {
                 std::string w = r.why;
