@@ -277,6 +277,25 @@ ekleme, kalite iyileştirme ve depoya yazma (Gmsh tet yerine, başaramayan hacim
   - MiMesh tet ağı aynı h ile Gmsh'ten yaklaşık 2 kat fazla tet üretiyor; Gmsh iç boyutu sınırdan büyütüyor, MiMesh'te bu boyut dereceleme yok.
   - screw modelinde sınır kutusu farkı var (bilinen OCCT / Gmsh model uyuşmazlığı).
 
+### Poly dönüşümüne yatkın tet ağı (Faz 3c, 2026-12-09)
+`MIMESH_TET=1` ile 3B MiMesh'te (`mm_hybrid.hpp` ownTets; başarısız hacim Gmsh'e gider). polyMesher'ın dual noktası, çevrel
+merkez tetin içinde güvenli bölgedeyse (tüm barisentrik ≥ 0.04) çevrel merkezdir; Delaunay + çevrel merkezi içte tetler
+dik (Voronoi) dual yüzler verir. Bu yüzden:
+- **ODT turları** (`TetMeshOptions::odtRounds`, varsayılan 3): iç noktalar tetlerinin hacim ağırlıklı çevrel merkezlerine
+  taşınır, Delaunay yeniden kurulur ve sınır yeniden kurtarılır. Kurtarma Steiner noktaları sabit kalır.
+- Takas yok (Delaunay bozulur); yalnız kalite < `sliverFix` (0.3) tetlerde yerel takas/taşıma (kapak tohumları ile yüzey
+  arasındaki ince tetler, yoksa polyMesher tohumları geri alıp çekirdeği yeniden örüyor).
+- İnce tet bölmesi (`sliverSplit`) kapalı: polyMesher girdisinde iç noktaların yarısını oluşturuyordu.
+- Yoğunluk: çevrel yarıçap > 1.2 h olan tet inceltilir; h = tepe noktalarındaki boyutların ortalaması (Gmsh ile ±3% hücre).
+- Ortam değişkenleri: `MIMESH_TET_ODT`, `MIMESH_TET_INCE`, `MIMESH_TET_SLIVER`, `MIMESH_TET_BOLME`, `MIMESH_TET_ZAMAN` (faz
+  süreleri), `MIMESH_DUAL_TAHMIN=1` (her hacmin dual tahmini, `mm_dualest.hpp`; Gmsh tetleri için de).
+
+Ölçüm (polyMesher, son ağ, Gmsh / MiMesh tet): non-ortho ort. boru 6.01 / 5.11, kutu_silindir 6.14 / 4.96, cad_dikis 9.19 /
+8.26, l_kanal 11.51 / 10.85, basamak 12.11 / 11.95, ince_plaka 13.05 / 12.79, keskin_kama 10.40 / 10.06; hücre sayısı ±3%;
+kötü hücre 0; kapı (`MIMESH_TET=1 tests/mimesh_kapi.sh`) geçer. CAD: as1 8.69 / 6.95 (18 hacmin hepsi MiMesh), linkrods
+7.29 / 6.13. Açık: screw ve t20'de hücre 1.6-2.8 kat (BL yok, ince yüzey ayrıntısı), tet aşaması Gmsh HXT'den 3-8 kat yavaş
+(Delaunay eklemesi ~10 µs/nokta, inceltme ve ODT yeniden kurulumları). Yüzey üçgenleri zaten uygun (geniş açılı ≤ %1.2).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
