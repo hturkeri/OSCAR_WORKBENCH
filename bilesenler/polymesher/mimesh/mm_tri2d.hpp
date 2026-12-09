@@ -772,11 +772,23 @@ class Mesher
                 if (T_[t].dead) continue;
                 const auto v = T_[t].v;
                 if (triQ(v[0], v[1], v[2]) >= opt_.rescueQuality) continue;
+                // two boundary edges: the triangle sits in a boundary corner whose angle bounds every triangle there;
+                // a point inside only splits the sliver into worse ones (10 degree wedge tip: q 0.30 -> 0.13)
+                if (T_[t].c[0] + T_[t].c[1] + T_[t].c[2] >= 2) continue;
                 const V2 c{(P_[v[0]].u + P_[v[1]].u + P_[v[2]].u) / 3, (P_[v[0]].v + P_[v[1]].v + P_[v[2]].v) / 3};
                 const Metric mc = metricAt(c);
                 bool close = false;
                 for (int k = 0; k < 3; ++k) close = close || detail::len2(mc, P_[v[k]].u - c.u, P_[v[k]].v - c.v) < 0.09;
                 if (close) continue;
+                // the centroid must also keep away from the edges: in a strip narrower than the size (sliver face,
+                // cad_dikis) it would only halve the long edges and leave the slivers as thin as before
+                {
+                    const detail::Map L(mc);
+                    const V2 A = L.to(P_[v[1]].u - P_[v[0]].u, P_[v[1]].v - P_[v[0]].v), B = L.to(P_[v[2]].u - P_[v[0]].u, P_[v[2]].v - P_[v[0]].v);
+                    const double a2 = std::abs(A.u * B.v - A.v * B.u);
+                    const double lmax = std::sqrt(std::max({A.u * A.u + A.v * A.v, B.u * B.u + B.v * B.v, (B.u - A.u) * (B.u - A.u) + (B.v - A.v) * (B.v - A.v)}));
+                    if (a2 / (3 * lmax) < 0.3) continue; // centroid height above the longest edge
+                }
                 const int pi = addPoint(c);
                 if (insert(pi, t, detail::Map(M_[pi]))) ++added;
                 else P_.pop_back(), M_.pop_back(), pTri_.pop_back();

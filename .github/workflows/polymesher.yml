@@ -85,23 +85,12 @@ jobs:
           "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" sektor.cfg | tee sektor.log | grep -E '^RESULT|non-orthogonality max'
           grep -q '^RESULT: mesh valid' sektor.log
 
-      # MiMesh Faz 2: egri ve yuzey aglari MiMesh'te ('mesher mimesh'); periyodik sektor + BL'li ve BL'siz kabul vakalari
-      - name: MiMesh yuzey agi (mesher mimesh) ile ornek ve kabul vakalari
+      # MiMesh kapisi: her vaka 'mesher gmsh' ve 'mesher mimesh' ile; MiMesh yolu gecerli ag vermeli, yuz aglamali ve
+      # onarim oncesi sinir alti hucre sayisi Gmsh yolundakinden fazla olmamali (periyodik sektor, BL'li / BL'siz kabul
+      # vakalari, dar serit cad_dikis*, 10 derece kama keskin_kama*). Kosulari artifact olarak saklanmaz, gunluk basilir.
+      - name: MiMesh kapisi (mesher mimesh vs gmsh, onarim oncesi sayaclar)
         working-directory: bilesenler/polymesher
-        run: |
-          B="$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher"
-          fail=0
-          for v in sektor boru kutu_silindir_bl_yok aralik_1x; do
-            d=/tmp/mimesh/$v; mkdir -p $d
-            if [ $v = sektor ]; then cp ornek/sektor.cfg ornek/sektor.step $d/; mv $d/sektor.cfg $d/c.cfg; sed -i '/^output fluent/d' $d/c.cfg
-            else cp run/accept/$v.cfg $d/c.cfg; cp run/accept/$(awk '$1=="geometry"{print $2}' $d/c.cfg) $d/; fi
-            echo "mesher mimesh" >> $d/c.cfg
-            (cd $d && "$B" c.cfg > pm.log 2>&1) || true
-            echo "== $v"; grep -E '^\[MIMESH\]|^RESULT' $d/pm.log | sort | uniq -c
-            grep -q '^\[MIMESH\] 2B: [1-9]' $d/pm.log || { echo "::error::$v: MiMesh yuzey agi uretmedi"; fail=1; }
-            grep -q '^RESULT: mesh valid' $d/pm.log || { echo "::error::$v: gecerli ag yok"; tail -20 $d/pm.log; fail=1; }
-          done
-          exit $fail
+        run: bash tests/mimesh_kapi.sh "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" /tmp/mimesh_kapi
 
       - name: Python testleri
         working-directory: bilesenler/polymesher

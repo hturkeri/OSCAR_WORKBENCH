@@ -9,6 +9,7 @@
 // once depoyu temizler (clearMesh), bu yuzden sonuc ayni.
 #pragma once
 #include "mm_surfmesh.hpp"
+#include <cstdlib>
 
 namespace pm::mimesh
 {
@@ -95,6 +96,24 @@ class HybridMesher final : public kern::Mesher
     kern::Mesher& back_;
     SizeField sf_;
     std::set<int> periodicFaces_, periodicCurves_, embeddedFaces_;
+    // development aid: MIMESH_ARKA_YUZ="3,7,..." sends these faces to the back end (curves stay MiMesh) to bisect
+    // which faces' MiMesh triangles cause a difference further down the pipeline
+    static const std::set<int>& debugBackFaces()
+    {
+        static const std::set<int> s = [] {
+            std::set<int> r;
+            if (const char* e = std::getenv("MIMESH_ARKA_YUZ"))
+                for (const char* p = e; *p;)
+                {
+                    char* q;
+                    const long v = std::strtol(p, &q, 10);
+                    if (q == p) { ++p; continue; }
+                    r.insert(int(v)), p = q;
+                }
+            return r;
+        }();
+        return s;
+    }
     std::set<std::pair<int, int>> ours_; // entities meshed by MiMesh (hidden from the back end's 3D pass)
 
     double opt(const char* name, double def)
@@ -297,6 +316,7 @@ class HybridMesher final : public kern::Mesher
             std::string reason;
             if (periodicFaces_.count(f)) reason = "periyodik";
             else if (embeddedFaces_.count(f)) reason = "gomulu nokta / egri";
+            else if (debugBackFaces().count(f)) reason = "MIMESH_ARKA_YUZ";
             if (reason.empty())
             {
                 kern::vectorpair b;

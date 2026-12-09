@@ -86,7 +86,9 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
 
 - `mimesh/mm_tri2d.hpp`: parametre düzleminde metrik tabanlı üçgen ağ üreticisi. Bowyer-Watson Delaunay ekleme
   (anizotrop metrikte boşluk testi), sınır kenarlarının kenar çevirmeyle geri kazanılması, cepheden ilerleyen Delaunay
-  nokta yerleştirme (Rebay 1993), dar köşelerde kurtarma noktası, kenar çevirme ve Laplace düzgünleştirme. Sınır
+  nokta yerleştirme (Rebay 1993), kötü üçgenlere kurtarma noktası, kenar çevirme ve Laplace düzgünleştirme. Kurtarma
+  noktası iki sınır kenarlı üçgene (dar köşe: kalite köşe açısıyla sınırlı, bölmek kötüleştirir) ve ağırlık merkezi en
+  uzun kenara metrikte 0.3'ten yakın olan üçgene (boydan dar şerit) eklenmez. Sınır
   noktalarına dokunmaz, sınıra nokta eklemez (komşu yüzlerin eğri ağları ortaktır). Tekrarlanabilir (aynı girdi, bit bit
   aynı ağ).
 - `mimesh/mm_surfmesh.hpp`: boyut alanı, eğri ve yüz ağı.
@@ -112,19 +114,27 @@ yüze gömülü nokta / eğri taşıyan yüzler ve MiMesh'in başaramadığı y�
 - `mesher mimesh`, 16 kabul vakası: hepsi `RESULT: mesh valid, all quality limits met`. Hücre sayıları Gmsh seçeneğinin
   -%9 ile +%0.3 arasında (çoğu -%1..-%3); en büyük non-ortogonallik 54-68° (Gmsh 58-69°), en kötü ortogonal kalite
   çoğunda Gmsh'e yakın. Farklar: `sektor`'de periyodik yüzler Gmsh'te kaldığı için periyodik arayüzde non-ortogonallik
-  39.7° (Gmsh 21.8°); `keskin_kama_ar`'da polyMesher'ın AUTO-BL yerel onarımı 5.6 s sürüyor (Gmsh ağıyla 0.6 s).
+  39.7° (Gmsh 21.8°).
+- Onarım öncesi kapı (`tests/mimesh_kapi.sh`, CI'da): polyMesher'ın onarım adımı kötü yüzey ağını gizleyebildiği için
+  `[STAGE] POLYQUALITY end sinir_alti_hucre=` (onarım öncesi sınır altı hücre) iki çekirdekte karşılaştırılır; MiMesh
+  yolu Gmsh yolundan kötüyse hata. Vakalar: sektor, boru, kutu_silindir_bl_yok, aralik_1x, cad_dikis, cad_dikis_dar,
+  keskin_kama, keskin_kama_ar. İlk sürümde 4 dar köşe / şerit vakası 99 / 18 / 4 / 4 hücre veriyordu (Gmsh 0; onarım
+  38.6 s'ye kadar): 10° kama ucunda ve 0.04-0.6 genişlikli şerit yüzde kurtarma noktası kalitesiz üçgen üretiyordu.
+  Düzeltmeden sonra 18 kabul vakasının hepsinde 0.
+- Geliştirme yardımı: `MIMESH_ARKA_YUZ="3,7"` ortam değişkeni bu yüzleri arka uca (Gmsh) bırakır (eğriler MiMesh'te
+  kalır); hangi yüzün ağı sonraki aşamalarda farka yol açıyor, ikiye bölerek bulmak için.
 - Yüzey ağı karşılaştırması (`mimesh/tools/mm_surf_test.cpp`, aynı boyut ayarlarıyla, h = köşegen / 40, eğrilikten 24,
   21 model): MiMesh 2 kutuplu yüz dışında bütün yüzleri ağlıyor. Üçgen sayıları çoğu modelde Gmsh'in ±%5'i içinde (en
   büyük farklar: `swc_rr_001` +%23, `enjektor_09DB01_akis` -%26). En kötü üçgen kalitesi 15 / 20 modelde Gmsh'ten iyi; ince
   açılı CAD köşeleri olan 5 modelde (`cad_dikis`, `cad_dikis_dar`, `keskin_kama`, `atm_ps_001`, `swc_rr_001`) kötü. Yüzey
   ağı süresi Gmsh'in 1/3 - 1/15'i (tek iş parçacığı). Gmsh 4.15.2 `enjektor_09DB01` modelinde bu ayarla yüzey ağı
   sırasında çöküyor (segmentation fault); MiMesh aynı modeli ağlıyor (128 / 129 yüz, biri kutuplu).
-- `tests/cpp/mimesh_tri2d_tests.cpp`: 44 denetim (ters üçgen yok, sınır korunur, Euler karakteristiği, kalite, metrik
-  kenar boyu, tekrarlanabilirlik, kesişen döngü reddi).
+- `tests/cpp/mimesh_tri2d_tests.cpp`: 51 denetim (ters üçgen yok, sınır korunur, Euler karakteristiği, kalite, metrik
+  kenar boyu, tekrarlanabilirlik, kesişen döngü reddi, 10° kama ucu bölünmez, dar şeride iç nokta eklenmez).
 
 
 ## Sonraki fazlar
 
-1. Faz 2b: kutuplu yüzler, ince açılı köşelerde kalite, MiMesh yüzey ağının paralel çalışması.
+1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
 2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği ve iyileştirme.
 3. Faz 5: periyodik eşleme (`fragment`), `MeshStore`'un özgün uygulaması ve Gmsh'siz kurulum seçeneği.

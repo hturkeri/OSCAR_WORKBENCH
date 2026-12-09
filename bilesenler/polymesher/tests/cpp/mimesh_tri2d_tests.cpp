@@ -1,5 +1,6 @@
 // MiMesh Faz 2: parametre duzlemi ucgen ag ureticisi (mimesh/mm_tri2d.hpp) - bagimsiz birim testleri (Gmsh gerekmez)
 #include "mimesh/mm_tri2d.hpp"
+#include <cmath>
 #include <cstdio>
 #include <map>
 
@@ -116,6 +117,27 @@ int main()
         auto seg = [&](V2 a, V2 b, int n) { for (int i = 0; i < n; ++i) L.push_back({a.u + (b.u - a.u) * i / n, a.v + (b.v - a.v) * i / n}); };
         seg({0, 0}, {2, 0}, 20), seg({2, 0}, {2, 1}, 10), seg({2, 1}, {1, 1}, 10), seg({1, 1}, {1, 2}, 10), seg({1, 2}, {0, 2}, 10), seg({0, 2}, {0, 0}, 20);
         caseRun("L-shape", {L}, [](double, double) { return Metric{100, 0, 100}; }, 0, 0.75, 0.9, 1.1);
+    }
+    {
+        // 10 degree wedge (keskin_kama): the tip triangle is bounded by the corner angle; the rescue pass must not split
+        // it (a centroid point there dropped qmin from 0.30 to 0.13)
+        const double a = 10 * M_PI / 180;
+        std::vector<V2> L;
+        for (int i = 0; i <= 10; ++i) L.push_back({double(i), 0});                // bottom side, tip at the origin
+        for (int i = 10; i > 0; --i) L.push_back({i * std::cos(a), i * std::sin(a)}); // top side back to the tip
+        caseRun("10 degree wedge, tip not split", {L}, [](double, double) { return Metric{1, 0, 1}; }, 0, 0.25, 0.75, 1.2);
+    }
+    {
+        // strip narrower than the size (cad_dikis sliver face): no interior point, the slivers are the best possible
+        std::vector<V2> L;
+        for (int i = 0; i < 10; ++i) L.push_back({double(i), 0});
+        for (int i = 10; i > 0; --i) L.push_back({double(i), 0.2});
+        L.push_back({0, 0.2});
+        Mesher m;
+        const Result r = m.run({L}, [](double, double) { return Metric{1, 0, 1}; });
+        char d[128];
+        std::snprintf(d, sizeof d, "%zu points, %zu on the boundary", r.pts.size(), r.nBoundary);
+        checkTrue("strip 0.2 x 10 at size 1: no interior point", d, r.error.empty() && r.pts.size() == r.nBoundary && r.tris.size() == r.nBoundary - 2);
     }
     {
         // reproducible: same input, same output
