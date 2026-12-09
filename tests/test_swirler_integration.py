@@ -492,7 +492,7 @@ class FakeProc:
 def win(app, tmp_path, monkeypatch, fake_swirler_dir):
     from PySide6.QtWidgets import QApplication
     from workbench.ui.mainwindow import MainWindow
-    st = WorkbenchSettings(swirler_dir=str(fake_swirler_dir))
+    st = WorkbenchSettings(swirler_dir=str(fake_swirler_dir), swirler_python=sys.executable)   # başlatma sahte; OCP aranmaz
     w = MainWindow(engines=default_registry(fake=True), settings=st)
     w.confirm = False
     launched = []
