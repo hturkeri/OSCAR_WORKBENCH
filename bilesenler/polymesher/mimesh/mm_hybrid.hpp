@@ -10,6 +10,7 @@
 // once depoyu temizler (clearMesh), bu yuzden sonuc ayni.
 #pragma once
 #include "mm_surfmesh.hpp"
+#include "mm_tet.hpp"
 #include <cstdlib>
 
 namespace pm::mimesh
@@ -62,12 +63,21 @@ class HybridMesher final : public kern::Mesher
     void embed(const int dim, const std::vector<int>& tags, const int inDim, const int inTag) override
     {
         if (inDim == 2) M().embeddedFaces.insert(inTag);
+        if (inDim == 3)
+            for (int t : tags) M().embeddedIn[inTag].push_back({dim, t}); // for the tet input (mm_tet_input.hpp)
         back_.embed(dim, tags, inDim, inTag);
     }
     void removeEmbedded(const kern::vectorpair& dimTags, const int dim = -1) override
     {
         for (auto& [d, t] : dimTags)
+        {
             if (d == 2) M().embeddedFaces.erase(t);
+            if (d == 3)
+            {
+                auto& v = M().embeddedIn[t];
+                v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<int, int>& e) { return dim < 0 || e.first == dim; }), v.end());
+            }
+        }
         back_.removeEmbedded(dimTags, dim);
     }
     void setPeriodic(const int dim, const std::vector<int>& tags, const std::vector<int>& tagsMaster, const std::vector<double>& affineTransform) override
@@ -127,6 +137,7 @@ class HybridMesher final : public kern::Mesher
         std::map<int, std::pair<int, bool>> perCurve;   // slave curve -> (master curve, reversed): MiMesh copies
         std::map<int, int> perCurveFace;                // slave curve -> its slave face (for the transform)
         std::set<std::pair<int, int>> ours; // entities meshed by MiMesh (hidden from the back end's 3D pass)
+        std::map<int, std::vector<std::pair<int, int>>> embeddedIn; // volume -> entities embedded in it
     };
     std::map<std::string, ModelState> models_;
     std::string currentName()
@@ -686,8 +697,35 @@ class HybridMesher final : public kern::Mesher
     // -------------------------------------------------------------------------------- 3D (back end)
     // The back end would remesh entities it did not mesh itself; they are hidden for the call (Mesh.MeshOnlyVisible),
     // its tet mesher still uses their elements.
+    // MIMESH_TET_HASAT=1: the tet core's input from the store, its Delaunay and the boundary conformity (mm_tet.hpp);
+    // the mesh itself still comes from the back end
+    void harvestTets()
+    {
+        static const bool on = [] {
+            const char* v = std::getenv("MIMESH_TET_HASAT");
+            return v && *v && std::string(v) != "0";
+        }();
+        if (!on) return;
+        kern::vectorpair vols;
+        g_.getEntities(vols, 3);
+        std::vector<int> tags;
+        for (auto& v : vols) tags.push_back(v.second);
+        if (tags.empty()) return;
+        try
+        {
+            const TetInput in = collectTetInput(g_, m_, tags, M().embeddedIn);
+            const auto closed = checkClosed(in);
+            const ConformityReport r = harvestConformity(in);
+            printConformity(currentName().c_str(), r, closed);
+        }
+        catch (const std::exception& e)
+        {
+            std::fprintf(stderr, "[MIMESH-TET] hasat yapilamadi: %s\n", e.what());
+        }
+    }
     void meshVolumes()
     {
+        harvestTets();
         kern::vectorpair hide;
         for (auto& e : M().ours)
             if (hasElements(e.first, e.second)) hide.push_back(e);

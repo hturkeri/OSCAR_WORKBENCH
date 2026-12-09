@@ -216,6 +216,31 @@ katıda delik yüzü); `checkClosed` kapalılığı denetler (hata hasadının i
 düğümleri ve tetleri depoya yazar. Gmsh'in yüzey ağıyla denendi (kutu - silindir + ikinci kutu: iki hacim kapalı, hacimler
 doğru). Birim testleri: `tests/cpp/mimesh_tet_input_tests.cpp` (14 denetim; boşluklu küp, rastgele ters yüzler, açık kabuk).
 
+## Faz 3 başlangıcı: 3B Delaunay ve sınır uygunluğu hasadı (2026-12-09)
+
+`mimesh/mm_tet.hpp`: `Delaunay3`, bağımsız yazılmış Bowyer-Watson artımlı Delaunay (komşuluk üzerinden yürüyerek nokta
+bulma, Morton sıralı BRIO ekleme sırası, tam işaretli `orient3d` / `insphere`; boşluk yıldız biçimli değilse
+genişletilir). Testler (`tests/cpp/mimesh_tet_tests.cpp`, 12 denetim): rastgele, ızgara (eşdüzlemli / eşküreli,
+tekrarlanan nokta), küre yüzeyi; yapı geçerli, Delaunay ihlali 0, hacim korunuyor. 20 000 rastgele nokta 0,24 s.
+
+Hasat (`mesher mimesh` + `MIMESH_TET_HASAT=1`): her `generate(3)`'te tet girdisi depodan toplanır (BL kapak yüzeyi +
+captrans gömülü eğrileri dahil), sınır noktalarının Delaunay'i kurulur ve girdi üçgenlerinin / kenarlarının kaçının
+kendiliğinden bulunduğu `[MIMESH-TET]` satırına yazılır (ağ Gmsh'te üretilmeye devam eder). 17 kabul vakası:
+
+| vaka | nokta | eksik üçgen | eksik kenar | gömülü kenar eksik |
+|---|---|---|---|---|
+| boru, boru_bl_yok, kutu_* (6), sektor | 1 218 - 2 258 | 0 | 0 | 0 |
+| basamak, l_kanal | 1 566 - 2 066 | %0,3 | %0,1 | 0 |
+| cad_dikis, cad_dikis_dar, kutu_silindir | 6 946 - 8 839 | %0,5 | %0,2 | 0 |
+| ince_plaka | 1 428 | %1,4 | %0,5 | 0 |
+| aralik_1x | 549 | %3,5 | %1,2 | 0 |
+| keskin_kama | 862 | %7,6 | %2,6 | 0 |
+| kama_aralik | 913 | %11,5 | %4,2 | 0 |
+
+Bütün hacimler kapalı, Delaunay her vakada geçerli (≤ 0,12 s). Eksik üçgen sayısı eksik kenarın hemen hep iki katı:
+eksikler büyük ölçüde tek köşegen değişimi (yüzeydeki bir dörtgenin öbür köşegeni), en çok dar kama / aralık
+geometrilerinde. Sınır kurtarma (Faz 3b) bunları yüzeyi değiştirmeden geri getirmeli (BL kapak yüzeyi sabit).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
