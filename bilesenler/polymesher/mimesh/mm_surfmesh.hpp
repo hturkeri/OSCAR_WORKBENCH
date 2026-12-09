@@ -1,0 +1,689 @@
+// mimesh/mm_surfmesh.hpp - MiMesh yuzey agi: egri ayriklastirma + parametrik yuz agi + boyut alani (MiMesh Faz 2)
+//
+// Lisans: bagimsiz yazildi; Gmsh kodu kullanilmadi. Boyut kaynaklarinin anlami (MeshSizeMin/Max/Factor,
+// MeshSizeFromCurvature, MeshSizeExtendFromBoundary, MinimumCircleNodes / MinimumCurveNodes, alan turleri Distance /
+// Threshold / Constant / Box / Min, boyut geri cagrisi) Gmsh kullanim kilavuzunda belgelendigi gibi uygulandi.
+//
+// Yapi:
+//   SizeField      boyut kaynaklarinin birlesimi: h(boyut, varlik, x, egrilik)
+//   CurveMesher    egri: boyut alani integraliyle (int ds / h) dugum sayisi ve yerleri
+//   FaceMesher     yuz: sinir donguleri (egri dugumleri yuzun pcurve'leriyle (u, v)'ye), tri2d ile metrik ag
+//   HybridMesher   pm::kern::Mesher: 1B / 2B MiMesh, 3B (tet) ve desteklenmeyen yuzler gecici olarak arka uc (Gmsh)
+//
+// Faz 2a sinirlari (bu yuzler arka uca birakilir, gunluge yazilir): dejenere kenarli (kutup) yuzler, periyodik eslenmis
+// yuzler / egriler, sinir dongusu (u, v)'de kapanmayan yuzler, tri2d'nin basaramadigi yuzler.
+#pragma once
+#include "../pm_kernel.hpp"
+#include "mm_tri2d.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace pm::mimesh
+{
+using P3 = std::array<double, 3>;
+
+inline double dist(const P3& a, const P3& b) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
+
+// ------------------------------------------------------------------------------------------------ small kd-tree
+class KdTree
+{
+  public:
+    void build(std::vector<P3> pts)
+    {
+        p_ = std::move(pts);
+        idx_.resize(p_.size());
+        for (size_t i = 0; i < idx_.size(); ++i) idx_[i] = int(i);
+        node_.clear();
+        if (!p_.empty()) rec(0, int(idx_.size()), 0);
+    }
+    bool empty() const { return p_.empty(); }
+    double nearest(const P3& q) const
+    {
+        double best = 1e300;
+        if (!p_.empty()) search(0, int(idx_.size()), 0, q, best);
+        return std::sqrt(best);
+    }
+
+  private:
+    std::vector<P3> p_;
+    std::vector<int> idx_;
+    std::vector<int> node_;
+    void rec(int lo, int hi, int d)
+    {
+        if (hi - lo <= 8) return;
+        const int mid = (lo + hi) / 2;
+        std::nth_element(idx_.begin() + lo, idx_.begin() + mid, idx_.begin() + hi, [&](int a, int b) { return p_[a][d] < p_[b][d]; });
+        rec(lo, mid, (d + 1) % 3), rec(mid + 1, hi, (d + 1) % 3);
+    }
+    void search(int lo, int hi, int d, const P3& q, double& best) const
+    {
+        if (hi - lo <= 8)
+        {
+            for (int i = lo; i < hi; ++i)
+            {
+                const P3& p = p_[idx_[i]];
+                const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+                best = std::min(best, s);
+            }
+            return;
+        }
+        const int mid = (lo + hi) / 2;
+        const P3& p = p_[idx_[mid]];
+        const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+        best = std::min(best, s);
+        const double diff = q[d] - p[d];
+        const int nd = (d + 1) % 3;
+        if (diff < 0)
+        {
+            search(lo, mid, nd, q, best);
+            if (diff * diff < best) search(mid + 1, hi, nd, q, best);
+        }
+        else
+        {
+            search(mid + 1, hi, nd, q, best);
+            if (diff * diff < best) search(lo, mid, nd, q, best);
+        }
+    }
+};
+
+// ------------------------------------------------------------------------------------------------ size fields
+struct Field
+{
+    std::string type;
+    std::map<std::string, double> num;
+    std::map<std::string, std::vector<double>> nums;
+    // built lazily
+    std::shared_ptr<KdTree> tree;
+    double get(const std::string& k, double def) const
+    {
+        auto it = num.find(k);
+        return it == num.end() ? def : it->second;
+    }
+    std::vector<double> list(const std::string& k) const
+    {
+        auto it = nums.find(k);
+        return it == nums.end() ? std::vector<double>{} : it->second;
+    }
+};
+
+class SizeField
+{
+  public:
+    using Callback = std::function<double(int, int, double, double, double, double)>;
+
+    explicit SizeField(kern::Geom& g) : g_(g) {}
+
+    // options (read from the session before each generate)
+    double sizeMin = 0, sizeMax = 1e22, factor = 1, fromCurvature = 0;
+    bool extendFromBoundary = true;
+    int minCircleNodes = 7, minCurveNodes = 3;
+
+    Callback callback;
+    std::map<int, Field> fields;
+    int background = -1;
+
+    int add(const std::string& type, int tag)
+    {
+        if (tag < 0) tag = fields.empty() ? 1 : fields.rbegin()->first + 1;
+        Field f;
+        f.type = type;
+        fields[tag] = f;
+        return tag;
+    }
+
+    // the size before the callback (Gmsh's 'lc' argument): MeshSizeMax, curvature, background field, extend value
+    double base(int dim, int tag, const P3& x, double curvature, double extend) const
+    {
+        double h = sizeMax;
+        if (fromCurvature > 0 && curvature > 1e-300) h = std::min(h, 2 * M_PI / (fromCurvature * curvature));
+        if (background >= 0) h = std::min(h, eval(background, dim, tag, x));
+        if (extend > 0) h = std::min(h, extend);
+        return h;
+    }
+    double operator()(int dim, int tag, const P3& x, double curvature, double extend = 0) const
+    {
+        double h = base(dim, tag, x, curvature, extend);
+        if (callback) h = callback(dim, tag, x[0], x[1], x[2], h);
+        h = std::min(std::max(h, sizeMin), sizeMax);
+        return h * factor;
+    }
+
+    void prepare() // build the distance samples of Distance fields
+    {
+        for (auto& [t, f] : fields)
+        {
+            if (f.type != "Distance" || f.tree) continue;
+            const int n = std::max(2, int(f.get("Sampling", 20)));
+            std::vector<P3> pts;
+            for (double s : f.list("PointsList"))
+            {
+                std::vector<double> x;
+                g_.getValue(0, int(s), {}, x);
+                if (x.size() == 3) pts.push_back({x[0], x[1], x[2]});
+            }
+            for (double c : f.list("CurvesList"))
+            {
+                std::vector<double> lo, hi, par, x;
+                g_.getParametrizationBounds(1, int(c), lo, hi);
+                for (int i = 0; i < n; ++i) par.push_back(lo[0] + (hi[0] - lo[0]) * i / (n - 1));
+                g_.getValue(1, int(c), par, x);
+                for (size_t i = 0; i + 2 < x.size(); i += 3) pts.push_back({x[i], x[i + 1], x[i + 2]});
+            }
+            for (double s : f.list("SurfacesList"))
+            {
+                // the parameter box of the face (trimmed faces: also points of the carrier surface just outside them)
+                std::vector<double> lo, hi, par, x;
+                g_.getParametrizationBounds(2, int(s), lo, hi);
+                for (int i = 0; i < n; ++i)
+                    for (int j = 0; j < n; ++j) par.push_back(lo[0] + (hi[0] - lo[0]) * i / (n - 1)), par.push_back(lo[1] + (hi[1] - lo[1]) * j / (n - 1));
+                g_.getValue(2, int(s), par, x);
+                for (size_t i = 0; i + 2 < x.size(); i += 3) pts.push_back({x[i], x[i + 1], x[i + 2]});
+            }
+            f.tree = std::make_shared<KdTree>();
+            f.tree->build(std::move(pts));
+        }
+    }
+
+    double eval(int id, int dim, int tag, const P3& x) const
+    {
+        auto it = fields.find(id);
+        if (it == fields.end()) throw std::runtime_error("MiMesh: boyut alani " + std::to_string(id) + " yok");
+        const Field& f = it->second;
+        if (f.type == "Distance") return f.tree && !f.tree->empty() ? f.tree->nearest(x) : 1e22;
+        if (f.type == "Threshold")
+        {
+            const double d = eval(int(f.get("InField", -1)), dim, tag, x);
+            const double lcMin = f.get("SizeMin", f.get("LcMin", 0.1)), lcMax = f.get("SizeMax", f.get("LcMax", 1));
+            const double dMin = f.get("DistMin", 1), dMax = f.get("DistMax", 10);
+            if (f.get("StopAtDistMax", 0) != 0 && d >= dMax) return 1e22;
+            if (d <= dMin) return lcMin;
+            if (d >= dMax) return lcMax;
+            double r = (d - dMin) / std::max(dMax - dMin, 1e-300);
+            if (f.get("Sigmoid", 0) != 0) r = 1 / (1 + std::exp(-12 * (r - 0.5)));
+            return lcMin + r * (lcMax - lcMin);
+        }
+        if (f.type == "Constant")
+        {
+            const bool in = entityIn(f, dim, tag);
+            return in ? f.get("VIn", 1e22) : f.get("VOut", 1e22);
+        }
+        if (f.type == "Box")
+        {
+            const double vin = f.get("VIn", 1e22), vout = f.get("VOut", 1e22), th = f.get("Thickness", 0);
+            const double lo[3] = {f.get("XMin", 0), f.get("YMin", 0), f.get("ZMin", 0)}, hi[3] = {f.get("XMax", 0), f.get("YMax", 0), f.get("ZMax", 0)};
+            double d2 = 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double e = std::max({lo[k] - x[k], 0.0, x[k] - hi[k]});
+                d2 += e * e;
+            }
+            if (d2 == 0) return vin;
+            const double d = std::sqrt(d2);
+            if (th > 0 && d < th) return vin + d / th * (vout - vin);
+            return vout;
+        }
+        if (f.type == "Min")
+        {
+            double h = 1e22;
+            for (double s : f.list("FieldsList")) h = std::min(h, eval(int(s), dim, tag, x));
+            return h;
+        }
+        if (f.type == "Max")
+        {
+            double h = -1e22;
+            for (double s : f.list("FieldsList")) h = std::max(h, eval(int(s), dim, tag, x));
+            return h;
+        }
+        throw std::runtime_error("MiMesh: boyut alani turu desteklenmiyor: " + f.type);
+    }
+
+  private:
+    kern::Geom& g_;
+    // Constant field: is the entity (dim, tag) one of the listed ones or (IncludeBoundary) on their boundary
+    bool entityIn(const Field& f, int dim, int tag) const
+    {
+        const bool incl = f.get("IncludeBoundary", 1) != 0;
+        const char* keys[4] = {"PointsList", "CurvesList", "SurfacesList", "VolumesList"};
+        for (int d = 0; d < 4; ++d)
+        {
+            for (double s : f.list(keys[d]))
+            {
+                if (d == dim && int(s) == tag) return true;
+                if (incl && d > dim)
+                {
+                    kern::vectorpair b;
+                    g_.getBoundary({{d, int(s)}}, b, false, false, true);
+                    if (dim > 0) // recursive gives points only: walk the levels
+                    {
+                        kern::vectorpair cur{{d, int(s)}};
+                        for (int dd = d; dd > dim; --dd)
+                        {
+                            kern::vectorpair nx;
+                            g_.getBoundary(cur, nx, false, false, false);
+                            for (auto& e : nx) e.second = std::abs(e.second);
+                            cur = nx;
+                        }
+                        b = cur;
+                    }
+                    for (auto& e : b)
+                        if (e.first == dim && std::abs(e.second) == tag) return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------ curve meshing
+struct CurveMesh
+{
+    int tag = 0;
+    int v0 = 0, v1 = 0;          // end points (CAD point tags; 0 = none)
+    std::vector<double> t;       // all node parameters, ends included
+    std::vector<P3> x;           // their positions
+    bool degenerate = false;
+};
+
+class CurveMesher
+{
+  public:
+    CurveMesher(kern::Geom& g, const SizeField& h) : g_(g), h_(h) {}
+
+    CurveMesh mesh(int tag) const
+    {
+        CurveMesh C;
+        C.tag = tag;
+        kern::vectorpair b;
+        g_.getBoundary({{1, tag}}, b, false, false, false);
+        if (!b.empty()) C.v0 = std::abs(b.front().second), C.v1 = std::abs(b.back().second);
+        std::string type;
+        g_.getType(1, tag, type);
+        std::vector<double> lo, hi;
+        g_.getParametrizationBounds(1, tag, lo, hi);
+        const double t0 = lo.at(0), t1 = hi.at(0);
+        if (type == "Unknown" || type == "Degenerated" || !(t1 > t0))
+        {
+            C.degenerate = true;
+            return C;
+        }
+        // adaptive sampling of the integrand 1/h along the arc length
+        std::vector<double> ts;
+        const int n0 = 64;
+        for (int i = 0; i <= n0; ++i) ts.push_back(t0 + (t1 - t0) * i / n0);
+        std::vector<double> xs, ks;
+        std::vector<P3> X;
+        std::vector<double> H;
+        auto evalAll = [&](const std::vector<double>& tt, std::vector<P3>& XX, std::vector<double>& HH) {
+            std::vector<double> xx, kk;
+            g_.getValue(1, tag, tt, xx);
+            if (h_.fromCurvature > 0) g_.getCurvature(1, tag, tt, kk);
+            XX.resize(tt.size()), HH.resize(tt.size());
+            for (size_t i = 0; i < tt.size(); ++i)
+            {
+                XX[i] = {xx[3 * i], xx[3 * i + 1], xx[3 * i + 2]};
+                HH[i] = h_(1, tag, XX[i], kk.empty() ? 0.0 : kk[i]);
+            }
+        };
+        evalAll(ts, X, H);
+        for (int round = 0; round < 8; ++round)
+        {
+            std::vector<double> add;
+            for (size_t i = 0; i + 1 < ts.size(); ++i)
+            {
+                const double l = dist(X[i], X[i + 1]);
+                const double hmin = std::min(H[i], H[i + 1]);
+                if (l > 0.2 * hmin) add.push_back(0.5 * (ts[i] + ts[i + 1]));
+            }
+            if (add.empty() || ts.size() > 200000) break;
+            std::vector<P3> XA;
+            std::vector<double> HA;
+            evalAll(add, XA, HA);
+            std::vector<double> t2;
+            std::vector<P3> X2;
+            std::vector<double> H2;
+            size_t k = 0;
+            for (size_t i = 0; i < ts.size(); ++i)
+            {
+                t2.push_back(ts[i]), X2.push_back(X[i]), H2.push_back(H[i]);
+                if (k < add.size() && i + 1 < ts.size() && add[k] > ts[i] && add[k] < ts[i + 1]) t2.push_back(add[k]), X2.push_back(XA[k]), H2.push_back(HA[k]), ++k;
+            }
+            ts.swap(t2), X.swap(X2), H.swap(H2);
+        }
+        std::vector<double> F(ts.size(), 0.0);
+        for (size_t i = 1; i < ts.size(); ++i) F[i] = F[i - 1] + dist(X[i - 1], X[i]) * 0.5 * (1 / H[i - 1] + 1 / H[i]);
+        const double total = F.back();
+        int N = std::max(1, int(std::lround(total)));
+        const bool closed = C.v0 != 0 && C.v0 == C.v1;
+        int minNodes = 2;
+        if (type == "Circle" || type == "Ellipse") minNodes = h_.minCircleNodes;
+        else if (type != "Line") minNodes = h_.minCurveNodes;
+        if (closed) minNodes = std::max(minNodes, 4);
+        N = std::max(N, minNodes - 1);
+        C.t.resize(N + 1);
+        C.t[0] = t0, C.t[N] = t1;
+        size_t j = 0;
+        for (int k = 1; k < N; ++k)
+        {
+            const double target = total > 0 ? total * k / N : 0;
+            if (total <= 0) { C.t[k] = t0 + (t1 - t0) * k / N; continue; }
+            while (j + 1 < F.size() && F[j + 1] < target) ++j;
+            const double w = (target - F[j]) / std::max(F[j + 1] - F[j], 1e-300);
+            C.t[k] = ts[j] + w * (ts[j + 1] - ts[j]);
+        }
+        std::vector<double> xx;
+        g_.getValue(1, tag, C.t, xx);
+        C.x.resize(C.t.size());
+        for (size_t i = 0; i < C.t.size(); ++i) C.x[i] = {xx[3 * i], xx[3 * i + 1], xx[3 * i + 2]};
+        // the end nodes sit exactly on the CAD points
+        if (C.v0)
+        {
+            std::vector<double> p;
+            g_.getValue(0, C.v0, {}, p);
+            if (p.size() == 3) C.x.front() = {p[0], p[1], p[2]};
+        }
+        if (C.v1)
+        {
+            std::vector<double> p;
+            g_.getValue(0, C.v1, {}, p);
+            if (p.size() == 3) C.x.back() = {p[0], p[1], p[2]};
+        }
+        return C;
+    }
+
+  private:
+    kern::Geom& g_;
+    const SizeField& h_;
+};
+
+// ------------------------------------------------------------------------------------------------ face meshing
+struct FaceMesh
+{
+    int tag = 0;
+    std::vector<std::size_t> bnd;       // node ids of the boundary points (global node tags), loop order
+    std::vector<tri2d::V2> uv;          // all points (boundary first, then inner)
+    std::vector<P3> x;                  // inner point positions (index i -> uv[nB + i])
+    std::vector<std::array<int, 3>> tri; // local indices into uv
+    std::size_t nB = 0;
+    std::string error;                  // non-empty: not meshed by MiMesh
+};
+
+// curve node ids (global tags): ends are the CAD point nodes
+struct CurveNodes
+{
+    std::vector<std::size_t> ids; // all, ends included
+};
+
+class FaceMesher
+{
+  public:
+    FaceMesher(kern::Geom& g, const SizeField& h) : g_(g), h_(h) {}
+
+    FaceMesh mesh(int tag, const std::map<int, CurveMesh>& curves, const std::map<int, CurveNodes>& cnodes, const tri2d::Options& opt) const
+    {
+        FaceMesh R;
+        R.tag = tag;
+        try
+        {
+            run(tag, curves, cnodes, opt, R);
+        }
+        catch (const std::exception& e)
+        {
+            R.error = e.what();
+            R.tri.clear();
+        }
+        return R;
+    }
+
+  private:
+    kern::Geom& g_;
+    const SizeField& h_;
+
+    struct Seg
+    {
+        int c;        // signed curve tag
+        std::size_t a, b; // start / end node ids in walking order
+    };
+
+    void run(int tag, const std::map<int, CurveMesh>& curves, const std::map<int, CurveNodes>& cnodes, const tri2d::Options& opt, FaceMesh& R) const
+    {
+        kern::vectorpair bd;
+        g_.getBoundary({{2, tag}}, bd, false, true, false);
+        if (bd.empty()) throw std::runtime_error("sinirsiz yuz");
+        std::map<int, int> count;
+        for (auto& [d, c] : bd) count[std::abs(c)]++;
+        std::vector<Seg> pool;
+        for (auto& [d, c] : bd)
+        {
+            const int ac = std::abs(c);
+            auto it = curves.find(ac);
+            if (it == curves.end()) throw std::runtime_error("egri agi yok: " + std::to_string(ac));
+            if (it->second.degenerate) throw std::runtime_error("dejenere kenar (kutup) - Faz 2a disi");
+            const auto& ids = cnodes.at(ac).ids;
+            pool.push_back({c, c > 0 ? ids.front() : ids.back(), c > 0 ? ids.back() : ids.front()});
+        }
+        // chain the oriented curves into closed loops
+        std::vector<std::vector<Seg>> loops;
+        std::vector<char> used(pool.size(), 0);
+        // follow the given order while it connects (a closed curve, e.g. a circle between two seam uses, ends where it
+        // starts but the loop goes on); close the loop when the order breaks and it is closed; otherwise search
+        for (size_t s = 0; s < pool.size(); ++s)
+        {
+            if (used[s]) continue;
+            std::vector<Seg> L{pool[s]};
+            used[s] = 1;
+            size_t at = s;
+            for (;;)
+            {
+                if (at + 1 < pool.size() && !used[at + 1] && pool[at + 1].a == L.back().b)
+                {
+                    used[++at] = 1, L.push_back(pool[at]);
+                    continue;
+                }
+                if (L.back().b == L.front().a) break;
+                bool found = false;
+                for (size_t k = 0; k < pool.size() && !found; ++k)
+                    if (!used[k] && pool[k].a == L.back().b) used[k] = 1, L.push_back(pool[k]), at = k, found = true;
+                if (!found) throw std::runtime_error("sinir dongusu kapanmiyor");
+            }
+            loops.push_back(L);
+        }
+        // (u, v) of every loop point from the pcurves; a seam curve (twice in the boundary) takes the side that
+        // continues the loop
+        std::vector<double> lo, hi;
+        g_.getParametrizationBounds(2, tag, lo, hi);
+        const double span = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+        std::vector<std::vector<tri2d::V2>> uvLoops;
+        for (auto& L : loops)
+        {
+            std::vector<tri2d::V2> U;
+            tri2d::V2 prev{0, 0};
+            bool havePrev = false;
+            tri2d::V2 first{0, 0};
+            for (size_t k = 0; k < L.size(); ++k)
+            {
+                const Seg& s = L[k];
+                const int ac = std::abs(s.c);
+                const CurveMesh& C = curves.at(ac);
+                std::vector<double> uv0, uv1;
+                g_.reparametrizeOnSurface(1, ac, C.t, tag, uv0, 0);
+                if (count[ac] > 1) g_.reparametrizeOnSurface(1, ac, C.t, tag, uv1, 1);
+                auto pick = [&](const std::vector<double>& uv) {
+                    std::vector<tri2d::V2> o(C.t.size());
+                    for (size_t i = 0; i < o.size(); ++i) o[i] = {uv[2 * i], uv[2 * i + 1]};
+                    if (s.c < 0) std::reverse(o.begin(), o.end());
+                    return o;
+                };
+                std::vector<tri2d::V2> A = pick(uv0);
+                if (!uv1.empty())
+                {
+                    std::vector<tri2d::V2> B = pick(uv1);
+                    tri2d::V2 ref = prev;
+                    if (!havePrev) // first curve of the loop is a seam: decide by the next curve's start
+                    {
+                        const Seg& nx = L[(k + 1) % L.size()];
+                        std::vector<double> t1{curves.at(std::abs(nx.c)).t.front()}, u1;
+                        if (nx.c < 0) t1 = {curves.at(std::abs(nx.c)).t.back()};
+                        g_.reparametrizeOnSurface(1, std::abs(nx.c), t1, tag, u1, 0);
+                        ref = {u1[0], u1[1]};
+                        auto dB = [&](const std::vector<tri2d::V2>& V) { return std::hypot(V.back().u - ref.u, V.back().v - ref.v); };
+                        if (dB(B) < dB(A)) A.swap(B);
+                    }
+                    else
+                    {
+                        auto dF = [&](const std::vector<tri2d::V2>& V) { return std::hypot(V.front().u - ref.u, V.front().v - ref.v); };
+                        if (dF(B) < dF(A)) A.swap(B);
+                    }
+                }
+                if (havePrev && std::hypot(A.front().u - prev.u, A.front().v - prev.v) > 1e-6 * std::max(span, 1e-300))
+                    throw std::runtime_error("sinir dongusu (u, v)'de kopuk (egri " + std::to_string(ac) + ")");
+                if (!havePrev) first = A.front();
+                for (size_t i = 0; i + 1 < A.size(); ++i) U.push_back(A[i]);
+                for (size_t i = 0; i + 1 < A.size(); ++i)
+                {
+                    const auto& ids = cnodes.at(ac).ids;
+                    R.bnd.push_back(s.c > 0 ? ids[i] : ids[ids.size() - 1 - i]);
+                }
+                prev = A.back();
+                havePrev = true;
+            }
+            if (std::hypot(prev.u - first.u, prev.v - first.v) > 1e-6 * std::max(span, 1e-300))
+                throw std::runtime_error("sinir dongusu (u, v)'de kapanmiyor (periyodik yuz, dikissiz?)");
+            uvLoops.push_back(std::move(U));
+        }
+        // boundary sizes for MeshSizeExtendFromBoundary: mean length of the two boundary segments at each point
+        std::vector<P3> bx;
+        {
+            std::vector<double> flat;
+            for (auto& U : uvLoops)
+                for (auto& p : U) flat.push_back(p.u), flat.push_back(p.v);
+            std::vector<double> xx;
+            g_.getValue(2, tag, flat, xx);
+            for (size_t i = 0; i + 2 < xx.size(); i += 3) bx.push_back({xx[i], xx[i + 1], xx[i + 2]});
+        }
+        std::vector<double> bh(bx.size(), 0);
+        {
+            size_t base = 0;
+            for (auto& U : uvLoops)
+            {
+                const size_t n = U.size();
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const double a = dist(bx[base + i], bx[base + (i + 1) % n]), b = dist(bx[base + i], bx[base + (i + n - 1) % n]);
+                    bh[base + i] = 0.5 * (a + b);
+                }
+                base += n;
+            }
+        }
+        BoundaryInterp ext;
+        if (h_.extendFromBoundary)
+        {
+            tri2d::Mesher bm;
+            tri2d::Options bo;
+            bo.acceptRadius = 1e300;
+            bo.smoothIters = 0;
+            bo.rescueQuality = -1; // boundary points only
+            auto r = bm.run(uvLoops, [&](double u, double v) { // first fundamental form: Delaunay as on the surface
+                std::vector<double> d;
+                g_.getDerivative(2, tag, {u, v}, d);
+                return tri2d::Metric{d[0] * d[0] + d[1] * d[1] + d[2] * d[2], d[0] * d[3] + d[1] * d[4] + d[2] * d[5], d[3] * d[3] + d[4] * d[4] + d[5] * d[5]};
+            }, bo);
+            if (!r.error.empty()) throw std::runtime_error("sinir ucgenlemesi: " + r.error);
+            ext.build(r, bh);
+        }
+        // the metric: first fundamental form / h^2
+        auto metric = [&](double u, double v) {
+            std::vector<double> d, x, k;
+            g_.getDerivative(2, tag, {u, v}, d);
+            g_.getValue(2, tag, {u, v}, x);
+            if (h_.fromCurvature > 0) g_.getCurvature(2, tag, {u, v}, k);
+            const double ext0 = h_.extendFromBoundary ? ext.at(u, v) : 0;
+            const double h = h_(2, tag, {x[0], x[1], x[2]}, k.empty() ? 0.0 : k[0], ext0);
+            const double E = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], F = d[0] * d[3] + d[1] * d[4] + d[2] * d[5], G = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
+            const double s = 1 / (h * h);
+            return tri2d::Metric{E * s, F * s, G * s};
+        };
+        tri2d::Mesher m;
+        tri2d::Result r = m.run(uvLoops, metric, opt);
+        if (!r.error.empty()) throw std::runtime_error(r.error);
+        R.nB = r.nBoundary;
+        R.uv = r.pts;
+        R.tri = r.tris;
+        // orientation: the triangles follow the face normal (getNormal: outward side of the face as used in the model);
+        // tri2d gives them ccw in (u, v), i.e. along du x dv
+        {
+            const auto& c = R.uv[R.tri.front()[0]];
+            std::vector<double> d, n;
+            g_.getDerivative(2, tag, {c.u, c.v}, d);
+            g_.getNormal(tag, {c.u, c.v}, n);
+            const double cx = d[1] * d[5] - d[2] * d[4], cy = d[2] * d[3] - d[0] * d[5], cz = d[0] * d[4] - d[1] * d[3];
+            if (cx * n[0] + cy * n[1] + cz * n[2] < 0)
+                for (auto& t : R.tri) std::swap(t[1], t[2]);
+        }
+        std::vector<double> flat;
+        for (size_t i = R.nB; i < R.uv.size(); ++i) flat.push_back(R.uv[i].u), flat.push_back(R.uv[i].v);
+        std::vector<double> xx;
+        if (!flat.empty()) g_.getValue(2, tag, flat, xx);
+        R.x.resize(R.uv.size() - R.nB);
+        for (size_t i = 0; i < R.x.size(); ++i) R.x[i] = {xx[3 * i], xx[3 * i + 1], xx[3 * i + 2]};
+    }
+
+    // linear interpolation of the boundary sizes over the boundary triangulation (grid-bucketed locator)
+    struct BoundaryInterp
+    {
+        std::vector<tri2d::V2> p;
+        std::vector<std::array<int, 3>> t;
+        std::vector<double> h;
+        double u0 = 0, v0 = 0, du = 1, dv = 1;
+        int nx = 1, ny = 1;
+        std::vector<std::vector<int>> grid;
+        void build(const tri2d::Result& r, const std::vector<double>& bh)
+        {
+            p = r.pts, t = r.tris;
+            h.assign(p.size(), 0);
+            for (size_t i = 0; i < bh.size() && i < p.size(); ++i) h[i] = bh[i];
+            double u1 = -1e300, v1 = -1e300;
+            u0 = v0 = 1e300;
+            for (auto& q : p) u0 = std::min(u0, q.u), v0 = std::min(v0, q.v), u1 = std::max(u1, q.u), v1 = std::max(v1, q.v);
+            nx = ny = std::max(1, int(std::sqrt(double(t.size()) / 2)));
+            du = std::max((u1 - u0) / nx, 1e-300), dv = std::max((v1 - v0) / ny, 1e-300);
+            grid.assign(size_t(nx) * ny, {});
+            for (size_t k = 0; k < t.size(); ++k)
+            {
+                double a0 = 1e300, a1 = -1e300, b0 = 1e300, b1 = -1e300;
+                for (int j = 0; j < 3; ++j) a0 = std::min(a0, p[t[k][j]].u), a1 = std::max(a1, p[t[k][j]].u), b0 = std::min(b0, p[t[k][j]].v), b1 = std::max(b1, p[t[k][j]].v);
+                for (int i = cl(int((a0 - u0) / du), nx); i <= cl(int((a1 - u0) / du), nx); ++i)
+                    for (int j = cl(int((b0 - v0) / dv), ny); j <= cl(int((b1 - v0) / dv), ny); ++j) grid[size_t(j) * nx + i].push_back(int(k));
+            }
+        }
+        static int cl(int i, int n) { return std::min(std::max(i, 0), n - 1); }
+        double at(double u, double v) const
+        {
+            if (t.empty()) return 0;
+            const auto& cell = grid[size_t(cl(int((v - v0) / dv), ny)) * nx + cl(int((u - u0) / du), nx)];
+            double best = -1e300, val = 0;
+            for (int k : cell)
+            {
+                const auto &a = p[t[k][0]], &b = p[t[k][1]], &c = p[t[k][2]];
+                const double A = tri2d::detail::orient(a, b, c);
+                if (A == 0) continue;
+                const double l0 = tri2d::detail::orient({u, v}, b, c) / A, l1 = tri2d::detail::orient(a, {u, v}, c) / A, l2 = 1 - l0 - l1;
+                const double m = std::min({l0, l1, l2});
+                if (m > best) best = m, val = l0 * h[t[k][0]] + l1 * h[t[k][1]] + l2 * h[t[k][2]];
+                if (m >= 0) break;
+            }
+            return val;
+        }
+    };
+};
+} // namespace pm::mimesh

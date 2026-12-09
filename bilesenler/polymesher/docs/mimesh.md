@@ -5,7 +5,7 @@ polyMesher iki ağ çekirdeğiyle çalışacak şekilde kuruludur. Seçim cfg'de
 | `mesher` | Ne yapar | Durum |
 | --- | --- | --- |
 | `gmsh` (varsayılan) | CAD içe aktarma, yüzey ağı ve çekirdek tet Gmsh 4.15'te | Bugünkü davranış, bayt bayt aynı |
-| `mimesh` | Özgün çekirdek MiMesh | Faz 1: geometri çekirdeği hazır, ağ üretimi yok; seçilirse açık bir hatayla durur |
+| `mimesh` | Özgün çekirdek MiMesh | Faz 2: eğri ve yüz ağları MiMesh'te; CAD, ağ deposu, tet ile periyodik ve kutuplu yüzler henüz Gmsh'te |
 
 Gmsh seçeneği kaldırılmayacak: MiMesh hazır olduğunda da `mesher gmsh` çalışmaya devam eder.
 
@@ -47,7 +47,8 @@ belgelenmiş API'sinden ve çıktılarının karşılaştırılmasından kuruldu
 - STEP (XCAF ile, adlarla birlikte) ve BREP okuma. Varlık numaraları Gmsh seçeneğindekilerle aynıdır: `--list`
   çıktısındaki yüz numaraları ve cfg'lerin patch tanımları iki çekirdekte de geçerlidir.
 - Topoloji: varlıklar, yönlü / birleşik / özyinelemeli sınır, komşuluklar, silme.
-- Geometri: kütle, ağırlık merkezi, sınır kutusu, tür adı, izdüşüm, parametre, parametreden konum, eğrilik, asal eğrilikler.
+- Geometri: kütle, ağırlık merkezi, sınır kutusu, tür adı, izdüşüm, parametre, parametreden konum, eğrilik, asal eğrilikler;
+  Faz 2'de eklenenler: birinci türev, yüzey normali, eğri / köşe → yüzey parametresi (pcurve; dikiş kenarında iki taraf).
 - MiMesh'e özgü: STEP'te ad taşıyan yüzlerin adları (`stepFaceNames()`); Gmsh bunları okumaz.
 - Henüz yok: `addPoint` / `fragment` (periyodik köşe işleme, Faz 5) ve IGES. Çağrılırsa açık hatayla durur.
 
@@ -67,12 +68,63 @@ bash mimesh/derle.sh /tmp/mm_geom_dump
 python3 mimesh/tools/mimesh_geom_karsilastir.py /tmp/mm_geom_dump run/accept/*.step ornek/*.step
 ```
 
-MiMesh henüz polyMesher ikilisine bağlanmadı: ağ üretimi (Faz 2) gelene kadar `mesher mimesh` açık bir hatayla durur ve
-polyMesher'ın Windows derlemesi OCCT gerektirmez.
+OCCT geometri çekirdeği henüz polyMesher ikilisine bağlı değil (Faz 2'de geometri sorguları Gmsh üzerinden gider), bu
+yüzden polyMesher'ın Windows derlemesi OCCT gerektirmez.
+
+## Faz 2: yüzey ağı (2026-12-09)
+
+`mesher mimesh` artık çalışır. Eğri (1B) ve yüz (2B) ağlarını MiMesh üretir ve ağ deposuna yazar; tet (3B) ve MiMesh'in
+henüz yapamadığı yüzler geçici olarak Gmsh'tedir. Her `generate` çağrısı ne yapıldığını yazar:
+
+```
+[MIMESH] 1B: 12 egri MiMesh, 8 nokta   0.00s
+[MIMESH] 2B: 5 yuz MiMesh (1662 ucgen), 2 yuz arka uc   0.06s
+[MIMESH]   arka uc nedeni: periyodik (2 yuz)
+```
+
+Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
+
+- `mimesh/mm_tri2d.hpp`: parametre düzleminde metrik tabanlı üçgen ağ üreticisi. Bowyer-Watson Delaunay ekleme
+  (anizotrop metrikte boşluk testi), sınır kenarlarının kenar çevirmeyle geri kazanılması, cepheden ilerleyen Delaunay
+  nokta yerleştirme (Rebay 1993), dar köşelerde kurtarma noktası, kenar çevirme ve Laplace düzgünleştirme. Sınır
+  noktalarına dokunmaz, sınıra nokta eklemez (komşu yüzlerin eğri ağları ortaktır). Tekrarlanabilir (aynı girdi, bit bit
+  aynı ağ).
+- `mimesh/mm_surfmesh.hpp`: boyut alanı, eğri ve yüz ağı.
+  - Boyut: `Mesh.MeshSizeMin/Max/Factor`, `MeshSizeFromCurvature` (2π'de N eleman), `MeshSizeExtendFromBoundary`
+    (sınır boylarının yüz içine doğrusal aktarımı), `MinimumCircleNodes` / `MinimumCurveNodes`, boyut geri çağrısı ve
+    alan türleri Distance / Threshold / Constant / Box / Min / Max; anlamları Gmsh kılavuzundaki gibi.
+  - Eğri: boyut alanının yay boyunca integrali (∫ ds / h) ile düğüm sayısı ve yerleri; uyarlanır örnekleme.
+  - Yüz: sınır eğrileri yönlü sırayla döngülere bağlanır, düğümler yüzün pcurve'leriyle (u, v)'ye taşınır (dikiş
+    kenarında döngüyü sürdüren taraf seçilir); metrik = birinci temel form / h²; üçgenler yüzün normaline göre yönlenir
+    (Gmsh ile aynı).
+- `mimesh/mm_hybrid.hpp`: `pm::kern::Mesher` uygulaması. `generate(d)` yalnız ağsız varlıkları ağlar (polyMesher her
+  geçişten önce depoyu temizler). 3B için MiMesh'in ağladığı varlıklar Gmsh'ten gizlenir (`Mesh.MeshOnlyVisible`; Gmsh
+  onları yeniden ağlamaz ama tet üreticisi üçgenlerini kullanır). Düğüm numaraları kullanılan en büyük numaradan sürer
+  (Gmsh'in `getMaxNodeTag`'i temizlikten sonra eski değeri verir; boşluk kalırsa Gmsh sonraki generate'te bütün
+  düğümleri yeniden numaralar ve polyMesher'ın aşamalar arası tuttuğu numaralar bozulur).
+
+Gmsh'e bırakılanlar (Faz 2a sınırları): periyodik eşlenmiş yüzler ve eğrileri (Faz 5), dejenere kenarlı (kutup) yüzler,
+yüze gömülü nokta / eğri taşıyan yüzler ve MiMesh'in başaramadığı yüzler.
+
+### Faz 2 doğrulaması
+
+- `mesher gmsh`: 18 kabul vakasında çıktılar Faz 1 ikilisiyle bayt bayt aynı (`tests/a0_regresyon.sh`).
+- `mesher mimesh`, 16 kabul vakası: hepsi `RESULT: mesh valid, all quality limits met`. Hücre sayıları Gmsh seçeneğinin
+  -%9 ile +%0.3 arasında (çoğu -%1..-%3); en büyük non-ortogonallik 54-68° (Gmsh 58-69°), en kötü ortogonal kalite
+  çoğunda Gmsh'e yakın. Farklar: `sektor`'de periyodik yüzler Gmsh'te kaldığı için periyodik arayüzde non-ortogonallik
+  39.7° (Gmsh 21.8°); `keskin_kama_ar`'da polyMesher'ın AUTO-BL yerel onarımı 5.6 s sürüyor (Gmsh ağıyla 0.6 s).
+- Yüzey ağı karşılaştırması (`mimesh/tools/mm_surf_test.cpp`, aynı boyut ayarlarıyla, h = köşegen / 40, eğrilikten 24,
+  21 model): MiMesh 2 kutuplu yüz dışında bütün yüzleri ağlıyor. Üçgen sayıları çoğu modelde Gmsh'in ±%5'i içinde (en
+  büyük farklar: `swc_rr_001` +%23, `enjektor_09DB01_akis` -%26). En kötü üçgen kalitesi 15 / 20 modelde Gmsh'ten iyi; ince
+  açılı CAD köşeleri olan 5 modelde (`cad_dikis`, `cad_dikis_dar`, `keskin_kama`, `atm_ps_001`, `swc_rr_001`) kötü. Yüzey
+  ağı süresi Gmsh'in 1/3 - 1/15'i (tek iş parçacığı). Gmsh 4.15.2 `enjektor_09DB01` modelinde bu ayarla yüzey ağı
+  sırasında çöküyor (segmentation fault); MiMesh aynı modeli ağlıyor (128 / 129 yüz, biri kutuplu).
+- `tests/cpp/mimesh_tri2d_tests.cpp`: 44 denetim (ters üçgen yok, sınır korunur, Euler karakteristiği, kalite, metrik
+  kenar boyu, tekrarlanabilirlik, kesişen döngü reddi).
+
 
 ## Sonraki fazlar
 
-1. Faz 2: `Mesher::generate(1/2)` için özgün yüzey ağı. Bu fazla birlikte MiMesh polyMesher'a bağlanır ve `mesher mimesh`
-   ilk kez çalışır (yüzey MiMesh, tet geçici olarak Gmsh).
+1. Faz 2b: kutuplu yüzler, ince açılı köşelerde kalite, MiMesh yüzey ağının paralel çalışması.
 2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği ve iyileştirme.
 3. Faz 5: periyodik eşleme (`fragment`), `MeshStore`'un özgün uygulaması ve Gmsh'siz kurulum seçeneği.

@@ -304,7 +304,8 @@
 //                        The limit applies to the finished cells measured as the cube root of the cell volume; the
 //                        final report prints the largest cell and warns if it is above the limit
 //   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 4.15) | mimesh
-//                        (in-house kernel MiMesh, built in phases; not usable yet, see pm_kernel_select.hpp)
+//                        (in-house kernel MiMesh, built in phases: curve and surface meshes by MiMesh, CAD, tets
+//                        and periodic / pole faces still by Gmsh; see pm_kernel_select.hpp, docs/mimesh.md)
 //   tetAlgorithm hxt     hxt (default): Gmsh HXT (Mesh.Algorithm3D 10), about 4x faster than delaunay, slightly
 //                        coarser interior; delaunay: Gmsh Delaunay (Mesh.Algorithm3D 1)
 //   tetThreads 1         Gmsh threads for the tet meshing (0 = all cores).  Default 1: HXT with more than one

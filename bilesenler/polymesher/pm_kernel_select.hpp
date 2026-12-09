@@ -2,12 +2,14 @@
 //
 // polyMesher iki cekirdekle calisacak sekilde kuruldu:
 //   gmsh    (varsayilan) Gmsh 4.15: CAD ice aktarma, yuzey agi ve cekirdek tet Gmsh'te. Bugunku davranis, bayt bayt ayni.
-//   mimesh  ozgun cekirdek (MiMesh). Fazlar halinde gelir. Faz 1'de geometri cekirdegi (mimesh/mm_geom.hpp) hazir, ama ag
-//           uretimi henuz yok; bu yuzden 'mesher mimesh' simdilik acik bir hatayla durur.
+//   mimesh  ozgun cekirdek (MiMesh). Fazlar halinde gelir. Faz 2: egri ve yuz aglari MiMesh'te (mimesh/mm_hybrid.hpp);
+//           CAD ice aktarma / sorgular, ag deposu, tet ve MiMesh'in henuz yapamadigi yuzler (periyodik, kutuplu) gecici
+//           olarak Gmsh'te. Her generate'te '[MIMESH]' satirlari neyin nerede uretildigini yazar.
 // Gmsh secenegi kaldirilmayacak: MiMesh hazir oldugunda da 'mesher gmsh' calismaya devam eder.
 #pragma once
 #include <string>
 #include "pm_kernel_gmsh.hpp"
+#include "mimesh/mm_hybrid.hpp"
 
 namespace pm { namespace kern {
 
@@ -40,9 +42,12 @@ inline bool select(const std::string& kernelName, std::string& why)
     }
     if (kernelName == "mimesh")
     {
-        why = "mesher mimesh: MiMesh henuz ag uretemiyor. Hazir olan: geometri cekirdegi (Faz 1, mimesh/mm_geom.hpp, "
-              "Gmsh ile karsilastirmali dogrulandi); yuzey agi Faz 2'de gelecek. Simdilik 'mesher gmsh' kullanin.";
-        return false;
+        static pm::mimesh::HybridMesher hybrid(gmshKernel().s, gmshKernel().g, gmshKernel().m, gmshKernel().h);
+        detail::active() = detail::Active();
+        detail::active().name = "mimesh";
+        detail::active().h = &hybrid;
+        why.clear();
+        return true;
     }
     why = "mesher: gmsh | mimesh (verilen: '" + kernelName + "')";
     return false;
