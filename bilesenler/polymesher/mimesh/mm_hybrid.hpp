@@ -16,35 +16,43 @@ namespace pm::mimesh
 class HybridMesher final : public kern::Mesher
 {
   public:
-    HybridMesher(kern::Session& s, kern::Geom& g, kern::MeshStore& m, kern::Mesher& back) : s_(s), g_(g), m_(m), back_(back), sf_(g) {}
+    HybridMesher(kern::Session& s, kern::Geom& g, kern::MeshStore& m, kern::Mesher& back) : s_(s), g_(g), m_(m), back_(back) {}
+
+    // ---- model life cycle (HybridSession calls these before forwarding to the back end). The constraints and fields
+    // belong to a model, like in the back end: a new model starts empty, switching models keeps each one's state, and a
+    // cleared or removed model forgets it (otherwise a periodic / embed set of the old model would apply to the tags
+    // of the next one: BOI model in buildBoiRegion, clearAll before the BL stage).
+    void modelAdded(const std::string& name) { models_.erase(name); }
+    void modelRemoved() { models_.erase(currentName()); }
+    void allCleared() { models_.clear(); }
 
     // ---- kern::Mesher
     void generate(const int dim = 3) override
     {
-        readOptions();
+        readOptions(M().sf);
         if (dim >= 1) meshCurves();
         if (dim >= 2) meshFaces();
         if (dim >= 3) meshVolumes();
     }
     void setSizeCallback(std::function<double(int, int, double, double, double, double)> callback) override
     {
-        sf_.callback = callback;
+        callback_ = callback;
         back_.setSizeCallback(callback);
     }
     void removeSizeCallback() override
     {
-        sf_.callback = nullptr;
+        callback_ = nullptr;
         back_.removeSizeCallback();
     }
     void embed(const int dim, const std::vector<int>& tags, const int inDim, const int inTag) override
     {
-        if (inDim == 2) embeddedFaces_.insert(inTag);
+        if (inDim == 2) M().embeddedFaces.insert(inTag);
         back_.embed(dim, tags, inDim, inTag);
     }
     void removeEmbedded(const kern::vectorpair& dimTags, const int dim = -1) override
     {
         for (auto& [d, t] : dimTags)
-            if (d == 2) embeddedFaces_.erase(t);
+            if (d == 2) M().embeddedFaces.erase(t);
         back_.removeEmbedded(dimTags, dim);
     }
     void setPeriodic(const int dim, const std::vector<int>& tags, const std::vector<int>& tagsMaster, const std::vector<double>& affineTransform) override
@@ -53,37 +61,39 @@ class HybridMesher final : public kern::Mesher
             for (auto* v : {&tags, &tagsMaster})
                 for (int f : *v)
                 {
-                    periodicFaces_.insert(f);
+                    M().periodicFaces.insert(f);
                     kern::vectorpair b;
                     g_.getBoundary({{2, f}}, b, false, false, false);
-                    for (auto& [d, c] : b) periodicCurves_.insert(std::abs(c));
+                    for (auto& [d, c] : b) M().periodicCurves.insert(std::abs(c));
                 }
         if (dim == 1)
             for (auto* v : {&tags, &tagsMaster})
-                for (int c : *v) periodicCurves_.insert(c);
+                for (int c : *v) M().periodicCurves.insert(c);
         back_.setPeriodic(dim, tags, tagsMaster, affineTransform);
     }
     int fieldAdd(const std::string& fieldType, const int tag = -1) override
     {
         const int t = back_.fieldAdd(fieldType, tag);
-        sf_.add(fieldType, t);
+        M().sf.add(fieldType, t);
         return t;
     }
     void fieldSetNumber(const int tag, const std::string& option, const double value) override
     {
-        sf_.fields[tag].num[option] = value;
-        sf_.fields[tag].tree.reset();
+        auto& f = M().sf.fields[tag];
+        f.num[option] = value;
+        f.tree.reset();
         back_.fieldSetNumber(tag, option, value);
     }
     void fieldSetNumbers(const int tag, const std::string& option, const std::vector<double>& values) override
     {
-        sf_.fields[tag].nums[option] = values;
-        sf_.fields[tag].tree.reset();
+        auto& f = M().sf.fields[tag];
+        f.nums[option] = values;
+        f.tree.reset();
         back_.fieldSetNumbers(tag, option, values);
     }
     void fieldSetAsBackgroundMesh(const int tag) override
     {
-        sf_.background = tag;
+        M().sf.background = tag;
         back_.fieldSetAsBackgroundMesh(tag);
     }
 
@@ -94,8 +104,28 @@ class HybridMesher final : public kern::Mesher
     kern::Geom& g_;
     kern::MeshStore& m_;
     kern::Mesher& back_;
-    SizeField sf_;
-    std::set<int> periodicFaces_, periodicCurves_, embeddedFaces_;
+    std::function<double(int, int, double, double, double, double)> callback_; // global, like the back end's
+    struct ModelState
+    {
+        explicit ModelState(kern::Geom& g) : sf(g) {}
+        SizeField sf; // fields + background of the model (options and callback are copied in before each generate)
+        std::set<int> periodicFaces, periodicCurves, embeddedFaces;
+        std::set<std::pair<int, int>> ours; // entities meshed by MiMesh (hidden from the back end's 3D pass)
+    };
+    std::map<std::string, ModelState> models_;
+    std::string currentName()
+    {
+        std::string n;
+        s_.getCurrentModel(n);
+        return n;
+    }
+    ModelState& M()
+    {
+        const std::string n = currentName();
+        auto it = models_.find(n);
+        if (it == models_.end()) it = models_.emplace(n, ModelState(g_)).first;
+        return it->second;
+    }
     // development aid: MIMESH_ARKA_YUZ="3,7,..." sends these faces to the back end (curves stay MiMesh) to bisect
     // which faces' MiMesh triangles cause a difference further down the pipeline
     static const std::set<int>& debugBackFaces()
@@ -114,7 +144,6 @@ class HybridMesher final : public kern::Mesher
         }();
         return s;
     }
-    std::set<std::pair<int, int>> ours_; // entities meshed by MiMesh (hidden from the back end's 3D pass)
 
     double opt(const char* name, double def)
     {
@@ -129,16 +158,17 @@ class HybridMesher final : public kern::Mesher
             return def;
         }
     }
-    void readOptions()
+    void readOptions(SizeField& sf)
     {
-        sf_.sizeMin = opt("Mesh.MeshSizeMin", 0);
-        sf_.sizeMax = opt("Mesh.MeshSizeMax", 1e22);
-        sf_.factor = opt("Mesh.MeshSizeFactor", 1);
-        sf_.fromCurvature = opt("Mesh.MeshSizeFromCurvature", 0);
-        sf_.extendFromBoundary = opt("Mesh.MeshSizeExtendFromBoundary", 1) != 0;
-        sf_.minCircleNodes = int(opt("Mesh.MinimumCircleNodes", 7));
-        sf_.minCurveNodes = int(opt("Mesh.MinimumCurveNodes", 3));
-        sf_.prepare();
+        sf.callback = callback_;
+        sf.sizeMin = opt("Mesh.MeshSizeMin", 0);
+        sf.sizeMax = opt("Mesh.MeshSizeMax", 1e22);
+        sf.factor = opt("Mesh.MeshSizeFactor", 1);
+        sf.fromCurvature = opt("Mesh.MeshSizeFromCurvature", 0);
+        sf.extendFromBoundary = opt("Mesh.MeshSizeExtendFromBoundary", 1) != 0;
+        sf.minCircleNodes = int(opt("Mesh.MinimumCircleNodes", 7));
+        sf.minCurveNodes = int(opt("Mesh.MinimumCurveNodes", 3));
+        sf.prepare();
     }
 
     // largest node tag in use (getMaxNodeTag keeps the old maximum after a clear: new tags would leave a gap and the
@@ -168,7 +198,15 @@ class HybridMesher final : public kern::Mesher
     {
         const double old = opt("Mesh.MeshOnlyEmpty", 0);
         s_.setOptionNumber("Mesh.MeshOnlyEmpty", 1);
-        back_.generate(dim);
+        try
+        {
+            back_.generate(dim);
+        }
+        catch (...)
+        {
+            s_.setOptionNumber("Mesh.MeshOnlyEmpty", old); // the option outlives the call: a failed pass must not leave it on
+            throw;
+        }
         s_.setOptionNumber("Mesh.MeshOnlyEmpty", old);
     }
 
@@ -189,14 +227,14 @@ class HybridMesher final : public kern::Mesher
             const std::size_t id = ++next;
             m_.addNodes(0, p, {id}, x, {});
             m_.addElementsByType(p, 15, {}, {id});
-            ours_.insert({0, p}), ++nP;
+            M().ours.insert({0, p}), ++nP;
         }
-        CurveMesher cm(g_, sf_);
+        CurveMesher cm(g_, M().sf);
         int nC = 0, nBack = 0;
         for (auto& [d, c] : cs)
         {
             if (hasElements(1, c)) continue;
-            if (periodicCurves_.count(c)) { ++nBack; continue; }
+            if (M().periodicCurves.count(c)) { ++nBack; continue; }
             CurveMesh C = cm.mesh(c);
             if (C.degenerate) { ++nBack; continue; }
             std::size_t a = pointNode(C.v0), b = pointNode(C.v1);
@@ -215,7 +253,7 @@ class HybridMesher final : public kern::Mesher
             for (std::size_t id : ids) conn.push_back(prev), conn.push_back(id), prev = id;
             conn.push_back(prev), conn.push_back(b);
             m_.addElementsByType(c, 1, {}, conn);
-            ours_.insert({1, c}), ++nC;
+            M().ours.insert({1, c}), ++nC;
         }
         if (nBack) backFill(1);
         if (nC + nBack + nP == 0) return; // nothing was empty (e.g. the call before the tets)
@@ -308,14 +346,14 @@ class HybridMesher final : public kern::Mesher
         std::map<std::string, int> why;
         int nF = 0, nBack = 0;
         std::size_t nTri = 0;
-        FaceMesher fm(g_, sf_);
+        FaceMesher fm(g_, M().sf);
         std::size_t next = maxNodeInUse();
         for (auto& [d, f] : fs)
         {
             if (hasElements(2, f)) continue;
             std::string reason;
-            if (periodicFaces_.count(f)) reason = "periyodik";
-            else if (embeddedFaces_.count(f)) reason = "gomulu nokta / egri";
+            if (M().periodicFaces.count(f)) reason = "periyodik";
+            else if (M().embeddedFaces.count(f)) reason = "gomulu nokta / egri";
             else if (debugBackFaces().count(f)) reason = "MIMESH_ARKA_YUZ";
             if (reason.empty())
             {
@@ -356,7 +394,7 @@ class HybridMesher final : public kern::Mesher
             std::vector<std::size_t> conn;
             for (auto& t : F.tri) conn.insert(conn.end(), {id[t[0]], id[t[1]], id[t[2]]});
             m_.addElementsByType(f, 2, {}, conn);
-            ours_.insert({2, f}), ++nF, nTri += F.tri.size();
+            M().ours.insert({2, f}), ++nF, nTri += F.tri.size();
         }
         if (nBack) backFill(2);
         if (nF + nBack == 0) return;
@@ -371,7 +409,7 @@ class HybridMesher final : public kern::Mesher
     void meshVolumes()
     {
         kern::vectorpair hide;
-        for (auto& e : ours_)
+        for (auto& e : M().ours)
             if (hasElements(e.first, e.second)) hide.push_back(e);
         const double old = opt("Mesh.MeshOnlyVisible", 0);
         if (!hide.empty())
@@ -390,5 +428,35 @@ class HybridMesher final : public kern::Mesher
         }
         if (!hide.empty()) g_.setVisibility(hide, 1, false), s_.setOptionNumber("Mesh.MeshOnlyVisible", old);
     }
+};
+
+// kern::Session of 'mesher mimesh': the back end's session, and the model life cycle reported to the HybridMesher
+class HybridSession final : public kern::Session
+{
+  public:
+    HybridSession(kern::Session& back, HybridMesher& h) : b_(back), h_(h) {}
+    void initialize(int argc = 0, char** argv = 0, const bool readConfigFiles = true, const bool run = false) override
+    {
+        h_.allCleared();
+        b_.initialize(argc, argv, readConfigFiles, run);
+    }
+    void finalize() override { h_.allCleared(), b_.finalize(); }
+    void clearAll() override { h_.allCleared(), b_.clearAll(); }
+    void merge(const std::string& fileName) override { b_.merge(fileName); }
+    void write(const std::string& fileName) override { b_.write(fileName); }
+    void logStart() override { b_.logStart(); }
+    void logStop() override { b_.logStop(); }
+    void logGet(std::vector<std::string>& log) override { b_.logGet(log); }
+    void setOptionNumber(const std::string& name, const double value) override { b_.setOptionNumber(name, value); }
+    void getOptionNumber(const std::string& name, double& value) override { b_.getOptionNumber(name, value); }
+    void getOptionString(const std::string& name, std::string& value) override { b_.getOptionString(name, value); }
+    void addModel(const std::string& name) override { h_.modelAdded(name), b_.addModel(name); }
+    void removeModel() override { h_.modelRemoved(), b_.removeModel(); }
+    void setCurrentModel(const std::string& name) override { b_.setCurrentModel(name); }
+    void getCurrentModel(std::string& name) override { b_.getCurrentModel(name); }
+
+  private:
+    kern::Session& b_;
+    HybridMesher& h_;
 };
 } // namespace pm::mimesh

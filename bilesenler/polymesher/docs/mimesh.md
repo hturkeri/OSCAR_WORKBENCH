@@ -103,7 +103,10 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
   geçişten önce depoyu temizler). 3B için MiMesh'in ağladığı varlıklar Gmsh'ten gizlenir (`Mesh.MeshOnlyVisible`; Gmsh
   onları yeniden ağlamaz ama tet üreticisi üçgenlerini kullanır). Düğüm numaraları kullanılan en büyük numaradan sürer
   (Gmsh'in `getMaxNodeTag`'i temizlikten sonra eski değeri verir; boşluk kalırsa Gmsh sonraki generate'te bütün
-  düğümleri yeniden numaralar ve polyMesher'ın aşamalar arası tuttuğu numaralar bozulur).
+  düğümleri yeniden numaralar ve polyMesher'ın aşamalar arası tuttuğu numaralar bozulur). Periyodik / gömülü kısıtlar,
+  boyut alanları ve MiMesh'in ağladığı varlıklar model başına tutulur (`HybridSession` model yaşam döngüsünü bildirir:
+  `addModel` yeni durum, `removeModel` / `clearAll` / `finalize` siler); BOI gövdesinin geçici modeli ana modelin
+  kısıtlarını görmez. Arka uca giden `MeshOnlyEmpty` / `MeshOnlyVisible` seçenekleri hata olsa da geri yüklenir.
 
 Gmsh'e bırakılanlar (Faz 2a sınırları): periyodik eşlenmiş yüzler ve eğrileri (Faz 5), dejenere kenarlı (kutup) yüzler,
 yüze gömülü nokta / eğri taşıyan yüzler ve MiMesh'in başaramadığı yüzler.

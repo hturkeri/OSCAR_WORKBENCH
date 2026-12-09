@@ -43,8 +43,10 @@ inline bool select(const std::string& kernelName, std::string& why)
     if (kernelName == "mimesh")
     {
         static pm::mimesh::HybridMesher hybrid(gmshKernel().s, gmshKernel().g, gmshKernel().m, gmshKernel().h);
+        static pm::mimesh::HybridSession session(gmshKernel().s, hybrid); // model life cycle -> hybrid state
         detail::active() = detail::Active();
         detail::active().name = "mimesh";
+        detail::active().s = &session;
         detail::active().h = &hybrid;
         why.clear();
         return true;
