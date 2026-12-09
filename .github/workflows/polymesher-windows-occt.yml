@@ -2,6 +2,8 @@
 # gmsh 4.15.2 Windows tekerlegi. Cikti: polyMesher_occt.exe + gereken DLL'ler (OCCT LGPL-2.1 + istisna; dagitimda
 # lisans metinleri birlikte verilmeli). Varsayilan exe (Gmsh-only, DERLEME.txt'deki capraz derleme) bundan etkilenmez.
 # Windows dakikalari pahali oldugu icin yalniz OCCT'ye dokunan degisikliklerde ve elle (workflow_dispatch) calisir.
+# MinGW notu: <unistd.h> R_OK makrosu tanimlar (pm_dual.hpp bu yuzden R_ACCEPT kullanir); OCCT <windows.h> getirebilir
+# (mm_occ.cpp NOMINMAX tanimlar).
 name: polyMesher Windows OCCT
 
 on:
