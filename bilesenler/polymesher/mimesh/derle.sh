@@ -5,7 +5,7 @@ set -euo pipefail
 OUT=${1:-mm_geom_dump}
 INC=${OCCT_INC:-/usr/include/opencascade}
 # OCCT >= 7.8 merged the STEP toolkits into TKDESTEP (+ TKDE); older versions have TKXDESTEP + TKSTEP*
-if ls ${OCCT_LIB:-/usr/lib/x86_64-linux-gnu /usr/lib /usr/local/lib}/libTKDESTEP.so* >/dev/null 2>&1; then
+if echo "int main(){}" | g++ -x c++ - -lTKDESTEP -o /dev/null >/dev/null 2>&1; then  # linker probe
   STEP="-lTKDESTEP -lTKDE"
 else
   STEP="-lTKXDESTEP -lTKSTEP -lTKSTEPAttr -lTKSTEP209 -lTKSTEPBase"
