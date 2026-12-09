@@ -146,7 +146,7 @@ class SizeField
     double base(int dim, int tag, const P3& x, double curvature, double extend) const
     {
         double h = sizeMax;
-        if (fromCurvature > 0 && curvature > 1e-300) h = std::min(h, 2 * M_PI / (fromCurvature * curvature));
+        if (fromCurvature > 0 && curvature > 1e-300) h = std::min(h, 6.283185307179586 / (fromCurvature * curvature));
         if (background >= 0) h = std::min(h, eval(background, dim, tag, x));
         if (extend > 0) h = std::min(h, extend);
         return h;

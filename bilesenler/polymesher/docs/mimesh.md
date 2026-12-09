@@ -185,8 +185,39 @@ determinantla karşılaştırma (20000 rastgele yapılandırma, 4 predikat), 2^5
 çift duyarlık formülünün 20000 girdinin 11730'unda işareti yanlış verdiği durum (predikat 0 hata), eşçemberli /
 eşküresel / eşdüzlemli noktalarda tam 0, işaret kuralları. 18 kabul vakası geçerli; kapı (onarım öncesi sayaçlar) geçiyor.
 
+## Faz 3a: özgün ağ deposu ve tet girdi arayüzü (2026-12-09)
+
+`mimesh/mm_store.hpp` (`pm::mimesh::Store`): `kern::MeshStore`'un özgün uygulaması. Davranış Gmsh API belgesinden ve
+Gmsh ile aynı çağrıların sonuçları karşılaştırılarak kuruldu (Gmsh kodu okunmadı). Gözlenen ve uygulanan kurallar:
+
+- düğüm / eleman numarası verilmezse en büyük + 1; en büyük numara temizlemede küçülmez;
+- `addDiscreteEntity` numarası: o boyuttaki var olan varlıkların en büyüğü + 1 (silinenin numarası yeniden kullanılır);
+- `getNodes(..., includeBoundary)`: varlığın kendi düğümleri, ardından kapanış: doğrudan sınır geometrinin verdiği sırayla
+  ve tekrarlarıyla (dikiş eğrisi iki kez, kapalı eğrinin noktası iki kez), daha derin boyutlar ilk görülme sırasıyla bir
+  kez, noktalar numara sırasıyla; `getNodes(-1,-1)` parametre döndürmez;
+- `getElements`: tür numarasına göre artan, her türde varlıklar (boyut, numara) sırasıyla;
+- `getElementsByType`: tam boyutta ayrılmış dizi "önceden ayrılmış" sayılır ve yalnız o doldurulur (yalnız düğüm dizisi
+  ayrılmışsa numara dizisi boş kalır); `numTasks > 1`'de her görev `i*N/numTasks` dilimini doldurur;
+- periyodik düğüm çiftleri: ana / bağımlı varlık ve dönüşüm verilir, çiftler konumla (dönüşüm altında) eşlenir.
+
+Doğrulama modu: `mesher mimesh` + `MIMESH_DEPO_DENETIM=1`. Her depo çağrısı iki depoya gider (`mm_store_mirror.hpp`):
+sonuç Gmsh'ten döner (çıktı aynı), MiMesh deposunun sonucu karşılaştırılır, farklar `[MIMESH-DEPO] fark ...`, özet
+`[MIMESH-DEPO] ozet` / `cagrilar` satırlarında. Gmsh deposu üretim, periyodik tanım, model veya varlık değişince kendi
+kendine değiştiği için gölge o anda Gmsh'ten baştan kurulur. Sonuç: 17 kabul vakası + sektor kaydet/yükle (periyodik
+düğüm çiftleri dahil) 0 fark; OCCT derlemesinde de 0 fark. Kapı betiği (`tests/mimesh_kapi.sh`, CI) MiMesh koşularını
+bu modda yapar ve fark varsa hata verir. Birim testleri: `tests/cpp/mimesh_store_tests.cpp` (31 denetim).
+Depo henüz üretimde kullanılmıyor: Gmsh'in tet üreticisi kendi deposuna yazdığından değişim tet çekirdeğiyle birlikte olacak.
+
+`mimesh/mm_tet_input.hpp`: tet çekirdeğinin girdi / çıktı yapıları. `collectTetInput` depodan hacim sınırlarını (yüz
+üçgenleri ve düğümleri, depo numaralarıyla), gömülü yüz / eğri / noktaları toplar; `orientVolume` yüz yönlerini CAD yön
+kurallarından bağımsız kurar (paylaşılan kenarlar üzerinden tutarlı kabuklar, dış kabuk pozitif, boşluk kabukları
+negatif hacim; Gmsh'in `getBoundary` işaretleri ile üçgen yönleri her zaman uyuşmuyor, örnek: kutudan silindir çıkarılmış
+katıda delik yüzü); `checkClosed` kapalılığı denetler (hata hasadının ilk kaydı, `TetFailure`); `storeTetOutput` yeni
+düğümleri ve tetleri depoya yazar. Gmsh'in yüzey ağıyla denendi (kutu - silindir + ikinci kutu: iki hacim kapalı, hacimler
+doğru). Birim testleri: `tests/cpp/mimesh_tet_input_tests.cpp` (14 denetim; boşluklu küp, rastgele ters yüzler, açık kabuk).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
-2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği ve iyileştirme.
-3. Faz 5: `MeshStore`'un özgün uygulaması ve Gmsh'siz kurulum seçeneği.
+2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği (`mm_tet_input.hpp` arayüzüyle) ve iyileştirme.
+3. Faz 5: üretimde özgün depo (`mm_store.hpp`) ve Gmsh'siz kurulum seçeneği.

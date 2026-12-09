@@ -10,6 +10,7 @@
 #include <string>
 #include "pm_kernel_gmsh.hpp"
 #include "mimesh/mm_hybrid.hpp"
+#include "mimesh/mm_store_mirror.hpp"
 #ifdef PM_OCCT
 #include "mimesh/mm_occ.hpp"
 #endif
@@ -63,6 +64,14 @@ inline bool select(const std::string& kernelName, std::string& why)
 #ifdef PM_OCCT
         detail::active().g = occ.geom;
 #endif
+        if (pm::mimesh::storeAuditRequested())
+        {
+            // MIMESH_DEPO_DENETIM=1: every store call also goes to the MiMesh store and the results are compared
+            static pm::mimesh::MirrorStore mirror(gmshKernel().s, gmshKernel().g, *detail::active().g, gmshKernel().m);
+            static pm::mimesh::MirrorMesher mirrorMesher(hybrid, mirror);
+            detail::active().m = &mirror;
+            detail::active().h = &mirrorMesher;
+        }
         why.clear();
         return true;
     }
