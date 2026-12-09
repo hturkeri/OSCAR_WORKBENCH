@@ -1010,9 +1010,13 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 auto d = it->second;
                 const double dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if (dl <= 0 || L <= 0) continue;
-                for (double frac : {0.25, 0.12, 0.45})
+                // beside the midpoint first, then beside the thirds and closer in (a point that leaves the ring
+                // polygon around a crossing edge without a separating triangulation is followed by another one)
+                static const double cand[][2] = {{0.5, 0.25}, {0.5, 0.12}, {0.5, 0.45}, {0.33, 0.2}, {0.67, 0.2}, {0.5, 0.06}, {0.25, 0.1}, {0.75, 0.1}};
+                for (auto& [along, frac] : cand)
                 {
-                    const double x = (A[0] + B[0]) / 2 + d[0] / dl * frac * L, y = (A[1] + B[1]) / 2 + d[1] / dl * frac * L, z = (A[2] + B[2]) / 2 + d[2] / dl * frac * L;
+                    const double x = A[0] + (B[0] - A[0]) * along + d[0] / dl * frac * L, y = A[1] + (B[1] - A[1]) * along + d[1] / dl * frac * L,
+                                 z = A[2] + (B[2] - A[2]) * along + d[2] / dl * frac * L;
                     if (dt.addSteiner(x, y, z) < 0) continue;
                     ++r.steiner;
                     if (dt.recoverEdge(a, b) == Delaunay3::Rec::Recovered || dt.hasEdge(a, b))
