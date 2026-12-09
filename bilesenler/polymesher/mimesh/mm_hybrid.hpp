@@ -711,22 +711,35 @@ class HybridMesher final : public kern::Mesher
 };
 
 // kern::Session of 'mesher mimesh': the back end's session, and the model life cycle reported to the HybridMesher
+// Other listeners of the model life cycle (the OCCT geometry, mm_dualgeom.hpp) register with listen().
+struct ModelListener
+{
+    virtual ~ModelListener() = default;
+    virtual void modelAdded(const std::string& name) = 0;
+    virtual void modelRemoved() = 0;
+    virtual void allCleared() = 0;
+    virtual void modelRenamed(const std::string& from, const std::string& to) = 0;
+};
+
 class HybridSession final : public kern::Session
 {
   public:
     HybridSession(kern::Session& back, HybridMesher& h) : b_(back), h_(h) {}
+    void listen(ModelListener* l) { more_.push_back(l); }
     void initialize(int argc = 0, char** argv = 0, const bool readConfigFiles = true, const bool run = false) override
     {
-        h_.allCleared();
+        cleared();
         b_.initialize(argc, argv, readConfigFiles, run);
     }
-    void finalize() override { h_.allCleared(), b_.finalize(); }
-    void clearAll() override { h_.allCleared(), b_.clearAll(); }
+    void finalize() override { cleared(), b_.finalize(); }
+    void clearAll() override { cleared(), b_.clearAll(); }
     void merge(const std::string& fileName) override
     {
         const std::string before = h_.currentModelName();
         b_.merge(fileName);
-        h_.modelRenamed(before, h_.currentModelName());
+        const std::string after = h_.currentModelName();
+        h_.modelRenamed(before, after);
+        for (auto* l : more_) l->modelRenamed(before, after);
     }
     void write(const std::string& fileName) override { b_.write(fileName); }
     void logStart() override { b_.logStart(); }
@@ -735,13 +748,29 @@ class HybridSession final : public kern::Session
     void setOptionNumber(const std::string& name, const double value) override { b_.setOptionNumber(name, value); }
     void getOptionNumber(const std::string& name, double& value) override { b_.getOptionNumber(name, value); }
     void getOptionString(const std::string& name, std::string& value) override { b_.getOptionString(name, value); }
-    void addModel(const std::string& name) override { h_.modelAdded(name), b_.addModel(name); }
-    void removeModel() override { h_.modelRemoved(), b_.removeModel(); }
+    void addModel(const std::string& name) override
+    {
+        h_.modelAdded(name);
+        for (auto* l : more_) l->modelAdded(name);
+        b_.addModel(name);
+    }
+    void removeModel() override
+    {
+        h_.modelRemoved();
+        for (auto* l : more_) l->modelRemoved();
+        b_.removeModel();
+    }
     void setCurrentModel(const std::string& name) override { b_.setCurrentModel(name); }
     void getCurrentModel(std::string& name) override { b_.getCurrentModel(name); }
 
   private:
     kern::Session& b_;
     HybridMesher& h_;
+    std::vector<ModelListener*> more_;
+    void cleared()
+    {
+        h_.allCleared();
+        for (auto* l : more_) l->allCleared();
+    }
 };
 } // namespace pm::mimesh

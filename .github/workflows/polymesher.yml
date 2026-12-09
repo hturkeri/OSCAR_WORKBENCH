@@ -100,9 +100,10 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests
 
   mimesh-geom:
-    # MiMesh Faz 1: OCCT geometri cekirdegi (mimesh/mm_geom.hpp) Gmsh ile ayni sonucu veriyor mu
+    # MiMesh Faz 1: OCCT geometri cekirdegi (mimesh/mm_geom.hpp) Gmsh ile ayni sonucu veriyor mu; Faz 2c: OCCT'li
+    # polyMesher (PM_OCCT, sorgular OCCT'de) MiMesh kapisini geciyor mu
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -111,7 +112,11 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /bilesenler/polymesher/*.hpp
+            /bilesenler/polymesher/polyMesher.cpp
             /bilesenler/polymesher/mimesh/
+            /bilesenler/polymesher/tests/mimesh_kapi.sh
+            /bilesenler/polymesher/run/accept/*.cfg
+            /bilesenler/polymesher/ornek/sektor.cfg
             /bilesenler/polymesher/run/accept/*.step
             /bilesenler/polymesher/ornek/*.step
             /bilesenler/persistcad/samples/*.step
@@ -139,3 +144,20 @@ jobs:
         run: |
           python mimesh/tools/mimesh_geom_karsilastir.py /tmp/mm_geom_dump run/accept/*.step ornek/*.step \
             ../persistcad/samples/*.step ../persistcad/tests/drawing/real/ground_truth/*.step
+
+      - name: polyMesher (PM_OCCT) derle
+        working-directory: bilesenler/polymesher
+        run: |
+          python -m pip download "gmsh==4.15.2" --no-deps -d /tmp/gmsh_whl -q
+          mkdir -p /tmp/gmsh && cd /tmp/gmsh && unzip -q /tmp/gmsh_whl/*.whl
+          cd "$GITHUB_WORKSPACE/bilesenler/polymesher"
+          bash mimesh/derle_polymesher_occt.sh /tmp/gmsh/gmsh-4.15.2.data/data /tmp/polyMesher_occt
+
+      - name: MiMesh kapisi (OCCT geometri)
+        working-directory: bilesenler/polymesher
+        run: |
+          bash tests/mimesh_kapi.sh /tmp/polyMesher_occt /tmp/mimesh_kapi_occt
+          n=$(grep -l '^\[MIMESH\] geometri: OCCT (' /tmp/mimesh_kapi_occt/*/mimesh/pm.log | wc -l)
+          echo "OCCT geometrisiyle kosan vaka: $n"
+          [ "$n" -ge 8 ] || { echo "::error::OCCT geometri cekirdegi devrede degil"; exit 1; }
+          ! grep -h 'OCCT modeli Gmsh ile es degil' /tmp/mimesh_kapi_occt/*/mimesh/pm.log || { echo "::error::OCCT ile Gmsh modeli ayristi"; exit 1; }

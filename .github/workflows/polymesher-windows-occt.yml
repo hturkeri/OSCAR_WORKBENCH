@@ -1,0 +1,100 @@
+# polyMesher'in OCCT geometri cekirdekli Windows derlemesi (MiMesh Faz 2c, PM_OCCT): MSYS2 MinGW-w64 + OCCT paketi,
+# gmsh 4.15.2 Windows tekerlegi. Cikti: polyMesher_occt.exe + gereken DLL'ler (OCCT LGPL-2.1 + istisna; dagitimda
+# lisans metinleri birlikte verilmeli). Varsayilan exe (Gmsh-only, DERLEME.txt'deki capraz derleme) bundan etkilenmez.
+# Windows dakikalari pahali oldugu icin yalniz OCCT'ye dokunan degisikliklerde ve elle (workflow_dispatch) calisir.
+name: polyMesher Windows OCCT
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "bilesenler/polymesher/mimesh/mm_geom.hpp"
+      - "bilesenler/polymesher/mimesh/mm_dualgeom.hpp"
+      - "bilesenler/polymesher/mimesh/mm_occ.*"
+      - ".github/workflows/polymesher-windows-occt.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: polymesher-win-occt-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-occt:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/polymesher/*.hpp
+            /bilesenler/polymesher/polyMesher.cpp
+            /bilesenler/polymesher/mimesh/
+            /bilesenler/polymesher/run/accept/boru.cfg
+            /bilesenler/polymesher/run/accept/boru.step
+            /bilesenler/polymesher/ornek/sektor.cfg
+            /bilesenler/polymesher/ornek/sektor.step
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: gmsh 4.15.2 Windows SDK (tekerlekten)
+        shell: pwsh
+        run: |
+          python -m pip download "gmsh==4.15.2" --no-deps --platform win_amd64 --only-binary=:all: -d "$env:RUNNER_TEMP\gwhl" -q
+          python -c "import zipfile,glob,sys; zipfile.ZipFile(glob.glob(sys.argv[1]+'/*.whl')[0]).extractall(sys.argv[2])" "$env:RUNNER_TEMP\gwhl" "$env:RUNNER_TEMP\gmsh"
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-opencascade
+
+      - name: derle (MinGW-w64, -DPM_OCCT)
+        shell: msys2 {0}
+        working-directory: bilesenler/polymesher
+        run: |
+          G=$(cygpath -u "$RUNNER_TEMP")/gmsh/gmsh-4.15.2.data/data
+          INC=/mingw64/include/opencascade
+          if ls /mingw64/lib/libTKDESTEP.dll.a >/dev/null 2>&1; then STEP="-lTKDESTEP -lTKDE"
+          else STEP="-lTKXDESTEP -lTKSTEP -lTKSTEPAttr -lTKSTEP209 -lTKSTEPBase"; fi
+          LIBS="$STEP -lTKXCAF -lTKLCAF -lTKCAF -lTKCDF -lTKVCAF -lTKXSBase -lTKBRep -lTKTopAlgo -lTKGeomAlgo -lTKGeomBase
+                -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKShHealing -lTKBO -lTKPrim -lTKV3d -lTKService -lTKMesh -lTKHLR"
+          g++ --version | head -1
+          g++ -O2 -std=c++17 -fopenmp -DPM_OCCT -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp -I"$G/include" \
+              "$G/lib/gmsh-4.15.dll" $LIBS -static-libgcc -static-libstdc++ -o polyMesher_occt.exe
+          mkdir -p dist
+          cp polyMesher_occt.exe "$G/lib/gmsh-4.15.dll" dist/
+          ldd polyMesher_occt.exe | awk '$3 ~ /^\/mingw64\// {print $3}' | sort -u | xargs -r -I{} cp {} dist/
+          ls dist | wc -l; du -sh dist
+
+      - name: duman testi (boru ve sektor, mesher mimesh)
+        shell: msys2 {0}
+        working-directory: bilesenler/polymesher
+        run: |
+          B=$PWD/dist/polyMesher_occt.exe
+          fail=0
+          for v in boru sektor; do
+            d=$RUNNER_TEMP/smoke_$v; mkdir -p "$d"
+            if [ $v = sektor ]; then cp ornek/sektor.cfg "$d/c.cfg"; cp ornek/sektor.step "$d/"; sed -i '/^output fluent/d' "$d/c.cfg"
+            else cp run/accept/boru.cfg "$d/c.cfg"; cp run/accept/boru.step "$d/"; fi
+            echo "mesher mimesh" >> "$d/c.cfg"
+            (cd "$d" && PATH="$(dirname "$B"):$PATH" "$B" c.cfg > pm.log 2>&1) || true
+            echo "== $v"; grep -E '^\[MIMESH\]|^RESULT' "$d/pm.log"
+            grep -q '^\[MIMESH\] geometri: OCCT (' "$d/pm.log" || { echo "::error::$v: OCCT geometri devrede degil"; fail=1; }
+            grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::$v: gecerli ag yok"; tail -20 "$d/pm.log"; fail=1; }
+          done
+          exit $fail
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: polyMesher_occt_windows
+          path: bilesenler/polymesher/dist/
+          retention-days: 7

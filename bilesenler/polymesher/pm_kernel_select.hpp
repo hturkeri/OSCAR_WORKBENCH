@@ -10,6 +10,9 @@
 #include <string>
 #include "pm_kernel_gmsh.hpp"
 #include "mimesh/mm_hybrid.hpp"
+#ifdef PM_OCCT
+#include "mimesh/mm_occ.hpp"
+#endif
 
 namespace pm { namespace kern {
 
@@ -42,12 +45,24 @@ inline bool select(const std::string& kernelName, std::string& why)
     }
     if (kernelName == "mimesh")
     {
+#ifdef PM_OCCT
+        // geometry queries in OCCT (mm_dualgeom.hpp); the Gmsh model is kept in step for the store and the tets
+        static const pm::mimesh::OccGeomHandle occ = pm::mimesh::makeOccGeom(gmshKernel().s, gmshKernel().g);
+        static pm::mimesh::HybridMesher hybrid(gmshKernel().s, *occ.geom, gmshKernel().m, gmshKernel().h);
+        static pm::mimesh::HybridSession session(gmshKernel().s, hybrid); // model life cycle -> hybrid state
+        static const bool once = (session.listen(occ.listener), true);
+        (void)once;
+#else
         static pm::mimesh::HybridMesher hybrid(gmshKernel().s, gmshKernel().g, gmshKernel().m, gmshKernel().h);
         static pm::mimesh::HybridSession session(gmshKernel().s, hybrid); // model life cycle -> hybrid state
+#endif
         detail::active() = detail::Active();
         detail::active().name = "mimesh";
         detail::active().s = &session;
         detail::active().h = &hybrid;
+#ifdef PM_OCCT
+        detail::active().g = occ.geom;
+#endif
         why.clear();
         return true;
     }

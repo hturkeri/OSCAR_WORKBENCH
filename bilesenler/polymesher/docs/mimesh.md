@@ -147,6 +147,29 @@ yüzler ve MiMesh'in başaramadığı yüzler.
   kenar boyu, tekrarlanabilirlik, kesişen döngü reddi, 10° kama ucu bölünmez, dar şeride iç nokta eklenmez).
 
 
+## Faz 2c: OCCT geometri çekirdeği polyMesher'da (2026-12-09)
+
+`-DPM_OCCT` ile derlenen polyMesher'da `mesher mimesh` yolunun bütün CAD sorguları (topoloji, değer, türev, normal,
+eğrilik, izdüşüm, parametreleme) OCCT'de (`mimesh/mm_dualgeom.hpp`, sorgu kodu Faz 1'in `mm_geom.hpp`'si). Ağ deposu ve tet
+henüz Gmsh'te olduğu için CAD iki çekirdeğe de aktarılır; her `synchronize`'dan sonra iki modelin varlık listeleri ve
+sınır kutuları karşılaştırılır. Eşitlik bozulursa (OCCT tarafında henüz olmayan `fragment` / `addPoint`: periyodik köşe
+izdüşürme, ya da beklenmeyen fark) o modelin sorguları Gmsh'e döner ve günlüğe bir kez yazılır:
+
+```
+[MIMESH] geometri: OCCT (7 yuz; Gmsh modeli depo ve tet icin es tutuluyor)
+[MIMESH] geometri: OCCT modeli Gmsh ile es degil (fragment (OCCT tarafinda henuz yok)); sorgular Gmsh'te
+```
+
+OCCT başlıkları ayrı derleme biriminde (`mimesh/mm_occ.cpp`): `<unistd.h>`'nin `R_OK` makrosu polyMesher'ın adlarıyla
+çakışıyor. Modeller HybridSession'ın model yaşam döngüsünü izler (BOI geçici modeli, `surfaceLoad` yeniden adlandırması).
+captrans'ın depoya eklediği ayrık noktalar (`addDiscreteEntity`) OCCT modelinde yoktur; bunlar zaten ağlı olduğu için
+MiMesh'i etkilemez.
+
+Doğrulama (Linux, OCCT 7.6): 18 kabul vakasının hepsi geçerli, hepsinde OCCT devrede; 15'inde ölçütler Gmsh geometrili
+MiMesh ile aynı, `kama_aralik` / `keskin_kama` küçük farklı (izdüşümler: Gmsh yerel minimumda kalabiliyor), `sektor`
+periyodik arayüzü 41.0° (yukarıda: bu ölçüt çok gürültülü). Kapı (onarım öncesi sayaçlar + surfaceLoad) geçiyor. CI:
+`mimesh-geom` işi OCCT'li polyMesher'ı derleyip kapıyı koşar (OCCT 7.9). Windows: `polymesher-windows-occt.yml` (MSYS2).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
