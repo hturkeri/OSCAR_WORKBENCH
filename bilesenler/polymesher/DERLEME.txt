@@ -130,6 +130,9 @@ cfg anahtarlari (hepsi istege bagli):
   cadFastParam off|on              varsayilan off. on (v30.1): yuzey boyut alani egrilik icin ic dugumlerin (u,v)'sini
                                    Gmsh'ten alir, CAD'e yeniden yansitmaz. Agir B-spline modellerde yuzey asamasi
                                    cok kisalir (CRM: 83 s -> 38 s; 20 mm'de 40+ dk -> 8 dk). Ag cok az farkli olabilir.
+  mesher gmsh|mimesh               varsayilan gmsh. Ag cekirdegi: gmsh = Gmsh 4.15 (CAD, yuzey, tet); mimesh = ozgun
+                                   cekirdek MiMesh (fazlar halinde; Faz 0'da henuz kullanilamaz, acik hatayla durur).
+                                   Bkz. docs/mimesh.md
   tetAlgorithm hxt|delaunay        varsayilan hxt (hizli)
   tetThreads 1                     Gmsh tet ureticisi is parcacigi; 1 = tekrarlanabilir, >1 daha hizli ama her kosuda farkli ag
   threads 0                        polyMesher'in kendi donguleri (0 = tum cekirdekler); agi etkilemez

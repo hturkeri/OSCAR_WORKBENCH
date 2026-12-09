@@ -165,7 +165,7 @@ static KeyList surfaceFingerprint(const Config& c, const std::string& geoSha, co
 {
     KeyList k;
     std::string ver;
-    gmsh::option::getString("General.Version", ver);
+    pm::kern::session().getOptionString("General.Version", ver);
     const std::string exeSha = sha256Path(selfExePath(argv0));
     k.push_back({"bicim", "polyMesher.yuzey/2"}); // 2: with the pass-1 record
     k.push_back({"program.sha256", exeSha.empty() ? "okunamadi" : exeSha});
@@ -251,20 +251,20 @@ static std::string surfaceMeshDigest(size_t* nNodes = nullptr, size_t* nTris = n
     size_t nn = 0, nt = 0;
     for (int dim = 0; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             const int32_t dt[2] = {d, t};
             s.add(dt, sizeof dt);
             std::vector<std::size_t> tags;
             std::vector<double> xyz, uv;
-            gmsh::model::mesh::getNodes(tags, xyz, uv, d, t, false, true);
+            pm::kern::store().getNodes(tags, xyz, uv, d, t, false, true);
             s.addVec(tags), s.addVec(xyz), s.addVec(uv);
             nn += tags.size();
             std::vector<int> types;
             std::vector<std::vector<std::size_t>> et, en;
-            gmsh::model::mesh::getElements(types, et, en, d, t);
+            pm::kern::store().getElements(types, et, en, d, t);
             s.addVec(types);
             for (size_t i = 0; i < types.size(); ++i)
             {
@@ -284,7 +284,7 @@ static std::string surfaceMeshDigest(size_t* nNodes = nullptr, size_t* nTris = n
                 int master = t;
                 std::vector<std::size_t> a, b;
                 std::vector<double> aff;
-                gmsh::model::mesh::getPeriodicNodes(d, t, master, a, b, aff, false);
+                pm::kern::store().getPeriodicNodes(d, t, master, a, b, aff, false);
                 { // Gmsh keeps the pairs in a map ordered by node address: sort them by tag
                     std::vector<std::pair<std::size_t, std::size_t>> pr(a.size());
                     for (size_t i = 0; i < a.size() && i < b.size(); ++i) pr[i] = {a[i], b[i]};
@@ -314,7 +314,7 @@ static std::string surfaceMeshDigest(size_t* nNodes = nullptr, size_t* nTris = n
 static void gmshBoundingBox(double bb[6])
 {
     const char* n[6] = {"General.MinX", "General.MinY", "General.MinZ", "General.MaxX", "General.MaxY", "General.MaxZ"};
-    for (int i = 0; i < 6; ++i) gmsh::option::getNumber(n[i], bb[i]);
+    for (int i = 0; i < 6; ++i) pm::kern::session().getOptionNumber(n[i], bb[i]);
 }
 
 // raise Gmsh's node / element tag counters to the values of the saving run (Gmsh only ever raises them: a discrete
@@ -322,19 +322,19 @@ static void gmshBoundingBox(double bb[6])
 static bool raiseMaxTags(std::size_t node, std::size_t elem)
 {
     std::size_t cn = 0, ce = 0;
-    gmsh::model::mesh::getMaxNodeTag(cn);
-    gmsh::model::mesh::getMaxElementTag(ce);
+    pm::kern::store().getMaxNodeTag(cn);
+    pm::kern::store().getMaxElementTag(ce);
     if (cn > node || ce > elem) return false;
     if (cn < node && ce < elem)
     {
-        const int e = gmsh::model::addDiscreteEntity(0);
-        gmsh::model::mesh::addNodes(0, e, {node}, {0, 0, 0});
-        gmsh::model::mesh::addElementsByType(e, 15, {elem}, {node});
-        gmsh::model::removeEntities({{0, e}});
+        const int e = pm::kern::store().addDiscreteEntity(0);
+        pm::kern::store().addNodes(0, e, {node}, {0, 0, 0});
+        pm::kern::store().addElementsByType(e, 15, {elem}, {node});
+        pm::kern::geom().removeEntities({{0, e}});
     }
     else if (cn != node || ce != elem) return false; // only one of them below: cannot be raised alone
-    gmsh::model::mesh::getMaxNodeTag(cn);
-    gmsh::model::mesh::getMaxElementTag(ce);
+    pm::kern::store().getMaxNodeTag(cn);
+    pm::kern::store().getMaxElementTag(ce);
     return cn == node && ce == elem;
 }
 
@@ -345,14 +345,14 @@ static std::string nodeTable()
     bool periodic = false;
     for (int dim = 1; dim <= 2 && !periodic; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             int master = t;
             std::vector<std::size_t> a, b;
             std::vector<double> aff;
-            gmsh::model::mesh::getPeriodicNodes(d, t, master, a, b, aff, false);
+            pm::kern::store().getPeriodicNodes(d, t, master, a, b, aff, false);
             if (master != t) { periodic = true; break; }
         }
     }
@@ -361,13 +361,13 @@ static std::string nodeTable()
     auto put = [&](const void* p, size_t n) { out.append(static_cast<const char*>(p), n); };
     for (int dim = 0; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             std::vector<std::size_t> tags;
             std::vector<double> xyz, uv;
-            gmsh::model::mesh::getNodes(tags, xyz, uv, d, t, false, true);
+            pm::kern::store().getNodes(tags, xyz, uv, d, t, false, true);
             const int32_t dt[2] = {d, t};
             const uint64_t n = tags.size(), nuv = uv.size();
             put(dt, sizeof dt), put(&n, sizeof n), put(&nuv, sizeof nuv);
@@ -399,7 +399,7 @@ static long restoreNodeTable(const std::string& tab)
             return -1;
         std::vector<std::size_t> t2;
         std::vector<double> x2, u2;
-        gmsh::model::mesh::getNodes(t2, x2, u2, dt[0], dt[1], false, true);
+        pm::kern::store().getNodes(t2, x2, u2, dt[0], dt[1], false, true);
         if (t2 != tags || u2.size() != uv.size()) return -1;
         const size_t per = n ? nuv / n : 0;
         for (size_t i = 0; i < n; ++i)
@@ -407,7 +407,7 @@ static long restoreNodeTable(const std::string& tab)
             bool same = std::memcmp(&x2[3 * i], &xyz[3 * i], 3 * sizeof(double)) == 0;
             if (per) same = same && std::memcmp(&u2[per * i], &uv[per * i], per * sizeof(double)) == 0;
             if (same) continue;
-            gmsh::model::mesh::setNode(tags[i], {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]},
+            pm::kern::store().setNode(tags[i], {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]},
                                        per ? std::vector<double>(uv.begin() + per * i, uv.begin() + per * (i + 1)) : std::vector<double>());
             ++changed;
         }
@@ -496,34 +496,34 @@ static std::string coarseSurfaceMesh(const std::vector<int>& faceTags, double L,
     nTris = 0;
     const char* opt[3] = {"Mesh.MeshSizeMin", "Mesh.MeshSizeMax", "General.Verbosity"};
     double old[3];
-    for (int i = 0; i < 3; ++i) gmsh::option::getNumber(opt[i], old[i]);
-    gmsh::option::setNumber("Mesh.MeshSizeMin", L), gmsh::option::setNumber("Mesh.MeshSizeMax", L);
-    gmsh::option::setNumber("General.Verbosity", std::min(old[2], 1.0));
+    for (int i = 0; i < 3; ++i) pm::kern::session().getOptionNumber(opt[i], old[i]);
+    pm::kern::session().setOptionNumber("Mesh.MeshSizeMin", L), pm::kern::session().setOptionNumber("Mesh.MeshSizeMax", L);
+    pm::kern::session().setOptionNumber("General.Verbosity", std::min(old[2], 1.0));
     std::string why;
-    gmsh::logger::start();
+    pm::kern::session().logStart();
     try
     {
-        gmsh::model::mesh::generate(2);
+        pm::kern::mesher().generate(2);
     }
     catch (const std::exception& e)
     {
         why = std::string("Gmsh: ") + e.what();
     }
     std::vector<std::string> msg;
-    gmsh::logger::get(msg);
-    gmsh::logger::stop();
-    for (int i = 0; i < 3; ++i) gmsh::option::setNumber(opt[i], old[i]);
+    pm::kern::session().logGet(msg);
+    pm::kern::session().logStop();
+    for (int i = 0; i < 3; ++i) pm::kern::session().setOptionNumber(opt[i], old[i]);
     for (auto& m : msg)
         if (why.empty() && m.compare(0, 5, "Error") == 0) why = "Gmsh hatasi: " + m.substr(0, 160);
     for (int tag : faceTags)
     {
         if (!why.empty()) break;
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(2, et, en, tag);
+        pm::kern::store().getElementsByType(2, et, en, tag);
         if (et.empty()) why = "yuz " + std::to_string(tag) + " ucgensiz kaldi";
         nTris += et.size();
     }
-    if (!why.empty()) gmsh::model::mesh::clear(), nTris = 0;
+    if (!why.empty()) pm::kern::store().clearMesh(), nTris = 0;
     return why;
 }
 
@@ -675,7 +675,7 @@ static bool surfaceReuseLoad(SurfaceReuse& R)
     gmshBoundingBox(bb0);
     try
     {
-        gmsh::merge(tmp);
+        pm::kern::session().merge(tmp);
     }
     catch (const std::exception& e)
     {
@@ -701,13 +701,13 @@ static bool surfaceReuseLoad(SurfaceReuse& R)
 static std::string surfaceReuseSave(const SurfaceReuse& R, const std::string& pass1, long& bytes, size_t& nNodes, size_t& nTris)
 {
     std::size_t maxNode = 0, maxElem = 0;
-    gmsh::model::mesh::getMaxNodeTag(maxNode);
-    gmsh::model::mesh::getMaxElementTag(maxElem);
+    pm::kern::store().getMaxNodeTag(maxNode);
+    pm::kern::store().getMaxElementTag(maxElem);
     const std::string digest = surfaceMeshDigest(&nNodes, &nTris);
     const char* opt[4] = {"Mesh.Binary", "Mesh.SaveParametric", "Mesh.MshFileVersion", "Mesh.SaveAll"};
     const double want[4] = {1, 1, 4.1, 1};
     double old[4];
-    for (int i = 0; i < 4; ++i) gmsh::option::getNumber(opt[i], old[i]), gmsh::option::setNumber(opt[i], want[i]);
+    for (int i = 0; i < 4; ++i) pm::kern::session().getOptionNumber(opt[i], old[i]), pm::kern::session().setOptionNumber(opt[i], want[i]);
     const std::string tmp = tempMshName(R.saveFile, "~kayit");
     std::error_code ec;
     std::string err;
@@ -715,13 +715,13 @@ static std::string surfaceReuseSave(const SurfaceReuse& R, const std::string& pa
     {
         std::filesystem::path pp = pmPath(tmp);
         if (pp.has_parent_path()) std::filesystem::create_directories(pp.parent_path(), ec);
-        gmsh::write(tmp);
+        pm::kern::session().write(tmp);
     }
     catch (const std::exception& e)
     {
         err = std::string("Gmsh yazamadi: ") + e.what();
     }
-    for (int i = 0; i < 4; ++i) gmsh::option::setNumber(opt[i], old[i]);
+    for (int i = 0; i < 4; ++i) pm::kern::session().setOptionNumber(opt[i], old[i]);
     std::string msh;
     if (err.empty() && !readWholeFile(pmPath(tmp), msh)) err = "gecici ag dosyasi okunamadi";
     std::filesystem::remove(pmPath(tmp), ec);

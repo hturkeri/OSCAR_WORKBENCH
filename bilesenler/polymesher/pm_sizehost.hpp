@@ -229,7 +229,7 @@ static CapData buildCapData(const BlFirst& B, const Config& cfg)
 // sizeFloor: lower size limit at a point (minSize; below it inside / around the BOIs with boiBelowMinSize on, SizeFloor)
 static void buildSizeCarrier(SizeHost& S, const Config& cfg, const SizeCallback& legacy, const BoiField& boiField, const SizeFloor& sizeFloor,
                              double hCellMax, double hFieldMax,
-                             const gmsh::vectorpair& vols, const std::unordered_map<std::size_t, double>* startSize = nullptr)
+                             const pm::kern::vectorpair& vols, const std::unordered_map<std::size_t, double>* startSize = nullptr)
 {
     const auto t0 = std::chrono::steady_clock::now();
     auto since = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
@@ -237,18 +237,18 @@ static void buildSizeCarrier(SizeHost& S, const Config& cfg, const SizeCallback&
     const double coarsen = cfg.sizeCarrierCoarsen;
     {
         ScopedTimer timer_("size carrier: first tet mesh gmsh generate(3)");
-        gmsh::model::mesh::setSizeCallback([&legacy, coarsen, hFieldMax](int dim, int tag, double x, double y, double z, double lc) {
+        pm::kern::mesher().setSizeCallback([&legacy, coarsen, hFieldMax](int dim, int tag, double x, double y, double z, double lc) {
             const double h = legacy(dim, tag, x, y, z, lc);
             return dim == 3 ? std::min(hFieldMax, coarsen * h) : h;
         });
-        gmsh::model::mesh::generate(3);
+        pm::kern::mesher().generate(3);
     }
     const double tCarrier = since(t0);
     const auto t1 = std::chrono::steady_clock::now();
     ScopedTimer timer_("size carrier: graph + propagation");
     std::vector<std::size_t> nodeTags, et, en;
     std::vector<double> coord, par;
-    gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, false, false);
+    pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, false, false);
     std::unordered_map<std::size_t, int> id;
     pms::Carrier& C = S.car;
     C.x.resize(nodeTags.size());
@@ -261,7 +261,7 @@ static void buildSizeCarrier(SizeHost& S, const Config& cfg, const SizeCallback&
     for (auto& [d, vt] : vols)
     {
         et.clear(), en.clear();
-        gmsh::model::mesh::getElementsByType(4, et, en, vt);
+        pm::kern::store().getElementsByType(4, et, en, vt);
         double body = 1e300;
         for (auto& [bv, size] : cfg.bodySizes)
             if (bv == vt) body = std::min(body, size);
@@ -288,7 +288,7 @@ static void buildSizeCarrier(SizeHost& S, const Config& cfg, const SizeCallback&
     std::vector<double> hSrc(n, 0.0), sum(n, 0.0);
     std::vector<int> cnt(n, 0);
     et.clear(), en.clear();
-    gmsh::model::mesh::getElementsByType(2, et, en);
+    pm::kern::store().getElementsByType(2, et, en);
     for (size_t i = 0; i < en.size(); i += 3)
         for (int e = 0; e < 3; ++e)
         {
@@ -396,7 +396,7 @@ static void buildSizeCarrier(SizeHost& S, const Config& cfg, const SizeCallback&
         std::printf("[SIZE] karsilastirma depolama yontem=%s single_double_en_buyuk_bagil_fark=%.3e\n", sizeMethodName(S.method), dm);
     }
     // discard the carrier's volume mesh; the surface mesh (the boundary of the core) stays
-    gmsh::model::mesh::clear(vols);
+    pm::kern::store().clearMesh(vols);
     S.active = true;
 }
 

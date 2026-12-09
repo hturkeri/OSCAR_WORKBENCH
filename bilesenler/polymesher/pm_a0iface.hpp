@@ -59,28 +59,28 @@ static std::vector<Ent> recordSurface(const std::vector<int>& faceTags)
     std::set<int> curves, points;
     for (int f : faceTags)
     {
-        gmsh::vectorpair b;
-        gmsh::model::getBoundary({{2, f}}, b, false, false, false);
+        pm::kern::vectorpair b;
+        pm::kern::geom().getBoundary({{2, f}}, b, false, false, false);
         for (auto& [d, t] : b) curves.insert(std::abs(t));
     }
     for (int c : curves)
     {
-        gmsh::vectorpair b;
-        gmsh::model::getBoundary({{1, c}}, b, false, false, false);
+        pm::kern::vectorpair b;
+        pm::kern::geom().getBoundary({{1, c}}, b, false, false, false);
         for (auto& [d, t] : b) points.insert(std::abs(t));
     }
     auto ent = [&](int dim, int tag) {
         Ent e;
         e.dim = dim, e.tag = tag;
         std::vector<double> par;
-        gmsh::model::mesh::getNodes(e.nodes, e.xyz, par, dim, tag, false, false);
+        pm::kern::store().getNodes(e.nodes, e.xyz, par, dim, tag, false, false);
         if (dim > 0)
         {
-            gmsh::vectorpair b;
-            gmsh::model::getBoundary({{dim, tag}}, b, false, false, false);
+            pm::kern::vectorpair b;
+            pm::kern::geom().getBoundary({{dim, tag}}, b, false, false, false);
             for (auto& [d, t] : b) e.bnd.push_back(std::abs(t));
             std::vector<std::size_t> et;
-            gmsh::model::mesh::getElementsByType(dim == 1 ? 1 : 2, et, e.conn, tag);
+            pm::kern::store().getElementsByType(dim == 1 ? 1 : 2, et, e.conn, tag);
         }
         out.push_back(std::move(e));
     };
@@ -181,18 +181,18 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
 {
     ScopedTimer timer_("a0: surface pass 2 with the frozen interface");
     const double tol = 1e-7 * diag;
-    gmsh::model::mesh::generate(1);
+    pm::kern::mesher().generate(1);
     std::set<int> curves, points;
     for (int f : faceTags)
     {
-        gmsh::vectorpair b;
-        gmsh::model::getBoundary({{2, f}}, b, false, false, false);
+        pm::kern::vectorpair b;
+        pm::kern::geom().getBoundary({{2, f}}, b, false, false, false);
         for (auto& [d, t] : b) curves.insert(std::abs(t));
     }
     for (int c : curves)
     {
-        gmsh::vectorpair b;
-        gmsh::model::getBoundary({{1, c}}, b, false, false, false);
+        pm::kern::vectorpair b;
+        pm::kern::geom().getBoundary({{1, c}}, b, false, false, false);
         for (auto& [d, t] : b) points.insert(std::abs(t));
     }
     std::map<int, int> mapP, mapC, mapF;  // process-1 entity -> entity here
@@ -209,7 +209,7 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
         for (int p : points)
         {
             std::vector<double> x;
-            gmsh::model::getValue(0, p, {}, x);
+            pm::kern::geom().getValue(0, p, {}, x);
             const double d = dist(e.xyz, 0, x);
             if (d < best) best = d, bt = p;
         }
@@ -217,7 +217,7 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
         mapP[e.tag] = bt;
         std::vector<std::size_t> nt;
         std::vector<double> c, par;
-        gmsh::model::mesh::getNodes(nt, c, par, 0, bt, false, false);
+        pm::kern::store().getNodes(nt, c, par, 0, bt, false, false);
         if (nt.size() != 1 || e.nodes.size() != 1) throw std::runtime_error("a0InterfaceRead: CAD point without a mesh node");
         nodeMap[e.nodes[0]] = nt[0];
         if (c[0] != e.xyz[0] || c[1] != e.xyz[1] || c[2] != e.xyz[2])
@@ -232,8 +232,8 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
         int bt = -1;
         for (int t : cand)
         {
-            gmsh::vectorpair b;
-            gmsh::model::getBoundary({{e.dim, t}}, b, false, false, false);
+            pm::kern::vectorpair b;
+            pm::kern::geom().getBoundary({{e.dim, t}}, b, false, false, false);
             std::set<int> have;
             for (auto& [d, u] : b) have.insert(std::abs(u));
             if (have != want) continue;
@@ -242,13 +242,13 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
             if (probe.empty()) // a curve without inner nodes: the midpoint of its end points
             {
                 std::vector<double> a, c;
-                gmsh::model::getValue(0, *want.begin(), {}, a), gmsh::model::getValue(0, *want.rbegin(), {}, c);
+                pm::kern::geom().getValue(0, *want.begin(), {}, a), pm::kern::geom().getValue(0, *want.rbegin(), {}, c);
                 probe = {0.5 * (a[0] + c[0]), 0.5 * (a[1] + c[1]), 0.5 * (a[2] + c[2])};
             }
             for (size_t i = 0; 3 * i < probe.size(); ++i)
             {
                 std::vector<double> q(probe.begin() + 3 * i, probe.begin() + 3 * i + 3), cc, pp;
-                gmsh::model::getClosestPoint(e.dim, t, q, cc, pp);
+                pm::kern::geom().getClosestPoint(e.dim, t, q, cc, pp);
                 worst = std::max(worst, dist(probe, i, cc));
             }
             if (worst < best) best = worst, bt = t;
@@ -271,7 +271,7 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
     for (auto& [a, b] : mapC)
     {
         std::vector<int> m;
-        gmsh::model::mesh::getPeriodic(1, {b}, m);
+        pm::kern::store().getPeriodic(1, {b}, m);
         if (!m.empty() && m[0] != b)
         {
             slave.insert(b);
@@ -280,25 +280,25 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
             std::printf("[A0] periodic curve %d (master %d%s)\n", b, m[0], inj ? ", injected" : ", NOT an interface curve");
         }
     }
-    gmsh::vectorpair clr;
+    pm::kern::vectorpair clr;
     for (auto& [a, b] : mapC) clr.push_back({1, b});
-    gmsh::model::mesh::clear(clr);
+    pm::kern::store().clearMesh(clr);
     std::size_t next = 0;
-    gmsh::model::mesh::getMaxNodeTag(next);
+    pm::kern::store().getMaxNodeTag(next);
     for (int pass = 0; pass < 2; ++pass)
     {
         if (pass == 1) // the masters are in place: mesh the empty slave curves (periodic copies)
         {
             if (slave.empty()) break;
-            gmsh::option::setNumber("Mesh.MeshOnlyEmpty", 1);
-            gmsh::model::mesh::generate(1);
-            gmsh::model::mesh::getMaxNodeTag(next);
+            pm::kern::session().setOptionNumber("Mesh.MeshOnlyEmpty", 1);
+            pm::kern::mesher().generate(1);
+            pm::kern::store().getMaxNodeTag(next);
             for (auto& e : R.ents)
             {
                 if (e.dim != 1 || !slave.count(mapC.at(e.tag))) continue;
                 std::vector<std::size_t> nt;
                 std::vector<double> c, par;
-                gmsh::model::mesh::getNodes(nt, c, par, 1, mapC.at(e.tag), false, false);
+                pm::kern::store().getNodes(nt, c, par, 1, mapC.at(e.tag), false, false);
                 for (size_t i = 0; i < e.nodes.size(); ++i)
                 {
                     size_t best = 0;
@@ -319,11 +319,11 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
             std::vector<std::size_t> tags(e.nodes.size());
             for (size_t i = 0; i < e.nodes.size(); ++i) tags[i] = ++next, nodeMap[e.nodes[i]] = tags[i];
             std::vector<double> par;
-            gmsh::model::getParametrization(1, here, e.xyz, par);
-            gmsh::model::mesh::addNodes(1, here, tags, e.xyz, par);
+            pm::kern::geom().getParametrization(1, here, e.xyz, par);
+            pm::kern::store().addNodes(1, here, tags, e.xyz, par);
             std::vector<std::size_t> conn(e.conn.size());
             for (size_t i = 0; i < conn.size(); ++i) conn[i] = nodeMap.at(e.conn[i]);
-            gmsh::model::mesh::addElementsByType(here, 1, {}, conn);
+            pm::kern::store().addElementsByType(here, 1, {}, conn);
         }
     }
     for (int dim = 2; dim <= 2; ++dim)
@@ -334,8 +334,8 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
             std::vector<std::size_t> tags(e.nodes.size());
             for (size_t i = 0; i < e.nodes.size(); ++i) tags[i] = ++next, nodeMap[e.nodes[i]] = tags[i];
             std::vector<double> par;
-            gmsh::model::getParametrization(dim, here, e.xyz, par);
-            gmsh::model::mesh::addNodes(dim, here, tags, e.xyz, par);
+            pm::kern::geom().getParametrization(dim, here, e.xyz, par);
+            pm::kern::store().addNodes(dim, here, tags, e.xyz, par);
         }
     size_t nTri = 0;
     for (int dim = 2; dim <= 2; ++dim)
@@ -345,13 +345,13 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
             const int here = dim == 1 ? mapC.at(e.tag) : mapF.at(e.tag);
             std::vector<std::size_t> conn(e.conn.size());
             for (size_t i = 0; i < conn.size(); ++i) conn[i] = nodeMap.at(e.conn[i]);
-            gmsh::model::mesh::addElementsByType(here, dim == 1 ? 1 : 2, {}, conn);
+            pm::kern::store().addElementsByType(here, dim == 1 ? 1 : 2, {}, conn);
             if (dim == 2) nTri += conn.size() / 3;
         }
     // Mesh.MeshOnlyEmpty stays 1 for the rest of the run: Gmsh marks the injected face as not meshed (its own status),
     // so the tet generate(3) would remesh it (measured: +48 boundary triangles, 5 extra interface nodes, kutu)
-    gmsh::option::setNumber("Mesh.MeshOnlyEmpty", 1);
-    gmsh::model::mesh::generate(2);
+    pm::kern::session().setOptionNumber("Mesh.MeshOnlyEmpty", 1);
+    pm::kern::mesher().generate(2);
     // verification: the frozen entities carry exactly the recorded nodes and elements
     long bad = 0;
     for (auto& e : R.ents)
@@ -360,8 +360,8 @@ static void meshWithFrozen(const Record& R, const std::vector<int>& faceTags, do
         const int here = e.dim == 1 ? mapC.at(e.tag) : mapF.at(e.tag);
         std::vector<std::size_t> nt, et, en;
         std::vector<double> c, par;
-        gmsh::model::mesh::getNodes(nt, c, par, e.dim, here, false, false);
-        gmsh::model::mesh::getElementsByType(e.dim == 1 ? 1 : 2, et, en, here);
+        pm::kern::store().getNodes(nt, c, par, e.dim, here, false, false);
+        pm::kern::store().getElementsByType(e.dim == 1 ? 1 : 2, et, en, here);
         if (nt.size() != e.nodes.size() || en.size() != e.conn.size()) ++bad;
         else
             for (size_t i = 0; i < c.size(); ++i) bad += c[i] != e.xyz[i];

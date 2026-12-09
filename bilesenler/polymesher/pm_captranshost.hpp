@@ -24,7 +24,7 @@ struct GmshTets
         std::vector<double> par;
         {
             ScopedTimer t_("tet list: gmsh getNodes");
-            gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, false, false);
+            pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, false, false);
         }
         raw.reset(new TagIndex(nodeTags));
         {
@@ -33,15 +33,15 @@ struct GmshTets
             // are fixed index ranges of the element list, so the content equals the serial call for any thread count).
             // PM_GMSH_SERIAL_FETCH=1: the plain single call.  The element tags (et) are not read by any caller.
             std::vector<std::size_t> etDummy;
-            gmsh::model::mesh::preallocateElementsByType(4, false, true, etDummy, en);
+            pm::kern::store().preallocateElementsByType(4, false, true, etDummy, en);
             const std::size_t nTetFetch = en.size() / 4;
             const int nTf = std::getenv("PM_GMSH_SERIAL_FETCH") ? 1 : ompThreadsFor(long(std::min<std::size_t>(nTetFetch, std::size_t(1) << 30)), 100000);
-            if (nTf <= 1) gmsh::model::mesh::getElementsByType(4, et, en);
+            if (nTf <= 1) pm::kern::store().getElementsByType(4, et, en);
             else
             {
                 ParScope ps(long(std::min<std::size_t>(nTetFetch, std::size_t(1) << 30)), 100000);
 #pragma omp parallel for num_threads(nTf) schedule(static, 1)
-                for (int task = 0; task < nTf; ++task) gmsh::model::mesh::getElementsByType(4, etDummy, en, -1, std::size_t(task), std::size_t(nTf));
+                for (int task = 0; task < nTf; ++task) pm::kern::store().getElementsByType(4, etDummy, en, -1, std::size_t(task), std::size_t(nTf));
             }
         }
         valid = true;
@@ -121,7 +121,7 @@ static void capSeedFeatures(CapSeedHost& H, const BlFirst& B, const CapData& cd,
 }
 static void capSeedDone(CapSeedHost& H)
 {
-    if (H.planned && H.renumberOption != 0) gmsh::option::setNumber("Mesh.Renumber", H.renumberOption);
+    if (H.planned && H.renumberOption != 0) pm::kern::session().setOptionNumber("Mesh.Renumber", H.renumberOption);
 }
 
 // Eligible: node of a wall with layers, at least one layer built, a defined cap normal and ONLY layer-wall triangles
@@ -197,7 +197,7 @@ static void capSeedPlan(CapSeedHost& H, const BlFirst& B, const CapData& cd, con
 // tet mesher keeps the seeds and the cap-normal edges below them (the prismatic arrangement of pm_captrans.hpp).
 // Measured: seeds embedded as bare points (PM_CAPSEED_POINTS=1, kept for comparison) make Gmsh HXT insert its own
 // nodes right next to some of them (node pairs 0.01 .. 0.07 apart at h_cap 0.55); with the segments it does not.
-static void capSeedEmbed(CapSeedHost& H, const BlFirst& B, const gmsh::vectorpair& vols)
+static void capSeedEmbed(CapSeedHost& H, const BlFirst& B, const pm::kern::vectorpair& vols)
 {
     if (H.plan.seeds.empty())
     {
@@ -213,8 +213,8 @@ static void capSeedEmbed(CapSeedHost& H, const BlFirst& B, const gmsh::vectorpai
     ScopedTimer timer_("cap seeds: embed");
     H.volume = vols[0].second;
     std::size_t tag, etag;
-    gmsh::model::mesh::getMaxNodeTag(tag);
-    gmsh::model::mesh::getMaxElementTag(etag);
+    pm::kern::store().getMaxNodeTag(tag);
+    pm::kern::store().getMaxElementTag(etag);
     const size_t n = H.plan.seeds.size();
     std::vector<double> xyz;
     xyz.reserve(3 * n);
@@ -238,41 +238,41 @@ static void capSeedEmbed(CapSeedHost& H, const BlFirst& B, const gmsh::vectorpai
             conn.push_back(H.nodeTags[i]);
             last[sd.node] = H.nodeTags[i];
         }
-        H.curve = gmsh::model::addDiscreteEntity(1);
-        gmsh::model::mesh::addNodes(1, H.curve, H.nodeTags, xyz);
-        gmsh::model::mesh::addElementsByType(H.curve, 1, {}, conn);
-        gmsh::model::mesh::embed(1, {H.curve}, 3, H.volume);
+        H.curve = pm::kern::store().addDiscreteEntity(1);
+        pm::kern::store().addNodes(1, H.curve, H.nodeTags, xyz);
+        pm::kern::store().addElementsByType(H.curve, 1, {}, conn);
+        pm::kern::mesher().embed(1, {H.curve}, 3, H.volume);
     }
     else
     {
         int ent = 0;
-        gmsh::vectorpair p0;
-        gmsh::model::getEntities(p0, 0);
+        pm::kern::vectorpair p0;
+        pm::kern::geom().getEntities(p0, 0);
         for (auto& [d, t] : p0) ent = std::max(ent, t);
         for (size_t i = 0; i < n; ++i)
         {
             H.pointEnts.push_back(ent + 1 + int(i));
-            gmsh::model::addDiscreteEntity(0, H.pointEnts[i]);
-            gmsh::model::mesh::addNodes(0, H.pointEnts[i], {H.nodeTags[i]}, {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]});
-            gmsh::model::mesh::addElementsByType(H.pointEnts[i], 15, {etag + 1 + i}, {H.nodeTags[i]});
+            pm::kern::store().addDiscreteEntity(0, H.pointEnts[i]);
+            pm::kern::store().addNodes(0, H.pointEnts[i], {H.nodeTags[i]}, {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]});
+            pm::kern::store().addElementsByType(H.pointEnts[i], 15, {etag + 1 + i}, {H.nodeTags[i]});
         }
-        gmsh::model::mesh::embed(0, H.pointEnts, 3, H.volume);
+        pm::kern::mesher().embed(0, H.pointEnts, 3, H.volume);
     }
-    gmsh::option::getNumber("Mesh.Renumber", H.renumberOption);
-    gmsh::option::setNumber("Mesh.Renumber", 0); // keep the node tags of the surface mesh (restored by capSeedDone)
+    pm::kern::session().getOptionNumber("Mesh.Renumber", H.renumberOption);
+    pm::kern::session().setOptionNumber("Mesh.Renumber", 0); // keep the node tags of the surface mesh (restored by capSeedDone)
     H.embedded = true;
 }
 
 // rollback: the seeds leave the model completely (the next generate(3) is the unseeded mesh)
-static void capSeedRemove(CapSeedHost& H, const gmsh::vectorpair& vols, const std::string& why)
+static void capSeedRemove(CapSeedHost& H, const pm::kern::vectorpair& vols, const std::string& why)
 {
     if (!H.embedded) return;
-    gmsh::model::mesh::clear(vols);
-    gmsh::model::mesh::removeEmbedded(vols, H.pointMode ? 0 : 1);
-    gmsh::vectorpair pts;
+    pm::kern::store().clearMesh(vols);
+    pm::kern::mesher().removeEmbedded(vols, H.pointMode ? 0 : 1);
+    pm::kern::vectorpair pts;
     for (int e : H.pointEnts) pts.push_back({0, e});
     if (H.curve >= 0) pts.push_back({1, H.curve});
-    gmsh::model::removeEntities(pts);
+    pm::kern::geom().removeEntities(pts);
     H.curve = -1;
     H.pointEnts.clear(), H.nodeTags.clear();
     H.embedded = false;
@@ -357,7 +357,7 @@ static void capSeedRepairLocal(CapSeedHost& H, const std::vector<std::size_t>& n
         if (q1 > q0 && q1 > 0)
         {
             coord[3 * r] = x.x, coord[3 * r + 1] = x.y, coord[3 * r + 2] = x.z;
-            gmsh::model::mesh::setNode(nodeTags[r], {x.x, x.y, x.z}, {}); // the plan keeps the planned position (a re-mesh starts from it)
+            pm::kern::store().setNode(nodeTags[r], {x.x, x.y, x.z}, {}); // the plan keeps the planned position (a re-mesh starts from it)
         }
     }
     // re-check every tet that touches a moved node: seeds still in a tet below minTet leave (full re-mesh)
