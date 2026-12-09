@@ -244,7 +244,7 @@ static SurfMesh extractSurface(const std::vector<CadFace>& faces, const std::vec
     for (size_t i = 0; i < faces.size(); ++i)
     {
         std::vector<std::size_t> et;
-        gmsh::model::mesh::getElementsByType(2, et, faceTris[i], faces[i].tag);
+        pm::kern::store().getElementsByType(2, et, faceTris[i], faces[i].tag);
         nTri += faceTris[i].size() / 3;
     }
     m.id.reserve(nTri / 2 + 1024); // closed surface: about one node per two triangles
@@ -252,13 +252,13 @@ static SurfMesh extractSurface(const std::vector<CadFace>& faces, const std::vec
     m.s.tri.reserve(nTri), m.s.triPatch.reserve(nTri), m.s.triFace.reserve(nTri), m.s.triBL.reserve(nTri);
     for (int dim = 0; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             std::vector<std::size_t> nt;
             std::vector<double> c, p;
-            gmsh::model::mesh::getNodes(nt, c, p, dim, t, false, false);
+            pm::kern::store().getNodes(nt, c, p, dim, t, false, false);
             for (size_t i = 0; i < nt.size(); ++i)
             {
                 if (!m.id.try_emplace(nt[i], int(m.tag.size())).second) continue;
@@ -293,12 +293,12 @@ static SurfMesh extractSurface(const std::vector<CadFace>& faces, const std::vec
 static std::vector<bl::CurveEdge> surfaceCurveEdges(const SurfMesh& m)
 {
     std::vector<bl::CurveEdge> r;
-    gmsh::vectorpair ents;
-    gmsh::model::getEntities(ents, 1);
+    pm::kern::vectorpair ents;
+    pm::kern::geom().getEntities(ents, 1);
     for (auto& [d, t] : ents)
     {
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(1, et, en, t);
+        pm::kern::store().getElementsByType(1, et, en, t);
         for (size_t i = 0; i + 1 < en.size(); i += 2)
         {
             const auto a = m.id.find(en[i]), b = m.id.find(en[i + 1]);
@@ -333,19 +333,19 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
         if (d == 1)
         {
             std::vector<int> up, down;
-            gmsh::model::getAdjacencies(1, t, up, down);
+            pm::kern::geom().getAdjacencies(1, t, up, down);
             for (int f : up) S.insert({2, f});
         }
     }
     for (int dim = 1; dim <= 2; ++dim) // every curve / face with an element that uses a removed node
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             std::vector<int> types;
             std::vector<std::vector<std::size_t>> et, en;
-            gmsh::model::mesh::getElements(types, et, en, d, t);
+            pm::kern::store().getElements(types, et, en, d, t);
             for (auto& v : en)
                 for (std::size_t n : v)
                     if (to.count(n)) S.insert({d, t});
@@ -353,11 +353,11 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
     }
     for (int dim = 1; dim <= 2; ++dim) // periodic entities (slave or master) are not touched
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         std::vector<int> tags, master;
         for (auto& e : ents) tags.push_back(e.second);
-        gmsh::model::mesh::getPeriodic(dim, tags, master);
+        pm::kern::store().getPeriodic(dim, tags, master);
         for (size_t i = 0; i < tags.size() && i < master.size(); ++i)
             if (master[i] != tags[i] && (S.count({dim, tags[i]}) || S.count({dim, master[i]})))
                 return "a CAD entity involved is periodic (" + std::to_string(dim) + ", " + std::to_string(tags[i]) + ")";
@@ -374,26 +374,26 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
     for (auto& [d, t] : S) // ordered by dimension: curves first
     {
         Snap s{d, t, {}, {}, {}, {}, {}, {}};
-        gmsh::model::mesh::getNodes(s.nodes, s.xyz, s.par, d, t, false, true);
-        gmsh::model::mesh::getElements(s.types, s.et, s.en, d, t);
+        pm::kern::store().getNodes(s.nodes, s.xyz, s.par, d, t, false, true);
+        pm::kern::store().getElements(s.types, s.et, s.en, d, t);
         for (int ty : s.types)
             if (ty != 1 && ty != 2 && ty != 15) return "an entity involved has elements other than linear lines / triangles";
         snaps.push_back(std::move(s));
     }
     for (int dim : {2, 1, 0})
     {
-        gmsh::vectorpair c;
+        pm::kern::vectorpair c;
         for (auto& s : snaps)
             if (s.dim == dim) c.push_back({s.dim, s.tag});
-        if (!c.empty()) gmsh::model::mesh::clear(c);
+        if (!c.empty()) pm::kern::store().clearMesh(c);
         for (auto& [d, t] : c)
         {
             std::vector<std::size_t> nt;
             std::vector<double> x, p;
-            gmsh::model::mesh::getNodes(nt, x, p, d, t, false, false);
+            pm::kern::store().getNodes(nt, x, p, d, t, false, false);
             std::vector<int> ty;
             std::vector<std::vector<std::size_t>> et, en;
-            gmsh::model::mesh::getElements(ty, et, en, d, t);
+            pm::kern::store().getElements(ty, et, en, d, t);
             if (!nt.empty() || !ty.empty())
                 throw std::runtime_error("surface repair: the Gmsh mesh of entity (" + std::to_string(d) + ", " + std::to_string(t) + ") could not be cleared");
         }
@@ -410,7 +410,7 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
             x.insert(x.end(), s.xyz.begin() + long(3 * i), s.xyz.begin() + long(3 * i + 3));
             p.insert(p.end(), s.par.begin() + long(np * i), s.par.begin() + long(np * i + np));
         }
-        if (!nt.empty()) gmsh::model::mesh::addNodes(s.dim, s.tag, nt, x, p);
+        if (!nt.empty()) pm::kern::store().addNodes(s.dim, s.tag, nt, x, p);
         for (size_t k = 0; k < s.types.size(); ++k)
         {
             const size_t nv = s.et[k].empty() ? 0 : s.en[k].size() / s.et[k].size();
@@ -426,11 +426,11 @@ static std::string applyMergesToGmsh(const SurfMesh& m, const std::vector<std::p
                 if (rep) continue; // collapsed: the two triangles on the edge, the line element of the edge
                 et.push_back(s.et[k][e]), en.insert(en.end(), q.begin(), q.end());
             }
-            if (!et.empty()) gmsh::model::mesh::addElementsByType(s.tag, s.types[k], et, en);
+            if (!et.empty()) pm::kern::store().addElementsByType(s.tag, s.types[k], et, en);
         }
     }
-    gmsh::model::mesh::rebuildNodeCache(false);
-    gmsh::model::mesh::rebuildElementCache(false);
+    pm::kern::store().rebuildNodeCache(false);
+    pm::kern::store().rebuildElementCache(false);
     return "";
 }
 
@@ -442,7 +442,7 @@ static bl::CapOptions gmshCapOptions(double minSize)
     o.maxDist = 1e-2 * minSize;
     o.closest = [](int C, const blm::V3& x, blm::V3& P, double& par) {
         std::vector<double> cl, pr;
-        try { gmsh::model::getClosestPoint(1, C, {x.x, x.y, x.z}, cl, pr); }
+        try { pm::kern::geom().getClosestPoint(1, C, {x.x, x.y, x.z}, cl, pr); }
         catch (...) { return false; }
         if (cl.size() != 3 || pr.size() != 1) return false;
         P = blm::V3{cl[0], cl[1], cl[2]}, par = pr[0];
@@ -450,11 +450,11 @@ static bl::CapOptions gmshCapOptions(double minSize)
     };
     for (int dim = 1; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         std::vector<int> tags, master;
         for (auto& e : ents) tags.push_back(e.second);
-        gmsh::model::mesh::getPeriodic(dim, tags, master);
+        pm::kern::store().getPeriodic(dim, tags, master);
         for (size_t i = 0; i < tags.size() && i < master.size(); ++i)
             if (master[i] != tags[i]) (dim == 1 ? o.periodicCurves : o.periodicFaces).insert({tags[i], master[i]});
     }
@@ -472,16 +472,16 @@ static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size
     std::set<std::pair<int, int>> S{{1, C}, {2, F1}, {2, F2}};
     {
         std::vector<int> up, down;
-        gmsh::model::getAdjacencies(1, C, up, down);
+        pm::kern::geom().getAdjacencies(1, C, up, down);
         for (int f : up) S.insert({2, f});
     }
     for (int dim = 1; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         std::vector<int> tags, master;
         for (auto& e : ents) tags.push_back(e.second);
-        gmsh::model::mesh::getPeriodic(dim, tags, master);
+        pm::kern::store().getPeriodic(dim, tags, master);
         for (size_t i = 0; i < tags.size() && i < master.size(); ++i)
             if (master[i] != tags[i] && (S.count({dim, tags[i]}) || S.count({dim, master[i]})))
                 return "a CAD entity involved is periodic (" + std::to_string(dim) + ", " + std::to_string(tags[i]) + ")";
@@ -498,8 +498,8 @@ static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size
     for (auto& [d, t] : S)
     {
         Snap s{d, t, {}, {}, {}, {}, {}, {}};
-        gmsh::model::mesh::getNodes(s.nodes, s.xyz, s.par, d, t, false, true);
-        gmsh::model::mesh::getElements(s.types, s.et, s.en, d, t);
+        pm::kern::store().getNodes(s.nodes, s.xyz, s.par, d, t, false, true);
+        pm::kern::store().getElements(s.types, s.et, s.en, d, t);
         for (int ty : s.types)
             if (ty != 1 && ty != 2) return "an entity involved has elements other than linear lines / triangles";
         snaps.push_back(std::move(s));
@@ -528,13 +528,13 @@ static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size
     }
     if (nLine != 1 || nCap != 1 || nOpp != 1 || !cInF1) return "the cap's elements are not as expected";
     std::size_t nextTag = 0;
-    gmsh::model::mesh::getMaxElementTag(nextTag);
+    pm::kern::store().getMaxElementTag(nextTag);
     for (int dim : {2, 1})
     {
-        gmsh::vectorpair c;
+        pm::kern::vectorpair c;
         for (auto& s : snaps)
             if (s.dim == dim) c.push_back({s.dim, s.tag});
-        if (!c.empty()) gmsh::model::mesh::clear(c);
+        if (!c.empty()) pm::kern::store().clearMesh(c);
     }
     for (auto& s : snaps) // curves first (std::set order: dim 1 before dim 2)
     {
@@ -554,7 +554,7 @@ static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size
             x.insert(x.end(), xyz, xyz + 3);
             if (np == 1) p.push_back(u);
         }
-        if (!nt.empty()) gmsh::model::mesh::addNodes(s.dim, s.tag, nt, x, p);
+        if (!nt.empty()) pm::kern::store().addNodes(s.dim, s.tag, nt, x, p);
         for (size_t k = 0; k < s.types.size(); ++k)
         {
             const size_t nv = s.types[k] == 1 ? 2 : 3;
@@ -577,11 +577,11 @@ static std::string applyCapSplitToGmsh(std::size_t ta, std::size_t tb, std::size
                 }
                 et.push_back(s.et[k][e]), en.insert(en.end(), q.begin(), q.end());
             }
-            if (!et.empty()) gmsh::model::mesh::addElementsByType(s.tag, s.types[k], et, en);
+            if (!et.empty()) pm::kern::store().addElementsByType(s.tag, s.types[k], et, en);
         }
     }
-    gmsh::model::mesh::rebuildNodeCache(false);
-    gmsh::model::mesh::rebuildElementCache(false);
+    pm::kern::store().rebuildNodeCache(false);
+    pm::kern::store().rebuildElementCache(false);
     return "";
 }
 

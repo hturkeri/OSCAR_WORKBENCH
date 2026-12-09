@@ -45,7 +45,7 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
     for (auto& f : faces)
     {
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(2, et, en, f.tag);
+        pm::kern::store().getElementsByType(2, et, en, f.tag);
         std::vector<int> fn;
         for (size_t i = 0; i + 2 < en.size(); i += 3)
         {
@@ -69,7 +69,7 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
                 // (the projection is the expensive part on large B-spline faces: CRM 1158 s)
                 std::vector<std::size_t> nt;
                 std::vector<double> nc, np;
-                gmsh::model::mesh::getNodes(nt, nc, np, 2, f.tag, false, true);
+                pm::kern::store().getNodes(nt, nc, np, 2, f.tag, false, true);
                 std::unordered_map<int, std::pair<double, double>> own;
                 if (np.size() == 2 * nt.size())
                     for (size_t k = 0; k < nt.size(); ++k)
@@ -80,7 +80,7 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
                 std::vector<double> rest, restUv;
                 for (int i : fn)
                     if (!own.count(i)) rest.push_back(sPts[i].x), rest.push_back(sPts[i].y), rest.push_back(sPts[i].z);
-                if (!rest.empty()) gmsh::model::getParametrization(2, f.tag, rest, restUv);
+                if (!rest.empty()) pm::kern::geom().getParametrization(2, f.tag, rest, restUv);
                 size_t r = 0;
                 for (int i : fn)
                 {
@@ -89,8 +89,8 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
                     else uv.push_back(restUv.at(2 * r)), uv.push_back(restUv.at(2 * r + 1)), ++r;
                 }
             }
-            else gmsh::model::getParametrization(2, f.tag, xyz, uv);
-            gmsh::model::getPrincipalCurvatures(f.tag, uv, kMax, kMin, dMax, dMin);
+            else pm::kern::geom().getParametrization(2, f.tag, xyz, uv);
+            pm::kern::geom().getPrincipalCurvatures(f.tag, uv, kMax, kMin, dMax, dMin);
         }
         catch (...)
         {
@@ -105,12 +105,12 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
         }
     }
     // ---- carrier segments + curvature of the curves
-    gmsh::vectorpair curves;
-    gmsh::model::getEntities(curves, 1);
+    pm::kern::vectorpair curves;
+    pm::kern::geom().getEntities(curves, 1);
     for (auto& [d, ct] : curves)
     {
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(1, et, en, ct);
+        pm::kern::store().getElementsByType(1, et, en, ct);
         for (size_t i = 0; i + 1 < en.size(); i += 2)
         {
             auto ia = id.find(en[i]), ib = id.find(en[i + 1]);
@@ -121,11 +121,11 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
         if (!cfg.surfCurvature) continue;
         std::vector<std::size_t> nt;
         std::vector<double> co, par, kk;
-        gmsh::model::mesh::getNodes(nt, co, par, 1, ct, false, true);
+        pm::kern::store().getNodes(nt, co, par, 1, ct, false, true);
         if (nt.empty() || par.size() != nt.size()) continue;
         try
         {
-            gmsh::model::getCurvature(1, ct, par, kk);
+            pm::kern::geom().getCurvature(1, ct, par, kk);
         }
         catch (...)
         {
@@ -142,20 +142,20 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
             if (std::abs(kk[k]) * diag < 1e-9) continue;
             S.hCurv[it->second] = std::min(S.hCurv[it->second], curvatureSize(kk[k], theta));
         }
-        gmsh::vectorpair ends;
-        gmsh::model::getBoundary({{1, ct}}, ends, false, false, false);
+        pm::kern::vectorpair ends;
+        pm::kern::geom().getBoundary({{1, ct}}, ends, false, false, false);
         std::vector<double> lo, hi;
-        gmsh::model::getParametrizationBounds(1, ct, lo, hi);
+        pm::kern::geom().getParametrizationBounds(1, ct, lo, hi);
         for (auto& [d0, vt] : ends)
         {
             std::vector<std::size_t> vn;
             std::vector<double> vc, vp;
-            gmsh::model::mesh::getNodes(vn, vc, vp, 0, vt, false, false);
+            pm::kern::store().getNodes(vn, vc, vp, 0, vt, false, false);
             if (vn.empty() || !id.count(vn[0]) || lo.empty()) continue;
             std::vector<double> pv;
             try
             {
-                gmsh::model::getParametrization(1, ct, vc, pv);
+                pm::kern::geom().getParametrization(1, ct, vc, pv);
             }
             catch (...)
             {
@@ -173,8 +173,8 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
             for (int t : {a, b})
             {
                 ents.insert({2, t});
-                gmsh::vectorpair bnd;
-                gmsh::model::getBoundary({{2, t}}, bnd, false, false, false);
+                pm::kern::vectorpair bnd;
+                pm::kern::geom().getBoundary({{2, t}}, bnd, false, false, false);
                 for (auto& [d1, c1] : bnd) ents.insert({1, std::abs(c1)});
             }
         std::set<std::pair<int, int>> links;
@@ -185,7 +185,7 @@ static void buildSurfField(SurfField& S, const Config& cfg, const std::vector<Ca
             std::vector<double> aff;
             try
             {
-                gmsh::model::mesh::getPeriodicNodes(d, t, master, nt, ntm, aff, false);
+                pm::kern::store().getPeriodicNodes(d, t, master, nt, ntm, aff, false);
             }
             catch (...)
             {
@@ -321,13 +321,13 @@ static void improveSurfaceMesh(const Config& cfg, const std::vector<CadFace>& fa
     std::vector<int> nodeDim, nodeTag;
     for (int dim = 0; dim <= 2; ++dim)
     {
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, dim);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, dim);
         for (auto& [d, t] : ents)
         {
             std::vector<std::size_t> nt;
             std::vector<double> c, p;
-            gmsh::model::mesh::getNodes(nt, c, p, dim, t, false, false);
+            pm::kern::store().getNodes(nt, c, p, dim, t, false, false);
             for (size_t i = 0; i < nt.size(); ++i)
             {
                 if (id.count(nt[i])) continue;
@@ -345,16 +345,16 @@ static void improveSurfaceMesh(const Config& cfg, const std::vector<CadFace>& fa
     {
         if (f.type == "Plane") plane.insert(f.tag);
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(2, et, en, f.tag);
+        pm::kern::store().getElementsByType(2, et, en, f.tag);
         for (size_t i = 0; i + 2 < en.size(); i += 3) tri.push_back({id.at(en[i]), id.at(en[i + 1]), id.at(en[i + 2])}), triFace.push_back(f.tag);
     }
     std::vector<std::array<int, 2>> seg;
-    gmsh::vectorpair curves;
-    gmsh::model::getEntities(curves, 1);
+    pm::kern::vectorpair curves;
+    pm::kern::geom().getEntities(curves, 1);
     for (auto& [d, ct] : curves)
     {
         std::vector<std::size_t> et, en;
-        gmsh::model::mesh::getElementsByType(1, et, en, ct);
+        pm::kern::store().getElementsByType(1, et, en, ct);
         for (size_t i = 0; i + 1 < en.size(); i += 2)
             if (id.count(en[i]) && id.count(en[i + 1])) seg.push_back({id.at(en[i]), id.at(en[i + 1])});
     }
@@ -364,7 +364,7 @@ static void improveSurfaceMesh(const Config& cfg, const std::vector<CadFace>& fa
         {
             std::vector<std::size_t> nt;
             std::vector<double> c, p;
-            gmsh::model::mesh::getNodes(nt, c, p, 2, t, true, false);
+            pm::kern::store().getNodes(nt, c, p, 2, t, true, false);
             for (auto g : nt)
                 if (id.count(g)) frozen[id[g]] = 1;
         }
@@ -391,13 +391,13 @@ static void improveSurfaceMesh(const Config& cfg, const std::vector<CadFace>& fa
         std::vector<double> par;
         try
         {
-            gmsh::model::getParametrization(nodeDim[i], nodeTag[i], {x[i].x, x[i].y, x[i].z}, par);
+            pm::kern::geom().getParametrization(nodeDim[i], nodeTag[i], {x[i].x, x[i].y, x[i].z}, par);
         }
         catch (...)
         {
             par.clear();
         }
-        gmsh::model::mesh::setNode(tagOf[i], {x[i].x, x[i].y, x[i].z}, par);
+        pm::kern::store().setNode(tagOf[i], {x[i].x, x[i].y, x[i].z}, par);
         ++applied;
     }
     std::printf("[SURF] iyilestirme (BL oncesi, CAD kisitli dugum duzenleme) tur=%d aday=%ld tasinan=%ld (yuz_ici=%ld egri_ustu=%ld) dugum_degisen=%ld | "

@@ -1,0 +1,675 @@
+// mimesh/mm_geom.hpp - MiMesh geometri cekirdegi: pm::kern::Geom'un OpenCASCADE (OCCT) uygulamasi (MiMesh Faz 1)
+//
+// Lisans: yalniz OCCT'ye baglanir (LGPL-2.1 + OCCT istisnasi). Gmsh basligi veya kodu kullanilmaz. Gmsh ile ayni sonucu
+// vermesi gereken davranislar (varlik numaralari, sinir sirasi, tur adlari) Gmsh'in belgelenmis API'sine bakilarak ve
+// ciktilari karsilastirilarak (tools/mimesh_geom_karsilastir.py) kuruldu; Gmsh kaynagindan kod alinmadi.
+//
+// Numaralandirma: ice aktarilan bicimin en yuksek boyutlu varliklari (kati varsa katilar) bir bilesikte toplanir ve her
+// boyut icin TopExp::MapShapes sirasiyla 1'den numaralanir; bir kenara ait olmayan serbest kose numaralanmaz. Boylece
+// polyMesher'in --list ciktisindaki yuz numaralari (cfg'lerin patch tanimlari) Gmsh secenegindekilerle aynidir.
+//
+// Faz 1 kapsami disinda (acik hatayla durur): addPoint / fragment (periyodik koselerin islenmesi, Faz 5) ve IGES.
+// setVisibility yalniz Gmsh'in ag yazimini etkiler, burada bir sey yapmaz.
+#pragma once
+#include "../pm_kernel.hpp"
+
+#include <BRepBndLib.hxx>
+#include <BRepGProp.hxx>
+#include <BRepTools.hxx>
+#include <ShapeAnalysis.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomAdaptor_Surface.hxx>
+#include <GeomLProp_CLProps.hxx>
+#include <GeomLProp_SLProps.hxx>
+#include <Geom_Curve.hxx>
+#include <Geom_Surface.hxx>
+#include <IFSelect_ReturnStatus.hxx>
+#include <Interface_Static.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <TCollection_AsciiString.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDocStd_Document.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace pm { namespace mimesh {
+
+class OccGeom final : public kern::Geom
+{
+  public:
+    // ---- ice aktarma
+    void importShapes(const std::string& fileName, kern::vectorpair& outDimTags, const bool highestDimOnly, const std::string& format) override
+    {
+        std::string fmt = format;
+        if (fmt.empty())
+        {
+            std::string ext = fileName.substr(fileName.find_last_of('.') + 1);
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            fmt = ext == "stp" || ext == "step" ? "step" : ext == "brep" || ext == "brp" ? "brep" : ext;
+        }
+        TopoDS_Shape root;
+        std::map<int, std::string> solidNames; // TopExp_Explorer SOLID order -> XCAF label name
+        if (fmt == "step") root = readStep(fileName, solidNames);
+        else if (fmt == "brep")
+        {
+            BRep_Builder bb;
+            if (!BRepTools::Read(root, fileName.c_str(), bb)) throw std::runtime_error("MiMesh: BREP okunamadi: " + fileName);
+        }
+        else throw std::runtime_error("MiMesh: desteklenmeyen CAD bicimi '" + fmt + "' (step | brep)");
+        if (root.IsNull()) throw std::runtime_error("MiMesh: dosyada sekil yok: " + fileName);
+
+        // en yuksek boyutlu varliklar
+        static const TopAbs_ShapeEnum kType[4] = {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID};
+        int top = -1;
+        for (int d = 3; d >= 0 && top < 0; --d)
+            if (TopExp_Explorer(root, kType[d]).More()) top = d;
+        if (top < 0) throw std::runtime_error("MiMesh: dosyada varlik yok: " + fileName);
+        TopoDS_Compound comp;
+        BRep_Builder cb;
+        cb.MakeCompound(comp);
+        if (highestDimOnly)
+        {
+            TopTools_IndexedMapOfShape tops;
+            TopExp::MapShapes(root, kType[top], tops);
+            for (int i = 1; i <= tops.Extent(); ++i) cb.Add(comp, tops(i));
+        }
+        else cb.Add(comp, root);
+
+        TopTools_IndexedDataMapOfShapeListOfShape vToE;
+        TopExp::MapShapesAndAncestors(comp, TopAbs_VERTEX, TopAbs_EDGE, vToE);
+        outDimTags.clear();
+        for (int d = top; d >= 0; --d)
+        {
+            TopTools_IndexedMapOfShape m;
+            TopExp::MapShapes(comp, kType[d], m);
+            for (int i = 1; i <= m.Extent(); ++i)
+            {
+                const TopoDS_Shape& s = m(i);
+                if (index_[d].Contains(s)) continue;
+                if (d == 0 && top > 0 && (!vToE.Contains(s) || vToE.FindFromKey(s).IsEmpty())) continue; // free vertex
+                int tag = add(d, s);
+                if (d == top) outDimTags.push_back({d, tag});
+                if (d == 3)
+                {
+                    auto it = solidNames.find(i);
+                    if (it != solidNames.end()) name_[{3, tag}] = it->second;
+                }
+            }
+        }
+    }
+
+    void synchronize() override {}
+
+    // ---- kutle, agirlik merkezi
+    void getMass(const int dim, const int tag, double& mass) override { mass = props(dim, tag).Mass(); }
+    void getCenterOfMass(const int dim, const int tag, double& x, double& y, double& z) override
+    {
+        if (dim == 0)
+        {
+            gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(shape(0, tag)));
+            x = p.X(), y = p.Y(), z = p.Z();
+            return;
+        }
+        gp_Pnt c = props(dim, tag).CentreOfMass();
+        x = c.X(), y = c.Y(), z = c.Z();
+    }
+
+    // ---- Faz 1 disinda
+    int addPoint(const double, const double, const double, const double, const int) override
+    {
+        throw std::runtime_error("MiMesh: addPoint henuz yok (periyodik kose isleme, Faz 5)");
+    }
+    void fragment(const kern::vectorpair&, const kern::vectorpair&, kern::vectorpair&, std::vector<kern::vectorpair>&, const int, const bool, const bool) override
+    {
+        throw std::runtime_error("MiMesh: fragment henuz yok (periyodik kose isleme, Faz 5)");
+    }
+
+    // ---- silme
+    void removeShapes(const kern::vectorpair& dimTags, const bool recursive) override { remove(dimTags, recursive); }
+    void removeEntities(const kern::vectorpair& dimTags, const bool recursive) override { remove(dimTags, recursive); }
+    void setVisibility(const kern::vectorpair&, const int, const bool) override {}
+
+    // ---- topoloji
+    void getEntities(kern::vectorpair& dimTags, const int dim) override
+    {
+        dimTags.clear();
+        for (int d = 0; d <= 3; ++d)
+        {
+            if (dim >= 0 && d != dim) continue;
+            for (size_t i = 0; i < ent_[d].size(); ++i)
+                if (alive_[d][i]) dimTags.push_back({d, int(i) + 1});
+        }
+    }
+
+    void getBoundary(const kern::vectorpair& dimTags, kern::vectorpair& outDimTags, const bool combined, const bool oriented, const bool recursive) override
+    {
+        outDimTags.clear();
+        if (recursive)
+        {
+            // every point on the boundary, in increasing order of first appearance
+            std::vector<int> seen;
+            for (auto& [d, t] : dimTags)
+            {
+                if (d == 0) continue;
+                TopTools_IndexedMapOfShape m;
+                TopExp::MapShapes(shape(d, std::abs(t)), TopAbs_VERTEX, m);
+                for (int i = 1; i <= m.Extent(); ++i)
+                {
+                    int vt = tagOf(0, m(i));
+                    if (vt > 0 && std::find(seen.begin(), seen.end(), vt) == seen.end()) seen.push_back(vt);
+                }
+            }
+            for (int vt : seen) outDimTags.push_back({0, vt});
+            return;
+        }
+        if (!combined)
+        {
+            for (auto& [d, t] : dimTags)
+                for (int c : children(d, std::abs(t), true)) outDimTags.push_back({d - 1, oriented ? c : std::abs(c)});
+            return;
+        }
+        // combined: an entity bounding two input entities with opposite orientations is interior and cancels
+        std::map<std::pair<int, int>, int> sum;
+        std::vector<std::pair<int, int>> order;
+        for (auto& [d, t] : dimTags)
+            for (int c : children(d, std::abs(t), true))
+            {
+                std::pair<int, int> k{d - 1, std::abs(c)};
+                if (!sum.count(k)) order.push_back(k);
+                sum[k] += c > 0 ? 1 : -1;
+            }
+        for (auto& k : order)
+        {
+            int s = sum[k];
+            if (s == 0) continue;
+            outDimTags.push_back({k.first, oriented && s < 0 ? -k.second : k.second});
+        }
+    }
+
+    void getAdjacencies(const int dim, const int tag, std::vector<int>& upward, std::vector<int>& downward) override
+    {
+        upward.clear(), downward.clear();
+        if (dim < 3)
+        {
+            const TopoDS_Shape& s = shape(dim, tag);
+            for (size_t i = 0; i < ent_[dim + 1].size(); ++i)
+            {
+                if (!alive_[dim + 1][i]) continue;
+                TopTools_IndexedMapOfShape m;
+                TopExp::MapShapes(ent_[dim + 1][i], type(dim), m);
+                if (m.Contains(s)) upward.push_back(int(i) + 1);
+            }
+        }
+        if (dim > 0)
+            for (int c : children(dim, tag, false)) downward.push_back(c);
+    }
+
+    void getBoundingBox(const int dim, const int tag, double& xmin, double& ymin, double& zmin, double& xmax, double& ymax, double& zmax) override
+    {
+        if (dim < 0) // the whole model: union of the boxes of its highest-dimensional entities (each with its own gap)
+        {
+            bool any = false;
+            for (int d = 3; d >= 0 && !any; --d)
+                for (size_t i = 0; i < ent_[d].size(); ++i)
+                {
+                    if (!alive_[d][i]) continue;
+                    double a[6];
+                    getBoundingBox(d, int(i) + 1, a[0], a[1], a[2], a[3], a[4], a[5]);
+                    if (!any) xmin = a[0], ymin = a[1], zmin = a[2], xmax = a[3], ymax = a[4], zmax = a[5];
+                    xmin = std::min(xmin, a[0]), ymin = std::min(ymin, a[1]), zmin = std::min(zmin, a[2]);
+                    xmax = std::max(xmax, a[3]), ymax = std::max(ymax, a[4]), zmax = std::max(zmax, a[5]);
+                    any = true;
+                }
+            if (!any) throw std::runtime_error("MiMesh: bos model");
+            return;
+        }
+        Bnd_Box b;
+        if (dim == 0)
+        {
+            gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(shape(0, tag))); // a point's box is the point itself
+            xmin = xmax = p.X(), ymin = ymax = p.Y(), zmin = zmax = p.Z();
+            return;
+        }
+        if (dim > 0) BRepBndLib::Add(shape(dim, tag), b, false);
+        if (b.IsVoid()) throw std::runtime_error("MiMesh: bos sinir kutusu");
+        b.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    }
+
+    void getType(const int dim, const int tag, std::string& entityType) override
+    {
+        if (dim == 0) entityType = "Point";
+        else if (dim == 3) entityType = "Volume";
+        else if (dim == 1)
+        {
+            if (BRep_Tool::Degenerated(TopoDS::Edge(shape(1, tag)))) { entityType = "Unknown"; return; } // no 3D curve
+            GeomAdaptor_Curve c = curveAdaptor(tag);
+            switch (c.GetType())
+            {
+            case GeomAbs_Line: entityType = "Line"; break;
+            case GeomAbs_Circle: entityType = "Circle"; break;
+            case GeomAbs_Ellipse: entityType = "Ellipse"; break;
+            case GeomAbs_Hyperbola: entityType = "Hyperbola"; break;
+            case GeomAbs_Parabola: entityType = "Parabola"; break;
+            case GeomAbs_BezierCurve: entityType = "Bezier"; break;
+            case GeomAbs_BSplineCurve: entityType = "BSpline"; break;
+            case GeomAbs_OffsetCurve: entityType = "Offset"; break;
+            default: entityType = "Unknown"; break;
+            }
+        }
+        else
+        {
+            GeomAdaptor_Surface s(surface(tag));
+            switch (s.GetType())
+            {
+            case GeomAbs_Plane: entityType = "Plane"; break;
+            case GeomAbs_Cylinder: entityType = "Cylinder"; break;
+            case GeomAbs_Cone: entityType = "Cone"; break;
+            case GeomAbs_Sphere: entityType = "Sphere"; break;
+            case GeomAbs_Torus: entityType = "Torus"; break;
+            case GeomAbs_BezierSurface: entityType = "Bezier surface"; break;
+            case GeomAbs_BSplineSurface: entityType = "BSpline surface"; break;
+            case GeomAbs_SurfaceOfRevolution: entityType = "Surface of Revolution"; break;
+            case GeomAbs_SurfaceOfExtrusion: entityType = "Surface of Extrusion"; break;
+            case GeomAbs_OffsetSurface: entityType = "Offset surface"; break;
+            default: entityType = "Other surface"; break;
+            }
+        }
+    }
+
+    void getEntityName(const int dim, const int tag, std::string& name) override
+    {
+        auto it = name_.find({dim, tag});
+        name = it == name_.end() ? std::string() : it->second;
+    }
+
+    // ---- parametrik sorgular
+    void getClosestPoint(const int dim, const int tag, const std::vector<double>& coord, std::vector<double>& closestCoord,
+                         std::vector<double>& parametricCoord) override
+    {
+        closestCoord.clear(), parametricCoord.clear();
+        for (size_t i = 0; i + 2 < coord.size(); i += 3)
+        {
+            gp_Pnt p(coord[i], coord[i + 1], coord[i + 2]);
+            if (dim == 1)
+            {
+                double t = curveParam(tag, p);
+                gp_Pnt q = curveAdaptor(tag).Value(t);
+                closestCoord.insert(closestCoord.end(), {q.X(), q.Y(), q.Z()});
+                parametricCoord.push_back(t);
+            }
+            else if (dim == 2)
+            {
+                double u, v;
+                surfaceParam(tag, p, u, v);
+                gp_Pnt q = surface(tag)->Value(u, v);
+                closestCoord.insert(closestCoord.end(), {q.X(), q.Y(), q.Z()});
+                parametricCoord.insert(parametricCoord.end(), {u, v});
+            }
+            else throw std::runtime_error("MiMesh: getClosestPoint yalniz egri ve yuzey icin");
+        }
+    }
+
+    void getParametrization(const int dim, const int tag, const std::vector<double>& coord, std::vector<double>& parametricCoord) override
+    {
+        std::vector<double> xyz;
+        getClosestPoint(dim, tag, coord, xyz, parametricCoord);
+    }
+
+    void getParametrizationBounds(const int dim, const int tag, std::vector<double>& min, std::vector<double>& max) override
+    {
+        if (dim == 1)
+        {
+            double a, b;
+            BRep_Tool::Range(TopoDS::Edge(shape(1, tag)), a, b);
+            min = {a}, max = {b};
+        }
+        else if (dim == 2)
+        {
+            double u0, u1, v0, v1;
+            ShapeAnalysis::GetFaceUVBounds(TopoDS::Face(shape(2, tag)), u0, u1, v0, v1);
+            min = {u0, v0}, max = {u1, v1};
+        }
+        else min.clear(), max.clear();
+    }
+
+    void getValue(const int dim, const int tag, const std::vector<double>& parametricCoord, std::vector<double>& coord) override
+    {
+        coord.clear();
+        if (dim == 0)
+        {
+            gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(shape(0, tag)));
+            coord = {p.X(), p.Y(), p.Z()};
+        }
+        else if (dim == 1)
+            for (double t : parametricCoord)
+            {
+                gp_Pnt p = curveAdaptor(tag).Value(t);
+                coord.insert(coord.end(), {p.X(), p.Y(), p.Z()});
+            }
+        else if (dim == 2)
+            for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
+            {
+                gp_Pnt p = surface(tag)->Value(parametricCoord[i], parametricCoord[i + 1]);
+                coord.insert(coord.end(), {p.X(), p.Y(), p.Z()});
+            }
+    }
+
+    void getCurvature(const int dim, const int tag, const std::vector<double>& parametricCoord, std::vector<double>& curvatures) override
+    {
+        curvatures.clear();
+        if (dim == 1)
+        {
+            double a, b;
+            Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
+            for (double t : parametricCoord)
+            {
+                if (c.IsNull()) { curvatures.push_back(0); continue; }
+                GeomLProp_CLProps pr(c, t, 2, 1e-12);
+                curvatures.push_back(pr.IsTangentDefined() ? std::abs(pr.Curvature()) : 0.0);
+            }
+        }
+        else if (dim == 2)
+        {
+            Handle(Geom_Surface) s = surface(tag);
+            for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
+            {
+                GeomLProp_SLProps pr(s, parametricCoord[i], parametricCoord[i + 1], 2, 1e-12);
+                curvatures.push_back(pr.IsCurvatureDefined() ? std::max(std::abs(pr.MaxCurvature()), std::abs(pr.MinCurvature())) : 0.0);
+            }
+        }
+        else throw std::runtime_error("MiMesh: getCurvature yalniz egri ve yuzey icin");
+    }
+
+    void getPrincipalCurvatures(const int tag, const std::vector<double>& parametricCoord, std::vector<double>& curvatureMax,
+                                std::vector<double>& curvatureMin, std::vector<double>& directionMax, std::vector<double>& directionMin) override
+    {
+        curvatureMax.clear(), curvatureMin.clear(), directionMax.clear(), directionMin.clear();
+        Handle(Geom_Surface) s = surface(tag);
+        for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
+        {
+            GeomLProp_SLProps pr(s, parametricCoord[i], parametricCoord[i + 1], 2, 1e-12);
+            if (!pr.IsCurvatureDefined())
+            {
+                curvatureMax.push_back(0), curvatureMin.push_back(0);
+                directionMax.insert(directionMax.end(), {0, 0, 0}), directionMin.insert(directionMin.end(), {0, 0, 0});
+                continue;
+            }
+            curvatureMax.push_back(pr.MaxCurvature()), curvatureMin.push_back(pr.MinCurvature());
+            gp_Dir a(1, 0, 0), b(0, 1, 0);
+            if (!pr.IsUmbilic()) pr.CurvatureDirections(a, b);
+            directionMax.insert(directionMax.end(), {a.X(), a.Y(), a.Z()});
+            directionMin.insert(directionMin.end(), {b.X(), b.Y(), b.Z()});
+        }
+    }
+
+    // ---- MiMesh'e ozgu: STEP'te ADVANCED_FACE adi tasiyan yuzlerin adlari (Gmsh bunlari okumaz)
+    const std::map<int, std::string>& stepFaceNames() const { return faceName_; }
+
+  private:
+    std::vector<TopoDS_Shape> ent_[4];
+    std::vector<char> alive_[4];
+    TopTools_IndexedMapOfShape index_[4];
+    std::vector<int> indexTag_[4]; // index_[d] position (1-based) -> tag
+    std::map<std::pair<int, int>, std::string> name_;
+    std::map<int, std::string> faceName_;
+
+    static TopAbs_ShapeEnum type(int d)
+    {
+        static const TopAbs_ShapeEnum t[4] = {TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID};
+        return t[d];
+    }
+
+    int add(int d, const TopoDS_Shape& s)
+    {
+        ent_[d].push_back(s);
+        alive_[d].push_back(1);
+        int tag = int(ent_[d].size());
+        index_[d].Add(s);
+        indexTag_[d].push_back(tag);
+        return tag;
+    }
+
+    const TopoDS_Shape& shape(int d, int tag) const
+    {
+        if (d < 0 || d > 3 || tag < 1 || tag > int(ent_[d].size()) || !alive_[d][tag - 1])
+            throw std::runtime_error("MiMesh: varlik yok (" + std::to_string(d) + ", " + std::to_string(tag) + ")");
+        return ent_[d][tag - 1];
+    }
+
+    int tagOf(int d, const TopoDS_Shape& s) const
+    {
+        int i = index_[d].FindIndex(s);
+        if (i == 0) return 0;
+        int tag = indexTag_[d][i - 1];
+        return alive_[d][tag - 1] ? tag : 0;
+    }
+
+    // signed direct children: volume -> faces, face -> edges, edge -> vertices (begin, end), in explorer order
+    std::vector<int> children(int d, int tag, bool sign) const
+    {
+        std::vector<int> out;
+        const TopoDS_Shape s = shape(d, tag).Oriented(TopAbs_FORWARD); // orientation relative to the entity's own parametrization
+        if (d == 1)
+        {
+            TopoDS_Vertex a, b;
+            TopExp::Vertices(TopoDS::Edge(s), a, b);
+            for (auto& v : {a, b})
+                if (!v.IsNull())
+                    if (int t = tagOf(0, v)) out.push_back(t);
+            return out;
+        }
+        if (d == 2)
+        {
+            // edges of each wire in stored order, signed by their use in the face; a wire used reversed in the face is
+            // walked backwards so that the loop keeps its direction
+            const TopoDS_Face f = TopoDS::Face(s);
+            for (TopExp_Explorer w(f, TopAbs_WIRE); w.More(); w.Next())
+            {
+                std::vector<int> loop;
+                for (TopExp_Explorer x(w.Current(), TopAbs_EDGE); x.More(); x.Next())
+                {
+                    int t = tagOf(1, x.Current());
+                    if (!t) continue;
+                    bool rev = x.Current().Orientation() == TopAbs_REVERSED;
+                    loop.push_back(sign && rev ? -t : t);
+                }
+                if (w.Current().Orientation() == TopAbs_REVERSED) std::reverse(loop.begin(), loop.end());
+                out.insert(out.end(), loop.begin(), loop.end());
+            }
+            return out;
+        }
+        for (TopExp_Explorer x(s, type(d - 1)); x.More(); x.Next())
+        {
+            int t = tagOf(d - 1, x.Current());
+            if (!t) continue;
+            bool rev = x.Current().Orientation() == TopAbs_REVERSED;
+            out.push_back(sign && rev ? -t : t);
+        }
+        return out;
+    }
+
+    void remove(const kern::vectorpair& dimTags, bool recursive)
+    {
+        for (auto& [d, t] : dimTags)
+        {
+            const TopoDS_Shape s = shape(d, std::abs(t));
+            alive_[d][std::abs(t) - 1] = 0;
+            if (!recursive) continue;
+            for (int c = d - 1; c >= 0; --c)
+            {
+                TopTools_IndexedMapOfShape m;
+                TopExp::MapShapes(s, type(c), m);
+                for (int i = 1; i <= m.Extent(); ++i)
+                {
+                    int ct = tagOf(c, m(i));
+                    if (!ct) continue;
+                    bool used = false; // still on the boundary of a live higher-dimensional entity
+                    for (int u = c + 1; u <= 3 && !used; ++u)
+                        for (size_t j = 0; j < ent_[u].size() && !used; ++j)
+                        {
+                            if (!alive_[u][j]) continue;
+                            TopTools_IndexedMapOfShape mu;
+                            TopExp::MapShapes(ent_[u][j], type(c), mu);
+                            used = mu.Contains(m(i));
+                        }
+                    if (!used) alive_[c][ct - 1] = 0;
+                }
+            }
+        }
+    }
+
+    GProp_GProps props(int dim, int tag) const
+    {
+        GProp_GProps g;
+        const TopoDS_Shape& s = shape(dim, tag);
+        if (dim == 3) BRepGProp::VolumeProperties(s, g);
+        else if (dim == 2) BRepGProp::SurfaceProperties(s, g);
+        else if (dim == 1) BRepGProp::LinearProperties(s, g);
+        else throw std::runtime_error("MiMesh: noktanin kutlesi yok");
+        return g;
+    }
+
+    GeomAdaptor_Curve curveAdaptor(int tag) const
+    {
+        double a, b;
+        Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
+        if (c.IsNull()) throw std::runtime_error("MiMesh: egrinin 3B geometrisi yok (" + std::to_string(tag) + ")");
+        return GeomAdaptor_Curve(c, a, b);
+    }
+
+    Handle(Geom_Surface) surface(int tag) const { return BRep_Tool::Surface(TopoDS::Face(shape(2, tag))); }
+
+    double curveParam(int tag, const gp_Pnt& p) const
+    {
+        double a, b;
+        Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
+        GeomAPI_ProjectPointOnCurve pr(p, c, a, b);
+        if (pr.NbPoints() > 0) return pr.LowerDistanceParameter();
+        // no orthogonal foot inside the range: nearer end
+        return c->Value(a).SquareDistance(p) <= c->Value(b).SquareDistance(p) ? a : b;
+    }
+
+    void surfaceParam(int tag, const gp_Pnt& p, double& u, double& v) const
+    {
+        double u0, u1, v0, v1;
+        ShapeAnalysis::GetFaceUVBounds(TopoDS::Face(shape(2, tag)), u0, u1, v0, v1);
+        GeomAPI_ProjectPointOnSurf all(p, surface(tag)); // whole (untrimmed) surface
+        if (all.NbPoints() > 0) return all.LowerDistanceParameters(u, v);
+        GeomAPI_ProjectPointOnSurf pr(p, surface(tag), u0, u1, v0, v1);
+        if (pr.NbPoints() > 0) return pr.LowerDistanceParameters(u, v);
+        throw std::runtime_error("MiMesh: nokta yuzeye izdusurulemedi (" + std::to_string(tag) + ")");
+    }
+
+    TopoDS_Shape readStep(const std::string& file, std::map<int, std::string>& solidNames)
+    {
+        Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+        Handle(TDocStd_Document) doc;
+        app->NewDocument("MDTV-XCAF", doc);
+        STEPCAFControl_Reader r;
+        r.SetNameMode(true);
+        if (r.ReadFile(file.c_str()) != IFSelect_RetDone) throw std::runtime_error("MiMesh: STEP okunamadi: " + file);
+        if (!r.Transfer(doc)) throw std::runtime_error("MiMesh: STEP aktarilamadi: " + file);
+        Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        TDF_LabelSequence free;
+        st->GetFreeShapes(free);
+        BRep_Builder bb;
+        TopoDS_Compound all;
+        bb.MakeCompound(all);
+        std::vector<std::pair<TopoDS_Shape, std::string>> named;
+        for (int i = 1; i <= free.Length(); ++i)
+        {
+            TopoDS_Shape s = XCAFDoc_ShapeTool::GetShape(free.Value(i));
+            bb.Add(all, s);
+            named.push_back({s, labelName(free.Value(i))});
+            // named sub-shapes (faces): MiMesh extra, Gmsh does not read them
+            TDF_LabelSequence subs;
+            XCAFDoc_ShapeTool::GetSubShapes(free.Value(i), subs);
+            for (int k = 1; k <= subs.Length(); ++k)
+            {
+                TopoDS_Shape f = XCAFDoc_ShapeTool::GetShape(subs.Value(k));
+                std::string n = labelName(subs.Value(k));
+                if (!n.empty() && f.ShapeType() == TopAbs_FACE) pendingFaceNames_.push_back({f, n});
+            }
+        }
+        TopoDS_Shape root = free.Length() == 1 ? XCAFDoc_ShapeTool::GetShape(free.Value(1)) : TopoDS_Shape(all);
+        // solid names: the XCAF path "Shapes/<assembly>/<component>/<part>" of the shape that holds the solid
+        TopTools_IndexedMapOfShape solids;
+        TopExp::MapShapes(root, TopAbs_SOLID, solids);
+        std::map<int, std::string> byIndex;
+        for (int i = 1; i <= free.Length(); ++i)
+            nameSolids(free.Value(i), XCAFDoc_ShapeTool::GetShape(free.Value(i)), "Shapes", solids, byIndex);
+        solidNames = byIndex;
+        return root;
+    }
+
+    std::vector<std::pair<TopoDS_Shape, std::string>> pendingFaceNames_;
+
+    // label: a shape label (part or assembly) or a component; located: its shape placed in the model
+    static void nameSolids(const TDF_Label& label, const TopoDS_Shape& located, const std::string& parent, const TopTools_IndexedMapOfShape& solids,
+                           std::map<int, std::string>& byIndex)
+    {
+        std::string path = parent + "/" + labelName(label);
+        if (XCAFDoc_ShapeTool::IsReference(label))
+        {
+            TDF_Label ref;
+            XCAFDoc_ShapeTool::GetReferredShape(label, ref);
+            return nameSolids(ref, located, path, solids, byIndex);
+        }
+        if (XCAFDoc_ShapeTool::IsAssembly(label))
+        {
+            TDF_LabelSequence comps;
+            XCAFDoc_ShapeTool::GetComponents(label, comps);
+            for (int k = 1; k <= comps.Length(); ++k)
+                nameSolids(comps.Value(k), XCAFDoc_ShapeTool::GetShape(comps.Value(k)), path, solids, byIndex);
+            return;
+        }
+        for (TopExp_Explorer x(located, TopAbs_SOLID); x.More(); x.Next())
+            if (int i = solids.FindIndex(x.Current()); i > 0 && !byIndex.count(i)) byIndex[i] = path;
+    }
+
+    static std::string labelName(const TDF_Label& l)
+    {
+        Handle(TDataStd_Name) n;
+        if (!l.FindAttribute(TDataStd_Name::GetID(), n)) return std::string();
+        TCollection_AsciiString a(n->Get());
+        return a.ToCString();
+    }
+
+  public:
+    // resolves the STEP face names against the face tags (call after importShapes)
+    void resolveFaceNames()
+    {
+        for (auto& [f, n] : pendingFaceNames_)
+            if (int t = tagOf(2, f)) faceName_[t] = n;
+    }
+};
+
+}} // namespace pm::mimesh

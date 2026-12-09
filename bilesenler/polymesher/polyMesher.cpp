@@ -303,6 +303,8 @@
 //                        surface max size is reduced to it too, so no cell is built on larger surface triangles.
 //                        The limit applies to the finished cells measured as the cube root of the cell volume; the
 //                        final report prints the largest cell and warns if it is above the limit
+//   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 4.15) | mimesh
+//                        (in-house kernel MiMesh, built in phases; not usable yet, see pm_kernel_select.hpp)
 //   tetAlgorithm hxt     hxt (default): Gmsh HXT (Mesh.Algorithm3D 10), about 4x faster than delaunay, slightly
 //                        coarser interior; delaunay: Gmsh Delaunay (Mesh.Algorithm3D 1)
 //   tetThreads 1         Gmsh threads for the tet meshing (0 = all cores).  Default 1: HXT with more than one
@@ -334,7 +336,7 @@
 // Environment variable PM_DIAG=1 prints where the cells that fail right after layering are (layer level, concave
 // corners, thickness slope, gap limit, wall category: saddle / concave edge / gap / convex edge) - for tuning only.
 
-#include <gmsh.h>
+#include "pm_kernel_select.hpp" // mesh kernel (cfg mesher gmsh|mimesh): every Gmsh call goes through pm::kern (pm_kernel.hpp)
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -1074,6 +1076,7 @@ struct Config
     double maxCellSize = -1;  // largest target size of the volume fill (default: maxSize); may exceed maxSize
     double cellEdgeFactor = 0.75; // explicit maxCellSize -> tet target edge (poly cells come out larger than the tet edges); swirler 2026-11-21: 0.75 keeps the largest cell V^(1/3) below the limit (5.66 / 5.97), 0.6 left the core at ~60 %
     bool tetHxt = true;       // tet algorithm: false Delaunay, true HXT
+    std::string mesher = "gmsh"; // mesh kernel: gmsh (default) | mimesh (in-house, pm_kernel_select.hpp)
     std::string foamCase, fluentFile, surfaceOnly;
     bool meshBinary = true;   // meshFormat binary|ascii: OpenFOAM polyMesh / Fluent .msh written as binary (default since v27.1) or ASCII (bytes as v26 / v27)
     std::string surfaceSave, surfaceLoad; // saved surface mesh (pm_surfreuse.hpp, docs/yuzey_yeniden_kullanim.md)
@@ -1604,6 +1607,13 @@ static Config readConfig(const std::string& file)
         {
             c.surfaceThreads = int(num(s));
             if (c.surfaceThreads < 0) throw std::runtime_error(file + ":" + std::to_string(ln) + ": surfaceThreads must be >= 0");
+        }
+        else if (key == "mesher")
+        {
+            std::string v;
+            s >> v;
+            if (v != "gmsh" && v != "mimesh") throw std::runtime_error(file + ":" + std::to_string(ln) + ": mesher gmsh | mimesh");
+            c.mesher = v;
         }
         else if (key == "tetAlgorithm")
         {
@@ -6074,13 +6084,13 @@ class GmshInvalidCapture
     explicit GmshInvalidCapture(int pass) : pass_(pass)
     {
         g_gmshInvalid.erase(std::remove_if(g_gmshInvalid.begin(), g_gmshInvalid.end(), [&](const GmshInvalidEntry& e) { return e.pass == pass_; }), g_gmshInvalid.end());
-        try { gmsh::logger::start(), on_ = true; } catch (...) {}
+        try { pm::kern::session().logStart(), on_ = true; } catch (...) {}
     }
     GmshInvalidCapture(const GmshInvalidCapture&) = delete;
     GmshInvalidCapture& operator=(const GmshInvalidCapture&) = delete;
     ~GmshInvalidCapture()
     {
-        if (on_) try { gmsh::logger::stop(); } catch (...) {}
+        if (on_) try { pm::kern::session().logStop(); } catch (...) {}
     }
     // after generate(2): collect, print one line per surface (in the order Gmsh reported them)
     void finish()
@@ -6088,7 +6098,7 @@ class GmshInvalidCapture
         if (!on_) return;
         on_ = false;
         std::vector<std::string> msg;
-        try { gmsh::logger::get(msg), gmsh::logger::stop(); } catch (...) { return; }
+        try { pm::kern::session().logGet(msg), pm::kern::session().logStop(); } catch (...) { return; }
         for (const std::string& m : msg)
         {
             int n = 0, face = 0;
@@ -7898,16 +7908,16 @@ static void reportSurfaceIntersections();
 static std::vector<CadFace> cadFaces()
 {
     std::vector<CadFace> faces;
-    gmsh::vectorpair ents;
-    gmsh::model::getEntities(ents, 2);
+    pm::kern::vectorpair ents;
+    pm::kern::geom().getEntities(ents, 2);
     for (auto& [dim, tag] : ents)
     {
         CadFace f;
         f.tag = tag;
-        gmsh::model::occ::getMass(2, tag, f.area);
-        gmsh::model::occ::getCenterOfMass(2, tag, f.com.x, f.com.y, f.com.z);
-        gmsh::model::getType(2, tag, f.type);
-        gmsh::model::getEntityName(2, tag, f.name);
+        pm::kern::geom().getMass(2, tag, f.area);
+        pm::kern::geom().getCenterOfMass(2, tag, f.com.x, f.com.y, f.com.z);
+        pm::kern::geom().getType(2, tag, f.type);
+        pm::kern::geom().getEntityName(2, tag, f.name);
         faces.push_back(f);
     }
     return faces;
@@ -7918,7 +7928,7 @@ static bool closestPointGmsh(int dim, int tag, Vec3& p)
     try
     {
         std::vector<double> out, par;
-        gmsh::model::getClosestPoint(dim, tag, {p.x, p.y, p.z}, out, par);
+        pm::kern::geom().getClosestPoint(dim, tag, {p.x, p.y, p.z}, out, par);
         if (out.size() != 3 || !std::isfinite(out[0] + out[1] + out[2])) return false;
         p = {out[0], out[1], out[2]};
         return true;
@@ -7945,14 +7955,14 @@ static void writeSurfaceVtk(const std::string& file, const std::vector<CadFace>&
 {
     std::vector<std::size_t> nodeTags, et, en;
     std::vector<double> coord, par;
-    gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, false, false);
+    pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, false, false);
     std::unordered_map<std::size_t, int> id;
     for (size_t i = 0; i < nodeTags.size(); ++i) id[nodeTags[i]] = int(i);
     std::vector<std::array<int, 5>> tris;
     for (auto& f : faces)
     {
         et.clear(), en.clear();
-        gmsh::model::mesh::getElementsByType(2, et, en, f.tag);
+        pm::kern::store().getElementsByType(2, et, en, f.tag);
         for (size_t i = 0; i < en.size(); i += 3)
             tris.push_back({id.at(en[i]), id.at(en[i + 1]), id.at(en[i + 2]), f.tag, f.patch});
     }
@@ -8000,15 +8010,15 @@ static void matchFaces(const std::string& idFile)
         for (auto& v : s.xyz) in >> v;
         src.push_back(s);
     }
-    gmsh::vectorpair targets;
-    gmsh::model::getEntities(targets, 2);
+    pm::kern::vectorpair targets;
+    pm::kern::geom().getEntities(targets, 2);
     if (src.size() != targets.size())
     {
         std::printf("MATCHERROR the CAD has %zu faces, the name source %zu\n", targets.size(), src.size());
         return;
     }
     double x0, y0, z0, x1, y1, z1;
-    gmsh::model::getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+    pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
     const double pad = std::max(0.01 * mag(Vec3{x1 - x0, y1 - y0, z1 - z0}), tol); // broad phase only
     struct Cand
     {
@@ -8023,12 +8033,12 @@ static void matchFaces(const std::string& idFile)
         Cand c;
         c.tag = tag;
         std::string type;
-        gmsh::model::getType(2, tag, type);
+        pm::kern::geom().getType(2, tag, type);
         for (char ch : type)
             if (std::isalpha(static_cast<unsigned char>(ch))) c.kind += char(std::tolower(static_cast<unsigned char>(ch)));
-        gmsh::model::getBoundingBox(2, tag, c.box[0], c.box[1], c.box[2], c.box[3], c.box[4], c.box[5]);
-        gmsh::vectorpair bnd;
-        gmsh::model::getBoundary({{2, tag}}, bnd, true, false, false); // combined: periodic seams cancel out
+        pm::kern::geom().getBoundingBox(2, tag, c.box[0], c.box[1], c.box[2], c.box[3], c.box[4], c.box[5]);
+        pm::kern::vectorpair bnd;
+        pm::kern::geom().getBoundary({{2, tag}}, bnd, true, false, false); // combined: periodic seams cancel out
         std::set<int> cs;
         for (auto& [bd, bt] : bnd) cs.insert(std::abs(bt));
         c.curves.assign(cs.begin(), cs.end());
@@ -8053,11 +8063,11 @@ static void matchFaces(const std::string& idFile)
             for (int curve : c.curves)
             {
                 std::vector<double> xyz, par, lower, upper, proj;
-                gmsh::model::getClosestPoint(1, curve, s.xyz, xyz, par);
-                gmsh::model::getParametrization(1, curve, xyz, par); // not all builds fill it above
-                gmsh::model::getParametrizationBounds(1, curve, lower, upper);
+                pm::kern::geom().getClosestPoint(1, curve, s.xyz, xyz, par);
+                pm::kern::geom().getParametrization(1, curve, xyz, par); // not all builds fill it above
+                pm::kern::geom().getParametrizationBounds(1, curve, lower, upper);
                 for (auto& t : par) t = std::max(lower[0], std::min(upper[0], t)); // the edge trim, not the infinite curve
-                gmsh::model::getValue(1, curve, par, proj);
+                pm::kern::geom().getValue(1, curve, par, proj);
                 int near = 0;
                 for (size_t i = 0; i < n; ++i)
                 {
@@ -8086,7 +8096,7 @@ static void printFaceVolumes(const std::vector<CadFace>& faces)
     for (auto& f : faces)
     {
         std::vector<int> up, down;
-        gmsh::model::getAdjacencies(2, f.tag, up, down);
+        pm::kern::geom().getAdjacencies(2, f.tag, up, down);
         if (up.empty()) continue;
         std::sort(up.begin(), up.end());
         std::printf("FACEVOL %d", f.tag);
@@ -8105,12 +8115,12 @@ static void printFaceVolumes(const std::vector<CadFace>& faces)
 static bool writeCadVtkOcc(const std::string& out, const std::vector<CadFace>& faces)
 {
     const std::string stl = out + ".occ.stl";
-    gmsh::option::setNumber("Mesh.StlAngularDeflection", 0.2);   // ~11 degrees between neighbouring facets
-    gmsh::option::setNumber("Mesh.StlLinearDeflection", 0.001);  // relative to the edge / face size
-    gmsh::option::setNumber("Mesh.StlLinearDeflectionRelative", 1);
-    gmsh::option::setNumber("Mesh.StlOneSolidPerSurface", 1);
-    gmsh::option::setNumber("Mesh.Binary", 0);
-    gmsh::write(stl);
+    pm::kern::session().setOptionNumber("Mesh.StlAngularDeflection", 0.2);   // ~11 degrees between neighbouring facets
+    pm::kern::session().setOptionNumber("Mesh.StlLinearDeflection", 0.001);  // relative to the edge / face size
+    pm::kern::session().setOptionNumber("Mesh.StlLinearDeflectionRelative", 1);
+    pm::kern::session().setOptionNumber("Mesh.StlOneSolidPerSurface", 1);
+    pm::kern::session().setOptionNumber("Mesh.Binary", 0);
+    pm::kern::session().write(stl);
     std::ifstream is(stl);
     if (!is) return false;
     struct Key { double x, y, z; bool operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; } };
@@ -8182,18 +8192,18 @@ static bool writeCadVtkOcc(const std::string& out, const std::vector<CadFace>& f
 
 static void tessellate(const std::string& file, const std::string& out, const std::string& idFile = "")
 {
-    gmsh::vectorpair imp;
-    gmsh::model::occ::importShapes(file, imp);
-    gmsh::model::occ::synchronize();
+    pm::kern::vectorpair imp;
+    pm::kern::geom().importShapes(file, imp);
+    pm::kern::geom().synchronize();
     double x0, y0, z0, x1, y1, z1;
-    gmsh::model::getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+    pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
     std::printf("BBOX %.10g %.10g %.10g %.10g %.10g %.10g\n", x0, y0, z0, x1, y1, z1);
-    gmsh::vectorpair vols;
-    gmsh::model::getEntities(vols, 3);
+    pm::kern::vectorpair vols;
+    pm::kern::geom().getEntities(vols, 3);
     for (auto& [d, t] : vols)
     {
         double m;
-        gmsh::model::occ::getMass(3, t, m);
+        pm::kern::geom().getMass(3, t, m);
         std::printf("VOLUME %d %.10g\n", t, m);
     }
     std::vector<CadFace> faces = cadFaces();
@@ -8207,14 +8217,14 @@ static void tessellate(const std::string& file, const std::string& out, const st
     printFaceVolumes(faces);
     {
         double bx0, by0, bz0, bx1, by1, bz1; // the GUI's default minSize: longest bounding-box edge / 1024
-        gmsh::model::getBoundingBox(-1, -1, bx0, by0, bz0, bx1, by1, bz1);
+        pm::kern::geom().getBoundingBox(-1, -1, bx0, by0, bz0, bx1, by1, bz1);
         reportSliverFaces(faces, std::max({bx1 - bx0, by1 - by0, bz1 - bz0}) / 1024);
     }
     if (!idFile.empty())
     {
-        gmsh::option::setNumber("General.Verbosity", 0); // projections onto non-matching curves warn a lot
+        pm::kern::session().setOptionNumber("General.Verbosity", 0); // projections onto non-matching curves warn a lot
         matchFaces(idFile);
-        gmsh::option::setNumber("General.Verbosity", 2);
+        pm::kern::session().setOptionNumber("General.Verbosity", 2);
     }
     bool occView = false;
     try { occView = writeCadVtkOcc(out, faces); } catch (const std::exception& e) { std::printf("CADVIEW occ failed: %s\n", e.what()); }
@@ -8225,11 +8235,11 @@ static void tessellate(const std::string& file, const std::string& out, const st
     }
     std::printf("CADVIEW gmsh (fallback)\n");
     const double diag = mag(Vec3{x1 - x0, y1 - y0, z1 - z0});
-    gmsh::option::setNumber("Mesh.MeshSizeMax", diag / 30);
-    gmsh::option::setNumber("Mesh.MeshSizeMin", diag / 800);
-    gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 40);
-    gmsh::option::setNumber("Mesh.Algorithm", 1);
-    gmsh::model::mesh::generate(2);
+    pm::kern::session().setOptionNumber("Mesh.MeshSizeMax", diag / 30);
+    pm::kern::session().setOptionNumber("Mesh.MeshSizeMin", diag / 800);
+    pm::kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", 40);
+    pm::kern::session().setOptionNumber("Mesh.Algorithm", 1);
+    pm::kern::mesher().generate(2);
     writeSurfaceVtk(out, faces);
     std::printf("RESULT: geometry imported, %zu faces, %zu solids\n", faces.size(), vols.size());
 }
@@ -8245,17 +8255,17 @@ static void reportSliverFaces(const std::vector<CadFace>& faces, double minSize,
     for (auto& f : faces)
     try
     {
-        gmsh::vectorpair bnd;
-        gmsh::model::getBoundary({{2, f.tag}}, bnd, false, false, false);
+        pm::kern::vectorpair bnd;
+        pm::kern::geom().getBoundary({{2, f.tag}}, bnd, false, false, false);
         double P = 0;
         std::vector<int> nb;
         for (auto& [d, c] : bnd)
         {
             double l = 0;
-            try { gmsh::model::occ::getMass(1, std::abs(c), l); } catch (...) { l = 0; }
+            try { pm::kern::geom().getMass(1, std::abs(c), l); } catch (...) { l = 0; }
             P += l;
             std::vector<int> up, down;
-            gmsh::model::getAdjacencies(1, std::abs(c), up, down);
+            pm::kern::geom().getAdjacencies(1, std::abs(c), up, down);
             for (int g : up)
                 if (g != f.tag && std::find(nb.begin(), nb.end(), g) == nb.end()) nb.push_back(g);
         }
@@ -8279,19 +8289,19 @@ static void reportSurfaceIntersections()
 {
     std::vector<std::size_t> nt;
     std::vector<double> xyz, par;
-    gmsh::model::mesh::getNodes(nt, xyz, par, -1, -1, true, false);
+    pm::kern::store().getNodes(nt, xyz, par, -1, -1, true, false);
     std::unordered_map<std::size_t, int> id;
     std::vector<Vec3> X(nt.size());
     for (size_t i = 0; i < nt.size(); ++i) id[nt[i]] = int(i), X[i] = {xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
     std::vector<std::array<int, 3>> T;
     std::vector<int> F;
-    gmsh::vectorpair ents;
-    gmsh::model::getEntities(ents, 2);
+    pm::kern::vectorpair ents;
+    pm::kern::geom().getEntities(ents, 2);
     for (auto& [d, tag] : ents)
     {
         std::vector<int> et;
         std::vector<std::vector<std::size_t>> etag, en;
-        gmsh::model::mesh::getElements(et, etag, en, 2, tag);
+        pm::kern::store().getElements(et, etag, en, 2, tag);
         for (size_t k = 0; k < et.size(); ++k)
         {
             if (et[k] != 2) continue;
@@ -8388,18 +8398,18 @@ static void reportSurfaceIntersections()
 
 static void listGeometry(const std::string& file)
 {
-    gmsh::vectorpair out;
-    gmsh::model::occ::importShapes(file, out);
-    gmsh::model::occ::synchronize();
+    pm::kern::vectorpair out;
+    pm::kern::geom().importShapes(file, out);
+    pm::kern::geom().synchronize();
     double x0, y0, z0, x1, y1, z1;
-    gmsh::model::getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+    pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
     std::printf("bounding box (%g %g %g) - (%g %g %g)\n", x0, y0, z0, x1, y1, z1);
-    gmsh::vectorpair vols;
-    gmsh::model::getEntities(vols, 3);
+    pm::kern::vectorpair vols;
+    pm::kern::geom().getEntities(vols, 3);
     for (auto& [d, t] : vols)
     {
         double m;
-        gmsh::model::occ::getMass(3, t, m);
+        pm::kern::geom().getMass(3, t, m);
         std::printf("volume %d  V=%g\n", t, m);
     }
     std::printf("%5s %-12s %12s  %-32s %s\n", "face", "type", "area", "centre", "label");
@@ -9078,95 +9088,95 @@ static BoiRegion buildBoiRegion(const std::string& file, int volume, double size
     BoiRegion R;
     R.size = std::max(size, minSize);
     std::string cur;
-    gmsh::model::getCurrent(cur);
+    pm::kern::session().getCurrentModel(cur);
     const char* optNames[] = {"Mesh.MeshSizeMin", "Mesh.MeshSizeMax", "Mesh.MeshSizeFromCurvature", "Mesh.Algorithm",
                               "Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeFromPoints", "General.Verbosity"};
     double optVals[7];
-    for (int i = 0; i < 7; ++i) gmsh::option::getNumber(optNames[i], optVals[i]);
-    gmsh::model::add("polyMesher_boi");
+    for (int i = 0; i < 7; ++i) pm::kern::session().getOptionNumber(optNames[i], optVals[i]);
+    pm::kern::session().addModel("polyMesher_boi");
     auto restore = [&] {
-        gmsh::model::mesh::removeSizeCallback();
-        gmsh::model::remove();
-        gmsh::model::setCurrent(cur);
-        for (int i = 0; i < 7; ++i) gmsh::option::setNumber(optNames[i], optVals[i]);
+        pm::kern::mesher().removeSizeCallback();
+        pm::kern::session().removeModel();
+        pm::kern::session().setCurrentModel(cur);
+        for (int i = 0; i < 7; ++i) pm::kern::session().setOptionNumber(optNames[i], optVals[i]);
     };
     try
     {
-        gmsh::vectorpair imp, vols;
-        gmsh::model::occ::importShapes(file, imp);
-        gmsh::model::occ::synchronize();
-        gmsh::model::getEntities(vols, 3);
+        pm::kern::vectorpair imp, vols;
+        pm::kern::geom().importShapes(file, imp);
+        pm::kern::geom().synchronize();
+        pm::kern::geom().getEntities(vols, 3);
         if (volume > 0)
         {
-            gmsh::vectorpair other;
+            pm::kern::vectorpair other;
             for (auto& dt : vols)
                 if (dt.second != volume) other.push_back(dt);
             if (other.size() == vols.size()) throw std::runtime_error("no volume " + std::to_string(volume));
-            if (!other.empty()) gmsh::model::occ::remove(other, true), gmsh::model::occ::synchronize();
+            if (!other.empty()) pm::kern::geom().removeShapes(other, true), pm::kern::geom().synchronize();
             vols = {{3, volume}};
         }
         if (vols.empty()) throw std::runtime_error("contains no solid");
         R.nSolids = int(vols.size());
         double area = 0;
         std::set<int> planar, straight;
-        gmsh::vectorpair ents;
-        gmsh::model::getEntities(ents, 2);
+        pm::kern::vectorpair ents;
+        pm::kern::geom().getEntities(ents, 2);
         for (auto& [d, tag] : ents)
         {
             double a;
             std::string type;
-            gmsh::model::occ::getMass(2, tag, a), area += a;
-            gmsh::model::getType(2, tag, type);
+            pm::kern::geom().getMass(2, tag, a), area += a;
+            pm::kern::geom().getType(2, tag, type);
             if (type == "Plane") planar.insert(tag);
         }
-        gmsh::model::getEntities(ents, 1);
+        pm::kern::geom().getEntities(ents, 1);
         for (auto& [d, tag] : ents)
         {
             std::string type;
-            gmsh::model::getType(1, tag, type);
+            pm::kern::geom().getType(1, tag, type);
             if (type == "Line") straight.insert(tag);
         }
         for (auto& [d, t] : vols)
         {
             double m;
-            gmsh::model::occ::getMass(3, t, m);
+            pm::kern::geom().getMass(3, t, m);
             R.cadVolume += m;
         }
         double x0, y0, z0, x1, y1, z1;
-        gmsh::model::getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+        pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
         const double diag = mag(Vec3{x1 - x0, y1 - y0, z1 - z0});
         // curved faces and curves: triangles of the BOI size (chord error <= ~1.2 % of the size together with the
         // curvature limit below); planar faces / straight edges are exact at any size.  At most ~1e6 triangles.
         const double hT = std::max(R.size, std::sqrt(area / 4e5)), hBig = std::max(hT, diag / 4);
-        gmsh::option::setNumber("General.Verbosity", 1);
-        gmsh::option::setNumber("Mesh.MeshSizeMin", 0);
-        gmsh::option::setNumber("Mesh.MeshSizeMax", hBig);
-        gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 64);
-        gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 1);
-        gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
-        gmsh::option::setNumber("Mesh.Algorithm", 6);
-        gmsh::model::mesh::setSizeCallback([&planar, &straight, hT, hBig](int dim, int tag, double, double, double, double lc) {
+        pm::kern::session().setOptionNumber("General.Verbosity", 1);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeMin", 0);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeMax", hBig);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", 64);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeExtendFromBoundary", 1);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeFromPoints", 0);
+        pm::kern::session().setOptionNumber("Mesh.Algorithm", 6);
+        pm::kern::mesher().setSizeCallback([&planar, &straight, hT, hBig](int dim, int tag, double, double, double, double lc) {
             const bool exact = (dim == 2 && planar.count(tag)) || (dim == 1 && straight.count(tag));
             return std::min(lc, exact ? hBig : hT);
         });
-        gmsh::model::mesh::generate(2);
+        pm::kern::mesher().generate(2);
         std::vector<std::size_t> nodeTags, et, en;
         std::vector<double> coord, par;
-        gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, true, false);
+        pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, true, false);
         std::unordered_map<std::size_t, int> id;
         for (size_t i = 0; i < nodeTags.size(); ++i) id[nodeTags[i]] = int(i);
         double devMax = 0;
         for (auto& [d, vtag] : vols)
         {
             // triangles of this solid's boundary faces
-            gmsh::vectorpair bnd;
-            gmsh::model::getBoundary({{3, vtag}}, bnd, false, false, false);
+            pm::kern::vectorpair bnd;
+            pm::kern::geom().getBoundary({{3, vtag}}, bnd, false, false, false);
             std::vector<std::array<int, 3>> tris;
             for (auto& [bd, ft] : bnd)
             {
                 const int ftag = std::abs(ft);
                 et.clear(), en.clear();
-                gmsh::model::mesh::getElementsByType(2, et, en, ftag);
+                pm::kern::store().getElementsByType(2, et, en, ftag);
                 const size_t nt = en.size() / 3;
                 for (size_t i = 0; i < nt; ++i) tris.push_back({id.at(en[3 * i]), id.at(en[3 * i + 1]), id.at(en[3 * i + 2])});
                 // chord error check on a sample of triangle centroids
@@ -9182,7 +9192,7 @@ static BoiRegion buildBoiRegion(const std::string& file, int volume, double size
                 if (!cs.empty() && !planar.count(ftag))
                 {
                     std::vector<double> proj, pp;
-                    gmsh::model::getClosestPoint(2, ftag, cs, proj, pp);
+                    pm::kern::geom().getClosestPoint(2, ftag, cs, proj, pp);
                     for (size_t i = 0; i + 2 < cs.size() && i + 2 < proj.size(); i += 3)
                         devMax = std::max(devMax, mag(Vec3{cs[i] - proj[i], cs[i + 1] - proj[i + 1], cs[i + 2] - proj[i + 2]}));
                 }
@@ -10161,9 +10171,9 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IOLBF, 0); // line-buffered: live progress for the GUI
 #endif
     std::set_terminate(pmTerminate);
-    gmsh::initialize();
-    gmsh::option::setNumber("General.Terminal", 1);
-    gmsh::option::setNumber("General.Verbosity", 2);
+    pm::kern::session().initialize();
+    pm::kern::session().setOptionNumber("General.Terminal", 1);
+    pm::kern::session().setOptionNumber("General.Verbosity", 2);
     int rc = 0;
     for (bool jtAgain = true; jtAgain;) // one pass unless layerJunctionThinning asks for another (JtRestart)
     {
@@ -10177,16 +10187,21 @@ int main(int argc, char** argv)
         if (std::string(argv[1]) == "--tessellate" && argc >= 4)
         {
             tessellate(argv[2], argv[3], argc >= 5 ? argv[4] : "");
-            gmsh::finalize();
+            pm::kern::session().finalize();
             return 0;
         }
         if (std::string(argv[1]) == "--list")
         {
             listGeometry(argv[2]);
-            gmsh::finalize();
+            pm::kern::session().finalize();
             return 0;
         }
         Config cfg = readConfig(argv[1]);
+        {
+            std::string why;
+            if (!pm::kern::select(cfg.mesher, why)) throw std::runtime_error(why);
+            std::printf("[MESHER] cekirdek: %s\n", pm::kern::name().c_str());
+        }
         g_threads = cfg.threads;
         requestHighQos();
         g_dual = cfg.dual;
@@ -10273,10 +10288,10 @@ int main(int argc, char** argv)
             // General.NumThreads follows the surface setting until the TET stage (set to tetThreads there): the surface
             // passes never depend on tetThreads, so a saved surface (surfaceSave / surfaceLoad) is reusable across
             // tet thread settings (tetThreads is not in its fingerprint)
-            gmsh::option::setNumber("General.NumThreads", cfg.surfaceThreads);
-            gmsh::option::setNumber("Mesh.MaxNumThreads1D", cfg.surfaceThreads);
-            gmsh::option::setNumber("Mesh.MaxNumThreads2D", cfg.surfaceThreads);
-            gmsh::option::setNumber("Mesh.MaxNumThreads3D", cfg.tetThreads);
+            pm::kern::session().setOptionNumber("General.NumThreads", cfg.surfaceThreads);
+            pm::kern::session().setOptionNumber("Mesh.MaxNumThreads1D", cfg.surfaceThreads);
+            pm::kern::session().setOptionNumber("Mesh.MaxNumThreads2D", cfg.surfaceThreads);
+            pm::kern::session().setOptionNumber("Mesh.MaxNumThreads3D", cfg.tetThreads);
             int used = cfg.tetThreads;
 #ifdef _OPENMP
             if (used == 0) used = omp_get_max_threads();
@@ -10288,10 +10303,10 @@ int main(int argc, char** argv)
 
         // ------------------------------------------------------------ 1. CAD
         std::printf("[1] reading %s\n", cfg.geometry.c_str());
-        gmsh::vectorpair imported;
+        pm::kern::vectorpair imported;
         ScopedTimer tImport("STEP import + synchronize");
-        gmsh::model::occ::importShapes(cfg.geometry, imported);
-        gmsh::model::occ::synchronize();
+        pm::kern::geom().importShapes(cfg.geometry, imported);
+        pm::kern::geom().synchronize();
         tImport.done();
         if (cfg.cadProjCache) // (v33.5) projection cache: keyed by the surface fingerprint (program, Gmsh, geometry, surface settings)
         {
@@ -10310,8 +10325,8 @@ int main(int argc, char** argv)
         }
         else pmpc::begin(false, "", "");
         ScopedTimer tCad("CAD face properties");
-        gmsh::vectorpair vols;
-        gmsh::model::getEntities(vols, 3);
+        pm::kern::vectorpair vols;
+        pm::kern::geom().getEntities(vols, 3);
         if (vols.empty()) throw std::runtime_error("the STEP file contains no solid (fluid volume) to mesh");
         std::map<int, std::vector<int>> boiVolFaces; // 'boiBody volume': BOI volume -> its faces (not boundary patches)
         if (!cfg.boiBodies.empty())
@@ -10338,18 +10353,18 @@ int main(int argc, char** argv)
                     throw std::runtime_error("boiBody volume: every volume of the geometry is a BOI, no fluid volume is left to mesh");
                 // the BOI solids are not meshed: remove them (with their faces, curves, points not used by the fluid);
                 // the remaining entities keep their tags, so face ids stay those of --list
-                gmsh::vectorpair rm;
+                pm::kern::vectorpair rm;
                 for (int v : boiVols)
                 {
-                    gmsh::vectorpair bnd;
-                    gmsh::model::getBoundary({{3, v}}, bnd, false, false, false);
+                    pm::kern::vectorpair bnd;
+                    pm::kern::geom().getBoundary({{3, v}}, bnd, false, false, false);
                     for (auto& [d, t] : bnd) boiVolFaces[v].push_back(std::abs(t));
                     rm.push_back({3, v});
                 }
-                gmsh::model::occ::remove(rm, true);
-                gmsh::model::occ::synchronize();
+                pm::kern::geom().removeShapes(rm, true);
+                pm::kern::geom().synchronize();
                 vols.clear();
-                gmsh::model::getEntities(vols, 3);
+                pm::kern::geom().getEntities(vols, 3);
                 std::printf("    BOI volume(s) removed from the volumes to mesh:");
                 for (int v : boiVols) std::printf(" %d", v);
                 std::printf("; fluid volume(s):");
@@ -10359,7 +10374,7 @@ int main(int argc, char** argv)
         }
         std::vector<CadFace> faces = cadFaces();
         double x0, y0, z0, x1, y1, z1;
-        gmsh::model::getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+        pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
         const double diag = mag(Vec3{x1 - x0, y1 - y0, z1 - z0});
         // defaults as in Fluent Meshing (watertight workflow): longest bounding-box edge / 40 and / 1024
         const double bbMax = std::max({x1 - x0, y1 - y0, z1 - z0});
@@ -10511,56 +10526,56 @@ int main(int argc, char** argv)
         // silently grew at 1 % per unit length.  g = 1 now gives the constant-size field; the divisions below use slopeDiv.
         const double slope = cfg.growth - 1.0;
         const double slopeDiv = std::max(slope, 1e-12);
-        gmsh::option::setNumber("Mesh.MeshSizeMin", cfg.minSize);
-        gmsh::option::setNumber("Mesh.MeshSizeMax", cfg.maxSize);
-        gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", std::max(4.0, std::round(360.0 / cfg.curvatureAngle)));
-        gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 1);
-        gmsh::option::setNumber("Mesh.Algorithm", 6);   // frontal-Delaunay triangles
-        gmsh::option::setNumber("Mesh.Algorithm3D", cfg.tetHxt ? 10 : 1); // Delaunay (1) or HXT (10) tets
-        gmsh::option::setNumber("Mesh.Optimize", cfg.tetOptimize);
-        if (cfg.tetOptimizeThreshold >= 0) gmsh::option::setNumber("Mesh.OptimizeThreshold", cfg.tetOptimizeThreshold);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeMin", cfg.minSize);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeMax", cfg.maxSize);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", std::max(4.0, std::round(360.0 / cfg.curvatureAngle)));
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeExtendFromBoundary", 1);
+        pm::kern::session().setOptionNumber("Mesh.Algorithm", 6);   // frontal-Delaunay triangles
+        pm::kern::session().setOptionNumber("Mesh.Algorithm3D", cfg.tetHxt ? 10 : 1); // Delaunay (1) or HXT (10) tets
+        pm::kern::session().setOptionNumber("Mesh.Optimize", cfg.tetOptimize);
+        if (cfg.tetOptimizeThreshold >= 0) pm::kern::session().setOptionNumber("Mesh.OptimizeThreshold", cfg.tetOptimizeThreshold);
         std::vector<double> fieldIds;
-        namespace fld = gmsh::model::mesh::field;
+        auto& fld = pm::kern::mesher(); // eski: namespace fld = gmsh::model::mesh::field
         for (auto& [name, size] : cfg.faceSizes)
         {
             if (cfg.uniformFaces || cfg.localFaces) break; // applied to the per-face sizes / to the local field below
             std::vector<double> tags;
             for (auto* f : patchFaces(name)) tags.push_back(f->tag);
-            int d = fld::add("Distance");
-            fld::setNumbers(d, "SurfacesList", tags);
-            fld::setNumber(d, "Sampling", 60);
-            int t = fld::add("Threshold");
-            fld::setNumber(t, "InField", d);
-            fld::setNumber(t, "SizeMin", size);
-            fld::setNumber(t, "SizeMax", hFieldMax);
-            fld::setNumber(t, "DistMin", 0);
-            fld::setNumber(t, "DistMax", std::max(hFieldMax - size, 1e-12) / slopeDiv);
+            int d = fld.fieldAdd("Distance");
+            fld.fieldSetNumbers(d, "SurfacesList", tags);
+            fld.fieldSetNumber(d, "Sampling", 60);
+            int t = fld.fieldAdd("Threshold");
+            fld.fieldSetNumber(t, "InField", d);
+            fld.fieldSetNumber(t, "SizeMin", size);
+            fld.fieldSetNumber(t, "SizeMax", hFieldMax);
+            fld.fieldSetNumber(t, "DistMin", 0);
+            fld.fieldSetNumber(t, "DistMax", std::max(hFieldMax - size, 1e-12) / slopeDiv);
             fieldIds.push_back(t);
         }
         for (auto& [vol, size] : cfg.bodySizes)
         {
-            int c = fld::add("Constant");
-            fld::setNumber(c, "VIn", size);
-            fld::setNumber(c, "VOut", hFieldMax);
-            fld::setNumbers(c, "VolumesList", {double(vol)});
+            int c = fld.fieldAdd("Constant");
+            fld.fieldSetNumber(c, "VIn", size);
+            fld.fieldSetNumber(c, "VOut", hFieldMax);
+            fld.fieldSetNumbers(c, "VolumesList", {double(vol)});
             fieldIds.push_back(c);
         }
         for (auto& b : cfg.bois)
         {
-            int f = fld::add("Box");
-            fld::setNumber(f, "VIn", b.size);
-            fld::setNumber(f, "VOut", hFieldMax);
-            fld::setNumber(f, "XMin", b.lo.x), fld::setNumber(f, "XMax", b.hi.x);
-            fld::setNumber(f, "YMin", b.lo.y), fld::setNumber(f, "YMax", b.hi.y);
-            fld::setNumber(f, "ZMin", b.lo.z), fld::setNumber(f, "ZMax", b.hi.z);
-            fld::setNumber(f, "Thickness", std::max(hFieldMax - b.size, 1e-12) / slopeDiv);
+            int f = fld.fieldAdd("Box");
+            fld.fieldSetNumber(f, "VIn", b.size);
+            fld.fieldSetNumber(f, "VOut", hFieldMax);
+            fld.fieldSetNumber(f, "XMin", b.lo.x), fld.fieldSetNumber(f, "XMax", b.hi.x);
+            fld.fieldSetNumber(f, "YMin", b.lo.y), fld.fieldSetNumber(f, "YMax", b.hi.y);
+            fld.fieldSetNumber(f, "ZMin", b.lo.z), fld.fieldSetNumber(f, "ZMax", b.hi.z);
+            fld.fieldSetNumber(f, "Thickness", std::max(hFieldMax - b.size, 1e-12) / slopeDiv);
             fieldIds.push_back(f);
         }
         if (!fieldIds.empty())
         {
-            int m = fld::add("Min");
-            fld::setNumbers(m, "FieldsList", fieldIds);
-            fld::setAsBackgroundMesh(m);
+            int m = fld.fieldAdd("Min");
+            fld.fieldSetNumbers(m, "FieldsList", fieldIds);
+            fld.fieldSetAsBackgroundMesh(m);
         }
 
         // ---------------------------------------------------- 3. periodicity
@@ -10574,13 +10589,13 @@ int main(int argc, char** argv)
         std::vector<PeriodicLink> links;
         std::vector<std::pair<int, int>> periodicFaces; // CAD face tags (a, b)
         auto faceVerts = [](int tag) {
-            gmsh::vectorpair pts;
-            gmsh::model::getBoundary({{2, tag}}, pts, false, false, true);
+            pm::kern::vectorpair pts;
+            pm::kern::geom().getBoundary({{2, tag}}, pts, false, false, true);
             std::vector<Vec3> r;
             for (auto& [d, t] : pts)
             {
                 std::vector<double> xyz;
-                gmsh::model::getValue(0, std::abs(t), {}, xyz);
+                pm::kern::geom().getValue(0, std::abs(t), {}, xyz);
                 if (xyz.size() == 3) r.push_back({xyz[0], xyz[1], xyz[2]});
             }
             std::sort(r.begin(), r.end(), [](const Vec3& p, const Vec3& q) { return std::tie(p.x, p.y, p.z) < std::tie(q.x, q.y, q.z); });
@@ -10696,8 +10711,8 @@ int main(int argc, char** argv)
                     ++n;
                     if (!out) continue;
                     // the image must lie on a boundary curve of the target face
-                    gmsh::vectorpair cv;
-                    gmsh::model::getBoundary({{2, to}}, cv, false, false, false);
+                    pm::kern::vectorpair cv;
+                    pm::kern::geom().getBoundary({{2, to}}, cv, false, false, false);
                     double bd = 1e300;
                     Vec3 best;
                     for (auto& [d, t] : cv)
@@ -10720,15 +10735,15 @@ int main(int argc, char** argv)
             if (!imprint.empty())
             {
                 ScopedTimer timer_("periodic: imprint CAD vertices");
-                gmsh::vectorpair vb, tools, out;
-                std::vector<gmsh::vectorpair> outMap;
-                gmsh::model::getEntities(vb, 3);
-                for (auto& p : imprint) tools.push_back({0, gmsh::model::occ::addPoint(p.x, p.y, p.z)});
-                gmsh::model::occ::fragment(vb, tools, out, outMap);
-                gmsh::model::occ::synchronize();
+                pm::kern::vectorpair vb, tools, out;
+                std::vector<pm::kern::vectorpair> outMap;
+                pm::kern::geom().getEntities(vb, 3);
+                for (auto& p : imprint) tools.push_back({0, pm::kern::geom().addPoint(p.x, p.y, p.z)});
+                pm::kern::geom().fragment(vb, tools, out, outMap);
+                pm::kern::geom().synchronize();
                 // the faces and volumes must keep their tags (patch definitions refer to them)
-                gmsh::vectorpair va;
-                gmsh::model::getEntities(va, 3);
+                pm::kern::vectorpair va;
+                pm::kern::geom().getEntities(va, 3);
                 bool same = va == vb;
                 std::vector<CadFace> now = cadFaces();
                 same = same && now.size() == faces.size();
@@ -10748,7 +10763,7 @@ int main(int argc, char** argv)
                                           T.R[2][0], T.R[2][1], T.R[2][2], T.t.z, 0,         0,         0,         1};
             for (size_t i = 0; i < fa.size(); ++i)
             {
-                gmsh::model::mesh::setPeriodic(2, {match[i]->tag}, {fa[i]->tag}, affine);
+                pm::kern::mesher().setPeriodic(2, {match[i]->tag}, {fa[i]->tag}, affine);
                 periodicFaces.push_back({fa[i]->tag, match[i]->tag});
             }
             int ia = patchId[pd.a], ib = patchId[pd.b];
@@ -10765,8 +10780,8 @@ int main(int argc, char** argv)
             for (auto& [a, b] : periodicFaces)
                 for (int f : {a, b})
                 {
-                    gmsh::vectorpair bd;
-                    gmsh::model::getBoundary({{2, f}}, bd, false, false, false);
+                    pm::kern::vectorpair bd;
+                    pm::kern::geom().getBoundary({{2, f}}, bd, false, false, false);
                     for (auto& [d, t] : bd) perCurves.insert(std::abs(t));
                 }
             for (auto* l : {&cfg.ifaceWrite, &cfg.ifaceRead})
@@ -10779,8 +10794,8 @@ int main(int argc, char** argv)
                         if (pd.a == k.patch || pd.b == k.patch) throw std::runtime_error("interface patch " + k.patch + " is periodic");
                     for (auto* f : fs)
                     {
-                        gmsh::vectorpair bd;
-                        gmsh::model::getBoundary({{2, f->tag}}, bd, false, false, false);
+                        pm::kern::vectorpair bd;
+                        pm::kern::geom().getBoundary({{2, f->tag}}, bd, false, false, false);
                         for (auto& [d, t] : bd)
                             if (perCurves.count(std::abs(t)))
                                 throw std::runtime_error("interface patch " + k.patch + " intersects a periodic patch (CAD curve " + std::to_string(std::abs(t)) +
@@ -10832,12 +10847,12 @@ int main(int argc, char** argv)
                 {
                     ScopedTimer timer_("surface pass 2 load saved mesh");
                     loadTried = true;
-                    gmsh::model::mesh::clear();
+                    pm::kern::store().clearMesh();
                     pass2Loaded = surfaceReuseLoad(reuse);
                     if (!pass2Loaded)
                     {
                         why = "kayitli ag yuklenemedi: " + reuse.reason;
-                        gmsh::model::mesh::clear();
+                        pm::kern::store().clearMesh();
                     }
                 }
                 pass1Skipped = pass2Loaded;
@@ -10859,21 +10874,21 @@ int main(int argc, char** argv)
             {
                 ScopedTimer timer_("surface pass 1 generate(2)");
                 GmshInvalidCapture cap1(1);
-                gmsh::model::mesh::generate(2);
+                pm::kern::mesher().generate(2);
                 cap1.finish();
             }
             ScopedTimer tSizeField("surface size field (between passes)");
             {
                 std::vector<std::size_t> nodeTags, et, en;
                 std::vector<double> coord, par;
-                gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, false, false);
+                pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, false, false);
                 std::unordered_map<std::size_t, int> id;
                 for (size_t i = 0; i < nodeTags.size(); ++i)
                 {
                     id[nodeTags[i]] = int(i);
                     sPts.push_back({coord[3 * i], coord[3 * i + 1], coord[3 * i + 2]});
                 }
-                gmsh::model::mesh::getElementsByType(2, et, en);
+                pm::kern::store().getElementsByType(2, et, en);
                 std::vector<std::pair<int, int>> edges;
                 for (size_t i = 0; i < en.size(); i += 3)
                     for (int e = 0; e < 3; ++e) edges.push_back(std::minmax(id[en[i + e]], id[en[i + (e + 1) % 3]]));
@@ -10906,7 +10921,7 @@ int main(int argc, char** argv)
                         if (!flat)
                         {
                             std::vector<std::size_t> t2, n2;
-                            gmsh::model::mesh::getElementsByType(2, t2, n2, f.tag);
+                            pm::kern::store().getElementsByType(2, t2, n2, f.tag);
                             Vec3 N;
                             for (size_t i = 0; i + 2 < n2.size(); i += 3)
                             {
@@ -10937,8 +10952,8 @@ int main(int argc, char** argv)
                     {
                         std::vector<std::size_t> nt;
                         std::vector<double> c, p;
-                        gmsh::model::mesh::getNodes(nt, c, p, 2, f.tag, false, false);
-                        if (nt.size() < 3) gmsh::model::mesh::getNodes(nt, c, p, 2, f.tag, true, false);
+                        pm::kern::store().getNodes(nt, c, p, 2, f.tag, false, false);
+                        if (nt.size() < 3) pm::kern::store().getNodes(nt, c, p, 2, f.tag, true, false);
                         std::vector<double> hs;
                         for (auto t : nt)
                             if (id.count(t)) hs.push_back(sH[id[t]]);
@@ -10954,7 +10969,7 @@ int main(int argc, char** argv)
                     for (auto& f : faces)
                     {
                         std::vector<int> up, down;
-                        gmsh::model::getAdjacencies(2, f.tag, up, down);
+                        pm::kern::geom().getAdjacencies(2, f.tag, up, down);
                         for (int c : down) curveFaces[std::abs(c)].push_back(f.tag);
                     }
                     // auto: a curve between a planar and a curved face gets the smaller of the curved face size and the
@@ -10967,7 +10982,7 @@ int main(int argc, char** argv)
                         if (!nPl || nPl == int(fl.size())) continue;
                         std::vector<std::size_t> nt;
                         std::vector<double> co, p, hs;
-                        gmsh::model::mesh::getNodes(nt, co, p, 1, c, true, false);
+                        pm::kern::store().getNodes(nt, co, p, 1, c, true, false);
                         for (auto t : nt)
                             if (id.count(t)) hs.push_back(sH[id[t]]);
                         std::sort(hs.begin(), hs.end());
@@ -11002,7 +11017,7 @@ int main(int argc, char** argv)
                         auto mark = [&](int dim, int tag, double h) {
                             std::vector<std::size_t> nt;
                             std::vector<double> c, p;
-                            gmsh::model::mesh::getNodes(nt, c, p, dim, tag, true, false);
+                            pm::kern::store().getNodes(nt, c, p, dim, tag, true, false);
                             for (auto t : nt)
                                 if (id.count(t)) src[id[t]] = std::min(src[id[t]], h < 0 ? sH[id[t]] : h);
                         };
@@ -11035,7 +11050,7 @@ int main(int argc, char** argv)
                         {
                             std::vector<std::size_t> nt;
                             std::vector<double> c, p;
-                            gmsh::model::mesh::getNodes(nt, c, p, 2, f.tag, true, false);
+                            pm::kern::store().getNodes(nt, c, p, 2, f.tag, true, false);
                             for (auto t : nt)
                                 if (id.count(t)) sH[id[t]] = std::min(sH[id[t]], faceH[f.tag]);
                             hMin = std::min(hMin, faceH[f.tag]), hMax = std::max(hMax, faceH[f.tag]);
@@ -11115,15 +11130,15 @@ int main(int argc, char** argv)
                 const double h = baseSize(dim, tag, x, y, z, lc);
                 return std::max(floorAt(x, y, z), boiField({x, y, z}, h));
             };
-        gmsh::model::mesh::setSizeCallback(gmshThreadProbe(sizeCb));
+        pm::kern::mesher().setSizeCallback(gmshThreadProbe(sizeCb));
         // boiBelowMinSize: pass 1 ran with Mesh.MeshSizeMin = minSize (no callback); from pass 2 on every size goes through
         // a callback that applies the local floor, so Gmsh's global clip is lowered to the smallest BOI size
-        if (sizeFloor.on) gmsh::option::setNumber("Mesh.MeshSizeMin", sizeFloor.lowest);
+        if (sizeFloor.on) pm::kern::session().setOptionNumber("Mesh.MeshSizeMin", sizeFloor.lowest);
         if (cfg.uniformFaces || cfg.autoFaces)
         {
-            gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 0);
-            gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
-            gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
+            pm::kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", 0);
+            pm::kern::session().setOptionNumber("Mesh.MeshSizeExtendFromBoundary", 0);
+            pm::kern::session().setOptionNumber("Mesh.MeshSizeFromPoints", 0);
         }
         std::printf("[3] surface mesh, pass 2 (%s)   %.1fs\n",
                     cfg.localFaces ? "local size field on every face" : cfg.autoFaces ? "curved: size per face, planar: graded" : cfg.uniformFaces ? "uniform size on every face" : "growth rate limited",
@@ -11133,7 +11148,7 @@ int main(int argc, char** argv)
         {
             ScopedTimer timer_("surface pass 2 load saved mesh");
             loadTried = reuse.fileOk;
-            gmsh::model::mesh::clear();
+            pm::kern::store().clearMesh();
             pass2Loaded = surfaceReuseLoad(reuse);
         }
         // a merge was attempted: a failure after it is reported as such
@@ -11141,11 +11156,11 @@ int main(int argc, char** argv)
         if (!pass2Loaded)
         {
             ScopedTimer timer_("surface pass 2 clear + generate(2)");
-            gmsh::model::mesh::clear();
+            pm::kern::store().clearMesh();
             gmshThreadProbeBegin();
             {
                 GmshInvalidCapture cap2(2);
-                if (cfg.ifaceRead.empty()) gmsh::model::mesh::generate(2);
+                if (cfg.ifaceRead.empty()) pm::kern::mesher().generate(2);
                 else
                 {
                     std::vector<pmif::Frozen> fz(ifR.size());
@@ -11211,13 +11226,13 @@ int main(int argc, char** argv)
         {
             std::vector<std::size_t> nodeTags, et, en;
             std::vector<double> coord, par;
-            gmsh::model::mesh::getNodes(nodeTags, coord, par, -1, -1, false, false);
+            pm::kern::store().getNodes(nodeTags, coord, par, -1, -1, false, false);
             std::unordered_map<std::size_t, int> id;
             std::vector<Vec3> gp(nodeTags.size());
             for (size_t i = 0; i < nodeTags.size(); ++i) id[nodeTags[i]] = int(i), gp[i] = {coord[3 * i], coord[3 * i + 1], coord[3 * i + 2]};
             std::vector<double> sum(gp.size(), 0), gh;
             std::vector<int> cnt(gp.size(), 0);
-            gmsh::model::mesh::getElementsByType(2, et, en);
+            pm::kern::store().getElementsByType(2, et, en);
             for (size_t i = 0; i < en.size(); i += 3)
                 for (int e = 0; e < 3; ++e)
                 {
@@ -11239,7 +11254,7 @@ int main(int argc, char** argv)
             std::printf("  surface mesh: %zu triangles, written to %s\n", nTris, cfg.surfaceOnly.c_str());
             stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
             std::printf("RESULT: surface mesh generated  (%.1fs)\n", elapsed());
-            gmsh::finalize();
+            pm::kern::session().finalize();
             return 0;
         }
         stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
@@ -11586,7 +11601,7 @@ int main(int argc, char** argv)
         {
             std::printf("RESULT: stopped after REGIONS (PM_STOP_REGIONS)  (%.1fs)\n", elapsed());
             std::fflush(stdout);
-            gmsh::finalize();
+            pm::kern::session().finalize();
             std::_Exit(0);
         }
 
@@ -11807,7 +11822,7 @@ int main(int argc, char** argv)
             {
                 const blm::V3 &a = B.sm.s.x[i], &b = B.res.core[i];
                 if (a.x == b.x && a.y == b.y && a.z == b.z) continue;
-                gmsh::model::mesh::setNode(B.sm.tag[i], {b.x, b.y, b.z}, {});
+                pm::kern::store().setNode(B.sm.tag[i], {b.x, b.y, b.z}, {});
                 ++nMoved;
             }
             bl::blProf().lap("(host: gmsh setNode)");
@@ -11878,22 +11893,22 @@ int main(int argc, char** argv)
         }
         // ------------------------------------------------------- 5. tet mesh
         stages.begin("TET");
-        gmsh::option::setNumber("General.NumThreads", cfg.tetThreads); // Gmsh default thread count from here on (tets)
-        if (const char* v = std::getenv("PM_GMSH_VERB")) gmsh::option::setNumber("General.Verbosity", std::atoi(v)); // diagnostics only: HXT phase times
+        pm::kern::session().setOptionNumber("General.NumThreads", cfg.tetThreads); // Gmsh default thread count from here on (tets)
+        if (const char* v = std::getenv("PM_GMSH_VERB")) pm::kern::session().setOptionNumber("General.Verbosity", std::atoi(v)); // diagnostics only: HXT phase times
         if (cfg.tetReproducible)
         {
-            gmsh::option::setNumber("Mesh.Reproducible", 1);
+            pm::kern::session().setOptionNumber("Mesh.Reproducible", 1);
             std::printf("[THREADS] tetReproducible 1: Gmsh Mesh.Reproducible=1 (tetThreads %d)\n", cfg.tetThreads);
         }
         if (B.active) std::printf("[5] tetrahedral mesh of the core (volume left by the layers)   %.1fs\n", elapsed());
         else std::printf("[4] tetrahedral mesh                                 %.1fs\n", elapsed());
-        gmsh::option::setNumber("Mesh.MeshSizeMax", hFieldMax);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeMax", hFieldMax);
         if (hCellMax != cfg.maxSize)
             std::printf("    volume fill: max cell size %g -> target edge length %g (surface max size %g)\n", cfg.maxCellSize, hCellMax,
                         cfg.maxSize);
-        gmsh::option::setNumber("Mesh.MeshSizeExtendFromBoundary", 0);
-        gmsh::option::setNumber("Mesh.MeshSizeFromCurvature", 0);
-        gmsh::option::setNumber("Mesh.MeshSizeFromPoints", 0);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeExtendFromBoundary", 0);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeFromCurvature", 0);
+        pm::kern::session().setOptionNumber("Mesh.MeshSizeFromPoints", 0);
         // volume size field: 'envelope' keeps the callback above; 'graph' / 'source' propagate the sizes of the core
         // boundary (BL cap / surface mesh) on a first tet mesh of the core and mesh the volume again with that field
         SizeHost sizeHost;
@@ -11914,7 +11929,7 @@ int main(int argc, char** argv)
                 if (cfg.sizeFieldMode == 1) h = std::min(h, sizeCb(dim, tag, x, y, z, lc)); // never above the existing field
                 return std::max(floorAt(x, y, z), h);
             };
-            gmsh::model::mesh::setSizeCallback(gmshThreadProbe(volumeCb));
+            pm::kern::mesher().setSizeCallback(gmshThreadProbe(volumeCb));
         }
         else
             std::printf("[SIZE] yontem=envelope mod=geometric g=%.9g alpha=%.9g (duz cizgi uzakligi, butun yuzey dugumleri uzerinden minimum; tasiyici yok)\n",
@@ -11932,7 +11947,7 @@ int main(int argc, char** argv)
                 const double h = inner(dim, tag, x, y, z, lc);
                 return dim == 3 ? std::max(hMin, f * h) : h;
             };
-            gmsh::model::mesh::setSizeCallback(gmshThreadProbe(volumeCb));
+            pm::kern::mesher().setSizeCallback(gmshThreadProbe(volumeCb));
             std::printf("[SIZE] volumeSizeScale=%g (tet ureticisine verilen hacim hedef uzunlugu bu katsayiyla carpilir)\n", f);
         }
         run.extra.push_back({"boyut_alani", sizeHost.json});
@@ -11973,7 +11988,7 @@ int main(int argc, char** argv)
                 const double hc = dh - d;
                 return std::max(hMin, pct::capSizeFactor(d, hc, f0, r0, r1) * h);
             };
-            gmsh::model::mesh::setSizeCallback(gmshThreadProbe(volumeCb));
+            pm::kern::mesher().setSizeCallback(gmshThreadProbe(volumeCb));
             std::printf("[CAPTRANS] boyut capSizeScale=%g capSizeReach=%g %g (tohumlu kapak dugumune uzaklik d: d <= %g h_kap icin hacim hedefi x %g, %g h_kap "
                         "otesinde degismez)\n", f0, r0, r1, r0, f0, r1);
         }
@@ -11998,7 +12013,7 @@ int main(int argc, char** argv)
                 }
                 return h;
             };
-            gmsh::model::mesh::setSizeCallback(gmshThreadProbe(volumeCb));
+            pm::kern::mesher().setSizeCallback(gmshThreadProbe(volumeCb));
             cbDumpOn = true;
         }
         if (const char* rf = std::getenv("PM_CB_REPLAY"))
@@ -12105,7 +12120,7 @@ int main(int argc, char** argv)
                 ++capSeeds.coreMeshings;
                 capSeeds.tets.clear(); // the Gmsh mesh is rebuilt: the tet list of an earlier candidate is stale
                 HxtHeapFill heapFill; // deterministic heap content for HXT's uninitialised tet dates (see HxtHeapFill)
-                gmsh::model::mesh::generate(3);
+                pm::kern::mesher().generate(3);
             };
             if (capSeeds.embedded)
             {
@@ -12234,7 +12249,7 @@ int main(int argc, char** argv)
             for (auto& f : faces)
             {
                 et.clear(), en.clear();
-                gmsh::model::mesh::getElementsByType(2, et, en, f.tag);
+                pm::kern::store().getElementsByType(2, et, en, f.tag);
                 for (size_t i = 0; i < en.size(); i += 3)
                 {
                     int a = newId[raw.at(en[i])], b = newId[raw.at(en[i + 1])], c = newId[raw.at(en[i + 2])];
@@ -12245,14 +12260,14 @@ int main(int argc, char** argv)
             // discrete curve embedded in the volume (capSeedEmbed: cap node -> seed -> seed segments); it is not a CAD
             // curve and its edges are interior edges of the core, so it is skipped.  Every edge of a real CAD curve
             // lies on the core boundary: an edge with a node that is not a surface-mesh node (tmNode -1) is not one.
-            gmsh::vectorpair curves;
-            gmsh::model::getEntities(curves, 1);
+            pm::kern::vectorpair curves;
+            pm::kern::geom().getEntities(curves, 1);
             long nSkipped = 0;
             for (auto& [d, tag] : curves)
             {
                 if (capSeeds.embedded && !capSeeds.pointMode && tag == capSeeds.curve) continue;
                 et.clear(), en.clear();
-                gmsh::model::mesh::getElementsByType(1, et, en, tag);
+                pm::kern::store().getElementsByType(1, et, en, tag);
                 for (size_t i = 0; i < en.size(); i += 2)
                 {
                     int a = newId[raw.at(en[i])], b = newId[raw.at(en[i + 1])];
@@ -12275,7 +12290,7 @@ int main(int argc, char** argv)
         for (auto& [d, t] : vols)
         {
             double m;
-            gmsh::model::occ::getMass(3, t, m);
+            pm::kern::geom().getMass(3, t, m);
             cadVol += m;
         }
         }
@@ -12403,7 +12418,7 @@ int main(int argc, char** argv)
         // nothing below queries the Gmsh mesh again - only the CAD (closestPoint, occ::getMass), which mesh::clear()
         // leaves untouched.  The Gmsh copy of the surface + tet mesh is released here instead of at the end of the run.
         { ScopedTimer tCl_("tetrefine: gmsh mesh clear + trim");
-        gmsh::model::mesh::clear();
+        pm::kern::store().clearMesh();
         memTrim(); }
         memMark("nokta", "gmsh-ag-birakildi", 2);
         if (!cfg.diagLight) reportRealisedGrowth(tm, volumeCb, hFieldMax, cfg.growth - 1.0, hCellMax);
@@ -12804,7 +12819,7 @@ int main(int argc, char** argv)
                 // no CAD projection after the dual without the BL join: the Gmsh model (CAD) is not queried again
                 std::unordered_map<Tri, std::pair<int, int>, TriHash>().swap(triInfo0);
                 std::unordered_map<uint64_t, int>().swap(edgeCurve0);
-                gmsh::clear();
+                pm::kern::session().clearAll();
             }
             memTrim();
             memMark("nokta", "dual-verisi-birakildi", 2);
@@ -12855,7 +12870,7 @@ int main(int argc, char** argv)
             releaseTetMesh(tm);
             std::unordered_map<Tri, std::pair<int, int>, TriHash>().swap(triInfo0);
             std::unordered_map<uint64_t, int>().swap(edgeCurve0);
-            gmsh::clear();
+            pm::kern::session().clearAll();
             memTrim();
             memMark("nokta", "cekirdek-dual-birakildi", 2);
             // Protection of the layer structure in the optimiser: wall points and all boundary points never move
@@ -14380,6 +14395,7 @@ int main(int argc, char** argv)
         run.settings = {{"minSize", num(cfg.minSize)}, {"maxSize", num(cfg.maxSize)}, {"growthRate", num(cfg.growth)},
                         {"curvatureAngle", num(cfg.curvatureAngle)}, {"featureAngle", num(cfg.featureAngle)}, {"maxCellSize", num(cfg.maxCellSize)},
                         {"faceSizing", cfg.localFaces ? "\"local\"" : cfg.autoFaces ? "\"auto\"" : cfg.uniformFaces ? "\"uniform\"" : "\"graded\""},
+                        {"mesher", "\"" + cfg.mesher + "\""},
                         {"tetAlgorithm", cfg.tetHxt ? "\"hxt\"" : "\"delaunay\""}, {"tetThreads", std::to_string(cfg.tetThreads)},
                         {"threads", std::to_string(cfg.threads)}, {"maxNonOrtho", num(cfg.maxNonOrtho)}, {"maxSkewness", num(cfg.maxSkewness)},
                         {"optimizeSweeps", std::to_string(cfg.optimizeSweeps)}, {"renumber", cfg.renumber ? "true" : "false"},
@@ -14540,10 +14556,10 @@ int main(int argc, char** argv)
         // that the surface stage repeats the first pass exactly
         jtAgain = true;
         std::fflush(stdout);
-        gmsh::finalize();
-        gmsh::initialize();
-        gmsh::option::setNumber("General.Terminal", 1);
-        gmsh::option::setNumber("General.Verbosity", 2);
+        pm::kern::session().finalize();
+        pm::kern::session().initialize();
+        pm::kern::session().setOptionNumber("General.Terminal", 1);
+        pm::kern::session().setOptionNumber("General.Verbosity", 2);
     }
     catch (const std::exception& e)
     {
@@ -14572,6 +14588,6 @@ int main(int argc, char** argv)
     }
     } // layerJunctionThinning passes
     pmpc::save(); // (v33.5) persistent projection cache (only with a file and new entries)
-    gmsh::finalize();
+    pm::kern::session().finalize();
     return rc;
 }
