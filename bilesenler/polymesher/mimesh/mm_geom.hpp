@@ -11,6 +11,8 @@
 // Faz 1 kapsami disinda (acik hatayla durur): addPoint / fragment (periyodik koselerin islenmesi, Faz 5) ve IGES.
 // setVisibility yalniz Gmsh'in ag yazimini etkiler, burada bir sey yapmaz.
 #pragma once
+#include <Precision.hxx>
+#include <memory>
 #include "../pm_kernel.hpp"
 
 #include <BRepBndLib.hxx>
@@ -330,7 +332,7 @@ class OccGeom final : public kern::Geom
             {
                 double u, v;
                 surfaceParam(tag, p, u, v);
-                gp_Pnt q = surface(tag)->Value(u, v);
+                gp_Pnt q = surfProj(tag).S->Value(u, v);
                 closestCoord.insert(closestCoord.end(), {q.X(), q.Y(), q.Z()});
                 parametricCoord.insert(parametricCoord.end(), {u, v});
             }
@@ -655,23 +657,150 @@ class OccGeom final : public kern::Geom
 
     Handle(Geom_Surface) surface(int tag) const { return BRep_Tool::Surface(TopoDS::Face(shape(2, tag))); }
 
+    // projections reuse one initialised projector per curve / surface and thread (OCCT samples the geometry when a
+    // projector is initialised, the costly part; Perform on an initialised projector gives the same result)
     double curveParam(int tag, const gp_Pnt& p) const
     {
-        double a, b;
-        Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
-        GeomAPI_ProjectPointOnCurve pr(p, c, a, b);
+        const TopoDS_Edge E = TopoDS::Edge(shape(1, tag));
+        struct Pc
+        {
+            TopoDS_Edge e;
+            Handle(Geom_Curve) c;
+            double a = 0, b = 0;
+            GeomAPI_ProjectPointOnCurve pr;
+        };
+        // keyed by geometry object and tag; the edge itself is compared, so a reloaded model rebuilds the projector
+        thread_local std::map<std::pair<const void*, int>, std::unique_ptr<Pc>> cache;
+        auto& slot = cache[{this, tag}];
+        if (!slot || !slot->e.IsEqual(E))
+        {
+            slot.reset(new Pc);
+            slot->e = E;
+            slot->c = BRep_Tool::Curve(E, slot->a, slot->b);
+            slot->pr.Init(slot->c, slot->a, slot->b);
+        }
+        const Handle(Geom_Curve)& c = slot->c;
+        const double a = slot->a, b = slot->b;
+        GeomAPI_ProjectPointOnCurve& pr = slot->pr;
+        pr.Perform(p);
         if (pr.NbPoints() > 0) return pr.LowerDistanceParameter();
         // no orthogonal foot inside the range: nearer end
         return c->Value(a).SquareDistance(p) <= c->Value(b).SquareDistance(p) ? a : b;
     }
 
+    // Per-face projection state, cached per thread. OCCT's global extrema
+    // search (GeomAPI_ProjectPointOnSurf) costs ~0.6 ms per call on B-spline
+    // faces; for free-form surfaces we start Newton from the nearest sample of
+    // a fixed uv grid and fall back to the global search only when it fails.
+    struct SurfProj
+    {
+        TopoDS_Face f;
+        Handle(Geom_Surface) S;
+        GeomAPI_ProjectPointOnSurf all;
+        bool freeForm = false;
+        double u0 = 0, u1 = 0, v0 = 0, v1 = 0;
+        static constexpr int N = 17;
+        std::vector<gp_Pnt> grid; // N x N
+    };
+
+    SurfProj& surfProj(int tag) const
+    {
+        const TopoDS_Face Fc = TopoDS::Face(shape(2, tag));
+        thread_local std::map<std::pair<const void*, int>, std::unique_ptr<SurfProj>> cache;
+        auto& slot = cache[{this, tag}];
+        if (!slot || !slot->f.IsEqual(Fc))
+        {
+            slot.reset(new SurfProj);
+            slot->f = Fc;
+            slot->S = BRep_Tool::Surface(Fc);
+            double bu0, bu1, bv0, bv1;
+            slot->S->Bounds(bu0, bu1, bv0, bv1); // whole (untrimmed) surface, as the (P,S) constructor
+            slot->all.Init(slot->S, bu0, bu1, bv0, bv1);
+            ShapeAnalysis::GetFaceUVBounds(Fc, slot->u0, slot->u1, slot->v0, slot->v1);
+            GeomAdaptor_Surface ad(slot->S);
+            const GeomAbs_SurfaceType ty = ad.GetType();
+            slot->freeForm = ty == GeomAbs_BSplineSurface || ty == GeomAbs_BezierSurface || ty == GeomAbs_OffsetSurface ||
+                             ty == GeomAbs_SurfaceOfRevolution || ty == GeomAbs_SurfaceOfExtrusion || ty == GeomAbs_OtherSurface;
+            if (slot->freeForm)
+            {
+                const int N = SurfProj::N;
+                slot->grid.resize(size_t(N) * N);
+                for (int i = 0; i < N; ++i)
+                    for (int j = 0; j < N; ++j)
+                        slot->grid[size_t(i) * N + j] = slot->S->Value(slot->u0 + (slot->u1 - slot->u0) * i / (N - 1),
+                                                                       slot->v0 + (slot->v1 - slot->v0) * j / (N - 1));
+            }
+        }
+        return *slot;
+    }
+
+    // Newton on f(u,v) = |S(u,v)-p|^2 / 2 inside the face uv box; true when it
+    // reaches a stationary point that is a local minimum.
+    static bool newtonProject(const SurfProj& sp, const gp_Pnt& p, double& u, double& v)
+    {
+        const double du = sp.u1 - sp.u0, dv = sp.v1 - sp.v0;
+        for (int it = 0; it < 40; ++it)
+        {
+            gp_Pnt q;
+            gp_Vec Su, Sv, Suu, Svv, Suv;
+            sp.S->D2(u, v, q, Su, Sv, Suu, Svv, Suv);
+            const gp_Vec r(p, q);
+            const double gu = r.Dot(Su), gv = r.Dot(Sv);
+            const double a = Su.Dot(Su) + r.Dot(Suu), b = Su.Dot(Sv) + r.Dot(Suv), c = Sv.Dot(Sv) + r.Dot(Svv);
+            const double det = a * c - b * b;
+            double su, sv;
+            if (a > 0 && det > 1e-300 * (a * c + 1e-300)) su = -(c * gu - b * gv) / det, sv = -(a * gv - b * gu) / det;
+            else
+            {   // not convex here: gradient step scaled by first fundamental form
+                const double e = Su.Dot(Su), g = Sv.Dot(Sv);
+                if (e <= 0 || g <= 0) return false;
+                su = -gu / e, sv = -gv / g;
+            }
+            // limit the step to a quarter of the box
+            const double lim = 0.25;
+            if (std::fabs(su) > lim * du) sv *= lim * du / std::fabs(su), su = std::copysign(lim * du, su);
+            if (std::fabs(sv) > lim * dv) su *= lim * dv / std::fabs(sv), sv = std::copysign(lim * dv, sv);
+            const double nu = std::min(sp.u1, std::max(sp.u0, u + su)), nv = std::min(sp.v1, std::max(sp.v0, v + sv));
+            const double moved = std::fabs(nu - u) / (du > 0 ? du : 1) + std::fabs(nv - v) / (dv > 0 ? dv : 1);
+            u = nu, v = nv;
+            if (moved < 1e-12)
+            {
+                // converged: interior stationary point or a clamped one whose
+                // gradient points out of the box
+                gp_Pnt q2;
+                gp_Vec Su2, Sv2;
+                sp.S->D1(u, v, q2, Su2, Sv2);
+                const gp_Vec r2(p, q2);
+                const double g2u = r2.Dot(Su2), g2v = r2.Dot(Sv2);
+                const double tol = 1e-9 * (r2.Magnitude() + 1e-12) * std::sqrt(Su2.Dot(Su2) + Sv2.Dot(Sv2));
+                const bool okU = std::fabs(g2u) <= tol || (u <= sp.u0 && g2u > 0) || (u >= sp.u1 && g2u < 0);
+                const bool okV = std::fabs(g2v) <= tol || (v <= sp.v0 && g2v > 0) || (v >= sp.v1 && g2v < 0);
+                return okU && okV;
+            }
+        }
+        return false;
+    }
+
     void surfaceParam(int tag, const gp_Pnt& p, double& u, double& v) const
     {
-        double u0, u1, v0, v1;
-        ShapeAnalysis::GetFaceUVBounds(TopoDS::Face(shape(2, tag)), u0, u1, v0, v1);
-        GeomAPI_ProjectPointOnSurf all(p, surface(tag)); // whole (untrimmed) surface
-        if (all.NbPoints() > 0) return all.LowerDistanceParameters(u, v);
-        GeomAPI_ProjectPointOnSurf pr(p, surface(tag), u0, u1, v0, v1);
+        SurfProj& sp = surfProj(tag);
+        if (sp.freeForm)
+        {
+            const int N = SurfProj::N;
+            size_t best = 0;
+            double bd = 1e300;
+            for (size_t k = 0; k < sp.grid.size(); ++k)
+            {
+                const double d = sp.grid[k].SquareDistance(p);
+                if (d < bd) bd = d, best = k;
+            }
+            u = sp.u0 + (sp.u1 - sp.u0) * double(best / N) / (N - 1);
+            v = sp.v0 + (sp.v1 - sp.v0) * double(best % N) / (N - 1);
+            if (newtonProject(sp, p, u, v) && sp.S->Value(u, v).SquareDistance(p) <= bd * (1 + 1e-12)) return;
+        }
+        sp.all.Perform(p);
+        if (sp.all.NbPoints() > 0) return sp.all.LowerDistanceParameters(u, v);
+        GeomAPI_ProjectPointOnSurf pr(p, sp.S, sp.u0, sp.u1, sp.v0, sp.v1);
         if (pr.NbPoints() > 0) return pr.LowerDistanceParameters(u, v);
         throw std::runtime_error("MiMesh: nokta yuzeye izdusurulemedi (" + std::to_string(tag) + ")");
     }
