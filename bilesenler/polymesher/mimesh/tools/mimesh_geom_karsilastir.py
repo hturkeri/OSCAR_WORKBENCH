@@ -52,12 +52,12 @@ def gmsh_dump(step, samples_path):
         for d, t, p in samples:
             try:
                 cp, par = gmsh.model.getClosestPoint(d, t, p)
-            except Exception:  # dejenere kenar (3B egrisi yok): izdusum tanimsiz
+                par = list(par)
+                val = list(gmsh.model.getValue(d, t, par))
+                cu = list(gmsh.model.getCurvature(d, t, par))
+            except Exception:  # dejenere kenar (3B egrisi yok) ya da Gmsh'in degerlendiremedigi parametre: ornek atlanir
                 continue
             kept.append((d, t, p))
-            par = list(par)
-            val = list(gmsh.model.getValue(d, t, par))
-            cu = list(gmsh.model.getCurvature(d, t, par))
             r = dict(dim=d, tag=t, cp=list(cp), par=par, val=val, curv=cu)
             if d == 2:
                 kmax, kmin, dmax, dmin = gmsh.model.getPrincipalCurvatures(t, par)

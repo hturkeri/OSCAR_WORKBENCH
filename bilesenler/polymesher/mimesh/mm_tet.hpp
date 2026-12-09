@@ -881,8 +881,8 @@ class Delaunay3
         const double c[3] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
         const double L = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-300}) * 1e3;
         // far tetrahedron (regular-ish) around the box
-        const double far[4][3] = {{c[0] + L, c[1] + L, c[2] + L}, {c[0] - L, c[1] - L, c[2] + L}, {c[0] - L, c[1] + L, c[2] - L}, {c[0] + L, c[1] - L, c[2] - L}};
-        for (auto& f : far) p_.insert(p_.end(), f, f + 3);
+        const double farP[4][3] = {{c[0] + L, c[1] + L, c[2] + L}, {c[0] - L, c[1] - L, c[2] + L}, {c[0] - L, c[1] + L, c[2] - L}, {c[0] + L, c[1] - L, c[2] - L}};
+        for (auto& f : farP) p_.insert(p_.end(), f, f + 3);
         const int a = int(n_), b = a + 1, cc = a + 2, d = a + 3;
         last_ = pred::orient3d(P(a), P(b), P(cc), P(d)) > 0 ? newTet(a, b, cc, d) : newTet(a, cc, b, d);
         for (int v : order()) insert(v);

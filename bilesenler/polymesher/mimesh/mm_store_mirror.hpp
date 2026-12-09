@@ -103,8 +103,8 @@ class MirrorStore final : public kern::MeshStore
         m_.getNodes(t, x, p, dim, tag, includeBoundary, returnParametricCoord);
         const std::string where = "getNodes(" + std::to_string(dim) + "," + std::to_string(tag) + (includeBoundary ? ",sinir" : "") + ")";
         if (!cmp(where + " numaralar", t == nodeTags, [&] { return diffTags(nodeTags, t); })) return;
-        cmp(where + " koordinat", near(coord, x, 1e-12), [&] { return firstDiff(coord, x); });
-        if (parametricCoord.size() != p.size() || !near(parametricCoord, p, 1e-6))
+        cmp(where + " koordinat", closeTo(coord, x, 1e-12), [&] { return firstDiff(coord, x); });
+        if (parametricCoord.size() != p.size() || !closeTo(parametricCoord, p, 1e-6))
         {
             ++nPar_;
             if (nPar_ <= 10)
@@ -307,7 +307,7 @@ class MirrorStore final : public kern::MeshStore
         b_.getMaxNodeTag(gmshMaxN_), b_.getMaxElementTag(gmshMaxE_);
         m_.setMaxTags(gmshMaxN_, gmshMaxE_);
     }
-    static bool near(const std::vector<double>& a, const std::vector<double>& b, double rel)
+    static bool closeTo(const std::vector<double>& a, const std::vector<double>& b, double rel)
     {
         if (a.size() != b.size()) return false;
         double s = 0;
