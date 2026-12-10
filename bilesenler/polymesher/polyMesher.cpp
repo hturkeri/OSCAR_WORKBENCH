@@ -1616,6 +1616,19 @@ static Config readConfig(const std::string& file)
             if (v != "gmsh" && v != "mimesh") throw std::runtime_error(file + ":" + std::to_string(ln) + ": mesher gmsh | mimesh");
             c.mesher = v;
         }
+        else if (key == "mimeshTet")
+        {
+            // MiMesh also meshes the tets of the core (same switch as the environment variable MIMESH_TET, which the
+            // MiMesh layer reads; set here so the GUI and hand-written cfg files need no environment)
+            std::string v;
+            s >> v;
+            if (v != "on" && v != "off") throw std::runtime_error(file + ":" + std::to_string(ln) + ": mimeshTet on | off");
+#ifdef _WIN32
+            _putenv_s("MIMESH_TET", v == "on" ? "1" : "0");
+#else
+            setenv("MIMESH_TET", v == "on" ? "1" : "0", 1);
+#endif
+        }
         else if (key == "tetAlgorithm")
         {
             std::string v;

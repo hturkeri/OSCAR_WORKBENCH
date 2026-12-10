@@ -105,7 +105,7 @@ def default_state():
                    "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True},
         "volume": {"maxNonOrtho": 70.0, "maxSkew": 4.0, "featureAngle": 40.0, "foamCase": "foamCase",
                    "fluent": True, "fluentFile": "mesh.msh", "faceTetPolish": True, "renumber": True, "maxCellSize": 0.0,
-                   "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt",
+                   "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt", "mesher": "gmsh", "mimeshTet": False,
                    # volume size field / volume transition / planarity / dual cleanup: mirror
                    # pmgui.run_settings.VOLUME_DEFAULTS (checked by a test)
                    "maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": False, "capThicknessRatio": 3.0,
@@ -3153,6 +3153,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_tet.setAccessibleName("Tet algoritması")
         self.cb_tet.setToolTip("Ara tetrahedral ağın üreticisi. hxt daha hızlıdır, aynı boyut alanını izler, iç bölgesi "
                                "biraz daha kabadır. delaunay daha eski ve yavaştır.")
+        self.cb_mesher = QtWidgets.QComboBox()
+        self.cb_mesher.addItem("Gmsh", "gmsh")
+        self.cb_mesher.addItem("MiMesh (yerli, Gmsh'siz)", "mimesh")
+        self.cb_mesher.setAccessibleName("Ağ üretici")
+        self.cb_mesher.setToolTip("Eğri, yüzey ve (seçilirse) tet ağını üreten çekirdek. MiMesh: polyMesher'in kendi ağ "
+                                  "üreticisi (OCCT geometri, Gmsh'e bağlı değil). Sınır tabakası, poly dönüşümü ve kalite "
+                                  "adımları iki seçenekte de aynıdır.")
+        self.chk_mimesh_tet = QtWidgets.QCheckBox("Tet ağını da MiMesh üretsin (deneysel)")
+        self.chk_mimesh_tet.setToolTip("mimeshTet on: çekirdek hacmin tet ağı da MiMesh ile (poly dönüşümüne uygun Delaunay + "
+                                       "ODT). Kapalıyken MiMesh yüzey ağını üretir, tet ağı Gmsh'te kalır.")
+        self.cb_mesher.currentIndexChanged.connect(
+            lambda _i: self.chk_mimesh_tet.setEnabled(self.cb_mesher.currentData() == "mimesh"))
+        self.chk_mimesh_tet.setEnabled(False)
         self.chk_polish = QtWidgets.QCheckBox("Yüz ayrıştırma tetlerini düzelt (parçacık izleme için gerekli)")
         self.chk_polish.setChecked(True)
         self.chk_polish.setToolTip("faceTetPolish: OpenFOAM'un yüz ayrıştırma tetrahedronlarının geçerliliğini sağlar.")
@@ -3176,6 +3189,8 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("En büyük çarpıklık (skewness)", self.sp_skew)
         f.addRow("Özellik açısı", self.sp_feature)
         f.addRow("İş parçacığı", self.sp_threads)
+        f.addRow("Ağ üretici", self.cb_mesher)
+        f.addRow("", self.chk_mimesh_tet)
         f.addRow("Tet algoritması", self.cb_tet)
         f.addRow("En büyük hücre boyutu", self.sp_cell_max)
         f.addRow("Tet iş parçacığı", self.sp_tet_threads)
@@ -3415,7 +3430,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hook(T_LAYERS, self.grp_layers, self.cb_bl_algo, self.cb_bl_mode, self.sp_bl_n, self.sp_bl_growth,
              self.sp_bl_trans, self.sp_bl_ar, self.sp_bl_first, self.cb_bl_thick, self.lst_bl_zones, self.chk_bl_keep,
              self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record)
-        hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.chk_polish, self.chk_renumber,
+        hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.cb_mesher, self.chk_mimesh_tet, self.chk_polish, self.chk_renumber,
              self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
              self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
              self.cb_feature, self.chk_cad_features, self.chk_planar, self.sp_planar_tol, self.chk_planar_split, self.chk_planar_strict,
@@ -3480,6 +3495,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sp_threads.setValue(int(V.get("threads", 0)))
             self.sp_tet_threads.setValue(int(V.get("tetThreads", 1)))
             self.cb_tet.setCurrentIndex(max(0, self.cb_tet.findData(V.get("tetAlgorithm", "hxt"))))
+            self.cb_mesher.setCurrentIndex(max(0, self.cb_mesher.findData(V.get("mesher", "gmsh"))))
+            self.chk_mimesh_tet.setChecked(bool(V.get("mimeshTet", False)))
+            self.chk_mimesh_tet.setEnabled(self.cb_mesher.currentData() == "mimesh")
             X = run_settings.normalize_volume(V)
             s["volume"].update({k: X[k] for k in run_settings.VOLUME_DEFAULTS})
             self.cb_mesh_format.setCurrentIndex(max(0, self.cb_mesh_format.findData(X["meshFormat"])))
@@ -3761,6 +3779,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "faceTetPolish": self.chk_polish.isChecked(), "renumber": self.chk_renumber.isChecked(),
                        "maxCellSize": self.sp_cell_max.value(), "threads": self.sp_threads.value(),
                        "tetThreads": self.sp_tet_threads.value(), "tetAlgorithm": self.cb_tet.currentData(),
+                       "mesher": self.cb_mesher.currentData(), "mimeshTet": self.chk_mimesh_tet.isChecked(),
                        "meshFormat": self.cb_mesh_format.currentData(),
                        "maxVolumeRatio": (self.sp_vol_ratio.value() if self.sp_vol_ratio.value() > 1.0 else 0.0),
                        "sizeSources": self.cb_size_sources.currentData(), "capStart": self.chk_cap_start.isChecked(),
@@ -5420,6 +5439,10 @@ class MainWindow(QtWidgets.QMainWindow):
              f"featureAngle {s['volume']['featureAngle']:g}", f"maxNonOrtho {s['volume']['maxNonOrtho']:g}",
              f"maxSkewness {s['volume']['maxSkew']:g}", f"defaultPatch {DEFAULT_ZONE}",
              f"threads {s['volume']['threads']}"]
+        if s["volume"].get("mesher", "gmsh") == "mimesh":
+            L.append("mesher mimesh")
+            if not surface_only and s["volume"].get("mimeshTet", False):
+                L.append("mimeshTet on")
         if float(s["volume"].get("maxCellSize", 0.0) or 0.0) > 0:
             L.append(f"maxCellSize {s['volume']['maxCellSize']:g}")
         L += run_settings.surface_cfg_lines(s["sizing"], self.wall_zone_names() if self.faces else None)

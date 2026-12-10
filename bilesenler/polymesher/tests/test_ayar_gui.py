@@ -63,6 +63,19 @@ class TestOptionGroups(unittest.TestCase):
         self.assertEqual(self.cfg(False), golden("gui_varsayilan_hacim.cfg"))
         self.assertEqual(self.cfg(True), golden("gui_varsayilan_yuzey.cfg"))
 
+    def test_mesher_choice_writes_mesher_and_mimesh_tet(self):
+        w = self.w
+        self.assertFalse(any(l.startswith(("mesher", "mimeshTet")) for l in self.cfg(False)))  # default: Gmsh, no line
+        self.assertFalse(w.chk_mimesh_tet.isEnabled())
+        w.cb_mesher.setCurrentIndex(w.cb_mesher.findData("mimesh"))
+        self.assertTrue(w.chk_mimesh_tet.isEnabled())
+        self.assertIn("mesher mimesh", self.cfg(True))
+        self.assertNotIn("mimeshTet on", self.cfg(False))
+        w.chk_mimesh_tet.setChecked(True)
+        self.assertIn("mimeshTet on", self.cfg(False))
+        self.assertNotIn("mimeshTet on", self.cfg(True))  # surface run: tets are not meshed
+        self.assertEqual((w.state["volume"]["mesher"], w.state["volume"]["mimeshTet"]), ("mimesh", True))
+
     def test_groups_are_collapsed_and_state_defaults_are_the_module_defaults(self):
         w = self.w
         for grp in (w.grp_surf_adv, w.grp_size_adv, w.grp_planar, w.grp_dual):
