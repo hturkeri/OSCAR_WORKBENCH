@@ -8,9 +8,9 @@ Windows'ta MSYS2/MinGW-w64 ile:
 
 -fopenmp olmadan da derlenir (tek cekirdek, ayni sonuc). gmsh.h surumu DLL ile ayni olmali (4.15.2).
 
-Istege bagli: OCCT geometri cekirdegi (MiMesh Faz 2c, -DPM_OCCT). 'mesher mimesh' yolunda CAD sorgulari OCCT'de
-(mimesh/mm_dualgeom.hpp), Gmsh modeli depo ve tet icin es tutulur; 'mesher gmsh' yolu bayt bayt ayni. OCCT basliklari
-ayri derleme biriminde (mimesh/mm_occ.cpp) kalir:
+OCCT geometri cekirdegi (-DPM_OCCT): 'mesher mimesh' (GUI varsayilani) icin GEREKLI. Bu derlemede 'mesher mimesh' Gmsh'siz
+cekirdektir (mimesh/mm_pure.hpp: CAD OCCT'de, depo ve aglar MiMesh'te, Gmsh baslatilmaz); OCCT'siz derlemede 'mesher mimesh'
+acik hatayla durur. 'mesher gmsh' yolu bayt bayt ayni. OCCT basliklari ayri derleme biriminde (mimesh/mm_occ.cpp) kalir:
   Linux:   bash mimesh/derle_polymesher_occt.sh <gmsh-sdk> [cikti]          (apt libocct-*-dev 7.6 / 7.9)
   Windows: MSYS2 MINGW64 + mingw-w64-x86_64-opencascade; komut ve gereken DLL'lerin toplanmasi
            .github/workflows/polymesher-windows-occt.yml'de (workflow_dispatch ile exe + DLL'ler artifact olarak alinir).

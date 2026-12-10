@@ -51,7 +51,7 @@ CFG_RULES = {
     "layerMethod": V, "layerKeepFirstHeight": V, "layerOffsetCorrection": V, "layerTermination": V, "blRecord": V, "layerJunctionThinning": V,
     "runRecord": V,
     "maxNonOrtho": V, "maxSkewness": V, "optimizeSweeps": V, "optimizeMargin": V, "faceTetPolish": V,
-    "renumber": V, "tetAlgorithm": V, "mesher": SV, "mimeshTet": V, "maxCellSize": SV, "output": V, "splitAngle": V,
+    "renumber": V, "tetAlgorithm": V, "mesher": SV, "maxCellSize": SV, "output": V, "splitAngle": V,
     # saved surface mesh: written / read by the runs, never a parameter (the backend checks its fingerprint)
     "surfaceSave": NONE, "surfaceLoad": NONE,
     # surface size options (pmgui.run_settings; the surface run writes them, the volume run builds the surface again)

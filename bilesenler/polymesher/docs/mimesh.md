@@ -375,8 +375,39 @@ HXT'nin ~1.9 katı (HXT çok iş parçacıklı; MiMesh tek); screw hücresi Gmsh
 
 Kişinin cfg'si BOI'de 100 mm istiyor. Bu yaklaşık 70M hücre demek ve 16 GB bellekte yapılamaz.
 
+## Faz 4: Gmsh'siz çekirdek (2026-12-10)
+
+Kişinin isteği: "tek bir yerden seçim yapılsın, açılan kutu seçici, mimesh seçildiğinde gmsh hiçbir yerde kullanılmasın";
+"default mimesh seçili gelsin".
+
+- `mesher mimesh` artık Gmsh'siz çekirdektir (`mimesh/mm_pure.hpp`, yalnız `PM_OCCT` derlemesinde; OCCT'siz derlemede açık
+  hatayla durur). Dört arayüzün hepsi MiMesh:
+  - Session: seçenek tablosu (Gmsh adları ve belgelenmiş varsayılanları), modeller, günlük. `surfaceSave` / `surfaceLoad`
+    için `.msh` yazma / okuma MiMesh deposunun kendi ikili kaydıdır (`Store::dump` / `load`), CAD görünümü için `.stl`
+    yazma OCCT üçgenlemesidir (BRepMesh, bütün yüzler tek seferde: ortak kenarlar aynı noktalar).
+  - Geom: OCCT (`mm_geom.hpp`) + depoya `addDiscreteEntity` ile eklenen varlıklar (CAPTRANS tohum eğrileri / noktaları).
+    `addPoint` + `fragment` (periyodik eşlerin eksik köşeleri) OCCT genel birleştirmesiyle (`BRepAlgoAPI_BuilderAlgo`):
+    görüntüsü tek olan varlık numarasını korur.
+  - Store: `mm_store.hpp`, model başına.
+  - Mesher: `HybridMesher` sıkı kipte: eğri, yüz, periyodik kopya ve tet MiMesh'te; arka uç yok. MiMesh'in ağlayamadığı
+    varlık `MiMesh: ... ağ üretilemedi (...); mesher mimesh Gmsh'e düşmez` hatasıyla durur.
+- polyMesher Gmsh'i çekirdek seçildikten sonra başlatır (`kernelStart`): `mesher mimesh` koşusunda `gmsh::initialize` hiç
+  çağrılmaz, kaçak bir Gmsh çağrısı hemen "Gmsh has not been initialized" hatası verir. Günlük:
+  `[MESHER] cekirdek: mimesh (Gmsh kullanilmiyor)`. `--tessellate` / `--list` ortam değişkeni `PM_MESHER=mimesh` ile
+  aynı çekirdeği kullanır (GUI seçiciye göre ayarlar).
+- Eski karma yol yalnız geliştirme içindir: `MIMESH_HIBRIT=1` (OCCT sorguları + Gmsh deposu; `MIMESH_DEPO_DENETIM=1` depo
+  denetimi, `MIMESH_TET` vb.). `mimeshTet` cfg anahtarı yalnız bu kipte etkilidir; Gmsh'siz çekirdekte tet her zaman MiMesh.
+- GUI: "Ağ üretici" tek açılır seçici, varsayılan MiMesh; ayrı "tet de MiMesh" kutusu kalktı. Gmsh'e özgü "Tet algoritması"
+  ve "Tet iş parçacığı" MiMesh seçiliyken kapalı ve cfg'ye yazılmaz.
+- Tet sınır kurtarma, son çare: kenar boyunca, en yakın başka girdi noktasından daha yakın bir sıra Steiner noktası, içe dönük
+  yönün çevresinde 15°'lik yelpazede (dışa dönük dahil), anlık kopya üzerinde denenir. enjektor_akis (0.02 mm'lik basamak,
+  kenara 0.044 L uzaklıkta tepe noktalı yassı üçgen) ve swc_rr (aynı düzlemdeki iki yüzün ortak kenarı) artık MiMesh'te.
+
+Sonuç (21 vaka, 2 iş parçacığı): hepsi geçerli ağ, Gmsh hiç başlatılmadan; hücre sayıları karma yolla (OCCT sorguları + Gmsh
+deposu) aynı (screw +2: Gmsh / OCCT sorgu farkı). surfaceSave → surfaceLoad aynı dosyaları yazar.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
 2. Faz 3-4: `Mesher::generate(3)` için özgün tet çekirdeği (`mm_tet_input.hpp` arayüzüyle) ve iyileştirme.
-3. Faz 5: üretimde özgün depo (`mm_store.hpp`) ve Gmsh'siz kurulum seçeneği.
+3. Faz 5: Gmsh'siz kurulum (Gmsh kitaplığı olmadan derleme); Gmsh seçeneği şimdilik duruyor (kişinin kararı 2026-12-09).

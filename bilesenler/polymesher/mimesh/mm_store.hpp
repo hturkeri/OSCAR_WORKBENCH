@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -284,6 +286,100 @@ class Store final : public kern::MeshStore
         discrete_.erase({dim, tag}), ents_.erase({dim, tag}), per_.erase({dim, tag});
     }
     void markDiscrete(int dim, int tag) { discrete_.insert({dim, tag}), ents_[{dim, tag}]; }
+    bool isDiscrete(int dim, int tag) const { return discrete_.count({dim, tag}) != 0; }
+    std::vector<std::pair<int, int>> discreteEntities(int dim) const
+    {
+        std::vector<std::pair<int, int>> r;
+        for (auto& d : discrete_)
+            if (dim < 0 || d.first == dim) r.push_back(d);
+        return r;
+    }
+
+    // ---- snapshot (Gmsh-free 'mesher mimesh': surfaceSave / surfaceLoad write and read the store itself). Binary,
+    // machine-local (the reuse file is only read back by the same program on the same machine)
+    std::string dump() const
+    {
+        std::string b;
+        auto put = [&b](const void* p, std::size_t n) { b.append(static_cast<const char*>(p), n); };
+        auto putU = [&](std::uint64_t v) { put(&v, 8); };
+        auto putI = [&](std::int64_t v) { put(&v, 8); };
+        auto putS = [&](const std::vector<std::size_t>& v) {
+            putU(v.size());
+            for (std::size_t x : v) putU(x);
+        };
+        auto putD = [&](const std::vector<double>& v) {
+            putU(v.size());
+            if (!v.empty()) put(v.data(), 8 * v.size());
+        };
+        b = "MIMESHDEPO1";
+        putU(maxNode_), putU(maxElem_);
+        putU(discrete_.size());
+        for (auto& [d, t] : discrete_) putI(d), putI(t);
+        putU(ents_.size());
+        for (auto& [k, e] : ents_)
+        {
+            putI(k.first), putI(k.second), putI(e.npar);
+            putS(e.nodes), putD(e.xyz), putD(e.par);
+            putU(e.el.size());
+            for (auto& [type, tc] : e.el) putI(type), putS(tc.first), putS(tc.second);
+        }
+        putU(per_.size());
+        for (auto& [k, p] : per_) putI(k.first), putI(k.second), putI(p.master), putD(p.T);
+        return b;
+    }
+    // merges a snapshot into the store (like merging a mesh file: the entities in it get its mesh)
+    void load(const std::string& b)
+    {
+        std::size_t at = 0;
+        auto need = [&](std::size_t n) {
+            if (at + n > b.size()) throw std::runtime_error("MiMesh depo: kayit kisa / bozuk");
+        };
+        auto get = [&](void* p, std::size_t n) { need(n), std::memcpy(p, b.data() + at, n), at += n; };
+        auto getU = [&] { std::uint64_t v; get(&v, 8); return v; };
+        auto getI = [&] { std::int64_t v; get(&v, 8); return v; };
+        auto getS = [&](std::vector<std::size_t>& v) {
+            const std::uint64_t n = getU();
+            need(8 * n), v.resize(n);
+            for (auto& x : v) x = std::size_t(getU());
+        };
+        auto getD = [&](std::vector<double>& v) {
+            const std::uint64_t n = getU();
+            need(8 * n), v.resize(n);
+            if (n) get(v.data(), 8 * n);
+        };
+        if (b.compare(0, 11, "MIMESHDEPO1") != 0) throw std::runtime_error("MiMesh depo: kayit bicimi taninmadi");
+        at = 11;
+        const std::size_t mn = std::size_t(getU()), me = std::size_t(getU());
+        for (std::uint64_t n = getU(); n; --n)
+        {
+            const int d = int(getI()), t = int(getI());
+            discrete_.insert({d, t});
+        }
+        for (std::uint64_t n = getU(); n; --n)
+        {
+            const std::pair<int, int> k{int(getI()), int(getI())};
+            clearMesh({k});
+            Ent& e = ents_[k];
+            e.npar = int(getI());
+            getS(e.nodes), getD(e.xyz), getD(e.par);
+            for (std::size_t i = 0; i < e.nodes.size(); ++i) node_[e.nodes[i]] = {k.first, k.second, i};
+            for (std::uint64_t m = getU(); m; --m)
+            {
+                const int type = int(getI());
+                auto& tc = e.el[type];
+                getS(tc.first), getS(tc.second);
+            }
+        }
+        for (std::uint64_t n = getU(); n; --n)
+        {
+            const std::pair<int, int> k{int(getI()), int(getI())};
+            Per p;
+            p.master = int(getI());
+            getD(p.T);
+            per_[k] = p, perNodes_.erase(k);
+        }
+        maxNode_ = std::max(maxNode_, mn), maxElem_ = std::max(maxElem_, me);
+    }
     void setMaxTags(std::size_t n, std::size_t e) { maxNode_ = n, maxElem_ = e; }
 
   private:

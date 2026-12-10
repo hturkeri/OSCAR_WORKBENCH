@@ -170,6 +170,7 @@ static KeyList surfaceFingerprint(const Config& c, const std::string& geoSha, co
     k.push_back({"bicim", "polyMesher.yuzey/2"}); // 2: with the pass-1 record
     k.push_back({"program.sha256", exeSha.empty() ? "okunamadi" : exeSha});
     k.push_back({"program.gmsh", ver});
+    if (c.mesher != "gmsh") k.push_back({"mesher", c.mesher}); // gmsh (default): the fingerprint of earlier files stays valid
     k.push_back({"geometry.sha256", geoSha.empty() ? "okunamadi" : geoSha});
     k.push_back({"scale", fpNum(c.scale)});
     k.push_back({"minSize", fpNum(c.minSize)});

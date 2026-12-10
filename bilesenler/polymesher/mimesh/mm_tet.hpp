@@ -2000,8 +2000,15 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 // polygon around a crossing edge without a separating triangulation is followed by another one)
                 static const double cand[][2] = {{0.5, 0.25}, {0.5, 0.12}, {0.5, 0.45}, {0.33, 0.2}, {0.67, 0.2}, {0.5, 0.06}, {0.25, 0.1}, {0.75, 0.1},
                                                  {0.5, 0.03}, {0.5, 0.015}, {0.4, 0.04}, {0.6, 0.04}, {0.5, 0.008}, {0.3, 0.02}, {0.7, 0.02}};
+                // a point closer than 0.06 L to the surface stays (pinned) and makes a sliver of a dual cell next to the
+                // wall (swc_rr, enjektor_akis: invalid cells); the strategies below place better ones
+                static const double candMin = [] {
+                    const char* e = std::getenv("MIMESH_TET_ADAY_MIN");
+                    return e ? std::atof(e) : 0.06;
+                }();
                 for (auto& [along, frac] : cand)
                 {
+                    if (frac < candMin) continue;
                     const double x = A[0] + (B[0] - A[0]) * along + d[0] / dl * frac * L, y = A[1] + (B[1] - A[1]) * along + d[1] / dl * frac * L,
                                  z = A[2] + (B[2] - A[2]) * along + d[2] / dl * frac * L;
                     if (dt.addSteiner(x, y, z) < 0 && (pass < 2 || dt.splitSteiner(x, y, z) < 0)) continue;
@@ -2078,6 +2085,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
             if (it == inward.end()) continue;
             const auto& tris = edgeTris[k2(a, b)];
             static const int strat[][2] = {{0, 17}, {18, 17}, {0, 36}};
+            bool done = false;
             for (auto& [from, count] : strat)
             {
                 Delaunay3 save = dt;
@@ -2085,8 +2093,60 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 bool ok = ringEdge(a, b, it->second, from, count);
                 for (std::size_t t : tris)
                     ok = ok && (tryFace(t) || pokeFace(t, from == 18 ? -1.0 : 1.0));
-                if (ok) break;
+                if (ok) { done = true; break; }
                 dt = std::move(save), r = rs;
+            }
+            // a flat triangle on the edge or another surface close to it (a narrow face, a small step): one point beside
+            // the edge is not enough. A row of points along the whole edge, closer to it than the nearest other input
+            // point, in a fan of directions around the inward one
+            if (!done)
+            {
+                const double *A = &in.xyz[std::size_t(3 * a)], *B = &in.xyz[std::size_t(3 * b)];
+                double ab[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]};
+                const double L2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], L = std::sqrt(L2);
+                double gap = L; // nearest other input point to the segment
+                for (std::size_t p = 0; p < in.numPoints(); ++p)
+                {
+                    if (int(p) == a || int(p) == b) continue;
+                    const double* P = &in.xyz[3 * p];
+                    double tt = ((P[0] - A[0]) * ab[0] + (P[1] - A[1]) * ab[1] + (P[2] - A[2]) * ab[2]) / L2;
+                    tt = std::max(0.0, std::min(1.0, tt));
+                    double d2 = 0;
+                    for (int q = 0; q < 3; ++q) d2 += (A[q] + tt * ab[q] - P[q]) * (A[q] + tt * ab[q] - P[q]);
+                    gap = std::min(gap, std::sqrt(d2));
+                }
+                double t[3] = {ab[0] / L, ab[1] / L, ab[2] / L}, n[3] = {it->second[0], it->second[1], it->second[2]};
+                const double tn = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+                for (int q = 0; q < 3; ++q) n[q] -= tn * t[q];
+                const double nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (nl > 1e-12 && gap > 0)
+                {
+                    for (double& q : n) q /= nl;
+                    const double w[3] = {t[1] * n[2] - t[2] * n[1], t[2] * n[0] - t[0] * n[2], t[0] * n[1] - t[1] * n[0]};
+                    for (double off : {0.4, 0.2, 0.6, 0.1})
+                        for (int an : {12, 9, -9, 0, 3, -3, 6, -6, 1, -1, 2, -2, 4, -4, 5, -5}) // 15-degree steps; outward (12) first: points outside are dropped with the outside tets
+                            for (double spacing : {1.0, 0.5, 2.0})
+                            {
+                                if (done) break;
+                                const int k = std::max(2, std::min(256, int(std::ceil(L / (spacing * gap)))));
+                                const double c = std::cos(an * 0.2617993877991494), sn = std::sin(an * 0.2617993877991494);
+                                Delaunay3 save = dt;
+                                const ConformityReport rs = r;
+                                for (int i = 0; i < k; ++i)
+                                {
+                                    const double al = (i + 0.5) / k;
+                                    double x[3];
+                                    for (int q = 0; q < 3; ++q) x[q] = A[q] + al * ab[q] + off * gap * (c * n[q] + sn * w[q]);
+                                    if (dt.addSteiner(x[0], x[1], x[2]) >= 0 || dt.splitSteiner(x[0], x[1], x[2]) >= 0) ++r.steiner;
+                                }
+                                bool ok = dt.hasEdge(a, b) || dt.recoverEdge(a, b) == Delaunay3::Rec::Recovered;
+                                if (ok) dt.protectEdge(a, b), ++r.edgeRec;
+                                for (std::size_t tr : tris)
+                                    ok = ok && (tryFace(tr) || pokeFace(tr, 1.0));
+                                if (ok) { done = true; break; }
+                                dt = std::move(save), r = rs;
+                            }
+                }
             }
         }
         // triangles whose three edges exist but which the flips cannot make a face

@@ -85,12 +85,14 @@ jobs:
           "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" sektor.cfg | tee sektor.log | grep -E '^RESULT|non-orthogonality max'
           grep -q '^RESULT: mesh valid' sektor.log
 
-      # MiMesh kapisi: her vaka 'mesher gmsh' ve 'mesher mimesh' ile; MiMesh yolu gecerli ag vermeli, yuz aglamali ve
-      # onarim oncesi sinir alti hucre sayisi Gmsh yolundakinden fazla olmamali (periyodik sektor, BL'li / BL'siz kabul
-      # vakalari, dar serit cad_dikis*, 10 derece kama keskin_kama*). Kosulari artifact olarak saklanmaz, gunluk basilir.
-      - name: MiMesh kapisi (mesher mimesh vs gmsh, onarim oncesi sayaclar)
+      # MiMesh kapisi OCCT'li derlemeyle 'mimesh-geom' isinde kosar: 'mesher mimesh' Gmsh'siz cekirdektir ve yalniz
+      # PM_OCCT derlemesinde vardir (bu derlemede acik hatayla durur)
+      - name: mesher mimesh OCCT'siz derlemede acik hata
         working-directory: bilesenler/polymesher
-        run: bash tests/mimesh_kapi.sh "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" /tmp/mimesh_kapi
+        run: |
+          d=/tmp/mimesh_occtsiz; mkdir -p "$d"; cp run/accept/boru.cfg run/accept/boru.step "$d/"; echo "mesher mimesh" >> "$d/boru.cfg"
+          (cd "$d" && ! "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" boru.cfg > pm.log 2>&1)
+          grep -q 'MiMesh OCCT geometri cekirdegiyle derlenmeli' "$d/pm.log"
 
       - name: Python testleri
         working-directory: bilesenler/polymesher
@@ -153,11 +155,13 @@ jobs:
           cd "$GITHUB_WORKSPACE/bilesenler/polymesher"
           bash mimesh/derle_polymesher_occt.sh /tmp/gmsh/gmsh-4.15.2.data/data /tmp/polyMesher_occt
 
-      - name: MiMesh kapisi (OCCT geometri)
+      # MiMesh kapisi: her vaka 'mesher gmsh' ve 'mesher mimesh' (Gmsh'siz cekirdek) ile; MiMesh yolu gecerli ag vermeli,
+      # yuz ve tet aglamali, onarim oncesi sinir alti hucre sayisi Gmsh yolundakinden fazla olmamali; depo denetimi ve
+      # surfaceSave / surfaceLoad dahil (tests/mimesh_kapi.sh)
+      - name: MiMesh kapisi (Gmsh'siz cekirdek)
         working-directory: bilesenler/polymesher
         run: |
           bash tests/mimesh_kapi.sh /tmp/polyMesher_occt /tmp/mimesh_kapi_occt
-          n=$(grep -l '^\[MIMESH\] geometri: OCCT (' /tmp/mimesh_kapi_occt/*/mimesh/pm.log | wc -l)
-          echo "OCCT geometrisiyle kosan vaka: $n"
-          [ "$n" -ge 8 ] || { echo "::error::OCCT geometri cekirdegi devrede degil"; exit 1; }
-          ! grep -h 'OCCT modeli Gmsh ile es degil' /tmp/mimesh_kapi_occt/*/mimesh/pm.log || { echo "::error::OCCT ile Gmsh modeli ayristi"; exit 1; }
+          n=$(grep -l "^\[MESHER\] cekirdek: mimesh (Gmsh kullanilmiyor)" /tmp/mimesh_kapi_occt/*/mimesh/pm.log | wc -l)
+          echo "Gmsh'siz kosan vaka: $n"
+          [ "$n" -ge 8 ] || { echo "::error::Gmsh'siz MiMesh cekirdegi devrede degil"; exit 1; }

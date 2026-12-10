@@ -8,14 +8,17 @@
 // boyut icin TopExp::MapShapes sirasiyla 1'den numaralanir; bir kenara ait olmayan serbest kose numaralanmaz. Boylece
 // polyMesher'in --list ciktisindaki yuz numaralari (cfg'lerin patch tanimlari) Gmsh secenegindekilerle aynidir.
 //
-// Faz 1 kapsami disinda (acik hatayla durur): addPoint / fragment (periyodik koselerin islenmesi, Faz 5) ve IGES.
+// addPoint + fragment: OCCT genel birlestirme (periyodik eslerin eksik koseleri). IGES yok (acik hatayla durur).
 // setVisibility yalniz Gmsh'in ag yazimini etkiler, burada bir sey yapmaz.
 #pragma once
 #include <Precision.hxx>
 #include <memory>
 #include "../pm_kernel.hpp"
 
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <TopTools_ListIteratorOfListOfShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepTools.hxx>
 #include <ShapeAnalysis.hxx>
@@ -145,15 +148,81 @@ class OccGeom final : public kern::Geom
         x = c.X(), y = c.Y(), z = c.Z();
     }
 
-    // ---- Faz 1 disinda
-    int addPoint(const double, const double, const double, const double, const int) override
+    // ---- imprinting points (polyMesher: the missing CAD vertices of periodic face pairs, then fragment(volumes, points))
+    int addPoint(const double x, const double y, const double z, const double, const int tag) override
     {
-        throw std::runtime_error("MiMesh: addPoint henuz yok (periyodik kose isleme, Faz 5)");
+        if (tag > 0) throw std::runtime_error("MiMesh: addPoint verilen numarayla desteklenmiyor");
+        return add(0, BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, z)).Vertex());
     }
-    void fragment(const kern::vectorpair&, const kern::vectorpair&, kern::vectorpair&, std::vector<kern::vectorpair>&, const int, const bool, const bool) override
+    // General fuse of the objects and tools (OCCT Boolean "builder" algorithm). Numbering: an entity whose image is one
+    // shape keeps its tag (polyMesher requires the faces and volumes to keep theirs); a split entity's first image keeps
+    // the tag, the others and every new shape get new tags; tool points become the vertices they merged into.
+    void fragment(const kern::vectorpair& objectDimTags, const kern::vectorpair& toolDimTags, kern::vectorpair& outDimTags, std::vector<kern::vectorpair>& outDimTagsMap,
+                  const int tag, const bool removeObject, const bool removeTool) override
     {
-        throw std::runtime_error("MiMesh: fragment henuz yok (periyodik kose isleme, Faz 5)");
+        if (tag > 0 || !removeObject || !removeTool) throw std::runtime_error("MiMesh: fragment yalniz varsayilan secenekle (tag -1, nesne ve arac silinir)");
+        BRepAlgoAPI_BuilderAlgo b;
+        TopTools_ListOfShape args;
+        for (auto* v : {&objectDimTags, &toolDimTags})
+            for (auto& [d, t] : *v) args.Append(shape(d, std::abs(t)));
+        b.SetArguments(args);
+        b.SetRunParallel(false);
+        b.Build();
+        if (!b.IsDone() || b.HasErrors()) throw std::runtime_error("MiMesh: fragment (OCCT genel birlestirme) basarisiz");
+        const TopoDS_Shape R = b.Shape();
+        TopTools_IndexedMapOfShape inR[4];
+        for (int d = 0; d <= 3; ++d) TopExp::MapShapes(R, type(d), inR[d]);
+        // images of the old entities, highest dimension first
+        std::map<std::pair<int, int>, std::vector<int>> img; // old (dim, tag) -> tags of its images
+        for (int d = 3; d >= 0; --d)
+        {
+            const std::size_t n = ent_[d].size();
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                if (!alive_[d][i]) continue;
+                const TopoDS_Shape old = ent_[d][i];
+                if (inR[d].Contains(old)) { img[{d, int(i) + 1}] = {int(i) + 1}; continue; } // untouched
+                const TopTools_ListOfShape& L = b.Modified(old);
+                std::vector<int> mine;
+                bool first = true;
+                for (TopTools_ListIteratorOfListOfShape it(L); it.More(); it.Next())
+                {
+                    const TopoDS_Shape& s = it.Value();
+                    if (s.ShapeType() != type(d) || !inR[d].Contains(s)) continue;
+                    if (int t0 = tagOf(d, s); t0 && t0 != int(i) + 1) { mine.push_back(t0); continue; } // already an image of another
+                    if (first)
+                    {
+                        ent_[d][i] = s, bind(d, s, int(i) + 1);
+                        mine.push_back(int(i) + 1), first = false;
+                    }
+                    else mine.push_back(add(d, s));
+                }
+                if (first) alive_[d][i] = 0; // deleted, or only merged into shapes of other entities
+                img[{d, int(i) + 1}] = mine;
+            }
+        }
+        // shapes of the result that no entity holds yet (new vertices, edge pieces)
+        for (int d = 3; d >= 0; --d)
+            for (int i = 1; i <= inR[d].Extent(); ++i)
+                if (!tagOf(d, inR[d](i))) add(d, inR[d](i));
+        // entities no longer in the result
+        for (int d = 0; d <= 3; ++d)
+            for (std::size_t i = 0; i < ent_[d].size(); ++i)
+                if (alive_[d][i] && !inR[d].Contains(ent_[d][i])) alive_[d][i] = 0;
+        for (auto& c : upCache_) c.valid = false;
+        outDimTags.clear(), outDimTagsMap.clear();
+        for (auto* v : {&objectDimTags, &toolDimTags})
+            for (auto& [d, t] : *v)
+            {
+                kern::vectorpair m;
+                for (int x : img[{d, std::abs(t)}]) m.push_back({d, x}), outDimTags.push_back({d, x});
+                outDimTagsMap.push_back(m);
+            }
+        std::sort(outDimTags.begin(), outDimTags.end());
+        outDimTags.erase(std::unique(outDimTags.begin(), outDimTags.end()), outDimTags.end());
     }
+    // the OCCT shape of an entity (Gmsh-free kernel: display triangulation)
+    const TopoDS_Shape& entityShape(int d, int tag) const { return shape(d, tag); }
 
     // ---- silme
     void removeShapes(const kern::vectorpair& dimTags, const bool recursive) override { remove(dimTags, recursive); }
@@ -564,9 +633,14 @@ class OccGeom final : public kern::Geom
         ent_[d].push_back(s);
         alive_[d].push_back(1);
         int tag = int(ent_[d].size());
-        index_[d].Add(s);
-        indexTag_[d].push_back(tag);
+        bind(d, s, tag);
         return tag;
+    }
+    // shape -> tag (a shape seen before is re-pointed)
+    void bind(int d, const TopoDS_Shape& s, int tag)
+    {
+        if (const int i = index_[d].FindIndex(s)) indexTag_[d][std::size_t(i - 1)] = tag;
+        else index_[d].Add(s), indexTag_[d].push_back(tag);
     }
 
     const TopoDS_Shape& shape(int d, int tag) const

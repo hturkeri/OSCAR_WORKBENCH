@@ -210,6 +210,31 @@ int main()
         s.getPeriodicNodes(2, 1, m, a, b, A);
         check("periyodik olmayan varlik: kendisi, bos", m == 1 && a.empty() && A.empty());
     }
+    // snapshot (Gmsh-free surfaceSave / surfaceLoad): dump into a fresh store gives the same answers
+    {
+        FakeGeom g2;
+        mimesh::Store s2(g2);
+        s2.load(s.dump());
+        std::vector<std::size_t> t1, t2;
+        std::vector<double> x1, x2, p1, p2;
+        s.getNodes(t1, x1, p1, 2, 1, true, true), s2.getNodes(t2, x2, p2, 2, 1, true, true);
+        check("kayit: ayni dugumler, koordinatlar, parametreler", t1 == t2 && x1 == x2 && p1 == p2);
+        std::vector<int> y1, y2;
+        std::vector<std::vector<std::size_t>> e1, e2, n1, n2;
+        s.getElements(y1, e1, n1), s2.getElements(y2, e2, n2);
+        check("kayit: ayni elemanlar", y1 == y2 && e1 == e2 && n1 == n2);
+        std::size_t a1, a2, b1, b2;
+        s.getMaxNodeTag(a1), s2.getMaxNodeTag(a2), s.getMaxElementTag(b1), s2.getMaxElementTag(b2);
+        check("kayit: en buyuk numaralar", a1 == a2 && b1 == b2);
+        int m1, m2;
+        std::vector<std::size_t> q1, q2, r1, r2;
+        std::vector<double> T1, T2;
+        s.getPeriodicNodes(2, 2, m1, q1, r1, T1), s2.getPeriodicNodes(2, 2, m2, q2, r2, T2);
+        check("kayit: periyodik esler", m1 == m2 && q1 == q2 && r1 == r2 && T1 == T2);
+        bool threw = false;
+        try { s2.load("bozuk"); } catch (const std::exception&) { threw = true; }
+        check("kayit: taninmayan bicim hata verir", threw);
+    }
     std::printf("mimesh_store: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
 }

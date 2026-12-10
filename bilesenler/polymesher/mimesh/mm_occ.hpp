@@ -11,4 +11,15 @@ struct OccGeomHandle
     ModelListener* listener = nullptr; // register with HybridSession::listen
 };
 OccGeomHandle makeOccGeom(kern::Session& session, kern::Geom& gmshGeom);
+// the Gmsh-free kernel of 'mesher mimesh' (mm_pure.hpp): all four interfaces, no Gmsh call
+struct PureKernelHandle
+{
+    kern::Session* s = nullptr;
+    kern::Geom* g = nullptr;
+    kern::MeshStore* m = nullptr;
+    kern::Mesher* h = nullptr;
+};
+PureKernelHandle makePureKernel();
+// marker of a build with the Gmsh-free kernel (the GUI looks for it in the executable)
+const char* pureKernelMarker();
 }} // namespace pm::mimesh

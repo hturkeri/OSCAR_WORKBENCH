@@ -27,7 +27,8 @@ struct ParallelGeomSource
 class HybridMesher final : public kern::Mesher
 {
   public:
-    HybridMesher(kern::Session& s, kern::Geom& g, kern::MeshStore& m, kern::Mesher& back) : s_(s), g_(g), m_(m), back_(back) {}
+    // strict: the Gmsh-free kernel (mm_pure.hpp): there is no back end, an entity MiMesh cannot mesh is an error
+    HybridMesher(kern::Session& s, kern::Geom& g, kern::MeshStore& m, kern::Mesher& back, bool strict = false) : s_(s), g_(g), m_(m), back_(back), strict_(strict) {}
 
     // ---- model life cycle (HybridSession calls these before forwarding to the back end). The constraints and fields
     // belong to a model, like in the back end: a new model starts empty, switching models keeps each one's state, and a
@@ -131,6 +132,7 @@ class HybridMesher final : public kern::Mesher
     kern::Geom& g_;
     kern::MeshStore& m_;
     kern::Mesher& back_;
+    const bool strict_;
     std::function<double(int, int, double, double, double, double)> callback_; // global, like the back end's
     struct ModelState
     {
@@ -233,9 +235,12 @@ class HybridMesher final : public kern::Mesher
         return false;
     }
 
-    // the back end meshes the empty entities of dimension <= dim (Mesh.MeshOnlyEmpty = 1 for that call)
-    void backFill(int dim)
+    // the back end meshes the empty entities of dimension <= dim (Mesh.MeshOnlyEmpty = 1 for that call); strict: error
+    void backFill(int dim, const std::string& why = "")
     {
+        if (strict_)
+            throw std::runtime_error("MiMesh: " + std::to_string(dim) + "B ag uretilemedi" + (why.empty() ? std::string() : " (" + why + ")") +
+                                     "; mesher mimesh Gmsh'e dusmez");
         const double old = opt("Mesh.MeshOnlyEmpty", 0);
         s_.setOptionNumber("Mesh.MeshOnlyEmpty", 1);
         try
@@ -551,7 +556,7 @@ class HybridMesher final : public kern::Mesher
         }
         const int nCopy = copyPeriodicCurves(next);
         nC += nCopy;
-        if (nBack) backFill(1);
+        if (nBack) backFill(1, std::to_string(nBack) + " egri: periyodik egri / uc noktasi agsiz");
         if (nC + nBack + nP == 0) return; // nothing was empty (e.g. the call before the tets)
         if (nBand) std::printf("[MIMESH] 1B: %d dar bant yuzunde karsi egri dugumleri hizalandi\n", nBand);
         std::printf("[MIMESH] 1B: %d egri MiMesh%s, %d nokta   %.2fs\n", nC, nBack ? (", " + std::to_string(nBack) + " egri arka uc (periyodik)").c_str() : "", nP,
@@ -742,7 +747,12 @@ class HybridMesher final : public kern::Mesher
             if (copyPeriodicFace(f, next, nTri, reason)) ++nF, ++nCopy;
             else ++nBack, why[reason]++, whyTags[reason] += " " + std::to_string(f);
         }
-        if (nBack) backFill(2);
+        if (nBack)
+        {
+            std::string w;
+            for (auto& [r, n] : why) w += (w.empty() ? "" : "; ") + r + ": yuz" + whyTags[r];
+            backFill(2, w);
+        }
         if (nF + nBack == 0) return;
         std::printf("[MIMESH] 2B: %d yuz MiMesh%s (%zu ucgen)%s   %.2fs\n", nF, nCopy ? (", " + std::to_string(nCopy) + " periyodik kopya").c_str() : "", nTri, nBack ? (", " + std::to_string(nBack) + " yuz arka uc").c_str() : "",
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -787,7 +797,7 @@ class HybridMesher final : public kern::Mesher
             const char* v = std::getenv("MIMESH_TET");
             return v && *v && std::string(v) != "0";
         }();
-        if (!on) return 0;
+        if (!on && !strict_) return 0;
         const auto t0 = std::chrono::steady_clock::now();
         kern::vectorpair vols;
         g_.getEntities(vols, 3);
@@ -887,6 +897,8 @@ class HybridMesher final : public kern::Mesher
             if (!r.odtStop.empty()) odtWhy = r.odtStop;
             M().ours.insert({3, v}), ++nOwn, nTet += r.tets;
         }
+        if (strict_ && nBack)
+            throw std::runtime_error("MiMesh: 3B tet agi uretilemedi (" + std::to_string(nBack) + " hacim: " + why + "); mesher mimesh Gmsh'e dusmez");
         std::printf("[MIMESH] 3B: %d hacim MiMesh (%zu tet, %zu sinir/gomulu + %zu ic nokta (%zu ince tet bolme), cevrel %.3f, ODT %d/%d tur%s%s)%s   %.2fs\n", nOwn, nTet, nIn, nNew, nSplit,
                     nTet ? double(nWell) / double(nTet) : 0.0, nOwn ? odtDone : 0, o.odtRounds, odtWhy.empty() ? "" : ": ", odtWhy.c_str(),
                     nBack ? (", " + std::to_string(nBack) + " hacim arka uc (" + why + ")").c_str() : "",
@@ -897,6 +909,11 @@ class HybridMesher final : public kern::Mesher
     {
         harvestTets();
         ownTets();
+        if (strict_)
+        {
+            if (std::getenv("MIMESH_DUAL_TAHMIN")) reportDual();
+            return;
+        }
         kern::vectorpair hide;
         for (auto& e : M().ours)
             if (hasElements(e.first, e.second)) hide.push_back(e);

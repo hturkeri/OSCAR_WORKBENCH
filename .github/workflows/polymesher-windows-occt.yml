@@ -12,6 +12,8 @@ on:
     paths:
       - "bilesenler/polymesher/mimesh/mm_geom.hpp"
       - "bilesenler/polymesher/mimesh/mm_dualgeom.hpp"
+      - "bilesenler/polymesher/mimesh/mm_pure.hpp"
+      - "bilesenler/polymesher/pm_kernel_select.hpp"
       - "bilesenler/polymesher/mimesh/mm_occ.*"
       - ".github/workflows/polymesher-windows-occt.yml"
 
@@ -90,7 +92,7 @@ jobs:
             echo "mesher mimesh" >> "$d/c.cfg"
             (cd "$d" && PATH="$(dirname "$B"):$PATH" "$B" c.cfg > pm.log 2>&1) || true
             echo "== $v"; grep -E '^\[MIMESH\]|^RESULT' "$d/pm.log"
-            grep -q '^\[MIMESH\] geometri: OCCT (' "$d/pm.log" || { echo "::error::$v: OCCT geometri devrede degil"; fail=1; }
+            grep -q "^\[MESHER\] cekirdek: mimesh (Gmsh kullanilmiyor)" "$d/pm.log" || { echo "::error::$v: Gmsh'siz cekirdek devrede degil"; fail=1; }
             grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::$v: gecerli ag yok"; tail -20 "$d/pm.log"; fail=1; }
           done
           exit $fail

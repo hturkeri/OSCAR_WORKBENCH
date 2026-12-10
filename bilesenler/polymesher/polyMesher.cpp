@@ -10174,6 +10174,11 @@ int main(int argc, char** argv)
     if (argc == 2 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v"))
     {
         std::printf("polyMesher v%s\n", kPolyMesherVersion);
+#ifdef PM_OCCT
+        std::printf("mesher: gmsh | mimesh (Gmsh'siz, %s)\n", pm::mimesh::pureKernelMarker());
+#else
+        std::printf("mesher: gmsh (mimesh icin OCCT'li derleme gerekir)\n");
+#endif
         return 0;
     }
     if (argc < 2 || (std::string(argv[1]) == "--list" && argc < 3))
@@ -10188,9 +10193,26 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IOLBF, 0); // line-buffered: live progress for the GUI
 #endif
     std::set_terminate(pmTerminate);
-    pm::kern::session().initialize();
-    pm::kern::session().setOptionNumber("General.Terminal", 1);
-    pm::kern::session().setOptionNumber("General.Verbosity", 2);
+    // the kernel starts once it is chosen (cfg 'mesher'; --tessellate / --list: environment PM_MESHER): with 'mesher
+    // mimesh' Gmsh is never initialized, so no stage can use it
+    bool kernelUp = false;
+    auto kernelStart = [&kernelUp] {
+        if (kernelUp) return;
+        pm::kern::session().initialize();
+        pm::kern::session().setOptionNumber("General.Terminal", 1);
+        pm::kern::session().setOptionNumber("General.Verbosity", 2);
+        kernelUp = true;
+    };
+    auto kernelStop = [&kernelUp] {
+        if (kernelUp) pm::kern::session().finalize();
+        kernelUp = false;
+    };
+    if (std::string(argv[1]) == "--tessellate" || std::string(argv[1]) == "--list")
+        if (const char* e = std::getenv("PM_MESHER"); e && *e)
+        {
+            std::string why;
+            if (!pm::kern::select(e, why)) { std::cerr << "error: " << why << '\n'; return 2; }
+        }
     int rc = 0;
     for (bool jtAgain = true; jtAgain;) // one pass unless layerJunctionThinning asks for another (JtRestart)
     {
@@ -10203,21 +10225,25 @@ int main(int argc, char** argv)
     {
         if (std::string(argv[1]) == "--tessellate" && argc >= 4)
         {
+            kernelStart();
             tessellate(argv[2], argv[3], argc >= 5 ? argv[4] : "");
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         if (std::string(argv[1]) == "--list")
         {
+            kernelStart();
             listGeometry(argv[2]);
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         Config cfg = readConfig(argv[1]);
         {
             std::string why;
             if (!pm::kern::select(cfg.mesher, why)) throw std::runtime_error(why);
-            std::printf("[MESHER] cekirdek: %s\n", pm::kern::name().c_str());
+            kernelStart();
+            std::printf("[MESHER] cekirdek: %s%s\n", pm::kern::name().c_str(),
+                        pm::kern::name() == "mimesh" && !std::getenv("MIMESH_HIBRIT") ? " (Gmsh kullanilmiyor)" : "");
         }
         g_threads = cfg.threads;
         requestHighQos();
@@ -11273,7 +11299,7 @@ int main(int argc, char** argv)
             std::printf("  surface mesh: %zu triangles, written to %s\n", nTris, cfg.surfaceOnly.c_str());
             stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
             std::printf("RESULT: surface mesh generated  (%.1fs)\n", elapsed());
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
@@ -11620,7 +11646,7 @@ int main(int argc, char** argv)
         {
             std::printf("RESULT: stopped after REGIONS (PM_STOP_REGIONS)  (%.1fs)\n", elapsed());
             std::fflush(stdout);
-            pm::kern::session().finalize();
+            kernelStop();
             std::_Exit(0);
         }
 
@@ -14576,10 +14602,8 @@ int main(int argc, char** argv)
         // that the surface stage repeats the first pass exactly
         jtAgain = true;
         std::fflush(stdout);
-        pm::kern::session().finalize();
-        pm::kern::session().initialize();
-        pm::kern::session().setOptionNumber("General.Terminal", 1);
-        pm::kern::session().setOptionNumber("General.Verbosity", 2);
+        kernelStop();
+        kernelStart();
     }
     catch (const std::exception& e)
     {
@@ -14608,6 +14632,6 @@ int main(int argc, char** argv)
     }
     } // layerJunctionThinning passes
     pmpc::save(); // (v33.5) persistent projection cache (only with a file and new entries)
-    pm::kern::session().finalize();
+    kernelStop();
     return rc;
 }
