@@ -304,7 +304,8 @@
 //                        The limit applies to the finished cells measured as the cube root of the cell volume; the
 //                        final report prints the largest cell and warns if it is above the limit
 //   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 4.15) | mimesh
-//                        (in-house kernel MiMesh, built in phases; not usable yet, see pm_kernel_select.hpp)
+//                        (in-house kernel MiMesh, built in phases: curve and surface meshes by MiMesh, CAD, tets
+//                        and periodic / pole faces still by Gmsh; see pm_kernel_select.hpp, docs/mimesh.md)
 //   tetAlgorithm hxt     hxt (default): Gmsh HXT (Mesh.Algorithm3D 10), about 4x faster than delaunay, slightly
 //                        coarser interior; delaunay: Gmsh Delaunay (Mesh.Algorithm3D 1)
 //   tetThreads 1         Gmsh threads for the tet meshing (0 = all cores).  Default 1: HXT with more than one
@@ -1614,6 +1615,19 @@ static Config readConfig(const std::string& file)
             s >> v;
             if (v != "gmsh" && v != "mimesh") throw std::runtime_error(file + ":" + std::to_string(ln) + ": mesher gmsh | mimesh");
             c.mesher = v;
+        }
+        else if (key == "mimeshTet")
+        {
+            // MiMesh also meshes the tets of the core (same switch as the environment variable MIMESH_TET, which the
+            // MiMesh layer reads; set here so the GUI and hand-written cfg files need no environment)
+            std::string v;
+            s >> v;
+            if (v != "on" && v != "off") throw std::runtime_error(file + ":" + std::to_string(ln) + ": mimeshTet on | off");
+#ifdef _WIN32
+            _putenv_s("MIMESH_TET", v == "on" ? "1" : "0");
+#else
+            setenv("MIMESH_TET", v == "on" ? "1" : "0", 1);
+#endif
         }
         else if (key == "tetAlgorithm")
         {
@@ -10151,12 +10165,20 @@ static const char* const kPolyMesherVersion = "33.6";
 
 int main(int argc, char** argv)
 {
+    // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
+    pm::mimesh::par::init(&argc, &argv);
+    std::atexit([] { pm::mimesh::par::finalize(); });
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     auto elapsed = [&] { return std::chrono::duration<double>(clk::now() - t0).count(); };
     if (argc == 2 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v"))
     {
         std::printf("polyMesher v%s\n", kPolyMesherVersion);
+#ifdef PM_OCCT
+        std::printf("mesher: gmsh | mimesh (Gmsh'siz, %s)\n", pm::mimesh::pureKernelMarker());
+#else
+        std::printf("mesher: gmsh (mimesh icin OCCT'li derleme gerekir)\n");
+#endif
         return 0;
     }
     if (argc < 2 || (std::string(argv[1]) == "--list" && argc < 3))
@@ -10171,9 +10193,26 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IOLBF, 0); // line-buffered: live progress for the GUI
 #endif
     std::set_terminate(pmTerminate);
-    pm::kern::session().initialize();
-    pm::kern::session().setOptionNumber("General.Terminal", 1);
-    pm::kern::session().setOptionNumber("General.Verbosity", 2);
+    // the kernel starts once it is chosen (cfg 'mesher'; --tessellate / --list: environment PM_MESHER): with 'mesher
+    // mimesh' Gmsh is never initialized, so no stage can use it
+    bool kernelUp = false;
+    auto kernelStart = [&kernelUp] {
+        if (kernelUp) return;
+        pm::kern::session().initialize();
+        pm::kern::session().setOptionNumber("General.Terminal", 1);
+        pm::kern::session().setOptionNumber("General.Verbosity", 2);
+        kernelUp = true;
+    };
+    auto kernelStop = [&kernelUp] {
+        if (kernelUp) pm::kern::session().finalize();
+        kernelUp = false;
+    };
+    if (std::string(argv[1]) == "--tessellate" || std::string(argv[1]) == "--list")
+        if (const char* e = std::getenv("PM_MESHER"); e && *e)
+        {
+            std::string why;
+            if (!pm::kern::select(e, why)) { std::cerr << "error: " << why << '\n'; return 2; }
+        }
     int rc = 0;
     for (bool jtAgain = true; jtAgain;) // one pass unless layerJunctionThinning asks for another (JtRestart)
     {
@@ -10186,21 +10225,25 @@ int main(int argc, char** argv)
     {
         if (std::string(argv[1]) == "--tessellate" && argc >= 4)
         {
+            kernelStart();
             tessellate(argv[2], argv[3], argc >= 5 ? argv[4] : "");
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         if (std::string(argv[1]) == "--list")
         {
+            kernelStart();
             listGeometry(argv[2]);
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         Config cfg = readConfig(argv[1]);
         {
             std::string why;
             if (!pm::kern::select(cfg.mesher, why)) throw std::runtime_error(why);
-            std::printf("[MESHER] cekirdek: %s\n", pm::kern::name().c_str());
+            kernelStart();
+            std::printf("[MESHER] cekirdek: %s%s\n", pm::kern::name().c_str(),
+                        pm::kern::name() == "mimesh" && !std::getenv("MIMESH_HIBRIT") ? " (Gmsh kullanilmiyor)" : "");
         }
         g_threads = cfg.threads;
         requestHighQos();
@@ -10296,9 +10339,14 @@ int main(int argc, char** argv)
 #ifdef _OPENMP
             if (used == 0) used = omp_get_max_threads();
 #endif
-            if (used > 0) std::printf("    Gmsh threads: %d%s for tet meshing", used, cfg.tetThreads == 0 ? " (all available)" : "");
-            else std::printf("    Gmsh threads: all available for tet meshing");
-            std::printf(", %d for curve / surface meshing\n", cfg.surfaceThreads);
+            if (pm::kern::name() == "mimesh") // MiMesh: the 'threads' setting (OpenMP) for every stage; tetThreads is Gmsh's
+                std::printf("    MiMesh threads: %d (threads) for curve / surface / tet meshing\n", pm::mimesh::par::threads());
+            else
+            {
+                if (used > 0) std::printf("    Gmsh threads: %d%s for tet meshing", used, cfg.tetThreads == 0 ? " (all available)" : "");
+                else std::printf("    Gmsh threads: all available for tet meshing");
+                std::printf(", %d for curve / surface meshing\n", cfg.surfaceThreads);
+            }
         }
 
         // ------------------------------------------------------------ 1. CAD
@@ -10962,6 +11010,8 @@ int main(int argc, char** argv)
                         // intermediate request: stays >= minSize also with boiBelowMinSize (the BOI cap and the local
                         // floor are applied by the size callback; see SizeFloor)
                         faceH[f.tag] = std::max(cfg.minSize, std::min(cfg.maxSize, h));
+                        if (std::getenv("PM_YUZ_BOYUT_DEBUG"))
+                            std::printf("[YUZBOYUT] yuz=%d ic_dugum=%zu p25=%.4g\n", f.tag, hs.size(), h);
                     }
                     for (auto& [name, size] : cfg.faceSizes)
                         for (auto* f : patchFaces(name)) faceH[f->tag] = std::max(cfg.minSize, std::min(faceH[f->tag], size));
@@ -11254,7 +11304,7 @@ int main(int argc, char** argv)
             std::printf("  surface mesh: %zu triangles, written to %s\n", nTris, cfg.surfaceOnly.c_str());
             stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
             std::printf("RESULT: surface mesh generated  (%.1fs)\n", elapsed());
-            pm::kern::session().finalize();
+            kernelStop();
             return 0;
         }
         stages.end("SURFACE", reuse.requested ? std::string("yeniden_kullanim=") + (pass2Loaded ? "evet" : "hayir") : std::string());
@@ -11601,7 +11651,7 @@ int main(int argc, char** argv)
         {
             std::printf("RESULT: stopped after REGIONS (PM_STOP_REGIONS)  (%.1fs)\n", elapsed());
             std::fflush(stdout);
-            pm::kern::session().finalize();
+            kernelStop();
             std::_Exit(0);
         }
 
@@ -12212,7 +12262,7 @@ int main(int argc, char** argv)
         if (nSurfCbAfterSkip > 0) // the pass-1 results the surface callbacks read are not in the pass-1 record
             std::printf("WARNING: surfaceLoad: the surface size callback was called %lld times after pass 1 was replaced by the saved record; "
                         "these sizes may differ from a run without surfaceLoad\n", (long long)nSurfCbAfterSkip);
-        stages.end("TET", std::string("algoritma=") + (cfg.tetHxt ? "gmsh-hxt" : "gmsh-delaunay"));
+        stages.end("TET", std::string("algoritma=") + (pm::kern::name() == "mimesh" ? "mimesh" : cfg.tetHxt ? "gmsh-hxt" : "gmsh-delaunay"));
         // Refinement by the size field and the tet optimisation run inside Gmsh's generate(3) (Mesh.Optimize); this
         // stage extracts the result and verifies it: boundary conformity, inverted / zero-volume / sliver tets, quality.
         stages.begin("TETREFINE");
@@ -12431,7 +12481,7 @@ int main(int argc, char** argv)
             writeTetVtk(tm, vf);
             std::printf("    kept the %s tet mesh for inspection: %s\n", B.active ? "core" : "intermediate", vf.c_str());
         }
-        stages.end("TETREFINE", "inceltme-ve-iyilestirme=gmsh-generate3-icinde");
+        stages.end("TETREFINE", pm::kern::name() == "mimesh" ? "inceltme-ve-iyilestirme=mimesh-tet-icinde" : "inceltme-ve-iyilestirme=gmsh-generate3-icinde");
         if (std::getenv("PM_STOP_TET")) // diagnostics only: stop after the tet stages (timer report, no output files)
         {
             printTimers(elapsed());
@@ -12439,6 +12489,7 @@ int main(int argc, char** argv)
             std::_Exit(0);
         }
         // --------------------------------------------------- 6. polyhedral dual
+        pm::mimesh::par::releaseWorkers(); // the MPI worker ranks are only needed for the MiMesh surface and volume meshes
         stages.begin("POLY");
         if (B.active) std::printf("[6] polyhedral dual of the core, then BL / core join   %.1fs\n", elapsed());
         else std::printf("[5] polyhedral dual                                  %.1fs\n", elapsed());
@@ -14556,10 +14607,8 @@ int main(int argc, char** argv)
         // that the surface stage repeats the first pass exactly
         jtAgain = true;
         std::fflush(stdout);
-        pm::kern::session().finalize();
-        pm::kern::session().initialize();
-        pm::kern::session().setOptionNumber("General.Terminal", 1);
-        pm::kern::session().setOptionNumber("General.Verbosity", 2);
+        kernelStop();
+        kernelStart();
     }
     catch (const std::exception& e)
     {
@@ -14588,6 +14637,6 @@ int main(int argc, char** argv)
     }
     } // layerJunctionThinning passes
     pmpc::save(); // (v33.5) persistent projection cache (only with a file and new entries)
-    pm::kern::session().finalize();
+    kernelStop();
     return rc;
 }

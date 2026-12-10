@@ -4,6 +4,7 @@
 #include "../mm_geom.hpp"
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 static void arr(const std::vector<double>& v)
@@ -91,16 +92,54 @@ int main(int argc, char** argv)
             int d, t;
             double x, y, z;
             if (!(s >> d >> t >> x >> y >> z)) continue;
-            std::vector<double> cp, par, val, cu, kmax, kmin, dmax, dmin;
+            std::vector<double> cp, par, val, cu, kmax, kmin, dmax, dmin, der, nrm;
             g.getClosestPoint(d, t, {x, y, z}, cp, par);
             g.getValue(d, t, par, val);
             g.getCurvature(d, t, par, cu);
-            if (d == 2) g.getPrincipalCurvatures(t, par, kmax, kmin, dmax, dmin);
+            g.getDerivative(d, t, par, der);
+            if (d == 2) g.getPrincipalCurvatures(t, par, kmax, kmin, dmax, dmin), g.getNormal(t, par, nrm);
             std::printf("%s\n{\"dim\":%d,\"tag\":%d,\"cp\":", first ? "" : ",", d, t);
             arr(cp), std::printf(",\"par\":"), arr(par), std::printf(",\"val\":"), arr(val), std::printf(",\"curv\":"), arr(cu);
+            std::printf(",\"der\":"), arr(der), std::printf(",\"nrm\":"), arr(nrm);
             std::printf(",\"kmax\":"), arr(kmax), std::printf(",\"kmin\":"), arr(kmin), std::printf(",\"dmax\":"), arr(dmax), std::printf(",\"dmin\":"), arr(dmin);
             std::printf("}");
             first = false;
+        }
+        // Faz 2: egri / kose -> yuzey parametreleri (her yuzun her sinir egrisinde 3 nokta, which 0 ve 1; her kosesi)
+        std::printf("],\n\"reparam\":[");
+        first = true;
+        pm::kern::vectorpair faces;
+        g.getEntities(faces, 2);
+        for (auto& [fd, f] : faces)
+        {
+            pm::kern::vectorpair cb, pb;
+            g.getBoundary({{2, f}}, cb, false, false, false);
+            g.getBoundary({{2, f}}, pb, false, false, true);
+            std::set<int> cs, ps;
+            for (auto& x : cb) cs.insert(std::abs(x.second));
+            for (auto& x : pb) if (x.first == 0) ps.insert(std::abs(x.second));
+            for (int c : cs)
+            {
+                std::vector<double> lo, hi;
+                g.getParametrizationBounds(1, c, lo, hi);
+                std::vector<double> ts = {lo[0] + 0.25 * (hi[0] - lo[0]), 0.5 * (lo[0] + hi[0]), lo[0] + 0.75 * (hi[0] - lo[0])};
+                for (int w = 0; w < 2; ++w)
+                {
+                    std::vector<double> uv;
+                    try { g.reparametrizeOnSurface(1, c, ts, f, uv, w); } catch (const std::exception&) { uv.clear(); }
+                    std::printf("%s\n{\"f\":%d,\"dim\":1,\"tag\":%d,\"which\":%d,\"t\":", first ? "" : ",", f, c, w);
+                    arr(ts), std::printf(",\"uv\":"), arr(uv), std::printf("}");
+                    first = false;
+                }
+            }
+            for (int p : ps)
+            {
+                std::vector<double> uv;
+                try { g.reparametrizeOnSurface(0, p, {}, f, uv, 0); } catch (const std::exception&) { uv.clear(); }
+                std::printf("%s\n{\"f\":%d,\"dim\":0,\"tag\":%d,\"which\":0,\"t\":[],\"uv\":", first ? "" : ",", f, p);
+                arr(uv), std::printf("}");
+                first = false;
+            }
         }
         std::printf("]}\n");
     }

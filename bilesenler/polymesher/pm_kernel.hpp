@@ -59,6 +59,9 @@ struct Geom
     virtual void getValue(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & coord) = 0; // gmsh::model::getValue
     virtual void getCurvature(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & curvatures) = 0; // gmsh::model::getCurvature
     virtual void getPrincipalCurvatures(const int tag, const std::vector<double> & parametricCoord, std::vector<double> & curvatureMax, std::vector<double> & curvatureMin, std::vector<double> & directionMax, std::vector<double> & directionMin) = 0; // gmsh::model::getPrincipalCurvatures
+    virtual void getDerivative(const int dim, const int tag, const std::vector<double> & parametricCoord, std::vector<double> & derivatives) = 0; // gmsh::model::getDerivative
+    virtual void getNormal(const int tag, const std::vector<double> & parametricCoord, std::vector<double> & normals) = 0; // gmsh::model::getNormal
+    virtual void reparametrizeOnSurface(const int dim, const int tag, const std::vector<double> & parametricCoord, const int surfaceTag, std::vector<double> & surfaceParametricCoord, const int which = 0) = 0; // gmsh::model::reparametrizeOnSurface
     virtual void removeEntities(const vectorpair & dimTags, const bool recursive = false) = 0; // gmsh::model::removeEntities
     virtual void setVisibility(const vectorpair & dimTags, const int value, const bool recursive = false) = 0; // gmsh::model::setVisibility
 };

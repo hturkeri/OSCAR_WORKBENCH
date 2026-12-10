@@ -56,6 +56,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pct
@@ -373,30 +374,56 @@ struct Grid // uniform hash grid over points; deterministic queries (no iteratio
         return (uint64_t(i & 0x1FFFFF) << 42) | (uint64_t(j & 0x1FFFFF) << 21) | uint64_t(k & 0x1FFFFF);
     }
     long idx(double v) const { return long(std::floor(v / h)); }
+    // occupied blocks of kB^3 cells: a query box of many cells (a large radius over a fine grid, e.g. seeds in the
+    // far field of a large box) looks only into the occupied blocks instead of every empty cell (same cells visited)
+    static constexpr long kB = 16;
+    std::unordered_set<uint64_t> block;
+    static long bdiv(long i) { return i >= 0 ? i / kB : -((-i + kB - 1) / kB); }
     void add(const V3& p)
     {
-        cell[key(idx(p.x), idx(p.y), idx(p.z))].push_back(int(pt.size()));
+        const long i = idx(p.x), j = idx(p.y), k = idx(p.z);
+        cell[key(i, j, k)].push_back(int(pt.size()));
+        block.insert(key(bdiv(i), bdiv(j), bdiv(k)));
         pt.push_back(p);
+    }
+    // f(cell) for every stored cell in the index box [i0, i1] x [j0, j1] x [k0, k1]; true as soon as f is true
+    template <class F>
+    static bool cells(const std::unordered_map<uint64_t, std::vector<int>>& m, const std::unordered_set<uint64_t>& blk, long i0, long i1, long j0, long j1,
+                      long k0, long k1, F&& f)
+    {
+        auto range = [&](long a0, long a1, long b0, long b1, long c0, long c1) {
+            for (long i = a0; i <= a1; ++i)
+                for (long j = b0; j <= b1; ++j)
+                    for (long k = c0; k <= c1; ++k)
+                    {
+                        const auto it = m.find(key(i, j, k));
+                        if (it != m.end() && f(it->second)) return true;
+                    }
+            return false;
+        };
+        if (double(i1 - i0 + 1) * double(j1 - j0 + 1) * double(k1 - k0 + 1) <= double(4 * kB * kB * kB)) return range(i0, i1, j0, j1, k0, k1);
+        for (long I = bdiv(i0); I <= bdiv(i1); ++I)
+            for (long J = bdiv(j0); J <= bdiv(j1); ++J)
+                for (long K = bdiv(k0); K <= bdiv(k1); ++K)
+                    if (blk.count(key(I, J, K)) &&
+                        range(std::max(i0, I * kB), std::min(i1, I * kB + kB - 1), std::max(j0, J * kB), std::min(j1, J * kB + kB - 1), std::max(k0, K * kB),
+                              std::min(k1, K * kB + kB - 1)))
+                        return true;
+        return false;
     }
     // true if a stored point other than 'skip' lies closer than r to p
     bool anyWithin(const V3& p, double r, int skip = -1) const
     {
-        const long i0 = idx(p.x - r), i1 = idx(p.x + r), j0 = idx(p.y - r), j1 = idx(p.y + r), k0 = idx(p.z - r), k1 = idx(p.z + r);
         const double r2 = r * r;
-        for (long i = i0; i <= i1; ++i)
-            for (long j = j0; j <= j1; ++j)
-                for (long k = k0; k <= k1; ++k)
-                {
-                    const auto it = cell.find(key(i, j, k));
-                    if (it == cell.end()) continue;
-                    for (int q : it->second)
-                    {
-                        if (q == skip) continue;
-                        const V3 d = pt[q] - p;
-                        if (dot(d, d) < r2) return true;
-                    }
-                }
-        return false;
+        return cells(cell, block, idx(p.x - r), idx(p.x + r), idx(p.y - r), idx(p.y + r), idx(p.z - r), idx(p.z + r), [&](const std::vector<int>& v) {
+            for (int q : v)
+            {
+                if (q == skip) continue;
+                const V3 d = pt[q] - p;
+                if (dot(d, d) < r2) return true;
+            }
+            return false;
+        });
     }
 };
 } // namespace detail
@@ -456,8 +483,9 @@ struct TriGrid // triangles in every grid cell their bounding box overlaps
         }
         for (long i = i0; i <= i1; ++i)
             for (long j = j0; j <= j1; ++j)
-                for (long k = k0; k <= k1; ++k) cell[Grid::key(i, j, k)].push_back(t);
+                for (long k = k0; k <= k1; ++k) cell[Grid::key(i, j, k)].push_back(t), block.insert(Grid::key(Grid::bdiv(i), Grid::bdiv(j), Grid::bdiv(k)));
     }
+    std::unordered_set<uint64_t> block; // occupied blocks of the fine grid (see Grid::cells)
     // f(t) for the triangles of every cell that meets the box [lo, hi] (fine, then coarse); true as soon as f is true
     template <class F>
     bool any(const V3& lo, const V3& hi, F&& f) const
@@ -468,6 +496,16 @@ struct TriGrid // triangles in every grid cell their bounding box overlaps
             if (m.empty()) continue;
             auto ix = [&](double v) { return g == 0 ? idx(v) : idxC(v); };
             const long i0 = ix(lo.x), i1 = ix(hi.x), j0 = ix(lo.y), j1 = ix(hi.y), k0 = ix(lo.z), k1 = ix(hi.z);
+            if (g == 0)
+            {
+                if (Grid::cells(m, block, i0, i1, j0, j1, k0, k1, [&](const std::vector<int>& v) {
+                        for (int t : v)
+                            if (f(t)) return true;
+                        return false;
+                    }))
+                    return true;
+                continue;
+            }
             for (long a = i0; a <= i1; ++a)
                 for (long b = j0; b <= j1; ++b)
                     for (long c = k0; c <= k1; ++c)

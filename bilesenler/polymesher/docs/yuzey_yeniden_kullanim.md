@@ -83,6 +83,7 @@ aşamasının kodundan çıkarıldı (`polyMesher.cpp` `stages.begin("SURFACE")`
 |---|---|
 | `program.sha256` | çalışan yürütülebilir dosyanın SHA-256'sı (Linux `/proc/self/exe`, Windows `GetModuleFileNameW`): yeni bir derleme eski kaydı kullanmaz |
 | `program.gmsh` | `General.Version` (DLL / kütüphane sürümü) |
+| `mesher` | yalnız `mesher mimesh` iken (Gmsh varsayılanında eski kayıtlar geçerli kalsın diye yazılmaz); MiMesh kaydı Gmsh deposunun değil MiMesh deposunun kendi ikili kaydıdır, `program.gmsh` = `MiMesh-1` |
 | `geometry.sha256` | geometri dosyasının içeriği (yol değil) |
 | `scale` | yüzeyi etkilemez (yalnız yazmada çarpan); ürün sahibinin listesinde olduğu için temkinle alındı |
 | `minSize`, `maxSize`, `maxCellSize` | Gmsh sınırları, boyut alanı; `maxCellSize < maxSize` yüzey en büyük boyutunu da düşürür |

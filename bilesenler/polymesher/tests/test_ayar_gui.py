@@ -63,6 +63,22 @@ class TestOptionGroups(unittest.TestCase):
         self.assertEqual(self.cfg(False), golden("gui_varsayilan_hacim.cfg"))
         self.assertEqual(self.cfg(True), golden("gui_varsayilan_yuzey.cfg"))
 
+    def test_mesher_choice_one_selector_mimesh_default(self):
+        w = self.w
+        vol, surf = self.cfg(False), self.cfg(True)
+        self.assertIn("mesher mimesh", vol)  # default: MiMesh (Gmsh is not used anywhere)
+        self.assertIn("mesher mimesh", surf)
+        self.assertFalse(any(l.startswith(("mimeshTet", "tetAlgorithm", "tetThreads")) for l in vol))
+        self.assertFalse(w.cb_tet.isEnabled())  # Gmsh-only settings are off
+        self.assertFalse(w.sp_tet_threads.isEnabled())
+        self.assertFalse(hasattr(w, "chk_mimesh_tet"))  # one selector, no separate tet box
+        w.cb_mesher.setCurrentIndex(w.cb_mesher.findData("gmsh"))
+        vol = self.cfg(False)
+        self.assertFalse(any(l.startswith("mesher") for l in vol))  # Gmsh: the backend's default, no line
+        self.assertTrue(any(l.startswith("tetAlgorithm") for l in vol))
+        self.assertTrue(w.cb_tet.isEnabled())
+        self.assertEqual(w.state["volume"]["mesher"], "gmsh")
+
     def test_groups_are_collapsed_and_state_defaults_are_the_module_defaults(self):
         w = self.w
         for grp in (w.grp_surf_adv, w.grp_size_adv, w.grp_planar, w.grp_dual):
