@@ -382,11 +382,11 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 const double hx = size(x);
                 // a boundary point b closer than latticeGap x (mean of the two sizes); r bounds that radius
                 const double r = opt.latticeGap * 0.5 * (hx + hMaxB);
-                const bool near = bgrid.any(x, r, [&](int bp, double d2) {
+                const bool nearB = bgrid.any(x, r, [&](int bp, double d2) {
                     const double rb = opt.latticeGap * 0.5 * (hx + hv[std::size_t(bp)]);
                     return d2 < rb * rb;
                 });
-                if (!near) pts.insert(pts.end(), x, x + 3);
+                if (!nearB) pts.insert(pts.end(), x, x + 3);
             }
         }
         std::vector<double> pts;
