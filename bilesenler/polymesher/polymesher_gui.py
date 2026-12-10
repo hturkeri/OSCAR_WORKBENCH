@@ -99,11 +99,11 @@ def default_state():
                    "surfaceImprove": False, "boiBelowMinSize": False},
         # boundary layers: keys and defaults mirror pmgui.bl_settings.LAYER_DEFAULTS (checked by a test); old projects
         # are completed by bl_settings.normalize_layers when loaded
-        "layers": {"enabled": True, "method": "smooth-transition", "n": 4, "growth": 1.2, "transition": 0.272,
+        "layers": {"enabled": True, "method": "uniform", "n": 4, "growth": 1.2, "transition": 0.272,
                    "firstHeight": 0.1, "thickness": "local", "zones": [],
-                   "layerMethod": "first", "mode": "transition", "aspectRatio": 5.0, "keepFirstHeight": False,
+                   "layerMethod": "first", "mode": "firstHeightRel", "aspectRatio": 5.0, "keepFirstHeight": False,
                    "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True,
-                   "firstHeightRel": 0.01, "constant": False, "constLastRatio": 0.4, "constMaxGrowth": 1.5},
+                   "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5},
         "volume": {"maxNonOrtho": 70.0, "maxSkew": 4.0, "featureAngle": 40.0, "foamCase": "foamCase",
                    "fluent": True, "fluentFile": "mesh.msh", "faceTetPolish": True, "renumber": True, "maxCellSize": 0.0,
                    "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt", "mesher": "mimesh",
@@ -3020,6 +3020,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_bl_mode.addItem("ilk yükseklik", "firstHeight")
         self.cb_bl_mode.addItem("ilk yükseklik: hücre boyuna oran", "firstHeightRel")
         self.cb_bl_mode.addItem("son katman oranı (Fluent last-ratio)", "lastRatio")
+        self.cb_bl_mode.setCurrentIndex(self.cb_bl_mode.findData("firstHeightRel"))  # default: constant h1 + N
         self.cb_bl_mode.setAccessibleName("Kalınlık modu")
         self.cb_bl_mode.setToolTip("Katman yüksekliklerinin nasıl belirlendiği. h_i = h1 · r^(i-1), toplam "
                                    "T = h1 (r^N - 1)/(r - 1).")
@@ -3034,7 +3035,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                        "ortalama uzaklığı (yerel taban ölçüsü). Yalnız BL-önce yönteminde.")
         self.sp_bl_first = self._spin(0.1, 1e-9, 1e9, 6, unit="len", name="İlk yükseklik",
                                       tip="Duvardaki ilk katmanın yüksekliği h1 (her yerde aynı).")
-        self.sp_bl_first_rel = self._spin(0.01, 1e-7, 10, 7, 0.001, name="İlk yükseklik / hücre boyu",
+        self.sp_bl_first_rel = self._spin(0.05, 1e-7, 10, 7, 0.001, name="İlk yükseklik / hücre boyu",
                                           tip="h1 = oran × duvar hücre boyu (katmanlı duvarlardaki yerel taban ölçüsü "
                                               "L_b'nin medyanı). Tek bir değer hesaplanır, h1 tüm yüzeyde aynıdır. "
                                               "Yalnız BL-önce yönteminde.")
@@ -3082,6 +3083,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.lbl_bl_value, self.stk_bl_value)
         f.addRow("Taban ölçüsü", self.cb_bl_thick)
         self.chk_bl_const = QtWidgets.QCheckBox("Sabit h1 ve sabit katman sayısı")
+        self.chk_bl_const.setChecked(True)
         self.chk_bl_const.setToolTip("layerConstant: ilk katman yüksekliği h1 tüm yüzeyde aynı kalır ve her duvar "
                                      "düğümünde N katman bulunur (köşe, firar kenarı, kanat-gövde birleşimi, dar "
                                      "aralık dahil katman düşürülmez). Yalnız sütunun büyüme oranı değişir; N × h1 "

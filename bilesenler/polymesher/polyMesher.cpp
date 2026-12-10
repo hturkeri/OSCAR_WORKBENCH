@@ -35,7 +35,9 @@
 //                        Without 'patches' no wall gets layers (logged decision); only type 'wall' patches are accepted
 //                        firstHeightRel <f> (instead of firstHeight): h_1 = f x reference L_b of the BL wall nodes, ONE
 //                        value for the whole surface (layerFirstHeightRef median (default) | min | mean); BL-first only
-//   layerConstant off    on [lastRatio <ratio>] [maxGrowth <g>]: constant h_1 AND the same layer count N on every wall
+//   layerConstant auto   on [lastRatio <ratio>] [maxGrowth <g>] | off: constant h_1 AND the same layer count N on every wall
+//                        (default since 2026-12-10: on with firstHeight / firstHeightRel / lastRatio and layerMethod
+//                        first, off otherwise; 'layerConstant off' gives the old termination / stair rules)
 //                        node (aero BL: no termination / stair / pinch-out at sharp edges, junctions, gaps, squeezed
 //                        columns).  Only the growth rate of a column changes: r = min(g, (ratio L_b / h_1)^(1/(N-1)))
 //                        >= 1 (no lastRatio: the 'growth' value); a restricted column keeps h_1 and N and lowers r;
@@ -1024,6 +1026,7 @@ struct Config
     double firstHeightRel = -1;     // 'layers ... firstHeightRel <f>' (layerMode 0): h_1 = f x reference L_b (one value)
     int firstHeightRef = 0;         // layerFirstHeightRef median (0) | min (1) | mean (2)
     bool layerConstant = false;     // layerConstant on: constant h_1 and constant N on every wall node (only the growth varies)
+    bool layerConstantSet = false;  // layerConstant given in the cfg (otherwise: on for firstHeight / firstHeightRel / lastRatio)
     double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
     double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
     double maxNonOrtho = 70, maxSkewness = 4;
@@ -1455,7 +1458,7 @@ static Config readConfig(const std::string& file)
         else if (key == "layerConstant")
         {
             // layerConstant on [lastRatio <ratio>] [maxGrowth <g>] | off
-            c.layerConstant = onOff(s, key);
+            c.layerConstant = onOff(s, key), c.layerConstantSet = true;
             std::string w;
             while (s >> w)
             {
@@ -1817,10 +1820,14 @@ static Config readConfig(const std::string& file)
     if (c.narrowSpread > 0 && !(c.narrowFaceCells > 0))
         std::printf("NOTE: narrowFaceSpread has no effect without narrowFaceCells (no narrow-face width request to limit)\n");
     if (c.foamCase.empty() && c.fluentFile.empty() && c.surfaceOnly.empty()) c.foamCase = "polyCase";
+    // layerConstant default (2026-12-10): on whenever the first height is one value for the whole surface (firstHeight,
+    // firstHeightRel, lastRatio) and the layers are built first; 'layerConstant off' restores the old termination rules
+    if (!c.layerConstantSet) c.layerConstant = c.layerFirst && (c.layerMode == 0 || c.layerMode == 3);
     // BL-first does not support periodic patches yet: without an explicit layerMethod keep the old behaviour for such cases
     if (!c.layerMethodSet && c.layerFirst && !c.periodics.empty() && c.nLayers > 0 && !c.layerPatches.empty() && c.layerMode != 1 && c.layerMode != 3)
     {
         c.layerFirst = false;
+        if (!c.layerConstantSet) c.layerConstant = false;
         std::printf("NOTE: periodic patches with boundary layers: layerMethod first does not support this yet, using layerMethod legacy "
                     "(layers added after the polyhedral mesh)\n");
     }

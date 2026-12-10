@@ -6,6 +6,16 @@ birleşiminde ya da dar aralıkta katman düşürülmez, sütun sonlandırılmaz
 Literatür taraması ve yöntemlerin karşılaştırması proje notlarındadır (AFLR3 / T-Rex / Fluent / STAR-CCM+ / snappy
 `h1`'i korur ama `N`'yi yerel olarak düşürür; `layerConstant` bunun yerine büyüme oranını düşürür).
 
+## Varsayılan (2026-12-10)
+
+`layerConstant` artık varsayılan olarak açıktır: `layers ...` satırında `firstHeight`, `firstHeightRel` ya da
+`lastRatio` varsa ve yöntem BL-önce ise sabit h1 + sabit N uygulanır (`lastRatio` verilmeden: her yerde `growth`).
+`transition` / `aspectRatio` modlarında (yerel h1) ve eski yöntemde kapalı kalır. Eski sonlandırma kuralları için
+`layerConstant off`. GUI'de yeni projenin varsayılanı: kalınlık modu "ilk yükseklik: hücre boyuna oran" 0.05, kutu
+işaretli (son katman / L_b 0.4, en büyük r 1.5); GUI `layerConstant on|off` satırını her zaman yazar. Eski projeler:
+kalınlık modu ilk yükseklik / son katman oranı ise açık, geçiş oranı / en-boy oranı ise kapalı yüklenir. Periyodik
+çift tanımlı projede (eski yöntem zorunlu) hücre boyuna oran modu kullanılamaz: ilk yükseklik ya da geçiş oranı seçin.
+
 ## cfg
 
 ```

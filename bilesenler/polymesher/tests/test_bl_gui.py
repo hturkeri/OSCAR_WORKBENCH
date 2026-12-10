@@ -53,13 +53,18 @@ class TestLayerPanel(unittest.TestCase):
     def layer_lines(self):
         return [l for l in self.w._cfg_lines(False) if l.startswith(("layer", "blRecord"))]
 
-    def test_default_is_bl_first_transition(self):
+    def test_default_is_bl_first_constant(self):
+        # default (2026-12-10): constant h1 (0.05 x cell size) and constant layer count
         self.assertEqual(self.layer_lines(), ["layerMethod first", "layerThickness local", "layerKeepFirstHeight off",
                                               "layerOffsetCorrection off", "layerTermination full",
-                                              "layers n 4 growth 1.2 transition 0.272 patches walls"])
+                                              "layerConstant on lastRatio 0.4 maxGrowth 1.5",
+                                              "layers n 4 growth 1.2 firstHeightRel 0.05 patches walls"])
+        self.w.chk_bl_const.setChecked(False)
+        self.assertIn("layerConstant off", self.layer_lines())
 
     def test_three_modes_and_legacy(self):
         w = self.w
+        w.chk_bl_const.setChecked(False)  # the old modes without constant h1 + N
         w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("aspectRatio"))
         w.sp_bl_ar.setValue(7.5)
         self.assertEqual(self.layer_lines()[-1], "layers n 4 growth 1.2 aspectRatio 7.5 patches walls")
@@ -84,8 +89,9 @@ class TestLayerPanel(unittest.TestCase):
         w.chk_bl_offset.setChecked(True)
         w.cb_bl_term.setCurrentIndex(w.cb_bl_term.findData("stair"))
         w.chk_bl_record.setChecked(False)
-        self.assertEqual(self.layer_lines()[2:6], ["layerKeepFirstHeight grow", "layerOffsetCorrection on",
-                                                   "layerTermination stair", "blRecord off"])
+        self.assertEqual(self.layer_lines()[2:7], ["layerKeepFirstHeight grow", "layerOffsetCorrection on",
+                                                   "layerTermination stair", "layerConstant on lastRatio 0.4 maxGrowth 1.5",
+                                                   "blRecord off"])
         w.cb_bl_keep_mode.setCurrentIndex(w.cb_bl_keep_mode.findData("on"))
         self.assertEqual(self.layer_lines()[2], "layerKeepFirstHeight on")
 
@@ -102,6 +108,7 @@ class TestLayerPanel(unittest.TestCase):
 
     def test_constant_first_height_and_layer_count(self):
         w = self.w
+        w.chk_bl_const.setChecked(False)
         w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("firstHeightRel"))
         w.sp_bl_first_rel.setValue(0.005)
         self.assertIs(w.stk_bl_value.currentWidget(), w.sp_bl_first_rel)
@@ -123,13 +130,16 @@ class TestLayerPanel(unittest.TestCase):
         self.assertEqual(w.lbl_bl_notice.objectName(), "noticeBad")
         self.assertIn("Sabit katman", w.lbl_bl_notice.text())
         w.chk_bl_const.setChecked(False)
-        self.assertNotIn("layerConstant", " ".join(self.layer_lines()))
+        self.assertIn("layerConstant off", self.layer_lines())
 
     def test_periodic_notice_and_block(self):
         w = self.w
         w.state["periodics"] = [{"a": "p1", "b": "p2", "kind": "translational", "origin": [0, 0, 0],
                                  "axis": [0, 0, 1], "angle": 0, "shift": [1, 0, 0]}]
         w._bl_notice_update()
+        # the default mode (first height as a ratio of the cell size) is BL-first only: blocked with periodic pairs
+        self.assertEqual(w.lbl_bl_notice.objectName(), "noticeBad")
+        w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("firstHeight"))
         self.assertFalse(w.lbl_bl_notice.isHidden())
         self.assertIn("ESKİ YÖNTEMLE", w.lbl_bl_notice.text())
         self.assertEqual(self.layer_lines()[0], "layerMethod legacy")

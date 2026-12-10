@@ -10,7 +10,9 @@ State keys (``state["layers"]``), all persisted in the project file:
                       layer walls, ONE value for the whole surface; BL-first only)
   firstHeightRel    - ratio of the firstHeightRel mode (h1 = ratio x median cell size of the layer walls)
   constant          - layerConstant on: constant h1 and constant layer count N on every wall node (only the growth
-                      rate of a column changes; no layer is dropped); needs firstHeight / firstHeightRel / lastRatio
+                      rate of a column changes; no layer is dropped); needs firstHeight / firstHeightRel / lastRatio.
+                      Default (2026-12-10): on, mode firstHeightRel; an older project without the key gets it on when its
+                      mode has one first height.  Always written for the BL-first method ('layerConstant off' too)
   constLastRatio    - layerConstant lastRatio: last layer ~ ratio x L_b (per-column growth); 0: growth everywhere
                       (in lastRatio mode the mode's own ratio is used)
   constMaxGrowth    - layerConstant maxGrowth: upper bound of the per-column growth (0: none)
@@ -26,11 +28,11 @@ State keys (``state["layers"]``), all persisted in the project file:
 
 Backend keywords and defaults were checked against ``readConfig`` in polyMesher.cpp."""
 
-LAYER_DEFAULTS = {"enabled": True, "method": "smooth-transition", "n": 4, "growth": 1.2, "transition": 0.272,
+LAYER_DEFAULTS = {"enabled": True, "method": "uniform", "n": 4, "growth": 1.2, "transition": 0.272,
                   "firstHeight": 0.1, "thickness": "local", "zones": [],
-                  "layerMethod": "first", "mode": "transition", "aspectRatio": 5.0, "keepFirstHeight": False,
+                  "layerMethod": "first", "mode": "firstHeightRel", "aspectRatio": 5.0, "keepFirstHeight": False,
                   "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True,
-                  "firstHeightRel": 0.01, "constant": False, "constLastRatio": 0.4, "constMaxGrowth": 1.5}
+                  "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5}
 
 MODES = ("transition", "aspectRatio", "firstHeight", "firstHeightRel", "lastRatio")
 CONSTANT_MODES = ("firstHeight", "firstHeightRel", "lastRatio")  # modes with one first height for the whole surface
@@ -53,13 +55,17 @@ def normalize_layers(loaded):
     ``mode`` takes it from its ``method`` (smooth-transition -> transition, uniform -> firstHeight)."""
     out = dict(LAYER_DEFAULTS)
     out["zones"] = []
-    loaded = dict(loaded or {})
+    if not loaded:  # no saved layer settings: the defaults (constant h1 + N, firstHeightRel)
+        return out
+    loaded = dict(loaded)
     out.update(loaded)
     out.pop("junctionThinning", None)  # v31: automatic in the backend, no GUI setting any more
     if "mode" not in loaded:
         out["mode"] = _OLD_TO_MODE.get(loaded.get("method", "smooth-transition"), "transition")
     if out["mode"] not in MODES:
         out["mode"] = "transition"
+    if "constant" not in loaded:  # older project: constant h1 + N wherever its mode has one first height (backend default)
+        out["constant"] = out["mode"] in CONSTANT_MODES
     if out["layerMethod"] not in METHODS:
         out["layerMethod"] = "first"
     if "keepFirstMode" not in loaded and loaded.get("keepFirstHeight"):
@@ -87,14 +93,10 @@ def check_layers(layers, has_periodics):
     if not layers.get("enabled", True):
         return ""
     method, _ = effective_method(layers, has_periodics)
-    if layers.get("constant", False):
-        if method == "legacy":
-            return ("Sabit katman sayısı (layerConstant) eski yöntemde yok"
-                    + (" ve periyodik sınırlar eski yöntemi gerektirir" if has_periodics else "")
-                    + ": BL-önce yöntemini seçin ya da sabit katman sayısını kapatın.")
-        if layers.get("mode") not in CONSTANT_MODES:
-            return ("Sabit katman sayısı tek bir ilk yükseklik ister: kalınlık modu olarak ilk yükseklik, "
-                    "hücre boyuna oran veya son katman oranını seçin.")
+    # layerConstant belongs to the BL-first generator; the legacy method (chosen, or forced by periodic pairs) ignores it
+    if layers.get("constant", False) and method == "first" and layers.get("mode") not in CONSTANT_MODES:
+        return ("Sabit katman sayısı tek bir ilk yükseklik ister: kalınlık modu olarak ilk yükseklik, "
+                "hücre boyuna oran veya son katman oranını seçin ya da sabit katman sayısını kapatın.")
     if layers.get("mode") in FIRST_ONLY_MODES and method == "legacy":
         name = {"aspectRatio": "En-boy oranı", "firstHeightRel": "Hücre boyuna oran"}.get(layers.get("mode"), "Son katman oranı")
         if has_periodics:
@@ -141,7 +143,9 @@ def layer_cfg_lines(layers, zones, has_periodics=False):
         out += [f"layerKeepFirstHeight {keep}",
                 f"layerOffsetCorrection {_onoff(layers.get('offsetCorrection', False))}",
                 f"layerTermination {layers.get('termination', 'full')}"]
-        if layers.get("constant", False):
+        if not layers.get("constant", False):
+            out.append("layerConstant off")
+        else:
             c = "layerConstant on"
             if mode != "lastRatio" and layers.get("constLastRatio", 0) > 0:
                 c += f" lastRatio {layers['constLastRatio']:g}"
