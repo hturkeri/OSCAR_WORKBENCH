@@ -100,6 +100,31 @@ class TestLayerPanel(unittest.TestCase):
         item = w.cb_bl_mode.model().item(w.cb_bl_mode.findData("lastRatio"))
         self.assertFalse(item.isEnabled())
 
+    def test_constant_first_height_and_layer_count(self):
+        w = self.w
+        w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("firstHeightRel"))
+        w.sp_bl_first_rel.setValue(0.005)
+        self.assertIs(w.stk_bl_value.currentWidget(), w.sp_bl_first_rel)
+        self.assertEqual(self.layer_lines()[-1], "layers n 4 growth 1.2 firstHeightRel 0.005 patches walls")
+        self.assertFalse(w.box_bl_const.isEnabled())
+        w.chk_bl_const.setChecked(True)
+        self.assertTrue(w.box_bl_const.isEnabled())
+        self.assertFalse(w.sp_bl_growth.isEnabled())  # the per-column growth follows the last-layer ratio
+        self.assertIn("layerConstant on lastRatio 0.4 maxGrowth 1.5", self.layer_lines())
+        w.sp_bl_const_last.setValue(0)
+        self.assertTrue(w.sp_bl_growth.isEnabled())
+        self.assertIn("layerConstant on maxGrowth 1.5", self.layer_lines())
+        # lastRatio mode: its own ratio drives the growth, the constant-N ratio field is not used
+        w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("lastRatio"))
+        self.assertFalse(w.sp_bl_const_last.isEnabled())
+        self.assertIn("layerConstant on maxGrowth 1.5", self.layer_lines())
+        # a mode with a local first height cannot keep h1 constant: blocked with a notice
+        w.cb_bl_mode.setCurrentIndex(w.cb_bl_mode.findData("transition"))
+        self.assertEqual(w.lbl_bl_notice.objectName(), "noticeBad")
+        self.assertIn("Sabit katman", w.lbl_bl_notice.text())
+        w.chk_bl_const.setChecked(False)
+        self.assertNotIn("layerConstant", " ".join(self.layer_lines()))
+
     def test_periodic_notice_and_block(self):
         w = self.w
         w.state["periodics"] = [{"a": "p1", "b": "p2", "kind": "translational", "origin": [0, 0, 0],
@@ -135,7 +160,9 @@ class TestLayerPanel(unittest.TestCase):
                    lambda: w.cb_bl_algo.setCurrentIndex(1), lambda: w.cb_bl_mode.setCurrentIndex(1),
                    lambda: w.sp_bl_ar.setValue(w.sp_bl_ar.value() + 1), lambda: w.chk_bl_keep.toggle(),
                    lambda: w.chk_bl_offset.toggle(), lambda: w.cb_bl_term.setCurrentIndex(1),
-                   lambda: w.chk_bl_record.toggle()]
+                   lambda: w.chk_bl_record.toggle(), lambda: w.chk_bl_const.toggle(),
+                   lambda: w.sp_bl_first_rel.setValue(w.sp_bl_first_rel.value() * 2),
+                   lambda: w.sp_bl_const_last.setValue(0.3), lambda: w.sp_bl_const_rmax.setValue(1.3)]
         results = []
         for change in changes:
             w.status = ["done"] * 7

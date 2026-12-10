@@ -324,6 +324,26 @@ class TestLayerSettings(unittest.TestCase):
         self.assertNotIn("junctionThinning", old)
         self.assertFalse(any(l.startswith("layerJunctionThinning") for l in bl_settings.layer_cfg_lines(old, ["walls"])))
 
+    def test_constant_first_height_and_layer_count(self):
+        # micron-level h1: absolute or as a ratio of the cell size, written with enough digits
+        lines = bl_settings.layer_cfg_lines(L(mode="firstHeight", firstHeight=5e-6, n=30, constant=True), ["w"])
+        self.assertEqual(lines[-1], "layers n 30 growth 1.2 firstHeight 5e-06 patches w")
+        self.assertIn("layerConstant on lastRatio 0.4 maxGrowth 1.5", lines)
+        lines = bl_settings.layer_cfg_lines(L(mode="firstHeightRel", firstHeightRel=0.002, constant=True,
+                                              constLastRatio=0, constMaxGrowth=0), ["w"])
+        self.assertEqual(lines[-1], "layers n 4 growth 1.2 firstHeightRel 0.002 patches w")
+        self.assertIn("layerConstant on", lines)
+        # lastRatio mode: the mode's own ratio is the last-layer target, not repeated on the layerConstant line
+        lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, constant=True), ["w"])
+        self.assertIn("layerConstant on maxGrowth 1.5", lines)
+        self.assertFalse(any(l.startswith("layerConstant") for l in bl_settings.layer_cfg_lines(L(), ["w"])))
+        self.assertIn("Sabit katman", bl_settings.check_layers(L(mode="transition", constant=True), False))
+        self.assertIn("Sabit katman", bl_settings.check_layers(L(mode="firstHeight", constant=True, layerMethod="legacy"), False))
+        self.assertEqual(bl_settings.check_layers(L(mode="firstHeightRel", constant=True), False), "")
+        self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="firstHeightRel"), False))
+        old = bl_settings.normalize_layers({"n": 3})
+        self.assertEqual((old["constant"], old["firstHeightRel"]), (False, 0.01))
+
     def test_last_ratio_and_keep_first_grow(self):
         lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, transition=0.272, n=5,
                                               keepFirstHeight=True, keepFirstMode="grow"), ["walls"])

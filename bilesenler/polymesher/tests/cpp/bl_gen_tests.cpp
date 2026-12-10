@@ -380,6 +380,63 @@ int main()
         checkTrue("D_available <= 0: separate decision (termination), no negative factor", "D = 0.15 < c = 0.2", "terminated, reason gap-no-room", R.ok && nNoRoom == nInterior);
     }
 
+    std::printf("=== 3b. layerConstant: constant first height and constant layer count (only the growth changes)\n");
+    {
+        auto run = [&](double D, bl::Params P, bl::Result& R) {
+            Box3 b = makeBox(8, 6, D, 8, 6, 1, {1, 2});
+            bl::checkSurface(b.s, 1e-9);
+            P.N = 3, P.growth = 1.2, P.constant = true;
+            bl::Generator g(b.s, P, planeProjector(b));
+            R = g.run();
+        };
+        bl::Params P;
+        P.mode = bl::Mode::FirstHeight, P.value = 0.2, P.gapClearance = 0.2;
+        bl::Result R;
+        run(1.6, P, R); // T = 0.728 per side does not fit (D - c = 1.4): h1 kept, growth lowered to fit 0.7 (>= 3 x 0.2)
+        int nN = 0, nH1 = 0, nIn = 0;
+        double tMax = 0, rMax = 0;
+        for (auto& c : R.col)
+        {
+            nN += c.n == 3, nH1 += std::abs(c.h[0] - 0.2) < 1e-12;
+            if (!c.junction) ++nIn, tMax = std::max(tMax, c.total()), rMax = std::max(rMax, c.h[1] / c.h[0]);
+        }
+        checkTrue("layerConstant narrow gap: every column keeps N = 3 and h1 = 0.2", "D = 1.6, c = 0.2", "all columns",
+                  R.ok && nN == int(R.col.size()) && nH1 == int(R.col.size()));
+        check("layerConstant narrow gap: total = share of the gap", "interior columns, max total", 0.7, R.ok ? tMax : -1, 1e-9);
+        checkTrue("layerConstant narrow gap: growth lowered (1 <= r < 1.2)", "interior columns", "1 <= r < 1.2", R.ok && rMax >= 1 && rMax < 1.2);
+        run(0.5, P, R); // 2 x 3 x 0.2 > D: N layers compressed uniformly, recorded
+        int nUni = 0, nConf = 0;
+        nIn = 0;
+        for (auto& c : R.col)
+            if (!c.junction)
+                ++nIn, nUni += c.n == 3 && std::abs(c.h[0] - c.h[2]) < 1e-12 && c.h[0] < 0.2, nConf += (c.reasons & bl::R_FirstConflict) != 0;
+        checkTrue("layerConstant: N x h1 does not fit -> N uniform layers, conflict recorded", "D = 0.5", "n = 3, h equal, first-height-conflict",
+                  R.ok && nUni == nIn && nConf == nIn && R.nConstCompressed >= nIn);
+        run(0.15, P, R); // D < c: the clearance gives way, still N layers (never a termination)
+        int nZero = 0;
+        for (auto& c : R.col) nZero += c.n == 0;
+        checkTrue("layerConstant: no room after the clearance -> still N layers", "D = 0.15 < c = 0.2", "no column without layers",
+                  R.ok && nZero == 0 && R.nConstUnavoidable == 0);
+        // firstHeightRel: one h1 for the whole surface from the median L_b; last-ratio growth per column, bounded
+        bl::Params Pr;
+        Pr.mode = bl::Mode::FirstHeight, Pr.firstHRel = 0.01, Pr.constLastRatio = 0.5, Pr.constMaxGrowth = 3;
+        run(4.0, Pr, R);
+        double h1a = 1e300, h1b = 0, rErr = 0;
+        for (auto& c : R.col)
+        {
+            h1a = std::min(h1a, c.h[0]), h1b = std::max(h1b, c.h[0]);
+            const double rq = std::min(3.0, std::max(1.0, std::pow(0.5 * c.LbUsed / R.h1Used, 0.5)));
+            if (!c.reasons) rErr = std::max(rErr, std::abs(c.h[1] / c.h[0] - rq));
+        }
+        checkTrue("firstHeightRel: one first height on every column", "0.01 x median L_b", "min = max = h1Used",
+                  R.ok && h1a == h1b && std::abs(h1a - R.h1Used) < 1e-15 && std::abs(R.h1Used - 0.01 * R.h1RefLb) < 1e-15);
+        check("layerConstant lastRatio: growth per column r = (0.5 L_b / h1)^(1/(N-1))", "unrestricted columns", 0, rErr, 1e-12);
+        bl::Params Pt;
+        Pt.mode = bl::Mode::Transition, Pt.value = 0.272;
+        run(4.0, Pt, R);
+        checkTrue("layerConstant needs a constant first height", "transition mode", "clear error", !R.ok && R.error.find("layerConstant") != std::string::npos);
+    }
+
     std::printf("=== 4. unit change: the same plate in mm and in m [19]\n");
     {
         bl::Result Rmm, Rm;
