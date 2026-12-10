@@ -35,6 +35,7 @@ jobs:
             /bilesenler/polymesher/*.hpp
             /bilesenler/polymesher/polyMesher.cpp
             /bilesenler/polymesher/mimesh/
+            /bilesenler/polymesher/tests/cpp/mimesh_predicates_tests.cpp
             /bilesenler/polymesher/run/accept/boru.cfg
             /bilesenler/polymesher/run/accept/boru.step
             /bilesenler/polymesher/ornek/sektor.cfg
