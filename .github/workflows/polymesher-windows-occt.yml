@@ -93,7 +93,9 @@ jobs:
             (cd "$d" && PATH="$(dirname "$B"):$PATH" MIMESH_TET_HATA_DOSYA=hata "$B" c.cfg > pm.log 2>&1) || true
             echo "== $v"; grep -E '^\[MIMESH\]|^RESULT' "$d/pm.log"
             grep -q "^\[MESHER\] cekirdek: mimesh (Gmsh kullanilmiyor)" "$d/pm.log" || { echo "::error::$v: Gmsh'siz cekirdek devrede degil"; fail=1; }
-            grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::$v: gecerli ag yok"; tail -20 "$d/pm.log"; fail=1; }
+            grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::$v: gecerli ag yok"; tail -20 "$d/pm.log"; fail=1
+              # artifact indirilemeyen ortamlar icin: basarisiz tet girdisi gunlukte (gzip+base64)
+              for t in "$d"/hata_*.tet; do [ -f "$t" ] || continue; echo "TETDOSYA-BASLA $(basename "$t")"; gzip -9c "$t" | base64 -w 0; echo; echo "TETDOSYA-BITTI"; done; }
           done
           exit $fail
 
