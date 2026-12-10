@@ -1,6 +1,6 @@
 // localrepair_tests.cpp - unit tests of pm_localrepair.hpp ([AUTO-BL] local quality-targeted point relocation).
 // Plain main(), no framework.  Build and run from the repository root:
-//   g++ -O1 -std=c++17 -I. tests/cpp/localrepair_tests.cpp -o localrepair_tests && ./localrepair_tests
+//   g++ -O1 -std=c++17 -fopenmp -I. tests/cpp/localrepair_tests.cpp -o localrepair_tests && ./localrepair_tests
 // Every check prints: name | input | expected | actual | tolerance | PASS/FAIL.  Exit code 1 if any check fails.
 #include "pm_localrepair.hpp"
 
@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <algorithm>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using plr::V;
 static int nPass = 0, nFail = 0;
@@ -280,6 +284,45 @@ int main()
             maxDiff = std::max(maxDiff, std::abs(a - pr.probe(f).angle));
         }
         check("metric = checker formulas (jittered 5^3 grid)", "largest angle difference [deg]", 0.0, maxDiff, 1e-9);
+    }
+    // ---- parallel search (colours of independent points): the same points for any number of threads
+    {
+        Mesh g0 = hexGrid(8);
+        std::vector<int> badg;
+        for (int k = 2; k <= 6; k += 2)
+            for (int j = 2; j <= 6; j += 2)
+                for (int i = 2; i <= 6; i += 2)
+                {
+                    const int v = g0.pid(i, j, k);
+                    g0.pts[size_t(v)] = V{i + 0.6 + 0.01 * j, j + 0.55 - 0.01 * k, k + 0.5 + 0.01 * i};
+                    for (size_t f = 0; f < g0.neigh.size(); ++f)
+                        for (int w : g0.faces[f])
+                            if (w == v) badg.push_back(int(f));
+                }
+        std::sort(badg.begin(), badg.end());
+        badg.erase(std::unique(badg.begin(), badg.end()), badg.end());
+        plr::Params Pp;
+        Pp.maxNonOrtho = 30;
+        std::vector<char> fxg = boundaryFixed(g0);
+        Mesh g1 = g0, g4 = g0;
+#ifdef _OPENMP
+        const int nt = omp_get_max_threads();
+        omp_set_num_threads(1);
+#endif
+        const plr::Report R1 = plr::repair(g1.pts, g1.faces, g1.owner, g1.neigh, g1.nCells, fxg, {}, badg, Pp);
+#ifdef _OPENMP
+        omp_set_num_threads(4);
+#endif
+        const plr::Report R4 = plr::repair(g4.pts, g4.faces, g4.owner, g4.neigh, g4.nCells, fxg, {}, badg, Pp);
+#ifdef _OPENMP
+        omp_set_num_threads(nt);
+#endif
+        bool same = true;
+        for (size_t i = 0; i < g0.pts.size(); ++i) same = same && g1.pts[i].x == g4.pts[i].x && g1.pts[i].y == g4.pts[i].y && g1.pts[i].z == g4.pts[i].z;
+        checkTrue("parallel search: 1 and 4 threads bit-identical", std::to_string(R1.colours) + " colours, 27 distorted points", same);
+        check("parallel search: same moves kept", "1 vs 4 threads", double(R1.movesKept), double(R4.movesKept), 0);
+        check("parallel search: faces beyond the limit after", "maxNonOrtho 30", 0, R4.facesAfter, 0);
+        checkTrue("parallel search: more than one colour", std::to_string(R1.colours) + " colours", R1.colours > 1);
     }
     std::printf("\n%d passed, %d failed\n", nPass, nFail);
     return nFail ? 1 : 0;

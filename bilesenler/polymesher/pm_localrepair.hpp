@@ -7,7 +7,8 @@
 // get a face pyramid of the wrong sign.  A global re-mesh moves such failures elsewhere; this repair works only on the
 // cells around those faces and keeps everything else bit for bit.
 //
-// What it does (all deterministic, serial, in a fixed order; no transcendental function decides a move):
+// What it does (all deterministic, in a fixed order whatever the number of threads; no transcendental function decides
+// a move):
 //   region   the cells of the failing faces and 'rings' layers of face neighbours; movable = the points of those cells
 //            that the caller did not fix (fixed[v] = 1), or that slide in a given plane (fixed[v] = 2, planar boundary);
 //   measure  per face: OpenFOAM non-orthogonality and skewness with the exact OpenFOAM cell centres (pyramid
@@ -22,7 +23,13 @@
 //            1e-12 (1 + penalty), the layer-order constraints hold and the point stays inside its displacement bound
 //            (layer points: rMax from their join position; sliding points: slideMax x their shortest edge) - a point
 //            outside its bound may still move back towards it.  Only points whose neighbourhood changed in the last
-//            pass are tried again; at most 64 kept moves per point and step level.
+//            pass are tried again; at most 64 kept moves per point and step level.  A point starts its search one
+//            level above the step that worked first in its previous search.
+//   parallel the points are coloured so that two points of one colour share no cell, face neighbour of a cell or layer-
+//            order constraint; colour after colour, the points of a colour are searched in parallel (OpenMP).  The
+//            geometry of a rejected trial is put back from a copy, not recomputed.
+//   dev      env PM_LR_TRACE prints the region's state after every pass; polyMesher's PM_LR_DUMP=<file> writes the input
+//            of a search (dumpInput), PM_LR_STATS prints passes / trial moves / time.
 //   result   positions before the search of every moved point (Report::undo), so that the caller can roll back
 //            without a copy of the mesh; the caller compares its full check before / after (keepRepair below).
 #ifndef PM_LOCALREPAIR_HPP
@@ -30,9 +37,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstddef>
 #include <unordered_map>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace plr
 {
@@ -76,8 +88,8 @@ struct Report
     int facesBefore = 0, facesAfter = 0; // faces of the region beyond the limits (angle or skew)
     int invBefore = 0, invAfter = 0;     // invalid faces of the region (face pyramid / cell volume)
     double worstBefore = 0, worstAfter = 0;
-    long long movesKept = 0, pointsMoved = 0, regionCells = 0, movablePoints = 0;
-    int passes = 0;
+    long long movesKept = 0, pointsMoved = 0, regionCells = 0, movablePoints = 0, trials = 0;
+    int passes = 0, colours = 0; // colours: groups of independent points (searched in parallel)
     double maxSlide = 0;   // largest displacement of a sliding (boundary) point
     std::vector<int> left; // faces of the region still beyond the limits / invalid after the search
     std::vector<std::pair<int, V>> undo; // start position of every moved point (roll back without a copy of the mesh)
@@ -151,6 +163,12 @@ public:
         : pts_(pts), faces_(faces), own_(owner), nei_(neigh), nC_(nCells), fixed_(fixed), P_(P), slide_(slide)
     {
         nF_ = int(faces_.size()), nI_ = int(nei_.size());
+        fLoc_.assign(size_t(nF_), -1), cLoc_.assign(size_t(nC_), -1);
+#ifdef _OPENMP
+        ctx_.resize(size_t(std::max(1, omp_get_max_threads())));
+#else
+        ctx_.resize(1);
+#endif
         for (size_t i = 0; i < cons.size(); ++i)
         {
             const OrderCon& c = cons[i];
@@ -221,6 +239,7 @@ public:
                 if (it != local_.end()) pf_[size_t(it->second)].push_back(f);
             }
         pc_.assign(mov.size(), {});
+        plf_.assign(mov.size(), {});
         for (size_t i = 0; i < mov.size(); ++i)
         {
             auto& l = pc_[i];
@@ -242,7 +261,7 @@ public:
             for (int i = cfS_[size_t(c)]; i < cfS_[size_t(c) + 1]; ++i)
             {
                 const int f = cfL_[size_t(i)];
-                if (!fGeo_.count(f)) updateFace(f);
+                if (fLoc_[size_t(f)] < 0) updateFace(f);
             }
         for (int c : evalCells)
         {
@@ -252,10 +271,10 @@ public:
                 const int f = cfL_[size_t(i)];
                 if (f >= nI_) continue;
                 const int o = own_[f] == c ? nei_[f] : own_[f];
-                if (!cGeo_.count(o))
+                if (cLoc_[size_t(o)] < 0)
                 {
                     for (int j = cfS_[size_t(o)]; j < cfS_[size_t(o) + 1]; ++j)
-                        if (!fGeo_.count(cfL_[size_t(j)])) updateFace(cfL_[size_t(j)]);
+                        if (fLoc_[size_t(cfL_[size_t(j)])] < 0) updateFace(cfL_[size_t(j)]);
                     updateCell(o);
                 }
             }
@@ -282,9 +301,10 @@ public:
         for (int f : evalFaces)
         {
             const FaceQ fq = measure(f);
-            flat0_[f] = std::min(fq.flat, P_.flatCap);
-            if (fq.tet) tet0_[f] = 1;
-            if (P_.keepBelow && f < nI_ && fq.cosA > cosTarget_) ang0_[f] = std::max(cosTarget_, std::cos(std::acos(fq.cosA) + 0.5 * 3.14159265358979323846 / 180.0));
+            const int l = fLoc_[size_t(f)];
+            flat0_[size_t(l)] = std::min(fq.flat, P_.flatCap);
+            if (fq.tet) tet0_[size_t(l)] = 1;
+            if (P_.keepBelow && f < nI_ && fq.cosA > cosTarget_) hasAng0_[size_t(l)] = 1, ang0_[size_t(l)] = std::max(cosTarget_, std::cos(std::acos(fq.cosA) + 0.5 * 3.14159265358979323846 / 180.0));
         }
         summary(R.facesBefore, R.invBefore, R.worstBefore);
         // shortest incident edge per movable point (fixed for the run: the step scale)
@@ -314,6 +334,75 @@ public:
         for (size_t i = 0; i < mov.size(); ++i)
             for (int c : pc_[i]) cellMov[c].push_back(int(i));
         std::vector<char> active(mov.size(), 1), next(mov.size(), 0);
+        std::vector<int> startLev(mov.size(), 0);
+        // the faces of the cells around each point (localPenalty) and their geometry slots, made before the search: the
+        // search then never adds a slot (the threads share the slot tables)
+        for (size_t i = 0; i < mov.size(); ++i)
+        {
+            std::vector<int>& fl = plf_[i];
+            for (int c : pc_[i])
+                for (int k = cfS_[size_t(c)]; k < cfS_[size_t(c) + 1]; ++k) fl.push_back(cfL_[size_t(k)]);
+            std::sort(fl.begin(), fl.end());
+            fl.erase(std::unique(fl.begin(), fl.end()), fl.end());
+            for (int f : fl)
+            {
+                fGeo(f), cGeo(own_[size_t(f)]);
+                if (f < nI_) cGeo(nei_[size_t(f)]);
+            }
+            for (int f : pf_[i]) fGeo(f);
+            for (int c : pc_[i]) cGeo(c);
+        }
+        // colours: two points of one colour never touch the same data - a point writes its faces and the cells around it
+        // (pc_), and reads those cells' faces, their face neighbours and its layer-order partners.  So points conflict when
+        // the cells around one meet the cells around the other or their face neighbours, or when a constraint links them.
+        // Greedy colouring in point order; within a colour the points are searched in parallel, colour after colour (the
+        // result does not depend on the number of threads).
+        std::vector<std::vector<int>> colours;
+        {
+            std::vector<int> colour(mov.size(), -1), mark;
+            std::vector<int> stamp; // per colour: the last point that saw it used
+            for (size_t i = 0; i < mov.size(); ++i)
+            {
+                std::vector<int> nb;
+                nb.clear();
+                for (int c : pc_[i])
+                {
+                    auto add = [&](int cc) {
+                        auto it = cellMov.find(cc);
+                        if (it != cellMov.end()) nb.insert(nb.end(), it->second.begin(), it->second.end());
+                    };
+                    add(c);
+                    for (int k = cfS_[size_t(c)]; k < cfS_[size_t(c) + 1]; ++k)
+                    {
+                        const int f = cfL_[size_t(k)];
+                        if (f < nI_) add(own_[size_t(f)] == c ? nei_[size_t(f)] : own_[size_t(f)]);
+                    }
+                }
+                // symmetric: the points whose ring of cells (cells + face neighbours) holds a cell of this point are
+                // found from this point's ring too (cells around a point and their neighbours are symmetric under the
+                // face-neighbour relation), so the ring of this point is enough
+                auto itc = conOf_.find(mov[i]);
+                if (itc != conOf_.end())
+                    for (int ci : itc->second)
+                        for (int v : {cons_[size_t(ci)].lo, cons_[size_t(ci)].hi})
+                        {
+                            auto il = local_.find(v);
+                            if (il != local_.end()) nb.push_back(il->second);
+                        }
+                for (int j : nb)
+                    if (j < int(i) && colour[size_t(j)] >= 0)
+                    {
+                        if (int(stamp.size()) <= colour[size_t(j)]) stamp.resize(size_t(colour[size_t(j)]) + 1, -1);
+                        stamp[size_t(colour[size_t(j)])] = int(i);
+                    }
+                int k = 0;
+                while (k < int(stamp.size()) && stamp[size_t(k)] == int(i)) ++k;
+                colour[i] = k;
+                if (int(colours.size()) <= k) colours.resize(size_t(k) + 1);
+                colours[size_t(k)].push_back(int(i));
+            }
+        }
+        R.colours = int(colours.size());
         // search directions: the 6 axis directions first, then the 20 diagonals (unit length)
         std::vector<V> dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         if (P_.diagonals)
@@ -326,14 +415,28 @@ public:
             R.passes = pass + 1;
             long long kept = 0;
             std::fill(next.begin(), next.end(), 0);
-            for (size_t i = 0; i < mov.size(); ++i)
+            std::vector<char> movedPass(mov.size(), 0);
+            std::vector<int> todo;
+            for (const std::vector<int>& col : colours)
             {
-                if (!active[i]) continue;
+                todo.clear();
+                for (int i : col)
+                    if (active[size_t(i)]) todo.push_back(i);
+                const int nT = int(todo.size());
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : kept) if (nT > 8)
+                for (int t = 0; t < nT; ++t)
+                {
+                    Ctx& X = ctx();
+                    const size_t i = size_t(todo[size_t(t)]);
                 double cur = localPenalty(int(i));
                 if (cur <= 0) continue;
-                double h = P_.stepRel * hMin[i];
+                // the search starts one level above the step that worked first in the point's last search (large steps
+                // that keep failing are not tried pass after pass)
+                const int lev0 = std::max(0, startLev[i] - 1);
+                double h = std::ldexp(P_.stepRel * hMin[i], -lev0);
                 bool movedHere = false;
-                for (int lev = 0; lev < P_.stepLevels && cur > 0; ++lev, h *= 0.5)
+                int firstOk = -1;
+                for (int lev = lev0; lev < P_.stepLevels && cur > 0; ++lev, h *= 0.5)
                 {
                     bool improved = true;
                     for (int nk = 0; improved && cur > 0 && nk < 64; ++nk)
@@ -341,16 +444,33 @@ public:
                         improved = false;
                         for (const V& d : dirs)
                         {
-                            const double trial = tryMove(int(i), mov[i], h * d, cur);
-                            if (trial < cur) { cur = trial, improved = true, ++kept, movedAny[i] = 1, movedHere = true; break; }
+                            const double trial = tryMove(X, int(i), mov[i], h * d, cur);
+                            if (trial < cur)
+                            {
+                                cur = trial, improved = true, ++kept, movedAny[i] = 1, movedHere = true;
+                                if (firstOk < 0) firstOk = lev;
+                                break;
+                            }
                         }
                     }
                 }
-                if (movedHere)
+                movedPass[i] = movedHere;
+                if (firstOk >= 0) startLev[i] = firstOk;
+                }
+            }
+            for (size_t i = 0; i < mov.size(); ++i)
+                if (movedPass[i])
                     for (int c : pc_[i])
                         for (int j : cellMov[c]) next[size_t(j)] = 1;
-            }
             R.movesKept += kept;
+            if (trace_)
+            {
+                int nb, ni;
+                double w, pen = 0;
+                summary(nb, ni, w);
+                for (int f : evalFaces) pen += facePenalty(f);
+                std::printf("[LRTRACE] pass %d kept %lld trials %lld bad %d inv %d worst %.4f penalty %.6g\n", pass, kept, trials(), nb, ni, w, pen);
+            }
             active.swap(next);
             if (!kept) break;
         }
@@ -361,6 +481,7 @@ public:
             R.undo.push_back({mov[i], start_[i]});
             if (fixed_[size_t(mov[i])] == 2) R.maxSlide = std::max(R.maxSlide, mag(P3(mov[i]) - start_[i]));
         }
+        R.trials = trials();
         summary(R.facesAfter, R.invAfter, R.worstAfter);
         wantAngle_ = true;
         for (int f : evalFaces)
@@ -399,39 +520,67 @@ private:
     std::unordered_map<int, std::vector<int>> conOf_;
     std::vector<int> cfS_, cfL_;
     std::unordered_map<int, int> local_;
-    std::vector<std::vector<int>> pf_, pc_;
+    std::vector<std::vector<int>> pf_, pc_, plf_; // plf_: faces of the cells around a point (localPenalty)
     struct FaceG
     {
         V first, second; // centre, area vector
         double flat = 1; // |S| / sum of the fan areas (1: planar convex)
     };
-    std::unordered_map<int, FaceG> fGeo_;
-    std::unordered_map<int, CellG> cGeo_;
+    // per thread: the saved geometry of a trial move, the position before it, the trial count
+    struct Ctx
+    {
+        std::vector<FaceG> saveF;
+        std::vector<CellG> saveC;
+        V prev;
+        long long trials = 0;
+        char pad[64];
+    };
+    // geometry of the faces / cells measured, dense: fLoc_ / cLoc_ map a mesh face / cell to its slot (-1: none yet);
+    // a slot is made on first use with a default value (as operator[] of a map would)
+    std::vector<int> fLoc_, cLoc_;
+    std::vector<FaceG> fG_;
+    std::vector<CellG> cG_;
+    FaceG& fGeo(int f)
+    {
+        int& l = fLoc_[size_t(f)];
+        if (l < 0)
+        {
+            l = int(fG_.size());
+            fG_.push_back(FaceG{}), flat0_.push_back(-1.0), ang0_.push_back(0.0), hasAng0_.push_back(0), tet0_.push_back(0);
+        }
+        return fG_[size_t(l)];
+    }
+    CellG& cGeo(int c)
+    {
+        int& l = cLoc_[size_t(c)];
+        if (l < 0) l = int(cG_.size()), cG_.push_back(CellG{});
+        return cG_[size_t(l)];
+    }
 
     V P3(int v) const { return V{pts_[size_t(v)].x, pts_[size_t(v)].y, pts_[size_t(v)].z}; }
     void updateFace(int f)
     {
-        FaceG& g = fGeo_[f];
+        FaceG& g = fGeo(f);
         faceGeom(pts_, faces_[size_t(f)], P_.signedCentre, g.first, g.second, &g.flat);
     }
     void updateCell(int c)
     {
         const int b = cfS_[size_t(c)], e = cfS_[size_t(c) + 1];
         V est;
-        for (int i = b; i < e; ++i) est = est + fGeo_[cfL_[size_t(i)]].first;
+        for (int i = b; i < e; ++i) est = est + fGeo(cfL_[size_t(i)]).first;
         est = (1.0 / std::max(1, e - b)) * est;
         double v = 0;
         V cc;
         for (int i = b; i < e; ++i)
         {
             const int f = cfL_[size_t(i)];
-            const auto& g = fGeo_[f];
+            const auto& g = fGeo(f);
             const double s = own_[f] == c ? 1.0 : -1.0;
             const double pv = s * dot(g.second, g.first - est) / 3.0;
             v += pv;
             cc = cc + pv * (0.75 * g.first + 0.25 * est);
         }
-        CellG& G = cGeo_[c];
+        CellG& G = cGeo(c);
         G.vol = v, G.cen = v > 0 ? (1.0 / v) * cc : est;
     }
 public:
@@ -451,19 +600,19 @@ private:
     FaceQ measure(int f)
     {
         FaceQ q;
-        const auto& g = fGeo_[f];
+        const auto& g = fGeo(f);
         const V& C = g.first;
         const V& S = g.second;
         q.flat = g.flat;
         const int o = own_[f];
-        const CellG& go = cGeo_[o];
+        const CellG& go = cGeo(o);
         if (!(go.vol > 0) || !(dot(S, C - go.cen) > 0)) q.invalid = 1;
         const double mS0 = mag(S) + 1e-300;
         q.qf = dot(S, C - go.cen) / (mS0 * mag(C - go.cen) + 1e-300);
         q.depth += (go.vol > 0 ? 0.0 : 1.0) + std::max(0.0, -q.qf);
         if (f < nI_)
         {
-            const CellG& gn = cGeo_[nei_[f]];
+            const CellG& gn = cGeo(nei_[f]);
             if (!(gn.vol > 0) || !(dot(S, C - gn.cen) < 0)) q.invalid = 1;
             const double qn = -dot(S, C - gn.cen) / (mS0 * mag(C - gn.cen) + 1e-300);
             q.qf = std::min(q.qf, qn);
@@ -531,19 +680,15 @@ private:
         const FaceQ q = measure(f);
         if (q.invalid) return 1e6 * (1.0 + q.depth);
         double p = 0;
-        if (q.tet && !tet0_.count(f)) p += 1e3; // no new face with a poor decomposition tet
+        const int l = fLoc_[size_t(f)]; // measure() made the slot
+        if (q.tet && !tet0_[size_t(l)]) p += 1e3; // no new face with a poor decomposition tet
         double ct = cosTarget_;
         const double ts = P_.maxSkew - 0.2;
-        if (P_.keepBelow)
-        {
-            auto it = ang0_.find(f);
-            if (it != ang0_.end()) ct = it->second;
-        }
+        if (P_.keepBelow && hasAng0_[size_t(l)]) ct = ang0_[size_t(l)];
         if (f < nI_ && q.cosA < ct) p += 3282.806350011744 * (ct - q.cosA) * (ct - q.cosA); // (180/pi)^2: about deg^2
         if (q.skew > ts) p += 100.0 * (q.skew - ts) * (q.skew - ts);
         if (q.qf < P_.oqFloor) p += 1e4 * (P_.oqFloor - q.qf) * (P_.oqFloor - q.qf); // orthogonal quality kept above a floor
-        auto fl = flat0_.find(f); // no face flatter than it was (capped): the repair does not undo PLANAR
-        const double ff = fl != flat0_.end() ? fl->second : P_.flatCap;
+        const double ff = flat0_[size_t(l)] >= 0 ? flat0_[size_t(l)] : P_.flatCap; // no face flatter than it was (capped): the repair does not undo PLANAR
         if (q.flat < ff) p += 1e4 * (ff - q.flat) * (ff - q.flat);
         return p;
     }
@@ -551,16 +696,10 @@ private:
     double localPenalty(int i)
     {
         double s = 0;
-        std::vector<int>& fl = scratch_;
-        fl.clear();
-        for (int c : pc_[size_t(i)])
-            for (int k = cfS_[size_t(c)]; k < cfS_[size_t(c) + 1]; ++k) fl.push_back(cfL_[size_t(k)]);
-        std::sort(fl.begin(), fl.end());
-        fl.erase(std::unique(fl.begin(), fl.end()), fl.end());
-        for (int f : fl) s += facePenalty(f);
+        for (int f : plf_[size_t(i)]) s += facePenalty(f); // the faces of the point (made before the search)
         return s;
     }
-    bool orderOk(int v)
+    bool orderOk(const Ctx& X, int v)
     {
         auto it = conOf_.find(v);
         if (it == conOf_.end()) return true;
@@ -571,7 +710,7 @@ private:
             if (c.rMax > 0 && v == c.hi)
             {
                 const double r = mag(P3(c.hi) - c.x0);
-                if (r > c.rMax && r > mag(prev_ - c.x0)) return false; // outside its bound: only moves back towards it
+                if (r > c.rMax && r > mag(X.prev - c.x0)) return false; // outside its bound: only moves back towards it
             }
         }
         return true;
@@ -581,7 +720,7 @@ private:
         for (int f : pf_[size_t(i)]) updateFace(f);
         for (int c : pc_[size_t(i)]) updateCell(c);
     }
-    double tryMove(int i, int v, V d, double cur)
+    double tryMove(Ctx& X, int i, int v, V d, double cur)
     {
         if (fixed_[size_t(v)] == 2)
         {
@@ -591,38 +730,98 @@ private:
             if (!(mag(d) > 0.2 * l)) return cur; // (nearly) normal to the plane: no move
         }
         const Pt keep = pts_[size_t(v)];
-        prev_ = P3(v);
+        X.prev = P3(v);
         pts_[size_t(v)].x += d.x, pts_[size_t(v)].y += d.y, pts_[size_t(v)].z += d.z;
         if (bound_[size_t(i)] > 0)
         {
             const double r = mag(P3(v) - start_[size_t(i)]);
-            if (r > bound_[size_t(i)] && r > mag(prev_ - start_[size_t(i)]))
+            if (r > bound_[size_t(i)] && r > mag(X.prev - start_[size_t(i)]))
             {
                 pts_[size_t(v)] = keep;
                 return cur;
             }
         }
-        if (!orderOk(v))
+        if (!orderOk(X, v))
         {
             pts_[size_t(v)] = keep;
             return cur;
         }
+        // the geometry the move changes is saved and put back on a rejection (the same values as a recomputation)
+        X.saveF.clear(), X.saveC.clear();
+        for (int f : pf_[size_t(i)]) X.saveF.push_back(fGeo(f));
+        for (int c : pc_[size_t(i)]) X.saveC.push_back(cGeo(c));
         refresh(i);
+        ++X.trials;
         const double p = localPenalty(i);
         if (p < cur - 1e-12 * (1.0 + cur)) return p; // a real decrease (also bounds the number of moves)
         pts_[size_t(v)] = keep;
-        refresh(i);
+        size_t k = 0;
+        for (int f : pf_[size_t(i)]) fG_[size_t(fLoc_[size_t(f)])] = X.saveF[k++];
+        k = 0;
+        for (int c : pc_[size_t(i)]) cG_[size_t(cLoc_[size_t(c)])] = X.saveC[k++];
         return cur;
     }
-    std::vector<int> scratch_;
-    std::unordered_map<int, double> flat0_, ang0_; // ang0_: cos of the own target of a face (keepBelow)
-    std::unordered_map<int, char> tet0_;           // faces with a poor decomposition tet at the start
+    std::vector<Ctx> ctx_;
+    Ctx& ctx()
+    {
+#ifdef _OPENMP
+        const size_t t = size_t(omp_get_thread_num());
+#else
+        const size_t t = 0;
+#endif
+        return ctx_[t];
+    }
+    long long trials() const
+    {
+        long long n = 0;
+        for (const Ctx& X : ctx_) n += X.trials;
+        return n;
+    }
+    // per face slot: flat0_ start flatness floor (-1: none), ang0_ cos of the own target (keepBelow, hasAng0_),
+    // tet0_ poor decomposition tet at the start
+    std::vector<double> flat0_, ang0_;
+    std::vector<char> hasAng0_, tet0_;
     std::vector<V> start_;
     std::vector<double> bound_; // per movable point: displacement bound from its start (0: none)
-    V prev_;
+    bool trace_ = std::getenv("PM_LR_TRACE") != nullptr;
     double cosTarget_ = 0;
     bool wantAngle_ = false;    // measure() computes the angle (reports only)
 };
+
+// dev: write / read the input of a repair (binary, this machine's layout) - a search can then be rerun alone
+template <class Pt, class Faces>
+inline void dumpInput(const char* path, const std::vector<Pt>& pts, const Faces& faces, const std::vector<int>& owner, const std::vector<int>& neigh,
+                      int nCells, const std::vector<char>& fixed, const std::vector<OrderCon>& cons, const std::vector<int>& bad, const Params& P,
+                      const std::unordered_map<int, V>& slide)
+{
+    std::FILE* fp = std::fopen(path, "wb");
+    if (!fp) return;
+    auto w = [&](const void* d, size_t n) { std::fwrite(d, 1, n, fp); };
+    auto wi = [&](long long v) { w(&v, sizeof v); };
+    wi((long long)pts.size());
+    for (const auto& p : pts)
+    {
+        const double x[3] = {p.x, p.y, p.z};
+        w(x, sizeof x);
+    }
+    wi((long long)faces.size());
+    for (const auto& f : faces)
+    {
+        wi((long long)f.size());
+        for (int v : f) w(&v, sizeof v);
+    }
+    wi((long long)owner.size()), w(owner.data(), owner.size() * sizeof(int));
+    wi((long long)neigh.size()), w(neigh.data(), neigh.size() * sizeof(int));
+    wi(nCells);
+    wi((long long)fixed.size()), w(fixed.data(), fixed.size());
+    wi((long long)cons.size()), w(cons.data(), cons.size() * sizeof(OrderCon));
+    wi((long long)bad.size()), w(bad.data(), bad.size() * sizeof(int));
+    w(&P, sizeof P);
+    std::vector<std::pair<int, V>> sl(slide.begin(), slide.end());
+    std::sort(sl.begin(), sl.end(), [](const std::pair<int, V>& a, const std::pair<int, V>& b) { return a.first < b.first; });
+    wi((long long)sl.size()), w(sl.data(), sl.size() * sizeof(sl[0]));
+    std::fclose(fp);
+}
 
 // convenience: one call
 template <class Pt, class Faces>
