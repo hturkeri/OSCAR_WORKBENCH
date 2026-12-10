@@ -10,11 +10,8 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "bilesenler/polymesher/mimesh/mm_geom.hpp"
-      - "bilesenler/polymesher/mimesh/mm_dualgeom.hpp"
-      - "bilesenler/polymesher/mimesh/mm_pure.hpp"
+      - "bilesenler/polymesher/mimesh/**"
       - "bilesenler/polymesher/pm_kernel_select.hpp"
-      - "bilesenler/polymesher/mimesh/mm_occ.*"
       - ".github/workflows/polymesher-windows-occt.yml"
 
 permissions:
@@ -78,6 +75,13 @@ jobs:
           cp polyMesher_occt.exe "$G/lib/gmsh-4.15.dll" dist/
           ldd polyMesher_occt.exe | awk '$3 ~ /^\/mingw64\// {print $3}' | sort -u | xargs -r -I{} cp {} dist/
           ls dist | wc -l; du -sh dist
+
+      - name: MiMesh predikat testleri (Windows)
+        shell: msys2 {0}
+        working-directory: bilesenler/polymesher
+        run: |
+          g++ -O2 -std=c++17 -I. tests/cpp/mimesh_predicates_tests.cpp -o pred_test.exe
+          ./pred_test.exe
 
       - name: duman testi (boru ve sektor, mesher mimesh)
         shell: msys2 {0}

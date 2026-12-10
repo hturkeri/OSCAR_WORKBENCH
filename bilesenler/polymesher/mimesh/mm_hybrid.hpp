@@ -841,6 +841,14 @@ class HybridMesher final : public kern::Mesher
                 TetInput in = collectTetInput(g_, m_, {v}, emb);
                 const int vv = v;
                 in.size = [&sfPar, vv](double x, double y, double z) { return sfPar(3, vv, P3{x, y, z}, 0.0); };
+                // debug: mesh another (dumped) boundary with this run's size field, e.g. one from another platform
+                if (const char* f = std::getenv("MIMESH_TET_GIRDI_YERINE"))
+                {
+                    static int nLoad = 0;
+                    TetInput alt;
+                    const std::string file = std::string(f) + "_" + std::to_string(++nLoad) + "_v" + std::to_string(v) + ".tet";
+                    if (loadTetInput(alt, file)) alt.size = in.size, in = std::move(alt), std::fprintf(stderr, "[MIMESH-TET] girdi dosyadan: %s\n", file.c_str());
+                }
                 ins.push_back(std::move(in)), todo.push_back(v);
             }
             catch (const std::exception& e)

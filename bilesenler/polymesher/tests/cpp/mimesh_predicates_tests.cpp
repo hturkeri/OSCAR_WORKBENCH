@@ -2,6 +2,7 @@
 // __int128 uzerinden hesaplanan kesin determinantla karsilastirilir (hizli cift duyarlik formulunun yanildigi yakin-dejenere
 // girdiler dahil).
 #include "mimesh/mm_predicates.hpp"
+#include <cmath>
 #include <cstdio>
 #include <random>
 
@@ -149,6 +150,29 @@ int main()
         double A[3] = {0, 0, 0}, B[3] = {1, 0, 0}, C[3] = {0, 1, 0}, D[3] = {0, 0, -1}, E[3] = {0.1, 0.1, -0.1}, F[3] = {3, 3, 3};
         check("orient3d > 0 below the counter-clockwise plane", orient3d(A, B, C, D) > 0);
         check("insphere > 0 inside, < 0 outside", insphere(A, B, C, D, E) > 0 && insphere(A, B, C, D, F) < 0);
+    }
+    // 5. Two-Product is exact (x + y == a * b) without relying on the platform's fma
+    {
+        std::mt19937_64 g(7);
+        int bad = 0;
+        for (int i = 0; i < 200000; ++i)
+        {
+            const long long A = (long long)(g() >> 11) - (1LL << 52), B = (long long)(g() >> 11) - (1LL << 52);
+            double x, y;
+            pm::mimesh::pred::detail::twoProd(double(A), double(B), x, y);
+            const __int128 exact = (__int128)A * B, got = (__int128)x + (__int128)y;
+            if (got != exact || std::fabs(y) > std::fabs(x) * 0x1p-52) ++bad;
+        }
+        check("twoProd exact for random 53-bit integers", bad == 0);
+        // information only: is this platform's std::fma exact? (MinGW's was suspected not to be)
+        int badFma = 0;
+        for (int i = 0; i < 200000; ++i)
+        {
+            const long long A = (long long)(g() >> 11) - (1LL << 52), B = (long long)(g() >> 11) - (1LL << 52);
+            const double x = double(A) * double(B), y = std::fma(double(A), double(B), -x);
+            if ((__int128)x + (__int128)y != (__int128)A * B) ++badFma;
+        }
+        std::printf("INFO std::fma inexact in %d of 200000 products\n", badFma);
     }
     std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
     return nFail ? 1 : 0;

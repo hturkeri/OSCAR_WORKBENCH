@@ -3,7 +3,7 @@
 // Lisans: bagimsiz yazildi. Yontem yayimlanmis makaleden: J. R. Shewchuk, "Adaptive Precision Floating-Point Arithmetic
 // and Fast Robust Geometric Predicates", Discrete & Computational Geometry 18 (1997) 305-363. Makaledeki fikirler
 // kullanildi: (1) once cift duyarlikla hizli deger ve makalenin statik hata siniri (A siniri) ile isaret kesin mi
-// denetimi, (2) degilse genisleme (expansion) aritmetigiyle tam deger: Two-Sum (Knuth), Two-Product (burada FMA ile),
+// denetimi, (2) degilse genisleme (expansion) aritmetigiyle tam deger: Two-Sum (Knuth), Two-Product (Dekker),
 // Grow-Expansion, skaler carpim. Makalenin uyarlamali ara asamalari (B, C sinirlari) yok: tam yol dogrudan ozgun
 // koordinatlarla acilmis determinanttan hesaplanir (yavas ama nadir; dogrulugu basit).
 //
@@ -29,10 +29,22 @@ inline void twoSum(double a, double b, double& x, double& y)
     const double bv = x - a, av = x - bv;
     y = (a - av) + (b - bv);
 }
+// Veltkamp split + Dekker Two-Product (Shewchuk makalesindeki bicim). std::fma kullanilmaz: MinGW gibi bazi
+// calisma zamanlarinda fma yazilimla ve her zaman tam olmayan sekilde hesaplanir (Windows derlemesinde predikat
+// isaretleri bozuluyordu); bu bicim yalniz IEEE cift duyarlik ve en yakina yuvarlama ister.
+inline void split(double a, double& hi, double& lo)
+{
+    const double c = 134217729.0 * a; // 2^27 + 1
+    const double big = c - a;
+    hi = c - big, lo = a - hi;
+}
 inline void twoProd(double a, double b, double& x, double& y)
 {
     x = a * b;
-    y = std::fma(a, b, -x);
+    double ah, al, bh, bl;
+    split(a, ah, al), split(b, bh, bl);
+    const double e1 = x - ah * bh, e2 = e1 - al * bh, e3 = e2 - ah * bl;
+    y = al * bl - e3;
 }
 inline Exp grow(const Exp& e, double b)
 {
