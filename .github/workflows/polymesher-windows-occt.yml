@@ -165,7 +165,7 @@ jobs:
           s = open(p, encoding="utf-8").read()
           line = f"- polyMesher.exe ............ kaynaktan derlendi ({datetime.date.today()}, CI polymesher-windows-occt, OCCT + MiMesh, kaynak {sha[:7]})"
           s = re.sub(r"^- polyMesher\.exe \.+.*$", line, s, count=1, flags=re.M)
-          s = s.split("\nDİKKAT:")[0].rstrip() + "\n\nExe surum ciktisi:\n" + "\n".join("  " + l for l in sv.splitlines()) + "\n"
+          s = s.split("\nDİKKAT:")[0].split("\nExe surum ciktisi:")[0].rstrip() + "\n\nExe surum ciktisi:\n" + "\n".join("  " + l for l in sv.splitlines()) + "\n"
           open(p, "w", encoding="utf-8", newline="\n").write(s)
           PY
           git rm -q --sparse "$P/EXE_YENILE"
