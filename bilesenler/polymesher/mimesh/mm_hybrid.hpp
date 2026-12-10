@@ -882,6 +882,13 @@ class HybridMesher final : public kern::Mesher
             if (!r.ok)
             {
                 ++nBack, why = r.why;
+                // failing input -> <prefix>_<n>_v<tag>.tet (reproduce off-line, e.g. on another platform)
+                if (const char* pre = std::getenv("MIMESH_TET_HATA_DOSYA"))
+                {
+                    static int nDump = 0;
+                    const std::string f = std::string(pre) + "_" + std::to_string(++nDump) + "_v" + std::to_string(v) + ".tet";
+                    if (saveTetInput(ins[i], f)) std::fprintf(stderr, "[MIMESH-TET] basarisiz girdi yazildi: %s\n", f.c_str());
+                }
                 continue;
             }
             try
