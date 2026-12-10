@@ -20,3 +20,10 @@
 7. Yayın: exe'yi depoya **eklemeyin** (`.gitignore` engeller). GitHub ▸ Releases ▸ *Draft a new release*, etiket
    `kurulum-<tarih>`, exe'yi sürükleyip bırakın (dosya başına 2 GB sınırı, bölmeye gerek yok). `SHA256SUMS.txt`,
    `dogrula_ve_kur.bat` ve `OKUBENI.md`'deki tarih/özet değerlerini güncelleyin.
+
+## polyMesher (MiMesh) güncelleme kurulumu
+
+Tam kurulumu yeniden üretmeden yalnız `bilesenler\polymesher`'ı güncelleyen küçük kurulum (~90 MB):
+`kurulum/kaynak/pm_guncelle_hazirla.sh <depo> <klasör>` (yükü `pkg_pm/` altına toplar; exe MiMesh içermiyorsa durur),
+`pm_guncelle.nsi`'yi aynı klasöre kopyalayıp `makensis -DVERSION=<tarih> pm_guncelle.nsi`. Kurulum klasörünü
+kayıt defterinden (HKCU\Software\MTAGWorkbench\InstallDir) bulur; önceki exe `polyMesher_onceki.exe` olarak saklanır.
