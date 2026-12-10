@@ -136,18 +136,21 @@ jobs:
           KAYNAK: ${{ github.event.pull_request.head.sha }}
         run: |
           set -e
+          export MSYS_NO_PATHCONV=1   # Git Bash '/bilesenler/...' desenlerini Windows yoluna cevirmesin
+          T=$(cygpath -m "$RUNNER_TEMP")   # D:/a/_temp: hem bash hem Windows python acar
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
-          cp -r bilesenler/polymesher/dist "$RUNNER_TEMP/dist"
+          cp -r bilesenler/polymesher/dist "$T/dist"
           git fetch --depth 1 origin "$DAL"
           git checkout -B "$DAL" FETCH_HEAD
           git sparse-checkout add '/bilesenler/polymesher/*.exe' '/bilesenler/polymesher/*.dll' /bilesenler/polymesher/SURUM_DURUMU.txt
           P=bilesenler/polymesher
-          cp "$RUNNER_TEMP"/dist/*.dll "$P/"
-          cp "$RUNNER_TEMP/dist/polyMesher_occt.exe" "$P/polyMesher.exe"
-          ./"$P/polyMesher.exe" --version > "$RUNNER_TEMP/surum.txt" 2>&1 || true
-          cat "$RUNNER_TEMP/surum.txt"
-          python - "$P/SURUM_DURUMU.txt" "$RUNNER_TEMP/surum.txt" "$KAYNAK" <<'PY'
+          cp "$T"/dist/*.dll "$P/"
+          cp "$T/dist/polyMesher_occt.exe" "$P/polyMesher.exe"
+          ls -la "$P"/*.dll "$P"/*.exe "$P/SURUM_DURUMU.txt"
+          ./"$P/polyMesher.exe" --version > "$T/surum.txt" 2>&1 || true
+          cat "$T/surum.txt"
+          python - "$P/SURUM_DURUMU.txt" "$T/surum.txt" "$KAYNAK" <<'PY'
           import sys, re, datetime
           p, sv, sha = sys.argv[1], open(sys.argv[2], errors="replace").read().strip(), sys.argv[3]
           s = open(p, encoding="utf-8").read()
@@ -159,4 +162,5 @@ jobs:
           git rm -q --sparse "$P/EXE_YENILE"
           git add --sparse "$P"/*.dll "$P/polyMesher.exe" "$P/SURUM_DURUMU.txt"
           git commit -q -m "polyMesher.exe: OCCT + MiMesh Windows derlemesi (CI, kaynak ${KAYNAK::7})"
+          git show --stat HEAD | tail -30
           git push origin "HEAD:$DAL"
