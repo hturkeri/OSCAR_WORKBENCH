@@ -122,6 +122,52 @@ int main()
         check("kup hacim agi: tetler hacim 1'de", tagged);
         check("kup hacim agi: en kucuk dihedral > 10 derece", m.minDihedral > 10);
     }
+    {
+        // blunt trailing edge cap under a thin boundary layer (kanat-govde, MiMesh): a flat strip of cocircular quads,
+        // the wing caps beside it mirror-symmetric, so the tets outside the strip have vertices coplanar with its
+        // edges. The strip diagonal a-b (points 9 and 16) is not made by flips; one point outside the strip that
+        // replaces only the tets there (sideChain + addSteinerInto) gives the 4-4 flip.
+        const double P[][3] = {
+            {-0.4558, -0.6242, 0.9435},
+            {-0.9763, -0.7421, -0.2719},
+            {-0.4850, -0.6282, -0.4862},
+            {-0.4758, -0.6270, -0.0145},
+            {-0.4644, -0.6254, 0.4633},
+            {-0.4895, -0.6285, -0.9385},
+            {-0.9566, -0.7394, 0.2010},
+            {-0.0000, -0.4859, -1.1981},
+            {-0.0000, -0.4859, -0.7188},
+            {-0.0000, -0.4859, -0.2396},
+            {0.0000, -0.4859, 0.2396},
+            {0.0000, -0.4859, 0.7189},
+            {0.0000, -0.4859, 1.1981},
+            {-0.0000, 0.4859, -1.1981},
+            {-0.0000, 0.4859, -0.7188},
+            {-0.0000, 0.4859, -0.2396},
+            {0.0000, 0.4859, 0.2396},
+            {0.0000, 0.4859, 0.7189},
+            {0.0000, 0.4859, 1.1981},
+            {-0.4558, 0.6242, 0.9435},
+            {-0.9763, 0.7421, -0.2719},
+            {-0.4850, 0.6282, -0.4862},
+            {-0.4758, 0.6270, -0.0145},
+            {-0.4644, 0.6254, 0.4633},
+            {-0.4895, 0.6285, -0.9385},
+            {-0.9566, 0.7394, 0.2010},
+        };
+        std::vector<double> x;
+        for (auto& p : P) x.insert(x.end(), p, p + 3);
+        Delaunay3 d(x);
+        d.dropFar();
+        const int a = 9, b = 16;
+        Delaunay3 c = d;
+        check("firar kenari seridi: kosegen takasla kurulamiyor (dejenere halka)", !d.hasEdge(a, b) && c.recoverEdge(a, b) == Delaunay3::Rec::Stuck);
+        const double out[3] = {-1, 0, 0};
+        const std::vector<int> ch = d.sideChain(a, b, out);
+        check("firar kenari seridi: dis taraf zinciri bulundu", !ch.empty());
+        const int v = d.addSteinerInto(-0.054, 0, 0, ch);
+        check("firar kenari seridi: dis noktayla kosegen kuruldu", v >= 0 && d.recoverEdge(a, b) == Delaunay3::Rec::Recovered && d.valid());
+    }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
 }
