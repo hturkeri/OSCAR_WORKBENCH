@@ -13,9 +13,14 @@ on:
       - "bilesenler/polymesher/mimesh/**"
       - "bilesenler/polymesher/pm_kernel_select.hpp"
       - ".github/workflows/polymesher-windows-occt.yml"
+      - "bilesenler/polymesher/EXE_YENILE"
 
 permissions:
   contents: read
+
+# EXE_YENILE: bir PR dalina bilesenler/polymesher/EXE_YENILE dosyasi konursa, testleri gecen derleme
+# (polyMesher.exe = OCCT + MiMesh derlemesi, gmsh DLL'i ve MinGW/OCCT DLL'leri) ayni dala islenir ve isaret dosyasi silinir.
+# Workbench bilesenler/polymesher/polyMesher.exe'yi kullandigi icin bu, yeni surumu Workbench'e koyar.
 
 concurrency:
   group: polymesher-win-occt-${{ github.ref }}
@@ -24,6 +29,8 @@ concurrency:
 jobs:
   windows-occt:
     runs-on: windows-latest
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
@@ -40,6 +47,7 @@ jobs:
             /bilesenler/polymesher/run/accept/boru.step
             /bilesenler/polymesher/ornek/sektor.cfg
             /bilesenler/polymesher/ornek/sektor.step
+            /bilesenler/polymesher/EXE_YENILE
 
       - uses: actions/setup-python@v6
         with:
@@ -119,3 +127,36 @@ jobs:
           name: polyMesher_occt_windows
           path: bilesenler/polymesher/dist/
           retention-days: 7
+
+      - name: exe'yi PR dalina isle (EXE_YENILE varsa)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('bilesenler/polymesher/EXE_YENILE') != ''
+        shell: bash
+        env:
+          DAL: ${{ github.head_ref }}
+          KAYNAK: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          cp -r bilesenler/polymesher/dist "$RUNNER_TEMP/dist"
+          git fetch --depth 1 origin "$DAL"
+          git checkout -B "$DAL" FETCH_HEAD
+          git sparse-checkout add '/bilesenler/polymesher/*.exe' '/bilesenler/polymesher/*.dll' /bilesenler/polymesher/SURUM_DURUMU.txt
+          P=bilesenler/polymesher
+          cp "$RUNNER_TEMP"/dist/*.dll "$P/"
+          cp "$RUNNER_TEMP/dist/polyMesher_occt.exe" "$P/polyMesher.exe"
+          ./"$P/polyMesher.exe" --version > "$RUNNER_TEMP/surum.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/surum.txt"
+          python - "$P/SURUM_DURUMU.txt" "$RUNNER_TEMP/surum.txt" "$KAYNAK" <<'PY'
+          import sys, re, datetime
+          p, sv, sha = sys.argv[1], open(sys.argv[2], errors="replace").read().strip(), sys.argv[3]
+          s = open(p, encoding="utf-8").read()
+          line = f"- polyMesher.exe ............ kaynaktan derlendi ({datetime.date.today()}, CI polymesher-windows-occt, OCCT + MiMesh, kaynak {sha[:7]})"
+          s = re.sub(r"^- polyMesher\.exe \.+.*$", line, s, count=1, flags=re.M)
+          s = s.split("\nDİKKAT:")[0].rstrip() + "\n\nExe surum ciktisi:\n" + "\n".join("  " + l for l in sv.splitlines()) + "\n"
+          open(p, "w", encoding="utf-8", newline="\n").write(s)
+          PY
+          git rm -q --sparse "$P/EXE_YENILE"
+          git add --sparse "$P"/*.dll "$P/polyMesher.exe" "$P/SURUM_DURUMU.txt"
+          git commit -q -m "polyMesher.exe: OCCT + MiMesh Windows derlemesi (CI, kaynak ${KAYNAK::7})"
+          git push origin "HEAD:$DAL"
