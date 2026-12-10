@@ -82,8 +82,15 @@ jobs:
               "$G/lib/gmsh-4.15.dll" $LIBS -static-libgcc -static-libstdc++ -o polyMesher_occt.exe
           mkdir -p dist
           cp polyMesher_occt.exe "$G/lib/gmsh-4.15.dll" dist/
-          ldd polyMesher_occt.exe | awk '$3 ~ /^\/mingw64\// {print $3}' | sort -u | xargs -r -I{} cp {} dist/
-          ls dist | wc -l; du -sh dist
+          # MinGW/OCCT DLL'leri ozyinelemeli (ldd dolayli bagimliliklari eksik veriyordu: libstdc++, libtbb12, TKPrim ...)
+          kuyruk="dist/polyMesher_occt.exe"
+          while [ -n "$kuyruk" ]; do
+            f=${kuyruk%% *}; [ "$f" = "$kuyruk" ] && kuyruk="" || kuyruk=${kuyruk#* }
+            for n in $(objdump -p "$f" | awk '/DLL Name:/ {print $3}'); do
+              [ -f "/mingw64/bin/$n" ] && [ ! -f "dist/$n" ] && cp "/mingw64/bin/$n" dist/ && kuyruk="$kuyruk dist/$n" && kuyruk=${kuyruk# } || true
+            done
+          done
+          ls dist; ls dist | wc -l; du -sh dist
 
       - name: MiMesh predikat testleri (Windows)
         shell: msys2 {0}
@@ -103,7 +110,8 @@ jobs:
             if [ $v = sektor ]; then cp ornek/sektor.cfg "$d/c.cfg"; cp ornek/sektor.step "$d/"; sed -i '/^output fluent/d' "$d/c.cfg"
             else cp run/accept/boru.cfg "$d/c.cfg"; cp run/accept/boru.step "$d/"; fi
             echo "mesher mimesh" >> "$d/c.cfg"
-            (cd "$d" && PATH="$(dirname "$B"):$PATH" MIMESH_TET_HATA_DOSYA=hata "$B" c.cfg > pm.log 2>&1) || true
+            # PATH'te /mingw64/bin yok: exe yalniz dist/ icindeki DLL'lerle calisabilmeli (kullanicinin makinesi gibi)
+            (cd "$d" && PATH="$(dirname "$B"):/c/Windows/System32:/c/Windows" MIMESH_TET_HATA_DOSYA=hata "$B" c.cfg > pm.log 2>&1) || true
             echo "== $v"; grep -E '^\[MIMESH\]|^RESULT' "$d/pm.log"
             grep -q "^\[MESHER\] cekirdek: mimesh (Gmsh kullanilmiyor)" "$d/pm.log" || { echo "::error::$v: Gmsh'siz cekirdek devrede degil"; fail=1; }
             grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::$v: gecerli ag yok"; tail -20 "$d/pm.log"; fail=1
@@ -150,6 +158,7 @@ jobs:
           ls -la "$P"/*.dll "$P"/*.exe "$P/SURUM_DURUMU.txt"
           ./"$P/polyMesher.exe" --version > "$T/surum.txt" 2>&1 || true
           cat "$T/surum.txt"
+          grep -q PM_MIMESH_GMSHSIZ_1 "$T/surum.txt" || { echo "::error::exe --version calismadi (eksik DLL?)"; exit 1; }
           python - "$P/SURUM_DURUMU.txt" "$T/surum.txt" "$KAYNAK" <<'PY'
           import sys, re, datetime
           p, sv, sha = sys.argv[1], open(sys.argv[2], errors="replace").read().strip(), sys.argv[3]
