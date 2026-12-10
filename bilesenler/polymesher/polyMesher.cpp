@@ -10339,9 +10339,14 @@ int main(int argc, char** argv)
 #ifdef _OPENMP
             if (used == 0) used = omp_get_max_threads();
 #endif
-            if (used > 0) std::printf("    Gmsh threads: %d%s for tet meshing", used, cfg.tetThreads == 0 ? " (all available)" : "");
-            else std::printf("    Gmsh threads: all available for tet meshing");
-            std::printf(", %d for curve / surface meshing\n", cfg.surfaceThreads);
+            if (pm::kern::name() == "mimesh") // MiMesh: the 'threads' setting (OpenMP) for every stage; tetThreads is Gmsh's
+                std::printf("    MiMesh threads: %d (threads) for curve / surface / tet meshing\n", pm::mimesh::par::threads());
+            else
+            {
+                if (used > 0) std::printf("    Gmsh threads: %d%s for tet meshing", used, cfg.tetThreads == 0 ? " (all available)" : "");
+                else std::printf("    Gmsh threads: all available for tet meshing");
+                std::printf(", %d for curve / surface meshing\n", cfg.surfaceThreads);
+            }
         }
 
         // ------------------------------------------------------------ 1. CAD
@@ -12257,7 +12262,7 @@ int main(int argc, char** argv)
         if (nSurfCbAfterSkip > 0) // the pass-1 results the surface callbacks read are not in the pass-1 record
             std::printf("WARNING: surfaceLoad: the surface size callback was called %lld times after pass 1 was replaced by the saved record; "
                         "these sizes may differ from a run without surfaceLoad\n", (long long)nSurfCbAfterSkip);
-        stages.end("TET", std::string("algoritma=") + (cfg.tetHxt ? "gmsh-hxt" : "gmsh-delaunay"));
+        stages.end("TET", std::string("algoritma=") + (pm::kern::name() == "mimesh" ? "mimesh" : cfg.tetHxt ? "gmsh-hxt" : "gmsh-delaunay"));
         // Refinement by the size field and the tet optimisation run inside Gmsh's generate(3) (Mesh.Optimize); this
         // stage extracts the result and verifies it: boundary conformity, inverted / zero-volume / sliver tets, quality.
         stages.begin("TETREFINE");
@@ -12476,7 +12481,7 @@ int main(int argc, char** argv)
             writeTetVtk(tm, vf);
             std::printf("    kept the %s tet mesh for inspection: %s\n", B.active ? "core" : "intermediate", vf.c_str());
         }
-        stages.end("TETREFINE", "inceltme-ve-iyilestirme=gmsh-generate3-icinde");
+        stages.end("TETREFINE", pm::kern::name() == "mimesh" ? "inceltme-ve-iyilestirme=mimesh-tet-icinde" : "inceltme-ve-iyilestirme=gmsh-generate3-icinde");
         if (std::getenv("PM_STOP_TET")) // diagnostics only: stop after the tet stages (timer report, no output files)
         {
             printTimers(elapsed());
