@@ -297,12 +297,15 @@ class TestLayerSettings(unittest.TestCase):
         self.assertEqual(gui_default_layers(), bl_settings.LAYER_DEFAULTS)
         d = bl_settings.LAYER_DEFAULTS
         self.assertEqual((d["layerMethod"], d["mode"], d["transition"], d["n"], d["growth"], d["aspectRatio"]),
-                         ("first", "transition", 0.272, 4, 1.2, 5.0))
+                         ("first", "firstHeightRel", 0.272, 4, 1.2, 5.0))
+        self.assertEqual((d["constant"], d["firstHeightRel"], d["method"]), (True, 0.05, "uniform"))
 
     def test_transition(self):
-        self.assertEqual(bl_settings.layer_cfg_lines(L(), ["walls"]), [
+        self.assertEqual(bl_settings.layer_cfg_lines(L(mode="transition", constant=False), ["walls"]), [
             "layerMethod first", "layerThickness local", "layerKeepFirstHeight off", "layerOffsetCorrection off",
-            "layerTermination full", "layers n 4 growth 1.2 transition 0.272 patches walls"])
+            "layerTermination full", "layerConstant off", "layers n 4 growth 1.2 transition 0.272 patches walls"])
+        self.assertEqual(bl_settings.layer_cfg_lines(L(), ["walls"])[-2:], [
+            "layerConstant on lastRatio 0.4 maxGrowth 1.5", "layers n 4 growth 1.2 firstHeightRel 0.05 patches walls"])
 
     def test_aspect_ratio(self):
         lines = bl_settings.layer_cfg_lines(L(mode="aspectRatio", aspectRatio=5.294117647058823, n=3), ["a", "b"])
@@ -317,12 +320,37 @@ class TestLayerSettings(unittest.TestCase):
         lines = bl_settings.layer_cfg_lines(L(keepFirstHeight=True, offsetCorrection=True, termination="stair",
                                               blRecord=False, thickness="face"), ["walls"])
         self.assertEqual(lines[:6], ["layerMethod first", "layerThickness face", "layerKeepFirstHeight grow",
-                                     "layerOffsetCorrection on", "layerTermination stair", "blRecord off"])
+                                     "layerOffsetCorrection on", "layerTermination stair", "layerConstant on lastRatio 0.4 maxGrowth 1.5"])
+        self.assertEqual(lines[6], "blRecord off")
         self.assertFalse(any(l.startswith("layerJunctionThinning") for l in lines))  # v31: automatic in the backend
         # an old project saved with the (removed) checkbox ticked: the key is dropped on load and never written
         old = bl_settings.normalize_layers({"junctionThinning": True, "n": 3})
         self.assertNotIn("junctionThinning", old)
         self.assertFalse(any(l.startswith("layerJunctionThinning") for l in bl_settings.layer_cfg_lines(old, ["walls"])))
+
+    def test_constant_first_height_and_layer_count(self):
+        # micron-level h1: absolute or as a ratio of the cell size, written with enough digits
+        lines = bl_settings.layer_cfg_lines(L(mode="firstHeight", firstHeight=5e-6, n=30, constant=True), ["w"])
+        self.assertEqual(lines[-1], "layers n 30 growth 1.2 firstHeight 5e-06 patches w")
+        self.assertIn("layerConstant on lastRatio 0.4 maxGrowth 1.5", lines)
+        lines = bl_settings.layer_cfg_lines(L(mode="firstHeightRel", firstHeightRel=0.002, constant=True,
+                                              constLastRatio=0, constMaxGrowth=0), ["w"])
+        self.assertEqual(lines[-1], "layers n 4 growth 1.2 firstHeightRel 0.002 patches w")
+        self.assertIn("layerConstant on", lines)
+        # lastRatio mode: the mode's own ratio is the last-layer target, not repeated on the layerConstant line
+        lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, constant=True), ["w"])
+        self.assertIn("layerConstant on maxGrowth 1.5", lines)
+        self.assertIn("layerConstant off", bl_settings.layer_cfg_lines(L(constant=False), ["w"]))
+        self.assertIn("Sabit katman", bl_settings.check_layers(L(mode="transition", constant=True), False))
+        # the legacy method (chosen or forced by periodic pairs) ignores layerConstant: no block
+        self.assertEqual(bl_settings.check_layers(L(mode="firstHeight", constant=True, layerMethod="legacy"), False), "")
+        self.assertEqual(bl_settings.check_layers(L(mode="firstHeight", constant=True), True), "")
+        self.assertEqual(bl_settings.check_layers(L(mode="firstHeightRel", constant=True), False), "")
+        self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="firstHeightRel"), False))
+        old = bl_settings.normalize_layers({"n": 3})  # older project, smooth-transition: stays without constant N
+        self.assertEqual((old["mode"], old["constant"], old["firstHeightRel"]), ("transition", False, 0.05))
+        old = bl_settings.normalize_layers({"n": 3, "method": "uniform"})  # older project, first height: constant N
+        self.assertEqual((old["mode"], old["constant"]), ("firstHeight", True))
 
     def test_last_ratio_and_keep_first_grow(self):
         lines = bl_settings.layer_cfg_lines(L(mode="lastRatio", firstHeight=0.01, transition=0.272, n=5,
@@ -339,15 +367,17 @@ class TestLayerSettings(unittest.TestCase):
         self.assertIn("periyodik", bl_settings.check_layers(L(mode="lastRatio"), True))
 
     def test_legacy(self):
-        lines = bl_settings.layer_cfg_lines(L(layerMethod="legacy", keepFirstHeight=True, blRecord=False), ["walls"])
+        lines = bl_settings.layer_cfg_lines(L(layerMethod="legacy", mode="transition", keepFirstHeight=True, blRecord=False), ["walls"])
         self.assertEqual(lines, ["layerMethod legacy", "layerThickness local",
                                  "layers n 4 growth 1.2 transition 0.272 patches walls"])
         self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="aspectRatio"), False))
 
     def test_periodic_forces_legacy(self):
-        self.assertEqual(bl_settings.effective_method(L(), True), ("legacy", "periodik"))
-        self.assertEqual(bl_settings.layer_cfg_lines(L(), ["walls"], has_periodics=True)[0], "layerMethod legacy")
-        self.assertEqual(bl_settings.check_layers(L(), True), "")
+        T = L(mode="transition")
+        self.assertEqual(bl_settings.effective_method(T, True), ("legacy", "periodik"))
+        self.assertEqual(bl_settings.layer_cfg_lines(T, ["walls"], has_periodics=True)[0], "layerMethod legacy")
+        self.assertEqual(bl_settings.check_layers(T, True), "")
+        self.assertIn("periyodik", bl_settings.check_layers(L(), True))  # default firstHeightRel: BL-first only
         self.assertIn("periyodik", bl_settings.check_layers(L(mode="aspectRatio"), True))
         self.assertEqual(bl_settings.effective_method(L(enabled=False), True), ("first", ""))
 
@@ -483,7 +513,8 @@ class TestBackendAcceptsGuiLines(unittest.TestCase):
         return p.returncode, bl_log.BLLog().feed(p.stdout + p.stderr).finish(), d
 
     def test_modes(self):
-        for kw in ({}, {"mode": "aspectRatio"}, {"mode": "firstHeight", "firstHeight": 0.1},
+        for kw in ({}, {"mode": "aspectRatio", "constant": False}, {"mode": "firstHeight", "firstHeight": 0.1},
+                   {"mode": "transition", "constant": False},
                    {"keepFirstHeight": True, "offsetCorrection": True, "termination": "stair", "blRecord": False}):
             with self.subTest(**kw):
                 rc, log, d = self.run_case(L(n=2, **kw))
@@ -494,7 +525,7 @@ class TestBackendAcceptsGuiLines(unittest.TestCase):
                 self.assertEqual(bool(log.bl_record), kw.get("blRecord", True))
 
     def test_legacy(self):
-        rc, log, _ = self.run_case(L(n=2, layerMethod="legacy"))
+        rc, log, _ = self.run_case(L(n=2, layerMethod="legacy", mode="transition"))
         self.assertEqual(rc, 0, log.errors)
         self.assertTrue(log.legacy_order())
         self.assertEqual(log.stages["BLJOIN"].state, bl_log.SKIPPED)

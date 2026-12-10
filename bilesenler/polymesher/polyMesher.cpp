@@ -33,6 +33,19 @@
 //                        node to its unique neighbour nodes; transition: last layer = ratio x L_b (smooth-transition
 //                        rule of polyMesher; equals the aspect-ratio profile only for ratio = r^(N-1)/A_1).
 //                        Without 'patches' no wall gets layers (logged decision); only type 'wall' patches are accepted
+//                        firstHeightRel <f> (instead of firstHeight): h_1 = f x reference L_b of the BL wall nodes, ONE
+//                        value for the whole surface (layerFirstHeightRef median (default) | min | mean); BL-first only
+//   layerConstant auto   on [lastRatio <ratio>] [maxGrowth <g>] | off: constant h_1 AND the same layer count N on every wall
+//                        (default since 2026-12-10: on with firstHeight / firstHeightRel / lastRatio and layerMethod
+//                        first, off otherwise; 'layerConstant off' gives the old termination / stair rules)
+//                        node (aero BL: no termination / stair / pinch-out at sharp edges, junctions, gaps, squeezed
+//                        columns).  Only the growth rate of a column changes: r = min(g, (ratio L_b / h_1)^(1/(N-1)))
+//                        >= 1 (no lastRatio: the 'growth' value); a restricted column keeps h_1 and N and lowers r;
+//                        only where even N x h_1 does not fit are the N layers compressed uniformly (recorded as
+//                        first-height-conflict).  The optimiser does not move level 1.  At edges / corners the
+//                        wall-normal first height is h_1 cos(angle / 2) (plain path; fan columns are a later step).  Needs firstHeight | firstHeightRel | lastRatio and
+//                        layerMethod first.  Exceptions, counted in the log: columns without any marching direction
+//                        (knife edge with opposing normals, corner of three non-BL boundaries).
 //   layerMethod first    first (default) | legacy
 //   layerGroupAngle 30   [deg] faces within this angle of an adjacent face form one normal group
 //   layerNormalSmooth 10 sweeps of the direction smoothing (0 = off); layerMaxTilt 40 [deg] largest tilt it may give
@@ -1010,6 +1023,12 @@ struct Config
     int nLayers = 0;
     double layerGrowth = 1.2, transition = 0.272, firstHeight = -1;
     double lastRatioH1 = -1;        // 'layers ... lastRatio <h1> <ratio>' (layerMode 3, Fluent last-ratio, opt-in)
+    double firstHeightRel = -1;     // 'layers ... firstHeightRel <f>' (layerMode 0): h_1 = f x reference L_b (one value)
+    int firstHeightRef = 0;         // layerFirstHeightRef median (0) | min (1) | mean (2)
+    bool layerConstant = false;     // layerConstant on: constant h_1 and constant N on every wall node (only the growth varies)
+    bool layerConstantSet = false;  // layerConstant given in the cfg (otherwise: on for firstHeight / firstHeightRel / lastRatio)
+    double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
+    double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
     double maxNonOrtho = 70, maxSkewness = 4;
     int layerSmoothIter = 100;
     int optimizeSweeps = 40;    // quality-driven point relocation sweeps (0 = off)
@@ -1436,6 +1455,25 @@ static Config readConfig(const std::string& file)
             if (v != "on" && v != "off" && v != "grow") throw std::runtime_error(file + ":" + std::to_string(ln) + ": " + key + ": on | off | grow");
             c.layerKeepFirst = v == "grow" ? 2 : v == "on" ? 1 : 0;
         }
+        else if (key == "layerConstant")
+        {
+            // layerConstant on [lastRatio <ratio>] [maxGrowth <g>] | off
+            c.layerConstant = onOff(s, key), c.layerConstantSet = true;
+            std::string w;
+            while (s >> w)
+            {
+                if (w == "lastRatio") c.layerConstantLast = num(s);
+                else if (w == "maxGrowth") c.layerConstantMaxGrowth = num(s);
+                else throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerConstant on|off [lastRatio <ratio>] [maxGrowth <g>]");
+            }
+        }
+        else if (key == "layerFirstHeightRef")
+        {
+            std::string v;
+            s >> v;
+            if (v != "median" && v != "min" && v != "mean") throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerFirstHeightRef: median | min | mean");
+            c.firstHeightRef = v == "min" ? 1 : v == "mean" ? 2 : 0;
+        }
         else if (key == "layerTermination")
         {
             std::string v;
@@ -1545,7 +1583,8 @@ static Config readConfig(const std::string& file)
                 if (w == "n") c.nLayersRaw = num(s), c.nLayers = int(c.nLayersRaw), inPatches = false;
                 else if (w == "growth") c.layerGrowth = c.layerGrowthRaw = num(s), inPatches = false;
                 else if (w == "transition") c.transition = num(s), c.layerMode = 2, c.firstHeight = -1, inPatches = false;
-                else if (w == "firstHeight") c.firstHeight = num(s), c.layerMode = 0, inPatches = false;
+                else if (w == "firstHeight") c.firstHeight = num(s), c.layerMode = 0, c.firstHeightRel = -1, inPatches = false;
+                else if (w == "firstHeightRel") c.firstHeightRel = num(s), c.layerMode = 0, c.firstHeight = -1, inPatches = false;
                 else if (w == "aspectRatio") c.aspectRatio = num(s), c.layerMode = 1, c.firstHeight = -1, inPatches = false;
                 else if (w == "lastRatio")
                 {
@@ -1781,10 +1820,14 @@ static Config readConfig(const std::string& file)
     if (c.narrowSpread > 0 && !(c.narrowFaceCells > 0))
         std::printf("NOTE: narrowFaceSpread has no effect without narrowFaceCells (no narrow-face width request to limit)\n");
     if (c.foamCase.empty() && c.fluentFile.empty() && c.surfaceOnly.empty()) c.foamCase = "polyCase";
+    // layerConstant default (2026-12-10): on whenever the first height is one value for the whole surface (firstHeight,
+    // firstHeightRel, lastRatio) and the layers are built first; 'layerConstant off' restores the old termination rules
+    if (!c.layerConstantSet) c.layerConstant = c.layerFirst && (c.layerMode == 0 || c.layerMode == 3);
     // BL-first does not support periodic patches yet: without an explicit layerMethod keep the old behaviour for such cases
     if (!c.layerMethodSet && c.layerFirst && !c.periodics.empty() && c.nLayers > 0 && !c.layerPatches.empty() && c.layerMode != 1 && c.layerMode != 3)
     {
         c.layerFirst = false;
+        if (!c.layerConstantSet) c.layerConstant = false;
         std::printf("NOTE: periodic patches with boundary layers: layerMethod first does not support this yet, using layerMethod legacy "
                     "(layers added after the polyhedral mesh)\n");
     }
@@ -10252,7 +10295,21 @@ int main(int argc, char** argv)
         if (cfg.layersGiven && cfg.nLayersRaw != 0)
         {
             blm::validateProfile(cfg.nLayersRaw, cfg.layerGrowthRaw, "layers");
-            if (cfg.layerMode == 0) blm::validateHeight(cfg.firstHeight, "layers: firstHeight");
+            if (cfg.layerMode == 0 && cfg.firstHeightRel < 0) blm::validateHeight(cfg.firstHeight, "layers: firstHeight");
+            if (cfg.layerMode == 0 && cfg.firstHeightRel >= 0)
+            {
+                if (!(std::isfinite(cfg.firstHeightRel) && cfg.firstHeightRel > 0)) throw std::runtime_error("layers: firstHeightRel must be positive and finite");
+                if (!cfg.layerFirst) throw std::runtime_error("layers: firstHeightRel needs layerMethod first (the legacy method has no relative first height)");
+            }
+            if (cfg.layerConstant)
+            {
+                if (!cfg.layerFirst) throw std::runtime_error("layerConstant needs layerMethod first (the legacy method drops layers by design)");
+                if (cfg.layerMode != 0 && cfg.layerMode != 3)
+                    throw std::runtime_error("layerConstant needs a constant first height: layers ... firstHeight <h1> | firstHeightRel <f> | lastRatio <h1> <ratio>");
+                if (cfg.layerConstantLast < 0 || !std::isfinite(cfg.layerConstantLast)) throw std::runtime_error("layerConstant lastRatio must be >= 0");
+                if (cfg.layerConstantMaxGrowth != 0 && !(cfg.layerConstantMaxGrowth >= 1 && std::isfinite(cfg.layerConstantMaxGrowth)))
+                    throw std::runtime_error("layerConstant maxGrowth must be >= 1 (0: no bound)");
+            }
             if (cfg.layerMode == 1 && !(std::isfinite(cfg.aspectRatio) && cfg.aspectRatio > 0))
                 throw std::runtime_error("layers: aspectRatio must be positive and finite");
             if (cfg.layerMode == 2 || cfg.layerMode == 3) blm::validateHeight(cfg.transition, "layers: transition");
@@ -11678,7 +11735,9 @@ int main(int argc, char** argv)
                      : cfg.layerMode == 3 ? bl::Mode::LastRatio : bl::Mode::Transition;
             P.value = cfg.layerMode == 0 ? cfg.firstHeight : cfg.layerMode == 1 ? cfg.aspectRatio : cfg.transition;
             P.firstH = cfg.lastRatioH1;
-            P.perFaceSize = cfg.layerPerFace && cfg.layerMode != 0;
+            P.firstHRel = cfg.layerMode == 0 ? cfg.firstHeightRel : -1, P.firstHRef = cfg.firstHeightRef;
+            P.constant = cfg.layerConstant, P.constLastRatio = cfg.layerConstantLast, P.constMaxGrowth = cfg.layerConstantMaxGrowth;
+            P.perFaceSize = cfg.layerPerFace && (cfg.layerMode != 0 || P.constant);
             P.groupAngleDeg = cfg.layerGroupAngle, P.smoothIter = std::max(0, cfg.layerNormalSmooth);
             P.offsetCorrection = cfg.layerOffsetCorrection, P.terminateAngleDeg = cfg.layerTerminateAngle;
             P.concaveOffset = cfg.layerConcaveOffset, P.maxTiltDeg = cfg.layerMaxTilt;
@@ -11691,7 +11750,10 @@ int main(int argc, char** argv)
             P.keepFirstHeight = cfg.layerKeepFirst, P.regularise = cfg.layerRegularise, P.stairTermination = cfg.layerStair;
             if (cfg.layerBlendSlope > 0) P.rampSlope = cfg.layerBlendSlope;
             P.thickSmoothSlope = cfg.layerSmoothSlope, P.thickSmoothUp = cfg.layerSmoothUp, P.narrowEdgeFactor = cfg.layerNarrowEdges;
-            if (P.mode == bl::Mode::FirstHeight)
+            if (P.mode == bl::Mode::FirstHeight && P.firstHRel > 0)
+                std::printf("    thickness mode firstHeight (relative): h_1 = %g x %s L_b of the BL wall nodes (one value for the whole surface)\n",
+                            P.firstHRel, P.firstHRef == 1 ? "smallest" : P.firstHRef == 2 ? "mean" : "median");
+            else if (P.mode == bl::Mode::FirstHeight)
                 std::printf("    thickness mode firstHeight: h_1 = %g (given), h_i = h_1 r^(i-1), total %g\n", P.value,
                             blm::totalThickness(P.value, P.growth, P.N));
             else if (P.mode == bl::Mode::AspectRatio)
@@ -11712,6 +11774,17 @@ int main(int argc, char** argv)
                         P.heightFloor >= 0 ? (std::to_string(P.heightFloor) + " (length)").c_str()
                                            : (std::to_string(P.heightFloorRel) + " x requested height").c_str(),
                         P.keepFirstHeight == 2 ? "grow" : P.keepFirstHeight ? "on" : "off", P.rampSlope);
+            if (P.constant)
+            {
+                const double last = P.mode == bl::Mode::LastRatio ? P.value : P.constLastRatio;
+                auto num = [](double v) { char b[64]; std::snprintf(b, sizeof b, "%g", v); return std::string(b); };
+                std::printf("    layerConstant on: constant h_1 and %d layers on every wall node (no termination, no stair, no pinch-out); "
+                            "growth per column %s%s; restricted columns lower the growth (>= 1), h_1 is only given up when N x h_1 does not fit\n",
+                            P.N, last > 0 ? ("r = (" + num(last) + " x L_b / h_1)^(1/(N-1))").c_str() : ("r = " + num(P.growth)).c_str(),
+                            P.constMaxGrowth > 0 ? (", at most " + num(P.constMaxGrowth)).c_str() : "");
+                if (cfg.layerJunctionThinning || g_jt.autoPass)
+                    std::printf("    layerConstant: layerJunctionThinning only thins (growth); squeezed columns keep their layers\n");
+            }
             if (cfg.layerPerFace) std::printf("    layerThickness face: L_b of a node = median L_b of its CAD face (smallest of its faces), blended by the ramp\n");
             if (P.thickSmoothSlope > 0)
                 std::printf("    layerThicknessSmooth %g up %g: requested total thickness limited to |dT/ds| <= %g along the wall (%s); ramp of local restrictions %g\n",
@@ -12934,7 +13007,7 @@ int main(int argc, char** argv)
             if (cfg.layerOptimize)
             {
                 std::fill(blProtected.begin(), blProtected.end(), 0);
-                if (cfg.layerKeepFirst == 1) // protected first height: the level-1 points stay (grow: the optimiser may move them)
+                if (cfg.layerKeepFirst == 1 || cfg.layerConstant) // protected first height: the level-1 points stay (grow: the optimiser may move them)
                     for (auto& e : J.ent)
                         if (!e.lev.empty() && e.lev[0] >= 0 && e.nmax >= 1) blProtected[e.lev[1]] = 1;
             }
@@ -14458,7 +14531,10 @@ int main(int argc, char** argv)
                         {"layerOffsetCorrection", cfg.layerOffsetCorrection ? "true" : "false"},
                         {"layerTerminateAngle_deg", num(cfg.layerTerminateAngle)}, {"layerGapClearance", num(cfg.layerGapClearance)},
                         {"layerGapClearanceRel", num(cfg.layerGapClearanceRel)}, {"layerHeightFloor", num(cfg.layerHeightFloor)},
-                        {"layerHeightFloorRel", num(cfg.layerHeightFloorRel)}, {"layerKeepFirstHeight", cfg.layerKeepFirst == 2 ? "\"grow\"" : cfg.layerKeepFirst ? "true" : "false"},
+                        {"layerHeightFloorRel", num(cfg.layerHeightFloorRel)},
+                        {"layerConstant", cfg.layerConstant ? "true" : "false"}, {"layerConstantLastRatio", num(cfg.layerConstantLast)},
+                        {"layerConstantMaxGrowth", num(cfg.layerConstantMaxGrowth)}, {"firstHeightRel", num(cfg.firstHeightRel)},
+                        {"firstHeightUsed", num(B.active ? B.res.h1Used : -1)}, {"layerKeepFirstHeight", cfg.layerKeepFirst == 2 ? "\"grow\"" : cfg.layerKeepFirst ? "true" : "false"},
                         {"sizeGrowth", std::string("\"") + sizeMethodName(cfg.sizeGrowth) + "\""},
                         {"sizeFieldMode", cfg.sizeFieldMode == 1 ? "\"field\"" : "\"geometric\""},
                         {"sizeSources", cfg.sizeSourcesCap || cfg.capStart ? "\"cap\"" : "\"wall\""}, {"capStart", cfg.capStart ? "true" : "false"},

@@ -261,7 +261,7 @@ class TestOptionGroups(unittest.TestCase):
         self.assertEqual((w.sp_growth.value(), w.sp_bl_growth.value()), (1.35, 1.15))
         lines = self.cfg(False)
         self.assertIn("growthRate 1.35", lines)
-        self.assertIn("layers n 4 growth 1.15 transition 0.272 patches walls", lines)
+        self.assertIn("layers n 4 growth 1.15 firstHeightRel 0.05 patches walls", lines)
         self.assertIn("maxVolumeRatio 3", lines)
 
     def test_length_growth_is_one_value_shown_in_two_panels(self):

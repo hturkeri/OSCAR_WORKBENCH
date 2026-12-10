@@ -99,10 +99,11 @@ def default_state():
                    "surfaceImprove": False, "boiBelowMinSize": False},
         # boundary layers: keys and defaults mirror pmgui.bl_settings.LAYER_DEFAULTS (checked by a test); old projects
         # are completed by bl_settings.normalize_layers when loaded
-        "layers": {"enabled": True, "method": "smooth-transition", "n": 4, "growth": 1.2, "transition": 0.272,
+        "layers": {"enabled": True, "method": "uniform", "n": 4, "growth": 1.2, "transition": 0.272,
                    "firstHeight": 0.1, "thickness": "local", "zones": [],
-                   "layerMethod": "first", "mode": "transition", "aspectRatio": 5.0, "keepFirstHeight": False,
-                   "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True},
+                   "layerMethod": "first", "mode": "firstHeightRel", "aspectRatio": 5.0, "keepFirstHeight": False,
+                   "keepFirstMode": "grow", "offsetCorrection": False, "termination": "full", "blRecord": True,
+                   "firstHeightRel": 0.05, "constant": True, "constLastRatio": 0.4, "constMaxGrowth": 1.5},
         "volume": {"maxNonOrtho": 70.0, "maxSkew": 4.0, "featureAngle": 40.0, "foamCase": "foamCase",
                    "fluent": True, "fluentFile": "mesh.msh", "faceTetPolish": True, "renumber": True, "maxCellSize": 0.0,
                    "threads": 0, "tetThreads": 1, "tetAlgorithm": "hxt", "mesher": "mimesh",
@@ -3017,7 +3018,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_bl_mode.addItem("geçiş oranı (transition)", "transition")
         self.cb_bl_mode.addItem("en-boy oranı (aspect ratio)", "aspectRatio")
         self.cb_bl_mode.addItem("ilk yükseklik", "firstHeight")
+        self.cb_bl_mode.addItem("ilk yükseklik: hücre boyuna oran", "firstHeightRel")
         self.cb_bl_mode.addItem("son katman oranı (Fluent last-ratio)", "lastRatio")
+        self.cb_bl_mode.setCurrentIndex(self.cb_bl_mode.findData("firstHeightRel"))  # default: constant h1 + N
         self.cb_bl_mode.setAccessibleName("Kalınlık modu")
         self.cb_bl_mode.setToolTip("Katman yüksekliklerinin nasıl belirlendiği. h_i = h1 · r^(i-1), toplam "
                                    "T = h1 (r^N - 1)/(r - 1).")
@@ -3032,6 +3035,10 @@ class MainWindow(QtWidgets.QMainWindow):
                                        "ortalama uzaklığı (yerel taban ölçüsü). Yalnız BL-önce yönteminde.")
         self.sp_bl_first = self._spin(0.1, 1e-9, 1e9, 6, unit="len", name="İlk yükseklik",
                                       tip="Duvardaki ilk katmanın yüksekliği h1 (her yerde aynı).")
+        self.sp_bl_first_rel = self._spin(0.05, 1e-7, 10, 7, 0.001, name="İlk yükseklik / hücre boyu",
+                                          tip="h1 = oran × duvar hücre boyu (katmanlı duvarlardaki yerel taban ölçüsü "
+                                              "L_b'nin medyanı). Tek bir değer hesaplanır, h1 tüm yüzeyde aynıdır. "
+                                              "Yalnız BL-önce yönteminde.")
         # last-ratio needs two values: its own pair of fields (the state keys firstHeight / transition are shared)
         self.sp_bl_lr_first = self._spin(0.01, 1e-9, 1e9, 6, unit="len", name="Son katman oranı: ilk yükseklik",
                                          tip="Duvardaki ilk katmanın yüksekliği h1, her yerde aynı (sabit y+).")
@@ -3066,6 +3073,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._bl_value_widgets = {"transition": ("Geçiş oranı", self.sp_bl_trans),
                                   "aspectRatio": ("En-boy oranı (A1)", self.sp_bl_ar),
                                   "firstHeight": ("İlk yükseklik", self.sp_bl_first),
+                                  "firstHeightRel": ("İlk yükseklik / hücre boyu", self.sp_bl_first_rel),
                                   "lastRatio": ("İlk yükseklik / geçiş", self.box_bl_lr)}
         self.stk_bl_value = QtWidgets.QStackedWidget()
         for _label, wdg in self._bl_value_widgets.values():
@@ -3074,6 +3082,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_bl_value = QtWidgets.QLabel("Geçiş oranı")
         f.addRow(self.lbl_bl_value, self.stk_bl_value)
         f.addRow("Taban ölçüsü", self.cb_bl_thick)
+        self.chk_bl_const = QtWidgets.QCheckBox("Sabit h1 ve sabit katman sayısı")
+        self.chk_bl_const.setChecked(True)
+        self.chk_bl_const.setToolTip("layerConstant: ilk katman yüksekliği h1 tüm yüzeyde aynı kalır ve her duvar "
+                                     "düğümünde N katman bulunur (köşe, firar kenarı, kanat-gövde birleşimi, dar "
+                                     "aralık dahil katman düşürülmez). Yalnız sütunun büyüme oranı değişir; N × h1 "
+                                     "bile sığmayan yerde katmanlar eşit sıkıştırılır ve kayda yazılır.\n"
+                                     "Kalınlık modu: ilk yükseklik, hücre boyuna oran veya son katman oranı.")
+        self.sp_bl_const_last = self._spin(0.4, 0.0, 1.0, 3, 0.05, name="Son katman / hücre boyu",
+                                           tip="Sabit katman sayısında son katman ≈ oran × L_b olacak biçimde büyüme "
+                                               "oranı her sütunda hesaplanır: r = (oran·L_b / h1)^(1/(N-1)). 0: "
+                                               "her yerde Büyüme oranı alanı. Son katman oranı modunda o modun oranı "
+                                               "kullanılır.")
+        self.sp_bl_const_rmax = self._spin(1.5, 0.0, 3.0, 3, 0.05, name="En büyük büyüme oranı",
+                                           tip="Sütun başına hesaplanan büyüme oranının üst sınırı (0: sınır yok).")
+        self.box_bl_const = QtWidgets.QWidget()
+        _cl = QtWidgets.QHBoxLayout(self.box_bl_const)
+        _cl.setContentsMargins(0, 0, 0, 0)
+        _cl.addWidget(QtWidgets.QLabel("son katman / L_b"))
+        _cl.addWidget(self.sp_bl_const_last, 1)
+        _cl.addWidget(QtWidgets.QLabel("en büyük r"))
+        _cl.addWidget(self.sp_bl_const_rmax, 1)
+        f.addRow(self.chk_bl_const)
+        f.addRow("", self.box_bl_const)
+        self.chk_bl_const.toggled.connect(lambda *_: self._bl_method_changed())
+        self.sp_bl_const_last.valueChanged.connect(lambda *_: self._bl_method_changed())
         self.lst_bl_zones = QtWidgets.QListWidget()
         self.lst_bl_zones.setMaximumHeight(self.sz.em(9))
         self.lst_bl_zones.setAccessibleName("Katman büyütülecek duvar bölgeleri")
@@ -3457,7 +3490,8 @@ class MainWindow(QtWidgets.QMainWindow):
              self.chk_boi_below)
         hook(T_LAYERS, self.grp_layers, self.cb_bl_algo, self.cb_bl_mode, self.sp_bl_n, self.sp_bl_growth,
              self.sp_bl_trans, self.sp_bl_ar, self.sp_bl_first, self.cb_bl_thick, self.lst_bl_zones, self.chk_bl_keep,
-             self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record)
+             self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record,
+             self.sp_bl_first_rel, self.chk_bl_const, self.sp_bl_const_last, self.sp_bl_const_rmax)
         hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.cb_mesher, self.chk_polish, self.chk_renumber,
              self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
              self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
@@ -3502,6 +3536,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sp_bl_first.setValue(L["firstHeight"])
             self.sp_bl_lr_first.setValue(L["firstHeight"])
             self.sp_bl_lr_trans.setValue(L["transition"])
+            self.sp_bl_first_rel.setValue(L["firstHeightRel"])
+            self.chk_bl_const.setChecked(bool(L["constant"]))
+            self.sp_bl_const_last.setValue(L["constLastRatio"])
+            self.sp_bl_const_rmax.setValue(L["constMaxGrowth"])
             self.cb_bl_thick.setCurrentIndex(max(0, self.cb_bl_thick.findData(L["thickness"])))
             self.chk_bl_keep.setChecked(bool(L["keepFirstHeight"]))
             self.cb_bl_keep_mode.setCurrentIndex(max(0, self.cb_bl_keep_mode.findData(L["keepFirstMode"])))
@@ -3583,9 +3621,12 @@ class MainWindow(QtWidgets.QMainWindow):
             L = bl_settings.normalize_layers(s["layers"])
             val = {"transition": "geçiş oranı %g" % L["transition"], "aspectRatio": "en-boy oranı %g" % L["aspectRatio"],
                    "firstHeight": "ilk yükseklik %g %s" % (L["firstHeight"], s["unit"]),
+                   "firstHeightRel": "ilk yükseklik %g × hücre boyu" % L["firstHeightRel"],
                    "lastRatio": "son katman oranı: h1 %g %s, oran %g" % (L["firstHeight"], s["unit"], L["transition"])}[L["mode"]]
             method, _ = bl_settings.effective_method(L, bool(s["periodics"]))
             meth = "BL-önce" if method == "first" else "eski yöntem"
+            if L["constant"]:
+                val += ", sabit h1 ve N"
             return [(f"{L['n']} katman, {val}",
                      f"{L['n']} katman, büyüme {L['growth']:g}, {val}, {meth}")]
         return []
@@ -3799,7 +3840,9 @@ class MainWindow(QtWidgets.QMainWindow):
                        "aspectRatio": self.sp_bl_ar.value(), "keepFirstHeight": self.chk_bl_keep.isChecked(),
                        "keepFirstMode": self.cb_bl_keep_mode.currentData(),
                        "offsetCorrection": self.chk_bl_offset.isChecked(), "termination": self.cb_bl_term.currentData(),
-                       "blRecord": self.chk_bl_record.isChecked()}
+                       "blRecord": self.chk_bl_record.isChecked(),
+                       "firstHeightRel": self.sp_bl_first_rel.value(), "constant": self.chk_bl_const.isChecked(),
+                       "constLastRatio": self.sp_bl_const_last.value(), "constMaxGrowth": self.sp_bl_const_rmax.value()}
         s["volume"] = {"maxNonOrtho": self.sp_nonortho.value(), "maxSkew": self.sp_skew.value(),
                        "featureAngle": self.sp_feature.value(), "foamCase": self.ed_foam.text().strip() or "foamCase",
                        "fluent": self.chk_fluent.isChecked(), "fluentFile": self.ed_fluent.text().strip() or "mesh.msh",
@@ -3872,6 +3915,8 @@ class MainWindow(QtWidgets.QMainWindow):
         "transition": "Son katman = geçiş oranı × L_b (yerel taban ölçüsü); h1 = oran · L_b / r^(N-1).",
         "aspectRatio": "h1 = L_b / A1: ilk katmanın en-boy oranı her yerde A1 olur (L_b: yerel taban ölçüsü).",
         "firstHeight": "h1 her duvar düğümünde aynıdır (geometri biriminde).",
+        "firstHeightRel": "h1 = oran × duvar hücre boyu (katmanlı duvarlarda L_b medyanı); tek değer, tüm yüzeyde "
+                          "aynı. Yalnız BL-önce yönteminde.",
         "lastRatio": "Fluent last-ratio: h1 her yerde aynı (sabit y+), son katman = oran × L_b; büyüme oranı "
                      "sütun başına hesaplanır (Büyüme alanı kullanılmaz). Yalnız BL-önce yönteminde.",
     }
@@ -3885,13 +3930,17 @@ class MainWindow(QtWidgets.QMainWindow):
             it = self.cb_bl_mode.model().item(self.cb_bl_mode.findData(m))
             it.setEnabled(not legacy)
             it.setToolTip("Eski yöntemde yok: yalnız BL-önce yönteminde kullanılabilir." if legacy else "")
-        self.sp_bl_growth.setEnabled(mode != "lastRatio")
+        const = self.chk_bl_const.isChecked()
+        self.sp_bl_growth.setEnabled(mode != "lastRatio" and not (const and self.sp_bl_const_last.value() > 0))
+        self.box_bl_const.setEnabled(const and not legacy)
+        self.sp_bl_const_last.setEnabled(const and mode != "lastRatio")
+        self.chk_bl_const.setEnabled(not legacy)
         label, wdg = self._bl_value_widgets.get(mode, self._bl_value_widgets["transition"])
         self.lbl_bl_value.setText(label)
         self.lbl_bl_value.setBuddy(wdg)
         self.stk_bl_value.setCurrentWidget(wdg)
         self.lbl_bl_mode_hint.setText(self._BL_MODE_HINTS.get(mode, ""))
-        en = mode != "firstHeight"
+        en = mode != "firstHeight" or const
         self.cb_bl_thick.setEnabled(en)
         base = self.cb_bl_thick.property("pmTip") or ""
         self.cb_bl_thick.setToolTip(base if en else base + "\n\nKullanılamıyor: ilk yükseklik modunda taban ölçüsü "
@@ -3907,7 +3956,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         has_per = bool(self.state["periodics"]) if hasattr(self, "state") else False
         L = {"enabled": self.grp_layers.isChecked(), "layerMethod": self.cb_bl_algo.currentData(),
-             "mode": self.cb_bl_mode.currentData()}
+             "mode": self.cb_bl_mode.currentData(), "constant": self.chk_bl_const.isChecked()}
         err = bl_settings.check_layers(L, has_per)
         _method, why = bl_settings.effective_method(L, has_per)
         msg, name = "", "noticeWarn"
@@ -4862,6 +4911,7 @@ class MainWindow(QtWidgets.QMainWindow):
         L = self.state["layers"]
         val = {"transition": f"geçiş oranı {L['transition']:g}", "aspectRatio": f"en-boy oranı {L['aspectRatio']:g}",
                "firstHeight": f"ilk yükseklik {L['firstHeight']:g}",
+               "firstHeightRel": f"ilk yükseklik {L['firstHeightRel']:g} × hücre boyu",
                "lastRatio": f"son katman oranı (h1 {L['firstHeight']:g}, oran {L['transition']:g})"}[L["mode"]]
         method, _ = bl_settings.effective_method(L, bool(self.state["periodics"]))
         self.log("Sınır tabakaları: " + (f"{L['n']} katman, {val}, büyüme {L['growth']:g}, yöntem "

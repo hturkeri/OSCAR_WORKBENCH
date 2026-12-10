@@ -1438,6 +1438,20 @@ struct Params
     std::vector<double> thinFactor;
     double squeezeEnd = 0;         // > 0: columns squeezed below this x request by the validity rounds are terminated
     double squeezeCount = 0;       // > 0 (squeezeEnd 0): only count the columns squeezeEnd = this would end (Result::nSqueezeWouldEnd)
+    // 'layerConstant on' (off by default): constant first height AND constant layer count on every BL wall node.  Only
+    // the growth rate of a column may change; no column loses a layer (no stair, no termination at sharp edges, pinch
+    // regions, gaps, squeezed columns).  Modes FirstHeight (h_1 given, or firstHeightRel x reference L_b) and
+    // LastRatio only.  Profile per column: r = min(maxGrowth, (lastRatio L_b / h_1)^(1/(N-1))) >= 1 (lastRatio <= 0:
+    // r = growth everywhere).  A restricted column keeps h_1 and N and lowers r (>= 1); only when even N layers of h_1
+    // do not fit are the N layers compressed uniformly (first-height conflict, recorded).  Columns that have no
+    // marching direction at all (opposing normals: knife edge; corner of three non-BL boundaries) remain the only
+    // exceptions and are counted (Result::nConstUnavoidable).
+    bool constant = false;
+    double constLastRatio = 0;     // > 0: last layer ~ this x L_b (per-column growth); <= 0: the 'growth' value everywhere
+    double constMaxGrowth = 0;     // > 0: upper bound of the per-column growth
+    // FirstHeight mode: h_1 = firstHRel x reference L_b of all BL wall nodes (one value for the whole surface; < 0: off)
+    double firstHRel = -1;
+    int firstHRef = 0;             // reference of firstHRel: 0 median L_b, 1 smallest L_b, 2 mean L_b
 };
 
 // reasons for a column being thinner than requested (bit flags; a column can have several)
@@ -1544,6 +1558,11 @@ struct Result
     long nJunctionThinned = 0;                // layerJunctionThinning: columns with a thinning factor < 1
     long nSqueezeEnded = 0;                   // layerJunctionThinning: squeezed columns whose layers were ended
     long nSqueezeWouldEnd = -1;               // Params::squeezeCount: columns squeezeEnd would end (-1: not counted)
+    double h1Used = 0;                        // first height actually requested (FirstHeight / LastRatio; resolved firstHRel)
+    double h1RefLb = 0;                       // firstHRel: the reference L_b
+    // layerConstant: final state of the columns
+    long nConstFull = 0, nConstGrowthLowered = 0, nConstCompressed = 0, nConstUnavoidable = 0, nConstSharpKept = 0;
+    double constGrowthMin = 0, constGrowthMax = 0; // realised growth rates (columns with N layers)
     std::vector<std::string> log; // decisions in the order they were taken
 };
 
@@ -1559,12 +1578,20 @@ public:
         try
         {
             blm::validateProfile(P.N, P.growth, "layers");
-            if (P.mode == Mode::FirstHeight) blm::validateHeight(P.value, "layers: firstHeight");
+            if (P.mode == Mode::FirstHeight)
+            {
+                if (!(P.firstHRel > 0)) blm::validateHeight(P.value, "layers: firstHeight");
+            }
             else if (P.mode == Mode::AspectRatio)
             {
                 if (!std::isfinite(P.value) || P.value <= 0) throw std::invalid_argument("layers: aspectRatio must be positive and finite");
             }
             else blm::validateHeight(P.value, "layers: transition");
+            if (P.firstHRel >= 0 && (P.mode != Mode::FirstHeight || !std::isfinite(P.firstHRel) || P.firstHRel <= 0))
+                throw std::invalid_argument("layers: firstHeightRel must be positive and finite (FirstHeight mode)");
+            if (P.constant && P.mode != Mode::FirstHeight && P.mode != Mode::LastRatio)
+                throw std::invalid_argument("layerConstant needs a constant first height: layers ... firstHeight <h1> | firstHeightRel <f> | lastRatio <h1> <ratio>");
+            if (P.constant && P.constMaxGrowth > 0 && !(P.constMaxGrowth >= 1)) throw std::invalid_argument("layerConstant maxGrowth must be >= 1");
             if (P.mode == Mode::LastRatio) blm::validateHeight(P.firstH, "layers: lastRatio first height");
             build(R);
         }
@@ -1656,18 +1683,55 @@ private:
             }
         }
         blProf().lap("base size L_b");
+        // ---- firstHeightRel: ONE first height for the whole surface from a reference of the local base sizes
+        double h1Fixed = P.mode == Mode::FirstHeight ? P.value : P.mode == Mode::LastRatio ? P.firstH : 0.0;
+        if (P.mode == Mode::FirstHeight && P.firstHRel > 0)
+        {
+            std::vector<double> lb(nC);
+            for (int ci = 0; ci < nC; ++ci) lb[ci] = R.col[ci].LbUsed;
+            double ref = 0;
+            if (P.firstHRef == 1) ref = *std::min_element(lb.begin(), lb.end());
+            else if (P.firstHRef == 2)
+            {
+                for (double v : lb) ref += v;
+                ref /= double(nC);
+            }
+            else
+            {
+                std::nth_element(lb.begin(), lb.begin() + nC / 2, lb.end());
+                ref = lb[nC / 2];
+            }
+            h1Fixed = P.firstHRel * ref;
+            blm::validateHeight(h1Fixed, "layers: firstHeightRel x reference L_b");
+            R.h1RefLb = ref;
+            char buf[240];
+            std::snprintf(buf, sizeof buf, "firstHeightRel %g x %s L_b %.6g = h_1 %.6g (one value for every wall node)", P.firstHRel,
+                          P.firstHRef == 1 ? "smallest" : P.firstHRef == 2 ? "mean" : "median", ref, h1Fixed);
+            R.log.push_back(buf);
+        }
+        R.h1Used = h1Fixed;
         // ---- requested (ideal) profile of every column [3, 11.1, 11.2]
 #pragma omp parallel for num_threads(nThrC) schedule(static, 512)
         for (int ci = 0; ci < nC; ++ci)
         {
             Column& c = R.col[ci];
+            if (P.constant)
+            {
+                // layerConstant: h_1 and N fixed, the growth of the column follows the last-layer target
+                const double last = P.mode == Mode::LastRatio ? P.value : P.constLastRatio;
+                double r = last > 0 ? blm::lastRatioGrowth(h1Fixed, last * c.LbUsed, P.N) : P.growth;
+                if (P.constMaxGrowth > 0) r = std::min(r, P.constMaxGrowth);
+                c.hReq = blm::layerHeights(h1Fixed, std::max(1.0, r), P.N);
+                c.h = c.hReq, c.n = P.N;
+                continue;
+            }
             if (P.mode == Mode::LastRatio)
             {
                 c.hReq = blm::layerHeights(P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N), P.N);
                 c.h = c.hReq, c.n = P.N;
                 continue;
             }
-            const double h1 = P.mode == Mode::FirstHeight   ? P.value
+            const double h1 = P.mode == Mode::FirstHeight   ? h1Fixed
                               : P.mode == Mode::AspectRatio ? blm::firstHeightFromAspect(c.LbUsed, P.value)
                                                             : blm::firstHeightFromTransition(c.LbUsed, P.value, P.growth, P.N);
             c.hReq = blm::layerHeights(h1, P.growth, P.N);
@@ -1849,7 +1913,13 @@ private:
             c.q = blm::compatibility(fan[ci], c.dir);
             c.smoothTurnDeg = std::acos(std::max(-1.0, std::min(1.0, dot(c.dir, c.cand.d)))) * 180.0 / 3.14159265358979323846;
             // local termination where the direction is (nearly) tangential to an incident wall face
-            if (c.q < cosTerm) { terminate(c, c.q <= 0 ? R_NoDirection : R_SharpEdge); continue; }
+            if (c.q < cosTerm)
+            {
+                // layerConstant: a sharp-edge column keeps its N layers (thin: the fit gives it the smallest stack,
+                // N x h_1, the ramp blends the neighbours); only a column without any usable direction ends
+                if (!P.constant || c.q <= 0) { terminate(c, c.q <= 0 ? R_NoDirection : R_SharpEdge); continue; }
+                c.reasons |= R_SharpEdge;
+            }
             // path factor (path length = factor x height):
             //  - junction with another boundary: the column is tilted into that boundary; 1/(n_ref . d) keeps the
             //    layers parallel to the wall (projection-preserving step, the formula of [17])
@@ -1858,6 +1928,9 @@ private:
             //  - elsewhere: the [17] correction only when the option is on
             double cmin = 1;
             for (auto& g : groupDirs[ci]) cmin = std::min(cmin, dot(g, c.dir));
+            // (layerConstant keeps the plain path at edges: the offset path h_1 / q of the whole column made the
+            // junction / trailing-edge layer cells fail on a wing-body test; the wall-normal first height there is
+            // h_1 cos(angle / 2), on the safe side for y+.  layerConcaveOffset on still applies it on request.)
             const bool corner = P.concaveOffset && c.edgeKind == 1;
             if (c.junction > 0 || P.offsetCorrection || corner)
             {
@@ -1937,6 +2010,7 @@ private:
                 if (f < 1.0)
                 {
                     extra[ci] = std::max(0.0, f) * R.col[ci].totalReq();
+                    if (P.constant) extra[ci] = std::max(extra[ci], P.N * R.col[ci].hReq[0]); // keeps N layers of h_1
                     R.col[ci].reasons |= R_Junction;
                     ++R.nJunctionThinned;
                 }
@@ -1971,7 +2045,7 @@ private:
                           "(largest non-orthogonality %.1f deg) -> %ld columns to thin",
                           round + 1, R.nInvalidPrisms, R.nSideInverted, R.nIntersections, R.nBadCells, R.nCellsChecked, R.cellNonOrthoMax, nBad);
             R.log.push_back(buf);
-            if (P.squeezeEnd > 0 && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
+            if (P.squeezeEnd > 0 && !P.constant && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
             {
                 // layerJunctionThinning: columns the validity rounds squeezed below squeezeEnd x their request end their
                 // layers (the ramp takes the neighbours down); one more fit / march / check follows
@@ -1989,7 +2063,7 @@ private:
                 R.log.push_back(buf);
                 if (nEnd > 0) continue;
             }
-            else if (P.squeezeEnd <= 0 && P.squeezeCount > 0 && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
+            else if (P.squeezeEnd <= 0 && P.squeezeCount > 0 && !P.constant && !squeezeDone && R.nInvalidPrisms == 0 && R.nSideInverted == 0 && R.nIntersections == 0)
             {
                 // read only ([AUTO-BL] automatic junction thinning): the columns the rule above would end at this round;
                 // none -> a pass with squeezeEnd builds exactly these layers
@@ -2027,7 +2101,8 @@ private:
                 ++nHit[ci];
                 // thin to 60 % of the current thickness; from the fourth hit on the column is terminated
                 const double cur = c.total();
-                extra[ci] = nHit[ci] >= 4 ? 0.0 : 0.6 * std::min(cur, extra[ci]);
+                // layerConstant: never terminated, the column keeps its N layers and gets thinner (growth first, then h_1)
+                extra[ci] = nHit[ci] >= 4 && !P.constant ? 0.0 : 0.6 * std::min(cur, extra[ci]);
                 c.reasons |= bad[ci] == 1 ? R_InvalidPrism : bad[ci] == 2 ? R_SideMesh : bad[ci] == 3 ? R_Intersection : R_CellQuality;
             }
         }
@@ -2051,8 +2126,69 @@ private:
             }
         }
         blProf().lap("prism statistics");
+        if (P.constant)
+        {
+            R.constGrowthMin = 1e300, R.constGrowthMax = 0;
+            for (auto& c : R.col)
+            {
+                if (c.n == 0) { ++R.nConstUnavoidable; continue; }
+                if (c.reasons & R_SharpEdge) ++R.nConstSharpKept;
+                if (c.reasons & R_FirstConflict) { ++R.nConstCompressed; continue; }
+                const double r = P.N > 1 ? c.h[1] / c.h[0] : 1.0;
+                R.constGrowthMin = std::min(R.constGrowthMin, r), R.constGrowthMax = std::max(R.constGrowthMax, r);
+                bool same = true;
+                for (int i = 0; i < P.N && same; ++i) same = std::abs(c.h[i] - c.hReq[i]) <= 1e-9 * c.hReq[i];
+                ++(same ? R.nConstFull : R.nConstGrowthLowered);
+            }
+            if (R.constGrowthMax == 0) R.constGrowthMin = 0;
+            char buf[400];
+            std::snprintf(buf, sizeof buf,
+                          "layerConstant: h_1 %.6g, N %d on %ld of %zu columns (%ld as requested, %ld with a lowered growth, %ld compressed "
+                          "uniformly below h_1, %ld sharp-edge columns kept); growth %.4f .. %.4f; %ld columns without any direction "
+                          "(knife edge / corner of three non-BL boundaries) have no layers",
+                          R.h1Used, P.N, long(R.col.size()) - R.nConstUnavoidable, R.col.size(), R.nConstFull, R.nConstGrowthLowered,
+                          R.nConstCompressed, R.nConstSharpKept, R.constGrowthMin, R.constGrowthMax, R.nConstUnavoidable);
+            R.log.push_back(buf);
+        }
         R.ok = true;
     }
+
+    // layerConstant: heights of a column limited to the total 'allowed': all N layers, h_1 kept and the growth lowered
+    // (r in [1, r of the request]); when N x h_1 > allowed the N layers are uniform, allowed / N each (conflict)
+    struct ConstFit
+    {
+        std::vector<double> h;
+        bool lowered = false, compressed = false;
+    };
+    static ConstFit constFit(const std::vector<double>& hReq, double allowed)
+    {
+        const int N = int(hReq.size());
+        ConstFit f;
+        f.h = hReq;
+        double req = 0;
+        for (double v : hReq) req += v;
+        if (N == 0 || req <= allowed * (1 + 1e-12)) return f;
+        const double h1 = hReq[0];
+        if (N * h1 >= allowed)
+        {
+            std::fill(f.h.begin(), f.h.end(), std::max(0.0, allowed) / N);
+            f.compressed = true;
+            return f;
+        }
+        const double r = N > 1 ? hReq[1] / hReq[0] : 1.0;
+        auto sumAt = [&](double q) { double t = 0, a = h1; for (int i = 0; i < N; ++i) t += a, a *= q; return t; };
+        double lo = 1, hi = std::max(1.0, r);
+        for (int it = 0; it < 100; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            (sumAt(mid) > allowed ? hi : lo) = mid;
+        }
+        double a = h1;
+        for (int i = 0; i < N; ++i) f.h[i] = a, a *= lo;
+        f.lowered = true;
+        return f;
+    }
+    static constexpr unsigned kConstEnd = R_NoDirection | R_JunctionCorner | R_JunctionTangent; // layerConstant: no direction at all
 
     void terminate(Column& c, unsigned reason)
     {
@@ -2106,8 +2242,12 @@ private:
             c.Tsmooth = T0[i];
             if (std::abs(T[i] - T0[i]) <= 1e-12 * T0[i]) continue;
             (T[i] < T0[i] ? R.nThickLowered : R.nThickRaised)++;
-            const double f = T[i] / T0[i];
-            for (double& h : c.hReq) h *= f;
+            if (P.constant) c.hReq = constFit(c.hReq, T[i]).h; // h_1 and N stay, the growth follows the total
+            else
+            {
+                const double f = T[i] / T0[i];
+                for (double& h : c.hReq) h *= f;
+            }
             c.h = c.hReq;
         }
         char buf[200];
@@ -2191,9 +2331,16 @@ private:
         for (int ci = 0; ci < nC; ++ci)
         {
             Column& c = R.col[ci];
-            if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch)) limit(ci, 0, 0);
+            if (P.constant)
+            {
+                if (c.reasons & kConstEnd) limit(ci, 0, 0);
+                else if (c.reasons & R_SharpEdge) limit(ci, P.N * c.hReq[0], 0); // smallest stack: N layers of h_1
+            }
+            else if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch)) limit(ci, 0, 0);
             if (extra[ci] < 1e300) limit(ci, extra[ci], 0);
         }
+        // layerConstant: the clearance of [18] never takes more than half of the gap (a column always keeps room)
+        auto clr = [&](const Column& c) { return P.constant ? std::min(c.c, 0.5 * c.D) : c.c; };
         // [18]: T_self = requested total of the column (path length), T_opposite = largest requested total over
         // the nodes of the selected opposite face (0 for a face without layers)
         for (int ci = 0; ci < nC; ++ci)
@@ -2202,13 +2349,14 @@ private:
             if (c.oppTri < 0 || allowed[ci] <= 0) continue;
             c.Tself = c.totalReq() * c.pathFactor;
             c.Topp = 0;
+            const unsigned ended = P.constant ? kConstEnd : (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent);
             for (int nd : c.oppNodeList)
             {
                 const int j = R.colOf[nd];
-                if (j >= 0 && !(R.col[j].reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent)))
+                if (j >= 0 && !(R.col[j].reasons & ended))
                     c.Topp = std::max(c.Topp, R.col[j].totalReq() * R.col[j].pathFactor);
             }
-            const blm::Gap g = blm::gapCompression(c.D, c.c, c.Tself, c.Topp);
+            const blm::Gap g = blm::gapCompression(c.D, clr(c), c.Tself, c.Topp);
             c.gap = g.branch, c.s = g.s;
             if (g.branch == blm::GapBranch::Compress) limit(ci, g.s * c.Tself / c.pathFactor, R_Gap);
             else if (g.branch == blm::GapBranch::NoRoom) limit(ci, 0, R_GapNoRoom);
@@ -2219,7 +2367,9 @@ private:
         {
             rampAndFit(R, allowed, cause);
             // regular pinch-out: a column most of whose neighbours are terminated is terminated too (a wall polygon
-            // whose corners are alternately pinched and not pinched would give a cell made of separate lobes)
+            // whose corners are alternately pinched and not pinched would give a cell made of separate lobes).
+            // layerConstant: never (only columns without any direction end; their neighbours keep N layers)
+            if (!P.constant)
             {
                 bool changed = false;
                 for (int sweep = 0; sweep < 3; ++sweep)
@@ -2250,12 +2400,12 @@ private:
                     const int j = R.colOf[nd];
                     if (j >= 0) topp = std::max(topp, R.col[j].total() * R.col[j].pathFactor);
                 }
-                const double self = c.total() * c.pathFactor, avail = c.D - c.c;
+                const double self = c.total() * c.pathFactor, avail = c.D - clr(c);
                 if (self + topp > avail * (1 + 1e-9) + 1e-300)
                 {
                     // re-fit: this side takes its share of what is available
                     const double share = avail > 0 && self + topp > 0 ? avail * self / (self + topp) : 0.0;
-                    if (c.reasons & R_FirstConflict) continue; // protected first height: conflict recorded, checked geometrically
+                    if ((c.reasons & R_FirstConflict) && !P.constant) continue; // protected first height: conflict recorded, checked geometrically
                     limit(ci, share / c.pathFactor, R_GapVerify);
                     again = true;
                 }
@@ -2297,6 +2447,20 @@ private:
         {
             Column& c = R.col[ci];
             c.allowed = allowed[ci];
+            if (P.constant)
+            {
+                // layerConstant: N layers, h_1 kept, the growth lowered; never fewer layers
+                c.reasons |= allowed[ci] < c.totalReq() ? cause[ci] : 0u;
+                if ((c.reasons & kConstEnd) || !(allowed[ci] > 0))
+                {
+                    std::fill(c.h.begin(), c.h.end(), 0.0), c.n = 0;
+                    continue;
+                }
+                const ConstFit f = constFit(c.hReq, allowed[ci]);
+                c.h = f.h, c.n = P.N;
+                if (f.compressed) c.reasons |= R_FirstConflict;
+                continue;
+            }
             if (allowed[ci] >= c.totalReq())
             {
                 if (!(c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent))) c.h = c.hReq, c.n = P.N;
@@ -2859,7 +3023,7 @@ private:
                     if (!blm::midpointCandidate(c.pos[i - 1], c.pos[i], c.pos[i + 1], cand)) continue;
                     // protections: the wall node (level 0) and the top are never moved (i in 1..n-1); a protected
                     // first height forbids moving level 1; a junction column must stay on its boundary
-                    bool reject = (i == 1 && P.keepFirstHeight);
+                    bool reject = (i == 1 && (P.keepFirstHeight || P.constant));
                     if (!reject && c.junction > 0)
                     {
                         V3 q = cand;

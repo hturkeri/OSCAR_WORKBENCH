@@ -49,6 +49,7 @@ CFG_RULES = {
     # boundary-layer keywords of the BL-first method (written by the GUI layer panel; blRecord / runRecord only
     # change the record files of the volume run, they are volume outputs too)
     "layerMethod": V, "layerKeepFirstHeight": V, "layerOffsetCorrection": V, "layerTermination": V, "blRecord": V, "layerJunctionThinning": V,
+    "layerConstant": V, "layerFirstHeightRef": V,
     "runRecord": V,
     "maxNonOrtho": V, "maxSkewness": V, "optimizeSweeps": V, "optimizeMargin": V, "faceTetPolish": V,
     "renumber": V, "tetAlgorithm": V, "mesher": SV, "maxCellSize": SV, "output": V, "splitAngle": V,
