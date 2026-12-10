@@ -3,11 +3,8 @@ polyMesher sürüm durumu (MTAG Workbench içinde)
 - C++ kaynağı (polyMesher.cpp, pm_*.hpp) .... v33.6 (2026-12-07; geliştirme klasöründen alındı)
 - polymesher_gui.py, pmgui/, tests/, tools/, docs/*.md .... v33.6
 - Sürüm notları ............. SURUM_NOTLARI_v33*.txt
-- polyMesher.exe ............ kaynaktan derlendi (2026-12-10, CI polymesher-windows-occt, OCCT + MiMesh, kaynak 6d991c0)
+- polyMesher.exe ............ kaynaktan derlendi (2026-12-10, CI polymesher-windows-occt, OCCT + MiMesh, kaynak 13bba16)
 
 Exe surum ciktisi:
   polyMesher v33.6
   mesher: gmsh | mimesh (Gmsh'siz, PM_MIMESH_GMSHSIZ_1)
-
-Paket: polyMesher.exe + gmsh-4.15.dll + MSYS2 MinGW/OCCT DLL'leri (ozyinelemeli toplanir; hepsi bu klasorde kalmali).
-OCCT LGPL-2.1 + istisna; dagitimda lisans metinleri birlikte verilmeli.
