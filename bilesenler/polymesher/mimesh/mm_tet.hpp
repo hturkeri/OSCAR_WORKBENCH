@@ -232,6 +232,77 @@ class Delaunay3
         p_.resize(p_.size() - 3);
         return -1;
     }
+    // the tets that the missing edge ab passes through (around the tet edges and both sides of the tet faces it
+    // crosses) lying on the side that direction d points to (every vertex on that side or in the plane through the
+    // midpoint of ab normal to d); empty if ab runs through a vertex
+    std::vector<int> sideChain(int a, int b, const double* d)
+    {
+        const Crossing c = segmentCrossings(a, b);
+        if (c.vertex || c.count() == 0) return {};
+        std::vector<int> cand;
+        for (auto& [t, i] : c.faces)
+        {
+            cand.push_back(t);
+            const int u = tn_[4 * std::size_t(t) + std::size_t(i)];
+            if (u >= 0) cand.push_back(u);
+        }
+        for (auto& [s, t] : c.edges)
+        {
+            std::vector<int> rt, rv;
+            if (!ring(s, t, rt, rv)) return {};
+            cand.insert(cand.end(), rt.begin(), rt.end());
+        }
+        std::sort(cand.begin(), cand.end());
+        cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+        const double *A = P(a), *B = P(b);
+        const double M[3] = {0.5 * (A[0] + B[0]), 0.5 * (A[1] + B[1]), 0.5 * (A[2] + B[2])};
+        const double L = std::sqrt((B[0] - A[0]) * (B[0] - A[0]) + (B[1] - A[1]) * (B[1] - A[1]) + (B[2] - A[2]) * (B[2] - A[2]));
+        const double dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        std::vector<int> out;
+        for (int t : cand)
+        {
+            bool side = true;
+            for (int k = 0; k < 4 && side; ++k)
+            {
+                const double* V = P(tv_[4 * std::size_t(t) + std::size_t(k)]);
+                side = ((V[0] - M[0]) * d[0] + (V[1] - M[1]) * d[1] + (V[2] - M[2]) * d[2]) / dl >= -1e-9 * L;
+            }
+            if (side) out.push_back(t);
+        }
+        return out;
+    }
+    // a Steiner point that replaces exactly the tets 'cav' (their union must be star-shaped from it: every outer face
+    // strictly seen from inside); its index, or -1 (nothing changed). Protected edges / faces inside the union are refused.
+    int addSteinerInto(double x, double y, double z, const std::vector<int>& cav)
+    {
+        const int v = int(p_.size() / 3);
+        p_.push_back(x), p_.push_back(y), p_.push_back(z);
+        std::vector<std::array<int, 4>> nv;
+        bool ok = !cav.empty();
+        for (std::size_t k = 0; ok && k < cav.size(); ++k)
+        {
+            const int t = cav[k];
+            if (t < 0 || std::size_t(t) >= alive_.size() || !alive_[std::size_t(t)]) { ok = false; break; }
+            const int* w = &tv_[4 * std::size_t(t)];
+            for (int i = 0; ok && i < 4; ++i)
+            {
+                const int u = tn_[4 * std::size_t(t) + std::size_t(i)];
+                if (u >= 0 && std::find(cav.begin(), cav.end(), u) != cav.end()) continue;
+                std::array<int, 4> n{w[0], w[1], w[2], w[3]};
+                n[std::size_t(i)] = v;
+                ok = pred::orient3d(P(n[0]), P(n[1]), P(n[2]), P(n[3])) > 0;
+                nv.push_back(n);
+            }
+        }
+        std::vector<int> made;
+        std::vector<std::array<int, 4>> old;
+        if (!ok || !replace(cav, nv, made, old))
+        {
+            p_.resize(p_.size() - 3);
+            return -1;
+        }
+        return v;
+    }
     void protectEdge(int a, int b) { cEdge_.insert(ekey(a, b)), markC(a), markC(b); }
     void protectFace(int a, int b, int c) { cFace_.insert(tkey(a, b, c)), markC(a), markC(b), markC(c); }
     // vertices of protected entities (cheap filter before the hash lookups)
@@ -1794,7 +1865,7 @@ struct ConformityReport
     std::vector<int> worstFaces; // faces with the most missing triangles (first few)
     // boundary recovery by flips (recover = true)
     bool recovered = false;
-    std::size_t steiner = 0, edgeRec = 0, edgeCol = 0, edgeStuck = 0, faceRec = 0, faceCol = 0, faceStuck = 0, flips = 0, undone = 0;
+    std::size_t steiner = 0, outsideSplit = 0, edgeRec = 0, edgeCol = 0, edgeStuck = 0, faceRec = 0, faceCol = 0, faceStuck = 0, flips = 0, undone = 0;
     bool structureAfter = false;
     double recoverSeconds = 0;
 };
@@ -1913,17 +1984,6 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         std::sort(f.begin(), f.end());
         if (!T.count(f)) missT.push_back(t);
     }
-    for (int pass = 0; pass < 3; ++pass)
-        for (auto& [a, b] : missE)
-        {
-            if (dt.hasEdge(a, b))
-            {
-                dt.protectEdge(a, b);
-                continue;
-            }
-            const auto res = dt.recoverEdge(a, b);
-            if (res == Delaunay3::Rec::Recovered) dt.protectEdge(a, b), ++r.edgeRec;
-        }
     // interior Steiner points for what the flips left: a point just inside the domain beside the missing edge (offset
     // from its midpoint along the inward normal of its two input triangles); the surface is not touched
     {
@@ -1947,6 +2007,92 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 for (int q = 0; q < 3; ++q) d[std::size_t(q)] += sg * n[q];
             }
         }
+        // a flat face meshed symmetrically (blunt trailing edge cap, wing tip cap of a symmetric profile under a thin
+        // boundary layer): the missing edge is the other diagonal of a cocircular quad, and the tets on the outer side
+        // of the face have vertices coplanar with a boundary edge, so no flip makes it without a flat tet; a point
+        // inserted the Delaunay way beside it opens the quad to the far side (an edge through the face). A point just
+        // outside the domain beside the edge's midpoint, replacing only the tets on that side (or splitting the tet
+        // holding it), gives the flips a non-flat ring; it ends up in outside tets and is dropped with them. Kept
+        // only if the edge and its triangles come out (tried on a copy). Done before the plain flips: flips of the
+        // neighbouring diagonals first leave rings this cannot open (kanat-govde with cap seeds). Only on faces with
+        // the domain on one side (not on faces between two volumes or inside one).
+        std::map<int, int> faceUse;
+        for (const TetVolume& v : in.volumes)
+        {
+            for (auto& [f, o] : v.faces) ++faceUse[f];
+            for (int f : v.embeddedFaces) faceUse[f] += 2;
+        }
+        auto outsideSplit = [&](int a, int b, const std::array<double, 3>& in3, const std::vector<std::size_t>& tris) -> bool {
+            const double *A = &in.xyz[std::size_t(3 * a)], *B = &in.xyz[std::size_t(3 * b)];
+            const double L = std::sqrt((B[0] - A[0]) * (B[0] - A[0]) + (B[1] - A[1]) * (B[1] - A[1]) + (B[2] - A[2]) * (B[2] - A[2]));
+            const double dl = std::sqrt(in3[0] * in3[0] + in3[1] * in3[1] + in3[2] * in3[2]);
+            if (dl <= 0 || L <= 0) return false;
+            // the edge crosses one tet edge st (the other diagonal): the ring of st splits at a and b into a chain on
+            // each side of the face; the tets of the outer chain are replaced by a star from one new point, which leaves
+            // st a ring of four (the 4-4 flip). Else: a point that splits the tet holding it.
+            const double outw[3] = {-in3[0], -in3[1], -in3[2]};
+            const std::vector<int> outerChain = dt.sideChain(a, b, outw);
+            for (double fr : {0.05, 0.1, 0.02, 0.2})
+                for (int mode = outerChain.empty() ? 1 : 0; mode < 2; ++mode) // 0: outer tets only, 1: split
+                {
+                    Delaunay3 save = dt;
+                    const ConformityReport rs = r;
+                    double x[3];
+                    for (int q = 0; q < 3; ++q) x[q] = 0.5 * (A[q] + B[q]) - fr * L * in3[std::size_t(q)] / dl;
+                    if ((mode == 0 ? dt.addSteinerInto(x[0], x[1], x[2], outerChain) : dt.splitSteiner(x[0], x[1], x[2])) >= 0)
+                    {
+                        ++r.steiner;
+                        bool ok = dt.hasEdge(a, b) || dt.recoverEdge(a, b) == Delaunay3::Rec::Recovered;
+                        if (ok) dt.protectEdge(a, b), ++r.edgeRec;
+                        for (std::size_t t : tris)
+                        {
+                            if (!ok) break;
+                            const int p = in.tri[3 * t], q = in.tri[3 * t + 1], s = in.tri[3 * t + 2];
+                            if (dt.hasFace(p, q, s)) dt.protectFace(p, q, s);
+                            else if (dt.hasEdge(p, q) && dt.hasEdge(q, s) && dt.hasEdge(s, p) && dt.recoverFace(p, q, s) == Delaunay3::Rec::Recovered)
+                                dt.protectFace(p, q, s), ++r.faceRec;
+                            else if (!(dt.hasEdge(p, q) && dt.hasEdge(q, s) && dt.hasEdge(s, p))) continue; // another edge still missing: its own turn
+                            else ok = false;
+                        }
+                        if (ok) return ++r.outsideSplit, true;
+                    }
+                    dt = std::move(save), r = rs;
+                }
+            return false;
+        };
+        {
+            std::unordered_map<std::uint64_t, std::vector<std::size_t>> trisOf;
+            std::unordered_set<std::uint64_t> left;
+            for (auto& [a, b] : missE)
+                if (!dt.hasEdge(a, b)) left.insert(k2(a, b));
+            if (!left.empty())
+                for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const std::uint64_t e = k2(in.tri[3 * t + std::size_t(k)], in.tri[3 * t + std::size_t((k + 1) % 3)]);
+                        if (left.count(e)) trisOf[e].push_back(t);
+                    }
+            for (auto& [a, b] : missE)
+            {
+                if (dt.hasEdge(a, b)) continue;
+                auto it = inward.find(k2(a, b));
+                const auto& tr = trisOf[k2(a, b)];
+                bool oneSided = !tr.empty();
+                for (std::size_t t : tr) oneSided = oneSided && faceUse[in.triFace[t]] == 1;
+                if (it != inward.end() && oneSided) outsideSplit(a, b, it->second, tr);
+            }
+        }
+        for (int pass = 0; pass < 3; ++pass)
+            for (auto& [a, b] : missE)
+            {
+                if (dt.hasEdge(a, b))
+                {
+                    dt.protectEdge(a, b);
+                    continue;
+                }
+                const auto res = dt.recoverEdge(a, b);
+                if (res == Delaunay3::Rec::Recovered) dt.protectEdge(a, b), ++r.edgeRec;
+            }
         // last resort for an edge: a ring of points around its midpoint, perpendicular to it, starting at the inward
         // normal and going round both sides in 10-degree steps (a sharp edge's inward normal can point at the crossing
         // face that a sideways point clears; a point that lands outside ends up in outside tets and is dropped)
