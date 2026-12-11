@@ -116,6 +116,8 @@ Sınır anahtarları (tümü isteğe bağlı):
 | `free_stream_temperature` (takma `t_inf`) | number | `300` | wall + `thermal=convection` | T∞ [K] |
 | `temperature_bc` | string | (tip ve `thermal`'den) | tümü | Sıcaklık sınır koşulu modelinin kayıtlı adı (harfe duyarlı): `inflowTemperature`, `backflowTemperature`, `zeroFlux`, `fixedWallTemperature`, `wallHeatFlux`, `wallConvection` ya da kullanıcı modeli (docs/MODEL_EKLEME.md). Bilinmeyen ad -> HATA (kayıtlı adlar listelenir). |
 | `temperature_bc_params` | object | yok | `temperature_bc` ile | Kullanıcı modelinin serbest parametreleri; içeriği denetlenmez. |
+| `velocity_bc` | string | (tipten) | tümü | Hız sınır koşulu modelinin kayıtlı adı: `wallVelocity`, `inflowVelocity`, `massFlowInflowVelocity`, `openingVelocity`, `slipVelocity`, `emptyPlane` ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
+| `velocity_bc_params` | object | yok | `velocity_bc` ile | Kullanıcı modelinin serbest parametreleri. |
 | `turbulent_intensity` (takma `turb_intensity_frac`) | number | `-1` | giriş/geri akış | Şiddet [-]; `<0`: `turbulence.intensity` kullanılır. |
 | `turb_intensity` | number | – | giriş/geri akış | Şiddet **yüzde** olarak; varsa `/100` ile yukarıdakini ezer. |
 | `length_scale` | number | `-1` | giriş/geri akış | m; `<=0`: `turbulence.length_scale`. |

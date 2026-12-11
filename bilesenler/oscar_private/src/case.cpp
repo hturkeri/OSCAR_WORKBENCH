@@ -81,7 +81,8 @@ const std::initializer_list<const char*> kBoundaryKeys = {
     "type", "velocity_magnitude", "vel_mag", "velocity", "mass_flow", "pressure", "gauge_pressure", "wall_velocity",
     "temperature", "thermal", "wall_temperature", "heat_flux", "htc", "free_stream_temperature", "t_inf",
     "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter",
-    "viscosity_ratio", "k_value", "omega_value", "temperature_bc", "temperature_bc_params"};
+    "viscosity_ratio", "k_value", "omega_value", "temperature_bc", "temperature_bc_params", "velocity_bc",
+    "velocity_bc_params"};
 
 BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     BoundarySpec b;
@@ -123,11 +124,14 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     b.omegaValue = positive("omega_value");
 
     b.temperatureBc = j.str("temperature_bc", "");   // model adı: harfe duyarlı (kayıtlı adla birebir)
-    if (j.has("temperature_bc_params")) {
-        if (!j["temperature_bc_params"].isObject())
-            throw Error("sınır '" + name + "': temperature_bc_params bir JSON nesnesi ({...}) olmalı");
-        b.temperatureBcParams = j["temperature_bc_params"];
-    }
+    b.velocityBc = j.str("velocity_bc", "");
+    auto params = [&](const char* key, Json& dst) {   // kullanıcı modelinin serbest parametre nesnesi
+        if (!j.has(key)) return;
+        if (!j[key].isObject()) throw Error("sınır '" + name + "': " + key + " bir JSON nesnesi ({...}) olmalı");
+        dst = j[key];
+    };
+    params("temperature_bc_params", b.temperatureBcParams);
+    params("velocity_bc_params", b.velocityBcParams);
     std::string th = lower(j.str("thermal", ""));
     if (b.flow == FlowBc::Wall) {
         if (th.empty() || th == "adiabatic") b.thermal = ThermalBc::Adiabatic;

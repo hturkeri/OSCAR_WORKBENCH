@@ -36,6 +36,15 @@ cases/               örnek vakalar
 Seri yolda hücre listesi (CSR) eski "yüz döngüsünde saçma" yolunun ekleme sırasıyla aynı olduğundan sonuç bit
 düzeyinde değişmez; paralel yol zaten bu montajı kullanıyordu.
 
+## Adım 2 — hız sınır koşulları
+
+`Solver::UField` (`CellField<Vec3>`; `U`, `Ub` takma adları) ve `velocity/` altında 6 sınıf (`wallVelocity`,
+`inflowVelocity`, `massFlowInflowVelocity`, `openingVelocity`, `slipVelocity`, `emptyPlane`). Başlangıç sınır
+değerleri, her iterasyondaki sınır güncellemesi ve momentum matrisinin sınır katkıları bu sınıflardan gelir.
+`TransportBcContext` artık iki denklemde ortak (laminer yayınım + μt·turbFactor); sıcaklığın ısı akısı `qWall`,
+`TField.boundaryFlux()`'ın takma adıdır. Vaka anahtarı `velocity_bc` (+ `velocity_bc_params`). Ek bit vakası `tb_vel`
+(vektör giriş hızı, hareketli duvar, simetri).
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,

@@ -74,7 +74,7 @@ void Solver::energyEquation() {
         return e;
     };
     // fiziksel sınır katkıları: her yamanın sıcaklık sınır koşulu kendi yüzlerini (bf = f - nI) yazar
-    std::vector<BcMatrixCoeffs> bndA(static_cast<size_t>(nPhys_ - nI));
+    std::vector<BcMatrixCoeffs<scalar>> bndA(static_cast<size_t>(nPhys_ - nI));
     TField.boundaryMatrixCoeffs(temperatureBcContext(), bndA);
 
     std::vector<scalar> sumOff(static_cast<size_t>(nC), 0.0), offSigned;
@@ -146,7 +146,7 @@ void Solver::energyEquation() {
             const label f = cf.idx[q];
             const bool own = cf.sign[q] > 0;
             if (f >= nI && f < nPhys_) {
-                const BcMatrixCoeffs& r = bndA[size_t(f - nI)];
+                const BcMatrixCoeffs<scalar>& r = bndA[size_t(f - nI)];
                 if (r.hasDiag) dg += r.diag;
                 if (r.hasSource) bc += r.source;
                 continue;

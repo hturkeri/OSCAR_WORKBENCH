@@ -20,7 +20,7 @@ public:
         });
     }
 
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar F = ctx.massFlux[f];
             if (F >= 0) {

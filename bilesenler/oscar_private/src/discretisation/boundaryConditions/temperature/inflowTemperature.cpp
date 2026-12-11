@@ -21,7 +21,7 @@ public:
         });
     }
 
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar F = ctx.massFlux[f];
             const scalar D = ctx.gammaFluid(bf) * ctx.mesh.magSf[f] * ctx.mesh.deltaCoeff[f];

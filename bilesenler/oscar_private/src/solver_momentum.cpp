@@ -206,6 +206,9 @@ void Solver::momentumPredictor() {
     // ---- hücre-topla: köşegen, sağ taraf, |a_N| toplamı; gevşetme (köşegen baskınlığı korunarak)
     const GatherCsr cs = gatherCsr();
     const scalar a = cs_.num.relaxU;
+    // fiziksel sınır katkıları: her yamanın hız sınır koşulu kendi yüzlerini (bf = f - nI) yazar
+    std::vector<BcMatrixCoeffs<Vec3>> bndA(z(nPhys_ - nI));
+    UField.boundaryMatrixCoeffs(velocityBcContext(), bndA);
     forRange(nC, [&](label c) {
         scalar dg = 0.0, so = 0.0;
         scalar bc[3] = {0.0, 0.0, 0.0};
@@ -225,35 +228,11 @@ void Solver::momentumPredictor() {
                 so += std::fabs(offCoef(f, s));
                 continue;
             }
-            // fiziksel sınır yüzü (tek hücre: yüz-hesapla = hücre-topla)
-            const size_t bf = size_t(f - nI);
-            const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-            const scalar F = phi[f];
-            const scalar D = (mu + (turb ? mutb[bf] : 0.0)) * m_.magSf[f] * m_.deltaCoeff[f];
-            switch (bs.flow) {
-                case FlowBc::Wall:
-                    dg += D;
-                    for (int i = 0; i < 3; ++i) bc[i] += D * Ub[bf][i];
-                    break;
-                case FlowBc::VelocityInlet:
-                case FlowBc::MassFlowInlet:
-                    dg += D + std::max(F, 0.0);
-                    for (int i = 0; i < 3; ++i) bc[i] += (D - std::min(F, 0.0)) * Ub[bf][i];
-                    break;
-                case FlowBc::Pressure:
-                    if (F >= 0) dg += F;
-                    else
-                        for (int i = 0; i < 3; ++i) bc[i] -= F * U[c][i];   // geri akış: açık
-                    break;
-                case FlowBc::Symmetry: {
-                    const Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-                    Vec3 ub = U[c] - dot(U[c], n) * n;
-                    dg += D;
-                    for (int i = 0; i < 3; ++i) bc[i] += D * ub[i];
-                    break;
-                }
-                case FlowBc::Empty: break;
-            }
+            // fiziksel sınır yüzü: katkı hızın sınır koşulu nesnesinden (bndA, yukarıda hesaplandı)
+            const BcMatrixCoeffs<Vec3>& r = bndA[size_t(f - nI)];
+            if (r.hasDiag) dg += r.diag;
+            if (r.hasSource)
+                for (int i = 0; i < 3; ++i) bc[i] += r.source[i];
         }
         const scalar d0 = dg;
         const scalar d1 = std::max(std::fabs(d0), so) / a;

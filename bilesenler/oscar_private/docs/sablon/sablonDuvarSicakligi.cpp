@@ -34,12 +34,12 @@ public:
             const scalar y = ctx.mesh.wallDist[f];                    // hücre merkezinden duvara normal uzaklık
             const scalar Tc = ctx.cellValues[ctx.mesh.owner[f]];      // duvar komşusu hücrenin sıcaklığı
             Tb[bf] = wallTemperature(ctx.mesh.Cf[f].x);
-            q[bf] = ctx.wallConductivity[bf] * (Tb[bf] - Tc) / y;
+            q[bf] = ctx.kWall(bf) * (Tb[bf] - Tc) / y;
         });
     }
 
     // 2. Enerji matrisine katkı: a_P += diag, b_P += source (Dirichlet: D = Γ |S| / (n·d))
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar D = ctx.gammaWall(bf) * ctx.mesh.magSf[f] * ctx.mesh.deltaCoeff[f];
             a[bf].hasDiag = a[bf].hasSource = true;

@@ -18,11 +18,11 @@ public:
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar d = ctx.mesh.wallDist[f];
             Tb[bf] = spec_.temperature;
-            q[bf] = ctx.wallConductivity[bf] * (Tb[bf] - ctx.cellValues[ctx.mesh.owner[f]]) / d;
+            q[bf] = ctx.kWall(bf) * (Tb[bf] - ctx.cellValues[ctx.mesh.owner[f]]) / d;
         });
     }
 
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar D = ctx.gammaWall(bf) * ctx.mesh.magSf[f] * ctx.mesh.deltaCoeff[f];
             a[bf].hasDiag = a[bf].hasSource = true;

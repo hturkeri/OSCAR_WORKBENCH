@@ -16,7 +16,7 @@ public:
                       std::vector<scalar>& q) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar d = ctx.mesh.wallDist[f];
-            const scalar kw = ctx.wallConductivity[bf];
+            const scalar kw = ctx.kWall(bf);
             const scalar Tc = ctx.cellValues[ctx.mesh.owner[f]];
             const scalar ue = 1.0 / (1.0 / std::max(spec_.htc, VSMALL) + d / kw);
             q[bf] = ue * (spec_.tInf - Tc);
@@ -24,10 +24,10 @@ public:
         });
     }
 
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar ue =
-                1.0 / (1.0 / std::max(spec_.htc, VSMALL) + ctx.mesh.wallDist[f] / ctx.wallConductivity[bf]);
+                1.0 / (1.0 / std::max(spec_.htc, VSMALL) + ctx.mesh.wallDist[f] / ctx.kWall(bf));
             a[bf].hasDiag = a[bf].hasSource = true;
             a[bf].diag = ue * ctx.mesh.magSf[f] / ctx.cp;
             a[bf].source = ue * ctx.mesh.magSf[f] / ctx.cp * spec_.tInf;

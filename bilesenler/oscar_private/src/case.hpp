@@ -39,6 +39,10 @@ struct BoundarySpec {
     std::string temperatureBc;
     // Kullanıcı modelinin kendi parametreleri (boundaries.<ad>.temperature_bc_params; serbest JSON nesnesi, denetlenmez)
     Json temperatureBcParams;
+    // Hız sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.velocity_bc) ve parametreleri; boş: tipten seçilir
+    // (bkz. discretisation/boundaryConditions/velocity/velocityBcSelect.cpp).
+    std::string velocityBc;
+    Json velocityBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır

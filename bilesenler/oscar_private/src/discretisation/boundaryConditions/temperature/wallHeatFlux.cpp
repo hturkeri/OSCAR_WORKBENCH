@@ -16,11 +16,11 @@ public:
         forFaces(ctx, [&](label f, size_t bf) {
             const scalar d = ctx.mesh.wallDist[f];
             q[bf] = spec_.heatFlux;
-            Tb[bf] = ctx.cellValues[ctx.mesh.owner[f]] + spec_.heatFlux * d / ctx.wallConductivity[bf];
+            Tb[bf] = ctx.cellValues[ctx.mesh.owner[f]] + spec_.heatFlux * d / ctx.kWall(bf);
         });
     }
 
-    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs>& a) const override {
+    void matrixCoeffs(const TransportBcContext<scalar>& ctx, std::vector<BcMatrixCoeffs<scalar>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {
             a[bf].hasSource = true;
             a[bf].source = spec_.heatFlux * ctx.mesh.magSf[f] / ctx.cp;

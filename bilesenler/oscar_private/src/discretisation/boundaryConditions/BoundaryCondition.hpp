@@ -11,6 +11,7 @@
 // yamalar ve yüzler birbirinden bağımsızdır (forRange ile paralelleşebilir).
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,32 +26,44 @@ namespace oscar {
 
 // Bir sınır yüzünün taşınım-yayınım matrisine katkısı:  a_P += diag (hasDiag),  b_P += source (hasSource).
 // Bayraklar, "eklenmeyen katkı" ile "0 eklenen katkı"yı ayırır (eski kodla aynı işlem dizisi -> bit aynı sonuç).
+// Vektör alanda (hız) köşegen tüm bileşenler için ortaktır, kaynak bileşen başınadır.
+template <class Type>
 struct BcMatrixCoeffs {
     bool hasDiag = false, hasSource = false;
-    scalar diag = 0, source = 0;
+    scalar diag = 0;
+    Type source{};
 };
 
 // Taşınım-yayınım denklemi sınır bağlamı: bir sınır koşulunun okuyabileceği her şey (salt okunur).
-// Şimdilik enerji denklemi (T) bunu doldurur; ileride k, ω ve türler aynı bağlamı kendi katsayılarıyla kullanır.
+// Enerji denklemi (T) ve momentum denklemi (U) bunu kendi katsayılarıyla doldurur; ileride k, ω ve türler de.
+//   T için:  gammaLaminar = k/cp,  turbFactor = 1/Pr_t,  wallConductivity = duvar efektif iletkenliği
+//   U için:  gammaLaminar = μ,     turbFactor = 1,       wallConductivity = nullptr (kullanılmaz)
 template <class Type>
 struct TransportBcContext {
     const Mesh& mesh;
-    const std::vector<Type>& cellValues;          // hücre değerleri (ör. T)
+    const std::vector<Type>& cellValues;          // hücre değerleri (ör. T, U)
     const std::vector<scalar>& massFlux;          // yüz kütle akısı φ [kg/s], tüm yüzler, sahipten dışarı +
-    scalar conductivity = 0;                      // akışkan ısıl iletkenliği k [W/m/K]
-    const std::vector<scalar>& wallConductivity;  // duvar efektif iletkenliği [W/m/K] (bf; laminerde k)
-    scalar cp = 1;                                // özgül ısı [J/kg/K]
-    scalar gammaLaminar = 0;                      // denklem yayınım katsayısı k/cp [kg/m/s]
+    const std::vector<Type>* boundaryValues = nullptr;   // güncel sınır yüz değerleri (bf); matrixCoeffs okur
+    scalar rho = 1;                               // yoğunluk [kg/m³]
+    scalar conductivity = 0;                      // akışkan ısıl iletkenliği k [W/m/K] (yalnız T)
+    scalar cp = 1;                                // özgül ısı [J/kg/K] (yalnız T)
+    const std::vector<scalar>* wallConductivity = nullptr;   // duvar efektif iletkenliği [W/m/K] (bf; yalnız T)
+    scalar gammaLaminar = 0;                      // denklemin laminer yayınım katsayısı
     const std::vector<scalar>* turbViscosity = nullptr;   // sınır yüzü μ_t (bf); laminerde nullptr
-    scalar prtInv = 0;                            // 1 / Pr_t
+    scalar turbFactor = 0;                        // türbülans yayınımı = μ_t · turbFactor
 
     label nInternal() const { return mesh.nInternalFaces(); }
-    // akışkan tarafı yayınım katsayısı (giriş, basınç sınırı): k/cp + μ_t/Pr_t
+    // birim normal (dışarı)
+    Vec3 normal(label f) const { return mesh.Sf[f] / std::max(mesh.magSf[f], VSMALL); }
+    // akışkan tarafı yayınım katsayısı: laminer + μ_t · turbFactor
     scalar gammaFluid(size_t bf) const {
-        return gammaLaminar + (turbViscosity ? (*turbViscosity)[bf] * prtInv : 0.0);
+        return gammaLaminar + (turbViscosity ? (*turbViscosity)[bf] * turbFactor : 0.0);
     }
-    // duvar yayınım katsayısı: efektif duvar iletkenliği / cp (türbülanslıda duvar fonksiyonundan)
-    scalar gammaWall(size_t bf) const { return wallConductivity[bf] / cp; }
+    const Type& faceValue(size_t bf) const { return (*boundaryValues)[bf]; }
+    const Type& cellValue(label f) const { return cellValues[mesh.owner[f]]; }   // sınır yüzünün hücresi
+    scalar kWall(size_t bf) const { return (*wallConductivity)[bf]; }
+    // duvar yayınım katsayısı (sıcaklık): efektif duvar iletkenliği / cp
+    scalar gammaWall(size_t bf) const { return (*wallConductivity)[bf] / cp; }
 };
 
 template <class Type>
@@ -69,12 +82,21 @@ public:
     const Patch& patch() const { return patch_; }
     const BoundarySpec& spec() const { return spec_; }
 
+    // Başlangıç: yama yüzlerinin ilk değerleri (çözüm başlamadan bir kez). patchArea: yamanın TOPLAM alanı (paralelde
+    // tüm rank'lar üzerinden). Varsayılan: hiçbir şey yazmaz.
+    virtual void initValues(const TransportBcContext<Type>& ctx, std::vector<Type>& faceValues, scalar patchArea) const {
+        (void)ctx;
+        (void)faceValues;
+        (void)patchArea;
+    }
+
     // Yama yüzlerinin değerini (faceValues[bf]) ve sınırdan akışkana geçen akıyı (faceFlux[bf]; sıcaklıkta W/m²) yaz.
+    // faceFlux, akısı izlenmeyen alanlarda (ör. hız) boştur; o alanların koşulları ona yazmaz.
     virtual void updateValues(const TransportBcContext<Type>& ctx, std::vector<Type>& faceValues,
                               std::vector<scalar>& faceFlux) const = 0;
 
     // Matris katkıları (coeffs[bf]). Varsayılan: katkı yok (yalıtılmış / sıfır akı).
-    virtual void matrixCoeffs(const TransportBcContext<Type>& ctx, std::vector<BcMatrixCoeffs>& coeffs) const {
+    virtual void matrixCoeffs(const TransportBcContext<Type>& ctx, std::vector<BcMatrixCoeffs<Type>>& coeffs) const {
         (void)ctx;
         (void)coeffs;
     }
@@ -90,5 +112,25 @@ protected:
     Patch patch_;          // yama (yerel ağda: paralelde rank'ın kendi yüzleri)
     BoundarySpec spec_;    // vaka dosyasındaki sınır tanımı
 };
+
+// İlk nPatches yamanın sınır koşullarını kurar: yama p için ad = nameOf(specs[p]); key = vaka anahtarı (hata iletisi için).
+// Bilinmeyen ad -> Error (sınır adı ve kayıtlı adlar iletide).
+template <class Type, class NameOf>
+std::vector<std::unique_ptr<BoundaryCondition<Type>>> makeBoundaryConditions(const Mesh& mesh,
+                                                                             const std::vector<BoundarySpec>& specs,
+                                                                             int nPatches, NameOf&& nameOf,
+                                                                             const char* key) {
+    std::vector<std::unique_ptr<BoundaryCondition<Type>>> bcs;
+    for (int p = 0; p < nPatches; ++p) {
+        const BoundarySpec& spec = specs[static_cast<size_t>(p)];
+        try {
+            bcs.push_back(ModelRegistry<BoundaryCondition<Type>>::create(nameOf(spec),
+                                                                          mesh.patches[static_cast<size_t>(p)], spec));
+        } catch (const Error& e) {
+            throw Error("sınır '" + spec.name + "' (" + key + "): " + e.what());
+        }
+    }
+    return bcs;
+}
 
 }  // namespace oscar

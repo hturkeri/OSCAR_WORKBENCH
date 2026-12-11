@@ -1,6 +1,7 @@
 #include "solver.hpp"
 
 #include "discretisation/boundaryConditions/temperature/temperatureBcSelect.hpp"
+#include "discretisation/boundaryConditions/velocity/velocityBcSelect.hpp"
 #include "parctx.hpp"
 
 #include <algorithm>
@@ -111,6 +112,7 @@ void Solver::setupCommon() {
     if (par_) hasPressureBc_ = par_->gMax(hasPressureBc_ ? 1.0 : 0.0) > 0.5;   // yama bazı rank'larda boş olabilir
     // sıcaklık sınır koşulları: yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
     TField.setBoundaryConditions(makeTemperatureBcs(m_, cs_.boundaries, nOrigPatches_));
+    UField.setBoundaryConditions(makeVelocityBcs(m_, cs_.boundaries, nOrigPatches_));
 
     // 2B: empty yüzlerin normal yönü çözülmez
     Vec3 en;
@@ -195,19 +197,14 @@ void Solver::initFields() {
     for (size_t pi = 0; pi < static_cast<size_t>(nOrigPatches_); ++pi) {
         const Patch& pt = m_.patches[pi];
         const BoundarySpec& b = cs_.boundaries[pi];
-        const scalar area = patchArea[pi];
         for (label f = pt.start; f < pt.start + pt.size; ++f) {
             size_t bf = size_t(f - nI);
-            Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-            if (!cs_.flow) { Ub[bf] = Vec3(); }
-            else if (b.flow == FlowBc::VelocityInlet) Ub[bf] = b.normalVelocity ? -b.velocityMagnitude * n : b.velocity;
-            else if (b.flow == FlowBc::MassFlowInlet) Ub[bf] = -(b.massFlow / (cs_.fluid.rho * std::max(area, VSMALL))) * n;
-            else if (b.flow == FlowBc::Wall) Ub[bf] = b.wallVelocity - dot(b.wallVelocity, n) * n;
-            else Ub[bf] = U[size_t(m_.owner[f])];
             if (b.flow == FlowBc::Pressure) pb[bf] = b.pressure;
             if (b.thermal == ThermalBc::FixedTemperature) Tb[bf] = b.temperature;
         }
     }
+    // hız: her yamanın sınır koşulu kendi başlangıç değerini yazar (akış çözülmüyorsa sıfır kalır)
+    if (cs_.flow) UField.initBoundaryValues(velocityBcContext(), patchArea);
     // başlangıç akıları
     for (label f = 0; f < nI; ++f) {
         Vec3 uf = m_.w[f] * U[m_.owner[f]] + (1 - m_.w[f]) * U[m_.neighbour[f]];
@@ -254,25 +251,34 @@ void Solver::updateBoundaryValues() {
     for (label f = nI; f < nPhys_; ++f) {
         size_t bf = size_t(f - nI);
         const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[bf])];
-        const label c = m_.owner[f];
-        const Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-        switch (b.flow) {
-            case FlowBc::Pressure: Ub[bf] = U[c]; break;
-            case FlowBc::Symmetry: Ub[bf] = U[c] - dot(U[c], n) * n; pb[bf] = p[c]; break;
-            case FlowBc::Empty: Ub[bf] = U[c]; pb[bf] = p[c]; break;
-            default: pb[bf] = p[c]; break;
-        }
+        if (b.flow != FlowBc::Pressure) pb[bf] = p[m_.owner[f]];
     }
+    // hız: her yamanın sınır koşulu kendi yüzlerinin Ub değerini yazar
+    UField.updateBoundaryValues(velocityBcContext());
     // sıcaklık: her yamanın sınır koşulu kendi yüzlerinin Tb ve qWall değerini yazar
-    TField.updateBoundaryValues(temperatureBcContext(), qWall);
+    TField.updateBoundaryValues(temperatureBcContext());
+}
+
+TransportBcContext<Vec3> Solver::velocityBcContext() const {
+    TransportBcContext<Vec3> ctx{m_, U, phi};
+    ctx.boundaryValues = &Ub;
+    ctx.rho = cs_.fluid.rho;
+    ctx.gammaLaminar = cs_.fluid.mu;
+    ctx.turbViscosity = turbulent() ? &mutb : nullptr;
+    ctx.turbFactor = 1.0;
+    return ctx;
 }
 
 TransportBcContext<scalar> Solver::temperatureBcContext() const {
-    TransportBcContext<scalar> ctx{m_, T, phi, cs_.fluid.k, kWall_};
+    TransportBcContext<scalar> ctx{m_, T, phi};
+    ctx.boundaryValues = &Tb;
+    ctx.rho = cs_.fluid.rho;
+    ctx.conductivity = cs_.fluid.k;
     ctx.cp = cs_.fluid.cp;
+    ctx.wallConductivity = &kWall_;
     ctx.gammaLaminar = cs_.fluid.k / cs_.fluid.cp;
     ctx.turbViscosity = turbulent() ? &mutb : nullptr;
-    ctx.prtInv = turbulent() ? 1.0 / cs_.turb.prt : 0.0;
+    ctx.turbFactor = turbulent() ? 1.0 / cs_.turb.prt : 0.0;
     return ctx;
 }
 

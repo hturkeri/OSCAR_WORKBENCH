@@ -77,15 +77,18 @@ public:
 
     // alanlar (çıktı yazıcıları için)
     const Mesh& mesh() const { return m_; }
-    std::vector<Vec3> U;
+    // hız alanı (hücre + sınır değerleri + adla seçilen sınır koşulları); U ve Ub geçiş takma adları
+    CellField<Vec3> UField{"U"};
+    std::vector<Vec3>& U = UField.internal();
     std::vector<scalar> p;
     // Faz 0 madde 8 (strangler): sıcaklık ilk CellField'dir (hücre + sınır değerleri + adla seçilen sınır koşulları).
     // T ve Tb, eski kodun değişmeden çalışması için TField'in dizilerine geçiş takma adlarıdır.
     CellField<scalar> TField{"T"};
     std::vector<scalar>& T = TField.internal();
-    std::vector<Vec3> Ub;          // sınır yüz değerleri (f - nInternal)
-    std::vector<scalar> pb, qWall;   // qWall: sınır yüzünden akışkana ısı akısı [W/m²]
+    std::vector<Vec3>& Ub = UField.boundary();   // sınır yüz değerleri (f - nInternal)
+    std::vector<scalar> pb;
     std::vector<scalar>& Tb = TField.boundary();
+    std::vector<scalar>& qWall = TField.boundaryFlux();   // sınır yüzünden akışkana ısı akısı [W/m²]
     std::vector<scalar> phi;       // kütle akısı [kg/s] (tüm yüzler)
     std::vector<scalar> divPhiCell() const;
     // türbülans (k-ω SST): hücre ve sınır yüz değerleri; mut = ρ ν_t
@@ -115,6 +118,7 @@ private:
     std::vector<Vec3> skewCorrection() const;   // İP-3z2: sınırlı (HbyA)_f çarpıklık düzeltmesi (iç yüzler)
     void energyEquation();
     TransportBcContext<scalar> temperatureBcContext() const;   // sıcaklık sınır koşullarının okuduğu bağlam
+    TransportBcContext<Vec3> velocityBcContext() const;        // hız sınır koşullarının okuduğu bağlam
     // türbülans (turbulence.cpp)
     void initTurbulence();
     void computeWallDistance();

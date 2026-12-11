@@ -26,17 +26,7 @@ std::string temperatureBcName(const BoundarySpec& spec) {
 std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeTemperatureBcs(const Mesh& mesh,
                                                                            const std::vector<BoundarySpec>& specs,
                                                                            int nPatches) {
-    std::vector<std::unique_ptr<BoundaryCondition<scalar>>> bcs;
-    for (int p = 0; p < nPatches; ++p) {
-        const BoundarySpec& spec = specs[static_cast<size_t>(p)];
-        const std::string name = temperatureBcName(spec);
-        try {
-            bcs.push_back(ModelRegistry<BoundaryCondition<scalar>>::create(name, mesh.patches[static_cast<size_t>(p)], spec));
-        } catch (const Error& e) {
-            throw Error("sınır '" + spec.name + "' (temperature_bc): " + e.what());
-        }
-    }
-    return bcs;
+    return makeBoundaryConditions<scalar>(mesh, specs, nPatches, temperatureBcName, "temperature_bc");
 }
 
 }  // namespace oscar

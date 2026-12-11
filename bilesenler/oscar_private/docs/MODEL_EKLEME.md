@@ -1,7 +1,8 @@
 # OSCAR Private'a elle model ekleme
 
-Bu rehber, çözücü koduna dokunmadan yeni bir model eklemeyi anlatır. Şu an bu yolla eklenebilen model türü
-**sıcaklık sınır koşulu**dur; türbülans modelleri, diğer alanların sınır koşulları ve kaynak terimleri mimari geçişin
+Bu rehber, çözücü koduna dokunmadan yeni bir model eklemeyi anlatır. Şu an bu yolla eklenebilen model türleri
+**sıcaklık sınır koşulu** (`BoundaryCondition<scalar>`, `temperature/`) ve **hız sınır koşulu**dur
+(`BoundaryCondition<Vec3>`, `velocity/`; vakada `velocity_bc` + `velocity_bc_params`, aynı adımlarla); türbülans modelleri, diğer alanların sınır koşulları ve kaynak terimleri mimari geçişin
 sonraki adımlarında aynı düzene katılacak (bkz. [MIMARI.md](MIMARI.md)).
 
 ## Kısa yol (5 adım)
@@ -67,6 +68,20 @@ Yüz döngüsü `forFaces(ctx, [&](label f, size_t bf) { ... })` ile yapılır: 
 | `fixedWallTemperature` | wall + `thermal: temperature` | duvar sıcaklığı sabit |
 | `wallHeatFlux` | wall + `thermal: heat-flux` | sabit ısı akısı |
 | `wallConvection` | wall + `thermal: convection` | dış ortama taşınım (h, T∞) |
+
+### Yerleşik hız sınır koşulları
+
+| Ad | Varsayılan olarak nerede seçilir | Davranış |
+|---|---|---|
+| `wallVelocity` | wall | kaymaz duvar; `wall_velocity`'nin teğetsel bileşeni (hareketli duvar) |
+| `inflowVelocity` | velocity-inlet | `velocity_magnitude` (yüze dik) ya da `velocity` vektörü |
+| `massFlowInflowVelocity` | mass-flow-inlet | yüze dik, \|U\| = ṁ/(ρA) |
+| `openingVelocity` | basınç sınırı | sıfır gradyan; geri akışta hücre hızı açık taşınır |
+| `slipVelocity` | symmetry | hücre hızının teğetsel bileşeni |
+| `emptyPlane` | empty | 2B çözümde çözülmeyen yön |
+
+Hız koşulları ayrıca `initValues(ctx, Ub, patchArea)` ile başlangıç değerini yazar (ör. kütle debisinden hız).
+Basınç denklemi ve sınır kütle akıları henüz tipe göre çözücüde hesaplanır (mimari geçişin 3. adımı).
 
 `temperature_bc` verilmezse ad, tip ve `thermal` anahtarından yukarıdaki tabloya göre seçilir; eski vaka dosyaları
 değişmeden çalışır.
