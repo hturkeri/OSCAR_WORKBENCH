@@ -16,10 +16,16 @@ std::string kBcName(const BoundarySpec& spec);
 //    wallModelDirichlet.
 std::string omegaBcName(const BoundarySpec& spec, bool omegaWallResolved);
 
+// ε (k-ε ailesi): spec.epsilonBc ya da k ile aynı varsayılanlar (duvarda wallModelValue: değeri duvar işlemi yazar).
+std::string epsilonBcName(const BoundarySpec& spec);
+
 std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeKBcs(const Mesh& mesh, const std::vector<BoundarySpec>& specs,
                                                                  int nPatches);
 std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeOmegaBcs(const Mesh& mesh,
                                                                      const std::vector<BoundarySpec>& specs,
                                                                      int nPatches, bool omegaWallResolved);
+std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeEpsilonBcs(const Mesh& mesh,
+                                                                       const std::vector<BoundarySpec>& specs,
+                                                                       int nPatches);
 
 }  // namespace oscar

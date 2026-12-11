@@ -154,6 +154,23 @@ def test_near_wall(nw, exp):
     assert errors(iss) == []
 
 
+@pytest.mark.parametrize("variant,nw,model,exp", [
+    ("standard", "standard", "k-epsilon", {"wall_treatment": "standard-wall-functions", "wall_function": "standard"}),
+    ("realizable", "spalding", "realizable-k-epsilon",
+     {"wall_treatment": "standard-wall-functions", "wall_function": "spalding"}),
+    ("realizable", "enhanced", "realizable-k-epsilon", {"wall_treatment": "enhanced-wall-treatment"}),
+    ("standard", "enhanced", "k-epsilon", {"wall_treatment": "enhanced-wall-treatment"})])
+def test_k_epsilon(variant, nw, model, exp):
+    d = default_model()
+    d["models"]["viscous"].update(model="k-epsilon", ke_variant=variant, near_wall=nw)
+    case, iss = run(d)
+    assert case["physics"]["turbulence"] == model
+    for k, v in exp.items():
+        assert case["turbulence"][k] == v
+    assert "omega_wall" not in case["turbulence"]
+    assert errors(iss) == []
+
+
 def test_prt():
     d = default_model()
     d["models"]["viscous"]["prt"] = 0.9
@@ -497,9 +514,9 @@ def test_warning_init_from_previous():
     (lambda d: d["general"].update(solver_type="density-based"), "general.solver_type"),
     (lambda d: d["general"].update(time="transient"), "general.time"),
     (lambda d: (d["general"].update(gravity=True), d["models"].update(energy=True)), "general.gravity"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="standard"), "models.viscous.model"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="realizable"), "models.viscous.model"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="rng"), "models.viscous.model"),
+    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="rng"), "models.viscous.ke_variant"),
+    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="standard", near_wall="low-re"),
+     "models.viscous.near_wall"),
     (lambda d: d["models"]["viscous"].update(kw_variant="standard"), "models.viscous.kw_variant"),
     (lambda d: d["models"]["viscous"].update(model="spalart-allmaras"), "models.viscous.model"),
     (lambda d: d["models"]["viscous"].update(model="les"), "models.viscous.model"),

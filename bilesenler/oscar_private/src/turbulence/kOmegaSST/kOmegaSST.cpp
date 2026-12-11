@@ -234,7 +234,8 @@ void KOmegaSST::correct() {
         if (cdc > 0) sp[c] += rho * cdc * V;
         else su[c] += -rho * cdc * w * V;
     }
-    S.solveTurbScalar(S.OmegaField, gam, su, sp, wallCell, wVal, S.omegaIn_, S.omegaBack_, S.res_.omega);
+    S.solveTurbScalar(S.OmegaField, gam, su, sp, wallCell, wVal, S.omegaIn_, S.omegaBack_, S.res_.omega,
+                      S.haloOmega_);
     for (auto& w : omega) w = std::max(w, kOmegaMin);
 
     // k denklemi
@@ -251,7 +252,7 @@ void KOmegaSST::correct() {
         sp[c] = rho * kBetaStar * omega[c] * V;
     }
     std::vector<char> none;
-    S.solveTurbScalar(S.KField, gam, su, sp, none, wVal, S.kIn_, S.kBack_, S.res_.k);
+    S.solveTurbScalar(S.KField, gam, su, sp, none, wVal, S.kIn_, S.kBack_, S.res_.k, S.haloK_);
     // sınırlama (bounding): negatif k -> komşu ortalaması
     for (label c = 0; c < nC; ++c)
         if (k[c] < kKMin) k[c] = kKMin;

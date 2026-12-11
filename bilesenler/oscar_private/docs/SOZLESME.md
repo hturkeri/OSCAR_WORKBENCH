@@ -49,7 +49,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `physics.flow` | bool | `true` | Momentum + basınç çözülür. |
 | `physics.energy` | bool | `false` | Enerji (sıcaklık) denklemi çözülür. |
 | `physics.heat_source` | number | `0` | Hacimsel ısı kaynağı [W/m³]. |
-| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`. Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
+| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`, `k-epsilon` (standart, Launder-Spalding), `realizable-k-epsilon` (Shih vd. 1995). Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
 
 `flow=false` ve `energy=false` birlikte HATA ("akış ve enerji kapalı"). `flow=false, energy=true` = yalnız ısı iletimi (katı).
 
@@ -69,6 +69,8 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `turbulence.intensity` | number | `0.05` | Türbülans şiddeti [-] (giriş/geri akış varsayılanı). |
 | `turbulence.length_scale` | number | `0.01` | Türbülans uzunluk ölçeği [m]. |
 | `turbulence.prt` | number | `0.85` | Türbülans Prandtl sayısı. |
+| `turbulence.wall_treatment` | string | `"standard-wall-functions"` | k-ε ailesinin duvar işlemi: `standard-wall-functions` (duvar hücresi y* 30-300; u+ `turbulence.wall_function`'dan) ya da `enhanced-wall-treatment` (iki katmanlı + Kader harmanı; y+ ~ 1 ağlarda duvara kadar çözümlü, kaba ağlarda duvar fonksiyonu gibi). Takma adlar `standard`/`swf`, `enhanced`/`ewt`. Başka değer HATA (kayıtlı adlar listelenir). k-ω SST okumaz. |
+| `turbulence.production_limiter` | bool | `true` | k-ε ailesi: G ≤ 10 ρ ε. Durgunluk noktası / keskin köşede k birikimini önler; denge akışlarında etkisiz. |
 | `turbulence.model_params` | nesne | yok | Kullanıcının eklediği türbülans modelinin serbest parametreleri (`cs.turb.params.num("ad", varsayılan)`); nesne değilse HATA. Yerleşik modeller okumaz. |
 | `turbulence.wall_distance` | string | `"exact"` | İP-8b4. Duvar uzaklığı (F1/F2 harmanları): `exact` = her hücre merkezinden EN YAKIN DUVAR YÜZÜ MERKEZİNE kesin uzaklık (tüm duvar yüzü merkezleri her rank'ta, k-d ağacı; eşitlikte (d², global yüz no) toplam sırası -> rank sayısından, ayrıştırmadan ve arka uçtan bağımsız, bit aynı); `meshwave` = eski en yakın duvar yüzü yayılımı (Gauss–Seidel taramaları; seride İP-8b4 öncesiyle bit aynı, ancak yaklaşık ve sıraya bağlı: çatal ağında kesin değerden %13'e varan sapma ve P'ye bağlı sonuç). Her ikisinde duvara bitişik hücrede yüze dik geometrik uzaklıkla min alınır. Kutu kanal vakalarında ikisi bit aynıdır. Başka değer HATA ("turbulence.wall_distance: exact \| meshwave"). |
 
@@ -125,6 +127,7 @@ Sınır anahtarları (tümü isteğe bağlı):
 | `k_bc_params`, `omega_bc_params` | object | yok | `k_bc` / `omega_bc` ile | Kullanıcı modelinin serbest parametreleri. |
 | `turbulent_intensity` (takma `turb_intensity_frac`) | number | `-1` | giriş/geri akış | Şiddet [-]; `<0`: `turbulence.intensity` kullanılır. |
 | `turb_intensity` | number | – | giriş/geri akış | Şiddet **yüzde** olarak; varsa `/100` ile yukarıdakini ezer. |
+| `epsilon_bc` (+ `epsilon_bc_params`) | string (+ nesne) | tipten | hepsi | k-ε ailesinde ε sınır koşulu adı (`k_bc` ile aynı adlar ve varsayılanlar). ε giriş / geri akış değeri k ve ω'nın giriş değerlerinden ε = C_μ k ω (uzunluk ölçeğinden C_μ^¾ k^{3/2}/L, viskozite oranından C_μ ρ k²/(μ r)). |
 | `length_scale` | number | `-1` | giriş/geri akış | m; `<=0`: `turbulence.length_scale`. |
 | `hydraulic_diameter` | number | – | giriş/geri akış | `length_scale` verilmemişse `0.07 * Dh` kullanılır. |
 | `viscosity_ratio` | number > 0 | – | giriş/geri akış | İP-F2. Türbülans viskozite oranı r = ν_t/ν: **ω = k / (ν · max(r, 1e-6))**, ν = `fluid.mu/fluid.rho` (FoamStudio casewriter `turbulence_values` ile aynı). k yine şiddetten: girişte k = 1.5 (|U_yüz| I)², geri akışta mevcut kural. Verilirse `length_scale`/`hydraulic_diameter` ω için kullanılmaz (ikisi birden verilirse UYARI). ≤0 / sonlu değil -> HATA. |

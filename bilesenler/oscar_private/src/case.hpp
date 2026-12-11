@@ -49,6 +49,8 @@ struct BoundarySpec {
     // k ve ω sınır koşulu modellerinin kayıtlı adları (boundaries.<ad>.k_bc / omega_bc) ve parametreleri
     std::string kBc, omegaBc;
     Json kBcParams, omegaBcParams;
+    std::string epsilonBc;   // ε sınır koşulu adı (k-ε ailesi; boşsa tipten)
+    Json epsilonBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır
@@ -69,6 +71,11 @@ struct Turbulence {
     bool wallStrainCorrection = true;           // duvar hücresinde S'e log-yasası duvar-normal türevi
     std::string wallFunction = "spalding";      // spalding | standard (iki katmanlı: y+_lam altı laminer)
     std::string omegaWall = "wall-function";    // wall-function | menter (duvara kadar çözümlü: yüzde 60ν/(β1 y²))
+    // k-ε ailesinin duvar işlemi (turbulence/wallTreatments/): standard-wall-functions | enhanced-wall-treatment
+    std::string wallTreatment = "standard-wall-functions";
+    // k-ε ailesi üretim sınırlayıcısı G <= 10 ρ ε (Menter 1994): durgunluk noktası ve keskin köşelerde k birikimini
+    // önler; denge akışlarında (G ~ ε) etkisizdir
+    bool productionLimiter = true;
     std::string wallDistance = "exact";         // İP-8b4: exact (kesin, P'den bağımsız) | meshwave (eski yayılım)
     bool on() const { return model != "laminar"; }
 };

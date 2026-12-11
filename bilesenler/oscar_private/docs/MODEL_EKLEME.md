@@ -100,7 +100,11 @@ değişmeden çalışır.
 
 ## Türbülans modeli
 
-Arayüz: `src/turbulence/TurbulenceModel.hpp`. Yerleşik örnek: `src/turbulence/kOmegaSST/kOmegaSST.cpp`. Şablon:
+Arayüz: `src/turbulence/TurbulenceModel.hpp`. Yerleşik modeller: `k-omega-sst` (`kOmegaSST/`), `k-epsilon` ve
+`realizable-k-epsilon` (`kEpsilon/`; ortak gövde `KEpsilonBase`, yeni bir k-ε türevi için yalnız `epsilonSource` ve
+`cmu` yazılır). ε tabanlı modellerin duvar işlemi ayrıca adla seçilir (`turbulence.wall_treatment`:
+`standard-wall-functions`, `enhanced-wall-treatment`; arayüz `src/turbulence/wallTreatments/WallTreatment.hpp`, yeni bir
+duvar işlemi `OSCAR_REGISTER_MODEL(WallTreatment, ...)` ile eklenir). Şablon:
 `docs/sablon/sablonTurbulansModeli.cpp` (Prandtl karışım uzunluğu, ~90 satır).
 
 1. Şablonu `src/turbulence/benimModelim/benimModelim.cpp` olarak kopyalayın; sınıf adını, `typeName()`'i ve

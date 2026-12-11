@@ -23,6 +23,10 @@ std::string omegaBcName(const BoundarySpec& spec, bool omegaWallResolved) {
     return spec.omegaBc.empty() ? defaultName(spec, omegaWallResolved) : spec.omegaBc;
 }
 
+std::string epsilonBcName(const BoundarySpec& spec) {
+    return spec.epsilonBc.empty() ? defaultName(spec, false) : spec.epsilonBc;
+}
+
 std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeKBcs(const Mesh& mesh, const std::vector<BoundarySpec>& specs,
                                                                  int nPatches) {
     return makeBoundaryConditions<scalar>(mesh, specs, nPatches, kBcName, "k_bc");
@@ -33,6 +37,12 @@ std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeOmegaBcs(const Mesh&
                                                                      int nPatches, bool omegaWallResolved) {
     return makeBoundaryConditions<scalar>(
         mesh, specs, nPatches, [&](const BoundarySpec& s) { return omegaBcName(s, omegaWallResolved); }, "omega_bc");
+}
+
+std::vector<std::unique_ptr<BoundaryCondition<scalar>>> makeEpsilonBcs(const Mesh& mesh,
+                                                                       const std::vector<BoundarySpec>& specs,
+                                                                       int nPatches) {
+    return makeBoundaryConditions<scalar>(mesh, specs, nPatches, epsilonBcName, "epsilon_bc");
 }
 
 }  // namespace oscar

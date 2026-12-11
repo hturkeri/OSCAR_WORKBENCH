@@ -84,6 +84,8 @@ def legacy_case_to_model(case: dict, patches=(), hints: dict | None = None) -> t
     turb = str(ph.get("turbulence") or "laminar")      # eski varsayılan: laminer
     if turb in ("k-omega-sst", "kOmegaSST", "sst", "k-omega"):
         viscous = {"model": "k-omega", "kw_variant": "sst"}
+    elif turb in ("k-epsilon", "realizable-k-epsilon"):
+        viscous = {"model": "k-epsilon", "ke_variant": "realizable" if turb.startswith("realizable") else "standard"}
     else:
         if turb != "laminar":
             notes.append(f"physics.turbulence '{turb}' tanınmadı; laminer alındı")
@@ -92,7 +94,9 @@ def legacy_case_to_model(case: dict, patches=(), hints: dict | None = None) -> t
     if _num(tb.get("prt")) is not None:
         viscous["prt"] = _num(tb["prt"])
     wf = tb.get("wall_function")
-    if tb.get("omega_wall") == "menter":
+    if viscous["model"] == "k-epsilon" and tb.get("wall_treatment") == "enhanced-wall-treatment":
+        viscous["near_wall"] = "enhanced"
+    elif tb.get("omega_wall") == "menter":
         viscous["near_wall"] = "low-re"
     elif wf in ("standard", "spalding"):
         viscous["near_wall"] = wf

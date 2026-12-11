@@ -75,11 +75,36 @@ PARCHECK noktaları. Modeller çözücüye `S.` üzerinden erişir (`solver.hpp`
 (kullanıcı modelinin parametreleri). Şablon: `docs/sablon/sablonTurbulansModeli.cpp` (Prandtl karışım uzunluğu);
 `tests/model_ekleme_testi.sh` onu kopyalayıp derler, seri ve `--np 2` koşar.
 
+## Adım 6 — k-ε ailesi ve duvar işlemleri
+
+Aynı `TurbulenceModel` arayüzüyle iki yeni kayıtlı model ve adla seçilen duvar işlemleri (yayımlanmış denklemlerden
+yazıldı; OpenFOAM / Fluent kaynağı kullanılmadı):
+
+| Kayıt adı | Dosya | Kaynak |
+|---|---|---|
+| `k-epsilon` | `turbulence/kEpsilon/kEpsilon.cpp` | Launder & Spalding (1974) |
+| `realizable-k-epsilon` | `turbulence/kEpsilon/realizableKEpsilon.cpp` | Shih, Liou, Shabbir, Yang & Zhu (1995) |
+| `standard-wall-functions` (duvar işlemi) | `turbulence/wallTreatments/standardWallFunctions.cpp` | Launder & Spalding (1974) |
+| `enhanced-wall-treatment` (duvar işlemi) | `turbulence/wallTreatments/enhancedWallTreatment.cpp` | Wolfshtein (1969), Chen & Patel (1988), Jongen (1998), Kader (1981) |
+
+Ortak gövde `KEpsilonBase` (k ve ε denklemleri, ε'nin kendi `CellField`'i ve `epsilon_bc` sınır koşulları, üretim
+sınırlayıcısı); türetilen sınıf yalnız ε kaynağını ve C_μ'yü verir. Duvar işlemi arayüzü `WallTreatment`: duvar yasası
+u+(y*), duvar hücresi üretim çarpanı, ε'nin cebirsel verildiği hücreler, iki katmanlı ν_t harmanı ve ısıl duvar
+fonksiyonu. Vaka anahtarları: `physics.turbulence` = `k-epsilon` | `realizable-k-epsilon`, `turbulence.wall_treatment`,
+`turbulence.production_limiter`, sınırda `epsilon_bc`. FoamStudio çeviricisi (MiHAD CFD → OSCAR Private) standart /
+realizable k-ε ve near_wall = enhanced'i artık çevirir.
+
+Altyapı değişiklikleri (k-ω SST bit düzeyinde aynı): `solveTurbScalar` alanın halosunu parametre alır (ε için),
+`TurbulenceModel::wallHeatConductivity` (ısıl duvar fonksiyonu modelden), model nesnesi duvar uzaklığından sonra kurulur.
+
+Doğrulama: `python3 -B tests/dogrulama_ke.py <cozucu>` (regresyona girmez, ~20 dk): kanal (Dean Cf), düz levha (White
+Cf), geri basamak (Driver & Seegmiller x_r/H = 6.26) ve düşük giriş türbülanslı sağlamlık vakası.
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,
   hız ölçümüyle ayrı PR'da yapılacak. Skaler alanlar ve adresleme dizileri zaten düz dizidir.
 * **Dosya taşımaları** (`mesh.cpp` → `mesh/`, `linsolve/amg` → `linearAlgebra/`, `turbulence.cpp` → `turbulence/`):
   derleme betikleri artık `src/` ağacını özyinelemeli tarar ve `-I src` verir; taşımalar ayrı, davranışsız PR'larda.
-* Sıradaki adımlar: standart k-ε, realizable k-ε ve enhanced wall treatment aynı arayüzle kayıtlı modeller olarak
-  (doğrulama vakaları: kanal, düz levha, geri basamak), ardından Vec3 alanlarının SoA'ya geçişi.
+* Sıradaki adım: Vec3 alanlarının SoA'ya geçişi (hız ölçümüyle). k-ε için `epsilon_value` giriş anahtarı ve ε'nin
+  ayrı çıktı alanı (şimdilik çıktıda ω = ε/(C_μ k)) sonraya kaldı.

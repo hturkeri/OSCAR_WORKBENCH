@@ -8,6 +8,7 @@
 
 #include "amg.hpp"   // İP-8a2: Gamg::setProcessDefaults
 #include "turbulence/TurbulenceModel.hpp"   // kayıtlı model adları
+#include "turbulence/wallTreatments/WallTreatment.hpp"
 
 namespace oscar {
 
@@ -84,7 +85,7 @@ const std::initializer_list<const char*> kBoundaryKeys = {
     "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter",
     "viscosity_ratio", "k_value", "omega_value", "temperature_bc", "temperature_bc_params", "velocity_bc",
     "velocity_bc_params", "pressure_bc", "pressure_bc_params", "k_bc", "k_bc_params",
-    "omega_bc", "omega_bc_params"};
+    "omega_bc", "omega_bc_params", "epsilon_bc", "epsilon_bc_params"};
 
 BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     BoundarySpec b;
@@ -130,6 +131,7 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     b.pressureBc = j.str("pressure_bc", "");
     b.kBc = j.str("k_bc", "");
     b.omegaBc = j.str("omega_bc", "");
+    b.epsilonBc = j.str("epsilon_bc", "");
     auto params = [&](const char* key, Json& dst) {   // kullanıcı modelinin serbest parametre nesnesi
         if (!j.has(key)) return;
         if (!j[key].isObject()) throw Error("sınır '" + name + "': " + key + " bir JSON nesnesi ({...}) olmalı");
@@ -140,6 +142,7 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     params("pressure_bc_params", b.pressureBcParams);
     params("k_bc_params", b.kBcParams);
     params("omega_bc_params", b.omegaBcParams);
+    params("epsilon_bc_params", b.epsilonBcParams);
     std::string th = lower(j.str("thermal", ""));
     if (b.flow == FlowBc::Wall) {
         if (th.empty() || th == "adiabatic") b.thermal = ThermalBc::Adiabatic;
@@ -281,7 +284,8 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
     checkKeys(r["fluid"], "fluid", {"rho", "mu", "cp", "k"}, lw);
     checkKeys(r["turbulence"], "turbulence", {"intensity", "length_scale", "prt", "E", "kappa", "wall_strain_correction",
-                                              "wall_function", "omega_wall", "wall_distance", "model_params"}, lw);
+                                              "wall_function", "omega_wall", "wall_distance", "model_params",
+                                              "wall_treatment", "production_limiter"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
     checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
                                           "pressure_solver", "p_rel_tol", "skew_correction",
@@ -326,6 +330,15 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.turb.wallFunction = lower(tu.str("wall_function", c.turb.wallFunction));
     c.turb.omegaWall = lower(tu.str("omega_wall", c.turb.omegaWall));
     c.turb.wallDistance = lower(tu.str("wall_distance", c.turb.wallDistance));
+    c.turb.productionLimiter = tu.boolean("production_limiter", c.turb.productionLimiter);
+    c.turb.wallTreatment = lower(tu.str("wall_treatment", c.turb.wallTreatment));
+    if (c.turb.wallTreatment == "standard" || c.turb.wallTreatment == "swf") c.turb.wallTreatment = "standard-wall-functions";
+    if (c.turb.wallTreatment == "enhanced" || c.turb.wallTreatment == "ewt") c.turb.wallTreatment = "enhanced-wall-treatment";
+    if (!ModelRegistry<WallTreatment>::has(c.turb.wallTreatment)) {
+        std::string list;   // kayıtlı duvar işlemleri (turbulence/wallTreatments/)
+        for (const auto& n : ModelRegistry<WallTreatment>::names()) list += (list.empty() ? "" : " | ") + n;
+        throw Error("turbulence.wall_treatment: " + list);
+    }
     if (tu.has("model_params")) {
         if (!tu["model_params"].isObject()) throw Error("turbulence.model_params bir JSON nesnesi ({...}) olmalı");
         c.turb.params = tu["model_params"];

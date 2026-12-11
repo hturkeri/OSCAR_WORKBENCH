@@ -56,8 +56,13 @@ public:
     // doldurulmuştur (mutb = mut_P, yPlusb = 0).
     virtual void updateWallValues() = 0;
 
-    // Duvarlarda ısıl duvar fonksiyonu (Jayatilleke) kullanılsın mı? Duvara kadar çözümlü işlemde false.
+    // Duvarlarda ısıl duvar fonksiyonu kullanılsın mı? Duvara kadar çözümlü işlemde false.
     virtual bool thermalWallFunction() const { return true; }
+
+    // Isıl duvar fonksiyonu: duvar ile duvar hücresi arasındaki efektif ısıl iletkenlik k_eff [W/m/K],
+    // q_w = k_eff (T_w - T_P) / y. yStar = C_μ^¼ √k y / ν. Varsayılan: Jayatilleke T+ ile k_eff = k Pr y*/T+
+    // (ısıl alt tabakada, y* <= y+_T: akışkan k'si).
+    virtual scalar wallHeatConductivity(scalar yStar, scalar Pr) const;
 
 protected:
     Solver& S;              // modelin bağlı olduğu çözücü (alanlar ve ortak altyapı)

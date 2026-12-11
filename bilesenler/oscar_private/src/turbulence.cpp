@@ -307,7 +307,6 @@ void Solver::initTurbulence() {
     kWall_.assign(static_cast<size_t>(nB), cs_.fluid.k);
     if (par_) haloMut_.assign(static_cast<size_t>(par_->nProcFaces()), 0.0);   // laminer: mut = 0 (iletişim yok)
     if (!turbulent()) return;
-    turbModel_ = ModelRegistry<TurbulenceModel>::create(cs_.turb.model, *this);
     wfE_ = cs_.turb.E;
     wfKappa_ = cs_.turb.kappa;
     yPlusLam_ = yPlusLam(wfE_, wfKappa_);
@@ -330,6 +329,8 @@ void Solver::initTurbulence() {
         }
     }
     computeWallDistance();
+    // model nesnesi: duvar fonksiyonu sabitleri ve duvar uzaklığı hazır olduktan sonra (kurucusu bunları okuyabilir)
+    turbModel_ = ModelRegistry<TurbulenceModel>::create(cs_.turb.model, *this);
     const Turbulence& t = cs_.turb;
     auto kOf = [](scalar I, scalar Umag) { return std::max(1.5 * (I * Umag) * (I * Umag), 1e-10); };
     auto wOf = [](scalar kk, scalar L) { return std::sqrt(kk) / (turbulenceConstants::Cmu25 * std::max(L, 1e-12)); };
@@ -425,16 +426,14 @@ void Solver::updateTurbulenceBoundary() {
         if (cs_.boundaries[size_t(faceBc_[bf])].flow != FlowBc::Wall) mutb[bf] = mut[m_.owner[f]];
     }
     turbModel_->updateWallValues();   // duvar: kb, omegab, mutb, yPlusb
-    // Jayatilleke ısıl duvar fonksiyonu: q_w = k_eff (T_w - T_P)/y, k_eff = k Pr y*/T+ (y* <= y+_T: k)
+    // ısıl duvar fonksiyonu (modelden; varsayılan Jayatilleke): q_w = k_eff (T_w - T_P)/y
     if (cs_.energy && turbModel_->thermalWallFunction()) {
         const scalar Pr = cs_.fluid.mu * cs_.fluid.cp / cs_.fluid.k;
         for (label f = nI; f < nPhys_; ++f) {
             const size_t bf = size_t(f - nI);
             const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[bf])];
             if (b.flow != FlowBc::Wall || b.thermal == ThermalBc::Adiabatic) continue;
-            const scalar yp = yPlusb[bf];
-            const scalar tp = jayatillekeTplus(yp, Pr);
-            if (tp > 0 && yp > yPlusTherm_) kWall_[bf] = cs_.fluid.k * Pr * yp / tp;
+            kWall_[bf] = turbModel_->wallHeatConductivity(yPlusb[bf], Pr);
         }
     }
     // k ve ω'nın duvar dışı yüz değerleri: giriş, geri akış, simetri (duvar koşulları modelin yazdığını korur)
@@ -479,7 +478,7 @@ TransportBcContext<scalar> Solver::turbulenceBcContext(const CellField<scalar>& 
 void Solver::solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>& gamma,
                              std::vector<scalar>& su, std::vector<scalar>& sp, const std::vector<char>& fixedCell,
                              const std::vector<scalar>& fixedVal, const std::vector<scalar>& inletVal,
-                             const std::vector<scalar>& backVal, scalar& residual) {
+                             const std::vector<scalar>& backVal, scalar& residual, const std::vector<scalar>& halo) {
     const label nC = m_.nCells, nI = m_.nInternalFaces();
     std::vector<scalar>& x = field.internal();
     const std::vector<scalar>& xb = field.boundary();
@@ -495,7 +494,7 @@ void Solver::solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>
     M.symmetric = false;
     std::vector<scalar> b(su);
     std::vector<Vec3> g;
-    const char* eq = &x == &omega ? "omega" : "k";
+    const char* eq = field.name().c_str();   // PARCHECK adı
     const bool chk = iter_ <= 1 && (onParCheck || parCheckEnabled());
     std::vector<scalar> ifc;   // işlemci yüzü katsayısı A(yerel, karşı) (pf)
     if (!par_) {
@@ -551,7 +550,7 @@ void Solver::solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>
         const label nF = m_.nFaces(), nPF = par_->nProcFaces();
         const auto &cs = par_->cellFaceStart(), &ci = par_->cellFaceIdx();
         const auto& cg = par_->cellFaceSign();
-        const std::vector<scalar>& xH = &x == &omega ? haloOmega_ : haloK_;   // H11'de alındı (x o zamandan beri değişmedi)
+        const std::vector<scalar>& xH = halo;   // model H11'de aldı (x o zamandan beri değişmedi)
         std::vector<Vec3> gH;
         if (cs_.num.nonOrthCorrectors > 0) {
             gradScalar(x, xb, xH, g);   // İP-8b2 ortak gradyan (halo H11'de alındı)

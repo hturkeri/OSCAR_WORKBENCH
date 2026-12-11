@@ -21,10 +21,10 @@ UNSUPPORTED: list[tuple[str, tuple, str]] = [
     ("general.solver_type", ("density-based",), "yoğunluk tabanlı çözücü"),
     ("general.time", ("transient",), "zamana bağlı çözüm"),
     ("general.gravity", (True,), "enerji açıkken yerçekimi (kaldırma)"),
-    ("models.viscous.model", ("k-epsilon", "spalart-allmaras", "les", "inviscid", "transition", "rsm",
-                              "sas", "des"), "k-epsilon türleri, Spalart-Allmaras, LES"),
+    ("models.viscous.model", ("spalart-allmaras", "les", "inviscid", "transition", "rsm",
+                              "sas", "des"), "Spalart-Allmaras, LES"),
     ("models.viscous.kw_variant", ("standard",), "standart k-omega (yalnız SST)"),
-    ("models.viscous.near_wall", ("enhanced",), "Enhanced Wall Treatment"),
+    ("models.viscous.ke_variant", ("rng",), "RNG k-epsilon (standart ve realizable var)"),
     ("models.species", ("fgm",), "tür / FGM yanma modeli"),
     ("models.dpm.enabled", (True,), "ayrık faz (sprey / DPM)"),
     ("models.ignition.enabled", (True,), "ateşleme modeli"),
@@ -38,8 +38,8 @@ UNSUPPORTED: list[tuple[str, tuple, str]] = [
     ("init.method", ("hybrid",), "hibrit başlatma (potentialFoam - OpenFOAM aracı)"),
 ]
 
-# Desteklenenler (bilgi; F3 sözleşmesi): pressure-based steady; enerji (sabit özellik); laminer, k-omega SST;
-# near_wall standard/spalding/low-re; sabit yoğunluk/viskozite; tek bölge energy_source; duvar no-slip/moving,
+# Desteklenenler (bilgi; F3 sözleşmesi): pressure-based steady; enerji (sabit özellik); laminer, k-omega SST,
+# standart ve realizable k-epsilon; near_wall standard/spalding/low-re (SST), standard/spalding/enhanced (k-epsilon); sabit yoğunluk/viskozite; tek bölge energy_source; duvar no-slip/moving,
 # ısıl heat-flux/temperature/convection; velocity-inlet, mass-flow-inlet, pressure-outlet, symmetry, empty;
 # turb_spec length-scale/hydraulic-diameter/viscosity-ratio/values; momentum first/second-order upwind;
 # kalıntı ölçütleri; standart başlatma; yüzey/hacim/kuvvet raporları.

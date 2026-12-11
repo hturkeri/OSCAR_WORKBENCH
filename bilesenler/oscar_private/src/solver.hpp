@@ -143,10 +143,13 @@ public:
     TransportBcContext<scalar> turbulenceBcContext(const CellField<scalar>& field, const std::vector<scalar>* gamma,
                                                    const std::vector<scalar>& inletVal,
                                                    const std::vector<scalar>& backVal) const;
+    // Skaler türbülans denklemi (k, ω, ε, ...): taşınım + yayınım (gamma) + kaynak (su açık, sp örtük batak), sabit hücreler
+    // (fixedCell/fixedVal), giriş / geri akış değerleri, gevşetme. halo: alanın işlemci yüzü değerleri (paralelde çağrıdan
+    // ÖNCE güncel olmalı; seride kullanılmaz).
     void solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>& gamma,
                          std::vector<scalar>& su, std::vector<scalar>& sp, const std::vector<char>& fixedCell,
                          const std::vector<scalar>& fixedVal, const std::vector<scalar>& inletVal,
-                         const std::vector<scalar>& backVal, scalar& residual);
+                         const std::vector<scalar>& backVal, scalar& residual, const std::vector<scalar>& halo);
     scalar mutFace(label f) const {
         return turbulent() ? m_.w[f] * mut[m_.owner[f]] + (1 - m_.w[f]) * mut[m_.neighbour[f]] : 0.0;
     }
