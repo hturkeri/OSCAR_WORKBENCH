@@ -18,6 +18,10 @@ public:
     TypeName("FGMThermo");
     FGMThermo(const fvMesh&,FGMCombustion&,volScalarField&);
     virtual void correct();
+    //- Abort if p leaves the single-pressure table tolerance.
+    //  Separate from correct() so solvers can keep the original call order
+    //  and check once per time step/iteration.
+    void checkPressure() const;
     virtual word thermoName() const {return "FGM_absoluteEnthalpy";}
     virtual bool incompressible() const {return false;}
     virtual bool isochoric() const {return false;}

@@ -22,7 +22,9 @@ volScalarField& p=thermo.p();
 const volScalarField& psi=thermo.psi();
 const volScalarField& T=thermo.T();
 #include "compressibleCreatePhi.H"
-pressureControl pressureControl(p,rho,pimple.dict(),false);
+// sprayFoam v2106 createFields.H: density bounds used by pEqn.H.
+const dimensionedScalar rhoMax("rhoMax",dimDensity,GREAT,pimple.dict());
+const dimensionedScalar rhoMin("rhoMin",dimDensity,Zero,pimple.dict());
 mesh.setFluxRequired(p.name());
 autoPtr<compressible::turbulenceModel> turbulence(compressible::turbulenceModel::New(rho,U,phi,thermo));
 #include "createDpdt.H"

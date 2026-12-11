@@ -2,5 +2,5 @@ FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
 application chtMultiRegionSimpleSprayFGMFoam; startFrom startTime; startTime 0;
 stopAt endTime; endTime 100; deltaT 1; writeControl timeStep; writeInterval 100;
 purgeWrite 0; writeFormat ascii; writePrecision 14; runTimeModifiable false;
-adjustTimeStep no; maxCo 1; maxDi 10; nCouplingCorrectors 12;
+adjustTimeStep no; maxCo 1; maxDi 10;
 libs ("libfgmThermalCoupling.so");

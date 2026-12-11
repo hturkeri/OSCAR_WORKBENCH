@@ -7,15 +7,20 @@
 
 Ortak bölge yönetimi `applications/chtFGM` içindedir. Mevcut tek bölgeli
 çözücüler korunmuştur. Her gaz bölgesinin kendi `Zmean`, `Zvar`, fiziksel `C`,
-mutlak `ha`, FGM tablosu, thermo ve türbülans nesneleri vardır. Basınç alanı
-`p`'dir; standart CHT case'lerindeki `p_rgh` bu FGM çözücülerinde çözülmez.
+mutlak `ha`, FGM tablosu, thermo ve türbülans nesneleri vardır. Basınç,
+OpenFOAM v2106 `chtMultiRegionFoam` / `chtMultiRegionSimpleFoam` ile aynı şekilde
+`p_rgh` üzerinden çözülür (`phig`, `gh`/`ghf`, isteğe bağlı `constant/<gaz>/hRef`);
+`p = p_rgh + rho*gh`. Her gaz bölgesinde `0/<gaz>/p_rgh` gerekir. Eski caseler
+`tools/migrate_cht_p_rgh.py CASE` ile taşınır.
 Kimyasal kaynak fiziksel C denklemindedir; mutlak entalpi denklemine ayrıca
 kimyasal Qdot eklenmez. Spray kaynakları mevcut `fgmLagrangian` üzerinden gelir.
 
 `constant/regionProperties` gaz ve katı adlarını belirler. Katılarda OpenFOAM
 `solidThermo` entalpi denklemi çözülür. Geçici sürümde katı yoğunluğunun eski
-zaman seviyesi saklanır. Geçici basınç denkleminde `ddt(rho)` ve basınç
-düzeltmesi kullanılarak FGM bileşim/sıcaklık değişimlerinin yoğunluğa etkisi korunur.
+zaman seviyesi saklanır; isteğe bağlı `betavSolid` desteklenir. Basınç-yoğunluk
+adımları, kapalı hacim kütle düzeltmesi (`pRefCell`/`pRefValue`), `rhoMin`/`rhoMax`,
+`pressureControl` (geçici) ve rho/p_rgh relaksasyonu orijinal solverlarla aynı
+sıradadır. FGM tablosu psiThermo olduğundan `correctRho` etkisizdir; rho = psi*p.
 
 ## Derleme ve çalıştırma
 
@@ -40,8 +45,16 @@ Diğer hazır caselerde de kendi klasöründen `bash Allrun` kullanılır.
 
 ```foam
 libs ("libfgmThermalCoupling.so");
-nCouplingCorrectors 12;
 ```
+
+`system/fvSolution` (üst düzey, chtMultiRegionFoam ile aynı):
+
+```foam
+PIMPLE { nOuterCorrectors 12; energyCoupling { iterations 0; } }   // geçici
+SIMPLE { energyCoupling { iterations 2; } }                        // kararlı
+```
+
+`nCouplingCorrectors` artık kullanılmaz; controlDict'te bulunursa uyarı verilir.
 
 Gaz ve katı arayüzleri karşılıklı `mappedWall` olmalıdır; `sampleRegion`,
 `samplePatch` ve `sampleMode nearestPatchFace` tanımlanır.
@@ -85,8 +98,9 @@ düzeltilir. Bu, hacimsel tablo kappa/Cp alanlarını değiştirmeden arayüzü
 ters dönüşüm toleransı nedeniyle yerel Cp limiti kullanılır.
 
 Bölge eşleşmesi ardışık iterasyonludur; monolitik matris birleştirmesi değildir.
-`nCouplingCorrectors` arttırılarak arayüz akısı yakınsatılır. Spray bulutu bir
-global SIMPLE iterasyonunda yalnız bir kez ilerletilir; ek CHT iterasyonları
+Geçici sürümde `PIMPLE nOuterCorrectors`, kararlı sürümde `energyCoupling`
+iterasyonları arttırılarak arayüz akısı yakınsatılır. Spray bulutu bir
+global SIMPLE iterasyonunda yalnız bir kez ilerletilir; energyCoupling döngüleri
 damlacık kütlesini tekrar enjekte etmez. `active false` sıfır spray kaynaklı
 benchmark sınır durumudur. Geçici sürüm `adjustTimeStep`, `maxCo`, `maxDi` ve
 `maxDeltaT` kontrollerini destekler; doğrulama caseleri sabit zaman adımı kullanır.

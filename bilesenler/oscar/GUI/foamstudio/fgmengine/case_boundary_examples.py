@@ -27,10 +27,10 @@ def boundary_examples(o,region,name,value,streams,solids):
         for patch,stream in [('inlet',streams[0]),('oxidizerInlet',streams[0]),('fuelInlet',streams[1])]:
             val=stream.get(name,value)
             if name=='U':patches[patch]=bc('fixedValue','(1 0 0)')
-            elif name in ('p','G'):patches[patch]=bc('zeroGradient')
+            elif name in ('p','p_rgh','G'):patches[patch]=bc('zeroGradient')
             elif name in ('T','nut','alphat','Ydefault.carrier'):patches[patch]=bc('calculated',val)
             else:patches[patch]=bc('fixedValue',val)
-        if name=='p':patches['outlet']=bc('fixedValue')
+        if name in ('p','p_rgh'):patches['outlet']=bc('fixedValue')
         elif name in ('T','nut','alphat','Ydefault.carrier'):patches['outlet']=bc('calculated')
         elif name=='G':patches['outlet']=bc('zeroGradient')
         else:patches['outlet']=bc('inletOutlet',extra=f'inletValue uniform {value};')

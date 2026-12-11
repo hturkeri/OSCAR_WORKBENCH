@@ -10,7 +10,6 @@
 #include "radiationModel.H"
 #include "SLGThermo.H"
 #include "pimpleControl.H"
-#include "pressureControl.H"
 #include "fvOptions.H"
 int main(int argc,char *argv[])
 {
@@ -35,7 +34,6 @@ int main(int argc,char *argv[])
         #include "setDeltaT.H"
         ++runTime;
         Info<<"Time = "<<runTime.timeName()<<nl;
-        thermo.correct();
         parcels.evolve(); // Exactly once per physical time step, outside PIMPLE.
         parcels.updateFGMSources(Zmean);
         #include "rhoEqn.H"
@@ -52,8 +50,8 @@ int main(int argc,char *argv[])
             }
             if(pimple.turbCorr())turbulence->correct();
         }
-        thermo.correct();
         rho=thermo.rho();
+        thermo.checkPressure();
         Info<<"FGM gas mass [kg]: "<<fvc::domainIntegrate(rho).value()<<nl;
         bool paused = false;
 #ifdef _WIN32

@@ -46,11 +46,13 @@ int main(int argc,char *argv[])
         ignition.apply(Zmean,Zvar,C,ha);
         if (ignition.active())
         {
+            // Prescribed ignition state changes the table inputs: refresh
+            // thermo/rho before the cloud and the flow equations see them.
             Zmean.correctBoundaryConditions(); Zvar.correctBoundaryConditions();
             C.correctBoundaryConditions(); ha.correctBoundaryConditions();
+            thermo.correct();
+            rho=thermo.rho();
         }
-        thermo.correct();
-        if (ignition.active()) rho=thermo.rho();
         parcels.evolve();
         parcels.updateFGMSources(Zmean);
         #include "UEqn.H"
@@ -58,6 +60,7 @@ int main(int argc,char *argv[])
         #include "EEqn.H"
         #include "pEqn.H"
         turbulence->correct();
+        thermo.checkPressure();
         ignition.report(reaction);
         bool paused = false;
 #ifdef _WIN32
