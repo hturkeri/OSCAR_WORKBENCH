@@ -506,12 +506,31 @@ class ActivitiesPage(TaskPage):
         self.every.valueChanged.connect(self.changed)
         self.keep.valueChanged.connect(self.changed)
         self.fmt.currentIndexChanged.connect(self.changed)
+        # Debug mode (core/debugmode.py): solver diagnostics + OSCAR_debug.md report after the run
+        dg = group("Debug")
+        self.debug = combo([("off", "Off"), ("on", "On (min/max, FPE stack trace, report)"),
+                            ("full", "Full (+ NaN fill, FGMThermo debug, snapshot ring)")])
+        dg.layout().addRow("Debug Mode", self.debug)
+        self.snap = QSpinBox()
+        self.snap.setRange(0, 10 ** 6)
+        self.snap.setSpecialValueText("off")
+        dg.layout().addRow("Full: Snapshot Every (Iterations)", self.snap)
+        self.snap_keep = QSpinBox()
+        self.snap_keep.setRange(1, 100)
+        dg.layout().addRow("Full: Snapshots Kept", self.snap_keep)
+        self.lay.addWidget(dg)
+        self.debug.currentIndexChanged.connect(self.changed)
+        self.snap.valueChanged.connect(self.changed)
+        self.snap_keep.valueChanged.connect(self.changed)
 
     def load(self):
         r = self.m.run
         self.every.setValue(r.autosave_every)
         self.keep.setValue(r.retain_files)
         set_combo(self.fmt, r.write_format)
+        set_combo(self.debug, getattr(r, "debug_level", "off"))
+        self.snap.setValue(int(getattr(r, "debug_snapshot_every", 0)))
+        self.snap_keep.setValue(int(getattr(r, "debug_snapshot_keep", 3)))
         self.every_lbl.setText("Autosave Every (Time Steps)" if self.m.transient
                                else "Autosave Every (Iterations)")
 
@@ -520,6 +539,9 @@ class ActivitiesPage(TaskPage):
         r.autosave_every = self.every.value()
         r.retain_files = self.keep.value()
         r.write_format = self.fmt.currentData()
+        r.debug_level = self.debug.currentData()
+        r.debug_snapshot_every = self.snap.value()
+        r.debug_snapshot_keep = self.snap_keep.value()
 
 
 class RunPage(TaskPage):

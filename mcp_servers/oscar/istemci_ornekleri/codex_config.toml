@@ -1,0 +1,7 @@
+[mcp_servers.oscar]
+command = '{PYTHON}'
+args = ['-I', '{SCRIPT}', '--repo', '{REPO}']
+startup_timeout_sec = 30
+tool_timeout_sec = 300
+default_tools_approval_mode = "writes"
+env_vars = ["OSCAR_MCP_STATE_DIR", "OSCAR_MCP_WORK_DIR", "OSCAR_MCP_ROOTS", "OSCAR_MCP_MAX_WAIT", "OSCAR_MCP_REPO", "OSCAR_MCP_FOAM_ROOT", "OSCAR_MCP_GUI_DIR", "OSCAR_MCP_FGM_PYTHON", "FOAMSTUDIO_FOAM_ROOT", "FOAMSTUDIO_WINE", "APPDATA"]
