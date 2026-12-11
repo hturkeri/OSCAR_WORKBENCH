@@ -146,7 +146,7 @@ class FoamRunner(QObject):
 
         proc = QProcess(self)
         env = QProcessEnvironment()
-        for k, v in self.inst.environment().items():
+        for k, v in {**self.inst.environment(), **(job.env or {})}.items():
             env.insert(k, v)
         proc.setProcessEnvironment(env)
         if self.case is not None and self.case.is_dir():
@@ -322,6 +322,7 @@ class FoamRunner(QObject):
                 args = args + ["-case", to_native_path(case)]
             program, pargs = self.inst.command(job.app, args)
             env = self.inst.environment()
+            env.update(job.env or {})               # e.g. debug mode (core/debugmode.env_for)
             argv = [program, *pargs]
             cwd = job.cwd or (str(case) if case is not None and case.is_dir() else None)
             shown = [job.app] + [a if " " not in a else f'"{a}"' for a in args]

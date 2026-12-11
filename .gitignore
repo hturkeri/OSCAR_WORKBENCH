@@ -36,8 +36,19 @@ bilesenler/mitcad/_indirme/
 calisma_mcp/
 .pm_mcp/
 
+# OSCAR (MiHAD çözücü) MCP sunucusu (mcp_servers/oscar) ve çözücü debug arşivi
+.oscar_mcp/
+.oscar_debug/
+
 # MiHAD MCP sunucusu durum klasörü (GUI oturumları, kanal, güncelleme işleri)
 .wb_mcp/
 
 # Ayrik is kayitlari (canli izleme, detjob)
 .detjob/
+
+# Kurulum exe'leri ve parçaları depoya girmez: GitHub Releases'e yüklenir (kurulum/OKUBENI.md)
+kurulum/*.exe
+*.parca[0-9]*
+/*_Kurulum_*.exe
+/*.tgz
+/*.zip

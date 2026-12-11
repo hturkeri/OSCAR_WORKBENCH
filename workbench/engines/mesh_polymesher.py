@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from workbench.core import fsutil
+from workbench.core import fsutil, hpc
 from workbench.core.registry import CellType
 
 from . import mesher_cfg as mc
@@ -51,6 +51,34 @@ def has_gui_modules() -> bool:
         return all(importlib.util.find_spec(m) is not None for m in ("PyQt5", "vtk"))
     except (ImportError, ValueError):
         return False
+
+
+_VERSION_CACHE: dict = {}
+
+
+def mesher_version(backend: str) -> str | None:
+    """`polyMesher --version` çıktısındaki sürüm ("33.6"); desteklemeyen eski exe ya da hata -> None.
+    Exe yolu + boyut + değişiklik zamanına göre önbelleğe alınır."""
+    import re
+    import subprocess
+    try:
+        stt = os.stat(backend)
+    except OSError:
+        return None
+    key = (os.path.abspath(backend), stt.st_size, int(stt.st_mtime))
+    if key in _VERSION_CACHE:
+        return _VERSION_CACHE[key]
+    ver = None
+    try:
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}      # CREATE_NO_WINDOW
+        p = subprocess.run([backend, "--version"], capture_output=True, text=True, timeout=15, **kw)
+        m = re.search(r"polyMesher v(\d+(?:\.\d+)*)", p.stdout or "")
+        if p.returncode == 0 and m:
+            ver = m.group(1)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        ver = None
+    _VERSION_CACHE[key] = ver
+    return ver
 
 
 class PolyMesherEngine(CellEngine):
@@ -384,8 +412,14 @@ class PolyMesherEngine(CellEngine):
         for k in bad:
             ctx.log(f"UYARI: parametre '{k}' cfg'ye uygulanamadı")
         lines = mc.resolve_walls(lines, wall_names)
+        mode, nproc = self.run_loc(ctx)
+        prof = hpc.load_profile(ctx.settings) if mode == "hpc" else None
+        lines, omp = self._apply_threads(lines, mode, nproc, prof)
+        ctx.log("Çalıştırma konumu: " + hpc.describe(mode, nproc, prof))
         fluent = bool(st.get("fluent", True))
         # yüzey ağı yeniden kullanımı (polyMesher parmak izini kendisi doğrular)
+        ver = mesher_version(backend)
+        ctx.log(f"polyMesher sürümü: {ver or 'bilinmiyor (exe --version desteklemiyor; v33.6 öncesi)'} ({backend})")
         reuse = self._supports_reuse(backend)
         surface_load = None
         if reuse:
@@ -415,9 +449,12 @@ class PolyMesherEngine(CellEngine):
         ctx.log(f"cfg yazıldı: {wd / 'mesh.cfg'} ({len(patches)} adlı yama, atanmamış yüz: {len(unassigned)})")
         t0 = time.monotonic()
         out_lines: list[str] = []
-        publish(ctx, phase="mesh", gui_ready=True, log=wd / "polyMesher.log", result_dir=wd / "foamCase")
-        rc = run_process([backend, f"{STAGE}/mesh.cfg"], cwd=wd, env=self._env(ctx), log=ctx.log, cancel=ctx.cancel,
-                         capture=out_lines, log_file=wd / "polyMesher.log")
+        if mode == "hpc":
+            rc = self._run_hpc(ctx, prof, wd, nproc, surface_load, out_lines)
+        else:
+            publish(ctx, phase="mesh", gui_ready=True, log=wd / "polyMesher.log", result_dir=wd / "foamCase")
+            rc = run_process([backend, f"{STAGE}/mesh.cfg"], cwd=wd, env=self._env(ctx, omp), log=ctx.log,
+                             cancel=ctx.cancel, capture=out_lines, log_file=wd / "polyMesher.log")
         check_cancel(ctx)
         parsed = mc.parse_mesher_log(out_lines)
         verdict = parsed["verdict"]
@@ -455,10 +492,16 @@ class PolyMesherEngine(CellEngine):
             metrics["tet_quality_min"] = float(parsed["tetq"][0]["min"])
         outputs = {"foam_case": str(wd / "foamCase"), "fluent_msh": fluent_path, "patches": plist, "cells": cells,
                    "step": str(step), "surface_file": surf_path, "metrics": metrics, "cfg": str(wd / "mesh.cfg"),
+                   "verdict": verdict, "mesher_version": ver,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t, _ in patches]}
         msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s)"
         if verdict == "valid_limits_exceeded":
             msg += f"; kalite sınırları aşıldı: {parsed['result']}"
+        if any("using layerMethod legacy" in l for l in out_lines):
+            outputs["bl_legacy_fallback"] = True
+            ctx.log("UYARI: periyodik yamalar nedeniyle sınır tabakası eski yöntemle (poly ağından SONRA) eklendi; "
+                    "BL-çekirdek geçişi BL-önce yönteminden daha zayıf olabilir.")
+            msg += "; BL eski yöntemle (periyodik)"
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
 
     def _supports_reuse(self, backend: str) -> bool:
@@ -468,10 +511,53 @@ class PolyMesherEngine(CellEngine):
         except OSError:
             return False
 
-    def _env(self, ctx) -> dict:
+    def _env(self, ctx, omp_threads: int | None = None) -> dict:
         env = dict(os.environ)
         env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")
+        if omp_threads:
+            env["OMP_NUM_THREADS"] = str(int(omp_threads))
         return env
+
+    # ------------------------------------------------------------------ çalıştırma konumu
+    def run_loc(self, ctx) -> tuple[str, int]:
+        """("serial" | "parallel" | "hpc", N). Ayar yoksa eski davranış: paralel, şablondaki `threads` (0 = tümü)."""
+        return hpc.run_location(ctx.cell.settings, None, default_mode="parallel", default_n=0)
+
+    @staticmethod
+    def _apply_threads(lines: list[str], mode: str, n: int, prof=None) -> tuple[list[str], int | None]:
+        """cfg `threads` satırı ve OMP_NUM_THREADS. Seri: 1; paralel: N (0 = şablon / tüm çekirdekler);
+        HPC: N iş parçacığı ya da (PM_MPI derlemesinde) N MPI süreci x 1 iş parçacığı."""
+        if mode == "serial":
+            return mc.set_key(lines, "threads", 1), 1
+        if mode == "hpc":
+            t = 1 if (prof is not None and prof.mesher_mpi) else max(1, n)
+            return mc.set_key(lines, "threads", t), t
+        if n > 0:
+            return mc.set_key(lines, "threads", n), n
+        return lines, None
+
+    def _run_hpc(self, ctx, prof, wd: Path, n: int, surface_load, out_lines: list) -> int:
+        """geometry.step + sahne cfg'sini kümeye yükle, polyMesher'ı (Linux derlemesi) çalıştır, ağı indir."""
+        from . import remote
+        exe = (prof.polymesher or "polyMesher").strip()
+        cmd = f"{exe} {STAGE}/mesh.cfg"
+        if prof.mesher_mpi and n > 1:
+            cmd = remote.mpi_launch(prof, n, cmd)
+        body = [f'echo "[WB] polyMesher ({"MPI " + str(n) + " süreç" if prof.mesher_mpi and n > 1 else str(n) + " iş parçacığı"})"',
+                f"{cmd} 2>&1 | tee polyMesher.log"]
+        upload = ["geometry.step", STAGE] + ([surface_load] if surface_load else [])
+
+        def sink(line: str) -> None:
+            if not line.startswith("[WB]"):
+                out_lines.append(line)
+            ctx.log(line)
+        rc = remote.run_on_hpc(
+            ctx, kind="ag", local_dir=wd, upload=upload, body="\n".join(body), nprocs=max(1, n), sink=sink,
+            mpi=bool(prof.mesher_mpi), omp_threads=1 if prof.mesher_mpi else max(1, n),
+            download=[f"{STAGE}/foamCase", f"{STAGE}/mesh.msh", f"{STAGE}/{SURF}", "polyMesher.log"],
+            download_on_failure=("polyMesher.log", remote.RUN_LOG, remote.RUN_SCRIPT, remote.SCHED_OUT))
+        check_cancel(ctx)
+        return rc
 
     @staticmethod
     def _commit(src: Path, dst: Path) -> None:
@@ -850,7 +936,7 @@ class PolyMesherEngine(CellEngine):
                    "metrics": metrics, "cfg": str(cfg) if cfg.is_file() else None,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t in hints.items()
                                         if n != mc.DEFAULT_PATCH],
-                   "source": "polymesher_gui"}
+                   "source": "polymesher_gui", "verdict": parsed.get("verdict")}
         if record.get("cfg", {}).get("sha256"):
             outputs["cfg_sha256"] = record["cfg"]["sha256"]
         # sonuç kimliği yoldan bağımsız (proje taşınınca aynı ağ yeniden "yeni sonuç" sayılmasın)

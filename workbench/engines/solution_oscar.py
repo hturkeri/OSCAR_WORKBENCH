@@ -15,6 +15,7 @@ import shutil
 import threading
 from pathlib import Path
 
+from workbench.core import hpc
 from workbench.core.registry import CellType
 
 from .base import (tool_setting, launch_gui, publish, CellEngine, EngineCancelled, EngineContext, EngineError, EngineResult,
@@ -26,6 +27,11 @@ from .oscar_common import foamstudio_command, foamstudio_env, gui_dir, app_cmd, 
 STOP_FILE = "foamstudio.stop"     # = foamstudio casewriter.STOP_FILE (foamstudioStop abort fonksiyon objesi)
 STOP_GRACE_S = 120.0              # nazik durdurmada çözücünün yazıp çıkması için azami bekleme (hücre ayarı stop_grace_s)
 POST_LIMIT_S = 120.0              # nazik durdurmadan sonra reconstructPar için azami süre
+
+# fgmEWT'li durağan vakada yakınsama sonrası ortalama (designLoop specs/ornek_swirler.json: average_iterations 300).
+# fgmEWT ile epsilon residualControl'dan çıkarıldığı için ölçüt artık sağlanabiliyor; ortalamasız durmak swirl_chamber'ı
+# 2400 iterasyonluk çözüme göre ~-0.20 % kaydırıyordu (sınır 0.1 %).
+EWT_AVERAGE_DEFAULT = 300
 
 _SKIP = re.compile(r"^(processor\d+|postProcessing|log\..*|foamstudio_residuals\.json|foamstudio\.stop)$")
 
@@ -158,10 +164,15 @@ class OscarSolutionEngine(CellEngine):
 
     def validate(self, ctx) -> list[str]:
         msgs = []
+        mode, _n = self.run_loc(ctx)
+        if mode == "hpc":
+            msgs += hpc.load_profile(ctx.settings).validate()
         try:
             fs = load_foamstudio(ctx.settings)
         except EngineError as exc:
             return [str(exc)]
+        if mode == "hpc":
+            return msgs                     # çözücü kümede çalışır; yerel OpenFOAM yalnız mapFields için (isteğe bağlı)
         inst = find_installation(ctx.settings, fs)
         if inst is None:
             msgs.append("OpenFOAM çalışma zamanı bulunamadı (Seçenekler > MiHAD CFD çözücü klasörü).")
@@ -169,9 +180,13 @@ class OscarSolutionEngine(CellEngine):
             msgs.append("Çok çekirdekli çalıştırma MS-MPI'li MiHAD CFD kurulumu gerektirir.")
         return msgs
 
+    def run_loc(self, ctx) -> tuple[str, int]:
+        """Çalıştırma konumu: ("serial" | "parallel" | "hpc", işlemci sayısı >= 1)."""
+        mode, n = hpc.run_location(ctx.cell.settings, ctx.params, default_mode="serial", default_n=1)
+        return mode, max(1, n)
+
     def nprocs(self, ctx) -> int:
-        v = (ctx.params or {}).get("nprocs", (ctx.cell.settings or {}).get("nprocs", 1))
-        return max(1, int(round(num(v, 1))))
+        return self.run_loc(ctx)[1]
 
     def available_parameters(self, ctx) -> list[dict]:
         st = ctx.cell.settings or {}
@@ -179,6 +194,8 @@ class OscarSolutionEngine(CellEngine):
         out = [{"key": "iterations", "name": "İterasyon sayısı (üst sınır)", "value": st.get("iterations", 200),
                 "unit": "", "direction": "input"},
                {"key": "nprocs", "name": "İşlemci sayısı", "value": st.get("nprocs", 1), "unit": "", "direction": "input"},
+               {"key": "average_iterations", "name": "Yakınsama sonrası ortalama (iterasyon)",
+                "value": st.get("average_iterations", EWT_AVERAGE_DEFAULT), "unit": "", "direction": "input"},
                {"key": "iterations_done", "name": "Yapılan iterasyon", "value": m.get("iterations_done", 0), "unit": "",
                 "direction": "output"},
                {"key": "converged", "name": "Yakınsadı (1/0)", "value": m.get("converged", 0), "unit": "",
@@ -248,8 +265,13 @@ class OscarSolutionEngine(CellEngine):
     @guarded
     def update(self, ctx) -> EngineResult:
         fs = load_foamstudio(ctx.settings)
-        inst = require_installation(ctx.settings, fs)
+        mode, nprocs = self.run_loc(ctx)
+        on_hpc = mode == "hpc"
+        prof = hpc.load_profile(ctx.settings) if on_hpc else None
+        # HPC: yerel OpenFOAM gerekmez (varsa önceki çözümden eşleme için kullanılır)
+        inst = find_installation(ctx.settings, fs) if on_hpc else require_installation(ctx.settings, fs)
         st = ctx.cell.settings or {}
+        ctx.log("Çalıştırma konumu: " + hpc.describe(mode, nprocs, prof))
         setup_cell, setup_case = upstream_output(ctx, "case_dir", types=(CellType.SETUP,))
         if not setup_case or not Path(setup_case).is_dir():
             raise EngineError("Üst hücrede kurulmuş vaka yok (önce Kurulum hücresini güncelleyin).")
@@ -269,12 +291,11 @@ class OscarSolutionEngine(CellEngine):
         publish(ctx, phase="prepare", gui_ready=True, case_dir=case)
         # modeli çözüm ayarlarıyla yeniden yaz (iterasyon, çekirdek sayısı -> controlDict, decomposeParDict)
         model = fs.model.CaseModel.load(case)
-        nprocs = self.nprocs(ctx)
         iters = (ctx.params or {}).get("iterations", st.get("iterations"))
         if iters is not None:
             model.run.iterations = int(round(float(iters)))
         model.run.cores = nprocs
-        pick = getattr(inst, "decomposition_method", None)      # Linux: scotch yoksa hierarchical
+        pick = None if on_hpc else getattr(inst, "decomposition_method", None)   # Linux: scotch yoksa hierarchical
         if nprocs > 1 and pick is not None:
             m0 = getattr(model.run, "decomposition_method", "scotch")
             m1 = pick(m0)
@@ -282,24 +303,32 @@ class OscarSolutionEngine(CellEngine):
                 ctx.log(f"NOT: '{m0}' ayrıştırma yöntemi bu OpenFOAM'da yok; '{m1}' kullanılıyor.")
                 model.run.decomposition_method = m1
         info = fs.polymesh.read_mesh_info(case)
-        w = fs.casewriter.CaseWriter(model, case, mesh=info, version=inst.version, windows=inst.windows_binaries)
+        if on_hpc:          # küme: Linux OpenFOAM (lib*.so), profildeki sürüm
+            w = fs.casewriter.CaseWriter(model, case, mesh=info, version=prof.foam_version or "v2106", windows=False)
+        else:
+            w = fs.casewriter.CaseWriter(model, case, mesh=info, version=inst.version, windows=inst.windows_binaries)
         if solver and solver != w.solver:   # Kurulum çıktısı eski kalmış olabilir (model FoamStudio'da değişti)
             ctx.log(f"NOT: vaka modeli {w.solver} gerektiriyor (Kurulum hücresi {solver} demişti); {w.solver} kullanılıyor.")
         solver = w.solver or solver
+        flags = [] if on_hpc else list(getattr(inst, "solver_flags", []) or [])
+        self._set_average(ctx, model, w, flags)
         w.write_system()
         fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
-        if not inst.has_app(solver):
-            raise EngineError(f"Çözücü bulunamadı: {inst.exe(solver)}")
-        if nprocs > 1 and not inst.parallel_available:
-            raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
-        env = inst.environment()
-        self._map_previous(ctx, fs, inst, case, env)
+        if not on_hpc:
+            if not inst.has_app(solver):
+                raise EngineError(f"Çözücü bulunamadı: {inst.exe(solver)}")
+            if nprocs > 1 and not inst.parallel_available:
+                raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
+        env = inst.environment() if inst is not None else None
+        if inst is not None:
+            self._map_previous(ctx, fs, inst, case, env)
+        elif upstream_output(ctx, "case_dir", types=(CellType.SOLUTION,))[0] is not None:
+            ctx.log("NOT: yerel OpenFOAM yok; önceki çözümden başlatma (mapFields) atlandı.")
         check_cancel(ctx)
         slog = SolutionLog(fs, ctx.log, every=int(st.get("log_every", 10)), transient=not w.steady)
         logfile = case / f"log.{solver}"
         cn = native(case)
-        flags = list(getattr(inst, "solver_flags", []) or [])
         if flags:       # writeFinal fonksiyon objesi kapalı: son iterasyonda yazılması için writeInterval = üst sınır
             cd = case / "system" / "controlDict"
             txt = cd.read_text(encoding="utf-8", errors="replace")
@@ -310,7 +339,9 @@ class OscarSolutionEngine(CellEngine):
             (case / STOP_FILE).unlink(missing_ok=True)       # eski durdurma işareti yeni koşuyu durdurmasın
         except OSError:
             pass
-        if nprocs == 1:
+        if on_hpc:
+            rc = self._run_hpc(ctx, prof, w, solver, nprocs, case, slog)
+        elif nprocs == 1:
             publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
             with _GracefulStop(ctx, case, grace) as gs:
                 rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
@@ -321,6 +352,13 @@ class OscarSolutionEngine(CellEngine):
             from .foam_fallback import write_surface_reports
             write_surface_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log)
         slog.close()
+        averaged = False
+        if not flags and rc == 0 and not slog.fatal and w.average_iterations() and slog.converged_at is not None:
+            from .foam_fallback import write_mean_reports
+            try:
+                averaged = bool(write_mean_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log))
+            except Exception as exc:  # noqa: BLE001  - anlık rapor değerleriyle devam
+                ctx.log(f"UYARI: ortalama alanlardan rapor hesaplanamadı ({exc}); anlık değerler kullanılıyor.")
         check_cancel(ctx)
         if slog.fatal:
             raise EngineError("Çözücü ölümcül hata verdi: " + " ".join(
@@ -334,10 +372,65 @@ class OscarSolutionEngine(CellEngine):
             for label, v in slog.last.residuals.items():
                 metrics["res_" + sanitize_key(label)] = float(v)
         outputs = {"case_dir": str(case), "log": str(logfile), "latest_time": t, "converged": converged,
+                   "averaged_reports": averaged,
                    "solver": solver, "model": str(case / fs.model.PROJECT_FILE), "metrics": metrics}
         msg = (f"{solver}: {int(metrics['iterations_done'])} iterasyon, "
                + ("yakınsadı" if converged else "yakınsama ölçütü sağlanmadı"))
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    def _set_average(self, ctx, model, w, flags: list) -> None:
+        """Yakınsama sonrası ortalama: hücre ayarı/parametresi varsa o; yoksa fgmEWT'li durağan vakada (FoamStudio'da 0
+        bırakılmışsa) EWT_AVERAGE_DEFAULT. Diğer vakalarda FoamStudio modelindeki değer korunur."""
+        res = model.residuals
+        v = (ctx.params or {}).get("average_iterations", (ctx.cell.settings or {}).get("average_iterations"))
+        if v not in (None, ""):
+            res.average_iterations = max(0, int(round(num(v, 0))))
+        elif w.steady and w.ewt and not int(getattr(res, "average_iterations", 0) or 0):
+            res.average_iterations = EWT_AVERAGE_DEFAULT
+            ctx.log(f"NOT: fgmEWT'li durağan vaka: yakınsama ölçütü sağlanınca {EWT_AVERAGE_DEFAULT} iterasyon daha "
+                    "çözülüp ortalama alınacak (Çözüm hücresi > Yakınsama sonrası ortalama).")
+        if w.steady and w.ewt and w.residual_control() and not w.average_iterations():
+            ctx.log("UYARI: fgmEWT ile epsilon yakınsama ölçütünde değil; ortalama kapalıyken çözüm ölçüt sağlanır "
+                    "sağlanmaz ortalamasız durur (metriklerde ~0.2 % sapma görülebilir).")
+        if flags and w.average_iterations():
+            ctx.log("UYARI: bu OpenFOAM kurulumunda fonksiyon objeleri kapalı; yakınsama sonrası ortalama ve erken "
+                    "durdurma çalışmaz, çözüm iterasyon üst sınırına kadar sürer.")
+
+    def _run_hpc(self, ctx, prof, w, solver: str, n: int, case: Path, slog) -> int:
+        """Vakayı kümeye yükle, (paralelde decomposePar + mpirun + reconstructPar) çöz, sonuçları indir."""
+        from . import remote
+        log_name = f"log.{solver}"
+        body = []
+        if n > 1:
+            body += ['echo "[WB] decomposePar"',
+                     'decomposePar -force > log.decomposePar 2>&1 || { echo "[WB] HATA: decomposePar başarısız"; exit 11; }']
+            renum = getattr(w, "renumber_after_decompose", None)
+            if renum is not None and renum():
+                cmd = remote.mpi_launch(prof, n, "renumberMesh -parallel -overwrite -latestTime "
+                                                 "-dict system/renumberMeshDict")
+                body += ['echo "[WB] renumberMesh"',
+                         f'{cmd} > log.renumberMesh 2>&1 || {{ echo "[WB] HATA: renumberMesh başarısız"; exit 12; }}']
+            body += [f'echo "[WB] {solver} ({n} süreç)"',
+                     f"{remote.mpi_launch(prof, n, solver + ' -parallel')} 2>&1 | tee {log_name}",
+                     "rc=$?; [ $rc -eq 0 ] || exit $rc",
+                     'echo "[WB] reconstructPar"',
+                     'reconstructPar -latestTime > log.reconstructPar 2>&1 || '
+                     '{ echo "[WB] HATA: reconstructPar başarısız"; exit 13; }']
+        else:
+            body += [f'echo "[WB] {solver} (seri)"', f"{solver} 2>&1 | tee {log_name}"]
+
+        def sink(line: str) -> None:
+            if line.startswith("[WB]"):
+                ctx.log(line)
+            else:
+                slog.feed(line)
+        upload = sorted(p.name for p in case.iterdir())
+        return remote.run_on_hpc(
+            ctx, kind="cozum", local_dir=case, upload=upload, body="\n".join(body), download=["."], nprocs=n,
+            sink=sink, mpi=True,
+            exclude_download=("processor[0-9]*", "wb_in.tgz", "wb_out.tgz", "./constant"),
+            download_on_failure=(log_name, "log.decomposePar", "log.renumberMesh", "log.reconstructPar",
+                                 remote.RUN_LOG, remote.RUN_SCRIPT, remote.SCHED_OUT))
 
     def _parallel(self, ctx, inst, w, solver: str, n: int, case: Path, env, slog, logfile: Path,
                   grace: float = STOP_GRACE_S) -> int:

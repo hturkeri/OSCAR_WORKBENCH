@@ -1865,6 +1865,13 @@ class MainWindow(FGMActions, QMainWindow):
                             on_done=self._solver_done, allow_fail=True)]
         else:
             jobs = self._parallel_solver_jobs(w, cores, self._pause_args())
+        from ..core import debugmode
+        dbg_env = debugmode.env_for(getattr(self.model.run, "debug_level", "off"))
+        if dbg_env:
+            self.console.write(f"Debug mode: {debugmode.normalise(self.model.run.debug_level)} "
+                               "(report: OSCAR_debug.md in the case folder after the run).")
+            for job in jobs:
+                job.env = {**(job.env or {}), **dbg_env}
         if not self._submit_solver_jobs(jobs, w):
             return
         self.rb_stop.setEnabled(True)
@@ -2418,6 +2425,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.model.save(self.case_dir)
         except OSError:
             pass
+        self._write_debug_report()
         self.pages["run-calculation"].refresh()
         if self.graphics.data is not None or self.settings.get("display_mesh", True, bool):
             self.reload_graphics(then=lambda: self.gtabs.setCurrentWidget(self.residual_plot))
@@ -2427,6 +2435,18 @@ class MainWindow(FGMActions, QMainWindow):
             notice.setAttribute(Qt.WA_DeleteOnClose)
             notice.open()
             self._completion_notice = notice
+
+    def _write_debug_report(self):
+        """Debug mode: OSCAR_debug.json / .md in the case folder (core/debugreport)."""
+        from ..core import debugmode
+        if self.case_dir is None or not debugmode.enabled(getattr(self.model.run, "debug_level", "off")):
+            return
+        try:
+            from ..core import debugreport
+            rep = debugreport.write_report(self.case_dir)
+            self.console.write(f"Debug report: {rep['files']['md']} - {rep['ozet']}")
+        except Exception as exc:  # noqa: BLE001 - a report failure must not break the run
+            self.console.warn(f"Debug report could not be written: {exc}")
 
     def _save_residual_history(self):
         if self.case_dir is None:

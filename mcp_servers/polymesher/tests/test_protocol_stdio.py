@@ -1,6 +1,6 @@
 """Gerçek stdio smoke testi: `python -I run_polymesher_mcp.py` alt süreci, sahte polyMesher ile tam akış.
 
-Doğrular: başlatma (initialize + list_tools) < 3 sn, 26 araç, stdout bozulmadan JSON-RPC akışı, tam ağ akışının < 30 sn
+Doğrular: başlatma (initialize + list_tools) < 3 sn, 31 araç, stdout bozulmadan JSON-RPC akışı, tam ağ akışının < 30 sn
 bitmesi, wait_job'un max_wait_sec + 2 sn içinde dönmesi.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ def test_stdio_full_flow(tmp_path):
             tools = (await c.list_tools()).tools
             marks["startup"] = time.monotonic() - t_launch
             names = {t.name for t in tools}
-            assert len(tools) == 26 and {"start_mesh_job", "wait_job", "get_mesh_result"} <= names
+            assert len(tools) == 31 and {"start_mesh_job", "wait_job", "get_mesh_result"} <= names
             assert c.instructions and "wait_job" in c.instructions
             t_flow = time.monotonic()
 

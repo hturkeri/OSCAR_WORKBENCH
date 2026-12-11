@@ -352,6 +352,22 @@ def main(argv=None):
             if son_hata["metin"]:
                 res["dialog_error"] = son_hata["metin"]
             return res
+        elif act == "set_debug":
+            lv = (req.get("target") or "").strip().lower()
+            cb = getattr(win, "cb_debug", None)
+            if cb is None:
+                raise RuntimeError("bu polyMesher arayüzünde 'Debug raporu' seçimi yok (eski sürüm)")
+            i = cb.findData(lv)
+            if i < 0:
+                raise ValueError("set_debug: off | on | full")
+            cb.setCurrentIndex(i)
+            win.state.setdefault("volume", {})["debug"] = lv
+            res = durum(int(req.get("lines") or 10))
+            res["debug"] = lv
+            sup = getattr(g, "backend_supports_debug", None)
+            if sup is not None and not sup(getattr(win, "backend", None)):
+                res["uyari"] = "arka uç (polyMesher.exe) 'debug' anahtarını tanımıyor: yeni bir polyMesher derlemesi gerekir"
+            return res
         elif act == "load_project":
             if win.busy():
                 raise RuntimeError("arayüz meşgul (bir iş çalışıyor)")

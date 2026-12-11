@@ -186,6 +186,8 @@ def main(argv) -> int:
     if not args:
         out("kullanım: fake_tool.py --mesh <cfg> | --solver -case <dir> | --util <ad>")
         return 2
+    if args[0] == "--version":      # v33.6 öncesi exe gibi: sürüm bilgisi yok (mesher_version -> None), ağ koşusu başlatma
+        return 1
     if args[0] in ("--list", "--tessellate"):
         for l in FACES:
             out(l)

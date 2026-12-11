@@ -1,0 +1,47 @@
+# OSCAR (MiHAD çözücü) MCP sunucusu + çözücü debug kipi/raporu testleri (headless, Linux, sahte OpenFOAM ile).
+name: OSCAR MCP
+
+on:
+  push:
+    branches: [main]
+    paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/core/**", ".github/workflows/oscar-mcp.yml"]
+  pull_request:
+    paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/**", "bilesenler/oscar/GUI/tests/**",
+            ".github/workflows/oscar-mcp.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/kurulum/
+            !/bilesenler/mitcad/
+            !/bilesenler/polymesher/
+            !*.dll
+            !*.exe
+            !*.traineddata
+            !*.pdf
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Bağımlılıklar
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r mcp_servers/oscar/requirements.txt pytest
+      - name: MCP sunucusu (sahte OpenFOAM ile uçtan uca)
+        run: python -m pytest -q mcp_servers/oscar/tests
+      - name: Debug kipi ve rapor (foamstudio çekirdeği, Qt'siz)
+        run: python -m pytest -q bilesenler/oscar/GUI/tests/test_debug_report.py
+      - name: selftest
+        run: python -I mcp_servers/oscar/run_oscar_mcp.py --selftest --repo "$PWD" --work-dir /tmp/oscar_work --state-dir /tmp/oscar_state

@@ -387,6 +387,10 @@ class RunSettings:
     decomposition_method: str = "scotch"    # scotch | metis | hierarchical | simple
     decomposition_weight_field: str = ""    # optional volScalarField name -> decomposeParDict weightField
     renumber_method: str = "none"           # none | RCM | CM | spring (per processor, after decomposePar)
+    # Debug kipi (core/debugmode.py). Eski proje dosyalarında yok -> "off".
+    debug_level: str = "off"                # off | on | full
+    debug_snapshot_every: int = 0           # full: son ara sonuç halkası aralığı (0 = kapalı)
+    debug_snapshot_keep: int = 3            # full: halkada tutulacak ara sonuç sayısı
 
 
 @dataclass

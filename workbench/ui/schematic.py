@@ -1339,6 +1339,9 @@ class SchematicScene(QGraphicsScene):
             self._act(m, f"STEP İçe Aktar ({tool})…", lambda: self.actionRequested.emit("import_step", uid),
                       "act_import_step", not busy)
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
+        if t in ("mesh", "solution"):
+            self._act(m, "Çalıştırma Konumu…", lambda: self.actionRequested.emit("run_location", uid),
+                      "act_run_location", not busy)
         m.addSeparator()
         self._act(m, "Güncelle", lambda: c.update_cell(uid), "act_update", not busy, action_icon("update_project"))
         self._act(m, "Yenile", lambda: c.refresh_cell(uid), "act_refresh", not busy, action_icon("refresh_project"))

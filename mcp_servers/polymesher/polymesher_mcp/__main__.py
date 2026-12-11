@@ -4,6 +4,7 @@ Kipler:
   (varsayılan)            stdio MCP sunucusu  -> server.build_server(load_config(argv)).run("stdio")
   --runner <job_dir>      ayrık iş koşucusu   -> runner.main
   --worker <tür> ...      worker süreci       -> worker.main(argv_rest)   (WP2)
+  --canli [--takip ...]   polyMesher arayüzünün canlı olaylarını yazar (canli.main)
   --selftest              kurulum denetimi (stdout'a yazar; yalnız bu kipte)
 
 Sunucu kipinde stdout'a ASLA yazılmaz (JSON-RPC akışı); günlük stderr'e ve state_dir/server.log'a gider.
@@ -188,7 +189,7 @@ def _utf8_stdio(*, stdout: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    _utf8_stdio(stdout=any(x in argv for x in ("--runner", "--worker", "--selftest")))
+    _utf8_stdio(stdout=any(x in argv for x in ("--runner", "--worker", "--selftest", "--canli")))
     if "--runner" in argv:
         i = argv.index("--runner")
         if i + 1 >= len(argv):
@@ -205,6 +206,9 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"polymesher_mcp: worker modülü yüklenemedi: {exc}\n")
             return 2
         return int(worker_main(rest) or 0)
+    if "--canli" in argv:  # arayüz canlı olay izleyici (python run_polymesher_mcp.py --canli --takip)
+        from .canli import main as canli_main
+        return canli_main([x for x in argv if x != "--canli"])
     if "--selftest" in argv:
         return _selftest([a for a in argv if a != "--selftest"])
     if "--version" in argv:

@@ -36,6 +36,7 @@ from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, VolRati
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
 from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
+from pmgui import live_feed  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
 from pmgui.ribbon import Ribbon, ribbon_button  # noqa: E402
 from pmgui.settings import ViewerPrefs, settings  # noqa: E402
@@ -113,7 +114,9 @@ def default_state():
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric",
                    "volumeSizeScale": 1.0, "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05,
                    "planarSplit": True, "planarStrict": False, "edgeMerge": True, "smallFace": True,
-                   "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary"},
+                   "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary",
+                   # full debug report of the run (polyMesher 'debug off|on|full', pm_debug.hpp): log only, never the mesh
+                   "debug": "off"},
     }
 
 
@@ -146,6 +149,42 @@ def backend_supports_surface_reuse(path):
             hit = False
         _REUSE_SUPPORT[key] = hit
     return hit
+
+
+_DEBUG_SUPPORT = {}
+
+
+def backend_supports_debug(path):
+    """True when the backend executable knows the keyword 'debug' (full debug report, pm_debug.hpp); an older backend
+    rejects unknown keywords, so the GUI writes it only for a backend that has it.  Scripts (tests) count as capable.
+    Cached per file (path, mtime, size)."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return False
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    hit = _DEBUG_SUPPORT.get(key)
+    if hit is None:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            hit = (b"polyMesher.debug/1" in data) or not data.startswith((b"MZ", b"\x7fELF"))
+        except OSError:
+            hit = False
+        _DEBUG_SUPPORT[key] = hit
+    return hit
+
+
+# task keys of the live feed and of the MCP (gui_command task=..., mcp_servers/polymesher gui_launcher.TASKS)
+LIVE_TASK_KEYS = ("import", "zones", "periodic", "local", "surface", "layers", "volume")
+DEBUG_DIR = "debug"  # <work folder>/debug/polyMesher_debug_{yuzey,hacim}.log + .json
+DEBUG_LEVELS = (("off", "kapalı"), ("on", "açık (zamanlama, bellek, tanı satırları)"),
+                ("full", "tam (bütün hesaplama adımlarının raporu; yavaş)"))
+DEBUG_TIP = ("Tam debug raporu (polyMesher 'debug on|full'). Açıkken koşunun ekrana yazdığı her satır, geçen süre ve "
+             "aşama adıyla <çıktı>/polyMesher_debug.log dosyasına; aşama zaman çizelgesi, hatalar, uyarılar, etiket "
+             "sayıları ve zamanlayıcılar <çıktı>/polyMesher_debug.json özetine yazılır. 'tam' ayrıca bütün aşamaların "
+             "ayrıntılı tanı raporlarını (PM_DIAG vb.) açar; koşu yavaşlar. Ağ değişmez. Claude Code bu dosyaları "
+             "polymesher MCP'nin read_debug_report / diagnose_debug araçlarıyla okur.")
 
 
 _MIMESH_SUPPORT = {}
@@ -1971,6 +2010,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._restore_ui_state()
         self._apply_rules()
         self._init_job_watch()
+        self._init_live_feed()
 
     # ------------------------------------------------------------------ UI construction
     def _build_ui(self):
@@ -2553,6 +2593,13 @@ class MainWindow(QtWidgets.QMainWindow):
         qs.sync()
 
     def closeEvent(self, ev):
+        self._closeEvent_inner(ev)
+        if ev.isAccepted() and getattr(self, "_live", None) is not None:
+            self._live_tick()
+            self._live.close()
+            self._live = None
+
+    def _closeEvent_inner(self, ev):
         if job_watch is not None and isinstance(self.proc, job_watch.DetachedProc):
             if not self._close_detached():
                 ev.ignore()
@@ -3241,6 +3288,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_mesh_format.addItem("ascii (metin; v26/v27 ile aynı dosyalar)", "ascii")
         self.cb_mesh_format.setAccessibleName("Mesh dosya biçimi")
         self.cb_mesh_format.setToolTip(run_settings.TIPS["meshFormat"])
+        self.cb_debug = QtWidgets.QComboBox()
+        for key, text in DEBUG_LEVELS:
+            self.cb_debug.addItem(text, key)
+        self.cb_debug.setAccessibleName("Debug raporu")
+        self.cb_debug.setToolTip(DEBUG_TIP)
         self.chk_fluent = QtWidgets.QCheckBox("Fluent ağı da yaz")
         self.chk_fluent.setToolTip("Hacim ağını ayrıca Fluent .msh dosyası olarak yaz.")
         self.ed_fluent = QtWidgets.QLineEdit("mesh.msh")
@@ -3259,6 +3311,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("OpenFOAM durum klasörü", self.ed_foam)
         f.addRow(self.chk_fluent, self.ed_fluent)
         f.addRow("Mesh dosya biçimi", self.cb_mesh_format)
+        f.addRow("Debug raporu", self.cb_debug)
         f.addRow(self.chk_polish)
         f.addRow(self.chk_renumber)
         v.addLayout(f)
@@ -3566,6 +3619,9 @@ class MainWindow(QtWidgets.QMainWindow):
             X = run_settings.normalize_volume(V)
             s["volume"].update({k: X[k] for k in run_settings.VOLUME_DEFAULTS})
             self.cb_mesh_format.setCurrentIndex(max(0, self.cb_mesh_format.findData(X["meshFormat"])))
+            dbg = V.get("debug", "off") if V.get("debug", "off") in dict(DEBUG_LEVELS) else "off"
+            s["volume"]["debug"] = dbg
+            self.cb_debug.setCurrentIndex(max(0, self.cb_debug.findData(dbg)))
             self.sp_vol_ratio.setValue(X["maxVolumeRatio"] if X["maxVolumeRatio"] > 1 else 1.0)
             self.cb_size_sources.setCurrentIndex(max(0, self.cb_size_sources.findData(X["sizeSources"])))
             self.chk_cap_start.setChecked(X["capStart"])
@@ -3851,6 +3907,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "tetThreads": self.sp_tet_threads.value(), "tetAlgorithm": self.cb_tet.currentData(),
                        "mesher": self.cb_mesher.currentData(),
                        "meshFormat": self.cb_mesh_format.currentData(),
+                       "debug": self.cb_debug.currentData() or "off",
                        "maxVolumeRatio": (self.sp_vol_ratio.value() if self.sp_vol_ratio.value() > 1.0 else 0.0),
                        "sizeSources": self.cb_size_sources.currentData(), "capStart": self.chk_cap_start.isChecked(),
                        "capThicknessRatio": self.sp_cap_ratio.value(), "capGapCells": self.sp_cap_gap.value(),
@@ -4106,8 +4163,72 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def log(self, text):
         self.console.appendPlainText(text.rstrip("\n"))
+        if getattr(self, "_live", None) is not None:
+            self._live.console(text.rstrip("\n"))
+
+    # ------------------------------------------------------------------ live feed (pmgui/live_feed.py)
+    def _init_live_feed(self):
+        """Publishes what the user changes (settings, task, runs, console) for AI tools: the polymesher MCP's gui_watch
+        reads it.  One snapshot per second; PM_GUI_CANLI=0 switches it off."""
+        self._live = None
+        self._live_err = None
+        self._live_cfg_key = None
+        self._live_cfg = None
+        if not live_feed.enabled():
+            return
+        try:
+            self._live = live_feed.LiveFeed()
+        except Exception:  # noqa: BLE001 - the feed must never stop the GUI
+            self._live = None
+            return
+        if not self._live.ok:
+            self._live = None
+            return
+        self._live_timer = QtCore.QTimer(self, interval=1000)
+        self._live_timer.timeout.connect(self._live_tick)
+        self._live_timer.start()
+
+    def _live_snapshot(self):
+        self._collect_widgets()
+        s = self.state
+        row = self.task_list.currentRow()
+        ayar = {k: s.get(k) for k in ("unit", "workdir", "zones", "periodics", "local", "sizing", "layers", "volume")}
+        key = json.dumps(ayar, sort_keys=True, default=str)
+        if key != self._live_cfg_key:  # the cfg the next volume run would write (only when a setting changed)
+            self._live_cfg_key = key
+            try:
+                self._live_cfg = self._cfg_lines(False)
+            except Exception as e:  # noqa: BLE001
+                self._live_cfg = [f"# cfg önizlemesi yazılamadı: {e}"]
+        out = self._out or ""
+        res = [l for l in out.splitlines()[-400:] if l.startswith("RESULT:")]
+        m = re.search(r"\[DEBUG\] tam debug raporu acik \(seviye \w+\): log=(.*?) json=(.*)", out)
+        job = self._job or self._last_job or {}
+        keys = LIVE_TASK_KEYS
+        return {"gorev": keys[row] if 0 <= row < len(keys) else None,
+                "gorev_baslik": task_title(row) if 0 <= row < len(TASKS) else None,
+                "gorev_durumu": {keys[i]: str(self.status[i]) for i in range(min(len(keys), len(self.status)))},
+                "mesgul": bool(self.proc), "is": {"etiket": job.get("label"), "gorev": job.get("task")} if job else None,
+                "proje": self.project_file or None, "geometri": s.get("geometry") or None,
+                "yuz_sayisi": len(self.faces or {}), "hacim_sayisi": len(self.volumes or []),
+                "secim": list(self.selection or []), "ayarlar": ayar, "cfg_onizleme": self._live_cfg,
+                "cfg_onizleme_yol": os.path.join(self.workdir(), "mesh.cfg") if self.workdir() else None,
+                "son_sonuc": res[-1] if res else None, "son_ok": (bool(res) and "INVALID" not in res[-1]) if res else None,
+                "son_hata": self._live_err,
+                "debug_raporu": {"log": m.group(1).strip(), "json": m.group(2).strip()} if m else None,
+                "izlenen_is": getattr(self, "_watch_info", None) if isinstance(getattr(self, "_watch_info", None), dict) else None,
+                "pencere": self.windowTitle()}
+
+    def _live_tick(self):
+        if self._live is None or self._loading:
+            return
+        try:
+            self._live.publish(self._live_snapshot())
+        except Exception:  # noqa: BLE001 - the feed must never stop the GUI
+            pass
 
     def _error(self, text):
+        self._live_err = str(text)
         self.log("HATA: " + text)
         QtWidgets.QMessageBox.warning(self, APP_NAME, text)
 
@@ -5521,6 +5642,12 @@ class MainWindow(QtWidgets.QMainWindow):
              f"threads {s['volume']['threads']}"]
         if s["volume"].get("mesher", "mimesh") == "mimesh":
             L.append("mesher mimesh")
+        dbg = s["volume"].get("debug", "off")
+        if dbg in ("on", "full") and backend_supports_debug(self.backend):
+            # report only, never the mesh; outside STAGE_DIR (relative to the work folder, the run's cwd) so that the
+            # report of a failed run survives the clean-up of the staged outputs
+            L.append(f"debug {dbg}")
+            L.append(f"debugFile {DEBUG_DIR}/polyMesher_debug_{'yuzey' if surface_only else 'hacim'}.log")
         if float(s["volume"].get("maxCellSize", 0.0) or 0.0) > 0:
             L.append(f"maxCellSize {s['volume']['maxCellSize']:g}")
         L += run_settings.surface_cfg_lines(s["sizing"], self.wall_zone_names() if self.faces else None)

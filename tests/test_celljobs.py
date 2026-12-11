@@ -97,7 +97,9 @@ def env(tmp_path, monkeypatch):
     for a in ("simpleFoam", "decomposePar", "reconstructPar", "mapFields", "renumberMesh"):
         _exe(root / "bin" / f"{a}.exe", app)
     _exe(root / "mpi" / "bin" / "mpiexec.exe", app)
-    st = WorkbenchSettings(mesher_dir=str(md), solver_dir=str(sd), solver_python=sys.executable)
+    # sahte "arayüz" düz Python betiği: PyQt5 + vtk gerekmez (CI ortamında yok)
+    st = WorkbenchSettings(mesher_dir=str(md), solver_dir=str(sd), solver_python=sys.executable,
+                           mesher_python=sys.executable)
     return {"tmp": tmp_path, "settings": st, "mesher": md, "solver": sd}
 
 

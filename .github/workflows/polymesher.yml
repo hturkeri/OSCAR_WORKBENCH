@@ -85,6 +85,18 @@ jobs:
           "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" sektor.cfg | tee sektor.log | grep -E '^RESULT|non-orthogonality max'
           grep -q '^RESULT: mesh valid' sektor.log
 
+      # tam debug raporu (pm_debug.hpp) yalniz rapor yazar: ayni ag, rapor dosyalari var
+      - name: Debug raporu agi degistirmez
+        working-directory: bilesenler/polymesher
+        run: |
+          mkdir -p /tmp/ornek_dbg && cp ornek/sektor.step /tmp/ornek/sektor.cfg /tmp/ornek_dbg/
+          cd /tmp/ornek_dbg
+          "$GITHUB_WORKSPACE/bilesenler/polymesher/polyMesher" --debug sektor.cfg > sektor.log 2>&1
+          grep -q '^RESULT: mesh valid' sektor.log
+          for f in points faces owner neighbour boundary; do cmp /tmp/ornek/sektorCase/constant/polyMesh/$f sektorCase/constant/polyMesh/$f; done
+          python -c "import json; d=json.load(open('sektorCase/polyMesher_debug.json')); assert d['durum']=='bitti' and d['cikis_kodu']==0, d['durum']; print(len(d['asamalar']), 'asama')"
+          test -s sektorCase/polyMesher_debug.log
+
       # MiMesh kapisi OCCT'li derlemeyle 'mimesh-geom' isinde kosar: 'mesher mimesh' Gmsh'siz cekirdektir ve yalniz
       # PM_OCCT derlemesinde vardir (bu derlemede acik hatayla durur)
       - name: mesher mimesh OCCT'siz derlemede acik hata
