@@ -1,0 +1,49 @@
+{
+ "sema": "polyMesher.debug/1",
+ "surum": "33.6",
+ "seviye": "on",
+ "durum": "bitti",
+ "cikis_kodu": 1,
+ "gecen_s": 0.024,
+ "gecis": 1,
+ "komut": "/tmp/pm_new e.cfg",
+ "calisma_klasoru": "/tmp/r_err",
+ "log": "yuz_yok.log",
+ "cfg": {"yol": "e.cfg", "metin": "geometry sektor.step\nscale 0.001\nminSize 0.5\nmaxSize 3\ndebug on\ndebugFile rapor/x.log\npatch inlet type inlet faces 99\noutput openfoam c\n"},
+ "anahtarlar": ["PM_PROF=1 (debug)", "PM_MEM=1 (debug)"],
+ "calisan_asama": "",
+ "asamalar": [
+  {"ad": "SURFACE", "durum": "basarisiz", "basla_s": 0.005, "sure_s": 0.018, "bellek_mb": -1.0, "tepe_mb": -1.0, "not": "patch inlet: no face 99"}
+ ],
+ "sonuc": "",
+ "hatalar_sayisi": 2,
+ "hatalar": [
+  {"t": 0.023, "asama": "", "metin": "[STAGE] SURFACE fail patch inlet: no face 99"},
+  {"t": 0.024, "asama": "", "metin": "error: patch inlet: no face 99"}],
+ "uyarilar_sayisi": 0,
+ "uyarilar": [],
+ "satir_sayisi": 10,
+ "etiketler": {"1": 1, "CADPROJ": 1, "DEBUG": 2, "MESHER": 1, "STAGE": 2},
+ "etiket_son_satirlar": {
+  "1": ["[1] reading sektor.step"],
+  "CADPROJ": ["[CADPROJ] dosya=\"-\" kaydedilmedi(dosya_yok) | toplam cagri=0 onbellek_isabeti=0 yeni=0"],
+  "DEBUG": ["[DEBUG] tam debug raporu acik (seviye on): log=yuz_yok.log json=/tmp/r_err/rapor/x.json", "[DEBUG] cfg okundu: mesher=gmsh threads=0 minSize=0.500000 maxSize=3.000000 katman=0 yama=1"],
+  "MESHER": ["[MESHER] cekirdek: gmsh"],
+  "STAGE": ["[STAGE] SURFACE begin", "[STAGE] SURFACE fail patch inlet: no face 99"]},
+ "zamanlayicilar": [
+  {"ad": "STEP import + synchronize", "sure_s": 0.008, "oz_s": 0.008, "cagri": 1},
+  {"ad": "CAD face properties", "sure_s": 0.001, "oz_s": 0.001, "cagri": 1},
+  {"ad": "patch assignment", "sure_s": 0.000, "oz_s": 0.000, "cagri": 1}],
+ "son_satirlar": [
+  "[DEBUG] tam debug raporu acik (seviye on): log=yuz_yok.log json=/tmp/r_err/rapor/x.json",
+  "[DEBUG] cfg okundu: mesher=gmsh threads=0 minSize=0.500000 maxSize=3.000000 katman=0 yama=1",
+  "[MESHER] cekirdek: gmsh",
+  "[STAGE] SURFACE begin",
+  "    Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing",
+  "[1] reading sektor.step",
+  "    1 solid(s), 7 faces, bounding box diagonal 67.189",
+  "[STAGE] SURFACE fail patch inlet: no face 99",
+  "[CADPROJ] dosya=\"-\" kaydedilmedi(dosya_yok) | toplam cagri=0 onbellek_isabeti=0 yeni=0",
+  "error: patch inlet: no face 99"],
+ "cokme": ""
+}
