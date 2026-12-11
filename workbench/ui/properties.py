@@ -147,6 +147,11 @@ class PropertiesPanel(QWidget):
         if ups:
             self._row(g, "Girdiler", ", ".join(ups))
         t = norm_type(cell.type)
+        if t in ("mesh", "solution"):
+            from workbench.core import hpc
+            mode, n = hpc.run_location(cell.settings, None, *(("parallel", 0) if t == "mesh" else ("serial", 1)))
+            prof = hpc.load_profile(getattr(self.controller, "settings", None)) if mode == "hpc" else None
+            self._row(g, "Çalıştırma konumu", hpc.describe(mode, n, prof) + "  (sağ tık ▸ Çalıştırma Konumu…)")
         if t == "requirements":
             self._fill_requirements(p, cell)
         if t == "swirler_design":

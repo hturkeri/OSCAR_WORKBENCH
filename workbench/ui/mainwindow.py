@@ -656,6 +656,8 @@ class MainWindow(QMainWindow):
             self.controller.open_cell_folder(key)
         elif action == "manage_params":
             self.manage_parameters(key, exec_=self.confirm)
+        elif action == "run_location":
+            self.run_location(key, exec_=self.confirm)
         elif action == "properties":
             self.dock_props.show()
             self.dock_props.raise_()
@@ -669,6 +671,30 @@ class MainWindow(QMainWindow):
                 if r != QMessageBox.Yes:
                     return
             self.controller.delete_system(key)
+
+    def run_location(self, uid, exec_=True):
+        """Hücreye sağ tık ▸ Çalıştırma Konumu…: seri / paralel / HPC (SSH)."""
+        from workbench.ui.run_location_dialog import RunLocationDialog
+        from .icons import norm_type
+        c = self.controller
+        cell = c.project.cells.get(uid)
+        if cell is None or c.settings is None:
+            return None
+        kind = "mesh" if norm_type(cell.type) == "mesh" else "solution"
+        dlg = RunLocationDialog(kind, cell.settings, c.settings, self, title=uid)
+        if exec_ and dlg.exec() == QDialog.Accepted:
+            self.apply_run_location(uid, dlg)
+        return dlg
+
+    def apply_run_location(self, uid, dlg):
+        from workbench.core import hpc
+        new = dlg.apply()
+        self._save_settings()
+        self.controller.updater.settings = self.controller.settings
+        cur = self.controller.project.cells[uid].settings or {}
+        if any(cur.get(k) != v for k, v in new.items()):
+            self.controller.set_cell_settings(uid, new)
+        self.show_status(f"{uid}: " + hpc.describe(new["run_mode"], new["nprocs"], hpc.load_profile(self.controller.settings)))
 
     # ------------------------------------------------------------------ araçlar
     def options(self):

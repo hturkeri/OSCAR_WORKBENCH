@@ -314,6 +314,34 @@ Parametre açmanın, türetilmiş parametre eklemenin ve tasarım noktası tablo
 
 ---
 
+## 5a. Çalıştırma konumu: seri, paralel, HPC (SSH)
+
+Ağ (polyMesher) ve Çözüm (OSCAR) hücrelerinde sağ tık ▸ **Çalıştırma Konumu…** (STAR-CCM+'taki gibi):
+
+1. **Bu bilgisayarda seri**: 1 işlemci (polyMesher `threads 1`, OSCAR tek süreç).
+2. **Bu bilgisayarda paralel**: N işlemci. polyMesher'da N OpenMP iş parçacığı (`threads N`, 0 = tüm çekirdekler;
+   eski projelerin varsayılanı); OSCAR'da `decomposePar` + `mpiexec -n N` + `reconstructPar -latestTime`.
+3. **HPC kümesinde (SSH)**: IP / ad, kullanıcı adı ve parola (ya da SSH anahtarı). Vaka kümeye `.tar.gz` olarak
+   yüklenir, iş betiği (`wb_run.sh`) Slurm'da `sbatch` ile gönderilir (PBS: `qsub`; zamanlayıcı yoksa doğrudan
+   `mpirun`), günlük canlı olarak Mesajlar/İlerleme'ye akar, bitince sonuçlar indirilir. "İptal" kümedeki işi
+   `scancel` ile durdurur. SSH bağlantısı koparsa iş kümede sürer, Workbench yeniden bağlanıp izlemeye devam eder.
+
+Bağlantı bilgileri bütün hücreler için ortaktır (pencerenin alt kısmı, "Bağlantıyı Sına" ile denenir):
+
+| Sekme | Alan | Not |
+|---|---|---|
+| Bağlantı | Adres, port, kullanıcı, parola / anahtar, çalışma kökü | her hücre `<kök>/<proje>/<hücre>` dizininde çalışır |
+| Zamanlayıcı | Otomatik / Slurm / PBS / yok, partition, hesap (-A), süre, düğüm, ek `#SBATCH` satırları | |
+| Yazılım | Ortam hazırlığı (ör. `module load openmpi`, `source /opt/OpenFOAM-v2106/etc/bashrc`), MPI başlatıcı (`mpirun` / `srun`), kümedeki polyMesher yolu, PM_MPI, OpenFOAM sürümü | |
+
+Güvenlik: parola proje dosyasına ya da `settings.json`'a **yazılmaz**; "Parolayı hatırla" seçiliyse Windows Kimlik
+Bilgisi Yöneticisi'nde (`keyring`), değilse yalnız açık oturumun belleğinde tutulur. Sunucu anahtarı ilk bağlantıda
+`%APPDATA%\MTAGWorkbench\known_hosts` dosyasına kaydedilir; sonradan değişirse bağlantı reddedilir.
+
+Kümede gerekenler: Linux polyMesher derlemesi (Ağ hücresi için; yüz listesi `--list` yine bu bilgisayarda alınır) ve
+OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki çözümden başlatma (`mapFields`) bu bilgisayarda
+yapılır; burada OpenFOAM yoksa atlanır. İşlemci sayısı tasarım noktası parametresi (`nprocs`) olarak da verilebilir.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.
