@@ -1,6 +1,6 @@
 // OSCAR Private — hız sınır koşulu "openingVelocity": basınç sınırı (pressure-outlet, pressure-inlet, opening).
 //   Yüz hızı hücre hızıdır (sıfır gradyan). Matris: dışarı akışta (φ >= 0) a_P += φ; içeri akışta (geri akış) hücre
-//   hızı açık olarak taşınır: b_P += -φ U_P.
+//   hızı açık olarak taşınır: b_P += -φ U_P. Kütle akısı φ = ρ U_P·S.
 #include <algorithm>
 
 #include "discretisation/boundaryConditions/BoundaryCondition.hpp"
@@ -18,6 +18,14 @@ public:
 
     void updateValues(const TransportBcContext<Vec3>& ctx, std::vector<Vec3>& Ub, std::vector<scalar>&) const override {
         forFaces(ctx, [&](label f, size_t bf) { Ub[bf] = ctx.cellValue(f); });
+    }
+
+    // kütle akısı sınır hücresinin hızından: φ = ρ U_P·S (basınç denkleminde U_P yerine H/A)
+    void boundaryMassFlux(const TransportBcContext<Vec3>& ctx, const std::vector<Vec3>& cellVelocity,
+                          std::vector<scalar>& phi) const override {
+        forFaces(ctx, [&](label f, size_t) {
+            phi[size_t(f)] = ctx.rho * dot(cellVelocity[ctx.mesh.owner[f]], ctx.mesh.Sf[f]);
+        });
     }
 
     void matrixCoeffs(const TransportBcContext<Vec3>& ctx, std::vector<BcMatrixCoeffs<Vec3>>& a) const override {

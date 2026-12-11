@@ -43,6 +43,9 @@ struct BoundarySpec {
     // (bkz. discretisation/boundaryConditions/velocity/velocityBcSelect.cpp).
     std::string velocityBc;
     Json velocityBcParams;
+    // Basınç sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.pressure_bc) ve parametreleri; boş: tipten seçilir.
+    std::string pressureBc;
+    Json pressureBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır

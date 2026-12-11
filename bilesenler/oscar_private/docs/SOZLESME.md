@@ -118,6 +118,8 @@ Sınır anahtarları (tümü isteğe bağlı):
 | `temperature_bc_params` | object | yok | `temperature_bc` ile | Kullanıcı modelinin serbest parametreleri; içeriği denetlenmez. |
 | `velocity_bc` | string | (tipten) | tümü | Hız sınır koşulu modelinin kayıtlı adı: `wallVelocity`, `inflowVelocity`, `massFlowInflowVelocity`, `openingVelocity`, `slipVelocity`, `emptyPlane` ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
 | `velocity_bc_params` | object | yok | `velocity_bc` ile | Kullanıcı modelinin serbest parametreleri. |
+| `pressure_bc` | string | (tipten) | tümü | Basınç sınır koşulu modelinin kayıtlı adı: `fixedPressure` (basınç sınırları), `extrapolatedPressure` (diğerleri) ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
+| `pressure_bc_params` | object | yok | `pressure_bc` ile | Kullanıcı modelinin serbest parametreleri. |
 | `turbulent_intensity` (takma `turb_intensity_frac`) | number | `-1` | giriş/geri akış | Şiddet [-]; `<0`: `turbulence.intensity` kullanılır. |
 | `turb_intensity` | number | – | giriş/geri akış | Şiddet **yüzde** olarak; varsa `/100` ile yukarıdakini ezer. |
 | `length_scale` | number | `-1` | giriş/geri akış | m; `<=0`: `turbulence.length_scale`. |

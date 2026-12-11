@@ -45,6 +45,14 @@ değerleri, her iterasyondaki sınır güncellemesi ve momentum matrisinin sın�
 `TField.boundaryFlux()`'ın takma adıdır. Vaka anahtarı `velocity_bc` (+ `velocity_bc_params`). Ek bit vakası `tb_vel`
 (vektör giriş hızı, hareketli duvar, simetri).
 
+## Adım 3 — basınç sınır koşulları
+
+`Solver::PField` (`CellField<scalar>`; `p`, `pb` takma adları) ve `pressure/` altında `fixedPressure`,
+`extrapolatedPressure`. Basınç denklemi (seri ve paralel) sınır tipine bakmaz: Dirichlet katkısı `fixesValue()` olan
+yüzlere, değeri `pb`'den; sınır kütle akıları (başlangıç ve H/A) hızın sınır koşullarının `boundaryMassFlux`'ından.
+Vaka anahtarı `pressure_bc` (+ `pressure_bc_params`). Böylece U, p, T'nin bütün sınır işlemleri sınıflarda; FlowBc
+enum'u yalnız türbülans (k, ω, duvar mesafesi), gradyan (empty) ve raporlarda kaldı.
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,

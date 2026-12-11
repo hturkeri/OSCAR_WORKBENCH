@@ -1,5 +1,6 @@
 #include "solver.hpp"
 
+#include "discretisation/boundaryConditions/pressure/pressureBcSelect.hpp"
 #include "discretisation/boundaryConditions/temperature/temperatureBcSelect.hpp"
 #include "discretisation/boundaryConditions/velocity/velocityBcSelect.hpp"
 #include "parctx.hpp"
@@ -106,13 +107,14 @@ void Solver::setupCommon() {
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
         for (label f = m_.patches[ip].start; f < m_.patches[ip].start + m_.patches[ip].size; ++f)
             faceBc_[size_t(f - nI)] = int(ip);
-    hasPressureBc_ = false;
-    for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
-        if (cs_.boundaries[ip].flow == FlowBc::Pressure && m_.patches[ip].size > 0) hasPressureBc_ = true;
-    if (par_) hasPressureBc_ = par_->gMax(hasPressureBc_ ? 1.0 : 0.0) > 0.5;   // yama bazı rank'larda boş olabilir
-    // sıcaklık sınır koşulları: yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
+    // sınır koşulları (T, U, p): yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
     TField.setBoundaryConditions(makeTemperatureBcs(m_, cs_.boundaries, nOrigPatches_));
     UField.setBoundaryConditions(makeVelocityBcs(m_, cs_.boundaries, nOrigPatches_));
+    PField.setBoundaryConditions(makePressureBcs(m_, cs_.boundaries, nOrigPatches_));
+    hasPressureBc_ = false;
+    for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
+        if (PField.boundaryCondition(ip).fixesValue() && m_.patches[ip].size > 0) hasPressureBc_ = true;
+    if (par_) hasPressureBc_ = par_->gMax(hasPressureBc_ ? 1.0 : 0.0) > 0.5;   // yama bazı rank'larda boş olabilir
 
     // 2B: empty yüzlerin normal yönü çözülmez
     Vec3 en;
@@ -199,11 +201,11 @@ void Solver::initFields() {
         const BoundarySpec& b = cs_.boundaries[pi];
         for (label f = pt.start; f < pt.start + pt.size; ++f) {
             size_t bf = size_t(f - nI);
-            if (b.flow == FlowBc::Pressure) pb[bf] = b.pressure;
             if (b.thermal == ThermalBc::FixedTemperature) Tb[bf] = b.temperature;
         }
     }
-    // hız: her yamanın sınır koşulu kendi başlangıç değerini yazar (akış çözülmüyorsa sıfır kalır)
+    // basınç ve hız: her yamanın sınır koşulu kendi başlangıç değerini yazar (akış çözülmüyorsa hız sıfır kalır)
+    PField.initBoundaryValues(pressureBcContext(), patchArea);
     if (cs_.flow) UField.initBoundaryValues(velocityBcContext(), patchArea);
     // başlangıç akıları
     for (label f = 0; f < nI; ++f) {
@@ -234,25 +236,17 @@ void Solver::initFields() {
 
 void Solver::computeInletFluxes() {
     const label nI = m_.nInternalFaces();
-    for (label f = nI; f < nPhys_; ++f) {
-        const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[size_t(f - nI)])];
-        if (!cs_.flow) { phi[f] = 0; continue; }
-        switch (b.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: phi[f] = cs_.fluid.rho * dot(Ub[size_t(f - nI)], m_.Sf[f]); break;
-            case FlowBc::Pressure: phi[f] = cs_.fluid.rho * dot(U[m_.owner[f]], m_.Sf[f]); break;
-            default: phi[f] = 0;
-        }
+    if (!cs_.flow) {
+        for (label f = nI; f < nPhys_; ++f) phi[f] = 0;
+        return;
     }
+    // sınır kütle akıları hızın sınır koşullarından (giriş: ρ U_giriş·S, açıklık: ρ U_P·S, diğerleri 0)
+    UField.boundaryMassFlux(velocityBcContext(), U, phi);
 }
 
 void Solver::updateBoundaryValues() {
-    const label nI = m_.nInternalFaces();
-    for (label f = nI; f < nPhys_; ++f) {
-        size_t bf = size_t(f - nI);
-        const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[bf])];
-        if (b.flow != FlowBc::Pressure) pb[bf] = p[m_.owner[f]];
-    }
+    // basınç: sabit basınçlı yamalar değişmez, diğerleri hücre değerini alır
+    PField.updateBoundaryValues(pressureBcContext());
     // hız: her yamanın sınır koşulu kendi yüzlerinin Ub değerini yazar
     UField.updateBoundaryValues(velocityBcContext());
     // sıcaklık: her yamanın sınır koşulu kendi yüzlerinin Tb ve qWall değerini yazar
@@ -266,6 +260,13 @@ TransportBcContext<Vec3> Solver::velocityBcContext() const {
     ctx.gammaLaminar = cs_.fluid.mu;
     ctx.turbViscosity = turbulent() ? &mutb : nullptr;
     ctx.turbFactor = 1.0;
+    return ctx;
+}
+
+TransportBcContext<scalar> Solver::pressureBcContext() const {
+    TransportBcContext<scalar> ctx{m_, p, phi};
+    ctx.boundaryValues = &pb;
+    ctx.rho = cs_.fluid.rho;
     return ctx;
 }
 

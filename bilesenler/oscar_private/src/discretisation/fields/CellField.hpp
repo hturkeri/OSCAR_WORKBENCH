@@ -48,6 +48,12 @@ public:
         for (const BcPtr& bc : bcs_) bc->updateValues(ctx, boundary_, boundaryFlux_);
     }
 
+    // Sınır yüzlerinin kütle akısı (yalnız hız alanı; bkz. BoundaryCondition::boundaryMassFlux)
+    void boundaryMassFlux(const TransportBcContext<Type>& ctx, const std::vector<Type>& cellVelocity,
+                          std::vector<scalar>& faceMassFlux) const {
+        for (const BcPtr& bc : bcs_) bc->boundaryMassFlux(ctx, cellVelocity, faceMassFlux);
+    }
+
     // Tüm yamaların matris katkıları (coeffs boyutu = fiziksel sınır yüzü sayısı; önceden sıfırlanmış olmalı)
     void boundaryMatrixCoeffs(const TransportBcContext<Type>& ctx, std::vector<BcMatrixCoeffs<Type>>& coeffs) const {
         for (const BcPtr& bc : bcs_) bc->matrixCoeffs(ctx, coeffs);

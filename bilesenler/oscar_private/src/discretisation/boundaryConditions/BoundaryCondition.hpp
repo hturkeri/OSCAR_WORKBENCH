@@ -95,6 +95,20 @@ public:
     virtual void updateValues(const TransportBcContext<Type>& ctx, std::vector<Type>& faceValues,
                               std::vector<scalar>& faceFlux) const = 0;
 
+    // Koşul yüz değerini sabitliyor mu (Dirichlet)? Basınç denklemi bunu sorar: sabit basınçlı yüzde basınç
+    // denklemine Dirichlet katkısı eklenir ve yüz değeri faceValues[bf]'den okunur. Varsayılan: hayır.
+    virtual bool fixesValue() const { return false; }
+
+    // Yalnız hız alanı için: sınır yüzlerinin kütle akısı φ_f [kg/s] (faceMassFlux[f], f = yüz numarası).
+    // cellVelocity: akının sınır hücresinde hangi hız alanından alınacağı (başlangıçta U, basınç denkleminde H/A).
+    // Varsayılan: akı yok (duvar, simetri, empty).
+    virtual void boundaryMassFlux(const TransportBcContext<Type>& ctx, const std::vector<Type>& cellVelocity,
+                                  std::vector<scalar>& faceMassFlux) const {
+        (void)cellVelocity;
+        forRange(patch_.start, patch_.end(), [&](label f) { faceMassFlux[static_cast<size_t>(f)] = 0; });
+        (void)ctx;
+    }
+
     // Matris katkıları (coeffs[bf]). Varsayılan: katkı yok (yalıtılmış / sıfır akı).
     virtual void matrixCoeffs(const TransportBcContext<Type>& ctx, std::vector<BcMatrixCoeffs<Type>>& coeffs) const {
         (void)ctx;

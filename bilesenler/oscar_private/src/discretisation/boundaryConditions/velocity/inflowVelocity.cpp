@@ -2,7 +2,7 @@
 //   inflowVelocity        : velocity_magnitude verilirse |U| yüze dik içeri, velocity verilirse o vektör.
 //   massFlowInflowVelocity: yüze dik içeri, |U| = ṁ / (ρ A_yama)  (A_yama paralelde tüm rank'lar üzerinden).
 // İkisinde de matris: yayınım D ile Dirichlet, taşınım birinci mertebe (upwind):
-//   a_P += D + max(φ,0),  b_P += (D - min(φ,0)) U_giriş.
+//   a_P += D + max(φ,0),  b_P += (D - min(φ,0)) U_giriş.  Kütle akısı φ = ρ U_giriş·S.
 #include <algorithm>
 
 #include "discretisation/boundaryConditions/BoundaryCondition.hpp"
@@ -22,6 +22,12 @@ public:
 
     // giriş hızı sabittir
     void updateValues(const TransportBcContext<Vec3>&, std::vector<Vec3>&, std::vector<scalar>&) const override {}
+
+    // kütle akısı giriş hızından: φ = ρ U_giriş·S (cellVelocity kullanılmaz)
+    void boundaryMassFlux(const TransportBcContext<Vec3>& ctx, const std::vector<Vec3>&,
+                          std::vector<scalar>& phi) const override {
+        forFaces(ctx, [&](label f, size_t bf) { phi[size_t(f)] = ctx.rho * dot(ctx.faceValue(bf), ctx.mesh.Sf[f]); });
+    }
 
     void matrixCoeffs(const TransportBcContext<Vec3>& ctx, std::vector<BcMatrixCoeffs<Vec3>>& a) const override {
         forFaces(ctx, [&](label f, size_t bf) {

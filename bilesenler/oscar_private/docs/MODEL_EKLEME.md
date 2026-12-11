@@ -81,7 +81,18 @@ Yüz döngüsü `forFaces(ctx, [&](label f, size_t bf) { ... })` ile yapılır: 
 | `emptyPlane` | empty | 2B çözümde çözülmeyen yön |
 
 Hız koşulları ayrıca `initValues(ctx, Ub, patchArea)` ile başlangıç değerini yazar (ör. kütle debisinden hız).
-Basınç denklemi ve sınır kütle akıları henüz tipe göre çözücüde hesaplanır (mimari geçişin 3. adımı).
+Hız koşulları ayrıca `boundaryMassFlux(ctx, hücreHızı, phi)` ile sınır kütle akısını verir (giriş: ρ U_giriş·S,
+açıklık: ρ U_P·S, duvar/simetri/empty: 0); basınç denklemi aynı yöntemi H/A alanıyla çağırır.
+
+### Yerleşik basınç sınır koşulları (`pressure/`, vakada `pressure_bc` + `pressure_bc_params`)
+
+| Ad | Varsayılan olarak nerede seçilir | Davranış |
+|---|---|---|
+| `fixedPressure` | basınç sınırı (outlet / inlet / opening) | `pressure` değeri; `fixesValue() = true`: basınç denklemi Dirichlet katkısı alır |
+| `extrapolatedPressure` | diğer tüm yamalar | yüz basıncı = hücre basıncı |
+
+Basınç denklemi yalnız `fixesValue()` ve yüz değerini (`pb`) okur; zamanla değişen bir çıkış basıncı modeli
+`updateValues` içinde yüz değerini yazıp `fixesValue()` için `true` döndürür.
 
 `temperature_bc` verilmezse ad, tip ve `thermal` anahtarından yukarıdaki tabloya göre seçilir; eski vaka dosyaları
 değişmeden çalışır.

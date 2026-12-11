@@ -260,22 +260,17 @@ void Solver::pressureCorrector() {
         b0[o] -= phiHbyA[f];
         b0[n] += phiHbyA[f];
     }
+    // sınır akıları hızın sınır koşullarından (giriş: ρ U_giriş·S, açıklık: ρ (H/A)_P·S, diğerleri 0);
+    // sabit basınçlı yüzlerde (basıncın sınır koşulu fixesValue) Dirichlet katkısı
+    UField.boundaryMassFlux(velocityBcContext(), HbyA_, phiHbyA);
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
         const label c = m_.owner[f];
-        switch (bs.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: phiHbyA[f] = rho * dot(Ub[bf], m_.Sf[f]); break;
-            case FlowBc::Pressure: {
-                phiHbyA[f] = rho * dot(HbyA_[c], m_.Sf[f]);
-                const scalar a = rho * rAUV_[c] * m_.magSf[f] * m_.deltaCoeff[f];
-                aF[f] = a;
-                M.diag[c] += a;
-                b0[c] += a * bs.pressure;
-                break;
-            }
-            default: phiHbyA[f] = 0; break;
+        if (pressureFixed(bf)) {
+            const scalar a = rho * rAUV_[c] * m_.magSf[f] * m_.deltaCoeff[f];
+            aF[f] = a;
+            M.diag[c] += a;
+            b0[c] += a * pb[bf];
         }
         b0[c] -= phiHbyA[f];
     }
@@ -315,7 +310,7 @@ void Solver::pressureCorrector() {
         if (ic < nCorr) {
             for (label f = nI; f < nPhys_; ++f) {
                 const size_t bf = size_t(f - nI);
-                if (cs_.boundaries[size_t(faceBc_[bf])].flow != FlowBc::Pressure) pbNew[bf] = pNew[m_.owner[f]];
+                if (!pressureFixed(bf)) pbNew[bf] = pNew[m_.owner[f]];
             }
             gradGauss(pNew, pbNew, gp);   // ∇p ile tutarlı (Green–Gauss)
         }
@@ -325,8 +320,7 @@ void Solver::pressureCorrector() {
         phi[f] = phiHbyA[f] - (aF[f] * (pNew[m_.neighbour[f]] - pNew[m_.owner[f]]) + nonOrth[f]);
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-        if (bs.flow == FlowBc::Pressure) phi[f] = phiHbyA[f] - aF[f] * (bs.pressure - pNew[m_.owner[f]]);
+        if (pressureFixed(bf)) phi[f] = phiHbyA[f] - aF[f] * (pb[bf] - pNew[m_.owner[f]]);
         else phi[f] = phiHbyA[f];
     }
     if (parCheckEnabled()) {   // seride işlemci yüzü yok: uyumsuzluk 0 (paralel satırla aynı ad)
@@ -338,8 +332,7 @@ void Solver::pressureCorrector() {
     for (label c = 0; c < nC; ++c) p[c] += ap * (pNew[c] - p[c]);
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-        pb[bf] = bs.flow == FlowBc::Pressure ? bs.pressure : p[m_.owner[f]];
+        if (!pressureFixed(bf)) pb[bf] = p[m_.owner[f]];   // sabit basınçlı yüz değeri değişmez
     }
     // ∇p Green–Gauss ile: Σ_hücre V ∇p = Σ_sınır p_f S_f (ayrık momentum korunumu; basınç kuvveti yüzey
     // integraline birebir eşit). LSQ gradyanı bu özdeşliği sağlamaz; keskin kenar/orifis gibi yerlerde net
@@ -434,19 +427,12 @@ void Solver::pressureCorrectorPar() {
         rAUf[zs(f)] = own ? w * rAUV_[ic] + (1 - w) * haloRAUV_[ip] : w * haloRAUV_[ip] + (1 - w) * rAUV_[ic];
         aF[zs(f)] = rho * rAUf[zs(f)] * g.magSf * g.deltaCoeff;
     }
+    // sınır akıları hızın sınır koşullarından; sabit basınçlı yüzlerde Dirichlet katsayısı
+    UField.boundaryMassFlux(velocityBcContext(), HbyA_, phiHbyA);
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
         const label c = m_.owner[f];
-        switch (bs.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: phiHbyA[f] = rho * dot(Ub[bf], m_.Sf[f]); break;
-            case FlowBc::Pressure:
-                phiHbyA[f] = rho * dot(HbyA_[c], m_.Sf[f]);
-                aF[f] = rho * rAUV_[c] * m_.magSf[f] * m_.deltaCoeff[f];
-                break;
-            default: phiHbyA[f] = 0; break;
-        }
+        if (pressureFixed(bf)) aF[f] = rho * rAUV_[c] * m_.magSf[f] * m_.deltaCoeff[f];
     }
     // arayüz katsayıları: -a (arayüz i, yüz k <-> pf; ParContext işlemci yamaları bitişik ve sıralı)
     {
@@ -468,10 +454,10 @@ void Solver::pressureCorrectorPar() {
                 if (sg[zs(q)] > 0) bc -= phiHbyA[zs(f)];
                 else bc += phiHbyA[zs(f)];
             } else {
-                const BoundarySpec& bs = cs_.boundaries[zs(faceBc_[zs(f - nI)])];
-                if (bs.flow == FlowBc::Pressure) {
+                const size_t bf = zs(f - nI);
+                if (pressureFixed(bf)) {
                     dg += aF[zs(f)];
-                    bc += aF[zs(f)] * bs.pressure;
+                    bc += aF[zs(f)] * pb[bf];
                 }
                 bc -= phiHbyA[zs(f)];
             }
@@ -533,7 +519,7 @@ void Solver::pressureCorrectorPar() {
         if (ic < nCorr) {
             for (label f = nI; f < nPhys_; ++f) {
                 const size_t bf = size_t(f - nI);
-                if (cs_.boundaries[size_t(faceBc_[bf])].flow != FlowBc::Pressure) pbNew[bf] = pNew[m_.owner[f]];
+                if (!pressureFixed(bf)) pbNew[bf] = pNew[m_.owner[f]];
             }
             gradGauss(pNew, pbNew, pNewH, gp);   // İP-8b2 ortak Green–Gauss (halo hazır)
             X.haloCells(gp, gpH, partag::kPressure);   // H8
@@ -552,8 +538,7 @@ void Solver::pressureCorrectorPar() {
     }
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-        if (bs.flow == FlowBc::Pressure) phi[f] = phiHbyA[f] - aF[f] * (bs.pressure - pNew[m_.owner[f]]);
+        if (pressureFixed(bf)) phi[f] = phiHbyA[f] - aF[f] * (pb[bf] - pNew[m_.owner[f]]);
         else phi[f] = phiHbyA[f];
     }
     if (parCheckEnabled()) {
@@ -571,8 +556,7 @@ void Solver::pressureCorrectorPar() {
     for (label c = 0; c < nC; ++c) p[c] += ap * (pNew[c] - p[c]);
     for (label f = nI; f < nPhys_; ++f) {
         const size_t bf = size_t(f - nI);
-        const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-        pb[bf] = bs.flow == FlowBc::Pressure ? bs.pressure : p[m_.owner[f]];
+        if (!pressureFixed(bf)) pb[bf] = p[m_.owner[f]];   // sabit basınçlı yüz değeri değişmez
     }
     X.haloCells(p, haloP_, partag::kPressure);   // H9
     gradGauss(p, pb, haloP_, gradP_);   // İP-8b2 ortak Green–Gauss (halo hazır)

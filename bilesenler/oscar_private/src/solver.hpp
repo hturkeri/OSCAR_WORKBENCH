@@ -80,13 +80,15 @@ public:
     // hız alanı (hücre + sınır değerleri + adla seçilen sınır koşulları); U ve Ub geçiş takma adları
     CellField<Vec3> UField{"U"};
     std::vector<Vec3>& U = UField.internal();
-    std::vector<scalar> p;
+    // basınç alanı (gösterge basıncı [Pa]); p ve pb geçiş takma adları
+    CellField<scalar> PField{"p"};
+    std::vector<scalar>& p = PField.internal();
     // Faz 0 madde 8 (strangler): sıcaklık ilk CellField'dir (hücre + sınır değerleri + adla seçilen sınır koşulları).
     // T ve Tb, eski kodun değişmeden çalışması için TField'in dizilerine geçiş takma adlarıdır.
     CellField<scalar> TField{"T"};
     std::vector<scalar>& T = TField.internal();
     std::vector<Vec3>& Ub = UField.boundary();   // sınır yüz değerleri (f - nInternal)
-    std::vector<scalar> pb;
+    std::vector<scalar>& pb = PField.boundary();
     std::vector<scalar>& Tb = TField.boundary();
     std::vector<scalar>& qWall = TField.boundaryFlux();   // sınır yüzünden akışkana ısı akısı [W/m²]
     std::vector<scalar> phi;       // kütle akısı [kg/s] (tüm yüzler)
@@ -119,6 +121,9 @@ private:
     void energyEquation();
     TransportBcContext<scalar> temperatureBcContext() const;   // sıcaklık sınır koşullarının okuduğu bağlam
     TransportBcContext<Vec3> velocityBcContext() const;        // hız sınır koşullarının okuduğu bağlam
+    TransportBcContext<scalar> pressureBcContext() const;      // basınç sınır koşullarının okuduğu bağlam
+    // sınır yüzü bf'nin basıncı sabit mi (yamasının basınç sınır koşulu fixesValue)
+    bool pressureFixed(size_t bf) const { return PField.boundaryCondition(size_t(faceBc_[bf])).fixesValue(); }
     // türbülans (turbulence.cpp)
     void initTurbulence();
     void computeWallDistance();
