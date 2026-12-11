@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+#include <QString>
+#include <QtGlobal>
+
+namespace mitcad::mcp {
+
+// The application's latest log lines (mitcad#265, mitcad#269): its own
+// qDebug, qInfo, qWarning and qCritical messages (command refusals among
+// them), each with a sequence number, in a ring of the newest 5000 lines
+// and at most 8 MiB, whether or not the debug log writes them to a file.
+// A line's text is cut so that its formatted line stays under
+// kMaxLogLineBytes in UTF-8, with a marker of what was cut (mitcad#935): a
+// client's input repeated in a message cannot fill memory or the file. Live MCP's ui_log
+// and the problem reports (report/ReportCenter) read it, and the debug log
+// (framework/DebugLog.hpp) starts its file with it.
+//
+// main() installs the handler once, for the whole run, after the UI test
+// driver's: it passes every message on to the one installed before it
+// (stderr, the test driver), then to the sinks (the session log's file,
+// mitcad#1896, and the debug log's). When stderr is a terminal at the
+// install (not on Windows, not with MITCAD_LOG_STDERR=1, not under the UI
+// test driver), only warning, critical and fatal messages go on to that
+// handler; the ring and its sinks still get every line (mitcad#2213).
+// The longest formatted line (formatLogLine) the ring keeps, in UTF-8
+// bytes, for a thread name of up to 400 characters.
+constexpr qsizetype kMaxLogLineBytes = 4096;
+
+struct LogLine {
+  quint64 sequence = 0;
+  QString level; // debug, info, warning, critical, fatal
+  QString text;
+  qint64 time = 0; // milliseconds since the epoch
+  QString thread;  // the thread's name when it is not the GUI thread, else empty
+};
+
+// Installs the handler once; removeLogRing() puts the previous one back.
+void installLogRing();
+void removeLogRing();
+// The newest lines after `since` (0: all kept), at most `limit` of them, in
+// order; `next` gets the sequence number the next line will have and
+// `dropped` whether lines after `since` are no longer kept.
+std::vector<LogLine> logLines(quint64 since, int limit, quint64* next = nullptr, bool* dropped = nullptr);
+
+// "2026-10-14 09:30:12.345 warning  [model worker] text": the time in ms
+// (local), the level, the thread when it is not the GUI thread, the text
+// (its further lines indented).
+QString formatLogLine(const LogLine& line);
+
+// Gets every line once it is in the ring, on the thread that logged it,
+// outside the ring's lock (the debug log's file); nullptr for none. A
+// message the sink itself causes is not passed to it again.
+using LogSink = void (*)(QtMsgType type, const LogLine& line);
+void setLogSink(LogSink sink);
+// The session log's sink (framework/SessionLog.hpp, mitcad#1896), called
+// before the debug log's, likewise.
+void setSessionLogSink(LogSink sink);
+
+// What the ring's lines take, about, in bytes (at most 8 MiB, mitcad#935).
+std::size_t logRingBytes();
+
+} // namespace mitcad::mcp

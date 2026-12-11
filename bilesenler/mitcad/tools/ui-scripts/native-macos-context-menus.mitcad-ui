@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: MIT
+# Context menus must release OCCT's held-button and gesture state. Real
+# AppKit menu tracking is cancelled or invokes an actual enabled menu item;
+# camera direction/up readback checks the rendered navigation afterward.
+expect-ever 'Native UI: AppKit shell with embedded OCCT viewport'
+expect-ever 'View area'
+native-resize 1280 820
+sleep 800
+
+# A real right drag establishes that orbiting works. Omit its release to
+# model a release consumed by native menu tracking, then hover with no buttons.
+capture-view-orientation before_drag
+view-pointer press 50 50 right
+view-pointer move 57 44 right
+expect-view-buttons right
+sleep 350
+expect-view-orientation ${before_drag} changed
+capture-view-orientation before_lost_release
+view-pointer move 65 58 none
+sleep 350
+expect-view-buttons none
+expect-view-orientation ${before_lost_release} unchanged
+view-pointer move 55 48 none
+sleep 250
+expect-view-orientation ${before_lost_release} unchanged
+
+# Recovery must preserve intentional navigation, not disable right dragging.
+capture-view-orientation before_next_drag
+drag 50 50 58 46 right
+sleep 350
+expect-view-buttons none
+expect-view-orientation ${before_next_drag} changed
+
+# Both the empty canvas menu and the orientation cube go through the real
+# viewport release signal and AppKit popup. Cube coordinates come from hit
+# testing the rendered OCCT cube, rather than guessing a screen location.
+capture-view-orientation before_canvas_menu
+view-context-menu 75 75 cancel
+expect-view-buttons none
+view-pointer move 60 60 none
+sleep 250
+expect-view-orientation ${before_canvas_menu} unchanged
+capture-view-orientation before_cube_menu
+view-context-menu-logged 'Orientation cube .* at' cancel
+expect-view-buttons none
+view-pointer move 60 55 none
+sleep 250
+expect-view-orientation ${before_cube_menu} unchanged
+mark
+view-context-menu-logged 'Orientation cube .* at' Camera/Perspective
+expect-view-buttons none
+expect-log 'Camera direction .*\(perspective\)' 30
+native-action view.orthographic
+
+# The cube's arrows (GlassButton in the Qt view) are AppKit buttons over the
+# canvas while a face is in sight. Real presses on them turn the shared
+# camera as the Qt arrows do (tools/ui-view-test.sh); off a face they go.
+mark
+click-logged '^Orientation cube front at '
+expect-log '^Camera direction 0 1 0 up 0 0 1 ' 30
+expect-log '^Native cube arrows: up, down, left, right, cw, ccw$'
+expect-native-visible orientationCube_up true
+expect-native-visible orientationCube_ccw true
+screenshot '${MITCAD_TEST_WORK}/cube-arrows.png'
+mark
+native-pointer-click orientationCube_up
+expect-log '^Orientation cube arrow up$'
+expect-log '^Camera direction 0 0 -1 up 0 1 0 ' 30
+mark
+native-pointer-click orientationCube_down
+expect-log '^Camera direction 0 1 0 up 0 0 1 ' 30
+mark
+native-pointer-click orientationCube_cw
+expect-log '^Camera direction 0 1 0 up -1 0 0 ' 30
+mark
+native-pointer-click orientationCube_ccw
+expect-log '^Camera direction 0 1 0 up 0 0 1 ' 30
+mark
+native-pointer-click orientationCube_right
+expect-log '^Camera direction -1 0 0 up 0 0 1 ' 30
+expect-native-visible orientationCube_left true
+expect-view-buttons none
+expect-native-cube-arrows
+mark
+native-action view.home
+expect-log '^Native cube arrows hidden$' 30
+expect-native-visible orientationCube_up false
+# Arrows published while a notice bar is shown are at the Qt arrows'
+# places too (the view below the bar), and stay there when the bar closes
+# (mitcad#1317). ui_init disables update checks: this notice needs no
+# network.
+command help.check_updates
+wait-log '^Native viewport notices: [1-9][0-9]* points$'
+mark
+native-action view.front
+expect-log '^Camera direction 0 1 0 up 0 0 1 ' 30
+expect-log '^Native cube arrows: up, down, left, right, cw, ccw$'
+expect-native-cube-arrows
+screenshot '${MITCAD_TEST_WORK}/cube-arrows-notice.png'
+click-logged '^Update notice Close at '
+wait-log '^Native viewport notices: 0 points$'
+expect-native-cube-arrows
+mark
+native-action view.home
+expect-log '^Native cube arrows hidden$' 30
+expect-native-visible orientationCube_up false
+
+# The view shows the origin only as its light bulb does (mitcad#1030): on
+# for the click on its XY plane below.
+mark
+native-expand native.modelTree
+native-click native.model.eye.origin
+expect-log 'Visibility Root/Origin: shown'
+
+# A body supplies real native browser and history menu targets and makes
+# action dispatch observable in the actual document, independently of input.
+# A new design models in its active Component1 (mitcad#220): the body's
+# row is Component1:1's (O1), shown once the outline is expanded.
+mark
+native-action solid.box
+expect-log 'Command Box started'
+click-logged 'Datum xy'
+native-type input_at_offset1 '0 mm'
+native-type input_at_offset2 '0 mm'
+native-type input_length '10 mm'
+native-type input_width '10 mm'
+native-type input_height '10 mm'
+native-click commandOk
+expect-log 'Added box \(New Body\)' 30
+expect-model-bodies 1 1000
+native-expand native.modelTree
+expect-native-visible native.historyCard true
+expect-native-visible native.history.F1 true
+sleep 350
+
+# Seed a stale press but never deliver its release to the viewport. Assert
+# the controller is already released when the native menu closes, before
+# any hover could conceal the problem by recovering on mouse movement.
+capture-view-orientation before_browser_menu
+view-pointer press 50 50 right
+expect-view-buttons right
+native-context-menu native.model.body:F1.b0@O1 cancel
+expect-view-buttons none
+view-pointer move 65 55 none
+sleep 250
+expect-view-orientation ${before_browser_menu} unchanged
+mark
+native-expand native.modelTree
+view-pointer press 50 50 right
+native-context-menu native.model.body:F1.b0@O1 Hide
+expect-view-buttons none
+expect-log 'Visibility .*Body1: hidden' 30
+view-pointer move 65 50 none
+sleep 250
+expect-view-orientation ${before_browser_menu} unchanged
+mark
+native-expand native.modelTree
+native-context-menu native.model.body:F1.b0@O1 Show
+expect-log 'Visibility .*Body1: shown' 30
+
+# Material ▸ (mitcad#1046) is the Qt submenu carried into the AppKit menu:
+# its entries are made when it opens, Steel (what Body1 is made of) checked;
+# a pick assigns without the Materials window, one undo step.
+mark
+native-expand native.modelTree
+native-context-menu native.model.body:F1.b0@O1 'Material/Steel'
+expect-log '^Context menu Material: Steel \| More…$' 30
+expect-log '^Context menu Material checked: Steel$' 30
+expect-log '^Material assigned from menu: Steel to 1 bodies$' 30
+expect-no-log 'Materials opened'
+mark
+native-action edit.undo
+expect-log 'Undo: Set Material of Body1' 30
+
+# A selected action can synchronously enter a modal dialog. Menu closure
+# must resume this driver before that action returns (mitcad#995).
+mark
+native-context-menu native.model.component@O1 'Design Policy…'
+focus-dialog '^Design Policy of Component1$'
+expect-log 'Design Policy dialog opened for Component1'
+button '^Cancel$'
+expect-native-dialog-gone '^Design Policy of Component1$'
+expect-log 'Design Policy dialog closed without a change'
+focus-main
+expect-model-bodies 1 1000
+
+capture-view-orientation before_history_menu
+view-pointer press 50 50 right
+native-context-menu native.history.F1 cancel
+expect-view-buttons none
+view-pointer move 60 50 none
+sleep 250
+expect-view-orientation ${before_history_menu} unchanged
+mark
+view-pointer press 50 50 right
+native-context-menu native.history.F1 'Suppress Features'
+expect-view-buttons none
+expect-log 'Suppressed Box1' 30
+expect-model-bodies 0 0
+view-pointer move 60 55 none
+sleep 250
+expect-view-orientation ${before_history_menu} unchanged
+mark
+native-context-menu native.history.F1 'Unsuppress Features'
+expect-log 'Unsuppressed Box1' 30
+expect-model-bodies 1 1000
+
+capture-view-orientation before_final_drag
+drag 50 50 58 46 right
+sleep 350
+expect-view-buttons none
+expect-view-orientation ${before_final_drag} changed
+expect-never 'OCCT view event failed|Native Mac canvas:|TestDriver: FAIL'

@@ -1,0 +1,7920 @@
+// SPDX-License-Identifier: MIT
+#include "CommandSession.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <set>
+#include <string>
+#include <memory>
+#include <utility>
+
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <Bnd_Box.hxx>
+#include <TopLoc_Location.hxx>
+
+#include <QApplication>
+#include <QEvent>
+#include <QFocusEvent>
+#include <QJsonArray>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QPointF>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSet>
+#include <QWheelEvent>
+#include <QWidget>
+#include <QtLogging>
+
+#include "../sketch/SketchConflict.hpp"
+#include "../sketch/SketchModel.hpp"
+#include "Diagnostics.hpp"
+#include "DisplayMeshes.hpp"
+#include "HybridAssembly.hpp"
+#include "InputPicks.hpp"
+#include "DefaultDistance.hpp"
+#include "Json.hpp"
+#include "LengthUnits.hpp"
+#include "ManipulatorOverlay.hpp"
+#include "ModelShapes.hpp"
+#include "ModelWorker.hpp"
+#include "Numbers.hpp"
+#include "ParameterField.hpp"
+#include "PreviewBodies.hpp"
+#include "RememberedValues.hpp"
+#include "NoticeLevel.hpp"
+#include "NoticePlaces.hpp"
+#include "TestSync.hpp"
+#include "Theme.hpp"
+
+namespace mitcad {
+namespace {
+
+// At most this long from the first pending input, even during a held drag.
+constexpr int kPreviewDelayMs = 150;
+// While a drag of Section Analysis' handle moves its plane (mitcad#3662):
+// about a frame. The window coalesces the planes to the newest one while it
+// cuts an older one (CommandHost::showDraggedSection), so the preview timer's
+// 150 ms only held the cut back behind the handle.
+constexpr int kSectionDragDelayMs = 30;
+// Previews kept per command.
+constexpr int kCachedPreviews = 24;
+// A preview shown in the interactive tier is meshed in the final one once
+// no input changed for this long and no drag goes on (mitcad#635).
+constexpr int kRefineDelayMs = 250;
+// A held drag of a motion's handle (CommandDef::dragMotion, mitcad#838)
+// that rests this long asks for the exact preview of where it is.
+constexpr int kMotionPauseMs = 250;
+// (mitcad#1788) A preview that has computed this long when a value is
+// typed is dropped for the new one: a quicker one is kept, so that values
+// stepped faster than it computes still show their intermediate result
+// (mitcad#1407), and a slow one would only hold the new value back.
+constexpr qint64 kDropPreviewAfterMs = 2000;
+constexpr double kDegreesPerRadian = 57.29577951308232;
+// A degree as the model reads "°" (pi / 180, mitcad#3098).
+constexpr double kRadiansPerDegree = 3.14159265358979323846 / 180.0;
+
+// A failed command's inputs: the error's ring colour (mitcad#1041).
+const QColor kFailedColor = viewColor(ColorRole::PreviewFailed, false);
+// What an inspection points at, apart from the inputs' colours.
+const QColor kTargetColor = viewColor(ColorRole::PreviewTarget, false);
+
+// The level of a preview that built (mitcad#1040): a warning when it built
+// with warnings (or the model's warning notices), else information.
+NoticeLevel okLevel(const QJsonObject& report) {
+  if (!report.value(QStringLiteral("warnings")).toArray().isEmpty()) {
+    return NoticeLevel::Warning;
+  }
+  return worstNoticeLevel(report.value(QStringLiteral("notices")).toArray(), NoticeLevel::Information) ==
+                 NoticeLevel::Warning
+             ? NoticeLevel::Warning
+             : NoticeLevel::Information;
+}
+
+// "faces, planes" for the log.
+QString selectFilterText(SelectFilter filter) {
+  QStringList names;
+  for (unsigned bit = 1; bit != 0 && bit <= static_cast<unsigned>(SelectKind::Feature); bit <<= 1) {
+    const auto kind = static_cast<SelectKind>(bit);
+    if (filter.testFlag(kind)) {
+      names << SelectionItem::kindName(kind, 2);
+    }
+  }
+  return names.isEmpty() ? QStringLiteral("nothing") : names.join(QStringLiteral(", "));
+}
+
+struct InspectionShape {
+  SelectionItem item;
+  TopoDS_Shape shape;
+  mutable TopoDS_Shape copy;
+  mutable bool copied = false;
+};
+
+// This context lives only inside the document's inspection worker job.
+// Placements and picked shapes were resolved while the UI owned the
+// document; calculations use private geometry copies, never the window.
+class WorkerInspectionContext final : public CommandContext {
+public:
+  WorkerInspectionContext(const Document& document, std::vector<InspectionShape> shapes, QJsonObject explode)
+      : m_document(document), m_shapes(std::move(shapes)), m_explode(std::move(explode)) {}
+
+  // As the window showed it when the job started (mitcad#2328).
+  QJsonObject shownExplode() const override { return m_explode; }
+
+  QJsonValue query(const QJsonObject& request) const override {
+    const QJsonDocument answer = parseJson(m_document.query(rustStr(compactJson(request))));
+    return answer.isArray() ? QJsonValue(answer.array()) : QJsonValue(answer.object());
+  }
+
+  std::shared_ptr<geometry::Shape> bodyShape(const QString& uid) const override {
+    return m_document.body_shape(uid.toStdString());
+  }
+
+  TopoDS_Shape itemShape(const SelectionItem& item) const override {
+    for (const InspectionShape& snapshot : m_shapes) {
+      if (snapshot.item != item) { continue; }
+      if (!snapshot.copied) {
+        if (!snapshot.shape.IsNull()) {
+          BRepBuilderAPI_Copy copier(snapshot.shape, true, false);
+          snapshot.copy = copier.Shape();
+        }
+        snapshot.copied = true;
+      }
+      return snapshot.copy;
+    }
+    return TopoDS_Shape();
+  }
+
+  TopoDS_Shape analysisShape(const QJsonObject& request) const override {
+    const auto shape = m_document.analysis_shape(rustStr(compactJson(request)));
+    return shape ? shape->occt() : TopoDS_Shape();
+  }
+
+private:
+  const Document& m_document;
+  std::vector<InspectionShape> m_shapes;
+  QJsonObject m_explode;
+};
+
+QString kindKey(ValueKind kind) {
+  switch (kind) {
+  case ValueKind::Angle:
+    return QStringLiteral("angle");
+  case ValueKind::Unitless:
+    return QStringLiteral("unitless");
+  case ValueKind::Length:
+    break;
+  }
+  return QStringLiteral("length");
+}
+
+// A number without trailing zeros.
+QString plain(double value, int decimals) {
+  QString text = QString::number(value, 'f', decimals);
+  if (text.contains(QLatin1Char('.'))) {
+    while (text.endsWith(QLatin1Char('0'))) {
+      text.chop(1);
+    }
+    if (text.endsWith(QLatin1Char('.'))) {
+      text.chop(1);
+    }
+  }
+  return text == QStringLiteral("-0") ? QStringLiteral("0") : text;
+}
+
+// A dragged value's number (`number`, in the unit shown, one of which is
+// `size` mm or radians as the model reads it) with `decimals` decimals, or
+// more where so few would read past the handle's minimum or maximum
+// (mitcad#3098: a ring parked at a joint's limit of 179.996 degrees writes
+// 179.996°, not 180°, which the joint would refuse).
+QString boundedNumber(double number, int decimals, double size, double minimum, double maximum) {
+  QString text = plain(number, decimals);
+  for (int more = decimals + 1; more <= 15; ++more) {
+    const double read = text.toDouble() * size;
+    if (read >= minimum && read <= maximum) {
+      break;
+    }
+    text = plain(number, more);
+  }
+  return text;
+}
+
+// A sketch command's `warnings` (mitcad#232).
+QStringList answerWarnings(const QJsonObject& answer) {
+  // In plain words (mitcad#1612); `warnings` keeps the agents' texts.
+  return shownTexts(answer, QStringLiteral("warnings"), QStringLiteral("warning_messages"));
+}
+
+// Warnings for a preview's log line: ", warning: a; b", or nothing.
+QString warningsLog(const QStringList& warnings) {
+  return warnings.isEmpty() ? QString() : QStringLiteral(", warning: ") + warnings.join(QStringLiteral("; "));
+}
+
+// A sketch command's `notes` (mitcad#1234: the curves of an offset that
+// vanish at its distance), information beside the warnings.
+QStringList answerNotes(const QJsonObject& answer) {
+  // In plain words (mitcad#1612); `notes` keeps the agents' texts.
+  return shownTexts(answer, QStringLiteral("notes"), QStringLiteral("note_messages"));
+}
+
+// Notes for a preview's log line: ", note: a; b", or nothing.
+QString notesLog(const QStringList& notes) {
+  return notes.isEmpty() ? QString() : QStringLiteral(", note: ") + notes.join(QStringLiteral("; "));
+}
+
+// How a handle's value box steps (mitcad#2327): as the input's panel field
+// does (CommandPanel::createRow), its kind, its name in the log and its
+// minimum, above it or at it as in the input's state `scope` (mitcad#3850).
+ParameterFieldOptions valueBoxSteps(const QString& command, const InputDef& input, const CommandState& scope) {
+  ParameterFieldOptions options;
+  options.kind = input.valueKind == ValueKind::Angle      ? ParameterKind::Angle
+                 : input.valueKind == ValueKind::Unitless ? ParameterKind::Unitless
+                                                          : ParameterKind::Length;
+  options.label = QStringLiteral("%1 %2").arg(command, input.label);
+  options.steps = true;
+  options.stepLimit.minimum = input.stepMinimum;
+  options.stepLimit.above = input.stepAboveIn(scope);
+  return options;
+}
+
+// The tones of a preview's made bodies (CommandDef::previewTone,
+// mitcad#2691): a part that joins pieces in a tone of its own, the pieces
+// in two tones as on a chessboard, by where their boxes start along each
+// axis (the pieces of a body cut in a grid), so that two pieces side by
+// side differ. Gives the tones as the log reads them, "<uid> piece 1",
+// "<uid> piece 2", "<uid> part".
+QStringList assignPreviewTones(std::vector<BodyDisplay>& bodies,
+                               const std::function<CommandDef::PreviewTone(const QString&)>& toneOf) {
+  struct Piece {
+    std::size_t index;
+    gp_XYZ low;
+  };
+  std::vector<Piece> pieces;
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    BodyDisplay& body = bodies[i];
+    if (body.style != BodyDisplay::Style::New || !body.shape) {
+      continue;
+    }
+    const CommandDef::PreviewTone tone = toneOf(QString::fromStdString(body.uid));
+    if (tone == CommandDef::PreviewTone::Part) {
+      body.tone = 2;
+    } else if (tone == CommandDef::PreviewTone::Piece) {
+      Bnd_Box box;
+      BRepBndLib::Add(body.shape->occt().Moved(body.placement), box);
+      if (!box.IsVoid()) {
+        pieces.push_back({i, box.CornerMin().XYZ()});
+      }
+    }
+  }
+  // A piece's place in the grid along an axis: how many distinct starts
+  // come before its own.
+  constexpr double kSame = 1e-3; // mm
+  std::vector<int> places(pieces.size(), 0);
+  for (int axis = 1; axis <= 3; ++axis) {
+    std::vector<double> starts;
+    for (const Piece& piece : pieces) {
+      starts.push_back(piece.low.Coord(axis));
+    }
+    std::sort(starts.begin(), starts.end());
+    std::vector<double> distinct;
+    for (const double start : starts) {
+      if (distinct.empty() || start - distinct.back() > kSame) {
+        distinct.push_back(start);
+      }
+    }
+    for (std::size_t k = 0; k < pieces.size(); ++k) {
+      const double start = pieces[k].low.Coord(axis);
+      places[k] += static_cast<int>(std::count_if(distinct.begin(), distinct.end(),
+                                                  [start](double other) { return other < start - kSame; }));
+    }
+  }
+  for (std::size_t k = 0; k < pieces.size(); ++k) {
+    bodies[pieces[k].index].tone = places[k] % 2;
+  }
+  QStringList shown;
+  for (const BodyDisplay& body : bodies) {
+    if (body.style != BodyDisplay::Style::New) {
+      continue;
+    }
+    const QString uid = QString::fromStdString(body.uid);
+    if (body.tone == 2) {
+      shown << QStringLiteral("%1 part").arg(uid);
+    } else if (toneOf(uid) == CommandDef::PreviewTone::Piece) {
+      shown << QStringLiteral("%1 piece %2").arg(uid).arg(body.tone + 1);
+    }
+  }
+  return shown;
+}
+
+// A failure of definition `index` of a batch (Built::names, mitcad#3829:
+// "Body2: …" when the fillet on the second body fails), the message as it
+// was when the batch names nothing there.
+QString namedFailure(const Built& built, int index, const QString& message) {
+  if (message.isEmpty() || index < 0 || index >= built.names.size() || built.names.at(index).isEmpty()) {
+    return message;
+  }
+  return CommandSession::tr("%1: %2").arg(built.names.at(index), message);
+}
+
+// A batch's preview report (Built::previewMore) with its failure named:
+// `error` and the error notices start with the name of the definition the
+// model gives as `failed_definition`.
+QJsonObject namedBatchReport(QJsonObject report, const Built& built) {
+  const int index = report.value(QStringLiteral("failed_definition")).toInt(-1);
+  if (index < 0 || built.names.isEmpty()) {
+    return report;
+  }
+  report.insert(QStringLiteral("error"),
+                namedFailure(built, index, report.value(QStringLiteral("error")).toString()));
+  QJsonArray notices = report.value(QStringLiteral("notices")).toArray();
+  for (qsizetype k = 0; k < notices.size(); ++k) {
+    QJsonObject notice = notices.at(k).toObject();
+    if (notice.value(QStringLiteral("level")).toString() == QStringLiteral("error")) {
+      notice.insert(QStringLiteral("message"),
+                    namedFailure(built, index, notice.value(QStringLiteral("message")).toString()));
+      notices.replace(k, notice);
+    }
+  }
+  if (!notices.isEmpty()) {
+    report.insert(QStringLiteral("notices"), notices);
+  }
+  return report;
+}
+
+} // namespace
+
+CommandSession::CommandSession(const CommandDef& def, CommandHost& host, const QString& editUid,
+                               QObject* parent)
+    : QObject(parent), m_def(def), m_host(host), m_editUid(editUid) {
+  m_previewTimer.setSingleShot(true);
+  m_previewTimer.setInterval(kPreviewDelayMs);
+  connect(&m_previewTimer, &QTimer::timeout, this, [this] { runPreview(true); });
+  TestSync::watch(&m_previewTimer);
+  m_refineTimer.setSingleShot(true);
+  m_refineTimer.setInterval(kRefineDelayMs);
+  connect(&m_refineTimer, &QTimer::timeout, this, &CommandSession::refinePreview);
+  TestSync::watch(&m_refineTimer);
+  m_lightRestTimer.setSingleShot(true);
+  connect(&m_lightRestTimer, &QTimer::timeout, this, [this] {
+    if (m_done || m_cancelRequested || m_committing || m_commitRequested || m_suspended) {
+      return;
+    }
+    if (m_host.modelBusy() || m_asyncPending) {
+      m_lightRestTimer.start(50); // once the model is free (one request at most)
+      return;
+    }
+    runLightPreview();
+  });
+  TestSync::watch(&m_lightRestTimer);
+  // A held drag of a motion's handle that rests asks for the exact preview
+  // (mitcad#838).
+  m_motionPause.setSingleShot(true);
+  m_motionPause.setInterval(kMotionPauseMs);
+  connect(&m_motionPause, &QTimer::timeout, this, [this] {
+    m_motionPaused = true;
+    if (m_proxyStats.active && m_proxyStats.releasedAt < 0 && m_proxyStats.inputAt >= 0 && !m_proxyKey.isEmpty()) {
+      // How long since the last value came, by the drag's own clock: what
+      // an exact preview while the button is held answers (mitcad#1459).
+      // (A coarse timer: it may fire up to 5 % early.)
+      qDebug().noquote() << QStringLiteral("Drag proxy %1 %2: the pointer rested %3 ms at %4 (a rest: %5 ms)")
+                                .arg(m_def.name, m_proxyKey)
+                                .arg(m_proxyStats.clock.elapsed() - m_proxyStats.inputAt)
+                                .arg(proxyValueText(m_proxyKey, m_proxyValue))
+                                .arg(kMotionPauseMs);
+    }
+    schedulePreview(0);
+  });
+  TestSync::watch(&m_motionPause);
+  // The hover of a tangent chain (mitcad#290); emitted while the view paints.
+  connect(&m_host.viewer(), &OcctViewer::hovered, this, &CommandSession::hovered, Qt::QueuedConnection);
+  // The point under the mouse, for a command that previews a click there
+  // (CommandDef::hoverPreview, mitcad#417).
+  connect(&m_host.viewer(), &OcctViewer::hoverMoved, this, &CommandSession::hoverMoved, Qt::QueuedConnection);
+  // The mouse and the clicks anywhere in the view, for a command's point on
+  // a plane (CommandDef::cursorPlane, mitcad#1196).
+  if (m_def.cursorPlane) {
+    connect(&m_host.viewer(), &OcctViewer::pointerMoved, this,
+            [this](const QPointF& position) { pointerMoved(position); });
+    connect(&m_host.viewer(), &OcctViewer::pointerLeft, this, [this] { pointerMoved(std::nullopt); });
+    connect(&m_host.viewer(), &OcctViewer::clickedAt, this, &CommandSession::clickedAt, Qt::QueuedConnection);
+  }
+  // A left drag on a plane of the command's own (CommandDef::dragPlane,
+  // mitcad#3997).
+  hookPlaneDrag();
+}
+
+CommandSession::~CommandSession() {
+  if (m_planeDragViewer) {
+    m_planeDragViewer->clearPlaneDrag(this); // a drag held is dropped untold
+  }
+  if (m_proxyShown && m_proxyViewer) {
+    // Gone without finishing (the window closes): no proxy stays drawn.
+    m_proxyViewer->setProvisional(nullptr, {});
+  }
+  if (m_presenter != nullptr) {
+    m_presenter->setActions({});
+  }
+  delete m_panel;
+  delete m_manipulators;
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+
+QVector<CommandSession::Slot> CommandSession::slotsOf(bool shownOnly) const { return slotsOf(m_state, shownOnly); }
+
+QVector<CommandSession::Slot> CommandSession::slotsOf(const CommandState& state, bool shownOnly) const {
+  QVector<Slot> result;
+  for (const InputDef& input : m_def.inputs) {
+    if (shownOnly && input.visible && !input.visible(state)) {
+      continue;
+    }
+    if (input.type != InputDef::Type::List) {
+      result.append({input.id, &input, QString(), -1});
+      continue;
+    }
+    for (int i = 0; i < state.rows(input.id); ++i) {
+      const CommandState row = state.row(input.id, i);
+      for (const InputDef& child : input.children) {
+        if (shownOnly && child.visible && !child.visible(row)) {
+          continue;
+        }
+        result.append({CommandState::rowKey(input.id, i, child.id), &child, input.id, i});
+      }
+    }
+  }
+  return result;
+}
+
+std::optional<CommandSession::Slot> CommandSession::slotOf(const QString& key) const {
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.key == key) {
+      return slot;
+    }
+  }
+  return std::nullopt;
+}
+
+CommandState CommandSession::scopeOf(const Slot& slot) const {
+  return slot.list.isEmpty() ? m_state : m_state.row(slot.list, slot.row);
+}
+
+bool CommandSession::isShown(const Slot& slot) const {
+  if (!slot.list.isEmpty()) {
+    const int list = m_def.inputIndex(slot.list);
+    const InputDef& owner = m_def.inputs[list];
+    if (owner.visible && !owner.visible(m_state)) {
+      return false;
+    }
+  }
+  return !slot.def->visible || slot.def->visible(scopeOf(slot));
+}
+
+void CommandSession::setDefaults(const InputDef& input, const QString& key) {
+  switch (input.type) {
+  case InputDef::Type::Value:
+  case InputDef::Type::Text:
+    if (!m_state.hasText(key)) {
+      QString initial = input.defaultText;
+      if (input.type == InputDef::Type::Value && input.valueKind == ValueKind::Length && !input.exactDefault) {
+        // A length default in the design's unit (mitcad#1165): "10 mm" is
+        // 0.5 in in a design in inches; a default marked so at the same
+        // length (mitcad#3032: a plain Hole's 6 mm Diameter).
+        initial = input.sameLengthDefault ? sameLengthText(initial, m_host.lengthUnit())
+                                          : defaultLengthText(initial, m_host.lengthUnit());
+      }
+      // Preferences › General › Default distance (mitcad#3245): a new
+      // feature's independent distance starts at it, ahead of a remembered
+      // value; Off, or below what the field takes, keeps the field's start.
+      bool fromDefaultDistance = false;
+      if (input.defaultDistance && input.type == InputDef::Type::Value && input.valueKind == ValueKind::Length &&
+          !isEditing() && m_analysis.isEmpty()) {
+        const std::optional<double> distance = savedDefaultDistance();
+        const QString start =
+            defaultDistanceStart(distance, m_host.lengthUnit(), input.stepMinimum, input.stepAboveMinimum);
+        if (!start.isEmpty()) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: default distance %3").arg(m_def.name, input.id, start);
+          initial = start;
+          fromDefaultDistance = true;
+        } else if (distance) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: default distance %3 mm is below the field's smallest "
+                                               "value, %4 instead")
+                                    .arg(m_def.name, input.id)
+                                    .arg(*distance)
+                                    .arg(initial);
+        }
+      }
+      if (input.remembered && input.type == InputDef::Type::Value && !isEditing() && m_analysis.isEmpty() &&
+          !fromDefaultDistance && panelValuesRemembered()) {
+        // A new feature's panel starts with the value given on the last OK
+        // (mitcad#1028), when it evaluates in this design.
+        const ValueKind kind = input.valueKind;
+        bool references = false;
+        const PanelStart opening =
+            panelStartText(m_def.id, input.id, initial, [this, kind, &references](const QString& text) {
+              try {
+                const QJsonObject answer =
+                    m_host.queryObject({{QStringLiteral("query"), QStringLiteral("evaluate")},
+                                        {QStringLiteral("expression"), text},
+                                        {QStringLiteral("kind"), kindKey(kind)}});
+                references = !answer.value(QStringLiteral("references")).toArray().isEmpty();
+                return std::isfinite(answer.value(QStringLiteral("value")).toDouble(
+                    std::numeric_limits<double>::quiet_NaN()));
+              } catch (const std::exception&) {
+                return false;
+              }
+            });
+        QString shownText = opening.text;
+        if (opening.fromMemory && kind == ValueKind::Length) {
+          // A length given in a design of another unit starts at the same
+          // length in this design's unit (mitcad#3032).
+          shownText = rememberedLengthText(opening.text, rememberedLength(m_def.id, input.id),
+                                           m_host.lengthUnit(), references);
+        }
+        if (opening.fromMemory && shownText != opening.text) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3 (%4 given)")
+                                    .arg(m_def.name, input.id, shownText, opening.text);
+        } else if (opening.fromMemory) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3").arg(m_def.name, input.id, opening.text);
+        } else if (!opening.remembered.isEmpty()) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3 does not evaluate here, %4 instead")
+                                    .arg(m_def.name, input.id, opening.remembered, initial);
+        }
+        initial = shownText;
+      }
+      if (!isEditing() && !input.printedFitFeature.isEmpty()) {
+        for (const QJsonValue& value : m_host.queryArray(QStringLiteral("printed_fit_parameters"))) {
+          const QJsonObject fit = value.toObject();
+          if (fit.value(QStringLiteral("field")).toString() == input.id &&
+              fit.value(QStringLiteral("features")).toArray().contains(input.printedFitFeature)) {
+            initial = fit.value(QStringLiteral("name")).toString();
+            break;
+          }
+        }
+      }
+      m_state.setText(key, initial);
+    }
+    break;
+  case InputDef::Type::Choice:
+    if (!m_state.hasChoice(key)) {
+      QString initial = input.defaultChoice;
+      if (input.remembered && m_seedingChoices && !isEditing() && m_analysis.isEmpty() && panelValuesRemembered()) {
+        // A new feature's panel starts with the option chosen on the last
+        // OK (mitcad#1868: Flange's Measured and Position), when the choice
+        // offers it here; only at its start (m_seedingChoices).
+        QStringList offered;
+        const QVector<QPair<QString, QString>> options =
+            key == input.id ? input.choicesIn(m_state) : input.choices;
+        for (const QPair<QString, QString>& option : options) {
+          offered << option.first;
+        }
+        const PanelStart opening = panelStartChoice(m_def.id, input.id, initial, offered);
+        if (opening.fromMemory) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3").arg(m_def.name, input.id, opening.text);
+        } else if (!opening.remembered.isEmpty()) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3 is not offered here, %4 instead")
+                                    .arg(m_def.name, input.id, opening.remembered, initial);
+        }
+        initial = opening.text;
+      }
+      m_state.setChoice(key, initial);
+    }
+    break;
+  case InputDef::Type::Check:
+  case InputDef::Type::Flip:
+    if (!m_state.hasCheck(key)) {
+      // A default read now (mitcad#3836: a preference's).
+      bool initial =
+          input.type == InputDef::Type::Check && input.defaultCheckedNow ? input.defaultCheckedNow() : input.defaultChecked;
+      if (input.type == InputDef::Type::Check && input.remembered && m_seedingChoices && !isEditing() &&
+          m_analysis.isEmpty() && panelValuesRemembered()) {
+        // A new feature's panel starts with the check as it was on the
+        // last OK (mitcad#3642: Extrude's Manual Profile Selection).
+        const PanelStart opening = panelStartCheck(m_def.id, input.id, initial);
+        if (opening.fromMemory) {
+          qDebug().noquote() << QStringLiteral("Panel %1 %2: remembered %3").arg(m_def.name, input.id, opening.text);
+        }
+        initial = opening.text == rememberedCheckText(true);
+      }
+      m_state.setChecked(key, initial);
+    }
+    break;
+  case InputDef::Type::List:
+    if (m_state.rows(key) < input.minRows) {
+      m_state.setRows(key, input.minRows);
+    }
+    break;
+  case InputDef::Type::Selection:
+  case InputDef::Type::CutTargets:
+  case InputDef::Type::Note:
+    break;
+  }
+}
+
+void CommandSession::setRowDefaults() {
+  for (const InputDef& input : m_def.inputs) {
+    if (input.type != InputDef::Type::List) {
+      continue;
+    }
+    for (int i = 0; i < m_state.rows(input.id); ++i) {
+      for (const InputDef& child : input.children) {
+        setDefaults(child, CommandState::rowKey(input.id, i, child.id));
+      }
+    }
+  }
+}
+
+PanelSettings CommandSession::panelSettings(bool kept) const {
+  PanelSettings settings;
+  for (const InputDef& input : m_def.inputs) {
+    switch (input.type) {
+    case InputDef::Type::Value: {
+      const QString text =
+          kept ? rememberedText(m_state.text(input.id), m_state.expression(input.id)) : m_state.text(input.id);
+      settings.values.insert(input.id, text);
+      // A kept length with the design's unit and its size (mitcad#3065):
+      // a design of another unit starts at the same length.
+      if (kept && input.valueKind == ValueKind::Length && !text.trimmed().isEmpty()) {
+        RememberedLength length;
+        length.unit = m_host.lengthUnit();
+        length.millimetres = m_state.value(input.id);
+        settings.lengths.insert(input.id, length);
+      }
+      break;
+    }
+    case InputDef::Type::Choice:
+      settings.choices.insert(input.id, m_state.choice(input.id));
+      break;
+    case InputDef::Type::Check:
+    case InputDef::Type::Flip:
+      settings.checks.insert(input.id, m_state.checked(input.id));
+      break;
+    default:
+      break;
+    }
+  }
+  return settings;
+}
+
+QSet<QString> CommandSession::changedSinceStart() const {
+  QSet<QString> changed;
+  for (const QString& id : changedSettings(m_startSettings, panelSettings(false))) {
+    changed.insert(id);
+  }
+  return changed;
+}
+
+std::optional<double> CommandSession::evaluateHere(const QString& text, const InputDef& input, bool* references) {
+  try {
+    const QJsonObject answer = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("evaluate")},
+                                                   {QStringLiteral("expression"), text},
+                                                   {QStringLiteral("printed_fits"), !input.printedFitFeature.isEmpty()},
+                                                   {QStringLiteral("kind"), kindKey(input.valueKind)}});
+    if (references != nullptr) {
+      *references = !answer.value(QStringLiteral("references")).toArray().isEmpty();
+    }
+    const double value = answer.value(QStringLiteral("value")).toDouble(std::numeric_limits<double>::quiet_NaN());
+    return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+  } catch (const std::exception&) {
+    return std::nullopt;
+  }
+}
+
+void CommandSession::considerKeptSettings(const QSet<QString>& changed) {
+  if (!m_def.settingsKey || isEditing() || !m_analysis.isEmpty() || !panelValuesRemembered()) {
+    return;
+  }
+  m_settingsKey = m_def.settingsKey(m_state, m_host);
+  const QString now = m_settingsKey ? m_settingsKey->text() : QString();
+  // Once per size: another pick of the same size changes nothing.
+  if (now == m_consideredKey) {
+    return;
+  }
+  m_consideredKey = now;
+  if (!m_settingsKey) {
+    return;
+  }
+  const std::optional<PanelSettings> kept = keptPanelSettings(m_def.id);
+  if (!kept) {
+    return;
+  }
+  const QString kind = m_def.featureType.isEmpty() ? m_def.name.toLower() : m_def.featureType;
+  if (!kept->key.matches(*m_settingsKey)) {
+    qDebug().noquote() << QStringLiteral("Panel %1: settings of the last %2 %3 not used: %4 differs")
+                              .arg(m_def.name, kept->key.text(), kind, now);
+    return;
+  }
+  QStringList restored;
+  QStringList left;
+  restoreSettings(*kept, changed, false, QStringLiteral("kept"), restored, left);
+  qDebug().noquote() << QStringLiteral("Panel %1: settings of the last %2 %3 restored").arg(m_def.name, now, kind);
+  if (!restored.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 restored: %2").arg(m_def.name, restored.join(QStringLiteral(", ")));
+  }
+  if (!left.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 left as changed: %2").arg(m_def.name, left.join(QStringLiteral(", ")));
+  }
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+  }
+}
+
+void CommandSession::restoreSettings(const PanelSettings& settings, const QSet<QString>& changed, bool react,
+                                     const QString& source, QStringList& restored, QStringList& left) {
+  // In the inputs' order, so that a choice's options follow the ones
+  // before it (Thread's sizes follow its Thread Type), and what an input's
+  // own reaction sets in those after it is set again from `settings`.
+  for (const InputDef& input : m_def.inputs) {
+    const QString& id = input.id;
+    bool set = false;
+    switch (input.type) {
+    case InputDef::Type::Value: {
+      QString text = settings.values.value(id).trimmed();
+      QString given;
+      if (!text.isEmpty() && input.valueKind == ValueKind::Length) {
+        // A length given in a design of another unit, at the same length
+        // in this design's unit (mitcad#3065; Thread's 12 mm Length is
+        // 0.4724409449 in); an expression naming parameters stays.
+        bool references = false;
+        if (evaluateHere(text, input, &references)) {
+          const QString shown = keptLengthText(settings, id, m_host.lengthUnit(), references).trimmed();
+          if (!shown.isEmpty() && shown != text) {
+            given = text;
+            text = shown;
+          }
+        }
+      }
+      if (text.isEmpty() || text == m_state.text(id).trimmed()) {
+        break;
+      }
+      if (changed.contains(id)) {
+        left << id;
+      } else if (const std::optional<double> value = evaluateHere(text, input); !value) {
+        qDebug().noquote()
+            << QStringLiteral("Panel %1 %2: %3 %4 does not evaluate here").arg(m_def.name, id, source, text);
+      } else {
+        m_state.setText(id, text);
+        // Before the panel is there the value is stored as evaluated, so
+        // that the input's onChange below reads it (Repeat, mitcad#1844:
+        // Hole's thread sizes follow the repeated diameter); setPresenter
+        // evaluates every value again, with its hint and error.
+        if (m_presenter) {
+          evaluate(id);
+        } else {
+          m_state.setValue(id, *value);
+        }
+        restored << (given.isEmpty() ? QStringLiteral("%1=%2").arg(id, text)
+                                     : QStringLiteral("%1=%2 (%3 given)").arg(id, text, given));
+        set = true;
+      }
+      break;
+    }
+    case InputDef::Type::Choice: {
+      if (!settings.choices.contains(id) || settings.choices.value(id) == m_state.choice(id)) {
+        break;
+      }
+      const QString value = settings.choices.value(id);
+      const QVector<QPair<QString, QString>> options = input.choicesIn(m_state);
+      if (changed.contains(id)) {
+        left << id;
+      } else if (options.isEmpty() || std::any_of(options.cbegin(), options.cend(), [&value](const auto& option) {
+                   return option.first == value;
+                 })) {
+        m_state.setChoice(id, value);
+        restored << QStringLiteral("%1=%2").arg(id, value);
+        set = true;
+      }
+      break;
+    }
+    case InputDef::Type::Check:
+    case InputDef::Type::Flip: {
+      if (!settings.checks.contains(id) || settings.checks.value(id) == m_state.checked(id)) {
+        break;
+      }
+      if (changed.contains(id)) {
+        left << id;
+      } else {
+        const bool on = settings.checks.value(id);
+        m_state.setChecked(id, on);
+        restored << QStringLiteral("%1=%2").arg(id, on ? QStringLiteral("on") : QStringLiteral("off"));
+        set = true;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+    // As when the user sets it in the panel: its own reaction (a choice's
+    // table, an fx's rows) follows.
+    if (set && react && input.onChange) {
+      input.onChange(m_state, m_host);
+    }
+  }
+}
+
+void CommandSession::applyRepeatSettings() {
+  // Repeat (mitcad#1686): a new feature's panel starts from the settings
+  // of the command's last OK; its selections stay empty.
+  if (!m_repeatSettings || isEditing() || !m_analysis.isEmpty()) {
+    return;
+  }
+  const PanelSettings settings = *std::exchange(m_repeatSettings, std::nullopt);
+  // An operation kept was chosen by hand (finish): the model's own choice
+  // does not replace it (startAutoOperation).
+  m_operationRepeated = settings.choices.contains(QStringLiteral("operation"));
+  QStringList restored;
+  QStringList left;
+  restoreSettings(settings, {}, true, QStringLiteral("repeated"), restored, left);
+  qDebug().noquote() << QStringLiteral("Panel %1 repeated: %2")
+                            .arg(m_def.name, restored.isEmpty() ? QStringLiteral("as it starts")
+                                                                : restored.join(QStringLiteral(", ")));
+  // What was set by hand, as the OK left it (mitcad#1845): the reactions
+  // above took every restored value as set by hand (Hole's sizes as typed),
+  // so that a field that followed its driver would no longer follow it.
+  QStringList byHand;
+  for (const QString& key : m_def.repeatState) {
+    const QJsonObject object = settings.stateObjects.value(key);
+    if (!object.isEmpty() || !m_state.object(key).isEmpty()) {
+      m_state.setObject(key, object);
+      byHand << QStringLiteral("%1 [%2]").arg(key, object.keys().join(QStringLiteral(", ")));
+    }
+    const bool on = settings.stateChecks.value(key);
+    if (on || m_state.hasCheck(key)) {
+      m_state.setChecked(key, on);
+      byHand << QStringLiteral("%1 %2").arg(key, on ? QStringLiteral("on") : QStringLiteral("off"));
+    }
+    // A hidden text (mitcad#3027: Constraint's holder, the component
+    // chosen to hold the picks).
+    const QString text = settings.stateTexts.value(key);
+    if (!text.isEmpty() || !m_state.text(key).isEmpty()) {
+      m_state.setText(key, text);
+      byHand << QStringLiteral("%1 \"%2\"").arg(key, text);
+    }
+  }
+  if (!byHand.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 repeated as set by hand: %2")
+                              .arg(m_def.name, byHand.join(QStringLiteral(", ")));
+  }
+  // Where the panel starts now: what the user changes later is told from
+  // it (mitcad#1298, changedSinceStart).
+  m_startSettings = panelSettings(false);
+}
+
+bool CommandSession::start(const Selection& preselection, QString& error) {
+  m_state.setStartsNewFeature(!isEditing() && m_analysis.isEmpty() && !m_repeatSettings);
+  m_seedingChoices = !isEditing() && m_analysis.isEmpty() && !m_suspended;
+  for (const InputDef& input : m_def.inputs) {
+    setDefaults(input, input.id);
+  }
+  m_seedingChoices = false;
+  setRowDefaults();
+  // Where the panel starts: an input that differs from it later was changed
+  // (mitcad#1298, considerKeptSettings).
+  m_startSettings = panelSettings(false);
+
+  if (isEditing()) {
+    QJsonObject feature;
+    QJsonArray timeline;
+    int marker = 0;
+    try {
+      feature = m_host.queryObject(
+          {{QStringLiteral("query"), QStringLiteral("feature")}, {QStringLiteral("uid"), m_editUid}});
+      const QJsonObject answer =
+          m_host.queryObject({{QStringLiteral("query"), QStringLiteral("timeline")}});
+      timeline = answer.value(QStringLiteral("features")).toArray();
+      marker = answer.value(QStringLiteral("marker")).toInt();
+    } catch (const std::exception& e) {
+      error = errorText(e);
+      return false;
+    }
+    QJsonObject def = feature.value(QStringLiteral("def")).toObject();
+    // With the feature's uid, so that its own parameters can be told apart.
+    def.insert(QStringLiteral("uid"), m_editUid);
+    // Profiles deleted from their sketch are left out: beside them the
+    // model refuses every new pick (mitcad#1264).
+    const QJsonArray missing = feature.value(QStringLiteral("missing_profiles")).toArray();
+    if (!missing.isEmpty() && def.value(QStringLiteral("profiles")).isArray()) {
+      QJsonArray kept;
+      for (const QJsonValue& profile : def.value(QStringLiteral("profiles")).toArray()) {
+        if (missing.contains(profile)) {
+          ++m_missingProfiles;
+        } else {
+          kept.append(profile);
+        }
+      }
+      def.insert(QStringLiteral("profiles"), kept);
+      QStringList sketches;
+      for (const QJsonValue& profile : missing) {
+        const QString uid = profile.toObject().value(QStringLiteral("sketch")).toString();
+        QString name = uid;
+        for (const QJsonValue& entry : timeline) {
+          if (entry.toObject().value(QStringLiteral("uid")).toString() == uid) {
+            name = entry.toObject().value(QStringLiteral("name")).toString();
+          }
+        }
+        if (!sketches.contains(name)) {
+          sketches.append(name);
+        }
+      }
+      m_missingSketches = sketches.join(QStringLiteral(", "));
+      qDebug().noquote() << QStringLiteral("Panel %1 left out %2 profile(s) deleted from %3")
+                                .arg(m_def.name)
+                                .arg(m_missingProfiles)
+                                .arg(m_missingSketches);
+    }
+    const QString type = def.value(QStringLiteral("type")).toString();
+    if ((type != m_def.featureType && !m_def.editsAlso.contains(type)) || !m_def.load ||
+        (m_def.canEdit && !m_def.canEdit(def))) {
+      error = tr("%1 cannot edit %2.").arg(m_def.name, feature.value(QStringLiteral("name")).toString());
+      // What the panel does not hold, in words (mitcad#1885).
+      const QString why = m_def.editRefusal ? m_def.editRefusal(def) : QString();
+      if (!why.isEmpty()) {
+        error += QLatin1Char(' ') + why;
+      }
+      return false;
+    }
+    m_def.load(def, m_state, m_host);
+    if (!m_def.suppressInput.isEmpty()) {
+      // Its Suppress as the feature is now (mitcad#2293).
+      m_state.setChecked(m_def.suppressInput, feature.value(QStringLiteral("suppressed")).toBool());
+    }
+    setRowDefaults();
+    int position = -1;
+    for (int i = 0; i < timeline.size(); ++i) {
+      if (timeline[i].toObject().value(QStringLiteral("uid")).toString() == m_editUid) {
+        position = i;
+      }
+    }
+    // An edit in place (mitcad#1812) keeps the design as it is.
+    if (position >= 0 && marker > position && !m_def.editInPlace) {
+      // Show the model as the feature finds it.
+      const QJsonObject rollback{{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+                                 {QStringLiteral("position"), position}};
+      m_markerPosition = position;
+      m_originalMarker = marker;
+      if (m_deferStartRollback) {
+        m_startRollback = rollback;
+        m_startRollback.insert(QStringLiteral("temporary"), true);
+      } else {
+        m_startDepth = undoDepth(); // visibility changes are run again from here (mitcad#295)
+        if (!m_host.runCommand(rollback)) {
+          error = tr("Could not roll the timeline back to %1.")
+                      .arg(feature.value(QStringLiteral("name")).toString());
+          return false;
+        }
+        m_markerMoved = true;
+        m_host.refreshScene();
+        if (m_def.rolledBack) {
+          m_def.rolledBack(m_state, m_host);
+        }
+      }
+    }
+  } else if (!m_analysis.isEmpty()) {
+    if (!m_def.load) {
+      error = tr("%1 cannot edit %2.").arg(m_def.name, m_analysis.value(QStringLiteral("name")).toString());
+      return false;
+    }
+    m_def.load(m_analysis, m_state, m_host);
+    setRowDefaults();
+  } else if (m_def.preselect) {
+    m_def.preselect(preselection, m_state, m_host);
+    considerKeptSettings({});
+    if (m_def.init) {
+      m_def.init(m_state, m_host);
+    }
+    setRowDefaults();
+  } else {
+    // What was selected before the command goes to the first input that
+    // takes it.
+    const QVector<Slot> all = slotsOf(false);
+    const ItemResolver resolve = resolver();
+    for (const SelectionItem& picked : preselection) {
+      // A sketch axis or the origin selected in sketch mode (mitcad#899)
+      // goes only to an input that takes the sketch's axes (Mirror's
+      // Mirror Line): it is no entity of the sketch until a step makes it.
+      const bool sketchAxis = sketch::isAxisSelection(picked);
+      for (const Slot& slot : all) {
+        const InputDef& input = *slot.def;
+        // Nor to one the command fills itself (InputDef::chosenByClick,
+        // mitcad#3642: Extrude's Sketch).
+        if (input.type != InputDef::Type::Selection || input.chosenByClick || !input.takesIn(picked, scopeOf(slot)) ||
+            !isReferable(picked) || (sketchAxis && !input.sketchAxes)) {
+          continue;
+        }
+        const SelectionItem item = input.takenIn(picked, m_state, m_host);
+        Selection& items = m_state.items(slot.key);
+        if (!containsEntry(items, item, resolve) && (input.max == 0 || items.size() < input.max)) {
+          items.append(item);
+          m_preselectedInputs.insert(slot.key);
+          // As a click's pick reacts (mitcad#3168: Length's mode).
+          if (input.onPickPreselected && input.onPick) {
+            input.onPick(picked, m_state, m_host);
+          }
+          break;
+        }
+      }
+    }
+    if (m_def.preselected) {
+      m_def.preselected(preselection, m_state, m_host);
+    }
+    // The faces selected before Thread give its size (mitcad#1298): a match
+    // starts the panel from the last thread's settings.
+    considerKeptSettings({});
+    if (m_def.init) {
+      m_def.init(m_state, m_host);
+    }
+    setRowDefaults();
+  }
+  if (!isEditing() && m_analysis.isEmpty() && !preselection.isEmpty()) {
+    // What a hook put in an input from the selection made before the
+    // command counts as that selection (mitcad#3168: Point Cloud
+    // Deviation's body of a selected face); what it chose itself (the
+    // first shown body) does not.
+    for (const Slot& slot : slotsOf(false)) {
+      if (slot.def->type != InputDef::Type::Selection) {
+        continue;
+      }
+      for (const SelectionItem& item : m_state.items(slot.key)) {
+        const auto isItsSelection = [&item](const SelectionItem& before) {
+          return !item.owner.isEmpty() && item.owner == before.owner &&
+                 ((item.kind == before.kind && item.name == before.name) || item.kind == SelectKind::Body);
+        };
+        const bool selected = std::any_of(preselection.cbegin(), preselection.cend(), isItsSelection);
+        if (selected) {
+          m_preselectedInputs.insert(slot.key);
+          break;
+        }
+      }
+    }
+  }
+  applyRepeatSettings(); // started by Repeat (mitcad#1686)
+  canonicalizeSelections();
+  startAutoOperation();
+  // What was selected before a command whose picks apply at once is applied
+  // now, each its own undo step (mitcad#3836: a face selected, then P).
+  if (m_def.appliesEachPick) {
+    if (const InputDef* input = m_def.primarySelection(); input != nullptr && !m_state.items(input->id).isEmpty()) {
+      applyPicks(input->id);
+    }
+  }
+  return true;
+}
+
+ItemResolver CommandSession::resolver() const {
+  // Asked once per item while the resolver lives (a pick, a start): the
+  // model does not change in between.
+  auto known = std::make_shared<QHash<QString, QStringList>>();
+  const CommandHost* host = &m_host;
+  return [host, known](const SelectionItem& item) -> QStringList {
+    if (item.kind != SelectKind::Profile) {
+      return {};
+    }
+    const QString key = item.owner + QLatin1Char('|') + item.name;
+    const auto found = known->constFind(key);
+    if (found != known->cend()) {
+      return found.value();
+    }
+    // Every region the key means now, the main one first: all pieces of a
+    // region a sketch edit split (mitcad#407, #410).
+    QStringList regions;
+    try {
+      const QJsonObject answer = host->query({{QStringLiteral("query"), QStringLiteral("profile")},
+                                              {QStringLiteral("sketch"), item.owner},
+                                              {QStringLiteral("region"), item.name}})
+                                     .toObject();
+      for (const QJsonValue& region : answer.value(QStringLiteral("regions")).toArray()) {
+        regions << region.toString();
+      }
+      const QString main = answer.value(QStringLiteral("region")).toString();
+      if (regions.isEmpty() && !main.isEmpty()) {
+        regions << main;
+      }
+    } catch (const std::exception&) {
+      // A sketch or key the model does not know: only equal keys are one.
+    }
+    known->insert(key, regions);
+    return regions;
+  };
+}
+
+void CommandSession::canonicalizeSelections() {
+  const ItemResolver resolve = resolver();
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.def->type != InputDef::Type::Selection) {
+      continue;
+    }
+    Selection& items = m_state.items(slot.key);
+    for (SelectionItem& item : items) {
+      if (item.kind == SelectKind::Profile) {
+        // An occurrence given stays (mitcad#3553): a region of another
+        // component's sketch loaded where its link saw it, or selected
+        // before at the occurrence clicked, as a click in the command
+        // keeps it.
+        if (item.occurrence.isEmpty()) {
+          item.occurrence = m_host.profileOccurrence(item.owner);
+        }
+      } else if (item.occurrence.isEmpty() &&
+                 (item.kind == SelectKind::SketchCurve || item.kind == SelectKind::SketchPoint)) {
+        // Where the view shows the sketch, as a pick there gives: a loaded
+        // To Object or Start Object of a component's sketch is then in the
+        // profiles' occurrence, not refused as another's (mitcad#1599).
+        item.occurrence = m_host.profileOccurrence(item.owner);
+      } else if (item.occurrence.isEmpty() &&
+                 (item.kind == SelectKind::Face || item.kind == SelectKind::Edge ||
+                  item.kind == SelectKind::Vertex || item.kind == SelectKind::Body)) {
+        item.occurrence = m_host.bodyOccurrence(item.owner);
+      } else if (item.occurrence.isEmpty() &&
+                 (item.kind == SelectKind::Plane || item.kind == SelectKind::Axis ||
+                  item.kind == SelectKind::Point)) {
+        item.occurrence = m_host.datumOccurrence(item.owner);
+      }
+    }
+    items = uniqueProfiles(items, resolve);
+  }
+}
+
+void CommandSession::startAsync(const Selection& preselection,
+                                std::function<void(bool, const QString&)> completion) {
+  if (m_done || m_cancelRequested) {
+    if (!m_done) { finish(false); }
+    completion(false, tr("Computation canceled."));
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this, preselection, completion = std::move(completion)] {
+      startAsync(preselection, completion);
+    });
+    return;
+  }
+  m_deferStartRollback = true;
+  QString error;
+  const bool ready = start(preselection, error);
+  m_deferStartRollback = false;
+  if (!ready) {
+    completion(false, error);
+    return;
+  }
+  const auto stopped = [this, completion](const QString& reason) {
+    connect(this, &CommandSession::finished, this, [completion, reason](bool) {
+      completion(false, reason);
+    });
+    finish(false);
+  };
+  m_asyncPending = true;
+  commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("begin_command")}}},
+      [this, completion, stopped](const CommandHost::AsyncResult& checkpoint) {
+        if (checkpoint.succeeded()) {
+          m_checkpoint = checkpoint.answer.value(QStringLiteral("token"));
+        }
+        if (!checkpoint.succeeded() || !m_checkpoint.isString()) {
+          m_asyncPending = false;
+          const QString error = checkpoint.cancelled ? tr("Computation canceled.") : checkpoint.error;
+          if (m_cancelRequested) { stopped(error); }
+          else { completion(false, error); }
+          return;
+        }
+        if (m_cancelRequested) {
+          m_asyncPending = false;
+          stopped(tr("Computation canceled."));
+          return;
+        }
+        if (m_startRollback.isEmpty()) {
+          m_asyncPending = false;
+          completion(true, QString());
+          return;
+        }
+        commandSequenceAsync(QJsonArray{m_startRollback},
+            [this, completion, stopped](const CommandHost::AsyncResult& result) {
+              m_asyncPending = false;
+              m_markerMoved = result.succeeded();
+              m_startRollback = {};
+              const QString error = result.cancelled ? tr("Computation canceled.") : result.error;
+              if (m_cancelRequested || !result.succeeded()) {
+                if (!error.isEmpty()) { m_host.showHint(error); }
+                stopped(error);
+                return;
+              }
+              m_host.refreshScene();
+              if (m_def.rolledBack) {
+                m_def.rolledBack(m_state, m_host);
+              }
+              completion(true, QString());
+            });
+      });
+}
+
+CommandPanel* CommandSession::createPanel(QWidget* parent) {
+  m_panel = new CommandPanel(m_def, m_state, isEditing() || !m_analysis.isEmpty(), parent);
+  setPresenter(*m_panel);
+  return m_panel;
+}
+
+void CommandSession::setPresenter(CommandPresenter& presenter) {
+  if (m_presenter != nullptr) {
+    m_presenter->setActions({});
+  }
+  m_presenter = &presenter;
+  CommandPresenter::Actions actions;
+  actions.textEdited = [this](const QString& key, const QString& text) {
+    m_state.setText(key, text);
+    const auto slot = slotOf(key);
+    if (slot && slot->def->type == InputDef::Type::Value) {
+      m_valueTyped = true; // Ctrl hides no preview there now (mitcad#1421)
+      evaluate(key);
+      if (slot->def->onChange) {
+        // A typed value sets the inputs that follow it (mitcad#375: a
+        // length typed in BUILD detaches it from its auto length).
+        slot->def->onChange(m_state, m_host);
+        if (m_presenter) {
+          m_presenter->refresh(m_state);
+        }
+      }
+      // Typing in a field the keyboard moved to by itself: the names to
+      // pick into it are wanted now (valueFocused).
+      if (key == m_pickTarget && m_pickFocused && !m_picker) {
+        showParameterLabels();
+      }
+    } else if (slot) {
+      qDebug().noquote() << QStringLiteral("%1 %2: %3").arg(m_def.name, slot->def->label, text);
+      if (slot->def->onChange) {
+        // A typed text too (mitcad#375: BUILD's search narrows its picker).
+        slot->def->onChange(m_state, m_host);
+      }
+    }
+    inputsChanged();
+  };
+  // A value entered with decimal commas shows them as points, as the model
+  // keeps it ("12,5" becomes "12.5 mm"; mitcad#2), and a bare number gets
+  // its unit ("15" becomes "15 mm", mitcad#656, as the value boxes do).
+  actions.valueCommitted = [this](const QString& key) {
+    // What reads the value only once it is committed (InputDef::onCommit).
+    if (const auto slot = slotOf(key); !m_done && slot && slot->def->onCommit) {
+      slot->def->onCommit(m_state, m_host);
+      inputsChanged();
+    }
+    const QString text = m_state.text(key).trimmed();
+    const QString expression = m_state.expression(key);
+    const bool bare = parsePlainNumber(text).has_value();
+    if (m_done || !std::isfinite(m_state.value(key)) || (!text.contains(QLatin1Char(',')) && !bare) ||
+        expression.isEmpty() || expression == text) {
+      return;
+    }
+    // A grid's cell (InputDef::gridRows) keeps a bare number as typed: its
+    // column's heading and the design's unit say what it is, and the cell
+    // is narrow; the expression has the unit all the same.
+    const QString listId = key.section(QLatin1Char('.'), 0, 0);
+    for (const InputDef& input : m_def.inputs) {
+      if (bare && input.type == InputDef::Type::List && input.gridRows && input.id == listId) {
+        return;
+      }
+    }
+    ++m_generation;
+    m_state.setText(key, expression);
+    evaluate(key);
+    inputsChanged();
+  };
+  actions.choiceChanged = [this](const QString& key, const QString& value) {
+    m_state.setChoice(key, value);
+    autoOperationOverruled(key);
+    if (const auto slot = slotOf(key)) {
+      for (const auto& [choice, label] : slot->def->choicesIn(scopeOf(*slot))) {
+        if (choice == value) {
+          qDebug().noquote()
+              << QStringLiteral("%1: %2 = %3").arg(m_def.name, slot->def->label, label);
+          break;
+        }
+      }
+      if (slot->def->onChange) {
+        slot->def->onChange(m_state, m_host);
+        // Values it set (made NaN) are evaluated again (Drive
+        // Joint: the motion's value where it is).
+        if (m_presenter) {
+          m_presenter->refresh(m_state);
+        }
+        for (const Slot& other : slotsOf(true)) {
+          if (other.def->type == InputDef::Type::Value && std::isnan(m_state.value(other.key))) {
+            evaluate(other.key);
+          }
+        }
+      }
+    }
+    inputsChanged();
+  };
+  actions.checkChanged = [this](const QString& key, bool on) {
+    const auto slot = slotOf(key);
+    // A flip that is an action (InputDef::flipAction, mitcad#3416) keeps no
+    // state of its own: each click reverses once.
+    const bool action = slot && slot->def->type == InputDef::Type::Flip && slot->def->flipAction;
+    m_state.setChecked(key, on && !action);
+    if (slot) {
+      if (action) {
+        qDebug().noquote() << QStringLiteral("%1: %2").arg(m_def.name, slot->def->label);
+      } else {
+        qDebug().noquote() << QStringLiteral("%1: %2 = %3")
+                                  .arg(m_def.name, slot->def->label,
+                                       on ? QStringLiteral("on") : QStringLiteral("off"));
+      }
+      // A check's own reaction (InputDef::onChange), as a choice's and an
+      // object's: Send to Slicer keeps Center on Plate, Drop to Bed and
+      // Use the Open Slicer Window as soon as they change (mitcad#1162).
+      if (slot->def->onChange) {
+        // The selections it changes are changed picks: listed,
+        // highlighted, their own reaction run (mitcad#3642: Manual Profile
+        // Selection empties or fills Extrude's Profiles).
+        QVector<QPair<QString, Selection>> picksBefore;
+        for (const Slot& other : slotsOf(false)) {
+          if (other.def->type == InputDef::Type::Selection) {
+            picksBefore.append(qMakePair(other.key, std::as_const(m_state).items(other.key)));
+          }
+        }
+        slot->def->onChange(m_state, m_host);
+        for (const QPair<QString, Selection>& before : picksBefore) {
+          if (std::as_const(m_state).items(before.first) != before.second) {
+            selectionChanged(before.first);
+          }
+        }
+        // Values it set (made NaN) are evaluated again, as after a
+        // choice's: Flip Start Offset's reversed Offset (mitcad#3416),
+        // checked, logged and previewed as if typed.
+        if (m_presenter) {
+          m_presenter->refresh(m_state);
+        }
+        for (const Slot& other : slotsOf(true)) {
+          if (other.def->type == InputDef::Type::Value && std::isnan(m_state.value(other.key))) {
+            evaluate(other.key);
+          }
+        }
+      }
+    }
+    // Whole Opening (mitcad#1955): the picked free edges of the inputs it
+    // decides as their whole openings (on), or as the edges they were
+    // picked by (off; an opening read from the definition stays whole).
+    for (const Slot& other : slotsOf(false)) {
+      const InputDef& input = *other.def;
+      if (input.type != InputDef::Type::Selection || !input.takesOpenings || input.wholeOpeningCheck != key) {
+        continue;
+      }
+      Selection converted;
+      for (const SelectionItem& item : std::as_const(m_state).items(other.key)) {
+        const SelectionItem kept = on ? wholeOpeningItem(item) : singleFreeEdgeItem(item);
+        if (!converted.contains(kept)) {
+          converted.append(kept);
+        }
+      }
+      if (converted != std::as_const(m_state).items(other.key)) {
+        m_state.setItems(other.key, converted);
+        selectionChanged(other.key); // logged, highlighted, previewed
+      }
+    }
+    inputsChanged();
+  };
+  actions.objectChanged = [this](const QString& key, const QJsonObject& value) {
+    autoOperationOverruled(key);
+    m_state.setObject(key, value);
+    if (const auto slot = slotOf(key); slot && slot->def->onChange) {
+      slot->def->onChange(m_state, m_host);
+    }
+    inputsChanged();
+  };
+  actions.highlightRequested = [this](const Selection& items) {
+    m_previewHighlights = items;
+    updateHighlights();
+  };
+  actions.selectionActivated = [this](const QString& key) { activate(key); };
+  actions.selectionCleared = [this](const QString& key) {
+    m_state.items(key).clear();
+    activate(key);
+    selectionChanged(key);
+  };
+  actions.itemMoved = [this](const QString& key, int from, int to) {
+    Selection& items = m_state.items(key);
+    if (from >= 0 && from < items.size() && to >= 0 && to < items.size()) {
+      items.move(from, to);
+      selectionChanged(key);
+    }
+  };
+  actions.itemRemoved = [this](const QString& key, int index) {
+    Selection& items = m_state.items(key);
+    if (index >= 0 && index < items.size()) {
+      items.removeAt(index);
+      selectionChanged(key);
+    }
+  };
+  actions.rowAdded = [this](const QString& list) {
+    const int row = m_state.rows(list);
+    m_state.setRows(list, row + 1);
+    setRowDefaults();
+    m_presenter->refresh(m_state);
+    QString first;
+    for (const Slot& slot : slotsOf(false)) {
+      if (slot.list == list && slot.row == row) {
+        if (slot.def->type == InputDef::Type::Value) {
+          evaluate(slot.key);
+        } else if (slot.def->type == InputDef::Type::Selection && first.isEmpty()) {
+          first = slot.key;
+        }
+      }
+    }
+    qDebug().noquote() << QStringLiteral("%1: added %2 row %3").arg(m_def.name, list).arg(row + 1);
+    if (!first.isEmpty()) {
+      activate(first);
+    }
+    updateHighlights();
+    inputsChanged();
+  };
+  actions.rowRemoved = [this](const QString& list, int index) {
+    const int list_ = m_def.inputIndex(list);
+    if (list_ < 0 || m_state.rows(list) <= m_def.inputs[list_].minRows) {
+      return;
+    }
+    m_state.removeRow(list, index);
+    qDebug().noquote() << QStringLiteral("%1: removed %2 row %3").arg(m_def.name, list).arg(index + 1);
+    m_presenter->refresh(m_state);
+    for (const Slot& slot : slotsOf(false)) {
+      if (slot.list == list && slot.def->type == InputDef::Type::Value) {
+        evaluate(slot.key);
+      }
+    }
+    if (m_active.startsWith(list + QLatin1Char('.'))) {
+      activateFirstNeeded();
+    }
+    updateHighlights();
+    inputsChanged();
+  };
+  // A row moved up or down (InputDef::orderedRows, mitcad#2506): its
+  // inputs' values go with it.
+  actions.rowMoved = [this](const QString& list, int from, int to) {
+    const int count = m_state.rows(list);
+    if (from == to || from < 0 || to < 0 || from >= count || to >= count) {
+      return;
+    }
+    m_state.moveRow(list, from, to);
+    qDebug().noquote() << QStringLiteral("%1: moved %2 row %3 to %4").arg(m_def.name, list).arg(from + 1).arg(to + 1);
+    m_presenter->refresh(m_state);
+    for (const Slot& slot : slotsOf(false)) {
+      if (slot.list == list && slot.def->type == InputDef::Type::Value) {
+        evaluate(slot.key);
+      }
+    }
+    updateHighlights();
+    inputsChanged();
+  };
+  actions.accepted = [this] {
+    m_okAgain = false; // OK closes, also after a Shift + click that waited (mitcad#2670)
+    commit();
+  };
+  actions.acceptedAgain = [this] { commitAgain(); };
+  actions.rejected = [this] { cancel(); };
+
+  // Both frontends can deliver edits while a preview computes. Numeric
+  // motion replaces the pending value without cancelling useful work.
+  {
+    auto action = actions.textEdited;
+    actions.textEdited = [this, action](const QString& key, const QString& value) {
+      const auto slot = slotOf(key);
+      if (slot && slot->def->type == InputDef::Type::Value) {
+        // Typing takes over from a drag: nothing provisional of the drag
+        // stays (mitcad#636).
+        hideDragProxy(QStringLiteral("a value was typed"), true);
+        numericInputAction(key, [action, key, value] { action(key, value); }, true);
+      } else if (slot && slot->def->type == InputDef::Type::Text) {
+        // A text field's edits too, one pending per field (mitcad#3222): an
+        // edit queued while the model computed ran after a later one taken
+        // at once and put the older text back (a formula's closing bracket
+        // lost: the field showed it, the command had not).
+        numericInputAction(key, [action, key, value] { action(key, value); }, true);
+      } else {
+        inputAction([action, key, value] { action(key, value); });
+      }
+    };
+  }
+  {
+    auto action = actions.valueCommitted;
+    actions.valueCommitted = [this, action](const QString& key) {
+      // Normalize the latest pending text, never a superseded expression.
+      if (const auto pending = m_pendingNumbers.value(key)) {
+        auto edited = std::move(*pending);
+        *pending = [edited = std::move(edited), action, key] { edited(); action(key); };
+      } else {
+        inputAction([action, key] { action(key); }, false);
+      }
+    };
+  }
+  {
+    auto action = actions.choiceChanged;
+    actions.choiceChanged = [this, action](const QString& key, const QString& value) {
+      inputAction([action, key, value] { action(key, value); });
+    };
+  }
+  {
+    auto action = actions.checkChanged;
+    actions.checkChanged = [this, action](const QString& key, bool value) {
+      inputAction([action, key, value] { action(key, value); });
+    };
+  }
+  {
+    auto action = actions.objectChanged;
+    actions.objectChanged = [this, action](const QString& key, const QJsonObject& value) {
+      inputAction([action, key, value] { action(key, value); });
+    };
+  }
+  {
+    auto action = actions.selectionActivated;
+    actions.selectionActivated = [this, action](const QString& key) {
+      inputAction([action, key] { action(key); });
+    };
+  }
+  {
+    auto action = actions.selectionCleared;
+    actions.selectionCleared = [this, action](const QString& key) {
+      structuralInputAction(key, [action, key] { action(key); });
+    };
+  }
+  {
+    auto action = actions.itemMoved;
+    actions.itemMoved = [this, action](const QString& key, int from, int to) {
+      structuralInputAction(key, [action, key, from, to] { action(key, from, to); });
+    };
+  }
+  {
+    auto action = actions.itemRemoved;
+    actions.itemRemoved = [this, action](const QString& key, int index) {
+      structuralInputAction(key, [action, key, index] { action(key, index); });
+    };
+  }
+  {
+    auto action = actions.rowAdded;
+    actions.rowAdded = [this, action](const QString& key) {
+      structuralInputAction(key, [action, key] { action(key); });
+    };
+  }
+  {
+    auto action = actions.rowRemoved;
+    actions.rowRemoved = [this, action](const QString& key, int index) {
+      structuralInputAction(key, [action, key, index] { action(key, index); });
+    };
+  }
+  {
+    auto action = actions.rowMoved;
+    actions.rowMoved = [this, action](const QString& key, int from, int to) {
+      structuralInputAction(key, [action, key, from, to] { action(key, from, to); });
+    };
+  }
+  actions.valueFocused = [this](const QString& key, bool focused) { valueFocused(key, focused); };
+  // The button beside a choice (InputDef::onButton, mitcad#418): once the
+  // model is idle, with the input's state; it changes no input itself.
+  actions.buttonClicked = [this](const QString& key) {
+    inputAction(
+        [this, key] {
+          const auto slot = slotOf(key);
+          if (slot && slot->def->onButton) {
+            qDebug().noquote() << QStringLiteral("%1: %2 button").arg(m_def.name, slot->def->label);
+            slot->def->onButton(scopeOf(*slot), m_host);
+          } else if (slot && slot->def->onButtonEdit) {
+            // A button that fills in fields: the values it typed are
+            // evaluated as typed ones are, and shown.
+            qDebug().noquote() << QStringLiteral("%1: %2 button").arg(m_def.name, slot->def->label);
+            slot->def->onButtonEdit(m_state, m_host);
+            for (const Slot& other : slotsOf(true)) {
+              if (other.def->type == InputDef::Type::Value) {
+                evaluate(other.key);
+              }
+            }
+            if (m_presenter) {
+              m_presenter->refresh(m_state);
+            }
+            inputsChanged();
+          }
+        },
+        false);
+  };
+  // A note row's button (InputDef::onNoteAction, mitcad#655): once the
+  // model is idle, with the row's state; the inputs that show the model
+  // follow it (CommandDef::modelChanged) and are shown again.
+  actions.noteAction = [this](const QString& key, int index) {
+    inputAction(
+        [this, key, index] {
+          const auto slot = slotOf(key);
+          if (slot && slot->def->onNoteAction) {
+            qDebug().noquote() << QStringLiteral("%1: %2 action %3").arg(m_def.name, key).arg(index);
+            // An action can show a menu (3D Print's Own settings, mitcad#655)
+            // in whose loop the design and this command can close
+            // (mitcad#3341).
+            const QPointer<CommandSession> self(this);
+            slot->def->onNoteAction(index, scopeOf(*slot), m_host);
+            if (!self || m_done || m_cancelRequested) {
+              return;
+            }
+          }
+          refreshInputs();
+        },
+        false);
+  };
+  // A value field's mark (InputDef::onMark, mitcad#980: a Hole field's
+  // Reset to size): once the model is idle, as a choice's change does: the
+  // inputs it set shown again, those it left without a value evaluated.
+  actions.markClicked = [this](const QString& key) {
+    inputAction([this, key] {
+      const auto slot = slotOf(key);
+      if (!slot || !slot->def->onMark || !slot->def->markFor || slot->def->markFor(m_state).action.isEmpty()) {
+        return;
+      }
+      qDebug().noquote() << QStringLiteral("%1: %2 mark clicked").arg(m_def.name, key);
+      slot->def->onMark(m_state, m_host);
+      if (m_presenter) {
+        m_presenter->refresh(m_state);
+      }
+      for (const Slot& other : slotsOf(true)) {
+        if (other.def->type == InputDef::Type::Value && std::isnan(m_state.value(other.key))) {
+          evaluate(other.key);
+        }
+      }
+      inputsChanged();
+    });
+  };
+  actions.detached = [this] { presenterDetached(); };
+  // The pointer over the panel's message (mitcad#1327): the places of the
+  // preview's notices are painted in the view while it stays.
+  actions.messageHovered = [this](bool on) { hoverMessage(on); };
+  // The pointer over a note row (mitcad#1643): what the row is about.
+  actions.noteHovered = [this](const QString& key, bool on) { hoverNote(key, on); };
+  // The pointer over a row of an input's list of picks (mitcad#2064): that
+  // pick.
+  actions.pickHovered = [this](const QString& key, int index) { hoverPick(key, index); };
+  // The pointer over a row of a choice's list (mitcad#1794): what the
+  // row's option is about.
+  actions.choiceHovered = [this](const QString& key, const QString& value) { hoverChoice(key, value); };
+  // The pointer over a row of an inspection's answer (mitcad#1979): its
+  // places, Measure's distance between its points.
+  actions.resultHovered = [this](const QString& key, bool on) { hoverResult(key, on); };
+  // The button beside the message (mitcad#1634): Activate <component>
+  // beside the refusal of picks of several components; once the model is
+  // idle, the host activates it and keeps only its picks.
+  actions.messageAction = [this] {
+    inputAction([this] {
+      if (m_activationOffer.isEmpty()) {
+        return;
+      }
+      qDebug().noquote() << QStringLiteral("Panel %1 activate %2 clicked")
+                                .arg(m_def.name, m_activationOffer.value(QStringLiteral("name")).toString());
+      m_host.takeActivationOffer(*this);
+      updateActivationOffer();
+    });
+  };
+  // A link of an inspection's result ("point:x,y,z", Print Analysis'
+  // thinnest wall, mitcad#620): the view shows that point of the design,
+  // 20 mm across; "box:x0,y0,z0,x1,y1,z1" (a result row's faces,
+  // Accessibility Analysis, mitcad#2638) shows that box.
+  actions.resultLinkActivated = [this](const QString& link) {
+    const bool isBox = link.startsWith(QStringLiteral("box:"));
+    const QStringList numbers = link.startsWith(QStringLiteral("point:")) ? link.mid(6).split(QLatin1Char(','))
+                                : isBox ? link.mid(4).split(QLatin1Char(','))
+                                        : QStringList();
+    if (numbers.size() != (isBox ? 6 : 3)) {
+      return;
+    }
+    double at[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < numbers.size(); ++i) {
+      bool ok = false;
+      at[i] = numbers.at(i).toDouble(&ok);
+      if (!ok || !std::isfinite(at[i])) {
+        return;
+      }
+    }
+    Bnd_Box box;
+    if (isBox) {
+      box.Update(at[0], at[1], at[2], at[3], at[4], at[5]);
+    } else {
+      box.Update(at[0] - 10.0, at[1] - 10.0, at[2] - 10.0, at[0] + 10.0, at[1] + 10.0, at[2] + 10.0);
+    }
+    m_host.viewer().frameBox(box);
+    qDebug().noquote() << QStringLiteral("%1: shows %2").arg(m_def.name, link);
+  };
+  presenter.setActions(std::move(actions));
+
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.def->type == InputDef::Type::Value) {
+      evaluate(slot.key);
+    } else if (slot.def->type == InputDef::Type::Selection) {
+      logSelection(slot.key);
+    }
+  }
+  listItems();
+  // The selection made before the command may span components
+  // (mitcad#1634): the new presenter shows the Activate button.
+  m_activationOffer = QJsonObject();
+  updateActivationOffer();
+  const QVector<Slot> shown = slotsOf(true);
+  m_selectionsComplete = selectionsSatisfied();
+  for (const Slot& slot : shown) {
+    if (slot.def->type == InputDef::Type::Selection) {
+      m_shownSelections.insert(slot.key);
+    }
+  }
+  activateFirstNeeded();
+  m_presenter->refresh(m_state);
+  refreshHeadingSummaries();
+  logMarks(); // an edited feature's fields that do not follow (mitcad#980)
+  if (m_def.inspect) {
+    m_sectionBefore = m_host.section();
+  }
+  bool handles = static_cast<bool>(m_def.previewMarkers) || static_cast<bool>(m_def.previewMarkersIn) ||
+                 static_cast<bool>(m_def.viewLines) || static_cast<bool>(m_def.pickMarkers) ||
+                 static_cast<bool>(m_def.hoverMarker) || static_cast<bool>(m_def.viewZones);
+  for (const Slot& slot : slotsOf(false)) {
+    handles = handles || static_cast<bool>(slot.def->manipulator) || static_cast<bool>(slot.def->manipulators) ||
+              static_cast<bool>(slot.def->previewManipulator) || static_cast<bool>(slot.def->toggles);
+  }
+  if (handles) {
+    m_manipulators = new ManipulatorOverlay(m_host.viewer(), m_def.name);
+    connect(m_manipulators, &ManipulatorOverlay::dragStarted, this, &CommandSession::manipulatorDragStarted);
+    connect(m_manipulators, &ManipulatorOverlay::dragged, this,
+            &CommandSession::manipulatorDragged);
+    connect(m_manipulators, &ManipulatorOverlay::dragFinished, this, [this](const QString& key) {
+      dragProxyFinished(key);
+      // The plane dragged to is shown as a typed one (mitcad#3662): what
+      // still cuts an older plane of the drag gives way to it.
+      if (m_sectionDrag) {
+        m_sectionDrag = false;
+        qDebug().noquote() << QStringLiteral("Panel %1: the section's drag ended").arg(m_def.name);
+      }
+      schedulePreview(0);
+      scheduleRefinement();
+    });
+    connect(m_manipulators, &ManipulatorOverlay::toggled, this, &CommandSession::toggleElement);
+    // A dimension's or an angle's value box clicked: a field there edits
+    // it (mitcad#656).
+    connect(m_manipulators, &ManipulatorOverlay::valueBoxClicked, this,
+            [this](const QString& key, const QPoint& at) { openValueBox(key, at, true); });
+    // Released after a drag: the value's panel field takes the keyboard; an
+    // arrow or a ring clicked: a value editor at its knob (mitcad#3828).
+    connect(m_manipulators, &ManipulatorOverlay::dragReleased, this, &CommandSession::dragReleased);
+    connect(m_manipulators, &ManipulatorOverlay::handleClicked, this,
+            [this](const QString& key, const QPoint& at) { openValueBox(key, at, false); });
+    // The pointer on a value arrow: the row of the field a drag of it
+    // changes drawn as hovered in the panel; none when it leaves
+    // (mitcad#3833).
+    connect(m_manipulators, &ManipulatorOverlay::arrowPointed, this, [this](const QString& key) {
+      if (m_presenter != nullptr) {
+        m_presenter->setInputHighlighted(key);
+      }
+    });
+  }
+  // Tab steps a choice with a cycle wherever the window has the keyboard
+  // (mitcad#375: BUILD's auto length), or a selection's picks
+  // (InputDef::tabPicks, mitcad#857).
+  // The box at the cursor of a value (mitcad#375) follows the mouse too.
+  if (std::any_of(m_def.inputs.begin(), m_def.inputs.end(), [](const InputDef& input) {
+        return !input.tabCycle.isEmpty() || static_cast<bool>(input.tabCycleFor) || static_cast<bool>(input.tabPicks) ||
+               input.cursorBox || input.viewKey != 0;
+      }) ||
+      m_def.backspace || m_def.undo) { // Backspace takes a route's last node back, Undo a session's change (mitcad#1713)
+    if (auto* application = QCoreApplication::instance()) {
+      application->installEventFilter(this);
+    }
+  }
+  setUpPreviewHold(); // Ctrl held hides a feature's preview (mitcad#1421)
+  createCursorBox();
+  updateHighlights();
+  updateManipulators();
+  if (isEditing()) {
+    qDebug().noquote() << QStringLiteral("Editing %1 with %2").arg(m_editUid, m_def.name);
+  } else if (!m_analysis.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Editing %1 %2 with %3")
+                              .arg(m_def.editedKind, m_analysis.value(QStringLiteral("name")).toString(), m_def.name);
+  } else {
+    qDebug().noquote() << QStringLiteral("Command %1 started").arg(m_def.name);
+  }
+  // The choices the panel starts with (P11: metric defaults), for UI tests.
+  QStringList choices;
+  for (const InputDef& input : m_def.inputs) {
+    if (input.type == InputDef::Type::Choice) {
+      choices << QStringLiteral("%1=%2").arg(input.id, m_state.choice(input.id));
+    }
+  }
+  if (!choices.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 choices: %2").arg(m_def.name, choices.join(QStringLiteral(", ")));
+  }
+  // The check boxes too: an edited feature's stored options as the panel
+  // shows them (mitcad#545: a symmetric circular pattern).
+  QStringList checks;
+  for (const InputDef& input : m_def.inputs) {
+    if (input.type == InputDef::Type::Check || input.type == InputDef::Type::Flip) {
+      checks << QStringLiteral("%1=%2").arg(input.id, m_state.checked(input.id) ? QStringLiteral("on")
+                                                                                 : QStringLiteral("off"));
+    }
+  }
+  if (!checks.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 checks: %2").arg(m_def.name, checks.join(QStringLiteral(", ")));
+  }
+  // Once the panel is shown and laid out.
+  TestSync::singleShot(100, this, [this] {
+    if (m_presenter != nullptr) {
+      m_presenter->logLayout();
+    }
+  });
+  m_previewTimer.start(0);
+}
+
+// ---------------------------------------------------------------------------
+// Selection
+
+const InputDef* CommandSession::activeInput() const {
+  const auto slot = slotOf(m_active);
+  return slot ? slot->def : nullptr;
+}
+
+bool CommandSession::activeTakes(SelectKind kind) const {
+  const InputDef* input = activeInput();
+  return input != nullptr && activeKinds(input).testFlag(kind);
+}
+
+bool CommandSession::activeAccepts(const SelectionItem& item) const {
+  const InputDef* input = activeInput();
+  return input != nullptr && activeKinds(input).testFlag(item.kind) && acceptsNow(input, item) &&
+         isReferable(item);
+}
+
+bool CommandSession::activeTakesSketchAxes() const {
+  const InputDef* input = activeInput();
+  return input != nullptr && !m_done && input->sketchAxes;
+}
+
+bool CommandSession::activeTakesSketchSnaps() const {
+  const InputDef* input = activeInput();
+  return input != nullptr && !m_done && input->sketchSnaps;
+}
+
+std::optional<SketchHandle> CommandSession::sketchHandle() const {
+  if (m_done || !m_def.sketchHandle) {
+    return std::nullopt;
+  }
+  return m_def.sketchHandle(m_state);
+}
+
+bool CommandSession::takesSketchPointer() const {
+  if (m_done || m_suspended || !m_def.sketchPointer.event) {
+    return false;
+  }
+  return !m_def.sketchPointer.takes || m_def.sketchPointer.takes(m_state);
+}
+
+SketchPointerAnswer CommandSession::sketchPointerEvent(const SketchPointerEvent& event) {
+  if (!takesSketchPointer()) {
+    return SketchPointerAnswer::Ignored;
+  }
+  // A copy: a choice made by the event changes the state.
+  const CommandState state = m_state;
+  const auto choose = [this](const QString& key, const QString& value) { this->choose(key, value); };
+  return m_def.sketchPointer.event(event, state, choose);
+}
+
+std::vector<SketchGuide> CommandSession::sketchGuides() const {
+  if (!takesSketchPointer() || !m_def.sketchPointer.guides) {
+    return {};
+  }
+  return m_def.sketchPointer.guides(m_state);
+}
+
+void CommandSession::activateFirstNeeded() {
+  // The first selection that is still needed, else the first one; not one
+  // that takes picks only when its row is clicked (mitcad#3642).
+  QString first;
+  QString needed;
+  for (const Slot& slot : slotsOf(true)) {
+    if (slot.def->type != InputDef::Type::Selection || slot.def->chosenByClick) {
+      continue;
+    }
+    if (first.isEmpty()) {
+      first = slot.key;
+    }
+    if (needed.isEmpty() && m_state.items(slot.key).size() < slot.def->min) {
+      needed = slot.key;
+    }
+  }
+  if (needed.isEmpty()) {
+    // The first input full of a selection made before the command: the
+    // input that opts in takes the next picks (mitcad#3168).
+    const QString after = inputAfterPreselection();
+    if (!after.isEmpty()) {
+      if (after != m_active) {
+        const auto slot = slotOf(after);
+        qDebug().noquote() << QStringLiteral("Panel %1 %2 takes the next picks after the selection made before "
+                                             "the command")
+                                  .arg(m_def.name, slot ? slot->def->labelIn(scopeOf(*slot)) : after);
+      }
+      activate(after);
+      return;
+    }
+  }
+  activate(needed.isEmpty() ? first : needed);
+}
+
+QString CommandSession::inputAfterPreselection() const {
+  if (m_preselectedInputs.isEmpty()) {
+    return {};
+  }
+  bool first = true;
+  for (const Slot& slot : slotsOf(true)) {
+    if (slot.def->type != InputDef::Type::Selection || slot.def->chosenByClick) {
+      continue;
+    }
+    const int max = slot.def->maxWhen(isEditing());
+    const bool room = max == 0 || m_state.items(slot.key).size() < max;
+    if (first) {
+      // An input that takes several items keeps the clicks (Fillet's
+      // Edges); so does one the selection did not fill.
+      if (room || !m_preselectedInputs.contains(slot.key)) {
+        return {};
+      }
+      first = false;
+      continue;
+    }
+    if (slot.def->activeAfterPreselection && room) {
+      return slot.key;
+    }
+  }
+  return {};
+}
+
+void CommandSession::activate(const QString& key) {
+  const QString previous = m_active;
+  m_active = key;
+  const InputDef* input = activeInput();
+  if (input == nullptr) {
+    m_active.clear();
+  }
+  // An input drawn only while it takes the picks (InputDef::chosenByClick,
+  // mitcad#3642) is drawn or no longer drawn.
+  if (previous != m_active) {
+    const auto chosenByClick = [this](const QString& slotKey) {
+      if (slotKey.isEmpty()) {
+        return false;
+      }
+      const auto slot = slotOf(slotKey);
+      return slot.has_value() && slot->def->chosenByClick;
+    };
+    if (chosenByClick(previous) || chosenByClick(m_active)) {
+      updateHighlights();
+    }
+  }
+  // Another input takes the picks: the provisional marker of what a click
+  // would have given the one before goes (mitcad#3467).
+  if (m_hoverMarker && m_hoverMarker->input != m_active) {
+    clearHoverMarker();
+  }
+  if (m_presenter) {
+    m_presenter->setActiveSelection(m_active);
+  }
+  OcctViewer& viewer = m_host.viewer();
+  // A placement input picks the model before the planes in front of it
+  // (mitcad#656).
+  viewer.setPlanesBehind(input != nullptr && input->places);
+  // An extent's object: a face in front of an origin plane is the pick,
+  // also one of another component (mitcad#762).
+  viewer.setPlanesByDepth(input != nullptr && input->planesByDepth);
+  // Patch's edges: a surface body's free edge picks its opening (mitcad#1927).
+  viewer.setOpeningEdges(input != nullptr && input->takesOpenings);
+  // Measure's Faces, Edges and Vertices: a body's corner or edge before the
+  // sketch point or line on it, but the edited sketch's own (mitcad#869).
+  viewer.setSketchesBehind(input != nullptr && input->sketchesBehind, m_host.editedSketch());
+  // Revolve's, Sweep's and Loft's Profiles: a region before a sketch curve
+  // across it (mitcad#3447).
+  viewer.setCurvesBehindProfiles(input != nullptr && input->curvesBehindProfiles);
+  // An input that takes sketch profiles: the regions on offer drawn over
+  // the bodies and picked before the faces in front of them, also where
+  // their plane lies inside a body (mitcad#1222).
+  viewer.setProfilesFirst(input != nullptr && input->filter.testFlag(SelectKind::Profile));
+  // Move/Copy's Origin Point and Target Point: the point a click takes
+  // marked, and the close-up beside the pick list (mitcad#3544); another
+  // input closes a list that shows one.
+  viewer.setPointPickCue(input != nullptr && input->type == InputDef::Type::Selection && input->pickCloseUp
+                             ? m_def.name + QLatin1Char('/') + input->id
+                             : QString());
+  if (input == nullptr) {
+    viewer.setPickFilter(SelectFilter());
+    viewer.setKeepsBusyClicks(false); // no input takes a click (mitcad#3827)
+    updateGhosts();
+    m_activeFilter = SelectFilter();
+    m_host.setConstructionHidden(false);
+    m_host.inputActivated(SelectFilter());
+    followToolOverlays();
+    return;
+  }
+  // A consumed tool's other occurrences drawn for its input (mitcad#561),
+  // before the pick filter makes them pickable.
+  followToolOverlays();
+  applyPickFilter(input);
+  // Before the input logs its pick places: the ghosts let picks through.
+  updateGhosts();
+  // The hover in the input's colour, the view's Hover over what it is not
+  // readable on (a construction curve's orange under Input2, mitcad#3180).
+  if (m_presenter) {
+    viewer.setInputHoverColor(m_presenter->colorOf(m_active).lighter(130));
+  }
+  showActiveKinds(input);
+  // Where a click hits each face, edge or vertex of the input's kinds that
+  // it refuses, after the host's pick places, for UI tests of
+  // InputDef::refusedHint (mitcad#857; only on request, as those).
+  if (input->refusedHint && qEnvironmentVariableIsSet("MITCAD_LOG_PICKS") &&
+      (m_activeFilter & (SelectKind::Face | SelectKind::Edge | SelectKind::Vertex))) {
+    for (const auto& [item, at] : viewer.refusedPickPoints(m_activeFilter)) {
+      const QPoint point = viewer.mapTo(viewer.window(), at);
+      qDebug().noquote() << QStringLiteral("Pick refused %1 %2/%3%4 at %5,%6")
+                                .arg(SelectionItem::kindName(item.kind), item.owner, item.name,
+                                     item.occurrence.isEmpty() ? QString() : QStringLiteral(" in ") + item.occurrence)
+                                .arg(point.x())
+                                .arg(point.y());
+    }
+  }
+  m_host.showHint(selectionHint(tr("%1: select %2.").arg(m_def.name, input->label.toLower())));
+  updateHoverChain();
+}
+
+QString CommandSession::selectionHint(QString hint) const {
+  if (const InputDef* input = activeInput(); input && !input->keepOnRepick) {
+    hint += tr(" Click a selected item to remove it; ✕ clears this input.");
+  }
+  return hint;
+}
+
+SelectFilter CommandSession::activeKinds(const InputDef* input) const {
+  const auto slot = slotOf(m_active);
+  return input->filterIn(slot ? scopeOf(*slot) : m_state);
+}
+
+void CommandSession::showActiveKinds(const InputDef* input) {
+  // What the input takes now (InputDef::filterNow, mitcad#394):
+  // construction geometry hidden while an input that hides it takes none.
+  // The origin stays as its light bulb shows it (mitcad#1030).
+  const SelectFilter kinds = activeKinds(input);
+  if (input->filterNow && kinds != m_activeFilter) {
+    qDebug().noquote() << QStringLiteral("%1 %2 takes now: %3").arg(m_def.name, input->label, selectFilterText(kinds));
+  }
+  m_activeFilter = kinds;
+  m_shownPickedState = pickedState();
+  m_host.setConstructionHidden(input->hidesConstruction && !(m_activeFilter & kConstructionGeometry));
+  m_host.inputActivated(m_activeFilter);
+}
+
+QString CommandSession::pickedState() const {
+  QStringList picks;
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.def->type != InputDef::Type::Selection) {
+      continue;
+    }
+    picks << slot.key;
+    for (const SelectionItem& item : m_state.items(slot.key)) {
+      picks << item.logDescription();
+    }
+  }
+  return picks.join(QLatin1Char('\n'));
+}
+
+void CommandSession::followActiveKinds() {
+  const InputDef* input = activeInput();
+  if (input == nullptr || (!input->filterNow && !input->testNow) || m_done) {
+    return;
+  }
+  if (activeKinds(input) != m_activeFilter) {
+    applyPickFilter(input);
+    showActiveKinds(input);
+  } else if (input->testNow && pickedState() != m_shownPickedState) {
+    // The same kinds, another test after a pick: what a click takes, and
+    // so the pick places, may differ.
+    applyPickFilter(input);
+    showActiveKinds(input);
+  } else {
+    // The same kinds, another test: the hover asks the test again.
+    applyPickFilter(input);
+  }
+}
+
+void CommandSession::applyPickFilter(const InputDef* input) {
+  OcctViewer& viewer = m_host.viewer();
+  const SelectionScope* scope = m_host.commandScope();
+  const SelectFilter kinds = activeKinds(input);
+  // A click on the model while the preview computes, which the view cannot
+  // pick then, is the pick input's once the preview has ended (mitcad#3827:
+  // a Fillet edge clicked meanwhile was lost without a word). Not a click
+  // a command takes on its plane or sketch at once.
+  viewer.setKeepsBusyClicks(input->type == InputDef::Type::Selection && !m_def.sketchCommand &&
+                            !(m_def.cursorPlane && m_def.cursorPlaneClicked) && !m_def.sketchPointer.event);
+  if (scope == nullptr) {
+    viewer.setPickFilter(kinds, [this, input](const SelectionItem& item) {
+      return acceptsNow(input, item) && isReferable(item);
+    });
+    return;
+  }
+  // Through the host's selection filter context (mitcad#217): its rows
+  // decide clicks and windows, Shift widens a click to its empty rows; the
+  // input's own test always holds. Sketches other than the edited one have
+  // a row of their own (Project's, mitcad#904).
+  const QString edited = m_host.editedSketch();
+  viewer.setPickScope(kinds & scope->kinds(false), kinds & scope->kinds(true),
+                      [this, input, scope, edited](const SelectionItem& item, const PickCase& how) {
+                        return acceptsNow(input, item) && isReferable(item) &&
+                               scopeAccepts(*scope, item, how, edited, SketchRowOf());
+                      });
+}
+
+bool CommandSession::acceptsNow(const InputDef* input, const SelectionItem& item) const {
+  if (!input->filterNow && !input->testNow) {
+    return input->accepts(item);
+  }
+  const auto slot = slotOf(m_active);
+  return input->acceptsIn(item, slot && slot->def == input ? scopeOf(*slot) : m_state);
+}
+
+void CommandSession::scopeChanged() {
+  if (const InputDef* input = activeInput(); input != nullptr && !m_done) {
+    applyPickFilter(input);
+  }
+}
+
+// Items made by the previewed feature itself, such as a fillet's own faces
+// on a preview body, cannot be its input; items the preview changed are
+// taken as the items they come from (referable, mitcad#1458).
+bool CommandSession::isReferable(const SelectionItem& item) const {
+  return referable(item).has_value();
+}
+
+void CommandSession::picked(const Selection& items, Qt::KeyboardModifiers modifiers, bool window, quint64 click) {
+  // Set aside, the panel takes no picks either (mitcad#1844: a drag where
+  // a hidden handle was).
+  if (m_suspended || (m_presenter && !m_presenter->inputEnabled(m_active))) { return; }
+  if (m_host.modelBusy()) {
+    inputAction([this, items, modifiers, window, click] { picked(items, modifiers, window, click); });
+    return;
+  }
+  // The view's click that clickedAt took already, on the command's plane or
+  // as the item under it (mitcad#1713): its own pick is the same click.
+  if (click != 0 && click == m_clickTaken) {
+    qDebug().noquote() << QStringLiteral("%1: the click's own pick is not taken again").arg(m_def.name);
+    return;
+  }
+  ++m_generation;
+  const InputDef* input = activeInput();
+  if (input == nullptr || m_done) {
+    return;
+  }
+  const QString key = m_active;
+  // The click takes what the provisional marker showed (mitcad#3467): the
+  // pick's own marker stands there now, the next move asks again.
+  m_hoverMarker.reset();
+  m_hoverMarkerItem = SelectionItem();
+  // One item in an edit where a new feature takes several (mitcad#2670).
+  const int max = input->maxWhen(isEditing());
+  Selection accepted;
+  Selection raw; // as picked, with where the click hit
+  for (const SelectionItem& item : items) {
+    // An item the preview changed is the item it comes from (mitcad#1458).
+    const std::optional<SelectionItem> named = acceptsNow(input, item) ? referable(item) : std::nullopt;
+    if (named) {
+      if (named->name != item.name) {
+        qDebug().noquote() << QStringLiteral("%1 %2: %3 of the preview taken as %4")
+                                  .arg(m_def.name, input->label, item.logDescription(), named->name);
+      }
+      accepted.append(input->takenIn(*named, m_state, m_host));
+      raw.append(*named);
+    } else if (input->refusesMeshes && item.geometry == QStringLiteral("mesh") && input->filter.testFlag(item.kind)) {
+      // A mesh body picked in the browser (the view does not offer one):
+      // say why it is not taken (mitcad#399).
+      qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken: a mesh body")
+                                .arg(m_def.name, input->label, item.logDescription());
+      m_host.showHint(tr("%1 works on solid and surface bodies; %2 is a mesh body (triangles without surfaces).")
+                          .arg(m_def.name, m_host.itemText(item)));
+    }
+  }
+  // Shift + click on an input of one item that places (mitcad#451): the
+  // pick taken, then OK. Not a window, not with Ctrl (Ctrl + Shift adds).
+  const bool shiftApplies = !window && input->shiftClickApplies && max == 1 &&
+                            modifiers.testFlag(Qt::ShiftModifier) && !modifiers.testFlag(Qt::ControlModifier);
+  // A click on another component's geometry may ask to activate that
+  // component first (mitcad#960, the Construct commands' question), or
+  // activate it (mitcad#1634, a feature that changes the picked body):
+  // before the pick goes in and previews, not for a pick a click takes out
+  // again.
+  if (!window && !accepted.isEmpty() && !isEditing() &&
+      !containsEntry(m_state.items(key), accepted.first(), resolver())) {
+    m_host.pickComing(m_def, *input, raw.first());
+    if (m_done || activeInput() != input) {
+      return;
+    }
+  }
+  // Another component's origin, from its Origin folder in the Browser
+  // (mitcad#3322), unless the question above activated that component:
+  // not taken, the status bar saying why.
+  {
+    Selection keptAccepted;
+    Selection keptRaw;
+    QString why;
+    for (int i = 0; i < static_cast<int>(raw.size()); ++i) {
+      const QString refusal = m_host.originRefusal(raw.at(i));
+      if (refusal.isEmpty()) {
+        keptAccepted.append(accepted.at(i));
+        keptRaw.append(raw.at(i));
+        continue;
+      }
+      qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken: %4")
+                                .arg(m_def.name, input->label, raw.at(i).logDescription(), refusal);
+      if (why.isEmpty()) {
+        why = refusal;
+      }
+    }
+    if (!why.isEmpty()) {
+      m_host.showHint(why);
+      accepted = keptAccepted;
+      raw = keptRaw;
+      if (accepted.isEmpty()) {
+        return;
+      }
+    }
+  }
+  Selection& selection = m_state.items(key);
+  // One entry per model item: a profile clicked where the view shows it is
+  // the entry the newest profile or the edited definition put there, under
+  // whatever key or occurrence (mitcad#199). A piece of a region a sketch
+  // edit split is part of the entry that means the whole region: a click
+  // takes just that piece out (mitcad#410).
+  const ItemResolver resolve = resolver();
+  // What the user changed before the pick, not what the pick's own
+  // reaction sets (Thread's suggested size): the kept settings leave only
+  // those as they are (mitcad#1298, selectionChanged).
+  if (m_def.settingsKey) {
+    m_changedBeforePick = changedSinceStart();
+  }
+  if (window) {
+    // A window keeps one kind, and adds to what is there. Through a
+    // selection filter context (mitcad#217) it keeps every kind the
+    // context let it take.
+    const bool scoped = m_host.commandScope() != nullptr;
+    const SelectKind kind = scoped ? SelectKind::None : preferredKind(accepted);
+    for (const SelectionItem& item : accepted) {
+      if ((scoped || item.kind == kind) && !containsEntry(selection, item, resolve) &&
+          (max == 0 || selection.size() < max)) {
+        selection.append(item);
+      }
+    }
+  } else if (!accepted.isEmpty()) {
+    // (Should clickedAt come after it, the click is taken: mitcad#1713.)
+    if (click != 0) {
+      m_clickTaken = click;
+    }
+    // A click toggles; an input of one item takes the new one instead. A
+    // Shift + click that places (mitcad#451) keeps the item picked already.
+    const SelectionItem& item = accepted.first();
+    if (containsEntry(selection, item, resolve)) {
+      if (!input->keepOnRepick && !shiftApplies) {
+        removeEntry(selection, item, resolve);
+      }
+    } else if (max == 1) {
+      selection = {item};
+    } else if (max == 0 || selection.size() < max) {
+      selection.append(item);
+    }
+    if (input->onPick && containsEntry(selection, item, resolve)) {
+      input->onPick(raw.first(), m_state, m_host);
+      if (input->places && !m_clearedOnce) {
+        m_clearAfterPick = true;
+      }
+      if (m_presenter) {
+        m_presenter->refresh(m_state);
+      }
+      // Values the pick set (positions, a centre) are evaluated again.
+      for (const Slot& slot : slotsOf(false)) {
+        if (slot.def->type == InputDef::Type::Value && std::isnan(m_state.value(slot.key))) {
+          evaluate(slot.key);
+        }
+      }
+    }
+  } else {
+    // A click on an item of the input's kinds that it does not take: what
+    // to click instead, in the status bar (InputDef::refusedHint,
+    // mitcad#857). A click on nothing changes nothing in a command.
+    m_changedBeforePick.reset();
+    if (window) {
+      return;
+    }
+    const std::optional<SelectionItem> refused =
+        !items.isEmpty() ? std::optional<SelectionItem>(items.first()) : m_host.viewer().takeRefusedClick();
+    // The preview's own item, or one whose item before it cannot be told:
+    // why, and that Ctrl held shows the part's own (mitcad#1458).
+    if (refused && acceptsNow(input, *refused)) {
+      const QString why = previewRefusal(*refused);
+      if (!why.isEmpty()) {
+        qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken: %4")
+                                  .arg(m_def.name, input->label, refused->logDescription(), why);
+        m_host.showHint(why);
+        return;
+      }
+    }
+    if (input->refusedHint) {
+      // In the input's scope, as its pick rule (acceptsNow): a list row's
+      // input reads its own row (mitcad#3067).
+      const auto slot = slotOf(m_active);
+      const CommandState scope = slot && slot->def == input ? scopeOf(*slot) : m_state;
+      const QString hint = refused ? input->refusedHint(*refused, scope) : QString();
+      if (!hint.isEmpty()) {
+        qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken: %4")
+                                  .arg(m_def.name, input->label, refused->logDescription(), hint);
+        m_host.showHint(hint);
+      }
+    }
+    return;
+  }
+  const bool applyNow = shiftApplies && containsEntry(m_state.items(key), accepted.first(), resolve);
+  selectionChanged(key);
+  advanceIfFull();
+  moveKeyboardToValues();
+  if (applyNow && !m_done) {
+    qDebug().noquote() << QStringLiteral("%1 %2: Shift+click places at once").arg(m_def.name, input->label);
+    commit();
+    return;
+  }
+  // A click that ends the command (CommandDef::clickConfirms, mitcad#1713:
+  // a double click at a route's last node, an end on an end port).
+  if (!window && !m_done && input->onPick && m_def.clickConfirms && m_def.clickConfirms(m_state)) {
+    qDebug().noquote() << QStringLiteral("%1 %2: the click confirms").arg(m_def.name, input->label);
+    commit();
+  }
+}
+
+bool CommandSession::invertPicks(const std::function<Selection(SelectFilter)>& shown) {
+  if (m_done || m_suspended || (m_presenter && !m_presenter->inputEnabled(m_active))) {
+    return false;
+  }
+  const InputDef* input = activeInput();
+  if (input == nullptr || input->type != InputDef::Type::Selection) {
+    return false;
+  }
+  if (m_host.modelBusy()) {
+    // After the job, as a pick waits for it.
+    inputAction([this, shown] { invertPicks(shown); });
+    return true;
+  }
+  const QString key = m_active;
+  Selection& selection = m_state.items(key);
+  // The kinds it holds; with nothing picked yet, every kind it takes now.
+  SelectFilter kinds;
+  for (const SelectionItem& item : std::as_const(selection)) {
+    kinds |= item.kind;
+  }
+  kinds = kinds == SelectFilter() ? activeKinds(input) : kinds & activeKinds(input);
+  const ItemResolver resolve = resolver();
+  // By sets: a large design shows tens of thousands of edges (mitcad#1631).
+  // A profile is one entry under other keys too (containsEntry).
+  const QSet<SelectionItem> held(selection.cbegin(), selection.cend());
+  const auto holds = [&](const SelectionItem& item) {
+    return held.contains(item) || (item.kind == SelectKind::Profile && containsEntry(selection, item, resolve));
+  };
+  Selection next;
+  QSet<SelectionItem> taken;
+  for (const SelectionItem& item : shown(kinds)) {
+    if (input->max != 0 && next.size() >= input->max) {
+      break;
+    }
+    if (!kinds.testFlag(item.kind) || !acceptsNow(input, item)) {
+      continue;
+    }
+    // An item the preview changed is the item it comes from (mitcad#1458);
+    // one the preview made has none and is left out.
+    const std::optional<SelectionItem> named = referable(item);
+    if (!named) {
+      continue;
+    }
+    const SelectionItem entry = input->takenIn(*named, m_state, m_host);
+    if (holds(entry) || taken.contains(entry) ||
+        (entry.kind == SelectKind::Profile && containsEntry(next, entry, resolve))) {
+      continue;
+    }
+    taken.insert(entry);
+    next.append(entry);
+  }
+  qDebug().noquote() << QStringLiteral("Invert Selection in %1 %2: %3 to %4")
+                            .arg(m_def.name, input->label, summarize(selection), summarize(next));
+  ++m_generation;
+  if (m_def.settingsKey) {
+    m_changedBeforePick = changedSinceStart();
+  }
+  selection = next;
+  selectionChanged(key);
+  moveKeyboardToValues();
+  return true;
+}
+
+bool CommandSession::selectionsSatisfied() const {
+  const QVector<Slot> shown = slotsOf(true);
+  return !std::any_of(shown.begin(), shown.end(), [this](const Slot& s) {
+    return s.def->type == InputDef::Type::Selection && m_state.items(s.key).size() < s.def->min;
+  });
+}
+
+// A command that starts with a selection has no field to type in until the
+// required picks are there: then the first value gets the keyboard, its
+// text selected. Not while a field has it already, nor after the user chose
+// a field himself (mitcad#338).
+void CommandSession::moveKeyboardToValues() {
+  if (m_done || !m_presenter || m_valueKeyboard || m_valueTouched || !selectionsSatisfied()) {
+    return;
+  }
+  m_autoFocusing = true;
+  m_presenter->focusFirstValue();
+  m_autoFocusing = false;
+}
+
+void CommandSession::advanceIfFull() {
+  const InputDef* input = activeInput();
+  if (input == nullptr || input->maxWhen(isEditing()) == 0 || input->keepOnRepick ||
+      m_state.items(m_active).size() < input->maxWhen(isEditing())) {
+    return; // (one item in an edit where a new feature takes several, mitcad#2670)
+  }
+  const QVector<Slot> shown = slotsOf(true);
+  bool after = false;
+  for (const Slot& slot : shown) {
+    if (slot.key == m_active) {
+      after = true;
+      continue;
+    }
+    const int slotMax = slot.def->maxWhen(isEditing());
+    if (after && slot.def->type == InputDef::Type::Selection &&
+        (slotMax == 0 || m_state.items(slot.key).size() < slotMax)) {
+      activate(slot.key);
+      return;
+    }
+  }
+}
+
+void CommandSession::selectionChanged(const QString& key) {
+  // Picks applied at once (mitcad#3836: Project): what was picked runs now,
+  // what was picked again is taken back; a refused pick leaves the input.
+  if (m_def.appliesEachPick) {
+    applyPicks(key);
+  }
+  autoOperationOverruled(key);
+  // The picks moved or went: which are gone is known again from the next
+  // preview (mitcad#1780).
+  clearMissingPicks(key);
+  // Their words too, named again with the next gone pick (mitcad#1844); an
+  // ordered input's are listed again below (listItems).
+  if (const auto slot = slotOf(key); slot && !slot->def->ordered) {
+    m_state.setItemWords(key, {});
+  }
+  // A new size from the picks (mitcad#1298): the last settings of the same
+  // size, before the selection's own reaction (Thread's side keeps the
+  // class on it).
+  if (m_def.settingsKey) {
+    const QSet<QString> changed = m_changedBeforePick ? *m_changedBeforePick : changedSinceStart();
+    m_changedBeforePick.reset();
+    considerKeptSettings(changed);
+  }
+  if (const auto slot = slotOf(key); slot && slot->def->onChange) {
+    slot->def->onChange(m_state, m_host);
+    // Values it set (made NaN) are evaluated again, as after a pick or a
+    // choice: a Place row's new reference measures the part where it is
+    // (mitcad#1285). An empty Auto field is NaN on purpose.
+    const auto unevaluated = [this](const Slot& other) {
+      return other.def->type == InputDef::Type::Value && std::isnan(m_state.value(other.key)) &&
+             !(other.def->autoText && m_state.text(other.key).trimmed().isEmpty());
+    };
+    const QVector<Slot> all = slotsOf(false);
+    if (std::any_of(all.begin(), all.end(), unevaluated)) {
+      if (m_presenter) {
+        m_presenter->refresh(m_state);
+      }
+      for (const Slot& other : all) {
+        if (unevaluated(other)) {
+          evaluate(other.key);
+        }
+      }
+    }
+  }
+  logSelection(key);
+  listItems();
+  updateHighlights();
+  updateActivationOffer(); // mitcad#1634
+  inputsChanged();
+}
+
+void CommandSession::applyPicks(const QString& key) {
+  const InputDef* input = m_def.primarySelection();
+  if (m_applyingPicks || m_done || input == nullptr || input->id != key) {
+    return;
+  }
+  m_applyingPicks = true;
+  const ItemResolver resolve = resolver();
+  bool changed = false;
+  // Taken back: the applied picks no longer in the input (picked a second
+  // time), the latest first; what the picks still applied reused stays.
+  for (int i = static_cast<int>(m_appliedPicks.size()) - 1; i >= 0; --i) {
+    const AppliedPick applied = m_appliedPicks.at(i);
+    if (containsEntry(m_state.items(key), applied.item, resolve)) {
+      continue;
+    }
+    QVector<QJsonArray> kept;
+    for (int j = 0; j < static_cast<int>(m_appliedPicks.size()); ++j) {
+      if (j != i) {
+        kept.append(m_appliedPicks.at(j).answers);
+      }
+    }
+    const QJsonArray commands =
+        m_def.takeBackPick ? m_def.takeBackPick(applied.answers, kept, m_host) : QJsonArray();
+    if (!commands.isEmpty() && !m_host.runCommands(commands, tr("Take Back %1").arg(m_def.name))) {
+      // The model refused (its words shown): the pick stays applied.
+      m_state.items(key).append(applied.item);
+      qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken back: %4")
+                                .arg(m_def.name, input->label, applied.item.logDescription(), m_host.lastError());
+      continue;
+    }
+    m_appliedPicks.removeAt(i);
+    if (!commands.isEmpty()) {
+      ++m_applied;
+      changed = true;
+    }
+    qDebug().noquote() << QStringLiteral("%1 %2: %3 taken back").arg(m_def.name, input->label,
+                                                                        applied.item.logDescription());
+  }
+  // Applied: the new picks, each its own undo step.
+  Selection appliedItems;
+  for (const AppliedPick& applied : m_appliedPicks) {
+    appliedItems.append(applied.item);
+  }
+  const Selection now = m_state.items(key);
+  Selection kept;
+  for (const SelectionItem& item : now) {
+    if (containsEntry(appliedItems, item, resolve)) {
+      kept.append(item);
+      continue;
+    }
+    CommandState one = m_state;
+    one.setItems(key, Selection{item});
+    const Built built = m_def.build(one, m_host);
+    const QJsonArray commands = built.def.contains(QStringLiteral("commands"))
+                                    ? built.def.value(QStringLiteral("commands")).toArray()
+                                    : QJsonArray{built.def};
+    const int depth = undoDepth();
+    QJsonArray answers;
+    bool ran = !commands.isEmpty();
+    for (const QJsonValue& command : commands) {
+      QJsonObject answer;
+      if (!m_host.runCommand(command.toObject(), &answer)) {
+        ran = false;
+        break;
+      }
+      answers.append(answer);
+    }
+    const bool added = ran && std::any_of(answers.begin(), answers.end(), [](const QJsonValue& answer) {
+                         return !answer.toObject().value(QStringLiteral("entities")).toArray().isEmpty();
+                       });
+    if (!added) {
+      // Refused (the model's words shown) or nothing new: whatever ran is
+      // taken back, and the pick is not taken; the others stay.
+      for (int guard = undoDepth() - depth + 8; undoDepth() > depth && guard > 0; --guard) {
+        if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
+          break;
+        }
+      }
+      if (ran) {
+        m_host.showHint(tr("%1: %2 is in the sketch already; nothing was added.")
+                            .arg(m_def.name, m_host.itemText(item)));
+      }
+      qDebug().noquote() << QStringLiteral("%1 %2: %3 not taken: %4")
+                                .arg(m_def.name, input->label, item.logDescription(),
+                                     ran ? QStringLiteral("nothing added") : m_host.lastError());
+      continue;
+    }
+    if (undoDepth() > depth + 1) {
+      m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                         {QStringLiteral("depth"), depth},
+                         {QStringLiteral("label"), m_def.name}});
+    }
+    m_appliedPicks.append(AppliedPick{item, answers});
+    kept.append(item);
+    ++m_applied;
+    changed = true;
+    if (m_def.describe) {
+      qDebug().noquote() << m_def.describe(one, m_host);
+    }
+    qDebug().noquote() << QStringLiteral("%1 %2: %3 applied").arg(m_def.name, input->label, item.logDescription());
+  }
+  m_state.setItems(key, kept);
+  if (changed) {
+    m_host.refreshScene();
+  }
+  m_applyingPicks = false;
+}
+
+void CommandSession::listItems() {
+  const QVector<Slot> all = slotsOf(false);
+  // Every selection input: the panel lists each pick in words (mitcad#1741;
+  // every input since mitcad#2064, its list of picks and its chip's
+  // tooltip), and some list their picks by name (itemsText).
+  const auto lists = [](const Slot& slot) { return slot.def->type == InputDef::Type::Selection; };
+  if (std::none_of(all.begin(), all.end(), lists)) {
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this] {
+      if (!m_done) {
+        listItems();
+        if (m_presenter) {
+          m_presenter->refresh(m_state);
+        }
+      }
+    });
+    return;
+  }
+  for (const Slot& slot : all) {
+    if (!lists(slot)) {
+      continue;
+    }
+    // Each owner asked once: a Fillet's edges of one body, a window's
+    // faces.
+    const QStringList words = pickWords(std::as_const(m_state).items(slot.key),
+                                        [this](const SelectionItem& item) { return m_host.itemText(item); });
+    if (words != std::as_const(m_state).itemWords(slot.key)) {
+      m_state.setItemWords(slot.key, words);
+    }
+    if (!slot.def->itemsText) {
+      continue;
+    }
+    const QString text = slot.def->itemsText(std::as_const(m_state).items(slot.key), scopeOf(slot), m_host);
+    if (slot.def->itemsWords) {
+      m_state.setItemsWords(slot.key,
+                            slot.def->itemsWords(std::as_const(m_state).items(slot.key), scopeOf(slot), m_host));
+    }
+    if (text != m_state.itemsText(slot.key)) {
+      m_state.setItemsText(slot.key, text);
+      if (!text.isEmpty()) {
+        qDebug().noquote() << QStringLiteral("%1 %2 listed: %3").arg(m_def.name, slot.def->label, text);
+      }
+    }
+  }
+}
+
+void CommandSession::logSelection(const QString& key) const {
+  const auto slot = slotOf(key);
+  if (!slot) {
+    return;
+  }
+  const Selection& items = m_state.items(key);
+  QStringList names;
+  for (const SelectionItem& item : items) {
+    names << item.logDescription();
+  }
+  qDebug().noquote() << QStringLiteral("%1 %2: %3%4")
+                            .arg(m_def.name, slot->def->label, summarize(items),
+                                 names.isEmpty() ? QString()
+                                                 : QStringLiteral(" [%1]").arg(names.join(
+                                                       QStringLiteral("; "))));
+}
+
+void CommandSession::updateHighlights() {
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this] { if (!m_done) { updateHighlights(); } });
+    return;
+  }
+  std::vector<HighlightDisplay> highlights;
+  // An item in two inputs is drawn once, in the first one's colour
+  // (mitcad#656: Align following Reference 1 keeps its edge green).
+  QSet<QString> drawn;
+  // Each sketch read once for its selected curves and points (mitcad#679).
+  std::shared_ptr<void> batch = m_host.itemShapeBatch();
+  // The command's own marks (mitcad#857: 3D Print's print bed faces to
+  // choose from). While there are any, only the active input's picks are
+  // drawn besides them, so that they stand out (mitcad#857 review: the
+  // green over the bodies' blue came out teal).
+  const std::vector<std::pair<SelectionItem, QColor>> marks =
+      m_def.marks ? m_def.marks(m_state) : std::vector<std::pair<SelectionItem, QColor>>();
+  // Marks drawn beside the picks (CommandDef::marksAlone, mitcad#1109).
+  const bool alone = !marks.empty() && (!m_def.marksAlone || m_def.marksAlone(m_state));
+  QStringList unmarked;
+  int movedPicks = 0; // drawn where the preview places their component (pickMoved)
+  for (const Slot& slot : slotsOf(true)) {
+    if (slot.def->type != InputDef::Type::Selection) {
+      continue;
+    }
+    if (alone && slot.key != m_active) {
+      if (!m_state.items(slot.key).isEmpty()) {
+        unmarked << slot.def->label;
+      }
+      continue;
+    }
+    // An input that takes picks only when its row is clicked shows its
+    // pick only then (mitcad#3642: Extrude's Sketch, whose whole sketch
+    // drawn over its areas and curves would take the clicks meant for
+    // Profiles).
+    if (slot.def->chosenByClick && slot.key != m_active) {
+      continue;
+    }
+    const QColor color =
+        m_failed ? kFailedColor : (m_presenter ? m_presenter->colorOf(slot.key) : QColor(Qt::blue));
+    for (const SelectionItem& item : m_state.items(slot.key)) {
+      if (!onShownBody(item)) {
+        continue; // selected still, on a body hidden meanwhile (mitcad#295)
+      }
+      const QString identity = QStringLiteral("%1|%2|%3|%4")
+                                   .arg(static_cast<int>(item.kind))
+                                   .arg(item.owner, item.name, item.occurrence);
+      if (drawn.contains(identity)) {
+        continue;
+      }
+      drawn.insert(identity);
+      HighlightDisplay shown{item, m_host.itemShape(item), color};
+      if (item.kind == SelectKind::Face || item.kind == SelectKind::Edge) {
+        shown.body = m_host.bodyShape(item.owner);
+      }
+      // A whole body or component: a faint tint outlined in the input's
+      // colour, with no copy through the bodies over the preview
+      // (mitcad#2069: a Join's target read as red). Failed: as before.
+      shown.faintWhole = !m_failed && (item.kind == SelectKind::Body || item.kind == SelectKind::Component);
+      // On a component the preview moves, where the preview puts it, not
+      // also where the design has it (mitcad#1813); where the design has
+      // it while no preview is drawn.
+      if (m_def.pickMoved && m_drawnPreview && !shown.shape.IsNull()) {
+        if (const auto by = m_def.pickMoved(item, m_state, m_host)) {
+          shown.shape = shown.shape.Moved(TopLoc_Location(*by));
+          ++movedPicks;
+        }
+      }
+      highlights.push_back(std::move(shown));
+    }
+  }
+  // What a note row the pointer is over is about (mitcad#1643).
+  for (const SelectionItem& item : m_noteHighlights) {
+    HighlightDisplay shown{item, m_host.itemShape(item), kTargetColor};
+    if (item.kind == SelectKind::Face) {
+      shown.body = m_host.bodyShape(item.owner);
+    }
+    highlights.push_back(std::move(shown));
+  }
+  // The pick of a list of picks under the pointer (mitcad#2064), over its
+  // input's colour: in the hover's look, as the press-and-hold pick list
+  // shows the row under the pointer, while it is still picked.
+  QString hoveredPick;
+  if (!m_hoveredPickKey.isEmpty() && m_state.items(m_hoveredPickKey).contains(m_hoveredPick) &&
+      onShownBody(m_hoveredPick)) {
+    HighlightDisplay shown{m_hoveredPick, m_host.itemShape(m_hoveredPick), viewColor(ColorRole::Hover, false)};
+    shown.pickable = false;
+    shown.hoverLook = m_hoveredPick.kind == SelectKind::Face || m_hoveredPick.kind == SelectKind::Body ||
+                      m_hoveredPick.kind == SelectKind::Profile;
+    if (m_hoveredPick.kind == SelectKind::Face || m_hoveredPick.kind == SelectKind::Edge) {
+      shown.body = m_host.bodyShape(m_hoveredPick.owner);
+    }
+    if (!shown.shape.IsNull()) {
+      hoveredPick = m_hoveredPick.logDescription();
+      highlights.push_back(std::move(shown));
+    }
+  }
+  if (hoveredPick != m_loggedHoveredPick) {
+    qDebug().noquote() << QStringLiteral("%1 pick highlighted: %2")
+                              .arg(m_def.name, hoveredPick.isEmpty() ? QStringLiteral("none") : hoveredPick);
+    m_loggedHoveredPick = hoveredPick;
+  }
+  for (const SelectionItem& item : m_previewHighlights) {
+    if (item.kind == SelectKind::Component) {
+      // A retained exclusion outside the current tool has no intersected
+      // body list. Identify this exact owner, without its child components.
+      for (const BodyDisplay& body : m_host.modelBodies()) {
+        if (QString::fromStdString(body.occurrence) != item.occurrence) { continue; }
+        const SelectionItem owned{SelectKind::Body, QString::fromStdString(body.uid), QString(), QString(), item.occurrence};
+        highlights.push_back({owned, m_host.itemShape(owned), kTargetColor});
+      }
+      continue;
+    }
+    highlights.push_back({item, m_host.itemShape(item), kTargetColor});
+  }
+  // The marks, each in its colour; a click picks the item.
+  QStringList marked;
+  for (const auto& [item, color] : marks) {
+    HighlightDisplay shown{item, m_host.itemShape(item), color};
+    if (item.kind == SelectKind::Face || item.kind == SelectKind::Edge) {
+      shown.body = m_host.bodyShape(item.owner);
+    }
+    highlights.push_back(std::move(shown));
+    marked << QStringLiteral("%1 %2/%3%4")
+                  .arg(SelectionItem::kindName(item.kind), item.owner, item.name,
+                       item.occurrence.isEmpty() ? QString() : QStringLiteral(" in ") + item.occurrence);
+  }
+  const QString markText = marked.isEmpty() ? QStringLiteral("none") : marked.join(QStringLiteral(", "));
+  if (markText != m_loggedMarks && !(m_loggedMarks.isEmpty() && marked.isEmpty())) {
+    qDebug().noquote() << QStringLiteral("%1 marks: %2").arg(m_def.name, markText);
+  }
+  m_loggedMarks = markText;
+  // The inputs whose picks the marks leave undrawn, for UI tests.
+  const QString unmarkedText = unmarked.isEmpty() ? QStringLiteral("none") : unmarked.join(QStringLiteral(", "));
+  if (unmarkedText != m_loggedUnmarked && !(m_loggedUnmarked.isEmpty() && unmarked.isEmpty())) {
+    qDebug().noquote() << QStringLiteral("%1 picks not drawn beside the marks: %2").arg(m_def.name, unmarkedText);
+  }
+  m_loggedUnmarked = unmarkedText;
+  // How many picks are drawn where the preview places their component, for
+  // UI tests (mitcad#1813: none of them also where the design has it).
+  if (m_def.pickMoved) {
+    const QString movedText = QString::number(movedPicks);
+    if (movedText != m_loggedMovedPicks && !(m_loggedMovedPicks.isEmpty() && movedPicks == 0)) {
+      qDebug().noquote() << QStringLiteral("%1 picks drawn where the preview places them: %2").arg(m_def.name, movedText);
+    }
+    m_loggedMovedPicks = movedText;
+  }
+  // The places of a notice under the pointer (mitcad#1327).
+  for (HighlightDisplay& place : m_host.noticeHighlights()) {
+    highlights.push_back(std::move(place));
+  }
+  batch.reset();
+  m_host.viewer().setHighlights(highlights);
+  updateGhosts();
+}
+
+void CommandSession::updateGhosts() {
+  if (m_done) {
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this] { updateGhosts(); });
+    return;
+  }
+  QStringList ghosts;
+  for (const Slot& slot : slotsOf(true)) {
+    // The active input's own picks may lie on them.
+    if (slot.def->type != InputDef::Type::Selection || !slot.def->ghosts || slot.key == m_active) {
+      continue;
+    }
+    const CommandState scope = scopeOf(slot);
+    for (const SelectionItem& item : m_state.items(slot.key)) {
+      for (const QString& occurrence : slot.def->ghosts(item, scope, m_host)) {
+        if (!occurrence.isEmpty() && !ghosts.contains(occurrence)) {
+          ghosts << occurrence;
+        }
+      }
+    }
+  }
+  m_host.viewer().setGhosts(ghosts);
+}
+
+// ---------------------------------------------------------------------------
+// Values and previews
+
+void CommandSession::evaluate(const QString& key) {
+  const auto slot = slotOf(key);
+  if (!slot) {
+    return;
+  }
+  const InputDef& input = *slot->def;
+  QString text = m_state.text(key).trimmed();
+  // `name = value` names the slot's parameter (mitcad#231): the value is
+  // evaluated here, the name checked by the model.
+  QString rename;
+  {
+    static const QRegularExpression named(QStringLiteral(R"(^(\w+)\s*=(?!=)\s*(.*)$)"),
+                                          QRegularExpression::UseUnicodePropertiesOption);
+    const QRegularExpressionMatch match = named.match(text);
+    if (match.hasMatch()) {
+      rename = match.captured(1);
+      text = match.captured(2).trimmed();
+    }
+  }
+  m_state.setValue(key, std::numeric_limits<double>::quiet_NaN());
+  QString problem;
+  QString hint;
+  QString shown;
+  if (text.isEmpty() && input.autoText) {
+    // Left empty: the model works it out (InputDef::autoText, mitcad#656).
+    m_state.setExpression(key, QString());
+    shown = QStringLiteral("auto");
+  } else if (text.isEmpty()) {
+    problem = tr("Enter a value.");
+  } else {
+    try {
+      const QJsonObject answer = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("evaluate")},
+                                                     {QStringLiteral("expression"), text},
+                                                     {QStringLiteral("printed_fits"), !input.printedFitFeature.isEmpty()},
+                                                     {QStringLiteral("kind"), kindKey(input.valueKind)}});
+      m_state.setValue(key, answer.value(QStringLiteral("value")).toDouble());
+      shown = answer.value(QStringLiteral("text")).toString();
+      // The model's text has decimal points where commas were typed.
+      const QString expression = answer.value(QStringLiteral("expression")).toString(text);
+      const bool isNumber = parsePlainNumber(text).has_value();
+      const int space = static_cast<int>(shown.lastIndexOf(QLatin1Char(' ')));
+      const QString normalized = isNumber && space > 0 ? expression + shown.mid(space) // "20" -> "20 mm"
+                                                       : expression;
+      m_state.setExpression(key, rename.isEmpty() ? normalized : QStringLiteral("%1 = %2").arg(rename, normalized));
+      // Only worth showing when the expression is more than the value: a
+      // signed number ("-8 mm", as a drag writes it) is not (mitcad#994).
+      if (valueHintWorthShowing(text, !answer.value(QStringLiteral("references")).toArray().isEmpty())) {
+        hint = QStringLiteral("= %1").arg(shown);
+      }
+    } catch (const std::exception& e) {
+      problem = errorText(e);
+    }
+  }
+  describeParameter(key, rename, text, problem.isEmpty() ? shown : QString());
+  if (problem.isEmpty()) {
+    // The field's own parameter's limits (mitcad#665).
+    if (const QString limit = limitHint(key, text); !limit.isEmpty()) {
+      hint = limit;
+    }
+  }
+  if (m_presenter) {
+    m_presenter->setInputError(key, problem);
+    m_presenter->setValueHint(key, hint);
+  }
+  if (m_valueBox && key == m_valueBoxKey) {
+    markValueBox(!problem.isEmpty()); // the box in the view too (mitcad#1181)
+  }
+  // The line under the field, when it comes, changes or goes (mitcad#994):
+  // the rows below move with it.
+  if (m_valueHints.value(key) != hint) {
+    m_valueHints.insert(key, hint);
+    qDebug().noquote() << (hint.isEmpty() ? QStringLiteral("Panel %1 %2 hint cleared").arg(m_def.name, key)
+                                          : QStringLiteral("Panel %1 %2 hint: %3").arg(m_def.name, key, hint));
+  }
+  qDebug().noquote() << QStringLiteral("%1 %2: %3 %4")
+                            .arg(m_def.name, input.labelIn(scopeOf(*slot)), text,
+                                 problem.isEmpty() ? QStringLiteral("= %1").arg(shown)
+                                                   : QStringLiteral("is invalid: %1").arg(problem));
+}
+
+void CommandSession::inputsChanged() {
+  m_previewHighlights.clear();
+  if (m_presenter) { m_presenter->setPreviewReport({}); }
+  if (!m_active.isEmpty()) {
+    // An input that a choice hid takes no more picks.
+    const auto slot = slotOf(m_active);
+    if (!slot || !isShown(*slot)) {
+      activateFirstNeeded();
+    }
+  }
+  // A selection a choice showed, still empty, takes the next picks
+  // (Extrude's To Object); one that needs none when it says so, also with
+  // picks (InputDef::activeWhenShown).
+  QSet<QString> shownSelections;
+  QString newlyShown;
+  for (const Slot& slot : slotsOf(true)) {
+    if (slot.def->type != InputDef::Type::Selection) {
+      continue;
+    }
+    shownSelections.insert(slot.key);
+    if (newlyShown.isEmpty() && !m_shownSelections.contains(slot.key) &&
+        ((slot.def->min > 0 && m_state.items(slot.key).isEmpty()) || slot.def->activeWhenShown)) {
+      newlyShown = slot.key;
+    }
+  }
+  m_shownSelections = shownSelections;
+  if (!newlyShown.isEmpty() && newlyShown != m_active) {
+    activate(newlyShown);
+  }
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+    refreshHeadingSummaries();
+  }
+  updateManipulators();
+  schedulePreview();
+  updateDragProxy(); // still of the inputs as they are (mitcad#636)
+  updateHoverChain(); // Tangent Chain turned on or off (mitcad#290)
+  updateCursorBox();  // its input shown or hidden, its text (mitcad#375)
+  followActiveKinds(); // what the active input takes now (mitcad#394)
+  logMarks();          // a field that no longer follows (mitcad#980)
+}
+
+void CommandSession::logMarks() {
+  for (const InputDef& input : m_def.inputs) {
+    if (!input.markFor) {
+      continue;
+    }
+    const QString tooltip = input.markFor(m_state).tooltip;
+    if (m_marks.value(input.id) == tooltip) {
+      continue;
+    }
+    m_marks.insert(input.id, tooltip);
+    qDebug().noquote() << (tooltip.isEmpty() ? QStringLiteral("Panel %1 %2 mark cleared").arg(m_def.name, input.id)
+                                             : QStringLiteral("Panel %1 %2 mark: %3").arg(m_def.name, input.id, tooltip));
+  }
+}
+
+void CommandSession::updateManipulators() {
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this] { if (!m_done) { updateManipulators(); } });
+    return;
+  }
+  if (!m_manipulators) {
+    return;
+  }
+  std::vector<ManipulatorOverlay::Handle> handles;
+  if ((m_def.previewMarkers || m_def.previewMarkersIn) && !m_shownReport.isEmpty()) {
+    const std::vector<PreviewMarker> markers =
+        m_def.previewMarkersIn ? m_def.previewMarkersIn(m_shownReport, m_state) : m_def.previewMarkers(m_shownReport);
+    // A datum's markers where the view shows the datum (mitcad#1029,
+    // mitcad#2048: a construction plane's normal).
+    const bool datum = m_shownReport.contains(QStringLiteral("datum"));
+    const gp_Trsf placed = datum ? m_host.datumPlacement(m_editUid) : gp_Trsf();
+    for (const PreviewMarker& marker : markers) {
+      Manipulator point;
+      point.kind = Manipulator::Kind::Marker;
+      point.origin = marker.point;
+      if (marker.direction) {
+        point.direction = *marker.direction;
+        point.pointing = true;
+        if (marker.captioned) {
+          // Drawn beside the arrow (mitcad#3529), its own text where it
+          // has one (mitcad#3895).
+          point.text = marker.caption.isEmpty() ? marker.label : marker.caption;
+        }
+      }
+      if (datum) {
+        point.origin.Transform(placed);
+        point.direction.Transform(placed);
+      }
+      handles.push_back({QStringLiteral("preview_anchor"), marker.label, point, 0.0});
+    }
+  }
+  // The picks' own markers (mitcad#3467), whatever the preview does, and
+  // the provisional one of what a click would give the active input.
+  if (m_def.pickMarkers || m_hoverMarker) {
+    std::vector<PreviewMarker> markers;
+    if (m_def.pickMarkers) {
+      try {
+        markers = m_def.pickMarkers(m_state, m_host);
+      } catch (const std::exception&) {
+        markers.clear(); // the model could not place them
+      }
+    }
+    if (m_hoverMarker && m_hoverMarker->input == m_active) {
+      markers.push_back(*m_hoverMarker);
+    }
+    // A provisional marker in the input's hover colour, as the view's hover
+    // in a command (docs/ui-conventions.md, "Colors", rule 12): the input's
+    // colour lighter, the view's Hover where that is under 3:1 against the
+    // view's background it is drawn on, and Hover darker or lighter where
+    // that is too (readableHoverColor).
+    QColor top;
+    QColor bottom;
+    m_host.viewer().backgroundColors(top, bottom);
+    const QColor background((top.red() + bottom.red()) / 2, (top.green() + bottom.green()) / 2,
+                            (top.blue() + bottom.blue()) / 2);
+    const QColor hover = viewColor(ColorRole::Hover, m_host.viewer().backgroundDark());
+    QStringList logged;
+    for (const PreviewMarker& marker : markers) {
+      Manipulator point;
+      point.kind = Manipulator::Kind::Marker;
+      point.origin = marker.point;
+      ManipulatorOverlay::Handle handle{QStringLiteral("pick_marker"), marker.label, point, 0.0};
+      // The input's swatch colour, as the panel shows it beside the input.
+      const QColor swatch = m_presenter ? m_presenter->colorOf(marker.input) : commandInputColor(0);
+      handle.tint = marker.provisional ? readableHoverColor(swatch.lighter(130), background, hover) : swatch;
+      handle.provisional = marker.provisional;
+      handles.push_back(std::move(handle));
+      logged << QStringLiteral("%1%2 (%3)")
+                    .arg(marker.label, marker.provisional ? QStringLiteral(" provisional") : QString(), marker.input);
+    }
+    // Which markers stand now, for UI tests (their places: "Pick marker
+    // ..." of ManipulatorOverlay).
+    const QString line = logged.isEmpty() ? QStringLiteral("none") : logged.join(QStringLiteral(", "));
+    if (line != m_loggedPickMarkers) {
+      m_loggedPickMarkers = line;
+      qDebug().noquote() << QStringLiteral("%1 pick markers: %2").arg(m_def.name, line);
+    }
+  } else if (m_def.hoverMarker && !m_loggedPickMarkers.isEmpty() && m_loggedPickMarkers != QStringLiteral("none")) {
+    m_loggedPickMarkers = QStringLiteral("none");
+    qDebug().noquote() << QStringLiteral("%1 pick markers: none").arg(m_def.name);
+  }
+  for (const Slot& slot : slotsOf(false)) {
+    // The shown inputs' handles, and those that stay while folded away
+    // (InputDef::handleWhenHidden, mitcad#656).
+    if (!isShown(slot) && !slot.def->handleWhenHidden) {
+      continue;
+    }
+    if (slot.def->toggles && (!m_shownReport.isEmpty() || slot.def->togglesUnpreviewed)) {
+      try {
+        for (const Manipulator& toggle : slot.def->toggles(scopeOf(slot), m_host, m_shownReport)) {
+          handles.push_back({slot.key, slot.def->label, toggle, 0.0});
+        }
+      } catch (const std::exception&) {
+        // the model could not place them
+      }
+    }
+    if (slot.def->type != InputDef::Type::Value ||
+        (!slot.def->manipulator && !slot.def->manipulators && !slot.def->previewManipulator)) {
+      continue;
+    }
+    const double typed = m_state.value(slot.key);
+    // The input's handle while it has a value; its several handles
+    // (mitcad#1747) also while it has none, at their autoValue.
+    std::vector<Manipulator> made;
+    try {
+      if (slot.def->manipulator && std::isfinite(typed)) {
+        if (const std::optional<Manipulator> one = slot.def->manipulator(scopeOf(slot), m_host)) {
+          made.push_back(*one);
+        }
+      }
+      // A handle placed by the shown preview's report (mitcad#3144).
+      if (slot.def->previewManipulator && std::isfinite(typed)) {
+        if (std::optional<Manipulator> one = slot.def->previewManipulator(scopeOf(slot), m_host, m_shownReport)) {
+          // A datum's handle where the view shows the datum, as its
+          // markers above (mitcad#3895: Plane Along Path's Distance).
+          if (m_shownReport.contains(QStringLiteral("datum"))) {
+            const gp_Trsf placed = m_host.datumPlacement(m_editUid);
+            one->origin.Transform(placed);
+            one->direction.Transform(placed);
+            one->reference.Transform(placed);
+          }
+          made.push_back(*one);
+        }
+      }
+      if (slot.def->manipulators) {
+        for (const Manipulator& each : slot.def->manipulators(scopeOf(slot), m_host)) {
+          made.push_back(each);
+        }
+      }
+      // Worked out in the part's own coordinates: where its occurrence is
+      // seen in the design (mitcad#1743).
+      if (m_def.handlesSeenAt && !made.empty()) {
+        if (const std::optional<gp_Trsf> seen = m_def.handlesSeenAt(scopeOf(slot), m_host)) {
+          for (Manipulator& each : made) {
+            each.origin.Transform(*seen);
+            each.direction.Transform(*seen);
+            each.reference.Transform(*seen);
+          }
+        }
+      }
+    } catch (const std::exception&) {
+      made.clear(); // the model could not place them
+    }
+    for (const Manipulator& handle : made) {
+      const double value = std::isfinite(typed) ? typed : handle.autoValue;
+      if (!std::isfinite(value)) {
+        continue;
+      }
+      // The value as a box shows it (mitcad#656): the number in the
+      // document's unit, as a drag writes it.
+      QString text;
+      if (handle.valueBox) {
+        switch (slot.def->valueKind) {
+        case ValueKind::Length:
+          text = plain(value / m_host.unitMillimetres(), 4) + QLatin1Char(' ') + m_host.lengthUnit();
+          break;
+        case ValueKind::Angle:
+          text = plain(value * kDegreesPerRadian, 2) + QChar(0x00B0); // a degree sign (mitcad#656)
+          break;
+        case ValueKind::Unitless:
+          text = plain(value, 4);
+          break;
+        }
+      }
+      handles.push_back({slot.key, slot.def->label, handle, value, text});
+      // A drag's step (mitcad#1431): a length's own size may count as its
+      // scale; no finer than the box's last decimal (4 in the unit shown).
+      ManipulatorOverlay::Handle& added = handles.back();
+      added.length = slot.def->valueKind == ValueKind::Length;
+      added.finest = slot.def->valueKind == ValueKind::Length ? 1e-4 * m_host.unitMillimetres() : 1e-4;
+      // The field's label as the panel shows it now: the arrow's tooltip
+      // (mitcad#3833).
+      added.field = slot.def->labelIn(scopeOf(slot));
+    }
+  }
+  if (m_def.viewLines) {
+    // The command's own lines (mitcad#656: a belt's pitch line).
+    try {
+      std::vector<std::vector<gp_Pnt>> lines = m_def.viewLines(m_state, m_host);
+      // In the part's own coordinates, as its handles (mitcad#1743).
+      if (m_def.handlesSeenAt && !lines.empty()) {
+        if (const std::optional<gp_Trsf> seen = m_def.handlesSeenAt(m_state, m_host)) {
+          for (std::vector<gp_Pnt>& line : lines) {
+            for (gp_Pnt& point : line) {
+              point.Transform(*seen);
+            }
+          }
+        }
+      }
+      m_manipulators->setLines(std::move(lines));
+    } catch (const std::exception&) {
+      m_manipulators->setLines({});
+    }
+  }
+  m_manipulators->setHandles(std::move(handles));
+  updateViewZones(); // the command's lines in colours of their own (mitcad#3997)
+}
+
+bool CommandSession::fieldTakesKeyboard(const QString& key) const {
+  const auto slot = slotOf(key);
+  if (!slot || slot->def->type != InputDef::Type::Value) {
+    return false;
+  }
+  if (m_presenter != nullptr && !m_presenter->inputEnabled(key)) {
+    return false;
+  }
+  // Disabled by its definition (InputDef::enabled), as the panel shows it
+  // (mitcad#3917).
+  if (slot->def->enabled && !slot->def->enabled(scopeOf(*slot))) {
+    return false;
+  }
+  // Shown: not hidden by its conditions (mitcad#3828).
+  const QVector<Slot> shown = slotsOf(true);
+  return std::any_of(shown.begin(), shown.end(), [&key](const Slot& each) { return each.key == key; });
+}
+
+void CommandSession::openValueBox(const QString& key, const QPoint& at, bool overBox) {
+  if (m_done || m_suspended || m_host.asynchronousCommands()) {
+    return;
+  }
+  const auto slot = slotOf(key);
+  if (!slot || slot->def->type != InputDef::Type::Value) {
+    return;
+  }
+  // Only an input whose field the panel shows enabled (mitcad#3828): a
+  // handle kept in the view while its field is hidden (a placement's Offset
+  // folded under More) or disabled opens none (mitcad#3917).
+  if (!fieldTakesKeyboard(key)) {
+    qDebug().noquote() << QStringLiteral("Value box %1 %2 not opened: its field is hidden or disabled")
+                              .arg(m_def.name, key);
+    return;
+  }
+  m_dragFocusKey.clear(); // the box has the keyboard now
+  closeValueBox(true);
+  auto* box = new QLineEdit(&m_host.viewer());
+  box->setObjectName(QStringLiteral("manipulatorValueBox"));
+  box->setText(m_state.text(key));
+  // Up, Down and the wheel step its value as the panel's field's
+  // (mitcad#2327): the tooltip says how.
+  box->setToolTip(ParameterField::stepTooltip(QString()));
+  m_valueBoxWheel = 0;
+  QWidget* viewer = &m_host.viewer();
+  // Room for an expression at the text size in use (mitcad#3828:
+  // "(d4 + 12.5 mm) / 2" and the fx button), never wider than the view.
+  const int room = box->fontMetrics().horizontalAdvance(QStringLiteral("(d12 + 1000.25 mm) / 2")) +
+                   box->fontMetrics().height() * 3;
+  box->setFixedWidth(std::max(96, std::min(room, std::max(96, viewer->width() - 8))));
+  const QSize size(box->width(), box->sizeHint().height());
+  const QRect place = m_manipulators ? m_manipulators->editorPlace(at, size, overBox)
+                                     : QRect(QPoint(at.x() - size.width() / 2, at.y() - size.height() / 2), size);
+  box->move(std::clamp(place.x(), 0, std::max(0, viewer->width() - size.width())),
+            std::clamp(place.y(), 0, std::max(0, viewer->height() - size.height())));
+  box->installEventFilter(this);
+  // The panel field's parameter tools (mitcad#3828): the parameters while a
+  // name is typed, the fx list, name = value and Add User Parameter….
+  // Attached after the box's own filter, so that its list takes Enter, Esc
+  // and Up and Down first while it is open; the box steps the value itself
+  // (stepBoxValue).
+  ParameterFieldOptions tools = valueBoxSteps(m_def.name, *slot->def, scopeOf(*slot));
+  tools.steps = false;
+  tools.own = scopeOf(*slot).parameterName(slot->def->id);
+  tools.keepOwn = !tools.own.isEmpty();
+  tools.naming = true;
+  ParameterField::attach(box, tools);
+  // A press in the 3D View outside the box keeps what was typed and is
+  // taken by it (valueBoxViewPress).
+  m_valueBoxViewFilter.install(viewer);
+  m_valueBoxSwallowRelease = false;
+  connect(box, &QLineEdit::textEdited, this, [this, key](const QString& text) {
+    if (!m_done && m_presenter != nullptr && m_presenter->actions().textEdited) {
+      m_presenter->actions().textEdited(key, text);
+    }
+  });
+  m_valueBox = box;
+  m_valueBoxKey = key;
+  m_valueBoxBefore = m_state.text(key);
+  markValueBox(!std::isfinite(m_state.value(key)) && !slot->def->autoText);
+  if (m_presenter != nullptr) {
+    // Its label in the panel, "Distance (d4)", says it is edited here.
+    m_presenter->setInputEditedInView(key, true);
+  }
+  box->show();
+  box->raise();
+  box->setFocus();
+  box->selectAll();
+  const QPoint centre = box->mapTo(box->window(), box->rect().center());
+  qDebug().noquote() << QStringLiteral("Value box %1 %2 opened: %3 at %4,%5")
+                            .arg(m_def.name, key, box->text())
+                            .arg(centre.x())
+                            .arg(centre.y());
+  if (m_manipulators) {
+    // Where it went in the view, for UI tests (mitcad#3917: a small window
+    // and a large text size): inside the view, off the panels over it and
+    // off the other value boxes.
+    const QRect placed = box->geometry();
+    qDebug().noquote() << QStringLiteral("Value box %1 %2 placed %3,%4 %5x%6 in a view of %7x%8: %9")
+                              .arg(m_def.name, key)
+                              .arg(placed.x())
+                              .arg(placed.y())
+                              .arg(placed.width())
+                              .arg(placed.height())
+                              .arg(viewer->width())
+                              .arg(viewer->height())
+                              .arg(m_manipulators->editorPlaceNote(placed, key));
+  }
+}
+
+void CommandSession::stepValueBox(bool back) {
+  if (!m_valueBox || !m_manipulators) {
+    return;
+  }
+  const QString from = m_valueBoxKey;
+  closeValueBox(true);
+  const QStringList keys = m_manipulators->boxKeys();
+  const qsizetype at = keys.indexOf(from);
+  if (keys.isEmpty()) {
+    return;
+  }
+  const qsizetype step = back ? keys.size() - 1 : 1;
+  const QString next = keys.at(((at < 0 ? 0 : at) + step) % keys.size());
+  if (const auto centre = m_manipulators->boxCentre(next)) {
+    openValueBox(next, *centre);
+  }
+}
+
+void CommandSession::stepBoxValue(double by, const QString& how) {
+  if (!m_valueBox) {
+    return;
+  }
+  const auto slot = slotOf(m_valueBoxKey);
+  if (!slot) {
+    return;
+  }
+  QLineEdit* box = m_valueBox;
+  // The panel field's rules and log ("Value field Box Height: Up stepped
+  // 10 mm to 11 mm"); the new text goes in as typed (textEdited: the input
+  // and its preview follow, openValueBox), with the box's own undo.
+  ParameterField::stepText(box->text(), valueBoxSteps(m_def.name, *slot->def, scopeOf(*slot)), by, how, box,
+                           [box](const QString& after) {
+                             box->selectAll();
+                             box->insert(after);
+                           });
+}
+
+void CommandSession::markValueBox(bool invalid) {
+  if (!m_valueBox) {
+    return;
+  }
+  const bool changed = invalid != m_valueBoxInvalid;
+  m_valueBoxInvalid = invalid;
+  // As the value boxes in the view look (ManipulatorOverlay); the error
+  // colour round a text that is not a value.
+  m_valueBox->setStyleSheet(
+      QStringLiteral("QLineEdit { background: rgba(255, 255, 255, 245); color: %1;"
+                     " border: 1.5px solid %2; border-radius: 4px; padding: 1px 5px; }")
+          .arg(viewColor(ColorRole::ViewInk, false).name(),
+               viewColor(invalid ? ColorRole::ErrorBorder : ColorRole::Select, false).name()));
+  if (changed) {
+    qDebug().noquote() << QStringLiteral("Value box %1 %2 %3")
+                              .arg(m_def.name, m_valueBoxKey, invalid ? QStringLiteral("invalid") : QStringLiteral("valid"));
+  }
+}
+
+bool CommandSession::valueBoxRefuses() const {
+  // Not while the typed text waits for the model (numericInputAction): it
+  // is not evaluated yet, and the panel shows what it gives.
+  return m_valueBox && m_valueBoxInvalid && !m_pendingNumbers.contains(m_valueBoxKey);
+}
+
+void CommandSession::closeValueBox(bool keep, bool focusField) {
+  if (!m_valueBox) {
+    return;
+  }
+  QLineEdit* box = m_valueBox;
+  m_valueBox = nullptr;
+  const QString key = std::exchange(m_valueBoxKey, QString());
+  if (!m_valueBoxSwallowRelease) {
+    m_valueBoxViewFilter.remove(); // else once the press's release is taken
+  }
+  if (ParameterField* tools = ParameterField::of(box)) {
+    tools->close(); // its list with it
+  }
+  if (m_presenter != nullptr) {
+    m_presenter->setInputEditedInView(key, false);
+  }
+  if (!keep && !m_done && m_presenter != nullptr && m_presenter->actions().textEdited &&
+      m_state.text(key) != m_valueBoxBefore) {
+    m_presenter->actions().textEdited(key, m_valueBoxBefore);
+  }
+  if (keep && !m_done && m_presenter != nullptr && m_presenter->actions().textEdited) {
+    // A bare number keeps its unit in the panel ("15" is "15 mm").
+    const auto slot = slotOf(key);
+    const QString typed = m_state.text(key).trimmed();
+    if (slot && slot->def->valueKind != ValueKind::Unitless && parsePlainNumber(typed)) {
+      // An angle with a degree sign, a length as "15 mm" (mitcad#656).
+      const QString unit = slot->def->valueKind == ValueKind::Angle ? QString(QChar(0x00B0))
+                                                                    : QLatin1Char(' ') + m_host.lengthUnit();
+      m_presenter->actions().textEdited(key, typed + unit);
+    }
+  }
+  if (keep && !m_done && m_presenter != nullptr && m_presenter->actions().valueCommitted) {
+    m_presenter->actions().valueCommitted(key);
+  }
+  m_valueBoxInvalid = false;
+  box->removeEventFilter(this);
+  box->hide();
+  box->deleteLater();
+  // The text the input keeps: after Esc the one it had before the box,
+  // which textEdited above gives it back on the next turn (the state
+  // follows when the session's numeric input is idle, mitcad#3828).
+  qDebug().noquote() << QStringLiteral("Value box %1 %2 closed: %3")
+                            .arg(m_def.name, key,
+                                 m_done ? QString() : keep ? m_state.text(key) : m_valueBoxBefore);
+  // Enter, Esc or a press in the view (mitcad#3828): the panel's field of
+  // the value goes on with the keyboard, its text selected, while it is
+  // still shown and enabled.
+  if (focusField && !m_done && !m_suspended && m_presenter != nullptr) {
+    if (fieldTakesKeyboard(key) && m_presenter->focusValue(key)) {
+      qDebug().noquote() << QStringLiteral("Value box %1 %2: its panel field has the keyboard").arg(m_def.name, key);
+    }
+  }
+}
+
+bool CommandSession::valueBoxViewPress(const QMouseEvent& press) {
+  if (!m_valueBox) {
+    return false;
+  }
+  // On a handle or a value box: it goes on to the handle (a drag of it, or
+  // another box), the box keeping what was typed as it loses the keyboard.
+  if (m_manipulators && m_manipulators->takesPress(press.position())) {
+    if (!valueBoxRefuses()) {
+      closeValueBox(true);
+      return false;
+    }
+  }
+  if (valueBoxRefuses()) {
+    // Not a value (mitcad#1181): the box stays, its error shown, and the
+    // press does nothing in the view.
+    qDebug().noquote() << QStringLiteral("Value box %1 %2 refused: %3")
+                              .arg(m_def.name, m_valueBoxKey, m_valueBox->text());
+    m_valueBox->setFocus(Qt::OtherFocusReason);
+    m_valueBoxSwallowRelease = true;
+    return true;
+  }
+  qDebug().noquote() << QStringLiteral("Value box %1 %2: a press in the view keeps it").arg(m_def.name, m_valueBoxKey);
+  m_valueBoxSwallowRelease = true;
+  closeValueBox(true, true);
+  return true;
+}
+
+void CommandSession::dragReleased(const QString& key) {
+  if (m_done || m_suspended || m_valueBox) {
+    return;
+  }
+  m_dragFocusKey = key;
+  m_dragFocusFrom = QApplication::focusWidget();
+  handOffDragFocus();
+}
+
+void CommandSession::handOffDragFocus() {
+  if (m_dragFocusKey.isEmpty() || m_pendingNumbers.contains(m_dragFocusKey)) {
+    return; // none, or its last value still waits for the model
+  }
+  const QString key = std::exchange(m_dragFocusKey, QString());
+  const QPointer<QWidget> from = std::exchange(m_dragFocusFrom, nullptr);
+  if (m_done || m_suspended || m_cancelRequested || m_committing || m_presenter == nullptr || m_valueBox ||
+      (m_manipulators && m_manipulators->isDragging())) {
+    return;
+  }
+  // The keyboard went elsewhere since the release (a field clicked, a
+  // dialog): it stays there.
+  if (QApplication::focusWidget() != from.data() || QApplication::activeModalWidget() != nullptr ||
+      QApplication::activePopupWidget() != nullptr) {
+    qDebug().noquote() << QStringLiteral("Panel %1: the drag of %2 leaves the keyboard where it went")
+                              .arg(m_def.name, key);
+    return;
+  }
+  if (!fieldTakesKeyboard(key)) {
+    // No field of its own shown and enabled (mitcad#3917: a placement's
+    // Offset folded under More, a disabled field).
+    qDebug().noquote() << QStringLiteral("Panel %1: the drag of %2 leaves the keyboard where it is: its field is "
+                                         "hidden or disabled")
+                              .arg(m_def.name, key);
+    return;
+  }
+  if (m_presenter->focusValue(key)) {
+    qDebug().noquote() << QStringLiteral("Panel %1: the drag of %2 gives its field the keyboard: %3")
+                              .arg(m_def.name, key, m_state.text(key));
+  }
+}
+
+void CommandSession::manipulatorDragged(const QString& key, double value) {
+  // Set aside, its handles take nothing (mitcad#1844), also a drag that
+  // began before.
+  if (m_suspended || (m_presenter && !m_presenter->inputEnabled(key))) { return; }
+  // The provisional tool follows at once, also while the model computes
+  // (mitcad#636).
+  dragProxyMoved(key, value);
+  if (m_host.modelBusy()) {
+    numericInputAction(key, [this, key, value] { manipulatorDragged(key, value); });
+    return;
+  }
+  supersedePendingNumbers(key);
+  ++m_generation;
+  const auto slot = slotOf(key);
+  if (!slot || m_done) {
+    return;
+  }
+  // The handle's bounds (Manipulator::minimum, maximum): the text reads
+  // within them (mitcad#3098).
+  const auto [minimum, maximum] = m_manipulators ? m_manipulators->boundsOf(key)
+                                                 : std::pair{-std::numeric_limits<double>::infinity(),
+                                                             std::numeric_limits<double>::infinity()};
+  QString text;
+  switch (slot->def->valueKind) {
+  case ValueKind::Length: {
+    const double size = m_host.unitMillimetres();
+    text = boundedNumber(value / size, 4, size, minimum, maximum) + QLatin1Char(' ') + m_host.lengthUnit();
+    break;
+  }
+  case ValueKind::Angle:
+    // As a value box writes it (mitcad#656).
+    text = boundedNumber(value * kDegreesPerRadian, 2, kRadiansPerDegree, minimum, maximum) + QChar(0x00B0);
+    break;
+  case ValueKind::Unitless:
+    text = boundedNumber(value, 4, 1.0, minimum, maximum);
+    break;
+  }
+  m_state.setText(key, text);
+  evaluate(key);
+  if (slot->def->onHandleDrag && m_handleDrag && m_handleDrag->key == key && m_handleDrag->element >= 0) {
+    // The inputs that follow the handle dragged (mitcad#1747: an image's
+    // corner moves its centre), from where they were when the drag began.
+    slot->def->onHandleDrag(m_handleDrag->element, m_handleDrag->atStart, m_state, m_host);
+  }
+  if (slot->def->onChange) {
+    // As a typed value (mitcad#375).
+    slot->def->onChange(m_state, m_host);
+  }
+  // The box at the cursor shows the value whose handle is dragged
+  // (mitcad#444: BUILD's tilt beside its length).
+  if (slot->def->cursorBox && m_cursorBox && key != m_cursorKey) {
+    setCursorKey(key);
+  }
+  inputsChanged();
+  // Section Analysis' plane at about a frame's pace (mitcad#3662); other
+  // commands keep the preview timer's.
+  if (m_sectionDrag) {
+    schedulePreview(kSectionDragDelayMs);
+  }
+}
+
+void CommandSession::manipulatorDragStarted(const QString& key, int element) {
+  // A new drag: the field of the one before does not take the keyboard
+  // later (its value waited for the model, mitcad#3828).
+  m_dragFocusKey.clear();
+  m_handleDrag = HandleDrag{key, element, m_state};
+  // A handle of a panel that shows a section moves its plane (Section
+  // Analysis' Distance and Angle, mitcad#3662).
+  m_sectionDrag = m_showsSection;
+  if (m_sectionDrag) {
+    qDebug().noquote() << QStringLiteral("Panel %1: the section follows the drag of %2").arg(m_def.name, key);
+  }
+}
+
+void CommandSession::toggleElement(const QString& key, int element) {
+  if (m_suspended || (m_presenter && !m_presenter->inputEnabled(key))) { return; }
+  if (m_host.modelBusy()) {
+    inputAction([this, key, element] { toggleElement(key, element); });
+    return;
+  }
+  // A selection's toggle picks its item, as a click on it in the view
+  // would (InputDef::toggledItem, mitcad#3379: Bend Order's bend lines).
+  if (const auto slot = slotOf(key); slot && slot->def->type == InputDef::Type::Selection) {
+    if (m_done || !slot->def->toggledItem) {
+      return;
+    }
+    std::optional<SelectionItem> item;
+    try {
+      item = slot->def->toggledItem(element, scopeOf(*slot), m_host);
+    } catch (const std::exception&) {
+      item.reset(); // the model could not tell it
+    }
+    if (!item) {
+      return;
+    }
+    if (m_active != key) {
+      activate(key);
+    }
+    qDebug().noquote() << QStringLiteral("%1 %2: toggle %3 picks %4")
+                              .arg(m_def.name, slot->def->label)
+                              .arg(element)
+                              .arg(item->logDescription());
+    picked({*item}, Qt::NoModifier, false, 0);
+    return;
+  }
+  ++m_generation;
+  if (m_done) {
+    return;
+  }
+  QList<int> numbers;
+  for (const QString& part : m_state.text(key).split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    bool ok = false;
+    const int number = part.trimmed().toInt(&ok);
+    if (ok && !numbers.contains(number)) {
+      numbers.append(number);
+    }
+  }
+  if (numbers.contains(element)) {
+    numbers.removeAll(element);
+  } else {
+    numbers.append(element);
+  }
+  std::sort(numbers.begin(), numbers.end());
+  QStringList texts;
+  for (const int number : numbers) {
+    texts << QString::number(number);
+  }
+  m_state.setText(key, texts.join(QStringLiteral(", ")));
+  if (const auto slot = slotOf(key)) {
+    qDebug().noquote() << QStringLiteral("%1 %2: %3").arg(m_def.name, slot->def->label, m_state.text(key));
+  }
+  inputsChanged();
+}
+
+void CommandSession::schedulePreview(int delay) {
+  m_refineTimer.stop();
+  if (!m_done && !m_cancelRequested && !m_committing && !m_suspended) {
+    // Throttle from the first change; continuous input must not postpone
+    // the timer forever. A completed job drains its latest input at once.
+    if (!m_previewTimer.isActive() || m_previewTimer.remainingTime() > delay) {
+      m_previewTimer.start(delay);
+    }
+  }
+}
+
+bool CommandSession::previewReady(QString& message, bool& error) const {
+  return previewReady(m_state, message, error);
+}
+
+bool CommandSession::previewReady(const CommandState& state, QString& message, bool& error) const {
+  for (const Slot& slot : slotsOf(state, true)) {
+    const InputDef& input = *slot.def;
+    if (input.type == InputDef::Type::Selection && state.items(slot.key).size() < input.min) {
+      // The input's own words (InputDef::missingText, mitcad#2194).
+      QString own;
+      if (input.missingText) {
+        try {
+          own = input.missingText(state, m_host);
+        } catch (const std::exception&) {
+          own.clear();
+        }
+      }
+      message = m_missingProfiles > 0 && input.id == QStringLiteral("profiles")
+                    ? tr("%n profile(s) deleted from %1: select a new one.", nullptr, m_missingProfiles)
+                          .arg(m_missingSketches)
+                : !own.isEmpty() ? own
+                                 : tr("Select %1.").arg(input.label.toLower());
+      error = false;
+      return false;
+    }
+    // An empty Auto field is NaN on purpose: the model works it out.
+    if (input.type == InputDef::Type::Value && std::isnan(state.value(slot.key)) &&
+        !(input.autoText && state.text(slot.key).trimmed().isEmpty())) {
+      message = tr("%1: check the value.").arg(input.label);
+      error = true;
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<CommandSession::RowsLeftOut> CommandSession::rowsLeftOut() const {
+  RowsLeftOut out{m_state, QString(), QString()};
+  QStringList rows;
+  for (const InputDef& list : m_def.inputs) {
+    if (list.type != InputDef::Type::List || !list.previewCompleteRows || (list.visible && !list.visible(m_state))) {
+      continue;
+    }
+    // From the last row, so that the indices of those before stay.
+    for (int i = out.state.rows(list.id) - 1; i >= 0; --i) {
+      const CommandState row = out.state.row(list.id, i);
+      const bool waits = std::any_of(list.children.begin(), list.children.end(), [&row](const InputDef& child) {
+        return child.type == InputDef::Type::Selection && (!child.visible || child.visible(row)) &&
+               row.items(child.id).size() < child.min;
+      });
+      if (waits) {
+        out.state.removeRow(list.id, i);
+        rows.prepend(QStringLiteral("%1 row %2").arg(list.id).arg(i + 1));
+      }
+    }
+    if (out.state.rows(list.id) < std::max(1, list.minRows)) {
+      return std::nullopt; // nothing of the list to preview
+    }
+  }
+  if (rows.isEmpty()) {
+    return std::nullopt;
+  }
+  QString unused;
+  bool error = false;
+  if (!previewReady(out.state, unused, error)) {
+    return std::nullopt;
+  }
+  // What the first row left out needs, as the panel says it without the
+  // preview.
+  if (previewReady(m_state, out.message, error) || out.message.isEmpty()) {
+    return std::nullopt;
+  }
+  out.rows = rows.join(QStringLiteral(", "));
+  return out;
+}
+
+void CommandSession::runInspection() {
+  QString message;
+  bool error = false;
+  if (!previewReady(message, error)) {
+    m_showsSection = false;
+    m_presenter->setResult(QString());
+    // The panel's notice stays first (mitcad#2769: what Measure measures
+    // while a command is set aside under it).
+    if (!m_activationNotice.isEmpty() && !error) {
+      message = message.isEmpty() ? m_activationNotice : m_activationNotice + QLatin1Char('\n') + message;
+    }
+    showPanelMessage(message, error ? NoticeLevel::Error : NoticeLevel::Hint);
+    m_host.viewer().setPreview(TopoDS_Shape());
+    if (m_def.keepsSection) {
+      m_host.showPrintAnalysis(QJsonObject()); // nothing to analyse yet (mitcad#620)
+    }
+    if (m_manipulators) {
+      m_manipulators->setHint(QString());
+    }
+    if (!m_shownReport.isEmpty()) {
+      m_shownReport = {};
+      updateManipulators();
+    }
+    m_previewOk = true; // OK closes it anyway
+    m_shownKey = QByteArrayLiteral("inspection");
+    // A command with its own model commands (mitcad#375) has nothing to
+    // apply yet: OK says what is missing.
+    m_presenter->setOkEnabled(!m_def.apply);
+    return;
+  }
+  if (m_host.asynchronousCommands()) {
+    std::vector<InspectionShape> shapes;
+    try {
+      const std::shared_ptr<void> batch = m_host.itemShapeBatch(); // mitcad#679
+      for (const Slot& slot : slotsOf(true)) {
+        if (slot.def->type != InputDef::Type::Selection) { continue; }
+        for (const SelectionItem& item : m_state.items(slot.key)) {
+          const bool captured = std::any_of(shapes.begin(), shapes.end(), [&item](const InspectionShape& shape) {
+            return shape.item == item;
+          });
+          if (!captured) { shapes.push_back({item, m_host.itemShape(item), {}, false}); }
+        }
+      }
+    } catch (const std::exception& failure) {
+      Inspection result;
+      result.error = errorText(failure);
+      acceptInspection(result);
+      return;
+    }
+    const CommandState state = m_state;
+    const auto inspect = m_def.inspect;
+    const quint64 generation = m_generation;
+    // The explode view shown, read here on the UI thread (mitcad#2328).
+    const QJsonObject explode = m_host.shownExplode();
+    m_asyncPending = true;
+    showPanelMessage(tr("Computing inspection…"), NoticeLevel::Progress);
+    m_presenter->setOkEnabled(false);
+    const bool started = m_host.modelInspectionAsync(m_def.name, this,
+        [state, inspect, shapes = std::move(shapes), explode](const Document& document) {
+          const WorkerInspectionContext context(document, shapes, explode);
+          return inspect(state, context);
+        }, [this, generation](const Inspection& result, const CommandHost::AsyncResult& outcome) {
+          if (!asyncPresenterAvailable()) { return; }
+          m_asyncPending = false;
+          if (m_cancelRequested) {
+            finishAsyncCancel();
+            return;
+          }
+          if (generation != m_generation) {
+            schedulePreview();
+            return;
+          }
+          if (outcome.cancelled) {
+            showCancelledInspection();
+          } else {
+            Inspection shown = result;
+            if (!outcome.error.isEmpty()) { shown.error = outcome.error; }
+            acceptInspection(shown);
+          }
+          resumePendingCommit();
+        });
+    if (!started) {
+      m_asyncPending = false;
+      schedulePreview();
+    }
+    return;
+  }
+  Inspection result;
+  try {
+    result = m_def.inspect(m_state, m_host);
+  } catch (const ComputationCancelled&) {
+    // A check run as a model job (CommandHost::jobQuery: Interference,
+    // mitcad#2577; Print Analysis) whose progress Cancel was pressed.
+    showCancelledInspection();
+    return;
+  } catch (const std::exception& e) {
+    result.error = errorText(e);
+  }
+  acceptInspection(result);
+}
+
+void CommandSession::showCancelledInspection() {
+  if (m_done || !m_presenter) { return; }
+  m_previewOk = true; // Close remains available after cancellation.
+  m_failed = false;
+  m_inspectionAsks = false;
+  m_shownKey = QByteArrayLiteral("inspection");
+  m_presenter->setResult(QString());
+  showPanelMessage(tr("Inspection canceled; change an input to try again."), NoticeLevel::Information);
+  m_presenter->setOkEnabled(true);
+  m_host.viewer().setPreview(TopoDS_Shape());
+  if (m_def.keepsSection) {
+    m_host.showPrintAnalysis(QJsonObject());
+  }
+  qDebug().noquote() << QStringLiteral("Inspect %1: cancelled").arg(m_def.name);
+}
+
+void CommandSession::acceptInspection(const Inspection& result) {
+  if (m_done || !m_presenter) { return; }
+  // What the inspection waits for next is a hint, not a failure
+  // (mitcad#2819: Build's next placement before its click).
+  m_inspectionAsks = result.asks && !result.error.isEmpty();
+  m_failed = !result.error.isEmpty() && !m_inspectionAsks;
+  m_presenter->setInspection(result);
+  // The panel's notice before the answer (mitcad#2769: Measure over a
+  // command set aside says which geometry it measures).
+  QString message = result.error;
+  if (!m_activationNotice.isEmpty()) {
+    message = message.isEmpty() ? m_activationNotice : m_activationNotice + QLatin1Char('\n') + message;
+  }
+  showPanelMessage(message, m_failed           ? NoticeLevel::Error
+                            : m_inspectionAsks ? NoticeLevel::Hint
+                                               : NoticeLevel::Information);
+  const auto style = result.red ? OcctViewer::PreviewStyle::Interference
+                   : result.measurementWire ? OcctViewer::PreviewStyle::MeasurementWire
+                                            : OcctViewer::PreviewStyle::Add;
+  m_host.viewer().setPreview(result.shape, style);
+  // Measure's axes and axis distance beside the main distance
+  // (mitcad#1979); setPreview took the last ones away.
+  if (!result.guide.IsNull()) {
+    m_host.viewer().setPreviewGuide(result.guide);
+  }
+  // Continuity Analysis' edges by their classes (mitcad#2521); setPreview
+  // took the last ones away.
+  if (!result.coloredEdges.empty()) {
+    m_host.viewer().setPreviewEdges(result.coloredEdges);
+  }
+  // Measure's readout over the view (mitcad#3551); setPreview took the
+  // last one away. The row the pointer is over in the view is drawn so in
+  // the panel.
+  if (!result.readout.empty()) {
+    const QPointer<CommandSession> self(this);
+    MeasureReadoutActions actions;
+    actions.hovered = [self](const QString& key) {
+      if (self && self->m_presenter && !self->m_done) {
+        self->m_presenter->setResultHighlighted(key);
+      }
+    };
+    m_host.viewer().setMeasureReadout(result.readout, std::move(actions));
+  }
+  m_hoveredReadout.clear();
+  // The rows that paint their places while the pointer is over them
+  // (Inspection::Value::places, mitcad#1979): those of this answer. A row
+  // hovered went with the rows the panel made again.
+  if (!m_hoveredResult.isEmpty()) {
+    hoverResult(m_hoveredResult, false);
+  }
+  m_resultPlaces.clear();
+  for (const Inspection::Value& value : result.values) {
+    if (!value.places.isEmpty()) {
+      m_resultPlaces.insert(value.name, value.places);
+    }
+  }
+  for (std::size_t g = 0; g < result.groups.size(); ++g) {
+    for (const Inspection::Value& value : result.groups[g].values) {
+      if (!value.places.isEmpty()) {
+        m_resultPlaces.insert(QStringLiteral("%1 %2").arg(g + 1).arg(value.name), value.places);
+      }
+    }
+    // The group's own, painted while the pointer is over its header
+    // (mitcad#3702: a chain's curves).
+    if (!result.groups[g].places.isEmpty()) {
+      m_resultPlaces.insert(QStringLiteral("group %1").arg(g + 1), result.groups[g].places);
+    }
+  }
+  m_showsSection = !result.section.isNull();
+  if (m_sectionDrag && m_showsSection) {
+    // Moved by a drag of the panel's handle (mitcad#3662).
+    m_host.showDraggedSection(result.section);
+  } else if (m_def.keepsSection || m_showsSection) {
+    m_host.showSection(result.section);
+  }
+  // Print Analysis' overhangs and thin walls (mitcad#620); an analysis
+  // panel without them shows none while it is open.
+  if (m_def.keepsSection || !result.printOverlay.isEmpty()) {
+    m_host.showPrintAnalysis(result.printOverlay);
+  }
+  qDebug().noquote() << QStringLiteral("Inspect %1: %2")
+                            .arg(m_def.name, m_failed           ? QStringLiteral("failed: ") + result.error
+                                             : m_inspectionAsks ? QStringLiteral("asks: ") + result.error
+                                                                : result.log);
+  m_previewOk = true;
+  m_shownKey = QByteArrayLiteral("inspection");
+  // A finished measurement goes into the panel's history (mitcad#648).
+  if (!m_failed && !result.record.picked.isEmpty()) {
+    m_host.inspectionRecorded(m_def, m_state, result);
+  }
+  // Commands with their own model commands (mitcad#375): OK applies only
+  // what the model would take.
+  // A waiting one keeps OK off until its input is given (mitcad#2819).
+  const bool okEnabled = !m_def.apply || (!m_failed && !m_inspectionAsks);
+  m_presenter->setOkEnabled(okEnabled);
+  if (m_inspectionAsks) {
+    qDebug().noquote() << QStringLiteral("Inspect %1: OK %2 while it asks")
+                              .arg(m_def.name, okEnabled ? QStringLiteral("on") : QStringLiteral("off"));
+  }
+  // What the inspection points at (BUILD's auto-length target), and its
+  // labelled points through previewMarkers (the junctions).
+  m_previewHighlights = result.highlights;
+  if (m_manipulators) {
+    m_manipulators->setHint(result.viewHint); // over the view (mitcad#394)
+  }
+  m_shownReport = result.report;
+  updateManipulators();
+  updateCursorBox();
+  updateHighlights();
+  if (!m_failed && !result.laterQuery.isEmpty() && result.measured) {
+    measureInspection(result);
+  }
+}
+
+void CommandSession::measureInspection(const Inspection& result) {
+  const quint64 generation = m_generation;
+  const quint64 measurement = ++m_measurements;
+  Inspection shown = result;
+  shown.laterQuery = QJsonObject();
+  m_host.measureLater(result.laterQuery, this,
+                      [this, generation, measurement, shown](const QJsonObject& answer, const QString& error) {
+    if (m_done || !m_presenter || generation != m_generation || measurement != m_measurements) {
+      return; // newer inputs measure again
+    }
+    if (!error.isEmpty()) {
+      m_failed = true;
+      m_presenter->setResult(QString());
+      showPanelMessage(error, NoticeLevel::Error);
+      m_presenter->setOkEnabled(!m_def.apply);
+      qDebug().noquote() << QStringLiteral("Inspect %1: failed: %2").arg(m_def.name, error);
+      return;
+    }
+    Inspection measured = shown;
+    measured.measured(answer, measured);
+    m_presenter->setResult(measured.text);
+    qDebug().noquote() << QStringLiteral("Inspect %1: %2").arg(m_def.name, measured.log);
+  });
+}
+
+// The panel's preview, or an input it comes from, waits for the model to
+// finish a job that is not the panel's own preview (mitcad#2118: a
+// refinement, a visibility change): the busy mark beside OK and Cancel
+// shows meanwhile, as while a preview computes (mitcad#1907), with what it
+// waits for as its text. Its own preview computing already shows it.
+void CommandSession::showWaitingMark() {
+  if (!m_presenter || m_asyncPending || m_waitingMark) {
+    return;
+  }
+  m_waitingMark = true;
+  m_presenter->setBusy(tr("Waiting for the design to finish computing…"));
+  qDebug().noquote() << QStringLiteral("Preview %1: waits for the model").arg(m_def.name);
+}
+
+// The wait has ended: the preview it held starts next (its own mark then,
+// kept shown through BusyMark's grace).
+void CommandSession::endWaitingMark() {
+  if (!m_waitingMark) {
+    return;
+  }
+  m_waitingMark = false;
+  if (m_presenter && !m_asyncPending) {
+    m_presenter->setBusy(QString());
+  }
+}
+
+void CommandSession::runPreview(bool timed) {
+  m_previewTimer.stop();
+  if (m_done || !m_presenter || m_suspended) {
+    return;
+  }
+  if (motionDeferred()) {
+    return; // the drag's pause or its end asks again (mitcad#838)
+  }
+  // A grid's worked-out values read only the panel's values: on every
+  // change, whatever the preview does.
+  refreshGridPlaceholders();
+  // An application panel that reads nothing of the model gets its OK also
+  // while a job computes it (CommandDef::okWhileBusy, mitcad#1121); OK then
+  // waits for the job (commit).
+  const bool readyWhileBusy = m_def.okWhileBusy && m_def.accept && !m_def.acceptPreview && !runsModelCommands() &&
+                              !m_def.inspect && !m_def.sketchCommand;
+  // The timer's preview also leaves the model to the calls that wait for
+  // its idle point (inputAction: a click while the last preview computed):
+  // a preview started ahead of them is of inputs about to change, and
+  // while it computes they wait again (mitcad#2189: a double click's
+  // second click, which cancelled the preview it came during, waited
+  // behind the preview that cancel's completion scheduled next). Not when
+  // called directly, as by OK (commitAsync), which needs it now.
+  if ((m_host.modelBusy() || (timed && m_host.idleCallsWaiting())) && !readyWhileBusy) {
+    if (!m_previewWaiting) {
+      m_previewWaiting = true;
+      // Busy meanwhile, as while a preview computes (mitcad#2118).
+      showWaitingMark();
+      m_host.whenIdle(this, [this] {
+        m_previewWaiting = false;
+        endWaitingMark();
+        schedulePreview(0);
+      });
+    }
+    return;
+  }
+  // Picks applied at once (mitcad#3836: Project): nothing to preview, each
+  // pick is in the sketch already; OK (Close) ends the command.
+  if (m_def.appliesEachPick) {
+    m_previewOk = true;
+    m_failed = false;
+    m_presenter->setOkEnabled(true);
+    return;
+  }
+  if (m_def.inspect) {
+    runInspection();
+    return;
+  }
+  QString message;
+  bool error = false;
+  Built built;
+  const bool ready = previewReady(message, error);
+  // The prompt of a selection input still to be picked, under the panel's
+  // title where the command asks for it (CommandDef::pickPromptAbove,
+  // mitcad#3467); gone once every input has its picks or a value needs
+  // checking.
+  const bool pickPrompt = m_def.pickPromptAbove && !ready && !error && !message.isEmpty();
+  bool promptAbove = false;
+  if (m_def.pickPromptAbove) {
+    promptAbove = m_presenter->setPickPrompt(pickPrompt ? message : QString()) && pickPrompt;
+  }
+  // A value input that is empty or no value yet, as while it is typed
+  // (mitcad#1860).
+  const bool typing = !ready && error;
+  // A row that waits for a pick leaves the others' preview (mitcad#1813):
+  // the complete rows previewed, what the row needs said, OK waiting.
+  std::optional<RowsLeftOut> partial;
+  if (!ready && !error && !runsModelCommands() && !m_def.accept && !m_def.sketchCommand) {
+    partial = rowsLeftOut();
+    if (partial) {
+      message.clear();
+    }
+  }
+  if (ready && m_def.sketchCommand && m_appliedDepth >= 0) {
+    // A sketch command's preview is applied to the sketch: the last one is
+    // taken back before the next is built, so that the command reads the
+    // sketch as it was before it, as OK's undo step and Cancel do
+    // (mitcad#3146: Edit Text compared its Position with the anchor the
+    // last preview had moved the text to). Asynchronously the preview runs
+    // again when the undo has finished.
+    if (m_host.asynchronousCommands()) {
+      m_presenter->setOkEnabled(false);
+      takeBackSketchPreview(true);
+      return;
+    }
+    takeBackSketchPreview();
+  }
+  if (ready || partial) {
+    built = m_def.build(partial ? partial->state : m_state, m_host);
+    if (isEditing() && built.previewMore && !built.more.isEmpty()) {
+      // An edit changes its own feature, of one body (mitcad#3829): picks on
+      // others would make features an edit does not add.
+      built = Built::failure(tr("An edit changes the feature of one body: select edges and faces of that body only."),
+                             built.input);
+    }
+    if (!built.edit.isEmpty()) {
+      // The inputs ask for another feature's edit (P6).
+      const QString field = built.editInput.section(QLatin1Char('.'), -1);
+      qDebug().noquote() << QStringLiteral("%1 opened %2 for its %3")
+                                .arg(m_def.name, m_host.featureName(built.edit), field);
+      m_host.editInstead(built.edit, built.editInput);
+      return;
+    }
+    if (!built.error.isEmpty()) {
+      message = built.error;
+      error = !built.asks; // what a command waits for next is a hint (mitcad#1713)
+      // What the inputs make no definition of, for UI tests.
+      qDebug().noquote() << QStringLiteral("Preview %1: not built: %2").arg(m_def.name, built.error);
+    }
+  }
+  if (!message.isEmpty()) {
+    m_commitRequested = false;
+    // The last good preview stays drawn while a value is typed, and in an
+    // edit (mitcad#1860): the view moves nothing until the inputs make a
+    // preview again.
+    if (keepsDrawnPreview(typing)) {
+      qDebug().noquote() << QStringLiteral("Preview %1: the last good preview kept").arg(m_def.name);
+    } else {
+      clearPreview();
+    }
+    m_shownKey.clear();
+    m_previewOk = false;
+    m_rowsLeftOut.clear();
+    m_failed = error;
+    // Not twice: the prompt shown under the title leaves the messages empty.
+    showPanelMessage(promptAbove ? QString() : message, error ? NoticeLevel::Error : NoticeLevel::Hint);
+    if (built.asks) {
+      // The status line says the same (mitcad#1713: "Flex: select route."
+      // beside a panel that asked for a click on a pipe's end).
+      m_host.showHint(selectionHint(tr("%1: %2").arg(m_def.name, message)));
+    }
+    m_presenter->setOkEnabled(false);
+    // No preview of these inputs: the Affected components list says why
+    // in words, not that it is updating (mitcad#2118). An input still
+    // needed is said by the message; a refusal of the inputs is the list's
+    // failure too.
+    m_presenter->setPreviewReport(
+        error ? QJsonObject{{QStringLiteral("status"), QStringLiteral("error")},
+                            {QStringLiteral("error"), message}}
+              : QJsonObject{{QStringLiteral("status"), QStringLiteral("incomplete")}});
+    if (runsModelCommands()) {
+      // A model command's rows read the model, not a preview (mitcad#1059:
+      // what the Material tool's bodies are made of, before a material is
+      // chosen).
+      refreshRowNotes();
+    } else if (m_def.autoTextsFollowInputs) {
+      // An application panel's placeholders that follow its inputs
+      // (mitcad#2782).
+      refreshRowNotes();
+    } else if (m_def.accept) {
+      // An application panel's Auto values from the model (mitcad#2792: a
+      // CAM operation's Bottom back to plain Auto; mitcad#2813: its feeds
+      // from the tool before anything is picked).
+      refreshModelAutoValues();
+    }
+    updateHighlights();
+    return;
+  }
+  if (runsModelCommands() || m_def.accept) {
+    // Nothing to show before it runs, unless the panel shows its own
+    // preview (mitcad#1097), or why there is none.
+    if (m_def.acceptPreview && !m_host.asynchronousCommands()) {
+      const QString refused = m_def.acceptPreview(built.def);
+      if (!refused.isEmpty()) {
+        m_commitRequested = false;
+        m_shownKey.clear();
+        m_previewOk = false;
+        m_failed = true;
+        showPanelMessage(refused, NoticeLevel::Error);
+        m_presenter->setOkEnabled(false);
+        qDebug().noquote() << QStringLiteral("Preview %1: failed: %2").arg(m_def.name, refused);
+        updateHighlights();
+        return;
+      }
+      qDebug().noquote() << QStringLiteral("Preview %1: ok").arg(m_def.name);
+    }
+    m_shownKey = compactJson(built.def);
+    m_previewOk = true;
+    m_failed = false;
+    // What OK keeps but cannot be used as it stands, said with OK enabled
+    // (mitcad#2837); nothing otherwise.
+    const QString warning =
+        m_def.acceptPreview && m_def.acceptWarning && !m_host.asynchronousCommands() ? m_def.acceptWarning()
+                                                                                     : QString();
+    showPanelMessage(warning, warning.isEmpty() ? NoticeLevel::Hint : NoticeLevel::Warning);
+    if (!warning.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Preview %1: warning: %2").arg(m_def.name, warning);
+    }
+    m_presenter->setOkEnabled(true);
+    // A model command's rows follow its inputs (mitcad#1059: what the
+    // Material tool's bodies are made of now). Not an application panel's
+    // (3D Print): its rows read the design, which its own jobs may be
+    // computing (the export asserted "the document was read while a job
+    // computes it"); only its Auto values that read the model while it is
+    // idle (InputDef::autoFromModel, mitcad#2792: a CAM operation's Bottom),
+    // or all of them where they read its own inputs only
+    // (autoTextsFollowInputs, mitcad#2782).
+    if (runsModelCommands() || m_def.autoTextsFollowInputs) {
+      refreshRowNotes();
+    } else {
+      refreshModelAutoValues();
+    }
+    m_host.showHint(selectionHint(tr("%1: Enter to confirm, Esc to cancel.").arg(m_def.name)));
+    updateHighlights();
+    return;
+  }
+  if (m_def.sketchCommand) {
+    if (m_host.asynchronousCommands()) {
+      showSketchPreviewAsync(built);
+    } else {
+      showSketchPreview(built);
+    }
+    return;
+  }
+
+  // An edit previews as edit_feature: the feature is computed in its own
+  // component, under its own uid, and the design policy sees that state
+  // (mitcad#309); add_feature would put it in the active component.
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("add_feature")}, {QStringLiteral("def"), built.def}};
+  if (isEditing()) {
+    command = editPreviewCommand(built.def);
+  } else if (m_def.addOptions) {
+    // As OK sends it (mitcad#1632).
+    m_def.addOptions(command, m_state);
+  }
+  if (!isEditing() && built.previewMore && !built.more.isEmpty()) {
+    // Every feature of the batch, each after the one before (mitcad#3829).
+    QJsonArray more;
+    for (const QJsonObject& definition : built.more) {
+      more.append(definition);
+    }
+    command.insert(QStringLiteral("more"), more);
+  }
+  // A direction flip asks for the model's suggestion too (mitcad#2216).
+  observeToolDirection();
+  addAutoOperation(command);
+  const QByteArray key = compactJson(command);
+  const auto cached = m_cache.constFind(key);
+  // The rows left out (mitcad#1813): when a row starts or stops waiting,
+  // the same preview is shown again with its own message and OK (a failed
+  // one says the same either way).
+  const QString leftOut = partial ? partial->message : QString();
+  const QString leftOutRows = partial ? partial->rows : QString();
+  if (key == m_shownKey && !m_previewCancelled && cached != m_cache.cend() && (leftOut == m_rowsLeftOut || m_failed)) {
+    // No-op input actions still marked the checklist stale. Restore its
+    // metadata from the accepted result on this delayed preview turn.
+    m_presenter->setPreviewReport(cached.value().report);
+    m_presenter->setOkEnabled(m_previewOk);
+    // An input only the note reads changes no definition (mitcad#562: a
+    // pulley's catalogue belt lengths): the note again when it differs.
+    const bool rowsChanged = m_previewOk && refreshRowNotes();
+    if (m_previewOk && m_def.note && (rowsChanged || m_def.note(m_state, m_host) != m_shownNote)) {
+      m_presenter->setMessage(okMessage(cached.value().report), okLevel(cached.value().report));
+    }
+    resumePendingCommit();
+    // This turn stopped a refinement the preview shown had scheduled (a
+    // release while its job ran, the release's preview turn after it):
+    // schedule it again (mitcad#635, seen in mitcad#636's checks).
+    if (m_previewOk) {
+      scheduleRefinement();
+    }
+    return; // already shown
+  }
+  m_previewCancelled = false;
+  if (cached != m_cache.cend()) {
+    acceptFeaturePreview(key, built, cached.value(), false, leftOut, leftOutRows);
+    resumePendingCommit();
+    return;
+  }
+  // The inputs the preview is computed from: a drag proxy's basis
+  // (mitcad#636).
+  // A provisional motion's, worked out now that the model is idle
+  // (mitcad#838).
+  std::optional<DragMotion> motion;
+  if (m_def.dragMotion) {
+    try {
+      motion = m_def.dragMotion(m_state, m_host);
+    } catch (const std::exception&) {
+      motion.reset();
+    }
+  }
+  const auto computedFrom = [requested = m_state, structure = m_structureGeneration, motion](Preview preview) {
+    preview.state = requested;
+    preview.structure = structure;
+    preview.motion = motion;
+    if (preview.motion && preview.motion->resolve) {
+      // From what the model worked the motion out of (a Rotate's axis,
+      // mitcad#838), so that a drag turns as the exact result does.
+      preview.motion->of = preview.motion->resolve(preview.report.value(QStringLiteral("motion")).toObject());
+      if (!preview.motion->of) {
+        preview.motion.reset();
+      }
+    }
+    return preview;
+  };
+  if (m_host.asynchronousPreviews()) {
+    const quint64 generation = m_generation;
+    const quint64 structure = m_structureGeneration;
+    m_asyncPending = true;
+    m_previewClock.start();
+    // The panel's busy mark beside OK and Cancel, which changes no size,
+    // instead of a message line that made the panel grow and shrink with
+    // each preview (mitcad#1907, GitHub mitcad/Mitcad#361); the message
+    // shown stays until the result replaces it. The log keeps its
+    // "Computing preview started" line (the host's job).
+    m_waitingMark = false; // the mark now says what computes
+    m_presenter->setBusy(tr("Computing preview…"));
+    // The Affected components list says it is updating only now
+    // (mitcad#2118).
+    m_presenter->setPreviewComputing(true);
+    m_presenter->setOkEnabled(false);
+    const bool started = m_host.modelPreviewAsync(key, m_def.name, this,
+        [this, generation, structure, key, built, computedFrom, leftOut,
+         leftOutRows](const CommandHost::AsyncResult& result) {
+          m_previewClock.invalidate();
+          if (!asyncPresenterAvailable()) { return; }
+          m_asyncPending = false;
+          // A newer preview that starts at once keeps the mark shown
+          // (BusyMark's grace).
+          m_presenter->setBusy(QString());
+          m_presenter->setPreviewComputing(false);
+          if (m_cancelRequested) {
+            if (m_host.asynchronousCommands()) { finishAsyncCancel(); }
+            else { cancel(); }
+            return;
+          }
+          if (generation != m_generation) {
+            // Only numeric motion may present an older useful result.
+            // Its report must not replace the latest operation, targets,
+            // values or commit identity. Structural changes discard it.
+            if (structure == m_structureGeneration && result.succeeded() &&
+                result.answer.value(QStringLiteral("status")) == QStringLiteral("ok")) {
+              // The model's suggestion only while it is followed (a flip's,
+              // mitcad#2216, is not taken before its own preview).
+              const QString asked = built.def.value(QStringLiteral("operation")).toString();
+              const QString operation = m_autoOperation.active()
+                  ? result.answer.value(QStringLiteral("auto_operation")).toObject()
+                        .value(QStringLiteral("operation")).toString(asked)
+                  : asked;
+              showPreview(computedFrom(previewFromReport(result.answer)), operation);
+              qDebug().noquote() << QStringLiteral("Preview %1: intermediate numeric result").arg(m_def.name);
+            }
+            // A value that waits for the model (numericInputAction) is
+            // taken first: its drain, queued for the idle model, previews
+            // at once after it. A preview started here instead raced it
+            // and, when the job ended first, computed the inputs before
+            // the value again and kept the model busy, so the value waited
+            // behind the very preview it dropped (mitcad#2189).
+            if (m_pendingNumbers.isEmpty()) {
+              schedulePreview(0);
+            }
+            return;
+          }
+          if (result.cancelled) {
+            showCancelledPreview(key);
+          } else {
+            const QJsonObject report = result.error.isEmpty() ? result.answer
+                : QJsonObject{{QStringLiteral("status"), QStringLiteral("error")},
+                              {QStringLiteral("error"), result.error}};
+            // A batch's failure names its body (mitcad#3829).
+            acceptFeaturePreview(key, built, computedFrom(previewFromReport(namedBatchReport(report, built))), true,
+                                 leftOut, leftOutRows);
+          }
+          resumePendingCommit();
+        });
+    if (!started) {
+      m_asyncPending = false;
+      m_previewClock.invalidate();
+      m_presenter->setBusy(QString());
+      m_presenter->setPreviewComputing(false);
+      schedulePreview();
+    }
+    return;
+  }
+  QJsonObject report;
+  try {
+    report = m_host.modelPreview(key, m_def.name);
+  } catch (const ComputationCancelled&) {
+    showCancelledPreview(key);
+    return;
+  } catch (const std::exception& error) {
+    report = {{QStringLiteral("status"), QStringLiteral("error")},
+              {QStringLiteral("error"), errorText(error)}};
+  }
+  acceptFeaturePreview(key, built, computedFrom(previewFromReport(namedBatchReport(report, built))), true, leftOut,
+                       leftOutRows);
+}
+
+CommandSession::Preview CommandSession::previewFromReport(
+    const QJsonObject& report, const std::function<std::shared_ptr<geometry::Shape>(const std::string&)>& shapeOf) {
+  Preview preview;
+  preview.report = report;
+  if (preview.report.value(QStringLiteral("status")).toString() == QStringLiteral("ok")) {
+    // The design as the view shows it, with the command's result, each body
+    // where its occurrence places it (PreviewBodies.hpp, mitcad#266).
+    const std::vector<BodyDisplay> displays = m_host.modelBodies();
+    std::vector<ShownBody> shown;
+    shown.reserve(displays.size());
+    for (const BodyDisplay& display : displays) {
+      QJsonArray rows;
+      if (!display.placement.IsIdentity()) {
+        const gp_Trsf trsf = display.placement.Transformation();
+        for (int row = 1; row <= 3; ++row) {
+          rows.append(QJsonArray{trsf.Value(row, 1), trsf.Value(row, 2), trsf.Value(row, 3), trsf.Value(row, 4)});
+        }
+      }
+      shown.push_back({QString::fromStdString(display.uid), QString::fromStdString(display.occurrence), rows});
+    }
+    // The bodies drawn with the preview's shapes or placements, for their
+    // clips while the view shows the bodies cut (mitcad#943), and what each
+    // showed before.
+    std::vector<PreviewClipTarget> clipTargets;
+    QHash<QString, SectionedShape> before;
+    for (const PreviewBody& body : previewBodies(preview.report, shown)) {
+      BodyDisplay display = body.shown >= 0 ? displays[static_cast<std::size_t>(body.shown)] : BodyDisplay();
+      display.uid = body.uid.toStdString();
+      display.occurrence = body.occurrence.toStdString();
+      const bool anew = body.previewShape || body.placed;
+      const QString key = previewBodyKey(display.uid, display.occurrence);
+      if (anew) {
+        if (body.shown >= 0) {
+          before.insert(key, SectionedShape{display.shape, display.uncut, display.sectioned});
+        }
+        // Whole, as its clip at the marker cut it: clipped again below.
+        if (display.sectioned && display.uncut) {
+          display.shape = display.uncut;
+        }
+        display.sectioned = false;
+        display.uncut = nullptr;
+        display.caps = nullptr; // the clip at the marker's (mitcad#3086)
+      }
+      if (body.previewShape) {
+        display.shape = shapeOf ? shapeOf(display.uid) : m_host.previewBodyShape(display.uid);
+      }
+      if (body.placed) {
+        display.placement = isIdentity(body.transform) ? TopLoc_Location() : TopLoc_Location(trsfOf(body.transform));
+      }
+      if (body.made) {
+        display.style = BodyDisplay::Style::New;
+      }
+      if (anew && display.shape) {
+        preview.previewed.insert(key);
+        PreviewClipTarget target;
+        target.key = key;
+        target.uid = display.uid;
+        target.preview = body.previewShape;
+        target.placement = display.placement;
+        clipTargets.push_back(std::move(target));
+      }
+      preview.bodies.push_back(std::move(display));
+    }
+    // The made bodies told apart (CommandDef::previewTone, mitcad#2691).
+    if (m_def.previewTone) {
+      const QString tones = assignPreviewTones(preview.bodies, m_def.previewTone).join(QStringLiteral(", "));
+      if (tones != m_loggedPreviewTones) {
+        m_loggedPreviewTones = tones;
+        qDebug().noquote() << QStringLiteral("Preview %1 tones: %2").arg(m_def.name, tones);
+      }
+    }
+    // Clipped from the model's preview, which is this one only without
+    // `shapeOf` (a preview drawn again keeps its clips, redrawPreview).
+    if (!shapeOf && !clipTargets.empty()) {
+      startPreviewSection(preview, clipTargets, before);
+    }
+    // What it removes where the view shows it: a consumed tool's
+    // occurrences, drawn as tool overlays while its input is active
+    // (mitcad#561).
+    for (const int index : removedShownBodies(preview.report, shown)) {
+      preview.removed.push_back(displays[static_cast<std::size_t>(index)]);
+    }
+    if (const auto tool = m_host.previewToolShape()) {
+      preview.toolShape = tool;
+      // In its feature's component: where that component's occurrences
+      // place it (mitcad#636); unplaced from a model without the list.
+      const QJsonValue instances = preview.report.value(QStringLiteral("tool_instances"));
+      if (instances.isArray()) {
+        for (const QJsonValue& value : instances.toArray()) {
+          const QJsonObject instance = value.toObject();
+          if (instance.value(QStringLiteral("visible")).toBool(true)) {
+            const QJsonArray rows = instance.value(QStringLiteral("transform")).toArray();
+            preview.toolPlacements.push_back(isIdentity(rows) ? gp_Trsf() : trsfOf(rows));
+          }
+        }
+      } else {
+        preview.toolPlacements.push_back(gp_Trsf());
+      }
+      preview.tool = placedTool(tool->occt(), preview.toolPlacements);
+      if (m_def.dragProxy) {
+        // The tool's mesh, which its job made and nothing changes any more
+        // (a stand-in, DisplayMeshes.hpp), copied now that the job is over:
+        // a drag changes the copy (mitcad#636).
+        preview.toolMesh = proxyMeshOf(tool->occt());
+      }
+    } else if (preview.report.contains(QStringLiteral("datum"))) {
+      // A construction feature shows its plane, axis or point where the view
+      // shows the finished datum: placed by the occurrence of the component
+      // it is made in (mitcad#1029).
+      preview.datum = placedDatum(preview.report.value(QStringLiteral("datum")).toObject(),
+                                  m_host.datumPlacement(m_editUid));
+      // As the view draws the finished one: the preview's `drawn`, fitted to
+      // what it is made from or at its own display size (mitcad#1827); else
+      // an edited plane's or axis's own display size when it has one
+      // (mitcad#1748), else 100 mm (MainWindow::kDefaultDatumSize).
+      double size = 100.0;
+      if (!m_editUid.isEmpty()) {
+        try {
+          const double stored = m_host
+                                    .queryObject({{QStringLiteral("query"), QStringLiteral("datum")},
+                                                  {QStringLiteral("uid"), m_editUid}})
+                                    .value(QStringLiteral("display_size"))
+                                    .toDouble(0.0);
+          if (stored > 0.0) {
+            size = stored;
+          }
+        } catch (const std::exception&) {
+          // Not at the marker now (rolled back for the edit): the default.
+        }
+      }
+      preview.tool = drawnDatumShape(preview.datum, size);
+    } else if (preview.report.contains(QStringLiteral("curve"))) {
+      // An Intersection Curve's curve where the view draws the finished one
+      // (MainWindow::showDatums): its polyline, in its component's
+      // coordinates, placed by the occurrence of that component, as a
+      // construction feature's datum is (mitcad#1496).
+      // Curves apart (an Isoparametric Curve's, mitcad#2522) each drawn as
+      // a polyline of its own, and counted in the logged text.
+      const QJsonObject curve = preview.report.value(QStringLiteral("curve")).toObject();
+      const QJsonArray points = curve.value(QStringLiteral("points")).toArray();
+      const qsizetype runs = curve.value(QStringLiteral("polylines")).toArray().size();
+      const gp_Trsf placement = m_host.datumPlacement(m_editUid);
+      const TopoDS_Shape polyline = featureCurveShape(curve);
+      if (!polyline.IsNull() && !points.isEmpty()) {
+        preview.tool = polyline.Moved(TopLoc_Location(placement));
+        const auto pointText = [&placement](const QJsonValue& value) {
+          const gp_Pnt point = pointOf(value).Transformed(placement);
+          QStringList parts;
+          for (const double coordinate : {point.X(), point.Y(), point.Z()}) {
+            // To the thousandth, never "-0.000".
+            const double rounded = std::round(coordinate * 1000.0) / 1000.0;
+            parts << QString::number(rounded == 0.0 ? 0.0 : rounded, 'f', 3);
+          }
+          return QStringLiteral("(%1)").arg(parts.join(QStringLiteral(", ")));
+        };
+        preview.curve = runs > 1 ? QStringLiteral("%1 point(s) in %2 curves from %3 to %4")
+                                       .arg(points.size())
+                                       .arg(runs)
+                                       .arg(pointText(points.first()), pointText(points.last()))
+                                 : QStringLiteral("%1 point(s) from %2 to %3")
+                                       .arg(points.size())
+                                       .arg(pointText(points.first()), pointText(points.last()));
+      }
+    }
+  }
+  return preview;
+}
+
+void CommandSession::startPreviewSection(Preview& preview, const std::vector<PreviewClipTarget>& targets,
+                                         const QHash<QString, SectionedShape>& before) {
+  // The callback finds the cut it belongs to once it is made.
+  auto started = std::make_shared<std::weak_ptr<PreviewSection>>();
+  preview.section = m_host.sectionPreview(targets, this, [this, started] { previewSectionReady(started->lock()); });
+  if (!preview.section) {
+    return; // the bodies whole
+  }
+  *started = preview.section;
+  for (const PreviewClipTarget& target : targets) {
+    const auto last = m_lastClips.constFind(target.key);
+    const auto earlier = before.constFind(target.key);
+    if (last != m_lastClips.cend()) {
+      preview.section->meanwhile.insert(target.key, last.value());
+    } else if (earlier != before.cend()) {
+      preview.section->meanwhile.insert(target.key, earlier.value());
+    }
+  }
+  // The clips of an older preview not ready yet were superseded by these:
+  // such a preview is computed again when its inputs come back, not drawn
+  // without its clips.
+  for (auto entry = m_cache.begin(); entry != m_cache.end();) {
+    const std::shared_ptr<PreviewSection>& cut = entry.value().section;
+    if (cut && !cut->ready && cut != preview.section) {
+      m_cacheOrder.removeAll(entry.key());
+      entry = m_cache.erase(entry);
+    } else {
+      ++entry;
+    }
+  }
+}
+
+std::vector<BodyDisplay> CommandSession::sectionedBodies(const Preview& preview, bool& clipped) {
+  clipped = false;
+  const PreviewSection* cut = preview.section.get();
+  if (cut == nullptr || preview.previewed.isEmpty() || cut->plane != m_host.sectionCutPlane()) {
+    return preview.bodies; // whole, or cut at another plane since: as computed
+  }
+  std::vector<BodyDisplay> bodies;
+  bodies.reserve(preview.bodies.size());
+  for (const BodyDisplay& body : preview.bodies) {
+    const QString key = previewBodyKey(body.uid, body.occurrence);
+    if (!preview.previewed.contains(key) || !cut->keys.contains(key)) {
+      bodies.push_back(body);
+      continue;
+    }
+    SectionedShape shown;
+    if (cut->ready) {
+      shown = sectionedShape(body.shape, cut->uncut.value(key), cut->left.value(key));
+      m_lastClips.insert(key, shown);
+      clipped = true;
+    } else {
+      const auto meanwhile = cut->meanwhile.constFind(key);
+      if (meanwhile == cut->meanwhile.cend()) {
+        continue; // made by the preview: drawn once its clip is ready
+      }
+      shown = meanwhile.value();
+    }
+    BodyDisplay drawn = body;
+    drawn.shape = shown.shape;
+    drawn.uncut = shown.uncut;
+    drawn.sectioned = shown.sectioned;
+    drawn.caps = nullptr; // worked out as the caps are drawn (mitcad#3086)
+    bodies.push_back(std::move(drawn));
+  }
+  return bodies;
+}
+
+bool CommandSession::sectionCovers(const Preview& preview) const {
+  if (preview.previewed.isEmpty() || m_host.sectionCutPlane().isNull()) {
+    return true;
+  }
+  const PreviewSection* cut = preview.section.get();
+  if (cut == nullptr || cut->plane != m_host.sectionCutPlane()) {
+    return false;
+  }
+  for (const QString& key : preview.previewed) {
+    if (!cut->keys.contains(key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void CommandSession::previewSectionReady(const std::shared_ptr<PreviewSection>& cut) {
+  if (m_done || !cut || !m_previewOk || m_previewCancelled) {
+    return;
+  }
+  const auto shown = m_cache.constFind(m_shownKey);
+  if (shown == m_cache.cend() || shown.value().section != cut) {
+    return; // another preview is shown now
+  }
+  showPreview(shown.value(), m_shownOperation);
+}
+
+void CommandSession::refreshHeadingSummaries() {
+  if (!m_presenter || m_host.modelBusy()) {
+    return; // read again with the row notes once the model is free
+  }
+  for (const InputDef& input : m_def.inputs) {
+    if (!input.headingSummary) {
+      continue;
+    }
+    // A folded section's line (mitcad#2691): what its inputs give, also
+    // before anything is picked (the bed in use, the place columns).
+    QString summary;
+    try {
+      summary = input.headingSummary(m_state, m_host);
+    } catch (const std::exception&) {
+      summary.clear();
+    }
+    const QString summaryKey = QStringLiteral("summary:") + input.id;
+    if (!m_rowNotes.contains(summaryKey) || m_rowNotes.value(summaryKey) != summary) {
+      m_rowNotes.insert(summaryKey, summary);
+      m_presenter->setHeadingSummary(input.id, summary);
+    }
+  }
+}
+
+void CommandSession::refreshGridPlaceholders() {
+  if (!m_presenter) {
+    return;
+  }
+  for (const InputDef& input : m_def.inputs) {
+    if (input.type != InputDef::Type::List || !input.gridRows) {
+      continue;
+    }
+    // A grid's empty fields (InputDef::gridRows): what each works out for
+    // its row from the panel's own values, alone; the panel keeps a
+    // placeholder it already shows.
+    for (int i = 0; i < m_state.rows(input.id); ++i) {
+      const CommandState row = m_state.row(input.id, i);
+      for (const InputDef& child : input.children) {
+        if (!child.autoText) {
+          continue;
+        }
+        QString worked;
+        try {
+          worked = child.autoText(row, m_host);
+        } catch (const std::exception&) {
+          worked.clear();
+        }
+        m_presenter->setPlaceholder(CommandState::rowKey(input.id, i, child.id), worked);
+      }
+    }
+  }
+}
+
+void CommandSession::refreshModelAutoValues() {
+  if (!m_host.modelBusy()) {
+    refreshRowNotes(true);
+  }
+}
+
+bool CommandSession::refreshRowNotes(bool modelAutoOnly) {
+  refreshHeadingSummaries();
+  bool changed = false;
+  for (const InputDef& input : m_def.inputs) {
+    if (modelAutoOnly && !input.autoFromModel) {
+      continue;
+    }
+    if (input.autoText) {
+      // An empty field's placeholder: what the model works out.
+      QString worked;
+      try {
+        worked = input.autoText(m_state, m_host);
+      } catch (const std::exception&) {
+        worked.clear();
+      }
+      const QString placeholder = worked.isEmpty() ? tr("Auto") : tr("Auto (%1)").arg(worked);
+      const QString autoKey = QStringLiteral("auto:") + input.id;
+      if (m_rowNotes.value(autoKey) != placeholder) {
+        m_rowNotes.insert(autoKey, placeholder);
+        if (m_presenter) {
+          m_presenter->setPlaceholder(input.id, placeholder);
+        }
+      }
+      if (input.autoSource) {
+        // Where that value comes from, as the field's tooltip (mitcad#2813).
+        QString source;
+        if (!worked.isEmpty()) {
+          try {
+            source = input.autoSource(m_state, m_host);
+          } catch (const std::exception&) {
+            source.clear();
+          }
+        }
+        const QString sourceKey = QStringLiteral("source:") + input.id;
+        if (m_rowNotes.value(sourceKey) != source) {
+          m_rowNotes.insert(sourceKey, source);
+          if (m_presenter) {
+            m_presenter->setAutoSource(input.id, source);
+          }
+        }
+      }
+    }
+    if (!input.rowNote) {
+      continue;
+    }
+    QString text;
+    if (!input.visible || input.visible(m_state)) {
+      try {
+        text = input.rowNote(m_state, m_host);
+      } catch (const std::exception&) {
+        text.clear();
+      }
+    }
+    if (m_rowNotes.value(input.id) == text) {
+      continue;
+    }
+    m_rowNotes.insert(input.id, text);
+    changed = true;
+    if (m_presenter) {
+      m_presenter->setValueHint(input.id, text);
+    }
+    if (!text.isEmpty()) {
+      // As plain text: lines (or <br>) joined by "; ", no markup.
+      static const QRegularExpression tags(QStringLiteral("<[^>]*>"));
+      QString plain = text;
+      plain.replace(QStringLiteral("<br>"), QStringLiteral("; ")).replace(QLatin1Char('\n'), QStringLiteral("; "));
+      plain.remove(tags);
+      plain.replace(QStringLiteral("&amp;"), QStringLiteral("&"))
+          .replace(QStringLiteral("&lt;"), QStringLiteral("<"))
+          .replace(QStringLiteral("&gt;"), QStringLiteral(">"))
+          .replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+      qDebug().noquote() << QStringLiteral("Panel %1 %2 note: %3").arg(m_def.name, input.id, plain);
+    }
+  }
+  return changed;
+}
+
+void CommandSession::showPanelMessage(const QString& message, NoticeLevel level) {
+  // A message without a preview report names no places: those of the
+  // preview shown before go (mitcad#1609), also from the view while the
+  // pointer is over the message.
+  if (!m_messagePlaces.isEmpty() || !m_messageBodies.empty()) {
+    m_messagePlaces = QJsonArray();
+    m_messageBodies.clear();
+    if (m_messageHovered) {
+      m_host.hoverNoticePlaces(QStringLiteral("panel"), QJsonArray(), std::vector<BodyDisplay>());
+    }
+  }
+  if (m_presenter) {
+    m_presenter->setMessage(message, level);
+  }
+}
+
+void CommandSession::hoverNote(const QString& key, bool on) {
+  InputNote note;
+  if (on) {
+    if (const auto slot = slotOf(key); slot && slot->def->type == InputDef::Type::Note && slot->def->noteFor) {
+      note = slot->def->noteFor(scopeOf(*slot));
+    }
+  }
+  const bool paints = !note.places.isEmpty() || !note.hover.isEmpty();
+  if (!paints && m_hoveredNote.isEmpty()) {
+    return; // nothing painted, nothing to take away
+  }
+  // For the UI tests: what the row paints, and when it stops.
+  if (paints) {
+    qDebug().noquote() << QStringLiteral("Panel %1 note %2 hovered: %3 places, %4 items")
+                              .arg(m_def.name, key)
+                              .arg(note.places.size())
+                              .arg(note.hover.size());
+  } else {
+    qDebug().noquote() << QStringLiteral("Panel %1 note %2 left").arg(m_def.name, m_hoveredNote);
+  }
+  m_hoveredNote = paints ? key : QString();
+  m_noteHighlights = note.hover;
+  m_host.hoverNoticePlaces(QStringLiteral("panel note"), note.places, std::vector<BodyDisplay>());
+  updateHighlights();
+}
+
+void CommandSession::hoverPick(const QString& key, int index) {
+  const Selection& items = m_state.items(key);
+  const bool on = !key.isEmpty() && index >= 0 && index < items.size();
+  const SelectionItem item = on ? items.at(index) : SelectionItem();
+  if ((on ? key : QString()) == m_hoveredPickKey && item == m_hoveredPick) {
+    return;
+  }
+  m_hoveredPickKey = on ? key : QString();
+  m_hoveredPick = item;
+  updateHighlights();
+}
+
+void CommandSession::hoverChoice(const QString& key, const QString& value) {
+  QJsonArray places;
+  if (!value.isEmpty()) {
+    if (const auto slot = slotOf(key);
+        slot && slot->def->type == InputDef::Type::Choice && slot->def->choicePlaces) {
+      places = slot->def->choicePlaces(scopeOf(*slot), value);
+    }
+  }
+  const QString row = places.isEmpty() ? QString() : key + QLatin1Char('=') + value;
+  if (row == m_hoveredChoice) {
+    return;
+  }
+  // For the UI tests: what the row paints, and when it stops.
+  if (row.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 choice %2 left").arg(m_def.name, m_hoveredChoice);
+  } else {
+    qDebug().noquote()
+        << QStringLiteral("Panel %1 choice %2 hovered: %3 places").arg(m_def.name, row).arg(places.size());
+  }
+  m_hoveredChoice = row;
+  // The panel's own source: the places go with the command (mitcad#1327).
+  m_host.hoverNoticePlaces(QStringLiteral("panel"), places, std::vector<BodyDisplay>());
+}
+
+void CommandSession::hoverResult(const QString& key, bool on) {
+  // Its line or callout row in Measure's readout drawn hovered too
+  // (mitcad#3551); another row's leaving after this one came changes
+  // nothing.
+  if (on && key != m_hoveredReadout) {
+    m_hoveredReadout = key;
+    m_host.viewer().setMeasureReadoutHovered(key);
+  } else if (!on && key == m_hoveredReadout) {
+    m_hoveredReadout.clear();
+    m_host.viewer().setMeasureReadoutHovered(QString());
+  }
+  const QJsonArray places = on ? m_resultPlaces.value(key) : QJsonArray();
+  const QString row = places.isEmpty() ? QString() : key;
+  if (row == m_hoveredResult || (!on && key != m_hoveredResult)) {
+    return; // nothing new, or another row's leaving after this one came
+  }
+  // For the UI tests: what the row paints, and when it stops.
+  if (row.isEmpty()) {
+    qDebug().noquote() << QStringLiteral("Panel %1 result %2 left").arg(m_def.name, m_hoveredResult);
+  } else {
+    qDebug().noquote()
+        << QStringLiteral("Panel %1 result %2 hovered: %3 places").arg(m_def.name, row).arg(places.size());
+  }
+  m_hoveredResult = row;
+  // The panel's own source: the places go with the command (mitcad#1327).
+  m_host.hoverNoticePlaces(QStringLiteral("panel"), places, std::vector<BodyDisplay>());
+}
+
+void CommandSession::hoverMessage(bool on) {
+  if (on == m_messageHovered && !on) {
+    return;
+  }
+  if (on != m_messageHovered) {
+    // For the UI tests (mitcad#1609): how many places it paints.
+    qDebug().noquote() << (on ? QStringLiteral("Panel %1 message hovered: %2 places")
+                                    .arg(m_def.name)
+                                    .arg(m_messagePlaces.size())
+                              : QStringLiteral("Panel %1 message left").arg(m_def.name));
+  }
+  m_messageHovered = on;
+  m_host.hoverNoticePlaces(QStringLiteral("panel"), on ? m_messagePlaces : QJsonArray(),
+                           on ? m_messageBodies : std::vector<BodyDisplay>());
+  // A sketch command's blocking constraints in the hover's colour
+  // (mitcad#1566).
+  if (!m_sketchConflict.isEmpty()) {
+    m_host.sketchConflict(m_sketchConflict, on);
+  }
+}
+
+QString CommandSession::sketchProblem(const QString& error) {
+  const sketch::ConflictText conflict = sketch::splitConflict(error);
+  setSketchConflict(conflict.items);
+  return conflict.message;
+}
+
+void CommandSession::setSketchConflict(const QStringList& items) {
+  if (items == m_sketchConflict) {
+    return;
+  }
+  m_sketchConflict = items;
+  m_host.sketchConflict(items, m_messageHovered && !items.isEmpty());
+}
+
+QString CommandSession::okMessage(const QJsonObject& report) {
+  // A feature that succeeds with a caveat says so (P9), not in red: its
+  // warning notices in plain words (mitcad#1327: no topological names; the
+  // places they name are painted while the pointer is over the message).
+  QStringList message = noticeMessages(report, QStringLiteral("warning"));
+  if (message.isEmpty()) {
+    message = report.value(QStringLiteral("warnings")).toVariant().toStringList();
+  }
+  const bool warns = !message.isEmpty();
+  // Then what is worth knowing of how it was built (mitcad#1106: a fillet
+  // built 0.1 % smaller than asked), information unless there are warnings.
+  message << report.value(QStringLiteral("infos")).toVariant().toStringList();
+  // Then what the panel points out while it is open (mitcad#1914: a
+  // fillet's tangent chain that stops where other sharp edges meet), also
+  // information: the user accepts it with OK, and nothing marks the
+  // feature for it afterwards. The pointer over the message paints its
+  // places (the edges left sharp).
+  message << report.value(QStringLiteral("remarks")).toVariant().toStringList();
+  m_shownNote.clear();
+  refreshRowNotes();
+  if (m_missingProfiles > 0) {
+    // What the edit left out of the feature (mitcad#1264).
+    message.prepend(
+        tr("%n profile(s) deleted from %1 left out.", nullptr, m_missingProfiles).arg(m_missingSketches));
+  }
+  if (m_def.note) {
+    // The command's own note first (mitcad#472: a gear's derived values),
+    // after the warnings when there are any: the panel's "Warning:" heads
+    // its first line (mitcad#1713: "Warning: Length: 84.3 mm" read as if
+    // the length were what was wrong).
+    m_shownNote = m_def.note(m_state, m_host);
+    if (!m_shownNote.isEmpty() && warns) {
+      message.append(m_shownNote);
+      qDebug().noquote() << QStringLiteral("Panel %1 note: %2").arg(m_def.name, m_shownNote);
+    } else if (!m_shownNote.isEmpty()) {
+      message.prepend(m_shownNote);
+      qDebug().noquote() << QStringLiteral("Panel %1 note: %2").arg(m_def.name, m_shownNote);
+    }
+  }
+  if (!m_activationNotice.isEmpty()) {
+    // The component the command activated for its picks first
+    // (mitcad#1634): where the feature goes.
+    message.prepend(m_activationNotice);
+  }
+  return message.join(QLatin1Char('\n'));
+}
+
+void CommandSession::acceptFeaturePreview(const QByteArray& key, const Built& built,
+                                         const Preview& preview, bool cache, const QString& leftOutMessage,
+                                         const QString& leftOutRows) {
+  if (m_done || !m_presenter) { return; }
+  if (cache) {
+    if (m_cacheOrder.size() >= kCachedPreviews) {
+      m_cache.remove(m_cacheOrder.takeFirst());
+    }
+    m_cache.insert(key, preview);
+    m_cacheOrder.append(key);
+  }
+  if (takeAutoOperation(preview.report)) {
+    // The model chose another operation (mitcad#289): its preview instead.
+    runPreview();
+    return;
+  }
+  QJsonObject report = preview.report;
+  if (m_def.previewReported && m_def.previewReported(report, m_state)) {
+    // The command changed its inputs for what the preview found (mitcad#475:
+    // a new cut's hidden targets unchecked): their preview instead.
+    if (m_presenter) {
+      m_presenter->refresh(m_state);
+    }
+    // Their handles too: toggles shown without a preview may come from
+    // what this report told the command (mitcad#3745: Split Body's dots
+    // of the pieces a preview only listed, which is never shown).
+    updateManipulators();
+    runPreview();
+    return;
+  }
+  if (retryFlippedOperation(preview.report)) {
+    // A flip failed with the user's operation: the model's other one is
+    // tried, or theirs comes back when that fails too (mitcad#2216).
+    return;
+  }
+  if (turnMissedOperation(preview.report)) {
+    // Cut or Join chosen by hand misses: the other direction is tried, or
+    // the user's comes back when that fails too (mitcad#2283).
+    return;
+  }
+  m_shownKey = key;
+  const QString status = preview.report.value(QStringLiteral("status")).toString();
+  bool drawable = status == QStringLiteral("ok");
+  bool kept = false; // the last good preview left drawn (mitcad#1860)
+  const QJsonObject targets = preview.report.value(QStringLiteral("cut_targets")).toObject();
+  if (!targets.isEmpty()) { drawable = drawable && targets.value(QStringLiteral("can_commit")).toBool(); }
+  // A preview of the complete rows only (mitcad#1813) is drawn, but OK
+  // waits for the rows it leaves out.
+  m_previewOk = drawable && leftOutMessage.isEmpty();
+  m_rowsLeftOut = drawable ? leftOutMessage : QString();
+  m_failed = !drawable;
+  if (drawable) {
+    // No pick is gone (mitcad#1780).
+    if (clearMissingPicks()) {
+      m_presenter->refresh(m_state);
+    }
+    showPreview(preview, built.def.value(QStringLiteral("operation")).toString());
+    scheduleRefinement();
+    // A feature that succeeds with a caveat says so (P9), not in red.
+    const QStringList warnings = preview.report.value(QStringLiteral("warnings")).toVariant().toStringList();
+    if (leftOutMessage.isEmpty()) {
+      m_presenter->setMessage(okMessage(preview.report), okLevel(preview.report));
+      m_host.showHint(selectionHint(tr("%1: Enter to confirm, Esc to cancel.").arg(m_def.name)));
+    } else {
+      // What the rows left out need, as without the preview (mitcad#1813).
+      showPanelMessage(leftOutMessage, NoticeLevel::Hint);
+    }
+    // (Then its infos, mitcad#1106, and its remarks, mitcad#1914.)
+    const QStringList infos = preview.report.value(QStringLiteral("infos")).toVariant().toStringList();
+    const QStringList remarks = preview.report.value(QStringLiteral("remarks")).toVariant().toStringList();
+    // A preview of the complete rows only names the rows it leaves out and
+    // what the panel says they need (mitcad#1813), for UI tests.
+    const QString without =
+        leftOutMessage.isEmpty()
+            ? QString()
+            : QStringLiteral(" without its incomplete rows (%1: %2)").arg(leftOutRows, leftOutMessage);
+    qDebug().noquote() << QStringLiteral("Preview %1%2: ok%3%4%5")
+                              .arg(m_def.name, without,
+                                   warnings.isEmpty() ? QString()
+                                                      : QStringLiteral(", warning: ") + warnings.join(QStringLiteral("; ")),
+                                   infos.isEmpty() ? QString()
+                                                   : QStringLiteral(", info: ") + infos.join(QStringLiteral("; ")),
+                                   remarks.isEmpty() ? QString()
+                                                     : QStringLiteral(", remark: ") + remarks.join(QStringLiteral("; ")));
+    // The occurrences it shows elsewhere (mitcad#55), for UI tests.
+    QStringList moved;
+    for (const QJsonValue& value : preview.report.value(QStringLiteral("placements")).toArray()) {
+      moved << value.toObject().value(QStringLiteral("path")).toString();
+    }
+    if (!moved.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Preview %1 moves %2").arg(m_def.name, moved.join(QStringLiteral(", ")));
+    }
+    // A pattern's elements, the original's included (mitcad#1446), for UI
+    // tests.
+    const QJsonArray elements = preview.report.value(QStringLiteral("elements")).toArray();
+    if (!elements.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Preview %1 elements: %2").arg(m_def.name).arg(elements.size());
+    }
+  } else {
+    // An edit's failed preview leaves the last good one that places
+    // occurrences drawn (mitcad#1860).
+    const bool keptGood = keepsDrawnPreview(false);
+    kept = keptGood;
+    if (!kept) {
+      clearPreview();
+      if (isEditing() && status == QStringLiteral("error") && preview.report.contains(QStringLiteral("placements"))) {
+        // None drawn yet (the edited feature fails as the design has it):
+        // the occurrences where the failed state places them, the joints
+        // after it holding, not the rolled-back assembly drawn apart. It
+        // stays drawn as the last good one would.
+        QJsonObject placed = preview.report;
+        placed.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        showPreview(previewFromReport(placed), QString());
+        qDebug().noquote() << QStringLiteral("Preview %1: the failed state's placements drawn").arg(m_def.name);
+        kept = true;
+      }
+    }
+    const QString problem = preview.report.value(QStringLiteral("error")).toString();
+    // In plain words where the model gave its notice (mitcad#1327); the
+    // log keeps the model's own text.
+    const QStringList shown = noticeMessages(preview.report, QStringLiteral("error"));
+    // Without a notice, still only what a person reads (mitcad#1612).
+    const QString said = shown.isEmpty() ? userText(problem) : shown.join(QLatin1Char('\n'));
+    // A pick the error names that is gone from the model (mitcad#1780):
+    // the message names its input first ("A face of Faces is gone: pick
+    // it again"), its chip and list mark it. That reads the model, so
+    // while a job computes it the message follows once it is idle.
+    const auto showGone = [this, said](const QJsonObject& failed) {
+      const QString gone = markMissingPicks(failed);
+      m_presenter->setMessage(gone.isEmpty() ? said : gone + QLatin1Char('\n') + said, NoticeLevel::Error);
+    };
+    if (!m_host.modelBusy()) {
+      showGone(preview.report);
+    } else {
+      m_presenter->setMessage(said, NoticeLevel::Error);
+      m_host.whenIdle(this, [this, showGone, key, failed = preview.report] {
+        if (!m_done && m_presenter && m_failed && m_shownKey == key) {
+          showGone(failed);
+        }
+      });
+    }
+    qDebug().noquote() << QStringLiteral("Preview %1: failed: %2").arg(m_def.name, problem);
+    if (keptGood) {
+      qDebug().noquote() << QStringLiteral("Preview %1: the last good preview kept").arg(m_def.name);
+    }
+  }
+  // The places the message's notices name, and the bodies they are on
+  // (mitcad#1327): painted while the pointer is over the message.
+  m_messagePlaces = noticePlaces(preview.report.value(QStringLiteral("notices")).toArray());
+  m_messageBodies = drawable ? preview.bodies : std::vector<BodyDisplay>();
+  if (m_messageHovered) {
+    m_host.hoverNoticePlaces(QStringLiteral("panel"), m_messagePlaces, m_messageBodies);
+  }
+  // Failed cuts still expose their candidates so a cleared or unavailable
+  // target list can be corrected without restarting the command.
+  m_presenter->setPreviewReport(report);
+  m_presenter->setOkEnabled(m_previewOk);
+  updateHighlights();
+  // Toggles follow the shown preview (a pattern's instances, P9), the one
+  // kept too.
+  const QJsonObject shown = drawable ? preview.report : kept ? m_shownReport : QJsonObject();
+  if (shown != m_shownReport) {
+    m_shownReport = shown;
+    updateManipulators();
+  }
+}
+
+void CommandSession::showPreview(const Preview& preview, const QString& operation) {
+  // While Ctrl hides the preview it is kept, not drawn, and drawn once Ctrl
+  // is released (mitcad#1421, CommandSessionHold.cpp).
+  m_drawnPreview = DrawnPreview{preview, operation};
+  m_previewOrigins.clear(); // worked out again for this preview's shapes (mitcad#1464)
+  m_shownOperation = operation;
+  if (m_previewHidden) {
+    return;
+  }
+  OcctViewer& viewer = m_host.viewer();
+  const InputDef* active = activeInput();
+  m_toolOverlaysShown = active != nullptr && active->toolOverlays;
+  // Cut at the view's plane with their clips, or until they are ready as
+  // before (mitcad#943).
+  bool clipped = false;
+  std::vector<BodyDisplay> bodies = sectionedBodies(preview, clipped);
+  for (BodyDisplay& overlay : toolOverlays(preview, operation)) {
+    bodies.push_back(std::move(overlay));
+  }
+  // The first preview after the panel's Animate: its pose back, which
+  // View › Turntable turns through (mitcad#3568).
+  const bool poseBack = std::exchange(m_previewAfterPlayback, false);
+  viewer.setBodies(bodies, poseBack ? OcctViewer::BodiesUpdate::PlaybackPose : OcctViewer::BodiesUpdate::Design);
+  m_host.showSectionCapsOf(bodies, clipped);
+  if (timingLogged()) {
+    qDebug().noquote() << QStringLiteral("Preview installed: %1, dragging=%2")
+        .arg(m_def.name).arg(m_manipulators && m_manipulators->isDragging());
+  }
+  logPreviewBodies(bodies);
+  // Where the tool is drawn (its box's middle in the design), for UI tests:
+  // placed where its component's occurrences put it (mitcad#636).
+  QString toolAt = QStringLiteral("none");
+  if (!preview.tool.IsNull() && !preview.report.contains(QStringLiteral("datum")) && preview.curve.isEmpty()) {
+    Bnd_Box box;
+    BRepBndLib::Add(preview.tool, box);
+    if (!box.IsVoid()) {
+      const gp_XYZ middle = (box.CornerMin().XYZ() + box.CornerMax().XYZ()) / 2.0;
+      const auto coordinate = [](double value) {
+        return QString::number(std::abs(value) < 1e-6 ? 0.0 : value, 'f', 3);
+      };
+      toolAt = QStringLiteral("%1,%2,%3").arg(coordinate(middle.X()), coordinate(middle.Y()), coordinate(middle.Z()));
+      if (m_clearAfterPick) {
+        // The part just placed, clear of the floating panels (mitcad#656).
+        m_clearAfterPick = false;
+        m_clearedOnce = true;
+        if (m_host.viewer().bringClearOfPanels(box)) {
+          // The picks' places again where the view put them once it rests.
+          auto connection = std::make_shared<QMetaObject::Connection>();
+          *connection = connect(&m_host.viewer(), &OcctViewer::cameraRested, this, [this, connection] {
+            disconnect(*connection);
+            if (const InputDef* current = activeInput(); current != nullptr && !m_done) {
+              showActiveKinds(current);
+            }
+          });
+        }
+      }
+    }
+  }
+  if (toolAt != m_loggedPreviewTool) {
+    m_loggedPreviewTool = toolAt;
+    qDebug().noquote() << QStringLiteral("Preview tool at %1").arg(toolAt);
+  }
+  // A construction feature's datum where it is drawn, in the design, for UI
+  // tests (mitcad#1029): placed by its component's occurrence, as the
+  // finished datum (the Construct commands' "Added …; in the design: …").
+  const QString datumAt = preview.datum.isEmpty() ? QStringLiteral("none") : datumText(preview.datum);
+  if (datumAt != m_loggedPreviewDatum) {
+    m_loggedPreviewDatum = datumAt;
+    qDebug().noquote() << QStringLiteral("Preview datum in the design: %1").arg(datumAt);
+  }
+  // An Intersection Curve's curve, for UI tests (mitcad#1496).
+  logPreviewCurve(preview.curve.isEmpty() ? QStringLiteral("none") : preview.curve);
+  // A split's or trim's extended tool (mitcad#712) shows see-through orange
+  // over the result, where the cut runs; logged with its box for UI tests.
+  QString extended = QStringLiteral("none");
+  if (m_def.extendedToolPreview && !preview.tool.IsNull()) {
+    Bnd_Box box;
+    BRepBndLib::Add(preview.tool, box);
+    if (!box.IsVoid()) {
+      const auto coordinate = [](double value) {
+        return QString::number(std::abs(value) < 1e-6 ? 0.0 : value, 'f', 1);
+      };
+      const gp_Pnt low = box.CornerMin();
+      const gp_Pnt high = box.CornerMax();
+      extended = QStringLiteral("%1,%2,%3 to %4,%5,%6")
+                     .arg(coordinate(low.X()), coordinate(low.Y()), coordinate(low.Z()), coordinate(high.X()),
+                          coordinate(high.Y()), coordinate(high.Z()));
+    }
+  }
+  if (m_def.extendedToolPreview && extended != m_loggedExtendedTool) {
+    m_loggedExtendedTool = extended;
+    qDebug().noquote() << QStringLiteral("Preview extended tool: %1").arg(extended);
+  }
+  // New bodies show as see-through bodies; a tool that joins, cuts or
+  // intersects shows over the result, red for a cut (a hole's always,
+  // CommandDef::cutPreview, mitcad#1743); so does a construction
+  // feature's datum.
+  QString look;
+  if (m_def.extendedToolPreview && !preview.tool.IsNull()) {
+    viewer.setPreview(preview.tool, OcctViewer::PreviewStyle::ExtendedTool);
+    look = QStringLiteral("extended tool");
+  } else if (operation == QStringLiteral("cut") || m_def.cutPreview) {
+    viewer.setPreview(preview.tool, OcctViewer::PreviewStyle::Remove);
+    look = QStringLiteral("cut");
+  } else if (operation == QStringLiteral("new_body") ||
+             operation == QStringLiteral("new_component")) {
+    viewer.setPreview(TopoDS_Shape());
+    look = QStringLiteral("new body");
+  } else if (preview.report.contains(QStringLiteral("datum"))) {
+    viewer.setPreview(preview.tool, OcctViewer::PreviewStyle::Datum);
+    look = QStringLiteral("datum");
+  } else if (!preview.curve.isEmpty()) {
+    viewer.setPreview(preview.tool, OcctViewer::PreviewStyle::Curve);
+    look = QStringLiteral("curve");
+  } else {
+    viewer.setPreview(preview.tool, OcctViewer::PreviewStyle::Add);
+    look = QStringLiteral("add");
+  }
+  // How the tool is drawn, for UI tests (mitcad#1743: a hole's tool body
+  // see-through red as a cut's): "none" without a tool.
+  const QString toolLook = preview.tool.IsNull() ? QStringLiteral("none") : look;
+  if (toolLook != m_loggedToolLook) {
+    m_loggedToolLook = toolLook;
+    qDebug().noquote() << QStringLiteral("Preview %1 tool drawn as: %2").arg(m_def.name, toolLook);
+  }
+  exactPreviewShown(preview, bodies);
+  emit previewShown();
+}
+
+// The preview shown is drawn through stand-ins of the interactive tier
+// (framework/DisplayMeshes, mitcad#635); once a drag has ended and no
+// input changed for a moment, the bodies behind them are meshed in the
+// final tier and drawn instead.
+void CommandSession::scheduleRefinement() {
+  if (!m_done && !(m_manipulators && m_manipulators->isDragging())) {
+    m_refineTimer.start();
+  }
+}
+
+void CommandSession::refinePreview() {
+  if (m_done || m_refining || !m_previewOk || m_previewTimer.isActive() || m_asyncPending || m_committing ||
+      m_commitRequested || m_cancelRequested || (m_manipulators && m_manipulators->isDragging())) {
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_refineTimer.start();
+    return;
+  }
+  const auto shown = m_cache.constFind(m_shownKey);
+  if (shown == m_cache.cend()) {
+    return;
+  }
+  std::vector<std::shared_ptr<geometry::Shape>> drawn;
+  for (const BodyDisplay& body : shown.value().bodies) {
+    drawn.push_back(body.shape);
+  }
+  drawn.push_back(shown.value().toolShape);
+  const std::vector<std::shared_ptr<geometry::Shape>> bodies = refinableShapes(drawn);
+  if (bodies.empty()) {
+    return;
+  }
+  const QByteArray key = m_shownKey;
+  qDebug().noquote() << QStringLiteral("Preview %1: refining the display meshes of %2 bodies")
+                            .arg(m_def.name)
+                            .arg(static_cast<qulonglong>(bodies.size()));
+  m_refining = true;
+  const bool started = m_host.refinePreviewDisplay(bodies, this, [this, key](bool refined) {
+    m_refining = false;
+    if (!refined || m_done || key != m_shownKey) {
+      return;
+    }
+    const auto entry = m_cache.find(key);
+    if (entry == m_cache.end()) {
+      return;
+    }
+    Preview& preview = entry.value();
+    const auto own = [](const std::shared_ptr<geometry::Shape>& shape) {
+      std::shared_ptr<geometry::Shape> body = shape && shape->display_interactive() ? shape->stand_in_for() : nullptr;
+      return body && body->display_meshed() ? body : nullptr;
+    };
+    bool changed = false;
+    for (BodyDisplay& body : preview.bodies) {
+      if (const auto meshed = own(body.shape)) {
+        body.shape = meshed;
+        changed = true;
+      }
+    }
+    if (const auto meshed = own(preview.toolShape)) {
+      preview.toolShape = meshed;
+      preview.tool = placedTool(meshed->occt(), preview.toolPlacements);
+      changed = true;
+    }
+    if (changed) {
+      showPreview(preview, m_shownOperation);
+      qDebug().noquote() << QStringLiteral("Preview %1: display meshes refined").arg(m_def.name);
+    }
+  });
+  if (!started) {
+    m_refining = false;
+  }
+}
+
+std::vector<BodyDisplay> CommandSession::toolOverlays(const Preview& preview, const QString& operation) const {
+  std::vector<BodyDisplay> overlays;
+  const InputDef* input = activeInput();
+  if (input == nullptr || !input->toolOverlays || preview.removed.empty()) {
+    return overlays;
+  }
+  // A consumed tool leaves its own component (mitcad#104), so the preview
+  // has it in none of the component's occurrences: where it is not picked,
+  // it stays drawn and pickable, as the tool it would be there. Where it is
+  // picked, its highlight shows it.
+  const Selection& picked = m_state.items(m_active);
+  for (const BodyDisplay& body : preview.removed) {
+    const QString uid = QString::fromStdString(body.uid);
+    const QString occurrence = QString::fromStdString(body.occurrence);
+    bool tool = false;
+    bool here = false;
+    for (const SelectionItem& item : picked) {
+      if (item.kind == SelectKind::Body && item.owner == uid) {
+        tool = true;
+        here = here || item.occurrence == occurrence;
+      }
+    }
+    if (!tool || here) {
+      continue;
+    }
+    BodyDisplay overlay = body;
+    overlay.style = operation == QStringLiteral("cut") || m_def.cutPreview ? BodyDisplay::Style::CutTool
+                                                                           : BodyDisplay::Style::Tool;
+    overlays.push_back(std::move(overlay));
+  }
+  return overlays;
+}
+
+void CommandSession::followToolOverlays() {
+  if (m_done || !m_previewOk || m_previewCancelled) {
+    return;
+  }
+  const InputDef* input = activeInput();
+  if ((input != nullptr && input->toolOverlays) == m_toolOverlaysShown) {
+    return;
+  }
+  const auto shown = m_cache.constFind(m_shownKey);
+  if (shown != m_cache.cend()) {
+    showPreview(shown.value(), m_shownOperation);
+  }
+}
+
+void CommandSession::showCancelledPreview(const QByteArray& key) {
+  if (m_done || !m_presenter) { return; }
+  clearPreview();
+  m_shownKey = key;
+  m_previewCancelled = true;
+  // OK computes it, with a progress and a cancel of its own; not while a
+  // row the preview left out waits for a pick (mitcad#1813).
+  m_previewOk = !rowsLeftOut().has_value();
+  m_rowsLeftOut.clear();
+  m_failed = false;
+  showPanelMessage(tr("Preview canceled; change an input to preview again."), NoticeLevel::Information);
+  m_presenter->setOkEnabled(m_previewOk);
+  updateHighlights();
+  if (!m_shownReport.isEmpty()) {
+    m_shownReport = QJsonObject();
+    updateManipulators();
+  }
+  qDebug().noquote() << QStringLiteral("Preview %1: cancelled").arg(m_def.name);
+}
+
+int CommandSession::undoDepth() const {
+  try {
+    return m_host.queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+        .value(QStringLiteral("undo_depth"))
+        .toInt();
+  } catch (const std::exception&) {
+    return 0;
+  }
+}
+
+void CommandSession::showSketchPreview(const Built& built, bool keep) {
+  const QByteArray key = compactJson(built.def);
+  if (key == m_shownKey && (m_appliedDepth >= 0 || (m_def.previewAsNew && !keep && m_previewOk))) {
+    return;
+  }
+  takeBackSketchPreview();
+  // The bodies there before, to tell the ones the commands make; an
+  // earlier preview's drawn bodies gone.
+  std::set<std::string> before;
+  if (m_def.previewAsNew && !keep) {
+    const std::vector<BodyDisplay> bodies = m_host.modelBodies();
+    for (const BodyDisplay& body : bodies) {
+      before.insert(body.uid + "@" + body.occurrence);
+    }
+    m_host.viewer().setBodies(bodies);
+  }
+  const QJsonArray commands = built.def.contains(QStringLiteral("commands"))
+                                  ? built.def.value(QStringLiteral("commands")).toArray()
+                                  : QJsonArray{built.def};
+  QJsonObject answer; // the last command's
+  const int depth = undoDepth();
+  QString problem;
+  bool cancelled = false;
+  for (const QJsonValue& command : commands) {
+    try {
+      answer = m_host.modelCommand(command.toObject());
+    } catch (const ComputationCancelled& e) {
+      problem = errorText(e);
+      cancelled = true;
+      break;
+    } catch (const std::exception& e) {
+      problem = errorText(e);
+      break;
+    }
+  }
+  m_appliedDepth = depth;
+  if (!problem.isEmpty()) {
+    takeBackSketchPreview();
+  }
+  m_shownKey = key;
+  m_previewCancelled = cancelled;
+  if (cancelled) {
+    // Not applied: OK applies it (commit).
+    m_previewOk = true;
+    m_failed = false;
+    setSketchConflict({});
+    m_host.refreshScene();
+    showPanelMessage(tr("Preview canceled; change an input to preview again."), NoticeLevel::Information);
+    m_presenter->setOkEnabled(true);
+    updateHighlights();
+    qDebug().noquote() << QStringLiteral("Preview %1: cancelled").arg(m_def.name);
+    return;
+  }
+  m_previewOk = problem.isEmpty();
+  m_failed = !m_previewOk;
+  m_host.refreshScene();
+  if (m_def.sketchPreviewShown) {
+    m_def.sketchPreviewShown(m_previewOk ? answer : QJsonObject());
+  }
+  if (m_def.previewAsNew && !keep && m_previewOk) {
+    // The parts as a preview (mitcad#656): their bodies kept, the commands
+    // taken back, the bodies drawn as new ones over the design as it is.
+    std::vector<BodyDisplay> made;
+    for (BodyDisplay& body : m_host.modelBodies()) {
+      if (before.count(body.uid + "@" + body.occurrence) == 0) {
+        body.style = BodyDisplay::Style::New;
+        made.push_back(body);
+      }
+    }
+    if (made.empty()) {
+      // Nothing new to draw (a Form that joins, cuts or intersects
+      // bodies, mitcad#1810): the bodies it changed are shown as the
+      // commands left them, applied as a sketch command's preview is,
+      // and OK keeps them as one undo step.
+      qDebug().noquote() << QStringLiteral("Preview %1: no new bodies, shown applied").arg(m_def.name);
+    } else {
+      takeBackSketchPreview();
+      m_shownKey = key;
+      std::vector<BodyDisplay> shown = m_host.modelBodies();
+      Bnd_Box box;
+      for (const BodyDisplay& body : made) {
+        shown.push_back(body);
+        if (body.shape) {
+          BRepBndLib::Add(body.shape->occt().Moved(body.placement), box);
+        }
+      }
+      m_host.viewer().setBodies(shown);
+      qDebug().noquote() << QStringLiteral("Preview %1: %2 new bodies shown as a preview")
+                                .arg(m_def.name)
+                                .arg(static_cast<qlonglong>(made.size()));
+      if (!m_framedNew && !box.IsVoid()) {
+        // Both parts in the view's free area, the first time.
+        m_framedNew = true;
+        m_host.viewer().bringClearOfPanels(box, true);
+      }
+    }
+  }
+  if (m_previewOk) {
+    // What the command says the user is to know before keeping it
+    // (Clean Up Projections, mitcad#232), not in red.
+    const QStringList warnings = answerWarnings(answer);
+    // Then the model's notes (mitcad#1234: what of an offset vanishes).
+    const QStringList notes = answerNotes(answer);
+    QStringList shown = warnings + notes;
+    // The command's own values first, as a feature's (mitcad#656: Belt
+    // Drive's belt).
+    if (m_def.note) {
+      if (const QString note = m_def.note(m_state, m_host); !note.isEmpty()) {
+        shown.prepend(note);
+        qDebug().noquote() << QStringLiteral("Panel %1 note: %2").arg(m_def.name, note);
+      }
+    }
+    refreshRowNotes(); // the rows under the inputs (Belt Drive's belt, mitcad#656)
+    // With warnings: a warning in its box (mitcad#1040); a note alone is
+    // information.
+    showPanelMessage(shown.join(QLatin1Char('\n')),
+                            warnings.isEmpty() ? NoticeLevel::Information : NoticeLevel::Warning);
+    setSketchConflict({});
+    m_host.showHint(selectionHint(tr("%1: Enter to confirm, Esc to cancel.").arg(m_def.name)));
+    qDebug().noquote() << QStringLiteral("Preview %1: ok%2%3").arg(m_def.name, warningsLog(warnings), notesLog(notes));
+  } else {
+    // A conflict in words, what blocks it painted; the log keeps the
+    // model's ids (mitcad#1566).
+    showPanelMessage(sketchProblem(problem), NoticeLevel::Error);
+    qDebug().noquote() << QStringLiteral("Preview %1: failed: %2")
+                              .arg(m_def.name, QString(problem).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+  }
+  m_presenter->setOkEnabled(m_previewOk);
+  updateHighlights();
+}
+
+QString CommandSession::sketchStepLabel() const {
+  if (m_def.undoLabel) {
+    if (const QString label = m_def.undoLabel(m_state, m_host); !label.isEmpty()) {
+      return label;
+    }
+  }
+  const Built built = m_def.build(m_state, m_host);
+  const QString sketch = built.def.value(QStringLiteral("sketch")).toString(
+      built.def.value(QStringLiteral("commands")).toArray().first().toObject().value(QStringLiteral("sketch")).toString());
+  return QStringLiteral("%1 in %2").arg(m_def.name, m_host.featureName(sketch));
+}
+
+void CommandSession::takeBackPreviewForRead() {
+  if (m_done || !m_def.sketchCommand || m_appliedDepth < 0 || m_host.asynchronousCommands()) {
+    return;
+  }
+  // Nothing of it in the model (an empty preview): nothing to take back.
+  if (undoDepth() <= m_appliedDepth) {
+    return;
+  }
+  takeBackSketchPreview();
+  qDebug().noquote() << QStringLiteral("Preview %1: taken back to read the design").arg(m_def.name);
+  schedulePreview(0);
+}
+
+void CommandSession::takeBackSketchPreview(bool previewAfter) {
+  if (m_appliedDepth >= 0 && m_def.sketchPreviewShown) {
+    m_def.sketchPreviewShown(QJsonObject());
+  }
+  if (m_host.asynchronousCommands() && m_appliedDepth >= 0) {
+    const int depth = m_appliedDepth;
+    m_appliedDepth = -1;
+    m_shownKey.clear();
+    m_asyncPending = true;
+    undoToDepthAsync(depth, [this, depth, previewAfter](const CommandHost::AsyncResult& result) {
+      m_asyncPending = false;
+      // The sketch read again: as it was before the preview.
+      m_host.refreshScene();
+      if (!result.succeeded()) {
+        m_appliedDepth = depth;
+        m_previewOk = false;
+        showPanelMessage(result.error, NoticeLevel::Error);
+      }
+      if (m_cancelRequested) {
+        finishAsyncCancel();
+      } else if (previewAfter && result.succeeded()) {
+        if (!asyncPresenterAvailable()) { return; }
+        // The next preview, built now that the last one is taken back
+        // (mitcad#3146); its end resumes a commit that waits.
+        runPreview();
+        resumePendingCommit();
+      } else {
+        resumePendingCommit();
+      }
+    });
+    return;
+  }
+  if (m_appliedDepth < 0) {
+    return;
+  }
+  const int depth = m_appliedDepth;
+  m_appliedDepth = -1;
+  m_shownKey.clear();
+  for (int guard = 0; guard < 64 && undoDepth() > depth; ++guard) {
+    try {
+      m_host.modelCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}});
+    } catch (const std::exception&) {
+      break;
+    }
+  }
+  m_host.refreshScene();
+}
+
+void CommandSession::clearPreview() {
+  if (m_def.sketchCommand) {
+    takeBackSketchPreview();
+    if (m_def.previewAsNew) {
+      m_host.viewer().setBodies(m_host.modelBodies()); // the parts drawn as a preview gone
+    }
+    return;
+  }
+  if (runsModelCommands() || m_def.accept) {
+    // An application panel's own preview goes (mitcad#1097).
+    if (m_def.acceptPreview) {
+      m_def.acceptPreview(QJsonObject());
+    }
+    return;
+  }
+  m_proxyBasis.reset();
+  m_drawnPreview.reset(); // none to draw again when Ctrl is released (mitcad#1421)
+  hideDragProxy(QStringLiteral("no exact preview is shown"), true);
+  m_host.clearModelPreview();
+  const std::vector<BodyDisplay> modelShown = m_host.modelBodies();
+  m_host.viewer().setBodies(modelShown);
+  m_host.showSectionCapsOf(modelShown, false); // the caps of the bodies at the marker again (mitcad#943)
+  m_host.viewer().setPreview(TopoDS_Shape());
+  logPreviewCurve(QStringLiteral("none"));
+  if (!m_shownReport.isEmpty()) {
+    m_shownReport = {};
+    updateManipulators();
+  }
+}
+
+bool CommandSession::runsModelCommands() const {
+  return m_def.modelCommand || (m_def.modelCommandWhen && m_def.modelCommandWhen(m_state));
+}
+
+bool CommandSession::keepsDrawnPreview(bool typing) const {
+  if (m_def.sketchCommand || runsModelCommands() || m_def.accept || !m_drawnPreview) {
+    return false;
+  }
+  // An edit's preview that places occurrences: without it the view would
+  // draw them where the rolled-back timeline has them.
+  return typing || (isEditing() && m_drawnPreview->preview.report.contains(QStringLiteral("placements")));
+}
+
+QJsonObject CommandSession::editPreviewCommand(const QJsonObject& def) const {
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("edit_feature")},
+                      {QStringLiteral("uid"), m_editUid},
+                      {QStringLiteral("def"), def}};
+  // The model computes the features right after the edited one that only
+  // place occurrences up to the marker the edit rolled back from
+  // (commands.md, "Preview"); later geometry stays rolled back.
+  if (m_originalMarker > m_markerPosition) {
+    command.insert(QStringLiteral("through"), m_originalMarker);
+  }
+  return command;
+}
+
+void CommandSession::logPreviewCurve(const QString& curve) {
+  if (curve != m_loggedPreviewCurve) {
+    m_loggedPreviewCurve = curve;
+    qDebug().noquote() << QStringLiteral("Preview curve: %1").arg(curve);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OK and Cancel
+
+QJsonObject CommandSession::bodyVolumes() const {
+  QJsonObject volumes;
+  if (!volumesLogged()) {
+    return volumes;
+  }
+  try {
+    for (const QJsonValue& value :
+         m_host.query({{QStringLiteral("query"), QStringLiteral("bodies")},
+                       {QStringLiteral("volumes"), true}})
+             .toArray()) {
+      const QJsonObject body = value.toObject();
+      volumes.insert(body.value(QStringLiteral("uid")).toString(), body);
+    }
+  } catch (const std::exception&) {
+    // Volumes are only logged.
+  }
+  return volumes;
+}
+
+void CommandSession::logCreatedParameters(const QJsonObject& result) const {
+  const QJsonArray created = result.value(QStringLiteral("parameters")).toArray();
+  if (created.isEmpty()) { return; }
+  for (const QJsonValue& value : m_host.queryArray(QStringLiteral("parameters"))) {
+    const QJsonObject parameter = value.toObject();
+    const QString name = parameter.value(QStringLiteral("name")).toString();
+    if (parameter.value(QStringLiteral("kind")).toString() == QStringLiteral("user") && created.contains(name)) {
+      qDebug().noquote() << QStringLiteral("Created user parameter %1 = %2 (%3)")
+          .arg(name, parameter.value(QStringLiteral("text")).toString(),
+               parameter.value(QStringLiteral("comment")).toString());
+    }
+  }
+}
+
+void CommandSession::logVolumes(const QJsonObject& before) const {
+  if (!volumesLogged()) {
+    return;
+  }
+  const QJsonObject after = bodyVolumes();
+  const auto volume = [](const QJsonValue& body) {
+    return body.toObject().value(QStringLiteral("volume")).toDouble();
+  };
+  const auto name = [](const QJsonValue& body) {
+    return body.toObject().value(QStringLiteral("name")).toString();
+  };
+  for (auto it = after.begin(); it != after.end(); ++it) {
+    const double now = volume(it.value());
+    if (!before.contains(it.key())) {
+      qDebug().noquote() << QStringLiteral("New body %1 (%2): volume %3 mm3")
+                                .arg(name(it.value()), it.key())
+                                .arg(now, 0, 'f', 3);
+      continue;
+    }
+    const double was = volume(before.value(it.key()));
+    if (std::abs(now - was) > 1e-9 * std::max(1.0, std::abs(was))) {
+      qDebug().noquote() << QStringLiteral("Body %1 (%2): volume %3 -> %4 mm3")
+                                .arg(name(it.value()), it.key())
+                                .arg(was, 0, 'f', 3)
+                                .arg(now, 0, 'f', 3);
+    }
+  }
+  for (auto it = before.begin(); it != before.end(); ++it) {
+    if (!after.contains(it.key())) {
+      qDebug().noquote() << QStringLiteral("Removed body %1 (%2)").arg(name(it.value()), it.key());
+    }
+  }
+}
+
+void CommandSession::inputAction(std::function<void()> action, bool invalidatesPreview,
+                                 std::function<void()> rejected) {
+  // A commit requested while the model computes is the last input taken
+  // (resumePendingCommit): what comes after it would not be taken once the
+  // command had closed, and must not cancel the preview the commit waits
+  // for (mitcad#1713: the events a double click sends after its second
+  // click).
+  if (m_done || m_cancelRequested || m_committing || m_commitRequested) {
+    if (rejected) { rejected(); }
+    return;
+  }
+  if (invalidatesPreview) {
+    ++m_generation;
+    ++m_structureGeneration;
+    hideDragProxy(QStringLiteral("an input changed the command's structure"), true);
+    // Preserve ordering across a structural edit: earlier numeric slots
+    // still drain first, later edits get new slots after this barrier.
+    m_pendingNumbers.clear();
+    m_commitRequested = false;
+  }
+  if (m_host.modelBusy()) {
+    if (invalidatesPreview && m_host.asynchronousPreviews() && (m_asyncPending || m_refining)) {
+      m_host.cancelModelJob();
+    }
+    // Busy until the model is idle (mitcad#2118).
+    if (invalidatesPreview) {
+      showWaitingMark();
+    }
+    m_host.whenIdle(this, [this, action = std::move(action), rejected = std::move(rejected)] {
+      endWaitingMark();
+      if (!m_done && !m_cancelRequested && !m_committing) {
+        action();
+      } else if (rejected) {
+        rejected();
+      }
+    });
+    return;
+  }
+  action();
+}
+
+void CommandSession::numericInputAction(const QString& key, std::function<void()> action, bool typed) {
+  if (m_done || m_cancelRequested || m_committing) { return; }
+  ++m_generation;
+  if (m_presenter) {
+    m_presenter->setOkEnabled(false);
+    m_presenter->setPreviewReport({});
+  }
+  if (!m_host.modelBusy()) {
+    supersedePendingNumbers(key);
+    action();
+    return;
+  }
+  if (m_refining) {
+    // A refinement would only hold the new value's preview back; the faces
+    // it meshed are kept for the next one (mitcad#635).
+    m_host.cancelModelJob();
+  } else if (typed && m_asyncPending && m_previewClock.isValid() &&
+             m_previewClock.elapsed() >= kDropPreviewAfterMs && m_host.asynchronousPreviews()) {
+    // (mitcad#1788) A slow preview of the value before: dropped, so that
+    // the typed one is previewed without waiting for it (a Pipe along a
+    // helix computed minutes with the default size after the path was
+    // picked). Its completion sees the newer generation; the typed value's
+    // drain below previews it (mitcad#2189).
+    qDebug().noquote() << QStringLiteral("Preview %1: dropped after %2 ms for a typed value")
+                              .arg(m_def.name)
+                              .arg(m_previewClock.elapsed());
+    m_previewClock.invalidate(); // once
+    m_host.cancelModelJob();
+  }
+  if (const auto pending = m_pendingNumbers.value(key)) {
+    *pending = std::move(action);
+    if (timingLogged()) { qDebug() << "Preview numeric replaced:" << key << "pending=" << m_pendingNumbers.size(); }
+    return;
+  }
+  auto pending = std::make_shared<std::function<void()>>(std::move(action));
+  m_pendingNumbers.insert(key, pending);
+  m_scheduledNumbers[key].push_back(pending);
+  if (timingLogged()) { qDebug() << "Preview numeric queued:" << key << "pending=" << m_pendingNumbers.size(); }
+  // Busy until the model is idle and the value previews (mitcad#2118).
+  showWaitingMark();
+  m_host.whenIdle(this, [this, key, pending] {
+    endWaitingMark();
+    if (m_pendingNumbers.value(key) == pending) { m_pendingNumbers.remove(key); }
+    auto& scheduled = m_scheduledNumbers[key];
+    scheduled.erase(std::remove(scheduled.begin(), scheduled.end(), pending), scheduled.end());
+    if (m_done || m_cancelRequested || m_committing) { return; }
+    if (*pending) {
+      if (timingLogged()) { qDebug() << "Preview numeric drained:" << key; }
+      // Not newer than the values still waiting after it (a structural
+      // barrier between them): they stay.
+      const bool draining = m_drainingNumber;
+      m_drainingNumber = true;
+      (*pending)();
+      m_drainingNumber = draining;
+    } else if (timingLogged()) {
+      qDebug() << "Preview numeric superseded:" << key;
+    }
+    // A drag released while its last value waited: its field now has it
+    // and takes the keyboard (mitcad#3828).
+    handOffDragFocus();
+    schedulePreview(0);
+  });
+}
+
+// A value taken at once (the model idle) is newer than any value of the
+// same input still waiting for the model: those must not run after it and
+// put an older value back (mitcad#636: a drag's last move came between a
+// job's end and the drain of its pending move, which then set the value
+// before it again).
+void CommandSession::supersedePendingNumbers(const QString& key) {
+  if (m_drainingNumber) {
+    return;
+  }
+  m_pendingNumbers.remove(key);
+  const auto scheduled = m_scheduledNumbers.find(key);
+  if (scheduled == m_scheduledNumbers.end()) {
+    return;
+  }
+  for (const auto& pending : scheduled.value()) {
+    *pending = {};
+  }
+  m_scheduledNumbers.erase(scheduled);
+}
+
+void CommandSession::structuralInputAction(const QString& key, std::function<void()> action) {
+  const auto applied = [this, key] {
+    if (m_presenter) { m_presenter->inputActionApplied(key); }
+  };
+  inputAction([action = std::move(action), applied] {
+    action();
+    applied();
+  }, true, applied);
+}
+
+void CommandSession::presenterDetached() {
+  if (m_panel && m_presenter == static_cast<CommandPresenter*>(m_panel)) {
+    m_panel = nullptr;
+  }
+  m_presenter = nullptr;
+  m_previewTimer.stop();
+  m_lightRestTimer.stop();
+  ++m_generation;
+  if (!m_done && m_host.asynchronousPreviews()) {
+    // A frontend may disappear while its worker still owns the document.
+    // Keep the session alive until cancellation restores its checkpoint.
+    cancel();
+  }
+}
+
+bool CommandSession::asyncPresenterAvailable() {
+  if (m_done || m_finalizing) { return false; }
+  if (m_presenter) { return true; }
+  m_asyncPending = false;
+  m_cancelRequested = true;
+  m_commitRequested = false;
+  if (m_host.asynchronousCommands()) { finishAsyncCancel(); }
+  else { cancel(); }
+  return false;
+}
+
+// A commit requested while a job ran (Enter, OK or a click that confirms
+// while a preview computes, mitcad#1713: a double click's second click)
+// runs once the model is idle. It stays requested until it runs: inputs
+// that come meanwhile are not taken (inputAction), as they would not be
+// once the command had closed, and the job's end (the preview's own, a
+// refinement's, a pointer preview's) never drops it. Not by the generation:
+// the view's empty pick after a double click came between the preview's
+// end and this turn, and the item was never made.
+void CommandSession::resumePendingCommit() {
+  if (!m_commitRequested || m_done || m_cancelRequested) {
+    return;
+  }
+  if (m_asyncPending || m_host.modelBusy()) {
+    if (!m_commitWaitsForIdle) {
+      m_commitWaitsForIdle = true;
+      m_host.whenIdle(this, [this] {
+        m_commitWaitsForIdle = false;
+        resumePendingCommit();
+      });
+    }
+    return;
+  }
+  if (m_commitResumePosted) {
+    return;
+  }
+  m_commitResumePosted = true;
+  TestSync::singleShot(0, this, [this] {
+    m_commitResumePosted = false;
+    if (!m_commitRequested || m_done || m_cancelRequested) {
+      return;
+    }
+    if (m_asyncPending || m_host.modelBusy()) {
+      resumePendingCommit();
+      return;
+    }
+    m_commitRequested = false;
+    if (!commit()) {
+      m_okAgain = false; // a Shift + click on OK that waited and was refused (mitcad#2670)
+    }
+  });
+}
+
+void CommandSession::commandSequenceAsync(const QJsonArray& commands,
+                                          CommandHost::AsyncCompletion completion, int index,
+                                          std::function<bool()> aborted) {
+  if (aborted && aborted()) {
+    completion({{}, QString(), true});
+    return;
+  }
+  if (index >= commands.size()) {
+    completion({});
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this, commands, completion = std::move(completion), index, aborted] {
+      commandSequenceAsync(commands, completion, index, aborted);
+    });
+    return;
+  }
+  const bool started = m_host.modelCommandAsync(commands[index].toObject(), this,
+      [this, commands, completion, index, aborted](const CommandHost::AsyncResult& result) {
+        if (!result.succeeded()) {
+          completion(result);
+        } else if (aborted && aborted()) {
+          completion({{}, QString(), true});
+        } else if (index + 1 >= commands.size()) {
+          completion(result);
+        } else {
+          commandSequenceAsync(commands, completion, index + 1, aborted);
+        }
+      });
+  if (!started) {
+    completion({{}, tr("Could not start the model command."), false});
+  }
+}
+
+void CommandSession::undoToDepthAsync(int depth, CommandHost::AsyncCompletion completion, int guard) {
+  if (m_done || m_finalizing) {
+    completion({{}, QString(), true});
+    return;
+  }
+  if (m_host.modelBusy()) {
+    m_host.whenIdle(this, [this, depth, completion = std::move(completion), guard] {
+      undoToDepthAsync(depth, completion, guard);
+    });
+    return;
+  }
+  const int currentDepth = undoDepth();
+  if (currentDepth <= depth) {
+    completion({});
+    return;
+  }
+  if (guard < 0) {
+    // A batch can contain more than 64 selections. Allow one undo per
+    // accepted command, with room to retry a cancelled recovery job.
+    guard = currentDepth - depth + 8;
+  }
+  if (guard <= 0) {
+    completion({{}, tr("Could not restore the command's undo state."), false});
+    return;
+  }
+  commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("undo")}}},
+      [this, depth, completion, guard](const CommandHost::AsyncResult& result) {
+        if (!result.succeeded() && !result.cancelled) {
+          completion(result);
+        } else {
+          undoToDepthAsync(depth, completion, guard - 1);
+        }
+      });
+}
+
+void CommandSession::restoreCheckpointAsync(CommandHost::AsyncCompletion completion) {
+  if (!m_checkpoint.isString()) {
+    completion({});
+    return;
+  }
+  commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("restore_command")},
+                                              {QStringLiteral("token"), m_checkpoint}}},
+      [this, completion](const CommandHost::AsyncResult& result) {
+        if (result.cancelled) {
+          restoreCheckpointAsync(completion);
+          return;
+        }
+        if (result.succeeded()) {
+          m_markerMoved = false;
+          m_appliedDepth = -1;
+          m_shownKey.clear();
+          if (!m_visibility.isEmpty()) {
+            // The light bulbs as the user set them meanwhile (mitcad#295).
+            reapplyVisibilityAsync(0, [completion, result](const CommandHost::AsyncResult&) { completion(result); });
+            return;
+          }
+        }
+        completion(result);
+      });
+}
+
+void CommandSession::rollForwardAsync(CommandHost::AsyncCompletion completion) {
+  if (m_done || m_finalizing) {
+    completion({{}, QString(), true});
+    return;
+  }
+  if (!m_markerMoved) {
+    completion({});
+    return;
+  }
+  const QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+                           {QStringLiteral("position"), m_originalMarker},
+                           {QStringLiteral("temporary"), true}};
+  commandSequenceAsync(QJsonArray{command}, [this, completion](const CommandHost::AsyncResult& result) {
+    if (result.cancelled) {
+      // Restoring the editor's marker must finish before releasing its
+      // session, including a late cancellation of the restoration job.
+      rollForwardAsync(completion);
+      return;
+    }
+    m_markerMoved = !result.succeeded();
+    completion(result);
+  });
+}
+
+void CommandSession::showSketchPreviewAsync(const Built& built) {
+  if (m_appliedDepth >= 0) {
+    // Built while the last preview was applied: that one is taken back
+    // first and the preview built again against the sketch as it was
+    // before it (mitcad#3146), not undone only after this build.
+    m_presenter->setOkEnabled(false);
+    takeBackSketchPreview(true);
+    return;
+  }
+  const QByteArray key = compactJson(built.def);
+  const quint64 generation = m_generation;
+  m_asyncPending = true;
+  m_presenter->setOkEnabled(false);
+  const QJsonArray commands = built.def.contains(QStringLiteral("commands"))
+      ? built.def.value(QStringLiteral("commands")).toArray() : QJsonArray{built.def};
+  const int depth = undoDepth();
+  commandSequenceAsync(commands, [this, generation, key, depth](const CommandHost::AsyncResult& result) {
+    if (!asyncPresenterAvailable()) { return; }
+    m_appliedDepth = depth;
+    const auto show = [this, generation, key, result, depth](const CommandHost::AsyncResult& undone) {
+      if (!asyncPresenterAvailable()) { return; }
+      m_asyncPending = false;
+      if (!undone.succeeded()) {
+        const bool cancelling = m_cancelRequested;
+        m_appliedDepth = depth;
+        m_cancelRequested = false;
+        m_previewOk = false;
+        showPanelMessage(undone.error, NoticeLevel::Error);
+        if (cancelling) { emit cancelFinished(false); }
+        return;
+      }
+      if (m_cancelRequested) {
+        finishAsyncCancel();
+        return;
+      }
+      if (generation != m_generation) {
+        schedulePreview();
+        return;
+      }
+      m_shownKey = key;
+      m_previewCancelled = result.cancelled;
+      m_previewOk = result.succeeded() || result.cancelled;
+      m_failed = !m_previewOk;
+      m_host.refreshScene();
+      if (m_def.sketchPreviewShown) {
+        m_def.sketchPreviewShown(result.succeeded() ? result.answer : QJsonObject());
+      }
+      // A sketch command's warnings (mitcad#232): warnings, amber with
+      // their icon (mitcad#1040), not in red.
+      const QStringList warnings = result.succeeded() ? answerWarnings(result.answer) : QStringList();
+      // Its notes as information (mitcad#1234: what of an offset vanishes).
+      const QStringList notes = result.succeeded() ? answerNotes(result.answer) : QStringList();
+      const NoticeLevel level = result.cancelled ? NoticeLevel::Information
+                                : !m_previewOk   ? NoticeLevel::Error
+                                : !warnings.isEmpty() ? NoticeLevel::Warning
+                                : notes.isEmpty()     ? NoticeLevel::Hint
+                                                      : NoticeLevel::Information;
+      // A conflict in words, what blocks it painted; the log keeps the
+      // model's ids (mitcad#1566).
+      const QString problem = m_previewOk ? QString() : sketchProblem(result.error);
+      if (m_previewOk) {
+        setSketchConflict({});
+      }
+      showPanelMessage(result.cancelled ? tr("Preview canceled; change an input to preview again.")
+                                               : (m_previewOk ? (warnings + notes).join(QLatin1Char('\n'))
+                                                              : problem),
+                              level);
+      m_presenter->setOkEnabled(m_previewOk);
+      updateHighlights();
+      qDebug().noquote() << QStringLiteral("Preview %1: %2").arg(m_def.name,
+          result.cancelled ? QStringLiteral("cancelled")
+                           : (m_previewOk ? QStringLiteral("ok") + warningsLog(warnings) + notesLog(notes)
+                                          : QStringLiteral("failed: ") +
+                                                QString(result.error).replace(QLatin1Char('\n'), QLatin1Char(' '))));
+      resumePendingCommit();
+    };
+    if (!result.succeeded() || generation != m_generation || m_cancelRequested) {
+      m_appliedDepth = -1;
+      undoToDepthAsync(depth, show);
+    } else {
+      show({});
+    }
+  }, 0, [this, generation] { return m_cancelRequested || generation != m_generation; });
+}
+
+void CommandSession::recoverFailedCommit(const CommandHost::AsyncResult& result) {
+  m_okAgain = false; // the picks stay for a correction; the next OK says again (mitcad#2670)
+  if (!asyncPresenterAvailable()) { return; }
+  if (m_cancelRequested) {
+    m_committing = false;
+    finishAsyncCancel();
+    return;
+  }
+  const auto show = [this, result](const CommandHost::AsyncResult& recovered) {
+    if (!asyncPresenterAvailable()) { return; }
+    m_asyncPending = false;
+    m_committing = false;
+    if (m_cancelRequested) {
+      finishAsyncCancel();
+      return;
+    }
+    if (recovered.cancelled) {
+      recoverFailedCommit(result);
+      return;
+    }
+    if (!recovered.succeeded()) {
+      m_previewOk = false;
+      showPanelMessage(recovered.error, NoticeLevel::Error);
+      return;
+    }
+    m_host.refreshScene();
+    if (m_presenter) { m_presenter->refresh(m_state); }
+    // A sketch command's conflict in words, what blocks it painted
+    // (mitcad#1566).
+    showPanelMessage(result.cancelled ? tr("Computation canceled.") : sketchProblem(result.error),
+                            result.cancelled ? NoticeLevel::Information : NoticeLevel::Error);
+    m_presenter->setOkEnabled(true);
+    qDebug().noquote() << QStringLiteral("%1: OK %2").arg(m_def.name,
+        result.cancelled ? QStringLiteral("cancelled") : QStringLiteral("not done"));
+    schedulePreview();
+  };
+  if (!m_checkpoint.isString()) { show({}); return; }
+  m_asyncPending = true;
+  m_committing = true;
+  restoreCheckpointAsync([this, show](const CommandHost::AsyncResult& restored) {
+    if (!restored.succeeded() || m_cancelRequested || !isEditing() ||
+        m_originalMarker <= m_markerPosition) {
+      show(restored);
+      return;
+    }
+    commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+        {QStringLiteral("position"), m_markerPosition}, {QStringLiteral("temporary"), true}}},
+        [this, show](const CommandHost::AsyncResult& rolled) {
+          m_markerMoved = rolled.succeeded();
+          show(rolled);
+        });
+  });
+}
+
+bool CommandSession::commitAsync() {
+  if (m_done || m_cancelRequested || m_committing) {
+    return false;
+  }
+  if (m_asyncPending || m_host.modelBusy()) {
+    m_commitRequested = true;
+    resumePendingCommit();
+    return true;
+  }
+  // What only followed the pointer is dropped before OK, as commit() does
+  // (mitcad#1713: a route's node under the mouse).
+  if (m_def.confirming && m_def.confirming(m_state, m_host)) {
+    if (m_presenter) {
+      m_presenter->refresh(m_state);
+    }
+    m_shownKey.clear();
+  }
+  if (m_previewTimer.isActive() || m_shownKey.isEmpty()) {
+    m_commitRequested = true;
+    runPreview();
+    if (m_asyncPending || m_host.modelBusy()) {
+      resumePendingCommit(); // at the preview's end, whatever it ends with
+      return true;
+    }
+    m_commitRequested = false;
+  }
+  if (!m_def.inspect && !m_previewOk) {
+    qDebug().noquote() << QStringLiteral("%1: OK refused").arg(m_def.name);
+    return false;
+  }
+  // A component in a root with modelled bodies (mitcad#171).
+  bool doneByMove = false;
+  if (!m_def.inspect && !askBeforeComponent(m_def.build(m_state, m_host), doneByMove)) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  if (doneByMove) {
+    m_host.refreshScene();
+    qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  if (m_def.apply) {
+    return applyCommand(); // mitcad#375
+  }
+  if (m_def.accept) {
+    return acceptCommand();
+  }
+  m_committing = true;
+  m_presenter->setOkEnabled(false);
+  const auto failed = [this](const CommandHost::AsyncResult& result) {
+    recoverFailedCommit(result);
+  };
+  if (m_def.inspect) {
+    // An analysis kept not drawn (mitcad#2664) as one kept shown.
+    const bool keeps = m_def.keepsSection || m_def.keepsAnalysis;
+    if (!keeps || !m_def.build) {
+      if (!m_def.keepsSection) {
+        m_host.showSection(m_sectionBefore);
+      }
+      qDebug().noquote() << QStringLiteral("Closed %1").arg(m_def.name);
+      finish(true);
+      return true;
+    }
+    const Built built = m_def.build(m_state, m_host);
+    if (!built.error.isEmpty()) {
+      m_host.showSection(m_sectionBefore);
+      finish(true);
+      return true;
+    }
+    const QString name = m_analysis.value(QStringLiteral("name")).toString();
+    QJsonObject command = name.isEmpty()
+        ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add_analysis")},
+                      {QStringLiteral("def"), built.def}}
+        : QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_analysis")},
+                      {QStringLiteral("name"), name}, {QStringLiteral("def"), built.def}};
+    // Edited, it is shown; an analysis not drawn is never shown.
+    if (!name.isEmpty() && m_def.keepsSection) {
+      command.insert(QStringLiteral("visible"), true);
+    }
+    const int depth = undoDepth();
+    commandSequenceAsync(QJsonArray{command}, [this, failed, name, depth](const CommandHost::AsyncResult& result) {
+      if (result.succeeded() && m_cancelRequested) {
+        undoToDepthAsync(depth, [failed](const CommandHost::AsyncResult&) { failed({{}, QString(), true}); });
+        return;
+      }
+      if (!result.succeeded()) { failed(result); return; }
+      qDebug().noquote() << (name.isEmpty() ? QStringLiteral("Kept %1 as %2")
+          .arg(m_def.name, result.answer.value(QStringLiteral("name")).toString())
+          : QStringLiteral("Edited analysis %1").arg(name));
+      finish(true);
+    });
+    return true;
+  }
+  if (runsModelCommands()) {
+    const Built built = m_def.build(m_state, m_host);
+    const int depth = undoDepth();
+    const QString label = built.def.value(QStringLiteral("label")).toString(m_def.name);
+    commandSequenceAsync(built.def.value(QStringLiteral("commands")).toArray(),
+        [this, failed, depth, label](const CommandHost::AsyncResult& result) {
+          if (!result.succeeded() || m_cancelRequested) {
+            const CommandHost::AsyncResult stopped = m_cancelRequested && result.succeeded()
+                ? CommandHost::AsyncResult{{}, QString(), true} : result;
+            undoToDepthAsync(depth, [failed, stopped](const CommandHost::AsyncResult&) { failed(stopped); });
+            return;
+          }
+          const auto done = [this, failed, depth](const CommandHost::AsyncResult& merged) {
+            if (!merged.succeeded() || m_cancelRequested) {
+              const CommandHost::AsyncResult stopped = m_cancelRequested && merged.succeeded()
+                  ? CommandHost::AsyncResult{{}, QString(), true} : merged;
+              undoToDepthAsync(depth, [failed, stopped](const CommandHost::AsyncResult& undone) {
+                failed(undone.succeeded() ? stopped : undone);
+              });
+              return;
+            }
+            if (m_def.describe) { qDebug().noquote() << m_def.describe(m_state, m_host); }
+            qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+            m_host.refreshScene();
+            finish(true);
+          };
+          if (undoDepth() > depth + 1) {
+            commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                {QStringLiteral("depth"), depth}, {QStringLiteral("label"), label}}}, done);
+          } else {
+            done({});
+          }
+        }, 0, [this] { return m_cancelRequested; });
+    return true;
+  }
+  if (m_def.sketchCommand) {
+    if (m_appliedDepth < 0) {
+      m_committing = false;
+      m_commitRequested = true;
+      showSketchPreviewAsync(m_def.build(m_state, m_host));
+      return true;
+    }
+    const int depth = m_appliedDepth;
+    const auto done = [this, failed](const CommandHost::AsyncResult& result) {
+      if (!result.succeeded() || m_cancelRequested) {
+        failed(m_cancelRequested && result.succeeded()
+            ? CommandHost::AsyncResult{{}, QString(), true} : result);
+        return;
+      }
+      m_appliedDepth = -1;
+      if (m_def.describe) { qDebug().noquote() << m_def.describe(m_state, m_host); }
+      qDebug().noquote() << QStringLiteral("Added %1").arg(m_def.name);
+      finish(true);
+    };
+    if (undoDepth() > depth + 1) {
+      commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+          {QStringLiteral("depth"), depth},
+          {QStringLiteral("label"), sketchStepLabel()}}}, done);
+    } else {
+      done({});
+    }
+    return true;
+  }
+  const Built built = m_def.build(m_state, m_host);
+  const QString description = m_def.describe && m_def.describeBefore && !isEditing()
+      ? m_def.describe(m_state, m_host) : QString();
+  rollForwardAsync([this, failed, built, description](const CommandHost::AsyncResult& restored) {
+    if (!restored.succeeded() || m_cancelRequested) {
+      failed(m_cancelRequested && restored.succeeded()
+          ? CommandHost::AsyncResult{{}, QString(), true} : restored);
+      return;
+    }
+    const QJsonObject before = bodyVolumes();
+    const int depth = undoDepth();
+    const QJsonObject command = isEditing()
+        ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_feature")},
+                      {QStringLiteral("uid"), m_editUid}, {QStringLiteral("def"), built.def}}
+        : addFeatureCommand(built);
+    commandSequenceAsync(QJsonArray{command}, [this, failed, before, description, depth, built](const CommandHost::AsyncResult& result) {
+      if (result.succeeded() && m_cancelRequested) {
+        undoToDepthAsync(depth, [this, failed](const CommandHost::AsyncResult&) {
+          if (isEditing()) {
+            commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+                {QStringLiteral("position"), m_markerPosition}, {QStringLiteral("temporary"), true}}},
+                [this, failed](const CommandHost::AsyncResult& rolled) {
+                  m_markerMoved = rolled.succeeded();
+                  failed({{}, QString(), true});
+                });
+          } else {
+            failed({{}, QString(), true});
+          }
+        });
+        return;
+      }
+      if (!result.succeeded()) {
+        if (isEditing()) {
+          commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+              {QStringLiteral("position"), m_markerPosition}, {QStringLiteral("temporary"), true}}},
+              [this, failed, result](const CommandHost::AsyncResult& rolled) {
+                m_markerMoved = rolled.succeeded();
+                failed(result);
+              });
+        } else {
+          failed(result);
+        }
+        return;
+      }
+      if (m_def.describe && !isEditing()) {
+        qDebug().noquote() << (m_def.describeBefore ? description : m_def.describe(m_state, m_host));
+      }
+      qDebug().noquote() << (isEditing() ? QStringLiteral("Edited %1").arg(m_editUid)
+          : QStringLiteral("Added %1 as %2").arg(m_def.name, result.answer.value(QStringLiteral("uid")).toString()));
+      logCreatedParameters(result.answer);
+      logVolumes(before);
+      if (isEditing() || built.more.isEmpty()) {
+        finish(true);
+        return;
+      }
+      // The rest of a batch (mitcad#2670: an axis through each round
+      // face), one undo step with the first; a refusal or Cancel takes the
+      // whole batch back.
+      QString label = m_def.name;
+      try {
+        label = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+                    .value(QStringLiteral("undo"))
+                    .toString(m_def.name);
+      } catch (const std::exception&) {
+        // The command's name then.
+      }
+      QJsonArray further;
+      for (const QJsonObject& definition : built.more) {
+        further.append(addFeatureCommand(Built::of(definition)));
+      }
+      const qsizetype count = built.more.size() + 1;
+      commandSequenceAsync(further, [this, failed, depth, label, count, built](const CommandHost::AsyncResult& added) {
+        const auto takenBack = [this, failed, depth](const CommandHost::AsyncResult& why) {
+          const CommandHost::AsyncResult stopped =
+              m_cancelRequested && why.succeeded() ? CommandHost::AsyncResult{{}, QString(), true} : why;
+          undoToDepthAsync(depth, [failed, stopped](const CommandHost::AsyncResult& undone) {
+            failed(undone.succeeded() ? stopped : undone);
+          });
+        };
+        if (!added.succeeded() || m_cancelRequested) {
+          qDebug().noquote() << QStringLiteral("%1: the batch taken back").arg(m_def.name);
+          // The refusal named by the body it is about (mitcad#3829): each
+          // feature added before it is one undo step after the first's.
+          CommandHost::AsyncResult named = added;
+          named.error = namedFailure(built, undoDepth() - depth, added.error);
+          takenBack(named);
+          return;
+        }
+        const auto done = [this, takenBack, count](const CommandHost::AsyncResult& merged) {
+          if (!merged.succeeded() || m_cancelRequested) {
+            takenBack(merged);
+            return;
+          }
+          qDebug().noquote() << QStringLiteral("%1: %2 features added as one undo step").arg(m_def.name).arg(count);
+          m_host.refreshScene();
+          finish(true);
+        };
+        if (undoDepth() > depth + 1) {
+          commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+              {QStringLiteral("depth"), depth}, {QStringLiteral("label"), label}}}, done);
+        } else {
+          done({});
+        }
+      }, 0, [this] { return m_cancelRequested; });
+    });
+  });
+  return true;
+}
+
+void CommandSession::cancelAsync() {
+  m_okAgain = false;
+  if (m_done || m_cancelRequested || m_finalizing) {
+    return;
+  }
+  m_cancelRequested = true;
+  m_commitRequested = false;
+  ++m_generation;
+  m_previewTimer.stop();
+  if (m_presenter) { m_presenter->setOkEnabled(false); }
+  if (m_host.modelBusy()) {
+    m_host.cancelModelJob();
+    // Each active operation performs its own compensation before closing.
+    if (!m_asyncPending && !m_committing) {
+      m_host.whenIdle(this, [this] { finishAsyncCancel(); });
+    }
+    return;
+  }
+  finishAsyncCancel();
+}
+
+void CommandSession::finishAsyncCancel() {
+  if (m_done || m_host.modelBusy()) {
+    return;
+  }
+  if (m_checkpoint.isString()) {
+    if (m_applied > 0) {
+      // What a command that repeats applied stays (mitcad#375).
+      qDebug().noquote() << QStringLiteral("Closed %1 after %2").arg(m_def.name).arg(m_applied);
+      finish(true);
+      return;
+    }
+    qDebug().noquote() << QStringLiteral("Command %1 cancelled").arg(m_def.name);
+    finish(false);
+    return;
+  }
+  m_committing = false;
+  const int depth = m_appliedDepth;
+  m_appliedDepth = -1;
+  const auto restored = [this, depth](const CommandHost::AsyncResult& undone) {
+    if (!undone.succeeded()) {
+      // Keep ownership of an applied preview when recovery fails. The
+      // user can retry Cancel rather than closing with uncommitted changes.
+      m_appliedDepth = depth;
+      m_cancelRequested = false;
+      m_previewOk = false;
+      if (m_presenter) { showPanelMessage(undone.error, NoticeLevel::Error); }
+      emit cancelFinished(false);
+      return;
+    }
+    rollForwardAsync([this](const CommandHost::AsyncResult& result) {
+      if (!result.succeeded()) {
+        qDebug().noquote() << QStringLiteral("Command %1: the timeline stays rolled back").arg(m_def.name);
+      }
+      if (m_def.inspect) { m_host.showSection(m_sectionBefore); }
+      qDebug().noquote() << QStringLiteral("Command %1 cancelled").arg(m_def.name);
+      finish(m_applied > 0);
+    });
+  };
+  if (depth >= 0) {
+    undoToDepthAsync(depth, restored);
+  } else {
+    restored({});
+  }
+}
+
+bool CommandSession::commit() {
+  // A tutorial step holds OK (mitcad#3862): nothing is made, nothing waits
+  // to be made after a preview or a value still being taken; the panel
+  // stays as it is. A panel that only shows something closes as Cancel.
+  if (!m_done && !m_cancelRequested && !m_committing && !m_def.closeOnly && m_host.commitHeld(*this)) {
+    qDebug().noquote() << QStringLiteral("%1: OK held by the tutorial step").arg(m_def.name);
+    m_okAgain = false;
+    return false;
+  }
+  if (m_host.asynchronousCommands()) {
+    return commitAsync();
+  }
+  if (m_done) {
+    return false;
+  }
+  if (m_asyncPending || m_host.modelBusy()) {
+    m_commitRequested = true;
+    resumePendingCommit();
+    return true;
+  }
+  // Picks applied at once (mitcad#3836: Project): OK (Close) ends it, what
+  // was applied staying as its own undo steps.
+  if (m_def.appliesEachPick) {
+    qDebug().noquote() << QStringLiteral("Closed %1 after %2").arg(m_def.name).arg(m_applied);
+    finish(m_applied > 0);
+    return true;
+  }
+  // What only followed the pointer is dropped before OK (mitcad#1713: a
+  // route's node under the mouse); the preview is then of what OK adds.
+  if (m_def.confirming && m_def.confirming(m_state, m_host)) {
+    if (m_presenter) {
+      m_presenter->refresh(m_state);
+    }
+    m_shownKey.clear();
+  }
+  if (m_previewTimer.isActive() || m_shownKey.isEmpty()) {
+    runPreview();
+    if (m_asyncPending || m_host.modelBusy()) {
+      m_commitRequested = true;
+      resumePendingCommit();
+      return true;
+    }
+  }
+  if (m_def.apply) {
+    return applyCommand(); // mitcad#375
+  }
+  if (m_def.inspect) {
+    // An analysis kept not drawn too (mitcad#2664).
+    if ((m_def.keepsSection || m_def.keepsAnalysis) && m_def.build) {
+      if (!keepAnalysis()) {
+        return false;
+      }
+    } else if (!m_def.keepsSection) {
+      m_host.showSection(m_sectionBefore);
+    }
+    qDebug().noquote() << QStringLiteral("Closed %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  if (!m_previewOk) {
+    qDebug().noquote() << QStringLiteral("%1: OK refused").arg(m_def.name);
+    return false;
+  }
+  // A component in a root with modelled bodies (mitcad#171).
+  bool doneByMove = false;
+  if (!askBeforeComponent(m_def.build(m_state, m_host), doneByMove)) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  if (doneByMove) {
+    m_host.refreshScene();
+    qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  if (m_def.accept) {
+    return acceptCommand();
+  }
+  if (runsModelCommands()) {
+    const Built built = m_def.build(m_state, m_host);
+    const QString label = built.def.value(QStringLiteral("label")).toString(m_def.name);
+    if (!m_host.runCommands(built.def.value(QStringLiteral("commands")).toArray(), label)) {
+      // The model's refusal in words in the panel's own message area, as
+      // its own checks are; the panel stays open (mitcad#2285).
+      if (m_host.lastCancelled()) {
+        qDebug().noquote() << QStringLiteral("%1: OK cancelled").arg(m_def.name);
+      } else if (const QString refusal = m_host.lastError(); !refusal.isEmpty()) {
+        showPanelMessage(refusal, NoticeLevel::Error);
+        qDebug().noquote() << QStringLiteral("%1: OK refused by the model: %2")
+                                  .arg(m_def.name, QString(refusal).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+      }
+      return false;
+    }
+    // A model command that edits a feature (mitcad#1939: Flat Pack,
+    // Standard Box): the timeline rolled forward again, and its roll-back,
+    // the change and the roll-forward one undo step, as a feature's edit.
+    if (m_markerMoved && !m_editUid.isEmpty() && m_startDepth >= 0) {
+      rollForward();
+      if (undoDepth() > m_startDepth + 1) {
+        m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                           {QStringLiteral("depth"), m_startDepth},
+                           {QStringLiteral("label"), label}});
+      }
+    }
+    if (m_def.describe) {
+      qDebug().noquote() << m_def.describe(m_state, m_host);
+    }
+    qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  if (m_def.sketchCommand) {
+    if (m_appliedDepth < 0) {
+      // Its preview was cancelled, or shown as a preview only
+      // (previewAsNew): OK applies it now.
+      m_shownKey.clear();
+      showSketchPreview(m_def.build(m_state, m_host), true);
+      if (m_appliedDepth < 0) {
+        qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+        return false;
+      }
+    }
+    // The preview made it already: one undo step for all of it.
+    const int depth = m_appliedDepth;
+    m_appliedDepth = -1;
+    if (undoDepth() > depth + 1) {
+      m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                         {QStringLiteral("depth"), depth},
+                         {QStringLiteral("label"), sketchStepLabel()}});
+    }
+    if (m_def.describe) {
+      qDebug().noquote() << m_def.describe(m_state, m_host);
+    }
+    qDebug().noquote() << QStringLiteral("Added %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  const Built built = m_def.build(m_state, m_host);
+  const QString description =
+      m_def.describe && m_def.describeBefore && !isEditing() ? m_def.describe(m_state, m_host) : QString();
+  settleVisibility(); // the edit stays one undo step after them (mitcad#295)
+  if (!rollForward()) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  const QJsonObject before = bodyVolumes();
+  QJsonObject command = addFeatureCommand(built);
+  if (isEditing()) {
+    command = {{QStringLiteral("cmd"), QStringLiteral("edit_feature")},
+               {QStringLiteral("uid"), m_editUid},
+               {QStringLiteral("def"), built.def}};
+  }
+  const int addDepth = undoDepth();
+  QJsonObject result;
+  if (!m_host.runCommand(command, &result)) {
+    if (m_host.lastCancelled()) {
+      qDebug().noquote() << QStringLiteral("%1: OK cancelled").arg(m_def.name);
+    }
+    if (isEditing() && m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+                                          {QStringLiteral("position"), m_markerPosition}})) {
+      m_markerMoved = true;
+    }
+    return false;
+  }
+  if (m_def.describe && !isEditing()) {
+    qDebug().noquote() << (m_def.describeBefore ? description : m_def.describe(m_state, m_host));
+  }
+  qDebug().noquote() << (isEditing()
+                             ? QStringLiteral("Edited %1").arg(m_editUid)
+                             : QStringLiteral("Added %1 as %2")
+                                   .arg(m_def.name, result.value(QStringLiteral("uid")).toString()));
+  logCreatedParameters(result);
+  logVolumes(before);
+  // Its Suppress in the same undo step (mitcad#2293).
+  followSuppressInput(isEditing() ? m_editUid : result.value(QStringLiteral("uid")).toString(), addDepth);
+  // The rest of a batch (mitcad#2670: an axis through each round face),
+  // one undo step with the first; a refusal takes the whole batch back.
+  if (!isEditing() && !addFurther(built, addDepth)) {
+    m_okAgain = false;
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  finish(true);
+  return true;
+}
+
+bool CommandSession::addFurther(const Built& built, int depth) {
+  if (built.more.isEmpty()) {
+    return true;
+  }
+  // The undo step's name as the first feature's add gave it.
+  QString label;
+  try {
+    label = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+                .value(QStringLiteral("undo"))
+                .toString();
+  } catch (const std::exception&) {
+    label = m_def.name;
+  }
+  for (qsizetype index = 0; index < built.more.size(); ++index) {
+    const QJsonObject& definition = built.more.at(index);
+    QJsonObject result;
+    if (!m_host.runCommand(addFeatureCommand(Built::of(definition)), &result)) {
+      const bool cancelled = m_host.lastCancelled();
+      // Named by the body it is about (mitcad#3829).
+      const QString refusal = namedFailure(built, static_cast<int>(index) + 1, m_host.lastError());
+      // Nothing of the batch stays: the design as it was before OK.
+      for (int guard = undoDepth() - depth + 8; undoDepth() > depth && guard > 0; --guard) {
+        if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
+          break;
+        }
+      }
+      m_host.refreshScene();
+      if (cancelled) {
+        qDebug().noquote() << QStringLiteral("%1: OK cancelled; the batch taken back").arg(m_def.name);
+      } else {
+        if (!refusal.isEmpty()) {
+          showPanelMessage(refusal, NoticeLevel::Error);
+        }
+        qDebug().noquote() << QStringLiteral("%1: OK refused by the model, the batch taken back: %2")
+                                  .arg(m_def.name, QString(refusal).replace(QLatin1Char('\n'), QLatin1Char(' ')));
+      }
+      // The picks stay for a correction; the preview is shown again.
+      m_shownKey.clear();
+      schedulePreview(0);
+      return false;
+    }
+    if (m_def.describe && !m_def.describeBefore) {
+      qDebug().noquote() << m_def.describe(m_state, m_host);
+    }
+    qDebug().noquote() << QStringLiteral("Added %1 as %2")
+                              .arg(m_def.name, result.value(QStringLiteral("uid")).toString());
+  }
+  if (undoDepth() > depth + 1) {
+    m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                       {QStringLiteral("depth"), depth},
+                       {QStringLiteral("label"), label}});
+  }
+  qDebug().noquote() << QStringLiteral("%1: %2 features added as one undo step")
+                            .arg(m_def.name)
+                            .arg(built.more.size() + 1);
+  return true;
+}
+
+bool CommandSession::commitAgain() {
+  m_okAgain = !isEditing() && m_def.okAgain;
+  if (m_okAgain) {
+    qDebug().noquote() << QStringLiteral("%1: Shift+click on OK, the next one after it").arg(m_def.name);
+  }
+  const bool done = commit();
+  if (!done) {
+    m_okAgain = false;
+  }
+  return done;
+}
+
+void CommandSession::followSuppressInput(const QString& uid, int depth) {
+  if (m_def.suppressInput.isEmpty() || uid.isEmpty()) {
+    return;
+  }
+  const bool wanted = m_state.checked(m_def.suppressInput);
+  QString label;
+  try {
+    const bool now = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("feature")},
+                                         {QStringLiteral("uid"), uid}})
+                         .value(QStringLiteral("suppressed"))
+                         .toBool();
+    if (now == wanted) {
+      return;
+    }
+    label = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+                .value(QStringLiteral("undo"))
+                .toString();
+  } catch (const std::exception&) {
+    return; // the feature is there as added; its light stays as it was
+  }
+  if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("suppress_feature")},
+                          {QStringLiteral("uid"), uid},
+                          {QStringLiteral("suppressed"), wanted}})) {
+    return;
+  }
+  if (undoDepth() > depth + 1 && !label.isEmpty()) {
+    m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
+                       {QStringLiteral("depth"), depth},
+                       {QStringLiteral("label"), label}});
+  }
+  qDebug().noquote() << QStringLiteral("%1: %2 %3").arg(m_def.name, uid,
+                                                        wanted ? QStringLiteral("suppressed")
+                                                               : QStringLiteral("no longer suppressed"));
+}
+
+bool CommandSession::askBeforeComponent(const Built& built, bool& done) {
+  done = false;
+  m_addTo.clear();
+  if (isEditing() || m_def.sketchCommand || m_def.inspect || m_def.accept || !built.error.isEmpty()) {
+    return true;
+  }
+  ComponentRequest request;
+  bool makes = false;
+  if (runsModelCommands()) {
+    for (const QJsonValue& value : built.def.value(QStringLiteral("commands")).toArray()) {
+      const QJsonObject command = value.toObject();
+      const QString name = command.value(QStringLiteral("cmd")).toString();
+      if (name == QStringLiteral("create_component")) {
+        makes = true;
+        request.kind = ComponentRequest::Kind::NewComponent;
+      } else if (name == QStringLiteral("components_from_bodies")) {
+        makes = true;
+        request.kind = ComponentRequest::Kind::FromBodies;
+        request.bodies = command.value(QStringLiteral("bodies")).toArray();
+      } else if (name == QStringLiteral("clone_body")) {
+        // Clone Body (mitcad#3834) makes a component in the active one,
+        // where its body is: asked as New Component is, so that Continue
+        // as Is keeps the source's features where they are.
+        makes = true;
+        request.kind = ComponentRequest::Kind::NewComponent;
+      }
+    }
+  } else {
+    makes = built.def.value(QStringLiteral("operation")).toString() == QStringLiteral("new_component") ||
+            built.def.value(QStringLiteral("new_component")).toBool();
+    request.kind = ComponentRequest::Kind::Feature;
+  }
+  if (!makes) {
+    return true;
+  }
+  try {
+    request.parent = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("components")}})
+                         .value(QStringLiteral("active"))
+                         .toString();
+  } catch (const std::exception&) {
+    return true;
+  }
+  HybridModel model;
+  model.query = [this](const QJsonObject& query) { return m_host.queryObject(query); };
+  model.run = [this](const QJsonObject& command, QJsonObject* result) { return m_host.runCommand(command, result); };
+  const ComponentAnswer answer = askHybridAssembly(m_host.viewer().window(), model, request);
+  switch (answer.outcome) {
+  case ComponentAnswer::Outcome::Cancel:
+    return false;
+  case ComponentAnswer::Outcome::Done:
+    done = true;
+    return true;
+  case ComponentAnswer::Outcome::Proceed:
+    break;
+  }
+  if (!answer.moved.isEmpty() && request.kind == ComponentRequest::Kind::Feature) {
+    // What the feature uses went into the new component: it goes there too.
+    try {
+      const QJsonArray components =
+          m_host.queryObject({{QStringLiteral("query"), QStringLiteral("feature_references")},
+                              {QStringLiteral("def"), built.def}})
+              .value(QStringLiteral("components"))
+              .toArray();
+      if (components.contains(answer.moved)) {
+        m_addTo = answer.moved;
+        qDebug().noquote() << QStringLiteral("%1 goes into %2 with what it uses").arg(m_def.name, m_addTo);
+      }
+    } catch (const std::exception&) {
+      // Added where the user is, the model says what it misses.
+    }
+  }
+  m_host.refreshScene();
+  return true;
+}
+
+QJsonObject CommandSession::addFeatureCommand(const Built& built) const {
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("add_feature")}, {QStringLiteral("def"), built.def}};
+  if (!m_addTo.isEmpty()) {
+    command.insert(QStringLiteral("component"), m_addTo);
+  }
+  // The command's own options (mitcad#1632: Thread's fit_faces).
+  if (m_def.addOptions) {
+    m_def.addOptions(command, m_state);
+  }
+  return command;
+}
+
+bool CommandSession::acceptCommand() {
+  if (!m_def.accept(m_state, m_host)) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+  finish(true);
+  return true;
+}
+
+bool CommandSession::applyCommand() {
+  QString message;
+  bool error = false;
+  if (!previewReady(message, error)) {
+    showPanelMessage(message, error ? NoticeLevel::Error : NoticeLevel::Hint);
+    qDebug().noquote() << QStringLiteral("%1: OK refused: %2").arg(m_def.name, message);
+    return false;
+  }
+  if (m_failed) {
+    // The inspection showed what the model would refuse.
+    qDebug().noquote() << QStringLiteral("%1: OK refused").arg(m_def.name);
+    return false;
+  }
+  if (m_inspectionAsks) {
+    // The inspection still waits for an input (mitcad#2819).
+    qDebug().noquote() << QStringLiteral("%1: OK refused: it asks for an input").arg(m_def.name);
+    return false;
+  }
+  if (!m_def.apply(m_state, m_host)) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    if (m_presenter) {
+      m_presenter->refresh(m_state);
+    }
+    return false;
+  }
+  if (m_def.describe) {
+    qDebug().noquote() << m_def.describe(m_state, m_host);
+  }
+  if (!m_def.repeats) {
+    qDebug().noquote() << QStringLiteral("Done %1").arg(m_def.name);
+    finish(true);
+    return true;
+  }
+  // The next one, with the inputs as `apply` left them.
+  ++m_applied;
+  ++m_generation;
+  qDebug().noquote() << QStringLiteral("Applied %1 (%2)").arg(m_def.name).arg(m_applied);
+  m_shownKey.clear();
+  m_failed = false;
+  m_inspectionAsks = false;
+  m_host.viewer().setPreview(TopoDS_Shape());
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.def->type == InputDef::Type::Value && std::isnan(m_state.value(slot.key))) {
+      evaluate(slot.key);
+    }
+  }
+  activateFirstNeeded();
+  inputsChanged();
+  return true;
+}
+
+bool CommandSession::cycleChoice() {
+  if (m_done || m_presenter == nullptr || !m_presenter->actions().choiceChanged) {
+    return false;
+  }
+  for (const Slot& slot : slotsOf(true)) {
+    const InputDef& input = *slot.def;
+    // The active selection's next pick (InputDef::tabPicks, mitcad#857):
+    // shown in its colour, taken by Enter.
+    if (input.type == InputDef::Type::Selection && input.tabPicks && slot.key == m_active &&
+        m_presenter->inputEnabled(slot.key)) {
+      const Selection picks = input.tabPicks(scopeOf(slot));
+      if (picks.isEmpty()) {
+        continue;
+      }
+      if (m_host.modelBusy()) {
+        // As a pick from the view: once the job is done, not reading the
+        // document from the key's handling now (mitcad#1360).
+        inputAction([this] { cycleChoice(); });
+        return true;
+      }
+      const Selection& now = m_state.items(slot.key);
+      const qsizetype at = now.isEmpty() ? -1 : picks.indexOf(now.first());
+      const SelectionItem next = picks.at((at + 1) % picks.size());
+      m_state.setItems(slot.key, {next});
+      qDebug().noquote() << QStringLiteral("%1: Tab steps %2: %3").arg(m_def.name, input.label, next.logDescription());
+      selectionChanged(slot.key);
+      return true;
+    }
+    if (input.type != InputDef::Type::Choice || !m_presenter->inputEnabled(slot.key)) {
+      continue;
+    }
+    // A cycle that follows the other inputs (mitcad#3654), else the fixed one.
+    const QStringList cycle = input.tabCycleFor ? input.tabCycleFor(scopeOf(slot)) : input.tabCycle;
+    if (cycle.isEmpty()) {
+      continue;
+    }
+    const qsizetype at = cycle.indexOf(m_state.choice(slot.key));
+    const QString next = cycle.at((at + 1) % cycle.size());
+    qDebug().noquote() << QStringLiteral("%1: Tab steps %2").arg(m_def.name, input.label);
+    m_presenter->actions().choiceChanged(slot.key, next);
+    return true;
+  }
+  return false;
+}
+
+bool CommandSession::reverseByKey(int key, bool probe) {
+  if (m_done || m_presenter == nullptr || !m_presenter->actions().checkChanged) {
+    return false;
+  }
+  for (const Slot& slot : slotsOf(true)) {
+    const InputDef& input = *slot.def;
+    if (input.viewKey == 0 || input.viewKey != key ||
+        (input.type != InputDef::Type::Check && input.type != InputDef::Type::Flip) ||
+        !m_presenter->inputEnabled(slot.key)) {
+      continue;
+    }
+    if (!probe) {
+      qDebug().noquote() << QStringLiteral("%1: %2 reverses %3")
+                                .arg(m_def.name, QKeySequence(key).toString(QKeySequence::PortableText), input.label);
+      m_presenter->actions().checkChanged(slot.key, !m_state.checked(slot.key));
+    }
+    return true;
+  }
+  return false;
+}
+
+bool CommandSession::eventFilter(QObject* watched, QEvent* event) {
+  if (m_done || m_suspended) {
+    return QObject::eventFilter(watched, event);
+  }
+  if (m_valueBox && watched == m_valueBox) {
+    // A handle's value box (mitcad#656): Enter keeps what was typed, Esc
+    // puts the value back; neither reaches the window's OK or Cancel.
+    const auto* key = event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride
+                          ? static_cast<const QKeyEvent*>(event)
+                          : nullptr;
+    const bool closing = key != nullptr && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter ||
+                                            key->key() == Qt::Key_Escape);
+    // Tab and Shift+Tab: the next or the previous dimension's box.
+    const bool stepping = key != nullptr && (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab);
+    if ((closing || stepping) && event->type() == QEvent::ShortcutOverride) {
+      event->accept();
+      return true;
+    }
+    if ((closing || stepping) && key->key() != Qt::Key_Escape && valueBoxRefuses()) {
+      // Not a value (mitcad#1181): the box stays, in the error colour, and
+      // nothing changes; Esc puts the value back.
+      qDebug().noquote() << QStringLiteral("Value box %1 %2 refused: %3")
+                                .arg(m_def.name, m_valueBoxKey, m_valueBox->text());
+      return true;
+    }
+    if (closing) {
+      // The panel's field goes on with the keyboard (mitcad#3828).
+      closeValueBox(key->key() != Qt::Key_Escape, true);
+      return true;
+    }
+    if (stepping) {
+      stepValueBox(key->key() == Qt::Key_Backtab || key->modifiers().testFlag(Qt::ShiftModifier));
+      return true;
+    }
+    // Up and Down step a plain value as the panel's field does
+    // (mitcad#2327, ParameterField's rules): the box keeps the keys, so the
+    // view's arrow keys (mitcad#1211) and other shortcuts do not fire.
+    if (key != nullptr) {
+      QString how;
+      if (const double by = ParameterField::keyStep(key->key(), key->modifiers(), &how); by != 0.0) {
+        if (event->type() == QEvent::ShortcutOverride) {
+          event->accept();
+        } else {
+          stepBoxValue(by, how);
+        }
+        return true;
+      }
+    }
+    // The wheel over the box steps it while it has the keyboard, a notch a
+    // step; the view under it does not zoom meanwhile.
+    if (event->type() == QEvent::Wheel) {
+      auto* wheel = static_cast<QWheelEvent*>(event);
+      if (m_valueBox->hasFocus()) {
+        const QPoint turned = wheel->angleDelta();
+        // Shift with a mouse wheel comes sideways on some systems (macOS).
+        const std::optional<double> by = ParameterField::wheelStep(turned.y() != 0 ? turned.y() : turned.x(),
+                                                                   wheel->modifiers(), m_valueBoxWheel);
+        if (by && *by != 0.0) {
+          stepBoxValue(*by, QStringLiteral("wheel"));
+        }
+      }
+      wheel->accept();
+      return true;
+    }
+    if (event->type() == QEvent::FocusOut) {
+      // Kept open while its own parameter tools have the keyboard: the
+      // list, Add User Parameter… or Edit Formula (mitcad#3828), a menu,
+      // or another window; the box has it back when they close.
+      const auto reason = static_cast<const QFocusEvent*>(event)->reason();
+      QTimer::singleShot(0, this, [this, reason, box = QPointer<QLineEdit>(m_valueBox)] {
+        if (!box || box != m_valueBox || box->hasFocus()) {
+          return;
+        }
+        const ParameterField* tools = ParameterField::of(box);
+        if ((tools != nullptr && tools->isOpen()) || reason == Qt::PopupFocusReason ||
+            reason == Qt::ActiveWindowFocusReason || QApplication::activeModalWidget() != nullptr ||
+            QApplication::activePopupWidget() != nullptr) {
+          qDebug().noquote() << QStringLiteral("Value box %1 %2 kept open").arg(m_def.name, m_valueBoxKey);
+          return;
+        }
+        closeValueBox(true);
+      });
+    }
+    return QObject::eventFilter(watched, event);
+  }
+  QWidget* viewer = &m_host.viewer();
+  // The value box open (mitcad#3828): a press in the view outside it keeps
+  // what was typed and does nothing else, its release with it.
+  if (watched == viewer && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) &&
+      m_valueBox && static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) {
+    if (valueBoxViewPress(*static_cast<const QMouseEvent*>(event))) {
+      return true;
+    }
+  }
+  if (watched == viewer && event->type() == QEvent::MouseButtonRelease && m_valueBoxSwallowRelease &&
+      static_cast<const QMouseEvent*>(event)->button() == Qt::LeftButton) {
+    m_valueBoxSwallowRelease = false;
+    if (!m_valueBox) {
+      m_valueBoxViewFilter.remove();
+    }
+    return true;
+  }
+  if (event->type() == QEvent::MouseMove && m_cursorBox && watched == viewer) {
+    // The value box follows the cursor over the view (mitcad#375).
+    moveCursorBox(static_cast<const QMouseEvent*>(event)->position().toPoint());
+  }
+  if (auto* over = qobject_cast<QWidget*>(watched); over != nullptr && (over == viewer || viewer->isAncestorOf(over))) {
+    if (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress) {
+      m_pointerOverView = true;
+    } else if (event->type() == QEvent::Leave && over == viewer) {
+      m_pointerOverView = false;
+    }
+  }
+  if (m_def.undo && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
+    // The Undo key takes the session's last change back (mitcad#1713, as in
+    // sketch editing) anywhere in the window, unless a field is being typed
+    // in (its own undo).
+    const auto* key = static_cast<const QKeyEvent*>(event);
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const auto* field = qobject_cast<const QLineEdit*>(widget);
+    if (key->matches(QKeySequence::Undo) && widget != nullptr && widget->window() == viewer->window() &&
+        (field == nullptr || !field->isModified()) && !widget->inherits("QTextEdit") &&
+        !widget->inherits("QPlainTextEdit") &&
+        QApplication::activePopupWidget() == nullptr && QApplication::activeModalWidget() == nullptr) {
+      if (event->type() == QEvent::ShortcutOverride) {
+        event->accept(); // the window's Undo does not take it
+        return true;
+      }
+      undo();
+      return true;
+    }
+  }
+  if (m_def.backspace && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
+    // Backspace takes the command's last click back (mitcad#1713) while
+    // the pointer is over the view, unless a field is being typed in: a
+    // value field that only got the keyboard by itself is none.
+    const auto* key = static_cast<const QKeyEvent*>(event);
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const auto* field = qobject_cast<const QLineEdit*>(widget);
+    if (key->key() == Qt::Key_Backspace &&
+        (key->modifiers() & ~Qt::KeyboardModifiers(Qt::KeypadModifier)) == Qt::KeyboardModifiers() &&
+        widget != nullptr && widget->window() == viewer->window() && (viewer->underMouse() || m_pointerOverView) &&
+        (field == nullptr || !field->isModified()) && !widget->inherits("QTextEdit") &&
+        !widget->inherits("QPlainTextEdit") && QApplication::activePopupWidget() == nullptr &&
+        QApplication::activeModalWidget() == nullptr) {
+      if (event->type() == QEvent::ShortcutOverride) {
+        event->accept(); // no shortcut takes it (Delete's Backspace on macOS)
+        return true;
+      }
+      if (backspace()) {
+        return true;
+      }
+    }
+  }
+  if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) {
+    // A check's own key (InputDef::viewKey, mitcad#3654: Connector's F
+    // flips it) while the pointer is over the view, unless a field is
+    // being typed in, before the window's shortcut of that key.
+    const auto* key = static_cast<const QKeyEvent*>(event);
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const auto* field = qobject_cast<const QLineEdit*>(widget);
+    if ((key->modifiers() & ~Qt::KeyboardModifiers(Qt::KeypadModifier)) == Qt::KeyboardModifiers() &&
+        !key->isAutoRepeat() && widget != nullptr && widget->window() == viewer->window() &&
+        (viewer->underMouse() || m_pointerOverView) && (field == nullptr || !field->isModified()) &&
+        !widget->inherits("QTextEdit") && !widget->inherits("QPlainTextEdit") &&
+        QApplication::activePopupWidget() == nullptr && QApplication::activeModalWidget() == nullptr &&
+        reverseByKey(key->key(), event->type() == QEvent::ShortcutOverride)) {
+      if (event->type() == QEvent::ShortcutOverride) {
+        event->accept(); // the window's shortcut of the key does not take it
+      }
+      return true;
+    }
+  }
+  if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) {
+    // Delete is OK while the input taking the picks says so (mitcad#3366:
+    // Remove Region's picked triangles), unless a field is being typed in;
+    // otherwise it goes on as before (InputDef::deleteApplies).
+    const auto* key = static_cast<const QKeyEvent*>(event);
+    if (key->key() == Qt::Key_Delete &&
+        (key->modifiers() & ~Qt::KeyboardModifiers(Qt::KeypadModifier)) == Qt::KeyboardModifiers()) {
+      auto* widget = qobject_cast<QWidget*>(watched);
+      const auto* field = qobject_cast<const QLineEdit*>(widget);
+      const InputDef* input = m_done ? nullptr : activeInput();
+      if (input != nullptr && input->deleteApplies && input->deleteApplies(m_state) && widget != nullptr &&
+          widget->window() == viewer->window() && field == nullptr && !widget->inherits("QTextEdit") &&
+          !widget->inherits("QPlainTextEdit") && !widget->inherits("QAbstractSpinBox") &&
+          QApplication::activePopupWidget() == nullptr && QApplication::activeModalWidget() == nullptr) {
+        if (event->type() == QEvent::ShortcutOverride) {
+          event->accept(); // no shortcut takes it
+          return true;
+        }
+        qDebug().noquote() << QStringLiteral("%1 %2: Delete applies").arg(m_def.name, input->label);
+        commit();
+        return true;
+      }
+    }
+  }
+  if (event->type() == QEvent::KeyPress) {
+    const auto* key = static_cast<const QKeyEvent*>(event);
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const Qt::KeyboardModifiers modifiers = key->modifiers() & ~Qt::KeyboardModifiers(Qt::KeypadModifier);
+    if (key->key() == Qt::Key_Tab && modifiers == Qt::KeyboardModifiers() &&
+        widget != nullptr && widget->window() == viewer->window() &&
+        QApplication::activePopupWidget() == nullptr && QApplication::activeModalWidget() == nullptr &&
+        cycleChoice()) {
+      return true;
+    }
+    // A number typed while the view has the keyboard goes into the box at
+    // the cursor, as a sketch tool's value boxes take it.
+    const QString typed = key->text();
+    if (m_cursorBox && m_cursorBox->isVisible() && watched == viewer && typed.size() == 1 &&
+        (typed.at(0).isDigit() || typed == QStringLiteral(".") || typed == QStringLiteral(",") ||
+         typed == QStringLiteral("-")) &&
+        m_presenter != nullptr && m_presenter->actions().textEdited) {
+      m_cursorBox->setFocus();
+      m_cursorBox->setText(typed);
+      m_presenter->actions().textEdited(m_cursorKey, typed);
+      return true;
+    }
+  }
+  return QObject::eventFilter(watched, event);
+}
+
+void CommandSession::createCursorBox() {
+  if (m_host.asynchronousCommands()) {
+    return; // the AppKit frontend: its own controls only
+  }
+  for (const Slot& slot : slotsOf(false)) {
+    if (slot.def->type == InputDef::Type::Value && slot.def->cursorBox) {
+      m_cursorKey = slot.key;
+      break;
+    }
+  }
+  if (m_cursorKey.isEmpty()) {
+    return;
+  }
+  auto* box = new QLineEdit(&m_host.viewer());
+  box->setObjectName(QStringLiteral("cursorValueBox"));
+  box->setFixedWidth(120);
+  // It takes no mouse input: it follows the cursor only while the view gets
+  // the moves, so a move that lands on it (a jump down and to the right)
+  // went to the box instead, which then stayed, and a click there picked
+  // nothing in the view (mitcad#740). The keyboard reaches it as before:
+  // typing over the view focuses it (eventFilter).
+  box->setAttribute(Qt::WA_TransparentForMouseEvents);
+  box->hide();
+  connect(box, &QLineEdit::textEdited, this, [this](const QString& text) {
+    if (!m_done && m_presenter != nullptr && m_presenter->actions().textEdited) {
+      m_presenter->actions().textEdited(m_cursorKey, text);
+    }
+  });
+  m_cursorBox = box;
+  setCursorKey(m_cursorKey);
+}
+
+void CommandSession::setCursorKey(const QString& key) {
+  m_cursorKey = key;
+  if (!m_cursorBox) {
+    return;
+  }
+  if (const auto slot = slotOf(key)) {
+    m_cursorBox->setToolTip(tr("%1: type a value; Enter confirms, Esc closes").arg(slot->def->label));
+  }
+  if (!m_cursorBox->hasFocus()) {
+    m_cursorBox->setText(m_state.text(key));
+  }
+  qDebug().noquote() << QStringLiteral("Cursor box %1 shows %2").arg(m_def.name, key);
+}
+
+void CommandSession::moveCursorBox(const QPoint& at) {
+  if (!m_cursorBox) {
+    return;
+  }
+  const QWidget* viewer = &m_host.viewer();
+  const QSize size = m_cursorBox->sizeHint().expandedTo(QSize(m_cursorBox->width(), 0));
+  const int x = std::clamp(at.x() + 18, 0, std::max(0, viewer->width() - size.width()));
+  const int y = std::clamp(at.y() + 18, 0, std::max(0, viewer->height() - size.height()));
+  m_cursorBox->move(x, y);
+  m_cursorBox->setProperty("placed", true);
+  updateCursorBox();
+}
+
+void CommandSession::updateCursorBox() {
+  if (!m_cursorBox || m_done) {
+    return;
+  }
+  // A hidden input's box goes to the first shown one that has a box.
+  if (const auto now = slotOf(m_cursorKey); !now || !isShown(*now)) {
+    for (const Slot& other : slotsOf(false)) {
+      if (other.def->type == InputDef::Type::Value && other.def->cursorBox && other.key != m_cursorKey &&
+          isShown(other)) {
+        setCursorKey(other.key);
+        break;
+      }
+    }
+  }
+  const auto slot = slotOf(m_cursorKey);
+  const bool shown = slot && isShown(*slot) && m_cursorBox->property("placed").toBool();
+  QString text = m_state.text(m_cursorKey);
+  const QString reported =
+      m_shownReport.value(QStringLiteral("cursor")).toObject().value(m_cursorKey).toString();
+  if (!reported.isEmpty()) {
+    text = reported;
+  }
+  if (!m_cursorBox->hasFocus() && m_cursorBox->text() != text) {
+    m_cursorBox->setText(text);
+  }
+  if (m_cursorBox->isVisible() != shown) {
+    m_cursorBox->setVisible(shown);
+    if (shown) {
+      m_cursorBox->raise();
+    }
+  }
+  const QString logged = shown ? m_cursorBox->text() : QString();
+  if (shown && logged != m_loggedCursorBox) {
+    const QPoint at = m_cursorBox->mapTo(m_cursorBox->window(), m_cursorBox->rect().center());
+    qDebug().noquote() << QStringLiteral("Cursor box %1 %2: %3 at %4,%5")
+                              .arg(m_def.name, m_cursorKey, logged)
+                              .arg(at.x())
+                              .arg(at.y());
+  }
+  m_loggedCursorBox = logged;
+}
+
+bool CommandSession::keepAnalysis() {
+  const Built built = m_def.build(m_state, m_host);
+  if (!built.error.isEmpty()) {
+    // Nothing to keep (no plane picked): OK closes the panel all the same.
+    m_host.showSection(m_sectionBefore);
+    return true;
+  }
+  const QString name = m_analysis.value(QStringLiteral("name")).toString();
+  QJsonObject command =
+      name.isEmpty() ? QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add_analysis")},
+                                   {QStringLiteral("def"), built.def}}
+                     : QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_analysis")},
+                                   {QStringLiteral("name"), name},
+                                   {QStringLiteral("def"), built.def}};
+  // Edited, it is shown; an analysis not drawn (Interference, mitcad#2664)
+  // is never shown.
+  if (!name.isEmpty() && m_def.keepsSection) {
+    command.insert(QStringLiteral("visible"), true);
+  }
+  QJsonObject result;
+  if (!m_host.runCommand(command, &result)) {
+    qDebug().noquote() << QStringLiteral("%1: OK not done").arg(m_def.name);
+    return false;
+  }
+  qDebug().noquote() << (name.isEmpty() ? QStringLiteral("Kept %1 as %2")
+                                              .arg(m_def.name, result.value(QStringLiteral("name")).toString())
+                                        : QStringLiteral("Edited analysis %1").arg(name));
+  return true;
+}
+
+void CommandSession::cancel() {
+  m_okAgain = false; // Cancel never opens the command again (mitcad#2670)
+  if (m_host.asynchronousCommands()) {
+    cancelAsync();
+    return;
+  }
+  if (m_done) {
+    return;
+  }
+  if (m_host.modelBusy()) {
+    if (!m_cancelRequested) {
+      m_cancelRequested = true;
+      m_commitRequested = false;
+      ++m_generation;
+      ++m_structureGeneration;
+      m_pendingNumbers.clear();
+      m_previewTimer.stop();
+      m_host.cancelModelJob();
+      m_host.whenIdle(this, [this] { cancel(); });
+    }
+    return;
+  }
+  m_cancelRequested = true;
+  settleVisibility(); // they stay as the user set them (mitcad#295)
+  takeBackInserted();
+  if (!rollForward()) {
+    // Its computation was cancelled (or failed): the panel closes all the
+    // same, and the roll-back is the last undo step.
+    qDebug().noquote() << QStringLiteral("Command %1: the timeline stays rolled back").arg(m_def.name);
+  }
+  takeBackSketchPreview();
+  if (m_def.inspect) {
+    m_host.showSection(m_sectionBefore);
+  }
+  if (m_applied > 0) {
+    // Close of a command that repeats (mitcad#375): what it applied stays.
+    qDebug().noquote() << QStringLiteral("Closed %1 after %2").arg(m_def.name).arg(m_applied);
+    finish(true);
+    return;
+  }
+  qDebug().noquote() << QStringLiteral("Command %1 cancelled").arg(m_def.name);
+  finish(false);
+}
+
+void CommandSession::discard() {
+  if (m_host.modelBusy()) {
+    m_host.cancelModelJob();
+    m_host.whenIdle(this, [this] { discard(); });
+    return;
+  }
+  if (m_done) {
+    return;
+  }
+  // resetCommandState discards the whole old document immediately after
+  // this call; its checkpoint must not launch a job on that dying owner.
+  m_checkpoint = QJsonValue();
+  m_markerMoved = false;
+  m_appliedDepth = -1;
+  qDebug().noquote() << QStringLiteral("Command %1 cancelled").arg(m_def.name);
+  finish(false);
+}
+
+bool CommandSession::focusValue(const QString& key) { return m_presenter != nullptr && m_presenter->focusValue(key); }
+
+bool CommandSession::focusFirstValueOnOpen() {
+  if (m_presenter == nullptr) {
+    return false;
+  }
+  // The field may take the keyboard only once the panel is shown, after
+  // this returns: its first focus counts as the session's too.
+  m_openFocusPending = true;
+  m_autoFocusing = true;
+  const bool focused = m_presenter->focusFirstValue();
+  m_autoFocusing = false;
+  if (!focused) {
+    m_openFocusPending = false;
+  }
+  return focused;
+}
+
+bool CommandSession::choose(const QString& key, const QString& value) {
+  if (m_done || m_presenter == nullptr) {
+    return false;
+  }
+  const auto slot = slotOf(key);
+  if (slot && slot->def->type == InputDef::Type::Text && m_presenter->actions().textEdited) {
+    // A text written by a window beside the panel (mitcad#519: BUILD's
+    // Openings window), as if typed; the panel shows it at its refresh.
+    m_presenter->actions().textEdited(key, value);
+    return true;
+  }
+  if (!m_presenter->actions().choiceChanged || !slot || slot->def->type != InputDef::Type::Choice) {
+    return false;
+  }
+  // As the panel's drop-down does: queued while the model computes.
+  m_presenter->actions().choiceChanged(key, value);
+  return true;
+}
+
+// Takes an edit's roll-back away: with undo while it is the last step, so
+// that the edit stays one undo step, else by moving the marker back.
+bool CommandSession::rollForward() {
+  if (!m_markerMoved) {
+    return true;
+  }
+  QString last;
+  try {
+    last = m_host.queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+               .value(QStringLiteral("undo"))
+               .toString();
+  } catch (const std::exception&) {
+    // Moves the marker back below.
+  }
+  const bool done = last == QStringLiteral("Move Timeline Marker")
+                        ? m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})
+                        : m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("set_marker")},
+                                             {QStringLiteral("position"), m_originalMarker}});
+  m_markerMoved = !done;
+  return done;
+}
+
+void CommandSession::finish(bool committed) {
+  if (m_done) { return; }
+  // A Shift + click on OK that added its feature: the host opens the
+  // command again (mitcad#2670). Not after Cancel, an edit or a discard.
+  m_startsAgain = committed && m_okAgain && !isEditing() && m_def.okAgain && !m_cancelRequested;
+  m_okAgain = false;
+  // A refused sketch command's blocking items no longer painted
+  // (mitcad#1566).
+  setSketchConflict({});
+  // Before the checkpoint is restored or released: nothing provisional
+  // stays drawn over what the command leaves (mitcad#636).
+  hideDragProxy(committed ? QStringLiteral("the command was committed") : QStringLiteral("the command was cancelled"),
+                true);
+  m_proxyBasis.reset();
+  // An application panel's own preview (mitcad#1097): what OK added is
+  // drawn now in its place, or Cancel left nothing.
+  if (m_def.acceptPreview) {
+    m_def.acceptPreview(QJsonObject());
+  }
+  if (m_host.asynchronousCommands() && m_checkpoint.isString()) {
+    if (m_finalizing) { return; }
+    m_finalizing = true;
+    m_asyncPending = true;
+    m_committing = true;
+    const auto release = [this, committed](const CommandHost::AsyncResult& restored) {
+      if (!restored.succeeded()) {
+        const bool cancelling = m_cancelRequested;
+        m_finalizing = false;
+        m_asyncPending = false;
+        m_committing = false;
+        m_cancelRequested = false;
+        if (m_presenter) { showPanelMessage(restored.error, NoticeLevel::Error); }
+        else { m_host.showHint(restored.error); }
+        if (cancelling) { emit cancelFinished(false); }
+        return;
+      }
+      commandSequenceAsync(QJsonArray{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("discard_command")},
+                                                  {QStringLiteral("token"), m_checkpoint}}},
+          [this, committed](const CommandHost::AsyncResult& result) {
+            if (!result.succeeded()) {
+              const bool cancelling = m_cancelRequested;
+              m_finalizing = false;
+              m_asyncPending = false;
+              m_committing = false;
+              m_cancelRequested = false;
+              if (m_presenter) { showPanelMessage(result.error, NoticeLevel::Error); }
+              else { m_host.showHint(result.error); }
+              if (cancelling) { emit cancelFinished(false); }
+              return;
+            }
+            m_checkpoint = QJsonValue();
+            m_finalizing = false;
+            m_asyncPending = false;
+            m_committing = false;
+            if (!committed && m_def.inspect) { m_host.showSection(m_sectionBefore); }
+            finish(committed);
+          });
+    };
+    // An application panel has no model preview. Its companion editors
+    // and choices commit independent undo steps while it is open (3D
+    // Print's profiles); cancelling that panel must keep those changes,
+    // as the synchronous path does, while releasing its checkpoint.
+    if (committed || m_def.accept) { release({}); }
+    else { restoreCheckpointAsync(release); }
+    return;
+  }
+  m_done = true;
+  // A new feature's OK keeps the values and choices of its inputs marked
+  // to remember (mitcad#1028, mitcad#1868): the first row's of a list,
+  // those shown; an edit or Cancel keeps nothing.
+  if (committed && !isEditing() && m_analysis.isEmpty() && panelValuesRemembered()) {
+    QVector<QPair<QString, QString>> kept;
+    QVector<QPair<QString, RememberedLength>> lengths;
+    const QString designUnit = m_host.lengthUnit();
+    for (const Slot& slot : slotsOf(false)) {
+      const InputDef& input = *slot.def;
+      const bool value = input.type == InputDef::Type::Value;
+      const bool check = input.type == InputDef::Type::Check;
+      if (!input.remembered || (!value && !check && input.type != InputDef::Type::Choice) || !isShown(slot) ||
+          std::any_of(kept.cbegin(), kept.cend(),
+                      [&input](const QPair<QString, QString>& field) { return field.first == input.id; })) {
+        continue;
+      }
+      kept.append(qMakePair(input.id, value   ? rememberedText(m_state.text(slot.key), m_state.expression(slot.key))
+                                      : check ? rememberedCheckText(m_state.checked(slot.key))
+                                              : m_state.choice(slot.key)));
+      // A length with the design's unit and its size (mitcad#3032): a
+      // design of another unit starts at the same length.
+      if (value && input.valueKind == ValueKind::Length && !kept.last().second.trimmed().isEmpty()) {
+        RememberedLength length;
+        length.unit = designUnit;
+        length.millimetres = m_state.value(slot.key);
+        lengths.append(qMakePair(input.id, length));
+      }
+    }
+    rememberPanelValues(m_def.id, kept, committed, isEditing());
+    rememberPanelLengths(m_def.id, lengths, committed, isEditing());
+  }
+  // And the whole panel's settings with the size it was made for
+  // (mitcad#1298): Thread's, for the next thread of that size.
+  if (committed && m_def.settingsKey && m_settingsKey && !isEditing() && m_analysis.isEmpty() &&
+      panelValuesRemembered()) {
+    PanelSettings settings = panelSettings(true);
+    settings.key = *m_settingsKey;
+    keepPanelSettings(m_def.id, settings, committed, isEditing());
+    qDebug().noquote() << QStringLiteral("Panel %1: settings kept with %2").arg(m_def.name, settings.key.text());
+  }
+  // And for Repeat (mitcad#1686), in this window only: a new feature's
+  // panel as its OK left it, the values as they are kept (without a
+  // parameter's name). An operation the model still chose itself is left
+  // for the model to choose again.
+  if (committed && !isEditing() && m_analysis.isEmpty()) {
+    PanelSettings settings = panelSettings(true);
+    if (m_autoOperation.active()) {
+      settings.choices.remove(QStringLiteral("operation"));
+    }
+    // And what was set by hand (mitcad#1845, CommandDef::repeatState).
+    for (const QString& key : m_def.repeatState) {
+      settings.stateObjects.insert(key, m_state.object(key));
+      settings.stateChecks.insert(key, m_state.checked(key));
+      settings.stateTexts.insert(key, m_state.text(key));
+    }
+    m_committedSettings = settings;
+  }
+  m_pendingNumbers.clear();
+  m_previewTimer.stop();
+  if (auto* application = QCoreApplication::instance()) {
+    application->removeEventFilter(this); // a Tab cycle's (mitcad#375)
+  }
+  endPreviewHold(); // Ctrl's (mitcad#1421)
+  if (m_cursorBox) {
+    m_cursorBox->hide();
+    m_cursorBox->deleteLater();
+  }
+  closeValueBox(true);
+  m_host.clearModelPreview();
+  if (m_manipulators) {
+    m_manipulators->hide();
+    m_manipulators->deleteLater();
+  }
+  OcctViewer& viewer = m_host.viewer();
+  viewer.setPreview(TopoDS_Shape());
+  logPreviewCurve(QStringLiteral("none")); // an Intersection Curve's (mitcad#1496)
+  viewer.setPlanesBehind(false);
+  viewer.setPlanesByDepth(false);
+  viewer.setSketchesBehind(false);
+  viewer.setCurvesBehindProfiles(false);
+  viewer.setOpeningEdges(false);
+  viewer.setProfilesFirst(false);
+  viewer.setPointPickCue(QString()); // mitcad#3544
+  viewer.setHandleBoxes({}); // the handles' value boxes went with them
+  viewer.setHandleAreas(nullptr, {}); // and the handles (mitcad#1105)
+  viewer.setHighlights({});
+  viewer.setGhosts({});
+  viewer.setHoverChain(TopoDS_Shape());
+  // A click its preview's job held was this command's (mitcad#3827).
+  viewer.setKeepsBusyClicks(false);
+  m_host.setConstructionHidden(false);
+  m_host.inputActivated(SelectFilter());
+  if (m_def.ended) {
+    m_def.ended(committed); // what the command opened beside its panel (mitcad#418)
+  }
+  if (m_cancelRequested) { emit cancelFinished(true); }
+  emit finished(committed);
+}
+
+void CommandSession::refreshInputs() {
+  if (m_done || m_presenter == nullptr) {
+    return;
+  }
+  if (m_def.modelChanged) {
+    m_def.modelChanged(m_state, m_host);
+  }
+  m_presenter->refresh(m_state);
+}
+
+void CommandSession::showInputsAgain() {
+  if (m_done || m_presenter == nullptr) {
+    return;
+  }
+  m_presenter->refresh(m_state);
+  updateHighlights(); // waits for an idle model by itself
+}
+
+void CommandSession::previewAgain() {
+  if (m_done || m_presenter == nullptr) {
+    return;
+  }
+  schedulePreview(0);
+}
+
+// What a panel's button added before the feature goes with Cancel
+// (mitcad#1648: Flange's profile sketch and its edits): undone back to the
+// depth before it, the edit's roll-back then where it was.
+void CommandSession::takeBackInserted() {
+  if (m_insertedDepth < 0) {
+    return;
+  }
+  for (int guard = undoDepth() - m_insertedDepth + 8; undoDepth() > m_insertedDepth && guard > 0; --guard) {
+    if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
+      break;
+    }
+  }
+  if (m_markerMoved) {
+    m_markerPosition -= m_insertedCount;
+    m_originalMarker -= m_insertedCount;
+  }
+  qDebug().noquote() << QStringLiteral("%1: %2 feature(s) added before it taken back").arg(m_def.name).arg(m_insertedCount);
+  m_insertedDepth = -1;
+  m_insertedCount = 0;
+}
+
+void CommandSession::featuresInserted(int count, int depth) {
+  if (count == 0) {
+    return;
+  }
+  if (m_insertedDepth < 0 && count > 0) {
+    m_insertedDepth = depth;
+  }
+  m_insertedCount += count;
+  if (m_markerMoved) {
+    // The edited feature and the marker before it moved on by them (back,
+    // for a negative count: an undo in the sketch took them back).
+    m_markerPosition += count;
+    m_originalMarker += count;
+  }
+  if (m_insertedCount <= 0) {
+    m_insertedDepth = -1;
+    m_insertedCount = 0;
+  }
+  qDebug().noquote() << QStringLiteral("%1: %2 feature(s) added before it").arg(m_def.name).arg(count);
+}
+
+void CommandSession::suspend(const QString& why) {
+  if (m_done || m_suspended) {
+    return;
+  }
+  m_suspended = true;
+  m_previewAfterPlayback = false;
+  m_previewTimer.stop();
+  m_refineTimer.stop();
+  ++m_generation;
+  clearPreview();
+  // Nothing is shown now: resume() shows the preview again, from the cache
+  // when the inputs are as they were (mitcad#1790), not "already shown".
+  m_shownKey.clear();
+  qDebug().noquote() << QStringLiteral("%1 set aside %2").arg(m_def.name, why);
+  // Its handles go with the preview: neither drawn nor taking the mouse
+  // (mitcad#1844: Joint's Offset arrow and Angle ring during Animate).
+  if (m_manipulators) {
+    m_manipulators->setHandlesShown(false);
+    qDebug().noquote() << QStringLiteral("%1 handles hidden while set aside").arg(m_def.name);
+  }
+}
+
+void CommandSession::resume(bool viewTaken) {
+  if (m_done || !m_suspended) {
+    return;
+  }
+  m_suspended = false;
+  qDebug().noquote() << QStringLiteral("%1 resumed").arg(m_def.name);
+  // The handles again, unless Ctrl still holds the preview hidden.
+  if (m_manipulators && !m_previewHidden) {
+    m_manipulators->setHandlesShown(true);
+  }
+  refreshInputs();
+  if (viewTaken) {
+    // The pick filter, the ghosts and the hint of the active input, which
+    // the other panel's end reset (mitcad#2769).
+    activate(m_active);
+  }
+  updateHighlights();
+  schedulePreview(0);
+}
+
+void CommandSession::resumeAfterPlayback() {
+  if (m_done || !m_suspended) {
+    return;
+  }
+  m_previewAfterPlayback = true;
+  resume();
+}
+
+bool CommandSession::ask(const QString& key, const QString& message) {
+  if (m_done || m_presenter == nullptr) {
+    return false;
+  }
+  const auto slot = slotOf(key);
+  if (!slot || slot->def->type != InputDef::Type::Selection || !isShown(*slot)) {
+    return false;
+  }
+  // Asked anew: nothing picked for it yet.
+  m_state.setItems(key, {});
+  listItems();
+  m_presenter->refresh(m_state);
+  activate(key);
+  // Nothing goes on until the pick: OK waits for it (mitcad#857 review),
+  // and Enter meanwhile says what is missing.
+  m_shownKey.clear();
+  m_previewOk = false;
+  m_presenter->setOkEnabled(false);
+  // The command's rows say what is asked; the status bar says it too.
+  showPanelMessage(QString(), NoticeLevel::Hint);
+  qDebug().noquote() << QStringLiteral("Panel %1 asks: %2").arg(m_def.name, message);
+  m_host.showHint(message);
+  updateHighlights();
+  return true;
+}
+
+bool CommandSession::pickInWindow(const QString& key) {
+  if (m_done) {
+    return false;
+  }
+  if (key.isEmpty()) {
+    activateFirstNeeded();
+    updateHighlights();
+    return true;
+  }
+  const auto slot = slotOf(key);
+  if (!slot || slot->def->type != InputDef::Type::Selection || !slot->def->windowPick || !isShown(*slot)) {
+    return false;
+  }
+  activate(key);
+  updateHighlights();
+  return true;
+}
+
+bool CommandSession::escape() {
+  if (m_done || !m_def.escape) {
+    return false;
+  }
+  if (!m_def.escape(m_state, m_host)) {
+    return false;
+  }
+  // What the command's Esc changed (3D Print: the question ended, its rows
+  // hidden; BUILD's chosen plane taken out, mitcad#1196): the inputs, the
+  // highlights and the preview follow.
+  updateHighlights();
+  inputsChanged();
+  return true;
+}
+
+bool CommandSession::backspace() {
+  if (m_done || !m_def.backspace) {
+    return false;
+  }
+  if (m_host.modelBusy()) {
+    // Once the model is idle: the command may read it.
+    inputAction([this] { backspace(); });
+    return true;
+  }
+  if (!m_def.backspace(m_state, m_host)) {
+    return false;
+  }
+  qDebug().noquote() << QStringLiteral("%1: Backspace taken").arg(m_def.name);
+  ++m_generation;
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+  }
+  updateHighlights();
+  inputsChanged();
+  return true;
+}
+
+bool CommandSession::undo() {
+  return changeInputs(m_def.undo, QStringLiteral("Undo"));
+}
+
+bool CommandSession::changeInputs(std::function<bool(CommandState&, const CommandContext&)> change,
+                                  const QString& what) {
+  if (m_done || !change) {
+    return false;
+  }
+  if (m_host.modelBusy()) {
+    // Once the model is idle: the command may read it.
+    inputAction([this, change, what] { changeInputs(change, what); });
+    return true;
+  }
+  if (!change(m_state, m_host)) {
+    return false;
+  }
+  qDebug().noquote() << QStringLiteral("%1: %2 taken").arg(m_def.name, what);
+  ++m_generation;
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+  }
+  updateHighlights();
+  inputsChanged();
+  return true;
+}
+
+} // namespace mitcad

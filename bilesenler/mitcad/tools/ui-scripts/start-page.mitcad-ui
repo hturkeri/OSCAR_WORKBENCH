@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: MIT
+# The Start tab (mitcad#1258, GitHub mitcad/Mitcad#125), shown at launch,
+# the fixture's three saved designs
+# (start-page-fixture.mitcad-ui) in the recent list and its two projects
+# (mitcad#1301, made by the test: Shop, Local, with plate at its top,
+# parts/gear and parts/sub/pin; Team, Cloud where git can make one, with
+# bolts/hex-bolt):
+#   1. MitCad starts on the Start tab: the page shows the three designs,
+#      newest first, each with its preview, and New Design in the default
+#      units for new designs (inches, set by the fixture).
+#   1b. A right click on a card shows the card's menu alone (Open, Pin,
+#      Remove from List), never the 3D view's behind the page; one on the
+#      page's background shows no menu (mitcad#2991).
+#   2. The star pins start-b; Pinned shows it alone, Recent the three again.
+#   3. The search finds start-a alone; cleared, the three again.
+#   4. No Show start page at launch on the page (mitcad#2344); a kept
+#      "off" written for start-page-off.
+#   5. The projects: Shop, its folder parts and its sub-folder, back up by
+#      the breadcrumb; the search finds Team's hex-bolt with its project
+#      and folder, cleared it returns to Shop; gear's card opens it, and
+#      on the Start tab again Shop/parts is shown and gear is first in
+#      Recent.
+#   6. start-c's card opens it: the Solid tab, the page gone; a right
+#      click in the 3D view opens the view's own menu again.
+#   7. The Start tab again: New Design gives an empty design in inches.
+# Run with MITCAD_START_PAGE=1 by tools/ui-start-page-test.sh (Linux) and
+# tools/ui-windows-start-page-test.ps1 (Windows).
+# tools/ui-macos-start-page-test.sh runs it in both macOS frontends; for
+# AppKit it replaces the three steps that read the Qt ribbon's Start tab
+# place (the 'Ribbon tab START at ' lines) with the native workspace
+# selector (mitcad#1381): keep those steps as they are.
+expect-ever '^Start page at launch: shown$' 30
+expect-ever '^Start page shown$' 30
+wait-idle
+sleep 500
+
+# 1. The three designs with their previews.
+expect-ever '^Ribbon tab shown: START$'
+expect-ever '^Start page recent designs \(all\): start-c\.mitcad \(preview\) \| start-b\.mitcad \(preview\) \| start-a\.mitcad \(preview\)$' 10
+expect-ever '^Start page new design units: in$'
+expect-ever '^Start page action New Design at ' 10
+expect-ever '^Ribbon tab START at ' 10
+
+# 1b. Right clicks on the page (mitcad#2991, GitHub mitcad/Mitcad#994): the
+# 3D view under it opens no menu of its own. A card's right press and
+# release, then the menu request (on release on Windows), show the card's
+# menu alone, closed again; the page's background shows none.
+wait-idle
+sleep 300
+mark
+click-logged '^Start page card start-a\.mitcad at ' right
+wait-idle
+sleep 300
+expect-no-log '^Context menu: '
+context-menu-logged '^Start page card start-a\.mitcad at ' cancel
+wait-log '^Context menu: Open \| Pin \| Remove from List$'
+wait-idle
+expect-no-qt-popup
+expect-no-log '^Context menu: (?!Open \| Pin \| Remove from List$)'
+mark
+click-logged '^Start page background at ' right
+wait-idle
+sleep 300
+expect-no-log '^Context menu: '
+expect-no-qt-popup
+
+# 2. Pinned.
+mark
+click-logged '^Start page star start-b\.mitcad at '
+expect-log '^Start page pinned: start-b\.mitcad$'
+wait-idle
+mark
+click-logged '^Start page filter Pinned at '
+expect-log '^Start page filter: pinned$'
+expect-log '^Start page recent designs \(pinned\): start-b\.mitcad \(preview\)$'
+# The shorter list moves the header's controls: their new places are
+# logged before the next click reads them.
+wait-idle
+sleep 300
+mark
+click-logged '^Start page filter Recent at '
+expect-log '^Start page filter: all$'
+expect-log '^Start page recent designs \(all\): start-c\.mitcad \(preview\) \| start-b\.mitcad \(preview\) \| start-a\.mitcad \(preview\)$'
+
+# 3. The search (of every project and the recent list).
+wait-idle
+sleep 300
+mark
+click-logged '^Start page search at '
+type start-a
+expect-log '^Start page search results: 1 \(start-a\.mitcad\)$'
+mark
+key ctrl+a
+key Backspace
+expect-log '^Start page recent designs \(all\): start-c\.mitcad \(preview\) \| start-b\.mitcad \(preview\) \| start-a\.mitcad \(preview\)$'
+wait-idle
+
+# 4. The page has no Show start page at launch (mitcad#2344: shown at
+# every launch); an "off" an earlier version kept is written here, and
+# start-page-off shows that it is not read.
+sleep 300
+mark
+expect-never '^Start page show at launch at '
+set-setting start/showAtLaunch false
+expect-setting start/showAtLaunch false
+
+# 5. The projects.
+wait-idle
+expect-ever '^Start page projects: Shop \(local\) \| Team \((cloud|local)\)$' 30
+expect-ever '^Start page project Shop at ' 10
+sleep 300
+mark
+click-logged '^Start page project Shop at '
+expect-log '^Start page place: Shop \(1 folders, 1 designs\)$'
+wait-log '^Start page cards: Shop/plate\.mitcad \(no preview\)$' 10
+expect-setting start/browseRow project
+wait-idle
+sleep 300
+mark
+click-logged '^Start page folder Shop/parts/ at '
+expect-log '^Start page place: Shop/parts/ \(1 folders, 1 designs\)$'
+wait-idle
+sleep 300
+mark
+click-logged '^Start page folder Shop/parts/sub/ at '
+expect-log '^Start page place: Shop/parts/sub/ \(0 folders, 1 designs\)$'
+wait-log '^Start page cards: Shop/parts/sub/pin\.mitcad \(no preview\)$' 10
+expect-setting start/browseFolder parts/sub
+wait-idle
+# Back up by the breadcrumb.
+sleep 300
+mark
+click-logged '^Start page crumb Shop/parts/ at '
+expect-log '^Start page place: Shop/parts/ \(1 folders, 1 designs\)$'
+wait-idle
+sleep 300
+mark
+click-logged '^Start page crumb Shop at '
+expect-log '^Start page place: Shop \(1 folders, 1 designs\)$'
+wait-idle
+# The search over every project: Team's design, with its project and
+# folder; cleared, Shop again.
+sleep 300
+mark
+click-logged '^Start page search at '
+type hex
+expect-log '^Start page search results: 1 \(Team/bolts/hex-bolt\.mitcad\)$'
+expect-log '^Start page search result: Team/bolts/hex-bolt\.mitcad \(Team / bolts\)$'
+mark
+key ctrl+a
+key Backspace
+expect-log '^Start page place: Shop \(1 folders, 1 designs\)$'
+wait-idle
+# A project's card opens its design, which joins Recent.
+sleep 300
+mark
+click-logged '^Start page folder Shop/parts/ at '
+expect-log '^Start page place: Shop/parts/ \(1 folders, 1 designs\)$'
+wait-idle
+sleep 300
+mark
+click-logged '^Start page card Shop/parts/gear\.mitcad at '
+expect-log '^Start page chosen: open gear\.mitcad$'
+wait-log '^Opened .*parts/gear\.mitcad$' 60
+wait-log '^Ribbon tab shown: SOLID$' 10
+expect-log '^Start page hidden$'
+wait-idle
+mark
+click-logged '^Ribbon tab START at '
+expect-log '^Ribbon tab shown: START$'
+expect-log '^Start page shown$'
+expect-log '^Start page place: Shop/parts/ \(1 folders, 1 designs\)$'
+wait-idle
+sleep 300
+mark
+click-logged '^Start page filter Recent at '
+expect-log '^Start page filter: all$'
+expect-log '^Start page recent designs \(all\): gear\.mitcad \(no preview\) \| start-c\.mitcad \(preview\) \| start-b\.mitcad \(preview\) \| start-a\.mitcad \(preview\)$'
+wait-idle
+
+# 6. A card opens its design.
+sleep 300
+mark
+click-logged '^Start page card start-c\.mitcad at '
+expect-log '^Start page chosen: open start-c\.mitcad$'
+wait-log '^Opened .*start-c\.mitcad$' 60
+wait-log '^Ribbon tab shown: SOLID$' 10
+expect-log '^Start page hidden$'
+wait-idle
+# With the design shown, a right click in the 3D view opens the view's own
+# menu (mitcad#2991), closed again.
+sleep 300
+mark
+click 50 50 right
+wait-log '^Context menu: '
+key Escape
+wait-idle
+expect-no-qt-popup
+
+# 7. New Design from the page: an empty design in inches.
+mark
+click-logged '^Ribbon tab START at '
+expect-log '^Ribbon tab shown: START$'
+expect-log '^Start page shown$'
+wait-log '^Start page action New Design at ' 10
+mark
+click-logged '^Start page action New Design at '
+expect-log '^Start page chosen: New Design$'
+wait-log '^New design in in$' 30
+wait-log '^Ribbon tab shown: SOLID$' 10
+wait-idle
+expect-never 'TestDriver: FAIL'

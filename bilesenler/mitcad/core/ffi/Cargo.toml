@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-ffi-bridges"
+description = "C++ bridges between the Mitcad model and the Qt/OCCT application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# An rlib (mitcad#792): the static library the application links is
+# `mitcad-ffi` (core/ffi-staticlib), a few lines that link this crate, so
+# that Cargo starts this crate on its dependencies' metadata instead of
+# waiting for their code, as it must for a static library.
+[lib]
+name = "mitcad_ffi_bridges"
+# The bridge needs the C++ geometry library to link, so it is tested through
+# the application build (ctest) instead of `cargo test`.
+test = false
+doctest = false
+
+[dependencies]
+cxx.workspace = true
+mitcad-model.workspace = true
+mitcad-model-api = { path = "../model-api" }
+# Comparison of two documents (P12c, mitcad#777).
+mitcad-model-diff = { path = "../model-diff" }
+# The .f3d reader's crates (mitcad#781): the ASM B-rep reader, the dump
+# IR, the document of the file and the design segment; the facade only for
+# the test references (`mitcad_f3d::testreferences`) the C++ tests write.
+mitcad-asm = { path = "../asm" }
+mitcad-dump = { path = "../dump" }
+mitcad-f3d-file = { path = "../f3d-file" }
+mitcad-f3d-design = { path = "../f3d-design" }
+mitcad-f3d = { path = "../f3d" }
+# The zip writer of the test files.
+mitcad-zip = { path = "../zip" }
+# The web browser resolves glTF companions through the reader.
+mitcad-gltf = { path = "../gltf" }
+# The .f3d import with the timeline (T1).
+mitcad-import = { path = "../import" }
+# The IFC import (mitcad#273, mitcad#775).
+mitcad-import-ifc = { path = "../import-ifc" }
+# The .rvt import (mitcad#274, mitcad#775).
+mitcad-import-rvt = { path = "../import-rvt" }
+# The FreeCAD .FCStd import (mitcad#775).
+mitcad-import-fcstd = { path = "../import-fcstd" }
+# Version history (P12b).
+mitcad-vcs = { path = "../vcs" }
+serde.workspace = true
+serde_json.workspace = true
+# Automatic updates (mitcad#9).
+mitcad-update = { path = "../update" }
+# The .ipt import (mitcad#60).
+mitcad-ipt = { path = "../ipt" }
+# The .rvt/.rfa import (mitcad#274).
+mitcad-rvt = { path = "../rvt" }
+# Local headless MCP tools (mitcad#124).
+mitcad-mcp = { path = "../mcp" }
+# The IFC import (mitcad#273).
+mitcad-ifc = { path = "../ifc" }
+# The .dwg import (mitcad#453): its 3D content (the feature `solids`).
+mitcad-dwg = { path = "../dwg", features = ["solids"] }
+# The .3dm import (mitcad#1715): B-reps, extrusions, meshes and blocks.
+mitcad-3dm = { path = "../3dm" }
+# The .serp import's test file with B-reps OCCT wrote (mitcad#1870).
+mitcad-serp = { path = "../serp" }
+# MitCad Cloud projects (mitcad#1957); the fake service serves mitcad-cli's
+# cloud-test-server for the UI tests.
+mitcad-cloud = { path = "../cloud", features = ["fake-server"] }
+# The view's display normals of mesh bodies (mitcad#2795).
+mitcad-preview = { path = "../preview" }

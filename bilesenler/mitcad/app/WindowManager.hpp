@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <functional>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+#include <utility>
+
+namespace mitcad {
+class MainWindow;
+
+// One process, one DocumentSession per MainWindow. Frontends may present
+// the windows separately or embed them in document frames (mitcad#1172).
+class WindowManager final : public QObject {
+  Q_OBJECT
+public:
+  explicit WindowManager(bool nativeUi = false, QObject* parent = nullptr);
+  ~WindowManager() override;
+  static WindowManager* instance();
+  QList<MainWindow*> windows() const;
+  MainWindow* activeWindow() const;
+  void setActiveWindow(MainWindow* window);
+  MainWindow* createWindow(bool demo = false, MainWindow* source = nullptr, bool separate = false);
+  MainWindow* newWindow(MainWindow* source = nullptr);
+  MainWindow* newDocument(MainWindow* source, const QString& preset);
+  // replaceAsked: the source asked its save question already, to replace
+  // its design (Open in the current window); its own file is then read
+  // again instead of only being brought forward. A design open already is
+  // brought forward with its Start page left (mitcad#3821); one being
+  // opened is not opened again; a source with no design or an empty
+  // untitled one that is busy is reused once free (null meanwhile, error
+  // empty). A failed or cancelled open in a new window closes that window
+  // and presents the source again.
+  MainWindow* openFile(MainWindow* source, const QString& path, QString& error, bool replaceAsked = false);
+  MainWindow* findByPath(const QString& path) const;
+  // Opens `path` in a window of its own beside `source` (a new tab), or
+  // brings forward the window that has it open already; never replaces
+  // `source`'s design (Open Linked Design, mitcad#1416). `askChoices`: an
+  // import asks its choices, as File › Open's (Import as a new design,
+  // mitcad#1894).
+  MainWindow* openFileBeside(MainWindow* source, const QString& path, QString& error, bool askChoices = false);
+  // `source` saved its design to `path` (mitcad#1416): the other windows
+  // whose designs link that file offer to take it.
+  void designSaved(MainWindow* source, const QString& path);
+  MainWindow* findByHandle(const QString& handle) const;
+  MainWindow* windowForDocument(const QString& id) const;
+  QString handle(MainWindow* window) const;
+  void present(MainWindow* window);
+  void activateWindow(MainWindow* window) { present(window); }
+  bool closeWindow(MainWindow* window);
+  // Closes the design, not its window (mitcad#2142): its tab's ×, the tab's
+  // Close, File › Close and Ctrl+W. While another window holds
+  // a design this is closeWindow, and so it is while another window shows
+  // the Start page with no design (mitcad#3821: no second Start page in a
+  // tab its × cannot close). The last design closes to the Start page
+  // (MainWindow::closeToStartPage), the window staying open, or with
+  // Preferences › General › Quit MitCad when the last design is closed
+  // (quitsOnLastClose) quits MitCad as its window's close button does, with
+  // the same questions. False when a question was cancelled or the close
+  // waits for a command or job.
+  bool closeDesign(MainWindow* window);
+  // Preferences › General › Quit MitCad when the last design is closed
+  // (`documents/quitOnLastClose`, off by default; read when a design closes).
+  static bool quitsOnLastClose();
+  void quit();
+  // A deferred close reached a save/lock question that was cancelled.
+  void cancelQuit(MainWindow* window = nullptr) {
+    m_quitting = false;
+    if (window != nullptr) emit closeCancelled(window);
+  }
+  // Called by MainWindow only after its normal save/lock close guards.
+  void windowClosed(MainWindow* window);
+  void setPresenter(std::function<void(MainWindow*)> presenter);
+  // An untitled design nothing is made in yet, not modified and not busy,
+  // and not one opened under a name of its own (an empty version,
+  // mitcad#2455): New reuses its window, and new default units restart it
+  // (mitcad#1452).
+  bool reusable(MainWindow* window) const;
+  // Restore Default Layout (mitcad#2070): the Docked layout's kept dock
+  // arrangement forgotten and every window's docks back in their default
+  // arrangement at once; the Timeline shown and at the bottom of every
+  // window in either layout (mitcad#3663).
+  void restoreDefaultDocks();
+
+signals:
+  void windowAdded(MainWindow* window, MainWindow* source, bool separate);
+  void windowRemoved(MainWindow* window);
+  void closeCancelled(MainWindow* window);
+  void windowsChanged();
+  void activeWindowChanged(MainWindow* window);
+
+protected:
+  bool eventFilter(QObject* object, QEvent* event) override;
+
+private:
+  void installWindowMenu(MainWindow* window);
+  // A new window's size and place before it shows (mitcad#1710,
+  // framework/WindowPlace.hpp): the kept place for the first window, the
+  // last size cascaded from a shown one for another.
+  void placeNewWindow(MainWindow* window, MainWindow* source);
+  // The active window's place, and its docks' arrangement (mitcad#2070),
+  // kept for the next start.
+  void saveActiveWindowPlace() const;
+  // A design asked for while it is open (openFile, openFileBeside): its
+  // window presented and its Start page left (mitcad#3821).
+  void showOpenDesign(MainWindow* existing);
+  // The designs being opened and the windows that open them (mitcad#3821):
+  // the same design asked for again meanwhile is not opened a second time
+  // (openingAlready, logged), and an open that waits for such a window runs
+  // once that open is over (whenFree; else once its job is done).
+  bool openingAlready(const QString& path) const;
+  void whenFree(MainWindow* target, std::function<void()> call);
+  void beginOpening(const QString& path, MainWindow* target);
+  void endOpening(const QString& path, const QPointer<MainWindow>& target);
+  QSet<QString> m_openingPaths;
+  QList<QPointer<MainWindow>> m_openingWindows;
+  QList<std::pair<QPointer<MainWindow>, std::function<void()>>> m_afterOpening;
+  QList<QPointer<MainWindow>> m_windows;
+  QPointer<MainWindow> m_active;
+  std::function<void(MainWindow*)> m_presenter;
+  bool m_nativeUi = false;
+  bool m_quitting = false;
+  bool m_quitRunning = false;
+  quint64 m_nextHandle = 1;
+};
+} // namespace mitcad

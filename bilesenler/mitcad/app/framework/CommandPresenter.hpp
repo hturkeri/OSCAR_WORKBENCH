@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <functional>
+#include <optional>
+#include <utility>
+
+#include <QPoint>
+#include <QRect>
+#include <QString>
+
+#include "Command.hpp"
+#include "NoticeLevel.hpp"
+
+namespace mitcad {
+
+// A command's controls show the state and send actions; neither the session
+// nor the declarative command definitions need to know their UI toolkit.
+class CommandPresenter {
+public:
+  struct Actions {
+    std::function<void(const QString&, const QString&)> textEdited;
+    std::function<void(const QString&)> valueCommitted;
+    std::function<void(const QString&, const QString&)> choiceChanged;
+    std::function<void(const QString&, bool)> checkChanged;
+    std::function<void(const QString&, const QJsonObject&)> objectChanged;
+    std::function<void(const Selection&)> highlightRequested;
+    std::function<void(const QString&)> selectionActivated;
+    std::function<void(const QString&)> selectionCleared;
+    std::function<void(const QString&, int, int)> itemMoved;
+    std::function<void(const QString&, int)> itemRemoved;
+    std::function<void(const QString&)> rowAdded;
+    std::function<void(const QString&, int)> rowRemoved;
+    // A list's row moved up or down (InputDef::orderedRows, mitcad#2506).
+    std::function<void(const QString&, int, int)> rowMoved;
+    std::function<void()> accepted;
+    // Shift + click on OK (CommandDef::okAgain, mitcad#2670): OK, and once
+    // it is done the same command opens again for the next one.
+    std::function<void()> acceptedAgain;
+    std::function<void()> rejected;
+    std::function<void()> detached;
+    // A value field took the keyboard or lost it (mitcad#250: the view's
+    // labels then put parameter names into it).
+    std::function<void(const QString&, bool)> valueFocused;
+    // The button beside a choice was clicked (InputDef::onButton).
+    std::function<void(const QString&)> buttonClicked;
+    // A note row's button was clicked: the row's key and the button's index
+    // (InputDef::onNoteAction, mitcad#655).
+    std::function<void(const QString&, int)> noteAction;
+    // A value field's mark was clicked: the input's key (InputDef::onMark,
+    // mitcad#980: Reset to size).
+    std::function<void(const QString&)> markClicked;
+    // A link in an inspection's result was clicked ("point:x,y,z": Print
+    // Analysis' thinnest wall, mitcad#620).
+    std::function<void(const QString&)> resultLinkActivated;
+    // The pointer came over the panel's message (true) or left it
+    // (mitcad#1327): the places its notices name are painted meanwhile.
+    // The Qt panel's CommandMessage and the AppKit form's message
+    // (mitcad#1333) call it; a frontend that cannot tell leaves it
+    // uncalled.
+    std::function<void(bool)> messageHovered;
+    // The pointer came over a note row (true) or left it: the row's key
+    // (InputNote::places and hover painted meanwhile, mitcad#1643). The Qt
+    // panel's NoteRow calls it.
+    std::function<void(const QString&, bool)> noteHovered;
+    // The pointer came over a row of a choice shown as rows of columns:
+    // the input's key and the row's option (empty: it left the list), its
+    // InputDef::choicePlaces painted meanwhile (mitcad#1794). The Qt
+    // panel's list calls it.
+    std::function<void(const QString&, const QString&)> choiceHovered;
+    // The pointer came over a row of an inspection's answer (true) or left
+    // it: the row's key ("Minimum distance", "1 Radius"), its
+    // Inspection::Value::places painted meanwhile (mitcad#1979). The Qt
+    // panel's ResultRows calls it for the rows that have places.
+    std::function<void(const QString&, bool)> resultHovered;
+    // The pointer came over a row of a selection input's list of picks:
+    // the input's key and the pick's index (-1: it left the list), that
+    // pick highlighted in the view meanwhile (mitcad#2064). The Qt panel's
+    // list calls it.
+    std::function<void(const QString&, int)> pickHovered;
+    // The button beside the message was clicked (setMessageAction,
+    // mitcad#1634).
+    std::function<void()> messageAction;
+  };
+
+  virtual ~CommandPresenter() {
+    if (m_actions.detached) {
+      m_actions.detached();
+    }
+  }
+  void setActions(Actions actions) { m_actions = std::move(actions); }
+  const Actions& actions() const { return m_actions; }
+
+  virtual void refresh(const CommandState& state) = 0;
+  // Latest accepted feature preview, including recoverable error metadata;
+  // empty means previous candidates are stale while inputs change.
+  virtual void setPreviewReport(const QJsonObject&) {}
+  // Whether a preview of the inputs is being computed now (mitcad#2118):
+  // the Affected components list says it is updating only then, not while
+  // the inputs are incomplete or a preview failed.
+  virtual void setPreviewComputing(bool /*computing*/) {}
+  // A structural input action has applied, including a rejected no-op.
+  // Frontends may hold the affected controls until this acknowledgement.
+  virtual void inputActionApplied(const QString&) {}
+  virtual bool inputEnabled(const QString&) const { return true; }
+  virtual void setActiveSelection(const QString& key) = 0;
+  virtual void setInputError(const QString& key, const QString& message) = 0;
+  virtual void setValueHint(const QString& key, const QString& hint) = 0;
+  // What an empty value field shows (InputDef::autoText, mitcad#656).
+  virtual void setPlaceholder(const QString& /*key*/, const QString& /*text*/) {}
+  // The line a folded section's heading shows (InputDef::headingSummary,
+  // mitcad#2691), by its heading input's key; empty: none. A frontend
+  // without folding sections shows none.
+  virtual void setHeadingSummary(const QString& /*key*/, const QString& /*text*/) {}
+  // Where that value comes from (InputDef::autoSource, mitcad#2813): the
+  // field's tooltip; empty: the input's own tooltip again.
+  virtual void setAutoSource(const QString& /*key*/, const QString& /*source*/) {}
+  // The panel's message at its level (mitcad#1040): an error or a warning
+  // in its highlight box with the level's icon and word, kept until the
+  // next message replaces it; hints, progress and information plain.
+  virtual void setMessage(const QString& message, NoticeLevel level) = 0;
+  // A button under the message that does what the panel offers beside it
+  // (mitcad#1634: Activate <component> beside the model's refusal of
+  // another component's body), with its text and tooltip; an empty text
+  // hides it. A click calls Actions::messageAction. A frontend without it
+  // shows none (an agent reads the offer from the script state).
+  virtual void setMessageAction(const QString& /*text*/, const QString& /*tooltip*/) {}
+  // The prompt for a selection input still to be picked under the panel's
+  // title (CommandDef::pickPromptAbove, mitcad#3467); empty: none. True
+  // when the frontend shows it there; a frontend without the place returns
+  // false and the prompt stays with the messages (setMessage).
+  virtual bool setPickPrompt(const QString& /*prompt*/) { return false; }
+  // Work under way for the panel, its text the description ("Computing
+  // preview…"); empty: none (mitcad#1907, GitHub mitcad/Mitcad#361). Shown
+  // without changing the panel's size: the Qt panel's busy mark beside OK
+  // and Cancel, once the work has lasted a moment (BusyMark), with the text
+  // as its accessible name and tooltip; the message stays for problems and
+  // hints. A frontend without it shows nothing (OK stays disabled meanwhile
+  // either way). Also while the panel's preview waits for the model to
+  // finish another job ("Waiting for the design to finish computing…",
+  // mitcad#2118).
+  virtual void setBusy(const QString& /*text*/) {}
+  virtual void setResult(const QString& text) = 0;
+  // An inspection's answer as a whole: its rows of names and values where
+  // it has them (Inspection::values and groups, mitcad#1010), else its
+  // text. A frontend without rows shows the text.
+  virtual void setInspection(const Inspection& result) { setResult(result.text); }
+  // The result row the pointer is over in the 3D view (mitcad#3551: a line
+  // or a callout row of Measure's readout, by the key the rows hover by),
+  // drawn as hovered; empty: none. A frontend without rows ignores it.
+  virtual void setResultHighlighted(const QString& /*key*/) {}
+  // The input whose arrow the pointer is on in the 3D view (mitcad#3833),
+  // by its scoped key ("distance", "<list>.<row>.<id>"): its row drawn as
+  // hovered (docs/ui-conventions.md, "17. States": HoverFill) while the
+  // row shows; empty: none. Changes neither the keyboard focus, a
+  // field's text or selection, a folded section, the scroll position nor
+  // the panel's size. A frontend without it ignores it.
+  virtual void setInputHighlighted(const QString& /*key*/) {}
+  virtual void setOkEnabled(bool enabled) = 0;
+  // What the panel shows of its OK button (Close in a panel that only
+  // shows something), and of the whole panel, now, in global (screen)
+  // coordinates (mitcad#3862: a tutorial step's OK target, its callout kept
+  // clear of the panel). Null when not shown or the frontend cannot tell.
+  virtual QRect okShownRect() const { return QRect(); }
+  virtual QRect shownRect() const { return QRect(); }
+  virtual QColor colorOf(const QString& key) const = 0;
+  virtual bool focusFirstValue() = 0;
+  virtual bool focusValue(const QString& key) = 0;
+  // Inserts text (a parameter's name) at a value field's cursor, gives the
+  // field the keyboard again and reports the edit as typed text
+  // (textEdited); false when the field is not shown (mitcad#250).
+  virtual bool insertIntoValue(const QString& /*key*/, const QString& /*text*/) { return false; }
+  // What the controls show, for live MCP (mitcad#265): `message` (the status
+  // line), `result` (an inspection's answer), `ok_enabled`, `notes` (by
+  // input key: `error` or `hint`) and `busy` (setBusy's text while work is
+  // under way, mitcad#1907). Empty when the frontend cannot tell.
+  virtual QJsonObject shownState() const { return {}; }
+  virtual void logLayout() const = 0;
+  // Where a click on an input lands, as logLayout logs it, in the host
+  // window's coordinates (live MCP's ui_click, mitcad#1735): "key", or
+  // "key=value" for a choice's button. None when the input is not shown or
+  // the frontend cannot tell.
+  virtual std::optional<QPoint> inputPlace(const QString& /*key*/) const { return std::nullopt; }
+  // What the panel shows of input `key`'s control ("key", or "key=value"
+  // for a choice's button) now, in global (screen) coordinates: the control
+  // clipped by the panel's page and whatever it lies in (mitcad#3801, a
+  // tutorial step's target). Null when the input is not shown, lies in a
+  // folded section, is scrolled out of the page's view, or the frontend
+  // cannot tell.
+  virtual QRect inputShownRect(const QString& /*key*/) const { return QRect(); }
+  // Scrolls the panel's page as little as it takes to show input `key`
+  // whole (mitcad#3801: once as a tutorial step on it starts). True when
+  // the panel shows the input (in view already or scrolled into it now);
+  // false when it does not (no such input, hidden, in a folded section) or
+  // the frontend cannot tell, and then nothing scrolls.
+  virtual bool revealInputInView(const QString& /*key*/) { return false; }
+  // Value input `key` is being edited in a value editor over the 3D view
+  // (mitcad#3828): its label (with its parameter's name, "Distance (d4)")
+  // shows so while `on`; false clears it. One input at a time. A frontend
+  // without labels ignores it. Not setInputHighlighted (mitcad#3833), the
+  // row of the arrow the pointer is on.
+  virtual void setInputEditedInView(const QString& /*key*/, bool /*on*/) {}
+
+private:
+  Actions m_actions;
+};
+
+} // namespace mitcad

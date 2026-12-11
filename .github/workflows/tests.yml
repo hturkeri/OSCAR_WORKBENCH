@@ -33,6 +33,7 @@ jobs:
           sparse-checkout: |
             /*
             !/kurulum/
+            !/bilesenler/mitcad/
             !*.dll
             !*.exe
             !*.traineddata

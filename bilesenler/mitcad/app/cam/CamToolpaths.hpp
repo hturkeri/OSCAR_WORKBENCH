@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Toolpaths in the 3D view (mitcad#1013, app/COMMANDS.md "The CNC group"):
+// the moves of the `cam_toolpaths` query (work coordinates, millimetres)
+// turned into line segments in the design's coordinates by the setup's
+// work frame, sorted by how the tool moves (rapids, cuts, and the moves
+// down into the material: plunges, ramps and helixes), and the tool tip's
+// places along them for Simulate. Plain Qt Core and arithmetic: no view,
+// no model.
+
+#include <array>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+namespace mitcad::cam {
+
+using Point3 = std::array<double, 3>;
+
+// A setup's work frame in the design: the `work` object of `cam_setups`
+// and `cam_toolpaths` (`origin`, `x`, `y`, `z` in model coordinates);
+// invalid when the setup's frame could not be found (its `error`).
+struct WorkFrame {
+  Point3 origin{0.0, 0.0, 0.0};
+  Point3 x{1.0, 0.0, 0.0};
+  Point3 y{0.0, 1.0, 0.0};
+  Point3 z{0.0, 0.0, 1.0};
+  bool valid = false;
+
+  static WorkFrame of(const QJsonObject& work);
+  // A point of the work coordinates in the design's.
+  Point3 toModel(const Point3& p) const;
+  // A direction of the work coordinates in the design's.
+  Point3 directionToModel(const Point3& d) const;
+};
+
+// How the tool moves along a segment.
+enum class MoveStyle {
+  Rapid, // through the air at the rapid rate (drawn dashed)
+  Feed,  // a cut
+  Entry, // a cut going straight down: a plunge
+  Ramp,  // a cut going down along the way: a ramp, a helix, a ramp down the contour (mitcad#3017)
+};
+
+// A toolpath's moves as segments (six numbers each: from x, y, z, to x, y,
+// z; design coordinates), by style, with the moves counted.
+struct PathLines {
+  std::vector<float> rapids;
+  std::vector<float> feeds;
+  std::vector<float> entries;
+  // The cuts going down along the way (MoveStyle::Ramp), apart from the
+  // plunges only when asked (pathLines' `ramps`).
+  std::vector<float> ramps;
+  int moves = 0;
+  int rapidMoves = 0;
+  int feedMoves = 0;
+  int entryMoves = 0;
+  int rampMoves = 0;
+
+  int segments() const {
+    return static_cast<int>((rapids.size() + feeds.size() + entries.size() + ramps.size()) / 6);
+  }
+};
+
+// The style of a move from `from` to `to` (work coordinates): a rapid
+// whatever its way, a cut that ends lower than it starts a ramp when it
+// goes along the way (an arc always: a whole turn of a helix ends over its
+// start) and
+// else an entry (a plunge), any other cut a feed.
+MoveStyle styleOf(const QString& kind, const Point3& from, const Point3& to);
+
+// The points of an arc move (work coordinates) after `from`, ending at
+// `to`: about `center` (X and Y) in the XY plane, counter-clockwise when
+// `ccw`, Z going evenly from `from`'s to `to`'s (a helix); `to` equal to
+// `from` in X and Y is a full turn. At most 5 degrees apart.
+std::vector<Point3> arcPoints(const Point3& from, const Point3& to, const std::array<double, 2>& center, bool ccw);
+
+// The segments of a toolpath's moves (`cam_toolpaths`' `toolpath.moves`),
+// starting where the tool is (`at`, work coordinates; none: the first
+// move's end, its way there not drawn), which is left where the last move
+// ends. The ramps are drawn apart from the plunges only when `ramps` (a
+// milling setup's toolpaths, mitcad#3017); else they are entries, as a
+// lathe's toolpaths and the points profiles always were.
+PathLines pathLines(const QJsonArray& moves, const WorkFrame& frame, std::optional<Point3>& at, bool ramps = false);
+
+// A place of the tool tip along a setup's toolpaths, for Simulate: where
+// (design coordinates), in which operation (its index in the playback's
+// operations) and at which of its moves; where in the work coordinates
+// too (the turret drawn round it, mitcad#2412).
+struct PlaybackPoint {
+  Point3 at{0.0, 0.0, 0.0};
+  int operation = 0;
+  int move = 0;
+  Point3 work{0.0, 0.0, 0.0};
+  // Simulate's readouts (mitcad#3629): the tool tip in the coordinates
+  // the program has at this place (its work offset's: on a lathe's
+  // sub-spindle the sub-spindle's, not the drawn ones), and the feed of
+  // the move that brings the tool here (mm per minute, or per revolution
+  // where the operation says so), none on a rapid.
+  Point3 program{0.0, 0.0, 0.0};
+  std::optional<double> feed;
+};
+
+// The tool tip's places along the moves (arcs at most 5 degrees apart),
+// appended to `points`; `at` as for pathLines.
+void appendPlayback(const QJsonArray& moves, const WorkFrame& frame, int operation, std::optional<Point3>& at,
+                    std::vector<PlaybackPoint>& points);
+
+// The same for one operation of `cam_toolpaths` (mitcad#3629): its
+// `toolpath.moves` drawn, each place's move its source move where the
+// operation has `source_moves` (a lathe's arcs and a live tool's unrolled
+// moves drawn as short lines are one move each), the program's
+// coordinates from `work_toolpath` where it has them (a lathe's
+// sub-spindle), the feeds with them. Gives the number of source moves.
+int appendPlayback(const QJsonObject& operation, const WorkFrame& frame, int index, std::optional<Point3>& at,
+                   std::vector<PlaybackPoint>& points);
+
+// The places where a move ends (mitcad#3629, Simulate's Next Move): the
+// last place of each run of places with the same operation and move, in
+// order; the playback's last place always among them.
+std::vector<int> moveEnds(const std::vector<PlaybackPoint>& points);
+
+// Where Next Move takes the slider from `index`: the next move end after
+// it (the end of the move it is part way along, else the end of the next
+// move, across operations), the last place at the end.
+int nextMoveEnd(const std::vector<int>& ends, int index, int last);
+
+// How many places Play moves the slider on at a step of its timer for a
+// playback of `points` places at `rate` times the normal pace (mitcad#3629;
+// at 1 about 660 steps from start to end, as before): whole places, the
+// part of a place left over kept in `carry` for the next step.
+int playbackAdvance(int points, double rate, double& carry);
+
+// The playback rates Simulate offers, the normal pace (1) among them.
+const std::vector<double>& playbackRates();
+
+// The holder and the spindle body above a milling tool as one cylinder
+// (the machine's spindle nose, mitcad#3629), as Simulate draws it: from
+// the gauge line `toolLength` above the tip `tip` along `axis` (design
+// coordinates), `length` up, `diameter` across; two circles and four
+// lines between them, segments in the design's coordinates. Empty
+// without a diameter or a length.
+std::vector<float> spindleNoseLines(const Point3& tip, const Point3& axis, double toolLength, double diameter,
+                                    double length);
+
+// The spindle's speed (rpm) of a lathe operation's `spindle` (`{kind:
+// rpm, rpm}`, or `{kind: css, surface_speed, max_rpm}`: the constant
+// surface speed in m/min at the tool's `radius`, mm, never over the
+// limit), mitcad#3629; none for anything else.
+std::optional<double> latheSpindleRpm(const QJsonObject& spindle, double radius);
+
+// A setup's estimated run time (mitcad#3629) from `cam_toolpaths`'
+// operations: the sum of the `duration`s (minutes) of the operations with
+// a toolpath, partial when one of them has an `error`.
+struct RunTime {
+  double minutes = 0.0;
+  bool partial = false;
+};
+RunTime runTimeOf(const QJsonArray& operations);
+
+// What the 3D view draws (OcctViewer::setCamToolpaths): groups of
+// segments by their look, and the tool where Simulate has it. Empty: none.
+struct ToolpathScene {
+  enum class Look {
+    Rapid,        // dashed, thin
+    Feed,         // solid
+    Entry,        // solid, the entries' colour
+    Stale,        // an operation out of date: dotted, muted
+    Current,      // the current operation's cuts: thicker, the selection's colour
+    CurrentRapid, // its rapids
+    Profile,      // a lathe setup's points profile shown (mitcad#2767): faint, dash-dot, geometry not a cut
+    Ramp,         // solid, the ramps' colour: cuts going down along the way (mitcad#3017)
+    CurrentEntry, // the current operation's plunges: the entries' colour, over its cuts (S4b)
+    CurrentRamp,  // the current operation's ramps: the ramps' colour, over its cuts (S4b)
+  };
+  struct Group {
+    Look look = Look::Feed;
+    std::vector<float> segments;
+  };
+  // The tool as a cylinder: its tip, its axis (up, out of the material),
+  // its diameter and the length drawn. Not drawn as lines when Simulate
+  // draws it as solids (`lines` false, S4a); its tip marked with a cross
+  // when the programmed point is shown (`point`).
+  struct Tool {
+    Point3 tip{0.0, 0.0, 0.0};
+    Point3 axis{0.0, 0.0, 1.0};
+    double diameter = 0.0;
+    double length = 0.0;
+    bool lines = true;
+    bool point = false;
+  };
+  std::vector<Group> groups;
+  std::optional<Tool> tool;
+  // The machine's parts Simulate draws where they are as the tool cuts
+  // (mitcad#2405: a lathe's sub-spindle; mitcad#2412: its zones, its
+  // turret), as segments (six numbers each, design coordinates); not
+  // counted in the log line.
+  std::vector<float> machine;
+
+  bool empty() const;
+  // "CAM toolpath overlay: 3 groups, 412 segments (rapid 40, feed 300,
+  // entry 72); profile 8; tool at 10, 20, 5" (profile only while points
+  // profiles are drawn), "CAM toolpath overlay: none": the view's
+  // log line (UI tests).
+  QString log() const;
+};
+
+// "Contour 1: 120 moves (rapid 12, feed 96, entry 12), 118 segments": an
+// operation's line of the log.
+QString pathLinesLog(const QString& name, const PathLines& lines);
+
+// A number for the log, without trailing zeros ("12.5", "3").
+QString shortNumber(double value);
+
+// Whether an operation panel's operation would come on the main spindle
+// after the sub-spindle's in a lathe setup (mitcad#2392), which Generate
+// refuses: none when it is on the sub-spindle (`sub`); the operation
+// `edited` (its id) where it is in `setup`'s `operations` (each `id`,
+// `sub_spindle`, `suppressed`), a new one or one moved in from another
+// setup last.
+bool mainAfterSub(const QJsonObject& setup, int edited, bool sub);
+
+// A lathe's sub-spindle as Simulate draws it (mitcad#2405): the
+// `sub_spindle` of `cam_simulate`, its `outline` (parts, each `[behind,
+// radius]` points along the spindle axis behind its jaws' face) revolved
+// about the work Z with its jaws' face at work Z `face`: a circle at each
+// point and four lines between a part's points, as segments in the
+// design's coordinates. Empty without an outline.
+std::vector<float> subSpindleLines(const QJsonObject& subSpindle, double face, const WorkFrame& frame);
+
+// Where `cam_simulate`'s `sub_spindle` has its jaws' face (work Z, on the
+// part where the view draws it) while the operation `operation` (its id)
+// cuts; none where that is not known or the operation is not listed.
+std::optional<double> subSpindleFace(const QJsonObject& subSpindle, int operation);
+
+// The entry of the operation `operation` (its `id`) in a list of
+// `cam_simulate`'s per operation (`zones`, `turret`, mitcad#2412); empty
+// when it is not listed.
+QJsonObject operationEntry(const QJsonArray& list, int operation);
+
+// A lathe's zones as Simulate draws them (mitcad#2412): `cam_simulate`'s
+// `zones` of one operation (each `{name, moving, min, max}`, work
+// coordinates where the view draws the operation) as boxes of twelve
+// edges, a zone without depth in Y as the rectangle of its four, in the
+// design's coordinates.
+std::vector<float> zoneLines(const QJsonArray& zones, const WorkFrame& frame);
+
+// The turret's body round the tool as Simulate draws it (mitcad#2412):
+// `cam_simulate`'s `turret` entry of one operation (`x` and `z` from the
+// tool's point, X along `x_axis` in the work X and Y, or away from the
+// spindle axis through the tool where it is null; Z along the work Z) as
+// the rectangle of its four edges round the tool at `tip` (work
+// coordinates), in the design's coordinates. Empty without `x` and `z`.
+std::vector<float> turretLines(const QJsonObject& turret, const Point3& tip, const WorkFrame& frame);
+
+} // namespace mitcad::cam

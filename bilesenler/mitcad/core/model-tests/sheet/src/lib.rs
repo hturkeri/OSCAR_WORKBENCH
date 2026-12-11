@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api (mitcad#777): Sheet
+//! metal: faces and flanges, rules, flat patterns and what the sheet-metal
+//! UI asks.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod sheet_edges_tests;
+mod sheet_flat_tests;
+mod sheet_more_tests;
+mod sheet_profile_tests;
+mod sheet_tests;
+mod sheet_ui_tests;
+// A Bill of Materials' Kind and BOM Structure, the Sheet Metal list and
+// Flat Pattern parts on cut sheets (mitcad#1980).
+mod bom_kind_tests;
+// Sheet process profiles and allowance methods (mitcad#1939).
+mod sheet_process_tests;
+// The Hem command's forms: flat, open and rolled hems (mitcad#2112).
+mod sheet_bend_table_tests;
+mod sheet_hem_tests;
+// The rules' version flag of the corner relief at flange corners
+// (mitcad#2342).
+mod sheet_corner_flag_tests;
+// Flat Patterns nested on a cut sheet and cut with a plasma torch
+// (mitcad#2553).
+mod cut_sheet_cutting_tests;
+// Beads pressed into a sheet along sketch lines (mitcad#2645).
+mod sheet_bead_tests;
+// Library forms punched at points of a panel (mitcad#3121).
+mod sheet_punch_tests;
+// Sheet Cut to a plane (mitcad#2675).
+mod sheet_cut_plane_tests;
+// Bend tables and unfold equations as allowance methods (mitcad#3122).
+mod sheet_bend_allowance_tests;
+// Sheet Parts options: picked flange sizes, corner shapes, double bend
+// shapes and Corner Chamfer by distance and angle (mitcad#3125).
+mod sheet_options_tests;
+// Contour Flange on an edge of a sheet (mitcad#3127).
+mod sheet_contour_flange_tests;
+// The order the bends are made in: Bend Order (mitcad#3124).
+mod sheet_bend_order_tests;
+// The walls an Extrude cut leaves in sheet metal (mitcad#3088).
+mod sheet_walls_tests;
+// Corner Seam and Rip on an existing sheet (mitcad#3123).
+mod sheet_seam_tests;
+// Contour Flange's centred wall, Two Sides and Symmetric widths, several
+// chains and New Component (mitcad#3317).
+mod sheet_contour_options_tests;
+// Punch's forms of components and vertices as points (mitcad#3265).
+mod sheet_punch_form_tests;

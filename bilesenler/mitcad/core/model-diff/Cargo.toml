@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-model-diff"
+description = "Comparison of two Mitcad designs or versions, in the model's terms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No tests of its own: no test binary, which a change in the model would
+# rebuild and link for nothing (mitcad#831).
+[lib]
+test = false
+
+[dependencies]
+mitcad-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true

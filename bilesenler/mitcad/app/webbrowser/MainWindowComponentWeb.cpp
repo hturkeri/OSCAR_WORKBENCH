@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: MIT
+// Insert › Component from Web (mitcad#1579, app/COMMANDS.md "Component from
+// Web"): the INSERT group's command; the web browser component (the module
+// mitcad-webbrowser with the Chromium Embedded Framework's runtime, a
+// package of its own: BrowserComponent.hpp) downloaded on first use, asked
+// once with its size, verified with the release key and loaded at run time
+// (MitCad links nothing of CEF), and a newer one of this MitCad's interface
+// fetched in the background; the host the window asks for MitCad's parts;
+// and a downloaded file brought into this design: a component named after
+// the file, its part number from the name's first part, placed with Move.
+// A design of another format (.f3d, .FCStd, ...) opens as File › Open opens
+// it.
+#include "../MainWindow.hpp"
+
+#include <exception>
+#include <functional>
+#include <optional>
+#include <utility>
+
+#include <QAction>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLibrary>
+#include <QMenu>
+#include <QObject>
+#include <QPalette>
+#include <QPointer>
+#include <QProgressDialog>
+#include <QScopeGuard>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QtLogging>
+
+#include "../files/FileFormats.hpp"
+#include "../framework/CommandRegistry.hpp"
+#include "../framework/Dialogs.hpp"
+#include "../framework/FitToScreen.hpp"
+#include "../framework/Json.hpp"
+#include "../framework/Theme.hpp"
+#include "../update/UpdateSettings.hpp"
+#include "BrowserComponent.hpp"
+#include "BrowserComponentDownload.hpp"
+#include "BrowserComponentInstall.hpp"
+#include "BrowserModuleLoad.hpp"
+#include "BrowserWindowsVersion.hpp"
+#include "ComponentBrowserHost.hpp"
+#include "ComponentWebFiles.hpp"
+#include "TutorialPageRules.hpp"
+
+namespace mitcad {
+namespace {
+
+// The module loaded in this run (one per process, never unloaded) and the
+// component it came from.
+struct LoadedModule {
+  CreateComponentBrowserFunction create = nullptr;
+  // The tutorial pane's page (mitcad#2012).
+  CreateTutorialPageFunction createTutorial = nullptr;
+  // The rules the module keeps for tutorial pages (mitcad#2615,
+  // TutorialPageRules.hpp); 0 for a module from before them.
+  int tutorialGuards = 0;
+  // How its browser keeps a page from the computer (mitcad#2679); null for
+  // a module from before it.
+  tutorialrules::TutorialPageIsolationFunction tutorialIsolation = nullptr;
+  QString folder;
+  QString version;
+};
+LoadedModule& loadedModule() {
+  static LoadedModule loaded;
+  return loaded;
+}
+
+// This run's replacement of the component in use (mitcad#2842): the
+// background check's (updateBrowserComponent) or the one Tutorials starts
+// for a component too old to show tutorials (replaceTutorialBrowserComponent),
+// never both at once. The module loaded stays in use until MitCad starts
+// again; `installed` is the version installed beside it, used from then.
+struct ComponentReplacement {
+  QPointer<QObject> download; // the check or download under way
+  QString installed;
+};
+ComponentReplacement& componentReplacement() {
+  static ComponentReplacement replacement;
+  return replacement;
+}
+
+// The package of `offer` downloaded with a progress dialog over `window`
+// (its Cancel stops it), verified against `manifest` with the release key,
+// unpacked and made the one in use in the components' folder (from the
+// next start when a module is loaded already): `done` gets the installed
+// component, or nothing with the reason (empty when the user cancelled). A
+// failed download is told by `download`'s failed(), which the caller
+// handles. `download` is deleted once it is over.
+void downloadBrowserPackage(QWidget* window, BrowserComponentDownload* download, const QByteArray& manifest,
+                            const UpdateSource& source, const BrowserOffer& offer, const QString& title,
+                            const std::function<void(const std::optional<BrowserComponentInfo>&, const QString&)>& done) {
+  const QString root = browserComponentsRoot();
+  QDir().mkpath(root);
+  const QString zip = QDir(root).filePath(offer.version + QStringLiteral(".download.zip"));
+  auto* progress =
+      new QProgressDialog(QCoreApplication::translate("MainWindow", "Downloading the web browser component…"),
+                          QCoreApplication::translate("MainWindow", "Cancel"), 0, 1000, window);
+  progress->setWindowTitle(title);
+  progress->setMinimumDuration(0);
+  prepareProgressDialog(progress);
+  progress->setValue(0);
+  QObject::connect(progress, &QProgressDialog::canceled, download, [download, progress, done] {
+    qInfo().noquote() << QStringLiteral("Component from Web: the download of the web browser component was canceled");
+    download->cancel();
+    download->deleteLater();
+    progress->deleteLater();
+    done(std::nullopt, QString());
+  });
+  QObject::connect(download, &BrowserComponentDownload::failed, progress, &QObject::deleteLater);
+  QObject::connect(download, &BrowserComponentDownload::progress, progress, [progress](qint64 received, qint64 total) {
+    if (total > 0) {
+      progress->setValue(static_cast<int>(received * 1000 / total));
+    }
+  });
+  QObject::connect(download, &BrowserComponentDownload::downloaded, window,
+                   [download, progress, manifest, source, offer, root, done](const QString& path) {
+    progress->deleteLater();
+    download->deleteLater();
+    QString installError;
+    const bool installed = installBrowserPackage(manifest, source.keys, source.platform, kComponentBrowserAbi, offer,
+                                                 path, root, &installError);
+    QFile::remove(path);
+    if (!installed) {
+      qWarning().noquote() << QStringLiteral("Component from Web: %1").arg(installError);
+      done(std::nullopt, installError);
+      return;
+    }
+    QString problem;
+    const std::optional<BrowserComponentInfo> component = installedBrowserComponent(root, &problem);
+    done(component, component ? QString() : problem);
+  });
+  download->download(offer.url, zip, offer.size);
+}
+
+// The component's module, loaded once; null with the reason in `error`
+// when it does not load or is of another interface.
+CreateComponentBrowserFunction loadBrowserModule(const BrowserComponentInfo& component, QString* error) {
+  LoadedModule& loaded = loadedModule();
+  if (loaded.create != nullptr) {
+    return loaded.create;
+  }
+  const QString path = QDir(component.folder).filePath(component.module);
+  QLibrary* library = loadBrowserModuleFile(path, error);
+  if (library == nullptr) {
+    qWarning().noquote() << QStringLiteral("Component from Web: the browser module did not load: %1").arg(*error);
+    return nullptr;
+  }
+  // The interface first (mitcad#2289): a module of another one may lack
+  // this interface's entry points (interface 2 had no tutorial page), and
+  // is then named by its interface, in words, rather than by a missing
+  // symbol.
+  const auto abi = reinterpret_cast<ComponentBrowserAbiFunction>(library->resolve(kComponentBrowserAbiSymbol));
+  if (abi == nullptr) {
+    *error = library->errorString();
+    qWarning().noquote() << QStringLiteral("Component from Web: the browser module did not load: %1").arg(*error);
+    return nullptr;
+  }
+  const int moduleAbi = abi();
+  if (moduleAbi != kComponentBrowserAbi) {
+    *error = browserModuleInterfaceMessage(kComponentBrowserAbi, moduleAbi);
+    qWarning().noquote() << QStringLiteral("Component from Web: %1 has interface %2, not %3")
+                                .arg(QDir::toNativeSeparators(path))
+                                .arg(moduleAbi)
+                                .arg(kComponentBrowserAbi);
+    return nullptr;
+  }
+  const auto create =
+      reinterpret_cast<CreateComponentBrowserFunction>(library->resolve(kCreateComponentBrowserSymbol));
+  const auto createTutorial =
+      reinterpret_cast<CreateTutorialPageFunction>(library->resolve(kCreateTutorialPageSymbol));
+  if (create == nullptr || createTutorial == nullptr) {
+    *error = library->errorString();
+    qWarning().noquote() << QStringLiteral("Component from Web: the browser module did not load: %1").arg(*error);
+    return nullptr;
+  }
+  loaded.create = create;
+  loaded.createTutorial = createTutorial;
+  // Not part of the interface: a component of the same interface built
+  // before mitcad#2615 has no such entry and shows no tutorials.
+  const auto guards = reinterpret_cast<tutorialrules::TutorialPageGuardsFunction>(
+      library->resolve(tutorialrules::kTutorialPageGuardsSymbol));
+  loaded.tutorialGuards = guards != nullptr ? guards() : 0;
+  // Not part of the interface either (mitcad#2679): a module without it
+  // shows only the tutorials of MitCad's own source.
+  loaded.tutorialIsolation = reinterpret_cast<tutorialrules::TutorialPageIsolationFunction>(
+      library->resolve(tutorialrules::kTutorialPageIsolationSymbol));
+  loaded.folder = component.folder;
+  loaded.version = component.version;
+  qInfo().noquote() << QStringLiteral("Component from Web: loaded %1 (component %2, CEF %3)")
+                           .arg(QDir::toNativeSeparators(path), component.version, component.cef);
+  return create;
+}
+
+// What the module's window asks of MitCad: the import, the bridge's zip
+// reader, MitCad's dialogs, menus, window sizes and colors, the folders.
+// Owned by the window (its child), so it lives as long as the window.
+class BrowserHost final : public QObject, public ComponentBrowserHost {
+public:
+  using Import = std::function<WebImportResult(const QString& path, WebFileKind kind, QString* note)>;
+  BrowserHost(Import import, QString folder) : m_import(std::move(import)), m_folder(std::move(folder)) {}
+
+  WebImportResult importDownload(const QString& path, WebFileKind kind, QString* note) override {
+    return m_import(path, kind, note);
+  }
+  QString zipList(const QString& zip, QString* error) override {
+    try {
+      const QByteArray path = zip.toUtf8();
+      const rust::String json = zip_list(rustStr(path));
+      return QString::fromUtf8(json.data(), static_cast<qsizetype>(json.size()));
+    } catch (const std::exception& e) {
+      *error = errorText(e);
+      return QString();
+    }
+  }
+  bool zipExtract(const QString& zip, const QStringList& names, const QString& folder, QString* error) override {
+    try {
+      const QByteArray zipPath = zip.toUtf8();
+      const QByteArray entries = QJsonDocument(QJsonArray::fromStringList(names)).toJson(QJsonDocument::Compact);
+      const QByteArray targetPath = folder.toUtf8();
+      zip_web_extract(rustStr(zipPath), rustStr(entries), rustStr(targetPath));
+      return true;
+    } catch (const std::exception& e) {
+      *error = errorText(e);
+      return false;
+    }
+  }
+  int execDialog(QDialog* dialog) override {
+    prepareModal(dialog);
+    return mitcad::execDialog(dialog);
+  }
+  QAction* execMenu(QMenu* menu, const QPoint& at) override { return mitcad::execMenu(menu, at); }
+  bool ask(QWidget* parent, const QString& title, const QString& text) override {
+    return sheetQuestion(parent, title, text) == QMessageBox::Yes;
+  }
+  void fitWindow(QWidget* window, const QSize& preferred) override {
+    fitWindowToContents(window, FitMode::Fit, preferred);
+  }
+  ComponentBrowserColors colors(const QPalette& palette) override {
+    return {themeColor(ColorRole::Window, palette), themeColor(ColorRole::Text, palette),
+            themeColor(ColorRole::TextSecondary, palette), themeColor(ColorRole::Action, palette),
+            themeColor(ColorRole::WarningText, palette)};
+  }
+  QString componentFolder() override { return m_folder; }
+  QString profileFolder() override { return browserProfileFolder(); }
+
+private:
+  Import m_import;
+  QString m_folder;
+};
+
+QJsonObject cmd(const char* name, QJsonObject fields = {}) {
+  fields.insert(QStringLiteral("cmd"), QLatin1String(name));
+  return fields;
+}
+
+// The occurrence's path of uids from the root ("O1/O4"), from the
+// components query's tree; empty when it is not there.
+QString occurrencePath(const QJsonArray& level, const QString& uid, const QString& parent = QString()) {
+  for (const QJsonValue& value : level) {
+    const QJsonObject placed = value.toObject();
+    const QString own = placed.value(QStringLiteral("uid")).toString();
+    const QString path = parent.isEmpty() ? own : parent + QLatin1Char('/') + own;
+    if (own == uid) {
+      return path;
+    }
+    const QString inside = occurrencePath(placed.value(QStringLiteral("children")).toArray(), uid, path);
+    if (!inside.isEmpty()) {
+      return inside;
+    }
+  }
+  return QString();
+}
+
+} // namespace
+
+QString browserProfileFolder() {
+  const QString given = qEnvironmentVariable("MITCAD_WEB_PROFILE_DIR");
+  return given.isEmpty()
+             ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("web"))
+             : QDir::cleanPath(given);
+}
+
+CreateTutorialPageFunction loadTutorialPageModule(const BrowserComponentInfo& component, QString* folder,
+                                                  QString* error, bool* tooOld) {
+  if (tooOld != nullptr) {
+    *tooOld = false;
+  }
+  if (loadBrowserModule(component, error) == nullptr) {
+    return nullptr;
+  }
+  // Tutorial pages only on a module that keeps their rules (mitcad#2615):
+  // an older one let a page leave its folder and click for the user. It
+  // stays refused; Tutorials replaces it (mitcad#2842).
+  if (loadedModule().tutorialGuards < tutorialrules::kTutorialPageGuards) {
+    qWarning().noquote() << QStringLiteral("Tutorials: the web browser component %1 keeps tutorial rules %2, not %3")
+                                .arg(loadedModule().version)
+                                .arg(loadedModule().tutorialGuards)
+                                .arg(tutorialrules::kTutorialPageGuards);
+    *error = tutorialComponentTooOldMessage();
+    if (tooOld != nullptr) {
+      *tooOld = true;
+    }
+    return nullptr;
+  }
+  *folder = loadedModule().folder;
+  return loadedModule().createTutorial;
+}
+
+tutorialrules::BrowserIsolation loadedTutorialIsolation() {
+  const tutorialrules::TutorialPageIsolationFunction isolation = loadedModule().tutorialIsolation;
+  return isolation != nullptr ? tutorialrules::isolationFromInt(isolation()) : tutorialrules::BrowserIsolation{};
+}
+
+void MainWindow::registerComponentWebCommand() {
+  // Always offered: the first use downloads the web browser component.
+  CommandDef web;
+  web.id = QStringLiteral("insert.component_web");
+  web.name = tr("Component from Web…");
+  web.icon = QStringLiteral("insert-component");
+  web.tooltip = tr("Opens a browser whose downloads come into the design as components");
+  web.kind = CommandDef::Kind::Action;
+  web.mode = CommandDef::Mode::Model;
+  web.keywords = {QStringLiteral("web"),      QStringLiteral("browser"), QStringLiteral("download"),
+                  QStringLiteral("supplier"), QStringLiteral("step"),    QStringLiteral("internet"),
+                  QStringLiteral("model"),    QStringLiteral("part")};
+  web.run = [this] { openComponentBrowser(); };
+  m_registry->add(web);
+
+  // For tests (mitcad#1663): with MITCAD_TEST_WEB_FILE naming a local file,
+  // Insert Web File (Test) brings it in as a download the browser handed
+  // over, through the same import, without the web browser component.
+  const QString testFile = qEnvironmentVariable("MITCAD_TEST_WEB_FILE");
+  if (testFile.isEmpty()) {
+    return;
+  }
+  CommandDef test;
+  test.id = QStringLiteral("test.component_web_file");
+  test.name = QStringLiteral("Insert Web File (Test)");
+  test.icon = QStringLiteral("insert-component");
+  test.tooltip = QStringLiteral("For tests: brings in MITCAD_TEST_WEB_FILE as Component from Web does");
+  test.kind = CommandDef::Kind::Action;
+  // Also while a command or a sketch is open, as a download arrives then
+  // (mitcad#2281: it comes in beside an inspection, else waits).
+  test.mode = CommandDef::Mode::Any;
+  test.duringCommands = true;
+  test.run = [this, testFile] {
+    const QString file = QFileInfo(testFile).fileName();
+    const WebFileCheck check = checkWebFileName(file);
+    if (check.kind != WebFileKind::Component && check.kind != WebFileKind::Document) {
+      qWarning().noquote() << QStringLiteral("Component from Web: the test file %1 is refused: %2").arg(file, check.note);
+      return;
+    }
+    QString note;
+    const WebImportResult result = importWebDownload(testFile, check.kind, &note);
+    if (result == WebImportResult::Failed) {
+      qWarning().noquote() << QStringLiteral("Component from Web: the test file %1 was not imported: %2").arg(file, note);
+    } else if (result == WebImportResult::Waiting) {
+      // The note the browser shows under its page.
+      qInfo().noquote() << QStringLiteral("Component from Web: the test file's note: %1").arg(note);
+    }
+  };
+  m_registry->add(test);
+}
+
+void MainWindow::openComponentBrowser() {
+  if (!m_componentBrowser.isNull()) {
+    m_componentBrowser->show();
+    m_componentBrowser->raise();
+    m_componentBrowser->activateWindow();
+    return;
+  }
+  withBrowserComponent(tr("Component from Web"),
+                       tr("Component from Web needs MitCad's web browser component (the Chromium Embedded "
+                          "Framework %1), a download of %2. Download it now?"),
+                       [this](const BrowserComponentInfo& component) { return showComponentBrowser(component); });
+}
+
+void MainWindow::withBrowserComponent(const QString& title, const QString& question,
+                                      const std::function<bool(const BrowserComponentInfo&)>& then) {
+  if (!m_browserDownload.isNull()) {
+    return; // the first download is under way
+  }
+  const QString root = browserComponentsRoot();
+  QString problem;
+  const std::optional<BrowserComponentInfo> installed = installedBrowserComponent(root, &problem);
+  if (installed && installed->abi == kComponentBrowserAbi) {
+    if (then(*installed) && !installed->fromBuild) {
+      updateBrowserComponent(*installed);
+    }
+    return;
+  }
+  if (installed && installed->fromBuild) {
+    // A build's component (the tests'): never replaced by a download, so
+    // the message promises none (mitcad#2289).
+    qInfo().noquote() << QStringLiteral("Component from Web: the build's component %1 has interface %2, not %3")
+                             .arg(QDir::toNativeSeparators(installed->folder))
+                             .arg(installed->abi)
+                             .arg(kComponentBrowserAbi);
+    sheetWarning(this, title, browserModuleInterfaceMessage(kComponentBrowserAbi, installed->abi));
+    return;
+  }
+  if (installed) {
+    qInfo().noquote() << QStringLiteral("Component from Web: the installed component %1 has interface %2, not %3")
+                             .arg(installed->version)
+                             .arg(installed->abi)
+                             .arg(kComponentBrowserAbi);
+    downloadBrowserComponent(browserInterfaceMessage(kComponentBrowserAbi, installed->abi), title, question, then);
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Component from Web: %1").arg(problem);
+  downloadBrowserComponent(QString(), title, question, then);
+}
+
+bool MainWindow::browserMayStartHere(const QString& title) {
+  // What Chromium read, from which file, and where the run is are in the
+  // log (browserStartCheck, at each read), not in the words. A version that
+  // could not be read is not an old Windows (mitcad#3346): its own words,
+  // and it is read again at the next try.
+  switch (browserwindows::browserStartCheck()) {
+  case browserwindows::StartCheck::Starts:
+    return true;
+  case browserwindows::StartCheck::Unread:
+    qInfo().noquote() << QStringLiteral("%1: the web browser is not started (Windows' version could not be read)")
+                             .arg(title);
+    sheetWarning(this, title,
+                 tr("The web browser could not be started: MitCad could not read the version of Windows, which "
+                    "the browser checks as it starts and without which it would close MitCad. Tutorials and "
+                    "Component from Web are not available until the version can be read; your designs and the "
+                    "rest of MitCad are not affected."));
+    return false;
+  case browserwindows::StartCheck::OlderThan10:
+    break;
+  }
+  qInfo().noquote() << QStringLiteral("%1: the web browser is not started (Windows reads older than Windows 10)")
+                           .arg(title);
+  sheetWarning(this, title,
+               tr("The web browser could not be started: Windows gives its version as older than Windows 10, "
+                  "and the browser needs Windows 10 or newer. Tutorials and Component from Web are not available; "
+                  "your designs and the rest of MitCad are not affected."));
+  return false;
+}
+
+bool MainWindow::showComponentBrowser(const BrowserComponentInfo& component) {
+  QString error;
+  const CreateComponentBrowserFunction create = loadBrowserModule(component, &error);
+  if (create == nullptr) {
+    sheetWarning(this, tr("Component from Web"), tr("The web browser could not be loaded:\n%1").arg(error));
+    return false;
+  }
+  // Before CEF starts, where its start would end MitCad (mitcad#2802).
+  if (!browserMayStartHere(tr("Component from Web"))) {
+    return false;
+  }
+  auto* host = new BrowserHost(
+      [this](const QString& path, WebFileKind kind, QString* note) { return importWebDownload(path, kind, note); },
+      loadedModule().folder);
+  // A window of its own beside the design's, not kept above it, so that
+  // the design's window comes to the front for Move; it ends with this
+  // window (~MainWindow), its host with it.
+  QDialog* window = create(host, nullptr);
+  if (window == nullptr) {
+    delete host;
+    sheetWarning(this, tr("Component from Web"), tr("The web browser could not be started."));
+    return false;
+  }
+  host->setParent(window);
+  m_componentBrowser = window;
+  m_componentBrowser->show();
+  m_componentBrowser->raise();
+  m_componentBrowser->activateWindow();
+  return true;
+}
+
+void MainWindow::downloadBrowserComponent(const QString& why, const QString& title, const QString& question,
+                                          const std::function<bool(const BrowserComponentInfo&)>& then) {
+  const UpdateSource source = UpdateSource::fromEnvironment();
+  if (source.platform.isEmpty()) {
+    sheetInformation(this, title, tr("No web browser component is published for this kind of computer."));
+    return;
+  }
+  auto* download = new BrowserComponentDownload(this);
+  m_browserDownload = download;
+  connect(download, &BrowserComponentDownload::failed, this, [this, download, title](const QString& message) {
+    download->deleteLater();
+    sheetWarning(this, title, message);
+  });
+  connect(download, &BrowserComponentDownload::manifestFetched, this,
+          [this, download, source, why, title, question, then](const QByteArray& manifest) {
+    QString error;
+    const BrowserOffer offer =
+        checkBrowserManifest(manifest, source.keys, source.platform, kComponentBrowserAbi, QString(), &error);
+    switch (offer.status) {
+    case BrowserOffer::Status::Invalid:
+      download->deleteLater();
+      sheetWarning(this, title,
+                   tr("The web browser component could not be checked: %1")
+                       .arg(error.isEmpty() ? tr("the update manifest is not valid") : error));
+      return;
+    case BrowserOffer::Status::None:
+      download->deleteLater();
+      sheetInformation(this, title,
+                       tr("No web browser component is published for this kind of computer."));
+      return;
+    case BrowserOffer::Status::OtherInterface:
+      download->deleteLater();
+      sheetWarning(this, title,
+                   browserPublishedInterfaceMessage(kComponentBrowserAbi, offer.abis));
+      return;
+    case BrowserOffer::Status::Available:
+    case BrowserOffer::Status::Current:
+      break;
+    }
+    // Asked once, with what it is and its size.
+    QString asked = question.arg(offer.cef, browserDownloadSize(offer.size));
+    if (!why.isEmpty()) {
+      asked = why + QStringLiteral("\n\n") + asked;
+    }
+    if (sheetQuestion(this, title, asked) != QMessageBox::Yes) {
+      qInfo().noquote() << QStringLiteral("Component from Web: the download of the web browser component was declined");
+      download->deleteLater();
+      return;
+    }
+    downloadBrowserPackage(this, download, manifest, source, offer, title,
+                           [this, title, then](const std::optional<BrowserComponentInfo>& component,
+                                               const QString& problem) {
+      if (component) {
+        then(*component);
+      } else if (!problem.isEmpty()) {
+        sheetWarning(this, title, problem);
+      }
+    });
+  });
+  download->fetchManifest(source.manifestUrl);
+}
+
+void MainWindow::replaceTutorialBrowserComponent(const BrowserComponentInfo& component, const QString& lead) {
+  const QString title = tr("Tutorials");
+  ComponentReplacement& replacement = componentReplacement();
+  if (!replacement.installed.isEmpty()) {
+    // Installed in this run already (here or in the background): the
+    // module loaded is the old one until MitCad starts again.
+    qInfo().noquote() << QStringLiteral("Tutorials: the web browser component %1 is installed for the next start")
+                             .arg(replacement.installed);
+    offerRestartForBrowserComponent(title);
+    return;
+  }
+  if (component.fromBuild) {
+    // A build's component (the tests'): never replaced by a download.
+    qInfo().noquote() << QStringLiteral("Tutorials: the build's web browser component %1 is too old for tutorials")
+                             .arg(QDir::toNativeSeparators(component.folder));
+    sheetWarning(this, title,
+                 lead + QLatin1Char(' ') +
+                     tr("It is the component of this build of MitCad, which MitCad does not replace: build the "
+                        "web browser component again."));
+    return;
+  }
+  if (!replacement.download.isNull() || !m_browserDownload.isNull()) {
+    sheetInformation(this, title,
+                     lead + QLatin1Char(' ') +
+                         tr("MitCad is checking for a newer one already. Open the tutorial again in a moment."));
+    return;
+  }
+  const UpdateSource source = UpdateSource::fromEnvironment();
+  if (source.platform.isEmpty() || source.keys.isEmpty()) {
+    qInfo().noquote() << QStringLiteral("Tutorials: no platform or release key to update the web browser component");
+    sheetWarning(this, title,
+                 tutorialComponentFailedMessage(
+                     lead, source.platform.isEmpty()
+                               ? tr("No web browser component is published for this kind of computer.")
+                               : tr("This build of MitCad has no release key to verify a download with.")));
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Tutorials: the web browser component %1 is too old; checking for a newer one")
+                           .arg(component.version);
+  auto* download = new BrowserComponentDownload(this);
+  replacement.download = download;
+  m_browserDownload = download;
+  const QString installedVersion = component.version;
+  connect(download, &BrowserComponentDownload::failed, this, [this, download, title, lead](const QString& message) {
+    download->deleteLater();
+    qWarning().noquote() << QStringLiteral("Tutorials: the newer web browser component was not had: %1").arg(message);
+    sheetWarning(this, title, tutorialComponentFailedMessage(lead, message));
+  });
+  connect(download, &BrowserComponentDownload::manifestFetched, this,
+          [this, download, source, installedVersion, title, lead](const QByteArray& manifest) {
+    QString error;
+    const BrowserOffer offer = checkBrowserManifest(manifest, source.keys, source.platform, kComponentBrowserAbi,
+                                                    installedVersion, &error);
+    switch (tutorialComponentRecovery(offer)) {
+    case TutorialComponentRecovery::Unchecked:
+      download->deleteLater();
+      qWarning().noquote() << QStringLiteral("Tutorials: the update manifest was refused: %1").arg(error);
+      sheetWarning(this, title,
+                   tutorialComponentFailedMessage(
+                       lead, tr("The web browser component could not be checked: %1")
+                                 .arg(error.isEmpty() ? tr("the update manifest is not valid") : error)));
+      return;
+    case TutorialComponentRecovery::NoneNewer:
+      download->deleteLater();
+      qInfo().noquote() << QStringLiteral("Tutorials: no newer web browser component than %1 is published")
+                               .arg(installedVersion);
+      sheetInformation(this, title, tutorialComponentNoneNewerMessage(lead, offer, kComponentBrowserAbi));
+      return;
+    case TutorialComponentRecovery::Replace:
+      break;
+    }
+    // Asked once, with what it is and its size, as the first download is.
+    if (sheetQuestion(this, title,
+                      tutorialComponentReplaceQuestion(lead).arg(offer.cef, browserDownloadSize(offer.size))) !=
+        QMessageBox::Yes) {
+      qInfo().noquote() << QStringLiteral("Tutorials: the newer web browser component was declined");
+      download->deleteLater();
+      return;
+    }
+    downloadBrowserPackage(this, download, manifest, source, offer, title,
+                           [this, title, lead, installedVersion](const std::optional<BrowserComponentInfo>& installed,
+                                                                 const QString& problem) {
+      if (!installed) {
+        if (!problem.isEmpty()) {
+          sheetWarning(this, title, tutorialComponentFailedMessage(lead, problem));
+        }
+        return;
+      }
+      componentReplacement().installed = installed->version;
+      // The one loaded stays until MitCad starts again.
+      removeOldBrowserComponents(browserComponentsRoot(), installedVersion);
+      qInfo().noquote() << QStringLiteral("Tutorials: the web browser component %1 replaces %2 from the next start")
+                               .arg(installed->version, installedVersion);
+      offerRestartForBrowserComponent(title);
+    });
+  });
+  download->fetchManifest(source.manifestUrl);
+}
+
+void MainWindow::offerRestartForBrowserComponent(const QString& title) {
+  if (sheetQuestion(this, title, tutorialComponentInstalledQuestion()) == QMessageBox::Yes) {
+    qInfo().noquote() << QStringLiteral("Tutorials: MitCad restarts for the newer web browser component");
+    restartApplication();
+  }
+}
+
+void MainWindow::updateBrowserComponent(const BrowserComponentInfo& component) {
+  // Once a run: a newer package of this MitCad's interface is downloaded,
+  // verified and installed beside the one in use, which this run keeps;
+  // MitCad uses it from its next start. Not beside the replacement
+  // Tutorials started (mitcad#2842), nor after one was installed.
+  static bool checked = false;
+  ComponentReplacement& replacement = componentReplacement();
+  if (checked || !replacement.download.isNull() || !replacement.installed.isEmpty()) {
+    return;
+  }
+  checked = true;
+  const UpdateSource source = UpdateSource::fromEnvironment();
+  if (source.platform.isEmpty() || source.keys.isEmpty()) {
+    return;
+  }
+  auto* download = new BrowserComponentDownload(this);
+  replacement.download = download;
+  connect(download, &BrowserComponentDownload::failed, download, &QObject::deleteLater);
+  const QString installedVersion = component.version;
+  connect(download, &BrowserComponentDownload::manifestFetched, this,
+          [this, download, source, installedVersion](const QByteArray& manifest) {
+    QString error;
+    const BrowserOffer offer = checkBrowserManifest(manifest, source.keys, source.platform, kComponentBrowserAbi,
+                                                    installedVersion, &error);
+    if (offer.status != BrowserOffer::Status::Available || offer.expired) {
+      qInfo().noquote() << QStringLiteral("Component from Web: the web browser component %1 is current%2")
+                               .arg(installedVersion,
+                                    error.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(error));
+      download->deleteLater();
+      return;
+    }
+    const QString root = browserComponentsRoot();
+    const QString zip = QDir(root).filePath(offer.version + QStringLiteral(".download.zip"));
+    connect(download, &BrowserComponentDownload::downloaded, this,
+            [this, download, manifest, source, offer, root, installedVersion](const QString& path) {
+      download->deleteLater();
+      QString installError;
+      const bool installed = installBrowserPackage(manifest, source.keys, source.platform, kComponentBrowserAbi, offer,
+                                                   path, root, &installError);
+      QFile::remove(path);
+      if (!installed) {
+        qWarning().noquote() << QStringLiteral("Component from Web: the update of the web browser component failed: %1")
+                                    .arg(installError);
+        return;
+      }
+      componentReplacement().installed = offer.version;
+      removeOldBrowserComponents(root, installedVersion);
+      showStatus(tr("The web browser component was updated; MitCad uses it from its next start."),
+                 NoticeLevel::Information);
+    });
+    download->download(offer.url, zip, offer.size);
+  });
+  download->fetchManifest(source.manifestUrl);
+}
+
+bool MainWindow::insertWebDownload(const QString& path, QString* error) {
+  const QString file = QFileInfo(path).fileName();
+  // From Idle, or beside a command that changes nothing in the design
+  // (importWebDownload's gate, mitcad#2281).
+  if (!canChangeModel()) {
+    *error = changeBlockedReason();
+    return false;
+  }
+  // Move waits while a file comes in (startWebDownloadMove), and starts
+  // from the event loop after it, on this file or the last one brought in.
+  m_webImporting = true;
+  const auto moveAfter = qScopeGuard([this] {
+    m_webImporting = false;
+    if (m_webMovePending) {
+      QTimer::singleShot(0, this, [this] { startWebDownloadMove(); });
+    }
+  });
+  leaveStartPage();
+  const QString name = webComponentName(file);
+  const QString partNumber = webPartNumber(name);
+  const QString absolute = QFileInfo(path).absoluteFilePath();
+  const int depth = undoDepth();
+  // Hidden parents the insert shows (mitcad#1995) and the isolation it
+  // joins (mitcad#4050), said again with Move.
+  m_shownParentsNote.clear();
+  const auto undoBack = [this, depth] {
+    while (undoDepth() > depth && runModelCommand(cmd("undo"))) {
+    }
+  };
+  QJsonObject made;
+  qsizetype bodies = 0;
+  if (fileKind(path) == FileKind::Design) {
+    // A copy, as Insert Component makes one: the design keeps it when the
+    // downloaded file is gone.
+    QJsonObject command = cmd("insert_component", {{QStringLiteral("path"), absolute},
+                                                   {QStringLiteral("link"), false},
+                                                   {QStringLiteral("name"), name}});
+    if (!runModelCommand(command, &made)) {
+      *error = m_lastError;
+      return false;
+    }
+    bodies = made.value(QStringLiteral("bodies")).toArray().size();
+  } else {
+    // A new component of the active one holding the file's bodies (a STEP
+    // assembly's parts as components inside it), as Import reads the file.
+    const QString active =
+        queryObject({{QStringLiteral("query"), QStringLiteral("components")}}).value(QStringLiteral("active")).toString();
+    if (!runModelCommand(cmd("create_component", {{QStringLiteral("name"), name}}), &made) &&
+        !runModelCommand(cmd("create_component"), &made)) {
+      *error = m_lastError;
+      return false;
+    }
+    // Straight into the component just made, not into one more of its own
+    // (import_file's `wrap`, mitcad#1629).
+    QJsonObject command =
+        cmd("import_file", {{QStringLiteral("path"), absolute}, {QStringLiteral("wrap"), false}});
+    if (fileKind(path) == FileKind::Mesh) {
+      command.insert(QStringLiteral("unit_mm"), 1.0);
+    }
+    QJsonObject imported;
+    const bool ok = runModelCommand(command, &imported);
+    const QString importError = m_lastError;
+    if (!active.isEmpty()) {
+      runModelCommand(cmd("activate_component", {{QStringLiteral("component"), active}}));
+    }
+    if (!ok) {
+      undoBack();
+      *error = importError;
+      return false;
+    }
+    bodies = imported.value(QStringLiteral("bodies")).toArray().size();
+  }
+  const QString component = made.value(QStringLiteral("component")).toString();
+  const QString occurrence = made.value(QStringLiteral("occurrence")).toString();
+  const QString shownName = made.value(QStringLiteral("name")).toString();
+  QString storedNumber;
+  if (!partNumber.isEmpty()) {
+    QJsonObject set;
+    if (runModelCommand(cmd("set_property", {{QStringLiteral("owner"), component},
+                                             {QStringLiteral("set"), QStringLiteral("Identity")},
+                                             {QStringLiteral("key"), QStringLiteral("Part number")},
+                                             {QStringLiteral("type"), QStringLiteral("text")},
+                                             {QStringLiteral("value"), partNumber}}),
+                        &set)) {
+      storedNumber = set.value(QStringLiteral("value")).toString();
+    }
+  }
+  if (undoDepth() > depth + 1) {
+    runModelCommand(cmd("merge_undo", {{QStringLiteral("depth"), depth},
+                                       {QStringLiteral("label"), tr("Insert %1").arg(file)}}));
+  }
+  qInfo().noquote() << QStringLiteral("Component from Web: inserted %1 as component %2 (%3, occurrence %4, %5 body(ies)), "
+                                      "part number %6")
+                           .arg(file, shownName, component, occurrence)
+                           .arg(bodies)
+                           .arg(storedNumber.isEmpty() ? QStringLiteral("none") : storedNumber);
+  m_viewer->fitAll();
+  // Placed with Move, started from the event loop (mitcad#1839): a zip's
+  // Import brings in its checked files one after another (as do the files
+  // that waited for a command, mitcad#2281), and Move, a command itself,
+  // would make the next one wait; so Move waits until the last is in and
+  // then starts once, on it.
+  m_webMoveComponent = component;
+  m_webMoveOccurrence = occurrence;
+  m_webMoveName = shownName;
+  m_webMoveNote = m_shownParentsNote;
+  m_webMovePending = true;
+  return true;
+}
+
+void MainWindow::startWebDownloadMove() {
+  // During a later file's import (should it turn the event loop), that
+  // import's own timer starts Move after it.
+  if (!m_webMovePending || m_webImporting) {
+    return;
+  }
+  // Brought in beside an inspection (mitcad#2281): Move starts when it
+  // closes (followArrivals), on the last file brought in.
+  if (m_mode != Mode::Idle && arrivalGate() == ArrivalGate::Beside) {
+    if (!m_webMoveWaits) {
+      m_webMoveWaits = true;
+      qInfo().noquote() << QStringLiteral("Component from Web: Move on %1 waits until %2 closes")
+                               .arg(m_webMoveName, arrivalWaitsFor());
+    }
+    return;
+  }
+  m_webMovePending = false;
+  m_webMoveWaits = false;
+  // The design's window in front, the new occurrence selected.
+  SelectionItem item;
+  item.kind = SelectKind::Component;
+  item.owner = m_webMoveComponent;
+  item.occurrence = occurrencePath(
+      queryObject({{QStringLiteral("query"), QStringLiteral("components")}}).value(QStringLiteral("occurrences")).toArray(),
+      m_webMoveOccurrence);
+  if (item.occurrence.isEmpty()) {
+    // Taken back meanwhile (an undo before the inspection closed).
+    qInfo().noquote() << QStringLiteral("Component from Web: Move did not start for %1: it is no longer in the design")
+                             .arg(m_webMoveName);
+    return;
+  }
+  if (m_mode != Mode::Idle) {
+    qInfo().noquote() << QStringLiteral("Component from Web: Move did not start for %1").arg(m_webMoveName);
+    return;
+  }
+  QWidget* top = window();
+  if (top->isMinimized()) {
+    top->showNormal();
+  }
+  top->raise();
+  top->activateWindow();
+  startCommand(QStringLiteral("solid.move"), {item}, nullptr);
+  if (m_mode != Mode::Command) {
+    qInfo().noquote() << QStringLiteral("Component from Web: Move did not start for %1").arg(m_webMoveName);
+  } else if (!m_webMoveNote.isEmpty()) {
+    // The parents the insert showed (mitcad#1995) and the isolation it
+    // joined (mitcad#4050): said with Move's start,
+    // and again when it closes.
+    m_placementNote = m_webMoveNote;
+    showHint(m_placementNote);
+  }
+  m_webMoveNote.clear();
+}
+
+} // namespace mitcad

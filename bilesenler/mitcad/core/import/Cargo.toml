@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-import"
+description = "Design import: the dump IR of an .f3d file (also of an .ipt file) replayed as Mitcad features with all its families; .solidcraft designs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mitcad_import"
+
+[dependencies]
+mitcad-model.workspace = true
+# The dump IR the replay reads.
+mitcad-dump = { path = "../dump" }
+# The replay's core (mitcad#785), re-exported with its public paths.
+mitcad-import-replay = { path = "../import-replay" }
+# The replay's families above its core (mitcad#785).
+mitcad-import-joints = { path = "../import-joints" }
+mitcad-import-primitives = { path = "../import-primitives" }
+mitcad-import-sheet = { path = "../import-sheet" }
+# The appearances family (mitcad#791), re-exported as `appearances`.
+mitcad-import-appearances = { path = "../import-appearances" }
+# .solidcraft designs (mitcad#450), re-exported as `solidcraft` (mitcad#785).
+mitcad-import-solidcraft = { path = "../import-solidcraft" }
+serde_json.workspace = true
+
+[dev-dependencies]
+# The mock geometry kernel of the model tests.
+mitcad-model = { workspace = true, features = ["testing"] }
+# The .f3d reader's crates the replay's tests build their dumps and
+# stored geometry with.
+mitcad-f3d-design = { path = "../f3d-design" }
+# What the imports share (the tests use the progress, planar faces, the
+# sketch helpers and the bodies of one replay).
+mitcad-import-base = { path = "../import-base" }
+# Test documents packed in memory.
+mitcad-zip = { path = "../zip" }
+# The JSON api: the tests' commands and queries, and the commands a cut
+# and paste runs (mitcad#778: the import's callers pass them in).
+mitcad-model-api = { path = "../model-api" }
+# The api, the model and the replay for the mock kernel, compiled there
+# once (mitcad#3741): the tests link them instead of compiling them again.
+# The second is a dev-dependency on a crate above this one, which cargo
+# allows; the tests' own import is still this crate's.
+mitcad-model-tests-support = { path = "../model-tests/support" }
+mitcad-model-tests-support-import = { path = "../model-tests/support-import" }

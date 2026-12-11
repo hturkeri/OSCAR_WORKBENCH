@@ -25,7 +25,8 @@ from .toolbox import ToolboxWidget
 APP_TITLE = "MTAG Workbench"
 UNIT_SYSTEMS = [("si", "SI (m, kg, s, K)"), ("si_mm", "SI-mm (mm, kg, s, K)"), ("metric", "Metrik (cm, g, s, °C)"),
                 ("us", "ABD (in, lbm, s, °F)")]
-EXT_FILTER = ("Desteklenen veriler (*.step *.stp *.pcad *.msh *.cas);;STEP (*.step *.stp);;persistCAD (*.pcad);;"
+EXT_FILTER = ("Desteklenen veriler (*.step *.stp *.pcad *.mitcad *.msh *.cas);;STEP (*.step *.stp);;persistCAD (*.pcad);;"
+              "MitCad (*.mitcad);;"
               "Fluent ağı (*.msh);;Tüm dosyalar (*)")
 
 

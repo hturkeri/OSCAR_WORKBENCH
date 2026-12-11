@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the MitCad model through its JSON api (mitcad#777): sweeps,
+//! lofts, pipes, coils, ribs and webs (F3), pipes' corners, tight bends and
+//! helix turns, lofts' tangent edges and end conditions, ribs normal to
+//! their curves and thin walls along splines.
+//!
+//! Split from `features-profile` so that cargo compiles the two in
+//! parallel (mitcad#2867, core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod f3_tests;
+// A pipe's Corners, mitered or rounded (mitcad#1448).
+mod pipe_corners_tests;
+// A pipe whose path bends tighter than its section warns (mitcad#1497).
+mod pipe_tight_bends_tests;
+// A pipe along a helix whose turns lie closer than its section is refused
+// at once (mitcad#1788).
+mod pipe_helix_turns_tests;
+// A loft's Tangent Edges, merged or kept (mitcad#2162).
+mod loft_tangent_edges_tests;
+// A loft's Perpendicular to Face end condition and a surface loft of
+// curves with end conditions (mitcad#2345).
+mod loft_perpendicular_tests;
+// A rib's Direction Normal to Curves: the far side the chain offset by
+// the depth (mitcad#2398).
+mod rib_normal_tests;
+// Thin walls along open and closed splines and chains with splines
+// (mitcad#2594).
+mod thin_spline_tests;
+// FreeCAD 0.21's construction of growing helices (mitcad#2818).
+mod freecad_0_21_helix_tests;
+// A coil's flat start and end turns (mitcad#3361).
+mod coil_flat_ends_tests;
+// A hollow loft through two sketch profiles of one hole each (mitcad#3207).
+mod loft_hollow_tests;
+// Revolve, Sweep and Loft of a profile of two sketches' curves, as of one
+// sketch's profile (mitcad#3447).
+mod profile_curves_3447_tests;
+// Sweep, Pipe, Rib, Loft, Boundary Surface and 3D-sketch paths of 10 mm
+// pieces at the origin and 215 km from it (mitcad#3563).
+mod far_paths_3563_tests;

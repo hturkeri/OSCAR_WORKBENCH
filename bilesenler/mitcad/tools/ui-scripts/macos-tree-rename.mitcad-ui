@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+wait-idle 30
+expect-viewport
+window-resize 1440 1000
+click-logged '^Browser Root/Bodies at '
+key Right
+dblclick-logged '^Browser Root/Bodies/Body1 at '
+expect-tree-rename Body1
+screenshot ${MITCAD_TEST_SHOTS}/body-double-click.png
+screenshot-screen ${MITCAD_TEST_SHOTS}/body-native.png
+key Escape
+click-logged '^Browser Root/Bodies/Body1 at '
+key F2
+expect-tree-rename Body1
+type Plate
+key Return
+expect-log '^Renamed Body1 to Plate$'
+expect-log '^Browser Root/Bodies/Plate at '
+# A slow second click must use the same opaque editor. The renamed row
+# stays selected and current (mitcad#2687), so a click on it now would
+# already be the second click and the next one would land in its editor:
+# make another row current first, then click Plate twice, slowly.
+click-logged '^Browser Root/Bodies at '
+click-logged '^Browser Root/Bodies/Plate at '
+sleep 700
+click-logged '^Browser Root/Bodies/Plate at '
+expect-tree-rename Plate
+type DiscardedName
+key Escape
+# Esc must discard the draft: re-enter the committed name and inspect it.
+click-logged '^Browser Root/Bodies/Plate at '
+key F2
+expect-tree-rename Plate
+key Escape
+dblclick-logged '^Browser Root/Bracket:1 at '
+expect-tree-rename Bracket
+screenshot ${MITCAD_TEST_SHOTS}/component.png
+key Escape
+# Projects starts hidden until the user requests it.
+command view.projects
+focus-widget projectsTree
+key Home Right End
+key F2
+screenshot-screen ${MITCAD_TEST_SHOTS}/projects-before-check-native.png
+expect-tree-rename base
+screenshot ${MITCAD_TEST_SHOTS}/projects.png
+key Escape

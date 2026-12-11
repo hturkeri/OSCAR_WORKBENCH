@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# What runs beside what in tools/check-all.sh (mitcad#2886).
+#
+# The check's steps in their order, with --overlap auto and the test runner
+# (docs/development.md, "The check script"):
+#
+#   configure
+#   build            beside it the crates' test build (core.cargo_build and
+#                    core.cargo_build_release, the ctests themselves, when
+#                    the ctest plan runs them; its own cargo jobs and memory
+#                    limit), which needs nothing the build makes; with the
+#                    cluster's test queue answering also the ctest step
+#                    (mitcad#2964; the test runner's own target built
+#                    first, check-logs/build-runner.log): through the queue
+#                    on the nodes, each crate's tests as soon as that build
+#                    has linked the crate's test binaries, when the crate
+#                    does not link the C++ bridge; every other test (C++
+#                    test programs, the bridge, mitcad-cli, the application,
+#                    generated files) waits for the build step to pass
+#                    (mitcad-testrun --build-gate check-logs/build.phase); a
+#                    failed build stops the early tests and ends the run
+#   ctest            beside it the lint steps; the crates' test build's
+#                    ctest starts only once the build beside has ended
+#                    (mitcad#3025: the runner holds it while
+#                    check-logs/cargo-tests.phase says planning or running,
+#                    --built-beside-phase; ctest -j waits for it) and then
+#                    finds it done (--built-beside), and each crate's tests
+#                    start as soon as that build has linked the crate's test
+#                    binaries (--cargo-messages, mitcad#2906)
+#   corpus           in the background beside the UI tests
+#   (queue)          with the cluster's test queue answering (mitcad#2906):
+#                    the ctest step (unless it started beside the build
+#                    step), the corpus step and the UI tests start at once
+#                    after the build, and the queue places their
+#                    entries over every check that runs (the older check's
+#                    first); no split of the nodes below
+#   ui               with cluster nodes that take work and UI tests to run:
+#                    beside the ctest step (that step and then the corpus
+#                    in the background), from the end of the build on half
+#                    of the nodes, which the test runner then leaves out,
+#                    on this machine once the ctest step has ended and on
+#                    the other nodes once the corpus has too; the UI tests
+#                    sensitive to load only on this machine; without nodes
+#                    after the ctest step, as before
+#   ui-compute, the UI tests that run again
+#                    after the corpus (and the ctest step), alone as before
+#
+# Sourced by tools/check-all.sh:
+#   step_order_cargo_builds PLAN
+#       the crates' test builds (core.cargo_build, core.cargo_build_release)
+#       that the ctest plan (check-logs/ctest-plan.tsv's form) runs, a name
+#       a line
+#   step_order_cargo_jobs MIB CORES PER_JOB_MIB
+#       cargo's jobs for that memory (MiB; 0 or less: unknown) and cores:
+#       half the cores, at most 8, at most one per PER_JOB_MIB, at least 1
+#       (mitcad#2844)
+#   step_order_ui_beside OVERLAPPING CTEST_RUNS HOSTS UI_TESTS
+#       0 when the UI step runs beside the ctest step: the steps overlap
+#       (1), the ctest step runs (1), the UI tests have hosts besides this
+#       machine (HOSTS above 1) and there are UI tests to run (above 0)
+#   step_order_local_open PHASE_FILE GROUP_RUNS
+#       0 when this machine takes UI tests: no PHASE_FILE (the UI step after
+#       the ctest step), the file says "ended", or the group that writes it
+#       no longer runs (GROUP_RUNS 0)
+#   step_order_ui_nodes NODES [WANTED]
+#       how many of the NODES take UI tests while the ctest step runs beside
+#       them: WANTED (MITCAD_UI_BESIDE_NODES, 1 to NODES), else half of them
+#       rounded up. The test runner leaves those out of its runs then
+#       (mitcad-testrun --no-node) and the UI tests take no other node, so
+#       that a test with a time limit never shares a node's processors with
+#       a dozen UI tests (bundle-dev-205: geometry.port.0007 got 8.5 s of
+#       CPU in 12.3 s beside them)
+#   step_order_queued OVERLAPPING MODE ANSWERS
+#       0 when the tests go through the cluster's test queue (mitcad#2906):
+#       the steps overlap (1), --queue is auto and the queue answers (1)
+#   step_order_ctest_beside_build HERE RELEASE RUNNER QUEUED
+#       0 when the ctest step starts beside the build step (mitcad#2964):
+#       the steps overlap with the build and ctest steps and the test
+#       runner (HERE 1), no release gate (RELEASE 0: its fingerprints read
+#       the built tests), the runner's own target built (RUNNER 1) and the
+#       queue answering (QUEUED 1)
+#   step_order_local_only ROOM CAP RETRYING
+#       0 when a UI test runs only on this machine: it is sensitive to load,
+#       its learnt room (ROOM, empty for none) below the cap CAP, or it runs
+#       again after failing among the others (RETRYING 1). The rooms are
+#       learnt here, and on a node they do not count the node's other work
+#       (bundle-dev-205: ui-orbit-screens, room 6, failed on nodes twice).
+#       The script's own order (ui_round) asks with the room; the UI step
+#       through the cluster's test queue only with RETRYING (ROOM empty),
+#       since the queue places a test with a room on a node within it
+#       (mitcad#2953)
+#   step_order_beside_builds PHASE_FILE
+#       0 while the crates' test build beside the build step still builds
+#       (mitcad#3025): the file's first word is planning or running. The
+#       ctest step does not start its own core.cargo_build* then (the test
+#       runner reads the file the same way, --built-beside-phase), so that
+#       one such build runs at a time
+#   step_order_early_job_mib [MIB]
+#       the memory per cargo job of the crates' test build beside the build
+#       step, in MiB: MIB (MITCAD_CARGO_JOB_MIB) when it is a positive
+#       number, else 7168 (mitcad#3025: one rustc of mitcad-model takes
+#       about 7 GB; at 3 GiB a job the group took 13.2 GB beside the
+#       build's 19.5 and the check was killed for memory)
+#   step_order_build_failed PHASE_FILE
+#       0 when the build step's state (check-logs/build.phase) says failed:
+#       the ctest step beside it runs no test then, since its tests would
+#       run an earlier build's binaries (mitcad#3451: a runner that started
+#       after the build had failed ran every test without the gate)
+#   step_order_build_gate PHASE_FILE
+#       0 when the test runner is given the build step's state as its
+#       --build-gate: the state says running or failed (a runner gated on
+#       "failed" starts nothing)
+#   step_order_kill_tree PID
+#       stops the process and every process below it, the highest first:
+#       each process's children are listed, then it is stopped, then they
+#       are (mitcad#3451). The test runner is stopped before its ssh's, so
+#       it never reads its own ssh's end (exit 255 with nothing said) as
+#       lost nodes; the lowest first left four sound nodes out of a stopped
+#       check's run
+# Run:
+#   tools/check-step-order.sh --self-test
+#       checks each with its cases and that tools/check-all.sh starts its
+#       steps in this order (the ctest repo.check-step-order)
+
+step_order_cargo_builds() {
+  awk -F'\t' '$2 == "run" && ($1 == "core.cargo_build" || $1 == "core.cargo_build_release") { print $1 }' "$1"
+}
+
+step_order_cargo_jobs() {
+  local mib=$1 jobs=$(($2 / 2)) per=$3
+  [ "$jobs" -le 8 ] || jobs=8
+  [ "$mib" -le 0 ] || [ "$jobs" -le $((mib / per)) ] || jobs=$((mib / per))
+  [ "$jobs" -ge 1 ] || jobs=1
+  echo "$jobs"
+}
+
+step_order_ui_beside() {
+  [ "$1" = 1 ] && [ "$2" = 1 ] && [ "$3" -gt 1 ] && [ "$4" -gt 0 ]
+}
+
+step_order_local_open() {
+  [ -n "$1" ] || return 0
+  [ "$(cat "$1" 2> /dev/null)" = ended ] && return 0
+  [ "$2" = 0 ]
+}
+
+step_order_ui_nodes() {
+  local nodes=$1 wanted=${2:-}
+  if [[ $wanted =~ ^[0-9]+$ ]] && [ "$wanted" -ge 1 ]; then
+    [ "$wanted" -le "$nodes" ] || wanted=$nodes
+  else
+    wanted=$(((nodes + 1) / 2))
+  fi
+  echo "$wanted"
+}
+
+step_order_local_only() {
+  [ "$3" = 1 ] && return 0
+  [ -n "$1" ] && [ "$1" -lt "$2" ]
+}
+
+step_order_queued() {
+  [ "$1" = 1 ] && [ "$2" = auto ] && [ "$3" = 1 ]
+}
+
+step_order_ctest_beside_build() {
+  [ "$1" = 1 ] && [ "$2" = 0 ] && [ "$3" = 1 ] && [ "$4" = 1 ]
+}
+
+step_order_beside_builds() {
+  local word=""
+  read -r word _ 2> /dev/null < "$1"
+  [ "$word" = planning ] || [ "$word" = running ]
+}
+
+step_order_early_job_mib() {
+  if [[ ${1:-} =~ ^[1-9][0-9]*$ ]]; then
+    echo "$1"
+  else
+    echo 7168
+  fi
+}
+
+step_order_build_failed() {
+  local word=""
+  read -r word _ 2> /dev/null < "$1"
+  [ "$word" = failed ]
+}
+
+step_order_build_gate() {
+  local word=""
+  read -r word _ 2> /dev/null < "$1"
+  [ "$word" = running ] || [ "$word" = failed ]
+}
+
+step_order_kill_tree() {
+  local child children
+  children=$(pgrep -P "$1" 2> /dev/null)
+  kill "$1" 2> /dev/null
+  for child in $children; do step_order_kill_tree "$child"; done
+}
+
+# The self-test: its scratch files, overwritten by each run, in the folder
+# given (default build/check-step-order-self-test in the checkout).
+step_order_self_test() {
+  local failed=0 out dir plan phase check want
+  fail() {
+    echo "FAIL: $*" >&2
+    failed=1
+  }
+  dir=${1:-$(dirname "${BASH_SOURCE[0]}")/../build/check-step-order-self-test}
+  mkdir -p "$dir" || return 1
+  plan=$dir/ctest-plan.tsv
+  phase=$dir/ctest.phase
+
+  # The crates' test builds the plan runs, and only those.
+  printf '%s\t%s\t%s\t%s\n' core.cargo_build run f1 changed core.cargo_build_release skip f2 \
+    "passed with these sources" core.model run f3 changed core.cargo_build.extra run f4 changed > "$plan"
+  out=$(step_order_cargo_builds "$plan")
+  [ "$out" = core.cargo_build ] || fail "cargo builds: \"$out\", not core.cargo_build"
+  printf '%s\t%s\t%s\t%s\n' core.cargo_build_release run f2 all core.cargo_build run f1 all > "$plan"
+  out=$(step_order_cargo_builds "$plan" | tr '\n' ' ')
+  [ "$out" = "core.cargo_build_release core.cargo_build " ] || fail "cargo builds, both: \"$out\""
+  printf '%s\t%s\t%s\t%s\n' core.cargo_build skip f1 "passed with these sources" core.model run f3 changed > "$plan"
+  out=$(step_order_cargo_builds "$plan")
+  [ -z "$out" ] || fail "cargo builds, none run: \"$out\""
+
+  # cargo's jobs: half the cores, at most 8, one per 3 GiB, at least 1.
+  out=$(step_order_cargo_jobs 62000 64 3072)
+  [ "$out" = 8 ] || fail "jobs, 62G and 64 cores: $out, not 8"
+  out=$(step_order_cargo_jobs 23914 64 3072)
+  [ "$out" = 7 ] || fail "jobs, 23.4G and 64 cores: $out, not 7"
+  out=$(step_order_cargo_jobs 62000 6 3072)
+  [ "$out" = 3 ] || fail "jobs, 62G and 6 cores: $out, not 3"
+  out=$(step_order_cargo_jobs 1000 64 3072)
+  [ "$out" = 1 ] || fail "jobs, 1G: $out, not 1"
+  out=$(step_order_cargo_jobs 0 64 3072)
+  [ "$out" = 8 ] || fail "jobs, memory unknown: $out, not 8"
+  out=$(step_order_cargo_jobs 62000 1 3072)
+  [ "$out" = 1 ] || fail "jobs, one core: $out, not 1"
+
+  # The UI step beside the ctest step only with nodes, the overlap, the
+  # ctest step and UI tests to run.
+  step_order_ui_beside 1 1 3 5 || fail "ui beside: nodes, overlap, ctest and UI tests"
+  ! step_order_ui_beside 1 1 1 5 || fail "ui beside: without nodes"
+  ! step_order_ui_beside 0 1 3 5 || fail "ui beside: --overlap off"
+  ! step_order_ui_beside 1 0 3 5 || fail "ui beside: no ctest step"
+  ! step_order_ui_beside 1 1 3 0 || fail "ui beside: no UI test to run"
+
+  # This machine takes UI tests after the ctest step, or when the group
+  # that runs it has ended without saying so.
+  step_order_local_open "" 1 || fail "local: the UI step after the ctest step"
+  echo running > "$phase"
+  ! step_order_local_open "$phase" 1 || fail "local: while the ctest step runs"
+  step_order_local_open "$phase" 0 || fail "local: the group ended without the phase"
+  echo ended > "$phase"
+  step_order_local_open "$phase" 1 || fail "local: after the ctest step, the corpus running"
+  ! step_order_local_open "$dir/no-such-phase" 1 || fail "local: no phase file yet, the group running"
+
+  # The nodes that take UI tests beside the ctest step: half rounded up,
+  # or as many as asked within the nodes.
+  out=$(step_order_ui_nodes 5)
+  [ "$out" = 3 ] || fail "ui nodes of 5: $out, not 3"
+  out=$(step_order_ui_nodes 1)
+  [ "$out" = 1 ] || fail "ui nodes of 1: $out, not 1"
+  out=$(step_order_ui_nodes 4 '')
+  [ "$out" = 2 ] || fail "ui nodes of 4: $out, not 2"
+  out=$(step_order_ui_nodes 5 4)
+  [ "$out" = 4 ] || fail "ui nodes of 5, 4 asked: $out, not 4"
+  out=$(step_order_ui_nodes 5 9)
+  [ "$out" = 5 ] || fail "ui nodes of 5, 9 asked: $out, not 5"
+  out=$(step_order_ui_nodes 5 0)
+  [ "$out" = 3 ] || fail "ui nodes of 5, 0 asked: $out, not 3"
+  out=$(step_order_ui_nodes 5 two)
+  [ "$out" = 3 ] || fail "ui nodes of 5, \"two\" asked: $out, not 3"
+
+  # A UI test sensitive to load stays on this machine; the others go
+  # anywhere.
+  step_order_local_only 6 12 0 || fail "local only: a room of 6 below the cap 12"
+  step_order_local_only 0 12 0 || fail "local only: a room of 0"
+  step_order_local_only "" 12 1 || fail "local only: a test that runs again"
+  ! step_order_local_only 12 12 0 || fail "local only: a room at the cap"
+  ! step_order_local_only "" 12 0 || fail "local only: no room learnt"
+
+  # Through the queue only with the overlap, --queue auto and an answer.
+  step_order_queued 1 auto 1 || fail "queued: overlap, auto and an answer"
+  ! step_order_queued 1 auto 0 || fail "queued: no answer"
+  ! step_order_queued 1 off 1 || fail "queued: --queue off"
+  ! step_order_queued 0 auto 1 || fail "queued: --overlap off"
+
+  # The ctest step beside the build step only with all four (mitcad#2964).
+  step_order_ctest_beside_build 1 0 1 1 || fail "beside the build: overlap, no release gate, runner, queue"
+  ! step_order_ctest_beside_build 0 0 1 1 || fail "beside the build: no overlap, build or ctest step"
+  ! step_order_ctest_beside_build 1 1 1 1 || fail "beside the build: a release gate"
+  ! step_order_ctest_beside_build 1 0 0 1 || fail "beside the build: the runner did not build"
+  ! step_order_ctest_beside_build 1 0 1 0 || fail "beside the build: the queue does not answer"
+
+  # The ctest step's own crates' test build waits while the group beside the
+  # build step still plans or builds it, and only then (mitcad#3025).
+  phase=$dir/cargo-tests.phase
+  for want in planning running "running 1234"; do
+    echo "$want" > "$phase"
+    step_order_beside_builds "$phase" || fail "build beside: \"$want\" does not hold the ctest step's build"
+  done
+  for want in ok failed none "" runningx; do
+    echo "$want" > "$phase"
+    ! step_order_beside_builds "$phase" || fail "build beside: \"$want\" holds the ctest step's build"
+  done
+  ! step_order_beside_builds "$dir/no-such-phase" || fail "build beside: no state file holds the build"
+
+  # The group's memory per cargo job: 7 GiB, or the variable's.
+  out=$(step_order_early_job_mib)
+  [ "$out" = 7168 ] || fail "early job MiB, unset: $out, not 7168"
+  out=$(step_order_early_job_mib "")
+  [ "$out" = 7168 ] || fail "early job MiB, empty: $out, not 7168"
+  out=$(step_order_early_job_mib 4096)
+  [ "$out" = 4096 ] || fail "early job MiB, 4096: $out"
+  for want in 0 -1 7G 07; do
+    out=$(step_order_early_job_mib "$want")
+    [ "$out" = 7168 ] || fail "early job MiB, \"$want\": $out, not 7168"
+  done
+  # With it 62 GB available and 64 cores give the group 8 jobs, 23.4 GB
+  # give it 3 (7 at 3 GiB a job).
+  out=$(step_order_cargo_jobs 62000 64 "$(step_order_early_job_mib)")
+  [ "$out" = 8 ] || fail "early jobs, 62G: $out, not 8"
+  out=$(step_order_cargo_jobs 23914 64 "$(step_order_early_job_mib)")
+  [ "$out" = 3 ] || fail "early jobs, 23.4G: $out, not 3"
+
+  # A build that has failed runs no ctest; the runner is gated while the
+  # build runs and after it failed (mitcad#3451).
+  phase=$dir/build.phase
+  echo failed > "$phase"
+  step_order_build_failed "$phase" || fail "build failed: \"failed\" lets the ctest step run"
+  step_order_build_gate "$phase" || fail "build gate: \"failed\" runs the tests without the gate"
+  echo running > "$phase"
+  ! step_order_build_failed "$phase" || fail "build failed: \"running\" stops the ctest step"
+  step_order_build_gate "$phase" || fail "build gate: \"running\" runs the tests without the gate"
+  for want in ok none ""; do
+    echo "$want" > "$phase"
+    ! step_order_build_failed "$phase" || fail "build failed: \"$want\" stops the ctest step"
+    ! step_order_build_gate "$phase" || fail "build gate: \"$want\" gates the tests"
+  done
+  ! step_order_build_failed "$dir/no-such-phase" || fail "build failed: no state file stops the ctest step"
+  ! step_order_build_gate "$dir/no-such-phase" || fail "build gate: no state file gates the tests"
+
+  # A stop reaches each process before its children (mitcad#3451): the
+  # tree 1 > (2 > 4, 3), with pgrep and kill stood in for.
+  out=$(
+    pgrep() { case $2 in (1) printf '2\n3\n' ;; (2) echo 4 ;; esac; }
+    kill() { printf '%s ' "$1"; }
+    step_order_kill_tree 1
+  )
+  [ "$out" = "1 2 4 3 " ] || fail "kill tree: stopped in the order \"$out\", not \"1 2 4 3 \""
+
+  # The check script decides by these and starts its steps in this order.
+  check="$(dirname "${BASH_SOURCE[0]}")/check-all.sh"
+  # line text: the number of the first line holding the text.
+  line() { grep -n -m1 -F -e "$1" "$check" | cut -d: -f1; }
+  for want in 'source "$PIPE/tools/check-step-order.sh"' 'step_order_cargo_builds ' 'step_order_cargo_jobs "$mib"' \
+    'step_order_ui_beside 1 1 ' 'step_order_local_open ' '--built-beside' 'ui_host_open "$host" || continue' \
+    'step_order_ui_nodes ' 'step_order_local_only ' '--no-node' 'ui_host_suits "${pending[$i]}" "$host"' \
+    'step_order_queued "$overlap"' '--cargo-messages "$CARGO_MESSAGES"' 'MITCAD_CARGO_MESSAGES=$CARGO_MESSAGES' \
+    'beside+=(--queue)' '--queue-ui "$LOGS/ui-queue.tsv"' 'ui_round_queue ${PENDING[@]+"${PENDING[@]}"}' \
+    'step_order_ctest_beside_build "$here" "$release" "$runner" "$queued"' \
+    'beside+=(--build-gate "$TESTRUN_BUILD_GATE")' 'TESTRUN_BUILD_GATE=$gate test_step ctest' \
+    'echo ok > "$BUILD_PHASE"' 'echo failed > "$BUILD_PHASE"' \
+    'pipeline_mark build-failed' '    build_failed' 'pipeline_mark links-done' 'pipeline_mark rust-done' \
+    'beside+=(--built-beside-phase "$CARGO_PHASE")' \
+    'while step_order_beside_builds "$CARGO_PHASE" && bg_runs cargo-tests; do' \
+    'per=$(step_order_early_job_mib "${MITCAD_CARGO_JOB_MIB:-}")' \
+    'jobs=$(cargo_jobs_default "${RESERVE_MIB:-0}" "$per")' \
+    'step_order_build_failed "$BUILD_PHASE"' 'step_order_build_gate "$BUILD_PHASE"' \
+    'step_order_kill_tree "$pid"'; do
+    grep -qF -e "$want" "$check" || fail "check-all.sh does not use $want"
+  done
+  local early build beside normal ui_plan_after ui_call queued with_build running defined
+  early=$(line 'bg_start cargo-tests cargo_early')
+  build=$(line 'step build cmake --build')
+  running=$(line '  echo running > "$BUILD_PHASE"')
+  with_build=$(grep -n -m1 -x -e '  ctest_beside_build' "$check" | cut -d: -f1)
+  defined=$(line 'ctest_step() {')
+  queued=$(line '[ "$CTEST_BESIDE_BUILD" = 1 ] || ctest_queued_start')
+  beside=$(line 'bg_start ctest-corpus ctest_corpus')
+  normal=$(line 'if [ -z "$UI_LOCAL_AFTER" ] && [ "$STEPS_QUEUED" = 0 ]; then')
+  ui_call=$(grep -n -m1 -x -e 'ui_step' "$check" | cut -d: -f1)
+  # Through the queue the ctest step goes into the background first (unless
+  # it runs beside the build step already), the corpus step right after
+  # it, before the other orders.
+  if [ -z "$queued" ] || [ -z "$beside" ] || [ "$queued" -ge "$beside" ]; then
+    fail "check-all.sh does not start the steps through the queue before the other orders" \
+      "(${queued:-none}, ${beside:-none})"
+  elif [ "$(sed -n "$((queued + 1))p" "$check")" != "  corpus_step" ]; then
+    fail "check-all.sh does not start the corpus step right after the ctest step through the queue"
+  fi
+  # The crates' test build starts before the build step.
+  if [ -z "$early" ] || [ -z "$build" ] || [ "$early" -ge "$build" ]; then
+    fail "check-all.sh does not start the crates' test build before the build step (${early:-none}, ${build:-none})"
+  fi
+  # The ctest step beside the build step (mitcad#2964): defined above it,
+  # started after the crates' test build and after the build step's state
+  # says "running", before the build step.
+  if [ -z "$defined" ] || [ -z "$with_build" ] || [ "$defined" -ge "$with_build" ]; then
+    fail "check-all.sh does not define the ctest step before it may start beside the build step" \
+      "(${defined:-none}, ${with_build:-none})"
+  elif [ -z "$early" ] || [ -z "$running" ] || [ -z "$build" ] || [ "$early" -ge "$with_build" ] ||
+    [ "$running" -ge "$with_build" ] || [ "$with_build" -ge "$build" ]; then
+    fail "check-all.sh does not start the ctest step beside the build step after the crates' test build" \
+      "and the build's state, before the build step (${early:-none}, ${running:-none}, ${with_build:-none}, ${build:-none})"
+  fi
+  # The ctest step's own crates' test build after the group beside
+  # (mitcad#3025): the runner is told the group's state before it starts,
+  # and ctest -j waits for the group's end before it runs.
+  local told runner_run waits fallback_run
+  told=$(line 'beside+=(--built-beside-phase "$CARGO_PHASE")')
+  runner_run=$(line '"$TESTRUN_BIN" --build "$BUILD" --schedule')
+  waits=$(line 'while step_order_beside_builds "$CARGO_PHASE" && bg_runs cargo-tests; do')
+  fallback_run=$(line 'step "$name" ctest --preset dev -j')
+  if [ -z "$told" ] || [ -z "$runner_run" ] || [ "$told" -ge "$runner_run" ]; then
+    fail "check-all.sh does not tell the test runner the state of the crates' test build beside" \
+      "before it starts (${told:-none}, ${runner_run:-none})"
+  fi
+  if [ -z "$waits" ] || [ -z "$fallback_run" ] || [ "$waits" -ge "$fallback_run" ]; then
+    fail "check-all.sh's ctest -j does not wait for the crates' test build beside" \
+      "(${waits:-none}, ${fallback_run:-none})"
+  fi
+  # With nodes the ctest step goes into the background before the UI step;
+  # without them the ctest step, then the UI tests' plan, then the UI step.
+  if [ -z "$beside" ] || [ -z "$normal" ] || [ -z "$ui_call" ] || [ "$beside" -ge "$normal" ] ||
+    [ "$normal" -ge "$ui_call" ]; then
+    fail "check-all.sh does not start the ctest step beside the UI tests before its usual order" \
+      "(${beside:-none}, ${normal:-none}, ${ui_call:-none})"
+  else
+    [ "$(sed -n "$((normal + 1))p" "$check")" = "  ctest_step" ] ||
+      fail "check-all.sh's usual order does not start with the ctest step"
+    ui_plan_after=$(awk -v from="$normal" -v to="$ui_call" 'NR > from && NR < to && $0 == "  ui_plan" { print NR; exit }' "$check")
+    [ -n "$ui_plan_after" ] || fail "check-all.sh does not plan the UI tests after the ctest step without nodes"
+  fi
+
+  [ "$failed" = 0 ] && echo "check-step-order: self-test passed"
+  return "$failed"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case ${1:-} in
+    --self-test) step_order_self_test "${2:-}"; exit ;;
+    *) sed -n '3,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 2 ;;
+  esac
+fi

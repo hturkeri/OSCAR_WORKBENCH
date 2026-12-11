@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT
+# Finish resolves changes to a shared source (mitcad#2781). The runner
+# makes the source read-only and then replaces its file while it is open.
+wait-idle
+expect-model-bodies 2 9000
+
+# Continue Editing preserves the source changes. Discard restores the holder.
+mark
+context-menu-logged '^Browser Root/part:1 at ' 'Edit in Place'
+wait-log '^Edit in Place C[0-9]+: part[.]mitcad read, 1 bodies of the assembly$'
+wait-idle
+model-command '{"cmd":"add_feature","def":{"type":"box","plane":{"type":"origin","plane":"xy"},"corner":[-10,-10],"length":5,"width":5,"height":5,"operation":"new_body"}}'
+expect-model-bodies 3 9125
+command assemble.finish_edit_in_place
+focus-dialog '^Finish Edit in Place$|^Save the pending changes to part[.]mitcad'
+button '^Continue Editing$'
+focus-main
+expect-document-modified yes
+expect-model-bodies 3 9125
+command assemble.finish_edit_in_place
+focus-dialog '^Finish Edit in Place$|^Save the pending changes to part[.]mitcad'
+button '^Discard$'
+focus-main
+wait-idle
+expect-model-bodies 2 9000
+
+# Change and save the holder only.
+model-command '{"cmd":"add_feature","def":{"type":"box","plane":{"type":"origin","plane":"xy"},"corner":[-20,-20],"length":2,"width":2,"height":2,"operation":"new_body"}}'
+expect-model-bodies 3 9008
+mark
+command file.save
+wait-log '^Saved .*/holder[.]mitcad$'
+expect-no-log '^Edit in Place: saved '
+expect-file '${MITCAD_TEST_WORK}/holder-verified' 60
+
+# A source that loses write permission while open keeps its pending edits.
+mark
+context-menu-logged '^Browser Root/part:1 at ' 'Edit in Place'
+wait-log '^Edit in Place C[0-9]+: part[.]mitcad read, 2 bodies of the assembly$'
+wait-idle
+model-command '{"cmd":"add_feature","def":{"type":"box","plane":{"type":"origin","plane":"xy"},"corner":[-10,-10],"length":5,"width":5,"height":5,"operation":"new_body"}}'
+expect-model-bodies 4 9133
+expect-file '${MITCAD_TEST_WORK}/source-readonly' 60
+mark
+command file.save
+wait-log 'Write access to part[.]mitcad is required to save the shared source'
+expect-no-log '^Edit in Place: saved '
+expect-document-modified yes
+expect-file '${MITCAD_TEST_WORK}/part-changed' 60
+
+# An external write is also kept. Discard resolves the pending source edits.
+mark
+command file.save
+wait-log 'part[.]mitcad changed since editing started'
+expect-no-log '^Edit in Place: saved '
+expect-model-bodies 4 9133
+expect-document-modified yes
+command assemble.finish_edit_in_place
+focus-dialog '^Finish Edit in Place$|^Save the pending changes to part[.]mitcad'
+button '^Discard$'
+focus-main
+wait-idle
+expect-model-bodies 3 9008
+quit

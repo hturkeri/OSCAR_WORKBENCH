@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <functional>
+#include <optional>
+
+#include <QColor>
+#include <QHash>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QStringList>
+
+#include "../OcctViewer.hpp"
+#include "../framework/ChromeStyle.hpp"
+#include "../framework/Selection.hpp"
+#include "TurntableAnimation.hpp"
+
+class QAction;
+class QActionGroup;
+class QMenu;
+class QSettings;
+class QWidget;
+
+namespace mitcad {
+
+class CommandRegistry;
+class DocumentHost;
+class RenderEnvironmentDialog;
+class RenderImageDialog;
+class RenderMode;
+
+// The display settings of the view (U5), kept in the user's settings
+// (group "view").
+struct ViewSettings {
+  // Automatic (Follow System in Preferences) follows MitCad's theme, as
+  // the window's chrome does (isDarkTheme, mitcad#2145): the default
+  // gradient while the theme is light, a dark one while it is dark. It
+  // comes last: the settings keep the number.
+  enum class Background { Gradient, Light, White, Dark, Custom, Automatic };
+
+  VisualStyle style = VisualStyle::ShadedVisibleEdges;
+  bool perspective = false;
+  // Perspective with Orthographic Faces (mitcad#2473,
+  // `view/orthographicFaces` beside `view/perspective`, which is true with
+  // it): perspective, orthographic while the camera looks along a face.
+  bool orthographicFaces = false;
+  // The camera's projection these choose (View › Camera, Preferences).
+  CameraProjection projection() const {
+    return !perspective         ? CameraProjection::Orthographic
+           : orthographicFaces ? CameraProjection::PerspectiveOrthographicFaces
+                               : CameraProjection::Perspective;
+  }
+  void setProjection(CameraProjection projection) {
+    perspective = projection != CameraProjection::Orthographic;
+    orthographicFaces = projection == CameraProjection::PerspectiveOrthographicFaces;
+  }
+  bool componentColors = false;
+  // Follow System on every platform (mitcad#2145; macOS only before): a
+  // dark window never sits over a light view by default, also after
+  // Preferences › Restore Defaults.
+  Background background = Background::Automatic;
+  // Custom: the default gradient's colours (sRGB).
+  QColor top = QColor(247, 248, 250);
+  QColor bottom = QColor(223, 227, 234);
+  bool gridShown = true;
+  double gridSpacing = 0.0; // mm; 0: automatic, the spacing follows the zoom
+  bool snapToGrid = true;
+  NavigationSettings navigation;
+  // Everything outside the active component drawn as ghosts (mitcad#420,
+  // `view/ghostInactive`).
+  bool ghostInactive = true;
+  // Picks take the active component's items first (mitcad#420,
+  // `view/activePickPriority`).
+  bool activePickPriority = true;
+  // The orientation cube's projection (mitcad#774, `view/cubeProjection`
+  // by its id): as the view's by default (owner 27.10.2026).
+  CubeProjection cubeProjection = CubeProjection::FollowView;
+  // The orientation cube's size in percent (mitcad#2071, `view/cubeSize`):
+  // 75, 100 (the default), 125 or 150; any other value reads as 100.
+  int cubeSize = 100;
+  // The height of the orientation cube's face names in percent
+  // (mitcad#3131, `view/cubeLabelHeight`): 100 (the default), 110, 125 or
+  // 150, the letters stretched vertically only; any other value reads as
+  // 100.
+  int cubeLabelHeight = 100;
+  // The navigation bar at the bottom of the view (mitcad#1086,
+  // `view/navigationBar`): shown by default.
+  bool navigationBar = true;
+  // Anaglyph 3D (mitcad#1449, `view/anaglyph`): off by default. Its stereo
+  // depth (`view/stereoDepth`), the eyes' separation in percent of the
+  // focus distance, and convergence (`view/stereoConvergence`), the focus
+  // distance in percent of the distance to the view's centre; OCCT's own
+  // defaults.
+  bool anaglyph = false;
+  int stereoDepth = 5;
+  int stereoConvergence = 100;
+  static constexpr int kMinStereoDepth = 1;
+  static constexpr int kMaxStereoDepth = 20;
+  static constexpr int kMinStereoConvergence = 25;
+  static constexpr int kMaxStereoConvergence = 400;
+  // The focal lengths (mitcad#1717), mm as on a 35 mm frame: the
+  // perspective camera's (`view/focalLength`, 29 mm: OCCT's 45-degree
+  // field of view, the picture from before) and Anaglyph 3D's
+  // (`view/anaglyphFocalLength`, 50 mm: a narrower view that looks less
+  // rounded in stereo).
+  int focalLength = 29;
+  int anaglyphFocalLength = 50;
+  // Every shown sketch drawn through the bodies outside sketch mode
+  // (mitcad#1931, `view/sketchesThroughBodies`): on by default.
+  bool sketchesThroughBodies = true;
+  // The selection drawn through the bodies (mitcad#1956,
+  // `view/selectionThroughBodies`): on by default.
+  bool selectionThroughBodies = true;
+  static constexpr int kMinFocalLength = 20;
+  static constexpr int kMaxFocalLength = 70;
+
+  static ViewSettings load();
+  // The same from another store (defaults()).
+  static ViewSettings load(const QSettings& store);
+  // What load() gives with nothing saved: the platform's defaults
+  // (Preferences › Restore Defaults, mitcad#1887).
+  static ViewSettings defaults();
+  void save() const;
+  // The background's colours (a gradient from top to bottom, or `top`).
+  void colors(QColor& top, QColor& bottom, bool& gradient) const;
+  // Follow System's gradient for a dark or a light theme (mitcad#2145): the
+  // one place of its colours, which colors() and the test driver's
+  // expect-view-background read.
+  static void automaticColors(bool dark, QColor& top, QColor& bottom);
+};
+
+// The View menu (U5): standard views and Home, Look At, the camera's
+// projection, visual styles, the layout grid and grid snap, the
+// environment's background, named views (saved in the document), the view
+// cube's menu, Preferences (navigation) and the keyboard and mouse
+// overview. Its commands are registry actions without a tab (menus,
+// command search, shortcuts), as COMMANDS.md asks of view commands.
+class ViewController : public QObject {
+  Q_OBJECT
+
+public:
+  // `lookAt` turns the view to the selection (a plane, a planar face, a
+  // sketch; the sketch plane in sketch mode).
+  ViewController(OcctViewer& viewer, CommandRegistry& registry, DocumentHost& host,
+                 std::function<void()> lookAt, QWidget* window);
+
+  // Adds the view commands to the registry (before its actions are made).
+  void registerCommands();
+  // The View, Tools and Help menus' actions made checkable and grouped,
+  // their roles set (after the actions are made, before the menu bar is
+  // built from the layout, mitcad#1951), and the saved settings applied.
+  void prepareMenuActions();
+
+  const ViewSettings& settings() const { return m_settings; }
+  // Grid snap in sketches: on or off, and the step when the grid is fixed.
+  std::function<void(bool on, double step)> gridSnapChanged;
+  // Preferences saved new general settings (GeneralSettings: autosave).
+  std::function<void()> generalChanged;
+  // Preferences changed the default units for new designs (mitcad#1452).
+  std::function<void()> newDesignUnitsChanged;
+  // Help > Diagnostics, from Preferences' Cache group (P7d).
+  std::function<void()> showDiagnostics;
+  // A preference read only at a start changed (the Layout, mitcad#419; the
+  // Language, Interface size, Text size, Icon size and Font, mitcad#3008)
+  // and Restart Now was chosen: MitCad starts again, its window closed as
+  // when it quits.
+  std::function<void()> restartRequested;
+  // Preferences' Show the navigation bar changed (mitcad#1086): the bar
+  // shows or hides at once.
+  std::function<void(bool shown)> navigationBarChanged;
+  // Preferences › Import Settings wrote these groups (mitcad#1889,
+  // framework/SettingsTransfer.hpp: "pins", "layout", ...): the window
+  // reads what it keeps of them again (the navigation bar's, the toolbar's
+  // and the quick-access group's pins).
+  std::function<void(const QStringList& groups)> settingsImported;
+  // Preferences › Export Settings is about to write the file (mitcad#3258):
+  // the window keeps what it carries of the window as it is now (the Docked
+  // panels' arrangement, MainWindow::keepDockLayoutForExport).
+  std::function<void()> beforeSettingsExport;
+  // Lock Rotation's command (mitcad#1910): the window toggles its 3D
+  // mouse's rotation lock.
+  std::function<void()> toggleSpaceMouseRotation;
+  // Preferences › MitCad Cloud (mitcad#2322, cloud/CloudPreferences.hpp):
+  // the account signed in for projects ("" none), turning it on (the
+  // connecting sign-in) and off (signing out).
+  std::function<QString()> cloudAccount;
+  std::function<void()> cloudTurnOn;
+  std::function<void()> cloudTurnOff;
+  // The 3D mouse's settings changed outside Preferences (Lock Rotation, a
+  // device's default button, mitcad#1910): saved, and the view and an open
+  // Navigation page follow.
+  void setSpaceMouseSettings(const SpaceMouseSettings& settings);
+  void setSnapToGrid(bool on);
+  // The View menu's Visual Style actions in menu order (after prepareMenuActions),
+  // Rendered after a null entry (a separator) when there is a render worker:
+  // the navigation bar's drop-down (mitcad#1086).
+  QList<QAction*> visualStyleActions() const;
+
+  // A standard view: front, back, left, right, top, bottom, iso.
+  void showStandardView(const QString& view);
+  // Saves the camera as a named view (the next free NamedView<n> when the
+  // name is empty) as an undo step; `replace` overwrites one of the name.
+  bool saveNamedView(const QString& name, bool replace);
+  // The camera of a saved view (the `named_views` query's entry).
+  static CameraState cameraOf(const QJsonObject& view);
+  // The cube's right-click menu.
+  void showOrientationCubeMenu(const QPoint& globalPosition);
+  // The orientation cube's size in percent (mitcad#2071): applied to the
+  // view and saved at once (the cube's menu, Preferences' Settings window).
+  void setCubeSize(int percent);
+  void showShortcutOverview();
+  // Preferences on a page (`general`, `navigation`, `display`, `cache`,
+  // `cloud`, `updates`, `print`); the last one shown when empty. `query`
+  // goes into its search field (mitcad#2074): the words a page's command
+  // was found by in the command search. `setting` (a setting's control's
+  // object name, mitcad#3246: a field's preference link) is shown on the
+  // page, on its sub-tab and in view, painted as a search match and given
+  // the keyboard, also when the Settings window is already open on another
+  // page.
+  void showPreferences(const QString& page = QString(), const QString& query = QString(),
+                       const QString& setting = QString());
+  void showGridSettings();
+  // The design's length unit (mitcad#1210), after each change of the
+  // model: Grid Settings shows the fixed spacing in it, and the automatic
+  // grid steps through its series (an inch series in a design in in or ft).
+  void setLengthUnit(const QString& unit);
+  // The document's render settings (the `render_settings` query, mitcad#47)
+  // and its file's folder, after each change of the model: the rendered
+  // view and Render Environment follow them. Nothing without the render
+  // worker.
+  void setRenderSettings(const QJsonObject& settings, const QString& documentFolder);
+  // Render Environment (only with the render worker).
+  void showRenderEnvironment();
+  // Render Image (mitcad#48; only with the render worker).
+  void showRenderImage();
+  // The Render workspace (mitcad#2013): the rendered view (null without the
+  // render worker), and Render Environment and Render Image closed while
+  // the workspace shows their contents.
+  RenderMode* renderMode() const { return m_render; }
+  void closeRenderWindows();
+  // While the Render workspace is open its stage (`light` for Render
+  // Environment, `output` for Render Image) shows instead of the window:
+  // true when it did.
+  std::function<bool(const QString& stage)> showInRenderWorkspace;
+  // The design's file name without its folder and extension (the rendered
+  // image's default name).
+  void setDocumentName(const QString& name) { m_documentName = name; }
+  // Show Build Volume (mitcad#640, view/BuildVolume.cpp): draws the design
+  // printer's bed and height (the `build_volume` query) and the boxes of
+  // the bodies that do not fit, after each change of the model while it is
+  // on; logs "Build volume: …" when what is drawn changes.
+  void refreshBuildVolume();
+  bool buildVolumeShown() const { return m_buildVolume; }
+  // View > Export Snapshot (mitcad#649, view/ViewSnapshot.cpp): asks for
+  // the file and the choices (SnapshotDialog), renders the view at that
+  // size with the shown measurements once the model is idle, and writes
+  // the image; logs "Snapshot saved <path>: <w> x <h>, …".
+  void exportSnapshot();
+  // File › Export Turntable (mitcad#2523, view/TurntableExport.cpp): asks
+  // for the file, the axis, the turn, the frames and the style
+  // (TurntableDialog), then writes the frames through the turned camera
+  // and the video by the FFmpeg program; logs "Turntable frame <i> of <n>:
+  // …" and "Turntable video saved <path>: <n> frames, <w> x <h> …". The
+  // frames can play an exploded view or a motion study too (mitcad#3840,
+  // turntableContent).
+  void exportTurntable();
+  // The window's selection (Export Turntable's selected axis).
+  std::function<Selection()> currentSelection;
+  // The window's exploded views and motion studies, and their poses of the
+  // shown bodies, that Export Turntable plays in its frames (mitcad#3840,
+  // MainWindowTurntable.cpp).
+  TurntableContentHost turntableContent;
+
+signals:
+  // Camera/background changed outside the non-modal Settings window.
+  void displaySettingsChanged();
+  // The window's MitCad Cloud account changed (Preferences › MitCad Cloud
+  // follows it).
+  void cloudAccountChanged();
+
+protected:
+  // The arrow keys' turn commands (mitcad#1211) take their keys only while
+  // a 3D view has the keyboard: anywhere else (a value or text field, the
+  // Browser, a list, a panel, a dialog) the key keeps its usual meaning.
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+  // Turns the view by Preferences › Navigation's step, `right` and `up`
+  // steps (-1, 0 or 1) as the arrow keys do (mitcad#1211).
+  void turnView(int right, int up);
+  // View › Turntable (mitcad#3249, view/ViewTurntable.cpp): a click turns
+  // the view on and on (OcctViewer::startTurntable) or stops it; the
+  // command's check follows the view, which also stops by itself
+  // (followTurntable). The design's revision is logged as the turn starts
+  // and after it stops: the turn changes nothing in the design.
+  void toggleTurntable();
+  void followTurntable();
+  void logTurntableRevision(bool start);
+  bool m_turntableChecked = false;
+  void apply();
+  void setStyle(VisualStyle style);
+  void setPerspective(bool perspective);
+  // View › Camera's choice (mitcad#2473): applied, saved and logged
+  // ("Camera orthographic", "Camera perspective", "Camera perspective with
+  // orthographic faces"); Orthographic ends Anaglyph 3D.
+  void setProjection(CameraProjection projection);
+  // Anaglyph 3D (mitcad#1449): the view in red/cyan stereo, in perspective
+  // while on; the rendered view is left and not offered meanwhile.
+  void setAnaglyph(bool on);
+  // Its stereo depth and convergence (percent) to the view.
+  void applyStereo(int depth, int convergence);
+  // The perspective camera's and Anaglyph 3D's focal lengths (mm,
+  // mitcad#1717) to the view.
+  void applyFocalLengths(int perspective, int anaglyph);
+  // The shaded bodies' brightness to the view (mitcad#3285): the dark
+  // theme's level (the saved one, or `darkLevel` while Preferences shows
+  // another) while the theme is dark, the standard lighting while it is
+  // light.
+  void applyShadedBrightness();
+  void applyShadedBrightness(int darkLevel);
+  void setBackground(ViewSettings::Background background);
+  void setGridShown(bool shown);
+  void syncChecks();
+  // Asks once whether to restart now for the preferences read only at a
+  // start that Preferences saved other than this run's (the Layout,
+  // mitcad#419; with the Language and the sizes, mitcad#3008); Restart Now
+  // calls restartRequested. Nothing waiting any more (Restore Defaults
+  // right after OK, mitcad#1887): not asked.
+  void askStartupRestart();
+  // Preferences › Restore Defaults (mitcad#1887, view/PreferencesRestore.cpp):
+  // asks first, saying what is reset and what is kept (the page's name, or
+  // empty for every page); true to go on.
+  bool confirmRestoreDefaults(QWidget* parent, const QString& pageName);
+  // The settings of those pages (`general`, `display`, ...) back to their
+  // defaults: saved, and applied as Preferences applies a change; logs
+  // "Preferences: restore defaults, current group|all settings: <pages>".
+  // Recent files, library sources, favourites, window places and
+  // shortcuts are not on a page and stay.
+  void restorePreferenceDefaults(const QStringList& pages, bool all);
+  // Preferences › Export Settings and Import Settings (mitcad#1889,
+  // view/PreferencesTransfer.cpp): the groups chosen, a file, one log line.
+  // Import asks first, saying what the file holds and which groups it
+  // replaces, then applies them as Preferences applies a change.
+  void exportSettings(QWidget* parent);
+  void importSettings(QWidget* parent);
+  // What the open windows had before an import (PreferencesTransfer.cpp).
+  struct SettingsBeforeImport;
+  // The imported groups applied as a change in Preferences applies.
+  void applyImportedSettings(const SettingsBeforeImport& before, const QStringList& groups);
+
+  OcctViewer& m_viewer;
+  CommandRegistry& m_registry;
+  DocumentHost& m_host;
+  std::function<void()> m_lookAt;
+  QWidget* m_window;
+  QPointer<QWidget> m_settingsWindow; // macOS: the Settings window, when open
+  ViewSettings m_settings;
+  QHash<QString, QAction*> m_checks; // checkable actions by command id
+  // View > Rendered (docs/rendering.md); null without the render worker.
+  RenderMode* m_render = nullptr;
+  QPointer<RenderEnvironmentDialog> m_renderEnvironment;
+  QPointer<RenderImageDialog> m_renderImage;
+  QString m_documentFolder;
+  QString m_documentName;
+  QString m_lengthUnit = QStringLiteral("mm"); // the design's (mitcad#1210)
+  void setRendered(bool on);
+  QString m_preferencesPage = QStringLiteral("general"); // the page Preferences opens on
+  // Show Build Volume (mitcad#640): on or off for the window's session.
+  void setBuildVolumeShown(bool shown);
+  bool m_buildVolume = false;
+  QString m_loggedBuildVolume;
+};
+
+// The visual styles by command id and name, in menu order.
+QString visualStyleName(VisualStyle style);
+
+} // namespace mitcad

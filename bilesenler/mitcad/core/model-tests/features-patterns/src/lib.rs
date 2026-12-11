@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the MitCad model through its JSON api (mitcad#777): renamed
+//! references, automatic operations and Auto Fix, patterns about two axes,
+//! of an earlier pattern's element and of identical copies, mirrors that
+//! rebuild what they copy, and a pattern's run of cuts.
+//!
+//! Split from `features-solid` so that cargo compiles the two in parallel
+//! (mitcad#2867, core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod auto_operation_tests;
+mod renamed_tests;
+// Auto Fix of references a warning found again (mitcad#1223).
+mod auto_fix_tests;
+// Circular Pattern about two axes; copies that add nothing (mitcad#1588).
+mod two_axis_pattern_tests;
+// A mirror rebuilds an extrusion to the next face at the image (mitcad#2430).
+mod mirror_rebuild_tests;
+// A path pattern of one element of an earlier pattern (mitcad#2710).
+mod path_pattern_inner_element_tests;
+// Patterns of identical copies built once; a grid's copies named by their
+// cells (mitcad#2694).
+mod copy_once_tests;
+// A pattern's run of cuts whose tools cannot be united (mitcad#2756).
+mod crossing_cut_run_tests;
+// Table Pattern: copies of features per row of a design table (mitcad#2691).
+mod table_pattern_tests;
+// Table Pattern rows that leave out some of the copied features by their
+// suppression conditions, and boolean columns (mitcad#2691).
+mod table_pattern_rows_tests;
+// Mirrors and patterns repeat face drafts on the copies (mitcad#3069).
+mod mirrored_draft_tests;
+// Where a pattern's elements are, for its panel's dots (mitcad#3050).
+mod element_points_3050_tests;
+// Two-sided rectangular patterns: two runs from the original (mitcad#3209).
+mod two_sided_pattern_3209_tests;
+// Rectangular patterns to an object: the extent measured (mitcad#3316).
+mod pattern_to_object_3316_tests;
+// Where a path pattern's run starts and bends along a closed chain of a
+// body's edges, and its copies turned through the bend (mitcad#3419).
+mod path_run_3419_tests;
+// A mirror whose images round only the edges they have by name (mitcad#3108).
+mod mirror_edges_by_name_tests;
+// An edge a feature found before whose faces no longer meet is refused as
+// gone because of that; one between faces that never met keeps the general
+// refusal (mitcad#3673).
+mod edge_faces_apart_3673_tests;
+// Patterns and mirrors of a surface loft: a surface body per copy
+// (mitcad#4049).
+mod surface_loft_pattern_4049_tests;

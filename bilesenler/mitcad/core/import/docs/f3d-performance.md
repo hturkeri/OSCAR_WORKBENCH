@@ -1,0 +1,1188 @@
+# The .f3d import: time, memory and parallel work
+
+The time limit, the stop and hangs, the memory guard, definitions evaluated
+in parallel and the work beside the replay. Part of the [.f3d
+import](f3d.md) notes; the [import documents](../README.md#documents) list
+the other topics.
+
+## Time limit, stop and hangs
+
+**Time limit.** `time_limit` (`--time-limit`) seconds after the start, the
+remaining items take their history states without trying definitions, and
+the final bodies are compared by volume only. The application sets none:
+its imports run to the end unless the user stops them.
+
+**Item time.** An item's definitions are tried for `item_seconds` (60 s;
+the part of it on bodies brought to the state before it exactly gets half
+again). The first route, an item's state from its own start, has half
+of it; `own_start_time_scale` (`mitcad-cli import-f3d
+--own-start-time-scale`, `Options::own_start_scale`) multiplies that half
+alone, for a debug build's checks (mitcad#847). The definitions are evaluated with a monitor whose deadline is the
+end of that time (`RecomputeMonitor::within`, mitcad#69), so that the
+kernel's long operations stop inside one definition (a rectangular pattern
+of 35 × 35 copies took 113 s): the definition fails ("the item's time was
+over before its definition was evaluated") and the item gives up like one
+out of time.
+
+**What the times measure** (mitcad#874). Every time limit of the replay
+(an item's time and its shares, a definition's own time, the import's
+`time_limit`, the comparison of the final bodies) is on the import's
+clock (`mitcad_model::monitor::now`), not the wall clock. On Linux it
+moves as the wall clock does while the process's threads get the
+processors they want, and more slowly while they wait for processors
+that other work holds: every 0.1 s it takes, over all the process's
+threads (`/proc/self/task/*/schedstat`), the time they ran and the time
+they waited runnable, and moves on by that interval times the share they
+ran. A thread that waits for something else (a lock, a worker, the
+user) counts as on the wall clock. A thread whose core's other logical
+processor is busy too runs slower without waiting: once more logical
+processors are busy than the machine has cores (`/proc/stat`), the clock
+moves more slowly by the share of them that share a core, down to half
+(`SHARED_CORE_SPEED`) when all are busy (a pattern that took 34 s alone
+took 66 s of the time it ran beside 32 busy processes on 16 cores of two
+logical processors). So on an idle machine the times are the wall
+clock's, as before, and beside other work an import decides as it would
+alone: before, the wall clock let the load decide between routes (a
+thread's offset of the faces it sizes past its 2 s, a definition of 14 s
+past its 20 s share, both under load). Beside 0, 12 and 32 busy
+processes the five designs of `f3d.corpus_designs` at once gave the same
+items, and that pattern took 35.7, 36.0 and 35.1 s of the clock (35.7,
+53.9 and 95.7 s of the wall clock). The clock is the wall clock on
+other platforms, and the kernel's own comparison of two bodies keeps its
+seconds on the wall clock. The trace gives a
+definition's time on it, with the wall clock's where the load made that
+longer ("evaluated in 0.80 s (2.20 s of the wall clock)").
+
+**Second round without starting again** (mitcad#874). With workers
+(`threads` above one), a definition given a share in the first round of
+the turns (a definition's share, below) is evaluated on a worker of its own,
+the first of a list too: the importer waits for it until its share has
+passed, takes it as given way then, as on the document, and the worker
+goes on with the item's time. The second round takes its result from
+there instead of evaluating it again from the start, and is not passed
+over for having run as long as the time left. A pattern of threads
+that takes 37 s in a debug build spent its share of 20 s and then the
+37 s again (58 s of its item's 60); it now needs its 37 s. Without a free
+worker the definition is evaluated on the document and starts again, as
+before.
+
+**A definition's share** (mitcad#78). One slow definition must not use up
+the item's time before those ranked after it are tried (a join onto a plate
+of a thousand holes took a minute where the next definitions took a second
+or two). Checked against the history (an item with a state of its own, and
+each set of bodies of one without), the definitions are tried in two
+rounds (`Turns` in `lib.rs`):
+
+1. In rank order, each with a third of the item's time (`SHARE`); the
+   last one, when none waits, with the rest. One cut short at its share
+   gives way and waits; the same definition limited to participants waits
+   behind it untried (the boolean on fewer bodies takes as long).
+2. Those that gave way, in rank order, with the rest of the item's time,
+   each only while more time is left than it already ran (it cannot finish
+   in less).
+
+Definitions that give a state take seconds (up to about 15 s on bodies of
+thousands of faces), so one that runs longer is mostly a wrong guess (on a
+plate of a thousand holes the wrong ones took one to two minutes each); one
+that would give the state within the item's time still does when those
+after it are quick. A smaller share would reach more definitions, but each
+one cut short and tried again costs its share. When the item gives no
+state, its note names the definition cut short after the longest time
+("cut short after 20.0 s: definition 3 of 12 (extrude, join, 1 profile)
+(and 2 others)"; the trace has the whole definition).
+
+**A read definition is not overtaken** (mitcad#3853). Whether a
+definition ends within its share depends on the machine's load, so a
+definition whose inputs are all read from the file (`read_definition`:
+its provenance is `read`) that gave way could lose to an inferred one
+ranked after it that gave the state at once: the same design came in with
+a rounding's edges read on one run and inferred on another. Now an
+inferred definition that gives the state while a read one ranked before
+it waits for the second round is held (the trace: "held while a read
+definition before it is still evaluated"): the first round ends there,
+the read ones that wait are tried again first (on their workers, where
+they went on), and the one held is taken only when none of them gives
+the state within the item's time ("taken, as no read definition before
+it gave the state"; it is added again, its results usually from the
+document's cache, past the item's time if the read ones used it up). Which one is taken then
+depends only on whether the read definition ends within the item's time,
+not on its share.
+
+**A fallback that looked like load, from a kernel change** (mitcad#3951).
+A design of the backup corpus came in with a chamfer falling back to the
+stored bodies in most checks after one bundle, and parametric in a few,
+so it looked like an outcome of a busy machine. It was not: the replay
+up to the chamfer, its candidate definitions, their order and their
+shares were the same in a failing and a passing run, and the first
+definition ran to its end in both, nothing cut short. Only the geometry
+kernel's answer differed. Replayed on the cluster nodes, one binary gives
+one outcome every time: the last release 12 of 12 parametric, the
+development build 12 of 12 falling back, and that build with OCCT's
+TKFillet library of the same port chain less one patch 4 of 4 parametric.
+That patch (3916, a tighter C2 approximation of a chamfer's guide below
+1 mm) made the chamfer's walk fail at its size; it was taken out of the
+chain. The check slots' kernel is rebuilt with each bundle's port chain,
+so the runs of a check alone do not show which build gave which outcome.
+Replay one binary several times (the import lab's `batch` with a list
+that names the design several times) before calling an outcome load
+dependent. `MITCAD_DRESSUP_TRACE` (set by the `f3d.corpus_designs`
+check, `tools/cli/f3d-designs.cmake`) prints a `dressup-trace:` line on
+standard error, so into the saved trace, when a chamfer at its size
+gives way (with the error) and when the build past the narrow faces
+builds nothing or is not sound where it reaches exactly to a far edge.
+
+**Stop.** `Options::stop` is a `RecomputeMonitor` that another thread
+cancels. `mitcad-ffi` passes the document's job (`import_f3d` under
+`attach_job`); the application's import worker cancels it on Stop and Keep
+What Is Imported (`app/files/F3dImport.cpp`). Once cancelled:
+
+- the item being replayed and those after it are given up as after the
+  time limit (note "the import was stopped"): with a history they take
+  their states, without one the stored bodies stand in; sketches and
+  construction geometry still come in;
+- while an item's definitions are tried, the request is the document's
+  monitor, so the kernel's long operations stop inside evaluation and the
+  definition fails at once; nothing else (fallbacks, undo) runs with it;
+- the final bodies are compared by volume only;
+- the report says where it stopped (`stopped`: the item's `index` and
+  `name`; no `item` when the stop came after the last one) and warns.
+
+The monitor's test delay slows each definition tried
+(`tools/ui-import-test.sh`). A try that hung after a stop is rerun with
+`Options::stop_at`: items before the one it stopped at
+(`Progress::stopped`, or the one it hung on if it had not seen the stop
+yet) are replayed, the rest given up.
+
+**Hangs.** A kernel call cannot be interrupted. With `hang_limit`
+(`--hang-limit`; `test_f3d_import --corpus` defaults to 600 s) the import
+runs on its own thread (`core/ffi/src/f3d_import.rs`) with a 256 MiB stack
+(OCCT recurses deeply; on a default 2 MiB stack features failed from
+overflows) and shares its progress (`Options::progress`: a step counter and
+the current item). The step moves between kernel calls, also in the
+import's own long loops, which tick it after each call
+(`mitcad_import::tick`, for the import running on the thread): building
+and measuring bodies (a call per body; `Sig::of` ticks), finding faces
+and edges by their fingerprints or for a joint's frame, comparing
+bodies. Building a body from the file heals it with OCCT's ShapeFix,
+which reports its progress face by face (`brep::BuildOptions::progress`,
+`f3d_build_body`), and that moves the step too, as does the progress of
+OCCT's long algorithms in the definitions tried (booleans, fillets,
+sweeps: those a request to stop stops,
+`geometry::CancelSource::progressed`). So a long item is no hang; a
+kernel call that does not return is (mitcad#82: a large design's first
+item, a base feature, healed two bodies of 15 000 and 23 000 faces for
+110 s and looked hung under a limit of 60 s). A call can still take
+longer than the limit and return: healing one face of that body took
+74 s. The tries share such builds (`StoredFile::builds`): a try waits
+while another builds a body, and when the watchdog gave the builder up
+meanwhile, the builder hands its body over as B-rep data and the next
+try reads it instead of building it again (which would take as long and
+look hung again; waiting shows no progress either, so a build that does
+not return still does). `MITCAD_IMPORT_STALL=slow` makes the file's
+first body take 1.5 s to build, for the tests.
+
+When the step does not move for that many seconds, the
+thread is abandoned and the import reruns on a new document with the item
+in `Options::hung_items`: it takes its history state without trying
+definitions (note "the geometry kernel did not finish a definition of
+it"), and the report warns. With the import's trace on
+(`MITCAD_IMPORT_TRACE`), each definition is named before it is evaluated
+("evaluating […]"), so the trace of a try given up ends with the
+definition the kernel did not finish (mitcad#495). The items before it
+replay as before, so those
+whose definitions gave no state (`Progress::failed_items`) take their
+states at once in the next try, with the same note
+(`Options::failed_items`): a pattern of a thousand copies took minutes in
+every try. A hang while comparing the final bodies makes
+the next try compare volumes only; a hang elsewhere brings in the stored
+bodies without the timeline. The try given up is abandoned
+(`Progress::abandon`, mitcad#71): when its kernel call returns it stops
+before its next item or definition (a definition's long kernel operations
+stop inside, as on a stop), compares nothing and its result never reaches
+the report or the document, so it does not compete with the next try for
+the processors and memory. Until then the thread keeps its stack and
+memory, so under an address-space limit
+(`ulimit -v`) the next thread's 256 MiB stack may not fit: it then starts
+on the largest of 64, 16 or 8 MiB that does (a smaller stack can overflow
+in OCCT's deepest recursions, which fails that feature, and the report
+warns), and when none fits the import ends with an error saying so (it
+used to fail with "Resource temporarily unavailable", mitcad#58).
+A process that ends while such a thread still runs must not run its
+static destructors: on Linux the shared libraries' finalizers destroyed
+OCCT's statics under a thread healing a body it built, which crashed
+(`mitcad-cli` exited with a segmentation fault after the error that the
+import hung, mitcad#82). `abandoned_imports()` (`mitcad-ffi`) counts the
+threads given up that still run; `mitcad-cli` and the application's
+import worker then end with `std::_Exit` once their output is written.
+`MITCAD_IMPORT_STALL=compare` simulates a hang for the tests
+(`core/tests/test_f3d_import.cpp`, also under a tight `RLIMIT_AS` on
+Linux); `MITCAD_IMPORT_STALL=busy` makes every try build the file's
+bodies over and over without progress, so that the import ends hung
+while the threads given up are in the kernel
+(`cli.import_f3d_hang_exit`, `tools/cli/hang-exit-test.cmake`). A
+tapered extrusion whose arcs shrink past their apex, on
+which OCCT's draft loops, is refused before the draft ("the taper closes
+the profile", `geometry/src/sweep.cpp`). The file is read once, before
+the first try, on an import thread of its own and without the watchdog
+(reading and converting a large design takes minutes and calls no
+kernel): the tries share its decoded design and its bodies converted to
+the neutral model (`StoredFile`), and each builds the OCCT shapes it asks
+for (`F3dGeometry`), so a try run again neither reads the file again nor
+holds a second copy of it beside the abandoned one (mitcad#80).
+
+## Memory
+
+An allocation that fails ends the process: Rust's cannot be caught, and
+the import used to lose everything, also the items done (mitcad#80). So
+the import guards its memory (`core/ffi/src/f3d_import.rs`,
+`MemoryGuard`, over `mitcad_import_base::memory_guard`), on the
+watchdog's loop or, without one, on a thread of its own, every 0.02 s as
+the guard of model commands does (mitcad#1493, mitcad#1505): it measures
+the process against the
+tightest limit it runs under (`core/ffi/src/memory.rs`,
+`core/cpp/bridge/memory.cpp`): an address-space (`ulimit -v`) or data
+limit, the memory the system has left (available memory and free swap)
+or a cgroup's memory limit (`memory.max` of the process's cgroup v2 and
+those above it, against what the cgroup uses less its page cache: a
+systemd scope's `MemoryMax` or a container's limit, beyond which the
+kernel kills the process, mitcad#885; counted as below when others share
+it, mitcad#1339) on Linux; a job's memory limit or
+the commit the system has left on Windows; the physical memory on macOS;
+and the `memory_limit` option (MiB, against the resident memory). Near an
+address-space or data limit the memory the C library's allocator holds
+free (`mallinfo2`) does not count: it is used again before more is
+mapped. Against the resident memory it counts, and the guard gives it
+back to the system instead (`release_free_memory`, glibc's
+`malloc_trim`; `mitcad_import::FreeMemoryRelease`): an allocator arena
+of one thread does not lend its free memory to the others, so with the
+definitions and the kernel's operations on several threads a design of
+116 items stood at 6.9 GB resident with 4.1 GB in use, and a job's limit
+of 6 GB killed it. The guard gives it back once the process has grown by
+256 MiB (or an eighth, when that is more) since it last did, and before
+it tells the import that memory is tight; at most once a second (it
+takes the arenas' locks, 30–90 ms on 5 GB of them).
+
+A cgroup's limit is shared by every process under it: a parent slice's
+by all its jobs, and a scope's by the processes started in it. Counted
+as the cgroup's usage against its limit, the import's result depended on
+unrelated work: in a slice of 36 GiB that other jobs held, 39 of 325
+designs, each using a few GiB, saw "33.5 GiB of 36.0 GiB", gave up and
+let 613 items take the file's bodies; run in a scope of their own they
+gave up none (mitcad#1339). So the guard tells its own pressure from
+others' (`cgroup_pressure` in `core/cpp/bridge/memory.cpp`), per cgroup
+on the process's path:
+
+- While the process's resident memory is at least half of what the
+  cgroup uses (less its page cache), the usage counts against the limit
+  as before: the memory is mostly its own.
+- Below that, others' memory counts only up to as much as the process's
+  own: its resident memory against half the limit. An import of a few
+  GiB under a full slice is not tight; one that grows past half the
+  slice still gives items up. (The measure is continuous at the switch:
+  at half the usage both give the usage over the limit.)
+- The cgroup with the largest share is the one the guard acts on.
+
+The reason for this rule rather than waiting for the others' memory to
+go back: at a cgroup's limit the kernel takes back page cache and then
+kills the process with the most memory in it, so the import is at risk
+from its own size, not from the slice's total; and the other jobs may
+hold their memory for hours, so an import that waited would only spend
+its time budget. Many processes of under half each can still fill a
+slice to its limit together; the kernel then kills one of them while
+each import's guard counts only its own part, and that is the slice's
+configuration to fix (as the test runner does with scopes of their own,
+mitcad#872).
+
+The report says whose memory was tight (`limit_kind`): "its own
+cgroup's memory limit, mostly the process's own memory" or "a parent
+cgroup's memory limit, mostly the process's own memory", or for a
+shared one, e.g. "9.2 GiB of 18.0 GiB (half of a parent cgroup's memory
+limit of 36.0 GiB, shared with other processes using 24.3 GiB)" (its own
+scope: "half of its own cgroup's memory limit …"). The reading of the
+cgroup files stays Linux-only; the decision and the walk up the tree
+(`cgroup_memory`, given the hierarchy's root and the text of
+`/proc/self/cgroup`) run on every platform, and the bridge test
+(`core.bridge`, `test_core_bridge bridge memory-guard`) checks them on a fake tree:
+a small import under a full shared slice, one that grew past its share,
+one that holds most of the usage, and a limit on its own scope, shared
+or not.
+
+- At 70 % of the limit (and each 5 % more) memory is *tight*
+  (`Progress::tight_on_memory`): before its next item the import drops
+  the cached results of the definitions it tried and the bodies of the
+  history states behind the replay (`Oracle::release_behind`,
+  `StoredGeometry::release_before`), which are built again if they are
+  asked for; what it imports stays the same.
+- At 85 % it is *low* (`Progress::low_memory`), and also from 50 % on
+  when the memory grows so fast that it would get there within 0.1 s at
+  the rate it kept up over the last two measurements (the slower of the
+  two; mitcad#1505, the look-ahead of the guard of model commands,
+  `mitcad_model::monitor::memory_guard`: a boolean of many B-spline faces
+  grew by about 6 GiB a second and passed a limit measured every 0.1 s
+  before the guard saw it near; the report's memory then reads "growing
+  too fast to go on, 2.5 GiB of …"). A single jump between two
+  measurements is not growth to go on with: a new thread's allocator
+  arena, one large buffer or another import of the same process moves a
+  data limit's reading by hundreds of MiB at once, and looking ahead at
+  such a jump cut an ordinary extrusion short at 40 % of the limit. The
+  definition being evaluated is cut short as on a stop and its item
+  takes its history state (note "the import ran low on memory"), as do
+  the modelling
+  items after it until the memory is back under 70 %
+  (`Progress::memory_recovered`); the import drops what it can as above,
+  and from then on caches at most 256 MiB of results
+  (`CACHE_AFTER_LOW_MEMORY`). A definition's own memory goes when it is
+  cut short, so the import usually goes on with the next item (a
+  rectangular pattern of a thousand copies took 8 GB in one definition).
+  The final bodies are compared by volume only if the memory is still
+  low then. The report says where it first ran low, how much was in use
+  and how many items it gave up (`low_memory`, and a warning).
+- A kernel operation whose allocation fails (OCCT's
+  `Standard_OutOfMemory`, `std::bad_alloc`) fails with "<operation>:
+  out of memory" (`geometry/src/util.hpp`, `KernelError::OUT_OF_MEMORY`)
+  instead of ending the process; the import takes it as low memory.
+  `MITCAD_TEST_OCCT_OUT_OF_MEMORY=<operation>` makes one fail for the
+  tests.
+- OCCT's allocator throws `Standard_OutOfMemory` instead of returning
+  null, and counts its failures, per process and per thread with the
+  jobs of OCCT's thread pool it ran (patches 0030 and 0031 of the port,
+  mitcad#132):
+  OCCT's collections wrote to the null block, and a large design under
+  the corpus runner's 4 GB limit crashed in the checker
+  (`CSLib_Class2d`) while one of the file's bodies was healed. The
+  checker and the healing catch OCCT's failures inside and go on (the
+  checker then calls a sub-shape invalid), so a moved count is what
+  tells: a kernel operation and the checks whose thread's count moved
+  (`geometry::failed_allocations_in_thread`) fail "out of memory", a
+  body of the file whose build moved it does not build ("building a
+  body of the file: out of memory", the import is low on memory), and
+  the memory guard takes a process count that moved since its last
+  measure (`geometry::failed_allocations`) as low memory ("an
+  allocation in the geometry kernel failed"; when the operation that
+  failed reports it later, as it does when the guard polls first, the
+  report tells the operation's words), also for failures on threads of
+  no import. An operation on another thread at the same time is not
+  failed by them.
+  `MITCAD_TEST_OCCT_ALLOCATION_FAILS=<operation>` (or `heal`) makes one
+  fail and be caught inside for the tests.
+
+The history's bodies are converted keeping only the distinct ones: each
+state holds the bodies that differ from the state after it, not a copy of
+every body (a design of 256 items took 5.8 GB before the first item that
+way, and the memory the allocator kept afterwards left 40 MB of a 12 GB
+address-space limit once OCCT's threads started).
+
+The bodies of the history states the replay has gone past are dropped
+before each item, not only when memory is tight (`Oracle::release_passed`,
+mitcad#885), with what the file's geometry built for them alone; they are
+built again if they are asked for. On the design of 116 items above, the
+bodies of the 69 states it built (5 000 faces each, healed) and what the
+comparisons with them kept on them (their faces' classifiers and grids,
+edge geometries) took 1.3 GB and more to the import's end; dropped, none
+was asked for again and the import was the same.
+
+A kernel call that neither returns nor reports progress is a hang for
+the watchdog, and the try it gives up keeps the call's memory while the
+call goes on: every long OCCT algorithm a definition runs takes a
+progress range that a stop stops (`geometry::detail::build`). On the
+same design a fillet's retry 0.1 % smaller removed the strip it left with
+OCCT's defeaturing (mitcad#1106), without a range: a strip 2 µm wide
+along 44 rounded edges, 88 faces beside it, which the defeaturing grew by
+the strip's 124 mm extent and intersected each with each. Two fillets
+hung 300 s each, their abandoned tries grew the import from 2 to 12 GiB,
+and 40 items after them took the file's bodies on low memory
+(mitcad#1337). Such strips now stay (more than 16 faces beside them), and
+the defeaturing stops on a stop.
+
+## Definitions evaluated in parallel
+
+Most of an import's time goes to definitions the history rejects: each
+candidate ([*What the history settles*](f3d-history.md#what-the-history-settles)) is a full geometry evaluation. With
+`Options::threads` above one (`--threads`, the `threads` option of
+`import_f3d`; `mitcad-cli` and the application use the logical cores, at
+most 8; `test_f3d_import` one unless `--threads`), the definitions ranked
+after the one being evaluated are evaluated ahead by workers (`ahead.rs`,
+mitcad#95), and the import is the same as with one thread, only faster:
+
+- **Rank order.** The import still goes through the candidates one by
+  one and decides as before; it evaluates candidate *k* on its document
+  while workers evaluate *k+1*, *k+2*, … (up to `threads` − 1 at once, as
+  far as the item's attempts and a loose match's closer tries reach), from
+  the second candidate of a list on: the first is usually the one taken,
+  and workers beside it would only take processors and memory from it.
+  (A definition given a share goes to a worker of its own itself, the
+  first one too, so that it can go on past its share, mitcad#874: the
+  import waits for it as it would evaluate it.)
+  When
+  it comes to a candidate a worker has evaluated (or waits for it), it
+  takes the worker's result instead of evaluating it again. So candidate
+  *k* is taken only when every one ranked before it was rejected,
+  whichever finished first, and everything that depends on earlier
+  outcomes (participants that give what the definition without them gave,
+  edges of a fillet that failed, `Turns`) is decided as before. Once the
+  import leaves the list (one was taken, or none is left) the workers
+  still evaluating are cut short through their monitors, as on a stop; the
+  import does not wait for them.
+- **Copies of the document.** A worker evaluates on its own copy of the
+  document as it is before the item (`Document::fork`: the definition, the
+  cached results and the last recompute, shared, with a kernel of its own,
+  `Kernel::fork`; no undo history). A feature added there gets the uid it
+  would get in the document, and its result the same version. A rejected
+  candidate leaves the document as it is (it was undone anyway); its
+  results go into the document's cache, as if it had been evaluated there.
+  The candidate taken is added to the document again and finds the
+  worker's results in the cache (`Document::adopt_results`): the same
+  shapes, topological names, uids and notes.
+- **Shared shapes.** The workers read the same bodies (the results before
+  the item) at once. The geometry's operations never modify their inputs
+  (T0e): those whose OCCT algorithms write into their inputs' sub-shapes
+  (booleans, fillets, chamfers, shells, healing) work on copies
+  (`InputCopy`), a `Shape` keeps what it measured of itself behind a lock,
+  and OCCT's handles count references atomically. The cancellation scope
+  of the geometry is per thread, and each worker installs the kernel's
+  crash handlers and ticks the import's progress (`mitcad-ffi`).
+- **Time.** A worker's definition is given the item's time (and its own,
+  a sizing offset's); the import gives it the share it would give it on
+  the document by waiting for it no longer than that from when it began
+  (also a result that came later counts as given way there). One that
+  gave way goes on on its worker, and the second round takes its result
+  from there (mitcad#874, *Second round without starting again*).
+  Results that depend on the time (an item out of time, an import past
+  its time limit) can differ, as between two runs with one thread: with
+  workers more definitions fit into the time.
+- **Memory.** Each worker holds its definition's memory and a stack of
+  64 MiB (the import's own thread has 256 MiB). No worker starts while the
+  process uses half of its tightest memory limit or more (*Memory*;
+  `Progress::set_memory_share`), and at 60 % the definitions being
+  evaluated ahead are cut short and evaluated on the import's thread
+  instead when the import comes to them; the import's own definition keeps
+  the memory, as with one thread. A worker's definition that runs out of
+  memory is evaluated again on the import's thread too.
+- **Stop and hangs.** While the import waits for a worker it looks for a
+  stop, the watchdog's give-up and low memory every 20 ms: a worker that
+  does not return does not keep the stop from stopping. The watchdog
+  counts the workers' progress as the import's; a worker the import waits
+  for that hangs leaves no progress once the others are done, so the item
+  is given up as before (`Options::hung_items`). Workers whose result is
+  no longer wanted may still be in a kernel call when the import ends:
+  `running_workers()` counts them, and `mitcad-ffi`'s
+  `abandoned_imports()` includes them, so that the process ends with
+  `std::_Exit` as after a hang.
+- **A worker that does not stop at the end of its time** (mitcad#434). A
+  kernel call that does not check for a request to stop runs on past the
+  definition's time. The import waits for such a worker until another
+  share of the item's time (the first round's) has passed after the end of
+  the time the worker was given (its own time or the item's). Then the
+  definition is cut short as if it had stopped there (out of time), and
+  the import goes on; at its share the import has gone on already. The worker is left to
+  end on its own and counts in `running_workers()`. The case behind it was
+  `db73863f` item 88, a fillet whose definition named some edges of a
+  closed tangent chain. Its contour's walk inside
+  `BRepFilletAPI_MakeFillet::Add`, which no progress range reaches, went
+  round the chain for hours, and the import, waiting for the worker, never
+  finished. The OCCT port's patch 0840 ends that walk.
+- **What stays on the import's thread.** The second round of definitions
+  that gave way, the approximate definition taken after a loose match,
+  the next history state's fillet and chamfer edge guesses (`Guesses`,
+  found between the definitions), the edits of a pattern's extrusions
+  (*Profiles a pattern or mirror needs*), and the definitions tried on
+  bodies the history holds already (*Bodies the history already holds*).
+
+**Where the time goes.** Workers help only where an item has several
+definitions queued and the first ones are rejected; the rest of an import
+runs on its own thread as before. On a 199-item design of the private
+corpus (time limit 300 s) 46 % of the time went to evaluating definitions
+on one thread, 8 % to translating items and the rest to finding fillet
+and chamfer edges between the definitions, the edits of a pattern's
+extrusions, sketches, the history's bodies and the final comparison;
+on a 76-item design 52 % went to definitions and 36 % to finding fillet
+edges. Most items take their first definition (sketches, construction
+geometry, fillets of edges found by their names, extrusions whose first
+profile set is right), and a fillet's or chamfer's edge guesses come one
+history state at a time, so its list has one or two definitions when the
+workers could start. So an import with eight threads keeps about 1.5 to
+2.5 cores busy where a single-threaded one keeps 1 to 2 (the geometry
+kernel's own parallel booleans), and designs whose time goes to rejected
+extrusions, combines and patterns gain most (up to about twice as fast).
+A worker's definition also slows the import's own one where the
+processors are all busy: on a machine loaded already, an import with
+eight threads can take longer than one with one. *Work beside the
+replay* below runs more of an import in parallel.
+
+**The time limit on large designs** (mitcad#181). The five designs of
+the private corpora that lost the most items to the 300 s limit (one
+thread, as the coverage runs import) spent it, by their traces and
+stack samples, on: probing the next states for an extrusion's region
+sets while its decoded profiles gave the state (10–30 s an extrusion on
+bodies of thousands of faces), the same combine built with each of its
+bodies as the target on bodies carrying an approximation (15 s each),
+a fillet's edge guesses against later states that gave the same edges
+(5 s a state), OCCT's checker on large bodies (37 s for a stored body of
+23 000 faces, half of each body built from the file), finding faces by
+name on such bodies (each lookup read every face's names) and the
+pattern edits of extrusions' other definitions. Each is cut
+([*What the history settles*](f3d-history.md#what-the-history-settles), `docs/architecture.md`); the items the
+limit took went from 81 to none on a 199-item design (in both corpora),
+from 48 to none on a 142-item one (the import 385 → 252 s and
+348 → 246 s), from 50 to 45 and from 123 to 86–117 (the load of the
+machine decides) on the other two, with no item's outcome changed but
+those the limit took. What the two keep (one thread):
+
+- healing the stored bodies of every history state (OCCT's ShapeFix,
+  mostly its wires' self-intersection checks: 6–7 s a state for a body
+  of 5 000 faces, about 80 such states in one design), which threads
+  build ahead of the replay (*Work beside the replay*);
+- definitions that do not give the state and use the item's whole time:
+  guessed patterns (classifying their copies' points against a body of
+  4 500 faces took 10 s a guess), through-all cuts of every body that
+  reach stored bodies of 14 000–23 000 faces (OCCT rebuilding the cut
+  solid, 30 s a definition), a decoded join that OCCT leaves invalid;
+- the first base feature's bodies of 14 662 and 23 430 faces (45 s).
+
+A second round on the six designs that still hit the limit (traces of
+each import, stack samples of the slowest items) cut, in the same way:
+
+- **Patterns that are not searched.** A circular or rectangular pattern
+  whose decoded definition has read inputs, or whose copied feature did not
+  come in, is no longer given the history's suggestions (the other features,
+  axes and counts of `guessed_copies`): of the settled patterns with read
+  inputs none took a suggestion, while on the rejected ones twenty
+  definitions of a large body's copies used the item's whole time (125 s
+  and more a pattern, and the rest of the import with it). Two designs went
+  from 71 and 37 items lost to the limit to 6 and none (110 → 168 and
+  100 → 127 parametric items) with this change alone.
+- **Sweeps** take the decoded profiles' regions first (`_f3d_profile_loops`,
+  as extrusions do) and no longer probe the next history states for other
+  region sets: a sweep along a thread took 12 s the first and 30 s the
+  second time to translate, now 0.3 s.
+- **Boxes that hold a body.** A pattern decides which of its copies reach a
+  body by their boxes, and the name lookups skip bodies by theirs; both
+  used the optimal box (`BRepBndLib::AddOptimal`, a particle swarm on each
+  spline face: a third of the active time of a pattern over a body of 4 400
+  faces). `Kernel::enclosing_box` gives the box of the control points and
+  tolerances instead (the tight one where it was measured already).
+- **Fillets and chamfers repeated on copies** are applied in groups of 128
+  copies: OCCT compares every pair of the roundings of one operation
+  (`OverlappingStripes`, a minute for a thousand copies), and the faces at
+  the contours' edges are found once per operation, not once per edge.
+- **No other extrusion definitions after the time.** A pattern whose
+  candidates used the item's time does not go on to edit the extrusions it
+  copies (each edit would evaluate the same long definition again).
+
+What keeps these designs from importing within the limit (not import
+mistakes, the geometry kernel's time or failure): booleans on stored bodies
+of 4 400–14 700 faces (15–70 s a definition, the pattern's or extrusion's
+cut), a guide-surface sweep along a stored thread of 720 spline faces that
+the kernel fails after 8 s and the variants of which take 10 s each, the
+roundings repeated on a thousand copies (the kernel cannot end the rounding
+at a vertex on some copies), and the healing of the stored bodies (45 s for
+the 14 662-face base feature). An item that fails after such time leaves the
+later items on stored states, and each item still takes the item time while
+its definitions fail.
+
+A third round, on the two designs that still went past the limit (a
+116-item design whose body grows to 5 000 faces over 60 history states, and
+the 256-item design of the 14 662- and 23 430-face base feature), by the
+import's traces, stack samples and the reference dumps' bodies after each
+item:
+
+- **Healed faces reused between history states.** Each state's stored body
+  was built and healed with ShapeFix as a whole (25–45 s a state for 5 000
+  faces, built again after the limit for every item). A build of a large
+  body (256 faces or more) now keeps its healed faces, edges and vertices by
+  the content of their data (`brep::Healed`: two 64-bit hashes of a face's
+  surface, its loops' edges, their curves and vertices; a part whose key
+  the body has twice is left out), as healing left them (what its
+  `ShapeBuild_ReShape` put in their place, an edge it split as the chain of
+  its pieces, a seam it added to a closed face with the face). The build
+  of the body in the next state that changes it takes the faces it shares
+  with that build (its base: the same ASM record in the blob's state
+  before, `StoredFile::bases`; since mitcad#642 the nearest state before
+  that the replay asks for by the timeline) as copies of those healed there, builds the
+  others from its data,
+  heals only those with ShapeFix (their edges made same-parameter and their
+  vertex tolerances fixed where they meet the copies) and checks the whole
+  body: when fewer than half of the faces are shared or the result is not a
+  valid solid, the body is built and healed as a whole as before. The
+  states' signatures stay the same (103 of 104 identical in the 116-item
+  design, the other within 5 · 10⁻³ mm³ of 600 000), and a state of 4 500–
+  5 200 faces takes 2–7 s instead of 25–45 s (4 300–4 900 faces taken).
+  The base is fixed by the file, not by which builds exist (mitcad#243):
+  a build waits for its base's build on another thread, and builds the
+  base itself when no build of it kept anything yet or any more (a state
+  the replay skipped, or released); what a build kept goes when its heir
+  is built or no later state has it. Before, the next build took the
+  blob's last three builds, which with threads depended on the timing of
+  the builds ahead: a body could be healed as a whole in one run and from
+  shared faces in another, an edge apart.
+- **The body the file continues keeps its id.** A base feature that takes a
+  history state paired each new body with the nearest old one; stored bodies
+  now carry their ASM record (`StoredBody::lineage`, the same in every state
+  of the blob), and a new body with the record of an old one replaces it. A
+  split that came in as base features gave its first new piece the id of the
+  body it split, so a later cut that names the split's first new body (its
+  `body_index` 0) took another piece. The base feature that brings the
+  bodies to the state before an item from the item's own start
+  (`item_start`: the operations no item names right before its own) is now
+  counted as the item's (`Importer::start_bases`): a split whose history
+  holds two operations made the new bodies of both.
+- **Named participants alone.** A join, cut or intersection with decoded
+  participants was also tried on all bodies; where the item's history state
+  changed only bodies it names, that is not tried (on all bodies the
+  operation gives those the same and must leave the others as they are),
+  which took 30 s a definition on the 14 000-face bodies.
+- **No inverted-solid check in booleans.** OCCT checked each solid of a
+  boolean for being inverted by building a point classifier of all its
+  faces on one thread; MitCad's solids are oriented, so the check is off
+  (`SetCheckInverted(false)`).
+- **A pattern's consecutive cuts in one operation.** A pattern of features
+  cut each place (a feature at one of the places a pattern of patterns gives
+  it) with its own copies: a pattern of a hole and of a circular pattern of
+  21 of it, 28 times along an axis, was 44 cuts of 28 copies each from a
+  body of 4 000 faces (more than a minute). With Identical and Optimized,
+  consecutive places that cut the same bodies are cut together with all
+  their copies (10 s, and the pattern matches its state).
+- **Probes in one call.** Probing a sketch's regions against the next
+  states ([*What the history settles*](f3d-history.md#what-the-history-settles)) crossed each body with one segment
+  per region and side, each call setting up every face the segment reaches
+  (its intersector and the classifier of its wires: 1.5 s a probe on a body
+  of 5 000 faces whose large faces hold hundreds of holes, 66 probes and
+  98 s for one extrusion). `Kernel::segments_crossings` takes all the
+  segments and sets each face up once.
+
+What these designs keep: the 256-item design imports within the limit (213
+items parametric, from 104–111; 106 inputs read, from 10–14); its fallbacks
+included a rectangular pattern of a pin and its two roundings on 14 × 77
+copies, whose second rounding the geometry kernel cannot end at a vertex on
+copy 146 (its definition with the read axis takes 71 s to fail; the
+optimized option's face copy replays it since, see *Pattern and mirror
+objects*), and still include a cleanup
+cut whose boolean OCCT gets wrong (the cut of its decoded profiles leaves
+the body 2 mm³ larger where the file removes 31 mm³), and three splits
+whose tool is not decoded. The 116-item design gets further (69 items parametric, from 62;
+the pattern above and six joins and roundings after it now replayed) but
+still reaches the limit near its 50th item: its joins and roundings on the
+5 000-face body take 20–60 s an item (OCCT's general fuse, its checker on
+the whole result and the face merge after it), and three joins whose
+decoded definitions OCCT leaves invalid try their other definitions.
+
+A fourth round, on the 116-item design (stack samples of the import's
+threads, the trace of every item):
+
+- **Faces measured once.** An extrusion up to a face looked the face up on
+  each body of the definitions it tried (`refs::resolve_face_where`,
+  `face_resolved_uniquely`), and each lookup measured the area of every
+  face of the 5 000-face body (`Kernel::faces`, one face after another):
+  88 s for one extrusion, which then fell back because its time was over.
+  A shape now keeps its faces' kinds and areas once measured, measured on
+  all cores (`Shape::face_measures`, geometry); the extrusion takes 6–9 s
+  and is parametric.
+- **A rounding's edges mapped to faces once.** After OCCT failed a
+  rounding as asked, the retries mapped the whole body's edges to faces
+  for each selected edge (`faces_at_edge`): 15 s of a rounding of a few
+  dozen edges on the large body. The map is made once per try.
+- **Checks only where the body changed.** A boolean whose targets the
+  checker found valid checks only the faces it changed and those meeting
+  them at a vertex, and counts the shells' closure, orientation and
+  connection over the whole result (`is_valid_where_changed`,
+  `docs/architecture.md`); a join near a few faces of the large body
+  checked about 200 of its 5 000 faces. Booleans, roundings, chamfers and
+  the bodies built from the file say when the checker found them valid
+  (`Shape::checked_valid`).
+- **The optimal box on all cores.** An extrusion through all asks for the
+  box of the bodies; the box of each new body was the particle search over
+  every spline face on one thread (3 s on the large body). The faces'
+  boxes are now found on all cores, the same box.
+- **A face merge that cannot concatenate a chain keeps it.** OCCT's face
+  merge after a boolean (`ShapeUpgrade_UnifySameDomain`) threw "Courbes
+  non jointives" when the p-curves or curves of a chain of edges it merges
+  did not meet within their vertex's tolerance, and the join or cut whose
+  boolean had given a valid result failed (two extrusions of the design,
+  one of them its decoded definition). The port's patch 0110 keeps such a
+  chain as its edges.
+
+The design goes from 70 to 77 items parametric (27 → 34 inputs read) at
+300 s on a loaded machine; its first component (57 items) now finishes
+within the limit, and with the limit at 600 s 87 items are parametric (43
+read). What it keeps: an extrusion whose decoded profile names curve
+pieces the sketch's regions do not give cuts 3 % more than the file
+(OCCT's cut of the right region, also without the far features: 2052
+against 1985 mm³), a join that OCCT leaves invalid on bodies carrying an
+earlier pattern's approximation (1.8 · 10⁻⁵ of the volume) before it is
+tried on the history's state, a cut through all whose read side does not
+cut (the other side gives the state), and the second component's items
+after the limit. A 145-item design of the same round keeps its outcomes
+(116 parametric) and no longer reaches the limit (261 s); its fallbacks
+are roundings the geometry kernel fails with inputs as the file's
+(mitcad#121) and a guide-surface sweep along a 720-face thread that OCCT
+fails.
+
+## Work beside the replay
+
+The timeline's items are replayed one after another; with `threads`
+above one the work that does not depend on the replay runs beside it
+(mitcad#103), and the import is the same as with one thread:
+
+- **Reading the file.** The design streams of every design of the file
+  are decoded first (`mitcad_f3d::design::decode_streams`); only the
+  chosen design's named inputs are then looked up in the bodies' history
+  (`resolve_inputs`), its items on several threads (each item reads the
+  history's blobs only, read once for all). That runs at the same time
+  as the reading of the bodies' history (`StoredFile::new`): which states
+  hold the same bodies, so that the same bodies are kept once each, and
+  the conversion to the neutral model of the bodies of the states the
+  replay asks for by the timeline, on several threads; the other states'
+  bodies are converted when they are asked for ([*Only the states asked
+  for converted*](#only-the-states-asked-for-converted-mitcad675)). The
+  two share the threads half and half. On a large design of the private
+  corpus reading took
+  about 140 s on one thread (80 s finding the inputs, 60 s converting);
+  with eight threads about 20 s. An item's inputs are looked up in one
+  named history state at a time (the state before the item, then up to
+  24 earlier ones per blob, until each input is found): naming all of
+  them at once on every thread ran the largest design of the backup
+  corpus out of a 4 GB limit before the import began (an allocation of
+  Rust's, which ends the process, mitcad#132). A named state is shared
+  (mitcad#246): the items and threads that look in it take one naming
+  while it is kept, the two or three states used last are kept, the
+  whole circles the circle seams read after the items are taken when
+  their states are named, and a fillet's face selections name the
+  earlier states one at a time. Naming each state only once would mean
+  keeping about twelve states of a large design, half a gigabyte more at
+  the import's peak ([History states named once](../../../docs/performance.md#history-states-named-once-mitcad246)).
+- **The first state's large bodies healed while reading** (mitcad#245).
+  The replay's first item asks for a history's oldest state with bodies,
+  and healing its large bodies took as long as reading the file. The
+  conversion of a history blob therefore converts that state first, and
+  each of its bodies of 1 000 faces or more (largest first, 100 000 faces
+  in all) is healed on a thread taken from the converting ones
+  (`mitcad_import::Share`; at most half of them, while the conversion
+  goes on with the others: `in_order_sharing` starts an item only on a
+  thread left) while the rest of the file is read. The healing is the
+  replay's build of that body: from the same data, without a base (no
+  older state has the body), keeping what its heirs take (which leaves
+  the body as it is; what it kept is handed on only when the body has
+  heirs), measured as a body built ahead. Once the file's variants and
+  bases are known, the body goes to its variant as a build in progress or
+  built ahead (`StoredFile::take_early`); a try asking for it waits for it
+  and ticks the watchdog with its progress, and its thread counts in
+  `abandoned_imports()`. A body that does not build, or whose variant is
+  not the converted one, is left to the replay. With one converting
+  thread nothing is healed while reading. So are the large bodies
+  without a base of the first five states the replay asks for by the
+  timeline, those its first item builds ahead
+  ([mitcad#676](#the-first-states-large-bodies-healed-while-reading-mitcad676)).
+- **The history's bodies built ahead.** When the replay asks for a
+  history state, the bodies of the next four states that it asks for by
+  the timeline (items' states and starts, mitcad#642) and has not built
+  yet are built (healed) and measured on other threads
+  (`F3dGeometry::build_ahead`, `mitcad-ffi`): the replay finds them
+  built when it comes to them (the same bodies; a shape keeps what it
+  measured of itself). A try that asks for a body being built ahead waits
+  for it and ticks the watchdog while the build makes progress, so a
+  build that does not return still looks hung; the threads count in
+  `abandoned_imports()`. Bodies built ahead that no try took are dropped
+  with the states behind the replay when memory gets tight. On the large
+  design above, building two bodies of 15 000 and 23 000 faces took the
+  first item 142 s on one thread.
+- **One budget.** The workers that evaluate definitions ahead and the
+  threads that build bodies ahead take their threads from the same
+  `Options::threads` (`Progress::helper`: the import's own thread is one of
+  them), and none starts while the process uses half of its tightest
+  memory limit or is low on memory.
+- **Planar faces kept per body.** Every sketch looks for its plane among
+  the planar faces of all bodies (`refs::planar_faces`); on bodies of
+  thousands of faces that took seconds per sketch (12 s on a body of
+  23 000 faces, where most of a 256-item design's time went to its 73
+  sketches). An import keeps the planar faces it found by the body's
+  version (`refs::KeptPlanes`), which names one shape, so a sketch finds
+  them again until the body changes. This is quicker with one thread too.
+
+Coverage runs before and after these changes, at the same time with six
+threads (time limit 300 s): `MITCAD_F3D_CORPUS` 575 s → 520 s in all
+(1.11×, the slowest designs 1.08–1.39×), the backup corpus 4759 s →
+3287 s (1.45×; the 256-item design above 1005 s → 341 s, others up to
+3×). The reports with one and with eight threads are the same except
+where a time limit decides (`MITCAD_F3D_CORPUS` 47 of 48 identical,
+the backup corpus 318 of 325, each difference first at an item whose
+time ran out or in the time-limited final comparison).
+
+**Why the items are not replayed in parallel.** A profile of the five
+slowest designs of each corpus (four and eight threads, time limit
+300 s, before the changes above) kept 1.0 to 3.1 cores busy (mostly 1.4
+to 2.3). Evaluating definitions took most of the time of the corpus
+designs (the workers' share), finding fillet and chamfer edges 10–30 %
+of the fillet-heavy ones, sketches up to 70 % of one large design
+(the planar faces above), building the history's bodies up to 240 s of
+another, and reading the file up to 140 s. Replaying independent items
+at the same time would need items that neither read nor change what an
+earlier one changes. Most designs are one component (in the slowest
+ones 62–100 % of the items with a state change the same component), and
+most of a part's items change the same body. Counting only the bodies
+each item's state changes (an item reads at least those; a join or cut
+with all bodies as participants reads more), the longest chain of
+dependent items holds 42–66 % of the items' time on the slowest corpus
+designs (a bound of 1.5–2.4× at best); with the items without a state of
+their own (sketches, construction geometry, which find their planes on
+the bodies) as dependencies of what follows, the chain is 82–100 % of
+the time. A speculative item would also have to
+run on a copy of the document and the importer's state (report, history
+cursor, alternatives, sketches) and be replayed into the document as
+the definitions evaluated ahead are, and the features' uids and
+topological names of later items depend on every earlier item's. So the
+replay stays sequential, and the work beside it runs ahead instead.
+
+Not done: finding the fillet and chamfer edges of several history
+states at once (10–30 % of the time of fillet-heavy designs). The search
+asks the stored bodies' boundary index (`Kernel::boundary_distances`),
+which keeps the projections it set up between calls; asked in another
+order on other threads, the same answers are not assured, so it stays on
+the import's thread.
+
+## A bin of 372 patterned ribs (mitcad#658)
+
+After mitcad#642 the bin (`b832916a`) took 75 s to import (80 s to open
+in the application); now 41 s (45 s), with one item more parametric. In
+the order of their cost:
+
+- **No look ahead past an item's own state.** The look ahead for an
+  item's definitions (the regions an extrusion's next states change, the
+  ranking of its definitions by the volume they change, the combines and
+  patterns the history guesses: `Importer::lookahead`, `rank`) ends at
+  the item's own state where the history names it: the states after it
+  are the later items'. The extrusion right before the pattern built two
+  of the copies' states (bodies of 5 200 faces) for them, 7.7 s of its
+  7.7 s; now 0.02 s. A fillet's edge guesses still look past it while
+  the item's own state lost no edges.
+- **The faces a change made, measured near it only.** Which faces of a
+  result its bodies before did not have (`new_faces`, the geometric check,
+  a body's distance from a stored one, the measured deviations) and the
+  volume the changed faces bound (`changed_volume`) compare each face
+  with the faces before it by surface kind, area and centre; every face
+  before it was integrated for that, thousands on a large body (5 s a side
+  for the last extrusion's measured deviation). Only the faces whose
+  boxes (kept with each shape, `face_boxes`) hold the centre of a face to
+  compare are integrated now, on all cores; the result is the same.
+- **An extrusion on its state by its faces.** The cut down the wall came
+  within the tolerance of its state only (volume 6.1e-4 off) and tried
+  eight more definitions on the body of 8 000 faces (11 s) before taking
+  the first; its faces lie on the file's, and the changed faces account
+  for the volume, so it is taken at once ([*The history as the
+  reference*](f3d-history.md#the-history-as-the-reference)). Its own
+  boolean (an intersection with the walls of 372 ribs, 8.8 s, most of it
+  in OCCT's pave filler) is the costliest step left: an intersection
+  removes everything outside its tool, so no part of the body can be left
+  out of it.
+- **A body's lumps are cut one by one** (`features::base`, commands.md
+  *Extrude*): the last cut, into a combined body of 18 lumps, made 18
+  bodies where the file keeps one, measured that result for 10 s and fell
+  back; it is parametric now (0.2 s).
+- **An item that does not translate is not tried again from its last copy
+  but one** ([*The history as the reference*](f3d-history.md#the-history-as-the-reference)):
+  the pattern, whose path is not decoded, built that state's body of
+  8 000 faces (6.6 s) for nothing.
+
+What is left: reading the file (9.5 s; converting the bodies of all 389
+history states, 372 of them the pattern's copies, which the replay never
+asks for; 2.1 s since [mitcad#675](#only-the-states-asked-for-converted-mitcad675)), the pattern's fallback (6.3 s, building its state's body of
+8 000 faces), the cut's boolean above, and a combine that falls back
+(3.8 s) because 31 of its 48 tool bodies are bodies the file no longer has
+(copies of a larger grid, before a parameter made the grid smaller).
+
+## Only the states asked for converted (mitcad#675)
+
+Reading a file kept one body per distinct body of each history blob by
+converting the bodies of every state of the history to the neutral model
+and comparing each state's with the state after it. On the bin above that
+was 8.3 s of its 9.5 s of reading (and most of its 4.7 GB peak): the path
+pattern makes two operations per copy, and every state's body of about
+7 000 faces was converted, in 760 states (389 distinct), though the
+replay asks for 18.
+
+The distinct bodies are now told from the history
+(`mitcad_f3d::history_states`), with the same answers as converting and
+comparing them:
+
+- **What an operation changed, as the conversion reads it.** Rolling one
+  more operation back changes only the entities of its bulletins. The
+  conversion reads a record's type and its fields past the entity header,
+  follows only the pointers there, and never reads an attribute; so an
+  entity whose two records agree in all that, or that no record but an
+  attribute points at past the attribute field, changes no body. Each
+  copy's second operation changes only the attributes of eight edges and
+  the edges' attribute pointers: its state is the state before, without
+  converting anything.
+- **The bodies the changed entities belong to.** A body none of whose
+  entities (all its pointers reach, past the attribute field) is among
+  the changed ones is the same as before.
+- **The others side by side, first faces first.** The two states' bodies
+  are converted up to 16 faces and 64 edges (`convert_body_prefix`; one
+  face of the bin's floor has thousands of edges round the ribs), then
+  eight times as many, until they differ or both are whole. A
+  conversion only appends to the body's lists, so lists that differ as
+  far as both go differ in the whole bodies too. An operation's new faces
+  lead their shell's list, so a copy's state differs from the one before
+  in its first vertex: about 0.5 ms a state.
+
+Then the bodies of the states the replay asks for by the timeline (the
+anchors of [*Work beside the replay*](#work-beside-the-replay)) are
+converted on the converting threads, and any other body when it is first
+asked for (a look ahead, a retry from the state before an item, the
+healing base of a state asked for). Whether a body not converted has the
+faces to reuse healed ones, which decides whether its base's build keeps
+them, is told by converting its first 256 faces. The history's ASM data
+stays in memory for these conversions (`StoredFile::sources`).
+
+On the bin (release build, quiet machine, load about 2, medians of 3):
+
+| | before | now |
+|---|---|---|
+| CLI import (`mitcad-cli import-f3d`) | 40.9 s | 33.5 s |
+| app open, to the first frame showing the design | 44.8 s | 37.4 s |
+| reading: bodies converted / inputs found (at the same time) | 8.3 / 1.2 s | 0.9 / 1.2 s |
+| replay / appearances / display | 31.2 / 0 / 0.48 s | 31.2 / 0 / 0.47 s |
+| bodies converted while reading | every state's (476 distinct) | 105 of the 476 |
+| peak memory | 4.7 GB | 1.9 GB |
+
+The items and bodies are the same, as are those of three other corpus
+designs (`e3c34193`, `db73863f`, `b35176e6`).
+
+
+## The first states' large bodies healed while reading (mitcad#676)
+
+On the bin above, the path pattern is the fourth item, and its own state
+(after its 372 copies) holds a body of 8 191 faces. The replay asks for
+the states by the timeline, and its first item builds the bodies of the
+next four of them ahead ([*Work beside the replay*](#work-beside-the-replay)):
+the pattern's state is one of them. Its body has no base (the state
+before the pattern has 37 faces), so it was healed as a whole, 6.7 s from
+the replay's start; the three items before the pattern took 0.3 s, and
+the pattern waited the other 6.4 s for the body before it evaluated
+anything (it compares its definitions with that state). Of the item's
+18.6 s, 12.1 s is its own evaluation.
+
+The bodies of the first five states the replay asks for
+(`first_asked`: the state its first item asks for and the four it then
+builds ahead) are now converted first while the file is read, before the
+other states asked for, and those of 1 000 faces or more without a base
+are healed at once on a thread taken from the converting ones, as a
+history's oldest state's are (*The first state's large bodies healed
+while reading* above; `StoredFile::heal_first_asked`, within the same
+100 000 faces). A body's base is the same body in an earlier state the
+replay asks for, so the bases of these states' bodies are known from the
+states up to them alone; a body with a base is left to the build ahead,
+which takes the faces it shares with its base as healed there. The
+healing is the replay's build of the body (the same data, no base), and a
+try that asks for it waits for it as for a body built ahead, so the items
+and bodies stay the same.
+
+The healing starts while the rest of the bodies are converted and the
+inputs are found (1.1 and 1.4 s at the same time on the bin), instead of
+at the replay's start, so the item waits that much less; the rest of the
+healing still came before the pattern's evaluation, until
+[mitcad#701](#an-items-own-state-asked-for-when-first-needed-mitcad701).
+
+## An item's own state asked for when first needed (mitcad#701)
+
+An item whose state the history names asked for that state's solids
+before it tried anything (`Importer::verified_at`, and
+`tried_from_own_start` for the copies of a pattern), so the bin's path
+pattern still waited for the rest of its body's healing (about 5 s)
+before its own evaluation of 12 s began. The state is now asked for when
+the item first needs it (`Target` in `lib.rs`, passed to `try_state`):
+
+- **After the first definition was evaluated**, whatever came of it: a
+  result is compared with the state, and the definitions after the first
+  (with the workers that evaluate them ahead, which start only once the
+  first was rejected) begin as they did when the state was asked for
+  first. The healing on its thread ahead and the first evaluation overlap.
+- **Before that, where the item reads the state anyway**: an extrusion's
+  translation (its change and new body), the bounds of extrusions' prisms
+  (`feasible`, only where a candidate's prism bounds its change), the
+  ranking by predicted volumes (`rank`), a fillet's or chamfer's edge
+  guesses, and the guesses of patterns, mirrors and combines without
+  decoded inputs (`history_change`). These items wait as before. A
+  pattern with decoded inputs, such as the bin's path pattern, reads
+  nothing of its state before its first evaluation.
+
+The ranking, the look ahead and the order of the definitions are those of
+before, and the state's solids are the same, so the items' verdicts and
+bodies are too. Two things keep it so:
+
+- **The item's time.** The time the state still takes to build (or to
+  wait for the build ahead) is left out of the item's time: the history
+  times the building of the item's own state (`Oracle::watch`), and the
+  item's clock and deadline move by it, as when the state was asked for
+  before the item's time began.
+- **A state that does not rebuild.** That was known before anything was
+  tried, and the item was taken unchecked. Now it is known only once the
+  state is first asked for: nothing of the try is kept (the document is
+  undone, and what the try noted, the item's definitions offered, its
+  untranslated cause, the kernel's failures and the recorded deviations,
+  is as before it), and the item is taken unchecked as before. The first
+  definition is then evaluated once in vain, and a state not asked for
+  during the try is asked for at its end, to tell whether it rebuilds.
+
+The bodies are still built ahead as before: when the replay asks for a
+state, the next four states it asks for by the timeline are built ahead,
+so the healing of an item's own state is under way when the item begins
+(on the bin since the file was read, mitcad#676).
+
+## Documents of an assembly imported side by side (mitcad#2449)
+
+A reported assembly package (an `.f3z` of 83 designs: the top design and
+its documents, several levels deep, 59 documents referred to) took 438 s
+(Linux, release build, `--threads 4`), nearly all of it in the documents'
+own imports, one after another. Each document is imported once per
+import (mitcad#229): of the documents placed several times (the gears
+five times, the standoffs four), the trace has one import each and
+"again, imported before" for the others. The import's own times
+(`MITCAD_IMPORT_TRACE`, the report's `references[].seconds`): the shell
+document 220.6 s, of which its base 181.2 s (Fillet8 91.7 s of the wall
+clock before it falls back, Chamfer3 31.3 s, R-Pattern2 14.0 s), the
+motor 68.3 s (its planetary gear set 55.3 s, of which a ring gear
+34.8 s), the blade assembly 30.9 s, a sensor board 18.3 s, the lower
+blade 15.9 s; the top design's own replay a few seconds.
+
+**What keeps it serial.** The documents a design refers to are imported
+before the design is replayed (`Document::load_references`,
+`core/ffi/src/f3d_references.rs`), outside the import's watched tries,
+and each in a document of its own (`import_reference`: a new model
+document with its own kernel calls on its own shapes, its own import
+thread and watchdog, its own progress). They share only:
+
+- the resolver, which learns the reference folders as it finds
+  documents: kept serial, in the design's order (it is fast);
+- the cache of the documents imported (`ReferenceCache`): a document two
+  others refer to is imported once and waited for by the other;
+- the design's stop request (the monitor), which is only read.
+
+What must stay serial: the filling of the design's components from the
+imported documents and the design's own replay (they change the one
+model document, in the design's order, and give its ids and names), and
+a document's own timeline. The order the occurrences are read in does
+not matter: the entries and the fills are made in the design's order
+whatever import ends first.
+
+**Now** the documents the opened design refers to are imported side by
+side, as many at once as the import's `--threads` (`threads`; one: one
+after another, as before), each document's own references in its thread
+one after another, so that no more imports run at once. A document
+another thread is importing is waited for; designs that refer to each
+other, imported from two sides at once, would wait for ever, so the
+cache keeps what each import waits for and refuses the reference that
+would close the circle as one that refers back to a design being
+imported, as a document on the import's own stack is refused. The
+resulting design is the serial one: the test
+`cli.import_f3d_references_threads` imports a synthetic package with four
+threads and again with one and compares the designs with `mitcad-cli diff`
+(components, occurrences and their placements, features with their ids,
+names and light bulbs); on the reported package the diagnosis script
+`tools/cli/f3d-reported-package-test.py --compare-serial` (run by hand,
+mitcad#2738) does the same and compares every document's outcome.
+
+On the package, in one run of the test (Linux, release build, a loaded
+machine): 325 s with four threads, 508 s with one (the serial import of
+an earlier run, less loaded: 438 s); the shell document, whose own
+documents come one after another in its thread, is the longest at
+250.8 s (its base 209.1 s). The two imports gave the same design
+(components, occurrences, placements, features, ids, names, light
+bulbs) and the same items in every document; one item fell back in both
+for another reason (its time ran out in the serial one, which the
+comparison leaves out: the reasons of an item whose time runs out
+follow the machine's load in either import).
+
+Not run side by side: the deeper levels (a document's documents), and
+the import's memory guard measures the whole process, so documents
+imported together leave less memory to each (an item that would run low
+takes the file's bodies, as before, and says so).
+
+## The reported package's slowest steps (mitcad#2966)
+
+The same package imported in the import lab with the import's own trace
+(`MITCAD_IMPORT_TRACE`, each item's time and `item document:` line, the
+report's `references[].seconds`), one thread (`--threads 1`, so that each
+time is the step's own): 535 s, every document's items parametric or
+items without geometry, no fallback. The documents: the shell 170 s (its
+base 123 s), the sensor plate 58 s, the motor 44 s, the blade assembly
+44 s, the electronics stack 16 s, the lower blade 14 s. No profiler was
+needed: the trace names each step's parts.
+
+| | document / item | time (wall, CPU) | why |
+|---|---|---|---|
+| 1 | base / Mirror2 | 38.7 s, 31.3 s | tried first from the state before the 32 operations it made; its mirrors of features fail (a joined mirror of features is refused, the other builds an invalid shape: 2.9 and 3.0 s); then 8 other definitions of two earlier cuts it mirrors are tried, each by editing the cut, which evaluates every feature after it again (2.3 to 4.3 s each, 26.7 s together), and all 8 change the bodies. From the state right before it, the mirror of the body matches in 2 s |
+| 2 | base / PathPattern1 | 25.1 s, 13.6 s | the read definition copies every element of the inner pattern along the path (7.9 s; the file copies its second element only, mitcad#2710), then the guess of that element alone matches (5.4 s); both are OCCT cuts of each copy in a body of 819 faces |
+| 3 | base / Extrude22 | 11.4 s, 5.4 s, skipped | an extrusion that repeats an earlier cut and changes nothing in the file (mitcad#2711): its translation builds 16 history states' bodies (4.6 s) for the faces its extent may end at, then about 20 definitions fail at 0.2 to 0.5 s each (each cuts nothing) |
+| 4 | base / Fillet5 | 9.8 s, 8.5 s | OCCT's rounding of its edges on a body of about 800 faces: the edges at once (3.4 s) and set by set (2.9 s) give corner faces 0.37 mm off the file's; the third definition, the same edges in another order, agrees |
+| 5 | sensor plate / PCBHole3 | 7.6 s, skipped | one of 12 holes of the board (3.0 to 3.9 s each, 47 s together) that the file's history shows changing nothing beyond 6.5e-5 mm (the board's body already has the hole): the hole evaluated on the board of 2 626 faces (1.2 s, it cuts nothing), the file's state built (0.9 s), the material the next state removes searched (0.5 s, none), the states compared (0.2 s); this one also again on the file's exact state |
+
+Fixed (1 and 5), and what a fix of the others needs (none of them is a
+change of the import's outcome):
+
+1. **Fixed.** An extrusion's other definition, tried for a later mirror
+   or pattern of it (`Importer::with_other_profiles`), is first evaluated
+   with the timeline marker just after the extrusion
+   (`Importer::changes_own_bodies`): only the extrusion is evaluated again,
+   the features before it come from the cached results, and its solids
+   there are compared with those of its current definition. One that
+   changes them is not edited in (the features after it are not
+   evaluated); the document is left as it was by undoing the two steps,
+   the features after it again from the cache. On the package the 8
+   alternatives took 2.7 s instead of 26.7 s (each 0.25 to 0.45 s), all 8
+   still changing the extrusions' bodies; Mirror2 17.8 s of the wall clock
+   (14.3 s CPU) instead of 38.7 s (31.3 s), on another run 10.4 s. Test:
+   `core.import` (`a_pattern_gets_the_extrusion_profiles_it_copies`, a
+   variant with a feature between the extrusion and the pattern).
+2. The record of which element of the inner pattern a pattern along a
+   path copies (not decoded): with it the definition that matches is the
+   read one and comes first. With four threads the two definitions are
+   evaluated side by side (11 to 13 s of the wall clock).
+3. The file's flag of an operation that failed (not decoded): an item the
+   history shows unchanged can still be parametric when a definition
+   changes the bodies within the geometric tolerance (mitcad#343), so the
+   history alone cannot skip its definitions.
+4. The order OCCT blends the corners in is the edges' order; the order
+   that gives the file's corners is not decoded, so the definitions are
+   tried as ranked.
+5. **Fixed for the holes in the board's openings.** Before its
+   definitions, a simple hole of a decoded depth is checked against the
+   bodies of its start face's component (`empty_holes.rs`): points along
+   its axis, both ways from where it starts as far as its depth and tip
+   reach, each outside the body and no face nearer than the radius whose
+   ball covers the hole's slice about the point, less a micrometre at the
+   wall (`ALLOWANCE`; the points are as close as that needs). The balls
+   then hold the hole but that skin, so it meets no material; where the
+   file's history also shows no change by it beyond the geometric
+   tolerance (`change_within_tolerance`), it is skipped with the note it
+   had after its definitions failed, none of them evaluated and no
+   material searched for. The board's openings there are the holes' own
+   size, their walls a tenth of a micrometre from the holes' (0.3249 of
+   0.325 mm) and not cylindrical faces, so a test of round bores did not
+   find them. The distances come from the kernel's index of the board's
+   faces, made once and kept with its shape. On the package 8 of the 12
+   holes took 10.1 s instead of 24.4 s (0.45 to 1.44 s each instead of
+   3.0 to 3.4 s), the sensor plate's document 50.2 s instead of 58.0 s;
+   the other 4 have the board's material on their axis on one side (the
+   check goes both ways, as the direction a flipped hole is drilled in is
+   not settled) and take their definitions as before. Tests:
+   `core.import-replay` (`empty_holes::tests`: the points and the radius
+   they need, the empty balls, the holes decoded).
+
+The derived copies of the assembly's parts are hidden after the replay
+([f3d-components.md](f3d-components.md), *Derives made in the design
+around a document*), which costs no measurable time.
+
+With both fixes, one thread: 527 s (535 s before; the nodes' load
+changes such totals by tens of seconds: with the first fix alone, 495 s);
+the base document 93.4 s instead of 123.2 s, the shell 126.7 s instead of
+170.0 s. Four threads: 388 s beside a one-thread run on the nodes, 283 s
+with the first fix alone (307 s before). The outcome is the same in each:
+94 items of the top design, 44 parametric, 50 without geometry, no
+fallback in any document.
+
+On dev of 7.12.2026 (four threads, 295 s on the nodes): Fillet5 10.5 s,
+PathPattern1 11.2 s, PCBHole3 8.5 s, Mirror2 8.2 s, Extrude22 2.9 s,
+each with the same cause as above. The blade assembly's Delete Face,
+which since mitcad#3108's prism check fell back (the matching cut before
+it was not tried, [f3d-history.md](f3d-history.md), *Not tried*), is
+parametric again in 0.4 s; no document has a fallback.

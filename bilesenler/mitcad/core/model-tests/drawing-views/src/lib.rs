@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api (mitcad#777): Drawing
+//! views: features, following the model, picks and annotations on views.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod drawing_annotation_tests;
+mod feature_tests;
+mod follow_up_tests;
+mod model_follow_tests;
+mod pick_tests;
+// Dimension spacing (mitcad#1173).
+mod spacing_tests;
+// Dimensions whose picks choose their type (mitcad#1272).
+mod chosen_dimension_tests;
+// The model's items in views, Model Items and kept ones (mitcad#1406).
+mod model_items_tests;
+// Widths and patterns of edges and bodies in a view (mitcad#1546).
+mod line_style_tests;
+// A center pattern's bolt circle and center lines as picks (mitcad#1693).
+mod bolt_circle_tests;
+// A radius on a fillet seen from the side (mitcad#1694).
+mod fillet_radius_tests;
+// Dimensions to a curved face's outline and its extreme points, and a
+// section's label dragged (mitcad#1909).
+mod silhouette_tests;
+// A drawing's dimensioning standard, ISO or ASME (mitcad#2047).
+mod standard_tests;
+// A drawing's own hole callouts (mitcad#2054).
+mod hole_callout_tests;
+// A base view of a sheet-metal body's Flat Pattern (mitcad#2280).
+mod flat_pattern_view_tests;
+// Weld symbols by ISO 2553 and AWS A2.4 (mitcad#2350).
+mod weld_symbol_tests;
+// Weld symbols from the model's welds (mitcad#2644).
+mod model_weld_symbol_tests;
+// A section's extent: of the whole plane or limited to its line
+// (mitcad#2479).
+mod section_extent_tests;
+// Views and annotations hidden on a sheet, and the sheets' contents for
+// the Drawings card (mitcad#2620).
+mod hidden_items_tests;
+// ASME's radius and diameter callouts on a shoulder and short vertical
+// dimensions on an elbow (mitcad#2621).
+mod asme_leader_tests;
+// Cosmetic weld beads on drawing views (mitcad#2745).
+mod weld_bead_tests;
+// The pick list of a press held still on a view (mitcad#3190).
+mod pick_list_tests;
+// Diameter, radius and angle picks on edges and faces stored as splines
+// (mitcad#3178: a folded sheet's).
+mod sheet_pick_tests;
+// A plain click takes only what the view draws; a held press lists the
+// rest (mitcad#3175).
+mod click_drawn_tests;
+// A section's letters dragged on their parent's cutting line, a half
+// section along the line, and new sections cut along their line by the
+// drawing's settings (mitcad#3466).
+mod section_letter_tests;
+// A local section of a view: an in-place cut within a boundary and a
+// depth (mitcad#3519).
+mod local_section_tests;
+// One automatic centreline per axis of a stepped shaft and its bore
+// (mitcad#3526).
+mod stepped_axis_tests;
+// A plain click takes hidden and tangent lines only where the view draws
+// them; a held press lists them (mitcad#3499).
+mod click_hidden_tests;
+// Ordinate series from one origin and along either axis (mitcad#3566).
+mod ordinate_series_tests;
+// A local section's boundary drawn as a thin line: freehand, spline,
+// straight or sketched (mitcad#3589).
+mod local_section_boundary_tests;
+// Orient In: a base view of one occurrence in its component's own axes or
+// the assembly's (mitcad#3661).
+mod view_frame_tests;
+// Edge break symbols by ISO 13715 (mitcad#3793).
+mod edge_break_symbol_tests;
+// A local section's depth picked on a view across it: an edge, an axis or
+// a hole's centre, kept and followed, and its boundary drawn again in
+// place (mitcad#3854).
+mod local_section_depth_tests;
+// Offset and angled sections, a section line drawn again and its arrows
+// moved (mitcad#3954).
+mod section_path_tests;
+// Cross-sections beside section views, removed or revolved (mitcad#3892).
+mod cross_section_tests;
+// A cross hole whose ends are no circles, seen from the side and cut along
+// its axis in a section and its detail (mitcad#4047).
+mod cross_hole_tests;
+// Where an edge extension's lines cross, as a dimension's point
+// (mitcad#4117).
+mod extension_crossing_tests;

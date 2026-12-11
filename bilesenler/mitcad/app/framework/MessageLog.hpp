@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <deque>
+#include <optional>
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+
+#include "NoticeLevel.hpp"
+
+namespace mitcad {
+
+// One message of the session's history (mitcad#1042): when it came, its
+// level, its text and the feature it is about (its uid; empty when it is
+// about none). A message repeated at once is one entry, counted. `action`:
+// the label of the button the band shows with it (mitcad#1416: Update, Open
+// Linked Design); empty for none. `source`: what raised it and lasts only
+// while it is open (mitcad#1621: `sketch/editor`, `sketch/tool`, `sketch`,
+// `command`); empty for a message of the window's own. `subject`: what an
+// error is about, which a later success can put right (mitcad#2181:
+// `parameter/<name>` for a refused command on a parameter,
+// `feature/<uid>` for a failed feature; mitcad#3715: `command/<cmd>/<target>`
+// for another refused model command, commandSubject); empty for none. `resolved`: put
+// right since (MessageLog::resolve). `places`: what a message about no
+// feature is about, painted while the pointer is over it (mitcad#3273: a
+// CAM operation's refusal, the point where the tool would first cut into
+// the part); empty for none. `number`: the entry's number in the session,
+// 1, 2, … in the order the entries came (a repeated message keeps its
+// entry's), which the log line `Message log entry <number>: <level>
+// <text>` and the history row's tooltip both show (mitcad#4011), so that
+// the message as the user read it, in the interface language, is found
+// among the log's lines around it; 0 for an entry not recorded by add.
+struct MessageEntry {
+  QDateTime time;
+  NoticeLevel level = NoticeLevel::Hint;
+  QString text;
+  QString feature;
+  int count = 1;
+  QString action;
+  QString source;
+  QString subject;
+  bool resolved = false;
+  QJsonArray places;
+  int number = 0;
+};
+
+// What the message band shows and the session's message history
+// (mitcad#1042, docs/ui-conventions.md "The message band"), without
+// widgets or timers: the band asks it what to show and tells it when a
+// message's time ran out, the user closed it or the next command started.
+//
+// - A message is shown in full at once, unless a problem of a higher level
+//   is shown: a hint does not push an error or a warning away (it goes to
+//   the history only).
+// - Hints, progress, information and successes fade after 6 s, a warning
+//   after 10 s (expire); an error stays until the user closes it (close)
+//   or starts the next command (commandStarted).
+// - Faded or closed, the band shows the latest message as a one-line stub,
+//   which opens the history, when that message is a problem (a warning or
+//   an error) or came with a button (leavesStub). A routine notice (a
+//   hint, progress, information or a success without a button) leaves no
+//   stub: the band shows nothing and its row is free for the other cards
+//   (mitcad#3203); View › Message History still lists it.
+// - An error of a source (a sketch's value editor or tool, the sketch, a
+//   command panel; mitcad#1621) also goes when its source closes
+//   (sourceClosed), as when it is closed.
+// - Another design in the window (New, Open, recovery; mitcad#1174) clears
+//   the band: neither the message shown in full nor the stub stays, until
+//   the next message (clear). The history keeps them.
+// - An error put right goes (mitcad#2181): when what it is about (its
+//   subject) succeeds later, it goes from the band, shown in full or as
+//   the stub, and the band shows nothing until the next message (resolve).
+//   The history keeps it, marked put right. A refused model command's
+//   error is about the command and its target (mitcad#3715,
+//   commandSubject): only the same command's success on it puts it right.
+// - The history keeps this session's messages, newest first, at most
+//   kMaxEntries of them; nothing is saved.
+class MessageLog {
+public:
+  static constexpr int kMaxEntries = 500;
+
+  // What the band shows: nothing (no message yet, or the latest one is a
+  // routine notice that went), a message in full, or the stub of the
+  // latest message.
+  enum class Shown { None, Full, Stub };
+
+  // Whether the message leaves its stub when it fades, is closed or
+  // otherwise goes (mitcad#3203): a warning, an error, or a message with a
+  // button; not a hint, progress, information or a success without one.
+  static bool leavesStub(const MessageEntry& entry);
+
+  // How long a message of the level is shown in full, in milliseconds; 0
+  // for an error, which stays until it is closed or the next command
+  // starts.
+  static int lifetime(NoticeLevel level);
+
+  // A message: recorded in the history and shown in full unless a problem
+  // of a higher level is shown (see above). Returns whether it is shown in
+  // full now. An empty text records nothing and turns a message shown in
+  // full that is not a problem into the stub (a cleared status line).
+  // `action`: the label of the message's button (mitcad#1416), or empty;
+  // `source`: what raised it (MessageEntry::source), or empty.
+  // `subject`: what an error is about (MessageEntry::subject), or empty.
+  // `places`: what it is about (MessageEntry::places), or none; a message
+  // repeated at once keeps the newest one's.
+  bool add(const QString& text, NoticeLevel level, const QString& feature, const QDateTime& time,
+           const QString& action = QString(), const QString& source = QString(),
+           const QString& subject = QString(), const QJsonArray& places = QJsonArray());
+
+  // The message shown in full timed out: the stub, or nothing after a
+  // routine notice (leavesStub). Not for an error.
+  // Returns whether the band changed.
+  bool expire();
+  // The user closed the message shown in full: the stub, or nothing after
+  // a routine notice (leavesStub). Returns whether the band changed.
+  bool close();
+  // The next command started: an error shown in full becomes the stub.
+  // Returns whether the band changed.
+  bool commandStarted();
+  // Another design in the window (mitcad#1174): the band shows nothing,
+  // neither a message in full (an error too) nor the stub, until the next
+  // message; the history keeps them. Returns whether the band changed.
+  bool clear();
+  // What a message was about is over (mitcad#1230: a section that cuts
+  // again): when the message shown in full has this text, it becomes the
+  // stub, a problem too; the history keeps it. Returns whether the band
+  // changed.
+  bool withdraw(const QString& text);
+  // A source closed (mitcad#1621: the value editor closed or took its
+  // value, the tool ended, the sketch finished, the panel's OK or Cancel):
+  // when the message shown in full was raised by it, or by a source within
+  // it (sourceCovers), it becomes the stub, an error too; the history
+  // keeps it. Returns whether the band changed.
+  bool sourceClosed(const QString& source);
+  // Whether closing `closing` closes `raised`: the same source, or one
+  // within it (`sketch` covers `sketch/tool` and `sketch/editor`). Never
+  // for an empty source.
+  static bool sourceCovers(const QString& closing, const QString& raised);
+  // What errors were about was put right (mitcad#2181: a later command on
+  // the same parameter succeeded, a successful command of the Parameters
+  // dialog, a failed feature that computes again; mitcad#3715: the same
+  // model command succeeded on the same target): every error whose
+  // subject is `subject` or within it (sourceCovers: `parameter` covers
+  // `parameter/width`) is resolved. Shown in full, it goes; the stub does
+  // not show it (the band shows nothing until the next message). The
+  // history keeps it. Returns whether the band changed.
+  bool resolve(const QString& subject);
+  // The error shown, in full or as the stub, that is about a subject
+  // within `prefix` and not put right (`feature` for a failed
+  // feature's); null for none.
+  const MessageEntry* shownError(const QString& prefix) const;
+  // What a refused model command is about (mitcad#3715), which the same
+  // command's later success on the same target puts right:
+  // `command/<cmd>/<target>`, the target being the fields that name what
+  // the command acts on (`uid`, `feature`, `sketch`, `occurrence`, `path`,
+  // `name` and the like) as `key=value` pairs joined by commas and
+  // percent-encoded, so that no target covers another (sourceCovers), or
+  // `design` for a command on the whole design (`reorient_design`). Empty
+  // for a command without `cmd`.
+  static QString commandSubject(const QJsonObject& command);
+
+  Shown shown() const;
+  // The message shown in full; null unless shown() is Full.
+  const MessageEntry* full() const { return m_full ? &*m_full : nullptr; }
+  // The latest message; null without a message.
+  const MessageEntry* latest() const { return m_entries.empty() ? nullptr : &m_entries.front(); }
+  // The message the stub shows (the latest); null unless shown() is Stub.
+  const MessageEntry* stub() const { return shown() == Shown::Stub ? &m_entries.front() : nullptr; }
+
+  // The session's messages, newest first.
+  const std::deque<MessageEntry>& entries() const { return m_entries; }
+  int size() const { return static_cast<int>(m_entries.size()); }
+
+private:
+  std::deque<MessageEntry> m_entries;
+  std::optional<MessageEntry> m_full; // shown in full
+  bool m_cleared = false;             // no stub until the next message (clear)
+  int m_numbered = 0;                 // the last entry's number (MessageEntry::number)
+};
+
+} // namespace mitcad

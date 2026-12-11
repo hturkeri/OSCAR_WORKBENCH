@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: MIT
+# Native Component Picker (mitcad#819) through BUILD Profile's real Part tile:
+# the shared picker in an AppKit utility panel, never a Qt window, with its
+# pictured grid; a click chooses while the keyboard stays with the command.
+expect-ever 'Native UI: AppKit shell with embedded OCCT viewport'
+wait-idle
+native-appearance '${MITCAD_TEST_COLOR_SCHEME}'
+window-resize 1280 820
+focus-main
+
+# The command's Part tile opens the picker in front of the document.
+mark
+command build.profile
+expect-log 'Command Profile started'
+expect-native-visible input_part true
+native-pointer-click input_part
+expect-log 'Part picker opened: 2 parts for build.profile'
+expect-native-tiles qt-hidden partPicker '^Component Picker'
+expect-native-tiles focus '^Component Picker'
+expect-native-tiles count partPickerGrid 2
+expect-native-tiles pictures partPickerGrid 2
+expect-native-tiles captions partPickerGrid
+expect-native-tiles groups partPickerGroups 3
+screenshot '${MITCAD_TEST_WORK}/picker-${MITCAD_TEST_COLOR_SCHEME}.png'
+
+# VoiceOver's focus stays on the tile moved to (mitcad#1025): the second
+# tile's options replace the first's below the grid, and the rebuilt panel
+# keeps the focused accessibility element on a live tile, both ways.
+mark
+native-tiles key partPickerGrid Right
+expect-log 'Part picker options of test-profiles/p30-test'
+expect-log 'Native presenter structure rebuild: Component Picker'
+expect-native-tiles current partPickerGrid 'Profile 30 test'
+expect-native-tiles ax-focus '^Profile 30 test'
+mark
+native-tiles key partPickerGrid Left
+expect-log 'Part picker options of test-profiles/p20-test'
+expect-log 'Native presenter structure rebuild: Component Picker'
+expect-native-tiles ax-focus '^Profile 20 test'
+focus-main
+expect-native-tiles focus '^Component Picker'
+
+# A click on a tile chooses the part in the running command; the command's
+# tile shows it and the keyboard stays with the document.
+native-tiles click partPickerGrid 'Profile 30 test'
+expect-log 'Part picker chose test-profiles/p30-test'
+expect-log 'Panel Profile tile part: Profile 30 test'
+expect-native-tiles current partPickerGrid 'Profile 30 test'
+expect-native-tiles focus '^Component Picker'
+
+# The production modeless picker retains the options below its catalogue.
+# Changing the grade narrows the offset and updates the already chosen part.
+expect-native-visible partOption0 true
+expect-native-visible partOption1 true
+# Grade has no explicit width: its populated Qt combo and the effective
+# form growth policy define the minimum, not an arbitrary 100-point field.
+# Offset's inner native text field retains its adapter's 80-point minimum.
+expect-native-bounds partOption0 shared '^Grade:$'
+expect-native-bounds partOption1 80 '^Offset:$'
+mark
+expect-native-text partOption0 '^A$'
+native-pointer-choice partOption0 B Down Return
+expect-log '^Native pointer choice: partOption0 .*menu tracked$'
+expect-native-text partOption0 '^B$'
+expect-log 'Part picker option Grade chosen: B'
+expect-log 'Part picker option moves: Offset 8 mm.*5 mm: Grade B offset'
+expect-log 'Part picker options: Grade = B, Offset = 5 mm'
+expect-native-control-focus partOption0
+native-key-event Tab
+expect-log '^Native popup Tab: partOption0 -> partOption1 backward=0 accepted=1$'
+expect-native-control-focus partOption1
+# The inner field editor follows the same shared focus chain in reverse,
+# after normal edit commit; no helper focuses either control directly.
+native-key-event Shift+Tab
+expect-log '^Native field Tab: partOption1 -> partOption0 backward=1 accepted=1$'
+expect-native-control-focus partOption0
+native-key-event Tab
+expect-native-control-focus partOption1
+key Ctrl+a
+type 4
+native-key-event Tab
+expect-log 'Part picker option Offset chosen: 4 mm'
+expect-log 'Part picker chose test-profiles/p30-test.*with options Grade = B, Offset = 4 mm'
+# The committed field shows the shared option's unit suffix, whole on its
+# single line rather than wrapped out of sight (mitcad#975).
+expect-native-text partOption1 '^4[.,]0000 mm$'
+expect-native-bounds partOption1 text '^Offset:$'
+screenshot '${MITCAD_TEST_WORK}/picker-options-${MITCAD_TEST_COLOR_SCHEME}.png'
+
+# Pinned, the picker stays when the command ends (Escape reaches the
+# command, not the picker) and the next Profile takes it over.
+native-pointer-click partPickerPin
+expect-log 'Part picker pinned on'
+# Editing the options took the keyboard into the picker. Pin does not
+# change that ownership: select the document before cancelling its command.
+focus-main
+expect-native-tiles document
+expect-native-tiles focus '^Component Picker'
+native-key-event Escape
+expect-log '^Native document Escape: viewport -> shared cancellation$'
+expect-log 'Command Profile cancelled'
+expect-log 'Part picker stays pinned after build.profile'
+# The new command's part follows the shared rule of both frontends
+# (mitcad#452): a design without placed profiles starts with the picker's
+# first part, so the pinned picker now shows the 20 profile, not the 30
+# chosen in the cancelled command.
+mark
+command build.profile
+expect-log 'Command Profile started'
+expect-log "BUILD profile starts with test-profiles/p20-test.*: the picker's first part"
+expect-log 'Part picker opened: 2 parts for build.profile'
+expect-native-tiles focus '^Component Picker'
+expect-native-tiles current partPickerGrid 'Profile 20 test'
+native-tiles press partPickerPin
+expect-log 'Part picker pinned off'
+
+# Close: the panel goes and the keyboard returns to the document.
+focus-dialog '^Component Picker'
+button '^Close$'
+expect-native-dialog-gone '^Component Picker'
+expect-native-tiles document
+expect-native-tiles qt-hidden partPicker '^Component Picker'
+
+# Escape while a field actually owns the panel closes the picker, leaving
+# the document's active command alone.
+mark
+native-click input_part
+expect-log 'Part picker opened: 2 parts for build.profile'
+native-type partPickerSearch 30
+expect-native-control-focus partPickerSearch
+# Filtering replaces the chosen part's option controls. Keep typing in the
+# surviving search editor while the new options and tile update underneath.
+key Ctrl+a
+type p20-test
+expect-native-tiles count partPickerGrid 1
+expect-native-tiles current partPickerGrid 'Profile 20 test'
+expect-native-control-focus partPickerSearch
+key Ctrl+a
+type p30-test
+expect-native-tiles count partPickerGrid 1
+expect-native-tiles current partPickerGrid 'Profile 30 test'
+expect-native-control-focus partPickerSearch
+# The reopened picker's new Offset field keeps its unit while the search
+# field has the keyboard (mitcad#975).
+expect-native-text partOption1 '^[0-9]+[.,]0000 mm$'
+expect-native-bounds partOption1 text '^Offset:$'
+native-key-event Escape
+expect-native-dialog-gone '^Component Picker'
+expect-native-tiles document
+expect-no-log 'Command Profile cancelled'
+
+# Reopened from the tile; its search takes the keyboard, Command-W closes
+# it and the keyboard returns to the document, where the command goes on.
+mark
+native-click input_part
+expect-log 'Part picker opened: 2 parts for build.profile'
+expect-native-tiles focus '^Component Picker'
+native-type partPickerSearch 30
+expect-native-tiles count partPickerGrid 1
+key ctrl+w
+expect-native-dialog-gone '^Component Picker'
+expect-native-tiles document
+# Keep the natural recovered document responder: it may be the command's
+# live value editor. Escape must still cancel without forcing canvas focus.
+native-key-event Escape
+expect-log 'Command Profile cancelled'
+wait-idle
+expect-native-tiles document
+expect-native-tiles qt-hidden partPicker '^Component Picker'
+# The cancelled command's controls leave no dead focus (mitcad#1026).
+expect-native-tiles ax-focus '3D view'
+
+# The canvas has its own Escape forwarding path. Exercise it separately
+# while retaining the natural-close recovery scenario above.
+mark
+command build.profile
+expect-log 'Command Profile started'
+focus-main
+expect-native-tiles document
+native-key-event Escape
+expect-log '^Native document Escape: viewport -> shared cancellation$'
+expect-log 'Command Profile cancelled'
+wait-idle
+expect-native-tiles qt-hidden partPicker '^Component Picker'

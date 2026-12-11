@@ -1,4 +1,4 @@
-"""Dış Veri hücresi: STEP / .pcad / Fluent .msh / polyMesh (vaka) dizini."""
+"""Dış Veri hücresi: STEP / .pcad / MitCad .mitcad / Fluent .msh / polyMesh (vaka) dizini."""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,7 @@ from .base import CellEngine, EngineContext, EngineError, EngineResult, guarded,
 from .foamtools import has_polymesh, patches_of, polymesh_dir, read_counts
 
 EXT_KEYS = {".step": "step", ".stp": "step", ".pcad": "pcad", ".msh": "fluent_msh",
-            ".scdoc": "scdoc", ".scdocx": "scdoc"}
+            ".scdoc": "scdoc", ".scdocx": "scdoc", ".mitcad": "mitcad"}
 
 
 def classify(path: str | os.PathLike) -> tuple[str, Path]:
@@ -25,13 +25,13 @@ def classify(path: str | os.PathLike) -> tuple[str, Path]:
         raise ValueError(f"Dizinde constant/polyMesh yok: {p}")
     key = EXT_KEYS.get(p.suffix.lower())
     if key is None:
-        raise ValueError(f"Desteklenmeyen dosya türü: {p.suffix or p.name} (STEP, .scdoc, .pcad, .msh, polyMesh dizini)")
+        raise ValueError(f"Desteklenmeyen dosya türü: {p.suffix or p.name} (STEP, .scdoc, .pcad, .mitcad, .msh, polyMesh dizini)")
     return key, p
 
 
 def _external_edit(self, ctx):
     """Dış Veri: dosyayı ilgili yazılımda aç (.scdoc -> SpaceClaim, .step -> CAD görüntüleyici, dizin -> Gezgin);
-    .pcad persistCAD'de açılır."""
+    .pcad persistCAD'de, .mitcad MitCad'de açılır."""
     path = (ctx.cell.settings or {}).get("path")
     if not path:
         raise EngineError("Dosya seçilmemiş (sağ tık > Dosya Seç…).")
@@ -41,6 +41,13 @@ def _external_edit(self, ctx):
         exe = eng.tool(ctx, "persistcad")
         if os.path.isfile(exe):
             return launch_gui([exe, str(path)], env=eng._env(ctx), cwd=Path(exe).parent)
+    if str(path).lower().endswith(".mitcad"):
+        from .mitcad_cad import find_cli
+        cli = find_cli(ctx.settings)
+        for name in ("mitcad.exe", "mitcad", "MitCad.exe"):
+            app = Path(cli).parent / name if cli else None
+            if app is not None and app.is_file():
+                return launch_gui([str(app), str(path)], cwd=app.parent)
     open_with_system(path)
     return None
 
@@ -99,6 +106,13 @@ class ExternalDataEngine(CellEngine):
                             "cells": int(read_counts(case).get("nCells", 0))})
             outputs["metrics"] = {"cells": float(outputs["cells"])}
             msg = f"polyMesh: {outputs['cells']} hücre, {len(outputs['patches'])} yama"
+        elif key == "mitcad":
+            from .mitcad_cad import export_design, find_cli
+            outputs.update(export_design(find_cli(ctx.settings), src, ctx.workdir, log=ctx.log, cancel=ctx.cancel))
+            outputs["mitcad"] = str(src)
+            sels = outputs["named_selections"]
+            msg = (f"MitCad -> STEP: {len(sels)} yüz seçim kümesi"
+                   + (" (" + ", ".join(s["name"] for s in sels) + ")" if sels else ""))
         elif key == "scdoc":
             outputs.update(convert_scdoc(ctx, src))
             msg = (f"SCDOC -> STEP: gövde '{outputs['body_name']}', {outputs['n_faces']} yüz, "

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-model-drawing"
+description = "The drawing layout and writers of the Mitcad model: sheets as PDF, SVG, DXF and DWG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The model with the drawings' definitions, re-exported (mitcad#777).
+mitcad-model.workspace = true
+# Vector helpers on [f64; 3] and in 2D.
+mitcad-vec3 = { path = "../vec3" }
+# Sheets written as DXF.
+mitcad-dxf = { path = "../dxf" }
+# Sheets written as .dwg files (mitcad#728): Mitcad's own writer beside
+# its reader, without the 3D content (the feature `solids` needs the .f3d
+# reader).
+mitcad-dwg = { path = "../dwg", default-features = false }
+# A template file that holds its drawing in a zip archive (mitcad#3855,
+# `template_import`).
+mitcad-zip = { path = "../zip" }
+serde_json.workspace = true
+# A title block's PNG images decoded and compressed again for PDF
+# (mitcad#1625), pure Rust (as the model's).
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+# A title block's SVG images as vector paths in PDF and as geometry in DXF
+# and DWG (mitcad#1627): the file simplified into paths (CSS, `use`,
+# transforms, shapes and gradients resolved). Its text as the outlines of
+# its glyphs (mitcad#1637): `text` (font shaping, with older copies of the
+# sketch's harfrust and skrifa that this usvg asks for) and `system-fonts`
+# (the fonts the system has, found through fontconfig's files on Linux;
+# beside them the bundled Droid Sans, `svg_image::fonts`). Without its
+# other default features: no compressed SVG, no memory-mapped fonts.
+usvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts"] }

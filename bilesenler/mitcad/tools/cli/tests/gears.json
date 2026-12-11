@@ -1,0 +1,35 @@
+[
+  {"comment": "Gears (mitcad#472): spur gears. The other kinds are scripts of their own, each in a small model (mitcad#2845: the one script of every kind needed over 8 GB): gears_helical, gears_internal, gears_rack, gears_bevel, gears_bore, gears_cycloid, gears_cycloid_internal, gears_cycloid_helical, gears_worm, gears_crown, gears_worm_mesh."},
+  {"comment": "Gear1 F1: a spur gear of 20 teeth, module 2, 10 wide on XY: outside diameter m (z + 2) = 44."},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "plane": "xy", "module": 2, "teeth": 20,
+    "face_width": 10, "operation": "new_body"}},
+  {"expect": {"feature": "Gear1", "status": "ok", "body": "F1.b0", "has_face": "F1:flank_a(1)"}},
+  {"expect": {"body": "F1.b0", "bbox": {"min": [-22, -22, 0], "max": [22, 22, 10]}, "tolerance": 1e-3}},
+  {"expect": {"query": {"query": "gear_values", "uid": "F1"},
+    "result": {"outside_diameter": 44, "pitch_diameter": 40, "root_diameter": 35, "tooth_thickness": 3.141592653589793,
+               "undercut": false}}},
+  {"expect": {"query": {"query": "gear_values", "uid": "F1"}, "result": {"section_area": 1237.1968462296377}, "tolerance": 1e-6}},
+  {"expect": {"body": "F1.b0", "volume": 12371.968462296377, "tolerance": 1e-6}},
+
+  {"comment": "Gear2 F2: 12 teeth are undercut by the generating rack's fillet; the solid passes the shape checker (the feature checks it)."},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "plane": "xy", "center": [100, 0], "module": 2,
+    "teeth": 12, "face_width": 10, "operation": "new_body"}},
+  {"expect": {"feature": "Gear2", "status": "ok", "body": "F2.b0"}},
+  {"expect": {"query": {"query": "gear_values", "uid": "F2"}, "result": {"undercut": true, "outside_diameter": 28}}},
+
+  {"comment": "Gear3 F3: 30 teeth meshing Gear4 F4 of 20 outside, both with 0.1 backlash: 50 mm apart, no interference."},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "plane": "xy", "center": [0, -150], "module": 2,
+    "teeth": 20, "face_width": 10, "backlash": 0.1, "operation": "new_body"}},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "module": 2, "teeth": 30, "face_width": 10,
+    "backlash": 0.1, "mesh_with": {"gear": "F3", "angle": "30 deg"}, "operation": "new_body"}},
+  {"expect": {"feature": "Gear4", "status": "ok"}},
+  {"expect": {"query": {"query": "interference", "bodies": ["F3.b0", "F4.b0"]}, "result": {"bodies": 2, "pairs": []}}},
+
+  {"comment": "Shifted gears (Gear5 F5 of 12 teeth, x = 0.4, and Gear6 F6 of 24, x = 0.1): the working centre distance, no interference."},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "plane": "xy", "center": [400, -150], "module": 2,
+    "teeth": 12, "face_width": 10, "profile_shift": 0.4, "backlash": 0.1, "operation": "new_body"}},
+  {"cmd": "add_feature", "def": {"type": "gear", "kind": "spur", "module": 2, "teeth": 24, "face_width": 10,
+    "profile_shift": 0.1, "backlash": 0.1, "mesh_with": {"gear": "F5"}, "operation": "new_body"}},
+  {"expect": {"feature": "Gear6", "status": "ok"}},
+  {"expect": {"query": {"query": "interference", "bodies": ["F5.b0", "F6.b0"]}, "result": {"bodies": 2, "pairs": []}}}
+]

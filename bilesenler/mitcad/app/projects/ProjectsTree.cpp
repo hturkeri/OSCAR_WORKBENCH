@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: MIT
+#include "ProjectsTree.hpp"
+
+#include <exception>
+#include <utility>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonValue>
+#include <QMutex>
+#include <QMutexLocker>
+
+#include "../cloud/CloudClient.hpp"
+#include "../files/CloudAddress.hpp"
+#include "../files/Projects.hpp"
+#include "../framework/Json.hpp"
+#include "mitcad_bridge/lib.h"
+
+namespace mitcad {
+namespace {
+
+// At most this many projects of the projects folder are listed.
+constexpr int kMaxFolderProjects = 500;
+
+QString clean(const QString& path) { return QDir::cleanPath(QDir::fromNativeSeparators(path)); }
+
+bool isProjectFolder(const QString& dir) {
+  return QFileInfo(QDir(dir).filePath(QStringLiteral(".mitcad/project.json"))).isFile();
+}
+
+// A closed design's preset as its file says (mitcad#3547): the core's
+// `design_preset_of_file` ("hybrid", "assembly", "part", "" custom), and
+// whether the file could be read at all.
+struct FilePreset {
+  QString id;
+  bool read = false;
+};
+
+// The presets read, by file, with the size and time they were read at: a
+// file is read again only once it changed (the panel reads its projects
+// after every save, sync and return of the focus). Shared by the reading
+// threads.
+struct PresetCacheEntry {
+  qint64 size = -1;
+  QDateTime modified;
+  FilePreset preset;
+};
+
+FilePreset presetOfFile(const QString& path) {
+  static QMutex mutex;
+  static QHash<QString, PresetCacheEntry> cache;
+  const QFileInfo info(path);
+  if (!info.isFile()) {
+    return {};
+  }
+  const qint64 size = info.size();
+  const QDateTime modified = info.lastModified();
+  {
+    const QMutexLocker lock(&mutex);
+    const auto found = cache.constFind(path);
+    if (found != cache.constEnd() && found->size == size && found->modified == modified) {
+      return found->preset;
+    }
+  }
+  FilePreset preset;
+  try {
+    const rust::String id = design_preset_of_file(rustStr(path.toUtf8()));
+    preset.id = QString::fromUtf8(id.data(), static_cast<qsizetype>(id.size()));
+    preset.read = true;
+  } catch (const std::exception&) {
+    // Unreadable (no design file, damaged, no access): the plain design
+    // icon, "Design".
+  }
+  const QMutexLocker lock(&mutex);
+  cache.insert(path, PresetCacheEntry{size, modified, preset});
+  return preset;
+}
+
+// A project tree's designs with their presets (`preset`, `preset_read`).
+QJsonObject withPresets(const QString& root, QJsonObject tree) {
+  QJsonArray designs = tree.value(QStringLiteral("designs")).toArray();
+  for (qsizetype i = 0; i < designs.size(); ++i) {
+    QJsonObject design = designs.at(i).toObject();
+    const FilePreset preset = presetOfFile(QDir(root).filePath(design.value(QStringLiteral("path")).toString()));
+    design.insert(QStringLiteral("preset"), preset.id);
+    design.insert(QStringLiteral("preset_read"), preset.read);
+    designs.replace(i, design);
+  }
+  tree.insert(QStringLiteral("designs"), designs);
+  return tree;
+}
+
+QJsonObject readOne(const QString& root, bool known, const QByteArray& treeJson) {
+  QJsonObject entry{{QStringLiteral("root"), root}, {QStringLiteral("known"), known}};
+  if (!QFileInfo(root).isDir()) {
+    entry.insert(QStringLiteral("missing"), true);
+    return entry;
+  }
+  try {
+    // A project of this thread's own.
+    const rust::Box<Project> project = open_project(rustStr(root.toUtf8()));
+    entry.insert(QStringLiteral("tree"), withPresets(root, parseObject(project->command(rustStr(treeJson)))));
+  } catch (const std::exception& e) {
+    // No versions (inside another repository, or an older project), or no
+    // project any more: what the folder is.
+    const QJsonObject inspection = inspectFolder(root);
+    // A MitCad Cloud working copy (mitcad#1957): no git, its tree from
+    // the core's cloud commands.
+    if (inspection.value(QStringLiteral("mitcad_cloud")).isObject()) {
+      const QJsonObject tree = cloudCommandNow(
+          {{QStringLiteral("cmd"), QStringLiteral("project_tree")}, {QStringLiteral("root"), root}});
+      if (cloudErrorClass(tree).isEmpty()) {
+        entry.insert(QStringLiteral("tree"), withPresets(root, tree));
+        return entry;
+      }
+    }
+    entry.insert(QStringLiteral("problem"), errorText(e));
+    entry.insert(QStringLiteral("inspection"), inspection);
+  }
+  return entry;
+}
+
+// Whether the repository at `root` may follow a remote: false only when
+// its own configuration file (.git/config) is there and names no remote;
+// a worktree's or another layout's (.git a file) is not read here.
+bool mayHaveRemote(const QString& root) {
+  QFile config(QDir(root).filePath(QStringLiteral(".git/config")));
+  if (!config.open(QIODevice::ReadOnly)) {
+    return true;
+  }
+  return config.readAll().contains("[remote ");
+}
+
+// Whether the project at `root` (its own folder) follows a remote.
+bool isRemoteProject(const QString& root) {
+  if (!mayHaveRemote(root)) {
+    return false;
+  }
+  const ProjectState state = projectOfInspection(inspectFolder(root));
+  return state.kind == ProjectState::Kind::Cloud && sameRoot(state.root, root);
+}
+
+} // namespace
+
+bool sameRoot(const QString& a, const QString& b) {
+#ifdef _WIN32
+  return clean(a).compare(clean(b), Qt::CaseInsensitive) == 0;
+#else
+  return clean(a) == clean(b);
+#endif
+}
+
+QString defaultProjectName(const QString& root, const QString& remoteUrl) {
+  const QString cloud = remoteUrl.isEmpty() ? QString() : repositoryAddressOf(remoteUrl);
+  return cloud.isEmpty() ? QFileInfo(clean(root)).fileName() : cloud;
+}
+
+bool anyProjectConfigured(const QStringList& known, const QString& projectsFolder, const QStringList& hidden) {
+  for (const QString& root : known) {
+    if (!root.isEmpty() && isProjectFolder(clean(root))) {
+      return true;
+    }
+  }
+  if (projectsFolder.isEmpty()) {
+    return false;
+  }
+  const QDir folder(projectsFolder);
+  for (const QString& name : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    const QString root = clean(folder.filePath(name));
+    if (!isProjectFolder(root)) {
+      continue;
+    }
+    bool isHidden = false;
+    for (const QString& other : hidden) {
+      isHidden = isHidden || sameRoot(other, root);
+    }
+    if (!isHidden) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool anyRemoteProject(const QStringList& known, const QString& projectsFolder, const QStringList& hidden) {
+  QStringList seen;
+  const auto isSeen = [&seen](const QString& root) {
+    for (const QString& other : std::as_const(seen)) {
+      if (sameRoot(other, root)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const QString& given : known) {
+    const QString root = clean(given);
+    if (root.isEmpty() || isSeen(root) || !isProjectFolder(root)) {
+      continue;
+    }
+    seen << root;
+    if (isRemoteProject(root)) {
+      return true;
+    }
+  }
+  if (projectsFolder.isEmpty()) {
+    return false;
+  }
+  const QDir folder(projectsFolder);
+  int count = 0;
+  for (const QString& name : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase)) {
+    const QString root = clean(folder.filePath(name));
+    if (!isProjectFolder(root) || isSeen(root)) {
+      continue;
+    }
+    bool isHidden = false;
+    for (const QString& other : hidden) {
+      isHidden = isHidden || sameRoot(other, root);
+    }
+    if (isHidden) {
+      continue;
+    }
+    if (++count > kMaxFolderProjects) {
+      break;
+    }
+    seen << root;
+    if (isRemoteProject(root)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+QJsonObject readProjects(const QStringList& known, const QString& projectsFolder, const QStringList& hidden,
+                         const QString& session) {
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("project_tree")}};
+  if (!session.isEmpty()) {
+    command.insert(QStringLiteral("session"), session);
+  }
+  const QByteArray treeJson = compactJson(command);
+  QJsonArray projects;
+  QStringList listed;
+  const auto isListed = [&listed](const QString& root) {
+    for (const QString& other : std::as_const(listed)) {
+      if (sameRoot(other, root)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const QString& given : known) {
+    const QString root = clean(given);
+    if (root.isEmpty() || isListed(root)) {
+      continue;
+    }
+    listed << root;
+    projects.append(readOne(root, true, treeJson));
+  }
+  if (!projectsFolder.isEmpty()) {
+    const QDir folder(projectsFolder);
+    const QStringList names = folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
+    int count = 0;
+    for (const QString& name : names) {
+      const QString root = clean(folder.filePath(name));
+      if (!isProjectFolder(root) || isListed(root)) {
+        continue;
+      }
+      bool isHidden = false;
+      for (const QString& other : hidden) {
+        isHidden = isHidden || sameRoot(other, root);
+      }
+      if (isHidden) {
+        continue;
+      }
+      if (++count > kMaxFolderProjects) {
+        break;
+      }
+      listed << root;
+      projects.append(readOne(root, false, treeJson));
+    }
+  }
+  return {{QStringLiteral("projects"), projects}};
+}
+
+QVector<ProjectRow> projectRows(const QJsonObject& answer) {
+  QVector<ProjectRow> rows;
+  for (const QJsonValue& value : answer.value(QStringLiteral("projects")).toArray()) {
+    const QJsonObject entry = value.toObject();
+    ProjectRow row;
+    row.root = clean(entry.value(QStringLiteral("root")).toString());
+    row.folderName = QFileInfo(row.root).fileName();
+    row.name = row.folderName;
+    row.known = entry.value(QStringLiteral("known")).toBool();
+    if (entry.value(QStringLiteral("missing")).toBool()) {
+      row.kind = ProjectRow::Kind::Missing;
+      rows << row;
+      continue;
+    }
+    if (!entry.contains(QStringLiteral("tree"))) {
+      const QJsonObject inspection = entry.value(QStringLiteral("inspection")).toObject();
+      const ProjectState state = projectOfInspection(inspection);
+      if (state.kind == ProjectState::Kind::NoHistory && sameRoot(state.root, row.root)) {
+        row.kind = ProjectRow::Kind::NoHistory;
+        row.problem = state.outer.isEmpty() ? QString() : state.outer;
+      } else {
+        row.kind = ProjectRow::Kind::Unreadable;
+        row.problem = entry.value(QStringLiteral("problem")).toString();
+      }
+      rows << row;
+      continue;
+    }
+    const QJsonObject tree = entry.value(QStringLiteral("tree")).toObject();
+    if (!tree.value(QStringLiteral("error")).isNull() && tree.value(QStringLiteral("error")).isObject()) {
+      row.kind = ProjectRow::Kind::Unreadable;
+      row.problem = errorMessageOf(tree);
+      rows << row;
+      continue;
+    }
+    const QJsonValue remote = tree.value(QStringLiteral("remote"));
+    if (tree.value(QStringLiteral("kind")).toString() == QLatin1String("mitcad_cloud")) {
+      row.kind = ProjectRow::Kind::MitCadCloud;
+      const QJsonObject cloud = tree.value(QStringLiteral("mitcad_cloud")).toObject();
+      row.cloudSpace = cloud.value(QStringLiteral("space")).toString();
+      row.cloudWaiting = cloud.value(QStringLiteral("waiting_files")).toInt();
+      row.cloudNeedsChoice = cloud.value(QStringLiteral("needs_choice")).toInt();
+      row.cloudSpaceId = cloud.value(QStringLiteral("space_id")).toString();
+      row.cloudProjectId = cloud.value(QStringLiteral("project_id")).toString();
+    } else if (remote.isObject()) {
+      row.kind = ProjectRow::Kind::Cloud;
+      row.remoteUrl = remote.toObject().value(QStringLiteral("url")).toString();
+    } else {
+      row.kind = ProjectRow::Kind::Local;
+      row.noRemoteChosen = !tree.value(QStringLiteral("remotes")).toArray().isEmpty();
+    }
+    row.displayName = tree.value(QStringLiteral("display_name")).toString().trimmed();
+    row.name = row.displayName.isEmpty() ? defaultProjectName(row.root, row.remoteUrl) : row.displayName;
+    row.ahead = tree.value(QStringLiteral("ahead")).isDouble() ? tree.value(QStringLiteral("ahead")).toInt() : -1;
+    row.behind = tree.value(QStringLiteral("behind")).isDouble() ? tree.value(QStringLiteral("behind")).toInt() : -1;
+    row.truncated = tree.value(QStringLiteral("truncated")).toBool();
+    for (const QJsonValue& folder : tree.value(QStringLiteral("folders")).toArray()) {
+      row.folders << folder.toString();
+    }
+    for (const QJsonValue& item : tree.value(QStringLiteral("designs")).toArray()) {
+      const QJsonObject design = item.toObject();
+      ProjectDesignRow d;
+      d.path = design.value(QStringLiteral("path")).toString();
+      d.recorded = design.value(QStringLiteral("recorded")).toBool();
+      d.changed = design.value(QStringLiteral("changed")).toBool();
+      d.modified = QDateTime::fromString(design.value(QStringLiteral("modified")).toString(), Qt::ISODate);
+      // Its preset as its file says (mitcad#3547, withPresets).
+      d.preset = design.value(QStringLiteral("preset")).toString();
+      d.presetRead = design.value(QStringLiteral("preset_read")).toBool();
+      const QJsonObject version = design.value(QStringLiteral("version")).toObject();
+      if (!version.isEmpty()) {
+        d.version = version.value(QStringLiteral("number")).toInt();
+        d.versionId = version.value(QStringLiteral("short_id")).toString();
+        d.versionTime = version.value(QStringLiteral("time")).toInteger();
+        d.versionAuthor = version.value(QStringLiteral("author")).toObject().value(QStringLiteral("name")).toString();
+      }
+      const QJsonObject lock = design.value(QStringLiteral("lock")).toObject();
+      if (!lock.isEmpty()) {
+        d.locked = true;
+        d.lockOwner = lock.value(QStringLiteral("owner")).toObject().value(QStringLiteral("name")).toString();
+        d.lockMine = lock.value(QStringLiteral("mine")).toBool();
+        d.lockSameOwner = lock.value(QStringLiteral("same_owner")).toBool();
+      }
+      row.designs << d;
+    }
+    // Other files (mitcad#2204).
+    for (const QJsonValue& item : tree.value(QStringLiteral("files")).toArray()) {
+      const QJsonObject file = item.toObject();
+      ProjectFileRow f;
+      f.path = file.value(QStringLiteral("path")).toString();
+      f.size = file.value(QStringLiteral("size")).toInteger();
+      f.recorded = file.value(QStringLiteral("recorded")).toBool();
+      f.changed = file.value(QStringLiteral("changed")).toBool();
+      f.modified = QDateTime::fromString(file.value(QStringLiteral("modified")).toString(), Qt::ISODate);
+      row.files << f;
+    }
+    rows << row;
+  }
+  return rows;
+}
+
+} // namespace mitcad

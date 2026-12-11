@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api (mitcad#777): Geometry of
+//! other components in sketches and component libraries.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod library_tests;
+mod link_tests;
+// Options of inserted components (mitcad#801).
+mod component_options_tests;
+// The materials of inserted components (mitcad#1921).
+mod inserted_materials_tests;
+// Linked parts of a design (mitcad#2130).
+mod link_parts_tests;
+// A component's standing Part number and Description rows, and the parts
+// list's part number of a library part with its own (mitcad#2138).
+mod part_number_rows_tests;
+// Components not for print services and the print_service_check query
+// (mitcad#2214).
+mod print_service_tests;
+// A whole design linked with its components, joints and grounding
+// (mitcad#2209).
+mod link_tree_tests;
+// A design of one component inserted as that component (mitcad#2429).
+mod single_component_tests;
+// Replace Component: a component swapped, its joints kept (mitcad#2640).
+mod replace_component_tests;
+// A configurable library component through MCP's model form
+// (mitcad#2691).
+mod mcp_library_form_tests;
+// A design linked with its components in a row and values of its own,
+// its motion links and its rest pose (mitcad#2695).
+mod link_tree_options_tests;
+// Inserted configurable components shared by their values, one
+// occurrence in other values, values kept per occurrence, the parts list,
+// mount frames and the component's form (mitcad#2691).
+mod component_reuse_tests;
+// A copy of another design brings its derived parts' library sources
+// (mitcad#2676).
+mod copied_sources_tests;
+// Circuit boards linked from their .kicad_pcb files (mitcad#2648).
+mod board_link_tests;
+// Purchased items of a design by expressions of its parameters, listed by
+// the bill of materials, also of a design inserted with options
+// (mitcad#2913).
+mod purchased_items_tests;
+// The print orientations an inserted design brings, linked and as a copy
+// (mitcad#2910).
+mod inserted_print_orientation_tests;
+// A linked mechanism whose rest values do not hold together, and
+// relationships read again in the design's order (mitcad#2902).
+mod rest_pose_tests;
+// Library designs of several parts, a component per part (mitcad#2909).
+mod design_parts_tests;
+// Joints inside a library design that survive the insert, linked or as a
+// copy (mitcad#2911).
+mod library_joints_tests;
+// Purchased items of designs inserted without options, nested in an
+// inserted design, and on a drawing's parts list (mitcad#2941).
+mod purchased_inserted_tests;
+// A new Rigid Group in a parent with one and with seven linked
+// subassemblies holds its members for the joints before it (mitcad#2946).
+mod rigid_group_links_2946_tests;
+// Purchased items of the designs inside a design inserted with options, of
+// a component saved as a design, converted to features or shown by its
+// envelope, and of links saved before their components kept them
+// (mitcad#2950).
+mod purchased_cases_tests;
+// Joints of library parts inserted with options, and between parts of one
+// library design inserted together (mitcad#2948).
+mod library_joint_options_tests;
+// Library components not sectioned in drawings (mitcad#3135).
+mod not_sectioned_tests;
+// A chosen component color through Update Link and Update All Links
+// (mitcad#3170).
+mod link_color_tests;
+// Reference Faces and Reference Edges: faces and an edge chain of other
+// components reused, detached and linked again (mitcad#3200).
+mod reference_geometry_tests;
+// A linked board's stand-ins and its parts left out of the bill of
+// materials (mitcad#3193).
+mod board_stand_ins_3193_tests;
+// Reference Geometry: whole solids, faces and curves of bodies in several
+// components as one named body, exported with its curves (mitcad#3360).
+mod reference_collection_3360_tests;
+// What a Material pick on a component changes: its own bodies, a linked
+// design's source materials and overrides (mitcad#3365).
+mod material_targets_3365_tests;
+// Reference Geometry: its curves picked as a path and a Project source,
+// and a faces-only body alone in a component a STEP part of its own
+// (mitcad#3441).
+mod reference_curves_3441_tests;
+// Joint origins' directions through Replace Component, Update Link and a
+// link that comes back whole (mitcad#3388).
+mod origin_direction_3388_tests;
+// Reference Geometry: its curves' names kept through Detach from Source
+// (mitcad#3475).
+mod reference_curves_detached_3475_tests;
+// Sketch profiles of another component taken through the occurrence
+// they were picked at: Extrude, a loft section, Sheet Face (mitcad#3553).
+mod foreign_profiles_3553_tests;
+// A one-component link with a mount frame that comes back whole: its
+// joints' directions (mitcad#3480).
+mod origin_direction_3480_tests;
+// A component's own Supplier over its library's in the Bill of Materials
+// (mitcad#3538).
+mod bom_supplier_3538_tests;
+// Designs without bodies linked for their sketches and construction
+// geometry: skeleton designs driving part and assembly designs
+// (mitcad#3537).
+mod skeleton_links_3537_tests;
+// The timeline's direct references to other components' geometry, for the
+// Browser's markers on both ends (mitcad#3288).
+mod geometry_links_3288_tests;
+// Sketch profiles of another component kept through copies, moves into
+// other components, Move Features into a Component, Save Component as
+// Design and Replace Component (mitcad#3585).
+mod profile_links_3585_tests;
+// A new linked subassembly starts Flexible when its mechanism can move
+// (mitcad#3608).
+mod linked_flexible_default_3608_tests;
+
+// A linked design's copies keep the look of the body they were made from,
+// and its bodies their names (mitcad#3623).
+mod linked_names_looks_3623_tests;
+// The faces of a linked design followed by their names there, Re-attach's
+// proposal and Update Link's hold (mitcad#3643).
+mod linked_face_names_3643_tests;
+// Skeleton designs with bodies linked whole: their bodies' names and ids,
+// and their sketches and construction geometry (mitcad#3800).
+mod skeleton_mixed_3800_tests;
+// A plain link of a skeleton with bodies that starts to show sketches or
+// construction geometry takes them on Update Link and on open; the line
+// for such a link whose file cannot be read (mitcad#3874).
+mod skeleton_switch_3874_tests;
+// Old plain links of a skeleton showing sketches, chosen parts linked whole
+// again, and the not-a-design line in words (mitcad#3920).
+mod skeleton_switch_3920_tests;
+// Chosen parts of a design linked in one of its presets: the rows offered,
+// ids through Edit Options, Choose Linked Parts, Update Link and reopening
+// (mitcad#3958).
+mod link_part_rows_3958_tests;
+// Replace Component with a STEP, IGES or .kicad_pcb file: a STEP copy
+// moved in its file, a board whose file moved (mitcad#4113).
+mod replace_component_files_4113_tests;

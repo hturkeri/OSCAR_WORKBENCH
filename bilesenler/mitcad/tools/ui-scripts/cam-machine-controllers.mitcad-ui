@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT
+# The Controller list of Machines and Tools… > Edit Machine (mitcad#2119,
+# app/COMMANDS.md "Machines and Tools…"), the shared input script of
+# tools/ui-cam-machine-controllers-test.sh (Linux),
+# tools/ui-windows-cam-machine-controllers-test.ps1 and
+# tools/ui-macos-cam-machine-controllers-test.sh, on
+# tools/ui-scripts/cam-machine-controllers.json (a router on grbl and a
+# lathe on the Fanuc turning dialect, put by model commands):
+#
+#   1. Machines and Tools… shows both machines, the router first;
+#   2. the router's Edit Machine offers the milling dialects only;
+#   3. the lathe's Edit Machine offers the lathe dialects only;
+#   4. Import from Library offers MitCad's example machine (the user's
+#      library is empty), the Haas Mini Mill on the classic control
+#      (mitcad#2901), which comes into the design and is edited there.
+wait-idle
+
+mark
+# Make's workspace first in the Floating toolbar panel (mitcad#1990).
+workspace MAKE
+click-logged '^Ribbon tab MAKE_CNC at '
+wait-log '^Ribbon tab shown: MAKE_CNC$'
+
+# 1. Machines and Tools…: the router shown first.
+mark
+command make.cam_machines
+focus-dialog '^Machines and Tools$'
+wait-log '^CAM machines dialog: 2 machine\(s\): router 0 tool\(s\), lathe 0 tool\(s\)$'
+wait-log '^CAM machine shown: router: no tools$'
+
+# 2. The router's controllers: every milling dialect, no lathe dialect.
+mark
+button '.*' camEditMachine
+focus-dialog '^Edit Machine$'
+wait-log '^CAM machine controllers: router: grbl, grblhal, reprapfirmware, millenniumos, mach3, mach4, linuxcnc, carvera, carvera_air, estlcam, haas_pre_ngc$'
+key Escape
+focus-dialog '^Machines and Tools$'
+
+# 3. The lathe's controllers: the lathe dialects only, Fanuc first (the
+# new lathe's default), then LinuxCNC (mitcad#2425).
+mark
+focus-widget camMachineList
+key Down
+wait-log '^CAM machine shown: lathe: no tools$'
+mark
+button '.*' camEditMachine
+focus-dialog '^Edit Machine$'
+wait-log '^CAM machine controllers: lathe: fanuc_turning, linuxcnc_turning, linuxcnc_turning_t_station_offset, linuxcnc_turning_t_offset_station$'
+key Escape
+focus-dialog '^Machines and Tools$'
+
+# 4. The example machine: imported from the examples, then its Edit
+# Machine offers the milling dialects, its own among them.
+mark
+button '.*' camImportMachine
+focus-dialog '^Import from Library$'
+button '^OK$'
+wait-log '^CAM machine imported: haas-mini-mill-pre-ngc from examples library$'
+focus-dialog '^Machines and Tools$'
+mark
+button '.*' camEditMachine
+focus-dialog '^Edit Machine$'
+wait-log '^CAM machine controllers: haas-mini-mill-pre-ngc: grbl, grblhal, reprapfirmware, millenniumos, mach3, mach4, linuxcnc, carvera, carvera_air, estlcam, haas_pre_ngc$'
+key Escape
+focus-dialog '^Machines and Tools$'
+key Escape
+wait-log '^CAM machines dialog closed$'

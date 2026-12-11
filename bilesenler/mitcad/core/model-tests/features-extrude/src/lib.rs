@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the MitCad model through its JSON api (mitcad#777): extrudes'
+//! scopes, extrudes from faces, and the scopes of automatic and inserted
+//! cuts.
+//!
+//! Split from `features-profile` so that cargo compiles the two in
+//! parallel (mitcad#2867, core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod extrude_scope_tests;
+mod face_extrude_tests;
+// Automatic assembly cuts leave alone what moves against them through
+// joints (mitcad#1667).
+mod joint_motion_cut_tests;
+// A cut inserted from another design keeps to the copied design (mitcad#1667).
+mod inserted_cut_scope_tests;
+// Profile offsets of a solid Extrude and Revolve (mitcad#3211).
+mod profile_offset_tests;
+// Thin Extrude of a body face or body edges (mitcad#3535).
+mod thin_source_tests;
+// Taper Edges: walls of picked profile edges leaned (mitcad#3910).
+mod taper_edges_tests;
+// Taper Edges of Thin Extrude of body geometry or sketch curves, and with
+// a profile offset (mitcad#4001).
+mod taper_edges_thin_tests;

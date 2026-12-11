@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Operations on named faces of a body: shell, draft, offset (press pull),
+// delete and replace. Failures that come from an option the
+// geometry kernel lacks throw with a message starting "unsupported:".
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "mitcad/geometry/shape.hpp"
+#include "mitcad/geometry/tool.hpp"
+
+namespace mitcad::geometry {
+
+// A face whose wall has a thickness of its own (mitcad#2443): `inside` and
+// `outside` in place of the shell's, each greater than zero exactly where
+// the shell's is.
+struct ShellFace {
+  std::string face;
+  double inside = 0.0;
+  double outside = 0.0;
+};
+
+// Removed faces (none: a closed void), and the wall thickness inside and
+// outside the body's surface (one may be zero). Rounded joins outer corners
+// with arcs (a rounded offset), else they stay sharp. `own` are faces whose
+// wall has a thickness of its own; the rest keep the shell's.
+struct ShellSpec {
+  std::vector<std::string> faces;
+  double inside = 0.0;
+  double outside = 0.0;
+  bool tangent_chain = true;
+  bool rounded = false;
+  std::vector<ShellFace> own;
+};
+
+// Hollows the body. The outside of the wall keeps the names of the body's
+// faces; the new faces are named after `feature`:
+//   <feature>:offset(<face>)      the inside of the wall along a face
+//   <feature>:offset_cap(<face>)  the end of the wall where a removed face was
+//                                 (offset_cap(<edge>) when it comes from an edge)
+//   <feature>:offset(<edge>), <feature>:offset(<vertex>)  rounded joins
+// Where the faces left fall apart into groups once the removed faces are
+// gone (blind holes cut into a removed top: no edge joins their faces to
+// the sides), the geometry kernel's wall of each group is built on its own,
+// the other groups' faces left out without closing the wall there (port
+// patch 3991), and the walls are joined and kept within the body (outside
+// it for an outside wall); walls that do not meet in one piece are refused
+// in words, the body would come apart (mitcad#2968). A boss standing on a
+// removed face is such a group; its inside wall ends inside its rim
+// (mitcad#3991; sharp joins only).
+// Where the geometry kernel's offset fails (a crash inside it counts as a
+// failure, mitcad#2968; where the kernel fails or crashes inside the cavity
+// too, its first failure stands, in words), the inside wall is the body less
+// a cavity (mitcad#1233): the parts of the body no thicker than the wall
+// (under a face no further from a removed face than the wall, a plate
+// between two faces no further apart than twice the wall) stay solid with
+// their own faces, and roundings tighter than the wall are run past. The
+// result's notes name the faces whose inside of the wall is missing: "the
+// wall does not fit under face …; it is left solid there", or "the inside
+// of the wall runs past face …". Where the wall fits under no face, the
+// shell fails with that message. Where the offsets of faces that do not
+// meet cross each other (the walls of holes nearer to each other than twice
+// the wall), the cavity is the part of the offset on the inside of all its
+// faces (mitcad#2968), also where the kernel's closed offset itself
+// succeeds with its faces crossing (a closed shell); a cavity that leaves the body solid further than
+// twice the wall from every face whose wall it has is no shell, and the
+// kernel's failure stands.
+//
+// Faces with a thickness of their own (mitcad#2443) are offset by it in the
+// geometry kernel's own offset (a thickness for each face). The kernel
+// offsets faces that meet smoothly as one, and in a rounded shell also the
+// faces a rounding joins where the rounding cannot run from one thickness
+// to the other (it can along a straight edge where neither face turns,
+// along a circle about whose axis both turn, and round a corner of three
+// faces square to each other; mitcad#2488): such faces take one thickness.
+// With the tangent chain the faces tangent to one with its own thickness
+// take it too; a face joined so to one of another thickness is refused,
+// the faces painted. The
+// cavity above is not built for such a shell (it has one thickness): where
+// the kernel's offset fails, the shell fails, and where it succeeds at the
+// shell's thickness alone, the error paints the faces whose own thickness
+// the neighbouring walls cannot meet.
+//
+// With `tangent_chain`, a chain that reaches every face of the body is
+// refused in words that name it; one that removes more than half of the
+// body's faces makes a failure of the shell say so, the faces left painted
+// and the shell's own failure in the detail (mitcad#3070).
+ShapePtr shell(const std::string& feature, const Shape& body, const ShellSpec& spec);
+
+// Tilts the faces about their intersection with the fixed plane by `angle`.
+// The pull direction is the plane's normal, or for a face of a body the
+// direction into the material (against the face's outward normal), reversed
+// by `flip`; a positive angle removes material on the pull side. With
+// `angle2` the faces are split at the fixed plane and their other side
+// tilts by `angle2` against the pull direction (symmetric and two-angle
+// drafts). The faces keep their names; split pieces get "#k".
+// With `fixed_edges` (one straight edge per face reference, in their order,
+// mitcad#2834) each face turns about its own fixed edge instead, so that it
+// makes `angle` with the pull direction; the plane then gives only the pull
+// direction (no `angle2`).
+struct DraftSpec {
+  std::vector<std::string> faces;
+  Tool plane; // Plane or Face
+  double angle = 0.0;
+  std::optional<double> angle2;
+  bool flip = false;
+  bool tangent_chain = true;
+  std::vector<std::string> fixed_edges;
+};
+
+ShapePtr draft(const std::string& feature, const Shape& body, const DraftSpec& spec);
+
+// Moves the faces along their normals by `distance` (positive out of the
+// material); neighbouring faces extend or shorten along their own surfaces.
+// The faces keep their names. Where a moved face continues smoothly into a
+// face that stays (a piece of a split face beside the other pieces, or a
+// face tangent to it) and the neighbours cannot follow, the seam becomes a
+// step (mitcad#1928): the faces it runs into smoothly are offset with it,
+// and only the region at the moved faces, cut off at the seams along their
+// normals, is removed from the body or added to it. The step's faces are
+// <feature>:step(<moved face>) ("#k" for several); where the step cannot
+// be made the offset fails saying so. With `tangent_chain` (mitcad#2438)
+// the faces joined to the listed ones through smooth edges move with them,
+// grown as replace_faces grows its faces. Planar faces in one plane
+// (mitcad#2548) end on the level of another planar face of the body where
+// they come within 1e-6 mm of it and cross the body's other faces as Move
+// Face's do (move_faces_rigidly): flush with the side of the base under a
+// raised block's end, or past it, the overhang's underside named
+// <feature>:step(<moved face>). A face on the offset of a surface continuous
+// only in its first derivative, which the kernel counts as only C0 (a
+// shelled merged loft's inner wall), is split at its creases first and
+// comes out in those pieces ("#k"; mitcad#2546). Planar faces moved so
+// are checked in the result (mitcad#2981): a body whose moved face is not
+// in its plane moved by the distance (or, moved out, is gone where the body
+// had no material) is refused in words, never returned. A planar face moved
+// out past the furthest point of a ball beside it (or of a ring whose axis
+// is its normal) is refused in words before the offset (mitcad#2968): that
+// face cannot be extended to meet it (a ball's flat cap moved out past the
+// ball's top). Where the offset of the body (and, for planar faces, the
+// move across a step) cannot keep the body's topology, the regions the
+// faces enclose with the faces around them follow them (mitcad#3469): a
+// chamfer offset past the round wall it meets is taken away and the hole
+// filled where it was; a slanted wall offset past a small notch beside its
+// end takes the notch's faces away.
+ShapePtr offset_faces(const std::string& feature, const Shape& body,
+                      const std::vector<std::string>& faces, double distance,
+                      bool tangent_chain = false);
+
+// Removes the faces and heals the body by extending the neighbouring faces
+// until they close the gap; fails when they cannot.
+ShapePtr delete_faces(const std::string& feature, const Shape& body,
+                      const std::vector<std::string>& faces);
+
+// Replaces the faces with the target (a plane, a face of a body or all
+// faces of a body): the neighbours extend or shorten along their own
+// surfaces to it. Planar faces onto a plane or a planar face move there;
+// otherwise the region between the faces and the target, closed by the
+// neighbours continued along their surfaces and by the target continued
+// along its own (one face), is added to the body or removed from it. The
+// new face is <feature>:replace(<face>) (pieces "#k"); the neighbours keep
+// their names.
+//
+// Mitcad's own rules: a face between the
+// target on both sides goes to the nearer side (the smaller region), and a
+// region that would reach past the body's other faces does not count.
+ShapePtr replace_faces(const std::string& feature, const Shape& body,
+                       const std::vector<std::string>& faces, const Tool& target,
+                       bool tangent_chain = true);
+
+// Solid offsets (mitcad#2928): the solid body grown by `distance` (mm,
+// greater than zero) on every side, as a Combine cut's clearance grows its
+// tools. Every face moves along its normal out of the material by the
+// distance and the faces beside it extend along their own surfaces, so the
+// edges stay sharp (a 10 mm pin grown by 0.15 mm is a 10.3 mm pin 0.3 mm
+// longer); each solid of a body of several is grown on its own. The faces
+// keep their names; a face the offset makes from an edge or a vertex is
+// <feature>:offset(<edge or vertex>). A body without a solid and an offset
+// whose faces do not close up are errors. The body is left as it is.
+ShapePtr offset_solid(const std::string& feature, const Shape& body, double distance);
+
+} // namespace mitcad::geometry

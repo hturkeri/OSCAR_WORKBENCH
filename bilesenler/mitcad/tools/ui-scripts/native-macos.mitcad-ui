@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: MIT
+# Run on macOS with the native UI, an empty document, MITCAD_LOG_VOLUMES=1
+# and MITCAD_TEST_WORK set to the output directory. AppKit controls drive the
+# actual command presenter; resulting OCCT model volumes verify the changes.
+expect-ever 'Native UI: AppKit shell with embedded OCCT viewport'
+expect-ever 'View area'
+sleep 800
+
+# AppKit keeps Qt's application lifecycle and secure restoration delegate.
+# Reopen must update Qt even when AppKit sends no separate activation event.
+mark
+expect-native-application-delegate
+expect-log 'Native application delegate: activation, deactivation, reopen and secure state passed'
+
+# Same-labelled command and secondary-dialog options retain their distinct
+# feature UIDs and native menu items across unchanged refreshes.
+expect-native-duplicate-choices
+expect-log 'Native Settings red close: pending cache budget committed and dialog cancellation preserved'
+
+# The canvas keeps the entire window width behind floating native cards.
+# Check geometry and AppKit pointer routing with each card shown/hidden,
+# then resize to a compact window and return to the normal working size.
+native-toolbar-item mitcad.inspector insert
+native-resize 1280 820
+expect-native-visible native.sidebar true
+expect-native-visible native.inspectorCard false
+expect-native-layout
+menu 'View/Browser'
+expect-native-visible native.sidebar false
+expect-native-layout
+menu 'View/Browser'
+native-click mitcad.inspector
+expect-native-visible native.sidebar true
+expect-native-visible native.inspectorCard true
+expect-native-layout
+native-resize 900 640
+expect-native-layout
+screenshot '${MITCAD_TEST_WORK}/native-macos-compact.png'
+native-resize 1280 820
+expect-native-layout
+native-click mitcad.inspector
+expect-native-visible native.inspectorCard false
+expect-native-layout
+
+# The expanded ribbon includes Surface. Keep compact/default layout checks
+# above, then give pinned Construct buttons room before testing their clicks.
+expect-native-visible native.ribbon.group.construct true
+native-resize 1600 820
+expect-native-layout
+
+# The ribbon preserves existing pinned membership and availability. Extrude
+# stays disabled until the document has profiles; Offset Plane can start on
+# an empty document. Box remains available through the native command menu.
+# The group labels are real native popup controls.
+expect-native-text native.ribbon.group.create '^Create$'
+expect-native-visible native.ribbon.solid.extrude true
+expect-native-enabled native.ribbon.solid.extrude false
+expect-native-text native.ribbon.group.construct '^Construct$'
+expect-native-visible native.ribbon.construct.offset_plane true
+expect-native-enabled native.ribbon.construct.offset_plane true
+mark
+native-click native.ribbon.construct.offset_plane
+expect-log 'Command Offset Plane started'
+expect-native-visible native.inspectorCard true
+expect-native-layout
+native-click commandCancel
+expect-log 'Command Offset Plane cancelled' 30
+native-resize 1280 820
+expect-native-layout
+
+# Command Search rows keep the shared CAD action icons beside their names
+# (mitcad#974): Extrude, which cannot run yet, dimmed with its name.
+focus-main
+native-action tools.search
+native-type native.commandSearch 'Extrude'
+expect-native-style native.command.solid.extrude 'result-icon,disabled'
+key Ctrl+w
+expect-native-visible native.commandSearch false
+
+# The view shows the origin only as its light bulb does (mitcad#1030): on
+# for the click on its XY plane below.
+mark
+native-expand native.modelTree
+native-click native.model.eye.origin
+expect-log 'Visibility Root/Origin: shown'
+
+# Create a box through the native menu and form, including input validation.
+mark
+native-action solid.box
+expect-log 'Command Box started'
+expect-native-visible native.inspectorCard true
+expect-native-layout
+click-logged 'Datum xy'
+native-type input_at_offset1 '0 mm'
+native-type input_at_offset2 '0 mm'
+native-type input_length '40 mm'
+native-type input_width '25 mm'
+native-type input_height 'bad_expression'
+expect-native-enabled commandOk false
+# Hiding a form while its field editor owns focus returns focus to the
+# canvas. Showing it again preserves the invalid expression and validation.
+native-click mitcad.inspector
+expect-native-visible native.inspectorCard false
+expect-native-layout
+native-click mitcad.inspector
+expect-native-visible native.inspectorCard true
+expect-native-layout
+expect-native-text input_height '^bad_expression$'
+expect-native-enabled commandOk false
+native-type input_height '20 mm'
+native-choice input_direction 'One Side'
+expect-native-enabled commandOk true
+native-resize 900 640
+expect-native-layout
+screenshot '${MITCAD_TEST_WORK}/native-macos-compact-form.png'
+native-click commandOk
+expect-log 'Added box \(New Body\)' 30
+capture created 'New body \S+ \(F1\.b0\): volume ([0-9.]+) mm3' 30
+expect-near ${created} 20000
+native-resize 1280 820
+expect-native-layout
+screenshot '${MITCAD_TEST_WORK}/native-macos-box.png'
+
+# Edit through native feature history. Both the native field and the model
+# must reflect the change after committing.
+expect-native-visible native.historyCard true
+expect-native-visible native.historyCard true
+expect-native-layout
+mark
+native-activate native.history.F1
+expect-log 'Editing F1 with Box'
+expect-native-text input_height '^20(?:\.0*)?(?: mm)?$'
+screenshot '${MITCAD_TEST_WORK}/native-macos-form.png'
+native-type input_height '10 mm'
+native-click commandOk
+expect-log 'Edited F1' 30
+capture edited 'Body \S+ \(F1\.b0\): volume 20000\.000 -> ([0-9.]+) mm3' 30
+expect-near ${edited} 10000
+
+# Whole AppKit key events must run Undo and Redo exactly once, without the
+# test bridge offering key equivalents directly to the document window.
+# The whole-event bridge waits for real AppKit activation/key focus; the
+# application-delegate regression above only changes Qt's activation state.
+focus-main
+capture-undo-depth beforeShortcutUndo
+mark
+native-key-event Ctrl+z
+expect-log 'Undo:' 30
+expect-undo-depth ${beforeShortcutUndo} -1
+native-activate native.history.F1
+expect-log 'Editing F1 with Box'
+expect-native-text input_height '^20(?:\.0*)?(?: mm)?$'
+native-click commandCancel
+expect-log 'Command Box cancelled' 30
+expect-undo-depth ${beforeShortcutUndo} -1
+expect-model-bodies 1 20000
+focus-main
+mark
+native-key-event Ctrl+Shift+z
+expect-log 'Redo:' 30
+expect-undo-depth ${beforeShortcutUndo} 0
+native-activate native.history.F1
+expect-log 'Editing F1 with Box'
+expect-native-text input_height '^10(?:\.0*)?(?: mm)?$'
+
+# Cancelling a valid preview preserves the persisted dimensions. Escape
+# travels through AppKit's field editor and the native command presenter.
+native-type input_height '35 mm'
+key Escape
+expect-log 'Command Box cancelled' 30
+mark
+native-activate native.history.F1
+expect-log 'Editing F1 with Box'
+expect-native-text input_height '^10(?:\.0*)?(?: mm)?$'
+native-click commandCancel
+expect-log 'Command Box cancelled' 30
+
+# Native command search uses a real NSSearchField and native result table.
+# Command-W dismisses the borderless search popover and retains the design.
+# The chosen row keeps its shared CAD icon (mitcad#974).
+focus-main
+native-action tools.search
+native-type native.commandSearch 'Libraries'
+expect-native-style native.command.tools.libraries 'result-icon,enabled,selected'
+native-type native.commandSearch 'Sphere'
+expect-native-style native.command.solid.sphere 'result-icon,enabled,selected'
+key Ctrl+w
+expect-native-visible native.commandSearch false
+expect-native-visible native.modelTree true
+expect-model-bodies 1 10000
+native-action tools.search
+native-type native.commandSearch 'Sphere'
+key Return
+expect-log 'Command Sphere started'
+native-click commandCancel
+expect-log 'Command Sphere cancelled' 30
+
+# Open timeline search through its native menu action so this regression
+# covers Command-W independently of the system's foreground Find shortcut.
+native-select native.history.F1
+native-action view.search_timeline
+expect-native-visible native.timelineSearch true
+native-type native.timelineSearch 'box'
+key Return
+expect-native-history F1
+key Ctrl+w
+expect-native-visible native.timelineSearch false
+expect-native-visible native.modelTree true
+expect-native-history F1
+expect-model-bodies 1 10000
+
+# Each search opens at the control that opened it (mitcad#1021): command
+# search under the Search Commands toolbar item, timeline search above the
+# timeline's magnifier with its field next to the timeline.
+native-click native.commandSearchButton
+expect-native-visible native.commandSearch true
+expect-native-attached native.commandSearch native.commandSearchButton below
+key Ctrl+w
+expect-native-visible native.commandSearch false
+native-click native.history.search
+expect-native-visible native.timelineSearch true
+expect-native-attached native.timelineSearch native.history.search above
+key Ctrl+w
+expect-native-visible native.timelineSearch false
+expect-native-visible native.modelTree true
+native-select native.model.component@
+
+# Repeated native inputs keep their values when rows are renumbered, and
+# their controls unlock after the structural action is acknowledged.
+mark
+native-action solid.fillet
+expect-log 'Command Fillet started'
+native-click add_sets
+expect-log 'Fillet: added sets row 2'
+expect-native-enabled input_sets.1.radius true
+native-type input_sets.1.radius '3 mm'
+native-click 'native.action.removeRow|sets|0'
+expect-log 'Fillet: removed sets row 1'
+expect-native-text input_sets.0.radius '^3(?:\.0*)?(?: mm)?$'
+expect-native-enabled input_sets.0.radius true
+native-type input_sets.0.radius '4 mm'
+native-click add_sets
+expect-log 'Fillet: added sets row 2'
+expect-native-enabled input_sets.1.radius true
+native-click 'native.action.removeRow|sets|1'
+expect-log 'Fillet: removed sets row 2'
+expect-native-text input_sets.0.radius '^4(?:\.0*)?(?: mm)?$'
+native-click commandCancel
+expect-log 'Command Fillet cancelled' 30
+
+# Measurement reads the model on the document worker and publishes the
+# result to the real native inspector. Select through the native outline:
+# the body is the new design's Component1's (mitcad#220), its row
+# Component1:1's (O1).
+mark
+native-action inspect.measure
+expect-log 'Command Measure started'
+native-choice input_filter 'Bodies'
+native-expand native.modelTree
+native-select native.model.body:F1.b0@O1
+expect-log 'Measure Body 1: 1 body' 30
+expect-log 'Computing inspection started' 30
+expect-log 'Inspect Measure: volume 10000' 30
+# The answer as the shared panel's rows (mitcad#1354): the body's group
+# with its Volume, in place of the text.
+expect-log '^Panel Measure result Body 1: [^:]*: .*Volume = 10000 mm' 30
+expect-native-visible commandResultRows true
+expect-native-visible commandResultGroup1 true
+focus-main
+key Return
+expect-log 'Closed Measure' 30
+
+# Escape keeps its document meaning while a model row has native focus.
+mark
+native-action inspect.measure
+expect-log 'Command Measure started'
+native-choice input_filter 'Bodies'
+native-expand native.modelTree
+native-select native.model.body:F1.b0@O1
+expect-log 'Measure Body 1: 1 body' 30
+key Escape
+expect-log 'Command Measure cancelled' 30
+
+# Physical Properties shares the worker inspection path and presents its
+# report in a native dialog without changing the model.
+mark
+native-action inspect.properties
+focus-dialog '^Properties$'
+expect-log 'Physical properties:.*volume 10000' 30
+button '^Close$'
+focus-main
+
+# The pointer over a body's or a component's Browser row highlights its
+# bodies in the view, as over the Qt rows (mitcad#1072); off the rows the
+# highlight goes.
+native-expand native.modelTree
+mark
+native-hover native.model.body:F1.b0@O1 enter
+expect-log '^Browser hover highlight: .+ \(1 bodies\), '
+native-hover native.model.component@O1 enter
+expect-log '^Browser hover highlight: .*Component1:1 \(1 bodies\), '
+native-hover native.model.component@O1 leave
+expect-log '^Browser hover highlight: none \(0 bodies\), '
+screenshot '${MITCAD_TEST_WORK}/native-macos.png'
+expect-file '${MITCAD_TEST_WORK}/native-macos.png'
+expect-never 'Native Mac canvas:|OCCT view event failed|TestDriver: FAIL|Secure coding is automatically enabled for restorable state'

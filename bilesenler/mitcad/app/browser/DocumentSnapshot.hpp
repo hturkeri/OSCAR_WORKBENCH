@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <optional>
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPair>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include "../framework/Command.hpp"
+#include "../framework/NoticeLevel.hpp"
+#include "../sketch/SketchLengthText.hpp"
+
+namespace mitcad {
+
+// What the browser, the timeline and the view show of the document's
+// structure, read once per change from the model's queries (timeline,
+// components, bodies, profiles, document).
+struct DocumentSnapshot {
+  // A feature's direct reference to another component's geometry
+  // (mitcad#3288: the timeline's `geometry_links`): the feature whose
+  // geometry it uses, the occurrence paths of that geometry (`source`) and
+  // of the using feature's component (`target`), "" for the root, and the
+  // body the geometry is on when the reference names it.
+  struct GeometryLink {
+    QString feature;
+    QString source;
+    QString target;
+    QString body;
+  };
+  struct Feature {
+    QString uid;
+    QString name;
+    QString type;   // sketch, extrude, construction_plane, ...
+    QString status; // ok, warning (ok with warnings, P9), error, suppressed, rolled_back, pending
+    // The error, or the import note and the warnings: its notices' messages
+    // (mitcad#1040).
+    QString error;
+    // Its level from the model (mitcad#1040): error, warning, info (an
+    // import note only), or empty when it has nothing to say.
+    QString level;
+    // What the importer that made it said (mitcad#170): a fallback, an item
+    // that came in partly, a placeholder of a skipped item; also in `error`.
+    QString importNote;
+    QString component; // C0 for the root
+    // The component a new-component operation makes, which its bodies are
+    // in (mitcad#2185: the timeline's `made_component`); empty for others.
+    QString madeComponent;
+    // The component its timeline mark is coloured by: the one it makes,
+    // else its own.
+    const QString& markComponent() const { return madeComponent.isEmpty() ? component : madeComponent; }
+    int index = 0;
+    // A sketch's degrees of freedom (P9: 0 is fully constrained); -1 when
+    // it has no result or is no sketch.
+    int dof = -1;
+    bool suppressed = false;
+    // A sketch's or construction feature's light bulb as the model decides
+    // it (mitcad#7: a sketch is hidden while a feature uses it), and whether
+    // the user set it (set_feature_visible) or it follows that default.
+    bool visible = true;
+    bool visibleSet = false;
+    // The sketches it uses (profiles, paths, curves, points), in timeline
+    // order: the browser lists it under each (mitcad#177).
+    QStringList sketches;
+    // The condition it is suppressed under (mitcad#800); empty: none.
+    QString suppressedWhen;
+    // How many of its warnings Auto Fix can write into its definition
+    // (mitcad#1223: the timeline's `auto_fix`); 0: Auto Fix is not offered.
+    int autoFix = 0;
+    // A thread's fit that would change a named parameter other places use
+    // (mitcad#1632: the timeline's `auto_fix_choices`): each
+    // {parameter, others}; Auto Fix asks which way first.
+    QJsonArray autoFixChoices;
+    // How many of a sketch's linked projections Project Again repairs
+    // (mitcad#1303: the timeline's `project_again`); 0: not offered.
+    int projectAgain = 0;
+    // A Reference Faces' or Reference Edges' link to its sources
+    // (mitcad#3200: the timeline's `source_link`): "linked" or "detached";
+    // empty for another feature.
+    QString sourceLink;
+    // The places its notices name (mitcad#1327: the faces of a fillet's
+    // corner that folds, its farthest point), painted in the view while
+    // the pointer is over the feature's notice; empty for none.
+    QJsonArray places;
+    // Its warning acknowledged by the user (mitcad#1935: the timeline's
+    // `acknowledged`): still `warning` in status and level, but shown as
+    // ok (not yellow, not in the badge's count) while it reads the same.
+    bool acknowledged = false;
+    // Its direct references to other components' geometry (mitcad#3288):
+    // the Browser marks its rows and the used features' rows.
+    QVector<GeometryLink> geometryLinks;
+
+    // Whether it has something to tell as information: an import note, or
+    // infos of a feature that built (mitcad#1106: a fillet built 0.1 %
+    // smaller than asked), its level `info`.
+    bool noted() const { return !importNote.isEmpty() || level == QStringLiteral("info"); }
+
+    bool isSketch() const { return type == QStringLiteral("sketch"); }
+    // A 3D sketch (mitcad#1524): a sketch of its own kind, edited with
+    // the sketch3d commands. The Browser's Sketches folder, light bulbs,
+    // Edit Sketch and the view's sketch display take both kinds; what
+    // only a planar sketch has (profiles, Redefine Sketch Plane, Project
+    // Again, DXF export) asks isSketch().
+    bool isSpatialSketch() const { return type == QStringLiteral("spatial_sketch"); }
+    bool isAnySketch() const { return isSketch() || isSpatialSketch(); }
+    // A feature whose output is a 3D curve that paths, Project and the view
+    // take: an Intersection Curve (mitcad#1405), a Helix Curve
+    // (mitcad#1777), an Isoparametric Curve (mitcad#2522), a Blend Curve
+    // (mitcad#3116), a Reference Edges (mitcad#3200), a 3D Equation
+    // Curve (mitcad#3222) or a Composite Curve (mitcad#3866).
+    static bool makesCurve(const QString& featureType) {
+      return featureType == QStringLiteral("intersection_curve") || featureType == QStringLiteral("helix_curve") ||
+             featureType == QStringLiteral("isoparametric_curve") || featureType == QStringLiteral("blend_curve") ||
+             featureType == QStringLiteral("reference_edges") || featureType == QStringLiteral("equation_curve") ||
+             featureType == QStringLiteral("composite_curve");
+    }
+    bool makesCurve() const { return makesCurve(type); }
+    // Construction planes, axes and points, the curve features
+    // (mitcad#1405, mitcad#1777) and coordinate systems (mitcad#1775): the
+    // Browser's Construction folder, their light bulbs.
+    bool isConstruction() const {
+      return type.startsWith(QStringLiteral("construction_")) || makesCurve() ||
+             type == QStringLiteral("coordinate_system");
+    }
+    // Joints, as-built joints, joint origins and rigid groups (mitcad#55):
+    // the browser's Joints folder.
+    bool isJoint() const {
+      return type == QStringLiteral("joint") || type == QStringLiteral("as_built_joint") ||
+             type == QStringLiteral("joint_origin") || type == QStringLiteral("rigid_group") ||
+             type == QStringLiteral("constraint_set");
+    }
+    // Motion links (mitcad#466): the browser's Motion Links folder.
+    bool isMotionLink() const { return type == QStringLiteral("motion_link"); }
+    // Evaluated without an error (perhaps with warnings).
+    bool succeeded() const { return status == QStringLiteral("ok") || status == QStringLiteral("warning"); }
+    // Built with a warning the user has not acknowledged (mitcad#1935):
+    // yellow, counted in the warnings badge.
+    bool warned() const { return status == QStringLiteral("warning") && !acknowledged; }
+    // Built with a warning the user acknowledged (mitcad#1935).
+    bool warningAcknowledged() const { return status == QStringLiteral("warning") && acknowledged; }
+    // The status as rows and cells paint it: an acknowledged warning as
+    // `ok` (mitcad#1935).
+    QString shownStatus() const { return warningAcknowledged() ? QStringLiteral("ok") : status; }
+    // Its level for the UI (mitcad#1040): Error, Warning, Information, or
+    // Hint when it has nothing to say.
+    NoticeLevel noticeLevel() const { return noticeLevelFromModel(level, NoticeLevel::Hint); }
+    // Before the marker and not suppressed: its result exists.
+    bool isActive() const { return succeeded() || status == QStringLiteral("error"); }
+  };
+  struct Occurrence {
+    QString uid;
+    QString name;      // Component1:1
+    QString path;      // occurrence uids from the root, "O1/O4"
+    QString component; // C1
+    bool grounded = false;
+    bool visible = true;
+    bool transparent = false; // drawn see-through with its contents (mitcad#1093)
+    // Its component's joints move in its parent's solve, for it alone
+    // (mitcad#1793).
+    bool flexible = false;
+    // A linked tree presents this envelope for this occurrence alone.
+    double envelope = 0;
+    QString envelopeBody;
+    // Where it places its component in the design: 4 rows of 4 numbers.
+    QJsonArray world;
+    QVector<Occurrence> children;
+    // The condition it is shown under (mitcad#800); empty: none.
+    QString visibleWhen;
+    // The folder of its parent's occurrences the Browser lists it in
+    // (mitcad#2103); empty: none.
+    QString folder;
+    // Machined by cuts made in an assembly (mitcad#2131): what the row and
+    // the selection card say of it; empty when it is not.
+    QString machinedNote;
+    // A copy a pattern of components made (mitcad#3657): the pattern's
+    // uid, for Release from Pattern; empty for any other occurrence.
+    QString pattern;
+    // Its Assembly Pose for this session (mitcad#3494, the tree's
+    // `assembly_pose`): on, posed (a pose is kept for it) and joined
+    // (joints, constraints or a rigid group hold it). Off, not posed and
+    // not joined when the model leaves it out.
+    bool assemblyPoseOn = false;
+    bool posed = false;
+    bool joined = false;
+  };
+  struct Component {
+    QString uid;
+    QString name;
+    // The text formula its name follows (mitcad#3861, the `components`
+    // query's `name_formula`), empty for a literal name, and why the name
+    // is not its value now (translated; empty: it is).
+    QString nameFormula;
+    QString nameProblem;
+    QStringList bodies; // at the marker
+    bool linked = false;
+    // Inserted from a library (its record, mitcad#64): it may have options
+    // of its own (Edit Options…, mitcad#810).
+    bool library = false;
+    // A linked design shown by its envelope (mitcad#1271): its detail size
+    // in mm; 0 when shown in full.
+    double envelope = 0;
+    // The link's path as the design saves it (mitcad#1416); empty when not
+    // linked.
+    QString link;
+    // A design linked with its components, joints and grounding, read only.
+    bool linkTree = false;
+    // A component of such a design: the linked component it is part of
+    // (read only like it); empty for any other component.
+    QString linkedIn;
+    // Such a design linked in a configuration row or with options of its
+    // own (mitcad#2695, the `components` query's `link_options`): the row
+    // it starts from (empty: the design's default row), the row its values
+    // match (empty: none) and why it cannot be made (empty: it can); and
+    // whether its rows are the only combinations (`closed`: else they are
+    // presets, mitcad#2691).
+    bool linkOptions = false;
+    QString linkConfig;
+    QString linkRow;
+    bool linkClosed = false;
+    QString linkError;
+    // Inserted with options whose source keeps values per occurrence
+    // (mitcad#2691, the `components` query's `per_occurrence`): those
+    // values as texts by parameter, sorted by name; empty for
+    // any other component.
+    QVector<QPair<QString, QString>> perOccurrence;
+    // A component with variants (the same source and values but for those
+    // kept per occurrence; the query's `variants`), which the Browser shows
+    // as one entry: the family's first component and the entry's name;
+    // empty without variants.
+    QString variantsOf;
+    QString variantsName;
+    // The empty component an import made for a referenced file it did not
+    // find: the file's path as saved (mitcad#2658, Locate Missing File…);
+    // empty for any other component.
+    QString missingFile;
+    // A circuit board linked from its .kicad_pcb file (the `components`
+    // query's `board`, mitcad#2847): Board Options… changes how it is read.
+    bool board = false;
+    // The palette colour chosen for it in the Browser (mitcad#3134, the
+    // `components` query's `color`): 0 to 7, -1 for the automatic one
+    // (ComponentColors.hpp).
+    int color = -1;
+    // Its design policy (mitcad#4042, the `components` query's `policy`):
+    // whether the answer had one, its preset ("hybrid", "part",
+    // "assembly"; empty for settings that are no preset) and the settings
+    // it does not allow, by their keys in the model's order.
+    bool policyKnown = false;
+    QString policyPreset;
+    QStringList policyOff;
+  };
+  struct Body {
+    QString uid;
+    QString name;
+    // Its name's text formula and why the name is not its value now, as a
+    // component's (mitcad#3861).
+    QString nameFormula;
+    QString nameProblem;
+    QString component;
+    bool visible = true;
+    bool transparent = false; // drawn see-through (mitcad#1093)
+    bool mesh = false; // triangles without surfaces (mitcad#399)
+    // The folder of its component's Bodies folder it is listed in
+    // (mitcad#1802: an imported design's); empty: the Bodies folder itself.
+    QString folder;
+    // The last feature before the marker that made or changed it (the
+    // `bodies` query's `last_feature`, mitcad#1704); empty when unknown.
+    QString lastFeature;
+    // The face that lies on the print bed (mitcad#731): its name as
+    // assigned (empty: none), the faces it finds at the marker, and why it
+    // cannot lie on the bed when it cannot.
+    QString printBedFace;
+    QStringList printBedFaces;
+    QString printBedError;
+    // Its print orientation when it is a direction, not a face
+    // (mitcad#2910): down onto the bed in the body's own coordinates, three
+    // numbers (empty: none or a face); printBedError says why it cannot be
+    // used, as for a face.
+    QVector<double> printDown;
+    // Bindings (mitcad#800): the expressions its appearance, material and
+    // visibility follow (empty: none), its faces' ({face: expression}),
+    // and why one gives no value.
+    QString appearanceExpr;
+    QString materialExpr;
+    QString visibleWhen;
+    QJsonObject faceAppearanceExprs;
+    QStringList warnings;
+    bool bound() const {
+      return !appearanceExpr.isEmpty() || !materialExpr.isEmpty() || !visibleWhen.isEmpty() ||
+             !faceAppearanceExprs.isEmpty();
+    }
+  };
+
+  QVector<Feature> features; // in timeline order
+  // The features' places in `features` by uid, for feature(): the browser
+  // and the view look up a feature per row, body and profile, which a
+  // search through the timeline made quadratic in a large design (an
+  // imported building's thousands of features, mitcad#833).
+  QHash<QString, qsizetype> featureIndex;
+  int marker = 0;
+  // Timeline groups (P9): a name and its features, a run in timeline order.
+  struct Group {
+    QString name;
+    QStringList features;
+  };
+  QVector<Group> groups;
+  QVector<Component> components; // the root first
+  QString activeComponent = QStringLiteral("C0");
+  // The preset the design is by its root's policy and structure
+  // (mitcad#3547: the `components` query's `design_preset`, the Browser
+  // Root's icon): hybrid, assembly, part, or "" for a custom layout.
+  QString designPreset;
+  QVector<Occurrence> occurrences; // placed in the root
+  QHash<QString, Body> bodies;
+  QString lengthUnit = QStringLiteral("mm");
+  // How the design shows lengths (mitcad#3252).
+  LengthDisplay lengthDisplay = LengthDisplay::Decimal;
+  // The decimal places sketch lengths are shown with in `lengthUnit`, and
+  // in each length unit by its symbol (mitcad#3401: the Units dialog's
+  // Sketch length decimal places; 4 for a unit without a choice).
+  int sketchLengthDecimals = 4;
+  QHash<QString, int> sketchLengthDecimalsByUnit;
+  // How sketch readouts show lengths and angles (mitcad#3618: the places
+  // above with the trailing-zero choice, the angles' places and theirs),
+  // and the `units` answer they were read from.
+  sketch::SketchNumberStyles sketchNumbers;
+  QJsonObject units;
+  // Shown sketches and construction features, by uid: the model's `visible`
+  // (what the user set, else a sketch while no feature uses it and
+  // construction geometry always).
+  QHash<QString, bool> featureShown;
+  // The document's named views (U5): the `named_views` query's entries.
+  QJsonArray namedViews;
+  // Analyses kept in the document (mitcad#41): the `analyses` query's
+  // entries (name, type, visible, the definition, and the section's plane
+  // at the marker or why it cannot be found).
+  QJsonArray analyses;
+  // Joints between occurrences (mitcad#55): the `joints` query's answer
+  // (joints, rigid groups, degrees of freedom per component).
+  QJsonObject joints;
+  // Sheet-metal bodies (mitcad#210): the `sheet_bodies` query's entries
+  // (body, rules and their name and values, Flat Pattern state).
+  QJsonArray sheets;
+  // Motion studies and contact sets (mitcad#454): the `motion_studies` and
+  // `contact_sets` queries' entries.
+  QJsonArray motionStudies;
+  QJsonArray contactSets;
+  // Saved Positions of the assembly (mitcad#3705, the Browser's Positions
+  // folder): the `assembly_positions` query's `positions` (id, name,
+  // joints, parameters, users), in the order they were captured.
+  QJsonArray assemblyPositions;
+  // Measurement objects (mitcad#649): the `measurements` query's entries
+  // (name, kind, colour, light bulb, picks, and their value and drawing at
+  // the marker or why they cannot be measured there).
+  QJsonArray measurements;
+  // A measurement by name, or an empty object.
+  QJsonObject measurement(const QString& name) const;
+  // Drawings kept in the design (mitcad#707): the `drawings` query's
+  // entries (drawing, name, component, sheets), and those of a component.
+  QJsonArray drawings;
+  QJsonArray drawingsOf(const QString& component) const;
+  // Exploded views (mitcad#2113): the `explode_views` query's entries
+  // (name, component, component_name, seconds, steps), those of a
+  // component, and one by name (an empty object when none).
+  QJsonArray explodeViews;
+  QJsonArray explodeViewsOf(const QString& component) const;
+  QJsonObject explodeView(const QString& name) const;
+  // Image references (mitcad#782): the `image_references` query's entries
+  // (settings, pixels, size, digest, and the corners at the marker or why
+  // the plane is not there), and one by name (an empty object when none).
+  QJsonArray imageReferences;
+  QJsonObject imageReference(const QString& name) const;
+  // Sketch blocks (mitcad#2110): the `sketch_blocks` query's blocks (name,
+  // instances, outline).
+  QJsonArray sketchBlocks;
+  // Selection sets (mitcad#2192): the `selection_sets` query's sets (name,
+  // members: each with its kind, reference, occurrence path, live name,
+  // feature type, `exists` and `active`), in the order they were added.
+  QJsonArray selectionSets;
+  // Point clouds (mitcad#2240): the `point_clouds` query's clouds (name,
+  // visible, occurrence, placement, file, count, bounds), in the order
+  // they were inserted.
+  QJsonArray pointClouds;
+  // Decals (mitcad#2244): the `decals` query's entries (settings, pixels,
+  // digest, and the face's kind, corners and grid at the marker or why
+  // the face is not there), and one by name (an empty object when none).
+  QJsonArray decals;
+  QJsonObject decal(const QString& name) const;
+  // Construction sets (mitcad#2514): the `construction_sets` query's sets
+  // (name, component, component_name, active, members: each with its
+  // kind, `feature` or `body`, live name, type, `exists` and `active`), in
+  // the order they were added; those of a component; the set an item of a
+  // component is in (its `feature` or `body` uid; empty when none); the
+  // active set's name (empty when none).
+  QJsonArray constructionSets;
+  QJsonArray constructionSetsOf(const QString& component) const;
+  QString constructionSetOf(const QString& component, const QString& item) const;
+  QString activeConstructionSet() const;
+  // CAM (mitcad#1013): the `cam_setups` query's setups (each with its
+  // operations and their states, its work frame) and the design's
+  // machines; empty when the design has none. A setup's `visible` is its
+  // eye (its toolpaths in the view), kept in the design. A setup and an
+  // operation by id (an empty object when none; `setup` gives the
+  // operation's setup).
+  QJsonArray camSetups;
+  QJsonArray camMachines;
+  // The design's tools whose machine's crib has other values (Tool
+  // Library…'s "crib changed"), by machine id: set by the window, which
+  // reads the crib files only when the design's machines change or a
+  // library window closes, not on every edit.
+  QHash<QString, QList<int>> camCribChanged;
+  QJsonObject camSetup(int id) const;
+  QJsonObject camOperation(int id, QJsonObject* setup = nullptr) const;
+  // Saved in the document (P9): the root's Origin folder shown, and what
+  // the view is isolated to (bodies and occurrences; none: everything).
+  bool originShown = false;
+  Selection isolation;
+  // Isolate as the view decides it (MainWindow::isIsolated; mitcad#1700):
+  // whether `isolation` shows a body of an occurrence ("" the root's), and
+  // whether it shows anything of an occurrence (the occurrence lies in an
+  // isolated one, or holds an isolated body or occurrence). Both are true
+  // while nothing is isolated.
+  static bool isolationShows(const Selection& isolation, const QString& body, const QString& occurrence);
+  static bool isolationReaches(const Selection& isolation, const QString& occurrence);
+  // Whether `occurrence` (a path, "O1/O4") is itself an item of the
+  // isolation, not only reached through a parent, a child or a body
+  // (mitcad#3243: its Browser row's isolated marker). False for the root.
+  static bool isolationTargets(const Selection& isolation, const QString& occurrence);
+  // Whether the body `body` (its uid) in `occurrence` ("" the root's) is
+  // itself an item of the isolation, by its exact uid and occurrence path
+  // (mitcad#3604: its Browser row's isolated marker): not a body shown only
+  // because its occurrence or one around it is isolated, nor the same body
+  // in another placement.
+  static bool isolationTargetsBody(const Selection& isolation, const QString& body, const QString& occurrence);
+  // Saved in the document too (mitcad#3244, the `document` query's
+  // display.unselectable): the bodies (kind Body, owner the body's uid) and
+  // sketches (kind Sketch, owner the sketch's uid) whose Selectable is off,
+  // each in the occurrence that places it (empty for the root's): the view
+  // does not pick their geometry there. Whether `owner` (a body's or a
+  // sketch's uid) is one of them at `occurrence`.
+  // A component row's Selectable (mitcad#3292) adds a whole occurrence:
+  // kind Component, no owner, its path as the occurrence; all it places is
+  // left out, the occurrences inside it too.
+  Selection unselectable;
+  static bool unselectableHas(const Selection& unselectable, const QString& owner, const QString& occurrence);
+  // Whether the occurrence (a path, not the root) is one left out whole.
+  static bool unselectableOccurrence(const Selection& unselectable, const QString& occurrence);
+  // The Browser's marker slots before every Classic eye (mitcad#3243,
+  // mitcad#3244, mitcad#3604): 0 while nothing is isolated or unselectable,
+  // 1 while anything is, 2 while an item of the isolation (a body in its
+  // occurrence, or an occurrence) is also unselectable, so that its row
+  // shows both markers and the eyes stay in line.
+  static int markerSlots(const Selection& isolation, const Selection& unselectable);
+  // View › Show of the whole design (mitcad#1287): the kinds shown, from the
+  // `document` query's display.show (everything while it has none). The
+  // light bulbs (featureShown, originShown) stay as they are.
+  bool showOrigins = true;
+  bool showConstruction = true;
+  bool showSketches = true;
+  // The eyes of each component's Bodies, Sketches and Construction folders
+  // (mitcad#1771) and of the root's Annotations folder (mitcad#2041):
+  // display state the design keeps (the model's set_folder_visible, the
+  // `document` query's display.folders). A hidden folder leaves out
+  // everything in it, the items' own light bulbs as they are; the model
+  // leaves a hidden Bodies folder's bodies out of the `instances` query
+  // itself, the application leaves a hidden Annotations folder's
+  // annotations out of the view (annotationsShown).
+  // Origins (mitcad#3997): a component's origin and joint origins (a
+  // library component's mount frames), hidden for it alone.
+  enum class Folder { Bodies, Sketches, Construction, Annotations, Origins };
+  // The folders hidden, by component uid; a component with none hidden has
+  // no entry.
+  QHash<QString, QVector<Folder>> hiddenFolders;
+  // Whether a component's folder is shown by its eye.
+  bool folderShown(const QString& component, Folder folder) const {
+    return !hiddenFolders.value(component).contains(folder);
+  }
+  // The model's name of a folder: bodies, sketches, construction,
+  // annotations, origins.
+  static QString folderKey(Folder folder);
+  // Whether the root's Annotations folder is shown by its eye (mitcad#2041):
+  // hidden, the view draws none of the design's annotations and none can be
+  // picked there, their own light bulbs as they are.
+  bool annotationsShown() const { return folderShown(QStringLiteral("C0"), Folder::Annotations); }
+  // Show Dimensions of a sketch's row (mitcad#1772): the planar sketches
+  // whose dimensions the view draws while they are shown and not edited
+  // (the `document` query's display.sketch_dimensions; display state the
+  // design keeps, the model's set_sketch_dimensions_shown).
+  QStringList sketchDimensions;
+  bool sketchDimensionsShown(const QString& sketch) const { return sketchDimensions.contains(sketch); }
+  // Whether View › Show hides a feature's kind: a sketch, construction
+  // geometry or a joint origin; or its component's Sketches or
+  // Construction folder is hidden by its eye (mitcad#1771).
+  bool kindHidden(const Feature& feature) const;
+  // Whether View › Show hides the feature of this uid (false for none).
+  bool kindHidden(const QString& feature) const;
+  // A sketch or a construction feature the view draws: its light bulb on
+  // and its kind shown.
+  bool isDrawn(const QString& feature) const { return isShown(feature) && !kindHidden(feature); }
+  // The Center of Mass marker (mitcad#1094): the `center_of_mass` query's
+  // answer while the design has one (its `marker` with the light bulb;
+  // `error` when the query failed), else empty. Read only while there is
+  // a marker (view/CenterOfMass.hpp reads it).
+  QJsonObject centerOfMass;
+  // The values of the parameters that Show When conditions use
+  // (mitcad#863), by name, as an expression writes them ('No', 12.5 mm):
+  // the light bulbs' tooltips of conditioned rows. Read only while a body
+  // or an occurrence has a condition.
+  QHash<QString, QString> conditionValues;
+  // The parameters a condition names, with their values ("Holes is 'No'"),
+  // in the order it names them; those not in conditionValues left out.
+  QStringList conditionParts(const QString& condition) const;
+  // The answers the snapshot was made from: equal keys, equal snapshots.
+  QByteArray key;
+
+  static DocumentSnapshot read(const CommandContext& model);
+
+  const Feature* feature(const QString& uid) const;
+  const Component* component(const QString& uid) const;
+  QString componentName(const QString& uid) const;
+  // The first occurrence of a component ("" for the root), depth first:
+  // the first one shown (with every occurrence above it), else the first.
+  QString firstOccurrence(const QString& component) const;
+  // Whether an occurrence path and every occurrence above it are shown.
+  bool isOccurrenceShown(const QString& path) const;
+  // The component an occurrence path leads to (the root's for ""), or
+  // empty when the path leads nowhere.
+  QString occurrenceComponent(const QString& path) const;
+  bool isShown(const QString& feature) const { return featureShown.value(feature, false); }
+  // Failed features before the marker.
+  QVector<const Feature*> failures() const;
+  // Features with warnings that did not fail (mitcad#170): those that built
+  // with warnings and those an importer left a note on (a fallback's base
+  // feature, an item that came in partly, a placeholder of a skipped item).
+  // Not those whose warning the user acknowledged (mitcad#1935).
+  QVector<const Feature*> warnings() const;
+  // Features whose warning the user acknowledged (mitcad#1935): not
+  // yellow, not counted in the warnings badge; its menu lists them dimmed.
+  QVector<const Feature*> acknowledgedWarnings() const;
+  // The analysis shown (one at a time), or an empty object.
+  QJsonObject shownAnalysis() const;
+  // An analysis by name, or an empty object.
+  QJsonObject analysis(const QString& name) const;
+  // A joint or as-built joint as the `joints` query has it, a constraint
+  // set as one of the kind "constraint" (mitcad#148), or an empty object.
+  QJsonObject joint(const QString& uid) const;
+  // The degrees of freedom of a component with joints (the `joints`
+  // query's `dof` entry), or an empty object.
+  QJsonObject jointDof(const QString& component) const;
+  // The degrees of freedom of an occurrence placed in a component with
+  // joints (what it can do with the others held), or -1.
+  int occurrenceDof(const QString& uid) const;
+  // A sheet-metal body's entry of `sheets`, or an empty object.
+  QJsonObject sheet(const QString& body) const;
+  // A motion study or a contact set by name (mitcad#454), or an empty
+  // object.
+  QJsonObject motionStudy(const QString& name) const;
+  QJsonObject contactSet(const QString& name) const;
+  // The bodies at the marker each feature made or was the last to change
+  // (mitcad#2427: the History list's eye of a feature row), by feature
+  // uid: a body under the feature its uid names (`F4` of `F4.b0`, the one
+  // that made it) and under its `lastFeature` when that is another one;
+  // each list in the bodies' uid order.
+  QHash<QString, QStringList> bodiesByFeature() const;
+};
+
+// The icon (app/icons) of a feature type in the timeline and the browser.
+QString featureIcon(const QString& type);
+
+// The bodies at the marker with their volumes, by uid (the `bodies` query
+// with volumes), and the log lines of what changed since (UI tests read
+// "Body Body1 (F2.b0): volume a -> b mm3", "New body", "Removed body");
+// only with MITCAD_LOG_VOLUMES (framework/Diagnostics.hpp), else empty.
+QJsonObject bodyVolumes(const CommandContext& model);
+void logVolumeChanges(const CommandContext& model, const QJsonObject& before);
+
+// A component's name as the user sees it (mitcad#1475): the root
+// component's default name, the model's "Root", in the interface's
+// language; every other name as the model has it.
+QString shownComponentName(const QString& uid, const QString& name);
+
+} // namespace mitcad

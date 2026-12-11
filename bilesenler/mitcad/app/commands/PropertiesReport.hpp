@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// What the Properties window shows (mitcad#1816, app/COMMANDS.md "Physical
+// Properties"), read from the model's `properties` answer: each placed
+// body by its component's name, its material ("No material" when none is
+// set anywhere, without a mass), the summary of several bodies (their
+// count, the mass of those with a material, the volume, the center of
+// mass weighted by those masses, the box around all), the table's rows
+// with equal bodies merged, the even units (kg with three decimals; cm³,
+// dm³ or m³; cm² or m²; lengths in the design's unit; or, imperial, lb,
+// in³ or ft³, in² or ft², lb/in³ and lb in², mitcad#2905; masses, volumes
+// and areas with the design's decimals when it has them, mitcad#3189) and the text
+// Copy puts on the clipboard. Plain Qt Core, without the model or widgets.
+
+#include <array>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <QHash>
+#include <QJsonObject>
+#include <QPair>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace mitcad {
+
+using PropertiesPoint = std::array<double, 3>;
+
+// The unit system the window shows mass, volume, area, density, principal
+// moments and the material's values in (mitcad#2905).
+enum class PropertiesSystem { Metric, Imperial };
+
+// What the window's Units choice asks for: the design's units, or metric
+// or imperial ones whatever the design's are.
+enum class PropertiesUnitChoice { Design, Metric, Imperial };
+
+// The units the window shows its values in: lengths (coordinates and
+// sizes) in `length` ("mm", "in", ...), the rest in `system`'s.
+struct PropertiesUnits {
+  QString length;
+  PropertiesSystem system = PropertiesSystem::Metric;
+  // The design's decimals of masses, areas and volumes (mitcad#3189);
+  // none for the automatic texts.
+  std::optional<int> decimals;
+};
+
+// The largest number of decimals a design's precision takes (the model's
+// MAX_PHYSICAL_DECIMALS).
+constexpr int kPropertiesMaxDecimals = 6;
+
+// The units of a choice: the design's length unit and system for Design;
+// for Metric or Imperial, the design's length unit when its system is the
+// one chosen (a cm design stays in cm), else mm or in.
+PropertiesUnits propertiesUnits(PropertiesUnitChoice choice, const QString& designLength,
+                                PropertiesSystem designSystem);
+
+// The three below take the design's decimals (mitcad#3189): given, the
+// number has exactly that many, rounded in the unit shown ("1.20 kg",
+// "8.00 cm³"); none, the automatic texts described with each.
+//
+// A mass with three decimals, in kg ("3.672 kg") or lb ("8.095 lb").
+QString propertiesMassText(double kilograms, PropertiesSystem system = PropertiesSystem::Metric,
+                           std::optional<int> decimals = std::nullopt);
+// A volume with at most three decimals: metric in cm³ below 1 dm³, else
+// in dm³ below 1 m³, else in m³ ("8 cm³", "5.4 dm³"); imperial in in³
+// below 1 ft³, else in ft³ ("1 in³", "2.5 ft³").
+QString propertiesVolumeText(double cubicMillimetres, PropertiesSystem system = PropertiesSystem::Metric,
+                             std::optional<int> decimals = std::nullopt);
+// An area with at most three decimals: metric in cm² below 1 m², else in
+// m² ("24 cm²", "2.72 m²"); imperial in in² below 1 ft², else in ft² ("6
+// in²").
+QString propertiesAreaText(double squareMillimetres, PropertiesSystem system = PropertiesSystem::Metric,
+                           std::optional<int> decimals = std::nullopt);
+// A density given in g/cm³: "7.85 g/cm³" with at most four decimals, or
+// "0.2836 lb/in³" with at most five.
+QString propertiesDensityText(double gramsPerCubicCentimetre, PropertiesSystem system = PropertiesSystem::Metric);
+// Principal moments given in kg mm²: "1, 2, 3 kg mm²" with at most three
+// decimals, or in lb in² with at most five.
+QString propertiesMomentsText(const PropertiesPoint& kilogramSquareMillimetres,
+                              PropertiesSystem system = PropertiesSystem::Metric);
+// A box's size in the design's unit: "1800 × 28 × 45 mm".
+QString propertiesSizeText(const PropertiesPoint& size, const QString& unit);
+// A point in the design's unit: "(10, 20, 5) mm".
+QString propertiesPointText(const PropertiesPoint& point, const QString& unit);
+
+// One placed body of the answer.
+struct PropertiesBody {
+  QString uid;
+  // The occurrence path by uids ("O1/O4"); empty for the root's bodies.
+  QString path;
+  // What the window calls it: its component's name, with the body's name
+  // when the component has more than one body; the body's name in the
+  // root.
+  QString name;
+  // The log's name, as before (mitcad#1110): "Body1 in Arm:1".
+  QString logName;
+  // The material's id and the name the window shows; "No material" (and no
+  // mass) when none is set anywhere.
+  QString materialId;
+  QString material;
+  bool hasMaterial = false;
+  double density = 0.0;
+  double mass = 0.0;
+  double volume = 0.0;
+  double area = 0.0;
+  PropertiesPoint center{};
+  bool hasBox = false;
+  PropertiesPoint min{};
+  PropertiesPoint max{};
+  PropertiesPoint size{};
+  std::optional<PropertiesPoint> moments;
+  bool hasCounts = false;
+  int faces = 0;
+  int edges = 0;
+  int vertices = 0;
+  // The material's other values (mitcad#1213): its name and text, in the
+  // design's system, and in each system for the Units choice (mitcad#2905;
+  // the design's where the answer gives no rows of a system).
+  QVector<QPair<QString, QString>> materialValues;
+  QVector<QPair<QString, QString>> metricMaterialValues;
+  QVector<QPair<QString, QString>> imperialMaterialValues;
+  // A placed part's definition with its values (equal for equal parts).
+  QString part;
+};
+
+// Several bodies together.
+struct PropertiesSummary {
+  int count = 0;
+  // The mass of the bodies with a material, and how many have none.
+  double mass = 0.0;
+  int withoutMaterial = 0;
+  double volume = 0.0;
+  // Weighted by the masses of the bodies with a material; none when no
+  // body has one.
+  std::optional<PropertiesPoint> center;
+  bool hasBox = false;
+  PropertiesPoint min{};
+  PropertiesPoint max{};
+  PropertiesPoint size{};
+};
+
+struct PropertiesReport {
+  std::vector<PropertiesBody> bodies;
+  // The table's rows: the bodies of each (indexes into `bodies`), equal
+  // ones in one row, in the order the first of each comes.
+  std::vector<std::vector<int>> rows;
+  PropertiesSummary summary;
+  // The design's unit system, the answer's `units` (mitcad#2905).
+  PropertiesSystem designSystem = PropertiesSystem::Metric;
+  // The design's decimals of masses, areas and volumes, the answer's
+  // `decimals` (mitcad#3189); none for the automatic texts.
+  std::optional<int> decimals;
+};
+
+// The report of the model's `properties` answer; `materialNames` gives a
+// built-in material's name as the language shows it by its id (another
+// keeps its id).
+PropertiesReport propertiesReport(const QJsonObject& answer, const QHash<QString, QString>& materialNames);
+
+// Whether two bodies count as one part in the table: the same material
+// (or both none) and the same volume, and either the same body in another
+// occurrence, the same placed part (`part`) or the same size along the
+// design's axes, within 1e-6 mm.
+bool propertiesEqual(const PropertiesBody& a, const PropertiesBody& b);
+
+// The table's column headings and a row's cells: quantity, name,
+// material, mass (each; empty without a material), volume and size.
+QStringList propertiesHeadings();
+QStringList propertiesRowCells(const PropertiesReport& report, int row, const PropertiesUnits& units);
+
+// The summary's labels and values, in order: Bodies, Mass (and Without
+// material when some have none), Volume, Center of Mass (when known) and
+// Bounding Box.
+QVector<QPair<QString, QString>> propertiesSummaryValues(const PropertiesSummary& summary,
+                                                         const PropertiesUnits& units);
+
+// A body's values in the window's three groups.
+struct PropertiesGroups {
+  QVector<QPair<QString, QString>> physical;
+  QVector<QPair<QString, QString>> place;
+  QVector<QPair<QString, QString>> more;
+};
+PropertiesGroups propertiesGroups(const PropertiesBody& body, const PropertiesUnits& units);
+
+// What Copy puts on the clipboard, tab-separated lines joined by "\n":
+// several bodies' summary (label, value), an empty line and the table with
+// its headings; one body's groups' rows.
+QString propertiesCopyText(const PropertiesReport& report, const PropertiesUnits& units);
+
+// A text for the log: "×" as "x", "³" as "3", "²" as "2".
+QString propertiesLogText(QString text);
+
+} // namespace mitcad

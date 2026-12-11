@@ -1,0 +1,2128 @@
+// SPDX-License-Identifier: MIT
+//! Thread: a screw thread on cylindrical faces.
+//! A cosmetic thread changes no geometry; it is data on the faces that the
+//! `threads` query lists for display. A modelled thread builds its
+//! standard's profile on the faces: the 60-degree one (ISO metric, Unified
+//! and NPT threads), or the 55-degree one of the Whitworth (BSW, BSF, G)
+//! and ISO 7-1 (R, Rc) threads, flanks at 27.5 degrees to the radius,
+//! whose crests and roots are flat (P/6 wide at the size's d and d1; the
+//! standard's rounding, r = 0.137329 P, is left out; mitcad#3606): the
+//! basic profile of
+//! the size, or the profile of given diameters (a tolerance class's, as
+//! .f3d designs store them), turned about its axis by an angle, with
+//! optional extra radial and flank clearance for a looser fit (mitcad#195).
+//! Either may have a chamfer cut at its free ends (mitcad#304), a cosmetic
+//! one too.
+//!
+//! A modelled straight thread's ends (mitcad#1300): its grooves run out by
+//! a pitch through an end of the face with nothing of the body beyond it,
+//! and also through one beyond which material lies only on the material's
+//! side of the crest (a cone or a countersink that opens away from a
+//! hole's thread, a shaft's end chamfer or a neck narrowing away from its
+//! thread): they cut into that face as far as they reach it and leave no
+//! flat lip. A floor, a shoulder or the hole or shaft going on across the
+//! crest stops them flat at the end. End chamfers are cut only at the
+//! free ends (a cone already there is the chamfer). Where a partial
+//! thread's part ends inside its face and Chamfer Ends asks for that end,
+//! the chamfer is the run-out: the grooves go on past the end inside a
+//! cone at the chamfer's angle, narrowing from an internal thread's major
+//! diameter at the end to the face, widening from an external thread's
+//! minor diameter to the face, so that they fade out of it; without a
+//! chamfer there the end stays flat. `ends` `flat` keeps the ends as they
+//! were cut before: flat at every end that is not free, no run-outs along
+//! the chamfers. A modelled thread made or edited by a command without
+//! `ends` gets `run_out` ([`ThreadDef::settle_ends`]); one in a design file
+//! written before `ends` existed is read as `flat`, so that saved designs
+//! (a fillet on an edge of the thread's end, say) keep their shape and
+//! names; an import sets `flat` where its source program leaves the lip.
+//!
+//! A custom thread (mitcad#893) takes a major diameter and a pitch of its
+//! own (`custom`, expressions) on the 60-degree profile; a trapezoidal
+//! thread is modelled with the 30-degree profile of ISO 2901 and its crest
+//! clearance (`ThreadData::profile`). A modelled thread may have several
+//! starts (`starts`, or a trapezoidal designation's lead over its pitch):
+//! the grooves evenly spaced round the axis, the lead `starts` pitches.
+//!
+//! A taper pipe thread (NPT, ISO 7-1 `R`/`Rc`; mitcad#733) is tapered 1:16
+//! on the diameter from where it starts: an internal thread at its opening,
+//! an external one at its free end (see `ThreadSpec`). Even a cosmetic one
+//! changes the geometry: it tapers the bore to its minor diameter (the
+//! face's material inside that cone goes), or a shaft to its major diameter.
+//! Its diameters at the start are the size's (`ThreadData::taper_start`) or
+//! given (`diameters`, as .f3d designs store them). It has no end
+//! chamfers.
+//!
+//! A straight metric thread, modelled or cosmetic, may have an undercut
+//! at its ends (mitcad#3137, [`undercut`]): a groove from the public
+//! tables (ISO 4755 for an external thread, IS 1369-3's forms for a
+//! tapped hole's recess), cut into the geometry after the thread.
+
+use serde::{Deserialize, Serialize};
+
+// What sets a misfitting face's diameter (mitcad#1632).
+pub mod fit;
+pub use fit::{FitSource, ThreadFitMiss};
+// Thread undercuts from the public tables (mitcad#3137).
+pub mod undercut;
+pub use undercut::{ThreadUndercut, UndercutForm};
+
+use super::reference::FaceRef;
+use super::thread_table::{self, ThreadData, ThreadStandard};
+use super::{
+    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    is_false,
+};
+use crate::ids::{BodyUid, FeatureUid};
+use crate::kernel::{
+    Axis, Cylinder, Kernel, ThreadChamfer, ThreadFadeOut, ThreadSpec, ThreadTaper, UndercutSpec,
+};
+use crate::parameters::ParamId;
+use crate::topo::FaceName;
+use crate::transform::Transform;
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_iso(standard: &ThreadStandard) -> bool {
+    *standard == ThreadStandard::IsoMetric
+}
+
+/// A thread size of a standard (`ThreadInfo` in .f3d designs): `M10x1.5` and `6g`,
+/// or `1/4-20 UNC` and `2A`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadSize {
+    #[serde(default, skip_serializing_if = "is_iso")]
+    pub standard: ThreadStandard,
+    /// The size in the standard's table; none for a custom thread
+    /// (mitcad#893), whose size the feature gives.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub designation: String,
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub right_handed: bool,
+}
+
+impl ThreadSize {
+    pub fn data(&self) -> Result<ThreadData, String> {
+        thread_table::lookup(self.standard, &self.designation)
+    }
+
+    /// Checks the designation, and the class for an internal or external
+    /// thread (either when unknown).
+    pub fn check(&self, internal: Option<bool>) -> Result<ThreadData, String> {
+        let data = self.data()?;
+        if let Some(class) = &self.class {
+            thread_table::check_class(self.standard, class, internal)?;
+        }
+        // ISO 7-1 names the side: `Rc` internal, `R` external (mitcad#733).
+        if self.standard == ThreadStandard::IsoTaper
+            && let Some(internal) = internal
+        {
+            let rc = data.designation.starts_with("Rc");
+            let size = data.designation.trim_start_matches(['R', 'c', ' ']);
+            if internal && !rc {
+                return Err(format!(
+                    "{} is an external thread; use Rc {size} for a hole",
+                    data.designation
+                ));
+            }
+            if !internal && rc {
+                return Err(format!(
+                    "{} is an internal thread; use R {size} for a shaft",
+                    data.designation
+                ));
+            }
+        }
+        Ok(data)
+    }
+}
+
+/// A custom thread's size (mitcad#893): its major diameter and its pitch,
+/// on the 60-degree profile (`ThreadData::custom`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomSize<P = ParamId> {
+    pub major: P,
+    pub pitch: P,
+}
+
+impl<P> CustomSize<P> {
+    /// The size with its values mapped, under `<prefix>major` and
+    /// `<prefix>pitch`.
+    pub fn map_params<Q, E>(
+        &self,
+        prefix: &str,
+        f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
+    ) -> Result<CustomSize<Q>, E> {
+        Ok(CustomSize {
+            major: f(&format!("{prefix}major"), &self.major)?,
+            pitch: f(&format!("{prefix}pitch"), &self.pitch)?,
+        })
+    }
+}
+
+/// Checks that a thread's size is either the table's or custom
+/// (mitcad#893): a custom thread (`standard` `custom`) has its `custom`
+/// size and no class, and only a custom thread has one.
+pub(crate) fn check_custom(size: &ThreadSize, custom: bool) -> Result<(), String> {
+    let is_custom = size.standard == ThreadStandard::Custom;
+    if is_custom && !custom {
+        return Err(
+            "a custom thread needs its size: `custom` with its `major` diameter and `pitch`"
+                .to_owned(),
+        );
+    }
+    if custom && !is_custom {
+        return Err("only a custom thread (standard `custom`) has a `custom` size".to_owned());
+    }
+    if is_custom && size.class.is_some() {
+        return Err("a custom thread has no tolerance class".to_owned());
+    }
+    Ok(())
+}
+
+/// A thread's size: the table's for its designation, its class and an
+/// ISO 7-1 thread's side checked for an internal or an external face
+/// (either when unknown), or a custom thread's of its given major diameter
+/// and pitch (mitcad#893).
+pub(crate) fn size_of<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    size: &ThreadSize,
+    custom: Option<&CustomSize>,
+    internal: Option<bool>,
+) -> Result<ThreadData, String> {
+    match custom {
+        Some(c) if size.standard == ThreadStandard::Custom => {
+            let major = ctx.param(c.major)?;
+            let pitch = ctx.param(c.pitch)?;
+            ThreadData::custom(major, pitch)
+        }
+        _ => size.check(internal),
+    }
+}
+
+/// The most starts a thread may have.
+pub const MAX_STARTS: u32 = 64;
+
+/// A number of starts: a whole number from 1 to [`MAX_STARTS`].
+pub(crate) fn starts_value(value: f64) -> Result<u32, String> {
+    let whole = value.round();
+    if value.is_finite()
+        && (value - whole).abs() <= 1e-9
+        && (1.0..=f64::from(MAX_STARTS)).contains(&whole)
+    {
+        Ok(whole as u32)
+    } else {
+        Err(format!(
+            "a thread's number of starts must be a whole number from 1 to {MAX_STARTS}, got {value}"
+        ))
+    }
+}
+
+/// Whether a number of starts suits the size: a designation with a lead
+/// (`Tr10x4(P2)`) has its own (2), which `starts` may only repeat.
+pub(crate) fn check_starts(starts: u32, data: &ThreadData) -> Result<(), String> {
+    if data.starts > 1 && starts != data.starts {
+        return Err(format!(
+            "{} has {} starts by its lead and pitch, not {starts}: leave out the number of starts",
+            data.designation, data.starts
+        ));
+    }
+    Ok(())
+}
+
+/// A thread's number of starts (mitcad#893): `starts` (an expression), or
+/// its designation's (a trapezoidal thread's lead over its pitch), 1
+/// without.
+pub(crate) fn thread_starts<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    starts: Option<ParamId>,
+    data: &ThreadData,
+) -> Result<u32, String> {
+    let Some(id) = starts else {
+        return Ok(data.starts);
+    };
+    let starts = starts_value(ctx.param(id)?)?;
+    check_starts(starts, data)?;
+    Ok(starts)
+}
+
+/// The end of the cylinder a partial thread is measured from: where the
+/// axis of the face's cylinder points (`HighEnd` in .f3d designs, the default), or
+/// the other one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEnd {
+    #[default]
+    HighEnd,
+    LowEnd,
+}
+
+impl ThreadEnd {
+    pub fn is_high(&self) -> bool {
+        *self == Self::HighEnd
+    }
+}
+
+/// The ends of a thread that get a chamfer (mitcad#304), measured like
+/// `location`: the start is the end `location` names, the end the other
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadChamferEnds {
+    Start,
+    End,
+    Both,
+}
+
+impl ThreadChamferEnds {
+    /// Whether the low and the high end along the face's cylinder's axis
+    /// are asked for, with the thread measured from `location`.
+    pub fn low_high(self, location: ThreadEnd) -> (bool, bool) {
+        let (start, end) = match self {
+            Self::Start => (true, false),
+            Self::End => (false, true),
+            Self::Both => (true, true),
+        };
+        if location.is_high() {
+            (end, start)
+        } else {
+            (start, end)
+        }
+    }
+}
+
+/// The default angle of a thread's end chamfer to the axis: 45 degrees
+/// (an internal thread's countersink of 90 degrees).
+pub const DEFAULT_CHAMFER_ANGLE: f64 = std::f64::consts::FRAC_PI_4;
+
+/// How far (mm) a modelled thread's crest may lie from its face and still
+/// be on it, as the OCCT facade tells them apart (`kSame` in
+/// `geometry/src/thread.cpp`). A crest off its face takes or covers all of
+/// the face along the thread's part (mitcad#628).
+#[doc(hidden)]
+pub const CREST_ON_FACE: f64 = 1e-6;
+
+/// The default diameter of a thread's end chamfer at the end (mitcad#304):
+/// a tenth of a pitch below the minor diameter of the size for an external
+/// thread, above its major diameter for an internal one, and past the
+/// profile's `root` diameter (a class's, moved by a radial clearance) when
+/// that lies further out, so that no groove reaches the end's plane.
+pub fn default_chamfer_diameter(data: &ThreadData, internal: bool, root: Option<f64>) -> f64 {
+    let margin = data.pitch / 10.0;
+    if internal {
+        data.major.max(root.unwrap_or(data.major)) + margin
+    } else {
+        data.minor.min(root.unwrap_or(data.minor)) - margin
+    }
+}
+
+/// Whether a thread part (`thread_part`) reaches the low and the high end
+/// of a face of `length` (within a micrometre).
+pub(crate) fn part_reaches(part: Option<(f64, f64, bool)>, length: f64) -> (bool, bool) {
+    const NEAR: f64 = 1e-6;
+    match part {
+        None => (true, true),
+        Some((l, offset, true)) => (offset + l >= length - NEAR, offset <= NEAR),
+        Some((l, offset, false)) => (offset <= NEAR, offset + l >= length - NEAR),
+    }
+}
+
+/// The diameters of a modelled thread's profile: its crests and roots lie
+/// on the major and minor diameters, and it is half a pitch wide at the
+/// pitch diameter (`majorDiameter`, `minorDiameter` and `pitchDiameter` of
+/// a .f3d design's `ThreadInfo`: the middle of the class's tolerances).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadDiameters<P = ParamId> {
+    pub major: P,
+    pub minor: P,
+    pub pitch: P,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadDef<P = ParamId> {
+    /// Cylindrical faces, all internal (hole walls) or all external.
+    pub faces: Vec<FaceRef>,
+    pub thread: ThreadSize,
+    /// Cut the thread into the geometry; cosmetic otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub modeled: bool,
+    /// A part of each face, `length` long from `offset`, measured from
+    /// `location`; the whole face (`isFullLength` in .f3d designs) without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub length: Option<P>,
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub offset: Option<P>,
+    #[serde(default, skip_serializing_if = "ThreadEnd::is_high")]
+    pub location: ThreadEnd,
+    /// A modelled thread's diameters, or a taper pipe thread's where it
+    /// starts (mitcad#733); the size's basic ones (D, D1, D2; a taper pipe
+    /// thread's at its start) without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub diameters: Option<ThreadDiameters<P>>,
+    /// A modelled thread turned about its axis (see `ThreadSpec`); 0
+    /// without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub angle: Option<P>,
+    /// A modelled thread's extra radial clearance per side (see
+    /// `ThreadSpec`); 0 without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub radial_clearance: Option<P>,
+    /// A modelled thread's extra clearance perpendicular to each flank (see
+    /// `ThreadSpec`); 0 without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub flank_clearance: Option<P>,
+    /// A chamfer at these ends of each face where the thread runs out
+    /// through a free end (mitcad#304), and a modelled thread's run-out
+    /// along a cone at the chamfer's angle where its part ends inside the
+    /// face (mitcad#1300); none without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub chamfer: Option<ThreadChamferEnds>,
+    /// The chamfer's angle to the axis; `DEFAULT_CHAMFER_ANGLE` without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub chamfer_angle: Option<P>,
+    /// The chamfer's diameter at the end; `default_chamfer_diameter` of the
+    /// size without (it follows the size).
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub chamfer_diameter: Option<P>,
+    /// A taper pipe thread (`npt`, `iso_taper`) tapered 1:16 on the
+    /// diameter (mitcad#733): its cone is cut even when cosmetic, and it
+    /// may be modelled (NPT; ISO 7-1 since mitcad#3606). Without it
+    /// (threads saved before) a taper pipe thread is a straight one, as it
+    /// was: cosmetic only, no cone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub taper: bool,
+    /// A custom thread's size (`thread.standard` `custom`, mitcad#893): its
+    /// major diameter and pitch; none for a size of the table.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomSize<P>>,
+    /// The number of starts (mitcad#893), a whole number of 1 or more: the
+    /// grooves evenly spaced round the axis, the lead that many pitches. A
+    /// designation with a lead (`Tr10x4(P2)`) gives its own; 1 without.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub starts: Option<P>,
+    /// How a modelled thread's ends are cut (mitcad#1300, [`ThreadEnds`]).
+    /// A stored modelled thread always has it, except in design files
+    /// written before it existed, which are read as `flat`; a command
+    /// without it means `run_out` ([`ThreadDef::settle_ends`]). Ignored on
+    /// a cosmetic thread.
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub ends: Option<ThreadEnds>,
+    /// A modelled straight thread's fade at ends of its part inside the
+    /// face (mitcad#3136, [`ThreadFade`]); none without (threads saved
+    /// before).
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub fade: Option<ThreadFade<P>>,
+    /// A thread undercut at ends of its part (mitcad#3137,
+    /// [`ThreadUndercut`]), modelled or cosmetic: a groove cut into the
+    /// geometry; none without (threads saved before).
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub undercut: Option<ThreadUndercut<P>>,
+}
+
+/// A modelled straight thread's fade (mitcad#3136): past the asked ends of
+/// its part, which must lie inside the face, the grooves taper out to the
+/// face over `length` along the axis, from their full depth at the end of
+/// the part (`ThreadFadeOut`); [`DEFAULT_FADE_PITCHES`] pitches of the
+/// size without (it follows the size). The face must go on at least the
+/// fade's length past each such end. `ends` are measured like `location`
+/// (as Chamfer Ends'): the start is the end `location` names, the end the
+/// other one; `end` without. A tapped hole's fade (`HoleThread::fade`)
+/// measures them from the hole's start: its end is the thread's deep end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadFade<P = ParamId> {
+    #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
+    pub length: Option<P>,
+    #[serde(default = "fade_end", skip_serializing_if = "is_fade_end")]
+    pub ends: ThreadChamferEnds,
+}
+
+impl<P> ThreadFade<P> {
+    /// The fade with its length mapped, under `<prefix>length`.
+    pub fn map_params<Q, E>(
+        &self,
+        prefix: &str,
+        f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
+    ) -> Result<ThreadFade<Q>, E> {
+        Ok(ThreadFade {
+            length: self
+                .length
+                .as_ref()
+                .map(|v| f(&format!("{prefix}length"), v))
+                .transpose()?,
+            ends: self.ends,
+        })
+    }
+}
+
+impl ThreadFade {
+    /// The fade's length (mm): given, checked, or [`DEFAULT_FADE_PITCHES`]
+    /// pitches of `pitch`.
+    pub(crate) fn length_of<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        pitch: f64,
+    ) -> Result<f64, String> {
+        let length = match self.length {
+            Some(id) => ctx.param(id)?,
+            None => DEFAULT_FADE_PITCHES * pitch,
+        };
+        check_fade_length(length)?;
+        Ok(length)
+    }
+}
+
+fn fade_end() -> ThreadChamferEnds {
+    ThreadChamferEnds::End
+}
+
+fn is_fade_end(ends: &ThreadChamferEnds) -> bool {
+    *ends == ThreadChamferEnds::End
+}
+
+/// The default length of a fade (mitcad#3136), in pitches: 2.5 pitches,
+/// the length of the examples the request was made with. (It makes no
+/// claim to any standard's run-out.)
+pub const DEFAULT_FADE_PITCHES: f64 = 2.5;
+
+/// The part of a face of `length` a thread part (`thread_part`) covers:
+/// from and to along the axis of the face's cylinder, from its low end;
+/// the whole face without one.
+pub(crate) fn part_span(part: Option<(f64, f64, bool)>, length: f64) -> (f64, f64) {
+    match part {
+        None => (0.0, length),
+        Some((l, offset, true)) => (length - offset - l, length - offset),
+        Some((l, offset, false)) => (offset, offset + l),
+    }
+}
+
+/// Checks that a fade of `fade` asked past an end of a thread's part
+/// (`asked`) has room on the face, `room` long past that end (mitcad#3136):
+/// the end must lie inside the face, and the fade must not run past the
+/// face's end. `wall`: a hole's wall rather than a face.
+pub(crate) fn check_fade_room(asked: bool, room: f64, fade: f64, wall: bool) -> Result<(), String> {
+    const NEAR: f64 = 1e-6;
+    if !asked {
+        return Ok(());
+    }
+    if room <= NEAR {
+        return Err(if wall {
+            "the thread reaches the end of the wall where it is to fade out: a fade needs wall \
+             past the thread"
+        } else {
+            "the thread reaches the end of the face where it is to fade out: a fade needs face \
+             past the thread"
+        }
+        .to_owned());
+    }
+    if fade > room + NEAR {
+        return Err(if wall {
+            "the thread's fade runs past the end of the wall: shorten the fade or the thread"
+        } else {
+            "the thread's fade runs past the end of the face: shorten the fade or the thread"
+        }
+        .to_owned());
+    }
+    Ok(())
+}
+
+/// How a modelled thread's ends are cut (mitcad#1300).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEnds {
+    /// The grooves run out by a pitch through an end of the face beyond
+    /// which material lies only on the material's side of the crest (a
+    /// cone or countersink that opens away from the thread), and along the
+    /// chamfer's cone at a partial thread's chamfered end inside its face.
+    RunOut,
+    /// As threads were cut before: the grooves stop flat at every end that
+    /// is not free, and no run-out along a chamfer at an end inside the
+    /// face. Threads of designs saved before, and imports whose source
+    /// program leaves those ends so.
+    Flat,
+}
+
+impl<P> ThreadDef<P> {
+    pub const TYPE: &'static str = "thread";
+    pub const BASE_NAME: &'static str = "Thread";
+
+    // Written by hand: the diameters map under nested slots (`diameters.major`).
+    pub fn map_params<Q, E>(
+        &self,
+        f: &mut dyn FnMut(&str, &P) -> Result<Q, E>,
+    ) -> Result<ThreadDef<Q>, E> {
+        Ok(ThreadDef {
+            faces: self.faces.clone(),
+            thread: self.thread.clone(),
+            modeled: self.modeled,
+            length: self.length.as_ref().map(|v| f("length", v)).transpose()?,
+            offset: self.offset.as_ref().map(|v| f("offset", v)).transpose()?,
+            location: self.location,
+            diameters: match &self.diameters {
+                Some(d) => Some(ThreadDiameters {
+                    major: f("diameters.major", &d.major)?,
+                    minor: f("diameters.minor", &d.minor)?,
+                    pitch: f("diameters.pitch", &d.pitch)?,
+                }),
+                None => None,
+            },
+            angle: self.angle.as_ref().map(|v| f("angle", v)).transpose()?,
+            radial_clearance: self
+                .radial_clearance
+                .as_ref()
+                .map(|v| f("radial_clearance", v))
+                .transpose()?,
+            flank_clearance: self
+                .flank_clearance
+                .as_ref()
+                .map(|v| f("flank_clearance", v))
+                .transpose()?,
+            chamfer: self.chamfer,
+            chamfer_angle: self
+                .chamfer_angle
+                .as_ref()
+                .map(|v| f("chamfer_angle", v))
+                .transpose()?,
+            chamfer_diameter: self
+                .chamfer_diameter
+                .as_ref()
+                .map(|v| f("chamfer_diameter", v))
+                .transpose()?,
+            taper: self.taper,
+            custom: self
+                .custom
+                .as_ref()
+                .map(|c| c.map_params("custom.", &mut *f))
+                .transpose()?,
+            starts: self.starts.as_ref().map(|v| f("starts", v)).transpose()?,
+            ends: self.ends,
+            fade: self
+                .fade
+                .as_ref()
+                .map(|fade| fade.map_params("fade.", &mut *f))
+                .transpose()?,
+            undercut: self
+                .undercut
+                .as_ref()
+                .map(|undercut| undercut.map_params("undercut.", &mut *f))
+                .transpose()?,
+        })
+    }
+
+    /// Whether a modelled thread's ends are cut flat, as before
+    /// mitcad#1300 ([`ThreadEnds::Flat`]).
+    pub fn flat_ends(&self) -> bool {
+        self.ends == Some(ThreadEnds::Flat)
+    }
+
+    /// Gives a modelled thread without `ends` `ends`: `run_out` for a
+    /// command (a thread made or edited from now on), `flat` for a design
+    /// file written before mitcad#1300, whose threads were cut so.
+    pub(crate) fn settle_ends(&mut self, ends: ThreadEnds) {
+        if self.modeled && self.ends.is_none() {
+            self.ends = Some(ends);
+        }
+    }
+
+    /// Whether it is a taper pipe thread that tapers (mitcad#733).
+    pub fn tapers(&self) -> bool {
+        self.taper && self.thread.standard.is_tapered()
+    }
+}
+
+/// A body's threaded faces with the ends (low, high) to chamfer of each,
+/// those whose chamfers are run-outs inside the face (mitcad#1300) and
+/// those that fade out (mitcad#3136), and the angle each is turned by.
+type ThreadedBody<S> = (BodyUid, S, Vec<FaceName>, Vec<FaceEnds>, Vec<f64>);
+
+/// A face's ends (low, high) to chamfer, those to run out along the
+/// chamfer's cone inside the face (mitcad#1300), and those that fade out
+/// along a fade's cone (mitcad#3136).
+type FaceEnds = ((bool, bool), (bool, bool), (bool, bool));
+
+/// A threaded face with its body, the body's shape before the thread and
+/// the face's cylinder (the fit checks, mitcad#1262).
+type PlacedFace<S> = (BodyUid, S, FaceName, Cylinder);
+
+/// Whether an axis points "up" as a modelled thread's helix takes it
+/// (`geometry/include/mitcad/geometry/thread.hpp`): +Z, across Z +Y, else
+/// +X.
+pub fn thread_upwards(d: [f64; 3]) -> bool {
+    const ACROSS: f64 = 1e-9;
+    if d[2].abs() > ACROSS {
+        d[2] > 0.0
+    } else if d[1].abs() > ACROSS {
+        d[1] > 0.0
+    } else {
+        d[0] > 0.0
+    }
+}
+
+/// The reference direction of a modelled thread's helix about a unit axis
+/// pointing up, and the direction across both (`thread.hpp`): the world X
+/// axis projected onto the plane across the axis (the Y axis for axes
+/// within about 25 degrees of X), and the axis crossed with it.
+pub fn thread_reference(along: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+    let x = if along[0].abs() > 0.9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let along_x = mitcad_vec3::dot(x, along);
+    let reference = mitcad_vec3::unit(std::array::from_fn(|i| x[i] - along_x * along[i]))?;
+    Some((reference, mitcad_vec3::cross(along, reference)))
+}
+
+/// A modelled thread's frame on a face's cylinder (`thread.hpp`): the point
+/// of the axis at the face's low end along the axis pointing up, that axis,
+/// and the helix's reference direction and the direction across.
+fn thread_frame(c: &Cylinder) -> Option<[[f64; 3]; 4]> {
+    let mut along = mitcad_vec3::unit(c.axis.direction)?;
+    let mut origin = c.axis.origin;
+    if !thread_upwards(along) {
+        origin = std::array::from_fn(|i| origin[i] + c.length * along[i]);
+        along = along.map(|v| -v);
+    }
+    let (reference, across) = thread_reference(along)?;
+    Some([origin, along, reference, across])
+}
+
+/// The angle of a copy of a modelled thread on the face `copy` (mitcad#733):
+/// the copy is the original thread (`angle`, `pitch`, right-handed or not)
+/// moved by `transform` (a rigid motion or a mirror, which turns it the
+/// other way) as a whole, its helix where the moved helix is, not the
+/// original's angle measured about the copy's own axis. The original
+/// face's cylinder is the copy's moved back. `angle` where the transform
+/// is not orthogonal (a scale). The helix rises a `lead` a turn (`pitch`
+/// for a single-start thread; mitcad#893).
+pub(crate) fn copied_angle(
+    angle: f64,
+    copy: &Cylinder,
+    transform: &Transform,
+    (pitch, lead): (f64, f64),
+    right_handed: bool,
+) -> f64 {
+    use std::f64::consts::TAU;
+    if !transform.is_orthogonal() || pitch <= 0.0 || lead <= 0.0 {
+        return angle;
+    }
+    let back = crate::assembly::inverse(transform);
+    let original = Cylinder {
+        axis: Axis {
+            origin: back.apply_point(copy.axis.origin),
+            direction: back.apply_vector(copy.axis.direction),
+        },
+        ..*copy
+    };
+    let (Some([o, u, r, a]), Some([o2, u2, r2, a2])) =
+        (thread_frame(&original), thread_frame(copy))
+    else {
+        return angle;
+    };
+    // The middle of the groove at `angle` from the low end (an internal
+    // thread's three quarters of a pitch, an external one's a quarter; any
+    // point of the helix will do, the radius too).
+    let base = if copy.internal { 0.75 } else { 0.25 } * pitch;
+    let on_helix: [f64; 3] =
+        std::array::from_fn(|i| o[i] + base * u[i] + angle.cos() * r[i] + angle.sin() * a[i]);
+    let moved = transform.apply_point(on_helix);
+    let v: [f64; 3] = std::array::from_fn(|i| moved[i] - o2[i]);
+    let along = mitcad_vec3::dot(v, u2);
+    let at = mitcad_vec3::dot(v, a2).atan2(mitcad_vec3::dot(v, r2));
+    // The copy's helix rises by a lead a turn (falls for a left-hand one):
+    // its angle at the low end is where it is `along - base` below.
+    let right = right_handed != (transform.determinant() < 0.0);
+    let sign = if right { 1.0 } else { -1.0 };
+    let turned = at - TAU * (along - base) / (lead * sign);
+    // (In (-pi, pi].)
+    let turned = turned - TAU * (turned / TAU).round();
+    turned + 0.0
+}
+
+/// A chamfer angle's check: between 0 and 90 degrees to the axis.
+fn check_chamfer_angle(angle: f64) -> Result<(), String> {
+    if angle > 0.0 && angle < std::f64::consts::FRAC_PI_2 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the thread's chamfer angle must be between 0 and 90 degrees to the axis, got {}°",
+            angle.to_degrees()
+        ))
+    }
+}
+
+/// Whether a thread of `standard` can be modelled: a taper pipe thread
+/// (NPT, ISO 7-1) only tapered (`taper`, mitcad#733, mitcad#3606), as the
+/// threads saved before knew it ([`ThreadStandard::check_modeled`]).
+pub(crate) fn check_modeled(standard: ThreadStandard, taper: bool) -> Result<(), String> {
+    standard.check_modeled(taper)
+}
+
+/// The narrowest crest a flank clearance may leave, in pitches.
+const MIN_CREST: f64 = 0.02;
+
+/// A clearance's value: a finite length of 0 or more (`what`: "radial
+/// clearance"); 0 without.
+pub(crate) fn clearance_value(what: &str, value: Option<f64>) -> Result<f64, String> {
+    match value {
+        None => Ok(0.0),
+        Some(v) if v.is_finite() && v >= 0.0 => Ok(v),
+        Some(v) => Err(format!(
+            "the thread's {what} must be a finite length of 0 or more, got {v}"
+        )),
+    }
+}
+
+/// A modelled thread's extra clearance (radial, flank), read and checked
+/// for its own values.
+pub(crate) fn thread_clearance<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    radial: Option<ParamId>,
+    flank: Option<ParamId>,
+) -> Result<(f64, f64), String> {
+    let radial = radial.map(|id| ctx.param(id)).transpose()?;
+    let flank = flank.map(|id| ctx.param(id)).transpose()?;
+    Ok((
+        clearance_value("radial clearance", radial)?,
+        clearance_value("flank clearance", flank)?,
+    ))
+}
+
+/// The crest's width along the axis with a flank clearance: half a pitch at
+/// the pitch diameter, narrowing along the flanks at `flank_angle` to the
+/// radius (30 degrees for the 60-degree profile, 15 for the trapezoidal
+/// one) to the crest (the minor diameter of an internal thread, the major
+/// one of an external one), each flank moved `flank / cos(flank_angle)`
+/// into the tooth.
+fn crest_width(
+    pitch: f64,
+    (major, minor, pitch_diameter): (f64, f64, f64),
+    internal: bool,
+    flank: f64,
+    flank_angle: f64,
+) -> f64 {
+    let depth = if internal {
+        pitch_diameter - minor
+    } else {
+        major - pitch_diameter
+    };
+    pitch / 2.0 - depth * flank_angle.tan() - 2.0 * flank / flank_angle.cos()
+}
+
+/// The largest flank clearance that leaves the crest its minimum width
+/// (`MIN_CREST` pitches) on a thread of the profile; 0 when none does.
+pub(crate) fn largest_flank_clearance(
+    pitch: f64,
+    diameters: (f64, f64, f64),
+    internal: bool,
+    flank_angle: f64,
+) -> f64 {
+    let crest = crest_width(pitch, diameters, internal, 0.0, flank_angle);
+    ((crest - MIN_CREST * pitch) * flank_angle.cos() / 2.0).max(0.0)
+}
+
+/// Whether a modelled thread's flank clearance is the printed-fit
+/// parameter `thread_flank_clearance` itself (`print_fits.rs`; the Thread
+/// and Hole panels' default, mitcad#691), not a number or another
+/// expression.
+pub(crate) fn flank_from_fit<K: Kernel>(ctx: &EvalContext<'_, K>, flank: Option<ParamId>) -> bool {
+    flank.is_some_and(|id| ctx.param_name(id) == crate::print_fits::THREAD_FLANK_CLEARANCE)
+}
+
+/// The clearance (radial, flank) a modelled thread uses (mitcad#691). The
+/// printed-fit parameter is a printer's fit shared by threads of every
+/// size: on a pitch too fine for it, the flank clearance it gives is
+/// capped at the largest that leaves the crest its minimum width (a
+/// micrometre below, so that the checks here and in the geometry pass),
+/// and the thread is made. A flank clearance given otherwise is used as it
+/// is; [`check_clearance`] refuses it when it leaves no tooth, naming the
+/// largest that fits.
+pub(crate) fn fitted_clearance(
+    pitch: f64,
+    diameters: (f64, f64, f64),
+    internal: bool,
+    (radial, flank): (f64, f64),
+    from_fit: bool,
+    flank_angle: f64,
+) -> (f64, f64) {
+    if !from_fit || crest_width(pitch, diameters, internal, flank, flank_angle) >= MIN_CREST * pitch
+    {
+        return (radial, flank);
+    }
+    let largest = largest_flank_clearance(pitch, diameters, internal, flank_angle);
+    (radial, (largest - 1e-6).max(0.0))
+}
+
+/// Whether extra clearance leaves a thread of the profile (`pitch` and the
+/// `major`, `minor` and pitch diameters, flanks at `flank_angle` to the
+/// radius) on an internal or external face: the flank clearance moves each
+/// flank `flank / cos(flank_angle)` into the tooth along the axis, the
+/// crest keeping its radius, and must leave the crest at least P/50 wide;
+/// the radial clearance moves the whole profile away from the material and
+/// must leave an external thread a core. The geometry checks the same
+/// (`geometry/src/thread.cpp`).
+pub(crate) fn check_clearance(
+    pitch: f64,
+    diameters: (f64, f64, f64),
+    internal: bool,
+    (radial, flank): (f64, f64),
+    flank_angle: f64,
+) -> Result<(), String> {
+    let (_, minor, _) = diameters;
+    if flank > 0.0 {
+        let crest = crest_width(pitch, diameters, internal, flank, flank_angle);
+        let needed = MIN_CREST * pitch;
+        if crest < needed {
+            // The most that fits, rounded down so that it fits as written.
+            let largest = (largest_flank_clearance(pitch, diameters, internal, flank_angle) * 1e4)
+                .floor()
+                / 1e4;
+            return Err(format!(
+                "the flank clearance of {flank} mm leaves no usable tooth: the crest would be \
+                 {crest:.4} mm wide, at least {needed:.4} mm is needed; this thread takes a \
+                 flank clearance of at most {largest:.4} mm"
+            ));
+        }
+    }
+    if !internal && minor - 2.0 * radial <= 0.0 {
+        return Err(format!(
+            "the radial clearance of {radial} mm leaves the external thread no core \
+             (minor diameter {minor} mm)"
+        ));
+    }
+    Ok(())
+}
+
+/// The part of a cylinder a thread covers, for the kernel: (length,
+/// offset, from the high end), None for the whole face.
+pub(crate) fn thread_part<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    length: Option<ParamId>,
+    offset: Option<ParamId>,
+    high_end: bool,
+) -> Result<Option<(f64, f64, bool)>, String> {
+    let Some(length) = length else {
+        return Ok(None);
+    };
+    let length = ctx.positive(length)?;
+    let offset = match offset {
+        Some(id) => {
+            let value = ctx.param(id)?;
+            if value < 0.0 {
+                return Err(format!(
+                    "{} must not be negative, got {value}",
+                    ctx.param_name(id)
+                ));
+            }
+            value
+        }
+        None => 0.0,
+    };
+    Ok(Some((length, offset, high_end)))
+}
+
+impl FeatureInfo for ThreadDef {
+    fn references(&self) -> References {
+        let mut references = References::default();
+        for face in &self.faces {
+            face.add_references(&mut references);
+        }
+        references
+    }
+
+    fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        if self.faces.is_empty() {
+            return Err("no faces selected".to_owned());
+        }
+        for (i, face) in self.faces.iter().enumerate() {
+            if self.faces[..i].contains(face) {
+                return Err(crate::notice::placed(
+                    "a face is listed more than once",
+                    crate::notice::NoticePlace::face(face.face.to_string()),
+                    format!("face {} is listed more than once", face.face),
+                ));
+            }
+            face.check(ctx)?;
+        }
+        if self.offset.is_some() && self.length.is_none() {
+            return Err("a thread over the whole face has no offset".to_owned());
+        }
+        if self.taper && !self.thread.standard.is_tapered() {
+            return Err(
+                "only a taper pipe thread (NPT, ISO 7-1) is tapered: leave out `taper`".to_owned(),
+            );
+        }
+        if self.modeled {
+            check_modeled(self.thread.standard, self.taper)?;
+        } else if self.angle.is_some() || (self.diameters.is_some() && !self.taper) {
+            return Err("only a modeled thread has diameters and an angle".to_owned());
+        } else if self.radial_clearance.is_some() || self.flank_clearance.is_some() {
+            return Err("only a modeled thread has extra clearance".to_owned());
+        }
+        if self.chamfer.is_none()
+            && (self.chamfer_angle.is_some() || self.chamfer_diameter.is_some())
+        {
+            return Err("a thread without a chamfer has no chamfer angle or diameter".to_owned());
+        }
+        // A fade (mitcad#3136): a modelled straight thread's, past ends of
+        // its part inside the face.
+        if self.fade.is_some() {
+            if !self.modeled {
+                return Err("only a modeled thread fades out at its end".to_owned());
+            }
+            if self.tapers() {
+                return Err("a tapered taper pipe thread does not fade out".to_owned());
+            }
+            if self.length.is_none() {
+                return Err(
+                    "a thread over the whole face has no room to fade out: give it a length"
+                        .to_owned(),
+                );
+            }
+        }
+        // An undercut (mitcad#3137): a straight metric thread's, not at an
+        // end that fades.
+        if let Some(asked) = &self.undercut {
+            undercut::check_undercut_thread(self.thread.standard, self.tapers())?;
+            if let Some(fade) = &self.fade
+                && undercut::ends_meet(fade.ends, asked.ends)
+            {
+                return Err("an end of a thread has a fade or an undercut, not both".to_owned());
+            }
+        }
+        check_custom(&self.thread, self.custom.is_some())?;
+        if self.custom.is_some() {
+            return Ok(());
+        }
+        self.thread.check(None).map(|_| ())
+    }
+
+    fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
+        if let Some(length) = self.length
+            && (value(length).is_nan() || value(length) <= 0.0)
+        {
+            return Err(format!(
+                "the thread length must be greater than zero, got {}",
+                value(length)
+            ));
+        }
+        if let Some(offset) = self.offset
+            && value(offset) < 0.0
+        {
+            return Err(format!(
+                "the thread offset must not be negative, got {}",
+                value(offset)
+            ));
+        }
+        if let Some(d) = &self.diameters {
+            let (major, minor, pitch) = (value(d.major), value(d.minor), value(d.pitch));
+            if !(minor > 0.0 && minor < pitch && pitch < major) {
+                return Err(format!(
+                    "the thread's diameters must grow from the minor ({minor}) to the pitch \
+                     ({pitch}) to the major one ({major})"
+                ));
+            }
+        }
+        clearance_value("radial clearance", self.radial_clearance.map(value))?;
+        clearance_value("flank clearance", self.flank_clearance.map(value))?;
+        if let Some(custom) = &self.custom {
+            ThreadData::custom(value(custom.major), value(custom.pitch))?;
+        }
+        if let Some(starts) = self.starts {
+            let starts = starts_value(value(starts))?;
+            if let Ok(data) = self.thread.data() {
+                check_starts(starts, &data)?;
+            }
+        }
+        if let Some(angle) = self.chamfer_angle {
+            check_chamfer_angle(value(angle))?;
+        }
+        if let Some(diameter) = self.chamfer_diameter
+            && (value(diameter).is_nan() || value(diameter) <= 0.0)
+        {
+            return Err(format!(
+                "the thread's chamfer diameter must be greater than zero, got {}",
+                value(diameter)
+            ));
+        }
+        if let Some(length) = self.fade.as_ref().and_then(|fade| fade.length) {
+            check_fade_length(value(length))?;
+        }
+        if let Some(asked) = &self.undercut {
+            check_undercut_values(asked, value)?;
+        }
+        Ok(())
+    }
+}
+
+/// Checks an undercut's given values (mitcad#3137), each against what the
+/// table's would pass (a width of 1 where none is given).
+pub(crate) fn check_undercut_values(
+    given: &ThreadUndercut,
+    value: &dyn Fn(ParamId) -> f64,
+) -> Result<(), String> {
+    undercut::check_undercut_size(&undercut::UndercutSize {
+        width: given.width.map_or(1.0, value),
+        diameter: given.diameter.map_or(1.0, value),
+        radius: given.radius.map_or(0.0, value),
+        angle: given.angle.map_or(undercut::DEFAULT_UNDERCUT_ANGLE, value),
+    })
+}
+
+/// A fade's length (mitcad#3136): a finite length greater than zero.
+pub(crate) fn check_fade_length(length: f64) -> Result<(), String> {
+    if length.is_finite() && length > 0.0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the thread's fade length must be greater than zero, got {length}"
+        ))
+    }
+}
+
+impl<K: Kernel> Evaluate<K> for ThreadDef {
+    fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
+        let faces = self.faces.clone();
+        let (threaded, fits) = self.threaded(ctx, ctx.uid, &mut |ctx| {
+            let mut targets = Vec::new();
+            for face in &faces {
+                let shape = ctx.surface_body(face.body)?;
+                // A face a sketch change renamed is found again (mitcad#272).
+                let found = ctx.face_or(&shape, &face.face, || {
+                    super::geom_ref::placed_at(
+                        crate::notice::NoticePlace::face(face.face.to_string()),
+                        face.body,
+                        "the body has no such face",
+                        format!("body {} has no face {}", face.body, face.face),
+                    )
+                })?;
+                targets.push((face.body, shape, found, None));
+            }
+            Ok(targets)
+        })?;
+        Ok(FeatureOutput {
+            changes: threaded
+                .into_iter()
+                .map(|(uid, shape)| BodyChange::Set(uid, shape))
+                .collect(),
+            // The faces that do not fit, for Auto Fix (mitcad#1632).
+            thread_fits: fits,
+            ..FeatureOutput::default()
+        })
+    }
+}
+
+/// The faces a thread goes on: each with its body, the body's shape, and
+/// for a pattern's copy the transform that took the original there
+/// (mitcad#733).
+type ThreadTargets<S> = Vec<(BodyUid, S, FaceName, Option<Transform>)>;
+
+/// What [`ThreadDef::threaded`] gives: each body's new shape, and the
+/// faces that do not fit the thread (mitcad#1632).
+type Threaded<S> = (Vec<(BodyUid, S)>, Vec<ThreadFitMiss>);
+
+/// What builds a thread in place of the kernel's
+/// [`Kernel::modeled_thread`] (mitcad#3733): given the kernel, the body
+/// and the thread's input.
+pub(crate) type ApplyThread<'a, K> = &'a mut dyn FnMut(
+    &K,
+    &<K as Kernel>::Shape,
+    &ThreadSpec<'_>,
+) -> Result<<K as Kernel>::Shape, String>;
+
+/// What gives a thread its faces, read once the thread's own values are
+/// checked ([`ThreadDef::threaded`]).
+type TargetsOf<'a, K> =
+    &'a mut dyn for<'c, 'e> FnMut(
+        &'c mut EvalContext<'e, K>,
+    ) -> Result<ThreadTargets<<K as Kernel>::Shape>, String>;
+
+impl ThreadDef {
+    /// The thread on `faces` of `shape` (a pattern's copy of the faces,
+    /// mitcad#719, each with the transform that took the original there:
+    /// a modelled copy is turned as the original moved there, mitcad#733),
+    /// its new faces named after `feature`: the shape threaded, as it was
+    /// for a cosmetic thread without chamfers.
+    pub(crate) fn thread_on<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        body: BodyUid,
+        shape: &K::Shape,
+        faces: &[(FaceName, Option<Transform>)],
+    ) -> Result<K::Shape, String> {
+        let targets: ThreadTargets<K::Shape> = faces
+            .iter()
+            .map(|(f, t)| (body, shape.clone(), f.clone(), *t))
+            .collect();
+        let (mut threaded, _) = self.threaded(ctx, feature, &mut |_| Ok(targets.clone()))?;
+        Ok(threaded
+            .pop()
+            .map_or_else(|| shape.clone(), |(_, shape)| shape))
+    }
+
+    /// As [`ThreadDef::thread_on`] without patterns' copies, the kernel's
+    /// thread replaced by `apply` (given the kernel, `shape` and the
+    /// thread's input for it): the Shell of a body whose wall follows its
+    /// thread (mitcad#3733) builds the thread's input as the thread does.
+    pub(crate) fn thread_on_by<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        body: BodyUid,
+        shape: &K::Shape,
+        faces: &[FaceName],
+        apply: ApplyThread<'_, K>,
+    ) -> Result<K::Shape, String> {
+        let targets: ThreadTargets<K::Shape> = faces
+            .iter()
+            .map(|f| (body, shape.clone(), f.clone(), None))
+            .collect();
+        let (mut threaded, _) =
+            self.threaded_by(ctx, feature, &mut |_| Ok(targets.clone()), Some(apply))?;
+        Ok(threaded
+            .pop()
+            .map_or_else(|| shape.clone(), |(_, shape)| shape))
+    }
+
+    /// How deep the modelled thread cuts into the material behind a face of
+    /// `cylinder` (mitcad#3703): from the face to the profile's root (moved
+    /// by the radial clearance), or to the end chamfer's or the undercut's
+    /// bottom diameter where that lies deeper. The Shell of a body whose last changes are
+    /// modelled threads hollows the body before them and threads it again
+    /// only where its wall is thicker than this.
+    pub(crate) fn modelled_depth<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        cylinder: &Cylinder,
+    ) -> Result<f64, String> {
+        let size = size_of(ctx, &self.thread, self.custom.as_ref(), None)?;
+        let (major, minor) = match &self.diameters {
+            Some(d) => (ctx.positive(d.major)?, ctx.positive(d.minor)?),
+            None => {
+                let (major, minor, _) = size.profile(cylinder.internal);
+                (major, minor)
+            }
+        };
+        let (radial, _) = thread_clearance(ctx, self.radial_clearance, self.flank_clearance)?;
+        // The root's diameter.
+        let root = if cylinder.internal {
+            major + 2.0 * radial
+        } else {
+            minor - 2.0 * radial
+        };
+        let mut depth = (root / 2.0 - cylinder.radius).abs();
+        if self.chamfer.is_some() {
+            let chamfer = match self.chamfer_diameter {
+                Some(id) => ctx.positive(id)?,
+                None => default_chamfer_diameter(&size, cylinder.internal, Some(root)),
+            };
+            depth = depth.max((chamfer / 2.0 - cylinder.radius).abs());
+        }
+        // An undercut's groove (mitcad#3787) to its bottom's diameter.
+        if let Some(undercut) = &self.undercut {
+            let groove = undercut.size_of(ctx, &size, cylinder.internal)?;
+            depth = depth.max((groove.diameter / 2.0 - cylinder.radius).abs());
+        }
+        Ok(depth)
+    }
+
+    /// The thread on the faces `targets` gives (read after the thread's own
+    /// values are checked), its new faces named after `feature`: each
+    /// body's new shape, and the faces whose diameter does not fit the
+    /// thread with what sets it (mitcad#1632).
+    fn threaded<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        targets: TargetsOf<'_, K>,
+    ) -> Result<Threaded<K::Shape>, String> {
+        self.threaded_by(ctx, feature, targets, None)
+    }
+
+    /// [`ThreadDef::threaded`], each body's thread built by `apply` where
+    /// given, else by the kernel's [`Kernel::modeled_thread`] (mitcad#3733).
+    fn threaded_by<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        targets: TargetsOf<'_, K>,
+        mut apply: Option<ApplyThread<'_, K>>,
+    ) -> Result<Threaded<K::Shape>, String> {
+        let part = thread_part(
+            ctx,
+            self.length,
+            self.offset,
+            self.location == ThreadEnd::HighEnd,
+        )?;
+        // The size: the table's, or a custom thread's (mitcad#893), and its
+        // number of starts.
+        let size = size_of(ctx, &self.thread, self.custom.as_ref(), None)?;
+        let starts = thread_starts(ctx, self.starts, &size)?;
+        let lead = size.pitch * f64::from(starts);
+        // The profile's diameters: given, or the size's (`ThreadData::profile`).
+        let diameters = match &self.diameters {
+            Some(d) => {
+                let (major, minor, pitch) = (
+                    ctx.positive(d.major)?,
+                    ctx.positive(d.minor)?,
+                    ctx.positive(d.pitch)?,
+                );
+                if !(minor < pitch && pitch < major) {
+                    return Err(format!(
+                        "the thread's diameters must grow from the minor ({minor}) to the pitch \
+                         ({pitch}) to the major one ({major})"
+                    ));
+                }
+                Some((major, minor, pitch))
+            }
+            None => None,
+        };
+        let angle = match self.angle {
+            Some(id) => ctx.param(id)?,
+            None => 0.0,
+        };
+        let clearance = thread_clearance(ctx, self.radial_clearance, self.flank_clearance)?;
+        let (radial, _) = clearance;
+        // A tapered taper pipe thread has no end chamfers: its ends are
+        // left as they are (mitcad#733).
+        let ends_asked = if self.tapers() && self.chamfer.is_some() {
+            ctx.warn("a tapered taper pipe thread has no end chamfers: Chamfer Ends is left out");
+            None
+        } else {
+            self.chamfer
+        };
+        // The chamfer's angle (checked before the faces).
+        let chamfer_angle = match (ends_asked, self.chamfer_angle) {
+            (Some(_), Some(id)) => {
+                let angle = ctx.param(id)?;
+                check_chamfer_angle(angle)?;
+                Some(angle)
+            }
+            (Some(_), None) => Some(DEFAULT_CHAMFER_ANGLE),
+            (None, _) => None,
+        };
+        let chamfer_diameter = self
+            .chamfer_diameter
+            .filter(|_| ends_asked.is_some())
+            .map(|id| ctx.positive(id))
+            .transpose()?;
+        // A modelled straight thread's fade (mitcad#3136): its length
+        // (checked before the faces) and ends.
+        let fade = match &self.fade {
+            Some(fade) if self.modeled && !self.tapers() => {
+                Some((fade.length_of(ctx, size.pitch)?, fade.ends))
+            }
+            _ => None,
+        };
+        // The ends (low, high) of an undercut (mitcad#3137); its size is
+        // read once the faces tell an internal from an external thread.
+        let undercut_ends = self
+            .undercut
+            .as_ref()
+            .filter(|_| !self.tapers())
+            .map(|undercut| undercut.ends.low_high(self.location));
+        let cut = undercut_ends.unwrap_or((false, false));
+        // The faces by body, each a cylinder, all on one side of their
+        // material, with the ends to chamfer (low, high) of each.
+        let mut bodies: Vec<ThreadedBody<K::Shape>> = Vec::new();
+        // The thinnest external and the widest internal face, for the
+        // chamfer's check.
+        let mut extreme_diameter: Option<f64> = None;
+        let mut internal = None;
+        // Each face with its body's shape and cylinder, for the checks of
+        // the size against the face and the material behind it
+        // (mitcad#1262).
+        let mut placed: Vec<PlacedFace<K::Shape>> = Vec::new();
+        for (body, shape, found, moved) in targets(ctx)? {
+            let cylinder = ctx
+                .kernel
+                .face_cylinder(&shape, &found)
+                .map_err(|e| e.to_string())?;
+            // A pattern's copy of a modelled thread: turned as the original
+            // moved there (mitcad#733).
+            let turned = match moved {
+                Some(t) if self.modeled => copied_angle(
+                    angle,
+                    &cylinder,
+                    &t,
+                    (size.pitch, lead),
+                    // (A mirror's copy is the other way round already.)
+                    self.thread.right_handed != (t.determinant() < 0.0),
+                ),
+                _ => angle,
+            };
+            if internal.is_some_and(|i| i != cylinder.internal) {
+                return Err("the faces of a thread must all be internal or all external".to_owned());
+            }
+            internal = Some(cylinder.internal);
+            // The class and an ISO 7-1 thread's side, checked for the face.
+            if self.custom.is_none() {
+                self.thread.check(internal)?;
+            }
+            let data = &size;
+            // The size must fit the cylinder: an external thread's root lies
+            // inside it, an internal thread's root outside the bore (each
+            // moved by the radial clearance).
+            let diameter = 2.0 * cylinder.radius;
+            // (A taper pipe thread's where it starts, mitcad#733.)
+            let (major, minor, _) = diameters.unwrap_or_else(|| {
+                (if self.tapers() {
+                    data.taper_start(cylinder.internal)
+                } else {
+                    None
+                })
+                .unwrap_or_else(|| data.profile(cylinder.internal))
+            });
+            let fits = if cylinder.internal {
+                diameter < major + 2.0 * radial
+            } else {
+                diameter > minor - 2.0 * radial
+            };
+            if self.modeled && !fits {
+                return Err(modeled_misfit(
+                    &thread_name(data),
+                    cylinder.internal,
+                    diameter,
+                    (major, minor),
+                    ctx.env.params.context().default_length_unit,
+                ));
+            }
+            // The ends asked for that the thread reaches; the kernel
+            // chamfers those with nothing beyond them. A modelled straight
+            // thread runs out along the chamfer's cone at those it does not
+            // reach, inside the face (mitcad#1300), unless its ends are cut
+            // as before.
+            let ends = match ends_asked {
+                Some(chamfer) => {
+                    let (low, high) = chamfer.low_high(self.location);
+                    let (reaches_low, reaches_high) = part_reaches(part, cylinder.length);
+                    let runs = self.modeled && !self.tapers() && !self.flat_ends();
+                    (
+                        (low && reaches_low, high && reaches_high),
+                        (runs && low && !reaches_low, runs && high && !reaches_high),
+                    )
+                }
+                None => ((false, false), (false, false)),
+            };
+            // The ends that fade out (mitcad#3136), each inside the face with
+            // room for the fade past it; a fade takes the place of a
+            // chamfer's run-out there.
+            let fades = match fade {
+                Some((length, fade_ends)) => {
+                    let (low, high) = fade_ends.low_high(self.location);
+                    let (from, to) = part_span(part, cylinder.length);
+                    check_fade_room(low, from, length, false)?;
+                    check_fade_room(high, cylinder.length - to, length, false)?;
+                    (low, high)
+                }
+                None => (false, false),
+            };
+            // (An undercut takes the place of a run-out too, mitcad#3137.)
+            let ends = (
+                ends.0,
+                (
+                    ends.1.0 && !fades.0 && !cut.0,
+                    ends.1.1 && !fades.1 && !cut.1,
+                ),
+                fades,
+            );
+            // The material at the face: the face, or the crest of a modelled
+            // thread where that lies further into the material.
+            let material = if !self.modeled {
+                diameter
+            } else if cylinder.internal {
+                diameter.min(minor + 2.0 * radial)
+            } else {
+                diameter.max(major - 2.0 * radial)
+            };
+            extreme_diameter = Some(match extreme_diameter {
+                None => material,
+                Some(d) if cylinder.internal => d.max(material),
+                Some(d) => d.min(material),
+            });
+            placed.push((body, shape.clone(), found.clone(), cylinder));
+            match bodies.iter_mut().find(|(uid, _, _, _, _)| *uid == body) {
+                Some((_, _, faces, all_ends, angles)) => {
+                    faces.push(found);
+                    all_ends.push(ends);
+                    angles.push(turned);
+                }
+                None => bodies.push((body, shape, vec![found], vec![ends], vec![turned])),
+            }
+        }
+        let mut output = Vec::new();
+        let data = &size;
+        let is_internal = internal.unwrap_or(false);
+        let (major, minor, pitch_diameter) = diameters.unwrap_or_else(|| {
+            (if self.tapers() {
+                data.taper_start(is_internal)
+            } else {
+                None
+            })
+            .unwrap_or_else(|| data.profile(is_internal))
+        });
+        let flank_angle = data.flank_angle();
+        // The undercut's size (mitcad#3137): given, or the table's row for
+        // the pitch on an internal or an external thread; it must fit each
+        // face.
+        let undercut = match (&self.undercut, undercut_ends) {
+            (Some(asked), Some(ends)) => {
+                let size = asked.size_of(ctx, data, is_internal)?;
+                for (_, _, _, cylinder) in &placed {
+                    undercut::check_undercut_room(
+                        ends,
+                        part_span(part, cylinder.length),
+                        cylinder.length,
+                        size.width,
+                        false,
+                    )?;
+                }
+                Some((size, ends))
+            }
+            _ => None,
+        };
+        // A tapered taper pipe thread (mitcad#733): even a cosmetic one
+        // tapers the faces. Without `taper` (saved before) it is straight.
+        let taper = data.taper.filter(|_| self.tapers()).map(|t| ThreadTaper {
+            per_length: t.per_length,
+            high_end: self.location.is_high(),
+        });
+        // The printed-fit flank clearance capped where the pitch is too
+        // fine for it (mitcad#691); checked below with the other values.
+        let clearance = if self.modeled {
+            fitted_clearance(
+                data.pitch,
+                (major, minor, pitch_diameter),
+                is_internal,
+                clearance,
+                flank_from_fit(ctx, self.flank_clearance),
+                flank_angle,
+            )
+        } else {
+            clearance
+        };
+        let (radial_clearance, flank_clearance) = clearance;
+        // The end chamfers, when an end is to be chamfered or to run out
+        // along a chamfer's cone (mitcad#1300).
+        let chamfered = bodies
+            .iter()
+            .any(|(_, _, _, ends, _)| ends.iter().any(|&((l, h), _, _)| l || h));
+        let runs_out = bodies
+            .iter()
+            .any(|(_, _, _, ends, _)| ends.iter().any(|&(_, (l, h), _)| l || h));
+        let chamfer = match chamfer_angle {
+            Some(angle) if chamfered || runs_out => {
+                // The profile's root diameter, moved by the radial clearance.
+                let root = self.modeled.then_some(if is_internal {
+                    major + 2.0 * radial_clearance
+                } else {
+                    minor - 2.0 * radial_clearance
+                });
+                let diameter = chamfer_diameter
+                    .unwrap_or_else(|| default_chamfer_diameter(data, is_internal, root));
+                // (A run-out's cone does not take the diameter.)
+                if let Some(material) = extreme_diameter.filter(|_| chamfered) {
+                    if !is_internal && diameter >= material {
+                        return Err(format!(
+                            "the thread's chamfer diameter {diameter} must be smaller than the \
+                             thread's diameter {material}"
+                        ));
+                    }
+                    if is_internal && diameter <= material {
+                        return Err(format!(
+                            "the thread's chamfer diameter {diameter} must be larger than the \
+                             thread's diameter {material}"
+                        ));
+                    }
+                }
+                Some((angle, diameter))
+            }
+            _ => None,
+        };
+        // The size far from a face's diameter (mitcad#1262): a warning,
+        // the thread made all the same. A tapered thread's faces are cut
+        // to its cone, whatever their diameter.
+        let unit = ctx.env.params.context().default_length_unit;
+        let fit = ThreadFit {
+            name: thread_name(data),
+            internal: is_internal,
+            major,
+            minor,
+            unit,
+        };
+        // Each such face with what sets its diameter (mitcad#1632): Auto
+        // Fix changes that; without it the warning says the face has to be
+        // changed by hand.
+        let mut misses = Vec::new();
+        if !self.tapers() {
+            let crest = if is_internal { minor } else { major };
+            let (features, params, sketches) = (ctx.env.features, ctx.env.params, ctx.env.sketches);
+            let frame = |uid: FeatureUid| sketches.get(&uid).map(|s| s.value.frame);
+            for (body, _, face, cylinder) in &placed {
+                let allowance = fit_allowance(data.pitch, radial_clearance);
+                if let Some(warning) = fit.diameter_warning(face, cylinder, allowance) {
+                    let source = fit::fit_source(features, params, &frame, face, cylinder, crest);
+                    let warning = match &source {
+                        Ok(_) => warning,
+                        Err(reason) => format!("{warning}; {}", fit.by_hand(reason)),
+                    };
+                    ctx.warn(warning.clone());
+                    let (source, reason) = match source {
+                        Ok(source) => (Some(source), None),
+                        Err(reason) => (None, Some(reason)),
+                    };
+                    misses.push(ThreadFitMiss {
+                        body: *body,
+                        face: face.clone(),
+                        diameter: 2.0 * cylinder.radius,
+                        needed: crest,
+                        internal: is_internal,
+                        warning,
+                        source,
+                        reason,
+                    });
+                }
+            }
+        }
+        if !self.modeled && chamfer.is_none() && taper.is_none() && undercut.is_none() {
+            return Ok((output, misses));
+        }
+        if self.modeled {
+            check_clearance(
+                data.pitch,
+                (major, minor, pitch_diameter),
+                is_internal,
+                clearance,
+                flank_angle,
+            )?;
+        }
+        let mut counts = Vec::new();
+        for (uid, shape, faces, ends, angles) in bodies {
+            // Faces turned otherwise (copies of a pattern, mitcad#733): their
+            // own angles, in one operation.
+            let face_angles: &[f64] = if angles.iter().all(|a| *a == angle) {
+                &[]
+            } else {
+                &angles
+            };
+            // The ends to chamfer, and those to run out inside the faces
+            // (none when no face has one).
+            let runouts: Vec<(bool, bool)> = if ends.iter().any(|&(_, (l, h), _)| l || h) {
+                ends.iter().map(|&(_, runout, _)| runout).collect()
+            } else {
+                Vec::new()
+            };
+            // The ends that fade out (none when no face has one,
+            // mitcad#3136).
+            let fade_out = fade
+                .filter(|_| ends.iter().any(|&(_, _, (l, h))| l || h))
+                .map(|(length, _)| ThreadFadeOut {
+                    length,
+                    ends: ends.iter().map(|&(_, _, fades)| fades).collect(),
+                });
+            let ends: Vec<(bool, bool)> = ends.iter().map(|&(chamfer, _, _)| chamfer).collect();
+            let spec = ThreadSpec {
+                feature,
+                faces: &faces,
+                pitch: data.pitch,
+                major,
+                minor,
+                pitch_diameter,
+                right_handed: self.thread.right_handed,
+                angle,
+                face_angles,
+                part,
+                radial_clearance,
+                flank_clearance,
+                groove: self.modeled,
+                chamfer: chamfer.map(|(angle, diameter)| ThreadChamfer {
+                    angle,
+                    diameter,
+                    ends,
+                    runouts,
+                }),
+                taper,
+                starts,
+                flank_angle,
+                flat_ends: self.flat_ends(),
+                fade: fade_out,
+                undercut: undercut.map(|(size, ends)| UndercutSpec {
+                    width: size.width,
+                    diameter: size.diameter,
+                    radius: size.radius,
+                    angle: size.angle,
+                    ends: vec![ends; faces.len()],
+                }),
+            };
+            if !self.modeled
+                && spec.taper.is_none()
+                && spec.undercut.is_none()
+                && spec
+                    .chamfer
+                    .as_ref()
+                    .is_none_or(|c| c.ends.iter().all(|&(l, h)| !l && !h))
+            {
+                continue;
+            }
+            let threaded = match apply.as_mut() {
+                Some(apply) => apply(ctx.kernel, &shape, &spec)?,
+                None => ctx
+                    .kernel
+                    .modeled_thread(&shape, &spec)
+                    .map_err(|e| e.to_string())?,
+            };
+            // How many solids the body held and holds (mitcad#1262; none
+            // where the kernel cannot count them).
+            if self.modeled
+                && let (Ok(before), Ok(after)) = (
+                    ctx.kernel.solid_count(&shape),
+                    ctx.kernel.solid_count(&threaded),
+                )
+            {
+                counts.push((uid, before, after));
+            }
+            output.push((uid, threaded));
+        }
+        if self.modeled && !self.tapers() {
+            self.warn_cut_through(ctx, &fit, &placed, part, radial_clearance, &counts);
+        }
+        Ok((output, misses))
+    }
+
+    /// Warns where a modelled thread's root reached through the material
+    /// behind a face (mitcad#1262): the wall behind it thinner than the
+    /// thread's cut, so that the thread takes the wall with it (a ring
+    /// threaded down to a root inside its bore vanishes). The result is
+    /// kept. The wall is measured on the body before the thread, along the
+    /// radius at a few places where the thread runs ([`wall_cut_through`]);
+    /// a body the thread left in more solids than it was, or none, is
+    /// named too when no wall told why.
+    fn warn_cut_through<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        fit: &ThreadFit,
+        placed: &[PlacedFace<K::Shape>],
+        part: Option<(f64, f64, bool)>,
+        radial: f64,
+        counts: &[(BodyUid, usize, usize)],
+    ) {
+        let mut cut = Vec::new();
+        for (body, shape, face, cylinder) in placed {
+            // (Nothing to measure on a face of no diameter the kernel told.)
+            let depth = fit.cut_depth(cylinder, radial);
+            if !(cylinder.radius.is_finite() && cylinder.radius > 0.0)
+                || !depth.is_finite()
+                || depth <= 0.0
+            {
+                continue;
+            }
+            if let Some(wall) = wall_cut_through(ctx.kernel, shape, cylinder, part, depth) {
+                ctx.warn(fit.wall_warning(face, cylinder, wall));
+                cut.push(*body);
+            }
+        }
+        for &(body, before, after) in counts {
+            if cut.contains(&body) {
+                continue;
+            }
+            if after == 0 {
+                ctx.warn(format!(
+                    "{}: the thread left nothing of body {body}",
+                    fit.name
+                ));
+            } else if after > before {
+                ctx.warn(format!(
+                    "{}: the thread cut body {body} into {after} pieces",
+                    fit.name
+                ));
+            }
+        }
+    }
+}
+
+/// A thread's name in its warnings: its designation, a custom thread's
+/// (mitcad#893) as `custom 12x3`.
+fn thread_name(data: &ThreadData) -> String {
+    if data.standard == ThreadStandard::Custom {
+        format!("custom {}", data.designation)
+    } else {
+        data.designation.clone()
+    }
+}
+
+/// Why a modelled thread of size `name` cannot be made on a face of
+/// `diameter` (mm), in words (mitcad#3358: a hole made wider by a
+/// parameter keeps its thread's size, which no longer fits): an internal
+/// thread's hole not narrower than its major diameter, an external
+/// thread's shaft not thicker than its minor diameter (the radial
+/// clearance moves both limits outwards). The thread's size is its own
+/// and does not follow the face; the lengths in `unit`.
+pub(crate) fn modeled_misfit(
+    name: &str,
+    internal: bool,
+    diameter: f64,
+    (major, minor): (f64, f64),
+    unit: crate::expr::LengthUnit,
+) -> String {
+    // (Whole sentences, so that each translates as one.)
+    let diameter = length_text(diameter, unit);
+    if internal {
+        format!(
+            "the thread's size {name} does not fit its hole: the hole is Ø{diameter}, not \
+             narrower than the size's major diameter Ø{}; the size does not follow the hole, so \
+             choose one that fits",
+            length_text(major, unit)
+        )
+    } else {
+        format!(
+            "the thread's size {name} does not fit its shaft: the shaft is Ø{diameter}, not \
+             thicker than the size's minor diameter Ø{}; the size does not follow the shaft, so \
+             choose one that fits",
+            length_text(minor, unit)
+        )
+    }
+}
+
+/// The half millimetre by which a face's diameter may differ from a
+/// thread's crest diameter beyond the class's tolerance before the thread
+/// warns (mitcad#1262).
+pub const FIT_MARGIN: f64 = 0.5;
+
+/// The classes' tolerance of a thread's crest diameter, in pitches: about
+/// the widest of the common classes' (6g's on an external thread's major
+/// diameter is about 0.14 P, 7H's on an internal thread's minor one up to
+/// about 0.3 P at fine pitches), a quarter of a pitch.
+pub const CLASS_TOLERANCE: f64 = 0.25;
+
+/// How far (mm) a face's diameter may lie from a thread's crest diameter
+/// without a warning (mitcad#1262): the classes' tolerance
+/// ([`CLASS_TOLERANCE`] pitches), [`FIT_MARGIN`], and twice an extra
+/// radial clearance, which moves the crest away from the material.
+pub fn fit_allowance(pitch: f64, radial_clearance: f64) -> f64 {
+    CLASS_TOLERANCE * pitch + FIT_MARGIN + 2.0 * radial_clearance
+}
+
+/// A length as the warnings of a thread show it (mitcad#1262): in the
+/// design's length unit, up to three decimals (four in units larger than
+/// a millimetre), no trailing zeros, with the unit's symbol.
+pub fn length_text(mm: f64, unit: crate::expr::LengthUnit) -> String {
+    let decimals = if unit.millimetres() > 1.0 { 4 } else { 3 };
+    let text = format!("{:.*}", decimals, mm / unit.millimetres());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = if text == "-0" { "0" } else { text };
+    format!("{text} {}", unit.symbol())
+}
+
+/// A thread's size as its fit warnings name it (mitcad#1262): its name,
+/// the profile's major and minor diameters (given, or the size's), on an
+/// internal or an external face, the lengths in `unit`.
+#[derive(Debug, Clone)]
+pub struct ThreadFit {
+    pub name: String,
+    pub internal: bool,
+    pub major: f64,
+    pub minor: f64,
+    pub unit: crate::expr::LengthUnit,
+}
+
+impl ThreadFit {
+    /// The thread on a face, as its warnings begin: `M80x2 (Ø80 mm) on
+    /// face F45:side(c21) (Ø87.1 mm)`, an internal thread's with its minor
+    /// diameter (`M10x1.5 (Ø10 mm, minor Ø8.376 mm) on face …`).
+    pub fn on_face(&self, face: &FaceName, cylinder: &Cylinder) -> String {
+        let size = if self.internal {
+            format!(
+                "Ø{}, minor Ø{}",
+                length_text(self.major, self.unit),
+                length_text(self.minor, self.unit)
+            )
+        } else {
+            format!("Ø{}", length_text(self.major, self.unit))
+        };
+        format!(
+            "{} ({size}) on face {face} (Ø{})",
+            self.name,
+            length_text(2.0 * cylinder.radius, self.unit)
+        )
+    }
+
+    /// The warning when the face's diameter lies further than `allowance`
+    /// from the thread's crest diameter: an external thread's major one,
+    /// an internal thread's minor one (the bore of a tapped hole).
+    pub fn diameter_warning(
+        &self,
+        face: &FaceName,
+        cylinder: &Cylinder,
+        allowance: f64,
+    ) -> Option<String> {
+        // A face whose diameter the kernel did not measure warns of nothing.
+        if !(cylinder.radius.is_finite() && cylinder.radius > 0.0) {
+            return None;
+        }
+        let diameter = 2.0 * cylinder.radius;
+        let (crest, what, whose) = if self.internal {
+            (self.minor, "hole's", "minor")
+        } else {
+            (self.major, "face's", "major")
+        };
+        let off = diameter - crest;
+        if off.abs() <= allowance {
+            return None;
+        }
+        Some(format!(
+            "{}: the {what} diameter is {} {} than the thread's {whose} diameter",
+            self.on_face(face, cylinder),
+            length_text(off.abs(), self.unit),
+            if off > 0.0 { "larger" } else { "smaller" }
+        ))
+    }
+
+    /// What a fit warning adds when nothing Auto Fix can change sets the
+    /// face's diameter (mitcad#1632): `the hole has to be changed by hand
+    /// (<why>)`.
+    pub fn by_hand(&self, reason: &str) -> String {
+        if self.internal {
+            format!("the hole has to be changed by hand ({reason})")
+        } else {
+            format!("the shaft has to be changed by hand ({reason})")
+        }
+    }
+
+    /// How deep a modelled thread cuts into the material behind a face:
+    /// from the face to the profile's root (an external thread's minor
+    /// diameter, an internal thread's major one, each moved by the radial
+    /// clearance).
+    pub fn cut_depth(&self, cylinder: &Cylinder, radial: f64) -> f64 {
+        if self.internal {
+            self.major / 2.0 + radial - cylinder.radius
+        } else {
+            cylinder.radius - (self.minor / 2.0 - radial)
+        }
+    }
+
+    /// The warning when the thread cut through the `wall` behind a face.
+    pub fn wall_warning(&self, face: &FaceName, cylinder: &Cylinder, wall: f64) -> String {
+        format!(
+            "{}: the thread cut through the {} wall behind the face",
+            self.on_face(face, cylinder),
+            length_text(wall, self.unit)
+        )
+    }
+}
+
+/// How far off its face a probe of the wall behind it starts, in the open
+/// (mm), and how near the face it must enter the material to be on the
+/// face (mitcad#1262).
+const WALL_PROBE: f64 = 0.1;
+const PROBE_ON_FACE: f64 = 0.01;
+
+/// The span along a face's cylinder (from its low end) that a thread's
+/// part covers ([`thread_part`]: the whole face without one); None when
+/// it covers nothing of the face.
+pub(crate) fn thread_span(part: Option<(f64, f64, bool)>, length: f64) -> Option<(f64, f64)> {
+    let (from, to) = match part {
+        None => (0.0, length),
+        Some((l, offset, true)) => (length - offset - l, length - offset),
+        Some((l, offset, false)) => (offset, offset + l),
+    };
+    let (from, to) = (from.max(0.0), to.min(length));
+    (to > from).then_some((from, to))
+}
+
+/// The wall behind a face that a modelled thread `depth` deep cuts through
+/// (mitcad#1262), measured on the body before the thread: along the radius
+/// at the middle, a quarter and three quarters of the thread's part, each
+/// in four directions round the axis, from just off the face in the open
+/// into the material ([`Kernel::segment_crossings`]) to where the material
+/// ends. Where the thread cuts through at every direction that finds the
+/// face at one of those places (a cross hole under the thread thins the
+/// wall at some directions only), the thickest of those walls; None where
+/// it holds, or the kernel cannot tell.
+pub fn wall_cut_through<K: Kernel>(
+    kernel: &K,
+    shape: &K::Shape,
+    cylinder: &Cylinder,
+    part: Option<(f64, f64, bool)>,
+    depth: f64,
+) -> Option<f64> {
+    let along = mitcad_vec3::unit(cylinder.axis.direction)?;
+    let (reference, across) = thread_reference(along)?;
+    let (from, to) = thread_span(part, cylinder.length)?;
+    let radius = cylinder.radius;
+    // Far enough to find a wall as thin as the cut, or the axis.
+    let reach = depth + 1.0;
+    let (start, end) = if cylinder.internal {
+        (radius - WALL_PROBE, radius + reach)
+    } else {
+        (radius + WALL_PROBE, (radius - reach).max(0.0))
+    };
+    let length = (end - start).abs();
+    let directions = [reference, across, reference.map(|v| -v), across.map(|v| -v)];
+    for fraction in [0.5, 0.25, 0.75] {
+        let at = from + fraction * (to - from);
+        let centre: [f64; 3] = std::array::from_fn(|i| cylinder.axis.origin[i] + at * along[i]);
+        let mut walls = Vec::new();
+        let mut through = true;
+        for direction in directions {
+            let point =
+                |r: f64| -> [f64; 3] { std::array::from_fn(|i| centre[i] + r * direction[i]) };
+            let crossings = kernel
+                .segment_crossings(shape, point(start), point(end))
+                .ok()?;
+            // Into the material at the face, then out where the wall ends.
+            let mut entered = None;
+            let mut wall = None;
+            for (t, entering) in crossings {
+                let s = t * length;
+                match entered {
+                    None if entering && (s - WALL_PROBE).abs() <= PROBE_ON_FACE => {
+                        entered = Some(s);
+                    }
+                    None => break,
+                    Some(e) if !entering => {
+                        wall = Some(s - e);
+                        break;
+                    }
+                    Some(_) => {}
+                }
+            }
+            if entered.is_none() {
+                // The face is not here (a face in pieces, a slot).
+                continue;
+            }
+            match wall {
+                Some(w) if w <= depth + 1e-6 => walls.push(w),
+                _ => {
+                    through = false;
+                    break;
+                }
+            }
+        }
+        if through && let Some(wall) = walls.into_iter().reduce(f64::max) {
+            return Some(wall);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    fn rod(origin: [f64; 3], direction: [f64; 3]) -> Cylinder {
+        Cylinder {
+            axis: Axis { origin, direction },
+            radius: 1.0,
+            length: 10.0,
+            internal: false,
+        }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        let d = (a - b).rem_euclid(std::f64::consts::TAU);
+        d.min(std::f64::consts::TAU - d) < 1e-9
+    }
+
+    /// A thread's fit warnings show lengths in the design's unit
+    /// (mitcad#1262), the face by its name.
+    #[test]
+    fn fit_warnings_show_lengths_in_the_designs_unit() {
+        use crate::expr::LengthUnit;
+        assert_eq!(length_text(87.1, LengthUnit::Millimetre), "87.1 mm");
+        assert_eq!(length_text(80.0, LengthUnit::Millimetre), "80 mm");
+        assert_eq!(length_text(87.1, LengthUnit::Inch), "3.4291 in");
+        let face: FaceName = "F45:side(c21)".parse().unwrap();
+        let ring = Cylinder {
+            radius: 43.55,
+            ..rod([0.0; 3], [0.0, 0.0, 1.0])
+        };
+        let fit = ThreadFit {
+            name: "M80x2".to_owned(),
+            internal: false,
+            major: 80.0,
+            minor: 77.835,
+            unit: LengthUnit::Millimetre,
+        };
+        assert_eq!(
+            fit.diameter_warning(&face, &ring, fit_allowance(2.0, 0.0)),
+            Some(
+                "M80x2 (Ø80 mm) on face F45:side(c21) (Ø87.1 mm): the face's diameter is 7.1 mm \
+                 larger than the thread's major diameter"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            fit.wall_warning(&face, &ring, 3.5),
+            "M80x2 (Ø80 mm) on face F45:side(c21) (Ø87.1 mm): the thread cut through the 3.5 mm \
+             wall behind the face"
+        );
+        // Within the classes' tolerance and the margin: no warning.
+        let fitting = Cylinder {
+            radius: 39.9,
+            ..ring
+        };
+        assert_eq!(
+            fit.diameter_warning(&face, &fitting, fit_allowance(2.0, 0.0)),
+            None
+        );
+        // The parts of a face a thread covers.
+        assert_eq!(thread_span(None, 9.0), Some((0.0, 9.0)));
+        assert_eq!(thread_span(Some((4.0, 1.0, true)), 9.0), Some((4.0, 8.0)));
+        assert_eq!(thread_span(Some((4.0, 1.0, false)), 9.0), Some((1.0, 5.0)));
+        assert_eq!(thread_span(Some((4.0, 10.0, false)), 9.0), None);
+    }
+
+    /// A modelled thread's copy is turned as the original moved there
+    /// (mitcad#733), not by the original's angle about its own axis.
+    #[test]
+    fn copies_of_modelled_threads_turn_with_the_pattern() {
+        let up = [0.0, 0.0, 1.0];
+        // Moved along: the same angle.
+        let along = Transform::translation([20.0, 5.0, 0.0]);
+        let copy = rod([20.0, 5.0, 0.0], up);
+        assert!(close(
+            copied_angle(0.3, &copy, &along, (1.0, 1.0), true),
+            0.3
+        ));
+        // Turned a quarter about the Z axis: the helix a quarter on.
+        let turn = Transform::rotation([0.0; 3], up, FRAC_PI_2).unwrap();
+        let copy = rod([0.0, 10.0, 0.0], up);
+        assert!(close(
+            copied_angle(0.3, &copy, &turn, (1.0, 1.0), true),
+            0.3 + FRAC_PI_2
+        ));
+        // Turned over about the X axis through the rod's middle: the copy's
+        // axis points down, so its low end is the original's high end; the
+        // groove at angle 0 a quarter pitch above the original's low end is
+        // (1, 0, 9.75), where the copy's groove, 9.5 turns on, is at pi.
+        let over = Transform::rotation([0.0, 0.0, 5.0], [1.0, 0.0, 0.0], PI).unwrap();
+        let copy = rod([0.0, 0.0, 10.0], [0.0, 0.0, -1.0]);
+        assert!(close(copied_angle(0.0, &copy, &over, (1.0, 1.0), true), PI));
+        // Mirrored across x = 20: the left-handed image's groove lies
+        // across the axis from the original's, at its low end.
+        let mirror = Transform::mirror([20.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+        let copy = rod([40.0, 0.0, 0.0], up);
+        assert!(close(
+            copied_angle(0.0, &copy, &mirror, (1.0, 1.0), true),
+            PI
+        ));
+        // A scale keeps the angle.
+        let scale = Transform::scale([0.0; 3], [2.0, 2.0, 2.0]);
+        assert!(close(
+            copied_angle(0.3, &copy, &scale, (1.0, 1.0), true),
+            0.3
+        ));
+    }
+}

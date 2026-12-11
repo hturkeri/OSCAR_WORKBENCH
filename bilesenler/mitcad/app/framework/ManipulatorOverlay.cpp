@@ -1,0 +1,1718 @@
+// SPDX-License-Identifier: MIT
+#include "ManipulatorOverlay.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <limits>
+#include <utility>
+#include <vector>
+
+#include <QFontMetricsF>
+#include <QHelpEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QStringList>
+#include <QToolTip>
+#include <QtLogging>
+
+#include "../OcctViewer.hpp"
+#include "../view/ViewToolTip.hpp"
+#include "ClearOfOrigin.hpp"
+#include "Diagnostics.hpp"
+#include "HandleStep.hpp"
+#include "Theme.hpp"
+#include "ViewHintPlace.hpp"
+
+namespace mitcad {
+namespace {
+
+// The handles' orange and the selection's blue for the one dragged or
+// hovered; the ink of the boxes over the view (mitcad#1041). An
+// axis-colored handle (Free Move's) dragged or hovered takes HandleActive
+// instead, none of the axis colors (mitcad#1707: the selection's blue is
+// close to the Z axis').
+const QColor kHandleColor = viewColor(ColorRole::Handle, false);
+const QColor kActiveColor = viewColor(ColorRole::Select, false);
+const QColor kInk = viewColor(ColorRole::ViewInk, false);
+// The dark halo under an arrow's or a ring's strokes and round its knob
+// and head (mitcad#1581): the handle stays visible on a light and a dark
+// background and over the highlighted bodies it moves.
+const QColor kHalo = [] {
+  QColor halo = viewColor(ColorRole::ViewInk, false);
+  halo.setAlpha(175);
+  return halo;
+}();
+// An arrow's or a ring's sizes in the view's pixels (Qt's
+// device-independent ones: scaled by the screen's device pixel ratio): its
+// length or radius, how far from it a press takes it, a ring's knob, and
+// its strokes. Free Move's handles (Manipulator::large, mitcad#1581) are
+// about 1.5 times larger, and their arrows 1.3 times as long as their
+// rings' radius, so that each arrow's head lies outside the rings, where
+// no ring's line covers it in a front or a top view (mitcad#1707); the
+// other commands' keep the sizes they had, so that their handles take no
+// click they did not take before (a BUILD side click flush with a part's
+// end, beside a Profile's tilt ring).
+struct HandleSize {
+  double arrow;
+  double ring;
+  double grab;
+  double knob;  // a ring's knob's radius
+  double shaft; // an arrow's shaft
+  double line;  // a ring's line, one more hovered or dragged
+  double scale; // an arrow's head and knob
+};
+HandleSize sizeOf(const Manipulator& m) {
+  return m.large ? HandleSize{130.0, 100.0, 12.0, 8.0, 4.5, 2.6, 1.5} : HandleSize{34.0, 70.0, 9.0, 6.0, 3.0, 1.8, 1.0};
+}
+constexpr double kToggleReach = 13.0; // a pattern's instance (P9)
+constexpr double kHaloExtra = 2.5;    // the halo's width beyond a stroke
+constexpr double kPi = 3.14159265358979323846;
+// Seen edge-on (mitcad#1707): within 15 degrees of the view direction.
+const double kEdgeOnSine = std::sin(15.0 * kPi / 180.0);
+const double kEdgeOnCosine = std::cos(15.0 * kPi / 180.0);
+constexpr double kFaintOpacity = 0.4; // a handle seen edge-on, not hovered
+constexpr double kPointerLength = 30.0; // a pointing marker's arrow (mitcad#2048)
+// A pointing toggle's arrow (a Contour's outline flipped by a click,
+// mitcad#3018): longer, and grabbed along its length.
+constexpr double kTogglePointerLength = 40.0;
+constexpr double kTogglePointerReach = 9.0;
+
+// An arrow kept clear of its origin (Manipulator::clearOfOrigin,
+// mitcad#2481, mitcad#2508): how far beyond the origin its knob is drawn at
+// zero, in pixels: more than a click's reach, and past each arrow it is
+// drawn past (clearPast) by that and an arrow's length.
+double clearLift(const Manipulator& m) {
+  const HandleSize size = sizeOf(m);
+  const double clear = 2.0 * size.grab + 10.0;
+  return clear + std::max(m.clearPast, 0) * (clear + size.arrow);
+}
+
+// An arrow's or a ring's color while neither hovered nor dragged: its
+// role's (Manipulator::color; Free Move's by its axis, mitcad#1581).
+QColor handleColor(const Manipulator& manipulator) {
+  return manipulator.color == ColorRole::Handle ? kHandleColor : viewColor(manipulator.color, false);
+}
+
+// The role of a handle hovered or dragged: the selection's blue, or for an
+// axis-colored one (Free Move's) HandleActive, none of the axis colors
+// (mitcad#1707).
+ColorRole activeRole(const Manipulator& manipulator) {
+  const bool axis = manipulator.color == ColorRole::AxisX || manipulator.color == ColorRole::AxisY ||
+                    manipulator.color == ColorRole::AxisZ;
+  return axis ? ColorRole::HandleActive : ColorRole::Select;
+}
+
+QColor activeColor(const Manipulator& manipulator) {
+  const ColorRole role = activeRole(manipulator);
+  return role == ColorRole::Select ? kActiveColor : viewColor(role, false);
+}
+
+// A stroke drawn over its halo (mitcad#1581).
+template <typename Draw> void haloed(QPainter& painter, const QPen& pen, Draw draw) {
+  QPen halo(pen);
+  halo.setColor(kHalo);
+  halo.setStyle(Qt::SolidLine);
+  halo.setWidthF(pen.widthF() + kHaloExtra);
+  painter.setPen(halo);
+  draw();
+  painter.setPen(pen);
+  draw();
+}
+
+// A marker's label box: near white, for the ink drawn on it (markerLabel,
+// pointerCaption).
+void labelBox(QPainter& painter, const QRectF& box) {
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor(0xff, 0xf7, 0xe8, 235));
+  painter.drawRoundedRect(box, 3, 3);
+}
+
+// A marker's label right of its point: the ink on a near-white box; with
+// a valid `swatch`, a pick's marker's (mitcad#3467), a strip of its input's
+// colour at the box's left, as the panel's swatch beside the input.
+void markerLabel(QPainter& painter, const QPointF& at, const QString& text, const QColor& swatch) {
+  constexpr double kSwatch = 4.0; // the strip's width
+  const double strip = swatch.isValid() ? kSwatch : 0.0;
+  const QRectF label = painter.fontMetrics().boundingRect(text).adjusted(-5, -3, 5 + strip, 3);
+  const QRectF box(at + QPointF(15, -label.height() / 2), label.size());
+  labelBox(painter, box);
+  if (swatch.isValid()) {
+    painter.setBrush(swatch);
+    painter.drawRect(QRectF(box.topLeft(), QSizeF(strip, box.height())));
+  }
+  painter.setPen(kInk);
+  painter.drawText(box.adjusted(strip, 0, 0, 0), Qt::AlignCenter, text);
+}
+
+// A coordinate of the design for the log: 6 decimals, no "-0".
+QString worldNumber(double value) { return QString::number(std::abs(value) < 5e-7 ? 0.0 : value, 'f', 6); }
+
+QPointF unit(const QPointF& p) {
+  const double n = std::hypot(p.x(), p.y());
+  return n > 1e-9 ? QPointF(p.x() / n, p.y() / n) : QPointF(0, -1);
+}
+
+// A pointing marker's caption (Manipulator::text, mitcad#3529: Plane Along
+// Path's "Plane normal"): in the markers' label box, ink on near white, so
+// that it reads on a light and a dark view alike, beside the dot the arrow
+// starts from on the side away from the arrow, so that it never covers the
+// arrow; seen end-on (no arrow), right of the ring.
+void pointerCaption(QPainter& painter, const QPointF& origin, const QPointF& tip, const QString& text) {
+  const QRectF label = painter.fontMetrics().boundingRect(text).adjusted(-5, -3, 5, 3);
+  const QPointF away = tip != origin ? -unit(tip - origin) : QPointF(1, 0);
+  // Clear of the dot (and of the end-on ring, 7 px) by a gap, the box's
+  // half extent along `away` beyond that.
+  const double reach = 14.0 + 0.5 * (std::abs(away.x()) * label.width() + std::abs(away.y()) * label.height());
+  QRectF box(QPointF(0, 0), label.size());
+  box.moveCenter(origin + away * reach);
+  labelBox(painter, box);
+  painter.setPen(kInk);
+  painter.drawText(box, Qt::AlignCenter, text);
+}
+
+// Whether a handle's points are on the screen at all: a model point with
+// no number (NaN) draws nothing.
+bool onScreen(const QPointF& p) { return std::isfinite(p.x()) && std::isfinite(p.y()); }
+
+// A ring's factor: radians per unit of its value (1 when unset).
+double ringFactor(const Manipulator& m) { return std::abs(m.factor) > 1e-12 ? m.factor : 1.0; }
+
+// The angle a ring's value turns its knob by (Manipulator::factor).
+double ringTurn(const Manipulator& m, double value) { return (value - m.base) * ringFactor(m); }
+
+// A value a drag gives within the handle's minimum and maximum (mitcad#693,
+// mitcad#3098): the bound itself, exactly, where it goes past one.
+double bounded(const Manipulator& m, double value) { return std::min(m.maximum, std::max(m.minimum, value)); }
+
+double handleSegmentDistance(const QPointF& p, const QPointF& a, const QPointF& b) {
+  const QPointF ab = b - a;
+  const double length2 = QPointF::dotProduct(ab, ab);
+  const double t =
+      length2 > 1e-12 ? std::clamp(QPointF::dotProduct(p - a, ab) / length2, 0.0, 1.0) : 0.0;
+  const QPointF d = a + ab * t - p;
+  return std::hypot(d.x(), d.y());
+}
+
+} // namespace
+
+ManipulatorOverlay::ManipulatorOverlay(OcctViewer& viewer, const QString& command)
+    : QWidget(&viewer), m_viewer(viewer), m_command(command) {
+  setAttribute(Qt::WA_TransparentForMouseEvents);
+  setAttribute(Qt::WA_NoSystemBackground);
+  resize(viewer.size());
+  show();
+  m_viewerFilter.install(&viewer);
+  // Where a press takes a handle or a value box follows every frame; the
+  // places for the UI tests not each frame of a navigation, which laid out
+  // and drew every handle once more, but where it ended (mitcad#3481).
+  connect(&viewer, &OcctViewer::viewChanged, this, [this] {
+    update();
+    publishBoxes();
+    if (!m_viewer.isNavigating()) {
+      logPlaces();
+    }
+    // The arrow pointed at moved from under the pointer (a zoom, a view
+    // command): its tooltip and its row's highlight end (mitcad#3833). The
+    // next move with no button held finds the arrow again; a moving view
+    // never points one by itself.
+    if (!m_pointed.isEmpty()) {
+      try {
+        const int arrow = arrowAt(handleAt(m_pointer), boxAt(m_pointer));
+        if (arrow < 0 || m_handles[static_cast<std::size_t>(arrow)].key != m_pointed) {
+          pointArrow(-1);
+        }
+      } catch (const std::exception&) {
+        pointArrow(-1);
+      }
+    }
+  });
+  connect(&viewer, &OcctViewer::navigationFinished, this, [this] { logPlaces(); });
+  // The hint keeps below the cards over the view's top, which move with
+  // the window's width and the notice card, and below the view's banner
+  // (mitcad#2190).
+  connect(&viewer, &OcctViewer::overlayInsetsChanged, this, &ManipulatorOverlay::placeHint);
+  m_banner = viewer.findChild<QWidget*>(QStringLiteral("modeBanner"), Qt::FindDirectChildrenOnly);
+  if (m_banner) {
+    m_bannerFilter.install(m_banner);
+  }
+}
+
+ManipulatorOverlay::~ManipulatorOverlay() {
+  // An arrow's tooltip goes with the handles (mitcad#3833); the session
+  // clears the row's highlight itself.
+  if (!m_tipShown.isEmpty()) {
+    QToolTip::hideText();
+  }
+}
+
+void ManipulatorOverlay::hideEvent(QHideEvent* event) {
+  // Hidden with the preview (Ctrl held, a set-aside command) or ended: no
+  // arrow stays pointed at (mitcad#3833).
+  m_pointerIn = false;
+  pointArrow(-1);
+  QWidget::hideEvent(event);
+}
+
+void ManipulatorOverlay::layoutBoxes() {
+  // Each value box where its handle puts it, then pushed off the boxes
+  // placed before it and out of the panels floating over the view
+  // (mitcad#656). A box of a value that is 0 shows only while its handle
+  // or the box is under the mouse (Manipulator::boxAtZero).
+  m_boxes.assign(m_handles.size(), QRectF());
+  const std::vector<QRect> covered = m_viewer.coveredRects();
+  const QRectF area = QRectF(rect()).adjusted(2, 2, -2, -2);
+  std::vector<QRectF> placed;
+  for (std::size_t i = 0; i < m_handles.size(); ++i) {
+    const Handle& handle = m_handles[i];
+    if (!handle.manipulator.valueBox) {
+      continue;
+    }
+    const int index = static_cast<int>(i);
+    // A quiet handle's box (mitcad#1747) likewise, whatever its value.
+    if ((handle.manipulator.quiet || (!handle.manipulator.boxAtZero && std::abs(handle.value) < 1e-12)) &&
+        !isActive(index)) {
+      continue;
+    }
+    Handle shown = handle;
+    if (index == m_drag && m_visualValue) {
+      shown.value = *m_visualValue;
+    }
+    QRectF box;
+    try {
+      const Drawn drawn = draw(shown);
+      if (!drawn.valid) {
+        continue;
+      }
+      box = drawn.box;
+    } catch (const std::exception&) {
+      continue; // degenerate: not drawn
+    }
+    if (box.isEmpty()) {
+      continue;
+    }
+    for (int round = 0; round < 12; ++round) {
+      bool moved = false;
+      for (const QRectF& other : placed) {
+        const QRectF overlap = box.intersected(other.adjusted(-3, -3, 3, 3));
+        if (overlap.isEmpty()) {
+          continue;
+        }
+        // Apart along the smaller overlap, away from the other's middle.
+        if (overlap.height() <= overlap.width()) {
+          box.translate(0, box.center().y() >= other.center().y() ? overlap.height() : -overlap.height());
+        } else {
+          box.translate(box.center().x() >= other.center().x() ? overlap.width() : -overlap.width(), 0);
+        }
+        moved = true;
+      }
+      for (const QRect& card : covered) {
+        const QRectF panel = QRectF(card).adjusted(-4, -4, 4, 4);
+        if (!panel.intersects(box)) {
+          continue;
+        }
+        // Out by the shortest way that stays in the view.
+        const double left = box.right() - panel.left();
+        const double right = panel.right() - box.left();
+        const double up = box.bottom() - panel.top();
+        const double down = panel.bottom() - box.top();
+        std::vector<std::pair<double, QPointF>> ways{{left, QPointF(-left, 0)}, {right, QPointF(right, 0)},
+                                                     {up, QPointF(0, -up)}, {down, QPointF(0, down)}};
+        std::sort(ways.begin(), ways.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& way : ways) {
+          if (area.contains(box.translated(way.second))) {
+            box.translate(way.second);
+            break;
+          }
+        }
+        moved = true;
+      }
+      if (!moved) {
+        break;
+      }
+    }
+    placed.push_back(box);
+    m_boxes[i] = box;
+  }
+}
+
+void ManipulatorOverlay::publishBoxes() {
+  // Where a click edits a value: the view offers no picks there.
+  layoutBoxes();
+  std::vector<QRect> boxes;
+  for (const QRectF& box : m_boxes) {
+    if (!box.isEmpty() && !isHidden()) { // none while hidden with the preview (mitcad#1421)
+      boxes.push_back(box.toAlignedRect());
+    }
+  }
+  m_viewer.setHandleBoxes(boxes);
+  // Nor where a press stays with a handle (mitcad#1105), as handleAt()
+  // measures: within its reach (sizeOf) of an arrow, of a ring or of a
+  // knob's edge. None once hidden (the command ended; deleted later).
+  std::vector<OcctViewer::HandleArea> areas;
+  for (const Handle& handle : m_handles) {
+    if (isHidden()) {
+      break;
+    }
+    if (handle.manipulator.kind == Manipulator::Kind::Marker) {
+      continue;
+    }
+    if (handle.manipulator.kind == Manipulator::Kind::Arrow && seenEdgeOn(handle.manipulator)) {
+      continue; // a large arrow seen end-on takes no press (mitcad#1707)
+    }
+    Drawn drawn;
+    try {
+      drawn = draw(handle);
+    } catch (const std::exception&) {
+      continue; // degenerate: not drawn, takes nothing
+    }
+    if (!drawn.valid) {
+      continue;
+    }
+    const HandleSize size = sizeOf(handle.manipulator);
+    OcctViewer::HandleArea knob;
+    knob.line.append(drawn.handle);
+    if (handle.manipulator.kind == Manipulator::Kind::Toggle) {
+      knob.reach = kToggleReach;
+      if (drawn.tip != drawn.handle) {
+        knob.line.append(drawn.tip); // a pointing toggle's whole arrow
+        knob.reach = kTogglePointerReach;
+      }
+      areas.push_back(knob);
+    } else if (handle.manipulator.kind == Manipulator::Kind::Arrow) {
+      knob.line.append(drawn.tip); // the whole arrow
+      knob.reach = size.grab;
+      areas.push_back(knob);
+    } else {
+      knob.reach = size.grab + size.knob / 2.0; // a ring's knob
+      areas.push_back(knob);
+      if (drawn.ring.size() > 1) {
+        OcctViewer::HandleArea ring;
+        ring.line = drawn.ring;
+        ring.reach = size.grab;
+        areas.push_back(ring);
+      }
+    }
+  }
+  m_viewer.setHandleAreas(this, std::move(areas));
+}
+
+QStringList ManipulatorOverlay::boxKeys() const {
+  QStringList keys;
+  for (std::size_t i = 0; i < m_handles.size() && i < m_boxes.size(); ++i) {
+    if (!m_boxes[i].isEmpty() || m_handles[i].manipulator.valueBox) {
+      keys << m_handles[i].key;
+    }
+  }
+  return keys;
+}
+
+std::optional<QPoint> ManipulatorOverlay::boxCentre(const QString& key) const {
+  for (std::size_t i = 0; i < m_handles.size() && i < m_boxes.size(); ++i) {
+    if (m_handles[i].key != key) {
+      continue;
+    }
+    if (!m_boxes[i].isEmpty()) {
+      return m_boxes[i].center().toPoint();
+    }
+    // A box hidden at 0: where its handle is.
+    try {
+      const Drawn drawn = draw(m_handles[i]);
+      if (drawn.valid) {
+        return drawn.handle.toPoint();
+      }
+    } catch (const std::exception&) {
+    }
+  }
+  return std::nullopt;
+}
+
+QRect ManipulatorOverlay::editorPlace(const QPoint& knob, const QSize& size, bool overBox) const {
+  // The view's area less a margin; a view smaller than the editor keeps
+  // it at its top left corner.
+  const QRectF area = QRectF(rect()).adjusted(2, 2, -2, -2);
+  const auto inside = [&area](QRectF box) {
+    box.moveLeft(std::clamp(box.left(), area.left(), std::max(area.left(), area.right() - box.width())));
+    box.moveTop(std::clamp(box.top(), area.top(), std::max(area.top(), area.bottom() - box.height())));
+    return box;
+  };
+  const std::vector<QRect> covered = m_viewer.coveredRects();
+  const auto clear = [&covered](const QRectF& box) {
+    return std::none_of(covered.begin(), covered.end(),
+                        [&box](const QRect& card) { return QRectF(card).adjusted(-4, -4, 4, 4).intersects(box); });
+  };
+  QRectF box(QPointF(0, 0), QSizeF(size));
+  std::vector<QRectF> tries;
+  if (overBox) {
+    box.moveCenter(knob);
+    tries.push_back(box);
+  } else {
+    // Above the knob, then below it, then to its sides: a knob's reach
+    // (about 12 px) clear of it, so that it stays to be dragged.
+    const double gap = 14.0;
+    box.moveCenter(QPointF(knob.x(), knob.y() - gap - size.height() / 2.0));
+    tries.push_back(box);
+    box.moveCenter(QPointF(knob.x(), knob.y() + gap + size.height() / 2.0));
+    tries.push_back(box);
+    box.moveCenter(QPointF(knob.x() + gap + size.width() / 2.0, knob.y()));
+    tries.push_back(box);
+    box.moveCenter(QPointF(knob.x() - gap - size.width() / 2.0, knob.y()));
+    tries.push_back(box);
+  }
+  // The first place that is clear of the panels and the value boxes shown
+  // (the readouts stay readable), kept inside the view.
+  for (const QRectF& each : tries) {
+    const QRectF placed = inside(each);
+    const bool offBoxes = std::none_of(m_boxes.begin(), m_boxes.end(), [&placed](const QRectF& shown) {
+      return !shown.isEmpty() && shown.adjusted(-3, -3, 3, 3).intersects(placed);
+    });
+    if (clear(placed) && (overBox || offBoxes)) {
+      return placed.toAlignedRect();
+    }
+  }
+  // Otherwise the first place pushed out of the panels by the shortest way
+  // that stays in the view (as layoutBoxes moves a value box).
+  box = inside(tries.front());
+  for (int round = 0; round < 8 && !clear(box); ++round) {
+    for (const QRect& card : covered) {
+      const QRectF panel = QRectF(card).adjusted(-4, -4, 4, 4);
+      if (!panel.intersects(box)) {
+        continue;
+      }
+      const double left = box.right() - panel.left();
+      const double right = panel.right() - box.left();
+      const double up = box.bottom() - panel.top();
+      const double down = panel.bottom() - box.top();
+      std::vector<std::pair<double, QPointF>> ways{{left, QPointF(-left, 0)}, {right, QPointF(right, 0)},
+                                                   {up, QPointF(0, -up)}, {down, QPointF(0, down)}};
+      std::sort(ways.begin(), ways.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      for (const auto& way : ways) {
+        if (area.contains(box.translated(way.second))) {
+          box.translate(way.second);
+          break;
+        }
+      }
+    }
+  }
+  return inside(box).toAlignedRect();
+}
+
+QString ManipulatorOverlay::editorPlaceNote(const QRect& placed, const QString& key) const {
+  const bool inView = rect().contains(placed);
+  const std::vector<QRect> covered = m_viewer.coveredRects();
+  const bool offPanels = std::none_of(covered.begin(), covered.end(),
+                                      [&placed](const QRect& card) { return card.intersects(placed); });
+  bool offBoxes = true;
+  for (std::size_t i = 0; i < m_boxes.size() && i < m_handles.size(); ++i) {
+    if (m_handles[i].key != key && !m_boxes[i].isEmpty() && m_boxes[i].intersects(QRectF(placed))) {
+      offBoxes = false;
+    }
+  }
+  return QStringLiteral("%1, %2, %3")
+      .arg(inView ? QStringLiteral("inside the 3D View") : QStringLiteral("outside the 3D View"),
+           offPanels ? QStringLiteral("clear of the panels over it") : QStringLiteral("over a panel"),
+           offBoxes ? QStringLiteral("clear of the value boxes") : QStringLiteral("over a value box"));
+}
+
+void ManipulatorOverlay::setLines(std::vector<std::vector<gp_Pnt>> lines) {
+  if (lines.size() != m_lines.size()) {
+    // For UI tests: the command's own lines (a belt's pitch line) came or went.
+    qDebug().noquote() << QStringLiteral("Lines %1: %2").arg(m_command).arg(static_cast<qlonglong>(lines.size()));
+  }
+  m_lines = std::move(lines);
+  update();
+}
+
+void ManipulatorOverlay::setZones(std::vector<ViewZone> zones) {
+  if (zones == m_zones) {
+    return; // the pointer moved within the same cell: nothing to draw again
+  }
+  m_zones = std::move(zones);
+  update();
+}
+
+void ManipulatorOverlay::setHandles(std::vector<Handle> handles) {
+  const auto retained = [&](int index) {
+    if (index < 0) { return -1; }
+    const Handle& previous = m_handles[static_cast<std::size_t>(index)];
+    for (std::size_t i = 0; i < handles.size(); ++i) {
+      const Handle& next = handles[i];
+      const Manipulator& a = previous.manipulator;
+      const Manipulator& b = next.manipulator;
+      // One of an input's several handles (InputDef::manipulators,
+      // mitcad#1747) is named by its element: it keeps its drag where the
+      // drag's other inputs move it a little (an image's corner, whose
+      // opposite corner stays up to the panel's rounding of its centre).
+      const bool named = a.kind != Manipulator::Kind::Toggle && a.element >= 0;
+      const bool samePlace =
+          named || (a.origin.IsEqual(b.origin, 1e-9) && a.direction.IsEqual(b.direction, 1e-12) &&
+                    (a.kind != Manipulator::Kind::Ring || a.reference.IsEqual(b.reference, 1e-12)) &&
+                    (a.kind != Manipulator::Kind::Arrow || (a.base == b.base && a.factor == b.factor)));
+      if (next.key == previous.key && a.kind == b.kind && a.element == b.element && samePlace &&
+          std::isfinite(next.value)) {
+        return static_cast<int>(i);
+      }
+    }
+    return -1;
+  };
+  // A normal form refresh retains the local pointer feedback. A changed
+  // placement/kind, or a removed handle, invalidates its grab geometry.
+  m_drag = retained(m_drag);
+  m_pending = retained(m_pending);
+  if (m_drag < 0) {
+    m_visualValue.reset();
+  }
+  m_handles = std::move(handles);
+  m_hover = -1;
+  m_boxHover = -1;
+  update();
+  publishBoxes();
+  logPlaces();
+  // The arrow pointed at keeps its tooltip and its row's highlight where
+  // the handles made again (a preview's refresh) still have it under the
+  // pointer, with its field's label as it is now; else they end
+  // (mitcad#3833).
+  try {
+    const bool looked = m_pointerIn && m_drag < 0 && m_pending < 0 && !isHidden();
+    pointArrow(looked ? arrowAt(handleAt(m_pointer), boxAt(m_pointer)) : -1);
+  } catch (const std::exception&) {
+    pointArrow(-1); // a handle that cannot be worked out takes no hover
+  }
+}
+
+void ManipulatorOverlay::setHint(const QString& text) {
+  if (text == m_hint) {
+    return;
+  }
+  m_hint = text;
+  qDebug().noquote() << (text.isEmpty() ? QStringLiteral("View hint %1 cleared").arg(m_command)
+                                        : QStringLiteral("View hint %1: %2").arg(m_command, text));
+  placeHint();
+}
+
+QRectF ManipulatorOverlay::hintRect() const {
+  if (m_hint.isEmpty()) {
+    return {};
+  }
+  const QSizeF pill = QFontMetricsF(font()).boundingRect(m_hint).adjusted(-14, -7, 14, 7).size();
+  const QRectF banner = m_banner && m_banner->isVisible() ? QRectF(m_banner->geometry()) : QRectF();
+  // Below a cube moved to the view's top (mitcad#3347).
+  return belowMovedCube(viewHintRect(QSizeF(m_viewer.size()), m_viewer.overlayInsets(), banner, pill),
+                        QRectF(m_viewer.movedCubeArea()));
+}
+
+QRectF ManipulatorOverlay::shownHint() const { return isVisible() ? hintRect() : QRectF(); }
+
+void ManipulatorOverlay::placeHint() {
+  update();
+  const QRectF box = hintRect();
+  if (box != m_hintPlaced) {
+    // The view's other notices keep below it (mitcad#3054).
+    m_hintPlaced = box;
+    emit hintMoved();
+  }
+  if (box.isEmpty()) {
+    m_hintLogged.clear(); // logged again when a hint shows
+    return;
+  }
+  // Where it is in the window, for UI tests: below the cards over the
+  // view's top (mitcad#2190).
+  const QRect rect = box.toAlignedRect();
+  const QPoint at = m_viewer.mapTo(m_viewer.window(), rect.topLeft());
+  const QString place =
+      QStringLiteral("View hint at %1,%2 %3x%4").arg(at.x()).arg(at.y()).arg(rect.width()).arg(rect.height());
+  if (place != m_hintLogged) {
+    m_hintLogged = place;
+    qDebug().noquote() << place;
+  }
+}
+
+double ManipulatorOverlay::pixelSize(const gp_Pnt& at) const {
+  const gp_Dir up = m_viewer.viewUp();
+  const QPointF a = m_viewer.toWidgetF(at);
+  const QPointF b = m_viewer.toWidgetF(at.Translated(gp_Vec(up)));
+  const double pixels = std::hypot(b.x() - a.x(), b.y() - a.y());
+  return pixels > 1e-9 ? 1.0 / pixels : 1.0;
+}
+
+double ManipulatorOverlay::ringRadius(const Manipulator& m) const {
+  // Round geometry (Manipulator::radius, mitcad#1747): an arrow's length
+  // and twice its reach beyond it, so that the arrows at its edge stay
+  // inside the ring; else the usual size on the screen.
+  const HandleSize size = sizeOf(m);
+  const double pixel = pixelSize(m.origin);
+  return m.radius > 0.0 ? m.radius + (size.arrow + 2.0 * size.grab) * pixel : size.ring * pixel;
+}
+
+bool ManipulatorOverlay::isActive(int index) const {
+  return index == m_hover || index == m_drag || index == m_boxHover;
+}
+
+bool ManipulatorOverlay::seenEdgeOn(const Manipulator& m) const {
+  // How far the handle's axis (a ring's) or direction (an arrow's) lies
+  // along the view direction: a ring whose axis is nearly across it lies
+  // nearly in it, an arrow nearly along it points at the viewer.
+  const double along = std::abs(gp_Vec(m.direction).Dot(gp_Vec(m_viewer.viewDirection())));
+  if (m.kind == Manipulator::Kind::Ring) {
+    return along < kEdgeOnSine;
+  }
+  return m.kind == Manipulator::Kind::Arrow && m.large && along > kEdgeOnCosine;
+}
+
+ManipulatorOverlay::Drawn ManipulatorOverlay::draw(const Handle& handle) const {
+  Drawn drawn;
+  const Manipulator& m = handle.manipulator;
+  if (!std::isfinite(handle.value)) {
+    return drawn;
+  }
+  // The value box (mitcad#656) centred at a point, as large as its text.
+  const auto around = [this, &handle](const QPointF& centre) {
+    const QRectF text = fontMetrics().boundingRect(handle.text);
+    const QSizeF size(text.width() + 12.0, text.height() + 6.0);
+    return QRectF(centre - QPointF(size.width() / 2.0, size.height() / 2.0), size);
+  };
+  const bool boxed = m.valueBox && !handle.text.isEmpty();
+  if (m.kind == Manipulator::Kind::Toggle || m.kind == Manipulator::Kind::Marker) {
+    drawn.origin = m_viewer.toWidgetF(m.origin);
+    drawn.handle = drawn.origin;
+    drawn.tip = drawn.origin;
+    if (m.pointing) {
+      // A short arrow the way it points on the screen; seen end-on (within
+      // about 15 degrees of the view direction), none: a dot or a cross
+      // where it starts (paintEvent). A pointing toggle's is longer
+      // (mitcad#3018).
+      const double along = gp_Vec(m.direction).Dot(gp_Vec(m_viewer.viewDirection()));
+      if (std::abs(along) < kEdgeOnCosine) {
+        const QPointF way = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(m.direction))) - drawn.origin;
+        drawn.tip = drawn.origin +
+                    unit(way) * (m.kind == Manipulator::Kind::Toggle ? kTogglePointerLength : kPointerLength);
+      }
+    }
+    drawn.valid = onScreen(drawn.origin) && onScreen(drawn.handle) && onScreen(drawn.tip);
+    return drawn;
+  }
+  if (m.kind == Manipulator::Kind::Arrow) {
+    const gp_Pnt end = m.origin.Translated(gp_Vec(m.direction) * ((handle.value - m.base) * m.factor));
+    drawn.origin = m_viewer.toWidgetF(m.origin);
+    drawn.handle = m_viewer.toWidgetF(end);
+    const QPointF along = m_viewer.toWidgetF(end.Translated(gp_Vec(m.direction))) - drawn.handle;
+    if (m.clearOfOrigin) {
+      // Off what the arrow starts from (mitcad#2481), and past the arrows
+      // it is drawn past (mitcad#2508): lifted along the arrow at zero,
+      // less as the value's point moves away either way (clearDrawn), so
+      // that a drag moves it from where it is drawn without a jump.
+      const QPointF way = unit(along);
+      const double ahead = QPointF::dotProduct(drawn.handle - drawn.origin, way);
+      drawn.handle += way * (clearDrawn(ahead, clearLift(m)) - ahead);
+    }
+    drawn.tip = drawn.handle + unit(along) * sizeOf(m).arrow;
+    if (boxed) {
+      // A dimension's value on its line: at its middle, or, where the
+      // dimension is too short on the screen to hold it, on the line
+      // beyond the reference, away from the point.
+      const QPointF middle = (drawn.origin + drawn.handle) / 2.0;
+      const QPointF span = drawn.handle - drawn.origin;
+      const double length = std::hypot(span.x(), span.y());
+      const QPointF line = length > 1.0 ? unit(span) : unit(along);
+      const QRectF box = around(QPointF());
+      const double half = std::hypot(box.width(), box.height()) / 2.0;
+      drawn.box = m.boxAtTip ? around(drawn.tip + unit(along) * (half + 12.0))
+                  : length > box.width() + 24.0 ? around(middle)
+                                                : around(drawn.origin - line * (half + 10.0));
+    }
+    drawn.valid = onScreen(drawn.origin) && onScreen(drawn.handle) && onScreen(drawn.tip);
+    return drawn;
+  }
+  const gp_Vec cross = gp_Vec(m.direction).Crossed(gp_Vec(m.reference));
+  if (cross.Magnitude() < 1e-9) {
+    return drawn; // a ring without a reference across its axis
+  }
+  const double radius = ringRadius(m);
+  const gp_Dir side(cross);
+  const auto at = [&](double angle) {
+    return m_viewer.toWidgetF(m.origin.Translated(
+        (gp_Vec(m.reference) * std::cos(angle) + gp_Vec(side) * std::sin(angle)) * radius));
+  };
+  for (int i = 0; i <= 64; ++i) {
+    drawn.ring << at(2.0 * kPi * i / 64.0);
+  }
+  drawn.origin = m_viewer.toWidgetF(m.origin);
+  // The angle the value turns the knob by: the value itself, or a length
+  // along an arc (Press Pull along a turn, mitcad#1850) times its factor.
+  const double turned = ringTurn(m, handle.value);
+  drawn.handle = at(turned);
+  drawn.tip = drawn.handle;
+  if (boxed) {
+    // An angle's dimension (mitcad#656): its zero line along the
+    // reference it is measured from, out past the ring, and the arc from
+    // there to the knob; the value beyond the arc's middle.
+    drawn.zero = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(m.reference) * radius * 1.35));
+    const int steps = std::max(2, static_cast<int>(std::abs(turned) / (2.0 * kPi) * 64.0) + 2);
+    for (int i = 0; i <= steps; ++i) {
+      drawn.arc << at(turned * i / steps);
+    }
+    const QPointF arcMiddle = at(turned / 2.0);
+    drawn.box = around(arcMiddle + unit(arcMiddle - drawn.origin) * 26.0);
+  }
+  drawn.valid = onScreen(drawn.origin) && onScreen(drawn.handle) && onScreen(drawn.tip);
+  return drawn;
+}
+
+int ManipulatorOverlay::boxAt(const QPointF& position) const {
+  for (std::size_t i = 0; i < m_boxes.size() && i < m_handles.size(); ++i) {
+    if (!m_boxes[i].isEmpty() && m_boxes[i].adjusted(-2, -2, 2, 2).contains(position)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+int ManipulatorOverlay::handleAt(const QPointF& position) const {
+  // The handle the position is the most within the reach of (sizeOf: a
+  // larger handle reaches further, mitcad#1581). Seen edge-on
+  // (seenEdgeOn, mitcad#1707), a large arrow takes no press, and a ring
+  // none within an arrow's reach: seen head-on, a ring about an axis in
+  // the view's plane is drawn as a line over the arrows, which win.
+  bool nearArrow = false;
+  for (const Handle& handle : m_handles) {
+    const Manipulator& m = handle.manipulator;
+    if (m.kind != Manipulator::Kind::Arrow || seenEdgeOn(m)) {
+      continue;
+    }
+    const Drawn drawn = draw(handle);
+    if (drawn.valid && handleSegmentDistance(position, drawn.handle, drawn.tip) < sizeOf(m).grab) {
+      nearArrow = true;
+      break;
+    }
+  }
+  int best = -1;
+  double nearest = 0.0; // how far within its reach; none outside it
+  for (std::size_t i = 0; i < m_handles.size(); ++i) {
+    const Manipulator& m = m_handles[i].manipulator;
+    if (m.kind == Manipulator::Kind::Marker) {
+      continue; // annotations never intercept point selection or dragging
+    }
+    if ((m.kind == Manipulator::Kind::Arrow || (m.kind == Manipulator::Kind::Ring && nearArrow)) && seenEdgeOn(m)) {
+      continue;
+    }
+    const Drawn drawn = draw(m_handles[i]);
+    if (!drawn.valid) {
+      continue;
+    }
+    const HandleSize size = sizeOf(m);
+    double beyond = 0.0; // the distance less the reach
+    if (m.kind == Manipulator::Kind::Toggle && drawn.tip != drawn.handle) {
+      beyond = handleSegmentDistance(position, drawn.handle, drawn.tip) - kTogglePointerReach;
+    } else if (m.kind == Manipulator::Kind::Toggle) {
+      const QPointF d = position - drawn.handle;
+      beyond = std::hypot(d.x(), d.y()) - kToggleReach;
+    } else if (m.kind == Manipulator::Kind::Arrow) {
+      beyond = handleSegmentDistance(position, drawn.handle, drawn.tip) - size.grab;
+    } else {
+      const QPointF d = position - drawn.handle;
+      double distance = std::hypot(d.x(), d.y()) - size.knob / 2.0; // the handle's knob is the easiest to grab
+      for (int k = 0; k + 1 < drawn.ring.size(); ++k) {
+        distance = std::min(distance, handleSegmentDistance(position, drawn.ring[k], drawn.ring[k + 1]));
+      }
+      beyond = distance - size.grab;
+    }
+    if (beyond < nearest) {
+      nearest = beyond;
+      best = static_cast<int>(i);
+    }
+  }
+  return best;
+}
+
+int ManipulatorOverlay::arrowAt(int index, int box) const {
+  // A value box under the pointer has its own tooltip (mitcad#1181).
+  if (index < 0 || box >= 0 || static_cast<std::size_t>(index) >= m_handles.size()) {
+    return -1;
+  }
+  const Handle& handle = m_handles[static_cast<std::size_t>(index)];
+  return handle.manipulator.kind == Manipulator::Kind::Arrow && !handle.key.isEmpty() ? index : -1;
+}
+
+void ManipulatorOverlay::pointArrow(int index) {
+  const QString key = index >= 0 ? m_handles[static_cast<std::size_t>(index)].key : QString();
+  if (!m_tipShown.isEmpty()) {
+    // A tooltip shown goes with the arrow, or says the next arrow's field
+    // where the pointer went straight on to it.
+    if (index >= 0 && m_pointerIn) {
+      showArrowTip(index, m_viewer.mapToGlobal(m_pointer.toPoint()));
+    } else {
+      QToolTip::hideText();
+      m_tipShown.clear();
+      m_tipText.clear();
+    }
+  }
+  if (key == m_pointed) {
+    return;
+  }
+  m_pointed = key;
+  // For UI tests: the value input whose arrow the pointer is on.
+  qDebug().noquote() << (key.isEmpty() ? QStringLiteral("Handle pointed %1: none").arg(m_command)
+                                       : QStringLiteral("Handle pointed %1 %2").arg(m_command, key));
+  emit arrowPointed(key);
+}
+
+void ManipulatorOverlay::showArrowTip(int index, const QPoint& global) {
+  const Handle& handle = m_handles[static_cast<std::size_t>(index)];
+  const QString text = handle.field.isEmpty() ? handle.label : handle.field;
+  if (text.isEmpty()) {
+    return;
+  }
+  // Gone once the pointer leaves the arrow's reach, as the drag's hit test
+  // takes it (handleAt).
+  QRect area;
+  const Drawn drawn = draw(handle);
+  if (drawn.valid) {
+    const double reach = sizeOf(handle.manipulator).grab;
+    area = QRectF(drawn.handle, drawn.tip).normalized().adjusted(-reach, -reach, reach, reach).toAlignedRect();
+  }
+  // Through the 3D view's tips: never in the way of a click (mitcad#4105).
+  showViewToolTip(global, text, &m_viewer, area);
+  if (handle.key != m_tipShown || text != m_tipText) {
+    qDebug().noquote() << QStringLiteral("Handle tooltip %1 %2: %3").arg(m_command, handle.key, text);
+  }
+  m_tipShown = handle.key;
+  m_tipText = text;
+}
+
+ManipulatorOverlay::DragValue ManipulatorOverlay::valueAt(const Handle& handle, const QPointF& position) {
+  const Manipulator& m = handle.manipulator;
+  if (m.kind == Manipulator::Kind::Arrow) {
+    // Along the arrow's line on the screen: a millimetre is this long.
+    const QPointF a = m_viewer.toWidgetF(m.origin);
+    const QPointF b = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(m.direction)));
+    const QPointF ab = b - a;
+    const double length2 = QPointF::dotProduct(ab, ab);
+    if (length2 < 1e-4) {
+      return {handle.value, handle.value}; // looking along the arrow
+    }
+    // Where the arrow was grabbed, not its base, follows the cursor. An
+    // arrow kept clear of its origin (mitcad#2508): the value whose knob
+    // is drawn there, so that the first move takes it from where it was
+    // grabbed, not from its value's own point.
+    const double factor = std::abs(m.factor) > 1e-12 ? m.factor : 1.0;
+    double along = QPointF::dotProduct(position - m_grab - a, ab) / length2;
+    if (m.clearOfOrigin) {
+      const double pixels = std::sqrt(length2);
+      along = clearValue(along * pixels, clearLift(m)) / pixels;
+    }
+    const double raw = bounded(m, m.base + along / factor);
+    // The step fixed when the drag began (mitcad#1431); a value asked
+    // for outside a drag at the step it would take now.
+    const double step = m_dragStep > 0.0 ? m_dragStep : arrowStep(handle).step;
+    return {bounded(m, std::round(raw / step) * step), raw};
+  }
+  const double angle = ringAngle(handle, position);
+  if (!std::isfinite(angle)) {
+    return {handle.value, handle.value}; // the ring is edge-on
+  }
+  // Continuous from where the drag began, in whole degrees.
+  double turn = angle - m_angleLast;
+  while (turn > kPi) {
+    turn -= 2.0 * kPi;
+  }
+  while (turn < -kPi) {
+    turn += 2.0 * kPi;
+  }
+  m_angleLast = angle;
+  m_turned += turn;
+  const double factor = ringFactor(m);
+  double raw = m_dragStart + m_turned / factor;
+  if (const double held = bounded(m, raw); held != raw) {
+    // Turned past a bound (mitcad#3098: a joint's limit): it stays there,
+    // and the turn past it is forgotten, so that turning back moves it
+    // back at once.
+    raw = held;
+    m_turned = (raw - m_dragStart) * factor;
+  }
+  if (std::abs(factor - 1.0) > 1e-12) {
+    // A length along an arc (mitcad#1850): by the zoom's step at the ring.
+    const double step = niceHandleStep(3.0 * pixelSize(m.origin));
+    return {bounded(m, step > 0.0 ? std::round(raw / step) * step : raw), raw};
+  }
+  const double degree = kPi / 180.0;
+  return {bounded(m, std::round(raw / degree) * degree), raw};
+}
+
+ManipulatorOverlay::ArrowStep ManipulatorOverlay::arrowStep(const Handle& handle) const {
+  // About three pixels of the view along the arrow, in the value's unit;
+  // finer by the geometry's size, else the value the drag starts from
+  // (HandleStep.hpp, mitcad#1431).
+  const Manipulator& m = handle.manipulator;
+  const double factor = std::abs(m.factor) > 1e-12 ? std::abs(m.factor) : 1.0;
+  HandleStepInput input;
+  input.zoom = 3.0 * pixelSize(m.origin) / factor;
+  input.scale = m.scale;
+  if (handle.length && m.valueScale) {
+    input.value = m_drag >= 0 ? m_dragStart : handle.value;
+  }
+  input.finest = handle.finest;
+  return {handleStep(input), niceHandleStep(input.zoom)};
+}
+
+double ManipulatorOverlay::ringAngle(const Handle& handle, const QPointF& position) const {
+  // In the ring's plane as the screen shows it: position = c + u r + v s.
+  const Manipulator& m = handle.manipulator;
+  const gp_Vec cross = gp_Vec(m.direction).Crossed(gp_Vec(m.reference));
+  if (m.kind != Manipulator::Kind::Ring || cross.Magnitude() < 1e-9) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  const double radius = ringRadius(m);
+  const gp_Dir side(cross);
+  const QPointF c = m_viewer.toWidgetF(m.origin);
+  const QPointF r = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(m.reference) * radius)) - c;
+  const QPointF s = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(side) * radius)) - c;
+  const double det = r.x() * s.y() - r.y() * s.x();
+  if (std::abs(det) < 1e-3) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  const QPointF p = position - c;
+  const double u = (p.x() * s.y() - p.y() * s.x()) / det;
+  const double v = (r.x() * p.y() - r.y() * p.x()) / det;
+  return std::atan2(v, u);
+}
+
+void ManipulatorOverlay::setHandlesShown(bool shown) {
+  if (shown == !isHidden()) {
+    return;
+  }
+  setVisible(shown);
+  publishBoxes(); // none while hidden
+  if (shown) {
+    logPlaces();
+  } else {
+    // Shown again, the places are logged again, also where they were
+    // (mitcad#1844: a set-aside command's handles back).
+    m_logged.clear();
+  }
+}
+
+bool ManipulatorOverlay::eventFilter(QObject* watched, QEvent* event) {
+  if (m_banner && watched == m_banner.data()) {
+    // The view's banner came, went or moved: the hint keeps below it.
+    switch (event->type()) {
+    case QEvent::Show:
+    case QEvent::Hide:
+    case QEvent::Move:
+    case QEvent::Resize:
+      placeHint();
+      break;
+    default:
+      break;
+    }
+    return false;
+  }
+  if (watched != &m_viewer) {
+    return QWidget::eventFilter(watched, event);
+  }
+  if (isHidden() && event->type() != QEvent::Resize) {
+    return false; // hidden with the preview (mitcad#1421) or the command ended: the view's
+  }
+  // An exception must not leave a Qt event handler: a handle that cannot
+  // be worked out (degenerate geometry) just takes no events.
+  try {
+    return viewerEvent(event);
+  } catch (const std::exception& e) {
+    qWarning().noquote() << "Manipulator:" << e.what();
+    m_drag = -1;
+    m_pending = -1;
+    m_visualValue.reset();
+    pointArrow(-1);
+    return false;
+  }
+}
+
+bool ManipulatorOverlay::viewerEvent(QEvent* event) {
+  switch (event->type()) {
+  case QEvent::Resize:
+    resize(m_viewer.size());
+    placeHint();
+    return false;
+  case QEvent::ToolTip: {
+    // A value box says what a click on it does (mitcad#1181).
+    const auto* help = static_cast<const QHelpEvent*>(event);
+    const int box = boxAt(help->pos());
+    if (box < 0) {
+      // A value arrow names the field a drag of it changes (mitcad#3833),
+      // where a press would take it (handleAt).
+      const int arrow = m_drag < 0 && m_pending < 0 ? arrowAt(handleAt(help->pos()), box) : -1;
+      if (arrow < 0) {
+        return false;
+      }
+      showArrowTip(arrow, help->globalPos());
+      return true;
+    }
+    // Through the 3D view's tips: never in the way of a click (mitcad#4105).
+    showViewToolTip(help->globalPos(),
+                    tr("%1: click to type a value; Enter keeps it, Esc cancels")
+                        .arg(m_handles[static_cast<std::size_t>(box)].label),
+                    &m_viewer, m_boxes[static_cast<std::size_t>(box)].toAlignedRect());
+    return true;
+  }
+  case QEvent::Leave:
+    // The pointer left the view: no arrow is pointed at (mitcad#3833).
+    m_pointerIn = false;
+    pointArrow(-1);
+    return false;
+  case QEvent::Wheel:
+    // A zoom is a navigation: the arrow pointed at moves from under the
+    // pointer; the next move finds it again (mitcad#3833).
+    pointArrow(-1);
+    return false;
+  case QEvent::WindowBlocked:
+    // A modal dialog took the input (a long computation's progress, P7),
+    // and with it the release: a drag ends at the value it has.
+    pointArrow(-1);
+    m_pending = -1;
+    m_boxKey.clear();
+    if (m_drag >= 0) {
+      const QString key = m_handles[static_cast<std::size_t>(m_drag)].key;
+      const double value = m_handles[static_cast<std::size_t>(m_drag)].value;
+      logDragFeedback();
+      m_drag = -1;
+      m_visualValue.reset();
+      update();
+      qDebug().noquote() << QStringLiteral("Manipulator %1 %2 dragged to %3 (ended by a dialog)")
+                                .arg(m_command, key)
+                                .arg(value, 0, 'g', 10);
+      emit dragFinished(key);
+    }
+    return false;
+  case QEvent::MouseButtonPress: {
+    auto* e = static_cast<QMouseEvent*>(event);
+    // A press starts a drag, a click or a navigation: the arrow's tooltip
+    // and its row's highlight end (mitcad#3833).
+    pointArrow(-1);
+    if (e->button() != Qt::LeftButton) {
+      return false;
+    }
+    // A value box takes the click: it edits the value (mitcad#656).
+    if (const int box = boxAt(e->position()); box >= 0) {
+      m_boxKey = m_handles[static_cast<std::size_t>(box)].key;
+      return true;
+    }
+    const int at = handleAt(e->position());
+    if (at < 0) {
+      return false;
+    }
+    // A drag once the mouse moves; a click stays with the handle and does
+    // nothing (mitcad#1105).
+    m_pending = at;
+    m_pressAt = e->position();
+    m_visualValue.reset();
+    m_dragMoves = m_semanticChanges = m_visualUpdates = m_dragPaints = 0;
+    return true;
+  }
+  case QEvent::MouseMove: {
+    auto* e = static_cast<QMouseEvent*>(event);
+    if (!m_boxKey.isEmpty()) {
+      return true; // a value box held: its click comes with the release
+    }
+    if (m_pending >= 0 || m_drag >= 0) { ++m_dragMoves; }
+    if (m_pending >= 0 && m_drag < 0) {
+      const QPointF moved = e->position() - m_pressAt;
+      if (std::hypot(moved.x(), moved.y()) < 3.0 ||
+          m_handles[static_cast<std::size_t>(m_pending)].manipulator.kind == Manipulator::Kind::Toggle) {
+        return true; // a toggle is clicked, not dragged
+      }
+      m_drag = m_pending;
+      m_pending = -1;
+      const Handle& handle = m_handles[static_cast<std::size_t>(m_drag)];
+      m_dragStart = handle.value;
+      // An arrow keeps the point grabbed under the cursor; a ring turns by
+      // as much as the cursor turns about it from where it was pressed. An
+      // arrow drawn clear of its origin (mitcad#2481) is grabbed where it
+      // is drawn, so that it ends where the pointer is released; valueAt
+      // gives the value whose knob is drawn under it (mitcad#2508).
+      m_grab = m_pressAt - draw(handle).handle;
+      m_angleLast = ringAngle(handle, m_pressAt);
+      m_turned = 0.0;
+      m_visualValue = handle.value;
+      m_dragStep = 0.0;
+      m_firstMove = true;
+      // For UI tests: the color it is drawn in while dragged (mitcad#1707).
+      qDebug().noquote() << QStringLiteral("Handle drag %1 %2: color %3")
+                                .arg(m_command, handle.key, colorRoleName(activeRole(handle.manipulator)));
+      if (handle.manipulator.kind == Manipulator::Kind::Arrow) {
+        // One step for the whole drag (mitcad#1431), logged for the UI
+        // tests with the zoom's step it may be finer than.
+        const ArrowStep step = arrowStep(handle);
+        m_dragStep = step.step;
+        qDebug().noquote() << QStringLiteral("Manipulator %1 %2 drag step %3 (zoom step %4)")
+                                  .arg(m_command, handle.key)
+                                  .arg(step.step, 0, 'g', 6)
+                                  .arg(step.zoom, 0, 'g', 6);
+      }
+      // The command keeps its inputs as they are now (InputDef::onHandleDrag).
+      emit dragStarted(handle.key, handle.manipulator.element);
+    }
+    if (m_drag >= 0) {
+      Handle& handle = m_handles[static_cast<std::size_t>(m_drag)];
+      const DragValue value = valueAt(handle, e->position());
+      if (std::exchange(m_firstMove, false) && handle.manipulator.kind == Manipulator::Kind::Arrow) {
+        // For UI tests (mitcad#2508): how far the drag's first move took
+        // the pointer along the arrow and the value's point, in pixels on
+        // the screen; a value that jumps moves much further.
+        const Manipulator& m = handle.manipulator;
+        const QPointF a = m_viewer.toWidgetF(m.origin);
+        const QPointF ab = m_viewer.toWidgetF(m.origin.Translated(gp_Vec(m.direction))) - a;
+        const double pixels = std::hypot(ab.x(), ab.y());
+        if (pixels > 1e-2) {
+          const double pointer = QPointF::dotProduct(e->position() - m_pressAt, ab) / pixels;
+          const double factor = std::abs(m.factor) > 1e-12 ? m.factor : 1.0;
+          const double moved = (value.continuous - m_dragStart) * factor * pixels;
+          qDebug().noquote() << QStringLiteral("Handle first move %1 %2: %3 px along the arrow, the value %4 px")
+                                    .arg(m_command, handle.key)
+                                    .arg(pointer, 0, 'f', 1)
+                                    .arg(moved, 0, 'f', 1);
+        }
+      }
+      if (!m_visualValue || *m_visualValue != value.continuous) {
+        m_visualValue = value.continuous;
+        ++m_visualUpdates;
+        update();
+      }
+      if (value.snapped != handle.value) {
+        handle.value = value.snapped;
+        ++m_semanticChanges;
+        emit dragged(handle.key, value.snapped);
+      }
+      return true;
+    }
+    // No handle hovers while a button the view took is held, an orbit's or a
+    // pan's (mitcad#3481): the pointer passes over the handles on its way,
+    // and each change laid the boxes out and logged the places again. The
+    // next move with the buttons up finds the hover.
+    if (e->buttons() != Qt::NoButton) {
+      return false;
+    }
+    const int hover = handleAt(e->position());
+    const int boxHover = boxAt(e->position());
+    if (hover != m_hover || boxHover != m_boxHover) {
+      if (hover != m_hover) {
+        // For UI tests: the handle under the mouse and the color it is
+        // drawn in now (mitcad#1707).
+        if (hover >= 0) {
+          const Handle& handle = m_handles[static_cast<std::size_t>(hover)];
+          qDebug().noquote() << QStringLiteral("Handle hover %1 %2: color %3")
+                                    .arg(m_command, handle.key, colorRoleName(activeRole(handle.manipulator)));
+        } else {
+          qDebug().noquote() << QStringLiteral("Handle hover %1: none").arg(m_command);
+        }
+      }
+      // A box shown only while its handle or itself is under the mouse
+      // comes or goes (Manipulator::boxAtZero).
+      m_hover = hover;
+      m_boxHover = boxHover;
+      publishBoxes();
+      update();
+      logPlaces();
+    }
+    // A value arrow under the pointer names its field: the field's row
+    // highlighted, its tooltip after the usual delay (mitcad#3833).
+    m_pointer = e->position();
+    m_pointerIn = true;
+    pointArrow(arrowAt(hover, boxHover));
+    return false;
+  }
+  case QEvent::MouseButtonRelease: {
+    auto* e = static_cast<QMouseEvent*>(event);
+    if (e->button() != Qt::LeftButton) {
+      return false;
+    }
+    if (!m_boxKey.isEmpty()) {
+      const QString key = std::exchange(m_boxKey, QString());
+      const int box = boxAt(e->position());
+      if (box >= 0 && m_handles[static_cast<std::size_t>(box)].key == key) {
+        const QPoint centre = m_boxes[static_cast<std::size_t>(box)].center().toPoint();
+        qDebug().noquote() << QStringLiteral("Value box %1 %2 clicked").arg(m_command, key);
+        emit valueBoxClicked(key, centre);
+      }
+      return true;
+    }
+    if (m_pending >= 0 &&
+        m_handles[static_cast<std::size_t>(m_pending)].manipulator.kind == Manipulator::Kind::Toggle) {
+      // A pattern's instance turned on or off (P9).
+      const Handle& handle = m_handles[static_cast<std::size_t>(m_pending)];
+      m_pending = -1;
+      qDebug().noquote() << QStringLiteral("Manipulator %1 %2.%3 toggled")
+                                .arg(m_command, handle.key)
+                                .arg(handle.manipulator.element);
+      emit toggled(handle.key, handle.manipulator.element);
+      return true;
+    }
+    if (m_pending >= 0) {
+      // Not dragged: the press was meant for the handle, so the click does
+      // nothing. It never goes on to the view, where it would pick what is
+      // under the handle or turn the view on the orientation cube
+      // (mitcad#1105).
+      const Handle& handle = m_handles[static_cast<std::size_t>(m_pending)];
+      const QString key = handle.key;
+      m_pending = -1;
+      qDebug().noquote() << QStringLiteral("Manipulator %1 %2 clicked without a drag: kept by the handle")
+                                .arg(m_command, key);
+      // An arrow's or a ring's click opens a value editor at its knob
+      // (mitcad#3828); the command decides whether its input takes one.
+      if (handle.manipulator.kind == Manipulator::Kind::Arrow || handle.manipulator.kind == Manipulator::Kind::Ring) {
+        QPoint knob = e->position().toPoint();
+        try {
+          if (const Drawn drawn = draw(handle); drawn.valid) {
+            knob = drawn.handle.toPoint();
+          }
+        } catch (const std::exception&) {
+          // Degenerate: where the click was.
+        }
+        emit handleClicked(key, knob);
+      }
+      return true;
+    }
+    if (m_drag < 0) {
+      return false;
+    }
+    const QString key = m_handles[static_cast<std::size_t>(m_drag)].key;
+    const double value = m_handles[static_cast<std::size_t>(m_drag)].value;
+    logDragFeedback();
+    m_drag = -1;
+    m_visualValue.reset();
+    update();
+    qDebug().noquote() << QStringLiteral("Manipulator %1 %2 dragged to %3")
+                              .arg(m_command, key)
+                              .arg(value, 0, 'g', 10);
+    emit dragFinished(key);
+    logPlaces();
+    emit dragReleased(key); // its field takes the keyboard (mitcad#3828)
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
+void ManipulatorOverlay::paintEvent(QPaintEvent*) {
+  if (m_drag >= 0) { ++m_dragPaints; }
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing);
+  layoutBoxes(); // the dragged value's box where its handle is now
+  // Lines of the command's own (a belt's pitch line, mitcad#656).
+  painter.setPen(QPen(QColor(0x1f, 0x9d, 0x8b), 1.6));
+  painter.setBrush(Qt::NoBrush);
+  for (const std::vector<gp_Pnt>& line : m_lines) {
+    QPolygonF points;
+    for (const gp_Pnt& point : line) {
+      points << m_viewer.toWidgetF(point);
+    }
+    painter.drawPolyline(points);
+  }
+  // And in colours of their own (mitcad#3997: a grid's cells under the
+  // pointer or a drag), a filled one faintly filled.
+  for (const ViewZone& zone : m_zones) {
+    QPolygonF points;
+    for (const gp_Pnt& point : zone.points) {
+      points << m_viewer.toWidgetF(point);
+    }
+    const QColor color = viewColor(zone.role, false);
+    painter.setPen(QPen(color, 2.0));
+    if (zone.filled && zone.closed) {
+      QColor fill = color;
+      fill.setAlphaF(0.22F);
+      painter.setBrush(fill);
+    } else {
+      painter.setBrush(Qt::NoBrush);
+    }
+    if (zone.closed) {
+      painter.drawPolygon(points);
+    } else {
+      painter.drawPolyline(points);
+    }
+  }
+  painter.setBrush(Qt::NoBrush);
+  for (std::size_t i = 0; i < m_handles.size(); ++i) {
+    Drawn drawn;
+    Drawn snapped;
+    try {
+      snapped = draw(m_handles[i]);
+      drawn = snapped;
+      if (static_cast<int>(i) == m_drag && m_visualValue && *m_visualValue != m_handles[i].value) {
+        Handle visual = m_handles[i];
+        visual.value = *m_visualValue;
+        drawn = draw(visual);
+      }
+    } catch (const std::exception&) {
+      continue; // degenerate: not drawn
+    }
+    if (!drawn.valid) {
+      continue;
+    }
+    const bool active = static_cast<int>(i) == m_drag || static_cast<int>(i) == m_hover;
+    const QColor highlight = activeColor(m_handles[i].manipulator);
+    const QColor color = active ? highlight : handleColor(m_handles[i].manipulator);
+    // Seen edge-on and not under the mouse: fainter (mitcad#1707), Free
+    // Move's; the other commands' handles are drawn as they were. A large
+    // arrow seen end-on takes no press (handleAt), so it is not drawn
+    // either (mitcad#3895: no handle is drawn that cannot be dragged); a
+    // ring seen edge-on still turns, faint.
+    const bool faint = !active && m_handles[i].manipulator.large && seenEdgeOn(m_handles[i].manipulator);
+    if (faint && m_handles[i].manipulator.kind == Manipulator::Kind::Arrow) {
+      continue;
+    }
+    painter.setOpacity(faint ? kFaintOpacity : 1.0);
+    // A quiet handle's line from its origin and its arc only while it or
+    // its box is under the mouse or dragged (mitcad#1747).
+    const bool lined = !m_handles[i].manipulator.quiet || isActive(static_cast<int>(i));
+    if (m_handles[i].manipulator.kind == Manipulator::Kind::Marker && m_handles[i].manipulator.pointing) {
+      // A construction plane's normal (mitcad#2048): a short arrow from a
+      // small dot; seen end-on, a dot in a ring towards the viewer, a
+      // cross in a ring away from it.
+      const QPointF at = drawn.origin;
+      painter.setBrush(Qt::NoBrush);
+      if (drawn.tip != drawn.origin) {
+        haloed(painter, QPen(kInk, 2.0, Qt::SolidLine, Qt::RoundCap),
+               [&painter, &drawn] { painter.drawLine(drawn.origin, drawn.tip); });
+        const QPointF along = unit(drawn.tip - drawn.origin);
+        const QPointF across(-along.y(), along.x());
+        QPolygonF head;
+        head << drawn.tip + along * 8.0 << drawn.tip + across * 4.5 << drawn.tip - across * 4.5;
+        painter.setPen(QPen(kHalo, 1.5));
+        painter.setBrush(kInk);
+        painter.drawPolygon(head);
+        painter.drawEllipse(at, 3.0, 3.0);
+      } else {
+        haloed(painter, QPen(kInk, 1.5), [&painter, &at] { painter.drawEllipse(at, 7.0, 7.0); });
+        const bool away = gp_Vec(m_handles[i].manipulator.direction).Dot(gp_Vec(m_viewer.viewDirection())) > 0.0;
+        if (away) {
+          painter.setPen(QPen(kInk, 1.5));
+          painter.drawLine(at + QPointF(-4.5, -4.5), at + QPointF(4.5, 4.5));
+          painter.drawLine(at + QPointF(-4.5, 4.5), at + QPointF(4.5, -4.5));
+        } else {
+          painter.setPen(Qt::NoPen);
+          painter.setBrush(kInk);
+          painter.drawEllipse(at, 2.5, 2.5);
+        }
+      }
+      if (!m_handles[i].manipulator.text.isEmpty()) {
+        pointerCaption(painter, drawn.origin, drawn.tip, m_handles[i].manipulator.text);
+      }
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Marker && m_handles[i].tint.isValid()) {
+      // A pick's marker (mitcad#3467): a dot in its input's colour in a
+      // white ring over the dark halo, so that it reads on a light and a
+      // dark background and over the curve it marks whatever the colour;
+      // provisional (what a click would take), a hollow dashed ring of the
+      // input's hover colour round a small dot. The shape and the label
+      // ("End 1") tell them apart without the colour.
+      const Handle& pick = m_handles[i];
+      const QPointF at = drawn.handle;
+      if (pick.provisional) {
+        painter.setBrush(Qt::NoBrush);
+        haloed(painter, QPen(pick.tint, 2.5, Qt::DashLine, Qt::FlatCap),
+               [&painter, &at] { painter.drawEllipse(at, 8.0, 8.0); });
+        painter.setPen(QPen(kHalo, 1.5));
+        painter.setBrush(pick.tint);
+        painter.drawEllipse(at, 3.0, 3.0);
+      } else {
+        painter.setPen(QPen(kHalo, 1.0 + kHaloExtra));
+        painter.setBrush(QColor(Qt::white));
+        painter.drawEllipse(at, 8.0, 8.0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(pick.tint);
+        painter.drawEllipse(at, 5.5, 5.5);
+      }
+      markerLabel(painter, at, pick.label, pick.tint);
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Marker) {
+      const QPointF at = drawn.handle;
+      painter.setPen(QPen(kInk, 2.0));
+      painter.setBrush(QColor(0xff, 0xd1, 0x80));
+      painter.drawEllipse(at, 7.0, 7.0);
+      painter.drawLine(at + QPointF(-11, 0), at + QPointF(11, 0));
+      painter.drawLine(at + QPointF(0, -11), at + QPointF(0, 11));
+      markerLabel(painter, at, m_handles[i].label, QColor());
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Toggle && drawn.tip != drawn.handle) {
+      // A pointing toggle (a Contour's outline, mitcad#3018): an arrow from
+      // a dot on the line to the side it stands for, which a click turns
+      // over.
+      painter.setBrush(Qt::NoBrush);
+      haloed(painter, QPen(color, 3.0, Qt::SolidLine, Qt::RoundCap),
+             [&painter, &drawn] { painter.drawLine(drawn.handle, drawn.tip); });
+      const QPointF along = unit(drawn.tip - drawn.handle);
+      const QPointF across(-along.y(), along.x());
+      QPolygonF head;
+      head << drawn.tip + along * 11.0 << drawn.tip + across * 6.5 << drawn.tip - across * 6.5;
+      painter.setPen(QPen(kHalo, 1.5));
+      painter.setBrush(color);
+      painter.drawPolygon(head);
+      painter.drawEllipse(drawn.handle, 3.5, 3.5);
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Toggle &&
+               !m_handles[i].manipulator.text.isEmpty()) {
+      // A numbered toggle (Bend Order's bend lines, mitcad#3379): its text
+      // in a dot as large as it needs, filled while it is on.
+      const Manipulator& m = m_handles[i].manipulator;
+      const QRectF text = painter.fontMetrics().boundingRect(m.text);
+      const double radius = std::max(9.0, std::hypot(text.width(), text.height()) / 2.0 + 3.0);
+      painter.setPen(QPen(active ? highlight : kInk, 1.5));
+      painter.setBrush(m.on ? color : QColor(Qt::white));
+      painter.drawEllipse(drawn.handle, radius, radius);
+      painter.setPen(m.on ? QColor(Qt::white) : kInk);
+      painter.drawText(QRectF(drawn.handle - QPointF(radius, radius), QSizeF(2.0 * radius, 2.0 * radius)),
+                       Qt::AlignCenter, m.text);
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Toggle) {
+      // A pattern's instance (P9): filled while it is made, hollow when
+      // suppressed.
+      painter.setPen(QPen(active ? highlight : kInk, 1.5));
+      painter.setBrush(m_handles[i].manipulator.on ? color : QColor(Qt::white));
+      painter.drawEllipse(drawn.handle, 6.0, 6.0);
+    } else if (m_handles[i].manipulator.kind == Manipulator::Kind::Arrow) {
+      if (lined && m_handles[i].manipulator.valueBox) {
+        // A dimension (mitcad#656): a solid line from the reference, a
+        // short bar across it there.
+        painter.setPen(QPen(color, 1.4));
+        painter.drawLine(drawn.origin, drawn.handle);
+        const QPointF line = unit(drawn.handle - drawn.origin);
+        const QPointF bar(-line.y() * 6.0, line.x() * 6.0);
+        painter.drawLine(drawn.origin - bar, drawn.origin + bar);
+      } else if (lined) {
+        painter.setPen(QPen(color, 1.0, Qt::DashLine));
+        painter.drawLine(drawn.origin, drawn.handle);
+      }
+      // The shaft, its head and its knob over a dark halo (mitcad#1581).
+      const HandleSize size = sizeOf(m_handles[i].manipulator);
+      painter.setBrush(Qt::NoBrush);
+      haloed(painter, QPen(color, size.shaft, Qt::SolidLine, Qt::RoundCap),
+             [&painter, &drawn] { painter.drawLine(drawn.handle, drawn.tip); });
+      const QPointF along = unit(drawn.tip - drawn.handle);
+      const QPointF across(-along.y(), along.x());
+      QPolygonF head;
+      head << drawn.tip + along * (10.0 * size.scale) << drawn.tip + across * (6.0 * size.scale)
+           << drawn.tip - across * (6.0 * size.scale);
+      painter.setPen(QPen(kHalo, 1.5));
+      painter.setBrush(color);
+      painter.drawPolygon(head);
+      painter.drawEllipse(drawn.handle, 3.5 * size.scale, 3.5 * size.scale);
+    } else {
+      const HandleSize size = sizeOf(m_handles[i].manipulator);
+      painter.setBrush(Qt::NoBrush);
+      haloed(painter, QPen(color, active ? size.line + 1.0 : size.line),
+             [&painter, &drawn] { painter.drawPolyline(drawn.ring); });
+      if (!drawn.arc.isEmpty() && lined) {
+        // An angle's dimension (mitcad#656): the zero line along the
+        // reference, the arc to the knob.
+        painter.setPen(QPen(color, 1.4));
+        painter.drawLine(drawn.origin, drawn.zero);
+        haloed(painter, QPen(color, std::max(size.shaft - 1.0, 3.0), Qt::SolidLine, Qt::RoundCap),
+               [&painter, &drawn] { painter.drawPolyline(drawn.arc); });
+      }
+      if (lined) {
+        painter.setPen(QPen(color, 1.0, Qt::DashLine));
+        painter.drawLine(drawn.origin, drawn.handle);
+      }
+      painter.setPen(QPen(kHalo, 1.5));
+      painter.setBrush(color);
+      painter.drawEllipse(drawn.handle, size.knob, size.knob);
+    }
+    if (i < m_boxes.size() && !m_boxes[i].isEmpty()) {
+      // The value, where a click edits it (mitcad#656), as the layout
+      // pass placed it; a thin leader back to where it belongs when the
+      // pass moved it (off another box or a panel).
+      const QRectF& placed = m_boxes[i];
+      if (!drawn.box.isEmpty() && !placed.contains(drawn.box.center())) {
+        const QPointF anchor = drawn.box.center();
+        const QPointF nearest(std::clamp(anchor.x(), placed.left(), placed.right()),
+                              std::clamp(anchor.y(), placed.top(), placed.bottom()));
+        painter.setPen(QPen(color, 1.0));
+        painter.drawLine(anchor, nearest);
+        painter.setBrush(color);
+        painter.drawEllipse(anchor, 2.0, 2.0);
+      }
+      // Under the mouse, the box stands out in the selection's blue: a
+      // click there types the value (mitcad#1181; its tooltip says so).
+      const bool boxHovered = static_cast<int>(i) == m_boxHover;
+      painter.setPen(QPen(boxHovered ? kActiveColor : color, boxHovered ? 2.0 : 1.0));
+      painter.setBrush(QColor(0xff, 0xff, 0xff, 235));
+      painter.drawRoundedRect(m_boxes[i], 4, 4);
+      painter.setPen(kInk);
+      painter.drawText(m_boxes[i], Qt::AlignCenter, m_handles[i].text);
+    }
+    if (static_cast<int>(i) == m_drag && m_visualValue && snapped.valid) {
+      // The moving arrow/knob follows the pointer continuously. This
+      // separate tick and the numeric field identify what will be kept.
+      painter.setPen(QPen(highlight, 1.0, Qt::DotLine));
+      painter.drawLine(drawn.handle, snapped.handle);
+      painter.setPen(QPen(highlight, 1.0));
+      painter.setBrush(kHandleColor);
+      painter.drawEllipse(snapped.handle, 2.5, 2.5);
+      painter.drawText(snapped.handle + QPointF(10, 18), tr("Snapped"));
+    }
+  }
+  painter.setOpacity(1.0);
+  if (!m_hint.isEmpty()) {
+    // A pill at the top of the view, over the model, below the cards
+    // floating over the view's top and the view's banner (mitcad#2190).
+    painter.setFont(font());
+    const QRectF box = hintRect();
+    painter.setPen(Qt::NoPen);
+    QColor pill = kInk;
+    pill.setAlpha(215);
+    painter.setBrush(pill);
+    painter.drawRoundedRect(box, box.height() / 2.0, box.height() / 2.0);
+    painter.setPen(Qt::white);
+    const QRectF text = box.adjusted(14, 0, -14, 0);
+    painter.drawText(text, Qt::AlignCenter,
+                     painter.fontMetrics().elidedText(m_hint, Qt::ElideMiddle, static_cast<int>(text.width())));
+  }
+}
+
+void ManipulatorOverlay::logDragFeedback() const {
+  if (timingLogged() && m_drag >= 0) {
+    qDebug().noquote() << QStringLiteral("Manipulator feedback %1 %2: moves=%3 semantic=%4 visual=%5 paints=%6")
+        .arg(m_command, m_handles[static_cast<std::size_t>(m_drag)].key)
+        .arg(m_dragMoves).arg(m_semanticChanges).arg(m_visualUpdates).arg(m_dragPaints);
+  }
+}
+
+void ManipulatorOverlay::logPlaces() {
+  if (!isVisible()) {
+    return;
+  }
+  layoutBoxes();
+  QStringList lines;
+  for (std::size_t index = 0; index < m_handles.size(); ++index) {
+    const Handle& handle = m_handles[index];
+    Drawn drawn;
+    try {
+      drawn = draw(handle);
+    } catch (const std::exception&) {
+      continue;
+    }
+    if (!drawn.valid) {
+      continue;
+    }
+    // Where a drag grabs it: the arrow's middle, the ring's knob.
+    const QPointF grab = handle.manipulator.kind == Manipulator::Kind::Arrow
+                             ? (drawn.handle + drawn.tip) / 2.0
+                             : drawn.handle;
+    const QPoint at = mapTo(window(), grab.toPoint());
+    if (handle.manipulator.kind == Manipulator::Kind::Marker && handle.tint.isValid()) {
+      // A pick's marker (mitcad#3467): where it is in the design and on the
+      // screen, in which colour on which background, for UI tests.
+      const gp_Pnt& point = handle.manipulator.origin;
+      lines << QStringLiteral("Pick marker %1 %2%3 world %4,%5,%6 at %7,%8 color %9 on a %10 view")
+                   .arg(m_command, handle.label, handle.provisional ? QStringLiteral(" provisional") : QString(),
+                        worldNumber(point.X()), worldNumber(point.Y()), worldNumber(point.Z()))
+                   .arg(at.x())
+                   .arg(at.y())
+                   .arg(handle.tint.name(), m_viewer.backgroundDark() ? QStringLiteral("dark") : QStringLiteral("light"));
+      continue;
+    }
+    if (handle.manipulator.kind == Manipulator::Kind::Marker) {
+      const gp_Pnt& point = handle.manipulator.origin;
+      lines << QStringLiteral("Preview marker %1 %2 world %3,%4,%5 at %6,%7")
+                   .arg(m_command, handle.label).arg(point.X()).arg(point.Y()).arg(point.Z()).arg(at.x()).arg(at.y());
+      if (handle.manipulator.pointing) {
+        // Which way it points in the design, for UI tests (mitcad#2048: a
+        // construction plane's normal turned over by Reverse Normal).
+        const auto rounded = [](double value) {
+          return QString::number(std::abs(value) < 5e-4 ? 0.0 : value, 'f', 3);
+        };
+        const gp_Dir& way = handle.manipulator.direction;
+        lines << QStringLiteral("Preview marker direction %1 %2: %3,%4,%5")
+                     .arg(m_command, handle.label, rounded(way.X()), rounded(way.Y()), rounded(way.Z()));
+        // Its caption beside the arrow (mitcad#3529), for UI tests.
+        if (!handle.manipulator.text.isEmpty()) {
+          lines << QStringLiteral("Preview marker caption %1: %2").arg(m_command, handle.manipulator.text);
+        }
+      }
+      continue;
+    }
+    // A pattern's instance "suppressed.2 (off)", one of an input's several
+    // handles "width.2" (mitcad#1747), else the input.
+    QString key = handle.key;
+    if (handle.manipulator.kind == Manipulator::Kind::Toggle) {
+      key = QStringLiteral("%1.%2%3")
+                .arg(handle.key)
+                .arg(handle.manipulator.element)
+                .arg(handle.manipulator.on ? QString() : QStringLiteral(" (off)"));
+      // A numbered toggle's text (mitcad#3379): `bends.4 (off) "2"`.
+      if (!handle.manipulator.text.isEmpty()) {
+        key += QStringLiteral(" \"%1\"").arg(handle.manipulator.text);
+      }
+    } else if (handle.manipulator.element >= 0) {
+      key = QStringLiteral("%1.%2").arg(handle.key).arg(handle.manipulator.element);
+    }
+    lines << QStringLiteral("Manipulator %1 %2 at %3,%4").arg(m_command, key).arg(at.x()).arg(at.y());
+    if (handle.manipulator.kind == Manipulator::Kind::Arrow ||
+        (handle.manipulator.kind == Manipulator::Kind::Toggle && handle.manipulator.pointing)) {
+      // Which way the arrow points in the design, for UI tests (mitcad#958:
+      // a sketch in a turned occurrence). Its own prefix, so that the
+      // lines above stay the newest "Manipulator ..." of the handle.
+      const auto rounded = [](double value) {
+        return QString::number(std::abs(value) < 5e-4 ? 0.0 : value, 'f', 3);
+      };
+      const gp_Dir& way = handle.manipulator.direction;
+      lines << QStringLiteral("Arrow direction %1 %2: %3,%4,%5")
+                   .arg(m_command, key, rounded(way.X()), rounded(way.Y()), rounded(way.Z()));
+    }
+    if (handle.manipulator.kind == Manipulator::Kind::Ring) {
+      // What a ring turns about on the screen, for UI tests: its knob lies
+      // the way the pointer does from here (mitcad#1459).
+      const QPoint centre = mapTo(window(), m_viewer.toWidgetF(handle.manipulator.origin).toPoint());
+      lines << QStringLiteral("Ring centre %1 %2 at %3,%4").arg(m_command, key).arg(centre.x()).arg(centre.y());
+    }
+    if (handle.manipulator.kind == Manipulator::Kind::Arrow || handle.manipulator.kind == Manipulator::Kind::Ring) {
+      // Where it is in the design and its color, for UI tests (mitcad#1580,
+      // mitcad#1581, mitcad#1583): an arrow's start and knob, a ring's
+      // center.
+      const Manipulator& m = handle.manipulator;
+      const auto point = [](const gp_Pnt& p) {
+        return QStringLiteral("%1,%2,%3").arg(worldNumber(p.X()), worldNumber(p.Y()), worldNumber(p.Z()));
+      };
+      const QString place =
+          m.kind == Manipulator::Kind::Arrow
+              ? QStringLiteral("origin %1, knob %2")
+                    .arg(point(m.origin),
+                         point(m.origin.Translated(gp_Vec(m.direction) * ((handle.value - m.base) * m.factor))))
+              : QStringLiteral("center %1").arg(point(m.origin));
+      lines << QStringLiteral("Handle world %1 %2: %3, color %4").arg(m_command, key, place, colorRoleName(m.color));
+      if (m.kind == Manipulator::Kind::Arrow) {
+        // Where its head is on the screen, for UI tests (mitcad#1707:
+        // Free Move's beyond the rings).
+        const QPoint head = mapTo(window(), drawn.tip.toPoint());
+        lines << QStringLiteral("Arrow head %1 %2 at %3,%4").arg(m_command, key).arg(head.x()).arg(head.y());
+        // Its knob and where it starts (mitcad#2508: an arrow kept clear
+        // of its origin, Manipulator::clearOfOrigin).
+        const QPoint knob = mapTo(window(), drawn.handle.toPoint());
+        const QPoint start = mapTo(window(), drawn.origin.toPoint());
+        lines << QStringLiteral("Arrow knob %1 %2 at %3,%4").arg(m_command, key).arg(knob.x()).arg(knob.y());
+        lines << QStringLiteral("Arrow start %1 %2 at %3,%4").arg(m_command, key).arg(start.x()).arg(start.y());
+      }
+      if (seenEdgeOn(m)) {
+        // Seen edge-on (mitcad#1707): a ring yields to the arrows, a large
+        // arrow takes no press.
+        lines << QStringLiteral("Handle seen edge-on %1 %2: %3")
+                     .arg(m_command, key,
+                          m.kind == Manipulator::Kind::Ring ? QStringLiteral("no press within an arrow's reach")
+                                                            : QStringLiteral("no press"));
+      }
+    }
+    if (index < m_boxes.size() && !m_boxes[index].isEmpty()) {
+      // Where a click edits the value (mitcad#656).
+      const QPoint box = mapTo(window(), m_boxes[index].center().toPoint());
+      lines << QStringLiteral("Value box %1 %2 at %3,%4: %5")
+                   .arg(m_command, handle.key)
+                   .arg(box.x())
+                   .arg(box.y())
+                   .arg(handle.text);
+    }
+  }
+  const QString logged = lines.join(QLatin1Char('\n'));
+  if (logged != m_logged) {
+    m_logged = logged;
+    for (const QString& line : lines) {
+      qDebug().noquote() << line;
+    }
+  }
+}
+
+} // namespace mitcad

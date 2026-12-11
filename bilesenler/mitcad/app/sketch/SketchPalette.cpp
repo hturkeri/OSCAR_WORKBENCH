@@ -1,0 +1,1823 @@
+// SPDX-License-Identifier: MIT
+#include "SketchPalette.hpp"
+
+#include <QAction>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QHBoxLayout>
+#include <QEvent>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHash>
+#include <QIcon>
+#include <QImage>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLayout>
+#include <QList>
+#include <QMenu>
+#include <QPainter>
+#include <QPixmap>
+#include <QPoint>
+#include <QAbstractButton>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSignalBlocker>
+#include <QStyle>
+#include <QStyleOptionButton>
+#include <QStringList>
+#include <QTextDocumentFragment>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QtLogging>
+#include <QtMath>
+
+#include <algorithm>
+#include <cstdlib>
+#include <functional>
+#include <initializer_list>
+#include <utility>
+
+#include "CurvatureCombFields.hpp"
+#include "../framework/Application.hpp"
+#include "../framework/CommandLayout.hpp"
+#include "../framework/ChromeStyle.hpp"
+#include "../framework/Command.hpp"
+#include "../framework/GlassCard.hpp"
+#include "../framework/NoticeLevel.hpp"
+#include "../framework/CommandRegistry.hpp"
+#include "../framework/PlaceWatcher.hpp"
+#include "../framework/PreferenceLinks.hpp"
+#include "../framework/TestSync.hpp"
+#include "../framework/Theme.hpp"
+#include "../framework/ToolVariants.hpp"
+#include "../framework/Ribbon.hpp"
+#include "AutoConstraint.hpp"
+#include "PaletteCreateTools.hpp"
+#include "PaletteFamilyButton.hpp"
+#include "PaletteWarnings.hpp"
+#include "SketchController.hpp"
+#include "../framework/UiSizes.hpp"
+
+namespace mitcad::sketch {
+namespace {
+
+// A titled section of the palette: a group box; in a floating card a flat
+// caption (semibold, small, subdued) over the widgets, without a frame.
+// `host` is the widget that takes the section's layout.
+struct Section {
+  QWidget* box = nullptr;
+  QWidget* host = nullptr;
+};
+
+Section makeSection(const QString& title) {
+  if (chromeStyle() != ChromeStyle::Floating) {
+    auto* box = new QGroupBox(title);
+    return {box, box};
+  }
+  auto* box = new QWidget;
+  auto* column = new QVBoxLayout(box);
+  column->setContentsMargins(0, 4, 0, 0);
+  column->setSpacing(4);
+  auto* caption = new QLabel(title);
+  QFont font = caption->font();
+  font.setWeight(QFont::DemiBold);
+  font.setPointSizeF(font.pointSizeF() * 0.92);
+  caption->setFont(font);
+  caption->setForegroundRole(QPalette::PlaceholderText);
+  auto* host = new QWidget;
+  column->addWidget(caption);
+  column->addWidget(host);
+  return {box, host};
+}
+
+QString autoConstraintTip(const QString& type) {
+  if (type == QStringLiteral("equal")) {
+    return QObject::tr("As long as the reference line, or the radius of the reference circle or arc");
+  }
+  if (type == QStringLiteral("horizontal_vertical")) {
+    return QObject::tr("The center level with the reference's center, or plumb with it, whichever it is "
+                       "nearer to");
+  }
+  if (type == QStringLiteral("concentric")) {
+    return QObject::tr("The center of the reference circle or arc");
+  }
+  if (type == QStringLiteral("parallel")) {
+    return QObject::tr("Parallel to the reference line");
+  }
+  if (type == QStringLiteral("perpendicular")) {
+    return QObject::tr("Perpendicular to the reference line");
+  }
+  return {};
+}
+
+// A check box's or radio button's indicator in the main window: a click
+// there toggles it whatever the width of its label.
+QPoint indicatorCenter(const QAbstractButton* button, QStyle::SubElement element) {
+  QStyleOptionButton option;
+  option.initFrom(button);
+  option.text = button->text();
+  const QRect indicator = button->style()->subElementRect(element, &option, button);
+  return GlassCard::mapToHost(button, indicator.center());
+}
+
+// How a checked palette button is drawn, for UI tests (mitcad#3709):
+// "outline accent yes, fill accent no, icon shown yes (icon marks 120, 118
+// shown, fill #c3d2ea)". The button drawn into an image: its top edge's
+// middle in the accent colour (the outline). The icon's marks: its pixels
+// that stand out from the window's colour as it is drawn unchecked (line
+// work, not its pale surfaces), found in the drawn button where they match
+// best. The fill: the commonest colour around the icon inside the button,
+// the family button's corner left out; the accent is a fill. The icon
+// shows when at least half its marks stand out from that fill.
+QString checkedLook(QToolButton* button, const QPalette& palette) {
+  // The colours of the palette the button's style sheet was made from
+  // (styleButton): the button's own palette is the style sheet's, whose
+  // window colour may be transparent and read as a dark theme.
+  QColor window = palette.color(QPalette::Window);
+  window.setAlpha(255);
+  const QColor accent = accentColor(palette);
+  // Over that opaque background: a grab leaves what the button does not
+  // paint transparent, and a translucent tint must count as the colour it
+  // shows (an image without alpha, so that no pixel keeps the colour of a
+  // nearly transparent one).
+  const QPixmap shot = button->grab();
+  const qreal ratio = shot.devicePixelRatio();
+  QImage image(shot.size(), QImage::Format_RGB32);
+  image.setDevicePixelRatio(ratio); // drawn pixel for pixel
+  image.fill(window);
+  {
+    QPainter painter(&image);
+    painter.drawPixmap(0, 0, shot);
+  }
+  if (image.width() < 8 || image.height() < 8) {
+    return QStringLiteral("not drawn");
+  }
+  // The largest difference of one channel.
+  const auto distance = [](QRgb a, QRgb b) {
+    return std::max({std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b))});
+  };
+  const int middle = image.width() / 2;
+  const bool outline = distance(image.pixel(middle, 0), accent.rgb()) <= 70 ||
+                       distance(image.pixel(middle, 1), accent.rgb()) <= 70;
+  QRect corner;
+  if (const auto* family = dynamic_cast<const PaletteFamilyButton*>(button)) {
+    const QRect rect = family->cornerRect();
+    corner = QRect(qFloor(rect.x() * ratio), qFloor(rect.y() * ratio), qCeil(rect.width() * ratio),
+                   qCeil(rect.height() * ratio));
+  }
+  // The icon as the button draws it (checked: its On state), and over the
+  // window's colour as it shows unchecked: its marks stand out there.
+  QImage icon = button->icon()
+                    .pixmap(button->iconSize(), ratio, QIcon::Normal, QIcon::On)
+                    .toImage()
+                    .convertToFormat(QImage::Format_ARGB32);
+  if (icon.isNull()) {
+    return QStringLiteral("outline accent %1, no icon").arg(outline ? QStringLiteral("yes") : QStringLiteral("no"));
+  }
+  icon.setDevicePixelRatio(ratio);
+  QImage plain(icon.size(), QImage::Format_RGB32);
+  plain.setDevicePixelRatio(ratio);
+  plain.fill(window);
+  {
+    QPainter painter(&plain);
+    painter.drawImage(0, 0, icon);
+  }
+  QList<QPoint> marks;
+  for (int y = 0; y < icon.height(); ++y) {
+    for (int x = 0; x < icon.width(); ++x) {
+      if (distance(plain.pixel(x, y), window.rgb()) > 60) {
+        marks.append(QPoint(x, y));
+      }
+    }
+  }
+  // Where the button drew it: centred, give or take the rounding; the
+  // place where its opaque marks match the drawn pixels best.
+  const QPoint centred((image.width() - icon.width()) / 2, (image.height() - icon.height()) / 2);
+  const int reach = qCeil(2 * ratio);
+  QPoint at = centred;
+  qint64 best = -1;
+  for (int dy = -reach; dy <= reach; ++dy) {
+    for (int dx = -reach; dx <= reach; ++dx) {
+      const QPoint offset = centred + QPoint(dx, dy);
+      qint64 cost = 0;
+      for (const QPoint& mark : std::as_const(marks)) {
+        const QPoint drawn = mark + offset;
+        if (!image.rect().contains(drawn)) {
+          cost += 255;
+        } else if (qAlpha(icon.pixel(mark)) >= 200) {
+          cost += distance(image.pixel(drawn), icon.pixel(mark));
+        }
+      }
+      if (best < 0 || cost < best) {
+        best = cost;
+        at = offset;
+      }
+    }
+  }
+  // The fill: the commonest colour inside the outline where the icon
+  // draws nothing.
+  const int inset = qCeil(2 * ratio);
+  const QRect inside = image.rect().adjusted(inset, inset, -inset, -inset);
+  const QRect iconBox(at, icon.size());
+  QHash<QRgb, int> counts;
+  for (int y = inside.top(); y <= inside.bottom(); ++y) {
+    for (int x = inside.left(); x <= inside.right(); ++x) {
+      const QPoint pixel(x, y);
+      if (corner.contains(pixel) || (iconBox.contains(pixel) && qAlpha(icon.pixel(pixel - at)) >= 16)) {
+        continue;
+      }
+      counts[image.pixel(pixel)] += 1;
+    }
+  }
+  QRgb fill = image.pixel(middle, std::min(image.height() - 1, inset));
+  int most = 0;
+  for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+    if (it.value() > most) {
+      most = it.value();
+      fill = it.key();
+    }
+  }
+  qsizetype shown = 0;
+  for (const QPoint& mark : std::as_const(marks)) {
+    const QPoint drawn = mark + at;
+    if (image.rect().contains(drawn) && distance(image.pixel(drawn), fill) > 40) {
+      ++shown;
+    }
+  }
+  const auto yesNo = [](bool value) { return value ? QStringLiteral("yes") : QStringLiteral("no"); };
+  return QStringLiteral("outline accent %1, fill accent %2, icon shown %3 (icon marks %4, %5 shown, fill %6)")
+      .arg(yesNo(outline), yesNo(distance(fill, accent.rgb()) <= 40), yesNo(!marks.isEmpty() && shown * 2 >= marks.size()))
+      .arg(marks.size())
+      .arg(shown)
+      .arg(QColor::fromRgb(fill).name());
+}
+
+} // namespace
+
+SketchPalette::SketchPalette(SketchController& controller, CommandRegistry& registry,
+                             const QStringList& constraints, QWidget* parent)
+    : QWidget(parent), m_c(controller), m_registry(registry) {
+  setObjectName(QStringLiteral("sketchPalette"));
+  auto* layout = new QVBoxLayout(this);
+  if (chromeStyle() == ChromeStyle::Floating) {
+    layout->setContentsMargins(4, 4, 4, 4); // the card has its own margins
+  }
+  m_title = new QLabel;
+  m_title->setObjectName(QStringLiteral("paletteTitle"));
+  m_status = new QLabel;
+  m_status->setObjectName(QStringLiteral("paletteStatus"));
+  m_status->setWordWrap(true);
+  // Conflicting constraints as a link: a click selects them (mitcad#1566).
+  m_status->setOpenExternalLinks(false);
+  m_status->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  connect(m_status, &QLabel::linkActivated, this, [this](const QString&) { selectConflicts(); });
+  layout->addWidget(m_title);
+  // Show Unconstrained at the status's right (mitcad#2026, GitHub
+  // mitcad/Mitcad#413): the curves and points that are not fully
+  // constrained selected, as the command of the same name does. On the
+  // status's row, so that the palette grows no taller.
+  if (chromeStyle() == ChromeStyle::Floating) {
+    m_showUnconstrained = new CapsuleButton(tr("Show Unconstrained"));
+  } else {
+    m_showUnconstrained = new QPushButton(tr("Show Unconstrained"));
+    m_showUnconstrained->setFocusPolicy(Qt::NoFocus);
+  }
+  m_showUnconstrained->setObjectName(QStringLiteral("paletteShowUnconstrained"));
+  m_showUnconstrained->setToolTip(tr("Selects the curves and points that are not fully constrained"));
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addWidget(m_status, 1);
+    row->addWidget(m_showUnconstrained, 0, Qt::AlignTop);
+    layout->addLayout(row);
+  }
+  connect(m_showUnconstrained, &QAbstractButton::clicked, this, [this] {
+    if (QAction* action = m_registry.action(QStringLiteral("sketch.show_unconstrained"))) {
+      qDebug().noquote() << QStringLiteral("Palette: Show Unconstrained");
+      action->trigger();
+    }
+  });
+  m_solve = new QLabel;
+  m_solve->setObjectName(QStringLiteral("paletteSolveNotices"));
+  m_solve->setWordWrap(true);
+  m_solve->setTextFormat(Qt::RichText);
+  // A notice about one constraint (mitcad#1992: one redundant only in
+  // part) is a link: the pointer over it paints the constraint in the view,
+  // a click selects it.
+  m_solve->setOpenExternalLinks(false);
+  m_solve->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+  connect(m_solve, &QLabel::linkHovered, this, [this](const QString& id) {
+    if (id.isEmpty()) {
+      if (!m_hoveredNotice.isEmpty() && m_c.hoverAnnotation() == m_hoveredNotice) {
+        m_c.setHoverAnnotation(QString());
+      }
+    } else if (m_c.isActive()) {
+      m_c.setHoverAnnotation(id);
+    }
+    m_hoveredNotice = id;
+    qDebug().noquote() << QStringLiteral("Palette: notice about %1 hovered")
+                              .arg(id.isEmpty() ? QStringLiteral("none") : id);
+  });
+  connect(m_solve, &QLabel::linkActivated, this, [this](const QString& id) {
+    const bool selected = m_c.selectItems(QStringList{id}, Qt::NoModifier);
+    qDebug().noquote() << QStringLiteral("Palette: notice selects %1: %2")
+                              .arg(id, selected ? QStringLiteral("yes") : QStringLiteral("no"));
+  });
+  m_solve->hide();
+  layout->addWidget(m_solve);
+  // The warnings under the status; a click on one selects what it is about
+  // (mitcad#264).
+  m_warnings = new PaletteWarnings;
+  m_warnings->activated = [this](int index) { selectWarning(index); };
+  // Acknowledge Warning and Show Warning Again on the sketch's own warnings
+  // (mitcad#3956): through the sketch edit's own path.
+  m_warnings->acknowledge = [this](bool acknowledged) { m_c.acknowledgeWarnings(acknowledged); };
+  layout->addWidget(m_warnings);
+  // Under a warning about linked projections that cannot follow their
+  // sources: the command that tidies them (mitcad#252).
+  if (chromeStyle() == ChromeStyle::Floating) {
+    m_cleanUp = new CapsuleButton(tr("Clean Up Stale Projections"));
+  } else {
+    m_cleanUp = new QPushButton(tr("Clean Up Stale Projections"));
+    m_cleanUp->setFocusPolicy(Qt::NoFocus);
+  }
+  m_cleanUp->setObjectName(QStringLiteral("paletteCleanUpStale"));
+  m_cleanUp->setToolTip(tr("Removes, trims or unlinks projected curves that no longer match their source"));
+  m_cleanUp->hide();
+  // Beside it, Project Again (mitcad#1303): the projections made anew from
+  // their sources, the constraints and dimensions on them carried over.
+  if (chromeStyle() == ChromeStyle::Floating) {
+    m_projectAgain = new CapsuleButton(tr("Project Again"));
+  } else {
+    m_projectAgain = new QPushButton(tr("Project Again"));
+    m_projectAgain->setFocusPolicy(Qt::NoFocus);
+  }
+  m_projectAgain->setObjectName(QStringLiteral("paletteProjectAgain"));
+  m_projectAgain->setToolTip(
+      tr("Projects the source again and carries the constraints and dimensions over to the new curves"));
+  m_projectAgain->hide();
+  auto* repairs = new QHBoxLayout;
+  repairs->setContentsMargins(0, 0, 0, 0);
+  repairs->addWidget(m_projectAgain);
+  repairs->addWidget(m_cleanUp);
+  repairs->addStretch(1);
+  layout->addLayout(repairs);
+  CommandRegistry* commands = &registry;
+  connect(m_cleanUp, &QAbstractButton::clicked, this, [commands] {
+    if (QAction* action = commands->action(QStringLiteral("sketch.clean_up_stale_projections"))) {
+      qDebug().noquote() << QStringLiteral("Palette: Clean Up Stale Projections from the warning");
+      action->trigger();
+    }
+  });
+  connect(m_projectAgain, &QAbstractButton::clicked, this, [commands] {
+    if (QAction* action = commands->action(QStringLiteral("sketch.project_again"))) {
+      qDebug().noquote() << QStringLiteral("Palette: Project Again from the warning");
+      action->trigger();
+    }
+  });
+
+  const Section options = makeSection(tr("Settings"));
+  options.box->setObjectName(QStringLiteral("paletteSettings"));
+  auto* optionLayout = new QVBoxLayout(options.host);
+  if (chromeStyle() == ChromeStyle::Floating) {
+    optionLayout->setContentsMargins(0, 0, 0, 0);
+    optionLayout->setSpacing(4);
+  }
+  const auto check = [optionLayout](const QString& text, const QString& name, const QString& tip) {
+    auto* box = new QCheckBox(text);
+    box->setObjectName(name);
+    box->setToolTip(tip);
+    box->setFocusPolicy(Qt::NoFocus);
+    optionLayout->addWidget(box);
+    return box;
+  };
+  // As X (mitcad#2040): with sketch curves selected it converts them and
+  // shows their state, partly checked when mixed; otherwise it is the mode
+  // for new geometry.
+  m_construction = check(tr("Construction (X)"), QStringLiteral("paletteConstruction"),
+                         tr("Selected curves become construction geometry, as X does; else new geometry does"));
+  m_signed = check(tr("Signed distances"), QStringLiteral("paletteSignedDistances"),
+                   tr("Sketch Dimension makes horizontal and vertical distances signed"));
+  m_grid = check(tr("Grid"), QStringLiteral("paletteGrid"),
+                 tr("Points that snap to nothing else snap to a grid that follows the zoom"));
+  // Lines acquired by resting the pointer on them (mitcad#2035).
+  m_extensions = check(tr("Line extensions"), QStringLiteral("paletteExtensions"),
+                       tr("Rest the pointer on a line to snap onto its extension and to where two such "
+                          "extensions meet"));
+  // The snaps on one row after "Snap to" (mitcad#2035): the settings take
+  // no taller a section for Line extensions, so that the Create buttons
+  // below stay in sight in a 1024x768 window (as Look At's row,
+  // mitcad#1705). Each box keeps its whole name for screen readers.
+  m_grid->setAccessibleName(tr("Snap to grid"));
+  m_extensions->setAccessibleName(tr("Snap to line extensions"));
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* label = new QLabel(tr("Snap to"));
+    label->setObjectName(QStringLiteral("paletteSnapLabel"));
+    m_snapLabel = label;
+    optionLayout->removeWidget(m_grid);
+    optionLayout->removeWidget(m_extensions);
+    row->addWidget(label);
+    row->addWidget(m_grid);
+    row->addWidget(m_extensions);
+    row->addStretch(1);
+    optionLayout->addLayout(row);
+  }
+  m_dimensions = check(tr("Show dimensions"), QStringLiteral("paletteDimensions"), QString());
+  // What dimensions show (mitcad#231).
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* label = new QLabel(tr("Dimension text"));
+    label->setObjectName(QStringLiteral("paletteDimensionTextLabel"));
+    m_dimensionLabel = label;
+    m_dimensionText = new QComboBox;
+    m_dimensionText->setObjectName(QStringLiteral("paletteDimensionText"));
+    m_dimensionText->addItems({tr("Value"), tr("Name"), tr("Name = value")});
+    m_dimensionText->setToolTip(tr("What a dimension shows: its value, its parameter's name (d3) or both"));
+    m_dimensionText->setFocusPolicy(Qt::NoFocus);
+    // The Windows session 0 test uses the wheel to select this option
+    // because its popups close immediately (ui-windows-lib.ps1).
+    if (qEnvironmentVariableIntValue("MITCAD_TEST_WHEEL_CHOOSES") == 1) {
+      Application::keepFieldWheelHandling(*m_dimensionText);
+    }
+    label->setBuddy(m_dimensionText);
+    row->addWidget(label);
+    row->addWidget(m_dimensionText, 1);
+    optionLayout->addLayout(row);
+  }
+  m_constraints = check(tr("Show constraints"), QStringLiteral("paletteConstraints"), QString());
+  // The symbol filter on its row (mitcad#3239): the settings take no
+  // taller a section for it, as Line extensions' row (mitcad#2035).
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    optionLayout->removeWidget(m_constraints);
+    row->addWidget(m_constraints);
+    addSymbolFilter(row);
+    row->addStretch(1);
+    optionLayout->addLayout(row);
+  }
+  // Off, the points are drawn only under the pointer and when selected
+  // (mitcad#1705); the finished sketches shown and 3D sketches follow it
+  // too (mitcad#1764). It starts from Preferences › Sketch › Show sketch
+  // points and holds for the rest of the session (mitcad#3625).
+  m_points = check(tr("Show points"), QStringLiteral("palettePoints"),
+                   tr("Draw the end, center and sketch points; hidden points still snap and show under the "
+                      "pointer"));
+  // Curvature Comb (mitcad#2520) on Show points' row: the settings take
+  // no taller a section for it, so that the Create buttons below stay in
+  // sight in a 1024x768 window (as Line extensions' row, mitcad#2035). Not
+  // on Show profiles' row, beside its settings button: that row was the
+  // section's widest and made the palette wider than the Docked Command
+  // panel (0.83.0 on Windows: Slot and Fix cut off at its right edge).
+  m_comb = check(tr("Curvature Comb"), QStringLiteral("paletteCurvatureComb"),
+                 tr("Comb the selected curves, else the splines, with their inflection points"));
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    optionLayout->removeWidget(m_points);
+    optionLayout->removeWidget(m_comb);
+    row->addWidget(m_points);
+    row->addWidget(m_comb);
+    row->addStretch(1);
+    optionLayout->addLayout(row);
+  }
+  // The comb's Density and Scale (mitcad#3636), right under it while it is
+  // checked: the section is no taller while it is not.
+  m_combFields = new CurvatureCombFields(QStringLiteral("palette"));
+  m_combFields->setVisible(false);
+  optionLayout->addWidget(m_combFields);
+  connect(m_combFields, &CurvatureCombFields::changed, &m_c, &SketchController::refreshCurvatureComb);
+  m_profiles = check(tr("Show profiles"), QStringLiteral("paletteProfiles"),
+                     tr("Shade the closed regions, which Extrude and Revolve take"));
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    optionLayout->removeWidget(m_profiles);
+    row->addWidget(m_profiles);
+    // Show profiles' settings button (mitcad#3246, GitHub
+    // mitcad/Mitcad#857): each sketch opens with Show profiles as
+    // Preferences › Sketch › Show profiles when a sketch opens says; the
+    // button opens that setting.
+    if (PreferenceLinkButton* link = PreferenceLinkButton::create(QLatin1String(kShowProfilesLink))) {
+      link->setObjectName(QStringLiteral("preference_paletteProfiles"));
+      row->addWidget(link, 0, Qt::AlignVCenter);
+    }
+    row->addStretch(1);
+    optionLayout->addLayout(row);
+  }
+  m_hideAbove = check(tr("Hide Above Sketch"), QStringLiteral("paletteHideAbove"),
+                      tr("Cut the bodies at the sketch plane and hide what is in front of it, "
+                         "as Section Analysis does"));
+  // Hide Bodies (mitcad#3236, GitHub mitcad/Mitcad#970), directly below:
+  // the same choice as Hide/Show Bodies' key (V) and the sketch's menu, for
+  // this edit only; checked while the bodies are hidden.
+  m_hideBodies = check(tr("Hide Bodies"), QStringLiteral("paletteHideBodies"),
+                       tr("Hide the bodies while you sketch, as Hide/Show Bodies does"));
+  // Turns the sketch into a 3D sketch in place (mitcad#1544): checking it
+  // converts at once, one undo step; Undo is the way back.
+  m_spatial = check(tr("3D Sketch"), QStringLiteral("palette3dSketch"), QString());
+  connect(m_spatial, &QCheckBox::clicked, this, [this](bool on) {
+    {
+      // It shows the sketch's kind: checked only once the conversion is
+      // made (the 3D Sketch Palette then takes the palette's place).
+      const QSignalBlocker block(m_spatial);
+      m_spatial->setChecked(false);
+    }
+    if (on) {
+      qDebug().noquote() << QStringLiteral("Palette: 3D Sketch checked for %1").arg(m_c.uid());
+      emit convertTo3dRequested();
+    }
+  });
+  QAbstractButton* lookAt = nullptr;
+  if (chromeStyle() == ChromeStyle::Floating) {
+    lookAt = new CapsuleButton(tr("Look At"));
+  } else {
+    lookAt = new QPushButton(tr("Look At"));
+    lookAt->setFocusPolicy(Qt::NoFocus);
+  }
+  lookAt->setToolTip(tr("Look straight at the sketch plane"));
+  // Look At on the 3D Sketch box's row, at its right: the settings take
+  // no taller a section for Show points (mitcad#1705), so that the Create
+  // buttons below stay in sight in a 1024x768 window.
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    optionLayout->removeWidget(m_spatial);
+    row->addWidget(m_spatial);
+    row->addStretch(1);
+    row->addWidget(lookAt);
+    optionLayout->addLayout(row);
+  }
+  m_lookAt = lookAt;
+  layout->addWidget(options.box);
+
+  connect(m_construction, &QCheckBox::clicked, this, [this](bool on) {
+    if (m_c.selectedConstruction() != SketchController::SelectedConstruction::NoCurves) {
+      // The selection converted as X does, one undo step; the mode for new
+      // geometry stays.
+      qDebug().noquote() << QStringLiteral("Palette: Construction (X) clicked for the selected curves");
+      m_c.toggleConstruction();
+    } else {
+      m_c.setConstruction(on);
+    }
+    // A click never leaves the box partly checked: it shows the state again.
+    refreshConstruction();
+  });
+  connect(m_signed, &QCheckBox::toggled, &m_c, &SketchController::setSignedDistances);
+  connect(m_grid, &QCheckBox::toggled, &m_c, &SketchController::setGridSnap);
+  connect(m_extensions, &QCheckBox::toggled, &m_c, &SketchController::setExtensionSnap);
+  connect(m_dimensions, &QCheckBox::toggled, &m_c, &SketchController::setShowDimensions);
+  connect(m_constraints, &QCheckBox::toggled, &m_c, &SketchController::setShowConstraints);
+  connect(m_points, &QCheckBox::toggled, &m_c, &SketchController::setShowPoints);
+  connect(m_profiles, &QCheckBox::toggled, &m_c, &SketchController::setShowProfiles);
+  connect(m_comb, &QCheckBox::toggled, &m_c, &SketchController::setShowCurvatureComb);
+  connect(m_hideAbove, &QCheckBox::toggled, &m_c, &SketchController::setHideAbove);
+  connect(m_hideBodies, &QCheckBox::toggled, &m_c, [this](bool on) {
+    qDebug().noquote() << QStringLiteral("Palette: Hide Bodies %1").arg(on ? QStringLiteral("checked")
+                                                                          : QStringLiteral("unchecked"));
+    if (on) {
+      m_c.setBodyLook(SketchController::BodyLook::Hidden);
+    } else if (m_c.bodiesHidden()) {
+      m_c.setBodyLook(SketchController::BodyLook::Usual);
+    }
+  });
+  connect(m_dimensionText, qOverload<int>(&QComboBox::currentIndexChanged), &m_c, [this](int index) {
+    m_c.setDimensionTextMode(static_cast<SketchController::DimensionText>(index));
+  });
+  connect(lookAt, &QAbstractButton::clicked, &m_c, &SketchController::lookAt);
+
+  // The sketch tools as the Sketch toolbar groups them (mitcad#1027,
+  // mitcad#3202): Create, then Modify, above the constraints, each in rows
+  // of seven, made as the palette opens (chooseCreateTools). The sections'
+  // grids are alike, so that their columns line up and all fit the
+  // palette's width.
+  const auto buttonGrid = [](QWidget* host) {
+    auto* made = new QGridLayout(host);
+    if (chromeStyle() == ChromeStyle::Floating) {
+      made->setContentsMargins(0, 0, 0, 0);
+    }
+    made->setHorizontalSpacing(2);
+    made->setVerticalSpacing(2);
+    return made;
+  };
+  const Section createBox = makeSection(tr("Create"));
+  createBox.box->setObjectName(QStringLiteral("paletteCreate"));
+  m_createSection = createBox.box;
+  m_createGrid = buttonGrid(createBox.host);
+  layout->addWidget(createBox.box);
+  const Section modifyBox = makeSection(tr("Modify"));
+  modifyBox.box->setObjectName(QStringLiteral("paletteModify"));
+  m_modifySection = modifyBox.box;
+  m_modifyGrid = buttonGrid(modifyBox.host);
+  layout->addWidget(modifyBox.box);
+
+  const Section constraintBox = makeSection(tr("Constraints"));
+  constraintBox.box->setObjectName(QStringLiteral("paletteConstraintSection"));
+  m_constraintSection = constraintBox.box;
+  QGridLayout* grid = buttonGrid(constraintBox.host);
+  int index = 0;
+  for (const QString& id : constraints) {
+    QToolButton* button = commandButton(id, QStringLiteral("palette_") + id);
+    if (button == nullptr) {
+      continue;
+    }
+    // Seven to a row: the 13 constraints on two rows (mitcad#1027).
+    grid->addWidget(button, index / kPaletteCreateColumns, index % kPaletteCreateColumns);
+    m_constraintButtons.append(button);
+    ++index;
+  }
+  layout->addWidget(constraintBox.box);
+
+  // The tool families' variants (mitcad#3202), below the groups: two
+  // options independent of each other (ToolVariants).
+  m_rememberVariants = new QCheckBox(tr("Remember variants"));
+  m_rememberVariants->setObjectName(QStringLiteral("paletteRememberVariants"));
+  m_rememberVariants->setToolTip(tr("Keep the chosen variants for later sessions and designs"));
+  m_rememberVariants->setFocusPolicy(Qt::NoFocus);
+  m_shareVariants = new QCheckBox(tr("Share variants with toolbar"));
+  m_shareVariants->setObjectName(QStringLiteral("paletteShareVariants"));
+  m_shareVariants->setToolTip(tr("Show and choose the same variants here and on the toolbar"));
+  m_shareVariants->setFocusPolicy(Qt::NoFocus);
+  layout->addWidget(m_rememberVariants);
+  layout->addWidget(m_shareVariants);
+  refreshVariantOptions();
+  connect(m_rememberVariants, &QCheckBox::toggled, this,
+          [](bool on) { ToolVariants::instance().setRemember(on); });
+  connect(m_shareVariants, &QCheckBox::toggled, this, [](bool on) { ToolVariants::instance().setSync(on); });
+  connect(&ToolVariants::instance(), &ToolVariants::optionsChanged, this, &SketchPalette::refreshVariantOptions);
+  connect(&ToolVariants::instance(), &ToolVariants::chosenChanged, this, &SketchPalette::applyFamilyVariant);
+
+  // Auto constraints while drawing (mitcad#189): shown once the drawing
+  // tool has drawn an entity; the choices hold for the tool's next ones.
+  const QString autoTitle = tr("Auto constraint");
+  const Section autoBox = makeSection(autoTitle);
+  m_autoSection = autoBox.box;
+  m_autoSection->setObjectName(QStringLiteral("paletteAutoConstraint"));
+  m_autoSection->setAccessibleName(autoTitle);
+  auto* autoLayout = new QVBoxLayout(autoBox.host);
+  if (chromeStyle() == ChromeStyle::Floating) {
+    autoLayout->setContentsMargins(0, 0, 0, 0);
+    autoLayout->setSpacing(4);
+  }
+  const auto radio = [autoLayout](const QString& text, const QString& name, const QString& tip) {
+    auto* button = new QRadioButton(text);
+    button->setObjectName(name);
+    button->setToolTip(tip);
+    button->setFocusPolicy(Qt::NoFocus);
+    autoLayout->addWidget(button);
+    return button;
+  };
+  m_autoFirst = radio(tr("Link to first"), QStringLiteral("paletteAutoFirst"),
+                      tr("Constrain each new entity to the first one this tool drew"));
+  m_autoLast = radio(tr("Link to last"), QStringLiteral("paletteAutoLast"),
+                     tr("Constrain each new entity to the one this tool drew just before it"));
+  auto* links = new QButtonGroup(this);
+  links->setExclusive(true);
+  links->addButton(m_autoFirst);
+  links->addButton(m_autoLast);
+  m_autoLast->setChecked(true);
+  for (const QString& type : autoConstraintTypes()) {
+    auto* box = new QCheckBox(autoConstraintLabel(type));
+    box->setObjectName(QStringLiteral("paletteAuto_") + type);
+    box->setToolTip(autoConstraintTip(type));
+    box->setFocusPolicy(Qt::NoFocus);
+    autoLayout->addWidget(box);
+    m_autoChecks.insert(type, box);
+    connect(box, &QCheckBox::toggled, this, [this, type](bool on) { m_c.setAutoConstraint(type, on); });
+  }
+  connect(m_autoFirst, &QRadioButton::toggled, this, [this](bool on) {
+    if (on) {
+      m_c.setAutoLink(AutoConstraintSession::Link::First);
+    }
+  });
+  connect(m_autoLast, &QRadioButton::toggled, this, [this](bool on) {
+    if (on) {
+      m_c.setAutoLink(AutoConstraintSession::Link::Last);
+    }
+  });
+  // The pointer over the section highlights the reference.
+  m_autoSection->installEventFilter(this);
+  m_autoSection->hide();
+  m_autoLogged = QStringLiteral("hidden");
+  layout->addWidget(m_autoSection);
+  connect(&m_c, &SketchController::autoConstraintsChanged, this, &SketchPalette::refreshAuto);
+
+  m_tool = new QLabel;
+  m_tool->setObjectName(QStringLiteral("paletteTool"));
+  m_tool->setWordWrap(true);
+  layout->addWidget(m_tool);
+
+  // Finish Sketch and Cancel Sketch (mitcad#2225).
+  m_finishButtons = finishButtons(registry, QStringLiteral("palette"), m_finish, m_cancel);
+  if (m_finishButtons != nullptr) {
+    layout->addWidget(m_finishButtons, 0, Qt::AlignRight);
+  }
+  layout->addStretch();
+
+  connect(&m_c, &SketchController::changed, this, &SketchPalette::refresh);
+  connect(&m_c, &SketchController::optionsChanged, this, &SketchPalette::refresh);
+  // The Construction (X) box shows the selection's state (mitcad#2040).
+  connect(&m_c, &SketchController::viewRefreshed, this, &SketchPalette::refreshConstruction);
+  connect(&m_c, &SketchController::toolChanged, this, [this](const QString& name) {
+    // Keep the actionable hint readable with the ordinary text palette;
+    // the tool's bold name supplies the visual hierarchy.
+    m_tool->setText(name.isEmpty() ? QString()
+                                 : tr("<b>%1</b><br>Esc ends the tool; Enter accepts typed values.")
+                                       .arg(name.toHtmlEscaped()));
+    refreshSpatial();
+    refreshConstruction(); // a running tool takes the mode for new geometry
+  });
+  refresh();
+}
+
+QWidget* SketchPalette::takeFinish() {
+  if (m_finishButtons != nullptr) {
+    layout()->removeWidget(m_finishButtons);
+  }
+  return m_finishButtons;
+}
+
+QDialogButtonBox* finishButtons(CommandRegistry& registry, const QString& prefix, QToolButton*& finish,
+                                QToolButton*& cancel) {
+  finish = nullptr;
+  cancel = nullptr;
+  QAction* finishAction = registry.action(QStringLiteral("sketch.finish"));
+  if (finishAction == nullptr) {
+    return nullptr;
+  }
+  const auto button = [](QAction* action, bool prominent) {
+    QToolButton* made = nullptr;
+    if (chromeStyle() == ChromeStyle::Floating) {
+      made = new CapsuleButton(action->text(), prominent);
+      made->setDefaultAction(action); // text and state follow the action
+      made->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    } else {
+      made = new QToolButton;
+      made->setDefaultAction(action);
+      made->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+      made->setFocusPolicy(Qt::NoFocus);
+    }
+    return made;
+  };
+  auto* box = new QDialogButtonBox;
+  box->setObjectName(prefix + QStringLiteral("FinishButtons"));
+  finish = button(finishAction, true);
+  finish->setObjectName(prefix + QStringLiteral("Finish"));
+  box->addButton(finish, QDialogButtonBox::AcceptRole);
+  if (QAction* cancelAction = registry.action(QStringLiteral("sketch.cancel"))) {
+    cancel = button(cancelAction, false);
+    cancel->setObjectName(prefix + QStringLiteral("Cancel"));
+    box->addButton(cancel, QDialogButtonBox::RejectRole);
+  }
+  return box;
+}
+
+QToolButton* SketchPalette::commandButton(const QString& id, const QString& name) const {
+  QAction* action = m_registry.action(id);
+  if (action == nullptr) {
+    return nullptr;
+  }
+  auto* button = new QToolButton;
+  // The action's icon, tooltip (with its shortcut, as the ribbon's) and
+  // enabled and checked states (the tool on, mitcad#1027).
+  button->setDefaultAction(action);
+  button->setFocusPolicy(Qt::NoFocus);
+  setUpButton(button);
+  button->setObjectName(name);
+  return button;
+}
+
+void SketchPalette::setUpButton(QToolButton* button) const {
+  button->setIconSize(uiIconSize(22, 22));
+  button->setAutoRaise(true);
+  if (chromeStyle() == ChromeStyle::Floating) {
+    const Qt::FocusPolicy focus = button->focusPolicy();
+    setFlatCardButton(button);
+    button->setFocusPolicy(focus); // a family button keeps Tab's focus
+    // Around its icon at this run's Icon size (mitcad#1846: a fixed 34 px
+    // cut the 44 px icon at 200 %).
+    button->setFixedSize(uiIconSize(34, 34));
+  } else {
+    // Docked (mitcad#3709): the same look, not the platform style's
+    // checked state, which may fill the button in the accent colour of the
+    // icons' strokes and hide the icon. At least as large as a platform
+    // style's tool button around this icon.
+    button->setMinimumSize(uiIconSize(28, 28));
+  }
+  styleButton(button);
+  // For UI tests (mitcad#3709): how the button looks as its tool comes on.
+  connect(button, &QToolButton::toggled, this, [this, button](bool on) {
+    if (on && button->isVisible()) {
+      qDebug().noquote() << QStringLiteral("Palette %1 checked look: %2")
+                                .arg(button->objectName(), checkedLook(button, palette()));
+    }
+  });
+}
+
+QToolButton* SketchPalette::familyButton(const QString& group, const QString& family, const QStringList& variants,
+                                         const QString& primary) {
+  const QString path = QStringLiteral("SKETCH/%1/%2").arg(group, family);
+  auto* button = new PaletteFamilyButton;
+  QString name = family;
+  name.remove(QLatin1Char(' '));
+  button->setObjectName(QStringLiteral("paletteFamily_") + name);
+  const QString title = subgroupDisplayName(family);
+  // The variants' menu: an entry of its own for each, so that a choice here
+  // is told apart from the command run elsewhere (a shortcut, the
+  // toolbar's menus), with the command's text, icon, state and tooltip.
+  auto* menu = new QMenu(title, button);
+  menu->setObjectName(QStringLiteral("paletteFamilyMenu_") + name);
+  menu->setToolTipsVisible(true);
+  for (const QString& id : variants) {
+    QAction* command = m_registry.action(id);
+    if (command == nullptr) {
+      continue;
+    }
+    QAction* entry = menu->addAction(command->icon(), command->text());
+    entry->setData(id);
+    entry->setToolTip(command->toolTip());
+    connect(entry, &QAction::triggered, this, [this, path, id] {
+      QAction* chosen = m_registry.action(id);
+      if (chosen == nullptr || !chosen->isEnabled()) {
+        return;
+      }
+      qDebug().noquote() << QStringLiteral("Palette family %1 chosen: %2")
+                                .arg(path.section(QLatin1Char('/'), -1), paletteToolName(id));
+      // The family shows it first, then it starts: its checked state is
+      // the button's.
+      ToolVariants::instance().choose(path, id);
+      chosen->trigger();
+    });
+  }
+  connect(menu, &QMenu::aboutToShow, menu, [this, menu, button, path] {
+    // The entries as the commands are now.
+    QStringList entries;
+    for (QAction* entry : menu->actions()) {
+      const QAction* command = m_registry.action(entry->data().toString());
+      if (command == nullptr) {
+        continue;
+      }
+      entry->setEnabled(command->isEnabled());
+      entry->setCheckable(command->isCheckable());
+      entry->setChecked(command->isChecked());
+      entry->setIcon(command->icon());
+      entry->setText(command->text());
+      entries << command->text();
+    }
+    // "Palette family menu Lines (hover): Line | Midpoint Line", for UI
+    // tests; how it opened: click, hover, key or press.
+    qDebug().noquote() << QStringLiteral("Palette family menu %1 (%2): %3")
+                              .arg(path.section(QLatin1Char('/'), -1), button->openedBy(),
+                                   entries.join(QStringLiteral(" | ")));
+  });
+  connect(menu, &QMenu::aboutToHide, menu, [path] {
+    qDebug().noquote() << QStringLiteral("Palette family menu %1 closed").arg(path.section(QLatin1Char('/'), -1));
+  });
+  button->setMenu(menu);
+  setUpButton(button);
+  // Its corner's place logged again whenever the button moves in the window
+  // (mitcad#3403): rows that show above it after the palette's places were
+  // logged (the solve's notices, a hint) move it, and a UI test rests the
+  // pointer on the corner where the log says. The click places too
+  // (mitcad#3785, logCreatePlaces).
+  new PlaceWatcher(button, [this] { logCreatePlaces(); });
+  Family entry;
+  entry.button = button;
+  entry.primary = primary;
+  entry.variants = variants;
+  m_families.insert(path, entry);
+  applyFamilyVariant(path);
+  // The tool on shows checked, whichever variant it is.
+  connect(button, &QToolButton::toggled, this, [button](bool on) {
+    const QAction* action = button->defaultAction();
+    if (on && action != nullptr) {
+      qDebug().noquote() << QStringLiteral("Palette create checked: %1")
+                                .arg(paletteToolName(action->objectName().mid(QStringLiteral("command_").size())));
+    }
+  });
+  return button;
+}
+
+void SketchPalette::applyFamilyVariant(const QString& path) {
+  const auto family = m_families.find(path);
+  if (family == m_families.end()) {
+    return;
+  }
+  QString wanted = ToolVariants::instance().chosen(path);
+  if (!family->variants.contains(wanted) || m_registry.action(wanted) == nullptr) {
+    wanted = family->primary; // the layout's default
+  }
+  if (wanted == family->shown) {
+    return;
+  }
+  auto* button = static_cast<PaletteFamilyButton*>(family->button);
+  QAction* action = m_registry.action(wanted);
+  button->setVariant(action);
+  const QString name = path.section(QLatin1Char('/'), -1);
+  // Its name and that the menu has the others, for screen readers.
+  button->setAccessibleName(action->text());
+  button->setAccessibleDescription(tr("%1; its corner opens %2").arg(action->text(), subgroupDisplayName(name)));
+  family->shown = wanted;
+  qDebug().noquote() << QStringLiteral("Palette family %1: %2").arg(name, paletteToolName(wanted));
+}
+
+QString SketchPalette::familyVariant(const QString& family) const {
+  for (auto it = m_families.cbegin(); it != m_families.cend(); ++it) {
+    if (it.key().section(QLatin1Char('/'), -1) == family) {
+      return it.value().shown;
+    }
+  }
+  return {};
+}
+
+void SketchPalette::refreshVariantOptions() {
+  const QSignalBlocker blockRemember(m_rememberVariants);
+  const QSignalBlocker blockShare(m_shareVariants);
+  m_rememberVariants->setChecked(ToolVariants::instance().remember());
+  m_shareVariants->setChecked(ToolVariants::instance().sync());
+}
+
+void SketchPalette::styleButton(QToolButton* button) const {
+#ifdef MITCAD_MAC_UI
+  Q_UNUSED(button);
+#else
+  // The card's flat button (setFlatCardButton), checked as the ribbon's
+  // are: tinted and outlined in the accent colour (mitcad#1027: the tool
+  // on), never filled (docs/ui-conventions.md, a checked toggle). Set
+  // again when the palette changes (changeEvent). Both layouts
+  // (mitcad#3709): a platform style's checked look filled the Docked
+  // palette's buttons in the accent, the colour of the icons' strokes.
+  const QColor accent = accentColor(palette());
+  // Hover and pressed: the Floating card's grey tints; Docked, the States
+  // table's, the text colour at about 8 % and 14 %.
+  QString hover = QStringLiteral("rgba(128, 128, 128, 40)");
+  QString pressed = QStringLiteral("rgba(128, 128, 128, 80)");
+  if (chromeStyle() != ChromeStyle::Floating) {
+    const QColor text = palette().color(QPalette::ButtonText);
+    const auto tint = [&text](int alpha) {
+      return QStringLiteral("rgba(%1, %2, %3, %4)").arg(text.red()).arg(text.green()).arg(text.blue()).arg(alpha);
+    };
+    hover = tint(20);
+    pressed = tint(36);
+  }
+  button->setStyleSheet(QStringLiteral(
+      "QToolButton { border: none; background: transparent; border-radius: 6px; padding: 2px; }"
+      "QToolButton:hover { background: %1; }"
+      "QToolButton:pressed { background: %2; }"
+      "QToolButton:checked { border: 1px solid %3; background: rgba(%4, %5, %6, 51); padding: 1px; }"
+      "QToolButton:disabled { background: transparent; }")
+                            .arg(hover, pressed, accent.name())
+                            .arg(accent.red())
+                            .arg(accent.green())
+                            .arg(accent.blue()));
+#endif
+}
+
+bool SketchPalette::isCreateTool(const CommandDef& def) {
+  // A tool of the SKETCH tab's CREATE or MODIFY group in the default
+  // layout (mitcad#1951).
+  const LayoutPlace home = defaultHome(def.id);
+  return home.tab == QStringLiteral("SKETCH") && def.mode == CommandDef::Mode::Sketch &&
+         def.kind != CommandDef::Kind::Action &&
+         (home.group == QStringLiteral("CREATE") || home.group == QStringLiteral("MODIFY"));
+}
+
+namespace {
+
+// A place's command ids in its menu's order, a submenu's where it is.
+void appendCommands(const std::vector<LayoutEntry>& entries, QStringList* ids) {
+  for (const LayoutEntry& entry : entries) {
+    if (entry.kind == LayoutEntry::Kind::Command) {
+      ids->append(entry.id);
+    } else if (entry.kind == LayoutEntry::Kind::Submenu) {
+      appendCommands(entry.entries, ids);
+    }
+  }
+}
+
+} // namespace
+
+QStringList SketchPalette::createCandidates(const CommandRegistry& registry) {
+  static const QStringList groups = {QStringLiteral("CREATE"), QStringLiteral("MODIFY")};
+  QStringList ids;
+  for (const QString& group : groups) {
+    // As the ribbon's group menu orders them (the default layout).
+    const LayoutGroup* entries = CommandLayoutStore::instance().defaults().group(QStringLiteral("SKETCH"), group);
+    if (entries == nullptr) {
+      continue;
+    }
+    QStringList placed;
+    appendCommands(entries->entries, &placed);
+    for (const QString& id : std::as_const(placed)) {
+      const CommandDef* def = registry.find(id);
+      if (def != nullptr && def->id == id && !ids.contains(id) && isCreateTool(*def) && registry.action(id) != nullptr) {
+        ids.append(id);
+      }
+    }
+  }
+  return ids;
+}
+
+namespace {
+
+// The Sketch toolbar's Create and Modify groups as the default layout has
+// them (mitcad#3202): each top-level entry's commands that can be in the
+// palette (`accept`), a submenu's with its first command marked as a
+// button.
+QList<PaletteGroup> toolGroups(const std::function<bool(const QString&)>& accept) {
+  static const QStringList groups = {QStringLiteral("CREATE"), QStringLiteral("MODIFY")};
+  QList<PaletteGroup> result;
+  for (const QString& name : groups) {
+    PaletteGroup group;
+    group.group = name;
+    const LayoutGroup* entries = CommandLayoutStore::instance().defaults().group(QStringLiteral("SKETCH"), name);
+    if (entries == nullptr) {
+      continue;
+    }
+    for (const LayoutEntry& entry : entries->entries) {
+      PaletteGroupEntry item;
+      if (entry.kind == LayoutEntry::Kind::Command) {
+        if (accept(entry.id)) {
+          item.ids.append(entry.id);
+          if (entry.button) {
+            item.button = entry.id;
+          }
+        }
+      } else if (entry.kind == LayoutEntry::Kind::Submenu) {
+        item.family = entry.id;
+        QStringList placed;
+        appendCommands(entry.entries, &placed);
+        for (const LayoutEntry& child : entry.entries) {
+          if (child.kind == LayoutEntry::Kind::Command && child.button && item.button.isEmpty() && accept(child.id)) {
+            item.button = child.id;
+          }
+        }
+        for (const QString& id : std::as_const(placed)) {
+          if (accept(id)) {
+            item.ids.append(id);
+          }
+        }
+      }
+      if (!item.ids.isEmpty()) {
+        group.entries.append(item);
+      }
+    }
+    result.append(group);
+  }
+  return result;
+}
+
+} // namespace
+
+void SketchPalette::chooseCreateTools(const QStringList& pinned) {
+  const auto accept = [this](const QString& id) {
+    const CommandDef* def = m_registry.find(id);
+    return def != nullptr && def->id == id && isCreateTool(*def) && m_registry.action(id) != nullptr;
+  };
+  const PaletteToolPlan plan = planPaletteTools(toolGroups(accept), pinned, paletteToolCounts());
+  const QStringList ids = plan.ids();
+  QStringList names;
+  for (const QString& id : ids) {
+    names.append(paletteToolName(id));
+  }
+  // "Palette create tools: line, point, rectangle, … (defaults)", for UI
+  // tests: both sections' buttons, a family by its layout default.
+  qDebug().noquote() << QStringLiteral("Palette create tools: %1 (%2)")
+                            .arg(names.join(QStringLiteral(", ")),
+                                 plan.quick.fromCounts ? QStringLiteral("counts") : QStringLiteral("defaults"));
+  // "Palette sections: Create: Lines, point, … | Modify: fillet, trim, …"
+  // (mitcad#3202), a family by its name, for UI tests.
+  QStringList sections;
+  for (const PaletteSectionPlan& section : plan.sections) {
+    QStringList buttons;
+    for (const PaletteButtonPlan& planned : section.buttons) {
+      buttons << (planned.family.isEmpty() ? paletteToolName(planned.id) : planned.family);
+    }
+    const QString title = section.group == QStringLiteral("MODIFY") ? QStringLiteral("Modify") : QStringLiteral("Create");
+    sections << QStringLiteral("%1: %2").arg(title, buttons.join(QStringLiteral(", ")));
+  }
+  qDebug().noquote() << QStringLiteral("Palette sections: %1").arg(sections.join(QStringLiteral(" | ")));
+  if (ids == m_createIds && !m_createButtons.isEmpty()) {
+    return;
+  }
+  for (QToolButton* button : std::as_const(m_createButtons)) {
+    // A new button may come at the same address: its places are logged
+    // afresh.
+    m_loggedCorners.remove(button);
+    m_loggedPlaces.remove(button);
+    delete button; // out of the grid with it
+  }
+  m_createButtons.clear();
+  m_modifyButtons.clear();
+  m_families.clear();
+  m_createIds = ids;
+  for (const PaletteSectionPlan& section : plan.sections) {
+    const bool modify = section.group == QStringLiteral("MODIFY");
+    QGridLayout* grid = modify ? m_modifyGrid : m_createGrid;
+    int index = 0;
+    for (const PaletteButtonPlan& planned : section.buttons) {
+      QToolButton* button = nullptr;
+      if (!planned.family.isEmpty()) {
+        button = familyButton(section.group, planned.family, planned.variants, planned.id);
+      } else {
+        button = commandButton(planned.id, QStringLiteral("paletteCreate_") + planned.id);
+        if (button == nullptr) {
+          continue;
+        }
+        // Its click place logged again whenever it moves (mitcad#3785), as
+        // a family button's.
+        new PlaceWatcher(button, [this] { logCreatePlaces(); });
+        // The tool on shows checked (its action's state, MainWindow).
+        const QString name = paletteToolName(planned.id);
+        connect(button, &QToolButton::toggled, this, [name](bool on) {
+          if (on) {
+            qDebug().noquote() << QStringLiteral("Palette create checked: %1").arg(name);
+          }
+        });
+      }
+      // Seven to a row, as the constraints'.
+      grid->addWidget(button, index / kPaletteCreateColumns, index % kPaletteCreateColumns);
+      m_createButtons.append(button);
+      if (modify) {
+        m_modifyButtons.append(button);
+      }
+      ++index;
+    }
+  }
+  m_createSection->setVisible(m_createButtons.size() > m_modifyButtons.size());
+  m_modifySection->setVisible(!m_modifyButtons.isEmpty());
+}
+
+void SketchPalette::logButtons() const {
+  // The widget the palette is shown in (a scroll area's viewport): a button
+  // beyond its width is clipped.
+  const QWidget* view = parentWidget();
+  if (view == nullptr) {
+    view = this;
+  }
+  QStringList clipped;
+  const auto section = [this, view, &clipped](const QString& title, const QList<QToolButton*>& buttons) {
+    QHash<int, int> perRow; // buttons by their top
+    for (const QToolButton* button : buttons) {
+      // Where to click it, or out of sight when the palette has scrolled
+      // it away; kept for logButtonPlace (mitcad#3785).
+      const QString place = buttonPlaceLine(button);
+      m_loggedPlaces.insert(button, place);
+      qDebug().noquote() << place;
+      const QPoint corner = button->mapTo(view, QPoint(0, 0));
+      // Beyond the view's width, or smaller than its icon (mitcad#1846).
+      if (corner.x() < 0 || corner.x() + button->width() > view->width() ||
+          button->width() < button->iconSize().width() || button->height() < button->iconSize().height()) {
+        clipped.append(button->objectName());
+      }
+      const int top = button->mapTo(this, QPoint(0, 0)).y();
+      perRow[top] += 1;
+    }
+    int columns = 0;
+    for (const int count : perRow) {
+      columns = std::max(columns, count);
+    }
+    // "Palette Constraints: 13 buttons in 2 rows of 7", for UI tests.
+    qDebug().noquote() << QStringLiteral("Palette %1: %2 buttons in %3 rows of %4")
+                              .arg(title)
+                              .arg(buttons.size())
+                              .arg(perRow.size())
+                              .arg(columns);
+  };
+  QList<QToolButton*> create;
+  for (QToolButton* button : std::as_const(m_createButtons)) {
+    if (!m_modifyButtons.contains(button)) {
+      create.append(button);
+    }
+  }
+  section(QStringLiteral("Create"), create);
+  section(QStringLiteral("Modify"), m_modifyButtons);
+  section(QStringLiteral("Constraints"), m_constraintButtons);
+  // The sections' tops and the variants' options' in the palette, whether
+  // scrolled into sight or not (mitcad#3202): "Palette section places:
+  // Create 380, Modify 466, Constraints 520, Remember variants 600".
+  QStringList places;
+  const std::initializer_list<std::pair<QString, const QWidget*>> tops = {
+      {QStringLiteral("Create"), m_createSection},
+      {QStringLiteral("Modify"), m_modifySection},
+      {QStringLiteral("Constraints"), m_constraintSection},
+      {QStringLiteral("Remember variants"), m_rememberVariants}};
+  for (const auto& [title, widget] : tops) {
+    if (widget != nullptr && !widget->isHidden()) {
+      places << QStringLiteral("%1 %2").arg(title).arg(widget->mapTo(this, QPoint(0, 0)).y());
+    }
+  }
+  qDebug().noquote() << QStringLiteral("Palette section places: %1").arg(places.join(QStringLiteral(", ")));
+  // The family buttons' corners, which open their menus (mitcad#3202):
+  // "Palette paletteFamily_Lines corner at x,y".
+  for (auto it = m_families.cbegin(); it != m_families.cend(); ++it) {
+    const auto* button = static_cast<const PaletteFamilyButton*>(it.value().button);
+    if (button->visibleRegion().isEmpty()) {
+      continue;
+    }
+    const QPoint corner = GlassCard::mapToHost(button, button->cornerRect().center());
+    const QString line =
+        QStringLiteral("Palette %1 corner at %2,%3").arg(button->objectName()).arg(corner.x()).arg(corner.y());
+    m_loggedCorners.insert(button, line);
+    qDebug().noquote() << line;
+  }
+  qDebug().noquote() << QStringLiteral("Palette buttons clipped: %1 (palette %2 wide in %3)")
+                            .arg(clipped.isEmpty() ? QStringLiteral("none") : clipped.join(QStringLiteral(", ")))
+                            .arg(width())
+                            .arg(view->width());
+}
+
+void SketchPalette::logFamilyCorner(const QToolButton* button) const {
+  const auto* family = static_cast<const PaletteFamilyButton*>(button);
+  QString line;
+  if (family->visibleRegion().isEmpty()) {
+    line = QStringLiteral("Palette %1 corner out of sight").arg(family->objectName());
+  } else {
+    const QPoint corner = GlassCard::mapToHost(family, family->cornerRect().center());
+    line = QStringLiteral("Palette %1 corner at %2,%3").arg(family->objectName()).arg(corner.x()).arg(corner.y());
+  }
+  if (m_loggedCorners.value(button) != line) {
+    m_loggedCorners.insert(button, line);
+    qDebug().noquote() << line;
+  }
+}
+
+QString SketchPalette::buttonPlaceLine(const QToolButton* button) const {
+  // The middle of the part in sight, or out of sight when the palette has
+  // scrolled it away.
+  const QRect shown = button->visibleRegion().boundingRect();
+  if (shown.isEmpty()) {
+    return QStringLiteral("Palette %1 out of sight").arg(button->objectName());
+  }
+  const QPoint center = GlassCard::mapToHost(button, shown.center());
+  return QStringLiteral("Palette %1 at %2,%3").arg(button->objectName()).arg(center.x()).arg(center.y());
+}
+
+void SketchPalette::logButtonPlace(const QToolButton* button) const {
+  const QString line = buttonPlaceLine(button);
+  if (m_loggedPlaces.value(button) != line) {
+    m_loggedPlaces.insert(button, line);
+    qDebug().noquote() << line;
+  }
+}
+
+void SketchPalette::logCreatePlaces() const {
+  // Every button, not only the one that moved: a place is the middle of the
+  // part in sight, and a row that moves off another (the palette's first
+  // layout overlapped its rows) changes the other's without moving it.
+  for (const QToolButton* button : m_createButtons) {
+    if (!button->isVisible()) {
+      continue;
+    }
+    logButtonPlace(button);
+  }
+  for (auto it = m_families.cbegin(); it != m_families.cend(); ++it) {
+    if (it.value().button != nullptr && it.value().button->isVisible()) {
+      logFamilyCorner(it.value().button);
+    }
+  }
+}
+
+void SketchPalette::changeEvent(QEvent* event) {
+  QWidget::changeEvent(event);
+  if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange) &&
+      m_title != nullptr) {
+    refreshTitle();
+    // Both layouts (mitcad#3709): the accent and the text's tint follow
+    // the theme.
+    for (QToolButton* button : std::as_const(m_createButtons)) {
+      styleButton(button);
+    }
+    for (QToolButton* button : std::as_const(m_constraintButtons)) {
+      styleButton(button);
+    }
+    for (QToolButton* button : {m_symbolFilter, m_symbolFilterClear}) {
+      styleButton(button);
+    }
+  }
+}
+
+void SketchPalette::refreshTitle() {
+  // Match the palette's subdued section captions, including their alpha on
+  // a translucent card. A fixed grey can disappear against a dark card.
+  const QColor secondary = palette().color(QPalette::PlaceholderText);
+  const QString color = QStringLiteral("rgba(%1,%2,%3,%4)")
+                            .arg(secondary.red())
+                            .arg(secondary.green())
+                            .arg(secondary.blue())
+                            .arg(secondary.alpha());
+  m_title->setText(tr("<b>Sketch Palette</b> <span style='color:%2'>%1</span>")
+                       .arg(m_c.model().name.toHtmlEscaped(), color));
+}
+
+void SketchPalette::refresh() {
+  const SketchModel& model = m_c.model();
+  refreshTitle();
+  QString status;
+  // The solve's states at their levels (mitcad#1040): conflicting
+  // constraints and a solve that did not converge are errors, with the
+  // error's icon.
+  // Conflicting constraints are a link that selects them (mitcad#1566); the
+  // view paints them meanwhile.
+  const bool conflicting = !model.conflicts.empty();
+  m_status->setToolTip(conflicting ? tr("Click to select the constraints and dimensions that conflict") : QString());
+  if (!conflicting) {
+    m_conflictLinkShown = false;
+  }
+  if (conflicting) {
+    status = QStringLiteral("%1&nbsp;<a href='conflicts' style='color:%2; text-decoration: underline;'>%3</a>")
+                 .arg(noticeIconHtml(NoticeLevel::Error), errorColor(palette()).name(), tr("Conflicting constraints"));
+    if (!m_conflictLinkShown) {
+      // Once laid out: where it is, for UI tests.
+      TestSync::singleShot(50, this, [this] { logConflictLink(); });
+    }
+  } else if (!model.error.isEmpty()) {
+    status = QStringLiteral("%1&nbsp;<span style='color:%2'>%3</span>")
+                 .arg(noticeIconHtml(NoticeLevel::Error), errorColor(palette()).name(),
+                      tr("Did not solve: %1").arg(model.error).toHtmlEscaped());
+  } else if (model.fullyConstrained()) {
+    status = tr("Fully constrained");
+  } else {
+    status = tr("%n degree(s) of freedom", nullptr, model.dof);
+  }
+  m_status->setText(status);
+  // Nothing to show once everything is fixed (mitcad#2026).
+  m_showUnconstrained->setEnabled(!model.fullyConstrained());
+  // Redundant constraints a warning, unmet inactive ones information, as
+  // the model's notices say (mitcad#1040).
+  QStringList solve;
+  QStringList solveLog;
+  for (const QJsonValue& value : model.notices) {
+    const QJsonObject notice = value.toObject();
+    const NoticeLevel level = noticeLevelFromModel(notice.value(QStringLiteral("level")).toString());
+    if (level == NoticeLevel::Error) {
+      continue; // the status says it
+    }
+    const QString message = notice.value(QStringLiteral("message")).toString();
+    if (level == NoticeLevel::Warning && model.warnings.contains(message)) {
+      continue; // the warnings below list it
+    }
+    const QString target = notice.value(QStringLiteral("target")).toString();
+    if (target.isEmpty()) {
+      solve << noticeHtml(level, message, palette());
+    } else {
+      // About one constraint (mitcad#1992): a link to it.
+      solve << QStringLiteral("%1&nbsp;<a href='%2' style='color:%3; text-decoration: underline;'>%4</a>")
+                   .arg(noticeIconHtml(level), target.toHtmlEscaped(), noticeColor(level, palette()).name(),
+                        noticeLevelText(level, message).toHtmlEscaped());
+    }
+    solveLog << QStringLiteral("%1: %2").arg(noticeLevelName(level), message);
+  }
+  m_solve->setText(solve.join(QStringLiteral("<br>")));
+  m_solve->setVisible(!solve.isEmpty());
+  const QString solveLine = solveLog.join(QStringLiteral("; "));
+  if (solveLine != m_loggedSolve) {
+    m_loggedSolve = solveLine;
+    qDebug().noquote() << QStringLiteral("Sketch Palette solve: %1")
+                              .arg(solveLine.isEmpty() ? QStringLiteral("none") : solveLine);
+  }
+  // What the evaluation warns about (mitcad#232: projections that could
+  // not follow their sources), as links to what they are about (mitcad#264);
+  // also the solve's redundant constraints, grouped by the offset, pattern
+  // or sketch they come from, as links to what they name (mitcad#1171).
+  // The first of them the sketch feature's own, acknowledged together from
+  // here as from the Timeline (mitcad#3956).
+  m_warnings->setWarnings(model.warnings, model.warningEntities, model.featureWarnings, model.warningsAcknowledged);
+  // "Sketch Palette acknowledgement: 2 feature warnings, acknowledged" (or
+  // "active", or "none"), when it changes, for UI tests.
+  const QString acknowledgementLine =
+      model.featureWarnings == 0
+          ? QStringLiteral("none")
+          : QStringLiteral("%1 feature warning%2, %3")
+                .arg(model.featureWarnings)
+                .arg(model.featureWarnings == 1 ? QString() : QStringLiteral("s"),
+                     model.warningsAcknowledged ? QStringLiteral("acknowledged") : QStringLiteral("active"));
+  if (acknowledgementLine != m_loggedAcknowledgement) {
+    m_loggedAcknowledgement = acknowledgementLine;
+    qDebug().noquote() << QStringLiteral("Sketch Palette acknowledgement: %1").arg(acknowledgementLine);
+  }
+  // "Sketch Palette warnings: An offset: 2 dimensions follow from the
+  // others" and the redundant constraints' ids ("Sketch Palette redundant:
+  // k7, k9"), when they change, for UI tests and the log.
+  const QString warningsLine =
+      model.warnings.isEmpty() ? QStringLiteral("none") : model.warnings.join(QStringLiteral("; "));
+  if (warningsLine != m_loggedWarnings) {
+    m_loggedWarnings = warningsLine;
+    qDebug().noquote() << QStringLiteral("Sketch Palette warnings: %1").arg(warningsLine);
+  }
+  const QString redundantLine =
+      model.redundant.isEmpty() ? QStringLiteral("none") : model.redundant.join(QStringLiteral(", "));
+  if (redundantLine != m_loggedRedundant) {
+    m_loggedRedundant = redundantLine;
+    qDebug().noquote() << QStringLiteral("Sketch Palette redundant: %1").arg(redundantLine);
+  }
+  // The clean-up offered while projections cannot follow (mitcad#252).
+  // Project Again beside it, for those whose sources are there (mitcad#1303).
+  if (model.staleProjections != m_cleanUpOffered || model.projectAgain != m_projectAgainOffered) {
+    m_cleanUpOffered = model.staleProjections;
+    m_projectAgainOffered = model.projectAgain;
+    m_cleanUp->setVisible(m_cleanUpOffered);
+    m_projectAgain->setVisible(m_projectAgainOffered);
+    if (m_cleanUpOffered) {
+      // Once it is laid out.
+      TestSync::singleShot(50, this, [this] { logCleanUp(); });
+    }
+  }
+  const auto set = [](QCheckBox* box, bool on) {
+    const QSignalBlocker block(box);
+    box->setChecked(on);
+  };
+  refreshConstruction();
+  set(m_signed, m_c.signedDistances());
+  set(m_grid, m_c.gridSnap());
+  set(m_extensions, m_c.extensionSnap());
+  set(m_dimensions, m_c.showDimensions());
+  set(m_constraints, m_c.showConstraints());
+  refreshSymbolFilter(); // on or off (mitcad#3239)
+  set(m_points, m_c.showPoints());
+  set(m_profiles, m_c.showProfiles());
+  set(m_comb, m_c.showCurvatureComb());
+  // Its Density and Scale while it is on, as kept now (mitcad#3636).
+  if (m_c.showCurvatureComb() && !m_combFields->isVisible()) {
+    m_combFields->reload();
+  }
+  m_combFields->setVisible(m_c.showCurvatureComb());
+  set(m_hideAbove, m_c.hideAbove());
+  // Follows the key and the sketch's menu at once (mitcad#3236); logged
+  // when it changes, for UI tests.
+  set(m_hideBodies, m_c.bodiesHidden());
+  if (m_c.bodiesHidden() != m_loggedHideBodies) {
+    m_loggedHideBodies = m_c.bodiesHidden();
+    qDebug().noquote() << QStringLiteral("Palette Hide Bodies %1")
+                              .arg(m_loggedHideBodies ? QStringLiteral("on") : QStringLiteral("off"));
+  }
+  {
+    const QSignalBlocker block(m_dimensionText);
+    m_dimensionText->setCurrentIndex(static_cast<int>(m_c.dimensionTextMode()));
+  }
+  refreshSpatial();
+  // Undo may have taken the tool's entities back.
+  refreshAuto();
+}
+
+void SketchPalette::refreshConstruction() {
+  using Selected = SketchController::SelectedConstruction;
+  const Selected selected = m_c.selectedConstruction();
+  Qt::CheckState state = Qt::Unchecked;
+  QString line;
+  switch (selected) {
+  case Selected::NoCurves:
+    state = m_c.construction() ? Qt::Checked : Qt::Unchecked;
+    line = QStringLiteral("new geometry %1").arg(m_c.construction() ? QStringLiteral("on") : QStringLiteral("off"));
+    break;
+  case Selected::None:
+    line = QStringLiteral("selection off");
+    break;
+  case Selected::All:
+    state = Qt::Checked;
+    line = QStringLiteral("selection on");
+    break;
+  case Selected::Mixed:
+    state = Qt::PartiallyChecked;
+    line = QStringLiteral("selection mixed");
+    break;
+  }
+  {
+    const QSignalBlocker block(m_construction);
+    // Partly checked only to show a mixed selection: a click goes on to
+    // checked and the next refresh takes the third state away again.
+    m_construction->setTristate(state == Qt::PartiallyChecked);
+    m_construction->setCheckState(state);
+  }
+  if (line != m_loggedConstruction) {
+    m_loggedConstruction = line;
+    // "Sketch Palette construction: selection mixed", for UI tests.
+    qDebug().noquote() << QStringLiteral("Sketch Palette construction: %1").arg(line);
+  }
+}
+
+void SketchPalette::refreshSpatial() {
+  // Not while a tool has pending input: it is finished or Escaped first
+  // (mitcad#1544).
+  const bool pending = m_c.tool() != nullptr || m_c.valueEditorOpen();
+  const QString tip = pending ? tr("Finish or Escape the active tool first, then turn the sketch into a 3D sketch")
+                              : tr("Turns this sketch into a 3D sketch in place, keeping all its geometry");
+  {
+    const QSignalBlocker block(m_spatial);
+    m_spatial->setChecked(false);
+  }
+  if (m_spatial->isEnabled() == pending || m_spatial->toolTip() != tip) {
+    m_spatial->setEnabled(!pending);
+    m_spatial->setToolTip(tip);
+    qDebug().noquote() << QStringLiteral("Palette 3D Sketch %1")
+                              .arg(pending ? QStringLiteral("disabled: a tool has pending input")
+                                           : QStringLiteral("enabled"));
+  }
+}
+
+void SketchPalette::refreshAuto() {
+  const AutoConstraintSession& session = m_c.autoConstraints();
+  const bool shown = m_c.autoConstraintsShown();
+  {
+    const QSignalBlocker blockFirst(m_autoFirst);
+    const QSignalBlocker blockLast(m_autoLast);
+    (session.link() == AutoConstraintSession::Link::First ? m_autoFirst : m_autoLast)->setChecked(true);
+  }
+  const QStringList offered = session.types();
+  QStringList states;
+  for (const QString& type : autoConstraintTypes()) {
+    QCheckBox* box = m_autoChecks.value(type);
+    const QSignalBlocker block(box);
+    box->setVisible(offered.contains(type));
+    box->setChecked(session.checked(type));
+    if (offered.contains(type)) {
+      states << QStringLiteral("%1 (%2)").arg(box->text(), box->isChecked() ? QStringLiteral("x") : QStringLiteral(" "));
+    }
+  }
+  m_autoSection->setVisible(shown);
+  if (!shown) {
+    m_c.setAutoHover(false);
+  }
+  const auto mark = [](const QRadioButton* button) {
+    return QStringLiteral("%1 (%2)").arg(button->text(), button->isChecked() ? QStringLiteral("x") : QStringLiteral(" "));
+  };
+  const QString summary = shown ? QStringLiteral("%1, %2; %3")
+                                      .arg(mark(m_autoFirst), mark(m_autoLast), states.join(QStringLiteral(", ")))
+                                : QStringLiteral("hidden");
+  if (summary == m_autoLogged) {
+    return;
+  }
+  m_autoLogged = summary;
+  // "Palette Auto constraint: Link to first ( ), Link to last (x); Equal ( ), …", for UI tests.
+  qDebug().noquote() << QStringLiteral("Palette %1: %2").arg(m_autoSection->accessibleName(), summary);
+  if (shown) {
+    // Once the section is laid out.
+    TestSync::singleShot(50, this, [this] {
+      emit autoSectionShown(m_autoSection);
+      logAutoLayout();
+    });
+  }
+}
+
+void SketchPalette::logPlaces() {
+  logLayout();
+  logAutoLayout();
+}
+
+void SketchPalette::logAutoLayout() {
+  if (!m_autoSection->isVisible()) {
+    return;
+  }
+  const QPoint section = GlassCard::mapToHost(m_autoSection, m_autoSection->rect().center());
+  qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(m_autoSection->objectName()).arg(section.x()).arg(section.y());
+  for (const QRadioButton* button : {m_autoFirst, m_autoLast}) {
+    const QPoint center = indicatorCenter(button, QStyle::SE_RadioButtonIndicator);
+    qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(button->objectName()).arg(center.x()).arg(center.y());
+  }
+  for (const QString& type : autoConstraintTypes()) {
+    const QCheckBox* box = m_autoChecks.value(type);
+    if (box->isVisible()) {
+      const QPoint center = indicatorCenter(box, QStyle::SE_CheckBoxIndicator);
+      qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(box->objectName()).arg(center.x()).arg(center.y());
+    }
+  }
+}
+
+bool SketchPalette::eventFilter(QObject* watched, QEvent* event) {
+  if (watched == m_autoSection) {
+    if (event->type() == QEvent::Enter) {
+      m_c.setAutoHover(true);
+    } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
+      m_c.setAutoHover(false);
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void SketchPalette::logLayout() const {
+  for (const QCheckBox* box :
+       {m_construction, m_signed, m_grid, m_extensions, m_dimensions, m_constraints, m_points, m_profiles, m_comb,
+        m_hideAbove, m_hideBodies, m_spatial, m_rememberVariants, m_shareVariants}) {
+    // The box's indicator: a click there toggles it whatever the width of
+    // the label, which a click on the widget's middle may miss.
+    QStyleOptionButton option;
+    option.initFrom(box);
+    option.text = box->text();
+    const QRect indicator = box->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &option, box);
+    // The variants' options lie below the groups, where a short card's
+    // palette has scrolled them away (mitcad#3202): said so, not a place
+    // under another row.
+    if ((box == m_rememberVariants || box == m_shareVariants) && !box->visibleRegion().contains(indicator.center())) {
+      qDebug().noquote() << QStringLiteral("Palette %1 out of sight").arg(box->objectName());
+      continue;
+    }
+    const QPoint center = GlassCard::mapToHost(box, indicator.center());
+    qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(box->objectName()).arg(center.x()).arg(center.y());
+  }
+  const QPoint combo = GlassCard::mapToHost(m_dimensionText, m_dimensionText->rect().center());
+  qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(m_dimensionText->objectName()).arg(combo.x()).arg(combo.y());
+  // The symbol filter and, while it is on, Remove Filter (mitcad#3239).
+  for (const QToolButton* button : {m_symbolFilter, m_symbolFilterClear}) {
+    if (button != nullptr && button->isVisible()) {
+      const QPoint center = GlassCard::mapToHost(button, button->rect().center());
+      qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(button->objectName()).arg(center.x()).arg(center.y());
+    }
+  }
+  if (const QWidget* finish = m_finish) {
+    const QPoint center = GlassCard::mapToHost(finish, finish->rect().center());
+    qDebug().noquote() << QStringLiteral("Palette Finish Sketch at %1,%2").arg(center.x()).arg(center.y());
+  }
+  if (const QWidget* cancel = m_cancel) {
+    // Cancel Sketch beside it, for UI tests that click it (mitcad#2225).
+    const QPoint center = GlassCard::mapToHost(cancel, cancel->rect().center());
+    qDebug().noquote() << QStringLiteral("Palette Cancel Sketch at %1,%2").arg(center.x()).arg(center.y());
+  }
+  // Show Unconstrained, for UI tests that click it (mitcad#2026).
+  if (m_showUnconstrained != nullptr && m_showUnconstrained->isVisible()) {
+    const QPoint center = GlassCard::mapToHost(m_showUnconstrained, m_showUnconstrained->rect().center());
+    qDebug().noquote() << QStringLiteral("Palette Show Unconstrained at %1,%2").arg(center.x()).arg(center.y());
+  }
+  // Look At, for UI tests that click it (mitcad#1060): where it shows, or
+  // out of sight while the palette has scrolled it away (a Command card
+  // below a nested orientation cube, mitcad#2872, is too short for it).
+  if (m_lookAt != nullptr && m_lookAt->isVisible()) {
+    const QRect shown = m_lookAt->visibleRegion().boundingRect();
+    if (shown.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Palette Look At out of sight");
+    } else {
+      const QPoint center = GlassCard::mapToHost(m_lookAt, shown.center());
+      qDebug().noquote() << QStringLiteral("Palette Look At at %1,%2").arg(center.x()).arg(center.y());
+    }
+  }
+  // Each option row's place and size against its size hint, and the
+  // palette's against its own: a row laid out below its hint overlaps the
+  // next one (mitcad#470). Line extensions shares Snap to grid's row
+  // (mitcad#2035), so that row is logged once, by its grid box.
+  // Cancel Sketch shares Finish Sketch's row (mitcad#2225), and Curvature
+  // comb Show profiles' row (mitcad#2520): not rows of their own.
+  for (const QWidget* row : std::initializer_list<const QWidget*>{
+           m_construction, m_signed, m_grid, m_dimensions, m_constraints, m_points, m_profiles, m_hideAbove,
+           m_hideBodies, m_spatial, m_dimensionText, m_finish}) {
+    if (row == nullptr) {
+      continue;
+    }
+    const QPoint corner = GlassCard::mapToHost(row, QPoint(0, 0));
+    qDebug().noquote() << QStringLiteral("Palette row %1 at %2,%3 size %4x%5, hint %6x%7")
+                              .arg(row->objectName())
+                              .arg(corner.x())
+                              .arg(corner.y())
+                              .arg(row->width())
+                              .arg(row->height())
+                              .arg(row->sizeHint().width())
+                              .arg(row->sizeHint().height());
+  }
+  // The view the rows show in (the scroll area's viewport): Finish Sketch,
+  // taken out of the palette below it, is checked against the view rather
+  // than against rows scrolled out of sight under it (mitcad#3022).
+  if (const QWidget* view = parentWidget(); view != nullptr) {
+    const QPoint corner = GlassCard::mapToHost(view, QPoint(0, 0));
+    qDebug().noquote() << QStringLiteral("Palette view at %1,%2 size %3x%4")
+                              .arg(corner.x())
+                              .arg(corner.y())
+                              .arg(view->width())
+                              .arg(view->height());
+  }
+  qDebug().noquote() << QStringLiteral("Palette size %1x%2, hint %3x%4, minimum hint %5x%6")
+                            .arg(width())
+                            .arg(height())
+                            .arg(sizeHint().width())
+                            .arg(sizeHint().height())
+                            .arg(minimumSizeHint().width())
+                            .arg(minimumSizeHint().height());
+  logButtons();
+  logRows();
+  m_warnings->logLayout();
+  logCleanUp();
+}
+
+void SketchPalette::logRows() const {
+  // The widget the palette is shown in (a scroll area's viewport).
+  const QWidget* view = parentWidget();
+  if (view == nullptr) {
+    view = this;
+  }
+  QStringList cut;
+  int count = 0;
+  // A row is whole when it lies within its place (`host`) and is at least as
+  // wide as it asks for: a label or a box narrower than its size hint is cut
+  // at the right, one left of the place's edge at the left (the palette
+  // scrolled sideways). A word-wrapped label only has to lie within it; a
+  // section at least its minimum size hint.
+  const auto check = [&cut, &count](const QWidget* row, const QWidget* host) {
+    if (row == nullptr || !row->isVisible()) {
+      return;
+    }
+    ++count;
+    const int left = row->mapTo(host, QPoint(0, 0)).x();
+    const int right = left + row->width();
+    int needs = 0;
+    const auto* label = qobject_cast<const QLabel*>(row);
+    if (label != nullptr) {
+      needs = label->wordWrap() ? 0 : label->sizeHint().width();
+    } else if (qobject_cast<const QAbstractButton*>(row) != nullptr || qobject_cast<const QComboBox*>(row) != nullptr) {
+      needs = row->sizeHint().width();
+    } else {
+      needs = row->minimumSizeHint().width(); // a section, the warnings
+    }
+    if (left < 0 || right > host->width() || row->width() < needs) {
+      const QString name = row->objectName().isEmpty() ? QString::fromLatin1(row->metaObject()->className())
+                                                       : row->objectName();
+      cut << QStringLiteral("%1 %2..%3 of %4 (needs %5)").arg(name).arg(left).arg(right).arg(host->width()).arg(needs);
+    }
+  };
+  if (QLayout* column = layout()) {
+    for (int i = 0; i < column->count(); ++i) {
+      check(column->itemAt(i)->widget(), view);
+    }
+  }
+  for (const QWidget* row : std::initializer_list<const QWidget*>{
+           m_construction, m_signed, m_grid, m_extensions, m_dimensions, m_constraints, m_points, m_profiles,
+           m_comb, m_hideAbove, m_hideBodies, m_spatial, m_snapLabel, m_dimensionLabel, m_dimensionText, m_lookAt,
+           m_projectAgain, m_cleanUp, m_autoFirst, m_autoLast, m_status, m_showUnconstrained, m_symbolFilter,
+           m_symbolFilterClear}) {
+    check(row, view);
+  }
+  for (const QCheckBox* box : std::as_const(m_autoChecks)) {
+    check(box, view);
+  }
+  // Finish Sketch and Cancel Sketch under the scroll area (wrapPalette),
+  // within the page.
+  if (m_finishButtons != nullptr && m_finishButtons->parentWidget() != nullptr &&
+      m_finishButtons->parentWidget() != this) {
+    check(m_finish, m_finishButtons->parentWidget());
+    check(m_cancel, m_finishButtons->parentWidget());
+  }
+  // "Palette rows cut: none (24 rows within 586 px)", for UI tests
+  // (mitcad#1825).
+  qDebug().noquote() << QStringLiteral("Palette rows cut: %1 (%2 rows within %3 px)")
+                            .arg(cut.isEmpty() ? QStringLiteral("none") : cut.join(QStringLiteral(", ")))
+                            .arg(count)
+                            .arg(view->width());
+}
+
+void SketchPalette::selectWarning(int index) {
+  const SketchModel& model = m_c.model();
+  if (index < 0 || static_cast<std::size_t>(index) >= model.warningEntities.size()) {
+    return;
+  }
+  const QStringList& entities = model.warningEntities[static_cast<std::size_t>(index)];
+  // "Palette: warning 0 selects 8 entities: p1, p2, c3, ...", for UI tests.
+  qDebug().noquote() << QStringLiteral("Palette: warning %1 selects %2 entities: %3")
+                            .arg(index)
+                            .arg(entities.size())
+                            .arg(entities.join(QStringLiteral(", ")));
+  m_c.selectEntities(entities, true);
+}
+
+void SketchPalette::selectConflicts() {
+  // "Palette: conflicting constraints select 2 items: k5, k9", for UI
+  // tests (mitcad#1566).
+  const QStringList items = m_c.conflicts();
+  const int selected = m_c.selectConflicts();
+  qDebug().noquote() << QStringLiteral("Palette: conflicting constraints select %1 items: %2")
+                            .arg(selected)
+                            .arg(items.join(QStringLiteral(", ")));
+}
+
+void SketchPalette::logConflictLink() {
+  m_conflictLinkShown = !m_c.model().conflicts.empty() && m_status->isVisible();
+  if (!m_conflictLinkShown) {
+    return;
+  }
+  // "Palette conflict link at x,y", for UI tests.
+  const QPoint center = GlassCard::mapToHost(m_status, m_status->rect().center());
+  qDebug().noquote() << QStringLiteral("Palette conflict link at %1,%2").arg(center.x()).arg(center.y());
+}
+
+void SketchPalette::logCleanUp() const {
+  if (!m_cleanUp->isVisible()) {
+    return;
+  }
+  // "Palette paletteCleanUpStale at x,y" (and paletteProjectAgain, when it
+  // is offered), for UI tests.
+  for (QAbstractButton* button : {m_projectAgain, m_cleanUp}) {
+    if (!button->isVisible()) {
+      continue;
+    }
+    const QPoint center = GlassCard::mapToHost(button, button->rect().center());
+    qDebug().noquote() << QStringLiteral("Palette %1 at %2,%3").arg(button->objectName()).arg(center.x()).arg(center.y());
+  }
+}
+
+QString SketchPalette::statusText() const {
+  // (Without the level's icon, mitcad#1040.)
+  return QTextDocumentFragment::fromHtml(m_status->text()).toPlainText().remove(QChar(0xFFFC)).trimmed();
+}
+
+} // namespace mitcad::sketch

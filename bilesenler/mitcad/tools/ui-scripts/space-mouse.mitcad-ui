@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MIT
+# A 3D mouse (mitcad#951) through the test driver's input, the input the
+# platforms' backends give: without a device (or spacenavd) the log says
+# "3D mouse: none"; a held spin of the cap turns the view, a held push to
+# the right pans it without turning it, a held pull zooms in, and the
+# first button runs Fit, all in the default Navigation mode, Object, its
+# log line naming it and giving the motion's duration, frame rate, longest
+# frame and grid rebuilds (mitcad#1023), and the spin's axes line naming
+# what the model did (mitcad#1720); Preferences > Navigation's 3D
+# Mouse tab has the Navigation mode and Lock horizon (mitcad#978) and
+# Orbit center, Model by default (mitcad#4007). Lock
+# Rotation (mitcad#1910): the second button chosen to run it locks and
+# frees the rotation outside a sketch, the tab's Lock rotation following;
+# in a sketch the rotation starts locked, the button frees it for that
+# sketch, and the next sketch starts locked again. Two designs share the
+# process's one connection, its input reaching the active one only, also
+# after the other one closes (mitcad#2297). Run by
+# ui-space-mouse-test.sh on Linux, ui-windows-space-mouse-test.ps1 in the
+# Windows VM and ui-macos-space-mouse-test.sh in the macOS VM, on the demo
+# design.
+wait-idle
+expect-ever '^3D mouse: (none|.+ connected \()'
+capture-view-orientation turned
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse axes: tx 0\.00, ty 0\.00, tz 0\.00, rx 0\.00, ry 0\.80, rz 0\.00; strongest ry: in Object mode the model turns counter-clockwise seen from above$'
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), [0-9]+\.[0-9]{2} s, [0-9]+\.[0-9] fps, longest frame [0-9]+\.[0-9] ms( with a grid rebuild)?, [0-9]+ grid rebuild\(s\), turned [0-9.]+ degrees, .*, object mode$'
+expect-view-orientation ${turned} changed
+capture-view-target panned
+capture-view-orientation steady
+mark
+space-mouse 0.8 0 0 0 0 0 600
+wait-log '^3D mouse motion: '
+expect-view-pan ${panned} changed
+expect-view-orientation ${steady} unchanged
+capture-view-height zoomed
+mark
+space-mouse 0 0 1 0 0 0 600
+wait-log '^3D mouse motion: '
+expect-view-zoom ${zoomed} in
+mark
+space-mouse-button 1
+wait-log '^3D mouse: button 1 runs view\.fit$'
+command tools.preferences.navigation
+focus-dialog '^(Settings|Preferences)$'
+expect-widget-property navigationSpaceMouseMode count 3
+expect-widget-property navigationSpaceMouseMode currentIndex 0
+expect-widget-property navigationSpaceMouseMode currentText Object
+expect-widget-property navigationSpaceMouseLockHorizon checked false
+expect-widget-property navigationSpaceMouseLockHorizon text 'Lock horizon'
+expect-widget-property navigationSpaceMouseOrbitCenter count 2
+expect-widget-property navigationSpaceMouseOrbitCenter currentText Model
+focus-widget navigationScheme
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Settings|Preferences)$'
+focus-main
+# Lock Rotation (mitcad#1910): button 2 chosen on the 3D Mouse tab to run
+# it; a press locks the rotation (the tab's Lock rotation shows it when
+# Preferences opens again) and a spin of the cap leaves the view as it
+# was, a press again frees it and the spin turns the view. The buttons are
+# pressed with Preferences closed: on Windows its window blocks the main
+# window's input; the choice is kept with OK (Return; ctrl+w closes the
+# macOS Settings window: MITCAD_TEST_PREFERENCES_DONE from the runner).
+# The tab following a toggle while it is open is the unit
+# test's (app/tests/navigation_preferences.cpp, followSpaceMouse).
+command tools.preferences.navigation
+focus-dialog '^(Settings|Preferences)$'
+expect-navigation-controls lock-rotation-button
+expect-log '^Navigation controls: 3D mouse button 2 runs view\.space_mouse_lock_rotation \(Lock Rotation\)$'
+expect-widget-property navigationSpaceMouseLockRotation checked false
+focus-widget navigationReversePanVertical
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Settings|Preferences)$'
+focus-main
+mark
+space-mouse-button 2
+wait-log '^3D mouse: button 2 runs view\.space_mouse_lock_rotation$'
+wait-log '^3D mouse: rotation locked$'
+wait-log '^Status info: 3D mouse rotation locked$'
+expect-setting view/spaceMouseLockRotation true
+command tools.preferences.navigation
+focus-dialog '^(Settings|Preferences)$'
+expect-widget-property navigationSpaceMouseLockRotation checked true
+focus-widget navigationScheme
+key ${MITCAD_TEST_PREFERENCES_DONE}
+expect-dialog-gone '^(Settings|Preferences)$'
+focus-main
+wait-idle
+capture-view-orientation locked
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-idle
+expect-no-log '^3D mouse motion: '
+expect-view-orientation ${locked} unchanged
+mark
+space-mouse-button 2
+wait-log '^3D mouse: rotation unlocked$'
+wait-log '^Status info: 3D mouse rotation unlocked$'
+expect-setting view/spaceMouseLockRotation false
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), .*turned [0-9.]+ degrees, '
+expect-view-orientation ${locked} changed
+# In a sketch the rotation starts locked although Lock rotation is off: a
+# spin leaves its view as it was; the button frees it for that sketch (the
+# spin turns the view, the sketch stays in edit). Finished, the next
+# sketch starts locked again.
+mark
+click-visible-face
+expect-selection 1 0
+command sketch.create
+wait-log '^Sketch started on '
+wait-idle
+capture-view-orientation sketched
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-idle
+expect-no-log '^3D mouse motion: '
+expect-view-orientation ${sketched} unchanged
+mark
+space-mouse-button 2
+wait-log '^3D mouse: rotation unlocked in the sketch$'
+wait-log '^Status info: 3D mouse rotation unlocked$'
+expect-setting view/spaceMouseLockRotation false
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), .*turned [0-9.]+ degrees, '
+expect-view-orientation ${sketched} changed
+expect-no-log '^Sketch finished'
+mark
+command sketch.finish
+wait-log '^Sketch finished'
+wait-idle
+mark
+click-visible-face
+expect-selection 1 0
+command sketch.create
+wait-log '^Sketch started on '
+wait-idle
+capture-view-orientation again
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-idle
+expect-no-log '^3D mouse motion: '
+expect-view-orientation ${again} unchanged
+mark
+command sketch.finish
+wait-log '^Sketch finished'
+# Two designs on the process's one 3D mouse connection (mitcad#2297,
+# GitHub mitcad/Mitcad#587): the second design opened in a tab of its own
+# joins it (no second "3D mouse: none" or "connected" line) and the input
+# (the driver's space-mouse step gives it to the connection, as the
+# backend does) turns its view only, not the first one's; its tab left for
+# the first design's, the input turns the first one's; the second design
+# closed with its tab's ×, the first design still gets the input and the
+# device is not turned off.
+wait-idle
+capture-view-orientation firstDesign
+mark
+command file.new_design
+wait-log '^Document window created: ' 30
+wait-idle
+expect-document-windows 2
+expect-no-log '^3D mouse: (none|off|.+ connected \(.*)$'
+capture-view-orientation secondDesign
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), .*turned [0-9.]+ degrees, '
+expect-view-orientation ${secondDesign} changed
+mark
+document-tab-click 0
+wait-idle
+expect-view-orientation ${firstDesign} unchanged
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), .*turned [0-9.]+ degrees, '
+expect-view-orientation ${firstDesign} changed
+wait-idle
+capture-view-orientation beforeClose
+mark
+document-tab-close 1
+wait-log '^Document tab closed: ' 10
+wait-idle
+expect-document-windows 1
+mark
+space-mouse 0 0 0 0 0.8 0 600
+wait-log '^3D mouse motion: [1-9][0-9]* frame\(s\), .*turned [0-9.]+ degrees, '
+expect-view-orientation ${beforeClose} changed
+expect-no-log '^3D mouse: (off|.+ disconnected)$'
