@@ -7,6 +7,7 @@
 #   2) derle: MitCad (RelWithDebInfo), cmake --install ile tasinabilir klasor (artifact mitcad_windows)
 #   3) kurulum: tasinabilir MitCad + bu daldaki polyMesher exe/DLL'leri + workbench/docs -> NSIS
 #      guncelleme kurulumu, GitHub Release olarak yuklenir.
+# Disk: C: yalniz ~30 GB bos (Cycles kurulumu orada doldu); vcpkg, Cycles, Qt ve derleme D: (~147 GB) uzerinde.
 # Tetik: bu dosyaya ya da bilesenler/mitcad/MITCAD_DERLE isaretine dokunan PR'lar ve elle calistirma.
 name: MitCad Windows
 
@@ -29,9 +30,9 @@ env:
   VCPKG_COMMIT: 3aea538b2bb21a586502c67b00eb474fdd2e3098
   QT_VERSION: 6.12.0
   AQT_SPEC: "aqtinstall @ git+https://github.com/miurahr/aqtinstall@076e1659807d0b362a3ed684d54c2e9c775eb9c7"
-  VCPKG_ROOT: C:\dev\vcpkg
+  VCPKG_ROOT: D:\dev\vcpkg
   VCPKG_BINARY_SOURCES: clear;files,C:\dev\vcb,readwrite
-  MITCAD_RENDER_DEPS: C:\dev\rd
+  MITCAD_RENDER_DEPS: D:\dev\rd
   MITCAD_RENDER_JOBS: "4"
   VCPKG_MAX_CONCURRENCY: "4"
 
@@ -66,8 +67,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            C:\dev\rd\install
-            C:\dev\rd\vcpkg_installed
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
           key: mitcad-rd-${{ steps.anahtar.outputs.k }}
 
       - name: vcpkg ikili onbellegi
@@ -94,15 +95,15 @@ jobs:
         shell: cmd
         run: |
           choco install ninja -y --no-progress >nul
-          call bilesenler\mitcad\tools\dev-env\msvc.cmd powershell -NoProfile -ExecutionPolicy Bypass -File bilesenler\mitcad\tools\dev-env\build-cycles.ps1 -Prefix C:\dev\rd
+          call bilesenler\mitcad\tools\dev-env\msvc.cmd powershell -NoProfile -ExecutionPolicy Bypass -File bilesenler\mitcad\tools\dev-env\build-cycles.ps1 -Prefix D:\dev\rd
 
       - name: vcpkg gunlukleri (hata olursa)
         if: failure()
         shell: bash
         run: |
-          ls /c/dev/rd || true
-          tail -80 /c/dev/rd/vcpkg.log 2>/dev/null || true
-          for f in $(ls /c/dev/vcpkg/buildtrees/*/*-err.log /c/dev/vcpkg/buildtrees/*/*-out.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
+          ls /d/dev/rd || true
+          tail -80 /d/dev/rd/vcpkg.log 2>/dev/null || true
+          for f in $(ls /d/dev/vcpkg/buildtrees/*/*-err.log /d/dev/vcpkg/buildtrees/*/*-out.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
 
       - name: vcpkg ikili onbellegini kaydet (zaman asiminda da)
         if: always() && steps.rd.outputs.cache-hit != 'true'
@@ -116,8 +117,8 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            C:\dev\rd\install
-            C:\dev\rd\vcpkg_installed
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
           key: mitcad-rd-${{ steps.anahtar.outputs.k }}
 
   derle:
@@ -134,8 +135,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            C:\dev\rd\install
-            C:\dev\rd\vcpkg_installed
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
           key: mitcad-rd-${{ needs.bagimliliklar.outputs.anahtar }}
           fail-on-cache-miss: true
 
@@ -151,7 +152,7 @@ jobs:
         id: qt
         uses: actions/cache@v4
         with:
-          path: C:\dev\Qt
+          path: D:\dev\Qt
           key: mitcad-qt-${{ env.QT_VERSION }}-msvc2022_64-pdf-img
 
       - name: vcpkg, Qt, Rust, Ninja
@@ -161,11 +162,11 @@ jobs:
           git clone --quiet https://github.com/microsoft/vcpkg $env:VCPKG_ROOT
           git -C $env:VCPKG_ROOT checkout --quiet $env:VCPKG_COMMIT
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
-          if (-not (Test-Path "C:\dev\Qt\$env:QT_VERSION\msvc2022_64\bin\qmake.exe")) {
-            python -m venv C:\dev\aqt
-            C:\dev\aqt\Scripts\pip.exe install --quiet $env:AQT_SPEC
+          if (-not (Test-Path "D:\dev\Qt\$env:QT_VERSION\msvc2022_64\bin\qmake.exe")) {
+            python -m venv D:\dev\aqt
+            D:\dev\aqt\Scripts\pip.exe install --quiet $env:AQT_SPEC
             Push-Location $env:TEMP
-            C:\dev\aqt\Scripts\aqt.exe install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtimageformats qtpdf -O C:\dev\Qt
+            D:\dev\aqt\Scripts\aqt.exe install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtimageformats qtpdf -O D:\dev\Qt
             if ($LASTEXITCODE -ne 0) { throw "aqt failed" }
             Pop-Location
           }
@@ -174,46 +175,46 @@ jobs:
           $ch = ($tc | Select-String '^channel *= *"(.*)"').Matches[0].Groups[1].Value
           rustup toolchain install $ch --profile minimal --no-self-update
           if ($LASTEXITCODE -ne 0) { throw "rustup failed" }
-          "QT_ROOT_DIR=C:\dev\Qt\$env:QT_VERSION\msvc2022_64" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "QT_ROOT_DIR=D:\dev\Qt\$env:QT_VERSION\msvc2022_64" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Yapilandir
         shell: cmd
         working-directory: bilesenler/mitcad
         run: |
-          call tools\dev-env\msvc.cmd cmake --preset windows-release -B C:\dev\b -DBUILD_TESTING=OFF -DMITCAD_BROWSER_COMPONENT=OFF -DMITCAD_COMPILER_CACHE=OFF -DMITCAD_RENDER_DEPS=C:\dev\rd
+          call tools\dev-env\msvc.cmd cmake --preset windows-release -B D:\dev\b -DBUILD_TESTING=OFF -DMITCAD_BROWSER_COMPONENT=OFF -DMITCAD_COMPILER_CACHE=OFF -DMITCAD_RENDER_DEPS=D:\dev\rd
 
       - name: Derle
         shell: cmd
         working-directory: bilesenler/mitcad
         run: |
-          call tools\dev-env\msvc.cmd cmake --build C:\dev\b -j 4
+          call tools\dev-env\msvc.cmd cmake --build D:\dev\b -j 4
 
       - name: vcpkg gunlukleri (hata olursa)
         if: failure()
         shell: bash
         run: |
-          for f in $(ls /c/dev/vcpkg/buildtrees/*/*-err.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
+          for f in $(ls /d/dev/vcpkg/buildtrees/*/*-err.log 2>/dev/null | head -20); do echo "== $f"; tail -40 "$f"; done
 
       - name: Tasinabilir klasor (cmake --install) ve duman testi
         shell: cmd
         working-directory: bilesenler/mitcad
         run: |
-          call tools\dev-env\msvc.cmd cmake --install C:\dev\b --prefix C:\dev\dist
-          dir C:\dev\dist\bin\*.exe
-          C:\dev\dist\bin\mitcad-cli.exe --version
+          call tools\dev-env\msvc.cmd cmake --install D:\dev\b --prefix D:\dev\dist
+          dir D:\dev\dist\bin\*.exe
+          D:\dev\dist\bin\mitcad-cli.exe --version
 
       - name: Yuz adi duman testi (mitcad-cli, STEP'te ADVANCED_FACE adi)
         shell: bash
         run: |
           set -e
           cd "$RUNNER_TEMP"
-          CLI=/c/dev/dist/bin/mitcad-cli.exe
+          CLI=/d/dev/dist/bin/mitcad-cli.exe
           "$CLI" --help | head -40 || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: mitcad_windows
-          path: C:\dev\dist
+          path: D:\dev\dist
           retention-days: 7
 
   kurulum:
