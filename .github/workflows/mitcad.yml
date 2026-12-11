@@ -1,0 +1,50 @@
+# MitCad (bilesenler/mitcad): Rust model testleri (sahte çekirdek, OCCT gerekmez). Seçim kümeleri (yüz adlandırılmış
+# seçimleri ve STEP'e yüz adları), dışa aktarım ve yapı testleri. Uygulamanın (Qt + OCCT) derlemesi burada yapılmaz.
+name: MitCad
+
+on:
+  push:
+    branches: [main]
+    paths: ["bilesenler/mitcad/core/**", ".github/workflows/mitcad.yml"]
+  pull_request:
+    paths: ["bilesenler/mitcad/core/**", ".github/workflows/mitcad.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mitcad-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  model-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/mitcad/
+            /.github/
+
+      - name: Rust (rust-toolchain.toml)
+        working-directory: bilesenler/mitcad
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            bilesenler/mitcad/core/target
+          key: mitcad-${{ runner.os }}-${{ hashFiles('bilesenler/mitcad/core/Cargo.lock', 'bilesenler/mitcad/rust-toolchain.toml') }}
+
+      - name: Model testleri (seçim kümeleri, dışa aktarım, yapı)
+        working-directory: bilesenler/mitcad/core
+        run: >
+          cargo test -p mitcad-model-tests-assembly -p mitcad-model-tests-files-exchange
+          -p mitcad-model-tests-features-construction
