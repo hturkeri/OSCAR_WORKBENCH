@@ -1,0 +1,48 @@
+{
+  "aciklama": "Örnek: swirl sayısı ve primer payı bantta kalırken toplam basınç kaybını en aza indir (analitik).",
+  "degiskenler": [
+    {
+      "ad": "prim_angle",
+      "alt": 30,
+      "ust": 60,
+      "kaynak": "kullanici:ornekler/optimizasyon_problem_ornek.json (örnek aralık; gerçek işte kullanıcı belirler)"
+    },
+    {
+      "ad": "sec_angle",
+      "alt": 50,
+      "ust": 75,
+      "kaynak": "kullanici:ornekler/optimizasyon_problem_ornek.json (örnek aralık; gerçek işte kullanıcı belirler)"
+    },
+    {
+      "ad": "prim_b",
+      "alt": 4,
+      "ust": 8,
+      "kaynak": "kullanici:ornekler/optimizasyon_problem_ornek.json (örnek aralık; gerçek işte kullanıcı belirler)"
+    },
+    {
+      "ad": "sec_b",
+      "alt": 6,
+      "ust": 12,
+      "kaynak": "kullanici:ornekler/optimizasyon_problem_ornek.json (örnek aralık; gerçek işte kullanıcı belirler)"
+    }
+  ],
+  "amac": {
+    "metrik": "dp_req",
+    "yon": "min"
+  },
+  "kisitlar": [
+    {
+      "metrik": "S_mw",
+      "alt": 0.6,
+      "ust": 2.0
+    },
+    {
+      "metrik": "req_all_ok",
+      "alt": 1
+    }
+  ],
+  "degerlendirici": "analitik",
+  "butce": 30,
+  "baslangic_ornek": 10,
+  "tohum": 1
+}
