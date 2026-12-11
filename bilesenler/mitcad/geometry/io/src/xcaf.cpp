@@ -160,8 +160,34 @@ void add_face_colors(const occ::handle<XCAFDoc_ShapeTool>& shapes, const occ::ha
   }
 }
 
+// The faces of `body` named by face selection sets (Body::face_names), each
+// a sub-shape of `label` (whose shape holds the body's shape) with its
+// name, which the STEP writer writes as the face's name when it writes
+// sub-shape names (write_document); indices past the body's faces are left
+// out.
+void add_face_names(const occ::handle<XCAFDoc_ShapeTool>& shapes, const TDF_Label& label, const Body& body) {
+  if (body.face_names.empty()) {
+    return;
+  }
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+  TopExp::MapShapes(body.shape, TopAbs_FACE, faces);
+  for (const FaceName& face_name : body.face_names) {
+    if (face_name.face >= static_cast<std::size_t>(faces.Extent()) || face_name.name.empty()) {
+      continue;
+    }
+    const TopoDS_Shape& face = faces(static_cast<int>(face_name.face) + 1);
+    TDF_Label sub;
+    if (!shapes->FindSubShape(label, face, sub)) {
+      sub = shapes->AddSubShape(label, face);
+    }
+    if (!sub.IsNull()) {
+      TDataStd_Name::Set(sub, extended(face_name.name));
+    }
+  }
+}
+
 // A body's shape as a new label of the document, with its name, its
-// colour and its faces' own colours.
+// colour, its faces' own colours and names.
 TDF_Label add_body(const occ::handle<XCAFDoc_ShapeTool>& shapes, const occ::handle<XCAFDoc_ColorTool>& colors,
                    const Body& body) {
   const TDF_Label label = shapes->AddShape(body.shape, false);
@@ -172,6 +198,7 @@ TDF_Label add_body(const occ::handle<XCAFDoc_ShapeTool>& shapes, const occ::hand
     colors->SetColor(label, occt_color(*body.color), XCAFDoc_ColorSurf);
   }
   add_face_colors(shapes, colors, label, body);
+  add_face_names(shapes, label, body);
   return label;
 }
 
@@ -482,6 +509,7 @@ struct TreeWriter {
       // The faces as the body numbers them (a face put in a shell of its
       // own is the same face).
       add_face_colors(shapes, colors, label, bodies[i]);
+      add_face_names(shapes, label, bodies[i]);
     }
     return label;
   }
@@ -686,7 +714,7 @@ struct Collector {
     if (!name) {
       name = "Body" + std::to_string(out.size() + 1);
     }
-    out.push_back(Body{*name, shape, color, {}, std::move(face_colors)});
+    out.push_back(Body{*name, shape, color, {}, std::move(face_colors), {}});
   }
 
   // A part, an assembly or an instance's referred shape, placed at `location`.

@@ -444,6 +444,70 @@ fn selection_sets_are_saved_and_read_back() {
 }
 
 #[test]
+fn face_members_keep_the_body_topological_name_and_occurrence() {
+    let Design { mut doc, parts, .. } = design();
+    let body = parts[0];
+    let faces = &doc.body_shape(body).unwrap().faces;
+    let first = faces[0].to_string();
+    let second = faces[1].to_string();
+    let first_link = json!({"body": body, "face": first, "occurrence": "O1"});
+    let second_link = json!({"body": body, "face": second, "occurrence": "O1"});
+    let body_link = json!({"body": body, "occurrence": "O1"});
+    let before = untouched(&doc);
+    command(
+        &mut doc,
+        json!({"cmd": "add_selection_set", "name": "Mounting faces",
+               "members": [first_link, body_link, second_link, first_link]}),
+    );
+    assert_eq!(untouched(&doc), before);
+    let original = sets(&doc);
+    let links = original[0]["members"].as_array().unwrap();
+    assert_eq!(links.len(), 3);
+    assert_eq!(links[0]["kind"], "face");
+    assert_eq!(links[0]["body"], json!(body));
+    assert_eq!(links[0]["face"], first);
+    assert_eq!(links[0]["occurrence"], "O1");
+    assert_eq!(links[0]["active"], true);
+    assert_eq!(links[0]["resolved_face"], first);
+    assert_eq!(links[1]["kind"], "body");
+    assert_eq!(links[2]["face"], second);
+
+    // Reject an invalid face without adding its body as a fallback.
+    for invalid in [
+        json!({"body": body, "face": "F99:side", "occurrence": "O1"}),
+        json!({"face": first, "occurrence": "O1"}),
+        json!({"body": body, "face": first, "occurrence": "O2"}),
+    ] {
+        assert!(
+            doc.command(
+                &json!({"cmd":"set_selection_set_members","name":"Mounting faces","add":[invalid]})
+                    .to_string()
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(sets(&doc), original);
+    let json = doc.to_json();
+    let mut opened = Document::from_json(&json, MockKernel::default()).unwrap();
+    opened.recompute();
+    assert_eq!(sets(&opened), original);
+    command(
+        &mut opened,
+        json!({"cmd":"set_selection_set_members","name":"Mounting faces","remove":[first_link]}),
+    );
+    assert_eq!(sets(&opened)[0]["members"], json!([links[1], links[2]]));
+    opened.undo();
+    assert_eq!(sets(&opened), original);
+    command(
+        &mut opened,
+        json!({"cmd":"suppress_feature","uid":body.feature,"suppressed":true}),
+    );
+    assert_eq!(sets(&opened)[0]["members"][0]["active"], false);
+    opened.undo();
+    assert_eq!(sets(&opened), original);
+}
+
+#[test]
 fn members_not_in_the_design_are_refused() {
     let Design {
         mut doc,
@@ -753,4 +817,82 @@ fn a_transfer_to_a_shared_component_s_child_preserves_each_members_placement() {
     assert_eq!(sets(&doc), original);
     doc.undo().unwrap();
     assert_eq!(sets(&doc), transferred);
+}
+
+/// A face selection set names its faces in STEP files (the boundary names
+/// of meshers): the set's name on each of its faces, found by their
+/// topological names after later edits; the first set's name for a face in
+/// two; nothing for other formats or a design without face sets.
+#[test]
+fn face_sets_name_their_faces_in_step_files() {
+    let mut doc = Document::new(MockKernel::default());
+    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    let region = doc
+        .add_rectangle(sketch, [0.0, 0.0], &num(10.0), &num(10.0))
+        .unwrap()
+        .region;
+    let block = doc
+        .add_feature(&extrude(sketch, &[&region], 5.0, "new_body", &[]), None)
+        .unwrap()
+        .uid;
+    let body = BodyUid::new(block, 0);
+    let names = |doc: &Document<MockKernel>| -> Vec<(usize, String)> {
+        let written = doc.kernel().written_face_names.borrow();
+        written.last().unwrap()[0]
+            .iter()
+            .map(|f| (f.face, f.name.clone()))
+            .collect()
+    };
+    command(
+        &mut doc,
+        json!({"cmd": "export", "path": "/out/plain.step"}),
+    );
+    assert!(names(&doc).is_empty());
+    let faces = doc.body_shape(body).unwrap().faces.clone();
+    let (inlet, outlet) = (faces[0].to_string(), faces[1].to_string());
+    command(
+        &mut doc,
+        json!({"cmd": "add_selection_set", "name": "inlet",
+               "members": [{"body": body, "face": inlet}]}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "add_selection_set", "name": "outlet",
+               "members": [{"body": body, "face": outlet}, {"body": body, "face": inlet}]}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "export", "path": "/out/named.step"}),
+    );
+    assert_eq!(
+        names(&doc),
+        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
+    );
+    // A later edit of the block keeps the names on the same faces.
+    doc.edit_feature(block, &extrude(sketch, &[&region], 12.0, "new_body", &[]))
+        .unwrap();
+    let after = doc.body_shape(body).unwrap().faces.clone();
+    assert_eq!(after[0].to_string(), inlet);
+    command(
+        &mut doc,
+        json!({"cmd": "export", "path": "/out/edited.step"}),
+    );
+    assert_eq!(
+        names(&doc),
+        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
+    );
+    // Other formats leave the names out.
+    command(&mut doc, json!({"cmd": "export", "path": "/out/named.igs"}));
+    assert!(names(&doc).is_empty());
+    // The design file keeps them.
+    let mut opened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
+    opened.recompute();
+    command(
+        &mut opened,
+        json!({"cmd": "export", "path": "/out/opened.step"}),
+    );
+    assert_eq!(
+        names(&opened),
+        [(0, "inlet".to_owned()), (1, "outlet".to_owned())]
+    );
 }

@@ -59,6 +59,18 @@ pub struct FaceColor {
     pub color: [f64; 3],
 }
 
+/// A face of a body and the name a STEP file gives it: the face's index in
+/// the body's shape (the kernel's face order, as [`FaceColor::face`]) and
+/// the name of the selection set the face is in (face selection sets,
+/// `mitcad_model::document::selection_sets`). STEP writes it as the name
+/// of the face (its `ADVANCED_FACE`), which meshers read as the boundary's
+/// (patch's) name; the other formats leave it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceLabel {
+    pub face: usize,
+    pub name: String,
+}
+
 /// What [`Kernel::read_file_structure`] read (mitcad#1274): a file's
 /// assembly structure, or its bodies as [`Kernel::read_file`] reads them.
 #[derive(Debug, Clone)]
@@ -121,6 +133,9 @@ pub struct ExportBody<'a, S> {
     /// colours beside the body's, OBJ as the faces' materials
     /// (mitcad#3837); the other formats leave them out.
     pub face_colors: &'a [FaceColor],
+    /// The faces named by face selection sets ([`FaceLabel`]): STEP writes
+    /// them as the faces' names; the other formats leave them out.
+    pub face_names: &'a [FaceLabel],
 }
 
 /// Where [`Kernel::write_file`] puts a body: a rotation and a translation

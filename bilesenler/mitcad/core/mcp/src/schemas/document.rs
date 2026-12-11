@@ -85,9 +85,10 @@ pub(super) const COMMANDS: &[&str] = &[
 fn set_member() -> Value {
     json!({
         "type": "object",
-        "description": "A body (body: uid or name at the marker) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
+        "description": "A body (body: uid or name at the marker), a face on that body (body and face) or a feature (feature: uid or name; sketches, construction geometry and joints are features), with occurrence: the path from the root that places it when it is not in the root; or a component placed in the design (occurrence alone)",
         "properties": {
             "body": text("A body's uid (F2.b0) or name"),
+            "face": text("One topological face name on the body"),
             "feature": text("A feature's uid (F5) or name"),
             "occurrence": text("The occurrence path from the root, by uids (O1/O4) or names (Arm:1/Pin:2)")
         },
@@ -909,7 +910,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         }),
         // Selection sets (mitcad#2192): links to items, nothing recomputed.
         "add_selection_set" => json!({
-            "description": "Adds a named selection set: links to bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
+            "description": "Adds a named selection set: links to faces, bodies, components and features (sketches, construction geometry, joints) that leave them where they are. Changes no geometry, timeline or bill of materials. A name another set has is refused. Result: name, members (the count).",
             "properties": {
                 "name": text("Its name; the next free SelectionSet<n> when left out"),
                 "members": set_members("Its members, each once")

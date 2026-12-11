@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Selection sets (mitcad#2192): named lists of links to bodies,
-//! occurrences and features (sketches, construction geometry and joints
+//! faces, occurrences and features (sketches, construction geometry and joints
 //! are features), kept with the design.
 //!
 //! A set changes no geometry, timeline, bill of materials or export: its
@@ -29,6 +29,7 @@ use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
 use crate::links::OccurrenceLink;
 use crate::recompute::Recomputed;
+use crate::topo::FaceName;
 
 /// An item a selection set links to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,12 @@ pub enum SetMember {
     /// A body, placed by the occurrence path (empty in the root).
     Body {
         body: BodyUid,
+        occurrence: OccurrencePath,
+    },
+    /// One topologically named face on a placed body.
+    Face {
+        body: BodyUid,
+        face: FaceName,
         occurrence: OccurrencePath,
     },
     /// An occurrence (a component placed in the design), by its path from
@@ -60,6 +67,8 @@ struct MemberFile {
     body: Option<BodyUid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feature: Option<FeatureUid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    face: Option<FaceName>,
     #[serde(default, skip_serializing_if = "OccurrencePath::is_empty")]
     occurrence: OccurrencePath,
 }
@@ -68,6 +77,16 @@ impl TryFrom<MemberFile> for SetMember {
     type Error = String;
 
     fn try_from(file: MemberFile) -> Result<Self, String> {
+        if let Some(face) = file.face {
+            return match (file.body, file.feature) {
+                (Some(body), None) => Ok(Self::Face {
+                    body,
+                    face,
+                    occurrence: file.occurrence,
+                }),
+                _ => Err("a face member needs its body and occurrence path only".to_owned()),
+            };
+        }
         match (file.body, file.feature) {
             (Some(body), None) => Ok(Self::Body {
                 body,
@@ -89,7 +108,18 @@ impl TryFrom<MemberFile> for SetMember {
 impl From<SetMember> for MemberFile {
     fn from(member: SetMember) -> Self {
         match member {
+            SetMember::Face {
+                body,
+                face,
+                occurrence,
+            } => Self {
+                face: Some(face),
+                body: Some(body),
+                feature: None,
+                occurrence,
+            },
             SetMember::Body { body, occurrence } => Self {
+                face: None,
                 body: Some(body),
                 feature: None,
                 occurrence,
@@ -98,11 +128,13 @@ impl From<SetMember> for MemberFile {
                 feature,
                 occurrence,
             } => Self {
+                face: None,
                 body: None,
                 feature: Some(feature),
                 occurrence,
             },
             SetMember::Occurrence { occurrence } => Self {
+                face: None,
                 body: None,
                 feature: None,
                 occurrence,
@@ -116,6 +148,7 @@ impl SetMember {
     pub fn occurrence(&self) -> &OccurrencePath {
         match self {
             Self::Body { occurrence, .. }
+            | Self::Face { occurrence, .. }
             | Self::Occurrence { occurrence }
             | Self::Feature { occurrence, .. } => occurrence,
         }
@@ -214,7 +247,9 @@ impl DocState {
         .is_ok();
         placed
             && match member {
-                SetMember::Body { body, .. } => self.entry(body.feature).is_some(),
+                SetMember::Body { body, .. } | SetMember::Face { body, .. } => {
+                    self.entry(body.feature).is_some()
+                }
                 SetMember::Feature { feature, .. } => self.entry(*feature).is_some(),
                 SetMember::Occurrence { occurrence } => !occurrence.is_empty(),
             }
@@ -240,7 +275,10 @@ impl DocState {
                         feature,
                         occurrence,
                     } => (features.contains(&*feature), occurrence),
-                    SetMember::Body { body, occurrence } => (
+                    SetMember::Body { body, occurrence }
+                    | SetMember::Face {
+                        body, occurrence, ..
+                    } => (
                         bodies.contains(&*body) || features.contains(&body.feature),
                         occurrence,
                     ),
@@ -266,6 +304,7 @@ impl DocState {
             for member in &mut set.members {
                 let path = match member {
                     SetMember::Body { occurrence, .. }
+                    | SetMember::Face { occurrence, .. }
                     | SetMember::Occurrence { occurrence }
                     | SetMember::Feature { occurrence, .. } => &mut occurrence.0,
                 };
@@ -307,7 +346,11 @@ impl DocState {
         let mut sets = std::mem::take(&mut self.selection_sets);
         for set in &mut sets {
             for member in &mut set.members {
-                let SetMember::Body { body, occurrence } = member else {
+                let (SetMember::Body { body, occurrence }
+                | SetMember::Face {
+                    body, occurrence, ..
+                }) = member
+                else {
                     continue;
                 };
                 let Some(owner) = result.owners.get(body).copied() else {
@@ -372,6 +415,24 @@ impl<K: Kernel> Document<K> {
         self.state.member_kept(member)
     }
 
+    /// The current name and surface kind of a face link. A missing or
+    /// ambiguous reference stays in the set so undo can restore it.
+    pub fn selection_set_face(&self, body: BodyUid, face: &FaceName) -> Option<(FaceName, String)> {
+        let shape = self.body_shape(body)?;
+        let current = crate::features::renamed::find_face(self.kernel(), shape, face)
+            .ok()?
+            .unwrap_or_else(|| face.clone());
+        if self.kernel().count_faces(shape, &current).ok()? != 1 {
+            return None;
+        }
+        let surface = self
+            .kernel()
+            .face_geometry(shape, &current)
+            .map(|surface| surface.kind().to_owned())
+            .unwrap_or_default();
+        Some((current, surface))
+    }
+
     fn selection_set_index(&self, name: &str) -> Result<usize, ModelError> {
         let name = name.trim();
         self.state
@@ -411,12 +472,23 @@ impl<K: Kernel> Document<K> {
                     return Err(invalid(format!("{} is not in {}", entry.name, place())));
                 }
             }
-            SetMember::Body { body, .. } => {
+            SetMember::Body { body, .. } | SetMember::Face { body, .. } => {
                 let Some(owner) = self.body_component(*body) else {
                     return Err(invalid(format!(
                         "there is no body {body} at the timeline marker"
                     )));
                 };
+                if let SetMember::Face { face, .. } = member
+                    && self
+                        .body_shape(*body)
+                        .and_then(|shape| self.kernel().count_faces(shape, face).ok())
+                        != Some(1)
+                {
+                    return Err(invalid(format!(
+                        "{} has no unique face {face} at the timeline marker",
+                        self.body_name(*body)
+                    )));
+                }
                 if owner != end {
                     return Err(invalid(format!(
                         "{} is not in {}",

@@ -5745,7 +5745,7 @@ with `app.ui-windows-browser-folders` and `app.ui-macos-browser-folders`
 (the shared script `tools/ui-scripts/browser-folders.mitcad-ui`).
 
 Selection Sets (mitcad#2192, GitHub mitcad/Mitcad#493): named sets of
-links to bodies, components, sketches, construction geometry, joints and
+links to faces, bodies, components, sketches, construction geometry, joints and
 features, kept with the design (the model's `selection_sets`,
 [commands.md](../core/model-api/src/commands.md) "Selection sets"). A set
 changes no geometry, timeline, bill of materials or export.
@@ -5754,8 +5754,9 @@ changes no geometry, timeline, bill of materials or export.
   root), a sketch, a datum, a joint or a feature (the rows selected with
   it when it is one of them; after the row's own entries, before Save as
   Mesh…), and in the view's context menu when every item selected is one a
-  set takes (bodies, components, sketches, construction features, joints,
-  features; not faces, edges, vertices, the origin's datums). The members
+  set takes (faces, bodies, components, sketches, construction features, joints,
+  features; not edges, vertices, the origin's datums). A selection that
+  includes a face uses the picked faces and their placements. Otherwise the members
   are the selected Browser rows (a feature's row as the feature; the
   bodies of a feature whose row is selected are left out, the row selected
   them), else the selection's items (`browser/SelectionSets.hpp`). One
@@ -5766,9 +5767,11 @@ changes no geometry, timeline, bill of materials or export.
 - **The Selection Sets folder** (`BrowserNode::Type::SelectionSets`, row
   key `selection-sets`) is the root's row after Named Views while the
   design has a set; open at first. The sets by name, case-insensitive
-  (`SelectionSet`, key `selection-set:<name>`), closed at first, each with
-  its members' rows in the set's order. A member's row is a row of its
-  item's own type (Body, Component, Sketch, Datum, Joint, Feature) whose
+  (`SelectionSet`, key `selection-set:<name>`). A set containing exactly
+  one face shows only the set name. Clicking the name selects that face
+  in its occurrence. Other sets with members expand to show their links
+  in the set's order. A member's row is a row of its
+  item's own type (Face, Body, Component, Sketch, Datum, Joint, Feature) whose
   `selectionSet` names the set (key `set-member:<set>>` and the item row's
   key): the item's icon with the `link` badge, the item's live name (the
   `selection_sets` query's `name`), no light bulb, grayed (`dimmed`) while

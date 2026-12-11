@@ -268,6 +268,7 @@ impl Kernel for GeoKernel {
                 shape: &b.shape.mock,
                 placements: b.placements,
                 face_colors: b.face_colors,
+                face_names: b.face_names,
             })
             .collect();
         self.mock.write_file(path, &mocks, options)

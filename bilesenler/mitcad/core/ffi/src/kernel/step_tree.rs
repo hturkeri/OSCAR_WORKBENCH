@@ -27,6 +27,16 @@ pub mod ffi {
         /// The faces' own colours, written beside the body's
         /// (mitcad#2313).
         face_colors: Vec<TreeFaceColor>,
+        /// The faces named by face selection sets, written as the faces'
+        /// names.
+        face_names: Vec<TreeFaceLabel>,
+    }
+
+    /// A face of a body and its name: the face's index in the body's
+    /// shape (the kernel's face order, from 0).
+    struct TreeFaceLabel {
+        face: usize,
+        name: String,
     }
 
     /// A face of a body and its colour: the face's index in the body's

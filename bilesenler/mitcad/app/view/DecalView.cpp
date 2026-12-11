@@ -145,6 +145,26 @@ private:
 
 } // namespace
 
+void OcctViewer::updateDecalFaceVisibility() {
+  m_visibleDecals.clear();
+  for (std::size_t i = 0; i < m_drawnDecals.size(); ++i) {
+    const auto& decal = m_drawnDecals[i];
+    const auto uid = decal.body.toStdString();
+    const auto key = decal.occurrence.isEmpty() ? uid : uid + "@" + decal.occurrence.toStdString();
+    const auto mask = m_hiddenFaces.find(key);
+    const auto face = decal.face.toStdString();
+    bool hidden = mask != m_hiddenFaces.end() && mask->second.count(face) != 0;
+    if (!hidden && mask != m_hiddenFaces.end()) {
+      const auto body = m_bodies.find(key);
+      if (body != m_bodies.end() && body->second.visiblePart) {
+        hidden = body->second.visiblePart->matching_faces(face).empty();
+      }
+    }
+    m_context->SetViewAffinity(m_decalObjects[i], m_view, !hidden);
+    if (!hidden && hasHiddenFaces()) m_visibleDecals.push_back(decal);
+  }
+}
+
 void OcctViewer::setDecals(const std::vector<DecalShown>& shown, const QHash<QString, QImage>& images) {
   for (const occ::handle<AIS_InteractiveObject>& object : m_decalObjects) {
     m_context->Remove(object, false);
@@ -174,6 +194,8 @@ void OcctViewer::setDecals(const std::vector<DecalShown>& shown, const QHash<QSt
   m_decalTextures = std::move(textures);
   m_drawnDecals = drawn;
   m_drawnDecalImages = std::move(pictures);
+  if (hasHiddenFaces()) updateDecalFaceVisibility();
+  else m_visibleDecals.clear();
   const QString logged = decalsLog(drawn);
   if (logged != m_loggedDecals) {
     m_loggedDecals = logged;

@@ -17,9 +17,9 @@ namespace mitcad {
 // Browser rows a set takes, as the model's members (`{"body": "F2.b0"}`,
 // `{"feature": "F5", "occurrence": "O1"}`, `{"occurrence": "O1/O4"}`).
 
-// A selected item's member: a body, a component (an occurrence), a sketch,
+// A selected item's member: a face, a body, a component (an occurrence), a sketch,
 // construction geometry, a joint or another feature, with the occurrence
-// path that places it; empty for what a set does not take (faces, edges,
+// path that places it; empty for what a set does not take (edges,
 // vertices, sketch entities, the origin's planes and axes, fixed planes).
 QJsonObject setMemberOf(const SelectionItem& item);
 

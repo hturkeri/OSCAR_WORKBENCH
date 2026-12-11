@@ -1529,10 +1529,12 @@ occ::handle<AIS_Shape> makeBody(const geometry::Shape& named, BodyDisplay::Style
                                 const std::shared_ptr<const ViewEdges>& edges,
                                 const std::shared_ptr<const MeshShading>& meshShading,
                                 const std::array<double, 2>& grainOffset,
-                                const render::GrainDirection& grainAlong, const PlainEdges& plain) {
+                                const render::GrainDirection& grainAlong, const PlainEdges& plain,
+                                const geometry::Shape* meshSource = nullptr) {
   occ::handle<AIS_Shape> body = makeBodyObject(named, style, color, appearance, faceLooks, visual, paper, sectioned,
                                                edges, meshShading, grainOffset, grainAlong, plain);
-  if (!drawerMeshes(named)) {
+  // A part of a body (Hide Face) meshes as the body does: it shares its faces.
+  if (!drawerMeshes(meshSource != nullptr ? *meshSource : named)) {
     body->Attributes()->SetAutoTriangulation(false);
   }
   return body;
@@ -2805,6 +2807,113 @@ void OcctViewer::activateAllPicking() {
   }
 }
 
+namespace {
+
+std::string placedBodyKey(const std::string& uid, const std::string& occurrence) {
+  return occurrence.empty() ? uid : uid + "@" + occurrence;
+}
+
+// Appearance groups use indices in the full body. Only the display copy
+// has different indices; a picked face is still the exact source face.
+std::vector<BodyDisplay::FaceLook> visibleFaceLooks(const std::vector<BodyDisplay::FaceLook>& looks,
+                                                     const geometry::Shape& source, const geometry::Shape& visible) {
+  std::vector<BodyDisplay::FaceLook> result;
+  for (const auto& look : looks) {
+    BodyDisplay::FaceLook group{{}, look.color, look.appearance};
+    for (const int index : look.faces) {
+      if (index < 0 || index >= source.face_count()) continue;
+      const int shown = visible.face_index(source.face(index));
+      if (shown >= 0) group.faces.push_back(shown);
+    }
+    if (!group.faces.empty()) result.push_back(std::move(group));
+  }
+  return result;
+}
+
+} // namespace
+
+void OcctViewer::updateVisiblePart(BodyEntry& entry, const std::string& key) {
+  entry.visiblePart.reset();
+  entry.occluder.reset();
+  const auto names = m_hiddenFaces.find(key);
+  if (names == m_hiddenFaces.end() || entry.style == BodyDisplay::Style::New) return;
+
+  const geometry::Shape& source = *entry.shape;
+  std::set<int> hidden;
+  for (const std::string& name : names->second) {
+    const auto matching = source.matching_faces(name);
+    hidden.insert(matching.begin(), matching.end());
+  }
+  if (hidden.empty()) return;
+
+  TopoDS_Compound part;
+  BRep_Builder builder;
+  builder.MakeCompound(part);
+  std::vector<geometry::Shape::NamedFace> faces;
+  for (int i = 0; i < source.face_count(); ++i) {
+    if (hidden.count(i) != 0) continue;
+    builder.Add(part, source.face(i));
+    faces.push_back({source.face(i), source.face_names(i)});
+  }
+  // Mixed imported compounds may also contain freestanding curves and points.
+  for (TopExp_Explorer edge(source.occt(), TopAbs_EDGE, TopAbs_FACE); edge.More(); edge.Next()) {
+    builder.Add(part, edge.Current());
+  }
+  for (TopExp_Explorer vertex(source.occt(), TopAbs_VERTEX, TopAbs_EDGE); vertex.More(); vertex.Next()) {
+    builder.Add(part, vertex.Current());
+  }
+  entry.visiblePart = std::make_shared<geometry::Shape>(part, faces);
+  qDebug().noquote() << QStringLiteral("View hidden faces %1: %2 hidden, %3 visible")
+                            .arg(QString::fromStdString(key)).arg(hidden.size()).arg(entry.visiblePart->face_count());
+}
+
+void OcctViewer::redrawFaceVisibility(const std::set<std::string>& changed) {
+  closePickList(QStringLiteral("face visibility changed"));
+  for (const auto& key : changed) {
+    auto body = m_bodies.find(key);
+    if (body == m_bodies.end()) continue;
+    BodyEntry& entry = body->second;
+    removeBody(entry);
+    updateVisiblePart(entry, key);
+    showBody(entry);
+  }
+  showInstancedCopies(); // a body all of whose faces are shown again may join its set (mitcad#3742)
+  if (!m_shownHighlights.empty()) setHighlights(m_shownHighlights);
+  updateDecalFaceVisibility();
+  sceneChanged();
+  emit bodiesChanged();
+}
+
+void OcctViewer::hideFaces(const Selection& selection) {
+  if (m_pickingSuspended) return;
+  std::set<std::string> changed;
+  for (const SelectionItem& item : selection) {
+    if (item.kind != SelectKind::Face || item.name.isEmpty()) continue;
+    const auto key = placedBodyKey(item.owner.toStdString(), item.occurrence.toStdString());
+    const auto entry = m_bodies.find(key);
+    const auto name = item.name.toStdString();
+    if (entry != m_bodies.end() && !entry->second.shape->matching_faces(name).empty() &&
+        m_hiddenFaces[key].insert(name).second) {
+      changed.insert(key);
+    }
+  }
+  if (!changed.empty()) redrawFaceVisibility(changed);
+}
+
+void OcctViewer::showHiddenFaces() {
+  if (m_hiddenFaces.empty() || m_pickingSuspended) return;
+  std::set<std::string> changed;
+  for (const auto& entry : m_hiddenFaces) changed.insert(entry.first);
+  m_hiddenFaces.clear();
+  redrawFaceVisibility(changed);
+  qDebug().noquote() << QStringLiteral("View hidden faces: none");
+}
+
+void OcctViewer::expectFirstBodies() {
+  m_firstFit.arm();
+  m_hiddenFaces.clear(); // the next design can reuse the same body and face names
+}
+
 void OcctViewer::setBodies(const std::vector<BodyDisplay>& bodies, BodiesUpdate update) {
   if (m_playbackPoses > 0) {
     update = BodiesUpdate::PlaybackPose; // a panel set aside while its Animate plays (mitcad#3568)
@@ -2835,8 +2944,10 @@ void OcctViewer::setBodies(const std::vector<BodyDisplay>& bodies, BodiesUpdate 
       continue;
     }
     // A nested copy (mitcad#3698) beside the body itself: a key of its own.
-    const std::string key = (body.occurrence.empty() ? body.uid : body.uid + "@" + body.occurrence) +
+    const std::string key = placedBodyKey(body.uid, body.occurrence) +
                             (body.nestCopy.empty() ? std::string() : "#" + body.nestCopy);
+    // Hidden faces (Hide Face) belong to the placed body, never to a nested copy.
+    const std::string maskKey = body.nestCopy.empty() ? placedBodyKey(body.uid, body.occurrence) : std::string();
     // A placed body is the body's own shape with the occurrence's
     // transformation on the object, so that picks find its named faces.
     const TopoDS_Shape& shape = body.shape->occt();
@@ -2847,9 +2958,14 @@ void OcctViewer::setBodies(const std::vector<BodyDisplay>& bodies, BodiesUpdate 
     // Outside the active component: drawn as a ghost that stays pickable.
     const bool inactive = isInactive(QString::fromStdString(body.occurrence));
     auto existing = m_bodies.find(key);
-    if (existing != m_bodies.end() && existing->second.style == style && existing->second.inactive == inactive &&
+    // A face mask must be resolved again if the names changed, even on
+    // the same B-rep, or if a newly installed design cleared the mask.
+    const bool sameShape = existing != m_bodies.end() &&
+        (m_hiddenFaces.count(maskKey) != 0 ? existing->second.shape == body.shape
+                                      : !existing->second.visiblePart && existing->second.shape->occt().IsEqual(shape));
+    if (sameShape && existing->second.style == style && existing->second.inactive == inactive &&
         existing->second.transparent == body.transparent &&
-        !existing->second.object.IsNull() && existing->second.object->Shape().IsEqual(shape) &&
+        !existing->second.object.IsNull() &&
         sameTransformation(existing->second.placement.Transformation(), body.placement.Transformation()) &&
         existing->second.component == body.component && existing->second.componentColor == body.componentColor &&
         existing->second.color == body.color &&
@@ -2873,9 +2989,9 @@ void OcctViewer::setBodies(const std::vector<BodyDisplay>& bodies, BodiesUpdate 
       kept.emplace(key, entry);
       continue;
     }
-    if (existing != m_bodies.end() && existing->second.style == style && existing->second.inactive == inactive &&
+    if (sameShape && existing->second.style == style && existing->second.inactive == inactive &&
         existing->second.transparent == body.transparent &&
-        !existing->second.object.IsNull() && existing->second.object->Shape().IsEqual(shape) &&
+        !existing->second.object.IsNull() &&
         existing->second.component == body.component &&
         existing->second.componentColor == body.componentColor &&
         existing->second.color == body.color && existing->second.sectioned == body.sectioned &&
@@ -2927,6 +3043,7 @@ void OcctViewer::setBodies(const std::vector<BodyDisplay>& bodies, BodiesUpdate 
     entry.fade = body.fade;
     entry.nestCopy = body.nestCopy;
     entry.sketchBackdrop = body.sketchBackdrop; // mitcad#3839
+    updateVisiblePart(entry, maskKey);
     showBody(entry);
     ++shown;
     kept.emplace(key, entry);
@@ -3142,7 +3259,7 @@ void OcctViewer::logFaded() {
   }
 }
 
-std::vector<BodyDisplay> OcctViewer::shownBodies() const {
+std::vector<BodyDisplay> OcctViewer::shownBodies(bool visibleFacesOnly) const {
   std::vector<BodyDisplay> bodies;
   for (const auto& [key, entry] : m_bodies) {
     if (entry.style != BodyDisplay::Style::Normal && !entry.ghosted) {
@@ -3152,12 +3269,13 @@ std::vector<BodyDisplay> OcctViewer::shownBodies() const {
     body.uid = entry.uid;
     body.component = entry.component;
     body.componentColor = entry.componentColor;
-    body.shape = entry.shape;
+    const bool filtered = visibleFacesOnly && entry.visiblePart;
+    body.shape = filtered ? entry.visiblePart : entry.shape;
     body.placement = entry.placement;
     body.occurrence = entry.occurrence;
     body.color = entry.color;
     body.appearance = entry.appearance;
-    body.faceLooks = entry.faceLooks;
+    body.faceLooks = filtered ? visibleFaceLooks(entry.faceLooks, *entry.shape, *entry.visiblePart) : entry.faceLooks;
     body.grain = entry.grain;
     body.transparent = entry.transparent;
     body.sectioned = entry.sectioned;
@@ -3532,7 +3650,9 @@ void OcctViewer::showBody(BodyEntry& entry) {
 }
 
 void OcctViewer::drawBody(BodyEntry& entry, bool shared) {
-  const TopoDS_Shape& shape = entry.shape->occt();
+  // Hide Face: a body with hidden faces draws the faces left (visiblePart).
+  const auto& drawn = entry.visiblePart ? entry.visiblePart : entry.shape;
+  const TopoDS_Shape& shape = drawn->occt();
   QColor color = entry.color;
   const bool componentColors = m_componentColors && entry.style != BodyDisplay::Style::New;
   if (componentColors) {
@@ -3585,7 +3705,7 @@ void OcctViewer::drawBody(BodyEntry& entry, bool shared) {
     }
     // Its smooth seams (mitcad#1773) by its faces' names too: pieces of one
     // face that a split left.
-    entry.edges = same ? same : std::make_shared<const ViewEdges>(shape, partners, entry.shape.get());
+    entry.edges = same ? same : std::make_shared<const ViewEdges>(shape, partners, drawn.get());
   }
   // A mesh body's display copy with its sharp edges kept (mitcad#2795,
   // view/MeshShading.hpp), in every style: made once for its shape, and
@@ -3621,12 +3741,17 @@ void OcctViewer::drawBody(BodyEntry& entry, bool shared) {
   // Its plain edges as Preferences › Display › Body edge color and width
   // say, or as they always were under an edited sketch (mitcad#3839).
   const PlainEdges plain{plainEdgeColor(entry), plainEdgeWidth(entry)};
-  entry.object = makeBody(*entry.shape,
+  // Hide Face: the faces left keep their appearances by their new indices,
+  // and the meshing policy of the whole body (they share its triangulations).
+  const std::vector<BodyDisplay::FaceLook> looks =
+      componentColors   ? std::vector<BodyDisplay::FaceLook>{}
+      : entry.visiblePart ? visibleFaceLooks(entry.faceLooks, *entry.shape, *drawn)
+                          : entry.faceLooks;
+  entry.object = makeBody(*drawn,
                           inactive || seeThrough || translucent ? BodyDisplay::Style::Ghost : entry.style, color,
-                         componentColors ? nullptr : &entry.appearance,
-                         componentColors ? std::vector<BodyDisplay::FaceLook>{} : entry.faceLooks,
-                         m_visualStyle, m_paper, entry.sectioned, entry.edges, entry.meshShading, grainOffset,
-                         entry.grain, plain);
+                          componentColors ? nullptr : &entry.appearance, looks,
+                          m_visualStyle, m_paper, entry.sectioned, entry.edges, entry.meshShading, grainOffset,
+                          entry.grain, plain, entry.shape.get());
   if (const auto* textured = dynamic_cast<const TexturedBody*>(entry.object.get())) {
     // For the UI tests (mitcad#2186): which bodies the view draws with
     // textures, and (mitcad#2605) each one's grain offset.
@@ -3723,6 +3848,7 @@ void OcctViewer::drawBody(BodyEntry& entry, bool shared) {
     }
     info.item.occurrence = QString::fromStdString(entry.occurrence);
     info.body = entry.shape;
+    info.visiblePart = entry.visiblePart;
     const bool wire = normal && !inactive && m_visualStyle == VisualStyle::Wireframe;
     // A consumed tool where another occurrence shows it is picked there
     // (mitcad#561).
@@ -3812,7 +3938,8 @@ std::string OcctViewer::instanceLook(const BodyEntry& entry) const {
   // A copy of a component's body (an occurrence's) in the look of every
   // other: a ghost, an inactive or a see-through body, a preview or a
   // sectioned one has looks and picks of its own.
-  if (!entry.shape || entry.occurrence.empty() || !entry.nestCopy.empty() ||
+  // A body with hidden faces (Hide Face) draws a part of its own.
+  if (!entry.shape || entry.visiblePart || entry.occurrence.empty() || !entry.nestCopy.empty() ||
       entry.style != BodyDisplay::Style::Normal || entry.ghosted || entry.inactive || entry.transparent ||
       entry.fade > 0.0 || entry.sectioned || entry.tone != 0 || drawnTranslucent(entry)) {
     return std::string();
@@ -5634,6 +5761,39 @@ QString selectionThroughName(const SelectionItem& item) {
 
 } // namespace
 
+// Keep historical command inputs that are absent from the current body.
+// Only its own subshapes removed from the presentation are masked.
+static TopoDS_Shape visibleHighlightParts(const TopoDS_Shape& placed, const TopLoc_Location& placement,
+                                         TopAbs_ShapeEnum type, const geometry::Shape& source,
+                                         const geometry::Shape& shown) {
+  TopoDS_Compound kept;
+  BRep_Builder builder;
+  builder.MakeCompound(kept);
+  bool removed = false;
+  bool any = false;
+  // The overlay and the body can build equivalent instance transforms
+  // independently. Cancel the overlay's own location when they agree so
+  // OCCT can identify the local subshapes by their original locations.
+  const auto& location = sameTransformation(placed.Location().Transformation(), placement.Transformation())
+                             ? placed.Location() : placement;
+  for (TopExp_Explorer it(placed.Moved(location.Inverted()), type); it.More(); it.Next()) {
+    const auto& sub = it.Current();
+    const auto index = [&sub, type](const geometry::Shape& shape) {
+      if (type == TopAbs_FACE) return shape.face_index(sub);
+      if (type == TopAbs_EDGE) return shape.edge_index(sub);
+      return shape.vertex_index(sub);
+    };
+    if (index(source) >= 0 && index(shown) < 0) {
+      removed = true;
+    } else {
+      builder.Add(kept, sub);
+      any = true;
+    }
+  }
+  if (!removed) return placed;
+  return any ? TopoDS_Shape(kept).Moved(location) : TopoDS_Shape();
+}
+
 void OcctViewer::setHighlights(const std::vector<HighlightDisplay>& highlights) {
   // What an earlier call left to draw is dropped (mitcad#1631): Esc, a
   // click on empty space or another selection while a large selection's
@@ -5659,6 +5819,81 @@ void OcctViewer::setHighlights(const std::vector<HighlightDisplay>& highlights) 
   if (&highlights != &m_shownHighlights) {
     m_shownHighlights = highlights;
   }
+  // A Browser selection or a recalled selection set can name hidden
+  // geometry. Clip its independent, pickable overlay before merging it.
+  std::vector<HighlightDisplay> clipped;
+  if (hasHiddenFaces()) {
+    clipped.reserve(m_shownHighlights.size());
+    for (HighlightDisplay highlight : m_shownHighlights) {
+      const auto& item = highlight.item;
+      const auto key = placedBodyKey(item.owner.toStdString(), item.occurrence.toStdString());
+      const auto masks = m_hiddenFaces.find(key);
+      if (item.kind == SelectKind::Face && masks != m_hiddenFaces.end() &&
+          masks->second.count(item.name.toStdString()) != 0) continue;
+      // A timeline feature's hover and selection contain the faces it
+      // made across several bodies. Its original input edges are separate.
+      if (item.kind == SelectKind::Feature && !highlight.inputLines && !isFeatureCurve(item)) {
+        const TopoDS_Shape original = highlight.shape;
+        const auto occurrence = item.occurrence.toStdString();
+        for (const auto& mask : m_hiddenFaces) {
+          const auto found = m_bodies.find(mask.first);
+          if (found == m_bodies.end()) continue;
+          const auto& body = found->second;
+          if (body.occurrence != occurrence || !body.visiblePart || highlight.shape.IsNull()) continue;
+          highlight.shape = visibleHighlightParts(highlight.shape, body.placement, TopAbs_FACE,
+                                                  *body.shape, *body.visiblePart);
+        }
+        if (!original.IsEqual(highlight.shape) && qEnvironmentVariableIsSet("MITCAD_LOG_PICKS")) {
+          int count = 0;
+          if (!highlight.shape.IsNull()) {
+            for (TopExp_Explorer face(highlight.shape, TopAbs_FACE); face.More(); face.Next()) ++count;
+          }
+          qDebug().noquote() << QStringLiteral("View visible feature faces %1: %2").arg(item.owner).arg(count);
+        }
+        if (highlight.shape.IsNull()) continue;
+      }
+      if (item.kind == SelectKind::Component && !highlight.shape.IsNull()) {
+        const auto occurrence = item.occurrence.toStdString();
+        const auto inside = occurrence + "/";
+        const auto under = [&](const BodyEntry& body) {
+          return body.occurrence == occurrence || body.occurrence.rfind(inside, 0) == 0;
+        };
+        const bool masked = std::any_of(m_bodies.begin(), m_bodies.end(), [&](const auto& body) {
+          return body.second.visiblePart && under(body.second);
+        });
+        if (masked) {
+          TopoDS_Compound visible;
+          BRep_Builder builder;
+          builder.MakeCompound(visible);
+          for (const auto& [id, body] : m_bodies) {
+            (void)id;
+            if (under(body) && (body.style == BodyDisplay::Style::Normal || body.ghosted)) {
+              builder.Add(visible, body.object->Shape().Moved(body.placement));
+            }
+          }
+          highlight.shape = visible;
+        }
+      }
+      const auto entry = m_bodies.find(key);
+      if (entry != m_bodies.end() && entry->second.visiblePart && !highlight.shape.IsNull()) {
+        const auto& body = entry->second;
+        if (item.kind == SelectKind::Body) {
+          highlight.shape = body.visiblePart->occt().Moved(body.placement);
+        } else if (item.kind == SelectKind::Face || item.kind == SelectKind::Edge || item.kind == SelectKind::Vertex) {
+          if (item.kind == SelectKind::Face) {
+            const auto name = item.name.toStdString();
+            if (body.visiblePart->matching_faces(name).empty() && !body.shape->matching_faces(name).empty()) continue;
+          }
+          const TopAbs_ShapeEnum type = item.kind == SelectKind::Face ? TopAbs_FACE :
+                                        item.kind == SelectKind::Edge ? TopAbs_EDGE : TopAbs_VERTEX;
+          highlight.shape = visibleHighlightParts(highlight.shape, body.placement, type, *body.shape, *body.visiblePart);
+          if (highlight.shape.IsNull()) continue;
+        }
+      }
+      clipped.push_back(std::move(highlight));
+    }
+  }
+  const auto& shown = hasHiddenFaces() ? clipped : m_shownHighlights;
   HighlightBuild build;
   build.clock.start();
   QStringList bodies; // highlighted whole, for the log
@@ -5672,7 +5907,7 @@ void OcctViewer::setHighlights(const std::vector<HighlightDisplay>& highlights) 
   // The sketch curves and points highlighted, for the log (mitcad#897).
   int sketchCurveHighlights = 0;
   int sketchPointHighlights = 0;
-  for (const HighlightDisplay& highlight : m_shownHighlights) {
+  for (const HighlightDisplay& highlight : shown) {
     if (highlight.shape.IsNull()) {
       continue;
     }
@@ -5731,7 +5966,7 @@ void OcctViewer::setHighlights(const std::vector<HighlightDisplay>& highlights) 
   build.bodies = bodies.isEmpty() ? QStringLiteral("none") : bodies.join(QStringLiteral(", "));
   build.profiles = profiles.isEmpty() ? QStringLiteral("none") : profiles.join(QStringLiteral("; "));
   build.places = places.isEmpty() ? QStringLiteral("none") : places.join(QStringLiteral("; "));
-  build.units = mergedHighlights(m_shownHighlights);
+  build.units = mergedHighlights(shown);
   m_highlightBuild = std::move(build);
   drawHighlightSlice();
 }
@@ -7741,7 +7976,7 @@ const Bnd_Box& OcctViewer::placedBox(const BodyEntry& entry) const {
   if (!entry.occluder) {
     entry.occluder = std::make_shared<Occluder>();
     if (entry.shape) {
-      entry.occluder->placed = entry.shape->occt().Moved(entry.placement);
+      entry.occluder->placed = (entry.visiblePart ? entry.visiblePart : entry.shape)->occt().Moved(entry.placement);
       // From the shown body's mesh, with room for the faces between its
       // nodes.
       Bnd_Box& box = entry.occluder->box;
@@ -11657,8 +11892,8 @@ Selection OcctViewer::shownItems(SelectFilter kinds, bool asPicked) const {
       take(info->item); // a sketch curve or point, a profile, a datum
       continue;
     }
-    const geometry::Shape& body = *info->body;
-    take(info->item); // the body itself
+    const geometry::Shape& body = info->visiblePart ? *info->visiblePart : *info->body;
+    if (!info->visiblePart || body.vertex_count() != 0 || body.face_count() != 0) take(info->item);
     if (wanted.testFlag(SelectKind::Face)) {
       for (int i = 0; i < body.face_count(); ++i) {
         const geometry::NameList& names = body.names_of_face(body.face(i));
@@ -11675,7 +11910,7 @@ Selection OcctViewer::shownItems(SelectFilter kinds, bool asPicked) const {
       for (int i = 0; i < body.edge_count(); ++i) {
         // A free edge of a surface body has no name of its own: nothing
         // refers to it outside an input that takes openings.
-        if (const auto name = body.name_of_edge(body.edge(i))) {
+        if (const auto name = info->body->name_of_edge(body.edge(i))) {
           SelectionItem edge = info->item;
           edge.kind = SelectKind::Edge;
           edge.name = QString::fromStdString(*name);
@@ -11686,7 +11921,7 @@ Selection OcctViewer::shownItems(SelectFilter kinds, bool asPicked) const {
     }
     if (wanted.testFlag(SelectKind::Vertex)) {
       for (int i = 0; i < body.vertex_count(); ++i) {
-        if (const auto name = body.name_of_vertex(body.vertex(i))) {
+        if (const auto name = info->body->name_of_vertex(body.vertex(i))) {
           SelectionItem vertex = info->item;
           vertex.kind = SelectKind::Vertex;
           vertex.name = QString::fromStdString(*name);

@@ -136,6 +136,7 @@ impl<K: Kernel> Document<K> {
             shape: &shape,
             placements: &[],
             face_colors: &[],
+            face_names: &[],
         };
         self.kernel()
             .write_file(path, &[body], &options)

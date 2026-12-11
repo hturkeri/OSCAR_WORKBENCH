@@ -377,15 +377,16 @@ design in a project.
   Sketch leaves it (mitcad#2225, `app/MainWindowSketchCancel.cpp`; no model command of
   its own).
 - **Selection sets** (mitcad#2192, `document/selection_sets.rs`): named
-  lists of links to bodies, occurrences and features in the definition
-  state, kept by reference (uid and occurrence path, never by name); their
+  lists of links to faces, bodies, occurrences and features in the definition
+  state. A face link stores the body uid, occurrence path and topological
+  face name. An unresolved face stays inactive until it resolves again. Their
   commands are undo steps that recompute nothing, and every edit drops the
   members whose items it deleted (`DocState::prune_selection_sets`, in the
   same step); the moves of features, bodies and occurrences into other
   components take their members' paths along (mitcad#2219,
-  `follow_set_members`, `follow_set_paths`). The Browser shows a member as
-  a row of its item's own type marked with the set's name, so that it acts
-  as the item's row, except that Delete there removes the link.
+  `follow_set_members`, `follow_set_paths`). The Browser shows a single-face
+  set as a named leaf that selects the face. Other sets show member rows
+  of each item's own type. Delete on a member row removes its link.
 - **Drawing book** (mitcad#2448, `document/drawing_book.rs`): a print set
   of existing drawings kept with a main design, as references (the linked
   design's file as its link saves it, the drawing's id there, its name);

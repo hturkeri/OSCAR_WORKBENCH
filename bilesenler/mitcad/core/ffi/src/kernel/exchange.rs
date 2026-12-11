@@ -29,6 +29,17 @@ pub mod ffi {
         /// is not the body's; written, as the faces' colours (STEP and
         /// IGES).
         face_colors: Vec<FaceColor>,
+        /// The faces named by face selection sets
+        /// (`mitcad::io::Body::face_names`): written as the faces' names
+        /// (STEP); reading leaves it empty.
+        face_names: Vec<FaceLabel>,
+    }
+
+    /// A face of a body and its name: the face's index in the body's
+    /// shape (the kernel's face order, from 0).
+    struct FaceLabel {
+        face: usize,
+        name: String,
     }
 
     /// A face of a body and its colour: the face's index in the body's

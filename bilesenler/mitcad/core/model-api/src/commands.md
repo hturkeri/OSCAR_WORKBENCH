@@ -15098,9 +15098,9 @@ Analysis"). Code: `core/model/src/document/analyses.rs` (`DraftAnalysis`,
 ## Selection sets
 
 A selection set (mitcad#2192) is a name and a list of links to items of
-the design: bodies, occurrences and features (sketches, construction
-geometry and joints are features). It changes no geometry, timeline, bill
-of materials or export: every command below is one undo step that
+the design: faces, bodies, occurrences and features (sketches, construction
+geometry and joints are features). It changes no geometry, timeline or bill
+of materials, and no export but STEP's face names (below): every command below is one undo step that
 recomputes nothing, none when nothing changes. Members are kept by
 reference, the way the selection names items, never by name, so a renamed
 item stays a member and the query lists its new name.
@@ -15110,6 +15110,7 @@ A member, in commands, in the query and in the design file:
 | Member | Fields |
 |---|---|
 | a body | `body` (uid `F2.b0`; in commands also its name at the marker), `occurrence` (the path from the root that places it, `O1/O4`; left out in the root) |
+| a face | `body` and `occurrence` as above, plus the topological `face` name of one face on that body |
 | a feature | `feature` (uid `F5`; in commands also its name, refused when several features have it), `occurrence` as for a body |
 | a component placed in the design | `occurrence` alone (its path from the root; the root itself is refused) |
 
@@ -15128,8 +15129,9 @@ is not in Rail:1`). Each member is kept once, in the order first given.
 
 | Query | Fields | Result |
 |---|---|---|
-| `selection_sets` | | every set in the order added: `name`, `members`: each with `kind` (`body`, `component`, `feature`), its reference (`body` or `feature`), `occurrence` (the path, `""` in the root), `path_name` (`Arm:1/Pin:2`, when placed by an occurrence), `component` (the component it is in), `name` (its current name: the body's, the feature's, the occurrence's), `type` (a feature's type: `sketch`, `extrude`, `joint`, …), `exists` (its item is in the design) and `active` (false for a feature suppressed or after the timeline marker, and a body that is not at the marker) |
+| `selection_sets` | | every set in the order added: `name`, `members`: each with `kind` (`face`, `body`, `component`, `feature`), its reference (`body` or `feature`), `occurrence` (the path, `""` in the root), `path_name` (`Arm:1/Pin:2`, when placed by an occurrence), `component` (the component it is in), `name` (its current name: the body's, the feature's, the occurrence's), `type` (a feature's type: `sketch`, `extrude`, `joint`, …), `exists` (its item is in the design) and `active` (false for a feature suppressed or after the timeline marker, and a body that is not at the marker) |
 
+- A face member stores its original `face` name. The query returns `resolved_face` and `geometry` for its unique current face. A missing or ambiguous face stays inactive until it resolves again.
 - **A deleted item leaves every set** in the undo step that deletes it:
   a feature deleted takes its members and those of the bodies it made out
   of every set; an occurrence deleted takes itself and what it places.
@@ -15148,6 +15150,21 @@ is not in Rail:1`). Each member is kept once, in the order first given.
   set has already is kept once. Undo puts them back with the move. Deleting
   or rolling back a body transfer later does not take its bodies' members
   back to the source.
+- **STEP names the sets' faces.** `export` to STEP writes the name of
+  the set a face member is in on its faces (the name of each face's
+  `ADVANCED_FACE`, `write.stepcaf.subshapes.name`), the boundary (patch)
+  names that meshers read (polyMesher, Gmsh, Fluent Meshing, STAR-CCM+):
+  a face set of a CFD model is its inlet, outlet or wall. The faces are
+  found by the member's topological name at the time of the export, as a
+  face appearance's are (`faces_found`): after later features the name
+  stays on the same face, on every piece of a face a later feature split,
+  on the face most like it where its name changed. A face in several sets
+  gets the first set's name. The name is written on the body's own faces,
+  so every placement of the body carries it. IGES and the mesh formats
+  leave the names out, and a design without face sets writes the same file
+  as before (`ExportBody::face_names`, `mitcad::io::Body::face_names`;
+  `core/model/src/exchange/face_names.rs`, `geometry/io/src/xcaf.cpp`
+  `add_face_names`).
 - **The design file** keeps the sets in `selection_sets` (`name`,
   `members` as above, with uids), left out when there are none; a member
   whose item the file does not have is left out when the design is read,

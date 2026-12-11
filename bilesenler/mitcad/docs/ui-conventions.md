@@ -1596,6 +1596,10 @@ items far from their headings). It is defined once, in
 | **Grouped list** (`panel::Indent::GroupedList`) | 12 px (`kGroupedListIndentation`) | One level of items under their groups' headings | Materials window, Printers and Processes managers, the rule palette, a print value's choices, the Keyboard and Mouse Overview |
 | **Flat list** (`panel::Indent::Flat`) | 0 | Rows without children | Version History, Command Search, the command panel's lists |
 
+In the Browser's **Selection Sets** folder, a set containing exactly one
+face appears as a leaf. Its name selects the face. Other sets with members
+can be expanded to inspect their contents.
+
 The indentation also sets the gap between a fold arrow and its item's
 icon or text: every style draws the arrow centred in the indentation's
 step, and the item begins at the step's end. The Projects panel's tidy

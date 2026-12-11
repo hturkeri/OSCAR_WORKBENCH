@@ -490,6 +490,10 @@ pub struct MockKernel {
     /// The faces' own colours of each body of each `write_file` and of each
     /// body of each `write_step_tree`'s definitions, in order (mitcad#2313).
     pub written_face_colors: RefCell<Vec<Vec<Vec<mitcad_model_base::exchange::FaceColor>>>>,
+    /// The faces' names (face selection sets) of each body of each
+    /// `write_file` and of each body of each `write_step_tree`'s
+    /// definitions, in order.
+    pub written_face_names: RefCell<Vec<Vec<Vec<mitcad_model_base::exchange::FaceLabel>>>>,
     /// Curves of free edges (mitcad#2395: a loft's section of a surface
     /// body's free edges): what `opening_curves` gives for the open
     /// boundary at each index of `open_boundaries` (one per face of a
@@ -2608,6 +2612,9 @@ impl Kernel for MockKernel {
         self.written_face_colors
             .borrow_mut()
             .push(bodies.iter().map(|b| b.face_colors.to_vec()).collect());
+        self.written_face_names
+            .borrow_mut()
+            .push(bodies.iter().map(|b| b.face_names.to_vec()).collect());
         self.written.borrow_mut().push((
             path.to_owned(),
             options.format,
@@ -8333,6 +8340,12 @@ impl Kernel for MockKernel {
             tree.definitions
                 .iter()
                 .flat_map(|d| d.bodies.iter().map(|b| b.face_colors.to_vec()))
+                .collect(),
+        );
+        self.written_face_names.borrow_mut().push(
+            tree.definitions
+                .iter()
+                .flat_map(|d| d.bodies.iter().map(|b| b.face_names.to_vec()))
                 .collect(),
         );
         self.written_tree_colors.borrow_mut().push(

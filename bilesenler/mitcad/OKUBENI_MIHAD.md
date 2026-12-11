@@ -1,0 +1,60 @@
+# MitCad (MiHAD kopyası)
+
+Bu klasör [github.com/mitcad/Mitcad](https://github.com/mitcad/Mitcad) deposunun **0.86.0** sürümünün
+(commit `0aac068e`, MIT lisansı, `LICENSE`) kaynak kopyasıdır. Değiştirilmemiş kopya ayrı bir commit'tir; MiHAD
+eklemeleri onun üzerindedir, `git diff <o commit> -- bilesenler/mitcad` ile tam olarak görülür. MitCad'in kendi
+kuralları (`CLAUDE.md`, `docs/development.md`) bu klasörde de geçerlidir: kod, yorum ve arayüz metinleri İngilizce.
+
+## MiHAD eklemeleri
+
+### 1. Yüz adlandırılmış seçimleri (SpaceClaim "Named Selection" karşılığı)
+
+MitCad'in Seçim Kümeleri (Selection Sets) artık **yüz** de tutar:
+
+- Görünümde bir ya da birkaç yüz seç, sağ tık > **Create Selection Set**; Browser'daki *Selection Sets*
+  klasöründe kümenin adını değiştir (ör. `inlet`, `outlet`, `wall_swirler`). Var olan kümeye yüz eklemek /
+  çıkarmak için kümenin satır menüsü.
+- Yüz, **topolojik adıyla** (`F2:end`, `F4:side(c1[...])` gibi) saklanır, yüz numarasıyla değil. Sonraki CAD
+  işlemleri (parametre değişikliği, uzatma, kesme, delik, kenar yuvarlatma, desen, gövde birleştirme...)
+  sonrasında ad aynı yüzde kalır; bir işlem yüzü böldüyse bütün parçalar adı taşır, yüz tamamen yok olduysa
+  üye "etkin değil" görünür ve geri gelince yeniden çözülür. Tasarım dosyası (`.mitcad`) kümeleri saklar.
+- **STEP dışa aktarımı** her kümedeki yüzlere kümenin adını yazar: `ADVANCED_FACE('inlet', ...)`. Bir yüz birden
+  çok kümedeyse ilk kümenin adı yazılır. Yüz kümesi olmayan tasarımın STEP'i eskisiyle aynıdır. IGES ve ağ
+  biçimleri adları yazmaz.
+
+Kod: `core/model/src/document/selection_sets.rs` (yüz üyesi), `core/model/src/exchange/face_names.rs`
+(dışa aktarımda yüz adı), `geometry/io/src/xcaf.cpp` `add_face_names` + `step.cpp` (`WriteSubshapeNames`),
+arayüz `app/browser/SelectionSets.*`, `BrowserController.cpp`, `BrowserPanel.cpp`.
+Belge: `core/model-api/src/commands.md` > *Selection sets*.
+
+### 2. Yüz gizle / gizlenen yüzleri göster
+
+- Görünümde yüz(ler) seç, sağ tık > **Hide > Hide Face** (ya da *Hide n Faces*). Gövde bozulmaz, yalnız görünüm
+  o yüzleri çizmez; arkasındaki iç yüzler görünür ve seçilebilir.
+- Görünümde sağ tık > **Show Hidden Faces** gizlenen bütün yüzleri geri getirir. Başka bir tasarım açılınca
+  gizleme sıfırlanır.
+
+Kod: `app/OcctViewer.cpp` (`hideFaces`, `showHiddenFaces`, `updateVisiblePart`), `app/MainWindowContextMenu.cpp`.
+
+## Workbench ve polyMesher
+
+Workbench'te **Dış Veri** hücresine bir `.mitcad` dosyası verilir. Güncellemede Workbench arayüzsüz
+
+    mitcad-cli run betik.json --open tasarim.mitcad --query sorgu.json cevap.json
+
+çalıştırır: `geometry.step` (yüz adlarıyla) ve yüz seçim kümelerinin listesi (`named_selections`) çıkar. Bağlı
+polyMesher hücresi bu adları yama (patch) adı olarak kullanır (`workbench/engines/mitcad_cad.py`,
+`external_data.py`). `mitcad-cli` yolu: Seçenekler > Ek seçenekler `{"mitcad_cli": "...\\mitcad-cli.exe"}`,
+`MTAGWB_MITCAD_CLI` ortam değişkeni ya da bu klasörde (`uygulama/`, `bin/` ...) derlenmiş `mitcad-cli.exe`.
+
+## Derleme
+
+MitCad'in kendi talimatları: `README.md` ve `docs/development.md` (Windows: `tools/dev-env/setup-windows.ps1`,
+sonra CMake `dev` ön ayarı; Rust 1.99, OCCT 8.0.1 vcpkg ile, Qt 6.12). Bu kopyada çalıştırılan sınamalar:
+
+- `cd core && cargo test -p mitcad-model-tests-assembly selection_set` (12 test, yeni:
+  `face_sets_name_their_faces_in_step_files`), `-p mitcad-model-tests-files-exchange`,
+  `-p mitcad-model-tests-features-construction`.
+- `geometry/io/tests/test_io.cpp` > `test_face_names` (yeni; OCCT 8.0.1 ile ayrıca derlenip çalıştırıldı).
+- Görünüm ve Browser dosyaları OCCT 8.0.1 + Qt 6.9 başlıklarıyla uyarısız derleniyor (`-fsyntax-only`);
+  arayüzün tamamı ve UI testleri henüz derlenip çalıştırılmadı (Windows derlemesi gerekir).

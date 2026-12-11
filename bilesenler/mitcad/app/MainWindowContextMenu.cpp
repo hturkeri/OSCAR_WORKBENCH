@@ -229,6 +229,9 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       addCall(def->icon, def->name, [this] { m_controller->unisolate(); });
     }
   };
+  if (m_viewer->hasHiddenFaces()) {
+    addCall(QStringLiteral("eye"), tr("Show Hidden Faces"), [this] { m_viewer->showHiddenFaces(); });
+  }
   if (m_selection.isEmpty()) {
     addIsolation(Selection());
     add(m_registry->action(QStringLiteral("edit.undo")));
@@ -567,6 +570,15 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
       hide.addCall(occurrences.size() == 1 ? tr("Hide Component") : tr("Hide %1 Components").arg(occurrences.size()),
                    [this, selection] { m_controller->hideOccurrences(selection); });
     }
+    if (std::all_of(selection.cbegin(), selection.cend(), [](const SelectionItem& item) {
+          return item.kind == SelectKind::Face && !item.name.isEmpty();
+        })) {
+      hide.addCall(selection.size() == 1 ? tr("Hide Face") : tr("Hide %1 Faces").arg(selection.size()),
+                   [this, selection] {
+                     m_viewer->hideFaces(selection);
+                     clearSelection();
+                   });
+    }
     addSubmenu(hide);
     hide.log(QStringLiteral("Hide"));
   }
@@ -607,8 +619,8 @@ void MainWindow::fillModelContextMenu(QMenu& menu, QStringList& entries, const S
   // right-clicked, none over empty space.
   addSurroundingToggle(menu, entries, picked);
   // Create Selection Set (mitcad#2192): when every item selected is one a
-  // set takes (bodies, components, sketches, construction geometry,
-  // joints, features; not faces, edges or vertices).
+  // set takes (faces, bodies, components, sketches, construction geometry,
+  // joints, features; not edges or vertices).
   if (!windowReadOnly()) {
     const QJsonArray setMembers = m_controller->selectionSetMembers(selection);
     if (!setMembers.isEmpty() && !setMembersOf(selection).isEmpty()) {

@@ -147,6 +147,7 @@ const double kTurnDeviation = 1.0 - std::cos(3.14159265358979323846 / 500.0);
 
 using mitcad::io::Body;
 using mitcad::io::Color;
+using mitcad::io::FaceName;
 
 double volume(const TopoDS_Shape& shape) {
   GProp_GProps props;
@@ -211,8 +212,8 @@ TopoDS_Shape holed_block() {
 }
 
 std::vector<Body> sample_bodies() {
-  return {Body{"Filleted block", filleted_block(), Color{0.8, 0.1, 0.1}, {}, {}},
-          Body{"Holed block \xC3\xA4", holed_block(), Color{0.2, 0.4, 0.9}, {}, {}}};
+  return {Body{"Filleted block", filleted_block(), Color{0.8, 0.1, 0.1}, {}, {}, {}},
+          Body{"Holed block \xC3\xA4", holed_block(), Color{0.2, 0.4, 0.9}, {}, {}, {}}};
 }
 
 bool same_color(const std::optional<Color>& a, const std::optional<Color>& b, double tolerance) {
@@ -400,8 +401,8 @@ void test_step_assembly_structure(const std::string& dir) {
 
   // A file of parts without an assembly has no structure.
   const std::string parts = dir + "/parts.step";
-  mitcad::io::write_step(parts, {Body{"Plate", plate_shape, std::nullopt, {}, {}},
-                                 Body{"Pin", pin_shape, std::nullopt, {}, {}}});
+  mitcad::io::write_step(parts, {Body{"Plate", plate_shape, std::nullopt, {}, {}, {}},
+                                 Body{"Pin", pin_shape, std::nullopt, {}, {}, {}}});
   const mitcad::io::StepRead plain = mitcad::io::read_step_structured(parts, true);
   CHECK(!plain.assembly && plain.bodies.size() == 2);
 
@@ -414,7 +415,7 @@ void test_step_assembly_structure(const std::string& dir) {
     TopoDS_Compound compound;
     builder.MakeCompound(compound);
     builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(30.0 * i, 0.0, 0.0), 10.0, 10.0, 10.0).Shape());
-    wrapped.push_back(Body{"Block " + std::to_string(i + 1), compound, std::nullopt, {}, {}});
+    wrapped.push_back(Body{"Block " + std::to_string(i + 1), compound, std::nullopt, {}, {}, {}});
   }
   const std::string compounds = dir + "/compounds.step";
   mitcad::io::write_step(compounds, wrapped);
@@ -466,20 +467,20 @@ void test_step_tree(const std::string& dir) {
   turned.rotation = {{{0.0, -1.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}}};
   StepTree tree;
   tree.definitions.resize(5);
-  tree.definitions[0].bodies = {Body{"Loose", loose, std::nullopt, {}, {}}};
+  tree.definitions[0].bodies = {Body{"Loose", loose, std::nullopt, {}, {}, {}}};
   tree.definitions[0].instances = {
       StepTree::Instance{1, at(0.0, 0.0, -10.0, "Plate:1")}, StepTree::Instance{2, at(0.0, 100.0, 0.0, "Arm:1")},
       StepTree::Instance{2, turned}, StepTree::Instance{4, at(0.0, -100.0, 0.0, "Pair:1")}};
   tree.definitions[1].name = "Plate";
-  tree.definitions[1].bodies = {Body{"Plate body", plate_shape, Color{0.2, 0.4, 0.6}, {}, {}}};
+  tree.definitions[1].bodies = {Body{"Plate body", plate_shape, Color{0.2, 0.4, 0.6}, {}, {}, {}}};
   tree.definitions[2].name = "Arm";
   tree.definitions[2].instances = {StepTree::Instance{3, at(0.0, 0.0, 0.0, "Pin:1")},
                                    StepTree::Instance{3, at(0.0, 20.0, 0.0, "Pin:2")}};
   tree.definitions[3].name = "Pin";
-  tree.definitions[3].bodies = {Body{"Pin", pin_shape, std::nullopt, {}, {}}};
+  tree.definitions[3].bodies = {Body{"Pin", pin_shape, std::nullopt, {}, {}, {}}};
   tree.definitions[4].name = "Pair";
-  tree.definitions[4].bodies = {Body{"Left", left, Color{1.0, 0.0, 0.0}, {}, {}},
-                                Body{"Right", right, Color{0.0, 0.0, 1.0}, {}, {}}};
+  tree.definitions[4].bodies = {Body{"Left", left, Color{1.0, 0.0, 0.0}, {}, {}, {}},
+                                Body{"Right", right, Color{0.0, 0.0, 1.0}, {}, {}, {}}};
   const std::string path = dir + "/tree.step";
   mitcad::io::write_step_tree(path, tree);
 
@@ -591,9 +592,9 @@ void test_step_units(const std::string& dir) {
   const TopoDS_Shape box = BRepPrimAPI_MakeBox(25.4, 50.8, 76.2).Shape();
   const std::string inch_path = dir + "/box-inch.step";
   const std::string mm_path = dir + "/box-mm.step";
-  mitcad::io::write_step(inch_path, {Body{"Box", box, std::nullopt, {}, {}}},
+  mitcad::io::write_step(inch_path, {Body{"Box", box, std::nullopt, {}, {}, {}}},
                          {mitcad::io::StepSchema::AP214, mitcad::io::LengthUnit::Inch});
-  mitcad::io::write_step(mm_path, {Body{"Box", box, std::nullopt, {}, {}}});
+  mitcad::io::write_step(mm_path, {Body{"Box", box, std::nullopt, {}, {}, {}}});
   // The file stores inches, and the import converts them back.
   CHECK(read_text(inch_path).find("INCH") != std::string::npos);
   CHECK(near(max_step_coordinate(inch_path), 3.0, 1e-9));
@@ -617,7 +618,7 @@ void test_step_multi_solid_part() {
   builder.Add(pair, BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape());
   builder.Add(pair, BRepPrimAPI_MakeBox(gp_Pnt(20.0, 0.0, 0.0), 10.0, 10.0, 5.0).Shape());
   const std::string path = std::filesystem::temp_directory_path().string() + "/mitcad-io-pair.step";
-  mitcad::io::write_step(path, {Body{"Pair", pair, Color{0.0, 1.0, 0.0}, {}, {}}});
+  mitcad::io::write_step(path, {Body{"Pair", pair, Color{0.0, 1.0, 0.0}, {}, {}, {}}});
   const std::vector<Body> read = mitcad::io::read_step(path);
   std::filesystem::remove(path);
   CHECK(read.size() == 2);
@@ -640,7 +641,7 @@ std::vector<std::string> names_read_from_raw_bytes(const std::string& path,
     const double x = 20.0 * static_cast<double>(i);
     const std::string placeholder = std::string("MITCADRAWNAME") + static_cast<char>('A' + i);
     bodies.push_back(Body{placeholder, BRepPrimAPI_MakeBox(gp_Pnt(x, 0.0, 0.0), 10.0, 10.0, 10.0).Shape(),
-                          std::nullopt, {}, {}});
+                          std::nullopt, {}, {}, {}});
   }
   mitcad::io::write_step(path, bodies);
   std::string text = read_text(path);
@@ -3205,7 +3206,7 @@ void test_obj(const std::string& dir) {
   const Color grey{0.5, 0.5, 0.5};
   const Color green{0.0, 1.0, 0.0};
   const Body colored{
-      "Block", BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape(), grey, {}, {mitcad::io::FaceColor{5, green}}};
+      "Block", BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape(), grey, {}, {mitcad::io::FaceColor{5, green}}, {}};
   const std::string colored_path = dir + "/face-colors.obj";
   mitcad::io::write_obj(colored_path, {colored}, {mesh, mitcad::io::LengthUnit::Millimeter});
   const std::vector<Body> back = mitcad::io::read_obj(colored_path);
@@ -3259,8 +3260,8 @@ void test_placements(const std::string& dir) {
   CHECK(!turned.is_identity() && Placement{}.is_identity());
   const TopoDS_Shape pin = BRepPrimAPI_MakeBox(20.0, 10.0, 5.0).Shape();
   const TopoDS_Shape block = BRepPrimAPI_MakeBox(gp_Pnt(-50.0, -50.0, 0.0), 10.0, 10.0, 10.0).Shape();
-  const std::vector<Body> bodies = {Body{"Pin", pin, Color{0.1, 0.6, 0.2}, {turned, moved}, {}},
-                                    Body{"Block", block, std::nullopt, {}, {}}};
+  const std::vector<Body> bodies = {Body{"Pin", pin, Color{0.1, 0.6, 0.2}, {turned, moved}, {}, {}},
+                                    Body{"Block", block, std::nullopt, {}, {}, {}}};
   const Box first{{90.0, 0.0, 0.0}, {100.0, 20.0, 5.0}};
   const Box second{{0.0, 50.0, 0.0}, {20.0, 60.0, 5.0}};
   const Box own = bbox(block);
@@ -3343,7 +3344,7 @@ void test_placements(const std::string& dir) {
   CHECK(from_brep.size() == 1 && count(from_brep[0].shape, TopAbs_SOLID) == 3);
   std::vector<Body> solids;
   for (TopExp_Explorer it(from_brep[0].shape, TopAbs_SOLID); it.More(); it.Next()) {
-    solids.push_back(Body{"", it.Current(), std::nullopt, {}, {}});
+    solids.push_back(Body{"", it.Current(), std::nullopt, {}, {}, {}});
   }
   CHECK(with_box(solids, first, 1e-6) && with_box(solids, second, 1e-6) && with_box(solids, own, 1e-6));
   const std::string stl = dir + "/placed.stl";
@@ -3353,7 +3354,7 @@ void test_placements(const std::string& dir) {
   // A mesh body moves too (OBJ, BRep), by its location.
   const std::string pin_stl = dir + "/pin.stl";
   mitcad::io::write_stl(pin_stl, {pin});
-  const Body scan{"Scan", mitcad::io::read_stl(pin_stl).shape, std::nullopt, {turned}, {}};
+  const Body scan{"Scan", mitcad::io::read_stl(pin_stl).shape, std::nullopt, {turned}, {}, {}};
   const std::string mesh_obj = dir + "/scan.obj";
   mitcad::io::write_obj(mesh_obj, {scan}, {mesh, mitcad::io::LengthUnit::Millimeter});
   const std::vector<Body> scan_obj = mitcad::io::read_obj(mesh_obj);
@@ -3499,7 +3500,7 @@ void test_face_colors(const std::string& dir) {
   tree.definitions[0].instances = {mitcad::io::StepTree::Instance{1, {}}};
   tree.definitions[1].name = "Pair";
   const TopoDS_Shape plain = BRepPrimAPI_MakeBox(gp_Pnt(50.0, 0.0, 0.0), 5.0, 5.0, 5.0).Shape();
-  tree.definitions[1].bodies = {colored, Body{"Plain", plain, Color{0.0, 0.0, 1.0}, {}, {}}};
+  tree.definitions[1].bodies = {colored, Body{"Plain", plain, Color{0.0, 0.0, 1.0}, {}, {}, {}}};
   const std::string tree_path = dir + "/face-colors-tree.step";
   mitcad::io::write_step_tree(tree_path, tree);
   const std::vector<Body> read_tree = mitcad::io::read_step(tree_path);
@@ -3530,6 +3531,44 @@ void test_face_colors(const std::string& dir) {
   for (const Body& body : mitcad::io::read_step(plain_path)) {
     CHECK(body.face_colors.empty());
   }
+}
+
+// Faces named by face selection sets (Body::face_names) are written as the
+// faces' names, ADVANCED_FACE('inlet', ...), the boundary names meshers
+// read: by write_step and in a part of several bodies by write_step_tree;
+// a body without them writes every face unnamed, as before.
+void test_face_names(const std::string& dir) {
+  const auto count = [](const std::string& text, const std::string& what) {
+    int n = 0;
+    for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+      ++n;
+    }
+    return n;
+  };
+  const TopoDS_Shape pipe = BRepPrimAPI_MakeCylinder(10.0, 50.0).Shape();
+  const Body named{"Pipe", pipe, std::nullopt, {}, {}, {FaceName{1, "inlet"}, FaceName{2, "outlet"}}};
+  const std::string path = dir + "/face-names.step";
+  mitcad::io::write_step(path, {named});
+  const std::string text = read_text(path);
+  CHECK(count(text, "ADVANCED_FACE('inlet'") == 1);
+  CHECK(count(text, "ADVANCED_FACE('outlet'") == 1);
+  CHECK(count(text, "ADVANCED_FACE(''") == 1);
+  CHECK(mitcad::io::read_step(path).size() == 1);
+
+  mitcad::io::StepTree tree;
+  tree.definitions.resize(1);
+  const Body box{"Box", BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape(), std::nullopt, {}, {}, {FaceName{0, "wall"}}};
+  tree.definitions[0].bodies = {named, box};
+  const std::string tree_path = dir + "/face-names-tree.step";
+  mitcad::io::write_step_tree(tree_path, tree);
+  const std::string tree_text = read_text(tree_path);
+  CHECK(count(tree_text, "ADVANCED_FACE('inlet'") == 1);
+  CHECK(count(tree_text, "ADVANCED_FACE('wall'") == 1);
+
+  const std::string plain_path = dir + "/face-names-none.step";
+  mitcad::io::write_step(plain_path, {Body{"Pipe", pipe, std::nullopt, {}, {}, {}}});
+  const std::string plain = read_text(plain_path);
+  CHECK(count(plain, "ADVANCED_FACE('") == count(plain, "ADVANCED_FACE(''"));
 }
 
 // A design of its own bodies only, as a component tree (mitcad#2861): two
@@ -3583,8 +3622,8 @@ void test_step_tree_design_bodies(const std::string& dir) {
     if (framed) {
       placements.push_back(frame);
     }
-    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}},
-                                      Body{"Right", right, blue, placements, {}}};
+    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
+                                      Body{"Right", right, blue, placements, {}, {}}};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
       const std::string name = std::string(framed ? "framed" : "roots") + (ap242 ? "242" : "214");
@@ -3622,7 +3661,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
       placements.push_back(frame);
     }
     const std::string path = dir + (framed ? "/one-framed.step" : "/one.step");
-    mitcad::io::write_step_tree(path, design({Body{"Only", left, red, placements, {}}}));
+    mitcad::io::write_step_tree(path, design({Body{"Only", left, red, placements, {}, {}}}));
     const std::string text = read_text(path);
     CHECK(count(text, "PRODUCT('") == 1);
     CHECK(count(text, "PRODUCT('Only'") == 1);
@@ -3645,7 +3684,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   const Box sheet_box = bbox(sheet);
   const std::string mixed = dir + "/sheet-and-solid.step";
   mitcad::io::write_step_tree(mixed,
-                              design({Body{"Solid", left, red, {}, {}}, Body{"Sheet", sheet, blue, {}, {}}}));
+                              design({Body{"Solid", left, red, {}, {}, {}}, Body{"Sheet", sheet, blue, {}, {}, {}}}));
   {
     const std::string text = read_text(mixed);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3674,7 +3713,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   builder.Add(pair, BRepPrimAPI_MakeBox(gp_Pnt(40.0, 0.0, 0.0), 5.0, 5.0, 5.0).Shape());
   const Box pair_box = bbox(pair);
   const std::string shared = dir + "/pair-and-solid.step";
-  mitcad::io::write_step_tree(shared, design({Body{"Solid", left, red, {}, {}}, Body{"Pair", pair, blue, {}, {}}}));
+  mitcad::io::write_step_tree(shared, design({Body{"Solid", left, red, {}, {}, {}}, Body{"Pair", pair, blue, {}, {}, {}}}));
   {
     const std::string text = read_text(shared);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3697,7 +3736,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   // The pair alone (mitcad#2958): one product named after it, read back as
   // one body of two solids.
   const std::string alone = dir + "/pair-alone.step";
-  mitcad::io::write_step_tree(alone, design({Body{"Pair", pair, blue, {}, {}}}));
+  mitcad::io::write_step_tree(alone, design({Body{"Pair", pair, blue, {}, {}, {}}}));
   {
     const std::string text = read_text(alone);
     CHECK(count(text, "PRODUCT('") == 1);
@@ -3718,7 +3757,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   // back as two bodies.
   const std::string same_names = dir + "/same-names.step";
   mitcad::io::write_step_tree(same_names,
-                              design({Body{"Block", left, red, {}, {}}, Body{"Block", right, blue, {}, {}}}));
+                              design({Body{"Block", left, red, {}, {}, {}}, Body{"Block", right, blue, {}, {}, {}}}));
   {
     const std::string text = read_text(same_names);
     CHECK(count(text, "PRODUCT('") == 2);
@@ -3734,7 +3773,7 @@ void test_step_tree_design_bodies(const std::string& dir) {
   component.definitions.resize(2);
   component.definitions[0].instances = {StepTree::Instance{1, Placement{}}};
   component.definitions[1].name = "Twins";
-  component.definitions[1].bodies = {Body{"Block", left, red, {}, {}}, Body{"Block", right, blue, {}, {}}};
+  component.definitions[1].bodies = {Body{"Block", left, red, {}, {}, {}}, Body{"Block", right, blue, {}, {}, {}}};
   const std::string twins = dir + "/component-same-names.step";
   mitcad::io::write_step_tree(twins, component);
   {
@@ -3828,10 +3867,10 @@ void test_step_tree_design_sheets(const std::string& dir) {
     if (framed) {
       placements.push_back(frame);
     }
-    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}},
-                                      Body{"Right", right, blue, placements, {}},
-                                      Body{"Cup", cup, yellow, placements, {}},
-                                      Body{"Patch", patch, cyan, placements, {}}};
+    const std::vector<Body> bodies = {Body{"Left", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
+                                      Body{"Right", right, blue, placements, {}, {}},
+                                      Body{"Cup", cup, yellow, placements, {}, {}},
+                                      Body{"Patch", patch, cyan, placements, {}, {}}};
     const std::vector<Body> sheets = {bodies[2], bodies[3]};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
@@ -3918,9 +3957,9 @@ void test_step_tree_design_sheets(const std::string& dir) {
       placements.push_back(frame);
     }
     const std::vector<Body> bodies = {
-        Body{"Single", left, red, placements, {mitcad::io::FaceColor{top, green}}},
-        Body{"Pair", pair, blue, placements, {mitcad::io::FaceColor{pair_top, green}}},
-        Body{"Cup", cup, yellow, placements, {}}, Body{"Sheets", two_shells, cyan, placements, {}}};
+        Body{"Single", left, red, placements, {mitcad::io::FaceColor{top, green}}, {}},
+        Body{"Pair", pair, blue, placements, {mitcad::io::FaceColor{pair_top, green}}, {}},
+        Body{"Cup", cup, yellow, placements, {}, {}}, Body{"Sheets", two_shells, cyan, placements, {}, {}}};
     for (const mitcad::io::StepSchema schema : {mitcad::io::StepSchema::AP214, mitcad::io::StepSchema::AP242}) {
       const bool ap242 = schema == mitcad::io::StepSchema::AP242;
       const std::string name = std::string(framed ? "framed-pieces" : "pieces") + (ap242 ? "242" : "214");
@@ -4183,6 +4222,7 @@ const IoCase kIoCases[] = {
     {"placements", [](const std::string& dir) { test_placements(dir); }},
     {"placements", [](const std::string& dir) { test_dispatch(dir); }},
     {"face_colors", [](const std::string& dir) { test_face_colors(dir); }},
+    {"face_names", [](const std::string& dir) { test_face_names(dir); }},
     {"step", [](const std::string& dir) { test_step_tree_design_bodies(dir); }},
     {"step", [](const std::string& dir) { test_step_tree_design_sheets(dir); }},
     {"mesh", [](const std::string&) { test_close_edges_of_one_wire(); }},

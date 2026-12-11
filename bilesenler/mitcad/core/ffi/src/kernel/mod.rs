@@ -698,6 +698,14 @@ impl Kernel for OcctKernel {
                         color: f.color,
                     })
                     .collect(),
+                face_names: body
+                    .face_names
+                    .iter()
+                    .map(|f| exchange::ffi::FaceLabel {
+                        face: f.face,
+                        name: f.name.clone(),
+                    })
+                    .collect(),
             });
         }
         let tolerance = options.refinement.tolerance();
@@ -3367,6 +3375,14 @@ impl Kernel for OcctKernel {
                         .map(|f| step_tree::ffi::TreeFaceColor {
                             face: f.face,
                             color: f.color,
+                        })
+                        .collect(),
+                    face_names: body
+                        .face_names
+                        .iter()
+                        .map(|f| step_tree::ffi::TreeFaceLabel {
+                            face: f.face,
+                            name: f.name.clone(),
                         })
                         .collect(),
                 });

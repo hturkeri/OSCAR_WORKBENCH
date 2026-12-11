@@ -28,6 +28,7 @@
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMetaType>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -67,6 +68,8 @@
 #include "../framework/UiSizes.hpp"
 #include "../cam/CamManualCode.hpp"
 #include "../commands/SurfaceAnalysis.hpp"
+
+Q_DECLARE_METATYPE(mitcad::BrowserNode)
 
 namespace mitcad {
 namespace {
@@ -187,6 +190,8 @@ constexpr int kPolicyTipRole = Qt::UserRole + 30;
 // not for being hidden (a shown sketch's construction curve, mitcad#4126):
 // true, its icon is not faded as a hidden row's is; else none.
 constexpr int kConstructionGrayRole = Qt::UserRole + 31;
+// A selection set consisting of one face carries its member on the named row.
+constexpr int kSingleFaceMemberRole = Qt::UserRole + 32;
 // Every item data role of the rows, each a number of its own: two features
 // that once shared one (mitcad#1143) misread each other's values, a
 // transparent row's name painted red. A new role goes in this block and in
@@ -197,7 +202,7 @@ constexpr int kRowRoles[] = {kEyeRole,      kRadioRole, kLinkedRole,         kBi
                              kEditNameRole, kValuesRole, kOptionsRole, kIsolatedTargetRole, kSketchButtonsRole,
                              kUnselectableRole, kGeometryLinksRole, kAssemblyPoseRole, kLinkedControlRole,
                              kLinkedTipRole, kNameFormulaRole, kPolicyRole, kPolicyTipRole,
-                             kConstructionGrayRole};
+                             kConstructionGrayRole, kSingleFaceMemberRole};
 constexpr bool rowRolesDistinct() {
   for (std::size_t i = 0; i < std::size(kRowRoles); ++i) {
     for (std::size_t j = i + 1; j < std::size(kRowRoles); ++j) {
@@ -1663,9 +1668,8 @@ SelectKind datumKind(const QString& type) {
 }
 
 QString itemKey(const SelectionItem& item) {
-  return QStringLiteral("%1|%2|%3")
-      .arg(static_cast<unsigned>(item.kind))
-      .arg(item.owner, item.occurrence);
+  const QString key = QStringLiteral("%1|%2|%3").arg(static_cast<unsigned>(item.kind)).arg(item.owner, item.occurrence);
+  return item.kind == SelectKind::Face ? key + QLatin1Char('|') + item.name : key;
 }
 
 // A body's print bed face in its row's tooltip (mitcad#731): "end face of
@@ -1816,6 +1820,14 @@ SelectionItem BrowserNode::item() const {
   item.occurrence = occurrence;
   item.owner = uid;
   switch (type) {
+  case Type::Face:
+    if (resolvedFace.isEmpty()) {
+      return SelectionItem();
+    }
+    item.kind = SelectKind::Face;
+    item.name = resolvedFace;
+    item.geometry = featureType;
+    break;
   case Type::Body:
     item.kind = SelectKind::Body;
     if (mesh) {
@@ -3944,6 +3956,8 @@ QString BrowserPanel::keyOf(const BrowserNode& node) const {
     return QStringLiteral("sketches") + at;
   case BrowserNode::Type::Construction:
     return QStringLiteral("construction") + at;
+  case BrowserNode::Type::Face:
+    return QStringLiteral("face:%1/%2").arg(node.uid, node.face) + at;
   case BrowserNode::Type::Body:
     return QStringLiteral("body:") + node.uid + at;
   case BrowserNode::Type::Sketch:
@@ -5171,14 +5185,23 @@ namespace {
 // joint origin as their rows in their folders, a joint as a joint's, any
 // other feature as a Features folder's row); `icon` its item's icon. An
 // invalid node for a member the row cannot show.
-BrowserNode setMemberNode(const QJsonObject& member, const QString& set, QString* icon) {
+BrowserNode setMemberNode(const QJsonObject& member, const QString& set, const DocumentSnapshot& snapshot, QString* icon) {
   BrowserNode node;
   node.selectionSet = set;
   node.occurrence = member.value(QStringLiteral("occurrence")).toString();
   node.component = member.value(QStringLiteral("component")).toString();
   node.name = member.value(QStringLiteral("name")).toString();
   const QString kind = member.value(QStringLiteral("kind")).toString();
-  if (kind == QStringLiteral("body")) {
+  if (kind == QStringLiteral("face")) {
+    node.type = BrowserNode::Type::Face;
+    node.uid = member.value(QStringLiteral("body")).toString();
+    node.face = member.value(QStringLiteral("face")).toString();
+    node.resolvedFace = member.value(QStringLiteral("resolved_face")).toString();
+    node.featureType = member.value(QStringLiteral("geometry")).toString();
+    const SelectionItem face{SelectKind::Face, node.uid, node.face, node.featureType, node.occurrence};
+    node.name = pickListText(face, snapshot);
+    *icon = QStringLiteral("pick-face");
+  } else if (kind == QStringLiteral("body")) {
     node.type = BrowserNode::Type::Body;
     node.uid = member.value(QStringLiteral("body")).toString();
     *icon = QStringLiteral("body");
@@ -5395,8 +5418,8 @@ void BrowserPanel::rebuild(const DocumentSnapshot& snapshot, bool originShown) {
 
   // Selection sets (mitcad#2192): the root's Selection Sets folder beside
   // Named Views while the design has a set; the sets by name, each with its
-  // members' rows under it: the item's icon with the link badge and its
-  // live name, grayed while its item is suppressed, rolled back or gone.
+  // members' rows under it, except for a single face represented by the
+  // named set itself. Unavailable members appear dimmed.
   if (!snapshot.selectionSets.isEmpty()) {
     BrowserNode folder;
     folder.type = BrowserNode::Type::SelectionSets;
@@ -5428,7 +5451,7 @@ void BrowserPanel::rebuild(const DocumentSnapshot& snapshot, bool originShown) {
       for (const QJsonValue& value : members) {
         const QJsonObject member = value.toObject();
         QString icon;
-        BrowserNode memberNode = setMemberNode(member, row.uid, &icon);
+        BrowserNode memberNode = setMemberNode(member, row.uid, snapshot, &icon);
         if (!memberNode.isValid()) {
           continue;
         }
@@ -5446,8 +5469,14 @@ void BrowserPanel::rebuild(const DocumentSnapshot& snapshot, bool originShown) {
         if (!active) {
           tip = tr("%1: suppressed, rolled back or gone").arg(tip);
         }
-        QTreeWidgetItem* memberRow = addRow(setRow, memberNode, icon, tip);
-        memberRow->setIcon(kName, QIcon(new LinkedIconEngine(memberRow->icon(kName), themeIcon(QStringLiteral("link")))));
+        QTreeWidgetItem* memberRow = setRow;
+        if (members.size() == 1 && memberNode.type == BrowserNode::Type::Face) {
+          setRow->setData(kName, kSingleFaceMemberRole, QVariant::fromValue(memberNode));
+          if (!active) setRow->setToolTip(kName, tip);
+        } else {
+          memberRow = addRow(setRow, memberNode, icon, tip);
+          memberRow->setIcon(kName, QIcon(new LinkedIconEngine(memberRow->icon(kName), themeIcon(QStringLiteral("link")))));
+        }
         if (!active) {
           setNameRole(memberRow, ColorRole::TextHidden);
         }
@@ -7593,14 +7622,28 @@ QVector<BrowserNode> BrowserPanel::nodesOfFeature(const QString& feature) const 
   return nodes;
 }
 
+namespace {
+
+template <typename Take>
+void visitSetMembers(const QTreeWidgetItem* row, const QHash<QTreeWidgetItem*, BrowserNode>& nodes, Take take) {
+  const QVariant face = row->data(kName, kSingleFaceMemberRole);
+  if (face.isValid()) {
+    take(face.value<BrowserNode>());
+    return;
+  }
+  for (int index = 0; index < row->childCount(); ++index) {
+    take(nodes.value(row->child(index)));
+  }
+}
+
+} // namespace
+
 QVector<BrowserNode> BrowserPanel::setMemberNodes(const QString& set) const {
   QVector<BrowserNode> nodes;
   for (QTreeWidgetItemIterator it(m_tree); *it != nullptr; ++it) {
     const BrowserNode node = nodeOf(*it);
     if (node.type == BrowserNode::Type::SelectionSet && node.uid == set) {
-      for (int index = 0; index < (*it)->childCount(); ++index) {
-        nodes.append(nodeOf((*it)->child(index)));
-      }
+      visitSetMembers(*it, m_nodes, [&nodes](const BrowserNode& member) { nodes.append(member); });
       break;
     }
   }
@@ -7888,9 +7931,7 @@ void BrowserPanel::selectionChanged() {
     const BrowserNode node = nodeOf(row);
     // A selection set's row selects every member (mitcad#2192).
     if (node.type == BrowserNode::Type::SelectionSet) {
-      for (int index = 0; index < row->childCount(); ++index) {
-        take(nodeOf(row->child(index)));
-      }
+      visitSetMembers(row, m_nodes, take);
       continue;
     }
     take(node);

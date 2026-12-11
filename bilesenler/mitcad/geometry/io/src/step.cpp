@@ -234,8 +234,12 @@ void number_occurrences(const occ::handle<Interface_InterfaceModel>& model) {
 
 // Writes a document to a STEP file (the caller holds the exchange lock),
 // naming the representation items of `items` once it is transferred.
+// With `face_names`, the names of the faces' sub-shape labels (face
+// selection sets, Body::face_names) are written as the faces' names; a file
+// without them stays as it was.
 void write_document(const occ::handle<TDocStd_Document>& document, const std::string& path,
-                    const StepWriteOptions& options, const std::vector<detail::ItemName>& items) {
+                    const StepWriteOptions& options, const std::vector<detail::ItemName>& items,
+                    bool face_names) {
   DESTEP_Parameters parameters;
   parameters.WriteSchema = options.schema == StepSchema::AP242
                                ? DESTEP_Parameters::WriteMode_StepSchema_AP242DIS
@@ -243,6 +247,7 @@ void write_document(const occ::handle<TDocStd_Document>& document, const std::st
   parameters.WriteUnit = occt_unit(options.unit);
   parameters.WriteColor = true;
   parameters.WriteName = true;
+  parameters.WriteSubshapeNames = face_names;
 
   STEPCAFControl_Writer writer;
   writer.SetColorMode(true);
@@ -303,6 +308,9 @@ void write_document(const occ::handle<TDocStd_Document>& document, const std::st
   }
 }
 
+// Whether a body has faces named by face selection sets.
+bool named_faces(const Body& body) { return !body.face_names.empty(); }
+
 } // namespace
 
 void write_step(const std::string& path, const std::vector<Body>& bodies,
@@ -317,14 +325,17 @@ void write_step(const std::string& path, const std::vector<Body>& bodies,
   } else {
     detail::add_bodies(document, bodies);
   }
-  write_document(document, path, options, {});
+  write_document(document, path, options, {}, std::any_of(bodies.begin(), bodies.end(), named_faces));
 }
 
 void write_step_tree(const std::string& path, const StepTree& tree, const StepWriteOptions& options) {
   const auto lock = detail::exchange_lock();
   const occ::handle<TDocStd_Document> document = detail::new_document();
   const std::vector<detail::ItemName> items = detail::add_tree(document, tree, detail::file_stem(path));
-  write_document(document, path, options, items);
+  const bool face_names = std::any_of(tree.definitions.begin(), tree.definitions.end(), [](const auto& definition) {
+    return std::any_of(definition.bodies.begin(), definition.bodies.end(), named_faces);
+  });
+  write_document(document, path, options, items, face_names);
 }
 
 namespace {

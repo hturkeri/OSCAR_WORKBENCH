@@ -62,7 +62,7 @@ std::vector<io::Body> read_bodies(const std::string& path, double unit_mm) {
       std::vector<TopoDS_Shape> shapes;
       collect_bodies(file.shape, shapes);
       for (TopoDS_Shape& shape : shapes) {
-        bodies.push_back({file.name, std::move(shape), file.color, {}, {}});
+        bodies.push_back({file.name, std::move(shape), file.color, {}, {}, {}});
       }
     }
     return bodies;
@@ -218,6 +218,9 @@ void write_file(rust::Str path_text, const ShapeList& shapes, rust::Slice<const 
     }
     for (const FaceColor& face : infos[i].face_colors) {
       body.face_colors.push_back(io::FaceColor{face.face, io::Color{face.color[0], face.color[1], face.color[2]}});
+    }
+    for (const FaceLabel& face : infos[i].face_names) {
+      body.face_names.push_back(io::FaceName{face.face, std::string(face.name)});
     }
     for (const BodyPlacement& from : infos[i].placements) {
       io::Placement placement;

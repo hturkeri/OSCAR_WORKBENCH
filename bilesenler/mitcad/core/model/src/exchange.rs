@@ -80,15 +80,17 @@ pub use urdf::{UrdfExported, UrdfOptions, UrdfPlan};
 // and face appearances written as the faces' colours (mitcad#2313).
 mod face_colors;
 pub(crate) use face_colors::{color_key, imported_color_look};
+// Faces of face selection sets written with the sets' names to STEP.
+mod face_names;
 // A sketch's curves in an IGES file as wire geometry (mitcad#3540).
 mod sketch_iges;
 
 // The data the kernel reads and writes, below the model (mitcad#777).
 pub use mitcad_model_base::exchange::{
     BodyKind, BodyPlacement, ExportBody, ExportDefinition, ExportFormat, ExportInstance,
-    ExportOptions, ExportTree, FaceColor, FaceMeshes, FacedTriangleMesh, FileRead, ImportAssembly,
-    ImportBody, ImportInstance, ImportPart, LengthUnit, MeshTolerance, ReadOptions, Refinement,
-    RefinementPreset, StepSchema, TriangleMesh,
+    ExportOptions, ExportTree, FaceColor, FaceLabel, FaceMeshes, FacedTriangleMesh, FileRead,
+    ImportAssembly, ImportBody, ImportInstance, ImportPart, LengthUnit, MeshTolerance, ReadOptions,
+    Refinement, RefinementPreset, StepSchema, TriangleMesh,
 };
 
 /// Where exported bodies are (mitcad#17, mitcad#19).
@@ -1193,8 +1195,25 @@ impl<K: Kernel> Document<K> {
                 }
             })
             .collect();
+        // STEP names the faces of face selection sets after the sets, the
+        // boundary names of meshers (polyMesher, Gmsh, Fluent Meshing).
+        let face_names: Vec<Vec<FaceLabel>> = chosen
+            .iter()
+            .map(|b| {
+                if format == ExportFormat::Step {
+                    self.face_labels(b.uid)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         let mut out = Vec::with_capacity(chosen.len());
-        for ((body, placements), face_colors) in chosen.iter().zip(&placed).zip(&face_colors) {
+        for (((body, placements), face_colors), face_names) in chosen
+            .iter()
+            .zip(&placed)
+            .zip(&face_colors)
+            .zip(&face_names)
+        {
             let kind = self.kernel().body_kind(body.shape).map_err(kernel_error)?;
             if kind == BodyKind::Mesh && !options.format.takes_meshes() {
                 return Err(invalid(format!(
@@ -1214,6 +1233,7 @@ impl<K: Kernel> Document<K> {
                 shape: body.shape,
                 placements,
                 face_colors,
+                face_names,
             });
         }
         // STEP keeps the design's components as its assemblies
@@ -1548,6 +1568,7 @@ impl<K: Kernel> Document<K> {
                 placements,
                 // The faces' own colours as materials (mitcad#3837).
                 face_colors: faces,
+                face_names: &[],
             })
             .collect();
         self.kernel()
