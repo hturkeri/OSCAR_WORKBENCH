@@ -595,7 +595,7 @@ SURF_DEF_OPS = [("area-weighted-average", "Area-Weighted Average"),
 VOL_DEF_OPS = [("volume-average", "Volume-Average"), ("volume-integral", "Volume Integral"),
                ("mass-weighted-average", "Mass-Weighted Average"), ("max", "Maximum"),
                ("min", "Minimum")]
-DEF_FIELDS = [("p", "Static Pressure (OSCAR p)"), ("T", "Static Temperature"),
+DEF_FIELDS = [("p", "Static Pressure (MiHAD CFD p)"), ("T", "Static Temperature"),
               ("U", "Velocity"), ("k", "Turbulent Kinetic Energy"),
               ("epsilon", "Turbulent Dissipation Rate"), ("omega", "Specific Dissipation Rate"),
               ("nut", "Turbulent Viscosity (nut)"), ("rho", "Density"), ("p_rgh", "p_rgh")]
@@ -688,8 +688,8 @@ class ReportDefDialog(FluentDialog):
 class ResidualDialog(FluentDialog):
     def __init__(self, mon, equations: list[str], parent=None):
         super().__init__("Residual Monitors", parent,
-                         help_text="OSCAR reports the initial residual of each linear solve "
-                                   "(normalised); FoamStudio plots the first one of every "
+                         help_text="MiHAD CFD reports the initial residual of each linear solve "
+                                   "(normalised); MiHAD CFD plots the first one of every "
                                    "iteration. With 'Check Convergence' the absolute criteria "
                                    "are written as SIMPLE/PIMPLE residualControl and the solver "
                                    "stops when all are met (continuity = p or p_rgh, velocity = "

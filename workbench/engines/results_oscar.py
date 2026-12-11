@@ -82,6 +82,29 @@ def read_fo_value(case: Path, fo: str, fname: str | None = None, kind_files: tup
     return None
 
 
+def read_fo_header(case: Path, fo: str, fname: str) -> list[str]:
+    """postProcessing/<fo>/<en son zaman>/<dosya> sütun başlıkları (son '#' satırı; ilk sütun 'Time')."""
+    root = case / "postProcessing" / fo
+    for d in reversed(_time_dirs(root)):
+        p = d / fname
+        if not p.is_file():
+            continue
+        hdr: list[str] = []
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if not s.startswith("#"):
+                        break
+                    toks = s[1:].replace("\t", " ").split()
+                    if toks and toks[0] == "Time":
+                        hdr = toks
+        except OSError:
+            return []
+        return hdr
+    return []
+
+
 def display_value(rep: dict, vals: list[float], model: dict, incompressible: bool) -> float:
     """FoamStudio mainwindow._report_display_value."""
     density = _density(model)
@@ -133,6 +156,9 @@ def collect_metrics(case: Path, model: dict, solver: str, extract: list | None =
     for ex in extract or []:
         vals = read_fo_value(case, ex["fo"], ex.get("file"))
         col = int(ex.get("column", 1)) - 1
+        if ex.get("name") and ex.get("file"):       # sütun başlık adıyla (ör. forceCoeffs coefficient.dat: Cl, CmPitch)
+            hdr = read_fo_header(case, ex["fo"], ex["file"])
+            col = hdr.index(ex["name"]) - 1 if ex["name"] in hdr else -1
         if vals and 0 <= col < len(vals):
             out[ex["key"]] = vals[col]
         else:
@@ -159,7 +185,7 @@ def apply_derived(metrics: dict, derived: dict | None) -> None:
 class OscarResultsEngine(CellEngine):
     engine_id = "oscar_results"
     cell_type = CellType.RESULTS
-    title = "OSCAR Sonuçlar"
+    title = "MiHAD CFD Sonuçlar"
     input_types = (CellType.SOLUTION, CellType.RESULTS)
 
     def accepts(self, src) -> bool:
@@ -267,7 +293,7 @@ class OscarResultsEngine(CellEngine):
             if pv:
                 Path(foam).touch()
                 return [pv, foam]
-            ctx.log("ParaView bulunamadı; FoamStudio açılıyor.")
+            ctx.log("ParaView bulunamadı; MiHAD CFD açılıyor.")
         return foamstudio_command(ctx.settings, case)
 
     def open_results(self, ctx) -> None:

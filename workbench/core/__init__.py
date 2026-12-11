@@ -1,4 +1,4 @@
-"""MTAG Workbench çekirdeği (Qt'siz)."""
+"""MiHAD çekirdeği (Qt'siz)."""
 from .params import DesignPoint, ExpressionError, Parameter, ParameterSet, safe_eval
 from .project import PARAMS, Cell, Link, Project, System
 from .registry import (CELL_INFO, CELL_TITLES, CONNECTION_RULES, TEMPLATES, TOOLBOX, CellType, SystemTemplate,

@@ -27,6 +27,21 @@ ornekler/**/processor*/
 ornekler/**/postProcessing/
 
 
+# MitCad: resmi ikililer (exe > 100 MB; bilesenler/mitcad/mitcad_indir.bat yeniden indirir) ve ayrı git deposu olan kaynak
+bilesenler/mitcad/uygulama/
+bilesenler/mitcad/kaynak/
+bilesenler/mitcad/_indirme/
+
+# polyMesher MCP sunucusu (mcp_servers/polymesher)
+calisma_mcp/
+.pm_mcp/
+
+# MiHAD MCP sunucusu durum klasörü (GUI oturumları, kanal, güncelleme işleri)
+.wb_mcp/
+
+# Ayrik is kayitlari (canli izleme, detjob)
+.detjob/
+
 # Kurulum exe'leri ve parçaları depoya girmez: GitHub Releases'e yüklenir (kurulum/OKUBENI.md)
 kurulum/*.exe
 *.parca[0-9]*

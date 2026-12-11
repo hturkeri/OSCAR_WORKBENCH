@@ -1279,13 +1279,19 @@ class SchematicScene(QGraphicsScene):
         m = QMenu()
         m.setObjectName(f"cellMenu_{uid}")
         sw_up = c.swirler_upstream(uid) if t == "geometry" and hasattr(c, "swirler_upstream") else None
-        label = {"geometry": "Düzenle (persistCAD)…", "mesh": "Düzenle (polyMesher)…", "setup": "Düzenle (FoamStudio)…",
-                 "solution": "FoamStudio'da Aç…", "results": "Sonuçları Aç…",
+        label = {"geometry": "Düzenle (persistCAD)…", "mesh": "Düzenle (MiHAD Mesher)…", "setup": "Düzenle (MiHAD CFD)…",
+                 "solution": "MiHAD CFD'de Aç…", "results": "Sonuçları Aç…",
                  "external_data": "Uygulamada Aç…", "swirler_design": "Düzenle (Swirler Designer)…",
                  "requirements": "Düzenle (İsterler)…"}.get(t, "Düzenle…")
         if sw_up:
             label = f"Düzenle (Swirler Designer — {sw_up})…"
         self._act(m, label, lambda: self.cellActivated.emit(uid), "act_edit")
+        if norm_state(cell.state) == "pending" and hasattr(c, "watch_cell"):
+            # ayrık iş sürüyor: bileşen arayüzünü izleme kipinde aç (girdilere dokunmaz)
+            has_job = bool(getattr(c, "active_cell_job", lambda _u: None)(uid))
+            a = self._act(m, "Canlı İzle", lambda: c.watch_cell(uid), "act_watch", has_job)
+            if not has_job:
+                a.setToolTip("Bu hücrede arka planda süren bir iş yok")
         if t == "external_data":
             self._act(m, "Dosya Seç…", lambda: self.chooseExternal.emit(uid), "act_choose_external")
         if t == "swirler_design":
@@ -1326,9 +1332,11 @@ class SchematicScene(QGraphicsScene):
                       "act_import_step", False)   # geometri swirler'dan gelir
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         elif t == "geometry":
-            self._act(m, "Geometri İçe Aktar (.pcad)…", lambda: self.actionRequested.emit("import_geometry", uid),
+            tool = c.geometry_tool_title(uid)
+            imp = "Geometri İçe Aktar (.mitcad / STEP / f3d …)…" if tool == "MitCad" else "Geometri İçe Aktar (.pcad)…"
+            self._act(m, imp, lambda: self.actionRequested.emit("import_geometry", uid),
                       "act_import_geometry", not busy)
-            self._act(m, "STEP İçe Aktar (persistCAD)…", lambda: self.actionRequested.emit("import_step", uid),
+            self._act(m, f"STEP İçe Aktar ({tool})…", lambda: self.actionRequested.emit("import_step", uid),
                       "act_import_step", not busy)
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         m.addSeparator()

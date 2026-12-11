@@ -62,7 +62,7 @@ class MethodsPage(TaskPage):
         tg.layout().addRow(self.tf)
         self.tgroup = tg
         self.lay.addWidget(tg)
-        ag = group("Advanced (OSCAR)")
+        ag = group("Advanced (MiHAD CFD)")
         self.lim = combo([("none", "None"), ("cell-limited", "cellLimited 1"),
                           ("cell-md-limited", "cellMDLimited 1")])
         ag.layout().addRow("Gradient Limiter", self.lim)
@@ -258,7 +258,7 @@ class ControlsPage(TaskPage):
 
 class ReportDefsPage(TaskPage):
     title = "Report Definitions"
-    help_text = ("Report definitions become OSCAR function objects in system/controlDict and "
+    help_text = ("Report definitions become MiHAD CFD function objects in system/controlDict and "
                  "are plotted live during the calculation (Report Plot tabs).")
 
     def build(self):
@@ -539,7 +539,7 @@ class RunPage(TaskPage):
         parallel = group("Execution")
         self.cores = QSpinBox()
         self.cores.setRange(1, 1024)
-        self.cores.setToolTip("1 runs in serial. Multiple cores require an MS-MPI OSCAR installation.")
+        self.cores.setToolTip("1 runs in serial. Multiple cores require an MS-MPI MiHAD CFD installation.")
         parallel.layout().addRow("CPU Cores", self.cores)
         self.lay.addWidget(parallel)
 
@@ -619,7 +619,7 @@ class RunPage(TaskPage):
         self.maxdt.setValue(r.max_delta_t)
         w = self.mw.writer()
         t0 = w.latest_time() if self.mw.case_dir else 0
-        self.info.setText(f"OSCAR application: <b>{w.solver}</b><br>"
+        self.info.setText(f"MiHAD CFD application: <b>{w.solver}</b><br>"
                           f"Current data: time/iteration {t0:g}   "
                           f"(iterations so far: {self.m.iteration_count})")
         self.set_running(self.mw.runner.busy)

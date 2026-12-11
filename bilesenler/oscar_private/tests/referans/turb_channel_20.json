@@ -1,0 +1,119 @@
+{
+ "converged": true,
+ "elapsed_s": 5.803784456,
+ "energy": false,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "inlet_mass_flow": 0.01225,
+  "mass_imbalance": 2.03937561283e-13,
+  "mass_imbalance_rel": 1.66479641863e-11,
+  "p_inlet_avg": 67.1264462236,
+  "p_outlet_avg": 0,
+  "pressure_drop": 67.1264462236
+ },
+ "iterations": 376,
+ "mesh": {
+  "cells": 12000,
+  "faces": 48620,
+  "max_non_orthogonality_deg": 0,
+  "max_skewness": 1.06581416011e-12,
+  "min_volume": 1e-06,
+  "points": 25242,
+  "volume": 0.012
+ },
+ "patches": [
+  {
+   "U_avg": [
+    10,
+    0,
+    0
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": -0.01225,
+   "name": "inlet",
+   "p_avg": 67.1264462236,
+   "type": "velocity-inlet"
+  },
+  {
+   "U_avg": [
+    10.0001437397,
+    2.40969471545e-08,
+    0
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 0.0122500000002,
+   "name": "outlet",
+   "p_avg": 0,
+   "type": "pressure"
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0.24,
+   "faces": 1200,
+   "force": [
+    0.0659328146128,
+    3.79287551711e-09,
+    0
+   ],
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 32.7347586889,
+   "type": "wall/adiabatic",
+   "yplus_avg": 79.7735645339,
+   "yplus_max": 85.9137622332
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0,
+   "faces": 24000,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "Ux": 3.49375167377e-08,
+  "Uy": 9.54934889782e-07,
+  "Uz": 0,
+  "continuity": 1.97307299593e-10,
+  "k": 2.28753520023e-08,
+  "omega": 1.51940565196e-09,
+  "p": 1.75728251313e-08
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "k-omega-sst",
+ "warnings": [],
+ "referans_notu": "İP-3z2 (2026-12-05) yenileme: önceki referans (dp 65.6432 Pa, 375 iterasyon) İP-3 türbülans değişikliğinden ÖNCE yazılmıştı; İP-3 varsayılan duvar fonksiyonunu standard (log-law) -> spalding yaptı. Yeni çözücü: dp 67.1264 Pa, 376 iterasyon, Cf 4.4609e-3 (Dean'e göre %1.15), U_max/U_b 1.0875 (T1b/T2 geçer). Kutu ağı çarpık değil, İP-3z/İP-3z2 bu vakayı etkilemez. Eski davranış turb_channel_20_standard vakasında (wall_function standard) eski referans değerleriyle korunur."
+}

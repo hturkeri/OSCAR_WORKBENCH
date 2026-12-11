@@ -1,0 +1,7 @@
+[mcp_servers.workbench]
+command = '{PYTHON}'
+args = ['-I', '{SCRIPT}', '--repo', '{REPO}']
+startup_timeout_sec = 30
+tool_timeout_sec = 300
+default_tools_approval_mode = "writes"
+env_vars = ["WB_MCP_STATE_DIR", "WB_MCP_WORK_DIR", "WB_MCP_ROOTS", "WB_MCP_MAX_JOBS", "WB_MCP_MAX_WAIT", "WB_MCP_GUI_TIMEOUT", "WB_MCP_KEEP_DAYS", "WB_MCP_REPO", "MTAGWB_FAKE_ENGINES", "MTAGWB_SETTINGS", "MTAGWB_APP_ROOT", "MTAGWB_ENGINE_FACTORY", "APPDATA"]

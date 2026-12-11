@@ -1,1 +1,1 @@
-"""MTAG Workbench PySide6 arayüzü."""
+"""MiHAD PySide6 arayüzü."""

@@ -1,0 +1,70 @@
+{
+ "converged": true,
+ "elapsed_s": 0.000876819,
+ "energy": true,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "heat_imbalance": -7.46069872548e-14,
+  "heat_source_total": 4
+ },
+ "iterations": 2,
+ "mesh": {
+  "cells": 200,
+  "faces": 854,
+  "max_non_orthogonality_deg": 0,
+  "max_skewness": 1.11039241829e-14,
+  "min_volume": 1e-06,
+  "points": 510,
+  "volume": 0.0002
+ },
+ "patches": [
+  {
+   "T_avg_area": 600,
+   "T_avg_mass": 600,
+   "area": 0.0004,
+   "faces": 4,
+   "heat_rate": 0.4,
+   "name": "hot",
+   "type": "wall/heat-flux"
+  },
+  {
+   "T_avg_area": 300,
+   "T_avg_mass": 300,
+   "area": 0.0004,
+   "faces": 4,
+   "heat_rate": -4.4,
+   "name": "cold",
+   "type": "wall/temperature"
+  },
+  {
+   "T_avg_area": 491.7,
+   "T_avg_mass": 491.7,
+   "area": 0.01,
+   "faces": 100,
+   "heat_rate": 0,
+   "name": "side",
+   "type": "wall/adiabatic"
+  },
+  {
+   "T_avg_area": 0,
+   "T_avg_mass": 0,
+   "area": 0,
+   "faces": 400,
+   "heat_rate": 0,
+   "name": "fb",
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "T": 2.46378773686e-14
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "laminar",
+ "warnings": []
+}

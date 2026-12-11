@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "polymesher": {
+      "type": "stdio",
+      "command": "{PYTHON}",
+      "args": ["-I", "{SCRIPT}", "--repo", "{REPO}"],
+      "env": {
+        "PM_MCP_MAX_JOBS": "1"
+      },
+      "timeout": 600000
+    }
+  }
+}

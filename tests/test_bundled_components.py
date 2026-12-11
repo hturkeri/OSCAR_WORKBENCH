@@ -470,7 +470,7 @@ def test_mesher_edit_uses_bundled_gui(tmp_path, monkeypatch):
                    tool_settings=settings(mesher_dir=str(pm)))
     monkeypatch.setattr(mp, "has_gui_modules", lambda: True)
     e = mp.PolyMesherEngine()
-    with pytest.raises(base.EngineError, match="polyMesher arayüzü bulunamadı"):
+    with pytest.raises(base.EngineError, match="MiHAD Mesher arayüzü bulunamadı"):
         e.edit(ctx)
     (pm / "polymesher_gui.py").write_text("")
     got = []

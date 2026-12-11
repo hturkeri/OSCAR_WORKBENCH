@@ -60,6 +60,11 @@ def external_sync_enabled(settings) -> bool:
     return bool(ex.get("sync_external")) or os.environ.get("MTAGWB_SYNC_EXTERNAL", "") in ("1", "true", "evet")
 
 
+#: Dış (geliştirme) klasörden eşitlenMEYEN gömülü bileşenler: oscar_private kaynağı depodadır (tek yer), ikilisi
+#: bilesenler/oscar_private/bin altında üretilir; eşitleme ve bilesenleri_guncelle.bat ona dokunmaz.
+NEVER_SYNCED: tuple[str, ...] = ("oscar_private",)
+
+
 def dev_dirs(settings) -> dict[str, Path | None]:
     ex = getattr(settings, "extra", {}) or {}
     dflt = external_sync_enabled(settings)
@@ -70,6 +75,8 @@ def dev_dirs(settings) -> dict[str, Path | None]:
                 "swirler": ("swirler_dev_dir", dl / "designLoop" / "components" / "cad")}
     out: dict[str, Path | None] = {}
     for name, (key, path) in defaults.items():
+        if name in NEVER_SYNCED:                         # dış eşitleme yok (depo tek kaynak)
+            continue
         if ex.get(key):
             out[name] = Path(ex[key])
         else:
@@ -425,7 +432,7 @@ def sync_components(settings, log: Log, cancel: threading.Event | None = None, b
     """bundled_build=True (Araçlar > Bileşenleri Derle ve Güncelle): persistCAD geliştirme klasörü tanımlı değilse
     gömülü kaynak (bilesenler/persistcad) derlenir (kaynak özeti değişmediyse hiçbir şey yapılmaz)."""
     rep = SyncReport()
-    dev = dev_dirs(settings)
+    dev = {k: v for k, v in dev_dirs(settings).items() if k not in NEVER_SYNCED}
 
     # 0) persistCAD gömülü kaynaktan (dış eşitleme kapalı / geliştirme klasörü yok)
     d = dev["persistcad"]
@@ -486,6 +493,8 @@ def sync_components(settings, log: Log, cancel: threading.Event | None = None, b
         rep.errors += e
         rep.warnings += conf
 
+    for nm in NEVER_SYNCED:                              # güvence: hiçbir adım bu bileşene yazmamış olmalı
+        rep.copied.pop(nm, None)
     total = sum(rep.copied.values())
     if total:
         log("info", "Bileşenler güncellendi: " + ", ".join(f"{k} {v} dosya" for k, v in rep.copied.items() if v))

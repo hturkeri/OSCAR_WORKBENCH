@@ -1,0 +1,115 @@
+{
+ "converged": true,
+ "elapsed_s": 0.208370561,
+ "energy": false,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "inlet_mass_flow": 0.0001,
+  "mass_imbalance": 2.47160148251e-15,
+  "mass_imbalance_rel": 2.47160148251e-11,
+  "p_inlet_avg": 1.23643947422,
+  "p_outlet_avg": 0,
+  "pressure_drop": 1.23643947422
+ },
+ "iterations": 149,
+ "mesh": {
+  "cells": 2000,
+  "faces": 8120,
+  "max_non_orthogonality_deg": 25,
+  "max_skewness": 0.233153829078,
+  "min_volume": 5e-07,
+  "points": 4242,
+  "volume": 0.001
+ },
+ "patches": [
+  {
+   "U_avg": [
+    0.1,
+    0,
+    0
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": -0.0001,
+   "name": "inlet",
+   "p_avg": 1.23643947422,
+   "type": "velocity-inlet"
+  },
+  {
+   "U_avg": [
+    0.0997601819027,
+    -0.00607983524036,
+    0
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 0.000100000000002,
+   "name": "outlet",
+   "p_avg": 0,
+   "type": "pressure"
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0.02,
+   "faces": 200,
+   "force": [
+    0.00124147306747,
+    5.56201102187e-06,
+    0
+   ],
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 0.599090667702,
+   "type": "wall/adiabatic"
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0,
+   "faces": 4000,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "Ux": 3.30107952186e-09,
+  "Uy": 9.73155885461e-08,
+  "Uz": 0,
+  "continuity": 6.12406057004e-10,
+  "p": 2.95092862754e-08
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "laminar",
+ "warnings": [],
+ "referans_notu": "İP-3z2 (2026-12-05): çarpıklık düzeltmesine sınırlayıcı eklendi (varsayılan numerics.skew_correction limit 0.5 + bound neighbours). Zikzak 25° ağda |k|/|d| = 0.233 < 0.5 (kırpma etkisiz) ama komşu [min,max] sınırı duvar/giriş yakınındaki az sayıda yüzde etkin: dp/dx hatası 100x20 %1.281 -> %1.217, 200x40 %0.344 -> %0.336 (400x80 %0.089 -> %0.088), iterasyon 150->149 / 480->479. Referans bu yüzden yenilendi; L1z ölçütleri geçer."
+}

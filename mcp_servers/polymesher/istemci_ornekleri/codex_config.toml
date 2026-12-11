@@ -1,0 +1,7 @@
+[mcp_servers.polymesher]
+command = '{PYTHON}'
+args = ['-I', '{SCRIPT}', '--repo', '{REPO}']
+startup_timeout_sec = 30
+tool_timeout_sec = 300
+default_tools_approval_mode = "writes"
+env_vars = ["POLYMESHER", "PM_MCP_POLYMESHER", "PM_MCP_WORK_DIR", "PM_MCP_STATE_DIR", "PM_MCP_ROOTS", "PM_MCP_MAX_JOBS", "PM_MCP_MAX_LIGHT_JOBS", "PM_MCP_MAX_THREADS", "PM_MCP_PRIORITY", "MTAGWB_MESHER_DIR"]

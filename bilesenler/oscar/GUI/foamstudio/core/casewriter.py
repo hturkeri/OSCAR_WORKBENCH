@@ -443,7 +443,7 @@ class CaseWriter:
                                   "FGM solver)."))
         if cht:
             msgs.append(("error", f"{s} needs a multi-region (fluid + solid) case. Multi-region "
-                                  "set-up is not available in this version of FoamStudio; use "
+                                  "set-up is not available in this version of MiHAD CFD; use "
                                   "fgm-studio to prepare such a case and run it with Run-FGM.bat."))
         if m.models.dpm.enabled and not spray_ok:
             msgs.append(("error", f"{s} has no discrete phase: select sprayFGMFoam (transient) "

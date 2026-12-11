@@ -81,6 +81,20 @@ class ProjectController(QObject):
         self._edit_timer = QTimer(self)
         self._edit_timer.setInterval(500)
         self._edit_timer.timeout.connect(self._poll_edits)
+        # canlı izleme (ayrık hücre işleri; docs/CANLI_IZLEME_PLAN.md §6)
+        self._watchers: dict[str, Any] = {}       # uid -> izleme kipinde açılmış bileşen arayüzü (Popen)
+        self._watch_waits: dict[str, float] = {}  # uid -> gui_ready bekleme son anı (time.monotonic)
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(500)
+        self._watch_timer.timeout.connect(self._poll_watch)
+        # otomatik izleme: güncelleme sürerken bir hücre ayrık iş (Ağ/Çözüm) başlatınca bileşen arayüzü izleme
+        # kipinde kendiliğinden açılır (işi kim başlatırsa: kullanıcı, MCP istemcisi). MTAGWB_AUTO_WATCH=0 kapatır.
+        # Bir güncellemede her hücre için en çok bir kez açılır: kullanıcı pencereyi kapatırsa yeniden açılmaz.
+        self._autowatch_done: set[str] = set()
+        self._autowatch_timer = QTimer(self)
+        self._autowatch_timer.setInterval(2000)
+        self._autowatch_timer.timeout.connect(self._poll_autowatch)
+        self._stop_requested = False
         self.dirty = False
         from .dx_monitor import DxMonitorHub
         self.dx_hub = DxMonitorHub(self, self)
@@ -163,6 +177,8 @@ class ProjectController(QObject):
             self._redo.clear()
             self.undoChanged.emit()
         self.projectReplaced.emit()
+        # açılan projede MiHAD kapalıyken süren/biten ayrık hücre işleri: olay döngüsüne dönünce benimse
+        QTimer.singleShot(0, lambda prj=project: self._adopt_running_jobs(prj))
 
     # ------------------------------------------------------------------ dosya işlemleri
     def new_project(self):
@@ -521,7 +537,10 @@ class ProjectController(QObject):
 
     def edit_cell(self, uid, _after_update: bool = False) -> bool:
         """Hücrenin bileşen yazılımını açar (engine.edit). Üst hücreler güncel değilse önce onları günceller;
-        yazılım kapanınca collect_edit ile ayarları geri alır."""
+        yazılım kapanınca collect_edit ile ayarları geri alır. Hücrede ayrık iş sürüyorsa yazılım izleme kipinde
+        açılır (watch_cell; engine.edit çağrılmaz, girdilere dokunulmaz)."""
+        if self.active_cell_job(uid) is not None:
+            return self.watch_cell(uid)
         cell = self.project.cells.get(uid)
         sw = self.swirler_upstream(uid) if cell is not None else None
         if sw is not None:
@@ -732,6 +751,215 @@ class ProjectController(QObject):
             return False
         return self.update_cell(uid)
 
+    # ------------------------------------------------------------------ canlı izleme (ayrık hücre işleri)
+    def cell_job(self, uid, dp="dp0"):
+        """Hücrenin son ayrık işi (detjob.JobInfo) ya da None (Updater.cell_job; yoksa/hata: None)."""
+        fn = getattr(self.updater, "cell_job", None)
+        if not callable(fn) or self.project is None or uid not in self.project.cells:
+            return None
+        try:
+            return fn(uid, dp)
+        except Exception:  # noqa: BLE001 - iş kaydı okunamazsa iş yokmuş gibi davran
+            return None
+
+    @staticmethod
+    def _job_active(job) -> bool:
+        if job is None:
+            return False
+        fn = getattr(job, "active", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:  # noqa: BLE001
+                return False
+        return str(getattr(job, "state", "")) in ("starting", "running", "stopping")
+
+    def active_cell_job(self, uid, dp="dp0"):
+        job = self.cell_job(uid, dp)
+        return job if self._job_active(job) else None
+
+    def _detached_cells(self) -> list:
+        out = []
+        for c in list(self.project.cells.values()):
+            eng = self.engine_for(c)
+            if eng is not None and getattr(eng, "detached_update", False):
+                out.append(c)
+        return out
+
+    def cell_jobs(self, include_finished: bool = False) -> list[dict]:
+        """Projedeki ayrık hücre işleri (MCP köprüsü status.cell_jobs, kapanış sorusu):
+        [{cell, tool, state, phase, job_dir, log, elapsed_s}]. Varsayılan: yalnız etkin işler."""
+        import time as _time
+        out = []
+        for c in self._detached_cells():
+            job = self.cell_job(c.uid)
+            if job is None or (not include_finished and not self._job_active(job)):
+                continue
+            watch = dict(getattr(job, "watch", None) or {})
+            started = getattr(job, "started_ts", None) or getattr(job, "created_ts", None)
+            ended = getattr(job, "ended_ts", None)
+            try:
+                elapsed = round(float(ended or _time.time()) - float(started), 1) if started else None
+            except (TypeError, ValueError):
+                elapsed = None
+            jd = str(getattr(job, "job_dir", "") or "")
+            out.append({"cell": c.uid, "tool": getattr(job, "tool", "") or "",
+                        "state": str(getattr(job, "state", "") or ""),
+                        "phase": watch.get("phase") or getattr(job, "phase", None) or "",
+                        "job_dir": jd, "log": str(watch.get("log") or (Path(jd) / "log.txt" if jd else "")),
+                        "elapsed_s": elapsed, "stalled": bool(getattr(job, "stalled", False)),
+                        "cancel_requested": bool(getattr(job, "cancel_requested", False))})
+        return out
+
+    WATCH_READY_TIMEOUT_S = 60.0
+
+    def watch_cell(self, uid) -> bool:
+        """Hücrede süren ayrık işi bileşen arayüzünde izleme kipinde aç (engine.watch). İş yoksa normal Düzenle.
+        Vaka henüz hazır değilse (watch.gui_ready yok) en çok 60 sn beklenir."""
+        import time as _time
+        job = self.active_cell_job(uid)
+        if job is None:
+            return self.edit_cell(uid)
+        proc = self._watchers.get(uid)
+        if proc is not None and _proc_alive(proc):
+            self.statusMessage.emit(f"{uid}: izleme penceresi zaten açık")
+            self.logMessage.emit("info", f"{uid}: izleme penceresi zaten açık")
+            return True
+        cell = self.project.cells.get(uid)
+        eng = self.engine_for(cell) if cell is not None else None
+        if eng is None or not callable(getattr(eng, "watch", None)):
+            self.editError.emit(uid, f"{uid}: bu hücrenin yazılımı izleme kipini desteklemiyor")
+            return False
+        if uid in self._watch_waits:
+            self.statusMessage.emit(f"{uid}: vaka hazırlanıyor — izleme penceresi hazır olunca açılacak")
+            return True
+        if not (getattr(job, "watch", None) or {}).get("gui_ready"):
+            self._watch_waits[uid] = _time.monotonic() + self.WATCH_READY_TIMEOUT_S
+            self._watch_timer.start()
+            msg = f"{uid}: vaka hazırlanıyor — izleme penceresi hazır olunca açılacak"
+            self.statusMessage.emit(msg)
+            self.logMessage.emit("info", msg)
+            return True
+        return self._open_watcher(uid, eng, job)
+
+    def _open_watcher(self, uid, eng, job) -> bool:
+        try:
+            ctx = self.make_context(uid)
+            proc = eng.watch(ctx, job)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc) or exc.__class__.__name__
+            self.logMessage.emit("error", f"{uid}: izleme penceresi açılamadı: {msg}")
+            self.editError.emit(uid, msg)
+            return False
+        if proc is None:
+            self.editError.emit(uid, f"{uid}: bu hücrenin yazılımı izleme kipini desteklemiyor")
+            return False
+        self._watchers[uid] = proc
+        self._watch_timer.start()
+        title = getattr(eng, "title", "") or "yazılım"
+        self.statusMessage.emit(f"{uid}: {title} izleme kipinde açıldı (iş arka planda sürüyor)")
+        self.logMessage.emit("info", f"{uid}: {title} izleme kipinde açıldı — süren iş: {getattr(job, 'title', '') or ''}"
+                             .rstrip(" :—"))
+        return True
+
+    def _poll_watch(self):
+        import time as _time
+        for uid, deadline in list(self._watch_waits.items()):
+            job = self.active_cell_job(uid) if uid in self.project.cells else None
+            if job is None:
+                del self._watch_waits[uid]
+                self.logMessage.emit("info", f"{uid}: iş bitti; izleme penceresi açılmadı")
+                continue
+            if (getattr(job, "watch", None) or {}).get("gui_ready"):
+                del self._watch_waits[uid]
+                eng = self.engine_for(self.project.cells[uid])
+                if eng is not None:
+                    self._open_watcher(uid, eng, job)
+                continue
+            if _time.monotonic() > deadline:
+                del self._watch_waits[uid]
+                self.editError.emit(uid, f"{uid}: vaka {int(self.WATCH_READY_TIMEOUT_S)} sn içinde hazırlanmadı; "
+                                         "izleme penceresi açılamadı (iş sürüyor, sonra yeniden deneyin)")
+        for uid, proc in list(self._watchers.items()):
+            if not _proc_alive(proc):
+                del self._watchers[uid]          # izleme penceresinden sonuç toplanmaz (işin sahibi Updater)
+        if not self._watch_waits and not self._watchers:
+            self._watch_timer.stop()
+
+    def _poll_autowatch(self):
+        """Güncelleme sürerken: ayrık işi süren ve izlenmeyen hücreler için izleme penceresini aç (watch_cell;
+        vaka hazır değilse watch_cell kendi bekleme yolunu kullanır)."""
+        if not self.busy or self.project is None:
+            self._autowatch_timer.stop()
+            return
+        for uid, cell in list(self.project.cells.items()):
+            if uid in self._autowatch_done or uid in self._watch_waits:
+                continue
+            proc = self._watchers.get(uid)
+            if proc is not None and _proc_alive(proc):
+                self._autowatch_done.add(uid)
+                continue
+            try:
+                job = self.active_cell_job(uid)
+            except Exception:  # noqa: BLE001
+                job = None
+            if job is None:
+                continue
+            eng = self.engine_for(cell)
+            if eng is None or not callable(getattr(eng, "watch", None)):
+                self._autowatch_done.add(uid)
+                continue
+            self._autowatch_done.add(uid)
+            self.logMessage.emit("info", f"{uid}: arka planda iş başladı — izleme penceresi kendiliğinden açılıyor")
+            self.watch_cell(uid)
+
+    def open_watchers(self) -> list[str]:
+        return [u for u, p in list(self._watchers.items()) if _proc_alive(p)]
+
+    def _same_input_key(self, celljobs, cell, job) -> bool:
+        eng = self.engine_for(cell)
+        if eng is None:
+            return False
+        try:
+            return celljobs.input_key(eng, self.make_context(cell.uid)) == getattr(job, "input_key", None)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _adopt_running_jobs(self, project=None) -> bool:
+        """Açılan projede süren (ya da MiHAD kapalıyken bitmiş) ayrık hücre işlerini Updater.adopt_running ile
+        benimse: hücre PENDING, bitişte sonuç normal yoldan uygulanır. MTAGWB_DETACH=0 iken hiçbir şey yapmaz."""
+        if os.environ.get("MTAGWB_DETACH", "1").strip() == "0":
+            return False
+        if project is not None and project is not self.project:
+            return False
+        if self.busy or self.project is None:
+            return False
+        up = self.updater
+        if not callable(getattr(up, "adopt_running", None)):
+            return False
+        try:
+            from workbench.core import celljobs
+        except ImportError:
+            return False
+        try:
+            found = celljobs.scan_project(self.project, self.engines) or []
+        except Exception as exc:  # noqa: BLE001
+            self.logMessage.emit("warning", f"Ayrık hücre işleri taranamadı: {exc}")
+            return False
+        uids = []
+        for cell, job in found:
+            if self._job_active(job):
+                uids.append(cell.uid)
+            elif str(getattr(job, "state", "")) in ("done", "error") and \
+                    str(getattr(cell.state, "value", cell.state)) != "uptodate" and \
+                    self._same_input_key(celljobs, cell, job):
+                uids.append(cell.uid)          # MiHAD kapalıyken bitmiş, sonucu henüz alınmamış iş
+        uids = list(dict.fromkeys(uids))
+        if not uids:
+            return False
+        return self._run(f"Çalışan işler izleniyor ({', '.join(uids)})",
+                         lambda c: up.adopt_running(uids, cancel=c))
+
     # ------------------------------------------------------------------ Tasarım Araçları: Swirler Designer
     def swirler_upstream(self, uid) -> str | None:
         """Geometri hücresinin doğrudan girdisi bir Swirler Tasarımı hücresiyse onun uid'i."""
@@ -871,14 +1099,34 @@ class ProjectController(QObject):
             raise ValueError(f"{uid} bir Geometri hücresi değil")
         return cell, self.engine_for(cell)
 
-    def create_geometry_document(self, uid):
-        """Hücre dizininde boş geometri.pcad oluştur ve hücrenin belgesi yap (dosya seçtirmeden)."""
+    def _geometry_doc_module(self, eng):
+        """Geometri hücresinin belge işlemleri (oluştur / içe aktar / ayarlar): MitCad motoru için geometry_mitcad,
+        aksi halde persistCAD (geometry_persistcad)."""
+        if getattr(eng, "engine_id", "") == "mitcad":
+            from workbench.engines import geometry_mitcad as gm
+            return gm
         from workbench.engines import geometry_persistcad as gp
+        return gp
+
+    def geometry_doc_key(self, uid) -> str:
+        """Hücre ayarlarında geometri belgesinin anahtarı: 'pcad' (persistCAD) ya da 'mitcad' (MitCad)."""
+        cell = self.project.cells.get(uid)
+        eng = self.engine_for(cell) if cell is not None else None
+        return getattr(eng, "doc_key", "pcad") or "pcad"
+
+    def geometry_tool_title(self, uid) -> str:
+        cell = self.project.cells.get(uid)
+        eng = self.engine_for(cell) if cell is not None else None
+        return getattr(eng, "title", "") or "persistCAD"
+
+    def create_geometry_document(self, uid):
+        """Hücre dizininde boş geometri belgesi (geometri.pcad / geometri.mitcad) oluştur ve hücrenin belgesi yap."""
 
         def do():
-            cell, _eng = self._geometry_engine(uid)
-            path = gp.create_document(self.project.cell_dir(cell.cid, "dp0"))
-            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            cell, eng = self._geometry_engine(uid)
+            gm = self._geometry_doc_module(eng)
+            path = gm.create_document(self.project.cell_dir(cell.cid, "dp0"))
+            self.project.set_cell_settings(uid, gm.owned_settings(path))
             return path
         path = self._op("Geometri belgesi oluşturulamadı", do)
         if path:
@@ -894,9 +1142,14 @@ class ProjectController(QObject):
             return None
 
         def do():
-            cell, _eng = self._geometry_engine(uid)
-            path = gp.import_document(self.project.cell_dir(cell.cid, "dp0"), src)
-            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            cell, eng = self._geometry_engine(uid)
+            gm = self._geometry_doc_module(eng)
+            d = self.project.cell_dir(cell.cid, "dp0")
+            if gm is gp:
+                path = gp.import_document(d, src)
+            else:                       # MitCad: .mitcad kopyalanır, diğer CAD dosyaları mitcad-cli ile içe aktarılır
+                path = gm.import_document(d, src, self.settings, log=lambda t: self.logMessage.emit("info", t))
+            self.project.set_cell_settings(uid, gm.owned_settings(path))
             return path
         path = self._op("Geometri içe aktarılamadı", do)
         if path:
@@ -922,11 +1175,17 @@ class ProjectController(QObject):
             return None
 
         def do():
-            cell, _eng = self._geometry_engine(uid)
+            cell, eng = self._geometry_engine(uid)
             if self.swirler_upstream(uid) is not None:
                 raise ValueError("Swirler Tasarımı bağlı: geometri swirler'dan gelir, STEP içe aktarılamaz")
-            path = gp.import_step_document(self.project.cell_dir(cell.cid, "dp0"), src)
-            self.project.set_cell_settings(uid, gp.owned_settings(path))
+            gm = self._geometry_doc_module(eng)
+            d = self.project.cell_dir(cell.cid, "dp0")
+            if gm is gp:
+                path = gp.import_step_document(d, src)
+            else:
+                path = gm.import_step_document(d, src, self.settings,
+                                               log=lambda t: self.logMessage.emit("info", t))
+            self.project.set_cell_settings(uid, gm.owned_settings(path))
             return path
         path = self._op("STEP içe aktarılamadı", do)
         if path:
@@ -937,7 +1196,7 @@ class ProjectController(QObject):
     def cell_folder(self, uid) -> Path:
         """Hücrenin belgesinin (yoksa hücre dizininin) klasörü."""
         cell = self.project.cells[uid]
-        pc = (cell.settings or {}).get("pcad")
+        pc = (cell.settings or {}).get("pcad") or (cell.settings or {}).get("mitcad")
         if pc and Path(pc).parent.is_dir():
             return Path(pc).parent
         return self.project.cell_dir(cell.cid, "dp0")
@@ -1015,7 +1274,7 @@ class ProjectController(QObject):
         eng, ctx = self._engine_ctx("mesh", "mesher")
         try:
             if eng is None or not cfg or not os.path.isfile(cfg):
-                raise RuntimeError("polyMesher motoru ya da mesh.cfg yok")
+                raise RuntimeError("MiHAD Mesher motoru ya da mesh.cfg yok")
             from workbench.engines import mesher_cfg as mc
             lines = mc.split_lines(Path(cfg).read_text(encoding="utf-8", errors="replace"))
             state = mc.state_from_cfg(lines, {})
@@ -1031,11 +1290,11 @@ class ProjectController(QObject):
             env["QT_API"] = "pyqt5"
             launch_gui([eng.gui_python(ctx), str(eng.gui_script(ctx)), str(proj)], env=env, cwd=eng.mesher_dir(ctx))
         except Exception as exc:  # noqa: BLE001
-            self.logMessage.emit("info", f"polyMesher arayüzü başlatılamadı ({exc})")
+            self.logMessage.emit("info", f"MiHAD Mesher arayüzü başlatılamadı ({exc})")
             if case and os.path.isdir(case):
                 return self.open_in_foamstudio(case)
             return self.open_path(cfg or case)
-        self.statusMessage.emit(f"polyMesher açıldı (yalnız görüntüleme): {cfg}")
+        self.statusMessage.emit(f"MiHAD Mesher açıldı (yalnız görüntüleme): {cfg}")
         return True
 
     def open_in_foamstudio(self, case):
@@ -1046,9 +1305,9 @@ class ProjectController(QObject):
             cmd = foamstudio_command(self.settings, case)
             launch_gui(cmd, env=foamstudio_env(self.settings), cwd=gui_dir(self.settings))
         except Exception as exc:  # noqa: BLE001
-            self.logMessage.emit("info", f"FoamStudio başlatılamadı ({exc}); vaka klasörü açılıyor")
+            self.logMessage.emit("info", f"MiHAD CFD başlatılamadı ({exc}); vaka klasörü açılıyor")
             return self.open_path(case)
-        self.statusMessage.emit(f"FoamStudio açıldı: {case}")
+        self.statusMessage.emit(f"MiHAD CFD açıldı: {case}")
         return True
 
     # ------------------------------------------------------------------ tasarım keşfi: en iyiye erişim
@@ -1133,12 +1392,16 @@ class ProjectController(QObject):
         if self.busy:
             self.statusMessage.emit("Zaten bir güncelleme çalışıyor")
             return False
+        self._stop_requested = False
         self._cancel = threading.Event()
         th = UpdateThread(fn, self._cancel, self)
         th.done.connect(self._on_done)
         self._thread = th
         self._label = label
         self.busyChanged.emit(True)
+        self._autowatch_done = set()
+        if os.environ.get("MTAGWB_AUTO_WATCH", "1").strip() not in ("0", "false", "no", "hayir"):
+            self._autowatch_timer.start()
         self.logMessage.emit("info", f"{label} başladı")
         self.statusMessage.emit(f"{label}…")
         th.start()
@@ -1159,6 +1422,7 @@ class ProjectController(QObject):
             msg = f"{self._label} {'tamamlandı' if ok else 'hatalarla bitti'}"
         self.logMessage.emit("info" if ok else "warning", msg)
         self.statusMessage.emit(msg)
+        self._autowatch_timer.stop()
         self.busyChanged.emit(False)
         self.dirty = True
         self.updateFinished.emit(ok)
@@ -1173,10 +1437,42 @@ class ProjectController(QObject):
             if nxt in self.project.cells:
                 self.update_cell(nxt)
 
-    def stop(self):
-        if self._cancel is not None:
-            self._cancel.set()
-            self.statusMessage.emit("Durduruluyor…")
+    def stop(self, *_signal_args, force: bool = False):
+        """Durdur: ilk çağrı nazik (ayrık işte cancel.request force=false: çözücü yazıp durur); güncelleme sürerken
+        ikinci çağrı ya da force=True zorla sonlandırır (Updater.force_stop: süreç ağacı öldürülür)."""
+        if self._cancel is None:
+            return
+        second = self.busy and self._stop_requested
+        self._cancel.set()
+        if not self.busy:
+            return
+        self._stop_requested = True
+        if force or second:
+            fn = getattr(self.updater, "force_stop", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception as exc:  # noqa: BLE001
+                    self.logMessage.emit("warning", f"Zorla durdurma başarısız: {exc}")
+            self.statusMessage.emit("Zorla sonlandırılıyor…")
+            self.logMessage.emit("warning", "Güncelleme zorla sonlandırılıyor (süreç ağacı öldürülüyor)")
+        else:
+            self.statusMessage.emit("Durduruluyor… (yeniden Durdur: zorla sonlandır)")
+
+    def detach(self) -> bool:
+        """Süren güncellemeden ayrıl: ayrık hücre işleri arka planda sürer, hücre PENDING kalır (Updater.detach).
+        Proje yeniden açılınca iş kendiliğinden benimsenir."""
+        if not self.busy:
+            return False
+        fn = getattr(self.updater, "detach", None)
+        if not callable(fn):
+            return False
+        self._queued_updates.clear()           # sıradaki güncellemeler ayrılmadan sonra başlamasın
+        self._pending_edit = None
+        fn()
+        self.statusMessage.emit("Güncellemeden ayrılınıyor — iş arka planda sürüyor")
+        self.logMessage.emit("info", "Ayrık hücre işleri arka planda sürüyor; proje yeniden açılınca izlenecek")
+        return True
 
     def update_project(self):
         up = self.updater
@@ -1260,6 +1556,13 @@ def _guess_best_paths(project, uid, state=None) -> dict:
     if log:
         out["solution_log"] = log
     return {k: v for k, v in out.items() if v}
+
+
+def _proc_alive(proc) -> bool:
+    try:
+        return proc.poll() is None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _call_opt(fn, *args, **kw):

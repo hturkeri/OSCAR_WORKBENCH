@@ -16,6 +16,7 @@ from workbench.core.registry import CellType
 
 from .base import (CellEngine, EngineContext, EngineError, EngineResult, IS_WINDOWS, check_cancel, guarded, launch_gui,
                    read_json_atomic, run_process, upstream_output, write_json_atomic)
+from . import freestream as fsx
 from .foamtools import has_polymesh, patches_of, polymesh_dir
 from .oscar_common import (foamstudio_command, foamstudio_env, app_cmd, find_installation, gui_dir, load_foamstudio, native, require_installation,
                            solver_python)
@@ -142,7 +143,7 @@ def patch_areas(case, mesher_dir, names) -> dict:
 class OscarSetupEngine(CellEngine):
     engine_id = "oscar_setup"
     cell_type = CellType.SETUP
-    title = "OSCAR Kurulum"
+    title = "MiHAD CFD Kurulum"
     input_types = (CellType.MESH, CellType.EXTERNAL_DATA, CellType.SETUP)
 
     # ------------------------------------------------------------------ sözleşme
@@ -157,7 +158,7 @@ class OscarSetupEngine(CellEngine):
     def validate(self, ctx) -> list[str]:
         msgs = []
         if not (gui_dir(ctx.settings) / "foamstudio" / "core" / "model.py").is_file():
-            msgs.append(f"FoamStudio bulunamadı: {gui_dir(ctx.settings)}")
+            msgs.append(f"MiHAD CFD bulunamadı: {gui_dir(ctx.settings)}")
         return msgs
 
     def available_parameters(self, ctx) -> list[dict]:
@@ -166,7 +167,14 @@ class OscarSetupEngine(CellEngine):
         mp = (ctx.cell.outputs or {}).get("model")
         if mp and os.path.isfile(mp):
             om = read_json_atomic(mp)
-        return model_parameters(st.get("model") or {}, om)
+        out = model_parameters(st.get("model") or {}, om)
+        spec = fsx.spec_from_settings(st)
+        if spec:
+            out.append({"key": "freestream.speed", "name": "Serbest akım hızı", "value": spec["speed"], "unit": "m/s",
+                        "direction": "input"})
+            out.append({"key": "freestream.aoa_deg", "name": "Hücum açısı α", "value": spec["aoa_deg"], "unit": "deg",
+                        "direction": "input"})
+        return out
 
     # ------------------------------------------------------------------ vaka hazırlama
     def _base_model(self, ctx, fs):
@@ -211,7 +219,7 @@ class OscarSetupEngine(CellEngine):
             types = fs.fluentmsh.boundary_types_from_fluent(prepared)
             dim = info.get("dimension")
             if dim == 2:
-                raise EngineError("2B Fluent ağları bu motorda desteklenmiyor (FoamStudio arayüzünden aktarın).")
+                raise EngineError("2B Fluent ağları bu motorda desteklenmiyor (MiHAD CFD arayüzünden aktarın).")
             st = ctx.cell.settings or {}
             from_mesher = src_cell is not None and src_cell.type == CellType.MESH
             scale = float(st.get("fluent_scale", 1.0 if from_mesher else 0.001))
@@ -323,7 +331,7 @@ class OscarSetupEngine(CellEngine):
             changed = any(data.get(k) != mine.get(k) for k in ("general", "models", "materials", "methods"))
         if changed:
             ctx.cell.settings["model"] = {k: v for k, v in data.items() if k != "schema"}
-            ctx.log("FoamStudio'da kaydedilmiş vaka modeli hücreye alındı (Workbench dışındaki değişiklikler korunuyor).")
+            ctx.log("MiHAD CFD'de kaydedilmiş vaka modeli hücreye alındı (Workbench dışındaki değişiklikler korunuyor).")
 
     def prepare_case(self, ctx, write: bool = True) -> dict:
         """Vakayı <workdir>/case altında (yeniden) kurar. Döner: {"case_dir","solver","model_path","messages":[...]}."""
@@ -342,8 +350,13 @@ class OscarSetupEngine(CellEngine):
         check_cancel(ctx)
         info = fs.polymesh.read_mesh_info(case)
         self._ensure_boundaries(fs, model, info, mesh_res["hints"], mesh_res["fluent_types"], ctx.log)
+        spec = fsx.spec_from_settings(st, ctx.params)
+        if spec:
+            fsx.apply_to_model(model, spec, ctx.log)
         applied = []
         for k, v in (ctx.params or {}).items():
+            if fsx.is_own_param(k):
+                continue
             try:
                 apply_param(model, k, v)
                 applied.append(k)
@@ -358,7 +371,8 @@ class OscarSetupEngine(CellEngine):
         if need:
             from .base import tool_setting
             areas.update(patch_areas(case, tool_setting(ctx.settings, "mesher_dir"), set(need)))
-        w = fs.casewriter.CaseWriter(model, case, mesh=info, version=(inst.version if inst else "v2106"),
+        writer_cls = fsx.writer_class(fs.casewriter.CaseWriter, spec)
+        w = writer_cls(model, case, mesh=info, version=(inst.version if inst else "v2106"),
                                      windows=(inst.windows_binaries if inst else IS_WINDOWS), patch_areas=areas)
         msgs = w.check()
         errs = [t for lv, t in msgs if lv == "error"]
@@ -368,6 +382,10 @@ class OscarSetupEngine(CellEngine):
             raise EngineError("Vaka hatalı: " + " | ".join(errs))
         w.initialize_properties_from_inlet()
         w.write_all(write_fields=True)
+        fc = st.get("force_coeffs")
+        entries = [fsx.force_coeffs_entry(fc, spec, model.fluid.density)] if fc else []
+        if fsx.write_functions(case, entries):
+            ctx.log("forceCoeffs fonksiyon objesi yazıldı (system/" + fsx.FUNCS_FILE + ")")
         model.last_solver = w.solver
         model.save(case)
         write_json_atomic(ctx.workdir / ".written_stamp.json", {"stamp": _stamp(case / fs.model.PROJECT_FILE)})
@@ -407,7 +425,7 @@ class OscarSetupEngine(CellEngine):
             if st and _stamp(mf) and _stamp(mf) != st.get("stamp"):
                 model = read_json_atomic(mf)
                 if isinstance(model, dict):
-                    ctx.log("FoamStudio'da kaydedilen vaka modeli alındı (foamstudio.json).")
+                    ctx.log("MiHAD CFD'de kaydedilen vaka modeli alındı (foamstudio.json).")
                     return {"model": {k: v for k, v in model.items() if k != "schema"}, "solver": ""}
             return None
         fmt = str(data.get("format", ""))

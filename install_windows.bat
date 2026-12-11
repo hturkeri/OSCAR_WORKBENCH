@@ -1,5 +1,5 @@
 @echo off
-rem MTAG Workbench kurulum / onarim: .venv olusturur (ya da onarir) ve bagimliliklari kurar.
+rem MiHAD Workbench kurulum / onarim: .venv olusturur (ya da onarir) ve bagimliliklari kurar.
 rem Workbench ve ondan acilan FoamStudio pencereleri KAPALIYKEN calistirin.
 setlocal
 chcp 65001 >nul
@@ -9,7 +9,7 @@ set "VPY=.venv\Scripts\python.exe"
 rem ---- calisan Workbench / FoamStudio (bu ortamin pythonw.exe'si) varsa dur
 if exist ".venv\Scripts\pythonw.exe" (
   2>nul ( >>".venv\Scripts\pythonw.exe" (call ) ) || (
-    echo [HATA] MTAG Workbench ya da ondan acilan FoamStudio su an acik ^(.venv\Scripts\pythonw.exe kullanimda^).
+    echo [HATA] MiHAD Workbench ya da ondan acilan MiHAD CFD su an acik ^(.venv\Scripts\pythonw.exe kullanimda^).
     echo        Pencereleri kapatip bu dosyayi yeniden calistirin.
     pause & exit /b 1
   )

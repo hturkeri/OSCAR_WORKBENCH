@@ -219,3 +219,75 @@ requirements_report`; `_after_structure` sonunda `requirements.sync_links`; Upda
 `requirements.after_run`; DX optimizasyon ayarı `requirements_as_constraints` (varsayılan True), kısıtlarda `req_id`,
 `start` olayında ve status.json'da `requirements: {n, ids}`. Motor: `engines/requirements_engine.py` (gerçek ve sahte
 kayıtta aynı).
+
+## MCP uzaktan işlem katmanı (2026-12)
+Ayrıntı ve bağlayıcı sözleşme: `mcp_servers/workbench/docs/MIMARI_PLAN.md` (§3 `remote_ops`, §4 `remote_channel`,
+§5 köprü). Mevcut çekirdek dosyalarında değişiklik YOK; yalnız yeni modüller eklendi.
+- `core/remote_ops.py` (Qt'siz): §3.2 başvuru sözdizimi (`uid`/`cid`, `"A:mesh"`, `"A#2"`, `"$takma"`, `PARAMS`)
+  ve çekirdeğe kalıcı kimlikle (`sid`/`cid`) çağrı — bu yüzden MCP kaynaklı günlük satırlarında cid görünebilir
+  (`wb.connect('1a2b3c4d:5', ...)`; `get_cell` cid kabul ettiği için betik yeniden oynatılabilir).
+  `describe_project/describe_cell/list_templates/connection_rules/connection_options/auto_kind_order/validate`,
+  yerleşim (`LAYOUT`, `system_height`, `next_free_pos`, `auto_layout` = `SchematicScene.auto_layout` algoritması),
+  `execute(project, action, args, ctx)` + `ACTIONS`/`action_schema()`, `apply_operations` (atomik; geri sarma
+  `_load_dict(snap)` + günlük kırpma + yeni `dp0/<sistem dizini>` silme), `normalize_update_request/plan_update/
+  run_update`. Hata türü `RemoteOpError(message_tr, code, details)`; çekirdek `KeyError` → `not_found`,
+  `ValueError`/`ExpressionError` → `rule`, `OSError` → `io_error`. Meşguliyet denetimi yapmaz.
+- `core/remote_channel.py` (yalnız standart kütüphane + `fsutil`/`settings`): durum klasörü, oturum kaydı
+  (`gui/oturumlar/<pid>.json`, kalp atışı, `stale` > 15 sn), istek başına dosya kanalı
+  (`gui/kanal/<pid>/{istek,islenen,yanit,shots}`), istemci `request` (zaman aşımında `claimed` ayrımı),
+  sunucu ucu `ChannelServer` (`register/heartbeat/poll_once/close/cleanup_stale`), `pid_alive`, `same_path`.
+  Süresi dolan (`deadline_ts`) istek işleyiciye verilmez (`expired`).
+- `ui/mcp_bridge.py` (`McpBridge`, `install(win)`): canlı kipte istekleri GUI iş parçacığında yürütür;
+  değiştirici işlemler `controller._op` ile tek geri al adımıdır. `ui/mainwindow.py` `main()` içinde kanca
+  (`MainWindow.__init__`/`closeEvent` değişmez; testlerde `MainWindow()` durum klasörüne yazmaz).
+- Ortam değişkenleri: `MTAGWB_MCP_BRIDGE=0` köprüyü kapatır; `WB_MCP_STATE_DIR` durum klasörü (varsayılan
+  `<app_root>/.wb_mcp`; `.gitignore`'da). Sunucu ayarları `WB_MCP_*` (MIMARI_PLAN §6.1).
+- Olay: `apply_operations` geri sarmasında `project_loaded` olayı `path`, `undo=True` ve ek `remote=True`
+  alanıyla yayılır (GUI şemayı baştan kurar); `dry_run` hiç olay yaymaz (`_quiet`).
+
+## Ayrık işler ve canlı izleme — çekirdek (2026-12, CANLI_IZLEME_PLAN §2–3)
+- `core/detjob.py` (yalnız standart kütüphane, Qt'siz; bileşen kopyaları `scripts/sync_detjob.py` ile birebir):
+  arayüzden bağımsız işler. Disk düzeni `<çapa>/.detjob/{active.json, lock, <iş>/…}`; durumlar
+  `starting/running/stopping/done/error/cancelled/lost`; `start_chain` (adımların çıktısı doğrudan log dosyasına,
+  boru yok), `start_custom` (özel koşucu, `RunnerSession`), `get/find_active/latest/cancel/wait/reap/prune/
+  mark_collected/env_delta`, `LogFollower`, `JobFollower`. Durdurma yalnız açık eylemle: `cancel.request
+  {"force": false}` nazik (adımın `stop_file`'ı yazılır, `grace_s` sonra ağaç), `{"force": true}` hemen ağaç.
+  Windows: koşucu `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` (reddedilirse
+  onsuz; `survives_parent_exit=false`), ağaç `taskkill /T /F` + pid/ctime doğrulaması, mpiexec için doğrulanmış
+  imaj + vaka yolu ikinci tur.
+- Motor sözleşmesi ekleri (yalnız ekleme): `CellEngine.detached_update = False` (True: `PolyMesherEngine`,
+  `OscarSolutionEngine`, `OscarPrivateSolutionEngine`; sahte motorlar False), `CellEngine.watch(ctx, job) ->
+  Popen | None` (süren işi bileşen arayüzünde izleme kipinde açar, `DETJOB_WATCH=<iş klasörü>`; girdilere
+  dokunmaz, `DESIGNLOOP_SAVE_TO` verilmez), `EngineContext.publish` (son alan, varsayılan None) ve
+  `base.publish(ctx, **kv)` yardımcısı (işçide runner.json `watch`; süreç içinde no-op). `run_process` log
+  dosyasını en geç 0,2 sn'de bir boşaltır; canlı süreçler `base._LIVE`'da, `base.kill_live_processes()` zorla
+  iptal içindir. `launch_gui` Windows'ta önce `CREATE_BREAKAWAY_FROM_JOB` dener.
+- Yayınlanan `watch` alanları: polyMesher `prepare` (`--list` öncesi) → `mesh` (`gui_ready`, `log=<hücre>/
+  polyMesher.log`, `result_dir=<hücre>/foamCase`); OSCAR `prepare` (`_copy_case` sonrası, `gui_ready`,
+  `case_dir`) → `solver` (`log`, `solver`, `start_iteration=0`, `transient`) → `post` (reconstructPar);
+  OSCAR Private `solver` (`log`, `case_dir`, `gui_ready`).
+- OSCAR çözümünde nazik durdurma: iptal → `case/foamstudio.stop` + controlDict `stopAt writeNow` → hücre ayarı
+  `stop_grace_s` (vars. 120 sn) içinde bitmezse süreç ağacı. Paralelde reconstructPar yine çalışır (120 sn sınırı);
+  sonuç yine "İptal edildi" (INTERRUPTED).
+- `core/celljobs.py`: hücre işi = `detjob.start_custom(<hücre dizini>, [python, -I, run_workbench.py, --cell-job,
+  {job_dir}], kind="engine")`; `ctx.json` bağlam anlık görüntüsü (hücre/girdi hücreleri/parametreler/ayarlar,
+  `MTAGWB_ENGINE_FACTORY`/`MTAGWB_FAKE_ENGINES`, fabrika modülünün yolu). `enabled()`: `detached_update` +
+  `MTAGWB_DETACH != "0"` + dp0 + sahte olmayan motor. `input_key`: sha256(motor, ayarlar (`settings_exclude`
+  hariç), parametreler, üst hücreler: cid + çıktılar + çıktılardaki yolların damgaları). Aynı çapada etkin işle
+  aynı anahtar → yeniden başlatılmaz, bağlanılır; farklı anahtar → "farklı girdilerle başlatılmış bir iş sürüyor".
+- `core/cellworker.py` (`run_workbench.py --cell-job <dir>`, Qt içe aktarılmadan): bağlam `project=None`;
+  update ayrı iş parçacığında; `cancel.request` soft → `ctx.cancel`, force → ayrıca `kill_live_processes`;
+  `result.json` {ok, outputs, out_params, message}; exit durumu `cancelled|done|error`. Dondurulmuş exe'de
+  `--detjob-run <dir>` chain koşucusudur.
+- `Updater`: `_update_one` = `_prepare_one` + `_execute` (ayrıksa `celljobs.run`) + `_apply_result` (kuyruk kodu
+  aynen; ek: başarısız sonuç iletisi "İptal edildi" ise INTERRUPTED). Yeni: `detach_event/detach()` (dp0 hücre
+  işini bırakır → hücre PENDING kalır, `_run` iptal gibi False döner; dp0 dışında iptal gibi), `force_event/
+  force_stop()`, `on_cell_job(uid, job_dict)`, `cell_job(uid)`, `adopt_running(uids=None, cancel=None)`:
+  etkin + anahtar eşit → PENDING, izlenir, sonuç uygulanır; bitmiş (done/error) + anahtar eşit + hücre güncel değil
+  → result.json doğrudan uygulanır (idempotent: kaydetmeden çıkıldıysa bir sonraki açılışta yine uygulanır);
+  anahtar farklı → uygulanmaz. `update_*` üst düzey çağrıları olayları temizler (`reset_events`).
+- Testler: kök `conftest.py` `MTAGWB_DETACH=0` (mevcut takım süreç içi); ayrık testler açıkça "1".
+  `tests/detjob_fakes/fake_tool.py` sahte polyMesher/OpenFOAM; `celljob_registry.py` sahte + gerçek
+  polyMesher/OSCAR motorlu kayıt.
+- Bilinen açık: `Project.archive` `.detjob/` klasörlerini de .wbpz'ye koyar (zararsız; bayat iş kayıtları açılışta
+  `find`/`adopt_running` tarafından anahtar farkıyla elenir) — dışlama `project.py` sahibine bırakıldı.

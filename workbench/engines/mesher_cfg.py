@@ -255,7 +255,7 @@ def template_lines(text: str) -> list[str]:
     return out
 
 
-DEFAULT_TEMPLATE = """# polyMesher şablonu (MTAG Workbench varsayılanı; polymesher_gui NEW_GEOMETRY_PROFILE'e eşdeğer)
+DEFAULT_TEMPLATE = """# MiHAD Mesher şablonu (MiHAD Workbench varsayılanı; polymesher_gui NEW_GEOMETRY_PROFILE'e eşdeğer)
 scale 0.001
 growthRate 1.2
 curvatureAngle 18
@@ -318,7 +318,7 @@ def build_cfg(template: list[str], *, geometry: str, patches: list[tuple[str, st
                 lines = set_key(lines, "maxSize", _fmt(longest / 40))
             if get_key(lines, "minSize") is None:
                 lines = set_key(lines, "minSize", _fmt(longest / 1024))
-    out = ["# MTAG Workbench tarafından yazıldı", f"geometry {geometry}"] + lines
+    out = ["# MiHAD Workbench tarafından yazıldı", f"geometry {geometry}"] + lines
     out.append(f"defaultPatch {DEFAULT_PATCH}")
     for name, ptype, ids in patches:
         # polyMesher: `patch <ad> [type <tip>] [faces id...] [label lab...]`; label = STEP yüz adı ALT DİZE eşleşmesi,
@@ -674,7 +674,7 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
             sz["gapCells"] = f(a[0])
         elif k == "tetAlgorithm" and a:
             vol["tetAlgorithm"] = a[0]
-        elif k in ("faceTetPolish", "renumber", "planarFaces", "edgeMerge", "smallFace") and a and a[0] in _ONOFF:
+        elif k in ("faceTetPolish", "renumber", "planarFaces", "edgeMerge", "smallFace", "cadFeatures") and a and a[0] in _ONOFF:
             vol[k] = _ONOFF[a[0]]
         elif k == "featureEdges" and a:
             vol["featureEdges"] = a[0]
@@ -690,6 +690,10 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
             if d["mode"] in ("transition", "firstHeight", "aspectRatio") and d["thick"] and f(d["thick"][0]) is not None:
                 lay["mode"] = d["mode"]
                 lay[d["mode"]] = f(d["thick"][0])
+            elif d["mode"] == "lastRatio" and len(d["thick"]) >= 2 and None not in (f(d["thick"][0]), f(d["thick"][1])):
+                # GUI (pmgui/bl_settings.py): `lastRatio <firstHeight> <transition>`
+                lay["mode"] = "lastRatio"
+                lay["firstHeight"], lay["transition"] = f(d["thick"][0]), f(d["thick"][1])
             if d["patches"]:
                 lay["zones"] = [p for p in d["patches"] if not p.startswith("@")]
         elif k == "layerMethod" and a:
@@ -704,4 +708,84 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
             lay["offsetCorrection"] = _ONOFF[a[0]]
         elif k == "layerTermination" and a:
             lay["termination"] = a[0]
+    return st
+
+
+def state_from_run_cfg(lines: list[str], base: dict | None = None,
+                       patches: list[tuple[str, str, list[int]]] | None = None) -> dict:
+    """KOŞULAN cfg'den (mesh.cfg: build_cfg çıktısı) polymesher_gui proje durumu: state_from_cfg'nin skaler
+    ayarlarına ek olarak bölgeler (patch), yerel boyutlar (faceSize, bodySize, boi, boiBody), periyodikler ve
+    katmanların açık/kapalı olduğu. İzleme penceresi koşan işin TÜM ayarlarını göstersin diye
+    (mesh_polymesher.watch). `patches` [(ad, tür, [yüz no])] verilirse bölgeler oradan alınır (label ile yazılan
+    yamaların yüz numaraları cfg'de yoktur); verilmezse cfg'deki `patch ... faces ...` satırlarından.
+    cfg'de karşılığı olmayan anahtarlar `base`'den (önceki GUI durumu) kalır; BOI adları kutusu aynı olan
+    `base` girdisinden alınır."""
+    clean = [ln.split("#", 1)[0].rstrip() for ln in lines]
+    clean = [ln for ln in clean if ln.strip()]
+    st = state_from_cfg(clean, base)
+
+    def f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+
+    base_local = list((base or {}).get("local") or [])
+    zones, periodics, local = [], [], []
+    has_layers = False
+    for ln in clean:
+        t = ln.split()
+        k, a = t[0], t[1:]
+        if k == "patch" and a and patches is None:
+            z = {"name": a[0], "type": "wall", "faces": []}
+            mode = None
+            for w in a[1:]:
+                if w in ("type", "faces", "label"):
+                    mode = w
+                elif mode == "type":
+                    z["type"] = w
+                elif mode == "faces" and f(w) is not None:
+                    z["faces"].append(int(f(w)))
+            zones.append(z)
+        elif k == "periodic" and len(a) >= 3:
+            sp = {"a": a[0], "b": a[1], "kind": a[2]}
+            v = [f(x) for x in a[3:] if f(x) is not None]
+            if a[2] == "rotational" and len(v) >= 7:
+                sp.update(origin=v[0:3], axis=v[3:6], angle=v[6], shift=[0.0, 0.0, 0.0])
+            elif a[2] == "translational" and len(v) >= 3:
+                sp.update(shift=v[0:3], origin=[0.0, 0.0, 0.0], axis=[0.0, 0.0, 1.0], angle=0.0)
+            periodics.append(sp)
+        elif k == "faceSize" and len(a) >= 2 and f(a[1]) is not None:
+            local.append({"kind": "face", "zone": a[0], "size": f(a[1])})
+        elif k == "bodySize" and len(a) >= 2 and f(a[0]) is not None and f(a[1]) is not None:
+            local.append({"kind": "body", "body": int(f(a[0])), "size": f(a[1])})
+        elif k == "boi" and len(a) >= 7 and all(f(x) is not None for x in a[:7]):
+            box = [f(x) for x in a[:6]]
+            item = {"kind": "boi", "source": "box", "box": box, "size": f(a[6])}
+            for b in base_local:
+                if b.get("kind") == "boi" and b.get("name") and b.get("box") and \
+                        all(abs(float(p) - q) <= 1e-9 * max(1.0, abs(q)) for p, q in zip(b["box"], box)):
+                    item["name"] = b["name"]
+                    break
+            local.append(item)
+        elif k == "boiBody" and len(a) >= 3:
+            if a[0] == "volume" and f(a[1]) is not None and f(a[-1]) is not None:
+                local.append({"kind": "boi", "source": "volume", "body": int(f(a[1])), "size": f(a[-1])})
+            elif a[0] == "file" and f(a[-1]) is not None:
+                local.append({"kind": "boi", "source": "file", "file": " ".join(a[1:-1]).strip('"'),
+                              "size": f(a[-1])})
+        elif k == "layers":
+            has_layers = True
+    if patches is not None:
+        zones = [{"name": n, "type": t, "faces": sorted(int(i) for i in ids)} for n, t, ids in patches]
+    else:   # `label` ile yazılan yamaların yüz numarası cfg'de yok: aynı adlı önceki bölgeninkiler
+        prev = {z.get("name"): z for z in ((base or {}).get("zones") or []) if isinstance(z, dict)}
+        for z in zones:
+            if not z["faces"] and z["name"] in prev:
+                z["faces"] = list(prev[z["name"]].get("faces") or [])
+    if zones:
+        st["zones"] = zones
+    st["periodics"] = periodics
+    st["local"] = local
+    st.setdefault("layers", {})["enabled"] = has_layers
     return st

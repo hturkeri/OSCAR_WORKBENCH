@@ -18,7 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 HEADER = (
     "# -*- coding: utf-8 -*-\n"
-    "# MTAG Workbench günlüğü — {date}\n"
+    "# MiHAD Workbench günlüğü — {date}\n"
     "# Çalıştırma: python run_workbench.py -B -R journal.py [proje.wbpj]\n"
     "# Adlar: wb (proje), update_project(), update_cell(), update_design_points(), set_parameter(), save()\n"
 )
