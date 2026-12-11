@@ -147,6 +147,7 @@ class HybridMesher final : public kern::Mesher
         std::map<int, PerPair> perSlave;                // slave face -> master face (setPeriodic)
         std::map<int, std::pair<int, bool>> perCurve;   // slave curve -> (master curve, reversed): MiMesh copies
         std::map<int, int> perCurveFace;                // slave curve -> its slave face (for the transform)
+        std::set<int> perCurveProj;                     // slave curves whose parameter is not a linear map: projected
         std::set<std::pair<int, int>> ours; // entities meshed by MiMesh (hidden from the back end's 3D pass)
         std::map<int, std::vector<std::pair<int, int>>> embeddedIn; // volume -> entities embedded in it
     };
@@ -302,7 +303,7 @@ class HybridMesher final : public kern::Mesher
     void matchPeriodic()
     {
         auto& S = M();
-        S.periodicFaces.clear(), S.periodicCurves.clear(), S.perCurve.clear(), S.perCurveFace.clear();
+        S.periodicFaces.clear(), S.periodicCurves.clear(), S.perCurve.clear(), S.perCurveFace.clear(), S.perCurveProj.clear();
         if (S.perSlave.empty()) return;
         const double tol = modelTol();
         std::set<int> masters;
@@ -321,15 +322,51 @@ class HybridMesher final : public kern::Mesher
                 for (int c : bound(f)) S.periodicCurves.insert(c);
             }
         };
-        std::set<int> usedMasterCurve;
+        // slave curve cs matched to master curve cm of the pair (T, 9 points along the linear parameter map)
+        auto images = [&](const std::vector<double>& T, int cm, int cs, bool rev) {
+            ParMap pm;
+            if (!parMap(cm, cs, rev, pm)) return false;
+            for (int k = 0; k <= 8; ++k)
+            {
+                const double t = pm.lm + (pm.hm - pm.lm) * k / 8;
+                if (dist(xform(T, curvePoint(cm, t)), curvePoint(cs, pm(t))) > 100 * tol) return false;
+            }
+            return true;
+        };
+        // the same curve with another parametrization (a B-spline trimmed differently on the two sides of the CAD
+        // model): the ends map onto each other and 7 inner points project onto the slave curve in order
+        auto imagesProj = [&](const std::vector<double>& T, int cm, int cs, bool rev) {
+            ParMap pm;
+            if (!parMap(cm, cs, rev, pm)) return false;
+            const P3 m0 = xform(T, curvePoint(cm, pm.lm)), m1 = xform(T, curvePoint(cm, pm.hm));
+            const P3 s0 = curvePoint(cs, pm.ls), s1 = curvePoint(cs, pm.hs);
+            if (dist(m0, rev ? s1 : s0) > 100 * tol || dist(m1, rev ? s0 : s1) > 100 * tol) return false;
+            std::vector<double> xyz, cl, par;
+            for (int k = 1; k <= 7; ++k)
+            {
+                const P3 y = xform(T, curvePoint(cm, pm.lm + (pm.hm - pm.lm) * k / 8));
+                xyz.insert(xyz.end(), y.begin(), y.end());
+            }
+            g_.getClosestPoint(1, cs, xyz, cl, par);
+            if (cl.size() != xyz.size() || par.size() != 7) return false;
+            double prev = rev ? pm.hs : pm.ls;
+            for (int k = 0; k < 7; ++k)
+            {
+                if (dist({xyz[3 * k], xyz[3 * k + 1], xyz[3 * k + 2]}, {cl[3 * k], cl[3 * k + 1], cl[3 * k + 2]}) > 100 * tol) return false;
+                if (rev ? par[k] >= prev : par[k] <= prev) return false;
+                prev = par[k];
+            }
+            return true;
+        };
         for (auto& [sl, p] : S.perSlave)
         {
             const std::vector<int> bs = bound(sl), bm = bound(p.master);
             bool ok = !masters.count(sl) && !S.perSlave.count(p.master) && !S.embeddedFaces.count(sl) && !S.embeddedFaces.count(p.master) && !debugBack(2, sl) &&
                       !debugBack(2, p.master);
-            for (int c : bs)
-                ok = ok && std::find(bm.begin(), bm.end(), c) == bm.end() && !S.perCurve.count(c);
+            std::string why = ok ? "" : "zincirleme / gomulu / MIMESH_ARKA_YUZ";
             std::map<int, std::pair<int, bool>> found;
+            std::set<int> foundProj;
+            std::set<int> usedMasterCurve; // two slave curves of one face never copy the same master curve
             for (int cs : bs)
             {
                 if (!ok) break;
@@ -337,29 +374,53 @@ class HybridMesher final : public kern::Mesher
                 g_.getType(1, cs, ts);
                 kern::vectorpair vb;
                 g_.getBoundary({{1, cs}}, vb, false, false, false);
-                if (ts == "Unknown" || ts == "Degenerated" || vb.size() != 2 || vb[0].second == vb[1].second) { ok = false; break; }
+                // closed curves (a circle around a hole in the periodic face: one CAD point) are copied like open ones;
+                // the 9-point check maps the master's point onto the slave's
+                if (ts == "Unknown" || ts == "Degenerated" || vb.empty() || vb.size() > 2)
+                {
+                    ok = false, why = "egri " + std::to_string(cs) + " turu " + ts;
+                    break;
+                }
+                // a curve of both faces (the rotation axis of a sector through the axis) must be fixed by T: it is
+                // meshed once and its nodes are their own periodic images
+                if (std::find(bm.begin(), bm.end(), cs) != bm.end())
+                {
+                    ok = images(p.T, cs, cs, false);
+                    if (!ok) why = "iki yuzun ortak egrisi " + std::to_string(cs) + " donusumle kendi uzerine gitmiyor";
+                    continue;
+                }
                 bool hit = false;
                 for (int cm : bm)
                 {
                     if (usedMasterCurve.count(cm)) continue;
-                    for (bool rev : {false, true})
-                    {
-                        ParMap pm;
-                        if (!parMap(cm, cs, rev, pm)) continue;
-                        bool same = true;
-                        for (int k = 0; k <= 8 && same; ++k)
-                        {
-                            const double t = pm.lm + (pm.hm - pm.lm) * k / 8;
-                            same = dist(xform(p.T, curvePoint(cm, t)), curvePoint(cs, pm(t))) <= 100 * tol;
-                        }
-                        if (same) { found[cs] = {cm, rev}, hit = true; break; }
-                    }
+                    for (int proj = 0; proj < 2 && !hit; ++proj)
+                        for (bool rev : {false, true})
+                            if (proj ? imagesProj(p.T, cm, cs, rev) : images(p.T, cm, cs, rev))
+                            {
+                                hit = true;
+                                usedMasterCurve.insert(cm);
+                                // a curve already copied for another face (patches of several faces: the curve between
+                                // two faces; doubly periodic channels: the corner curve) keeps its first master
+                                if (!S.perCurve.count(cs))
+                                {
+                                    found[cs] = {cm, rev};
+                                    if (proj) foundProj.insert(cs);
+                                }
+                                break;
+                            }
                     if (hit) break;
                 }
                 ok = hit;
+                if (!ok) why = "egri " + std::to_string(cs) + " ana yuzde karsiligi yok";
             }
-            if (!ok) { giveUp(sl, p.master); continue; }
-            for (auto& [cs, mr] : found) S.perCurve[cs] = mr, S.perCurveFace[cs] = sl, usedMasterCurve.insert(mr.first);
+            if (!ok)
+            {
+                std::printf("[MIMESH] periyodik yuz %d (ana %d) kopyalanamadi: %s\n", sl, p.master, why.c_str());
+                giveUp(sl, p.master);
+                continue;
+            }
+            for (auto& [cs, mr] : found) S.perCurve[cs] = mr, S.perCurveFace[cs] = sl;
+            S.perCurveProj.insert(foundProj.begin(), foundProj.end());
         }
         // a curve left to the back end on one side of a pair takes the whole pair along
         for (bool again = true; again;)
@@ -374,6 +435,7 @@ class HybridMesher final : public kern::Mesher
                 if (!bad) continue;
                 for (auto it = S.perCurve.begin(); it != S.perCurve.end();)
                     it = S.perCurveFace[it->first] == sl ? S.perCurve.erase(it) : std::next(it);
+                std::printf("[MIMESH] periyodik yuz %d (ana %d) kopyalanamadi: egrisi kopyalanamayan bir ciftle ortak\n", sl, p.master);
                 giveUp(sl, p.master), again = true;
             }
         }
@@ -384,10 +446,15 @@ class HybridMesher final : public kern::Mesher
     {
         auto& S = M();
         int n = 0;
-        for (auto& [cs, mr] : S.perCurve)
+        // a master curve may itself be a copy (doubly periodic channel: the corner curve): passes until nothing changes
+        for (int done = -1; done != 0;)
         {
+          done = 0;
+          for (auto& [cs, mr] : S.perCurve)
+          {
             if (hasElements(1, cs)) continue;
             const int cm = mr.first;
+            if (S.perCurve.count(cm) && !hasElements(1, cm)) continue; // its master is copied first
             const bool rev = mr.second;
             CurveMesh C;
             CurveNodes N;
@@ -410,6 +477,12 @@ class HybridMesher final : public kern::Mesher
                 xyz.insert(xyz.end(), x.begin(), x.end());
                 par.push_back(pm(C.t[i]));
             }
+            if (S.perCurveProj.count(cs) && !xyz.empty())
+            {
+                std::vector<double> cl, pp;
+                g_.getClosestPoint(1, cs, xyz, cl, pp);
+                if (pp.size() == par.size()) par = pp;
+            }
             if (!ids.empty()) m_.addNodes(1, cs, ids, xyz, par);
             std::vector<std::size_t> conn;
             std::size_t prev = a;
@@ -418,7 +491,8 @@ class HybridMesher final : public kern::Mesher
             m_.addElementsByType(cs, 1, {}, conn);
             M().ours.insert({1, cs});
             back_.setPeriodic(1, {cs}, {cm}, T); // after meshing: the back end records the node correspondence
-            ++n;
+            ++n, ++done;
+          }
         }
         return n;
     }

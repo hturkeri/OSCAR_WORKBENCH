@@ -117,6 +117,7 @@ jobs:
             /bilesenler/polymesher/polyMesher.cpp
             /bilesenler/polymesher/mimesh/
             /bilesenler/polymesher/tests/mimesh_kapi.sh
+            /bilesenler/polymesher/tests/data/periyodik/
             /bilesenler/polymesher/run/accept/*.cfg
             /bilesenler/polymesher/ornek/sektor.cfg
             /bilesenler/polymesher/run/accept/*.step

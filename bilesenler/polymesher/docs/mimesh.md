@@ -111,7 +111,16 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
   kopyasıdır. Eş yüzün her eğrisi ana yüzün bir eğrisinin görüntüsü olmalı (uç ve 7 ara noktada denetlenir, parametre
   doğrusal eşlenir, yön ters olabilir); eğriler de kopyalanır. Ağ yazıldıktan sonra Gmsh'e `setPeriodic` yeniden
   verilir ("ağdan sonra çağrılırsa düğüm eşlerini üretir", Gmsh API belgesi), böylece `getPeriodicNodes` dolu kalır.
-  Eşleşmeyen eşler (ortak eğri, zincir, kapalı / dejenere eğri) Gmsh'e kalır. `fragment` gerekmedi. Arka uca giden `MeshOnlyEmpty` / `MeshOnlyVisible` seçenekleri hata olsa da geri yüklenir.
+  Eşleşmeyen eşler (zincir, dejenere eğri, karşılığı olmayan eğri) Gmsh'e kalır; Gmsh'siz çekirdekte hata verir ve
+  günlüğe `[MIMESH] periyodik yuz <eş> (ana <ana>) kopyalanamadi: <neden>` yazılır. 2026-12-11'den beri MiMesh şunları
+  da kopyalar (önceden Gmsh'siz çekirdekte "1B ag uretilemedi (... periyodik egri ...)" hatasıyla duruyordu):
+  - iki yüzün ortak eğrisi dönüşümle kendi üzerine gidiyorsa (eksenden geçen dilim: eksen eğrisi) bir kez ağlanır;
+  - kapalı eğriler (periyodik yüzde delik);
+  - birden çok yüzlü periyodik yamalarda iki eş yüzün ortak eğrisi ve çift periyodik kanalda köşe eğrisi (kopyanın
+    kopyası: eğriler ana eğrileri ağlandıkça sırayla kopyalanır; bir ana eğri farklı çiftlerde kullanılabilir);
+  - doğrusal parametre eşlemesi tutmayan aynı eğri (farklı kırpılmış B-spline): uçlar eşlenir, 7 ara nokta eş eğriye
+    sırayla izdüşer; kopya düğümlerinin parametresi izdüşümle bulunur.
+  Kapı vakaları `tests/data/periyodik/` (`pasta`, `delikli_kanal`, `cift_periyodik`, `parcali_sektor`; üretici `uret.py`). `fragment` gerekmedi. Arka uca giden `MeshOnlyEmpty` / `MeshOnlyVisible` seçenekleri hata olsa da geri yüklenir.
 
 Gmsh'e bırakılanlar: eşleşmeyen periyodik yüz eşleri, dejenere kenarlı (kutup) yüzler, yüze gömülü nokta / eğri taşıyan
 yüzler ve MiMesh'in başaramadığı yüzler.
