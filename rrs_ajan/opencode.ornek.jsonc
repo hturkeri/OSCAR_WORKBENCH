@@ -1,0 +1,25 @@
+// Kapalı ağda OpenCode + yerel Qwen örneği. Depo köküne `opencode.jsonc` olarak kopyalayın ve
+// baseURL / model adlarını kendi sunucunuza göre değiştirin. Şema: https://opencode.ai/docs/providers
+// (2026-12-10 sürümü: "providers" / "package" / "settings"). OpenCode skill'leri depo kökündeki
+// .claude/skills/ klasöründen, kuralları AGENTS.md'den okur.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "yerel/qwen",
+  "providers": {
+    "yerel": {
+      "name": "Yerel Qwen (OpenAI uyumlu sunucu: vLLM / llama.cpp / LM Studio / Ollama)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8000/v1"
+      },
+      "models": {
+        "qwen": {
+          "modelID": "SUNUCUDAKI_MODEL_ADI",
+          "name": "Qwen (yerel)",
+          "capabilities": { "tools": true },
+          "limit": { "context": 65536 }
+        }
+      }
+    }
+  }
+}

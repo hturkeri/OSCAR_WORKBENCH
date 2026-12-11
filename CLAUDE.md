@@ -1,3 +1,5 @@
+@AGENTS.md
+
 # Workbench projesinde Codex'e görev gönderme
 
 Kullanıcı Codex'e iş vermeni istediğinde proje kökünden Bash aracıyla aşağıdaki komutu çalıştır. Görevi, ilgili dosyaları ve beklenen sonucu standart girdiye yaz. Tırnaklı heredoc Türkçe metni ve kod örneklerini kabuk yorumlamasından korur.
