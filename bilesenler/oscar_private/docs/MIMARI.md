@@ -1,0 +1,47 @@
+# OSCAR Private mimari geçişi (Faz 0, madde 8)
+
+Hedef: fiziğin tek `Solver` sınıfında toplandığı yapıdan, kullanıcının okuyup elle model ekleyebileceği modüler, nesne
+yönelimli bir `src/` ağacına geçmek. Yöntem "strangler": her PR küçük bir parçayı yeni sınıflara taşır, eski kod geçiş
+takma adlarıyla çalışmaya devam eder. Her PR'da kapılar: 13 regresyon koşusu bit düzeyinde aynı (CI bit kapısı +
+`tests/bit_vakalar/` ek vakaları), 1M hücreli kavitede hız kaybı ≤ %5, lisans denetimi geçer.
+
+## Hedef ağaç
+
+```
+src/
+  core/              temel tipler, forRange döngü katmanı, ModelRegistry (adla model fabrikası)
+  mesh/              MeshTopology (adresleme), MeshGeometry (geometri), CellFaceAddressing (hücre->yüz CSR)
+  linearAlgebra/     LDU matris, Krylov çözücüler, AMG
+  discretisation/
+    fields/          CellField<Type>
+    boundaryConditions/  BoundaryCondition<Type> + alan başına alt dizinler (temperature/, ...)
+  turbulence/        türbülans modelleri (k-ω SST, ...)
+  apps/              çözücü uygulamaları
+cases/               örnek vakalar
+```
+
+## Adım 1 (bu PR) — yapılanlar
+
+| Parça | Dosya | Durum |
+|---|---|---|
+| Döngü katmanı `forRange` (seri; ileride iş parçacığı / stdpar / GPU) | `core/forRange.hpp` | parctx.hpp'den taşındı |
+| Adla model fabrikası + `OSCAR_REGISTER_MODEL` | `core/ModelRegistry.hpp` | yeni |
+| Ağ topolojisi / geometri ayrımı | `mesh/MeshTopology.hpp`, `mesh/MeshGeometry.hpp` | `Mesh` ikisinden türer; eski erişimler aynı |
+| Hücre->yüz CSR (atomiksiz montaj) | `mesh/CellFaceAddressing.hpp` | Solver'dan taşındı |
+| Alan sınıfı | `discretisation/fields/CellField.hpp` | sıcaklık (`Solver::TField`); `T`, `Tb` geçiş takma adları |
+| Sınır koşulu taban sınıfı | `discretisation/boundaryConditions/BoundaryCondition.hpp` | yeni |
+| 6 sıcaklık sınır koşulu | `discretisation/boundaryConditions/temperature/*.cpp` | enum `switch`'lerinin yerini aldı |
+| Enerji denklemi montajı | `solver_energy.cpp` | seri yol da "yüz-hesapla, hücre-topla"; tüm döngüler forRange |
+
+Seri yolda hücre listesi (CSR) eski "yüz döngüsünde saçma" yolunun ekleme sırasıyla aynı olduğundan sonuç bit
+düzeyinde değişmez; paralel yol zaten bu montajı kullanıyordu.
+
+## Bilinçli olarak sonraya kalanlar
+
+* **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,
+  hız ölçümüyle ayrı PR'da yapılacak. Skaler alanlar ve adresleme dizileri zaten düz dizidir.
+* **Dosya taşımaları** (`mesh.cpp` → `mesh/`, `linsolve/amg` → `linearAlgebra/`, `turbulence.cpp` → `turbulence/`):
+  derleme betikleri artık `src/` ağacını özyinelemeli tarar ve `-I src` verir; taşımalar ayrı, davranışsız PR'larda.
+* Sıradaki adımlar: hız/basınç sınır koşulları (FlowBc enum'u), U ve p için CellField, k/ω'nın aynı
+  `TransportBcContext` ile sınır koşulu nesnelerine geçmesi, ardından türbülans modelinin `turbulence/` altında kendi
+  sınıfı olması.

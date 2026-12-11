@@ -9,16 +9,10 @@
 
 #include "core.hpp"
 #include "json.hpp"
+#include "mesh/MeshGeometry.hpp"
+#include "mesh/MeshTopology.hpp"
 
 namespace oscar {
-
-struct Patch {
-    std::string name;
-    std::string type;   // patch | wall | empty | symmetry | symmetryPlane | ...
-    label start = 0;
-    label size = 0;
-    bool isEmpty() const { return type == "empty"; }
-};
 
 struct MeshQuality {
     scalar maxNonOrthDeg = 0, avgNonOrthDeg = 0, maxSkewness = 0;
@@ -27,54 +21,10 @@ struct MeshQuality {
     Vec3 bbMin, bbMax;
 };
 
-class Mesh {
+// Mesh = topoloji + geometri. Ayrım (Faz 0 madde 8, 1. adım): yalnız adresleme gereken kod MeshTopology'yi, yalnız
+// geometri gereken kod MeshGeometry'yi kullanabilir; eski kod Mesh üzerinden ikisine de aynı adlarla erişir.
+class Mesh : public MeshTopology, public MeshGeometry {
 public:
-    // topoloji
-    std::vector<Vec3> points;
-    std::vector<label> faceOffsets;   // nFaces+1
-    std::vector<label> faceConn;
-    std::vector<label> owner;         // nFaces
-    std::vector<label> neighbour;     // nInternalFaces
-    std::vector<Patch> patches;
-    label nCells = 0;
-
-    // geometri
-    std::vector<Vec3> Sf;        // yüz alan vektörü (sahipten dışarı)
-    std::vector<scalar> magSf;
-    std::vector<Vec3> Cf;        // yüz merkezi
-    std::vector<Vec3> C;         // hücre merkezi
-    std::vector<scalar> V;       // hücre hacmi
-    std::vector<scalar> w;       // iç yüz enterpolasyon ağırlığı (sahip için)
-    std::vector<scalar> deltaCoeff;  // 1/(n·d) (iç ve sınır)
-    std::vector<Vec3> corrVec;       // aşırı gevşetilmiş non-ortogonal düzeltme vektörü n - d/(n·d) (iç yüzler)
-    // iç yüz çarpıklık vektörü k = Cf - x_i,  x_i = C_O + (1-w) d: doğrusal enterpolasyonun değerlendirildiği P-N
-    // doğrusu üzerindeki nokta (yüz düzlemi üzerinde). Yüz merkezindeki değer = enterpole değer + k·(∇φ)_f.
-    // Sayısal gürültü düzeyindeki (|k| <= 1e-8 |d|) vektörler tam sıfırlanır (dik/düzgün ağlarda sonuç bitbit aynı).
-    std::vector<Vec3> skewVec;
-    std::vector<scalar> wallDist;    // sınır yüzü: n·d (hücre merkezinden normal uzaklık)
-    // hücre -> yüzler, KANONİK HÜCRE YÜZ SIRASIYLA (bkz. computeGeometry): önce hücrenin global-sahip rolündeki yüzleri
-    // global yüz numarası artan, sonra global-komşu rolündeki yüzleri global yüz numarası artan.
-    std::vector<std::vector<label>> cellFaces;
-
-    // İP-8g1: alt ağ (işlemci parçası) bilgisi. İkisi de BOŞ ise seri/global ağdır (yerel yüz f = global yüz f, yön aynı).
-    // Doluysa (nFaces boyutlu): faceGlobalId[f] = global yüz numarası; faceGlobalFlip[f] = +1 yerel yüz global yüzle aynı
-    // yönde, -1 ters (yerel nokta sırası [p0, p(n-1) ... p1], yani global sıranın ilk noktası korunmuş tersi).
-    // computeGeometry bu bilgiyle yüz geometrisini global nokta sırasıyla hesaplar ve hücre birikimlerini kanonik sırada
-    // yapar -> alt ağda C/V/Cf global ağla bit aynı, ters yüzde Sf tam olarak -Sf_global.
-    std::vector<label> faceGlobalId;
-    std::vector<signed char> faceGlobalFlip;
-    bool hasGlobalFaceInfo() const { return !faceGlobalId.empty(); }
-    label globalFace(label f) const { return faceGlobalId.empty() ? f : faceGlobalId[static_cast<size_t>(f)]; }
-    signed char globalFlip(label f) const { return faceGlobalFlip.empty() ? 1 : faceGlobalFlip[static_cast<size_t>(f)]; }
-
-    label nFaces() const { return label(owner.size()); }
-    label nInternalFaces() const { return label(neighbour.size()); }
-    label faceSize(label f) const { return faceOffsets[f + 1] - faceOffsets[f]; }
-    const label* facePoints(label f) const { return faceConn.data() + faceOffsets[f]; }
-    label patchOfFace(label f) const;   // sınır yüzü -> yama indisi
-    int patchIndex(const std::string& name) const;
-    bool hasEmpty() const;
-
     void scale(scalar s);
     // Geometri. Tanım (seri ve alt ağ için ortak, bit düzeyinde belirlenimli):
     //  * Yüz: global nokta sırası q0..q(n-1) ile (ters yüzde yerel [p0, p(n-1) ... p1] dizisi geri çevrilerek) üçgen ya da

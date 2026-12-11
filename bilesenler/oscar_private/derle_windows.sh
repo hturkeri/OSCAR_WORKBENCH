@@ -10,7 +10,9 @@ CXX="${CXX:-x86_64-w64-mingw32-g++}"
 OUT="${1:-$DIR/bin/oscar_private.exe}"
 mkdir -p "$(dirname "$OUT")"
 LOG="$(mktemp)"
-"$CXX" -std=c++17 -static -s -O2 -ffp-contract=off -pthread -Wall -Wextra -o "$OUT" "$DIR"/src/*.cpp -lws2_32 >"$LOG" 2>&1 || { cat "$LOG"; echo "DERLEME BAŞARISIZ"; exit 1; }
+# kaynaklar: src/ ağacının tamamı (alt dizinler dahil; sıra sabit)
+mapfile -t SRCS < <(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort)
+"$CXX" -std=c++17 -static -s -O2 -ffp-contract=off -pthread -Wall -Wextra -I"$DIR/src" -o "$OUT" "${SRCS[@]}" -lws2_32 >"$LOG" 2>&1 || { cat "$LOG"; echo "DERLEME BAŞARISIZ"; exit 1; }
 if grep -q "warning:" "$LOG"; then cat "$LOG"; echo "DERLEME UYARI İÇERİYOR (0 uyarı şart)"; exit 1; fi
 rm -f "$LOG"
 echo "Tamam: $OUT"

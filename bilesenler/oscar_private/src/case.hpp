@@ -33,6 +33,12 @@ struct BoundarySpec {
     scalar turbIntensity = -1, turbLength = -1;
     // İP-F2: türbülans viskozite oranı ν_t/ν (ω = k/(ν·oran)) ve doğrudan değerler; <0: verilmedi
     scalar viscosityRatio = -1, kValue = -1, omegaValue = -1;
+    // Sıcaklık sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.temperature_bc). Boş: tip ve 'thermal'den seçilir
+    // (bkz. discretisation/boundaryConditions/temperature/temperatureBcSelect.cpp). Kullanıcının eklediği modeller
+    // de bu adla seçilir (docs/MODEL_EKLEME.md).
+    std::string temperatureBc;
+    // Kullanıcı modelinin kendi parametreleri (boundaries.<ad>.temperature_bc_params; serbest JSON nesnesi, denetlenmez)
+    Json temperatureBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır

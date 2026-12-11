@@ -31,7 +31,7 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 FAIL=0; SATIR=()
 sonuc() { SATIR+=("$1|$2|$3"); [ "$2" = "GEÇTİ" ] || FAIL=$((FAIL+1)); }
-SRCS=$(ls "$DIR"/src/*.cpp | grep -v '/main\.cpp$')
+SRCS=$(find "$DIR/src" -name '*.cpp' ! -name main.cpp | LC_ALL=C sort)
 T="$OUT/decomp_regions_test"
 # shellcheck disable=SC2086
 $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/decomp_regions_test_main.cpp" $SRCS -o "$T" >"$OUT/derle.log" 2>&1 \

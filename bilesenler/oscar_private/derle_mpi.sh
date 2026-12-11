@@ -26,7 +26,9 @@ LOG="$OUT_DIR/derle_mpi.log"
 echo "Derleniyor (MPI): $MPICXX -> $OUT_ABS"
 "$MPICXX" --version 2>/dev/null | head -1
 # shellcheck disable=SC2086
-"$MPICXX" -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -pthread -DOSCAR_WITH_MPI $EXTRA_FLAGS -o "$OUT_ABS" "$DIR"/src/*.cpp >"$LOG" 2>&1
+# kaynaklar: src/ ağacının tamamı (alt dizinler dahil; sıra sabit)
+mapfile -t SRCS < <(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort)
+"$MPICXX" -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -pthread -DOSCAR_WITH_MPI $EXTRA_FLAGS -I"$DIR/src" -o "$OUT_ABS" "${SRCS[@]}" >"$LOG" 2>&1
 rc=$?
 NW=$(grep -c "warning:" "$LOG")
 NE=$(grep -c "error:" "$LOG")

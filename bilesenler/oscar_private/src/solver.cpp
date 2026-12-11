@@ -1,5 +1,6 @@
 #include "solver.hpp"
 
+#include "discretisation/boundaryConditions/temperature/temperatureBcSelect.hpp"
 #include "parctx.hpp"
 
 #include <algorithm>
@@ -108,6 +109,8 @@ void Solver::setupCommon() {
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
         if (cs_.boundaries[ip].flow == FlowBc::Pressure && m_.patches[ip].size > 0) hasPressureBc_ = true;
     if (par_) hasPressureBc_ = par_->gMax(hasPressureBc_ ? 1.0 : 0.0) > 0.5;   // yama bazı rank'larda boş olabilir
+    // sıcaklık sınır koşulları: yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
+    TField.setBoundaryConditions(makeTemperatureBcs(m_, cs_.boundaries, nOrigPatches_));
 
     // 2B: empty yüzlerin normal yönü çözülmez
     Vec3 en;
@@ -248,10 +251,8 @@ void Solver::computeInletFluxes() {
 
 void Solver::updateBoundaryValues() {
     const label nI = m_.nInternalFaces();
-    const scalar kf = cs_.fluid.k;
     for (label f = nI; f < nPhys_; ++f) {
         size_t bf = size_t(f - nI);
-        const scalar kw = kWall_[bf];   // duvar efektif iletkenliği (laminer: kf; türbülanslı: Jayatilleke)
         const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[bf])];
         const label c = m_.owner[f];
         const Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
@@ -261,28 +262,18 @@ void Solver::updateBoundaryValues() {
             case FlowBc::Empty: Ub[bf] = U[c]; pb[bf] = p[c]; break;
             default: pb[bf] = p[c]; break;
         }
-        // sıcaklık
-        scalar d = m_.wallDist[f];
-        switch (b.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: Tb[bf] = b.temperature; qWall[bf] = kf * (Tb[bf] - T[c]) / d; break;
-            case FlowBc::Pressure: Tb[bf] = phi[f] < 0 ? b.temperature : T[c]; qWall[bf] = 0; break;
-            case FlowBc::Wall:
-                switch (b.thermal) {
-                    case ThermalBc::Adiabatic: Tb[bf] = T[c]; qWall[bf] = 0; break;
-                    case ThermalBc::FixedTemperature: Tb[bf] = b.temperature; qWall[bf] = kw * (Tb[bf] - T[c]) / d; break;
-                    case ThermalBc::HeatFlux: qWall[bf] = b.heatFlux; Tb[bf] = T[c] + b.heatFlux * d / kw; break;
-                    case ThermalBc::Convection: {
-                        scalar ue = 1.0 / (1.0 / std::max(b.htc, VSMALL) + d / kw);
-                        qWall[bf] = ue * (b.tInf - T[c]);
-                        Tb[bf] = T[c] + qWall[bf] * d / kw;
-                        break;
-                    }
-                }
-                break;
-            default: Tb[bf] = T[c]; qWall[bf] = 0; break;
-        }
     }
+    // sıcaklık: her yamanın sınır koşulu kendi yüzlerinin Tb ve qWall değerini yazar
+    TField.updateBoundaryValues(temperatureBcContext(), qWall);
+}
+
+TransportBcContext<scalar> Solver::temperatureBcContext() const {
+    TransportBcContext<scalar> ctx{m_, T, phi, cs_.fluid.k, kWall_};
+    ctx.cp = cs_.fluid.cp;
+    ctx.gammaLaminar = cs_.fluid.k / cs_.fluid.cp;
+    ctx.turbViscosity = turbulent() ? &mutb : nullptr;
+    ctx.prtInv = turbulent() ? 1.0 / cs_.turb.prt : 0.0;
+    return ctx;
 }
 
 // ------------------------------------------------------------------------------------------- ana döngü

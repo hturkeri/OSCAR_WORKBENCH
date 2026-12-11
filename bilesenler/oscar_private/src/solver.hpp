@@ -13,8 +13,10 @@
 
 #include "amg.hpp"
 #include "case.hpp"
+#include "discretisation/fields/CellField.hpp"
 #include "linsolve.hpp"
 #include "mesh.hpp"
+#include "mesh/CellFaceAddressing.hpp"
 
 namespace oscar {
 
@@ -76,9 +78,14 @@ public:
     // alanlar (çıktı yazıcıları için)
     const Mesh& mesh() const { return m_; }
     std::vector<Vec3> U;
-    std::vector<scalar> p, T;
+    std::vector<scalar> p;
+    // Faz 0 madde 8 (strangler): sıcaklık ilk CellField'dir (hücre + sınır değerleri + adla seçilen sınır koşulları).
+    // T ve Tb, eski kodun değişmeden çalışması için TField'in dizilerine geçiş takma adlarıdır.
+    CellField<scalar> TField{"T"};
+    std::vector<scalar>& T = TField.internal();
     std::vector<Vec3> Ub;          // sınır yüz değerleri (f - nInternal)
-    std::vector<scalar> pb, Tb, qWall;   // qWall: sınır yüzünden akışkana ısı akısı [W/m²]
+    std::vector<scalar> pb, qWall;   // qWall: sınır yüzünden akışkana ısı akısı [W/m²]
+    std::vector<scalar>& Tb = TField.boundary();
     std::vector<scalar> phi;       // kütle akısı [kg/s] (tüm yüzler)
     std::vector<scalar> divPhiCell() const;
     // türbülans (k-ω SST): hücre ve sınır yüz değerleri; mut = ρ ν_t
@@ -107,6 +114,7 @@ private:
     void pressureCorrector();
     std::vector<Vec3> skewCorrection() const;   // İP-3z2: sınırlı (HbyA)_f çarpıklık düzeltmesi (iç yüzler)
     void energyEquation();
+    TransportBcContext<scalar> temperatureBcContext() const;   // sıcaklık sınır koşullarının okuduğu bağlam
     // türbülans (turbulence.cpp)
     void initTurbulence();
     void computeWallDistance();
@@ -205,7 +213,7 @@ private:
                    std::vector<Vec3>& g) const;
     void limit(const std::vector<scalar>& phiC, const std::vector<scalar>& phiB, const std::vector<scalar>& phiH,
                std::vector<Vec3>& g) const;
-    // Hücre-topla CSR görünümü: paralelde ParContext kanonik CSR'ı, seride serCf* (hücre başına yerel yüz f artan;
+    // Hücre-topla CSR görünümü: paralelde ParContext kanonik CSR'ı, seride serialCellFaces_ (hücre başına yerel yüz f artan;
     // iç yüzler sınırdan önce; işaret sahip ? +1 : -1). start[c]..start[c+1] aralığı.
     struct GatherCsr {
         const label* start = nullptr;
@@ -214,8 +222,7 @@ private:
     };
     GatherCsr gatherCsr() const;
     void buildSerialGatherCsr();
-    std::vector<label> serCfStart_, serCfIdx_;
-    std::vector<signed char> serCfSign_;
+    CellFaceAddressing serialCellFaces_;   // seri hücre->yüz CSR'ı (mesh/CellFaceAddressing.hpp)
     // test kancası (tests/par_mom_main.cpp): 1 = H1 (U) halo'sunun, 2 = H2 (∇U) halo'sunun, 3 = H3 (çözülmüş U) halo'sunun
     // ilk işlemci yüzü değerini "atla" (sıfır bırak). 0 = kapalı (üretim).
     int parTestSkipHalo_ = 0;

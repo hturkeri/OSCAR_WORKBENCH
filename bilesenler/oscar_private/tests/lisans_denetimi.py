@@ -37,7 +37,7 @@ Denetimler (kapsam: OP/src altındaki C++ kaynakları; 1. denetim ayrıca OP/ al
      (bkz. ESIK_NOTU). Bir eşik aşıldığında rapor OpenFOAM tarafındaki dosya ve satırı verir: o bölge elle
      incelenir; gerçekten ortak C++ kalıbıysa (ör. standart döngü) yeniden yazılır ya da eşik gerekçeyle güncellenir.
   4. Yalnız standart başlık kuralı: #include <...> yalnız C++17 standart başlıkları + aşağıdaki platform başlıkları;
-     #include "..." yalnız OP/src içindeki dosyalar. (HDF5/zlib istisnası eklendiğinde PLATFORM'a yazılır.)
+     #include "..." yalnız OP/src içindeki dosyalar (dosyanın dizinine ya da src/ köküne göre; derleme -I src verir). (HDF5/zlib istisnası eklendiğinde PLATFORM'a yazılır.)
 
 Yalnız Python standart kütüphanesi. Çıkış kodu: 0 GEÇTİ, 1 GEÇMEDİ, 2 kullanım hatası.
 Bu betik hukuki görüş değildir; mühendislik güvencesidir (yol haritası: "hukuki görüş değil").
@@ -432,8 +432,9 @@ def denetim_baslik():
             if q == "<" and h not in STD_BASLIK and h not in PLATFORM:
                 bulgu.append("%s:%d  standart/platform dışı başlık <%s>" % (os.path.relpath(p, OP), i + 1, h))
             if q == '"':
-                hedef = os.path.normpath(os.path.join(os.path.dirname(p), h))
-                if os.path.relpath(hedef, SRC).replace(os.sep, "/") not in yerel:
+                # derleyici sırası: önce dosyanın kendi dizini, sonra -I src (src/ köküne göre "core/forRange.hpp")
+                adaylar = [os.path.normpath(os.path.join(os.path.dirname(p), h)), os.path.normpath(os.path.join(SRC, h))]
+                if not any(os.path.relpath(a, SRC).replace(os.sep, "/") in yerel for a in adaylar):
                     bulgu.append('%s:%d  src/ dışında yerel başlık "%s"' % (os.path.relpath(p, OP), i + 1, h))
     return bulgu
 
