@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: MIT
+// Test steps for sketches: clicks and drags at sketch millimetres (and at a drawing sheet's),
+// the sketch pointer, highlights and point markers, dimensions and texts,
+// the profiles.
+// Split from TestDriver.cpp (mitcad#2173), so that a UI test depends on the
+// step areas it uses; the steps are described in TestDriver.hpp.
+#include "TestDriver.hpp"
+#include "TestDriverSupport.hpp"
+#include "Diagnostics.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <memory>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include <BRep_Tool.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <Poly_Polygon3D.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_TShape.hxx>
+
+#include <QAbstractButton>
+#include <QAbstractItemView>
+#include <QAction>
+#include <QAbstractScrollArea>
+#include <QApplication>
+#include <QClipboard>
+#include <QColor>
+#include <QComboBox>
+#include <QContextMenuEvent>
+#include <QDir>
+#include <QDockWidget>
+#include <QEnterEvent>
+#include <QEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHash>
+#include <QHeaderView>
+#include <QIcon>
+#include <QImage>
+#include <QJsonDocument>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLayout>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QOpenGLWidget>
+#include <QPainter>
+#include <QPixmap>
+#include <QPointingDevice>
+#include <QRegion>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSettings>
+#include <QShortcut>
+#include <QStyleHints>
+#include <QThread>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QToolTip>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <QTextDocument>
+#include <QWheelEvent>
+#include <QWidget>
+#include <QWindow>
+#include <QtGlobal>
+#include <QtLogging>
+
+#include "../platform/MacChrome.hpp"
+#include "../platform/MacTestApplication.hpp"
+#include "../platform/NativeTestInput.hpp"
+#include "../OcctViewer.hpp"
+#include "../DocumentFrame.hpp"
+#include "../MainWindow.hpp"
+#include "../WindowManager.hpp"
+#include "../update/UpdateController.hpp"
+#include "../view/SpaceMouseController.hpp"
+#include "../view/ViewController.hpp"
+#include "../view/ViewEdges.hpp"
+#include "../sketch/SketchController.hpp"
+#include "../sketch/SketchOverlay.hpp"
+#include "../sketch/SketchTool.hpp"
+#include "../browser/TimelineWidget.hpp"
+#include "GlassCard.hpp"
+#include "Ribbon.hpp"
+#include "TestSync.hpp"
+#include "HangWatchdog.hpp"
+#include "SessionLog.hpp"
+#include "Dialogs.hpp"
+#include "DisplayMeshes.hpp"
+#include "Icons.hpp"
+#include "ComputeProgress.hpp"
+#include "Theme.hpp"
+#include "TreeItemDelegate.hpp"
+#include "mitcad/geometry/geometry.hpp"
+#include "mitcad/io/mesh.hpp"
+
+namespace mitcad {
+
+using namespace testdriver;
+
+namespace {
+
+const TestDriver::StepSpec kStepSpecs[] = {
+    {"sketch-click", 2, 4, TestDriver::kInputOfMain},
+    {"sketch-dblclick", 2, 4, TestDriver::kInputOfMain},
+    {"sketch-move", 2, 2, TestDriver::kInputOfMain},
+    {"drawing-sheet-click", 2, 4, TestDriver::kInputOfMain}, // mitcad#1841
+    {"drawing-sheet-pointer", 3, 4, TestDriver::kInputOfMain},
+    {"drawing-sheet-hold", 2, 2, TestDriver::kInputOfMain}, // mitcad#3175
+    {"expect-sketch-field-dimension", 3, 3, TestDriver::kIdle},
+    {"expect-sketch-dimension-clear", 1, 1, TestDriver::kIdle},
+    {"expect-sketch-dimensions-apart", 1, 1, TestDriver::kIdle},
+    {"expect-sketch-text", 2, 2, TestDriver::kIdle},
+    {"sketch-click-text", 1, 2, TestDriver::kInputOfMain},
+    // A click on the middle of a curve of the edited sketch (mitcad#2163).
+    {"sketch-click-curve", 1, 2, TestDriver::kInputOfMain},
+    {"sketch-drag", 4, 4, TestDriver::kInputOfMain},
+    {"sketch-pointer", 3, 4, TestDriver::kInputOfMain},
+    {"expect-profiles", 1, 1, TestDriver::kIdle},
+    {"expect-sketch-highlights-on-curves", 1, 1, TestDriver::kIdle},
+    {"expect-sketch-point-markers", 2, 2, TestDriver::kIdle},
+    {"expect-sketch-dimension-reach", 2, 2, TestDriver::kIdle}, // mitcad#2809
+    // A drag and the wheel at drawing sheet points (mitcad#3390).
+    {"drawing-sheet-drag", 4, 6, TestDriver::kInputOfMain},
+    {"drawing-sheet-wheel", 3, 4, TestDriver::kInputOfMain},
+    // A drawing sheet point's context menu and its entry (mitcad#3651).
+    {"drawing-sheet-context-menu", 3, 3, TestDriver::kInputOfMain},
+    // The hover reveal's symbols and values each seen and picked on its
+    // own (mitcad#3707).
+    {"expect-sketch-reveal-clear", 1, 1, TestDriver::kIdle},
+    // sketch-click without waiting for the model (mitcad#3826): a click
+    // while a read off the UI thread runs.
+    {"sketch-click-now", 2, 4, TestDriver::kPlain},
+    // A click on a sketch segment where the shown tooltip covers it
+    // (mitcad#4105).
+    {"sketch-click-under-tooltip", 5, 5, TestDriver::kInputOfMain},
+};
+
+// The window Qt shows a tooltip in (a QTipLabel): the visible top-level
+// widget of the tooltip type; none when no tip is shown (mitcad#4105).
+QWidget* shownTooltipWindow() {
+  const QList<QWidget*> windows = QApplication::topLevelWidgets();
+  for (QWidget* window : windows) {
+    if (window->isVisible() && window->windowType() == Qt::ToolTip && window->inherits("QTipLabel")) {
+      return window;
+    }
+  }
+  return nullptr;
+}
+
+} // namespace
+
+const TestDriver::StepArea TestDriver::kSketchSteps{
+    kStepSpecs, std::size(kStepSpecs), &TestDriver::runSketchStep};
+
+// The sketch's places are logged once the view rests (SketchController::
+// logView): after a wheel's zoom glide (mitcad#3367) and the navigation's
+// quiet time, which outlast a step or two. A click worked out from the
+// places logged before the zoom lands where the sketch was (mitcad#3510).
+// At most as long as a logged place waits for the sync (kSettleLimitMs): a
+// view that keeps turning (Turntable) reads what is logged then.
+bool TestDriver::sketchPlacesSettled(const QElapsedTimer& since) const {
+  if (since.elapsed() >= kSettleLimitMs) {
+    return true;
+  }
+  auto* window = qobject_cast<MainWindow*>(m_main.data());
+  if (window == nullptr) {
+    return true;
+  }
+  const auto* controller = window->findChild<sketch::SketchController*>();
+  return controller == nullptr || !controller->viewPlacesPending();
+}
+
+void TestDriver::runSketchStep(const QString& name, const QStringList& a, int line) {
+  QWidget* mainWindow = m_main.data();
+  // A regular expression argument.
+  const auto regex = [&](const QString& pattern, QRegularExpression& re) {
+    re = QRegularExpression(pattern);
+    if (!re.isValid()) {
+      fail(line, QStringLiteral("bad regular expression '%1': %2").arg(pattern, re.errorString()));
+      return false;
+    }
+    return true;
+  };
+  if (name == QLatin1String("expect-sketch-highlights-on-curves")) {
+    // expect-sketch-highlights-on-curves <curves>: at least that many
+    // highlighted sketch curves, each highlight's polyline on the shown
+    // curve's within a pixel of the view as it is now and twice the view's
+    // line deviation (mitcad#1633).
+    double curves = 0;
+    if (!toNumber(a.at(0), curves)) {
+      fail(line, QStringLiteral("expect-sketch-highlights-on-curves <curves>"));
+      return;
+    }
+    whenReady([this, curves] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      const OcctViewer::SketchHighlightFit fit = window->viewer().sketchHighlightFit();
+      const QString counts = QStringLiteral("%1 sketch curve highlights, at most %2 mm and %3 px off their curves")
+                                 .arg(fit.curves)
+                                 .arg(fit.millimetres, 0, 'g', 3)
+                                 .arg(fit.pixels, 0, 'f', 2);
+      m_waitDetail = counts;
+      if (fit.curves < qRound(curves) || fit.pixels > 1.0 || fit.millimetres > 2.0 * kViewEdgeDeviation + 1e-6) {
+        return false;
+      }
+      qInfo().noquote() << QStringLiteral("TestDriver: %1").arg(counts);
+      return true;
+    }, 6, QStringLiteral("a sketch curve's highlight lies off the curve"));
+  } else if (name == QLatin1String("expect-sketch-point-markers")) {
+    // expect-sketch-point-markers <sketch uid> drawn|hidden: the view shows
+    // points of that sketch, every one with its marker (drawn) or every one
+    // on a curve without (hidden, Show points off; mitcad#1764), also
+    // outside sketch mode. Centres keep their markers and lone points are
+    // crosses with Show points off (mitcad#3669): drawn wants no cross,
+    // hidden takes both. Logged as "TestDriver: sketch F1 point markers:
+    // <n> drawn, <m> hidden (centres <c>, crosses <k>)".
+    const QString sketch = a.at(0);
+    const bool drawn = a.at(1) == QLatin1String("drawn");
+    if (!drawn && a.at(1) != QLatin1String("hidden")) {
+      fail(line, QStringLiteral("expect-sketch-point-markers <sketch uid> drawn|hidden"));
+      return;
+    }
+    whenReady([this, sketch, drawn] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      const OcctViewer::SketchPointMarkers markers = window->viewer().sketchPointMarkers(sketch);
+      const QString counts = QStringLiteral("sketch %1 point markers: %2")
+                                 .arg(sketch, OcctViewer::sketchPointMarkerCounts(markers));
+      m_waitDetail = counts;
+      if ((drawn ? markers.drawn : markers.hidden) == 0 || (drawn ? markers.hidden : markers.drawn) != 0 ||
+          (drawn && markers.crossed != 0)) {
+        return false;
+      }
+      qInfo().noquote() << QStringLiteral("TestDriver: %1").arg(counts);
+      return true;
+    }, 6, QStringLiteral("the sketch's points are not all %1").arg(a.at(1)));
+  } else if (name == QLatin1String("expect-sketch-dimension-clear")) {
+    auto* controller = mainWindow->findChild<sketch::SketchController*>();
+    if (!controller || !controller->isActive() || !controller->showDimensions() || !controller->showConstraints()) {
+      fail(line, QStringLiteral("dimension readability requires an active sketch with dimensions and constraints shown")); return;
+    }
+    QRegularExpression expression;
+    if (!regex(a.at(0), expression)) return;
+    const auto& overlay = controller->overlay();
+    const auto glyphs = overlay.constraintGlyphBounds();
+    if (glyphs.empty()) { fail(line, QStringLiteral("no constraint glyphs are drawn")); return; }
+    int matched = 0;
+    for (const auto& dimension : controller->model().dimensions) {
+      const QString text = overlay.dimensionText(dimension);
+      if (!expression.match(text).hasMatch()) continue;
+      ++matched;
+      const QRectF bounds = overlay.dimensionTextRect(dimension.id);
+      if (bounds.isEmpty() || !QRectF(viewer()->rect()).contains(bounds)) {
+        fail(line, QStringLiteral("dimension %1 (%2) is not visible inside the viewport").arg(dimension.id, text)); return;
+      }
+      for (const QRectF& glyph : glyphs) {
+        if (glyph.intersects(bounds.adjusted(-2, -2, 2, 2))) {
+          fail(line, QStringLiteral("dimension %1 (%2) is covered by a constraint glyph").arg(dimension.id, text)); return;
+        }
+      }
+      const auto hit = overlay.hitTest(bounds.center());
+      if (hit.kind != sketch::SketchOverlay::Hit::Kind::Dimension || hit.id != dimension.id) {
+        fail(line, QStringLiteral("dimension %1 lost its ordinary pick target").arg(dimension.id)); return;
+      }
+    }
+    if (matched == 0) { fail(line, QStringLiteral("no dimension text matches '%1'").arg(a.at(0))); return; }
+    for (const QRectF& glyph : glyphs) {
+      const auto kind = overlay.hitTest(glyph.center()).kind;
+      if (kind != sketch::SketchOverlay::Hit::Kind::Constraint && kind != sketch::SketchOverlay::Hit::Kind::Fixed) {
+        fail(line, QStringLiteral("a drawn constraint glyph lost its ordinary pick target")); return;
+      }
+    }
+    qInfo() << "Sketch dimension readability:" << matched << "matching labels clear of" << glyphs.size()
+            << "constraint glyphs; ordinary pick targets retained";
+  } else if (name == QLatin1String("expect-sketch-reveal-clear")) {
+    // mitcad#3707: every symbol and value the hover reveals for the curve
+    // or point named lies in the view, under no other symbol or value
+    // drawn, and a click at its middle picks it.
+    auto* controller = mainWindow->findChild<sketch::SketchController*>();
+    if (!controller || !controller->isActive() || controller->revealedEntity() != a.at(0)) {
+      fail(line, QStringLiteral("the hover does not reveal %1").arg(a.at(0))); return;
+    }
+    const auto& overlay = controller->overlay();
+    const auto drawn = overlay.drawnAnnotations();
+    const QRectF view(viewer()->rect());
+    int revealed = 0;
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+      if (!drawn[i].revealed) continue;
+      ++revealed;
+      const QString id = drawn[i].hit.id;
+      if (!view.contains(drawn[i].rect)) {
+        fail(line, QStringLiteral("revealed %1 is not wholly in the view").arg(id)); return;
+      }
+      for (std::size_t j = 0; j < drawn.size(); ++j) {
+        if (j != i && drawn[j].rect.intersects(drawn[i].rect)) {
+          fail(line, QStringLiteral("revealed %1 is covered by %2").arg(id, drawn[j].hit.id)); return;
+        }
+      }
+      const auto hit = overlay.hitTest(drawn[i].rect.center());
+      if (hit.kind != drawn[i].hit.kind || hit.id != id) {
+        fail(line, QStringLiteral("a click on revealed %1 picks %2").arg(id, hit.valid() ? hit.id : QStringLiteral("nothing")));
+        return;
+      }
+    }
+    if (revealed == 0) { fail(line, QStringLiteral("nothing revealed for %1 is drawn").arg(a.at(0))); return; }
+    qInfo().noquote() << QStringLiteral("Sketch reveal clear: %1 symbol(s) and value(s) of %2 seen and picked on their own")
+                             .arg(revealed)
+                             .arg(a.at(0));
+  } else if (name == QLatin1String("expect-sketch-text")) {
+    // expect-sketch-text <text regex> <lines> (mitcad#2029): the edited
+    // sketch's text whose text (its lines joined by \n) matches was laid
+    // out in that many lines (or fewest-most), and a text wrapped in a
+    // frame lies within the frame's width (its outlines along the frame's
+    // x side, 0.05 mm allowed for the letters' ink). Logged as
+    // "TestDriver: text t3: 2 lines, from 0.31 to 38.20 in a frame 40.00
+    // wide".
+    QRegularExpression re;
+    if (!regex(a.at(0), re)) return;
+    // The lines: a count, or a range "2-3" where a font's widths decide.
+    const QStringList range = a.at(1).split(QLatin1Char('-'));
+    bool counted = false;
+    bool high = true;
+    const int fewest = range.value(0).toInt(&counted);
+    const int most = range.size() == 2 ? range.at(1).toInt(&high) : fewest;
+    if (range.size() > 2 || !counted || !high || most < fewest) {
+      fail(line, QStringLiteral("expect-sketch-text <text regex> <lines, or fewest-most>"));
+      return;
+    }
+    whenReady([this, re, fewest, most] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      auto* controller = window->findChild<sketch::SketchController*>();
+      if (!controller || !controller->isActive()) return false;
+      const sketch::SketchModel& model = controller->model();
+      for (const sketch::TextData& text : model.texts) {
+        if (!re.match(text.text).hasMatch()) continue;
+        QString found = QStringLiteral("text %1: %2 lines").arg(text.id).arg(text.lines);
+        bool inside = true;
+        if (text.wrap && text.frame.size() >= 2) {
+          const sketch::PointData* o = model.point(text.frame.at(0));
+          const sketch::PointData* x = model.point(text.frame.at(1));
+          if (!o || !x) return false;
+          const double width = sketch::dist(o->at, x->at);
+          if (!(width > 0.0)) return false;
+          const sketch::V2 u{(x->at.x - o->at.x) / width, (x->at.y - o->at.y) / width};
+          double lo = std::numeric_limits<double>::infinity();
+          double hi = -std::numeric_limits<double>::infinity();
+          for (const sketch::Curve2& curve : text.outline) {
+            for (const sketch::V2& p : curve.sample(0.05)) {
+              const double along = (p.x - o->at.x) * u.x + (p.y - o->at.y) * u.y;
+              lo = std::min(lo, along);
+              hi = std::max(hi, along);
+            }
+          }
+          found += QStringLiteral(", from %1 to %2 in a frame %3 wide")
+                       .arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2).arg(width, 0, 'f', 2);
+          inside = lo <= hi && lo >= -0.05 && hi <= width + 0.05;
+        }
+        m_waitDetail = found;
+        if (text.lines < fewest || text.lines > most || !inside) return false;
+        qInfo().noquote() << QStringLiteral("TestDriver: %1").arg(found);
+        return true;
+      }
+      m_waitDetail = QStringLiteral("no text of the sketch matches");
+      return false;
+    }, 6, QStringLiteral("no text matching %1 in %2 lines within its frame").arg(a.at(0), a.at(1)));
+  } else if (name == QLatin1String("sketch-click-curve")) {
+    // sketch-click-curve <curve id> [right|mods] (mitcad#2163): a click on
+    // the middle of the edited sketch's curve of that id.
+    Qt::MouseButton button = Qt::LeftButton;
+    Qt::KeyboardModifiers modifiers;
+    QString error;
+    if (!parseMouseOptions(a, 1, button, modifiers, error)) {
+      fail(line, error);
+      return;
+    }
+    const QString id = a.at(0);
+    const auto at = std::make_shared<QPoint>();
+    const auto settle = std::make_shared<QElapsedTimer>();
+    settle->start();
+    whenReady(
+        [this, id, at, settle] {
+          auto* window = qobject_cast<MainWindow*>(m_main.data());
+          if (!window || window->modelBusy() || !sketchPlacesSettled(*settle)) return false;
+          auto* controller = window->findChild<sketch::SketchController*>();
+          if (!controller || !controller->isActive()) return false;
+          const sketch::CurveData* curve = controller->model().curve(id);
+          if (curve == nullptr) return false;
+          const sketch::V2 p = curve->curve.middle();
+          return sketchPoint(p.x, p.y, *at);
+        },
+        6, QStringLiteral("no curve %1 in the edited sketch").arg(id),
+        [this, at, button, modifiers] { queueClick(*at, button, modifiers, 1); }, mainWindow);
+  } else if (name == QLatin1String("sketch-click-text")) {
+    // sketch-click-text <text regex> [right|mods] (mitcad#2029): a click on
+    // the outline of the edited sketch's text whose text matches (the middle
+    // of its first letter's first piece), which picks the text wherever its
+    // lines were laid out; `right` opens its context menu (mitcad#2163).
+    QRegularExpression re;
+    if (!regex(a.at(0), re)) return;
+    Qt::MouseButton button = Qt::LeftButton;
+    Qt::KeyboardModifiers modifiers;
+    QString error;
+    if (!parseMouseOptions(a, 1, button, modifiers, error)) {
+      fail(line, error);
+      return;
+    }
+    const auto at = std::make_shared<QPoint>();
+    const auto settle = std::make_shared<QElapsedTimer>();
+    settle->start();
+    whenReady(
+        [this, re, at, settle] {
+          auto* window = qobject_cast<MainWindow*>(m_main.data());
+          if (!window || window->modelBusy() || !sketchPlacesSettled(*settle)) return false;
+          auto* controller = window->findChild<sketch::SketchController*>();
+          if (!controller || !controller->isActive()) return false;
+          for (const sketch::TextData& text : controller->model().texts) {
+            if (re.match(text.text).hasMatch() && !text.outline.empty()) {
+              const sketch::V2 p = text.outline.front().middle();
+              return sketchPoint(p.x, p.y, *at);
+            }
+          }
+          return false;
+        },
+        6, QStringLiteral("no outline of a text matching %1").arg(a.at(0)),
+        [this, at, button, modifiers] { queueClick(*at, button, modifiers, 1); }, mainWindow);
+  } else if (name == QLatin1String("expect-sketch-dimension-reach")) {
+    // expect-sketch-dimension-reach <dimension id> moved|placed
+    // (mitcad#2809): the edited sketch's dimension draws its value in the
+    // view, and a click on the value's middle picks that dimension; `moved`:
+    // its placed value (`text`) lies out of the view and the value is drawn
+    // elsewhere (on its arc), `placed`: it is drawn where it was placed.
+    // Logged as "TestDriver: dimension k8 value moved at 120,340 (window);
+    // its placed value at -3.67, 77.37 mm".
+    const QString id = a.at(0);
+    const bool moved = a.at(1) == QLatin1String("moved");
+    if (!moved && a.at(1) != QLatin1String("placed")) {
+      fail(line, QStringLiteral("expect-sketch-dimension-reach <dimension id> moved|placed"));
+      return;
+    }
+    whenReady([this, id, moved] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      auto* controller = window->findChild<sketch::SketchController*>();
+      if (!controller || !controller->isActive() || !controller->showDimensions()) {
+        m_waitDetail = QStringLiteral("no edited sketch with its dimensions shown");
+        return false;
+      }
+      const sketch::DimensionData* dimension = controller->model().dimension(id);
+      if (dimension == nullptr || !dimension->text) {
+        m_waitDetail = QStringLiteral("no dimension %1 with a placed value").arg(id);
+        return false;
+      }
+      const auto& overlay = controller->overlay();
+      const QRectF view(viewer()->rect());
+      const QPointF drawn = overlay.dimensionTextRect(id).center();
+      const QPointF placed = controller->toScreen(*dimension->text);
+      const bool atPlaced = QLineF(drawn, placed).length() < 0.5;
+      const auto hit = overlay.hitTest(drawn);
+      const bool picked = hit.kind == sketch::SketchOverlay::Hit::Kind::Dimension && hit.id == id;
+      m_waitDetail = QStringLiteral("dimension %1 value drawn at %2,%3, placed at %4,%5 (view pixels), %6")
+                         .arg(id)
+                         .arg(drawn.x(), 0, 'f', 1)
+                         .arg(drawn.y(), 0, 'f', 1)
+                         .arg(placed.x(), 0, 'f', 1)
+                         .arg(placed.y(), 0, 'f', 1)
+                         .arg(picked ? QStringLiteral("picked there") : QStringLiteral("not picked there"));
+      if (!view.contains(drawn) || !picked || (moved ? view.contains(placed) || atPlaced : !atPlaced)) {
+        return false;
+      }
+      const QPoint offset = viewer()->mapTo(viewer()->window(), QPoint(0, 0));
+      qInfo().noquote() << QStringLiteral("TestDriver: dimension %1 value %2 at %3,%4 (window); its placed value at %5, %6 mm")
+                               .arg(id, moved ? QStringLiteral("moved") : QStringLiteral("placed"))
+                               .arg(qRound(drawn.x() + offset.x()))
+                               .arg(qRound(drawn.y() + offset.y()))
+                               .arg(dimension->text->x, 0, 'f', 2)
+                               .arg(dimension->text->y, 0, 'f', 2);
+      return true;
+    }, 6, QStringLiteral("dimension %1's value is not %2 in the view").arg(id, a.at(1)));
+  } else if (name == QLatin1String("expect-sketch-dimensions-apart")) {
+    // The values of the dimensions whose text matches, as drawn, overlap
+    // none of the others (mitcad#1673).
+    auto* controller = mainWindow->findChild<sketch::SketchController*>();
+    if (!controller || !controller->isActive() || !controller->showDimensions()) {
+      fail(line, QStringLiteral("dimension values apart requires an active sketch with dimensions shown")); return;
+    }
+    QRegularExpression expression;
+    if (!regex(a.at(0), expression)) return;
+    const auto& overlay = controller->overlay();
+    std::vector<std::pair<QString, QRectF>> drawn;
+    for (const auto& dimension : controller->model().dimensions) {
+      const QString text = overlay.dimensionText(dimension);
+      if (!expression.match(text).hasMatch()) continue;
+      const QRectF bounds = overlay.dimensionTextRect(dimension.id);
+      if (bounds.isEmpty()) {
+        fail(line, QStringLiteral("dimension %1 (%2) has no value drawn").arg(dimension.id, text)); return;
+      }
+      for (const auto& earlier : drawn) {
+        if (earlier.second.intersects(bounds)) {
+          fail(line, QStringLiteral("dimension %1's value (%2) overlaps %3's").arg(dimension.id, text, earlier.first));
+          return;
+        }
+      }
+      drawn.emplace_back(dimension.id, bounds);
+    }
+    if (drawn.size() < 2) {
+      fail(line, QStringLiteral("fewer than two dimension texts match '%1'").arg(a.at(0))); return;
+    }
+    qInfo().noquote() << QStringLiteral("Sketch dimension values apart: %1 values at a pixel size of %2 mm")
+                             .arg(static_cast<int>(drawn.size()))
+                             .arg(controller->pixel(), 0, 'g', 4);
+  } else if (name == QLatin1String("expect-sketch-field-dimension")) {
+    auto* controller = mainWindow->findChild<sketch::SketchController*>();
+    double expected = 0;
+    if (!controller || !controller->tool() || !toNumber(a.at(2), expected)) {
+      fail(line, QStringLiteral("expected an active sketch drawing tool and a numeric dimension")); return;
+    }
+    sketch::ToolPreview preview;
+    controller->tool()->paint(preview);
+    const auto found = std::find_if(preview.fieldDimensions.begin(), preview.fieldDimensions.end(),
+                                    [&a](const auto& value) { return value.field == a.at(0); });
+    if (found == preview.fieldDimensions.end() || found->dimension.type != a.at(1)) {
+      fail(line, QStringLiteral("field %1 has no %2 dimension preview").arg(a.at(0), a.at(1))); return;
+    }
+    const auto& value = *found;
+    auto measured = sketch::measure(value.dimension, value.model);
+    if (value.dimension.type == QStringLiteral("arc_length")) {
+      const auto* arc = value.model.curve(QStringLiteral("preview"));
+      measured = arc ? std::optional<double>(value.dimension.previewSweep.value_or(
+                           sketch::sweep(arc->curve.start, arc->curve.end))) : std::nullopt;
+    }
+    if (!measured || std::abs(*measured - expected) > 1e-6) {
+      fail(line, QStringLiteral("field %1 dimension measures %2, expected %3")
+                     .arg(a.at(0)).arg(measured.value_or(-1)).arg(expected)); return;
+    }
+    const QRectF field = controller->fieldRect(value.field);
+    const auto at = controller->sketchAtF(field.center());
+    if (field.isEmpty() || !at || !QRectF(viewer()->rect()).contains(field)) {
+      fail(line, QStringLiteral("field %1 lies outside the view").arg(value.field)); return;
+    }
+    auto dimension = value.dimension;
+    dimension.text = *at;
+    const sketch::Projection projection{[controller](const sketch::V2& p) { return controller->toScreen(p); },
+                                         controller->pixel(), controller->faceBend()};
+    const auto shape = sketch::dimensionShape(dimension, value.model, projection, QString());
+    if (!shape.valid || shape.arrows.empty() || (shape.lines.empty() && shape.arcs.empty()) ||
+        QLineF(shape.textAt, field.center()).length() > 1.0) {
+      fail(line, QStringLiteral("field %1 is missing its dimension graphics: valid=%2 arrows=%3 lines=%4 arcs=%5 text-field delta=%6 px")
+                     .arg(value.field).arg(shape.valid).arg(shape.arrows.size()).arg(shape.lines.size())
+                     .arg(shape.arcs.size()).arg(QLineF(shape.textAt, field.center()).length(), 0, 'g', 12)); return;
+    }
+    for (auto* other : viewer()->findChildren<QLineEdit*>()) {
+      if (other->isVisible() && other->objectName().startsWith(QStringLiteral("sketchField_")) &&
+          other->objectName() != QStringLiteral("sketchField_") + value.field &&
+          field.intersects(QRectF(other->geometry()))) {
+        fail(line, QStringLiteral("field %1 overlaps %2").arg(value.field, other->objectName())); return;
+      }
+    }
+    for (auto* label : viewer()->findChildren<QLabel*>()) {
+      if (!label->isVisible() || !label->objectName().startsWith(QStringLiteral("sketchFieldLabel_"))) {
+        continue;
+      }
+      if (!QRectF(viewer()->rect()).contains(QRectF(label->geometry()))) {
+        fail(line, QStringLiteral("field label %1 lies outside the view").arg(label->objectName())); return;
+      }
+      for (auto* edit : viewer()->findChildren<QLineEdit*>()) {
+        if (edit->isVisible() && edit->objectName().startsWith(QStringLiteral("sketchField_")) &&
+            QRectF(label->geometry()).intersects(QRectF(edit->geometry()))) {
+          fail(line, QStringLiteral("field label %1 covers %2").arg(label->objectName(), edit->objectName())); return;
+        }
+      }
+    }
+  } else if (name == QLatin1String("expect-profiles")) {
+    double count = 0;
+    if (!toNumber(a.at(0), count) || count < 0 || count != std::floor(count)) {
+      fail(line, QStringLiteral("expect-profiles <nonnegative-count>")); return;
+    }
+    whenReady([this, count] {
+      auto* view = qobject_cast<OcctViewer*>(viewer());
+      return view && view->profileCount() == static_cast<std::size_t>(count);
+    }, 6, QStringLiteral("expected %1 displayed profiles").arg(count));
+  } else if (name == QLatin1String("drawing-sheet-hold")) {
+    // A left press held still at a drawing sheet's point (mm) until the
+    // sheet's pick list opens, then let go there (mitcad#3175), as
+    // hold-logged holds one at a logged place.
+    double x = 0;
+    double y = 0;
+    if (!toNumber(a.at(0), x) || !toNumber(a.at(1), y)) {
+      fail(line, QStringLiteral("drawing-sheet-hold <x> <y>")); return;
+    }
+    const auto at = std::make_shared<QPoint>();
+    whenReady([this, x, y, at] { return drawingSheetPoint(x, y, *at); }, 6,
+              QStringLiteral("the app logged no drawing sheet view"),
+              [this, at] {
+      sendMouse(QEvent::MouseMove, *at, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+      const int since = lineCount();
+      const auto held = std::make_shared<QElapsedTimer>();
+      queue([this, at, held] {
+        held->start();
+        sendMouse(QEvent::MouseButtonPress, *at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+      });
+      queueHoldRelease(*at, since, 3000, held);
+    }, mainWindow);
+  } else if (name == QLatin1String("sketch-pointer") || name == QLatin1String("drawing-sheet-pointer")) {
+    const bool sheet = name == QLatin1String("drawing-sheet-pointer");
+    const QString phase = a.at(0);
+    double x = 0;
+    double y = 0;
+    // Modifiers held on this event only (mitcad#1538: Shift during a
+    // point's drag turns its snapping off).
+    Qt::KeyboardModifiers held = Qt::NoModifier;
+    if ((phase != QLatin1String("press") && phase != QLatin1String("move") && phase != QLatin1String("release")) ||
+        !toNumber(a.at(1), x) || !toNumber(a.at(2), y) || (a.size() > 3 && !parseModifiers(a.at(3), held))) {
+      fail(line, QStringLiteral("%1 press|move|release <x> <y> [mods]").arg(name)); return;
+    }
+    const auto at = std::make_shared<QPoint>();
+    whenReady([this, sheet, x, y, at] { return sheet ? drawingSheetPoint(x, y, *at) : sketchPoint(x, y, *at); }, 6,
+              sheet ? QStringLiteral("the app logged no drawing sheet view") : QStringLiteral("the app logged no sketch view"),
+              [this, phase, at, held] {
+      if (phase == QLatin1String("press")) {
+        sendMouse(QEvent::MouseMove, *at, Qt::NoButton, Qt::NoButton, held);
+        sendMouse(QEvent::MouseButtonPress, *at, Qt::LeftButton, Qt::LeftButton, held);
+      } else if (phase == QLatin1String("move")) {
+        sendMouse(QEvent::MouseMove, *at, Qt::NoButton, Qt::LeftButton, held);
+      } else {
+        sendMouse(QEvent::MouseButtonRelease, *at, Qt::LeftButton, Qt::NoButton, held);
+      }
+    }, mainWindow);
+  } else if (name == QLatin1String("sketch-click") || name == QLatin1String("sketch-dblclick") ||
+             name == QLatin1String("sketch-click-now") || name == QLatin1String("sketch-drag") ||
+             name == QLatin1String("sketch-move") || name == QLatin1String("drawing-sheet-click")) {
+    // drawing-sheet-click: a click at a drawing sheet's point (mm), as
+    // sketch-click at a sketch's (mitcad#1841).
+    const bool sheet = name == QLatin1String("drawing-sheet-click");
+    const bool drag = name == QLatin1String("sketch-drag");
+    const bool move = name == QLatin1String("sketch-move");
+    const int clicks = name == QLatin1String("sketch-dblclick") ? 2 : 1;
+    double c[4] = {0, 0, 0, 0};
+    const int count = drag ? 4 : 2;
+    for (int i = 0; i < count; ++i) {
+      if (!toNumber(a.at(i), c[i])) {
+        fail(line, QStringLiteral("'%1' is not a sketch coordinate").arg(a.at(i)));
+        return;
+      }
+    }
+    Qt::MouseButton button = Qt::LeftButton;
+    Qt::KeyboardModifiers modifiers;
+    QString error;
+    if (!drag && !parseMouseOptions(a, 2, button, modifiers, error)) {
+      fail(line, error);
+      return;
+    }
+    const auto from = std::make_shared<QPoint>();
+    const auto to = std::make_shared<QPoint>();
+    const double x1 = c[0];
+    const double y1 = c[1];
+    const double x2 = c[2];
+    const double y2 = c[3];
+    // The sketch's places as the view rests (mitcad#3510).
+    const auto settle = std::make_shared<QElapsedTimer>();
+    settle->start();
+    whenReady(
+        [this, sheet, drag, x1, y1, x2, y2, from, to, settle] {
+          if (sheet) {
+            return drawingSheetPoint(x1, y1, *from);
+          }
+          return sketchPlacesSettled(*settle) && sketchPoint(x1, y1, *from) && (!drag || sketchPoint(x2, y2, *to));
+        },
+        6, sheet ? QStringLiteral("the app logged no drawing sheet view") : QStringLiteral("the app logged no sketch view"),
+        [this, drag, move, clicks, from, to, button, modifiers] {
+          if (drag) {
+            queueDrag(*from, *to, Qt::LeftButton, Qt::NoModifier);
+          } else if (move) {
+            sendMouse(QEvent::MouseMove, *from, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+          } else {
+            queueClick(*from, button, modifiers, clicks);
+          }
+        },
+        mainWindow);
+  } else if (name == QLatin1String("drawing-sheet-drag")) {
+    // A drag between two drawing sheet points (mm), with the moves between
+    // that `drag` gives (MITCAD_TEST_DRAG_STEPS), by any button: the
+    // middle button's pans the sheet (mitcad#3390).
+    double c[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+      if (!toNumber(a.at(i), c[i])) {
+        fail(line, QStringLiteral("'%1' is not a sheet coordinate").arg(a.at(i)));
+        return;
+      }
+    }
+    Qt::MouseButton button = Qt::LeftButton;
+    Qt::KeyboardModifiers modifiers;
+    QString error;
+    if (!parseMouseOptions(a, 4, button, modifiers, error)) {
+      fail(line, error);
+      return;
+    }
+    const auto from = std::make_shared<QPoint>();
+    const auto to = std::make_shared<QPoint>();
+    const double x1 = c[0];
+    const double y1 = c[1];
+    const double x2 = c[2];
+    const double y2 = c[3];
+    whenReady([this, x1, y1, x2, y2, from, to] {
+      return drawingSheetPoint(x1, y1, *from) && drawingSheetPoint(x2, y2, *to);
+    }, 6, QStringLiteral("the app logged no drawing sheet view"), [this, from, to, button, modifiers] {
+      queueDrag(*from, *to, button, modifiers);
+    }, mainWindow);
+  } else if (name == QLatin1String("drawing-sheet-wheel")) {
+    // <count> wheel events of <notches> at a drawing sheet point (mm), one
+    // per tick (mitcad#3390), as wheel-burst gives them over the 3D view.
+    double x = 0;
+    double y = 0;
+    double notches = 0;
+    double count = 1;
+    if (!toNumber(a.at(0), x) || !toNumber(a.at(1), y) || !toNumber(a.at(2), notches) ||
+        (a.size() > 3 && (!toNumber(a.at(3), count) || count < 1))) {
+      fail(line, QStringLiteral("drawing-sheet-wheel <x> <y> <notches> [count]"));
+      return;
+    }
+    const auto at = std::make_shared<QPoint>();
+    whenReady([this, x, y, at] { return drawingSheetPoint(x, y, *at); }, 6,
+              QStringLiteral("the app logged no drawing sheet view"), [this, at, notches, count] {
+      const QPoint point = *at;
+      queue([this, point] { sendMouse(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton, Qt::NoModifier); });
+      for (int i = 0; i < qRound(count); ++i) {
+        queue([this, point, notches] { sendWheel(point, qRound(notches), Qt::NoModifier); });
+      }
+    }, mainWindow);
+  } else if (name == QLatin1String("drawing-sheet-context-menu")) {
+    // A real context-menu event at a drawing sheet point (mm), then its
+    // entry chosen or the menu cancelled, as context-menu-logged does at a
+    // logged place: the blank sheet's menu (Paste where it was opened) has
+    // no logged place (mitcad#3651). A posted right click opens no menu.
+    if (mac::test::active()) {
+      fail(line, QStringLiteral("drawing-sheet-context-menu requires the Qt frontend"));
+      return;
+    }
+    double x = 0;
+    double y = 0;
+    if (!toNumber(a.at(0), x) || !toNumber(a.at(1), y)) {
+      fail(line, QStringLiteral("drawing-sheet-context-menu <x> <y> cancel|item takes sheet millimetres"));
+      return;
+    }
+    const auto at = std::make_shared<QPoint>();
+    const auto receiver = std::make_shared<QPointer<QWidget>>();
+    whenReady([this, x, y, at, receiver] {
+      QWidget* top = topWindow();
+      if (TestSync::settling() || top == nullptr || !drawingSheetPoint(x, y, *at)) return false;
+      QWidget* window = cardAt(*at);
+      if (window == nullptr) window = top;
+      const QPoint global = top->mapToGlobal(*at);
+      *receiver = window->childAt(window->mapFromGlobal(global));
+      return *receiver && (*receiver)->isVisible() && (*receiver)->isEnabled() &&
+          (*receiver)->visibleRegion().contains((*receiver)->mapFromGlobal(global));
+    }, 6, QStringLiteral("no visible drawing sheet at the context-menu point"),
+    [this, at, receiver, choice = a.at(2), line] {
+      queue([this, at, receiver, line] {
+        if (!*receiver || topWindow() == nullptr) {
+          fail(line, QStringLiteral("the context-menu target was destroyed"));
+          return;
+        }
+        const QPoint global = topWindow()->mapToGlobal(*at);
+        sendMouse(QEvent::MouseMove, *at, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, (*receiver)->mapFromGlobal(global), global);
+        QCoreApplication::sendEvent(receiver->data(), &event);
+      });
+      // The menu's nested loop runs the next queued step, as for
+      // context-menu-logged.
+      queue([this, choice, line] {
+        const bool cancel = choice == QStringLiteral("cancel");
+        run(Step{line, {}, cancel ? QStringLiteral("key") : QStringLiteral("popup"),
+                 {cancel ? QStringLiteral("Escape") : choice}});
+      });
+    }, mainWindow);
+
+    // --- Commands, menus and buttons
+  } else if (name == QLatin1String("sketch-click-under-tooltip")) {
+    // sketch-click-under-tooltip <regex> <x1> <y1> <x2> <y2>: the pointer
+    // rests on the place the last line matching <regex> logs ("Dimension
+    // k1 text at x,y") until its tooltip shows, then clicks once on the
+    // sketch segment from (x1, y1) to (x2, y2) (mm) where that tooltip
+    // covers it (mitcad#4105: a click on geometry under a 3D view's tip).
+    // The rest, the move onto the segment and the press follow at once, as
+    // a quick click does, before Qt hides a tip the move leaves; the press
+    // and the release go where the platform's pointer sends them: to the
+    // tooltip's window when that window takes the pointer, else to the
+    // view. Logs "TestDriver: press under the tooltip at x,y goes to the
+    // view" (or "... to the tooltip").
+    QRegularExpression rest(a.at(0));
+    if (!rest.isValid()) {
+      fail(line, QStringLiteral("bad regular expression '%1': %2").arg(a.at(0), rest.errorString()));
+      return;
+    }
+    double c[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+      if (!toNumber(a.at(i + 1), c[i])) {
+        fail(line, QStringLiteral("'%1' is not a sketch coordinate").arg(a.at(i + 1)));
+        return;
+      }
+    }
+    const auto hover = std::make_shared<QPoint>();
+    whenReady([this, rest, c, hover] {
+      QPoint origin;
+      if (!sketchPoint(c[0], c[1], origin)) {
+        m_waitDetail = QStringLiteral("no sketch view logged");
+        return false;
+      }
+      return loggedPoint(rest, 0, *hover);
+    }, 6, QStringLiteral("no place logged for '%1'").arg(a.at(0)), [this, c, hover, line] {
+      const auto at = std::make_shared<QPoint>();
+      const auto pressedTip = std::make_shared<QPointer<QWidget>>();
+      const auto tipTookPress = std::make_shared<bool>(false);
+      queue([this, c, hover, at, pressedTip, tipTookPress, line] {
+        QPoint from;
+        QPoint to;
+        if (!sketchPoint(c[0], c[1], from) || !sketchPoint(c[2], c[3], to)) {
+          fail(line, QStringLiteral("no sketch view logged"));
+          return;
+        }
+        // The pointer comes from the segment's far end (off the item, a tip
+        // there closes) and rests on the item: its tooltip shows afresh.
+        sendMouse(QEvent::MouseMove, to, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        sendMouse(QEvent::MouseMove, *hover, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QWidget* top = topWindow();
+        QWidget* shown = shownTooltipWindow();
+        if (top == nullptr || shown == nullptr) {
+          fail(line, QStringLiteral("no tooltip shows where the pointer rests at %1,%2").arg(hover->x()).arg(hover->y()));
+          return;
+        }
+        // The tip in window pixels, a little inside its border.
+        const QRect covered = QRect(top->mapFromGlobal(shown->pos()), shown->size()).adjusted(3, 3, -3, -3);
+        qInfo().noquote() << QStringLiteral("TestDriver: tooltip at %1,%2 %3x%4")
+                                 .arg(covered.x() - 3)
+                                 .arg(covered.y() - 3)
+                                 .arg(shown->width())
+                                 .arg(shown->height());
+        // The part of the segment the tip covers, in steps of a pixel: its
+        // middle.
+        const QPointF a0(from);
+        const QPointF a1(to);
+        const double length = std::hypot(a1.x() - a0.x(), a1.y() - a0.y());
+        const int steps = std::max(1, static_cast<int>(std::ceil(length)));
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i <= steps; ++i) {
+          const QPointF p = a0 + (a1 - a0) * (static_cast<double>(i) / steps);
+          if (covered.contains(p.toPoint())) {
+            if (first < 0) {
+              first = i;
+            }
+            last = i;
+          }
+        }
+        if (first < 0) {
+          fail(line, QStringLiteral("the segment from %1,%2 to %3,%4 misses the tooltip at %5,%6 %7x%8")
+                         .arg(from.x())
+                         .arg(from.y())
+                         .arg(to.x())
+                         .arg(to.y())
+                         .arg(covered.x())
+                         .arg(covered.y())
+                         .arg(covered.width())
+                         .arg(covered.height()));
+          return;
+        }
+        *at = (a0 + (a1 - a0) * ((first + last) / 2.0 / steps)).toPoint();
+        // At once onto the segment, and pressed there.
+        sendMouse(QEvent::MouseMove, *at, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        const QPoint global = top->mapToGlobal(*at);
+        QWidget* tip = shownTooltipWindow();
+        if (tip == nullptr || !tip->geometry().contains(global)) {
+          qInfo().noquote() << QStringLiteral("TestDriver: press under the tooltip at %1,%2: no tooltip there")
+                                   .arg(at->x())
+                                   .arg(at->y());
+          sendMouse(QEvent::MouseButtonPress, *at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+          return;
+        }
+        const QWindow* window = tip->windowHandle();
+        if (window != nullptr && window->flags().testFlag(Qt::WindowTransparentForInput)) {
+          qInfo().noquote() << QStringLiteral("TestDriver: press under the tooltip at %1,%2 goes to the view")
+                                   .arg(at->x())
+                                   .arg(at->y());
+          sendMouse(QEvent::MouseButtonPress, *at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+          return;
+        }
+        // The tip's window takes the press, as the platform gives it the
+        // pointer, and the release after it.
+        qInfo().noquote() << QStringLiteral("TestDriver: press under the tooltip at %1,%2 goes to the tooltip")
+                                 .arg(at->x())
+                                 .arg(at->y());
+        *pressedTip = tip;
+        *tipTookPress = true;
+        const QPointF local(tip->mapFromGlobal(global));
+        QMouseEvent press(QEvent::MouseButtonPress, local, local, QPointF(global), Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier, QPointingDevice::primaryPointingDevice());
+        QCoreApplication::sendEvent(tip, &press);
+      });
+      queue([this, at, pressedTip, tipTookPress] {
+        if (!*tipTookPress) {
+          sendMouse(QEvent::MouseButtonRelease, *at, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+          return;
+        }
+        // The release goes where the press went: to the tip, if Qt has
+        // not deleted it since.
+        QWidget* tip = pressedTip->data();
+        QWidget* top = topWindow();
+        if (tip == nullptr || top == nullptr) {
+          return;
+        }
+        const QPoint global = top->mapToGlobal(*at);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(tip->mapFromGlobal(global)),
+                            QPointF(tip->mapFromGlobal(global)), QPointF(global), Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier, QPointingDevice::primaryPointingDevice());
+        QCoreApplication::sendEvent(tip, &release);
+      });
+    }, mainWindow);
+  }
+}
+
+} // namespace mitcad

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the MitCad model through its JSON api (mitcad#777): surface
+//! modelling, Boundary Surface's guides, Midsurface, Panelize, Fill Cavity,
+//! Press Pull, Split Body keeping pieces and Cell Grid.
+//!
+//! Split from `features-solid` so that cargo compiles the two in parallel
+//! (mitcad#2867, core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod surface_modelling_tests;
+// Fill Cavity: a closed pocket filled up to a plane (mitcad#1818).
+mod fill_cavity_tests;
+// Press Pull continued Straight or Along the walls, tapered (mitcad#1850).
+mod press_pull_tests;
+// Panelize: a body's faces split off as panels, step by step (mitcad#2005).
+mod panelize_tests;
+// Cell Grid: sketch profiles filled with cells cut from bodies (mitcad#2238).
+mod cell_grid_tests;
+// Split Body keeping only some pieces (mitcad#2504).
+mod split_body_keep_tests;
+// Boundary Surface's Fill a Loop through guide curves (mitcad#2526).
+mod boundary_guides_tests;
+// Midsurface: the mid-surface of a thin-walled solid (mitcad#2643).
+mod midsurface_tests;
+// Portions of sketch curves and profiles assembled across sketches
+// (mitcad#3212).
+mod curve_portions_3212_tests;
+// Split Body's Separate Pieces: the picked solids and sheets of a body kept
+// without a splitting tool (mitcad#3208).
+mod keep_pieces_tests;
+// Panelize's Sheet Parts: each panel a sheet part in the sheet list
+// (mitcad#3337).
+mod panelize_sheet_tests;
+// Profiles of curves and Boundary Surface loops of 10 mm curves 200 km from
+// the origin, joined by their size (mitcad#3581).
+mod far_curve_loops_3581_tests;
+// Extend by a negative distance (a setback) and up to an object
+// (mitcad#3666).
+mod extend_setback_to_3666_tests;
+// Thicken hides the surface bodies it thickens (mitcad#3730).
+mod thicken_hides_surface_3730_tests;
+// Split Body by a single plane keeps its pieces' ids across large size
+// edits (mitcad#3846).
+mod split_body_sides_3846_tests;

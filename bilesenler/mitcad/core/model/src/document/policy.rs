@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: MIT
+//! The design policy in the document (mitcad#220, `crate::policy`): the new
+//! design's arrangement, policy changes as undo steps, reports of what
+//! breaks a policy, and the check that keeps commands from adding to it.
+
+use std::collections::BTreeMap;
+
+use super::{DocState, Document, ModelError, invalid};
+use crate::expr::LengthUnit;
+use crate::features::FeatureDef;
+use crate::ids::{ComponentUid, FeatureUid};
+use crate::kernel::Kernel;
+use crate::policy::{self, DesignPreset, Policy, PolicyObject, Setting, Violation};
+use crate::transform::Transform;
+
+/// The component a new design starts with, active: named as any other new
+/// component is (`Assembly::unused_name("Component")`), so the first one
+/// is Component1 (mitcad#711; designs saved earlier keep their Part1).
+pub const NEW_DESIGN_COMPONENT: &str = "Component1";
+
+/// An object that breaks one setting of an owner: a sketch, a feature or
+/// an occurrence placed in it; for attachments and references the
+/// consumer, with the owners on the other side of its links.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolicyItem {
+    /// `sketch`, `feature` or `occurrence`.
+    pub kind: &'static str,
+    /// `F3` or `O2`.
+    pub uid: String,
+    pub name: String,
+    /// The component the object is in.
+    pub component: ComponentUid,
+    /// The other owners of its links (attachments and references).
+    pub others: Vec<ComponentUid>,
+}
+
+/// An owner's policy and the objects that break each setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolicyReport {
+    pub component: ComponentUid,
+    pub policy: Policy,
+    /// Each setting in [`Setting::ALL`] order with its offending objects.
+    pub settings: Vec<(Setting, Vec<PolicyItem>)>,
+}
+
+impl DocState {
+    /// The state of a new, empty design: the root and an empty component
+    /// Component1, active, so that the first sketch or feature goes into
+    /// Component1. Both have the general defaults (the Hybrid preset,
+    /// everything allowed, mitcad#421): Component1 takes components too.
+    pub(crate) fn new_design() -> Self {
+        Self::new_design_with_preset(DesignPreset::Hybrid)
+    }
+
+    /// A new design's state for `preset`: Hybrid as [`DocState::new_design`];
+    /// Assembly the root alone, active, with the Assembly policy; Component
+    /// the root alone, active, with the Component policy (mitcad#3547: the
+    /// first sketches, features and bodies are the root's own, and the
+    /// root takes no components).
+    fn new_design_with_preset(preset: DesignPreset) -> Self {
+        let mut state = Self::default();
+        match preset {
+            DesignPreset::Assembly => {
+                state.assembly.root_policy = Policy::ASSEMBLY;
+                return state;
+            }
+            DesignPreset::Component => {
+                state.assembly.root_policy = Policy::PART;
+                return state;
+            }
+            DesignPreset::Hybrid => {}
+        }
+        let component = state.assembly.create(Some(NEW_DESIGN_COMPONENT), None);
+        state
+            .assembly
+            .place(component, ComponentUid::ROOT, Transform::IDENTITY);
+        state.assembly.active = component;
+        state
+    }
+
+    /// A new, empty design ([`DocState::new_design`]) in the length unit
+    /// `length` (mitcad#1036: the application's default units for new
+    /// designs): bare numbers in its expressions are read in it, as after
+    /// `set_units`, but as its initial state, not a change.
+    pub(crate) fn new_design_in(length: LengthUnit) -> Self {
+        Self::new_design_from_preset(length, DesignPreset::Hybrid)
+    }
+
+    pub(crate) fn new_design_from_preset(length: LengthUnit, preset: DesignPreset) -> Self {
+        let mut state = Self::new_design_with_preset(preset);
+        let mut context = state.parameters.context();
+        context.default_length_unit = length;
+        state
+            .parameters
+            .set_context(context)
+            .expect("a new design has no parameters to read again");
+        state
+    }
+
+    /// Places the component `feature` made, when it made one that `before`
+    /// was not, in `beside` instead of the feature's own component
+    /// ([`Document::component_parent_beside`], mitcad#292).
+    pub(crate) fn place_made_beside(
+        &mut self,
+        feature: FeatureUid,
+        before: Option<ComponentUid>,
+        beside: Option<(ComponentUid, Transform)>,
+    ) {
+        let Some((parent, transform)) = beside else {
+            return;
+        };
+        let Some(made) = self
+            .assembly
+            .created_by(feature)
+            .filter(|m| Some(*m) != before)
+        else {
+            return;
+        };
+        let occurrence = self.assembly.occurrences_of(made).next().map(|o| o.uid);
+        if let Some(o) = occurrence.and_then(|uid| self.assembly.occurrence_mut(uid)) {
+            o.parent = parent;
+            o.transform = transform;
+        }
+    }
+
+    fn object_name(&self, object: PolicyObject) -> String {
+        match object {
+            PolicyObject::Feature(uid) => self
+                .entry(uid)
+                .map_or_else(|| uid.to_string(), |f| f.name.clone()),
+            PolicyObject::Occurrence(uid) => self.assembly.occurrence_name(uid),
+        }
+    }
+
+    /// Why a new violation is refused, in words.
+    fn refusal(&self, v: &Violation) -> String {
+        let a = &self.assembly;
+        let owner = a.name(v.owner);
+        let object = self.object_name(v.object);
+        let other = v.other.map(|o| a.name(o)).unwrap_or_default();
+        let is_sketch = matches!(v.object, PolicyObject::Feature(f)
+            if self.entry(f).is_some_and(|e| matches!(e.def, FeatureDef::Sketch(_))));
+        let unlinked = if is_sketch {
+            " A projection without Projection Link copies the geometry without a reference."
+        } else {
+            ""
+        };
+        match v.setting {
+            Setting::Sketches | Setting::Features | Setting::Components => {
+                format!("{object}: {}", creation_refusal(&owner, v.setting))
+            }
+            Setting::AttachToOthers | Setting::FirstSketchAttaches => format!(
+                "{object} in {owner} cannot be attached to a face or plane of {other}: {}",
+                attachment_reason(&owner, v.setting)
+            ),
+            Setting::AttachmentsFromOthers | Setting::FirstSketchAttachmentsFromOthers => format!(
+                "{object} in {other} cannot be attached to a face or plane of {owner}: {}",
+                attachment_reason(&owner, v.setting)
+            ),
+            Setting::ReferenceOthers => format!(
+                "{object} in {owner} cannot reference geometry of {other}: {owner}'s policy \
+                 does not allow references to other components.{unlinked}"
+            ),
+            Setting::ReferencesFromOthers => format!(
+                "{object} in {other} cannot reference geometry of {owner}: {owner}'s policy \
+                 does not allow references from other components.{unlinked}"
+            ),
+        }
+    }
+}
+
+/// Why `owner`'s policy refuses one side of a sketch attachment: its own
+/// sketches attaching to other components (`AttachToOthers`, or for a
+/// first sketch `FirstSketchAttaches`), or other components' sketches
+/// attaching to it (mitcad#293).
+fn attachment_reason(owner: &str, setting: Setting) -> String {
+    match setting {
+        Setting::AttachToOthers => {
+            format!("{owner}'s policy does not allow its sketches to attach to other components")
+        }
+        Setting::FirstSketchAttaches => format!(
+            "{owner}'s policy does not allow its first sketch to attach to other components"
+        ),
+        Setting::FirstSketchAttachmentsFromOthers => format!(
+            "{owner}'s policy does not allow first sketches of other components to attach to it"
+        ),
+        _ => {
+            format!("{owner}'s policy does not allow sketches of other components to attach to it")
+        }
+    }
+}
+
+/// Why `owner` refuses what a containment setting governs.
+fn creation_refusal(owner: &str, setting: Setting) -> String {
+    let what = match setting {
+        Setting::Sketches => "sketches",
+        Setting::Features => "modeling features",
+        _ => "components in it",
+    };
+    format!(
+        "{owner} does not allow {what} (its policy). Activate a component that allows them, \
+         or change {owner}'s policy."
+    )
+}
+
+impl<K: Kernel> Document<K> {
+    /// A new, empty design ([`DocState::new_design`]); it is not modified.
+    pub fn new_design(kernel: K) -> Self {
+        let mut document = Self::from_state(kernel, DocState::new_design());
+        document.mark_saved();
+        document
+    }
+
+    /// A new, empty design in the length unit `length` (mitcad#1036,
+    /// [`DocState::new_design_in`]): no undo step, and it is not modified,
+    /// as [`Document::new_design`].
+    pub fn new_design_in(kernel: K, length: LengthUnit) -> Self {
+        let mut document = Self::from_state(kernel, DocState::new_design_in(length));
+        document.mark_saved();
+        document
+    }
+
+    /// A new design with the layout and policies of the chosen preset.
+    pub fn new_design_from_preset(kernel: K, length: LengthUnit, preset: DesignPreset) -> Self {
+        let mut document =
+            Self::from_state(kernel, DocState::new_design_from_preset(length, preset));
+        document.mark_saved();
+        document
+    }
+
+    /// Whether the assembly is still a new design's
+    /// ([`DocState::new_design`]): its one component Component1, placed
+    /// once in the root at the identity, and nothing else; with no feature,
+    /// the design is as empty as a new one (an import into it asks nothing,
+    /// mitcad#1629).
+    pub(crate) fn is_new_design_assembly(&self) -> bool {
+        let assembly = self.assembly();
+        match (
+            assembly.components.as_slice(),
+            assembly.occurrences.as_slice(),
+        ) {
+            ([component], [occurrence]) => {
+                component.name == NEW_DESIGN_COMPONENT
+                    && component.created_by.is_none()
+                    && component.link.is_none()
+                    && component.library.is_none()
+                    && occurrence.component == component.uid
+                    && occurrence.parent == ComponentUid::ROOT
+                    && occurrence.transform.is_identity()
+            }
+            _ => false,
+        }
+    }
+
+    /// Runs `f` with changes checked against the design policy (what the
+    /// JSON commands and previews do), unless checks are suspended.
+    pub fn with_policy_checks<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.policy_checks;
+        self.policy_checks = !self.policy_suspended;
+        let out = f(self);
+        self.policy_checks = before;
+        out
+    }
+
+    /// Runs `f` without policy checks, even in the commands it runs: an
+    /// importer replays a file's design as it is.
+    pub fn without_policy_checks<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = (self.policy_checks, self.policy_suspended);
+        self.policy_checks = false;
+        self.policy_suspended = true;
+        let out = f(self);
+        (self.policy_checks, self.policy_suspended) = before;
+        out
+    }
+
+    /// The preset the design is by its root's policy and structure
+    /// ([`DesignPreset::of_design`], mitcad#3547), or None for a custom
+    /// layout.
+    pub fn design_preset(&self) -> Option<DesignPreset> {
+        DesignPreset::of_design(
+            &self.state.assembly,
+            self.state.features.iter().map(|f| &**f),
+        )
+    }
+
+    /// A component's policy.
+    pub fn policy(&self, component: ComponentUid) -> Policy {
+        self.state.assembly.policy(component)
+    }
+
+    /// Sets a component's policy: one undo step that recomputes nothing
+    /// and changes no content (what breaks the new policy is reported as
+    /// violations, [`Document::policy_report`]).
+    pub fn set_policy(
+        &mut self,
+        component: ComponentUid,
+        policy: Policy,
+    ) -> Result<(), ModelError> {
+        if !self.state.assembly.exists(component) {
+            return Err(invalid(format!("component {component} does not exist")));
+        }
+        if self.state.assembly.policy(component) == policy {
+            return Ok(());
+        }
+        self.apply_with(|state| {
+            state.assembly.set_policy(component, policy);
+            let label = format!("Policy of {}", state.assembly.name(component));
+            Ok((label, (), false))
+        })
+    }
+
+    /// What breaks each setting of a component's policy, or of `policy` in
+    /// its place (what a change would show). Objects are listed once per
+    /// setting: for containment the objects directly in the component, for
+    /// attachments and references the consumers.
+    pub fn policy_report(
+        &self,
+        component: ComponentUid,
+        policy: Option<Policy>,
+    ) -> Result<PolicyReport, ModelError> {
+        let a = &self.state.assembly;
+        if !a.exists(component) {
+            return Err(invalid(format!("component {component} does not exist")));
+        }
+        let policy = policy.unwrap_or_else(|| a.policy(component));
+        let policy_of = |c: ComponentUid| {
+            if c == component { policy } else { a.policy(c) }
+        };
+        let all = policy::violations(a, &self.state.features, &policy_of);
+        let mut found: BTreeMap<(Setting, PolicyObject), Vec<ComponentUid>> = BTreeMap::new();
+        for v in all.iter().filter(|v| v.owner == component) {
+            let others = found.entry((v.setting, v.object)).or_default();
+            if let Some(other) = v.other
+                && !others.contains(&other)
+            {
+                others.push(other);
+            }
+        }
+        let settings = Setting::ALL
+            .into_iter()
+            .map(|setting| {
+                let items = found
+                    .iter()
+                    .filter(|((s, _), _)| *s == setting)
+                    .map(|((_, object), others)| self.policy_item(*object, others.clone()))
+                    .collect();
+                (setting, items)
+            })
+            .collect();
+        Ok(PolicyReport {
+            component,
+            policy,
+            settings,
+        })
+    }
+
+    fn policy_item(&self, object: PolicyObject, others: Vec<ComponentUid>) -> PolicyItem {
+        let name = self.state.object_name(object);
+        match object {
+            PolicyObject::Feature(uid) => {
+                let entry = self.state.entry(uid);
+                let sketch = entry.is_some_and(|e| matches!(e.def, FeatureDef::Sketch(_)));
+                PolicyItem {
+                    kind: if sketch { "sketch" } else { "feature" },
+                    uid: uid.to_string(),
+                    name,
+                    component: entry.map_or(ComponentUid::ROOT, |e| e.component),
+                    others,
+                }
+            }
+            PolicyObject::Occurrence(uid) => PolicyItem {
+                kind: "occurrence",
+                uid: uid.to_string(),
+                name,
+                component: self
+                    .state
+                    .assembly
+                    .occurrence(uid)
+                    .map_or(ComponentUid::ROOT, |o| o.component),
+                others,
+            },
+        }
+    }
+
+    /// Why `component` refuses new objects of a containment setting
+    /// (sketches, features, components), or None when it allows them.
+    pub fn creation_refusal(&self, component: ComponentUid, setting: Setting) -> Option<String> {
+        (!self.policy(component).allows(setting))
+            .then(|| creation_refusal(&self.state.assembly.name(component), setting))
+    }
+
+    /// The owners whose faces and planes the next sketch of `component`
+    /// (made at the marker) cannot be attached to, each with the reason
+    /// (sketch-support picking leaves their geometry out). While no sketch
+    /// or modelling feature of the component precedes the marker, that
+    /// sketch is its first and the first-sketch settings apply too
+    /// (mitcad#293).
+    pub fn attachment_denials(&self, component: ComponentUid) -> Vec<(ComponentUid, String)> {
+        let a = &self.state.assembly;
+        let own = a.policy(component);
+        let name = a.name(component);
+        let first = !self.state.features[..self.state.marker]
+            .iter()
+            .any(|f| f.component == component && policy::starts_owner(&f.def));
+        std::iter::once(ComponentUid::ROOT)
+            .chain(a.components.iter().map(|c| c.uid))
+            .filter(|c| *c != component)
+            .filter_map(|other| {
+                let reason = if let Some(setting) =
+                    policy::refused(&own, Setting::AttachToOthers, first)
+                {
+                    attachment_reason(&name, setting)
+                } else {
+                    let setting =
+                        policy::refused(&a.policy(other), Setting::AttachmentsFromOthers, first)?;
+                    attachment_reason(&a.name(other), setting)
+                };
+                Some((other, reason))
+            })
+            .collect()
+    }
+
+    /// Where a new component that would be placed under `owner` goes
+    /// instead (mitcad#292): while checks are on and `owner`'s policy
+    /// refuses components, the nearest owner above it (along its first
+    /// path from the root) that takes them, with the placement of `owner`
+    /// in it, so that nothing moves. None when `owner` takes components,
+    /// and when no owner above it does (the command is then refused).
+    pub(crate) fn component_parent_beside(
+        &self,
+        owner: ComponentUid,
+    ) -> Option<(ComponentUid, Transform)> {
+        let a = &self.state.assembly;
+        if !self.policy_checks || a.policy(owner).components {
+            return None;
+        }
+        let path = crate::links::first_path(a, owner, None).ok()?;
+        (0..path.len()).rev().find_map(|i| {
+            let parent = a.occurrence(path[i])?.parent;
+            let takes = a.policy(parent).components && self.state.editable(parent).is_ok();
+            takes.then(|| {
+                let placement = path[i..].iter().fold(Transform::IDENTITY, |t, o| {
+                    t.after(&self.placement(*o).unwrap_or(Transform::IDENTITY))
+                });
+                (parent, placement)
+            })
+        })
+    }
+
+    /// For an edit of `feature`: the component it made before, and where a
+    /// component the edit makes goes instead of its own component
+    /// ([`Document::component_parent_beside`]).
+    pub(crate) fn made_and_beside(
+        &self,
+        feature: FeatureUid,
+    ) -> (Option<ComponentUid>, Option<(ComponentUid, Transform)>) {
+        let made = self.state.assembly.created_by(feature);
+        let beside = self
+            .state
+            .entry(feature)
+            .and_then(|e| self.component_parent_beside(e.component));
+        (made, beside)
+    }
+
+    /// Refuses a next state that adds a violation of the design policy
+    /// (counted per owner, setting, object and other owner: a consumer that
+    /// already broke a setting may not add another link that breaks it).
+    /// Violations the state already had, and fewer of them, pass, so
+    /// existing objects stay editable; a policy change itself adds none, as
+    /// both states are measured with the next state's policies. Only while
+    /// checks are on ([`Document::with_policy_checks`]). Every change goes
+    /// through here before it is computed or committed (`apply_with`,
+    /// `apply_move`, previews), so a move or reparenting is refused before
+    /// anything changes.
+    pub(crate) fn check_policy(&self, next: &DocState) -> Result<(), ModelError> {
+        if !self.policy_checks {
+            return Ok(());
+        }
+        match self.policy_refusal(next) {
+            None => Ok(()),
+            Some(message) => Err(invalid(message)),
+        }
+    }
+
+    /// Why the design policy refuses `next` (see [`Document::check_policy`]),
+    /// whether checks are on or not: what a plan shows before its command
+    /// runs (a reparenting, mitcad#219). None when it adds no violation.
+    pub(crate) fn policy_refusal(&self, next: &DocState) -> Option<String> {
+        let policy_of = |c: ComponentUid| {
+            if next.assembly.exists(c) {
+                next.assembly.policy(c)
+            } else {
+                self.state.assembly.policy(c)
+            }
+        };
+        let before = policy::violations(&self.state.assembly, &self.state.features, &policy_of);
+        let after = policy::violations(&next.assembly, &next.features, &policy_of);
+        let mut added = policy::new_violations(&before, &after);
+        // The assembly around a design edited in place (mitcad#2321): what
+        // refers to it is frozen at once, so it attaches nothing.
+        let around = |c: Option<ComponentUid>| {
+            c.and_then(|c| next.assembly.component(c))
+                .is_some_and(|c| c.in_place)
+        };
+        added.retain(|v| !around(Some(v.owner)) && !around(v.other));
+        added.first().map(|v| {
+            let mut message = next.refusal(v);
+            if added.len() > 1 {
+                message.push_str(&format!(
+                    " ({} more {} refused)",
+                    added.len() - 1,
+                    if added.len() == 2 {
+                        "item is"
+                    } else {
+                        "items are"
+                    }
+                ));
+            }
+            message
+        })
+    }
+}

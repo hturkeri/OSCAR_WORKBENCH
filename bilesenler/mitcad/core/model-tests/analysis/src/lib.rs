@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api (mitcad#777): Section
+//! analyses, Measure, plane geometry, measurement objects and the
+//! annotations grown from them.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod analysis_tests;
+mod annotation_tests;
+mod image_reference_tests;
+mod measure_tests;
+mod measurement_tests;
+mod plane_geometry_tests;
+// Material and process notes (mitcad#1049).
+mod body_note_tests;
+// Physical Properties' boxes, counts and component scopes (mitcad#1095).
+mod physical_properties_tests;
+// Comments pinned to the model for an AI agent (mitcad#1119).
+mod comment_tests;
+// Section Analysis through a pick: a round face, a circular or straight
+// edge (mitcad#1769).
+mod section_pick_tests;
+// Draft Analysis kept in the document and its query (mitcad#2166).
+mod draft_analysis_tests;
+// Point clouds and Point Cloud Deviation (mitcad#2240).
+mod point_cloud_tests;
+// Decals: images put on faces, following them (mitcad#2244).
+mod decal_tests;
+// Point cloud tools: align, filter, reconstruct (mitcad#2516).
+mod point_cloud_tools_tests;
+// Minimum Radius kept in the document and its query (mitcad#2518).
+mod min_radius_tests;
+// Minimum Distance kept in the document and its query (mitcad#2519).
+mod minimum_distance_tests;
+// Surface quality analyses: Zebra, Curvature Map, Isocurve Analysis and
+// Environment Map kept in the document and their query (mitcad#2517).
+mod surface_analysis_tests;
+// Curvature combs of sketch curves and edges (mitcad#2520).
+mod curvature_comb_tests;
+// Accessibility Analysis kept in the document and its query (mitcad#2638).
+mod accessibility_analysis_tests;
+// Interference checks kept in the document and run again by their name
+// (mitcad#2664).
+mod interference_analysis_tests;
+// Thickness Analysis kept in the document and its query (mitcad#2639).
+mod thickness_analysis_tests;
+// Interference where the design places the bodies (mitcad#2685).
+mod interference_placement_tests;
+// Trace Image: an image reference traced into a sketch's curves
+// (mitcad#2674).
+mod image_trace_tests;
+// Check Geometry's query (mitcad#3113).
+mod check_geometry_tests;
+
+// The bodies within a distance of a placed body, for Show Surrounding
+// Bodies (mitcad#3114).
+mod surrounding_bodies_tests;
+
+// Survey point clouds: full imports kept on disk, reopened without their
+// scan, Terrain Volume and Extract Contours (mitcad#3363).
+mod survey_point_cloud_tests;
+// Annotations scoped to the bodies the model view shows and to the
+// feature being edited (mitcad#3248).
+mod annotation_scope_tests;
+// A survey larger than a memory cap, sampled and whole, with this crate's
+// counting allocator; the one-off acceptance run on a large file, ignored
+// (mitcad#3434).
+mod survey_large_file_tests;
+// Curvature Comb of 3D sketch curves, the tightest bends, the radius limit,
+// Read Radius and the kept analysis (mitcad#3636).
+mod curvature_comb_3636_tests;
+// Measure's live readout: a pick's click placed where the pick is measured
+// (mitcad#3551).
+mod measure_click_3551_tests;
+// Measure's Smallest radius of curvature: a curve that stands still has
+// undefined curvature (mitcad#3702).
+mod curvature_comb_3702_tests;
+// Symmetry Check kept in the document and its query (mitcad#3867).
+mod symmetry_check_tests;

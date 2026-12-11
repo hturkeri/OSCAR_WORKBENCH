@@ -1,0 +1,5805 @@
+// SPDX-License-Identifier: MIT
+// The SHEET PARTS tab (mitcad#210, renamed in mitcad#2602; the model's side in
+// commands.md, "Sheet rules and base Face" to "Sheet Unfold, Refold and Flat
+// Pattern"): Sheet Rules, Face, Flange, Contour Flange, Hem, Convert to Sheet Metal, Bend, Fold,
+// Corner Round, Corner Chamfer, Unfold, Refold, Sheet Cut and Flat Pattern. Picks on a sheet body
+// are faces and edges; the model's `sheet_reference` and `sheet_seam`
+// queries turn them into the semantic references (panels, bends,
+// boundaries, corners) the definitions keep, and `load` turns those back
+// into the faces and edges that carry their names.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <initializer_list>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+#include "framework/ModelMessages.hpp"
+#include "framework/UserText.hpp"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QStringList>
+
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
+
+#include "../browser/DocumentHost.hpp"
+#include "../framework/CommandRegistry.hpp"
+#include "../framework/Dialogs.hpp"
+#include "../framework/ModelShapes.hpp"
+#include "CommandFactories.hpp"
+#include "CommandSupport.hpp"
+#include "Commands.hpp"
+#include "SheetProcess.hpp"
+
+// The labels of this file's fixed choices for the catalogues: the panel
+// looks them up in the context Choice (mitcad#2737).
+[[maybe_unused]] static const char* const kSheetCommandsChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Legacy Tear Slot"),
+    QT_TRANSLATE_NOOP("Choice", "New Rules"),
+    QT_TRANSLATE_NOOP("Choice", "Press Brake"),
+    QT_TRANSLATE_NOOP("Choice", "Die Formed"),
+    QT_TRANSLATE_NOOP("Choice", "Count"),
+    QT_TRANSLATE_NOOP("Choice", "Chord Tolerance"),
+    // Contour Flange's Width (mitcad#3127).
+    QT_TRANSLATE_NOOP("Choice", "Edge"),
+    QT_TRANSLATE_NOOP("Choice", "Between"),
+    QT_TRANSLATE_NOOP("Choice", "Flipped"),
+};
+
+namespace mitcad::cmd {
+namespace {
+
+
+QString key(const char* text) { return QString::fromLatin1(text); }
+
+const Choices kSides = {{QStringLiteral("front"), QStringLiteral("Front")},
+                        {QStringLiteral("back"), QStringLiteral("Back")}};
+const Choices kBendReliefs = {{QStringLiteral("rectangular"), QStringLiteral("Rectangular")},
+                              {QStringLiteral("round"), QStringLiteral("Round")}};
+const Choices kCornerReliefs = {{QStringLiteral("rectangular"), QStringLiteral("Rectangular")},
+                                {QStringLiteral("round"), QStringLiteral("Round")},
+                                {QStringLiteral("tear"), QStringLiteral("Tear")}};
+
+InputDef bendReliefInput(const QString& id, const QString& label) {
+  return choiceInput(id, label, kBendReliefs, QStringLiteral("round"))
+      .withChoices([id](const CommandState& state) {
+        Choices choices = kBendReliefs;
+        for (auto& choice : choices) {
+          choice.second = QCoreApplication::translate("Choice", choice.second.toUtf8().constData());
+        }
+        // Keep the saved value until the user chooses a supported relief.
+        if (state.choice(id) == QStringLiteral("tear")) {
+          choices.append({QStringLiteral("tear"), QCoreApplication::translate("Choice", "Legacy Tear Slot")});
+        }
+        return choices;
+      });
+}
+
+const Choices kLengthModes = {{QStringLiteral("tangent"), QStringLiteral("Tangent Length")},
+                              {QStringLiteral("inner"), QStringLiteral("Inner Length")},
+                              {QStringLiteral("outer"), QStringLiteral("Outer Length")},
+                              {QStringLiteral("outer_tangent"), QStringLiteral("Outer Tangent Length")}};
+const Choices kPositions = {{QStringLiteral("bend_line"), QStringLiteral("Bend Line")},
+                            {QStringLiteral("inside"), QStringLiteral("Inside")},
+                            {QStringLiteral("outside"), QStringLiteral("Outside")},
+                            {QStringLiteral("edge"), QStringLiteral("At Edge")}};
+// A flange's positions add the bend's outer surface touching the side
+// plane through the edge (`side_tangent`, mitcad#242: the imports' hems).
+const Choices kFlangePositions = {{QStringLiteral("bend_line"), QStringLiteral("Bend Line")},
+                                  {QStringLiteral("inside"), QStringLiteral("Inside")},
+                                  {QStringLiteral("outside"), QStringLiteral("Outside")},
+                                  {QStringLiteral("edge"), QStringLiteral("At Edge")},
+                                  {QStringLiteral("side_tangent"), QStringLiteral("Tangent to Side")}};
+// A flange's hem form (mitcad#1383; the model's `hem`, mitcad#1378): None is
+// a plain flange. Flat, Open and Rolled (mitcad#2112) follow, so that the
+// earlier forms keep their places in the list.
+const Choices kHemForms = {{QStringLiteral("none"), QStringLiteral("None")},
+                           {QStringLiteral("teardrop"), QStringLiteral("Teardrop")},
+                           {QStringLiteral("rope"), QStringLiteral("Rope")},
+                           {QStringLiteral("double"), QStringLiteral("Double")},
+                           {QStringLiteral("flat"), QStringLiteral("Flat")},
+                           {QStringLiteral("open"), QStringLiteral("Open")},
+                           {QStringLiteral("rolled"), QStringLiteral("Rolled")}};
+// The Hem command's forms (mitcad#2112), Flat first.
+const Choices kHemCommandForms = {{QStringLiteral("flat"), QStringLiteral("Flat")},
+                                  {QStringLiteral("open"), QStringLiteral("Open")},
+                                  {QStringLiteral("teardrop"), QStringLiteral("Teardrop")},
+                                  {QStringLiteral("rolled"), QStringLiteral("Rolled")},
+                                  {QStringLiteral("rope"), QStringLiteral("Rope")},
+                                  {QStringLiteral("double"), QStringLiteral("Double")}};
+// Where a hem's edge ends up (mitcad#2112): its bend starting at the edge,
+// or its bend's outer surface touching the side plane through the edge.
+const Choices kHemPositions = {{QStringLiteral("edge"), QStringLiteral("At Edge")},
+                               {QStringLiteral("side_tangent"), QStringLiteral("Tangent to Side")}};
+// The corner joint of a flange whose wall closes against another wall of
+// the sheet (the model's `corner`, mitcad#1410); None is a free end. The
+// list takes further joints (flush, overlap) as they come.
+const Choices kFlangeCorners = {{QStringLiteral("none"), QStringLiteral("None")},
+                                {QStringLiteral("open"), QStringLiteral("Open")},
+                                {QStringLiteral("half_open"), QStringLiteral("Half Open")}};
+// How much of the edge a flange covers: all of it, all but the offsets
+// from its ends, or a width each way from its middle (the model's `width`,
+// which may pass the edge's ends, mitcad#242).
+const Choices kFlangeWidths = {{QStringLiteral("whole"), QStringLiteral("Whole Edge")},
+                               {QStringLiteral("offsets"), QStringLiteral("Offsets from the Ends")},
+                               {QStringLiteral("middle"), QStringLiteral("From the Middle")}};
+// How the walls of a flange on several edges meet at their corners (the
+// model's `miter`, mitcad#1872): on the bisecting plane, or one wall
+// running past the other.
+const Choices kFlangeMiters = {{QStringLiteral("bisect"), QStringLiteral("Bisect")},
+                               {QStringLiteral("earlier_runs_past"), QStringLiteral("Earlier Edge Runs Past")},
+                               {QStringLiteral("later_runs_past"), QStringLiteral("Later Edge Runs Past")}};
+// A double bend's shape (the model's `shape`, mitcad#3125).
+const Choices kDoubleBendShapes = {{QStringLiteral("angle"), QStringLiteral("Angle")},
+                                   {QStringLiteral("fix_edges"), QStringLiteral("Fix Edges")},
+                                   {QStringLiteral("degrees_45"), QStringLiteral("45 Degrees")},
+                                   {QStringLiteral("full_radius"), QStringLiteral("Full Radius")},
+                                   {QStringLiteral("degrees_90"), QStringLiteral("90 Degrees")}};
+// How a Corner Chamfer is sized (mitcad#3125): two distances, or a distance
+// and the bevel's angle (the model's `distances.angle`).
+const Choices kChamferTypes = {{QStringLiteral("distances"), QStringLiteral("Two Distances")},
+                               {QStringLiteral("angle"), QStringLiteral("Distance and Angle")}};
+// Flange's own widths (mitcad#3125): the Hem panel's, and Between two
+// picks along the edge (the model's `width` of type `between`).
+const Choices kFlangeOwnWidths = {{QStringLiteral("whole"), QStringLiteral("Whole Edge")},
+                                  {QStringLiteral("offsets"), QStringLiteral("Offsets from the Ends")},
+                                  {QStringLiteral("middle"), QStringLiteral("From the Middle")},
+                                  {QStringLiteral("between"), QStringLiteral("Between")}};
+// How a flange's length is given (mitcad#3125): a distance, or To a picked
+// vertex, edge or plane (the model's `length.to`).
+const Choices kLengthExtents = {{QStringLiteral("distance"), QStringLiteral("Distance")},
+                                {QStringLiteral("to"), QStringLiteral("To")}};
+// The shape of the corners of a flange on several edges (the model's
+// `corner_shape`, mitcad#3125).
+const Choices kCornerShapes = {{QStringLiteral("miter"), QStringLiteral("Miter")},
+                               {QStringLiteral("trim_to_bend"), QStringLiteral("Trim to Bend")},
+                               {QStringLiteral("weld_gap"), QStringLiteral("Weld Gap")},
+                               {QStringLiteral("diagonal"), QStringLiteral("Diagonal")}};
+// The labels of mitcad#3125's choices above, for the catalogues
+// (docs/translations.md, "Fixed choices").
+[[maybe_unused]] constexpr const char* kSheetOptionLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "Fix Edges"),   QT_TRANSLATE_NOOP("Choice", "45 Degrees"),
+    QT_TRANSLATE_NOOP("Choice", "Full Radius"), QT_TRANSLATE_NOOP("Choice", "90 Degrees"),
+    QT_TRANSLATE_NOOP("Choice", "Between"),     QT_TRANSLATE_NOOP("Choice", "Trim to Bend"),
+    QT_TRANSLATE_NOOP("Choice", "Weld Gap"),    QT_TRANSLATE_NOOP("Choice", "Diagonal")};
+// How a double bend between edges of different lengths along the bend
+// extends the shorter face (the model's `extend`, mitcad#3266); None keeps
+// such edges refused.
+const Choices kDoubleBendExtends = {{QStringLiteral("none"), QStringLiteral("None")},
+                                    {QStringLiteral("aligned"), QStringLiteral("Aligned")},
+                                    {QStringLiteral("perpendicular"), QStringLiteral("Perpendicular")}};
+[[maybe_unused]] constexpr const char* kDoubleBendExtendLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "None"), QT_TRANSLATE_NOOP("Choice", "Aligned"),
+    QT_TRANSLATE_NOOP("Choice", "Perpendicular")};
+// What a flange's length, angle or width may be taken from (mitcad#3125):
+// a vertex or point, an edge, a face or a plane.
+constexpr SelectFilter kFlangePickKinds = SelectKind::Vertex | SelectKind::Point | SelectKind::SketchPoint |
+                                          SelectKind::Edge | SelectKind::Axis | SelectKind::Face | SelectKind::Plane;
+
+// --- Picks and semantic references
+
+bool isSheetFace(const SelectionItem& item, const QString& role) {
+  return item.kind == SelectKind::Face && item.name.contains(QLatin1Char(':') + role + QLatin1Char('('));
+}
+
+// A wall of a sheet: a face along a boundary, or an edge on one.
+bool isWall(const SelectionItem& item) {
+  return (item.kind == SelectKind::Face || item.kind == SelectKind::Edge) &&
+         item.name.contains(QStringLiteral(":sheet_side"));
+}
+
+bool isPanelFace(const SelectionItem& item) {
+  return isSheetFace(item, QStringLiteral("sheet_front")) || isSheetFace(item, QStringLiteral("sheet_back"));
+}
+
+bool isBendFace(const SelectionItem& item) {
+  return isSheetFace(item, QStringLiteral("sheet_bend_front")) ||
+         isSheetFace(item, QStringLiteral("sheet_bend_back"));
+}
+
+// The edge between two walls of a panel: a corner.
+// An edge through the thickness between two walls of a flat face, or
+// between a wall of a flat face and the side of a bend (a corner where the
+// bend starts, mitcad#1765).
+bool isCorner(const SelectionItem& item) {
+  if (item.kind != SelectKind::Edge) {
+    return false;
+  }
+  const qsizetype walls = item.name.count(QStringLiteral(":sheet_side"));
+  return walls == 2 || (walls == 1 && item.name.count(QStringLiteral(":sheet_bend_side")) == 1);
+}
+
+// The model's answer for a pick (commands.md, `sheet_reference`), or an
+// error in `built`. `stored`: the boundary an edit loaded for the wall
+// (loadedBoundary), which chooses its piece when no point was picked.
+QJsonObject sheetPick(const SelectionItem& item, const CommandContext& context, Built& built,
+                      const QString& input, const QJsonObject& stored = QJsonObject()) {
+  QJsonObject query{{QStringLiteral("query"), QStringLiteral("sheet_reference")},
+                    {QStringLiteral("body"), item.owner}};
+  query.insert(item.kind == SelectKind::Edge ? QStringLiteral("edge") : QStringLiteral("face"), item.name);
+  if (item.at) {
+    query.insert(QStringLiteral("at"), QJsonArray{(*item.at)[0], (*item.at)[1], (*item.at)[2]});
+  } else if (!stored.isEmpty()) {
+    query.insert(QStringLiteral("boundary"), stored);
+  }
+  try {
+    return context.queryObject(query);
+  } catch (const std::exception& error) {
+    built = Built::failure(mitcad::modelMessage(mitcad::userText(QString::fromUtf8(error.what()))), input);
+    return {};
+  }
+}
+
+// The panel of a picked panel face, or an error.
+QJsonObject pickedPanel(const SelectionItem& item, const CommandContext& context, Built& built,
+                        const QString& input) {
+  const QJsonObject pick = sheetPick(item, context, built, input);
+  const QJsonObject domain = pick.value(QStringLiteral("domain")).toObject();
+  if (built.error.isEmpty() && domain.value(QStringLiteral("kind")).toString() != QStringLiteral("panel")) {
+    built = Built::failure(QObject::tr("Select a flat face of the sheet."), input);
+  }
+  return domain.value(QStringLiteral("id")).toObject();
+}
+
+QJsonObject pickedBend(const SelectionItem& item, const CommandContext& context, Built& built,
+                       const QString& input) {
+  const QJsonObject pick = sheetPick(item, context, built, input);
+  const QJsonObject domain = pick.value(QStringLiteral("domain")).toObject();
+  if (built.error.isEmpty() && domain.value(QStringLiteral("kind")).toString() != QStringLiteral("bend")) {
+    built = Built::failure(QObject::tr("Select faces of bends."), input);
+  }
+  return domain.value(QStringLiteral("id")).toObject();
+}
+
+QString slotText(const QJsonObject& id) {
+  return QString::number(id.value(QStringLiteral("slot")).toInt());
+}
+
+// The name a wall's curve has in face names: F2:sheet_curve(c2[c1,c3]).
+QString curveKey(const QJsonObject& curve) {
+  if (str(curve, "type") == QStringLiteral("generated")) {
+    return QStringLiteral("%1:sheet_curve(%2)").arg(str(curve, "feature")).arg(curve.value(QStringLiteral("slot")).toInt());
+  }
+  return QStringLiteral("%1:sheet_curve(%2)").arg(str(curve, "sketch"), str(curve, "segment"));
+}
+
+QString wallName(const QJsonObject& panel, const QJsonObject& curve) {
+  return QStringLiteral("%1:sheet_side%2(%3)").arg(str(panel, "feature"), slotText(panel), curveKey(curve));
+}
+
+SelectionItem face(const QString& body, const QString& name) {
+  return SelectionItem{SelectKind::Face, body, name, QStringLiteral("plane")};
+}
+
+SelectionItem panelFace(const QString& body, const QJsonObject& panel) {
+  return face(body, QStringLiteral("%1:sheet_front(%2)").arg(str(panel, "feature"), slotText(panel)));
+}
+
+SelectionItem bendFace(const QString& body, const QJsonObject& bend) {
+  return SelectionItem{SelectKind::Face, body,
+                       QStringLiteral("%1:sheet_bend_front(%2)").arg(str(bend, "feature"), slotText(bend)),
+                       QStringLiteral("cylinder")};
+}
+
+SelectionItem wallFace(const QString& body, const QJsonObject& boundary) {
+  return face(body, wallName(boundary.value(QStringLiteral("panel")).toObject(),
+                             boundary.value(QStringLiteral("curve")).toObject()));
+}
+
+// The boundaries an edit loaded for the walls of an input (mitcad#3726). A
+// wall's face names its curve only, so the piece a stored boundary names
+// (one of the stretches beside a partial flange, with its point on the
+// panel) would be lost when the edit asks for the wall again with no point
+// picked: the build gives the model the stored boundary with the wall.
+QString loadedBoundariesId(const QString& input) {
+  return QStringLiteral("loaded_boundaries_") + input;
+}
+
+void keepLoadedBoundaries(CommandState& state, const QString& input, const QJsonArray& boundaries) {
+  state.setObject(loadedBoundariesId(input), {{QStringLiteral("boundaries"), boundaries}});
+}
+
+// A feature's `boundary` and its further `boundaries`, in order.
+QJsonArray featureBoundaries(const QJsonObject& feature) {
+  QJsonArray all{feature.value(QStringLiteral("boundary"))};
+  for (const QJsonValue further : feature.value(QStringLiteral("boundaries")).toArray()) {
+    all.append(further);
+  }
+  return all;
+}
+
+// The stored boundary an edit loaded for the `index`-th pick of an input,
+// while it is the wall the edit loaded and no point was picked on it;
+// empty otherwise (a fresh pick decides).
+QJsonObject loadedBoundary(const CommandState& state, const QString& input, const SelectionItem& item,
+                           qsizetype index) {
+  if (item.at || item.kind != SelectKind::Face) {
+    return {};
+  }
+  const QJsonArray loaded = state.object(loadedBoundariesId(input)).value(QStringLiteral("boundaries")).toArray();
+  if (index >= 0 && index < loaded.size() && wallFace(item.owner, loaded.at(index).toObject()) == item) {
+    return loaded.at(index).toObject();
+  }
+  for (const QJsonValue boundary : loaded) {
+    if (wallFace(item.owner, boundary.toObject()) == item) {
+      return boundary.toObject();
+    }
+  }
+  return {};
+}
+
+// The edge between the walls of a corner's two curves.
+SelectionItem cornerEdge(const QString& body, const QJsonObject& corner) {
+  const QJsonObject panel = corner.value(QStringLiteral("panel")).toObject();
+  QString a = wallName(panel, corner.value(QStringLiteral("incoming")).toObject());
+  QString b = wallName(panel, corner.value(QStringLiteral("outgoing")).toObject());
+  if (b < a) {
+    std::swap(a, b);
+  }
+  return SelectionItem{SelectKind::Edge, body, QStringLiteral("E{%1|%2}").arg(a, b), QStringLiteral("line")};
+}
+
+// The edges the stored corners of a Corner Round or Corner Chamfer lie on
+// in the body where the model is now (the model's `sheet_corner_edges`,
+// mitcad#1766): a corner beside a bend is the edge between its wall and
+// the bend's side, which no name made from the corner's two curves gives.
+// A corner the body has no edge for (one its own round took away, before
+// the edit rolls the timeline back) keeps the edge between the walls of
+// its two curves.
+Selection cornerEdges(const QString& body, const QJsonArray& corners, const CommandContext& context) {
+  QJsonArray found;
+  try {
+    found = context
+                .queryObject({{QStringLiteral("query"), QStringLiteral("sheet_corner_edges")},
+                              {QStringLiteral("body"), body},
+                              {QStringLiteral("corners"), corners}})
+                .value(QStringLiteral("edges"))
+                .toArray();
+  } catch (const std::exception& error) {
+    qDebug().noquote() << QStringLiteral("Corner edges not found: %1").arg(QString::fromUtf8(error.what()));
+  }
+  Selection edges;
+  for (qsizetype i = 0; i < corners.size(); ++i) {
+    const QString name = i < found.size() ? found.at(i).toString() : QString();
+    edges.append(name.isEmpty() ? cornerEdge(body, corners.at(i).toObject())
+                                : SelectionItem{SelectKind::Edge, body, name, QStringLiteral("line")});
+  }
+  return edges;
+}
+
+// --- Values
+
+// The signed angle: Flip turns the bend the other way.
+QJsonValue angleOf(const CommandState& state) {
+  const QString angle = state.expression(QStringLiteral("angle"));
+  return state.checked(QStringLiteral("flip")) ? QJsonValue(QStringLiteral("-(%1)").arg(angle)) : QJsonValue(angle);
+}
+
+// Whether a flange's panel makes a hem form (Hem not None).
+bool isHem(const CommandState& state) {
+  const QString form = state.choice(QStringLiteral("hem"));
+  return !form.isEmpty() && form != QStringLiteral("none");
+}
+
+// Whether a flange's panel makes a rolled hem (mitcad#2112): one bend of the
+// Angle and no wall, so the Angle shows and the Length does not.
+bool isRolledHem(const CommandState& state) { return state.choice(QStringLiteral("hem")) == QStringLiteral("rolled"); }
+
+// Whether a flange's panel makes a corner joint (Corner not None).
+bool isCornerJoint(const CommandState& state) {
+  const QString corner = state.choice(QStringLiteral("corner"));
+  return !corner.isEmpty() && corner != QStringLiteral("none");
+}
+
+// Whether a flange's wall is drawn by a profile sketch (mitcad#1648): the
+// hidden input `profile` names the sketch.
+bool hasProfile(const CommandState& state) { return !state.text(QStringLiteral("profile")).isEmpty(); }
+
+// Whether the Flange panel has several edges (mitcad#1872): one flange
+// with a wall on each and mitered corners, without hem, corner joint,
+// width or profile.
+bool severalEdges(const CommandState& state) { return state.items(QStringLiteral("edge")).size() > 1; }
+
+// The Flange panel's Corners (mitcad#1877): one row per corner whose Miter
+// is its own (the model's `corner_miters`), the corner picked in the view
+// (an edge or a vertex where two of the flange's edges meet) or, as an
+// edit loads it, given by its two edges (the hidden `edges`, "0,1").
+const QString kCornerMiters = QStringLiteral("corner_miters");
+
+// The two edges a Corners row names: by its pick, the corner of the
+// flange's edges `edges` (their boundaries) nearest the pick (the model's
+// `sheet_flange_corners`), else a corner whose two walls the picked edge
+// lies between; else the edges it was loaded with. False when the row
+// names none; `built` fails when its pick is no corner of the flange.
+bool cornerEdges(const CommandState& row, const QString& rowKey, const QString& body, const QJsonArray& edges,
+                 const CommandContext& context, QJsonArray& corners, Built& built, int& first, int& second) {
+  const Selection& picked = row.items(QStringLiteral("corner"));
+  if (picked.isEmpty()) {
+    const QStringList pair = row.text(QStringLiteral("edges")).split(QLatin1Char(','));
+    bool ok = pair.size() == 2;
+    if (ok) {
+      bool read = false;
+      first = pair.at(0).toInt(&read);
+      ok = read;
+      second = pair.at(1).toInt(&read);
+      ok = ok && read;
+    }
+    return ok;
+  }
+  if (corners.isEmpty()) {
+    try {
+      corners = context
+                    .queryObject({{QStringLiteral("query"), QStringLiteral("sheet_flange_corners")},
+                                  {QStringLiteral("body"), body},
+                                  {QStringLiteral("edges"), edges}})
+                    .value(QStringLiteral("corners"))
+                    .toArray();
+    } catch (const std::exception& error) {
+      built = Built::failure(mitcad::modelMessage(mitcad::userText(QString::fromUtf8(error.what()))), rowKey);
+      return false;
+    }
+  }
+  const SelectionItem& item = picked.first();
+  double nearest = std::numeric_limits<double>::infinity();
+  for (const QJsonValue& value : corners) {
+    const QJsonObject corner = value.toObject();
+    const QJsonArray pair = corner.value(QStringLiteral("edges")).toArray();
+    if (pair.size() != 2) {
+      continue;
+    }
+    const int a = pair.at(0).toInt();
+    const int b = pair.at(1).toInt();
+    double distance = 0.0;
+    if (item.at) {
+      const QJsonArray at = corner.value(QStringLiteral("at")).toArray();
+      for (int i = 0; i < 3; ++i) {
+        const double d = at.at(i).toDouble() - (*item.at)[static_cast<std::size_t>(i)];
+        distance += d * d;
+      }
+    } else {
+      // No point: the edge between the two walls of the corner.
+      const auto wall = [&edges](int k) {
+        const QJsonObject edge = edges.at(k).toObject();
+        return wallName(edge.value(QStringLiteral("panel")).toObject(), edge.value(QStringLiteral("curve")).toObject());
+      };
+      if (!item.name.contains(wall(a)) || !item.name.contains(wall(b))) {
+        continue;
+      }
+    }
+    if (distance < nearest) {
+      nearest = distance;
+      first = a;
+      second = b;
+    }
+  }
+  if (!std::isfinite(nearest)) {
+    built = Built::failure(QObject::tr("Pick a corner where two of the flange's edges meet."), rowKey);
+    return false;
+  }
+  return true;
+}
+
+// The Corners rows as the model's `corner_miters` (mitcad#1877); a row
+// that names no corner is left out.
+QJsonArray cornerMiters(const CommandState& state, const QString& body, const QJsonArray& edges,
+                        const CommandContext& context, Built& built) {
+  QJsonArray out;
+  QJsonArray corners;
+  for (int i = 0; i < state.rows(kCornerMiters); ++i) {
+    const CommandState row = state.row(kCornerMiters, i);
+    int first = -1;
+    int second = -1;
+    const QString key = CommandState::rowKey(kCornerMiters, i, QStringLiteral("corner"));
+    if (!cornerEdges(row, key, body, edges, context, corners, built, first, second)) {
+      if (!built.error.isEmpty()) {
+        return {};
+      }
+      continue;
+    }
+    QJsonArray pair;
+    pair.append(first);
+    pair.append(second);
+    QJsonObject corner;
+    corner.insert(QStringLiteral("edges"), pair);
+    corner.insert(QStringLiteral("miter"), row.choice(QStringLiteral("miter")));
+    out.append(corner);
+  }
+  return out;
+}
+
+// The Corners list of a flange on several edges (mitcad#1877; Contour
+// Flange's too, mitcad#3380): one row per corner whose Miter is its own,
+// the corner picked in the view (an edge or a vertex where two of the
+// flange's edges meet) or, as an edit loads it, named by its two edges
+// until a corner is picked.
+InputDef cornerMitersInput(std::function<bool(const CommandState&)> visible) {
+  InputDef cornerPick =
+      selectionInput(QStringLiteral("corner"), QObject::tr("Corner"), SelectKind::Edge | SelectKind::Vertex, 0, 1)
+          .withTooltip(QObject::tr("An edge or a vertex of the sheet where two of the flange's edges meet"));
+  cornerPick.emptyShows = [](const CommandState& row) -> std::pair<QString, QColor> {
+    const QStringList pair = row.text(QStringLiteral("edges")).split(QLatin1Char(','));
+    if (pair.size() != 2) {
+      return {};
+    }
+    return {QObject::tr("Edges %1 and %2").arg(pair.at(0).toInt() + 1).arg(pair.at(1).toInt() + 1), QColor()};
+  };
+  return listInput(kCornerMiters, QObject::tr("Corners"),
+                   {cornerPick,
+                    textInput(QStringLiteral("edges"), QObject::tr("Edges")).withVisible([](const CommandState&) {
+                      return false;
+                    }),
+                    choiceInput(QStringLiteral("miter"), QObject::tr("Miter"), kFlangeMiters, QStringLiteral("bisect"))
+                        .withTooltip(QObject::tr("How the two walls meet at this corner, in place of the flange's Miter"))},
+                   QObject::tr("Add Corner"), QObject::tr("Corner %1"), 0)
+      .withTooltip(QObject::tr("Corners whose walls meet otherwise than the flange's Miter says"))
+      .withVisible(std::move(visible));
+}
+
+// An edit's Corners rows (mitcad#1877): each by its two edges until a
+// corner is picked in its row.
+void loadCornerMiters(const QJsonObject& feature, CommandState& state) {
+  const QJsonArray ownMiters = feature.value(QStringLiteral("corner_miters")).toArray();
+  state.setRows(kCornerMiters, static_cast<int>(ownMiters.size()));
+  for (int i = 0; i < static_cast<int>(ownMiters.size()); ++i) {
+    const QJsonObject own = ownMiters.at(i).toObject();
+    const QJsonArray pair = own.value(QStringLiteral("edges")).toArray();
+    state.setText(CommandState::rowKey(kCornerMiters, i, QStringLiteral("edges")),
+                  QStringLiteral("%1,%2").arg(pair.at(0).toInt()).arg(pair.at(1).toInt()));
+    state.setChoice(CommandState::rowKey(kCornerMiters, i, QStringLiteral("miter")),
+                    own.value(QStringLiteral("miter")).toString(QStringLiteral("bisect")));
+  }
+}
+
+// The Flange panel's Profile row (mitcad#1648): what draws the wall, with
+// Edit Profile (and Remove Profile once there is one).
+InputNote flangeProfileNote(const CommandState& state) {
+  InputNote note;
+  if (hasProfile(state)) {
+    note.text = QObject::tr("The wall is the outline of its profile sketch.");
+    note.actions = {QObject::tr("Edit Profile"), QObject::tr("Remove Profile")};
+  } else {
+    note.text = QObject::tr("The wall is a rectangle of the length and width.");
+    note.actions = {QObject::tr("Edit Profile")};
+  }
+  return note;
+}
+
+// A hem's angle: only its side counts (the bends follow from its sizes),
+// so 180 degrees to the side of the Angle field (hidden for a hem; a
+// loaded hem's own angle) and Flip.
+QJsonValue hemAngleOf(const CommandState& state) {
+  const double angle = state.value(QStringLiteral("angle"));
+  bool back = std::isfinite(angle) ? angle < 0.0
+                                   : state.expression(QStringLiteral("angle")).trimmed().startsWith(QLatin1Char('-'));
+  if (state.checked(QStringLiteral("flip"))) {
+    back = !back;
+  }
+  return QJsonValue(back ? QStringLiteral("-180 deg") : QStringLiteral("180 deg"));
+}
+
+InputDef angleInput() {
+  return valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("90 deg"))
+      .withTooltip(QObject::tr("The bend's rotation from flat; positive towards the sheet's back"));
+}
+
+// The radius and relief overrides of the rules (Flange, Bend, Fold).
+QVector<InputDef> overrideInputs(bool relief) {
+  const auto custom = [](const CommandState& s) { return s.checked(QStringLiteral("custom_radius")); };
+  QVector<InputDef> inputs{
+      checkInput(QStringLiteral("custom_radius"), QObject::tr("Own Bend Radius"), false)
+          .withTooltip(QObject::tr("Off: the rules' bend radius")),
+      valueInput(QStringLiteral("radius"), QObject::tr("Bend Radius"), ValueKind::Length, QStringLiteral("1 mm")).withStepMinimum(0.0, true)
+          .withVisible(custom),
+  };
+  if (relief) {
+    const auto own = [](const CommandState& s) { return s.checked(QStringLiteral("custom_relief")); };
+    inputs << checkInput(QStringLiteral("custom_relief"), QObject::tr("Own Bend Relief"), false)
+                  .withTooltip(QObject::tr("Off: the rules' bend relief"))
+           << bendReliefInput(QStringLiteral("relief_type"), QObject::tr("Relief Shape"))
+                  .withVisible(own)
+           << valueInput(QStringLiteral("relief_width"), QObject::tr("Relief Width"), ValueKind::Length,
+                         QStringLiteral("1 mm"))
+                  .withVisible(own)
+           << valueInput(QStringLiteral("relief_depth"), QObject::tr("Relief Depth"), ValueKind::Length,
+                         QStringLiteral("2 mm"))
+                  // Where it is measured from (mitcad#3717).
+                  .withTooltip(QObject::tr("From where the bend starts on the face to the relief's tip, a Round relief's "
+                                             "half circle included"))
+                  .withVisible([own](const CommandState& state) {
+                    return own(state) && state.choice(QStringLiteral("relief_type")) != QStringLiteral("tear");
+                  });
+  }
+  return inputs;
+}
+
+void addOverrides(QJsonObject& def, const CommandState& state) {
+  if (state.checked(QStringLiteral("custom_radius"))) {
+    def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+  }
+  if (state.checked(QStringLiteral("custom_relief"))) {
+    def.insert(QStringLiteral("relief"), QJsonObject{{QStringLiteral("type"), state.choice(QStringLiteral("relief_type"))},
+                                                     {QStringLiteral("width"), state.expression(QStringLiteral("relief_width"))},
+                                                     {QStringLiteral("depth"), state.expression(QStringLiteral("relief_depth"))}});
+  }
+  // A fold's own allowance (mitcad#1939), which the panel does not show,
+  // is kept as it was loaded.
+  const QJsonObject own = state.object(QStringLiteral("own_allowance"));
+  if (!own.isEmpty()) {
+    def.insert(QStringLiteral("allowance"), own);
+  }
+}
+
+void loadOverrides(const QJsonObject& def, CommandState& state, const CommandContext& context) {
+  if (def.contains(QStringLiteral("radius"))) {
+    state.setChecked(QStringLiteral("custom_radius"), true);
+    loadValue(state, QStringLiteral("radius"), def.value(QStringLiteral("radius")), def, context);
+  }
+  const QJsonObject relief = def.value(QStringLiteral("relief")).toObject();
+  if (!relief.isEmpty()) {
+    state.setChecked(QStringLiteral("custom_relief"), true);
+    state.setChoice(QStringLiteral("relief_type"), str(relief, "type"));
+    loadValue(state, QStringLiteral("relief_width"), relief.value(QStringLiteral("width")), def, context);
+    loadValue(state, QStringLiteral("relief_depth"), relief.value(QStringLiteral("depth")), def, context);
+  }
+  state.setObject(QStringLiteral("own_allowance"), def.value(QStringLiteral("allowance")).toObject());
+}
+
+void loadAngle(const QJsonObject& def, CommandState& state, const CommandContext& context) {
+  loadValue(state, QStringLiteral("angle"), def.value(QStringLiteral("angle")), def, context);
+  state.setChecked(QStringLiteral("flip"), false);
+}
+
+// A rolled hem's angle and radius (mitcad#2112) into the inputs `angle`,
+// `custom_radius` and `radius`: its angle shown as typed, Flip on where the
+// flange folds to the back (its angle negative), its own radius, if any,
+// in place of the flange's.
+void loadRolledHem(const QJsonObject& def, const QJsonObject& hem, CommandState& state,
+                   const CommandContext& context) {
+  const QString side = state.expression(QStringLiteral("angle")).trimmed();
+  const double angle = state.value(QStringLiteral("angle"));
+  const bool back = std::isfinite(angle) ? angle < 0.0 : side.startsWith(QLatin1Char('-'));
+  loadValue(state, QStringLiteral("angle"), hem.value(QStringLiteral("angle")), def, context);
+  state.setChecked(QStringLiteral("flip"), back);
+  if (hem.contains(QStringLiteral("radius"))) {
+    state.setChecked(QStringLiteral("custom_radius"), true);
+    loadValue(state, QStringLiteral("radius"), hem.value(QStringLiteral("radius")), def, context);
+  }
+}
+
+// The process profiles and allowance methods of sheet rules (mitcad#1939;
+// commands.md "Sheet process profiles").
+// "material" is rules without a process of their own: the part's material
+// decides (mitcad#3471), as for a Panelize's sheet parts.
+const Choices kProcesses = {{QStringLiteral("material"), QStringLiteral("From Material")},
+                            {QStringLiteral("metal"), QStringLiteral("Metal")},
+                            {QStringLiteral("board"), QStringLiteral("Board")},
+                            {QStringLiteral("laser_sheet"), QStringLiteral("Laser Sheet")}};
+[[maybe_unused]] constexpr const char* kProcessLabels[] = {QT_TRANSLATE_NOOP("Choice", "From Material")};
+const Choices kAllowances = {{QStringLiteral("k_factor"), QStringLiteral("K-Factor")},
+                             {QStringLiteral("bend_allowance"), QStringLiteral("Bend Allowance")},
+                             {QStringLiteral("bend_deduction"), QStringLiteral("Bend Deduction")},
+                             {QStringLiteral("crease_table"), QStringLiteral("Crease Table")},
+                             {QStringLiteral("kerf_bend"), QStringLiteral("Kerf Bend")},
+                             {QStringLiteral("bend_table"), QStringLiteral("Bend Table")},
+                             {QStringLiteral("equation"), QStringLiteral("Equation")}};
+const Choices kFlutes = {{QStringLiteral("none"), QStringLiteral("None")}, {QStringLiteral("F"), QStringLiteral("F")},
+                         {QStringLiteral("E"), QStringLiteral("E")},       {QStringLiteral("B"), QStringLiteral("B")},
+                         {QStringLiteral("C"), QStringLiteral("C")},       {QStringLiteral("A"), QStringLiteral("A")},
+                         {QStringLiteral("EB"), QStringLiteral("EB")},     {QStringLiteral("BC"), QStringLiteral("BC")}};
+// A crease row's flute: any flute, or one.
+const Choices kRowFlutes = {{QStringLiteral("any"), QStringLiteral("Any")}, {QStringLiteral("F"), QStringLiteral("F")},
+                            {QStringLiteral("E"), QStringLiteral("E")},     {QStringLiteral("B"), QStringLiteral("B")},
+                            {QStringLiteral("C"), QStringLiteral("C")},     {QStringLiteral("A"), QStringLiteral("A")},
+                            {QStringLiteral("EB"), QStringLiteral("EB")},   {QStringLiteral("BC"), QStringLiteral("BC")}};
+
+// Bend tables and unfold equations (mitcad#3122; commands.md "Bend tables
+// and unfold equations"). The fixed choices' labels, for the catalogues
+// (docs/translations.md, "Fixed choices").
+[[maybe_unused]] static const char* const kBendTableChoiceNames[] = {
+    QT_TRANSLATE_NOOP("Choice", "Bend Table"),      QT_TRANSLATE_NOOP("Choice", "Equation"),
+    QT_TRANSLATE_NOOP("Choice", "Steel"),           QT_TRANSLATE_NOOP("Choice", "Stainless Steel"),
+    QT_TRANSLATE_NOOP("Choice", "Aluminum"),        QT_TRANSLATE_NOOP("Choice", "Rows of These Rules"),
+    QT_TRANSLATE_NOOP("Choice", "CSV File…")};
+// The tables MitCad ships (the model's `sheet_bend_table` query lists the
+// same), the rules' own rows (loaded with the rules or read from a file),
+// and a CSV file to read.
+const Choices kBendTables = {{QStringLiteral("steel"), QStringLiteral("Steel")},
+                             {QStringLiteral("stainless_steel"), QStringLiteral("Stainless Steel")},
+                             {QStringLiteral("aluminium"), QStringLiteral("Aluminum")}};
+const QString kBendTableOwn = QStringLiteral("own");
+const QString kBendTableFile = QStringLiteral("file");
+// The rules' own table, as the input state keeps it: the loaded allowance
+// (`rows`, `values`, `preset`), or a CSV file's text (`csv`) and its name
+// (`file`).
+const QString kBendTableRows = QStringLiteral("bend_table_rows");
+
+// The labels in the interface language: the panel shows this list as it
+// is (mitcad#3938); a file under its name.
+Choices bendTableChoices(const CommandState& state) {
+  Choices choices = kBendTables;
+  for (auto& choice : choices) {
+    choice.second = QCoreApplication::translate("Choice", choice.second.toUtf8().constData());
+  }
+  const QJsonObject own = state.object(kBendTableRows);
+  if (!own.isEmpty()) {
+    const QString file = own.value(QStringLiteral("file")).toString();
+    if (file.isEmpty()) {
+      choices.append({kBendTableOwn, QCoreApplication::translate("Choice", "Rows of These Rules")});
+    } else {
+      choices.append({kBendTableOwn, QObject::tr("From %1").arg(file)});
+    }
+  }
+  choices.append({kBendTableFile, QCoreApplication::translate("Choice", "CSV File…")});
+  return choices;
+}
+
+// CSV File… chosen: the file's text becomes the rules' own table (the
+// model reads and checks it when the rules are made); cancelled, the choice
+// goes back to the own rows or the first shipped table.
+void chooseBendTableFile(CommandState& state, const CommandContext&) {
+  if (state.choice(QStringLiteral("bend_table")) != kBendTableFile) {
+    return;
+  }
+  const QString path =
+      dialogOpenFileName(QApplication::activeWindow(), QObject::tr("Bend Table"), QString(),
+                         QObject::tr("CSV files (*.csv *.txt);;All files (*)"));
+  QFile file(path);
+  if (!path.isEmpty() && file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    const QString text = QString::fromUtf8(file.readAll());
+    state.setObject(kBendTableRows, QJsonObject{{QStringLiteral("csv"), text},
+                                                {QStringLiteral("file"), QFileInfo(path).fileName()}});
+    qInfo().noquote() << QStringLiteral("Sheet rules: bend table read from %1").arg(QFileInfo(path).fileName());
+  } else if (!path.isEmpty()) {
+    sheetWarning(QApplication::activeWindow(), QObject::tr("Bend Table"),
+                 QObject::tr("%1 could not be read.").arg(QDir::toNativeSeparators(path)));
+  }
+  state.setChoice(QStringLiteral("bend_table"),
+                  state.object(kBendTableRows).isEmpty() ? kBendTables.first().first : kBendTableOwn);
+}
+
+// The bend_table allowance of the inputs: a shipped table by its id (its
+// rows as loaded when the rules were made from it, so that an edit keeps
+// them), or the rules' own rows or file.
+QJsonObject bendTableOf(const CommandState& state) {
+  const QString table = state.choice(QStringLiteral("bend_table"));
+  const QJsonObject own = state.object(kBendTableRows);
+  QJsonObject allowance{{QStringLiteral("type"), QStringLiteral("bend_table")}};
+  if (table == kBendTableOwn && !own.isEmpty()) {
+    for (const QString& field : {QStringLiteral("values"), QStringLiteral("rows"), QStringLiteral("csv")}) {
+      if (own.contains(field)) {
+        allowance.insert(field, own.value(field));
+      }
+    }
+    return allowance;
+  }
+  allowance.insert(QStringLiteral("preset"), table);
+  if (own.value(QStringLiteral("preset")).toString() == table && own.contains(QStringLiteral("rows"))) {
+    allowance.insert(QStringLiteral("rows"), own.value(QStringLiteral("rows")));
+  }
+  return allowance;
+}
+
+// The bend table's note: what it holds, and Export CSV….
+InputNote bendTableNote(const CommandState&) {
+  InputNote note;
+  note.text = QObject::tr("Values between rows are interpolated; a fold outside the table is refused.");
+  note.actions = {QObject::tr("Export CSV…")};
+  return note;
+}
+
+// Export CSV…: the table as the model writes it (`sheet_bend_table`), saved
+// where the user says; what goes wrong is said in a message.
+void exportBendTable(int, const CommandState& state, const CommandContext& context) {
+  const QString title = QObject::tr("Export Bend Table");
+  QString csv;
+  try {
+    const QJsonObject answer = context.queryObject({{QStringLiteral("query"), QStringLiteral("sheet_bend_table")},
+                                                    {QStringLiteral("allowance"), bendTableOf(state)}});
+    csv = answer.value(QStringLiteral("csv")).toString();
+  } catch (const std::exception& e) {
+    const QString why = modelMessage(QString::fromUtf8(e.what()));
+    qInfo().noquote() << QStringLiteral("Sheet rules: the bend table cannot be exported: %1").arg(why);
+    sheetWarning(QApplication::activeWindow(), title, QObject::tr("The bend table cannot be exported: %1").arg(why));
+    return;
+  }
+  const QString path =
+      dialogSaveFileName(QApplication::activeWindow(), title, QStringLiteral("bend-table.csv"),
+                         QObject::tr("CSV files (*.csv)"));
+  if (path.isEmpty()) {
+    return;
+  }
+  QFile file(path);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(csv.toUtf8()) < 0) {
+    qInfo().noquote() << QStringLiteral("Sheet rules: the bend table could not be written to %1").arg(path);
+    sheetWarning(QApplication::activeWindow(), title,
+                 QObject::tr("The bend table could not be written to %1.").arg(QDir::toNativeSeparators(path)));
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Sheet rules: bend table exported to %1").arg(QFileInfo(path).fileName());
+}
+
+// The rule fields of Sheet Rules and of a Face with rules of its own.
+QVector<InputDef> ruleInputs(std::function<bool(const CommandState&)> shown, bool reliefs) {
+  const auto visible = [shown](const char* allowance) {
+    return [shown, allowance](const CommandState& s) {
+      return (!shown || shown(s)) && s.choice(QStringLiteral("allowance_type")) == QLatin1String(allowance);
+    };
+  };
+  const auto any = [shown](const CommandState& s) { return !shown || shown(s); };
+  QVector<InputDef> inputs{
+      choiceInput(QStringLiteral("process"), QObject::tr("Process"), kProcesses, QStringLiteral("material"))
+          .withTooltip(QObject::tr("From the part's material, else metal; metal folds, board creases, laser sheet joins"))
+          .withVisible(any),
+      valueInput(QStringLiteral("thickness"), QObject::tr("Thickness"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withVisible(shown),
+      valueInput(QStringLiteral("bend_radius"), QObject::tr("Bend Radius"), ValueKind::Length, QStringLiteral("1 mm")).withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The default inside radius of bends"))
+          .withVisible(shown),
+      choiceInput(QStringLiteral("allowance_type"), QObject::tr("Allowance"), kAllowances, QStringLiteral("k_factor"))
+          .withTooltip(QObject::tr("How a fold's flat length is worked out"))
+          .withVisible(any),
+      valueInput(QStringLiteral("k_factor"), QObject::tr("K-Factor"), ValueKind::Unitless, QStringLiteral("0.44"))
+          .withTooltip(QObject::tr("Where the neutral surface lies in the thickness, from the inside (0 to 1)"))
+          .withVisible(visible("k_factor")),
+      valueInput(QStringLiteral("bend_allowance"), QObject::tr("Allowance per 90°"), ValueKind::Length,
+                 QStringLiteral("2 mm"))
+          .withTooltip(QObject::tr("The measured flat length of a 90° fold; other angles in proportion"))
+          .withVisible(visible("bend_allowance")),
+      valueInput(QStringLiteral("bend_deduction"), QObject::tr("Deduction per 90°"), ValueKind::Length,
+                 QStringLiteral("1 mm"))
+          .withTooltip(QObject::tr("The measured bend deduction of a 90° fold (may be close to 0 for a sharp crease)"))
+          .withVisible(visible("bend_deduction")),
+      choiceInput(QStringLiteral("flute"), QObject::tr("Flute"), kFlutes, QStringLiteral("none"))
+          .withTooltip(QObject::tr("The board's flute, which the crease table's rows match"))
+          .withVisible(visible("crease_table")),
+      // The crease table's rows (mitcad#1939): the row a fold takes is the
+      // one of the nearest thickness whose flute, direction and side match.
+      listInput(QStringLiteral("crease_rows"), QObject::tr("Crease Table"),
+                {valueInput(QStringLiteral("thickness"), QObject::tr("Thickness"), ValueKind::Length,
+                            QStringLiteral("4 mm"))
+                     .withStepMinimum(0.0, true),
+                 choiceInput(QStringLiteral("flute"), QObject::tr("Flute"), kRowFlutes, QStringLiteral("any")),
+                 choiceInput(QStringLiteral("direction"), QObject::tr("Direction"),
+                             {{QStringLiteral("any"), QStringLiteral("Any")},
+                              {QStringLiteral("along"), QStringLiteral("Along the Flutes")},
+                              {QStringLiteral("across"), QStringLiteral("Across the Flutes")}},
+                             QStringLiteral("any")),
+                 choiceInput(QStringLiteral("side"), QObject::tr("Front"),
+                             {{QStringLiteral("any"), QStringLiteral("Either Side")},
+                              {QStringLiteral("inner"), QStringLiteral("Inside the Fold")},
+                              {QStringLiteral("outer"), QStringLiteral("Outside the Fold")}},
+                             QStringLiteral("any")),
+                 choiceInput(QStringLiteral("kind"), QObject::tr("Measured"),
+                             {{QStringLiteral("deduction"), QStringLiteral("Deduction")},
+                              {QStringLiteral("allowance"), QStringLiteral("Allowance")}},
+                             QStringLiteral("deduction")),
+                 valueInput(QStringLiteral("value"), QObject::tr("Value per 90°"), ValueKind::Length,
+                            QStringLiteral("4 mm"))
+                     .withTooltip(QObject::tr("The measured deduction or flat length of a 90° crease"))},
+                QObject::tr("Add Row"), QObject::tr("Row %1"))
+          .withVisible(visible("crease_table")),
+      // A bend table (mitcad#3122): a shipped table, the rules' own rows or
+      // a CSV file's; and an unfold equation, checked by the model as it is
+      // entered.
+      choiceInput(QStringLiteral("bend_table"), QObject::tr("Table"), {}, QStringLiteral("steel"))
+          .withChoices(bendTableChoices)
+          .withTooltip(QObject::tr("Bend allowances by thickness, radius and angle: shipped, own rows or a CSV file"))
+          .withOnChange(chooseBendTableFile)
+          .withVisible(visible("bend_table")),
+      noteInput(QStringLiteral("bend_table_note"), bendTableNote, exportBendTable).withVisible(visible("bend_table")),
+      textInput(QStringLiteral("unfold_equation"), QObject::tr("Equation"),
+                QStringLiteral("angle * (radius + 0.44 * thickness)"))
+          .withTooltip(QObject::tr("The flat length of a fold in terms of thickness, radius and angle"))
+          .withVisible(visible("equation")),
+      valueInput(QStringLiteral("slit_length"), QObject::tr("Slit Length"), ValueKind::Length, QStringLiteral("20 mm"))
+          .withStepMinimum(0.0, true)
+          .withVisible(visible("kerf_bend")),
+      valueInput(QStringLiteral("slit_gap"), QObject::tr("Slit Gap"), ValueKind::Length, QStringLiteral("3 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The material left between two slits of a row"))
+          .withVisible(visible("kerf_bend")),
+      valueInput(QStringLiteral("slit_pitch"), QObject::tr("Row Pitch"), ValueKind::Length, QStringLiteral("1.5 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far apart the rows of slits are across the bend"))
+          .withVisible(visible("kerf_bend")),
+      valueInput(QStringLiteral("kerf"), QObject::tr("Kerf"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The width the cutting beam takes away: kerf compensation and a kerf bend's slit width"))
+          .withVisible(any),
+      choiceInput(QStringLiteral("reference_side"), QObject::tr("Sketch Side"), kSides, QStringLiteral("front"))
+          .withTooltip(QObject::tr("Front: the material lies above the sketch; Back: below it"))
+          .withVisible(shown),
+  };
+  if (reliefs) {
+    inputs << bendReliefInput(QStringLiteral("bend_relief"), QObject::tr("Bend Relief"))
+                  .withTooltip(QObject::tr("Used where a flange, bend or fold ends inside the sheet"))
+                  .withHeading(QObject::tr("Reliefs"))
+           << valueInput(QStringLiteral("bend_relief_width"), QObject::tr("Bend Relief Width"), ValueKind::Length,
+                         QStringLiteral("1 mm"))
+           << valueInput(QStringLiteral("bend_relief_depth"), QObject::tr("Bend Relief Depth"), ValueKind::Length,
+                         QStringLiteral("2 mm"))
+                  .withTooltip(QObject::tr("From where the bend starts on the face to the relief's tip, a Round relief's "
+                                             "half circle included"))
+                  .withVisible([](const CommandState& state) {
+                    return state.choice(QStringLiteral("bend_relief")) != QStringLiteral("tear");
+                  })
+           << choiceInput(QStringLiteral("corner_relief"), QObject::tr("Corner Relief"), kCornerReliefs,
+                          QStringLiteral("round"))
+                  .withTooltip(QObject::tr("Used where two bends meet: at Flange corners and by Corner Relief"))
+           << valueInput(QStringLiteral("corner_relief_width"), QObject::tr("Corner Relief Width"),
+                         ValueKind::Length, QStringLiteral("1 mm"))
+           << valueInput(QStringLiteral("corner_relief_depth"), QObject::tr("Corner Relief Depth"),
+                         ValueKind::Length, QStringLiteral("2 mm"))
+                  .withVisible([](const CommandState&) { return false; });
+  }
+  return inputs;
+}
+
+// The allowance of the rule inputs (mitcad#1939).
+QJsonObject allowanceOf(const CommandState& state) {
+  const QString type = state.choice(QStringLiteral("allowance_type"));
+  const auto expr = [&state](const char* id) { return QJsonValue(state.expression(QString::fromLatin1(id))); };
+  if (type == QStringLiteral("bend_allowance")) {
+    return {{QStringLiteral("type"), type}, {QStringLiteral("allowance"), expr("bend_allowance")}};
+  }
+  if (type == QStringLiteral("bend_deduction")) {
+    return {{QStringLiteral("type"), type}, {QStringLiteral("deduction"), expr("bend_deduction")}};
+  }
+  if (type == QStringLiteral("crease_table")) {
+    QJsonArray rows;
+    const QString list = QStringLiteral("crease_rows");
+    for (int i = 0; i < state.rows(list); ++i) {
+      const auto key = [&list, i](const char* id) { return CommandState::rowKey(list, i, QString::fromLatin1(id)); };
+      QJsonObject row{{QStringLiteral("thickness"), state.expression(key("thickness"))}};
+      for (const char* id : {"flute", "direction", "side"}) {
+        const QString choice = state.choice(key(id));
+        if (!choice.isEmpty() && choice != QStringLiteral("any")) {
+          row.insert(QString::fromLatin1(id), choice);
+        }
+      }
+      row.insert(state.choice(key("kind")) == QStringLiteral("allowance") ? QStringLiteral("allowance")
+                                                                         : QStringLiteral("deduction"),
+                 state.expression(key("value")));
+      rows.append(row);
+    }
+    return {{QStringLiteral("type"), type}, {QStringLiteral("rows"), rows}};
+  }
+  if (type == QStringLiteral("kerf_bend")) {
+    return {{QStringLiteral("type"), type},
+            {QStringLiteral("slit_length"), expr("slit_length")},
+            {QStringLiteral("gap"), expr("slit_gap")},
+            {QStringLiteral("pitch"), expr("slit_pitch")}};
+  }
+  if (type == QStringLiteral("bend_table")) {
+    return bendTableOf(state);
+  }
+  if (type == QStringLiteral("equation")) {
+    return {{QStringLiteral("type"), type},
+            {QStringLiteral("expression"), state.text(QStringLiteral("unfold_equation")).trimmed()}};
+  }
+  return {{QStringLiteral("type"), QStringLiteral("k_factor")}, {QStringLiteral("k"), expr("k_factor")}};
+}
+
+// A sheet_rules definition from the rule inputs; reliefs at their defaults
+// when the panel has none.
+QJsonObject rulesOf(const CommandState& state, bool reliefs) {
+  const auto relief = [&state, reliefs](const QString& prefix) {
+    if (!reliefs) {
+      return QJsonObject{{QStringLiteral("type"), QStringLiteral("round")},
+                         {QStringLiteral("width"), QStringLiteral("1 mm")},
+                         {QStringLiteral("depth"), QStringLiteral("2 mm")}};
+    }
+    return QJsonObject{{QStringLiteral("type"), state.choice(prefix)},
+                       {QStringLiteral("width"), state.expression(prefix + QStringLiteral("_width"))},
+                       {QStringLiteral("depth"), state.expression(prefix + QStringLiteral("_depth"))}};
+  };
+  QJsonObject rules{{QStringLiteral("type"), QStringLiteral("sheet_rules")},
+                    {QStringLiteral("thickness"), state.expression(QStringLiteral("thickness"))},
+                    {QStringLiteral("bend_radius"), state.expression(QStringLiteral("bend_radius"))},
+                    {QStringLiteral("allowance"), allowanceOf(state)},
+                    {QStringLiteral("reference_side"), state.choice(QStringLiteral("reference_side"))},
+                    {QStringLiteral("bend_relief"), relief(QStringLiteral("bend_relief"))},
+                    {QStringLiteral("corner_relief"), relief(QStringLiteral("corner_relief"))}};
+  // From Material, no kerf and no flute are left out, so that rules are
+  // written as before; Metal chosen is written, so that it holds whatever
+  // the material (mitcad#3471).
+  const QString process = state.choice(QStringLiteral("process"));
+  if (!process.isEmpty() && process != QStringLiteral("material")) {
+    rules.insert(QStringLiteral("process"), process);
+  }
+  if (nonZero(state, QStringLiteral("kerf"))) {
+    rules.insert(QStringLiteral("kerf"), state.expression(QStringLiteral("kerf")));
+  }
+  const QString flute = state.choice(QStringLiteral("flute"));
+  if (state.choice(QStringLiteral("allowance_type")) == QStringLiteral("crease_table") && !flute.isEmpty() &&
+      flute != QStringLiteral("none")) {
+    rules.insert(QStringLiteral("flute"), flute);
+  }
+  return rules;
+}
+
+// The rule inputs of a rules definition (mitcad#1939: the profile, the
+// allowance method and its values, the kerf and the flute).
+void loadRules(const QJsonObject& rules, CommandState& state, const CommandContext& context) {
+  loadValue(state, QStringLiteral("thickness"), rules.value(QStringLiteral("thickness")), rules, context);
+  loadValue(state, QStringLiteral("bend_radius"), rules.value(QStringLiteral("bend_radius")), rules, context);
+  state.setChoice(QStringLiteral("process"), rules.value(QStringLiteral("process")).toString(QStringLiteral("material")));
+  const QJsonObject allowance = rules.value(QStringLiteral("allowance")).toObject();
+  const QString type = str(allowance, "type");
+  state.setChoice(QStringLiteral("allowance_type"), type.isEmpty() ? QStringLiteral("k_factor") : type);
+  const auto value = [&](const char* input, const char* field) {
+    loadValue(state, QString::fromLatin1(input), allowance.value(QLatin1String(field)), rules, context);
+  };
+  if (type == QStringLiteral("bend_allowance")) {
+    value("bend_allowance", "allowance");
+  } else if (type == QStringLiteral("bend_deduction")) {
+    value("bend_deduction", "deduction");
+  } else if (type == QStringLiteral("crease_table")) {
+    const QString list = QStringLiteral("crease_rows");
+    const QJsonArray rows = allowance.value(QStringLiteral("rows")).toArray();
+    state.setRows(list, static_cast<int>(rows.size()));
+    for (int i = 0; i < rows.size(); ++i) {
+      const QJsonObject row = rows[i].toObject();
+      const auto key = [&list, i](const char* id) { return CommandState::rowKey(list, i, QString::fromLatin1(id)); };
+      loadValue(state, key("thickness"), row.value(QStringLiteral("thickness")), rules, context);
+      for (const char* id : {"flute", "direction", "side"}) {
+        state.setChoice(key(id), row.value(QLatin1String(id)).toString(QStringLiteral("any")));
+      }
+      const bool measured = row.contains(QStringLiteral("allowance"));
+      state.setChoice(key("kind"), measured ? QStringLiteral("allowance") : QStringLiteral("deduction"));
+      loadValue(state, key("value"), row.value(measured ? QStringLiteral("allowance") : QStringLiteral("deduction")),
+                rules, context);
+    }
+  } else if (type == QStringLiteral("kerf_bend")) {
+    value("slit_length", "slit_length");
+    value("slit_gap", "gap");
+    value("slit_pitch", "pitch");
+  } else if (type == QStringLiteral("bend_table")) {
+    // A shipped table chosen by its name while its rows are the shipped
+    // ones; else the rules' own rows (mitcad#3122).
+    state.setObject(kBendTableRows, allowance);
+    const QString preset = str(allowance, "preset");
+    state.setChoice(QStringLiteral("bend_table"), preset.isEmpty() ? kBendTableOwn : preset);
+  } else if (type == QStringLiteral("equation")) {
+    state.setText(QStringLiteral("unfold_equation"), str(allowance, "expression"));
+  } else {
+    value("k_factor", "k");
+  }
+  if (rules.contains(QStringLiteral("kerf"))) {
+    loadValue(state, QStringLiteral("kerf"), rules.value(QStringLiteral("kerf")), rules, context);
+  }
+  state.setChoice(QStringLiteral("flute"), rules.value(QStringLiteral("flute")).toString(QStringLiteral("none")));
+  state.setChoice(QStringLiteral("reference_side"), str(rules, "reference_side"));
+}
+
+// The rules features at the marker, newest last: (uid, name).
+Choices rulesFeatures(const CommandContext& context) {
+  Choices found;
+  try {
+    const QJsonObject timeline = context.queryObject({{QStringLiteral("query"), QStringLiteral("timeline")}});
+    const int marker = timeline.value(QStringLiteral("marker")).toInt();
+    const QJsonArray features = timeline.value(QStringLiteral("features")).toArray();
+    for (int i = 0; i < features.size() && i < marker; ++i) {
+      const QJsonObject feature = features[i].toObject();
+      if (str(feature, "type") == QStringLiteral("sheet_rules") && !feature.value(QStringLiteral("suppressed")).toBool()) {
+        found.append({str(feature, "uid"), str(feature, "name")});
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  return found;
+}
+
+// The features of a type at the marker, newest last: (uid, name).
+Choices featuresOfType(const CommandContext& context, const QString& type) {
+  Choices found;
+  try {
+    const QJsonObject timeline = context.queryObject({{QStringLiteral("query"), QStringLiteral("timeline")}});
+    const int marker = timeline.value(QStringLiteral("marker")).toInt();
+    const QJsonArray features = timeline.value(QStringLiteral("features")).toArray();
+    for (int i = 0; i < features.size() && i < marker; ++i) {
+      const QJsonObject feature = features[i].toObject();
+      if (str(feature, "type") == type && str(feature, "status") == QStringLiteral("ok")) {
+        found.append({str(feature, "uid"), str(feature, "name")});
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  return found;
+}
+
+bool hasSheets(const CommandContext& context) {
+  try {
+    return !context.queryArray(QStringLiteral("sheet_bodies")).isEmpty();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+// A hidden check that `load` sets: the panel edits a feature.
+InputDef editingInput() {
+  return checkInput(QStringLiteral("editing"), QString(), false).withVisible([](const CommandState&) { return false; });
+}
+
+QString text(const CommandState& state, const char* id) { return state.text(key(id)); }
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Sheet Rules
+
+CommandDef sheetRulesCommand(const CommandContext&) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.rules");
+  def.name = QObject::tr("Sheet Rules");
+  def.icon = QStringLiteral("sheet-rules");
+  def.tooltip = QObject::tr("Process, thickness, bend radius, allowance and reliefs that sheet faces use");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("thickness"), QStringLiteral("k-factor"),
+                  QStringLiteral("bend allowance")};
+  def.featureType = QStringLiteral("sheet_rules");
+  def.inputs = ruleInputs({}, true);
+  // A standard box's rules are Standard Box's to edit (mitcad#1939).
+  def.canEdit = [](const QJsonObject& rules) { return !rules.contains(QStringLiteral("standard_box")); };
+  def.build = [](const CommandState& state, const CommandContext&) { return Built::of(rulesOf(state, true)); };
+  def.load = [](const QJsonObject& rules, CommandState& state, const CommandContext& context) {
+    loadRules(rules, state, context);
+    for (const QString &prefix : {QStringLiteral("bend_relief"), QStringLiteral("corner_relief")}) {
+      const QJsonObject relief = rules.value(prefix).toObject();
+      state.setChoice(prefix, str(relief, "type"));
+      loadValue(state, prefix + QStringLiteral("_width"), relief.value(QStringLiteral("width")), rules, context);
+      loadValue(state, prefix + QStringLiteral("_depth"), relief.value(QStringLiteral("depth")), rules, context);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    const QString allowance = state.choice(QStringLiteral("allowance_type"));
+    if (allowance.isEmpty() || allowance == QStringLiteral("k_factor")) {
+      return QStringLiteral("Sheet rules: thickness %1, bend radius %2, K %3")
+          .arg(text(state, "thickness"), text(state, "bend_radius"), text(state, "k_factor"));
+    }
+    return QStringLiteral("Sheet rules: thickness %1, bend radius %2, %3, %4")
+        .arg(text(state, "thickness"), text(state, "bend_radius"), state.choice(QStringLiteral("process")), allowance);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Face
+
+CommandDef sheetFaceCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.face");
+  def.name = QObject::tr("Face");
+  def.icon = QStringLiteral("sheet-face");
+  def.tooltip = QObject::tr("A sheet-metal body of the thickness of its rules from closed sketch profiles");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("base"), QStringLiteral("plate")};
+  def.featureType = QStringLiteral("sheet_face");
+  // mitcad#3128: New Body makes sheets of their own; Join adds the face to
+  // the sheet picked as the target, with that sheet's rules (in a panel's
+  // plane, or by Bend Edges at one of its edges).
+  const auto joins = [](const CommandState& s) { return s.choice(QStringLiteral("operation")) == QStringLiteral("join"); };
+  const auto own = [joins](const CommandState& s) {
+    return !joins(s) && s.choice(QStringLiteral("rules")) == QStringLiteral("new");
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("profiles"), QObject::tr("Profiles"), SelectKind::Profile, 1, 0),
+      choiceInput(QStringLiteral("operation"), QObject::tr("Operation"),
+                  {{QStringLiteral("new_body"), QStringLiteral("New Body")}, {QStringLiteral("join"), QStringLiteral("Join")}},
+                  QStringLiteral("new_body"))
+          .withTooltip(QObject::tr("New Body: a sheet of its own; Join: added to the sheet picked as the target")),
+      // The target is picked apart from the profiles, so that a click on
+      // the sheet's face picks the sheet and never adds that face's outline
+      // as a profile.
+      selectionInput(QStringLiteral("target"), QObject::tr("Target Sheet"), SelectKind::Body | SelectKind::Face, 0, 1)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("The sheet-metal body the face joins: the body or one of its faces"))
+          .withVisible(joins),
+      choiceInput(QStringLiteral("rules"), QObject::tr("Rules"), {{QStringLiteral("new"), QStringLiteral("New Rules")}},
+                  QStringLiteral("new"))
+          .withTooltip(QObject::tr("New Rules: rules of its own, made with the face; or rules the design has"))
+          .withChoices([&context](const CommandState& state) {
+            Choices choices = rulesFeatures(context);
+            if (!state.checked(QStringLiteral("editing"))) {
+              choices.prepend({QStringLiteral("new"), QCoreApplication::translate("Choice", "New Rules")});
+            }
+            return choices;
+          })
+          .withVisible([joins](const CommandState& s) { return !joins(s); }),
+      choiceInput(QStringLiteral("thickness_side"), QObject::tr("Thickness Side"),
+                  {{QStringLiteral("default"), QStringLiteral("Default")},
+                   {QStringLiteral("flipped"), QStringLiteral("Flipped")},
+                   {QStringLiteral("symmetric"), QStringLiteral("Symmetric")}},
+                  QStringLiteral("default"))
+          .withTooltip(QObject::tr("Where the material lies: on the rules' side of the sketch plane, the other "
+                                   "side, or both")),
+      checkInput(QStringLiteral("bend_edges"), QObject::tr("Bend Edges"), false)
+          .withTooltip(QObject::tr("Joins a face drawn on an edge of the target sheet to that edge by a bend of "
+                                   "the rules' radius"))
+          .withVisible(joins),
+      editingInput(),
+  };
+  def.inputs += ruleInputs(own, false);
+  def.enabled = [&context] { return hasProfiles(context); };
+  // The newest unused profile, and the newest rules when the design has
+  // some (the first Face makes rules of its own).
+  def.init = [](CommandState& state, const CommandContext& model) {
+    newestProfile(state, model);
+    const Choices rules = rulesFeatures(model);
+    if (!rules.isEmpty()) {
+      state.setChoice(QStringLiteral("rules"), rules.last().first);
+    }
+  };
+  def.build = [](const CommandState& state, const CommandContext& model) {
+    Built result;
+    const Selection& profiles = state.items(QStringLiteral("profiles"));
+    if (oneSketch(profiles, result, QStringLiteral("profiles")).isEmpty()) {
+      return result;
+    }
+    // Only the sketch's regions are the face's profiles.
+    // Another component's regions by their links (mitcad#3553).
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_face")},
+                  {QStringLiteral("profiles"), profileRefsOf(profiles, state, model)}};
+    if (state.choice(QStringLiteral("operation")) == QStringLiteral("join")) {
+      // Joined to the target sheet, with that sheet's rules (commands-2.md,
+      // "Sheet rules and base Face").
+      const Selection& targets = state.items(QStringLiteral("target"));
+      if (targets.isEmpty()) {
+        return Built::failure(QObject::tr("Select the sheet the face joins."), QStringLiteral("target"));
+      }
+      const QString body = targets.first().owner;
+      QJsonObject sheet;
+      try {
+        sheet = model.queryObject({{QStringLiteral("query"), QStringLiteral("sheet_state")}, {QStringLiteral("body"), body}});
+      } catch (const std::exception&) {
+      }
+      const QString status = str(sheet, "status");
+      if (status == QStringLiteral("invalid") || status == QStringLiteral("blocked")) {
+        return Built::failure(QObject::tr("This body is no longer sheet metal that a face can join: select a sheet "
+                                          "whose sheet metal is intact."),
+                              QStringLiteral("target"));
+      }
+      if (status != QStringLiteral("valid") || str(sheet, "rules").isEmpty()) {
+        return Built::failure(QObject::tr("A face joins a sheet-metal body: select a sheet as the target."),
+                              QStringLiteral("target"));
+      }
+      result.def.insert(QStringLiteral("rules"), str(sheet, "rules"));
+      result.def.insert(QStringLiteral("body"), body);
+      if (state.checked(QStringLiteral("bend_edges"))) {
+        result.def.insert(QStringLiteral("bend_edges"), true);
+      }
+    } else {
+      const QString rules = state.choice(QStringLiteral("rules"));
+      QJsonObject rulesDef = rulesOf(state, false);
+      rulesDef.remove(QStringLiteral("type"));
+      result.def.insert(QStringLiteral("rules"),
+                        rules == QStringLiteral("new") ? QJsonValue(rulesDef) : QJsonValue(rules));
+    }
+    const QString side = state.choice(QStringLiteral("thickness_side"));
+    if (!side.isEmpty() && side != QStringLiteral("default")) {
+      result.def.insert(QStringLiteral("thickness_side"), side);
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext&) {
+    loadProfiles(state, QStringLiteral("profiles"), feature.value(QStringLiteral("profiles")).toArray());
+    state.setChoice(QStringLiteral("rules"), str(feature, "rules"));
+    // A joined face opens with its operation and target (mitcad#3128).
+    const QString body = str(feature, "body");
+    state.setChoice(QStringLiteral("operation"), body.isEmpty() ? QStringLiteral("new_body") : QStringLiteral("join"));
+    state.setItems(QStringLiteral("target"), body.isEmpty() ? Selection{} : bodiesOf(QJsonArray{body}));
+    state.setChecked(QStringLiteral("bend_edges"), feature.value(QStringLiteral("bend_edges")).toBool());
+    state.setChoice(QStringLiteral("thickness_side"),
+                    feature.value(QStringLiteral("thickness_side")).toString(QStringLiteral("default")));
+    state.setChecked(QStringLiteral("editing"), true);
+  };
+  def.describe = [](const CommandState& state, const CommandContext& model) {
+    if (state.choice(QStringLiteral("operation")) == QStringLiteral("join")) {
+      return QStringLiteral("Added sheet face of %1 profile(s), joined to a sheet%2")
+          .arg(state.items(QStringLiteral("profiles")).size())
+          .arg(state.checked(QStringLiteral("bend_edges")) ? QStringLiteral(" with Bend Edges") : QString());
+    }
+    const QString rules = state.choice(QStringLiteral("rules"));
+    return QStringLiteral("Added sheet face of %1 profile(s), %2")
+        .arg(state.items(QStringLiteral("profiles")).size())
+        .arg(rules == QStringLiteral("new") ? QStringLiteral("new rules, thickness %1").arg(text(state, "thickness"))
+                                            : QStringLiteral("rules %1").arg(model.featureName(rules)));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Flange
+
+namespace {
+
+// The Flange panel's sizes drawn in the view where each is measured
+// (mitcad#3717): the preview's `flange_sizes` (core/model-api/src/
+// commands.md, "A flange's sizes in the view") names, by input, where its
+// dimension starts and the way it runs, or the Angle's axis and the
+// direction it turns from. Drawn as Hole's distances are: a dimension
+// line with its value in a box.
+const QStringList& flangeSizeInputs() {
+  static const QStringList inputs{QStringLiteral("angle"),       QStringLiteral("length"),
+                                  QStringLiteral("start"),       QStringLiteral("end"),
+                                  QStringLiteral("relief_width"), QStringLiteral("relief_depth")};
+  return inputs;
+}
+
+std::optional<gp_Pnt> sizePoint(const QJsonObject& size, const QString& key) {
+  const QJsonArray xyz = size.value(key).toArray();
+  if (xyz.size() != 3) {
+    return std::nullopt;
+  }
+  return gp_Pnt(xyz.at(0).toDouble(), xyz.at(1).toDouble(), xyz.at(2).toDouble());
+}
+
+std::optional<gp_Dir> sizeDirection(const QJsonObject& size, const QString& key) {
+  const std::optional<gp_Pnt> way = sizePoint(size, key);
+  if (!way) {
+    return std::nullopt;
+  }
+  const gp_Vec vector(way->X(), way->Y(), way->Z());
+  if (vector.Magnitude() < 1e-9) {
+    return std::nullopt;
+  }
+  return gp_Dir(vector);
+}
+
+std::function<std::optional<Manipulator>(const CommandState&, const CommandContext&, const QJsonObject&)>
+flangeSizeHandle(const QString& input) {
+  return [input](const CommandState& state, const CommandContext&,
+                 const QJsonObject& preview) -> std::optional<Manipulator> {
+    const QJsonObject size =
+        preview.value(QStringLiteral("flange_sizes")).toObject().value(input).toObject();
+    const std::optional<gp_Pnt> origin = sizePoint(size, QStringLiteral("origin"));
+    if (!origin) {
+      return std::nullopt;
+    }
+    if (input == QStringLiteral("angle")) {
+      const std::optional<gp_Dir> axis = sizeDirection(size, QStringLiteral("axis"));
+      const std::optional<gp_Dir> reference = sizeDirection(size, QStringLiteral("reference"));
+      if (!axis || !reference || std::abs(axis->Dot(*reference)) > 1e-6) {
+        return std::nullopt;
+      }
+      // The model turns by the angle as built; Flip builds the panel's
+      // angle the other way round, which the ring's reversed axis turns.
+      Manipulator turn = ring(*origin, state.checked(QStringLiteral("flip")) ? axis->Reversed() : *axis);
+      turn.reference = *reference;
+      turn.valueBox = true;
+      return turn;
+    }
+    const std::optional<gp_Dir> direction = sizeDirection(size, QStringLiteral("direction"));
+    if (!direction) {
+      return std::nullopt;
+    }
+    Manipulator dimension = arrow(*origin, *direction);
+    dimension.minimum = 0.0;
+    dimension.valueBox = true;
+    // A relief's width reads beyond the relief, clear of its depth's line,
+    // which starts in its middle.
+    dimension.boxAtTip = input == QStringLiteral("relief_width");
+    return dimension;
+  };
+}
+
+} // namespace
+
+CommandDef sheetFlangeCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.flange");
+  def.name = QObject::tr("Flange");
+  def.icon = QStringLiteral("sheet-flange");
+  def.tooltip = QObject::tr("A wall bent up along a straight edge of the sheet");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("wall"), QStringLiteral("bend"), QStringLiteral("hem")};
+  def.featureType = QStringLiteral("sheet_flange");
+  // A profile sketch draws the wall (mitcad#1648): its length, width, hem
+  // and corner are the sketch's, and their inputs are hidden.
+  // Several edges (mitcad#1872): plain walls, so the profile, hem,
+  // corner joint and width are hidden and Corner Gap and Miter shown.
+  // A rolled hem (mitcad#2112) has the Angle of its bend and no Length.
+  const auto rectangular = [](const CommandState& s) {
+    return severalEdges(s) || (!hasProfile(s) && !isRolledHem(s));
+  };
+  const auto plain = [](const CommandState& s) {
+    return severalEdges(s) || hasProfile(s) || !isHem(s) || isRolledHem(s);
+  };
+  const auto measured = [](const CommandState& s) {
+    return severalEdges(s) || (!hasProfile(s) && !isHem(s) && !isCornerJoint(s));
+  };
+  const auto noCorner = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && !isCornerJoint(s);
+  };
+  const auto cornerShown = [](const CommandState& s) { return !severalEdges(s) && !hasProfile(s) && !isHem(s); };
+  const auto hemShown = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && isHem(s) && !isRolledHem(s);
+  };
+  const auto doubleHem = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && s.choice(QStringLiteral("hem")) == QStringLiteral("double");
+  };
+  const auto widthShown = [](const CommandState& s) { return !severalEdges(s) && !hasProfile(s); };
+  // Sizes from picked geometry (mitcad#3125): a plain flange's.
+  const auto lengthTo = [measured](const CommandState& s) {
+    return measured(s) && s.choice(QStringLiteral("length_extent")) == QStringLiteral("to");
+  };
+  const auto lengthTyped = [rectangular, lengthTo](const CommandState& s) { return rectangular(s) && !lengthTo(s); };
+  const auto between = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && s.choice(QStringLiteral("width_type")) == QStringLiteral("between");
+  };
+  const auto overhangRoot = [](const CommandState& s) {
+    const QString type = s.choice(QStringLiteral("width_type"));
+    return !severalEdges(s) && !hasProfile(s) &&
+           (type == QStringLiteral("middle") || type == QStringLiteral("between"));
+  };
+  const auto offsets = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && s.choice(QStringLiteral("width_type")) == QStringLiteral("offsets");
+  };
+  const auto middle = [](const CommandState& s) {
+    return !severalEdges(s) && !hasProfile(s) && s.choice(QStringLiteral("width_type")) == QStringLiteral("middle");
+  };
+  const auto ownRoot = [overhangRoot](const CommandState& s) {
+    return overhangRoot(s) && s.checked(QStringLiteral("custom_root"));
+  };
+  const auto single = [](const CommandState& s) { return !severalEdges(s); };
+  const auto ownGap = [](const CommandState& s) {
+    return severalEdges(s) && s.checked(QStringLiteral("custom_gap"));
+  };
+  // Measured, Position, Corner, Hem and Width start a new flange with the
+  // choices of the last OK (mitcad#1868, app/COMMANDS.md "Remembered
+  // values"): a user's way of dimensioning flanges is set once.
+  def.inputs = {
+      selectionInput(QStringLiteral("edge"), QObject::tr("Edge"), SelectKind::Edge | SelectKind::Face, 1, 0)
+          .withTooltip(QObject::tr("Straight edges or side faces of the sheet; edges connected at their ends meet mitered"))
+          .withAccepts(isWall),
+      angleInput().withVisible(plain),
+      selectionInput(QStringLiteral("angle_from"), QObject::tr("Angle From"), kPlaneKinds, 0, 1)
+          .withTooltip(QObject::tr("A face or plane along the edge the angle is measured from; empty: the sheet's face"))
+          .withVisible(measured),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
+      choiceInput(QStringLiteral("length_extent"), QObject::tr("Extent"), kLengthExtents, QStringLiteral("distance"))
+          .withTooltip(QObject::tr("A typed length, or To a vertex, edge or plane the wall's end reaches"))
+          .withVisible(measured),
+      selectionInput(QStringLiteral("length_to"), QObject::tr("Length To"), kFlangePickKinds, 1, 1)
+          .withTooltip(QObject::tr("The vertex, edge or plane the wall's outer surface ends on (inner surface for "
+                                   "Inner Length)"))
+          .withVisible(lengthTo),
+      valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("0 with no hem: the bend alone, without a wall (a rolled hem)"))
+          .withVisible(lengthTyped)
+          // The keyboard goes to Length when the picks are done: Angle's
+          // 90 deg is rarely changed (mitcad#2098).
+          .withKeyboardFirst(),
+      choiceInput(QStringLiteral("length_mode"), QObject::tr("Measured"), kLengthModes, QStringLiteral("tangent"))
+          .withRemembered()
+          .withTooltip(QObject::tr("Where the length is measured from: tangent line, virtual sharp or outer surface"))
+          .withVisible(measured),
+      choiceInput(QStringLiteral("position"), QObject::tr("Position"), kFlangePositions, QStringLiteral("bend_line"))
+          .withRemembered()
+          .withTooltip(QObject::tr("Where the edge ends up: bend line, a virtual sharp, bend start or outer surface")),
+      choiceInput(QStringLiteral("corner"), QObject::tr("Corner"), kFlangeCorners, QStringLiteral("none"))
+          .withRemembered()
+          .withTooltip(QObject::tr("Closing joint on another wall; Half Open laps half the thickness with a 0.00001 mm seam"))
+          .withVisible(cornerShown),
+      choiceInput(QStringLiteral("hem"), QObject::tr("Hem"), kHemForms, QStringLiteral("none"))
+          .withRemembered()
+          .withTooltip(QObject::tr("A hem whose bends follow from its gap and length; Flip turns it to the other side"))
+          .withVisible(noCorner),
+      valueInput(QStringLiteral("hem_gap"), QObject::tr("Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The gap between the hem and the face"))
+          .withVisible(hemShown),
+      valueInput(QStringLiteral("hem_setback"), QObject::tr("Setback"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("How far the folded-back wall ends short of the hem's first wall"))
+          .withVisible(doubleHem),
+      choiceInput(QStringLiteral("width_type"), QObject::tr("Width"), kFlangeOwnWidths, QStringLiteral("whole"))
+          .withRemembered()
+          .withTooltip(QObject::tr("How much of the edge the flange covers; from the middle it may pass the "
+                                   "edge's ends"))
+          .withVisible(widthShown),
+      valueInput(QStringLiteral("start"), QObject::tr("Start Offset"), ValueKind::Length, QStringLiteral("0 mm")).withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("end"), QObject::tr("End Offset"), ValueKind::Length, QStringLiteral("0 mm")).withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("before"), QObject::tr("Before the Middle"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withTooltip(QObject::tr("From the edge's middle towards the end the Start Offset is measured from"))
+          .withVisible(middle),
+      valueInput(QStringLiteral("after"), QObject::tr("After the Middle"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withTooltip(QObject::tr("From the edge's middle towards the other end"))
+          .withVisible(middle),
+      // Between two picks along the edge (mitcad#3125).
+      selectionInput(QStringLiteral("width_from"), QObject::tr("From"), kFlangePickKinds, 1, 1)
+          .withTooltip(QObject::tr("A vertex, an edge across the edge or a plane where the wall starts"))
+          .withVisible(between),
+      selectionInput(QStringLiteral("width_to"), QObject::tr("To"), kFlangePickKinds, 1, 1)
+          .withTooltip(QObject::tr("A vertex, an edge across the edge or a plane where the wall ends"))
+          .withVisible(between),
+      checkInput(QStringLiteral("custom_root"), QObject::tr("Own Overhang Root"), false)
+          .withTooltip(QObject::tr("Off: past the edge's ends the wall is cut back at its root by the relief depth"))
+          .withVisible(overhangRoot),
+      valueInput(QStringLiteral("root"), QObject::tr("Overhang Root"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("How far the wall past the edge's ends is cut back; 0: from the bend's end"))
+          .withVisible(ownRoot),
+      // The profile sketch (mitcad#1648): its uid, set by Edit Profile.
+      textInput(QStringLiteral("profile"), QObject::tr("Profile")).withVisible([](const CommandState&) {
+        return false;
+      }),
+      noteInput(QStringLiteral("profile_note"), flangeProfileNote, nullptr, QObject::tr("Profile")).withVisible(single),
+      // The corners of a flange on several edges (mitcad#1872).
+      choiceInput(QStringLiteral("miter"), QObject::tr("Miter"), kFlangeMiters, QStringLiteral("bisect"))
+          .withTooltip(QObject::tr("Where two walls meet: cut on the corner's bisecting plane, or one wall runs past"))
+          .withVisible(severalEdges),
+      // The corners' shape (mitcad#3125).
+      choiceInput(QStringLiteral("corner_shape"), QObject::tr("Corner Shape"), kCornerShapes, QStringLiteral("miter"))
+          .withTooltip(QObject::tr("Trim to Bend opens the corner square; Weld Gap ends walls short; Diagonal "
+                                   "slants each bend's end"))
+          .withVisible(severalEdges),
+      checkInput(QStringLiteral("custom_gap"), QObject::tr("Own Corner Gap"), false)
+          .withTooltip(QObject::tr("Off: the gap between the walls at a corner is the sheet's thickness"))
+          .withVisible(severalEdges),
+      valueInput(QStringLiteral("corner_gap"), QObject::tr("Corner Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The gap between two walls where they meet; 0 where they only touch along a line"))
+          .withVisible(ownGap),
+      // A corner's own Miter (mitcad#1877): the corner picked in the
+      // view, or the two edges an edit loaded.
+      cornerMitersInput(severalEdges),
+  };
+  def.inputs += overrideInputs(true);
+  // Its sizes as dimensions in the view, each where it is measured, with
+  // the panel's values (mitcad#3717).
+  for (InputDef& input : def.inputs) {
+    if (flangeSizeInputs().contains(input.id)) {
+      input.withPreviewManipulator(flangeSizeHandle(input.id));
+    }
+  }
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    // Each edge's boundary; several edges make one flange with mitered
+    // corners (mitcad#1872), all on one sheet.
+    const Selection& edges = state.items(QStringLiteral("edge"));
+    const SelectionItem item = edges.first();
+    QJsonValue boundary;
+    QJsonArray further;
+    for (qsizetype i = 0; i < edges.size(); ++i) {
+      const QJsonObject pick = sheetPick(edges.at(i), context, result, QStringLiteral("edge"),
+                                         loadedBoundary(state, QStringLiteral("edge"), edges.at(i), i));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      const QJsonValue picked = pick.value(QStringLiteral("boundary"));
+      if (!picked.isObject() || !pick.value(QStringLiteral("straight")).toBool()) {
+        return Built::failure(QObject::tr("Select a straight edge of a flat face of the sheet."), QStringLiteral("edge"));
+      }
+      if (i == 0) {
+        boundary = picked;
+      } else if (edges.at(i).owner != item.owner) {
+        return Built::failure(QObject::tr("Select edges of one sheet for one flange."), QStringLiteral("edge"));
+      } else {
+        further.append(picked);
+      }
+    }
+    const bool several = !further.isEmpty();
+    // A profile sketch draws the wall (mitcad#1648): no hem, corner joint
+    // or width then.
+    const bool profiled = !several && hasProfile(state);
+    const bool hem = !several && !profiled && isHem(state);
+    // A hem's length is measured from the plane touching its first bend's
+    // outer surface, and its angle gives only its side (commands.md, "Hem
+    // forms of a flange").
+    // A corner joint's length is the closed section's inside dimension
+    // (commands.md, "Corner joints of a closing flange").
+    const bool corner = !several && !profiled && !hem && isCornerJoint(state);
+    const QString mode = hem      ? QStringLiteral("outer_tangent")
+                         : corner ? QStringLiteral("inner")
+                                  : state.choice(QStringLiteral("length_mode"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_flange")},
+                  {QStringLiteral("body"), item.owner},
+                  {QStringLiteral("boundary"), boundary},
+                  {QStringLiteral("angle"), hem ? hemAngleOf(state) : angleOf(state)},
+                  {QStringLiteral("length"), QJsonObject{{QStringLiteral("mode"), mode},
+                                                         {QStringLiteral("value"), state.expression(QStringLiteral("length"))}}},
+                  {QStringLiteral("position"), state.choice(QStringLiteral("position"))}};
+    // Sizes from picked geometry (mitcad#3125): the length To a vertex,
+    // edge or plane, the angle from a face or plane.
+    if (!hem && !corner && !profiled) {
+      if (state.choice(QStringLiteral("length_extent")) == QStringLiteral("to")) {
+        const Selection& to = state.items(QStringLiteral("length_to"));
+        if (to.isEmpty()) {
+          return Built::failure(QObject::tr("Pick the vertex, edge or plane the flange's length runs to."),
+                                QStringLiteral("length_to"));
+        }
+        QJsonObject length = result.def.value(QStringLiteral("length")).toObject();
+        length.insert(QStringLiteral("to"), to.first().reference());
+        result.def.insert(QStringLiteral("length"), length);
+      }
+      const Selection& from = state.items(QStringLiteral("angle_from"));
+      if (!from.isEmpty()) {
+        result.def.insert(QStringLiteral("angle_from"), from.first().reference());
+      }
+    }
+    if (hem) {
+      const QString form = state.choice(QStringLiteral("hem"));
+      QJsonObject hemDef{{QStringLiteral("form"), form}};
+      if (form == QStringLiteral("rolled")) {
+        // A rolled hem (mitcad#2112): the Angle is its bend's, the
+        // flange's only its side; its radius the flange's; no wall.
+        hemDef.insert(QStringLiteral("angle"), state.expression(QStringLiteral("angle")));
+        result.def.insert(QStringLiteral("length"),
+                          QJsonObject{{QStringLiteral("mode"), mode}, {QStringLiteral("value"), QStringLiteral("0 mm")}});
+      } else {
+        hemDef.insert(QStringLiteral("gap"), state.expression(QStringLiteral("hem_gap")));
+      }
+      if (form == QStringLiteral("double")) {
+        hemDef.insert(QStringLiteral("setback"), state.expression(QStringLiteral("hem_setback")));
+      }
+      result.def.insert(QStringLiteral("hem"), hemDef);
+    }
+    if (corner) {
+      result.def.insert(QStringLiteral("corner"), state.choice(QStringLiteral("corner")));
+    }
+    if (profiled) {
+      result.def.insert(QStringLiteral("profile"), state.text(QStringLiteral("profile")));
+    }
+    if (several) {
+      result.def.insert(QStringLiteral("boundaries"), further);
+      if (state.choice(QStringLiteral("miter")) != QStringLiteral("bisect")) {
+        result.def.insert(QStringLiteral("miter"), state.choice(QStringLiteral("miter")));
+      }
+      if (state.checked(QStringLiteral("custom_gap"))) {
+        result.def.insert(QStringLiteral("corner_gap"), state.expression(QStringLiteral("corner_gap")));
+      }
+      if (state.choice(QStringLiteral("corner_shape")) != QStringLiteral("miter")) {
+        result.def.insert(QStringLiteral("corner_shape"), state.choice(QStringLiteral("corner_shape")));
+      }
+      // The corners with their own Miter (mitcad#1877).
+      QJsonArray all;
+      all.append(boundary);
+      for (const QJsonValue next : further) {
+        all.append(next);
+      }
+      const QJsonArray corners = cornerMiters(state, item.owner, all, context, result);
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      if (!corners.isEmpty()) {
+        result.def.insert(QStringLiteral("corner_miters"), corners);
+      }
+    }
+    const QString widthType =
+        profiled || several ? QStringLiteral("whole") : state.choice(QStringLiteral("width_type"));
+    if (widthType == QStringLiteral("offsets")) {
+      result.def.insert(QStringLiteral("offsets"),
+                        QJsonObject{{QStringLiteral("start"), state.expression(QStringLiteral("start"))},
+                                    {QStringLiteral("end"), state.expression(QStringLiteral("end"))}});
+    } else if (widthType == QStringLiteral("middle")) {
+      QJsonObject width{{QStringLiteral("type"), QStringLiteral("middle")},
+                        {QStringLiteral("before"), state.expression(QStringLiteral("before"))},
+                        {QStringLiteral("after"), state.expression(QStringLiteral("after"))}};
+      if (state.checked(QStringLiteral("custom_root"))) {
+        width.insert(QStringLiteral("root"), state.expression(QStringLiteral("root")));
+      }
+      result.def.insert(QStringLiteral("width"), width);
+    } else if (widthType == QStringLiteral("between")) {
+      // Between two picks along the edge (mitcad#3125).
+      const Selection& from = state.items(QStringLiteral("width_from"));
+      const Selection& to = state.items(QStringLiteral("width_to"));
+      if (from.isEmpty() || to.isEmpty()) {
+        return Built::failure(QObject::tr("Pick where the flange's width starts and where it ends along the edge."),
+                              from.isEmpty() ? QStringLiteral("width_from") : QStringLiteral("width_to"));
+      }
+      QJsonObject width{{QStringLiteral("type"), QStringLiteral("between")},
+                        {QStringLiteral("from"), from.first().reference()},
+                        {QStringLiteral("to"), to.first().reference()}};
+      if (state.checked(QStringLiteral("custom_root"))) {
+        width.insert(QStringLiteral("root"), state.expression(QStringLiteral("root")));
+      }
+      result.def.insert(QStringLiteral("width"), width);
+    }
+    addOverrides(result.def, state);
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    Selection edges{wallFace(str(feature, "body"), feature.value(QStringLiteral("boundary")).toObject())};
+    for (const QJsonValue further : feature.value(QStringLiteral("boundaries")).toArray()) {
+      edges.append(wallFace(str(feature, "body"), further.toObject()));
+    }
+    state.setItems(QStringLiteral("edge"), edges);
+    keepLoadedBoundaries(state, QStringLiteral("edge"), featureBoundaries(feature));
+    state.setChoice(QStringLiteral("miter"), feature.value(QStringLiteral("miter")).toString(QStringLiteral("bisect")));
+    // The corners with their own Miter (mitcad#1877).
+    loadCornerMiters(feature, state);
+    if (feature.contains(QStringLiteral("corner_gap"))) {
+      state.setChecked(QStringLiteral("custom_gap"), true);
+      loadValue(state, QStringLiteral("corner_gap"), feature.value(QStringLiteral("corner_gap")), feature, model);
+    }
+    loadAngle(feature, state, model);
+    const QJsonObject length = feature.value(QStringLiteral("length")).toObject();
+    state.setChoice(QStringLiteral("length_mode"), str(length, "mode"));
+    loadValue(state, QStringLiteral("length"), length.value(QStringLiteral("value")), feature, model);
+    // Sizes from picked geometry (mitcad#3125).
+    state.setChoice(QStringLiteral("length_extent"),
+                    length.contains(QStringLiteral("to")) ? QStringLiteral("to") : QStringLiteral("distance"));
+    if (length.contains(QStringLiteral("to"))) {
+      state.setItems(QStringLiteral("length_to"), {itemOf(length.value(QStringLiteral("to")), model)});
+    }
+    if (feature.contains(QStringLiteral("angle_from"))) {
+      state.setItems(QStringLiteral("angle_from"), {itemOf(feature.value(QStringLiteral("angle_from")), model)});
+    }
+    state.setChoice(QStringLiteral("corner_shape"),
+                    feature.value(QStringLiteral("corner_shape")).toString(QStringLiteral("miter")));
+    state.setChoice(QStringLiteral("position"), feature.value(QStringLiteral("position")).toString(QStringLiteral("bend_line")));
+    const QJsonObject hem = feature.value(QStringLiteral("hem")).toObject();
+    if (!hem.isEmpty()) {
+      state.setChoice(QStringLiteral("hem"), str(hem, "form"));
+      if (hem.contains(QStringLiteral("gap"))) {
+        loadValue(state, QStringLiteral("hem_gap"), hem.value(QStringLiteral("gap")), feature, model);
+      }
+      loadValue(state, QStringLiteral("hem_setback"), hem.value(QStringLiteral("setback")), feature, model);
+    }
+    state.setChoice(QStringLiteral("corner"), feature.value(QStringLiteral("corner")).toString(QStringLiteral("none")));
+    const QJsonObject offsets = feature.value(QStringLiteral("offsets")).toObject();
+    const QJsonObject width = feature.value(QStringLiteral("width")).toObject();
+    if (!offsets.isEmpty()) {
+      state.setChoice(QStringLiteral("width_type"), QStringLiteral("offsets"));
+      loadValue(state, QStringLiteral("start"), offsets.value(QStringLiteral("start")), feature, model);
+      loadValue(state, QStringLiteral("end"), offsets.value(QStringLiteral("end")), feature, model);
+    } else if (str(width, "type") == QStringLiteral("between")) {
+      // Between two picks along the edge (mitcad#3125).
+      state.setChoice(QStringLiteral("width_type"), QStringLiteral("between"));
+      state.setItems(QStringLiteral("width_from"), {itemOf(width.value(QStringLiteral("from")), model)});
+      state.setItems(QStringLiteral("width_to"), {itemOf(width.value(QStringLiteral("to")), model)});
+      if (width.contains(QStringLiteral("root"))) {
+        state.setChecked(QStringLiteral("custom_root"), true);
+        loadValue(state, QStringLiteral("root"), width.value(QStringLiteral("root")), feature, model);
+      }
+    } else if (!width.isEmpty()) {
+      state.setChoice(QStringLiteral("width_type"), QStringLiteral("middle"));
+      loadValue(state, QStringLiteral("before"), width.value(QStringLiteral("before")), feature, model);
+      loadValue(state, QStringLiteral("after"), width.value(QStringLiteral("after")), feature, model);
+      if (width.contains(QStringLiteral("root"))) {
+        state.setChecked(QStringLiteral("custom_root"), true);
+        loadValue(state, QStringLiteral("root"), width.value(QStringLiteral("root")), feature, model);
+      }
+    }
+    state.setText(QStringLiteral("profile"), feature.value(QStringLiteral("profile")).toString());
+    loadOverrides(feature, state, model);
+    if (str(hem, "form") == QStringLiteral("rolled")) {
+      loadRolledHem(feature, hem, state, model);
+    }
+  };
+  // Edit Profile (mitcad#1648): the profile sketch made on the wall from
+  // the flange as the panel defines it (or the one it has, moved back onto
+  // the wall), opened without leaving the command; Remove Profile makes
+  // the wall a rectangle again (the sketch stays in the timeline).
+  for (InputDef& input : def.inputs) {
+    if (input.id != QStringLiteral("profile_note")) {
+      continue;
+    }
+    input.onNoteAction = [build = def.build](int action, const CommandState& state, const CommandContext& model) {
+      auto* host = const_cast<DocumentHost*>(dynamic_cast<const DocumentHost*>(&model));
+      if (host == nullptr) {
+        return;
+      }
+      if (action == 1) {
+        if (!host->chooseInCommand(QStringLiteral("sheet.flange"), QStringLiteral("profile"), QString())) {
+          qInfo().noquote() << QStringLiteral("Flange: the profile was not removed");
+        }
+        return;
+      }
+      const Built built = build(state, model);
+      if (!built.error.isEmpty() || built.def.isEmpty()) {
+        host->showStatus(built.error.isEmpty() ? QObject::tr("Select the edge of the flange first.") : built.error,
+                         NoticeLevel::Hint);
+        qInfo().noquote() << QStringLiteral("Flange: Edit Profile needs the flange: %1").arg(built.error);
+        return;
+      }
+      const QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("sheet_flange_profile")},
+                                {QStringLiteral("def"), built.def}};
+      if (!host->editSketchInCommand(QStringLiteral("sheet.flange"), QStringLiteral("profile"), command)) {
+        qInfo().noquote() << QStringLiteral("Flange: the profile sketch was not opened");
+      }
+    };
+  }
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    const QString flipped = state.checked(QStringLiteral("flip")) ? QStringLiteral(" flipped") : QString();
+    if (severalEdges(state)) {
+      const QString gap = state.checked(QStringLiteral("custom_gap")) ? text(state, "corner_gap")
+                                                                       : QStringLiteral("the thickness");
+      // The corners with their own Miter (mitcad#1877).
+      const int own = state.rows(kCornerMiters);
+      const QString corners = own > 0 ? QStringLiteral(", %1 corner miters").arg(own) : QString();
+      return QStringLiteral("Added flange on %1 edges, length %2 (%3), angle %4, %5 miter, corner gap %6%7%8")
+          .arg(QString::number(state.items(QStringLiteral("edge")).size()), text(state, "length"),
+               state.choice(QStringLiteral("length_mode")), text(state, "angle"), state.choice(QStringLiteral("miter")),
+               gap, corners, flipped);
+    }
+    if (hasProfile(state)) {
+      return QStringLiteral("Added flange with the profile %1, angle %2%3")
+          .arg(state.text(QStringLiteral("profile")), text(state, "angle"), flipped);
+    }
+    if (isRolledHem(state)) {
+      return QStringLiteral("Added flange, rolled hem, angle %1%2").arg(text(state, "angle"), flipped);
+    }
+    if (isHem(state)) {
+      const QString form = state.choice(QStringLiteral("hem"));
+      const QString setback = form == QStringLiteral("double")
+                                  ? QStringLiteral(", setback %1").arg(text(state, "hem_setback"))
+                                  : QString();
+      return QStringLiteral("Added flange, %1 hem, length %2, gap %3%4%5")
+          .arg(form, text(state, "length"), text(state, "hem_gap"), setback, flipped);
+    }
+    if (isCornerJoint(state)) {
+      return QStringLiteral("Added flange, %1 corner, inside length %2, angle %3%4")
+          .arg(state.choice(QStringLiteral("corner")), text(state, "length"), text(state, "angle"), flipped);
+    }
+    return QStringLiteral("Added flange, length %1 (%2), angle %3%4")
+        .arg(text(state, "length"), state.choice(QStringLiteral("length_mode")), text(state, "angle"), flipped);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Hem (mitcad#2112): an edge folded back on itself in one step, of a form
+// (Flat, Open, Teardrop, Rolled, Rope, Double) and the sizes that form
+// uses. It makes a `sheet_flange` with `hem` (commands.md, "Hem forms of a
+// flange"), which Flange edits too; a flange with a hem opens here.
+
+namespace {
+
+QString hemForm(const CommandState& state) { return state.choice(QStringLiteral("form")); }
+
+bool hemFormIn(const CommandState& state, std::initializer_list<const char*> forms) {
+  const QString form = hemForm(state);
+  for (const char* one : forms) {
+    if (form == QLatin1String(one)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the flange's own radius makes the hem's bends: a flat or open
+// hem's radius is half its gap, a rolled hem's is in its `hem`.
+bool hemTakesFlangeRadius(const QString& form) {
+  return form == QStringLiteral("teardrop") || form == QStringLiteral("rope") || form == QStringLiteral("double");
+}
+
+// Whether the Hem panel holds all of a definition: a flange with a hem on
+// one edge, at the edge or tangent to the side, with no profile or corner
+// joint (Flange edits the others).
+bool hemPanelHolds(const QJsonObject& def) {
+  const QString position = def.value(QStringLiteral("position")).toString(QStringLiteral("bend_line"));
+  return !def.value(QStringLiteral("hem")).toObject().isEmpty() && !def.contains(QStringLiteral("profile")) &&
+         !def.contains(QStringLiteral("corner")) && def.value(QStringLiteral("boundaries")).toArray().isEmpty() &&
+         !def.contains(QStringLiteral("corner_gap")) && !def.contains(QStringLiteral("miter")) &&
+         def.value(QStringLiteral("corner_miters")).toArray().isEmpty() &&
+         (position == QStringLiteral("edge") || position == QStringLiteral("side_tangent"));
+}
+
+// The plane of the side face along the hem's edge, where the length handle
+// starts (the hidden object `edge_frame`: origin and outward normal), read
+// while the sheet still has that face (on the pick, or as an edit loads).
+QJsonObject hemEdgeFrame(const SelectionItem& item, const CommandContext& context) {
+  SelectionItem wall = item;
+  if (item.kind != SelectKind::Face) {
+    QJsonObject query{{QStringLiteral("query"), QStringLiteral("sheet_reference")},
+                      {QStringLiteral("body"), item.owner},
+                      {QStringLiteral("edge"), item.name}};
+    if (item.at) {
+      query.insert(QStringLiteral("at"), QJsonArray{(*item.at)[0], (*item.at)[1], (*item.at)[2]});
+    }
+    try {
+      const QJsonObject boundary = context.queryObject(query).value(QStringLiteral("boundary")).toObject();
+      if (boundary.isEmpty()) {
+        return {};
+      }
+      wall = wallFace(item.owner, boundary);
+    } catch (const std::exception&) {
+      return {};
+    }
+  }
+  const std::optional<PlaneFrame> frame = frameOf(wall, context);
+  if (!frame) {
+    return {};
+  }
+  const gp_Pnt& o = frame->origin;
+  const gp_Dir& n = frame->normal;
+  return {{QStringLiteral("origin"), QJsonArray{o.X(), o.Y(), o.Z()}},
+          {QStringLiteral("normal"), QJsonArray{n.X(), n.Y(), n.Z()}}};
+}
+
+// The hem's length handle: an arrow from the side plane through the edge
+// back over the panel, its tip at the hem's end (Tangent to Side, where
+// the length is measured from that plane); none for a rolled hem.
+std::optional<Manipulator> hemLengthHandle(const CommandState& state, const CommandContext&) {
+  if (hemFormIn(state, {"rolled"}) || state.choice(QStringLiteral("position")) != QStringLiteral("side_tangent")) {
+    return std::nullopt;
+  }
+  const QJsonObject frame = state.object(QStringLiteral("edge_frame"));
+  const QJsonArray origin = frame.value(QStringLiteral("origin")).toArray();
+  const QJsonArray normal = frame.value(QStringLiteral("normal")).toArray();
+  if (origin.size() != 3 || normal.size() != 3) {
+    return std::nullopt;
+  }
+  const gp_Vec inward(-normal.at(0).toDouble(), -normal.at(1).toDouble(), -normal.at(2).toDouble());
+  if (inward.Magnitude() < 1e-9) {
+    return std::nullopt;
+  }
+  Manipulator handle =
+      arrow(gp_Pnt(origin.at(0).toDouble(), origin.at(1).toDouble(), origin.at(2).toDouble()), gp_Dir(inward));
+  handle.minimum = 0.0;
+  handle.valueBox = true;
+  handle.boxAtTip = true;
+  return handle;
+}
+
+// Shown for the hem forms listed.
+std::function<bool(const CommandState&)> hemShownFor(std::initializer_list<const char*> forms) {
+  QStringList list;
+  for (const char* form : forms) {
+    list << QString::fromLatin1(form);
+  }
+  return [list](const CommandState& s) { return list.contains(hemForm(s)); };
+}
+
+} // namespace
+
+CommandDef sheetHemCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.hem");
+  def.name = QObject::tr("Hem");
+  def.icon = QStringLiteral("sheet-hem");
+  def.tooltip = QObject::tr("Folds a sheet edge back on itself: flat, open, teardrop, rolled, rope or double");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("fold back"), QStringLiteral("hem"),
+                  QStringLiteral("flange")};
+  def.featureType = QStringLiteral("sheet_flange");
+  def.keyInputs = {QStringLiteral("form")};
+  const auto gapShown = [](const CommandState& s) {
+    return hemFormIn(s, {"open", "teardrop", "rope", "double"}) ||
+           (hemFormIn(s, {"flat"}) && s.checked(QStringLiteral("own_gap")));
+  };
+  const auto ownRadius = [](const CommandState& s) {
+    return hemFormIn(s, {"rolled", "teardrop", "rope", "double"}) && s.checked(QStringLiteral("custom_radius"));
+  };
+  const auto offsets = [](const CommandState& s) {
+    return s.choice(QStringLiteral("width_type")) == QStringLiteral("offsets");
+  };
+  const auto middle = [](const CommandState& s) {
+    return s.choice(QStringLiteral("width_type")) == QStringLiteral("middle");
+  };
+  const auto ownRoot = [](const CommandState& s) {
+    return s.choice(QStringLiteral("width_type")) == QStringLiteral("middle") &&
+           s.checked(QStringLiteral("custom_root"));
+  };
+  // The rules' radius and relief overrides: the radius for the forms whose
+  // bends take it, after the sizes.
+  QVector<InputDef> overrides = overrideInputs(true);
+  InputDef customRadius = overrides.takeFirst();
+  InputDef radius = overrides.takeFirst();
+  customRadius.withVisible(hemShownFor({"rolled", "teardrop", "rope", "double"}));
+  radius.withVisible(ownRadius);
+  def.inputs = {
+      selectionInput(QStringLiteral("edge"), QObject::tr("Edge"), SelectKind::Edge | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("A straight edge or side face of the sheet"))
+          .withAccepts(isWall)
+          .withOnPick([](const SelectionItem& item, CommandState& state, const CommandContext& model) {
+            state.setObject(QStringLiteral("edge_frame"), hemEdgeFrame(item, model));
+          }),
+      choiceInput(QStringLiteral("form"), QObject::tr("Form"), kHemCommandForms, QStringLiteral("flat"))
+          .withTooltip(QObject::tr("How the edge folds back: flat on the face, open with a gap, teardrop, rolled, "
+                                   "rope or double")),
+      valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("From the plane touching the bend's outer surface to the hem's end"))
+          .withVisible([](const CommandState& s) { return !hemFormIn(s, {"rolled"}); })
+          .withManipulator(hemLengthHandle),
+      checkInput(QStringLiteral("own_gap"), QObject::tr("Own Gap"), false)
+          .withTooltip(QObject::tr("Off: a tenth of the sheet's thickness, the smallest gap a flat hem keeps"))
+          .withVisible(hemShownFor({"flat"})),
+      valueInput(QStringLiteral("gap"), QObject::tr("Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The gap between the hem and the face"))
+          .withVisible(gapShown),
+      customRadius,
+      radius,
+      valueInput(QStringLiteral("hem_angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("270 deg"))
+          .withTooltip(QObject::tr("How far the rolled bend turns: more than 180 degrees, less than a full turn"))
+          .withVisible(hemShownFor({"rolled"})),
+      valueInput(QStringLiteral("setback"), QObject::tr("Setback"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("How far the folded-back wall ends short of the hem's first wall"))
+          .withVisible(hemShownFor({"double"})),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
+      choiceInput(QStringLiteral("position"), QObject::tr("Position"), kHemPositions, QStringLiteral("side_tangent"))
+          .withTooltip(QObject::tr("Where the edge ends up: the bend starting at it, or its outer surface "
+                                   "on the side plane")),
+      choiceInput(QStringLiteral("width_type"), QObject::tr("Width"), kFlangeWidths, QStringLiteral("whole"))
+          .withTooltip(QObject::tr("How much of the edge the hem covers")),
+      valueInput(QStringLiteral("start"), QObject::tr("Start Offset"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("end"), QObject::tr("End Offset"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("before"), QObject::tr("Before the Middle"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withTooltip(QObject::tr("From the edge's middle towards the end the Start Offset is measured from"))
+          .withVisible(middle),
+      valueInput(QStringLiteral("after"), QObject::tr("After the Middle"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withTooltip(QObject::tr("From the edge's middle towards the other end"))
+          .withVisible(middle),
+      checkInput(QStringLiteral("custom_root"), QObject::tr("Own Overhang Root"), false)
+          .withTooltip(QObject::tr("Off: past the edge's ends the wall is cut back at its root by the relief depth"))
+          .withVisible(middle),
+      valueInput(QStringLiteral("root"), QObject::tr("Overhang Root"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("How far the wall past the edge's ends is cut back; 0: from the bend's end"))
+          .withVisible(ownRoot),
+      // The side the hem folds to as loaded (only its sign counts; Flip
+      // turns it), as Flange's hidden Angle with a hem.
+      valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("180 deg"))
+          .withVisible([](const CommandState&) { return false; }),
+  };
+  def.inputs += overrides;
+  def.enabled = [&context] { return hasSheets(context) && processAllows(context, QStringLiteral("sheet.hem")); };
+  def.disabledReason = [&context] { return processReason(context, QStringLiteral("sheet.hem")); };
+  def.canEdit = hemPanelHolds;
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem item = state.items(QStringLiteral("edge")).first();
+    const QJsonObject pick = sheetPick(item, context, result, QStringLiteral("edge"),
+                                       loadedBoundary(state, QStringLiteral("edge"), item, 0));
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    const QJsonValue boundary = pick.value(QStringLiteral("boundary"));
+    if (!boundary.isObject() || !pick.value(QStringLiteral("straight")).toBool()) {
+      return Built::failure(QObject::tr("A hem goes only on a straight edge of the sheet."), QStringLiteral("edge"));
+    }
+    const QString form = hemForm(state);
+    const bool rolled = form == QStringLiteral("rolled");
+    QJsonObject hem{{QStringLiteral("form"), form}};
+    if (rolled) {
+      hem.insert(QStringLiteral("angle"), state.expression(QStringLiteral("hem_angle")));
+      if (state.checked(QStringLiteral("custom_radius"))) {
+        hem.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+      }
+    } else if (form != QStringLiteral("flat") || state.checked(QStringLiteral("own_gap"))) {
+      hem.insert(QStringLiteral("gap"), state.expression(QStringLiteral("gap")));
+    }
+    if (form == QStringLiteral("double")) {
+      hem.insert(QStringLiteral("setback"), state.expression(QStringLiteral("setback")));
+    }
+    // The length from the plane touching the first bend's outer surface,
+    // the angle only the side (commands.md, "Hem forms of a flange"); a
+    // rolled hem has no wall.
+    const QJsonValue length =
+        rolled ? QJsonValue(QStringLiteral("0 mm")) : QJsonValue(state.expression(QStringLiteral("length")));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_flange")},
+                  {QStringLiteral("body"), item.owner},
+                  {QStringLiteral("boundary"), boundary},
+                  {QStringLiteral("angle"), hemAngleOf(state)},
+                  {QStringLiteral("length"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("outer_tangent")},
+                                                         {QStringLiteral("value"), length}}},
+                  {QStringLiteral("position"), state.choice(QStringLiteral("position"))},
+                  {QStringLiteral("hem"), hem}};
+    const QString widthType = state.choice(QStringLiteral("width_type"));
+    if (widthType == QStringLiteral("offsets")) {
+      result.def.insert(QStringLiteral("offsets"),
+                        QJsonObject{{QStringLiteral("start"), state.expression(QStringLiteral("start"))},
+                                    {QStringLiteral("end"), state.expression(QStringLiteral("end"))}});
+    } else if (widthType == QStringLiteral("middle")) {
+      QJsonObject width{{QStringLiteral("type"), QStringLiteral("middle")},
+                        {QStringLiteral("before"), state.expression(QStringLiteral("before"))},
+                        {QStringLiteral("after"), state.expression(QStringLiteral("after"))}};
+      if (state.checked(QStringLiteral("custom_root"))) {
+        width.insert(QStringLiteral("root"), state.expression(QStringLiteral("root")));
+      }
+      result.def.insert(QStringLiteral("width"), width);
+    }
+    addOverrides(result.def, state);
+    // A flat, open or rolled hem sets its bends' radius itself.
+    if (!hemTakesFlangeRadius(form)) {
+      result.def.remove(QStringLiteral("radius"));
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const SelectionItem edge = wallFace(str(feature, "body"), feature.value(QStringLiteral("boundary")).toObject());
+    state.setItems(QStringLiteral("edge"), Selection{edge});
+    keepLoadedBoundaries(state, QStringLiteral("edge"), featureBoundaries(feature));
+    state.setObject(QStringLiteral("edge_frame"), hemEdgeFrame(edge, model));
+    loadAngle(feature, state, model);
+    const QJsonObject hem = feature.value(QStringLiteral("hem")).toObject();
+    const QString form = str(hem, "form");
+    state.setChoice(QStringLiteral("form"), form);
+    if (form != QStringLiteral("rolled")) {
+      const QJsonObject length = feature.value(QStringLiteral("length")).toObject();
+      loadValue(state, QStringLiteral("length"), length.value(QStringLiteral("value")), feature, model);
+    }
+    if (hem.contains(QStringLiteral("gap"))) {
+      state.setChecked(QStringLiteral("own_gap"), true);
+      loadValue(state, QStringLiteral("gap"), hem.value(QStringLiteral("gap")), feature, model);
+    }
+    if (hem.contains(QStringLiteral("setback"))) {
+      loadValue(state, QStringLiteral("setback"), hem.value(QStringLiteral("setback")), feature, model);
+    }
+    if (hem.contains(QStringLiteral("angle"))) {
+      loadValue(state, QStringLiteral("hem_angle"), hem.value(QStringLiteral("angle")), feature, model);
+    }
+    state.setChoice(QStringLiteral("position"),
+                    feature.value(QStringLiteral("position")).toString(QStringLiteral("side_tangent")));
+    const QJsonObject offsets = feature.value(QStringLiteral("offsets")).toObject();
+    const QJsonObject width = feature.value(QStringLiteral("width")).toObject();
+    if (!offsets.isEmpty()) {
+      state.setChoice(QStringLiteral("width_type"), QStringLiteral("offsets"));
+      loadValue(state, QStringLiteral("start"), offsets.value(QStringLiteral("start")), feature, model);
+      loadValue(state, QStringLiteral("end"), offsets.value(QStringLiteral("end")), feature, model);
+    } else if (!width.isEmpty()) {
+      state.setChoice(QStringLiteral("width_type"), QStringLiteral("middle"));
+      loadValue(state, QStringLiteral("before"), width.value(QStringLiteral("before")), feature, model);
+      loadValue(state, QStringLiteral("after"), width.value(QStringLiteral("after")), feature, model);
+      if (width.contains(QStringLiteral("root"))) {
+        state.setChecked(QStringLiteral("custom_root"), true);
+        loadValue(state, QStringLiteral("root"), width.value(QStringLiteral("root")), feature, model);
+      }
+    }
+    loadOverrides(feature, state, model);
+    // A rolled hem's own radius in place of the flange's.
+    if (hem.contains(QStringLiteral("radius"))) {
+      state.setChecked(QStringLiteral("custom_radius"), true);
+      loadValue(state, QStringLiteral("radius"), hem.value(QStringLiteral("radius")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    const QString flipped = state.checked(QStringLiteral("flip")) ? QStringLiteral(" flipped") : QString();
+    const QString form = hemForm(state);
+    if (form == QStringLiteral("rolled")) {
+      return QStringLiteral("Added rolled hem, angle %1%2").arg(text(state, "hem_angle"), flipped);
+    }
+    const QString gap = form == QStringLiteral("flat") && !state.checked(QStringLiteral("own_gap"))
+                            ? QStringLiteral("a tenth of the thickness")
+                            : text(state, "gap");
+    const QString setback =
+        form == QStringLiteral("double") ? QStringLiteral(", setback %1").arg(text(state, "setback")) : QString();
+    return QStringLiteral("Added %1 hem, length %2, gap %3%4%5").arg(form, text(state, "length"), gap, setback, flipped);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Convert to Sheet Metal (mitcad#1949; the model's `sheet_convert`,
+// mitcad#461): a solid's faces become a sheet, bent at the picked edges and
+// ripped at its other corners.
+
+namespace {
+
+// How the faces meet at a rip (the model's `miter`): on the plane between
+// them, or the earlier or the later face (in the order the bends reach
+// them) running past the other.
+const Choices kConvertMiters = {{QStringLiteral("bisect"), QStringLiteral("Bisect")},
+                                {QStringLiteral("earlier_runs_past"), QStringLiteral("Earlier Face Runs Past")},
+                                {QStringLiteral("later_runs_past"), QStringLiteral("Later Face Runs Past")}};
+
+// How a curved face is laid flat (the model's `development`, mitcad#2442):
+// exactly, or approximately by triangulation (a transition's faces).
+const Choices kConvertDevelopments = {{QStringLiteral("exact"), QStringLiteral("Exact")},
+                                      {QStringLiteral("triangulated"), QStringLiteral("Approximate")}};
+// Their labels for the catalogues: the panel translates them in the
+// context Choice (choiceLabel, framework/CommandPanel.cpp).
+[[maybe_unused]] constexpr const char* kConvertDevelopmentLabels[] = {QT_TRANSLATE_NOOP("Choice", "Exact"),
+                                                                       QT_TRANSLATE_NOOP("Choice", "Approximate")};
+
+// The picked edges' names, all on `body`; false (with `built` failed on
+// `input`) for an edge of another body.
+bool edgeNames(const Selection& picked, const QString& body, const QString& input, QJsonArray& names,
+               Built& built) {
+  for (const SelectionItem& item : picked) {
+    if (item.owner != body) {
+      built = Built::failure(QObject::tr("Select edges of the body the face is on."), input);
+      return false;
+    }
+    names.append(item.name);
+  }
+  return true;
+}
+
+Selection edgeItems(const QString& body, const QJsonArray& names) {
+  Selection items;
+  for (const QJsonValue& name : names) {
+    items.append(SelectionItem{SelectKind::Edge, body, name.toString(), QStringLiteral("line")});
+  }
+  return items;
+}
+
+} // namespace
+
+CommandDef sheetConvertCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.convert");
+  def.name = QObject::tr("Convert to Sheet Metal");
+  def.icon = QStringLiteral("sheet-convert");
+  def.tooltip = QObject::tr("Makes a solid a sheet, bent at the picked edges, ripped elsewhere");
+
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("convert"), QStringLiteral("rip"),
+                  QStringLiteral("tray")};
+  def.featureType = QStringLiteral("sheet_convert");
+  const auto own = [](const CommandState& s) { return s.choice(QStringLiteral("rules")) == QStringLiteral("new"); };
+  const auto ownGap = [](const CommandState& s) { return s.checked(QStringLiteral("custom_gap")); };
+  // Faces laid flat approximately, by triangulation (mitcad#2442).
+  const auto approximate = [](const CommandState& s) {
+    return s.choice(QStringLiteral("development")) == QStringLiteral("triangulated");
+  };
+  const auto exact = [approximate](const CommandState& s) { return !approximate(s); };
+  def.inputs = {
+      selectionInput(QStringLiteral("face"), QObject::tr("Face"), SelectKind::Face, 1, 1)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("The face that stays where it is: flat, a cylinder or a cone; the material lies behind it")),
+      choiceInput(QStringLiteral("development"), QObject::tr("Development"), kConvertDevelopments,
+                  QStringLiteral("exact"))
+          .withTooltip(QObject::tr("Exact: without stretching. Approximate: other curved faces, by triangulation")),
+      selectionInput(QStringLiteral("faces"), QObject::tr("Further Faces"), SelectKind::Face, 0, 0)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("Faces laid flat with the Face, each joined to the next along an edge"))
+          .withVisible(approximate)
+          .withActiveAfterPreselection(), // after a face selected before (mitcad#3168)
+      valueInput(QStringLiteral("triangles"), QObject::tr("Triangles"), ValueKind::Unitless, QStringLiteral("64"))
+          .withStepMinimum(2)
+          .withTooltip(QObject::tr("How many triangles the faces are laid flat in: more, closer to the faces"))
+          .withVisible(approximate),
+      selectionInput(QStringLiteral("bends"), QObject::tr("Bend Edges"), SelectKind::Edge, 0, 0)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("Sharp edges between flat faces where the sheet bends; none: a plate, or the "
+                                   "body's own round bends"))
+          .withVisible(exact)
+          .withActiveAfterPreselection(), // after a face selected before (mitcad#3168)
+      selectionInput(QStringLiteral("rips"), QObject::tr("Rip Edges"), SelectKind::Edge, 0, 0)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("Edges between converted faces to cut open; every other such edge is a rip "
+                                   "anyway"))
+          .withVisible(exact),
+      choiceInput(QStringLiteral("miter"), QObject::tr("Miter"), kConvertMiters, QStringLiteral("bisect"))
+          .withTooltip(QObject::tr("Where two faces meet at a rip: cut on the plane between them, or one runs past"))
+          .withVisible(exact),
+      checkInput(QStringLiteral("custom_gap"), QObject::tr("Own Corner Gap"), false)
+          .withTooltip(QObject::tr("Off: the gap between the faces at a rip is the sheet's thickness")),
+      valueInput(QStringLiteral("corner_gap"), QObject::tr("Corner Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The gap between two faces at a rip, or at the seam of a closed curved face"))
+          .withVisible(ownGap),
+      choiceInput(QStringLiteral("rules"), QObject::tr("Rules"), {{QStringLiteral("new"), QStringLiteral("New Rules")}},
+                  QStringLiteral("new"))
+          .withTooltip(QObject::tr("New Rules: rules of its own, made with the sheet; or rules the design has"))
+          .withChoices([&context](const CommandState& state) {
+            Choices choices = rulesFeatures(context);
+            if (!state.checked(QStringLiteral("editing"))) {
+              choices.prepend({QStringLiteral("new"), QCoreApplication::translate("Choice", "New Rules")});
+            }
+            return choices;
+          }),
+      editingInput(),
+  };
+  def.inputs += ruleInputs(own, false);
+  def.inputs += overrideInputs(false);
+  def.enabled = [&context] { return hasBodies(context); };
+  // The newest rules when the design has some.
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Choices rules = rulesFeatures(model);
+    if (!rules.isEmpty()) {
+      state.setChoice(QStringLiteral("rules"), rules.last().first);
+    }
+  };
+  def.build = [](const CommandState& state, const CommandContext&) {
+    Built result;
+    const Selection& faces = state.items(QStringLiteral("face"));
+    if (faces.isEmpty()) {
+      return Built::failure(QObject::tr("Select the face that stays where it is."), QStringLiteral("face"));
+    }
+    const SelectionItem fixed = faces.first();
+    const bool triangulated = state.choice(QStringLiteral("development")) == QStringLiteral("triangulated");
+    QJsonArray bends;
+    QJsonArray rips;
+    QJsonArray further;
+    if (triangulated) {
+      for (const SelectionItem& item : state.items(QStringLiteral("faces"))) {
+        if (item.owner != fixed.owner) {
+          return Built::failure(QObject::tr("Select faces of the body the face is on."), QStringLiteral("faces"));
+        }
+        further.append(item.name);
+      }
+    } else if (!edgeNames(state.items(QStringLiteral("bends")), fixed.owner, QStringLiteral("bends"), bends, result) ||
+               !edgeNames(state.items(QStringLiteral("rips")), fixed.owner, QStringLiteral("rips"), rips, result)) {
+      return result;
+    }
+    const QString rules = state.choice(QStringLiteral("rules"));
+    QJsonObject rulesDef = rulesOf(state, false);
+    rulesDef.remove(QStringLiteral("type"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_convert")},
+                  {QStringLiteral("rules"), rules == QStringLiteral("new") ? QJsonValue(rulesDef) : QJsonValue(rules)},
+                  {QStringLiteral("body"), fixed.owner},
+                  {QStringLiteral("face"), fixed.name}};
+    if (!bends.isEmpty()) {
+      result.def.insert(QStringLiteral("bends"), bends);
+    }
+    if (!rips.isEmpty()) {
+      result.def.insert(QStringLiteral("rips"), rips);
+    }
+    if (!triangulated && state.choice(QStringLiteral("miter")) != QStringLiteral("bisect")) {
+      result.def.insert(QStringLiteral("miter"), state.choice(QStringLiteral("miter")));
+    }
+    if (triangulated) {
+      result.def.insert(QStringLiteral("development"), QStringLiteral("triangulated"));
+      result.def.insert(QStringLiteral("triangles"), state.expression(QStringLiteral("triangles")));
+      if (!further.isEmpty()) {
+        result.def.insert(QStringLiteral("faces"), further);
+      }
+    }
+    if (state.checked(QStringLiteral("custom_gap"))) {
+      result.def.insert(QStringLiteral("corner_gap"), state.expression(QStringLiteral("corner_gap")));
+    }
+    addOverrides(result.def, state);
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    state.setItems(QStringLiteral("face"), {face(body, str(feature, "face"))});
+    state.setItems(QStringLiteral("bends"), edgeItems(body, feature.value(QStringLiteral("bends")).toArray()));
+    state.setItems(QStringLiteral("rips"), edgeItems(body, feature.value(QStringLiteral("rips")).toArray()));
+    state.setChoice(QStringLiteral("development"),
+                    feature.value(QStringLiteral("development")).toString(QStringLiteral("exact")));
+    Selection further;
+    for (const QJsonValue& name : feature.value(QStringLiteral("faces")).toArray()) {
+      further.append(face(body, name.toString()));
+    }
+    state.setItems(QStringLiteral("faces"), further);
+    loadCount(state, QStringLiteral("triangles"), feature.value(QStringLiteral("triangles")), feature, model);
+    state.setChoice(QStringLiteral("rules"), str(feature, "rules"));
+    state.setChecked(QStringLiteral("editing"), true);
+    state.setChoice(QStringLiteral("miter"), feature.value(QStringLiteral("miter")).toString(QStringLiteral("bisect")));
+    if (feature.contains(QStringLiteral("corner_gap"))) {
+      state.setChecked(QStringLiteral("custom_gap"), true);
+      loadValue(state, QStringLiteral("corner_gap"), feature.value(QStringLiteral("corner_gap")), feature, model);
+    }
+    loadOverrides(feature, state, model);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    if (state.choice(QStringLiteral("development")) == QStringLiteral("triangulated")) {
+      return QStringLiteral("Converted to sheet metal by triangulation: %1 face(s), %2 triangles")
+          .arg(state.items(QStringLiteral("faces")).size() + 1)
+          .arg(state.expression(QStringLiteral("triangles")));
+    }
+    return QStringLiteral("Converted to sheet metal: %1 bend edge(s), %2 rip edge(s) picked")
+        .arg(state.items(QStringLiteral("bends")).size())
+        .arg(state.items(QStringLiteral("rips")).size());
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Bend
+
+CommandDef sheetBendCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.bend");
+  def.name = QObject::tr("Bend");
+  def.icon = QStringLiteral("sheet-bend");
+  def.tooltip = QObject::tr("Bends between two flat faces: at their common seam, or joining two placed sheets");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("join")};
+  def.featureType = QStringLiteral("sheet_bend");
+  const auto sheetPart = [](const SelectionItem& item) { return isWall(item) || isPanelFace(item); };
+  const auto isDouble = [](const CommandState& s) { return s.choice(QStringLiteral("mode")) == QStringLiteral("double"); };
+  def.inputs = {
+      selectionInput(QStringLiteral("stationary"), QObject::tr("Fixed"), SelectKind::Face | SelectKind::Edge, 1, 1)
+          .withTooltip(QObject::tr("The flat face that stays, or its edge at the bend"))
+          .withAccepts(sheetPart),
+      selectionInput(QStringLiteral("moving"), QObject::tr("Moving"), SelectKind::Face | SelectKind::Edge, 1, 1)
+          .withTooltip(QObject::tr("The flat face that turns, or its edge at the bend"))
+          .withAccepts(sheetPart),
+      // mitcad#288: a double bend joins two parallel faces of two sheets
+      // by a jog (port mode `double`, commands.md "Folded sheet features").
+      choiceInput(QStringLiteral("mode"), QObject::tr("Bend Type"),
+                  {{QStringLiteral("bend"), QStringLiteral("Bend")},
+                   {QStringLiteral("double"), QStringLiteral("Double Bend")}},
+                  QStringLiteral("bend"))
+          .withTooltip(QObject::tr("One bend, or two opposite bends joining parallel faces of two sheets")),
+      choiceInput(QStringLiteral("fixed"), QObject::tr("Whole Face"),
+                  {{QStringLiteral("stationary"), QStringLiteral("Fixed")},
+                   {QStringLiteral("moving"), QStringLiteral("Moving")}},
+                  QStringLiteral("stationary"))
+          .withTooltip(QObject::tr("The edge the double bend starts from: its face keeps all its material, the "
+                                   "other face is cut back"))
+          .withVisible(isDouble),
+      // The double bend's shape (mitcad#3125): the typed angle, or one the
+      // shape gives.
+      choiceInput(QStringLiteral("double_shape"), QObject::tr("Shape"), kDoubleBendShapes, QStringLiteral("angle"))
+          .withTooltip(QObject::tr("Fix Edges keeps both faces whole; Full Radius joins them by two bends alone"))
+          .withVisible(isDouble),
+      // Edges of different lengths along the bend (mitcad#3266): the
+      // shorter face extended to the longer edge.
+      choiceInput(QStringLiteral("extend"), QObject::tr("Extend"), kDoubleBendExtends, QStringLiteral("none"))
+          .withTooltip(QObject::tr("Extends the shorter face when the two edges have different lengths"))
+          .withVisible(isDouble),
+      angleInput().withVisible([isDouble](const CommandState& s) {
+        return !isDouble(s) || s.choice(QStringLiteral("double_shape")) == QStringLiteral("angle");
+      }),
+      // A double bend turns towards the other face: its sign is not entered.
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip"))
+          .withVisible([isDouble](const CommandState& s) { return !isDouble(s); }),
+  };
+  def.inputs += overrideInputs(true);
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem fixed = state.items(QStringLiteral("stationary")).first();
+    const SelectionItem moving = state.items(QStringLiteral("moving")).first();
+    const bool twin = state.choice(QStringLiteral("mode")) == QStringLiteral("double");
+    QJsonValue stationaryRef;
+    QJsonValue movingRef;
+    if (twin && fixed.owner == moving.owner) {
+      return Built::failure(QObject::tr("A double bend joins two sheets: select an edge of each."),
+                            QStringLiteral("moving"));
+    }
+    if (isPanelFace(fixed) && isPanelFace(moving)) {
+      // Two panels of one sheet: the seam they share.
+      if (fixed.owner != moving.owner) {
+        return Built::failure(QObject::tr("Faces of two sheets: select their edges at the bend."), QStringLiteral("moving"));
+      }
+      const QJsonObject a = pickedPanel(fixed, context, result, QStringLiteral("stationary"));
+      const QJsonObject b = pickedPanel(moving, context, result, QStringLiteral("moving"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      try {
+        const QJsonObject seam = context.queryObject({{QStringLiteral("query"), QStringLiteral("sheet_seam")},
+                                                      {QStringLiteral("body"), fixed.owner},
+                                                      {QStringLiteral("stationary"), a},
+                                                      {QStringLiteral("moving"), b}});
+        stationaryRef = seam.value(QStringLiteral("stationary"));
+        movingRef = seam.value(QStringLiteral("moving"));
+      } catch (const std::exception& error) {
+        return Built::failure(mitcad::modelMessage(mitcad::userText(QString::fromUtf8(error.what()))), QStringLiteral("moving"));
+      }
+    } else {
+      stationaryRef = sheetPick(fixed, context, result, QStringLiteral("stationary")).value(QStringLiteral("boundary"));
+      movingRef = sheetPick(moving, context, result, QStringLiteral("moving")).value(QStringLiteral("boundary"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      if (!stationaryRef.isObject() || !movingRef.isObject()) {
+        return Built::failure(QObject::tr("Select two flat faces of a sheet, or an edge of each at the bend."),
+                              QStringLiteral("moving"));
+      }
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_bend")},
+                  {QStringLiteral("body"), fixed.owner},
+                  {QStringLiteral("stationary"), stationaryRef},
+                  {QStringLiteral("moving"), movingRef},
+                  {QStringLiteral("angle"), twin ? QJsonValue(state.expression(QStringLiteral("angle"))) : angleOf(state)}};
+    if (moving.owner != fixed.owner) {
+      result.def.insert(QStringLiteral("moving_body"), moving.owner);
+    }
+    if (twin) {
+      result.def.insert(QStringLiteral("port_mode"), QStringLiteral("double"));
+      result.def.insert(QStringLiteral("fixed"), state.choice(QStringLiteral("fixed")));
+      if (state.choice(QStringLiteral("double_shape")) != QStringLiteral("angle")) {
+        result.def.insert(QStringLiteral("shape"), state.choice(QStringLiteral("double_shape")));
+      }
+      if (state.choice(QStringLiteral("extend")) != QStringLiteral("none")) {
+        result.def.insert(QStringLiteral("extend"), state.choice(QStringLiteral("extend")));
+      }
+    }
+    addOverrides(result.def, state);
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    const bool twin = str(feature, "port_mode") == QStringLiteral("double");
+    state.setChoice(QStringLiteral("mode"), twin ? QStringLiteral("double") : QStringLiteral("bend"));
+    state.setChoice(QStringLiteral("fixed"), feature.value(QStringLiteral("fixed")).toString(QStringLiteral("stationary")));
+    state.setChoice(QStringLiteral("double_shape"), feature.value(QStringLiteral("shape")).toString(QStringLiteral("angle")));
+    state.setChoice(QStringLiteral("extend"), feature.value(QStringLiteral("extend")).toString(QStringLiteral("none")));
+    const QString movingBody = feature.value(QStringLiteral("moving_body")).toString(body);
+    const QJsonObject fixed = feature.value(QStringLiteral("stationary")).toObject();
+    const QJsonObject moving = feature.value(QStringLiteral("moving")).toObject();
+    if (str(feature, "port_mode") == QStringLiteral("virtual_sharp")) {
+      // A coplanar seam has no wall: its panels' faces stand for it.
+      state.setItems(QStringLiteral("stationary"), {panelFace(body, fixed.value(QStringLiteral("panel")).toObject())});
+      state.setItems(QStringLiteral("moving"), {panelFace(movingBody, moving.value(QStringLiteral("panel")).toObject())});
+    } else {
+      state.setItems(QStringLiteral("stationary"), {wallFace(body, fixed)});
+      state.setItems(QStringLiteral("moving"), {wallFace(movingBody, moving)});
+    }
+    loadAngle(feature, state, model);
+    loadOverrides(feature, state, model);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    if (state.choice(QStringLiteral("mode")) == QStringLiteral("double")) {
+      const QString shape = state.choice(QStringLiteral("double_shape"));
+      // (mitcad#3266: the Extend chosen, after the rest.)
+      const QString extend = state.choice(QStringLiteral("extend"));
+      const QString extended =
+          extend == QStringLiteral("none") ? QString() : QStringLiteral(", extended %1").arg(extend);
+      if (shape != QStringLiteral("angle")) {
+        return QStringLiteral("Added double bend, %1, %2 face whole%3")
+            .arg(shape, state.choice(QStringLiteral("fixed")), extended);
+      }
+      return QStringLiteral("Added double bend, angle %1, %2 face whole%3")
+          .arg(text(state, "angle"), state.choice(QStringLiteral("fixed")), extended);
+    }
+    return QStringLiteral("Added bend, angle %1%2")
+        .arg(text(state, "angle"), state.checked(QStringLiteral("flip")) ? QStringLiteral(" flipped") : QString());
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Fold
+
+CommandDef sheetFoldCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.fold");
+  def.name = QObject::tr("Fold");
+  def.icon = QStringLiteral("sheet-fold");
+  def.tooltip = QObject::tr("Bends a flat face along a sketch line on it");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("bend line")};
+  def.featureType = QStringLiteral("sheet_fold");
+  def.inputs = {
+      selectionInput(QStringLiteral("face"), QObject::tr("Face"), SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("The flat face of the sheet to fold"))
+          .withAccepts(isPanelFace),
+      selectionInput(QStringLiteral("line"), QObject::tr("Bend Line"), SelectKind::SketchCurve, 1, 1)
+          .withTooltip(QObject::tr("A sketch line on the face"))
+          .withAccepts(isLine),
+      choiceInput(QStringLiteral("stationary_side"), QObject::tr("Fixed Side"),
+                  {{QStringLiteral("left"), QStringLiteral("Left of the Line")},
+                   {QStringLiteral("right"), QStringLiteral("Right of the Line")}},
+                  QStringLiteral("left")),
+      angleInput(),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
+      choiceInput(QStringLiteral("position"), QObject::tr("Position"), kPositions, QStringLiteral("bend_line")),
+  };
+  def.inputs += overrideInputs(true);
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem face = state.items(QStringLiteral("face")).first();
+    const QJsonObject panel = pickedPanel(face, context, result, QStringLiteral("face"));
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    const SelectionItem line = state.items(QStringLiteral("line")).first();
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_fold")},
+                  {QStringLiteral("body"), face.owner},
+                  {QStringLiteral("panel"), panel},
+                  {QStringLiteral("line"), QJsonObject{{QStringLiteral("sketch"), line.owner}, {QStringLiteral("curve"), line.name}}},
+                  {QStringLiteral("stationary_side"), state.choice(QStringLiteral("stationary_side"))},
+                  {QStringLiteral("angle"), angleOf(state)},
+                  {QStringLiteral("position"), state.choice(QStringLiteral("position"))}};
+    addOverrides(result.def, state);
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    state.setItems(QStringLiteral("face"), {panelFace(str(feature, "body"), feature.value(QStringLiteral("panel")).toObject())});
+    const QJsonObject line = feature.value(QStringLiteral("line")).toObject();
+    state.setItems(QStringLiteral("line"), {SelectionItem{SelectKind::SketchCurve, str(line, "sketch"), str(line, "curve"),
+                                                          QStringLiteral("line")}});
+    state.setChoice(QStringLiteral("stationary_side"), str(feature, "stationary_side"));
+    state.setChoice(QStringLiteral("position"), feature.value(QStringLiteral("position")).toString(QStringLiteral("bend_line")));
+    loadAngle(feature, state, model);
+    loadOverrides(feature, state, model);
+  };
+  // A kerf bend is Kerf Bend's to edit (mitcad#1939, SheetProcessCommands.cpp).
+  def.canEdit = [](const QJsonObject& feature) {
+    return feature.value(QStringLiteral("allowance")).toObject().value(QStringLiteral("type")).toString() !=
+           QStringLiteral("kerf_bend");
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added fold, angle %1, %2 side fixed")
+        .arg(text(state, "angle"), state.choice(QStringLiteral("stationary_side")));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Corner Round and Corner Chamfer
+
+namespace {
+
+// The stored corners an edit loaded, with their body, for `rolledBack`.
+const QString kLoadedCorners = QStringLiteral("loaded_corners");
+
+CommandDef cornerCommand(const CommandContext& context, bool round) {
+  CommandDef def;
+  def.id = round ? QStringLiteral("sheet.corner_round") : QStringLiteral("sheet.corner_chamfer");
+  def.name = round ? QObject::tr("Corner Round") : QObject::tr("Corner Chamfer");
+  def.icon = round ? QStringLiteral("sheet-corner-round") : QStringLiteral("sheet-corner-chamfer");
+  def.tooltip = round ? QObject::tr("Rounds corners of the sheet through its thickness")
+                      : QObject::tr("Bevels corners of the sheet through its thickness");
+  def.keywords = {QStringLiteral("sheet metal"), round ? QStringLiteral("fillet") : QStringLiteral("chamfer")};
+  def.featureType = round ? QStringLiteral("sheet_corner_round") : QStringLiteral("sheet_corner_chamfer");
+  def.inputs = {
+      selectionInput(QStringLiteral("corners"), QObject::tr("Corners"), SelectKind::Edge, 1, 0)
+          .withTooltip(QObject::tr("The edges through the thickness at the corners"))
+          .withAccepts(isCorner),
+  };
+  if (round) {
+    def.inputs << valueInput(QStringLiteral("radius"), QObject::tr("Radius"), ValueKind::Length, QStringLiteral("2 mm")).withStepMinimum(0.0, true);
+  } else {
+    // A distance and the bevel's angle besides two distances (mitcad#3125).
+    const auto byAngle = [](const CommandState& s) {
+      return s.choice(QStringLiteral("chamfer_type")) == QStringLiteral("angle");
+    };
+    def.inputs << choiceInput(QStringLiteral("chamfer_type"), QObject::tr("Chamfer Type"), kChamferTypes,
+                              QStringLiteral("distances"))
+                      .withTooltip(QObject::tr("Two distances along the corner's edges, or one and the bevel's angle"))
+               << valueInput(QStringLiteral("first"), QObject::tr("Distance 1"), ValueKind::Length, QStringLiteral("2 mm")).withStepMinimum(0.0, true)
+                      .withTooltip(QObject::tr("Along the contour's edge coming into the corner"))
+               << valueInput(QStringLiteral("second"), QObject::tr("Distance 2"), ValueKind::Length, QStringLiteral("2 mm")).withStepMinimum(0.0, true)
+                      .withTooltip(QObject::tr("Along the contour's edge leaving the corner"))
+                      .withVisible([byAngle](const CommandState& s) { return !byAngle(s); })
+               << valueInput(QStringLiteral("chamfer_angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("45 deg"))
+                      .withTooltip(QObject::tr("The bevel's angle from the contour's edge coming into the corner"))
+                      .withVisible(byAngle);
+  }
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context, round](const CommandState& state, const CommandContext&) {
+    Built result;
+    const Selection& edges = state.items(QStringLiteral("corners"));
+    const QString body = oneBody(edges, result, QStringLiteral("corners"));
+    if (body.isEmpty()) {
+      return result;
+    }
+    QJsonArray corners;
+    for (const SelectionItem& edge : edges) {
+      const QJsonObject pick = sheetPick(edge, context, result, QStringLiteral("corners"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      if (!pick.value(QStringLiteral("corner")).isObject()) {
+        return Built::failure(QObject::tr("Select edges through the thickness at corners of a flat face."),
+                              QStringLiteral("corners"));
+      }
+      corners.append(pick.value(QStringLiteral("corner")));
+    }
+    result.def = {{QStringLiteral("type"), round ? QStringLiteral("sheet_corner_round") : QStringLiteral("sheet_corner_chamfer")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("corners"), corners}};
+    if (round) {
+      result.def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+    } else if (state.choice(QStringLiteral("chamfer_type")) == QStringLiteral("angle")) {
+      result.def.insert(QStringLiteral("distances"),
+                        QJsonObject{{QStringLiteral("first"), state.expression(QStringLiteral("first"))},
+                                    {QStringLiteral("angle"), state.expression(QStringLiteral("chamfer_angle"))}});
+    } else {
+      result.def.insert(QStringLiteral("distances"), QJsonObject{{QStringLiteral("first"), state.expression(QStringLiteral("first"))},
+                                                                 {QStringLiteral("second"), state.expression(QStringLiteral("second"))}});
+    }
+    return result;
+  };
+  def.load = [round](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QJsonArray corners = feature.value(QStringLiteral("corners")).toArray();
+    state.setItems(QStringLiteral("corners"), cornerEdges(str(feature, "body"), corners, model));
+    // Found again once the timeline is rolled back to the feature.
+    state.setObject(kLoadedCorners, {{QStringLiteral("body"), str(feature, "body")},
+                                     {QStringLiteral("corners"), corners}});
+    if (round) {
+      loadValue(state, QStringLiteral("radius"), feature.value(QStringLiteral("radius")), feature, model);
+    } else {
+      const QJsonObject distances = feature.value(QStringLiteral("distances")).toObject();
+      loadValue(state, QStringLiteral("first"), distances.value(QStringLiteral("first")), feature, model);
+      // A distance and an angle (mitcad#3125), or two distances.
+      if (distances.contains(QStringLiteral("angle"))) {
+        state.setChoice(QStringLiteral("chamfer_type"), QStringLiteral("angle"));
+        loadValue(state, QStringLiteral("chamfer_angle"), distances.value(QStringLiteral("angle")), feature, model);
+      } else {
+        state.setChoice(QStringLiteral("chamfer_type"), QStringLiteral("distances"));
+        loadValue(state, QStringLiteral("second"), distances.value(QStringLiteral("second")), feature, model);
+      }
+    }
+  };
+  // The corners `load` took from the model after the edited feature (where
+  // its round or bevel took them away) found again where the feature
+  // finds them (mitcad#1766): a corner beside a bend is highlighted on the
+  // edge between its wall and the bend's side.
+  def.rolledBack = [name = def.name](CommandState& state, const CommandContext& model) {
+    const QJsonObject loaded = state.object(kLoadedCorners);
+    const QJsonArray corners = loaded.value(QStringLiteral("corners")).toArray();
+    if (corners.isEmpty()) {
+      return;
+    }
+    const Selection edges = cornerEdges(str(loaded, "body"), corners, model);
+    state.setItems(QStringLiteral("corners"), edges);
+    QStringList logged;
+    for (const SelectionItem& edge : edges) {
+      logged << edge.logDescription();
+    }
+    qDebug().noquote() << QStringLiteral("%1 corners where the feature finds them: %2")
+                              .arg(name, logged.join(QStringLiteral("; ")));
+  };
+  def.describe = [round](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added corner %1 on %2 corner(s)")
+        .arg(round ? QStringLiteral("round") : QStringLiteral("chamfer"))
+        .arg(state.items(QStringLiteral("corners")).size());
+  };
+  return def;
+}
+
+} // namespace
+
+CommandDef sheetCornerRoundCommand(const CommandContext& context) { return cornerCommand(context, true); }
+CommandDef sheetCornerChamferCommand(const CommandContext& context) { return cornerCommand(context, false); }
+
+// ---------------------------------------------------------------------------
+// Corner Relief (mitcad#209): the junction of two bends that leave one panel.
+
+CommandDef sheetCornerReliefCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.corner_relief");
+  def.name = QObject::tr("Corner Relief");
+  def.icon = QStringLiteral("sheet-corner-relief");
+  def.tooltip = QObject::tr("Cuts a relief where two bends that leave one flat face meet");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("junction"), QStringLiteral("notch")};
+  def.featureType = QStringLiteral("sheet_corner_relief");
+  const auto own = [](const CommandState& s) { return s.checked(QStringLiteral("custom_relief")); };
+  const auto sized = [own](const CommandState& s) {
+    return own(s) && s.choice(QStringLiteral("relief_type")) != QStringLiteral("tear");
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("bends"), QObject::tr("Bends"), SelectKind::Face, 2, 2)
+          .withTooltip(QObject::tr("Faces of the two bends that meet"))
+          .withAccepts(isBendFace),
+      selectionInput(QStringLiteral("panel"), QObject::tr("Face"), SelectKind::Face, 0, 1)
+          .withTooltip(QObject::tr("The flat face the bends leave, or the face held for bends on different faces"))
+          .withAccepts(isPanelFace),
+      checkInput(QStringLiteral("custom_relief"), QObject::tr("Own Corner Relief"), false)
+          .withTooltip(QObject::tr("Off: the rules' corner relief")),
+      choiceInput(QStringLiteral("relief_type"), QObject::tr("Relief Shape"), kCornerReliefs, QStringLiteral("round"))
+          .withVisible(own),
+      valueInput(QStringLiteral("relief_width"), QObject::tr("Relief Size"), ValueKind::Length, QStringLiteral("2 mm"))
+          .withTooltip(QObject::tr("A round relief's diameter, a rectangular one's side"))
+          .withVisible(sized),
+  };
+  // Reliefs are metal's (mitcad#1939): dimmed for board and laser sheet.
+  def.enabled = [&context] {
+    return hasSheets(context) && processAllows(context, QStringLiteral("sheet.corner_relief"));
+  };
+  def.disabledReason = [&context] { return processReason(context, QStringLiteral("sheet.corner_relief")); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const Selection& faces = state.items(QStringLiteral("bends"));
+    const QString body = oneBody(faces, result, QStringLiteral("bends"));
+    if (body.isEmpty()) {
+      return result;
+    }
+    QJsonArray bends;
+    for (const SelectionItem& item : faces) {
+      bends.append(pickedBend(item, context, result, QStringLiteral("bends")));
+    }
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    if (bends[0] == bends[1]) {
+      return Built::failure(QObject::tr("Select faces of two different bends."), QStringLiteral("bends"));
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_corner_relief")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("bends"), bends}};
+    const Selection& panel = state.items(QStringLiteral("panel"));
+    if (!panel.isEmpty()) {
+      const QJsonObject id = pickedPanel(panel.first(), context, result, QStringLiteral("panel"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      result.def.insert(QStringLiteral("panel"), id);
+    }
+    if (state.checked(QStringLiteral("custom_relief"))) {
+      // A relief keeps a depth; a corner relief does not use it, and a tear
+      // has no size.
+      const QString width = state.choice(QStringLiteral("relief_type")) == QStringLiteral("tear")
+                                ? QStringLiteral("1 mm")
+                                : state.expression(QStringLiteral("relief_width"));
+      result.def.insert(QStringLiteral("relief"),
+                        QJsonObject{{QStringLiteral("type"), state.choice(QStringLiteral("relief_type"))},
+                                    {QStringLiteral("width"), width},
+                                    {QStringLiteral("depth"), width}});
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    Selection bends;
+    for (const QJsonValue& bend : feature.value(QStringLiteral("bends")).toArray()) {
+      bends.append(bendFace(body, bend.toObject()));
+    }
+    state.setItems(QStringLiteral("bends"), bends);
+    if (feature.value(QStringLiteral("panel")).isObject()) {
+      state.setItems(QStringLiteral("panel"), {panelFace(body, feature.value(QStringLiteral("panel")).toObject())});
+    }
+    const QJsonObject relief = feature.value(QStringLiteral("relief")).toObject();
+    if (!relief.isEmpty()) {
+      state.setChecked(QStringLiteral("custom_relief"), true);
+      state.setChoice(QStringLiteral("relief_type"), str(relief, "type"));
+      loadValue(state, QStringLiteral("relief_width"), relief.value(QStringLiteral("width")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added corner relief (%1)")
+        .arg(state.checked(QStringLiteral("custom_relief")) ? state.choice(QStringLiteral("relief_type"))
+                                                              : QStringLiteral("the rules'"));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Unfold and Refold
+
+CommandDef sheetUnfoldCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.unfold");
+  def.name = QObject::tr("Unfold");
+  def.icon = QStringLiteral("sheet-unfold");
+  def.tooltip = QObject::tr("Opens chosen bends flat while a face stays where it is");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("flatten"), QStringLiteral("develop")};
+  def.featureType = QStringLiteral("sheet_unfold");
+  def.inputs = {
+      selectionInput(QStringLiteral("stationary"), QObject::tr("Fixed Face"), SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("The flat face that stays, or a curved face to lay flat"))
+          .withAccepts(isPanelFace),
+      // None: the curved Fixed Face is laid flat (mitcad#3393).
+      selectionInput(QStringLiteral("bends"), QObject::tr("Bends"), SelectKind::Face, 0, 0)
+          .withTooltip(QObject::tr("Faces of the bends to open; none to lay a curved face flat"))
+          .withAccepts(isBendFace),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem fixed = state.items(QStringLiteral("stationary")).first();
+    const QJsonObject panel = pickedPanel(fixed, context, result, QStringLiteral("stationary"));
+    QJsonArray bends;
+    for (const SelectionItem& item : state.items(QStringLiteral("bends"))) {
+      if (item.owner != fixed.owner) {
+        return Built::failure(QObject::tr("Select bends of the same sheet."), QStringLiteral("bends"));
+      }
+      const QJsonObject bend = pickedBend(item, context, result, QStringLiteral("bends"));
+      if (!bends.contains(bend)) {
+        bends.append(bend);
+      }
+    }
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_unfold")},
+                  {QStringLiteral("body"), fixed.owner},
+                  {QStringLiteral("stationary"), panel},
+                  {QStringLiteral("bends"), bends}};
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext&) {
+    const QString body = str(feature, "body");
+    state.setItems(QStringLiteral("stationary"), {panelFace(body, feature.value(QStringLiteral("stationary")).toObject())});
+    Selection bends;
+    for (const QJsonValue& bend : feature.value(QStringLiteral("bends")).toArray()) {
+      bends.append(bendFace(body, bend.toObject()));
+    }
+    state.setItems(QStringLiteral("bends"), bends);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    if (state.items(QStringLiteral("bends")).isEmpty()) {
+      return QStringLiteral("Added unfold of a curved face");
+    }
+    return QStringLiteral("Added unfold of %1 bend(s)").arg(state.items(QStringLiteral("bends")).size());
+  };
+  return def;
+}
+
+CommandDef sheetRefoldCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.refold");
+  def.name = QObject::tr("Refold");
+  def.icon = QStringLiteral("sheet-refold");
+  def.tooltip = QObject::tr("Folds back the bends or curved face an Unfold opened, with the changes since");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("fold back")};
+  def.featureType = QStringLiteral("sheet_refold");
+  def.inputs = {
+      choiceInput(QStringLiteral("unfold"), QObject::tr("Unfold"), {}, QString())
+          .withTooltip(QObject::tr("The Unfold whose bends close"))
+          .withChoices([&context](const CommandState&) { return featuresOfType(context, QStringLiteral("sheet_unfold")); }),
+      selectionInput(QStringLiteral("bends"), QObject::tr("Bends"), SelectKind::Face, 0, 0)
+          .withTooltip(QObject::tr("The bends to close; none: every bend the Unfold still holds open"))
+          .withAccepts(isBendFace),
+  };
+  def.enabled = [&context] { return !featuresOfType(context, QStringLiteral("sheet_unfold")).isEmpty(); };
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Choices unfolds = featuresOfType(model, QStringLiteral("sheet_unfold"));
+    // The input's default is no Unfold (an empty choice): the newest.
+    if (!unfolds.isEmpty() && state.choice(QStringLiteral("unfold")).isEmpty()) {
+      state.setChoice(QStringLiteral("unfold"), unfolds.last().first);
+    }
+  };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const QString unfold = state.choice(QStringLiteral("unfold"));
+    if (unfold.isEmpty()) {
+      return Built::failure(QObject::tr("The design has no Unfold to close."), QStringLiteral("unfold"));
+    }
+    QString body;
+    try {
+      body = context.queryObject({{QStringLiteral("query"), QStringLiteral("feature")}, {QStringLiteral("uid"), unfold}})
+                 .value(QStringLiteral("def"))
+                 .toObject()
+                 .value(QStringLiteral("body"))
+                 .toString();
+    } catch (const std::exception& error) {
+      return Built::failure(mitcad::modelMessage(mitcad::userText(QString::fromUtf8(error.what()))), QStringLiteral("unfold"));
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_refold")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("unfold"), unfold}};
+    QJsonArray bends;
+    for (const SelectionItem& item : state.items(QStringLiteral("bends"))) {
+      const QJsonObject bend = pickedBend(item, context, result, QStringLiteral("bends"));
+      if (!bends.contains(bend)) {
+        bends.append(bend);
+      }
+    }
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    if (!bends.isEmpty()) {
+      result.def.insert(QStringLiteral("bends"), bends);
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext&) {
+    state.setChoice(QStringLiteral("unfold"), str(feature, "unfold"));
+    Selection bends;
+    for (const QJsonValue& bend : feature.value(QStringLiteral("bends")).toArray()) {
+      bends.append(bendFace(str(feature, "body"), bend.toObject()));
+    }
+    state.setItems(QStringLiteral("bends"), bends);
+  };
+  def.describe = [](const CommandState& state, const CommandContext& model) {
+    const int bends = state.items(QStringLiteral("bends")).size();
+    return QStringLiteral("Added refold of %1 (%2)")
+        .arg(model.featureName(state.choice(QStringLiteral("unfold"))),
+             bends == 0 ? QStringLiteral("all its bends") : QStringLiteral("%1 bend(s)").arg(bends));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Sheet Cut
+
+namespace {
+
+// What Sheet Cut cuts with (mitcad#2675): sketch profiles through the
+// thickness, the profiles swept straight along the sketch's normal
+// (`sheet_cut` mode `straight`, mitcad#242; in the panel since
+// mitcad#2733, so that such a cut opens for an edit in its own mode), or
+// a plane that trims the free ends of flat faces.
+const Choices kSheetCutTypes = {{QStringLiteral("profiles"), QStringLiteral("Profiles")},
+                                {QStringLiteral("straight"), QStringLiteral("Straight")},
+                                {QStringLiteral("plane"), QStringLiteral("To Plane")}};
+// How far a straight cut reaches along the sketch's normal.
+const Choices kSheetCutExtents = {{QStringLiteral("through_all"), QStringLiteral("All")},
+                                  {QStringLiteral("distance"), QStringLiteral("Distance")}};
+// Their labels for the catalogues: the panel translates them in the
+// context Choice (choiceLabel, framework/CommandPanel.cpp).
+[[maybe_unused]] constexpr const char* kSheetCutTypeLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "Profiles"), QT_TRANSLATE_NOOP("Choice", "Straight"),
+    QT_TRANSLATE_NOOP("Choice", "To Plane"), QT_TRANSLATE_NOOP("Choice", "All"),
+    QT_TRANSLATE_NOOP("Choice", "Distance")};
+
+bool cutToPlane(const CommandState& state) {
+  return state.choice(QStringLiteral("cut_type")) == QStringLiteral("plane");
+}
+
+bool cutStraight(const CommandState& state) {
+  return state.choice(QStringLiteral("cut_type")) == QStringLiteral("straight");
+}
+
+// The profile inputs: a developed cut's and a straight one's.
+bool cutByProfiles(const CommandState& state) { return !cutToPlane(state); }
+
+// A developed cut's own inputs: its flat face and the bends it opens.
+bool cutDeveloped(const CommandState& state) { return !cutToPlane(state) && !cutStraight(state); }
+
+bool straightByDistance(const CommandState& state) {
+  return cutStraight(state) && state.choice(QStringLiteral("extent")) == QStringLiteral("distance");
+}
+
+// The sheet a straight cut cuts: the one sheet of the design, when there is
+// one, else none (picked in the panel).
+QString onlySheet(const CommandContext& context) {
+  try {
+    const QJsonArray sheets = context.queryArray(QStringLiteral("sheet_bodies"));
+    if (sheets.size() == 1) {
+      return str(sheets.first().toObject(), "body");
+    }
+  } catch (const std::exception&) {
+  }
+  return QString();
+}
+
+// A straight sheet cut (mitcad#242, in the panel since mitcad#2733): the
+// profiles of one sketch swept along its normal (Flip: against it) through
+// the sheet, all the way or for a distance.
+Built buildStraightCut(const CommandState& state, const CommandContext& context) {
+  Built result;
+  const Selection& profiles = state.items(QStringLiteral("profiles"));
+  if (profiles.isEmpty()) {
+    return Built::failure(QObject::tr("Select the profiles to cut."), QStringLiteral("profiles"));
+  }
+  if (oneSketch(profiles, result, QStringLiteral("profiles")).isEmpty()) {
+    return result;
+  }
+  const Selection& bodies = state.items(QStringLiteral("body"));
+  if (bodies.isEmpty()) {
+    return Built::failure(QObject::tr("Select the sheet to cut."), QStringLiteral("body"));
+  }
+  QJsonObject extent{{QStringLiteral("type"), QStringLiteral("through_all")}};
+  if (straightByDistance(state)) {
+    extent = {{QStringLiteral("type"), QStringLiteral("distance")},
+              {QStringLiteral("distance"), state.expression(QStringLiteral("distance"))}};
+  }
+  result.def = {{QStringLiteral("type"), QStringLiteral("sheet_cut")},
+                {QStringLiteral("body"), bodies.first().owner},
+                {QStringLiteral("mode"), QStringLiteral("straight")},
+                {QStringLiteral("extent"), extent},
+                {QStringLiteral("profiles"), profileRefsOf(profiles, state, context)}};
+  if (state.checked(QStringLiteral("straight_flip"))) {
+    result.def.insert(QStringLiteral("flip"), true);
+  }
+  return result;
+}
+
+// A Sheet Cut to a plane (mitcad#2675): the plane, the flat faces whose
+// free ends it trims, and the side kept (flip: the side the plane's
+// normal points to).
+Built buildPlaneCut(const CommandState& state, const CommandContext& context) {
+  Built result;
+  const Selection& faces = state.items(QStringLiteral("faces"));
+  if (faces.isEmpty() || state.items(QStringLiteral("plane")).isEmpty()) {
+    return Built::failure(QObject::tr("Select the plane and the flat faces to trim."), QStringLiteral("faces"));
+  }
+  const QString body = faces.first().owner;
+  QJsonArray panels;
+  for (const SelectionItem& item : faces) {
+    if (item.owner != body) {
+      return Built::failure(QObject::tr("Select flat faces of one sheet."), QStringLiteral("faces"));
+    }
+    const QJsonObject panel = pickedPanel(item, context, result, QStringLiteral("faces"));
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    if (!panels.contains(panel)) {
+      panels.append(panel);
+    }
+  }
+  result.def = {{QStringLiteral("type"), QStringLiteral("sheet_cut")},
+                {QStringLiteral("body"), body},
+                {QStringLiteral("mode"), QStringLiteral("plane")},
+                {QStringLiteral("plane"), state.items(QStringLiteral("plane")).first().reference()},
+                {QStringLiteral("panels"), panels}};
+  if (state.checked(QStringLiteral("flip"))) {
+    result.def.insert(QStringLiteral("flip"), true);
+  }
+  return result;
+}
+
+} // namespace
+
+CommandDef sheetCutCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.cut");
+  def.name = QObject::tr("Sheet Cut");
+  def.icon = QStringLiteral("sheet-cut");
+  def.tooltip = QObject::tr("Cuts profiles through a sheet's thickness, or trims flat faces to a plane");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("hole"), QStringLiteral("cutout"),
+                  QStringLiteral("trim")};
+  def.featureType = QStringLiteral("sheet_cut");
+  def.inputs = {
+      choiceInput(QStringLiteral("cut_type"), QObject::tr("Type"), kSheetCutTypes, QStringLiteral("profiles"))
+          .withTooltip(QObject::tr("Profiles: square to the material; Straight: along the sketch's normal; "
+                                   "To Plane: trims flat faces")),
+      selectionInput(QStringLiteral("profiles"), QObject::tr("Profiles"), SelectKind::Profile, 1, 0)
+          .withVisible(cutByProfiles),
+      selectionInput(QStringLiteral("stationary"), QObject::tr("Face"), SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("The flat face the sketch lies on"))
+          .withAccepts(isPanelFace)
+          .withVisible(cutDeveloped),
+      selectionInput(QStringLiteral("bends"), QObject::tr("Across Bends"), SelectKind::Face, 0, 0)
+          .withTooltip(QObject::tr("Bends to open for the cut, so that it runs on across them"))
+          .withAccepts(isBendFace)
+          .withVisible(cutDeveloped),
+      // Straight (mitcad#2733).
+      selectionInput(QStringLiteral("body"), QObject::tr("Body"), SelectKind::Body | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("The sheet-metal body to cut, or one of its faces"))
+          .withAccepts([&context](const SelectionItem& item) {
+            if (item.kind == SelectKind::Face) {
+              return isPanelFace(item) || isBendFace(item) || isWall(item);
+            }
+            try {
+              for (const QJsonValue& value : context.queryArray(QStringLiteral("sheet_bodies"))) {
+                if (str(value.toObject(), "body") == item.owner) {
+                  return true;
+                }
+              }
+            } catch (const std::exception&) {
+            }
+            return false;
+          })
+          .withConvert([](const SelectionItem& item) {
+            SelectionItem body{SelectKind::Body, item.owner, QString(), QString()};
+            body.occurrence = item.occurrence;
+            return body;
+          })
+          .withVisible(cutStraight),
+      choiceInput(QStringLiteral("extent"), QObject::tr("Extent"), kSheetCutExtents, QStringLiteral("through_all"))
+          .withTooltip(QObject::tr("How far the cut reaches along the sketch's normal: All, or a Distance"))
+          .withVisible(cutStraight),
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0, true)
+          .withDefaultDistance() // mitcad#3245
+          .withVisible(straightByDistance),
+      flipInput(QStringLiteral("straight_flip"), QObject::tr("Flip"))
+          .withTooltip(QObject::tr("On: cuts against the sketch's normal"))
+          .withVisible(cutStraight),
+      // To Plane (mitcad#2675).
+      // A sketch's profile or curve clicked here is no plane: why, in the
+      // status bar, instead of a click that does nothing (mitcad#3088).
+      selectionInput(QStringLiteral("plane"), QObject::tr("Plane"),
+                     kPlaneKinds | SelectKind::Profile | SelectKind::SketchCurve, 1, 1)
+          .withTooltip(QObject::tr("The plane the faces are trimmed to"))
+          .withAccepts(isPlanar)
+          .withRefusedHint([](const SelectionItem& item, const CommandState&) {
+            if (item.kind == SelectKind::Profile || item.kind == SelectKind::SketchCurve) {
+              return QObject::tr("A sketch's profile or curve is not a plane: pick a construction plane, an "
+                                 "origin plane or a flat face. To cut along a profile, choose the Type "
+                                 "Profiles or Straight.");
+            }
+            if (item.kind == SelectKind::Face) {
+              return QObject::tr("The face is not flat: pick a construction plane, an origin plane or a flat "
+                                 "face.");
+            }
+            return QString();
+          })
+          .withVisible(cutToPlane),
+      selectionInput(QStringLiteral("faces"), QObject::tr("Faces"), SelectKind::Face, 1, 0)
+          .withTooltip(QObject::tr("Flat faces whose free ends are trimmed, such as flange walls"))
+          .withAccepts(isPanelFace)
+          .withVisible(cutToPlane),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip"))
+          .withTooltip(QObject::tr("Off: removes what lies past the plane, where its normal or a face's "
+                                   "outside points; on: keeps it"))
+          .withVisible(cutToPlane),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.init = [](CommandState& state, const CommandContext& model) {
+    newestProfile(state, model);
+    // A straight cut's sheet: the design's only one, when it has one.
+    const QString sheet = onlySheet(model);
+    if (!sheet.isEmpty()) {
+      state.setItems(QStringLiteral("body"), {SelectionItem{SelectKind::Body, sheet, QString(), QString()}});
+    }
+  };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    if (cutToPlane(state)) {
+      return buildPlaneCut(state, context);
+    }
+    if (cutStraight(state)) {
+      return buildStraightCut(state, context);
+    }
+    Built result;
+    const Selection& profiles = state.items(QStringLiteral("profiles"));
+    // Profiles of several sketches are one cut (mitcad#209).
+    const SelectionItem fixed = state.items(QStringLiteral("stationary")).first();
+    const QJsonObject panel = pickedPanel(fixed, context, result, QStringLiteral("stationary"));
+    QJsonArray bends;
+    for (const SelectionItem& item : state.items(QStringLiteral("bends"))) {
+      const QJsonObject bend = pickedBend(item, context, result, QStringLiteral("bends"));
+      if (!bends.contains(bend)) {
+        bends.append(bend);
+      }
+    }
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_cut")},
+                  {QStringLiteral("body"), fixed.owner},
+                  {QStringLiteral("stationary"), panel},
+                  {QStringLiteral("open_bends"), bends},
+                  {QStringLiteral("profiles"), profileRefsOf(profiles, state, context)}};
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& context) {
+    const QString body = str(feature, "body");
+    if (str(feature, "mode") == QStringLiteral("plane")) {
+      state.setChoice(QStringLiteral("cut_type"), QStringLiteral("plane"));
+      state.setItems(QStringLiteral("plane"), {itemOf(feature.value(QStringLiteral("plane")), context)});
+      Selection faces;
+      for (const QJsonValue& panel : feature.value(QStringLiteral("panels")).toArray()) {
+        faces.append(panelFace(body, panel.toObject()));
+      }
+      state.setItems(QStringLiteral("faces"), faces);
+      state.setChecked(QStringLiteral("flip"), feature.value(QStringLiteral("flip")).toBool());
+      return;
+    }
+    if (str(feature, "mode") == QStringLiteral("straight")) {
+      // A straight cut opens in its own mode (mitcad#2733), not as a
+      // developed one without its flat face.
+      state.setChoice(QStringLiteral("cut_type"), QStringLiteral("straight"));
+      loadProfiles(state, QStringLiteral("profiles"), feature.value(QStringLiteral("profiles")).toArray());
+      state.setItems(QStringLiteral("body"), {SelectionItem{SelectKind::Body, body, QString(), QString()}});
+      const QJsonObject extent = feature.value(QStringLiteral("extent")).toObject();
+      if (str(extent, "type") == QStringLiteral("distance")) {
+        state.setChoice(QStringLiteral("extent"), QStringLiteral("distance"));
+        loadValue(state, QStringLiteral("distance"), extent.value(QStringLiteral("distance")), feature, context);
+      } else {
+        state.setChoice(QStringLiteral("extent"), QStringLiteral("through_all"));
+      }
+      state.setChecked(QStringLiteral("straight_flip"), feature.value(QStringLiteral("flip")).toBool());
+      return;
+    }
+    state.setChoice(QStringLiteral("cut_type"), QStringLiteral("profiles"));
+    loadProfiles(state, QStringLiteral("profiles"), feature.value(QStringLiteral("profiles")).toArray());
+    state.setItems(QStringLiteral("stationary"), {panelFace(body, feature.value(QStringLiteral("stationary")).toObject())});
+    Selection bends;
+    for (const QJsonValue& bend : feature.value(QStringLiteral("open_bends")).toArray()) {
+      bends.append(bendFace(body, bend.toObject()));
+    }
+    state.setItems(QStringLiteral("bends"), bends);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    if (cutToPlane(state)) {
+      return QStringLiteral("Added sheet cut to a plane of %1 face(s)%2")
+          .arg(state.items(QStringLiteral("faces")).size())
+          .arg(state.checked(QStringLiteral("flip")) ? QStringLiteral(" flipped") : QString());
+    }
+    if (cutStraight(state)) {
+      return QStringLiteral("Added straight sheet cut of %1 profile(s) %2%3")
+          .arg(state.items(QStringLiteral("profiles")).size())
+          .arg(straightByDistance(state) ? QStringLiteral("for ") + state.text(QStringLiteral("distance"))
+                                         : QStringLiteral("through all"))
+          .arg(state.checked(QStringLiteral("straight_flip")) ? QStringLiteral(" flipped") : QString());
+    }
+    return QStringLiteral("Added sheet cut of %1 profile(s) across %2 bend(s)")
+        .arg(state.items(QStringLiteral("profiles")).size())
+        .arg(state.items(QStringLiteral("bends")).size());
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Perforate
+
+CommandDef sheetPerforateCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.perforate");
+  def.name = QObject::tr("Perforate");
+  def.icon = QStringLiteral("perforate");
+  def.tooltip = QObject::tr("Cuts a grid of holes through a sheet or within a sketch outline");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("hole"), QStringLiteral("grid")};
+  def.featureType = QStringLiteral("sheet_perforate");
+  def.inputs = {
+      selectionInput(QStringLiteral("body"), QObject::tr("Body"), SelectKind::Body | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("Pick a sheet-metal body or one of its faces"))
+          .withAccepts([&context](const SelectionItem& item) {
+            if (item.kind == SelectKind::Face) {
+              return isPanelFace(item) || isBendFace(item) || isWall(item);
+            }
+            try {
+              for (const QJsonValue& value : context.queryArray(QStringLiteral("sheet_bodies"))) {
+                if (str(value.toObject(), "body") == item.owner) {
+                  return true;
+                }
+              }
+            } catch (const std::exception&) {
+            }
+            return false;
+          })
+          .withConvert([](const SelectionItem& item) {
+            SelectionItem body{SelectKind::Body, item.owner, QString(), QString()};
+            body.occurrence = item.occurrence;
+            return body;
+          }),
+      valueInput(QStringLiteral("diameter"), QObject::tr("Diameter"), ValueKind::Length, QStringLiteral("5 mm"))
+          .withStepMinimum(0.0, true),
+      valueInput(QStringLiteral("pitch"), QObject::tr("Pitch"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withTooltip(QObject::tr("The distance between neighboring hole centers"))
+          .withStepMinimum(0.0, true),
+      valueInput(QStringLiteral("margin"), QObject::tr("Margin"), ValueKind::Length, QString())
+          .withTooltip(QObject::tr("The clearance from the hole edges to the outline, cutouts and bends"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("Same as Diameter"); })
+          .withStepMinimum(0.0),
+      choiceInput(QStringLiteral("pattern"), QObject::tr("Pattern"),
+                  {{QStringLiteral("staggered"), QStringLiteral("Staggered")},
+                   {QStringLiteral("square"), QStringLiteral("Square")}},
+                  QStringLiteral("staggered")),
+      selectionInput(QStringLiteral("stationary"), QObject::tr("Fixed Panel"), SelectKind::Face, 0, 1)
+          .withTooltip(QObject::tr("The flat face whose axes set the grid direction"))
+          .withAccepts(isPanelFace)
+          .withActiveAfterPreselection(), // after a sheet selected before (mitcad#3168)
+      selectionInput(QStringLiteral("outline"), QObject::tr("Outline"), SelectKind::Profile, 0, 0)
+          .withTooltip(QObject::tr("Closed profiles of a sketch on a flat face of the sheet")),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const QString body = state.items(QStringLiteral("body")).first().owner;
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_perforate")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("diameter"), state.expression(QStringLiteral("diameter"))},
+                  {QStringLiteral("pitch"), state.expression(QStringLiteral("pitch"))},
+                  {QStringLiteral("pattern"), state.choice(QStringLiteral("pattern"))}};
+    if (!state.text(QStringLiteral("margin")).trimmed().isEmpty()) {
+      result.def.insert(QStringLiteral("margin"), state.expression(QStringLiteral("margin")));
+    }
+    const Selection& fixed = state.items(QStringLiteral("stationary"));
+    if (!fixed.isEmpty()) {
+      if (fixed.first().owner != body) {
+        return Built::failure(QObject::tr("Select a fixed panel on the chosen sheet."), QStringLiteral("stationary"));
+      }
+      const QJsonObject panel = pickedPanel(fixed.first(), context, result, QStringLiteral("stationary"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      result.def.insert(QStringLiteral("stationary"), panel);
+    }
+    const Selection& profiles = state.items(QStringLiteral("outline"));
+    if (!profiles.isEmpty()) {
+      result.def.insert(QStringLiteral("outline"),
+                        QJsonObject{{QStringLiteral("profiles"), profileRefsOf(profiles, state, context)}});
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    state.setItems(QStringLiteral("body"), {SelectionItem{SelectKind::Body, body, QString(), QString()}});
+    for (const char* field : {"diameter", "pitch", "margin"}) {
+      const QString id = key(field);
+      if (feature.contains(id)) {
+        loadValue(state, id, feature.value(id), feature, model);
+      }
+    }
+    state.setChoice(QStringLiteral("pattern"), feature.value(QStringLiteral("pattern")).toString(QStringLiteral("staggered")));
+    const QJsonObject fixed = feature.value(QStringLiteral("stationary")).toObject();
+    if (!fixed.isEmpty()) {
+      state.setItems(QStringLiteral("stationary"), {panelFace(body, fixed)});
+    }
+    const QJsonObject outline = feature.value(QStringLiteral("outline")).toObject();
+    loadProfiles(state, QStringLiteral("outline"), outline.value(QStringLiteral("profiles")).toArray());
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Flat Pattern: a document item, not a timeline feature (a model command).
+
+CommandDef sheetFlatPatternCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.flat_pattern");
+  def.name = QObject::tr("Flat Pattern");
+  def.icon = QStringLiteral("flat-pattern");
+  def.tooltip = QObject::tr("The whole sheet developed flat, for its drawing: a browser item under the body");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("unfold"), QStringLiteral("blank"),
+                  QStringLiteral("dxf")};
+  def.modelCommand = true;
+  def.inputs = {
+      selectionInput(QStringLiteral("face"), QObject::tr("Fixed Face"), SelectKind::Face | SelectKind::Body, 1, 1)
+          .withTooltip(QObject::tr("A flat face of the sheet that the drawing is seen on, or the sheet's body"))
+          .withAccepts([](const SelectionItem& item) { return item.kind == SelectKind::Body || isPanelFace(item); }),
+      choiceInput(QStringLiteral("reference_side"), QObject::tr("Seen From"), kSides, QStringLiteral("front"))
+          .withTooltip(QObject::tr("The side of the sheet the drawing shows; bends up are folded towards it")),
+      checkInput(QStringLiteral("shown"), QObject::tr("Show Flat"), false)
+          .withTooltip(QObject::tr("The view shows the flat pattern in place of the folded body")),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  // An existing pattern's settings.
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Selection& items = state.items(QStringLiteral("face"));
+    if (items.isEmpty()) {
+      return;
+    }
+    try {
+      for (const QJsonValue& value : model.queryArray(QStringLiteral("sheet_bodies"))) {
+        const QJsonObject sheet = value.toObject();
+        const QJsonObject flat = sheet.value(QStringLiteral("flat_pattern")).toObject();
+        if (str(sheet, "body") == items.first().owner && !flat.isEmpty()) {
+          state.setChoice(QStringLiteral("reference_side"), str(flat, "reference_side"));
+          state.setChecked(QStringLiteral("shown"), flat.value(QStringLiteral("shown")).toBool());
+        }
+      }
+    } catch (const std::exception&) {
+    }
+  };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem item = state.items(QStringLiteral("face")).first();
+    QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_flat_pattern")},
+                        {QStringLiteral("body"), item.owner},
+                        {QStringLiteral("reference_side"), state.choice(QStringLiteral("reference_side"))},
+                        {QStringLiteral("shown"), state.checked(QStringLiteral("shown"))}};
+    if (item.kind == SelectKind::Face) {
+      const QJsonObject panel = pickedPanel(item, context, result, QStringLiteral("face"));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      command.insert(QStringLiteral("stationary"), panel);
+    }
+    result.def = {{QStringLiteral("commands"), QJsonArray{command}}, {QStringLiteral("label"), QObject::tr("Flat Pattern")}};
+    return result;
+  };
+  def.describe = [](const CommandState& state, const CommandContext& model) {
+    const QString body = state.items(QStringLiteral("face")).first().owner;
+    QString status;
+    try {
+      const QJsonObject flat = model.queryObject({{QStringLiteral("query"), QStringLiteral("flat_pattern")},
+                                                  {QStringLiteral("body"), body}});
+      status = str(flat, "status");
+      if (status == QStringLiteral("valid")) {
+        status += QStringLiteral(", area %1 mm2, %2 bend(s)")
+                      .arg(number(flat.value(QStringLiteral("area")).toDouble()))
+                      .arg(flat.value(QStringLiteral("bends")).toArray().size());
+      }
+    } catch (const std::exception&) {
+    }
+    return QStringLiteral("Flat pattern of %1: %2").arg(model.bodyName(body), status);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Bend Order (mitcad#3124; the model's `set_bend_order`): the order a press
+// brake makes the bends in, kept with the Flat Pattern (a model command).
+
+namespace {
+
+// A bend as the panel names it: its feature, and which of its bends when
+// the feature made more than one.
+QString bendWords(const QJsonObject& bend, const CommandContext& context) {
+  const QString name = context.featureName(str(bend, "feature"));
+  const int slot = bend.value(QStringLiteral("slot")).toInt();
+  return slot == 0 ? name : QObject::tr("%1, bend %2").arg(name).arg(slot + 1);
+}
+
+// The sheet's bends as they are numbered now (the bend table's order), in
+// words: "1 Flange1, 2 Flange2"; whether the order is set or automatic.
+InputNote bendOrderNote(const CommandState& state, const CommandContext& context) {
+  const auto said = [](const QString& text) {
+    InputNote note;
+    note.text = text;
+    return note;
+  };
+  const Selection& picks = state.items(QStringLiteral("bends"));
+  if (picks.isEmpty()) {
+    return said(QObject::tr("Pick the bends in the order they are made."));
+  }
+  const QString body = picks.first().owner;
+  QStringList numbered;
+  bool set = false;
+  try {
+    const QJsonObject table = context.queryObject(
+        {{QStringLiteral("query"), QStringLiteral("bend_table")}, {QStringLiteral("body"), body}});
+    int last = 0;
+    for (const QJsonValue& value : table.value(QStringLiteral("rows")).toArray()) {
+      const QJsonObject row = value.toObject();
+      const int order = row.value(QStringLiteral("order")).toInt();
+      if (order != last) {
+        numbered << QStringLiteral("%1 %2").arg(order).arg(bendWords(row.value(QStringLiteral("bend")).toObject(), context));
+        last = order;
+      }
+    }
+    const QJsonObject flat = context.queryObject(
+        {{QStringLiteral("query"), QStringLiteral("flat_pattern")}, {QStringLiteral("body"), body}});
+    set = flat.value(QStringLiteral("bend_order")).toObject().value(QStringLiteral("set")).toBool();
+  } catch (const std::exception&) {
+    return said(QObject::tr("The bends cannot be numbered while the sheet's Flat Pattern cannot be made."));
+  }
+  if (numbered.isEmpty()) {
+    return said(QObject::tr("The sheet has no bend lines on its Flat Pattern."));
+  }
+  const QString now = numbered.join(QStringLiteral(", "));
+  return said(set ? QObject::tr("Now: %1").arg(now) : QObject::tr("Now, automatic: %1").arg(now));
+}
+
+// The bend lines of the sheets the view shows flat (mitcad#3379), for the
+// numbers and picks of Bend Order on them: the shown Flat Pattern's faces
+// are one flat face over its bends, so the lines and their numbered dots
+// are drawn over the view and a click on a dot picks the bend.
+struct FlatBendLine {
+  QJsonObject bend;  // {"feature", "slot"}
+  int element = 0;   // the dot's element: its place among the lines of every sheet, from 1
+  std::vector<std::vector<gp_Pnt>> pieces; // its centre lines, at each placement of the body
+  std::vector<gp_Pnt> dots;                // the middle of its longest piece, at each placement
+};
+
+struct FlatSheet {
+  QString body;
+  QList<QJsonObject> order;     // its bends as they are numbered now
+  QList<QJsonObject> automatic; // and in their automatic order
+  std::vector<FlatBendLine> lines;
+};
+
+// Whether the view shows a body's placement under Isolate (as
+// MainWindow::isIsolated decides).
+bool shownAlone(const Selection& isolation, const QString& body, const QString& occurrence) {
+  if (isolation.isEmpty()) {
+    return true;
+  }
+  return std::any_of(isolation.begin(), isolation.end(), [&](const SelectionItem& item) {
+    if (item.kind == SelectKind::Body) {
+      return item.owner == body && item.occurrence == occurrence;
+    }
+    return item.kind == SelectKind::Component &&
+           (occurrence == item.occurrence || occurrence.startsWith(item.occurrence + QLatin1Char('/')));
+  });
+}
+
+gp_Vec flatVector(const QJsonValue& value) {
+  const QJsonArray v = value.toArray();
+  return gp_Vec(v.at(0).toDouble(), v.at(1).toDouble(), v.at(2).toDouble());
+}
+
+// The sheets shown flat with a valid Flat Pattern, each with the bend lines
+// the bend table numbers (those with a centre line), in design coordinates
+// where the view shows the body. Empty when no sheet is shown flat.
+std::vector<FlatSheet> shownFlatSheets(const CommandContext& context) {
+  std::vector<FlatSheet> sheets;
+  QStringList bodies;
+  for (const QJsonValue& value : context.queryArray(QStringLiteral("sheet_bodies"))) {
+    const QJsonObject sheet = value.toObject();
+    const QJsonObject flat = sheet.value(QStringLiteral("flat_pattern")).toObject();
+    if (flat.value(QStringLiteral("shown")).toBool() && str(flat, "status") == QStringLiteral("valid")) {
+      bodies << str(sheet, "body");
+    }
+  }
+  if (bodies.isEmpty()) {
+    return sheets;
+  }
+  // Where the view shows each of them: the visible placements.
+  QHash<QString, std::vector<gp_Trsf>> placements;
+  for (const QJsonValue& value : context.queryArray(QStringLiteral("instances"))) {
+    const QJsonObject instance = value.toObject();
+    const QString body = str(instance, "body");
+    if (!bodies.contains(body) || !instance.value(QStringLiteral("visible")).toBool(true)) {
+      continue;
+    }
+    QStringList path;
+    for (const QJsonValue& occurrence : instance.value(QStringLiteral("path")).toArray()) {
+      path << occurrence.toString();
+    }
+    if (shownAlone(context.isolation(), body, path.join(QLatin1Char('/')))) {
+      placements[body].push_back(trsfOf(instance.value(QStringLiteral("transform")).toArray()));
+    }
+  }
+  int element = 0;
+  for (const QString& body : std::as_const(bodies)) {
+    const QJsonObject pattern = context.queryObject(
+        {{QStringLiteral("query"), QStringLiteral("flat_pattern")}, {QStringLiteral("body"), body}});
+    FlatSheet sheet;
+    sheet.body = body;
+    const QJsonObject order = pattern.value(QStringLiteral("bend_order")).toObject();
+    for (const QJsonValue& value : order.value(QStringLiteral("bends")).toArray()) {
+      sheet.order << value.toObject().value(QStringLiteral("bend")).toObject();
+    }
+    for (const QJsonValue& value : order.value(QStringLiteral("automatic")).toArray()) {
+      sheet.automatic << value.toObject();
+    }
+    // Flat coordinates onto the viewed surface, in the body's coordinates
+    // (the `flat_pattern` query's `frame`).
+    const QJsonObject frame = pattern.value(QStringLiteral("frame")).toObject();
+    const gp_Vec origin = flatVector(frame.value(QStringLiteral("origin")));
+    const gp_Vec xAxis = flatVector(frame.value(QStringLiteral("x_axis")));
+    const gp_Vec yAxis = flatVector(frame.value(QStringLiteral("y_axis")));
+    const auto at = [&](const QJsonValue& point) {
+      const QJsonArray uv = point.toArray();
+      return gp_Pnt((origin + xAxis * uv.at(0).toDouble() + yAxis * uv.at(1).toDouble()).XYZ());
+    };
+    for (const QJsonValue& value : pattern.value(QStringLiteral("bends")).toArray()) {
+      const QJsonObject flatBend = value.toObject();
+      const QJsonArray centre = flatBend.value(QStringLiteral("centerlines")).toArray();
+      if (centre.isEmpty()) {
+        continue; // no line on the pattern: not numbered
+      }
+      FlatBendLine line;
+      line.bend = flatBend.value(QStringLiteral("bend")).toObject();
+      line.element = ++element;
+      for (const gp_Trsf& placement : placements.value(body)) {
+        double longest = -1.0;
+        gp_Pnt dot;
+        for (const QJsonValue& piece : centre) {
+          const gp_Pnt start = at(piece.toObject().value(QStringLiteral("start"))).Transformed(placement);
+          const gp_Pnt end = at(piece.toObject().value(QStringLiteral("end"))).Transformed(placement);
+          line.pieces.push_back({start, end});
+          if (start.Distance(end) > longest) {
+            longest = start.Distance(end);
+            dot = gp_Pnt((start.XYZ() + end.XYZ()) / 2.0);
+          }
+        }
+        line.dots.push_back(dot);
+      }
+      sheet.lines.push_back(std::move(line));
+    }
+    sheets.push_back(std::move(sheet));
+  }
+  return sheets;
+}
+
+// The bends picked on a sheet, in their order (the model's answer for each
+// pick; a pick it cannot tell is left out, OK says why).
+QList<QJsonObject> pickedBendsOf(const QString& body, const CommandState& state, const CommandContext& context) {
+  QList<QJsonObject> bends;
+  for (const SelectionItem& item : state.items(QStringLiteral("bends"))) {
+    if (item.owner != body) {
+      continue;
+    }
+    Built built;
+    const QJsonObject bend = pickedBend(item, context, built, QStringLiteral("bends"));
+    if (built.error.isEmpty() && !bend.isEmpty()) {
+      bends << bend;
+    }
+  }
+  return bends;
+}
+
+// A sheet's bends in the order OK gives them (mitcad#3379), as the model's
+// `set_bend_order` makes it (sheet/bend_order.rs, `reordered`): the picks
+// numbered from First Number on, the other bends in their order around
+// them; the automatic order with Automatic Order checked on the picked
+// sheet. The order now for a sheet without picks, and while the picks
+// cannot be numbered so (a bend twice, a first number without room: the
+// panel says why on OK).
+QList<QJsonObject> orderAfterOk(const FlatSheet& sheet, const QList<QJsonObject>& picked, const CommandState& state) {
+  if (picked.isEmpty()) {
+    return sheet.order;
+  }
+  if (state.checked(QStringLiteral("automatic"))) {
+    return sheet.automatic.isEmpty() ? sheet.order : sheet.automatic;
+  }
+  for (qsizetype i = 0; i < picked.size(); ++i) {
+    if (!sheet.order.contains(picked.at(i)) || picked.mid(0, i).contains(picked.at(i))) {
+      return sheet.order;
+    }
+  }
+  const double first = state.value(QStringLiteral("first"));
+  const qsizetype last = sheet.order.size() + 1 - picked.size();
+  if (!std::isfinite(first) || first < 1.0 || std::abs(first - std::round(first)) > 1e-9 ||
+      std::lround(first) > last) {
+    return sheet.order;
+  }
+  QList<QJsonObject> others;
+  for (const QJsonObject& bend : sheet.order) {
+    if (!picked.contains(bend)) {
+      others << bend;
+    }
+  }
+  const qsizetype before = static_cast<qsizetype>(std::lround(first)) - 1;
+  return others.mid(0, before) + picked + others.mid(before);
+}
+
+} // namespace
+
+CommandDef sheetBendOrderCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.bend_order");
+  def.name = QObject::tr("Bend Order");
+  def.icon = QStringLiteral("sheet-bend-order");
+  def.tooltip = QObject::tr("Numbers the bends in the order a press brake makes them");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("bend sequence"), QStringLiteral("press brake"),
+                  QStringLiteral("bend table")};
+  def.modelCommand = true;
+  // On a sheet the view shows flat (mitcad#3379): a numbered dot on each
+  // bend line, its number the one OK gives it, filled while the bend is
+  // picked; a click on it picks the bend, or takes it out again. The
+  // numbers are logged when they change, for UI tests.
+  const auto logged = std::make_shared<QString>();
+  InputDef bendPicks =
+      selectionInput(QStringLiteral("bends"), QObject::tr("Bends"), SelectKind::Face, 1, 0)
+          .withTooltip(
+              QObject::tr("Faces of the bends, or their dots on a sheet shown flat, in the order they are made"))
+          .withAccepts(isBendFace)
+          .withOrdered()
+          .withToggles([&context, logged](const CommandState& state, const CommandContext&, const QJsonObject&) {
+            std::vector<Manipulator> dots;
+            QStringList words;
+            for (const FlatSheet& sheet : shownFlatSheets(context)) {
+              const QList<QJsonObject> picked = pickedBendsOf(sheet.body, state, context);
+              const QList<QJsonObject> order = orderAfterOk(sheet, picked, state);
+              for (const FlatBendLine& line : sheet.lines) {
+                const qsizetype number = order.indexOf(line.bend) + 1;
+                if (number > 0) {
+                  words << QStringLiteral("%1 %2").arg(bendWords(line.bend, context)).arg(number);
+                }
+                for (const gp_Pnt& at : line.dots) {
+                  Manipulator dot;
+                  dot.kind = Manipulator::Kind::Toggle;
+                  dot.origin = at;
+                  dot.element = line.element;
+                  dot.on = picked.contains(line.bend);
+                  dot.text = number > 0 ? QString::number(number) : QString();
+                  dots.push_back(dot);
+                }
+              }
+            }
+            const QString now = words.join(QStringLiteral(", "));
+            if (now != *logged) {
+              *logged = now;
+              qDebug().noquote() << QStringLiteral("Bend Order numbers on the Flat Pattern: %1")
+                                        .arg(now.isEmpty() ? QStringLiteral("none") : now);
+            }
+            return dots;
+          })
+          .withToggledItem([&context](int element, const CommandState& state,
+                                      const CommandContext&) -> std::optional<SelectionItem> {
+            for (const FlatSheet& sheet : shownFlatSheets(context)) {
+              for (const FlatBendLine& line : sheet.lines) {
+                if (line.element != element) {
+                  continue;
+                }
+                // The pick that has the bend already, so that the click
+                // takes it out again (a face of it picked on the folded
+                // body too).
+                for (const SelectionItem& item : state.items(QStringLiteral("bends"))) {
+                  Built built;
+                  if (item.owner == sheet.body &&
+                      pickedBend(item, context, built, QStringLiteral("bends")) == line.bend &&
+                      built.error.isEmpty()) {
+                    return item;
+                  }
+                }
+                return bendFace(sheet.body, line.bend);
+              }
+            }
+            return std::nullopt;
+          });
+  bendPicks.togglesUnpreviewed = true; // a model command has no preview
+  def.inputs = {
+      bendPicks,
+      valueInput(QStringLiteral("first"), QObject::tr("First Number"), ValueKind::Unitless, QStringLiteral("1"))
+          .withTooltip(QObject::tr("The number the first picked bend takes; one bend with a number moves it there"))
+          .withStepMinimum(1.0),
+      checkInput(QStringLiteral("automatic"), QObject::tr("Automatic Order"), false)
+          .withTooltip(QObject::tr("Numbers the picked sheet's bends from the outside in again, as before any change")),
+      noteInput(QStringLiteral("order"), [&context](const CommandState& state) { return bendOrderNote(state, context); },
+                nullptr, QObject::tr("Order")),
+  };
+  // The bend lines of the sheets shown flat, under their dots (mitcad#3379).
+  def.viewLines = [&context](const CommandState&, const CommandContext&) {
+    std::vector<std::vector<gp_Pnt>> lines;
+    for (const FlatSheet& sheet : shownFlatSheets(context)) {
+      for (const FlatBendLine& line : sheet.lines) {
+        lines.insert(lines.end(), line.pieces.begin(), line.pieces.end());
+      }
+    }
+    return lines;
+  };
+  // Each panel logs its numbers once at least.
+  def.init = [logged](CommandState&, const CommandContext&) { logged->clear(); };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const Selection& picks = state.items(QStringLiteral("bends"));
+    if (picks.isEmpty()) {
+      return Built::failure(QObject::tr("Select faces of bends, or the dots on the bend lines of a sheet shown flat."),
+                            QStringLiteral("bends"));
+    }
+    const QString body = picks.first().owner;
+    QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_bend_order")}, {QStringLiteral("body"), body}};
+    if (state.checked(QStringLiteral("automatic"))) {
+      command.insert(QStringLiteral("automatic"), true);
+    } else {
+      QJsonArray bends;
+      for (const SelectionItem& item : picks) {
+        if (item.owner != body) {
+          return Built::failure(QObject::tr("Select bends of the same sheet."), QStringLiteral("bends"));
+        }
+        const QJsonObject bend = pickedBend(item, context, result, QStringLiteral("bends"));
+        if (!result.error.isEmpty()) {
+          return result;
+        }
+        if (bends.contains(bend)) {
+          return Built::failure(QObject::tr("Pick each bend once."), QStringLiteral("bends"));
+        }
+        bends.append(bend);
+      }
+      const double first = state.value(QStringLiteral("first"));
+      if (!std::isfinite(first) || first < 1.0 || std::abs(first - std::round(first)) > 1e-9) {
+        return Built::failure(QObject::tr("The first number is a whole number from 1 on."), QStringLiteral("first"));
+      }
+      command.insert(QStringLiteral("bends"), bends);
+      command.insert(QStringLiteral("first"), static_cast<int>(std::lround(first)));
+    }
+    result.def = {{QStringLiteral("commands"), QJsonArray{command}}, {QStringLiteral("label"), QObject::tr("Bend Order")}};
+    return result;
+  };
+  def.describe = [](const CommandState& state, const CommandContext& model) {
+    const Selection& picks = state.items(QStringLiteral("bends"));
+    const QString body = picks.isEmpty() ? QString() : picks.first().owner;
+    if (state.checked(QStringLiteral("automatic"))) {
+      return QStringLiteral("Bend order of %1: automatic").arg(model.bodyName(body));
+    }
+    return QStringLiteral("Bend order of %1: %2 bend(s) numbered from %3")
+        .arg(model.bodyName(body))
+        .arg(picks.size())
+        .arg(number(state.value(QStringLiteral("first"))));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Lofted Flange (mitcad#2512; the model's `sheet_lofted_flange`): a
+// transition made as sheet between two sketch profiles, of flat facets bent
+// on a press brake or formed smooth.
+
+namespace {
+
+// The labels translated by their own tr() when the command is made.
+Choices loftedMethods() {
+  return {{QStringLiteral("press_brake"), QStringLiteral("Press Brake")},
+          {QStringLiteral("die_formed"), QStringLiteral("Die Formed")}};
+}
+
+// How a press brake's facets are sized (the model's `facets` or
+// `chord_tolerance`).
+Choices facetSizes() {
+  return {{QStringLiteral("count"), QStringLiteral("Count")},
+          {QStringLiteral("chord"), QStringLiteral("Chord Tolerance")}};
+}
+
+// A profile's picks as the model's profile: one region of a sketch, or
+// curves of one sketch; false (with `built` failed on `input`) otherwise.
+bool loftedProfile(const Selection& picked, const QString& input, QJsonObject& profile, Built& built) {
+  if (picked.isEmpty()) {
+    built = Built::failure(QObject::tr("Select a profile, or curves of a sketch."), input);
+    return false;
+  }
+  const SelectionItem& first = picked.first();
+  if (first.kind == SelectKind::Profile) {
+    if (picked.size() > 1) {
+      built = Built::failure(QObject::tr("Select one profile, or curves of one sketch."), input);
+      return false;
+    }
+    profile = {{QStringLiteral("sketch"), first.owner}, {QStringLiteral("region"), first.name}};
+    return true;
+  }
+  QJsonArray curves;
+  for (const SelectionItem& item : picked) {
+    if (item.kind != SelectKind::SketchCurve || item.owner != first.owner) {
+      built = Built::failure(QObject::tr("Select one profile, or curves of one sketch."), input);
+      return false;
+    }
+    curves.append(item.name);
+  }
+  profile = {{QStringLiteral("sketch"), first.owner}, {QStringLiteral("curves"), curves}};
+  return true;
+}
+
+// The picks of a stored profile.
+Selection loftedItems(const QJsonObject& profile, const CommandContext& context) {
+  const QString sketch = str(profile, "sketch");
+  Selection items;
+  if (profile.contains(QStringLiteral("region"))) {
+    items.append(itemOf(QJsonObject{{QStringLiteral("sketch"), sketch},
+                                    {QStringLiteral("region"), profile.value(QStringLiteral("region"))}},
+                        context));
+    return items;
+  }
+  for (const QJsonValue& curve : profile.value(QStringLiteral("curves")).toArray()) {
+    items.append(itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("curve"), curve}}, context));
+  }
+  return items;
+}
+
+bool pressBrake(const CommandState& s) { return s.choice(QStringLiteral("method")) == QStringLiteral("press_brake"); }
+
+// Press brake with bends (mitcad#2560), which may meet in a point and take
+// a corner relief there (mitcad#2576).
+bool loftedBends(const CommandState& s) { return pressBrake(s) && s.checked(QStringLiteral("bends")); }
+
+// Die formed and laid flat approximately, by triangulation (mitcad#2560).
+bool loftedApproximate(const CommandState& s) {
+  return !pressBrake(s) && s.choice(QStringLiteral("development")) == QStringLiteral("triangulated");
+}
+
+} // namespace
+
+CommandDef sheetLoftedFlangeCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.lofted_flange");
+  def.name = QObject::tr("Lofted Flange");
+  def.icon = QStringLiteral("sheet-lofted-flange");
+  def.tooltip = QObject::tr("A transition of sheet between two profiles, of flat facets or formed smooth");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("loft"),   QStringLiteral("transition"),
+                  QStringLiteral("duct"),        QStringLiteral("hopper"), QStringLiteral("hood"),
+                  QStringLiteral("square to round")};
+  def.featureType = QStringLiteral("sheet_lofted_flange");
+  const auto own = [](const CommandState& s) { return s.choice(QStringLiteral("rules")) == QStringLiteral("new"); };
+  const auto byCount = [](const CommandState& s) {
+    return pressBrake(s) && s.choice(QStringLiteral("facet_size")) == QStringLiteral("count");
+  };
+  const auto byChord = [](const CommandState& s) {
+    return pressBrake(s) && s.choice(QStringLiteral("facet_size")) == QStringLiteral("chord");
+  };
+  const auto ownSeam = [](const CommandState& s) { return s.checked(QStringLiteral("custom_seam")); };
+  const auto ownGap = [](const CommandState& s) { return s.checked(QStringLiteral("custom_gap")); };
+  def.inputs = {
+      selectionInput(QStringLiteral("first"), QObject::tr("First Profile"), SelectKind::Profile | SelectKind::SketchCurve,
+                     1, 0)
+          .withTooltip(QObject::tr("A profile, or curves of one sketch joined end to end")),
+      selectionInput(QStringLiteral("second"), QObject::tr("Second Profile"),
+                     SelectKind::Profile | SelectKind::SketchCurve, 1, 0)
+          .withTooltip(QObject::tr("The other end: closed if the first is closed, open if it is open")),
+      choiceInput(QStringLiteral("method"), QObject::tr("Method"), loftedMethods(), QStringLiteral("press_brake"))
+          .withTooltip(QObject::tr("Press Brake: flat facets folded at bend lines; Die Formed: formed smooth")),
+      choiceInput(QStringLiteral("facet_size"), QObject::tr("Facets By"), facetSizes(), QStringLiteral("count"))
+          .withTooltip(QObject::tr("A count of facets for each rounded region, or a chord tolerance"))
+          .withVisible(pressBrake),
+      valueInput(QStringLiteral("facets"), QObject::tr("Facets"), ValueKind::Unitless, QStringLiteral("4"))
+          .withStepMinimum(1.0)
+          .withTooltip(QObject::tr("The flat facets of each region about a corner or an arc"))
+          .withVisible(byCount),
+      valueInput(QStringLiteral("chord_tolerance"), QObject::tr("Chord Tolerance"), ValueKind::Length,
+                 QStringLiteral("0.5 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("As few facets as stay within this distance of the arcs"))
+          .withVisible(byChord),
+      // mitcad#2560: bends of the rules' radius; die formed profiles
+      // without a surface that lies flat, by triangulation.
+      checkInput(QStringLiteral("bends"), QObject::tr("Bends"), false)
+          .withTooltip(QObject::tr("On: the folds are bends of the rules' bend radius; off: sharp folds"))
+          .withVisible(pressBrake),
+      // mitcad#2576: the corner relief where bends meet in a point.
+      checkInput(QStringLiteral("custom_relief"), QObject::tr("Own Corner Relief"), false)
+          .withTooltip(QObject::tr("Off: where bends meet in a point, the rules' corner relief opens there"))
+          .withVisible(loftedBends),
+      valueInput(QStringLiteral("relief"), QObject::tr("Corner Relief"), ValueKind::Length, QStringLiteral("8 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far from a point where bends meet its relief cuts across the facets"))
+          .withVisible([](const CommandState& s) {
+            return loftedBends(s) && s.checked(QStringLiteral("custom_relief"));
+          }),
+      choiceInput(QStringLiteral("development"), QObject::tr("Development"), kConvertDevelopments,
+                  QStringLiteral("exact"))
+          .withTooltip(QObject::tr("Exact: lies flat as it is. Approximate: other profiles, by triangulation"))
+          .withVisible([](const CommandState& s) { return !pressBrake(s); }),
+      valueInput(QStringLiteral("triangles"), QObject::tr("Triangles"), ValueKind::Unitless, QStringLiteral("64"))
+          .withStepMinimum(2)
+          .withTooltip(QObject::tr("The triangles it is laid flat in: more, closer to its surface"))
+          .withVisible(loftedApproximate),
+      checkInput(QStringLiteral("custom_seam"), QObject::tr("Own Seam"), false)
+          .withTooltip(QObject::tr("Off: a closed transition opens along the shortest line between its profiles")),
+      valueInput(QStringLiteral("seam"), QObject::tr("Seam"), ValueKind::Unitless, QStringLiteral("0"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("Where the seam runs from: a fraction of the first profile's length, 0 to 1"))
+          .withVisible(ownSeam),
+      checkInput(QStringLiteral("custom_gap"), QObject::tr("Own Gap"), false)
+          .withTooltip(QObject::tr("Off: the gap at the seam is the sheet's thickness")),
+      valueInput(QStringLiteral("gap"), QObject::tr("Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The gap at the seam of a closed transition"))
+          .withVisible(ownGap),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip")),
+      choiceInput(QStringLiteral("rules"), QObject::tr("Rules"), {{QStringLiteral("new"), QStringLiteral("New Rules")}},
+                  QStringLiteral("new"))
+          .withTooltip(QObject::tr("New Rules: rules of its own, made with the sheet; or rules the design has"))
+          .withChoices([&context](const CommandState& state) {
+            Choices choices = rulesFeatures(context);
+            if (!state.checked(QStringLiteral("editing"))) {
+              choices.prepend({QStringLiteral("new"), QCoreApplication::translate("Choice", "New Rules")});
+            }
+            return choices;
+          }),
+      editingInput(),
+  };
+  def.inputs += ruleInputs(own, false);
+  def.enabled = [&context] { return hasSketches(context); };
+  // The newest rules when the design has some.
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Choices rules = rulesFeatures(model);
+    if (!rules.isEmpty()) {
+      state.setChoice(QStringLiteral("rules"), rules.last().first);
+    }
+  };
+  def.build = [](const CommandState& state, const CommandContext&) {
+    Built result;
+    QJsonObject first;
+    QJsonObject second;
+    if (!loftedProfile(state.items(QStringLiteral("first")), QStringLiteral("first"), first, result) ||
+        !loftedProfile(state.items(QStringLiteral("second")), QStringLiteral("second"), second, result)) {
+      return result;
+    }
+    const QString rules = state.choice(QStringLiteral("rules"));
+    QJsonObject rulesDef = rulesOf(state, false);
+    rulesDef.remove(QStringLiteral("type"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_lofted_flange")},
+                  {QStringLiteral("rules"), rules == QStringLiteral("new") ? QJsonValue(rulesDef) : QJsonValue(rules)},
+                  {QStringLiteral("profiles"), QJsonArray{first, second}}};
+    if (pressBrake(state)) {
+      if (state.choice(QStringLiteral("facet_size")) == QStringLiteral("chord")) {
+        result.def.insert(QStringLiteral("chord_tolerance"), state.expression(QStringLiteral("chord_tolerance")));
+      } else {
+        result.def.insert(QStringLiteral("facets"), state.expression(QStringLiteral("facets")));
+      }
+      if (state.checked(QStringLiteral("bends"))) {
+        result.def.insert(QStringLiteral("bends"), true);
+        if (state.checked(QStringLiteral("custom_relief"))) {
+          result.def.insert(QStringLiteral("relief"), state.expression(QStringLiteral("relief")));
+        }
+      }
+    } else {
+      result.def.insert(QStringLiteral("method"), QStringLiteral("die_formed"));
+      if (loftedApproximate(state)) {
+        result.def.insert(QStringLiteral("development"), QStringLiteral("triangulated"));
+        result.def.insert(QStringLiteral("triangles"), state.expression(QStringLiteral("triangles")));
+      }
+    }
+    if (state.checked(QStringLiteral("custom_seam"))) {
+      result.def.insert(QStringLiteral("seam"), state.expression(QStringLiteral("seam")));
+    }
+    if (state.checked(QStringLiteral("custom_gap"))) {
+      result.def.insert(QStringLiteral("gap"), state.expression(QStringLiteral("gap")));
+    }
+    if (state.checked(QStringLiteral("flip"))) {
+      result.def.insert(QStringLiteral("flip"), true);
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QJsonArray profiles = feature.value(QStringLiteral("profiles")).toArray();
+    state.setItems(QStringLiteral("first"), loftedItems(profiles.at(0).toObject(), model));
+    state.setItems(QStringLiteral("second"), loftedItems(profiles.at(1).toObject(), model));
+    state.setChoice(QStringLiteral("rules"), str(feature, "rules"));
+    state.setChecked(QStringLiteral("editing"), true);
+    state.setChoice(QStringLiteral("method"), feature.value(QStringLiteral("method")).toString(QStringLiteral("press_brake")));
+    if (feature.contains(QStringLiteral("chord_tolerance"))) {
+      state.setChoice(QStringLiteral("facet_size"), QStringLiteral("chord"));
+      loadValue(state, QStringLiteral("chord_tolerance"), feature.value(QStringLiteral("chord_tolerance")), feature,
+                model);
+    } else {
+      state.setChoice(QStringLiteral("facet_size"), QStringLiteral("count"));
+      if (feature.contains(QStringLiteral("facets"))) {
+        loadValue(state, QStringLiteral("facets"), feature.value(QStringLiteral("facets")), feature, model);
+      }
+    }
+    state.setChecked(QStringLiteral("custom_seam"), feature.contains(QStringLiteral("seam")));
+    if (feature.contains(QStringLiteral("seam"))) {
+      loadValue(state, QStringLiteral("seam"), feature.value(QStringLiteral("seam")), feature, model);
+    }
+    state.setChecked(QStringLiteral("custom_gap"), feature.contains(QStringLiteral("gap")));
+    if (feature.contains(QStringLiteral("gap"))) {
+      loadValue(state, QStringLiteral("gap"), feature.value(QStringLiteral("gap")), feature, model);
+    }
+    state.setChecked(QStringLiteral("flip"), feature.value(QStringLiteral("flip")).toBool());
+    state.setChecked(QStringLiteral("bends"), feature.value(QStringLiteral("bends")).toBool());
+    state.setChecked(QStringLiteral("custom_relief"), feature.contains(QStringLiteral("relief")));
+    if (feature.contains(QStringLiteral("relief"))) {
+      loadValue(state, QStringLiteral("relief"), feature.value(QStringLiteral("relief")), feature, model);
+    }
+    state.setChoice(QStringLiteral("development"),
+                    feature.value(QStringLiteral("development")).toString(QStringLiteral("exact")));
+    loadCount(state, QStringLiteral("triangles"), feature.value(QStringLiteral("triangles")), feature, model);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    if (!pressBrake(state)) {
+      return loftedApproximate(state)
+                 ? QStringLiteral("Added lofted flange, die formed, laid flat by %1 triangles")
+                       .arg(state.expression(QStringLiteral("triangles")))
+                 : QStringLiteral("Added lofted flange, die formed");
+    }
+    const QString bends = state.checked(QStringLiteral("bends")) ? QStringLiteral(", with bends") : QString();
+    return state.choice(QStringLiteral("facet_size")) == QStringLiteral("chord")
+               ? QStringLiteral("Added lofted flange, press brake, chord tolerance %1%2")
+                     .arg(text(state, "chord_tolerance"), bends)
+               : QStringLiteral("Added lofted flange, press brake, %1 facets per region%2")
+                     .arg(text(state, "facets"), bends);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Bead (mitcad#2645; the model's `sheet_bead`): stiffening ribs pressed into
+// a flat face of a sheet along sketch lines and arcs on that face.
+
+namespace {
+
+// Their labels for the catalogues: the panel translates them in the
+// context Choice (choiceLabel, framework/CommandPanel.cpp).
+const Choices kBeadProfiles = {{QStringLiteral("round"), QStringLiteral("Round")},
+                               {QStringLiteral("u"), QStringLiteral("U")},
+                               {QStringLiteral("v"), QStringLiteral("V")},
+                               {QStringLiteral("trapezoid"), QStringLiteral("Trapezoid")}};
+const Choices kBeadDirections = {{QStringLiteral("out"), QStringLiteral("Out of the Face")},
+                                 {QStringLiteral("in"), QStringLiteral("Into the Face")}};
+const Choices kBeadEnds = {{QStringLiteral("round"), QStringLiteral("Round")},
+                           {QStringLiteral("run_out"), QStringLiteral("Run-Out")}};
+[[maybe_unused]] constexpr const char* kBeadLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "U"),           QT_TRANSLATE_NOOP("Choice", "V"),
+    QT_TRANSLATE_NOOP("Choice", "Trapezoid"),   QT_TRANSLATE_NOOP("Choice", "Out of the Face"),
+    QT_TRANSLATE_NOOP("Choice", "Into the Face"), QT_TRANSLATE_NOOP("Choice", "Run-Out")};
+
+bool isBeadCurve(const SelectionItem& item) {
+  return item.geometry == QStringLiteral("line") || item.geometry == QStringLiteral("arc") ||
+         item.geometry == QStringLiteral("circle");
+}
+
+} // namespace
+
+CommandDef sheetBeadCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.bead");
+  def.name = QObject::tr("Bead");
+  def.icon = QStringLiteral("sheet-bead");
+  def.tooltip = QObject::tr("Presses stiffening ribs into a flat face along sketch lines and arcs on it");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("rib"), QStringLiteral("stiffener"),
+                  QStringLiteral("form"), QStringLiteral("press")};
+  def.featureType = QStringLiteral("sheet_bead");
+  const auto trapezoid = [](const CommandState& s) {
+    return s.choice(QStringLiteral("profile")) == QStringLiteral("trapezoid");
+  };
+  const auto runOut = [](const CommandState& s) {
+    return s.choice(QStringLiteral("ends")) == QStringLiteral("run_out");
+  };
+  const auto ownRadius = [](const CommandState& s) { return s.checked(QStringLiteral("custom_radius")); };
+  def.inputs = {
+      selectionInput(QStringLiteral("body"), QObject::tr("Body"), SelectKind::Body | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("Pick a sheet-metal body or one of its faces"))
+          .withAccepts([&context](const SelectionItem& item) {
+            if (item.kind == SelectKind::Face) {
+              return isPanelFace(item);
+            }
+            try {
+              for (const QJsonValue& value : context.queryArray(QStringLiteral("sheet_bodies"))) {
+                if (str(value.toObject(), "body") == item.owner) {
+                  return true;
+                }
+              }
+            } catch (const std::exception&) {
+            }
+            return false;
+          })
+          .withConvert([](const SelectionItem& item) {
+            SelectionItem body{SelectKind::Body, item.owner, QString(), QString()};
+            body.occurrence = item.occurrence;
+            return body;
+          }),
+      selectionInput(QStringLiteral("curves"), QObject::tr("Center Lines"), SelectKind::SketchCurve, 1, 0)
+          .withTooltip(QObject::tr("Lines and arcs of a sketch on a flat face, joined end to end"))
+          .withAccepts(isBeadCurve),
+      choiceInput(QStringLiteral("profile"), QObject::tr("Profile"), kBeadProfiles, QStringLiteral("round"))
+          .withTooltip(QObject::tr("The shape across the bead: round, U, V or trapezoid")),
+      valueInput(QStringLiteral("width"), QObject::tr("Width"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("Across the bead on the face, between its edges")),
+      valueInput(QStringLiteral("depth"), QObject::tr("Depth"), ValueKind::Length, QStringLiteral("3 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("From the face to the bead's crown")),
+      valueInput(QStringLiteral("angle"), QObject::tr("Flank Angle"), ValueKind::Angle, QStringLiteral("60 deg"))
+          .withTooltip(QObject::tr("The angle of the trapezoid's flanks to the face"))
+          .withVisible(trapezoid),
+      choiceInput(QStringLiteral("direction"), QObject::tr("Direction"), kBeadDirections, QStringLiteral("out"))
+          .withTooltip(QObject::tr("The bead stands out of the sketch's face, or is pressed into it")),
+      choiceInput(QStringLiteral("ends"), QObject::tr("Ends"), kBeadEnds, QStringLiteral("round"))
+          .withTooltip(QObject::tr("Round, or a straight ramp from the face up to the crown")),
+      valueInput(QStringLiteral("run_out"), QObject::tr("Run-Out"), ValueKind::Length, QString())
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("Along the center line, from an end to where the ramp reaches the crown"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("Same as Width"); })
+          .withVisible(runOut),
+      checkInput(QStringLiteral("custom_radius"), QObject::tr("Own Bend Radius"), false)
+          .withTooltip(QObject::tr("Off: the bead's bends have the rules' bend radius")),
+      valueInput(QStringLiteral("radius"), QObject::tr("Bend Radius"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The inside radius of the bead's bends"))
+          .withVisible(ownRadius),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [](const CommandState& state, const CommandContext&) {
+    Built result;
+    const QString body = state.items(QStringLiteral("body")).first().owner;
+    QString sketch;
+    QJsonArray curves;
+    for (const SelectionItem& item : state.items(QStringLiteral("curves"))) {
+      if (sketch.isEmpty()) {
+        sketch = item.owner;
+      } else if (item.owner != sketch) {
+        return Built::failure(QObject::tr("Select lines and arcs of one sketch."), QStringLiteral("curves"));
+      }
+      curves.append(item.name);
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_bead")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("sketch"), sketch},
+                  {QStringLiteral("curves"), curves},
+                  {QStringLiteral("profile"), state.choice(QStringLiteral("profile"))},
+                  {QStringLiteral("width"), state.expression(QStringLiteral("width"))},
+                  {QStringLiteral("depth"), state.expression(QStringLiteral("depth"))},
+                  {QStringLiteral("direction"), state.choice(QStringLiteral("direction"))},
+                  {QStringLiteral("ends"), state.choice(QStringLiteral("ends"))}};
+    if (state.choice(QStringLiteral("profile")) == QStringLiteral("trapezoid")) {
+      result.def.insert(QStringLiteral("angle"), state.expression(QStringLiteral("angle")));
+    }
+    if (state.choice(QStringLiteral("ends")) == QStringLiteral("run_out") &&
+        !state.text(QStringLiteral("run_out")).trimmed().isEmpty()) {
+      result.def.insert(QStringLiteral("run_out"), state.expression(QStringLiteral("run_out")));
+    }
+    if (state.checked(QStringLiteral("custom_radius"))) {
+      result.def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    state.setItems(QStringLiteral("body"), {SelectionItem{SelectKind::Body, str(feature, "body"), QString(), QString()}});
+    const QString sketch = str(feature, "sketch");
+    Selection curves;
+    for (const QJsonValue& curve : feature.value(QStringLiteral("curves")).toArray()) {
+      curves.append(itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("curve"), curve}}, model));
+    }
+    state.setItems(QStringLiteral("curves"), curves);
+    state.setChoice(QStringLiteral("profile"), feature.value(QStringLiteral("profile")).toString(QStringLiteral("round")));
+    state.setChoice(QStringLiteral("direction"), feature.value(QStringLiteral("direction")).toString(QStringLiteral("out")));
+    state.setChoice(QStringLiteral("ends"), feature.value(QStringLiteral("ends")).toString(QStringLiteral("round")));
+    for (const char* field : {"width", "depth", "angle", "run_out"}) {
+      const QString id = key(field);
+      if (feature.contains(id)) {
+        loadValue(state, id, feature.value(id), feature, model);
+      }
+    }
+    if (feature.contains(QStringLiteral("radius"))) {
+      state.setChecked(QStringLiteral("custom_radius"), true);
+      loadValue(state, QStringLiteral("radius"), feature.value(QStringLiteral("radius")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added %1 bead, width %2, depth %3, %4, %5 ends")
+        .arg(state.choice(QStringLiteral("profile")), text(state, "width"), text(state, "depth"),
+             state.choice(QStringLiteral("direction")), state.choice(QStringLiteral("ends")));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Contour Roll (mitcad#3126; the model's `sheet_contour_roll`): an open
+// profile of sketch lines and arcs turned about a sketch line of the same
+// sketch into a rolled sheet.
+
+namespace {
+
+// Their labels for the catalogues: the panel translates them in the
+// context Choice (choiceLabel, framework/CommandPanel.cpp).
+const Choices kRollUnrolls = {{QStringLiteral("k_factor"), QStringLiteral("K-Factor")},
+                              {QStringLiteral("developed_length"), QStringLiteral("Developed Length")},
+                              {QStringLiteral("neutral_radius"), QStringLiteral("Neutral Radius")}};
+[[maybe_unused]] constexpr const char* kRollUnrollLabels[] = {QT_TRANSLATE_NOOP("Choice", "K-Factor"),
+                                                              QT_TRANSLATE_NOOP("Choice", "Developed Length"),
+                                                              QT_TRANSLATE_NOOP("Choice", "Neutral Radius")};
+
+bool isRollCurve(const SelectionItem& item) {
+  return item.geometry == QStringLiteral("line") || item.geometry == QStringLiteral("arc");
+}
+
+// A rolled angle of a full turn (the model's FULL_TURN): its seam opens by
+// a gap.
+bool fullTurn(const CommandState& s) {
+  constexpr double kTurn = 6.283185307179586;
+  const double angle = s.value(QStringLiteral("angle"));
+  return std::isfinite(angle) && angle >= kTurn - 1e-6;
+}
+
+} // namespace
+
+CommandDef sheetContourRollCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.contour_roll");
+  def.name = QObject::tr("Contour Roll");
+  def.icon = QStringLiteral("sheet-contour-roll");
+  def.tooltip = QObject::tr("A rolled sheet: an open profile of lines and arcs turned about an axis");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("roll"), QStringLiteral("rolled"),
+                  QStringLiteral("cylinder"),    QStringLiteral("cone"), QStringLiteral("ring"),
+                  QStringLiteral("revolve")};
+  def.featureType = QStringLiteral("sheet_contour_roll");
+  // mitcad#3216: New Body makes a sheet of its own; Join adds the roll to
+  // the sheet whose edge its profile lies along, with that sheet's rules.
+  const auto joins = [](const CommandState& s) { return s.choice(QStringLiteral("operation")) == QStringLiteral("join"); };
+  const auto own = [joins](const CommandState& s) {
+    return !joins(s) && s.choice(QStringLiteral("rules")) == QStringLiteral("new");
+  };
+  const auto unroll = [](const QString& method) {
+    return [method](const CommandState& s) { return s.choice(QStringLiteral("unroll")) == method; };
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("profile"), QObject::tr("Profile"), SelectKind::SketchCurve, 1, 0)
+          .withTooltip(QObject::tr("Lines and arcs of one sketch, joined end to end"))
+          .withAccepts(isRollCurve)
+          // A profile along a sheet's edge joins that sheet (the model's
+          // `contour_roll_join`); another makes a new body.
+          .withOnChange([](CommandState& state, const CommandContext& model) {
+            const Selection& profile = state.items(QStringLiteral("profile"));
+            QString body;
+            if (profile.size() == 1) {
+              try {
+                body = model
+                           .queryObject({{QStringLiteral("query"), QStringLiteral("contour_roll_join")},
+                                         {QStringLiteral("sketch"), profile.first().owner},
+                                         {QStringLiteral("curves"), QJsonArray{profile.first().name}}})
+                           .value(QStringLiteral("body"))
+                           .toString();
+              } catch (const std::exception&) {
+              }
+            }
+            state.setChoice(QStringLiteral("operation"), body.isEmpty() ? QStringLiteral("new_body") : QStringLiteral("join"));
+            state.setItems(QStringLiteral("target"), body.isEmpty() ? Selection{} : bodiesOf(QJsonArray{body}));
+          }),
+      choiceInput(QStringLiteral("operation"), QObject::tr("Operation"),
+                  {{QStringLiteral("new_body"), QStringLiteral("New Body")}, {QStringLiteral("join"), QStringLiteral("Join")}},
+                  QStringLiteral("new_body"))
+          .withTooltip(QObject::tr("New Body: a sheet of its own; Join: added to the sheet at the profile's edge")),
+      selectionInput(QStringLiteral("target"), QObject::tr("Target Sheet"), SelectKind::Body | SelectKind::Face, 0, 1)
+          .withoutMeshes()
+          .withTooltip(QObject::tr("The sheet-metal body the roll joins: the body or one of its faces"))
+          .withVisible(joins),
+      selectionInput(QStringLiteral("axis"), QObject::tr("Axis"), SelectKind::SketchCurve, 1, 1)
+          .withTooltip(QObject::tr("A line of the profile's sketch the profile turns about"))
+          .withAccepts([](const SelectionItem& item) { return item.geometry == QStringLiteral("line"); }),
+      valueInput(QStringLiteral("angle"), QObject::tr("Rolled Angle"), ValueKind::Angle, QStringLiteral("90 deg"))
+          .withTooltip(QObject::tr("How far the profile turns, up to a full turn of 360 degrees")),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip Side"))
+          .withTooltip(QObject::tr("The material on the other side of the profile")),
+      flipInput(QStringLiteral("reverse"), QObject::tr("Reverse"))
+          .withTooltip(QObject::tr("The roll turns towards the back of the sketch, not its front")),
+      choiceInput(QStringLiteral("unroll"), QObject::tr("Unroll Method"), kRollUnrolls, QStringLiteral("k_factor"))
+          .withTooltip(QObject::tr("How the length along the roll is laid flat")),
+      valueInput(QStringLiteral("developed_length"), QObject::tr("Developed Length"), ValueKind::Length,
+                 QStringLiteral("100 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The flat blank's length along the roll"))
+          .withVisible(unroll(QStringLiteral("developed_length"))),
+      valueInput(QStringLiteral("neutral_radius"), QObject::tr("Neutral Radius"), ValueKind::Length,
+                 QStringLiteral("50 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The radius whose length along the roll is the blank's"))
+          .withVisible(unroll(QStringLiteral("neutral_radius"))),
+      checkInput(QStringLiteral("custom_radius"), QObject::tr("Own Bend Radius"), false)
+          .withTooltip(QObject::tr("Off: corners between two lines bend with the rules' bend radius")),
+      valueInput(QStringLiteral("radius"), QObject::tr("Bend Radius"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The inside radius of the bends at corners between two lines"))
+          .withVisible([](const CommandState& s) { return s.checked(QStringLiteral("custom_radius")); }),
+      checkInput(QStringLiteral("custom_gap"), QObject::tr("Own Gap"), false)
+          .withTooltip(QObject::tr("Off: a full turn's seam opens by the sheet's thickness"))
+          .withVisible(fullTurn),
+      valueInput(QStringLiteral("gap"), QObject::tr("Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The gap at a full turn's seam, at the neutral radius"))
+          .withVisible([](const CommandState& s) { return fullTurn(s) && s.checked(QStringLiteral("custom_gap")); }),
+      choiceInput(QStringLiteral("rules"), QObject::tr("Rules"), {{QStringLiteral("new"), QStringLiteral("New Rules")}},
+                  QStringLiteral("new"))
+          .withTooltip(QObject::tr("New Rules: rules of its own, made with the sheet; or rules the design has"))
+          .withChoices([&context](const CommandState& state) {
+            Choices choices = rulesFeatures(context);
+            if (!state.checked(QStringLiteral("editing"))) {
+              choices.prepend({QStringLiteral("new"), QCoreApplication::translate("Choice", "New Rules")});
+            }
+            return choices;
+          })
+          .withVisible([joins](const CommandState& s) { return !joins(s); }),
+      editingInput(),
+  };
+  def.inputs += ruleInputs(own, false);
+  def.enabled = [&context] { return hasSketches(context); };
+  // The newest rules when the design has some.
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Choices rules = rulesFeatures(model);
+    if (!rules.isEmpty()) {
+      state.setChoice(QStringLiteral("rules"), rules.last().first);
+    }
+  };
+  def.build = [](const CommandState& state, const CommandContext& model) {
+    Built result;
+    QString sketch;
+    QJsonArray curves;
+    for (const SelectionItem& item : state.items(QStringLiteral("profile"))) {
+      if (sketch.isEmpty()) {
+        sketch = item.owner;
+      } else if (item.owner != sketch) {
+        return Built::failure(QObject::tr("Select lines and arcs of one sketch."), QStringLiteral("profile"));
+      }
+      curves.append(item.name);
+    }
+    const Selection& axis = state.items(QStringLiteral("axis"));
+    if (axis.isEmpty() || axis.first().owner != sketch) {
+      return Built::failure(QObject::tr("Select a line of the profile's sketch as the axis."), QStringLiteral("axis"));
+    }
+    const QString rules = state.choice(QStringLiteral("rules"));
+    QJsonObject rulesDef = rulesOf(state, false);
+    rulesDef.remove(QStringLiteral("type"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_contour_roll")},
+                  {QStringLiteral("rules"), rules == QStringLiteral("new") ? QJsonValue(rulesDef) : QJsonValue(rules)},
+                  {QStringLiteral("sketch"), sketch},
+                  {QStringLiteral("curves"), curves},
+                  {QStringLiteral("axis"), axis.first().name},
+                  {QStringLiteral("angle"), state.expression(QStringLiteral("angle"))}};
+    if (state.checked(QStringLiteral("flip"))) {
+      result.def.insert(QStringLiteral("side"), QStringLiteral("left"));
+    }
+    if (state.checked(QStringLiteral("reverse"))) {
+      result.def.insert(QStringLiteral("reverse"), true);
+    }
+    const QString method = state.choice(QStringLiteral("unroll"));
+    if (method == QStringLiteral("developed_length") || method == QStringLiteral("neutral_radius")) {
+      result.def.insert(QStringLiteral("unroll"), method);
+      result.def.insert(method, state.expression(method));
+    }
+    if (state.checked(QStringLiteral("custom_radius"))) {
+      result.def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+    }
+    if (fullTurn(state) && state.checked(QStringLiteral("custom_gap"))) {
+      result.def.insert(QStringLiteral("gap"), state.expression(QStringLiteral("gap")));
+    }
+    if (state.choice(QStringLiteral("operation")) == QStringLiteral("join")) {
+      // Joined to the target sheet, with that sheet's rules (mitcad#3216).
+      const Selection& targets = state.items(QStringLiteral("target"));
+      if (targets.isEmpty()) {
+        return Built::failure(QObject::tr("Select the sheet the roll joins."), QStringLiteral("target"));
+      }
+      const QString body = targets.first().owner;
+      QJsonObject sheet;
+      try {
+        sheet = model.queryObject({{QStringLiteral("query"), QStringLiteral("sheet_state")}, {QStringLiteral("body"), body}});
+      } catch (const std::exception&) {
+      }
+      if (str(sheet, "status") != QStringLiteral("valid") || str(sheet, "rules").isEmpty()) {
+        return Built::failure(QObject::tr("A roll joins a sheet-metal body whose sheet metal is intact: select such a "
+                                          "sheet as the target."),
+                              QStringLiteral("target"));
+      }
+      result.def.insert(QStringLiteral("rules"), str(sheet, "rules"));
+      result.def.insert(QStringLiteral("body"), body);
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString sketch = str(feature, "sketch");
+    Selection curves;
+    for (const QJsonValue& curve : feature.value(QStringLiteral("curves")).toArray()) {
+      curves.append(itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("curve"), curve}}, model));
+    }
+    state.setItems(QStringLiteral("profile"), curves);
+    state.setItems(QStringLiteral("axis"),
+                   {itemOf(QJsonObject{{QStringLiteral("sketch"), sketch},
+                                       {QStringLiteral("curve"), feature.value(QStringLiteral("axis"))}},
+                           model)});
+    state.setChoice(QStringLiteral("rules"), str(feature, "rules"));
+    // A joined roll opens with its operation and target (mitcad#3216).
+    const QString body = str(feature, "body");
+    state.setChoice(QStringLiteral("operation"), body.isEmpty() ? QStringLiteral("new_body") : QStringLiteral("join"));
+    state.setItems(QStringLiteral("target"), body.isEmpty() ? Selection{} : bodiesOf(QJsonArray{body}));
+    state.setChecked(QStringLiteral("editing"), true);
+    loadValue(state, QStringLiteral("angle"), feature.value(QStringLiteral("angle")), feature, model);
+    state.setChecked(QStringLiteral("flip"), str(feature, "side") == QStringLiteral("left"));
+    state.setChecked(QStringLiteral("reverse"), feature.value(QStringLiteral("reverse")).toBool());
+    state.setChoice(QStringLiteral("unroll"),
+                    feature.value(QStringLiteral("unroll")).toString(QStringLiteral("k_factor")));
+    for (const char* field : {"developed_length", "neutral_radius"}) {
+      const QString id = key(field);
+      if (feature.contains(id)) {
+        loadValue(state, id, feature.value(id), feature, model);
+      }
+    }
+    state.setChecked(QStringLiteral("custom_radius"), feature.contains(QStringLiteral("radius")));
+    if (feature.contains(QStringLiteral("radius"))) {
+      loadValue(state, QStringLiteral("radius"), feature.value(QStringLiteral("radius")), feature, model);
+    }
+    state.setChecked(QStringLiteral("custom_gap"), feature.contains(QStringLiteral("gap")));
+    if (feature.contains(QStringLiteral("gap"))) {
+      loadValue(state, QStringLiteral("gap"), feature.value(QStringLiteral("gap")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    const QString method = state.choice(QStringLiteral("unroll"));
+    // A joined roll says so (mitcad#3216).
+    const QString joined = state.choice(QStringLiteral("operation")) == QStringLiteral("join")
+                               ? QStringLiteral(", joined to a sheet")
+                               : QString();
+    if (method == QStringLiteral("developed_length")) {
+      return QStringLiteral("Added contour roll, %1, developed length %2%3")
+          .arg(text(state, "angle"), text(state, "developed_length"), joined);
+    }
+    if (method == QStringLiteral("neutral_radius")) {
+      return QStringLiteral("Added contour roll, %1, neutral radius %2%3")
+          .arg(text(state, "angle"), text(state, "neutral_radius"), joined);
+    }
+    return QStringLiteral("Added contour roll, %1, K-factor%2").arg(text(state, "angle"), joined);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Extend (mitcad#3117, GitHub #1057; the model's `sheet_extend`): a straight
+// free edge of a flat face moved outward in the face's plane by a distance,
+// the strip it adds part of the same sheet.
+
+CommandDef sheetExtendCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.extend");
+  def.name = QObject::tr("Extend");
+  def.icon = QStringLiteral("sheet-extend");
+  def.tooltip = QObject::tr("Moves a straight edge of a flat sheet face outward, adding sheet");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("extend"), QStringLiteral("lengthen"),
+                  QStringLiteral("edge"), QStringLiteral("tab")};
+  def.featureType = QStringLiteral("sheet_extend");
+  def.inputs = {
+      selectionInput(QStringLiteral("edge"), QObject::tr("Edge"), SelectKind::Edge | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("A straight free edge, or its side face, of a flat face of the sheet"))
+          .withAccepts(isWall),
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far the edge moves outward, square to it in the face's plane"))
+          .withDefaultDistance(), // mitcad#3245
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem item = state.items(QStringLiteral("edge")).first();
+    const QJsonObject pick = sheetPick(item, context, result, QStringLiteral("edge"),
+                                       loadedBoundary(state, QStringLiteral("edge"), item, 0));
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    const QJsonValue boundary = pick.value(QStringLiteral("boundary"));
+    if (!boundary.isObject()) {
+      return Built::failure(QObject::tr("Pick an edge of a flat face of the sheet, not of a bend."),
+                            QStringLiteral("edge"));
+    }
+    if (!pick.value(QStringLiteral("straight")).toBool()) {
+      return Built::failure(QObject::tr("Only a straight edge can be extended."), QStringLiteral("edge"));
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_extend")},
+                  {QStringLiteral("body"), item.owner},
+                  {QStringLiteral("boundary"), boundary},
+                  {QStringLiteral("distance"), state.expression(QStringLiteral("distance"))}};
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    state.setItems(QStringLiteral("edge"),
+                   Selection{wallFace(str(feature, "body"), feature.value(QStringLiteral("boundary")).toObject())});
+    keepLoadedBoundaries(state, QStringLiteral("edge"), featureBoundaries(feature));
+    loadValue(state, QStringLiteral("distance"), feature.value(QStringLiteral("distance")), feature, model);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Extended an edge by %1").arg(text(state, "distance"));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Punch (mitcad#3121; the model's `sheet_punch`): a form of the built-in
+// library placed at sketch points on a flat face of a sheet.
+
+namespace {
+
+const Choices kPunchForms = {{QStringLiteral("louver"), QStringLiteral("Louver")},
+                             {QStringLiteral("dimple"), QStringLiteral("Dimple")},
+                             {QStringLiteral("knockout"), QStringLiteral("Knockout")},
+                             {QStringLiteral("lance"), QStringLiteral("Lance")},
+                             {QStringLiteral("flanged_hole"), QStringLiteral("Flanged Hole")},
+                             {QStringLiteral("component"), QStringLiteral("From Component")}};
+[[maybe_unused]] constexpr const char* kPunchFormLabels[] = {QT_TRANSLATE_NOOP("Choice", "From Component")};
+const Choices kPunchOpenSides = {{QStringLiteral("left"), QStringLiteral("Left")},
+                                 {QStringLiteral("right"), QStringLiteral("Right")}};
+const Choices kPunchFlat = {{QStringLiteral("formed"), QStringLiteral("Formed")},
+                            {QStringLiteral("footprint"), QStringLiteral("Footprint")},
+                            {QStringLiteral("mark"), QStringLiteral("Center Mark")}};
+[[maybe_unused]] constexpr const char* kPunchLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "Louver"),    QT_TRANSLATE_NOOP("Choice", "Dimple"),
+    QT_TRANSLATE_NOOP("Choice", "Knockout"),  QT_TRANSLATE_NOOP("Choice", "Lance"),
+    QT_TRANSLATE_NOOP("Choice", "Flanged Hole"), QT_TRANSLATE_NOOP("Choice", "Left"),
+    QT_TRANSLATE_NOOP("Choice", "Right"),     QT_TRANSLATE_NOOP("Choice", "Formed"),
+    QT_TRANSLATE_NOOP("Choice", "Footprint"), QT_TRANSLATE_NOOP("Choice", "Center Mark")};
+
+// The sizes each form takes, in the model's field names.
+QStringList punchSizes(const QString& form) {
+  if (form == QStringLiteral("louver") || form == QStringLiteral("lance")) {
+    return {QStringLiteral("length"), QStringLiteral("width"), QStringLiteral("height")};
+  }
+  if (form == QStringLiteral("dimple")) {
+    return {QStringLiteral("diameter"), QStringLiteral("depth")};
+  }
+  if (form == QStringLiteral("knockout")) {
+    return {QStringLiteral("diameter")};
+  }
+  if (form == QStringLiteral("component")) {
+    return {}; // its component's options size it (mitcad#3265)
+  }
+  return {QStringLiteral("diameter"), QStringLiteral("height")};
+}
+
+// A sketch point, a circle's or arc's center, or a vertex on the face
+// (mitcad#3265).
+bool isPunchPoint(const SelectionItem& item) {
+  return item.kind == SelectKind::SketchPoint || item.kind == SelectKind::Vertex || isCircular(item);
+}
+
+// A component whose bodies a Punch can take as a form of the user's own
+// (mitcad#3265): its tool body is its first body, its cutting body its
+// second, if any.
+struct PunchFormComponent {
+  QString uid;
+  QString name;
+  QStringList bodies;
+};
+
+// The design's components other than the root that have bodies, in the
+// order of the `components` query.
+std::vector<PunchFormComponent> punchFormComponents(const CommandContext& context) {
+  std::vector<PunchFormComponent> out;
+  try {
+    QHash<QString, QStringList> bodies;
+    for (const QJsonValue& value : context.queryArray(QStringLiteral("bodies"))) {
+      const QJsonObject body = value.toObject();
+      const QString component = str(body, "component");
+      if (!component.isEmpty() && component != QStringLiteral("C0")) {
+        bodies[component].append(str(body, "uid"));
+      }
+    }
+    const QJsonObject components = context.queryObject({{QStringLiteral("query"), QStringLiteral("components")}});
+    for (const QJsonValue& value : components.value(QStringLiteral("components")).toArray()) {
+      const QJsonObject component = value.toObject();
+      const QString uid = str(component, "uid");
+      if (bodies.contains(uid)) {
+        out.push_back({uid, str(component, "name"), bodies.value(uid)});
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  return out;
+}
+
+// The component a Punch's form is taken from: the one chosen, else the
+// first there is; null when the design has none.
+std::optional<PunchFormComponent> punchFormComponent(const CommandState& state, const CommandContext& context) {
+  const std::vector<PunchFormComponent> all = punchFormComponents(context);
+  const QString chosen = state.choice(QStringLiteral("form_component"));
+  for (const PunchFormComponent& component : all) {
+    if (component.uid == chosen) {
+      return component;
+    }
+  }
+  if (all.empty()) {
+    return std::nullopt;
+  }
+  return all.front();
+}
+
+// The options of a Punch's form component, as its library part's record
+// gives them (`library_parts`), for the panel: "W 8 mm, H 2 mm".
+QString punchFormOptions(const QString& component, const CommandContext& context) {
+  try {
+    const QJsonObject parts = context.queryObject({{QStringLiteral("query"), QStringLiteral("library_parts")}});
+    for (const QJsonValue& value : parts.value(QStringLiteral("parts")).toArray()) {
+      const QJsonObject part = value.toObject();
+      if (str(part, "component") != component) {
+        continue;
+      }
+      const QJsonObject parameters =
+          part.value(QStringLiteral("options")).toObject().value(QStringLiteral("parameters")).toObject();
+      QStringList shown;
+      for (auto it = parameters.constBegin(); it != parameters.constEnd(); ++it) {
+        shown.append(QStringLiteral("%1 %2").arg(it.key(), it.value().isString()
+                                                                ? it.value().toString()
+                                                                : QString::number(it.value().toDouble())));
+      }
+      return shown.join(QStringLiteral(", "));
+    }
+  } catch (const std::exception&) {
+  }
+  return QString();
+}
+
+} // namespace
+
+CommandDef sheetPunchCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.punch");
+  def.name = QObject::tr("Punch");
+  def.icon = QStringLiteral("sheet-punch");
+  def.tooltip = QObject::tr("Places louvers, dimples, knockouts and other forms at sketch points on a face");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("form"),   QStringLiteral("louver"),
+                  QStringLiteral("dimple"),      QStringLiteral("emboss"), QStringLiteral("knockout"),
+                  QStringLiteral("lance"),       QStringLiteral("flanged hole"), QStringLiteral("extruded hole")};
+  def.featureType = QStringLiteral("sheet_punch");
+  const auto formIs = [](std::initializer_list<const char*> forms) {
+    QStringList names;
+    for (const char* form : forms) {
+      names.append(key(form));
+    }
+    return [names](const CommandState& s) { return names.contains(s.choice(QStringLiteral("form"))); };
+  };
+  const auto ownRadius = [](const CommandState& s) {
+    return s.choice(QStringLiteral("form")) == QStringLiteral("dimple") && s.checked(QStringLiteral("custom_radius"));
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("body"), QObject::tr("Body"), SelectKind::Body | SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("Pick a sheet-metal body or one of its faces"))
+          .withAccepts([&context](const SelectionItem& item) {
+            if (item.kind == SelectKind::Face) {
+              return isPanelFace(item);
+            }
+            try {
+              for (const QJsonValue& value : context.queryArray(QStringLiteral("sheet_bodies"))) {
+                if (str(value.toObject(), "body") == item.owner) {
+                  return true;
+                }
+              }
+            } catch (const std::exception&) {
+            }
+            return false;
+          })
+          .withConvert([](const SelectionItem& item) {
+            SelectionItem body{SelectKind::Body, item.owner, QString(), QString()};
+            body.occurrence = item.occurrence;
+            return body;
+          }),
+      selectionInput(QStringLiteral("points"), QObject::tr("Points"),
+                     SelectKind::SketchPoint | SelectKind::SketchCurve | SelectKind::Vertex, 1, 0)
+          .withTooltip(QObject::tr("Sketch points on a flat face, circles and arcs (their centers), or vertices on it"))
+          .withAccepts(isPunchPoint),
+      choiceInput(QStringLiteral("form"), QObject::tr("Form"), kPunchForms, QStringLiteral("louver"))
+          .withTooltip(QObject::tr("The form placed at every point")),
+      // A form of the user's own (mitcad#3265): a component's first body
+      // pressed in, its second cut through.
+      choiceInput(QStringLiteral("form_component"), QObject::tr("Component"), {}, QString())
+          .withTooltip(QObject::tr("Its first body is pressed in, its second, if any, cut through"))
+          .withChoices([&context](const CommandState&) {
+            Choices out;
+            for (const PunchFormComponent& component : punchFormComponents(context)) {
+              out.append({component.uid, component.name});
+            }
+            return out;
+          })
+          .withVisible(formIs({"component"})),
+      noteInput(
+          QStringLiteral("form_options"),
+          [&context](const CommandState& state) {
+            InputNote note;
+            const std::optional<PunchFormComponent> component = punchFormComponent(state, context);
+            if (!component) {
+              note.text = QObject::tr("Insert a component whose first body is the form, standing on its XY plane.");
+              return note;
+            }
+            const QString options = punchFormOptions(component->uid, context);
+            note.text = options.isEmpty()
+                            ? QObject::tr("Its sizes are the component's own.")
+                            : QObject::tr("Its options: %1. Edit Options of the component changes them.").arg(options);
+            return note;
+          },
+          {})
+          .withVisible(formIs({"component"})),
+      valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length, QStringLiteral("30 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("Along the form, at its angle"))
+          .withVisible(formIs({"louver", "lance"})),
+      valueInput(QStringLiteral("width"), QObject::tr("Width"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("Across the form, on the face"))
+          .withVisible(formIs({"louver", "lance"})),
+      valueInput(QStringLiteral("diameter"), QObject::tr("Diameter"), ValueKind::Length, QStringLiteral("12 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("A dimple on the face, a knockout's disc or a flanged hole's hole"))
+          .withVisible(formIs({"dimple", "knockout", "flanged_hole"})),
+      valueInput(QStringLiteral("height"), QObject::tr("Height"), ValueKind::Length, QStringLiteral("4 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far the form stands out of the face"))
+          .withVisible(formIs({"louver", "lance", "flanged_hole"})),
+      valueInput(QStringLiteral("depth"), QObject::tr("Depth"), ValueKind::Length, QStringLiteral("3 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far the dimple stands out of the face"))
+          .withVisible(formIs({"dimple"})),
+      valueInput(QStringLiteral("draft"), QObject::tr("Draft"), ValueKind::Angle, QStringLiteral("30 deg"))
+          .withTooltip(QObject::tr("The dimple's wall slanted from square to the face"))
+          .withVisible(formIs({"dimple"})),
+      valueInput(QStringLiteral("collar_draft"), QObject::tr("Collar Draft"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("The collar slanted out from square to the face: a countersunk form"))
+          .withVisible(formIs({"flanged_hole"})),
+      valueInput(QStringLiteral("tabs"), QObject::tr("Tabs"), ValueKind::Unitless, QStringLiteral("2"))
+          .withTooltip(QObject::tr("The tabs that hold the knockout's disc, 1 to 12"))
+          .withVisible(formIs({"knockout"})),
+      valueInput(QStringLiteral("tab_width"), QObject::tr("Tab Width"), ValueKind::Length, QString())
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("Each tab's width on the disc's rim"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("Twice the thickness"); })
+          .withVisible(formIs({"knockout"})),
+      valueInput(QStringLiteral("slot"), QObject::tr("Slot"), ValueKind::Length, QString())
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The width of the slots around the disc"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("Same as thickness"); })
+          .withVisible(formIs({"knockout"})),
+      choiceInput(QStringLiteral("open_side"), QObject::tr("Open Side"), kPunchOpenSides, QStringLiteral("left"))
+          .withTooltip(QObject::tr("The louver's open side, seen from the side it stands out of"))
+          .withVisible(formIs({"louver"})),
+      choiceInput(QStringLiteral("direction"), QObject::tr("Direction"), kBeadDirections, QStringLiteral("out"))
+          .withTooltip(QObject::tr("The form stands out of the sketch's face, or out of the other side"))
+          .withVisible(formIs({"louver", "dimple", "lance", "flanged_hole", "component"})),
+      valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("The form's length turned from the sketch's x axis (or the face's)")),
+      checkInput(QStringLiteral("custom_radius"), QObject::tr("Own Bend Radius"), false)
+          .withTooltip(QObject::tr("Off: the dimple's bends have the rules' bend radius"))
+          .withVisible(formIs({"dimple"})),
+      valueInput(QStringLiteral("radius"), QObject::tr("Bend Radius"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The inside radius of the dimple's bends"))
+          .withVisible(ownRadius),
+      valueInput(QStringLiteral("clearance"), QObject::tr("Clearance"), ValueKind::Length, QString())
+          .withStepMinimum(0.0, false)
+          .withTooltip(QObject::tr("How far every form keeps clear of the face's bends"))
+          .withAuto([](const CommandState&, const CommandContext&) {
+            return QObject::tr("Twice the thickness and the bend radius");
+          }),
+      choiceInput(QStringLiteral("flat"), QObject::tr("Flat Pattern"), kPunchFlat, QStringLiteral("formed"))
+          .withTooltip(QObject::tr("How the Flat Pattern and its DXF file draw the forms")),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [](const CommandState& state, const CommandContext& model) {
+    Built result;
+    const QString body = state.items(QStringLiteral("body")).first().owner;
+    // Sketch points and vertices (mitcad#3265): a punch of vertices only
+    // has no sketch.
+    Selection sketchItems;
+    QJsonArray vertices;
+    for (const SelectionItem& item : state.items(QStringLiteral("points"))) {
+      if (item.kind == SelectKind::Vertex) {
+        vertices.append(item.reference());
+      } else {
+        sketchItems.append(item);
+      }
+    }
+    const QString sketch = oneSketch(sketchItems, result, QStringLiteral("points"));
+    if (!result.error.isEmpty() || (sketch.isEmpty() && vertices.isEmpty())) {
+      return result;
+    }
+    QJsonArray points;
+    for (const SelectionItem& item : sketchItems) {
+      points.append(item.name);
+    }
+    const QString form = state.choice(QStringLiteral("form"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_punch")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("form"), form},
+                  {QStringLiteral("angle"), state.expression(QStringLiteral("angle"))},
+                  {QStringLiteral("flat"), state.choice(QStringLiteral("flat"))}};
+    if (!sketch.isEmpty()) {
+      result.def.insert(QStringLiteral("sketch"), sketch);
+      result.def.insert(QStringLiteral("points"), points);
+    }
+    if (!vertices.isEmpty()) {
+      result.def.insert(QStringLiteral("vertices"), vertices);
+    }
+    if (form == QStringLiteral("component")) {
+      const std::optional<PunchFormComponent> component = punchFormComponent(state, model);
+      if (!component) {
+        return Built::failure(QObject::tr("Insert a component whose first body is the form."),
+                              QStringLiteral("form_component"));
+      }
+      result.def.insert(QStringLiteral("tool"), component->bodies.first());
+      if (component->bodies.size() > 1) {
+        result.def.insert(QStringLiteral("cutter"), component->bodies.at(1));
+      }
+    }
+    for (const QString& size : punchSizes(form)) {
+      result.def.insert(size, state.expression(size));
+    }
+    if (form == QStringLiteral("dimple")) {
+      result.def.insert(QStringLiteral("draft"), state.expression(QStringLiteral("draft")));
+      if (state.checked(QStringLiteral("custom_radius"))) {
+        result.def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+      }
+    } else if (form == QStringLiteral("flanged_hole")) {
+      result.def.insert(QStringLiteral("draft"), state.expression(QStringLiteral("collar_draft")));
+    } else if (form == QStringLiteral("knockout")) {
+      result.def.insert(QStringLiteral("tabs"), state.expression(QStringLiteral("tabs")));
+      for (const char* field : {"tab_width", "slot"}) {
+        if (!state.text(key(field)).trimmed().isEmpty()) {
+          result.def.insert(key(field), state.expression(key(field)));
+        }
+      }
+    } else if (form == QStringLiteral("louver")) {
+      result.def.insert(QStringLiteral("open_side"), state.choice(QStringLiteral("open_side")));
+    }
+    if (form != QStringLiteral("knockout")) {
+      result.def.insert(QStringLiteral("direction"), state.choice(QStringLiteral("direction")));
+    }
+    if (!state.text(QStringLiteral("clearance")).trimmed().isEmpty()) {
+      result.def.insert(QStringLiteral("clearance"), state.expression(QStringLiteral("clearance")));
+    }
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    state.setItems(QStringLiteral("body"), {SelectionItem{SelectKind::Body, str(feature, "body"), QString(), QString()}});
+    const QString sketch = str(feature, "sketch");
+    Selection points;
+    for (const QJsonValue& point : feature.value(QStringLiteral("points")).toArray()) {
+      const QString id = point.toString();
+      points.append(id.startsWith(QLatin1Char('p'))
+                        ? itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("point"), id}}, model)
+                        : itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("curve"), id}}, model));
+    }
+    // Vertices as points (mitcad#3265).
+    for (const QJsonValue& vertex : feature.value(QStringLiteral("vertices")).toArray()) {
+      points.append(itemOf(vertex, model));
+    }
+    state.setItems(QStringLiteral("points"), points);
+    const QString form = feature.value(QStringLiteral("form")).toString(QStringLiteral("louver"));
+    state.setChoice(QStringLiteral("form"), form);
+    // A form of a component: the component of its tool body.
+    const QString tool = str(feature, "tool");
+    for (const PunchFormComponent& component : punchFormComponents(model)) {
+      if (component.bodies.contains(tool)) {
+        state.setChoice(QStringLiteral("form_component"), component.uid);
+      }
+    }
+    state.setChoice(QStringLiteral("open_side"), feature.value(QStringLiteral("open_side")).toString(QStringLiteral("left")));
+    state.setChoice(QStringLiteral("direction"), feature.value(QStringLiteral("direction")).toString(QStringLiteral("out")));
+    state.setChoice(QStringLiteral("flat"), feature.value(QStringLiteral("flat")).toString(QStringLiteral("formed")));
+    for (const char* field : {"length", "width", "height", "diameter", "depth", "tab_width", "slot", "angle", "clearance"}) {
+      const QString id = key(field);
+      if (feature.contains(id)) {
+        loadValue(state, id, feature.value(id), feature, model);
+      }
+    }
+    if (feature.contains(QStringLiteral("draft"))) {
+      loadValue(state, form == QStringLiteral("flanged_hole") ? QStringLiteral("collar_draft") : QStringLiteral("draft"),
+                feature.value(QStringLiteral("draft")), feature, model);
+    }
+    if (feature.contains(QStringLiteral("tabs"))) {
+      loadCount(state, QStringLiteral("tabs"), feature.value(QStringLiteral("tabs")), feature, model);
+    }
+    if (feature.contains(QStringLiteral("radius"))) {
+      state.setChecked(QStringLiteral("custom_radius"), true);
+      loadValue(state, QStringLiteral("radius"), feature.value(QStringLiteral("radius")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added %1 punch at %2 point(s), flat pattern %3")
+        .arg(state.choice(QStringLiteral("form")))
+        .arg(state.items(QStringLiteral("points")).size())
+        .arg(state.choice(QStringLiteral("flat")));
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Contour Flange (mitcad#3127, GitHub mitcad/Mitcad#877; commands.md
+// "Contour Flange on an edge"): the walls and bends of a sketched
+// cross-section, on a straight free edge of a sheet (`sheet_contour_flange`,
+// one feature on the same body, the sheet's rules) or, without an edge, a
+// new sheet of its own Distance (`sheet_contour`, mitcad#461).
+
+namespace {
+
+// How much of the edge the section runs along (the model's `extent`): all
+// of it, a length from a point, all but the offsets from its ends, or
+// between two points or planes.
+const Choices kContourWidths = {{QStringLiteral("edge"), QStringLiteral("Edge")},
+                                {QStringLiteral("width"), QStringLiteral("Width")},
+                                {QStringLiteral("offsets"), QStringLiteral("Offsets from the Ends")},
+                                {QStringLiteral("between"), QStringLiteral("Between")}};
+
+// The section's lines: straight sketch curves.
+bool isSectionLine(const SelectionItem& item) {
+  return item.kind == SelectKind::SketchCurve && item.geometry == QStringLiteral("line");
+}
+
+// Whether the section goes on edges of a sheet (else it makes a sheet).
+bool onEdge(const CommandState& s) { return !s.items(QStringLiteral("edge")).isEmpty(); }
+
+bool contourWidthIs(const CommandState& s, const char* type) {
+  return s.items(QStringLiteral("edge")).size() == 1 && s.choice(QStringLiteral("width_type")) == key(type);
+}
+
+// The feature type the panel's inputs make.
+QString contourType(const CommandState& s) {
+  return onEdge(s) ? QStringLiteral("sheet_contour_flange") : QStringLiteral("sheet_contour");
+}
+
+// A sheet of its own (mitcad#3317): where the material lies about the
+// lines (the model's `side`: right, center, left), as Thin Extrude's Wall
+// Location; which way the Distance runs, as Extrude's Direction; New Body
+// or New Component.
+const Choices kContourWalls = {{QStringLiteral("side1"), QStringLiteral("Side 1")},
+                               {QStringLiteral("center"), QStringLiteral("Center")},
+                               {QStringLiteral("side2"), QStringLiteral("Side 2")}};
+const Choices kContourDirections = {{QStringLiteral("one_side"), QStringLiteral("One Side")},
+                                    {QStringLiteral("two_sides"), QStringLiteral("Two Sides")},
+                                    {QStringLiteral("symmetric"), QStringLiteral("Symmetric")}};
+const Choices kContourOperations = {{QStringLiteral("new_body"), QStringLiteral("New Body")},
+                                    {QStringLiteral("new_component"), QStringLiteral("New Component")}};
+
+bool contourDirectionIs(const CommandState& s, const char* direction) {
+  return !onEdge(s) && s.choice(QStringLiteral("direction")) == key(direction);
+}
+
+// The section's longest line (the first of equal ones; none when no line
+// has a length): where the Distance arrows start (mitcad#3430).
+Selection contourArrowLine(const Selection& section, const CommandContext& context) {
+  Selection longest;
+  double length = 0.0;
+  for (const SelectionItem& item : section) {
+    const double size = itemsScale({item}, context);
+    if (size > length) {
+      length = size;
+      longest = {item};
+    }
+  }
+  return longest;
+}
+
+// The arrow of a sheet of its own's Distance (Distance 2: `second`) along
+// the sketch's normal: turned by Flip, Distance 2 the other way;
+// Symmetric's tip at half the distance, where that side's edge lies. It
+// starts at the middle of the section's longest line, on the sheet's edge
+// in the sketch plane (mitcad#3430): the middle of all the lines, an open
+// L's or U's, lies off them, where no sheet is.
+std::optional<Manipulator> contourDistanceHandle(const CommandState& state, const CommandContext& context,
+                                                 bool second) {
+  if (onEdge(state)) {
+    return std::nullopt;
+  }
+  const Selection& section = state.items(QStringLiteral("section"));
+  const Selection line = contourArrowLine(section, context);
+  std::optional<std::pair<gp_Pnt, gp_Dir>> base = profileNormal(line.isEmpty() ? section : line, context);
+  if (!base) {
+    return std::nullopt;
+  }
+  const bool symmetric = contourDirectionIs(state, "symmetric");
+  gp_Dir direction = base->second;
+  if ((!symmetric && state.checked(QStringLiteral("flip"))) != second) {
+    direction.Reverse();
+  }
+  Manipulator handle = arrow(base->first, direction);
+  if (symmetric) {
+    handle.factor = 0.5;
+  }
+  handle.minimum = 0.0;
+  handle.scale = itemsScale(section, context);
+  // It starts on the section: drawn clear of it, so that a click on a
+  // line still picks it.
+  handle.clearOfOrigin = true;
+  return handle;
+}
+
+} // namespace
+
+CommandDef sheetContourFlangeCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.contour_flange");
+  def.name = QObject::tr("Contour Flange");
+  def.icon = QStringLiteral("sheet-contour-flange");
+  def.tooltip = QObject::tr("Walls and bends along a sketched section, on a sheet's edge or as a new sheet");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("contour"), QStringLiteral("cross-section"),
+                  QStringLiteral("profile"), QStringLiteral("channel"), QStringLiteral("z bend")};
+  def.featureType = QStringLiteral("sheet_contour_flange");
+  // Without an edge it makes and edits the standalone contour (mitcad#461).
+  def.editsAlso = {QStringLiteral("sheet_contour")};
+  const auto alone = [](const CommandState& s) { return !onEdge(s); };
+  const auto single = [](const CommandState& s) { return s.items(QStringLiteral("edge")).size() == 1; };
+  const auto several = [](const CommandState& s) { return s.items(QStringLiteral("edge")).size() > 1; };
+  const auto offsets = [](const CommandState& s) { return contourWidthIs(s, "offsets"); };
+  const auto width = [](const CommandState& s) { return contourWidthIs(s, "width"); };
+  const auto between = [](const CommandState& s) { return contourWidthIs(s, "between"); };
+  const auto limited = [](const CommandState& s) { return contourWidthIs(s, "width") || contourWidthIs(s, "between"); };
+  const auto ownGap = [](const CommandState& s) {
+    return s.items(QStringLiteral("edge")).size() > 1 && s.checked(QStringLiteral("custom_gap"));
+  };
+  const auto own = [](const CommandState& s) {
+    return !onEdge(s) && s.choice(QStringLiteral("rules")) == QStringLiteral("new");
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("section"), QObject::tr("Section"), SelectKind::SketchCurve, 1, 0)
+          .withTooltip(QObject::tr("Lines of one sketch, in the order they run; without an edge, each chain apart makes a sheet"))
+          .withAccepts(isSectionLine),
+      selectionInput(QStringLiteral("edge"), QObject::tr("Edge"), SelectKind::Edge | SelectKind::Face, 0, 0)
+          .withTooltip(QObject::tr("Straight edges of a sheet; the section starts on the first, at right angles to it"))
+          .withAccepts(isWall),
+      // On an edge: how much of it.
+      choiceInput(QStringLiteral("width_type"), QObject::tr("Width"), kContourWidths, QStringLiteral("edge"))
+          .withTooltip(QObject::tr("How much of the edge the section runs along"))
+          .withVisible(single),
+      valueInput(QStringLiteral("start"), QObject::tr("Start Offset"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("end"), QObject::tr("End Offset"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withStepMinimum(0.0)
+          .withVisible(offsets),
+      valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far along the edge from the point"))
+          .withVisible(width),
+      selectionInput(QStringLiteral("from"), QObject::tr("From"), kPointKinds | kPlaneKinds, 0, 1)
+          .withTooltip(QObject::tr("A point, or a plane across the edge; for a Width, none: the section's plane"))
+          .withVisible(limited),
+      selectionInput(QStringLiteral("to"), QObject::tr("To"), kPointKinds | kPlaneKinds, 0, 1)
+          .withTooltip(QObject::tr("The other point, or a plane across the edge"))
+          .withVisible(between),
+      checkInput(QStringLiteral("reverse"), QObject::tr("Reverse"), false)
+          .withTooltip(QObject::tr("Off: the width runs towards the edge's farther end from the point"))
+          .withVisible(width),
+      // On several edges: their corners, as Flange's.
+      choiceInput(QStringLiteral("miter"), QObject::tr("Miter"), kFlangeMiters, QStringLiteral("bisect"))
+          .withTooltip(QObject::tr("Where two walls meet: cut on the corner's bisecting plane, or one wall runs past"))
+          .withVisible(several),
+      checkInput(QStringLiteral("custom_gap"), QObject::tr("Own Corner Gap"), false)
+          .withTooltip(QObject::tr("Off: the gap between the walls at a corner is the sheet's thickness"))
+          .withVisible(several),
+      valueInput(QStringLiteral("corner_gap"), QObject::tr("Corner Gap"), ValueKind::Length, QStringLiteral("1 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("The gap between two walls where they meet; 0 where they only touch along a line"))
+          .withVisible(ownGap),
+      // A corner's own Miter, as Flange's (mitcad#3380).
+      cornerMitersInput(several),
+      // Without an edge: a sheet of its own (its options: mitcad#3317).
+      choiceInput(QStringLiteral("wall"), QObject::tr("Wall Location"), kContourWalls, QStringLiteral("side1"))
+          .withTooltip(
+              QObject::tr("Side 1: right of the lines as they run, seen from the sketch's front; Center: half on each side"))
+          .withVisible(alone),
+      choiceInput(QStringLiteral("direction"), QObject::tr("Direction"), kContourDirections,
+                  QStringLiteral("one_side"))
+          .withTooltip(QObject::tr("Which way the sheet runs from the sketch's plane"))
+          .withVisible(alone),
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("20 mm"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How far the sheet runs along the sketch's normal; Symmetric: its whole width"))
+          .withVisible(alone)
+          .withKeyboardFirst()
+          .withManipulator([](const CommandState& state, const CommandContext& model) {
+            return contourDistanceHandle(state, model, false);
+          }),
+      valueInput(QStringLiteral("distance2"), QObject::tr("Distance 2"), ValueKind::Length, QStringLiteral("10 mm"))
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("How far the sheet runs the other way"))
+          .withVisible([](const CommandState& s) { return contourDirectionIs(s, "two_sides"); })
+          .withManipulator([](const CommandState& state, const CommandContext& model) {
+            return contourDistanceHandle(state, model, true);
+          }),
+      flipInput(QStringLiteral("flip"), QObject::tr("Flip")).withVisible([](const CommandState& s) {
+        return !onEdge(s) && !contourDirectionIs(s, "symmetric");
+      }),
+      choiceInput(QStringLiteral("operation"), QObject::tr("Operation"), kContourOperations,
+                  QStringLiteral("new_body"))
+          .withTooltip(QObject::tr("New Component: the sheet in a new component of the active one"))
+          .withVisible(alone),
+      choiceInput(QStringLiteral("rules"), QObject::tr("Rules"), {{QStringLiteral("new"), QStringLiteral("New Rules")}},
+                  QStringLiteral("new"))
+          .withTooltip(QObject::tr("New Rules: rules of its own, made with the sheet; or rules the design has"))
+          .withChoices([&context](const CommandState& state) {
+            Choices choices = rulesFeatures(context);
+            if (!state.checked(QStringLiteral("editing"))) {
+              choices.prepend({QStringLiteral("new"), QCoreApplication::translate("Choice", "New Rules")});
+            }
+            return choices;
+          })
+          .withVisible(alone),
+      editingInput(),
+      // The type an edit loaded: an edit keeps it.
+      textInput(QStringLiteral("edited"), QString()).withVisible([](const CommandState&) { return false; }),
+  };
+  def.inputs += ruleInputs(own, false);
+  // Radius on both; the bend relief only on an edge, where the section's
+  // span may end inside it.
+  for (InputDef& input : overrideInputs(true)) {
+    if (input.id.startsWith(QStringLiteral("relief")) || input.id == QStringLiteral("custom_relief")) {
+      std::function<bool(const CommandState&)> shown = input.visible;
+      input.visible = [shown](const CommandState& s) { return onEdge(s) && (!shown || shown(s)); };
+    }
+    def.inputs << input;
+  }
+  def.enabled = [&context] { return hasSketches(context); };
+  // The newest rules when the design has some.
+  def.init = [](CommandState& state, const CommandContext& model) {
+    const Choices rules = rulesFeatures(model);
+    if (!rules.isEmpty()) {
+      state.setChoice(QStringLiteral("rules"), rules.last().first);
+    }
+  };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    QString sketch;
+    QJsonArray curves;
+    for (const SelectionItem& item : state.items(QStringLiteral("section"))) {
+      if (sketch.isEmpty()) {
+        sketch = item.owner;
+      } else if (item.owner != sketch) {
+        // Several chains of one contour flange lie in one sketch's plane
+        // (mitcad#3317).
+        return Built::failure(QObject::tr("Select lines of one sketch: all chains of a section lie in its plane."),
+                              QStringLiteral("section"));
+      }
+      curves.append(item.name);
+    }
+    const QString type = contourType(state);
+    const QString edited = state.text(QStringLiteral("edited"));
+    if (!edited.isEmpty() && edited != type) {
+      return Built::failure(edited == QStringLiteral("sheet_contour")
+                                ? QObject::tr("This contour flange is a sheet of its own; add a new one to put a "
+                                              "section on an edge.")
+                                : QObject::tr("This contour flange stays on an edge; add a new one for a sheet of "
+                                              "its own."),
+                            QStringLiteral("edge"));
+    }
+    if (type == QStringLiteral("sheet_contour")) {
+      const QString rules = state.choice(QStringLiteral("rules"));
+      QJsonObject rulesDef = rulesOf(state, false);
+      rulesDef.remove(QStringLiteral("type"));
+      result.def = {{QStringLiteral("type"), type},
+                    {QStringLiteral("rules"), rules == QStringLiteral("new") ? QJsonValue(rulesDef) : QJsonValue(rules)},
+                    {QStringLiteral("sketch"), sketch},
+                    {QStringLiteral("curves"), curves},
+                    {QStringLiteral("width"), state.expression(QStringLiteral("distance"))}};
+      const QString wall = state.choice(QStringLiteral("wall"));
+      if (wall == QStringLiteral("side2")) {
+        result.def.insert(QStringLiteral("side"), QStringLiteral("left"));
+      } else if (wall == QStringLiteral("center")) {
+        result.def.insert(QStringLiteral("side"), QStringLiteral("center"));
+      }
+      const QString direction = state.choice(QStringLiteral("direction"));
+      if (direction == QStringLiteral("symmetric")) {
+        result.def.insert(QStringLiteral("symmetric"), true);
+      } else {
+        if (state.checked(QStringLiteral("flip"))) {
+          result.def.insert(QStringLiteral("reverse"), true);
+        }
+        if (direction == QStringLiteral("two_sides")) {
+          result.def.insert(QStringLiteral("width2"), state.expression(QStringLiteral("distance2")));
+        }
+      }
+      if (state.choice(QStringLiteral("operation")) == QStringLiteral("new_component")) {
+        result.def.insert(QStringLiteral("new_component"), true);
+      }
+      if (state.checked(QStringLiteral("custom_radius"))) {
+        result.def.insert(QStringLiteral("radius"), state.expression(QStringLiteral("radius")));
+      }
+      return result;
+    }
+    // On edges of one sheet: each edge's boundary, the first the section's.
+    const Selection& edges = state.items(QStringLiteral("edge"));
+    const QString body = edges.first().owner;
+    QJsonValue boundary;
+    QJsonArray further;
+    for (qsizetype i = 0; i < edges.size(); ++i) {
+      const QJsonObject pick = sheetPick(edges.at(i), context, result, QStringLiteral("edge"),
+                                         loadedBoundary(state, QStringLiteral("edge"), edges.at(i), i));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      const QJsonValue picked = pick.value(QStringLiteral("boundary"));
+      if (!picked.isObject() || !pick.value(QStringLiteral("straight")).toBool()) {
+        return Built::failure(QObject::tr("Select a straight edge of a flat face of the sheet."), QStringLiteral("edge"));
+      }
+      if (edges.at(i).owner != body) {
+        return Built::failure(QObject::tr("Select edges of one sheet for one contour flange."), QStringLiteral("edge"));
+      }
+      if (i == 0) {
+        boundary = picked;
+      } else {
+        further.append(picked);
+      }
+    }
+    result.def = {{QStringLiteral("type"), type},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("boundary"), boundary},
+                  {QStringLiteral("sketch"), sketch},
+                  {QStringLiteral("curves"), curves}};
+    if (!further.isEmpty()) {
+      result.def.insert(QStringLiteral("boundaries"), further);
+      if (state.choice(QStringLiteral("miter")) != QStringLiteral("bisect")) {
+        result.def.insert(QStringLiteral("miter"), state.choice(QStringLiteral("miter")));
+      }
+      if (state.checked(QStringLiteral("custom_gap"))) {
+        result.def.insert(QStringLiteral("corner_gap"), state.expression(QStringLiteral("corner_gap")));
+      }
+      // The corners with their own Miter (mitcad#3380), by the edges'
+      // order: the section's edge first.
+      QJsonArray all;
+      all.append(boundary);
+      for (const QJsonValue next : further) {
+        all.append(next);
+      }
+      const QJsonArray corners = cornerMiters(state, body, all, context, result);
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+      if (!corners.isEmpty()) {
+        result.def.insert(QStringLiteral("corner_miters"), corners);
+      }
+    } else {
+      const QString widthType = state.choice(QStringLiteral("width_type"));
+      const Selection& from = state.items(QStringLiteral("from"));
+      const Selection& to = state.items(QStringLiteral("to"));
+      if (widthType == QStringLiteral("offsets")) {
+        result.def.insert(QStringLiteral("extent"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("offsets")},
+                                      {QStringLiteral("start"), state.expression(QStringLiteral("start"))},
+                                      {QStringLiteral("end"), state.expression(QStringLiteral("end"))}});
+      } else if (widthType == QStringLiteral("width")) {
+        QJsonObject extent{{QStringLiteral("type"), QStringLiteral("width")},
+                           {QStringLiteral("width"), state.expression(QStringLiteral("length"))}};
+        if (!from.isEmpty()) {
+          extent.insert(QStringLiteral("from"), from.first().reference());
+        }
+        if (state.checked(QStringLiteral("reverse"))) {
+          extent.insert(QStringLiteral("reverse"), true);
+        }
+        result.def.insert(QStringLiteral("extent"), extent);
+      } else if (widthType == QStringLiteral("between")) {
+        if (from.isEmpty() || to.isEmpty()) {
+          return Built::failure(QObject::tr("Select the two points or planes the section runs between."),
+                                from.isEmpty() ? QStringLiteral("from") : QStringLiteral("to"));
+        }
+        result.def.insert(QStringLiteral("extent"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("between")},
+                                      {QStringLiteral("from"), from.first().reference()},
+                                      {QStringLiteral("to"), to.first().reference()}});
+      }
+    }
+    addOverrides(result.def, state);
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString type = str(feature, "type");
+    state.setText(QStringLiteral("edited"), type);
+    state.setChecked(QStringLiteral("editing"), true);
+    const QString sketch = str(feature, "sketch");
+    Selection section;
+    for (const QJsonValue& curve : feature.value(QStringLiteral("curves")).toArray()) {
+      section.append(itemOf(QJsonObject{{QStringLiteral("sketch"), sketch}, {QStringLiteral("curve"), curve}}, model));
+    }
+    state.setItems(QStringLiteral("section"), section);
+    if (type == QStringLiteral("sheet_contour")) {
+      state.setItems(QStringLiteral("edge"), {});
+      state.setChoice(QStringLiteral("rules"), str(feature, "rules"));
+      loadValue(state, QStringLiteral("distance"), feature.value(QStringLiteral("width")), feature, model);
+      const QString side = str(feature, "side");
+      state.setChoice(QStringLiteral("wall"), side == QStringLiteral("left")     ? QStringLiteral("side2")
+                                              : side == QStringLiteral("center") ? QStringLiteral("center")
+                                                                                 : QStringLiteral("side1"));
+      const bool symmetric = feature.value(QStringLiteral("symmetric")).toBool();
+      const bool twoSides = feature.contains(QStringLiteral("width2"));
+      state.setChoice(QStringLiteral("direction"), symmetric  ? QStringLiteral("symmetric")
+                                                   : twoSides ? QStringLiteral("two_sides")
+                                                              : QStringLiteral("one_side"));
+      if (twoSides) {
+        loadValue(state, QStringLiteral("distance2"), feature.value(QStringLiteral("width2")), feature, model);
+      }
+      state.setChecked(QStringLiteral("flip"), feature.value(QStringLiteral("reverse")).toBool());
+      state.setChoice(QStringLiteral("operation"), feature.value(QStringLiteral("new_component")).toBool()
+                                                       ? QStringLiteral("new_component")
+                                                       : QStringLiteral("new_body"));
+      loadOverrides(feature, state, model);
+      return;
+    }
+    const QString body = str(feature, "body");
+    Selection edges{wallFace(body, feature.value(QStringLiteral("boundary")).toObject())};
+    for (const QJsonValue further : feature.value(QStringLiteral("boundaries")).toArray()) {
+      edges.append(wallFace(body, further.toObject()));
+    }
+    state.setItems(QStringLiteral("edge"), edges);
+    keepLoadedBoundaries(state, QStringLiteral("edge"), featureBoundaries(feature));
+    state.setChoice(QStringLiteral("miter"), feature.value(QStringLiteral("miter")).toString(QStringLiteral("bisect")));
+    // The corners with their own Miter (mitcad#3380).
+    loadCornerMiters(feature, state);
+    if (feature.contains(QStringLiteral("corner_gap"))) {
+      state.setChecked(QStringLiteral("custom_gap"), true);
+      loadValue(state, QStringLiteral("corner_gap"), feature.value(QStringLiteral("corner_gap")), feature, model);
+    }
+    const QJsonObject extent = feature.value(QStringLiteral("extent")).toObject();
+    const QString kind = str(extent, "type");
+    state.setChoice(QStringLiteral("width_type"), kind.isEmpty() ? QStringLiteral("edge") : kind);
+    if (kind == QStringLiteral("offsets")) {
+      loadValue(state, QStringLiteral("start"), extent.value(QStringLiteral("start")), feature, model);
+      loadValue(state, QStringLiteral("end"), extent.value(QStringLiteral("end")), feature, model);
+    } else if (kind == QStringLiteral("width")) {
+      loadValue(state, QStringLiteral("length"), extent.value(QStringLiteral("width")), feature, model);
+      state.setChecked(QStringLiteral("reverse"), extent.value(QStringLiteral("reverse")).toBool());
+    }
+    for (const char* limit : {"from", "to"}) {
+      const QJsonValue ref = extent.value(key(limit));
+      if (ref.isUndefined() || ref.isNull()) {
+        continue;
+      }
+      const SelectionItem item = itemOf(ref, model);
+      if (!item.owner.isEmpty() || !item.name.isEmpty()) {
+        state.setItems(key(limit), {item});
+      }
+    }
+    loadOverrides(feature, state, model);
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    const qsizetype lines = state.items(QStringLiteral("section")).size();
+    if (!onEdge(state)) {
+      // The wall, the direction and the operation (mitcad#3317).
+      QString options = QStringLiteral(", wall %1, %2").arg(state.choice(QStringLiteral("wall")),
+                                                              state.choice(QStringLiteral("direction")));
+      if (contourDirectionIs(state, "two_sides")) {
+        options += QStringLiteral(" %1").arg(text(state, "distance2"));
+      }
+      if (state.choice(QStringLiteral("operation")) == QStringLiteral("new_component")) {
+        options += QStringLiteral(", new component");
+      }
+      return QStringLiteral("Added contour flange of %1 line(s) as a new sheet, distance %2%3")
+          .arg(lines)
+          .arg(text(state, "distance"), options);
+    }
+    const qsizetype edges = state.items(QStringLiteral("edge")).size();
+    const QString width = edges > 1 ? QStringLiteral("edge") : state.choice(QStringLiteral("width_type"));
+    // The corners with their own Miter (mitcad#3380).
+    const int own = edges > 1 ? state.rows(kCornerMiters) : 0;
+    const QString corners = own > 0 ? QStringLiteral(", %1 corner miters").arg(own) : QString();
+    return QStringLiteral("Added contour flange of %1 line(s) on %2 edge(s), width %3%4")
+        .arg(lines)
+        .arg(edges)
+        .arg(width, corners);
+  };
+  return def;
+}
+
+// ---------------------------------------------------------------------------
+// Corner Seam and Rip (mitcad#3123; the model's `sheet_corner_seam` and
+// `sheet_rip`): the seam between two walls of an existing sheet that meet at
+// a corner, and a rip through a flat face of an existing sheet.
+
+namespace {
+
+// How the two walls of a corner seam meet (the model's `seam`).
+const Choices kSeamTypes = {{QStringLiteral("symmetric"), QStringLiteral("Symmetric Gap")},
+                            {QStringLiteral("overlap"), QStringLiteral("Overlap")},
+                            {QStringLiteral("reverse_overlap"), QStringLiteral("Reverse Overlap")},
+                            {QStringLiteral("miter"), QStringLiteral("45° Miter")}};
+// Where a rip runs through its face (the model's `mode`).
+const Choices kRipModes = {{QStringLiteral("face_extents"), QStringLiteral("Face Extents")},
+                           {QStringLiteral("point_to_point"), QStringLiteral("Point to Point")},
+                           {QStringLiteral("single_point"), QStringLiteral("Single Point")}};
+[[maybe_unused]] constexpr const char* kSeamLabels[] = {
+    QT_TRANSLATE_NOOP("Choice", "Symmetric Gap"),  QT_TRANSLATE_NOOP("Choice", "Overlap"),
+    QT_TRANSLATE_NOOP("Choice", "Reverse Overlap"), QT_TRANSLATE_NOOP("Choice", "45° Miter"),
+    QT_TRANSLATE_NOOP("Choice", "Face Extents"),   QT_TRANSLATE_NOOP("Choice", "Point to Point"),
+    QT_TRANSLATE_NOOP("Choice", "Single Point")};
+
+// The boundary of a picked wall, or an error in `built` (a wall that is
+// not straight included). `stored`: as for sheetPick.
+QJsonValue straightBoundary(const SelectionItem& item, const CommandContext& context, Built& built,
+                            const QString& input, const QString& notStraight,
+                            const QJsonObject& stored = QJsonObject()) {
+  const QJsonObject pick = sheetPick(item, context, built, input, stored);
+  if (!built.error.isEmpty()) {
+    return {};
+  }
+  const QJsonValue boundary = pick.value(QStringLiteral("boundary"));
+  if (!boundary.isObject() || !pick.value(QStringLiteral("straight")).toBool()) {
+    built = Built::failure(notStraight, input);
+    return {};
+  }
+  return boundary;
+}
+
+// An optional length typed in the panel goes into the definition; an empty
+// one leaves the model's default.
+void insertOptional(QJsonObject& def, const CommandState& state, const char* id) {
+  if (!state.text(key(id)).trimmed().isEmpty()) {
+    def.insert(key(id), state.expression(key(id)));
+  }
+}
+
+} // namespace
+
+CommandDef sheetCornerSeamCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.corner_seam");
+  def.name = QObject::tr("Corner Seam");
+  def.icon = QStringLiteral("sheet-corner-seam");
+  def.tooltip = QObject::tr("Joins two walls of a sheet at a corner with a gap, an overlap or a miter");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("corner"), QStringLiteral("seam"),
+                  QStringLiteral("miter"), QStringLiteral("overlap"), QStringLiteral("extend")};
+  def.featureType = QStringLiteral("sheet_corner_seam");
+  def.inputs = {
+      selectionInput(QStringLiteral("edges"), QObject::tr("Wall Ends"), SelectKind::Face | SelectKind::Edge, 2, 2)
+          .withTooltip(QObject::tr("The ends of the two walls that meet at the corner, the first wall first"))
+          .withAccepts(isWall),
+      choiceInput(QStringLiteral("seam"), QObject::tr("Seam"), kSeamTypes, QStringLiteral("symmetric"))
+          .withTooltip(QObject::tr("How the walls meet: neither over the other, one over the other, or mitered")),
+      valueInput(QStringLiteral("gap"), QObject::tr("Gap"), ValueKind::Length, QString())
+          .withStepMinimum(0.0)
+          .withTooltip(QObject::tr("Between the two walls"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("The thickness"); }),
+      checkInput(QStringLiteral("extend"), QObject::tr("Extend Corner"), true)
+          .withTooltip(QObject::tr("Runs walls that end short of the corner on to the seam")),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const Selection& picks = state.items(QStringLiteral("edges"));
+    const QString body = oneBody(picks, result, QStringLiteral("edges"));
+    if (body.isEmpty()) {
+      return result;
+    }
+    QJsonArray edges;
+    for (qsizetype i = 0; i < picks.size(); ++i) {
+      edges.append(straightBoundary(picks.at(i), context, result, QStringLiteral("edges"),
+                                    QObject::tr("Select the straight ends of two walls."),
+                                    loadedBoundary(state, QStringLiteral("edges"), picks.at(i), i)));
+      if (!result.error.isEmpty()) {
+        return result;
+      }
+    }
+    if (edges[0].toObject().value(QStringLiteral("panel")) == edges[1].toObject().value(QStringLiteral("panel"))) {
+      return Built::failure(QObject::tr("Select the ends of two different walls."), QStringLiteral("edges"));
+    }
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_corner_seam")},
+                  {QStringLiteral("body"), body},
+                  {QStringLiteral("edges"), edges},
+                  {QStringLiteral("seam"), state.choice(QStringLiteral("seam"))},
+                  {QStringLiteral("extend"), state.checked(QStringLiteral("extend"))}};
+    insertOptional(result.def, state, "gap");
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    Selection edges;
+    for (const QJsonValue& edge : feature.value(QStringLiteral("edges")).toArray()) {
+      edges.append(wallFace(body, edge.toObject()));
+    }
+    state.setItems(QStringLiteral("edges"), edges);
+    keepLoadedBoundaries(state, QStringLiteral("edges"), feature.value(QStringLiteral("edges")).toArray());
+    state.setChoice(QStringLiteral("seam"), feature.value(QStringLiteral("seam")).toString(QStringLiteral("symmetric")));
+    state.setChecked(QStringLiteral("extend"), feature.value(QStringLiteral("extend")).toBool(false));
+    if (feature.contains(QStringLiteral("gap"))) {
+      loadValue(state, QStringLiteral("gap"), feature.value(QStringLiteral("gap")), feature, model);
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added corner seam, %1, gap %2%3")
+        .arg(state.choice(QStringLiteral("seam")), text(state, "gap"),
+             state.checked(QStringLiteral("extend")) ? QStringLiteral(", extended") : QString());
+  };
+  return def;
+}
+
+CommandDef sheetRipCommand(const CommandContext& context) {
+  CommandDef def;
+  def.id = QStringLiteral("sheet.rip");
+  def.name = QObject::tr("Rip");
+  def.icon = QStringLiteral("sheet-rip");
+  def.tooltip = QObject::tr("Rips a flat face of a sheet open along a line, so that it unfolds there");
+  def.keywords = {QStringLiteral("sheet metal"), QStringLiteral("slit"), QStringLiteral("split"),
+                  QStringLiteral("open"), QStringLiteral("seam")};
+  def.featureType = QStringLiteral("sheet_rip");
+  const auto byLine = [](const CommandState& s) {
+    return s.choice(QStringLiteral("mode")) != QStringLiteral("single_point");
+  };
+  const auto atPoint = [](const CommandState& s) {
+    return s.choice(QStringLiteral("mode")) == QStringLiteral("single_point");
+  };
+  def.inputs = {
+      selectionInput(QStringLiteral("face"), QObject::tr("Face"), SelectKind::Face, 1, 1)
+          .withTooltip(QObject::tr("The flat face of the sheet to rip"))
+          .withAccepts(isPanelFace),
+      choiceInput(QStringLiteral("mode"), QObject::tr("Type"), kRipModes, QStringLiteral("face_extents"))
+          .withTooltip(QObject::tr("Across the whole face, between two points, or from a point on an edge")),
+      selectionInput(QStringLiteral("line"), QObject::tr("Rip Line"), SelectKind::SketchCurve, 0, 1)
+          .withTooltip(QObject::tr("A sketch line on the face"))
+          .withAccepts(isLine)
+          .withVisible(byLine),
+      selectionInput(QStringLiteral("edge"), QObject::tr("Edge"), SelectKind::Face | SelectKind::Edge, 0, 1)
+          .withTooltip(QObject::tr("A straight edge of the face the rip starts from, square to it"))
+          .withAccepts(isWall)
+          .withVisible(atPoint),
+      // mitcad#3378: where on the edge the rip starts.
+      selectionInput(QStringLiteral("point"), QObject::tr("Point"),
+                     kPointKinds | SelectKind::Face | SelectKind::Edge, 0, 1)
+          .withTooltip(QObject::tr("Where on the edge the rip starts: a vertex, a sketch point or a point on the edge"))
+          .withAccepts([](const SelectionItem& item) { return isPointLike(item) || isWall(item); })
+          .withVisible(atPoint),
+      valueInput(QStringLiteral("offset"), QObject::tr("Offset"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("Along the edge from the point, or from the edge's middle"))
+          .withVisible(atPoint),
+      valueInput(QStringLiteral("gap"), QObject::tr("Gap"), ValueKind::Length, QString())
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The width of the rip"))
+          .withAuto([](const CommandState&, const CommandContext&) { return QObject::tr("The thickness"); }),
+  };
+  def.enabled = [&context] { return hasSheets(context); };
+  def.build = [&context](const CommandState& state, const CommandContext&) {
+    Built result;
+    const SelectionItem face = state.items(QStringLiteral("face")).first();
+    const QJsonObject panel = pickedPanel(face, context, result, QStringLiteral("face"));
+    if (!result.error.isEmpty()) {
+      return result;
+    }
+    const QString mode = state.choice(QStringLiteral("mode"));
+    result.def = {{QStringLiteral("type"), QStringLiteral("sheet_rip")},
+                  {QStringLiteral("body"), face.owner},
+                  {QStringLiteral("panel"), panel},
+                  {QStringLiteral("mode"), mode}};
+    if (mode == QStringLiteral("single_point")) {
+      const Selection& edge = state.items(QStringLiteral("edge"));
+      const Selection& point = state.items(QStringLiteral("point"));
+      // A point clicked on a wall of the face (mitcad#3378): the model's
+      // answer gives its boundary and how far along it the point lies.
+      const bool onWall = !point.isEmpty() && isWall(point.first());
+      QJsonObject picked;
+      if (onWall) {
+        if (!point.first().at) {
+          return Built::failure(QObject::tr("Select a point on the edge the rip starts from."),
+                                QStringLiteral("point"));
+        }
+        picked = sheetPick(point.first(), context, result, QStringLiteral("point"));
+        if (!result.error.isEmpty()) {
+          return result;
+        }
+        if (!picked.value(QStringLiteral("along")).isDouble()) {
+          return Built::failure(QObject::tr("Select a point on a straight edge of the face."),
+                                QStringLiteral("point"));
+        }
+      }
+      QJsonValue boundary;
+      if (!edge.isEmpty()) {
+        boundary = straightBoundary(edge.first(), context, result, QStringLiteral("edge"),
+                                    QObject::tr("Select a straight edge of the face."),
+                                    loadedBoundary(state, QStringLiteral("edge"), edge.first(), 0));
+        if (!result.error.isEmpty()) {
+          return result;
+        }
+      } else if (onWall) {
+        // The edge the point was clicked on.
+        boundary = picked.value(QStringLiteral("boundary"));
+      } else {
+        return Built::failure(QObject::tr("Select a straight edge of the face."), QStringLiteral("edge"));
+      }
+      if (boundary.toObject().value(QStringLiteral("panel")).toObject() != panel) {
+        return Built::failure(QObject::tr("Select an edge of the face being ripped."), QStringLiteral("edge"));
+      }
+      if (onWall && picked.value(QStringLiteral("boundary")) != boundary) {
+        return Built::failure(QObject::tr("Select a point on the edge the rip starts from."),
+                              QStringLiteral("point"));
+      }
+      result.def.insert(QStringLiteral("edge"), boundary);
+      if (onWall) {
+        result.def.insert(QStringLiteral("at"), picked.value(QStringLiteral("along")));
+      } else if (!point.isEmpty()) {
+        result.def.insert(QStringLiteral("point"), point.first().reference());
+      }
+      result.def.insert(QStringLiteral("offset"), state.expression(QStringLiteral("offset")));
+    } else {
+      const Selection& line = state.items(QStringLiteral("line"));
+      if (line.isEmpty()) {
+        return Built::failure(QObject::tr("Select a sketch line on the face."), QStringLiteral("line"));
+      }
+      result.def.insert(QStringLiteral("line"), QJsonObject{{QStringLiteral("sketch"), line.first().owner},
+                                                            {QStringLiteral("curve"), line.first().name}});
+    }
+    insertOptional(result.def, state, "gap");
+    return result;
+  };
+  def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
+    const QString body = str(feature, "body");
+    state.setItems(QStringLiteral("face"), {panelFace(body, feature.value(QStringLiteral("panel")).toObject())});
+    state.setChoice(QStringLiteral("mode"), str(feature, "mode"));
+    if (feature.value(QStringLiteral("line")).isObject()) {
+      const QJsonObject line = feature.value(QStringLiteral("line")).toObject();
+      state.setItems(QStringLiteral("line"), {SelectionItem{SelectKind::SketchCurve, str(line, "sketch"),
+                                                            str(line, "curve"), QStringLiteral("line")}});
+    }
+    if (feature.value(QStringLiteral("edge")).isObject()) {
+      const SelectionItem wall = wallFace(body, feature.value(QStringLiteral("edge")).toObject());
+      state.setItems(QStringLiteral("edge"), {wall});
+      keepLoadedBoundaries(state, QStringLiteral("edge"), QJsonArray{feature.value(QStringLiteral("edge"))});
+      // The rip's point (mitcad#3378): a point reference as it is, a place
+      // on the edge as the wall clicked there (the model's `line` of the
+      // edge, from its start to its end).
+      if (feature.contains(QStringLiteral("point"))) {
+        const SelectionItem item = itemOf(feature.value(QStringLiteral("point")), model);
+        if (item.isValid()) {
+          state.setItems(QStringLiteral("point"), {item});
+        }
+      } else if (feature.value(QStringLiteral("at")).isDouble()) {
+        try {
+          const QJsonObject line = model
+                                       .queryObject({{QStringLiteral("query"), QStringLiteral("sheet_reference")},
+                                                     {QStringLiteral("body"), body},
+                                                     {QStringLiteral("face"), wall.name}})
+                                       .value(QStringLiteral("line"))
+                                       .toObject();
+          const QJsonArray start = line.value(QStringLiteral("start")).toArray();
+          const QJsonArray end = line.value(QStringLiteral("end")).toArray();
+          if (start.size() == 3 && end.size() == 3) {
+            const double along = feature.value(QStringLiteral("at")).toDouble();
+            SelectionItem clicked = wall;
+            std::array<double, 3> at{};
+            for (int i = 0; i < 3; ++i) {
+              at[static_cast<std::size_t>(i)] =
+                  start[i].toDouble() + along * (end[i].toDouble() - start[i].toDouble());
+            }
+            clicked.at = at;
+            state.setItems(QStringLiteral("point"), {clicked});
+          }
+        } catch (const std::exception&) {
+          // The edge is gone where the model is now: no point to show.
+        }
+      }
+    }
+    for (const char* field : {"offset", "gap"}) {
+      const QString id = key(field);
+      if (feature.contains(id)) {
+        loadValue(state, id, feature.value(id), feature, model);
+      }
+    }
+  };
+  def.describe = [](const CommandState& state, const CommandContext&) {
+    return QStringLiteral("Added rip, %1, gap %2").arg(state.choice(QStringLiteral("mode")), text(state, "gap"));
+  };
+  return def;
+}
+
+} // namespace mitcad::cmd
+
+namespace mitcad {
+
+void registerSheetMetalCommands(CommandRegistry& registry, const CommandContext& context,
+                                const CommandDef& editRules, const CommandDef& showFlat) {
+  using namespace cmd;
+  // Their places on the toolbar are the layout's (mitcad#1951).
+  registry.add(sheetRulesCommand(context));
+  registry.add(editRules);
+  registry.add(sheetFaceCommand(context));
+  // Hem before Flange: a flange with a hem opens in Hem (mitcad#2112), the
+  // first command whose canEdit takes it.
+  registry.add(sheetHemCommand(context));
+  registry.add(sheetFlangeCommand(context));
+  registry.add(sheetConvertCommand(context));
+  registry.add(sheetBendCommand(context));
+  registry.add(sheetFoldCommand(context));
+  registry.add(sheetCornerReliefCommand(context));
+  registry.add(sheetCornerRoundCommand(context));
+  registry.add(sheetCornerChamferCommand(context));
+  registry.add(sheetCutCommand(context));
+  registry.add(sheetPerforateCommand(context));
+  registry.add(sheetUnfoldCommand(context));
+  registry.add(sheetRefoldCommand(context));
+  registry.add(sheetFlatPatternCommand(context));
+  registry.add(showFlat);
+  // Bend Order (mitcad#3124).
+  registry.add(sheetBendOrderCommand(context));
+  // Sheet parts by material and process (mitcad#1939).
+  registerSheetProcessCommands(registry, context);
+  // Lofted Flange (mitcad#2512).
+  registry.add(sheetLoftedFlangeCommand(context));
+  // Bead (mitcad#2645).
+  registry.add(sheetBeadCommand(context));
+  // Contour Roll (mitcad#3126).
+  registry.add(sheetContourRollCommand(context));
+  // Extend (mitcad#3117).
+  registry.add(sheetExtendCommand(context));
+  // Punch (mitcad#3121).
+  registry.add(sheetPunchCommand(context));
+  // Contour Flange (mitcad#3127).
+  registry.add(sheetContourFlangeCommand(context));
+  // Corner Seam and Rip (mitcad#3123).
+  registry.add(sheetCornerSeamCommand(context));
+  registry.add(sheetRipCommand(context));
+}
+
+} // namespace mitcad

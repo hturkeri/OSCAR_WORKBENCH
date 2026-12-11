@@ -1,0 +1,1128 @@
+// SPDX-License-Identifier: MIT
+// The Make tab (mitcad#1049, app/COMMANDS.md "The Make tabs"): what making a
+// design needs, by manufacturing method. Its groups are Materials,
+// Annotate, 3D Print, CNC, Laser and Inspect (app/resources/layout/
+// default.json); the commands shown there (the Material tool, Printers…
+// and Processes…, Print Analysis, Send to Slicer, Export Flat Pattern…,
+// the Inspect group's) keep their ids and are registered where they were.
+// `make.assign_material`, the Material tool's own entry here before
+// mitcad#1975, is an alias of solid.material, shown in the Materials group
+// as a second place. Here:
+//
+//   - the Annotate group's panels, which pick and add an annotation (one
+//     undo step outside the panel's range, as Measure's Keep did before
+//     its buttons moved here): Dimension, Note, Datum Label, Feature
+//     Control Frame, Hole Callout, and the notes written from the body,
+//     Material and Process Note; each previews, dimmed, the annotation its
+//     Add makes (mitcad#1097);
+//   - Export Face as DXF… (Laser): a body's outline seen along a planar
+//     face (export_face_dxf), also in the face's context menu;
+//   - the selected body's card on the Make tab (print/MakeBodyCard.hpp):
+//     its material (Send to Slicer's Material Picker, mitcad#1411) and
+//     print settings, edited there;
+//   - the Browser's markers on the Make tab: the bodies whose material or
+//     print settings differ from their component's (make_differences).
+#include "MainWindow.hpp"
+#include "framework/ModelMessages.hpp"
+
+#include <algorithm>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <utility>
+
+#include <QAction>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QDir>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QStringList>
+#include <QTimer>
+#include <QVector>
+#include <QtLogging>
+
+#include "browser/BrowserController.hpp"
+#include "browser/BrowserPanel.hpp"
+#include "drawings/NestFlatPatternsDialog.hpp"
+#include "framework/Command.hpp"
+#include "framework/CommandRegistry.hpp"
+#include "framework/DialogFolders.hpp"
+#include "framework/Dialogs.hpp"
+#include "framework/Ribbon.hpp"
+#include "framework/TestSync.hpp"
+#include "print/MakeBodyCard.hpp"
+#include "print/MaterialMenuChoices.hpp"
+#include "print/MaterialsDialog.hpp"
+#include "print/PrintKeys.hpp"
+#include "print/PrintLibrary.hpp"
+#include "print/PrintValueChoices.hpp"
+#include "print/PrintValuePicker.hpp"
+#include "print/ProfilePickerRows.hpp"
+#include "print/SlicerMaterialRows.hpp"
+#include "view/AnnotationDialogs.hpp"
+#include "view/HitPoints.hpp"
+
+namespace mitcad {
+namespace {
+
+// The Make workspace (Ribbon::workspaceOfTab): its tabs, one per
+// manufacturing method (3D Print, Laser, CNC; the owner, 18.11.2026).
+const QString kMake = QStringLiteral("MAKE");
+bool makeTabShown(const Ribbon* ribbon) { return Ribbon::workspaceOfTab(ribbon->currentTab()) == kMake; }
+
+QString text(const QJsonObject& object, const char* key) { return object.value(QLatin1String(key)).toString(); }
+
+// The Make card's places, logged once its rows are laid out (UI tests),
+// then `then`. Rows made again are shown by a call Qt queues and laid out
+// by an event after it; under a full check's load the timer came first,
+// every row was logged at the card's corner, and a test clicked there
+// (mitcad#2189). Looked at again every 50 ms (up to 2 s more) until the
+// rows are shown; the layouts waiting are applied before the places are
+// read.
+void logMakeCardPlaces(MakeBodyCard* card, int delay, const std::function<void()>& then, int tries = 40) {
+  TestSync::singleShot(delay, card, [card, then, tries] {
+    if (!card->rowsShown() && tries > 0) {
+      logMakeCardPlaces(card, 50, then, tries - 1);
+      return;
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    for (const QString& line : card->places()) {
+      qDebug().noquote() << line;
+    }
+    then();
+  });
+}
+
+// The body a selection stands for on the Make tab: one body, or one face,
+// edge or vertex of it; its occurrence path with it.
+bool selectedBody(const Selection& selection, QString* body, QString* occurrence) {
+  if (selection.size() != 1) {
+    return false;
+  }
+  const SelectionItem& item = selection.first();
+  if (item.kind != SelectKind::Body && item.kind != SelectKind::Face && item.kind != SelectKind::Edge &&
+      item.kind != SelectKind::Vertex) {
+    return false;
+  }
+  *body = item.owner;
+  *occurrence = item.occurrence;
+  return true;
+}
+
+} // namespace
+
+void MainWindow::registerAnnotateCommands() {
+  // What the panels pick, as Measure does: a face, edge or vertex of a
+  // body, or a datum plane, axis or point; a leader on a body clicked where
+  // it points.
+  const SelectFilter picks = SelectKind::Face | SelectKind::Edge | SelectKind::Vertex | SelectKind::Plane |
+                             SelectKind::Axis | SelectKind::Point;
+  const SelectFilter features = SelectKind::Face | SelectKind::Edge | SelectKind::Plane | SelectKind::Axis;
+  const SelectFilter onBodies = SelectKind::Face | SelectKind::Edge | SelectKind::Vertex | SelectKind::Body;
+  // Each panel previews the annotation its Add makes (mitcad#1097): its
+  // `build` gives the add_annotation command (annotationCommand), which
+  // the model places in the view's direction without storing it
+  // (previewAnnotation); Add runs the same command.
+  const auto annotate = [this](const char* id, const QString& name, const char* icon, const QString& tooltip,
+                               const QStringList& keywords) {
+    CommandDef def;
+    def.id = QString::fromLatin1(id);
+    def.name = name;
+    def.icon = QString::fromLatin1(icon);
+    def.tooltip = tooltip;
+    def.keywords = keywords;
+    def.keywords << QStringLiteral("annotation") << QStringLiteral("annotate");
+    def.okLabel = tr("Add");
+    def.acceptPreview = [this](const QJsonObject& asked) { return previewAnnotation(asked); };
+    return def;
+  };
+  // A leader's pick (mitcad#3410): clicked again, the same face, edge,
+  // vertex or body keeps its place in the input and takes the new click's
+  // point (moveHitPoint), so that the arrow moves there, or gets the point
+  // a pick made without one lacked, with the text typed kept; ✕ clears
+  // the input.
+  const auto leaderInput = [](InputDef input) {
+    input.withOnPick([](const SelectionItem& picked, CommandState& state, const CommandContext&) {
+      if (moveHitPoint(state.items(QStringLiteral("a")), picked)) {
+        qDebug().noquote() << QStringLiteral("Leader pick %1: its point taken from the click")
+                                  .arg(picked.logDescription());
+      }
+    });
+    return input;
+  };
+  // The panel's picks complete: the annotation of `kind` with the
+  // command's own fields `extra`; else why not (the panel's message).
+  const auto leaderPick = [](const CommandState& state, bool feature, const QString& why, const QString& kind,
+                             const QJsonObject& extra) {
+    QHash<QString, Selection> inputs;
+    inputs.insert(QStringLiteral("a"), state.items(QStringLiteral("a")));
+    QJsonObject pick;
+    QJsonValue at;
+    if (!notePick(inputs, pick, at) || (feature && !markablePick(inputs))) {
+      return Built::failure(why, QStringLiteral("a"));
+    }
+    return Built::of(annotationCommand(state, kind, extra));
+  };
+
+  // Dimension: one or two picks kept as the dimension their kind gives (a
+  // distance, an angle, an offset, a radius or a diameter), as Keep as
+  // Dimension in the Measure panel did.
+  CommandDef dimension =
+      annotate("make.dimension", tr("Dimension"), "dimension",
+               tr("Keeps the distance, angle, radius or diameter of one or two picks as a dimension"),
+               {QStringLiteral("dimension"), QStringLiteral("distance"), QStringLiteral("measure"),
+                QStringLiteral("keep"), QStringLiteral("diameter"), QStringLiteral("radius")});
+  dimension.inputs = {selectionInput(QStringLiteral("a"), tr("Selection 1"), picks, 1, 1),
+                      selectionInput(QStringLiteral("b"), tr("Selection 2"), picks, 0, 1)};
+  dimension.build = [](const CommandState& state, const CommandContext&) {
+    QString why;
+    const QJsonObject command = annotationCommand(state, QStringLiteral("dimension"), QJsonObject(), &why);
+    if (command.isEmpty()) {
+      return Built::failure(why, QStringLiteral("a"));
+    }
+    return Built::of(command);
+  };
+  dimension.accept = [this](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("dimension"), QJsonObject());
+  };
+  m_registry->add(dimension);
+
+  // Note: a text on a leader to the pick.
+  const auto noteText = [](const CommandState& state) {
+    return QJsonObject{{QStringLiteral("text"), state.text(QStringLiteral("text")).trimmed()}};
+  };
+  CommandDef note = annotate("make.note", tr("Note"), "drawing-note",
+                             tr("Adds a note with an arrow to the face, edge or vertex picked"),
+                             {QStringLiteral("note"), QStringLiteral("leader"), QStringLiteral("text")});
+  note.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), picks | SelectKind::Body, 1, 1)),
+                 textInput(QStringLiteral("text"), tr("Text"))};
+  // A blank or whitespace-only Text is input still to come, not a failure
+  // (mitcad#2796): the panel asks for it as a hint, previews nothing and
+  // keeps Add off; the pick stays. A pick that cannot carry a leader is
+  // said first.
+  note.build = [leaderPick, noteText](const CommandState& state, const CommandContext&) {
+    Built built = leaderPick(state, false,
+                             tr("Pick where the note points: a face, edge or vertex, or a body where clicked."),
+                             QStringLiteral("note"), noteText(state));
+    if (built.error.isEmpty() && state.text(QStringLiteral("text")).trimmed().isEmpty()) {
+      return Built::asking(tr("Type the note's text."), QStringLiteral("text"));
+    }
+    return built;
+  };
+  note.accept = [this, noteText](const CommandState& state, const CommandContext&) {
+    // Never a note without text, whatever asked for Add.
+    if (state.text(QStringLiteral("text")).trimmed().isEmpty()) {
+      showHint(tr("Type the note's text."));
+      return false;
+    }
+    return addAnnotationFrom(state, QStringLiteral("note"), noteText(state));
+  };
+  m_registry->add(note);
+
+  // Datum Label: the next free letter unless one is typed.
+  const auto datumLetter = [](const CommandState& state) {
+    QJsonObject extra;
+    const QString letter = state.text(QStringLiteral("letter")).trimmed().toUpper();
+    if (!letter.isEmpty()) {
+      extra.insert(QStringLiteral("letter"), letter);
+    }
+    return extra;
+  };
+  CommandDef datum = annotate("make.datum_label", tr("Datum Label"), "drawing-datum",
+                              tr("Adds a datum label on the face, edge, axis or plane picked"),
+                              {QStringLiteral("datum"), QStringLiteral("gd&t"), QStringLiteral("letter")});
+  datum.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)),
+                  textInput(QStringLiteral("letter"), tr("Letter"))
+                      .withTooltip(tr("Empty: the next free letter"))};
+  datum.build = [leaderPick, datumLetter](const CommandState& state, const CommandContext&) {
+    return leaderPick(state, true, tr("Pick the face, edge, axis or plane the datum label marks."),
+                      QStringLiteral("datum"), datumLetter(state));
+  };
+  datum.accept = [this, datumLetter](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("datum"), datumLetter(state));
+  };
+  m_registry->add(datum);
+
+  // Feature Control Frame: its tolerance from the frame's dialog
+  // (Tolerance…), kept while the panel is open.
+  const auto frameChosen = std::make_shared<QJsonObject>();
+  CommandDef frame = annotate("make.frame", tr("Feature Control Frame"), "drawing-frame",
+                              tr("Adds a geometric tolerance with an arrow to the face or edge picked"),
+                              {QStringLiteral("frame"), QStringLiteral("gd&t"), QStringLiteral("tolerance"),
+                               QStringLiteral("flatness"), QStringLiteral("position")});
+  frame.inputs = {
+      leaderInput(selectionInput(QStringLiteral("a"), tr("Pick"), features, 1, 1)),
+      noteInput(
+          QStringLiteral("tolerance"),
+          [frameChosen](const CommandState&) {
+            const QString chosen = frameChosen->isEmpty()
+                                       ? tr("No tolerance chosen")
+                                       : tr("%1 %2").arg(frameChosen->value(QStringLiteral("characteristic")).toString())
+                                             .arg(frameChosen->value(QStringLiteral("value")).toDouble());
+            return InputNote{chosen, {tr("Tolerance…")}, {}};
+          },
+          [this, frameChosen](int, const CommandState& state, const CommandContext&) {
+            const Selection& picked = state.items(QStringLiteral("a"));
+            // In words (mitcad#1741): the dialog's On row shows it.
+            const QString what = picked.isEmpty() ? QString() : pickListText(picked.first(), m_snapshot);
+            const std::optional<QJsonObject> chosen =
+                askFeatureControlFrame(this, geometricCharacteristics(), *frameChosen, datumLetters(), what);
+            if (chosen) {
+              *frameChosen = *chosen;
+              qDebug().noquote() << QStringLiteral("Feature Control Frame tolerance chosen: %1")
+                                        .arg(frameChosen->value(QStringLiteral("characteristic")).toString());
+              // Its preview with the tolerance chosen (mitcad#1097).
+              if (m_session) {
+                m_session->previewAgain();
+              }
+            }
+          },
+          tr("Tolerance"))};
+  frame.build = [leaderPick, frameChosen](const CommandState& state, const CommandContext&) {
+    if (frameChosen->isEmpty()) {
+      return Built::failure(tr("Choose the tolerance: Tolerance…"), QStringLiteral("tolerance"));
+    }
+    return leaderPick(state, true, tr("Pick the face or edge the frame's arrow points at."), QStringLiteral("frame"),
+                      {{QStringLiteral("frame"), *frameChosen}});
+  };
+  frame.accept = [this, frameChosen](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("frame"), {{QStringLiteral("frame"), *frameChosen}});
+  };
+  frame.ended = [frameChosen](bool) { *frameChosen = QJsonObject(); };
+  m_registry->add(frame);
+
+  // Hole Callout: written from the hole's feature.
+  CommandDef callout = annotate("make.hole_callout", tr("Hole Callout"), "hole",
+                                tr("Adds a hole callout on the hole picked, written from the hole"),
+                                {QStringLiteral("hole"), QStringLiteral("callout"), QStringLiteral("thread"),
+                                 QStringLiteral("counterbore")});
+  callout.inputs = {
+      leaderInput(selectionInput(QStringLiteral("a"), tr("Hole"), SelectKind::Face | SelectKind::Edge, 1, 1))};
+  callout.build = [leaderPick](const CommandState& state, const CommandContext&) {
+    return leaderPick(state, true, tr("Pick the hole: its round face or edge."), QStringLiteral("hole_callout"),
+                      QJsonObject());
+  };
+  callout.accept = [this](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("hole_callout"), QJsonObject());
+  };
+  m_registry->add(callout);
+
+  // Material and Process Note (mitcad#1049): notes written from the body,
+  // which follow its material and its print settings.
+  CommandDef material = annotate("make.material_note", tr("Material Note"), "material",
+                                 tr("Adds a note of the body's material, which follows it"),
+                                 {QStringLiteral("material"), QStringLiteral("note"), QStringLiteral("material note")});
+  material.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1))};
+  material.build = [leaderPick](const CommandState& state, const CommandContext&) {
+    return leaderPick(state, false, tr("Pick the body: a face, edge or vertex of it, or the body where clicked."),
+                      QStringLiteral("material"), QJsonObject());
+  };
+  material.accept = [this](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("material"), QJsonObject());
+  };
+  m_registry->add(material);
+
+  CommandDef process = annotate("make.process_note", tr("Process Note"), "print-process",
+                                tr("Adds a note of the body's printer, process and own print settings"),
+                                {QStringLiteral("process"), QStringLiteral("print settings"), QStringLiteral("printer"),
+                                 QStringLiteral("note"), QStringLiteral("3d print")});
+  process.inputs = {leaderInput(selectionInput(QStringLiteral("a"), tr("Body"), onBodies, 1, 1))};
+  process.build = [leaderPick](const CommandState& state, const CommandContext&) {
+    return leaderPick(state, false, tr("Pick the body: a face, edge or vertex of it, or the body where clicked."),
+                      QStringLiteral("process_note"), QJsonObject());
+  };
+  process.accept = [this](const CommandState& state, const CommandContext&) {
+    return addAnnotationFrom(state, QStringLiteral("process_note"), QJsonObject());
+  };
+  m_registry->add(process);
+
+  // A panel's preview follows the view's direction, which places it
+  // (mitcad#1097).
+  connect(m_viewer, &OcctViewer::cameraRested, this, [this] { followAnnotationPreviewView(); });
+}
+
+bool MainWindow::addAnnotationFrom(const CommandState& state, const QString& kind, const QJsonObject& extra) {
+  // The command its preview showed (mitcad#1097), in the view as it is.
+  QString why;
+  QJsonObject command = annotationCommand(state, kind, extra, &why);
+  if (command.isEmpty()) {
+    showHint(why);
+    return false;
+  }
+  command.insert(QStringLiteral("view"), annotationView());
+  const QString label = kind == QLatin1String("dimension")      ? tr("Add Dimension")
+                        : kind == QLatin1String("note")         ? tr("Add Note")
+                        : kind == QLatin1String("datum")        ? tr("Add Datum Label")
+                        : kind == QLatin1String("frame")        ? tr("Add Feature Control Frame")
+                        : kind == QLatin1String("hole_callout") ? tr("Add Hole Callout")
+                        : kind == QLatin1String("material")     ? tr("Add Material Note")
+                                                                : tr("Add Process Note");
+  // Listed once the model has it ("Annotation kept: <name>",
+  // followMeasurements).
+  m_measurementKept = true;
+  if (!runAnnotationCommand(command, label)) {
+    m_measurementKept = false;
+    showHint(mitcad::modelMessage(lastError()));
+    qDebug().noquote() << QStringLiteral("Annotation %1 not added: %2").arg(kind, lastError());
+    return false;
+  }
+  return true;
+}
+
+void MainWindow::registerMakeCommands() {
+  // The Material tool in the Materials group (mitcad#1059: one command,
+  // a place in each tab; mitcad#1975: the tool itself shown there): the
+  // former id stays an alias, for shortcuts and saved layouts.
+  m_registry->alias(QStringLiteral("make.assign_material"), QStringLiteral("solid.material"));
+
+  // Export Face as DXF… (Laser): the selected planar face's body seen
+  // along it, its outline written for a laser, waterjet or plasma cutter.
+  // With a planar face selected it writes at once; otherwise its panel
+  // opens with a Face input that takes a planar face (mitcad#1963), and
+  // OK writes it.
+  const QString faceInput = QStringLiteral("face");
+  CommandDef face;
+  face.id = QStringLiteral("make.export_face_dxf");
+  face.name = tr("Export Face as DXF…");
+  face.icon = QStringLiteral("export-dxf");
+  face.tooltip = tr("Writes the body's outline seen along the selected planar face as DXF");
+  face.keywords = {QStringLiteral("dxf"), QStringLiteral("laser"), QStringLiteral("waterjet"), QStringLiteral("plasma"),
+                   QStringLiteral("cut"), QStringLiteral("outline"), QStringLiteral("face"), QStringLiteral("export")};
+  face.okLabel = tr("Export");
+  face.inputs = {selectionInput(faceInput, tr("Face"), SelectKind::Face, 1, 1)
+                     .withTooltip(tr("The planar face whose body's outline is written, seen along the face"))
+                     .withAccepts([](const SelectionItem& item) { return item.geometry == QStringLiteral("plane"); })
+                     .withoutMeshes()
+                     .withRefusedHint([](const SelectionItem&, const CommandState&) {
+                       return tr("Pick a planar face of a body.");
+                     })};
+  face.runsAtOnce = [this] {
+    if (m_selection.size() == 1 && m_selection.first().kind == SelectKind::Face &&
+        m_selection.first().geometry == QStringLiteral("plane")) {
+      const SelectionItem picked = m_selection.first();
+      exportFaceDxf(picked);
+      return true;
+    }
+    // The panel instead of a hint in the status bar alone (mitcad#1963).
+    qDebug().noquote() << QStringLiteral("Export Face as DXF: no planar face selected, the panel opens");
+    return false;
+  };
+  face.build = [faceInput](const CommandState& state, const CommandContext&) {
+    if (state.items(faceInput).isEmpty()) {
+      return Built::asking(tr("Pick a planar face of a body: its outline seen along the face is written as DXF."),
+                           faceInput);
+    }
+    return Built::of(QJsonObject());
+  };
+  face.accept = [this, faceInput](const CommandState& state, const CommandContext&) {
+    const Selection picked = state.items(faceInput);
+    return !picked.isEmpty() && exportFaceDxf(picked.first());
+  };
+  m_registry->add(face);
+
+  // Nest Flat Patterns… (Laser, mitcad#2553): the sheet-metal parts'
+  // Flat Patterns with their copies onto a cut sheet, nested; the cut
+  // sheet opens, where they are moved and turned and the plasma program
+  // written.
+  CommandDef nest;
+  nest.id = QStringLiteral("make.nest_flat_patterns");
+  nest.name = tr("Nest Flat Patterns…");
+  nest.icon = QStringLiteral("cell-grid");
+  nest.tooltip = tr("Lays the sheet-metal components' Flat Patterns out on a cut sheet for cutting");
+  nest.keywords = {QStringLiteral("nest"),   QStringLiteral("nesting"), QStringLiteral("cut sheet"),
+                   QStringLiteral("plasma"), QStringLiteral("laser"),   QStringLiteral("flat pattern"),
+                   QStringLiteral("gcode"),  QStringLiteral("sheet metal")};
+  nest.kind = CommandDef::Kind::Action;
+  nest.mode = CommandDef::Mode::Model;
+  nest.run = [this] { nestFlatPatterns(); };
+  m_registry->add(nest);
+}
+
+void MainWindow::nestFlatPatterns() {
+  if (m_mode != Mode::Idle || !canChangeModel()) {
+    showError(changeBlockedReason());
+    return;
+  }
+  QJsonArray rows;
+  QList<drawings::NestCutSheet> cutSheets;
+  try {
+    rows = queryObject({{QStringLiteral("query"), QStringLiteral("sheet_metal_list")}})
+               .value(QStringLiteral("rows"))
+               .toArray();
+    for (const QJsonValue& value : queryArray(QStringLiteral("drawings"))) {
+      const QJsonObject drawing = value.toObject();
+      if (drawing.value(QStringLiteral("kind")).toString() != QStringLiteral("cut_sheet")) {
+        continue;
+      }
+      const QString uid = drawing.value(QStringLiteral("drawing")).toVariant().toString();
+      const QJsonObject cut = queryObject({{QStringLiteral("query"), QStringLiteral("drawing")},
+                                           {QStringLiteral("drawing"), uid},
+                                           {QStringLiteral("geometry"), false}});
+      cutSheets.append({uid, drawing.value(QStringLiteral("name")).toString(),
+                        cut.value(QStringLiteral("width")).toDouble(), cut.value(QStringLiteral("height")).toDouble(),
+                        cut.value(QStringLiteral("kerf")).toDouble()});
+    }
+  } catch (const std::exception& e) {
+    showError(mitcad::modelMessage(QString::fromUtf8(e.what())));
+    return;
+  }
+  if (rows.isEmpty()) {
+    showError(tr("The design has no sheet-metal component to nest."));
+    return;
+  }
+  QStringList selected;
+  for (const QJsonValue& body : selectedModelBodies()) {
+    selected << (body.isObject() ? body.toObject().value(QStringLiteral("body")).toString() : body.toString());
+  }
+  const std::optional<drawings::NestChoice> choice = drawings::askNestFlatPatterns(this, rows, cutSheets, selected);
+  if (!choice) {
+    return;
+  }
+  QString uid = choice->cutSheet;
+  if (uid.isEmpty()) {
+    QJsonObject result;
+    if (!runCommand({{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet")},
+                     {QStringLiteral("flat"), true},
+                     {QStringLiteral("nest"), true},
+                     {QStringLiteral("width"), choice->width},
+                     {QStringLiteral("height"), choice->height},
+                     {QStringLiteral("gap"), choice->gap},
+                     {QStringLiteral("kerf"), choice->kerf},
+                     {QStringLiteral("bodies"), choice->bodies}},
+                    &result)) {
+      showError(mitcad::modelMessage(m_lastError));
+      return;
+    }
+    uid = result.value(QStringLiteral("drawing")).toVariant().toString();
+  } else {
+    // The material and kerf, the parts added and every part nested again:
+    // one undo step.
+    const QJsonArray commands{QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_cut_sheet")},
+                                          {QStringLiteral("drawing"), uid},
+                                          {QStringLiteral("width"), choice->width},
+                                          {QStringLiteral("height"), choice->height},
+                                          {QStringLiteral("kerf"), choice->kerf}},
+                              QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add_cut_sheet_parts")},
+                                          {QStringLiteral("drawing"), uid},
+                                          {QStringLiteral("flat"), true},
+                                          {QStringLiteral("bodies"), choice->bodies}},
+                              QJsonObject{{QStringLiteral("cmd"), QStringLiteral("nest_cut_sheet")},
+                                          {QStringLiteral("drawing"), uid},
+                                          {QStringLiteral("gap"), choice->gap}}};
+    if (!runCommands(commands, tr("Nest Flat Patterns"))) {
+      showError(mitcad::modelMessage(m_lastError));
+      return;
+    }
+  }
+  QJsonObject sheet;
+  try {
+    sheet = queryObject({{QStringLiteral("query"), QStringLiteral("cut_sheet")},
+                         {QStringLiteral("drawing"), uid},
+                         {QStringLiteral("geometry"), false}});
+  } catch (const std::exception&) {
+  }
+  const QString name = sheet.value(QStringLiteral("name")).toString(uid);
+  const int warnings = static_cast<int>(sheet.value(QStringLiteral("warnings")).toArray().size());
+  qInfo().noquote() << QStringLiteral("Nest Flat Patterns: %1 part(s) on %2, %3 warning(s)")
+                           .arg(choice->count)
+                           .arg(name)
+                           .arg(warnings);
+  openDrawing(uid);
+  if (warnings == 0) {
+    showHint(tr("%n Flat Pattern(s) nested on %1.", nullptr, choice->count).arg(name));
+  }
+}
+
+bool MainWindow::exportFaceDxf(const SelectionItem& face) {
+  const QString body = face.owner;
+  const QString faceName = face.name;
+  const QString occurrence = face.occurrence;
+  const QString name = bodyName(body);
+  const QString suggested = QDir(dialogFolder(DialogGroup::Export)).filePath(name + QStringLiteral(".dxf"));
+  // In the design's length unit unless another is chosen (mitcad#1408).
+  QString unit = lengthUnit();
+  const QString path = dialogSaveDxf(this, tr("Export Face as DXF"), suggested, unit);
+  if (path.isEmpty()) {
+    return false; // cancelled: a panel stays open
+  }
+  rememberDialogFolder(DialogGroup::Export, path);
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("export_face_dxf")},
+                      {QStringLiteral("body"), body},
+                      {QStringLiteral("face"), faceName},
+                      {QStringLiteral("path"), path},
+                      {QStringLiteral("units"), unit}};
+  if (!occurrence.isEmpty()) {
+    command.insert(QStringLiteral("occurrence"), occurrence);
+  }
+  QJsonObject result;
+  if (!runCommand(command, &result)) {
+    sheetWarning(this, tr("Export Face as DXF"), tr("Could not export:\n%1").arg(m_lastError));
+    qInfo().noquote() << QStringLiteral("Export of the face of %1 refused: %2").arg(name, m_lastError);
+    return false;
+  }
+  const QString written = result.value(QStringLiteral("units")).toString(unit);
+  qInfo().noquote()
+      << QStringLiteral("Exported %1: dxf outline of %2 along %3, %4 outer and %5 inner loops, %6 x %7 mm, in %8")
+             .arg(path, name, faceName)
+             .arg(result.value(QStringLiteral("outer")).toInt())
+             .arg(result.value(QStringLiteral("inner")).toInt())
+             .arg(result.value(QStringLiteral("width")).toDouble())
+             .arg(result.value(QStringLiteral("height")).toDouble())
+             .arg(written);
+  showHint(tr("Exported the outline of %1 to %2 (in %3).").arg(name, QDir::toNativeSeparators(path), written));
+  return true;
+}
+
+MakeBodyCard* MainWindow::createMakeCard() {
+  auto* card = new MakeBodyCard;
+  // The model commands rebuild the card: after its own signal.
+  connect(card, &MakeBodyCard::materialChosen, this, [this](const QString& key) {
+    QTimer::singleShot(0, this, [this, key] { setMakeCardMaterial(key); });
+  });
+  connect(card, &MakeBodyCard::materialsRequested, this,
+          [this] { QTimer::singleShot(0, this, [this] { openMakeCardMaterials(); }); });
+  connect(card, &MakeBodyCard::printerChosen, this, [this](const QString& key) {
+    QTimer::singleShot(0, this, [this, key] { setMakeCardProfile(QStringLiteral("printer"), key); });
+  });
+  connect(card, &MakeBodyCard::processChosen, this, [this](const QString& key) {
+    QTimer::singleShot(0, this, [this, key] { setMakeCardProfile(QStringLiteral("process"), key); });
+  });
+  connect(card, &MakeBodyCard::managerRequested, this, [this](const QString& kind, const QString& key) {
+    QTimer::singleShot(0, this, [this, kind, key] {
+      // The Printers or Processes manager on the one chosen (its key names
+      // its place), as Send to Slicer's last rows; on none selected for
+      // Slicer default. The choice stays.
+      qDebug().noquote() << QStringLiteral("Make card %1 manager: %2")
+                                .arg(kind, key.isEmpty() ? QStringLiteral("slicer default") : key);
+      m_controller->openProfiles(kind, key.contains(QLatin1Char('/')) ? key : QString());
+    });
+  });
+  connect(card, &MakeBodyCard::valueEdited, this, [this](const QString& set, const QString& key, const QString& typed) {
+    QTimer::singleShot(0, this, [this, set, key, typed] { setMakeCardValue(set, key, typed); });
+  });
+  connect(card, &MakeBodyCard::addValueRequested, this,
+          [this] { QTimer::singleShot(0, this, [this] { addMakeCardValue(); }); });
+  connect(card, &MakeBodyCard::valueRemoved, this, [this](const QString& set, const QString& key, const QString& name) {
+    QTimer::singleShot(0, this, [this, set, key, name] { removeMakeCardValue(set, key, name); });
+  });
+  // Send to Slicer (mitcad#1377), greyed where the command is.
+  connect(card, &MakeBodyCard::sendRequested, this,
+          [this] { QTimer::singleShot(0, this, [this] { sendMakeCardToSlicer(); }); });
+  // On the bed and Lay Flat (mitcad#2910).
+  connect(card, &MakeBodyCard::orientationChosen, this, [this](const QString& side) {
+    QTimer::singleShot(0, this, [this, side] { setMakeCardOrientation(side); });
+  });
+  connect(card, &MakeBodyCard::layFlatRequested, this,
+          [this] { QTimer::singleShot(0, this, [this] { layMakeCardFlat(); }); });
+  if (QAction* send = m_registry->action(QStringLiteral("make.print3d"))) {
+    card->setSendEnabled(send->isEnabled());
+    connect(send, &QAction::changed, card, [card, send] { card->setSendEnabled(send->isEnabled()); });
+  }
+  return card;
+}
+
+void MainWindow::sendMakeCardToSlicer() {
+  QString body;
+  QString occurrence;
+  if (m_mode != Mode::Idle || !selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  if (modelBusy()) {
+    whenIdle(this, [this] { sendMakeCardToSlicer(); });
+    return;
+  }
+  const QString id = QStringLiteral("make.print3d");
+  const CommandDef* def = m_registry->find(id);
+  if (def == nullptr || !isAvailable(*def)) {
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Make card send to slicer: %1").arg(bodyName(body));
+  // The panel's Bodies start from the selection (printStartBodies): the
+  // card's body alone, in its occurrence.
+  setSelection({SelectionItem{SelectKind::Body, body, QString(), QString(), occurrence}});
+  trigger(id);
+}
+
+void MainWindow::setMakeCardOrientation(const QString& side) {
+  QString body;
+  QString occurrence;
+  if (m_mode != Mode::Idle || !selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  if (modelBusy()) {
+    whenIdle(this, [this, side] { setMakeCardOrientation(side); });
+    return;
+  }
+  // A side down in the body's own coordinates, or none (Automatic): one
+  // undo step.
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_print_orientation")},
+                      {QStringLiteral("uid"), body}};
+  const QVector<double> down = makeCardSideDown(side);
+  if (down.size() == 3) {
+    command.insert(QStringLiteral("down"), QJsonArray{down.at(0), down.at(1), down.at(2)});
+  }
+  const QString shown = down.size() == 3 ? side : QStringLiteral("automatic");
+  if (runModelCommand(command)) {
+    qInfo().noquote() << QStringLiteral("Make card on the bed: %1 (%2)").arg(shown, bodyName(body));
+  } else {
+    showError(tr("On the bed: %1").arg(mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card on the bed: %1 refused: %2").arg(shown, lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::layMakeCardFlat() {
+  QString body;
+  QString occurrence;
+  if (m_mode != Mode::Idle || !selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  // A copy: the command below replaces the selection (its items rebuilt
+  // from the new snapshot), and a reference into it would dangle.
+  const SelectionItem face = m_selection.first();
+  if (face.kind != SelectKind::Face || face.geometry != QLatin1String("plane")) {
+    return; // the button is greyed then
+  }
+  if (modelBusy()) {
+    whenIdle(this, [this] { layMakeCardFlat(); });
+    return;
+  }
+  // The face as the body's print orientation (its print bed face): one
+  // undo step; the export, the plates and Print Analysis lay it so.
+  if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("set_print_orientation")},
+                       {QStringLiteral("uid"), body},
+                       {QStringLiteral("face"), face.name}})) {
+    qInfo().noquote() << QStringLiteral("Make card lay flat: %1 (%2)").arg(face.name, bodyName(body));
+  } else {
+    showError(tr("Lay Flat: %1").arg(mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card lay flat: %1 refused: %2").arg(face.name, lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::setMakeCardMaterial(const QString& key) {
+  QString body;
+  QString occurrence;
+  if (!selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  const QString project = projectFolder();
+  const QVector<LibraryItem> items = queryLibraryItems(model(), QStringLiteral("material"), project);
+  const LibraryItem* found = findItem(items, key);
+  if (found == nullptr) {
+    updateMakeCard();
+    return;
+  }
+  if (!canChangePrintSettings()) {
+    showError(changeBlockedReason());
+    return;
+  }
+  // Given as Send to Slicer's material rows and the Material tool give it
+  // (mitcad#1411, bodyMaterialCommands): a library's or the project's
+  // material copied into the design by the same command, an appearance set
+  // by hand that the material does not offer asked about (Replace, Keep or
+  // Cancel); one undo step, "Set Material of Body1".
+  const LibraryItem item = *found;
+  QJsonArray bodyRows;
+  QJsonArray designMaterials;
+  try {
+    bodyRows = queryArray(QStringLiteral("bodies"));
+    designMaterials = queryArray(QStringLiteral("materials"));
+  } catch (const std::exception&) {
+    // No appearance set by hand is known: none is asked about.
+  }
+  const QStringList offered = materialAppearances(designFields(item, designMaterials, QJsonObject()));
+  const BodyMaterialCommands assignment = bodyMaterialCommands(this, &item, offered, bodyRows, {body}, project);
+  if (assignment.cancelled || assignment.commands.isEmpty()) {
+    updateMakeCard();
+    return;
+  }
+  const QJsonArray& commands = assignment.commands;
+  const bool done = commands.size() == 1 ? runModelCommand(commands.first().toObject())
+                                         : runModelCommands(commands, tr("Material"));
+  const QString id = item.designId().isEmpty() ? item.id : item.designId();
+  if (done) {
+    rememberRecentMaterial(item.place, item.key());
+    qInfo().noquote() << QStringLiteral("Make card material of %1: %2").arg(bodyName(body), id);
+    qInfo().noquote()
+        << QStringLiteral("Material %1 set for 1 body(ies), appearance %2").arg(id, assignment.appearance);
+  } else {
+    showError(tr("Material: %1").arg(mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card material refused: %1").arg(lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::openMakeCardMaterials() {
+  QString body;
+  QString occurrence;
+  if (m_controller == nullptr || !selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  // The Materials window on the body's material, as Send to Slicer's
+  // material rows' Edit materials… opens it.
+  qInfo().noquote() << QStringLiteral("Make card Edit materials… of %1 (%2)")
+                           .arg(m_makeCard != nullptr ? m_makeCard->data().material : QString(), bodyName(body));
+  m_controller->openMaterialsOf({body});
+}
+
+void MainWindow::setMakeCardProfile(const QString& kind, const QString& key) {
+  QString body;
+  QString occurrence;
+  if (!selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  const QString project = projectFolder();
+  const QVector<LibraryItem> items = queryLibraryItems(model(), kind, project);
+  const LibraryItem* item = findItem(items, key);
+  if (item == nullptr) {
+    updateMakeCard();
+    return;
+  }
+  // The printer for the whole design, on its root as the Printers manager
+  // and Send to Slicer choose it; the process for the body. A library's
+  // item is copied into the design in the same undo step (`set_property`
+  // with its `library`, mitcad#655): one step either way.
+  const bool printer = kind == QLatin1String("printer");
+  QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("set_property")},
+                      {QStringLiteral("owner"), printer ? QStringLiteral("C0") : body},
+                      {QStringLiteral("set"), printer ? QStringLiteral("Print Printer") : QStringLiteral("Print Process")},
+                      {QStringLiteral("key"), QStringLiteral("profile")}};
+  nameItem(command, *item, project, QStringLiteral("value"));
+  const QString plain = printer ? tr("Printer") : tr("Process");
+  const QString name = item->name;
+  if (runModelCommand(command)) {
+    qInfo().noquote() << QStringLiteral("Make card %1 set: %2").arg(plain, name);
+  } else {
+    showError(tr("%1: %2").arg(plain, mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, name, lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::setMakeCardProperty(const QString& set, const QString& key, const QJsonValue& value,
+                                     const QString& plain, const QString& shown) {
+  QString body;
+  QString occurrence;
+  if (!selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  // On the body itself, whichever level gave the value shown: one undo
+  // step.
+  if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("set_property")},
+                       {QStringLiteral("owner"), body},
+                       {QStringLiteral("set"), set},
+                       {QStringLiteral("key"), key},
+                       {QStringLiteral("value"), value}})) {
+    qInfo().noquote() << QStringLiteral("Make card %1 set: %2").arg(plain, shown);
+  } else {
+    showError(tr("%1: %2").arg(plain, mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(plain, shown, lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::setMakeCardValue(const QString& set, const QString& key, const QString& typed) {
+  PrintKeyTable keys;
+  try {
+    keys = PrintKeyTable(query({{QStringLiteral("query"), QStringLiteral("print_keys")}}).toObject());
+  } catch (const std::exception& e) {
+    showError(mitcad::modelMessage(e.what()));
+    return;
+  }
+  const PrintKey* printKey = keys.find(key);
+  if (printKey == nullptr) {
+    return;
+  }
+  QString error;
+  const QJsonValue value = printValueOf(*printKey, typed, &error);
+  if (!error.isEmpty() || value.isNull()) {
+    showError(tr("%1: %2").arg(printKey->name, error.isEmpty() ? tr("type a value") : error));
+    qInfo().noquote() << QStringLiteral("Make card %1: %2 refused: %3").arg(printKey->name, typed, error);
+    updateMakeCard();
+    return;
+  }
+  setMakeCardProperty(set == QLatin1String("printer") ? QStringLiteral("Print Printer") : QStringLiteral("Print Process"),
+                      key, value, printKey->name, typed);
+}
+
+void MainWindow::addMakeCardValue() {
+  QString body;
+  QString occurrence;
+  if (!selectedBody(m_selection, &body, &occurrence) || m_makeCard == nullptr) {
+    return;
+  }
+  if (modelBusy()) {
+    whenIdle(this, [this] { addMakeCardValue(); });
+    return;
+  }
+  // The settings the body can take as its own, grouped and named as the
+  // Properties window shows them, with what it prints with now.
+  QVector<PrintValueChoice> choices;
+  try {
+    const PrintKeyTable keys(query({{QStringLiteral("query"), QStringLiteral("print_keys")}}).toObject());
+    QJsonObject settingsQuery{{QStringLiteral("query"), QStringLiteral("print_settings")},
+                              {QStringLiteral("body"), body}};
+    if (!occurrence.isEmpty()) {
+      settingsQuery.insert(QStringLiteral("occurrence"), occurrence);
+    }
+    choices = printValueChoices(keys, query(settingsQuery).toObject());
+  } catch (const std::exception& e) {
+    showError(mitcad::modelMessage(e.what()));
+    return;
+  }
+  // Without the pending one: it is on the card already.
+  const QString pendingKey = m_makeCard->pending().key;
+  choices.erase(std::remove_if(choices.begin(), choices.end(),
+                               [&pendingKey](const PrintValueChoice& choice) { return choice.key == pendingKey; }),
+                choices.end());
+  const QString name = bodyName(body);
+  auto* picker = new PrintValuePicker(name, choices, this);
+  picker->setAttribute(Qt::WA_DeleteOnClose);
+  connect(picker, &QDialog::accepted, this, [this, picker, body, name] {
+    const PrintValueChoice* chosen = picker->chosen();
+    if (chosen == nullptr) {
+      return;
+    }
+    const PrintValueChoice choice = *chosen;
+    qDebug().noquote() << QStringLiteral("Add print value chose %1").arg(choice.key);
+    QTimer::singleShot(0, this, [this, choice, body, name] {
+      QString selected;
+      QString selectedOccurrence;
+      if (!selectedBody(m_selection, &selected, &selectedOccurrence) || selected != body || m_makeCard == nullptr) {
+        return; // the selection moved on meanwhile
+      }
+      if (choice.value.isUndefined()) {
+        // Nothing to start from (the slicer's default): a row to type it
+        // in, set when typed.
+        m_makeCard->addPending(
+            MakeCardValue{choice.set, choice.key, choice.name, QString(), QStringLiteral("body"), name});
+        qInfo().noquote() << QStringLiteral("Make card %1 added: no value yet").arg(choice.name);
+      } else if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("set_property")},
+                                  {QStringLiteral("owner"), body},
+                                  {QStringLiteral("set"), choice.set == QLatin1String("printer")
+                                                              ? QStringLiteral("Print Printer")
+                                                              : QStringLiteral("Print Process")},
+                                  {QStringLiteral("key"), choice.key},
+                                  {QStringLiteral("value"), choice.value}})) {
+        // At the value it prints with now: one undo step.
+        qInfo().noquote() << QStringLiteral("Make card %1 added: %2").arg(choice.name, choice.text);
+        updateMakeCard();
+      } else {
+        showError(tr("%1: %2").arg(choice.name, mitcad::modelMessage(lastError())));
+        qInfo().noquote() << QStringLiteral("Make card %1: adding refused: %2").arg(choice.name, lastError());
+        updateMakeCard();
+        return;
+      }
+      if (m_makeCard->focusValue(choice.key)) {
+        qDebug().noquote() << QStringLiteral("Make card value %1 focused").arg(choice.key);
+      }
+      // Where its fields are now (UI tests): the pending row changes no
+      // summary, which logs them otherwise.
+      logMakeCardPlaces(m_makeCard, 300, [this] { logSelectionCardSections(); });
+    });
+  });
+  // A sheet on the window, the AppKit frontend's too (mitcad#1353).
+  openDialog(picker);
+}
+
+void MainWindow::removeMakeCardValue(const QString& set, const QString& key, const QString& name) {
+  QString body;
+  QString occurrence;
+  if (!selectedBody(m_selection, &body, &occurrence)) {
+    return;
+  }
+  // Off the body: the value it inherits (an occurrence's, a component's or
+  // the profile's) applies again; one undo step.
+  if (runModelCommand({{QStringLiteral("cmd"), QStringLiteral("remove_property")},
+                       {QStringLiteral("owner"), body},
+                       {QStringLiteral("set"), set == QLatin1String("printer") ? QStringLiteral("Print Printer")
+                                                                              : QStringLiteral("Print Process")},
+                       {QStringLiteral("key"), key}})) {
+    qInfo().noquote() << QStringLiteral("Make card %1 removed").arg(name);
+  } else {
+    showError(tr("%1: %2").arg(name, mitcad::modelMessage(lastError())));
+    qInfo().noquote() << QStringLiteral("Make card %1: removing refused: %2").arg(name, lastError());
+  }
+  updateMakeCard();
+}
+
+void MainWindow::updateMakeCard() {
+  if (m_makeCard == nullptr || m_ribbon == nullptr) {
+    return; // before the idle page is made
+  }
+  QString body;
+  QString occurrence;
+  const bool shown = m_mode == Mode::Idle && makeTabShown(m_ribbon) &&
+                     selectedBody(m_selection, &body, &occurrence) && m_snapshot.bodies.contains(body);
+  if (!shown) {
+    if (m_makeCard->isVisible()) {
+      m_makeCard->setVisible(false);
+    }
+    if (m_loggedMakeCard != QStringLiteral("none")) {
+      m_loggedMakeCard = QStringLiteral("none");
+      qDebug().noquote() << QStringLiteral("Make card: none");
+    }
+    return;
+  }
+  if (modelBusy()) {
+    return; // as it is until the model is idle
+  }
+  MakeCardData card;
+  card.body = bodyName(body);
+  // How it lies on the bed (mitcad#2910): its print orientation, and the
+  // planar face of it selected, which Lay Flat lays it on.
+  {
+    const DocumentSnapshot::Body shownBody = m_snapshot.bodies.value(body);
+    if (!shownBody.printBedFace.isEmpty()) {
+      card.orientation = QStringLiteral("face");
+    } else if (shownBody.printDown.size() == 3) {
+      card.orientation = QStringLiteral("down");
+      card.down = shownBody.printDown;
+    }
+    card.orientationError = card.orientation.isEmpty() ? QString() : shownBody.printBedError;
+    const SelectionItem& item = m_selection.first();
+    if (item.kind == SelectKind::Face && item.geometry == QLatin1String("plane")) {
+      card.selectedFace = item.name;
+    }
+  }
+  try {
+    QJsonObject target{{QStringLiteral("body"), body}};
+    if (!occurrence.isEmpty()) {
+      target.insert(QStringLiteral("occurrence"), occurrence);
+    }
+    QJsonObject materialQuery = target;
+    materialQuery.insert(QStringLiteral("query"), QStringLiteral("body_material"));
+    const QJsonObject material = query(materialQuery).toObject();
+    // Shown: a built-in one translated (mitcad#1689).
+    card.material = shownMaterialName(text(material, "id"), text(material, "name"));
+    card.materialId = text(material, "id");
+    card.materialLevel = text(material, "source");
+    // The materials as Send to Slicer's material rows list them
+    // (mitcad#1411, materialPickerRows): the design's and the libraries',
+    // under where they live; the body's by its key.
+    const QString project = projectFolder();
+    const QVector<LibraryItem> materialItems = queryLibraryItems(model(), QStringLiteral("material"), project);
+    card.materials = materialPickerRows(materialItems);
+    if (const LibraryItem* item = findDesignCopy(materialItems, card.materialId)) {
+      card.materialKey = item->key();
+    } else if (!card.materialId.isEmpty()) {
+      card.materialKey = QStringLiteral("design/") + card.materialId;
+    }
+    QJsonObject settingsQuery = target;
+    settingsQuery.insert(QStringLiteral("query"), QStringLiteral("print_settings"));
+    const QJsonObject settings = query(settingsQuery).toObject();
+    const auto profile = [&settings](const char* layer, QString* name, QString* id, QString* level, QString* owner) {
+      const QJsonObject chosen = settings.value(QLatin1String(layer)).toObject().value(QStringLiteral("profile")).toObject();
+      *name = chosen.isEmpty() ? tr("Slicer default") : text(chosen, "name");
+      *id = text(chosen, "id");
+      *level = text(chosen, "level");
+      *owner = text(chosen, "owner_name");
+    };
+    QString printerId;
+    QString processId;
+    profile("printer", &card.printer, &printerId, &card.printerLevel, &card.printerOwner);
+    profile("process", &card.process, &processId, &card.processLevel, &card.processOwner);
+    // The printers and processes as Send to Slicer's pickers list them
+    // (mitcad#1239, profilePickerRows): the design's and the libraries',
+    // the printers under their vendors, the processes under their
+    // printers, the body's printer's first (mitcad#1216). The ones it
+    // prints with by their keys ("<place>/<id>"), a library's by its row.
+    const QVector<LibraryItem> printerItems = queryLibraryItems(model(), QStringLiteral("printer"), project);
+    const QVector<LibraryItem> processItems = queryLibraryItems(model(), QStringLiteral("process"), project);
+    const auto keyOf = [](const QVector<LibraryItem>& items, const QString& designId) -> QString {
+      if (const LibraryItem* item = findDesignCopy(items, designId)) {
+        return item->key();
+      }
+      return designId.isEmpty() ? QString() : QStringLiteral("design/") + designId;
+    };
+    card.printerId = keyOf(printerItems, printerId);
+    card.processId = keyOf(processItems, processId);
+    QStringList bodyPrinter;
+    if (const LibraryItem* printerItem = findDesignCopy(printerItems, printerId)) {
+      bodyPrinter = printerNames(*printerItem);
+    }
+    card.printers = profilePickerRows(printerItems, QStringLiteral("printer"));
+    card.processes = profilePickerRows(processItems, QStringLiteral("process"), bodyPrinter);
+    // The values that differ from the profiles: those set on a level.
+    for (const char* layer : {"printer", "process"}) {
+      const QJsonArray values =
+          settings.value(QLatin1String(layer)).toObject().value(QStringLiteral("values")).toArray();
+      for (const QJsonValue& value : values) {
+        const QJsonObject entry = value.toObject();
+        if (text(entry, "from") != QLatin1String("property")) {
+          continue;
+        }
+        MakeCardValue row;
+        row.set = QString::fromLatin1(layer);
+        row.key = text(entry, "key");
+        row.name = text(entry, "name");
+        row.text = text(entry, "text");
+        row.level = text(entry, "level");
+        row.owner = text(entry, "owner_name");
+        card.values.append(row);
+      }
+    }
+  } catch (const std::exception& e) {
+    qDebug().noquote() << QStringLiteral("Make card: %1").arg(QString::fromUtf8(e.what()));
+    return;
+  }
+  m_makeCard->setData(card);
+  if (!m_makeCard->isVisible()) {
+    m_makeCard->setVisible(true);
+  }
+  const QString logged = makeCardSummary(card);
+  // The face selected too (mitcad#2910): Lay Flat is greyed without one,
+  // so its place is logged again when the selection goes from the body to
+  // a face of it.
+  const QString loggedKey = logged + QLatin1Char('\n') + card.selectedFace;
+  if (loggedKey != m_loggedMakeCard) {
+    m_loggedMakeCard = loggedKey;
+    qDebug().noquote() << QStringLiteral("Make card: %1").arg(logged);
+    // Its pickers' rows under their headings (mitcad#1216, mitcad#1239).
+    qDebug().noquote() << QStringLiteral("Make card printers: %1").arg(makeCardChoiceList(card.printers));
+    qDebug().noquote() << QStringLiteral("Make card processes: %1").arg(makeCardChoiceList(card.processes));
+    // Where its fields are, once laid out (UI tests).
+    logMakeCardPlaces(m_makeCard, 300, [this] { logSelectionCardSections(); });
+  }
+}
+
+void MainWindow::updateMakeMarkers() {
+  if (m_ribbon == nullptr || m_controller == nullptr) {
+    return;
+  }
+  QHash<QString, QString> markers;
+  if (makeTabShown(m_ribbon)) {
+    if (modelBusy()) {
+      return; // as they are until the model is idle
+    }
+    try {
+      for (const QJsonValue& value :
+           query({{QStringLiteral("query"), QStringLiteral("make_differences")}}).toArray()) {
+        const QJsonObject body = value.toObject();
+        QStringList what;
+        if (!body.value(QStringLiteral("material")).isNull()) {
+          what << tr("Own material: %1").arg(text(body, "material"));
+        }
+        QStringList print;
+        for (const QJsonValue& name : body.value(QStringLiteral("print")).toArray()) {
+          print << name.toString();
+        }
+        if (!print.isEmpty()) {
+          what << tr("Own print settings: %1").arg(print.join(QStringLiteral(", ")));
+        }
+        markers.insert(text(body, "body"), what.join(QLatin1Char('\n')));
+      }
+    } catch (const std::exception& e) {
+      qDebug().noquote() << QStringLiteral("Browser Make markers: %1").arg(QString::fromUtf8(e.what()));
+      return;
+    }
+  }
+  m_controller->browser()->setMakeMarkers(markers);
+}
+
+} // namespace mitcad

@@ -1,0 +1,4024 @@
+# Developing MitCad
+
+## Isolated builds
+
+Dependency build scripts (Cargo, vcpkg, pip) run third-party code, so
+MitCad is built and tested only in isolated environments. Source and git
+stay on the host; the working tree is mirrored one way into the build
+environment before each build.
+
+- Windows host: a **WSL distro** (no interop, no Windows drives) for
+  Linux, a **Hyper-V VM** over SSH for Windows.
+- Linux host: any Ubuntu 24.04 container or VM; `install-packages.sh` and
+  `setup-user.sh` work there. A host with a newer system builds releases
+  in an Ubuntu 24.04 build root
+  ([Linux on a newer host](#linux-on-a-newer-host)).
+- Mac host (Apple Silicon): a **macOS guest VM** over SSH for macOS
+  ([macOS: the build VM](#macos-the-build-vm)).
+
+## Linux: the WSL distro
+
+One-time setup (`<repo>` is the checkout as seen from the distro):
+
+```bat
+wsl --install Ubuntu-24.04 --name mitcad-dev
+wsl -d mitcad-dev -u root -e sh -c "cp '/mnt/c/<repo>/tools/dev-env/wsl.conf' /etc/wsl.conf"
+wsl --terminate mitcad-dev
+```
+
+Then, from Git Bash:
+
+```bash
+tools/dev-env/sync-to-wsl.sh
+wsl -d mitcad-dev --cd "~/src/mitcad" -- sudo tools/dev-env/install-packages.sh
+wsl -d mitcad-dev --cd "~/src/mitcad" -- bash -lc "tools/dev-env/setup-user.sh"
+wsl -d mitcad-dev --cd "~/src/mitcad" -- bash -lc "cmake --preset dev && cmake --build --preset dev && ctest --preset dev"
+```
+
+| Script (`tools/dev-env`) | Use |
+|---|---|
+| `sync-to-wsl.sh [distro] [dir]` | Mirrors tracked and non-ignored untracked files into the distro (default `mitcad-dev`, `~/src/mitcad`). Only files whose content differs are replaced and get the sync time, so switching branches rebuilds exactly what changed. Deletes removed files; keeps `build/` and `CMakeUserPresets.json`. |
+| `install-packages.sh` | System packages (compilers, CMake, Ninja, ccache, rsync, X11/OpenGL headers, gdb, Xvfb, xdotool, rsvg-convert, ImageMagick; mosquitto for the live updates' tests, its service disabled; libsecret's headers for QtKeychain and GNOME's keyring for the keychain's test; the system libraries CEF's runtime loads, for the web browser component). Run as root. |
+| `setup-user.sh` | Pinned per-user toolchain: Rust from `rust-toolchain.toml`, cargo-deny, vcpkg at `vcpkg.json`'s `builtin-baseline`, Qt via aqtinstall (with its qtimageformats and qtpdf modules, mitcad#3550), sccache, mold (`install-mold.sh`, [the linker of the test builds](#the-crates-test-builds-sweep-jobs-debug-information-linker)), the pinned CEF distribution (`fetch-cef.sh`, `MITCAD_CEF_ROOT` in `~/.profile`; [the web browser component](#the-web-browser-component)), the render worker's Cycles with its CUDA device and Open Image Denoise (`build-cycles.sh --cuda`, once; `MITCAD_RENDER_CUDA=0` without CUDA); sets ccache's size limit to 20G where the user set none ([the compiler cache of the vcpkg ports](#the-compiler-cache-of-the-vcpkg-ports)); writes `CMakeUserPresets.json` (`dev` = Linux debug). Under WSLg sets `GALLIUM_DRIVER=d3d12`; `MITCAD_GPU_ADAPTER=NVIDIA` picks a GPU. |
+| `install-appimage-tools.sh` | AppImage tools into `~/appimage-tools` (`MITCAD_APPIMAGE_TOOLS`), see [below](#tools-downloaded-from-releases). |
+| `install-mold.sh` | mold, the linker of the crates' test builds, into `~/.local/opt/mold` (`setup-user.sh` runs it; alone it adds mold to an environment set up before it; then configure again), see [below](#tools-downloaded-from-releases). |
+| `build-root.sh` | An Ubuntu 24.04 build root on a newer Linux host, entered with bubblewrap, see [below](#linux-on-a-newer-host). |
+
+Parallel checkouts: `sync-to-wsl.sh mitcad-dev src/mitcad-<name>` and copy
+`CMakeUserPresets.json` from the first one.
+
+Gotchas:
+
+- Use a login shell (`bash -lc`, `bash -l -s`) so cargo is on `PATH`.
+- `wsl.exe` expands `$` on the Windows side. In Git Bash set
+  `MSYS_NO_PATHCONV=1` and pipe anything non-trivial as a script:
+  `wsl -d mitcad-dev -- bash -l -s < script.sh`. From PowerShell use
+  `cmd /c 'wsl ... < script.sh'` (a PowerShell pipe adds a BOM and `\r`).
+- `/tmp` in WSL can be emptied mid-session; keep files in `~`.
+- Keep `sudo` password-protected; install as root with
+  `wsl -d mitcad-dev -u root ...`.
+
+## Linux on a newer host
+
+The Linux AppImage takes glibc and libstdc++ from the user's system, so it
+needs those of the system it was built on
+([Linux AppImage](#linux-appimage)). A Linux host newer than Ubuntu 24.04
+builds the release in an **Ubuntu 24.04 build root**
+(`tools/dev-env/build-root.sh`): a debootstrapped noble file system that
+bubblewrap (`bwrap`, with unprivileged user namespaces) enters as the
+host's own user, with a home folder of its own that holds the toolchain
+built against the root's glibc. Builds and tests run there unchanged:
+`check-all.sh`, the presets and `appimage-test.sh` see an Ubuntu 24.04
+system.
+
+```bash
+# As root, once (again later to update the root's packages):
+tools/dev-env/build-root.sh create <root>
+# As the user, once: Rust, vcpkg, Qt, the render worker's libraries (with
+# CUDA) and the AppImage tools into <home>; CMakeUserPresets.json in
+# <home>/src/mitcad
+tools/dev-env/build-root.sh setup --bind <data folder> <root> <home> <checkout>
+# Any command in the root (default: a login shell)
+tools/dev-env/build-root.sh run --bind <data folder> <root> <home> bash -lc 'cmake --preset dev && ...'
+```
+
+`run` mounts the root's `/usr`, `/etc` and `/var` read-only and binds
+`<home>`, each `--bind` folder (at the same path), `/tmp` (shared, so
+Xvfb display numbers do not clash with the host's), the user's runtime
+folder (so `check-all.sh` gets its memory-capped `systemd-run --user`
+scope) and the network. The test runner's history (`<home>/.mitcad`, the
+time and memory of each test, [tools/testrun](../tools/testrun/README.md))
+is the user's own `~/.mitcad`, shared both ways: a new root schedules from
+what the host's runs learnt, its runs add to it, and neither side falls
+back to an older copy. The environment is cleared but for the `MITCAD_*`
+variables (corpora, test slots) and the build parallelism
+(`CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS`,
+`VCPKG_MAX_CONCURRENCY`); a `MITCAD_*` path outside the bound folders is
+reported, since the root cannot see it. The user's `/etc/passwd` entry
+names `<home>` as the home folder. Copy the checkout's
+`CMakeUserPresets.json` from `<home>/src/mitcad`, not from the host,
+whose render prefix and toolchain are the host's.
+
+On such a host, `check-all.sh` also compiles the C++ files a change
+touches with the root's GCC (the `root-compile` row of
+[the check script](#the-check-script)) when `MITCAD_LINUX_BUILD_ROOT` names
+the root, so that code only the host's newer compiler accepts fails before
+a merge rather than in the release.
+
+`build-root.sh create --plain <root>` makes a second root with only what an
+Ubuntu 24.04 desktop has for running MitCad (glibc, libstdc++, X11/xcb,
+Mesa, GLVND's `libOpenGL`, fontconfig, D-Bus, GLib) plus Xvfb and
+xdotool: a clean 24.04 to start an AppImage on once, on a hidden display.
+
+Memory: the root's GCC 13 and `ld` need more than a newer toolchain
+(about 2.5 GB per AVX-512 compile of a render library and per link of a
+debug test executable). Under a memory cap, lower `VCPKG_MAX_CONCURRENCY`
+and `MITCAD_RENDER_JOBS` for `setup`, and `CMAKE_BUILD_PARALLEL_LEVEL`
+(or a link job pool, `-DCMAKE_JOB_POOLS=link=1
+-DCMAKE_JOB_POOL_LINK=link`) for a fresh build.
+
+## Windows: the build VM
+
+A Hyper-V VM with Visual Studio 2022+ (C++ desktop tools) and OpenSSH:
+
+```bash
+tools/dev-env/sync-to-vm.sh <user>@<vm-host>
+ssh -i <key> <user>@<vm-host> "powershell -ExecutionPolicy Bypass -File C:\dev\src\mitcad\tools\dev-env\setup-windows.ps1"
+ssh -i <key> <user>@<vm-host> "cd /d C:\dev\src\mitcad && tools\dev-env\msvc.cmd cmake --preset dev -DMITCAD_MESA_DIR=C:/dev/mesa/bin && tools\dev-env\msvc.cmd cmake --build --preset dev && tools\dev-env\msvc.cmd ctest --preset dev"
+```
+
+| Script | Use |
+|---|---|
+| `sync-to-vm.sh [user@host] [dir]` | Like `sync-to-wsl.sh`, over SSH. Defaults: `MITCAD_VM`, `MITCAD_VM_DIR` (`C:/dev/src/mitcad`), `MITCAD_VM_KEY` (`~/.ssh/mitcad_vm`). |
+| `setup-windows.ps1 [-Repo <dir>]` | Installs Git, CMake, Ninja, Rustup, Python, NSIS (winget), ccache, the pinned Rust toolchain, cargo-deny, vcpkg, Qt and the pinned CEF distribution (`fetch-cef.ps1`, the user's `MITCAD_CEF_ROOT`) under `C:\dev`, the render worker's libraries (`build-cycles.ps1 -Cuda`, once; `MITCAD_RENDER_CUDA=0` without CUDA); writes `CMakeUserPresets.json` (`dev` = Windows release). Run as administrator. |
+| `setup-ccache-windows.ps1 [-Dir] [-MaxSize]` | ccache into `C:\dev\ccache`, on the machine `PATH`, cache limit 20G (a build with the render worker and OCCT's objects from vcpkg's port builds; 2G was cleaned over and over). |
+| `setup-mesa-windows.ps1 [-Out] [-Vcpkg] [-Jobs]` | Builds Mesa's llvmpipe (~20 min) into `<Out>\bin` (default `C:\dev\mesa`). Needed in a VM without a GPU (Windows offers only OpenGL 1.1). |
+| `msvc.cmd <command>` | Runs a command in the VS x64 environment, rebuilding `PATH` from the registry first (SSH sessions keep a stale one). |
+
+`-DMITCAD_MESA_DIR=<dir>/bin` copies Mesa's DLLs next to `mitcad.exe`
+(development only, never in a release) and enables the Windows UI tests.
+A second checkout in the VM needs its own directory and preset file.
+
+## macOS: the build VM
+
+An arm64 macOS guest on Apple's Virtualization.framework, e.g. with
+[lume](https://github.com/trycua/lume) (MIT) or UTM; nothing is built on
+the host:
+
+```bash
+brew install lume
+lume config telemetry disable
+lume create mitcad-mac --cpu 8 --memory 16 --disk-size 150 \
+    --display 2880x1800 --ipsw latest --unattended tahoe
+lume run mitcad-mac --detach --display none --vnc disabled
+lume get mitcad-mac                      # the guest's IP address
+```
+
+No shared folders or clipboard; turn on Remote Login and install the Xcode
+Command Line Tools with the macOS 27 SDK or newer, including the Metal SDK
+headers and frameworks. The deployment target remains macOS 14.4; newer
+AppKit APIs use runtime availability checks. The
+CPU and Metal dependency builds use those tools. Open Image Denoise's
+Metal device additionally needs Apple's offline `metal` and `metallib`
+tools, supplied by Xcode or a separately installed Metal toolchain. Check
+`xcrun --sdk macosx metal --version` in the build environment; the dependency
+builder stops with setup instructions if the tools are missing. Cycles
+compiles its own Metal kernels through the system's runtime compiler. Metal rendering still
+needs a device and driver that can compile and execute those kernels;
+see [rendering.md](rendering.md#macos). The UI tests need a user
+logged in at the console (the unattended setup logs in `lume`) and a
+screen of at least 2880 x 1800, or macOS shrinks their 1280 x 800 window.
+Without a GPU, OpenGL runs on Apple's software renderer: enough for the
+tests, but slow.
+
+```bash
+export MITCAD_MAC=<user>@<guest>
+tools/dev-env/sync-to-mac.sh
+ssh -i ~/.ssh/mitcad_mac $MITCAD_MAC "~/src/mitcad/tools/dev-env/setup-macos.sh"
+ssh -i ~/.ssh/mitcad_mac $MITCAD_MAC "cd ~/src/mitcad && cmake --preset dev && cmake --build --preset dev && ctest --preset dev"
+```
+
+| Script | Use |
+|---|---|
+| `sync-to-mac.sh [user@host] [dir]` | Like `sync-to-vm.sh`: stages the archive, compares contents and replaces only changed files with the sync time; unchanged files keep their times, and deleted files disappear. Keeps `build/` and `CMakeUserPresets.json`; no `._*` files or extended attributes. Defaults: `MITCAD_MAC`, `MITCAD_MAC_DIR` (`~/src/mitcad`), `MITCAD_MAC_KEY` (`~/.ssh/mitcad_mac`). |
+| `setup-macos.sh [--compiler-caches-only \| --toolchain-only]` | CMake, Ninja, ccache (universal) and sccache (arm64, or x86_64 on an Intel Mac) release archives into `~/.local` (not Homebrew), the pinned Rust toolchain, cargo-deny, vcpkg at `vcpkg.json`'s baseline, Qt via aqtinstall (`~/Qt/<version>/macos`), the pinned CEF distribution (`fetch-cef.sh`), the render worker's libraries (`build-cycles-macos.sh`, once); writes `CMakeUserPresets.json` (`dev` = `macos-debug`). Downloads are checked against the SHA-256 pins in `versions.sh`; an empty pin stops it unless `MITCAD_SKIP_HASH=1`. `--compiler-caches-only` installs only the two compiler caches, leaving other dependencies, shell files and presets alone; `--toolchain-only` stops after Qt (no cargo-deny, CEF, render libraries, shell profile entry or presets), for the jobs of the Intel Mac build ([below](#macos-on-intel-x86_64)). On an Intel Mac it takes the x86_64 archives and writes `dev` = `macos-x64-debug`. Both set ccache's size limit to 20G where the user set none. |
+
+`tools/dev-env/versions.sh` holds the pins `setup-user.sh` and
+`setup-macos.sh` share; the Windows script mirrors them by hand. The
+presets `macos-debug` and `macos-release` build for arm64 with deployment
+target 14.4 (the Qt 6.12 minimum) and the overlay triplet
+`triplets/arm64-osx-dynamic.cmake` (OCCT as dylibs, the same deployment
+target for vcpkg's libraries).
+
+The Darwin arm64 target of AppleClang 21.0.0 and Rust 1.99.0 (LLVM 23.1.1)
+already selects `apple-m1`. The former's driver command and the latter's
+target specification were inspected with a macOS 14.4 deployment target;
+Rust also enables `dotprod`, `fp16` and `lse`. An absent explicit `-mcpu`
+or `target-cpu` flag therefore does not imply generic AArch64 code in
+this toolchain. OCCT and the renderer use the same AppleClang arm64
+default. Adding the same flag would not change that CPU baseline and
+does not justify rebuilding the dependency prefix. Never use `native`
+for shipped binaries; recheck the compiler defaults when changing tools.
+
+`MITCAD_MACOS_THIN_LTO` defaults to `ON` for arm64-only Mac builds and
+affects their Release and RelWithDebInfo configurations. CMake IPO uses
+ThinLTO for C++; explicit release-only compile/link options cover
+Objective-C++, since CMake 3.31 does not emit IPO flags for its objects.
+The option requires a successful C++ IPO link probe and both languages'
+ThinLTO support; an unsupported compiler stops configuration instead of
+silently dropping LTO. Set `MITCAD_MACOS_THIN_LTO=OFF` to disable it.
+Debug, Rust profiles, Linux and Windows remain unchanged. Neither vcpkg
+nor the Cycles/OIDN build inputs change, so the existing compatible
+dependency prefix remains usable. Inspect generated compile commands,
+including Objective-C++, when changing this configuration.
+
+A controlled release comparison on the physical M1 Max with the toolchain
+above used one synthetic 17-feature design and the CPU renderer's built-in
+640 x 360, 32-sample scene. Five alternating CLI/render observations per
+configuration gave these medians:
+
+| Workload | Baseline | ThinLTO candidate |
+|---|---:|---:|
+| CLI recompute | 551.9 ms | 551.8 ms |
+| CLI process wall time | 0.71 s | 0.71 s |
+| CPU render, including denoising | 1.804 s | 1.758 s |
+| Render-worker process wall time | 1.93 s | 1.89 s |
+
+The candidate included an experimental Rust release profile with ThinLTO
+and four codegen units. It did not improve this geometry-dominated CLI
+fixture, so that Rust change was rejected. The render worker does not link
+Rust: its 2.55% render-time improvement supports retaining C++/Objective-C++
+ThinLTO independently. This is a narrow CPU result, not a general CAD or
+Metal speedup. Repeated C++ and Objective-C++ compiler commands hit ccache.
+The combined experimental rebuild took 518.85 s plus 11.17 s for the
+explicit Objective-C++ correction; those include the discarded Rust
+experiment and are not a clean build-time comparison of the retained setting.
+The candidate geometry CTest passed in 194.27 s. Application and packaging
+acceptance are separate checks; this measurement alone does not establish
+them.
+
+Final validation of the retained C++/Objective-C++ setting used a
+warning-free native arm64 Qt Release-configuration application build with
+the original Rust profile restored. Its render-worker SHA-256 stayed
+identical to the measured candidate, confirming that the renderer gain
+does not depend on the rejected Rust experiment. The geometry binary
+also stayed identical to the one that passed the geometry CTest.
+Application unit tests, CLI rendering, the 36-case IOSurface shader test,
+SPDX checks and the complete Qt modelling/version-history workflow passed.
+Required physical-Metal/OIDN preview, orbit, zoom, picking, resize and
+shutdown passed without fallback or capability skips. Generated Debug
+commands contain no LTO flags and no Cargo profile override; Qt remains
+the default frontend. This scoped validation does not claim a new signed
+release or package acceptance.
+
+Compiler caches persist outside checkouts and build folders. ccache uses
+`~/Library/Caches/ccache` by default (`ccache --show-config` shows any user
+override); CMake enables its launcher for both C++ and Objective-C++,
+including the macOS sources built with `-fobjc-arc`, unless that language
+already has a launcher. `MITCAD_COMPILER_CACHE=OFF` disables these automatic
+launchers. Linking, bundle assembly and hardened-runtime signing still run
+normally; no cache executable is installed into the application bundle.
+
+`MITCAD_RUST_COMPILER_CACHE` defaults to `ON` on macOS and `OFF` elsewhere.
+When sccache is found, both Corrosion's Rust targets and the Cargo test-build
+fixtures (debug and release, plus doctests) use it through `RUSTC_WRAPPER`,
+with `CARGO_INCREMENTAL=0` and the cache in
+`~/Library/Caches/Mozilla.sccache`. A missing tool is reported at configure;
+a wrapper/server failure fails the build, even if the shell sets
+`SCCACHE_IGNORE_SERVER_IO_ERROR=1`. A different explicit `RUSTC_WRAPPER`
+requires disabling the option. Direct `cargo` commands retain the shell's
+configuration. After changing a running sccache server's cache directory,
+stop it once with `sccache --stop-server` before the next build.
+
+Use `ccache --show-stats` and `sccache --show-stats` to inspect cache use.
+sccache caches eligible library compilations; binaries, test harnesses,
+procedural macros and other compilations that call the linker still run.
+The pinned sccache's Rust keys also include the working directory and
+Cargo's manifest paths: workspace crates in a different checkout may miss
+even when registry dependencies hit. Its `SCCACHE_BASEDIRS` setting does
+not normalize those Rust keys. Cache hits across checkouts therefore need
+actual validation and are not guaranteed for every crate; see upstream's
+[Rust limitations](https://github.com/mozilla/sccache/blob/v0.18.0/docs/Rust.md)
+and [Rust key implementation](https://github.com/mozilla/sccache/blob/v0.18.0/src/compiler/rust.rs).
+
+`MITCAD_CARGO_TARGET_DIR` (a path; empty by default) keeps cargo's builds
+outside the build folder, so that a new build folder reuses the Rust
+crates built before while its C++ tree starts clean (release builds:
+a fresh build folder, a persistent cargo folder). Empty, Corrosion builds
+the library in `<build>/cargo` and the crates' test fixtures in
+`<build>/core/cargo-test`. Set, they go to separate subfolders:
+
+| Folder | What |
+|---|---|
+| `<dir>/lib` | the library build (Corrosion: `mitcad_ffi`, `mitcad-release`) |
+| `<dir>/test-debug` | `core.cargo_build` and `core.doctests` |
+| `<dir>/test-release` | `core.cargo_build_release` and `core.doctests_release` |
+
+Corrosion always gives cargo a `--target-dir` inside the build folder, so
+configure makes `<build>/cargo` a link to `<dir>/lib`: a symbolic link, or
+a directory junction on Windows (no privilege needed). Delete such a build
+folder with a tool that does not follow links (`rmdir /s /q` on Windows,
+not Windows PowerShell 5.1's `Remove-Item -Recurse`, which descends into
+junctions). Configure refuses a real `<build>/cargo` folder left by a build
+without the variable, needs a single-configuration generator (the Ninja
+presets), and removes the link again when the variable is cleared. The
+lists of test binaries stay in `<build>/core/cargo-test`. Builds sharing
+the folder wait for each other on cargo's lock. cargo's fingerprints and
+Corrosion's folder name (`<dir>/lib/core_<hash>`, a hash of the manifest's
+path) depend on the checkout's path: reuse needs the same source path, or
+everything builds again beside the old builds. The test builds' folders
+are swept after each build (below); the library's folder only grows, and
+its owner trims it (e.g. deletes it when it passes a size limit or when
+`rust-toolchain.toml` changes).
+
+### The crates' test builds: sweep, jobs, debug information, linker
+
+cargo keeps every unit it has built in its target folder: each change of a
+dependency's version, of the selected packages' features, of flags or
+environment, of the toolchain or of the checkout's path builds the units
+again under new hashes (`<name>-<hash>` in `deps/`, `.fingerprint/`,
+`build/`) beside the old ones, and the test folder grew to tens of GB
+(mitcad#796). Three things keep `<build>/core/cargo-test` (or
+`<dir>/test-debug`, `<dir>/test-release`) near the size of one build:
+
+- **Sweep.** After a successful `core.cargo_build` /
+  `core.cargo_build_release`, `core/cargo-tests.cmake` reads the units the
+  build named in its JSON messages (every `compiler-artifact`, built or
+  fresh, and `build-script-executed`) and removes from that profile's
+  folder (`debug/` or `release/` under `CARGO_TARGET_DIR`) what they do not
+  name: `deps/` files and folders `<name>-<hash>.*` of other hashes,
+  `.fingerprint/` and `build/` folders of other hashes, and the
+  `incremental/` sessions of crates no longer built (and a crate's oldest
+  sessions beyond its number of units). It logs the count and size by
+  kind. Programs' files and fingerprints stay (cargo's messages name a
+  program only by its copy outside `deps/`), as does anything written after
+  the build started. Nothing the build used is removed, so the next build
+  of the same sources compiles nothing. `MITCAD_CARGO_SWEEP=0` in the
+  environment turns the sweep off; do that when several checkouts share
+  one `MITCAD_CARGO_TARGET_DIR`, as each build would otherwise remove the
+  others' units.
+- **Jobs by memory.** Unless `CARGO_BUILD_JOBS` is set, the test builds
+  run one cargo job per 2.5 GiB of the memory available when the build
+  starts (at least one, at most the logical cores;
+  `MITCAD_CARGO_JOB_MIB` changes the 2.5 GiB): a rustc job of these builds
+  (a large crate, or a test binary's link) takes up to about 2.5 GiB, and
+  a job per core ran a Windows VM of 10-19 GB out of memory once the
+  crates were split. On Linux a memory limit of the build's cgroup
+  (check-all's slice, mitcad-testrun's scopes) counts as well.
+  `check-all.sh` sets `CARGO_BUILD_JOBS` itself unless the caller did
+  (mitcad#2844): half the cores, at most 8, and at most one per 3 GiB of
+  the memory available when the check starts (MemAvailable, or the
+  check's memory limit when that is smaller; `MITCAD_CARGO_JOB_MIB`
+  changes the 3 GiB), at least one; its log's head prints the count
+  (`== cargo jobs <n>`). A caller that fixes `CARGO_BUILD_JOBS` (a release
+  script, a job queue) overrides both counts, so leave it unset there
+  unless the machine needs fewer: 12 fixed jobs peaked at 21.6 GB and
+  were killed for memory beside the machine's other work.
+- **Fixed incremental setting.** `CARGO_INCREMENTAL` is part of the units'
+  hashes, so one inherited from the shell built every MitCad crate a second
+  time. The test builds and doctests set it themselves: on for debug, off
+  for release (cargo's defaults), off for debug too with
+  `-DMITCAD_CARGO_TEST_INCREMENTAL=OFF` (smaller folder, slower rebuilds of
+  a changed crate) or with the Rust compiler cache. A `CARGO_INCREMENTAL`
+  in the shell no longer affects them. Other variables that change the
+  hashes, `RUSTFLAGS` and `CARGO_PROFILE_*` / `CARGO_BUILD_*` among them,
+  are still taken from the environment: keep them the same between runs.
+- **Debug information.** `[profile.test]` in `core/Cargo.toml` keeps line
+  tables only (`debug = "line-tables-only"`): panics and backtraces still
+  show files and lines, while the test binaries, their `.pdb` files and
+  their links shrink. The application's builds keep full debug information
+  for the crash reports. `CARGO_PROFILE_TEST_DEBUG=true` builds the tests
+  with full debug information for a debugger (as a second build; the
+  sweep removes it after the next normal build).
+- **Linker (Linux, mitcad#2844).** The test binaries (about 40, a few
+  hundred MB each, each linked with all its dependencies) and the
+  doctests link with mold when the configure finds `ld.mold`
+  (`~/.local/opt/mold/bin`, which `tools/dev-env/install-mold.sh` and
+  `setup-user.sh` fill with the version pinned in `versions.sh`, or on
+  `PATH`), else with the system's `ld.lld`, else with the toolchain's
+  default (rust-lld on x86-64 since Rust 1.90, GNU ld on aarch64).
+  `-DMITCAD_RUST_TEST_LINKER=auto|mold|lld|default` chooses (default
+  `auto`); the configure prints "Rust test builds link with …". It goes to
+  the test builds and doctests only, as `-C link-arg=-fuse-ld=<kind>`
+  (and `-B<folder>` where that folder is not on `PATH`) in their
+  `RUSTFLAGS` and `RUSTDOCFLAGS`, after a `RUSTFLAGS` of the configure's
+  environment; `core.cargo_build`'s log prints them. The C compiler rustc
+  links through needs `-fuse-ld=mold`, which GCC has from 12.1 (Ubuntu
+  24.04: GCC 13). The release packages are unchanged: Corrosion builds
+  the Rust code as static libraries, which the C++ linker links, so a
+  Rust linker would not change them. A changed choice builds the test
+  units again once (`RUSTFLAGS` is part of their fingerprints).
+  A machine set up before mold came in gets it with
+  `tools/dev-env/install-mold.sh` run as the user (a Linux build root:
+  `build-root.sh run --bind <checkout> <root> <home>
+  <checkout>/tools/dev-env/install-mold.sh`, which installs it into the
+  root's `<home>`), on every machine that builds the tests, then a
+  configure; a configure that found no linker looks again each time, so
+  the next check's configure takes it. Compare `core.cargo_build`'s time
+  and peak in the test runner's table only on a warm build after that
+  first full one.
+
+### Links of the Rust library (Linux debug builds)
+
+The C++ programs link the Rust code as one static library,
+`<build>/core/libmitcad_ffi.a`. In a Linux debug build it is about
+2.1 GB: with split-debuginfo `unpacked` each crate's rlib carries its
+`.dwo` files as members, the static library takes them all (about 4,200
+`.dwo` members, 1.2 GB, which the linker never reads; debuggers read the
+`.dwo` files in cargo's `deps/` folder), and the 4,500 object members are
+about 0.9 GB. Fourteen programs link it (the application, `mitcad-cli` and
+twelve tests), and all of them become ready the moment the library is
+built.
+
+Each of those links with GNU `ld` charges about 1.5 GB to the build's
+cgroup (`test_bridge`: 26-30 s, 1.8 GB peak RSS, of which 1.5 GB charged;
+the application 62 s, 2.9 GB peak RSS). In mitcad#1441 two builds under systemd memory
+limits started 22 such links at once; the memory went past the limits'
+`MemoryHigh` with little swap allowed, and the kernel throttled every
+`ld` in its reclaim instead of failing it: they ran at about 90 % CPU,
+read nothing more and never finished. The same link of `test_bridge` in a
+scope with `MemoryHigh=1200M` and no swap made no progress in 5 minutes;
+with `MemoryHigh=1600M` it finished in 26 s. The library's size was not
+the cause: GNU ld 2.46 links `test_bridge` against a copy of the library
+padded to 3.2 GB (150,000 of its 267,000 symbol-table offsets past 2^31)
+in the same 30 s, and without its `.dwo` members (0.93 GB) with the same
+memory and 4 s faster.
+
+So a Linux Ninja debug build runs these links in a job pool of their own,
+`mitcad_rust_link` (`cmake/RustLinkPool.cmake`; configure prints
+"Links with the Rust library: 14 programs, 3 at once"): three at a time,
+at most about 7 GB together (the application and two tests), whatever
+the build's parallelism, instead of about 25 GB for all fourteen. A fresh
+`dev` build (`CMAKE_BUILD_PARALLEL_LEVEL=8`, in a 10 GB scope) linked all
+fourteen against a 2.143 GB library in about 4 minutes after the library
+was built. The other links and the compiles keep the build's parallelism.
+`-DMITCAD_RUST_LINK_JOBS=<n>` changes the depth (0: no pool, every link at
+once as before). Windows, macOS, the release builds and other generators
+are unchanged. The pool finds the programs by their links (directly or
+through a library that links `mitcad_ffi`), so a new program that links
+the bridge joins it without a change here.
+
+### macOS allocator experiments
+
+The pinned OCCT 8.0.1 defaults to `USE_MMGR_TYPE=NATIVE`. In this build,
+`Standard::Allocate` calls `calloc`, and `Standard::AllocateOptimal` calls
+`malloc`; `MMGT_OPT` does **not** select an allocator. Its environment
+variable is read only when OCCT is compiled with `USE_MMGR_TYPE=FLEXIBLE`.
+That configuration maps `MMGT_OPT=0` to the system allocator, `1` to OCCT's
+pool and `2` to the scalable allocator. The last option requires `USE_TBB`:
+without it, OCCT's scalable-allocation calls fall back to the system
+allocator. Inspect the actual build cache and
+[`Standard.cxx`](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_1/src/FoundationClasses/TKernel/Standard/Standard.cxx)
+before comparing settings. A changed environment variable alone is not
+evidence that the allocator changed.
+
+Keep experimental libraries in a separate prefix. Verify the loaded
+`TKernel` and `Standard::GetAllocatorType()` after the first OCCT allocation.
+A process-wide malloc replacement is a different experiment: inspect
+`malloc_zone_from_ptr`/`malloc_get_zone_name` on ordinary and OCCT allocations
+as well as the loaded libraries. For mimalloc, also check heap membership
+with `mi_is_in_heap_region`. Its upstream
+[macOS override instructions](https://github.com/microsoft/mimalloc/blob/v3.5.3/readme.md#dynamic-override-on-macos)
+use a shared library; loading it successfully alone does not prove that
+allocations reached it.
+
+Use a fixed optimized CLI and one synthetic design, for example the saved
+`tools/cli/tests/perf_join_pattern.json` fixture. Run each candidate in a
+fresh process with `info <design> --timings`, without a result store. Report
+the feature recompute times separately from process wall time and peak
+resident memory (`/usr/bin/time -l` on macOS reports the latter in bytes).
+The CLI's `--timings` report does not measure viewport meshing or display.
+`MITCAD_TEST_ONLY` selects `guarded` geometry tests by a name substring,
+and in the geometry's bundled tests (`test_geometry_<bundle> <test>`) the
+test functions by their whole names (`geometry/tests/test_only.hpp`, a
+comma-separated list, mitcad#2310);
+`test_geometry --part <name>` runs one part of the suite (`--list` names
+them; each is the ctest `geometry.suite.<name>`, mitcad#832). The long
+thread and sweep groups are numbered parts of about equal time
+(`thread.1`-`thread.3`, `sweeps.1`-`sweeps.5`, mitcad#870); a test of a
+second or more prints its time, for moving a test between them.
+Legacy groups that call their cases directly still run, so inspect the
+test entry point before treating a filtered invocation as one isolated
+case. Keep workload, compiler flags, thread
+limits and successful assertions equal across candidates. No allocator is
+adopted merely from these setup checks; timings, memory and allocation
+failure handling decide whether a replacement is worth shipping.
+
+The bounded comparison on 24 October 2026 used a physical M1 Max
+(10 CPU cores, 32 GiB), macOS 27.0.1 (26A434), AppleClang 21.0.0 and
+the optimized 0.26.0 CLI/geometry binaries at `378aec0c`. Each row is the
+median of five fresh processes; the candidate order rotated between
+repetitions and no build ran concurrently. The design was the synthetic
+90-pin join fixture above. The geometry workload was `test_geometry` with
+`MITCAD_TEST_ONLY=test_the_check_where_changed_gives_the_whole_checks_answer`:
+the perforated-plate case from `test_large_bodies.cpp` plus the legacy
+groups that do not use `guarded` (996 input-checked operations in total).
+Its time and RSS include those groups, not just the plate. RSS is the median of
+each process's maximum resident size, in MiB.
+
+| Allocator | Recompute ms | CLI wall s | CLI RSS MiB | Geometry wall s | Geometry RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shipped native/system | 547.9 | 0.71 | 75.38 | 7.02 | 185.48 |
+| Native + mimalloc 3.5.3 override | 526.0 | 0.70 | 77.98 | 6.74 | 190.34 |
+| FLEXIBLE, system (`0`) | 562.0 | 0.73 | 77.41 | 7.07 | 185.41 |
+| FLEXIBLE, OCCT pool (`1`) | 855.9 | 1.04 | 91.47 | 11.04 | 217.27 |
+| FLEXIBLE, TBB (`2`) | 553.2 | 0.72 | 79.84 | 7.06 | 182.59 |
+
+The separate FLEXIBLE TKernel used the same patched OCCT 8.0.1 source,
+arm64, deployment target 14.4 and `-O3`, with TBB 2023.1.0 enabled.
+Only that uninstalled TKernel was substituted; the three FLEXIBLE rows
+share the identical binary. Enabling TBB also changes OCCT's parallel
+runtime, so comparisons with the shipped non-TBB binary are not solely
+allocator comparisons. Loaded-library and allocator-type probes verified
+all three selections. The mimalloc override was pinned to the existing
+vcpkg baseline and its source hash; probes of ordinary, aligned and OCCT
+allocations verified the mimalloc zone and heap membership in the actual
+CLI process. Diagnostic probes were absent from the timed runs.
+
+The pinned TBB malloc proxy loaded and registered a `tbbmalloc` zone on
+this OS, but ordinary and OCCT allocations still used `DefaultMallocZone`.
+That ineffective process-wide override is excluded from the table; it is
+different from the verified FLEXIBLE/TBB row.
+
+Decision: retain the system allocator. The pool is slower and larger;
+TBB brings no speed gain here. Mimalloc improves feature recompute and
+the geometry case by about 4%, but CLI wall time changes by only 0.01 s
+and median RSS increases in both workloads. The geometry maximum RSS
+across the five runs rises from 187.95 to 200.28 MiB. This narrow benefit
+does not justify adding a process-wide shipped allocator and its
+packaging/failure-handling obligations. All 50 timed workload invocations
+completed successfully. No dependency, allocator, out-of-memory policy
+or package signature was changed. These are synthetic workload results,
+not a corpus, viewport-meshing or rendering speedup claim.
+
+## macOS: bundle and UI
+
+- macOS uses the shared Qt UI only (owner 6.11.2026,
+  [macos-shared-qt.md](macos-shared-qt.md)): the macOS presets
+  (`macos-debug`, so the VM's `dev`, and `macos-release`) set
+  `MITCAD_MACOS_SHARED_QT_UI=ON`, and `MITCAD_MACOS_NATIVE_UI=ON` is a
+  configure error: the AppKit frontend is not built until native UI work
+  resumes ([native-macos-ui.md](native-macos-ui.md) keeps its design and
+  state). `#ifdef Q_OS_MACOS` is for behaviour the system or the keyboard
+  needs; the 0.48 macOS presentation is under `MITCAD_MAC_UI`, built only
+  with `-DMITCAD_MACOS_SHARED_QT_UI=OFF` for comparison.
+- The macOS UI tests (`app.ui-macos*`) run the Qt frontend; run GUI tests
+  in the isolated VM, where `macos_desktop` lets one at a time hold the
+  window server. The macOS release check is `tools/release-check-macos.sh`
+  ([macos-shared-qt.md](macos-shared-qt.md#release-check)).
+- The app is a `MACOSX_BUNDLE` (`mitcad.app`) with
+  `app/packaging/macos/Info.plist.in`. `MITCAD_BUNDLE_ID` (default
+  `fi.nocodo.mitcad`) is a placeholder: fix it before the first release,
+  since preferences and signatures are keyed on it. `Mitcad.icns` is built
+  from `app/packaging/icon/mitcad.svg` by `mitcad-iconset` and `iconutil`.
+- `cmake --install <build> --prefix <dir>` deploys Qt with `macdeployqt`,
+  copies the vcpkg dylibs into `Contents/Frameworks` and the licence texts
+  into `Contents/Resources/licenses`.
+  It also installs the render worker `mitcad-render` (every build has it)
+  in `Contents/MacOS`, its dependencies and Open Image Denoise's
+  runtime-loaded CPU/BNNS and Metal modules in `Contents/Frameworks`, and their licence
+  texts. The complete Cycles Metal runtime source tree is installed in
+  `Contents/Resources/cycles/source`. `setup-macos.sh` prepares the pinned
+  CPU and Metal rendering and denoising dependencies using
+  `tools/dev-env/build-cycles-macos.sh` in the guest;
+  see [rendering.md](rendering.md#macos).
+- `tools/package-macos.sh [build dir]` installs, signs ad hoc, checks and
+  makes a `.dmg`. Developer ID signing (`MITCAD_SIGN_IDENTITY`) and
+  notarisation (`MITCAD_NOTARY_PROFILE`) need an Apple Developer account.
+  The Finder's Quick Look thumbnail extension
+  (`Contents/PlugIns/MitCadThumbnails.appex`, mitcad#1696) is signed again
+  after the deep signature with its own entitlements (the App Sandbox,
+  `app/packaging/macos/QuickLookThumbnails.entitlements`), then the
+  application around it.
+- `tools/check-bundle-macos.sh <Mitcad.app>`: only system and bundled
+  libraries linked, relative rpaths, arm64 everywhere, and `Info.plist`,
+  icon, licence texts, the complete Metal source manifest, the
+  `libqmacstyle` style plug-in
+  (without it Qt falls back to its own cross-platform style) and the
+  sandboxed Quick Look thumbnail extension for `.mitcad` present.
+- `app/platform/macos/*.mm` is Objective-C++ with ARC, linked with AppKit,
+  as warning-free as C++ (`mitcad_warnings`); AppKit calls newer than 14.4
+  are guarded with `@available`.
+- `--chrome=docked|floating` tries both layouts; the log's
+  start-up lines say which was chosen. In the VM, look with the test
+  driver (`MITCAD_TEST_INPUT`, `TestDriver.hpp`): `screenshot` and
+  `screenshot-dialog` grab widgets, `screenshot-screen` the composed
+  windows;
+  `screenshot-screen` saves the app's own windows as the window server
+  shows them (no Screen Recording permission; software GL may be blank
+  there, so glass is checked on hardware:
+  [checklist](macos-trackpad-checklist.md)). `screencapture` and
+  `osascript` do not work over SSH. Check both appearances
+  (`defaults write -g AppleInterfaceStyle Dark`, `defaults delete -g
+  AppleInterfaceStyle`) and restore light.
+
+## Tools downloaded from releases
+
+Build tools that are neither Ubuntu nor winget packages are downloaded
+from a pinned GitHub release and checked against GitHub's published
+SHA-256 digest. None is linked into MitCad; only the AppImage runtime is
+shipped.
+
+| Tool | Script, folder | Release asset | SHA-256 |
+|---|---|---|---|
+| ccache 4.14.1 for Windows | `setup-ccache-windows.ps1`, `C:\dev\ccache` | https://github.com/ccache/ccache/releases/download/v4.14.1/ccache-4.14.1-windows-x86_64.zip | `6219f3865ca59aec41ee4b678df171d5d35855ecb2b6dbbbd20690b3a68af7b4` |
+| ccache 4.14.2 for macOS (universal) | `setup-macos.sh`, `~/.local/bin` | https://github.com/ccache/ccache/releases/download/v4.14.2/ccache-4.14.2-darwin.tar.gz | `cf240009630b605b775c7c5c7b7105a3b196c79f31af322c1557969aa28003fc` |
+| sccache 0.18.0 for Apple Silicon | `setup-macos.sh`, `~/.local/bin` | https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-aarch64-apple-darwin.tar.gz | `308184519b646f5125289e8515b36f6ca65a13a041923994aebe702348674e8e` |
+| linuxdeploy 1-alpha-20251107-1 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage | `c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d` |
+| linuxdeploy-plugin-qt, continuous build of 22 August 2026 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage | `cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617` |
+| appimagetool 1.9.1 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage | `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0` |
+| ISPC 1.31.0 (compiles Open Image Denoise) | `build-cycles.sh`, `<prefix>/src` | https://github.com/ispc/ispc/releases/download/v1.31.0/ispc-v1.31.0-linux.tar.gz | `d74089c835e10fd7e2c4b9225ced38b87d1fb53d35c7ceabd48cdf035da11b11` |
+| ISPC 1.31.0 for Apple Silicon (compiles Open Image Denoise) | `build-cycles-macos.sh`, `<prefix>/src` | https://github.com/ispc/ispc/releases/download/v1.31.0/ispc-v1.31.0-macOS.arm64.tar.gz | `eac8009da38d41074d0adcf1fad4a3412fc9644a81ee5a49efeb07eac505b6ec` |
+| sccache 0.18.0 for Linux aarch64 | `setup-user.sh`, `~/.local/bin` | https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-aarch64-unknown-linux-musl.tar.gz | `2b3284d5da3b46a47dc4229e75bb7b88ac4aa99c8d754fb7d2f84997e5a4354a` |
+| linuxdeploy 1-alpha-20251107-1 for aarch64 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-aarch64.AppImage | `620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff` |
+| linuxdeploy-plugin-qt for aarch64, continuous build of 22 August 2026 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-aarch64.AppImage | `d5b5a9020065cefda8c7af7c9500f686b23640eac50c88201a81752c6ee2e49c` |
+| appimagetool 1.9.1 for aarch64 | `install-appimage-tools.sh`, `~/appimage-tools` | https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage | `f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158` |
+| ISPC 1.31.0 for Linux aarch64 (compiles Open Image Denoise) | `build-cycles.sh`, `<prefix>/src` | https://github.com/ispc/ispc/releases/download/v1.31.0/ispc-v1.31.0-linux.aarch64.tar.gz | `660ccac47ff7e0980b89b00a3ebd70201acf55f9e816c127fc28e868ab456193` |
+| mold 3.0.0 (links the crates' test builds) | `install-mold.sh`, `~/.local/opt/mold` | https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz | `6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189` |
+| mold 3.0.0 for Linux aarch64 (links the crates' test builds) | `install-mold.sh`, `~/.local/opt/mold` | https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-aarch64-linux.tar.gz | `52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577` |
+
+The aarch64 rows are for [Linux on 64-bit ARM](#linux-on-64-bit-arm-aarch64);
+the scripts pick the row of the machine's architecture (`uname -m`).
+
+`build-cycles.sh --cuda` (mitcad#50; `setup-user.sh` passes it unless
+`MITCAD_RENDER_CUDA=0`) fetches the CUDA compiler's
+components (`cuda_nvcc` 12.9.86, `cuda_cudart` 12.9.79, `cuda_cccl`
+12.9.27 of CUDA 12.9.1) from
+https://developer.download.nvidia.com/compute/cuda/redist/ and checks
+them against the SHA-256 digests NVIDIA lists in `redistrib_12.9.1.json`
+there (pins in `versions.sh`); when no GCC of version 14 or older is
+installed, it unpacks the distribution's `g++-14` packages
+(`apt-get download`). `build-cycles.ps1 -Cuda` (mitcad#202;
+`setup-windows.ps1` likewise) fetches the same components' Windows
+archives (`CUDA_*_WINDOWS_SHA256`, from the same JSON) and uses MSVC as
+the host compiler. All are build tools only; see
+[rendering.md](rendering.md#building).
+
+QtKeychain (BSD-3-Clause; the live updates' credentials in the system's
+keychain, mitcad#89) is built by CMake on every platform from its release's
+source archive (`cmake/Keychain.cmake`, FetchContent as for Corrosion),
+pinned in `versions.sh` (`QTKEYCHAIN_VERSION` 0.17.0, `QTKEYCHAIN_SHA256` of
+https://github.com/frankosterfeld/qtkeychain/archive/refs/tags/0.17.0.tar.gz),
+as a static library against the build's Qt: the packages carry no library
+of its own, only its licence text. On Linux it needs Qt's D-Bus module and
+libsecret's headers (`libsecret-1-dev`); libsecret itself is loaded at run
+time when the system has it, so MitCad starts without it.
+
+`build-cycles.sh` also builds the render worker's libraries from pinned
+sources (`versions.sh`): Open Image Denoise 2.5.1's source release
+(SHA-256 `e71fd043…c36`) and Cycles at tag v5.2.0 (commit `3b97e190…`);
+see [rendering.md](rendering.md#building). Those are linked; ISPC is not.
+On Windows `build-cycles.ps1` does the same with MSVC and reads the pins
+of `versions.sh`; it takes ISPC's Windows release (SHA-256
+`9a187938…140a`, `ISPC_WINDOWS_SHA256`); see
+[rendering.md](rendering.md#windows).
+
+linuxdeploy-plugin-qt publishes digests only for its continuous build, so
+the check fails whenever it is rebuilt; update the digest in the script.
+The tools are extracted (`--appimage-extract`, no FUSE). The AppImage
+runtime is taken from the start of appimagetool's own AppImage (with its
+update-information and signature sections cleared), so packing downloads
+nothing.
+
+An internal test build of the MitCad Cloud branch (version marked
+`-cloud-test` with `MITCAD_VERSION_SUFFIX`, never published) is made with
+these packaging tools as [tools/cloud-test-build.md](../tools/cloud-test-build.md)
+describes.
+
+## Windows installer
+
+Built in the VM from a release build with CPack
+([cmake/Packaging.cmake](../cmake/Packaging.cmake)):
+
+```bat
+tools\dev-env\msvc.cmd cmake --build --preset dev --target package
+powershell -ExecutionPolicy Bypass -File tools\installer-windows-test.ps1 -MesaDir C:\dev\mesa\bin
+```
+
+`package` writes `mitcad-<version>-windows-x64.exe` (NSIS 3) and the same
+files as a `.zip`. The installer script is our own,
+[packaging/windows/NSIS.template.in](../packaging/windows/NSIS.template.in)
+(CPack finds it through `CPACK_MODULE_PATH`). It runs as the user
+(`RequestExecutionLevel user`) and installs either
+
+- **just for me** (the default): into `%LOCALAPPDATA%\Programs\Mitcad`,
+  with the Start menu shortcut, the `.mitcad` file type with Explorer's
+  thumbnail handler `mitcad-thumbnails.dll` (mitcad#1695,
+  [filetype.nsh](../packaging/windows/filetype.nsh): its COM class in the
+  64-bit view), MitCad under Open with for the files it imports
+  (`OpenWithProgids` naming `Mitcad.Import`, mitcad#2527; their defaults
+  stay) and the uninstall entry under `HKCU`; no administrator
+  rights, so no UAC prompt;
+- **for all users:** into `Program Files\Mitcad`, registered under `HKLM`
+  (32-bit view, as earlier releases). Only this choice asks for elevation:
+  the installer starts itself again elevated (`runas`) with `/AllUsers
+  /Elevated`.
+
+The page *Choose Users* after the licence offers the choice; it starts on
+*For all users* only when MitCad is installed for all users and not for
+the current user.
+An earlier version in the same scope is uninstalled first (its own
+uninstaller, silently, in place). Silent installs: `/S` installs just for
+the current user, `/S /AllUsers` for all users (`/CurrentUser` says the
+default explicitly), and `/D=<dir>` (last, without quotes) sets the folder
+in both. A silent install whose `/D` is the folder of the installation
+for all users, which is what the updater of an earlier release runs,
+stays for all users. The installer writes the scope into
+`<dir>\installation.ini` (`[Installation]`, `Scope=user` or `all`), which
+the uninstaller and the [automatic updates](updates.md) read; an
+installation without it is an earlier release's, which was for all users.
+The uninstaller removes the files and the keys of its own scope only;
+for all users it elevates as the installer does.
+
+No file is replaced while a program from the installation runs
+(mitcad#1454). A running program keeps its executable and its DLLs
+locked, and an update that skipped them once left a new `mitcad.exe` with
+the previous release's OCCT DLLs (an MCP bridge, `mitcad-cli mcp
+--connect`, loads all of OCCT and ran for days). Before the earlier
+version is uninstalled, the installer lists the processes whose program
+is in the installation folder (`K32EnumProcesses`,
+`QueryFullProcessImageNameW` through the System plugin), asks the MCP
+bridges among them to end (each waits on the event
+`Local\MitcadBridgeQuit-<pid>`, [app/update/RunningPrograms.hpp](../app/update/RunningPrograms.hpp))
+and gives everything up to five seconds. With pages, what still runs is
+named in a task dialog (`XPStyle on` for the common controls 6; a message
+box with *Yes*, *No* and *Cancel* without them), with *End Them*, *Retry*
+and *Cancel* (back to the folder page), mitcad#1584: *End Them* ends the
+programs from `bin` of the installer's session except `mitcad.exe`
+(`TerminateProcess`) and asks each MitCad to close as quitting it does
+(`WM_CLOSE` to its first design window, titled `<design> - MitCad
+<version>`), so that MitCad asks about unsaved changes; a MitCad that
+still runs then is named with *End Anyway*, which ends it too. A silent
+install ends with exit code 3 and changes no file, and ends no program,
+unless `/EndPrograms` is given: the updater passes it only after the
+person chose *End Them and Install* ([updates.md](updates.md)), and the
+installer then ends the programs from `bin` of its session except
+`mitcad.exe` first, with its own rights (elevated for all users; the
+elevation passes the switch on). `AllowSkipFiles off`:
+a file that cannot be written is never skipped (*Retry* or *Cancel*; a
+silent install aborts). Exit codes: 0 done, 1 cancelled, 2 aborted (also
+when the earlier version could not be uninstalled or a file could not be
+written), 3 programs from the installation are running (silent; nothing
+changed; with `/EndPrograms`, programs it could not end, such as a
+MitCad or another session's program), 740 elevated but still without
+administrator rights, 1223 elevation refused.
+
+`mitcad.exe` and `mitcad-cli.exe` check at start-up that the OCCT DLLs
+they loaded are the ones they were built with
+([app/update/InstallationCheck.cpp](../app/update/InstallationCheck.cpp)):
+the build ([cmake/OcctBuildStamp.cmake](../cmake/OcctBuildStamp.cmake))
+records the link time stamp and image size from each OCCT DLL's PE
+header, and the loaded modules' headers must match. On a mismatch MitCad
+names the DLLs and the programs still running from `bin`, asks to close
+them and install again, and starts nothing else (exit code 3);
+`mitcad-cli` prints the same and exits with 4. `MITCAD_SKIP_INSTALLATION_CHECK=1`
+turns the check off, should it ever be wrong about an installation.
+
+Contents: `bin` (executables, Qt, vcpkg DLLs,
+VC++ runtime, `qt.conf`), `plugins` (via `windeployqt`), licences
+(`LICENSE`, `THIRD-PARTY-NOTICES.txt`, `licenses\` with the font and every
+vcpkg port's `copyright`), uninstaller. Never included: Mesa, Qt's
+software OpenGL, PDBs. The render worker
+`mitcad-render.exe` is installed with its DLLs (Open Image Denoise's too, its
+CUDA device with `-Cuda`),
+its CUDA kernels in `bin\cycles\lib` (a render prefix built with `-Cuda`)
+and the licences of Cycles (with cuew's) and Open Image Denoise
+([rendering.md](rendering.md#windows)).
+
+`tools/installer-windows-test.ps1` (ctest `app.installer-windows` once
+the installer exists) checks that the installer asks for no elevation,
+then in each scope (`-Scope both|user|all`) installs silently into a
+folder of the test's own and checks the scope's registration (uninstall
+entry, `installation.ini`, file type, the thumbnail handler's registration
+with `test_thumbnail_handler --registered` getting thumbnails through it,
+Start menu shortcut, nothing in the other scope). Just for the current user it checks the files, runs
+`mitcad-cli`, `mitcad.exe --version` and the render worker (a test render,
+`--list-devices`; the build's GPU kernels installed) with a system-only `PATH`,
+checks that the installed `mitcad-updater.exe` does not run an installer
+whose SHA-256 is not the given `--sha256`, or without one (mitcad#603),
+checks files in use (mitcad#1454: with a `mitcad-cli mcp` from `bin`
+running, the silent installer ends with code 3, ends nothing and no file
+of `bin` changes; the updater asks whether to end it, and on *Cancel*
+changes nothing and its log names `mitcad-cli.exe`; a running
+`mitcad-cli mcp --connect` is asked to end and the install replaces every
+file with the package's; mitcad#1584: the silent installer with
+`/EndPrograms` ends a `mitcad-cli mcp` and installs, and the updater's
+*End Them and Install* ends it and installs every file of the package;
+the test answers the updater's task dialog by posting `TDM_CLICK_BUTTON`),
+and, with `-MesaDir`, renders a screenshot and checks that *End Them and
+Install* asks a MitCad with an unsaved design to close, which asks to
+save and is not ended (*Cancel* then changes nothing); for all users it reinstalls with
+only `/D=` as an earlier release's updater does. With `-MesaDir` it tests
+the automatic update in both scopes ([updates.md](updates.md#tests);
+`-NoUpdate` skips it) in a build configured with
+`-DMITCAD_UPDATE_TEST_HOOKS=ON`; a build without it (the `dev` preset that
+inherits `windows-release`) is checked to ignore the update tests'
+variables ([updates.md](updates.md#the-test-hooks)). Then it uninstalls and checks that no key of that
+scope is left. It changes the `.mitcad` file type under `HKCU` and `HKLM`
+and replaces an installation of either scope: run it only in the VM.
+Session 0 cannot show a UAC prompt, so the test runs with administrator
+rights and the elevation itself is not exercised.
+
+Signing a release: [updates.md](updates.md#signing-a-release).
+
+Icons: edit `app/branding/mitcad.svg` (64 px and up) and
+`mitcad-small.svg` (below 64 px), then run `tools/make-icons.sh` in the
+distro; the PNGs and `mitcad.ico` it writes are committed.
+
+Not done yet: Authenticode signing (SmartScreen warns) and bundling the
+licence texts of compiled-in Rust crates.
+
+## Linux AppImage
+
+`Mitcad-<version>-x86_64.AppImage` (`Mitcad-<version>-aarch64.AppImage`
+on [64-bit ARM](#linux-on-64-bit-arm-aarch64)), built in the distro:
+
+```bash
+tools/dev-env/install-appimage-tools.sh            # once
+cmake --build --preset dev --target appimage
+```
+
+The target ([cmake/AppImage.cmake](../cmake/AppImage.cmake),
+[packaging/linux/make-appimage.sh](../packaging/linux/make-appimage.sh))
+installs into `build/dev/appimage/AppDir` (executables, desktop file,
+icons, licences incl. `packaging/linux/THIRD-PARTY-NOTICES.txt`), then:
+
+- linuxdeploy copies needed libraries into `usr/lib` and gives every
+  executable in `usr/bin` and every library an `$ORIGIN` RUNPATH, so
+  none of them loads a system's Qt; its Qt plugin adds the X11 platform (GLX and EGL
+  integrations), the Wayland platform with its shell, EGL and decoration plugins
+  (`EXTRA_PLATFORM_PLUGINS`, mitcad#2031; `make-appimage.sh` copies the Wayland folders
+  from Qt when the plugin leaves them out), image formats, SVG
+  icons and TLS backends. glibc, libstdc++, X11/xcb, OpenGL and EGL, fontconfig
+  and FreeType stay the system's, and so do GLib, libcups, Wayland's client libraries and the GPU
+  drivers (`make-appimage.sh` excludes them for the Qt plugin too, through
+  `LINUXDEPLOY_EXCLUDED_LIBRARIES`, and fails when one is in `usr/lib`).
+  GLib (mitcad#1654): Insert › Component from Web's web browser component,
+  loaded at run time from the user's data folder, takes libgobject and
+  libgio from the system; with the build root's GLib 2.80 bundled, the
+  system's libgobject ran on the bundled libglib, and on GLib 2.86 or newer
+  the module did not load (`undefined symbol: g_string_copy`). Libraries
+  nothing in the AppDir needs (those an excluded library needs, such as
+  libmount of libgio) are removed; what is loaded by name (`--library`:
+  libssl, Open Image Denoise's device modules) stays. `appimage-test.sh`
+  loads the component in the running AppImage (`--browser`, or the build's
+  `browser-component`).
+- OpenSSL comes as a pair of one build (mitcad#954): the render worker
+  links vcpkg's `libcrypto.so.3` (minizip-ng's), so `libssl.so.3` from
+  the same folder goes in too, and Qt's OpenSSL TLS backend, which loads
+  both by name at run time, finds them in `usr/lib` (libQt6Core's
+  `$ORIGIN` RUNPATH) before the system's. With libcrypto alone it took the
+  system's libssl on top of the bundled libcrypto, two OpenSSL builds in
+  one process, and on some distributions no TLS at all. The bundled
+  libcrypto's `ENGINESDIR` and `MODULESDIR`, vcpkg's install folder on the
+  build machine (they follow the install prefix), are rewritten to
+  `/nonexistent/…`, so no other OpenSSL's modules load into it;
+  `OPENSSLDIR` stays `/etc/ssl` (the system's `openssl.cnf`), and Qt reads
+  the system's CA certificates itself (Fedora's
+  `/etc/pki/tls/certs/ca-bundle.crt` among them). Where the system's
+  `openssl.cnf` does not load in the bundled OpenSSL (mitcad#1208: an
+  option only the distribution's patched OpenSSL knows, such as
+  openSUSE's `rh-allow-sha1-signatures`), MitCad loads the AppImage's own
+  minimal configuration in its place (`usr/share/mitcad/openssl.cnf`,
+  from `packaging/linux/openssl.cnf`; TLS 1.2 or newer) and logs
+  `TLS: the system's OpenSSL configuration failed to load (<first
+  error>); using the AppImage's own`; a configuration that loads is used
+  as before ([app/update/OpenSslConfiguration.hpp](../app/update/OpenSslConfiguration.hpp)).
+  The header of `make-appimage.sh` gives the reasons.
+- The render worker `mitcad-render` goes in
+  with its libraries (and Open Image Denoise's CPU device module) and
+  their licences ([rendering.md](rendering.md#appimage)).
+- ELF files are stripped.
+- appimagetool packs it with the pinned runtime. No AppImage update
+  information and no GPG signature: MitCad's own manifest signature is
+  what counts.
+
+Release AppImages come from a `linux-release`-based preset, built on
+**Ubuntu 24.04** (a 24.04 distro, VM or container: glibc 2.39), the
+oldest supported system. The AppImage needs the glibc of the system it
+was built on, so a release built on a newer distribution does not start
+on 24.04 or the distributions based on it (mitcad#789); a newer Linux
+host builds it in an Ubuntu 24.04 build root
+([Linux on a newer host](#linux-on-a-newer-host)). Without FUSE run
+it with `--appimage-extract-and-run`.
+
+At each start the AppImage writes its desktop file (`Exec` = the
+AppImage with `%f`, `MimeType=` with the types of the files MitCad opens
+so that file managers offer it for them, mitcad#2527,
+`StartupWMClass=Mitcad`, `TryExec`, `X-AppImage-Name` and
+`X-AppImage-Version` for AppImage managers, merged into an entry already
+there so that a manager's own keys stay, mitcad#2413) and icons into
+`$XDG_DATA_HOME` if they differ, so docks show the icon, and with them
+the file managers' thumbnails of designs (mitcad#1539): the bundled
+`mitcad-thumbnailer`
+copied to `$XDG_DATA_HOME/mitcad/bin`, its entry
+(`thumbnailers/mitcad.thumbnailer`, from
+[packaging/linux/mitcad.thumbnailer](../packaging/linux/mitcad.thumbnailer))
+running that copy and the MIME type `application/x-mitcad` with the
+import types shared-mime-info lacks
+(`mime/packages/mitcad.xml`, then `update-mime-database`)
+([app/framework/DesktopEntry.cpp](../app/framework/DesktopEntry.cpp)). No
+GTK is bundled, so it uses the `xdgdesktopportal` platform theme unless
+`QT_QPA_PLATFORMTHEME` is set.
+
+The AppImage's entry point is
+[packaging/linux/AppRun](../packaging/linux/AppRun) (mitcad#1170), in place
+of linuxdeploy's link to `usr/bin/mitcad`: `MitCad.AppImage cli
+<arguments>` runs the bundled `mitcad-cli`, anything else MitCad. AI
+assistants register the AppImage file that way (`"$APPIMAGE" cli mcp
+--connect`), since the mount folder changes on each start; inside MitCad
+the bundled executables are found from `/proc/self/exe`
+(`executableDirectory()` in
+[app/mcp/AssistantSetup.cpp](../app/mcp/AssistantSetup.cpp)), as Qt names
+the AppImage file's folder as the application's.
+
+`tools/appimage-test.sh` (ctest `app.appimage` once the AppImage exists)
+checks that every ELF resolves its libraries inside the AppImage or from
+system folders (an ELF on which `ldd` fails fails the test), then two
+static checks of seconds: no ELF needs a `GLIBC_`, `GLIBCXX_` or
+`CXXABI_` symbol version newer than `GLIBC_FLOOR` (2.39),
+`GLIBCXX_FLOOR` (3.4.33) and `CXXABI_FLOOR` (1.3.15): Ubuntu 24.04's
+glibc and the libstdc++ of its `libstdc++6` package (GCC 14's), and every ELF that links Qt finds each `libQt6*` inside the AppImage,
+through its own `$ORIGIN` RUNPATH and in `ldd`'s view without
+`LD_LIBRARY_PATH`, never the system's Qt; it names the ELF that fails.
+Each bundled OCCT library must call its own copies of the functions it
+defines, not the executables' (`tools/occt-own-functions-test.sh`, also
+the ctest `geometry.occt-own-functions` on the build's libraries): OCCT's
+release build leaves the argument checks of its header functions out and
+MitCad's code compiles them in, so a library bound to the executable's
+copy could throw where its code expects no exception and end the process
+(mitcad#2881; the port links OCCT with `-Bsymbolic-functions`,
+[third_party/vcpkg-ports/README.md](../third_party/vcpkg-ports/README.md)).
+When `MITCAD_MITCAD_REPORTED` has the reported outlines of that case
+(`github-811/`), the AppImage's own `cli run` previews and adds their
+tapered Extrudes too (`tools/cli/taper-many-edges-reported-test.py
+--packaged`): valid solids or the taper's error in words, the cli exiting
+normally.
+`libssl.so.3` and `libcrypto.so.3` must be bundled both or neither, and
+no file may name a library folder of the build machine (vcpkg's install
+trees, the render libraries' prefix, the built executables' RUNPATHs).
+Then it runs the AppImage with an empty environment, renders with its
+render worker when it has one, checks the bundled `mitcad-cli` as
+assistants start it (`cli --version`; the chat panel's bridge; the
+command Connect AI Assistant registers, run with `mcp --list-instances`,
+lists the running window), checks that the built-in woods and panels
+show their textures (mitcad#2358: `cli run` lists each look with its
+three images, those of `core/model-base/textures`, and the AppImage's
+view draws a board in Wood - Birch with its texture; the extracted
+`mitcad-cli` reads them from `usr/share/mitcad/textures`, shown by an
+image changed there, not from the source tree the build machine also
+has), and updates it to itself from a locally
+signed manifest, over the bundled OpenSSL: the log line
+`Update check: TLS OpenSSL <version> …` names the bundled libcrypto's
+version, and the running MitCad has loaded libssl and libcrypto from the
+AppImage only. That last step needs a build with the update test hooks
+(`-DMITCAD_UPDATE_TEST_HOOKS=ON`, on in the debug presets); a release's
+AppImage, without them, is checked to ignore the update tests' variables
+instead ([updates.md](updates.md#the-test-hooks)).
+
+### Linux on 64-bit ARM (aarch64)
+
+The same tree builds on an aarch64 Linux machine (Ubuntu 24.04 for arm64,
+glibc 2.39, the same floor as x86-64), natively: there is no cross
+build. The release's `Mitcad-<version>-aarch64.AppImage` is built on
+GitHub's `ubuntu-24.04-arm` runners. What differs from x86-64, each
+picked by the machine's architecture (`uname -m`, CMake's
+`CMAKE_SYSTEM_PROCESSOR`); x86-64 builds are unchanged:
+
+- vcpkg's triplet `arm64-linux-dynamic` (vcpkg's community triplet, the
+  same settings as `x64-linux-dynamic`): the Linux presets name
+  `x64-linux-dynamic`, and `CMakeLists.txt` takes the arm64 one on an
+  aarch64 machine, so `linux-debug`, `linux-release` and the `dev` preset
+  of `setup-user.sh` build there unchanged. vcpkg's tool uses the system's
+  CMake and Ninja there (`VCPKG_FORCE_SYSTEM_BINARIES`, set by
+  `CMakeLists.txt`, `setup-user.sh` and `build-cycles.sh` when unset).
+- The render worker's libraries (`build-cycles.sh`): Cycles' CPU device
+  only (`--cuda` and `--optix` are refused; `setup-user.sh` leaves CUDA
+  out), Cycles' SSE code through sse2neon (`vcpkg.json`'s dependency on
+  arm64, `SSE2NEON_INCLUDE_DIR`), ISPC's `linux.aarch64` release for Open
+  Image Denoise.
+- Qt's `linux_arm64` build (`~/Qt/<version>/gcc_arm64`), sccache's and
+  mold's aarch64 builds.
+- CEF's `linuxarm64` distribution (`fetch-cef.sh`, `CEF_LINUXARM64_SHA1`);
+  `app/webbrowser/CMakeLists.txt` sets CEF's `PROJECT_ARCH` to `arm64`,
+  which CEF's CMake files would otherwise take for x86-64 (`-m64
+  -march=x86-64`). The web browser component's platform is `linux-arm64`.
+- The AppImage tools' aarch64 builds and runtime
+  (`install-appimage-tools.sh`, `~/appimage-tools/runtime-aarch64`);
+  `make-appimage.sh` packs with `ARCH=aarch64`.
+- The automatic updates name the platform `linux-arm64`
+  ([app/update/UpdatePlatform.hpp](../app/update/UpdatePlatform.hpp)): the
+  release's manifest signs the aarch64 AppImage as that asset, and
+  `appimage-test.sh` signs and expects it so on aarch64.
+
+### macOS on Intel (x86_64)
+
+Intel Macs get a separate build (mitcad#2994, GitHub mitcad/Mitcad#753),
+not a universal one: an Intel Mac builds it natively, as Apple Silicon
+builds its own, and its disk image is a release asset of its own. Its
+prototype runs on GitHub's Intel macOS runners
+(`.github/workflows/macos-intel.yml`, started by hand). What differs from
+the Apple Silicon build, each picked by the presets or `uname -m`; the
+Apple Silicon build is unchanged:
+
+- The presets `macos-x64-debug` and `macos-x64-release`
+  (`CMAKE_OSX_ARCHITECTURES` `x86_64`, deployment target 14.4) and the
+  overlay triplet `triplets/x64-osx-dynamic.cmake` (vcpkg's `x64-osx`
+  with dylibs). OCCT, Embree, oneTBB and the other ports build for it
+  unchanged; ThinLTO stays off (`cmake/MacOptimization.cmake` turns it on
+  for arm64 only).
+- Qt: the same `clang_64` binaries, which are universal;
+  `setup-macos.sh` checks that QtCore has the Mac's slice.
+- `setup-macos.sh`: sccache's and Python's `x86_64-apple-darwin`
+  archives (`SCCACHE_MACOS_X86_64_SHA256`, `PYTHON_MAC_X86_64_SHA256`),
+  and `CMakeUserPresets.json`'s `dev` inherits `macos-x64-debug`.
+- The render worker: CPU only. `build-cycles-macos.sh` builds Cycles' CPU
+  device and Open Image Denoise's CPU device (ISPC's `macOS.x86_64`
+  release, `ISPC_MACOS_X86_64_SHA256`); no Metal and no BNNS, which the
+  pinned Cycles and Open Image Denoise build for Apple Silicon only
+  ([rendering.md](rendering.md#macos)). `cmake/Render.cmake` accepts only
+  an x86_64 CPU prefix in an x86_64 build.
+- The disk image `Mitcad-<version>-macos-x64.dmg` (`package-macos.sh` names
+  it after the executable's architecture); `check-bundle-macos.sh` requires
+  the executable's architecture, x86_64 here, in every Mach-O file, and no
+  Metal module of Open Image Denoise and no sse2neon.
+- The automatic updates name the platform `macos-x64`
+  ([app/update/UpdatePlatform.hpp](../app/update/UpdatePlatform.hpp)): an
+  Intel build installs that asset and never the Apple Silicon one, and the
+  other way round ([updates.md](updates.md#the-manifest)).
+- The web browser component: CEF's `macosx64` distribution
+  (`fetch-cef.sh`, `CEF_MACOSX64_SHA1`) and the component's platform
+  `macos-x64` (`app/webbrowser/CMakeLists.txt`, `browser-package.sh`).
+
+**Intel feature limits.** Rendering is on the CPU (no GPU device: Metal
+is built for Apple Silicon only, and Open Image Denoise denoises on the
+CPU without BNNS); the macOS presentation and every other feature are the
+same shared Qt code.
+
+**The workflow.** The dependency builds are jobs apart from the app's,
+each within one runner's limits (the job time of 6 hours on GitHub's
+hosted runners, the runner's disk and memory), and a later job takes what
+an earlier one made from its artifacts:
+
+| Job | Makes | Takes |
+|---|---|---|
+| `preflight` | the toolchain (`setup-macos.sh --toolchain-only`, kept in GitHub's cache), the pins and the runner in the summary, vcpkg's plan for `x64-osx-dynamic` (a port that does not support it stops here) | |
+| `vcpkg` | the binary cache of `vcpkg.json`'s libraries, as the artifact `vcpkg-x64-osx-dynamic`, uploaded even when the job stops | with the input `resume_run_id`, that run's binary cache, so that a second run continues from the ports the first finished |
+| `render` | Cycles and Open Image Denoise (`build-cycles-macos.sh`), as `render-deps-x86_64` | the binary cache |
+| `app` | the build (`macos-x64-release`, without the web browser component), the smoke tests (`app.unit`, the CPU render worker and denoiser), three UI tests on the runner's desktop (a new design saved, a CPU render, the updater naming `macos-x64`; recorded, never stopping the package), the disk image `mitcad-macos-x64` | the binary cache, the render libraries, the compiler cache of earlier runs (so a build stopped by the time limit continues in the next run) |
+| `browser` | optional (input `browser`): the Component from Web package for `macos-x64` (`browser-package.sh`) | the binary cache, the render libraries |
+| `summary` | one table of every stage with its outcome | the measurements of every job |
+
+Every stage runs through `tools/ci-macos-intel.sh run <stage> <minutes>`:
+it records its time against its limit, the least free disk, the largest
+process (`/usr/bin/time -l`) and the swap, stops a stage that reaches its
+time or leaves less than 512 MB of disk, and writes the outcome (`ok`,
+`failed` with its error line, `time-limit`, `disk-limit` or `killed`) to
+the job's summary and to `limits.tsv` in the job's `limits-<job>`
+artifact. The `summary` job lists every stage and, under Blockers, each
+one that did not fit or failed: the stage, the limit or the failed check.
+A dependency stage that does not fit is split further where the summary
+shows it.
+
+The disk image is signed ad hoc unless the repository has the signing
+secrets (`MACOS_SIGN_P12_BASE64`, `MACOS_SIGN_P12_PASSWORD`,
+`MACOS_SIGN_IDENTITY`; for notarisation `MACOS_NOTARY_KEY_BASE64`,
+`MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER`), which
+`tools/ci-macos-intel.sh signing` puts in a temporary keychain for
+`package-macos.sh`'s Developer ID signature and notarisation.
+
+## The web browser component
+
+Insert › Component from Web (mitcad#1579, [app/COMMANDS.md](../app/COMMANDS.md#component-from-web-mitcad1579))
+runs its browser on the Chromium Embedded Framework (CEF), in a component
+that MitCad downloads on first use and that no installer, AppImage or disk
+image carries: the module `mitcad-webbrowser` (the window), CEF's
+subprocess helper and CEF's runtime.
+
+- **CEF.** The official binary distribution, pinned in
+  `tools/dev-env/versions.sh` (`CEF_VERSION`, the "minimal" distribution,
+  its SHA-1 per platform), fetched and unpacked by
+  `tools/dev-env/fetch-cef.sh` (Linux, macOS: `~/cef/<version>/…`) or
+  `tools/dev-env/fetch-cef.ps1` (Windows: `C:\dev\cef\<version>\…`); the
+  setup scripts run them. The build takes `MITCAD_CEF_ROOT` (the
+  environment's, else that folder). `libcef_dll_wrapper` is built from the
+  distribution's sources with its own CMake files, with the DLL runtime on
+  Windows and with `USE_SANDBOX` on macOS only (the sandbox: below).
+- **The build** (`app/webbrowser/CMakeLists.txt`, a directory scope of its own: CEF's CMake files change their directory's compiler flags, which reach neither MitCad's other targets nor the module):
+  `MITCAD_BROWSER_COMPONENT` `AUTO` (default) builds the component where
+  the distribution is, `ON` requires it, `OFF` leaves it out. Built, it is
+  staged in `<build>/browser-component` as the package unpacks it
+  (`component.json`, the module, the helper, CEF's runtime, its resources
+  and locales, the notices `packaging/browser/THIRD-PARTY-NOTICES.txt` and
+  CEF's licence); `MITCAD_BROWSER_COMPONENT_DIR=<build>/browser-component`
+  makes a build's MitCad use it without a download (the UI test
+  `app.ui-<platform>-component-web` does). The UI tests that need it
+  (`component-web*`, `tutorials`, `tutorials-start-page`, `tutorials-quit`, `tutorials-hold`) are registered
+  only in a build that makes it: a Linux build or check machine without
+  `~/cef/<version>/` runs none of them until `tools/dev-env/fetch-cef.sh`
+  has run once as its user and the build is configured again. The target `browser-package`
+  zips it as `mitcad-browser-<MITCAD_BROWSER_VERSION>-<platform>.zip`. The
+  module's own code is C++17, compiled as C++20 for CEF's headers, which
+  are included as system headers.
+- **Its interface.** `kComponentBrowserAbi` in
+  `app/webbrowser/ComponentBrowserHost.hpp` is the module's interface
+  version and the package's (`component.json`'s `abi`, the manifest's):
+  raise it with every change of that header. A MitCad loads only its own.
+- **A release** builds the package only when what it is built from
+  changed: `tools/browser-package.sh <build> <latest update-manifest.json>
+  <release public key>` (Linux, macOS; `tools/browser-package.ps1` on
+  Windows in the MSVC environment) compares the fingerprint (the CEF
+  version, the interface, the module's sources) with the latest
+  manifest's package (`mitcad-release browser`), and either keeps it
+  (`unchanged`) or builds a new package versioned by the build's time
+  (YYYY.MDD.HMM), signed on macOS, and writes the line that
+  `mitcad-release manifest --browser … <url>` takes ([updates.md](updates.md#the-web-browser-component)).
+- **No build machine's folders in the package** (mitcad#1658). Before it
+  signs and zips, `browser-package.sh` strips the module's and the
+  helpers' debug information (`strip --strip-unneeded` on Linux, as
+  `make-appimage.sh` strips the AppImage; `strip -S -x` on macOS, whose
+  app has no dSYM either: no release keeps symbols aside), then fails if
+  `strings` over them finds the source tree, the build folder or CEF's
+  distribution. The file names CEF's logging macros compile in
+  (`__FILE__`, `__builtin_FILE()`), which stripping leaves, are relative:
+  `app/webbrowser/CMakeLists.txt` maps CEF's folder to `cef/` for
+  `libcef_dll_wrapper` (`-ffile-prefix-map`) and the source tree and CEF's
+  folder for the module's and the helpers' macros only
+  (`-fmacro-prefix-map`; their debug information keeps the real paths for
+  a debugger in a build). A build's `browser-component` is not stripped.
+  `tools/appimage-test.sh --browser <package zip> <AppImage> <built mitcad>`
+  checks a package the same way before it loads it (section 2d). Windows
+  keeps its paths in the PDBs, which are not packaged.
+- **Licences.** CEF and Chromium are BSD-3-Clause with Chromium's bundled
+  components under their own (FFmpeg's LGPL-2.1 inside libcef, a shared
+  library of its own in the package); the package carries its notices and
+  CEF's licence. Nothing of CEF is linked into `mitcad`.
+- **The sandbox** (mitcad#2679, `app/webbrowser/BrowserSandbox.hpp`). CEF's
+  helper processes (renderers, GPU, network, utility) run in Chromium's
+  sandbox where the platform and the system give one; the module decides
+  once, before CEF starts, and logs it as CEF starts
+  (`Component browser: sandbox on (user namespaces)`,
+  `… on (the setuid helper <path>)` or `… off (<why>)`). CEF is never
+  asked for a sandbox the system cannot give: Chromium then ends the whole
+  process ("No usable sandbox!").
+  - *Linux:* the sandbox is libcef's own and needs nothing built. User
+    namespaces where the system lets an unprivileged process make them
+    (a child process tries what Chromium's zygote does: a user namespace,
+    its uid and gid maps, new PID and network namespaces); else the setuid
+    helper `chrome-sandbox` where Chromium looks for it: beside MitCad's
+    own executable, or `CHROME_DEVEL_SANDBOX` when MitCad's executable
+    belongs to the user running it (a build), owned by root with mode 4755;
+    else none, and the helpers run without it. Systems that restrict
+    unprivileged user namespaces (Ubuntu 23.10 and later, through
+    AppArmor's `apparmor_restrict_unprivileged_userns`) give the sandbox
+    only to a program an AppArmor profile allows `userns` (as the
+    browsers' packages install), or through the root-owned helper. The
+    AppImage can carry neither: the `chrome-sandbox` in the component's
+    package is not root's and is not where Chromium looks, so on such a
+    system the AppImage's browser runs without the sandbox. A check or test
+    machine of that kind gets the sandbox for a build's MitCad with a
+    root-owned copy of the CEF distribution's `Release/chrome-sandbox`
+    (`install -o root -g root -m 4755`) named by `CHROME_DEVEL_SANDBOX`.
+    The tutorials' UI tests (`tools/ui-tutorials-test.py`) check the log
+    line, and with `MITCAD_TEST_EXPECT_SANDBOX=1` that it is on.
+  - *Windows:* not built yet. CEF's sandbox needs its bootstrap
+    executable (`bootstrap.exe`, CEF's `USE_SANDBOX`) as the browser
+    process, with the client's code in a DLL it loads; MitCad's browser
+    process is `mitcad.exe` itself, which links nothing of CEF, so this
+    means a browser process of its own (the module in a launcher of CEF's
+    bootstrap, drawing into MitCad's window from another process).
+  - *macOS:* the helper apps put themselves in the sandbox before they
+    load the framework (`app/webbrowser/cef/CefHelper.cpp`: CEF's
+    `CefScopedSandboxContext`, which loads the framework's
+    `libcef_sandbox.dylib` and applies the profile the browser process
+    sends); a helper that cannot ends rather than run without it. The
+    system always gives the sandbox, so the module asks CEF for it
+    wherever the helpers are built with it (`MITCAD_BROWSER_SANDBOXED_HELPERS`,
+    defined for the module and the helpers; `USE_SANDBOX` on for the
+    wrapper) and logs `… on (the helper apps sandbox themselves before CEF
+    loads)`. They are built so only with `-DMITCAD_MACOS_BROWSER_SANDBOX=ON`,
+    off by default: the profile Chromium gives a helper lets it read only
+    the application's own bundle (its `bundle-path`), while the component,
+    and CEF's framework with it, lives outside `mitcad.app`, so a
+    sandboxed helper cannot load the framework (`file system sandbox
+    blocked open()`), the GPU process never starts and MitCad ends
+    ("GPU process isn't usable"; seen in the macOS VM on 2.12.2026). Until
+    the component sits where the profile allows, macOS logs `… off (the
+    helper apps are built without it)` and refuses tutorials of other
+    sources. The package (`tools/browser-package.sh`) requires the
+    framework's `libcef_sandbox.dylib` and signs the framework's libraries
+    before the framework, the helper apps and the module, so that a helper
+    signed with the hardened runtime may load them.
+  - Where there is none, tutorials of other sources than MitCad's public
+    repository open only from a source the user trusts after a warning
+    (mitcad#2679, [docs/tutorials.md](tutorials.md#trusted-sources));
+    others are refused. The sandbox's state no longer decides trust; the
+    Windows bootstrap process, a separate macOS browser app and Linux
+    packages with an AppArmor profile or the setuid helper are optional
+    hardening. A test run allows sources not trusted with
+    `MITCAD_TEST_UNSANDBOXED_TUTORIALS=1` (honoured only with
+    `MITCAD_TEST_INPUT`; the tutorials' UI tests set it, and check in a
+    run without it that the source is asked about with the warning,
+    refused on Cancel and opened after Trust and Open).
+- **WebGL in software** (`enable-unsafe-swiftshader`, mitcad#2679) only in
+  a CEF started for Component from Web; a CEF started for a tutorial has
+  none for the rest of the run, and a tutorial of another source is not
+  opened in a CEF that has it.
+## Tests
+
+**Tolerance:** every geometric comparison in a test (lengths, positions,
+distances, areas and volumes by their length scale) allows at least
+0.000 001 mm (1e-6) unless the test says why it needs a tighter one. A
+deviation within that, on any platform, is fixed by relaxing the test to
+it; a larger one is a fault to fix or a case to agree on, not a reason to
+relax silently. UI tests are not relaxed for one platform: the interface
+differs by platform, and a failure there is a fault.
+
+**Memory:** a test of the regular suite needs at most about 3 GB at its
+peak (a check's `results.tsv` gives each test's peak; the nodes of the
+test cluster have 16 GB, mitcad#2845). A test that needs more is split
+without losing what it checks: a C++ test of many cases into ctests of
+groups of them through its own case argument (`geometry.io.<group>`:
+`test_geometry_base geometry_io <folder> <group>`, the groups in
+`kIoCases` of `geometry/io/tests/test_io.cpp`), a CLI script of many
+features into scripts of small models (`tools/cli/tests/gears*.json`, one
+per kind of gear). A whole large design imported and checked body by body
+is a diagnosis script run by hand, not a ctest
+(`tools/cli/f3d-reported-house-test.py`, `f3d-reported-package-test.py`,
+mitcad#2738); the import's facts it follows have narrow tests of their own.
+
+Run in the isolated environments:
+
+- `ctest --preset dev`: geometry, bridge, model, solver, import,
+  `mitcad-cli` scripts (`tools/cli/tests`), SPDX headers, dependency
+  licences. `core.vcs.*` and `cli.remote` use a bare repository in a temp
+  folder and a fake `ssh`; no network; skipped without git. A test that
+  runs a script it wrote (a fake git, `ssh-keyscan` or hook) writes it
+  with `write_executable` (`core/vcs/src/tests.rs`): a shell of its own
+  writes the file, as a write descriptor held by the test binary can be
+  inherited by a program another test thread starts at that moment, and
+  running the script then fails with "Text file busy" (mitcad#2416).
+  `cli.library`
+  makes a small parts library of fasteners with
+  `tools/libraries/make-fastener-library.py` in the build tree, then one
+  of every size with the smallest and largest rows inserted (needs git
+  and Python 3; skipped without them); `cli.fastener-tables` checks that
+  generator's dimension tables (sizes, pitches, length series, each
+  standard's rows, the earlier versions' rows kept; Python 3 only);
+  `cli.profile-library` likewise one
+  of BUILD parts with `tools/libraries/make-profile-library.py` from
+  sections it makes; `cli.library-previews` renders two fasteners'
+  previews with both generators and the render worker (skipped where it
+  cannot render).
+- The crates' tests (`core.model`, `core.vcs.*`, ...): the fixtures
+  `core.cargo_build` and `core.cargo_build_release` build every crate's
+  test binaries in one cargo run (`cargo test --no-run`, one lock on the
+  target directory, the crates compiled in parallel), and the tests run
+  the binaries directly, at the same time (`core/cargo-tests.cmake`;
+  an integration test binary, a group of test files, runs each of its
+  tests in a process of its own, [adding a Rust test](#adding-a-rust-test);
+  on Windows each run has `TMP` and `TEMP` in a folder of its own under
+  `%LOCALAPPDATA%\mitcad-tests`, removed when it passes, as Storage Sense
+  deletes the empty folders of git repositories just made in the
+  system's temporary folder; the folder is named after the ctest, the
+  package and the arguments, so `core.model.assembly` and
+  `core.model.assembly.workers`, the same binary at the same time, do not
+  remove each other's, mitcad#1017);
+  `core.doctests` and `core.doctests_release` run the documentation tests.
+  The fixtures limit cargo's jobs by the memory available and sweep the
+  stale units from their target folder after the build (see
+  [the crates' test builds](#the-crates-test-builds-sweep-jobs-debug-information-linker)).
+  A large crate's tests run in parts by module
+  (`mitcad_cargo_test(... PARTS <part> <filter>...)` in
+  `core/CMakeLists.txt`): `core.vcs.remote`, `.sync`, `.library` and
+  `.rest` (everything else, so a new module is tested before it gets a
+  part), and `core.vcs.parts` checks with the binaries' `--list` that the
+  parts hold each test exactly once.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` in
+  `core/`.
+- `tools/check-dependencies.sh`: `cargo deny` with `core/deny.toml`,
+  including RustSec advisories, and the licence texts of the native
+  libraries the build fetches from source and links (QtKeychain's
+  BSD-3-Clause, in `build/dev/_deps`; `MITCAD_BUILD_DIR` for another
+  build).
+- Performance: `UI_APP=build/rel/app/mitcad tools/perf-measure.sh
+  design.mitcad d3 21 20` on a release build;
+  `mitcad-cli info design.mitcad --timings [--result-store <dir>
+  --diagnostics]`. `cli.perf_recompute`, `cli.perf_join_recompute` and
+  `cli.perf_holes_recompute` guard against large slowdowns, and
+  `cli.perf_holes_mesh` the display meshing of planes with many holes
+  (`mitcad-cli mesh-compare` with each face's time in `--report`).
+  `mitcad-cli run script.json --timings` prints each step's time
+  ("Timing steps[i] <command>: <ms> ms"); `cli.perf_sketch_pattern`
+  runs it on a sketch with a 10 x 10 circle pattern
+  (`tools/cli/tests/perf_sketch_pattern_{5,10,20}.json`, mitcad#670), and
+  `UI_APP=build/rel/app/mitcad UI_PATTERN_SIZE=10
+  tools/ui-sketch-pattern-speed-test.sh` times a window selection and
+  drags of that sketch in the application (`UI_SCALE=2` for a device
+  pixel ratio of 2) and checks that each drag step reads the sketch from
+  the model once (the "sketch query" lines, mitcad#679). The regions of
+  400 disjoint circles are guarded in the model's tests (`sketch::regions_tests`, mitcad#678); `cargo test
+  --release -p mitcad-model regions_timings -- --ignored --nocapture`
+  prints the times of 25, 100 and 400 circles.
+  `mitcad-cli info design.mitcad --names` prints the names of every
+  body's faces and edges, to compare the topology two builds (or one
+  build with and without `MITCAD_NO_FAR_FEATURES=1`) give a design.
+- Display meshing (mitcad#644): `mitcad-cli mesh-compare design
+  --report report.json [--a variant] [--b variant]` meshes every body of
+  a design (opened, or imported as the application imports it) twice as
+  the view's final tier does, each time with one variant of the planes'
+  triangulation (`default`: the default insertion, the final tier before
+  mitcad#644; `delabella`: Delabella unchecked, the interactive tier;
+  `checked`: Delabella checked, the final tier now; (a) `default` and (b)
+  `delabella` unless given), and compares them face by face
+  (triangles, deviation, area against the face's own, folds, faces left
+  without a triangulation, time); `mitcad-cli mesh-compare --summary
+  <folder>...` totals the reports of many designs
+  ([performance.md](performance.md#display-meshing-planes-through-delabella-mitcad644)).
+- `tools/repo-growth.sh <work dir> design.mitcad...` measures git
+  repository growth of the design file formats over 50 saves.
+- Live updates (mitcad#89): `core.vcs` runs the MQTT client's scenarios
+  against a broker inside the test and against mosquitto when it is
+  installed (`install-packages.sh`; `setup-macos.sh` with Homebrew,
+  `setup-windows.ps1` with winget; skipped without it), each test with its
+  own broker on free ports; the TLS test makes its certificate authority
+  with `openssl` (skipped without it). Fuzz targets of the packet decoder
+  and the message readers (cargo-fuzz, nightly Rust; by hand, not in the
+  check script): in `core/vcs/fuzz`, `cargo +nightly fuzz run
+  mqtt_packets` and `mqtt_messages` (its `Cargo.toml` has the steps); the
+  normal tests run a seeded random sample of the same input. The
+  application's side is `tools/ui-live-test.sh` (skipped without
+  mosquitto): the trust question, Live and Live offline, two instances
+  (who has a design open, a version arriving at once), Preferences'
+  switch and Forget, signing in to a TLS broker of the test's own
+  (`openssl`, `MITCAD_TEST_LIVE_CA`) without a keychain and, when GNOME's
+  keyring and `dbus-daemon` are installed, with one in a D-Bus session of
+  the test's own.
+
+### Fuzz targets of the file readers
+
+`core/fuzz` (mitcad#939) holds cargo-fuzz targets for every reader of a
+file MitCad opens or imports, one per entry point, each on arbitrary
+bytes. Like `core/vcs/fuzz` it is a workspace of its own, outside
+`core/Cargo.toml`, `core/Cargo.lock` and cargo-deny, and nothing of it is
+built into MitCad. Each target asserts that an input is read, refused or
+reported within a budget of 10 s (`core/fuzz/src/lib.rs`) and that it
+never panics; a panic, an overflow (the fuzz build keeps debug
+assertions), an allocation over libFuzzer's limit or a timeout is a
+finding.
+
+| Target | Entry point |
+|---|---|
+| `zip_archive` | `mitcad_zip::Archive::new` and `read` of every entry |
+| `cfb_compound` | `mitcad_cfb::CompoundFile::parse` and `read` of every stream |
+| `dxf_read` | `mitcad_dxf::read` (bytes) |
+| `package_3mf` | `mitcad_3mf::read_package` and `mitcad_3mf::read` |
+| `design_file` | `Document::from_json` (the mock kernel, nothing evaluated) |
+| `project_settings` | `SharedSettings::from_json` and `LocalSettings::from_json` |
+| `rvt_schema` | `mitcad_rvt::schema::Schema::parse` |
+| `rvt_walk` | `mitcad_rvt::walk` of one record (the first byte picks the schema of a synthetic project, family or building file) |
+| `rvt_file` | `RvtFile::parse`, the schema and `elements::Model::read` |
+| `asm_blob` | `AsmFile::parse`, its history and `convert::convert_file` |
+| `ipt_file` | `IptFile::parse` and what the `.ipt`/`.iam` worker reads before it builds geometry |
+| `dwg_file` | `mitcad_dwg::read`, the scene and its plan, the solids' ASM bodies |
+| `ifc_text` | `IfcFile::read`, `model::Model::read` and the decoder's items |
+| `freecad_document` | `Document::parse` and `GuiDocument::parse`, sketches, sheets and expressions |
+| `freecad_file` | `FcstdFile::from_bytes` and each object's shape data |
+| `f3d_file` | `F3dFile::from_bytes`, its segments and body blobs, nested documents |
+| `solidcraft_file` | `SolidcraftFile::from_bytes` and each feature's inputs |
+| `model_3dm` | `File3dm::read`, each object's conversion to the neutral B-rep model, the render meshes (mitcad#1715) |
+
+The `.ipt`, `.dwg`, `.3dm`, IFC and FreeCAD targets stop where the import workers
+hand the data to OCCT: the geometry built from it is the kernel's.
+
+They need a nightly toolchain and cargo-fuzz. The full check
+(`tools/check-all.sh --full`, [the check script](#the-check-script))
+runs each target for 60 s (`MITCAD_FUZZ_SECONDS`) after its other steps
+when both are installed, each target a row of the table, and skips them
+with a note when they are not; the scoped check never runs them. By
+hand, from `core/` (`--fuzz-dir fuzz`: cargo-fuzz does not take the core
+workspace's manifest as the project whose `fuzz/` it looks for):
+
+```bash
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz
+cd core
+cargo run --manifest-path fuzz/Cargo.toml --example write_seeds
+cargo +nightly fuzz list --fuzz-dir fuzz
+cargo +nightly fuzz run --fuzz-dir fuzz -O zip_archive -- -max_total_time=60 -timeout=20 -rss_limit_mb=2048
+```
+
+`-max_total_time=60` runs a target for 60 seconds; `-timeout` stops an
+input that never returns and `-rss_limit_mb` (also the largest single
+allocation) one that takes too much memory. A finding is saved under
+`core/fuzz/artifacts/<target>/`; `cargo +nightly fuzz run --fuzz-dir fuzz
+<target> <file>` runs it again, and a fix gets a unit test of the reader
+with the same input made small or built from the reader's own synthetic
+files (the first findings: a `.dwg` data storage record sliced past the
+section's end, `every_cut_of_a_data_storage_is_refused_or_read`; a broker
+address whose scheme's length ended inside a character,
+`broker_addresses_cut_inside_a_character_are_refused`).
+
+The seed corpora are synthetic: `core/fuzz/examples/write_seeds.rs`
+writes them with the readers' own writers and the crates' test builders
+(`mitcad_zip::Writer`, `mitcad_cfb::Writer`, `mitcad_3mf::write`, the
+DXF writer, the model's `test_support` fixtures and the documented
+version 1 example, `mitcad_rvt::testfile`, `mitcad_asm::testdata`,
+`mitcad_ipt::testdata` and `testassembly`, `mitcad_dwg::testfile`,
+`mitcad_ifc::testdata`, the FreeCAD reader's `tests/data` documents and
+the `.solidcraft` reader's `tests/designs`), never model files. They go
+to `core/fuzz/corpus/<target>/seed-*`, the corpus cargo-fuzz reads and
+adds what it finds to; the folder is git-ignored, so neither the seeds
+nor what a run adds are committed (the gate refuses model files and files
+over 3 MB anyway). `write_seeds` takes another folder as its argument.
+
+Beside the fuzz targets, the readers have unit tests of damaged input:
+every cut of a synthetic file, a wrong signature, and lengths or counts
+declared beyond what the file holds, in the test module `malformed.rs`
+(`tests/<group>/malformed.rs`) of the
+`zip`, `cfb`, `dxf`, `rvt`, `ipt`, `dwg`, `ifc`, `freecad` and
+`solidcraft` crates and in the 3MF reader's
+`cut_packages_and_other_files_are_refused`; the design file's are
+`model-tests/files` (`malformed_files_are_rejected`, `limits_tests.rs`).
+
+### Adding a test without a shared list
+
+Parallel branches used to append to the same lists and conflict at every
+merge. These tests now register themselves, each in a file of its own
+(mitcad#1925); a new test adds files and edits none of the lists:
+
+- **A Windows UI test** (`app.ui-windows-<name>`): its `add_test` and
+  `set_tests_properties`, with the comment that says what it checks, in
+  `cmake/ui-tests/windows/ui-windows-<name>.cmake`.
+  `cmake/MesaRuntime.cmake` includes every file there, in sorted order,
+  where `MITCAD_MESA_DIR` and `BUILD_TESTING` are set; the file needs no
+  condition of its own beyond its test's (an `if(TARGET …)` for a target it
+  needs).
+- **A macOS UI test** (`app.ui-macos-<name>`): likewise in
+  `cmake/ui-tests/macos/ui-macos-<name>.cmake`, which
+  `cmake/MacUiTests.cmake` includes in sorted order. Each file carries its
+  own whole condition, as the existing ones do (`if(APPLE AND
+  BUILD_TESTING AND MITCAD_MACOS_UI_TESTS AND TARGET mitcad AND TARGET
+  mitcad-cli AND BASH_EXECUTABLE)`; `BASH_EXECUTABLE` and Python are found
+  before the files are included). A test of the AppKit frontend goes in
+  the same file as its Qt twin, under `if(MITCAD_MACOS_NATIVE_UI)`; the
+  native labels and the harness scheduling run after every file.
+- **An app.unit test** (`test_app`, `app/tests/`): the test file
+  `app/tests/<file>.cpp` ends its entry point with
+  `MITCAD_UNIT_TEST(<entry point>);` (`#include "UnitTests.hpp"`; the
+  entry point is `int <name>Tests()` and returns its failed checks), and
+  its sources go in `app/tests/unit/<file>.cmake`
+  (`target_sources(test_app PRIVATE tests/<file>.cpp …)` and anything it
+  links), which `app/CMakeLists.txt` includes at its end. `test_app.cpp`
+  runs the registered entry points in the order of their names, so an
+  entry point must not depend on another one having run before it. Every
+  failed check prints `<file>.cpp:<line>: check failed: …` (a `CHECK`
+  macro passing `__LINE__`; a check lambda without the line is not
+  enough), and `test_app.cpp` names an entry point that returns failures
+  with its count. The application's own sources still go in
+  `app/CMakeLists.txt`.
+- **A mitcad-cli test** (`cli.<name>`, mitcad#3439): its `add_test` and
+  properties, with the comment that says what it checks, in
+  `tools/cli/ctests/<name>.cmake` (its script in `tools/cli/tests/`, a
+  `-P` script of its own beside the CMakeLists as before). The end of
+  `tools/cli/CMakeLists.txt` includes every file there, in sorted order,
+  inside its `BUILD_TESTING` block and before the Windows `PATH` setting
+  that every cli test gets; paths in the file are relative to `tools/cli`
+  (`CMAKE_CURRENT_SOURCE_DIR`). The older cli tests stay where they are
+  in the CMakeLists.
+- **A C++ test of a test bundle** (mitcad#2497,
+  `cmake/TestBundles.cmake`): the C++ tests that used to be programs of
+  their own are linked a few tens at a time into one program per subject,
+  linked as the application is (the static `mitcad_geometry` and the rest),
+  and each ctest runs one test of it in a process of its own:
+  `test_geometry_<bundle> <test> [arguments]`. The geometry's bundles are
+  `sheet`, `surfaces`, `base`, `booleans`, `loft_shell`, `chamfer` and the
+  fillets' `fillet_a_e`, `fillet_f_n`, `fillet_o_s` and `fillet_t_z` (by
+  the first letter after `fillet_`), listed with their subjects in
+  `geometry/CMakeLists.txt`; the app has `test_app_view` and
+  `test_app_services`, the bridge `test_core_bridge`. A new test is the
+  file `geometry/tests/test_<name>.cpp` whose entry point is
+  `MITCAD_BUNDLED_TEST(<name>) { … return status; }` (or
+  `MITCAD_BUNDLED_TEST_ARGS(<name>)` with main's `argc` and `argv`;
+  `#include "bundled_test.hpp"`, `tools/test-bundle/`) in place of `main`,
+  and its registration `geometry/tests/bundled/test_<name>.cmake`:
+  `target_sources(test_geometry_<bundle> PRIVATE tests/test_<name>.cpp)`,
+  any library it needs beyond the bundle's with `target_link_libraries`,
+  and its `add_test(NAME geometry.<name> COMMAND test_geometry_<bundle>
+  <name> …)` with its properties; likewise `app/tests/bundled/<stem>.cmake`
+  and `core/tests/bundled/<stem>.cmake`. The name is unique in its bundle
+  (a C++ identifier); `<bundle> --list` lists a bundle's tests and a ctest
+  whose name the bundle lacks fails. A test that starts itself again in a
+  child process passes its name first (`preview_meshing` does). Programs
+  that tools or UI test scripts run by name (`test_exchange`,
+  `test_f3d_import`, `test_brep_import`, `test_face_profiles`,
+  `test_gltf_export`, `test_chat_agent`, `test_assistant_client`) and the
+  platforms' own tests stay programs of their own. A bundle that grows past
+  about 30 tests is split, to stay well within the Windows linker's limits
+  (LNK1140).
+
+A file name is the test's name (without `app.`) or the test file's stem,
+so a test is found by its name. Linux UI tests are scripts
+(`tools/ui-*-test.sh`) and need no registration. The selection-card tests
+(`cmake/SelectionUiTests.cmake`) stay in their own module: one
+registration there serves Linux, Windows and macOS alike.
+
+**Known failures in geometry tests** (mitcad#2273): a case the geometry
+kernel or MitCad's dressup does not build right yet can stay in its test
+as a known failure, as in `geometry/tests/test_fillet_bench_cases.cpp`
+(the helper and its rules are in the file's header): it says why in one
+line, naming the open ticket that covers it where one does, runs and prints its result without failing the
+ctest, and fails the ctest as an "unexpected pass" once it builds the
+right answer, so that the change that fixes it moves it to the expected
+passes.
+
+**Translations:** a branch that adds or changes texts does not refresh
+`app/translations/*.ts` itself. The catalogues are refreshed once at the
+merge into the target branch (`tools/translations-update.cmake`, the
+target `update_translations`, [translations.md](translations.md)), so that
+two branches' new texts do not conflict in the same files; only a
+translation's own work (filling in `<translation>` entries) edits them.
+
+### Adding a Rust test
+
+A crate's integration tests are a few test binaries grouped by subject,
+not one binary per file (mitcad#2496): every binary links the crate with
+all its dependencies and their debug information, and a binary per file
+took tens of gigabytes and relinked them all at each change. A group is a
+folder `tests/<group>/` whose `main.rs` declares the folder's files as
+modules (`mod <file>;`, in the order of the names); Cargo builds it as the
+test binary `<group>` (`cargo test -p <crate> --test <group> -- <file>::`
+runs one file's tests). The groups are subjects: `read` (a reader on its
+corpus and on damaged files), the solver's `planar`, `rigid` and
+`spatial`, the DXF crate's `files`, and `limits` apart, as it counts the
+memory with an allocator of its own.
+
+- **A new test in a file that exists:** nothing to register.
+- **A new test file:** put it into the group of its subject and add its
+  `mod <file>;` to the group's `main.rs`. A group that grows large (a few
+  thousand lines and more of slow-compiling tests) is split into two by
+  subject. A new group is a new folder with its `main.rs`; Cargo finds it
+  without an entry in `Cargo.toml`.
+- Not `tests/<name>.rs`: Cargo builds it as a binary of its own.
+  `repo.rust-test-groups` (`tools/rust-test-groups`) fails on such a file,
+  and on a file in a `tests` folder (also a library's `src/.../tests/`)
+  that no `mod` declaration reaches, which Cargo would never build or run
+  without a word. Helpers shared by a group's files are a module of the
+  group (`crate::common` in the solver's `planar`).
+- **Each test stands alone.** The ctests run every test of an integration
+  test binary in a process of its own (`core/cargo-tests.cmake`: the
+  binary's `--list`, then each test by its exact name), so a test may not
+  rely on another test's setup, and its environment, working folder and
+  statics are its own. Under plain `cargo test` the files of a group share
+  one process, so a test that changes the process's state (an environment
+  variable, the working folder, a global allocator) belongs in a group of
+  its own. Scratch files go to a folder named after the test
+  (`CARGO_TARGET_TMPDIR`, or the system's temporary folder with the
+  process id).
+
+The ctest names stay one per crate (`core.<crate>`, parts as
+`core.vcs.<part>`), whatever its binaries are. To compare two builds'
+tests (a regrouping must keep every test): `cmake -DLIST=<build>/core/cargo-test/tests-debug.tsv
+-P core/cargo-tests.cmake -- names <file>` writes a build's tests, and
+`tools/rust-test-groups/check-rust-test-groups.py --compare <before>
+<after>` matches a test `<test>` of a former binary `<file>` with the
+test `<file>::<test>` of its group, and a test its crate no longer has
+with the same test in a crate new after (a crate split by topic,
+mitcad#2867), and prints the binaries' counts.
+
+### The test runner (mitcad-testrun)
+
+`mitcad-testrun` (`tools/testrun`, mitcad#790; built with the project
+beside its other programs: `build\dev\mitcad-testrun.exe` on Windows,
+`build/dev/core/mitcad-testrun` on Linux and macOS) runs a build tree's ctests, each as
+its own `ctest -R ^name$`, measures each (wall and CPU time, peak memory of
+the process tree, the kind of result) and keeps the machine's profiles and
+failure scores in `~/.mitcad/test-profiles.json` (`MITCAD_TEST_PROFILES`,
+`--profiles`), outside the build trees and mirrors so that they survive
+fresh builds. On Linux `tools/check-all.sh` runs its ctests and its corpus
+group through it ([the check script](#the-check-script)); macOS merge and
+release checks use `tools/test-macos.sh`. The Windows release script takes
+it into use on its machine.
+
+- `--measure` (the default): a fixed number of tests at once (`-j`, by
+  default the cores / 2), recording only.
+- `--schedule`: a memory budget (85 % of the memory) as the hard limit
+  with a floor of real available memory (1.5 GiB), a CPU gate (no start
+  above 90 % load), longest first with complementary pairing, a priority
+  lane for the tests with the highest failure scores (a test predicted to
+  run at least 300 s, in the lane or outside it, goes ahead of the lane
+  and keeps its first claim on memory, mitcad#3963, mitcad#4038; with
+  cluster nodes such a test waits for a node while the machine of the run
+  is above its CPU gate, and while no node takes it one is held for it,
+  at most half of them), timing-sensitive
+  tests only on a calm machine, a hard memory limit per test of at least
+  4 GiB and twice its history's peak (none for RUN_SERIAL tests or a
+  widely spread history; one rerun alone without a limit after it), a
+  disk floor. Tests
+  with no history borrow the median of their fixture or label siblings,
+  else a guess by kind (UI 1 GiB, corpus 2 GiB, others 512 MiB), and
+  while most tests have no history at most the cores / 2 run at once.
+- `--changed FILE`: the changed files, a path a line as `git diff
+  --name-only <base>` prints them; the tests related to them (the files
+  and folders their commands name, the areas their scripts declare in
+  `# check-all sources:` lines, a changed crate's tests, a test program's
+  own sources) join the priority lane with a failure's raised place.
+- **UI entries at once** (the ctests `app.ui-*` or labelled `ui`) are
+  learnt from the same runs, without a measuring run: each UI entry's run
+  records how many other UI entries ran beside it. A failure beside others
+  that passes alone is a contention failure (+2 to the failure score, not
+  +10): it halves that test's room (the UI entries it may have beside it),
+  and three passes with the room full grow it by one. Contention lowers
+  only the test's own room, never the machine's cap (mitcad#872,
+  mitcad#2124: a few tests sensitive to load held a 12-core VM at 2 of
+  its 6): the machine's cap is the bound, `--ui-max` or `MITCAD_UI_JOBS`
+  (the scheduler admits a UI entry, as any test, only while its
+  predicted memory fits the budget). A cap that an older runner learnt
+  lower into the profile file is not read, and the file's next save
+  drops it. A machine opts in by giving the bound: then the scheduler
+  holds UI entries to it and to their rooms, and reruns a UI entry that
+  failed beside others alone after them. Without a bound there is no UI
+  cap (the report says `no cap (memory budget)`): the memory budget and
+  the CPU rules admit UI entries as every test, and the runs only record
+  and learn the rooms (mitcad#2260). Do not change how many UI entries
+  run at once (the default without a bound, the bound's handling,
+  `MITCAD_UI_JOBS`) without the owner's explicit permission. For the Linux UI tests that `tools/check-all.sh` runs itself,
+  `mitcad-testrun --ui-cap` prints the cap to run at, `--ui-rooms` the
+  tests' rooms, which it keeps as the scheduler does, and `--record-ui
+  FILE` takes the runs back (name, exit status, seconds, UI entries beside
+  it).
+- `--dry-run` lists the tests in their starting order with predictions.
+
+The budget's basis is `MITCAD_TEST_MEMORY` when set, else the larger of
+the physical memory (on Linux the lowest memory limit on the runner's
+cgroup path where lower) and, on Windows, the commit limit. **A VM with
+dynamic memory** (the Hyper-V Windows VM) reports only its current
+assignment as physical memory: run it with `--memory-budget 24G` (a size
+is used as given) or `MITCAD_TEST_MEMORY` set to the VM's maximum memory.
+**On bare metal** `--memory-budget free` (mitcad#872; `tools/check-all.sh`
+gives it there) follows the free memory instead: a test starts while the
+memory available exceeds a reserve (`--memory-reserve`, default the larger
+of 4G and a tenth of the memory) by its prediction and the running tests'
+growth still to come, read again before each start, at most 85 % of the
+basis above; the end report gives the budget's range over the run.
+
+macOS merge checks and the release gate use `tools/test-macos.sh`:
+
+```sh
+tools/test-macos.sh --build build/macos-release -R '^(app.unit|app.ui-macos)$'
+# First take-up: profile the checks already needed, at serial parallelism.
+tools/test-macos.sh --build build/macos-release --measure -R '^tools.testrun$'
+```
+
+The default is `--schedule --memory-budget free --corpus-children`, with
+history-based concurrency, a 90% CPU gate and current available memory
+less a desktop reserve (at least 4 GiB). macOS samples process-group and
+descendant RSS; this is accounting rather than a kernel memory limit.
+Profiles remain outside the disposable build tree, by default in
+`~/.mitcad/test-profiles.json`. `--measure` still defaults to one test.
+
+Qt component workflows that inspect controls, model values and saved
+files run on Qt's `offscreen` platform with `MITCAD_TEST_HEADLESS=1`.
+They keep the real document/model and widget event handlers, but never
+render the OpenGL viewport. Their captures show Qt components, not native
+window chrome or the 3D scene. The driver verifies the offscreen platform,
+Qt frontend and absence of an OpenGL context. These tests have the `macos_headless`
+label: they do not acquire Aqua's lock, consume a desktop/UI lane or
+inherit old desktop-contention restrictions. Normal memory and CPU
+admission still apply. Each harness owns its settings, files and a virtual
+screen configuration. Every headless launch runs a byte-identical copy of
+the executable outside the `.app` (`tools/ui-macos-lib.sh`;
+`headless_executable` in `tools/ui_macos_lock.py` for the Python
+harnesses): the bundled executable starts with AppKit's Regular policy,
+can already be active when `main` prohibits activation beside the desktop
+tests, and the app's isolation check then refuses to start
+(`policy=2 active=1`). `MITCAD_MACOS_HEADLESS_TESTS=OFF` at configure time
+runs these same commands and assertions in the normal GUI for comparison.
+The hidden view still logs its laid-out `View area`, so scripts that wait
+for the window's layout run; any pointer step in the view fails there.
+`screenshot-screen` composes the visible Qt windows instead of asking the
+window server. The list is `mitcad_macos_headless_tests()` in
+`cmake/MacTestScheduling.cmake`: a Qt workflow joins it once it passes
+unchanged headless. What still needs the desktop does so for a reason the
+offscreen platform cannot give: the 3D view (`expect-viewport`, picks,
+sketch and profile hits), or window-server bounds (two Projects cases keep these).
+
+The remaining Aqua tests share `macos_desktop` and the shell's per-user
+GUI lock, protecting focus, menus and native input across checkouts.
+Audited `macos_gui_harness` workflows may prepare fixtures or verify files
+in parallel, acquiring Aqua only for each application lifetime. Viewport
+pixels/picking, native controls, system dialogs and physical input retain
+their actual platform tests. Headless XPC and offscreen unit tests need no
+desktop exclusion. Cargo test builds share `cargo_build`, reserve compiler
+memory and allow at most two compiler jobs; timed Metal checks remain
+serial. `repo.macos-test-resources` checks the actual registrations and
+`repo.macos-ui-lock` checks both desktop exclusion and headless overlap.
+
+Windows (the VM, from the build's folder, `ctest` on `PATH` through
+`tools\dev-env\msvc.cmd`): a Job Object per test.
+`tools\dev-env\msvc.cmd build\dev\mitcad-testrun.exe --build build\dev
+--schedule`. Linux: a systemd user scope per test where the user's systemd
+runs (cgroup v2: the working set, `memory.max`), else rusage, the scopes in
+the slice the runner itself runs in and the budget a share of the lowest
+memory limit on its cgroup path;
+`build/dev/core/mitcad-testrun --build build/dev --schedule`. macOS:
+rusage. Failures are printed at once and appended to
+`<build>/testrun/status.txt`; the end report (`report.txt`: totals,
+resource use, the critical path, failures by kind, profiles that changed
+much), `results.tsv` and `failures.tsv` (the lines of each failed test's
+log that name its failures) go to the same folder; each test's log
+(`logs/<test>.log`) holds every line the test wrote (ctest `-V`,
+mitcad#2614). Details, the profile
+file's format and what is left: [tools/testrun/README.md](../tools/testrun/README.md).
+
+### Environment variables and options for tests
+
+| Variable | Effect |
+|---|---|
+| `MITCAD_LOG_PICKS=1`, `MITCAD_LOG_VOLUMES=1`, `MITCAD_LOG_TIMING=1` | Log pick positions, body volumes after changes, step durations. With `MITCAD_LOG_TIMING` the model also writes, on standard error, each evaluated feature's time (`Timing evaluate F4 SheetFlange1: 85.20 ms`, in the app and `mitcad-cli`; each line written at once, so the app's lines of other threads stay whole, mitcad#2673) and each sheet construction's phases (`Timing sheet chart shape: 9 charts, 58 faces, faces …, sew …, valid …, collisions …, names …, fuse …, apart …, total … ms`, mitcad#2444). With `MITCAD_LOG_TIMING` the 3D view logs each presented frame that drew pointer moves (`Timing pointer to frame: 21.40 ms, drawn after 4.10 ms, 3 move(s)`, mitcad#2997, `app/COMMANDS.md`) and, in sketch mode, each time the places the UI tests read are worked out after a frame (`Timing sketch view places: 0.40 ms`; none for a tool preview's frames). |
+| `MITCAD_VIEWPORT_LAYER_UPLOAD=whole` | Diagnostic override (mitcad#2997, `app/view/ViewPaintLayer.hpp`): the view's paint layers (sketch mode's overlay, the dimensions shown) upload their whole picture at every paint instead of the changed rows alone, to compare the two with `MITCAD_LOG_TIMING`'s `Timing pointer to frame` on one build and setup. |
+| `MITCAD_MESH_TRACE=1` | Log the view's display meshings (faces kept, reused, meshed, BRepMesh's phases, the slowest faces, planes the final tier triangulated again after Delabella, mitcad#644) and, on standard error, any meshing a presentation does on the UI thread (mitcad#635; also `test_app_view preview_meshing --bench`). |
+| `MITCAD_SETTINGS_DIR` | Settings as an INI file in this folder. |
+| `MITCAD_AUTOSAVE_DIR`, `MITCAD_TEST_AUTOSAVE_SECONDS` | Recovery folder and autosave interval. |
+| `MITCAD_TEST_RECOMPUTE_DELAY_MS=n[,job=m...]` | Every feature computed in a job takes n ms longer (`400,undo=800`), to exercise the progress dialog. A live MCP query run as a job (mitcad#2540) is its job by the query's name: `interference=15000` makes the interference check, `assembly_path=…` each probe of an assembly path that long, ending early on a cancel. |
+| `MITCAD_COMPUTE_INLINE=1` | Jobs on the UI thread, for a debugger. |
+| `MITCAD_TEST_OCCT_CRASH=<operation>` | That kernel operation (e.g. `fillet`, or Section Analysis' `clip` and `section`) crashes like an access violation in OCCT; also in `mitcad-cli`. |
+| `MITCAD_TEST_KERNEL_HANG=<seconds>` | Every kernel call that may not return (fillets, chamfers, shells and offsets, sweeps, lofts, modelled threads, healing: `core/ffi/src/kernel/abandon.rs`, mitcad#1922) first waits that long, deaf to any cancel and limit, as a call that does not return; with `MITCAD_KERNEL_TIME_LIMIT=<seconds>` (0: none, 300 by default) it is given up at that limit (mitcad#1917; `cli.kernel_time_limit`, `tools/ui-kernel-cancel-test.sh`). |
+| `MITCAD_TEST_OCCT_OUT_OF_MEMORY=<operation>` | An allocation in that kernel operation (e.g. `extrude`) fails with `std::bad_alloc`: the operation fails "out of memory" (mitcad#80). |
+| `MITCAD_TEST_OCCT_ALLOCATION_FAILS=<operation>` | An allocation of OCCT's collections fails in that kernel operation (e.g. `extrude`) or in the healing of a body built from B-rep data (`heal`), and is caught there as OCCT's checker catches its failures: only OCCT's count of failed allocations tells, and the operation or the body's build fails "out of memory" (mitcad#132). |
+| `MITCAD_DRAWING_TRACE=1` | Print a line per drawing view projected, sheet drawn and view added on standard error, with the phases of the hidden-line removal (`compare` and `parts` also time the other algorithm and each body alone, `phases` prints each phase as it ends, for a projection that does not finish; [performance](performance.md#drawing-views-mitcad962), mitcad#962). |
+| `MITCAD_CHECK_INPUTS=1` | Report operations that modify their input shapes ([architecture](architecture.md#geometry-kernel)). |
+| `MITCAD_CLOUD_AVAILABLE=1` | MitCad Cloud available for the run (mitcad#2988, `app/cloud/CloudConsent.hpp`): its commands, the start page card, Send Feedback's offer, the account indicator and its Preferences pages shown; `0` hides them whatever the preference `cloud/available` says. Without it the preference decides (on by default since mitcad#3094; `false` hides the Cloud); a UI test that sets `MITCAD_TEST_CLOUD_ENABLED` has the Cloud available. |
+| `MITCAD_NO_FAR_FEATURES=1` | Booleans on perforated bodies work on the whole body and cut a pattern's copies at once ([architecture](architecture.md#geometry-kernel)), for comparisons. |
+| `MITCAD_NO_PATTERN_RUNS=1` | Patterns of features join or cut each feature's copies on their own instead of a run of features in one boolean ([architecture](architecture.md#geometry-kernel), mitcad#855), for comparisons. |
+| `MITCAD_NO_NEAR_COPIES=1` | A mirror's `combine` joins every image with its body whole, also a near copy of it ([commands.md](../core/model-api/src/commands.md#mirror)), for comparisons. |
+| `MITCAD_RESULT_STORE` | Result store folder; `off` disables it. |
+| `MITCAD_RESULT_STORE_MIN_MS` | Store results that took at least this long (default 100); quicker ones only when cheaper to restore than to evaluate (mitcad#882). |
+| `MITCAD_STORE_QUICK=0` | Store no quicker results than `MITCAD_RESULT_STORE_MIN_MS` (also in `mitcad-cli`), for comparisons. |
+| `MITCAD_DISPLAY_MESH_WRITER=0` | An open stores its display meshes in its own job instead of after the open on the writer's thread (mitcad#880). |
+| `MITCAD_MESH_DURING_RECOMPUTE=0` | An open meshes its bodies for display only after its recompute, not each body once no later feature changes it (mitcad#881). |
+| `MITCAD_PROJECTS_DIR` | Where New Project creates projects instead of Documents/Mitcad. |
+| `MITCAD_GIT` | git program for remotes (Preferences sets it for the app). |
+| `MITCAD_LIBRARIES_DIR` | Where fetched component libraries are kept (default: `libraries` in the user's local data folder). |
+| `MITCAD_TEXTURES_DIR` | The texture cache of Edit Appearances' texture sources: thumbnails and fetched maps (default: `textures` in the user's local data folder; mitcad#315). |
+| `MITCAD_TEXTURE_FIXTURES` | The online texture sources' requests answered by files of this folder (`<folder>/<host>/<path>`, the query left out; a missing file is HTTP 404) instead of the network: UI tests (`tools/ui-appearance-polyhaven-test.sh`, mitcad#313). |
+| `MITCAD_TEST_REMOTE_RETRY_SECONDS` | First push retry delay instead of a minute. |
+| `MITCAD_TEST_REMOTE_CHANGE_CHECK_SECONDS` | Age of the last fetch after which the first change refetches (default two minutes). |
+| `MITCAD_TEST_LIVE_RETRY_MS` | The live updates' first delay before connecting again to a broker (default one second, doubling up to five minutes; with this, up to 20 times it). |
+| `MITCAD_MOSQUITTO` | The mosquitto program for the live updates' tests, when it is not on `PATH` or in the usual places. |
+| `MITCAD_TEST_LIVE_CA` | A PEM file of certificate authorities the app's live updates trust besides the system's (the test broker's, `tools/ui-live-test.sh`). |
+| `MITCAD_NO_UPDATE_CHECK=1` | No update checks; update test variables, read only by a build with `MITCAD_UPDATE_TEST_HOOKS`: [updates.md](updates.md#the-test-hooks). |
+| `MITCAD_TEST_PREFERENCES_SHOTS` | A folder where the Preferences pages whose list takes the page's height (Navigation, Cloud) save a picture of their window each time they log their layout, `navigation-<area height>.png`, `cloud-<area height>.png` (mitcad#1394, `tools/ui-preferences-test.sh`, `app.ui-windows-preferences`). |
+| `MITCAD_SKETCH_FIRST_DIMENSION_SCALE=0` | Preferences › Sketch › *Scale the sketch to its first dimension* is off until it is saved (mitcad#860); the UI test libraries set it, so that their drawn sketches keep their sizes. |
+| `MITCAD_SKETCH_PROJECT_FACE=0` | Preferences › Sketch › *Project the face's edges into a sketch on a face* is off until it is saved (mitcad#2051); the UI test libraries set it, so that their sketches on faces start empty. |
+| `MITCAD_REMEMBER_PANEL_VALUES=0` | Command panels start from their definitions' defaults and keep nothing on OK: no remembered Fillet Radius or Chamfer Distance (mitcad#1028, [app/COMMANDS.md](../app/COMMANDS.md#remembered-values)), and no Thread starting from the last thread's settings on a face of its size (mitcad#1298); the UI test libraries set it, so that a value one step gives never changes where a later step's panel starts. |
+| `MITCAD_TEST_WHEEL_CHOOSES=1` | The wheel over a command panel's closed drop-down steps its choice, as before mitcad#3593, instead of scrolling the panel or card under it ([ui-conventions.md](ui-conventions.md)); the Windows UI test library sets it, as a drop-down's list closes as soon as it opens in session 0 and its tests choose with the wheel (`Ui-WheelLogged`). A picker's drop-down (mitcad#2924) still never steps. |
+| `MITCAD_TEST_INPUT_STATE=<command id>:<input>=disabled\|folded[;...]` | That command's value input has its field disabled (as `InputDef::enabled` saying no does) or starts a section of the panel folded at the start (`Test section`), logged `Test input state: <command id> <input> <state>`: for UI tests of a handle whose field is disabled or folded away, which no command has of its own (mitcad#3917, `tools/ui-handle-field-focus-cases-test.sh`). Read when the commands are registered (`CommandRegistry::add`). |
+| `MITCAD_START_PAGE=0`, `MITCAD_START_PAGE=1` | `0`: MitCad never starts on the Start tab (mitcad#1258, [app/COMMANDS.md](../app/COMMANDS.md#the-start-tab)); the UI test libraries set it, so that every test starts on an empty design. `1`: the Start tab at launch by its *Show start page at launch*, also in a UI test script's run (`MITCAD_TEST_INPUT`), which without the variable starts without it. |
+| `MITCAD_NEW_DESIGN_VIEW=0` | A new design opens as before mitcad#1683, in the exact isometric view with its origin hidden, not looking at Top with the origin shown and centred, and a design opened at the start stays in that view instead of the default view of mitcad#1698 ([app/COMMANDS.md](../app/COMMANDS.md)); the UI test libraries and the Python UI tests set it, as their tests were written for; `tools/ui-new-design-start-test.sh` sets `1`. |
+| `MITCAD_LANGUAGE=en\|fi\|hu\|xx` | The interface language, over Preferences › General › Language; `--language` comes first (mitcad#1460, [translations.md](translations.md)). The UI test libraries and the Python UI tests set `en`, so that every test reads English texts whatever the machine's language; `xx` is a test build's pseudo-language. |
+| `MITCAD_LOG_UNTRANSLATED=1` | Every text no catalogue translated is logged once, `Untranslated: <context>: <text>`, and every text found only without its context, `Fallback: <context>: <text>` (in a language other than English; [translations.md](translations.md#the-pseudo-language)). |
+| `MITCAD_TEST_LOG_URLS=1` | Addresses the app would open in the browser (a report's issue form) are logged, not opened; the UI test library sets it. |
+| `MITCAD_FEEDBACK_REGION_DUMP=<path.png>` | Send Feedback on a Region writes each region picture as a PNG there (the second of a run to `<path>-2.png`, and so on) and logs `Feedback region image written: <path>` (mitcad#3961; `tools/ui-feedback-region-test.sh` checks the two written pictures when it is set), to look at the picture after a visible run. |
+| `MITCAD_LOG_TYPED_TEXT=1` | Text fields are logged as they change: `File dialog <title>: <text>` (Qt's file dialog's file name), `Dialog field <title>: <text>` and `Panel field <input>: <text>` (typed into another dialog's field or a command panel's input; never a password); the UI test libraries set it (`app/framework/TypedTextLog.hpp`). |
+| `MITCAD_TEST_CRASH=app\|app-exception\|model-worker\|import-worker\|render-worker` | That process (or the model's worker thread) crashes as an access violation would (`app-exception`: the application throws an exception nothing catches, mitcad#773), for the crash reports' tests ([app/COMMANDS.md](../app/COMMANDS-2.md#feedback-and-error-reports)). |
+| `MITCAD_TEST_PARSER_PANIC=<file name or path>` | The reader of that file panics as a parser bug would (mitcad#922; `core/model-base/src/reader_guard.rs`): in the application's guarded readers (`dxf_info`, `svg_info`, the DXF and SVG inserts, the print settings' read) the panic becomes their error; in the import process's listings (`--list-references`, `--list-links`) it ends that process (`core.bridge`, `tools/ui-import-listing-test.sh`). |
+| `MITCAD_CRASH_DIR` | Where crash reports go instead of `crashes` in the local app data (the app sets it for its workers, with `MITCAD_CRASH_PARENT`). |
+| `MITCAD_CORE_DUMPS=1` | Linux: `mitcad-cli`, `mitcad_run_parallel` and the corpus tests may leave core dumps (see *Core dumps* below). |
+| `MITCAD_RENDER_SAMPLES`, `MITCAD_RENDER_TEST_SCENE=1`, `MITCAD_RENDER_WORKER` | The rendered view's samples per pixel; the fixed test scene instead of the document; another render worker than `mitcad-render` next to the app, also over the one picked in Preferences ([rendering.md](rendering.md)). |
+| `MITCAD_CARGO_SWEEP=0`, `MITCAD_CARGO_JOB_MIB` | The crates' test builds (`core.cargo_build*`): no sweep of stale units after the build; MiB of available memory per cargo job instead of 2560 (in `check-all.sh`'s default `CARGO_BUILD_JOBS`, instead of 3072, and for its crates' test build beside the build step, instead of 7168) ([the crates' test builds](#the-crates-test-builds-sweep-jobs-debug-information-linker)). |
+| `MITCAD_TEST_PRINT_PDF=<file>` | File › Print (mitcad#1089) shows no system print dialog: it prints to this PDF file through `QPrinter` (`printing::askPrinter`, logged `Print dialog skipped (test): printing to <file>`): `tools/ui-paper-print-test.sh`, `app.ui-windows-paper-print`, the print steps of `tools/ui-drawings-test.sh` and `tools/ui-build-test.sh`. |
+| `MITCAD_TEST_BUILD_UPGRADE_REFUSED=1` | `build_upgrade` refuses a design with BUILD connectors of the first placing rule, as a refused edit would: opening such a design still works, with a warning (`cli.build_upgrade_refused`, mitcad#1151). |
+| `MITCAD_TEST_PAINT_LAYER_FAILURE=gl-error\|slow-frame` | The 3D view's overlay layer fails (mitcad#2406, `app/view/ViewPaintLayer.hpp`): `gl-error` reports `GL_OUT_OF_MEMORY` after every texture upload of a paint layer (the BGRA one, then the RGBA one), `slow-frame` counts every upload and draw as taking 5 s; the paint layers (sketch mode's overlay, the dimensions shown outside sketch mode) are then widgets over the view for the session, and every widget paint whose drawing changed logs the pixels it drew (`tools/ui-paint-layer-fallback-test.sh`, `app.ui-windows-paint-layer-fallback`, `app.ui-macos-paint-layer-fallback`). |
+| `MITCAD_TEST_GL_FAILURE=init\|reconnect\|throw\|framebuffer\|lost-context` | The 3D view's attach to the graphics card fails (mitcad#2125, `OcctViewer::initializeGL`): `init` its first attach sees a driver that answers no GL version, as after a driver reset; `reconnect` the attaches after it; `throw` makes those throw `Standard_NullObject` where OCCT's `OpenGl_Context::Init` did. While it is set, a move of the view to another window, or a screen change of its window (the TestDriver's `screen-change`, which tells every shown window that its screen changed), counts as Qt making its surface again on every platform; `throw` also makes Component from Web's screen change (`CefView::screenChanged`) throw, which it catches and logs once. It is read at every attach: the TestDriver's `unset-env MITCAD_TEST_GL_FAILURE` (or `set-env NAME VALUE`, for `MITCAD_TEST_*` variables only) ends the failure while the app runs (`tools/ui-gl-failure-test.sh`, `app.ui-windows-gl-failure`). On Linux through EGL, `start` makes the first start's graphics check fail for every EGL context of Qt's (mitcad#2292, `framework/GraphicsStart.hpp`): MitCad then starts again in the same process on X11 with GLX, where the window draws and the 3D view draws in its own EGL context, read back into the window; `start-view` does the same and makes the 3D view's own EGL context fail in every start, so that the window draws and the 3D view says it cannot start (`tools/ui-gl-start-failure-test.sh`). On Windows (mitcad#3418) `framebuffer` unbinds Qt's framebuffer before each frame's check of it (`OcctViewer::qtFramebufferProblem`), so that the frame fails as one that would not reach the window; `lost-context` releases the thread's context after every attach, as a failing `wglMakeCurrent` inside OCCT does, and Qt's is made current again (`OcctViewer::restoreQtGlContext`; both runs of `app.ui-windows-gl-failure`). |
+| `MITCAD_TEST_GL_RESET=<value>` | A graphics driver reset (mitcad#3319, `OcctViewer::paintView`): each new value, also one set while the app runs with the TestDriver's `set-env MITCAD_TEST_GL_RESET <value>`, makes the 3D view's next frame find its context reset, with the context left working. The view lets go of OCCT's resources (`OpenGl_GraphicDriver::ReleaseContext`), attaches again through `initializeGL`'s reconnect path and logs `Graphics reset detected: simulated by MITCAD_TEST_GL_RESET=<value>; view rebuilt` (`tools/ui-gl-reset-test.sh`, `app.ui-windows-gl-reset`). |
+| `MITCAD_SHELL_TRACE=1` | Shell prints `shell trace:` lines on standard error (mitcad#2050, `geometry/src/shell_cavity.cpp`): why the geometry kernel's offset failed, what the cavity it falls back on found (the plates, thin faces and faces under removed ones), each step of it that failed (an inward offset with its `BRepOffset_Error` code, a thin part or rounding that could not be taken away, a kept face the cavity cut into) and a refused result, for a design whose Shell fails. Since mitcad#3628 also the body's face count and the time of each step (`geometry/src/faceops.cpp`, `shell trace: step <what>: <s> s`, or `failed after`): the outward and inward offsets, the inward offset's checks that its faces do not cross and that it meets no face of the body, the hollow body, the thick solid, the result's check, the walls' notes, the cavity and the whole shell, for a shell that takes long (a modelled thread's body). Since mitcad#4046, where the wall follows a modelled thread (`threaded_shell` in `geometry/src/thread.cpp`), the grooves', the plain inside's, the solid's reach and the cut spans' extents along the thread's axis, and the step that failed (`shell trace: the wall along the thread failed: <step>`) before "the shell's wall could not be made to follow the thread", which does not tell the steps apart. |
+| `MITCAD_SHELL_DUMP=<folder>` | Shell writes the geometry kernel's thick-solid input and result as `shell-<stamp>-<n>-thick-input.brep` and `shell-<stamp>-<n>-thick-result.brep` (the stamp per process) into the folder (mitcad#2462, `geometry/src/shell_cavity.cpp`), and where it falls back on the cavity, that route's input and its result before the result's check as `…-cavity-input.brep` and `…-cavity-result.brep` (mitcad#2494, `geometry/src/faceops.cpp`), the input of each of the cavity's offsets as `…-cavity-offset-input.brep` and, with `MITCAD_SHELL_TRACE`, an offset that comes out invalid as `…-cavity-offset.brep` (mitcad#2968), so that a failing or invalid result can be taken apart in DRAW or the OCCT lab; with `MITCAD_SHELL_TRACE` the trace names the files. |
+| `MITCAD_TEST_3DXWARE=1` | Windows: the 3DxWare runtime's stand-in (mitcad#2152, `app/platform/windows/SpaceMouse3DxWare.cpp`) loads in place of the installed `siappdll.dll` and reports one device, `Test 3D mouse`, so the 3D mouse's backend asks for MitCad's window at the moment a real driver start does; it opens the device only for a window and sends no events (`app.ui-windows-space-mouse-3dxware`). |
+| `MITCAD_TEST_LINK_SCHEME=<name or folder>` | In a run of a UI test script (`MITCAD_TEST_INPUT`): where the `mitcad://` scheme is checked and registered (mitcad#2450, `app/cloud/LinkScheme.hpp`) instead of the system: on Windows the key `HKEY_CURRENT_USER\Software\MitcadTest\<name>\Classes` (a name of letters, digits, `-` and `_`), on Linux the folders `<folder>/data`, `config`, `data-dirs` and `config-dirs` as the XDG folders, on macOS the file `<folder>/handler` in place of NSWorkspace. It also lets the start ask about the links in a test run (`tools/ui-link-scheme-test.sh`, `app.ui-windows-link-scheme`, `app.ui-macos-link-scheme`). |
+| `MITCAD_TEST_TIME_SCALE=<n>` | A slower machine (mitcad#2683): every ctest timeout (when the build is configured), the corpus children's and the `.f3d` designs' limits, the check script's UI test limit and the tests' own speed checks `n` times as long (a whole number from 1 to 100, default 1); see [A slower machine](#a-slower-machine). |
+
+App options for tests: `--demo` (a ready block), `--screenshot <png>`,
+`--no-recovery`, `--no-native-dialogs` (Qt's file dialogs, so paths can
+be typed), `--open <file>`, `--set d3=35`, `--language en|fi|hu|xx`.
+
+### Linux UI tests
+
+`tools/ui-*-test.sh` start the app on a hidden Xvfb display and drive it
+with real input (xdotool), checking the app's log and screenshots
+([tools/ui-test-lib.sh](../tools/ui-test-lib.sh)). Each test takes its own
+display, so they run in parallel. `MITCAD_UI_VISIBLE=1` shows a run on the
+current display, `UI_APP` picks another build. Never start the app
+visibly on a desktop in use.
+
+- **No fixed sleeps.** `ui_sync` sends Pause; the app (started with
+  `MITCAD_TEST_SYNC=1`) answers `Sync <n>` once preceding input and
+  delayed logs are handled
+  ([app/COMMANDS.md](../app/COMMANDS.md#logs-that-ui-tests-read),
+  `app/framework/TestSync.hpp`). Fixed pauses only where a test checks
+  that nothing happens, lets a long operation start before cancelling,
+  paces drags, or avoids a double-click (`ui_apart`).
+- **Typed text is confirmed.** A path or a value typed into a dialog goes
+  through `ui_type_path "<title>" <path>` (focus the dialog, select all,
+  type, Enter) or `ui_type_field "<title>" <text>` / `ui_type_text <text>`
+  (the dialog `ui_focus_dialog` focused last), a command panel's input
+  through `ui_type_in`: they wait until the app has logged exactly the
+  typed text for the field (`MITCAD_LOG_TYPED_TEXT`), and type once more
+  if a character was lost or the field had not taken the keyboard
+  (mitcad#102).
+- `ui_step` waits until no job runs (`ui_wait_idle`), since the window
+  takes no input while the progress dialog shows; a test that cancels a
+  job sends Esc without a step.
+- Isolation: each test has its own `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+  (autosave folder) and git config (`GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_NOSYSTEM`). Tests start the app with `--no-recovery`;
+  `UI_RECOVERY=1` re-enables the recovery prompt.
+- The application's log (`UI_LOG`, `/tmp/mitcad-ui.log.*`, one per
+  instance) lasts as long as the test (mitcad#3612): `ui_cleanup` removes
+  it when the test passed, with the test's settings, data and cache
+  folders, since on the test nodes `/tmp` is in memory. A failed test
+  keeps it: copied into `MITCAD_UI_LOG_DIR` as `ui-<name>.app.log` when
+  check-all gives that folder, else left in `/tmp`, its path printed.
+  The library notes the exit status for this whatever the test's own
+  EXIT trap runs before `ui_cleanup` (it wraps `trap`), and a TERM, HUP
+  or INT ends the test with a failure's status. `ui-*-look.sh` scripts
+  that want the log copy it in their trap before `ui_cleanup`, as they do.
+  `tools/check-ui-test-logs.sh` (the ctest `repo.ui-test-logs`) checks
+  this without the app.
+- A failure ends the test at its own step, also inside a command
+  substitution (mitcad#3688): `xdotool mousemove $(ui_pick_at "face …")
+  click 1` used to end only the subshell, and the test went on as if the
+  pick had worked. In a subshell `ui_fail` prints its report on stderr and
+  ends the test's shell too (a USR1 signal the library traps). Helpers
+  that read a place through a substitution stop on its status at once
+  (`at=$(ui_pick_at "$1") || ui_failed_within "$at"`), as `ui_click_pick`,
+  `ui_click_logged`, `ui_view_click` and `ui_sketch_click` do. A test's
+  own `ui_fail` starts with `ui_fail_begin` and ends with `ui_fail_end`
+  instead of `exit 1`. `tools/check-ui-test-fail.sh` (the ctest
+  `repo.ui-test-fail`) checks this without the app.
+- `ui_ribbon_menu_choose ENTRY TAB/GROUP` chooses a toolbar group menu's
+  entry with the Down key, by its row in the menu as logged ("Ribbon menu
+  SOLID/MODIFY: Press Pull | Mirror > [Plane | Line] | Fillet"). A
+  submenu is one row (mitcad#4010): `ui_ribbon_menu_rows` splits the
+  line on " | " outside the bracketed entries of a submenu (nested ones
+  too) and names the submenu without them, and the disabled rows logged
+  just before the menu, which the keys pass over, are matched by the
+  same names. `tools/check-ui-ribbon-menu.sh` (the ctest
+  `repo.ui-ribbon-menu`) checks the counting without the app.
+- The layout: `ui_start_app` starts the app Docked (`--chrome=docked`),
+  which the tests were written for, although Floating is the default
+  (mitcad#429), unless the test's arguments choose a layout (`--chrome…`)
+  or `UI_DEFAULT_CHROME=1` leaves it to the preference and the default
+  (`ui-chrome-layout-test.sh`, `ui-browser-rows-test.sh`). Tests that
+  start the app themselves pass `--chrome=docked` too.
+- The result store is off (`MITCAD_RESULT_STORE=off`) because stored
+  results would change how many features later steps compute; tests of it
+  set `MITCAD_RESULT_STORE=<dir>` and `MITCAD_RESULT_STORE_MIN_MS=0`.
+- No network: update checks are off (`MITCAD_NO_UPDATE_CHECK=1`);
+  `ui-update-test.sh` uses its own local HTTPS server.
+- Xvfb runs with `-noreset` so a restarted app finds the display at once.
+  The screen is 1600 x 1000 logical pixels; a test of a tall dialog sets
+  `UI_SCREEN_HEIGHT` before `ui_start_display`, a test of two screens
+  `UI_SCREEN_WIDTH` and splits the display with `xrandr --setmonitor`
+  (`ui-orbit-screens-test.sh`; where xrandr is not installed it prints
+  `skipped: xrandr missing` and passes).
+- Native Wayland (mitcad#2489): `ui-sketch-idle-memory-wayland-test.sh`
+  starts a headless Weston of its own (`weston --backend=headless`, its
+  socket in the test's folder under `build/`, no `DISPLAY`) and the app
+  with `MITCAD_WAYLAND=1` and Mesa's software renderer. A headless
+  compositor has no input devices, so the in-process test driver
+  (`MITCAD_TEST_INPUT`, `app/framework/TestDriver.hpp`) gives the input;
+  xdotool does not reach a Wayland client. Without `weston` the test
+  notes so and passes. `--trace` runs its long trace, the RSS and the
+  system's available memory sampled into `build/sketch-idle-wayland-*.tsv`.
+- The app runs without gdb: gdb loads the debug build's symbols (about
+  1 GB) at every start, and the app's crash handler logs a crash's signal
+  and stack itself. `UI_GDB=1` starts it under gdb for gdb's backtrace.
+- Logged places are clicked as logged, so log a place a click really
+  takes: a check box stretched over its row takes clicks only on its box
+  and label, so its logged place is its box, not the row's middle; a tab
+  bar squeezed by its neighbours hides tabs under its scroll arrows.
+  Log places again when the layout or the camera moves them, and wait for
+  the settled place after a change of layout (a `settled` helper that
+  sees the last place stay across a sync), not the first line logged.
+- Leave a mode by its own control when Esc does several things in turn:
+  in a drawing Esc ends the tool, then clears the selection, then closes
+  the drawing, so the tests close it with Close Drawing.
+- Under `set -o pipefail`, never pipe a program's output into `grep -q`:
+  grep leaves at its first match, the program's next write meets the
+  closed pipe, it dies of SIGPIPE and the check fails although the line
+  is there. `git log` writes each commit as it goes, and git 2.43 (the
+  Linux release build's) lost this race about every second run
+  (mitcad#2601). Read the output whole and search it afterwards:
+  `subjects=$(git -C "$dir" log --format=%s)`, then
+  `grep -qxF "$subject" <<< "$subjects"`.
+
+### Windows UI tests
+
+ctest `app.ui-windows` and `app.ui-windows-workflow` (configured with
+`MITCAD_MESA_DIR`), with their own `MITCAD_SETTINGS_DIR` and
+`MITCAD_AUTOSAVE_DIR`. An SSH session runs in session 0 without an input
+desktop: `SendInput` and UI Automation do not work, so the tests post
+window messages, and popups (command search, menus) are unavailable, so
+commands go through shortcuts. As on Linux, a step waits for the app's
+answer to the sync key (`MITCAD_TEST_SYNC`; the library posts Pause), and
+a key's modifiers stay in the keyboard state until the app logs that it
+took the key (`MITCAD_LOG_KEYS`): while a model job runs, Qt keeps the
+input for later. As on Linux, `Ui-StartApp` starts the app Docked unless
+the arguments choose a layout or `-DefaultChrome` leaves it to the
+preference and the default (Floating, mitcad#429). See
+[tools/ui-windows-lib.ps1](../tools/ui-windows-lib.ps1).
+
+The keys a test saves for the commands it needs (`Ui-Init`'s table, a
+Linux test's `[shortcuts]` lines) must not be another command's default:
+a default wins, and the saved key is disabled with a "Conflicting saved
+shortcuts" warning that fails the test. F2, F4 (held: orbit), F6 and F9
+(Send Feedback on a Region, mitcad#2616) are taken; the tests use F3,
+F5, F7, F8, F11, F12 and Shift with them.
+
+Not a test: `tools/ui-windows-window-shots.ps1 -App <mitcad.exe> -Out <dir>`
+saves screenshots of the whole main window in the Docked chrome on the light
+and the dark theme (the demo block, a feature selected, Extrude's panel
+open), through the test driver in the same session, for comparing the
+window's look before and after a change. Likewise
+`tools/ui-windows-print-settings-shots.ps1 -App <mitcad.exe> -Out <dir>`
+saves screenshots of the print settings UI (mitcad#655): 3D Print after
+Import from Slicer…, Import Details, the profile editors, Materials,
+Property Sets' print settings and an update bar, on data it makes with
+mitcad-cli.
+
+Not a test either: `tools/ui-windows-place-shots.ps1 -App <mitcad.exe> -Out <dir>`
+saves screenshots of placement by picked geometry (mitcad#656): Box and Hole
+on a face with their in-view dimensions and value boxes, a pulley on a shaft
+and its Check Belt, a cylinder at a sketch point, Gear Pair and Belt Drive
+with their candidate lists, an earlier version's gear opened for editing,
+and Gear Pair in the Docked chrome, on data it makes with mitcad-cli.
+
+### macOS UI tests
+
+ctest `app.ui-macos` (`cmake/MacUiTests.cmake`, option
+`MITCAD_MACOS_UI_TESTS`) runs the bundle's binary with `--demo`, `--open`
+and `--screenshot` and checks the screenshots with
+`tools/ui-image-stats.py --shot`, as `app.ui-windows` does. The app renders
+offscreen and nothing is clicked, so no Accessibility or Screen Recording
+permission is needed, but a window server is: without one the test exits
+with 77 and is skipped (`MITCAD_UI_REQUIRE_GUI=1` fails instead). Settings,
+recovery, projects and thumbnails go to a temp folder, and
+`QT_FORCE_STDERR_LOGGING=1` brings Qt's log to the test's logs.
+Every UI test redirects the app's stderr to a file or a pipe: a stderr
+that is a terminal gets only warnings and worse (mitcad#2213;
+`MITCAD_LOG_STDERR=1` brings every line to a terminal too, and the test
+driver's runs, `MITCAD_TEST_INPUT`, always get every line).
+`MITCAD_UI_LLDB=1` runs the app under `lldb --batch` for a crash's stack.
+`app.ui-macos-workflow` runs step scripts (`tools/ui-scripts/*.mitcad-ui`)
+through the in-process test driver (`MITCAD_TEST_INPUT`), so it works over
+SSH. Helpers: [tools/ui-macos-lib.sh](../tools/ui-macos-lib.sh) (bash 3.2,
+BSD userland).
+
+`app.ui-macos-native-print-managers` exercises Materials, Printers and
+Processes by place (mitcad#1158). Its macOS wrapper creates a synthetic box
+in a project, separate project and user print items, and a local base
+library fetched from a temporary Git repository. It needs neither the
+network nor an installed component library. The native input checks both
+profile windows at once, place counts and search, the project's editing
+line, F2 name selection and Return, settings edits, Copy to, New, Use in
+this design, and the built-in read-only state with Duplicate's destination
+menu. Materials additionally checks actual appearance swatches, Default,
+and Delete/Backspace. Three fixed-size Printer captures show the divider
+before and after a genuine pointer drag and after choosing a library
+printer whose dialect rebuilds the settings rows. The orchestrator
+visually compares the divider positions; this is evidence for manual
+review, not an automated width assertion. The wrapper verifies the written
+library files, then starts a fresh application without a design and checks the remaining
+library groups and editing. Screenshots and logs stay in the test output;
+the shared macOS harness owns the Aqua lock for each application run.
+
+Before `focus-widget` attempts focus, its diagnostics record Qt's active
+popup, active window, target and lookup window. Every matching named field
+reports visibility, enabled state, geometry, its actual window, GlassCard
+host and parent chain. This distinguishes an open popup or a hidden
+duplicate from a command field that the presenter has not shown. The
+diagnostics do not dismiss popups, change visibility or bypass the existing
+visible/enabled checks.
+
+`qt-choice` sends real pointer move, press and release events to a populated
+combo popup. A combo below its panel's fold is first scrolled into the
+panel's view, as little as it takes, as a person scrolls to it: its popup
+opens at the combo, and from one out of sight it can lie off the screen. Each phase resolves the persistent item's current visual
+rectangle and screen point again: selecting a motion type can resize its
+floating command card during the press. Before opening and before each
+phase it waits, within six seconds, until the popup is visible and the
+active popup and the row is laid out, inside its viewport and hit there:
+under load a popup can be visible to Qt while it is still being shown or
+its rows lack their geometry. A row that stays unavailable fails with the
+phase and each of those conditions, plus the window's exposure, which is
+reported only (a Windows service session never reports it). The log records each phase's
+rectangle, screen point, popup visibility and current caption. The driver
+then requires the original popup's actual closure within six seconds before
+advancing. It logs the resulting caption without assuming that an action
+such as New Printer keeps its temporary menu label. It never selects the model item or
+hides the popup directly; a dialog opened by the selected action remains
+available to subsequent script steps.
+
+`app.ui-macos-print-occurrences` and its native counterpart exercise
+3MF occurrence selection and Send in both appearances (mitcad#856, #857): one
+selected placement, two placements independently put on their print bed
+faces, and a selected parent component sent as assembled by its button or
+turned together onto a picked green face. Escape ends only the question,
+sends nothing and leaves the panel open; a second Escape cancels it.
+Nothing is exported or launched before the face choice is answered. A local
+recording program stands in for the external slicer. The checks read its actual 3MF
+ZIP/XML, placements, normals and build objects, verify visible status text
+and unchanged model/undo state, and retain a capture per case. No external
+GUI or network is opened.
+
+All `ui_run_app` launches share the per-user kernel advisory lock at
+`~/.mitcad/macos-ui.lock`, across checkouts and independent CTest runs.
+The reserved shell descriptor 9 and the actual application share ownership;
+no PID file, stale-lock removal or environment opt-out is involved. The
+lock is acquired before the per-application `UI_TIMEOUT` clock starts and
+released after that application is reaped. An interrupted waiter is
+cleaned up; if its shell is killed, a still-running application retains
+the lock until it exits. The application remains `UI_PID`, so existing
+cancellation and crash handling keep targeting the real child.
+Coordinate **whole GUI queues one at a time**: this per-application lock
+is a backstop, and an outer CTest deadline still includes time queued for
+it. Existing test deadlines are unchanged. Frozen older release checkouts
+without this helper must finish their GUI queue before another starts.
+`repo.macos-ui-lock` exercises the actual helper with processes that open
+no windows: cross-process exclusion, queue time outside `UI_TIMEOUT`,
+direct child identity, nonzero exit, interrupted waiting, a killed shell
+with a live child, and application timeout cleanup. A real `TestDriver: FAIL`
+line gives a lingering application up to one second to exit within its
+existing deadline, then stops that
+owned application and reports the assertion while preserving its actual
+exit code and log. Script traces quoting that text do not trigger cleanup;
+explicit LLDB runs retain their debugger lifecycle. The process regression
+also covers this failure cleanup, trace exclusion and subsequent lock use.
+
+The native slicer and table/configuration parity workflows also exercise
+an actual `NSOpenPanel`. macOS hosts that chooser's editor in an XPC
+service, so these workflows use the driver's `native-system-key` and
+`native-system-type` steps for its Go to Folder field and Open action.
+Those steps post real WindowServer keyboard/Unicode events and require
+**Accessibility / event-posting permission for the Mitcad test app** in
+System Settings, Privacy & Security. A missing permission fails clearly;
+it is never treated as a successful import or replaced with a model API
+call. An explicitly authorized local run can set
+`MITCAD_TEST_REQUEST_EVENT_ACCESS=1` to request permission from Mitcad;
+ordinary runs only preflight the existing grant. These input steps require
+`MITCAD_TEST_INPUT`, an actual native file panel, and this app as the
+active/frontmost key-window owner. A changed target stops the input.
+`native-file-state [label]` records the panel's public selection and focus
+state alongside the event-access and target-frame diagnostics.
+The ordinary in-process UI and screenshot checks retain their existing
+permission requirements.
+
+`app.ui-macos-dialogs` checks the default Qt command search and parameter
+sheet with real keyboard input in both light and dark appearance. It saves
+focused captures, checks filtering and native shortcut text, and exercises
+parameter creation, inline editing, validation and deletion. The colour
+scheme request applies only to the test process. Set
+`MITCAD_UI_REQUIRE_RETINA=1` to require a backing scale of at least 2 for
+Retina acceptance; ordinary runs also support a 1x display.
+
+### .f3d corpus tests
+
+Real `.f3d` designs are never committed. These tests read local data and
+are skipped without it:
+
+- `MITCAD_F3D_CORPUS` (default `~/f3d-corpus`): `.f3d`/`.f3z` files,
+  searched recursively. ctests `f3d.corpus_occt`, `f3d.corpus_meshes`,
+  `f3d.corpus_import`, `f3d.corpus_timeline` (debug builds sample every
+  n-th file), `core/f3d/tests/read/corpus.rs`, `design_corpus.rs`, and the
+  `.f3d` part of `ui-import-test.sh` (`MITCAD_F3D_UI_PART`, else the
+  smallest part).
+- `MITCAD_F3D_DESIGN_REF` (default `~/f3d-design-ref`): an independent
+  decoder's JSON per design, compared field by field in
+  `design_corpus.rs`.
+- `MITCAD_F3D_MODELS` (default `~/f3d-models`): reference models
+  `<id>/<id>.f3d` with external dumps `<id>/<id>.json`
+  ([SCHEMA.md](../core/import/SCHEMA.md)). ctest `f3d.models_loft` and
+  `core/f3d/tests/read/design_models.rs`.
+
+Full corpus runs need a release build: `test_f3d_import --corpus [dir]
+[--reports DIR] [--time-limit S]` ([core/import/README.md](../core/import/README.md))
+and `test_brep_import --corpus` ([core/f3d/CORPUS_REPORT.md](../core/f3d/CORPUS_REPORT.md)).
+
+The corpus runs (`test_f3d_import --corpus` and `--models`,
+`test_brep_import --corpus`, `test_exchange --corpus`, `freecad.corpus`,
+`ipt.corpus`)
+import each file in a child process of its own, several at once, the
+largest files first ([core/tests/parallel_runs.hpp](../core/tests/parallel_runs.hpp)).
+OCCT's global state stays per file, and a crash, a hang or too much memory
+ends only that file, which is reported and counted as failed. The lines
+come in the files' order and the totals are those of a run in one
+process, so outputs compare line by line (apart from the times, and a line
+on standard error that sums up the children).
+
+| Option | Environment | Default |
+|---|---|---|
+| `--jobs N` | `MITCAD_CORPUS_JOBS` | the cores / 4, at most the memory available / the limit; `1`: every file in the one process, as before |
+| `--memory SIZE` | `MITCAD_CORPUS_MEMORY` | `4G` per child: what it may commit (`RLIMIT_DATA` on Linux, inherited by its children; a job object's process memory limit on Windows; not enforced on macOS); `none` |
+| `--file-timeout S` | `MITCAD_CORPUS_TIMEOUT` | `3600` s per child; `0`: none |
+
+A child that cannot allocate fails its file, or hangs in a thread that
+could not allocate until its time is up: keep the limit well above what a
+file needs (the line on standard error gives the largest peak).
+
+#### The lab queue: files that fall back
+
+A corpus test that knows a file falls back tests nothing (mitcad#2739). The
+import corpus tests (`f3d.corpus_designs`, `f3d.models_loft`,
+`ipt.corpus`, `freecad.corpus`, `freecad.corpus_designs`) therefore check
+only files that come in fully parametric, and assert it for each file: no
+item falls back, that is, comes in as the bodies stored in the file (the
+file's own base features aside, which are stored bodies in the file too);
+the per-file checks against references stay. No test allows a number of
+fallbacks, per file or over the corpus.
+
+A file that falls back is listed in its corpus folder's `lab-queue.txt`
+(beside the corpus's index, kept with the files, never in the repository)
+and skipped; the test prints one line, `N files in the lab queue (they fall
+back to stored bodies), not checked: …`. A line per file, its fields
+separated by tabs: the file as the test names it on its lines (an `.ipt`'s
+or FreeCAD document's folder and name, a design's content id, a reference
+model's id), its fallback items, the date it was queued, and one line of
+what is known; lines starting with `#` are comments
+([tools/cli/lab-queue.cmake](../tools/cli/lab-queue.cmake)).
+
+- **Entering the queue.** A file whose import falls back, found in a
+  release run's corpus logs (not a separate whole-corpus run), gets its
+  line in the queue; the test fails on it until then.
+- **Leaving the queue.** The file is fixed in the import lab (one file at a
+  time, on a build of its own, until its import comes in fully
+  parametric). The fix removes its line and brings the file's narrow
+  test: that one file with its exact expectations (an entry of
+  `tools/cli/f3d-designs.cmake` or `fcstd-designs.cmake`, a model of
+  `test_f3d_import --models`, or the corpus test's own check of the file).
+  From then on the corpus test checks it again.
+
+#### Core dumps
+
+On Linux, `mitcad-cli` (every command), `mitcad_run_parallel` and the
+corpus tests that start themselves per file (`test_f3d_import`,
+`test_brep_import`, `test_exchange`) make themselves non-dumpable at
+start (`prctl(PR_SET_DUMPABLE, 0)`), unless `MITCAD_CORE_DUMPS=1`: a
+child that runs out of its memory limit aborts (a Rust allocation that
+fails ends the process with `SIGABRT`), and WSL captures core dumps
+through a pipe in `core_pattern`, which `ulimit -c 0` does not stop. Each
+dump was the size of the process (gigabytes), was written to the host,
+and took the WSL service down with every distribution in it. The flag is
+per process and `execve` sets it again, so each program clears it itself;
+the crash and its report are as before. A process that is not dumpable
+cannot be attached to with `gdb -p` either: start it under `gdb`, or set
+`MITCAD_CORE_DUMPS=1` (only where core dumps go to a file).
+
+### .ipt corpus
+
+Real `.ipt` part files are never committed. `MITCAD_IPT_CORPUS` (a
+`PATH`-like list of folders) points at them; without it the tests skip:
+the ctest `ipt.corpus` (`tools/cli/ipt-corpus.cmake`: every file imported
+with `mitcad-cli import-ipt`, compared with a STEP file of the same part
+next to it, `<name>.stp`, within 1e-6 or the limit the folder's
+`references.tsv` gives the file; no feature may fall back, a file that does
+waits in the folder's [lab queue](#the-lab-queue-files-that-fall-back)),
+`core/ipt/tests/read/corpus.rs` and a step
+of `ui-import-test.sh` (the smallest file). Files run as the other corpus
+tests do (the options above). The assembly tests `iam.corpus` and
+`iam.corpus_reorient` read `MITCAD_IAM_CORPUS`, or `MITCAD_IPT_CORPUS` when
+it is unset, so that the assemblies' folders (with the parts they refer
+to) need not also be `ipt.corpus`'s parts. See
+[core/import/docs/ipt.md](../core/import/docs/ipt.md#ipt-import).
+
+### .dwg corpus
+
+Real `.dwg` drawings are never committed. `MITCAD_DWG_CORPUS` points at a
+folder; every `index.tsv` under it lists drawings (a header row naming the
+columns: `file`, relative to the index, and data sheet values to check:
+`length_mm`, `chord_distance_mm`, `tube_diameter_mm`, `tube_wall_mm`,
+`mass_kg`, `density_kg_m3`, `volume_mm3`, `solids`, `components`; other
+columns are notes). The ctest `dwg.corpus` (`tools/cli/dwg-corpus.cmake`)
+imports each with `mitcad-cli import-dwg --check`: every body built and
+valid, every 3D entity taken, the bodies within the drawing's extents,
+and the row's values (see
+[core/dwg/README.md](../core/dwg/README.md)); it skips without the
+variable. Each drawing is imported in a child process of its own, several
+at once, as the other corpus tests do (mitcad#875; the options above).
+
+### .3dm corpus
+
+Real `.3dm` models are never committed. `MITCAD_3DM_CORPUS` points at a
+folder of them (subfolders too): openly licensed sample models, each
+with its source and licence in an `index.tsv` (mitcad#1715). The cargo
+test `core.3dm` reads and converts each `.3dm` file without OCCT (every
+object read, every B-rep's faces on a surface and its loops closed, every
+SubD's net a Form's cage), and
+the ctest `3dm.corpus` (`tools/cli/3dm-corpus.cmake`) imports each model
+an `index.tsv` lists (column `file`; `check` `no` for a model with
+objects left out on purpose) with `mitcad-cli import-3dm --check`, a
+model a child process, several at once, as the `.dwg` corpus does: every
+body built and valid, every solid, surface and mesh taken. A row may add
+`expect`, a regular expression the import's text must match (no `;`, `[`
+or `]`), and `edit`, a `mitcad-cli run` script beside the index run on
+the imported design. Both skip without the variable.
+
+The SubD model of the corpus (mitcad#1810; content id `98400d4d`, MIT,
+written by the format's own application at archive version 80) uses
+both: its row expects the Form line `8 vertices, 6 faces, 8 creased
+edges, 1 corners, closed` (five edges creased for good, three semi-sharp,
+one corner vertex), the note on its one edge whose sharpness changes
+along it, and every check passing; its script checks the Form's stored
+cage against the file (the vertices at their points in millimetres with
+the file's ids, the six faces' ids, the corner, each crease and the
+semi-sharp ones' sharpness 1, 3 and 1.5), the body (24 faces, its box
+from the corner vertex at the origin to within the cage's box of 10 mm,
+0.01 mm allowed), and that a vertex moved with `form.move` rebuilds it.
+
+### glTF corpus
+
+Real glTF files are never committed (the committed sample,
+`core/gltf/samples`, is written for the tests). `MITCAD_GLTF_CORPUS`
+points at a folder of openly licensed sample files (subfolders too),
+each with its source and licence in an `index.tsv` and the attribution
+in a licence file beside it (mitcad#1826). The ctest `gltf.corpus`
+(`tools/cli/gltf-corpus.cmake`) imports each file an `index.tsv` lists
+(column `file`) through OCCT with `mitcad-cli run`, in the index's
+folder so that a `.gltf` file's buffers and images beside it are read.
+The column `check` names the file's script of commands and expectations
+beside the index: it imports the file and checks facts read from the
+file itself (the `gltf_file` query's nodes, meshes, triangles, materials
+and images; the bodies and components the import makes, their
+placements, volumes and bounding boxes; the materials as appearances).
+A row whose `check` is empty or `no` is only imported. Skipped without
+the variable; not one of the release's required corpora.
+
+### .serp corpus
+
+Real `.serp` files are never committed (the import's test file is
+written by `mitcad-cli serp-test-file`). `MITCAD_SERP_CORPUS` points at a
+folder of the files' writer's published examples (subfolders too), each
+with its source and licence in an `index.tsv` (mitcad#1870). The ctest
+`serp.corpus` (`tools/cli/serp-corpus.cmake`) imports each file an
+`index.tsv` lists (column `file`) through OCCT with `mitcad-cli run`, in
+the index's folder. The column `check` names the file's script of
+commands and expectations beside the index: it imports the file and
+checks facts read from the file itself (as many bodies as it holds
+solids, surfaces and meshes, their volumes and bounding boxes, the
+components of its blocks). A row whose `check` is empty or `no` is only
+imported. Skipped without the variable; not one of the release's
+required corpora.
+
+### FreeCAD reference models and corpus
+
+FreeCAD documents are never committed (they contain B-rep files, and
+FreeCAD's examples are LGPL). Reference data is made with FreeCAD itself,
+in the distro only:
+
+- `tools/freecad-export/install-freecad.sh`: FreeCAD 0.21.2, 1.0.2 and
+  1.1.4 AppImages, checksum-verified, extracted to `~/freecad/<version>/`.
+- `tools/freecad-export/run_all.sh [--no-examples] [version...]` runs
+  FreeCAD headless (`xvfb-run`): each script in
+  `tools/freecad-export/models/` is saved as
+  `~/fcstd-models/<version>/<id>.FCStd` with a dump `<id>.json`
+  (`dump.py`: objects, enumerations, placements, stored shapes'
+  properties, sketches as FreeCAD reads them, expression values). Model
+  families: `sketch_*`, `pd_*`, `part_*`, `expr_*`. Script directives:
+  `# Mitcad expects: no fallback` (since mitcad#2739 the corpus test
+  holds every file to it; the line stays as the model's statement),
+  `# Mitcad expects: parametric Ribbon` (objects, comma-separated, that
+  `freecad.corpus` requires to come in parametric, not partial;
+  mitcad#2896) and
+  `# Mitcad change: Width = 60 mm` with a FreeCAD-made
+  variant `<id>_changed.FCStd` (`variant()` in `_prelude.py`). FreeCAD's
+  bundled examples go to `~/fcstd-examples/<version>/`. `enums.py` and
+  `merge_enums.py` produce `~/fcstd-models/enums.json`, the source of
+  `core/freecad/data/enums.json`.
+- `MITCAD_FCSTD_CORPUS` (a `PATH`-like list): ctest `freecad.corpus`
+  (`tools/cli/fcstd-corpus.cmake`) imports every file with `mitcad-cli
+  import-fcstd`, compares with the dump (`--reference`) and replays
+  variants (`--set`), each file in a child process of its own
+  (`mitcad_run_parallel`, the options above through the environment;
+  `MITCAD_CORPUS_JOBS=1` checks them in the script's process). The ctest
+  `freecad.corpus_designs` (`tools/cli/fcstd-designs.cmake`) checks single
+  documents, found by their content ids under those folders and their
+  parent folders, against their expectations (no fallback, the volume).
+  Neither lets an object or a history feature fall back; a file that
+  does waits in the corpus folder's
+  [lab queue](#the-lab-queue-files-that-fall-back) (`freecad.corpus` names
+  it `<folder>/<name>`, `freecad.corpus_designs` by its content id).
+  `core/freecad/tests/read/sketch_corpus.rs` compares every
+  sketch with FreeCAD's reading. Example:
+  `MITCAD_FCSTD_CORPUS=~/fcstd-models:~/fcstd-examples ctest -R freecad`.
+- `MITCAD_GEOMETRY_CASES` (a folder): geometry kernel cases made of
+  bodies cut from reported models, which are not committed, each in a
+  folder of its own as B-rep files. `geometry/tests/test_boolean.cpp`
+  reads `caliper-pad028/body.brep` and `pad.brep` (a join that loses
+  volume, mitcad#964), and `test_chamfer_kernel.cpp` reads
+  `chamfer-open-shell/body.brep` (a chamfer that healing made an open
+  shell, mitcad#1182); skipped with a message without the variable. The
+  ctest `cli.geometry_cases` (`tools/cli/geometry-cases-test.cmake`) opens
+  designs of such cases with `mitcad-cli info` and checks that the
+  features it lists build without a warning: in `fillet-corner-overhang/`,
+  a three-fillet corner (`fillet-corner.mitcad` Fillet3, 0.057 mm on R3)
+  and a rim rounding built as a ring (`fillet-corner-ring.mitcad` Fillet4),
+  mitcad#1327; skipped without them.
+- `MITCAD_OCCT_TEST_DATA` (folders separated by `:`): OCCT's published
+  test data (its `data/` folders: `step/`, `brep/`, …), never committed.
+  `geometry/tests/test_geometry_check_imported.cpp` (ctest
+  `geometry.geometry_check_imported`) reads a single-face surface model
+  from `step/` of one of them and checks Check Geometry's findings on it
+  and the gap between two placements of it (mitcad#3307); skipped with a
+  message without it. `tools/cli/mesh-convert-corpus-test.py` (ctest
+  `cli.mesh_convert_corpus`, mitcad#3229) converts six STL files of its
+  `stl/` and `others/` folders with Convert Mesh's Faceted solid at a weld
+  of 0.1 mm and exports them to STEP, or checks that the refusal says why
+  in words; one result line per file.
+- `MITCAD_STEP_REPORTED` (a folder): STEP files of parts from issue
+  reports, never committed, named after their report
+  (`github-<issue>-…`). `geometry/tests/test_fillet_step_corner.cpp`
+  (ctest `geometry.fillet_step_corner`) reads the first body of
+  `github-130-…` and checks the fillets of its corner edge and of what is
+  left of it after the floor is rounded: one clean blend face at every
+  radius, without a warning (mitcad#1253, port patch 1240 of mitcad#1256);
+  skipped with a message without it. A synthetic body with the same corner
+  in the same test covers patch 1240 without the file.
+- `MITCAD_MITCAD_REPORTED` (a folder): MitCad designs from issue reports,
+  never committed, named after their report (`github-<issue>-…`).
+  `geometry/tests/test_join_many_bodies.cpp` (ctest
+  `geometry.join_many_bodies`) reads bodies of the base feature of
+  `github-133-…` (their B-rep data from the design file) and checks the
+  union of a nut lying inside a threaded carriage, which OCCT's exact
+  union gave without a solid: one valid solid of the expected volume
+  (mitcad#1273); skipped with a message without it. Its synthetic test of
+  unions in groups runs without the file. It also joins all 257 bodies,
+  logs the union's time, and checks its solids, shells, volume, that its
+  faces are merged (port patch 1285 of mitcad#1280) and points
+  sampled in every body's box, and checks Cut and Intersect of the design's
+  two back plates against their union, also by sampled points
+  (mitcad#1278); a synthetic row of blocks with a near miss runs without
+  the file.
+  `geometry/tests/test_join_holds_inputs.cpp` (ctest
+  `geometry.join_holds_inputs`) unpacks the STEP file of the archive in
+  `github-463/` into its build folder, joins its 31 bodies as the
+  reported Combine did (the hub first) and checks that OCCT's exact union
+  misses bodies, that the five rods lying inside finned rods are found and
+  that without them OCCT's union holds every body, and that the union
+  operation never returns a result without some of the bodies: a valid
+  union holding each of them (by the classifier and points sampled in
+  each body's box), or a failure in words (mitcad#2053). With OCCT port
+  patch 2170 the design joins into one valid body (mitcad#2170), and
+  every one of the 31 bodies, the five bare rods too, has its own volume
+  in common with the union, at most 1e-6 relative short and at most 1e-6
+  over (the ring at most 1e-4 until the cause of its 1.09e-6 excess is
+  measured), the common's cut by the body empty; each body's numbers, and
+  for an excess above 1e-6 what the common is made of, go to
+  `common-volumes.txt` in the test's build folder `join-holds-inputs/`,
+  kept after a passing run (mitcad#2217); skipped with a message without
+  it. Its synthetic tests of
+  the check that a union holds every body, of bodies inside others and
+  of a bare rod's common with finned rods holding it (fins beside and
+  over its seam, faces merged or not, joined with a plate) run without
+  the file.
+  ctest `cli.drawing_tangent_edges_reported`
+  (`tools/cli/drawing-tangent-edges-test.cmake`) writes the drawing of
+  `github-177-…` and its body as a `.brep` file, which
+  `test_geometry_surfaces drawing --tangent-edges` projects in seven views: no line along a
+  tangent edge or a seam with Tangent Edges off, exact and polygonal, thin
+  ones with it on, every other sharp line still drawn, the body unchanged
+  (mitcad#1438); skipped with a message without it. A synthetic filleted
+  block in `geometry.drawing` runs the same checks without the file.
+  ctest `cli.drawing_tube_reported`
+  (`tools/cli/drawing-tube-reported-test.cmake`) unpacks the archive in
+  `github-686/` (a drawing of a filleted tube), writes its drawing with
+  the drawing trace on, lists its body's edges (`test_geometry_surfaces drawing --edges`:
+  the faces' surfaces, the continuity stored and found) and runs
+  `test_geometry_surfaces drawing --tangent-edges` on it, which also checks the hidden edges
+  (none along a tangent edge with Tangent Edges off, seen or hidden, every
+  other edge drawn whole with it on; exact, on the quick path as a 1:1 view
+  takes it, and polygonal) and that no seam is drawn (mitcad#2447); the
+  archive and the design are found by their content ids. A synthetic bent
+  tube and the design's shape without its shell (a Y of two bent tubes
+  with a free-form fillet at the crotch) in `geometry.drawing` run those
+  checks without the file; there a polygonal line along a tangent edge
+  counts as the outline only where the faces are near square to the view,
+  nowhere else (no allowance next to a fillet's tips since mitcad#2510),
+  and the polygonal views leave out no line of the exact views that the
+  polygonal algorithm draws by itself (the outline kept where it crosses a
+  tangent edge or runs along one up to a fillet's tip).
+  ctest `cli.thread_fit_reported` (`tools/cli/thread-fit-reported-test.cmake`)
+  finds a design by its content id in the folder's project subsets (the
+  folder may hold them in subfolders, each with its `.mitcad/` store),
+  runs Auto Fix on its thread on a bore too small for it and checks that
+  it is refused as the design is (a chamfer on the step between the bore
+  and the thread's crest would fail) and, with that chamfer suppressed,
+  that the bore's radius dimension `72/2` becomes `73.835/2`, the wall
+  dimension stays 3 mm and no feature newly fails (mitcad#1632); skipped
+  with a message without it. The mock kernel's model tests
+  (`thread_autofix_tests`) cover the same case without the file.
+  ctest `cli.placements_reported` (`tools/cli/placements-reported-test.cmake`)
+  finds two archives in `github-253/` by their content ids, unpacks each
+  into the build folder and opens the jointed mechanism in it by its
+  content id (the second one's linked parts, which the archive renamed
+  with `_` for `#`, copied back to the names its links give): the first
+  opens with nothing to straighten, the second, which older builds' drift
+  had made unopenable, with six placements straightened and a warning
+  each; saved, each opens again without a placement to straighten
+  (mitcad#1664); skipped with a message without them. The mock kernel's
+  model tests (`occurrence_placement_tests`, the many-drags test in
+  `joint_solver_tests`) cover the same without the files.
+  ctest `cli.assembly_context_reported`
+  (`tools/cli/assembly-context-reported-test.cmake`) finds the archive in
+  `github-253/` by its content id, unpacks it into the build folder and
+  runs `assembly_context_reported.json` on the jointed mechanism in it:
+  the two links' joints on their hole edges resolve, and the link bodies
+  keep the volume and faces of their own design files through two drags of
+  the primary lever, since the other links' and rods' automatic cuts leave
+  alone what moves against them through joints (mitcad#1667); skipped with
+  a message without it. The mock kernel's model tests
+  (`joint_motion_cut_tests`, `inserted_cut_scope_tests`) cover the rule and
+  inserted cuts without the file.
+  ctest `cli.extend_slanted_plane_reported`
+  (`tools/cli/extend-slanted-plane-reported-test.cmake`) finds the archive
+  in `github-462/` by its content id, unpacks it into the build folder and
+  runs `extend_slanted_plane_reported.json` on the design in it: its
+  planar surface body's slanted edge extended by 26 is one face of four
+  edges, its two long edges continued as one straight edge each and its
+  new end edge parallel to the picked one (mitcad#2056); skipped with a
+  message without it. `geometry.surface_modelling` covers the same
+  outlines on synthetic faces without the file.
+  ctest `cli.extend_rounded_rim_reported`
+  (`tools/cli/extend-rounded-rim-reported-test.py`) finds the archive in
+  `github-689/` by its content id, unpacks the design in it (a thin cover
+  whose top, rounds, corners and walls drafted 15 degrees are offset 5 mm
+  outwards into one surface body by OffsetSurface1) into the build folder,
+  and extends that body Natural 5 mm with `mitcad-cli run` (the preview,
+  then the command committed), at the end of OffsetSurface1: the whole
+  rounded rim (Whole Opening on), one curved corner edge alone and one
+  straight side alone. Read through `mitcad-cli mcp --read-only`, each is
+  one surface body of the same faces whose area grows by its strips along
+  the walls' rulings; the whole rim's eight free edges lie on the new level
+  (the strips joined), and with one edge alone the other seven stay where
+  they were (mitcad#2525); skipped with a message without it.
+  `geometry.surface_modelling` covers rims trimmed inside their surfaces
+  on synthetic faces, with OCCT's checker, without the file.
+  ctest `cli.replace_face_tilted_round_reported`
+  (`tools/cli/replace-face-tilted-round-reported-test.cmake`) finds the
+  archive in `github-643/` by its content id, unpacks it into the build
+  folder and runs `replace_face_tilted_round_reported.json` on the design
+  in it: the round tops of two cylinders standing in a shelled box are
+  replaced by the plane of a slanted surface strip, each new top the
+  ellipse on that plane and the cylinder's highest point on it
+  (mitcad#2382); skipped with a message without it.
+  `geometry.suite.faceops` (`test_replace_tilted_round_top`) covers a pin's
+  round top onto planes above, across and below it without the file.
+  ctest `cli.replace_face_shell_rim_reported`
+  (`tools/cli/replace-face-shell-rim-reported-test.cmake`) finds the
+  archive in `github-717/` by its content id, unpacks it into the build
+  folder and runs `replace_face_shell_rim_reported.json` and
+  `replace_face_shell_rim_lifted_reported.json` on the design in it: a
+  shelled cup's inner ceiling onto its rim 3 mm below, and the rim onto
+  the ceiling, each previewed and built with the tangent chain, the wall
+  between them gone and the two joined at the target's level
+  (mitcad#2541); skipped with a message without it. When a script fails,
+  the design's face and edge names (`mitcad-cli info --names`) are
+  written to `names.txt` in that build folder, for a pick the design
+  does not have.
+  `geometry.suite.faceops` (`test_replace_past_a_wall`) covers a recess's
+  ceiling and a block's rim, and a pocket's floor, without the file.
+  ctest `cli.draft_neutral_plane_reported`
+  (`tools/cli/draft-neutral-plane-reported-test.cmake`) finds the archive
+  in `github-622/` by its content id, unpacks it into the build folder and
+  runs `draft_neutral_plane_reported.json` on the design in it: with its
+  Draft about an offset plane, as saved, every feature computes and the
+  sketch on the drafted slot floor lies on it; the sketch follows the
+  floor when the fixed plane goes back to the XZ plane and to the offset
+  plane again, and Redefine Sketch Plane takes the drafted floor
+  (mitcad#2408); skipped with a message without it. `core.bridge`
+  (`test_sketch_on_a_drafted_face_follows_the_draft`) and
+  `geometry.suite.faceops` (`test_draft_about_a_moved_plane`) cover the
+  same on synthetic bodies without the file (mitcad#2351).
+  ctest `core.bridge` (`core/tests/test_bridge.cpp`,
+  `test_reported_screw_joint_keeps_earlier_joint`; alone:
+  `test_core_bridge bridge screw-joint-530`) opens the design in `github-530/`
+  (found by its size and its occurrences) and previews, then adds, a
+  Rigid joint from an unjoined screw's mount frame to holes of the sled
+  an earlier rigid joint holds a board on: the sled stays in the box,
+  the board on the sled (to 1e-6 mm), and Joint1, Joint2 and the new
+  joint hold at the marker (mitcad#2221); on a failure it prints the
+  two earlier joints' frames before and after and the preview's
+  `placements`. Skipped with a message without it. The mock kernel's
+  `earlier_joint_kept` tests (`core/model-tests/joints`) cover the rule
+  without the file.
+  `tools/ui-drawing-shows-place-test.sh` finds the archive in
+  `github-683/` by its content id, unpacks it into its work folder and
+  opens the design in it (100 bodies under one occurrence, a drawing
+  whose front view draws 98): in the view's Shows the occurrence
+  unfolded, the list scrolled to its end, two bodies cleared one after
+  the other and one undone, the list keeps its place through each
+  rebuild (mitcad#2434); skipped with a message without it. The same
+  test's 20 placed plates cover it without the file, Docked and
+  Floating.
+  ctest `cli.turn_fillet_reported`
+  (`tools/cli/turn-fillet-reported-test.py`) finds the archive in
+  `github-668/` by its content id, unpacks the design in it into the
+  build folder and opens it through `mitcad-cli mcp --read-only`: Setup
+  1's turning profile has the shaft's R15 shoulder fillet as an arc on the
+  CAD fillet (the body's torus face), concave; Turn Roughing 1 rounds it
+  clockwise 14.2 about its centre (the 0.8 nose radius off it, moved by
+  the stock to leave); the program writes that arc as
+  `G2 X126.059 Z-439.701 I14.2 K0.`; and the simulated stock follows the
+  fillet with the stock to leave within 0.03 mm (mitcad#2420); skipped with a message without it. The `turning` tests of
+  `mitcad-model` (`split_profile`, an outside and a bore fillet, and a
+  fillet roughed, finished, posted and simulated) cover it without the
+  file.
+  ctest `cli.turn_outline_chain_reported`
+  (`tools/cli/turn-outline-chain-reported-test.py`) finds the archive in
+  `github-704/` by its content id, unpacks the design in it (a revolved
+  spear whose section samples a spline into pieces shorter than the CAM
+  outlines' 0.001 mm join tolerance) into the build folder and opens it
+  through `mitcad-cli mcp --read-only` (its lathe names a controller of
+  the reporter's own build, which MitCad keeps and does not post for):
+  Setup 1's turning profile, about
+  its saved spindle axis, runs from the tip at work Z 0 to the base at
+  Z -255 in one chain, and Turn Roughing 1's feed moves cover that whole
+  span (mitcad#2531; with the first end found within the tolerance, before
+  mitcad#2499, the profile ran only from Z -212.8 to -255); skipped with a
+  message without it. The outline tests of `mitcad-model`
+  (`core/model/src/cam/outline.rs`, pieces shorter than the tolerance in
+  reversed and shuffled order) cover the rule without the file.
+  ctest `cli.cam_reported` (`tools/cli/cam-reported-test.py`) finds the
+  archives in `github-745/` and `github-749/` by their content ids,
+  unpacks the designs (and the second one's program of setup D) into the
+  build folder and opens them through `mitcad-cli mcp`, editing them in
+  memory only (mitcad#2592). The engraving design: a Contour on the line
+  whose outline is the sketch text itself is refused with Explode Text
+  named and adds nothing; after Explode Text a Contour on the line along
+  every curve it made with the design's engraving cutter generates, one
+  plunge per closed outline of the letters, its cut inside the box of the
+  curves' control points and reaching their ends (mitcad#2588). The bull
+  nose pocket (34 mm round, 3 mm deep): setup A (a flat end mill, the
+  default stepover) and D (a flat end mill, 5.5 mm) keep their loops, D's
+  moves line for line the reporter's program; B (a bull nose whose corner
+  radius is its radius) is refused like a ball end mill and C (a bull nose
+  with a 1 mm corner radius, 5.5 mm) for a stepover wider than the flat of
+  its end; C with 4 mm generates, and the simulated floor of A, C and D
+  stands nowhere within 15.5 mm of the middle more than 5 µm above the
+  floor (mitcad#2591). Each design is skipped with a line without its
+  archive, the test without both. The `core/cam` pocket tests and the
+  `text_outline_2588_tests` of `core/model-tests/cam` cover the rules
+  without the files.
+  ctest `cli.drawing_hidden_dashes_reported`
+  (`tools/cli/drawing-hidden-dashes-reported-test.cmake`) finds the
+  archive in `github-695/` by its content id, unpacks it into the build
+  folder, and writes the design's drawing as SVG, what File › Print
+  prints: every hidden edge with the hidden pen (0.18 mm, 3 mm dashes
+  1 mm apart, round caps) in the views that may show them (not the
+  isometric one), no dashed circle element, the visible outlines
+  continuous; with the base view's Hidden Edges cleared, no hidden edge
+  in any view (mitcad#2477); skipped with a message without it. The
+  app.unit tests `drawingSheetViewTests` (the screen's dashes at every
+  zoom) and `paperPrintTests` (a hidden edge printed) and the SVG
+  writer's tests of `mitcad-model-drawing` cover it without the file.
+  ctest `cli.profile_boundary_reported`
+  (`tools/cli/profile-boundary-reported-test.py`) finds the archive in
+  `github-712/` by its content id and copies the design in it (a plate
+  with four bosses of 12 mm diameter; Sketch3 on its top face holds the
+  face's automatic outline with the bosses' circles and the outline
+  offset 2 mm inwards) into the build folder, once for each case, and
+  works on the copies through `mitcad-cli mcp`, the Extrudes previewed and
+  committed by `mitcad-cli run` (mitcad#2596): the four circles chosen with
+  `sketch.set_profile_boundary`, the inset has four holes and each circle
+  is a profile of its own (picked by a point, as a click does), and the
+  inset's Extrude leaves the four footprints clear, a hole on each boss's
+  axis; saved and opened again the choice holds, and d10 (the bosses'
+  diameter) and d9 (the right pair's place) take the holes with them; two
+  circles chosen leave two footprints clear; with the Offset's curves
+  removed the face-bounded area is one profile with the same key and area
+  before and after the choice; without a choice the inset's Extrude keeps
+  its whole area, and Extrude1's and Extrude2's profiles theirs; skipped
+  with a message without it. The model's tests
+  (`core/sketch/src/boundary_2551_tests.rs`,
+  `core/model-tests/sketch-refs/src/profile_boundary_2551_tests.rs`) cover
+  it without the file.
+  `tools/ui-wood-grain-reported-test.sh` finds the archive in
+  `github-663/` by its content id, unpacks it into its work folder and
+  opens the design in it (two Pine plates joined along their long
+  sides): each body is drawn with a grain offset of its own; seen from
+  below, the stripes' direction differs across the joint clearly more
+  than within a plate, in the shaded view, after a redraw and in the
+  rendered view; after a move of one plate, a save and a reopen each
+  body keeps its offset (mitcad#2624); skipped with a message without
+  it. `tools/ui-wood-textures-test.sh` and the grain tests of
+  `mitcad-model-base` and `app.unit` cover the offsets without the file.
+  `core/tests/board-layers-reported-test.cmake` (ctest
+  `core.board_layers.reported`) finds the archive in `github-940/` by its
+  content id, unpacks it into its work folder and inserts the circuit
+  board in it, found by its own id, with all holes and the copper
+  (`test_core_bridge board_layers reported`): the board's 89 components
+  (its four logos, only artwork on the solder mask, make none: mitcad#3192)
+  and 88 holes come in, no layer is left out, and both copper bodies hold
+  their ground pours (zone fills whose holes are joined to their outlines
+  by cuts of no width) with the clearances in them (mitcad#3009); skipped
+  with a message without it. The reader's tests (`core.pcb`) cover the
+  cuts without the file.
+
+### SolidCraft designs
+
+SolidCraft designs are never committed except the import's own test
+designs, written by hand (`core/solidcraft/tests/designs`, with their
+expected values worked out from SolidCraft's definitions; SolidCraft is
+not built or run for them). `MITCAD_SOLIDCRAFT_CORPUS` (a `PATH`-like
+list of folders) points at real ones: ctest `solidcraft.corpus`
+(`tools/cli/solidcraft-corpus.cmake`) imports every `.sc` and `.solidcraft` with
+`mitcad-cli import-solidcraft` and checks one with `<name>.expected.json`
+next to it (SolidCraft's `solidcraft-cli eval` of it) against it; a folder's
+`known.txt` (file name, a tab, the reason) lists files allowed to fail
+their check. `core/solidcraft/tests/read/corpus.rs` reads every file. Skipped
+without the variable.
+
+### Designs of earlier versions
+
+`MITCAD_DESIGN_CORPUS` (a `PATH`-like list) names folders of MitCad
+projects saved by earlier versions (each design with its project's
+`.mitcad/brep` store), never committed. ctest `designs.corpus`
+(`tools/cli/designs-corpus.cmake`) opens every `.mitcad` with `mitcad-cli
+info` and fails when any feature of one fails (mitcad#1613): a sketch
+such as a linked projection whose source changed shape since (mitcad#249),
+or a feature an earlier version built, such as a chamfer refused since. A
+feature that legitimately fails (the design was saved with it failing) is
+listed in a `known.txt` in the design's project folder or any folder of
+the corpus: a line per feature with three tab-separated columns, the
+design's path relative to the `known.txt`'s folder (forward slashes), the
+feature's uid and the reason (`#` starts a comment). The test counts such
+a feature as known, and reports a listed feature that builds again so
+that its line is removed. Skipped without the corpus.
+
+### 3MF print settings corpus
+
+Real slicer projects are never committed. `MITCAD_3MF_CORPUS` (a
+`PATH`-like list of folders) points at them; each folder's `index.tsv`
+lists its projects (a header row naming the columns, then a row per
+project; projects named by their content id). The ctest `3mf.corpus`
+(`core/model-tests/print/src/print_files_corpus.rs`, a test ignored in
+`core.model.print` and run with `--ignored`) imports each project's print
+settings into a
+fresh design as Import from Slicer... does (`import_print_profile`),
+checks the row's columns where it gives them: `bytes`, `dialect`,
+`printers`, `processes` and `materials` (how many came in), `printer`
+and `process` (their names) and `problems` (the values not read as the
+import's summary lists them, separated by ` | `; empty or `none` for
+none), then exports a body of each material in the same dialect and
+reads the export back: every value read into MitCad's keys must come
+back alike (numbers within 1e-6). Each project's meshes are imported
+too, as File › Import imports a 3MF file (mitcad#2156, `import_file`):
+mesh bodies must come in, and when the package has a slicer's settings
+file, none named `Object <id>` (the names are the settings file's). Other
+columns are notes. Skipped without the variable. Example:
+`MITCAD_3MF_CORPUS=~/3mf-corpus ctest --preset dev -R 3mf.corpus`.
+
+### USDZ files
+
+USDZ export (mitcad#123, [commands.md](../core/model-api/src/commands.md#usdz))
+writes the binary USD layer with MitCad's own code; the tests read it back
+with `mitcad-usdz`'s reader (the package's 64-byte alignment, the layer's
+header and metadata, prims, points, indices, normals, materials, subsets,
+texture coordinates and transforms). The format was checked once with
+OpenUSD's own validators when the export was written (mitcad#123); no USD
+library is needed to build or test.
+
+Animated USDZ (mitcad#1597,
+[commands.md](../core/model-api/src/commands.md#animated-usdz)) is read
+back the same way (the time samples and the layer's time code range and
+rate). OpenUSD's own reading of the samples is a manual check, run in an
+isolated environment (the Linux distro or a VM, never the host) when the
+writer's time samples change, with OpenUSD's Python package (`usd-core`,
+in a virtual environment):
+
+```
+python3 -m venv ~/usd-check && ~/usd-check/bin/pip install usd-core
+MITCAD_USDZ_ANIMATED_SAMPLE=$HOME/animated.usdz \
+  cargo test --manifest-path core/Cargo.toml -p mitcad-usdz animated_sample_for_validators
+~/usd-check/bin/python tools/usdz-check/check-animation.py \
+  ~/animated.usdz tools/usdz-check/animated-sample.json
+# The CLI's two-box design with OCCT (ctest cli.export_usdz_animation):
+~/usd-check/bin/python tools/usdz-check/check-animation.py \
+  build/dev/tools/cli/usdz-animation/two_boxes.usdz tools/usdz-check/two-boxes.json
+```
+
+The script opens the package with OpenUSD, checks the stage's time code
+range and rate, reads each listed prim's `xformOp:transform` samples
+(their count and times) and its local transform at the first, middle and
+last samples against the expected poses (MitCad's layout), and runs
+OpenUSD's validators on it (`usdchecker`'s: the `UsdValidation`
+framework, all registered validators, as `usd-core` 26 has it; the
+older `UsdUtils.ComplianceChecker` where that framework is missing); it
+prints `OK` or each difference and exits non-zero on any.
+
+## Branches
+
+The development repository has three long-lived branches, so that large
+features do not hold up fixes and fixes reach releases without waiting
+for features:
+
+```
+feature branch ─────────► features ──► dev ──► main ──► release/X.Y.Z
+fix or improvement branch ───────────► dev
+release fix ─────────────────────────────────► main ──► dev ──► features
+```
+
+- **dev** takes bug fixes, small improvements, chores, documentation and
+  tests. Start such a branch from `dev`, and open its pull request
+  against `dev`.
+- **features** takes new capabilities and large rewrites. Start them from
+  `features` and open their pull requests against `features`. A change
+  that grows into a rewrite moves to `features` before it is merged.
+  `features` is merged into `dev` when it passes the full check, at least
+  once a day.
+- **main** is the last release plus its fixes. `dev` is merged into it
+  when a release starts, and the release branch `release/X.Y.Z` is cut
+  from it. A fix found while a release is being built goes to `main`
+  first and then flows back into `dev` and from there into `features`.
+
+Releases are published as before: one snapshot commit per version tag.
+
+## Before a commit
+
+For development and merges into `dev`, `features` or `main` the check is
+scoped and fast; an occasional miss is accepted:
+
+1. On Linux: `tools/check-all.sh` in its default mode (add `--fresh`
+   when a cached CMake value has to be found again, see
+   [a fresh configure](#a-fresh-configure); not for a changed OCCT port),
+   e.g. in the distro after `sync-to-wsl.sh`:
+   `wsl -d mitcad-dev --cd "~/src/mitcad" -- bash -lc tools/check-all.sh`.
+   It runs only the ctests, UI tests and corpus the change affects.
+2. Windows or macOS only when the change touches that platform's own
+   code (`app/platform/`, `Q_OS_*` branches, packaging, its scripts):
+   a warning-free build and `ctest` there.
+3. Commit in steps that build and pass the tests.
+
+Before a release build, the full check: `tools/check-all.sh --full` on
+Linux, a warning-free build with `ctest` in the Windows VM (with
+`MITCAD_MESA_DIR`), and `tools/release-check-macos.sh` on macOS (build,
+no AppKit, every ctest, the package;
+[macos-shared-qt.md](macos-shared-qt.md#release-check)).
+
+### The check script
+
+`tools/check-all.sh [--full] [--ui-jobs N] [--ui-retry-jobs N] [--ui auto|all] [--ctest auto|all] [--ctest-jobs N] [--testrun auto|off] [--corpus auto|always|never] [--corpus-tests N] [--corpus-jobs N] [--memory SIZE|auto] [--overlap auto|off] [--fresh] [--only STEP,...] [--release-passed DIR --release-tag X.Y.Z-rcN [--all-geometry]]`
+
+It checks at two depths:
+
+- **By default** (development, and before a merge to `main` on a Linux
+  machine; a Windows or macOS machine checks on its own platform) the check is
+  scoped to the change and fast: a test runs only when what it depends on
+  differs from every run in which it passed on the machine, a few long
+  ctests that seldom catch anything are left out, and a UI test depends
+  only on the areas it exercises (below). Now and then a fault slips
+  through to the full check; that is accepted.
+- **`--full`** (or `--release`), the check before a release build, runs
+  everything: every ctest (`--ctest all`, with the release builds'
+  doctests and `app.appimage`), the corpus (`--corpus always`) and every
+  UI test (`--ui all`), and at the end each fuzz target of the file
+  readers for 60 s (`MITCAD_FUZZ_SECONDS`; rows `fuzz-seeds`,
+  `fuzz-build`, `fuzz:<target>`) when cargo-fuzz and a nightly toolchain
+  are installed, a skipped `fuzz` row with a note otherwise
+  ([the fuzz targets](#fuzz-targets-of-the-file-readers)). Release
+  builds are checked only this way.
+
+| Step | |
+|---|---|
+| configure, build | Compiler warnings fail the check (an incremental build only shows those of what it compiled). Beside the build step the crates' test build starts (`--overlap auto`, below; row `cargo-tests (beside the build)`, its time only, and below it the build's own row `cargo-tests build: peak …, working set …` with its time and memory, mitcad#3010), and with the cluster's test queue the ctest step too, whose crates' tests run on the nodes while the C++ build runs (mitcad#2964, below). |
+| fmt, clippy, deps | Beside the ctest step (`--overlap auto`, below). clippy's target dir is `build/dev/clippy`, kept across syncs, or, where `build/dev/cargo` links into a persistent cargo folder (`MITCAD_CARGO_TARGET_DIR`, as in the release builds, whose build folder starts fresh), `clippy/` beside it there, so that a release does not check every crate from nothing. |
+| guide | The user guide's table of contents against its `##` and `###` headings (`tools/check-guide-contents.py`, mitcad#1032): its self-test, then the guide; a table that differs fails the step, which prints the expected table. After a heading of `docs/user-guide.md` changes, `tools/check-guide-contents.py --write` writes the table. Beside the ctest step with fmt, clippy and deps. |
+| root-compile | On a host whose GCC is newer than the Linux release's [build root](#linux-on-a-newer-host)'s, the C and C++ files the change touches compiled with the root's GCC, `-fsyntax-only` (`tools/check-root-compile.py`, mitcad#1551), so that code the host's compiler accepts and the release's refuses fails here rather than in the release (0.53.0-rc1 and 0.54.0-rc1 failed on an OCCT handle of a derived class copy-initialized or returned as a handle of its base, which GCC 15 accepts and GCC 13 refuses). The files: those that differ from the merge base with the nearest of `origin/dev`, `origin/features` and `origin/main` (committed or not) and have compile commands, and for a changed header the sources whose dependencies name it (`ninja -t deps`); with `--full` every source file of `geometry/`, `core/cpp/` and `app/`. Each runs in the root (`build-root.sh run`) with the dev build's `compile_commands.json` flags, so the tree, its generated headers and the build's packages are the same and only the compiler and its system headers are the root's; include folders outside `/usr`, `/etc` and `/var` (a Qt installation, the render prefix) are bound in at their real paths. An error or a warning fails the row (the release's build fails on warnings too) and its log, `check-logs/root-compile.log`, shows the compiler's output per file. The root is `MITCAD_LINUX_BUILD_ROOT`, the variable the release reads: export it in the login profile of a machine that has a root. The row is `skipped`, with the reason as its line, without that variable or root, when the build's compiler is not GCC or not newer than the root's (inside the root itself, as in the release's own check), or without `bwrap`. Beside the ctest step with fmt, clippy, deps and guide. `tools/check-root-compile.py --list` names the files without compiling; `--base REF` measures the change from another ref. |
+| ctest | The tests whose sources changed (below), without the corpus group, through the test runner (below); `cli.perf_*` run serially. `core.cargo_build` and `core.cargo_build_release` find their build done beside the build step, or wait for the rest of it (below); a failure of that build shows in this row as before. The Linux UI ctests (`app.ui-linux-*`, each on a hidden X server of its own) run beside the others, within the runner's UI entries at once (mitcad#832). The geometry suite runs as one ctest per part (`geometry.suite.<part>`). |
+| corpus | `f3d.corpus*`, `f3d.models_loft`, `freecad.corpus*`, `ipt.corpus`, several at once (`--corpus-tests`), each importing several files at once (`--corpus-jobs`, `MITCAD_CORPUS_JOBS`). By default the test runner gives each corpus test its files at once from its profile (`mitcad-testrun --corpus-children`, mitcad#832; [tools/testrun/README.md](../tools/testrun/README.md#corpus-tests)): every run records each file's time and peak, and the next starts the longest files first and shares the machine's cores and the run's memory budget among the corpus tests by their work, a long test more children and a short one fewer, each child's memory limit twice its test's largest file's peak, never below `MITCAD_CORPUS_MEMORY` (1536M). A test without that history yet, every test with `--corpus-jobs`, and ctest -j without the runner take the fixed plan: all their children together fit the run's memory limit less 1G at `MITCAD_CORPUS_MEMORY` each, and the cores of a test slot; about the square root of that many tests run at once (12G, 32 cores and three slots: two tests, three files each). Each child runs within 300 s (`MITCAD_CORPUS_TIMEOUT`); `f3d.corpus_designs` checks its designs one after another in one process since 0.32.0 (at once, under the full check's load in the Linux release's build root, an item ran out of its item time), and a debug build's imports try an item from its own start, the route tried first, three times as long (`--own-start-time-scale`, mitcad#847); the runner then plans it by its own history, not by children (mitcad#872). With the budget from the free memory (`--memory auto` on bare metal, below) a child beside others starts only while the memory available exceeds the reserve by the child's file's last peak (`MITCAD_CORPUS_RESERVE`). The corpus step runs beside the UI tests (`--overlap auto`). Every corpus test is a row of the table. `auto` runs them only when `CORPUS_SOURCES` or the corpus files differ from every passing run on the machine (`~/.cache/mitcad/corpus-passed`). `CORPUS_SOURCES`: the readers and the import, the bridge's kernel and import files (`core/ffi/src/kernel`, `*_import.rs`, `ipt_history.rs`, `exchange.rs`, `memory.rs`, `core/cpp`; not `lib.rs` or other families' files), the geometry, `mitcad-cli`'s imports (`tools/cli/import.cpp`, not `main.cpp`), the build files, the OCCT port, and the resolved dependencies of the import's crates (`cargo tree` of `CORPUS_CRATES`, instead of `Cargo.toml` and `Cargo.lock`, so a crate added for something else does not count). Changes in `core/model` alone don't trigger it: use `--corpus always` when they may affect imports. |
+| `ui-<name>` | The `tools/ui-*-test.sh` whose sources changed (below), `--ui-jobs` at a time (below), longest first, 30 min limit each (`UI_TIMEOUT`); with the test runner `MITCAD_UI_JOBS` (the machine's cap, which contention failures never lower, mitcad#2124), and each test's learnt room (`mitcad-testrun --ui-rooms`: the most other UI tests it may have beside it after it failed beside more and passed with fewer) is kept: such a test waits until few enough run, while the others go on (mitcad#872). The tests' waits for a log line (`ui_expect_log`, `ui_expect_new`) do not count the time the application computes (a job logged `Computing ... started` and not its end), up to 60 s more, so that a preview that takes longer under load is not a failure. `ui-compute` runs alone at the end (flaky under load), after the corpus step that ran beside the others. With cluster nodes the UI tests run beside the ctest step (below). A test that fails among the others without crashing runs once more after them (and after `ui-compute`), with fewer UI tests beside it: the retries run `--ui-retry-jobs` at once (`MITCAD_UI_RETRY_JOBS`, else 3; 1 runs them one at a time as before mitcad#2177), longest first, each with fewer other UI tests beside it than its failure had (alone when that had none) and within its room, so that a pass still tells the test runner the failure came from the load; a pass shows as `ok-again` and counts, so load flakiness stays visible without failing the check; a second failure, or a crash, fails it (mitcad#657). The step's log names the round (`== UI tests failed among the others, again, 3 at once, ...`). `ui-command-walk` does not fail on the translation lookup list it wrote (with `MITCAD_UI_LOG_DIR`, which check-all gives every UI test): the row `translation-lookups list` says `written` (it passes) and the step's log names the new lookups, the list to be committed with the change (mitcad#3036, docs/translations.md, "The lookup check"). |
+
+ctests by what changed (`--ctest auto`, the default; mitcad#134): each
+ctest has a fingerprint of what it depends on, and is skipped (an
+indented `ctest:<name>` row, `skipped`) when it passed with that
+fingerprint on the machine before (`~/.cache/mitcad/ctest-passed/<name>`,
+shared by the checkouts). `tools/ctest-fingerprints.py` finds the
+dependencies from the build itself, not from a list kept by hand: ctest's
+own listing (`--show-only=json-v1`), CMake's file API (check-all asks for
+it before configuring; the targets, their folders, sources and
+dependencies) and `cargo metadata` (the crates' dependencies). A test's
+fingerprint covers:
+
+- its registration (command, properties), without the checkout's paths,
+  so that the checkouts share the passes;
+- the files its command names: a cli test's JSON script or design, a
+  `cmake -P` script, a Python or shell script and the files beside it;
+- each program its command runs or names (the test executable,
+  `mitcad-cli` as `-DCLI=...`): the CMake targets it is built from,
+  through their dependencies. For each target its folder (less the
+  folders of other CMake directories and of Rust crates, and less the
+  files tests name, so that a cli test's JSON counts only for that test),
+  its listed sources, and for a crate Corrosion builds (`mitcad_ffi`,
+  `mitcad-release`) that crate's Rust closure; with them the build files
+  (the top-level CMake files, `cmake/`, `triplets/`, `third_party/` with
+  the OCCT port, `vcpkg.json`, `rust-toolchain.toml`), the compiler and
+  the build's options;
+- for a crate's tests (`core.vcs.*`, `core.model`, ...; the fixtures
+  `core.cargo_build*`; the doctests) the Rust closure of the package: the
+  workspace crates it depends on (with its dev-dependencies), the files
+  they `include_str!` (so `core.mcp` follows `commands.md`), the external
+  crates with their versions and features, `core/Cargo.toml` and
+  `rust-toolchain.toml`;
+- `core.dependencies` (cargo-deny): the manifests, `Cargo.lock` and
+  `deny.toml`; `repo.spdx`: every file but documents;
+- the fingerprints of the fixtures it requires (`cli.export` follows
+  `cli.exchange`'s), but not of the fixtures that build the crates' test
+  binaries.
+
+A test whose program none of this recognises depends on the whole tree,
+as does every test when the file API's reply is missing. Markdown
+documents count only through an `include_str!`. So a documentation change
+runs no ctest, one in `core/vcs` the vcs tests and what links the bridge
+(`cli.*`, `core.bridge`, ...), one in `geometry/` the geometry tests and
+what links it, and one in a cli test's JSON only that test (and the tests
+whose fixtures it sets up). `FULL_ONLY` tests (`app.appimage`,
+`core.doctests_release`) run only with `--ctest all`. A test named in
+`--only` (`--only ctest:core.model`) always runs; `--only ctest:<name>`
+without `ctest` runs only the tests named. ctest still brings in the
+fixtures a test needs (`core.cargo_build` before a crate's test), and
+the tests run in one call of the test runner (or ctest), in parallel,
+named in a file rather than one expression (mitcad#2579). `check-logs/ctest-plan.tsv`
+lists each test's decision; `tools/ctest-fingerprints.py plan ...
+--explain <test>` prints what a fingerprint is made of, and
+`tools/check-all.sh --dry-run` lists the ctests, the corpus and the UI
+tests that would run for the working tree, building and running nothing.
+
+The release gates' geometry tests (mitcad#1822): `--full` runs every
+ctest, but the Linux release gate gives it `--release-passed DIR
+--release-tag X.Y.Z-rcN`, and the ctest step's test runner then skips a
+`geometry*` ctest whose fingerprint is one with which it passed in an
+earlier release gate on Linux (an indented `ctest:<name>` row,
+`skipped`), and keeps the fingerprints of this run's passes with the
+release's name. The Windows and macOS release gates do the same in their
+full ctest. The fingerprint is the one above, computed by `mitcad-testrun`
+itself (in Rust, the same on every platform), with the release's version
+left out of the files every release changes; the passes are kept per
+platform outside the build folders, and the platforms' records never mix.
+`--all-geometry` runs them all; a platform without records (the first
+release with fingerprints) runs them all to record them, and every
+release's report lists
+the skipped tests with the release in which each last passed
+([tools/testrun/README.md](../tools/testrun/README.md#release-fingerprints)).
+Development checks never skip by release fingerprints, and no other test
+group is skipped this way.
+
+UI tests by what changed (`--ui auto`, the default): a UI test is skipped
+(a `skipped` row) when its fingerprint is one it passed with on the
+machine, kept in `~/.cache/mitcad/ui-passed/<name>` and shared by the
+checkouts as the corpus's are. The fingerprint is of the files' contents
+(Markdown documents left out, here and in the corpus's, since no UI test
+or corpus test reads them):
+
+- the areas the test exercises, which it declares in its header,
+  `# check-all sources: app/sketch core/solver tools/cli` (several such
+  lines add up), which must exist: the parts of `app/` it drives
+  (`app/sketch`, `app/commands`, `app/files`, `app/render`, ...), the
+  crates and bridge files of its family (`core/vcs`, the import's crates),
+  `tools/cli` when it makes its designs with `mitcad-cli`. A declared
+  `tools/cli` stands for the program as the UI tests use it (mitcad#2136):
+  its own files and the lines of its `CMakeLists.txt` outside the
+  `if(BUILD_TESTING ...)` blocks, and the fixtures of `tools/cli/tests/`
+  that UI material names (`cli/tests/<name>` anywhere in `tools/ui-*`,
+  the scripts, their helpers and `tools/ui-scripts/`; a `$variable` in the
+  name stands for any text, and a reference to the folder itself counts
+  all of it), not the ctests' `*.cmake` and `*.py` scripts and their
+  fixtures, which nearly every geometry change adds to. A declared
+  `app/framework/TestDriver.cpp` (the in-process UI test driver) stands
+  for the driver as the test uses it (mitcad#2173): `TestDriver.cpp` (the
+  script's parser, the input, the common steps: keys, clicks, menus,
+  buttons, the log, `capture`, `wait-idle`, screenshots), its shared
+  helpers' `TestDriverSupport.hpp`, and the area files
+  (`app/framework/TestDriver<Area>.cpp`: the model and its jobs, the
+  view's shapes, pixels and camera, sketches, picks, the pointer, widgets,
+  the design windows, ...) whose steps the test's material names. A
+  step belongs to the file whose spec table lists it (`{"step-name", min,
+  max, TestDriver::k...}`); the material is the test's script and the
+  files it names, followed through them (the scripts and fixtures of
+  `tools/ui-scripts/`, a `$variable` in a name standing for any text and
+  a reference to the folder itself counting all of it, and the files of
+  `tools/` named by their name, such as a helper library or a Python
+  test), together with the test library's code the test runs; a step name
+  written with a variable (`expect-view-$kind`) counts every step it can
+  stand for. A new step goes into the area file of its kind with its
+  spec, its name with a hyphen (a plain word such as `workspace` is in
+  most scripts' text: such a step stays in `TestDriver.cpp`;
+  `repo.ui-test-deps` checks it); a step a test uses then counts for it
+  without a change to its declaration. `TestDriver.hpp` counts only where
+  a test declares it, as before;
+- the build files (`UI_BASE`: `third_party/`, the top-level CMake files
+  and `cmake/`, `triplets/`, `rust-toolchain.toml`, `vcpkg.json`) and the
+  build's options (`MITCAD_*` switches such as `MITCAD_COMPILER_CACHE`,
+  the build type), but for two parts (mitcad#2136): the Windows and macOS
+  UI tests' registrations (`cmake/ui-tests/`, which only those platforms'
+  builds include) count for no Linux UI test, and the OCCT port's patches
+  whose every file lies in OCCT's modelling toolkits
+  (`src/ModelingData/`, `src/ModelingAlgorithms/` but for `TKMesh` and
+  `TKHLR`), with their lines of the portfile, count like `geometry/`: for
+  the smoke set and the tests that declare `geometry`. The port's other
+  patches (the OpenGL driver, `TKernel`) and the rest of its portfile stay
+  in the base;
+- its script and what it uses of the test library (`UI_LIBRARY`:
+  `tools/ui-test-lib.sh`, `ui-image-stats.py`, `xwd2png.py`,
+  `ui-visible-text-allow.txt`; mitcad#2173): the library's top-level code
+  (which every test runs), the functions the test calls, directly or
+  through other functions, and the library's other files that this code
+  names. A function counts when its name is a word of the test's material
+  (above), of the top-level code or of a function that counts, so one
+  passed by name (`ui_step "..." ui_key l`) counts too; a comment right
+  above a function is the function's. A function the library would call
+  through a name it builds at run time would be missed, so the library
+  calls its functions by their names. `tools/ui-test-deps.py` works out
+  both narrowings once per check (`check-logs/ui-test-deps.tsv`: a line
+  per test with its library digest and its driver files); when it fails,
+  the whole library and every file of the driver count;
+- the main window's layout as the built application lays it out:
+  `tools/ui-layout.sh` starts MitCad with the demo design on a hidden Xvfb
+  display once per check (also in a dry run, with the last build) and
+  takes its `Window layout:` line, the window's size and minimum size and
+  where the menu bar, the toolbars, the docks, the status bar and the 3D
+  view are (kept as `check-logs/ui-layout.txt`). Every UI test clicks and
+  takes screenshots in that window, so a change that moves or resizes any
+  of it reruns every UI test, whichever files it was in (mitcad#412: a row
+  added to the sketch palette made the window 9 px taller, and
+  `ui-report`, which declares only `app/report`, was skipped until main
+  failed). When the layout cannot be read, no UI test is skipped and no
+  pass is kept;
+- for the smoke set (`UI_SMOKE`: `ui-smoke`, `ui-workflow`, `ui-command`,
+  `ui-file`) also everything the application is built from (`UI_COMMON`:
+  `app/`, `geometry/`, `core/`).
+
+So a change in `app/sketch` reruns the sketch tests and the smoke set, one
+in `app/MainWindow.cpp`, `geometry/` or `core/model` the smoke set and
+the tests that declare it (the full check runs the rest), an OCCT patch
+to its fillets or Booleans the smoke set and the tests that declare
+`geometry`, and one only in `core/vcs` the tests that
+declare it and the smoke set; a change anywhere that alters the window's
+layout reruns them all. A test that comes to exercise another area
+must declare it, else changes there skip it until the full check. The
+rule for what to declare: the areas whose behaviour the test checks (the
+dialogs, panels and commands it drives, the crates behind them, the tools
+that make its designs); what every test shares, the window and its
+layout, is covered by the layout line, so a test does not declare
+`app/MainWindow.cpp` only because it runs in the window. It does declare
+it when it checks what that file does: the commands' start, finish and
+repeat, the model commands and their recompute, the bodies shown, the
+selection, sketch mode, undo and saving (`MainWindow::writeFile`), as
+nearly every test that runs a command does; likewise `app/OcctViewer.cpp`
+when it picks, drags or checks what the view draws (mitcad#2173 checked
+the declarations against this: 155 of the 174 Linux tests that declare
+`app/MainWindow.cpp` wait for or check lines that file writes, and the
+others but one drive its commands, selection or saving). A panel or page
+that is longer than its dock scrolls (command panels, the docked sketch
+palette) rather than raising the window's minimum size, so adding rows to
+it leaves the layout, and the other tests, as they were.
+`--ui all` runs every UI test; a test named in `--only` (`--only
+ui-sketch`) always runs. Passes of the ctests, the UI tests and the corpus
+are kept only from runs that built (the build step ran), so a run on an
+older build does not count for newer sources.
+
+Results: `build/dev/check-timings.tsv` (plus ctest tests ≥ 10 s as
+`ctest:<name>`, every corpus test, and the ctests skipped), history in `build/dev/check-timings-history.tsv` (the same rows with each run's start, so a corpus test's time can be compared between runs), logs in
+`build/dev/check-logs/<step>.log`. Exit 0 only if all steps pass.
+`--only ui-compute` or `--only build,ctest` reruns single steps. A UI
+test that fails keeps the application's whole log there too
+(`ui-<name>.app.log`, `MITCAD_UI_LOG_DIR`), and a rerun of a failed UI
+test first renames its logs to `ui-<name>.failed.log` and
+`ui-<name>.failed.app.log`, so the failure's logs stay for a look.
+This is also where a test that failed among the others and passed on
+its retry (`ok-again`) keeps its first failure: `ui-<name>.failed.log`
+has the failing step (the TestDriver's `FAIL line N` or the wrapper's
+`FAIL:` check, above the application log's tail that the step's log
+shows), `ui-<name>[.<instance>].failed.app.log` the application's
+log, and `check-logs/ui-runs.tsv` both runs with how many UI tests ran
+beside each. The next failure of the same test replaces them; across
+runs only the step's line `FAIL ui-<name> (N s, M beside it): again
+after the others` stays, in the check's own output (mitcad#2189). A
+UI test that crashed runs once more under gdb (`UI_GDB=1`), its log
+`ui-<name>.gdb.log` and the app's in `ui-<name>.gdb/`; the test stays
+failed whatever that run gives. UI tests run `--ui-jobs` at once, by
+default `MITCAD_UI_JOBS`, else 4 (each takes about 0.5 G without gdb),
+each within its learnt room; a test that fails beside others and passes
+with fewer beside it lowers only its own room, never that number
+(mitcad#2124).
+
+The ctest and corpus steps run through the test runner
+([mitcad-testrun](#the-test-runner-mitcad-testrun), `--schedule`) when it
+is built (`build/dev/core/mitcad-testrun`; `--testrun off` or
+`MITCAD_TESTRUN=off` turns it off): each test in a systemd scope of its
+own, as many at once as the memory budget and the CPU gate allow (the
+corpus group at most `--corpus-tests` at once), the longest first and the
+tests that failed lately early. The test at the head of the longest chain
+has the first claim on the memory that comes free (mitcad#2177): of the
+tests that may start or that only memory keeps waiting, the one ranked
+highest (in the ctest step `core.cargo_build`, which the Rust tests wait
+for) holds the tests ranked below it to what leaves it room, unless they
+are in the priority lane and it is not. Before, smaller tests took the
+memory as it came free, and in bundle checks the cargo build (predicted at
+22 to 26 GiB of a 28 GiB budget) waited 9 to 12 minutes and then ran
+nearly alone for 14 to 20 minutes at the end of the step; the report names
+the claim (`First claim on memory ...: core.cargo_build from 0:05, started
+0:40 ...`). With cluster nodes (mitcad#2843: `MITCAD_CLUSTER` names the
+cluster's folder, its switch file `enabled` is there and `nodes.txt` lists
+nodes that answer) the runner also runs the tests that fit a node on the
+nodes over ssh, in the same folder of the shared file system, and the UI
+step runs `MITCAD_UI_JOBS` UI tests at once on each host; a node that stops
+answering has its running tests run again here, once, and takes no more.
+The nodes come first (mitcad#2870): this machine runs what cannot go to a
+node and what no node takes now, and the UI tests go to the least busy node
+first; reruns (after a memory limit or a lost node) go alone to idle nodes,
+as many at once as nodes are idle (a UI test that failed beside others runs
+again only on this machine, mitcad#2886; a test back from a lost node runs
+here when no idle node takes it, mitcad#3517);
+`MITCAD_CLUSTER_LOCAL_FIRST=1` keeps the old order, this machine first. The
+report gives each host's tests, CPU time and busy share.
+Without the folder or with the switch off nothing changes
+([tools/testrun/README.md](../tools/testrun/README.md#cluster-nodes)). Its output is the step's log, followed by
+the output of each test that did not pass (lines marked `| `) and its
+results in ctest's form (result lines, the summary, `The following tests
+FAILED:`), which the table's `ctest:<name>` rows, the passes kept for
+`--ctest auto` and the release scripts read as before. A failing step
+prints its failed tests and, a line each, the lines of their logs that
+name their failures (`ctest <test> (Failed): <line>`, from the runner's
+`failures.tsv`, mitcad#2614). Its own report
+(`report.txt`: resource use, the critical path, failures by kind),
+`results.tsv`, `failures.tsv`, `status.txt` and each test's log are in
+`build/dev/testrun/<step>/`, the machine's profiles in
+`~/.mitcad/test-profiles.json`. When the runner is not built or does not
+finish (it cannot list the tests, it stops), the step runs as
+`ctest -j` in a test slot instead (its output kept as
+`check-logs/<step>.testrun.log`); a runner that started and did not
+finish is a failing row of its own (`ctest: mitcad-testrun`, `FAIL(exit
+N)`) beside the fallback's, so the check never passes on it. The ctest
+step gives the plan's tests by name, one a line in
+`check-logs/ctest-run.txt`: the runner reads it with `--tests-from`, the
+fallback with ctest's `--tests-from-file` (CMake 3.29 or later), never as
+one `-R` expression, which ctest refuses past about 1400 names
+(`Expression too big`; bundle-dev-175 and 176 ran none of their planned
+tests that way and the step said `ok`, mitcad#2579). A ctest step with
+tests to run that runs none fails: the runner refuses a list that names
+none of the build tree's tests, an empty `results.tsv` is `FAIL(no tests
+ran)`, and the fallback runs with `--no-tests=error`.
+
+The UI tests, and the ctest and corpus steps without the runner, hold one
+of two machine-wide slots (`flock` on `MITCAD_TEST_LOCK`, default
+`~/.mitcad-test.lock` and `.2`; `MITCAD_TEST_SLOTS`), so at most two checks
+test concurrently; the runner needs none, as it starts a test only within
+the memory left. Each run has a memory limit (`--memory`,
+`MITCAD_CHECK_MEMORY`, `none` to disable): the run goes into
+a systemd slice of its own with that limit (no swap), made beneath the
+slice the check was started in, so that a job slice's ceiling above it
+holds too, and the runner's test scopes go into the same slice, so that
+the limit covers the tests as well and the runner's budget is a share of
+it (85 %). The slice goes when the run ends or is stopped. Without
+`busctl` the run is a scope with the limit in the caller's slice, as
+before.
+
+The memory, by default (`--memory auto`, mitcad#872), depends on where
+the check runs, and the run's first lines say which applied:
+
+- **On bare metal** the budget follows the free memory: the runner runs
+  with `--memory-budget free`, and starts a test only while the memory
+  available (`MemAvailable`, or less where a slice above it, the job slice
+  among them, is nearer its limit) exceeds a reserve for the desktop and
+  the other jobs by what the test is predicted to take and the running
+  tests are still predicted to grow into, read again before each start;
+  the corpus tests' children do the same (`MITCAD_CORPUS_RESERVE`). So a
+  check backs off while another job (an agent's build) takes memory and
+  uses the room when it ends; the tests' own hard limits stay as the
+  safety net. The reserve is `MITCAD_CHECK_RESERVE`, else the larger of
+  4G and a tenth of the memory; the run's slice is limited to the memory
+  less the reserve.
+- **In a virtual machine** (`systemd-detect-virt --vm`, WSL, or the
+  hypervisor flag in `/proc/cpuinfo`), whose free memory can read low
+  until it asks for more (dynamic memory, ballooning), it is a fixed 12G
+  as before.
+- A size given with `--memory` or `MITCAD_CHECK_MEMORY` is used as given
+  anywhere (the old behaviour).
+
+The steps overlap (`--overlap auto`, `MITCAD_CHECK_OVERLAP`; mitcad#872)
+when the test runner runs the tests: the lint steps run beside the ctest
+step, and the corpus step beside the UI tests (before `ui-compute` and the
+UI tests that run again alone, the run waits for it; a `wait for <group>`
+row gives that wait). Each group runs in the background, its output
+printed when it ends (`check-logs/<group>.out`) and its rows added to the
+table. In 0.33.0's Linux release check the corpus step (8 min, 1.6 tests
+at once, 18 % of the CPU) and the UI tests (10.5 min) ran one after the
+other; beside each other they take the longer of the two. `--overlap off`
+runs one step after another.
+
+Two more overlaps since mitcad#2886 (`tools/check-step-order.sh` gives
+the order and its self-test, the ctest `repo.check-step-order`). In
+bundle-dev-200's check (4716 s: build 750, ctest 2955, UI tests 918 after
+it) the cargo test build started only with the ctest step and took about
+30 minutes, while the cluster's nodes, done with every other test within
+minutes, idled; the UI tests then waited for the end of the ctest step,
+though they need nothing it builds.
+
+- **The crates' test build beside the build step.** Once configured, the
+  check looks ahead at the ctest plan; when it runs `core.cargo_build`
+  or `core.cargo_build_release`, those ctests themselves (the same
+  command, arguments and environment, `core/cargo-tests.cmake build`)
+  run in the background (group `cargo-tests`, `check-logs/cargo-tests.log`)
+  beside the C++ build: the crates they build need only the configure (no
+  build script, no bridge or OCCT linked; `mitcad-ffi` is not among their
+  packages). Their cargo jobs are their own, `cargo_jobs_default` with the
+  free budget's reserve left to the machine first and one job per 7 GiB
+  (one rustc of `mitcad-model` takes about 7 GB; at 3 GiB a job the group
+  took 13.2 GB beside the build's 19.5 and the check was killed for
+  memory, mitcad#3025; `MITCAD_CARGO_JOB_MIB` sets it as it does the
+  check's own jobs), and in the check's slice they run in a scope of their
+  own whose memory limit is the jobs times that, so that going over it
+  stops only them. The ctest step's `core.cargo_build` starts only once
+  this group has ended (mitcad#3025; before, the ctest step started it
+  again while the group still built, and the two builds together ran the
+  machine out of memory): the test runner gets it as `--built-beside` with
+  the group's state file (`--built-beside-phase
+  check-logs/cargo-tests.phase`) and holds it while the file says
+  `planning` or `running` (the crates' tests whose binaries the group has
+  linked start meanwhile), and the fallback `ctest -j` waits for the
+  group's end. It then finds the build done; the runner predicts it light
+  (it claims no memory, and its run is not kept in its profile;
+  [tools/testrun/README.md](../tools/testrun/README.md#scheduling---schedule)).
+  A failure beside the build is no failure of its own (its row's result is
+  `-`): the ctest step does not build again (2.12.2026: one owner per
+  build), its row is not run and reports the failure. A failed build step
+  stops it.
+  The build's time and memory (mitcad#3010): it runs through
+  `tools/scope-memory.sh`, which writes `check-logs/cargo-tests-memory.txt`,
+  and the table gets a row below `cargo-tests (beside the build)`,
+  `cargo-tests build: peak 14.2G, working set 9.8G` for example, whose
+  seconds are the build's own (from its start, without the planning before
+  it). The peak is its scope's cgroup v2 `memory.peak`, the page cache of
+  the files it wrote and read included (the kernel reclaims that cache
+  under the scope's limit); the working set is `memory.current` less the
+  page cache, its largest value sampled each second, as the test runner
+  measures a test. A peak within 1 % of the scope's limit (its
+  `memory.max`, the compile gate's budget on the check slots) reads
+  `peak 24.0G (its limit)`: the page cache filled the scope, and the
+  working set is then the figure to compare. The row ends with what the
+  build compiled, counted from cargo's JSON messages
+  (`check-logs/cargo-messages/`): `built 96 of 168 own units, 0 of 310
+  dependencies`, own units being the workspace's packages and the rest
+  fresh. Every own unit built is a full rebuild, the dependencies too a
+  cold one; only such rows compare with each other, as a partial rebuild's
+  time and memory depend on what the checked tree changed.
+  Without the check's slice there is no scope of its own,
+  and the row says that the memory was not measured. The ctest step's
+  `ctest:core.cargo_build` row is only the rest it finds after the group's
+  end (its peak in the test runner's report is the ctest's, not the
+  build's), except with `--overlap off`, where that ctest builds and the
+  test runner's scope measures it. The self-test is the ctest
+  `repo.scope-memory`; it also checks that the check script takes
+  `tools/scope-memory.sh` from the pipeline's checkout (`$PIPE`) or the
+  checked tree (`$ROOT`), and that a missing `memory.peak` prints nothing.
+- **The check pipeline on a machine with a cluster (2.12.2026).** The
+  head of `tools/check-all.sh` lists the environment a machine's check
+  slots set: the checkout to check apart from the pipeline's own
+  (`MITCAD_CHECK_TREE`, `MITCAD_TESTRUN_BIN`), a memory gate every compile
+  starts through (`MITCAD_COMPILE_GATE`: `RUSTC_WRAPPER` and the C++
+  compile and link launchers), a phase file that tells when the check
+  compiles no more (`MITCAD_PIPELINE_PHASE`), clippy on a node
+  (`MITCAD_NODE_STEP`) and mold for the C++ links (`MITCAD_CXX_LINKER`;
+  the Rust library is then linked by its file, so the C++ objects compile
+  beside its cargo build). Without --full no documentation test runs
+  (`MITCAD_DOCTEST_PACKAGES=none`, mitcad#3884): `cargo test --doc` over a
+  subset of the workspace resolves other features than the crates' test
+  build and compiled `mitcad_model` and about a hundred more units a
+  second time, while the few doc examples are covered by their crates'
+  own tests; `core.doctests` passes with the line "doctests: skipped".
+  `--full` runs them for every crate, as does a scoped check whose
+  `--only` names `ctest:core.doctests`. Each part prints its
+  `== pipeline:` line.
+- **The UI tests beside the ctest step, with cluster nodes.** When nodes
+  take work (`MITCAD_CLUSTER`, `mitcad-testrun --cluster-nodes`) and there
+  are UI tests to run, the UI tests are planned right after the build and
+  the ctest step, then the corpus step, run in the background (group
+  `ctest-corpus`). The nodes are split while that group runs: the UI tests
+  start at once on half of them, rounded up (`MITCAD_UI_BESIDE_NODES` sets
+  how many), and the test runner's runs of the group leave those out
+  (`mitcad-testrun --no-node`), so that no test with a time limit shares a
+  node's processors with a dozen UI tests (bundle-dev-205, the first check
+  with this order, mixed them: `geometry.port.0007` got 8.5 s of CPU in
+  12.3 s on such a node and ran past its 8 s limit). This machine takes UI
+  tests once the ctest step has ended (it runs that step's own share of
+  the tests, and with UI tests as well it would be oversubscribed), beside
+  the corpus as before, and the other nodes once the group has ended. A UI
+  test sensitive to load, whose learnt room is below the cap or that runs
+  again after failing among the others, runs only on this machine, with
+  or without this overlap: its room was learnt here and on a node does not
+  count the node's other work (`ui-orbit-screens`, room 6, failed on nodes
+  in both its runs in that check; through the test queue below a room
+  below the cap no longer keeps a test here). `ui-compute` and the UI tests that run again wait
+  for the group (and the lint) and run alone as before; the rooms, the
+  reruns and the failed-beside-others rules are unchanged, as are the rows'
+  names. `ui (all)` is the UI tests' own time, without that wait (its own
+  row, `wait for ctest-corpus`). Without nodes the order is as before: the
+  ctest step first, then the UI tests, since this machine alone would be
+  oversubscribed.
+
+One test queue for the cluster since mitcad#2906 (`--queue auto`, the
+default, `MITCAD_CHECK_QUEUE`; [tools/testrun/README.md](../tools/testrun/README.md#one-queue-for-the-cluster)).
+The steps above still left the nodes idle: the UI tests waited for a step
+boundary or ran on a fixed half of the nodes, no Rust test started before
+the whole crates' test build had ended, and the two check slots each ran a
+runner that saw the other only as load on the nodes.
+
+- **The queue.** A service on this machine (`mitcad-testrun --serve`, a
+  user service; the orchestrator installs it) places the ready entries of
+  every check that runs on the nodes and this machine, by the runner's
+  rules over all of them, the older check's first, so that it finishes and
+  publishes first; a newer check fills what is left. After the build the
+  check asks whether it answers (`mitcad-testrun --queue-ping`,
+  `check-logs/queue.log`); then the ctest step (group `ctest-corpus`), the
+  corpus step (group `corpus`) and the UI tests start at once, the runners
+  with `--queue` and the UI step through `mitcad-testrun --queue-ui`
+  (`check-logs/ui-queue.tsv`, `ui-queue.log`), all as one check
+  (`MITCAD_QUEUE_CHECK`, `MITCAD_QUEUE_SINCE`: the branch, the script's
+  process and its start). No split of the nodes: UI tests and
+  timing-sensitive tests never share a node, as a rule of the queue. Since
+  mitcad#2953 the entries sensitive to load go to the nodes too: a UI test
+  whose room is below the cap to a node that then holds at most its room
+  of UI tests, itself counted; a timing-sensitive test (the profile's mark,
+  or a RUN_SERIAL test with the CTest label `timing`, such as the CLI's
+  timings) to the least loaded node whose load is below the sensitive
+  threshold, which then takes nothing else while it runs; at most two
+  nodes hold one at once over all the checks (mitcad#2984), and a further
+  one waits for them or runs on this machine when it is calm; only a UI test that runs again
+  stays on this machine. A UI test whose room is 0 (mitcad#2965, such as
+  `ui-command-walk`) is never started among other UI tests: the queue
+  places it first, on a node with no UI test and no timing-sensitive test
+  running, and none joins it there while it runs; while every node has
+  one, the node with the fewest is held for it (it takes nothing else, of
+  any check, until the test has started), and only without a node it runs
+  on this machine, with no other UI test there. A pass is its run, so the
+  step that runs the failed UI tests again does not run it; without the
+  queue the UI step starts it first too, on a node with no other UI test.
+  The queue tells the UI step how many UI tests of
+  every check ran beside each on its host, so that the rooms learn from
+  the nodes as well. `ui-compute` and
+  the UI tests that run again wait for the groups and run alone as before.
+  The rows, logs and results are those of a check without the queue
+  (`build/dev/testrun/ctest`, `.../corpus`, `results.tsv`, `status.txt`,
+  `report.txt`), so the summaries and send-backs read them as before.
+- **The crates' tests by crate.** The crates' test build (beside the build
+  step, and the ctest step's own) writes cargo's messages as cargo prints
+  them (`MITCAD_CARGO_MESSAGES`, `check-logs/cargo-messages/`), and the
+  ctest step's runner reads them (`--cargo-messages`): a crate's tests
+  start as soon as its test binaries are linked, not after the whole build
+  ([tools/testrun/README.md](../tools/testrun/README.md#the-crates-tests-by-crate)).
+  This holds with or without the queue.
+- **The ctest step beside the build step** (mitcad#2964). With the queue
+  answering, the ctest step (group `ctest-corpus`) starts right after the
+  configure, beside the build step, not after it: the test runner's own
+  target is built first (`cmake --build --preset dev --target
+  cargo-build_mitcad-testrun`, `check-logs/build-runner.log`), the queue is
+  asked, and the step's runner gets the build step's state file
+  (`--build-gate check-logs/build.phase`). While the C++ build runs, only
+  the crates' tests whose test binaries the crates' test build beside has
+  linked start, on the nodes through the queue, and only for crates that
+  do not link the C++ bridge; every test that needs what the build step
+  makes (C++ test programs, the bridge, `mitcad-cli`, the application,
+  generated files, the cargo test builds' own ctests) waits for it to pass
+  ([tools/testrun/README.md](../tools/testrun/README.md#tests-beside-the-build-step)).
+  A failed build step stops the early tests (the runner is told and given
+  30 seconds, then the group is stopped) and ends the run with `build
+  failed` as before. A ctest step whose planning ends after the build step
+  has failed runs no test (they would run an earlier build's binaries),
+  and a stop reaches each process before its children, so the test runner
+  ends before its ssh's and never takes their end for lost nodes
+  (mitcad#3451). The corpus step and the UI tests start after the
+  build as before; the rows, their names and the logs are unchanged. A
+  release gate (`--release-passed`), a runner that does not build or a
+  queue that does not answer start the ctest step after the build step as
+  before.
+- **Fallback.** With `--queue off`, `--overlap off`, without the test
+  runner or when the queue does not answer, each step schedules its own
+  tests in the order above, exactly as before; a queue that stops
+  answering during the check leaves its runners and its UI step to go on
+  by their own rules.
+
+Build and lint use half the cores unless
+`CMAKE_BUILD_PARALLEL_LEVEL` / `CARGO_BUILD_JOBS` are set; cargo at most 8
+jobs and one per 3 GiB of the memory available
+([jobs by memory](#the-crates-test-builds-sweep-jobs-debug-information-linker)).
+
+### A slower machine
+
+On a machine slower than the usual development machines (a laptop
+processor of 12 threads beside a workstation's 32), tests fail on their
+time limits alone, which hides the real failures of its full check. One
+factor, `MITCAD_TEST_TIME_SCALE` (a whole number from 1 to 100; default 1,
+e.g. 3), makes every time limit of the tests that many times as long
+(mitcad#2683):
+
+- **The ctests' timeouts**, set when the build is configured
+  (`cmake/TestTimeScale.cmake`, last in the root `CMakeLists.txt`): every
+  test's `TIMEOUT` times the factor, a test without one ctest's default of
+  1500 s times it, `0` (no limit) as it is; `core.cargo_build`'s first build
+  of a cold cargo folder among them. ctest has no factor of its own and a
+  test's `TIMEOUT` wins over its defaults, so the factor must be in the
+  environment of the configure: the check script's configure step runs
+  every time, and a build configured by hand takes it the same way. The
+  factor applied is written to `<build>/test-time-scale.txt`; scaling a
+  test from another directory needs CMake 3.28 (an older one keeps the
+  timeouts, with a warning).
+- **The corpus tests' time limits**: each corpus child's limit
+  (`MITCAD_CORPUS_TIMEOUT`, `--file-timeout`; `core/tests/parallel_runs.cpp`)
+  and the `.f3d` designs' own limits and own-start time
+  (`tools/cli/f3d-designs.cmake`, its `SLOWER` times the factor).
+- **The tests that check their own speed** read it through one helper:
+  `tools/test-bundle/test_time_scale.hpp` in C++
+  (`CHECK(mitcad::test_time::within(seconds, 8.0, "what"))`, for the C++
+  test bundles on their include path, other programs link
+  `mitcad_test_time_scale`) and the crate `mitcad-test-time` in Rust
+  (`mitcad_test_time::assert_within("what", took, Duration::from_secs(1))`,
+  a dev-dependency). A limit that fails says which limit applied: "the
+  topological check of a face of 40 000 edges took 9.512 s, over its limit
+  of 8 s (8 s times the time scale 1 of MITCAD_TEST_TIME_SCALE)". A new
+  speed check uses the helper; a check whose limit must stay below a
+  fixed time the test sets up (a cancel that must not wait for a 3 s
+  hang) keeps its plain comparison, with a comment.
+- **The check script's own limits**: the UI tests' `UI_TIMEOUT` and the
+  layout probe (`tools/test-time-scale.sh`). The log's head names the
+  factor when it is not 1:
+
+  ```
+  == time scale 3 (MITCAD_TEST_TIME_SCALE): the ctests' timeouts (set when the build is configured), the tests' own speed checks, the corpus children's limit (900 s) and the UI tests' (5400 s) 3 times as long
+  ```
+
+  and the test runner's report the same (`Time scale 3
+  (MITCAD_TEST_TIME_SCALE): ...`), or that the build's timeouts were
+  configured with another factor than its run's (configure again).
+
+Set it in the slower machine's environment (`~/.profile`), so that the
+configure and the tests see the same factor:
+`MITCAD_TEST_TIME_SCALE=3 tools/check-all.sh --full`. Unset, nothing
+changes: no timeout is touched, and every limit is as written. A value
+other than a whole number from 1 to 100 stops the check script, the
+configure and the tests with the reason.
+
+### A fresh configure
+
+`--fresh` passes `--fresh` to the configure step (`cmake --preset dev
+--fresh`): CMake drops `CMakeCache.txt` and the top-level `CMakeFiles/` and
+configures again from scratch. The rest of the build folder stays: the
+objects and Ninja's logs, cargo's builds (`<build>/cargo`,
+`<build>/core/cargo-test`), `vcpkg_installed`. What it changes is the
+cache: the compiler is detected again and every `find_*`, `check_*` and
+`try_compile` result found again. Use it when such a value has to be found
+again: the default of an `option()` or cache variable changed (an ordinary
+configure keeps the cached value), a find module or a library's location
+changed, or the compiler or toolchain did. An ordinary edit of a
+`CMakeLists.txt` or `cmake/*.cmake` file needs no `--fresh`: the build
+configures again by itself.
+
+A changed vcpkg port (OCCT's patches, its `portfile.cmake`, the triplets)
+needs no `--fresh` either (mitcad#2134). Every configure runs vcpkg's
+install (manifest mode): vcpkg hashes every file in the port's folder, so
+a changed patch is a new package, which the install builds (through
+[the compiler cache](#the-compiler-cache-of-the-vcpkg-ports)) or restores
+from the binary cache and puts in place of the old one in
+`vcpkg_installed`. The new headers and libraries then rebuild and relink
+what uses them; the cached `OpenCASCADE_DIR` names the same folder, and
+`find_package(OpenCASCADE)` reads its targets again in every configure.
+The check script configures in every run, and `cmake/VcpkgPortDepends.cmake`
+makes the overlay ports' files and the overlay triplets configure
+dependencies, so that `cmake --build` alone, or `--only build`, configures
+again after a port change too. The tests follow the port without it as
+well: the test runner's fingerprints of the C++ tests include
+`third_party` and `triplets` (`BUILD_FILES` in
+`tools/testrun/src/fingerprint.rs`).
+
+### Faster builds
+
+- The Linux `dev` preset builds MitCad as Debug but links OCCT's release
+  libraries (`MITCAD_OCCT_RELEASE_IN_DEBUG`, default on; not on Windows,
+  where debug and release runtimes don't mix). Set it `OFF` to step into
+  OCCT. Cargo's dev profile optimises dependencies at `opt-level = 2` and
+  MitCad crates at 1 (`core/Cargo.toml`), with `lto = "off"` (mitcad#3010):
+  without it rustc runs ThinLTO between the codegen units of each optimised
+  crate, and an incremental build reuses a unit's post-LTO object while its
+  imports look unchanged. On the check slots such reused objects named
+  symbols that the crate's rebuilt units no longer defined, and test
+  binaries and the static Rust library failed to link with undefined
+  symbols (`anon.….llvm.…`, drop glue, generic functions of the crate's own
+  types), with mold and with GNU ld alike. The release profile keeps its
+  settings.
+- C++ and macOS Objective-C++ go through ccache when installed (`MITCAD_COMPILER_CACHE`, default
+  on). Paths are hashed relative to the checkout, so side-by-side
+  checkouts share the cache. MSVC uses `/Z7` (CMP0141) because ccache
+  can't cache shared PDBs. vcpkg's port builds, OCCT's above all, go
+  through it too ([below](#the-compiler-cache-of-the-vcpkg-ports)). Rust can use sccache with
+  `MITCAD_RUST_COMPILER_CACHE` (default on for macOS, off elsewhere),
+  disabling incremental compilation only while that cache is active;
+  see the [macOS cache setup and limitations](#macos-the-build-vm).
+- OCCT comes from the overlay port in `third_party/vcpkg-ports` (patched:
+  speed-ups of booleans and the checker, and the fillet's edge overflow,
+  mitcad#121, which changes results; see its README), so vcpkg builds it
+  from source, debug and release, on
+  the first configure of a machine and after every change to the port:
+  about 15 min in the WSL distro and 19 min in the Windows VM (both at
+  once, vcpkg limited to 12 jobs with `VCPKG_MAX_CONCURRENCY`), with build
+  trees of about 5 GB in the distro and 14 GB in the VM. They go to
+  `$VCPKG_ROOT/buildtrees` and `packages` unless
+  `-DVCPKG_INSTALL_OPTIONS=--x-buildtrees-root=<dir>;--x-packages-root=<dir>`
+  moves them (in the VM, under the checkout's `build` folder, which the
+  sync keeps), and can be deleted afterwards: every later configure, in
+  any checkout, restores OCCT from vcpkg's binary cache (an archive of
+  0.3 GB on Linux, 0.55 GB on Windows). macOS builds it the same way.
+  A changed patch is a new package, but its build takes most objects from
+  ccache ([below](#the-compiler-cache-of-the-vcpkg-ports)).
+
+### The compiler cache of the vcpkg ports
+
+vcpkg's binary cache (`~/.cache/vcpkg/archives`, `%LOCALAPPDATA%\vcpkg\archives`)
+holds whole packages: a new or changed OCCT patch is a new package hash
+and was built from scratch, all of OCCT's translation units, although the
+patch changes a few. With `MITCAD_COMPILER_CACHE` on (the default) and
+ccache installed, the port builds compile through ccache as well, in the
+same cache as MitCad's own C++, so such a rebuild compiles only the files
+the patch changed:
+
+- `cmake/VcpkgCompilerCache.cmake`, before `project()` (where the vcpkg
+  toolchain installs the manifest), sets the environment variables
+  `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` to ccache.
+  Every CMake-based port takes them as its default launcher; ports built
+  with Meson or Make do not. vcpkg builds the ports in a clean environment
+  on Windows: `VCPKG_KEEP_ENV_VARS` lets these and the `CCACHE_*` variables
+  through. The variables are removed again after `project()`, so they do
+  not change MitCad's own launcher. A launcher or `CCACHE_*` variable the
+  caller set already is kept.
+- The binary cache stays valid: vcpkg hashes the triplet, the port's files
+  and the compiler, not the environment (only a triplet's
+  `VCPKG_ENV_PASSTHROUGH` is hashed), so a package built through ccache has
+  the same hash as one built without it, and either restores the other.
+  The triplets are not changed.
+- The cache key: `CCACHE_BASEDIR` is vcpkg's root, so the paths under it
+  (the sources and the build folders in `buildtrees`) are hashed relative
+  to the compile's folder, and `CCACHE_NOHASHDIR=1` keeps that folder out
+  of the hash, which `-g` would otherwise put in. Every port's build
+  folder under one vcpkg root is the same for every checkout, so the debug
+  information of a cached object names the right paths.
+- vcpkg names a port's extracted sources after the hash of its patch set
+  (`buildtrees/opencascade/src/V8_0_1-<hash>.clean`): with a changed patch
+  every file would be under a new path and nothing would hit. OCCT's
+  portfile therefore moves the patched sources to a folder of a fixed name,
+  `buildtrees/opencascade/src/occt`, and builds from there (the sources are
+  extracted and patched afresh on every build all the same). Other ports
+  keep vcpkg's naming: their patches do not change.
+- Each checkout installs into its own `vcpkg_installed` folder, and the
+  ports compile against the headers of their dependencies there, under a
+  path outside vcpkg's root. A compile with such an include path misses
+  ccache's direct mode in another checkout and then hits in its
+  preprocessor mode, which leaves include paths out of the key; only a
+  file that includes a dependency's header (FreeType and the like) can
+  still miss.
+- MSVC: vcpkg's Windows toolchain compiles the ports with `/Z7` already,
+  which ccache needs, as MitCad's own build does.
+- `MITCAD_COMPILER_CACHE=OFF` builds the ports without ccache too.
+- Size: OCCT's debug and release objects take several GB of the cache.
+  The setup scripts set ccache's limit to 20G where the user set none
+  (`CCACHE_MAX_SIZE` in `tools/dev-env/versions.sh`;
+  `setup-ccache-windows.ps1 -MaxSize`); `ccache --set-config max_size=20G`
+  does it by hand, and `ccache -s` shows the hits.
+
+Measured on a Linux VM (12 cores, ports at 6 jobs, beside another check;
+mitcad#2106): OCCT's first build through an empty cache took 1.9 h
+(11 139 compiles, 0.9 GB of cache). A second checkout at another path,
+with a one-line change in one ChFi3d patch, then rebuilt OCCT in 3 min:
+11 131 of the 11 139 compiles hit (99.9 %), 606 of them in ccache's
+preprocessor mode, as its `vcpkg_installed` path differed. The other 43
+packages were restored from the binary cache both times, as before.
+
+## Code conventions
+
+- Code, comments, UI texts, docs and commit messages in English.
+- C++17, warning-free with MSVC `/W4` and GCC `-Wall -Wextra -Wpedantic`,
+  no compiler-specific constructs, no Windows path assumptions; builds and
+  runs on Windows, Linux and macOS.
+- Every source file starts with an SPDX line (`// SPDX-License-Identifier:
+  MIT` or `# ...`), checked by `tools/check-spdx.sh`.
+- Narrow strings (`std::string`, `char*`, paths) are UTF-8 on every
+  platform. On Windows a new executable gets the UTF-8 code page with
+  `mitcad_utf8_code_page(<target>)` (`cmake/Utf8CodePage.cmake`), so that
+  its `argv` and file names are UTF-8 too.
+- A `QSettings` key never uses the group `general` (in any case): an INI
+  file (the settings on Linux) writes it as Qt's `[%General]` section and
+  reads it back as `General/...`, so the value is lost after a restart
+  there (mitcad#1190). Give the setting a group of its own.
+- Match the surrounding style and comment density.
+- Terms (project, design, component, occurrence, body), the names of
+  controls and the style of every user-facing text (capitalization,
+  ellipsis, American spelling, messages, severity, colors) follow the
+  [UI conventions](ui-conventions.md); the ctest `repo.ui-strings`
+  checks what a pattern can (retired words, Title Case's short words,
+  "×" and "°", AppKit texts through `tr()`, the core's `'{x}'` quoting).
+- The chrome's look (spacing on a 4 px grid, the two corner radii
+  `kCardRadius` and `kControlRadius`, type sizes, the top bar, the toolbar
+  panel's one height, cards, the bottom bar, buttons and states) follows
+  the [UI conventions](ui-conventions.md#7-principles) (chapters 7 to
+  19); a change of a value there changes the code and the page together.
+- An error, warning, refusal or notice a person reads never names
+  topological names (`E{…}`, `V{…}`, `F3:side(…)`, `F1:top`), sketch
+  region keys (`r{…}`), internal ids (`k5`, `p15`, `F57`, `F2.b0`) or
+  coordinates ([UI conventions, "What a message
+  says"](ui-conventions.md), mitcad#1612). Write it in words and put the
+  place into the error's places and the names into its detail for agents:
+  in the model `notice::FeatureError::new(message).at(place).with_detail(…)`
+  (or `notice::placed`), in the geometry `placed_error(message, detail,
+  places)` (`mitcad/geometry/user_error.hpp`). The application shows a
+  notice's `message` or `userText(…)` of an error, never a model `error`
+  string as it is. The model's tests assert it (`user_text_leaks`) and the
+  ctest `geometry.user-text-scan` refuses thrown text in
+  `geometry/src/*.cpp` that names an edge or a face, or prints a point,
+  outside `placed_error`. The 3D sketches' sources (`core/sketch/src/spatial*.rs`,
+  `core/model/src/features/spatial_*.rs`, their document and api files) are
+  scanned likewise by `core/model-tests/api/src/sketch3d_user_text_tests.rs`
+  (mitcad#1644): a message that puts an id or a source into its text is
+  refused unless `notice::said`, `said_at`, `said_after` or
+  `said_around` pairs it with plain words.
+- A color the user sees is a role of the role table
+  (`themeColor`, `viewColor` in `app/framework/Theme.hpp`), never a
+  literal: the ctest `repo.ui-colors` (`tools/ui-colors-check`) fails on
+  a hex color or a `QColor(r, g, b)` in `app/` outside the table and its
+  recorded exceptions (`kAllowed`, each with its reason).
+- A list or tree (`QTreeView`, `QTreeWidget`) takes its indentation from
+  `panel::setCompactIndentation(view, kind)` in
+  `app/framework/PanelTree.hpp` (a tree, a grouped list or a flat list),
+  never the style's default or a number of its own: the ctest
+  `repo.tree-indentation` (`tools/tree-indentation-check`) fails on a
+  view made without it ([UI conventions](ui-conventions.md#6-lists-and-trees)).
+- Every user-facing text goes through `tr()` (or
+  `QCoreApplication::translate`, `QT_TRANSLATE_NOOP`), so that the
+  interface languages can translate it; log lines, JSON keys, ids and file
+  names stay `QStringLiteral`. A text is one whole sentence with
+  placeholders (`tr("%1 of %2")`), never glued from translated pieces, and a
+  count uses Qt's plural forms (`tr("%n body(s)", nullptr, n)`). The
+  catalogues (`app/translations`, Qt's Linguist tools from the Qt the build
+  uses) are refreshed with the target `update_translations`, and
+  `repo.translations` checks them ([translations.md](translations.md)).
+- A tooltip says in one short line what the control is or does: a
+  command's (`CommandDef::tooltip`, the ribbon and the menus) at most 80
+  characters, an input's or any other control's at most 100. No usage
+  instructions, no parenthesised asides, no lists of exceptions; a short
+  shortcut hint ("Place timber members (Enter places)") is allowed and
+  counts. The detail goes into the [user guide](user-guide.md). The ctest
+  `repo.tooltips` (`tools/tooltip-check`) checks the texts in `app/`.
+- The user guide's table of contents is written by
+  `tools/check-guide-contents.py --write`, never by hand: after adding,
+  renaming or moving a `##` or `###` heading, run it; check-all's step
+  `guide` fails until the table matches.
+- Dialogs, message boxes and menus go through `app/framework/Dialogs.hpp`
+  (`execDialog`, `openDialog`, `sheetWarning`, `execMenu`, ...), never Qt's
+  own `exec()`, `open()` or static dialog functions. A design can close
+  while its menu is open (mitcad#3341): `execMenu` then returns nullptr
+  and `menuReleased` is true for it, the closing window no longer owns the
+  menu, and code after `execMenu` leaves its owner alone (a `QPointer`
+  check), which may be gone. (With the AppKit frontend paused,
+  `repo.native-coverage` and `native-coverage.txt` are not checked; they
+  return with it, [coverage](native-macos-ui.md#coverage).)
+- Metric defaults everywhere ([architecture](architecture.md#units)).
+- A dialog that holds its form in a scroll area uses `FittingScrollArea`
+  and sizes itself with `fitWindowToContents`
+  (`app/framework/FitToScreen.hpp`): `QScrollArea`'s own size hint stops
+  at 24 text lines and `QWidget::adjustSize` at two thirds of the screen,
+  so the dialog would scroll although the screen has room. The scroll bar
+  is for a screen too low for the form. A dialog that works out the size
+  it wants itself (Send Feedback, as tall as its contents' minimum) caps
+  it with `fitWindowToSize` instead of resizing to it directly.
+- Vector arithmetic on `[f64; 3]` comes from `core/vec3` (`mitcad_vec3::{add, sub, dot, cross, norm, unit, …}`), never from a private copy in a module; where a caller must keep a cut-off or a division by the length it has always had, use the named variant (`unit_above`, `unit_div`, `unit_div_above`). The same holds for `[f64; 2]` with `mitcad_vec3::vec2` (`perp`, `lerp` and a scalar `cross` besides; the 2D length is `hypot`). The order of the floating-point operations there is part of the contract.
+- Rust first for new code of our own: new logic we write ourselves goes
+  in Rust (`core/`), on what the `Kernel` already gives (meshes, faces,
+  edges, distances), rather than as new C++ code. Mesh analyses,
+  classification, arithmetic and bookkeeping over shapes belong in Rust.
+  What OCCT already provides (exact B-rep construction, booleans,
+  fillets and blend surfaces, sweeps, exact intersections) is called
+  through the C++ facade, not reimplemented in Rust; existing C++ is not
+  rewritten just because it is C++. A port patch to OCCT
+  (`third_party/vcpkg-ports/opencascade`) only when nothing else works.
+- New geometry operation: a `Kernel` method with a default
+  `Err(Unsupported)` in `core/model-base/src/kernel.rs`, grouped by family;
+  bridges per family (`core/ffi/src/kernel/<family>.rs`,
+  `core/cpp/bridge/<family>.{hpp,cpp}`, `geometry/src/<family>.cpp`).
+  The trait and the data it takes and gives live below the model's core
+  in `mitcad-model-base` (mitcad#777): a type a `Kernel` method uses goes
+  there too (the model re-exports it at its usual path), and its methods
+  that need the core stay in the model as an extension trait. The mock
+  kernel's side goes into `core/model-testkit/src/lib.rs`.
+- New plain data or helpers that need nothing of the model's core (ids,
+  names, specifications, value types): into `core/model-base`, re-exported
+  by the model; the rest into `core/model`.
+- Sketch code (2D geometry, constraints, the solve, regions, projections,
+  offsets, patterns, texts, SVG, the sketch edits and the sketch
+  definition `SketchDef`): into the crate `core/sketch` (`mitcad-sketch`,
+  below the model's core, mitcad#780), which the model re-exports as
+  `mitcad_model::sketch`; what needs the document (the sketch feature's
+  references, checks against the timeline and evaluation) into
+  `core/model/src/features/sketch.rs`. A type the sketch needs from the
+  core moves down into `core/model-base`. A sketch command goes into the
+  api's `sketch.rs`.
+- New feature: a module in `core/model/src/features/`, registered in
+  `features/mod.rs`, documented in `core/model-api/src/commands.md`. Its
+  `map_params` comes from `map_params!` (`features/mapping.rs`) when every
+  value maps under its field's name; the fields are listed in the order
+  the values are visited ([Adding to the
+  API](../core/model-api/src/commands-2.md#adding-to-the-api)). UI
+  commands: [app/COMMANDS.md](../app/COMMANDS.md).
+- New command or query: a variant of a `named_enum!` enum
+  (`core/model-api/src/dispatch.rs`) with its name on the wire; a family
+  with an enum of its own is one row of `Document::command_families`.
+  The api is a crate above the model (`mitcad-model-api`), so its methods
+  on `Document` are extension traits: a file's methods go into its
+  `<File>Api` (public), `<File>CrateOps`/`<File>Ops` (the crate's) or
+  `<File>Local` (the file's own) trait; model items it needs are `pub`,
+  and those that are not the model's API are re-exported by the model's
+  `internal` module (`mitcad_model::internal::<module>`, mitcad#811),
+  where the api names them; their definitions stay `#[doc(hidden)]` or
+  in a private module. Every split crate does the same: what another
+  Mitcad crate needs of it but is not its API is under its `internal`
+  module, so that its root and documented modules show its API alone.
+- BUILD: the planning of the BUILD commands (placing, connecting, timber,
+  frames, junctions, the cut list) goes into `core/model-build`
+  (`mitcad-model-build`, above the model, below the api), so that a
+  planning edit does not recompile the model; its methods on `Document`
+  are extension traits (`<Block>Build` public, `<Block>CrateOps` the
+  crate's; `mitcad_model_build::prelude`). What the design file keeps of
+  BUILD (sources, records, the libraries' `build` blocks) and what the
+  features use stays in `core/model/src/build/`; the BUILD tests go
+  into `core/model-tests/build-*`.
+- Design comparison (`diff`): `core/model-diff` (`mitcad-model-diff`),
+  above the model; model items it reads that are not the model's API
+  come from `mitcad_model::internal`; its tests go into
+  `core/model-tests/files-designs` (`diff_tests.rs`).
+- Drawings: what a design file keeps of a drawing (a new stored field and
+  its check) goes into the model's `core/model/src/drawing/` (`def.rs`,
+  `annotate_def.rs`, `tables_def.rs`, `template_def.rs`); its layout on
+  the sheet and the writers into the drawing crate `core/model-drawing`
+  (`mitcad-model-drawing`, above the model, re-exporting the model's
+  drawing types under the same paths); a drawing command into the api's
+  `drawing*.rs`.
+- New tests: a test that drives the model through the JSON api goes into
+  the test crate of its area under `core/model-tests/` (a small crate per
+  area, ctest `core.model.<area>`; [README](../core/model-tests/README.md)),
+  so that adding it recompiles only that crate; a new area is a new crate
+  there, a member in `core/Cargo.toml` and a `mitcad_cargo_test` in
+  `core/CMakeLists.txt`. Tests of the model's own code that do not need the
+  api stay in `core/model` (`core.model`), the api's unit tests in its
+  files (`core.model_api`), the base's in its files (`core.model_base`),
+  the drawing layout's in its files (`core.model_drawing`), the sketch's
+  in its files (`core.sketch`).
+  Shared fixtures: the model's `testing` (the mock kernel, the crate
+  `mitcad-model-testkit`) and `test_support` (the block document, feature
+  definitions, face and edge names) under its `testing` feature, and
+  BUILD's test library in `core/model-tests/support`.
+- A test crate stays small enough to compile in parallel (mitcad#2867):
+  a few thousand lines, split by topic into a new crate when it grows
+  past that. rustc compiles one crate mostly on one core, so the Rust test
+  build (`core.cargo_build`) ends when its largest crate is done; at its
+  end only a few large test crates were left, each on one core, the rest
+  of the machine idle, and more cargo jobs did nothing. What makes a test
+  crate slow is mostly what it compiles for its own types, not its lines:
+  the model and the api are generic over the kernel, so each kernel type
+  a crate uses compiles the whole api for it again. The api for the mock
+  kernel is therefore compiled once in `core/model-tests/support`
+  (`api.rs`) and shared by every test crate (each depends on it and names
+  it with `use mitcad_model_tests_support as _;`, without which rustc
+  does not load it); a crate with a kernel of its own (the construction
+  tests' `GeoKernel`, the comparison tests' `Measured`) keeps that
+  kernel's tests together in one crate. Helpers shared by tests of two
+  crates go into `core/model-tests/support`, not copied.
+- The same shared instances serve the unit tests of `core/model-api`,
+  `core/vcs` and `core/import` (mitcad#3741): each has
+  `mitcad-model-tests-support` (the import also
+  `mitcad-model-tests-support-import`, the replay for the mock kernel)
+  among its dev-dependencies and names it in its test module, so that its
+  test build compiles its own crate but not the model, the api or the
+  replay for the mock kernel again. The instances are a chain of small
+  crates (`support-queries`, `support`, `support-import`), each compiling
+  only what the one below it lacks, so that none of them needs as much
+  memory as one crate with all of it. The model's own unit tests cannot
+  share them (a crate compiled as a test makes its own types); its test
+  build is kept smaller by building the model without debug information
+  in the `test` profile (`core/Cargo.toml`: a panic's message keeps its
+  file and line, a backtrace's frames in the model lose theirs) and,
+  since mitcad#3754, without optimisation (`opt-level = 0`): the
+  optimiser's work on the whole model held most of that build's 7-9 GB.
+  The model's own code then runs slower in every crate's tests (the
+  generic document code of the model-tests crates is compiled at their
+  own opt-level in `support`); the results are the same, and the
+  application's builds keep their profiles.
+  [core/model-tests/README.md](../core/model-tests/README.md) has the
+  details.
+
+### Port patches to OCCT
+
+MitCad's patches to OCCT (`third_party/vcpkg-ports/opencascade`, described
+in [its README](../third_party/vcpkg-ports/README.md)) are not sent to
+OCCT: its contributor agreement makes that too much work for each patch.
+They are held to the bar of OCCT's own contribution policy anyway
+(section 1 of `.github/copilot-instructions.md` in the OCCT repository,
+"fix the cause, not the symptom", and its section 5 on containers),
+mitcad#1986:
+
+- **The cause, not the symptom.** A patch's header names the case, the
+  symptom and its origin, and the patch changes the code that produces the
+  wrong result. No retry loops, no forced success, no healing of a result
+  that was built wrong.
+- **No swallowing catches.** Added code has no `catch (Standard_Failure)`
+  that leaves the operation looking successful. Where a callee reports its
+  own failure (`IsDone`, a status, `StdFail_NotDone`), the patch tests that
+  and returns the operation's failure; where it throws, the patch catches
+  that one class at that call and fails the current operation. A broken
+  invariant is traced back to its origin and fixed there. An optional
+  improvement that falls back to the old result is guarded by the exact
+  condition under which it is valid, not tried and ignored. The header says
+  which of these each handler is.
+- **A regression test per patch.** Each patch has a `Test:` paragraph, in
+  its section of
+  [opencascade-patch-tests.md](../third_party/vcpkg-ports/docs/opencascade-patch-tests.md)
+  (not in its header, which only points there: a header change rebuilds
+  OCCT on every machine, mitcad#2133),
+  naming a MitCad test (`geometry/tests/port/p<number>-<topic>.cpp`, ctest
+  `geometry.port.<number>`, or an older test of `geometry/tests`) on a small
+  synthetic body, not a stored model, that fails for the patch's reason
+  without the patch and passes with it, with the nearest boundary cases and,
+  where a shared algorithm changed, one other caller. A patch whose only
+  effect is speed names the bound its test checks, or says
+  `Test: none, because ...`. OCCT's own test cases are not copied into
+  this repository.
+- **Derived tolerances.** A tolerance or limit a patch adds is derived in
+  the header from the cause (the measured deviation and a stated margin);
+  the test has a case just inside and one just outside it.
+- **General conditions.** A patch's condition is the general geometric one,
+  stated in the header and tested on a second geometry beside the reported
+  case; where it is only the case, the header says so.
+- **OCCT's containers.** Code added to OCCT uses NCollection and
+  TCollection types, not the standard library's owned containers and
+  strings; interfaces to MitCad's own code stay as they are.
+
+A patch file keeps its number and its place in `portfile.cmake` when it
+changes; after a change the port gets the checks of any port change (the
+scoped check of the machine's platform), and the failing-before proof of a
+new test is one run of it against the port with and without the patch.
+`tools/occt-port-proof.py <number>...` makes that run on Linux: it
+reverts each patch at the port's tip in a scratch OCCT tree, rebuilds the
+changed libraries (and the MitCad tests that include a changed OCCT
+header), runs the ctests the patch's `Test:` paragraph names against
+them, and writes the table
+[opencascade-before-after.md](../third_party/vcpkg-ports/docs/opencascade-before-after.md);
+`--update-tests` (formerly `--update-headers`) then records each verdict
+in the paragraph's proof sentence in
+[opencascade-patch-tests.md](../third_party/vcpkg-ports/docs/opencascade-patch-tests.md).
+A patch that does not revert at the tip (later patches change the same
+lines) is shown at its own place in the chain with `--in-chain`: OCCT with
+the patches before it and with the patches up to it, the MitCad tests
+built against each state's headers, a later patch carried onto both only
+where the MitCad code needs the API it adds: its declarations, with the
+functions it adds whole where a test calls one of them, or the whole
+patch; the patch's own declarations before it where those carried build
+on them; and the later patches its `Test:` paragraph says the test needs
+(mitcad#2310; `--jobs` workers, resumable;
+`--table-verdict` takes the patches by their verdict at the tip).
+The tool reads and writes only that document, never a `.patch` file, so a
+proof run or a test note leaves the port and its hash as they are (no OCCT
+rebuild); a patch header that has a `Test:` paragraph again is reported.
+`--list` shows the ctests each patch names.
+
+## Licence policy
+
+- MitCad's code is MIT with an SPDX identifier in every file.
+- Third-party components are used under their most permissive offered
+  licence (an MIT/Apache crate as MIT, Qt as LGPL-3.0).
+- Not allowed: GPL-2.0-only, non-commercial or otherwise restricted
+  licences, statically linked LGPL. LGPL components (OCCT, Qt) are linked
+  dynamically.
+- Accepted exception: the AppImage runtime (type2-runtime, MIT) is a
+  separate program statically linked with libfuse (LGPL-2.1), shipped
+  unchanged except for its cleared update information;
+  `packaging/linux/THIRD-PARTY-NOTICES.txt` names it with the sources.
+- Copied or adapted code keeps its licence and headers in `third_party/`.
+- Third-party marks (another organisation's logo, mitcad#2159: Discord's
+  mark on the top bar's Discord pill) are trademarks, not code under a
+  licence: kept unchanged in `third_party/brand-marks`, whose README gives
+  each one's source, owner and the owner's terms and how MitCad keeps to
+  them, used only where docs/ui-conventions.md section 11 names an
+  exception, and named in the third-party notices.
+  OCCT is built with patches of MitCad's (under OCCT's licence, as
+  `SPDX-License-Identifier` lines in them say) through the vcpkg overlay
+  port `third_party/vcpkg-ports/opencascade`, which `vcpkg.json` names, so
+  every platform builds the same OCCT, still as shared libraries; the
+  patches are published with the source, the third-party notices name them,
+  and [its README](../third_party/vcpkg-ports/README.md) gives their origin
+  and licences.
+- The annotations' technical lettering (mitcad#902, an ISO 3098 type B
+  style font, `third_party/fonts/iso-lettering`, its README gives the
+  name and the source), is offered
+  under GPL-3.0, GPL-2.0 or LGPL-3.0, each with a font exception, and used
+  under LGPL-3.0 with the font exception: shipped unchanged as a file of
+  its own (beside the executables, `share/mitcad/fonts` in the AppImage,
+  `Resources/fonts` in a macOS bundle) and loaded at run time, as LGPL
+  components are linked dynamically; never embedded in a program. The
+  packages carry its licence text and the third-party notices name it.
+- If GPL components are ever included, the distribution becomes
+  GPL-3.0-or-later; keep such components behind replaceable interfaces.
+- A file format reader learned from the format's published reference
+  source (`core/3dm`, mitcad#1715) takes only the format's facts from it
+  (typecodes, ids, the order and meaning of the fields), written anew in
+  Rust under MIT; no code of that source or of another reader is copied,
+  and its README says where the knowledge comes from.
+- Rust dependencies are checked by cargo-deny (`core/deny.toml`).
+- The fuzz crates (`core/fuzz`, `core/vcs/fuzz`) are development tools in
+  workspaces of their own, outside `core/Cargo.lock` and cargo-deny:
+  `libfuzzer-sys` (its Rust code MIT OR Apache-2.0, the libFuzzer sources
+  it builds under the LLVM project's permissive licence) and `arbitrary`
+  (MIT OR Apache-2.0, which `libfuzzer-sys` depends on and re-exports).
+  Neither is linked into or shipped with MitCad.
+- mold (MIT) links the crates' test binaries on Linux (mitcad#2844): a
+  development tool run as a separate process, not linked into or shipped
+  with MitCad; the packages are not linked with it.
+- ccache (GPL-3.0-or-later) and sccache (MPL-2.0) are development tools
+  invoked as separate processes. Neither is linked into or shipped with
+  MitCad, and neither adds a Cargo or native library dependency.
+- FFmpeg (LGPL-2.1 or GPL, by how it was built; its codecs' patents)
+  makes Export Turntable's video (mitcad#2523, app/COMMANDS.md "Export
+  Turntable"): the user's own `ffmpeg` program, run as a separate
+  process on PNG files MitCad writes. It is not linked into or shipped
+  with MitCad and adds no dependency; without it the turntable saves PNG
+  frames only.
+- Qt PDF (the qtpdf module) and Qt's WebP image plugin (the
+  qtimageformats module) read the PDF and WebP files attached in the chat
+  (mitcad#3550): Qt's own modules under LGPL-3.0, linked dynamically and
+  shipped by the deployment tools with the rest of Qt. Qt PDF contains
+  PDFium (BSD-3-Clause) with the libraries it builds on, the WebP plugin
+  libwebp (BSD-3-Clause); the third-party notices name them. Qt PDF is
+  optional in the build (`MITCAD_QT_PDF`).
+- Native libraries built from source and linked statically: QtKeychain
+  (BSD-3-Clause, `cmake/Keychain.cmake`); its licence text goes into the
+  packages and the third-party notices name it. `tools/check-dependencies.sh`
+  checks the fetched source's licence text. libsecret (LGPL-2.1), which it
+  uses on Linux, is loaded at run time from the system, not linked or
+  shipped.
+- GPU SDKs (the render worker's GPU devices, mitcad#50,
+  [rendering.md](rendering.md#licences)) are build tools only: nothing of
+  NVIDIA's CUDA toolkit (CUDA EULA), AMD's HIP SDK or Intel's oneAPI
+  compilers is linked statically or shipped; the GPU drivers are loaded
+  at run time (Cycles' cuew and hipew, Apache-2.0), and the kernels
+  shipped are Cycles' code compiled by them (the AppImage's
+  `usr/lib/mitcad/cycles/lib`, the Windows installer's `bin\cycles\lib`;
+  the notices name cuew). Open Image Denoise's CUDA device (Windows,
+  `build-cycles.ps1 -Cuda`) contains CUTLASS (BSD-3-Clause) and CCCL
+  header code and calls the driver through its own runtime; it links only
+  the driver's import library. NVIDIA's OptiX SDK headers
+  (a proprietary licence: binary-only, NVIDIA hardware only, recipients
+  bound to its terms) would be compiled in, so MitCad does not build or
+  ship OptiX: no OptiX code, header or binary in the repository, the
+  packages or the downloads, and a release configure refuses a render
+  prefix with it (`cmake/RenderOptix.cmake`). A user may build an OptiX
+  worker for their own machine with the SDK they download from NVIDIA
+  themselves (`build-cycles.sh --optix`, `build-cycles.ps1 -Optix`) and
+  pick it in Preferences; passing it on is between that user and NVIDIA's
+  licence (README, FAQ; [rendering.md](rendering.md#building-an-optix-worker-yourself),
+  mitcad#1332).
+- HEIF images of image references (mitcad#850): libheif and its HEVC
+  decoder libde265 (GNU LGPL version 3 or later, as their sources say;
+  vcpkg's metadata names LGPL-3.0-only) from vcpkg, decode only. The
+  manifest's default feature `heif` asks for `libheif` with
+  `default-features: false`: its default feature `hevc` is the x265
+  encoder (GPL-2.0-or-later), and no other encoder feature is turned on,
+  so the dependencies are libde265 and vcpkg's build helpers. Both are
+  shared libraries of the dynamic triplets, linked by `mitcad` (libde265
+  through libheif); `app/CMakeLists.txt` stops on a static libheif or
+  libde265, and `tools/check-dependencies.sh` on a static archive of
+  either or an x265 or x264 in the build's vcpkg tree. They stay separate
+  files a user can replace with interface-compatible builds (the
+  AppImage's `usr/lib/libheif.so*` and `libde265.so*`, the installer's
+  `heif.dll` and `libde265.dll`, the bundle's `Contents/Frameworks`,
+  where replacing a library breaks the bundle's signature as for Qt and
+  OCCT). Their licence texts (their COPYING files, with the LGPL and the
+  GPL it builds on, which `check-dependencies.sh` looks for; libde265's
+  with `win32cond.c`'s licence for the Windows build) go into the packages
+  with the other vcpkg ports' copyright files,
+  and the third-party notices name the versions and the corresponding
+  sources: the upstream release tags, built unmodified but for the build
+  patches of vcpkg's ports at `vcpkg.json`'s `builtin-baseline`. They are
+  in a build only with `-DMITCAD_HEIF=ON`: `MITCAD_HEIF` is off by
+  default, releases included, and such a build neither builds nor ships
+  them. It reads HEIF images with the operating system's decoder instead
+  (mitcad#1304; app/COMMANDS.md, "Image references"), each under its
+  vendor's licence and installed by the user, never shipped or linked by
+  MitCad: macOS' ImageIO, Windows' WIC with Microsoft's HEIF Image
+  Extensions and HEVC Video Extensions, and on Linux the distribution's
+  libheif and its HEVC plugin, loaded at run time by its name
+  (`libheif.so.1`) with no libheif header at build time, so nothing of it
+  is in MitCad's code or packages. The HEVC
+  test data of `app/tests/heif_image.cpp` was made with ffmpeg's libx265
+  (GPL) by `tools/heif-test-fixture.py`, a separate program run by hand;
+  nothing of it is linked or shipped.
+- The bundled material dataset (mitcad#1213,
+  [third_party/material-properties](../third_party/material-properties/README.md)):
+  data, not code, from the material-properties dataset under Apache-2.0,
+  a permissive licence this policy allows. It is converted into the
+  materials exchange format (no script of its repository was run) and
+  compiled into `mitcad-model` (`material_dataset.rs`); its `LICENSE` and a
+  `NOTICE` of the attribution and the changes (Apache-2.0, section 4)
+  ship with the packages (`licenses/material-properties`, the bundle's
+  `MaterialData-*.txt`), the third-party notices and the About box name it,
+  and the Materials window's dataset browser says where the values come
+  from and that they are typical. The vendor's name appears only in that
+  attribution (the source's address).
+- The woods and panels beside it (mitcad#1552,
+  `core/model/data/wood_materials.json`): MitCad's own data under MIT,
+  single published figures (densities, the woods' Young's moduli), each
+  credited to its source in its `reference`; the sources and why their
+  terms allow it are in
+  [material-files.md](material-files.md#the-woods-and-panels) (OEKOBAUDAT's
+  datasets free of charge for all users and uses, manufacturers'
+  published product data, measured values of The Wood Database, facts
+  without its text or arrangement).
+- This is not a legal review; licence combinations are checked before a
+  release.
+
+## MCP validation
+
+The headless server is implemented in `core/mcp` (stdio protocol and
+catalog), `core/ffi/src/mcp.rs` (native CAD tools and workspace paths),
+and `tools/cli/mcp.cpp` (command-line entry). Live GUI access adds
+`app/mcp/LiveServer.*` (its listening socket from
+`app/mcp/LoopbackListener.*`), the shared private endpoint discovery in
+`app/mcp/LocalEndpoint.*`, `app/MainWindowMcp.cpp`, the application's own
+tools in `app/MainWindowMcpUi.cpp` (mitcad#265) and the CLI's
+`tools/cli/mcp-connect.*` stdio bridge. Which commands and queries MCP
+allows follows their class in `core/model-api/src/classes.rs`; its unit
+tests (in `core.model_api`) fail for a command or query without one. The CLI dispatches MCP
+before configuring global component libraries, and suppresses OCCT's
+stdout message printers. User setup and modeling examples:
+[mcp.md](mcp.md).
+
+In an approved isolated build environment, after mirroring the source
+and building with the usual preset, run:
+
+```bash
+ctest --preset dev -R '^(cli\.mcp|core\.mcp)$' --output-on-failure
+# In the isolated macOS VM with a logged-in window server:
+ctest --preset dev -R '^app\.ui-macos-mcp$' --output-on-failure
+# In the Windows VM, configured with MITCAD_MESA_DIR (session 0):
+ctest --preset dev -R '^app\.ui-windows-mcp$' --output-on-failure
+# In the Linux environment, on Xvfb:
+tools/check-all.sh --only ui-mcp
+```
+
+`core.mcp` uses the Cargo build fixture that CTest includes automatically.
+`cli.mcp` is registered when Python 3 is available and runs
+`tools/cli/mcp-test.py` against the built native executable. Its subprocess
+reads and shutdowns have timeouts, and it creates temporary workspaces
+under the build directory, cleaning them after each test. It checks
+native box geometry, file round trips and STEP export in addition to
+protocol and path refusals. On Windows the test receives Qt's DLL
+directory on `PATH`, like the other CLI tests (`mitcad-cli render` loads
+Qt).
+
+`app.ui-macos-mcp` runs the actual application and CLI with a private
+`MITCAD_MCP_DISCOVERY_DIR`, settings and recovery directories under the
+build tree. The in-process TestDriver verifies model volumes, native
+history and viewport screenshots after live MCP edits. The Python harness
+checks authentication, stale and insecure records, ambiguous instances,
+notification and file-operation refusals, geometry errors with applied
+mutations, undo, full-width integer IDs, malformed/oversized frames,
+reconnect, EOF retention and GUI New invalidating old handles. It runs
+serially with the other Mac GUI tests and needs no Accessibility permission.
+
+The live debugging flow (mitcad#265,
+[tools/ui-mcp-live.py](../tools/ui-mcp-live.py)) runs in `app.ui-macos-mcp`
+and in the Linux UI test `ui-mcp` (`tools/ui-mcp-test.sh`) against a design
+whose sketch holds a projection that no longer follows: queries and
+`sketch.add_line` with the sketch open, `ui_state`, `ui_select`,
+`ui_screenshot`, `ui_command` (Clean Up Stale Projections, Finish Sketch),
+`document_save` and `ui_log`. `app.ui-windows-mcp`
+(`tools/ui-windows-mcp-test.ps1`) drives the same flow from PowerShell
+through `mitcad-cli.exe mcp --connect` in the Windows VM's session 0.
+The Linux UI test `ui-mcp-files-camera` (`tools/ui-mcp-files-camera-test.sh`)
+drives the bridge from the shell (jq, two FIFOs) for Save As and Open into
+the folders for designs and for the camera (mitcad#402, mitcad#405).
+The Linux UI test `ui-mcp-document-new` (`tools/ui-mcp-document-new-test.sh`)
+drives it the same way for `document_new` (mitcad#1266), and
+`ui-mcp-recovery-dialog` (`tools/ui-mcp-recovery-dialog-test.sh`) for the
+refusals while the recovery dialog of the start-up or another dialog
+waits for the user, and `ui_state`'s `dialog` (mitcad#1725).
+The Linux UI test `ui-mcp-input` (`tools/ui-mcp-input-test.sh`) drives it
+the same way for `ui_click`, `ui_type` and `ui_dialog` in an application
+started with `--mcp-folder` (mitcad#1735).
+
+Follow the focused checks with `tools/check-all.sh` in the Linux isolated
+environment and the documented Windows and macOS builds with CTest.
+Builds, tests, formatters, package installation and runtime checks belong
+in those isolated environments, never on the host. Commit messages must
+identify any platforms whose checks were not run.
+
+## The generated API reference
+
+`tools/api-reference/build.sh` makes the API reference for users and
+integrators (mitcad#2606): static HTML and Markdown pages of every
+command, query and feature type `model_reference` lists, an overview, the
+reference's sections as topics, an index and a search, generated from
+`core/model-api/src/commands.md`, the commands' JSON Schemas and the
+names, with ticket references, history, test and file names and notes on
+the code inside left out. `core.mcp` checks it; at each release it is
+built from the release's sources and published as
+<https://mitcad.org/docs/api/>. What it reads, how it cleans and what to
+fix when its report lists a sentence:
+[tools/api-reference/README.md](../tools/api-reference/README.md).
+
+A new query that MCP permits (class `Model` in
+`core/model-api/src/classes.rs`) also gets a sentence or two on what it
+is for, appended to `core/mcp/src/query_purposes.rs` (mitcad#2636): its
+API reference page opens with it and `model_reference` answers it as
+`purpose`. The tests of `core.mcp` fail for a permitted query without one.

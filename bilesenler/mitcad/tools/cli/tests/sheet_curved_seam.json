@@ -1,0 +1,21 @@
+[
+  {"comment":"SPDX-License-Identifier: MIT. Panels of one Face meeting along an arc (mitcad#242): t=1, r=1, K=0.4. The 40 x 20 rectangle is a Face of two regions, the half disc of radius 5 at its left edge and the rest, which meet along the half circle (a seam no straight port pairs). A flange on the right edge makes the general construction fuse the two coplanar panels into one material again: 800 + 15 pi + 200, one body, two panels."},
+  {"cmd":"add_feature","def":{"type":"sheet_rules","thickness":1,"bend_radius":1,"allowance":{"type":"k_factor","k":0.4},"reference_side":"front","bend_relief":{"type":"rectangular","width":1,"depth":1},"corner_relief":{"type":"round","width":2,"depth":2}}},
+  {"cmd":"sketch.create"},
+  {"cmd":"sketch.add_rectangle","sketch":"F2","corner":[0,0],"width":40,"height":20},
+  {"cmd":"sketch.add_circle","sketch":"F2","center":[0,10],"diameter":10},
+  {"cmd":"add_feature","def":{"type":"sheet_face","rules":"F1","profiles":[{"sketch":"F2","region":"r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c9],c4[c9,c1],c9[c4,c4]#1}"},{"sketch":"F2","region":"r{c4[c9,c9],c9[c4,c4]#1}"}]}},
+  {"expect":{"feature":"F3","status":"ok","bodies":1,"body":"F3.b0","volume":800}},
+  {"cmd":"add_feature","def":{"type":"sheet_flange","body":"F3.b0","boundary":{"panel":{"feature":"F3","slot":0},"curve":{"type":"sketch","sketch":"F2","segment":"c2[c1,c3]"}},"angle":1.5707963267948966,"length":{"mode":"tangent","value":10},"position":"edge"}},
+  {"expect":{"feature":"F4","status":"ok","bodies":1,"body":"F3.b0","volume":1047.1238898038469}},
+  {"expect":{"query":{"query":"sheet_state","body":"F3.b0"},"result":{"status":"valid","charts":[{},{},{},{}]}}},
+  {"comment":"Unfold and Flat Pattern develop the two panels together (mitcad#1942: refused as \"not connected\" before): the bend's neutral strip is 1.4 x pi/2 long, 800 + 200 + 14 pi developed. Held by the rectangle's panel or by the half disc, which reaches the bend only through the arc."},
+  {"cmd":"add_feature","def":{"type":"sheet_unfold","body":"F3.b0","stationary":{"feature":"F3","slot":0},"bends":[{"feature":"F4","slot":0}]}},
+  {"expect":{"feature":"F5","status":"ok","bodies":1,"body":"F3.b0","volume":1043.9822971502572}},
+  {"cmd":"undo"},
+  {"cmd":"add_feature","def":{"type":"sheet_unfold","body":"F3.b0","stationary":{"feature":"F3","slot":1},"bends":[{"feature":"F4","slot":0}]}},
+  {"expect":{"feature":"F5","status":"ok","bodies":1,"body":"F3.b0","volume":1043.9822971502572}},
+  {"cmd":"undo"},
+  {"cmd":"set_flat_pattern","body":"F3.b0"},
+  {"expect":{"query":{"query":"flat_pattern","body":"F3.b0"},"result":{"status":"valid","volume":1043.9822971502572}}}
+]

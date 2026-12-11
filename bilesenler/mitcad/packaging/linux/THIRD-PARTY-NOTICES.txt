@@ -1,0 +1,183 @@
+MitCad is released under the MIT licence (see LICENSE). The Linux AppImage
+also contains the following third-party components. The files named here
+are in usr/share/doc of the AppImage (unpack it with --appimage-extract).
+
+Qt 6 (usr/lib/libQt6*.so*, usr/plugins)
+  Licence: GNU LGPL version 3 (https://www.gnu.org/licenses/lgpl-3.0.html).
+  MitCad links Qt dynamically; the Qt libraries in usr/lib can be replaced
+  with other builds of the same Qt version. Qt's source code is available
+  from https://download.qt.io/ and https://www.qt.io/ .
+
+Qt PDF and Qt's WebP image plugin (usr/lib/libQt6Pdf.so*,
+usr/plugins/imageformats/libqwebp.so)
+  Licence: GNU LGPL version 3, as Qt; linked dynamically. They read the PDF
+  and WebP files attached in the chat. Qt PDF contains PDFium (BSD-3-Clause,
+  Copyright The PDFium Authors) and the libraries PDFium builds on, under
+  their own permissive licences listed in Qt PDF's documentation; the WebP
+  plugin contains libwebp (BSD-3-Clause, Copyright Google Inc.).
+
+Qt's translations (usr/share/mitcad/translations/qtbase_*.qm)
+  Licence: BSD-3-Clause (Qt's translations module, qttranslations), shipped
+  unchanged as Qt builds them; the texts of Qt's standard dialogs and buttons
+  in MitCad's interface languages.
+
+The web browser of Insert > Component from Web (the Chromium Embedded
+Framework and Chromium) is not part of this distribution: MitCad downloads
+it on first use as a package of its own, which carries its own
+third-party notices.
+
+ICU (usr/lib/libicu*.so*, used by Qt)
+  Licence: the Unicode licence (https://www.unicode.org/license.txt).
+
+OpenSSL 3 (usr/lib/libssl.so.3 and usr/lib/libcrypto.so.3, one build),
+which Qt's TLS plugin loads for the update check; the render worker links
+libcrypto too
+  Licence: Apache License 2.0; see mitcad/licenses/vcpkg/openssl/copyright.
+  Source code: https://www.openssl.org/ , built by vcpkg's port openssl at
+  vcpkg.json's builtin-baseline. Loaded dynamically; the only change is
+  that the folders libcrypto looks in for engines and provider modules
+  (ENGINESDIR, MODULESDIR, the build machine's) are set to
+  /nonexistent/engines-3 and /nonexistent/ossl-modules when the AppImage
+  is made (packaging/linux/make-appimage.sh in MitCad's source code).
+
+Open CASCADE Technology (usr/lib/libTK*.so*)
+  Licence: GNU LGPL version 2.1 with the Open CASCADE exception. Linked
+  dynamically; source code at https://dev.opencascade.org/ . Version 8.0.1
+  with changes of MitCad's that speed up booleans, the face merge after
+  them and the shape checker on faces with many edges, that let fillets run
+  over faces narrower than they are, that fix other failures and crashes of
+  the fillet, and that make an allocation that fails throw instead of
+  crashing; the patches are in MitCad's source code
+  (third_party/vcpkg-ports/opencascade).
+
+HEIF/HEIC images of image references are decoded by the distribution's
+libheif with its HEVC plugin when the user has installed them: MitCad
+neither ships nor links them, and loads libheif.so.1 by name at run time.
+Only a build with the MITCAD_HEIF option (releases are built without it)
+ships the following instead:
+
+libheif 1.23.5 and libde265 1.1.3 (usr/lib/libheif.so*, usr/lib/libde265.so*),
+which decode the HEIF/HEIC images of image references in builds with
+MITCAD_HEIF
+  Licence: GNU LGPL version 3 or later; the texts, with the GNU GPL the
+  LGPL builds on, are in mitcad/licenses/vcpkg/libheif/copyright and
+  mitcad/licenses/vcpkg/libde265/copyright. Linked dynamically (mitcad
+  links libheif, which links libde265); both can be replaced with
+  interface-compatible builds. Decoding only: no encoder is built.
+  Source code: https://github.com/strukturag/libheif/releases/tag/v1.23.5
+  and https://github.com/strukturag/libde265/releases/tag/v1.1.3, built
+  unchanged but for the build patches of vcpkg's ports libheif and
+  libde265 at vcpkg.json's builtin-baseline,
+  https://github.com/microsoft/vcpkg/tree/3aea538b2bb21a586502c67b00eb474fdd2e3098/ports .
+
+Other libraries from vcpkg (for example libpng, bzip2, Brotli)
+  Their licence texts are in mitcad/licenses/vcpkg/<library>/copyright.
+
+Libraries of the build system (Ubuntu 24.04) that a Linux desktop may
+lack (for example xcb's utility libraries, xkbcommon, D-Bus, Kerberos)
+  Linked dynamically; their licence texts are in <package>/copyright.
+
+Droid Sans (bundled font for sketch text and for the text of SVG images in
+drawings' title blocks)
+  Apache License 2.0; see mitcad/licenses/droid-sans/LICENSE.txt.
+
+the ISO 3098 type B style technical lettering font of Zefram Cochrane and its
+contributors (https://github.com/hikikomori82), the annotations' lettering, a file of
+its own (usr/share/mitcad/fonts/lettering.ttf) loaded at run time, not linked into any
+program
+  Offered under GPL-3.0, GPL-2.0 or LGPL-3.0, each with a font exception;
+  used under GNU LGPL version 3 with the font exception, Copyright 2015-2023
+  Zefram Cochrane; see mitcad/licenses/iso-lettering/LICENSE.txt (its name and
+  source). Unmodified; replacing the file replaces the lettering.
+
+three.js r170 (https://threejs.org/), inside mitcad and in every web page
+that Export > Web page and the project's web viewer write
+  MIT licence, Copyright 2010-2024 three.js authors; see
+  mitcad/licenses/three/LICENSE. The pages carry the licence text with it.
+
+the material-properties dataset (https://github.com/KittyCAD/material-properties,
+commit 61088092), the bundled material dataset, compiled into the model as data
+  Apache License 2.0, the material-properties contributors; see
+  mitcad/licenses/material-properties/LICENSE and NOTICE (the attribution and
+  how the data was converted). The values are typical values.
+
+SolidCraft (https://github.com/tangency-labs/solidcraft), the design file
+format's upgrade steps, adapted for the .solidcraft import, inside mitcad
+  MIT or Apache-2.0, used under MIT, Copyright (c) 2026 SolidCraft
+  contributors; see mitcad/licenses/solidcraft/LICENSE-MIT.
+
+QtKeychain (https://github.com/frankosterfeld/qtkeychain), linked
+statically into mitcad
+  The live updates' credentials in the system's keychain. BSD-3-Clause,
+  Copyright (C) 2011-2015 Frank Osterfeld and its contributors; see
+  mitcad/licenses/qtkeychain/COPYING. It loads libsecret (GNU LGPL
+  version 2.1) at run time when the system has it; libsecret is not part
+  of the AppImage.
+
+The AppImage runtime (the start of the AppImage file, which mounts or
+unpacks the rest)
+  AppImage's type2-runtime (https://github.com/AppImage/type2-runtime), MIT
+  licence, unchanged but for its cleared update information. It is a
+  program of its own, statically linked with libfuse (GNU LGPL version
+  2.1), squashfuse (BSD-2-Clause), zstd (BSD-3-Clause), zlib (zlib
+  licence) and musl (MIT); `<AppImage> --appimage-help` lists them.
+  Sources: the runtime at https://github.com/AppImage/type2-runtime (with
+  the build scripts that link it), libfuse at
+  https://github.com/libfuse/libfuse . Under the LGPL you may relink the
+  runtime with a modified libfuse from these sources; the runtime is not
+  linked with MitCad's own code.
+
+Rust libraries compiled into mitcad and mitcad-cli
+  Permissive licences (MIT, Apache-2.0, BSD and similar), checked by
+  cargo-deny against core/deny.toml. Among them the TLS of live updates
+  (connections to an MQTT broker): rustls (Apache-2.0, ISC or MIT),
+  rustls-webpki and untrusted (ISC, Copyright 2015 Brian Smith), and ring
+  (ISC, Copyright 2015-2025 Brian Smith, with code from BoringSSL under
+  the Apache License 2.0 and the ISC licence, and from fiat-crypto under
+  the MIT licence). Sketch text from font files: harfrust (MIT), skrifa,
+  read-fonts and font-types (MIT or Apache-2.0), unicode-bidi (MIT or
+  Apache-2.0), wuff (MIT) with brotli-decompressor (BSD-3-Clause or MIT)
+  and flate2 (MIT or Apache-2.0). SVG drawings: svgtypes and kurbo (MIT
+  or Apache-2.0) with roxmltree (MIT or Apache-2.0). SVG images of
+  drawings' title blocks in PDF, DXF and DWG files: usvg, simplecss and
+  data-url (MIT or Apache-2.0), tiny-skia-path (BSD-3-Clause, Copyright
+  (c) 2011 Google Inc., Copyright (c) 2020 Yevhenii Reizner), arrayref
+  (BSD-2-Clause, Copyright (c) 2015 David Roundy), strict-num,
+  float-cmp, imagesize and pico-args (MIT); their text as the outlines
+  of its glyphs: fontdb, fontconfig-parser, xmlwriter and an older
+  harfrust (MIT), older skrifa and read-fonts, unicode-script and
+  unicode-vo (MIT or Apache-2.0) and slotmap (Zlib). QR codes: qrcode
+  (MIT or Apache-2.0). Fetching libraries over HTTPS without git: gix's
+  HTTP transport (MIT or Apache-2.0) with reqwest, hyper, h2, tokio and
+  their helpers (MIT or Apache-2.0), rustls-platform-verifier (MIT or
+  Apache-2.0, the system's root certificates) and the ICU 4X crates of
+  url's idna (Unicode-3.0); TLS by the rustls and ring above. CAM's
+  toolpath offsets: cavalier_contours and static_aabb2d_index (MIT or
+  Apache-2.0).
+
+The render worker (docs/rendering.md): the executable
+usr/bin/mitcad-render, which alone links the following; mitcad starts it
+for View > Rendered.
+  Cycles (https://projects.blender.org/blender/cycles), Blender's path
+  tracer, Apache License 2.0, linked statically into mitcad-render, with
+  code it bundles under Apache-2.0, BSD-3-Clause and MIT; the licence
+  texts are in mitcad/licenses/cycles (in builds with Cycles' CUDA device
+  also cuew, Blender Foundation, Apache License 2.0 with a stricter
+  trademark clause: cuew-license.txt; it loads the system's GPU driver,
+  nothing of NVIDIA's is shipped). Open Image Denoise
+  (https://github.com/RenderKit/oidn, usr/lib/libOpenImageDenoise*.so*),
+  Apache License 2.0, with its trained weights (Apache License 2.0); see
+  mitcad/licenses/openimagedenoise. From vcpkg, linked dynamically:
+  Embree, oneTBB, OpenImageIO, OpenSSL (Apache-2.0); OpenColorIO,
+  OpenEXR, Imath, pystring, libtiff, libjpeg-turbo, zstd, hwloc, OpenJPH,
+  liblzma (BSD-style); pugixml, cgltf, yaml-cpp, fmt, robin-map,
+  libdeflate (MIT); minizip-ng (zlib licence). Their licence texts are in
+  mitcad/licenses/vcpkg/<library>/copyright.
+
+Discord's logo mark (built into the application, on the top bar's button
+that opens MitCad's Discord server)
+  "Discord" and the Discord logo are trademarks of Discord Inc. The mark is
+  used unchanged, as Discord's Brand Guidelines (https://discord.com/branding)
+  allow for showing that a project has a Discord server; MitCad is not
+  made, sponsored or endorsed by Discord. Not covered by MitCad's MIT
+  licence.

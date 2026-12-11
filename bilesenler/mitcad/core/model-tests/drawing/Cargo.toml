@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "mitcad-model-tests-drawing"
+description = "Tests of the Mitcad model through its JSON api: drawing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+mitcad-model = { workspace = true, features = ["testing"] }
+mitcad-model-api = { path = "../../model-api" }
+mitcad-model-drawing = { path = "../../model-drawing" }
+mitcad-model-diff = { path = "../../model-diff" }
+serde_json.workspace = true
+mitcad-dwg = { path = "../../dwg", default-features = false }
+mitcad-dxf = { path = "../../dxf" }
+# A template file's zip archive written by Import Template…'s tests
+# (mitcad#3855).
+mitcad-zip = { path = "../../zip" }
+# The api's commands for the mock kernel, compiled there once (mitcad#2867).
+mitcad-model-tests-support = { path = "../support" }

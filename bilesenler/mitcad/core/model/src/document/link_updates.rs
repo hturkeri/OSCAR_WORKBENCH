@@ -1,0 +1,992 @@
+// SPDX-License-Identifier: MIT
+//! Linked designs read again (mitcad#1416).
+//!
+//! `update_links` reads every linked design's file again when a design
+//! opens, without an undo step. While the design is open, the `links`
+//! query says which linked files changed since the design took their
+//! bodies (the application's notice "<file> changed"), and `update_link`
+//! reads them again at once: one component's file (Update Link) or every
+//! linked design's (Update All Links), as one undo step. All of them read a
+//! file only when it is in the design's project (mitcad#929), and a file
+//! that cannot be read or taken leaves its component as it was, with a
+//! message. An unchanged file whose purchased items its components do not
+//! keep as it gives them (a link saved before mitcad#2941) gives them their
+//! rows alone (mitcad#2950).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::components::{digest, followed_link};
+use super::copy::CopySource;
+use super::library_parts::LinkUpdate;
+use super::link_tree::TreeUpdate;
+use super::link_tree_options::FileOptions;
+use super::purchased_items::StaleRows;
+use super::{DocState, Document, ModelError, invalid};
+use crate::assembly::{ExternalLink, LinkReferences};
+use crate::features::FeatureDef;
+use crate::ids::ComponentUid;
+use crate::kernel::Kernel;
+use crate::notice::FeatureError;
+
+/// A linked design as the `links` query reports it (mitcad#1416).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkState {
+    pub component: ComponentUid,
+    pub name: String,
+    /// The link's path as the design saves it (relative to its folder).
+    pub path: String,
+    /// The file the link is followed to; None when it is not followed (a
+    /// file outside the design's project, or no folder to follow it from).
+    pub file: Option<PathBuf>,
+    /// Linked with options (a derived part follows the design, mitcad#801).
+    pub options: bool,
+    /// The file is not the text the component last took its bodies from.
+    pub changed: bool,
+    /// Why the file is not followed or cannot be read.
+    pub problem: Option<String>,
+}
+
+/// What [`Document::update_link`] did: the components that took their
+/// file again, and a line for each component read (taken, up to date, or
+/// why not).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinksUpdated {
+    pub updated: Vec<ComponentUid>,
+    pub messages: Vec<String>,
+    /// The linked boards that took their file again without a copper or
+    /// silkscreen layer that could not be built (mitcad#3161), as Insert
+    /// Board reports them (mitcad#3009); the lines in `messages` say why.
+    pub layers_left_out: Vec<BoardLayersLeftOut>,
+    /// The items the update leaves broken (mitcad#3643): those that use a
+    /// face of a linked body that is no longer there.
+    pub broken: Vec<super::BrokenByLink>,
+    /// Not made, because it would leave `broken` items and that was asked
+    /// to be shown first (`update_link_checked`): nothing changed.
+    pub held: bool,
+}
+
+/// What Update Link would do (`Document::plan_link_update`, mitcad#3643):
+/// its answer, and when anything is to change the undo step's label, the
+/// state it makes and the lines applying it adds.
+struct PlannedUpdate {
+    done: LinksUpdated,
+    ready: Option<(String, DocState, Vec<String>)>,
+}
+
+/// A linked board read again with layers left out (mitcad#3161): the
+/// board's component and the layers' keys (`copper_top`, `copper_bottom`,
+/// `silkscreen_top`, `silkscreen_bottom`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardLayersLeftOut {
+    pub component: ComponentUid,
+    pub layers: Vec<String>,
+}
+
+impl<K: Kernel> Document<K> {
+    /// The linked designs (library parts are read from their libraries and
+    /// are not listed), in the order of the components, each with the file
+    /// it is followed to and whether that file changed. `base` is the
+    /// design file's folder; left out, the folder the design was read from.
+    pub fn link_states(&self, base: Option<&Path>) -> Vec<LinkState> {
+        let base = self.link_base(base);
+        self.state
+            .assembly
+            .components
+            .iter()
+            .filter(|c| c.library.is_none())
+            .filter_map(|c| {
+                let link = c.link.as_ref()?;
+                let options = self.state.options_part(c.uid).is_some();
+                if options && c.build.is_some() {
+                    return None;
+                }
+                // With its components and options (mitcad#2695).
+                let options = options
+                    || link
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| tree.options.is_some());
+                let (file, changed, problem) = match followed_link(&link.path, base.as_deref()) {
+                    Err(why) => (None, false, Some(why.problem())),
+                    // A board's with its options and models (mitcad#2648).
+                    Ok(file) => match super::board_link::current_digest(&file, link) {
+                        Ok(now) => (Some(file), now != link.digest, None),
+                        Err(e) => (
+                            Some(file),
+                            false,
+                            Some(format!("cannot read {} ({e})", link.path)),
+                        ),
+                    },
+                };
+                Some(LinkState {
+                    component: c.uid,
+                    name: c.name.clone(),
+                    path: link.path.clone(),
+                    file,
+                    options,
+                    changed,
+                    problem,
+                })
+            })
+            .collect()
+    }
+
+    /// Reads the files of linked designs again now (mitcad#1416): that of
+    /// `component` (Update Link), or every linked design's when it is None
+    /// (Update All Links). The components whose file changed take its
+    /// bodies (a design linked with options its design) as one undo step,
+    /// `Update Link <name>` or `Update All Links`; when no file changed
+    /// nothing changes and there is no undo step. A file that is not
+    /// followed, cannot be read or cannot be taken leaves its component as
+    /// it was, with a message. `base` is the design file's folder; left
+    /// out, the folder the design was read from.
+    pub fn update_link(
+        &mut self,
+        component: Option<ComponentUid>,
+        base: Option<&Path>,
+    ) -> Result<LinksUpdated, ModelError> {
+        self.update_link_checked(component, base, false)
+    }
+
+    /// [`Document::update_link`]; with `hold_if_breaking` (mitcad#3643,
+    /// Update Link's preview) an update that would leave items broken (the
+    /// features, model annotations and drawings' annotations that use a
+    /// face of a linked body that is no longer there, found as the update
+    /// itself finds them) is not made: the answer lists them in `broken`
+    /// with `held` set, and the design and its undo history stay as they
+    /// were. Either way `broken` lists what the update leaves broken.
+    pub fn update_link_checked(
+        &mut self,
+        component: Option<ComponentUid>,
+        base: Option<&Path>,
+        hold_if_breaking: bool,
+    ) -> Result<LinksUpdated, ModelError> {
+        let PlannedUpdate { mut done, ready } = self.plan_link_update(component, base)?;
+        let Some((label, next, more)) = ready else {
+            return Ok(done);
+        };
+        // What it would leave broken, before anything changes
+        // (mitcad#3643): the design and its undo history stay as they were.
+        if hold_if_breaking && !done.broken.is_empty() {
+            done.held = true;
+            return Ok(done);
+        }
+        let more = self.apply(|state| {
+            *state = next;
+            Ok((label, more))
+        })?;
+        done.messages.extend(more);
+        Ok(done)
+    }
+
+    /// Update Link's preview as a question (mitcad#3643, the
+    /// `link_update_preview` query): what [`Document::update_link`] would
+    /// do now, the same reads and the same following of the linked faces,
+    /// nothing changed: the components it would update, its lines (with
+    /// those of the faces it would mark as gone) and the items it would
+    /// leave broken.
+    pub fn link_update_preview(
+        &self,
+        component: Option<ComponentUid>,
+        base: Option<&Path>,
+    ) -> Result<LinksUpdated, ModelError> {
+        let PlannedUpdate { mut done, ready } = self.plan_link_update(component, base)?;
+        if let Some((_, _, more)) = ready {
+            done.messages.extend(more);
+        }
+        Ok(done)
+    }
+
+    /// What Update Link would do (part of `update_link_checked` and
+    /// `link_update_preview`): the answer without the lines of applying it,
+    /// and, when anything is to change, the undo step's label, the state it
+    /// makes and its lines.
+    fn plan_link_update(
+        &self,
+        component: Option<ComponentUid>,
+        base: Option<&Path>,
+    ) -> Result<PlannedUpdate, ModelError> {
+        if let Some(uid) = component {
+            let a = &self.state.assembly;
+            if !a.exists(uid) {
+                return Err(invalid(format!("component {uid} does not exist")));
+            }
+            let linked = a
+                .component(uid)
+                .is_some_and(|c| c.link.is_some() && c.library.is_none());
+            if !linked {
+                return Err(invalid(format!(
+                    "{} is not a linked design; only a design linked from a file is read again",
+                    a.name(uid)
+                )));
+            }
+        }
+        let base = self.link_base(base);
+        let only = |c: ComponentUid| component.is_none_or(|uid| uid == c);
+        let mut messages = Vec::new();
+        let sources = self.options_file_updates(base.as_deref(), &only, &mut messages)?;
+        let mut trees = Vec::new();
+        let mut rows = Vec::new();
+        let mut layers_left_out = Vec::new();
+        let mut updates = self.file_link_updates(
+            base.as_deref(),
+            &only,
+            &mut messages,
+            &mut trees,
+            &mut rows,
+            &mut layers_left_out,
+        )?;
+        // An unchanged file read only so that its bodies record their
+        // faces' names (mitcad#3643) is left to the design's next opening,
+        // which has no undo step: Update Link changes what changed. One read
+        // for its bodies' names (mitcad#3623) is made.
+        let face_names_only = |link: &ExternalLink, digest: &str| {
+            digest == link.digest && link.looks && !self.state.link_names_wanted(link)
+        };
+        updates.retain(|u| !(u.7.is_none() && face_names_only(&u.1, &u.2)));
+        trees.retain(|t| {
+            let link = self
+                .state
+                .assembly
+                .component(t.component)
+                .and_then(|c| c.link.as_ref());
+            !link.is_some_and(|l| face_names_only(l, &t.digest))
+        });
+        let mut updated: Vec<ComponentUid> = sources
+            .iter()
+            .map(|s| s.component)
+            .chain(updates.iter().map(|u| u.0))
+            .chain(trees.iter().map(|t| t.component))
+            .collect();
+        // Those that took the purchased items of their unchanged file
+        // (mitcad#2950).
+        for (c, _) in &rows {
+            let linked = self
+                .state
+                .assembly
+                .component(*c)
+                .is_some_and(|d| d.link.is_some());
+            if linked && !updated.contains(c) {
+                updated.push(*c);
+            }
+        }
+        if updated.is_empty() && rows.is_empty() {
+            if messages.is_empty() {
+                messages.push(match component {
+                    Some(uid) => {
+                        let path = self
+                            .state
+                            .assembly
+                            .component(uid)
+                            .and_then(|c| c.link.as_ref())
+                            .map(|l| l.path.clone())
+                            .unwrap_or_default();
+                        format!(
+                            "{} is up to date with {path}",
+                            self.state.assembly.name(uid)
+                        )
+                    }
+                    None => "Every linked design is up to date".to_owned(),
+                });
+            }
+            return Ok(PlannedUpdate {
+                done: LinksUpdated {
+                    updated,
+                    messages,
+                    layers_left_out,
+                    ..LinksUpdated::default()
+                },
+                ready: None,
+            });
+        }
+        let label = match component {
+            Some(uid) => format!("Update Link {}", self.state.assembly.name(uid)),
+            None => "Update All Links".to_owned(),
+        };
+        let before = self.state.clone();
+        let mut next = self.state.clone();
+        next.take_purchased_rows(rows);
+        super::component_options::apply_file_updates(&mut next, sources)?;
+        apply_link_updates(&mut next, updates)?;
+        // Those kept with their components (mitcad#2209).
+        let mut more = super::link_tree::apply_tree_updates(&mut next, trees)?;
+        // A file read again leaves its old source unused (mitcad#801).
+        next.prune_library_sources(&before);
+        // The references to the linked bodies' faces stay on their faces
+        // (mitcad#3087), by their names first (mitcad#3643).
+        let followed = self.follow_linked_faces_reported(&before, &mut next)?;
+        more.extend(followed.messages);
+        Ok(PlannedUpdate {
+            done: LinksUpdated {
+                updated,
+                messages,
+                layers_left_out,
+                broken: followed.broken,
+                held: false,
+            },
+            ready: Some((label, next, more)),
+        })
+    }
+
+    /// The bodies of a linked component's base feature now, each with its
+    /// number and first face (mitcad#2130).
+    fn linked_bodies(&self, link: &ExternalLink) -> Vec<crate::features::BaseBody> {
+        match self.state.entry(link.feature).map(|e| &e.def) {
+            Some(FeatureDef::Base(base)) => self.numbered_bodies(link.feature, &base.bodies),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The folder relative links are followed from: `base`, else the folder
+    /// the design was read from.
+    pub(super) fn link_base(&self, base: Option<&Path>) -> Option<PathBuf> {
+        base.map(Path::to_path_buf)
+            .or_else(|| self.source_directory())
+    }
+
+    /// The linked designs (not library parts, not designs linked with
+    /// options) among `only` whose files changed, read again (part of
+    /// `update_links` and `update_link`): each component's new bodies and
+    /// mount frames with the file's digest, and a line per file that
+    /// changed or could not be read or taken. Only a file in the design's
+    /// project is read (mitcad#929). A link made before mitcad#1921
+    /// (`ExternalLink::looks` false) is read once even when its file is
+    /// unchanged, so that its bodies take their materials (mitcad#1923);
+    /// so is one whose bodies show generated names where the design names
+    /// them (mitcad#3623, `linked_names.rs`). A design linked with its components (mitcad#2209) is read with
+    /// them, into `trees`. The purchased items an unchanged file gives
+    /// components that do not keep them yet go into `rows` (mitcad#2950).
+    /// A linked board taken without a copper or silkscreen layer that could
+    /// not be built goes into `layers_left_out` with those layers, its
+    /// lines saying why (mitcad#3161).
+    pub(super) fn file_link_updates(
+        &self,
+        base: Option<&Path>,
+        only: &dyn Fn(ComponentUid) -> bool,
+        messages: &mut Vec<String>,
+        trees: &mut Vec<TreeUpdate>,
+        rows: &mut Vec<StaleRows>,
+        layers_left_out: &mut Vec<BoardLayersLeftOut>,
+    ) -> Result<Vec<LinkUpdate>, ModelError> {
+        let links: Vec<(ComponentUid, ExternalLink)> = self
+            .state
+            .assembly
+            .components
+            .iter()
+            .filter(|c| only(c.uid))
+            // Library parts are read from their libraries (mitcad#64).
+            .filter(|c| c.library.is_none())
+            // A design linked with options is a source (mitcad#801).
+            .filter(|c| self.state.options_part(c.uid).is_none())
+            .filter_map(|c| Some((c.uid, c.link.clone()?)))
+            .collect();
+        let mut updates = Vec::new();
+        for (component, link) in links {
+            let name = self.state.assembly.name(component);
+            let resolved = match followed_link(&link.path, base) {
+                Ok(resolved) => resolved,
+                Err(why) => {
+                    messages.push(why.kept_bodies(&name));
+                    continue;
+                }
+            };
+            let text = match std::fs::read_to_string(&resolved) {
+                Ok(text) => text,
+                // A design linked with its bodies, sketches and
+                // construction geometry keeps them all, said in words
+                // (mitcad#3800, mitcad#3874).
+                Err(_) if link.references.is_some() && self.state.link_holds_bodies(&link) => {
+                    messages.push(format!(
+                        "{name}: its file cannot be read, so its linked bodies, sketches and \
+                         construction geometry could not be read; it keeps those saved with the \
+                         project"
+                    ));
+                    continue;
+                }
+                // A design without bodies keeps its sketches and
+                // construction geometry (mitcad#3537).
+                Err(e) if link.references.is_some() => {
+                    messages.push(format!(
+                        "{name}: cannot read {} ({e}); it keeps the sketches and construction \
+                         geometry saved with the project",
+                        link.path
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    messages.push(format!(
+                        "{name}: cannot read {} ({e}); it keeps the bodies saved with the project",
+                        link.path
+                    ));
+                    continue;
+                }
+            };
+            // A board's digest takes its options and its models' files
+            // too (mitcad#2648).
+            let new_digest = match &link.board {
+                Some(options) => super::board_link::board_digest(&text, &resolved, options),
+                None => digest(&text),
+            };
+            // Unchanged: read only for the materials of a link made before
+            // them (mitcad#1923); a link shown by its envelope has none.
+            // Also for the names of the bodies of a link saved before they
+            // took them (mitcad#3623).
+            let once = new_digest == link.digest;
+            let names =
+                once && link.looks && link.board.is_none() && self.state.link_names_wanted(&link);
+            // A link whose bodies record no names of their faces yet
+            // (mitcad#3643) is read once too: the unchanged file is the
+            // revision its bodies were read from, so the names it gives are
+            // theirs.
+            // A plain link of a design that shows sketches or construction
+            // geometry, made before mitcad#3800 linked them (mitcad#3920,
+            // GitHub #1313), is read once too: it takes them as a fresh
+            // insert does. The design read for that is the one taken.
+            let up_to_date = once
+                && (link.looks || link.envelope.is_some())
+                && !names
+                && !self.link_lacks_face_names(&link);
+            let mut switching = if up_to_date {
+                unchanged_switch(&link, &text, &resolved)
+            } else {
+                None
+            };
+            if up_to_date && switching.is_none() {
+                // A link saved before its components kept the design's
+                // purchased items (mitcad#2941) takes them, without its
+                // bodies read again (mitcad#2950). A file without any keeps
+                // none and is not read.
+                let wanted = link.board.is_none()
+                    && (text.contains("\"purchased")
+                        || self.state.link_keeps_purchased(component, &link));
+                if wanted {
+                    rows.extend(
+                        self.unchanged_link_rows(component, &link, &text, &resolved, messages),
+                    );
+                }
+                // What a design without bodies no longer has, said again
+                // until it is repaired (mitcad#3537).
+                messages.extend(self.state.gone_reference_lines(component, &link));
+                continue;
+            }
+            // The board's layers that could not be built (mitcad#3161).
+            let mut left_out = Vec::new();
+            let source = match &link.board {
+                // A board's design built from its file, with a line for
+                // each footprint that did not come in as the file has it
+                // and for each layer left out (mitcad#3009).
+                Some(options) => self
+                    .board_from_text(&text, &resolved, options)
+                    .map(|design| {
+                        messages.extend(design.messages.iter().map(|m| format!("{name}: {m}")));
+                        left_out = design
+                            .layers_left_out
+                            .iter()
+                            .map(|k| (*k).to_owned())
+                            .collect();
+                        design.state
+                    }),
+                None => match switching.take() {
+                    Some(source) => Ok(source),
+                    None => crate::file::load_state_at(&text, &resolved)
+                        .map(|(source, _)| source)
+                        .map_err(|e| invalid(e.to_string())),
+                },
+            };
+            let read = LinkRead {
+                component,
+                source,
+                resolved: &resolved,
+                digest: new_digest,
+                once,
+            };
+            let taken = (trees.len(), updates.len());
+            self.read_linked_design(link, read, messages, trees, &mut updates)?;
+            // Reported only for a board that took its file: one that could
+            // not be taken keeps its bodies, layers and all.
+            if !left_out.is_empty() && taken != (trees.len(), updates.len()) {
+                layers_left_out.push(BoardLayersLeftOut {
+                    component,
+                    layers: left_out,
+                });
+            }
+        }
+        Ok(updates)
+    }
+
+    /// The purchased items an unchanged linked file gives its components
+    /// where they keep others (mitcad#2950: a link saved before mitcad#2941
+    /// keeps none), with a line saying so; nothing when the file cannot be
+    /// read. A design linked with its components and options is read in
+    /// its options from the source the design keeps of it.
+    fn unchanged_link_rows(
+        &self,
+        component: ComponentUid,
+        link: &ExternalLink,
+        text: &str,
+        resolved: &Path,
+        messages: &mut Vec<String>,
+    ) -> Vec<StaleRows> {
+        let options = link.tree.as_ref().is_some_and(|t| t.options.is_some());
+        let source = if options {
+            match self
+                .state
+                .component_options(component)
+                .and_then(|o| o.configured)
+            {
+                Some(configured) => configured.state,
+                None => return Vec::new(),
+            }
+        } else {
+            match crate::file::load_state_at(text, resolved) {
+                Ok((source, _)) => source,
+                Err(_) => return Vec::new(),
+            }
+        };
+        let stale = self.state.stale_purchased_rows(component, link, &source);
+        if !stale.is_empty() {
+            messages.push(format!(
+                "{} takes the purchased items of {}",
+                self.state.assembly.name(component),
+                link.path
+            ));
+        }
+        stale
+    }
+
+    /// A linked design read (part of `file_link_updates`), or the design
+    /// edited in place taken by its holder (mitcad#2321,
+    /// `edit_in_place.rs`): the component's new bodies and mount frames
+    /// into `updates`, or, linked with its components, into `trees`, with a
+    /// line about it; a design that cannot be taken leaves the component as
+    /// it was, with a line saying why.
+    pub(super) fn read_linked_design(
+        &self,
+        mut link: ExternalLink,
+        read: LinkRead<'_>,
+        messages: &mut Vec<String>,
+        trees: &mut Vec<TreeUpdate>,
+        updates: &mut Vec<LinkUpdate>,
+    ) -> Result<(), ModelError> {
+        let LinkRead {
+            component,
+            source,
+            resolved,
+            digest: new_digest,
+            once,
+        } = read;
+        let name = self.state.assembly.name(component);
+        // A plain link whose design now shows sketches or construction
+        // geometry (mitcad#3874): read whole with them, as a fresh insert
+        // links the design, its bodies keeping their ids, names and what
+        // was set on them here (`apply_link_updates`).
+        if let Ok(design) = &source {
+            let origin = CopySource::Document(resolved.parent());
+            match self.plain_link_mixed_read(&link, design, &origin) {
+                Ok(None) => {}
+                Ok(Some(mixed)) => {
+                    messages.push(format!("{name} is updated from {}", link.path));
+                    let mut read = mixed.read;
+                    let mounts = std::mem::take(&mut read.mounts);
+                    // None of them linked yet: every one comes in after
+                    // the base feature.
+                    let none = LinkReferences {
+                        top: read.top,
+                        items: Vec::new(),
+                    };
+                    let (update, lines) = self
+                        .state
+                        .plan_reference_update(component, &none, read, &link.path);
+                    messages.extend(lines);
+                    let purchased = design.all_purchased_rows();
+                    updates.push((
+                        component,
+                        link,
+                        new_digest,
+                        mixed.bodies,
+                        mounts,
+                        mixed.looks,
+                        purchased,
+                        Some(update),
+                    ));
+                    return Ok(());
+                }
+                Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+                Err(e) => {
+                    messages.push(format!(
+                        "{name}: {e}; it keeps the bodies saved with the project"
+                    ));
+                    return Ok(());
+                }
+            }
+        }
+        // With its components (mitcad#2209): read with them.
+        if let Some(tree) = &link.tree {
+            // In its options (mitcad#2695): the file's design kept as its
+            // source and configured; a bound value its rules no longer
+            // allow keeps what was made, with the options' error.
+            let mut refresh = None;
+            let source = match (source, &tree.options) {
+                (Ok(source), Some(options)) => {
+                    match self.tree_file_options(&link.path, &source, options) {
+                        Ok(FileOptions::Read(configured, read)) => {
+                            refresh = Some(read);
+                            Ok(*configured)
+                        }
+                        Ok(FileOptions::Kept(read, why)) => {
+                            messages.push(format!(
+                                "{name}: {why}; it keeps what it was read as until its values \
+                                 are allowed"
+                            ));
+                            trees.push(TreeUpdate {
+                                component,
+                                digest: new_digest,
+                                file: super::components::file_label(&link.path),
+                                read: None,
+                                envelopes: Vec::new(),
+                                options: Some(read),
+                            });
+                            return Ok(());
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                (source, _) => source,
+            };
+            let read = match source {
+                Ok(source) => {
+                    // Linked as its one component (mitcad#2429): so again
+                    // while the design keeps that shape, else with its root.
+                    let top = super::link_tree::top_now(tree, &source);
+                    self.design_tree(
+                        &source,
+                        &link.path,
+                        &CopySource::Document(resolved.parent()),
+                        link.parts.as_deref(),
+                        Some((component, tree)),
+                        top.as_ref(),
+                    )
+                    .and_then(|read| {
+                        let envelopes = self.read_tree_envelopes(
+                            &source,
+                            &link.path,
+                            read.parts.as_deref(),
+                            tree,
+                            read.top.as_ref(),
+                        )?;
+                        Ok((read, envelopes))
+                    })
+                }
+                Err(e) => Err(e),
+            };
+            match read {
+                Ok((read, envelopes)) => {
+                    // An unchanged file read for its bodies' names
+                    // (mitcad#3623); read only to record its faces' names
+                    // (mitcad#3643), nothing to say.
+                    if once && link.looks && self.state.link_names_wanted(&link) {
+                        messages.push(format!("{name} takes the body names of {}", link.path));
+                    } else if !(once && link.looks) {
+                        messages.push(format!("{name} is updated from {}", link.path));
+                    }
+                    trees.push(TreeUpdate {
+                        component,
+                        digest: new_digest,
+                        file: super::components::file_label(&link.path),
+                        read: Some(read),
+                        envelopes,
+                        options: refresh,
+                    });
+                }
+                Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+                Err(e) => messages.push(format!(
+                    "{name}: {e}; it keeps the bodies saved with the project"
+                )),
+            }
+            return Ok(());
+        }
+        // A design without bodies linked for its sketches and
+        // construction geometry (mitcad#3537): read with them.
+        if let Some(references) = link.references.clone() {
+            let origin = CopySource::Document(resolved.parent());
+            // Said in words, the reason (which may name the file) left to
+            // the agents' detail (mitcad#3920).
+            let not_a_design = source.is_err();
+            let read = source
+                .and_then(|source| self.reference_reread(&source, &link, &references, &origin));
+            match read {
+                Ok(mut read) => {
+                    if !once {
+                        messages.push(format!("{name} is updated from {}", link.path));
+                    }
+                    let mounts = std::mem::take(&mut read.read.mounts);
+                    let (update, lines) = self.state.plan_reference_update(
+                        component,
+                        &references,
+                        read.read,
+                        &link.path,
+                    );
+                    messages.extend(lines);
+                    updates.push((
+                        component,
+                        link,
+                        new_digest,
+                        read.bodies,
+                        mounts,
+                        read.looks,
+                        read.purchased,
+                        Some(update),
+                    ));
+                }
+                Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+                // With its bodies too (mitcad#3874).
+                Err(e) if self.state.link_holds_bodies(&link) => {
+                    let words = if not_a_design {
+                        format!(
+                            "{name}: its file is not a design that can be read, so its linked \
+                             bodies, sketches and construction geometry could not be read; it \
+                             keeps those saved with the project"
+                        )
+                    } else {
+                        format!(
+                            "{name}: its design could not be built, so its linked bodies, \
+                             sketches and construction geometry could not be read; it keeps \
+                             those saved with the project"
+                        )
+                    };
+                    messages.push(
+                        FeatureError::new(words)
+                            .with_detail(format!(
+                                "{name}: its linked bodies, sketches and construction geometry \
+                                 could not be read ({e}); it keeps those saved with the project"
+                            ))
+                            .text(),
+                    );
+                }
+                // The file is not a design (mitcad#3920): in words.
+                Err(e) if not_a_design => messages.push(
+                    FeatureError::new(format!(
+                        "{name}: its file is not a design that can be read; it keeps the \
+                         sketches and construction geometry saved with the project"
+                    ))
+                    .with_detail(format!(
+                        "{name}: {e}; it keeps the sketches and construction geometry saved \
+                         with the project"
+                    ))
+                    .text(),
+                ),
+                Err(e) => messages.push(format!(
+                    "{name}: {e}; it keeps the sketches and construction geometry saved with \
+                     the project"
+                )),
+            }
+            return Ok(());
+        }
+        // The lines about chosen parts gone from the design
+        // (mitcad#2130).
+        let mut gone = Vec::new();
+        // The design's purchased items, all of them (mitcad#2941); chosen
+        // parts list none.
+        let purchased = match (&source, &link.parts) {
+            (Ok(source), None) => source.all_purchased_rows(),
+            _ => Vec::new(),
+        };
+        let parts = match source {
+            // A link shown by its envelope takes the file's envelope
+            // again (mitcad#1271), of the chosen parts when it has them
+            // (mitcad#2130).
+            Ok(source) => match (link.envelope, link.parts.clone()) {
+                (Some(detail), parts) => self
+                    .design_envelope_chosen(&source, &link.path, Some(detail), parts.as_deref())
+                    .map(|(bodies, mounts, _)| (bodies, mounts, Vec::new())),
+                // Only the chosen parts (mitcad#2130); a part gone keeps
+                // its saved bodies.
+                (None, Some(parts)) => {
+                    let before = self.linked_bodies(&link);
+                    self.chosen_parts(
+                        &source,
+                        &link.path,
+                        &CopySource::Document(resolved.parent()),
+                        &parts,
+                        Some((before.as_slice(), false)),
+                    )
+                    .map(|read| {
+                        gone = read.messages;
+                        link.parts = Some(read.parts);
+                        (read.bodies, read.mounts, read.looks)
+                    })
+                }
+                // With the materials and appearances the design gives
+                // its bodies (mitcad#1921).
+                (None, None) => self.design_parts_looked(
+                    &source,
+                    &link.path,
+                    &CopySource::Document(resolved.parent()),
+                ),
+            },
+            Err(e) => Err(e),
+        };
+        match parts {
+            Ok((bodies, mounts, looks)) => {
+                if !once {
+                    messages.push(format!("{name} is updated from {}", link.path));
+                } else if link.looks && self.state.link_names_wanted(&link) {
+                    // Read for its bodies' names (mitcad#3623).
+                    messages.push(format!("{name} takes the body names of {}", link.path));
+                } else if !link.looks && super::linked_looks::gives_any(&looks) {
+                    // Not when read only to record its faces' names
+                    // (mitcad#3643): its materials came with it before.
+                    messages.push(format!("{name} takes the materials of {}", link.path));
+                }
+                messages.append(&mut gone);
+                updates.push((
+                    component, link, new_digest, bodies, mounts, looks, purchased, None,
+                ));
+            }
+            // Cancelled (P7): the document stays as it was.
+            Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+            Err(e) => messages.push(format!(
+                "{name}: {e}; it keeps the bodies saved with the project"
+            )),
+        }
+        Ok(())
+    }
+}
+
+/// The design of the unchanged file `text` (read from `resolved`) of the
+/// plain link `link` when the link takes its sketches and construction
+/// geometry on being read (mitcad#3920: made before mitcad#3800 linked
+/// them, of a design that showed them already); None otherwise. A file
+/// without any sketch or construction feature is not read.
+fn unchanged_switch(link: &ExternalLink, text: &str, resolved: &Path) -> Option<DocState> {
+    if link.references.is_some()
+        || link.parts.is_some()
+        || link.envelope.is_some()
+        || link.board.is_some()
+        || !(text.contains("\"sketch\"") || text.contains("\"construction_"))
+    {
+        return None;
+    }
+    let (source, _) = crate::file::load_state_at(text, resolved).ok()?;
+    super::link_references::plain_link_switches(link, &source).then_some(source)
+}
+
+/// What [`Document::read_linked_design`] reads a linked design from: its
+/// definition (or why it could not be read), the file it is followed to,
+/// the digest the link takes, and whether the file is unchanged (read only
+/// for the materials of a link made before them, mitcad#1923).
+pub(super) struct LinkRead<'a> {
+    pub(super) component: ComponentUid,
+    pub(super) source: Result<DocState, ModelError>,
+    pub(super) resolved: &'a Path,
+    pub(super) digest: String,
+    pub(super) once: bool,
+}
+
+/// Puts linked designs read again into a state (`update_links`,
+/// `update_link`): each component's base feature takes the new bodies, its
+/// mount frames follow the file (mitcad#525) and its link the new digest;
+/// its bodies took the file's materials (mitcad#1921, mitcad#1923).
+pub(super) fn apply_link_updates(
+    state: &mut DocState,
+    updates: Vec<LinkUpdate>,
+) -> Result<(), ModelError> {
+    for (component, link, digest, mut bodies, mounts, mut looks, purchased, references) in updates {
+        super::mounts::update_linked_mounts(state, component, &mounts)?;
+        let position = state.require(link.feature)?;
+        let mut entry = (*state.features[position]).clone();
+        // The saved bodies of chosen parts gone from the design keep what
+        // they have (mitcad#2130).
+        let kept: std::collections::BTreeSet<u32> = link
+            .parts
+            .iter()
+            .flatten()
+            .filter(|p| p.gone)
+            .flat_map(|p| p.bodies.iter().copied())
+            .collect();
+        if let FeatureDef::Base(base) = &mut entry.def {
+            // The whole design's bodies keep their numbers by where they
+            // come from (mitcad#3800).
+            if link.parts.is_none() && link.envelope.is_none() && link.board.is_none() {
+                // A plain link of the design's one component that takes
+                // its sketches (mitcad#3874): its bodies recorded their
+                // sources in that component, the new ones through its
+                // occurrence in the design.
+                let top = link.tree.as_ref().and_then(|t| t.top);
+                match (&references, top) {
+                    (Some(_), Some(top)) => {
+                        let before =
+                            super::linked_numbers::through_occurrence(&base.bodies, top.occurrence);
+                        super::linked_numbers::keep_source_numbers(
+                            &before,
+                            &mut bodies,
+                            &mut looks,
+                        );
+                    }
+                    _ => super::linked_numbers::keep_source_numbers(
+                        &base.bodies,
+                        &mut bodies,
+                        &mut looks,
+                    ),
+                }
+            }
+            // Materials and appearances follow the file (mitcad#1921).
+            super::link_parts::give_chosen_looks(
+                state,
+                link.feature,
+                &base.bodies,
+                &mut bodies,
+                &looks,
+                &kept,
+            );
+            base.bodies = bodies;
+            // Linked with its sketches and construction geometry: it may
+            // hold no bodies, as a fresh insert's (mitcad#3537); so also a
+            // plain link that takes them (mitcad#3874).
+            if references.is_some() {
+                base.linked_tree = true;
+            }
+        }
+        state.features[position] = Arc::new(entry);
+        // The design's purchased items now (mitcad#2941).
+        if let Some(c) = state.assembly.component_mut(component) {
+            c.purchased = purchased;
+        }
+        if let Some(l) = state
+            .assembly
+            .component_mut(component)
+            .and_then(|c| c.link.as_mut())
+        {
+            l.digest = digest;
+            if l.envelope.is_none() {
+                l.looks = true;
+            }
+            // The chosen parts with their names and body numbers now
+            // (mitcad#2130).
+            if let Some(parts) = &link.parts {
+                l.parts = Some(
+                    parts
+                        .iter()
+                        .map(|p| crate::assembly::LinkPart {
+                            gone: false,
+                            ..p.clone()
+                        })
+                        .collect(),
+                );
+            }
+            // A plain link of a design's one component that takes its
+            // sketches (mitcad#3874) stands for that component through
+            // `references.top`, as a fresh insert's, not through a tree.
+            if references.is_some() {
+                l.tree = None;
+            }
+        }
+        // The sketches and construction geometry of a design without
+        // bodies, in place (mitcad#3537).
+        if let Some(update) = references {
+            state.apply_reference_update(component, update)?;
+        }
+    }
+    Ok(())
+}

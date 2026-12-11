@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT
+# AppKit open/save panels must remain visible and responsive with the real
+# document host and with a secondary presenter as their parent. This test
+# uses a temporary directory and sends no user data. Save acceptance is a
+# manual check: macOS hosts the real Save button in a separate process.
+expect-ever 'Native UI: AppKit shell with embedded OCCT viewport'
+sleep 800
+
+menu 'File/Open'
+focus-dialog '^Open$'
+native-file-cancel
+expect-native-dialog-gone '^Open$'
+focus-main
+
+menu 'File/Save As'
+focus-dialog '^Save As$'
+expect-native-text native.file.name '^Untitled\.mitcad$'
+native-file-directory '${MITCAD_TEST_WORK}'
+native-file-name 'native-panel'
+expect-native-text native.file.directory '${MITCAD_TEST_WORK}$'
+expect-native-text native.file.name '^native-panel$'
+native-file-cancel
+expect-native-dialog-gone '^Save As$'
+focus-main
+
+# The shared helpers receive a filename in their initial directory argument
+# and a remembered second filter. Assert them before changing any panel state.
+file-dialog save '${MITCAD_TEST_WORK}/suggested.txt' 'JSON (*.json);;Text (*.txt)' 'Text (*.txt)'
+focus-dialog '^File Dialog$'
+expect-native-text native.file.directory '^${MITCAD_TEST_WORK:re}$'
+expect-native-text native.file.name '^suggested\.txt$'
+expect-native-text native.file.filter '^Text \(\*\.txt\)$'
+native-file-cancel
+expect-native-dialog-gone '^File Dialog$'
+focus-main
+
+# A directory selection is the directory itself, never its parent.
+file-dialog directory '${MITCAD_TEST_WORK}'
+focus-dialog '^File Dialog$'
+expect-native-text native.file.directory '^${MITCAD_TEST_WORK:re}$'
+native-file-cancel
+expect-native-dialog-gone '^File Dialog$'
+focus-main
+
+# A file chooser opened by Diagnostics is a native sheet on Diagnostics,
+# including its genuine native format popup. Cancelling returns to the
+# still-live diagnostics window and then to modeless Settings.
+native-action tools.search
+native-type native.commandSearch 'Preferences: Cache'
+key Return
+focus-dialog '^Settings$'
+# The Cache page's button, not the Diagnostics section of the selector.
+button '^Diagnostics…$'
+focus-dialog '^Diagnostics$'
+button '^Export Report.*$'
+focus-dialog '^Export Report$'
+native-choice native.file.filter 'Text (*.txt)'
+expect-native-text native.file.filter '^Text \(\*\.txt\)$'
+native-file-directory '${MITCAD_TEST_WORK}'
+native-file-name 'native-diagnostics'
+expect-native-text native.file.directory '${MITCAD_TEST_WORK}$'
+expect-native-text native.file.name '^native-diagnostics$'
+native-file-cancel
+expect-native-dialog-gone '^Export Report$'
+focus-dialog '^Diagnostics$'
+button '^Close$'
+focus-dialog '^Settings$'
+key Ctrl+w
+expect-native-dialog-gone '^Settings$'
+focus-main
+
+# A second process checks that the actual AppKit autosave restores this
+# non-default size and offset, instead of centring or resizing on startup.
+native-resize 900 600
+native-move 35 45
+expect-native-text native.window.origin '^35,45$'
+expect-native-text native.window.size '^900x600$'
+expect-never 'TestDriver: FAIL|Native Mac canvas:|OCCT view event failed'

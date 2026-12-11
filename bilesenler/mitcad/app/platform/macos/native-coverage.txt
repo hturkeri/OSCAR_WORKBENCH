@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: MIT
+# How the AppKit frontend presents each widget class of app/ that paints
+# itself (docs/native-macos-ui.md, Coverage). The generic bridge
+# (renderWidget, NativeDialogs.mm) maps Qt's own controls to AppKit ones and
+# shows a widget it does not know only through its children: a widget's own
+# painting is lost unless its line here says how it is shown. The ctest
+# repo.native-coverage (tools/native-coverage) checks the list.
+#
+# One line per class: Class status detail
+#   native SYMBOL    an AppKit view presents it; SYMBOL is that view's code
+#                    in the AppKit frontend (app/platform/macos,
+#                    app/MainWindowNative.cpp)
+#   replaced SYMBOL  the Qt frontend's own chrome; the AppKit frontend shows
+#                    SYMBOL in its place
+#   shared REASON    Qt draws it in both frontends: the OCCT view and what
+#                    is drawn over it
+#   pending REASON   the AppKit frontend does not show it yet; none may be
+#                    left when AppKit becomes the only macOS frontend
+# The native UI tests fail when the bridge logs a widget it cannot present
+# ("Native presenter: unpresented widget"), unless its class is pending here.
+
+AgentIndicator replaced MITCADAgentButton: the toolbar's agent button
+AutoselectPanel native renderWidget: a QGroupBox; its painting only drops the frame under a section title
+BrowserPanel native MITCADModelOutlineView: the Browser's rows, selection, light bulbs and menus, and the row under the pointer, whose bodies or joint the view highlights (mitcad#1072, treeHovered)
+CapsuleButton native renderWidget: the Sketch Palette's QToolButton, as an AppKit button
+CapsuleFrame replaced setRibbon: the capsule behind the Qt ribbon's groups and title row controls
+CardShadow replaced MITCADFloatingCard: the Floating cards' shadow
+ChatPanel native renderWidget: the Chat card's full shared panel, including the Selection, Comments and View attachment toggles (NativeChatCard.mm)
+ColorFieldButton native NativeColorField: the print settings' colour swatch (NativeColorFieldProperty)
+CommandSearch replaced showCommandSearch: the toolbar's command search
+CommentPinOverlay shared the comments' numbered pins over the embedded 3D view; the native navigation bar and View menu share the Comment Pins action (mitcad#1120)
+CommentsWindow native renderWidget: the Comments window's six-column outline and replies, status filters and comment actions (mitcad#1120)
+Divider replaced MITCADNativeWindowDelegate: between the Qt title row's controls; the AppKit toolbar
+DotsButton replaced quickDotsImage: the quick-access group's ⋮ (mitcad#1113), a button with the same three dots after the group's commands in the toolbar's workspace item; its menu as the Qt group's
+DrawingSheetView shared the drawing sheet, in the drawing workspace over the 3D view
+DrawingWorkspace shared the drawing's bar (its name, sheet tabs, +, Sheet… and Add Revision…) and panel over the 3D view; its tools are the AppKit ribbon's DRAWING and CUT SHEET tabs (setRibbon, setDrawingOpen: mitcad#1073)
+GlassButton native setCubeArrows: the orientation cube's turn arrows, round AppKit buttons over the canvas at the hidden Qt arrows' places
+GlassCard replaced MITCADFloatingCard: the Floating chrome's cards
+GroupCaption replaced setRibbon: the AppKit ribbon's group captions
+GroupMenu replaced addRowCommands: the AppKit ribbon's group menus end with Pin to Toolbar and Change Keyboard Shortcut submenus of their commands, in place of the rows' ⋮ button; a pinned button in its group has the row menu as its right-click (mitcad#1074, mitcad#1084)
+GroupSeparator replaced setRibbon: the AppKit ribbon's separators
+Hairline replaced rebuildQuickGroup: the line between the quick-access group's commands and its ⋮ (mitcad#1113), an AppKit separator box
+LinkButton replaced createNativeCommandForm: a note's link in the Qt Command panel
+ManipulatorOverlay shared the command's handles over the 3D view
+MeasurementOverlay shared the measurements over the 3D view
+MaterialsPanel native renderWidget: the Materials manager's place/class outline, appearance swatches and actions, own-place header and full settings; shared keyboard actions and retained split sizes (mitcad#1158)
+MiddleElideComboBox replaced createNativeCommandForm: a choice with icons in the Qt Command panel; searchable choices use NativePicker with short labels, groups, source tags and current checks, in command forms and, as the generic bridge presents a PickerComboBox (choicePicker: a field that opens PickerComboBox::showPopup's picker), on the Make card (mitcad#1353)
+ModeBanner shared the mode's banner over the 3D view
+NavigationBar replaced setNavigationBar: the native capsule's shared View commands, including Comment Pins with its name and checked state
+NavigationGuide native createNativeNavigationGuide: the Navigation settings' mouse pictures
+NoteText replaced createNativeCommandForm: a note's text in the Qt Command panel
+OptionTree native MitcadNativeEmptyText: the empty Options tree's hint (kNoOptions, Configurations) in the bridge's outline (NativeEmptyTextProperty)
+PaneButton native MitcadNativePaneButton: the Settings window's pane buttons
+PanelTitleBar replaced MITCADFloatingCard: a Docked panel's title
+ParameterPicker shared the parameter labels over the 3D view
+PillTabBar replaced setRibbon: the AppKit ribbon's workspace tabs
+ProjectIndicator replaced setProjectStatus: the toolbar's project status
+ProfilesPanel native renderWidget: separate Printers and Processes managers, place groups and search, own-place editing and full settings, destination menus, read-only built-ins and no-design libraries (mitcad#1158)
+RecentCard shared a recent or a project's design card on the Start page over the embedded 3D view (mitcad#1258, mitcad#1301)
+RenderFrameOverlay shared the render frame over the 3D view
+RenderLightsOverlay shared the lights over the 3D view
+Ribbon replaced setRibbon: the AppKit ribbon
+RibbonButton replaced setRibbon: the AppKit ribbon's buttons
+RowsSheet native MitcadNativeEmptyText: the empty Rows sheet's hint (kNoRows, Configurations) in the bridge's table (NativeEmptyTextProperty)
+ScreenshotView native MitcadNativeScreenshot: the report's screenshot crop
+SectionTitle replaced renderWidget: the Docked Command panel's section titles; the bridge shows the group box's title
+SegmentedTabBar replaced setRibbon: the AppKit ribbon's workspace tabs
+SelectionCreatePanel native renderWidget: a QGroupBox; its painting only drops the frame under a section title
+SketchOverlay shared the sketch over the 3D view
+StartDropArea shared the Start page's drop area over the embedded 3D view (mitcad#1258)
+StartLink shared the Start page's links (What's New, Preferences, Report an Issue) over the embedded 3D view (mitcad#1258)
+StartNavRow shared the Start page's browser rows (Recent, Pinned, the projects, Add project) over the embedded 3D view (mitcad#1301)
+StartPage shared the Start page over the embedded 3D view, the Start tab's content; the AppKit ribbon shows the retained ribbon's START tab and setStartPageShown hides the cards (mitcad#1258)
+StartPanel shared the Start page's panels over the embedded 3D view (mitcad#1258)
+StartTile shared the Start page's quick actions and resources over the embedded 3D view (mitcad#1258)
+TimelineStrip replaced MITCADHistoryStrip: the history card, with its hover preview and tooltips (mitcad#1076) and its groups' bands and folded cells (MITCADHistoryGroupView, mitcad#1077)
+TitleBar replaced MITCADNativeWindowDelegate: the Qt title row; the AppKit toolbar
+TitleButton replaced MITCADNativeWindowDelegate: the Qt title row's buttons and a Docked panel's float and close buttons; the AppKit toolbar and cards
+TreeRenameEdit replaced renameTree: inline renaming in the Qt trees; AppKit outlines edit their own cells
+VersionWatermark shared the version over the 3D view's lower right (mitcad#1209)
+ViewCubeHomeButton replaced view.home: the Qt view's Home button; the toolbar's Home

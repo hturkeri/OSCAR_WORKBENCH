@@ -1,0 +1,1441 @@
+{
+  "comment": "The toolbar's tabs and groups and the menu bar's menus (mitcad#1951, app/COMMANDS.md \"The layout file\"). Keys only: captions are translated in code. \"-\" is a separator; a text is a command without a button; {\"command\", \"button\": true} one with a button of its own; {\"submenu\"} a submenu (on the toolbar its first command with a button is a split button); {\"extra\"} entries the code provides. \"unplaced\": commands on no toolbar or menu here; \"optional\": commands a build or run may lack.",
+  "version": 1,
+  "tabs": [
+    {"tab": "START", "groups": []},
+    {
+      "tab": "SOLID",
+      "groups": [
+        {
+          "group": "CREATE",
+          "entries": [
+            {"command": "sketch.create", "button": true},
+            "-",
+            {"command": "solid.extrude", "button": true},
+            {"command": "solid.revolve", "button": true},
+            "solid.sweep",
+            "solid.loft",
+            "solid.rib",
+            "solid.web",
+            "solid.emboss",
+            "-",
+            {"command": "solid.hole", "button": true},
+            "solid.cell_grid",
+            "solid.thread",
+            "-",
+            "solid.box",
+            "solid.cylinder",
+            "solid.cone",
+            "solid.sphere",
+            "solid.torus",
+            "solid.coil",
+            "solid.pipe",
+            "-",
+            {
+              "submenu": "Pattern",
+              "entries": ["solid.rectangular_pattern", "solid.circular_pattern", "solid.path_pattern", "solid.pattern_at_points", "solid.table_pattern"]
+            },
+            "solid.mirror",
+            {"command": "surface.thicken", "repeat": true},
+            {"command": "surface.midsurface", "repeat": true},
+            "solid.boundary_fill",
+            "-",
+            {
+              "submenu": "Curves",
+              "entries": ["solid.helix", "solid.intersection_curve", "solid.helix_curve", "solid.equation_curve", "solid.isoparametric_curve", "solid.blend_curve", "solid.composite_curve"]
+            },
+            "-",
+            "solid.plastic",
+            "solid.envelope",
+            "solid.form",
+            "solid.flex",
+            "-",
+            {
+              "submenu": "Machine Elements",
+              "entries": ["solid.gear", "solid.gear_pair", "solid.pulley", "solid.belt_drive", "solid.bearing", "solid.shaft_spline"]
+            }
+          ]
+        },
+        {
+          "group": "MODIFY",
+          "entries": [
+            {"command": "solid.press_pull", "button": true},
+            {"command": "solid.fillet", "button": true},
+            {"command": "solid.chamfer", "button": true},
+            "solid.router_edge",
+            {"command": "solid.shell", "button": true},
+            "solid.draft",
+            "-",
+            "solid.offset_face",
+            "solid.move_face",
+            "solid.replace_face",
+            "solid.fill_cavity",
+            "solid.split_face",
+            "solid.delete_face",
+            "-",
+            "solid.combine",
+            "solid.split_body",
+            "solid.panelize",
+            "solid.scale",
+            "solid.convert_mesh",
+            {
+              "submenu": "Mesh",
+              "entries": ["solid.mesh_section", "solid.mesh_repair", "solid.mesh_decimate", "solid.mesh_remove", "solid.mesh_segment", "solid.mesh_fit_surface", "solid.mesh_smooth", "solid.mesh_combine", "solid.mesh_offset", "solid.mesh_align", "solid.mesh_plane_cut"]
+            },
+            "-",
+            "solid.move",
+            "solid.clone_body",
+            "solid.align",
+            "-",
+            "solid.kerf_cuts",
+            {
+              "submenu": "Joinery",
+              "entries": ["solid.dogbone", "solid.mortise_tenon"]
+            },
+            "-",
+            "solid.material",
+            "solid.appearance"
+          ]
+        },
+        {
+          "group": "ASSEMBLE",
+          "entries": [
+            {"command": "solid.new_component", "button": true, "repeat": true},
+            {"command": "assemble.replace_component", "repeat": true},
+            "-",
+            {"command": "assemble.joint", "button": true, "repeat": true},
+            {"command": "assemble.as_built_joint", "repeat": true},
+            {"command": "assemble.joint_origin", "repeat": true},
+            {"command": "assemble.rigid_group", "repeat": true},
+            {"command": "assemble.constraint_one", "button": true, "repeat": true},
+            {"command": "assemble.constraint", "repeat": true},
+            {"command": "assemble.pocket_insert", "repeat": true},
+            "-",
+            {"command": "assemble.drive_joint", "repeat": true},
+            {"command": "assemble.motion_link", "repeat": true},
+            {"command": "assemble.contact_set", "repeat": true},
+            {"command": "assemble.pose", "repeat": true},
+            {"command": "assemble.capture_position", "repeat": true},
+            {"command": "assemble.show_position", "repeat": true},
+            "-",
+            {"command": "assemble.flex_hang", "repeat": true},
+            "-",
+            {"command": "assemble.animate_joint", "repeat": true},
+            {"command": "assemble.motion_study", "repeat": true},
+            {"command": "assemble.explode", "repeat": true}
+          ]
+        },
+        {
+          "group": "CONSTRUCT",
+          "entries": [
+            {"command": "construct.offset_plane", "button": true},
+            {"command": "construct.plane_angle", "button": true},
+            "construct.tangent_plane",
+            {"command": "construct.midplane", "button": true},
+            "construct.plane_two_edges",
+            "construct.plane_three_points",
+            "construct.plane_tangent_point",
+            "construct.plane_perpendicular_point",
+            "construct.plane_along_path",
+            "construct.plane_edge_point",
+            "construct.plane_normal_point",
+            "construct.plane_offset_point",
+            "construct.coordinate_system",
+            "-",
+            "construct.axis_cylinder",
+            "construct.axis_perpendicular",
+            "construct.axis_two_planes",
+            "construct.axis_two_points",
+            "construct.axis_edge",
+            "construct.axis_normal_face",
+            "-",
+            "construct.point_vertex",
+            "construct.point_two_edges",
+            "construct.point_three_planes",
+            "construct.point_center",
+            "construct.point_edge_plane",
+            "construct.point_along_path",
+            "construct.point_offset_face",
+            "construct.points_coordinates"
+          ]
+        },
+        {
+          "group": "INSPECT",
+          "entries": [
+            {"command": "inspect.measure", "button": true},
+            "inspect.interference",
+            {"command": "inspect.section", "button": true},
+            {"command": "inspect.print_analysis", "repeat": true},
+            "inspect.draft_analysis",
+            "inspect.symmetry_check",
+            "inspect.point_cloud_deviation",
+            "inspect.min_radius",
+            "inspect.continuity_analysis",
+            "inspect.minimum_distance",
+            "inspect.accessibility_analysis",
+            "inspect.thickness_analysis",
+            "inspect.zebra",
+            "inspect.curvature_map",
+            "inspect.isocurve_analysis",
+            "inspect.environment_map",
+            "inspect.curvature_comb",
+            "inspect.check_geometry",
+            "inspect.properties",
+            "inspect.center_of_mass",
+            "comment.add"
+          ]
+        },
+        {
+          "group": "INSERT",
+          "entries": [
+            {"command": "insert.component", "button": true},
+            "insert.library_component",
+            "-",
+            {"command": "insert.mesh", "button": true},
+            {"command": "insert.dxf", "button": true},
+            "insert.svg",
+            "insert.points",
+            "insert.board",
+            "insert.open_design",
+            "insert.component_web",
+            "file.import",
+            "insert.image_reference",
+            "insert.point_cloud",
+            "insert.decal"
+          ]
+        },
+        {
+          "group": "SELECT",
+          "entries": [
+            {"extra": "solid.selection"}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "SURFACE",
+      "groups": [
+        {
+          "group": "CREATE",
+          "entries": [
+            {"command": "sketch.create", "button": true, "repeat": true},
+            "-",
+            {"command": "surface.extrude", "button": true},
+            "surface.revolve",
+            "surface.sweep",
+            "surface.loft",
+            "surface.helix",
+            "-",
+            {"command": "surface.patch", "button": true},
+            "surface.ruled",
+            "surface.boundary",
+            "surface.blend",
+            "-",
+            "surface.offset",
+            "surface.midsurface",
+            "-",
+            "surface.reference_faces",
+            "surface.reference_edges"
+          ]
+        },
+        {
+          "group": "MODIFY",
+          "entries": [
+            {"command": "surface.trim", "button": true},
+            "surface.untrim",
+            "surface.extend",
+            "-",
+            "surface.stitch",
+            "surface.unstitch",
+            "surface.reverse_normal",
+            "-",
+            "surface.match",
+            "surface.fair",
+            "-",
+            {"command": "surface.thicken", "button": true},
+            {"command": "solid.boundary_fill", "repeat": true}
+          ]
+        },
+        {
+          "group": "CURVES",
+          "entries": [
+            {"command": "surface.curve_on_face", "button": true},
+            {"command": "solid.isoparametric_curve", "repeat": true},
+            "-",
+            {"command": "solid.blend_curve", "button": true, "repeat": true},
+            {"command": "solid.intersection_curve", "button": true, "repeat": true},
+            "-",
+            {"command": "surface.offset_curve", "button": true}
+          ]
+        },
+        {
+          "group": "CONSTRUCT",
+          "entries": [
+            {"command": "construct.offset_plane", "button": true},
+            {"command": "construct.plane_angle", "button": true},
+            "construct.tangent_plane",
+            {"command": "construct.midplane", "button": true},
+            "construct.plane_two_edges",
+            "construct.plane_three_points",
+            "construct.plane_tangent_point",
+            "construct.plane_perpendicular_point",
+            "construct.plane_along_path",
+            "construct.plane_edge_point",
+            "construct.plane_normal_point",
+            "construct.plane_offset_point",
+            "construct.coordinate_system",
+            "-",
+            "construct.axis_cylinder",
+            "construct.axis_perpendicular",
+            "construct.axis_two_planes",
+            "construct.axis_two_points",
+            "construct.axis_edge",
+            "construct.axis_normal_face",
+            "-",
+            "construct.point_vertex",
+            "construct.point_two_edges",
+            "construct.point_three_planes",
+            "construct.point_center",
+            "construct.point_edge_plane",
+            "construct.point_along_path",
+            "construct.point_offset_face",
+            "construct.points_coordinates",
+            "-",
+            "surface.construction_set",
+            "surface.deactivate_construction_set"
+          ]
+        },
+        {
+          "group": "SELECT",
+          "entries": [
+            {"extra": "solid.selection"}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "SHEET PARTS",
+      "groups": [
+        {
+          "group": "CREATE",
+          "entries": [
+            {"command": "sketch.create", "button": true, "repeat": true},
+            "-",
+            {"command": "sheet.face", "button": true},
+            {"command": "sheet.flange", "button": true},
+            "sheet.contour_flange",
+            "sheet.hem",
+            "sheet.convert",
+            "sheet.lofted_flange",
+            "sheet.contour_roll",
+            "-",
+            {"command": "sheet.bend", "button": true},
+            "sheet.fold"
+          ]
+        },
+        {
+          "group": "MODIFY",
+          "entries": [
+            "sheet.cut",
+            "sheet.perforate",
+            "sheet.bead",
+            "sheet.extend",
+            "sheet.punch",
+            "-",
+            "sheet.corner_relief",
+            "sheet.corner_round",
+            "sheet.corner_chamfer",
+            "sheet.corner_seam",
+            "sheet.rip",
+            "-",
+            {"command": "sheet.unfold", "button": true},
+            "sheet.refold",
+            {"command": "sheet.flat_pattern", "button": true},
+            "sheet.show_flat",
+            "sheet.bend_order",
+            "-",
+            {"command": "sheet.export_dxf", "repeat": true},
+            "sheet.flat_pattern_drawing",
+            {"command": "sheet.export_bend_table", "repeat": true}
+          ]
+        },
+        {
+          "group": "RULES",
+          "entries": [
+            {"command": "sheet.rules", "button": true, "repeat": true},
+            {"command": "sheet.edit_rules", "repeat": true}
+          ]
+        },
+        {
+          "group": "PROCESS",
+          "entries": [
+            {"command": "sheet.finger_joint", "button": true},
+            "sheet.t_nut_slot",
+            "sheet.kerf_bend",
+            "sheet.flat_pack",
+            "-",
+            "sheet.glue_flap",
+            "sheet.standard_box",
+            "sheet.export_die_line"
+          ]
+        },
+        {
+          "group": "CONSTRUCT",
+          "entries": [
+            {"command": "construct.offset_plane", "button": true},
+            {"command": "construct.plane_angle", "button": true},
+            "construct.tangent_plane",
+            {"command": "construct.midplane", "button": true},
+            "construct.plane_two_edges",
+            "construct.plane_three_points",
+            "construct.plane_tangent_point",
+            "construct.plane_perpendicular_point",
+            "construct.plane_along_path",
+            "construct.plane_edge_point",
+            "construct.plane_normal_point",
+            "construct.plane_offset_point",
+            "construct.coordinate_system",
+            "-",
+            "construct.axis_cylinder",
+            "construct.axis_perpendicular",
+            "construct.axis_two_planes",
+            "construct.axis_two_points",
+            "construct.axis_edge",
+            "construct.axis_normal_face",
+            "-",
+            "construct.point_vertex",
+            "construct.point_two_edges",
+            "construct.point_three_planes",
+            "construct.point_center",
+            "construct.point_edge_plane",
+            "construct.point_along_path",
+            "construct.point_offset_face",
+            "construct.points_coordinates"
+          ]
+        },
+        {
+          "group": "SELECT",
+          "entries": [
+            {"extra": "solid.selection"}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "ASSEMBLY",
+      "groups": [
+        {
+          "group": "ASSEMBLE",
+          "entries": [
+            {"command": "solid.new_component", "button": true},
+            "assemble.replace_component",
+            "-",
+            {"command": "assemble.joint", "button": true},
+            {"command": "assemble.as_built_joint", "button": true},
+            {"command": "assemble.joint_origin", "button": true},
+            {"command": "assemble.rigid_group", "button": true},
+            {"command": "assemble.constraint_one", "button": true},
+            "assemble.constraint",
+            "assemble.pocket_insert",
+            "-",
+            {"command": "assemble.drive_joint", "button": true},
+            "assemble.motion_link",
+            "assemble.contact_set",
+            "assemble.pose",
+            "assemble.capture_position",
+            "assemble.show_position",
+            "-",
+            "assemble.flex_hang",
+            "-",
+            {"command": "assemble.animate_joint", "button": true},
+            "assemble.motion_study",
+            {"command": "assemble.explode", "button": true}
+          ]
+        },
+        {
+          "group": "INSERT",
+          "entries": [
+            {"command": "insert.library_component", "button": true, "repeat": true},
+            {"command": "insert.component", "button": true, "repeat": true},
+            "insert.mount_part",
+            "-",
+            {"command": "insert.open_design", "repeat": true},
+            {"command": "insert.component_web", "repeat": true},
+            "-",
+            {"command": "tools.library_parts", "repeat": true}
+          ]
+        },
+        {
+          "group": "SELECT",
+          "entries": [
+            {"extra": "solid.selection"}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "BUILD",
+      "groups": [
+        {
+          "group": "PROFILE",
+          "entries": [
+            {"command": "build.profile", "button": true},
+            {"command": "build.panel", "button": true},
+            {"command": "build.casework", "button": true},
+            {"command": "build.linear", "button": true},
+            {"command": "build.gear_drive", "button": true}
+          ]
+        },
+        {
+          "group": "TIMBER",
+          "entries": [
+            {"command": "build.timber", "button": true},
+            {"command": "build.wall", "button": true},
+            {"command": "build.floor_roof", "button": true}
+          ]
+        },
+        {
+          "group": "CONNECT",
+          "entries": [
+            {"command": "build.connector", "button": true},
+            {"command": "build.fasteners", "button": true},
+            {"command": "build.joint", "button": true},
+            {"command": "build.weld", "button": true},
+            "build.swap_fastener"
+          ]
+        },
+        {
+          "group": "MODIFY",
+          "entries": [
+            {"command": "build.length", "button": true},
+            {"command": "build.ends", "button": true},
+            {"command": "build.end_cap", "button": true},
+            {"command": "build.flip", "button": true},
+            {"command": "build.rotate", "button": true},
+            {"command": "build.spacing", "button": true},
+            {"command": "build.frame", "button": true},
+            "build.placement"
+          ]
+        },
+        {
+          "group": "OUTPUT",
+          "entries": [
+            {"command": "build.cut_list", "button": true},
+            {"command": "build.parts_list", "button": true},
+            {"command": "build.welds", "button": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "MAKE_PRINT",
+      "groups": [
+        {
+          "group": "SLICE",
+          "entries": [
+            {"command": "make.print3d", "button": true}
+          ]
+        },
+        {
+          "group": "PRINTERS",
+          "entries": [
+            {"command": "make.printers", "button": true},
+            {"command": "make.processes", "button": true},
+            {"command": "make.plates", "button": true}
+          ]
+        },
+        {
+          "group": "PREPARE",
+          "entries": [
+            {"command": "inspect.print_analysis", "button": true},
+            {"command": "make.split_for_bed", "button": true},
+            {"command": "make.print_regions", "button": true}
+          ]
+        },
+        {
+          "group": "MATERIALS",
+          "entries": [
+            {"command": "solid.material", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "ANNOTATE",
+          "entries": [
+            {"command": "make.dimension", "button": true},
+            {"command": "make.note", "button": true},
+            "make.datum_label",
+            "make.frame",
+            "make.hole_callout",
+            "make.material_note",
+            "make.process_note",
+            "-",
+            {"command": "view.annotations", "button": true}
+          ]
+        },
+        {
+          "group": "INSPECT",
+          "entries": [
+            {"command": "inspect.measure", "button": true},
+            "inspect.interference",
+            {"command": "inspect.section", "button": true},
+            "inspect.properties",
+            "inspect.center_of_mass",
+            "comment.add"
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "MAKE_LASER",
+      "groups": [
+        {
+          "group": "NEST",
+          "entries": [
+            {"command": "make.nest_flat_patterns", "button": true}
+          ]
+        },
+        {
+          "group": "EXPORT",
+          "entries": [
+            {"command": "sheet.export_dxf", "button": true},
+            {"command": "sheet.export_bend_table", "button": true},
+            {"command": "make.export_face_dxf", "button": true}
+          ]
+        },
+        {
+          "group": "MATERIALS",
+          "entries": [
+            {"command": "solid.material", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "ANNOTATE",
+          "entries": [
+            {"command": "make.dimension", "button": true, "repeat": true},
+            {"command": "make.note", "button": true, "repeat": true},
+            {"command": "make.datum_label", "repeat": true},
+            {"command": "make.frame", "repeat": true},
+            {"command": "make.hole_callout", "repeat": true},
+            {"command": "make.material_note", "repeat": true},
+            {"command": "make.process_note", "repeat": true},
+            "-",
+            {"command": "view.annotations", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "INSPECT",
+          "entries": [
+            {"command": "inspect.measure", "button": true, "repeat": true},
+            {"command": "inspect.interference", "repeat": true},
+            {"command": "inspect.section", "button": true, "repeat": true},
+            {"command": "inspect.properties", "repeat": true},
+            {"command": "inspect.center_of_mass", "repeat": true},
+            {"command": "comment.add", "repeat": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "MAKE_CNC",
+      "groups": [
+        {
+          "group": "SETUP",
+          "entries": [
+            {"command": "make.cam_setup", "button": true},
+            "make.cam_machines",
+            {"command": "tools.cam_tool_library", "button": true},
+            "make.cam_nest_parts",
+            "make.cam_nest_pdf"
+          ]
+        },
+        {
+          "group": "2D MILLING",
+          "entries": [
+            "make.cam_facing",
+            {"command": "make.cam_contour", "button": true},
+            "make.cam_chamfer_2d",
+            "make.cam_pocket",
+            "make.cam_adaptive",
+            "make.cam_rest",
+            "make.cam_drill",
+            "make.cam_router_edge"
+          ]
+        },
+        {
+          "group": "3D MILLING",
+          "entries": [
+            {"command": "make.cam_roughing_3d", "button": true},
+            "make.cam_raster_finish",
+            "make.cam_waterline_finish"
+          ]
+        },
+        {
+          "group": "TURNING",
+          "entries": [
+            "make.cam_turn_face",
+            {"command": "make.cam_turn_rough", "button": true},
+            "make.cam_turn_finish",
+            "make.cam_turn_groove",
+            "make.cam_turn_part_off",
+            "make.cam_turn_thread",
+            "make.cam_points_profile"
+          ]
+        },
+        {
+          "group": "TOOLPATH",
+          "entries": [
+            {"command": "make.cam_generate", "button": true},
+            {"command": "make.cam_simulate", "button": true},
+            "make.cam_post"
+          ]
+        },
+        {
+          "group": "MATERIALS",
+          "entries": [
+            {"command": "solid.material", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "ANNOTATE",
+          "entries": [
+            {"command": "make.dimension", "button": true, "repeat": true},
+            {"command": "make.note", "repeat": true},
+            {"command": "make.datum_label", "repeat": true},
+            {"command": "make.frame", "repeat": true},
+            {"command": "make.hole_callout", "repeat": true},
+            {"command": "make.material_note", "repeat": true},
+            {"command": "make.process_note", "repeat": true},
+            "-",
+            {"command": "view.annotations", "repeat": true}
+          ]
+        },
+        {
+          "group": "INSPECT",
+          "entries": [
+            {"command": "inspect.measure", "button": true, "repeat": true},
+            {"command": "inspect.interference", "repeat": true},
+            {"command": "inspect.section", "repeat": true},
+            {"command": "inspect.properties", "repeat": true},
+            {"command": "inspect.center_of_mass", "repeat": true},
+            {"command": "comment.add", "repeat": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "MANAGE",
+      "groups": [
+        {
+          "group": "PARAMETERS",
+          "entries": [
+            {"command": "solid.parameters", "button": true},
+            {"command": "manage.favorite_parameters", "button": true}
+          ]
+        },
+        {
+          "group": "CONFIGURATIONS",
+          "entries": [
+            {"command": "solid.configurations", "button": true}
+          ]
+        },
+        {
+          "group": "MATERIALS",
+          "entries": [
+            {"command": "solid.materials", "button": true},
+            {"command": "solid.appearances", "button": true}
+          ]
+        },
+        {
+          "group": "LIBRARIES",
+          "entries": [
+            {"command": "tools.library_parts", "button": true},
+            {"command": "tools.publish_library", "button": true},
+            {"command": "tools.library_manager", "button": true}
+          ]
+        },
+        {
+          "group": "SHARE",
+          "entries": [
+            {"command": "cloud.publish_design", "button": true},
+            "file.web_viewer",
+            "file.update_web_viewer"
+          ]
+        },
+        {
+          "group": "OUTPUT",
+          "entries": [
+            {"command": "build.parts_list", "button": true, "repeat": true},
+            {"command": "build.cut_list", "repeat": true},
+            {"command": "build.welds", "repeat": true}
+          ]
+        },
+        {
+          "group": "RULES",
+          "entries": [
+            {"command": "sheet.rules", "button": true},
+            "sheet.edit_rules",
+            "-",
+            {"command": "manage.plastic_rules", "button": true}
+          ]
+        },
+        {
+          "group": "DESIGN",
+          "entries": [
+            {"command": "manage.recompute_all", "button": true},
+            {"command": "manage.units", "button": true},
+            "-",
+            {"command": "file.design_properties", "button": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "SKETCH",
+      "groups": [
+        {
+          "group": "CREATE",
+          "entries": [
+            {
+              "submenu": "Lines",
+              "entries": [
+                {"command": "sketch.line", "button": true},
+                "sketch.line_midpoint"
+              ]
+            },
+            {"command": "sketch.point", "button": true},
+            {
+              "submenu": "Rectangles",
+              "entries": [
+                {"command": "sketch.rectangle", "button": true},
+                "sketch.rectangle_3pt",
+                "sketch.rectangle_center",
+                "sketch.rectangle_rounded",
+                "sketch.rectangle_rounded_center"
+              ]
+            },
+            {
+              "submenu": "Circles",
+              "entries": [
+                {"command": "sketch.circle", "button": true},
+                "sketch.circle_2pt",
+                "sketch.circle_3pt",
+                "sketch.circle_2tangent",
+                "sketch.circle_3tangent",
+                "sketch.circle_printable"
+              ]
+            },
+            {
+              "submenu": "Arcs",
+              "entries": [
+                {"command": "sketch.arc", "button": true},
+                "sketch.arc_center",
+                "sketch.arc_tangent"
+              ]
+            },
+            {
+              "submenu": "Other Geometry",
+              "entries": [
+                "sketch.ellipse",
+                "sketch.conic",
+                "sketch.polygon",
+                "sketch.polygon_inscribed",
+                "sketch.polygon_edge",
+                "sketch.slot",
+                "sketch.slot_overall",
+                "sketch.slot_center",
+                "sketch.slot_arc",
+                "sketch.slot_arc_center",
+                "sketch.spline",
+                "sketch.spline_control",
+                "sketch.equation_curve"
+              ]
+            },
+            {"submenu": "Text", "entries": ["sketch.text", "sketch.add_code"]},
+            {"submenu": "Blocks", "entries": ["sketch.insert_block", "sketch.create_block"]},
+            {
+              "submenu": "Patterns",
+              "entries": ["sketch.rectangular_pattern", "sketch.circular_pattern", "sketch.mirror"]
+            },
+            {
+              "submenu": "References",
+              "entries": [
+                "sketch.project",
+                "sketch.project_with_options",
+                "sketch.intersect",
+                "sketch.clean_up_projections",
+                "sketch.clean_up_stale_projections",
+                "sketch.project_again",
+                "sketch.trace_image"
+              ]
+            },
+            {"command": "sketch.dimension", "button": true}
+          ]
+        },
+        {
+          "group": "MODIFY",
+          "entries": [
+            {"command": "sketch.fillet", "button": true},
+            "sketch.blend_curve",
+            "sketch.convert_to_curve",
+            "sketch.chamfer",
+            {"command": "sketch.trim", "button": true},
+            "sketch.extend",
+            "sketch.extend_to_meet",
+            "sketch.break",
+            "sketch.split",
+            {"command": "sketch.offset", "button": true},
+            "sketch.move",
+            "sketch.scale",
+            "sketch.construction",
+            "sketch.centerline",
+            "sketch.convert_projected",
+            "sketch.profile_boundary",
+            "sketch.freeze_projection",
+            "sketch.projection_link",
+            "sketch.projection_position",
+            "sketch.create_block",
+            "sketch.edit_block",
+            "sketch.explode_block",
+            "sketch.finish_block",
+            "sketch.cancel_block",
+            "sketch.parameters"
+          ]
+        },
+        {
+          "group": "CONSTRAINTS",
+          "entries": [
+            {"command": "sketch.constraint.horizontal_vertical", "button": true},
+            {"command": "sketch.constraint.coincident", "button": true},
+            {"command": "sketch.constraint.tangent", "button": true},
+            {"command": "sketch.constraint.equal", "button": true},
+            {"command": "sketch.constraint.parallel", "button": true},
+            {"command": "sketch.constraint.perpendicular", "button": true},
+            {"command": "sketch.constraint.fix", "button": true},
+            "sketch.constraint.midpoint",
+            "sketch.constraint.concentric",
+            "sketch.constraint.collinear",
+            "sketch.constraint.symmetric",
+            "sketch.constraint.smooth",
+            "sketch.equal_spacing",
+            {"command": "sketch.auto_constrain", "button": true},
+            "sketch.show_unconstrained",
+            "sketch.show_unconstrained_profile",
+            "sketch.toggle_annotations"
+          ]
+        },
+        {
+          "group": "INSPECT",
+          "entries": [
+            {"command": "inspect.measure", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "INSERT",
+          "entries": [
+            {"command": "sketch.insert_dxf", "button": true},
+            "sketch.insert_svg",
+            "sketch.insert_points"
+          ]
+        },
+        {
+          "group": "SELECT",
+          "entries": [
+            {"extra": "sketch.selection"}
+          ]
+        },
+        {
+          "group": "FINISH SKETCH",
+          "entries": [
+            {"command": "sketch.finish", "button": true},
+            {"command": "sketch.cancel", "button": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "DRAWING",
+      "groups": [
+        {
+          "group": "CLOSE DRAWING",
+          "entries": [
+            {"command": "drawing.close", "button": true}
+          ]
+        },
+        {
+          "group": "SHEET",
+          "entries": [
+            "file.create_drawing",
+            {"command": "drawing.edit_sheet", "button": true},
+            "drawing.add_revision"
+          ]
+        },
+        {
+          "group": "CREATE",
+          "entries": [
+            {"command": "drawing.base_view", "button": true},
+            {"command": "drawing.flat_pattern_view", "button": true},
+            {"command": "drawing.projected_view", "button": true},
+            {"command": "drawing.section_view", "button": true},
+            "drawing.detail_view",
+            "drawing.break",
+            "drawing.insert_view"
+          ]
+        },
+        {
+          "group": "GEOMETRY",
+          "entries": [
+            {"command": "drawing.center_mark", "button": true},
+            "drawing.centerline",
+            "drawing.line",
+            "drawing.arc",
+            "drawing.hatch",
+            "drawing.center_pattern",
+            "drawing.edge_extension"
+          ]
+        },
+        {
+          "group": "DIMENSIONS",
+          "entries": [
+            {"command": "drawing.dimension", "button": true},
+            "drawing.ordinate",
+            "drawing.baseline",
+            "drawing.model_items"
+          ]
+        },
+        {
+          "group": "TEXT",
+          "entries": [
+            {"command": "drawing.text", "button": true},
+            {"command": "drawing.note", "button": true},
+            "drawing.hole_callout"
+          ]
+        },
+        {
+          "group": "SYMBOLS",
+          "entries": [
+            "drawing.datum",
+            "drawing.frame",
+            {"command": "drawing.finish", "button": true},
+            {"command": "drawing.weld", "button": true},
+            "drawing.propose_welds",
+            "drawing.edge_break"
+          ]
+        },
+        {
+          "group": "TABLES",
+          "entries": [
+            "drawing.hole_table",
+            {"command": "drawing.parts_list", "button": true},
+            "drawing.bend_table",
+            "drawing.balloon"
+          ]
+        },
+        {
+          "group": "EXPORT",
+          "entries": [
+            "drawing.export_pdf",
+            "drawing.export_svg",
+            "drawing.export_dxf",
+            "drawing.export_dwg",
+            "drawing.include_view_warnings",
+            "-",
+            {"command": "file.print", "button": true}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "CUT SHEET",
+      "groups": [
+        {
+          "group": "CLOSE DRAWING",
+          "entries": [
+            {"extra": "cut_sheet.close"}
+          ]
+        },
+        {
+          "group": "PARTS",
+          "entries": [
+            {"command": "drawing.add_parts", "button": true},
+            {"command": "cut_sheet.nest", "button": true}
+          ]
+        },
+        {
+          "group": "CUTTING",
+          "entries": [
+            {"command": "cut_sheet.cutting_paths", "button": true},
+            {"command": "cut_sheet.post", "button": true}
+          ]
+        },
+        {
+          "group": "EXPORT",
+          "entries": [
+            {"extra": "cut_sheet.export"}
+          ]
+        }
+      ]
+    },
+    {
+      "tab": "RENDER",
+      "groups": [
+        {
+          "group": "LOOK",
+          "entries": [
+            {"command": "solid.appearance", "button": true, "repeat": true},
+            {"command": "solid.appearances", "button": true, "repeat": true}
+          ]
+        },
+        {
+          "group": "ENVIRONMENT",
+          "entries": [
+            {"command": "view.render_environment", "button": true}
+          ]
+        },
+        {
+          "group": "VIEW",
+          "entries": [
+            {"command": "view.rendered", "button": true}
+          ]
+        },
+        {
+          "group": "OUTPUT",
+          "entries": [
+            {"command": "file.render_image", "button": true}
+          ]
+        }
+      ]
+    }
+  ],
+  "menus": [
+    {
+      "menu": "FILE",
+      "entries": [
+        "file.new_with_preset",
+        "file.new_project",
+        "file.open",
+        {"extra": "recent"},
+        "file.close",
+        "-",
+        "file.save",
+        "file.save_as",
+        "file.save_version",
+        "file.version_history",
+        "file.design_properties",
+        "-",
+        {
+          "submenu": "PROJECT",
+          "entries": [
+            "file.sync",
+            "file.remote_browser",
+            "file.project_settings",
+            "file.export_drawing_pack",
+            "file.close_project"
+          ]
+        },
+        {
+          "submenu": "SHARE",
+          "entries": [
+            "cloud.publish_design",
+            "file.web_viewer",
+            "file.update_web_viewer"
+          ]
+        },
+        "-",
+        "file.import",
+        "file.export",
+        "file.print",
+        "file.drawing_book",
+        "-",
+        "file.exit"
+      ]
+    },
+    {
+      "menu": "EDIT",
+      "entries": [
+        "edit.undo",
+        "edit.redo",
+        "-",
+        "sketch.cut",
+        "sketch.copy",
+        "sketch.paste",
+        "sketch.delete",
+        "-",
+        "edit.invert_selection",
+        "-",
+        "solid.parameters",
+        "solid.configurations",
+        "view.search_timeline",
+        "view.find_in_design"
+      ]
+    },
+    {
+      "menu": "VIEW",
+      "entries": [
+        "view.fit",
+        {
+          "submenu": "STANDARD VIEWS",
+          "icon": "orientation-cube",
+          "entries": ["view.home", "view.front", "view.back", "view.left", "view.right", "view.top", "view.bottom", "view.iso"]
+        },
+        "view.look_at",
+        "view.turntable",
+        {"submenu": "CAMERA", "icon": "perspective", "entries": ["view.orthographic", "view.perspective", "view.perspective_orthographic_faces"]},
+        "view.anaglyph",
+        {
+          "submenu": "VISUAL STYLE",
+          "icon": "visual-style",
+          "entries": [
+            "view.style.shaded",
+            "view.style.visible_edges",
+            "view.style.hidden_edges",
+            "view.style.translucent",
+            "view.style.wireframe",
+            "view.style.wireframe_hidden",
+            "view.style.wireframe_visible",
+            "-",
+            "view.rendered",
+            "view.render_environment",
+            "file.render_image"
+          ]
+        },
+        {
+          "submenu": "ENVIRONMENT",
+          "icon": "environment",
+          "entries": [
+            "view.environment.gradient",
+            "view.environment.light",
+            "view.environment.white",
+            "view.environment.dark",
+            "view.environment.custom",
+            "view.environment.automatic"
+          ]
+        },
+        {
+          "submenu": "SHOW",
+          "icon": "eye",
+          "entries": ["view.show_origins", "view.show_construction", "view.show_sketches"]
+        },
+        {
+          "submenu": "BODY CYCLE",
+          "icon": "body",
+          "entries": [
+            "view.cycle_bodies",
+            "view.end_body_cycle",
+            "-",
+            "view.body_cycle_highlight",
+            "view.body_cycle_focused_see_through",
+            "view.body_cycle_others_see_through"
+          ]
+        },
+        "view.sketches_through",
+        "view.selection_through",
+        "view.component_colors",
+        "view.build_volume",
+        {
+          "submenu": "GRID AND SNAPS",
+          "icon": "grid",
+          "entries": ["view.grid", "view.snap_grid", "view.grid_settings"]
+        },
+        {
+          "submenu": "NAMED VIEWS",
+          "icon": "named-view",
+          "entries": ["view.named_view", "view.set_home", "view.reset_home"]
+        },
+        "view.annotations",
+        "view.comment_pins",
+        "-",
+        "view.toolbar_panel",
+        "view.full_screen",
+        {
+          "submenu": "PANELS",
+          "entries": [{"extra": "panels"}, "-", "view.comments"]
+        },
+        "view.message_history"
+      ]
+    },
+    {
+      "menu": "TOOLS",
+      "entries": [
+        "tools.search",
+        "tools.recent",
+        "tools.shortcuts",
+        {
+          "submenu": "LIBRARIES",
+          "entries": [
+            "tools.browse_components",
+            "-",
+            "tools.library_parts",
+            "tools.publish_library",
+            "tools.library_manager",
+            "tools.submit_community_library",
+            "-",
+            "tools.material_library",
+            "tools.printer_library",
+            "tools.process_library",
+            "tools.cam_machine_library",
+            "tools.cam_tool_library",
+            "-",
+            "tools.libraries"
+          ]
+        },
+        {
+          "submenu": "MACRO",
+          "entries": [
+            "tools.macro_record",
+            "tools.macro_stop",
+            "-",
+            "tools.macro_save",
+            "tools.run_script"
+          ]
+        },
+        "-",
+        "tools.preferences"
+      ]
+    },
+    {
+      "menu": "WINDOW",
+      "entries": [
+        {"extra": "window"}
+      ]
+    },
+    {
+      "menu": "HELP",
+      "entries": [
+        "help.user_guide",
+        "help.tutorials",
+        "help.leave_tutorial",
+        "help.shortcuts",
+        "help.connect_assistant",
+        "help.diagnostics",
+        "help.open_log_folder",
+        "help.check_updates",
+        "help.send_feedback",
+        "help.my_reports",
+        "help.send_feedback_region",
+        "help.discord",
+        "-",
+        {"extra": "about"},
+        {"extra": "about_qt"}
+      ]
+    }
+  ],
+  "unplaced": [
+    "file.open_from_project",
+    "file.open_read_only",
+    "file.open_project",
+    "file.open_remote",
+    "file.save_to_project",
+    "file.check_remote",
+    "file.export_script",
+    "view.export_snapshot",
+    "view.export_turntable",
+    "file.export_drawing",
+    "file.recover",
+    "cloud.sign_in",
+    "cloud.sign_out",
+    "cloud.turn_on",
+    "cloud.open",
+    "cloud.new_project",
+    "cloud.move_project",
+    "cloud.retry",
+    "cloud.pull",
+    "cloud.rights",
+    "sketch.create_3d",
+    "sketch.create_at_face_center",
+    "sketch.next_plane",
+    "sketch.previous_plane",
+    "sketch.placement_normal",
+    "sketch.redefine_plane",
+    "solid.form_edit",
+    "solid.form_fill_hole",
+    "solid.form_bridge",
+    "assemble.derived_component",
+    "insert.calibrate_image_reference",
+    "insert.move_point_cloud",
+    "inspect.remove_section",
+    "inspect.flip_section",
+    "sketch.edit_pattern",
+    "sketch.edit_offset",
+    "sketch.edit_rho",
+    "sketch.edit_text",
+    "sketch.edit_code",
+    "sketch.equal_spacing_dimension",
+    "sketch.edit_equal_spacing",
+    "comment.retarget",
+    "view.turn_left",
+    "view.turn_right",
+    "view.turn_up",
+    "view.turn_down",
+    "view.space_mouse_lock_rotation",
+    "view.show_all_sketches",
+    "view.hide_all_sketches",
+    "view.toggle_visibility",
+    "view.property_sets",
+    "view.projects",
+    "view.chat",
+    "window.new",
+    "tools.community_library",
+    "assembly.policy",
+    "assembly.reorient_design",
+    "tools.preferences.general",
+    "tools.preferences.navigation",
+    "tools.preferences.display",
+    "tools.preferences.cache",
+    "tools.preferences.cloud",
+    "tools.preferences.updates",
+    "tools.preferences.print",
+    "tools.preferences.diagnostics",
+    "tools.preferences.textures",
+    "tools.preferences.agents",
+    "tools.preferences.fonts",
+    "tools.preferences.sketch",
+    "tools.preferences.suppliers",
+    "tools.preferences.assembly",
+    "tools.preferences.mitcad_cloud",
+    "test.component_web_file",
+    "test.leave_wait_cursor",
+    "test.nested_wait",
+    "edit.repeat",
+    "sketch.explode_text",
+    "sketch.edit_equation_curve",
+    "cloud.insert_community",
+    "tools.preferences.links",
+    "assemble.explode_step",
+    "assemble.finish_edit_in_place",
+    "view.isolate",
+    "view.unisolate",
+    "insert.align_point_cloud",
+    "insert.filter_point_cloud",
+    "insert.reconstruct_point_cloud",
+    "assemble.edit_options",
+    "file.new_design",
+    "sketch.toggle_bodies",
+    "sketch.fade_bodies",
+    "insert.extract_contours",
+    "inspect.terrain_volume",
+    "assemble.update_assembly_projections",
+    "view.timeline",
+    "view.timeline_window",
+    "view.point_cloud_display",
+    "view.invert_visibility",
+    "view.selection_filter_unrestricted",
+    "view.selection_filter_only_bodies",
+    "view.selection_filter_only_faces",
+    "view.selection_filter_only_edges",
+    "view.selection_filter_only_vertices",
+    "view.selection_filter_only_profiles",
+    "view.selection_filter_only_sketch_curves",
+    "view.selection_filter_only_sketch_points",
+    "view.selection_filter_only_construction"
+  ],
+  "optional": [
+    "file.render_image",
+    "view.rendered",
+    "view.render_environment",
+    "test.component_web_file",
+    "test.leave_wait_cursor",
+    "test.nested_wait",
+    "tools.preferences.mitcad_cloud",
+    "tools.preferences.links"
+  ]
+}

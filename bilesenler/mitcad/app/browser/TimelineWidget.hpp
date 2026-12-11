@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <functional>
+#include <utility>
+
+#include <QColor>
+#include <QHash>
+#include <QPair>
+#include <QPoint>
+#include <QPointer>
+#include <QRect>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QWidget>
+
+#include "DocumentSnapshot.hpp"
+
+class QHBoxLayout;
+class QLabel;
+class QLineEdit;
+class QScrollArea;
+class QToolButton;
+class QTreeWidget;
+class QVBoxLayout;
+class QWheelEvent;
+
+namespace mitcad {
+
+class TimelineHistoryList;
+class TimelineStrip;
+
+// The timeline, docked at the bottom: the features as icons in
+// timeline order (coloured by component), the history marker, and the
+// playback buttons that step it. Hovering shows a feature's name, a failed
+// feature is red and one with a warning yellow, with a status badge that
+// stays whatever the cell's state (mitcad#961, FeatureStatus.hpp) and the
+// message as its tooltip; a placeholder of an item an import skipped (mitcad#170) is
+// suppressed with a yellow outline, the file's state in its tooltip. Dragging the marker rolls the model back and forward; dragging
+// a feature moves it in the timeline, and a place it cannot go shows red
+// while dragging. Timeline groups (P9) have a band over their features,
+// which a click folds into one folder cell (and a double-click on that
+// opens again). Shift+click selects a run of features. A filter (mitcad#98)
+// shows only some components' features: the others take no room, a mark
+// stands for each run of them, and the marker and the playback buttons step
+// between the features shown. The search (mitcad#179) finds features by
+// name, type, component and status: a field beside the filter button
+// (Ctrl+F, Cmd+F on macOS), the matches outlined in the strip and listed
+// with their components over it, stepped through with Enter and the arrow
+// keys. The mouse wheel over the strip scrolls it sideways (mitcad#826).
+// What the actions do is the BrowserController's.
+//
+// The History list (mitcad#2427, Preferences › Display › Timeline): the
+// same timeline as a vertical list, a row per item with its icon and name
+// (TimelineHistoryList), the playback, filter and search buttons above it,
+// the search's field on a row of its own under them. It is a presentation
+// of the strip's state: its rows are the strip's items, its marker and
+// groups the strip's, and its clicks, drags and menus go to the strip's
+// own code and this widget's signals.
+class TimelineWidget : public QWidget {
+  Q_OBJECT
+
+public:
+  explicit TimelineWidget(const CommandContext& model, QWidget* parent = nullptr);
+
+  // The strip (the default) or the History list (mitcad#2427); the window
+  // places the widget for it (the bottom bar, or under the Browser).
+  enum class Presentation { Strip, List };
+  void setPresentation(Presentation presentation);
+  Presentation presentation() const { return m_presentation; }
+  // The History list's height for its buttons and all its rows (a Floating
+  // card's content height); the strip's height otherwise.
+  int listContentHeight() const;
+  // The History list's marker is pressed and dragged (mitcad#3799).
+  bool listMarkerDragging() const;
+
+  void rebuild(const DocumentSnapshot& snapshot);
+  // The components' bands, the History list's bars and the search results'
+  // swatches taken again from the component palette in effect (mitcad#3134:
+  // Preferences › Display › Component colors changed), on the snapshot
+  // shown.
+  void refreshComponentColors();
+  void setFeatureDetailsProvider(std::function<QString(const QString&)> provider) { m_featureDetails = std::move(provider); }
+  QStringList hoveredFeatures() const { return m_hoveredFeatures; }
+  // Shows only some components' features (mitcad#98): all (an empty
+  // filter), the active component's (kActiveFilter) or a component's (its
+  // uid), with those of the components placed in it when `subcomponents`.
+  // Joints and rigid groups that place occurrences of a shown component
+  // are shown too. A window starts at the saved choice, Active Component
+  // with its subcomponents by default (mitcad#1662); a choice of all or the
+  // active component is saved (`timeline/filter`, `timeline/subcomponents`)
+  // when `remember`, one named component is this window's only.
+  // A body's filter (mitcad#3834, Show in Timeline Only on a body row):
+  // the steps of the body's own history (the model's body_timeline) and
+  // the joints that place its component's occurrences; this window's only,
+  // never saved. A body that is gone shows everything again.
+  void setFilter(const QString& filter, bool subcomponents, bool remember = true);
+  QString filter() const { return m_filter; }
+  static QString bodyFilter(const QString& body) { return kBodyFilterPrefix + body; }
+  bool filtersBody() const { return m_filter.startsWith(kBodyFilterPrefix); }
+  bool filterSubcomponents() const { return m_subcomponents; }
+  // Whether the filter hides any feature now (its button highlighted).
+  bool hidesFeatures() const { return m_hiddenCount > 0; }
+  static const QString kActiveFilter;
+  static const QString kBodyFilterPrefix; // "body:" before the body's uid
+  // Shared presentation metadata and menu for native timeline adapters.
+  QSet<QString> filteredFeatures() const;
+  QString filterLabel() const;
+  void showFilterMenu(const QPoint& globalPosition);
+  // Selects a feature and scrolls to it (Find in Timeline).
+  void selectFeature(const QString& uid);
+  // Mirrors an external selection exactly (the browser's rows, mitcad#177),
+  // without emitting a selection signal; logs it and scrolls to it when it
+  // changed. Missing features are ignored; the selection stays in timeline
+  // order.
+  void setSelectedFeatures(const QStringList& uids);
+  // Marks the features that made what is selected in the view (mitcad#1704:
+  // a face's feature, a body's last feature, a sketch's sketch) with the
+  // owner's mark, a dashed ring of the selection's colour (FeatureStatus.hpp,
+  // CellState::marked); the timeline's own selection stays as it is and
+  // wins over a mark. A folded group's cell shows its members' marks.
+  // Emits nothing. When they changed: logged in timeline order ("Timeline
+  // owner marks: F2 Extrude1", "Timeline owner marks: none") and, when none
+  // of their cells is in sight, the last one is scrolled to.
+  void setMarkedFeatures(const QStringList& uids);
+  QString selectedFeature() const;
+  // The selected features (Ctrl toggles, a Shift run or an external set), in timeline order.
+  QStringList selectedFeatures() const;
+  // Folds a timeline group into one cell or opens it (this window's view
+  // of it, P9); a renamed group keeps how it was shown.
+  void setGroupCollapsed(const QString& name, bool collapsed);
+  bool isGroupCollapsed(const QString& name) const { return m_collapsed.contains(name); }
+  void groupRenamed(const QString& name, const QString& newName);
+  // The timeline groups as the strip shows them, for another presentation
+  // of the timeline (the AppKit one, mitcad#1077): each group's name, its
+  // first and last feature shown, and whether it is folded into one cell
+  // (a group the marker is inside of shows open). Read from the strip, so
+  // there is one folded state.
+  struct ShownGroup {
+    QString name;
+    QString first; // feature uids
+    QString last;
+    bool collapsed = false;
+  };
+  QVector<ShownGroup> shownGroups() const;
+  // Another presentation's pointer over a cell (mitcad#1076): the
+  // feature's uid, or a folded group's first feature for the group; empty
+  // when it left. Previews as the strip's own hover does (featuresHovered).
+  void hoverFeature(const QString& uid);
+  // The cell's tooltip (rich text) as the strip shows it: the feature's
+  // details (the feature details provider) and state, or a folded group's
+  // name and size; empty for an unknown feature.
+  QString featureToolTip(const QString& uid);
+  // Renames a feature in place, or in another presentation of the timeline
+  // when one is set (mitcad#1356: the AppKit timeline's Rename Feature
+  // dialog, which its F2 opens too).
+  void startRename(const QString& uid);
+  void setPresentationRenamer(std::function<void(const QString& uid)> renamer) {
+    m_presentationRenamer = std::move(renamer);
+  }
+  // Closes an open rename editor without renaming; false when none is open.
+  bool cancelEditing();
+  // Logs where the features and the marker are, for UI tests (when changed).
+  void logLayout();
+  // The search (mitcad#179): opens the field with the keys in it (Ctrl+F in
+  // the timeline or the browser), or closes it, which clears it. Clearing
+  // the search brings back the scroll position and the selection it began
+  // with, unless something else was selected since.
+  void openSearch();
+  void closeSearch();
+  bool isSearchOpen() const;
+  // Other toolkit presentations use this same search and restoration state.
+  void beginExternalSearch();
+  void setSearchText(const QString& text);
+  QString searchText() const;
+  QString searchCountText() const;
+  QStringList searchMatches() const { return m_matches; }
+  int currentSearchMatch() const { return m_match; }
+  // A match's tooltip in the results: its name, then its level word,
+  // Suppressed or Rolled back (mitcad#1040, mitcad#1104); the AppKit
+  // results show the same (mitcad#1358).
+  QString searchResultToolTip(const QString& uid) const;
+  // A match's component colour in the results, its swatch beside the
+  // component's name: the band colour the strip draws under the feature
+  // (mitcad#1104); invalid for a feature of the root, which has no band and
+  // no swatch. The AppKit results draw the same (mitcad#1380).
+  QColor searchResultColor(const QString& uid) const;
+  void stepSearch(int delta);
+  void goToMatch(int index);
+  void showSearchMenu(const QPoint& globalPosition);
+
+signals:
+  void filterChanged();
+  // Preview only: leaves the selection and history marker untouched.
+  void featuresHovered(const QStringList& uids);
+  // A click selected a feature, a Shift+click a run of them (in timeline
+  // order).
+  void featuresClicked(const QStringList& uids);
+  void editRequested(const QString& uid);
+  void contextMenuRequested(const QString& uid, const QPoint& globalPosition);
+  void deleteRequested(const QStringList& uids);
+  void renamed(const QString& uid, const QString& name);
+  // The marker: a drag starts, crosses features, ends; the playback
+  // buttons ask for a position.
+  void markerDragStarted();
+  void markerDragged(int position);
+  void markerDragFinished(int position);
+  void markerRequested(int position);
+  void reorderRequested(const QString& uid, int index);
+  // A right click on a group's band or folded cell.
+  void groupMenuRequested(const QString& name, const QPoint& globalPosition);
+  // A group was folded or opened (setGroupCollapsed), after the strip shows
+  // it so (mitcad#1077).
+  void groupCollapsedChanged(const QString& name, bool collapsed);
+  // The fx badge of a feature suppressed by a condition (mitcad#862): the
+  // pointer rests on it (`pinned` false) or it was clicked; `anchor` is
+  // the badge in global coordinates.
+  void bindingsRequested(const QString& uid, const QRect& anchor, bool pinned);
+  // A search began (its text is no longer empty): what is selected now
+  // comes back when it is cleared. A step to a match selects it as a click
+  // does (featuresClicked).
+  void searchStarted();
+  void searchChanged();
+  // The search was cleared after it selected matches, with nothing else
+  // selected since: the timeline shows its selection from before again;
+  // the rest of the window is to follow.
+  void searchRestored();
+  // A row's light bulb in the History list (mitcad#2427): a sketch's or a
+  // construction feature's own, or the bodies a feature made or last
+  // changed (DocumentSnapshot::bodiesByFeature).
+  void eyeClicked(const QString& uid);
+  // The History list's rows changed in number or folding: its height for
+  // them changed (listContentHeight).
+  void listHeightChanged();
+  // The History list's marker pressed (`held` true) and its drag ended,
+  // released or taken by a modal dialog (false, after markerDragFinished):
+  // the window holds the list's place meanwhile (mitcad#3799,
+  // FloatingLayout::holdLeftColumn). Not for the strip's marker.
+  void listMarkerHeld(bool held);
+
+protected:
+  void changeEvent(QEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
+
+private:
+  friend class TimelineStrip;
+  friend class TimelineHistoryList;
+
+  // The strip's state as the History list reads it (mitcad#2427), and its
+  // gestures given to the strip's own code: the items in timeline order,
+  // whether the filter hides one, its component colour (-1: the root), the
+  // groups as the strip shows them (their first and last item), the
+  // marker, the boundaries the marker and a dragged feature can take, the
+  // search's matches and the owners' marks.
+  struct GroupRange {
+    QString name;
+    int first = 0;
+    int last = 0;
+    bool collapsed = false;
+  };
+  int itemCount() const;
+  const DocumentSnapshot::Feature& itemFeature(int i) const;
+  bool itemFiltered(int i) const;
+  int itemColour(int i) const;
+  QVector<GroupRange> groupRanges() const;
+  int markerPosition() const;
+  bool boundaryAllowed(int g) const;
+  bool itemFound(const QString& uid) const;
+  bool itemMarked(const QString& uid) const;
+  QString itemToolTip(int i);
+  void clickItem(int i, bool shift, bool toggle);
+  void contextItem(int i, const QPoint& globalPosition);
+  bool canMoveItem(int item, int index, QString* reason);
+  const DocumentSnapshot& snapshot() const { return m_snapshot; }
+  // The marker's bar and its handle in the strip's colours.
+  QColor listMarkerColor() const;
+  QColor listMarkerHandleColor() const;
+  // The History list follows the strip's selection, marks and matches.
+  void followList();
+
+  // The playback buttons' icons and the marker in the colours of the
+  // palette, light or dark (mitcad#14); logs them when they change.
+  void applyPalette();
+  // The filter (mitcad#98): the components whose features it shows (empty:
+  // all), whether a feature is shown, its menu and its button's state.
+  QSet<QString> filteredComponents() const;
+  bool passesFilter(const DocumentSnapshot::Feature& feature, const QSet<QString>& components,
+                    const QHash<QString, QString>& occurrenceComponents) const;
+  // A joint or rigid group that places occurrences of one of the
+  // components (its sides' paths or its members).
+  bool jointReaches(const DocumentSnapshot::Feature& feature, const QSet<QString>& components,
+                    const QHash<QString, QString>& occurrenceComponents) const;
+  // A body's filter (mitcad#3834): its steps and component read again from
+  // the model; false when the body is gone (the filter then clears).
+  bool readBodySteps();
+  void showFilterMenu();
+  void updateFilterButton();
+  // The choice of all or the active component saved (mitcad#1662).
+  void saveFilter() const;
+  // The search (mitcad#179): the field's text changed; the matches found
+  // again (after a change of the text or the timeline); a step to the
+  // previous or next match, or to one; the list of matches over the field;
+  // the field's menu of filters.
+  void searchTextChanged();
+  void endSearch();
+  void updateMatches();
+  void updateSearchCount();
+  void fillSearchList();
+  void showSearchList();
+  void hideSearchList();
+  void placeSearchList();
+  void showSearchMenu();
+  void logSearchList();
+  // A wheel over the strip or its scroll bar (mitcad#826): the larger of
+  // its two deltas scrolls the strip sideways; nothing goes on to the view.
+  void wheelStrip(QWheelEvent* event);
+  // The rename editor over its cell in the scroll area's viewport, as wide
+  // as the name needs and wholly in the visible timeline (mitcad#1742);
+  // logs its place when it changes.
+  void placeEditor();
+
+  std::function<QString(const QString&)> m_featureDetails;
+  std::function<void(const QString&)> m_presentationRenamer; // setPresentationRenamer
+  QStringList m_hoveredFeatures;
+  // The cells' tooltips the visible-text guard read since the last rebuild
+  // (mitcad#1741).
+  QStringList m_guardTexts;
+  const CommandContext& m_model;
+  DocumentSnapshot m_snapshot; // the last rebuild's
+  QSet<QString> m_collapsed;   // folded groups
+  QVector<QPair<QString, QToolButton*>> m_buttons; // the playback buttons
+  QVector<int> m_buttonIcons; // their QStyle::StandardPixmap
+  QStringList m_buttonSymbols; // their SF Symbols in a floating card; empty: the style's
+  QString m_loggedColours;
+  // The components' band colours as last logged (mitcad#1876): "Timeline
+  // component colors: Bolt #e0892a, Plate #3aa35b" (the root has no band;
+  // "none" without components), the colours the Browser's bars take too.
+  QString m_loggedComponentColors;
+  // Whether the last rebuild took the components' colours for a dark
+  // palette (mitcad#3134: an accessible palette's values differ by it).
+  bool m_componentColorsDark = false;
+  // The features' colour marks as last logged (mitcad#2185): "Timeline
+  // feature colors: Extrude1 root, Extrude2 #e0892a", each feature by the
+  // component it makes, else its own.
+  QString m_loggedFeatureColors;
+  TimelineStrip* m_strip = nullptr;
+  QScrollArea* m_scroll = nullptr;
+  QLineEdit* m_editor = nullptr;
+  QString m_editing; // the feature being renamed
+  QString m_loggedEditor; // placeEditor's last log line
+  QString m_logged;
+  QString m_filter; // empty: all components; kActiveFilter, a component's uid or bodyFilter()
+  bool m_subcomponents = true;
+  // A body's filter (mitcad#3834): the steps it shows, the component the
+  // body ends in, and its name for the filter's label.
+  QSet<QString> m_bodySteps;
+  QString m_bodyComponent;
+  QString m_bodyName;
+  int m_featureCount = 0; // the timeline's features
+  int m_hiddenCount = 0;  // of them, the ones the filter hides
+  QToolButton* m_filterButton = nullptr;
+  QString m_loggedFilter;
+  // The search (mitcad#179).
+  QToolButton* m_searchButton = nullptr;
+  QWidget* m_searchBar = nullptr; // the field, the count and the step buttons
+  QLineEdit* m_searchField = nullptr;
+  QLabel* m_searchCount = nullptr;
+  QToolButton* m_searchPrevious = nullptr;
+  QToolButton* m_searchNext = nullptr;
+  QPointer<QTreeWidget> m_searchList; // over the window (its child), made when first shown
+  QStringList m_matches;     // in timeline order
+  int m_match = -1;          // the match stepped to
+  bool m_externalSearch = false; // Native presentation owns focus, results and scrolling.
+  bool m_searching = false;  // the field has a text
+  int m_savedScroll = 0;     // when the search began
+  double m_wheelRemainder = 0; // part of a wheel step not scrolled yet, in pixels
+  QStringList m_savedSelection;
+  QString m_searchSelected;  // the match last selected by a step
+  QString m_loggedSearch;
+  QString m_loggedResults;
+  // The History list (mitcad#2427): the presentation, the layouts the
+  // widget's parts move between, the list.
+  Presentation m_presentation = Presentation::Strip;
+  QVBoxLayout* m_outer = nullptr;   // the bar's row, the search's row (List), the list
+  QHBoxLayout* m_barRow = nullptr;  // the buttons, the search (Strip) and the strip
+  TimelineHistoryList* m_list = nullptr;
+};
+
+} // namespace mitcad

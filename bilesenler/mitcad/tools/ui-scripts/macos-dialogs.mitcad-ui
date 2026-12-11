@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: MIT
+# Real Qt controls, native shortcut strings and focused dialog captures.
+# The runner launches a fresh process for each requested system appearance.
+wait-idle
+command tools.search
+focus-widget commandSearchInput
+expect-dialog-appearance '${MITCAD_TEST_COLOR_SCHEME}'
+expect-command-search '' '*' shortcuts
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/search-${MITCAD_TEST_COLOR_SCHEME}.png'
+
+# Exact, prefix, keyword and fuzzy matches in their ranking's order: Fit,
+# Fit Surface's prefix, Annotations' fit keyword, the axis command's letters
+# in order. Other commands may match between them (Preferences: Sketch's fit
+# keyword did in 0.81.0), so the arrow keys' walk counts the rows it passes
+# (@N) instead of naming them.
+type fit
+expect-command-search-order fit view.fit solid.mesh_fit_surface view.annotations construct.axis_normal_face
+expect-command-search fit view.fit disabled
+key Down
+expect-command-search fit @2 disabled
+key Down
+expect-command-search fit @3 disabled
+key Down
+expect-command-search fit @4 disabled
+key Up
+expect-command-search fit @3 disabled
+key Up
+expect-command-search fit @2 disabled
+key Up
+expect-command-search fit view.fit disabled
+mark
+key Return
+expect-log '^Command search chose view.fit$'
+focus-main
+command tools.search
+focus-widget commandSearchInput
+# The stronger disabled match's mode hint does not run a weaker enabled match.
+type 'Finish Sketch'
+expect-command-search 'Finish Sketch' - disabled
+mark
+key Return
+expect-command-search 'Finish Sketch' - disabled
+expect-no-log '^Command search chose '
+key Escape
+focus-main
+command tools.search
+focus-widget commandSearchInput
+# With every match disabled, arrow keys cannot select one or activate it.
+# Finish Sketch also finds the enabled Sketch preferences through its keywords.
+type Concentric
+expect-command-search Concentric - disabled
+key Down Up
+expect-command-search Concentric - disabled
+mark
+key Return
+expect-command-search Concentric - disabled
+expect-no-log '^Command search chose '
+key Escape
+focus-main
+command tools.search
+focus-widget commandSearchInput
+type 'noMatchingCommandForThisFixture'
+expect-command-search noMatchingCommandForThisFixture -
+mark
+key Escape
+focus-main
+expect-no-log '^Command search chose '
+
+# Open Edit Parameters by searching and accepting the selected result.
+command tools.search
+focus-widget commandSearchInput
+type 'Edit Parameters'
+expect-command-search 'Edit Parameters' solid.parameters
+key Return
+focus-dialog '^Parameters$'
+expect-dialog-appearance '${MITCAD_TEST_COLOR_SCHEME}'
+expect-parameter-cell d1 2 '^60$' visible
+# A user parameter typed in the table's empty row (mitcad#2202): name,
+# Tab, value, Enter.
+dialog-click-logged '^Parameters new name at '
+expect-log '^Editing new parameter name$'
+type width
+key Tab
+type 30
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/parameters-add-${MITCAD_TEST_COLOR_SCHEME}.png'
+key Return
+expect-log '^Created user parameter width = 30 mm [(]mm[)] in the new row$'
+key Escape
+focus-dialog '^Parameters$'
+expect-parameter-cell width 2 '^30$' visible
+
+# F2 starts the real cell editor; Return commits and Escape discards.
+click-parameter width 2
+key F2
+expect-log '^Editing parameter width expression$'
+key ctrl+a
+type 35
+key Return
+expect-log '^Parameter width expression: 35 = 35 mm$'
+expect-parameter-cell width 2 '^35$' visible
+click-parameter width 2
+key F2
+key ctrl+a
+type 99
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/parameters-editor-${MITCAD_TEST_COLOR_SCHEME}.png'
+mark
+key Escape
+expect-no-log '^Parameter width expression:'
+expect-parameter-cell width 2 '^35$' visible
+
+# A length refuses an angle and retains both the attempted expression and reason.
+click-parameter d3 2
+key F2
+key ctrl+a
+type '30 deg'
+key Return
+expect-log '^Parameter d3 expression: 30 deg refused: '
+expect-parameter-cell d3 2 '^30 deg$' refused
+expect-parameter-cell d3 3 '^20$' visible
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/parameters-error-selected-${MITCAD_TEST_COLOR_SCHEME}.png'
+click-parameter width 0
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/parameters-${MITCAD_TEST_COLOR_SCHEME}.png'
+dialog-resize 760 440
+expect-dialog-appearance '${MITCAD_TEST_COLOR_SCHEME}'
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/parameters-compact-${MITCAD_TEST_COLOR_SCHEME}.png'
+
+# Filtering matches both names and comments; d1's comment contains width.
+focus-widget parametersFilter
+type width
+expect-parameter-cell width 2 '^35$' visible
+expect-parameter-cell d1 2 '^60$' visible
+expect-parameter-cell d2 2 '^40$' hidden
+key ctrl+a
+key Backspace
+expect-parameter-cell d2 2 '^40$' visible
+
+# Expressions recompute the real model; a dependency prevents deletion.
+click-parameter d1 2
+key F2
+key ctrl+a
+type 'width + 5 mm'
+key Return
+expect-log '^Parameter d1 expression: width \+ 5 mm = 40 mm$'
+expect-model-bodies 1 32000
+# width's own delete button is disabled while d1 uses it (mitcad#2202).
+expect-ever '^Parameters in use: width [(]'
+expect-widget-property parameterDelete_width enabled false
+expect-parameter-cell width 2 '^35$' visible
+click-parameter d1 2
+key F2
+key ctrl+a
+type '60 mm'
+key Return
+expect-log '^Parameter d1 expression: 60 mm = 60 mm$'
+expect-model-bodies 1 48000
+# Show the rightmost table column after the compact-layout checks.
+dialog-resize 1040 440
+expect-widget-property parameterDelete_width enabled true
+dialog-click-logged '^Parameters width delete at '
+wait-log '^Deleted user parameter width by its row button$'
+expect-parameter-cell width 0 '.*' absent
+button '^OK$'
+focus-main
+expect-never 'Recompute failed'
+
+# Appearances within the screen's available area, title bar included: its
+# body scrolls and its buttons stay visible below it, also in a compact
+# dialog (mitcad#818).
+command solid.appearances
+focus-dialog '^Appearances$'
+expect-dialog-appearance '${MITCAD_TEST_COLOR_SCHEME}'
+expect-dialog-fits
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/appearances-${MITCAD_TEST_COLOR_SCHEME}.png'
+dialog-resize 700 420
+expect-dialog-fits 700 420
+screenshot-dialog '${MITCAD_DIALOG_SHOTS}/appearances-compact-${MITCAD_TEST_COLOR_SCHEME}.png'
+button '^Close$'
+expect-dialog-gone '^Appearances$'
+focus-main

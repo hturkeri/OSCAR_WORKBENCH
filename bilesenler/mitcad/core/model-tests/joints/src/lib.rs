@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api (mitcad#777): Joints, the
+//! joint solver, motion studies, motion links and mount frames.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+mod flexible_nested_tests;
+mod flexible_tests;
+mod joint_poses_tests;
+mod joint_solver_tests;
+mod joint_tests;
+mod loop_drag_tests;
+mod motion_link_tests;
+mod motion_tests;
+mod mount_tests;
+// Deleting a feature another occurrence is joined to (mitcad#1820).
+mod delete_joined_feature_tests;
+// An edit's preview with the joints after the edited one (mitcad#1860).
+mod edit_preview_through_tests;
+
+// The component a joint's picks belong in (mitcad#1856).
+mod joint_holder_tests;
+// Flexible subassemblies without joints of their own (mitcad#2016).
+mod flexible_free_parts_tests;
+// A new joint keeps what earlier joints hold where it is (mitcad#2199).
+mod earlier_joint_kept_tests;
+// Exploded views of assemblies (mitcad#2113).
+mod explode_tests;
+// Exploded views that follow the design, and Measure on them (mitcad#2328).
+mod explode_follow_2328_tests;
+// Explode views follow bodies moved into an existing component (mitcad#2572).
+mod explode_destination_2572_tests;
+// Gear Drive: planetary sets, trains, racks and bevel pairs with their
+// joints and motion links (mitcad#2608).
+mod gear_drive_tests;
+// Mount frames whose pitch and cells follow the parameters (mitcad#2691).
+mod mount_expression_tests;
+// Joints into an occurrence given a copy of its component (mitcad#2705).
+mod make_unique_joint_2705_tests;
+// A slide that returns to its rest value when a drag lets go (mitcad#2812).
+mod return_on_release_2812_tests;
+// Gear Drive's housing, lists, edit in place and worm drive (mitcad#2827).
+mod gear_drive_2827_tests;
+// Gear Drive's crown drive, driven values kept by an edit and the worm's
+// turn direction (mitcad#2932).
+mod gear_drive_2932_tests;
+
+// A grid mount frame's free height: parts too tall refused (mitcad#2912).
+mod grid_height_2912_tests;
+// Rigid Groups hold their members where they were made, also for the
+// joints before them (mitcad#2946).
+mod rigid_group_2946_tests;
+
+// A unit a rigid joint holds to the origin stops a solve as a grounded one
+// does (mitcad#3001).
+mod held_by_rigid_3001_tests;
+
+// Drive Joint's ring stops at a turn's limits: the joints query's
+// evaluated limits and drives to a bound (mitcad#3098).
+mod drive_limits_3098_tests;
+
+// Drags checked against contact sets go on from their last preview and
+// stop on a cancel (mitcad#3048).
+mod contact_drag_3048_tests;
+
+// A joint origin on a point aimed along an edge or an axis (mitcad#3185).
+mod origin_direction_3185_tests;
+
+// Rigid Groups hold their members in a flexible occurrence's own solve
+// too (mitcad#3272).
+mod rigid_group_flexible_3272_tests;
+// A drag starts where the occurrences are shown, and its release keeps the
+// preview (mitcad#3345).
+mod drag_start_conflict_3345_tests;
+// The release check of a drag reached on its own, flexed placements
+// included (mitcad#3473).
+mod drag_release_refused_3473_tests;
+// A Rigid Joint made in the root moves only its moving side's top-level
+// occurrence; a pattern's copies stay as their pattern places them
+// (mitcad#3594).
+mod independent_placements_3594_tests;
+// Assembly Pose: occurrences posed for the session apart from the design
+// (mitcad#3494).
+mod assembly_pose_3494_tests;
+// A grid's free height as a value of the parameters, and a linked design
+// inserted again onto a grid with a height (mitcad#2949).
+mod grid_height_param_2949_tests;
+// A drag along a Planar joint of a block sketched on a face of the other
+// keeps where it leaves it (mitcad#3596).
+mod linked_sketch_drag_3596_tests;
+// Positions of an assembly: projections that see a moving assembly in
+// saved Positions, from one assembly definition (mitcad#3395).
+mod assembly_positions_3395_tests;
+// Constraint rows a later Move or captured position moves off are marked
+// with it and warn on their sets (mitcad#3727).
+mod constraint_moved_off_3727_tests;
+// Positions of an assembly that keep the joint values inside flexible
+// occurrences (mitcad#3705).
+mod assembly_positions_flexible_3705_tests;
+// An as-built slider along a picked straight edge or axis (mitcad#3856).
+mod slide_direction_3856_tests;
+// Constraint rows a later Move moves off, on linked occurrences: rows of the
+// root on a component inside a linked design placed twice, and on a linked
+// block (mitcad#3763).
+mod constraint_moved_off_linked_3763_tests;
+// Systems on mount frames, and grid boards placed edge to edge by Place
+// Component's click on a board's edge (mitcad#3997).
+mod mount_system_3997_tests;
+// Joints, constraints and the holder question on parts of a linked design
+// placed rigid or Flexible, and Pose Component's pointer to Flexible
+// (mitcad#4005).
+mod linked_flexible_holder_4005_tests;
+// A later constraint set keeps the rows a Move moved off where the Move put
+// them (mitcad#4006).
+mod moved_off_later_solve_4006_tests;
+// A rigid group of the root on the free parts of a Flexible placement of a
+// linked design, for that placement alone; DOF and drag with it (mitcad#4009).
+mod rigid_group_flexible_parts_4009_tests;
+// A rigid group of the root across levels: a free part of a Flexible linked
+// placement with a component of the root, or parts of two placements; DOF,
+// drag and Move to Component with it (mitcad#4012).
+mod rigid_group_across_levels_4012_tests;
+// Drags toward the pointer's ray: the grabbed point where the joints let it
+// lie nearest the ray (mitcad#4053).
+mod pointer_ray_drag_4053_tests;
+// Rigid groups across levels act as one: Move features carry their levels, and
+// the holder question counts them by whole paths (mitcad#4036).
+mod rigid_group_across_levels_4036_tests;

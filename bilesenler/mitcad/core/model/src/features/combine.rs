@@ -1,0 +1,903 @@
+// SPDX-License-Identifier: MIT
+//! Combine: a target body joined with, cut by or intersected
+//! with tool bodies. The target keeps its id and the faces of all bodies
+//! keep their names through the boolean. Join gives one body per
+//! disconnected piece of the union (mitcad#2986: bodies that do not touch
+//! stay separate bodies), the piece holding the target keeping its id and
+//! the others becoming bodies of the combine as a cut's pieces do (with
+//! `one_body`, as the importers write a file's join, the union stays one
+//! body); Cut may
+//! split the target, the first
+//! piece in geometric order keeping its id and the others becoming bodies
+//! of the combine (ids kept after upstream edits, `pieces.rs`); Intersect keeps the common volume as one body (the tools
+//! count as their union, experiment K48). The tools are consumed unless
+//! kept. With `new_component` the result (the target) goes into a new
+//! component (F6).
+//!
+//! Tools may be bodies of another component (mitcad#104), each read where
+//! an occurrence shows it ([`OccurrenceLink`], `links.rs`): a tool entry
+//! `{"body": "F2.b0", "occurrence": "O1"}` (mitcad#544; the same body once
+//! per occurrence, two screws of one part as two tools), or, as files of
+//! earlier versions have them, a plain id with its link in `tool_links`.
+//! The tool is read in its component and moved into the combine's
+//! coordinates by the placements at the combine's point of the timeline;
+//! a consumed tool leaves its own component.
+//!
+//! A cut may take a clearance (mitcad#2928): copies of the tools grown by
+//! it on every side ([`Kernel::offset_solid`]) cut in their place, so the
+//! cavity leaves that gap around each tool; the tools themselves are not
+//! changed.
+//!
+//! A cut may take its targets from a cut scope instead of one target body
+//! (mitcad#3176): the components of an assembly the tools reach, or the
+//! Target Bodies picked one by one, each where it was picked (mitcad#3230:
+//! one cutter through sheet metal and other solids at once). Each target
+//! is cut where it is, a sheet's walls as `sheet_walls` chooses.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
+
+use super::joint::OccurrencePath;
+use super::mapping::map_params;
+use super::{
+    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    is_false,
+};
+use crate::ids::BodyUid;
+use crate::kernel::{BooleanOp, Kernel};
+use crate::links::OccurrenceLink;
+use crate::parameters::ParamId;
+
+/// The combine operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombineOperation {
+    Join,
+    Cut,
+    Intersect,
+}
+
+/// A tool body: written as its id (`"F4.b0"`, a body of the combine's own
+/// component, or one `tool_links` links), or as a body where an occurrence
+/// shows it (`{"body": "F2.b0", "occurrence": "O1", "context": "O2"}`,
+/// mitcad#544): `occurrence` the path to the tool's component (an
+/// [`OccurrenceLink`]'s `source`), `context` the one to the combine's (its
+/// `target`; default the first path).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CombineTool {
+    pub body: BodyUid,
+    /// Where the tool is seen; none for a plain id.
+    pub link: Option<OccurrenceLink>,
+}
+
+impl CombineTool {
+    /// A body of the combine's own component (or one `tool_links` links).
+    pub fn own(body: BodyUid) -> Self {
+        Self { body, link: None }
+    }
+
+    /// A body where an occurrence shows it.
+    pub fn linked(body: BodyUid, link: OccurrenceLink) -> Self {
+        Self {
+            body,
+            link: Some(link),
+        }
+    }
+}
+
+impl fmt::Display for CombineTool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.link {
+            Some(link) if !link.source.is_empty() => write!(f, "{} in {}", self.body, link.source),
+            Some(_) => write!(f, "{} in the root", self.body),
+            None => write!(f, "{}", self.body),
+        }
+    }
+}
+
+/// A tool entry as written in files and commands.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OccurrenceTool {
+    body: BodyUid,
+    #[serde(default, skip_serializing_if = "OccurrencePath::is_empty")]
+    occurrence: OccurrencePath,
+    #[serde(default, skip_serializing_if = "OccurrencePath::is_empty")]
+    context: OccurrencePath,
+}
+
+impl Serialize for CombineTool {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.link {
+            None => self.body.serialize(s),
+            Some(link) => OccurrenceTool {
+                body: self.body,
+                occurrence: link.source.clone(),
+                context: link.target.clone(),
+            }
+            .serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CombineTool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'v> de::Visitor<'v> for Visitor {
+            type Value = CombineTool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a body id like \"F3.b0\" or a body in an occurrence like \
+                     {\"body\": \"F3.b0\", \"occurrence\": \"O1\"}",
+                )
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<CombineTool, E> {
+                text.parse().map(CombineTool::own).map_err(E::custom)
+            }
+            fn visit_map<A: de::MapAccess<'v>>(self, map: A) -> Result<CombineTool, A::Error> {
+                let tool = OccurrenceTool::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(CombineTool::linked(
+                    tool.body,
+                    OccurrenceLink {
+                        source: tool.occurrence,
+                        target: tool.context,
+                        position: None,
+                    },
+                ))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "P: Deserialize<'de>"))]
+pub struct CombineDef<P = ParamId> {
+    /// The body joined, cut or intersected. Left out only by a cut across
+    /// the components of an assembly (`cut_scope`), which takes its targets
+    /// there instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<BodyUid>,
+    pub tools: Vec<CombineTool>,
+    pub operation: CombineOperation,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_tools: bool,
+    /// Puts the result into a new component (`isNewComponent` in .f3d imports).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub new_component: bool,
+    /// Links of tools written as plain ids, by tool (mitcad#104; files of
+    /// earlier versions and imports). A tool in an occurrence carries its
+    /// own link instead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_links: BTreeMap<BodyUid, OccurrenceLink>,
+    /// A cut's clearance in mm (mitcad#2928): temporary copies of the
+    /// tools, grown by it on every side, cut in their place, so the cavity
+    /// is that much larger than each tool; the tools stay as they are. Left
+    /// out or 0: the tools cut as they are. Only a cut takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<P>,
+    /// A join's union stays the target's one body, its pieces that do not
+    /// touch separate solids in it, as the files of the importers keep it
+    /// (mitcad#2986). Left out: one body per disconnected piece.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub one_body: bool,
+    /// A cut across the components of an assembly (mitcad#3176): in place
+    /// of `target`, the occurrences the tools cut, chosen as an Extrude
+    /// cut's are (`extrude_scope`, the Affected components). Each occurrence
+    /// is cut in its own coordinates: a component placed once in its
+    /// definition, one linked or placed more than once machined in this
+    /// assembly only (mitcad#2131); the tool bodies are no targets. Only a
+    /// cut takes one. An explicit scope that names its `bodies` cuts only
+    /// those, each where it was picked: the Target Bodies of one cutter
+    /// across sheet metal and other solids, in one component or in several
+    /// occurrences (mitcad#3230).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_scope: Option<super::extrude_scope::CutScope>,
+    /// The walls a cut leaves in sheet metal (mitcad#3176, as an Extrude
+    /// cut's, mitcad#3088): square to the local sheet faces of each sheet
+    /// it cuts, or the tools' own. None: the tools' own walls, the sheet
+    /// meaning lost where they are not square to the material (designs
+    /// before it). Only a cut takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_walls: Option<super::extrude::SheetWalls>,
+    #[serde(skip)]
+    pub marker: PhantomData<P>,
+}
+
+impl<P> CombineDef<P> {
+    pub const TYPE: &'static str = "combine";
+    pub const BASE_NAME: &'static str = "Combine";
+
+    map_params! {
+        CombineDef {
+            target: copy,
+            tools: clone,
+            operation: copy,
+            keep_tools: copy,
+            new_component: copy,
+            tool_links: clone,
+            clearance: option,
+            one_body: copy,
+            cut_scope: clone,
+            sheet_walls: copy,
+            marker: phantom,
+        }
+    }
+
+    /// The cut's scope across the components of an assembly
+    /// (mitcad#3176); none for a join or an intersection.
+    pub(crate) fn active_cut_scope(&self) -> Option<&super::extrude_scope::CutScope> {
+        (self.operation == CombineOperation::Cut)
+            .then_some(self.cut_scope.as_ref())
+            .flatten()
+    }
+
+    /// The tool bodies, a body in two occurrences twice.
+    pub fn tool_bodies(&self) -> impl Iterator<Item = BodyUid> {
+        self.tools.iter().map(|t| t.body)
+    }
+
+    /// The link a tool is read through: its own, else its `tool_links`
+    /// entry; none for a body of the combine's own component.
+    pub fn link_of<'a>(&'a self, tool: &'a CombineTool) -> Option<&'a OccurrenceLink> {
+        tool.link
+            .as_ref()
+            .or_else(|| self.tool_links.get(&tool.body))
+    }
+
+    /// Every link of the tools, with its body: `tool_links`' and the tools
+    /// in occurrences'.
+    pub fn links(&self) -> impl Iterator<Item = (BodyUid, &OccurrenceLink)> {
+        self.tool_links.iter().map(|(b, l)| (*b, l)).chain(
+            self.tools
+                .iter()
+                .filter_map(|t| t.link.as_ref().map(|l| (t.body, l))),
+        )
+    }
+
+    /// The same, to change (occurrences moved, copied or reparented).
+    pub fn links_mut(&mut self) -> impl Iterator<Item = (BodyUid, &mut OccurrenceLink)> {
+        self.tool_links
+            .iter_mut()
+            .map(|(b, l)| (*b, l))
+            .chain(self.tools.iter_mut().filter_map(|t| {
+                let body = t.body;
+                t.link.as_mut().map(|l| (body, l))
+            }))
+    }
+
+    /// Whether a tool is read in another component.
+    pub fn has_links(&self) -> bool {
+        self.links().next().is_some()
+    }
+}
+
+impl FeatureInfo for CombineDef {
+    fn references(&self) -> References {
+        let mut references = References::default();
+        if let Some(target) = self.target {
+            references.body(target);
+        }
+        for tool in self.tool_bodies() {
+            references.body(tool);
+        }
+        references
+    }
+
+    fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
+        // A cut across components (mitcad#3176) takes its targets from its
+        // scope, any other combine one target body.
+        if self.cut_scope.is_some() && self.operation != CombineOperation::Cut {
+            return Err(SCOPE_CUT_ONLY.to_owned());
+        }
+        if self.sheet_walls.is_some() && self.operation != CombineOperation::Cut {
+            return Err(SHEET_WALLS_CUT_ONLY.to_owned());
+        }
+        match (self.target, &self.cut_scope) {
+            (Some(target), None) => ctx.body(target)?,
+            (None, Some(scope)) => {
+                scope.check()?;
+                if self.new_component {
+                    return Err(SCOPE_NEW_COMPONENT.to_owned());
+                }
+                // Its Target Bodies (mitcad#3230): no tool is one of them.
+                if scope
+                    .picked_bodies()
+                    .iter()
+                    .any(|picked| self.tools.iter().any(|tool| tool.body == picked.body))
+                {
+                    return Err(TARGET_IS_TOOL.to_owned());
+                }
+            }
+            (Some(_), Some(_)) => return Err(SCOPE_AND_TARGET.to_owned()),
+            (None, None) => return Err(NO_TARGET.to_owned()),
+        }
+        if self.tools.is_empty() {
+            return Err("no tool bodies selected".to_owned());
+        }
+        for (i, tool) in self.tools.iter().enumerate() {
+            if Some(tool.body) == self.target {
+                return Err(format!("body {} is both the target and a tool", tool.body));
+            }
+            // A body is a tool once where it is read: once per occurrence
+            // (mitcad#544).
+            let link = self.link_of(tool);
+            if self.tools[..i]
+                .iter()
+                .any(|t| t.body == tool.body && self.link_of(t) == link)
+            {
+                return Err(format!("body {tool} is listed more than once"));
+            }
+            ctx.body(tool.body)?;
+        }
+        if let Some(other) = self
+            .tool_links
+            .keys()
+            .find(|b| !self.tools.iter().any(|t| t.link.is_none() && t.body == **b))
+        {
+            return Err(format!("body {other} is linked but not a tool"));
+        }
+        if self.clearance.is_some() && self.operation != CombineOperation::Cut {
+            return Err(CLEARANCE_CUT_ONLY.to_owned());
+        }
+        Ok(())
+    }
+
+    fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
+        match self.clearance.map(value) {
+            Some(clearance) if !clearance.is_finite() || clearance < 0.0 => {
+                Err(CLEARANCE_NEGATIVE.to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn creates_bodies(&self) -> bool {
+        // The pieces of a target that a cut splits.
+        true
+    }
+
+    fn new_component(&self) -> bool {
+        self.new_component
+    }
+}
+
+impl<K: Kernel> Evaluate<K> for CombineDef {
+    fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
+        // A cut across the components of an assembly (mitcad#3176).
+        if let Some(scope) = self.active_cut_scope() {
+            return self.scoped_cut(ctx, scope);
+        }
+        let target_uid = self.target.ok_or_else(|| NO_TARGET.to_owned())?;
+        // Mesh bodies are refused (mitcad#399).
+        let target = ctx.surface_body(target_uid)?;
+        let tools = self.tool_shapes(ctx)?;
+        let kernel = ctx.kernel;
+        let error = |e: crate::kernel::KernelError| e.to_string();
+        let mut changes = Vec::new();
+        // Whether the bodies hold material: an empty result of bodies that
+        // do is broken, and storing it would replace the target with
+        // nothing and remove the tools (mitcad#1273). A cut's or an
+        // intersection's pieces are of the target (a sheet's are sheets).
+        let target_material = has_solids(kernel, std::iter::once(&target));
+        let material = target_material || has_solids(kernel, tools.iter());
+        let count = tools.len() + 1;
+        let mut sheets = BTreeMap::new();
+        match self.operation {
+            CombineOperation::Join => {
+                let mut all = vec![&target];
+                all.extend(tools.iter());
+                // (Within the document's join tolerance, mitcad#397.)
+                let mut joined = ctx.unite(&all).map_err(error)?;
+                if material {
+                    require_solid(kernel, &joined, || {
+                        format!("the join of {count} bodies gave an empty result")
+                    })?;
+                    // Bodies that do not touch stay separate bodies
+                    // (mitcad#2810, mitcad#2986): said.
+                    let tolerance = unchanged_tolerance(ctx.join_tolerance());
+                    if joined_apart(kernel, &all, &joined, tolerance) {
+                        let message = if self.one_body {
+                            JOINED_APART_ONE_BODY
+                        } else {
+                            JOINED_APART
+                        };
+                        ctx.remark(message, Vec::new());
+                    }
+                }
+                // Sheet metal bodies of this component joined as one sheet
+                // where they meet as a sheet and its mirror image or copy
+                // (mitcad#1558); otherwise the sheet-domain adapter takes
+                // the join, as before.
+                if !self.has_links() {
+                    let sheet_tools: Vec<(BodyUid, &K::Shape)> = self
+                        .tools
+                        .iter()
+                        .map(|t| t.body)
+                        .zip(tools.iter())
+                        .collect();
+                    match crate::sheet::body_copy::combined(
+                        ctx,
+                        (target_uid, &target),
+                        &sheet_tools,
+                        &joined,
+                    ) {
+                        Some(Ok((state, rebuilt))) => {
+                            sheets.insert(target_uid, crate::sheet::SheetChange::Set(state));
+                            joined = rebuilt;
+                        }
+                        Some(Err(why)) => {
+                            let change = crate::sheet::body_copy::not_combined(
+                                ctx, target_uid, &joined, &why,
+                            );
+                            sheets.insert(target_uid, change);
+                        }
+                        None => {}
+                    }
+                }
+                // One body per disconnected piece of the union (mitcad#2986):
+                // the piece holding the target keeps its id, the others are
+                // bodies of the combine, named as a cut's pieces and kept
+                // after upstream edits (mitcad#408). A sheet metal join
+                // and one asked to stay one body (an import's) stay one.
+                let pieces = if sheets.is_empty() && !self.one_body {
+                    target_first(kernel, &target, joined_pieces(kernel, joined))
+                } else {
+                    vec![joined]
+                };
+                for (id, piece) in ctx.piece_ids_first_own(target_uid, pieces) {
+                    changes.push(BodyChange::Set(id, piece));
+                }
+            }
+            CombineOperation::Cut | CombineOperation::Intersect => {
+                let tool = united_tools(kernel, &tools)?;
+                let verb = if self.operation == CombineOperation::Cut {
+                    "cut"
+                } else {
+                    "intersection"
+                };
+                let op = if self.operation == CombineOperation::Cut {
+                    BooleanOp::Cut
+                } else {
+                    BooleanOp::Intersect
+                };
+                let result = kernel.boolean(op, &[&target], &tool).map_err(error)?;
+                let pieces: Vec<K::Shape> = result.pieces.into_iter().map(|p| p.shape).collect();
+                // A piece without material is broken; no piece at all is a
+                // target the tools cover (a cut) or miss (an intersection).
+                if target_material {
+                    for piece in &pieces {
+                        require_solid(kernel, piece, || {
+                            format!("the {verb} of {count} bodies gave an empty result")
+                        })?;
+                    }
+                }
+                if op == BooleanOp::Intersect {
+                    // A target lying wholly inside the tools is touched,
+                    // its one piece the target with its names (mitcad#1534);
+                    // one the tools only touch or miss leaves no piece.
+                    if !result.touched[0] || pieces.is_empty() {
+                        return Err("the target and the tool bodies do not intersect".to_owned());
+                    }
+                    let common = if pieces.len() == 1 {
+                        pieces.into_iter().next().expect("one piece")
+                    } else {
+                        let refs: Vec<&K::Shape> = pieces.iter().collect();
+                        kernel.unite(&refs).map_err(error)?
+                    };
+                    if target_material {
+                        require_solid(kernel, &common, || {
+                            format!("the {verb} of {count} bodies gave an empty result")
+                        })?;
+                        // A target lying wholly inside the tools is kept
+                        // whole (mitcad#2810): said, the result kept.
+                        let tolerance = unchanged_tolerance(ctx.join_tolerance());
+                        if kept_whole(kernel, &target, &common, tolerance) {
+                            let message = if self.keep_tools {
+                                INTERSECT_WHOLE
+                            } else {
+                                INTERSECT_WHOLE_TOOLS_GONE
+                            };
+                            ctx.remark(message, target_place(kernel, &target));
+                        }
+                    }
+                    changes.push(BodyChange::Set(target_uid, common));
+                } else if result.touched[0] {
+                    // Needles a cut leaves are lumps of the first piece.
+                    let pieces = super::base::lump_needles(kernel, pieces);
+                    // The pieces' ids (mitcad#408); none left for the target
+                    // (the tools cover it all) removes it.
+                    let named = ctx.piece_ids(target_uid, pieces);
+                    if !named.iter().any(|(id, _)| *id == target_uid) {
+                        changes.push(BodyChange::Remove(target_uid));
+                    }
+                    for (id, piece) in named {
+                        changes.push(BodyChange::Set(id, piece));
+                    }
+                } else {
+                    // A cut that removes no material leaves the target as
+                    // it was (the kernel's test of its volume, within its
+                    // tolerance; a tool touching a face only): said, the
+                    // result kept (mitcad#2810).
+                    let message = if self.keep_tools {
+                        CUT_UNCHANGED
+                    } else {
+                        CUT_UNCHANGED_TOOLS_GONE
+                    };
+                    ctx.remark(message, target_place(kernel, &target));
+                }
+            }
+        }
+        self.consume_tools(&mut changes);
+        Ok(FeatureOutput {
+            changes,
+            sheets,
+            ..FeatureOutput::default()
+        })
+    }
+}
+
+impl CombineDef {
+    /// The tool bodies in the combine's coordinates, each where it was
+    /// picked; a cut's clearance (mitcad#2928) grows copies of them, the
+    /// tools staying as they are.
+    fn tool_shapes<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+    ) -> Result<Vec<K::Shape>, String> {
+        let tools = self
+            .tools
+            .iter()
+            .map(|tool| match self.link_of(tool) {
+                Some(link) => linked_tool(ctx, tool, link),
+                None => ctx.surface_body(tool.body),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match self.clearance {
+            Some(id) if self.operation == CombineOperation::Cut => {
+                let clearance = ctx.param(id)?;
+                if !clearance.is_finite() || clearance < 0.0 {
+                    return Err(CLEARANCE_NEGATIVE.to_owned());
+                }
+                if clearance > 0.0 {
+                    grown_tools(ctx, &tools, clearance)
+                } else {
+                    Ok(tools)
+                }
+            }
+            _ => Ok(tools),
+        }
+    }
+
+    /// Removes the tool bodies unless they are kept: a body that is a tool
+    /// in two occurrences goes once.
+    fn consume_tools<S>(&self, changes: &mut Vec<BodyChange<S>>) {
+        if self.keep_tools {
+            return;
+        }
+        let mut removed: Vec<BodyUid> = Vec::new();
+        for body in self.tool_bodies() {
+            if !removed.contains(&body) {
+                removed.push(body);
+                changes.push(BodyChange::Remove(body));
+            }
+        }
+    }
+
+    /// A cut across the components of an assembly (mitcad#3176): the tools,
+    /// united, cut the occurrences of the scope each in its own coordinates,
+    /// as an Extrude cut's scope does (`extrude_scope`: a component placed
+    /// once in its definition, one linked or placed more than once machined
+    /// in this assembly only, mitcad#2131). The tool bodies are left out of
+    /// the targets. The sheet-domain adapter rebuilds each sheet it cuts with
+    /// the walls `sheet_walls` chooses (`sheet::rederive`).
+    fn scoped_cut<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        scope: &super::extrude_scope::CutScope,
+    ) -> Result<FeatureOutput<K::Shape>, String> {
+        let mut discovery = scope.discover(ctx)?;
+        let tools = self.tool_shapes(ctx)?;
+        let tool = united_tools(ctx.kernel, &tools)?;
+        let tool_bodies: Vec<BodyUid> = self.tool_bodies().collect();
+        discovery.leave_out(&tool_bodies);
+        let mut output = scope.apply(ctx, discovery, tool)?;
+        self.consume_tools(&mut output.changes);
+        Ok(output)
+    }
+}
+
+/// The tools of a cut or an intersection as one shape: the one tool, or
+/// their union, which must hold material where they do.
+pub(crate) fn united_tools<K: Kernel>(kernel: &K, tools: &[K::Shape]) -> Result<K::Shape, String> {
+    if let [tool] = tools {
+        return Ok(tool.clone());
+    }
+    let refs: Vec<&K::Shape> = tools.iter().collect();
+    let united = kernel.unite(&refs).map_err(|e| e.to_string())?;
+    if has_solids(kernel, tools.iter()) {
+        require_solid(kernel, &united, || {
+            format!(
+                "the union of the {} tool bodies gave an empty result",
+                tools.len()
+            )
+        })?;
+    }
+    Ok(united)
+}
+
+/// Whether any of the shapes holds a solid, or may (a kernel that cannot
+/// count solids).
+fn has_solids<'a, K: Kernel>(kernel: &K, shapes: impl IntoIterator<Item = &'a K::Shape>) -> bool
+where
+    K::Shape: 'a,
+{
+    shapes
+        .into_iter()
+        .any(|shape| !matches!(kernel.solid_count(shape), Ok(0)))
+}
+
+/// Fails a result of bodies with material that holds no solid (mitcad#1273:
+/// a union that came out empty was stored as the target's shape, and the
+/// tools it consumed were removed, so the model vanished without an error).
+/// A kernel that cannot count solids lets the result pass.
+fn require_solid<K: Kernel>(
+    kernel: &K,
+    shape: &K::Shape,
+    message: impl FnOnce() -> String,
+) -> Result<(), String> {
+    match kernel.solid_count(shape) {
+        Ok(0) => Err(message()),
+        _ => Ok(()),
+    }
+}
+
+/// The disconnected pieces of a join's union (mitcad#2986): its solids
+/// where the kernel counts several and they hold all of its faces (solids
+/// that touch only along an edge or at a point are pieces of their own, as
+/// a feature's join makes them, mitcad#2127); else the union whole (one
+/// solid, sheet faces beside the solids, or a kernel that cannot count).
+fn joined_pieces<K: Kernel>(kernel: &K, joined: K::Shape) -> Vec<K::Shape> {
+    match kernel.solid_count(&joined) {
+        Ok(n) if n > 1 => super::base::body_lumps(kernel, &joined),
+        _ => vec![joined],
+    }
+}
+
+/// The pieces of a join with the one holding the target first
+/// (mitcad#2986), the others in their order: of the pieces whose box holds
+/// the target's (within 0.001 mm), the one with the most faces named as
+/// the target's (none are left of a target inside a tool: the first such
+/// piece then). The order stays when no piece can be told.
+fn target_first<K: Kernel>(
+    kernel: &K,
+    target: &K::Shape,
+    mut pieces: Vec<K::Shape>,
+) -> Vec<K::Shape> {
+    if pieces.len() < 2 {
+        return pieces;
+    }
+    const SLACK: f64 = 1.0e-3;
+    let target_box = kernel.bounding_box(target).ok().flatten();
+    let holds = |piece: &K::Shape| match (&target_box, kernel.bounding_box(piece)) {
+        (Some(t), Ok(Some(p))) => {
+            (0..3).all(|k| p.min[k] <= t.min[k] + SLACK && t.max[k] <= p.max[k] + SLACK)
+        }
+        // Boxes the kernel does not give rule no piece out.
+        _ => true,
+    };
+    let candidates: Vec<usize> = (0..pieces.len()).filter(|k| holds(&pieces[*k])).collect();
+    let chosen = if candidates.len() > 1 {
+        let names: BTreeSet<String> = kernel
+            .faces(target)
+            .map(|faces| faces.into_iter().flat_map(|f| f.names).collect())
+            .unwrap_or_default();
+        let shared = |k: usize| {
+            kernel.faces(&pieces[k]).map_or(0, |faces| {
+                faces
+                    .iter()
+                    .filter(|f| f.names.iter().any(|n| names.contains(n)))
+                    .count()
+            })
+        };
+        // The most shared names; of equals, the first.
+        candidates
+            .iter()
+            .copied()
+            .max_by_key(|k| (shared(*k), std::cmp::Reverse(*k)))
+    } else {
+        candidates.first().copied()
+    };
+    if let Some(k) = chosen
+        && k > 0
+    {
+        let piece = pieces.remove(k);
+        pieces.insert(0, piece);
+    }
+    pieces
+}
+
+// What a Combine that succeeds but leaves the solid geometry as it was
+// says (mitcad#2810): a remark, information shown in its panel and once
+// in the message area when it is applied, never on a recompute; the
+// result and Keep Tools stay as they are.
+
+/// A join of bodies that do not touch (mitcad#2986: they stay separate
+/// bodies).
+pub const JOINED_APART: &str =
+    "The bodies do not touch, so the join changes no geometry: they stay separate bodies.";
+/// The same of a join that keeps its union one body (`one_body`, an
+/// import's, mitcad#2986).
+pub const JOINED_APART_ONE_BODY: &str = "The bodies do not touch, so the join changes no geometry: the separate solids are now in one body.";
+/// A cut that removes no material, with Keep Tools on.
+pub const CUT_UNCHANGED: &str = "The tools remove no material, so the target body is unchanged.";
+/// The same with Keep Tools off.
+pub const CUT_UNCHANGED_TOOLS_GONE: &str = "The tools remove no material, so the target body is unchanged; the tool bodies are removed as Keep Tools is off.";
+/// An intersection whose target lies wholly inside the tools, with Keep
+/// Tools on.
+pub const INTERSECT_WHOLE: &str =
+    "The target body lies wholly inside the tools, so it is unchanged.";
+/// The same with Keep Tools off.
+pub const INTERSECT_WHOLE_TOOLS_GONE: &str = "The target body lies wholly inside the tools, so it is unchanged; the tool bodies are removed as Keep Tools is off.";
+
+/// The thickness of material (mm) under which a Combine's result counts
+/// as its bodies unchanged: a volume that differs by less than it times
+/// the surface area. The document's join tolerance (mitcad#298) where it
+/// is larger.
+pub const UNCHANGED_TOLERANCE: f64 = 1.0e-6;
+
+fn unchanged_tolerance(join_tolerance: Option<f64>) -> f64 {
+    join_tolerance.map_or(UNCHANGED_TOLERANCE, |t| t.max(UNCHANGED_TOLERANCE))
+}
+
+/// Whether a join only gathered its bodies into one (mitcad#2810): each
+/// holds solids and the union holds as many as they do together, so no
+/// two fused (the union fuses bodies within the join tolerance too), and,
+/// where the kernel measures, its volume is theirs together within the
+/// tolerance. An equal volume alone proves nothing (a tool inside the
+/// target); a kernel that cannot count solids says no.
+fn joined_apart<K: Kernel>(
+    kernel: &K,
+    bodies: &[&K::Shape],
+    joined: &K::Shape,
+    tolerance: f64,
+) -> bool {
+    let mut before = 0;
+    for body in bodies {
+        match kernel.solid_count(body) {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => before += n,
+        }
+    }
+    if bodies.len() < 2 || kernel.solid_count(joined).ok() != Some(before) {
+        return false;
+    }
+    let parts: Result<Vec<_>, _> = bodies.iter().map(|b| kernel.mass_properties(b)).collect();
+    match (parts, kernel.mass_properties(joined)) {
+        (Ok(parts), Ok(whole)) => {
+            let volume: f64 = parts.iter().map(|p| p.volume).sum();
+            let area: f64 = parts.iter().map(|p| p.area).sum();
+            (whole.volume - volume).abs() <= tolerance * area
+        }
+        // Counted but not measured: the solids' count decides.
+        _ => true,
+    }
+}
+
+/// Whether an intersection's common volume is its whole target
+/// (mitcad#2810: a target lying wholly inside the tools): its box the
+/// target's, as many solids where the kernel counts them, and the same
+/// volume within the tolerance times the target's area (the common volume
+/// lies inside the target, so an equal one leaves none of it out). A
+/// kernel that cannot measure says no.
+fn kept_whole<K: Kernel>(kernel: &K, target: &K::Shape, common: &K::Shape, tolerance: f64) -> bool {
+    // The box first, the cheaper test: a smaller common volume mostly has
+    // a smaller box (only a necessary condition, so a loose bound).
+    let slack = tolerance.max(1.0e-3);
+    match (kernel.bounding_box(target), kernel.bounding_box(common)) {
+        (Ok(Some(a)), Ok(Some(b))) => {
+            if (0..3)
+                .any(|k| (a.min[k] - b.min[k]).abs() > slack || (a.max[k] - b.max[k]).abs() > slack)
+            {
+                return false;
+            }
+        }
+        (Ok(_), Ok(_)) => return false,
+        _ => {}
+    }
+    if let (Ok(a), Ok(b)) = (kernel.solid_count(target), kernel.solid_count(common))
+        && a != b
+    {
+        return false;
+    }
+    match (
+        kernel.mass_properties(target),
+        kernel.mass_properties(common),
+    ) {
+        (Ok(t), Ok(c)) => t.volume > 0.0 && (t.volume - c.volume).abs() <= tolerance * t.area,
+        _ => false,
+    }
+}
+
+/// Where an unchanged target is (mitcad#2810): its box, painted while the
+/// pointer is over the message; nothing when the kernel gives none.
+fn target_place<K: Kernel>(kernel: &K, target: &K::Shape) -> Vec<crate::notice::NoticePlace> {
+    match kernel.bounding_box(target) {
+        Ok(Some(b)) => vec![crate::notice::NoticePlace::Box {
+            min: b.min,
+            max: b.max,
+        }],
+        _ => Vec::new(),
+    }
+}
+
+// A cut across the components of an assembly and its walls in sheet metal
+// (mitcad#3176).
+
+/// A combine without a target body or a scope.
+pub const NO_TARGET: &str = "no target body selected";
+/// A scope on a join or an intersection.
+pub const SCOPE_CUT_ONLY: &str =
+    "only a cut takes its targets across the components of an assembly";
+/// A scope beside a target body.
+pub const SCOPE_AND_TARGET: &str = "a cut across the components of an assembly takes its targets from its scope, not a target body";
+/// A scope with a new component.
+pub const SCOPE_NEW_COMPONENT: &str = "a cut across the components of an assembly cuts them where they are, so it makes no new component";
+/// Sheet walls on a join or an intersection.
+pub const SHEET_WALLS_CUT_ONLY: &str = "only a cut chooses the walls it leaves in sheet metal";
+
+// A cut of several picked target bodies (mitcad#3230).
+
+/// A tool body among the Target Bodies.
+pub const TARGET_IS_TOOL: &str = "a body cannot be both a target body and a tool body";
+
+// A cut's clearance (mitcad#2928).
+
+/// A clearance on a join or an intersection.
+pub const CLEARANCE_CUT_ONLY: &str = "a clearance applies only when the operation is Cut";
+/// A negative clearance.
+pub const CLEARANCE_NEGATIVE: &str = "the clearance must not be negative";
+/// A clearance with a tool that holds no solid.
+pub const CLEARANCE_NO_SOLID: &str =
+    "a clearance needs solid tool bodies: a surface body cannot be grown";
+
+/// Copies of the tools grown by the clearance on every side, in the
+/// combine's coordinates (each where it was picked). A tool without a solid
+/// and one the kernel cannot grow fail the combine, the model as it was.
+pub(crate) fn grown_tools<K: Kernel>(
+    ctx: &EvalContext<'_, K>,
+    tools: &[K::Shape],
+    clearance: f64,
+) -> Result<Vec<K::Shape>, String> {
+    tools
+        .iter()
+        .map(|tool| {
+            if matches!(ctx.kernel.solid_count(tool), Ok(0)) {
+                return Err(CLEARANCE_NO_SOLID.to_owned());
+            }
+            ctx.kernel
+                .offset_solid(ctx.uid, tool, clearance)
+                .map_err(|e| format!("a tool body cannot be grown by the clearance: {e}"))
+        })
+        .collect()
+}
+
+/// A tool of another component, moved into the combine's coordinates.
+fn linked_tool<K: Kernel>(
+    ctx: &mut EvalContext<'_, K>,
+    tool: &CombineTool,
+    link: &OccurrenceLink,
+) -> Result<K::Shape, String> {
+    let uid = tool.body;
+    let (component, transform) = ctx.linked(link).map_err(|e| format!("tool {tool}: {e}"))?;
+    let shape = ctx.body_in(component, uid)?;
+    ctx.require_surfaces(uid, &shape)?;
+    ctx.kernel
+        .transform_shape(&shape, &transform, None)
+        .map_err(|e| format!("tool {tool}: {e}"))
+}

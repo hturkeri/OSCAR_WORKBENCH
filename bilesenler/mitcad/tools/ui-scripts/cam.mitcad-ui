@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: MIT
+# CAM's CNC group (mitcad#1013, app/COMMANDS.md "The CNC group"), the
+# shared input script of tools/ui-cam-test.sh (Linux) and
+# tools/ui-windows-cam-test.ps1, on tools/ui-scripts/cam.json (a 40 x 30
+# block h = 10 high, a second sketch's rectangle, a router on grbl with a
+# 6 mm flat end mill and a 5 mm drill):
+#
+#   1. New Setup from the Make tab, the stock 1 mm above the block;
+#   2. Facing (the stock), Contour (the block's top face selected first),
+#      Pocket (the second sketch's profile, 3 mm deep; its empty fields
+#      showing the values the toolpath takes, mitcad#2813) and Drill (a
+#      vertex with an explicit Bottom), each added to the setup, none generated;
+#   3. Generate: every operation up to date, its toolpath drawn
+#      (the wrappers compare the moves logged per operation with the
+#      total drawn); Setup 1's eye hides its toolpaths (one undo step,
+#      kept in the design) and Undo shows them again;
+#   4. h changed: every operation out of date, drawn muted;
+#   5. Simulate (the player dock) to the next operation and its end, the
+#      tool drawn, the stock as cut drawn
+#      and at the end shaded by the material left over the block (its
+#      summary logged), cleared when Simulate closes;
+#   5b. Simulate of Pocket 1 alone from its Browser row: from the stock the
+#      earlier operations leave, then from the raw stock;
+#   6. Post Process… to grbl in millimeters (the wrappers read the file's
+#      first lines);
+#   7. Machines and Tools…: the router with its two tools, a third added;
+#   8. the Browser's CAM rows: Drill 1 dragged before Facing 1, Contour 1
+#      suppressed from its menu, Pocket 1 opened in its panel by a double
+#      click;
+#   9. the 3-axis operations (phase 3): 3D Roughing and Waterline
+#      Finishing from their panels on the setup's bodies within the stock,
+#      generated up to date with the others;
+#  10. machine limits without a position, a second setup with its own
+#      machine position, and the spatial check after saving and clearing it.
+wait-idle
+command view.fit
+wait-idle
+
+mark
+# Make's workspace first in the Floating toolbar panel (mitcad#1990).
+workspace MAKE
+click-logged '^Ribbon tab MAKE_CNC at '
+wait-log '^Ribbon tab shown: MAKE_CNC$'
+
+# 1. New Setup: the router chosen for the design's only machine.
+mark
+command make.cam_setup
+wait-log '^Command New Setup started'
+wait-log '^CAM setup panel: machine router$'
+type-in '^Panel New Setup input top at ' '1 mm'
+key Return
+wait-log '^CAM setup added: Setup 1$'
+wait-log '^CAM states: Setup 1: no operations$'
+wait-log '^Browser CAM: Setup 1 \[\]$'
+# Its stock before any cut drawn round the block, without toolpaths
+# (mitcad#2552).
+wait-log '^CAM uncut stock: 1 setup\(s\): box; 24 vertices, 12 triangles, 12 edge\(s\)$'
+
+# 2. The operations, each with the setup and its tool by default.
+mark
+command make.cam_facing
+wait-log '^Command Facing started'
+wait-log '^CAM operation panel facing: setup Setup 1, tool 1$'
+key Return
+wait-log '^CAM operation added: Facing 1 to Setup 1$'
+
+mark
+click-pick-offset 'face F2[.]b0/F2:end' 0 0 '^face F2:end'
+wait-log '^Selected: 1 face'
+command make.cam_contour
+wait-log '^Command Contour started'
+wait-log '^CAM operation panel contour: setup Setup 1, tool 1$'
+key Return
+wait-log '^CAM operation added: Contour 1 to Setup 1$'
+
+mark
+command make.cam_pocket
+wait-log '^Command Pocket started'
+# Its empty fields show what the toolpath takes (mitcad#2813): before a
+# pick the tool's cutting values and 40 % of its flat as the stepover,
+# its source the tooltip, Bottom plain Auto; then the profile's depth.
+wait-log '^Panel Pocket placeholder spindle_rpm: Auto \(18000\)$'
+wait-log '^Panel Pocket placeholder feed: Auto \(1200 mm\)$'
+wait-log '^Panel Pocket placeholder stepover: Auto \(2[.]4 mm\)$'
+wait-log '^Panel Pocket auto source stepover: Auto: 40 % of the width the tool.s end cuts flat$'
+expect-no-log '^Panel Pocket placeholder bottom: Auto \('
+click-pick 'profile F3/'
+wait-log '^Pocket Areas: 1 profile'
+wait-log '^Panel Pocket placeholder bottom: Auto \(-[0-9.]+ mm\)$'
+type-in '^Panel Pocket input bottom at ' '-3 mm'
+key Return
+wait-log '^CAM operation added: Pocket 1 to Setup 1$'
+
+mark
+command make.cam_drill
+wait-log '^Command Drill started'
+wait-log '^CAM operation panel drill: setup Setup 1, tool 2$'
+click-pick 'vertex F2[.]b0/'
+wait-log '^Drill Holes: 1 vertex'
+type-in '^Panel Drill input bottom at ' '-11 mm'
+key Return
+wait-log '^CAM operation added: Drill 1 to Setup 1$'
+wait-log '^CAM states: Setup 1: Facing 1 not_generated, Contour 1 not_generated, Pocket 1 not_generated, Drill 1 not_generated$'
+wait-log '^Browser CAM: Setup 1 \[Facing 1 not_generated, Contour 1 not_generated, Pocket 1 not_generated, Drill 1 not_generated\]$'
+
+# 3. Generate: up to date, the toolpaths drawn (rapids, cuts and entries).
+mark
+command make.cam_generate
+wait-log '^CAM generate Setup 1: Facing 1 up_to_date, [1-9][0-9]* moves, .*; Contour 1 up_to_date, [1-9][0-9]* moves, .*; Pocket 1 up_to_date, [1-9][0-9]* moves, .*; Drill 1 up_to_date, [1-9][0-9]* moves, .*$' 60
+wait-log '^CAM states: Setup 1: Facing 1 up_to_date, Contour 1 up_to_date, Pocket 1 up_to_date, Drill 1 up_to_date$' 30
+wait-log '^CAM toolpaths drawn: 4 operation\(s\), [1-9][0-9]* moves$' 30
+wait-log '^CAM toolpath overlay: [0-9]+ groups, [1-9][0-9]* segments \(rapid [1-9][0-9]*, feed [1-9][0-9]*, entry [1-9][0-9]*, stale 0\)$'
+wait-log '^Status info: Generated 4 toolpath.* Travel and keep-out checks were skipped where work zero has no machine position[.]( |$)'
+expect-no-log '^CAM finding Setup 1:'
+# Generate draws what it made at once (S4b): never "not drawn" on the way.
+expect-no-log '^CAM toolpaths not drawn until Generate'
+expect-never 'CAM generate .* failed'
+
+# 3b. Setup 1's eye: kept in the design (cam_setup_edit's visible), one
+# undo step; its toolpaths hidden, back on Undo, the operations still up
+# to date.
+mark
+capture-undo-depth before_eye
+click-logged '^Browser eye Root/CAM/Setup 1 at '
+wait-log '^Visibility Root/CAM/Setup 1: hidden$'
+wait-log '^CAM toolpaths drawn: 0 operation\(s\), 0 moves$' 30
+wait-log '^CAM uncut stock: none$'
+expect-undo-depth ${before_eye} 1
+mark
+command edit.undo
+wait-log '^CAM toolpaths drawn: 4 operation\(s\), [1-9][0-9]* moves$' 30
+wait-log '^CAM uncut stock: 1 setup\(s\): box; 24 vertices, 12 triangles, 12 edge\(s\)$'
+expect-undo-depth ${before_eye} 0
+expect-no-log '^CAM states: .*out_of_date'
+
+# 4. h changed: the model under every operation changed.
+mark
+model-command '{"cmd":"set_parameter","name":"h","value":12}'
+wait-log '^CAM states: Setup 1: Facing 1 out_of_date, Contour 1 out_of_date, Pocket 1 out_of_date, Drill 1 out_of_date$' 30
+wait-log '^CAM toolpath overlay: [0-9]+ groups, [1-9][0-9]* segments \(rapid 0, feed 0, entry 0, stale [1-9][0-9]*\)$' 30
+# Drawn as last generated (S4b): their old toolpaths, nothing computed.
+wait-log '^CAM toolpath Facing 1: .* \(out of date: as last generated\)$'
+
+
+# 5. Simulate to the end: the last operation's last move, the tool drawn.
+#    Every operation is out of date, so Simulate asks to Generate first
+#    (S4b: generated toolpaths only), then plays.
+mark
+command make.cam_simulate
+wait-log '^CAM Simulate of Setup 1 waits for Generate: Facing 1 \(out of date: changed since it was generated\); Contour 1 \(out of date: changed since it was generated\); Pocket 1 \(out of date: changed since it was generated\); Drill 1 \(out of date: changed since it was generated\)$'
+focus-dialog '^Simulate$'
+button '^Generate$'
+wait-log '^CAM Simulate of Setup 1 goes on after Generate$' 30
+wait-log '^CAM player: Setup 1, 4 operations, [1-9][0-9]* moves, [0-9.]+ s, [1-9][0-9]* tool change\(s\)$' 30
+wait-log '^CAM stock: Setup 1, [1-9][0-9]* x [1-9][0-9]* nodes, [0-9]+ keyframes [1-9][0-9]* moves apart$' 30
+# The problems on the timeline (S5).
+wait-log '^CAM problems: [0-9]+$'
+wait-log '^CAM stock overlay: [1-9][0-9]* vertices, [1-9][0-9]* triangles, plain$'
+# The stock as cut shown by itself: the uncut stock set aside.
+wait-log '^CAM uncut stock: 1 setup\(s\): box; 24 vertices, 12 triangles, 12 edge\(s\), under the cut stock$'
+wait-log '^CAM player at 0.0 s of [0-9.]+: Facing 1, '
+# The player's transport: at the start the machine loads and spins up
+# Facing 1's tool, so the next operation is Facing 1's first move, the
+# one after it Contour 1; then the end.
+focus-widget camPlayerSlider
+key PageDown
+wait-log '^CAM player at [0-9.]+ s of [0-9.]+: Facing 1, move [0-9]+ of [0-9]+$'
+key PageDown
+wait-log '^CAM player at [0-9.]+ s of [0-9.]+: Contour 1, move 1 of [0-9]+$'
+key End
+wait-log '^CAM player at ([0-9.]+) s of \1: end$'
+wait-log '^CAM toolpath overlay: .*; tool at '
+wait-log '^CAM remaining material: Setup 1: max [0-9.]+, mean [0-9.]+, gouge [0-9.]+, beside [0-9.]+, [0-9]+ place\(s\)$'
+wait-log '^CAM stock overlay: [1-9][0-9]* vertices, [1-9][0-9]* triangles, by the material left$'
+key Escape
+wait-log '^CAM simulate closed$'
+wait-log '^CAM stock overlay: none$'
+wait-log '^CAM uncut stock: 1 setup\(s\): box; 24 vertices, 12 triangles, 12 edge\(s\)$'
+wait-log '^CAM toolpath overlay: [0-9]+ groups, [0-9]+ segments \([^;]*\)$'
+
+# 5b. Simulate of Pocket 1 alone (its Browser row): from the stock Facing 1
+#     and Contour 1 leave, then from the raw stock; the player titled with
+#     it, its timeline the pocket's only.
+mark
+context-menu-logged '^Browser Root/CAM/Setup 1/Pocket 1 at ' 'Simulate'
+wait-log '^CAM player: Setup 1, 1 operations, [1-9][0-9]* moves, [0-9.]+ s, 1 tool change\(s\)$' 30
+wait-log '^CAM player selection: Setup 1: Pocket 1; from earlier, 2 earlier operation\(s\) cut first$'
+wait-log '^CAM player at 0.0 s of [0-9.]+: Pocket 1, '
+focus-widget camPlayerSlider
+key End
+wait-log '^CAM player at ([0-9.]+) s of \1: end$'
+key Escape
+wait-log '^CAM simulate closed$'
+mark
+context-menu-logged '^Browser Root/CAM/Setup 1/Pocket 1 at ' 'Simulate from Raw Stock'
+wait-log '^CAM player selection: Setup 1: Pocket 1; from raw stock, 0 earlier operation\(s\) cut first$' 30
+focus-widget camPlayerSlider
+key Escape
+wait-log '^CAM simulate closed$'
+
+# 6. Post Process… to grbl in millimeters.
+mark
+command make.cam_post
+focus-dialog '^Post Process$'
+wait-log '^CAM post dialog: the notice that CAM is highly experimental is shown$'
+wait-log '^CAM post dialog: setup Setup 1, grbl, millimetres$'
+qt-choice camPostDialect 'grbl'
+button '^Post'
+focus-dialog '^Save G-code$'
+focus-widget fileNameEdit
+key Ctrl+a
+type "${MITCAD_TEST_WORK}/setup1.nc"
+key Return
+wait-log '^CAM post written: .*setup1[.]nc: grbl, millimetres, [1-9][0-9]* lines$' 30
+expect-file "${MITCAD_TEST_WORK}/setup1.nc"
+
+# 7. Machines and Tools…: a 3 mm flat end mill added as tool 3.
+mark
+command make.cam_machines
+focus-dialog '^Machines and Tools$'
+wait-log '^CAM machines dialog: 1 machine\(s\): router 2 tool\(s\)$'
+wait-log '^CAM machine shown: router: T1 6 mm flat end mill [|] T2 5 mm drill$'
+button '.*' camAddTool
+focus-dialog '^Add Tool$'
+focus-widget camToolDiameter
+key Ctrl+a
+type '3 mm'
+button '^OK$'
+wait-log '^CAM tool set: router T3 3 mm flat end mill$' 30
+wait-log '^CAM machines dialog: 1 machine\(s\): router 3 tool\(s\)$'
+focus-dialog '^Machines and Tools$'
+key Escape
+wait-log '^CAM machines dialog closed$'
+
+# 8. The Browser's CAM rows.
+mark
+drag-logged '^Browser Root/CAM/Setup 1/Drill 1 at ' '^Browser Root/CAM/Setup 1/Facing 1 at '
+wait-log '^Browser CAM drop: Drill 1 onto Facing 1$'
+wait-log '^CAM operation Drill 1 moved to 1 of Setup 1$'
+wait-log '^CAM states: Setup 1: Drill 1 [a-z_]+, Facing 1 [a-z_]+, Contour 1 [a-z_]+, Pocket 1 [a-z_]+$' 30
+
+mark
+context-menu-logged '^Browser Root/CAM/Setup 1/Contour 1 at ' 'Suppress'
+wait-log '^CAM operation Contour 1 suppressed$'
+wait-log '^CAM states: Setup 1: Drill 1 [a-z_]+, Facing 1 [a-z_]+, Contour 1 suppressed, Pocket 1 [a-z_]+$' 30
+
+mark
+dblclick-logged '^Browser Root/CAM/Setup 1/Pocket 1 at '
+wait-log '^Editing CAM operation Pocket 1 with Pocket$'
+key Escape
+wait-idle
+
+# 9. The 3-axis operations: no picks (the setup's bodies, the stock's
+# outline), the flat end mill by default.
+mark
+command make.cam_roughing_3d
+wait-log '^Command 3D Roughing started'
+wait-log '^CAM operation panel roughing_3d: setup Setup 1, tool 1$'
+key Return
+wait-log '^CAM operation added: 3D Roughing 1 to Setup 1$'
+
+mark
+command make.cam_waterline_finish
+wait-log '^Command Waterline Finishing started'
+wait-log '^CAM operation panel waterline_finish: setup Setup 1, tool 1$'
+key Return
+wait-log '^CAM operation added: Waterline Finishing 1 to Setup 1$'
+
+mark
+command make.cam_generate
+wait-log '^CAM generate Setup 1: .*; 3D Roughing 1 up_to_date, [1-9][0-9]* moves, [^;]*; Waterline Finishing 1 up_to_date, [1-9][0-9]* moves, ' 120
+wait-log '^CAM states: Setup 1: .*3D Roughing 1 up_to_date, Waterline Finishing 1 up_to_date$' 30
+
+# 10. The setup without a machine position still checks spindle and feed.
+model-command '{"cmd":"cam_operation_edit","operation":2,"changes":{"cutting":{"spindle_rpm":30000,"feed":6000}}}'
+mark
+command make.cam_generate
+wait-log '^CAM finding Setup 1: Facing 1: the spindle speed is outside what the spindle can do[.]$'
+wait-log '^CAM finding Setup 1: Facing 1: a feed is faster than the machine can cut[.]$'
+wait-log '^Status warning: The machine check found a problem[.] .* Travel and keep-out checks were skipped where work zero has no machine position[.]( |$)'
+expect-no-log '^CAM finding Setup 1: .*travel'
+
+# An assigned position outside the router's X travel is saved with the
+# setup. The Facing operation itself uses the in-range tool defaults.
+mark
+command make.cam_setup
+wait-log '^Command New Setup started'
+type-in '^Panel New Setup input name at ' 'Placed check'
+type-in '^Panel New Setup input top at ' '1 mm'
+click-logged '^Panel New Setup input work_zero_machine_position at '
+type-in '^Panel New Setup input machine_x at ' '725.1256789 mm'
+type-in '^Panel New Setup input machine_y at ' '40 mm'
+type-in '^Panel New Setup input machine_z at ' '-2 in'
+key Return
+wait-log '^CAM setup added: Placed check$'
+mark
+command make.cam_facing
+wait-log '^CAM operation panel facing: setup Placed check, tool 1$'
+key Return
+wait-log '^CAM operation added: Facing 1 to Placed check$'
+mark
+command file.save
+wait-log '^Saved .*/cam[.]mitcad$'
+mark
+command file.close
+wait-log '^Last design closed: Start page$'
+open-file '${MITCAD_TEST_WORK}/cam.mitcad'
+wait-idle 30
+# The reopened design shows its CAM folder folded: unfold it, so that the
+# setup's row has a place again (its place before the close is stale).
+mark
+click-logged '^Browser arrow Root/CAM at '
+wait-log '^Browser Root/CAM/Placed check at ' 30
+mark
+context-menu-logged '^Browser Root/CAM/Placed check at ' 'Generate'
+wait-log '^CAM finding Placed check: Facing 1: the tool goes beyond the machine.s travel[.]$'
+wait-log '^Status warning: The machine check found a problem[.] .*machine.s travel[.]$'
+expect-no-log '^CAM finding Placed check: .*spindle speed|^CAM finding Placed check: .*feed'
+
+mark
+dblclick-logged '^Browser Root/CAM/Placed check at '
+wait-log '^Editing CAM setup Placed check with New Setup$'
+expect-input-text machine_x '^725[.]1256789 mm$'
+expect-input-text machine_y '^40 mm$'
+expect-input-text machine_z '^-50[.]8 mm$'
+click-logged '^Panel New Setup input work_zero_machine_position at '
+key Return
+wait-log '^CAM setup edited: Placed check$'
+mark
+context-menu-logged '^Browser Root/CAM/Placed check at ' 'Generate'
+wait-log '^Status info: Generated 1 toolpath.* Travel and keep-out checks were skipped where work zero has no machine position[.]( |$)'
+expect-no-log '^CAM finding Placed check:'
+expect-never 'TestDriver: FAIL|CAM operation refused|CAM setup refused|CAM post refused'

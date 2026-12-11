@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <optional>
+
+#include <QJsonArray>
+#include <QString>
+
+#include "../framework/Selection.hpp"
+
+namespace mitcad {
+class CommandContext;
+class CommandState;
+} // namespace mitcad
+
+namespace mitcad::cmd {
+
+// What Extrude's and Revolve's Profiles take with a click (mitcad#868).
+// They hold profiles or curves of sketches, or one planar face of a body
+// alone (mitcad#535, mitcad#543): a click that would mix the two, or add a
+// second face, is not taken, and the status bar says what to click
+// instead. Taken, such a click made the panel's error "Select one planar
+// face, or profiles of one sketch, not both." while the click most often
+// meant another input: the face an extrusion starts at (Start: Object)
+// while Profiles was still the active input.
+
+// Whether a click on `item` goes into Profiles that hold `held`: a face
+// only when they hold no profile or curve and no other face (the face they
+// hold is taken, so that its click removes it); a profile or curve only
+// when they hold no face.
+bool profilesTake(const SelectionItem& item, const Selection& held);
+
+enum class ProfilesCommand { Extrude, Revolve };
+
+// The status bar's text for a click on `item` that profilesTake refuses,
+// or an empty text for one it takes or one refused for another reason (a
+// face that is not `planar`). `start` is Extrude's Start choice
+// (`profile_plane`, `offset`, `object`): a planar face refused beside
+// sketch profiles is most likely the plane to start at.
+QString profilesRefused(const SelectionItem& item, const Selection& held, bool planar, ProfilesCommand command,
+                        const QString& start = QString());
+
+// The profile that Extrude and the other profile commands take by
+// themselves when they start (mitcad#1226), of `profiles`, the model's
+// `profiles` query (the newest sketch's last). Of the newest sketch with an
+// unused profile, the last unused one that the sketch's own curves bound;
+// one that the face the sketch lies on bounds in part (`face_bounded`: the
+// face's leftover region around the drawn shapes) only when the sketch has
+// no other unused profile. None when every profile is used. Given a
+// `component` (mitcad#3642), only of that component's sketches (the rows'
+// `component`; a row without one is the root's, C0).
+std::optional<SelectionItem> automaticProfile(const QJsonArray& profiles, const QString& component = QString());
+
+// The `init` of the profile commands (Extrude, Revolve, Sweep, Helix,
+// Emboss, Cell Grid, the sheet and surface commands): an empty Profiles
+// takes automaticProfile's pick of the model's `profiles` query of the
+// active component's sketches (mitcad#3642: never a newer sketch of
+// another component, which the feature, made in the active component,
+// could take only as a link; none when the active component has no unused
+// profile, and Profiles wait for clicks); a region of a
+// QR code brings the code's other dark regions, so that the code extrudes
+// whole (mitcad#473). A region of a 3D sketch (mitcad#1550) is taken alone
+// (mitcad#2087): the planar `sketch` query, which refuses a 3D sketch, is
+// asked only for a planar sketch.
+void newestProfile(CommandState& state, const CommandContext& context);
+
+// The outline set of a sketch (mitcad#2194, core/model-api commands.md
+// "The outline set"): the regions its own curves bound at an even nesting
+// depth, a plate less its holes, as the model's `profiles` query marks them
+// (`outline`), or none when its closed curves cross (`curves_cross`).
+struct OutlinePick {
+  // Its unused members, as Profiles entries of the sketch.
+  Selection items;
+  // The sketch's closed curves cross: it has no outline set.
+  bool crossing = false;
+};
+
+// The outline pick of `sketch` in `profiles`, the model's `profiles` query;
+// the entries name `occurrence` (where the sketch is shown).
+OutlinePick sketchOutline(const QJsonArray& profiles, const QString& sketch,
+                          const QString& occurrence = QString());
+
+// The state's text (CommandState::text) that names the sketch whose closed
+// curves cross, set when Extrude or Revolve started on it or a whole sketch
+// so was picked for Profiles (mitcad#2194); empty otherwise.
+QString crossingSketch(const CommandState& state);
+
+// The `init` of Extrude and Revolve (mitcad#2194): a whole sketch selected
+// before the command becomes its outline pick (expandWholeSketches); an
+// empty Profiles takes the unused members of the outline set of the sketch
+// newestProfile would take a region of, else newestProfile's region (the
+// set all used, or the sketch's closed curves cross, which the panel then
+// says: crossingNote). A QR code's region keeps newestProfile's rule.
+void newestOutline(CommandState& state, const CommandContext& context);
+
+// Each whole sketch (SelectKind::Sketch) in Profiles, picked on its Browser
+// row or its timeline cell, replaced by the unused members of its outline
+// set, after the entries already there; for a sketch whose closed curves
+// cross, by nothing, and crossingSketch names it. Profiles' onPick and
+// newestOutline's first step.
+void expandWholeSketches(CommandState& state, const CommandContext& context);
+
+// The panel's words while Profiles hold nothing but regions of a sketch
+// whose closed curves cross (crossingSketch), or nothing at all: that its
+// areas are to be clicked. Empty otherwise. Extrude's and Revolve's note
+// and the empty Profiles' message.
+QString crossingNote(const CommandState& state, const CommandContext& context);
+
+// Whether a row of the `profiles` query is drawn without fill by Show
+// profiles (mitcad#2194): a region the sketch's own curves bound outside
+// its outline set (a hole's disc), of a sketch whose closed curves do not
+// cross.
+bool unfilledProfile(const QJsonObject& row);
+
+// Revolve's and Sweep's Profiles hold sketch profiles or sketch curves,
+// one kind (mitcad#3447): curves alone, of one sketch or several, are one
+// profile of curves (`profile_curves`). The Profiles' onPick: a sketch
+// curve clicked leaves out the profiles held (the one the command took by
+// itself too), a profile or a whole sketch clicked leaves out the curves
+// held; logged "<command> Profiles: sketch curve taken, <n> other picks
+// left out" (or "profile taken"). A face is held alone already
+// (profilesTake).
+void keepCurvesOrProfiles(CommandState& state, const SelectionItem& picked, const QString& command);
+
+// Extrude's Sketch and Manual Profile Selection (mitcad#3642, GitHub
+// mitcad/Mitcad#1234): the input `sketch` (kSketchInput, one whole sketch,
+// SelectKind::Sketch) shows the sketch whose regions Profiles hold, and
+// takes another sketch; the check `manual_profiles` (kManualProfiles,
+// remembered) leaves a chosen sketch's regions for clicks instead of its
+// outline set. Profiles stay the input that holds the regions.
+constexpr const char kSketchInput[] = "sketch";
+constexpr const char kManualProfiles[] = "manual_profiles";
+
+// The form the Sketch keeps a pick in: a profile or a sketch curve clicked
+// in the view stands for its sketch, at the occurrence clicked.
+SelectionItem sketchOfPick(const SelectionItem& picked);
+
+// The Sketch set to the one sketch whose profiles or curves Profiles hold
+// (a whole sketch too), at the first one's occurrence; emptied when they
+// hold a face; left as it is when they hold nothing or several sketches'
+// curves. Without the Sketch's reaction (sketchChosen). After a click in
+// Profiles and in an edited feature's load.
+void followProfilesSketch(CommandState& state);
+
+// Extrude's start in place of newestOutline: with Manual Profile Selection
+// off, newestOutline (a whole sketch selected before as its outline set,
+// else the active component's newest sketch's), the Sketch following
+// Profiles; on, a whole sketch selected before, or else the sketch
+// newestOutline would take regions of (of the active component), becomes
+// the Sketch with Profiles empty for clicks; regions selected before stay
+// as they are either way.
+void startSketchProfiles(CommandState& state, const CommandContext& context);
+
+// The Sketch's reaction to a change (its onChange): another sketch empties
+// Profiles (the picks of the sketch before leave), then, with Manual
+// Profile Selection off, takes the new sketch's outline set as the start
+// does of that sketch alone (a QR code whole, else its newest unused
+// region; none when its regions are used); the Sketch cleared takes the
+// picks of the sketch it held out of Profiles. The same sketch again
+// changes nothing.
+void sketchChosen(CommandState& state, const CommandContext& context);
+
+// A whole sketch clicked into Profiles (its Browser row) with Manual
+// Profile Selection on becomes the Sketch instead (sketchChosen), its
+// regions left for clicks; whether it was. Profiles' onPick, before
+// expandWholeSketches.
+bool manualSketchPick(const SelectionItem& picked, CommandState& state, const CommandContext& context);
+
+// Manual Profile Selection's reaction: the Sketch's regions leave
+// Profiles; turned off, they take its outline set again (as sketchChosen).
+// Nothing without a Sketch.
+void manualProfilesChanged(CommandState& state, const CommandContext& context);
+
+// What the panel says while Manual Profile Selection is on, a Sketch is
+// held and Profiles are empty: to click its areas; empty otherwise.
+QString manualProfilesNote(const CommandState& state);
+
+} // namespace mitcad::cmd

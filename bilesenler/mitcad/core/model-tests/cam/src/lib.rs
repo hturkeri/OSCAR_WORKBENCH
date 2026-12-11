@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MIT
+//! Tests of the Mitcad model through its JSON api: CAM (mitcad#1013):
+//! setups, operations and machines kept with the design, their tool
+//! libraries, toolpaths computed from faces, sketch profiles and points,
+//! out-of-date marks, the G-code of a setup in millimetres and inches,
+//! the design file's `cam` section and the machine library's files, on
+//! the mock kernel.
+//!
+//! A test crate of its own, so that a test added here recompiles only
+//! this crate (core/model-tests/README.md).
+#![cfg(test)]
+
+// The api's commands for the mock kernel come compiled from the support
+// crate instead of being compiled again here (mitcad#2867).
+use mitcad_model_tests_support as _;
+
+/// Held by a test while it sets the user's CAM library folder (one
+/// folder for the whole process).
+pub(crate) static USER_LIBRARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod cam_tests;
+
+// The stock simulation (mitcad#1013, phase 3).
+mod simulate_tests;
+
+// Turning on a lathe (mitcad#1869).
+mod turning_tests;
+
+// Live tools on a lathe with a C axis (mitcad#2067).
+mod live_tests;
+
+// The mill-turn's Y axis, B head, sub-spindle, 3D stock and wrapped
+// sketches (mitcad#2319).
+mod axes_tests;
+
+// Live tools on the sub-spindle and its machine data (mitcad#2375).
+mod sub_live_tests;
+
+// The sub-spindle's body and moving zones, a control that mirrors only Z
+// there, the main spindle's operations after it (mitcad#2392).
+mod sub_body_tests;
+
+// The sub-spindle drawn in Simulate, the turret's body against it, its own
+// profile (mitcad#2405).
+mod sub_turret_tests;
+
+// The fixed and moving zones and the turret drawn in Simulate, the
+// turret's body against the main chuck and the fixed zones, a body per
+// station (mitcad#2412).
+mod turret_tests;
+
+// Manual G-code in a lathe setup's program (mitcad#2506).
+mod manual_tests;
+
+// Turn Finishing into undercuts: the Plunge choice (mitcad#2503).
+mod plunge_tests;
+
+// A turning tool's and a boring bar's insert and holder (mitcad#2502).
+mod insert_tests;
+
+// The holder library: milling tools' holders by name (TL6a).
+mod holder_library_tests;
+
+// What Simulate's player draws for each operation's tool (S4a).
+mod tool_bodies_tests;
+
+// Turn Roughing into undercuts: its Plunge choice, the G71 kept for the
+// roughing without one, the finish after it (mitcad#2549).
+mod rough_plunge_tests;
+
+// A sketch text refused as a CAM outline, with Explode Text named; the
+// curves it makes cut (mitcad#2588).
+mod text_outline_2588_tests;
+// Contour on the line with an engraving cutter or a chamfer mill
+// (mitcad#2589).
+mod v_bit_contour_tests;
+// A Contour's finishing passes and finish feedrate (the Passes heading).
+mod finishing_passes_tests;
+// Estlcam's CNC controller as a milling post (mitcad#2625).
+mod estlcam_2625_tests;
+// Turn Roughing and Turn Finishing within limits along Z, the spun target
+// of a mill-turn setup (mitcad#2629).
+mod spun_limits_2629_tests;
+// A lathe setup's work zero along the spindle axis with its Origin Z
+// (mitcad#2761).
+mod work_zero_2761_tests;
+// Reverse Z on a lathe setup: the part turned from its other end
+// (mitcad#2763).
+mod reverse_z_2763_tests;
+// A limit in X on Turn Roughing, Turn Finishing and Turn Facing (GitHub
+// mitcad/Mitcad#834).
+mod x_limit_834_tests;
+// The entry at a turning limit towards the face for a tool without its
+// insert and holder: refused in words, never straight down (mitcad#2760).
+mod turn_entry_2760_tests;
+// Points profiles of a lathe setup that Turn Roughing and Turn Finishing
+// follow, a bar turned without bodies (mitcad#2766).
+mod points_profile_2766_tests;
+// A points profile's copy and eye leave the toolpaths up to date; only the
+// profile an operation follows counts for it (mitcad#2767).
+mod points_profile_2767_tests;
+// Turn Threading from the thread table and the picked face: depths by
+// form, partial-profile inserts, tapered threads (mitcad#2782, GitHub
+// mitcad/Mitcad#852).
+mod threading_2782_tests;
+// A lathe setup without bodies end to end: facing, the stepped pin, a
+// tube's bore, the post and Simulate in 3D on an empty design
+// (mitcad#2816).
+mod bar_only_2816_tests;
+// A points profile deleted: refused naming its operations while they follow
+// it; the edit keeps the toolpaths up to date (mitcad#2817).
+mod points_profile_2817_tests;
+// Rest Machining from the earlier operations of its setup or a chosen
+// one, by the stock as they cut it (mitcad#2821).
+mod rest_2821_tests;
+// Posts of the user's own and the changed lines of a repeat post
+// (mitcad#2838).
+mod my_post_2838_tests;
+// Adaptive Clearing's maximum engagement; no stepover for it or Rest
+// Machining (mitcad#2824, GitHub mitcad/Mitcad#880).
+mod adaptive_engagement_2824_tests;
+// Each failed operation of a Generate marked with its reason until its
+// inputs change; a setup's own failure kept as the setup's (mitcad#2841).
+mod generate_failures_2841_tests;
+// Save as My Post for MillenniumOS and Estlcam: the tool table, probing,
+// one work zero and the notices by the units (mitcad#2880).
+mod my_post_2880_tests;
+// Haas mills on the classic control and the example Mini Mill
+// (mitcad#2901).
+mod haas_pre_ngc_2901_tests;
+// A setup that cannot be computed for want of a machine gives its error in
+// cam_setups, as one whose work is not found does (mitcad#2891).
+mod setup_error_2891_tests;
+// Duplicate: a copy of an operation right after it, to change and use
+// again (mitcad#3019).
+mod duplicate_3019_tests;
+// A Contour's ramp down the contour: kept, generated, posted, simulated,
+// cleared and refused (mitcad#3017, GitHub mitcad/Mitcad#1028).
+mod contour_ramp_3017_tests;
+// A Contour's outlines each on its own side, flipped by their arrows
+// (mitcad#3018).
+mod contour_sides_3018_tests;
+// Post Process of some of a setup's operations: their moves from the whole
+// program, a lathe finish without its roughing as moves (mitcad#2806).
+mod post_selection_2806_tests;
+// Select Chain: the loop of edges round the level face beside a picked
+// edge, `cam_edge_chain` (mitcad#3013).
+mod edge_chain_3013_tests;
+// A mill setup's work axes: the orientation (Z and X, Z and Y, X and Y),
+// a Y pick and a flip of each given axis (mitcad#3012, GitHub
+// mitcad/Mitcad#1024).
+mod mill_axes_3012_tests;
+// A Contour's leads and tangential extension beside an open outline
+// checked against the setup's bodies (mitcad#3079).
+mod open_contour_part_3079_tests;
+// The ramp down the contour and flipped outlines beside open outlines
+// (mitcad#3045).
+mod open_contour_3045_tests;
+// Router Edge milling: a Router Edge's cut run with its own router bit
+// (mitcad#2604, step 7).
+mod router_edge_2604_tests;
+// Insert Tip Radius on Turn Threading and the partial-profile depth
+// without a standard; old operations keep their programs (mitcad#3641,
+// GitHub mitcad/Mitcad#1253).
+mod threading_3641_tests;
+// Parts nested on stock sheets, a setup and a PDF page per sheet
+// (mitcad#3362).
+mod nest_3362_tests;
+// What Simulate reads beside the drawn moves: the work offset, each drawn
+// move's source move, the sub-spindle's program moves, a mill's tool
+// stick-out and spindle nose (mitcad#3629, GitHub mitcad/Mitcad#1210).
+mod simulate_readout_3629_tests;
+// Router Edge milling on each nested copy, and parts linked from two
+// projects nested together (mitcad#3698).
+mod nest_3698_tests;
+// 2D Chamfer: a chamfer mill's cone on the top edge, checked against the
+// setup's bodies.
+mod chamfer_2d_tests;
+// More milling tool kinds: kept, put, and refused by the operations
+// that do not use them yet.
+mod milling_tool_kinds_tests;
+// The speeds and feeds calculator: stock material, a tool's speeds per
+// material, and `cam_cutting_calculate`.
+mod cutting_calculator_tests;
+mod playback_tests;
+// A Contour's Entry Positions, lead kinds and Lead-Out (LK5a).
+mod entry_positions_tests;
+mod timeline_tests;

@@ -1,0 +1,973 @@
+// SPDX-License-Identifier: MIT
+//! A test on a cluster node (mitcad#2843, README.md "Cluster nodes"): the
+//! runner starts `ssh <node> <this program> --node-exec` and writes the
+//! job, one line of JSON, to its standard input; on the node the same
+//! program (the build tree is on the shared file system at the same path)
+//! enters the working folder, starts the command as the runner would start
+//! it here (`sys::spawn`: a systemd scope of its own with the test's
+//! memory limit, its working set sampled, `wait4`'s CPU time), its output
+//! into the test's log on the shared file system, and answers with one
+//! result line on its standard output, which ssh carries back into a reply
+//! file beside the log.
+//!
+//! The runner keeps ssh's standard input open while the test runs: when
+//! it closes it (a timeout, the runner stopping) or the connection drops,
+//! the node's side sees the end of its input and kills the test. A reply
+//! without a result line (ssh could not connect, the connection was lost,
+//! the node could not start the command) is a lost node, never a result
+//! of the test (`End::Lost`).
+//!
+//! Files the runner's machine has just written (a crate's test binaries
+//! linked a moment ago, its table) may be absent on a node for a while: its
+//! NFS client keeps an earlier lookup's absence cached. The job names the
+//! files its command reads that the runner sees (`Job::needs`); the node's
+//! side waits until it sees them too, reading their folders again (which
+//! drops the cached absence), for at most `VISIBLE_WAIT` (`wait_visible`,
+//! mitcad#2906). A file the runner does not see is not named, so a file
+//! that is really missing still fails the test at once.
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::sys::{self, Exit, Spec, Usage};
+
+/// The start of the node's result line.
+pub const RESULT: &str = "mitcad-testrun-node-result ";
+/// `--on-node`'s exit status when the node was lost before the command
+/// ended (EX_TEMPFAIL): the caller runs the command elsewhere.
+pub const LOST_EXIT: u8 = 75;
+/// After the runner closed a test's input, how long ssh gets to bring the
+/// node's answer before it is killed.
+const HARD_KILL_AFTER: Duration = Duration::from_secs(15);
+/// How often the node's side polls its test.
+const POLL: Duration = Duration::from_millis(100);
+/// How long the node's side waits for the files a job needs to become
+/// visible: beyond the NFS attribute cache's longest default (60 s), after
+/// which even a cached absence is looked up again.
+pub const VISIBLE_WAIT: Duration = Duration::from_secs(90);
+/// How often the node's side reads the folders of files not yet visible.
+const VISIBLE_POLL: Duration = Duration::from_millis(500);
+
+/// Variables of the runner's environment that a node does not take: the
+/// node's own session has its own (display, session bus, runtime folder,
+/// home, ssh, the shell's and systemd's own).
+const LOCAL_ONLY: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "TERM",
+    "MAIL",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "MANAGERPID",
+    "SYSTEMD_EXEC_PID",
+    "NOTIFY_SOCKET",
+    "WATCHDOG_PID",
+    "WATCHDOG_USEC",
+];
+const LOCAL_PREFIXES: &[&str] = &["SSH_", "XDG_", "DBUS_", "LISTEN_", "MEMORY_PRESSURE_"];
+
+/// The variables of the runner's environment a node takes: all but those
+/// of the runner's own session (`LOCAL_ONLY`, `LOCAL_PREFIXES`).
+pub fn forwarded(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    vars.filter(|(name, _)| {
+        !LOCAL_ONLY.contains(&name.as_str()) && !LOCAL_PREFIXES.iter().any(|p| name.starts_with(p))
+    })
+    .collect()
+}
+
+/// What a node runs: the command as `sys::Spec` gives it, in a working
+/// folder, with the variables to set on top of the node's session's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    pub cwd: PathBuf,
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub log: PathBuf,
+    pub limit: Option<u64>,
+    pub seq: u64,
+    pub cgroup: bool,
+    /// Files the command reads that the runner's machine sees when it
+    /// sends the job; the node waits until it sees them (`wait_visible`).
+    #[serde(default)]
+    pub needs: Vec<PathBuf>,
+    /// The modification times the runner saw of the files in `needs`, by
+    /// index (milliseconds since the epoch; none where it could not read
+    /// one): the node waits until each file it sees is that new too
+    /// (`wait_visible`, mitcad#3021), so that a binary an earlier build
+    /// left there, still in the node's cache, does not count as the one
+    /// linked a moment ago.
+    #[serde(default)]
+    pub modified: Vec<Option<u64>>,
+}
+
+impl Job {
+    /// A test's spec as a job: the runner's environment (`forwarded`) with
+    /// the spec's variables on top, in the runner's working folder.
+    pub fn of(spec: &Spec, cwd: PathBuf) -> Job {
+        let mut env = forwarded(std::env::vars());
+        env.extend(spec.env.iter().cloned());
+        Job {
+            cwd,
+            program: spec.program.clone(),
+            args: spec.args.clone(),
+            env,
+            log: spec.log.clone(),
+            limit: spec.limit,
+            seq: spec.seq,
+            cgroup: spec.cgroup,
+            needs: Vec::new(),
+            modified: Vec::new(),
+        }
+    }
+
+    /// Names a file the command reads, with its modification time as this
+    /// machine sees it now (`needs`, `modified`).
+    pub fn need(&mut self, path: PathBuf) {
+        self.modified.push(modified_ms(&path));
+        self.needs.push(path);
+    }
+
+    pub fn line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn parse(line: &str) -> Result<Job, String> {
+        serde_json::from_str(line.trim()).map_err(|e| format!("not a job: {e}"))
+    }
+
+    fn spec(&self, cgroup: bool) -> Spec {
+        Spec {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            log: self.log.clone(),
+            limit: self.limit,
+            seq: self.seq,
+            cgroup,
+            env: self.env.clone(),
+        }
+    }
+}
+
+/// The node's answer: how the command ended and what it used, or why it
+/// could not run (`error`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub success: bool,
+    pub code: Option<i32>,
+    pub cpu: f64,
+    pub peak: u64,
+    pub over_memory: bool,
+    pub tree: bool,
+    /// Killed on the node because the runner closed its input.
+    pub stopped: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Answer {
+    fn error(message: String) -> Answer {
+        Answer {
+            error: Some(message),
+            ..Answer::default()
+        }
+    }
+}
+
+/// How a test on a node ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Done {
+        exit: Exit,
+        usage: Usage,
+    },
+    /// No result came back: the node or the connection to it was lost, or
+    /// the node could not start the command.
+    Lost(String),
+    /// ssh ended with exit 255 and said nothing (mitcad#3451): it was
+    /// signalled on this machine (OpenSSH exits 255 without a word on
+    /// SIGTERM), not turned away by the node, which always says why
+    /// ("Connection closed by", "Timeout, server not responding",
+    /// "Permission denied"). The runner keeps the node while its agent
+    /// answers (`runner::cut_keeps_node`).
+    Cut(String),
+}
+
+/// The reply ssh brought back (the node's standard output and error and
+/// ssh's own messages) and ssh's exit status, as an end: the last result
+/// line, else lost with the reply's last line as the reason (cut when ssh
+/// ended with 255 and an empty reply).
+pub fn parse_reply(text: &str, ssh_code: Option<i32>) -> End {
+    let answer = text
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(RESULT))
+        .map(serde_json::from_str::<Answer>);
+    match answer {
+        Some(Ok(answer)) => match answer.error {
+            Some(error) => End::Lost(format!("the node could not run it: {error}")),
+            None => End::Done {
+                exit: Exit {
+                    success: answer.success,
+                    code: answer.code,
+                },
+                usage: Usage {
+                    cpu: answer.cpu,
+                    peak: answer.peak,
+                    over_memory: answer.over_memory,
+                    tree: answer.tree,
+                },
+            },
+        },
+        Some(Err(e)) => End::Lost(format!("the node's answer does not parse: {e}")),
+        None => {
+            let last = text.lines().rev().find(|l| !l.trim().is_empty());
+            let status = match ssh_code {
+                Some(code) => format!("ssh exit {code}"),
+                None => "ssh killed".to_owned(),
+            };
+            match last {
+                Some(line) => End::Lost(format!(
+                    "no answer from the node ({status}: {})",
+                    line.trim()
+                )),
+                None if ssh_code == Some(255) => {
+                    End::Cut(format!("no answer from the node ({status}, nothing said)"))
+                }
+                None => End::Lost(format!("no answer from the node ({status})")),
+            }
+        }
+    }
+}
+
+/// A path as one word of a POSIX shell (the command ssh hands the node's
+/// shell).
+pub fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// ssh to a node without questions, giving up on a connection that does
+/// not answer for 15 s; `user` from `MITCAD_CLUSTER_USER`, else ssh's own
+/// (the runner's user).
+pub fn ssh(address: &str) -> Command {
+    let mut command = Command::new("ssh");
+    command.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=5",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+    ]);
+    if let Some(user) = std::env::var("MITCAD_CLUSTER_USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+    {
+        command.arg("-l").arg(user);
+    }
+    command.arg(address).arg("--");
+    command
+}
+
+/// A command running on a node, seen from the runner.
+pub struct Remote {
+    child: Child,
+    /// Open while the command may run; closing it stops the command.
+    input: Option<ChildStdin>,
+    reply: PathBuf,
+    closed: Option<Instant>,
+    end: Option<End>,
+}
+
+impl Remote {
+    /// Starts the job on the node at `address`; ssh's output goes to
+    /// `reply`.
+    pub fn spawn(address: &str, job: &Job, reply: &Path) -> io::Result<Remote> {
+        let out = File::create(reply)?;
+        let errors = out.try_clone()?;
+        let program = std::env::current_exe()?;
+        let remote = format!("{} --node-exec", shell_word(&program.to_string_lossy()));
+        let mut child = ssh(address)
+            .arg(remote)
+            .stdin(Stdio::piped())
+            .stdout(out)
+            .stderr(errors)
+            .spawn()?;
+        let mut input = child.stdin.take();
+        if let Some(pipe) = input.as_mut() {
+            // A failed write shows as a lost node when ssh ends.
+            let _ = writeln!(pipe, "{}", job.line()).and_then(|()| pipe.flush());
+        }
+        Ok(Remote {
+            child,
+            input,
+            reply: reply.to_owned(),
+            closed: None,
+            end: None,
+        })
+    }
+
+    /// The end once ssh has ended; never blocks.
+    pub fn poll(&mut self) -> Option<&End> {
+        if self.end.is_none() {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    let text = fs::read_to_string(&self.reply).unwrap_or_default();
+                    self.end = Some(parse_reply(&text, status.code()));
+                }
+                Ok(None) => {
+                    if self
+                        .closed
+                        .is_some_and(|at| at.elapsed() >= HARD_KILL_AFTER)
+                    {
+                        let _ = self.child.kill();
+                    }
+                }
+                Err(e) => self.end = Some(End::Lost(format!("cannot wait for ssh: {e}"))),
+            }
+        }
+        self.end.as_ref()
+    }
+
+    /// Stops the command: its input closes, the node kills it and answers;
+    /// ssh is killed when no answer comes.
+    pub fn kill(&mut self) {
+        self.input = None;
+        self.closed.get_or_insert_with(Instant::now);
+    }
+
+    /// Gives the node up: ssh is killed now (the node's side, if it still
+    /// runs, sees its input end and kills the command).
+    pub fn abandon(&mut self) {
+        self.input = None;
+        self.closed.get_or_insert_with(Instant::now);
+        let _ = self.child.kill();
+    }
+}
+
+/// The node's side (`--node-exec`): reads the job from the first line of
+/// the standard input, runs it and prints the result line. The exit
+/// status is 0 whenever an answer was printed.
+pub fn node_exec() -> u8 {
+    let mut line = String::new();
+    if io::stdin().lock().read_line(&mut line).is_err() || line.trim().is_empty() {
+        eprintln!("mitcad-testrun --node-exec: no job on the standard input");
+        return 2;
+    }
+    let answer = match Job::parse(&line) {
+        Ok(job) => run_job(&job, watch_input()),
+        Err(e) => Answer::error(e),
+    };
+    println!(
+        "{RESULT}{}",
+        serde_json::to_string(&answer).unwrap_or_default()
+    );
+    let _ = io::stdout().flush();
+    0
+}
+
+/// A flag set when the standard input ends (the runner closed it, or the
+/// connection dropped).
+fn watch_input() -> Arc<AtomicBool> {
+    let ended = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ended);
+    thread::spawn(move || {
+        let mut sink = [0u8; 256];
+        let mut input = io::stdin();
+        while matches!(input.read(&mut sink), Ok(n) if n > 0) {}
+        flag.store(true, Ordering::SeqCst);
+    });
+    ended
+}
+
+fn run_job(job: &Job, ended: Arc<AtomicBool>) -> Answer {
+    match wait_visible(
+        &job.needs,
+        &job.modified,
+        VISIBLE_WAIT,
+        VISIBLE_POLL,
+        &ended,
+    ) {
+        Visible::All => {}
+        // The runner stopped the test before it began.
+        Visible::Stopped => {
+            return Answer {
+                stopped: true,
+                ..Answer::default()
+            };
+        }
+        // The runner's machine sees it, this node does not: the node's
+        // fault (it is lost, the test runs again elsewhere), never the
+        // test's.
+        Visible::Missing(path) => {
+            return Answer::error(format!(
+                "{} is not visible on the node, or older there than the runner saw it, after {} s",
+                path.display(),
+                VISIBLE_WAIT.as_secs()
+            ));
+        }
+    }
+    if let Err(e) = std::env::set_current_dir(&job.cwd) {
+        return Answer::error(format!("cannot enter {}: {e}", job.cwd.display()));
+    }
+    let cgroup = job.cgroup && sys::cgroups_available();
+    let mut process = match sys::spawn(&job.spec(cgroup)) {
+        Ok(process) => process,
+        Err(e) => return Answer::error(format!("cannot start {}: {e}", job.program)),
+    };
+    let mut stopped = false;
+    let exit = loop {
+        if let Some(exit) = process.poll() {
+            break exit;
+        }
+        if !stopped && ended.load(Ordering::SeqCst) {
+            process.kill();
+            stopped = true;
+        }
+        thread::sleep(POLL);
+    };
+    let usage = process.usage();
+    Answer {
+        success: exit.success,
+        code: exit.code,
+        cpu: usage.cpu,
+        peak: usage.peak,
+        over_memory: usage.over_memory,
+        tree: usage.tree,
+        stopped,
+        error: None,
+    }
+}
+
+/// Whether the files a job needs became visible (`wait_visible`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Visible {
+    All,
+    /// The runner closed the input while the node waited.
+    Stopped,
+    /// Still not visible when the wait ended: the first such file.
+    Missing(PathBuf),
+}
+
+/// How much older than the runner saw it a file may look here and still
+/// count as the same (`wait_visible`): file systems keep modification
+/// times at different precisions (a second at the coarsest), while a
+/// binary of an earlier build is minutes or hours older.
+pub const MODIFIED_SLACK_MS: u64 = 2000;
+
+/// A file's modification time in milliseconds since the epoch, None when
+/// it cannot be read.
+pub fn modified_ms(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
+}
+
+/// Whether `path` is visible here and, with `modified` (the time the
+/// runner saw), not older than that (within `MODIFIED_SLACK_MS`).
+fn ready(path: &Path, modified: Option<u64>) -> bool {
+    match modified {
+        None => path.exists(),
+        Some(wanted) => {
+            modified_ms(path).is_some_and(|here| here.saturating_add(MODIFIED_SLACK_MS) >= wanted)
+        }
+    }
+}
+
+/// Waits until each of `paths` is visible here, for at most `wait`, and,
+/// where `modified` gives the time the runner saw (by index), as new as
+/// that (mitcad#3021: an earlier build's binary at the same path is not
+/// the one linked a moment ago): while one is not, the nearest folder of
+/// it that exists is opened and read whole each `every` (an NFS client then
+/// checks the folder's attributes with the server again and drops the
+/// absences it had cached, mitcad#2906), and the files are looked up again.
+/// Stops early when `stop` is set.
+pub fn wait_visible(
+    paths: &[PathBuf],
+    modified: &[Option<u64>],
+    wait: Duration,
+    every: Duration,
+    stop: &AtomicBool,
+) -> Visible {
+    let deadline = Instant::now() + wait;
+    let when = |i: usize| modified.get(i).copied().flatten();
+    let pending = || -> Vec<&PathBuf> {
+        paths
+            .iter()
+            .enumerate()
+            .filter(|&(i, p)| !ready(p, when(i)))
+            .map(|(_, p)| p)
+            .collect()
+    };
+    loop {
+        let missing = pending();
+        let Some(first) = missing.first() else {
+            return Visible::All;
+        };
+        let mut read = Vec::new();
+        for path in &missing {
+            revalidate(path, &mut read);
+            // An open of the file itself checks its attributes with the
+            // server again (close-to-open), where it is there but older.
+            if path.exists() {
+                let _ = File::open(path);
+            }
+        }
+        if pending().is_empty() {
+            return Visible::All;
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Visible::Stopped;
+        }
+        if Instant::now() >= deadline {
+            return Visible::Missing((*first).clone());
+        }
+        thread::sleep(every);
+    }
+}
+
+/// Opens and reads whole the nearest folder of `path` that exists (each
+/// folder once a round: `read` holds those read already).
+fn revalidate(path: &Path, read: &mut Vec<PathBuf>) {
+    for dir in path.ancestors().skip(1) {
+        if read.iter().any(|d| d == dir) {
+            return;
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for _entry in entries {}
+            read.push(dir.to_owned());
+            return;
+        }
+    }
+}
+
+/// `--on-node ADDRESS --log FILE -- COMMAND...`: runs a command on a node
+/// (`tools/check-all.sh`'s UI tests), its output into FILE (on the shared
+/// file system), and exits with its status; `LOST_EXIT` when the node was
+/// lost before it ended (the caller runs it elsewhere).
+pub fn on_node(address: &str, log: &Path, command: &[String]) -> u8 {
+    let Some((program, args)) = command.split_first() else {
+        eprintln!("mitcad-testrun --on-node: no command");
+        return 2;
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(e) => {
+            eprintln!("mitcad-testrun --on-node: no working folder: {e}");
+            return 2;
+        }
+    };
+    let log = cwd.join(log);
+    let spec = Spec {
+        program: program.clone(),
+        args: args.to_vec(),
+        log: log.clone(),
+        limit: None,
+        seq: u64::from(std::process::id()),
+        cgroup: false,
+        env: Vec::new(),
+    };
+    let job = Job::of(&spec, cwd);
+    let mut reply = log.clone().into_os_string();
+    reply.push(".node");
+    let reply = PathBuf::from(reply);
+    let mut remote = match Remote::spawn(address, &job, &reply) {
+        Ok(remote) => remote,
+        Err(e) => {
+            eprintln!("mitcad-testrun --on-node: cannot start ssh: {e}");
+            return LOST_EXIT;
+        }
+    };
+    loop {
+        if let Some(end) = remote.poll() {
+            return match end {
+                End::Done { exit, .. } => match exit.code {
+                    Some(code) => u8::try_from(code).unwrap_or(1),
+                    // Killed by a signal, as a shell reports SIGKILL.
+                    None => 137,
+                },
+                End::Lost(reason) | End::Cut(reason) => {
+                    eprintln!("mitcad-testrun --on-node {address}: {reason}");
+                    LOST_EXIT
+                }
+            };
+        }
+        thread::sleep(POLL);
+    }
+}
+
+/// Whether each node runs a job (`ctest --version` with a scope, its output
+/// into `dir/<name>.probe.log`) within `wait`: the program on the node,
+/// the shared folder, ssh without questions. Ok or the reason, a node each.
+pub fn probe(
+    nodes: &[(String, String)],
+    program: &str,
+    dir: &Path,
+    wait: Duration,
+) -> Vec<Result<(), String>> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| dir.to_owned());
+    let mut remotes: Vec<Result<Remote, String>> = nodes
+        .iter()
+        .enumerate()
+        .map(|(seq, (address, name))| {
+            let spec = Spec {
+                program: program.to_owned(),
+                args: vec!["--version".to_owned()],
+                log: dir.join(format!("{name}.probe.log")),
+                limit: None,
+                seq: seq as u64,
+                cgroup: true,
+                env: Vec::new(),
+            };
+            let job = Job::of(&spec, cwd.clone());
+            let reply = dir.join(format!("{name}.probe.reply"));
+            Remote::spawn(address, &job, &reply).map_err(|e| format!("cannot start ssh: {e}"))
+        })
+        .collect();
+    let deadline = Instant::now() + wait;
+    loop {
+        let waiting = remotes
+            .iter_mut()
+            .any(|r| r.as_mut().is_ok_and(|remote| remote.poll().is_none()));
+        if !waiting || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(POLL);
+    }
+    remotes
+        .into_iter()
+        .map(|remote| {
+            let mut remote = remote?;
+            match remote.poll().cloned() {
+                Some(End::Done { exit, .. }) if exit.success => Ok(()),
+                Some(End::Done { exit, .. }) => Err(match exit.code {
+                    Some(code) => format!("{program} --version failed on the node (exit {code})"),
+                    None => format!("{program} --version was killed on the node"),
+                }),
+                Some(End::Lost(reason) | End::Cut(reason)) => Err(reason),
+                None => {
+                    remote.abandon();
+                    Err(format!("no answer within {} s", wait.as_secs()))
+                }
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runners_session_stays_here() {
+        let vars = [
+            ("PATH", "/usr/bin"),
+            ("MITCAD_F3D_CORPUS", "/data/corpus"),
+            ("DISPLAY", ":0"),
+            ("XDG_RUNTIME_DIR", "/run/user/1"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus"),
+            ("SSH_AUTH_SOCK", "/tmp/agent"),
+            ("HOME", "/home/someone"),
+            ("CARGO_BUILD_JOBS", "8"),
+        ];
+        let kept = forwarded(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let names: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["PATH", "MITCAD_F3D_CORPUS", "CARGO_BUILD_JOBS"]);
+    }
+
+    #[test]
+    fn jobs_go_as_one_line() {
+        let job = Job {
+            cwd: PathBuf::from("/work/tree"),
+            program: "ctest".to_owned(),
+            args: vec![
+                "--test-dir".into(),
+                "build dir".into(),
+                "-R".into(),
+                "^a\\.b$".into(),
+            ],
+            env: vec![("MITCAD_CORPUS_JOBS".into(), "3".into())],
+            log: PathBuf::from("/work/tree/build/testrun/logs/a.b.log"),
+            limit: Some(4 << 30),
+            seq: 7,
+            cgroup: true,
+            needs: vec![PathBuf::from("/work/tree/target/debug/deps/a-0123")],
+            modified: vec![Some(1_764_660_000_123)],
+        };
+        let line = job.line();
+        assert!(!line.contains('\n'), "{line}");
+        assert_eq!(Job::parse(&line), Ok(job.clone()));
+        assert!(Job::parse("{").is_err());
+        // A runner of before mitcad#2906 sends no files to wait for.
+        let older = line.replace(r#","needs":["/work/tree/target/debug/deps/a-0123"]"#, "");
+        assert_ne!(older, line);
+        assert_eq!(Job::parse(&older).unwrap().needs, Vec::<PathBuf>::new());
+        // Nor, before mitcad#3021, their modification times.
+        let older = line.replace(r#","modified":[1764660000123]"#, "");
+        assert_ne!(older, line);
+        assert_eq!(
+            Job::parse(&older).unwrap().modified,
+            Vec::<Option<u64>>::new()
+        );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mitcad-testrun-remote-{name}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_node_waits_for_the_files_a_job_needs() {
+        let dir = scratch("visible");
+        let stop = AtomicBool::new(false);
+        let short = Duration::from_millis(10);
+        // Nothing to wait for, and files that are there: at once.
+        assert_eq!(wait_visible(&[], &[], short, short, &stop), Visible::All);
+        let table = dir.join("table.tsv");
+        fs::write(&table, "x\n").unwrap();
+        assert_eq!(
+            wait_visible(std::slice::from_ref(&table), &[], short, short, &stop),
+            Visible::All
+        );
+        // A binary in a folder written later (as the build links it): the
+        // wait sees it once it is there.
+        let binary = dir.join("deps").join("a-0123");
+        let later = binary.clone();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            fs::create_dir_all(later.parent().unwrap()).unwrap();
+            fs::write(&later, "").unwrap();
+        });
+        let needs = [table.clone(), binary.clone()];
+        let seen = wait_visible(
+            &needs,
+            &[],
+            Duration::from_secs(30),
+            Duration::from_millis(20),
+            &stop,
+        );
+        writer.join().unwrap();
+        assert_eq!(seen, Visible::All);
+        // A file that does not come: the first missing one, after the wait.
+        let never = dir.join("deps").join("never");
+        let start = Instant::now();
+        let needs = [binary, never.clone()];
+        assert_eq!(
+            wait_visible(&needs, &[], Duration::from_millis(100), short, &stop),
+            Visible::Missing(never.clone())
+        );
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        // The runner stopped the test: no further wait.
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(
+            wait_visible(&[never], &[], Duration::from_secs(30), short, &stop),
+            Visible::Stopped
+        );
+    }
+
+    #[test]
+    fn a_node_waits_for_the_binary_the_runner_saw_not_an_earlier_one() {
+        // mitcad#3021: the runner sees the binary linked a moment ago; the
+        // node still sees the one an earlier build left at the same path,
+        // an hour older.
+        let dir = scratch("modified");
+        let stop = AtomicBool::new(false);
+        let short = Duration::from_millis(10);
+        let binary = dir.join("a-0123");
+        fs::write(&binary, "this build's").unwrap();
+        let mut job = Job {
+            cwd: dir.clone(),
+            program: "true".to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            log: dir.join("t.log"),
+            limit: None,
+            seq: 1,
+            cgroup: false,
+            needs: Vec::new(),
+            modified: Vec::new(),
+        };
+        job.need(binary.clone());
+        let seen = job.modified[0].expect("the binary's time");
+        assert_eq!(modified_ms(&binary), Some(seen));
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let old = fs::OpenOptions::new().write(true).open(&binary).unwrap();
+        old.set_modified(hour_ago).unwrap();
+        drop(old);
+        // There, but older than the runner saw it: not yet.
+        assert_eq!(
+            wait_visible(
+                &job.needs,
+                &job.modified,
+                Duration::from_millis(100),
+                short,
+                &stop
+            ),
+            Visible::Missing(binary.clone())
+        );
+        // Without a time (an older runner), being there is enough.
+        assert_eq!(
+            wait_visible(&job.needs, &[None], short, short, &stop),
+            Visible::All
+        );
+        // This build's binary shows up: it starts.
+        let later = binary.clone();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            fs::write(&later, "this build's").unwrap();
+        });
+        let waited = wait_visible(
+            &job.needs,
+            &job.modified,
+            Duration::from_secs(30),
+            Duration::from_millis(20),
+            &stop,
+        );
+        writer.join().unwrap();
+        assert_eq!(waited, Visible::All);
+        // No binary yet at all: waits as for any missing file.
+        let absent = dir.join("b-4567");
+        assert_eq!(
+            wait_visible(
+                std::slice::from_ref(&absent),
+                &[Some(seen)],
+                short,
+                short,
+                &stop
+            ),
+            Visible::Missing(absent)
+        );
+    }
+
+    #[test]
+    fn a_job_stopped_while_it_waits_never_starts() {
+        let dir = scratch("missing");
+        let job = Job {
+            cwd: dir.clone(),
+            program: "true".to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            log: dir.join("t.log"),
+            limit: None,
+            seq: 1,
+            cgroup: false,
+            needs: vec![dir.join("gone")],
+            modified: vec![None],
+        };
+        let waited = wait_visible(
+            &job.needs,
+            &job.modified,
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+            &AtomicBool::new(false),
+        );
+        assert_eq!(waited, Visible::Missing(dir.join("gone")));
+        // Stopped while it waits: an answer of a stopped test, not an error,
+        // and the command never started (no log).
+        let stopped = run_job(&job, Arc::new(AtomicBool::new(true)));
+        assert!(stopped.stopped && stopped.error.is_none(), "{stopped:?}");
+        assert!(!stopped.success);
+        assert!(!job.log.exists());
+    }
+
+    #[test]
+    fn the_nodes_answer_is_the_tests_end() {
+        let answer = Answer {
+            success: false,
+            code: Some(8),
+            cpu: 12.5,
+            peak: 1 << 30,
+            over_memory: false,
+            tree: true,
+            stopped: false,
+            error: None,
+        };
+        let line = format!("{RESULT}{}", serde_json::to_string(&answer).unwrap());
+        let reply =
+            format!("Warning: Permanently added '192.0.2.5' to the list of known hosts.\n{line}\n");
+        let end = parse_reply(&reply, Some(0));
+        let End::Done { exit, usage } = end else {
+            panic!("{end:?}");
+        };
+        assert_eq!(exit.code, Some(8));
+        assert!(!exit.success);
+        assert_eq!(usage.cpu, 12.5);
+        assert_eq!(usage.peak, 1 << 30);
+        assert!(usage.tree);
+    }
+
+    #[test]
+    fn no_answer_is_a_lost_node() {
+        let end = parse_reply(
+            "ssh: connect to host 192.0.2.5 port 22: No route to host\n",
+            Some(255),
+        );
+        let End::Lost(reason) = end else {
+            panic!("{end:?}");
+        };
+        assert!(reason.contains("ssh exit 255"), "{reason}");
+        assert!(reason.contains("No route to host"), "{reason}");
+        assert!(matches!(parse_reply("", None), End::Lost(_)));
+        // The node could not start the command: lost too, never a failure
+        // of the test.
+        let error = Answer::error("cannot start ctest: not found".into());
+        let line = format!("{RESULT}{}\n", serde_json::to_string(&error).unwrap());
+        let End::Lost(reason) = parse_reply(&line, Some(0)) else {
+            panic!("an error is a lost node");
+        };
+        assert!(reason.contains("cannot start ctest"), "{reason}");
+    }
+
+    #[test]
+    fn a_silent_exit_255_is_a_cut_not_a_lost_node() {
+        // mitcad#3451: ssh given SIGTERM on this machine exits 255 and says
+        // nothing; that is a cut, which the runner does not take for an
+        // unreachable node while the node's agent answers.
+        for reply in ["", "\n", "  \n\n"] {
+            let end = parse_reply(reply, Some(255));
+            let End::Cut(reason) = end else {
+                panic!("{reply:?}: {end:?}");
+            };
+            assert!(reason.contains("ssh exit 255"), "{reason}");
+        }
+        // The node said why: lost.
+        assert!(matches!(
+            parse_reply("Connection closed by 192.0.2.5 port 22\n", Some(255)),
+            End::Lost(_)
+        ));
+        // Another exit or a killed ssh with nothing said: lost as before.
+        assert!(matches!(parse_reply("", Some(1)), End::Lost(_)));
+        assert!(matches!(parse_reply("", None), End::Lost(_)));
+    }
+
+    #[test]
+    fn shell_words_keep_their_quotes() {
+        assert_eq!(shell_word("/a b/c"), "'/a b/c'");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+}

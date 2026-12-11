@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: MIT
+// Autosave (P8, Autosave.hpp): what the main window tells its autosave
+// manager about the document. The window's own hooks are short: a new
+// document (installDocument), one opened or saved (loadDesign,
+// afterSaved), an imported design (startF3dImport) and Preferences.
+//
+// Recovery (P8c, Recovery.hpp): at start-up (main.cpp) and by File >
+// Recover Designs, the work that sessions which did not end normally
+// left; a document restored from it, and Save over its file.
+#include "../MainWindow.hpp"
+#include "../WindowManager.hpp"
+
+#include <cstddef>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <utility>
+
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLockFile>
+#include <QMessageBox>
+#include <QPointer>
+#include <QPushButton>
+#include <QTimer>
+#include <QtLogging>
+
+#include "../framework/Dialogs.hpp"
+#include "../framework/AppSettings.hpp"
+#include "../framework/Json.hpp"
+#include "../framework/ResultCache.hpp"
+#include "../view/ViewController.hpp"
+#include "Autosave.hpp"
+#include "F3dImport.hpp"
+#include "Recovery.hpp"
+#include "RemoteController.hpp"
+
+namespace mitcad {
+
+void MainWindow::createAutosave() {
+  m_autosave = new AutosaveManager(this);
+  // The document is the worker's during a job; a sketch command's preview
+  // is in the model until its panel closes, and is not the user's yet.
+  m_autosave->blocked = [this] {
+    if (modelBusy()) {
+      return QStringLiteral("busy");
+    }
+    // Edit in Place (mitcad#2321): the window's document is the linked
+    // design's, or a lent design's stand-in; not this design's recovery.
+    if (m_inPlaceHolder || m_inPlaceBorrower) {
+      return QStringLiteral("edit in place");
+    }
+    if (m_nativeUi && m_session) {
+      return QStringLiteral("command");
+    }
+    if (m_session && m_session->previewApplied()) {
+      return QStringLiteral("previewing");
+    }
+    return QString();
+  };
+  m_autosave->state = [this] {
+    const QJsonObject document = queryObject({{QStringLiteral("query"), QStringLiteral("document")}});
+    return AutosaveManager::State{document.value(QStringLiteral("modified")).toBool(),
+                                  static_cast<quint64>(document.value(QStringLiteral("revision")).toInteger())};
+  };
+  m_autosave->snapshot = [this] {
+    // An open edit is written as it will be when it ends: the marker back
+    // where the edit restores it.
+    const int marker = autosaveMarker();
+    const Document& document = idleDocument();
+    const rust::String json = marker >= 0 ? document.to_json_with_marker(static_cast<std::size_t>(marker))
+                                          : document.to_json();
+    return AutosaveManager::Snapshot{QByteArray(json.data(), static_cast<qsizetype>(json.size())),
+                                     documentName(), m_filePath};
+  };
+  // The results computed since the last save go to the result store with
+  // each autosave (mitcad#1796): taken here with the snapshot, written on
+  // the autosave's thread.
+  m_autosave->results = [this]() -> std::function<QByteArray()> {
+    if (resultStoreDirectory().isEmpty()) {
+      return {};
+    }
+    auto taken =
+        std::make_shared<rust::Box<ResultWrites>>(idleDocument().take_results_to_write(resultStoreMinMs()));
+    if ((*taken)->count() == 0) {
+      return {};
+    }
+    return [taken] {
+      const rust::String json = (*taken)->write_taken();
+      return QByteArray(json.data(), static_cast<qsizetype>(json.size()));
+    };
+  };
+  m_autosave->resultsStored = [this](const QByteArray& json) {
+    reportStored({}, QJsonDocument::fromJson(json).object());
+  };
+  m_sourceAutosave = new AutosaveManager(this);
+  m_sourceAutosave->blocked = [this] {
+    if (modelBusy() || m_session || (!m_inPlaceHolder && !m_inPlaceKept)) {
+      return QStringLiteral("source unavailable");
+    }
+    return QString();
+  };
+  m_sourceAutosave->state = [this] {
+    const Document& source = m_inPlaceHolder ? *m_document : **m_inPlaceKept;
+    const QByteArray request = compactJson({{QStringLiteral("query"), QStringLiteral("document")}});
+    const QJsonObject info = parseObject(source.query(rustStr(request)));
+    return AutosaveManager::State{info.value(QStringLiteral("modified")).toBool(),
+                                  static_cast<quint64>(info.value(QStringLiteral("revision")).toInteger())};
+  };
+  m_sourceAutosave->snapshot = [this] {
+    const Document& source = m_inPlaceHolder ? *m_document : **m_inPlaceKept;
+    const QString path = m_inPlaceHolder ? m_inPlaceFile : m_inPlaceKeptFile;
+    const int marker = m_inPlaceHolder ? autosaveMarker() : -1;
+    const rust::String data = marker >= 0 ? source.to_json_with_marker(static_cast<std::size_t>(marker))
+                                         : source.to_json();
+    return AutosaveManager::Snapshot{QByteArray(data.data(), static_cast<qsizetype>(data.size())),
+                                     QFileInfo(path).fileName(), path};
+  };
+  m_autosave->apply(GeneralSettings::load());
+  m_sourceAutosave->apply(GeneralSettings::load());
+  m_viewController->generalChanged = [this] {
+    const GeneralSettings settings = GeneralSettings::load();
+    m_autosave->apply(settings);
+    m_sourceAutosave->apply(settings);
+    applyCacheSettings(); // the result store (P7d)
+    m_remote->settingsChanged(); // the git program, remote checks (P12 remote)
+  };
+  // After the dialog's OK has run: the untitled design may start again.
+  m_viewController->newDesignUnitsChanged = [this] {
+    QTimer::singleShot(0, this, [this] { newDesignUnitsChanged(); });
+  };
+}
+
+int MainWindow::autosaveMarker() const {
+  if (m_sketchRestoreMarker >= 0) {
+    return m_sketchRestoreMarker; // editing a sketch, also in a command of it
+  }
+  return m_session ? m_session->restoresMarker() : -1;
+}
+
+// ---------------------------------------------------------------------------
+// Recovery
+
+void MainWindow::recoverAtStart() {
+  if (m_import) {
+    // An .f3d design given at start-up comes in first; then the question.
+    connect(
+        m_import.data(), &F3dImport::finished, this,
+        [this] { QTimer::singleShot(0, this, [this] { recoverDocuments(true); }); }, Qt::SingleShotConnection);
+    return;
+  }
+  recoverDocuments(true);
+}
+
+void MainWindow::recoverDocuments(bool atStart) {
+  const QPointer<MainWindow> owner(this);
+  const QPointer<WindowManager> manager(windowManager());
+  const bool managed = !manager.isNull();
+  if (modelBusy() || m_import) {
+    showError(tr("Recover Designs waits until the design is computed or imported."));
+    return;
+  }
+  std::vector<RecoverableSession> sessions = findRecoverable(m_autosave->directory(), m_autosave->session());
+  if (sessions.empty()) {
+    qInfo().noquote() << QStringLiteral("Recovery: none");
+    if (!atStart) {
+      sheetInformation(this, tr("Recover Designs"), tr("There are no unsaved changes to recover."));
+    }
+    return;
+  }
+  qInfo().noquote() << QStringLiteral("Recovery: %1 document(s) found").arg(sessions.size());
+  if (atStart) {
+    // The Start action does not run after it (mitcad#3546).
+    m_recoveryOfferedAtStart = true;
+  }
+  for (const RecoverableSession& session : sessions) {
+    qInfo().noquote() << QStringLiteral("Recoverable %1").arg(session.describe());
+  }
+  const std::vector<std::size_t> chosen = askRecovery(this, sessions, atStart);
+  if (!owner || (managed && !manager)) return;
+  if (chosen.empty()) {
+    if (!sessions.empty()) {
+      qInfo().noquote() << QStringLiteral("Recovery: later, %1 document(s) kept").arg(sessions.size());
+    }
+    return;
+  }
+  bool reused = false;
+  for (std::size_t index : chosen) {
+    if (!owner || (managed && !manager)) break;
+    if (index >= sessions.size() || sessions[index].damaged()) continue;
+    RecoverableSession& session = sessions[index];
+    QString inPlaceError;
+    if (!session.path.isEmpty() && !settleInPlaceForOpen(session.path, inPlaceError)) {
+      if (!inPlaceError.isEmpty()) {
+        showError(inPlaceError);
+      }
+      continue;
+    }
+    QPointer<MainWindow> target;
+    if (manager && !session.path.isEmpty()) target = manager->findByPath(session.path);
+    if (!target && !reused && !owner->designOpen()) {
+      target = owner;
+      reused = true;
+    }
+    const bool created = !target && manager;
+    if (created) target = manager->createWindow(false, owner);
+    if (!owner || (managed && !manager)) break;
+    if (!target) {
+      if (managed) continue;
+      // A standalone host without a process window manager can restore
+      // one design; never replace a design just restored with another.
+      if (reused) break;
+      target = owner;
+      reused = true;
+    }
+    const bool restored = target->restoreRecovered(session);
+    if (!owner || (managed && !manager)) break;
+    if (!target) continue;
+    if (restored) {
+      if (manager) manager->present(target);
+    } else if (created && manager && !target->designOpen()) {
+      manager->closeWindow(target);
+    }
+  }
+  // Unselected or failed sessions keep their files; only the locks go.
+}
+
+bool MainWindow::restoreRecovered(RecoverableSession& session) {
+  const QPointer<MainWindow> owner(this);
+  const QString name = session.document;
+  const bool saved = maybeSave();
+  if (!owner) return false;
+  if (!saved) {
+    qInfo().noquote() << QStringLiteral("Recovery of %1 cancelled").arg(name);
+    return false;
+  }
+  QFile file(session.designFile());
+  QByteArray json;
+  if (file.open(QIODevice::ReadOnly)) {
+    json = file.readAll();
+  }
+  QString error;
+  if (json.size() != session.size || fileDigest(json) != session.digest) {
+    error = tr("The autosaved file %1 is not as it was written.").arg(QDir::toNativeSeparators(file.fileName()));
+  }
+  const QString path = session.path;
+  QJsonArray messages;
+  // On the worker, as a design file is opened: read, its links followed
+  // when it has a file (relative to it), computed by installDocument. Not
+  // marked saved: its changes are in no file yet.
+  const DocumentMaker read = [&](ModelJob& job) {
+    job.setStage(tr("Reading the recovered %1").arg(name));
+    rust::Box<Document> document = load_document(rustStr(json));
+    if (!path.isEmpty()) {
+      // What its file has that this MitCad did not read (fields a newer
+      // MitCad wrote, mitcad#1132; a CAM section it could not read,
+      // mitcad#2581) is not in the autosaved text: kept from the file, so
+      // that Save over it asks first and an agent's save is refused, as
+      // for the design opened from it (mitcad#2587). A file that cannot be
+      // read for it does not keep the work from being recovered.
+      try {
+        document->command(rustStr(compactJson(
+            {{QStringLiteral("cmd"), QStringLiteral("keep_fields_not_read")}, {QStringLiteral("path"), path}})));
+      } catch (const std::exception& e) {
+        qWarning().noquote() << QStringLiteral("Unknown fields not read: %1").arg(errorText(e));
+      }
+      const QByteArray links = compactJson({{QStringLiteral("cmd"), QStringLiteral("update_links")},
+                                            {QStringLiteral("base"), QFileInfo(path).absolutePath()}});
+      const AttachedJob attached(*document, job);
+      messages = parseObject(document->command(rustStr(links))).value(QStringLiteral("messages")).toArray();
+    }
+    return document;
+  };
+  if (error.isEmpty()) {
+    const bool installed = installDocument(name, path, read, error);
+    if (!owner) return false;
+    if (!installed && error.isEmpty()) {
+      // Cancelled: the window's document stays, the session for later.
+      qInfo().noquote() << QStringLiteral("Recovering %1 cancelled").arg(name);
+      showHint(tr("Recovering %1 canceled; it can be recovered later.").arg(name));
+      return false;
+    }
+  }
+  if (!error.isEmpty()) {
+    const QString message = tr("Could not recover %1:\n%2").arg(name, error);
+    qWarning().noquote() << QStringLiteral("Recovery of %1 failed: %2").arg(name, error);
+    sheetWarning(this, tr("Recover Designs"), message);
+    return false;
+  }
+  // The document is the one it was; its file, if any, is still to be
+  // written. The earlier session's files stay until this one has written it.
+  if (path.isEmpty()) {
+    m_documentName = name;
+  } else {
+    m_recoveredDigest = session.baseDigest;
+  }
+  m_autosave->recovered(session.baseDigest, session.session, std::move(session.lock));
+  m_autosave->saveSoon();
+  updateWindowTitle();
+  for (const QJsonValue& message : std::as_const(messages)) {
+    qInfo().noquote() << agentText(message.toString()); // the agents' detail (mitcad#3920)
+  }
+  qInfo().noquote() << QStringLiteral("Recovered %1 from autosave of %2")
+                           .arg(name, session.savedAt.toString(Qt::ISODate));
+  showHint(tr("Recovered %1. Its changes are not saved yet.").arg(name));
+  // The linked files read again (mitcad#1416), after the hint.
+  showLinkMessages(messages);
+  // What its file has that this MitCad did not read, as on opening it
+  // (mitcad#2587).
+  if (!path.isEmpty()) {
+    warnUnknownFields();
+  }
+  return true;
+}
+
+std::optional<bool> MainWindow::askOverwriteChanged() {
+  if (!m_recoveredDigest) {
+    return true;
+  }
+  QFile file(m_filePath);
+  bool compared = false;
+  if (file.open(QIODevice::ReadOnly)) {
+    const QByteArray bytes = file.readAll();
+    compared = file.error() == QFileDevice::NoError && !m_recoveredDigest->isEmpty();
+    file.close();
+    if (compared && fileDigest(bytes) == *m_recoveredDigest) {
+      return true;
+    }
+  } else {
+    // QFile's open error also covers a file that cannot be read. Only a
+    // missing directory entry can be saved without asking.
+    std::error_code error;
+    const auto entry = std::filesystem::symlink_status(
+        std::filesystem::u8path(m_filePath.toUtf8().toStdString()), error);
+    if (entry.type() == std::filesystem::file_type::not_found &&
+        (!error || error == std::errc::no_such_file_or_directory)) {
+      return true;
+    }
+  }
+  const QString name = documentName();
+  if (compared) {
+    qInfo().noquote() << QStringLiteral("Save conflict: %1 changed since it was opened").arg(m_filePath);
+  } else {
+    qInfo().noquote() << QStringLiteral("Save conflict: %1 could not be compared").arg(m_filePath);
+  }
+  QMessageBox box(QMessageBox::Warning, tr("MitCad"),
+                  compared ? tr("%1 has changed since the recovered design was opened from it.").arg(name)
+                           : tr("Could not compare %1 with the file the recovered design was opened from.").arg(name),
+                  QMessageBox::NoButton, this);
+  box.setInformativeText(tr("Overwrite the file with the recovered design, or save the recovered design "
+                            "as another file?"));
+  QPushButton* overwrite = box.addButton(tr("&Overwrite"), QMessageBox::DestructiveRole);
+  QPushButton* another = box.addButton(tr("Save &As…"), QMessageBox::AcceptRole);
+  box.addButton(QMessageBox::Cancel);
+  box.setDefaultButton(another);
+  prepareModal(&box);
+  execDialog(&box);
+  if (box.clickedButton() == overwrite) {
+    qInfo().noquote() << QStringLiteral("Save conflict: overwrite");
+    return true;
+  }
+  if (box.clickedButton() == another) {
+    qInfo().noquote() << QStringLiteral("Save conflict: save as");
+    return false;
+  }
+  qInfo().noquote() << QStringLiteral("Save conflict: cancelled");
+  return std::nullopt;
+}
+
+} // namespace mitcad

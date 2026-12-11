@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: MIT
+#include "Command.hpp"
+
+#include <algorithm>
+#include <exception>
+#include <set>
+#include <utility>
+
+#include <QCoreApplication>
+
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+
+namespace mitcad {
+
+namespace {
+
+const Selection kNoItems;
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// CommandContext
+
+QJsonArray CommandContext::queryArray(const QString& name) const {
+  return query({{QStringLiteral("query"), name}}).toArray();
+}
+
+QJsonObject CommandContext::queryObject(const QJsonObject& request) const {
+  return query(request).toObject();
+}
+
+QString CommandContext::bodyName(const QString& uid) const {
+  for (const QJsonValue& value : queryArray(QStringLiteral("bodies"))) {
+    const QJsonObject body = value.toObject();
+    if (body.value(QStringLiteral("uid")).toString() == uid) {
+      return body.value(QStringLiteral("name")).toString(uid);
+    }
+  }
+  return uid;
+}
+
+QString CommandContext::featureName(const QString& uid) const {
+  for (const QJsonValue& value :
+       queryObject({{QStringLiteral("query"), QStringLiteral("timeline")}})
+           .value(QStringLiteral("features"))
+           .toArray()) {
+    const QJsonObject feature = value.toObject();
+    if (feature.value(QStringLiteral("uid")).toString() == uid) {
+      return feature.value(QStringLiteral("name")).toString(uid);
+    }
+  }
+  return uid;
+}
+
+QString CommandContext::valueText(const QJsonValue& slot, const QString& owner) const {
+  if (slot.isDouble()) {
+    return QString::number(slot.toDouble());
+  }
+  const QString name = slot.toString();
+  for (const QJsonValue& value : queryArray(QStringLiteral("parameters"))) {
+    const QJsonObject parameter = value.toObject();
+    if (parameter.value(QStringLiteral("name")).toString() != name) {
+      continue;
+    }
+    // The feature's own dimension shows its expression; a
+    // parameter it borrows keeps being referred to by name.
+    if (parameter.value(QStringLiteral("owner")).toString() == owner) {
+      return parameter.value(QStringLiteral("expression")).toString();
+    }
+    return name;
+  }
+  return name;
+}
+
+int CommandContext::edgeCount(const Selection& items) const {
+  std::set<std::pair<QString, int>> edges;
+  for (const SelectionItem& item : items) {
+    const auto shape = bodyShape(item.owner);
+    if (!shape) {
+      continue;
+    }
+    const std::string name = item.name.toStdString();
+    if (item.kind == SelectKind::Edge) {
+      for (const int edge : shape->find_edges(name)) {
+        edges.emplace(item.owner, edge);
+      }
+    } else if (item.kind == SelectKind::Face) {
+      for (const int face : shape->find_faces(name)) {
+        for (TopExp_Explorer it(shape->face(face), TopAbs_EDGE); it.More(); it.Next()) {
+          const int edge = shape->edge_index(it.Current());
+          if (edge >= 0) {
+            edges.emplace(item.owner, edge);
+          }
+        }
+      }
+    }
+  }
+  return static_cast<int>(edges.size());
+}
+
+QString CommandContext::lengthUnit() const {
+  try {
+    return queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+        .value(QStringLiteral("units"))
+        .toObject()
+        .value(QStringLiteral("length"))
+        .toString(QStringLiteral("mm"));
+  } catch (const std::exception&) {
+    return QStringLiteral("mm");
+  }
+}
+
+LengthFormat CommandContext::lengthFormat() const {
+  LengthFormat format;
+  try {
+    const QJsonObject units =
+        queryObject({{QStringLiteral("query"), QStringLiteral("document")}}).value(QStringLiteral("units")).toObject();
+    format.unit = units.value(QStringLiteral("length")).toString(QStringLiteral("mm"));
+    format.display = lengthDisplayFromName(units.value(QStringLiteral("length_display")).toString());
+  } catch (const std::exception&) {
+    format.unit = QStringLiteral("mm");
+  }
+  return format;
+}
+
+QJsonObject CommandContext::documentUnits() const {
+  try {
+    return queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+        .value(QStringLiteral("units"))
+        .toObject();
+  } catch (const std::exception&) {
+    return {};
+  }
+}
+
+double CommandContext::unitMillimetres() const {
+  static const QHash<QString, double> sizes = {
+      {QStringLiteral("mm"), 1.0},     {QStringLiteral("cm"), 10.0},
+      {QStringLiteral("m"), 1000.0},   {QStringLiteral("um"), 0.001},
+      {QStringLiteral("in"), 25.4},    {QStringLiteral("ft"), 304.8},
+      {QStringLiteral("mil"), 0.0254}, {QStringLiteral("yd"), 914.4}};
+  return sizes.value(lengthUnit(), 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Inputs
+
+bool InputDef::accepts(const SelectionItem& item) const {
+  return type == Type::Selection && filter.testFlag(item.kind) &&
+         !(refusesMeshes && item.geometry == QStringLiteral("mesh")) && (takesOpenings || !isOpeningEdge(item)) &&
+         (!test || test(item));
+}
+
+bool InputDef::takesWholeOpenings(const CommandState& state) const {
+  return takesOpenings && !freeEdgesOnly && (wholeOpeningCheck.isEmpty() || state.checked(wholeOpeningCheck));
+}
+
+SelectFilter InputDef::filterIn(const CommandState& state) const {
+  return filterNow ? (filterNow(state) & filter) : filter;
+}
+
+bool InputDef::acceptsIn(const SelectionItem& item, const CommandState& state) const {
+  return accepts(item) && filterIn(state).testFlag(item.kind) && (!testNow || testNow(item, state));
+}
+
+bool InputDef::takes(const SelectionItem& item) const {
+  if (accepts(item)) {
+    return true;
+  }
+  return alsoTakes.testFlag(item.kind) && convert && accepts(convert(item));
+}
+
+bool InputDef::takesIn(const SelectionItem& item, const CommandState& state) const {
+  if (acceptsIn(item, state)) {
+    return true;
+  }
+  return alsoTakes.testFlag(item.kind) && convert && acceptsIn(convert(item), state);
+}
+
+InputDef selectionInput(const QString& id, const QString& label, SelectFilter filter, int min,
+                        int max) {
+  InputDef input;
+  input.type = InputDef::Type::Selection;
+  input.id = id;
+  input.label = label;
+  input.filter = filter;
+  input.min = min;
+  input.max = max;
+  return input;
+}
+
+InputDef valueInput(const QString& id, const QString& label, ValueKind kind,
+                    const QString& defaultText) {
+  InputDef input;
+  input.type = InputDef::Type::Value;
+  input.id = id;
+  input.label = label;
+  input.valueKind = kind;
+  input.defaultText = defaultText;
+  return input;
+}
+
+InputDef choiceInput(const QString& id, const QString& label,
+                     const QVector<QPair<QString, QString>>& choices,
+                     const QString& defaultChoice) {
+  InputDef input;
+  input.type = InputDef::Type::Choice;
+  input.id = id;
+  input.label = label;
+  input.choices = choices;
+  input.defaultChoice = defaultChoice.isEmpty() && !choices.isEmpty() ? choices.first().first
+                                                                      : defaultChoice;
+  return input;
+}
+
+InputDef checkInput(const QString& id, const QString& label, bool defaultChecked) {
+  InputDef input;
+  input.type = InputDef::Type::Check;
+  input.id = id;
+  input.label = label;
+  input.defaultChecked = defaultChecked;
+  return input;
+}
+
+InputDef flipInput(const QString& id, const QString& label) {
+  InputDef input;
+  input.type = InputDef::Type::Flip;
+  input.id = id;
+  input.label = label;
+  return input;
+}
+
+InputDef textInput(const QString& id, const QString& label, const QString& defaultText) {
+  InputDef input;
+  input.type = InputDef::Type::Text;
+  input.id = id;
+  input.label = label;
+  input.defaultText = defaultText;
+  return input;
+}
+
+InputDef listInput(const QString& id, const QString& label, std::vector<InputDef> children,
+                   const QString& addLabel, const QString& rowLabel, int minRows) {
+  InputDef input;
+  input.type = InputDef::Type::List;
+  input.id = id;
+  input.label = label;
+  input.children = std::move(children);
+  input.addLabel = addLabel;
+  input.rowLabel = rowLabel;
+  input.minRows = minRows;
+  return input;
+}
+
+InputDef noteInput(const QString& id, std::function<InputNote(const CommandState&)> note,
+                   std::function<void(int action, const CommandState&, const CommandContext&)> onAction,
+                   const QString& label) {
+  InputDef input;
+  input.type = InputDef::Type::Note;
+  input.id = id;
+  input.label = label;
+  input.noteFor = std::move(note);
+  input.onNoteAction = std::move(onAction);
+  return input;
+}
+
+std::function<bool(const Selection&)> takenWholeByOneOf(const std::vector<InputDef>& inputs) {
+  return [inputs](const Selection& selection) {
+    if (selection.isEmpty()) {
+      return false;
+    }
+    const SelectKind kind = selection.first().kind;
+    if (std::any_of(selection.begin(), selection.end(),
+                    [kind](const SelectionItem& item) { return item.kind != kind; })) {
+      return false;
+    }
+    return std::any_of(inputs.begin(), inputs.end(), [&selection](const InputDef& input) {
+      return std::all_of(selection.begin(), selection.end(),
+                         [&input](const SelectionItem& item) { return input.takes(item); });
+    });
+  };
+}
+
+const Selection& CommandState::items(const QString& id) const {
+  const auto it = m_items.constFind(key(id));
+  return it == m_items.cend() ? kNoItems : it.value();
+}
+
+CommandState CommandState::row(const QString& list, int index) const {
+  CommandState scoped = *this;
+  scoped.m_prefix = rowKey(key(list), index, QString());
+  return scoped;
+}
+
+namespace {
+
+// Renumbers the keys of a list's rows after one was taken out.
+template <typename T>
+void dropRow(QHash<QString, T>& values, const QString& list, int index) {
+  const QString prefix = list + QLatin1Char('.');
+  QHash<QString, T> kept;
+  for (auto it = values.cbegin(); it != values.cend(); ++it) {
+    const QString& key = it.key();
+    if (!key.startsWith(prefix)) {
+      kept.insert(key, it.value());
+      continue;
+    }
+    const int dot = static_cast<int>(key.indexOf(QLatin1Char('.'), prefix.size()));
+    bool number = false;
+    const int row = key.mid(prefix.size(), dot - prefix.size()).toInt(&number);
+    if (!number || dot < 0) {
+      kept.insert(key, it.value());
+    } else if (row != index) {
+      kept.insert(prefix + QString::number(row > index ? row - 1 : row) + key.mid(dot), it.value());
+    }
+  }
+  values = kept;
+}
+
+// Gives a list's rows their new places (mitcad#2506): row `from` goes to
+// `to`, the rows between shift by one towards `from`.
+template <typename T>
+void placeRow(QHash<QString, T>& values, const QString& list, int from, int to) {
+  const QString prefix = list + QLatin1Char('.');
+  QHash<QString, T> placed;
+  for (auto it = values.cbegin(); it != values.cend(); ++it) {
+    const QString& key = it.key();
+    if (!key.startsWith(prefix)) {
+      placed.insert(key, it.value());
+      continue;
+    }
+    const int dot = static_cast<int>(key.indexOf(QLatin1Char('.'), prefix.size()));
+    bool number = false;
+    const int row = key.mid(prefix.size(), dot - prefix.size()).toInt(&number);
+    if (!number || dot < 0) {
+      placed.insert(key, it.value());
+      continue;
+    }
+    int now = row;
+    if (row == from) {
+      now = to;
+    } else if (from < to && row > from && row <= to) {
+      now = row - 1;
+    } else if (to < from && row >= to && row < from) {
+      now = row + 1;
+    }
+    placed.insert(prefix + QString::number(now) + key.mid(dot), it.value());
+  }
+  values = placed;
+}
+
+} // namespace
+
+void CommandState::moveRow(const QString& list, int from, int to) {
+  const QString full = key(list);
+  const int count = m_rows.value(full);
+  if (from == to || from < 0 || to < 0 || from >= count || to >= count) {
+    return;
+  }
+  placeRow(m_items, full, from, to);
+  placeRow(m_texts, full, from, to);
+  placeRow(m_objects, full, from, to);
+  placeRow(m_expressions, full, from, to);
+  placeRow(m_values, full, from, to);
+  placeRow(m_parameters, full, from, to);
+  placeRow(m_parameterTips, full, from, to);
+  placeRow(m_itemsTexts, full, from, to);
+  placeRow(m_itemWords, full, from, to);
+  placeRow(m_itemsWords, full, from, to);
+  placeRow(m_missing, full, from, to);
+  placeRow(m_choices, full, from, to);
+  placeRow(m_checks, full, from, to);
+}
+
+void CommandState::removeRow(const QString& list, int index) {
+  const QString full = key(list);
+  dropRow(m_items, full, index);
+  dropRow(m_texts, full, index);
+  dropRow(m_objects, full, index);
+  dropRow(m_expressions, full, index);
+  dropRow(m_values, full, index);
+  dropRow(m_parameters, full, index);
+  dropRow(m_parameterTips, full, index);
+  dropRow(m_itemsTexts, full, index);
+  dropRow(m_itemWords, full, index);
+  dropRow(m_itemsWords, full, index);
+  dropRow(m_missing, full, index);
+  dropRow(m_choices, full, index);
+  dropRow(m_checks, full, index);
+  m_rows[full] = std::max(0, m_rows.value(full) - 1);
+}
+
+// ---------------------------------------------------------------------------
+// CommandDef
+
+int CommandDef::inputIndex(const QString& inputId) const {
+  for (int i = 0; i < inputs.size(); ++i) {
+    if (inputs[i].id == inputId) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+const InputDef* CommandDef::primarySelection() const {
+  for (const InputDef& input : inputs) {
+    if (input.type == InputDef::Type::Selection && !input.notPrimary) {
+      return &input;
+    }
+    if (input.type == InputDef::Type::List) {
+      // The first row's (a fillet's first set of edges).
+      for (const InputDef& child : input.children) {
+        if (child.type == InputDef::Type::Selection && !child.notPrimary) {
+          return &child;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+namespace {
+
+// An input's default in a state, as CommandSession sets it at the start.
+void setDefault(const InputDef& input, const QString& key, CommandState& state) {
+  switch (input.type) {
+  case InputDef::Type::Value:
+  case InputDef::Type::Text:
+    state.setText(key, input.defaultText);
+    break;
+  case InputDef::Type::Choice:
+    state.setChoice(key, input.defaultChoice);
+    break;
+  case InputDef::Type::Check:
+  case InputDef::Type::Flip:
+    state.setChecked(key, input.defaultChecked);
+    break;
+  case InputDef::Type::List:
+    state.setRows(key, input.minRows);
+    break;
+  case InputDef::Type::Selection:
+  case InputDef::Type::CutTargets:
+  case InputDef::Type::Note:
+    break;
+  }
+}
+
+} // namespace
+
+CommandState CommandDef::initialState() const {
+  CommandState state;
+  for (const InputDef& input : inputs) {
+    setDefault(input, input.id, state);
+    if (input.type == InputDef::Type::List) {
+      for (int i = 0; i < input.minRows; ++i) {
+        for (const InputDef& child : input.children) {
+          setDefault(child, CommandState::rowKey(input.id, i, child.id), state);
+        }
+      }
+    }
+  }
+  return state;
+}
+
+bool CommandDef::completedBy(const Selection& selection, bool creation) const {
+  // Spread over its inputs, the selection gives each of them its item
+  // (mitcad#2111).
+  if (takesSpread && takesSpread(selection)) {
+    return !completes || completes(selection);
+  }
+  const InputDef* first = primarySelection();
+  const int count = static_cast<int>(selection.size());
+  if (first == nullptr || count == 0 || count < first->min || (first->max > 0 && count > first->max) ||
+      !std::all_of(selection.begin(), selection.end(),
+                   [first](const SelectionItem& item) { return first->takes(item); })) {
+    return false;
+  }
+  // Any other selection input it needs at the start is a further pick.
+  const CommandState state = initialState();
+  const auto needed = [first](const InputDef& input, const CommandState& scope) {
+    return &input != first && input.type == InputDef::Type::Selection && input.min > 0 &&
+           (!input.visible || input.visible(scope));
+  };
+  for (const InputDef& input : inputs) {
+    if (needed(input, state)) {
+      return false;
+    }
+    if (input.type != InputDef::Type::List || (input.visible && !input.visible(state))) {
+      continue;
+    }
+    for (int i = 0; i < state.rows(input.id); ++i) {
+      const CommandState row = state.row(input.id, i);
+      if (std::any_of(input.children.begin(), input.children.end(),
+                      [&needed, &row](const InputDef& child) { return needed(child, row); })) {
+        return false;
+      }
+    }
+  }
+  if (completes) {
+    return completes(selection);
+  }
+  // A face or a plane is only where a creation command goes (a box on it,
+  // a hole in it): its sizes and places are picked next.
+  // So is a shaft, an axis or a point the placement input takes
+  // (InputDef::places, mitcad#656).
+  const bool places = first->places || std::any_of(selection.begin(), selection.end(), [](const SelectionItem& item) {
+    return item.kind == SelectKind::Face || item.kind == SelectKind::Plane;
+  });
+  return !(creation && places);
+}
+
+} // namespace mitcad

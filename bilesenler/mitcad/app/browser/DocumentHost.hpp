@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QKeySequence>
+#include <QList>
+#include <QObject>
+#include <QString>
+
+#include "../framework/Command.hpp"
+#include "../framework/GroupSeeThrough.hpp"
+#include "../framework/NoticeLevel.hpp"
+#include "../framework/ParameterEdits.hpp"
+#include "../framework/Selection.hpp"
+
+namespace mitcad {
+
+namespace build {
+struct ProjectBomHost;
+} // namespace build
+
+// What the browser, the timeline and the parameters dialog (U3) ask of the
+// main window, which owns the document and the modes.
+class DocumentHost {
+public:
+  virtual ~DocumentHost() = default;
+
+  virtual const CommandContext& model() const = 0;
+  // Runs a model command and shows the model as it is afterwards; false,
+  // with the model's reason shown, when the model rejects it or the user
+  // cancels its computation (P7: on the model's worker thread, with a
+  // progress dialog after a moment).
+  virtual bool runModelCommand(const QJsonObject& command, QJsonObject* result = nullptr) = 0;
+  // Runs commands as one undo step named `label`; when one is rejected or
+  // cancelled, those before it are taken back.
+  virtual bool runModelCommands(const QJsonArray& commands, const QString& label) = 0;
+  // As runModelCommands, but a single undo step is named `label` too,
+  // instead of the model's own name for it (mitcad#1287: Delete Body's
+  // "Delete Body2", not the model's "Add RemoveBody1").
+  virtual bool runNamedModelCommands(const QJsonArray& commands, const QString& label) {
+    return runModelCommands(commands, label);
+  }
+  // Why the model rejected the last command that it rejected.
+  virtual QString lastError() const = 0;
+  // Whether that command was cancelled in the progress dialog rather than
+  // rejected (P7): it changed nothing, and is no error to show.
+  virtual bool lastCancelled() const = 0;
+  // A job computes the model (P7; its caller waits in an event loop): a
+  // call that comes from a queued signal meanwhile waits for it (whenIdle).
+  virtual bool modelBusy() const = 0;
+  // Calls `call` once no job computes the model (soon when none does now),
+  // unless `context` is gone by then.
+  virtual void whenIdle(QObject* context, std::function<void()> call) = 0;
+  // Whether the model can change now: no command panel open and no sketch
+  // being edited. Visibility can also change while sketching.
+  virtual bool canChangeModel(bool visibilityOnly = false) const = 0;
+  // Why the model cannot change now in the window's mode, for the user:
+  // "Finish the command or the sketch first.", or what Create Sketch waits
+  // for while it asks for a plane (mitcad#474).
+  virtual QString changeBlockedReason() const = 0;
+  // The light bulbs of every mode (mitcad#295; BrowserController::
+  // visibilityInEveryMode): runs visibility commands as one undo step
+  // `label` (one command as its own step) in any mode, outside a running
+  // command's undo range; false when they were refused.
+  virtual bool runVisibilityCommands(const QJsonArray& commands, const QString& label) {
+    return commands.size() == 1 ? runModelCommand(commands.first().toObject()) : runModelCommands(commands, label);
+  }
+  // What runs while the visibility changes, for the log: the command's name
+  // ("Extrude", "Create Sketch" while it asks for a plane) or the name of
+  // the sketch edited; empty outside them.
+  virtual QString activeCommandName() const { return {}; }
+  // A choice of the running command made outside its panel (mitcad#418:
+  // BUILD's part picker): option `value` of its choice input `input`, as if
+  // chosen in the panel, or `value` as the text of its text input `input`
+  // (mitcad#519: the Openings window), while the command `command`
+  // ("build.profile") is the one running; false otherwise.
+  virtual bool chooseInCommand(const QString& /*command*/, const QString& /*input*/, const QString& /*value*/) {
+    return false;
+  }
+  // A window beside the running command's panel changed the model
+  // (mitcad#655: the profile editor and Materials beside 3D Print): the
+  // panel's inputs follow it (CommandSession::refreshInputs).
+  virtual void commandInputsChanged() {}
+  // A sketch the running command uses, made or moved by the model command
+  // `command` (its result names the sketch as `sketch`, and `added` the
+  // features it put before the command's feature), edited without leaving
+  // the command (mitcad#1648: Flange's Edit Profile): the sketch becomes
+  // the text of the command's input `input`, the panel is set aside while
+  // the sketch is edited, and Finish Sketch brings it back. False when the
+  // command `commandId` is not the one running or the model refused.
+  virtual bool editSketchInCommand(const QString& /*commandId*/, const QString& /*input*/,
+                                   const QJsonObject& /*command*/) {
+    return false;
+  }
+  // Whether the print windows can change the design now (mitcad#655): as
+  // canChangeModel, and also while 3D Print's panel is open, which has no
+  // preview and whose Edit... opens them; likewise beside the Material and
+  // Appearance tools (mitcad#1250, mitcad#1415). The Appearances window
+  // asks it too.
+  virtual bool canChangePrintSettings() const { return canChangeModel(); }
+  // Why the design cannot be changed at all (a read-only window whose edit
+  // lock someone else holds, mitcad#89); empty when it can.
+  virtual QString readOnlyReason() const { return {}; }
+  // Whether the window is read-only (a lock someone else holds, a MitCad
+  // Cloud design with the Reader right, a Community publication): no Edit in
+  // Place is offered for its linked components (mitcad#3617).
+  virtual bool designReadOnly() const { return !readOnlyReason().isEmpty(); }
+  // Which design is open: an id that changes whenever another design is
+  // opened or a new one started (mitcad#452: BUILD's part placed last does
+  // not carry over to the next design); empty when the host has none.
+  virtual QString designId() const { return {}; }
+  // Shows a message in the status line at its level (mitcad#1040): its icon,
+  // word and colour role, and how long the Floating pill keeps it.
+  virtual void showStatus(const QString& message, NoticeLevel level) = 0;
+  // The same for a message about a feature (its uid; mitcad#1042): the
+  // message history's row of it selects the feature.
+  virtual void showFeatureStatus(const QString& message, NoticeLevel level, const QString& /*feature*/) {
+    showStatus(message, level);
+  }
+
+  // Edits a feature as its timeline double-click does (a sketch in sketch
+  // mode, other features in their command's panel).
+  virtual void editFeature(const QString& uid) = 0;
+  // Re-attach (mitcad#3643): a feature whose picks name geometry a linked
+  // design no longer has (a joint's origin) takes the proposed geometry,
+  // highlighted, or is edited in its panel to pick it again, its other
+  // settings kept.
+  virtual void reattachFeature(const QString& uid) { editFeature(uid); }
+  // Starts a feature command with what it takes selected (P9: Paste opens
+  // Move/Copy on the pasted component); `finished` gets whether it was
+  // committed, also when it could not start (false).
+  virtual void startCommand(const QString& id, const Selection& preselection,
+                            std::function<void(bool committed)> finished) = 0;
+  // Whether a context menu offers the feature command for the items
+  // (mitcad#735: the browser's Move/Copy): it can start now and its
+  // definition's offeredAtTop holds for them.
+  virtual bool offersCommand(const QString& id, const Selection& items) const = 0;
+  // Create Sketch on a plane or a planar face.
+  virtual void createSketchOn(const SelectionItem& plane) = 0;
+  // Items picked in the browser or the timeline: the selection outside
+  // commands, or a pick for the running command's active input.
+  virtual void pickItems(const Selection& items) = 0;
+  // Whether the running command's active input takes timeline features
+  // (patterns and mirrors of features): a timeline click then picks the
+  // feature itself.
+  virtual bool takesFeatures() const = 0;
+  // Whether it takes this feature item itself (mitcad#1417): the sketch's
+  // Project and Intersect take Intersection Curves only, so a sketch
+  // clicked on the timeline still goes in as the whole sketch.
+  virtual bool takesFeature(const SelectionItem& item) const = 0;
+  // Turns the view to look at a plane or a sketch.
+  virtual void lookAt(const SelectionItem& item) = 0;
+  // Named views: "home", "top", "front", "right", and the document's
+  // views as "named:<name>" (U5).
+  virtual void showNamedView(const QString& view) = 0;
+  // Saves the view's camera as a named view of the document (the next free
+  // NamedView<n> when `name` is empty); `replace` overwrites one (U5).
+  virtual void saveNamedView(const QString& name, bool replace) = 0;
+  // Save As DXF: a sketch to a DXF file the user chooses (U6), through the
+  // Export dialog on that sketch (mitcad#1963).
+  virtual void exportSketch(const QString& sketch) = 0;
+  // Convert to 3D Sketch (mitcad#1544): opens the planar sketch and turns
+  // it into a 3D sketch in place.
+  virtual void convertSketchTo3d(const QString& /*sketch*/) {}
+  // Convert to 2D Sketch (mitcad#1550): opens the 3D sketch and turns it
+  // back into a planar sketch in place.
+  virtual void convertSketchTo2d(const QString& /*sketch*/) {}
+  // Opens an analysis kept in the document in its command's panel
+  // (mitcad#41: Section Analysis with its plane, offset and flip).
+  virtual void editAnalysis(const QString& name) = 0;
+  // Shows a joint's first free motion back and forth through its range in
+  // the view until stopped, then the design as it is (mitcad#55: previews,
+  // nothing changes; mitcad#1790). Again on the joint that plays stops it.
+  // With `occurrence`, a flexible occurrence of the joint's component
+  // (mitcad#1805): the joint as it moves inside it, for it alone; empty:
+  // the joint's own.
+  virtual void animateJoint(const QString& uid, const QString& occurrence) = 0;
+  // Animate in the Joint and Constraint Set panels (mitcad#1790): the
+  // panel's feature previewed with `motion` at one value after another,
+  // back and forth between `low` and `high` from `start`, without end and
+  // without changing anything, until Esc, the panel's Animate again, an
+  // input change or the panel's end. A second call while it plays stops it.
+  struct PanelMotion {
+    QString label;      // for the log: "Joint rz", "Constraint 1 offset"
+    QString motion;     // a joint's motion ("rz", "tx") or a row's value ("offset", "angle")
+    bool turn = false;  // radians, else millimetres
+    double start = 0.0; // where it is in the panel's preview
+    double low = 0.0;
+    double high = 0.0;
+    // The panel's definition (its `build`) with the motion at `value`.
+    std::function<QJsonObject(const QJsonObject& def, double value)> at;
+    // What a change of the panel's inputs changes (the definition and the
+    // motion chosen): a change stops the animation.
+    std::function<QByteArray(const CommandState&, const CommandContext&)> inputs;
+  };
+  virtual void animatePanelMotion(const PanelMotion& /*motion*/) {}
+  // The pointer over a joint's row in the browser (mitcad#523): the view
+  // previews the joint's highlight lightly, its component placed by
+  // `occurrence`; an empty uid when the pointer left the joint rows.
+  virtual void previewJoint(const QString& /*uid*/, const QString& /*occurrence*/) {}
+  // The pointer over a body's, a component's or an occurrence's row in the
+  // browser (mitcad#1022): the view highlights the body `body` placed by
+  // `occurrence`, or with an empty `body` every body of the occurrence and
+  // of those in it, over the scene (hidden parts too); `row` is the row's
+  // path from the root, empty when the pointer left those rows. The
+  // selection, visibility and camera stay as they are.
+  virtual void previewBodies(const QString& /*row*/, const QString& /*body*/, const QString& /*occurrence*/) {}
+  // The pointer over a feature's notice (mitcad#1327): its Browser row, the
+  // message band or the status line about it (`source`); the view paints
+  // the places its notices name until the pointer leaves (an empty uid).
+  virtual void previewNoticePlaces(const QString& /*source*/, const QString& /*feature*/) {}
+  // Motion studies and contact sets (mitcad#454): a study in the Motion
+  // Study panel (a new one when `name` is empty), a contact set in its
+  // command's panel.
+  virtual void openMotionStudy(const QString& name) = 0;
+  virtual void editContactSet(const QString& name) = 0;
+
+  // Isolate: only these bodies and components are shown (none: all). The
+  // Browser changes it as a light bulb (runVisibilityCommands' set_isolation,
+  // mitcad#2769), also during a command.
+  virtual const Selection& isolation() const = 0;
+  // The origin planes, axes and point (the root's Origin folder).
+  virtual void setOriginShown(bool shown) = 0;
+  virtual bool originShown() const = 0;
+  // The folder of the document's file (relative image paths are in it);
+  // empty while it is not saved.
+  virtual QString documentFolder() const = 0;
+  // The folder of the project the document is in (its library of
+  // materials and print profiles, mitcad#640); empty outside a project.
+  virtual QString projectFolder() const { return {}; }
+  // The design's project for editing the Bill of Materials (mitcad#3538,
+  // build/ProjectBom.hpp): its designs, read and changed in their own
+  // design, and its part numbering; null without one (its `root` is empty
+  // outside a project).
+  virtual std::shared_ptr<build::ProjectBomHost> projectBom() { return nullptr; }
+  // Whether the window holds a design of the user's (mitcad#1135): one
+  // opened or saved, or one changed since the window opened. False for
+  // the empty Untitled design a window starts with: the print managers
+  // then work on My library (and This project) without a design.
+  virtual bool designOpen() const { return true; }
+  // The Materials manager on My library (mitcad#1250: Material Library… of
+  // the Material tool, which opens it while its panel is open); `closed`
+  // is called once when the manager closes.
+  virtual void openMaterialLibrary(std::function<void()> /*closed*/) {}
+  // Edit Materials… and Edit Appearances… last in the Material and the
+  // Appearance tool's pickers (mitcad#1415): the Materials manager on the
+  // material `key` ("<place>/<id>"; empty: as its own command opens it),
+  // the Appearances window on the appearance `id` (empty: as it was), while
+  // the tool's panel stays open; `closed` is called once when the window
+  // closes.
+  virtual void editMaterialsOn(const QString& /*key*/, std::function<void()> /*closed*/) {}
+  virtual void editAppearancesOn(const QString& /*id*/, std::function<void()> /*closed*/) {}
+
+  // Sheet metal (mitcad#210): the Flat Pattern of a sheet-metal body to a
+  // DXF file the user chooses.
+  virtual void exportFlatPattern(const QString& body) = 0;
+
+  // Save As Mesh (mitcad#734): the bodies of the items (bodies, components
+  // where an occurrence places them; the root component is the whole
+  // design) to mesh files the user chooses; why it cannot (no solid or mesh
+  // body among them), empty when it can.
+  virtual void saveAsMesh(const Selection& /*items*/) {}
+  virtual QString saveAsMeshBlocked(const Selection& /*items*/) const { return {}; }
+  // Save as Holder… (TL6b): a body saved as a holder of the user's own.
+  virtual void saveBodyAsHolder(const QString& /*body*/) {}
+  // Export… (mitcad#2298): File › Export's dialog with the bodies of the
+  // items (as Save As Mesh takes them) as its selected bodies; why it
+  // cannot (they stand for no body), empty when it can.
+  virtual void exportItems(const Selection& /*items*/) {}
+  virtual QString exportBlocked(const Selection& /*items*/) const { return {}; }
+  // Save Component as Design (mitcad#1057): a component (uid, its name)
+  // written as a design file the user chooses.
+  virtual void saveComponentAsDesign(const QString& /*component*/, const QString& /*name*/) {}
+  // Save as Single Body (mitcad#3421): the solids the root (`occurrence`
+  // empty) or an occurrence (its path, "O1/O4") shows, written as one body
+  // of a design file the user chooses; `name` is the row's.
+  virtual void saveAsSingleBody(const QString& /*occurrence*/, const QString& /*name*/) {}
+
+  // Drawings kept in the design (mitcad#707): a drawing (`D1`) opened in
+  // its own view over the 3D view; a new one in a component's Drawings
+  // folder (the root's: "C0"), opened at once.
+  virtual void openDrawing(const QString& /*uid*/) {}
+  virtual void createDrawing(const QString& /*component*/) {}
+  // Create Drawing of Flat Pattern (mitcad#2446): a new drawing with the
+  // sheet-metal body's Flat Pattern placed on it.
+  virtual void createFlatPatternDrawing(const QString& /*body*/) {}
+  // Whether a drawing is open over the 3D view: the Delete key then
+  // deletes its views, never the model's selection behind it.
+  virtual bool isDrawingOpen() const { return false; }
+  // A query that may take long as a job off the UI thread named `label`
+  // (DocumentSession::queryAsync; mitcad#1997: a drawing's sheet whose
+  // views the kernel has to project): it gives way (cancelled) to what the
+  // UI thread reads or runs meanwhile. `done` gets its answer, or that it
+  // was cancelled or failed (`error`), on the UI thread unless `context` is
+  // gone by then. False when it did not start (a job computes the model);
+  // the default starts none.
+  using QueryDone = std::function<void(const QJsonObject& answer, bool cancelled, const QString& error)>;
+  virtual bool queryInJob(const QString& /*label*/, const QJsonObject& /*query*/, QObject* /*context*/,
+                          QueryDone /*done*/) {
+    return false;
+  }
+  // The bodies selected in the model (mitcad#853: a cut sheet's parts),
+  // as a cut sheet's commands take them: a body's uid, or `{"body",
+  // "occurrence"}` for one an occurrence places.
+  virtual QJsonArray selectedModelBodies() const { return {}; }
+
+  // Change Parameters while a sketch or a feature is edited (mitcad#564):
+  // runs a command of the parameter table as the window's mode needs it
+  // (an open panel runs it outside its undo range and previews again; one
+  // that changes what the panel holds is refused); false with lastError()
+  // and lastCancelled(), as runModelCommand.
+  virtual bool runParameterCommand(const QJsonObject& command) { return runModelCommand(command); }
+  // What is being edited now; empty outside sketches and panels.
+  virtual ParameterEditScope parameterScope() const { return {}; }
+
+  // Annotations (mitcad#702): opens the Annotations window (the browser's
+  // Annotations folder, View > Annotations).
+  virtual void openAnnotations() {}
+
+  // Image references (mitcad#782): one opened in the Image Reference panel,
+  // and one calibrated by two points clicked on it and a typed distance.
+  virtual void editImageReference(const QString& /*name*/) {}
+  // Sketch blocks (mitcad#2110): a block opened for an edit in a sketch of
+  // its own, from the Browser's Sketch Blocks.
+  virtual void editSketchBlock(const QString& /*name*/) {}
+  virtual void calibrateImageReference(const QString& /*name*/) {}
+  // Decals (mitcad#2244): one opened in the Decal panel.
+  virtual void editDecal(const QString& /*name*/) {}
+
+  // Comments for AI agents (mitcad#1119): asks for the text of a comment
+  // on `target` (the `add_comment` command's: {"feature"}, {"body",
+  // "occurrence"}, {"parameter"}) and adds it; `label` names the target in
+  // the dialog. The browser's, the timeline's and Edit Parameters' Add
+  // Comment….
+  virtual void addCommentOn(const QJsonObject& /*target*/, const QString& /*label*/) {}
+
+  // Linked designs (mitcad#1416, files/MainWindowLinks.cpp): opens the
+  // linked design of `component` (a uid) in a tab of its own; reads its
+  // file again now as one undo step (Update Link), or every linked
+  // design's when `component` is empty (Update All Links).
+  virtual void openLinkedDesign(const QString& /*component*/) {}
+  // A link (its path as the design saves it) to a MitCad Cloud file the
+  // user cannot read (mitcad#1957): shown as saved, never opened or
+  // updated.
+  virtual bool linkWithoutAccess(const QString& /*link*/) const { return false; }
+  // A library source of the design (`S1`, a derived part's `source`;
+  // mitcad#1812): its design as the design keeps it, opened read-only in a
+  // tab of its own (Derived Component's Open Source Design).
+  virtual void openLibrarySource(const QString& /*source*/) {}
+  virtual void updateLink(const QString& /*component*/) {}
+  // Choose Linked Parts… (mitcad#2130) of a linked component (a uid): the
+  // parts of its design it holds, chosen again as one undo step.
+  virtual void chooseLinkedParts(const QString& /*component*/) {}
+  // Edit in Place (mitcad#2321) of a linked component (a uid): its design
+  // edited inside this one; Finish Edit in Place, and whether the window
+  // edits a design in place now.
+  virtual void editInPlace(const QString& /*component*/) {}
+  virtual void finishEditInPlace() {}
+  virtual bool editingInPlace() const { return false; }
+  // Locate Missing File… (mitcad#2658) of the empty component (a uid) an
+  // .iam import made for a file it did not find: a file chosen and
+  // imported into it, its occurrences keeping their placements, as one
+  // undo step.
+  virtual void locateMissingFile(const QString& /*component*/) {}
+  // Board Options… (mitcad#2847) of a circuit board linked from its
+  // .kicad_pcb file (a uid, its name `name`): its holes, copper and
+  // silkscreen chosen again and the board read again with them, as one
+  // undo step.
+  virtual void editBoardOptions(const QString& /*component*/, const QString& /*name*/) {}
+
+  // CAM (mitcad#1013, cam/MainWindowCam.cpp): a setup or an operation (by
+  // id) edited in its panel; a setup's toolpaths generated, simulated or
+  // posted (`action` generate, simulate, post); the operation whose
+  // toolpath is the current one (0: none). A setup's eye is a model
+  // command (cam_setup_edit's `visible`), as a body's.
+  virtual void editCamSetup(int /*setup*/) {}
+  virtual void editCamOperation(int /*operation*/) {}
+  // A lathe setup's points profile in Points Profile (its Browser row,
+  // mitcad#2767).
+  virtual void editCamPointsProfile(int /*setup*/, int /*profile*/) {}
+  virtual void runCamAction(const QString& /*action*/, int /*setup*/) {}
+  // Post Process… of some of a setup's operations (their Browser rows,
+  // mitcad#2806).
+  virtual void postCamOperations(int /*setup*/, const QList<int>& /*operations*/) {}
+  // Simulate of some of a setup's operations (their Browser rows): from the
+  // stock the operations left out before the last of them leave, or from
+  // the raw stock (`raw`).
+  virtual void simulateCamOperations(int /*setup*/, const QList<int>& /*operations*/, bool /*raw*/) {}
+  virtual void setCurrentCamOperation(int /*operation*/) {}
+
+  // Forms (mitcad#1757, MainWindowForm.cpp): whether a body carries a
+  // control cage kept from an import (an `.f3d` Form body's), and that cage
+  // opened as an editable Form (`form.create`'s `kept_cage`), then edited
+  // in Edit Form; a cage that does not map is refused in words.
+  virtual bool hasKeptCage(const QString& /*body*/) const { return false; }
+  virtual void openKeptCage(const QString& /*body*/) {}
+
+  // Point clouds (mitcad#2240, MainWindowPointClouds.cpp): one moved in
+  // Move Point Cloud's panel, from the Browser's Point Clouds.
+  virtual void movePointCloud(const QString& /*name*/) {}
+
+  // Exploded views (mitcad#2113, MainWindowExplode.cpp): a view opened in
+  // the Explode panel (a new one when `name` is empty); a view shown
+  // exploded in the 3D view (empty: the design assembled again); the one
+  // shown (empty: none).
+  virtual void openExplodeView(const QString& /*name*/) {}
+  virtual void showExplodeView(const QString& /*name*/) {}
+  virtual QString shownExplodeView() const { return QString(); }
+
+  // Point cloud tools (mitcad#2516, MainWindowPointClouds.cpp): a tool's
+  // panel (`insert.align_point_cloud`, `insert.filter_point_cloud`,
+  // `insert.reconstruct_point_cloud`) opened on a cloud, from its row in
+  // the Browser.
+  virtual void startPointCloudTool(const QString& /*command*/, const QString& /*name*/) {}
+
+  // Edit Options as a tool card (mitcad#2778, MainWindowComponentOptions.cpp,
+  // commands/EditOptionsCommand.hpp): the card opened on what `target`
+  // names (EditOptionsCard::target: the component, its name, the
+  // occurrence, ...), from the Browser's gear and Edit Options….
+  virtual void editComponentOptions(const QJsonObject& /*target*/) {}
+
+  // The main window's commands from a window of the design's own
+  // (mitcad#3177: Undo and Redo in Edit Parameters, a separate window the
+  // main window's shortcuts do not reach): the keys the command `id` has
+  // now (as configured, in the window's mode), and the command run as its
+  // key runs it in the main window (Undo takes an open panel's own steps
+  // first). No keys and nothing without a main window.
+  virtual QList<QKeySequence> commandKeys(const QString& /*id*/) const { return {}; }
+  virtual void runCommandByKey(const QString& /*id*/) {}
+
+  // Set All to Transparent (mitcad#3286, MainWindowGroupSeeThrough.cpp,
+  // framework/GroupSeeThrough.hpp): whether a Browser row's group is drawn
+  // see-through, and that turned on or off; the view alone, the design's
+  // Transparent settings and Undo as they are.
+  virtual bool isGroupSeeThrough(const SeeThroughGroup& /*group*/) const { return false; }
+  virtual void setGroupSeeThrough(const SeeThroughGroup& /*group*/, bool /*on*/) {}
+
+  // The design's file (mitcad#3255: Edit Parameters keeps its grouping per
+  // design across restarts by it); empty while the design has none.
+  virtual QString designFile() const { return {}; }
+
+  // Point Cloud Display (mitcad#3533, MainWindowPointCloudDisplay.cpp): a
+  // cloud's panel of point size, colors, opacity and clip, from its Browser
+  // row, also in a 2D sketch; whether its clip is on (none while it has no
+  // clip given, or its panel is open), and the clip turned on or off. The
+  // view alone for the window's session: the design, its points and Undo
+  // as they are.
+  virtual void editPointCloudDisplay(const QString& /*name*/) {}
+  virtual std::optional<bool> pointCloudClipping(const QString& /*name*/) const { return std::nullopt; }
+  virtual void setPointCloudClipping(const QString& /*name*/, bool /*on*/) {}
+
+  // A dialog that previews a model command (mitcad#3715: Reorient Design):
+  // as runModelCommand, but a refusal is left to the dialog to show (its
+  // details; lastError()), not the message band, and a success puts no
+  // earlier refusal right; the dialog's OK says it was applied
+  // (commandApplied), which puts right the same command's earlier refusal
+  // on the same target (docs/ui-conventions.md "The message band").
+  virtual bool runPreviewCommand(const QJsonObject& command, QJsonObject* result = nullptr) {
+    return runModelCommand(command, result);
+  }
+  virtual void commandApplied(const QJsonObject& /*command*/) {}
+};
+
+} // namespace mitcad

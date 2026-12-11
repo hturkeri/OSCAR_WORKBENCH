@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: MIT
+# Send to Slicer's Process row shows the process set on the body
+# (mitcad#1799), the shared input script of
+# tools/ui-body-process-send-test.sh (Linux) and
+# tools/ui-windows-body-process-send-test.ps1, on
+# tools/ui-scripts/body-process-send.json (Body1 and Body2, the design's
+# processes Fixture Fine and Fixture Draft, none chosen on the root):
+#   1. Body1's Make card sets Fixture Fine on Body1; Send to Slicer with
+#      Body1 shows Fixture Fine as chosen, not Slicer default.
+#   2. Body2's Make card sets Fixture Draft on Body2; Send to Slicer with
+#      both bodies shows Per body, each process with its bodies logged.
+#   3. Fixture Fine chosen in the panel's Process picker is set on both
+#      bodies (not on the root), one undo step, and the row shows it; Send
+#      writes the 3MF (a fixture slicer that does nothing).
+#   4. Undo gives Body2 its Fixture Draft again: the panel shows Per body.
+#   5. Two plates, Left with Body1 and Right with Body2 (mitcad#1807): Send
+#      to Slicer with only Body1 selected starts with Send the Design's
+#      Plates off and the row on Body1's process (mitcad#2475); the box
+#      ticked sends the design's plates, and
+#      the row shows what the plates' bodies print with, Per body; Fixture
+#      Fine chosen there is set on both bodies (not on the root), one undo
+#      step; Send writes the plates' 3MF over step 3's, which the wrappers
+#      read: two plates, Fixture Fine for both bodies.
+wait-idle
+window-resize 1280 860
+focus-main
+
+# 1. Body1's card: Fixture Fine on the body.
+mark
+# The Make tab is the Make workspace's in the Floating toolbar panel
+# (mitcad#1990): chosen first; nothing in the Docked layout.
+workspace MAKE
+click-logged '^Ribbon tab MAKE_PRINT at '
+wait-log '^Ribbon tab shown: MAKE_PRINT$'
+mark
+click-logged '^Browser Root/Bodies/Body1 at '
+wait-log '^Make card: Body1: .*; process Slicer default \(default\); '
+wait-log '^Make card process at [0-9]+,[0-9]+$'
+mark
+click-logged '^Make card process at '
+wait-log '^Process picker opened: '
+focus-dialog '^Process Picker$'
+mark
+type 'Fixture Fine'
+wait-log '^Process picker search: Fixture Fine, first Fixture Fine$'
+key Return
+wait-log '^Process picker chose: Fixture Fine$'
+focus-main
+wait-log '^Make card Process set: Fixture Fine$'
+wait-log '^Make card: Body1: .*; process Fixture Fine \(body Body1\); '
+wait-idle
+
+# Send to Slicer with Body1: the body's process is the row's choice.
+mark
+command make.print3d
+wait-log '^Command Send to Slicer started'
+wait-log '^3D Print panel: 1 selected: Body1; format 3mf'
+wait-log '^Panel Send to Slicer input process shows: Fixture Fine$'
+expect-no-log '^3D Print process per body: '
+key Escape
+wait-log '^Command Send to Slicer cancelled$'
+wait-idle
+
+# 2. Body2's card: Fixture Draft on the body.
+mark
+click-logged '^Browser Root/Bodies/Body2 at '
+wait-log '^Make card: Body2: .*; process Slicer default \(default\); '
+wait-log '^Make card process at [0-9]+,[0-9]+$'
+mark
+click-logged '^Make card process at '
+wait-log '^Process picker opened: '
+focus-dialog '^Process Picker$'
+mark
+type 'Fixture Draft'
+wait-log '^Process picker search: Fixture Draft, first Fixture Draft$'
+key Return
+wait-log '^Process picker chose: Fixture Draft$'
+focus-main
+wait-log '^Make card Process set: Fixture Draft$'
+wait-log '^Make card: Body2: .*; process Fixture Draft \(body Body2\); '
+wait-idle
+
+# Both bodies selected: Send to Slicer's Process row says Per body.
+mark
+click-logged '^Browser Root/Bodies/Body1 at ' ctrl
+wait-log '^Make card: none$'
+mark
+command make.print3d
+wait-log '^Command Send to Slicer started'
+wait-log '^3D Print panel: 2 selected: '
+wait-log '^3D Print process per body: .*Fixture Fine: Body1'
+wait-log '^3D Print process per body: .*Fixture Draft: Body2'
+wait-log '^Panel Send to Slicer input process shows: Per body$'
+wait-log '^Panel Send to Slicer input process at '
+
+# 3. Fixture Fine chosen in the panel: set on both bodies, one undo step.
+capture-undo-depth before
+mark
+click-logged '^Panel Send to Slicer input process at '
+wait-log '^Process picker opened: '
+focus-dialog '^Process Picker$'
+mark
+type 'Fixture Fine'
+wait-log '^Process picker search: Fixture Fine, first Fixture Fine$'
+key Return
+wait-log '^Process picker chose: Fixture Fine$'
+focus-main
+wait-log '^3D Print process set on: (Body1, Body2|Body2, Body1)$'
+wait-log '^3D Print process: design/fixture-fine$'
+wait-log '^Panel Send to Slicer input process shows: Fixture Fine$'
+expect-no-log '^3D Print process set on: .*the design'
+expect-undo-depth ${before} 1
+
+# Send writes the 3MF with Fixture Fine for both bodies.
+mark
+key Return
+wait-log '^3D Print: print settings for bambu_studio'
+wait-log '^3D Print: 2 bodies as 3mf '
+wait-idle
+
+# 4. Undo: Body2 prints with Fixture Draft again, the panel says Per body.
+mark
+command edit.undo
+expect-undo-depth ${before} 0
+mark
+command make.print3d
+wait-log '^Command Send to Slicer started'
+wait-log '^3D Print process per body: .*Fixture Draft: Body2'
+wait-log '^Panel Send to Slicer input process shows: Per body$'
+key Escape
+wait-log '^Command Send to Slicer cancelled$'
+wait-idle
+
+# 5. Two plates, one body on each (mitcad#1807).
+mark
+model-command '{"cmd":"add_print_plate","name":"Left"}'
+model-command '{"cmd":"add_print_plate","name":"Right"}'
+model-command '{"cmd":"place_on_plate","plate":"Left","items":[{"body":"Body1"}]}'
+model-command '{"cmd":"place_on_plate","plate":"Right","items":[{"body":"Body2"}]}'
+wait-idle
+
+# Only Body1 selected: the selected body is sent, Send the Design's Plates
+# starts off (mitcad#2475) and the Process row shows Body1's process.
+mark
+click-logged '^Browser Root/Bodies/Body1 at '
+wait-log '^Make card: Body1: .*; process Fixture Fine \(body Body1\); '
+wait-idle
+mark
+command make.print3d
+wait-log '^Command Send to Slicer started'
+wait-log '^3D Print plates: 2, off: the bodies selected$'
+wait-log '^3D Print panel: 1 selected: Body1; format 3mf'
+wait-log '^3D Print placements: F1\.b0$'
+wait-log '^Panel Send to Slicer input process shows: Fixture Fine$'
+wait-log '^Panel Send to Slicer input plates at '
+wait-log '^Panel Send to Slicer input process at [0-9]+,[0-9]+$'
+expect-no-log '^3D Print process per body: '
+
+# The box ticked: the plates are sent, and the Process row shows what the
+# plates' bodies print with, Per body. The row stays where the panel placed
+# it: its place is logged again only if it moves (or is hidden), so no new
+# place line is waited for here (on Windows the row does not move).
+mark
+click-logged '^Panel Send to Slicer input plates at '
+wait-log '^3D Print process per body: .*Fixture Fine: Body1'
+wait-log '^3D Print process per body: .*Fixture Draft: Body2'
+wait-log '^Panel Send to Slicer input process shows: Per body$'
+expect-no-log '^Panel Send to Slicer input process at .*\(hidden\)$'
+
+# Fixture Fine chosen in the panel: set on both bodies, one undo step.
+capture-undo-depth plates
+mark
+click-logged '^Panel Send to Slicer input process at '
+wait-log '^Process picker opened: '
+focus-dialog '^Process Picker$'
+mark
+type 'Fixture Fine'
+wait-log '^Process picker search: Fixture Fine, first Fixture Fine$'
+key Return
+wait-log '^Process picker chose: Fixture Fine$'
+focus-main
+wait-log '^3D Print process set on: (Body1, Body2|Body2, Body1)$'
+wait-log '^3D Print process: design/fixture-fine$'
+wait-log '^Panel Send to Slicer input process shows: Fixture Fine$'
+expect-no-log '^3D Print process set on: .*the design'
+expect-undo-depth ${plates} 1
+
+# Send writes the plates' 3MF, both in one file, with Fixture Fine.
+mark
+key Return
+wait-log '^3D Print plate Left: 1 pieces in body-process\.3mf'
+wait-log '^3D Print plate Right: 1 pieces in body-process\.3mf'
+wait-log '^3D Print: plates one_file for bambu_studio: '
+wait-idle
+expect-never 'TestDriver: FAIL'

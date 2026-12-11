@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Replace face for faces and targets of any surface type (P5): the region
+// between the replaced faces and the target, closed by the neighbouring
+// faces continued along their surfaces, is added to or removed from the
+// body. Internal to the geometry library; faceops.cpp keeps its own path
+// for planar faces and planar targets.
+
+#include <exception>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
+
+#include "mitcad/geometry/cancel.hpp"
+#include "mitcad/geometry/shape.hpp"
+#include "mitcad/geometry/tool.hpp"
+
+namespace mitcad::geometry::detail {
+
+// Replaces the faces (indices into the body) with the target (a plane, a
+// face of another body or another body's faces) and names the new face
+// `name` (pieces "#k"); the neighbours keep their names. Without
+// `name_walls` the region's faces on the neighbours' continued surfaces
+// get no names of their own: where the region's face merges with the
+// neighbour it continues, the merged face has the neighbour's names, and
+// one that faces the other way (the underside of an overhang) stays
+// unnamed for the caller to name (mitcad#2548). With `trim_behind`, a
+// region removed from the body ends at the faces the feature the faces end
+// stands on (mitcad#2742): those that share edges with the neighbours on two
+// or more of their surfaces, filled over the feature's foot, such as the
+// curved wall a rib runs into. Of the region split by them only the pieces
+// that hold a piece of the faces are removed; the material past them stays,
+// and the region's faces on them take their names.
+// With `whole_cells` (mitcad#3852) it throws, before the body changes,
+// unless each region added or removed lies wholly outside or wholly inside
+// the body (measured to a relative 1e-9 of its volume), none reaches past
+// the body's other faces and none is divided by faces behind it.
+ShapePtr replace_by_slab(const Shape& body, const std::vector<int>& faces, const Tool& target,
+                         const std::string& name, bool name_walls = true, bool trim_behind = false,
+                         bool whole_cells = false);
+
+// Planar faces moved along their normal across the body's other faces
+// (mitcad#2548): a raised block's end moved flush with the side of the
+// base it stands on, or past it. The faces' own rebuild (Move Face's
+// move_faces_rigidly, Offset Face's offset of the body) keeps the body's
+// topology: the neighbour under the block would have to lose a boundary
+// there, so it cannot. Here the region between the faces and their new
+// place, closed by the neighbouring faces continued along their surfaces
+// (replace_by_slab's cells), is added to the body (a move out of the
+// material) or removed from it (into it), and the faces around are
+// trimmed where they meet or cross. Moved into the material past the faces
+// the feature they end stands on (a rib's end moved into the curved wall
+// the rib joins, mitcad#2742), the feature ends at those faces: the region
+// removed stops there (replace_by_slab's `trim_behind`), the faces behind
+// stay whole, and what is left of the moved faces is where they were moved
+// to (nothing where all of them pass behind those faces).
+
+// How near two parallel planes must lie to be one level (mm): a face moved
+// within this of the level of another planar face of the body lands on it
+// (a typed distance rounded in its last digits).
+constexpr double kPlanarLevel = 1.0e-6;
+
+// The plane the faces lie in when the move along their normal applies:
+// all planar, in one plane (within kPlanarLevel), facing one way, and
+// `motion` along that plane's normal (either way). Null otherwise.
+std::optional<gp_Pln> movable_plane(const Shape& body, const std::vector<int>& faces, const gp_Vec& motion);
+
+// `motion` made to end exactly on the level of a planar face of the body
+// (not one of `faces`) parallel to `plane` where it ends within
+// kPlanarLevel of it (exactly there too); null where it ends on no such
+// level. Faces that land on another face's level may join it, which their
+// own rebuild cannot do: the callers try move_planar_faces first there.
+std::optional<gp_Vec> landing_motion(const Shape& body, const std::vector<int>& faces, const gp_Pln& plane,
+                                     const gp_Vec& motion);
+
+// The faces, all in `plane` (movable_plane), moved by `motion` along its
+// normal through the region they sweep. The moved faces keep their names
+// (a face that joins a coplanar face of the body holds both faces' names;
+// pieces "#k"); the neighbours keep theirs; a face of the region that
+// continues no face of the body (the underside of an overhang) is
+// "<feature>:step(<face>)" after the first moved face. Throws when the
+// region cannot be built or added, or the result is not a valid solid.
+// With `whole_region` (mitcad#3852) only a region wholly inside or wholly
+// outside the body is removed or added (replace_by_slab's whole cells): it
+// throws, before the body changes, where the region reaches past the
+// body's other faces or faces behind it divide it.
+ShapePtr move_planar_faces(const Shape& body, const std::vector<int>& faces, const gp_Pln& plane,
+                           const gp_Vec& motion, const std::string& feature, bool whole_region = false);
+
+// The faces of a feature (a boss, a pocket, a rib) moved rigidly as a whole
+// where the faces around cannot follow them along their surfaces
+// (mitcad#2632, GitHub mitcad/Mitcad#769): a boss slid partly over the edge
+// of the plate it stands on, whose top would have to lose a boundary there.
+// The faces are removed (the faces around extended over where they were,
+// as Delete Face does), the region between them and those extended faces
+// (the boss above the plate's top, or a pocket's hollow below it) is moved
+// by `motion` and added to the body again (or removed from it), and the
+// faces around are trimmed where they meet. The moved faces and the faces
+// around keep their names; a face of the moved region that is no face of
+// the body (the underside of the part of a boss that overhangs) is
+// "<feature>:step(<face>)" after the first moved face. Throws NotAFeature
+// where the faces around cannot close over the faces (they bound no
+// feature), and a reason in words where the moved region would no longer
+// meet the rest of the body, a moved face would end up inside it, or the
+// result is not one valid solid.
+class NotAFeature : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+ShapePtr move_feature_faces(const Shape& body, const std::vector<int>& faces, const gp_Trsf& motion,
+                            const std::string& feature);
+
+// move_feature_faces in its two steps, for a feature whose faces do not all
+// move rigidly (move_faces.cpp: a single curved face of a boss moved past
+// the edge of the plate it stands on, mitcad#2667, the boss stretched and
+// not slid).
+//
+// The feature the faces bound, split off the body: `base` the body
+// without it (the faces around extended over where the faces were, named
+// as the body's), `added` the region of the body outside those extended
+// faces (a boss; null where there is none) and `removed` the region
+// inside them the body leaves empty (a pocket's hollow; null where there
+// is none). Of these two only the faces' own faces carry names; their
+// faces on the extended faces have none. `none` is the volume below which
+// a region counts as none. Throws NotAFeature as move_feature_faces does.
+struct FeatureRegion {
+  ShapePtr base;
+  ShapePtr added;
+  ShapePtr removed;
+  double none = 0.0;
+};
+FeatureRegion feature_region(const Shape& body, const std::vector<int>& faces);
+
+// The region's base with `added` joined to it and `removed` cut from it
+// (the region's parts as moved; either may be null): the faces around
+// trimmed where they meet them. A face that is no face of the body (the
+// underside of the part of a boss that overhangs) is
+// "<feature>:step(<face>)" after the face `first_face`. Throws a reason in
+// words where the moved parts would no longer meet the rest of the body,
+// one of `faces` would end up inside it, or the result is not one valid
+// solid.
+ShapePtr feature_joined(const Shape& body, const FeatureRegion& region, const ShapePtr& added,
+                        const ShapePtr& removed, const std::vector<int>& faces, int first_face,
+                        const std::string& feature);
+
+// Faces moved rigidly (`motion`) or offset along their normals (`offset`,
+// out of the material; without a motion) where the faces around cannot
+// follow them along their surfaces with the body's topology kept
+// (mitcad#3469): a hole's wall and its chamfer moved away from a flat
+// that cut into the hole, which leaves the wall a whole round and the flat
+// a small face below it; a chamfer offset past the wall it meets, which
+// takes the chamfer away and fills it. The faces and the faces around them
+// (each continued along its surface) enclose regions of the body (a boss)
+// or of its hollows (a hole, a pocket): those closed by them alone, with a
+// moved face among their sides. Each such region is described by the side
+// of each of these surfaces it lies on; at the faces' new place, the region
+// on the same sides of the moved surfaces and of the surfaces around is the
+// region's new place. The old regions are taken out (a hollow filled, a
+// boss removed) and the new ones put in. The moved faces and the faces
+// around keep their names (a moved face may vanish: the chamfer offset
+// away); a face of no face's surface is "<feature>:step(<face>)" after the
+// first moved face. Throws a reason in words where the faces enclose no
+// such region, the result would split the body or leave none, or is not a
+// valid solid.
+struct FaceMotion {
+  std::optional<gp_Trsf> motion;
+  double offset = 0.0;
+};
+ShapePtr move_through_region(const Shape& body, const std::vector<int>& faces, const FaceMotion& how,
+                             const std::string& feature);
+
+// The result of `a`, or where `a` fails, of `b`: the faces' own rebuild and
+// move_planar_faces, in the order that suits the motion. Where both fail,
+// the failure of `a` (reported 0) or of `b` (1) is thrown. A cancel request
+// is never caught.
+template <class A, class B>
+ShapePtr first_of(A&& a, B&& b, int reported) {
+  std::exception_ptr failures[2];
+  try {
+    return a();
+  } catch (const Cancelled&) {
+    throw;
+  } catch (const std::exception&) {
+    failures[0] = std::current_exception();
+  }
+  try {
+    return b();
+  } catch (const Cancelled&) {
+    throw;
+  } catch (const std::exception&) {
+    failures[1] = std::current_exception();
+  }
+  std::rethrow_exception(failures[reported == 0 ? 0 : 1]);
+}
+
+} // namespace mitcad::geometry::detail

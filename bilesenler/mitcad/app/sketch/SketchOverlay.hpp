@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// What sketch mode draws over the 3D view: constraint glyphs and
+// dimensions (both selectable), the active tool's preview, the snap marker,
+// the sketch's axes and origin, the pointer's place and the degrees of
+// freedom. Drawn with QPainter in view pixels, so text
+// and glyphs keep their size at any zoom. The view draws it itself, in its
+// overlay layer, painted with the frame that moves the camera (a
+// ViewPaintLayer, mitcad#2296): no widget over the view, which Qt would
+// paint and compose again after every frame. The mouse is the view's, and
+// the controller asks the overlay what lies under the cursor.
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <QColor>
+#include <QFont>
+#include <QLineF>
+#include <QObject>
+#include <QPointF>
+#include <QPolygonF>
+#include <QRect>
+#include <QRectF>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QWidget> // what the files that include this one draw on and over
+
+#include "../framework/LengthUnits.hpp"
+#include "PointMarkers.hpp"
+#include "SketchLengthText.hpp"
+#include "SketchModel.hpp"
+
+class QFontMetricsF;
+class QPainter;
+
+namespace mitcad {
+class OcctViewer;
+class ViewPaintLayer;
+} // namespace mitcad
+
+namespace mitcad::sketch {
+
+class SketchController;
+struct ToolPreview;
+
+// A dimension as drawn, in view pixels.
+struct DimensionShape {
+  std::vector<QLineF> lines;              // extension and dimension lines
+  // Angle and arc length arcs; on a curved face (Projection::bend) every
+  // line too, bent with the face.
+  std::vector<QPolygonF> arcs;
+  std::vector<std::pair<QPointF, QPointF>> arrows; // tip and the direction it points to
+  QPointF textAt;
+  QString text;
+  bool valid = false;
+  // Its value drawn on the part of its arc in reach, not where it was
+  // placed (mitcad#2809, dimensionShape's `reach`).
+  bool valueMoved = false;
+};
+
+// Maps sketch coordinates to the view.
+struct Projection {
+  std::function<QPointF(const V2&)> toScreen;
+  double pixel = 0.1; // mm per pixel
+  // On a sketch's cylindrical or conical face (mitcad#1853, its
+  // SketchSurface::step): the longest piece of a dimension's line or arc
+  // drawn straight, so that its lines bend with the face as the sketch's
+  // curves do (each then one of the shape's `arcs`). 0 on a plane: lines
+  // drawn straight.
+  double bend = 0.0;
+};
+
+// Lays out a dimension of a sketch (a placed one, or one being placed).
+// `reach` (view pixels): where a value's middle keeps it readable and
+// clickable in the view; an angle whose placed value lies outside it while
+// part of its arc is inside draws the value there, on its arc
+// (valueInReach, mitcad#2809), and keeps its arc, its side and its placed
+// value. None: every value where it was placed.
+DimensionShape dimensionShape(const DimensionData& dimension, const SketchModel& model,
+                              const Projection& projection, const QString& text,
+                              const std::optional<QRectF>& reach = std::nullopt);
+// The default place of a dimension's value; a full circle's radius or
+// diameter keeps clear of the values already near it in the view
+// (mitcad#1673).
+V2 defaultTextPosition(const DimensionData& dimension, const SketchModel& model, const Projection& projection);
+// What a dimension measures on the current geometry (mm or radians), when
+// it can be measured.
+std::optional<double> measure(const DimensionData& dimension, const SketchModel& model);
+
+// An angle dimension's corner, where its lines meet, and the unit rays from
+// it that bound the sector it measures (mitcad#296): the lines' directions
+// (start to end), reversed where its `reverse_a` and `reverse_b` say. One
+// stored without them measures the angle closer to its value: with
+// `byValue` the sector of that angle nearer to its text, else the
+// directions. None for parallel lines.
+struct AngleRays {
+  V2 corner, da, db;
+};
+std::optional<AngleRays> angleRays(const DimensionData& dimension, const SketchModel& model, bool byValue = true);
+
+class SketchOverlay : public QObject {
+  Q_OBJECT
+
+public:
+  struct Hit {
+    enum class Kind { None, Constraint, Fixed, Dimension };
+    Kind kind = Kind::None;
+    QString id; // k3; for Fixed the entity
+    // Where the hit is taken (view pixels): the text's or the symbol's box
+    // with its reach; the area a tooltip of the hit stays in (mitcad#4105).
+    QRectF area;
+    bool valid() const { return kind != Kind::None; }
+  };
+  // Where a constraint's symbol is drawn (view pixels), its type and the
+  // entity it is drawn at.
+  struct GlyphPlace {
+    QRectF rect;
+    QString type;
+    QString entity;
+  };
+
+  // Drawn by `view` (a layer of its own, hidden at first).
+  SketchOverlay(SketchController& controller, OcctViewer& view);
+
+  // Drawn by the view or not (as a widget's show and hide): hidden, the
+  // next sketch edit logs its axes, highlights and badge again.
+  void show();
+  void hide();
+  bool isVisible() const;
+  // How often it was shown or hidden (mitcad#2997): the places
+  // SketchController::logView logs are worked out again after a change of
+  // it, as hide() lets the next edit log them again.
+  quint64 showings() const { return m_showings; }
+  // What it draws changed: painted again with the view's next frame.
+  void update();
+  // The view's area, in view pixels, as it is drawn over.
+  QRect rect() const;
+  int width() const;
+  int height() const;
+  // Its text's font (Text size, mitcad#1556).
+  const QFont& font() const { return m_font; }
+
+  Hit hitTest(const QPointF& position) const;
+  // The dimensions' values and constraint glyphs a window holds (view
+  // pixels): wholly inside it, or with `crossing` also those it touches
+  // (mitcad#217). Only those shown.
+  std::vector<Hit> hitsIn(const QRectF& area, bool crossing) const;
+  // Where a dimension's value is drawn.
+  QRectF dimensionTextRect(const QString& id) const;
+  // The text a dimension shows: its value, "fx:" for an expression,
+  // parentheses when driven.
+  QString dimensionText(const DimensionData& dimension) const;
+  // A dimension's tooltip: its name, its expression, its value in the
+  // document's unit and its comment ("d3 = d1 / 2 → 20 mm (Sketch1
+  // distance)", mitcad#231).
+  QString dimensionTooltip(const DimensionData& dimension) const;
+  // An inactive constraint's or dimension's tooltip line (mitcad#721): "Not
+  // applied: <why>"; empty for an active one.
+  static QString inactiveTooltip(bool active, const QString& reason);
+  // The two above for any sketch (mitcad#1772: a shown sketch's dimensions
+  // outside sketch mode, ShownDimensions): lengths in the document's unit
+  // (`lengthScale` mm per unit, `lengthUnit` its symbol) with `decimals`
+  // places (the unit's Sketch length decimal places, mitcad#3401), angles
+  // in degrees with `angleStyle` (the design's angle places, four unless
+  // chosen, mitcad#3618); `textMode` the palette's Dimension text
+  // (SketchController::DimensionText as int: value, name, name = value);
+  // `display` the design's display of lengths (mitcad#3252): fractional
+  // inches (`2 1/2"`) instead of the unit's decimals.
+  static QString dimensionText(const DimensionData& dimension, double lengthScale, int textMode, NumberStyle decimals,
+                               LengthDisplay display = LengthDisplay::Decimal,
+                               NumberStyle angleStyle = NumberStyle(kAngleDecimals));
+  static QString dimensionTooltip(const DimensionData& dimension, double lengthScale, const QString& lengthUnit,
+                                  NumberStyle decimals, LengthDisplay display = LengthDisplay::Decimal,
+                                  NumberStyle angleStyle = NumberStyle(kAngleDecimals));
+  // Where a dimension's value is drawn: its box round `text` at `at` in the
+  // overlay's font (`metrics`).
+  static QRectF dimensionTextRect(const QFontMetricsF& metrics, const QPointF& at, const QString& text);
+  // The halo under a dimension's lines, arcs and arrowheads (mitcad#633):
+  // wider strokes in `halo`, the opposite tone of the lines, so that they
+  // show over a body's face of their own tone. Painted for all dimensions
+  // before any `paintDimension`, so that a halo never cuts another
+  // dimension's line.
+  static void paintDimensionHalo(QPainter& painter, const DimensionShape& shape, const QColor& halo);
+  // `color`: the value's text; `lines`: the dimension and extension lines
+  // and arrows, light on a dark background.
+  static void paintDimension(QPainter& painter, const DimensionShape& shape, const QRectF& textRect,
+                             const QColor& color, const QColor& lines, bool driven, bool inactive = false);
+  // A dimension's value's colour and its lines' as sketch mode draws it
+  // unselected: driven ones and inactive ones in their own styles, `hovered`
+  // in the hover's colour; the lines light on a `dark` background.
+  static std::pair<QColor, QColor> dimensionColors(bool driven, bool inactive, bool hovered, bool dark);
+  // Where every shown constraint symbol is drawn, with its constraint's id,
+  // in the order they are laid out: a constraint drawn at two entities (a
+  // parallel's two lines) has two (mitcad#1594), its first one first.
+  std::vector<std::pair<QString, GlyphPlace>> constraintGlyphPlaces() const;
+  // Every shown symbol's bounds, including repeated constraints and fixed
+  // entities, as used by painting and picking.
+  std::vector<QRectF> constraintGlyphBounds() const;
+  // Every symbol and value drawn now (view pixels), as painting and
+  // picking take them: what a click at its middle should pick, and whether
+  // the hover reveals it (mitcad#3707, for the UI tests).
+  struct DrawnAnnotation {
+    Hit hit;
+    QRectF rect;
+    bool revealed = false;
+  };
+  std::vector<DrawnAnnotation> drawnAnnotations() const;
+  // The symbol filter's types (symbolFilterType) of every symbol the
+  // sketch has, whatever the Sketch Palette shows: the types its filter
+  // lists (mitcad#3239), "fix" among them when a fixed point or curve has
+  // its symbol. In the order the symbols are laid out.
+  QStringList symbolTypes() const;
+  // How many symbols of each of those types are drawn (none with Show
+  // constraints off), for the log.
+  std::map<QString, int> shownSymbols() const;
+  // Logs "Sketch inactive drawn: k5 constraint, k7 dimension" when what is
+  // drawn inactive changes, for the UI tests (mitcad#721).
+  void logInactive();
+  // Logs "Sketch dimension halos: <count> dark|light" when it changes, for
+  // the UI tests (mitcad#633). Called when the overlay paints, when the
+  // background's tone changes and when the sketch's edit starts: a session
+  // without a desktop (Windows session 0) may never paint it.
+  void logDimensionHalos();
+  // Logs "Sketch dimensions on its face: 2 drawn, 6 line(s) laid onto it,
+  // 0 straight, 2 bent with it" (laid pieces more than a pixel off the
+  // straight line between their ends) when it changes, for the UI tests
+  // (mitcad#1853): a sketch on a cylindrical or conical face draws its
+  // dimensions' lines on the face, as its curves. Nothing for a sketch on a
+  // plane. Called with the other logs of a reload and of the view, also
+  // where the view never paints (Windows session 0).
+  void logDimensionsOnFace();
+  // Logs "Sketch axes drawn: origin at x,y in the view; x axis x,y to x,y;
+  // y axis x,y to x,y" (window coordinates; "outside the view", "none")
+  // when what paintAxes draws changes, for the UI tests (mitcad#739: the
+  // sketch draws its origin and axes whatever the Origin folder's light
+  // bulb says). Called with the "Sketch view" line (SketchController::
+  // logView), once the camera rests: not at each frame of a navigation
+  // (mitcad#2296).
+  void logAxes();
+  // Logs "Sketch overlay: point markers over highlights; 1 curve, 0 points
+  // highlighted, 3 markers over them" when it changes, for the UI tests
+  // (mitcad#946): the highlights of the selection, picks and hover and the
+  // point markers painted over them. Called when the overlay paints and
+  // when the selection or the hover changes, as a session without a
+  // desktop may never paint it.
+  void logHighlights();
+  // Logs "Sketch badge '<text>' at x,y WxH, pointer place x,y WxH, view
+  // x,y WxH" (window coordinates; the pointer's place as it is kept free
+  // above the badge, also while the pointer is outside the view) when it
+  // changes, for the UI tests (mitcad#1756: clear of the floating cards),
+  // and "Sketch badge middle at x,y", where a click on it is (mitcad#2026).
+  void logBadge(const QString& status, const QRect& badge, const QRect& place);
+  // In a window Qt never exposes, which never paints the overlay (Windows
+  // session 0, mitcad#1787): places the badge as the paint would, gives the
+  // view the room it takes (the navigation bar keeps right of it) and logs
+  // it. Nothing in an exposed window, where the paint does it.
+  void placeBadge();
+  // Whether a place in the view (view pixels) is on the degrees of freedom
+  // badge: a click there is Show Unconstrained (mitcad#2026). The overlay
+  // stays transparent to the mouse; the controller asks it.
+  bool badgeAt(const QPointF& position) const;
+
+private:
+  // Paints it, in view pixels (the view's frame, ViewPaintLayer).
+  void paint(QPainter& painter);
+  struct Glyph {
+    QString constraint; // k3, or empty for a fixed entity
+    QString entity;     // what it is drawn at
+    QString type;       // constraint type, or "fix"
+    QRectF rect;
+    bool inactive = false; // an inactive constraint's (mitcad#721), drawn pink
+    // A place of its own instead of beside `entity`: a Perpendicular with a
+    // circle or an arc, where the curves meet (mitcad#2114).
+    std::optional<V2> at;
+    // The first symbol of a row carries its leader when the row moves far.
+    std::optional<QLineF> leader = std::nullopt;
+  };
+  struct DimensionLayout {
+    QString id;
+    DimensionShape shape;
+    QRectF textRect;
+  };
+  // The status badge and the pointer's place above it, as the overlay
+  // draws them (view pixels); with Show viewport size (mitcad#3234) the
+  // view's size between them.
+  struct BadgeLayout {
+    QString status;
+    QColor color;
+    QString pointer; // empty: no place drawn
+    QRectF badge;
+    QRectF place;
+    QString size; // empty: Show viewport size is off, no row for it
+    QRectF sizePlace;
+    int room = 0; // the view's badge width (OcctViewer::setBadgeWidth)
+  };
+  BadgeLayout badgeLayout() const;
+  // The viewport size's text (mitcad#3234), "view 120.00 × 80.00 mm", with
+  // "at the target depth" in perspective; `width` and `height` as shown.
+  QString viewportSizeText(const QString& width, const QString& height) const;
+  // Logs "Sketch viewport size '<text>' at x,y WxH, extent W x H mm
+  // orthographic|perspective, per pixel a x b, sketch pixel c" (window
+  // coordinates; the extent in mm whatever the design's unit, per pixel
+  // the extent over the view's width and height in pixels, the sketch's
+  // own pixel() beside it), or "Sketch viewport size hidden", when it
+  // changes, for the UI tests (mitcad#3234). Not while the view is
+  // navigated: once it rests.
+  void logViewportSize(const BadgeLayout& layout);
+
+  // The sketch's origin and its x and y axes as paintAxes draws them, in
+  // view pixels: each axis a line across the view from its negative to its
+  // positive end, none when the plane is seen edge on or the axis misses
+  // the view.
+  struct AxesShape {
+    QPointF origin;
+    std::optional<QLineF> x;
+    std::optional<QLineF> y;
+  };
+
+  Projection projection() const;
+  AxesShape axesShape() const;
+  // The symbols laid out in view pixels, those the Sketch Palette's symbol
+  // filter shows (mitcad#3239); glyphEntries: every symbol, not yet laid
+  // out.
+  std::vector<Glyph> glyphs() const;
+  // The same with the dimensions already laid out (`laidOutDimensions`,
+  // dimensions(): every value that can be drawn, also while Show
+  // dimensions hides them, mitcad#3707), which the rows keep clear of: the
+  // paint lays them out once for both (mitcad#2997).
+  std::vector<Glyph> glyphs(const std::vector<DimensionLayout>& laidOutDimensions) const;
+  std::vector<Glyph> glyphEntries() const;
+  // A sketch point's place, or a curve as a polyline, in view pixels.
+  std::vector<QPointF> entityOutline(const QString& entity) const;
+  std::vector<DimensionLayout> dimensions() const;
+  QRectF textRect(const QPointF& at, const QString& text) const;
+  // The sketch's x and y axes across the view, its origin, and the design
+  // origin's place when the sketch's origin is elsewhere (mitcad#254).
+  void paintAxes(QPainter& painter) const;
+  // `conflicted`: it blocks a refused edit (mitcad#1566), in the error's
+  // colours unless selected or hovered.
+  void paintGlyph(QPainter& painter, const Glyph& glyph, bool selected, bool hovered,
+                  bool conflicted = false) const;
+  void paintPreview(QPainter& painter, const ToolPreview& preview) const;
+  void paintSnap(QPainter& painter) const;
+  // The Curvature comb option's combs (mitcad#2520): the teeth and their
+  // envelope in the inspection's colour, each inflection point a ring.
+  void paintCurvatureComb(QPainter& painter) const;
+  // The tangent handles of the selected fit point splines (mitcad#2627).
+  void paintSplineHandles(QPainter& painter) const;
+  // What a command's panel shows in the sketch (mitcad#1563): the points
+  // its inputs picked with the sketch's snaps (Point to Point's, joined
+  // from the first to the second), its handle (Move/Copy's arrow pair)
+  // and the snap of either.
+  void paintCommandPicks(QPainter& painter) const;
+  // What highlightLayers gives to paint: the entities drawn as strokes
+  // (curves, lines, axes) and as balls (points), the plain point markers
+  // over them, and whether they are painted after the strokes.
+  struct HighlightSummary {
+    int curves = 0;
+    int points = 0;
+    int markers = 0;
+    bool markersOver = false;
+    // The highlighted sketch curves' line types, once per curve
+    // ("solid", "dashed", "dash-dot"; mitcad#1619).
+    QStringList curveLines;
+    // The strokes of dashed and dash-dot curves painted as the view's
+    // pieces of the curve (mitcad#3076), and how many pieces.
+    int laidStrokes = 0;
+    int laidPieces = 0;
+  };
+  // The highlights with no tool or a picking tool running: the selection's
+  // curves and points, the axes a command's input holds, a tool's picks and
+  // the hover, each in its colour, later ones over earlier ones.
+  std::vector<std::pair<QString, QColor>> idleHighlights() const;
+  // The colour a picking tool's accepted picks are painted in (mitcad#3648).
+  QColor pickedColor() const;
+  // Sketch entities (and body geometry as sketch entities, mitcad#256)
+  // highlighted, in view pixels: a curve's or an axis's 4 px line, a
+  // point's ball, and the plain markers of the highlighted curves' points,
+  // which paintHighlightLayers (sketch/PointMarkers.hpp) paints over the
+  // lines (mitcad#946).
+  HighlightLayers highlightLayers(const std::vector<std::pair<QString, QColor>>& entities,
+                                  HighlightSummary* summary) const;
+  void paintHighlights(QPainter& painter, const std::vector<std::pair<QString, QColor>>& entities) const;
+  void logHighlightSummary(const HighlightSummary& summary);
+  // An equal spacing's anchors joined in order and numbered (mitcad#221).
+  void paintChain(QPainter& painter, const QStringList& anchors, const QColor& color) const;
+  bool isSelected(const QString& kind, const QString& id) const;
+  // Whether the dimension or constraint symbol `key` drawn at `at` (view
+  // pixels) lies behind a body seen from the camera (mitcad#1762): the
+  // point of the sketch plane under it is not in sight
+  // (OcctViewer::inSight). Kept per item while the camera moves or
+  // geometry is dragged, and found again once the camera rests, when the
+  // bodies change, or where the item moved.
+  bool behindBodies(const QString& key, const QPointF& at);
+  // The camera as the items' sight was last found with.
+  QString cameraKey() const;
+  // Logs "Sketch overlay through the bodies: <n> dimension(s), <m>
+  // constraint symbol(s) dimmed" when it changes (for the UI tests).
+  void logThrough(int dimensions, int glyphs);
+  // logDimensionHalos with the dimensions the paint laid out (`count`), not
+  // laid out once more for the line (mitcad#2997).
+  void logDimensionHaloCount(std::size_t count);
+  // The hover's reveal (mitcad#3205, SketchController::revealedEntity):
+  // whether a symbol or dimension belongs to the curve or point the
+  // pointer rests on, and whether it is drawn and picked (its kind shown,
+  // or revealed).
+  bool glyphRevealed(const Glyph& g) const;
+  bool glyphShown(const Glyph& g) const;
+  bool dimensionShown(const QString& id) const;
+  // Logs "Sketch hover reveal drawn for <entity>: <n> dimension(s), <m> constraint
+  // symbol(s); highlighted <ids>" while a reveal is drawn, and "none" once
+  // it ends (for the UI tests).
+  void logRevealDrawn(int dimensions, int glyphs, const QStringList& highlighted);
+  // Logs the symbols drawn only because the step list reveals their
+  // constraints (mitcad#3647), when that changed.
+  void logStepRevealDrawn(const std::vector<Glyph>& drawn);
+
+  SketchController& m_c;
+  OcctViewer& m_view;
+  ViewPaintLayer* m_layer = nullptr; // what the view draws it in
+  QFont m_font;
+  // The badge's room last given to the view (OcctViewer::setBadgeWidth).
+  int m_badgeRoom = 0;
+  // The badge block (the badge, the pointer's place and the view's size)
+  // last given to the view, which a moved orientation cube keeps off
+  // (OcctViewer::setBadgeArea, mitcad#3347).
+  QRect m_badgeArea;
+  // The items' sight (behindBodies): where each was drawn and whether it
+  // lay behind a body; the camera it was found for, and the wait for the
+  // camera to rest.
+  std::map<QString, std::pair<QPointF, bool>> m_behind;
+  QString m_sightCamera;
+  QTimer m_sightTimer;
+  // The last "Sketch overlay through the bodies:" line logged.
+  QString m_loggedThrough;
+  // The last "Sketch dimension halos:" line logged (for UI tests).
+  QString m_loggedDimensionHalos;
+  // The last "Sketch dimensions on its face:" line logged (mitcad#1853).
+  QString m_loggedDimensionsOnFace;
+  // The last "Sketch inactive drawn:" line logged (mitcad#721).
+  QString m_loggedInactive;
+  // The last "Sketch axes drawn:" line logged (mitcad#739); cleared when
+  // the overlay hides, so that every sketch edit logs it again.
+  QString m_loggedAxes;
+  // The last "Sketch overlay:" line logged (mitcad#946).
+  QString m_loggedHighlights;
+  QString m_loggedHover; // "Sketch overlay hover:" (mitcad#3270)
+  QString m_loggedPicks; // "Sketch overlay picks:" (mitcad#3648)
+  // The last "Sketch overlay lines:" line logged (mitcad#1619).
+  QString m_loggedHighlightLines;
+  QString m_loggedLaidDashes; // "Sketch overlay laid dashes:" (mitcad#3076)
+  // The last "Sketch overlay highlight look:" line logged (mitcad#1803).
+  QString m_loggedHighlightLook;
+  // The last "Sketch overlay hover color:" line logged (mitcad#3270).
+  QString m_loggedHoverColor;
+  // The last "Sketch badge" line logged (mitcad#1756); cleared when the
+  // overlay hides.
+  QString m_loggedBadge;
+  // Preferences › Sketch › Show viewport size (mitcad#3234): read when a
+  // sketch opens, changed by SketchPreferenceNotifier while it is open.
+  bool m_showViewportSize = false;
+  // The last "Sketch viewport size" line logged; cleared when the overlay
+  // hides.
+  QString m_loggedViewportSize;
+  // showings() (mitcad#2997).
+  quint64 m_showings = 0;
+  // The last "Sketch hover reveal drawn:" line logged (mitcad#3205).
+  QString m_loggedRevealDrawn;
+  QString m_loggedStepRevealDrawn;
+};
+
+} // namespace mitcad::sketch

@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT
+//! The BUILD tab's planning (mitcad#375; `commands.md`, "BUILD: profile
+//! assemblies"), a crate of its own above `mitcad-model` (mitcad#777):
+//! placing, editing, connecting, panels and removing (`place.rs`,
+//! `connect.rs`), timber members, joinery, spacing sets, frames and
+//! fasteners, the junctions where profiles meet (`junctions.rs`) and the
+//! cut list (`cut_list.rs`).
+//!
+//! What the design file keeps of BUILD (the sources, the records on
+//! components, the libraries' `build` blocks) stays in the model
+//! (`mitcad_model::build`) and is re-exported here, so that this crate is
+//! the whole of BUILD for its users. The document's BUILD methods are
+//! extension traits of [`Document`](mitcad_model::Document): import the
+//! [`prelude`] to call them.
+
+mod connect;
+mod cut_list;
+mod junctions;
+pub(crate) mod parts;
+pub(crate) mod place;
+pub(crate) mod tilt;
+// Timber construction (mitcad#478).
+pub(crate) mod joinery;
+pub(crate) mod spacing;
+pub(crate) mod timber;
+pub(crate) mod wood;
+// Profiled boards (mitcad#477).
+pub(crate) mod profiled;
+// Timber frames (mitcad#479).
+pub(crate) mod frames;
+// Fasteners chosen and swapped (mitcad#497).
+pub(crate) mod swap;
+// The middle of a free stretch of a side (mitcad#1401).
+pub(crate) mod gap;
+// Members along an edge (mitcad#1814).
+pub(crate) mod edge;
+// Side snaps in line with the frame's other profiles (mitcad#1886).
+pub(crate) mod lineup;
+// Ends that meet and their shared miter (mitcad#1940).
+pub(crate) mod end_meets;
+// Profiles along sketch lines (mitcad#1965).
+pub(crate) mod lines;
+// A carriage's travel limits (mitcad#2088).
+pub(crate) mod travel;
+// Joint conditions of profiles along sketch lines (mitcad#2200).
+pub(crate) mod conditions;
+// Profiles in parallel (mitcad#2201).
+pub(crate) mod parallel;
+// End caps of profiles (mitcad#2243).
+pub(crate) mod end_cap;
+// Panel joints: a panel's edge in a dado, rabbet or groove (mitcad#2604).
+pub(crate) mod panel_joint;
+// Sheets in the cut list, wood grain (mitcad#2604).
+pub(crate) mod wood_list;
+
+// What the design file keeps of BUILD: the sources, the records and the
+// libraries' `build` blocks (mitcad#777).
+pub use mitcad_model::build::*;
+// The vector helpers, part facts and value reading BUILD planning shares
+// with the model, under the module name the planning code uses (mitcad#811).
+use mitcad_model::internal::build as geometry;
+
+pub use connect::{CONNECT_RULE, ConnectInput, ConnectRule, PanelInput, RemoveResult, SlotChoice};
+pub use cut_list::{
+    BoardColumns, CutList, CutListOptions, CutRow, MachiningItem, PlateRow, StockEntry,
+    TimberColumns, TimberTotals,
+};
+pub use frames::{FrameInput, FrameKind, Opening, OpeningOffset, RoofKind};
+pub use joinery::JointInput;
+pub use junctions::{Junction, JunctionSide};
+pub use place::{
+    BindInput, EditAt, EditInput, EndCutInput, EndFrom, EndsInput, LengthInput, MitreCut,
+    MitreInput, OwnMachining, PartInput, PlaceAt, PlaceInput, PlaceKind, Placed,
+};
+pub use spacing::{SpacingInput, SpacingMode};
+pub use swap::{SwapInput, Swapped};
+pub use timber::{Lie, PointTo};
+pub use wood::EndInput;
+// Members along an edge (mitcad#1814).
+pub use edge::{AlongEdge, AlongEdit, AlongPart, along_of};
+// A side placement's offset from its reference (mitcad#1885).
+pub use place::side_offset;
+// A part's offset off the plane or face it is on (mitcad#2046).
+pub use place::ground_offset;
+// Ends that meet and their shared miter (mitcad#1940).
+pub use end_meets::{EndMeet, EndMeetsBuild, NEAR, PartEnd};
+// Profiles along sketch lines (mitcad#1965).
+pub use edge::{Align, AlongLine};
+pub use lines::{AlongLines, LinesBuild};
+// A carriage's travel limits (mitcad#2088).
+pub use travel::{TravelInput, TravelNow, travel_of};
+// Joint conditions of profiles along sketch lines (mitcad#2200).
+pub use conditions::{Condition, Corners, JointEdit, JointKind, JointNow, LineEnd, LineJoint};
+// Profiles in parallel (mitcad#2201).
+pub use parallel::{Across, MatchLength, ParallelPart, parallel_of};
+// End caps of profiles (mitcad#2243).
+pub use end_cap::{CapAt, CapInfo, CapMade, EndCapBuild, EndCapInput};
+// Panel joints (mitcad#2604).
+pub use panel_joint::{Growth, PanelJointBuild, PanelJointInput, PanelJointKind, PanelJointPlan};
+// Sheets in the cut list, wood grain (mitcad#2604).
+pub use wood_list::{BOARD_FEET_PER_CUBIC_METRE, Grain, SheetRow, grain_of};
+
+// The document's BUILD methods (mitcad#777).
+pub use connect::{ConnectBuild, SetMembersBuild};
+pub use cut_list::CutListBuild;
+pub use frames::FramesBuild;
+pub use joinery::JoineryBuild;
+pub use junctions::{JunctionCutsBuild, JunctionsBuild};
+pub use parts::{LibraryPartsBuild, PartsBuild};
+pub use place::{EditBuild, PlaceBuild};
+pub use spacing::SpacingBuild;
+pub use swap::SwapBuild;
+pub use wood::WoodBuild;
+
+/// The document's BUILD methods are extension traits (mitcad#777), so that
+/// BUILD planning can live in a crate above the model: import the public
+/// ones (`use mitcad_model_build::prelude::*`) to call `build_place`,
+/// `part_info`, `build_junctions` and the others on a
+/// [`Document`](mitcad_model::Document).
+pub mod prelude {
+    pub use super::connect::ConnectBuild;
+    pub(crate) use super::connect::ConnectCrateOps;
+    pub use super::connect::SetMembersBuild;
+    pub use super::cut_list::CutListBuild;
+    pub use super::frames::FramesBuild;
+    pub(crate) use super::frames::FramesCrateOps;
+    pub use super::joinery::JoineryBuild;
+    pub(crate) use super::joinery::JoineryCrateOps;
+    pub use super::junctions::JunctionCutsBuild;
+    pub(crate) use super::junctions::JunctionCutsCrateOps;
+    pub use super::junctions::JunctionsBuild;
+    pub use super::parts::LibraryPartsBuild;
+    pub use super::parts::PartsBuild;
+    pub use super::place::EditBuild;
+    pub use super::place::PlaceBuild;
+    pub(crate) use super::place::PlaceCrateOps;
+    pub use super::spacing::SpacingBuild;
+    pub(crate) use super::spacing::SpacingCrateOps;
+    pub use super::swap::SwapBuild;
+    pub(crate) use super::swap::SwapCrateOps;
+    pub(crate) use super::tilt::{BoundNormalCrateOps, RetiltCrateOps};
+    pub(crate) use super::timber::{
+        BetweenCrateOps, EditPointsCrateOps, FaceSheetCrateOps, PointsCrateOps,
+    };
+    pub use super::wood::WoodBuild;
+    pub(crate) use super::wood::WoodCrateOps;
+    // Members along an edge (mitcad#1814).
+    pub(crate) use super::edge::{AlongCrateOps, AlongEditCrateOps};
+    // Ends that meet (mitcad#1940).
+    pub use super::end_meets::EndMeetsBuild;
+    // Profiles along sketch lines (mitcad#1965).
+    pub use super::lines::LinesBuild;
+    // End caps (mitcad#2243).
+    pub use super::end_cap::EndCapBuild;
+    // Panel joints (mitcad#2604).
+    pub use super::panel_joint::PanelJointBuild;
+}
+
+/// Items other Mitcad crates use; not part of this crate's API.
+///
+/// The JSON api (`mitcad-model-api`) and the BUILD test crates read the
+/// plans BUILD works out before it changes the design, and a few of its
+/// helpers (mitcad#811). BUILD's vector helpers and part facts are the
+/// model's: `mitcad_model::internal::build`.
+pub mod internal {
+    pub use crate::connect::{ConnectPlan, Hole, PanelBound, PanelPlan, Piece};
+    pub use crate::frames::Framed;
+    pub use crate::joinery::CutPlan;
+    pub use crate::parts::{
+        SourceOptionValues, source_option_values, source_state, source_state_with_options,
+    };
+    pub use crate::place::{
+        Closing, EndPlan, JointPlan, LengthPlan, Plan, SidePlan, SourceUse, Spot, Target,
+        bounds_of, corner_shift,
+    };
+    pub use crate::spacing::SetPlan;
+    pub use crate::timber::Between;
+    pub use crate::wood::{
+        Fastening, Member, WoodPlan, WoodSize, shaft_axis_is_aligned, wood_json,
+    };
+    // The middle of a free stretch of a side (mitcad#1401).
+    pub use crate::gap::{SideGap, Standing};
+    // Side snaps in line with other profiles (mitcad#1886).
+    pub use crate::lineup::LineUp;
+    // End caps (mitcad#2243).
+    pub use crate::end_cap::{CapPlan, CapRefusal, plate_outline};
+}

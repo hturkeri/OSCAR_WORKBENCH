@@ -1,0 +1,913 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// A drawing open in its own view (mitcad#707, app/COMMANDS.md "Drawings"):
+// it takes the place of the 3D view, as a workspace does, until Close
+// Drawing leads back. Its bar has the sheets as tabs (and + for another),
+// Sheet… for the sheet's size, projection method, units, template and
+// title block, Add Revision… for a row of the drawing's revision table,
+// the window's Edit Parameters… (addBarAction, mitcad#1582), and
+// under them the drawing tools (DrawingTools.hpp, each also a command of
+// the window: drawing.*) in captioned groups with Export… (PDF, SVG, DXF)
+// last; beside the sheet a panel shows the active tool's options or the
+// selected view's properties. Everything goes to the model as its drawing
+// commands through the main window (DocumentHost), so each is an undo
+// step and the drawing follows undo and the model's changes (`refresh`).
+// The tool's hint shows over the sheet; results and refusals go to the
+// window's status bar.
+//
+// While it is open, Delete and Esc are its own wherever the focus is in
+// it: Delete deletes the selected items, never the model's selection
+// behind the sheet; Esc ends the tool, then clears the selection, and
+// never closes the drawing (mitcad#725). The single-key shortcuts of the
+// model's commands (those of the ribbon's tabs: E, H, …) do nothing while
+// the focus is in it, so a stray key does not close the drawing (the
+// window's menus' shortcuts, Undo, Redo and Save, still work).
+//
+// It is a child of the 3D view and covers all of it, edge to edge
+// (mitcad#1008): its bar and sheet start below the rows that float over the
+// view's top (OcctViewer::overlayInsets) and right of a card at the view's
+// left side (the Floating layout's Drawings card, mitcad#1990), which thus
+// stands in a column of its own, its top level with the bar's; a card at
+// the right side narrows the bar's controls. So it shows the same in
+// every layout. The Chat card on the view's right edge (mitcad#3645) is in
+// the view's overlay insets: the bar, the sheet and its panel end left of
+// it. Logs "Drawing column at x,y beside card x,y WxH" (or "beside no
+// card") and "Drawing column ends at x" when they change.
+// While it is open the window shows the ribbon's DRAWING tab and, in the
+// Floating layout, no card but the Drawings card and the Chat card as Chat
+// has it (MainWindow::drawingCards).
+//
+// Logs "Drawing area x,y WxH, view x,y WxH": its rectangle and the 3D
+// view's in the window.
+//
+// Logs: "Drawing opened: D1 Drawing1, sheet 1 of 2", "Drawing closed",
+// "Drawing tool: Section View" (or "selection"), "Drawing selection
+// cleared", "Drawing tool <name> at x,y", "Drawing group <caption> at x,y"
+// and "Drawing <button> at x,y" (Close Drawing, Sheet, Export, Add Sheet,
+// Sheet tab <n>), "Drawing sheet tab pressed: <n>" (or "none"), "Drawing
+// sheet <n> shown", "Drawing command: <json>" and "Drawing command
+// refused: <why>", "Drawing panel <field> at x,y", "Drawing picked <what>
+// (<n>): <the model's pick>" and "Drawing pick: nothing at x,y" (an
+// annotation tool's clicks), "Drawing hover: <what>" (what a click would
+// pick, "nothing"), "Drawing shortcut ignored: E", "Drawing view <n>
+// scale: 1:1.5 (0.667)" (its panel's Scale field and the model's scale),
+// "Drawing scale refused: <text>" (mitcad#1169), and for dimension spacing
+// (mitcad#1173) "Drawing snap: 12.00 mm x2" (the snap shown while a
+// dimension is placed or dragged), "Drawing dimension placed: line_offset
+// -24.00, beyond 12.00 mm, snapped to 12.00 mm x2 of annotation 1" (or
+// "free" with Shift or Alt, "not snapped") and "Drawing dimension moved: …".
+//
+// Edit Title Block (a sheet tab's menu and the sheet's menu, mitcad#1625)
+// turns the title block editor on (TitleBlockEditor.hpp): the drawing tools
+// wait, the panel shows its tools (Select, Line, Field, Image…), its Grid,
+// the block's Width and Height, the selected field's Label, Text and Text
+// Height, Delete, and Done (edit_drawing_title_block: the sheet's copy of
+// its template) or Cancel. Logs "Title block editor: on, sheet 1: 9 lines,
+// 10 fields, 0 images", "Title block tool: line", "Title block image
+// chosen: logo.png (png)", "Title block field 11: label STOCK, text
+// {material}, height 3.5", "Title block editor: done (…)" and "Title block
+// editor: cancelled".
+//
+// A cut sheet (mitcad#853) opens here too: its parts are the sheet's views
+// (dragged to move them, turned from their menu or their panel's Rotation),
+// the bar shows Add Parts… and Export… (DXF, SVG, the parts' names on the
+// layer LABEL or not) instead of the drawing tools, and Material… instead
+// of Sheet…. Logs "Cut sheet Add Parts dialog opened: <n> bodies", "Cut
+// sheet warnings: <the model's>" (or "none") when they change, "Cut sheet
+// labels: on" and "Exported <path>: cut sheet <name>, <n> parts".
+
+#include <functional>
+#include <optional>
+
+#include <QHash>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QKeySequence>
+#include <QList>
+#include <QPair>
+#include <QPoint>
+#include <QPointF>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QWidget>
+
+#include "DrawingTemplates.hpp"
+#include "DrawingTools.hpp"
+#include "TitleBlockEditor.hpp"
+
+class QAction;
+class QComboBox;
+class QContextMenuEvent;
+class QFormLayout;
+class QHBoxLayout;
+class QKeyEvent;
+class QVBoxLayout;
+class QLabel;
+class QMenu;
+class QMouseEvent;
+class QWheelEvent;
+class QScrollArea;
+class QTabBar;
+class QTimer;
+class QToolButton;
+
+namespace mitcad {
+
+class DocumentHost;
+class OcctViewer;
+class PickList;
+struct SpaceMouseRates;
+enum class SpaceMouseMode;
+
+namespace drawings {
+
+class DrawingSheetView;
+
+class DrawingWorkspace : public QWidget {
+  Q_OBJECT
+
+public:
+  // `title`: the design's name, for the title block of the root's
+  // drawings without a title of their own. `camera`: the 3D view's
+  // direction as a base view's `direction` takes it (`{"toward_eye",
+  // "up"}`), for Current View. `modelShortcut`: whether a key is the
+  // shortcut of a command of the model's ribbon tabs.
+  DrawingWorkspace(OcctViewer* viewer, DocumentHost& host, std::function<QString()> title,
+                   std::function<QJsonObject()> camera, std::function<bool(const QKeySequence&)> modelShortcut);
+
+  // Opens a drawing (`D1`) on its first sheet; false when the model has
+  // no such drawing.
+  bool open(const QString& uid);
+  void closeDrawing();
+  bool isOpen() const { return !m_drawing.isEmpty(); }
+  // The sheet beside the panel: the view's version watermark keeps to its
+  // lower right while the drawing is open (mitcad#1209).
+  QWidget* sheetView() const;
+  QString drawing() const { return m_drawing; }
+  // The sheet shown (0-based), and another one shown as a click on its tab
+  // shows it (the Drawing workspace's Drawings card, mitcad#1990).
+  int sheet() const { return m_sheet; }
+  void chooseSheet(int index) { switchSheet(index); }
+  // The model changed (a command, undo, another design): the sheet is
+  // asked for again; the workspace closes when its drawing is gone. From
+  // the projection cache when it holds every view; otherwise drawn in a
+  // job of its own (mitcad#1997, drawInJob), the sheet shown meanwhile.
+  void refresh();
+  // Runs a tool by its id ("drawing.base_view"), as its button and its
+  // command do.
+  void startTool(const QString& id);
+  // The id of the tool on ("drawing.base_view"), empty when none is
+  // (mitcad#3253: a tutorial's guide step reads it).
+  QString toolId() const { return m_tool != nullptr ? m_tool->id : QString(); }
+  // A drawing made from the selection (mitcad#2399): the open drawing's
+  // Base View shows `choice` (a Shows choice; a "selection:" one is listed
+  // as `label` after the whole component) while it stays open. Another
+  // drawing opened, or this one closed, Base View's Shows is what it was
+  // before, unless it was changed meanwhile.
+  void setSelectionSubject(const QString& choice, const QString& label);
+  // The open drawing's component ("C0" for the root's).
+  QString component() const;
+  // Create Drawing of Flat Pattern (mitcad#2446): the Flat Pattern of the
+  // sheet-metal body `body` placed at once on the sheet shown, fitted to the
+  // sheet in its middle, with its bend notes, and selected (its panel
+  // shown). False with the model's reason shown when it is refused.
+  bool placeFlatPattern(const QString& body);
+  // Insert Drawing View… (mitcad#3661): a view of a linked design's drawing
+  // placed on the sheet shown (`choice`: add_linked_drawing_view's source,
+  // source_drawing, source_view, scale and base), in its middle clear of
+  // the views, and selected. False with the model's reason shown.
+  bool placeLinkedView(const QJsonObject& choice);
+  // Esc:a tool's picks go (the sheet's own), else the tool, else the
+  // selection; the drawing stays open (mitcad#725).
+  void escape();
+  // Exports the drawing to a file (pdf, svg, dxf by its extension); false
+  // with the model's reason shown. `units`: a DXF file's length unit when
+  // not its sheet's (or the design's) (mitcad#1408).
+  bool exportTo(const QString& path, const QString& units = QString());
+  // Include View Warnings (mitcad#3649): the out-of-date views' markers
+  // in the PDF, SVG and DXF files exported (`include_view_warnings`), for
+  // review copies; off by default and when the application starts.
+  void setIncludeViewWarnings(bool on);
+  bool includeViewWarnings() const { return m_includeViewWarnings; }
+  // File › Print (mitcad#1089): the drawing's sheets (a cut sheet's one) as
+  // SVG files in `folder`, as its export writes them, without a status
+  // message; empty with the model's reason in `error` when they could not be
+  // written. The drawing's name.
+  QStringList writeSheetsSvg(const QString& folder, QString& error);
+  QString name() const { return m_name; }
+  // Add Revision (the command drawing.add_revision, on the ribbon's
+  // DRAWING tab with setRibbonTools, else the bar's button; mitcad#707
+  // phase 4): asks for its description, date and author.
+  void addRevision();
+  // Sheet… (the command drawing.edit_sheet, on the ribbon's DRAWING tab
+  // with setRibbonTools, else the bar's button; a cut sheet's Material…
+  // stays the bar's): the sheet's size, projection, units, template and
+  // title block.
+  void editSheetSettings() { editSheet(); }
+  // A cut sheet's Add Parts… (mitcad#853): the bodies of its component to
+  // add as parts (those selected in the model chosen first) and how many
+  // of each.
+  void addParts();
+  bool isCutSheet() const { return m_cutSheet; }
+  // Edit Title Block (mitcad#1625): the title block editor on a sheet (it
+  // is shown first); false when the sheet has no block to edit.
+  bool editTitleBlock(int sheet);
+  bool editingTitleBlock() const { return m_blockEditor.has_value(); }
+  // Export… of the bar and the ribbon's (mitcad#1008): the drawing as
+  // "pdf", "svg", "dxf" or "dwg" (a cut sheet's: "dxf" or "svg"), its file
+  // asked for.
+  void exportDrawing(const QString& format);
+  // A cut sheet's export puts the parts' names on the layer LABEL; logs
+  // "Cut sheet labels: on".
+  void setCutLabels(bool on);
+  bool cutLabels() const { return m_cutLabels; }
+  // A cut sheet's nesting and plasma program (mitcad#2553,
+  // CutSheetCutting.cpp): Nest Components… (the spacing asked for,
+  // nest_cut_sheet), Show Cutting Paths (the drawing query's cutting_paths
+  // drawn over the sheet, the layout's problems in the status bar and the
+  // panel) and Cutting Program… (the torch's settings tried with the
+  // cut_sheet_cutting query, kept with edit_cut_sheet, the program written
+  // with post_cut_sheet).
+  void nestParts();
+  void setCuttingPaths(bool on);
+  bool cuttingPaths() const { return m_cuttingPaths; }
+  void postCuttingProgram();
+
+  // The window's ribbon has the tools (mitcad#1008): its DRAWING tab (CUT
+  // SHEET for a cut sheet) holds Close Drawing, Sheet… and Add Revision…
+  // (its Sheet group, mitcad#1990), the tools' groups and Export, so the
+  // bar is one row (the drawing's name, the sheets, +, the window's
+  // commands; a cut sheet's Material… too). "Drawing Sheet at" and
+  // "Drawing Add Revision at" are the ribbon's buttons then. `buttonOf` finds a control there, by a
+  // command's id or a group's "DRAWING/EXPORT", for the logged places
+  // ("Drawing tool Base View at x,y" is the ribbon's button); null when it
+  // is not in sight. Unset (the AppKit frontend, which has no DRAWING tab
+  // yet): the bar's own two rows.
+  void setRibbonTools(std::function<QWidget*(const QString&)> buttonOf);
+  // A command of the window on the bar's first row, after Add Revision…
+  // (mitcad#1582: Edit Parameters, the design's parameter table one click
+  // away while a drawing is open): its icon, name, tooltip and enabled
+  // state are the action's, a click triggers it. Logged as "Drawing <name>
+  // at x,y" (the name without its "…").
+  void addBarAction(QAction* action);
+  // The places logged again (the ribbon's moved), when they changed.
+  void logPlaces();
+  // A view (`view`) or an annotation (`annotation`) of a sheet of the open
+  // drawing chosen in the Drawings card (mitcad#2620): the tool ends (an
+  // edited title block is kept, as with Done), its sheet is shown, then it
+  // is selected alone with its panel, a hidden one too (selected without
+  // being drawn, its panel's Show on Sheet). Logs "Drawing item chosen:
+  // sheet 1, view 2, annotation 0".
+  void selectItem(int sheet, int view, int annotation);
+  // A view or an annotation on a view of a drawing hidden on its sheet, or
+  // shown again (mitcad#2620): edit_drawing_view or edit_drawing_annotation
+  // with `hidden`, one undo step; false with the model's reason shown.
+  bool setItemHidden(const QString& drawing, int view, int annotation, bool hidden);
+  // A 3D mouse on the open drawing (mitcad#3132): the sheet shown pans
+  // and zooms by its rates in its Navigation mode's direction (zero rates
+  // stop it), the wheel waits while the cap is deflected, and a button's
+  // Fit fits the sheet (DrawingSheetView::setSpaceMouseRates,
+  // spaceMouseInput, fit). Logs "Drawing sheet fitted by the 3D mouse".
+  void setSpaceMouseRates(const SpaceMouseRates& rates, SpaceMouseMode mode);
+  void spaceMouseInput(bool deflected);
+  void fitSheet();
+  // A sheet's row of the Drawings card (mitcad#3129): the sheet tab's menu
+  // (Rename…, Delete Sheet, disabled for a drawing's only sheet, Edit Title
+  // Block, Save as Template…) and Add Sheet, which adds a sheet after it,
+  // for the sheet `index` (0-based) of `drawing`, the drawing open or
+  // another one. Each acts on that sheet alone: deleted, the drawing open
+  // keeps its sheet shown (the next one shown when it is the one deleted,
+  // the one before when it was the last); another drawing's sheet leaves
+  // the drawing open and its sheet shown as they are, except Edit Title
+  // Block, which opens that drawing first (`openDrawing`). Logs "Drawing
+  // sheet row menu: D1 sheet 3: Rename… | Delete Sheet | Edit Title Block |
+  // Save as Template… | Add Sheet" ("(disabled)" after an entry that is).
+  void sheetRowMenu(const QString& drawing, int index, const QPoint& at, const std::function<void()>& openDrawing);
+
+signals:
+  // The selection on the sheet changed (mitcad#2620: the Drawings card's
+  // rows follow it): the view or the annotation selected alone, or the
+  // first of several; 0 for none.
+  void selectionShown(int view, int annotation);
+  void closed();
+  // Another sheet shown (its tab, the Drawings card; mitcad#1990).
+  void sheetShown(int index);
+  // The tool on (its id, "drawing.base_view"), or none (empty): the
+  // ribbon's buttons show it checked.
+  void toolChanged(const QString& id);
+  // Edit in Source Drawing of a linked drawing view (mitcad#3661): its
+  // design (`source`, its link's path), its drawing (`D2`), the sheet
+  // and the view there, to be opened with the view selected.
+  void linkedSourceOpened(const QString& source, const QString& drawing, int sheet, int view);
+
+protected:
+  bool event(QEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
+  void showEvent(QShowEvent* event) override;
+  // What the drawing's controls leave ends at the drawing (mitcad#3644):
+  // Qt hands an ignored mouse, menu or wheel event on to the parent, the 3D
+  // view under the drawing, which opened the modeling menu on a right
+  // click's release on a sheet tab (before the tab's own menu on Windows).
+  void mousePressEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
+  void mouseDoubleClickEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void contextMenuEvent(QContextMenuEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
+
+private:
+  // A mouse event the drawing's controls left, taken (mitcad#3644); a
+  // right button's logged with where it began ("the sheet tabs", "the
+  // drawing bar", "the drawing").
+  void keepMouse(QMouseEvent* event, const char* what);
+  QString inputPlace(const QPoint& at) const;
+  // The Drawings card's rows (mitcad#2620): a view or an annotation the
+  // sheet lists selected alone (false when it lists neither); the panel
+  // filled and the card told after the sheet's selection changed; a hidden
+  // item's panel row saying so, with Show on Sheet (its view's when
+  // `view`).
+  bool selectNow(int view, int annotation);
+  void selectionFollowed();
+  void addHiddenRow(const QString& text, int view, int annotation);
+  void place();
+  // A sheet whose views the kernel has to project (mitcad#1997): the
+  // `drawing` query `query` as a job of its own (DocumentHost::queryInJob),
+  // started once the window's own work is done, after the job computing the
+  // model when one runs; the sheet as it was drawn stays meanwhile, "Drawing
+  // the views…" over it after 400 ms, as the progress dialog comes for a
+  // command. A job that gave way to the window's work starts again when the
+  // model is free; a newer refresh drops it. Logs "Drawing sheet drawn in
+  // a job: D1 sheet 1" and "Drawing sheet drawn in <n> ms in a job".
+  void drawInJob(const QJsonObject& query);
+  void startDrawJob(int generation);
+  void drawJobDone(int generation, const QJsonObject& answer, bool cancelled, const QString& error);
+  // The drawing's sheet the query could not draw (an undo took it): the
+  // first sheet shown, or the drawing closed when it is gone.
+  void sheetGone(const QString& why);
+  // A view's Scale chosen (mitcad#1997): its lines and those of the views
+  // that follow its scale shown scaled to `value` while the model works the
+  // new scale out (DrawingSheetView::showUpdating); marked only when the
+  // model chooses it (Fit the Sheet). False when the view is not on the
+  // sheet.
+  bool showScaling(int view, const QString& value);
+  // The views' tools with their names, or their icons only when the bar
+  // is narrower than its row with names (`width`, pixels).
+  void fitTools(int width);
+  void showSheet(const QJsonObject& answer);
+  // Every corner the sheet's views show as a dot while Preferences ›
+  // Display › Always show corners in drawings is on (mitcad#1338: the
+  // model's `drawing_corners`); none while it is off, on a cut sheet.
+  void showCornerDots();
+  void setTool(const DrawingToolDef* tool);
+  void fillPanel();
+  // The sheet panel's Drawing settings after Decimals, Text Height and
+  // Standard (mitcad#3466): Center Line Pattern, Center Line Reach,
+  // Section Letter Gap, New Sections Only Along the Line and Show
+  // Dimension Drag Box.
+  void fillDrawingSettings();
+  void fillToolPanel(const DrawingToolDef& tool);
+  // A tool without picks (Model Items, mitcad#1406) run from its panel's
+  // Apply: on the selected views, none: all the sheet's; then the
+  // selection again.
+  void applyTool();
+  void fillViewPanel(int view);
+  // A linked drawing view's panel (mitcad#3661): where it is defined, its
+  // scale here and Edit in Source Drawing.
+  void fillLinkedViewPanel(int view, const QJsonObject& json);
+  // Edit in Source Drawing (linkedSourceOpened).
+  void openLinkedSource(int view);
+  // An annotation's properties (mitcad#707 phase 2): its value, type,
+  // format, tolerance (#702's dialog), text, letter, frame or finish.
+  void fillAnnotationPanel(int annotation);
+  // A center mark's or a centerline's ends and pattern (mitcad#3466): a
+  // cross's Left, Right, Top and Bottom Offset, a line's or an arc's Start
+  // and End Offset, Link Ends, Pattern and Use Drawing Settings.
+  void fillCenterLinePanel(int annotation, const QJsonObject& json, bool cross);
+  // A hole table's or a parts list's settings (mitcad#707 phase 3): its
+  // columns, sort, origin and tags or rows, title.
+  void fillTablePanel(int annotation, const QJsonObject& json);
+  void picked(ToolPicks picks);
+  // An annotation tool's click: the model says what it picks; enough
+  // picks lead to its placing click, or make it. The Dimension tool's
+  // same pick again is no pick (mitcad#1272: it made 0 mm). Its Auto
+  // (kAutoPicks) places one circle, arc or straight edge at once and a
+  // corner after a second pick.
+  void pickRequested(int view, QPointF at);
+  // What a click picks: the `drawing_pick` query's answer on a view, for
+  // the active tool (addWanted); none, with why in the status bar, when
+  // the query failed.
+  std::optional<QJsonObject> askPick(int view, QPointF at);
+  // A pick the model found for a click (`answer`, on `view`, the click at
+  // `at`) taken by the tool, as pickRequested does once it has asked: a
+  // free click of a series, nothing there, the Dimension tool's same pick
+  // again, or the pick added and what comes next.
+  void takePick(const QJsonObject& answer, int view, QPointF at);
+  // The pick list of an annotation tool (mitcad#3190, GitHub
+  // mitcad/Mitcad#1099, DrawingPickList.cpp, app/COMMANDS.md "The
+  // Dimension tool's pick list"): a press held still on a view
+  // (DrawingSheetView::setPickHold) asks the model for every reference
+  // within the click's reach there that the tool takes (`drawing_pick`
+  // with `choices`, asked as the click is: its type, its first pick),
+  // less the Dimension tool's picks so far; with two or more, they are
+  // listed beside the pointer in words ("Edge of Body2",
+  // pickAnswerWords), the click's own first. The pointer over a row shows
+  // that reference as the hover shows a click's (its body's lines and its
+  // marks); a click on a row takes it as the click would have (takePick;
+  // while one pick of the Auto is placed, as its second pick). Esc, a
+  // press elsewhere, another tool, the picks dropped or another sheet
+  // close it, and nothing is picked. Logged "Drawing pick list at x,y: n
+  // items: <words>; ...", one "Drawing pick list row <n> <words> at x,y"
+  // a row (window pixels), "Drawing pick list hover <n> <words>: <pick>",
+  // "Drawing pick list chose <n> <words>: <pick>" and "Drawing pick list
+  // closed: <why>".
+  bool openPickList(int view, const QPointF& at, const QPoint& pointer);
+  void closePickList(const QString& why);
+  void hoverPickListRow(int row);
+  void choosePickListRow(int row);
+  bool pickListOpen() const;
+  // A `drawing_pick` answer's pick in words ("Corner of Body1"), as the
+  // hover names it (mitcad#1691).
+  QString pickAnswerWords(const QJsonObject& answer) const;
+  // The drawing and sheet shown, as "<drawing>/<sheet>".
+  QString sheetKey() const;
+  // A `drawing_pick` query's `type` (or `want`) for the active tool: its
+  // annotation type's; anything for a dimension whose picks choose its
+  // type; a point to snap to for a line or an arc (mitcad#1272), and for a
+  // selected section's corner or leg dragged with no tool (mitcad#4103).
+  void addWanted(QJsonObject& query, const QHash<QString, QString>& options) const;
+  // A pick the model found (its `drawing_pick` answer) added to the
+  // tool's picks on `view`, marked and logged ("Drawing picked line (2):
+  // …").
+  void addPick(const QJsonObject& answer, int view, QPointF at);
+  // The picks are there: the sheet waits for the click that places what
+  // they make, its preview following the pointer.
+  void placePicks();
+  // Whether the tool's picks choose what they make (the Dimension tool's
+  // Auto, mitcad#1272).
+  bool picksAuto() const;
+  // Whether the placing click may still pick (mitcad#1272): one pick of
+  // the Dimension tool's Auto.
+  bool picksWhilePlacing() const;
+  // A placing click on another edge, circle or corner while one pick of
+  // the Dimension tool's Auto is placed (without Shift or Alt): picked as its
+  // second, the placing click awaited again; false when it places.
+  bool secondPick(QPointF at);
+  // Where a line's or an arc's click on a view snaps (mitcad#1272), and a
+  // section's line's or a break's side's (mitcad#1362): the nearest end,
+  // straight edge's middle or centre the model finds there, else the
+  // nearest point of a centre line near it (a round face's axis seen from
+  // the side, a centre mark's line; `"want": "snap"`), logged "Drawing
+  // point snapped to …"; none.
+  std::optional<QPointF> snapPoint(int view, const QPointF& at);
+  // The preview of what a placing click makes, from its `drawing_snap`
+  // answer (mitcad#1272: `type`, `along`, a linear dimension's `ends` and
+  // `direction`): "dimension <along>" lines, "ordinate <along>" (an
+  // ordinate's origin, point and axis, mitcad#3566) or "leader <type>".
+  void previewMade(const QJsonObject& answer);
+  // Drops an annotation tool's picks so far; false when there were none.
+  bool clearToolPicks();
+  // Whether the tool keeps its first pick after a placement (mitcad#3566):
+  // Ordinate's origin, for the next point of its series.
+  bool keepsOrigin() const;
+  // After a placement of such a tool: its picks dropped but the first, its
+  // marks and its view, the tool waiting for the next point; logged
+  // "Drawing origin kept: …". Esc, another tool or another sheet drops it.
+  void keepOrigin();
+  // What an annotation tool asks before it is made: a note's text (#702's
+  // dialog) when its Text option is empty, a frame's tolerance; false when
+  // that was cancelled.
+  bool askAnnotationFields(const DrawingToolDef& tool, QHash<QString, QString>& options);
+  // The datum letters a feature control frame can refer to: the model's
+  // and the drawings' labels (the `drawing` query's `datum_letters`).
+  QStringList datumLetters() const;
+  void annotationMoved(int annotation, QPointF delta);
+  // A datum label's triangle or a frame's arrow dragged: its tip slides
+  // along its edge (`edit_drawing_annotation` with `slide`, mitcad#1295).
+  void annotationTipMoved(int annotation, QPointF delta);
+  void deleteAnnotation(int annotation);
+  // A Bill of Materials' missing balloons added once (mitcad#3646): the
+  // model's `add_missing_balloons`, then the status bar says how many were
+  // added and which items got none, and why.
+  void addMissingBalloons(int table);
+  // Runs one field's change of an annotation after the event that made it.
+  void editAnnotation(const QJsonObject& command);
+  // Re-attach (mitcad#3643): a broken annotation whose pick names geometry a
+  // linked design no longer has takes another pick, its settings kept.
+  // startReattach waits for a click on its view (Esc: endReattach);
+  // reattachTo replaces pick `index` with `pick` (`edit_drawing_annotation`,
+  // one undo step).
+  void startReattach(int annotation);
+  void endReattach();
+  bool reattachPick(int view, QPointF at);
+  void reattachTo(int annotation, int index, const QJsonObject& pick);
+  // A base view's Shows list (subjectChoices): the drawing's component,
+  // its occurrences and its bodies by name.
+  QList<QPair<QString, QString>> subjects() const;
+  // Flat Pattern View's Shows list (mitcad#2446, flatPatternChoices): the
+  // Flat Patterns of the drawing's component's sheet-metal bodies.
+  QList<QPair<QString, QString>> flatSubjects() const;
+  // Base View's Shows back to what it was before setSelectionSubject.
+  void dropSelectionSubject();
+  // A base view's Exploded View list (mitcad#2113): Assembled, then the
+  // drawing's component's explode views by name.
+  QList<QPair<QString, QString>> explodeChoices() const;
+  // A base view's Shows in its panel (mitcad#1293), two rows of the form:
+  // a heading with how many of the bodies the view draws, which opens and
+  // folds the list under it (mitcad#2498), and the list: the component's
+  // occurrences and bodies (subjectRows) checked as `subject` shows them,
+  // as high as the panel has room for. A change sends the bodies checked
+  // as the view's subject.
+  void addShows(int view, const QJsonObject& subject);
+  // The place of the base view's Shows tree in the panel (mitcad#2434),
+  // kept by drawing and view before fillPanel takes the tree away, for
+  // the tree it builds next: a visibility edit redraws the drawing and
+  // rebuilds the panel, and the list stays unfolded and scrolled as it was.
+  void keepShowsPlace();
+  // The 3D view's direction for Current View; empty, with why in the
+  // status bar, when there is none.
+  QJsonObject cameraDirection();
+  // A base view's Orientation changed in its panel ("current": the 3D
+  // view's).
+  void setDirection(int view, const QString& direction);
+  void viewMoved(int view, QPointF delta);
+  void deleteView(int view);
+  // A local section of a view changed from the view's panel (mitcad#3854):
+  // Section View's Local Section takes the next click on a view across it
+  // as its depth (`depthOnly`), or its boundary drawn again on the view.
+  void startLocalEdit(int view, int index, bool depthOnly);
+  // A sheet tab clicked (or chosen otherwise): its sheet shown.
+  void switchSheet(int index);
+  // Whether a key is one of the model's commands' shortcuts (`modelShortcut`).
+  bool isModelShortcut(const QKeyEvent* key) const;
+  // The pointer over the sheet while an annotation tool waits for a pick:
+  // the model is asked what a click there would pick, at most every
+  // 60 ms (mitcad#725).
+  void hoverRequested(int view, QPointF at);
+  void hoverPick();
+  // The sheet's menu (mitcad#725) for what is selected, or the sheet; on
+  // a view, Edit Line… first when a projected edge is under the pointer
+  // (mitcad#1546).
+  void contextMenu(QPointF at, const QPoint& global);
+  // The model edge a click at `at` (sheet mm) picks on a view, whole (the
+  // `drawing_pick` query's `"want": "edge"`), logged "Drawing edge under
+  // the pointer: {…}"; empty for none, on a cut sheet and while a job
+  // computes the model.
+  QJsonObject edgeAt(int view, QPointF at);
+  // Edit Line (mitcad#1546): the dialog "Edit Line" with Applies To (This
+  // Edge, Its Body, Its Component when an occurrence places it), Width and
+  // Pattern as the view has them for it (else wide and continuous), OK and
+  // Reset to View Style (only where the view has a choice); runs
+  // edit_drawing_line. Logs "Drawing line dialog opened: edge <name> of
+  // <body> in view <n> (<width> <pattern>)".
+  void editLine(int view, const QJsonObject& pick);
+  // The body a click at `at` (sheet mm) finds on a section or a detail
+  // (mitcad#3135, the `drawing_hatch` query: its cut face, else its edge)
+  // with the sheet's hatching choices for it; empty for none, on a cut
+  // sheet and while a job computes the model.
+  QJsonObject hatchAt(int view, QPointF at);
+  // Edit Hatching (mitcad#3135): the dialog "Edit Hatching" with Applies
+  // To (Its Body, Its Component when an occurrence places it), Section
+  // (Automatic, Cut, Not Sectioned), Angle (Automatic, 45°, 135°) and
+  // Spacing (Automatic or mm on the sheet) as the sheet has them, OK and
+  // Reset to Sheet Hatching (only where the sheet has a choice); runs
+  // edit_drawing_hatch. Logs "Drawing hatch dialog opened: body <body> in
+  // view <n>".
+  void editHatch(int view, const QJsonObject& found);
+  // The views' own line styles ("Drawing lines: view 1: edge … of F2.b0
+  // thick phantom", or "none") and the pens the views' lines are drawn with
+  // ("Drawing view pens: phantom_thick, thick, thin"), logged when they
+  // change (the UI tests read them).
+  void logLines(const QJsonObject& sheet);
+  // A note's or a text's text in the note dialog (its panel's Text…, a
+  // double-click, the menu's Edit Text…).
+  void editNoteText(int annotation);
+  // Several selected items (Ctrl+click): deleted, moved, in the panel.
+  void deleteSelection();
+  // The selected annotations that take a color set to it, or to Auto
+  // (empty), as one undo step (mitcad#3188).
+  void colorSelection(const QString& color);
+  void selectionMoved(QPointF delta);
+  void fillSelectionPanel();
+  // The sheet's preview of what is placed after an annotation tool's
+  // picks: their points as the model found them.
+  void showPlacingPreview();
+  // Dimension spacing (mitcad#1173): where a dimension placed (annotation
+  // 0) or dragged alone snaps, the model's `drawing_snap` for the command
+  // the click or the drag would run, asked at once and then at most every
+  // 30 ms while the pointer moves; shown on the sheet with its hint.
+  void snapRequested(int annotation, QPointF point, bool freely);
+  void snapNow();
+  // The `drawing_snap` answer for a command; false when it was not asked
+  // (no such command, the model computing) or failed.
+  bool askSnap(const QJsonObject& command, bool freely, QJsonObject* answer);
+  // The command a placing click at `at` (sheet mm) would run, when the
+  // tool places a dimension; empty otherwise.
+  QJsonObject placingCommand(QPointF at) const;
+  // Runs a model command; false with its reason in the status bar.
+  bool run(const QJsonObject& command, QJsonObject* result = nullptr);
+  // Runs one field's change of a view after the event that made it (the
+  // panel is built again once the model has it).
+  void editView(int view, const QString& field, const QString& value);
+  // A scale field (mitcad#1169), a tool's option or a view's Scale: its
+  // list's scales, or any ratio a:b typed and sent with Enter or by
+  // leaving the field. A text that is neither shows the field's error
+  // state, is logged ("Drawing scale refused: abc") and is not sent.
+  // `chosen` gets the choice's value or the ratio ("2:3") once per change.
+  void watchScale(QComboBox* combo, const std::function<void(const QString&)>& chosen);
+  void editSheet();
+  void addSheet();
+  // Delete Sheet of a sheet tab's menu: the sheet shown stays shown, at its
+  // new place (mitcad#759).
+  void deleteSheet(int index);
+  // A sheet tab dragged along the bar and let go (mitcad#3187): its sheet
+  // moves to the tab's new place (moveSheet); dropped where it was, the
+  // tabs are filled from the model again.
+  void finishTabDrag();
+  // The sheet `from` moved to the place `to` (move_drawing_sheet, one undo
+  // step); the sheet shown stays shown at its new place, and a title block
+  // edited stays on its sheet.
+  void moveSheet(int from, int to);
+  // Another sheet shown: the active tool's picks so far, its half-drawn
+  // line or circle and a placing click awaited go, the tool stays
+  // (mitcad#759).
+  void dropPicks();
+  void sheetMenu(int index, const QPoint& at);
+  // The entries of a sheet tab's menu (Rename…, Renumber Sheets, Delete
+  // Sheet, Edit Title Block, Save as Template…) for the sheet `index` of `drawing` (its
+  // name, its drawing's count of sheets, whether it has a template), shared
+  // by the tabs and the Drawings card's sheet rows (mitcad#3129); the
+  // entries' texts, for the log. `openDrawing` opens `drawing` when it is
+  // not the one open, before Edit Title Block.
+  QStringList addSheetActions(QMenu& menu, const QString& drawing, int index, const QString& name, int count,
+                              bool hasTemplate, const std::function<void()>& openDrawing);
+  // Delete Sheet of a sheet of `drawing`: deleteSheet for the drawing open;
+  // another drawing's (mitcad#3129) leaves the drawing open and its sheet
+  // shown as they are.
+  void deleteSheetOf(const QString& drawing, int index);
+  // Add Sheet of a Drawings card's sheet row (mitcad#3129): a sheet after
+  // the sheet `index` of `drawing`; in the drawing open it is shown, as the
+  // bar's + shows its sheet.
+  void addSheetAfter(const QString& drawing, int index);
+  // Renumber Sheets (mitcad#3650): the default sheet names of `drawing`
+  // (Sheet1, Sheet2, …) numbered in the sheets' order, custom names kept;
+  // one undo step, none when they already match (the status bar says so).
+  void renumberSheets(const QString& drawing);
+  // Duplicate Sheet (mitcad#3651): a copy of the sheet `index` of `drawing`
+  // right after it, with copies of its views, annotations, notes and lines
+  // that are edited on their own; in the drawing open it is shown.
+  void duplicateSheet(const QString& drawing, int index);
+  // The sheet `sheet` of the drawing open shown after it was added: the
+  // title block edited goes, as do the tool's picks (Add Sheet, Duplicate
+  // Sheet).
+  void showAddedSheet(int sheet);
+  // Copy (mitcad#3651): the selected views (whole) and annotations, text
+  // notes and lines to the clipboard, as `copy_drawing_items` gives them.
+  void copySelection();
+  // Paste (mitcad#3651): what Copy put on the clipboard onto the sheet
+  // shown, its middle at `at` (sheet mm), else moved a little on the sheet
+  // it came from (in place on another); the copies selected. Copies of
+  // another drawing or another design's drawing paste what holds there
+  // (mitcad#3893: the model refuses the rest in words).
+  void pasteItems(std::optional<QPointF> at);
+  // Whether the clipboard holds drawing items Paste takes.
+  bool canPaste() const;
+  // A revision of the table edited (or deleted) in its dialog.
+  void editRevision(const QString& letter);
+  // Save as Template… of a sheet tab's menu: the sheet's template under a
+  // name, to the user's or the project's library (`drawing`: the drawing
+  // open, or another one's sheet row in the Drawings card).
+  void saveTemplate(const QString& drawing, int sheet);
+  // Import Template… of a sheet tab's menu (mitcad#3855): a template file,
+  // or a DWG or DXF drawing of a template, checked by the model
+  // (`import_drawing_template` with `save` false), what it cannot keep
+  // shown, then saved under a name to the user's or the project's library;
+  // on the open drawing's sheet optionally used at once and its title
+  // block opened in the title block editor to finish it.
+  void importTemplate(const QString& drawing, int sheet);
+  // The title block editor's panel (mitcad#1625).
+  void fillTitleBlockPanel();
+  // Done (`keep`: edit_drawing_title_block, the editor staying on when the
+  // model refuses it) or Cancel; false when the model refused.
+  bool finishTitleBlock(bool keep);
+  // Image… of the editor: a PNG, JPEG or SVG file for its next two clicks.
+  void chooseTitleBlockImage();
+  // The sheet's template and title block fields, the drawing's revisions
+  // and the model's annotations its views bring in (mitcad#1406), logged
+  // when they change (the UI tests read them).
+  void logTitleBlock(const QJsonObject& sheet);
+  // The window's status bar; empty text says nothing.
+  void setStatus(const QString& text, bool error);
+  // The active tool's hint over the sheet.
+  void showHint();
+  void logButtons();
+  void fitBarRow();
+  // A cut sheet's panel (mitcad#853): its material, parts and warnings,
+  // or the selected part's face, rotation and copies.
+  void fillCutSheetPanel();
+  void fillPartPanel(int part);
+  // Material… of a cut sheet: its width and height.
+  void editCutSheet();
+  // Runs edit_cut_sheet_part with these fields after the event that made
+  // them.
+  void editPart(int part, const QJsonObject& fields);
+  // Another part of the same body and face.
+  void addCopy(int part);
+
+  OcctViewer* m_viewer;
+  DocumentHost& m_host;
+  std::function<QString()> m_title;
+  std::function<QJsonObject()> m_camera;
+  std::function<bool(const QKeySequence&)> m_modelShortcut;
+  QString m_drawing;
+  QString m_name;
+  int m_sheet = 0;
+  QJsonObject m_answer; // the `drawing` query's last answer
+  // The sheet drawn whole last ("D1/0"), and the sheet drawn in a job
+  // (mitcad#1997): its query, the refresh it belongs to, its clock and the
+  // timer of its note.
+  QString m_drawnSheet;
+  // A Drawings card row's item to select once its sheet is shown
+  // (mitcad#2620); 0: none.
+  int m_pendingView = 0;
+  int m_pendingAnnotation = 0;
+  // Items just pasted (mitcad#3651), selected once the sheet lists them.
+  QList<int> m_pastedViews;
+  QList<int> m_pastedAnnotations;
+  QJsonObject m_drawQuery;
+  int m_drawGeneration = 0;
+  QElapsedTimer m_drawClock;
+  QTimer* m_drawNoteTimer = nullptr;
+  const DrawingToolDef* m_tool = nullptr;
+  // Section View's Local Section (mitcad#3854): the boundary drawn while
+  // its depth is still to be clicked on a view across it (and whether it
+  // waits for that click), and a local section changed from its view's
+  // panel: its view and index (-1: none), and whether only its depth is
+  // picked, else its boundary drawn again.
+  ToolPicks m_localBoundary;
+  bool m_localDepthPending = false;
+  int m_localView = 0;
+  int m_localIndex = -1;
+  bool m_localDepthOnly = false;
+  // The annotation being re-attached (mitcad#3643; 0: none), the pick it
+  // replaces, its view and type.
+  int m_reattach = 0;
+  int m_reattachIndex = -1;
+  int m_reattachView = 0;
+  QString m_reattachType;
+  // The tools' options, by tool id and option id, kept between uses.
+  QHash<QString, QHash<QString, QString>> m_options;
+  // The Shows choice taken from the selection (setSelectionSubject): the
+  // drawing it is for, the choice and its label, and the choice before it
+  // (absent: none was made).
+  QString m_selectionDrawing;
+  QPair<QString, QString> m_selectionChoice;
+  std::optional<QString> m_subjectBefore;
+  QString m_problems; // the views not drawn, as last said
+  // An annotation tool's picks so far (the model's), what shows them, and
+  // the view they are on.
+  QJsonArray m_toolPicks;
+  QJsonArray m_pickItems;
+  QVector<QPointF> m_pickPoints; // where the model found them, sheet mm
+  int m_pickView = 0;
+  qsizetype m_firstPickItems = 0; // the first pick's marks in m_pickItems (keepOrigin)
+  // The pick list (openPickList, mitcad#3190): the list, its rows'
+  // answers, the view, the press (sheet mm) and the sheet they are on,
+  // and whether it was held while one pick of the Auto was placed.
+  QPointer<PickList> m_pickList;
+  QJsonArray m_pickChoices;
+  int m_pickChoiceView = 0;
+  QPointF m_pickChoiceAt;
+  QString m_pickChoiceSheet;
+  bool m_pickChoicePlacing = false;
+  // The hover's pick asked for last (mitcad#725): the view (-1 none) and
+  // the point, the timer that spaces the questions, what was logged.
+  QTimer* m_hoverTimer = nullptr;
+  int m_hoverView = -1;
+  QPointF m_hoverAt;
+  QString m_loggedHover;
+  QString m_loggedOutline; // the hover's body, mitcad#1691
+  // The hover's question waits for the job that computes the model
+  // (mitcad#753).
+  bool m_hoverWaits = false;
+  // The corner dots' question waits likewise (mitcad#1338).
+  bool m_cornersWait = false;
+  // Dimension spacing (mitcad#1173): what is snapped next (the dragged
+  // annotation, 0 while one is placed; the pointer or the drag; Alt), the
+  // timer that spaces the questions, the snap logged last.
+  QTimer* m_snapTimer = nullptr;
+  bool m_snapPending = false;
+  int m_snapAnnotation = 0;
+  QPointF m_snapPoint;
+  bool m_snapFree = false;
+  QString m_loggedSnap;
+  // The points a Line's or an Arc's clicks snapped to with the model's
+  // picks there, the last few (mitcad#3323): what its points refer to.
+  QVector<SnappedPoint> m_snapped;
+
+  QVBoxLayout* m_column = nullptr; // the bar over the sheet and the panel
+  std::function<QWidget*(const QString&)> m_ribbonPlace; // setRibbonTools
+  QAction* m_cutLabelsAction = nullptr;
+  QWidget* m_bar = nullptr;
+  QLabel* m_titleLabel = nullptr;
+  QTabBar* m_tabs = nullptr;
+  QToolButton* m_close = nullptr;
+  QToolButton* m_addSheet = nullptr;
+  QToolButton* m_sheetButton = nullptr;
+  QToolButton* m_export = nullptr;
+  QToolButton* m_addRevision = nullptr;
+  // The bar's first row and the window's commands on it (addBarAction).
+  QHBoxLayout* m_barRow = nullptr;
+  QList<QToolButton*> m_barActions;
+  QHash<QString, QToolButton*> m_toolButtons;
+  // The groups' captions under the tools, logged with their places.
+  QList<QLabel*> m_groupCaptions;
+  DrawingSheetView* m_sheetView = nullptr;
+  QWidget* m_panel = nullptr;
+  QLabel* m_panelTitle = nullptr;
+  // The page of the panel's fields under its title, which scrolls when the
+  // panel is too low for them (mitcad#2498), and what the panel was built
+  // for last ("D1/0/3/0/1//0/0": drawing, sheet, view, annotation, how many
+  // selected, tool, title block, cut sheet): the page is scrolled back to
+  // its top for another one, and kept where it was when the same one is
+  // built again (an edit of it).
+  QScrollArea* m_panelScroll = nullptr;
+  QString m_panelSubject;
+  QFormLayout* m_form = nullptr;
+  // A base view's Shows tree's place (keepShowsPlace, mitcad#2434): its
+  // occurrences unfolded, its row at the top and its current row, each row
+  // by its occurrence path and body ("O1/O2|uid"), whether the list is
+  // open under its heading and how high it was (mitcad#2498); by drawing
+  // and view ("D1/3").
+  struct ShowsPlace {
+    QSet<QString> open;
+    QString top;
+    QString current;
+    bool shown = false;
+    int height = 0;
+  };
+  QHash<QString, ShowsPlace> m_showsPlaces;
+  QString m_loggedButtons;
+  QString m_loggedTitle;
+  QString m_loggedColumn; // place
+  QString m_loggedColumnEnd; // place
+  QString m_loggedRevisions;
+  QString m_loggedModelItems;
+  // The views' own line styles and the pens their lines take, as logged
+  // last (mitcad#1546).
+  QString m_loggedLines;
+  QString m_loggedPens;
+  // The Flat Pattern views' blanks and bend lines as logged last
+  // (mitcad#2446).
+  QString m_loggedFlats;
+  // The dimensions' values and angles last logged (mitcad#2047).
+  QString m_loggedDimensions;
+  bool m_updatingTabs = false;
+  // A sheet tab pressed and not let go yet (mitcad#3187): its sheet's place
+  // in the model (-1: none), and whether a drag has moved the tabs since.
+  int m_tabDragSheet = -1;
+  bool m_tabsMoved = false;
+  // The tabs, the current one and the canvas's sheet as logged last.
+  QString m_loggedTabs;
+  // A cut sheet is open (mitcad#853): its row instead of the tools'.
+  bool m_cutSheet = false;
+  // The sheet panel's Drawing settings open, not folded (mitcad#3466).
+  bool m_drawingSettingsOpen = true;
+  bool m_cutLabels = false;
+  QString m_cutWarnings;
+  // Show Cutting Paths is on (mitcad#2553), and the state last logged.
+  bool m_cuttingPaths = false;
+  // Include View Warnings (mitcad#3649) and its item in the bar's Export…
+  // menu; the sheet tabs' out-of-date marks as logged last.
+  bool m_includeViewWarnings = false;
+  QAction* m_viewWarningsAction = nullptr;
+  QString m_loggedStaleTabs;
+  QString m_loggedCutting;
+  // The cutting paths' state of the drawing query's answer: logged and in
+  // the status bar when it changes.
+  void showCutting(const QJsonObject& answer);
+  // The panel's rows of the cutting paths' state (fillCutSheetPanel).
+  void addCuttingRows();
+  // The title block editor while it is on (mitcad#1625), and its sheet.
+  std::optional<TitleBlockEditor> m_blockEditor;
+  int m_blockSheet = 0;
+  QWidget* m_toolRow = nullptr;
+  QWidget* m_cutRow = nullptr;
+  QToolButton* m_addParts = nullptr;
+  QToolButton* m_cutExport = nullptr;
+  bool m_compactTools = false;
+  int m_toolsWidth = -1;
+};
+
+// The sheet templates a drawing can take (the model's `drawing_templates`
+// with the design's project), then the simple title block.
+QList<TemplateChoice> availableTemplates(const DocumentHost& host);
+
+} // namespace drawings
+} // namespace mitcad

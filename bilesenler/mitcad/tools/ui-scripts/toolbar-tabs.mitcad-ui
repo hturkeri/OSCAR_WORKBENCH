@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: MIT
+# The tabs' menu, Customize Toolbar… and Reset Toolbar (mitcad#1975, P7)
+# through the real UI, run in the layout the wrapper starts (Floating and
+# Docked):
+#   1. a right-click on the SOLID tab: the model tabs with ticks (no Start),
+#      then Customize Toolbar… and Reset Toolbar; Surface unticked hides
+#      its tab, kept in the user's layout layer;
+#   2. the + after the last tab: the same menu; Surface ticked shows its
+#      tab again in its place; Assembly (mitcad#2690) hidden and shown
+#      again the same way;
+#   3. Customize Toolbar… of SOLID: Sweep's check box ticked gives it a
+#      button in Create;
+#   4. Reset Toolbar from Loft's row menu in Create: Sweep's button goes;
+#      4b. the Assemble group on Solid (mitcad#2859) on by default, used
+#      with the Assembly tab hidden, turned off in Customize Toolbar… and
+#      back by Reset Toolbar of SOLID; the Assembly tab's wider group and
+#      its Insert group;
+#   5. Sketch: an empty Insert group still opens its menu. Hiding Insert
+#      leaves its commands in search, and showing it brings its chosen
+#      button back in place. Reset Toolbar restores the default group.
+#   6. Sketch: Lines and Rectangles taken off the toolbar with their Show
+#      button ticks and shown again (mitcad#3198).
+expect-ever 'View area' 30
+wait-idle
+expect-ever '^Ribbon tab SURFACE at ' 30
+expect-ever '^Ribbon tabs button at ' 30
+expect-ribbon-labels Start Solid Surface 'Sheet Parts' Assembly Build '3D Print' Laser CNC Manage
+wait-idle
+
+# 1. Surface hidden from the SOLID tab's right-click menu.
+mark
+context-menu-logged '^Ribbon tab SOLID at ' Surface
+wait-log '^Ribbon tabs menu SOLID: Solid \| Surface \| Sheet Parts \| Assembly \| Build \| 3D Print \| Laser \| CNC \| Manage \| - \| Customize Toolbar'
+wait-log '^Ribbon tab SURFACE hidden$'
+wait-log '^Ribbon tabs: START, SOLID, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE [(]shown SOLID[)]$'
+wait-idle
+expect-ribbon-labels Start Solid 'Sheet Parts' Assembly Build '3D Print' Laser CNC Manage
+
+# 2. Surface shown again from the + after the last tab.
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu shown: SOLID, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE$'
+popup Surface
+wait-log '^Ribbon tab SURFACE shown$'
+wait-log '^Ribbon tabs: START, SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE [(]shown SOLID[)]$'
+wait-idle
+expect-ribbon-labels Start Solid Surface 'Sheet Parts' Assembly Build '3D Print' Laser CNC Manage
+
+# 2b. Assembly (mitcad#2690) hidden and shown again from the + like the
+# other model tabs.
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu shown: SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE$'
+popup Assembly
+wait-log '^Ribbon tab ASSEMBLY hidden$'
+wait-log '^Ribbon tabs: START, SOLID, SURFACE, SHEET PARTS, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE [(]shown SOLID[)]$'
+wait-idle
+expect-ribbon-labels Start Solid Surface 'Sheet Parts' Build '3D Print' Laser CNC Manage
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu shown: SOLID, SURFACE, SHEET PARTS, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE$'
+popup Assembly
+wait-log '^Ribbon tab ASSEMBLY shown$'
+wait-log '^Ribbon tabs: START, SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE [(]shown SOLID[)]$'
+wait-idle
+expect-ribbon-labels Start Solid Surface 'Sheet Parts' Assembly Build '3D Print' Laser CNC Manage
+
+# 3. Customize Toolbar…: Sweep gets a button in Create.
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu SOLID: '
+popup 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+wait-log '^Customize Toolbar dialog SOLID: '
+focus-widget customize_solid.sweep
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SOLID: solid.sweep on$'
+wait-log '^Ribbon group SOLID/CREATE buttons: sketch.create, solid.extrude, solid.revolve, solid.sweep, solid.hole$'
+wait-log '^Ribbon groups made again from the layout$'
+wait-idle
+
+# 4. Reset Toolbar from a command row's menu: Create as the default has it.
+sleep 300
+mark
+click-logged '^Ribbon SOLID/CREATE at '
+wait-log '^Ribbon menu SOLID/CREATE: '
+row-menu solid.loft
+wait-log '^Toolbar menu SOLID/CREATE solid.loft: .*Customize Toolbar.* [|] Reset Toolbar'
+popup 'Reset Toolbar'
+focus-main
+wait-log '^Toolbar reset: SOLID$'
+wait-log '^Ribbon group SOLID/CREATE buttons: sketch.create, solid.extrude, solid.revolve, solid.hole$'
+wait-log '^Ribbon groups made again from the layout$'
+wait-idle
+
+# 4b. The Assemble group on Solid (mitcad#2859, GitHub #910): on by
+# default after Modify, New Component, Joint and Constraint its buttons;
+# the Assembly tab's group wider, then its Insert group. With the Assembly
+# tab hidden, New Component starts from Solid's group. Customize Toolbar…
+# of SOLID turns the group off; Reset Toolbar of SOLID brings it back and
+# leaves the Assembly tab hidden as it was.
+expect-ever '^Ribbon groups of SOLID: CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT, SELECT$' 30
+expect-ever '^Ribbon group SOLID/ASSEMBLE buttons: solid.new_component, assemble.joint, assemble.constraint_one$' 30
+expect-ever '^Ribbon groups of ASSEMBLY: ASSEMBLE, INSERT, SELECT$' 30
+expect-ever '^Ribbon group ASSEMBLY/ASSEMBLE buttons: solid.new_component, assemble.joint, assemble.as_built_joint, assemble.joint_origin, assemble.rigid_group, assemble.constraint_one, assemble.drive_joint, assemble.animate_joint, assemble.explode$' 30
+expect-ever '^Ribbon group ASSEMBLY/INSERT buttons: insert.library_component, insert.component$' 30
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu shown: SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE$'
+popup Assembly
+wait-log '^Ribbon tab ASSEMBLY hidden$'
+wait-log '^Ribbon tabs: START, SOLID, SURFACE, SHEET PARTS, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE [(]shown SOLID[)]$'
+wait-idle
+sleep 300
+mark
+click-logged '^Ribbon SOLID/ASSEMBLE at '
+wait-log '^Ribbon menu SOLID/ASSEMBLE: New Component .*Joint.*Explode'
+popup 'New Component'
+wait-log '^Command New Component started' 20
+wait-idle
+key Escape
+wait-log '^Command New Component cancelled' 20
+focus-main
+wait-idle
+sleep 300
+mark
+context-menu-logged '^Ribbon tab SOLID at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeGroup_SOLID/ASSEMBLE' checked true
+focus-widget 'customizeGroup_SOLID/ASSEMBLE'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SOLID: group SOLID/ASSEMBLE off$'
+wait-log '^Ribbon groups of SOLID: CREATE, MODIFY, CONSTRUCT, INSPECT, INSERT, SELECT$'
+wait-log '^Ribbon groups made again from the layout$'
+wait-idle
+mark
+context-menu-logged '^Ribbon tab SOLID at ' 'Reset Toolbar'
+wait-log '^Toolbar reset: SOLID$'
+wait-log '^Ribbon groups of SOLID: CREATE, MODIFY, ASSEMBLE, CONSTRUCT, INSPECT, INSERT, SELECT$'
+wait-idle
+sleep 300
+mark
+click-logged '^Ribbon tabs button at '
+wait-log '^Ribbon tabs menu shown: SOLID, SURFACE, SHEET PARTS, BUILD, MAKE_PRINT, MAKE_LASER, MAKE_CNC, MANAGE$'
+popup Assembly
+wait-log '^Ribbon tab ASSEMBLY shown$'
+wait-idle
+
+# 5. An explicit change to the Insert group's visibility.
+mark
+command sketch.create
+wait-log '^Datum xy at '
+click-logged '^Datum xy at '
+wait-log 'Sketch started on xy'
+wait-idle
+expect-ever '^Ribbon SKETCH/INSERT at ' 30
+
+# Clear the only default button. The caption and its menu still work.
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeGroup_SKETCH/INSERT' checked true
+expect-widget-property customize_sketch.insert_dxf checked true
+focus-widget customize_sketch.insert_dxf
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: sketch.insert_dxf off$'
+wait-idle
+click-logged '^Ribbon SKETCH/INSERT at '
+wait-log '^Ribbon menu SKETCH/INSERT: .*Insert DXF.*Insert SVG.*Insert Points'
+key Escape
+focus-main
+
+# Set a button and hide the group in the same edit.
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+focus-widget customize_sketch.insert_svg
+key space
+focus-widget 'customizeGroup_SKETCH/INSERT'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: group SKETCH/INSERT off, sketch.insert_svg on$'
+wait-log '^Ribbon groups of SKETCH: CREATE, MODIFY, CONSTRAINTS, INSPECT, SELECT, FINISH SKETCH$'
+wait-idle
+expect-no-log '^Ribbon SKETCH/INSERT at '
+
+command tools.search
+focus-widget commandSearchInput
+type 'insert dxf'
+expect-command-search 'insert dxf' sketch.insert_dxf
+key Escape
+focus-main
+command tools.search
+focus-widget commandSearchInput
+type 'insert svg'
+expect-command-search 'insert svg' sketch.insert_svg
+key Escape
+focus-main
+command tools.search
+focus-widget commandSearchInput
+type 'insert points'
+expect-command-search 'insert points' sketch.insert_points
+key Escape
+focus-main
+
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeGroup_SKETCH/INSERT' checked false
+expect-widget-property customize_sketch.insert_dxf checked false
+expect-widget-property customize_sketch.insert_svg checked true
+focus-widget 'customizeGroup_SKETCH/INSERT'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: group SKETCH/INSERT on$'
+wait-log '^Ribbon groups of SKETCH: CREATE, MODIFY, CONSTRAINTS, INSPECT, INSERT, SELECT, FINISH SKETCH$'
+wait-log '^Ribbon group SKETCH/INSERT buttons: sketch.insert_svg$'
+wait-idle
+
+# Restore the default buttons, then hide Insert so visibility is the only
+# remaining change. The tab's Reset Toolbar must still be available.
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+focus-widget customize_sketch.insert_dxf
+key space
+focus-widget customize_sketch.insert_svg
+key space
+focus-widget 'customizeGroup_SKETCH/INSERT'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: group SKETCH/INSERT off, sketch.insert_dxf on, sketch.insert_svg off$'
+wait-idle
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Reset Toolbar'
+wait-log '^Toolbar reset: SKETCH$'
+wait-log '^Ribbon groups of SKETCH: CREATE, MODIFY, CONSTRAINTS, INSPECT, INSERT, SELECT, FINISH SKETCH$'
+wait-log '^Ribbon group SKETCH/INSERT buttons: sketch.insert_dxf$'
+wait-idle
+
+# 6. A submenu's button (mitcad#3198, GitHub #1108). Line's tick cleared
+# leaves Lines as a menu button; Show Lines button cleared takes it off the
+# toolbar while Create and its other buttons stay and Create's menu still
+# offers Line and Midpoint Line; ticked again, the menu button is back.
+# Rectangles hidden the same way, then a tick on one of its commands shows
+# it again as that command's split button. Reset Toolbar restores the tab.
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Lines' checked true
+expect-widget-property customize_sketch.line checked true
+expect-widget-property customize_sketch.line_midpoint checked false
+focus-widget customize_sketch.line
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: sketch.line off$'
+wait-log '^Ribbon menu button SKETCH/CREATE/Lines$'
+wait-idle
+
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeGroup_SKETCH/CREATE' checked true
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Lines' checked true
+expect-widget-property customize_sketch.line checked false
+focus-widget 'customizeSubmenu_SKETCH/CREATE/Lines'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: submenu SKETCH/CREATE/Lines off$'
+wait-log '^Ribbon submenu button hidden SKETCH/CREATE/Lines$'
+wait-log '^Ribbon group SKETCH/CREATE buttons: sketch\.point, sketch\.rectangle, sketch\.circle, '
+wait-idle
+expect-no-log '^Ribbon menu button SKETCH/CREATE/Lines$'
+expect-no-log '^Ribbon split SKETCH/CREATE/Lines at '
+click-logged '^Ribbon SKETCH/CREATE at '
+wait-log '^Ribbon menu SKETCH/CREATE: Lines > \[Line \| Midpoint Line\] \| Point \| Rectangles > '
+key Escape
+focus-main
+wait-idle
+
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Lines' checked false
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Rectangles' checked true
+focus-widget 'customizeSubmenu_SKETCH/CREATE/Lines'
+key space
+focus-widget 'customizeSubmenu_SKETCH/CREATE/Rectangles'
+key space
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: submenu SKETCH/CREATE/Lines on, submenu SKETCH/CREATE/Rectangles off$'
+wait-log '^Ribbon menu button SKETCH/CREATE/Lines$'
+wait-log '^Ribbon submenu button hidden SKETCH/CREATE/Rectangles$'
+wait-log '^Ribbon group SKETCH/CREATE buttons: sketch\.point, sketch\.circle, '
+wait-idle
+
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Customize Toolbar'
+focus-dialog '^Customize Toolbar$'
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Rectangles' checked false
+focus-widget customize_sketch.rectangle_center
+key space
+expect-widget-property 'customizeSubmenu_SKETCH/CREATE/Rectangles' checked true
+key Return
+focus-main
+wait-log '^Customize Toolbar SKETCH: sketch.rectangle_center on, submenu SKETCH/CREATE/Rectangles on$'
+wait-log '^Ribbon group SKETCH/CREATE buttons: sketch\.point, sketch\.rectangle_center, sketch\.circle, '
+wait-idle
+expect-no-log '^Ribbon submenu button hidden '
+
+mark
+context-menu-logged '^Ribbon tab SKETCH at ' 'Reset Toolbar'
+wait-log '^Toolbar reset: SKETCH$'
+wait-log '^Ribbon group SKETCH/CREATE buttons: sketch\.line, sketch\.point, sketch\.rectangle, sketch\.circle, '
+wait-idle
+expect-no-log '^Ribbon menu button SKETCH/CREATE/Lines$'
