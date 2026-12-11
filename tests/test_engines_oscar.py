@@ -215,7 +215,7 @@ def test_setup_fails_without_mesh(tmp_path, solver_dir):
     ctx = make_ctx(make_cell("A4", CellType.SETUP), tmp_path / "A4", inputs=[mesh_cell(tmp_path)],
                    tool_settings=settings(solver_dir=str(tmp_path / "yok")))
     r = OscarSetupEngine().update(ctx)
-    assert not r.ok and "FoamStudio bulunamadı" in r.message
+    assert not r.ok and "MiHAD CFD bulunamadı" in r.message
     assert OscarSetupEngine().validate(ctx)
 
 

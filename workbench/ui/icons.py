@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import math
+import os
 from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QPolygonF, QRadialGradient)
 
@@ -177,9 +178,47 @@ def paint_state(p: QPainter, rect: QRectF, state) -> None:
     p.restore()
 
 
+# --------------------------------------------------------------------------- MiHAD simge paketi
+# resources/icons/light/<ad>.svg (MiHAD_Icon_Pack v1, 24x24 çizgi simgeler). Dosya yoksa kodla çizilen simge kullanılır.
+PACK_THEME = "light"
+CELL_PACK_ICONS = {"geometry": "geometry", "mesh": "mesh", "setup": "boundary", "solution": "residuals",
+                   "results": "contour", "external_data": "import"}
+ACTION_PACK_ICONS = {"new": "new", "open": "open", "save": "save", "undo": "undo", "redo": "redo",
+                     "stop": "stop", "options": "settings", "archive": "export", "update_project": "play"}
+TEMPLATE_PACK_ICONS = {"fluid_flow": "flow"}
+
+
+@lru_cache(maxsize=None)
+def _pack_renderer(name: str):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "icons", PACK_THEME, f"{name}.svg")
+    if not os.path.isfile(path):
+        return None
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+    except ImportError:
+        return None
+    r = QSvgRenderer(path)
+    return r if r.isValid() else None
+
+
+def paint_pack_icon(p: QPainter, rect: QRectF, name: str) -> bool:
+    """Paketteki simgeyi rect'e çizer; paket simgesi yoksa False döner (çağıran kendi çizimine düşer)."""
+    r = _pack_renderer(name)
+    if r is None:
+        return False
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    side = min(rect.width(), rect.height())
+    r.render(p, QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side))
+    p.restore()
+    return True
+
+
 # --------------------------------------------------------------------------- hücre tipi simgeleri
 def paint_cell_type(p: QPainter, rect: QRectF, cell_type) -> None:
     t = norm_type(cell_type)
+    if t in CELL_PACK_ICONS and paint_pack_icon(p, rect, CELL_PACK_ICONS[t]):
+        return
     p.save()
     p.setRenderHint(QPainter.Antialiasing, True)
     side = min(rect.width(), rect.height())
@@ -368,6 +407,8 @@ TEMPLATE_MAIN_TYPE = {
     "geometry": "geometry",
     "mesh": "mesh",
     "oscar": "setup",
+    "oscar_private": "setup",
+    "fluid_flow_private": "fluid_flow",
     "results": "results",
     "external_data": "external_data",
     "doe": "doe",
@@ -377,8 +418,38 @@ TEMPLATE_MAIN_TYPE = {
 }
 
 
+#: OSCAR Private şablonları: OpenFOAM'lu eşleniğinin simgesi + sağ altta "P" rozeti
+PRIVATE_TEMPLATES = ("oscar_private", "fluid_flow_private")
+
+
+def _paint_private_badge(p: QPainter, rect: QRectF) -> None:
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    side = min(rect.width(), rect.height())
+    p.translate(rect.center().x() - side / 2, rect.center().y() - side / 2)
+    p.scale(side / 16.0, side / 16.0)
+    p.setPen(_pen("#4a0d67", 0.7))
+    p.setBrush(QColor("#8e24aa"))
+    p.drawEllipse(QRectF(8.2, 8.2, 7.6, 7.6))
+    f = QFont("Arial")
+    f.setPixelSize(6)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(QRectF(8.2, 8.2, 7.6, 7.6), Qt.AlignCenter, "P")
+    p.restore()
+
+
 def paint_template(p: QPainter, rect: QRectF, template_id: str) -> None:
+    _paint_template_base(p, rect, template_id)
+    if template_id in PRIVATE_TEMPLATES:
+        _paint_private_badge(p, rect)
+
+
+def _paint_template_base(p: QPainter, rect: QRectF, template_id: str) -> None:
     key = TEMPLATE_MAIN_TYPE.get(template_id, template_id)
+    if key in TEMPLATE_PACK_ICONS and paint_pack_icon(p, rect, TEMPLATE_PACK_ICONS[key]):
+        return
     if key == "fluid_flow":
         p.save()
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -431,6 +502,8 @@ def template_icon(template_id: str) -> QIcon:
 
 
 def _paint_action(p: QPainter, r: QRectF, name: str) -> None:
+    if name in ACTION_PACK_ICONS and paint_pack_icon(p, r, ACTION_PACK_ICONS[name]):
+        return
     p.save()
     p.setRenderHint(QPainter.Antialiasing, True)
     side = min(r.width(), r.height())
@@ -521,7 +594,12 @@ def action_icon(name: str) -> QIcon:
     return _icon_from(lambda p, r: _paint_action(p, r, name))
 
 
-def app_icon() -> QIcon:
+_RES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+_APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+
+
+def _painted_app_icon() -> QIcon:
+    """Kaynak dosyalar yoksa yedek: kodla çizilen basit ikon."""
     def fn(p: QPainter, r: QRectF):
         p.save()
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -538,3 +616,14 @@ def app_icon() -> QIcon:
         p.drawRect(QRectF(7, 7, 2, 2))
         p.restore()
     return _icon_from(fn, 16)
+
+
+@lru_cache(maxsize=None)
+def app_icon() -> QIcon:
+    """MiHAD logosu (resources/wb_<boyut>.png, 16–256 px)."""
+    icon = QIcon()
+    for size in _APP_ICON_SIZES:
+        path = os.path.join(_RES_DIR, f"wb_{size}.png")
+        if os.path.isfile(path):
+            icon.addFile(path, QSize(size, size))
+    return icon if not icon.isNull() else _painted_app_icon()

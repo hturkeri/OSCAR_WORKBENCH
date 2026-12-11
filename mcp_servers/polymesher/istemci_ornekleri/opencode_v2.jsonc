@@ -1,0 +1,18 @@
+// opencode v2 ve sonrası (mcp.servers biçimi).
+// {PYTHON}, {SCRIPT}, {REPO} yer tutucularını doldurun
+// veya istemci_kaydet.py --client opencode kullanın.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "polymesher": {
+        "type": "local",
+        "command": ["{PYTHON}", "-I", "{SCRIPT}", "--repo", "{REPO}"],
+        "timeout": {
+          "startup": 30000,
+          "execution": 600000
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+# polyMesher v33.6 debug raporu (seviye on)
+# komut: /tmp/pm_new e.cfg
+# klasor: /tmp/r_err
+# cfg: e.cfg
+# anahtarlar: PM_PROF=1 (debug) PM_MEM=1 (debug)
+# satir bicimi: [+gecen_sure akim asama] metin  (akim: out = stdout, err = stderr, dbg = debug katmani)
+# cfg    1 | geometry sektor.step
+# cfg    2 | scale 0.001
+# cfg    3 | minSize 0.5
+# cfg    4 | maxSize 3
+# cfg    5 | debug on
+# cfg    6 | debugFile rapor/x.log
+# cfg    7 | patch inlet type inlet faces 99
+# cfg    8 | output openfoam c
+[+     0.000s out -          ] [DEBUG] tam debug raporu acik (seviye on): log=/tmp/r_err/rapor/x.log json=/tmp/r_err/rapor/x.json
+[+     0.000s dbg -          ] [DEBUG] cfg okundu: mesher=gmsh threads=0 minSize=0.500000 maxSize=3.000000 katman=0 yama=1
+[+     0.005s out -          ] [MESHER] cekirdek: gmsh
+[+     0.005s out SURFACE    ] [STAGE] SURFACE begin
+[+     0.005s out SURFACE    ]     Gmsh threads: 1 for tet meshing, 1 for curve / surface meshing
+[+     0.005s out SURFACE    ] [1] reading sektor.step
+[+     0.023s out SURFACE    ]     1 solid(s), 7 faces, bounding box diagonal 67.189
+[+     0.023s out -          ] [STAGE] SURFACE fail patch inlet: no face 99
+[+     0.024s out -          ] [CADPROJ] dosya="-" kaydedilmedi(dosya_yok) | toplam cagri=0 onbellek_isabeti=0 yeni=0
+[+     0.024s err -          ] error: patch inlet: no face 99
+# son: durum=bitti cikis_kodu=1 sure=0.024s hata=2 uyari=0 satir=10

@@ -8,3 +8,5 @@ PyQt5>=5.15
 vtk>=9.3
 # Isterler duzenleyicisi Excel (.xlsx) ice/disa aktarim; yoksa yalniz CSV
 openpyxl>=3.0
+# Testler (python -m pytest)
+pytest>=7

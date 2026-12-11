@@ -128,7 +128,7 @@ def test_foamstudio_command_clear_error(tmp_path, monkeypatch):
     (solver / "GUI" / "run_foamstudio.py").write_text("")
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.setattr("importlib.util.find_spec", lambda m: None)
-    with pytest.raises(base.EngineError, match="FoamStudio için Python"):
+    with pytest.raises(base.EngineError, match="MiHAD CFD için Python"):
         oc.foamstudio_command({"solver_dir": str(solver), "solver_python": ""}, tmp_path / "case")
 
 

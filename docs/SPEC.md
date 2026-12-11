@@ -1,10 +1,10 @@
-# MTAG Workbench — Mimari Sözleşme (SPEC)
+# MiHAD Workbench — Mimari Sözleşme (SPEC)
 
 ANSYS Workbench'in proje şeması (Project Schematic) kavramını MTAG'ın kendi araçlarıyla kuran masaüstü uygulaması.
 Bu belge ajanlar arası **bağlayıcı sözleşmedir**: paket düzeni, sınıf/işlev imzaları ve bağlantı kuralları burada
 sabittir. Değişiklik gerekiyorsa sözleşmeyi bozmayacak şekilde *ekleme* yapın ve `docs/SPEC_NOTES.md`'ye yazın.
 
-Uygulama adı: **MTAG Workbench** (ANSYS adı/logosu arayüzde kullanılmaz; terimler ANSYS'e tanıdık gelecek biçimde).
+Uygulama adı: **MiHAD Workbench** (Milli Hesaplamalı Akışkanlar Dinamiği Yazılımı; önceki adı MTAG Workbench; bileşen adları: ağ üretici polyMesher → **MiHAD Mesher**, çözücü/arayüz OSCAR/FoamStudio → **MiHAD CFD**; OSCAR Private adı değişmedi) (ANSYS adı/logosu arayüzde kullanılmaz; terimler ANSYS'e tanıdık gelecek biçimde).
 Dil: arayüz metinleri Türkçe, kod/tanımlayıcılar İngilizce. Python ≥ 3.11, PySide6 ≥ 6.5. Windows 10 hedef; Linux'ta
 `QT_QPA_PLATFORM=offscreen` ile test edilir.
 

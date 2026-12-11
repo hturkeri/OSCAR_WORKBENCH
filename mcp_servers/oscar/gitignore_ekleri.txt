@@ -1,0 +1,2 @@
+calisma_mcp/
+.oscar_mcp/

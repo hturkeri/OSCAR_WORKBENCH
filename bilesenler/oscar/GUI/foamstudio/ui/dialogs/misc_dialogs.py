@@ -45,8 +45,10 @@ class LauncherDialog(QDialog):
     def __init__(self, settings, inst: FoamInstallation | None, parent=None):
         super().__init__(parent)
         self.settings = settings
-        self.setWindowTitle("OSCAR CFD Launcher")
+        self.setWindowTitle("MiHAD CFD Launcher")
         self.setWindowIcon(app_icon())
+        from ..icons import apply_taskbar
+        apply_taskbar(self)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 8)
         head = QWidget()
@@ -55,7 +57,7 @@ class LauncherDialog(QDialog):
         lab_i = QLabel()
         lab_i.setPixmap(app_icon().pixmap(64, 64))
         hh.addWidget(lab_i)
-        t = QLabel(f"<span style='font-size:15pt;font-weight:600;color:white'>OSCAR CFD</span>"
+        t = QLabel(f"<span style='font-size:15pt;font-weight:600;color:white'>MiHAD CFD</span>"
                    f"<br><span style='color:#d8dee6'>Flow, combustion and CFD - "
                    f"version {__version__}</span>")
         hh.addWidget(t)
@@ -86,7 +88,7 @@ class LauncherDialog(QDialog):
         dp = QCheckBox("Double Precision")
         dp.setChecked(True)
         dp.setEnabled(False)
-        dp.setToolTip("The OSCAR build is DP / Int32")
+        dp.setToolTip("The MiHAD CFD build is DP / Int32")
         g.addWidget(dp, 1, 1)
         self.disp = QCheckBox("Preview Boundary Surfaces After Opening")
         self.disp.setChecked(settings.get("preview_boundary_on_open", False, bool))
@@ -108,8 +110,8 @@ class LauncherDialog(QDialog):
         gen = group("General Options")
         f: QFormLayout = gen.layout()
         self.foam = FolderEdit(str(inst.root) if inst else settings.get("foam_root", ""),
-                               "OSCAR installation folder")
-        f.addRow("OSCAR Installation", self.foam)
+                               "MiHAD CFD installation folder")
+        f.addRow("MiHAD CFD Installation", self.foam)
         self.foam_info = QLabel()
         self.foam_info.setWordWrap(True)
         self.foam_info.setStyleSheet("color:#2f5f8f;")
@@ -155,11 +157,11 @@ class LauncherDialog(QDialog):
         available = self.inst is not None and self.inst.parallel_available
         self.processors.setEnabled(available)
         if self.inst is None:
-            self.par_note.setText("Select a valid OSCAR installation")
+            self.par_note.setText("Select a valid MiHAD CFD installation")
 
     def _start(self):
         if self.inst is None:
-            QMessageBox.warning(self, "FoamStudio", "Select a valid OSCAR installation folder "
+            QMessageBox.warning(self, "MiHAD CFD", "Select a valid MiHAD CFD installation folder "
                                                     "(the folder containing etc/ and platforms/).")
             return
         self.settings.set("solver_processes", self.processors.value() if self.inst.parallel_available else 1)
@@ -183,8 +185,8 @@ class PreferencesDialog(FluentDialog):
     def __init__(self, settings, parent=None):
         super().__init__("Preferences", parent)
         self.settings = settings
-        g = group("OSCAR")
-        self.foam = FolderEdit(settings.get("foam_root", ""), "OSCAR installation folder")
+        g = group("MiHAD CFD")
+        self.foam = FolderEdit(settings.get("foam_root", ""), "MiHAD CFD installation folder")
         g.layout().addRow("Installation Folder", self.foam)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -278,7 +280,7 @@ class PreferencesDialog(FluentDialog):
 
 class CasePreviewDialog(FluentDialog):
     def __init__(self, files: list[tuple[str, str]], parent=None):
-        super().__init__("Preview Case Files (generated OSCAR dictionaries)", parent,
+        super().__init__("Preview Case Files (generated MiHAD CFD dictionaries)", parent,
                          buttons=("Close",))
         sp = QSplitter()
         self.tree = QTreeWidget()
@@ -322,7 +324,7 @@ class CasePreviewDialog(FluentDialog):
 
 
 ABOUT = f"""<h3>{APP_TITLE} {__version__}</h3>
-<p>A OSCAR graphical front end for OSCAR (developed for the v2106 Windows build).</p>
+<p>MiHAD CFD: graphical front end for the OpenFOAM-based MiHAD CFD solver (v2106 Windows build).</p>
 <p>Workflow: <b>File &gt; Import Mesh</b> &rarr; <b>Setup</b> (General, Models, Materials,
 Cell Zones, Boundary Conditions) &rarr; <b>Solution</b> (Methods, Controls, Reports,
 Initialization, Run Calculation) &rarr; <b>Results</b> (Contours, Vectors, Pathlines,
@@ -332,12 +334,12 @@ XY Plots, Reports).</p>
 
 
 def show_about(parent):
-    dialog = FluentDialog("About OSCAR CFD", parent, buttons=("Close",))
+    dialog = FluentDialog("About MiHAD CFD", parent, buttons=("Close",))
     logo = QLabel()
     logo.setPixmap(QPixmap(str(Path(__file__).resolve().parents[2] / "assets" / "oscar-logo.png")).scaled(360, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation))
     logo.setAlignment(Qt.AlignCenter)
     dialog.body.addWidget(logo)
-    title = QLabel("<h2>OSCAR CFD</h2><p>Flow · Combustion · CFD</p>")
+    title = QLabel("<h2>MiHAD CFD</h2><p>Flow · Combustion · CFD</p>")
     title.setAlignment(Qt.AlignCenter)
     dialog.body.addWidget(title)
     text = QLabel(ABOUT)

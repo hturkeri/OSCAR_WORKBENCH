@@ -9,12 +9,13 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 LABELS = {
     "persistcad_dir": "persistCAD dizini",
-    "mesher_dir": "polyMesher dizini",
-    "solver_dir": "OSCAR / FoamStudio dizini",
-    "mesher_python": "polyMesher arayüzü Python",
-    "solver_python": "FoamStudio Python",
+    "mesher_dir": "MiHAD Mesher dizini",
+    "solver_dir": "MiHAD CFD dizini",
+    "mesher_python": "MiHAD Mesher arayüzü Python",
+    "solver_python": "MiHAD CFD Python",
     "swirler_dir": "Swirler Designer dizini",
     "swirler_python": "Swirler Designer Python",
+    "mitcad_dir": "MitCad dizini",
     "nprocs": "İşlemci sayısı",
     "keep_dp_files": "Tasarım noktası dosyalarını sakla",
     "extra": "Ek seçenekler (JSON)",
@@ -22,8 +23,8 @@ LABELS = {
 
 
 PLACEHOLDERS = {
-    "mesher_python": "(otomatik: Workbench ortamı (PyQt5+vtk) > <polyMesher dizini>\\.venv > Downloads\\Claude_Mesher_BL\\.venv)",
-    "solver_python": "(otomatik: OSCAR ortamı > Workbench ortamı)",
+    "mesher_python": "(otomatik: Workbench ortamı (PyQt5+vtk) > <MiHAD Mesher dizini>\\.venv > Downloads\\Claude_Mesher_BL\\.venv)",
+    "solver_python": "(otomatik: MiHAD CFD ortamı > Workbench ortamı)",
     "swirler_python": "(otomatik: Workbench ortamı (cadquery-ocp) > <Swirler dizini>\\.venv > python)",
 }
 
@@ -43,7 +44,7 @@ class OptionsDialog(QDialog):
             from workbench.core.settings import bundled_dir
             root = bundled_dir("persistcad").parent
             info = QLabel(f"Gömülü bileşenler: {root}" + ("" if root.is_dir() else "  (klasör yok)") +
-                          "\n\"Varsayılana dön\" bu klasörleri (persistcad, polymesher, oscar) seçer; Python alanları "
+                          "\n\"Varsayılana dön\" bu klasörleri (persistcad, polymesher, oscar, swirler, mitcad) seçer; Python alanları "
                           "boşsa otomatik bulunur.")
             info.setObjectName("optBundledInfo")
             info.setWordWrap(True)

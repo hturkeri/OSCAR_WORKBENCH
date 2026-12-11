@@ -27,7 +27,7 @@ def _list_page(page, entries, handler, button="Set Up..."):
 
 class GraphicsPage(TaskPage):
     title = "Graphics and Animations"
-    help_text = ("Graphics use the OSCAR results read directly with VTK. Choose the data "
+    help_text = ("Graphics use the MiHAD CFD results read directly with VTK. Choose the data "
                  "time below (latest by default). Right-click in the graphics window to probe.")
 
     def build(self):

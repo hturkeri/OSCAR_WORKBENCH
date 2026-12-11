@@ -11,15 +11,15 @@ foreach ($path in @($PythonPath, $entry, $icon)) {
     }
 }
 $desktop = [Environment]::GetFolderPath('Desktop')
-$desktopIcon = Join-Path $desktop 'OSCAR-CFD-symbol.ico'
+$desktopIcon = Join-Path $desktop 'MiHAD-CFD-symbol.ico'
 Copy-Item -LiteralPath $icon -Destination $desktopIcon -Force
 $shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut((Join-Path $desktop 'OSCAR CFD — Güncel.lnk'))
+$shortcut = $shell.CreateShortcut((Join-Path $desktop 'MiHAD CFD.lnk'))
 $shortcut.TargetPath = (Resolve-Path -LiteralPath $PythonPath).Path
 $shortcut.Arguments = '"' + $entry + '"'
 $shortcut.WorkingDirectory = $root
 $shortcut.IconLocation = "$desktopIcon,0"
-$shortcut.Description = 'OSCAR CFD'
+$shortcut.Description = 'MiHAD CFD'
 $shortcut.Save()
 & "$env:windir\System32\ie4uinit.exe" -show
-Write-Output 'OSCAR CFD desktop shortcut updated.'
+Write-Output 'MiHAD CFD desktop shortcut updated.'

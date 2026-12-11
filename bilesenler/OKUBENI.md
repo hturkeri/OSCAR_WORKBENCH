@@ -1,6 +1,6 @@
 # Gömülü bileşenler
 
-MTAG Workbench'in açtığı dört bileşen yazılımı bu klasöre kopyalanmıştır. Workbench bunları varsayılan olarak buradan
+MTAG Workbench'in açtığı bileşen yazılımları bu klasöre kopyalanmıştır. Workbench bunları varsayılan olarak buradan
 kullanır (Araçlar ▸ Seçenekler ▸ **Varsayılana dön**). Bu klasördeki dosyalar bileşenlerin kendi dosyalarıdır.
 Workbench bu dosyaları değiştirmez.
 
@@ -12,6 +12,7 @@ Kopyalama tarihi: **2026-11-28**
 | `polymesher\` | `%USERPROFILE%\Downloads\Claude_Mesher_BL` | polyMesher.exe, gmsh-4.15.dll, polymesher_gui.py, pmgui\, scdoc_cad\, *.hpp, polyMesher.cpp, run.bat, tools\, tests\, docs\, `ornek\` (yalnız örnek geometri). `.venv`, `yedek_*` ve örnek çıktıları kopyalanmadı. |
 | `oscar\` | `%USERPROFILE%\Downloads\designLoop\components\solver` | GUI\ (run_foamstudio.py, foamstudio\), openfoam\ (bin, mpi, etc), fgm\, packaging\ ... |
 | `swirler\` (2026-11-29) | `%USERPROFILE%\Downloads\designLoop\components\cad` | Swirler Designer (Tasarım Araçları): app.py, gui\, swirler\, tools\ (`wb_bridge.py` = Workbench köprüsü), tests\. `.venv` ve `__pycache__` kopyalanmadı. Workbench için yapılan değişiklikler (isterler, köprü, `--wb-save` kipi) kaynağa da taşındı. |
+| `mitcad\` (2026-12-05) | github.com/mitcad/Mitcad (MIT lisansı) | MitCad 0.81.0 — ikinci Geometri motoru (**Geometri (MitCad)** şablonu): `uygulama\bin` (mitcad.exe, mitcad-cli.exe; resmi taşınabilir Windows sürümü, Qt/OCCT DLL'leri yanında), `kaynak\` (git deposu, geliştirme), `mitcad_indir.bat`. Workbench deposuna girmez (.gitignore); ayrıntı `mitcad\OKUBENI.md`, `docs\MITCAD_ENTEGRASYON.md`. `bilesenleri_guncelle.bat` bu klasöre dokunmaz. |
 
 ## Dışarıda kalan bağımlılıklar
 

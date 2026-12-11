@@ -1,0 +1,2 @@
+calisma_mcp/
+.pm_mcp/

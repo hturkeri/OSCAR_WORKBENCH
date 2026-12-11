@@ -80,12 +80,38 @@ _S = {
 }
 
 
+# MiHAD simge paketi (assets/mihad_icons/<tema>/<ad>.svg, 24x24). Eşleşen adlar paketten, diğerleri _S'den çizilir.
+PACK_THEME = "light"
+_PACK_MAP = {"open": "open", "save": "save", "new": "new", "mesh": "mesh", "import": "import",
+             "materials": "materials", "boundary": "boundary", "contour": "contour", "rotate": "rotate",
+             "settings": "settings", "stop": "stop", "run": "play", "residual": "residuals", "export": "export",
+             "iso": "geometry", "plane": "section", "energy": "heat", "viscous": "flow"}
+
+
+def _assets():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[1] / "assets"
+
+
+def _pack_svg(name: str) -> str | None:
+    pack = _PACK_MAP.get(name)
+    if not pack:
+        return None
+    f = _assets() / "mihad_icons" / PACK_THEME / f"{pack}.svg"
+    try:
+        return f.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 @lru_cache(maxsize=256)
 def icon(name: str, size: int = 24) -> QIcon:
-    body = _S.get(name)
-    if body is None:
-        body = f'<rect x="3" y="3" width="18" height="18" rx="3" fill="{K}"/>'
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}">{body}</svg>'
+    svg = _pack_svg(name)
+    if svg is None:
+        body = _S.get(name)
+        if body is None:
+            body = f'<rect x="3" y="3" width="18" height="18" rx="3" fill="{K}"/>'
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="{size}" height="{size}">{body}</svg>'
     renderer = QSvgRenderer(QByteArray(svg.encode()))
     ico = QIcon()
     for s in (16, 24, 32, 48):
@@ -99,7 +125,26 @@ def icon(name: str, size: int = 24) -> QIcon:
     return ico
 
 
+APP_ID = "MiHAD.OSCAR"
+
+
+def apply_taskbar(widget) -> None:
+    """Görev çubuğunda OSCAR logosu: Windows 11 pencere ikonunu değil pencerenin özelliklerini kullanır."""
+    from .taskbar_identity import apply_to_window, python_command
+    gui = _assets().parents[1]
+    apply_to_window(widget, APP_ID, str(_assets() / "oscar_mihad.ico"), "MiHAD CFD",
+                    python_command(str(gui / "run_foamstudio.py")))
+
+
 def app_icon() -> QIcon:
+    """OSCAR logosu: MiHAD logosu + turuncu çözücü rozeti (assets/oscar_<boyut>.png)."""
+    ico = QIcon()
+    for s in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        f = _assets() / f"oscar_{s}.png"
+        if f.is_file():
+            ico.addFile(str(f), QSize(s, s))
+    if not ico.isNull():
+        return ico
     from pathlib import Path
     svg = (Path(__file__).resolve().parents[1] / "assets" / "oscar-symbol.svg").read_text(encoding="utf-8")
     renderer = QSvgRenderer(QByteArray(svg.encode()))

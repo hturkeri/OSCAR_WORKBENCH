@@ -102,9 +102,9 @@ def foamstudio_command(settings, case_dir: str | os.PathLike) -> list[str]:
     if frozen.is_file():
         return [str(frozen), *tail]
     if not script.is_file():
-        raise EngineError(f"FoamStudio bulunamadı: {script} (Seçenekler > OSCAR çözücü klasörü).")
-    raise EngineError("FoamStudio için Python ortamı bulunamadı. install_windows.bat'ı yeniden çalıştırıp FoamStudio "
-                      "bağımlılıklarını kurun (E) ya da Seçenekler > Çözücü Python'a OSCAR'ın python(w).exe yolunu yazın.")
+        raise EngineError(f"MiHAD CFD bulunamadı: {script} (Seçenekler > MiHAD CFD çözücü klasörü).")
+    raise EngineError("MiHAD CFD için Python ortamı bulunamadı. install_windows.bat'ı yeniden çalıştırıp MiHAD CFD "
+                      "bağımlılıklarını kurun (E) ya da Seçenekler > Çözücü Python'a MiHAD CFD'nin python(w).exe yolunu yazın.")
 
 
 def foamstudio_env(settings, inst=None) -> dict:
@@ -127,7 +127,7 @@ def load_foamstudio(settings) -> SimpleNamespace:
     if key in _LOADED:
         return _LOADED[key]
     if not (gui / "foamstudio" / "core" / "model.py").is_file():
-        raise EngineError(f"FoamStudio bulunamadı: {gui} (Seçenekler > OSCAR çözücü klasörü).")
+        raise EngineError(f"MiHAD CFD bulunamadı: {gui} (Seçenekler > MiHAD CFD çözücü klasörü).")
     if key not in sys.path:
         sys.path.insert(0, key)
     for name in [n for n in sys.modules if n == "foamstudio" or n.startswith("foamstudio.")]:
@@ -143,7 +143,7 @@ def load_foamstudio(settings) -> SimpleNamespace:
             logparse=importlib.import_module("foamstudio.core.logparse"),
             fluentmsh=importlib.import_module("foamstudio.core.fluentmsh"))
     except ImportError as exc:
-        raise EngineError(f"FoamStudio çekirdeği içe aktarılamadı: {exc}") from exc
+        raise EngineError(f"MiHAD CFD çekirdeği içe aktarılamadı: {exc}") from exc
     _LOADED[key] = ns
     return ns
 

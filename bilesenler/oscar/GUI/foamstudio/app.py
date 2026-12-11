@@ -13,12 +13,12 @@ def main(argv=None):
     if len(argv) > 1 and argv[1] == "--fluent-h5-worker":
         from .core.fluenth5_worker import main as convert_mesh
         return convert_mesh(argv[2:])
-    if sys.platform.startswith("win"):
-        try:   # own taskbar group / icon instead of python's
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("FoamStudio.FoamStudio")
-        except Exception:  # noqa: BLE001
-            pass
+    if len(argv) > 2 and argv[1] == "--detjob-run":     # detached job runner (frozen exe)
+        from .core.detjob import runner_main
+        return runner_main(argv[2])
+    from .ui.taskbar_identity import set_process_app_id
+    from .ui.icons import APP_ID
+    set_process_app_id(APP_ID)   # kendi görev çubuğu grubu / ikonu (python'unki değil)
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -39,7 +39,8 @@ def main(argv=None):
     settings = Settings()
     inst = autodetect(settings)
     case_arg = None
-    skip_launcher = "--no-launcher" in argv
+    watch_job = os.environ.get("DETJOB_WATCH", "")     # set by MiHAD / MCP: watch this job
+    skip_launcher = "--no-launcher" in argv or bool(watch_job)
     for a in argv[1:]:
         if not a.startswith("--"):
             case_arg = Path(a)
@@ -53,7 +54,7 @@ def main(argv=None):
         session = dlg.session()
         launcher_cores = settings.get("solver_processes", 1, int)
     if inst is None:
-        QMessageBox.warning(None, "FoamStudio", "No OpenFOAM installation was found. "
+        QMessageBox.warning(None, "MiHAD CFD", "No OpenFOAM installation was found. "
                                                 "Set it in File > Preferences.")
     w = MainWindow(settings, inst)
     if launcher_cores is not None:
@@ -68,6 +69,8 @@ def main(argv=None):
             w.open_case(p)
         else:
             w.console.warn(f"No case found in {p} - use File > New Case.")
+    if watch_job:
+        w.watch_job_dir(watch_job)
     return app.exec()
 
 

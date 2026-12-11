@@ -50,7 +50,7 @@ runs pdf_table.py; the table is copied to constant/fgmTable for the solver.
 Premix: turbulent Schmidt number and the
 mixture fraction variance dissipation constant (Zvar sink Cvar rho eps/k Zvar).
 
-OSCAR FGM solvers
+MiHAD CFD FGM solvers
   reactingFGMFoam            transient gas (PIMPLE)
   simpleSprayFGMFOAM         steady SIMPLE (+ DPM spray, spark ignition)
   sprayFGMFoam               transient PIMPLE + DPM spray
@@ -108,7 +108,7 @@ class SpeciesModelDialog(FluentDialog):
         cb.setEnabled(False)
         ol.addRow(cb)
         left.addWidget(go)
-        gs = QGroupBox("OSCAR FGM Solver")
+        gs = QGroupBox("MiHAD CFD FGM Solver")
         sl = QVBoxLayout(gs)
         self.solver = QComboBox()
         self.solver.addItem("Auto (from Time and Discrete Phase)", "auto")
@@ -777,7 +777,7 @@ class ProgressDialog(FluentDialog):
 
 
 # ====================================================================== #
-DPM_HELP = """Discrete Phase Model -> OSCAR sprayCloud of the FGM spray solvers
+DPM_HELP = """Discrete Phase Model -> MiHAD CFD sprayCloud of the FGM spray solvers
 (constant/sprayCloudProperties, libfgmLagrangian).
 
 Interaction with Continuous Phase   coupled true (two-way mass, momentum, energy,
@@ -793,7 +793,7 @@ Wall interaction                    escape / rebound (reflect) / stick (trap)
 
 The injected liquid must be compatible with the FGM table: its vapour must lie on
 the fuel/oxidizer line (e.g. a CH3OH-air table for methanol). Liquid properties
-come from the OSCAR liquidProperties library (name = material)."""
+come from the MiHAD CFD liquidProperties library (name = material)."""
 
 
 class DiscretePhaseDialog(FluentDialog):
@@ -1152,7 +1152,7 @@ During [start, start + duration) the cells of the kernel are held at a table-con
 burnt state: Zmean is raised to at least the given mixture fraction, Zvar and the
 normalized progress variable are imposed, and ha is set to the adiabatic (eta = 0)
 state or to the given temperature. It is an imposed ignition kernel, not an
-energy-deposition spark model. Needs transient particle tracking (the FoamStudio
+energy-deposition spark model. Needs transient particle tracking (the MiHAD CFD
 writer switches it on) and no residual-based stopping."""
 
 
