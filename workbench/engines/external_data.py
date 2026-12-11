@@ -32,7 +32,7 @@ def classify(path: str | os.PathLike) -> tuple[str, Path]:
 def _external_edit(self, ctx):
     """Dış Veri: dosyayı ilgili yazılımda aç (.scdoc -> SpaceClaim, .step -> CAD görüntüleyici, dizin -> Gezgin);
     .pcad persistCAD'de, .mitcad MitCad'de açılır."""
-    path = (ctx.cell.settings or {}).get("path")
+    path = (ctx.cell.settings or {}).get("path") or (ctx.cell.settings or {}).get("file")
     if not path:
         raise EngineError("Dosya seçilmemiş (sağ tık > Dosya Seç…).")
     if str(path).lower().endswith(".pcad"):
@@ -65,7 +65,8 @@ class ExternalDataEngine(CellEngine):
         return False
 
     def validate(self, ctx) -> list[str]:
-        p = (ctx.cell.settings or {}).get("path", "")
+        st = ctx.cell.settings or {}
+        p = st.get("path") or st.get("file") or ""   # "file" eski/MCP adı: "path" ile aynı
         if not p:
             return ["Dosya/dizin seçilmedi."]
         if not os.path.exists(p):
@@ -79,7 +80,7 @@ class ExternalDataEngine(CellEngine):
     @guarded
     def update(self, ctx) -> EngineResult:
         st = ctx.cell.settings or {}
-        path = st.get("path", "")
+        path = st.get("path") or st.get("file") or ""   # "file" = "path" takma adı
         if not path or not os.path.exists(path):
             raise EngineError(f"Dış veri bulunamadı: {path or '(yol yok)'}")
         try:
@@ -138,7 +139,7 @@ def _load_scdoc_reader(mesher_dir: str):
     import sys
     d = str(mesher_dir)
     if not (Path(d) / "scdoc_cad").is_dir():
-        raise EngineError(f"SCDOC okuyucusu bulunamadı: {Path(d) / 'scdoc_cad'} (Seçenekler > polyMesher klasörü)")
+        raise EngineError(f"SCDOC okuyucusu bulunamadı: {Path(d) / 'scdoc_cad'} (Seçenekler > MiHAD Mesher klasörü)")
     if d not in sys.path:
         sys.path.insert(0, d)
     return importlib.import_module("scdoc_cad.acis_source").convert_exact_source

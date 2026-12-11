@@ -1,4 +1,4 @@
-"""MTAG Workbench ana penceresi: menü, araç çubuğu, Araç Kutusu, Proje Şeması, Özellikler, Mesajlar/İlerleme."""
+"""MiHAD ana penceresi: menü, araç çubuğu, Araç Kutusu, Proje Şeması, Özellikler, Mesajlar/İlerleme."""
 from __future__ import annotations
 
 import os
@@ -22,7 +22,8 @@ from .properties import PropertiesPanel
 from .schematic import SchematicScene, SchematicView
 from .toolbox import ToolboxWidget
 
-APP_TITLE = "MTAG Workbench"
+APP_TITLE = "MiHAD Workbench"
+APP_FULL_NAME = "Milli Hesaplamalı Akışkanlar Dinamiği Yazılımı"
 UNIT_SYSTEMS = [("si", "SI (m, kg, s, K)"), ("si_mm", "SI-mm (mm, kg, s, K)"), ("metric", "Metrik (cm, g, s, °C)"),
                 ("us", "ABD (in, lbm, s, °F)")]
 EXT_FILTER = ("Desteklenen veriler (*.step *.stp *.pcad *.mitcad *.msh *.cas);;STEP (*.step *.stp);;persistCAD (*.pcad);;"
@@ -36,6 +37,8 @@ class MainWindow(QMainWindow):
         self.controller = controller or ProjectController(engines=engines, settings=settings)
         self.confirm = True          # testlerde False: onay kutuları gösterilmez
         self.setWindowIcon(app_icon())
+        from workbench.app import apply_taskbar_identity
+        apply_taskbar_identity(self)  # görev çubuğunda MiHAD logosu (pythonw ikonu yerine); her başlatma yolunda
         self.resize(1440, 900)
         self.setObjectName("mainWindow")
         c = self.controller
@@ -99,6 +102,7 @@ class MainWindow(QMainWindow):
         self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{z * 100:.0f}%"))
         c.statusMessage.connect(self.show_status)
         c.logMessage.connect(self.messages.add)
+        c.updateFinished.connect(lambda *_: self.messages.flush())   # biriken günlük satırları güncelleme sonunda
         c.busyChanged.connect(self._busy)
         c.undoChanged.connect(self._update_title)
         c.undoChanged.connect(self._update_undo)
@@ -167,7 +171,7 @@ class MainWindow(QMainWindow):
         self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True, bundled_build=True),
                           "actSyncComponents", None,
                           "update_project", "persistCAD'i gerekirse derle (dış eşitleme kapalıyken gömülü kaynak "
-                          "bilesenler\\persistcad, MSYS2 CLANG64); persistCAD, polyMesher ve OSCAR'ın yeni "
+                          "bilesenler\\persistcad, MSYS2 CLANG64); persistCAD, MiHAD Mesher ve MiHAD CFD'nin yeni "
                           "dosyalarını bilesenler klasörüne al")
         self.act_journal = A("Günlüğü Kaydet…", self.save_journal, "actSaveJournal", None, "script")
         self.act_save_msgs = A("Mesajları Kaydet…", self.save_messages, "actSaveMessages")
@@ -402,7 +406,7 @@ class MainWindow(QMainWindow):
     def open_dialog(self):
         if not self._confirm_discard():
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Proje Aç", "", "MTAG Workbench projesi (*.wbpj)")
+        path, _ = QFileDialog.getOpenFileName(self, "Proje Aç", "", "MiHAD Workbench projesi (*.wbpj)")
         if path:
             self.open_project(path)
 
@@ -424,7 +428,7 @@ class MainWindow(QMainWindow):
     def save_as(self, path=None) -> bool:
         if not path:
             path, _ = QFileDialog.getSaveFileName(self, "Farklı Kaydet", "proje.wbpj",
-                                                  "MTAG Workbench projesi (*.wbpj)")
+                                                  "MiHAD Workbench projesi (*.wbpj)")
         if not path:
             return False
         return self._do_save(path)
@@ -536,7 +540,7 @@ class MainWindow(QMainWindow):
             # persistCAD onunla açılır (var olan bir .pcad için sağ tık > Geometri İçe Aktar). Dış Veri'den
             # beslenen hücre: kaynak ilişkili uygulamada açılır (engine.edit).
             has_up = bool(p.inputs(uid))
-            if not has_up and not st.get("pcad"):
+            if not has_up and not st.get(c.geometry_doc_key(uid)):
                 if not c.create_geometry_document(uid):
                     return
         if t == "results":
@@ -551,10 +555,15 @@ class MainWindow(QMainWindow):
         """Sağ tık > Geometri İçe Aktar (.pcad): dosya hücre dizinine kopyalanır, hücrenin belgesi olur."""
         if path is None:
             cell = self.controller.project.cells.get(uid)
-            start = str(Path((cell.settings or {}).get("pcad", "")).parent) if cell and (cell.settings or {}).get(
-                "pcad") else ""
-            path = self.choose_file(f"{uid}: Geometri İçe Aktar (.pcad)", "persistCAD (*.pcad);;Tüm dosyalar (*)",
-                                    start=start)
+            key = self.controller.geometry_doc_key(uid)
+            start = str(Path((cell.settings or {}).get(key, "")).parent) if cell and (cell.settings or {}).get(
+                key) else ""
+            if key == "mitcad":
+                from workbench.engines.geometry_mitcad import IMPORT_FILTER
+                path = self.choose_file(f"{uid}: Geometri İçe Aktar (MitCad)", IMPORT_FILTER, start=start)
+            else:
+                path = self.choose_file(f"{uid}: Geometri İçe Aktar (.pcad)", "persistCAD (*.pcad);;Tüm dosyalar (*)",
+                                        start=start)
         if not path:
             return None
         return self.controller.import_geometry(uid, path)
@@ -564,17 +573,19 @@ class MainWindow(QMainWindow):
         if not self.controller.can_import_step(uid):
             self.show_status(f"{uid}: Swirler Tasarımı bağlı; STEP içe aktarılamaz")
             return None
+        tool = self.controller.geometry_tool_title(uid)
         if path is None:
-            path = self.choose_file(f"{uid}: STEP İçe Aktar (persistCAD)", "STEP (*.step *.stp *.STEP *.STP);;Tüm dosyalar (*)")
+            path = self.choose_file(f"{uid}: STEP İçe Aktar ({tool})", "STEP (*.step *.stp *.STEP *.STP);;Tüm dosyalar (*)")
         if not path:
             return None
         cell = self.controller.project.cells.get(uid)
-        cur = (cell.settings or {}).get("pcad") if cell is not None else ""
+        key = self.controller.geometry_doc_key(uid)
+        cur = (cell.settings or {}).get(key) if cell is not None else ""
         if cur and os.path.isfile(cur) and self.confirm:
             from PySide6.QtWidgets import QMessageBox
             r = QMessageBox.question(self, "STEP İçe Aktar",
                                      f"{uid} hücresinin geometri belgesi STEP'i içe aktaran yeni bir belgeyle değiştirilecek.\n"
-                                     f"Eski belge yedeklenir ({Path(cur).stem}_<zaman>.pcad.bak). Devam edilsin mi?")
+                                     f"Eski belge yedeklenir ({Path(cur).stem}_<zaman>{Path(cur).suffix}.bak). Devam edilsin mi?")
             if r != QMessageBox.StandardButton.Yes:
                 return None
         return self.controller.import_step_geometry(uid, path)
@@ -707,8 +718,8 @@ class MainWindow(QMainWindow):
             Path(path).write_text(self.messages.text(), encoding="utf-8")
 
     def about(self):
-        QMessageBox.about(self, APP_TITLE, "<b>MTAG Workbench</b><br>Proje şeması tabanlı mühendislik iş akışı.<br>"
-                          "Geometri: persistCAD · Ağ: polyMesher · Çözücü: OSCAR / OpenFOAM")
+        QMessageBox.about(self, APP_TITLE, f"<b>MiHAD Workbench</b><br>{APP_FULL_NAME}<br><br>Proje şeması tabanlı mühendislik iş akışı.<br>"
+                          "Geometri: persistCAD · Ağ: MiHAD Mesher · Çözücü: MiHAD CFD / OpenFOAM")
 
     def connection_help(self):
         QMessageBox.information(self, "Bağlantı Yöntemleri", (
@@ -723,14 +734,77 @@ class MainWindow(QMainWindow):
             "9. DOE / Doğrudan Optimizasyon → Parametre Kümesi'ne otomatik bağlanır\n"
             "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · Ctrl+tekerlek yakınlaştır · orta tuş kaydır"))
 
+    def _ask_close_busy(self, jobs: list[dict]) -> str:
+        """Meşgulken ve ayrık hücre işi varken kapanış sorusu: 'detach' | 'stop' | 'cancel'.
+
+        "Arka planda sürdür" yalnız KAYITLI projede sunulur: iş yeniden açılışta, diske yazılmış proje (PENDING
+        hücre + güncel üst hücre çıktıları) üzerinden benimsenir; bu seçenekte proje kendiliğinden kaydedilir.
+        Kaydedilmemiş (Adsız) projenin dosyaları geçici klasördedir ve "Farklı Kaydet" onları kopyalar; süren iş
+        eski klasöre yazmayı sürdüreceği için benimsenemez — seçenek sunulmaz, nedeni açıklanır."""
+        cells = ", ".join(sorted({str(j.get("cell")) for j in jobs}))
+        saved = self.controller.project.path is not None
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question if saved else QMessageBox.Warning)
+        box.setWindowTitle(APP_TITLE)
+        box.setText(f"Güncelleme sürüyor ({cells} hücresinde ayrık iş çalışıyor).")
+        b_detach = None
+        if saved:
+            box.setInformativeText("İş arka planda sürdürülebilir: proje şimdi kaydedilir; MiHAD yeniden açıldığında "
+                                   "iş kendiliğinden izlenir ve bitince sonuç hücreye alınır.")
+            b_detach = box.addButton("Arka planda sürdür ve çık", QMessageBox.AcceptRole)
+        else:
+            box.setInformativeText("Proje henüz kaydedilmedi (Adsız): iş arka planda sürdürülemez, çünkü yeniden "
+                                   "açılacak bir proje dosyası yok. İşi korumak için Vazgeç'e basın ve iş bitene "
+                                   "kadar MiHAD'ı açık tutun; sonraki koşulardan önce projeyi kaydedin.")
+        b_stop = box.addButton("Durdur ve çık", QMessageBox.DestructiveRole)
+        b_cancel = box.addButton("Vazgeç", QMessageBox.RejectRole)
+        box.setDefaultButton(b_detach if b_detach is not None else b_cancel)
+        box.setEscapeButton(b_cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if b_detach is not None and clicked is b_detach:
+            return "detach"
+        if clicked is b_stop:
+            return "stop"
+        return "cancel"
+
     def closeEvent(self, e):
         if self.controller.busy:
-            if self.confirm and QMessageBox.question(self, APP_TITLE, "Güncelleme sürüyor. Durdurup çıkılsın mı?") \
-                    != QMessageBox.Yes:
-                e.ignore()
-                return
-            self.controller.stop()
-            self.controller.wait(10000)
+            try:
+                jobs = self.controller.cell_jobs()
+            except Exception:  # noqa: BLE001
+                jobs = []
+            if jobs and self.confirm:
+                choice = self._ask_close_busy(jobs)
+                if choice == "detach" and self.controller.project.path is None:
+                    choice = "cancel"          # Adsız proje: benimsenemez (bkz. _ask_close_busy)
+                if choice == "cancel":
+                    e.ignore()
+                    return
+                if choice == "detach":
+                    self.controller.detach()
+                    if not self.controller.wait(10000):
+                        # süreç içi bir hücre hâlâ çalışıyor: pencere kapanırsa yarıda kalır; kullanıcı karar versin
+                        self._error("Güncellemeden ayrılınamadı (süreç içi bir hücre hâlâ çalışıyor). "
+                                    "Biraz sonra yeniden deneyin ya da 'Durdur ve çık' seçin.")
+                        e.ignore()
+                        return
+                    # iş yeniden açılışta benimsenebilsin: PENDING hücre ve güncel üst hücre çıktıları diske yazılır
+                    if not self._do_save(None):
+                        e.ignore()
+                        return
+                else:
+                    self.controller.stop()     # nazik: ayrık iş cancel.request'i kendi uygular (MiHAD kapansa da)
+                    self.controller.wait(30000)
+            else:
+                if self.confirm and QMessageBox.question(self, APP_TITLE,
+                                                         "Güncelleme sürüyor. Durdurup çıkılsın mı?") \
+                        != QMessageBox.Yes:
+                    e.ignore()
+                    return
+                # ayrık iş yoksa araç MiHAD'ın çocuğudur: çıkarken yetim kalmasın diye hemen (zorla) durdurulur
+                self.controller.stop(force=not jobs)
+                self.controller.wait(10000)
         if not self._confirm_discard():
             e.ignore()
             return
@@ -761,6 +835,12 @@ def main(argv=None) -> int:
     from workbench.app import create_app
     app = create_app([sys.argv[0]] + argv)
     win = MainWindow()
+    if os.environ.get("MTAGWB_MCP_BRIDGE", "1") != "0":
+        try:
+            from .mcp_bridge import install as _install_mcp_bridge
+            _install_mcp_bridge(win)
+        except Exception:  # noqa: BLE001 - köprü hatası uygulamayı durdurmasın
+            pass
     try:
         crashlog.set_notifier(lambda t: win.messages.add("error", "Beklenmeyen hata (ayrıntı günlükte: "
                                                          f"{crashlog.current_log()}): {t}"))

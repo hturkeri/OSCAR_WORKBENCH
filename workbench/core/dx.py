@@ -581,7 +581,7 @@ def _report_html(project: "Project", cell, problem: dict, history: list[dict], b
                      f"<td class='l'>{_esc(r.get('dp_name'))}</td>"
                      + "".join(f"<td>{_esc(r.get(pid))}</td>" for pid in pids)
                      + f"<td class='l'>{_esc(r.get('message') or '')}</td></tr>")
-    parts.append("</table><p style='font-size:11px;color:#777'>MTAG Workbench — Tasarım Keşfi</p></body></html>")
+    parts.append("</table><p style='font-size:11px;color:#777'>MiHAD — Tasarım Keşfi</p></body></html>")
     return "".join(parts)
 
 

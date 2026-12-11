@@ -1,0 +1,16 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [600, 20, 1], "min": [0, 0, 0], "max": [12.0, 0.1, 0.01],
+          "faces": {"xmin": "inlet", "xmax": "outlet", "ymin": "walls", "ymax": "walls", "zmin": "frontBack", "zmax": "frontBack"},
+          "types": {"walls": "wall", "frontBack": "empty"}},
+ "physics": {"flow": true, "energy": true, "turbulence": "k-omega-sst"},
+ "turbulence": {"intensity": 0.05, "length_scale": 0.007, "prt": 0.85},
+ "fluid": {"rho": 1.225, "mu": 1.7894e-05, "cp": 1006.43, "k": 0.025727},
+ "boundaries": {"inlet": {"type": "velocity-inlet", "velocity_magnitude": 5.0, "temperature": 300},
+                "outlet": {"type": "pressure-outlet", "pressure": 0, "temperature": 300},
+                "walls": {"type": "wall", "thermal": "heat-flux", "heat_flux": 1000}},
+ "initial": {"velocity": [5, 0, 0], "temperature": 300},
+ "numerics": {"convection": "linearUpwind", "relax": {"U": 0.7, "p": 0.3, "T": 0.95, "turbulence": 0.8}},
+ "control": {"iterations": 4000, "tolerance": {"U": 1e-6, "p": 1e-5, "T": 1e-8, "turbulence": 1e-6}, "log_interval": 250},
+ "output": {"dir": "out_thermal_turb_channel"}
+}

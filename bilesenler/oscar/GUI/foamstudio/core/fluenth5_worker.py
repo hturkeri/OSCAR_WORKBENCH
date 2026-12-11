@@ -18,7 +18,7 @@ def command(source, stage, log):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description='OSCAR Fluent HDF5 mesh worker')
+    parser = argparse.ArgumentParser(description='MiHAD CFD Fluent HDF5 mesh worker')
     parser.add_argument('source', type=Path)
     parser.add_argument('--case', required=True, type=Path)
     parser.add_argument('--log', required=True, type=Path)

@@ -1,0 +1,217 @@
+# polyMesher MCP sunucusu
+
+polyMesher, OpenFOAM için bir sonlu hacim ağ üreticisidir. Bu MCP sunucusu, polyMesher'ı Claude Code, Codex ve opencode gibi yapay zekâ istemcilerinden güvenli biçimde kullanmayı sağlar: geometri incelemek, sınır koşulu yamalarını önermek, cfg dosyası üretip doğrulamak, ağ üretimini arka planda çalıştırmak ve sonuçların kalitesini ölçmek.
+
+Sunucu yalnızca standart kütüphane ile `mcp` SDK'sını kullanır. polyMesher'ın kendi dosyalarını değiştirmez ve kabuk komutu çalıştırmaz.
+
+## Gereksinimler
+
+- Depo kökünde `.venv` (önce `install_windows.bat` çalıştırılmış olmalı).
+- polyMesher çalıştırılabilir dosyası (`bilesenler\polymesher\polyMesher.exe`, ya da `PM_MCP_POLYMESHER` ile belirtilen yol).
+- İnternet veya kurumsal proxy yoksa `mcp_servers\polymesher\wheels\` klasörüne önceden indirilmiş wheel dosyaları konabilir.
+
+## Kurulum
+
+Depo kökünden:
+
+```bat
+mcp_servers\polymesher\kur_windows.bat hepsi
+```
+
+Bu komut sırayla:
+
+1. `.venv` Python'unu kullanarak `requirements.txt` bağımlılığını kurar. `wheels\` klasörü varsa çevrimdışı kurar.
+2. `--selftest` çalıştırır: depo, polyMesher dosyası, gmsh DLL'i, pmgui importu, mcp sürümü ve çalışma klasörünün yazılabilirliğini sınar. Hata varsa kurulum durur.
+3. İstenen istemcilerin yapılandırmasını yazar veya günceller.
+
+Kullanım:
+
+| Komut | Ne yapar |
+|---|---|
+| `kur_windows.bat` | Yalnızca bağımlılık kurar ve selftest çalıştırır. |
+| `kur_windows.bat claude` | `<repo>\.mcp.json` dosyasını yazar. |
+| `kur_windows.bat codex` | `<repo>\.codex\config.toml` dosyasını yazar. |
+| `kur_windows.bat codex-global` | `%USERPROFILE%\.codex\config.toml` dosyasını yazar. Bu dosya tüm Codex projelerini etkiler. |
+| `kur_windows.bat opencode` | `<repo>\opencode.json` dosyasını yazar. |
+| `kur_windows.bat hepsi` | `claude`, `codex` ve `opencode` için kaydeder. `codex-global` buna dahil değildir. |
+
+Çıkış kodları: `0` başarılı, `1` `.venv` yok, `2` pip hatası, `3` selftest hatası, `4` istemci kaydı hatası, `5` kullanım hatası.
+
+Yapılandırma dosyaları birleştirilir: diğer sunucu girdileri ve ayarlar korunur. Bir dosya değiştirilmeden önce `<dosya>.bak` yedeği alınır. Komut tekrar çalıştırılırsa dosya değişmez.
+
+Kök `.gitignore` dosyasına `mcp_servers\polymesher\gitignore_ekleri.txt` içindeki satırları (`calisma_mcp/` ve `.pm_mcp/`) ekleyin.
+
+## İstemcileri elle kurmak
+
+Betik kullanılmıyorsa `mcp_servers\polymesher\istemci_ornekleri` altındaki şablonlarda `{PYTHON}`, `{SCRIPT}` ve `{REPO}` yer tutucularını şu değerlerle doldurun:
+
+- `{PYTHON}`: `<repo>\.venv\Scripts\python.exe`
+- `{SCRIPT}`: `<repo>\mcp_servers\polymesher\run_polymesher_mcp.py`
+- `{REPO}`: `<repo>`
+
+Başlatma komutu her zaman şu biçimdedir:
+
+```
+<repo>\.venv\Scripts\python.exe -I <repo>\mcp_servers\polymesher\run_polymesher_mcp.py --repo <repo>
+```
+
+- **Claude Code**: `claude_mcp.json` şablonu `<repo>\.mcp.json` içine `mcpServers.polymesher` olarak eklenir. Alternatif olarak `claude mcp add --scope project --transport stdio polymesher -- <python> -I <script> --repo <repo>` komutu kullanılabilir.
+- **Codex**: `codex_config.toml` şablonu `<repo>\.codex\config.toml` (proje) ya da `%USERPROFILE%\.codex\config.toml` (genel) dosyasına eklenir.
+- **opencode**: sürüm 2 ve sonrası için `opencode_v2.jsonc` (`mcp.servers.polymesher`), eski sürümler için `opencode_v1.json` (`mcp.polymesher`) kullanılır. Sürümü `opencode --version` ile kontrol edin.
+
+## Araçlar (26)
+
+**Bilgi**
+
+- `server_info`: Sunucu sürümü, yollar, sınırlar, çalışan işler ve uyarılar.
+
+**Geometri**
+
+- `inspect_geometry`: STEP geometrisinin yüzeylerini, hacimlerini, sınır kutusunu ve önerilen boyutları çıkarır.
+- `suggest_patches`: STEP etiketlerinden sınır koşulu yamalarını (patch) önerir.
+
+**Cfg**
+
+- `cfg_key_reference`: polyMesher cfg anahtarlarını, varsayılanlarını ve etkilerini arar.
+- `read_cfg`: Bir cfg dosyasını ayrıştırır; anahtarları, yamaları, katmanları ve dosya referanslarını gösterir.
+- `validate_cfg`: Bir cfg metnini veya dosyasını, çalıştırmadan doğrular.
+- `create_cfg`: Geometriden ve yama tanımlarından yeni bir cfg dosyası üretir.
+- `edit_cfg`: Bir cfg dosyasında anahtar ekler, değiştirir veya siler; önce `.bak` yedeği alır.
+- `diff_cfg`: İki cfg (ya da çalışma kaydı) arasındaki farkları ve yüzey/hacim yeniden kullanımına etkisini gösterir.
+
+**İşler (uzun çalışan ağ üretimi)**
+
+- `start_mesh_job`: Bir cfg ile arka planda ağ üretimi başlatır.
+- `get_job`: Bir işin durumunu, aşamalarını, ilerlemesini ve sonucunu gösterir.
+- `wait_job`: İş bitene kadar en fazla birkaç dakika kadar bekler; bekleme sırasında ilerleme bildirir.
+- `tail_job_log`: İş günlüğünün son satırlarını, aşama, etiket, hata veya uyarı filtresiyle gösterir.
+- `cancel_job`: Çalışan işi iptal eder ve polyMesher süreç ağacını sonlandırır.
+- `list_jobs`: Kayıtlı işleri durum ve tür filtresiyle listeler.
+
+**Sonuç, kalite ve karşılaştırma**
+
+- `get_mesh_result`: Bir işin veya elle çalıştırılmış bir durumun ağ sonucunu (aşamalar, kalite, BL, uyarılar) özetler.
+- `check_mesh_quality`: OpenFOAM ağını kalite ölçütlerine göre inceler; histogram ve en kötü hücreleri verir.
+- `get_job_result`: Tamamlanmış bir işin sonuç dosyasını getirir.
+- `compare_runs`: İki çalışmayı süre, hücre sayısı, kalite ve cfg farkı açısından karşılaştırır.
+- `list_cases`: Örnek ve kabul durumlarını, varsa son sonuçlarıyla listeler.
+- `prepare_case`: Bir cfg'yi ve okuduğu dosyaları çalışma klasörüne kopyalar. Salt okunur örnekler doğrudan değil, bu kopya üzerinden çalıştırılmalıdır.
+- `list_docs`: polyMesher belgelerini ve sürüm notlarını listeler.
+- `read_doc`: Bir belgeyi veya bir bölümünü okur.
+- `open_gui`: polyMesher masaüstü arayüzünü (PyQt5) bilgisayarda ayrı bir süreç olarak açar; isteğe bağlı bir .step / .scdoc ya da proje .json dosyasıyla ve `task` ile açılacak iş akışı göreviyle (ör. `surface`).
+- `gui_command`: open_gui ile açılmış arayüzü uzaktan sürer; yapılanlar arayüzde eş zamanlı görünür: `status`, `select_task`, `list_controls` (görevin düğmeleri), `click` (düğme yazısıyla, ör. `target='Ayarları Güncelle', task='layers'`), `load_cfg` (cfg → arayüz projesi), `load_project`, `generate_surface` / `generate_volume`, `cancel`, `wait`. Eylem adları sunucuda serbesttir: yeni arayüz eylemleri için yalnız arayüzün yeniden açılması yeter. Her koşunun logu dosyaya da yazılır; `get_mesh_result(log_path=..., case_dir=...)` ile çözümlenir.
+- `tune_mesh`: Logdan otomatik ayar iyileştirme işi (aşağıya bakın).
+
+## Tipik iş akışı
+
+1. `inspect_geometry`: STEP dosyasını inceleyin ve yüzey etiketlerini alın.
+2. `suggest_patches`: Etiketlerden yama önerisi alın.
+3. `create_cfg`: Yamalar ve boyutlarla cfg üretin.
+4. `validate_cfg`: Cfg'yi çalıştırmadan doğrulayın.
+5. `start_mesh_job`: Ağ üretimini başlatın (`mode` olarak `volume` veya yalnızca yüzey için `surface`).
+6. `wait_job` döngüsü: İş bitene kadar tekrar çağırın. `state` değeri `running` olduğu sürece bekleyin.
+7. `get_mesh_result`: Sonucu, aşamaları ve uyarıları okuyun.
+8. `check_mesh_quality`: Kaliteyi ölçün; sınır aşan yüzler varsa `diagnose_failed_mesh` ve `improve_mesh_quality` istemlerini kullanın.
+
+## Ayarlar ve ortam değişkenleri
+
+Öncelik sırası: komut satırı argümanı, ortam değişkeni, varsayılan.
+
+| Ayar | Argüman / ortam değişkeni | Varsayılan |
+|---|---|---|
+| Depo kökü | `--repo` / `PM_MCP_REPO` | Paketten yukarı doğru `bilesenler\polymesher` ve `workbench\` bulunana kadar çıkılır |
+| Mesher klasörü | `--mesher-dir` / `PM_MCP_MESHER_DIR` | `MTAGWB_MESHER_DIR`, yoksa `<repo>\bilesenler\polymesher` |
+| Çalıştırılabilir dosya | `--polymesher` / `PM_MCP_POLYMESHER` | `POLYMESHER`, sonra `<mesher>\polyMesher.exe` |
+| Çalışma klasörü | `--work-dir` / `PM_MCP_WORK_DIR` | `<repo>\calisma_mcp` |
+| Durum klasörü | `--state-dir` / `PM_MCP_STATE_DIR` | `<repo>\.pm_mcp` |
+| Ek kökler | `--allow-root YOL[:rw]` / `PM_MCP_ROOTS` | Yok |
+| Eşzamanlı iş sayısı | `PM_MCP_MAX_JOBS` | `1` |
+| Thread sınırı | `PM_MCP_MAX_THREADS` | CPU sayısı eksi 2 |
+| En fazla bekleme | `PM_MCP_MAX_WAIT` (saniye) | `50` |
+| Eşzamanlı araç süre bütçesi | `PM_MCP_SYNC_BUDGET` (saniye) | `40` |
+| İş önceliği | `PM_MCP_PRIORITY` (`normal` veya `below_normal`) | `below_normal` |
+| İş kaydı saklama | `PM_MCP_KEEP_DAYS` | `30` |
+| Test/geliştirme önek | `PM_MCP_POLYMESHER_PREFIX` (JSON listesi) | Yok |
+| Codex ortam aktarımı | `env_vars` (`codex_config.toml`) | Yukarıdaki `PM_MCP_*`, `POLYMESHER`, `MTAGWB_MESHER_DIR` değişkenleri |
+
+## Güvenlik modeli
+
+- Her yol `Sandbox` üzerinden geçer. `..`, sembolik bağlantı veya bağlantı noktası ile kök dışına çıkış, UNC yolu ve NTFS alternatif veri akışı reddedilir.
+- Depo kökü okunabilir. `calisma_mcp` yazılabilir. `bilesenler\` hiçbir zaman yazılamaz.
+- cfg içindeki dosya referansları da aynı kurallara tabidir: okunacak dosyalar okunabilir, yazılacak dosyalar yazılabilir kökte olmalıdır.
+- Kabuk yoktur: süreçler `shell=False` ve liste argümanlarıyla başlatılır.
+- İşler ayrık (detached) süreçte çalışır. Sunucu MCP stdio borularını alt süreçlere miras bırakmaz.
+- `cancel_job` ve `lost` durumu, süreç kimliğini doğrulayarak yalnızca kendi süreç ağacını sonlandırır.
+- Sunucu araçları bir silme işlemi yapmaz. Kayıtların temizliği yalnızca sunucunun kendi durum klasörü için, başlangıçta yapılır.
+
+## Windows doğrulama listesi
+
+Kurulumdan sonra aşağıdakileri sırayla kontrol edin:
+
+1. `kur_windows.bat hepsi` tamamlanır ve `--selftest` yeşil olur.
+2. Her istemci 26 aracı listeler. Codex, ek bir başlangıç ayarı olmadan 10 saniye içinde başlar.
+3. `ornek\swirler_polyMesher` geometrisi (ya da bir persistCAD STEP dosyası) ile gerçek `inspect_geometry` çalışır ve yüzey etiketleri gelir.
+4. `ornek\sektor_polyMesher` için `prepare_case` ardından ağ üretimi yapılır; RESULT satırı ve hücre sayısı kayıtla karşılaştırılır.
+5. En az 10 dakika süren bir çalışmada (SSAM veya CRM) Codex'te `wait_job` döngüsü varsayılan `tool_timeout_sec` ile çalışır; Claude Code ilerlemeyi gösterir.
+6. `cancel_job` sonrası Görev Yöneticisi'nde kalan `polyMesher.exe` süreci olmamalıdır.
+7. Çalışma sürerken istemci kapatılır. İşin devam edip etmediği ve başka bir istemcinin `get_job` ile görüp görmediği kaydedilir.
+8. Yol adlarında ve günlükte Türkçe karakterler (cp1254 yedeğiyle) doğru görünür.
+9. Effective cfg içinde thread sınırı görünür; makine düşük öncelikli çalışırken duyarlı kalır.
+10. Milyon hücreli bir ağda kalite işçisinin bellek ve süre tüketimi ölçülür; sunucu duyarlı kalır.
+11. opencode sürüm tespiti doğru biçimi seçer; opencode ve Codex kaynakları ve istemleri gösteriyor mu, not edilir. Göstermiyorsa belge araçları (`list_docs`, `read_doc`) kullanılır.
+
+## Sorun giderme
+
+**Codex sunucuyu başlatamıyor ya da zaman aşımı veriyor.** Codex'in varsayılan başlangıç zaman aşımı 10 saniyedir; şablon bunu `startup_timeout_sec = 30` ile yükseltir. Araç zaman aşımı varsayılanı 60 saniyedir; şablon `tool_timeout_sec = 300` kullanır. `wait_job` en fazla `PM_MCP_MAX_WAIT` (varsayılan 50 saniye) bekler, bu yüzden daha uzun işlerde döngü ile çağrılır.
+
+**Codex ortam değişkenlerini sunucuya aktarmıyor.** Codex, MCP sunucularına yalnız sabit bir ortam değişkeni listesini aktarır. Şablon ve `istemci_kaydet.py --client codex`, `PM_MCP_*`, `POLYMESHER`, `PM_MCP_POLYMESHER` ve `MTAGWB_MESHER_DIR` değişkenlerini `env_vars` listesine yazar; böylece Codex'i başlatan kabukta tanımlı değerler sunucuya ulaşır. Betik, `[mcp_servers.polymesher]` içindeki kendi anahtarlarınızı, `.env` değişkenlerinizi ve `.tools.*` alt tablolarınızı korur.
+
+**Codex proje yapılandırmasını okumuyor.** Codex, `<repo>\.codex\config.toml` dosyasını yalnızca güvenilir projelerde okur. Projeyi Codex'te güvenilir olarak işaretleyin ya da `codex-global` kaydını kullanın.
+
+**Claude Code sunucuyu başlatmıyor.** Proje kapsamlı `.mcp.json` sunucuları ilk kullanımda onay ister. Claude Code'da `/mcp` ekranından `polymesher` için onay verin. Onay vermediyseniz araçlar görünmez.
+
+**Türkçe karakterler bozuk görünüyor.** Sunucu `python -I` ile başlar; `-I` kipi `PYTHONUTF8` gibi `PYTHON*` ortam değişkenlerini yok sayar, bu yüzden şablonlarda `PYTHONUTF8` yoktur ve eklemek etkisizdir. Çıktılar sunucu içinde UTF-8 olarak yazılır ve okunur; sorun sürerse polyMesher'ın kendi çıktısının kod sayfasını denetleyin.
+
+**opencode biçimi tanınmadı.** `opencode --version` çalışmıyorsa betik hiçbir dosya yazmaz ve iki şablonun yolunu yazdırır (çıkış kodu `3`). `--opencode-format v1` veya `--opencode-format v2` ile biçimi elle seçebilirsiniz.
+
+**`opencode.json` yorum içeriyor.** Betik yorumları koruyarak birleştiremez; dosyayı değiştirmeden çıkar (çıkış kodu `2`). Yazılması gereken bloğu şablondan elle ekleyin.
+
+**`.bak` dosyaları.** Her değiştirilen dosyanın `.bak` kopyası yanında durur. Yeni bir kayıt çalıştırıldığında önceki `.bak` üzerine yazılır.
+
+**Selftest başarısız.** Çıktıdaki satırlar hangi kontrolün başarısız olduğunu gösterir. En sık neden `polyMesher.exe` yolunun bulunamamasıdır; `PM_MCP_POLYMESHER` ile belirtin.
+
+## Dosyalar
+
+- `run_polymesher_mcp.py`: Giriş noktası (sunucu, `--runner`, `--worker`, `--selftest`).
+- `requirements.txt`: `mcp>=2.3,<3`.
+- `kur_windows.bat`: Kurulum ve istemci kaydı.
+- `istemci_kaydet.py`: İstemci yapılandırmalarını birleştirir.
+- `istemci_ornekleri\`: Elle kurulum için şablonlar.
+- `gitignore_ekleri.txt`: Kök `.gitignore` için eklenecek satırlar.
+- `tests\test_istemci_kaydet.py`: Kayıt betiğinin testleri.
+
+
+## Claude masaüstü uygulaması
+
+`kur_windows.bat claude-desktop`, sunucuyu `%APPDATA%\Claude\claude_desktop_config.json` dosyasına (`mcpServers.polymesher`) ekler; dosyadaki diğer ayarlar korunur, değişiklikten önce `.bak` yedeği alınır. Ardından Claude uygulamasını tamamen kapatıp (tepsi simgesi → Quit) yeniden açın. Bu bilgisayara bağlı Claude sohbetleri de polyMesher araçlarını (ör. `open_gui`) kullanabilir.
+
+
+## Otomatik ayar iyileştirme (varsayılan)
+
+Hacim ağı `start_mesh_job` ile istendiğinde sunucu varsayılan olarak **otomatik ayar iyileştirme** yapar (`auto_tune=true`;
+tek koşu için `auto_tune=false`, varsayılanı kapatmak için ortam değişkeni `PM_MCP_AUTO_TUNE=0`). `tune_mesh` aynı işi doğrudan başlatır.
+
+1. Temel koşu: kullanıcının cfg'si olduğu gibi.
+2. Her koşunun logu ve kayıtları okunur; ölçüler çıkarılır (geçerlilik, sınır ihlalleri, non-ortho, çarpıklık, ortogonal kalite,
+   komşu hücre hacim oranı, düzlemsellik, hücre sayısı) ve tek bir puana çevrilir (düşük = iyi; geçersizlik ve ihlaller baskın,
+   hücre sayısının 1,6 katını aşması cezalı).
+3. Logdaki teşhise göre o ana kadarki en iyi ayarlardan TEK bir değişiklik denenir: hacim geçişi için `maxVolumeRatio 8/5`,
+   `volumeSizeScale` ×0,85; non-ortho/çarpıklık/OQ için `faceTetPolish`, `smoothTarget`, `smoothPerturb`. İyileşmeyen geri alınır;
+   en iyi ayar değişince reddedilmiş öneriler bir kez daha denenir.
+4. **Dokunulmayanlar:** geometri, yamalar, periyodik, katman tanımı, min/maxSize, çıktı yolları. Kullanıcının cfg'si değişmez;
+   en iyi ayarlar `<ad>.ayarli.cfg` olarak yazılır.
+5. Yürütme: arayüz `open_gui` ile açıksa turlar **arayüzde eş zamanlı** koşar ve her tur arayüz konsoluna `[OTOMATİK AYAR]` satırı
+   olarak yazılır; değilse arka planda `_ayar/tur_N/` altında koşar ve en iyi ağ cfg'nin çıktı yollarına kopyalanır. Yüzey ağı
+   yeniden kullanıldığından turlar yalnız hacim aşamalarını koşturur.
+
+Sonuç: `get_mesh_result(job_id)` en iyi turu (ve `tune` özetini), `get_job_result(job_id)` bütün turları, teşhisleri ve ayarlı cfg yolunu verir.

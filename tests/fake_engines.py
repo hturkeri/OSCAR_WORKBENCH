@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from workbench.core.registry import DEFAULT_ENGINE_IDS, CellType
+from workbench.core.registry import DEFAULT_ENGINE_IDS, OSCAR_PRIVATE_ENGINE_IDS, CellType, is_private_engine
 
 
 @dataclass
@@ -75,9 +75,27 @@ class FakeEngine:
         return None
 
 
+class FakePrivateEngine(FakeEngine):
+    """OSCAR Private karşılığı: üst hücre kuralı gerçek motorlarla aynı (Ağ/Private Kurulum/Private Çözüm...)."""
+
+    def accepts(self, src) -> bool:
+        from workbench.engines.oscar_private_common import accepts_private
+        return accepts_private(self.cell_type, src)
+
+
+class FakeOpenFoamEngine(FakeEngine):
+    """OpenFOAM Kurulum/Çözüm/Sonuçlar karşılığı: OSCAR Private hücrelerini reddeder (karışma yok)."""
+
+    def accepts(self, src) -> bool:
+        return not is_private_engine(getattr(src, "engine_id", "")) and super().accepts(src)
+
+
 class FakeRegistry:
     def __init__(self):
-        self.engines = {eid: FakeEngine(eid, ct) for ct, eid in DEFAULT_ENGINE_IDS.items()}
+        self.engines = {eid: (FakeOpenFoamEngine if ct in OSCAR_PRIVATE_ENGINE_IDS else FakeEngine)(eid, ct)
+                        for ct, eid in DEFAULT_ENGINE_IDS.items()}
+        for ct, eid in OSCAR_PRIVATE_ENGINE_IDS.items():
+            self.engines[eid] = FakePrivateEngine(eid, ct)
 
     def get(self, engine_id: str):
         return self.engines[engine_id]

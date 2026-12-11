@@ -1,0 +1,15 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {"type": "box", "n": [48, 16, 16], "min": [0, 0, 0], "max": [0.6, 0.1, 0.1],
+          "faces": {"xmin": "inlet", "xmax": "outlet", "ymin": "walls", "ymax": "walls", "zmin": "walls", "zmax": "walls"},
+          "types": {"walls": "wall"}},
+ "physics": {"flow": true, "energy": false},
+ "fluid": {"rho": 1.0, "mu": 0.01},
+ "boundaries": {"inlet": {"type": "velocity-inlet", "velocity_magnitude": 0.1},
+                "outlet": {"type": "pressure-outlet", "pressure": 0},
+                "walls": {"type": "wall"}},
+ "initial": {"velocity": [0.1, 0, 0]},
+ "numerics": {"convection": "linearUpwind", "relax": {"U": 0.7, "p": 0.3}},
+ "control": {"iterations": 1500, "tolerance": {"U": 1e-7, "p": 1e-6}, "log_interval": 100},
+ "output": {"dir": "out_par_kanal3b"}
+}

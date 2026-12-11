@@ -107,7 +107,7 @@ class FGMActions:
                 self.console.write("Species model: Partially Premixed Combustion - Flamelet "
                                    "Generated Manifold (FGM).", "#2f5f8f")
                 if not (self.inst and self.inst.fgm_available):
-                    self.console.warn("The FGM solvers were not found in the selected OSCAR "
+                    self.console.warn("The FGM solvers were not found in the selected MiHAD CFD "
                                       "installation. Select the OSCAR-v2106-FGM package in "
                                       "File > Preferences.")
         elif was:

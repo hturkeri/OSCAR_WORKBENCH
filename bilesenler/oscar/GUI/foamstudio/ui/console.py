@@ -29,8 +29,8 @@ class Console(QWidget):
         self.raw_toggle = QToolButton()
         self.raw_toggle.setText("Solver output")
         self.raw_toggle.setCheckable(True)
-        self.raw_toggle.setToolTip("Show the raw OSCAR solver output instead of the "
-                                   "OSCAR iteration table")
+        self.raw_toggle.setToolTip("Show the raw MiHAD CFD solver output instead of the "
+                                   "MiHAD CFD iteration table")
         hh.addWidget(self.raw_toggle)
         clr = QToolButton()
         clr.setIcon(icon("clear"))
@@ -54,7 +54,7 @@ class Console(QWidget):
         row.addWidget(prompt)
         self.input = QLineEdit()
         self.input.setObjectName("ConsoleInput")
-        self.input.setPlaceholderText("Type a command (help) or an OSCAR utility, "
+        self.input.setPlaceholderText("Type a command (help) or a MiHAD CFD utility, "
                                       "e.g. checkMesh -allGeometry")
         self.input.returnPressed.connect(self._enter)
         row.addWidget(self.input, 1)

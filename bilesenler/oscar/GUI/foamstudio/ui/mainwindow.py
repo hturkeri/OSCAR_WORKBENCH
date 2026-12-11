@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import tempfile
 import time
+from collections import deque
 from uuid import uuid4
 from pathlib import Path
 
@@ -64,7 +66,7 @@ MESH_FORMATS = [
     ("netgen", "Netgen neutral (*.mesh)", "netgenNeutralToFoam"),
     ("vtk", "VTK unstructured (*.vtk)", "vtkUnstructuredToFoam"),
     ("blockmesh", "blockMeshDict", "blockMesh"),
-    ("openfoam", "OSCAR case / polyMesh folder", None),
+    ("openfoam", "MiHAD CFD case / polyMesh folder", None),
 ]
 
 
@@ -80,6 +82,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.settings = settings
         self.inst = inst
         self.model = CaseModel()
+        self.model.run.cores = max(1, self.settings.get("solver_processes", 1, int))
         self.case_dir: Path | None = None
         self.mesh_info: polymesh.MeshInfo | None = None
         self.patch_areas: dict[str, float] = {}
@@ -89,6 +92,18 @@ class MainWindow(FGMActions, QMainWindow):
         self.runner = FoamRunner(self)
         self.runner.line.connect(self._on_runner_line)
         self.runner.busy_changed.connect(self._busy_changed)
+        self.runner.note.connect(self._on_runner_note)
+        self.runner.watch_changed.connect(self._on_watch_changed)
+        self.runner.replay_finished.connect(self._on_replay_finished)
+        self.runner.queue_finished.connect(self._on_queue_finished)
+        self._watch_external = False        # attached to a job of MiHAD / MCP (watch only)
+        self._watch_phase = None
+        self._watch_title = ""
+        self._replay_tail: deque = deque(maxlen=200)
+        self._job_scan = QTimer(self)       # picks up background jobs started for this case
+        self._job_scan.setInterval(1500)
+        self._job_scan.timeout.connect(self._scan_jobs)
+        self._job_scan.start()
         self.parser: SolverLogParser | None = None
         self.solver_running = False
         self.residual_history: list[dict] = []
@@ -106,6 +121,8 @@ class MainWindow(FGMActions, QMainWindow):
         self._live_write_timer.setInterval(800)
         self._live_write_timer.timeout.connect(self._live_write)
         self.setWindowIcon(app_icon())
+        from .icons import apply_taskbar
+        apply_taskbar(self)
         self._build_ui()
         self._update_title()
         self.refresh_all()
@@ -114,13 +131,13 @@ class MainWindow(FGMActions, QMainWindow):
         if inst:
             self.console.write(inst.describe())
             if not inst.parallel_available:
-                self.console.write("Parallel: this OSCAR build uses the serial dummy Pstream "
+                self.console.write("Parallel: this MiHAD CFD build uses the serial dummy Pstream "
                                    "library - calculations run on one process.")
             if inst.fgm_available:
                 self.console.write("Partially premixed combustion (FGM) and FGM spray are "
                                    "available: Physics > Models > Species / Discrete Phase.")
         else:
-            self.console.warn("No OSCAR installation selected (File > Preferences).")
+            self.console.warn("No MiHAD CFD installation selected (File > Preferences).")
         self.console.write("Start with File > New Case / Import Mesh, or File > Open Case.")
 
     # ================================================================== #
@@ -359,7 +376,7 @@ class MainWindow(FGMActions, QMainWindow):
         g = t.add_group("Help")
         g.add_button("Workflow", "help", self._workflow_help, large=True)
         g.add_button("About...", "info", lambda: show_about(self))
-        g.add_button("OSCAR Apps", "files", self._list_apps)
+        g.add_button("MiHAD CFD Apps", "files", self._list_apps)
 
     # ================================================================== #
     # helpers
@@ -423,9 +440,9 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _update_status(self):
         if self.inst:
-            self.sb_foam.setText(f"OSCAR {self.inst.version} ({self.inst.wm_options})")
+            self.sb_foam.setText(f"MiHAD CFD {self.inst.version} ({self.inst.wm_options})")
         else:
-            self.sb_foam.setText("OSCAR: not configured")
+            self.sb_foam.setText("MiHAD CFD: not configured")
         self.sb_solver.setText(f"Application: {self.writer().solver}")
         self.sb_case.setText(str(self.case_dir) if self.case_dir else "No case")
 
@@ -528,7 +545,7 @@ class MainWindow(FGMActions, QMainWindow):
     def _warn_path(self, p: Path):
         if any(ord(ch) > 127 for ch in str(p)) or " " in str(p):
             self.console.warn("Note: the case path contains spaces or non-ASCII characters "
-                              "(e.g. 'MasaÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼stÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼'). OSCAR on Windows is most reliable with "
+                              "(e.g. 'MasaÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼stÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¼'). MiHAD CFD on Windows is most reliable with "
                               "plain ASCII paths without spaces, e.g. C:\\CFD\\cases\\my-case.")
 
     def require_case(self) -> bool:
@@ -549,7 +566,7 @@ class MainWindow(FGMActions, QMainWindow):
 
     def require_foam(self) -> bool:
         if self.inst is None:
-            QMessageBox.warning(self, APP_TITLE, "No OSCAR installation configured "
+            QMessageBox.warning(self, APP_TITLE, "No MiHAD CFD installation configured "
                                                  "(File > Preferences).")
             return False
         return True
@@ -671,7 +688,7 @@ class MainWindow(FGMActions, QMainWindow):
                 self.model = CaseModel(title=path.name)
         else:
             self.model = CaseModel(title=path.name, managed=False)
-            self.console.warn("This case was not created with FoamStudio: the mesh and zones "
+            self.console.warn("This case was not created with MiHAD CFD: the mesh and zones "
                               "are read, the physics set-up starts from defaults. Existing "
                               "dictionaries are only overwritten when you write the case.")
         core_count_changed = self._confirm_case_processor_count(selected_cores)
@@ -687,6 +704,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.refresh_all()
         self.show_page("general")
         self._restart_field_baseline = self.writer().restart_field_signature()
+        self._adopt_case_job()
 
     def _confirm_case_processor_count(self, selected_cores: int) -> bool:
         """Keep the selected count unless the user accepts the case partition count."""
@@ -848,7 +866,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         fmt = next(f for f in MESH_FORMATS if f[0] == kind)
         if kind == "openfoam":
-            src = QFileDialog.getExistingDirectory(self, "Select an OSCAR case or polyMesh folder",
+            src = QFileDialog.getExistingDirectory(self, "Select a MiHAD CFD case or polyMesh folder",
                                                    self.settings.get("last_dir", str(Path.home())))
             if not src:
                 return
@@ -1179,7 +1197,7 @@ class MainWindow(FGMActions, QMainWindow):
                                f"(~ minimum orthogonal quality {oq:.4f})")
         except ValueError:
             self.console.write(f"  Maximum non-orthogonality = {nonorth}")
-        self.console.write(f"  Maximum skewness (OSCAR) = {skew}")
+        self.console.write(f"  Maximum skewness (MiHAD CFD) = {skew}")
         self.console.write(f"  Maximum aspect ratio = {ar}")
         self.console.write(f"  Minimum cell volume = {vmin} m3")
         if "Mesh OK." in text:
@@ -1333,7 +1351,7 @@ class MainWindow(FGMActions, QMainWindow):
     def solver_family_changed(self, old: str):
         new = self.writer().solver
         if new != old:
-            self.console.write(f"OSCAR application: {old} -> {new}", "#2f5f8f")
+            self.console.write(f"MiHAD CFD application: {old} -> {new}", "#2f5f8f")
             fam = lambda s: "buoyant" if s.startswith("buoyant") else (
                 "rho" if s.startswith("rho") else "inc")
             if fam(new) != fam(old):
@@ -1595,7 +1613,7 @@ class MainWindow(FGMActions, QMainWindow):
             lst.addItem(QListWidgetItem(icon(ico), f"{lv.upper()}: {t}"))
             (self.console.error if lv == "error" else
              self.console.warn if lv == "warning" else self.console.write)(f"{lv}: {t}")
-        dlg.body.addWidget(QLabel(f"OSCAR application: <b>{self.writer().solver}</b>"))
+        dlg.body.addWidget(QLabel(f"MiHAD CFD application: <b>{self.writer().solver}</b>"))
         dlg.body.addWidget(lst)
         dlg.resize(620, 300)
         dlg.exec()
@@ -1723,7 +1741,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         cores = self.model.run.cores
         if cores > 1 and not self.inst.parallel_available:
-            QMessageBox.warning(self, "Calculate", "Multiple cores require an MS-MPI OSCAR installation.")
+            QMessageBox.warning(self, "Calculate", "Multiple cores require an MS-MPI MiHAD CFD installation.")
             return
         if self.fgm_prepare_then(self.calculate):
             return
@@ -1731,7 +1749,7 @@ class MainWindow(FGMActions, QMainWindow):
         required = (w.solver,) if any(self.case_dir.glob("processor[0-9]*")) or cores == 1 else (w.solver, "decomposePar")
         missing = [name for name in required if not self.inst.has_app(name)]
         if missing:
-            QMessageBox.warning(self, "Calculate", f"Missing OSCAR tools: {', '.join(missing)}")
+            QMessageBox.warning(self, "Calculate", f"Missing MiHAD CFD tools: {', '.join(missing)}")
             return
         errs = [t for lv, t in w.check() if lv == "error"]
         if errs:
@@ -1771,7 +1789,7 @@ class MainWindow(FGMActions, QMainWindow):
                 return
         if self.model.last_solver and self.model.last_solver != w.solver:
             QMessageBox.warning(self, "Calculate",
-                                f"The OSCAR application changed ({self.model.last_solver} -> "
+                                f"The MiHAD CFD application changed ({self.model.last_solver} -> "
                                 f"{w.solver}). The solution must be initialized again with the "
                                 "new models.")
             return
@@ -1847,9 +1865,249 @@ class MainWindow(FGMActions, QMainWindow):
                             on_done=self._solver_done, allow_fail=True)]
         else:
             jobs = self._parallel_solver_jobs(w, cores, self._pause_args())
-        self.runner.submit(jobs)
+        if not self._submit_solver_jobs(jobs, w):
+            return
         self.rb_stop.setEnabled(True)
         self.pages["run-calculation"].set_running(True)
+
+    # ================================================================== #
+    # Background (detached) calculations: submit, attach, watch
+    # ================================================================== #
+    def _detach_enabled(self) -> bool:
+        if os.environ.get("FOAMSTUDIO_DETACH", "1") == "0":
+            return False
+        try:
+            from ..core import detjob  # noqa: F401
+        except Exception:  # noqa: BLE001 - detjob missing: QProcess mode
+            return False
+        return True
+
+    def _submit_solver_jobs(self, jobs, w) -> bool:
+        """Start the solver chain as a background job (QProcess queue as fallback)."""
+        if self._detach_enabled():
+            from ..core import detjob
+            meta = {"solver": w.solver, "start_iteration": self.model.iteration_count,
+                    "transient": not w.steady, "cores": self.model.run.cores,
+                    "run_target": self._run_target, "end_time": self._end_time,
+                    "pause_file": self._pause_file.name if self._pause_file else None,
+                    "memory_pause": bool(self._memory_pause)}
+            try:
+                job = self.runner.submit_detached(jobs, meta=meta)
+            except detjob.JobBusy:
+                self.console.error("Another calculation is already running in this case; "
+                                   "MiHAD CFD watches it instead.")
+                self.solver_running = False
+                self.pages["run-calculation"].set_running(False)
+                QTimer.singleShot(0, self._scan_jobs)
+                return False
+            except Exception as exc:  # noqa: BLE001
+                self.console.warn(f"Could not start a background job ({exc}); the calculation "
+                                  "runs inside MiHAD CFD.")
+            else:
+                if job is not None:
+                    self._watch_external = False
+                    self._watch_title = job.title
+                    if job.survives_parent_exit is False:
+                        self.console.warn("This system does not let the job outlive MiHAD CFD: "
+                                          "keep MiHAD CFD open until the calculation ends.")
+                return True
+        self.runner.submit(jobs)
+        return True
+
+    def _job_is_own(self, job) -> bool:
+        owner = job.owner or {}
+        try:
+            same = Path(job.anchor).resolve() == Path(self.case_dir).resolve()
+        except (OSError, TypeError):
+            same = False
+        return owner.get("app") == "foamstudio" and same
+
+    def _adopt_case_job(self):
+        """open_case: watch a running job of this case; collect a finished own one once."""
+        if self.case_dir is None or self.runner.busy or not self._detach_enabled():
+            return
+        from ..core import detjob
+        try:
+            job = detjob.find_active(self.case_dir, parents=1, include_uncollected=True)
+        except Exception:  # noqa: BLE001
+            return
+        if job is None:
+            return
+        own = self._job_is_own(job)
+        if job.active() or (own and not job.collected):
+            self._attach_job(job, own)
+
+    def _scan_jobs(self):
+        if self.case_dir is None or self.runner.busy or not self._detach_enabled():
+            return
+        from ..core import detjob
+        try:
+            job = detjob.find_active(self.case_dir, parents=1)
+        except Exception:  # noqa: BLE001
+            return
+        if job is not None and job.active():
+            self._attach_job(job, self._job_is_own(job))
+
+    def watch_job_dir(self, job_dir) -> bool:
+        """DETJOB_WATCH: watch the given job (after the case has been opened)."""
+        from ..core import detjob
+        try:
+            job = detjob.get(job_dir)
+        except Exception as exc:  # noqa: BLE001
+            self.console.error(f"Cannot watch job {job_dir}: {exc}")
+            return False
+        cur = self.runner.det_job
+        if cur is not None and cur.job_id == job.job_id:
+            return True
+        if self.case_dir is None:
+            case = (job.watch or {}).get("case_dir") or (job.meta or {}).get("case_dir")
+            if case and Path(case).is_dir():
+                self.open_case(Path(case))
+                cur = self.runner.det_job
+                if cur is not None and cur.job_id == job.job_id:
+                    return True
+        if self.runner.busy:
+            return False
+        return self._attach_job(job, self._job_is_own(job) if self.case_dir else False)
+
+    def _attach_job(self, job, own: bool) -> bool:
+        """Watch a background job: replay its log into the plots, then follow it live.
+
+        own: started by this FoamStudio for this case -> its completion runs
+        _solver_done once. External (MiHAD / MCP): watch only, nothing is written
+        except the residual history.
+        """
+        if job is None or self.case_dir is None or self.runner.busy:
+            return False
+        meta, watch = dict(job.meta or {}), dict(job.watch or {})
+        w = self.writer()
+        start_it = int(meta.get("start_iteration", watch.get("start_iteration",
+                                                               self.model.iteration_count)) or 0)
+        transient = bool(meta.get("transient", watch.get("transient", not w.steady)))
+        self._watch_external = not own
+        self._watch_title = job.title or job.job_id
+        self._watch_phase = watch.get("phase")
+        self._reset_run_plots(start_it)
+        self._prepare_report_plots(w)
+        self.parser = SolverLogParser(start_iteration=start_it, transient=transient)
+        self.solver_running = True
+        self._stop_requested = bool(job.cancel_requested) or job.state == "cancelled"
+        self._run_target = meta.get("run_target")
+        self._end_time = float(meta.get("end_time") or 0.0)
+        self._labels, self._rows = [], 0
+        self._t_last = self._t_avg = self._pending_rec = None
+        self._last_fatal = None
+        pf = meta.get("pause_file") if own else None
+        if pf and (not isinstance(pf, str) or Path(pf).name != pf or not pf.startswith("oscar-pause-")):
+            pf = None                           # job record is a file on disk: accept a plain marker name only
+        self._pause_file = self.case_dir / pf if pf else None
+        self._memory_pause = bool(meta.get("memory_pause")) if own else False
+        self._pause_state = "running"
+        self._replay_tail.clear()
+        r = self.runner
+        for key in list(r._step_handlers):
+            r.set_step_handler(key, None)
+        if own:
+            solver = meta.get("solver") or w.solver
+            r.set_step_handler("main", lambda code, s=solver: self._solver_done(code, s))
+            for name in meta.get("steps", []):
+                if name != solver:
+                    r.set_step_handler(name, lambda code, n=name: self._solver_done(code, n)
+                                       if code else None)
+        try:
+            r.attach(job, from_start=True, collect_by="foamstudio" if own else None)
+        except Exception as exc:  # noqa: BLE001
+            self.console.error(f"Cannot watch the job: {exc}")
+            self.solver_running = False
+            self._watch_external = False
+            return False
+        if own:
+            self.console.write(f"Background calculation ({job.state}): {self._watch_title}")
+        else:
+            self.console.write(f"Watching: {self._watch_title} (job of {(job.owner or {}).get('app', '?')}, "
+                               f"{job.state}) - results are not written by MiHAD CFD.")
+            if self._watch_phase and self._watch_phase != "solver":
+                self.console.write(f"Preparing: {self._watch_phase}")
+        self.gtabs.setCurrentWidget(self.residual_plot)
+        self.pages["run-calculation"].set_running(True)
+        self._busy_changed(True)
+        return True
+
+    def _reset_run_plots(self, start_it: int):
+        from ..core.replay import trim_history
+        self.residual_history = trim_history(self.residual_history, start_it)
+        self.residual_plot.clear()
+        for rec in self.residual_history:
+            for lab, val in rec["r"].items():
+                self.residual_plot.add_point(lab, rec["i"], val)
+        self.report_values = {}
+        for rp in self.report_plots.values():
+            rp.clear()
+
+    def _restore_pause_marker(self, line: str) -> bool:
+        """Replayed pause/resume markers restore the pause state (no snapshot is loaded)."""
+        mk = line.split()
+        name = self._pause_file.name
+        if len(mk) >= 3 and mk[0] in ("OSCAR_PAUSED", "OSCAR_MEMORY_PAUSED") and mk[1] == name:
+            self._pause_state = "paused"
+            return True
+        if mk == ["OSCAR_RESUMED", name]:
+            self._pause_state = "running"
+            return True
+        return False
+
+    def _on_replay_finished(self):
+        tail = list(self._replay_tail)
+        self._replay_tail.clear()
+        if tail:
+            self.console.write(f"... earlier output replayed into the plots; last {len(tail)} lines:",
+                               "#666")
+            for ln in tail:
+                self.console.write(ln)
+        self._t_last = None
+        if self.runner.busy:
+            self._busy_changed(True)
+
+    def _on_runner_note(self, text: str):
+        if self.runner.replaying:
+            self._replay_tail.append(text)
+        else:
+            self.console.write(text)
+
+    def _on_watch_changed(self, watch: dict):
+        if not self._watch_external:
+            return
+        phase = watch.get("phase")
+        if phase == self._watch_phase:
+            return
+        self._watch_phase = phase
+        if phase == "solver":
+            start_it = int(watch.get("start_iteration") or 0)
+            self._reset_run_plots(start_it)
+            self.parser = SolverLogParser(start_iteration=start_it,
+                                          transient=bool(watch.get("transient", False)))
+            self.console.write(f"Solver running: {watch.get('solver', '')}")
+        elif phase:
+            self.console.write(("Finishing: " if phase == "post" else "Preparing: ") + phase)
+
+    def _on_queue_finished(self, ok: bool):
+        if not self._watch_external or self.runner.busy:
+            return
+        info = self.runner.last_detached
+        self._watch_external = False
+        if self.parser is not None:
+            for ev in self.parser.close():
+                self._handle_event(ev, self.console.raw_toggle.isChecked())
+        self._flush_row(False)
+        self.solver_running = False
+        self._stop_requested = False
+        self.rb_stop.setEnabled(False)
+        self.pages["run-calculation"].set_running(False)
+        state = info.state if info is not None else ("done" if ok else "error")
+        self.console.write(f"Watched job finished ({state}): {self._watch_title}",
+                           "#2e7d32" if ok else None)
+        self._save_residual_history()
+        self.reload_graphics(then=lambda: self.gtabs.setCurrentWidget(self.residual_plot))
 
     def _pause_args(self):
         return (["-oscarPauseFile", self._pause_file.name] +
@@ -1930,6 +2188,20 @@ class MainWindow(FGMActions, QMainWindow):
     def stop_calculation(self):
         if not self.runner.busy:
             return
+        if self._watch_external:
+            if self._stop_requested:
+                self.console.warn("Killing the job's process tree ...")
+                self.runner.kill()
+                return
+            r = QMessageBox.question(self, APP_TITLE, f"This calculation was started by another "
+                                     f"application ({self._watch_title}). Interrupt it?")
+            if r != QMessageBox.Yes:
+                return
+            self._stop_requested = True
+            self.runner.request_stop()
+            self.console.warn("Interrupt requested - the solver writes the current data and stops "
+                              "(press Interrupt again to kill).")
+            return
         if self._pause_file is not None:
             if self._pause_state != "running":
                 return
@@ -1953,10 +2225,14 @@ class MainWindow(FGMActions, QMainWindow):
             pass
         cd = self.case_dir / "system" / "controlDict"
         set_entry_in_file(cd, "stopAt", "writeNow")
+        self.runner.request_stop()          # detached job: graceful cancel (no-op for QProcess)
         self.console.warn("Calculation interrupted - the solver writes the current data and "
                           "stops at the end of this iteration (press Interrupt again to kill).")
 
     def _on_runner_line(self, line: str):
+        replaying = self.runner.replaying
+        if replaying and self._pause_file is not None and self._restore_pause_marker(line):
+            return
         if self._pause_file is not None:
             marker = line.split()
             memory_marker = (len(marker) == 4 and marker[:2] == ["OSCAR_MEMORY_PAUSED", self._pause_file.name])
@@ -1995,11 +2271,15 @@ class MainWindow(FGMActions, QMainWindow):
             self._collector(line)
         job = self.runner.current
         if (not self.solver_running or self.parser is None
-                or (job and job.app in ("decomposePar", "reconstructPar"))):
-            self.console.write(line)
+                or (job and job.app in ("decomposePar", "reconstructPar"))
+                or (self._watch_external and self._watch_phase != "solver")):
+            self._replay_tail.append(line) if replaying else self.console.write(line)
             return
         raw = self.console.raw_toggle.isChecked()
-        if raw:
+        if replaying:                       # backlog: plots in bulk, console gets the tail
+            self._replay_tail.append(line)
+            raw = True
+        elif raw:
             self.console.write(line)
         for ev in self.parser.feed(line):
             self._handle_event(ev, raw)
@@ -2142,7 +2422,7 @@ class MainWindow(FGMActions, QMainWindow):
         if self.graphics.data is not None or self.settings.get("display_mesh", True, bool):
             self.reload_graphics(then=lambda: self.gtabs.setCurrentWidget(self.residual_plot))
         if completed:
-            notice = QMessageBox(QMessageBox.Information, "OSCAR CFD",
+            notice = QMessageBox(QMessageBox.Information, "MiHAD CFD",
                                  "Calculation completed.", QMessageBox.Ok, self)
             notice.setAttribute(Qt.WA_DeleteOnClose)
             notice.open()
@@ -2570,9 +2850,9 @@ class MainWindow(FGMActions, QMainWindow):
                     "  info | mesh/info          mesh size, extents, volumes\n"
                     "  write                     write the case\n"
                     "  case                      check case set-up\n"
-                    "  apps                      list OSCAR applications\n"
+                    "  apps                      list MiHAD CFD applications\n"
                     "  clear                     clear the console\n"
-                    "  <OSCAR utility> [args] run a utility on this case, e.g.\n"
+                    "  <MiHAD CFD utility> [args] run a utility on this case, e.g.\n"
                     "                            checkMesh -allGeometry, foamToVTK -latestTime")
             return
         if head in ("it", "iterate", "solve/iterate", "solve/it"):
@@ -2615,23 +2895,23 @@ class MainWindow(FGMActions, QMainWindow):
     def _list_apps(self):
         if self.inst:
             apps = self.inst.list_apps()
-            self.console.write(f"{len(apps)} OSCAR applications in {self.inst.bin_dir}:")
+            self.console.write(f"{len(apps)} MiHAD CFD applications in {self.inst.bin_dir}:")
             for i in range(0, len(apps), 6):
                 self.console.write("  " + "".join(f"{a:<32}" for a in apps[i:i + 6]))
 
     def _parallel_info(self):
-        msg = ("This OSCAR build uses the serial dummy Pstream library: solvers run on one "
+        msg = ("This MiHAD CFD build uses the serial dummy Pstream library: solvers run on one "
                "process and '-parallel' is not available.\n\ndecomposePar can still prepare "
                "processor directories, but a compatible MS-MPI Pstream build is needed to run "
                "them in parallel.")
         if self.inst and self.inst.parallel_available:
             msg = ("MS-MPI support detected. Set CPU Cores in Run Calculation and click "
-                   "Calculate. FoamStudio decomposes the mesh, runs the solver with MPI, "
+                   "Calculate. MiHAD CFD decomposes the mesh, runs the solver with MPI, "
                    "keeps results in processor folders. Use Results > Reconstruct Case when needed.")
         QMessageBox.information(self, "Parallel", msg)
 
     def _workflow_help(self):
-        QMessageBox.information(self, "FoamStudio workflow", (
+        QMessageBox.information(self, "MiHAD CFD workflow", (
             "1. File > New Case (empty folder), then File > Import > Mesh\n"
             "   (MSH .msh: zone types are kept) or Domain > Box Mesh.\n"
             "2. Domain > Check / Scale (mesh in metres).\n"
@@ -2645,7 +2925,7 @@ class MainWindow(FGMActions, QMainWindow):
             "   FGM solver on the General page (reactingFGMFoam, simpleSprayFGMFOAM,\n"
             "   sprayFGMFoam).\n"
             "8. Results > Contours / Vectors / Pathlines / XY Plot / Reports.\n\n"
-            "Generated OSCAR files: Solution > Preview Files. Raw solver output: "
+            "Generated MiHAD CFD files: Solution > Preview Files. Raw solver output: "
             "'Solver output' toggle on the console."))
 
     # ================================================================== #
@@ -2653,6 +2933,10 @@ class MainWindow(FGMActions, QMainWindow):
         if self._pause_state == "stopping":
             ev.ignore()
             return
+        if self.runner.detached:            # background job: keeps running, watch again later
+            self.runner.detach()
+            self.solver_running = False
+            self._watch_external = False
         if self.runner.busy:
             r = QMessageBox.question(self, APP_TITLE, "A calculation is running. Stop it and "
                                                       "exit?")
@@ -2677,6 +2961,7 @@ class MainWindow(FGMActions, QMainWindow):
         if not self.maybe_save():
             ev.ignore()
             return
+        self._job_scan.stop()
         try:
             self.graphics.plotter.close()
         except Exception:  # noqa: BLE001

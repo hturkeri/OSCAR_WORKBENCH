@@ -42,6 +42,9 @@ class EngineContext:
     log: Callable[[str], None]
     cancel: threading.Event
     settings: Any                                  # WorkbenchSettings (araç yolları)
+    #: ayrık hücre işinde izleyicilere durum yayını (detjob runner.json "watch"); süreç içinde None (no-op).
+    #: Doğrudan değil `publish(ctx, phase=..., log=...)` yardımcısıyla çağrılır.
+    publish: Callable[[dict], None] | None = None
 
     def __post_init__(self):
         self.workdir = Path(self.workdir)
@@ -86,6 +89,10 @@ class CellEngine:
     title: str = ""
     #: üst hücre tiplerinden hangileri bu motora girdi olabilir (accepts varsayılanı)
     input_types: tuple = ()
+    #: True: update() MiHAD'dan bağımsız ayrık hücre işçisinde çalıştırılır (workbench.core.celljobs; CANLI_IZLEME_PLAN
+    #: §3). update() yalnız ctx.cell.settings/outputs, ctx.inputs, ctx.params, ctx.workdir, ctx.settings, ctx.log,
+    #: ctx.cancel, ctx.publish kullanmalıdır (ctx.project işçide None'dır).
+    detached_update: bool = False
 
     # -- bağlantı / doğrulama
     def accepts(self, src) -> bool:
@@ -125,6 +132,23 @@ class CellEngine:
 
     def open_results(self, ctx: EngineContext) -> None:
         return None
+
+    def watch(self, ctx: EngineContext, job) -> "subprocess.Popen | None":
+        """Süren ayrık işi (detjob.JobInfo) bileşen arayüzünde izleme kipinde aç; girdilere dokunmaz.
+        Varsayılan: izleme desteklenmiyor (None)."""
+        return None
+
+
+def publish(ctx: EngineContext, **kv) -> None:
+    """Ayrık işin izleyicilerine durum yayını (phase, gui_ready, log, solver, case_dir, result_dir ...).
+    Süreç içi güncellemede (ctx.publish None) hiçbir şey yapmaz; yayın hatası güncellemeyi bozmaz."""
+    fn = getattr(ctx, "publish", None)
+    if fn is None:
+        return
+    try:
+        fn({k: (str(v) if isinstance(v, os.PathLike) else v) for k, v in kv.items()})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def guarded(fn):
@@ -189,6 +213,7 @@ TOOL_DEFAULTS: dict[str, tuple[tuple[str, ...], str]] = {
     "paraview_exe": (("paraview", "paraview_path"), ""),
     "swirler_dir": (("swirler_path", "swirler"), ""),
     "swirler_python": (("swirler_py",), ""),                         # boş: otomatik (swirler_design.python_for)
+    "mitcad_dir": (("mitcad_path",), ""),                            # MitCad (uygulama/bin + kaynak)
 }
 
 
@@ -289,6 +314,25 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             continue
 
 
+#: run_process'in canlı süreçleri (zorla iptal: kill_live_processes)
+_LIVE: set = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def live_processes() -> list:
+    with _LIVE_LOCK:
+        return [p for p in _LIVE if p.poll() is None]
+
+
+def kill_live_processes() -> int:
+    """run_process ile başlatılmış, hâlâ çalışan tüm süreç ağaçlarını öldür (zorla iptal). Öldürülen sayısı."""
+    n = 0
+    for p in live_processes():
+        _kill_tree(p)
+        n += 1
+    return n
+
+
 def _popen_flags() -> dict:
     if IS_WINDOWS:
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)}
@@ -342,6 +386,8 @@ def run_process(cmd: list, cwd: str | os.PathLike | None = None, env: Mapping | 
     except (FileNotFoundError, PermissionError, OSError) as exc:
         log(f"HATA: süreç başlatılamadı: {cmd[0]} ({exc})")
         return RC_START_FAILED
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
     q: "queue.Queue[str | None]" = queue.Queue()
 
     def reader():
@@ -364,12 +410,16 @@ def run_process(cmd: list, cwd: str | os.PathLike | None = None, env: Mapping | 
     rc_override = None
     t_kill = None
     done = False
+    t_flush = t0
     try:
         while not done:
             try:
                 line = q.get(timeout=0.1)
             except queue.Empty:
                 line = ""
+                if fh:              # canlı izleyiciler (detjob LogFollower) log dosyasını en geç ~0,2 sn geriden görsün
+                    fh.flush()
+                    t_flush = time.monotonic()
                 if cancel is not None and cancel.is_set() and rc_override is None:
                     rc_override = RC_CANCELLED
                     _kill_tree(proc)
@@ -389,6 +439,10 @@ def run_process(cmd: list, cwd: str | os.PathLike | None = None, env: Mapping | 
                 break
             if fh:
                 fh.write(line + "\n")
+                now = time.monotonic()
+                if now - t_flush >= 0.2:
+                    fh.flush()
+                    t_flush = now
             if capture is not None:
                 capture.append(line)
             log(line)
@@ -404,6 +458,8 @@ def run_process(cmd: list, cwd: str | os.PathLike | None = None, env: Mapping | 
             _kill_tree(proc)
         if fh:
             fh.close()
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
     if rc_override is None and cancel is not None and cancel.is_set() and proc.returncode not in (0, None):
         return RC_CANCELLED
     return rc_override if rc_override is not None else proc.returncode
@@ -422,9 +478,18 @@ def launch_gui(cmd: list, env: Mapping | None = None, cwd: str | os.PathLike | N
         except OSError:
             fh = None
     try:
-        return subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, env=dict(env) if env is not None else None,
-                                stdin=subprocess.DEVNULL, stdout=fh or subprocess.DEVNULL,
-                                stderr=subprocess.STDOUT if fh else subprocess.DEVNULL, **_popen_flags())
+        kw = dict(cwd=str(cwd) if cwd else None, env=dict(env) if env is not None else None,
+                  stdin=subprocess.DEVNULL, stdout=fh or subprocess.DEVNULL,
+                  stderr=subprocess.STDOUT if fh else subprocess.DEVNULL)
+        flags = _popen_flags()
+        if IS_WINDOWS:
+            # MiHAD'ın (ya da MCP sunucusunun) iş nesnesinden kop: MiHAD kapanınca arayüz kapanmasın
+            try:
+                return subprocess.Popen(cmd, creationflags=flags["creationflags"]
+                                        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000), **kw)
+            except OSError:
+                pass
+        return subprocess.Popen(cmd, **kw, **flags)
     finally:
         if fh:
             fh.close()

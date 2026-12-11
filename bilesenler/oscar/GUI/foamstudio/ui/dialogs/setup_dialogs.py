@@ -16,7 +16,7 @@ from ..widgets import FluentDialog, NumEdit, VecEdit, combo, set_combo, with_uni
 # ====================================================================== #
 # Viscous model
 # ====================================================================== #
-VISC_HELP = """MSH viscous model -> OSCAR turbulence model (constant/turbulenceProperties)
+VISC_HELP = """MSH viscous model -> MiHAD CFD turbulence model (constant/turbulenceProperties)
 
   Laminar                    simulationType laminar
   Spalart-Allmaras           RAS SpalartAllmaras
@@ -59,7 +59,7 @@ class ViscousDialog(FluentDialog):
             r = QRadioButton(label)
             r.setEnabled(enabled)
             if not enabled:
-                r.setToolTip("Not available in this version of FoamStudio")
+                r.setToolTip("Not available in this version of MiHAD CFD")
             self.model_group.addButton(r)
             self.radios[key] = r
             gl.addWidget(r)
@@ -169,7 +169,7 @@ class MaterialDialog(FluentDialog):
         top.addWidget(QLabel("Material Type"), 0, 1)
         self.kind = combo([("fluid", "fluid")], "fluid")
         top.addWidget(self.kind, 1, 1)
-        db = QPushButton("OSCAR Database...")
+        db = QPushButton("MiHAD CFD Database...")
         db.clicked.connect(self._database)
         top.addWidget(db, 1, 2)
         props = group("Properties", QGridLayout())

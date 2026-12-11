@@ -226,6 +226,16 @@ class Project:
         except Exception:  # noqa: BLE001
             return None
 
+    @staticmethod
+    def _engine_family_clash(engine_a: str, engine_b: str) -> bool:
+        """OSCAR (OpenFOAM) ile OSCAR Private motorları paylaşım bağıyla karışamaz. Yalnız bu iki aile denetlenir;
+        diğer tüm motorların paylaşım davranışı değişmez."""
+        from .registry import is_private_engine
+        a, b = str(engine_a or ""), str(engine_b or "")
+        if not (a.startswith("oscar") and b.startswith("oscar")):
+            return False
+        return is_private_engine(a) != is_private_engine(b)
+
     def _engine_accepts(self, engine_id: str, src: Cell) -> bool:
         eng = self._engine(engine_id)
         if eng is None or not hasattr(eng, "accepts"):
@@ -517,6 +527,9 @@ class Project:
             match = [c for c in avail if c.type == t.cells[i]]
             if match:
                 plan[i] = match[-1]
+        for i, c in plan.items():
+            if self._engine_family_clash(c.engine_id, t.engine_ids[t.cells[i]]):
+                raise ValueError("MiHAD CFD (OpenFOAM) ve OSCAR Private hücreleri birbirine paylaşılamaz")
         return plan, k
 
     def _transfer_receiver_index(self, t: SystemTemplate, src: Cell) -> int | None:
@@ -591,6 +604,8 @@ class Project:
                 return False, "Paylaşım yalnız aynı tipteki hücreler arasında"
             if d.shared_sids:
                 return False, "Hedef hücre başka sistemlerce paylaşılıyor"
+            if self._engine_family_clash(s.engine_id, d.engine_id):
+                return False, "MiHAD CFD (OpenFOAM) ve OSCAR Private hücreleri birbirine paylaşılamaz"
             if s.cid in self._ancestors(d.cid):
                 return False, "Kaynak zaten hedefin üstünde"
             return True, ""
@@ -912,8 +927,18 @@ class Project:
     def reset_cell(self, cell_uid: str) -> None:
         """Sıfırla: ayarlar, çıktılar ve dp0 hücre dizini temizlenir."""
         c = self.get_cell(cell_uid)
-        c.settings, c.outputs, c.last_out_params = {}, {}, {}
         d = self.dir / "dp0" / c.dirname
+        if (d / ".detjob").is_dir():
+            # hücre dizininde arka planda süren (ayrık) iş: dizin silinirse iş ve aracı yetim kalır
+            from . import detjob
+            try:
+                job = detjob.find_active(d)
+            except Exception:  # noqa: BLE001
+                job = None
+            if job is not None:
+                raise ValueError(f"{c.uid} hücresinde arka planda bir iş sürüyor ({job.title or job.job_id}); "
+                                 "sıfırlamadan önce işi durdurun")
+        c.settings, c.outputs, c.last_out_params = {}, {}, {}
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
         self._set_state(c, CellState.UPDATE_REQUIRED, "")
@@ -1343,7 +1368,7 @@ class Project:
         rel = self._relativizer(self.dir)
         return {
             "format": FORMAT,
-            "app": "MTAG Workbench",
+            "app": "MiHAD Workbench",
             "counters": {"next_pid": self._next_pid, "next_link": self._next_link},
             "used_dirnames": sorted(self._used_dirnames),
             "systems": [{"sid": s.sid, "template_id": s.template_id, "title": s.title, "pos": list(s.pos),
@@ -1408,7 +1433,8 @@ class Project:
         data = self.to_dict()
         if new_dir.resolve() != self.dir.resolve():
             if self.dir.exists():
-                shutil.copytree(self.dir, new_dir, dirs_exist_ok=True)
+                # .detjob/: ayrık iş kayıtları eski konuma bağlıdır (çapa); kopyalanmaz
+                shutil.copytree(self.dir, new_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".detjob"))
             self.dir = new_dir
             ab = self._absolutizer(new_dir)
             for c, cd in zip(self._cells.values(), data["cells"]):
@@ -1454,7 +1480,8 @@ class Project:
             zf.write(self.path, self.path.name)
             if self.dir.exists():
                 for f in sorted(self.dir.rglob("*")):
-                    if f.is_file():
+                    # .detjob/: ayrık iş kayıtları (süreç kimlikleri, kilitler) arşive girmez
+                    if f.is_file() and ".detjob" not in f.relative_to(self.dir).parts:
                         zf.write(f, f.relative_to(root).as_posix())
         return zp
 
