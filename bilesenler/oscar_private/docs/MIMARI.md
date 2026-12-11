@@ -106,5 +106,10 @@ Cf), geri basamak (Driver & Seegmiller x_r/H = 6.26) ve düşük giriş türbül
   hız ölçümüyle ayrı PR'da yapılacak. Skaler alanlar ve adresleme dizileri zaten düz dizidir.
 * **Dosya taşımaları** (`mesh.cpp` → `mesh/`, `linsolve/amg` → `linearAlgebra/`, `turbulence.cpp` → `turbulence/`):
   derleme betikleri artık `src/` ağacını özyinelemeli tarar ve `-I src` verir; taşımalar ayrı, davranışsız PR'larda.
-* Sıradaki adım: Vec3 alanlarının SoA'ya geçişi (hız ölçümüyle). k-ε için `epsilon_value` giriş anahtarı ve ε'nin
+* Vec3 SoA ölçümü (`tests/soa_olcum_main.cpp`, 2026-12-11, 4 çekirdekli bulut, gcc 13 -O2): 1M hücrede SoA
+  Vec3-yoğun çekirdeklerde %8-21 hızlı (Green-Gauss saçma 13.0 → 10.8 ms, toplama 10.3 → 9.5 ms, yüz akısı
+  13.6 → 10.7 ms), 216k hücrede karışık (saçma %18 yavaş, yüz akısı %8 hızlı). Bu çekirdekler iterasyon süresinin küçük
+  bir payı olduğundan CPU'da toplam kazanç birkaç yüzdeyi geçmez; SoA'nın asıl gerekçesi GPU (birleşik bellek erişimi).
+  İki düzen bit düzeyinde aynı sonucu verir.
+* Sıradaki adım: Vec3 alanlarının SoA'ya geçişi (karar bekliyor). k-ε için `epsilon_value` giriş anahtarı ve ε'nin
   ayrı çıktı alanı (şimdilik çıktıda ω = ε/(C_μ k)) sonraya kaldı.
