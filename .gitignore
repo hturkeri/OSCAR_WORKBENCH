@@ -41,3 +41,10 @@ calisma_mcp/
 
 # Ayrik is kayitlari (canli izleme, detjob)
 .detjob/
+
+# Kurulum exe'leri ve parçaları depoya girmez: GitHub Releases'e yüklenir (kurulum/OKUBENI.md)
+kurulum/*.exe
+*.parca[0-9]*
+/*_Kurulum_*.exe
+/*.tgz
+/*.zip

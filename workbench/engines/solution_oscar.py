@@ -27,6 +27,11 @@ STOP_FILE = "foamstudio.stop"     # = foamstudio casewriter.STOP_FILE (foamstudi
 STOP_GRACE_S = 120.0              # nazik durdurmada çözücünün yazıp çıkması için azami bekleme (hücre ayarı stop_grace_s)
 POST_LIMIT_S = 120.0              # nazik durdurmadan sonra reconstructPar için azami süre
 
+# fgmEWT'li durağan vakada yakınsama sonrası ortalama (designLoop specs/ornek_swirler.json: average_iterations 300).
+# fgmEWT ile epsilon residualControl'dan çıkarıldığı için ölçüt artık sağlanabiliyor; ortalamasız durmak swirl_chamber'ı
+# 2400 iterasyonluk çözüme göre ~-0.20 % kaydırıyordu (sınır 0.1 %).
+EWT_AVERAGE_DEFAULT = 300
+
 _SKIP = re.compile(r"^(processor\d+|postProcessing|log\..*|foamstudio_residuals\.json|foamstudio\.stop)$")
 
 
@@ -179,6 +184,8 @@ class OscarSolutionEngine(CellEngine):
         out = [{"key": "iterations", "name": "İterasyon sayısı (üst sınır)", "value": st.get("iterations", 200),
                 "unit": "", "direction": "input"},
                {"key": "nprocs", "name": "İşlemci sayısı", "value": st.get("nprocs", 1), "unit": "", "direction": "input"},
+               {"key": "average_iterations", "name": "Yakınsama sonrası ortalama (iterasyon)",
+                "value": st.get("average_iterations", EWT_AVERAGE_DEFAULT), "unit": "", "direction": "input"},
                {"key": "iterations_done", "name": "Yapılan iterasyon", "value": m.get("iterations_done", 0), "unit": "",
                 "direction": "output"},
                {"key": "converged", "name": "Yakınsadı (1/0)", "value": m.get("converged", 0), "unit": "",
@@ -286,6 +293,8 @@ class OscarSolutionEngine(CellEngine):
         if solver and solver != w.solver:   # Kurulum çıktısı eski kalmış olabilir (model FoamStudio'da değişti)
             ctx.log(f"NOT: vaka modeli {w.solver} gerektiriyor (Kurulum hücresi {solver} demişti); {w.solver} kullanılıyor.")
         solver = w.solver or solver
+        flags = list(getattr(inst, "solver_flags", []) or [])
+        self._set_average(ctx, model, w, flags)
         w.write_system()
         fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
@@ -299,7 +308,6 @@ class OscarSolutionEngine(CellEngine):
         slog = SolutionLog(fs, ctx.log, every=int(st.get("log_every", 10)), transient=not w.steady)
         logfile = case / f"log.{solver}"
         cn = native(case)
-        flags = list(getattr(inst, "solver_flags", []) or [])
         if flags:       # writeFinal fonksiyon objesi kapalı: son iterasyonda yazılması için writeInterval = üst sınır
             cd = case / "system" / "controlDict"
             txt = cd.read_text(encoding="utf-8", errors="replace")
@@ -321,6 +329,13 @@ class OscarSolutionEngine(CellEngine):
             from .foam_fallback import write_surface_reports
             write_surface_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log)
         slog.close()
+        averaged = False
+        if not flags and rc == 0 and not slog.fatal and w.average_iterations() and slog.converged_at is not None:
+            from .foam_fallback import write_mean_reports
+            try:
+                averaged = bool(write_mean_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log))
+            except Exception as exc:  # noqa: BLE001  - anlık rapor değerleriyle devam
+                ctx.log(f"UYARI: ortalama alanlardan rapor hesaplanamadı ({exc}); anlık değerler kullanılıyor.")
         check_cancel(ctx)
         if slog.fatal:
             raise EngineError("Çözücü ölümcül hata verdi: " + " ".join(
@@ -334,10 +349,29 @@ class OscarSolutionEngine(CellEngine):
             for label, v in slog.last.residuals.items():
                 metrics["res_" + sanitize_key(label)] = float(v)
         outputs = {"case_dir": str(case), "log": str(logfile), "latest_time": t, "converged": converged,
+                   "averaged_reports": averaged,
                    "solver": solver, "model": str(case / fs.model.PROJECT_FILE), "metrics": metrics}
         msg = (f"{solver}: {int(metrics['iterations_done'])} iterasyon, "
                + ("yakınsadı" if converged else "yakınsama ölçütü sağlanmadı"))
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    def _set_average(self, ctx, model, w, flags: list) -> None:
+        """Yakınsama sonrası ortalama: hücre ayarı/parametresi varsa o; yoksa fgmEWT'li durağan vakada (FoamStudio'da 0
+        bırakılmışsa) EWT_AVERAGE_DEFAULT. Diğer vakalarda FoamStudio modelindeki değer korunur."""
+        res = model.residuals
+        v = (ctx.params or {}).get("average_iterations", (ctx.cell.settings or {}).get("average_iterations"))
+        if v not in (None, ""):
+            res.average_iterations = max(0, int(round(num(v, 0))))
+        elif w.steady and w.ewt and not int(getattr(res, "average_iterations", 0) or 0):
+            res.average_iterations = EWT_AVERAGE_DEFAULT
+            ctx.log(f"NOT: fgmEWT'li durağan vaka: yakınsama ölçütü sağlanınca {EWT_AVERAGE_DEFAULT} iterasyon daha "
+                    "çözülüp ortalama alınacak (Çözüm hücresi > Yakınsama sonrası ortalama).")
+        if w.steady and w.ewt and w.residual_control() and not w.average_iterations():
+            ctx.log("UYARI: fgmEWT ile epsilon yakınsama ölçütünde değil; ortalama kapalıyken çözüm ölçüt sağlanır "
+                    "sağlanmaz ortalamasız durur (metriklerde ~0.2 % sapma görülebilir).")
+        if flags and w.average_iterations():
+            ctx.log("UYARI: bu OpenFOAM kurulumunda fonksiyon objeleri kapalı; yakınsama sonrası ortalama ve erken "
+                    "durdurma çalışmaz, çözüm iterasyon üst sınırına kadar sürer.")
 
     def _parallel(self, ctx, inst, w, solver: str, n: int, case: Path, env, slog, logfile: Path,
                   grace: float = STOP_GRACE_S) -> int:
