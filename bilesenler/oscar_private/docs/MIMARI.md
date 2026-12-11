@@ -62,12 +62,24 @@ enum'u yalnız türbülans (k, ω, duvar mesafesi), gradyan (empty) ve raporlard
 `solveTurbScalar` alanı (`CellField`) alır; `omegaWallDirichlet_` bayrağı kalktı. Vaka anahtarları `k_bc`, `omega_bc`
 (+ `_params`). Ek bit vakaları `tb_turb_menter` (duvara kadar çözümlü ω) ve `tb_turb_open` (türbülanslı açıklık, geri akış).
 
+## Adım 5 — türbülans modeli arayüzü, k-ω SST kayıtlı model
+
+`src/turbulence/TurbulenceModel.hpp`: adla kayıtlı model arayüzü (`initialise`, `correct`, `updateWallValues`,
+`thermalWallFunction`). Vakadaki `physics.turbulence` değeri kayıt adıdır; bilinmeyen ad kayıtlı modelleri listeleyen
+bir hatayla durur. k-ω SST `src/turbulence/kOmegaSST/kOmegaSST.cpp` (`KOmegaSST`, kayıt adı `k-omega-sst`) altına
+taşındı: denklemler, F1/F2, duvar hücresi ω'sı ve üretimi, ν_t ve duvar yüzü işlemi (ω duvar değeri, duvar ν_t'si, y+).
+`turbulence.cpp` modelden bağımsız altyapı olarak kaldı: duvar uzaklığı, duvar fonksiyonları (Spalding, Jayatilleke),
+giriş / geri akış k, ω değerleri, `solveTurbScalar`, sınır değerlerinin tazelenmesi, ısıl duvar fonksiyonu, mut halosu ve
+PARCHECK noktaları. Modeller çözücüye `S.` üzerinden erişir (`solver.hpp`, "Model API" bölümü; strangler süresince açık).
+İşlemci yüzü enterpolasyonu `pfInterp` `solver_internal.hpp`'ye alındı. Yeni vaka anahtarı `turbulence.model_params`
+(kullanıcı modelinin parametreleri). Şablon: `docs/sablon/sablonTurbulansModeli.cpp` (Prandtl karışım uzunluğu);
+`tests/model_ekleme_testi.sh` onu kopyalayıp derler, seri ve `--np 2` koşar.
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,
   hız ölçümüyle ayrı PR'da yapılacak. Skaler alanlar ve adresleme dizileri zaten düz dizidir.
 * **Dosya taşımaları** (`mesh.cpp` → `mesh/`, `linsolve/amg` → `linearAlgebra/`, `turbulence.cpp` → `turbulence/`):
   derleme betikleri artık `src/` ağacını özyinelemeli tarar ve `-I src` verir; taşımalar ayrı, davranışsız PR'larda.
-* Sıradaki adımlar: hız/basınç sınır koşulları (FlowBc enum'u), U ve p için CellField, k/ω'nın aynı
-  `TransportBcContext` ile sınır koşulu nesnelerine geçmesi, ardından türbülans modelinin `turbulence/` altında kendi
-  sınıfı olması.
+* Sıradaki adımlar: standart k-ε, realizable k-ε ve enhanced wall treatment aynı arayüzle kayıtlı modeller olarak
+  (doğrulama vakaları: kanal, düz levha, geri basamak), ardından Vec3 alanlarının SoA'ya geçişi.

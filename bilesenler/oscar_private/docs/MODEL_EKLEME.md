@@ -1,9 +1,10 @@
 # OSCAR Private'a elle model ekleme
 
 Bu rehber, çözücü koduna dokunmadan yeni bir model eklemeyi anlatır. Şu an bu yolla eklenebilen model türleri
-**sıcaklık sınır koşulu** (`BoundaryCondition<scalar>`, `temperature/`) ve **hız sınır koşulu**dur
-(`BoundaryCondition<Vec3>`, `velocity/`; vakada `velocity_bc` + `velocity_bc_params`, aynı adımlarla); türbülans modelleri, diğer alanların sınır koşulları ve kaynak terimleri mimari geçişin
-sonraki adımlarında aynı düzene katılacak (bkz. [MIMARI.md](MIMARI.md)).
+**sınır koşulları** (sıcaklık `temperature/`, hız `velocity/`, basınç `pressure/`, k / ω `turbulence/`; her biri
+vakada `<alan>_bc` + `<alan>_bc_params` ile seçilir) ve **türbülans modelleri**dir (`src/turbulence/<model>/`, vakada
+`physics.turbulence` + `turbulence.model_params`; bkz. aşağıda "Türbülans modeli"). Kaynak terimleri ve diğer model
+türleri mimari geçişin sonraki adımlarında aynı düzene katılacak (bkz. [MIMARI.md](MIMARI.md)).
 
 ## Kısa yol (5 adım)
 
@@ -96,6 +97,33 @@ Basınç denklemi yalnız `fixesValue()` ve yüz değerini (`pb`) okur; zamanla 
 
 `temperature_bc` verilmezse ad, tip ve `thermal` anahtarından yukarıdaki tabloya göre seçilir; eski vaka dosyaları
 değişmeden çalışır.
+
+## Türbülans modeli
+
+Arayüz: `src/turbulence/TurbulenceModel.hpp`. Yerleşik örnek: `src/turbulence/kOmegaSST/kOmegaSST.cpp`. Şablon:
+`docs/sablon/sablonTurbulansModeli.cpp` (Prandtl karışım uzunluğu, ~90 satır).
+
+1. Şablonu `src/turbulence/benimModelim/benimModelim.cpp` olarak kopyalayın; sınıf adını, `typeName()`'i ve
+   `OSCAR_REGISTER_MODEL(TurbulenceModel, ..., "benimModelim")` satırındaki adı değiştirin.
+2. Dört yöntemi yazın:
+
+| Yöntem | Ne zaman | Ne yapar |
+|---|---|---|
+| `initialise()` | açılışta bir kez (k, ω giriş değerlerinden doldurulduktan sonra) | `S.mut` (= ρ ν_t) başlangıcı |
+| `correct()` | her SIMPLE iterasyonunda, momentum ve basınçtan sonra | model denklemleri (`S.solveTurbScalar(S.KField, ...)`) ve `S.mut` |
+| `updateWallValues()` | her `correct()`'ten sonra ve açılışta | DUVAR yüzlerinde `S.kb`, `S.omegab`, `S.mutb` (duvar ν_t'si), `S.yPlusb` |
+| `thermalWallFunction()` | sınır güncellemesinde | duvarda Jayatilleke ısıl duvar fonksiyonu kullanılsın mı |
+
+   Duvar dışı yüzler (giriş, geri akış, simetri) ve denklemlerin sınır katkıları k / ω sınır koşullarındadır; modelin
+   dokunması gerekmez. Sınır değerlerinin tazelenmesi, paralelde mut halosu ve PARCHECK noktaları çözücü tarafında
+   yapılır.
+3. Çözücüye `S.` üzerinden erişilir: alanlar (`S.U`, `S.Ub`, `S.k`, `S.omega`, `S.mut`, `S.yWall`, ...), gradyanlar
+   (`S.gradGauss`, `S.gradScalar`), `S.solveTurbScalar`, duvar fonksiyonu `S.wallFunctionUplus`, paralel bağlam `S.par_`
+   (`nullptr` = seri). `mesh` ve `cs` (vaka ayarları) taban sınıfta hazırdır. Paralelde gradyan almadan önce komşu rank
+   değerleri halodan alınır (şablondaki `S.par_->haloCells(...)` kalıbı).
+4. Parametreler: `cs.turb.params.num("delta", 0.05)` (vakada `"turbulence": {"model_params": {"delta": 0.05}}`).
+5. Derleyin ve vakada `"physics": {"turbulence": "benimModelim"}` yazın. Test: `bash tests/model_ekleme_testi.sh`
+   şablonu bu yolla derler, seri ve `--np 2` koşar, ν_t'nin duvar kaymasını artırdığını sınar.
 
 ## Kurallar
 

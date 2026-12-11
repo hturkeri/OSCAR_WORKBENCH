@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "amg.hpp"   // İP-8a2: Gamg::setProcessDefaults
+#include "turbulence/TurbulenceModel.hpp"   // kayıtlı model adları
 
 namespace oscar {
 
@@ -280,7 +281,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
     checkKeys(r["fluid"], "fluid", {"rho", "mu", "cp", "k"}, lw);
     checkKeys(r["turbulence"], "turbulence", {"intensity", "length_scale", "prt", "E", "kappa", "wall_strain_correction",
-                                              "wall_function", "omega_wall", "wall_distance"}, lw);
+                                              "wall_function", "omega_wall", "wall_distance", "model_params"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
     checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
                                           "pressure_solver", "p_rel_tol", "skew_correction",
@@ -310,8 +311,11 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.heatSource = ph.num("heat_source", 0.0);
     c.turb.model = ph.str("turbulence", "laminar");
     if (c.turb.model == "kOmegaSST" || c.turb.model == "sst" || c.turb.model == "k-omega") c.turb.model = "k-omega-sst";
-    if (c.turb.model != "laminar" && c.turb.model != "k-omega-sst")
-        throw Error("physics.turbulence: laminar | k-omega-sst");
+    if (c.turb.model != "laminar" && !ModelRegistry<TurbulenceModel>::has(c.turb.model)) {
+        std::string list = "laminar";   // kayıtlı türbülans modelleri (turbulence/<model>/)
+        for (const auto& n : ModelRegistry<TurbulenceModel>::names()) list += " | " + n;
+        throw Error("physics.turbulence: " + list);
+    }
     const Json& tu = r["turbulence"];
     c.turb.intensity = tu.num("intensity", c.turb.intensity);
     c.turb.lengthScale = tu.num("length_scale", c.turb.lengthScale);
@@ -322,6 +326,10 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.turb.wallFunction = lower(tu.str("wall_function", c.turb.wallFunction));
     c.turb.omegaWall = lower(tu.str("omega_wall", c.turb.omegaWall));
     c.turb.wallDistance = lower(tu.str("wall_distance", c.turb.wallDistance));
+    if (tu.has("model_params")) {
+        if (!tu["model_params"].isObject()) throw Error("turbulence.model_params bir JSON nesnesi ({...}) olmalı");
+        c.turb.params = tu["model_params"];
+    }
     if (!(c.turb.E > 1.0) || !std::isfinite(c.turb.E)) throw Error("turbulence.E: 1'den büyük olmalı");
     if (!(c.turb.kappa > 0.0) || !std::isfinite(c.turb.kappa)) throw Error("turbulence.kappa: pozitif olmalı");
     if (c.turb.wallFunction != "spalding" && c.turb.wallFunction != "standard")

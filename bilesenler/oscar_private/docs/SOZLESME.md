@@ -49,7 +49,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `physics.flow` | bool | `true` | Momentum + basınç çözülür. |
 | `physics.energy` | bool | `false` | Enerji (sıcaklık) denklemi çözülür. |
 | `physics.heat_source` | number | `0` | Hacimsel ısı kaynağı [W/m³]. |
-| `physics.turbulence` | string | `"laminar"` | `laminar` veya `k-omega-sst`. Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| k-omega-sst"). |
+| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`. Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
 
 `flow=false` ve `energy=false` birlikte HATA ("akış ve enerji kapalı"). `flow=false, energy=true` = yalnız ısı iletimi (katı).
 
@@ -69,6 +69,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `turbulence.intensity` | number | `0.05` | Türbülans şiddeti [-] (giriş/geri akış varsayılanı). |
 | `turbulence.length_scale` | number | `0.01` | Türbülans uzunluk ölçeği [m]. |
 | `turbulence.prt` | number | `0.85` | Türbülans Prandtl sayısı. |
+| `turbulence.model_params` | nesne | yok | Kullanıcının eklediği türbülans modelinin serbest parametreleri (`cs.turb.params.num("ad", varsayılan)`); nesne değilse HATA. Yerleşik modeller okumaz. |
 | `turbulence.wall_distance` | string | `"exact"` | İP-8b4. Duvar uzaklığı (F1/F2 harmanları): `exact` = her hücre merkezinden EN YAKIN DUVAR YÜZÜ MERKEZİNE kesin uzaklık (tüm duvar yüzü merkezleri her rank'ta, k-d ağacı; eşitlikte (d², global yüz no) toplam sırası -> rank sayısından, ayrıştırmadan ve arka uçtan bağımsız, bit aynı); `meshwave` = eski en yakın duvar yüzü yayılımı (Gauss–Seidel taramaları; seride İP-8b4 öncesiyle bit aynı, ancak yaklaşık ve sıraya bağlı: çatal ağında kesin değerden %13'e varan sapma ve P'ye bağlı sonuç). Her ikisinde duvara bitişik hücrede yüze dik geometrik uzaklıkla min alınır. Kutu kanal vakalarında ikisi bit aynıdır. Başka değer HATA ("turbulence.wall_distance: exact \| meshwave"). |
 
 ### initial

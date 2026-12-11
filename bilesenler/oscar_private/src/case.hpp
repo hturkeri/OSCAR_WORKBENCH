@@ -61,7 +61,8 @@ struct ReportSpec {
 };
 
 struct Turbulence {
-    std::string model = "laminar";   // laminar | k-omega-sst
+    std::string model = "laminar";   // laminar | kayıtlı türbülans modeli adı (turbulence/<model>/; örn. k-omega-sst)
+    Json params;                     // turbulence.model_params: kullanıcı modelinin serbest parametre nesnesi
     scalar intensity = 0.05, lengthScale = 0.01, prt = 0.85;
     // duvar fonksiyonu sabitleri ve seçenekleri (İP-3)
     scalar E = 9.8, kappa = 0.41;               // log-yasası u+ = ln(E y+)/κ

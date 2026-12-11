@@ -17,6 +17,7 @@
 #include "linsolve.hpp"
 #include "mesh.hpp"
 #include "mesh/CellFaceAddressing.hpp"
+#include "turbulence/TurbulenceModel.hpp"
 
 namespace oscar {
 
@@ -111,7 +112,9 @@ public:
     std::function<void(const std::string&, const std::vector<scalar>&)> onParCheck;
     static int testCorruptProcKernel;
 
-private:
+    // ---- Model API. Bu bölümden sonrası çözücünün iç durumu ve altyapısıdır; modeller (turbulence/<model>/ ve sınır
+    // koşulları) bunlara erişir. Strangler geçişi boyunca açık bırakılır; alanlar ve altyapı ayrı sınıflara taşındıkça
+    // daraltılacaktır. Model dışı kod bu bölümü kullanmamalıdır.
     void initFields();
     void updateBoundaryValues();
     void computeInletFluxes();
@@ -135,6 +138,7 @@ private:
     void computeWallDistance();
     void updateTurbulenceBoundary();
     void turbulenceCorrect();
+    std::unique_ptr<TurbulenceModel> turbModel_;   // adla seçilen model (physics.turbulence); laminerde boş
     // k / ω bağlamı: field = KField ya da OmegaField, gamma = yüz yayınım katsayısı, giriş / geri akış değerleri
     TransportBcContext<scalar> turbulenceBcContext(const CellField<scalar>& field, const std::vector<scalar>* gamma,
                                                    const std::vector<scalar>& inletVal,
