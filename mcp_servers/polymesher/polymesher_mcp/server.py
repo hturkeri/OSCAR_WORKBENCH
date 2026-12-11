@@ -1,4 +1,4 @@
-"""MCP sunucu yüzeyi (WP4): 26 araç, kaynaklar, istemler.
+"""MCP sunucu yüzeyi (WP4): 31 araç, kaynaklar, istemler.
 
 Kurallar:
   * Yalnız bu dosya ve models.py `mcp`'yi içe aktarır. Alt katmanlar düz dict döndürür ve `PmMcpError` fırlatır.
@@ -30,14 +30,14 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp_types import ToolAnnotations
 
-from . import (__version__, cfgtools, compare, geometry, guikanal, keyref, knowledge, logparse, pmlib, procutil,
-               results, textdecode, tuner)
+from . import (__version__, canli, cfgtools, compare, debugreport, geometry, guikanal, keyref, knowledge, logparse, pmlib,
+               procutil, results, textdecode, tuner)
 from .config import RUN_SCRIPT, ServerConfig
 from .errors import PmMcpError
 from .jobs import JOB_ID_RE, JobRecord, JobSpec, JobStore, active_pointer, new_job_id
 from .models import JobHandle, JobStatus, PatchSpec, PolymesherInfo, ServerInfo, WaitStatus
 from .prompts_tr import (INSTRUCTIONS_TR, TOOL_DESC, diagnose_failed_mesh_text, improve_mesh_quality_text,
-                         new_case_from_step_text)
+                         new_case_from_step_text, plan_from_debug_text)
 from .sandbox import Sandbox
 
 log = logging.getLogger("polymesher_mcp.server")
@@ -53,6 +53,7 @@ TOOL_NAMES = (
     "create_cfg", "edit_cfg", "diff_cfg", "start_mesh_job", "get_job", "wait_job", "tail_job_log", "cancel_job",
     "list_jobs", "get_mesh_result", "check_mesh_quality", "get_job_result", "compare_runs", "list_cases",
     "prepare_case", "list_docs", "read_doc", "open_gui", "gui_command", "tune_mesh",
+    "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch",
 )
 
 
@@ -734,7 +735,7 @@ def build_server(cfg: ServerConfig) -> MCPServer:
                        diag_env: Optional[List[Literal["PM_DIAG", "PM_JT_DIAG"]]] = None,
                        max_runtime_min: Optional[float] = None, label: Optional[str] = None,
                        allow_warnings: bool = True, auto_tune: Optional[bool] = None,
-                       tune_iterations: int = 4) -> JobHandle:
+                       tune_iterations: int = 4, debug: Literal["off", "on", "full"] = "off") -> JobHandle:
         # 1. yol
         cfgp = sb.resolve(cfg_path, must_exist=True, kind="file")
         cfg_dir = cfgp.parent
@@ -771,7 +772,7 @@ def build_server(cfg: ServerConfig) -> MCPServer:
         # 3b. otomatik ayar iyileştirme (hacim ağında varsayılan açık; PM_MCP_AUTO_TUNE=0 ile varsayılan kapanır)
         tune_on = auto_tune if auto_tune is not None else \
             os.environ.get("PM_MCP_AUTO_TUNE", "1").strip().lower() not in ("0", "false", "off", "hayir", "hayır")
-        if mode == "volume" and tune_on and surface_reuse == "off" and not diag_env:
+        if mode == "volume" and tune_on and surface_reuse == "off" and not diag_env and debug == "off":
             return _start_tune(cfgp, cap, tune_iterations, "auto", label, warns, max_runtime_min)
         # 4. etkin cfg
         eff_text, changes = cfgtools.effective_cfg_text(text, max_threads=cap, mode=mode, surface_reuse=surface_reuse,
@@ -821,11 +822,13 @@ def build_server(cfg: ServerConfig) -> MCPServer:
             _atomic_write(used, eff_text)
             wrote = True
         env_extra = {k: "1" for k in (diag_env or [])}
+        if debug != "off":
+            env_extra["PM_DEBUG"] = debug   # pm_debug.hpp: log + JSON özet (ağı değiştirmez)
         spec = JobSpec(
             kind="mesh", cmd=cfg.polymesher_cmd(str(used)), cwd=cfg_dir,
             label=label or f"{cfgp.stem} ({mode})",
             inputs={"cfg_path": str(cfgp), "cfg_used": str(used), "mode": mode, "surface_reuse": surface_reuse,
-                    "threads_cap": cap, "effective_changes": changes, "cfg_text": eff_text},
+                    "threads_cap": cap, "effective_changes": changes, "cfg_text": eff_text, "debug": debug},
             outputs=outputs, locks=locks, env_extra=env_extra,
             max_runtime_sec=(float(max_runtime_min) * 60.0 if max_runtime_min else None), child_image=cfg.exe_image)
         try:
@@ -841,7 +844,8 @@ def build_server(cfg: ServerConfig) -> MCPServer:
             outputs=outputs, effective_changes=changes, started_at=rec.started_at, warnings_tr=warns,
             hint_tr=f"İş başladı. Bitene kadar wait_job(job_id='{rec.job_id}') çağırmayı sürdürün (finished=true olunca "
                     f"get_mesh_result(job_id='{rec.job_id}')). Arayüzde canlı izlemek için "
-                    f"open_gui(path='{cfg_dir}', watch_job='{rec.job_id}').")
+                    f"open_gui(path='{cfg_dir}', watch_job='{rec.job_id}')."
+                    + (f" Tam debug raporu açık: bitince diagnose_debug(job_id='{rec.job_id}')." if debug != "off" else ""))
 
     @tool("get_job", ro=True, idempotent=True)
     def get_job(job_id: str, log_tail: int = 15) -> JobStatus:
@@ -1268,6 +1272,8 @@ def build_server(cfg: ServerConfig) -> MCPServer:
             if not path:
                 raise PmMcpError("load_project için 'path' (proje .json) gerekli.", code="invalid")
             req["path"] = str(sb.resolve(path, must_exist=True, kind="file"))
+        if action == "set_debug" and (target or "").strip().lower() not in ("off", "on", "full"):
+            raise PmMcpError("set_debug için target 'off', 'on' ya da 'full' olmalı.", code="invalid")
         if action == "click" and not target:
             raise PmMcpError("click için 'target' gerekli (düğme yazısı ya da eylem anahtarı; list_controls ile bakın).",
                              code="invalid")
@@ -1300,6 +1306,147 @@ def build_server(cfg: ServerConfig) -> MCPServer:
                 out["hint_tr"] = (f"Son koşu bitti ({r.get('label')}: {r.get('result_line') or 'RESULT yok'}). Ayrıntı için "
                                   f"get_mesh_result(log_path='{r.get('log_path')}', case_dir='{r.get('workdir')}').")
         return clip(out)
+
+    # ============================================================================================ debug raporu
+    def _live_dirs() -> list:
+        """Açık (ya da yakın zamanda kapanmış) arayüzlerin çalışma klasörleri: kullanıcının kendi arayüzünde açtığı
+        klasördeki debug raporları sandbox köklerinin dışında olsa da okunabilir (yalnız okuma)."""
+        out = []
+        for ss in canli.sessions(include_closed=True)[:20]:
+            with contextlib.suppress(Exception):
+                snap = canli.snapshot(Path(ss["klasor"]))
+                wd = ((snap.get("ayarlar") or {}).get("workdir")) or ""
+                if wd:
+                    out.append(Path(os.path.realpath(wd)))
+                for k in ("log", "json"):
+                    v = (snap.get("debug_raporu") or {}).get(k)
+                    if v:
+                        out.append(Path(os.path.realpath(v)).parent)
+        return out
+
+    def _readable(p: str, kind: str) -> Path:
+        try:
+            return sb.resolve(p, must_exist=True, kind=kind)
+        except PmMcpError as exc:
+            if exc.code not in ("path_denied",):
+                raise
+            q = Path(os.path.realpath(str(p)))
+            for d in _live_dirs():
+                if q == d or d in q.parents:
+                    if not q.exists():
+                        raise PmMcpError(f"Bulunamadı: {q}", code="not_found") from None
+                    return q
+            raise
+
+    def _debug_json(job_id: Optional[str], case_dir: Optional[str], path: Optional[str]) -> Path:
+        if sum(x is not None and x != "" for x in (job_id, case_dir, path)) != 1:
+            raise PmMcpError("Tam olarak birini verin: job_id, case_dir ya da path.", code="invalid")
+        if path:
+            p = _readable(path, "file")
+            if p.suffix.lower() == ".log":
+                p = p.with_suffix(".json")
+            if p.suffix.lower() != ".json" or not p.is_file():
+                raise PmMcpError(f"Debug raporu (.json) bulunamadı: {p}", code="not_found")
+            return p
+        if job_id:
+            rec = store.get(job_id)
+            cands: list = []
+            with contextlib.suppress(OSError):
+                with open(rec.log_path, encoding="utf-8", errors="replace") as f:
+                    head = [ln for _, ln in zip(range(4000), f)]
+                a = debugreport.announced_paths(head)
+                if a:
+                    jp = Path(a["json"])
+                    cands.append(jp if jp.is_absolute() else Path(rec.cwd) / jp)
+            for key in ("foam_case",):
+                v = (rec.outputs or {}).get(key)
+                if v:
+                    cands.append(Path(v) / "polyMesher_debug.json")
+            for c in cands:
+                if c.is_file():
+                    return c
+            found = debugreport.find_in_dir(Path(rec.cwd), max_depth=2)
+            if found:
+                return found[0]
+            dbg = (rec.inputs or {}).get("debug")
+            raise PmMcpError(f"Bu işin debug raporu yok (debug={dbg or 'off'}). start_mesh_job(..., debug='full', auto_tune=false) "
+                             "ile yeniden koşun.", code="not_found")
+        d = _readable(case_dir, "dir")
+        found = debugreport.find_in_dir(d)
+        if not found:
+            raise PmMcpError(f"{d} altında polyMesher_debug*.json yok. Debug raporu açık bir koşu gerekir "
+                             "(cfg 'debug full', arayüzde 'Debug raporu', ya da start_mesh_job(debug='full')).", code="not_found")
+        return found[0]
+
+    @tool("read_debug_report", ro=True, idempotent=True)
+    def read_debug_report(job_id: Optional[str] = None, case_dir: Optional[str] = None, path: Optional[str] = None,
+                          section: Literal["summary", "stages", "errors", "warnings", "tags", "timers", "log", "cfg",
+                                           "raw_json"] = "summary",
+                          stage: Optional[str] = None, tag: Optional[str] = None, grep: Optional[str] = None,
+                          lines: int = 200, start_line: Optional[int] = None) -> dict[str, Any]:
+        jp = _debug_json(job_id, case_dir, path)
+        d = debugreport.load(jp)
+        out = debugreport.read_section(d, section, stage=stage, tag=tag, grep=grep, lines=lines, start_line=start_line)
+        out = dict(out)
+        out.setdefault("json", str(jp))
+        out["rapor_yasi"] = debugreport.describe_age(jp)
+        return clip(out)
+
+    @tool("diagnose_debug", ro=True, idempotent=True)
+    def diagnose_debug(job_id: Optional[str] = None, case_dir: Optional[str] = None,
+                       path: Optional[str] = None) -> dict[str, Any]:
+        jp = _debug_json(job_id, case_dir, path)
+        with _quiet():
+            out = debugreport.diagnose(debugreport.load(jp))
+        out["rapor_yasi"] = debugreport.describe_age(jp)
+        return clip(out)
+
+    # ============================================================================================ canlı arayüz
+    def _live_pick(pid: Optional[int]) -> dict:
+        try:
+            return canli.pick(pid)
+        except LookupError as exc:
+            raise PmMcpError(str(exc), code="not_found") from None
+
+    @tool("gui_sessions", ro=True, idempotent=True)
+    def gui_sessions(include_closed: bool = False) -> dict[str, Any]:
+        ss = canli.sessions(include_closed=include_closed)
+        return clip({"root": str(canli.default_root()), "sessions": ss, "count": len(ss),
+                     "hint_tr": ("gui_snapshot(pid=...) anlık durumu, gui_watch(pid=..., since_seq=...) yeni değişiklikleri verir."
+                                 if ss else "Açık arayüz yok: kullanıcı polyMesher arayüzünü açmalı ya da open_gui çağırın "
+                                            "(yayın PM_GUI_CANLI=0 ile kapatılmış olabilir).")})
+
+    @tool("gui_snapshot", ro=True, idempotent=True)
+    def gui_snapshot(pid: Optional[int] = None, include_cfg: bool = True, console_lines: int = 40) -> dict[str, Any]:
+        s = _live_pick(pid)
+        try:
+            snap = canli.snapshot(Path(s["klasor"]))
+        except LookupError as exc:
+            raise PmMcpError(str(exc), code="not_found") from None
+        if not include_cfg:
+            snap.pop("cfg_onizleme", None)
+        snap["konsol_son"] = canli.console_tail(Path(s["klasor"]), max(0, min(int(console_lines), 400)))
+        snap["canli"] = s.get("canli")
+        snap["hint_tr"] = f"Bundan sonraki değişiklikler için gui_watch(pid={s['pid']}, since_seq={snap.get('seq', 0)})."
+        return clip(snap)
+
+    @tool("gui_watch", ro=True, idempotent=True)
+    def gui_watch(pid: Optional[int] = None, since_seq: int = 0, wait_sec: float = 20.0,
+                  types: Optional[List[Literal["oturum_basladi", "ayar", "gorev", "gorev_durumu", "is_basladi", "is_bitti",
+                                               "proje", "geometri", "secim", "konsol", "hata", "oturum_kapandi"]]] = None,
+                  max_events: int = 100) -> dict[str, Any]:
+        s = _live_pick(pid)
+        wait = max(0.0, min(float(wait_sec), cfg.max_wait_sec, cfg.sync_budget_sec))
+        evs, last = canli.wait_events(Path(s["klasor"]), int(since_seq), wait, list(types) if types else None,
+                                      max(1, min(int(max_events), 500)))
+        alive = canli._pid_alive(int(s["pid"]))
+        closed = any(e.get("tur") == "oturum_kapandi" for e in evs) or not alive
+        return clip({"pid": s["pid"], "events": evs, "count": len(evs), "next_seq": last,
+                     "ozet": [canli.describe(e) for e in evs][-60:], "gui_open": not closed,
+                     "hint_tr": ("Arayüz kapandı." if closed else
+                                 f"İzlemeyi sürdürmek için gui_watch(pid={s['pid']}, since_seq={last}, wait_sec=...)."
+                                 + (" Bir iş bitti: debug raporu varsa diagnose_debug(path=...)." if any(
+                                     e.get("tur") == "is_bitti" for e in evs) else ""))})
 
     # ============================================================================================ kaynaklar
     def _res(fn):
@@ -1393,6 +1540,11 @@ def build_server(cfg: ServerConfig) -> MCPServer:
                    description="Kalite ihlallerini ve en kötü ölçütleri okuyup cfg iyileştirmeleri önerir.")
     def improve_mesh_quality(job_id: str, target: str = "") -> str:
         return improve_mesh_quality_text(job_id, target)
+
+    @server.prompt(name="plan_from_debug",
+                   description="Tam debug raporundan kök nedeni bulur ve sıralı çözüm planı hazırlar.")
+    def plan_from_debug(source: str) -> str:
+        return plan_from_debug_text(source)
 
     @server.prompt(name="new_case_from_step",
                    description="STEP dosyasından yeni vaka kurar: inceleme, yamalar, cfg, yüzey ön kontrolü, hacim ağı.")

@@ -19,6 +19,14 @@ beklenirse get_job_result ile alınır), iki koşuyu karşılaştırmak için co
 5. Başarısızlık/kalite sorununda: önce hatayı (tail_job_log filter="errors") ve başarısız aşamayı okuyun, cfg_key_reference ile ilgili anahtarı bulun, \
 edit_cfg ile en çok 1-3 değişiklik yapın, diff_cfg ile yüzey ağını geçersiz kılıp kılmadığına bakın, yeniden başlatın.
 
+TAM DEBUG RAPORU (ağ sorunlarını okumak ve çözüm planı yapmak için)
+- polyMesher `debug on|full` açıkken her hesaplama adımını raporlar: ekrana yazılan her satır geçen süre ve aşama adıyla polyMesher_debug.log'a, aşama zaman çizelgesi / hatalar / uyarılar / etiket sayıları / zamanlayıcılar polyMesher_debug.json'a yazılır. Ağ değişmez.
+- Açmak için: start_mesh_job(..., debug="full") (tek koşu, otomatik ayar kapalı) ya da arayüzde Hacim Ağı > "Debug raporu" (gui_command action="set_debug", target="full"). Komut satırında `polyMesher --debug case.cfg` ya da ortamda PM_DEBUG=full.
+- Okumak için: diagnose_debug(job_id | case_dir | path) önce (bulgular + sıralı plan), sonra kanıt için read_debug_report(section="log", stage=..., tag=..., grep=...). Arayüz koşularının raporu <çalışma klasörü>/debug/polyMesher_debug_{yuzey,hacim}.json içindedir; gui_snapshot alanı `debug_raporu` yolu verir.
+
+ARAYÜZÜ CANLI İZLEME
+- Açık her polyMesher arayüzü (elle ya da open_gui ile açılmış) yaptığı değişiklikleri saniyede bir yayınlar: ayar değişikliği (yol, eski, yeni), görev geçişi, görev durumu, iş başladı/bitti (RESULT ve debug raporu), hata, konsol satırları. gui_sessions ile açık arayüzleri, gui_snapshot ile anlık durumu (bütün ayarlar + bir sonraki koşunun cfg önizlemesi), gui_watch(since_seq=..., wait_sec=...) ile yeni olayları alın; dönen `next_seq` değerini sonraki çağrıya verin. Claude Code'da sürekli izlemek için arka planda: `python mcp_servers/polymesher/run_polymesher_mcp.py --canli --takip`.
+
 KURALLAR
 - Aynı anda en fazla max_jobs iş çalışır (genelde 1); fazlası reddedilir. Çıktı klasörü çalışan başka bir işle çakışamaz.
 - Yollar mutlak ya da çalışma klasörüne göreli olabilir; izin verilen köklerin dışına çıkılamaz. Yazma yalnız çalışma klasöründe (ve ek yazılabilir köklerde) yapılır.
@@ -74,7 +82,8 @@ TOOL_DESC = {
         "Aynı anda en fazla max_jobs iş çalışır. HACİM AĞINDA VARSAYILAN OLARAK OTOMATİK AYAR İYİLEŞTİRME AÇIKTIR (auto_tune): temel "
         "koşu yapılır, logdaki teşhise göre yalnız ağ kalitesi ayarları (maxVolumeRatio, volumeSizeScale, faceTetPolish, smoothTarget, "
         "smoothPerturb) tur tur denenir, iyileşmeyen geri alınır; en iyi ayarlar <ad>.ayarli.cfg olarak yazılır ve en iyi ağ cfg'nin "
-        "çıktı yollarına konur. Arayüz açıksa turlar arayüzde eş zamanlı koşar. Tek koşu için auto_tune=false."),
+        "çıktı yollarına konur. Arayüz açıksa turlar arayüzde eş zamanlı koşar. Tek koşu için auto_tune=false. "
+        "debug='on'|'full' TAM DEBUG RAPORUNU açar (PM_DEBUG; tek koşu, otomatik ayar kapalı): bitince diagnose_debug(job_id) ile okuyun."),
     "get_job": (
         "Bir işin anlık durumu: state (running/done/error/cancelled/lost), karar (verdict), güncel aşama, ilerleme (0-1), aşama tablosu, "
         "hatalar, uyarılar ve logun son satırları. Bekleme için wait_job'u tercih edin; get_job tek seferlik anlık görüntüdür."),
@@ -140,10 +149,51 @@ TOOL_DESC = {
         "iş: konsol, görev durumu ve 3B görünüm güncellenir); cancel; wait (iş bitene kadar bekler). wait_sec>0 ile eylemden sonra iş "
         "bitene kadar (en çok max_wait_sec) beklenir. Arayüz açıkken ağ üretimini bu yoldan yapın ki kullanıcı ilerlemeyi arayüzde görsün: "
         "load_cfg -> (wait) -> generate_surface/generate_volume -> wait döngüsü -> get_mesh_result(log_path=runs[-1].log_path, "
-        "case_dir=runs[-1].workdir)."),
+        "case_dir=runs[-1].workdir). set_debug + target ('off'|'on'|'full'): Hacim Ağı panelindeki 'Debug raporu' seçimini değiştirir "
+        "(sonraki yüzey/hacim koşuları debug raporu yazar)."),
+    "read_debug_report": (
+        "polyMesher TAM DEBUG raporunu okur (polyMesher_debug.json + .log). Kaynak: job_id (debug ile başlatılmış iş), case_dir (altında "
+        "polyMesher_debug*.json aranır; en yenisi) ya da path (.json/.log). section: summary (durum, aşama tablosu, en yavaş aşamalar, tepe bellek, "
+        "gruplanmış hata/uyarılar, etiket sayıları) | stages | errors | warnings (stage ile süzülür) | tags (+tag: o etiketin son satırları) | "
+        "timers (öz süreye göre) | log (ham satırlar; stage / tag / grep(regex) / lines / start_line ile süzülür) | cfg | raw_json. "
+        "Önce diagnose_debug, kanıt için section='log'."),
+    "diagnose_debug": (
+        "Debug raporundan kural tabanlı TEŞHİS ve ÇÖZÜM PLANI üretir: başarısız/çöken aşama, hata desenleri (yüz yok, kesişim, bellek, "
+        "geçersiz eleman, sınır kurtarma), kalite sınırı ihlalleri (logdan non-ortho/skewness), geçersiz ağ, yavaş aşama, tepe bellek, "
+        "otomatik onarımlar. Her bulgu: öncelik (1 kritik), aşama, kanıt satırları, öneriler; `plan` sıralı adımlardır. Kaynak read_debug_report "
+        "ile aynı (job_id | case_dir | path). Planı kullanıcıya sunun; cfg değişikliğini onaysız yazmayın."),
+    "gui_sessions": (
+        "Bilgisayarda açık polyMesher arayüzlerini listeler (canlı yayını olanlar; elle açılmış olanlar da): pid, görev, meşgul mü, proje, "
+        "geometri, son olay numarası. include_closed=true kapanmış oturumları da verir."),
+    "gui_snapshot": (
+        "Bir polyMesher arayüzünün anlık durumu (pid verilmezse en son güncellenen): seçili görev, görev durumları, çalışan iş, proje, "
+        "geometri ve yüz sayısı, seçili yüzler, BÜTÜN proje ayarları (zones, sizing, layers, volume, periodics, local), bir sonraki hacim "
+        "koşusunun cfg önizlemesi (cfg_onizleme), son RESULT, son hata, debug raporu yolları, konsolun son satırları ve şu anki `seq`. "
+        "Kullanıcının arayüzde ne yaptığını anlamak için önce bunu, sonra gui_watch'u kullanın."),
+    "gui_watch": (
+        "Arayüzde kullanıcının yaptığı değişiklikleri CANLI izler: since_seq'ten sonraki olayları döndürür; yoksa en çok wait_sec "
+        "(sunucu sınırı max_wait_sec) yeni olay bekler. Olay türleri: ayar (değişen ayar yolları eski->yeni), gorev, gorev_durumu, "
+        "is_basladi, is_bitti (RESULT, ok, debug raporu), proje, geometri, secim, konsol (yeni satırlar; önemli olanlar ayrı), hata, "
+        "oturum_kapandi. Dönen next_seq'i sonraki çağrıda since_seq olarak verin. types ile süzün. Her olayın tek satırlık Türkçe "
+        "açıklaması `ozet` listesindedir."),
 }
 
 # ----------------------------------------------------------------------------------------------- istemler
+def plan_from_debug_text(source: str) -> str:
+    return f"""\
+polyMesher koşusunun TAM DEBUG raporundan sorunu bulun ve çözüm planı yapın. Kaynak: {source}
+(job_id ise job_id=..., klasörse case_dir=..., dosyaysa path=... olarak verin.)
+
+1. diagnose_debug(...) çağırın: `bulgular` (öncelik 1 = kritik) ve `plan` alanlarını okuyun.
+2. Her kritik bulgunun kanıtını ham satırlarla doğrulayın: read_debug_report(section="log", stage=<aşama>, grep=<anahtar kelime>) \
+ve gerekirse section="tags", tag=<etiket> (ör. BL, TETQ, POLYQ, PLANAR, DUAL, TANI, AUTO-BL).
+3. Kök nedeni tek cümleyle yazın (hangi aşama, hangi geometri bölgesi/yama, hangi ayar). cfg anahtarlarını cfg_key_reference ile doğrulayın.
+4. En çok 3 cfg değişikliği içeren SIRALI bir plan sunun: her adımın nedeni, beklenen etkisi ve diff_cfg ile yüzey ağını geçersiz kılıp \
+kılmadığı. Kullanıcı onaylamadan edit_cfg yazmayın.
+5. Onay gelirse: edit_cfg -> start_mesh_job(debug="full", auto_tune=false) -> wait_job döngüsü -> diagnose_debug -> compare_runs.
+"""
+
+
 def diagnose_failed_mesh_text(job_id: str) -> str:
     return f"""\
 polyMesher ağ işi '{job_id}' başarısız oldu ya da geçersiz ağ üretti. Nedenini bulun ve düzeltme önerin. Sırayla:

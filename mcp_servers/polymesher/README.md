@@ -59,7 +59,7 @@ Başlatma komutu her zaman şu biçimdedir:
 - **Codex**: `codex_config.toml` şablonu `<repo>\.codex\config.toml` (proje) ya da `%USERPROFILE%\.codex\config.toml` (genel) dosyasına eklenir.
 - **opencode**: sürüm 2 ve sonrası için `opencode_v2.jsonc` (`mcp.servers.polymesher`), eski sürümler için `opencode_v1.json` (`mcp.polymesher`) kullanılır. Sürümü `opencode --version` ile kontrol edin.
 
-## Araçlar (26)
+## Araçlar (31)
 
 **Bilgi**
 
@@ -101,6 +101,37 @@ Başlatma komutu her zaman şu biçimdedir:
 - `open_gui`: polyMesher masaüstü arayüzünü (PyQt5) bilgisayarda ayrı bir süreç olarak açar; isteğe bağlı bir .step / .scdoc ya da proje .json dosyasıyla ve `task` ile açılacak iş akışı göreviyle (ör. `surface`).
 - `gui_command`: open_gui ile açılmış arayüzü uzaktan sürer; yapılanlar arayüzde eş zamanlı görünür: `status`, `select_task`, `list_controls` (görevin düğmeleri), `click` (düğme yazısıyla, ör. `target='Ayarları Güncelle', task='layers'`), `load_cfg` (cfg → arayüz projesi), `load_project`, `generate_surface` / `generate_volume`, `cancel`, `wait`. Eylem adları sunucuda serbesttir: yeni arayüz eylemleri için yalnız arayüzün yeniden açılması yeter. Her koşunun logu dosyaya da yazılır; `get_mesh_result(log_path=..., case_dir=...)` ile çözümlenir.
 - `tune_mesh`: Logdan otomatik ayar iyileştirme işi (aşağıya bakın).
+
+**Tam debug raporu**
+
+- `read_debug_report`: polyMesher'ın tam debug raporunu (`polyMesher_debug.json` + `.log`) okur; `job_id`, `case_dir` ya da `path` ile. Bölümler: `summary`, `stages`, `errors`, `warnings`, `tags`, `timers`, `log` (`stage` / `tag` / `grep` süzgeçleriyle ham satırlar), `cfg`, `raw_json`.
+- `diagnose_debug`: Rapordan kural tabanlı bulgular (öncelik, aşama, kanıt satırları, öneriler) ve sıralı çözüm planı.
+
+**Arayüzü canlı izleme**
+
+- `gui_sessions`: Bilgisayarda açık polyMesher arayüzlerini listeler (elle açılmış olanlar dahil).
+- `gui_snapshot`: Bir arayüzün anlık durumu: görev, görev durumları, çalışan iş, bütün proje ayarları, bir sonraki koşunun cfg önizlemesi, son RESULT, debug raporu yolu, konsolun sonu.
+- `gui_watch`: Kullanıcının arayüzde yaptığı değişiklikleri `since_seq`'ten itibaren döndürür; yoksa `wait_sec` kadar bekler (ayar, görev, iş başladı/bitti, hata, konsol olayları).
+
+## Tam debug raporu ve canlı izleme
+
+**Debug raporu.** polyMesher `debug on|full` açıkken ekrana yazdığı her satırı süre ve aşama adıyla `polyMesher_debug.log`'a,
+aşama zaman çizelgesini, hataları, uyarıları, etiket sayılarını ve zamanlayıcıları `polyMesher_debug.json`'a yazar; ağ değişmez
+(ayrıntı: `bilesenler/polymesher/docs/debug_raporu.md`). Açmanın yolları: `start_mesh_job(..., debug="full")` (tek koşu, otomatik
+ayar kapalı), arayüzde Hacim Ağı > **Debug raporu**, `gui_command(action="set_debug", target="full")`, cfg'de `debug full`,
+`polyMesher --debug kasa.cfg` ya da ortamda `PM_DEBUG=full`. Okuma: önce `diagnose_debug`, kanıt için `read_debug_report(section="log", ...)`;
+hazır istem: `plan_from_debug`.
+
+**Canlı izleme.** Açık her polyMesher arayüzü saniyede bir `%LOCALAPPDATA%\MiHAD\polyMesher\canli\<pid>\` altına yayın yapar
+(`PM_CANLI_DIR` ile değişir, `PM_GUI_CANLI=0` ile kapanır): `durum.json` (anlık durum), `olaylar.jsonl` (artan `seq` ile olaylar),
+`konsol.log`. MCP araçları `gui_sessions`, `gui_snapshot`, `gui_watch` bunu okur. Claude Code'da sürekli izlemek için arka planda
+çalıştırın:
+
+```bat
+.venv\Scripts\python.exe mcp_servers\polymesher\run_polymesher_mcp.py --canli --takip
+```
+
+Her olay tek satırlık Türkçe açıklama olarak yazılır (`--json` ham JSON, `--tur ayar` süzgeç, `--pid`, `--seq`).
 
 ## Tipik iş akışı
 
@@ -149,7 +180,7 @@ Başlatma komutu her zaman şu biçimdedir:
 Kurulumdan sonra aşağıdakileri sırayla kontrol edin:
 
 1. `kur_windows.bat hepsi` tamamlanır ve `--selftest` yeşil olur.
-2. Her istemci 26 aracı listeler. Codex, ek bir başlangıç ayarı olmadan 10 saniye içinde başlar.
+2. Her istemci 31 aracı listeler. Codex, ek bir başlangıç ayarı olmadan 10 saniye içinde başlar.
 3. `ornek\swirler_polyMesher` geometrisi (ya da bir persistCAD STEP dosyası) ile gerçek `inspect_geometry` çalışır ve yüzey etiketleri gelir.
 4. `ornek\sektor_polyMesher` için `prepare_case` ardından ağ üretimi yapılır; RESULT satırı ve hücre sayısı kayıtla karşılaştırılır.
 5. En az 10 dakika süren bir çalışmada (SSAM veya CRM) Codex'te `wait_job` döngüsü varsayılan `tool_timeout_sec` ile çalışır; Claude Code ilerlemeyi gösterir.

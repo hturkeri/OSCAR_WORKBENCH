@@ -1,6 +1,6 @@
 """MCP protokol testleri (süreç içi): Client(build_server(cfg)).
 
-Kapsam: 26 araç (ad, şema, öznitelik), salt okunur araçlar depo fixture'ları üzerinde, hata yolları, kaynaklar, istemler,
+Kapsam: 31 araç (ad, şema, öznitelik), salt okunur araçlar depo fixture'ları üzerinde, hata yolları, kaynaklar, istemler,
 sahte polyMesher ile tam ağ akışı (create_cfg -> start_mesh_job -> wait_job -> get_mesh_result -> check_mesh_quality ->
 compare_runs) ve çıktı kırpma.
 """
@@ -28,10 +28,12 @@ EXPECTED_TOOLS = {
     "create_cfg", "edit_cfg", "diff_cfg", "start_mesh_job", "get_job", "wait_job", "tail_job_log", "cancel_job",
     "list_jobs", "get_mesh_result", "check_mesh_quality", "get_job_result", "compare_runs", "list_cases",
     "prepare_case", "list_docs", "read_doc", "open_gui", "gui_command", "tune_mesh",
+    "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch",
 }
 RO_TOOLS = {"server_info", "inspect_geometry", "suggest_patches", "cfg_key_reference", "read_cfg", "validate_cfg",
             "diff_cfg", "get_job", "wait_job", "tail_job_log", "list_jobs", "get_mesh_result", "check_mesh_quality",
-            "get_job_result", "compare_runs", "list_cases", "list_docs", "read_doc"}
+            "get_job_result", "compare_runs", "list_cases", "list_docs", "read_doc",
+            "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch"}
 WRITE_TOOLS = {"create_cfg", "edit_cfg", "start_mesh_job", "prepare_case"}
 EX = MESHER_DIR / "ornek"
 POLYMESH = MESHER_DIR / "tests" / "data" / "openfoam1912_binary" / "blok_3x2x2"
@@ -86,7 +88,7 @@ def test_tool_list_schemas_annotations(mk):
     async def body(c, server):
         tools = (await c.list_tools()).tools
         names = [t.name for t in tools]
-        assert len(names) == 26 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
+        assert len(names) == 31 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
         by = {t.name: t for t in tools}
         for t in tools:
             assert re.fullmatch(r"[a-z][a-z0-9_]*", t.name)
@@ -132,7 +134,7 @@ def test_prompts_and_resource_lists(mk):
 
     async def body(c, server):
         ps = {p.name: p for p in (await c.list_prompts()).prompts}
-        assert set(ps) == {"diagnose_failed_mesh", "improve_mesh_quality", "new_case_from_step"}
+        assert set(ps) == {"diagnose_failed_mesh", "improve_mesh_quality", "new_case_from_step", "plan_from_debug"}
         r = await c.get_prompt("diagnose_failed_mesh", {"job_id": "20260101-000000-abcd"})
         txt = r.messages[0].content.text
         assert "20260101-000000-abcd" in txt and "tail_job_log" in txt and "edit_cfg" in txt and "diff_cfg" in txt

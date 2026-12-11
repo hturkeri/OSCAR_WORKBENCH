@@ -109,6 +109,13 @@
 //                               transition report ([CAPTRANS] and kap_arayuz.csv unless capRecord is given).  Never skipped:
 //                               the mesh, the lines the GUI reads ([STAGE] [BL] [TETQ] [POLYQ] [PLANAR] [SURF] [VOLRATIO]
 //                               [IFACE] RESULT ...), cell validity, [TOPOCHECK], the quality limits.  Same mesh in both modes.
+//   debug off                   off (default) | on | full: full debug report of the run (pm_debug.hpp).  on: diagnostics full +
+//                               PM_PROF + PM_MEM; full: also PM_DIAG and the other report-only stage diagnostics (slower).
+//                               Everything printed goes unchanged to the console and, with elapsed time / stream / stage,
+//                               to <out>/polyMesher_debug.log; a structured summary (stage timeline, errors, warnings,
+//                               [TAG] counts, timers) to <out>/polyMesher_debug.json.  Same mesh as without it.  Also
+//                               'polyMesher --debug[=on|full] case.cfg' or the environment PM_DEBUG=on|full.
+//   debugFile <path.log>        where the debug log goes ("": <out>/polyMesher_debug.log; the .json next to it)
 //   faceCentre openfoam         openfoam (unsigned fan weights, as checkMesh v1912) | signed
 //   edgeMerge on                short-edge merging: edgeMergeRatio 20, edgeMergeMinLength 0 (off)
 //   smallFace on                small-face removal: smallFaceMinArea -1 (sliver scale 1e-8 Lmin^2 / smallFaceSliverCount 1),
@@ -364,6 +371,7 @@
 #include "pm_facecheck.hpp" // face-face topology check (OpenFOAM checkFaceFaces rules: duplicate / non-consecutive shared points)
 #include "pm_topocheck.hpp" // cells with fewer than 4 faces; boundary topology counts ([TOPOCHECK]) shared by the repair score and the report
 #include "pm_dual.hpp" // tet -> poly conversion rules, topological cleanup, smoothing formulas (docs/tet_poly_donusum.md)
+#include "pm_debug.hpp" // full debug report: cfg debug on|full, --debug, PM_DEBUG (tee of the output + summary JSON)
 #include "pm_localrepair.hpp" // [AUTO-BL] local quality-targeted point relocation around the faces still beyond the limits
 
 #include <algorithm>
@@ -1034,6 +1042,8 @@ struct Config
     int optimizeSweeps = 40;    // quality-driven point relocation sweeps (0 = off)
     double optimizeMargin = 0.93; // after success: polish against limits scaled by this factor
     bool renumber = true;         // reverse Cuthill-McKee cell renumbering before writing
+    int debugLevel = 0;           // debug off|on|full (pm_debug.hpp): 0 | 1 | 2
+    std::string debugFile;        // debugFile <path.log> ("": <out>/polyMesher_debug.log)
     bool diagLight = true;        // diagnostics light (default since v27): skip the heavy report-only checks (mesh, GUI-read lines and validity checks unchanged)
     bool capRecordGiven = false;  // capRecord named in the cfg (diagnostics light still writes it)
     bool planarFaces = true;      // PLANAR stage: faces within facePlanarTol (point motion, then cuts)
@@ -1205,6 +1215,21 @@ static Config readConfig(const std::string& file)
         else if (key == "layerSmoothIter") c.layerSmoothIter = int(num(s)), c.legacyLayerKeys.push_back(key);
         else if (key == "optimizeSweeps") c.optimizeSweeps = int(num(s));
         else if (key == "optimizeMargin") c.optimizeMargin = num(s);
+        else if (key == "debug")
+        {
+            std::string v;
+            s >> v;
+            const int l = pmdbg::parseLevel(v);
+            if (l < 0) throw std::runtime_error(file + ":" + std::to_string(ln) + ": debug: off | on | full");
+            c.debugLevel = l;
+        }
+        else if (key == "debugFile")
+        {
+            std::getline(s >> std::ws, c.debugFile);
+            while (!c.debugFile.empty() && (c.debugFile.back() == ' ' || c.debugFile.back() == '\t' || c.debugFile.back() == '\r')) c.debugFile.pop_back();
+            if (c.debugFile.size() >= 2 && c.debugFile.front() == '"' && c.debugFile.back() == '"') c.debugFile = c.debugFile.substr(1, c.debugFile.size() - 2);
+            if (c.debugFile.empty()) throw std::runtime_error(file + ":" + std::to_string(ln) + ": debugFile <path.log>");
+        }
         else if (key == "diagnostics")
         {
             std::string v;
@@ -10065,6 +10090,7 @@ static void pmTerminate()
     }
     std::printf("error: beklenmeyen sonlanma: %s\n", what);
     std::fflush(stdout), std::fflush(stderr);
+    pmdbg::crash(std::string("beklenmeyen sonlanma: ") + what);
     std::abort();
 }
 #ifdef _WIN32
@@ -10079,6 +10105,11 @@ static long __stdcall pmCrashFilter(PmExceptionPointers* ep)
                      : c == 0xC0000017ul ? "bellek yetersiz" : "islemci istisnasi";
     std::printf("error: program coktu: %s, Windows istisna kodu 0x%08lX\n", kind, c);
     std::fflush(stdout), std::fflush(stderr);
+    {
+        char b[160];
+        std::snprintf(b, sizeof b, "program coktu: %s, Windows istisna kodu 0x%08lX", kind, c);
+        pmdbg::crash(b);
+    }
     return 1; // EXCEPTION_EXECUTE_HANDLER: end the process
 }
 #endif
@@ -10214,6 +10245,31 @@ int main(int argc, char** argv)
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
     auto elapsed = [&] { return std::chrono::duration<double>(clk::now() - t0).count(); };
+    // full debug report (pm_debug.hpp): '--debug[=on|full]' anywhere on the command line (removed here), or PM_DEBUG
+    const int dbgArgc = argc;
+    char** const dbgArgv = argv;
+    std::vector<char*> argvKept;
+    for (int i = 0; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        if (i > 0 && (a == "--debug" || a.rfind("--debug=", 0) == 0))
+        {
+            const int l = a == "--debug" ? 2 : pmdbg::parseLevel(a.substr(8));
+            if (l < 0) { std::cerr << "error: --debug=off|on|full\n"; return 2; }
+            pmdbg::requested() = l;
+        }
+        else argvKept.push_back(argv[i]);
+    }
+    argvKept.push_back(nullptr);
+    argc = int(argvKept.size()) - 1, argv = argvKept.data();
+    if (pmdbg::requested() < 0)
+        if (const char* e = std::getenv("PM_DEBUG"); e && *e)
+        {
+            const int l = pmdbg::parseLevel(e);
+            if (l < 0) { std::cerr << "error: PM_DEBUG=off|on|full\n"; return 2; }
+            pmdbg::requested() = l;
+        }
+    std::atexit([] { pmdbg::finish(0, "cikis"); }); // std::exit paths; the normal end calls finish with its exit code
     if (argc == 2 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v"))
     {
         std::printf("polyMesher v%s\n", kPolyMesherVersion);
@@ -10281,6 +10337,19 @@ int main(int argc, char** argv)
             return 0;
         }
         Config cfg = readConfig(argv[1]);
+        if (pmdbg::requested() >= 0) cfg.debugLevel = pmdbg::requested(); // the command line / PM_DEBUG wins over the cfg
+        if (cfg.debugLevel > 0)
+        {
+            cfg.diagLight = false; // debug: the report-only diagnostics of 'diagnostics full' too
+            namespace fs = std::filesystem;
+            const fs::path outDir = !cfg.foamCase.empty() ? fs::path(cfg.foamCase)
+                                    : !cfg.fluentFile.empty() ? fs::path(cfg.fluentFile).parent_path() : fs::path(".");
+            const std::string stem = !cfg.foamCase.empty() ? "" : !cfg.fluentFile.empty() ? fs::path(cfg.fluentFile).stem().string() + "_" : "";
+            const std::string lp = !cfg.debugFile.empty() ? cfg.debugFile : (outDir / (stem + "polyMesher_debug.log")).string();
+            if (pmdbg::start(cfg.debugLevel, lp, cfg.cfgFile, kPolyMesherVersion, dbgArgc, dbgArgv))
+                pmdbg::note("cfg okundu: mesher=" + cfg.mesher + " threads=" + std::to_string(cfg.threads) + " minSize=" + std::to_string(cfg.minSize) +
+                            " maxSize=" + std::to_string(cfg.maxSize) + " katman=" + std::to_string(cfg.nLayers) + " yama=" + std::to_string(cfg.patches.size()));
+        }
         {
             std::string why;
             if (!pm::kern::select(cfg.mesher, why)) throw std::runtime_error(why);
@@ -14714,5 +14783,10 @@ int main(int argc, char** argv)
     } // layerJunctionThinning passes
     pmpc::save(); // (v33.5) persistent projection cache (only with a file and new entries)
     kernelStop();
+    if (pmdbg::on())
+    {
+        for (auto& e : timerTable()) pmdbg::addTimer(e.name, e.sec, e.self, e.calls);
+        pmdbg::finish(rc);
+    }
     return rc;
 }
