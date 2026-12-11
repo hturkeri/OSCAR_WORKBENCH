@@ -82,7 +82,8 @@ const std::initializer_list<const char*> kBoundaryKeys = {
     "temperature", "thermal", "wall_temperature", "heat_flux", "htc", "free_stream_temperature", "t_inf",
     "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter",
     "viscosity_ratio", "k_value", "omega_value", "temperature_bc", "temperature_bc_params", "velocity_bc",
-    "velocity_bc_params", "pressure_bc", "pressure_bc_params"};
+    "velocity_bc_params", "pressure_bc", "pressure_bc_params", "k_bc", "k_bc_params",
+    "omega_bc", "omega_bc_params"};
 
 BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     BoundarySpec b;
@@ -126,6 +127,8 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     b.temperatureBc = j.str("temperature_bc", "");   // model adı: harfe duyarlı (kayıtlı adla birebir)
     b.velocityBc = j.str("velocity_bc", "");
     b.pressureBc = j.str("pressure_bc", "");
+    b.kBc = j.str("k_bc", "");
+    b.omegaBc = j.str("omega_bc", "");
     auto params = [&](const char* key, Json& dst) {   // kullanıcı modelinin serbest parametre nesnesi
         if (!j.has(key)) return;
         if (!j[key].isObject()) throw Error("sınır '" + name + "': " + key + " bir JSON nesnesi ({...}) olmalı");
@@ -134,6 +137,8 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     params("temperature_bc_params", b.temperatureBcParams);
     params("velocity_bc_params", b.velocityBcParams);
     params("pressure_bc_params", b.pressureBcParams);
+    params("k_bc_params", b.kBcParams);
+    params("omega_bc_params", b.omegaBcParams);
     std::string th = lower(j.str("thermal", ""));
     if (b.flow == FlowBc::Wall) {
         if (th.empty() || th == "adiabatic") b.thermal = ThermalBc::Adiabatic;

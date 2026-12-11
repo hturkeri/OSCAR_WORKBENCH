@@ -51,6 +51,11 @@ struct TransportBcContext {
     scalar gammaLaminar = 0;                      // denklemin laminer yayınım katsayısı
     const std::vector<scalar>* turbViscosity = nullptr;   // sınır yüzü μ_t (bf); laminerde nullptr
     scalar turbFactor = 0;                        // türbülans yayınımı = μ_t · turbFactor
+    // k ve ω için: yüz başına yayınım katsayısı (türbülans modeli hesaplar; tüm yüzler f) ve modelin verdiği giriş /
+    // geri akış değerleri (bf). Diğer alanlarda nullptr.
+    const std::vector<scalar>* faceGamma = nullptr;
+    const std::vector<scalar>* inletValues = nullptr;
+    const std::vector<scalar>* backflowValues = nullptr;
 
     label nInternal() const { return mesh.nInternalFaces(); }
     // birim normal (dışarı)
@@ -61,6 +66,9 @@ struct TransportBcContext {
     }
     const Type& faceValue(size_t bf) const { return (*boundaryValues)[bf]; }
     const Type& cellValue(label f) const { return cellValues[mesh.owner[f]]; }   // sınır yüzünün hücresi
+    scalar gammaFace(label f) const { return (*faceGamma)[f]; }
+    scalar inletValue(size_t bf) const { return (*inletValues)[bf]; }
+    scalar backflowValue(size_t bf) const { return (*backflowValues)[bf]; }
     scalar kWall(size_t bf) const { return (*wallConductivity)[bf]; }
     // duvar yayınım katsayısı (sıcaklık): efektif duvar iletkenliği / cp
     scalar gammaWall(size_t bf) const { return (*wallConductivity)[bf] / cp; }

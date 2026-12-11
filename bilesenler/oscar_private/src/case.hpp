@@ -46,6 +46,9 @@ struct BoundarySpec {
     // Basınç sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.pressure_bc) ve parametreleri; boş: tipten seçilir.
     std::string pressureBc;
     Json pressureBcParams;
+    // k ve ω sınır koşulu modellerinin kayıtlı adları (boundaries.<ad>.k_bc / omega_bc) ve parametreleri
+    std::string kBc, omegaBc;
+    Json kBcParams, omegaBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır

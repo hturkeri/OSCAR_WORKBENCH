@@ -94,8 +94,14 @@ public:
     std::vector<scalar> phi;       // kütle akısı [kg/s] (tüm yüzler)
     std::vector<scalar> divPhiCell() const;
     // türbülans (k-ω SST): hücre ve sınır yüz değerleri; mut = ρ ν_t
-    std::vector<scalar> k, omega, mut, yWall;
-    std::vector<scalar> kb, omegab, mutb, yPlusb;
+    // k ve ω alanları (değerler + adla seçilen sınır koşulları); k, omega, kb, omegab geçiş takma adları
+    CellField<scalar> KField{"k"}, OmegaField{"omega"};
+    std::vector<scalar>& k = KField.internal();
+    std::vector<scalar>& omega = OmegaField.internal();
+    std::vector<scalar> mut, yWall;
+    std::vector<scalar>& kb = KField.boundary();
+    std::vector<scalar>& omegab = OmegaField.boundary();
+    std::vector<scalar> mutb, yPlusb;
     bool turbulent() const { return cs_.turb.on(); }
     // İP-8b4 test kancaları (yalnız test sürücüleri). turbulenceStepForTest: mut halo önbelleğini tazeler ve
     // turbulenceCorrect'i bir kez koşar (paralelde TOPLU). onParCheck: türbülans PARCHECK noktalarında (ad, hücre alanı)
@@ -129,7 +135,11 @@ private:
     void computeWallDistance();
     void updateTurbulenceBoundary();
     void turbulenceCorrect();
-    void solveTurbScalar(std::vector<scalar>& x, const std::vector<scalar>& xb, const std::vector<scalar>& gamma,
+    // k / ω bağlamı: field = KField ya da OmegaField, gamma = yüz yayınım katsayısı, giriş / geri akış değerleri
+    TransportBcContext<scalar> turbulenceBcContext(const CellField<scalar>& field, const std::vector<scalar>* gamma,
+                                                   const std::vector<scalar>& inletVal,
+                                                   const std::vector<scalar>& backVal) const;
+    void solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>& gamma,
                          std::vector<scalar>& su, std::vector<scalar>& sp, const std::vector<char>& fixedCell,
                          const std::vector<scalar>& fixedVal, const std::vector<scalar>& inletVal,
                          const std::vector<scalar>& backVal, scalar& residual);
@@ -169,7 +179,7 @@ private:
     // duvar işlemi (turbulence.cpp): sabitler vakadan (turbulence.E, kappa); y+_lam = ln(E y+_lam)/κ
     scalar wfE_ = 9.8, wfKappa_ = 0.41, yPlusLam_ = 11.53;
     scalar yPlusTherm_ = 0, jayP_ = 0;   // Jayatilleke ısıl alt tabaka sınırı ve P-fonksiyonu
-    bool wfSpalding_ = true, omegaMenter_ = false, omegaWallDirichlet_ = false;
+    bool wfSpalding_ = true, omegaMenter_ = false;
     // sınır yüzü efektif ısıl iletkenliği [W/m/K]: laminer/adyabatik için akışkan k; türbülanslı duvarda Jayatilleke
     // ısıl duvar fonksiyonundan k_eff = k Pr y*/T+ (duvar ile duvar hücresi merkezi arasındaki ısıl direnç)
     std::vector<scalar> kWall_;

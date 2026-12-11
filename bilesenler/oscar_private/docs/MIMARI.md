@@ -53,6 +53,15 @@ yüzlere, değeri `pb`'den; sınır kütle akıları (başlangıç ve H/A) hız�
 Vaka anahtarı `pressure_bc` (+ `pressure_bc_params`). Böylece U, p, T'nin bütün sınır işlemleri sınıflarda; FlowBc
 enum'u yalnız türbülans (k, ω, duvar mesafesi), gradyan (empty) ve raporlarda kaldı.
 
+## Adım 4 — k ve ω sınır koşulları
+
+`Solver::KField`, `Solver::OmegaField` (`k`, `omega`, `kb`, `omegab` takma adları) ve `turbulence/` altında
+`inflowTurbulence`, `backflowTurbulence`, `wallModelValue`, `wallModelDirichlet` (ω, `omega_wall = menter`),
+`extrapolatedTurbulence`. Giriş / geri akış değerleri ve duvar yüz değerleri türbülans modelinin işidir (bağlamda
+`inletValues`, `backflowValues`; duvarda model yazar); koşullar matris katkısını ve duvar dışı yüz değerlerini verir.
+`solveTurbScalar` alanı (`CellField`) alır; `omegaWallDirichlet_` bayrağı kalktı. Vaka anahtarları `k_bc`, `omega_bc`
+(+ `_params`). Ek bit vakaları `tb_turb_menter` (duvara kadar çözümlü ω) ve `tb_turb_open` (türbülanslı açıklık, geri akış).
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,

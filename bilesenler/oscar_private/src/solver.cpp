@@ -2,6 +2,7 @@
 
 #include "discretisation/boundaryConditions/pressure/pressureBcSelect.hpp"
 #include "discretisation/boundaryConditions/temperature/temperatureBcSelect.hpp"
+#include "discretisation/boundaryConditions/turbulence/turbulenceBcSelect.hpp"
 #include "discretisation/boundaryConditions/velocity/velocityBcSelect.hpp"
 #include "parctx.hpp"
 
@@ -107,10 +108,12 @@ void Solver::setupCommon() {
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
         for (label f = m_.patches[ip].start; f < m_.patches[ip].start + m_.patches[ip].size; ++f)
             faceBc_[size_t(f - nI)] = int(ip);
-    // sınır koşulları (T, U, p): yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
+    // sınır koşulları (T, U, p, k, ω): yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
     TField.setBoundaryConditions(makeTemperatureBcs(m_, cs_.boundaries, nOrigPatches_));
     UField.setBoundaryConditions(makeVelocityBcs(m_, cs_.boundaries, nOrigPatches_));
     PField.setBoundaryConditions(makePressureBcs(m_, cs_.boundaries, nOrigPatches_));
+    KField.setBoundaryConditions(makeKBcs(m_, cs_.boundaries, nOrigPatches_));
+    OmegaField.setBoundaryConditions(makeOmegaBcs(m_, cs_.boundaries, nOrigPatches_, cs_.turb.omegaWall == "menter"));
     hasPressureBc_ = false;
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
         if (PField.boundaryCondition(ip).fixesValue() && m_.patches[ip].size > 0) hasPressureBc_ = true;

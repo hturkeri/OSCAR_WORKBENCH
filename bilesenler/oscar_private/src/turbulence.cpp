@@ -431,48 +431,39 @@ void Solver::updateTurbulenceBoundary() {
         const label c = m_.owner[f];
         yPlusb[bf] = 0;
         kWall_[bf] = cs_.fluid.k;
-        switch (b.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet:
-                kb[bf] = kIn_[bf]; omegab[bf] = omegaIn_[bf]; mutb[bf] = mut[c];
-                break;
-            case FlowBc::Pressure:
-                kb[bf] = phi[f] < 0 ? kBack_[bf] : k[c];
-                omegab[bf] = phi[f] < 0 ? omegaBack_[bf] : omega[c];
-                mutb[bf] = mut[c];
-                break;
-            case FlowBc::Wall: {
-                const scalar y = m_.wallDist[f];
-                const scalar yp = kCmu25 * y * std::sqrt(std::max(k[c], 0.0)) / nu;
-                yPlusb[bf] = yp;
-                kb[bf] = k[c];
-                if (omegaMenter_) {
-                    // duvara kadar çözümlü (y1+ < ~1): Menter (1994) ω_w = 10 · 6ν/(β1 y1²) yüz değeri (Dirichlet),
-                    // duvar ν_t = 0 (τ_w = μ U_P / y)
-                    omegab[bf] = 60.0 * nu / (kBeta1 * y * y);
-                    mutb[bf] = 0.0;
-                } else {
-                    omegab[bf] = omega[c];
-                    // τ_w = ρ u* U_P / u+(y*)  <=>  ν_t,w = ν (y*/u+ - 1)
-                    if (wfSpalding_) {
-                        const scalar up = wallFunctionUplus(yp);
-                        mutb[bf] = up > 0 ? rho * nu * std::max(yp / up - 1.0, 0.0) : 0.0;
-                    } else {
-                        mutb[bf] = yp > yPlusLam_ ? rho * nu * (yp * wfKappa_ / std::log(wfE_ * yp) - 1.0) : 0.0;
-                    }
-                }
-                // Jayatilleke ısıl duvar fonksiyonu: q_w = k_eff (T_w - T_P)/y, k_eff = k Pr y*/T+ (y* <= y+_T: k)
-                if (cs_.energy && b.thermal != ThermalBc::Adiabatic && !omegaMenter_) {
-                    const scalar tp = jayatillekeTplus(yp, Pr);
-                    if (tp > 0 && yp > yPlusTherm_) kWall_[bf] = cs_.fluid.k * Pr * yp / tp;
-                }
-                break;
+        if (b.flow != FlowBc::Wall) {
+            mutb[bf] = mut[c];   // k ve ω yüz değerleri aşağıda sınır koşullarından
+            continue;
+        }
+        // duvar işlemi (türbülans modeli): k, ω yüz değerleri, duvar ν_t, y+ ve ısıl duvar fonksiyonu
+        const scalar y = m_.wallDist[f];
+        const scalar yp = kCmu25 * y * std::sqrt(std::max(k[c], 0.0)) / nu;
+        yPlusb[bf] = yp;
+        kb[bf] = k[c];
+        if (omegaMenter_) {
+            // duvara kadar çözümlü (y1+ < ~1): Menter (1994) ω_w = 10 · 6ν/(β1 y1²) yüz değeri (Dirichlet),
+            // duvar ν_t = 0 (τ_w = μ U_P / y)
+            omegab[bf] = 60.0 * nu / (kBeta1 * y * y);
+            mutb[bf] = 0.0;
+        } else {
+            omegab[bf] = omega[c];
+            // τ_w = ρ u* U_P / u+(y*)  <=>  ν_t,w = ν (y*/u+ - 1)
+            if (wfSpalding_) {
+                const scalar up = wallFunctionUplus(yp);
+                mutb[bf] = up > 0 ? rho * nu * std::max(yp / up - 1.0, 0.0) : 0.0;
+            } else {
+                mutb[bf] = yp > yPlusLam_ ? rho * nu * (yp * wfKappa_ / std::log(wfE_ * yp) - 1.0) : 0.0;
             }
-            default:
-                kb[bf] = k[c]; omegab[bf] = omega[c]; mutb[bf] = mut[c];
-                break;
+        }
+        // Jayatilleke ısıl duvar fonksiyonu: q_w = k_eff (T_w - T_P)/y, k_eff = k Pr y*/T+ (y* <= y+_T: k)
+        if (cs_.energy && b.thermal != ThermalBc::Adiabatic && !omegaMenter_) {
+            const scalar tp = jayatillekeTplus(yp, Pr);
+            if (tp > 0 && yp > yPlusTherm_) kWall_[bf] = cs_.fluid.k * Pr * yp / tp;
         }
     }
+    // k ve ω'nın duvar dışı yüz değerleri: giriş, geri akış, simetri (duvar koşulları modelin yazdığını korur)
+    KField.updateBoundaryValues(turbulenceBcContext(KField, nullptr, kIn_, kBack_));
+    OmegaField.updateBoundaryValues(turbulenceBcContext(OmegaField, nullptr, omegaIn_, omegaBack_));
 }
 
 // ------------------------------------------------------------------------------------------- İP-8b4 yardımcıları
@@ -504,11 +495,28 @@ void Solver::turbulenceStepForTest() {
 // ------------------------------------------------------------------------------------------- skaler taşınım
 // Γ: yüz difüzyon katsayıları (iç + sınır; paralelde işlemci yüzleri GLOBAL yönde, gamma[nPhys_ + pf]), su: açık kaynak
 // [birim·kg/s], sp: örtük batak (köşegene eklenir, ≥0)
-void Solver::solveTurbScalar(std::vector<scalar>& x, const std::vector<scalar>& xb, const std::vector<scalar>& gamma,
+TransportBcContext<scalar> Solver::turbulenceBcContext(const CellField<scalar>& field, const std::vector<scalar>* gamma,
+                                                       const std::vector<scalar>& inletVal,
+                                                       const std::vector<scalar>& backVal) const {
+    TransportBcContext<scalar> ctx{m_, field.internal(), phi};
+    ctx.boundaryValues = &field.boundary();
+    ctx.rho = cs_.fluid.rho;
+    ctx.faceGamma = gamma;
+    ctx.inletValues = &inletVal;
+    ctx.backflowValues = &backVal;
+    return ctx;
+}
+
+void Solver::solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>& gamma,
                              std::vector<scalar>& su, std::vector<scalar>& sp, const std::vector<char>& fixedCell,
                              const std::vector<scalar>& fixedVal, const std::vector<scalar>& inletVal,
                              const std::vector<scalar>& backVal, scalar& residual) {
     const label nC = m_.nCells, nI = m_.nInternalFaces();
+    std::vector<scalar>& x = field.internal();
+    const std::vector<scalar>& xb = field.boundary();
+    // fiziksel sınır katkıları: alanın sınır koşulu nesnelerinden (giriş, geri akış, duvar Dirichlet, ...)
+    std::vector<BcMatrixCoeffs<scalar>> bndA(static_cast<size_t>(nPhys_ - nI));
+    field.boundaryMatrixCoeffs(turbulenceBcContext(field, &gamma, inletVal, backVal), bndA);
     LduMatrix& M = *MT_;
     if (par_ && par_->parallel() && !M.parallel()) {   // arayüz iskeleti (ProcPatch sırası = pf sırası)
         M.interfaces = makeInterfaces(par_->sub().procPatches);
@@ -538,28 +546,10 @@ void Solver::solveTurbScalar(std::vector<scalar>& x, const std::vector<scalar>& 
             }
         }
         for (label f = nI; f < nPhys_; ++f) {
-            const size_t bf = size_t(f - nI);
-            const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
+            const BcMatrixCoeffs<scalar>& r = bndA[size_t(f - nI)];
             const label c = m_.owner[f];
-            const scalar F = phi[f], D = gamma[f] * m_.magSf[f] * m_.deltaCoeff[f];
-            switch (bs.flow) {
-                case FlowBc::VelocityInlet:
-                case FlowBc::MassFlowInlet:
-                    M.diag[c] += D + std::max(F, 0.0);
-                    b[c] += (D - std::min(F, 0.0)) * inletVal[bf];
-                    break;
-                case FlowBc::Pressure:
-                    if (F >= 0) M.diag[c] += F;
-                    else b[c] -= F * backVal[bf];
-                    break;
-                case FlowBc::Wall:   // Menter ω: yüz değeri Dirichlet; aksi halde sıfır gradyan
-                    if (omegaWallDirichlet_) {
-                        M.diag[c] += D;
-                        b[c] += D * xb[bf];
-                    }
-                    break;
-                default: break;   // simetri: sıfır gradyan
-            }
+            if (r.hasDiag) M.diag[c] += r.diag;
+            if (r.hasSource) b[c] += r.source;
         }
         for (label c = 0; c < nC; ++c) M.diag[c] += sp[c];
         // gevşetme
@@ -636,27 +626,9 @@ void Solver::solveTurbScalar(std::vector<scalar>& x, const std::vector<scalar>& 
                     }
                     continue;
                 }
-                const size_t bf = size_t(f - nI);
-                const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-                const scalar F = phi[f], D = gamma[f] * m_.magSf[f] * m_.deltaCoeff[f];
-                switch (bs.flow) {
-                    case FlowBc::VelocityInlet:
-                    case FlowBc::MassFlowInlet:
-                        d += D + std::max(F, 0.0);
-                        bc += (D - std::min(F, 0.0)) * inletVal[bf];
-                        break;
-                    case FlowBc::Pressure:
-                        if (F >= 0) d += F;
-                        else bc -= F * backVal[bf];
-                        break;
-                    case FlowBc::Wall:
-                        if (omegaWallDirichlet_) {
-                            d += D;
-                            bc += D * xb[bf];
-                        }
-                        break;
-                    default: break;
-                }
+                const BcMatrixCoeffs<scalar>& r = bndA[size_t(f - nI)];
+                if (r.hasDiag) d += r.diag;
+                if (r.hasSource) bc += r.source;
             }
             M.diag[c] = d;
             b[c] = bc;
@@ -882,9 +854,7 @@ void Solver::turbulenceCorrect() {
         if (cdc > 0) sp[c] += rho * cdc * V;
         else su[c] += -rho * cdc * w * V;
     }
-    omegaWallDirichlet_ = omegaMenter_;
-    solveTurbScalar(omega, omegab, gam, su, sp, wallCell, wVal, omegaIn_, omegaBack_, res_.omega);
-    omegaWallDirichlet_ = false;
+    solveTurbScalar(OmegaField, gam, su, sp, wallCell, wVal, omegaIn_, omegaBack_, res_.omega);
     for (auto& w : omega) w = std::max(w, kOmegaMin);
 
     // k denklemi
@@ -901,7 +871,7 @@ void Solver::turbulenceCorrect() {
         sp[c] = rho * kBetaStar * omega[c] * V;
     }
     std::vector<char> none;
-    solveTurbScalar(k, kb, gam, su, sp, none, wVal, kIn_, kBack_, res_.k);
+    solveTurbScalar(KField, gam, su, sp, none, wVal, kIn_, kBack_, res_.k);
     // sınırlama (bounding): negatif k -> komşu ortalaması
     for (label c = 0; c < nC; ++c)
         if (k[c] < kKMin) k[c] = kKMin;
