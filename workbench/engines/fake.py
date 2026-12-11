@@ -169,7 +169,7 @@ class FakeGeometry(_Fake):
 class FakeMesh(_Fake):
     engine_id = "polymesher"
     cell_type = CellType.MESH
-    title = "polyMesher (sahte)"
+    title = "MiHAD Mesher (sahte)"
     input_types = (CellType.GEOMETRY, CellType.EXTERNAL_DATA, CellType.MESH)
     UNITS = {"maxSize": "mm", "layers_n": ""}
     LABELS = {"maxSize": "Azami hücre boyutu", "layers_n": "Katman sayısı"}
@@ -231,7 +231,7 @@ class FakeMesh(_Fake):
 class FakeSetup(_Fake):
     engine_id = "oscar_setup"
     cell_type = CellType.SETUP
-    title = "OSCAR Kurulum (sahte)"
+    title = "MiHAD CFD Kurulum (sahte)"
     input_types = (CellType.MESH, CellType.EXTERNAL_DATA, CellType.SETUP)
     UNITS = {"boundaries.inlet.velocity": "m/s", "boundaries.outlet.pressure": "Pa", "run.iterations": ""}
     LABELS = {"boundaries.inlet.velocity": "inlet: hız", "boundaries.outlet.pressure": "outlet: basınç (gauge)",
@@ -284,7 +284,7 @@ class FakeSetup(_Fake):
 class FakeSolution(_Fake):
     engine_id = "oscar_solution"
     cell_type = CellType.SOLUTION
-    title = "OSCAR Çözüm (sahte)"
+    title = "MiHAD CFD Çözüm (sahte)"
     input_types = (CellType.SETUP, CellType.SOLUTION)
 
     def accepts(self, src) -> bool:
@@ -362,7 +362,7 @@ class FakeSolution(_Fake):
 class FakeResults(_Fake):
     engine_id = "oscar_results"
     cell_type = CellType.RESULTS
-    title = "OSCAR Sonuçlar (sahte)"
+    title = "MiHAD CFD Sonuçlar (sahte)"
     input_types = (CellType.SOLUTION, CellType.RESULTS)
     OUTS = [("pressure_drop", "Basınç düşümü", "Pa"), ("mass_flow", "Kütle debisi", "kg/s"),
             ("p_inlet", "Giriş basıncı", "Pa"), ("p_outlet", "Çıkış basıncı", "Pa"), ("cells", "Hücre sayısı", "")]
@@ -653,3 +653,86 @@ class FakeSwirlerDesign(_SwirlerDesignEngine):
 
     def validate(self, ctx) -> list[str]:
         return []
+
+
+# --------------------------------------------------------------------------------------------- OSCAR Private (sahte)
+# Aynı analitik model; yalnız engine_id, bağlantı kuralı (OpenFOAM ile karışmaz) ve çıktı adları (solver=oscar_private,
+# case.json, summary.json) gerçek OSCAR Private motorlarıyla uyumlu. Gerçek ikili gerekmez.
+def _private_accepts(cell_type, src) -> bool:
+    from .oscar_private_common import accepts_private
+    return accepts_private(cell_type, src)
+
+
+class FakePrivateSetup(FakeSetup):
+    engine_id = "oscar_private_setup"
+    title = "OSCAR Private Kurulum (sahte)"
+
+    def accepts(self, src) -> bool:
+        return _private_accepts(CellType.SETUP, src)
+
+    @guarded
+    def update(self, ctx) -> EngineResult:
+        res = FakeSetup.update.__wrapped__(self, ctx) if hasattr(FakeSetup.update, "__wrapped__") else FakeSetup.update(self, ctx)
+        if not res.ok:
+            return res
+        case = Path(res.outputs["case_dir"])
+        v = _values(ctx, SETUP_DEFAULTS)
+        spec = {"schema": "oscar-private-case/1", "mesh": {"type": "polyMesh", "path": "constant/polyMesh"},
+                "boundaries": {"inlet": {"type": "velocity-inlet", "velocity_magnitude": v["boundaries.inlet.velocity"]},
+                               "outlet": {"type": "pressure-outlet", "pressure": v["boundaries.outlet.pressure"]},
+                               "walls": {"type": "wall"}},
+                "control": {"iterations": int(round(v["run.iterations"]))}, "output": {"dir": "results"}}
+        cf = write_json_atomic(case / "case.json", spec)
+        res.outputs.pop("model", None)                       # OpenFOAM artığı (foamstudio.json) Private sözleşmesinde yok
+        try:
+            (case / "foamstudio.json").unlink()
+        except OSError:
+            pass
+        res.outputs.update({"solver": "oscar_private", "case_file": str(cf),
+                            "boundaries": [{"name": n, "type": b["type"]} for n, b in spec["boundaries"].items()]})
+        res.message = "sahte OSCAR Private vakası yazıldı"
+        return res
+
+
+class FakePrivateSolution(FakeSolution):
+    engine_id = "oscar_private_solution"
+    title = "OSCAR Private Çözüm (sahte)"
+    input_types = (CellType.SETUP,)
+
+    def accepts(self, src) -> bool:
+        return _private_accepts(CellType.SOLUTION, src)
+
+    @guarded
+    def update(self, ctx) -> EngineResult:
+        res = FakeSolution.update.__wrapped__(self, ctx) if hasattr(FakeSolution.update, "__wrapped__") else FakeSolution.update(self, ctx)
+        if not res.ok:
+            return res
+        old = Path(res.outputs["log"])
+        new = old.with_name("log.oscar_private")
+        if old.is_file():
+            old.replace(new)
+        res.outputs.pop("model", None)                       # OpenFOAM artığı: Private çıktısında 'model' yok
+        res.outputs["case_file"] = str(Path(res.outputs["case_dir"]) / "case.json")
+        try:
+            (Path(res.outputs["case_dir"]) / "foamstudio.json").unlink()
+        except OSError:
+            pass
+        status = "converged" if res.outputs.get("converged") else "max_iterations"
+        rdir = Path(res.outputs["case_dir"]) / "results"
+        m = res.outputs.get("metrics") or {}
+        sj = write_json_atomic(rdir / "summary.json", {"schema": "oscar-private-result/1", "status": status,
+                               "converged": bool(res.outputs.get("converged")),
+                               "iterations": int(m.get("iterations_done", 0)),
+                               "global": {"pressure_drop": m.get("pressure_drop", 0.0),
+                                          "inlet_mass_flow": m.get("mass_flow", 0.0)}})
+        res.outputs.update({"log": str(new), "solver": "oscar_private", "status": status,
+                            "results_dir": str(rdir), "summary": str(sj)})
+        return res
+
+
+class FakePrivateResults(FakeResults):
+    engine_id = "oscar_private_results"
+    title = "OSCAR Private Sonuçlar (sahte)"
+
+    def accepts(self, src) -> bool:
+        return _private_accepts(CellType.RESULTS, src)

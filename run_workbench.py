@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""MTAG Workbench başlatıcı: python run_workbench.py [proje.wbpj] [-B] [-R betik.py] [--fake]."""
+"""MiHAD başlatıcı: python run_workbench.py [proje.wbpj] [-B] [-R betik.py] [--fake]."""
 import os
 import sys
 

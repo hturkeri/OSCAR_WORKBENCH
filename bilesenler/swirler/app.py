@@ -27,7 +27,7 @@ def build_window(argv=None):
     ap.add_argument("--preset", type=int, default=None, help="Başlangıç ön ayarı indeksi")
     ap.add_argument("--params", type=str, default=None, help="Başlangıç parametre dosyası (.json)")
     ap.add_argument("--wb-save", type=str, default=None,
-                    help="MTAG Workbench kipi: 'Workbench'e Kaydet' (Ctrl+S) bu dosyaya atomik yazar")
+                    help="MiHAD Workbench kipi: 'Workbench'e Kaydet' (Ctrl+S) bu dosyaya atomik yazar")
     ap.add_argument("--wb-cell", type=str, default=None, help="Workbench hücre adı (pencere başlığı)")
     ap.add_argument("--wb-requirements", type=str, default=None,
                     help="Workbench İsterler hücresinden gelen sınırlar (.json): İsterler grubu salt okunur olur")

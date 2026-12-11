@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -12,6 +12,9 @@ from .icons import state_icon
 
 LEVEL_ICON = {"error": "failed", "warning": "attention", "info": "uptodate"}
 LEVEL_TEXT = {"error": "Hata", "warning": "Uyarı", "info": "Bilgi"}
+#: makine satırları (polyMesher yüz listesi vb.): panele ve çökme günlüğüne yazılmaz, binlercesi arayüzü tıkıyordu
+MACHINE_PREFIXES = ("FACE ", "FACEVOL ", "MATCH ", "BBOX ", "VOLUME ")
+FLUSH_MS = 150
 
 
 class MessagesPanel(QWidget):
@@ -38,20 +41,33 @@ class MessagesPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        # sabit/elle genişlik: ResizeToContents her satırda tüm sütunu ölçüyordu (uzun koşularda arayüz tıkanması)
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        hh.resizeSection(0, 70)
+        hh.setSectionResizeMode(1, QHeaderView.Fixed)
+        hh.resizeSection(1, 70)
+        hh.setSectionResizeMode(2, QHeaderView.Interactive)
+        hh.resizeSection(2, 60)
         hh.setSectionResizeMode(3, QHeaderView.Stretch)
         lay.addLayout(bar)
         lay.addWidget(self.table)
+        # satırlar biriktirilip FLUSH_MS'de bir toplu eklenir (satır başına ekleme + kaydırma arayüzü tıkıyordu)
+        self._pending: list[tuple[str, str, str, str]] = []
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(FLUSH_MS)
+        self._flush_timer.timeout.connect(self.flush)
 
     def add(self, level: str, text: str):
+        """level: 'info'|'warning'|'error' ya da kaynak hücre uid'i (ör. 'A3')."""
+        lines = [ln for ln in (text.splitlines() or [""]) if not ln.startswith(MACHINE_PREFIXES)]
+        if not lines:
+            return
         try:
             from workbench import crashlog
-            crashlog.write(level, text)
+            crashlog.write(level, "\n".join(lines))
         except Exception:  # noqa: BLE001
             pass
-        """level: 'info'|'warning'|'error' ya da kaynak hücre uid'i (ör. 'A3')."""
         lv = level.lower()
         source = ""
         if lv not in LEVEL_TEXT:
@@ -59,27 +75,49 @@ class MessagesPanel(QWidget):
             low = text.lower()
             lv = "error" if ("hata" in low or "error" in low or "fail" in low) else \
                  ("warning" if ("uyarı" in low or "warn" in low) else "info")
-        for line in (text.splitlines() or [""]):
-            r = self.table.rowCount()
-            if r >= self.MAX_ROWS:
-                self.table.removeRow(0)
-                r -= 1
-            self.table.insertRow(r)
-            it = QTableWidgetItem(LEVEL_TEXT[lv])
-            it.setIcon(state_icon(LEVEL_ICON[lv]))
-            it.setData(Qt.UserRole, lv)
-            self.table.setItem(r, 0, it)
-            self.table.setItem(r, 1, QTableWidgetItem(time.strftime("%H:%M:%S")))
-            self.table.setItem(r, 2, QTableWidgetItem(source))
-            m = QTableWidgetItem(line)
-            if lv == "error":
-                m.setForeground(QColor("#b00020"))
-            elif lv == "warning":
-                m.setForeground(QColor("#8a5a00"))
-            self.table.setItem(r, 3, m)
-            if self.only_problems.isChecked() and lv == "info":
-                self.table.setRowHidden(r, True)
-        self.table.scrollToBottom()
+        stamp = time.strftime("%H:%M:%S")
+        for line in lines:
+            self._pending.append((lv, stamp, source, line))
+        if lv == "error":
+            self.flush()            # hatalar hemen görünsün
+        elif not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def flush(self):
+        """Biriken satırları tek seferde tabloya ekle (en çok MAX_ROWS satır tutulur)."""
+        self._flush_timer.stop()
+        if not self._pending:
+            return
+        batch, self._pending = self._pending[-self.MAX_ROWS:], []
+        t = self.table
+        t.setUpdatesEnabled(False)
+        try:
+            extra = t.rowCount() + len(batch) - self.MAX_ROWS
+            if extra > 0:
+                for _ in range(min(extra, t.rowCount())):
+                    t.removeRow(0)
+            r0 = t.rowCount()
+            t.setRowCount(r0 + len(batch))
+            hide = self.only_problems.isChecked()
+            for k, (lv, stamp, source, line) in enumerate(batch):
+                r = r0 + k
+                it = QTableWidgetItem(LEVEL_TEXT[lv])
+                it.setIcon(state_icon(LEVEL_ICON[lv]))
+                it.setData(Qt.UserRole, lv)
+                t.setItem(r, 0, it)
+                t.setItem(r, 1, QTableWidgetItem(stamp))
+                t.setItem(r, 2, QTableWidgetItem(source))
+                m = QTableWidgetItem(line)
+                if lv == "error":
+                    m.setForeground(QColor("#b00020"))
+                elif lv == "warning":
+                    m.setForeground(QColor("#8a5a00"))
+                t.setItem(r, 3, m)
+                if hide and lv == "info":
+                    t.setRowHidden(r, True)
+        finally:
+            t.setUpdatesEnabled(True)
+        t.scrollToBottom()
 
     def _apply_filter(self, on):
         for r in range(self.table.rowCount()):
@@ -87,9 +125,11 @@ class MessagesPanel(QWidget):
             self.table.setRowHidden(r, bool(on and lv == "info"))
 
     def clear(self):
+        self._pending.clear()
         self.table.setRowCount(0)
 
     def text(self) -> str:
+        self.flush()
         rows = []
         for r in range(self.table.rowCount()):
             rows.append("\t".join(self.table.item(r, c).text() for c in range(4)))

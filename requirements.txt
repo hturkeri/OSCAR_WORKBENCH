@@ -11,3 +11,5 @@ openpyxl>=3.0
 # HPC kumesinde (SSH) calistirma: baglanti + parola Windows Kimlik Bilgisi Yoneticisi'nde
 paramiko>=3.0
 keyring>=24
+# Testler (python -m pytest)
+pytest>=7

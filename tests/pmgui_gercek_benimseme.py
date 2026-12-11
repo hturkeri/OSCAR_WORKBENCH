@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(PM))
 
 BACKEND = r'''#!PY
-# surfaceLoad surfaceSave destekli sahte polyMesher arka ucu
+# surfaceLoad surfaceSave destekli sahte MiHAD Mesher arka ucu
 import json, sys, os, pathlib, re, hashlib
 a = sys.argv[1:]
 HDR = ('FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       %s;\n'

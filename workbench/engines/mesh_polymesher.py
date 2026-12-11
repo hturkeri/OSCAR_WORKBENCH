@@ -31,8 +31,8 @@ from workbench.core.registry import CellType
 
 from . import mesher_cfg as mc
 from .base import (gui_python_exe, CellEngine, EditOutcome, EngineContext, EngineError, EngineResult, check_cancel, file_sha256,
-                   file_stamp, find_exe, guarded, launch_gui, read_json_atomic, reset_dir, run_process, settled, text_sha256,
-                   tool_setting, upstream_output, write_json_atomic)
+                   file_stamp, find_exe, guarded, launch_gui, publish, read_json_atomic, reset_dir, run_process, settled,
+                   text_sha256, tool_setting, upstream_output, write_json_atomic)
 from .foamtools import has_polymesh, patches_of, read_counts
 
 STAGE = ".pm_stage"
@@ -84,8 +84,10 @@ def mesher_version(backend: str) -> str | None:
 class PolyMesherEngine(CellEngine):
     engine_id = "polymesher"
     cell_type = CellType.MESH
-    title = "polyMesher"
+    title = "MiHAD Mesher"
     input_types = (CellType.GEOMETRY, CellType.EXTERNAL_DATA, CellType.MESH)
+    #: update() ayrık hücre işçisinde (MiHAD kapansa da ağ üretimi sürer; CANLI_IZLEME_PLAN §3)
+    detached_update = True
 
     # ------------------------------------------------------------------ yollar
     def mesher_dir(self, ctx) -> Path:
@@ -113,14 +115,14 @@ class PolyMesherEngine(CellEngine):
             for cand in (d / "Scripts" / "pythonw.exe", d / "Scripts" / "python.exe", d / "bin" / "python"):
                 if cand.is_file():
                     return str(cand)
-        raise EngineError("polyMesher arayüzü için Python ortamı bulunamadı (PyQt5 + vtk gerekli). Workbench klasöründeki "
-                          "install_windows.bat'ı çalıştırın (PyQt5 kurar) ya da Seçenekler > polyMesher arayüzü "
+        raise EngineError("MiHAD Mesher arayüzü için Python ortamı bulunamadı (PyQt5 + vtk gerekli). Workbench klasöründeki "
+                          "install_windows.bat'ı çalıştırın (PyQt5 kurar) ya da Seçenekler > MiHAD Mesher arayüzü "
                           "Python'a PyQt5 ve vtk kurulu bir python(w).exe yazın.")
 
     def gui_script(self, ctx) -> Path:
         gui = self.mesher_dir(ctx) / "polymesher_gui.py"
         if not gui.is_file():
-            raise EngineError(f"polyMesher arayüzü bulunamadı: {gui} (Seçenekler > polyMesher dizini; gömülü kopya: "
+            raise EngineError(f"MiHAD Mesher arayüzü bulunamadı: {gui} (Seçenekler > MiHAD Mesher dizini; gömülü kopya: "
                               "bilesenler\\polymesher)")
         return gui
 
@@ -140,7 +142,7 @@ class PolyMesherEngine(CellEngine):
     def validate(self, ctx) -> list[str]:
         msgs = []
         if not os.path.isfile(self.backend(ctx)):
-            msgs.append(f"polyMesher.exe bulunamadı: {self.backend(ctx)} (Seçenekler > polyMesher klasörü).")
+            msgs.append(f"polyMesher.exe bulunamadı: {self.backend(ctx)} (Seçenekler > MiHAD Mesher klasörü).")
         st = ctx.cell.settings or {}
         if st.get("cfg_text") is not None and not str(st["cfg_text"]).strip():
             msgs.append("cfg şablonu boş.")
@@ -186,7 +188,7 @@ class PolyMesherEngine(CellEngine):
                 data = pickle.load(fh)
             if isinstance(data, dict) and data.get("key") == key and (
                     not data.get("needs_vtk") or (step.parent / "cad.vtk").is_file()):
-                ctx.log("Yüz listesi önbellekten (geometri değişmedi): polyMesher --list/--tessellate atlandı")
+                ctx.log("Yüz listesi önbellekten (geometri değişmedi): MiHAD Mesher --list/--tessellate atlandı")
                 return data["info"]
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError, KeyError, TypeError, ValueError):
             pass
@@ -210,7 +212,7 @@ class PolyMesherEngine(CellEngine):
             check_cancel(ctx)
             info = mc.parse_face_lines(lines) if rc == 0 else {"faces": {}}
             if not info["faces"]:
-                raise EngineError("polyMesher SCDOC geometrisini okuyamadı (FACE satırı yok).")
+                raise EngineError("MiHAD Mesher SCDOC geometrisini okuyamadı (FACE satırı yok).")
             info["match"] = mc.parse_match_lines(lines)
             return info
         lines = []
@@ -227,7 +229,7 @@ class PolyMesherEngine(CellEngine):
             if info2["faces"]:
                 info = info2
         if not info["faces"]:
-            raise EngineError("polyMesher geometriyi okuyamadı (FACE satırı yok): STEP dosyasını kontrol edin.")
+            raise EngineError("MiHAD Mesher geometriyi okuyamadı (FACE satırı yok): STEP dosyasını kontrol edin.")
         if not any(f.get("label") for f in info["faces"].values()):
             # Gmsh STEP yüz adlarını içe aktarmaz: persistCAD'in adlandırılmış seçimlerini geometrik olarak eşle
             info["geo_match"] = self._geometric_match(ctx, backend, step)
@@ -399,6 +401,7 @@ class PolyMesherEngine(CellEngine):
         wd.mkdir(parents=True, exist_ok=True)
         step = wd / "geometry.step"
         shutil.copyfile(step_src, step)
+        publish(ctx, phase="prepare", gui_ready=False)
         info = self._list_faces(ctx, backend, step)
         patches, missing, unassigned, labels = self._patches_for(ctx, info)
         patches, unassigned = self._apply_default_patch(ctx, patches, unassigned, labels)
@@ -432,6 +435,10 @@ class PolyMesherEngine(CellEngine):
                                 output_fluent="mesh.msh" if fluent else None, bbox=info.get("bbox"),
                                 extra=extra, surface_load=surface_load)
         (wd / "mesh.cfg").write_text("\n".join(user_cfg) + "\n", encoding="utf-8")
+        try:   # izleme penceresi bu koşunun TÜM ayarlarını göstersin (bölgeler, yerel boyutlar, BOI, periyodik)
+            self._write_watch_project(ctx, run_lines=user_cfg, patches=patches)
+        except Exception as exc:  # noqa: BLE001
+            ctx.log(f"NOT: izleme proje dosyası yazılamadı: {exc}")
         stage = reset_dir(wd / STAGE)
         run_cfg = mc.build_cfg(lines, geometry="geometry.step", patches=patches, labels=labels,
                                output_openfoam=f"{STAGE}/foamCase",
@@ -445,6 +452,7 @@ class PolyMesherEngine(CellEngine):
         if mode == "hpc":
             rc = self._run_hpc(ctx, prof, wd, nproc, surface_load, out_lines)
         else:
+            publish(ctx, phase="mesh", gui_ready=True, log=wd / "polyMesher.log", result_dir=wd / "foamCase")
             rc = run_process([backend, f"{STAGE}/mesh.cfg"], cwd=wd, env=self._env(ctx, omp), log=ctx.log,
                              cancel=ctx.cancel, capture=out_lines, log_file=wd / "polyMesher.log")
         check_cancel(ctx)
@@ -452,9 +460,9 @@ class PolyMesherEngine(CellEngine):
         verdict = parsed["verdict"]
         if rc != 0 or not parsed["result"] or verdict in ("invalid", "unknown", None):
             why = parsed["result"] or ("; ".join(parsed["errors"][-2:]) or f"çıkış kodu {rc}")
-            raise EngineError(f"polyMesher başarısız: {why}")
+            raise EngineError(f"MiHAD Mesher başarısız: {why}")
         if not has_polymesh(stage / "foamCase"):
-            raise EngineError("polyMesher polyMesh üretmedi (foamCase/constant/polyMesh yok).")
+            raise EngineError("MiHAD Mesher polyMesh üretmedi (foamCase/constant/polyMesh yok).")
         # sahnelenen çıktıları yerine taşı (başarısız koşu önceki çıktıyı bozmaz)
         self._commit(stage / "foamCase", wd / "foamCase")
         fluent_path = None
@@ -576,7 +584,7 @@ class PolyMesherEngine(CellEngine):
             patches = patches_of(foam_case)
             cells = int(read_counts(foam_case).get("nCells", 0))
             out_case = str(foam_case)
-        ctx.log("Hazır ağ aktarıldı (polyMesher çalıştırılmadı).")
+        ctx.log("Hazır ağ aktarıldı (MiHAD Mesher çalıştırılmadı).")
         outputs = {"foam_case": out_case, "fluent_msh": str(fluent_msh) if fluent_msh else None, "patches": patches,
                    "cells": cells, "metrics": {"cells": float(cells)}}
         return EngineResult(True, outputs=outputs, out_params={"cells": float(cells)}, message="hazır ağ aktarıldı")
@@ -590,6 +598,39 @@ class PolyMesherEngine(CellEngine):
 
     def stamp_path(self, ctx) -> Path:
         return ctx.workdir / EDIT_STAMP
+
+    def watch_project_path(self, ctx) -> Path:
+        """İzleme penceresinin proje dosyası: süren işin ayarları (düzenlemenin mesher_project.json'u ve damgası
+        değişmesin diye ayrı dosya)."""
+        return ctx.workdir / "mesher_project_izleme.json"
+
+    def _write_watch_project(self, ctx, run_lines=None, patches=None) -> Path:
+        """Hücrenin güncel ayarlarından (parametreler uygulanmış) izleme penceresinin proje dosyasını yazar: izleme
+        penceresi koşan işin ayarlarını gösterir (ör. katman sayısı), son düzenlemedekini değil. Güncellemenin
+        başında ve izleme penceresi açılırken yazılır; düzenlemenin dosyalarına dokunmaz."""
+        wd = ctx.workdir
+        st = ctx.cell.settings or {}
+        base = {k: v for k, v in (st.get("state") or {}).items() if k != "workflow"}
+        if run_lines is None and (wd / "mesh.cfg").is_file():
+            # pencere iş sürerken açılıyor: koşan cfg kaynak (yamalar yüz numaralarıyla cfg'de; label kipinde
+            # numara yoksa önceki izleme dosyasının bölgeleri korunur)
+            run_lines = (wd / "mesh.cfg").read_text(encoding="utf-8", errors="replace").splitlines()
+            prev = read_json_atomic(self.watch_project_path(ctx), retries=1)
+            if isinstance(prev, dict) and prev.get("zones"):
+                base = dict(base, zones=prev["zones"])
+        if run_lines is not None:
+            state = mc.state_from_run_cfg(list(run_lines), base, patches=patches)
+        else:
+            lines, _bad = mc.apply_params(self._template(ctx), ctx.params or {})
+            state = mc.state_from_cfg(lines, base)
+        state["volume"]["fluent"] = bool(st.get("fluent", True))
+        state["geometry"] = str(wd / "geometry.step")
+        state["workdir"] = str(wd / "gui")
+        if not state.get("zones") and st.get("zones"):
+            state["zones"] = json.loads(json.dumps(st["zones"]))
+        path = self.watch_project_path(ctx)
+        write_json_atomic(path, state)
+        return path
 
     #: GUI açıkken "Kaydet": damga değiştiyse sonuç hemen alınır (pencere açık kalabilir)
     live_collect = True
@@ -655,6 +696,28 @@ class PolyMesherEngine(CellEngine):
             env["POLYMESHER"] = be
         cmd = [python, str(gui), str(self.project_path(ctx))]
         ctx.log("> " + " ".join(cmd) + f"   (DESIGNLOOP_SAVE_TO={self.save_path(ctx)})")
+        return launch_gui(cmd, env=env, cwd=self.mesher_dir(ctx))
+
+    def watch(self, ctx, job):
+        """Süren ağ işini polyMesher arayüzünde izleme kipinde aç (DETJOB_WATCH). Girdilere dokunmaz: STEP
+        kopyalanmaz, DESIGNLOOP_SAVE_TO verilmez; pencere hücrenin güncel ayarlarından yazılan mesher_project_izleme.json ile açılır."""
+        wd = ctx.workdir
+        wd.mkdir(parents=True, exist_ok=True)
+        gui = self.gui_script(ctx)
+        python = self.gui_python(ctx)
+        # izleme penceresi süren işin ayarlarıyla açılır (hücrenin güncel ayarları; düzenlemenin dosyası değil)
+        proj = self._write_watch_project(ctx)
+        job_dir = str(getattr(job, "job_dir", job))
+        env = dict(os.environ)
+        env.pop("DESIGNLOOP_SAVE_TO", None)
+        env["DETJOB_WATCH"] = job_dir
+        env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")
+        env["QT_API"] = "pyqt5"
+        be = self.backend(ctx)
+        if os.path.isfile(be):
+            env["POLYMESHER"] = be
+        cmd = [python, str(gui), str(proj)]
+        ctx.log("> " + " ".join(cmd) + f"   (izleme: DETJOB_WATCH={job_dir})")
         return launch_gui(cmd, env=env, cwd=self.mesher_dir(ctx))
 
     def _carry_workflow(self, old: dict, state: dict, step: Path) -> dict:
@@ -779,8 +842,8 @@ class PolyMesherEngine(CellEngine):
                     out = ctx.cell.outputs or {}
                     own = out.get("source") == "polymesher_gui" and \
                         os.path.normcase(str(out.get("foam_case") or "")) == os.path.normcase(str(self._gui_paths(st)[1]))
-                    msg = ("polyMesher'da yeni ağ üretildi ama proje kaydedilmedi; ağ benimsenmedi (benimsetmek için "
-                           "polyMesher'ı açıp Kaydet'e basın)")
+                    msg = ("MiHAD Mesher'da yeni ağ üretildi ama proje kaydedilmedi; ağ benimsenmedi (benimsetmek için "
+                           "MiHAD Mesher'ı açıp Kaydet'e basın)")
                     if own:
                         msg += "; hücrenin benimsenmiş ağı GUI'de değiştirildi"
                     return EditOutcome(False, mark_update=own, level="warning", message=msg)
@@ -807,24 +870,24 @@ class PolyMesherEngine(CellEngine):
         if vstat == "failed":
             inv = foam.with_name(foam.name + "_invalid")
             why = "GEÇERSİZ (RESULT: MESH INVALID)" if inv.is_dir() else "başarısız ya da geçersiz"
-            return no(f"polyMesher'da son hacim ağı üretimi {why}; ağ benimsenmedi")
+            return no(f"MiHAD Mesher'da son hacim ağı üretimi {why}; ağ benimsenmedi")
         if vstat == "stale":
-            return no("polyMesher'da ayarlar ağ üretildikten sonra değişti; ağ benimsenmedi")
+            return no("MiHAD Mesher'da ayarlar ağ üretildikten sonra değişti; ağ benimsenmedi")
         if vstat != "done" or not isinstance(res, dict):
-            return no(f"polyMesher'da hacim ağı tamamlanmadı (durum: {vstat or '?'}); ağ benimsenmedi")
+            return no(f"MiHAD Mesher'da hacim ağı tamamlanmadı (durum: {vstat or '?'}); ağ benimsenmedi")
         fp = self.gui_fingerprint(state)
         if fp is None or fp != res.get("fingerprint"):
-            return no("polyMesher'da kaydedilen ayarlar ağı üreten ayarlardan farklı; ağ benimsenmedi")
+            return no("MiHAD Mesher'da kaydedilen ayarlar ağı üreten ayarlardan farklı; ağ benimsenmedi")
         try:
             fst = os.stat(faces)
         except OSError:
-            return no(f"polyMesher ağı bulunamadı ({faces}); ağ benimsenmedi")
+            return no(f"MiHAD Mesher ağı bulunamadı ({faces}); ağ benimsenmedi")
         if fst.st_size != res.get("size") or abs(fst.st_mtime - float(res.get("mtime") or 0.0)) >= 2.0:
-            return no("polyMesher ağ dosyası kayıttan sonra değişmiş; polyMesher'da yeniden Kaydet'e basın")
+            return no("MiHAD Mesher ağ dosyası kayıttan sonra değişmiş; MiHAD Mesher'da yeniden Kaydet'e basın")
         record = read_json_atomic(foam / GUI_RECORD, retries=1)
         record = record if isinstance(record, dict) else {}
         if record and not str(record.get("sonuc", "tamam")).startswith("tamam"):
-            return no(f"polyMesher kaydı ağın geçersiz olduğunu söylüyor (sonuc: {record.get('sonuc')}); ağ benimsenmedi")
+            return no(f"MiHAD Mesher kaydı ağın geçersiz olduğunu söylüyor (sonuc: {record.get('sonuc')}); ağ benimsenmedi")
         # girdi: geometri GUI açıkken değişmemeli ve ağ şimdiki geometriden üretilmiş olmalı
         up_cell, up_step = upstream_output(ctx, "step")
         if up_cell is not None and str(getattr(up_cell.state, "value", up_cell.state)) != "uptodate":
@@ -833,7 +896,7 @@ class PolyMesherEngine(CellEngine):
         if cur_sha is None:
             return no("üst hücrede STEP yok; ağ benimsenmedi")
         if rec.get("step_sha") and rec["step_sha"] != cur_sha:
-            return no("geometri polyMesher açıkken değişti; ağ eski geometriden üretildi, benimsenmedi")
+            return no("geometri MiHAD Mesher açıkken değişti; ağ eski geometriden üretildi, benimsenmedi")
         meshed = ((record.get("girdi") or {}).get("sha256") or file_sha256(gui_wd / "geometry.step") or "").lower()
         if meshed and meshed != cur_sha:
             return no("ağ, üst hücrenin şimdiki geometrisinden üretilmemiş; ağ benimsenmedi")
@@ -880,5 +943,5 @@ class PolyMesherEngine(CellEngine):
         fp_rel = json.loads(fp)
         fp_rel.pop("geometry", None)
         key = text_sha256(json.dumps([res.get("size"), res.get("mtime"), geo_sha, fp_rel], sort_keys=True))
-        msg = f"polyMesher'da üretilen ağ benimsendi ({cells} hücre, geçerli)"
+        msg = f"MiHAD Mesher'da üretilen ağ benimsendi ({cells} hücre, geçerli)"
         return EditOutcome(True, outputs=outputs, out_params=dict(metrics), message=msg, key=key)

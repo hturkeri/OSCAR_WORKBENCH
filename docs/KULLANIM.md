@@ -1,6 +1,6 @@
-# MTAG Workbench: Kullanım Kılavuzu
+# MiHAD (Milli Hesaplamalı Akışkanlar Dinamiği Yazılımı): Kullanım Kılavuzu
 
-MTAG Workbench, ANSYS Workbench'teki proje şemasına benzer bir arayüzle analiz zincirini yönetir. Zincir şöyledir: persistCAD ile geometri, polyMesher ile ağ, OSCAR / OpenFOAM ile çözüm. Her adım bir **hücre** olarak şemada görünür. Hücreler **sistem** adı verilen bloklarda toplanır ve **bağlantılarla** birbirine bağlanır. Bağlantı yöntemlerinin ayrıntısı için [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesine bakın.
+MiHAD Workbench, ANSYS Workbench'teki proje şemasına benzer bir arayüzle analiz zincirini yönetir. Zincir şöyledir: persistCAD ile geometri, MiHAD Mesher ile ağ, MiHAD CFD / OpenFOAM ile çözüm. Her adım bir **hücre** olarak şemada görünür. Hücreler **sistem** adı verilen bloklarda toplanır ve **bağlantılarla** birbirine bağlanır. Bağlantı yöntemlerinin ayrıntısı için [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesine bakın.
 
 ![Ana pencere](shots/01_ana_pencere.png)
 
@@ -27,7 +27,7 @@ Ana pencerede dört bölge vardır:
 **Kurulum adımları**
 
 1. Proje klasöründeki `install_windows.bat` dosyasını çalıştırın. Gerekli Python paketlerini (PySide6 dahil) kurar.
-   polyMesher arayüzünün ihtiyaç duyduğu PyQt5 ve vtk de aynı ortama kurulur.
+   MiHAD Mesher arayüzünün ihtiyaç duyduğu PyQt5 ve vtk de aynı ortama kurulur.
 2. Uygulamayı `run_windows.bat` ile başlatın.
 
 Elle kurmak isterseniz:
@@ -54,10 +54,10 @@ bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
 - persistCAD exe'leri MSYS2 CLANG64 DLL'lerine bağlıdır. Workbench çalıştırırken `%USERPROFILE%\msys64\clang64\bin`
   klasörünü PATH'e ekler. Bu klasör yoksa anlaşılır bir hata verir. Farklı bir konum için Ek seçenekler'e
   `{"msys_dir": "D:\\msys64"}` yazın.
-- polyMesher arayüzü varsayılan olarak Workbench'in kendi Python ortamında açılır (PyQt5 ve vtk kuruluysa). Bunlar
+- MiHAD Mesher arayüzü varsayılan olarak Workbench'in kendi Python ortamında açılır (PyQt5 ve vtk kuruluysa). Bunlar
   yoksa sırasıyla `bilesenler\polymesher\.venv` ve `Downloads\Claude_Mesher_BL\.venv` denenir. Hiçbiri yoksa
   `install_windows.bat` dosyasını çalıştırın.
-- FoamStudio, OSCAR'ın kendi ortamı yoksa Workbench ortamında açılır (PySide6, vtk ve pyvista kuruluysa).
+- MiHAD CFD arayüzü, kendi Python ortamı yoksa Workbench ortamında açılır (PySide6, vtk ve pyvista kuruluysa).
 - Bileşenleri özgün klasörlerinden yenilemek için `bilesenler\bilesenleri_guncelle.bat` dosyasını kullanın (bkz.
   `bilesenler\OKUBENI.md`).
 - **persistCAD'i depodaki kaynaktan derlemek** (ör. yeni bir persistCAD özelliği geldiğinde): **Araçlar > Bileşenleri
@@ -76,10 +76,10 @@ bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
 | Alan | Varsayılan | Açıklama |
 |---|---|---|
 | persistCAD dizini | `bilesenler\persistcad` | Exe'ler önce `bin\`, sonra eski düzendeki `build-clang64\bin\` altında aranır. |
-| polyMesher dizini | `bilesenler\polymesher` | `polyMesher.exe` ve `polymesher_gui.py` bu dizindedir. |
-| OSCAR / FoamStudio dizini | `bilesenler\oscar` | `GUI\run_foamstudio.py` ve `openfoam\bin` bu dizindedir. |
-| polyMesher arayüzü Python | Boş (otomatik) | Boşsa Workbench ortamı (PyQt5 ve vtk), sonra `.venv` klasörleri denenir. |
-| FoamStudio Python | `python` | FoamStudio'yu çalıştıran Python. |
+| MiHAD Mesher dizini | `bilesenler\polymesher` | `polyMesher.exe` ve `polymesher_gui.py` bu dizindedir. |
+| MiHAD CFD dizini | `bilesenler\oscar` | `GUI\run_foamstudio.py` ve `openfoam\bin` bu dizindedir. |
+| MiHAD Mesher arayüzü Python | Boş (otomatik) | Boşsa Workbench ortamı (PyQt5 ve vtk), sonra `.venv` klasörleri denenir. |
+| MiHAD CFD Python | `python` | MiHAD CFD'yi çalıştıran Python. |
 | İşlemci sayısı | 1 | Çözücü için paralel işlemci sayısı. |
 | Tasarım noktası dosyalarını sakla | Açık | Kapalıyken, saklanmayan tasarım noktalarının dosyaları silinir. |
 | `foam_root` | Boş | Boşsa sırasıyla `<solver_dir>\openfoam`, `<solver_dir>\runtime\windows` ve `<solver_dir>\..\openfoam` aranır. Ortam değişkeni `FOAMSTUDIO_FOAM_ROOT` de kullanılır. |
@@ -99,20 +99,20 @@ Dikkat: `foam_root` ve `paraview_exe` alanları etiketsiz, anahtar adlarıyla g�
 Bu örnek bir boru akışı analizini baştan sona anlatır.
 
 1. **Dosya ▸ Yeni** (Ctrl+N) ile yeni proje açın.
-2. Araç Kutusu'nda **Analiz Sistemleri ▸ Akış Analizi (OSCAR)** öğesini şemaya sürükleyin. Sistem A oluşur: A1 Geometri, A2 Ağ, A3 Kurulum, A4 Çözüm, A5 Sonuçlar.
+2. Araç Kutusu'nda **Analiz Sistemleri ▸ Akış Analizi (MiHAD CFD)** öğesini şemaya sürükleyin. Sistem A oluşur: A1 Geometri, A2 Ağ, A3 Kurulum, A4 Çözüm, A5 Sonuçlar.
 3. **Geometri (A1)** hücresine çift tıklayın. Hücrenin henüz belgesi yoksa hücre dizininde boş bir `geometri.pcad` oluşturulur ve persistCAD onunla açılır. Elinizdeki bir `.pcad` dosyasını kullanmak için A1'e sağ tıklayıp **Geometri İçe Aktar (.pcad)…** seçin (bkz. 3.1).
 4. Modeli persistCAD'de oluşturun ya da düzenleyin ve **Ctrl+S** (ya da **designLoop için kaydet**) ile kaydedin. Ardından pencereyi kapatın. Kaydettiyseniz Geometri hücresi arka planda otomatik güncellenir. Yeni STEP ve adlandırılmış seçimler Ağ hücresine geçer.
 5. Geometride tanımlı **adlandırılmış seçimler** (yüzler) ağ aşamasında yama olarak kullanılır. Yüz adları birbirinin alt dizesi olmamalıdır. Örneğin `inlet` ve `inlet2` çakışır. Eşleşme alt dizeyle yapılır ve çakışmada günlüğe uyarı düşer.
-6. **Ağ (A2)** hücresine çift tıklayın (ya da sağ tıklayıp **Düzenle…** seçin). Geometri güncel değilse önce o güncellenir. Ardından gömülü polyMesher arayüzü geometri, yamalar ve hücre ayarlarıyla dolu olarak açılır. Yama tiplerini ve ağ ayarlarını yapın. Kapatmadan önce mutlaka **Projeyi kaydet** düğmesine basın. Kayıt yapılmadan kapatılırsa ayarlar alınmaz.
-   polyMesher'da hacim ağını üretip **Kaydet**'e bastığınızda Workbench bu ağı **benimser** (ANSYS Meshing gibi): ağ
+6. **Ağ (A2)** hücresine çift tıklayın (ya da sağ tıklayıp **Düzenle…** seçin). Geometri güncel değilse önce o güncellenir. Ardından gömülü MiHAD Mesher arayüzü geometri, yamalar ve hücre ayarlarıyla dolu olarak açılır. Yama tiplerini ve ağ ayarlarını yapın. Kapatmadan önce mutlaka **Projeyi kaydet** düğmesine basın. Kayıt yapılmadan kapatılırsa ayarlar alınmaz.
+   MiHAD Mesher'da hacim ağını üretip **Kaydet**'e bastığınızda Workbench bu ağı **benimser** (ANSYS Meshing gibi): ağ
    geçerliyse, kaydedilen ayarlar ağı üreten ayarlarla aynıysa ve geometri ağın üretildiği geometriyle aynıysa Ağ
-   hücresi hemen **Güncel** olur, polyMesher yeniden çalıştırılmaz; Mesajlar panelinde "polyMesher'da üretilen ağ
+   hücresi hemen **Güncel** olur, MiHAD Mesher yeniden çalıştırılmaz; Mesajlar panelinde "MiHAD Mesher'da üretilen ağ
    benimsendi (N hücre, geçerli) — A2 güncel; alt hücreler güncelleme bekliyor" görünür. Kayıt pencere açıkken de
    alınır (kapatmanız gerekmez). Ağ geçersizse (MESH INVALID), ayarları ağı ürettikten sonra değiştirdiyseniz, ağ hiç
-   üretilmediyse ya da polyMesher açıkken geometri değiştiyse ağ benimsenmez: hücre "güncelleme gerekli" olur ve nedeni
+   üretilmediyse ya da MiHAD Mesher açıkken geometri değiştiyse ağ benimsenmez: hücre "güncelleme gerekli" olur ve nedeni
    Mesajlar panelinde yazar. Uzun ağ üretimi **kendiliğinden başlatılmaz**; **Güncelle** ile siz başlatırsınız.
    Hiçbir şeyi değiştirmeden açıp kapatır ya da aynen kaydederseniz hücre ve alt hücrelerin durumu değişmez.
-7. **Kurulum (A3)** hücresine sağ tıklayıp **Düzenle…** seçin. FoamStudio açılır. Sınır koşullarını ve çözücü ayarlarını girin, kaydedin ve pencereyi kapatın.
+7. **Kurulum (A3)** hücresine sağ tıklayıp **Düzenle…** seçin. MiHAD CFD açılır. Sınır koşullarını ve çözücü ayarlarını girin, kaydedin ve pencereyi kapatın.
 8. **Araçlar ▸ Proje Güncelle** (F5) ile güncel olmayan tüm hücreleri çalıştırın. İlerleme panelinden ve Mesajlar sekmesinden takip edebilirsiniz.
 9. Çözüm bittikten sonra **Sonuçlar (A5)** hücresine çift tıklayın ya da sağ tık ▸ **Sonuçları Görüntüle** seçin.
 10. **Dosya ▸ Kaydet** (Ctrl+S) ile projeyi kaydedin.
@@ -129,7 +129,7 @@ ANSYS Workbench'te olduğu gibi geometri projeye aittir:
   STEP'i persistCAD'in **STEP İçe Aktar** (`ImportStep`) özelliğiyle okuyan yeni bir `geometri.pcad` olur (yol belgeye
   göre göreli; önceki belge `geometri_<zaman>.pcad.bak` olarak saklanır). Çift tık persistCAD'i bu belgeyle açar: ölçek,
   öteleme, birim, gövde seçenekleri özellik ağacında düzenlenir, üzerine sketch / Extrude eklenebilir. STEP'teki yüz
-  adları (`ADVANCED_FACE('inlet', …)`) adlandırılmış seçim olur; **Güncelle** STEP'i ve bu adları (polyMesher yamaları)
+  adları (`ADVANCED_FACE('inlet', …)`) adlandırılmış seçim olur; **Güncelle** STEP'i ve bu adları (MiHAD Mesher yamaları)
   aşağı akışa verir. Swirler Tasarımı bağlıysa öğe devre dışıdır (geometri swirler'dan gelir). Yeni özellik için
   persistCAD exe'lerinin bu sürümün kaynağından derlenmiş olması gerekir (bkz. 1.1, **Bileşenleri Derle ve Güncelle**);
   eski exe ile güncelleme "pc_mkapp başarısız … ImportStep" iletisi verir.
@@ -146,7 +146,7 @@ ANSYS Workbench'te olduğu gibi geometri projeye aittir:
   oluşturulan arşive girer. **Sıfırla** hücre dizinini ve belgeyi siler.
 - Geometri hücresi bir Dış Veri hücresinden besleniyorsa (STEP / SCDOC) çift tık kaynağı ilişkili uygulamada açar.
 
-Sonuçlar hücresinin **viewer** ayarı görüntüleyiciyi belirler. Varsayılan `foamstudio`dur. `paraview` yazılırsa ParaView açılır. ParaView bulunamazsa FoamStudio açılır.
+Sonuçlar hücresinin **viewer** ayarı görüntüleyiciyi belirler. Varsayılan `foamstudio`dur. `paraview` yazılırsa ParaView açılır. ParaView bulunamazsa MiHAD CFD açılır.
 
 ### 3.2 Tasarım Araçları: Swirler Designer
 
@@ -162,7 +162,7 @@ Araç Kutusu'ndaki **Tasarım Araçları** bölümü bileşen tasarım yazılım
   "Swirler'dan al" bölgesiyle vurgulanır. Swirler sistemi solda oluşur ve Geometri hücresine veri aktarımı okuyla
   bağlanır.
 - Boş alana bırakırsanız (ya da çift tıklarsanız) bağımsız bir Swirler sistemi oluşur. Swirler Tasarımı hücresine
-  sağ tıklayıp **Yeni Sisteme Veri Aktar ▸ Akış Analizi (OSCAR)** seçerseniz zincir kurulur.
+  sağ tıklayıp **Yeni Sisteme Veri Aktar ▸ Akış Analizi (MiHAD CFD)** seçerseniz zincir kurulur.
 - Geometri hücresinde sağ tık ▸ **Yeniden Veri Al ▸ Swirler Designer** da aynı bağlantıyı kurar.
 - Swirler Tasarımı yalnız Geometri hücrelerine bağlanır. Bağlantıyı silerseniz Geometri hücresi eski davranışına
   döner (kendi `.pcad` belgesi varsa onu kullanır, yoksa "?").
@@ -184,7 +184,7 @@ Araç Kutusu'ndaki **Tasarım Araçları** bölümü bileşen tasarım yazılım
   pencere açıkken bile alır. Hücre ayarları yenilenir, yayınlanan girdilerin geçerli (DP0) değerleri eşitlenir.
   Swirler hücresi "güncelleme gerekli" (⚡), Geometri ve aşağısı "yenileme gerekli" (↻) olur. **Proje Güncelle**
   hepsini çalıştırır.
-- Swirler bir Akış Analizi (OSCAR) sistemine bağlıysa **akış alanı** (`swirler_cfd.step`) Geometri hücresine
+- Swirler bir Akış Analizi (MiHAD CFD) sistemine bağlıysa **akış alanı** (`swirler_cfd.step`) Geometri hücresine
   geometri olarak gönderilir. **Geometri hücresine çift tık** bu akış alanını persistCAD'de açar (güncel değilse
   önce Swirler ve Geometri güncellenir). Geometri persistCAD'de yalnızca görüntülenir; tasarımı değiştirmek için
   Swirler Designer'ı kullanın (Geometri'de sağ tık ▸ **Swirler Designer'ı Aç**).
@@ -440,12 +440,12 @@ boru_files\
 | Belirti | Olası neden ve çözüm |
 |---|---|
 | Geometri düzenlemesi sonuca yansımadı. | persistCAD'de **designLoop için kaydet** yapılmadan pencere kapatılmıştır. Kaydedip yeniden kapatın. |
-| Ağ ayarları alınmadı. | polyMesher'de **Projeyi kaydet** yapılmamıştır. Kaydedip GUI'yi kapatın. |
-| polyMesher'da ağ ürettim ama Ağ hücresi güncel görünmüyor. | Mesajlar panelindeki nedene bakın: ağ geçersiz, ayarlar ağdan sonra değişti, geometri değişti ya da proje kaydedilmedi. Geçerli ağı üretip polyMesher'da **Kaydet**'e basın ya da Workbench'te **Güncelle** ile ağı ürettirin. |
+| Ağ ayarları alınmadı. | MiHAD Mesher'de **Projeyi kaydet** yapılmamıştır. Kaydedip GUI'yi kapatın. |
+| MiHAD Mesher'da ağ ürettim ama Ağ hücresi güncel görünmüyor. | Mesajlar panelindeki nedene bakın: ağ geçersiz, ayarlar ağdan sonra değişti, geometri değişti ya da proje kaydedilmedi. Geçerli ağı üretip MiHAD Mesher'da **Kaydet**'e basın ya da Workbench'te **Güncelle** ile ağı ürettirin. |
 | Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
 | `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
 | Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve `mapFields` hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
-| Alan görüntüleri beklenenden farklı. | FoamStudio yama alanlarını pyvista yerine `pmgui.foam_binary` modülüyle okur. Görüntü farkı fark ederseniz not edin. |
+| Alan görüntüleri beklenenden farklı. | MiHAD CFD yama alanlarını pyvista yerine `pmgui.foam_binary` modülüyle okur. Görüntü farkı fark ederseniz not edin. |
 | Hücre "motor bulunamadı" ya da araç bulunamadı diyor. | Seçenekler'deki dizinleri ve Python yollarını kontrol edin. `foam_root` boşsa OpenFOAM çalışma zamanı üç klasörde aranır. |
 | Güncelleme sürerken şema değiştirilemiyor. | Güncelleme bitene kadar bekleyin ya da **Durdur** kullanın. |
 | Hücre "Kesildi" durumunda. | Önceki oturumda yarıda kalmıştır. **Güncelle** ile yeniden çalıştırın. |
@@ -456,7 +456,7 @@ boru_files\
 
 ## 10. Sahte motor kipi ile deneme
 
-Bileşen araçları kurulu değilse ya da uygulamayı denemek istiyorsanız sahte motor kipini kullanın. Bu kipte persistCAD, polyMesher ve OSCAR yerine kısa formüllerle hesap yapan sahte motorlar çalışır (ör. hacim, hücre sayısı, basınç düşümü). Şemadaki bağlantılar, durumlar, parametreler ve tasarım noktaları gerçek kipteki gibi davranır.
+Bileşen araçları kurulu değilse ya da uygulamayı denemek istiyorsanız sahte motor kipini kullanın. Bu kipte persistCAD, MiHAD Mesher ve MiHAD CFD yerine kısa formüllerle hesap yapan sahte motorlar çalışır (ör. hacim, hücre sayısı, basınç düşümü). Şemadaki bağlantılar, durumlar, parametreler ve tasarım noktaları gerçek kipteki gibi davranır.
 
 - GUI ile: `python run_workbench.py --fake`
 - Ortam değişkeniyle: `MTAGWB_FAKE_ENGINES=1`
@@ -465,3 +465,60 @@ Bileşen araçları kurulu değilse ya da uygulamayı denemek istiyorsanız saht
 - Sahte motorlarda hata üretmek için `workbench\engines\fake.py` içindeki `fail` ayarına bakın.
 
 Geliştiriciler için: Test paketi Linux'ta `QT_QPA_PLATFORM=offscreen` ile çalışır.
+
+
+---
+
+## 11. OSCAR Private ile akış analizi
+
+OSCAR Private, TEI'nin özgün C++ sonlu hacim çözücüsüdür; OpenFOAM kurulumu gerektirmez. Workbench'te iki şablonla kullanılır: **Akış Analizi (OSCAR Private)** (`fluid_flow_private`: Geometri, Ağ, Kurulum, Çözüm, Sonuçlar) ve bileşen olarak **OSCAR Private Çözücü** (`oscar_private`: Kurulum, Çözüm, Sonuçlar). Kurulum ve sonuç arayüzü OSCAR Private'a ait MiHAD CFD kopyasıdır (`bilesenler\oscar_private\GUI`, pencere başlığı "OSCAR Private CFD"); MiHAD CFD'deki MiHAD CFD ile aynı görünür.
+
+### 11.1 Akış
+
+1. **Kurulum**: Hücreye çift tıklayın; MiHAD CFD kopyası açılır. Modeli kurup kaydedin (`foamstudio.json`). **Güncelle** ile `workbench\engines\oscar_private_foamstudio.py` bu modeli OSCAR Private vakasına (`case.json`) çevirir ve `oscar_private --check` ile denetler. Desteklenmeyen bir seçim hata olarak Mesajlar'a düşer (aşağıdaki tablo).
+2. **Çözüm**: Kurulum vakasını kopyalar, modeli yeniden çevirir ve OSCAR Private çözücüsünü koşar. Sonuçlar OpenFOAM biçimli `<N>/` alan dizinleri, `postProcessing` raporları ve `foamstudio_residuals.json` (MiHAD CFD kalıntı grafiği) olarak yazılır.
+3. **Sonuçlar**: Hücreye çift tıklayınca MiHAD CFD kopyası (ya da hücre ayarına göre ParaView) açılır. Rapor tanımları (kütle debisi, ortalama basınç vb.) parametre olarak dışarı verilebilir.
+
+Sınır koşulu, malzeme, iterasyon sayısı gibi değerleri parametre yapmak MiHAD CFD akışındakiyle aynıdır (`boundaries.<ad>.velocity` vb.). Örnek: `ornekler\catal\olustur_private.py` (çatallanma örneğinin OSCAR Private sürümü).
+
+### 11.2 MiHAD CFD kopyasında desteklenenler ve desteklenmeyenler
+
+Desteklenmeyen seçenekler kopyada gri ve seçilemezdir (ipucu: "OSCAR Private bu seçeneği desteklemiyor"). Tablonun kaynağı `bilesenler\oscar_private\GUI\foamstudio\core\capabilities.py` ile çevirici `oscar_private_foamstudio.py`dir; ikisi birebir eşleşir.
+
+| Konu | Desteklenen | Desteklenmeyen (çeviride hata) |
+|---|---|---|
+| Çözücü / zaman | Basınç tabanlı, sürekli rejim, SIMPLE | Yoğunluk tabanlı çözücü, zamana bağlı çözüm |
+| Yerçekimi | Enerji kapalıyken | Enerji açıkken yerçekimi (kaldırma) |
+| Türbülans | Laminer, k-ω SST | k-ε türleri, Spalart-Allmaras, LES (SAS/DES, RSM, geçiş, inviscid), standart k-ω |
+| Duvar yaklaşımı | standard, spalding, low-re | Enhanced Wall Treatment |
+| Enerji | Açık/kapalı (sabit özellikli akışkan), tek bölgeye ısı kaynağı (tüm alana uygulanır) | Birden çok bölgede ısı kaynağı |
+| Malzeme | Sabit yoğunluk ve viskozite, tek akışkan | İdeal gaz, Boussinesq, Sutherland; birden çok malzemeli bölge |
+| Fizik modelleri | - | Tür / FGM yanma, ayrık faz (sprey/DPM), ateşleme |
+| Sınırlar | velocity-inlet, mass-flow-inlet, pressure-outlet, symmetry, empty; duvar no-slip / hareketli | pressure-inlet (toplam basınç), cyclic, wedge, constraint; kaymalı (zero-shear) duvar |
+| Isıl duvar koşulu | heat-flux, temperature, convection | - |
+| Giriş türbülansı | intensity + length-scale / hydraulic-diameter / viscosity-ratio, k-ω değerleri | - |
+| Yöntemler | Momentum birinci / ikinci mertebe upwind; kalıntı ölçütleri | quick, bounded-central, central |
+| Başlatma | Standart | Hibrit (potentialFoam), bölgesel başlatma (Patch / setFields) |
+| Raporlar | Yüzey, hacim, kuvvet raporları | - |
+| Ağ | Hazır polyMesh klasörü, MiHAD Mesher çıktısı | Fluent `.msh` doğrudan içe aktarma ve OpenFOAM aracı gerektiren menüler (Check, Quality, Scale, Transform, Renumber, Box Mesh, Reconstruct Case, VTK, decomposePar) |
+| Workbench ayarları | - | Serbest akım (`freestream`), kuvvet katsayısı (`forceCoeffs`) ayarları |
+
+### 11.3 Uyarılar
+
+- **Her çözüm baştan başlar.** OSCAR Private her koşuda başlangıç değerlerinden başlar; önceki çözümden devam (restart) yoktur. Workbench Çözüm hücresi de eski sonuçları temizleyip yeniden çevirir.
+- **Seri çözücü.** Çekirdek sayısı 1'den büyük istenirse çeviri "seri çalışır" uyarısı verir; paralel (decomposePar) yoktur. Yakınsama sonrası ortalama (`average_iterations`) da desteklenmez.
+- **Isıl duvar fonksiyonu.** OSCAR Private ısıl duvar fonksiyonu Jayatilleke (P-fonksiyonlu) kullanır; FoamStudio/OpenFOAM `alphatWallFunction` kullanır. Enerji açık, türbülanslı ve ısı geçişli duvarlarda (low-re hariç) duvar ısı geçişi OpenFOAM sonuçlarından farklı çıkabilir; çeviri bunu bilgi olarak bildirir. Isı geçişi karşılaştırmalarında bu farkı hesaba katın.
+- **Çarpık / dik olmayan ağlarda karşılaştırma.** OSCAR Private gradyanı ağırlıklı en küçük karelerdir; OpenFOAM varsayılanı Gauss linear'dır. k-ω konveksiyonu her zaman birinci mertebe upwind'dir. Yüksek çarpıklık ya da dik olmama olan ağlarda OpenFOAM (Gauss linear) ile sonuçlar birebir örtüşmez; kıyaslarken ağ kalitesini (max non-orthogonality, skewness) kontrol edin ve farkı çözücü farkı olarak yorumlamadan önce ağı iyileştirin.
+- **Hız ölçütleri.** U bileşenleri ve k/omega için ayrı ölçütler verilse de OSCAR Private tek ölçüt olarak en büyüğünü kullanır.
+
+### 11.4 MiHAD CFD'deki Calculate ile Workbench Çözüm hücresi
+
+| | MiHAD CFD kopyasında **Calculate** | Workbench **Çözüm** hücresi |
+|---|---|---|
+| Nerede koşar | Kurulum vakası dizininde (Kurulum hücresinin vakası) | Kurulum vakasının kopyasında (hücrenin kendi çalışma dizini) |
+| Eski sonuçlar | Vaka dizinindeki eski `<N>/` ve `postProcessing` silinir | Kopyada eski sonuçlar temizlenir; Kurulum vakası değişmez |
+| Parametreler | Modeldeki değerler | Parametre kümesi / DOE / optimizasyon değerleri (ör. iterasyon sayısı) uygulanarak yeniden çevrilir |
+| Hücre durumu / çıktılar | Workbench hücre durumunu ve çıktı parametrelerini güncellemez | Durum, yakınsama, kalıntılar ve çıktı parametreleri hücreye işlenir; DOE ve optimizasyon yalnız bunu kullanır |
+| Kullanım | Kurulumu denemek, kalıntıları canlı izlemek | Kayıtlı sonuç ve tasarım noktası hesabı |
+
+Calculate sonuçları Workbench parametrelerine yansımaz; tasarım noktası ve optimizasyon için Çözüm hücresini güncelleyin.

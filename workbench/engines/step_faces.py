@@ -268,5 +268,5 @@ def match_named_faces(step_text: str, pts: np.ndarray, tris: np.ndarray, face: n
         result.setdefault(n, []).append(f)
     for nf in named:
         if nf["surface"] is not None and nf["name"] not in result:
-            warn.append(f"'{nf['name']}': polyMesher yüzlerinde karşılığı bulunamadı")
+            warn.append(f"'{nf['name']}': MiHAD Mesher yüzlerinde karşılığı bulunamadı")
     return result, warn

@@ -325,10 +325,10 @@ class SwirlerDesignEngine(CellEngine):
                 except (OSError, ValueError):
                     cur = None
                 if cur != design:
-                    write_design(pf, design, {"source": "MTAG Workbench"})
+                    write_design(pf, design, {"source": "MiHAD Workbench"})
             return pf
         if isinstance(design, dict) and design:
-            return write_design(pf, design, {"source": "MTAG Workbench"})
+            return write_design(pf, design, {"source": "MiHAD Workbench"})
         self.backend_init(self._settings(ctx), int(num(st.get("preset"), 0) or 0), pf, getattr(ctx, "log", None))
         return pf
 
@@ -627,7 +627,7 @@ class SwirlerDesignEngine(CellEngine):
                     design[k] = v
                     changed = True
                 if changed:
-                    write_design(pf, design, {"source": "MTAG Workbench"})
+                    write_design(pf, design, {"source": "MiHAD Workbench"})
             except (OSError, ValueError) as exc:
                 ctx.log(f"UYARI: belge güncellenemedi: {exc}")
         write_json_atomic(pf.with_name(EDIT_STAMP), self.stamp_record(ctx))

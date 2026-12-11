@@ -29,6 +29,7 @@ from .dictio import Raw, fnum, vec, uniform, write_foam_file, foam_file
 from .model import CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO
 from . import polymesh
 from . import decomposition
+from . import debugmode
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
 
@@ -443,7 +444,7 @@ class CaseWriter:
                                   "FGM solver)."))
         if cht:
             msgs.append(("error", f"{s} needs a multi-region (fluid + solid) case. Multi-region "
-                                  "set-up is not available in this version of FoamStudio; use "
+                                  "set-up is not available in this version of MiHAD CFD; use "
                                   "fgm-studio to prepare such a case and run it with Run-FGM.bat."))
         if m.models.dpm.enabled and not spray_ok:
             msgs.append(("error", f"{s} has no discrete phase: select sprayFGMFoam (transient) "
@@ -1081,6 +1082,15 @@ class CaseWriter:
             body["maxDeltaT"] = fnum(run.max_delta_t)
         if self.ewt:
             body["libs"] = Raw('("' + self.lib_name("fgmEnhancedWallTreatment") + '")')
+        dbg = getattr(run, "debug_level", "off")
+        snap = debugmode.snapshot_controls(dbg, getattr(run, "debug_snapshot_every", 0),
+                                           getattr(run, "debug_snapshot_keep", 3))
+        if snap:
+            body["writeControl"] = "timeStep"
+            body.update(snap)
+        switches = debugmode.debug_switches(dbg)
+        if switches:
+            body["DebugSwitches"] = switches
         fos = self.function_objects()
         if fos:
             body["functions"] = fos
@@ -1156,6 +1166,10 @@ class CaseWriter:
                                         "libs": Raw("(utilityFunctionObjects)"),
                                         "writeControl": "onEnd", "writeOption": "anyWrite",
                                         "objects": Raw("(" + " ".join(derived) + ")")}
+        fos.update(debugmode.function_objects(
+            getattr(self.m.run, "debug_level", "off"), self.field_names(),
+            transient=not self.steady, fgm=self.fgm, raw=Raw,
+            compressible=not self.incompressible))
         if conv_end:
             # Last in the list: when it fires (writeAndEnd) OpenFOAM re-runs the whole function
             # object list once ("one more execute"); everything listed before it is then complete.

@@ -1,4 +1,4 @@
-/* MTAG Workbench başlatıcı: <kurulum>\python\pythonw.exe <kurulum>\run_workbench.py [argümanlar]
+/* MiHAD Workbench başlatıcı: <kurulum>\python\pythonw.exe <kurulum>\run_workbench.py [argümanlar]
    Kullanıcının başka Python kurulumlarından yalıtılır (PYTHONHOME/PYTHONPATH temizlenir, kullanıcı site-packages kapalı). */
 #define UNICODE
 #define _UNICODE
@@ -15,7 +15,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE p, LPWSTR args, int show) {
     swprintf(py, MAX_PATH * 2, L"%ls\\python\\pythonw.exe", root);
     swprintf(script, MAX_PATH * 2, L"%ls\\run_workbench.py", root);
     if (GetFileAttributesW(py) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(NULL, L"Gömülü Python bulunamadı (python\\pythonw.exe). Kurulumu onarın.", L"MTAG Workbench", MB_ICONERROR);
+        MessageBoxW(NULL, L"Gömülü Python bulunamadı (python\\pythonw.exe). Kurulumu onarın.", L"MiHAD Workbench", MB_ICONERROR);
         return 1;
     }
     SetEnvironmentVariableW(L"PYTHONHOME", NULL);
@@ -30,7 +30,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE p, LPWSTR args, int show) {
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi;
     if (!CreateProcessW(py, cmd, NULL, NULL, FALSE, 0, NULL, root, &si, &pi)) {
-        MessageBoxW(NULL, L"MTAG Workbench başlatılamadı.", L"MTAG Workbench", MB_ICONERROR);
+        MessageBoxW(NULL, L"MiHAD Workbench başlatılamadı.", L"MiHAD Workbench", MB_ICONERROR);
         return 1;
     }
     CloseHandle(pi.hThread);

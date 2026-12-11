@@ -61,3 +61,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           MTAGWB_NO_SYNC: "1"
         run: python -m pytest -q tests
+
+      # Radyal swirler tasarım ajanının araçları (OCC gerektiren tek test OCP yoksa atlanır).
+      - name: pytest (rrs_ajan)
+        working-directory: rrs_ajan
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests

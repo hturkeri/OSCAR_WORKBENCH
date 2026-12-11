@@ -89,7 +89,7 @@ def fluid(win, pos=(40, 40)):
 
 # --------------------------------------------------------------------------- pencere
 def test_window_opens(win):
-    assert "MTAG Workbench" in win.windowTitle()
+    assert "MiHAD" in win.windowTitle()
     assert "ANSYS" not in win.windowTitle()
     menus = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert menus == ["Dosya", "Düzen", "Görünüm", "Araçlar", "Birimler", "Yardım"]

@@ -68,6 +68,8 @@ CFG_RULES = {
     "cellEdgeFactor": V, "planarVolumeKeep": V, "planarSoftNonOrtho": V, "meshFormat": V,
     # diagnostics light (default since v27) | full: log / report detail only, never the mesh
     "diagnostics": NONE,
+    # full debug report (polyMesher debug off|on|full, debugFile): log / report files only, never the mesh
+    "debug": NONE, "debugFile": NONE,
     # v25: local repair of poor seeded tets (TET stage of the volume run)
     "capSeedRepair": V,
     # v25: Gmsh tet optimisation options (evaluation; defaults unchanged) and the partial acceptance of the cleanup

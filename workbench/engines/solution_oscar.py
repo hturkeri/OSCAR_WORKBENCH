@@ -12,15 +12,21 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 from workbench.core import hpc
 from workbench.core.registry import CellType
 
-from .base import (tool_setting, launch_gui, CellEngine, EngineContext, EngineError, EngineResult, check_cancel, guarded, num, run_process,
-                   upstream_output)
+from .base import (tool_setting, launch_gui, publish, CellEngine, EngineCancelled, EngineContext, EngineError, EngineResult,
+                   check_cancel, guarded, num, run_process, upstream_output)
+from . import freestream as fsx
 from .foamtools import latest_time_dir, read_counts, read_boundary
 from .oscar_common import foamstudio_command, foamstudio_env, gui_dir, app_cmd, load_foamstudio, native, require_installation, find_installation, sanitize_key
+
+STOP_FILE = "foamstudio.stop"     # = foamstudio casewriter.STOP_FILE (foamstudioStop abort fonksiyon objesi)
+STOP_GRACE_S = 120.0              # nazik durdurmada çözücünün yazıp çıkması için azami bekleme (hücre ayarı stop_grace_s)
+POST_LIMIT_S = 120.0              # nazik durdurmadan sonra reconstructPar için azami süre
 
 # fgmEWT'li durağan vakada yakınsama sonrası ortalama (designLoop specs/ornek_swirler.json: average_iterations 300).
 # fgmEWT ile epsilon residualControl'dan çıkarıldığı için ölçüt artık sağlanabiliyor; ortalamasız durmak swirl_chamber'ı
@@ -92,11 +98,65 @@ class SolutionLog:
                 self.fatal = ev[1]
 
 
+def request_graceful_stop(case: Path) -> None:
+    """Çözücüye nazik durdurma: foamstudio.stop (abort fonksiyon objesi, writeNow) + controlDict stopAt writeNow."""
+    try:
+        (case / STOP_FILE).write_text("stop\n", encoding="utf-8")
+    except OSError:
+        pass
+    cd = case / "system" / "controlDict"
+    try:
+        txt = cd.read_text(encoding="utf-8", errors="replace")
+        new = re.sub(r"(?m)^(\s*stopAt\s+)\S+;", r"\g<1>writeNow;", txt, count=1)
+        if new != txt:
+            cd.write_text(new, encoding="utf-8")
+    except OSError:
+        pass
+
+
+class _GracefulStop:
+    """ctx.cancel kurulunca çözücüye nazik durdurma gönderir; `grace` sn içinde bitmezse `kill` olayını kurar
+    (run_process süreç ağacını öldürür). solution_oscar_private'taki izleyici kalıbı."""
+
+    def __init__(self, ctx, case: Path, grace: float):
+        self.ctx, self.case, self.grace = ctx, case, float(grace)
+        self.kill = threading.Event()
+        self.done = threading.Event()
+        self.requested = False
+        self._t = threading.Thread(target=self._watch, daemon=True)
+
+    def __enter__(self):
+        self._t.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self._t.join(timeout=2)
+        try:
+            (self.case / STOP_FILE).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+    def _watch(self):
+        while not self.done.is_set():
+            if self.ctx.cancel.wait(0.1):
+                self.requested = True
+                self.ctx.log(f"Nazik durdurma: çözücü güncel adımı yazıp duracak (en çok {self.grace:g} s)")
+                request_graceful_stop(self.case)
+                if not self.done.wait(self.grace):
+                    self.ctx.log("UYARI: çözücü nazik durdurmaya yanıt vermedi; süreç ağacı sonlandırılıyor")
+                    self.kill.set()
+                return
+
+
 class OscarSolutionEngine(CellEngine):
     engine_id = "oscar_solution"
     cell_type = CellType.SOLUTION
-    title = "OSCAR Çözüm"
+    title = "MiHAD CFD Çözüm"
     input_types = (CellType.SETUP, CellType.SOLUTION)
+    #: update() ayrık hücre işçisinde (MiHAD kapansa da çözüm sürer; CANLI_IZLEME_PLAN §3)
+    detached_update = True
 
     # ------------------------------------------------------------------ sözleşme
     def accepts(self, src) -> bool:
@@ -115,9 +175,9 @@ class OscarSolutionEngine(CellEngine):
             return msgs                     # çözücü kümede çalışır; yerel OpenFOAM yalnız mapFields için (isteğe bağlı)
         inst = find_installation(ctx.settings, fs)
         if inst is None:
-            msgs.append("OpenFOAM çalışma zamanı bulunamadı (Seçenekler > OSCAR çözücü klasörü).")
+            msgs.append("OpenFOAM çalışma zamanı bulunamadı (Seçenekler > MiHAD CFD çözücü klasörü).")
         elif self.nprocs(ctx) > 1 and not inst.parallel_available:
-            msgs.append("Çok çekirdekli çalıştırma MS-MPI'li OSCAR kurulumu gerektirir.")
+            msgs.append("Çok çekirdekli çalıştırma MS-MPI'li MiHAD CFD kurulumu gerektirir.")
         return msgs
 
     def run_loc(self, ctx) -> tuple[str, int]:
@@ -189,6 +249,19 @@ class OscarSolutionEngine(CellEngine):
         launch_gui(cmd, env=foamstudio_env(ctx.settings), cwd=gui_dir(ctx.settings))
         return None                          # ayar geri alınmaz (yalnız izleme)
 
+    def watch(self, ctx, job):
+        """Süren çözüm işini MiHAD CFD'de izleme kipinde aç (DETJOB_WATCH; kalıntı/rapor geçmişi + canlı)."""
+        w = dict(getattr(job, "watch", None) or {})
+        case = w.get("case_dir") or str(ctx.workdir / "case")
+        if not os.path.isdir(case):
+            raise EngineError("Çözüm vakası henüz hazırlanmadı; biraz sonra yeniden deneyin.")
+        cmd = foamstudio_command(ctx.settings, case)
+        env = foamstudio_env(ctx.settings)
+        env.pop("DESIGNLOOP_SAVE_TO", None)
+        env["DETJOB_WATCH"] = str(getattr(job, "job_dir", job))
+        ctx.log("> " + " ".join(cmd) + f"   (izleme: DETJOB_WATCH={env['DETJOB_WATCH']})")
+        return launch_gui(cmd, env=env, cwd=gui_dir(ctx.settings))
+
     @guarded
     def update(self, ctx) -> EngineResult:
         fs = load_foamstudio(ctx.settings)
@@ -205,7 +278,17 @@ class OscarSolutionEngine(CellEngine):
         solver = (setup_cell.outputs or {}).get("solver") or ""
         case = ctx.workdir / "case"
         ctx.workdir.mkdir(parents=True, exist_ok=True)
+        # FoamStudio'nun bu vakada kendi başlattığı (ayrık) hesap sürüyorsa vaka silinip yeniden kurulmaz
+        try:
+            from workbench.core import detjob
+            own = detjob.find_active(case) if (case / detjob.DIRNAME).is_dir() else None
+        except Exception:  # noqa: BLE001
+            own = None
+        if own is not None:
+            raise EngineError(f"Bu çözüm vakasında MiHAD CFD'den başlatılmış bir hesap sürüyor ({own.title or own.job_id}); "
+                              "önce onu MiHAD CFD'de durdurun ya da bitmesini bekleyin.")
         _copy_case(Path(setup_case), case)
+        publish(ctx, phase="prepare", gui_ready=True, case_dir=case)
         # modeli çözüm ayarlarıyla yeniden yaz (iterasyon, çekirdek sayısı -> controlDict, decomposeParDict)
         model = fs.model.CaseModel.load(case)
         iters = (ctx.params or {}).get("iterations", st.get("iterations"))
@@ -230,12 +313,13 @@ class OscarSolutionEngine(CellEngine):
         flags = [] if on_hpc else list(getattr(inst, "solver_flags", []) or [])
         self._set_average(ctx, model, w, flags)
         w.write_system()
+        fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
         if not on_hpc:
             if not inst.has_app(solver):
                 raise EngineError(f"Çözücü bulunamadı: {inst.exe(solver)}")
             if nprocs > 1 and not inst.parallel_available:
-                raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li OSCAR kurulumu gerekli.")
+                raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
         env = inst.environment() if inst is not None else None
         if inst is not None:
             self._map_previous(ctx, fs, inst, case, env)
@@ -250,14 +334,21 @@ class OscarSolutionEngine(CellEngine):
             txt = cd.read_text(encoding="utf-8", errors="replace")
             n_it = int(model.run.iterations)
             cd.write_text(re.sub(r"(?m)^(\s*writeInterval\s+)\S+;", rf"\g<1>{n_it};", txt, count=1), encoding="utf-8")
+        grace = num(st.get("stop_grace_s"), STOP_GRACE_S)
+        try:
+            (case / STOP_FILE).unlink(missing_ok=True)       # eski durdurma işareti yeni koşuyu durdurmasın
+        except OSError:
+            pass
         if on_hpc:
             rc = self._run_hpc(ctx, prof, w, solver, nprocs, case, slog)
         elif nprocs == 1:
-            rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed, cancel=ctx.cancel,
-                             log_file=logfile)
+            publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
+            with _GracefulStop(ctx, case, grace) as gs:
+                rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
+                                 cancel=gs.kill, log_file=logfile)
         else:
-            rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile)
-        if flags and rc == 0 and not slog.fatal:
+            rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile, grace=grace)
+        if flags and rc == 0 and not slog.fatal and not ctx.cancel.is_set():
             from .foam_fallback import write_surface_reports
             write_surface_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log)
         slog.close()
@@ -341,7 +432,8 @@ class OscarSolutionEngine(CellEngine):
             download_on_failure=(log_name, "log.decomposePar", "log.renumberMesh", "log.reconstructPar",
                                  remote.RUN_LOG, remote.RUN_SCRIPT, remote.SCHED_OUT))
 
-    def _parallel(self, ctx, inst, w, solver: str, n: int, case: Path, env, slog, logfile: Path) -> int:
+    def _parallel(self, ctx, inst, w, solver: str, n: int, case: Path, env, slog, logfile: Path,
+                  grace: float = STOP_GRACE_S) -> int:
         cn = native(case)
         for app in ("decomposePar", "reconstructPar"):
             if not inst.has_app(app):
@@ -363,12 +455,20 @@ class OscarSolutionEngine(CellEngine):
             if rc != 0:
                 raise EngineError(f"renumberMesh başarısız (kod {rc})")
         sargs = [*(getattr(inst, "solver_flags", []) or []), "-parallel", "-case", cn]
-        rc = run_process(mpi_cmd(n, solver, sargs) if mpi_cmd else [mpiexec, "-n", str(n), str(inst.exe(solver)), *sargs],
-                         cwd=case, env=env,
-                         log=slog.feed, cancel=ctx.cancel, log_file=logfile)
-        check_cancel(ctx)
+        publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
+        with _GracefulStop(ctx, case, grace) as gs:
+            rc = run_process(mpi_cmd(n, solver, sargs) if mpi_cmd else
+                             [mpiexec, "-n", str(n), str(inst.exe(solver)), *sargs],
+                             cwd=case, env=env, log=slog.feed, cancel=gs.kill, log_file=logfile)
+        if ctx.cancel.is_set():
+            # nazik durdurma: yazılan son zaman yine birleştirilir (sınırlı süre), sonuç "İptal edildi"
+            publish(ctx, phase="post")
+            run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", cn]), cwd=case, env=env,
+                        log=ctx.log, timeout=POST_LIMIT_S, log_file=case / "log.reconstructPar")
+            raise EngineCancelled()
         if rc != 0:
             return rc
+        publish(ctx, phase="post")
         rc2 = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", cn]), cwd=case, env=env, log=ctx.log,
                           cancel=ctx.cancel, log_file=case / "log.reconstructPar")
         check_cancel(ctx)

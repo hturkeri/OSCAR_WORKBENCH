@@ -859,7 +859,7 @@ def write_report(project: "Project", req: "Cell", out_dir: str | Path | None = N
             tds.append(f"<td{c}>{e(txt)}</td>")
         parts.append(f"<tr class='{cls}'>" + "".join(tds) + "</tr>")
     parts.append("</table><p style='color:#666;font-size:11px'>✓ sağlanıyor (pay ≥ 0) · ✗ sağlanmıyor · — ölçülmedi"
-                 " · Pay sınırla aynı birimde. MTAG Workbench İsterler sistemi (docs/ISTERLER.md).</p></body></html>")
+                 " · Pay sınırla aynı birimde. MiHAD Workbench İsterler sistemi (docs/ISTERLER.md).</p></body></html>")
     hp.write_text("".join(parts), encoding="utf-8")
     return hp, cp
 

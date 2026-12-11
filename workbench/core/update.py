@@ -31,6 +31,7 @@ except Exception:  # noqa: BLE001 - motor paketi henüz yoksa aynı alanlı yede
         log: Callable[[str], None] = print
         cancel: threading.Event = field(default_factory=threading.Event)
         settings: Any = None
+        publish: Any = None
 
 LogFn = Callable[[str, str], None]
 StageFn = Callable[[dict], None]
@@ -58,6 +59,12 @@ class Updater:
         self.cancel_event = threading.Event()
         self._stage_cb: StageFn | None = None    # DX izleme: değerlendirme sırasında hücre başlangıç/bitişi
         self._req_last: dict = {}                # son _run'ın İsterler durumları {cid: durum}
+        # ayrık hücre işleri (CANLI_IZLEME_PLAN §3.5)
+        self.detach_event = threading.Event()    # "arka planda sürdür": dp0 hücre işini bırak, hücre PENDING kalır
+        self.force_event = threading.Event()     # zorla durdur: hücre işinin süreç ağacı hemen öldürülür
+        self.on_cell_job: Callable[[str, dict], None] | None = None   # (uid, JobInfo.to_dict()) iş başladı/bağlandı
+        self._active_cancel: threading.Event | None = None
+        self._running_dp0 = True
 
     # ------------------------------------------------------------------ motorlar
     @property
@@ -161,6 +168,9 @@ class Updater:
         prj = self.project
         cancel = cancel or self.cancel_event
         is_dp0 = dp_dirname(dp) == "dp0"
+        self._active_cancel, self._running_dp0 = cancel, is_dp0
+        if not is_dp0 and self.detach_event.is_set():
+            cancel.set()                          # dp0 dışında "arka planda sürdür" = iptal
         with prj.lock:
             order = self._plan(targets)
             if values is None:
@@ -181,7 +191,7 @@ class Updater:
                     if not ok:
                         bad.add(cid)
                 continue
-            if cancel.is_set():
+            if cancel.is_set() or (is_dp0 and self.detach_event.is_set()):
                 return False
             with prj.lock:
                 ins = prj._input_cids(cell)
@@ -197,7 +207,7 @@ class Updater:
                 continue
             if not self._update_one(cell, dp, values, cancel, is_dp0):
                 bad.add(cid)
-                if cancel.is_set():
+                if cancel.is_set() or (is_dp0 and self.detach_event.is_set()):
                     return False
         # İsterler: bağlı araçlar güncellendikten sonra sağlanma durumu (docs/ISTERLER.md §4)
         from . import requirements as _rq
@@ -216,6 +226,29 @@ class Updater:
 
     def _update_one(self, cell: "Cell", dp: str, values: dict[str, Value], cancel: threading.Event,
                     is_dp0: bool) -> bool:
+        prep = self._prepare_one(cell, dp, values, cancel)
+        if prep is None:
+            return False
+        eng, ctx = prep
+        uid = cell.uid
+        try:
+            res = self._execute(eng, ctx, cell, dp)
+        except Exception as exc:  # noqa: BLE001
+            self.log("error", f"[{uid}] Hata: {exc}\n{traceback.format_exc()}")
+            with self.project.lock:
+                self.project._set_state(cell, CellState.FAILED, str(exc))
+            self._stage(cell, "failed", str(exc), workdir=ctx.workdir)
+            return False
+        from . import celljobs
+        if res is celljobs.DETACHED:
+            # MiHAD işi bıraktı; iş arka planda sürüyor, hücre PENDING kalır (yeniden açılışta adopt_running)
+            self.log("warning", f"[{uid}] iş arka planda sürüyor")
+            self._stage(cell, "failed", "İş arka planda sürüyor", workdir=ctx.workdir)
+            return False
+        return self._apply_result(cell, ctx, res, values, cancel, is_dp0)
+
+    def _prepare_one(self, cell: "Cell", dp: str, values: dict[str, Value], cancel: threading.Event):
+        """Motoru bul, bağlamı kur, doğrula, hücreyi PENDING yap → (motor, ctx) ya da None (hata işlendi)."""
         prj = self.project
         uid = cell.uid
         eng = self.engine_for(cell)
@@ -224,7 +257,7 @@ class Updater:
                 prj._set_state(cell, CellState.FAILED, f"Motor bulunamadı: {cell.engine_id}")
             self.log("error", f"[{uid}] Motor bulunamadı: {cell.engine_id}")
             self._stage(cell, "failed", f"Motor bulunamadı: {cell.engine_id}")
-            return False
+            return None
         with prj.lock:
             ctx = self.make_context(cell, dp, values, cancel)
         try:
@@ -236,23 +269,40 @@ class Updater:
                 prj._set_state(cell, CellState.ATTENTION, "; ".join(problems))
             self.log("warning", f"[{uid}] Dikkat: {'; '.join(problems)}")
             self._stage(cell, "failed", "; ".join(problems), workdir=ctx.workdir)
-            return False
+            return None
         with prj.lock:
             prj._set_state(cell, CellState.PENDING, "")
         if self._stage_cb is not None:
             self._stage(cell, "running", log=self._guess_log(cell, ctx, eng), workdir=ctx.workdir)
         self.log("info", f"[{uid}] {cell.title or cell.type.value} güncelleniyor ({dp_dirname(dp)})")
-        try:
-            res = eng.update(ctx)
-        except Exception as exc:  # noqa: BLE001
-            self.log("error", f"[{uid}] Hata: {exc}\n{traceback.format_exc()}")
-            with prj.lock:
-                prj._set_state(cell, CellState.FAILED, str(exc))
-            self._stage(cell, "failed", str(exc), workdir=ctx.workdir)
-            return False
+        return eng, ctx
+
+    def _execute(self, eng: Any, ctx: Any, cell: "Cell", dp: str) -> Any:
+        """Motoru çalıştır: ayrık hücre işi (celljobs.enabled) ya da süreç içinde eng.update(ctx).
+        Dönüş: EngineResult ya da celljobs.DETACHED."""
+        from . import celljobs
+        if not celljobs.enabled(eng, dp):
+            return eng.update(ctx)
+        uid = cell.uid
+
+        def on_job(job, _u=uid):
+            cb = self.on_cell_job
+            if cb is not None:
+                try:
+                    cb(_u, job.to_dict())
+                except Exception:  # noqa: BLE001
+                    pass
+        return celljobs.run(eng, ctx, dp, log=ctx.log, cancel=ctx.cancel, detach=self.detach_event,
+                            force=self.force_event, owner={"app": "mihad"}, on_job=on_job)
+
+    def _apply_result(self, cell: "Cell", ctx: Any, res: Any, values: dict[str, Value], cancel: threading.Event,
+                      is_dp0: bool) -> bool:
+        """Motor sonucunu hücreye uygula (çıktılar, çıktı parametreleri, durum)."""
+        prj = self.project
+        uid = cell.uid
         r_out = dict(getattr(res, "outputs", {}) or {})
         r_log = r_out.get("log") if isinstance(r_out.get("log"), str) else None
-        if cancel.is_set():
+        if cancel is not None and cancel.is_set():
             with prj.lock:
                 prj._set_state(cell, CellState.INTERRUPTED, "İptal edildi")
             self.log("warning", f"[{uid}] İptal edildi")
@@ -261,7 +311,7 @@ class Updater:
         if not getattr(res, "ok", False):
             msg = getattr(res, "message", "") or "Güncelleme başarısız"
             with prj.lock:
-                prj._set_state(cell, CellState.FAILED, msg)
+                prj._set_state(cell, CellState.INTERRUPTED if msg == "İptal edildi" else CellState.FAILED, msg)
             self.log("error", f"[{uid}] {msg}")
             self._stage(cell, "failed", msg, log=r_log, outputs=r_out, workdir=ctx.workdir)
             return False
@@ -304,6 +354,7 @@ class Updater:
     @journaled_updater
     def update_cell(self, uid: str, dp: str = "dp0", cancel: threading.Event | None = None) -> bool:
         """Hücreyi (önce üst hücreleri) güncelle."""
+        self._top_reset()
         c = self.project.get_cell(uid)
         ok = self._run([c.cid], dp=dp, cancel=cancel)
         if dp_dirname(dp) == "dp0":
@@ -312,6 +363,7 @@ class Updater:
 
     @journaled_updater
     def update_system(self, sys_id: str, dp: str = "dp0", cancel: threading.Event | None = None) -> bool:
+        self._top_reset()
         s = self.project.get_system(sys_id)
         ok = self._run(list(s.cell_ids), dp=dp, cancel=cancel)
         if dp_dirname(dp) == "dp0":
@@ -322,6 +374,7 @@ class Updater:
     def update_project(self, dp: str = "dp0", cancel: threading.Event | None = None,
                        include_dx: bool = False) -> bool:
         """Tüm (DX dışı; include_dx=True ise DX dahil) hücreleri güncelle. UNFULFILLED hücreler atlanır."""
+        self._top_reset()
         prj = self.project
         with prj.lock:
             targets = [c.cid for c in prj._cells.values()
@@ -352,6 +405,108 @@ class Updater:
     def cancel(self) -> None:
         """Varsayılan iptal olayını tetikle (GUI 'Durdur')."""
         self.cancel_event.set()
+
+    # ------------------------------------------------------------------ ayrık hücre işleri (CANLI_IZLEME_PLAN §3.5)
+    def detach(self) -> None:
+        """Süren dp0 hücre işini arka planda bırak (MiHAD kapanırken). dp0 dışı DP/DX'te iptal gibi davranır."""
+        self.detach_event.set()
+        if not self._running_dp0 and self._active_cancel is not None:
+            self._active_cancel.set()
+
+    def force_stop(self) -> None:
+        """Zorla durdur: iptal + hücre işinin / süreç içi araçların süreç ağaçları hemen öldürülür."""
+        self.force_event.set()
+        (self._active_cancel or self.cancel_event).set()
+        try:
+            from workbench.engines.base import kill_live_processes
+            kill_live_processes()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _top_reset(self) -> None:
+        j = getattr(self.project, "journal", None)
+        if j is None or getattr(j, "depth", 1) <= 1:      # iç içe çağrılarda (DX → update) temizleme
+            self.reset_events()
+
+    def reset_events(self) -> None:
+        """Yeni bir güncelleme öncesi ayrılma/zorla durdurma olaylarını temizle."""
+        self.detach_event.clear()
+        self.force_event.clear()
+
+    def cell_job(self, uid: str, dp: str = "dp0"):
+        """Hücrenin son ayrık motor işi (detjob.JobInfo; etkin ya da bitmiş) ya da None."""
+        from . import celljobs
+        try:
+            cell = self.project.get_cell(uid)
+        except Exception:  # noqa: BLE001
+            return None
+        return celljobs.find(self.project, cell, dp)
+
+    def adopt_running(self, uids: list[str] | None = None,
+                      cancel: threading.Event | None = None) -> dict[str, bool]:
+        """Proje açılışında hücre işlerini benimse: etkin + girdi anahtarı aynı → PENDING, bitene kadar izlenir ve
+        sonuç uygulanır; bitmiş (done/error) + anahtar aynı + hücre güncel değil → result.json doğrudan uygulanır;
+        anahtar farklı → uyarı, durum değişmez. Dönüş {uid: hücre güncel mi}."""
+        from . import celljobs, detjob
+        prj = self.project
+        cancel = cancel or self.cancel_event
+        self.reset_events()        # önceki güncellemeden kalan zorla durdur/ayrıl olayı benimsenen işi öldürmesin
+        self._active_cancel, self._running_dp0 = cancel, True
+        res_map: dict[str, bool] = {}
+        try:
+            pairs = celljobs.scan_project(prj, self.engines)
+        except Exception as exc:  # noqa: BLE001
+            self.log("warning", f"Hücre işleri taranamadı: {exc}")
+            return res_map
+        if uids is not None:
+            want = set(uids)
+            pairs = [(c, j) for c, j in pairs if c.uid in want or c.cid in want]
+        applied = False
+        for cell, job in pairs:
+            if cancel.is_set() or self.detach_event.is_set():
+                break
+            uid = cell.uid
+            eng = self.engine_for(cell)
+            if eng is None:
+                continue
+            with prj.lock:
+                values = prj.dp_values(_dp_name(prj, "dp0"))
+                ctx = self.make_context(cell, "dp0", values, cancel)
+            key = celljobs.input_key(eng, ctx)
+            if job.input_key != key:
+                if job.active():
+                    self.log("warning", f"[{uid}] süren iş farklı girdilerle başlatılmış; benimsenmedi ({job.job_id})")
+                continue
+            if job.active():
+                with prj.lock:
+                    prj._set_state(cell, CellState.PENDING, "")
+                self.log("info", f"[{uid}] süren iş izleniyor ({job.job_id})")
+                if self.on_cell_job is not None:
+                    try:
+                        self.on_cell_job(uid, job.to_dict())
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = celljobs.wait_result(job, ctx, log=ctx.log, cancel=cancel, detach=self.detach_event,
+                                           force=self.force_event, from_start=False)
+                if res is celljobs.DETACHED:
+                    self.log("warning", f"[{uid}] iş arka planda sürüyor")
+                    res_map[uid] = False
+                    continue
+            elif job.state in ("done", "error") and cell.state != CellState.UP_TO_DATE:
+                res = celljobs.result_from_job(job)
+                self.log("info", f"[{uid}] MiHAD kapalıyken biten işin sonucu uygulanıyor ({job.job_id})")
+            else:
+                if job.state == "lost":
+                    detjob.reap(job)
+                continue
+            res_map[uid] = self._apply_result(cell, ctx, res, values, cancel, True)
+            applied = True
+        if applied:
+            with prj.lock:
+                prj._recompute_derived()
+            prj.emit("parameters")
+            self._finish_dp0(all(res_map.values()))
+        return res_map
 
     # ------------------------------------------------------------------ tasarım noktaları
     def _snapshot(self) -> dict:
@@ -420,6 +575,7 @@ class Updater:
     def update_design_points(self, names: list[str] | None = None, cancel: threading.Event | None = None,
                              keep_files: bool | None = None) -> dict[str, bool]:
         """Seçili (None = tümü) DP'leri güncelle; her DP kendi dizininde (dp1/...)."""
+        self._top_reset()
         prj = self.project
         cancel = cancel or self.cancel_event
         names = names if names is not None else [d.name for d in prj.design_points]

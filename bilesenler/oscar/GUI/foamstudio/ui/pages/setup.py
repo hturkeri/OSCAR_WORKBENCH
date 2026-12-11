@@ -15,7 +15,7 @@ from .base import TaskPage
 
 class GeneralPage(TaskPage):
     title = "General"
-    help_text = ("Solver type and time map to the OSCAR application:\n\n"
+    help_text = ("Solver type and time map to the MiHAD CFD application:\n\n"
                  "  Pressure-Based + Steady    -> simpleFoam / rhoSimpleFoam / buoyantSimpleFoam\n"
                  "  Pressure-Based + Transient -> pimpleFoam / rhoPimpleFoam / buoyantPimpleFoam\n"
                  "  Density-Based             -> rhoCentralFoam\n\n"
@@ -95,7 +95,7 @@ class GeneralPage(TaskPage):
             self.fgm_solver.addItem(name, name)
             self.fgm_solver.setItemData(self.fgm_solver.count() - 1, FGM_SOLVER_INFO[name][3],
                                         Qt.ToolTipRole)
-        self.fgm_box.layout().addRow("OSCAR Application", self.fgm_solver)
+        self.fgm_box.layout().addRow("MiHAD CFD Application", self.fgm_solver)
         self.lay.addWidget(self.fgm_box)
         self.fgm_solver.activated.connect(self._fgm_solver)
         self.app_lbl = QLabel()
@@ -124,10 +124,10 @@ class GeneralPage(TaskPage):
         self.fgm_box.setVisible(self.m.models.fgm_on)
         set_combo(self.fgm_solver, g.fgm_solver)
         if self.m.models.fgm_on:
-            self.app_lbl.setText(f"OSCAR application: <b>{w.solver}</b>  (FGM thermo: "
+            self.app_lbl.setText(f"MiHAD CFD application: <b>{w.solver}</b>  (FGM thermo: "
                                  "properties from the flamelet table)")
             return
-        self.app_lbl.setText(f"OSCAR application: <b>{w.solver}</b>"
+        self.app_lbl.setText(f"MiHAD CFD application: <b>{w.solver}</b>"
                              f"  ({'incompressible' if w.incompressible else 'compressible, heRhoThermo' if w.solver != 'rhoCentralFoam' else 'hePsiThermo'})")
 
     def _fgm_solver(self, *_):

@@ -1,0 +1,12 @@
+MiHAD simge paketi — v1
+
+24 GUI simgesi, açık ve koyu tema.
+svg/light ve svg/dark: ayrı SVG dosyaları; doğal 24x24 koordinat sistemi.
+png: 24, 32, 48, 64, 96 piksel RGBA şeffaf sürümler.
+app/light ve app/dark: masaüstü ve görev çubuğu için SVG, 1024px PNG, çok boyutlu ICO ve 16–512px PNG dosyaları.
+ICO içerikleri: 16, 24, 32, 48, 64, 128, 256px.
+Görev çubuğu sürümü şeffaftır. Masaüstü simgesinde renkli yuvarlatılmış kare vardır; karenin dışı şeffaftır.
+
+Kullanım: GUI için SVG tercih edin. Qt QIcon ile SVG yüklenebilir; SVG desteğinin dağıtıma dahil olduğundan emin olun. Windows EXE kaynak simgesi ve pencere simgesi için ICO kullanın. Tema değişiminde ilgili light/dark dizininden simgeleri değiştirin. PNG boyutunu ekran ölçeklendirmesine göre seçin; örneğin 24 mantıksal pikselde yüzde 200 ölçek için 48px.
+
+Bunlar önceki tasarım panosundan ilhamla yeniden çizilmiş gerçek vektör varlıklardır; görüntünün otomatik izlenmiş birebir kopyaları değildir. Tüm SVG dosyaları gömülü path/shape içerir, yazı tipi ve dış görsel bağımlılığı yoktur. Küçük simgeler aynı kaynak vektörden rasterleştirilmiştir. Gerçek uygulamada Windows görev çubuğu ve ekran ölçeklendirme testi yapılmamıştır.

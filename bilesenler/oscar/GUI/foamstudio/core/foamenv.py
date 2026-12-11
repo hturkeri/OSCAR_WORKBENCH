@@ -232,7 +232,7 @@ class FoamInstallation:
         kind = "Windows x64 (MinGW)" if self.windows_binaries else "Linux"
         par = "serial (dummy Pstream)" if not self.parallel_available else "MS-MPI Pstream"
         fgm = self.fgm_solvers()
-        txt = (f"OSCAR CFD runtime {self.version}  |  {kind}  |  {self.wm_options}  |  {par}\n"
+        txt = (f"MiHAD CFD runtime {self.version}  |  {kind}  |  {self.wm_options}  |  {par}\n"
                f"Applications: {len(self.list_apps())}   Folder: {self.root}")
         if fgm:
             txt += "\nFGM solvers: " + ", ".join(fgm)

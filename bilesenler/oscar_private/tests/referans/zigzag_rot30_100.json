@@ -1,0 +1,115 @@
+{
+ "converged": true,
+ "elapsed_s": 0.160686448,
+ "energy": false,
+ "files": {
+  "boundary": "boundary.vtp",
+  "history": "residuals.csv",
+  "volume": "result.vtu"
+ },
+ "global": {
+  "inlet_mass_flow": 0.0001,
+  "mass_imbalance": -2.26850873156e-14,
+  "mass_imbalance_rel": -2.26850873156e-10,
+  "p_inlet_avg": 1.23638562473,
+  "p_outlet_avg": 0,
+  "pressure_drop": 1.23638562473
+ },
+ "iterations": 108,
+ "mesh": {
+  "cells": 2000,
+  "faces": 8120,
+  "max_non_orthogonality_deg": 25,
+  "max_skewness": 0.233153829078,
+  "min_volume": 5e-07,
+  "points": 4242,
+  "volume": 0.001
+ },
+ "patches": [
+  {
+   "U_avg": [
+    0.0866025403784,
+    0.05,
+    4.23516473627e-20
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": -0.0001,
+   "name": "inlet",
+   "p_avg": 1.23638562473,
+   "type": "velocity-inlet"
+  },
+  {
+   "U_avg": [
+    0.089435624045,
+    0.0446151360125,
+    0
+   ],
+   "area": 0.001,
+   "faces": 20,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 9.99999999773e-05,
+   "name": "outlet",
+   "p_avg": 0,
+   "type": "pressure"
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0.02,
+   "faces": 200,
+   "force": [
+    0.00107230754434,
+    0.000625546431367,
+    4.61599427095e-20
+   ],
+   "mass_flow": 0,
+   "name": "walls",
+   "p_avg": 0.599048502142,
+   "type": "wall/adiabatic"
+  },
+  {
+   "U_avg": [
+    0,
+    0,
+    0
+   ],
+   "area": 0,
+   "faces": 4000,
+   "force": [
+    0,
+    0,
+    0
+   ],
+   "mass_flow": 0,
+   "name": "frontBack",
+   "p_avg": 0,
+   "type": "empty"
+  }
+ ],
+ "residuals": {
+  "Ux": 7.23218523024e-08,
+  "Uy": 9.84277494599e-08,
+  "Uz": 0,
+  "continuity": 2.69618504672e-09,
+  "p": 7.5991814406e-07
+ },
+ "schema": "oscar-private-result/1",
+ "solver": "OSCAR Private",
+ "status": "converged",
+ "turbulence": "laminar",
+ "warnings": [],
+ "referans_notu": "İP-3z2 (2026-12-05) ilk referans: zigzag_poiseuille (25° zikzak) ağı --check-mesh --write-mesh ile polyMesh yazılıp z çevresinde 30° döndürülerek (regresyon.py DONDURULMUS) polyMesh yolundan koşulur; varsayılan sınırlı çarpıklık düzeltmesi (limit 0.5 + neighbours). dp/dx hatası 100x20 %1.222, 200x40 %0.336 (400x80 %0.086)."
+}

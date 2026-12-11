@@ -1,0 +1,29 @@
+{
+  "_aciklama": "ÖRNEK isterler dosyası. Değerler Swirler Designer varsayılan isterleri ve varsayılan CFD alanından alınmıştır (bilesenler/swirler/swirler/params.py; Wang vd. 2007: ΔP/P3 %4, 1 atm). Gerçek proje için kendi isterlerinizi girin; ajan eksik değeri uydurmaz, size sorar.",
+  "isterler": {
+    "P3_kPa": 101.325,
+    "T3_K": 300.0,
+    "dP_P3_max_yuzde": 5.0,
+    "dP_P3_tasarim_yuzde": 4.0,
+    "mdot_gs": 21.0,
+    "mdot_tol_yuzde": 10.0,
+    "S_min": 0.6,
+    "S_max": 2.0,
+    "primer_pay_min_yuzde": 20.0,
+    "primer_pay_max_yuzde": 60.0,
+    "D_max_mm": 50.0,
+    "L_max_mm": 30.0,
+    "D_t_min_mm": 10.0,
+    "donus": "CR",
+    "imalat": "eklemeli",
+    "malzeme": "Inconel 625",
+    "on_ayar": 0,
+    "D_liner_mm": 80.0,
+    "L_liner_mm": 150.0,
+    "D_plenum_mm": 60.0,
+    "L_plenum_mm": 20.0,
+    "yakit_tur": "onkarisik",
+    "yakit_formul": "CH4:1",
+    "phi": 0.7
+  }
+}

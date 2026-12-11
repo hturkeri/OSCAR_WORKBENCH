@@ -103,7 +103,7 @@ def install() -> Path | None:
     except OSError:
         return None
     _STATE.update(fh=fh, path=path, crash=crash, lock=threading.Lock())
-    fh.write(f"MTAG Workbench oturumu {datetime.datetime.now():%Y-%m-%d %H:%M:%S} — Python {sys.version.split()[0]}"
+    fh.write(f"MiHAD Workbench oturumu {datetime.datetime.now():%Y-%m-%d %H:%M:%S} — Python {sys.version.split()[0]}"
              f" — {sys.executable}\n")
     fh.flush()
     faulthandler.enable(file=crash, all_threads=True)

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "oscar": {
+      "type": "stdio",
+      "command": "{PYTHON}",
+      "args": ["-I", "{SCRIPT}", "--repo", "{REPO}"],
+      "env": {},
+      "timeout": 600000
+    }
+  }
+}
