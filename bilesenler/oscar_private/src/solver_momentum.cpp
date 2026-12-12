@@ -289,7 +289,9 @@ void Solver::momentumPredictor() {
         if (i == skipDir_) { res_.U[i] = 0; continue; }
         for (label c = 0; c < nC; ++c) bb[c] = b[i][c] - gradP_[c][i] * m_.V[c];
         x = Uc[i];
+        const auto ts = std::chrono::steady_clock::now();
         SolveStats st = M.solve(x, bb, cs_.num.solU);
+        if (profOn_) prof_.momSolve += std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
         res_.U[i] = st.initialResidual;
         for (label c = 0; c < nC; ++c) U[c][i] = x[c];
     }

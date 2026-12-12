@@ -276,9 +276,10 @@ void LduMatrix::diluPrecond(const std::vector<scalar>& rD, const std::vector<sca
 }
 
 // ----------------------------------------------------------------------------------------- PCG (DIC)
-// Paralel kipte (comm_ != nullptr) indirgemeler birleştirilir: bir güncellemenin kalıntı normu bir sonraki
-// yinelemenin ilk nokta çarpımıyla aynı allreduce'ta toplanır ("bekleyen denetim"). Yerel aritmetik ve
-// yakınsama kararları seri yolla aynıdır; yalnız senkronizasyon sayısı azalır (PCG: 3 -> 2, PBiCGStab: 5 -> 3).
+// Paralel kipte her güncellemeden sonra kalıntı normu HEMEN indirgenir (Hızlandırma 5). Eskiden bir sonraki yinelemenin
+// nokta çarpımıyla birleştiriliyordu ("bekleyen denetim"); bu bir allreduce kazandırıyor ama son yinelemede bir
+// önkoşul uygulamasını boşa harcıyordu. Rank içi ileti gecikmesi ~5 us iken boşa iş daha pahalı. Yerel aritmetik,
+// toplama sırası ve yakınsama kararları değişmedi -> sonuçlar bit düzeyinde aynı.
 SolveStats LduMatrix::pcg(std::vector<scalar>& x, const std::vector<scalar>& b, const SolverControls& c) const {
     SolveStats st;
     const size_t n = size_t(a_.nCells);
@@ -288,27 +289,13 @@ SolveStats LduMatrix::pcg(std::vector<scalar>& x, const std::vector<scalar>& b, 
     st.initialResidual = st.finalResidual = res0;
     if (st.initialResidual < c.tolerance) return st;
     dicFactor(rD);
-    const bool fused = comm_ != nullptr;
-    bool pending = false;   // son güncellemenin kalıntı denetimi henüz yapılmadı (yalnız paralel)
     auto converged = [&]() {
         return st.finalResidual < c.tolerance || st.finalResidual < c.relTol * st.initialResidual;
     };
     scalar wArAold = 0;
     for (int it = 0; it < c.maxIter; ++it) {
         dicPrecond(rD, r, w);
-        scalar wArA = dotp(w, r);
-        if (fused) {
-            redBuf_.resize(2);
-            redBuf_[0] = wArA;
-            redBuf_[1] = pending ? sumMag(r) : 0.0;
-            comm_->allreduceSum(redBuf_);
-            wArA = redBuf_[0];
-            if (pending) {
-                pending = false;
-                st.finalResidual = redBuf_[1] / norm;
-                if (converged()) break;
-            }
-        }
+        scalar wArA = gSum(dotp(w, r));
         if (it == 0) p = w;
         else {
             scalar beta = wArA / (wArAold + VSMALL);
@@ -324,18 +311,16 @@ SolveStats LduMatrix::pcg(std::vector<scalar>& x, const std::vector<scalar>& b, 
             r[i] -= alpha * q[i];
         }
         st.iterations = it + 1;
-        if (fused) {
-            pending = true;
-            continue;
-        }
-        st.finalResidual = sumMag(r) / norm;
+        st.finalResidual = gSum(sumMag(r)) / norm;
         if (converged()) break;
     }
-    if (pending) st.finalResidual = gSum(sumMag(r)) / norm;
     return st;
 }
 
 // ----------------------------------------------------------------------------------------- PBiCGStab (DILU)
+// Paralel kipte kalıntı denetimleri hemen indirgenir (bkz. PCG notu). Eski birleşik yol s-kalıntısı yakınsadığında
+// bir DILU önkoşulu + Amul'u boşa harcıyordu; momentum genelde 1-3 yinelemede bittiği için bu pahalıydı.
+// (t·t, t·s) tek allreduce'ta. Sonuçlar bit düzeyinde aynı.
 SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>& b, const SolverControls& c) const {
     SolveStats st;
     const size_t n = size_t(a_.nCells);
@@ -346,25 +331,10 @@ SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>
     if (st.initialResidual < c.tolerance) return st;
     diluFactor(rD);
     r0 = r;
-    const bool fused = comm_ != nullptr;
-    bool pending = false;
     auto converged = [&](scalar res) { return res < c.tolerance || res < c.relTol * st.initialResidual; };
     scalar rho = 1, alpha = 1, omega = 1;
     for (int it = 0; it < c.maxIter; ++it) {
-        scalar rhoNew = dotp(r0, r);
-        if (fused) {
-            redBuf_.resize(2);
-            redBuf_[0] = rhoNew;
-            redBuf_[1] = pending ? sumMag(r) : 0.0;
-            comm_->allreduceSum(redBuf_);
-            rhoNew = redBuf_[0];
-            if (pending) {
-                pending = false;
-                st.finalResidual = redBuf_[1] / norm;
-                if (converged(st.finalResidual)) break;
-                if (omega == 0.0) break;
-            }
-        }
+        scalar rhoNew = gSum(dotp(r0, r));
         if (std::fabs(rhoNew) < 1e-300) break;
         if (it == 0) p = r;
         else {
@@ -379,48 +349,35 @@ SolveStats LduMatrix::bicgstab(std::vector<scalar>& x, const std::vector<scalar>
         alpha = rho / r0v;
         for (size_t i = 0; i < n; ++i) s[i] = r[i] - alpha * v[i];
         st.iterations = it + 1;
-        scalar sres;
-        if (fused) {
-            // s-kalıntı denetimi t = A M⁻¹ s ile aynı indirgemede (son yinelemede bir önkoşul+Amul boşa gider)
-            diluPrecond(rD, s, z);
-            Amul(z, t);
-            redBuf_.resize(3);
-            redBuf_[0] = sumMag(s);
-            redBuf_[1] = dotp(t, t);
-            redBuf_[2] = dotp(t, s);
-            comm_->allreduceSum(redBuf_);
-            sres = redBuf_[0] / norm;
-            if (converged(sres)) {
-                for (size_t i = 0; i < n; ++i) x[i] += alpha * y[i];
-                st.finalResidual = sres;
-                break;
-            }
-            omega = redBuf_[1] > 1e-300 ? redBuf_[2] / redBuf_[1] : 0.0;
-        } else {
-            sres = sumMag(s) / norm;
-            if (converged(sres)) {
-                for (size_t i = 0; i < n; ++i) x[i] += alpha * y[i];
-                st.finalResidual = sres;
-                break;
-            }
-            diluPrecond(rD, s, z);
-            Amul(z, t);
-            scalar tt = dotp(t, t);
-            omega = tt > 1e-300 ? dotp(t, s) / tt : 0.0;
+        const scalar sres = gSum(sumMag(s)) / norm;
+        if (converged(sres)) {
+            for (size_t i = 0; i < n; ++i) x[i] += alpha * y[i];
+            st.finalResidual = sres;
+            break;
         }
+        diluPrecond(rD, s, z);
+        Amul(z, t);
+        scalar tt, ts;
+        if (comm_) {
+            redBuf_.resize(2);
+            redBuf_[0] = dotp(t, t);
+            redBuf_[1] = dotp(t, s);
+            comm_->allreduceSum(redBuf_);
+            tt = redBuf_[0];
+            ts = redBuf_[1];
+        } else {
+            tt = dotp(t, t);
+            ts = dotp(t, s);
+        }
+        omega = tt > 1e-300 ? ts / tt : 0.0;
         for (size_t i = 0; i < n; ++i) {
             x[i] += alpha * y[i] + omega * z[i];
             r[i] = s[i] - omega * t[i];
         }
-        if (fused) {
-            pending = true;
-            continue;
-        }
-        st.finalResidual = sumMag(r) / norm;
+        st.finalResidual = gSum(sumMag(r)) / norm;
         if (converged(st.finalResidual)) break;
         if (omega == 0.0) break;
     }
-    if (pending) st.finalResidual = gSum(sumMag(r)) / norm;
     return st;
 }
 

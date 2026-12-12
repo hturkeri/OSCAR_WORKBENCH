@@ -898,9 +898,9 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
     A.residual(x, b, r);
     st.initialResidual = st.finalResidual = A.gSum(sumMag(r)) / norm;
     if (st.initialResidual < c.tolerance) return st;
-    // paralel: son güncellemenin kalıntı normu bir sonraki yinelemenin (num, den) indirgemesine katılır
-    const bool fused = comm_ != nullptr;
-    bool pending = false;
+    // paralel: indirgemeler (num, den) ve (pq, pr) çiftler halinde. Kalıntı normu güncellemeden hemen sonra indirgenir
+    // (Hızlandırma 5: eskiden bir sonraki yinelemeye katılıyordu ve her çözümde bir V-döngüsü boşa gidiyordu).
+    const bool par = comm_ != nullptr;
     auto converged = [&]() {
         return st.finalResidual < c.tolerance || st.finalResidual < c.relTol * st.initialResidual;
     };
@@ -917,16 +917,11 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
             scalar num = 0;
             for (size_t i = 0; i < n; ++i) num += w[i] * (r[i] - rOld[i]);
             scalar den = dotp(wOld, rOld);
-            if (fused) {
-                std::vector<scalar> red{num, den, pending ? sumMag(r) : 0.0};
+            if (par) {
+                std::vector<scalar> red{num, den};
                 comm_->allreduceSum(red);
                 num = red[0];
                 den = red[1];
-                if (pending) {
-                    pending = false;
-                    st.finalResidual = red[2] / norm;
-                    if (converged()) break;
-                }
             }
             scalar beta = num / (den + 1e-300);
             if (beta < 0) beta = 0;
@@ -934,7 +929,7 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
         }
         A.Amul(p, q);
         scalar pq = dotp(p, q), pr = dotp(p, r);
-        if (fused) {
+        if (par) {
             std::vector<scalar> red{pq, pr};
             comm_->allreduceSum(red);
             pq = red[0];
@@ -951,14 +946,9 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
             r[i] = rOld[i] - alpha * q[i];
         }, pool_);
         st.iterations = it + 1;
-        if (fused) {
-            pending = true;
-            continue;
-        }
-        st.finalResidual = sumMag(r) / norm;
+        st.finalResidual = A.gSum(sumMag(r)) / norm;
         if (converged()) break;
     }
-    if (pending) st.finalResidual = A.gSum(sumMag(r)) / norm;
     return st;
 }
 

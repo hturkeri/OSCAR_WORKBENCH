@@ -569,7 +569,10 @@ void Solver::pressureCorrectorPar() {
 // İP-8b1: tek noktadan basınç çözümü. Seçim cs_.num.pressureSolver: "GAMG" -> gamg_, diğerleri LduMatrix::solve
 // (PCG/PBiCGStab/GaussSeidel/auto). İleride: "gpu" arka ucu buraya bağlanır. Paralelde M.setComm sonrası toplu işlemdir.
 SolveStats Solver::solvePressure(LduMatrix& M, std::vector<scalar>& x, const std::vector<scalar>& b) {
-    return cs_.num.pressureSolver == "GAMG" ? gamg_.solve(M, x, b, cs_.num.solP) : M.solve(x, b, cs_.num.solP);
+    const auto t0 = std::chrono::steady_clock::now();
+    SolveStats st = cs_.num.pressureSolver == "GAMG" ? gamg_.solve(M, x, b, cs_.num.solP) : M.solve(x, b, cs_.num.solP);
+    if (profOn_) prof_.pSolve += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return st;
 }
 
 // İP-8b3 paralel: işlemci yüzleri sınır gibi (d[sahip] += phi, yerel yön) toplanır; hücre başına kanonik CSR sırası

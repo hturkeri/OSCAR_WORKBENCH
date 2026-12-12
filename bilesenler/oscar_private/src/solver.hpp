@@ -172,6 +172,13 @@ public:
     CaseSpec& cs_;
     ParContext* par_ = nullptr;           // İP-8b1: nullptr = seri
     ThreadPool* pool_ = nullptr;          // İP-8t: forRange ve LduMatrix/Gamg bu havuzu kullanır (nullptr: seri)
+    // OSCAR_PROFILE=1: aşama süreleri (s; rank başına, sonunda rank'lar arası en büyük ve rank 0 basılır). Sonucu değiştirmez.
+    struct PhaseTimes {
+        double mom = 0, momSolve = 0, press = 0, pSolve = 0, bnd = 0, cont = 0, turb = 0, energy = 0, total = 0;
+    };
+    bool profOn_ = false;
+    PhaseTimes prof_;
+    void printPhaseTimes();
     bool gathered_ = false;               // GatheredTag kurucusu (çözmez)
     label nPhys_ = 0;                     // fiziksel yüz sonu: [nI, nPhys_) fiziksel sınır, [nPhys_, nF) işlemci yüzleri
     int nOrigPatches_ = 0;                // cs_.boundaries ile eşleşen (özgün) yama sayısı

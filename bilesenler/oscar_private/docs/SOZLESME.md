@@ -381,6 +381,15 @@ broadcast, broadcastVec, gather, gatherVec, barrier).
   MPI standardı yalnız `MPI_TAG_UB ≥ 32767` garanti eder ve MPI arka ucu etiketleri +4 kaydırır. Negatif etiketler `−1..−4`
   (`kTagReduce`, `kTagBcast`, `kTagGather`, `kTagBarrier`) toplu işlemlere ayrılmıştır. Toplu işlemler tüm rank'larca aynı sırada ve
   aynı argüman boyutlarıyla çağrılmalıdır.
+* **ThreadWorld alım gecikmesi (Hızlandırma 5, 2026-12-12).** Alıcı rank, ileti yoksa uyumadan önce en çok `OSCAR_COMM_SPIN_US`
+  mikrosaniye (varsayılan 50; `0` kapatır) kilitsiz döner-bekler; gönderen yalnız uyuyan alıcı varsa uyandırır. Rank sayısı donanım iş
+  parçacığı sayısını aşarsa dönme kendiliğinden kapanır. Ölçüm (4 çekirdek): 4 rank allreduce 51 → 5 µs, komşu halo 13 → 4 µs.
+  Sonuçlar değişmez (yalnız zamanlama).
+* **Krylov yakınsama denetimi (Hızlandırma 5).** PCG, PBiCGStab ve GAMG-FCG paralelde kalıntı normunu güncellemeden hemen sonra
+  indirger (eskiden bir sonraki yinelemenin nokta çarpımıyla birleştirilip her çözümde bir önkoşul/Amul ya da bir V-döngüsü boşa
+  harcanıyordu). Aritmetik ve toplama sırası aynı: sonuçlar ve yineleme sayıları bit düzeyinde değişmedi.
+* **Aşama profili.** `OSCAR_PROFILE=1` ortam değişkeni koşu sonunda rank 0 ve rank'lar arası en büyük süreyle momentum (montaj +
+  çözüm), basınç (montaj + çözüm), sınır güncelleme, süreklilik, türbülans ve enerji sürelerini stdout'a yazar (sonuçları değiştirmez).
 
 ---------------------------------------------------------------------------------------------------
 

@@ -309,6 +309,24 @@ TransportBcContext<scalar> Solver::temperatureBcContext() const {
     return ctx;
 }
 
+// OSCAR_PROFILE=1: aşama süreleri (rank 0 ve rank'lar arası en büyük). TOPLU çağrı: paralelde tüm rank'lar çağırır.
+void Solver::printPhaseTimes() {
+    if (!profOn_) return;
+    std::vector<scalar> v = {prof_.mom, prof_.momSolve, prof_.press, prof_.pSolve, prof_.bnd, prof_.cont, prof_.turb,
+                             prof_.energy, prof_.total};
+    std::vector<scalar> mx = v;
+    if (par_) par_->gReduce(mx, std::vector<ReduceOp>(mx.size(), ReduceOp::Max));
+    if (!master()) return;
+    const char* nm[] = {"momentum (toplam)", "  momentum çözümü", "basınç (toplam)", "  basınç çözümü", "sınır güncelleme",
+                        "süreklilik", "türbülans", "enerji", "iterasyon toplamı"};
+    std::printf("OSCAR_PROFILE aşama süreleri [s] (%d iterasyon): rank 0 / rank'lar arası en büyük\n", iter_);
+    for (size_t i = 0; i < v.size(); ++i) {
+        int w = 0;   // UTF-8 görünür genişlik (Türkçe karakterler çok baytlı)
+        for (const char* c = nm[i]; *c; ++c) w += (static_cast<unsigned char>(*c) & 0xC0) != 0x80;
+        std::printf("  %s%*s %9.3f %9.3f\n", nm[i], std::max(0, 20 - w), "", v[i], mx[i]);
+    }
+}
+
 // ------------------------------------------------------------------------------------------- ana döngü
 // İP-8b5: dağıtık kontrol akışı. Yakınsama / ıraksama / durdurma kararları yalnız GLOBAL değerlerden verilir (res_.* çözücü
 // kalıntıları global indirgenmiştir) ve her rank'ta aynıdır. İterasyon sonunda TEK vektör allreduce:
@@ -323,19 +341,37 @@ int Solver::run(const std::function<bool()>& stopRequested) {
     }
     const int nIt = cs_.ctl.iterations;
     int status = 1;
+    profOn_ = std::getenv("OSCAR_PROFILE") != nullptr;
+    using clk = std::chrono::steady_clock;
+    auto tick = [&](double& acc, clk::time_point& t) {   // OSCAR_PROFILE: son işaretten bu yana geçen süre acc'ye
+        if (!profOn_) return;
+        const clk::time_point n = clk::now();
+        acc += std::chrono::duration<double>(n - t).count();
+        t = n;
+    };
     for (iter_ = 1; iter_ <= nIt; ++iter_) {
+        clk::time_point tp = clk::now();
+        const clk::time_point tIt = tp;
         if (cs_.flow) {
             momentumPredictor();
+            tick(prof_.mom, tp);
             updateBoundaryValues();
+            tick(prof_.bnd, tp);
             pressureCorrector();
+            tick(prof_.press, tp);
             updateBoundaryValues();
+            tick(prof_.bnd, tp);
             res_.cont = continuityError();
+            tick(prof_.cont, tp);
             if (turbulent()) turbulenceCorrect();
+            tick(prof_.turb, tp);
         }
         if (cs_.energy) {
             energyEquation();
             updateBoundaryValues();
+            tick(prof_.energy, tp);
         }
+        if (profOn_) prof_.total += std::chrono::duration<double>(clk::now() - tIt).count();
         bool ok = true;
         if (cs_.flow) {
             for (int i = 0; i < 3; ++i) ok = ok && (i == skipDir_ || res_.U[i] < cs_.ctl.tolU);
@@ -413,6 +449,7 @@ int Solver::run(const std::function<bool()>& stopRequested) {
         }
     }
     if (iter_ > nIt) iter_ = nIt;
+    printPhaseTimes();   // OSCAR_PROFILE (TOPLU: paralelde tüm rank'lar buraya gelir)
     if (master()) std::fflush(stdout);
     return status;
 }
