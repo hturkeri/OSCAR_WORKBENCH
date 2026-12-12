@@ -1,4 +1,5 @@
 #include "case.hpp"
+#include "io/OscarH5.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -273,12 +274,14 @@ CaseSpec CaseSpec::load(const std::string& file) {
     CaseSpec c;
     c.raw = Json::parseFile(file);
     c.caseDir = dirOf(file);
+    c.caseFile = file;
     const Json& r = c.raw;
     if (!r.isObject()) throw Error("vaka dosyasının kökü bir JSON nesnesi olmalı ({ ... }): " + file);
     std::vector<std::string>& lw = c.loadWarnings;
     // bilinen anahtar kümelerine göre bilinmeyen anahtar denetimi (iç içe bloklar dahil)
     checkKeys(r, "", {"schema", "mesh", "physics", "fluid", "turbulence", "initial", "boundaries", "numerics",
-                      "control", "output"}, lw);
+                      "control", "output", "restart"}, lw);
+    checkKeys(r["restart"], "restart", {"file"}, lw);
     checkKeys(r["mesh"], "mesh", {"type", "scale", "path", "n", "min", "max", "grading", "faces", "types", "skew", "zigzag"}, lw);
     checkKeys(r["mesh"]["faces"], "mesh.faces", {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"}, lw);
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
@@ -294,7 +297,8 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["numerics"]["relax"], "numerics.relax", {"U", "p", "T", "turbulence", "k"}, lw);
     checkKeys(r["control"], "control", {"iterations", "tolerance", "write_interval", "log_interval"}, lw);
     checkKeys(r["control"]["tolerance"], "control.tolerance", {"U", "p", "T", "continuity", "turbulence", "k"}, lw);
-    checkKeys(r["output"], "output", {"dir", "vtu", "foam", "reports"}, lw);
+    checkKeys(r["output"], "output", {"dir", "vtu", "foam", "reports", "hdf5"}, lw);
+    checkKeys(r["output"]["hdf5"], "output.hdf5", {"enabled", "name", "write_interval", "xdmf", "compression", "aggregators", "keep"}, lw);
     checkKeys(r["output"]["foam"], "output.foam", {"enabled", "format", "pressure", "operating_pressure", "case_dir", "keep"}, lw);
     if (r["boundaries"].isObject())
         for (auto& kv : r["boundaries"].items()) {
@@ -449,6 +453,35 @@ CaseSpec CaseSpec::load(const std::string& file) {
         throw Error("output.foam: nesne ({\"enabled\": true, ...}) ya da true/false olmalı");
     }
     parseReports(out["reports"], c, lw);
+    // HDF5 kayıt dosyaları (output.hdf5 = {enabled, name, write_interval, xdmf, compression, aggregators, keep} | true/false)
+    const Json& ho = out["hdf5"];
+    c.h5.writeInterval = c.ctl.writeInterval;
+    if (ho.isBool()) {
+        c.h5.enabled = ho.boolean(false);
+    } else if (ho.isObject()) {
+        c.h5.enabled = ho.boolean("enabled", true);
+        c.h5.name = ho.str("name", c.h5.name);
+        if (c.h5.name.empty() || c.h5.name.find_first_of("/\\:") != std::string::npos)
+            throw Error("output.hdf5.name: boş olmayan, dizin ayırıcısı içermeyen bir ad olmalı (örn. \"oscar\")");
+        c.h5.writeInterval = getInt(ho, "output.hdf5", "write_interval", c.ctl.writeInterval, 0, 1000000000, lw);
+        c.h5.xdmf = ho.boolean("xdmf", c.h5.xdmf);
+        c.h5.compression = getInt(ho, "output.hdf5", "compression", c.h5.compression, 0, 9, lw);
+        c.h5.aggregators = getInt(ho, "output.hdf5", "aggregators", 0, 0, 100000, lw);
+        c.h5.keep = getInt(ho, "output.hdf5", "keep", 0, 0, 1000000, lw);
+    } else if (!ho.isNull()) {
+        throw Error("output.hdf5: nesne ({\"enabled\": true, ...}) ya da true/false olmalı");
+    }
+    if (c.ctl.writeInterval > 0 && !c.h5.enabled)
+        lw.push_back("control.write_interval yalnız output.hdf5 açıkken ara kayıt yazar (yok sayıldı)");
+    // restart: {"file": "<yol>.odat.h5"} (komut satırındaki --restart buna üstün gelir)
+    const Json& rs = r["restart"];
+    if (rs.isObject() && rs.has("file")) {
+        std::string rf = rs.str("file", "");
+        if (!rf.empty() && !isAbs(rf)) rf = c.caseDir + "/" + rf;
+        c.restartFile = rf;
+    } else if (!rs.isNull() && !rs.isObject()) {
+        throw Error("restart: {\"file\": \"results/oscar.odat.h5\"} biçiminde nesne olmalı");
+    }
     return c;
 }
 
@@ -473,8 +506,13 @@ Mesh CaseSpec::loadMesh() const {
         std::string p = mj.str("path", "constant/polyMesh");
         if (!isAbs(p)) p = caseDir + "/" + p;
         m = readPolyMesh(p);
+    } else if (type == "ocas") {   // HDF5 vaka dosyası (.ocas.h5; output.hdf5 ile yazılır): ağ global sırada
+        std::string p = mj.str("path", "");
+        if (p.empty()) throw Error("mesh.path: .ocas.h5 dosyasının yolu gerekli (mesh.type = \"ocas\")");
+        if (!isAbs(p)) p = caseDir + "/" + p;
+        m = readOcasMesh(p);
     } else {
-        throw Error("mesh.type: polyMesh | box");
+        throw Error("mesh.type: polyMesh | box | ocas");
     }
     m.scale(mj.num("scale", 1.0));
     m.check();

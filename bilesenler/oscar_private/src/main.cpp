@@ -9,6 +9,7 @@
 //   oscar_private <vaka.json | kök> --reconstruct [--time N] [--fields U,p]      parça başına çıktıyı birleştir (İP-8o1)
 //   oscar_private <vaka.json> --np N                  masaüstü paralel: tek süreçte N rank (ThreadWorld), tek parça çıktı
 //   oscar_private <vaka.json> --comm tcp|mpi [...]    küme: her rank processor<rank>/ okur (önce --decompose), dağıtık çözüm
+//   oscar_private <vaka.json> [--np N | --comm ...] --restart <kayıt.odat.h5>   HDF5 kaydından sürdür (her rank sayısıyla)
 // İP-8b7 kip tasarımı (ayrıntı: docs/SOZLESME.md (c) "Sürücü kipleri"):
 //   * seri   : '--np' / '--comm' yoksa davranış İP-8b7 öncesiyle bayt aynı (serialMain).
 //   * --np N : vaka + GLOBAL ağ bu süreçte okunur (masaüstünde kabul), --decompose aracıyla AYNI atama (RCB, varsayılan
@@ -42,6 +43,7 @@
 #include "decomp_tool.hpp"
 #include "foam_output.hpp"
 #include "foam_reports.hpp"
+#include "io/OscarH5.hpp"
 #include "json.hpp"
 #include "launcher.hpp"
 #include "mesh.hpp"
@@ -57,6 +59,9 @@
 
 #ifndef OSCAR_PRIVATE_VERSION
 #define OSCAR_PRIVATE_VERSION "0.1.0"
+#endif
+#ifndef OSCAR_GIT_COMMIT
+#define OSCAR_GIT_COMMIT "unknown"   // derle.sh: -DOSCAR_GIT_COMMIT="<git kısa özeti>"
 #endif
 
 using namespace oscar;
@@ -75,10 +80,13 @@ void printUsage() {
     std::printf("          oscar_private <vaka.json> --comm tcp [--secret-file F] [--port P] [--scheduler auto|slurm|pbs|env] [--comm-check]\n");
     std::printf("          oscar_private <vaka.json> --comm mpi [--reduce tree|mpi] [--comm-check]   (yalnız MPI derlemesi: derle_mpi.sh; srun/mpirun ile)\n");
     std::printf("          oscar_private --make-secret <dosya>   (küme kipi için paylaşılan sır dosyası üretir)\n");
+    std::printf("          oscar_private <vaka.json> [--np N | --comm ...] --restart <kayıt.odat.h5>\n");
     std::printf("  --check        vaka, ağ ve sınır koşulu eşlemesini doğrular; çözmez\n");
     std::printf("  --check-mesh   yalnız ağı okur ve kalite raporu verir\n");
     std::printf("  --write-mesh D ağı D dizinine OpenFOAM polyMesh olarak yazar\n");
     std::printf("  --version      sürümü yazar\n");
+    std::printf("  --restart F    HDF5 veri dosyasından (.odat.h5; output.hdf5 ile yazılır) sürdürür; yazıldığı rank sayısından\n");
+    std::printf("                 bağımsız (seri, --np, --comm). control.iterations EK iterasyon sayısıdır. Vakadaki restart.file'a üstündür.\n");
     std::printf("  --threads T    (seri kip) paylaşımlı bellekte T iş parçacığı (varsayılan 1; 0 = donanım sayısı). Sonuç T'den\n");
     std::printf("                 bağımsızdır (bit düzeyinde aynı); yalnız süre değişir\n");
     std::printf("  --np N         masaüstü paralel çözüm: global ağ bu süreçte okunur, --decompose ile aynı atama (RCB) bellek\n");
@@ -140,7 +148,7 @@ static int serialMain(int argc, char** argv) {
             return 0;
         }
 
-    std::string caseFile, writeMeshDir;
+    std::string caseFile, writeMeshDir, restartCli;
     bool checkMeshOnly = false, checkCase = false;
     int nThreads = 1;
     for (int i = 1; i < argc; ++i) {
@@ -165,6 +173,10 @@ static int serialMain(int argc, char** argv) {
             if (i + 1 >= argc || std::string(argv[i + 1]).rfind("--", 0) == 0)
                 return usageError("--write-mesh bir dizin yolu ister (örn. --write-mesh polyMesh_cikti)");
             writeMeshDir = argv[++i];
+        } else if (a == "--restart") {
+            if (i + 1 >= argc || std::string(argv[i + 1]).rfind("--", 0) == 0)
+                return usageError("--restart bir kayıt dosyası ister (örn. --restart results/oscar.odat.h5)");
+            restartCli = argv[++i];
         } else if (a.size() > 1 && a[0] == '-') {
             return usageError("bilinmeyen bayrak '" + a + "'");
         } else if (!caseFile.empty()) {
@@ -183,6 +195,7 @@ static int serialMain(int argc, char** argv) {
         std::printf(" OSCAR Private %s — özgün sonlu hacim CFD çözücüsü (TEI MTAG)\n", OSCAR_PRIVATE_VERSION);
         std::printf("=============================================================\n");
         CaseSpec cs = CaseSpec::load(caseFile);
+        if (!restartCli.empty()) cs.restartFile = restartCli;
         outDir = cs.outputDir;
         std::printf("Vaka: %s\n", caseFile.c_str());
         std::vector<std::string> warnings = cs.loadWarnings;
@@ -241,6 +254,9 @@ static int serialMain(int argc, char** argv) {
             solver.onIteration = [rw](int it) { rw->write(it); };
             std::printf("Raporlar (%zu, her iterasyon): %s\n", rw->count(), rw->directory().c_str());
         }
+        H5Session h5s(solver, cs, nullptr);   // HDF5 kayıt / restart (output.hdf5, restart.file; yoksa etkisiz)
+        h5s.restart();
+        h5s.begin();
         const std::string stop1 = cs.caseDir + "/oscar_private.stop";
         const std::string stop2 = cs.outputDir + "/oscar_private.stop";
         int status = solver.run([&] { return fileExists(stop1) || fileExists(stop2); });
@@ -264,6 +280,7 @@ static int serialMain(int argc, char** argv) {
             }
             if (!td.empty()) std::printf("OpenFOAM biçiminde alanlar: %s\n", td.c_str());
         }
+        h5s.finish();
         writeSummary(solver, cs, cs.outputDir + "/summary.json", status, secs, warnings);
 
         // kısa rapor (İP-8b7: globalReports; seride reports() ile aynı)
@@ -563,6 +580,7 @@ void agreeStep(Comm& comm, const std::string& what, const std::function<void()>&
 // Toplu: bir rank'ın paralel çözümü. job.np != nullptr: --np (fromDecompose; tek parça çıktıyı ana iş parçacığı yazar).
 struct RankJob {
     std::string caseFile;
+    std::string restartFile;   // --restart (boş: vakadaki restart.file)
     ParMode mode = ParMode::Tcp;
     NpShared* np = nullptr;
     std::chrono::steady_clock::time_point t0;
@@ -577,6 +595,7 @@ int parallelSolveRank(Comm& comm, const RankJob& job) {
     }
     CaseSpec cs;
     agreeStep(comm, "", [&] { cs = CaseSpec::load(job.caseFile); });
+    if (!job.restartFile.empty()) cs.restartFile = job.restartFile;
     std::vector<std::string> warnings = cs.loadWarnings;
     if (lead)
         for (auto& w : warnings) std::printf("UYARI: %s\n", w.c_str());
@@ -649,6 +668,22 @@ int parallelSolveRank(Comm& comm, const RankJob& job) {
         solver.onIteration = [rw](int it) { rw->write(it); };
         if (lead) std::printf("Raporlar (%zu, her iterasyon): %s\n", rw->count(), rw->directory().c_str());
     }
+    // HDF5 kayıt / restart (TOPLU; hatalar tüm rank'larda aynı -> temiz çıkış 1)
+    auto agreed = [](const std::function<void()>& fn) {
+        try {
+            fn();
+        } catch (const CommAborted&) {
+            throw;
+        } catch (const AgreedError&) {
+            throw;
+        } catch (const Error& e) {
+            throw AgreedError(e.what());
+        }
+    };
+    std::unique_ptr<H5Session> h5s;
+    agreed([&] { h5s = std::make_unique<H5Session>(solver, cs, X.get()); });
+    agreed([&] { h5s->restart(); });
+    agreed([&] { h5s->begin(); });
     const std::string stop1 = cs.caseDir + "/oscar_private.stop";
     const std::string stop2 = cs.outputDir + "/oscar_private.stop";
     const int status = solver.run([&] { return fileExists(stop1) || fileExists(stop2); });   // yalnız rank 0 sorar
@@ -672,6 +707,7 @@ int parallelSolveRank(Comm& comm, const RankJob& job) {
         sg.heatSourceTotal = X->gSum(src);
     }
     sg.reports = solver.globalReports();
+    agreed([&] { h5s->finish(); });
 
     if (job.np) {   // tek parça çıktıyı ana iş parçacığı yazar
         npScatterToGlobal(*X, solver, *job.np);
@@ -730,10 +766,15 @@ int callSerial(const std::vector<std::string>& args);
 // Küme gövdesi (TÜM rank'lar): vaka dosyası tek argüman; --check vb. seri işlemler yalnız rank 0'da (önceki davranış).
 int clusterBody(Comm& c, const std::vector<std::string>& args, ParMode mode) {
     if (hasSerialOnlyFlag(args)) return runOnRankZero(c, [&] { return callSerial(args); });
-    std::string caseFile;
+    std::string caseFile, restartFile;
     std::string usageErr;
     for (size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i];
+        if (a == "--restart") {
+            if (i + 1 >= args.size()) usageErr = "--restart bir kayıt dosyası ister";
+            else restartFile = args[++i];
+            continue;
+        }
         if (a.size() > 1 && a[0] == '-') usageErr = "bilinmeyen bayrak '" + a + "'";
         else if (!caseFile.empty()) usageErr = "birden fazla vaka dosyası verildi ('" + caseFile + "' ve '" + a + "')";
         else caseFile = a;
@@ -742,6 +783,7 @@ int clusterBody(Comm& c, const std::vector<std::string>& args, ParMode mode) {
     if (!usageErr.empty()) return runOnRankZero(c, [&] { return usageError(usageErr); });
     RankJob job;
     job.caseFile = caseFile;
+    job.restartFile = restartFile;
     job.mode = mode;
     job.t0 = std::chrono::steady_clock::now();
     const bool lead = c.rank() == 0;
@@ -804,9 +846,14 @@ int desktopMain(int argc, char** argv) {
         rest.push_back(a);
     }
     if (hasSerialOnlyFlag(rest)) return callSerial(rest);   // --np, --check vb. ile anlamsız: seri yol
-    std::string caseFile;
+    std::string caseFile, restartFile;
     for (size_t i = 1; i < rest.size(); ++i) {
         const std::string& a = rest[i];
+        if (a == "--restart") {
+            if (i + 1 >= rest.size()) return usageError("--restart bir kayıt dosyası ister");
+            restartFile = rest[++i];
+            continue;
+        }
         if (a.size() > 1 && a[0] == '-') return usageError("bilinmeyen bayrak '" + a + "'");
         if (!caseFile.empty()) return usageError("birden fazla vaka dosyası verildi ('" + caseFile + "' ve '" + a + "')");
         caseFile = a;
@@ -853,6 +900,7 @@ int desktopMain(int argc, char** argv) {
         }
         RankJob job;
         job.caseFile = caseFile;
+        job.restartFile = restartFile;
         job.mode = ParMode::Np;
         job.np = &np;
         job.t0 = t0;
@@ -916,6 +964,7 @@ int callSerial(const std::vector<std::string>& args) {
 
 // Giriş. '--np' / '--comm' yoksa önceki (seri) davranış BİREBİR korunur.
 int main(int argc, char** argv) {
+    setBuildInfo(OSCAR_PRIVATE_VERSION, OSCAR_GIT_COMMIT);
     bool version = false;
     for (int i = 1; i < argc; ++i) version = version || std::string(argv[i]) == "--version";
     // İP-8o1: parça başına çıktıyı birleştir (--version her zaman önceliklidir)

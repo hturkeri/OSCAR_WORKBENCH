@@ -31,6 +31,7 @@ public:
     scalar wallHeatConductivity(scalar yStar, scalar Pr) const override;
 
     const CellField<scalar>& epsilon() const { return eps_; }
+    std::vector<CellField<scalar>*> restartFields() override { return {&eps_}; }
 
 protected:
     // Hücre başına ε kaynağı (ρ V ile çarpılmadan): su (açık) ve sp (örtük batak, ≥ 0).

@@ -17,8 +17,11 @@
 
 #include <cmath>
 
+#include <vector>
+
 #include "core/ModelRegistry.hpp"
 #include "core.hpp"
+#include "discretisation/fields/CellField.hpp"
 
 namespace oscar {
 
@@ -63,6 +66,11 @@ public:
     // q_w = k_eff (T_w - T_P) / y. yStar = C_μ^¼ √k y / ν. Varsayılan: Jayatilleke T+ ile k_eff = k Pr y*/T+
     // (ısıl alt tabakada, y* <= y+_T: akışkan k'si).
     virtual scalar wallHeatConductivity(scalar yStar, scalar Pr) const;
+
+    // Kayıt / restart (io/OscarH5): modelin çözücü alanları (k, ω, mut) dışında tuttuğu ve iterasyonlar arasında
+    // taşıdığı ek alanlar (örn. k-ε'nin ε'si). Her alanın hücre ve fiziksel sınır değerleri adıyla kaydedilir ve
+    // restart'ta geri yüklenir. Varsayılan: yok.
+    virtual std::vector<CellField<scalar>*> restartFields() { return {}; }
 
 protected:
     Solver& S;              // modelin bağlı olduğu çözücü (alanlar ve ortak altyapı)
