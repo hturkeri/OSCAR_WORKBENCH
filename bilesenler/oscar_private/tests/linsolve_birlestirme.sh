@@ -25,7 +25,7 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"
 FAIL=0
 derle() {   # derle KÖK ÇIKTI
-  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$1/src" "$1/tests/linsolve_birlestirme_main.cpp" "$1/src/linsolve.cpp" "$1/src/comm_thread.cpp" -o "$2" >"$2.log" 2>&1 \
+  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$1/src" "$1/tests/linsolve_birlestirme_main.cpp" "$1/src/linsolve.cpp" $( [ -f "$1/src/core/ThreadPool.cpp" ] && echo "$1/src/core/ThreadPool.cpp" ) "$1/src/comm_thread.cpp" -o "$2" >"$2.log" 2>&1 \
     || { cat "$2.log"; exit 1; }
   local nw; nw=$(grep -c "warning:" "$2.log"); echo "derlendi: $(basename "$2"), uyarı: $nw"; [ "$nw" -eq 0 ] || { cat "$2.log"; exit 1; }
 }
@@ -42,11 +42,13 @@ if [ -n "$TABAN" ]; then
   "$OUT/lb_taban" --say --ranks "$RS" --nz 128 | sed 's/^/TABAN /' | grep -v GENEL
 fi
 "$OUT/lb_yeni" --say --ranks "$RS" --nz 128 | sed 's/^/YENİ  /' | grep -v GENEL
-# denetim: PCG <= 2, PBiCGStab <= 3 allreduce/iterasyon (bit-aynı kalarak ulaşılabilir alt sınır)
+# denetim: PCG <= 3, PBiCGStab <= 5 allreduce/iterasyon. Hızlandırma 5 (2026-12-12): kalıntı denetimi artık hemen
+# indirgeniyor (birleşik "bekleyen denetim" son yinelemede önkoşul+Amul boşa harcıyordu; rank içi allreduce ~5 us).
+# Eski sınırlar (birleşik yol): PCG <= 2, PBiCGStab <= 3.
 "$OUT/lb_yeni" --say --ranks "$RS" --nz 128 | awk '
-  /PCG/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 2.001) bad=1 }
-  /PBiCGStab/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 3.001) bad=1 }
-  END { exit bad }' && echo "[GEÇTİ]  allreduce/iterasyon: PCG <= 2, PBiCGStab <= 3" || { echo "[GEÇMEDİ] allreduce/iterasyon sınırı aşıldı"; FAIL=1; }
+  /PCG/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 3.001) bad=1 }
+  /PBiCGStab/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 5.001) bad=1 }
+  END { exit bad }' && echo "[GEÇTİ]  allreduce/iterasyon: PCG <= 3, PBiCGStab <= 5" || { echo "[GEÇMEDİ] allreduce/iterasyon sınırı aşıldı"; FAIL=1; }
 if [ "$HIZLI" -eq 0 ]; then
   "$OUT/lb_yeni" --zaman --ranks "$RZ" --nx 24 --ny 24 --nz 128 | grep -v GENEL
 fi

@@ -8,24 +8,6 @@
 
 namespace oscar {
 
-label Mesh::patchOfFace(label f) const {
-    for (size_t p = 0; p < patches.size(); ++p)
-        if (f >= patches[p].start && f < patches[p].start + patches[p].size) return label(p);
-    return -1;
-}
-
-int Mesh::patchIndex(const std::string& name) const {
-    for (size_t p = 0; p < patches.size(); ++p)
-        if (patches[p].name == name) return int(p);
-    return -1;
-}
-
-bool Mesh::hasEmpty() const {
-    for (auto& p : patches)
-        if (p.isEmpty() && p.size > 0) return true;
-    return false;
-}
-
 void Mesh::scale(scalar s) {
     if (s == 1.0) return;
     for (auto& p : points) p *= s;

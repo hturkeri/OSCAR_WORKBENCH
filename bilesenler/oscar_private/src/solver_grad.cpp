@@ -27,34 +27,15 @@ Solver::GatherCsr Solver::gatherCsr() const {
         g.idx = par_->cellFaceIdx().data();
         g.sign = par_->cellFaceSign().data();
     } else {
-        g.start = serCfStart_.data();
-        g.idx = serCfIdx_.data();
-        g.sign = serCfSign_.data();
+        g.start = serialCellFaces_.start.data();
+        g.idx = serialCellFaces_.face.data();
+        g.sign = serialCellFaces_.sign.data();
     }
     return g;
 }
 
 // Seri toplama CSR'ı: hücre başına yerel yüz f artan (iç yüzler f < nI önce, sonra sınır), işaret = sahip ? +1 : -1.
-void Solver::buildSerialGatherCsr() {
-    const label nC = m_.nCells, nI = m_.nInternalFaces(), nF = m_.nFaces();
-    serCfStart_.assign(z(nC) + 1, 0);
-    for (label f = 0; f < nF; ++f) ++serCfStart_[z(m_.owner[z(f)]) + 1];
-    for (label f = 0; f < nI; ++f) ++serCfStart_[z(m_.neighbour[z(f)]) + 1];
-    for (label c = 0; c < nC; ++c) serCfStart_[z(c) + 1] += serCfStart_[z(c)];
-    serCfIdx_.assign(z(serCfStart_.back()), 0);
-    serCfSign_.assign(z(serCfStart_.back()), 1);
-    std::vector<label> pos(serCfStart_.begin(), serCfStart_.end() - 1);
-    for (label f = 0; f < nF; ++f) {   // f artan -> her hücrenin listesi f artan
-        const label o = m_.owner[z(f)];
-        serCfIdx_[z(pos[z(o)])] = f;
-        serCfSign_[z(pos[z(o)]++)] = 1;
-        if (f < nI) {
-            const label n = m_.neighbour[z(f)];
-            serCfIdx_[z(pos[z(n)])] = f;
-            serCfSign_[z(pos[z(n)]++)] = -1;
-        }
-    }
-}
+void Solver::buildSerialGatherCsr() { serialCellFaces_.build(m_); }
 
 // ------------------------------------------------------------------------------------------- gradyanlar
 void Solver::buildLsq() {

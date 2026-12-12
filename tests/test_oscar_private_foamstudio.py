@@ -154,6 +154,23 @@ def test_near_wall(nw, exp):
     assert errors(iss) == []
 
 
+@pytest.mark.parametrize("variant,nw,model,exp", [
+    ("standard", "standard", "k-epsilon", {"wall_treatment": "standard-wall-functions", "wall_function": "standard"}),
+    ("realizable", "spalding", "realizable-k-epsilon",
+     {"wall_treatment": "standard-wall-functions", "wall_function": "spalding"}),
+    ("realizable", "enhanced", "realizable-k-epsilon", {"wall_treatment": "enhanced-wall-treatment"}),
+    ("standard", "enhanced", "k-epsilon", {"wall_treatment": "enhanced-wall-treatment"})])
+def test_k_epsilon(variant, nw, model, exp):
+    d = default_model()
+    d["models"]["viscous"].update(model="k-epsilon", ke_variant=variant, near_wall=nw)
+    case, iss = run(d)
+    assert case["physics"]["turbulence"] == model
+    for k, v in exp.items():
+        assert case["turbulence"][k] == v
+    assert "omega_wall" not in case["turbulence"]
+    assert errors(iss) == []
+
+
 def test_prt():
     d = default_model()
     d["models"]["viscous"]["prt"] = 0.9
@@ -474,7 +491,7 @@ def test_fo_names_matches_results_oscar_rule():
 @pytest.mark.parametrize("mutate,path", [
     (lambda d: d["models"].update(radiation="p1"), "models.radiation"),
     (lambda d: d["models"].update(multiphase="vof"), "models.multiphase"),
-    (lambda d: d["methods"].update(p_v_coupling="SIMPLEC"), "methods.p_v_coupling"),
+    (lambda d: d["methods"].update(p_v_coupling="PISO"), "methods.p_v_coupling"),
     (lambda d: d["controls"].update(momentum_predictor=False), "controls.momentum_predictor"),
     (lambda d: d["residuals"].update(average_iterations=50), "residuals.average_iterations"),
     (lambda d: d["init"].update(method="hybrid"), "init.method"),
@@ -487,6 +504,17 @@ def test_warning_rows(mutate, path):
     assert has(iss, "warning", path) and errors(iss) == []
 
 
+def test_simplec_maps_to_algorithm():
+    d = default_model()
+    d["methods"]["p_v_coupling"] = "SIMPLEC"
+    for k in ("urf_pressure", "urf_momentum", "urf_turbulence"):
+        d["controls"].pop(k, None)
+    case, iss = run(d)
+    nu = case["numerics"]
+    assert nu["algorithm"] == "SIMPLEC" and errors(iss) == []
+    assert not has(iss, "warning", "methods.p_v_coupling")
+
+
 def test_warning_init_from_previous():
     case, iss = run(default_model(), settings={"init_from_previous": True})
     assert has(iss, "warning", "settings.init_from_previous") and errors(iss) == []
@@ -497,9 +525,9 @@ def test_warning_init_from_previous():
     (lambda d: d["general"].update(solver_type="density-based"), "general.solver_type"),
     (lambda d: d["general"].update(time="transient"), "general.time"),
     (lambda d: (d["general"].update(gravity=True), d["models"].update(energy=True)), "general.gravity"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="standard"), "models.viscous.model"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="realizable"), "models.viscous.model"),
-    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="rng"), "models.viscous.model"),
+    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="rng"), "models.viscous.ke_variant"),
+    (lambda d: d["models"]["viscous"].update(model="k-epsilon", ke_variant="standard", near_wall="low-re"),
+     "models.viscous.near_wall"),
     (lambda d: d["models"]["viscous"].update(kw_variant="standard"), "models.viscous.kw_variant"),
     (lambda d: d["models"]["viscous"].update(model="spalart-allmaras"), "models.viscous.model"),
     (lambda d: d["models"]["viscous"].update(model="les"), "models.viscous.model"),

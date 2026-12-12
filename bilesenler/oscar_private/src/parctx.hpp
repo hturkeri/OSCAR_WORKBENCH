@@ -28,13 +28,12 @@
 
 #include "amg.hpp"
 #include "comm.hpp"
+#include "core/forRange.hpp"
 #include "decomp.hpp"
 #include "linsolve.hpp"
 #include "mesh.hpp"
 
 namespace oscar {
-
-class ThreadPool;   // ileride (İP-8t): forRange bu havuza bağlanacak
 
 // ------------------------------------------------------------------ etiket tablosu (TEK YER)
 // Tüm paralel ileti etiketleri buradadır; yeni etiket buraya eklenir. Hepsi <= Comm::kMaxPortableUserTag (32763).
@@ -61,15 +60,6 @@ static_assert(partag::kLdu == LduMatrix::kDefaultHaloTag, "etiket tablosu: LduMa
 static_assert(partag::kGamgHalo == Gamg::kTagHalo && partag::kGamgSetup == Gamg::kTagSetup &&
                   partag::kGamgCoarse == Gamg::kTagCoarse, "etiket tablosu: GAMG");
 static_assert(partag::kReports <= Comm::kMaxPortableUserTag, "etiket tablosu: taşınabilir üst sınır");
-
-// ------------------------------------------------------------------ döngü yardımcısı
-// forRange(n, fn): fn(i), i = 0..n-1. Şimdilik seri (sıra sabit); ileride ThreadPool verilince bloklara bölünecek.
-// fn yalnız i'ye ait çıktıya yazmalıdır (yarış yok); indirgeme gerekiyorsa çağıran ayrı yapar.
-template <class Fn>
-inline void forRange(label n, Fn&& fn, ThreadPool* pool = nullptr) {
-    (void)pool;
-    for (label i = 0; i < n; ++i) fn(i);
-}
 
 // ------------------------------------------------------------------ işlemci yüzü geometrisi
 // Tüm büyüklükler GLOBAL yönde (global sahip -> global komşu); iki tarafta BİT AYNI ve seri ağın iç yüz değerleriyle

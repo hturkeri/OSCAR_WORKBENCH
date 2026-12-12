@@ -49,7 +49,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `physics.flow` | bool | `true` | Momentum + basınç çözülür. |
 | `physics.energy` | bool | `false` | Enerji (sıcaklık) denklemi çözülür. |
 | `physics.heat_source` | number | `0` | Hacimsel ısı kaynağı [W/m³]. |
-| `physics.turbulence` | string | `"laminar"` | `laminar` veya `k-omega-sst`. Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| k-omega-sst"). |
+| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`, `k-epsilon` (standart, Launder-Spalding), `realizable-k-epsilon` (Shih vd. 1995). Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
 
 `flow=false` ve `energy=false` birlikte HATA ("akış ve enerji kapalı"). `flow=false, energy=true` = yalnız ısı iletimi (katı).
 
@@ -69,6 +69,9 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `turbulence.intensity` | number | `0.05` | Türbülans şiddeti [-] (giriş/geri akış varsayılanı). |
 | `turbulence.length_scale` | number | `0.01` | Türbülans uzunluk ölçeği [m]. |
 | `turbulence.prt` | number | `0.85` | Türbülans Prandtl sayısı. |
+| `turbulence.wall_treatment` | string | `"standard-wall-functions"` | k-ε ailesinin duvar işlemi: `standard-wall-functions` (duvar hücresi y* 30-300; u+ `turbulence.wall_function`'dan) ya da `enhanced-wall-treatment` (iki katmanlı + Kader harmanı; y+ ~ 1 ağlarda duvara kadar çözümlü, kaba ağlarda duvar fonksiyonu gibi). Takma adlar `standard`/`swf`, `enhanced`/`ewt`. Başka değer HATA (kayıtlı adlar listelenir). k-ω SST okumaz. |
+| `turbulence.production_limiter` | bool | `true` | k-ε ailesi: G ≤ 10 ρ ε. Durgunluk noktası / keskin köşede k birikimini önler; denge akışlarında etkisiz. |
+| `turbulence.model_params` | nesne | yok | Kullanıcının eklediği türbülans modelinin serbest parametreleri (`cs.turb.params.num("ad", varsayılan)`); nesne değilse HATA. Yerleşik modeller okumaz. |
 | `turbulence.wall_distance` | string | `"exact"` | İP-8b4. Duvar uzaklığı (F1/F2 harmanları): `exact` = her hücre merkezinden EN YAKIN DUVAR YÜZÜ MERKEZİNE kesin uzaklık (tüm duvar yüzü merkezleri her rank'ta, k-d ağacı; eşitlikte (d², global yüz no) toplam sırası -> rank sayısından, ayrıştırmadan ve arka uçtan bağımsız, bit aynı); `meshwave` = eski en yakın duvar yüzü yayılımı (Gauss–Seidel taramaları; seride İP-8b4 öncesiyle bit aynı, ancak yaklaşık ve sıraya bağlı: çatal ağında kesin değerden %13'e varan sapma ve P'ye bağlı sonuç). Her ikisinde duvara bitişik hücrede yüze dik geometrik uzaklıkla min alınır. Kutu kanal vakalarında ikisi bit aynıdır. Başka değer HATA ("turbulence.wall_distance: exact \| meshwave"). |
 
 ### initial
@@ -114,8 +117,17 @@ Sınır anahtarları (tümü isteğe bağlı):
 | `heat_flux` | number | `0` | wall + `thermal=heat-flux` | W/m², **akışkana doğru pozitif**. |
 | `htc` | number | `10` | wall + `thermal=convection` | h [W/m²K] |
 | `free_stream_temperature` (takma `t_inf`) | number | `300` | wall + `thermal=convection` | T∞ [K] |
+| `temperature_bc` | string | (tip ve `thermal`'den) | tümü | Sıcaklık sınır koşulu modelinin kayıtlı adı (harfe duyarlı): `inflowTemperature`, `backflowTemperature`, `zeroFlux`, `fixedWallTemperature`, `wallHeatFlux`, `wallConvection` ya da kullanıcı modeli (docs/MODEL_EKLEME.md). Bilinmeyen ad -> HATA (kayıtlı adlar listelenir). |
+| `temperature_bc_params` | object | yok | `temperature_bc` ile | Kullanıcı modelinin serbest parametreleri; içeriği denetlenmez. |
+| `velocity_bc` | string | (tipten) | tümü | Hız sınır koşulu modelinin kayıtlı adı: `wallVelocity`, `inflowVelocity`, `massFlowInflowVelocity`, `openingVelocity`, `slipVelocity`, `emptyPlane` ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
+| `velocity_bc_params` | object | yok | `velocity_bc` ile | Kullanıcı modelinin serbest parametreleri. |
+| `pressure_bc` | string | (tipten) | tümü | Basınç sınır koşulu modelinin kayıtlı adı: `fixedPressure` (basınç sınırları), `extrapolatedPressure` (diğerleri) ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
+| `pressure_bc_params` | object | yok | `pressure_bc` ile | Kullanıcı modelinin serbest parametreleri. |
+| `k_bc`, `omega_bc` | string | (tipten) | tümü | k / ω sınır koşulu modeli: `inflowTurbulence`, `backflowTurbulence`, `wallModelValue`, `wallModelDirichlet`, `extrapolatedTurbulence` ya da kullanıcı modeli. Bilinmeyen ad -> HATA. |
+| `k_bc_params`, `omega_bc_params` | object | yok | `k_bc` / `omega_bc` ile | Kullanıcı modelinin serbest parametreleri. |
 | `turbulent_intensity` (takma `turb_intensity_frac`) | number | `-1` | giriş/geri akış | Şiddet [-]; `<0`: `turbulence.intensity` kullanılır. |
 | `turb_intensity` | number | – | giriş/geri akış | Şiddet **yüzde** olarak; varsa `/100` ile yukarıdakini ezer. |
+| `epsilon_bc` (+ `epsilon_bc_params`) | string (+ nesne) | tipten | hepsi | k-ε ailesinde ε sınır koşulu adı (`k_bc` ile aynı adlar ve varsayılanlar). ε giriş / geri akış değeri k ve ω'nın giriş değerlerinden ε = C_μ k ω (uzunluk ölçeğinden C_μ^¾ k^{3/2}/L, viskozite oranından C_μ ρ k²/(μ r)). |
 | `length_scale` | number | `-1` | giriş/geri akış | m; `<=0`: `turbulence.length_scale`. |
 | `hydraulic_diameter` | number | – | giriş/geri akış | `length_scale` verilmemişse `0.07 * Dh` kullanılır. |
 | `viscosity_ratio` | number > 0 | – | giriş/geri akış | İP-F2. Türbülans viskozite oranı r = ν_t/ν: **ω = k / (ν · max(r, 1e-6))**, ν = `fluid.mu/fluid.rho` (FoamStudio casewriter `turbulence_values` ile aynı). k yine şiddetten: girişte k = 1.5 (|U_yüz| I)², geri akışta mevcut kural. Verilirse `length_scale`/`hydraulic_diameter` ω için kullanılmaz (ikisi birden verilirse UYARI). ≤0 / sonlu değil -> HATA. |
@@ -140,12 +152,14 @@ basınç sınırında çıkışta sıfır gradyan, geri akışta `temperature`. 
 | `numerics.relax.p` | number | `0.3` | Basınç gevşetme. |
 | `numerics.relax.T` | number | `0.9` | Sıcaklık gevşetme. |
 | `numerics.relax.turbulence` (takma `k`) | number | `0.8` | k-omega gevşetme. |
-| `numerics.non_orth_correctors` | int | `1` | Non-ortogonal düzeltici sayısı. |
+| `numerics.algorithm` | string | `"SIMPLE"` | Basınç-hız bağlaması: `SIMPLE` (anahtar yokken eski davranış) \| `SIMPLEC` (Van Doormaal & Raithby: basınç denklemi katsayısı V/(a_P + Σa_N), HbyA ← HbyA − (V/a_P − V/ã_P)∇p; ã_P ≥ 0.1 a_P kırpması). SIMPLEC'te gevşetme varsayılanları U 0.9, p 1.0, türbülans 0.9 (`numerics.relax` anahtarları verilirse onlar geçerli). Seri ve tüm paralel kiplerde. Ölçüm (2026-12-12, 4 çekirdek, `--np 4`): ayrılmalı akışta iterasyon 2.5–3.2 kat az (125k kavite 671 → 212, basamak k-ω 1971 → 778, k-ε 2950 → 1058; OpenFOAM SIMPLEC ile aynı sayılar); sonuç SIMPLE ile mühendislik büyüklüklerinde aynı (kavite merkez hattı uçları 3e-5, basamak x_r/H 6.23 → 6.20). Başka değer -> HATA. |
+| `numerics.non_orth_correctors` | int \| `"auto"` | `"auto"` | Non-ortogonal düzeltici sayısı (0..50). `auto` (varsayılan; 2026-12-12'ye kadar varsayılan 1'di): çözücü kurulumda ağın global en büyük non-ortogonalliğine (θ = atan\|n − d/(n·d)\|, işlemci yüzleri dahil) bakar; θ ≤ 5° ise 0, aksi halde 1 düzeltici, günlükte `Non-ortogonal düzeltici: otomatik -> N (...)`. Yakınsamış çözüm düzeltici sayısından bağımsızdır (düzeltme terimi bir önceki iterasyonun ∇p'siyle her zaman eklenir); dik ağda ikinci basınç çözümü yalnız süre harcar (1M kavite: 12 iterasyon 97 s → 70 s). Türbülans skalerlerinde non-ortogonal düzeltme terimi de bu değer > 0 iken etkindir. |
 | `numerics.pressure_solver` | string | `"GAMG"` | `GAMG` ise AMG; başka herhangi bir değer PCG kullanır (doğrulanmaz). |
 | `numerics.p_rel_tol` | number | `0.05` | Basınç doğrusal çözücü bağıl toleransı. |
 | `numerics.skew_correction` | object | `{"enabled": true, "limit": 0.5, "bound": "neighbours"}` | İP-3z2, isteğe bağlı anahtar. **DİKKAT — davranış değişikliği (mimar onaylı, 2026-12-05):** anahtar yokken varsayılan AÇIKTIR; bu nedenle çarpık ağlarda sonuçlar İP-3z öncesinden farklıdır (ör. zigzag_poiseuille: 479 it / dp 1.2745 Pa, `enabled:false` ile 370 it / dp 2.1461 Pa). Dik ağlarda (k = 0) sonuç değişmez. Eski davranış `{"enabled": false}` ile geri alınır. Rhie–Chow yüz akısında (HbyA)_f çarpıklık düzeltmesi δ = k·(∇U)_f, k = C_f − (C_P + (1−w)d) ve sınırlayıcısı. Alt anahtarlar (bilinmeyen alt anahtar UYARI): `enabled` (bool; `false` -> düzeltme yok, İP-3z öncesi davranış), `limit` (number, 0 < limit ≤ 10, aksi HATA; \|k\| > limit·\|d\| ise k yönü korunarak limit·\|d\|'ye kırpılır; 10 pratikte kırpmasız), `bound` (`none` \| `cell` \| `neighbours`, başka -> HATA; düzeltilmiş yüz hızı U_lin+δ bileşen bazında `cell`: [min,max](U_P,U_N), `neighbours`: P, N ve tüm yüz komşuları (sınır yüz değerleri dahil) üzerindeki [min,max] aralığına kıstırılır). Dik/çarpık olmayan ağlarda (k = 0) hiçbir ayar sonucu değiştirmez. `cell` önerilmez: zikzak ağda C_f, P–N doğrusunun dışında olduğundan doğru düzeltmeyi de siler (L1z dp/dx hatası %55/%73/%82). Varsayılanın seçim ölçümleri: `tests/regresyon.py` başlık belgesi (İP-3z2). |
-| `numerics.amg_aggregation` | string | `"pair"` | İP-8a2, isteğe bağlı. GAMG kümeleme kipi: `pair` (ikili eşleme; anahtar yokken eski davranış, bit düzeyinde aynı) \| `quad` (her seviyede ikili eşleme iki kez — ikinci eşleme ilk eşlemenin Galerkin kaba matrisinin bağ güçleriyle; ~4 hücrelik küme, seviye sayısı ~yarı, operatör karmaşıklığı ~1.3–1.6, GAMG belleği ~%30–35 az, FCG yineleme sayısı ~%40–55 fazla (ölçüm: tests/par_amg_olcek.sh)); başka -> HATA. Basınç ve saf iletim (T) GAMG'sinin tümüne uygulanır (seri ve paralel). Paralel toplama eşiği (İP-8a2): global boyut max(4000, 16·P) hücrenin altına inince kaba seviyeler rank 0'a toplanır (P < 251'de 4000, eski değer); `OSCAR_AMG_GATHER` ortam değişkeni verilirse o sürer (alt sınır 120). |
+| `numerics.amg_aggregation` | string | `"quad"` | İP-8a2, isteğe bağlı; varsayılan 2026-12-12'de `pair`'den `quad`'a alındı (ölçüm: 1M kavite seri basınç çözümü 16.5 → 12.6 s, 4 çekirdek 125k kavite 15.9 → 13.2 s, geri basamak 65 → 55 s; yineleme sayısı artar ama yineleme başı iş daha çok azalır). GAMG kümeleme kipi: `pair` (ikili eşleme; 2026-12-12 öncesi varsayılan) \| `quad` (her seviyede ikili eşleme iki kez — ikinci eşleme ilk eşlemenin Galerkin kaba matrisinin bağ güçleriyle; ~4 hücrelik küme, seviye sayısı ~yarı, operatör karmaşıklığı ~1.3–1.6, GAMG belleği ~%30–35 az, FCG yineleme sayısı ~%40–55 fazla (ölçüm: tests/par_amg_olcek.sh)); başka -> HATA. Basınç ve saf iletim (T) GAMG'sinin tümüne uygulanır (seri ve paralel). Paralel toplama eşiği (İP-8a2): global boyut max(4000, 16·P) hücrenin altına inince kaba seviyeler rank 0'a toplanır (P < 251'de 4000, eski değer); `OSCAR_AMG_GATHER` ortam değişkeni verilirse o sürer (alt sınır 120). |
 | `numerics.amg_coarse_scaling` | bool | `true` | İP-8a2, isteğe bağlı; YALNIZ paralelde etkili. `false`: seviye 0 dışındaki ve global boyutu P·1000 hücrenin (rank başına ortalama 1000; `OSCAR_AMG_SCALE_CUT` ile değişir) altında kalan dağıtık GAMG seviyelerinde V-döngüsü düzeltme ölçeklemesi kapatılır (α = 1; o seviyede 1 allreduce + 1 halo kalkar; yineleme sayısı biraz artabilir). `true` (varsayılan): eski davranış. Profil: `OSCAR_AMG_PROFILE=1` ortam değişkeni rank 0'da seviye başına global hücre/süre/iletişim payı ve kuyruk süresini stderr'e yazar (sonuçları değiştirmez). |
+| `numerics.amg_smoother` | string | `"gauss-seidel"` | İP-8t, isteğe bağlı. GAMG düzleştiricisi: `gauss-seidel` (doğal sıralı; anahtar yokken eski davranış, bit düzeyinde aynı; `--threads` ile dalga cepheli paralel, sonuç yine aynı) \| `multicolor` (açgözlü boyamalı çok renkli Gauss-Seidel; iş parçacığıyla iyi ölçeklenir, sonuç iş parçacığı sayısından bağımsız ama `gauss-seidel`den farklı, yineleme sayısı ~%5 fazla); başka -> HATA. Basınç ve saf iletim GAMG'sine uygulanır. |
 
 Doğrusal çözücü ayarları (U/T: PBiCGStab, mutlak tol 1e-10/1e-12, bağıl 0.1, azami 200; p: bağıl `p_rel_tol`, mutlak 1e-9, azami 2000) vaka dosyasından **ayarlanamaz**.
 
@@ -268,11 +282,12 @@ Dosyayı **çözücü silmez** (silmek Workbench'in işidir); Workbench sonraki 
 | 2 | Kullanım hatası (vaka dosyası yok, bilinmeyen bayrak, eksik bayrak argümanı, birden fazla vaka; `HATA: ...` + `Kullanım: ...` basılır). |
 
 ### Komut satırı
-`oscar_private <vaka.json> [--check] [--check-mesh] [--write-mesh <dizin>]`, `oscar_private --version` (`OSCAR Private 0.1.0`; argv'nin **herhangi bir yerinde** geçerli, çıkış 0), `--help`/`-h` (kullanım, çıkış 0).
+`oscar_private <vaka.json> [--threads T] [--check] [--check-mesh] [--write-mesh <dizin>]`, `oscar_private --version` (`OSCAR Private 0.1.0`; argv'nin **herhangi bir yerinde** geçerli, çıkış 0), `--help`/`-h` (kullanım, çıkış 0).
 `--check`: vaka + ağ + sınır koşulu eşlemesini doğrular, çözmez; başarıda `KONTROL TAMAM: ...` satırı ve çıkış 0, aksi halde `HATA:` ve 1 (summary.json yazılmaz).
 `--check-mesh` yalnız ağı okuyup kalite raporu verir; `--write-mesh` ağı OpenFOAM polyMesh olarak yazar.
+`--threads T` (İP-8t; seri kip): paylaşımlı bellekte T iş parçacığı (varsayılan 1, 0 = donanım iş parçacığı sayısı, 0..1024 dışı/tamsayı olmayan -> kullanım hatası, çıkış 2). Sonuçlar T'den bağımsızdır (bit düzeyinde aynı); T > 1 iken günlükte `İş parçacığı: T ...` satırı basılır. `--np` ile birlikte -> kullanım hatası.
 Bilinmeyen bayrak, `--write-mesh`'te eksik dizin, vaka dosyası yok ya da birden fazla vaka -> `HATA: <Türkçe ileti>` + kullanım, çıkış 2.
-Tamsayı anahtarlarda aralık denetimi (aralık dışı/NaN -> HATA): `control.iterations` 1..1e8, `numerics.non_orth_correctors` 0..50, `control.write_interval` 0..1e9, `control.log_interval` (<1 ise 1'e kıstırılır; üst sınır 1e9), `mesh.n[i]` 1..1e6 (toplam hücre <= 3e8). Tamsayı olmayan değer kesilir ve UYARI verilir.
+Tamsayı anahtarlarda aralık denetimi (aralık dışı/NaN -> HATA): `control.iterations` 1..1e8, `numerics.non_orth_correctors` 0..50 (ya da `"auto"`; başka metin -> HATA), `control.write_interval` 0..1e9, `control.log_interval` (<1 ise 1'e kıstırılır; üst sınır 1e9), `mesh.n[i]` 1..1e6 (toplam hücre <= 3e8). Tamsayı olmayan değer kesilir ve UYARI verilir.
 Bilinmeyen anahtar denetimi (iç içe bloklar dahil, `boundaries.<yama>` anahtarları dahil; `mesh.types` ve yama adları serbest): `UYARI: bilinmeyen anahtar 'control.itrations' (yok sayıldı)`.
 Çalışma dizini serbesttir; göreli yollar vaka dosyasının dizinine göre çözülür.
 
@@ -366,6 +381,15 @@ broadcast, broadcastVec, gather, gatherVec, barrier).
   MPI standardı yalnız `MPI_TAG_UB ≥ 32767` garanti eder ve MPI arka ucu etiketleri +4 kaydırır. Negatif etiketler `−1..−4`
   (`kTagReduce`, `kTagBcast`, `kTagGather`, `kTagBarrier`) toplu işlemlere ayrılmıştır. Toplu işlemler tüm rank'larca aynı sırada ve
   aynı argüman boyutlarıyla çağrılmalıdır.
+* **ThreadWorld alım gecikmesi (Hızlandırma 5, 2026-12-12).** Alıcı rank, ileti yoksa uyumadan önce en çok `OSCAR_COMM_SPIN_US`
+  mikrosaniye (varsayılan 50; `0` kapatır) kilitsiz döner-bekler; gönderen yalnız uyuyan alıcı varsa uyandırır. Rank sayısı donanım iş
+  parçacığı sayısını aşarsa dönme kendiliğinden kapanır. Ölçüm (4 çekirdek): 4 rank allreduce 51 → 5 µs, komşu halo 13 → 4 µs.
+  Sonuçlar değişmez (yalnız zamanlama).
+* **Krylov yakınsama denetimi (Hızlandırma 5).** PCG, PBiCGStab ve GAMG-FCG paralelde kalıntı normunu güncellemeden hemen sonra
+  indirger (eskiden bir sonraki yinelemenin nokta çarpımıyla birleştirilip her çözümde bir önkoşul/Amul ya da bir V-döngüsü boşa
+  harcanıyordu). Aritmetik ve toplama sırası aynı: sonuçlar ve yineleme sayıları bit düzeyinde değişmedi.
+* **Aşama profili.** `OSCAR_PROFILE=1` ortam değişkeni koşu sonunda rank 0 ve rank'lar arası en büyük süreyle momentum (montaj +
+  çözüm), basınç (montaj + çözüm), sınır güncelleme, süreklilik, türbülans ve enerji sürelerini stdout'a yazar (sonuçları değiştirmez).
 
 ---------------------------------------------------------------------------------------------------
 

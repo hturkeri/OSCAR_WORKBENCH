@@ -235,7 +235,7 @@ if [ $BOLGE = 1 ] && [ -n "$CATAL" ] && [ -f "$CATAL/owner" ] && [ -n "$BM" ]; t
     mkdir -p "$IS/bin"
     # shellcheck disable=SC2046
     g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -pthread -I"$OPD/src" -o "$T" "$OPD/tests/decomp_regions_test_main.cpp" \
-      $(ls "$OPD"/src/*.cpp | grep -v '/main.cpp$') >"$IS/decomp_regions_test.derle" 2>&1 || { sonuc bolgeli KALDI "decomp_regions_test derlenemedi"; T=""; }
+      $(find "$OPD/src" -name '*.cpp' ! -name main.cpp | LC_ALL=C sort) >"$IS/decomp_regions_test.derle" 2>&1 || { sonuc bolgeli KALDI "decomp_regions_test derlenemedi"; T=""; }
   fi
   U="python3 -B $OPD/tests/bolge_uret.py"
   if [ -n "$T" ] && $U bol --ag "$CATAL" --cikti "$R/b2" --bolge 2 --kesim duzlem --eksen x >"$R/bol.log" 2>&1 \

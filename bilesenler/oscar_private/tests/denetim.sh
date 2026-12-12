@@ -45,12 +45,12 @@ echo "== OSCAR Private denetimi: $OP  (çalışma: $IS, derleyici: $($CXX --vers
 
 # ------------------------------------------------------------------ 1. envanter / taşıma bütünlüğü
 echo "-- 1. Dosya envanteri ve bütünlük"
-( cd "$OP" && sha256sum src/* | sort -k2 ) > "$IS/manifest.sha256"
+( cd "$OP" && find src -type f -print0 | xargs -0 sha256sum | sort -k2 ) > "$IS/manifest.sha256"
 NSRC=$(wc -l < "$IS/manifest.sha256")
 echo "  src dosyası: $NSRC ; manifest: $IS/manifest.sha256 ; birleşik özet: $(awk '{print $1}' "$IS/manifest.sha256" | sha256sum | cut -c1-16)"
 if [ -n "$TABAN" ]; then
   if [ -d "$TABAN/src" ]; then
-    ( cd "$TABAN" && sha256sum src/* | sort -k2 ) > "$IS/taban.sha256"
+    ( cd "$TABAN" && find src -type f -print0 | xargs -0 sha256sum | sort -k2 ) > "$IS/taban.sha256"
     if diff -q "$IS/manifest.sha256" "$IS/taban.sha256" >/dev/null; then gec "src, tabanla ($TABAN/src) dosya dosya SHA-256 aynı ($NSRC dosya)"
     else gecmez "src tabandan farklı:"; diff "$IS/taban.sha256" "$IS/manifest.sha256" | sed 's/^/      /'; fi
   else gecmez "taban dizini yok: $TABAN/src"; fi
@@ -175,7 +175,7 @@ fi
 # ------------------------------------------------------------------ 4. sanitizer
 echo "-- 4. Sanitizer (ASan+UBSan) koşusu"
 SAN="$IS/op_san"
-if { [ -x "$SAN" ] && [ -z "$(find "$SRC" -newer "$SAN" -type f)" ]; } || "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o "$SAN" "$SRC"/*.cpp >"$IS/san_build.log" 2>&1; then
+if { [ -x "$SAN" ] && [ -z "$(find "$SRC" -newer "$SAN" -type f)" ]; } || "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I"$SRC" -o "$SAN" $(find "$SRC" -name "*.cpp" | LC_ALL=C sort) >"$IS/san_build.log" 2>&1; then
   gec "sanitizer derlemesi başarılı"
   RUN="$IS/runs"; mkdir -p "$RUN"; cp -r "$OP/tests/cases/." "$RUN/"   # önceki koşunun çıktıları (out_*) kalır; summary.json yeniden yazılır
   # (vaka:iterasyon) — iterasyon verilirse kısa koşu için "iterations" sed ile değiştirilir (kopya üzerinde)

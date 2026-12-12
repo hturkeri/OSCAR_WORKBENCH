@@ -35,6 +35,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -46,6 +47,10 @@ namespace oscar {
 struct GamgOptions {
     bool quadAggregation = false;   // false: ikili (pair, varsayılan) | true: dörtlü (iki kez ikili eşleme)
     bool coarseScaling = true;      // false: paralelde kaba seviyelerde düzeltme ölçeklemesi yok (α = 1)
+    // İP-8t: false: Gauss-Seidel doğal sırada (varsayılan; iş parçacıklı sürümü dalga cepheli, bit aynı) |
+    // true: çok renkli Gauss-Seidel (açgözlü boyama; aynı renkteki satırlar bağımsız -> iş parçacığıyla iyi ölçeklenir;
+    // sonuç iş parçacığı sayısından bağımsızdır ama doğal sıralı GS'den farklıdır)
+    bool multicolor = false;
 };
 
 class Gamg {
@@ -81,9 +86,20 @@ public:
 private:
     struct Csr {
         label n = 0;
-        std::vector<label> start, col;
+        std::vector<label> start;
+        std::vector<std::int32_t> col;   // sütun indisi 32 bit: düzleştirici/çarpımda bellek trafiği ~%25 az (n < 2^31)
         std::vector<scalar> val, diag;
-        void mul(const std::vector<scalar>& x, std::vector<scalar>& y) const;
+        void mul(const std::vector<scalar>& x, std::vector<scalar>& y, ThreadPool* pool = nullptr) const;
+    };
+    // İP-8t: Gauss-Seidel taramasının dalga cephesi (seviye) çizelgesi. Satır i, taramada kendinden önce güncellenen
+    // komşularının (ileri: j < i, geri: j > i) en büyük dalgasından bir sonraki dalgadadır. Aynı dalgadaki satırlar
+    // birbirine bağlı olmadığından paralel güncellenir ve her satır seri taramadaki AYNI değerleri görür -> sonuç seri
+    // Gauss-Seidel ile bit düzeyinde aynıdır (iş parçacığı sayısından bağımsız).
+    struct Waves {
+        bool built = false;
+        bool parallel = false;          // dalgalar ortalama yeterince genişse paralel taranır
+        std::vector<label> start;       // dalga w -> order[start[w] .. start[w+1])
+        std::vector<label> order;       // dalga sırasına dizilmiş satırlar (dalga içinde artan)
     };
     struct Iface {                      // bir seviyede bir komşu rank ile arayüz
         int nbr = -1;
@@ -97,7 +113,14 @@ private:
         std::vector<label> agg;        // ince hücre -> kaba hücre (sonraki seviye)
         std::vector<label> coarseIdx;  // ince CSR girdisi -> kaba CSR girdisi (-1: kaba köşegen)
         std::vector<Iface> ifs;        // yalnız paralel
+        Waves waves[2];                // [0] ileri, [1] geri tarama (İP-8t; havuz varken tembel kurulur)
+        std::vector<label> childStart, child;   // kaba hücre -> ince hücreler (artan; İP-8t kısıtlama toplaması)
+        Waves colors;                  // çok renkli GS: renk -> satırlar (opts_.multicolor; tembel kurulur)
     };
+    void buildColors(const Csr& A, Waves& w) const;
+    void buildWaves(const Csr& A, bool forward, Waves& w) const;
+    void buildChildren(Level& L, label nCoarse) const;
+    void sweep(const Level& L, const std::vector<scalar>& b, std::vector<scalar>& x, bool forward);
     void build(const LduMatrix& A);
     SolveStats solveCycles(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b,
                            const SolverControls& c);
@@ -130,6 +153,7 @@ private:
     std::vector<size_t> ifSizesBuilt_;
     Comm* comm_ = nullptr;
     Comm* commBuilt_ = nullptr;
+    ThreadPool* pool_ = nullptr;   // İP-8t: solve() başında A.pool()
     std::vector<scalar> lu_;    // en kaba seviyede yoğun LU (yalnız seri / alt hiyerarşi)
     std::vector<label> piv_;
     label nCoarsestGlobal_ = 0;

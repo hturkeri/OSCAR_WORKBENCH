@@ -9,7 +9,7 @@ import argparse, os, platform, subprocess, sys
 
 OP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = [os.path.join(OP, 'tests', 'par_tcp_main.cpp')] + [os.path.join(OP, 'src', f) for f in
-       ('comm_tcp.cpp', 'launcher.cpp', 'cluster.cpp', 'linsolve.cpp', 'amg.cpp', 'comm_thread.cpp', 'partition.cpp', 'decomp.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
+       ('core/ThreadPool.cpp', 'comm_tcp.cpp', 'launcher.cpp', 'cluster.cpp', 'linsolve.cpp', 'amg.cpp', 'comm_thread.cpp', 'partition.cpp', 'decomp.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
 
 def build(out, extra):
     cmd = ['g++', '-std=c++17', '-Wall', '-Wextra', '-pthread', '-I' + os.path.join(OP, 'src')] + extra + SRC + ['-o', out]

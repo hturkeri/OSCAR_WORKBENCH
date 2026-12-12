@@ -1,5 +1,5 @@
 # OSCAR Private (kendi çözücümüz, bilesenler/oscar_private): her PR'da
-#   1. Linux derleme (derle.sh, -Wall -Wextra, 0 uyarı şart) + regresyon (tests/regresyon.py, 13 koşu, referansa karşı)
+#   1. Linux derleme (derle.sh, -Wall -Wextra, 0 uyarı şart) + regresyon (tests/regresyon.py, 14 koşu, referansa karşı)
 #   2. Bit kapısı: PR ikilisi ile TABAN ikilisi (PR'ın hedef dalı) AYNI koşucuda derlenip aynı vakalarla koşulur;
 #      result.vtu / boundary.vtp / residuals.csv / summary.json bit düzeyinde aynı olmalı (tests/bit_karsilastir.py).
 #      Bilerek sayısal sonuç değiştiren PR'a 'sayisal-degisiklik' etiketi konur: kapı farkı raporlar ama işi düşürmez
@@ -133,6 +133,25 @@ jobs:
           fi
           [ $rc -eq 0 ] || echo "::error::PR, regresyon çıktılarını bit düzeyinde değiştiriyor. Bilerek ise PR'a 'sayisal-degisiklik' etiketi koyun ve referansları gerekçeyle yenileyin."
           exit $rc
+
+      - name: Bit kapısı ek vakaları (ısıl sınır tipleri, seri + --np 3)
+        if: always() && steps.taban.outputs.sha != ''
+        env:
+          SAYISAL_ETIKET: ${{ contains(github.event.pull_request.labels.*.name, 'sayisal-degisiklik') }}
+        run: |
+          if [ ! -x /tmp/opb/taban/oscar_private ]; then echo "taban ikilisi yok; atlandı"; exit 0; fi
+          bash "yeni/$OP/tests/bit_vakalar/kos.sh" /tmp/opb/taban/oscar_private /tmp/opek/taban || true
+          bash "yeni/$OP/tests/bit_vakalar/kos.sh" /tmp/opb/yeni/oscar_private /tmp/opek/yeni || exit 1
+          set +e; rc=0
+          for kip in seri np3; do
+            python -B "yeni/$OP/tests/bit_karsilastir.py" --yalniz-ortak /tmp/opek/taban/$kip /tmp/opek/yeni/$kip \
+              --ozet-md "$GITHUB_STEP_SUMMARY" || rc=1
+          done
+          if [ $rc -ne 0 ] && [ "$SAYISAL_ETIKET" = "true" ]; then echo "::warning::ek vakalarda bit farkı (etiketli PR)"; exit 0; fi
+          exit $rc
+
+      - name: Model ekleme testi (docs/MODEL_EKLEME.md şablonu çözücüye dokunmadan derlenip seçilebilmeli)
+        run: OP_ME_OUT=/tmp/op_model_ekleme bash "yeni/$OP/tests/model_ekleme_testi.sh"
 
       - name: Koşu çıktıları (hata durumunda)
         if: failure()

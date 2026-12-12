@@ -3,6 +3,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <map>
@@ -21,11 +23,25 @@ struct Mailbox {
     std::mutex m;
     std::condition_variable cv;
     std::map<std::pair<int, int>, std::deque<std::vector<char>>> q;   // (kaynak, etiket) -> FIFO
+    std::atomic<unsigned> seq{0};   // her ileti/uyandırmada artar: alıcı kilitsiz döner-bekler (spin)
+    int waiters = 0;                // cv'de uyuyan alıcı sayısı (m altında); 0 ise gönderen notify etmez
 };
+
+// Hızlandırma 5: alıcı uyumadan önce kısa süre döner-bekler. Futex uyandırması ileti başına ~10 us; 4 rank'ta
+// allreduce (4 sıralı atlama) ~50 us sürüyordu. Rank sayısı çekirdek sayısını aşarsa dönme kapalı (aşırı abonelik).
+// OSCAR_COMM_SPIN_US=0 kapatır.
+inline void cpuRelax() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield" ::: "memory");
+#endif
+}
 
 struct Shared {
     int n = 0;
     double timeout = 0;
+    double spinSec = 0;   // alıcı dönme bütçesi (s); 0 = hemen uyu
     std::vector<std::unique_ptr<Mailbox>> box;
     std::unique_ptr<std::atomic<bool>[]> finished;   // rank fn()'yi normal bitirdi (artık ileti göndermeyecek)
     std::atomic<bool> aborted{false};
@@ -45,6 +61,7 @@ struct Shared {
         // her posta kutusunun kilidini alıp bırakarak kaybolan uyanmayı önle
         for (auto& b : box) {
             { std::lock_guard<std::mutex> lk(b->m); }
+            b->seq.fetch_add(1);
             b->cv.notify_all();
         }
     }
@@ -53,6 +70,7 @@ struct Shared {
         finished[static_cast<std::size_t>(r)].store(true);
         for (auto& b : box) {
             { std::lock_guard<std::mutex> lk(b->m); }
+            b->seq.fetch_add(1);
             b->cv.notify_all();
         }
     }
@@ -74,11 +92,14 @@ public:
         std::vector<char> msg(bytes);
         if (bytes) std::memcpy(msg.data(), data, bytes);
         Mailbox& b = *sh_->box[static_cast<std::size_t>(dest)];
+        bool wake;
         {
             std::lock_guard<std::mutex> lk(b.m);
             b.q[{r_, tag}].push_back(std::move(msg));
+            wake = b.waiters > 0;   // alıcı waiters'ı m altında artırıp uyur -> burada m altında okumak yeterli
         }
-        b.cv.notify_all();
+        b.seq.fetch_add(1, std::memory_order_release);
+        if (wake) b.cv.notify_all();
     }
 
     std::vector<char> recv(int src, int tag) override {
@@ -92,6 +113,31 @@ public:
             if (it != b.q.end() && !it->second.empty()) return true;
             return src != r_ && sh_->finished[static_cast<std::size_t>(src)].load();   // kaynak bitti: ileti gelmeyecek
         };
+        if (sh_->spinSec > 0 && !ready()) {
+            // kilidi bırakıp seq değişimini kilitsiz bekle; değişince kilit altında yeniden bak
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto budget = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(sh_->spinSec));
+            bool got = false;
+            while (!got) {
+                const unsigned s0 = b.seq.load(std::memory_order_acquire);
+                lk.unlock();
+                bool changed = false;
+                for (int i = 0;; ++i) {
+                    if (b.seq.load(std::memory_order_acquire) != s0) { changed = true; break; }
+                    cpuRelax();
+                    if ((i & 63) == 63 && std::chrono::steady_clock::now() - t0 > budget) break;
+                }
+                lk.lock();
+                got = ready();
+                if (!changed) break;
+            }
+        }
+        struct WaitGuard {   // cv beklemesi süresince waiters sayacı (m altında)
+            Mailbox& b; std::unique_lock<std::mutex>& lk;
+            WaitGuard(Mailbox& bb, std::unique_lock<std::mutex>& l) : b(bb), lk(l) { ++b.waiters; }
+            ~WaitGuard() { if (!lk.owns_lock()) lk.lock(); --b.waiters; }
+        };
         if (sh_->timeout > 0) {
             // Zaman aşımı steady_clock ile ölçülür; bekleme ise system_clock::wait_until ile kısa dilimlerle yapılır.
             // (libstdc++ 11'de steady_clock beklemesi pthread_cond_clockwait kullanır; GCC 11 TSan bunu yakalamaz ve
@@ -99,6 +145,7 @@ public:
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                                          std::chrono::duration<double>(sh_->timeout));
             bool ok = true;
+            WaitGuard wg(b, lk);
             while (!ready()) {
                 const auto left = deadline - std::chrono::steady_clock::now();
                 if (left <= std::chrono::steady_clock::duration::zero()) { ok = false; break; }
@@ -107,13 +154,15 @@ public:
                                         std::chrono::duration_cast<std::chrono::system_clock::duration>(slice));
             }
             if (!ok) {
+                // (WaitGuard yıkıcısı kilidi yeniden alıp waiters'ı düşürür)
                 lk.unlock();
                 std::string why = "rank " + std::to_string(r_) + " <- " + std::to_string(src) + " etiket " +
                                   std::to_string(tag) + " alımında zaman aşımı (olası kilitlenme)";
                 sh_->abort(r_, why);
                 throw Error("iletişim: " + why);
             }
-        } else {
+        } else if (!ready()) {
+            WaitGuard wg(b, lk);
             b.cv.wait(lk, ready);
         }
         if (sh_->aborted.load()) throw CommAborted(sh_->abortMessage());
@@ -150,6 +199,13 @@ ThreadWorld::ThreadWorld(int nRanks, double recvTimeoutSec) : impl_(new Impl) {
     if (nRanks < 1) throw Error("ThreadWorld: rank sayısı >= 1 olmalı");
     impl_->sh.n = nRanks;
     impl_->sh.timeout = recvTimeoutSec;
+    {
+        double us = 50.0;
+        if (const char* e = std::getenv("OSCAR_COMM_SPIN_US")) us = std::atof(e);
+        const unsigned hw = std::thread::hardware_concurrency();
+        if (hw > 0 && unsigned(nRanks) > hw) us = 0;   // aşırı abonelik: dönme rakip rank'ın çekirdeğini çalar
+        impl_->sh.spinSec = us > 0 ? us * 1e-6 : 0.0;
+    }
     for (int r = 0; r < nRanks; ++r) impl_->sh.box.emplace_back(new Mailbox);
     impl_->sh.finished.reset(new std::atomic<bool>[static_cast<std::size_t>(nRanks)]);
     for (int r = 0; r < nRanks; ++r) impl_->sh.finished[static_cast<std::size_t>(r)].store(false);

@@ -1,5 +1,9 @@
 #include "solver.hpp"
 
+#include "discretisation/boundaryConditions/pressure/pressureBcSelect.hpp"
+#include "discretisation/boundaryConditions/temperature/temperatureBcSelect.hpp"
+#include "discretisation/boundaryConditions/turbulence/turbulenceBcSelect.hpp"
+#include "discretisation/boundaryConditions/velocity/velocityBcSelect.hpp"
 #include "parctx.hpp"
 
 #include <algorithm>
@@ -34,6 +38,29 @@ Solver::Solver(const Mesh& globalMesh, CaseSpec& cs, GatheredTag) : m_(globalMes
     mutb.assign(nB, 0.0);
     yPlusb.assign(nB, 0.0);
     kWall_.assign(nB, cs_.fluid.k);
+}
+
+// numerics.non_orth_correctors = auto (-1): dik / az çarpık ağda ikinci basınç çözümü gereksizdir (düzeltme terimi
+// |corrVec| = tan θ ile orantılı, yakınsamış çözüm düzeltici sayısından bağımsız). En büyük açı global (işlemci yüzleri dahil).
+void Solver::resolveNonOrthCorrectors() {
+    if (cs_.num.nonOrthCorrectors >= 0) return;
+    scalar t = 0.0;
+    for (label f = 0; f < m_.nInternalFaces(); ++f) t = std::max(t, mag(m_.corrVec[f]));
+    if (par_)
+        for (const ProcFaceGeom& g : par_->procGeom()) t = std::max(t, mag(g.corrVec));
+    t = gMax(t);
+    constexpr scalar kPi = 3.14159265358979323846;   // M_PI standart değil (MinGW -std=c++17 tanımlamaz)
+    const scalar deg = std::atan(t) * 180.0 / kPi;
+    cs_.num.nonOrthCorrectors = deg <= Numerics::kNonOrthAutoDeg ? 0 : 1;
+    if (master() && !gathered_)
+        std::printf("Non-ortogonal düzeltici: otomatik -> %d (en büyük non-ortogonallik %.3g°, eşik %.0f°)\n",
+                    cs_.num.nonOrthCorrectors, deg, Numerics::kNonOrthAutoDeg);
+}
+
+void Solver::setThreadPool(ThreadPool* pool) {
+    pool_ = pool;
+    for (LduMatrix* M : {MU_.get(), MP_.get(), MT_.get()})
+        if (M) M->setPool(pool);
 }
 
 void Solver::adoptState(SolverState&& st) {
@@ -82,8 +109,8 @@ bool Solver::master() const { return !par_ || par_->master(); }
 // Kurucular arası ortak kurulum. Seride (par_ == nullptr) İP-8b1 öncesi kurucu gövdesiyle aynı işlemleri aynı sırada yapar.
 void Solver::setupCommon() {
     // İP-8a2: GAMG seçenekleri vaka anahtarlarından (numerics.amg_aggregation / amg_coarse_scaling; varsayılanlar eski davranış)
-    gamg_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling});
-    gamgT_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling});
+    gamg_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling, cs_.num.amgSmoother == "multicolor"});
+    gamgT_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling, cs_.num.amgSmoother == "multicolor"});
     const label nI = m_.nInternalFaces(), nF = m_.nFaces(), nB = nF - nI;
     nPhys_ = par_ ? par_->nPhysFaces() : nF;
     nOrigPatches_ = par_ ? par_->nOrigPatches() : int(m_.patches.size());
@@ -98,15 +125,22 @@ void Solver::setupCommon() {
     MP_ = std::make_unique<LduMatrix>(addr_);
     MT_ = std::make_unique<LduMatrix>(addr_);
     MP_->symmetric = true;
+    resolveNonOrthCorrectors();
 
     // sınır yüzü -> yama (yalnız özgün yamalar; işlemci yüzleri -1 kalır ve fiziksel döngülere girmez)
     faceBc_.assign(static_cast<size_t>(nB), -1);
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
         for (label f = m_.patches[ip].start; f < m_.patches[ip].start + m_.patches[ip].size; ++f)
             faceBc_[size_t(f - nI)] = int(ip);
+    // sınır koşulları (T, U, p, k, ω): yama başına, vaka dosyasındaki adla (ModelRegistry) kurulur
+    TField.setBoundaryConditions(makeTemperatureBcs(m_, cs_.boundaries, nOrigPatches_));
+    UField.setBoundaryConditions(makeVelocityBcs(m_, cs_.boundaries, nOrigPatches_));
+    PField.setBoundaryConditions(makePressureBcs(m_, cs_.boundaries, nOrigPatches_));
+    KField.setBoundaryConditions(makeKBcs(m_, cs_.boundaries, nOrigPatches_));
+    OmegaField.setBoundaryConditions(makeOmegaBcs(m_, cs_.boundaries, nOrigPatches_, cs_.turb.omegaWall == "menter"));
     hasPressureBc_ = false;
     for (size_t ip = 0; ip < static_cast<size_t>(nOrigPatches_); ++ip)
-        if (cs_.boundaries[ip].flow == FlowBc::Pressure && m_.patches[ip].size > 0) hasPressureBc_ = true;
+        if (PField.boundaryCondition(ip).fixesValue() && m_.patches[ip].size > 0) hasPressureBc_ = true;
     if (par_) hasPressureBc_ = par_->gMax(hasPressureBc_ ? 1.0 : 0.0) > 0.5;   // yama bazı rank'larda boş olabilir
 
     // 2B: empty yüzlerin normal yönü çözülmez
@@ -192,19 +226,14 @@ void Solver::initFields() {
     for (size_t pi = 0; pi < static_cast<size_t>(nOrigPatches_); ++pi) {
         const Patch& pt = m_.patches[pi];
         const BoundarySpec& b = cs_.boundaries[pi];
-        const scalar area = patchArea[pi];
         for (label f = pt.start; f < pt.start + pt.size; ++f) {
             size_t bf = size_t(f - nI);
-            Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-            if (!cs_.flow) { Ub[bf] = Vec3(); }
-            else if (b.flow == FlowBc::VelocityInlet) Ub[bf] = b.normalVelocity ? -b.velocityMagnitude * n : b.velocity;
-            else if (b.flow == FlowBc::MassFlowInlet) Ub[bf] = -(b.massFlow / (cs_.fluid.rho * std::max(area, VSMALL))) * n;
-            else if (b.flow == FlowBc::Wall) Ub[bf] = b.wallVelocity - dot(b.wallVelocity, n) * n;
-            else Ub[bf] = U[size_t(m_.owner[f])];
-            if (b.flow == FlowBc::Pressure) pb[bf] = b.pressure;
             if (b.thermal == ThermalBc::FixedTemperature) Tb[bf] = b.temperature;
         }
     }
+    // basınç ve hız: her yamanın sınır koşulu kendi başlangıç değerini yazar (akış çözülmüyorsa hız sıfır kalır)
+    PField.initBoundaryValues(pressureBcContext(), patchArea);
+    if (cs_.flow) UField.initBoundaryValues(velocityBcContext(), patchArea);
     // başlangıç akıları
     for (label f = 0; f < nI; ++f) {
         Vec3 uf = m_.w[f] * U[m_.owner[f]] + (1 - m_.w[f]) * U[m_.neighbour[f]];
@@ -234,54 +263,68 @@ void Solver::initFields() {
 
 void Solver::computeInletFluxes() {
     const label nI = m_.nInternalFaces();
-    for (label f = nI; f < nPhys_; ++f) {
-        const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[size_t(f - nI)])];
-        if (!cs_.flow) { phi[f] = 0; continue; }
-        switch (b.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: phi[f] = cs_.fluid.rho * dot(Ub[size_t(f - nI)], m_.Sf[f]); break;
-            case FlowBc::Pressure: phi[f] = cs_.fluid.rho * dot(U[m_.owner[f]], m_.Sf[f]); break;
-            default: phi[f] = 0;
-        }
+    if (!cs_.flow) {
+        for (label f = nI; f < nPhys_; ++f) phi[f] = 0;
+        return;
     }
+    // sınır kütle akıları hızın sınır koşullarından (giriş: ρ U_giriş·S, açıklık: ρ U_P·S, diğerleri 0)
+    UField.boundaryMassFlux(velocityBcContext(), U, phi);
 }
 
 void Solver::updateBoundaryValues() {
-    const label nI = m_.nInternalFaces();
-    const scalar kf = cs_.fluid.k;
-    for (label f = nI; f < nPhys_; ++f) {
-        size_t bf = size_t(f - nI);
-        const scalar kw = kWall_[bf];   // duvar efektif iletkenliği (laminer: kf; türbülanslı: Jayatilleke)
-        const BoundarySpec& b = cs_.boundaries[size_t(faceBc_[bf])];
-        const label c = m_.owner[f];
-        const Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-        switch (b.flow) {
-            case FlowBc::Pressure: Ub[bf] = U[c]; break;
-            case FlowBc::Symmetry: Ub[bf] = U[c] - dot(U[c], n) * n; pb[bf] = p[c]; break;
-            case FlowBc::Empty: Ub[bf] = U[c]; pb[bf] = p[c]; break;
-            default: pb[bf] = p[c]; break;
-        }
-        // sıcaklık
-        scalar d = m_.wallDist[f];
-        switch (b.flow) {
-            case FlowBc::VelocityInlet:
-            case FlowBc::MassFlowInlet: Tb[bf] = b.temperature; qWall[bf] = kf * (Tb[bf] - T[c]) / d; break;
-            case FlowBc::Pressure: Tb[bf] = phi[f] < 0 ? b.temperature : T[c]; qWall[bf] = 0; break;
-            case FlowBc::Wall:
-                switch (b.thermal) {
-                    case ThermalBc::Adiabatic: Tb[bf] = T[c]; qWall[bf] = 0; break;
-                    case ThermalBc::FixedTemperature: Tb[bf] = b.temperature; qWall[bf] = kw * (Tb[bf] - T[c]) / d; break;
-                    case ThermalBc::HeatFlux: qWall[bf] = b.heatFlux; Tb[bf] = T[c] + b.heatFlux * d / kw; break;
-                    case ThermalBc::Convection: {
-                        scalar ue = 1.0 / (1.0 / std::max(b.htc, VSMALL) + d / kw);
-                        qWall[bf] = ue * (b.tInf - T[c]);
-                        Tb[bf] = T[c] + qWall[bf] * d / kw;
-                        break;
-                    }
-                }
-                break;
-            default: Tb[bf] = T[c]; qWall[bf] = 0; break;
-        }
+    // basınç: sabit basınçlı yamalar değişmez, diğerleri hücre değerini alır
+    PField.updateBoundaryValues(pressureBcContext());
+    // hız: her yamanın sınır koşulu kendi yüzlerinin Ub değerini yazar
+    UField.updateBoundaryValues(velocityBcContext());
+    // sıcaklık: her yamanın sınır koşulu kendi yüzlerinin Tb ve qWall değerini yazar
+    TField.updateBoundaryValues(temperatureBcContext());
+}
+
+TransportBcContext<Vec3> Solver::velocityBcContext() const {
+    TransportBcContext<Vec3> ctx{m_, U, phi};
+    ctx.boundaryValues = &Ub;
+    ctx.rho = cs_.fluid.rho;
+    ctx.gammaLaminar = cs_.fluid.mu;
+    ctx.turbViscosity = turbulent() ? &mutb : nullptr;
+    ctx.turbFactor = 1.0;
+    return ctx;
+}
+
+TransportBcContext<scalar> Solver::pressureBcContext() const {
+    TransportBcContext<scalar> ctx{m_, p, phi};
+    ctx.boundaryValues = &pb;
+    ctx.rho = cs_.fluid.rho;
+    return ctx;
+}
+
+TransportBcContext<scalar> Solver::temperatureBcContext() const {
+    TransportBcContext<scalar> ctx{m_, T, phi};
+    ctx.boundaryValues = &Tb;
+    ctx.rho = cs_.fluid.rho;
+    ctx.conductivity = cs_.fluid.k;
+    ctx.cp = cs_.fluid.cp;
+    ctx.wallConductivity = &kWall_;
+    ctx.gammaLaminar = cs_.fluid.k / cs_.fluid.cp;
+    ctx.turbViscosity = turbulent() ? &mutb : nullptr;
+    ctx.turbFactor = turbulent() ? 1.0 / cs_.turb.prt : 0.0;
+    return ctx;
+}
+
+// OSCAR_PROFILE=1: aşama süreleri (rank 0 ve rank'lar arası en büyük). TOPLU çağrı: paralelde tüm rank'lar çağırır.
+void Solver::printPhaseTimes() {
+    if (!profOn_) return;
+    std::vector<scalar> v = {prof_.mom, prof_.momSolve, prof_.press, prof_.pSolve, prof_.bnd, prof_.cont, prof_.turb,
+                             prof_.energy, prof_.total};
+    std::vector<scalar> mx = v;
+    if (par_) par_->gReduce(mx, std::vector<ReduceOp>(mx.size(), ReduceOp::Max));
+    if (!master()) return;
+    const char* nm[] = {"momentum (toplam)", "  momentum çözümü", "basınç (toplam)", "  basınç çözümü", "sınır güncelleme",
+                        "süreklilik", "türbülans", "enerji", "iterasyon toplamı"};
+    std::printf("OSCAR_PROFILE aşama süreleri [s] (%d iterasyon): rank 0 / rank'lar arası en büyük\n", iter_);
+    for (size_t i = 0; i < v.size(); ++i) {
+        int w = 0;   // UTF-8 görünür genişlik (Türkçe karakterler çok baytlı)
+        for (const char* c = nm[i]; *c; ++c) w += (static_cast<unsigned char>(*c) & 0xC0) != 0x80;
+        std::printf("  %s%*s %9.3f %9.3f\n", nm[i], std::max(0, 20 - w), "", v[i], mx[i]);
     }
 }
 
@@ -299,19 +342,37 @@ int Solver::run(const std::function<bool()>& stopRequested) {
     }
     const int nIt = cs_.ctl.iterations;
     int status = 1;
+    profOn_ = std::getenv("OSCAR_PROFILE") != nullptr;
+    using clk = std::chrono::steady_clock;
+    auto tick = [&](double& acc, clk::time_point& t) {   // OSCAR_PROFILE: son işaretten bu yana geçen süre acc'ye
+        if (!profOn_) return;
+        const clk::time_point n = clk::now();
+        acc += std::chrono::duration<double>(n - t).count();
+        t = n;
+    };
     for (iter_ = 1; iter_ <= nIt; ++iter_) {
+        clk::time_point tp = clk::now();
+        const clk::time_point tIt = tp;
         if (cs_.flow) {
             momentumPredictor();
+            tick(prof_.mom, tp);
             updateBoundaryValues();
+            tick(prof_.bnd, tp);
             pressureCorrector();
+            tick(prof_.press, tp);
             updateBoundaryValues();
+            tick(prof_.bnd, tp);
             res_.cont = continuityError();
+            tick(prof_.cont, tp);
             if (turbulent()) turbulenceCorrect();
+            tick(prof_.turb, tp);
         }
         if (cs_.energy) {
             energyEquation();
             updateBoundaryValues();
+            tick(prof_.energy, tp);
         }
+        if (profOn_) prof_.total += std::chrono::duration<double>(clk::now() - tIt).count();
         bool ok = true;
         if (cs_.flow) {
             for (int i = 0; i < 3; ++i) ok = ok && (i == skipDir_ || res_.U[i] < cs_.ctl.tolU);
@@ -389,6 +450,7 @@ int Solver::run(const std::function<bool()>& stopRequested) {
         }
     }
     if (iter_ > nIt) iter_ = nIt;
+    printPhaseTimes();   // OSCAR_PROFILE (TOPLU: paralelde tüm rank'lar buraya gelir)
     if (master()) std::fflush(stdout);
     return status;
 }

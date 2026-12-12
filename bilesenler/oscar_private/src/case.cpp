@@ -7,6 +7,8 @@
 #include <initializer_list>
 
 #include "amg.hpp"   // İP-8a2: Gamg::setProcessDefaults
+#include "turbulence/TurbulenceModel.hpp"   // kayıtlı model adları
+#include "turbulence/wallTreatments/WallTreatment.hpp"
 
 namespace oscar {
 
@@ -81,7 +83,9 @@ const std::initializer_list<const char*> kBoundaryKeys = {
     "type", "velocity_magnitude", "vel_mag", "velocity", "mass_flow", "pressure", "gauge_pressure", "wall_velocity",
     "temperature", "thermal", "wall_temperature", "heat_flux", "htc", "free_stream_temperature", "t_inf",
     "turbulent_intensity", "turb_intensity_frac", "turb_intensity", "length_scale", "hydraulic_diameter",
-    "viscosity_ratio", "k_value", "omega_value"};
+    "viscosity_ratio", "k_value", "omega_value", "temperature_bc", "temperature_bc_params", "velocity_bc",
+    "velocity_bc_params", "pressure_bc", "pressure_bc_params", "k_bc", "k_bc_params",
+    "omega_bc", "omega_bc_params", "epsilon_bc", "epsilon_bc_params"};
 
 BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     BoundarySpec b;
@@ -122,6 +126,23 @@ BoundarySpec parseBoundary(const std::string& name, const Json& j) {
     b.kValue = positive("k_value");
     b.omegaValue = positive("omega_value");
 
+    b.temperatureBc = j.str("temperature_bc", "");   // model adı: harfe duyarlı (kayıtlı adla birebir)
+    b.velocityBc = j.str("velocity_bc", "");
+    b.pressureBc = j.str("pressure_bc", "");
+    b.kBc = j.str("k_bc", "");
+    b.omegaBc = j.str("omega_bc", "");
+    b.epsilonBc = j.str("epsilon_bc", "");
+    auto params = [&](const char* key, Json& dst) {   // kullanıcı modelinin serbest parametre nesnesi
+        if (!j.has(key)) return;
+        if (!j[key].isObject()) throw Error("sınır '" + name + "': " + key + " bir JSON nesnesi ({...}) olmalı");
+        dst = j[key];
+    };
+    params("temperature_bc_params", b.temperatureBcParams);
+    params("velocity_bc_params", b.velocityBcParams);
+    params("pressure_bc_params", b.pressureBcParams);
+    params("k_bc_params", b.kBcParams);
+    params("omega_bc_params", b.omegaBcParams);
+    params("epsilon_bc_params", b.epsilonBcParams);
     std::string th = lower(j.str("thermal", ""));
     if (b.flow == FlowBc::Wall) {
         if (th.empty() || th == "adiabatic") b.thermal = ThermalBc::Adiabatic;
@@ -263,11 +284,12 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["physics"], "physics", {"flow", "energy", "heat_source", "turbulence"}, lw);
     checkKeys(r["fluid"], "fluid", {"rho", "mu", "cp", "k"}, lw);
     checkKeys(r["turbulence"], "turbulence", {"intensity", "length_scale", "prt", "E", "kappa", "wall_strain_correction",
-                                              "wall_function", "omega_wall", "wall_distance"}, lw);
+                                              "wall_function", "omega_wall", "wall_distance", "model_params",
+                                              "wall_treatment", "production_limiter"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
-    checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
+    checkKeys(r["numerics"], "numerics", {"algorithm", "convection", "limit_gradients", "relax", "non_orth_correctors",
                                           "pressure_solver", "p_rel_tol", "skew_correction",
-                                          "amg_aggregation", "amg_coarse_scaling"}, lw);   // İP-8a2: amg_*
+                                          "amg_aggregation", "amg_coarse_scaling", "amg_smoother"}, lw);   // İP-8a2/İP-8t: amg_*
     checkKeys(r["numerics"]["skew_correction"], "numerics.skew_correction", {"enabled", "limit", "bound"}, lw);
     checkKeys(r["numerics"]["relax"], "numerics.relax", {"U", "p", "T", "turbulence", "k"}, lw);
     checkKeys(r["control"], "control", {"iterations", "tolerance", "write_interval", "log_interval"}, lw);
@@ -293,8 +315,11 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.heatSource = ph.num("heat_source", 0.0);
     c.turb.model = ph.str("turbulence", "laminar");
     if (c.turb.model == "kOmegaSST" || c.turb.model == "sst" || c.turb.model == "k-omega") c.turb.model = "k-omega-sst";
-    if (c.turb.model != "laminar" && c.turb.model != "k-omega-sst")
-        throw Error("physics.turbulence: laminar | k-omega-sst");
+    if (c.turb.model != "laminar" && !ModelRegistry<TurbulenceModel>::has(c.turb.model)) {
+        std::string list = "laminar";   // kayıtlı türbülans modelleri (turbulence/<model>/)
+        for (const auto& n : ModelRegistry<TurbulenceModel>::names()) list += " | " + n;
+        throw Error("physics.turbulence: " + list);
+    }
     const Json& tu = r["turbulence"];
     c.turb.intensity = tu.num("intensity", c.turb.intensity);
     c.turb.lengthScale = tu.num("length_scale", c.turb.lengthScale);
@@ -305,6 +330,19 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.turb.wallFunction = lower(tu.str("wall_function", c.turb.wallFunction));
     c.turb.omegaWall = lower(tu.str("omega_wall", c.turb.omegaWall));
     c.turb.wallDistance = lower(tu.str("wall_distance", c.turb.wallDistance));
+    c.turb.productionLimiter = tu.boolean("production_limiter", c.turb.productionLimiter);
+    c.turb.wallTreatment = lower(tu.str("wall_treatment", c.turb.wallTreatment));
+    if (c.turb.wallTreatment == "standard" || c.turb.wallTreatment == "swf") c.turb.wallTreatment = "standard-wall-functions";
+    if (c.turb.wallTreatment == "enhanced" || c.turb.wallTreatment == "ewt") c.turb.wallTreatment = "enhanced-wall-treatment";
+    if (!ModelRegistry<WallTreatment>::has(c.turb.wallTreatment)) {
+        std::string list;   // kayıtlı duvar işlemleri (turbulence/wallTreatments/)
+        for (const auto& n : ModelRegistry<WallTreatment>::names()) list += (list.empty() ? "" : " | ") + n;
+        throw Error("turbulence.wall_treatment: " + list);
+    }
+    if (tu.has("model_params")) {
+        if (!tu["model_params"].isObject()) throw Error("turbulence.model_params bir JSON nesnesi ({...}) olmalı");
+        c.turb.params = tu["model_params"];
+    }
     if (!(c.turb.E > 1.0) || !std::isfinite(c.turb.E)) throw Error("turbulence.E: 1'den büyük olmalı");
     if (!(c.turb.kappa > 0.0) || !std::isfinite(c.turb.kappa)) throw Error("turbulence.kappa: pozitif olmalı");
     if (c.turb.wallFunction != "spalding" && c.turb.wallFunction != "standard")
@@ -334,12 +372,28 @@ CaseSpec CaseSpec::load(const std::string& file) {
     if (c.num.convection != "upwind" && c.num.convection != "linearUpwind")
         throw Error("numerics.convection: upwind | linearUpwind");
     c.num.limitGradients = nu.boolean("limit_gradients", true);
+    {
+        const std::string alg = nu.str("algorithm", "SIMPLE");
+        if (alg == "SIMPLEC" || alg == "simplec") c.num.simplec = true;
+        else if (alg != "SIMPLE" && alg != "simple") throw Error("numerics.algorithm: SIMPLE | SIMPLEC");
+        if (c.num.simplec) {
+            c.num.relaxU = 0.9;
+            c.num.relaxP = 1.0;
+            c.num.relaxTurb = 0.9;
+        }
+    }
     const Json& rl = nu["relax"];
     c.num.relaxU = rl.num("U", c.num.relaxU);
     c.num.relaxP = rl.num("p", c.num.relaxP);
     c.num.relaxT = rl.num("T", c.num.relaxT);
     c.num.relaxTurb = rl.num("turbulence", rl.num("k", c.num.relaxTurb));
-    c.num.nonOrthCorrectors = getInt(nu, "numerics", "non_orth_correctors", c.num.nonOrthCorrectors, 0, 50, lw);
+    if (nu.has("non_orth_correctors") && nu["non_orth_correctors"].isString()) {
+        if (nu["non_orth_correctors"].str() != "auto")
+            throw Error("numerics.non_orth_correctors: 0..50 tamsayı ya da \"auto\"");
+        c.num.nonOrthCorrectors = -1;
+    } else {
+        c.num.nonOrthCorrectors = getInt(nu, "numerics", "non_orth_correctors", c.num.nonOrthCorrectors, 0, 50, lw);
+    }
     c.num.pressureSolver = nu.str("pressure_solver", c.num.pressureSolver);
     c.num.solP.relTol = nu.num("p_rel_tol", c.num.solP.relTol);
     if (nu.has("skew_correction")) {   // İP-3z2: isteğe bağlı; yoksa varsayılanlar (açık, limit 0.5, bound neighbours)
@@ -360,10 +414,14 @@ CaseSpec CaseSpec::load(const std::string& file) {
     if (c.num.amgAggregation != "pair" && c.num.amgAggregation != "quad")
         throw Error("numerics.amg_aggregation: pair | quad");
     c.num.amgCoarseScaling = nu.boolean("amg_coarse_scaling", c.num.amgCoarseScaling);
+    c.num.amgSmoother = nu.str("amg_smoother", c.num.amgSmoother);
+    if (c.num.amgSmoother != "gauss-seidel" && c.num.amgSmoother != "multicolor")
+        throw Error("numerics.amg_smoother: gauss-seidel | multicolor");
     {
         GamgOptions go;
         go.quadAggregation = c.num.amgAggregation == "quad";
         go.coarseScaling = c.num.amgCoarseScaling;
+        go.multicolor = c.num.amgSmoother == "multicolor";
         Gamg::setProcessDefaults(go);
     }
 

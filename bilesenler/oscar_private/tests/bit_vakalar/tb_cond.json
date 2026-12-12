@@ -1,0 +1,88 @@
+{
+ "schema": "oscar-private-case/1",
+ "fluid": {
+  "rho": 7800,
+  "mu": 1,
+  "cp": 500,
+  "k": 10
+ },
+ "numerics": {
+  "convection": "linearUpwind",
+  "relax": {
+   "U": 0.8,
+   "p": 0.3,
+   "T": 0.95
+  }
+ },
+ "initial": {
+  "temperature": 300
+ },
+ "mesh": {
+  "type": "box",
+  "n": [
+   30,
+   10,
+   1
+  ],
+  "min": [
+   0,
+   0,
+   0
+  ],
+  "max": [
+   0.3,
+   0.1,
+   0.01
+  ],
+  "faces": {
+   "xmin": "a",
+   "xmax": "b",
+   "ymin": "c",
+   "ymax": "d",
+   "zmin": "fb",
+   "zmax": "fb"
+  },
+  "types": {
+   "a": "wall",
+   "b": "wall",
+   "c": "wall",
+   "d": "wall",
+   "fb": "empty"
+  }
+ },
+ "physics": {
+  "flow": false,
+  "energy": true,
+  "heat_source": 1000
+ },
+ "boundaries": {
+  "a": {
+   "type": "wall",
+   "thermal": "convection",
+   "htc": 50,
+   "t_inf": 290
+  },
+  "b": {
+   "type": "wall",
+   "thermal": "temperature",
+   "wall_temperature": 310
+  },
+  "c": {
+   "type": "wall",
+   "thermal": "heat-flux",
+   "heat_flux": -200
+  },
+  "d": {
+   "type": "wall"
+  }
+ },
+ "control": {
+  "iterations": 20,
+  "tolerance": {
+   "T": 1e-14
+  }
+ },
+ "output": {
+  "dir": "out_tb_cond"
+ }
+}

@@ -22,7 +22,9 @@ OUT="$OUT_ABS"
 mkdir -p "$OUT_DIR"
 LOG="$OUT_DIR/derle.log"
 echo "Derleniyor: $CXX -> $OUT"
-"$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -o "$OUT" "$DIR"/src/*.cpp >"$LOG" 2>&1
+# kaynaklar: src/ ağacının tamamı (alt dizinler dahil; sıra sabit)
+mapfile -t SRCS < <(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort)
+"$CXX" -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -I"$DIR/src" -o "$OUT" "${SRCS[@]}" >"$LOG" 2>&1
 rc=$?
 NW=$(grep -c "warning:" "$LOG")
 NE=$(grep -c "error:" "$LOG")

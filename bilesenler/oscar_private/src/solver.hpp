@@ -13,13 +13,16 @@
 
 #include "amg.hpp"
 #include "case.hpp"
+#include "discretisation/fields/CellField.hpp"
 #include "linsolve.hpp"
 #include "mesh.hpp"
+#include "mesh/CellFaceAddressing.hpp"
+#include "turbulence/TurbulenceModel.hpp"
 
 namespace oscar {
 
 class ParContext;   // parctx.hpp (İP-8b1): paralel bağlam; nullptr = seri
-class ThreadPool;   // ileride (İP-8t): hücre/yüz döngüleri için iş parçacığı havuzu
+class ThreadPool;   // core/ThreadPool.hpp (İP-8t): hücre/yüz döngüleri ve doğrusal çözücüler için iş parçacığı havuzu
 
 struct Residuals {
     scalar U[3] = {0, 0, 0}, p = 0, T = 0, cont = 0, k = 0, omega = 0;
@@ -60,6 +63,10 @@ public:
     void adoptState(SolverState&& st);
     bool gathered() const { return gathered_; }
     ParContext* parContext() const { return par_; }
+    // İP-8t: iş parçacığı havuzu (sahibi çağıran; çözücüden uzun yaşamalı). nullptr: seri. Sonuçlar havuzun iş parçacığı
+    // sayısından bağımsız olarak bit düzeyinde aynıdır (forRange sözleşmesi + dalga cepheli Gauss-Seidel).
+    void setThreadPool(ThreadPool* pool);
+    void resolveNonOrthCorrectors();   // numerics.non_orth_correctors = auto -> 0 / 1 (kurulumda)
     // döner: 0 yakınsadı, 1 iterasyon sınırı, 2 durduruldu
     int run(const std::function<bool()>& stopRequested);
     // İP-F2: her tamamlanan iterasyonun sonunda (sınır değerleri güncel) çağrılır; boşsa davranış değişmez
@@ -75,15 +82,31 @@ public:
 
     // alanlar (çıktı yazıcıları için)
     const Mesh& mesh() const { return m_; }
-    std::vector<Vec3> U;
-    std::vector<scalar> p, T;
-    std::vector<Vec3> Ub;          // sınır yüz değerleri (f - nInternal)
-    std::vector<scalar> pb, Tb, qWall;   // qWall: sınır yüzünden akışkana ısı akısı [W/m²]
+    // hız alanı (hücre + sınır değerleri + adla seçilen sınır koşulları); U ve Ub geçiş takma adları
+    CellField<Vec3> UField{"U"};
+    std::vector<Vec3>& U = UField.internal();
+    // basınç alanı (gösterge basıncı [Pa]); p ve pb geçiş takma adları
+    CellField<scalar> PField{"p"};
+    std::vector<scalar>& p = PField.internal();
+    // Faz 0 madde 8 (strangler): sıcaklık ilk CellField'dir (hücre + sınır değerleri + adla seçilen sınır koşulları).
+    // T ve Tb, eski kodun değişmeden çalışması için TField'in dizilerine geçiş takma adlarıdır.
+    CellField<scalar> TField{"T"};
+    std::vector<scalar>& T = TField.internal();
+    std::vector<Vec3>& Ub = UField.boundary();   // sınır yüz değerleri (f - nInternal)
+    std::vector<scalar>& pb = PField.boundary();
+    std::vector<scalar>& Tb = TField.boundary();
+    std::vector<scalar>& qWall = TField.boundaryFlux();   // sınır yüzünden akışkana ısı akısı [W/m²]
     std::vector<scalar> phi;       // kütle akısı [kg/s] (tüm yüzler)
     std::vector<scalar> divPhiCell() const;
     // türbülans (k-ω SST): hücre ve sınır yüz değerleri; mut = ρ ν_t
-    std::vector<scalar> k, omega, mut, yWall;
-    std::vector<scalar> kb, omegab, mutb, yPlusb;
+    // k ve ω alanları (değerler + adla seçilen sınır koşulları); k, omega, kb, omegab geçiş takma adları
+    CellField<scalar> KField{"k"}, OmegaField{"omega"};
+    std::vector<scalar>& k = KField.internal();
+    std::vector<scalar>& omega = OmegaField.internal();
+    std::vector<scalar> mut, yWall;
+    std::vector<scalar>& kb = KField.boundary();
+    std::vector<scalar>& omegab = OmegaField.boundary();
+    std::vector<scalar> mutb, yPlusb;
     bool turbulent() const { return cs_.turb.on(); }
     // İP-8b4 test kancaları (yalnız test sürücüleri). turbulenceStepForTest: mut halo önbelleğini tazeler ve
     // turbulenceCorrect'i bir kez koşar (paralelde TOPLU). onParCheck: türbülans PARCHECK noktalarında (ad, hücre alanı)
@@ -93,7 +116,9 @@ public:
     std::function<void(const std::string&, const std::vector<scalar>&)> onParCheck;
     static int testCorruptProcKernel;
 
-private:
+    // ---- Model API. Bu bölümden sonrası çözücünün iç durumu ve altyapısıdır; modeller (turbulence/<model>/ ve sınır
+    // koşulları) bunlara erişir. Strangler geçişi boyunca açık bırakılır; alanlar ve altyapı ayrı sınıflara taşındıkça
+    // daraltılacaktır. Model dışı kod bu bölümü kullanmamalıdır.
     void initFields();
     void updateBoundaryValues();
     void computeInletFluxes();
@@ -107,15 +132,28 @@ private:
     void pressureCorrector();
     std::vector<Vec3> skewCorrection() const;   // İP-3z2: sınırlı (HbyA)_f çarpıklık düzeltmesi (iç yüzler)
     void energyEquation();
+    TransportBcContext<scalar> temperatureBcContext() const;   // sıcaklık sınır koşullarının okuduğu bağlam
+    TransportBcContext<Vec3> velocityBcContext() const;        // hız sınır koşullarının okuduğu bağlam
+    TransportBcContext<scalar> pressureBcContext() const;      // basınç sınır koşullarının okuduğu bağlam
+    // sınır yüzü bf'nin basıncı sabit mi (yamasının basınç sınır koşulu fixesValue)
+    bool pressureFixed(size_t bf) const { return PField.boundaryCondition(size_t(faceBc_[bf])).fixesValue(); }
     // türbülans (turbulence.cpp)
     void initTurbulence();
     void computeWallDistance();
     void updateTurbulenceBoundary();
     void turbulenceCorrect();
-    void solveTurbScalar(std::vector<scalar>& x, const std::vector<scalar>& xb, const std::vector<scalar>& gamma,
+    std::unique_ptr<TurbulenceModel> turbModel_;   // adla seçilen model (physics.turbulence); laminerde boş
+    // k / ω bağlamı: field = KField ya da OmegaField, gamma = yüz yayınım katsayısı, giriş / geri akış değerleri
+    TransportBcContext<scalar> turbulenceBcContext(const CellField<scalar>& field, const std::vector<scalar>* gamma,
+                                                   const std::vector<scalar>& inletVal,
+                                                   const std::vector<scalar>& backVal) const;
+    // Skaler türbülans denklemi (k, ω, ε, ...): taşınım + yayınım (gamma) + kaynak (su açık, sp örtük batak), sabit hücreler
+    // (fixedCell/fixedVal), giriş / geri akış değerleri, gevşetme. halo: alanın işlemci yüzü değerleri (paralelde çağrıdan
+    // ÖNCE güncel olmalı; seride kullanılmaz).
+    void solveTurbScalar(CellField<scalar>& field, const std::vector<scalar>& gamma,
                          std::vector<scalar>& su, std::vector<scalar>& sp, const std::vector<char>& fixedCell,
                          const std::vector<scalar>& fixedVal, const std::vector<scalar>& inletVal,
-                         const std::vector<scalar>& backVal, scalar& residual);
+                         const std::vector<scalar>& backVal, scalar& residual, const std::vector<scalar>& halo);
     scalar mutFace(label f) const {
         return turbulent() ? m_.w[f] * mut[m_.owner[f]] + (1 - m_.w[f]) * mut[m_.neighbour[f]] : 0.0;
     }
@@ -133,7 +171,14 @@ private:
     const Mesh& m_;
     CaseSpec& cs_;
     ParContext* par_ = nullptr;           // İP-8b1: nullptr = seri
-    ThreadPool* pool_ = nullptr;          // İP-8t: ileride forRange'e bağlanacak
+    ThreadPool* pool_ = nullptr;          // İP-8t: forRange ve LduMatrix/Gamg bu havuzu kullanır (nullptr: seri)
+    // OSCAR_PROFILE=1: aşama süreleri (s; rank başına, sonunda rank'lar arası en büyük ve rank 0 basılır). Sonucu değiştirmez.
+    struct PhaseTimes {
+        double mom = 0, momSolve = 0, press = 0, pSolve = 0, bnd = 0, cont = 0, turb = 0, energy = 0, total = 0;
+    };
+    bool profOn_ = false;
+    PhaseTimes prof_;
+    void printPhaseTimes();
     bool gathered_ = false;               // GatheredTag kurucusu (çözmez)
     label nPhys_ = 0;                     // fiziksel yüz sonu: [nI, nPhys_) fiziksel sınır, [nPhys_, nF) işlemci yüzleri
     int nOrigPatches_ = 0;                // cs_.boundaries ile eşleşen (özgün) yama sayısı
@@ -152,7 +197,7 @@ private:
     // duvar işlemi (turbulence.cpp): sabitler vakadan (turbulence.E, kappa); y+_lam = ln(E y+_lam)/κ
     scalar wfE_ = 9.8, wfKappa_ = 0.41, yPlusLam_ = 11.53;
     scalar yPlusTherm_ = 0, jayP_ = 0;   // Jayatilleke ısıl alt tabaka sınırı ve P-fonksiyonu
-    bool wfSpalding_ = true, omegaMenter_ = false, omegaWallDirichlet_ = false;
+    bool wfSpalding_ = true, omegaMenter_ = false;
     // sınır yüzü efektif ısıl iletkenliği [W/m/K]: laminer/adyabatik için akışkan k; türbülanslı duvarda Jayatilleke
     // ısıl duvar fonksiyonundan k_eff = k Pr y*/T+ (duvar ile duvar hücresi merkezi arasındaki ısıl direnç)
     std::vector<scalar> kWall_;
@@ -205,7 +250,7 @@ private:
                    std::vector<Vec3>& g) const;
     void limit(const std::vector<scalar>& phiC, const std::vector<scalar>& phiB, const std::vector<scalar>& phiH,
                std::vector<Vec3>& g) const;
-    // Hücre-topla CSR görünümü: paralelde ParContext kanonik CSR'ı, seride serCf* (hücre başına yerel yüz f artan;
+    // Hücre-topla CSR görünümü: paralelde ParContext kanonik CSR'ı, seride serialCellFaces_ (hücre başına yerel yüz f artan;
     // iç yüzler sınırdan önce; işaret sahip ? +1 : -1). start[c]..start[c+1] aralığı.
     struct GatherCsr {
         const label* start = nullptr;
@@ -214,8 +259,7 @@ private:
     };
     GatherCsr gatherCsr() const;
     void buildSerialGatherCsr();
-    std::vector<label> serCfStart_, serCfIdx_;
-    std::vector<signed char> serCfSign_;
+    CellFaceAddressing serialCellFaces_;   // seri hücre->yüz CSR'ı (mesh/CellFaceAddressing.hpp)
     // test kancası (tests/par_mom_main.cpp): 1 = H1 (U) halo'sunun, 2 = H2 (∇U) halo'sunun, 3 = H3 (çözülmüş U) halo'sunun
     // ilk işlemci yüzü değerini "atla" (sıfır bırak). 0 = kapalı (üretim).
     int parTestSkipHalo_ = 0;

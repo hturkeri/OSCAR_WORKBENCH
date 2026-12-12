@@ -22,7 +22,7 @@ done
 case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak klasörünün içinde" >&2; exit 2;; esac
 mkdir -p "$OUT"
 SRCS=()
-for f in "$DIR"/src/*.cpp; do [ "$(basename "$f")" = main.cpp ] || SRCS+=("$f"); done
+while IFS= read -r f; do [ "$(basename "$f")" = main.cpp ] || SRCS+=("$f"); done < <(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort)
 T="$OUT/par_energy_test"
 $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/par_energy_main.cpp" "${SRCS[@]}" -o "$T" >"$OUT/derle.log" 2>&1 \
   || { cat "$OUT/derle.log"; echo "DERLEME BAŞARISIZ"; exit 1; }

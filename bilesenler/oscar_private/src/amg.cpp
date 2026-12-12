@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "comm.hpp"
+#include "core/forRange.hpp"
 
 namespace oscar {
 
@@ -31,6 +32,7 @@ scalar sumMag(const std::vector<scalar>& v) {
 // İP-8a2: süreç varsayılanları (CaseSpec::load ayarlar; ThreadWorld rank'ları aynı süreçte -> atomik)
 std::atomic<bool> gDefQuad{false};
 std::atomic<bool> gDefCoarseScaling{true};
+std::atomic<bool> gDefMulticolor{false};
 
 double nowSec() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -91,7 +93,7 @@ void coarsePattern(const C& a, const std::vector<label>& agg, label nc, C& c, st
                 if (J == I) { coarseIdx[size_t(k)] = -1; continue; }
                 if (marker[size_t(J)] < rowStart) {
                     marker[size_t(J)] = label(c.col.size());
-                    c.col.push_back(J);
+                    c.col.push_back(std::int32_t(J));
                 }
                 coarseIdx[size_t(k)] = marker[size_t(J)];
             }
@@ -154,12 +156,14 @@ void Gamg::setOptions(const GamgOptions& o) {
 void Gamg::setProcessDefaults(const GamgOptions& o) {
     gDefQuad.store(o.quadAggregation);
     gDefCoarseScaling.store(o.coarseScaling);
+    gDefMulticolor.store(o.multicolor);
 }
 
 GamgOptions Gamg::processDefaults() {
     GamgOptions o;
     o.quadAggregation = gDefQuad.load();
     o.coarseScaling = gDefCoarseScaling.load();
+    o.multicolor = gDefMulticolor.load();
     return o;
 }
 
@@ -206,13 +210,130 @@ bool Gamg::scaleLevel(size_t l) const {
     return scaleCut_ <= 0 || l == 0 || l >= gN_.size() || gN_[l] >= scaleCut_;
 }
 
-void Gamg::Csr::mul(const std::vector<scalar>& x, std::vector<scalar>& y) const {
+void Gamg::Csr::mul(const std::vector<scalar>& x, std::vector<scalar>& y, ThreadPool* pool) const {
     y.resize(static_cast<size_t>(n));
-    for (label i = 0; i < n; ++i) {
+    forRange(n, [&](label i) {
         scalar s = diag[i] * x[i];
         for (label k = start[i]; k < start[i + 1]; ++k) s += val[k] * x[col[k]];
         y[i] = s;
+    }, pool);
+}
+
+// ----------------------------------------------------------------------------------------- İP-8t: dalga cephesi
+void Gamg::buildWaves(const Csr& A, bool forward, Waves& w) const {
+    const label n = A.n;
+    std::vector<label> lev(size_t(n), 0);
+    label nW = 0;
+    auto visit = [&](label i) {
+        label v = 0;
+        for (label k = A.start[i]; k < A.start[i + 1]; ++k) {
+            const label j = A.col[k];
+            if (forward ? j < i : j > i) v = std::max(v, lev[size_t(j)] + 1);
+        }
+        lev[size_t(i)] = v;
+        nW = std::max(nW, v + 1);
+    };
+    if (forward) for (label i = 0; i < n; ++i) visit(i);
+    else for (label i = n - 1; i >= 0; --i) visit(i);
+    w.start.assign(size_t(nW) + 1, 0);
+    for (label i = 0; i < n; ++i) ++w.start[size_t(lev[size_t(i)]) + 1];
+    for (label q = 0; q < nW; ++q) w.start[size_t(q) + 1] += w.start[size_t(q)];
+    w.order.assign(size_t(n), 0);
+    std::vector<label> pos(w.start.begin(), w.start.end() - 1);
+    for (label i = 0; i < n; ++i) w.order[size_t(pos[size_t(lev[size_t(i)])]++)] = i;
+    // ortalama dalga genişliği eşitleme (engel) maliyetini karşılamıyorsa seri tarama (sonuç aynı)
+    constexpr label kMinAvgWidth = 256;
+    w.parallel = n >= kForRangeMinParallel && nW > 0 && n / nW >= kMinAvgWidth;
+    w.built = true;
+}
+
+// Açgözlü boyama (doğal sırada; her satır komşularında kullanılmayan en küçük rengi alır). Yalnız matris desenine bağlı.
+void Gamg::buildColors(const Csr& A, Waves& w) const {
+    const label n = A.n;
+    std::vector<label> color(size_t(n), -1), mark;
+    label nC = 0;
+    for (label i = 0; i < n; ++i) {
+        for (label k = A.start[i]; k < A.start[i + 1]; ++k) {
+            const label c = color[size_t(A.col[k])];
+            if (c >= 0) mark[size_t(c)] = i;
+        }
+        label c = 0;
+        while (c < nC && mark[size_t(c)] == i) ++c;
+        if (c == nC) {
+            ++nC;
+            mark.push_back(-1);
+        }
+        color[size_t(i)] = c;
     }
+    w.start.assign(size_t(nC) + 1, 0);
+    for (label i = 0; i < n; ++i) ++w.start[size_t(color[size_t(i)]) + 1];
+    for (label q = 0; q < nC; ++q) w.start[size_t(q) + 1] += w.start[size_t(q)];
+    w.order.assign(size_t(n), 0);
+    std::vector<label> pos(w.start.begin(), w.start.end() - 1);
+    for (label i = 0; i < n; ++i) w.order[size_t(pos[size_t(color[size_t(i)])]++)] = i;
+    w.parallel = n >= kForRangeMinParallel;
+    w.built = true;
+}
+
+void Gamg::buildChildren(Level& L, label nCoarse) const {
+    const label n = label(L.agg.size());
+    L.childStart.assign(size_t(nCoarse) + 1, 0);
+    for (label i = 0; i < n; ++i) ++L.childStart[size_t(L.agg[size_t(i)]) + 1];
+    for (label c = 0; c < nCoarse; ++c) L.childStart[size_t(c) + 1] += L.childStart[size_t(c)];
+    L.child.assign(size_t(n), 0);
+    std::vector<label> pos(L.childStart.begin(), L.childStart.end() - 1);
+    for (label i = 0; i < n; ++i) L.child[size_t(pos[size_t(L.agg[size_t(i)])]++)] = i;   // i artan
+}
+
+// Tek Gauss-Seidel taraması (arayüz katkısı b'ye çağıran tarafından eklenmiştir).
+void Gamg::sweep(const Level& L, const std::vector<scalar>& b, std::vector<scalar>& x, bool forward) {
+    const Csr& A = L.A;
+    auto row = [&](label i) {
+        scalar v = b[i];
+        for (label k = A.start[i]; k < A.start[i + 1]; ++k) v -= A.val[k] * x[A.col[k]];
+        x[i] = v / A.diag[i];
+    };
+    if (opts_.multicolor) {
+        // çok renkli: ileri tarama renk 0..C-1, geri tarama C-1..0 (V-döngüsü simetrik kalsın)
+        Waves& w = const_cast<Level&>(L).colors;
+        if (!w.built) buildColors(A, w);
+        const label nCol = label(w.start.size()) - 1;
+        const bool par = pool_ && pool_->size() > 1 && w.parallel;
+        const int nt = par ? pool_->size() : 1;
+        auto run = [&](int tid) {
+            for (label q0 = 0; q0 < nCol; ++q0) {
+                const label q = forward ? q0 : nCol - 1 - q0;
+                const label w0 = w.start[size_t(q)], m = w.start[size_t(q) + 1] - w0;
+                label bb, ee;
+                ThreadPool::block(m, nt, tid, bb, ee);
+                for (label r = w0 + bb; r < w0 + ee; ++r) row(w.order[size_t(r)]);
+                if (par) pool_->barrier();
+            }
+        };
+        if (par) pool_->run(run);
+        else run(0);
+        return;
+    }
+    if (pool_ && pool_->size() > 1 && A.n >= kForRangeMinParallel) {
+        Waves& w = const_cast<Level&>(L).waves[forward ? 0 : 1];
+        if (!w.built) buildWaves(A, forward, w);
+        if (w.parallel) {
+            const label nW = label(w.start.size()) - 1;
+            const int nt = pool_->size();
+            pool_->run([&](int tid) {
+                for (label q = 0; q < nW; ++q) {
+                    const label w0 = w.start[size_t(q)], m = w.start[size_t(q) + 1] - w0;
+                    label bb, ee;
+                    ThreadPool::block(m, nt, tid, bb, ee);
+                    for (label r = w0 + bb; r < w0 + ee; ++r) row(w.order[size_t(r)]);
+                    pool_->barrier();
+                }
+            });
+            return;
+        }
+    }
+    if (forward) for (label i = 0; i < A.n; ++i) row(i);
+    else for (label i = A.n - 1; i >= 0; --i) row(i);
 }
 
 // ----------------------------------------------------------------------------------------- paralel yardımcılar
@@ -244,7 +365,7 @@ void Gamg::haloRecv(size_t l, std::vector<std::vector<scalar>>& nb) const {
 void Gamg::mulFull(size_t l, const std::vector<scalar>& x, std::vector<scalar>& y) const {
     const Level& L = levels_[l];
     if (L.ifs.empty()) {
-        L.A.mul(x, y);
+        L.A.mul(x, y, pool_);
         return;
     }
     double t0 = prof_ ? nowSec() : 0.0;
@@ -253,7 +374,7 @@ void Gamg::mulFull(size_t l, const std::vector<scalar>& x, std::vector<scalar>& 
         const double t1 = nowSec();
         prof_->tComm[l] += t1 - t0;
     }
-    L.A.mul(x, y);
+    L.A.mul(x, y, pool_);
     if (prof_) t0 = nowSec();
     haloRecv(l, nb_);
     if (prof_) prof_->tComm[l] += nowSec() - t0;
@@ -312,7 +433,7 @@ void Gamg::setupGather() {
     pack.push_back(C.A.n);
     for (label i = 0; i < C.A.n; ++i) {
         pack.insert(pack.end(), {i, me, i});
-        for (label k = C.A.start[i]; k < C.A.start[i + 1]; ++k) pack.insert(pack.end(), {i, me, C.A.col[k]});
+        for (label k = C.A.start[i]; k < C.A.start[i + 1]; ++k) pack.insert(pack.end(), {i, me, label(C.A.col[k])});
     }
     for (const Iface& f : C.ifs)
         for (size_t k = 0; k < f.faceCells.size(); ++k) pack.insert(pack.end(), {f.faceCells[k], label(f.nbr), f.nbrCells[k]});
@@ -440,6 +561,7 @@ void Gamg::build(const LduMatrix& A) {
     const auto& lo = *A.addr().lo;
     const auto& up = *A.addr().up;
     const label n = A.n();
+    if (n >= label(INT32_MAX)) throw Error("GAMG: yerel hücre sayısı 2^31'i aşıyor (32 bit CSR sütun indisi)");
     // seviye 0 CSR deseni
     Level L0;
     Csr& c0 = L0.A;
@@ -453,8 +575,8 @@ void Gamg::build(const LduMatrix& A) {
     posUpper_.resize(lo.size());
     posLower_.resize(lo.size());
     for (size_t f = 0; f < lo.size(); ++f) {
-        posUpper_[f] = fill[lo[f]]; c0.col[size_t(fill[lo[f]]++)] = up[f];
-        posLower_[f] = fill[up[f]]; c0.col[size_t(fill[up[f]]++)] = lo[f];
+        posUpper_[f] = fill[lo[f]]; c0.col[size_t(fill[lo[f]]++)] = std::int32_t(up[f]);
+        posLower_[f] = fill[up[f]]; c0.col[size_t(fill[up[f]]++)] = std::int32_t(lo[f]);
     }
     c0.diag.assign(static_cast<size_t>(n), 0.0);
     for (size_t f = 0; f < lo.size(); ++f) { c0.val[posUpper_[f]] = A.upper[f]; c0.val[posLower_[f]] = A.lower[f]; }
@@ -628,7 +750,6 @@ void Gamg::solveCoarsest(const std::vector<scalar>& b, std::vector<scalar>& x) {
 void Gamg::smooth(size_t l, std::vector<scalar>& b, std::vector<scalar>& x, bool forward, int sweeps,
                   bool xIsZero) {
     const Level& L = levels_[l];
-    const Csr& A = L.A;
     for (int s = 0; s < sweeps; ++s) {
         // rank'lar arası Jacobi: komşu değerleri tarama başında (x = 0 ise arayüz katkısı sıfır, iletişim yok).
         // Etkin sağ taraf yalnız arayüz hücrelerinde b üzerinde yerinde kurulur (tam vektör kopyası yok);
@@ -649,19 +770,7 @@ void Gamg::smooth(size_t l, std::vector<scalar>& b, std::vector<scalar>& x, bool
                 }
             }
         }
-        if (forward) {
-            for (label i = 0; i < A.n; ++i) {
-                scalar v = b[i];
-                for (label k = A.start[i]; k < A.start[i + 1]; ++k) v -= A.val[k] * x[A.col[k]];
-                x[i] = v / A.diag[i];
-            }
-        } else {
-            for (label i = A.n - 1; i >= 0; --i) {
-                scalar v = b[i];
-                for (label k = A.start[i]; k < A.start[i + 1]; ++k) v -= A.val[k] * x[A.col[k]];
-                x[i] = v / A.diag[i];
-            }
-        }
+        sweep(L, b, x, forward);
         if (useIf) {
             size_t q = saved_.size();
             for (size_t i = L.ifs.size(); i-- > 0;) {
@@ -689,23 +798,35 @@ void Gamg::vcycle(size_t l, std::vector<scalar>& b, std::vector<scalar>& x) {
     if (prof_) ++prof_->nVisit[l];
     const Level& L = levels_[l];
     const Csr& A = L.A;
-    std::fill(x.begin(), x.end(), 0.0);
+    forRange(label(x.size()), [&](label i) { x[i] = 0.0; }, pool_);
     smooth(l, b, x, true, 1, true);
     auto& r = r_[l];
     mulFull(l, x, r);
-    for (label i = 0; i < A.n; ++i) r[i] = b[i] - r[i];
+    forRange(A.n, [&](label i) { r[i] = b[i] - r[i]; }, pool_);
     auto& bc = bc_[l + 1];
-    std::fill(bc.begin(), bc.end(), 0.0);
-    for (label i = 0; i < A.n; ++i) bc[L.agg[i]] += r[i];
+    const label nCoarse = label(bc.size());
+    if (pool_ && pool_->size() > 1 && A.n >= kForRangeMinParallel) {
+        // kısıtlama hücre-topla: kaba hücre c = Σ r[i] (i artan) -> seri "bc[agg[i]] += r[i]" ile bit aynı
+        Level& Lm = levels_[l];
+        if (label(Lm.childStart.size()) != nCoarse + 1) buildChildren(Lm, nCoarse);
+        forRange(nCoarse, [&](label c) {
+            scalar s = 0.0;
+            for (label q = Lm.childStart[size_t(c)]; q < Lm.childStart[size_t(c) + 1]; ++q) s += r[Lm.child[size_t(q)]];
+            bc[c] = s;
+        }, pool_);
+    } else {
+        std::fill(bc.begin(), bc.end(), 0.0);
+        for (label i = 0; i < A.n; ++i) bc[L.agg[i]] += r[i];
+    }
     auto& xc = xc_[l + 1];
     if (prof_) prof_->tLev[l] += nowSec() - tIn;
     vcycle(l + 1, bc, xc);
     if (prof_) tIn = nowSec();
     auto& e = e_[l];
-    for (label i = 0; i < A.n; ++i) e[i] = xc[L.agg[i]];
+    forRange(A.n, [&](label i) { e[i] = xc[L.agg[i]]; }, pool_);
     if (!scaleLevel(l)) {
         // İP-8a2: kaba dağıtık seviyede ölçekleme kapalı (α = 1; A·e halosu ve indirgeme yok)
-        for (label i = 0; i < A.n; ++i) x[i] += e[i];
+        forRange(A.n, [&](label i) { x[i] += e[i]; }, pool_);
     } else {
         // düzeltme ölçekleme (enerji normunda en iyi adım; paralelde global)
         auto& Ae = Ae_[l];
@@ -721,7 +842,7 @@ void Gamg::vcycle(size_t l, std::vector<scalar>& b, std::vector<scalar>& x) {
         }
         scalar alpha = (eAe > 1e-300 && er > 0) ? er / eAe : 1.0;
         alpha = std::min(std::max(alpha, 0.3), 2.5);
-        for (label i = 0; i < A.n; ++i) x[i] += alpha * e[i];
+        forRange(A.n, [&](label i) { x[i] += alpha * e[i]; }, pool_);
     }
     smooth(l, b, x, false, 2, false);
     if (prof_) prof_->tLev[l] += nowSec() - tIn;
@@ -730,6 +851,7 @@ void Gamg::vcycle(size_t l, std::vector<scalar>& b, std::vector<scalar>& x) {
 SolveStats Gamg::solve(const LduMatrix& A, std::vector<scalar>& x, const std::vector<scalar>& b,
                        const SolverControls& c) {
     comm_ = A.comm();
+    pool_ = A.pool();
     if (!optsExplicit_) opts_ = processDefaults();
     bool rebuild = nBuilt_ != A.n() || nFacesBuilt_ != A.addr().lo->size() || commBuilt_ != comm_ ||
                    quadBuilt_ != opts_.quadAggregation;
@@ -776,9 +898,9 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
     A.residual(x, b, r);
     st.initialResidual = st.finalResidual = A.gSum(sumMag(r)) / norm;
     if (st.initialResidual < c.tolerance) return st;
-    // paralel: son güncellemenin kalıntı normu bir sonraki yinelemenin (num, den) indirgemesine katılır
-    const bool fused = comm_ != nullptr;
-    bool pending = false;
+    // paralel: indirgemeler (num, den) ve (pq, pr) çiftler halinde. Kalıntı normu güncellemeden hemen sonra indirgenir
+    // (Hızlandırma 5: eskiden bir sonraki yinelemeye katılıyordu ve her çözümde bir V-döngüsü boşa gidiyordu).
+    const bool par = comm_ != nullptr;
     auto converged = [&]() {
         return st.finalResidual < c.tolerance || st.finalResidual < c.relTol * st.initialResidual;
     };
@@ -795,24 +917,19 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
             scalar num = 0;
             for (size_t i = 0; i < n; ++i) num += w[i] * (r[i] - rOld[i]);
             scalar den = dotp(wOld, rOld);
-            if (fused) {
-                std::vector<scalar> red{num, den, pending ? sumMag(r) : 0.0};
+            if (par) {
+                std::vector<scalar> red{num, den};
                 comm_->allreduceSum(red);
                 num = red[0];
                 den = red[1];
-                if (pending) {
-                    pending = false;
-                    st.finalResidual = red[2] / norm;
-                    if (converged()) break;
-                }
             }
             scalar beta = num / (den + 1e-300);
             if (beta < 0) beta = 0;
-            for (size_t i = 0; i < n; ++i) p[i] = w[i] + beta * p[i];
+            forRange(label(n), [&](label i) { p[i] = w[i] + beta * p[i]; }, pool_);
         }
         A.Amul(p, q);
         scalar pq = dotp(p, q), pr = dotp(p, r);
-        if (fused) {
+        if (par) {
             std::vector<scalar> red{pq, pr};
             comm_->allreduceSum(red);
             pq = red[0];
@@ -820,21 +937,18 @@ SolveStats Gamg::solveCycles(const LduMatrix& A, std::vector<scalar>& x, const s
         }
         if (std::fabs(pq) < 1e-300) break;
         scalar alpha = pr / pq;
-        rOld = r;
-        wOld = w;
-        for (size_t i = 0; i < n; ++i) {
+        // rOld <- r, wOld <- w kopyasız (takas): w bir sonraki V-döngüsünde baştan yazılır; r eski değerinden yeniden
+        // hesaplanır (r_yeni = r_eski - α q, aynı işlem -> bit aynı)
+        rOld.swap(r);
+        wOld.swap(w);
+        forRange(label(n), [&](label i) {
             x[i] += alpha * p[i];
-            r[i] -= alpha * q[i];
-        }
+            r[i] = rOld[i] - alpha * q[i];
+        }, pool_);
         st.iterations = it + 1;
-        if (fused) {
-            pending = true;
-            continue;
-        }
-        st.finalResidual = sumMag(r) / norm;
+        st.finalResidual = A.gSum(sumMag(r)) / norm;
         if (converged()) break;
     }
-    if (pending) st.finalResidual = A.gSum(sumMag(r)) / norm;
     return st;
 }
 

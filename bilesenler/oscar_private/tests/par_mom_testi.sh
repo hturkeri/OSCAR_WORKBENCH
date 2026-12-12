@@ -37,7 +37,7 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"
 FAIL=0
 SRCS=()
-for f in "$DIR"/src/*.cpp; do [ "$(basename "$f")" = main.cpp ] || SRCS+=("$f"); done
+while IFS= read -r f; do [ "$(basename "$f")" = main.cpp ] || SRCS+=("$f"); done < <(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort)
 T="$OUT/par_mom_test"
 $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/par_mom_main.cpp" "${SRCS[@]}" -o "$T" >"$OUT/derle.log" 2>&1 \
   || { cat "$OUT/derle.log"; echo "DERLEME BAŞARISIZ"; exit 1; }

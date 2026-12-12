@@ -206,6 +206,9 @@ void Solver::momentumPredictor() {
     // ---- hücre-topla: köşegen, sağ taraf, |a_N| toplamı; gevşetme (köşegen baskınlığı korunarak)
     const GatherCsr cs = gatherCsr();
     const scalar a = cs_.num.relaxU;
+    // fiziksel sınır katkıları: her yamanın hız sınır koşulu kendi yüzlerini (bf = f - nI) yazar
+    std::vector<BcMatrixCoeffs<Vec3>> bndA(z(nPhys_ - nI));
+    UField.boundaryMatrixCoeffs(velocityBcContext(), bndA);
     forRange(nC, [&](label c) {
         scalar dg = 0.0, so = 0.0;
         scalar bc[3] = {0.0, 0.0, 0.0};
@@ -225,35 +228,11 @@ void Solver::momentumPredictor() {
                 so += std::fabs(offCoef(f, s));
                 continue;
             }
-            // fiziksel sınır yüzü (tek hücre: yüz-hesapla = hücre-topla)
-            const size_t bf = size_t(f - nI);
-            const BoundarySpec& bs = cs_.boundaries[size_t(faceBc_[bf])];
-            const scalar F = phi[f];
-            const scalar D = (mu + (turb ? mutb[bf] : 0.0)) * m_.magSf[f] * m_.deltaCoeff[f];
-            switch (bs.flow) {
-                case FlowBc::Wall:
-                    dg += D;
-                    for (int i = 0; i < 3; ++i) bc[i] += D * Ub[bf][i];
-                    break;
-                case FlowBc::VelocityInlet:
-                case FlowBc::MassFlowInlet:
-                    dg += D + std::max(F, 0.0);
-                    for (int i = 0; i < 3; ++i) bc[i] += (D - std::min(F, 0.0)) * Ub[bf][i];
-                    break;
-                case FlowBc::Pressure:
-                    if (F >= 0) dg += F;
-                    else
-                        for (int i = 0; i < 3; ++i) bc[i] -= F * U[c][i];   // geri akış: açık
-                    break;
-                case FlowBc::Symmetry: {
-                    const Vec3 n = m_.Sf[f] / std::max(m_.magSf[f], VSMALL);
-                    Vec3 ub = U[c] - dot(U[c], n) * n;
-                    dg += D;
-                    for (int i = 0; i < 3; ++i) bc[i] += D * ub[i];
-                    break;
-                }
-                case FlowBc::Empty: break;
-            }
+            // fiziksel sınır yüzü: katkı hızın sınır koşulu nesnesinden (bndA, yukarıda hesaplandı)
+            const BcMatrixCoeffs<Vec3>& r = bndA[size_t(f - nI)];
+            if (r.hasDiag) dg += r.diag;
+            if (r.hasSource)
+                for (int i = 0; i < 3; ++i) bc[i] += r.source[i];
         }
         const scalar d0 = dg;
         const scalar d1 = std::max(std::fabs(d0), so) / a;
@@ -310,7 +289,9 @@ void Solver::momentumPredictor() {
         if (i == skipDir_) { res_.U[i] = 0; continue; }
         for (label c = 0; c < nC; ++c) bb[c] = b[i][c] - gradP_[c][i] * m_.V[c];
         x = Uc[i];
+        const auto ts = std::chrono::steady_clock::now();
         SolveStats st = M.solve(x, bb, cs_.num.solU);
+        if (profOn_) prof_.momSolve += std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
         res_.U[i] = st.initialResidual;
         for (label c = 0; c < nC; ++c) U[c][i] = x[c];
     }
@@ -321,6 +302,27 @@ void Solver::momentumPredictor() {
     }
     hOp(U, haloU_, HbyA_);
     for (label c = 0; c < nC; ++c) rAUV_[c] = m_.V[c] / M.diag[c];
+    if (cs_.num.simplec) {
+        // SIMPLEC (Van Doormaal & Raithby 1984): komşu düzeltmeleri ihmal edilmez, yaklaşık olarak hücreninkine eşit
+        // alınır -> basınç denklemi katsayısı V / (a_P + Σ a_N) (a_N < 0). HbyA bu farkı eski ∇p ile taşır:
+        //   HbyA <- HbyA − (V/a_P − V/ã_P) ∇p,   rAU <- V/ã_P,   ã_P = a_P + Σ a_N
+        // Böylece basınç düzeltici (seri ve paralel) değişmeden kullanılır; yakınsamada U = HbyA − rAU ∇p aynı kalır.
+        // ã_P >= 0.1 a_P kırpması: gevşetmesiz (U 1.0) momentumda ã_P -> 0 olmasın.
+        forRange(nC, [&](label c) {
+            scalar sOff = 0.0;
+            for (label q = cs.start[c]; q < cs.start[c + 1]; ++q) {
+                const label f = cs.idx[q];
+                if (f >= nI && f < nPhys_) continue;
+                sOff += offCoef(f, cs.sign[q]);
+            }
+            const scalar aT = std::max(M.diag[c] + sOff, 0.1 * M.diag[c]);
+            const scalar rAt = m_.V[c] / aT;
+            const scalar dr = rAUV_[c] - rAt;
+            for (int i = 0; i < 3; ++i)
+                if (i != skipDir_) HbyA_[z(c)][i] -= dr * gradP_[c][i];
+            rAUV_[c] = rAt;
+        }, pool_);
+    }
 }
 
 }  // namespace oscar

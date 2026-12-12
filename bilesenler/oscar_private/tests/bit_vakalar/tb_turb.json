@@ -1,0 +1,93 @@
+{
+ "schema": "oscar-private-case/1",
+ "fluid": {
+  "rho": 1.225,
+  "mu": 1.7894e-05,
+  "cp": 1006.43,
+  "k": 0.025727
+ },
+ "numerics": {
+  "convection": "linearUpwind",
+  "relax": {
+   "U": 0.8,
+   "p": 0.3,
+   "T": 0.95
+  }
+ },
+ "initial": {
+  "velocity": [
+   5,
+   0,
+   0
+  ],
+  "temperature": 300
+ },
+ "mesh": {
+  "type": "box",
+  "n": [
+   80,
+   24,
+   1
+  ],
+  "min": [
+   0,
+   0,
+   0
+  ],
+  "max": [
+   4.0,
+   0.1,
+   0.01
+  ],
+  "faces": {
+   "xmin": "inlet",
+   "xmax": "outlet",
+   "ymin": "walls",
+   "ymax": "sym",
+   "zmin": "fb",
+   "zmax": "fb"
+  },
+  "types": {
+   "walls": "wall",
+   "sym": "symmetry",
+   "fb": "empty"
+  }
+ },
+ "physics": {
+  "flow": true,
+  "energy": true,
+  "turbulence": "k-omega-sst"
+ },
+ "boundaries": {
+  "inlet": {
+   "type": "mass-flow-inlet",
+   "mass_flow": 0.006,
+   "temperature": 300
+  },
+  "outlet": {
+   "type": "pressure-outlet",
+   "pressure": 0,
+   "temperature": 300
+  },
+  "walls": {
+   "type": "wall",
+   "thermal": "temperature",
+   "wall_temperature": 350
+  },
+  "sym": {
+   "type": "symmetry"
+  }
+ },
+ "control": {
+  "iterations": 120,
+  "tolerance": {
+   "U": 1e-12,
+   "p": 1e-12,
+   "T": 1e-14,
+   "turbulence": 1e-14
+  }
+ },
+ "output": {
+  "dir": "out_tb_turb"
+ }
+}

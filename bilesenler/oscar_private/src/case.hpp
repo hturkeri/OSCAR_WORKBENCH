@@ -33,6 +33,24 @@ struct BoundarySpec {
     scalar turbIntensity = -1, turbLength = -1;
     // İP-F2: türbülans viskozite oranı ν_t/ν (ω = k/(ν·oran)) ve doğrudan değerler; <0: verilmedi
     scalar viscosityRatio = -1, kValue = -1, omegaValue = -1;
+    // Sıcaklık sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.temperature_bc). Boş: tip ve 'thermal'den seçilir
+    // (bkz. discretisation/boundaryConditions/temperature/temperatureBcSelect.cpp). Kullanıcının eklediği modeller
+    // de bu adla seçilir (docs/MODEL_EKLEME.md).
+    std::string temperatureBc;
+    // Kullanıcı modelinin kendi parametreleri (boundaries.<ad>.temperature_bc_params; serbest JSON nesnesi, denetlenmez)
+    Json temperatureBcParams;
+    // Hız sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.velocity_bc) ve parametreleri; boş: tipten seçilir
+    // (bkz. discretisation/boundaryConditions/velocity/velocityBcSelect.cpp).
+    std::string velocityBc;
+    Json velocityBcParams;
+    // Basınç sınır koşulu modelinin kayıtlı adı (boundaries.<ad>.pressure_bc) ve parametreleri; boş: tipten seçilir.
+    std::string pressureBc;
+    Json pressureBcParams;
+    // k ve ω sınır koşulu modellerinin kayıtlı adları (boundaries.<ad>.k_bc / omega_bc) ve parametreleri
+    std::string kBc, omegaBc;
+    Json kBcParams, omegaBcParams;
+    std::string epsilonBc;   // ε sınır koşulu adı (k-ε ailesi; boşsa tipten)
+    Json epsilonBcParams;
 };
 
 // İP-F2: rapor tanımı (output.reports[]): her iterasyonda postProcessing/<name>/0/<dosya>.dat'a bir satır
@@ -45,13 +63,19 @@ struct ReportSpec {
 };
 
 struct Turbulence {
-    std::string model = "laminar";   // laminar | k-omega-sst
+    std::string model = "laminar";   // laminar | kayıtlı türbülans modeli adı (turbulence/<model>/; örn. k-omega-sst)
+    Json params;                     // turbulence.model_params: kullanıcı modelinin serbest parametre nesnesi
     scalar intensity = 0.05, lengthScale = 0.01, prt = 0.85;
     // duvar fonksiyonu sabitleri ve seçenekleri (İP-3)
     scalar E = 9.8, kappa = 0.41;               // log-yasası u+ = ln(E y+)/κ
     bool wallStrainCorrection = true;           // duvar hücresinde S'e log-yasası duvar-normal türevi
     std::string wallFunction = "spalding";      // spalding | standard (iki katmanlı: y+_lam altı laminer)
     std::string omegaWall = "wall-function";    // wall-function | menter (duvara kadar çözümlü: yüzde 60ν/(β1 y²))
+    // k-ε ailesinin duvar işlemi (turbulence/wallTreatments/): standard-wall-functions | enhanced-wall-treatment
+    std::string wallTreatment = "standard-wall-functions";
+    // k-ε ailesi üretim sınırlayıcısı G <= 10 ρ ε (Menter 1994): durgunluk noktası ve keskin köşelerde k birikimini
+    // önler; denge akışlarında (G ~ ε) etkisizdir
+    bool productionLimiter = true;
     std::string wallDistance = "exact";         // İP-8b4: exact (kesin, P'den bağımsız) | meshwave (eski yayılım)
     bool on() const { return model != "laminar"; }
 };
@@ -64,7 +88,13 @@ struct Numerics {
     std::string convection = "linearUpwind";   // upwind | linearUpwind
     bool limitGradients = true;
     scalar relaxU = 0.7, relaxP = 0.3, relaxT = 0.9, relaxTurb = 0.8;
-    int nonOrthCorrectors = 1;
+    // Basınç-hız bağlaması: false = SIMPLE (varsayılan) | true = SIMPLEC (numerics.algorithm). SIMPLEC'te gevşetme
+    // varsayılanları U 0.9, p 1.0, türbülans 0.9 (anahtar verilmişse o geçerli).
+    bool simplec = false;
+    // -1 = otomatik (varsayılan): Solver kurulumda ağın en büyük non-ortogonalliğine bakar; <= kNonOrthAutoDeg ise 0,
+    // aksi halde 1 düzeltici. Kurulumdan sonra bu alan çözülmüş değeri (0 / 1) taşır.
+    int nonOrthCorrectors = -1;
+    static constexpr double kNonOrthAutoDeg = 5.0;
     std::string pressureSolver = "GAMG";   // GAMG | PCG
     // İP-3z2: Rhie–Chow (HbyA)_f çarpıklık düzeltmesi k·(∇U)_f ve sınırlayıcısı (numerics.skew_correction).
     // skewLimit: |k| <= skewLimit·|d| kırpması (k yönü korunur); skewBound: none | cell | neighbours
@@ -76,8 +106,10 @@ struct Numerics {
     // İP-8a2: GAMG seçenekleri (isteğe bağlı anahtarlar; yoksa eski davranış, bit uyumlu).
     // amgAggregation: pair (ikili, varsayılan) | quad (iki kez ikili eşleme, ~4 hücrelik küme)
     // amgCoarseScaling: false -> paralelde kaba dağıtık seviyelerde düzeltme ölçeklemesi yok (α = 1)
-    std::string amgAggregation = "pair";
+    std::string amgAggregation = "quad";   // 2026-12-12: varsayılan quad (1M basınç çözümü ~%24 kısa)
     bool amgCoarseScaling = true;
+    // İP-8t: GAMG düzleştirici: gauss-seidel (varsayılan, doğal sıra) | multicolor (çok renkli GS, iş parçacığıyla ölçeklenir)
+    std::string amgSmoother = "gauss-seidel";
     SolverControls solU{"PBiCGStab", 1e-10, 0.1, 200};
     SolverControls solP{"PCG", 1e-9, 0.05, 2000};
     SolverControls solT{"PBiCGStab", 1e-12, 0.1, 200};
