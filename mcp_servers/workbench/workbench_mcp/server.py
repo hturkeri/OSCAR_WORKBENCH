@@ -1,4 +1,4 @@
-"""MCP sunucu yüzeyi: 35 araç, kaynaklar, istemler (MIMARI_PLAN.md §6.6, §6.7).
+"""MCP sunucu yüzeyi: 38 araç, kaynaklar, istemler (MIMARI_PLAN.md §6.6, §6.7).
 
 Kurallar:
   * Yalnız bu dosya `mcp`'yi içe aktarır. Alt katmanlar düz dict döndürür ve `WbMcpError` / `RemoteOpError` fırlatır.
@@ -48,9 +48,9 @@ TOOL_NAMES = (
     "list_design_data", "tail_cell_log", "open_workbench", "create_project", "add_system", "connect_cells",
     "disconnect", "delete_system", "modify_system", "duplicate_system", "replace_cell_source", "set_cell_settings",
     "reset_cell", "parameters", "design_points", "requirements", "apply_operations", "auto_layout", "update",
-    "cancel_update", "save_project", "gui_command", "watch_cell",
+    "cancel_update", "save_project", "gui_command", "watch_cell", "gui_sessions", "gui_snapshot", "gui_watch",
 )
-RO_TOOLS = TOOL_NAMES[:14]
+RO_TOOLS = TOOL_NAMES[:14] + ("gui_sessions", "gui_snapshot", "gui_watch")
 TAIL_MAX_LINES = 400
 Scalar = Union[float, int, str, bool]
 
@@ -977,6 +977,60 @@ def build_server(cfg: ServerConfig) -> MCPServer:
             out["journal"] = res.get("result") if _is_envelope(res) else res
         out["hint_tr"] = "Kaydedildi." if new is None else f"Farklı kaydedildi: {new}. Sonraki araçlara bu yolu verin."
         return clip(out)
+
+    # ---------------------------------------------------------------------------------------- canlı yayın
+    def _live_pick(pid: Optional[int]) -> dict:
+        from workbench.core import live_feed
+        try:
+            return live_feed.pick(pid)
+        except LookupError as exc:
+            raise WbMcpError(str(exc), code="not_found") from None
+
+    @tool("gui_sessions", ro=True, idempotent=True)
+    def gui_sessions(include_closed: bool = False) -> dict[str, Any]:
+        from workbench.core import live_feed
+        ss = live_feed.sessions(include_closed=bool(include_closed))
+        return clip({"root": str(live_feed.default_root()), "sessions": ss, "count": len(ss),
+                     "hint_tr": ("gui_snapshot(pid=...) anlık durumu, gui_watch(pid=..., since_seq=...) kullanıcının "
+                                 "yaptığı yeni değişiklikleri verir. Pencereyi canlı sürmek için mihad-canli MCP "
+                                 "sunucusu (mcp_servers/mihad_canli)." if ss else
+                                 "Açık MiHAD penceresi yok: open_workbench çağırın ya da kullanıcı MiHAD'i açsın "
+                                 "(yayın MIHAD_GUI_CANLI=0 ile kapatılmış olabilir).")})
+
+    @tool("gui_snapshot", ro=True, idempotent=True)
+    def gui_snapshot(pid: Optional[int] = None, include_settings: bool = True,
+                     message_lines: int = 40) -> dict[str, Any]:
+        from workbench.core import live_feed
+        s = _live_pick(pid)
+        try:
+            snap = live_feed.snapshot(Path(s["klasor"]))
+        except LookupError as exc:
+            raise WbMcpError(str(exc), code="not_found") from None
+        if not include_settings:
+            snap.pop("ayarlar", None)
+        snap["mesajlar_son"] = live_feed.messages_tail(Path(s["klasor"]), max(0, min(int(message_lines), 400)))
+        snap["canli"] = s.get("canli")
+        snap["hint_tr"] = f"Bundan sonraki değişiklikler için gui_watch(pid={s['pid']}, since_seq={snap.get('seq', 0)})."
+        return clip(snap)
+
+    @tool("gui_watch", ro=True, idempotent=True)
+    def gui_watch(pid: Optional[int] = None, since_seq: int = 0, wait_sec: float = 20.0,
+                  types: Optional[List[Literal["oturum_basladi", "proje", "kaydedildi", "sekme", "secim", "iletisim",
+                                               "sema", "hucre_durumu", "ayar", "parametre", "tasarim_noktasi",
+                                               "is_basladi", "is_bitti", "mesaj", "hata", "mcp",
+                                               "oturum_kapandi"]]] = None,
+                  max_events: int = 100) -> dict[str, Any]:
+        from workbench.core import live_feed
+        s = _live_pick(pid)
+        wait = max(0.0, min(float(wait_sec), cfg.max_wait_sec))
+        evs, last = live_feed.wait_events(Path(s["klasor"]), int(since_seq), wait, list(types) if types else None,
+                                          max(1, min(int(max_events), 500)))
+        alive = live_feed._pid_alive(int(s["pid"]))
+        closed = any(e.get("tur") == "oturum_kapandi" for e in evs) or not alive
+        return clip({"pid": s["pid"], "events": evs, "count": len(evs), "next_seq": last,
+                     "ozet": [live_feed.describe(e) for e in evs][-60:], "gui_open": not closed,
+                     "hint_tr": ("Pencere kapandı." if closed else
+                                 f"Sonraki değişiklikler için gui_watch(pid={s['pid']}, since_seq={last}).")})
 
     # ---------------------------------------------------------------------------------------- GUI komutu
     @tool("gui_command")

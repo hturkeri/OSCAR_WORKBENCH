@@ -1,6 +1,6 @@
 """MCP protokol testleri (süreç içi): Client(build_server(cfg)).
 
-Kapsam: 35 araç (ad, şema, öznitelik), kaynaklar, istemler, dosya kipinde tam akış (create_project ->
+Kapsam: 38 araç (ad, şema, öznitelik), kaynaklar, istemler, dosya kipinde tam akış (create_project ->
 apply_operations -> connect_cells -> connection_options -> parameters -> design_points -> validate_project ->
 describe_project), hata yolları ve çıktı kırpma.
 """
@@ -24,11 +24,11 @@ EXPECTED_TOOLS = {
     "list_design_data", "tail_cell_log", "open_workbench", "create_project", "add_system", "connect_cells", "disconnect",
     "delete_system", "modify_system", "duplicate_system", "replace_cell_source", "set_cell_settings", "reset_cell",
     "parameters", "design_points", "requirements", "apply_operations", "auto_layout", "update", "cancel_update",
-    "save_project", "gui_command", "watch_cell",
+    "save_project", "gui_command", "watch_cell", "gui_sessions", "gui_snapshot", "gui_watch",
 }
 EXPECTED_RO = {"server_info", "list_templates", "list_sessions", "list_projects", "describe_project", "get_cell",
                "connection_options", "validate_project", "get_update_status", "get_journal", "read_doc",
-               "plan_update", "list_design_data", "tail_cell_log"}
+               "plan_update", "list_design_data", "tail_cell_log", "gui_sessions", "gui_snapshot", "gui_watch"}
 DESTRUCTIVE = {"disconnect", "delete_system", "replace_cell_source", "reset_cell", "cancel_update"}
 IDEMPOTENT_WRITE = {"modify_system", "set_cell_settings", "auto_layout"}
 
@@ -37,7 +37,7 @@ def test_tool_list_schemas_annotations(cfg):
     async def body(c):
         tools = (await c.list_tools()).tools
         names = [t.name for t in tools]
-        assert len(names) == 35 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
+        assert len(names) == 38 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
         assert set(RO_TOOLS) == EXPECTED_RO
         by = {t.name: t for t in tools}
         for t in tools:

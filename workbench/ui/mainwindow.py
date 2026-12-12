@@ -867,6 +867,15 @@ def main(argv=None) -> int:
             _install_mcp_bridge(win)
         except Exception:  # noqa: BLE001 - köprü hatası uygulamayı durdurmasın
             pass
+    # canlı yayın (MIHAD_GUI_CANLI=0 kapatır) + pencere içi canlı MCP dinleyicisi (--no-mcp / MIHAD_NO_MCP=1 kapatır)
+    if "--no-mcp" in argv:
+        argv.remove("--no-mcp")
+        os.environ["MIHAD_NO_MCP"] = "1"
+    try:
+        from .mcp_live import install as _install_mcp_live
+        _install_mcp_live(win)
+    except Exception:  # noqa: BLE001 - canlı MCP hatası uygulamayı durdurmasın
+        pass
     try:
         crashlog.set_notifier(lambda t: win.messages.add("error", "Beklenmeyen hata (ayrıntı günlükte: "
                                                          f"{crashlog.current_log()}): {t}"))
