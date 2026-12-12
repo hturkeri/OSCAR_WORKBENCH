@@ -108,6 +108,9 @@ elif mode == "invalid":
 data = dict(st)
 data["workflow"] = wf
 proj.write_text(json.dumps(data, indent=2))
+if sc.get("remesh_after_save"):   # kaydettikten sonra yeniden ağ üretildi, Kaydet'e basılmadı
+    time.sleep(1.5)
+    ft.write_minimal_polymesh(foam, [("Inlet", "patch", 3), ("walls", "wall", 9)], 5555)
 if sc.get("wait_close"):
     wait_for("close")
 '''.replace("FT", FT)
@@ -320,6 +323,47 @@ def test_live_save_adopted_once_while_gui_open(pm_ctrl, mesher):
     assert sum("benimsendi" in t for _l, t in c.logs) == 1   # damga iki kez işlenmedi
     assert "son kayıt zaten alınmıştı" in text(c)
     assert states(c)["A2"] == "uptodate" and mesh_runs(mesher) == runs0
+
+
+def test_save_during_update_is_reported_then_adopted(pm_ctrl, mesher):
+    """Workbench güncellemesi sürerken GUI'de Kaydet: hemen bildirilir; güncelleme bitince ağ benimsenir."""
+    import threading
+    c = pm_ctrl
+    fluid(c)
+    runs0 = mesh_runs(mesher)
+    scenario(mesher, mode="valid", wait_go=True, wait_close=True)
+    assert c.edit_cell("A2")
+    ev = threading.Event()
+    assert c._run("Uzun iş", lambda cancel: ev.wait(60) or True)
+    (mesher / "go").write_text("1")
+    assert pump(lambda: "güncelleme bitince işlenecek" in text(c)), text(c)[-800:]
+    assert c.project.cells["A2"].outputs.get("source") != "polymesher_gui"   # güncelleme sürerken dokunulmadı
+    for _ in range(10):                                                      # bildirim bir kez
+        pump(lambda: False, 0.05)
+    assert sum("güncelleme bitince işlenecek" in t for _l, t in c.logs) == 1
+    ev.set()
+    assert pump(lambda: not c.busy and states(c)["A2"] == "uptodate"
+                and c.project.cells["A2"].outputs.get("source") == "polymesher_gui"), text(c)[-800:]
+    assert sum("benimsendi" in t for _l, t in c.logs) == 1 and mesh_runs(mesher) == runs0
+    (mesher / "close").write_text("1")
+
+
+def test_new_mesh_after_unadopted_save_hints_to_save(pm_ctrl, mesher):
+    """Ayar değiştirilip önce kaydedildi (ağ eski: benimsenmedi), sonra GUI'de yeni ağ üretildi: Workbench
+    'Kaydet'e basın' der (bir kez); hücre kendiliğinden güncel sayılmaz."""
+    c = pm_ctrl
+    fluid(c)
+    scenario(mesher, mode="stale", max_size=2.0, remesh_after_save=True, wait_close=True)
+    done = []
+    c.editFinished.connect(lambda u: done.append(u))
+    assert c.edit_cell("A2")
+    assert pump(lambda: "henüz kaydedilmedi" in text(c)), text(c)[-800:]
+    assert "ağ benimsenmedi" in text(c) and states(c)["A2"] == "update"
+    for _ in range(10):
+        pump(lambda: False, 0.05)
+    assert sum("henüz kaydedilmedi" in t for _l, t in c.logs) == 1
+    (mesher / "close").write_text("1")
+    assert pump(lambda: "A2" in done)
 
 
 def test_project_move_keeps_adopted_mesh(pm_ctrl, mesher, tmp_path):
