@@ -84,7 +84,7 @@ def case(work, name, iters, out, restart=None, sub=None, **edits):
         work = os.path.join(work, sub)
         os.makedirs(work, exist_ok=True)
     p = os.path.join(work, name + ".json")
-    with open(p, "w") as f:
+    with open(p, "w", encoding="utf-8") as f:
         json.dump(c, f, indent=1)
     return p
 
@@ -96,7 +96,7 @@ def run(exe, args, cwd, log, env=None):
 
 
 def tail(cwd, log, n=3):
-    with open(os.path.join(cwd, log)) as f:
+    with open(os.path.join(cwd, log), encoding="utf-8", errors="replace") as f:
         return "".join(f.readlines()[-n:]).strip()
 
 
@@ -108,7 +108,7 @@ def same_files(a, b, names):
             bad.append(n + " (yok)")
             continue
         if n == "summary.json":
-            ja, jb = json.load(open(pa)), json.load(open(pb))
+            ja, jb = json.load(open(pa, encoding="utf-8")), json.load(open(pb, encoding="utf-8"))
             ja.pop("elapsed_s", None)
             jb.pop("elapsed_s", None)
             if ja != jb:
@@ -291,10 +291,10 @@ def main():
     # ---- M1: mesh.type ocas
     print("== M1: mesh.type = ocas")
     m1 = case(work, "M1", 30, "oM1")
-    with open(m1) as f:
+    with open(m1, encoding="utf-8") as f:
         c = json.load(f)
     c["mesh"] = {"type": "ocas", "path": "oR1_h/oscar.ocas.h5"}
-    with open(m1, "w") as f:
+    with open(m1, "w", encoding="utf-8") as f:
         json.dump(c, f, indent=1)
     rc = run(exe, [m1], work, "M1.log")
     bad = same_files(os.path.join(work, "oR1_h"), os.path.join(work, "oM1"), ["result.vtu", "residuals.csv"])

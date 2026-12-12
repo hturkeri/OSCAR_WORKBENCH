@@ -150,6 +150,9 @@ hid_t utf8String() {
 
 bool available() { return true; }
 std::string libraryVersion() {
+    // H5get_libversion de kütüphaneyi başlatıp serbest liste ayırabilir: diğer çağrılar gibi kilit altında
+    // (--np kipinde rank iş parçacıkları aynı anda çağırır; kilitsiz hâli Windows'ta yığın bozulmasıydı).
+    Lock lk(lib());
     unsigned a = 0, b = 0, c = 0;
     H5get_libversion(&a, &b, &c);
     return "HDF5 " + std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c);
