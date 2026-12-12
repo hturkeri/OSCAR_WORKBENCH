@@ -1,6 +1,6 @@
 """Gerçek stdio testi: `python -I run_workbench_mcp.py --repo` alt süreci.
 
-Doğrular: başlatma (initialize + list_tools) < 3 sn, 35 araç, stdout bozulmadan JSON-RPC akışı (swirler_designer
+Doğrular: başlatma (initialize + list_tools) < 3 sn, 38 araç, stdout bozulmadan JSON-RPC akışı (swirler_designer
 ekleme dahil: motor init_cell kancası), sahte motorlarla güncelleme işi < 30 sn, --selftest 0 döner.
 İşaretli (gui_real) test: open_workbench (offscreen, MTAGWB_NO_SYNC=1) -> canlı add_system -> gui_command(screenshot)
 -> süreç sonlandırma.
@@ -58,7 +58,7 @@ def test_stdio_full_flow(tmp_path):
         async with Client(_params(tmp_path)) as c:
             tools = (await c.list_tools()).tools
             marks["startup"] = time.monotonic() - t_launch
-            assert len(tools) == 35
+            assert len(tools) == 38
             assert c.instructions and "get_update_status" in c.instructions
 
             async def call(name, args=None):

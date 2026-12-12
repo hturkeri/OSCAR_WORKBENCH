@@ -81,7 +81,7 @@ Hedef seçimi (her proje aracında `project` ve `session` argümanları):
 Açık bir pencerede duran projeye dosya kipinde asla yazılmaz. Pencereler: `list_sessions`. MiHAD'i açmak:
 `open_workbench(project=...)` (proje zaten açıksa o pencere kullanılır).
 
-## Araçlar (35)
+## Araçlar (38)
 
 Salt okunur:
 
@@ -127,6 +127,13 @@ Değiştirici:
 | `save_project` | Kaydet / farklı kaydet, `.wbpz` arşivi, günlük dışa aktarma |
 | `gui_command` | Yalnız canlı: status, undo, redo, fit_view, screenshot, open_project, new_project, log_message, open_cell_tool |
 | `watch_cell` | Süren ayrık hücre işini (Ağ/Çözüm) polyMesher/FoamStudio'da izleme kipinde açar (canlı ve dosya kipi) |
+| `gui_sessions` | Canlı yayın yapan MiHAD pencereleri (salt okunur) |
+| `gui_snapshot` | Bir pencerenin anlık durumu: proje, kirli, meşgul, sekme, seçim, iletişim kutusu, hücre durumları ve ayarları, parametreler, tasarım noktaları, Mesajlar'ın sonu |
+| `gui_watch` | Kullanıcının arayüzde yaptığı değişiklikler (olaylar, `since_seq` + `wait_sec`): ayar, sema, hucre_durumu, parametre, tasarim_noktasi, secim, sekme, iletisim, is_basladi/is_bitti, mesaj, hata, kaydedildi |
+
+Canlı yayın: her MiHAD penceresi `%LOCALAPPDATA%\MiHAD\Workbench\canli\<pid>\` altına yazar (`workbench/core/live_feed.py`,
+`MIHAD_GUI_CANLI=0` kapatır). Komut satırı izleyicisi: `python -m workbench.core.live_feed --takip`. Açık pencereyi
+düğme / iletişim kutusu / alan düzeyinde sürmek için ayrı **mihad-canli** sunucusu: `mcp_servers\mihad_canli\README.md`.
 
 Kaynaklar: `workbench://templates`, `workbench://connection-rules`, `workbench://actions` (toplu işlem eylem
 şeması), `workbench://sessions`, `workbench://docs/{ad}`.
@@ -248,7 +255,7 @@ Elle sınama: `.venv\Scripts\python.exe -I mcp_servers\workbench\run_workbench_m
 | Dosya | İçerik |
 |---|---|
 | `run_workbench_mcp.py` | Giriş betiği (`--selftest`, `--job`, `--version`) |
-| `workbench_mcp\server.py` | 35 araç, kaynaklar, istemler |
+| `workbench_mcp\server.py` | 38 araç, kaynaklar, istemler |
 | `workbench_mcp\target.py`, `filemode.py`, `livemode.py` | Hedef çözümleme, dosya kipi (kilit), canlı kip (kanal) |
 | `workbench_mcp\jobs.py`, `worker.py` | Dosya kipi güncelleme işleri ve işçi |
 | `workbench_mcp\sandbox.py`, `config.py` | Yol sanal alanı ve yapılandırma |

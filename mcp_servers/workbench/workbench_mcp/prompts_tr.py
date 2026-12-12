@@ -121,6 +121,16 @@ TOOL_DESC = {
                   "ya da FoamStudio logu, aşamaları, kalıntıları baştan ve canlı gösterir; girdilere dokunmaz. Canlı "
                   "kipte MiHAD penceresi açar; dosya kipinde sunucu açar. İş yoksa not_found; vaka hazırlanıyorsa "
                   "waiting_ready=true (yeniden çağırın).",
+    "gui_sessions": "Canlı yayın yapan MiHAD pencereleri (pid, proje, kirli, meşgul, açık sekme, son seq). Her MiHAD "
+                    "penceresi kullanıcının yaptığı değişiklikleri %LOCALAPPDATA%\\MiHAD\\Workbench\\canli altına yazar "
+                    "(MIHAD_GUI_CANLI=0 kapatır).",
+    "gui_snapshot": "Bir MiHAD penceresinin anlık durumu: proje, kirli, meşgul / süren iş, sekme, seçim, açık "
+                    "iletişim kutusu, sistemler, bağlar, hücre durumları ve ayarları, parametreler, tasarım noktaları, "
+                    "birimler, Mesajlar'ın sonu. Yanıttaki seq'i gui_watch'a verin.",
+    "gui_watch": "Kullanıcının MiHAD arayüzünde yaptığı değişiklikleri olay olarak bekler ve verir (since_seq'ten "
+                 "sonrası; en çok wait_sec): ayar (yol 'A2.maxSize', eski -> yeni), sema, hucre_durumu, parametre, "
+                 "tasarim_noktasi, secim, sekme, iletisim, is_basladi / is_bitti, mesaj, hata, kaydedildi, mcp. "
+                 "Pencereyi sürmek (tıklama, ayar, iletişim kutusu) için mihad-canli MCP sunucusu.",
 }
 
 DOCS = {
