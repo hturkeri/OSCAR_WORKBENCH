@@ -22,6 +22,7 @@
 namespace oscar {
 
 class Comm;
+class ThreadPool;
 struct ProcPatch;
 
 struct LduAddr {
@@ -70,6 +71,11 @@ public:
     bool parallel() const { return comm_ != nullptr; }
     int haloTag() const { return haloTag_; }
 
+    // İP-8t: iş parçacığı havuzu (nullptr / tek iş parçacığı: seri). Sonuç havuzdan bağımsız BİT AYNIDIR: Amul hücre başına
+    // yüzleri artan sırada toplar (seri yüz döngüsünün her hücredeki toplama sırasının aynısı).
+    void setPool(ThreadPool* pool) { pool_ = pool; }
+    ThreadPool* pool() const { return pool_; }
+
     void zero();   // arayüz katsayılarını da sıfırlar
     // y = A x (paralelde arayüz terimleri dahil; toplu)
     void Amul(const std::vector<scalar>& x, std::vector<scalar>& y) const;
@@ -103,8 +109,13 @@ private:
                          scalar& res0) const;
     void sendInterfaces(const std::vector<scalar>& x) const;
     void recvAddInterfaces(std::vector<scalar>& y) const;
+    const std::vector<label>& gatherAddr() const;   // hücre -> (yüz<<1 | komşu mu) CSR, yüz artan (tembel kurulur)
     LduAddr a_;
     Comm* comm_ = nullptr;
+    ThreadPool* pool_ = nullptr;
+    mutable std::vector<label> gStart_, gFace_;    // gatherAddr önbelleği
+    mutable const std::vector<label>* gFor_ = nullptr;
+    mutable size_t gForN_ = 0;
     int haloTag_ = kDefaultHaloTag;
     mutable std::vector<scalar> sendBuf_;   // halo gönderim tamponu (yeniden kullanılır)
     mutable std::vector<scalar> recvBuf_;   // halo alım tamponu (yeniden kullanılır)

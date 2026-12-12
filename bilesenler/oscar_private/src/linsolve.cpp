@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "comm.hpp"
+#include "core/forRange.hpp"
 #include "decomp.hpp"
 
 namespace oscar {
@@ -92,16 +93,51 @@ void LduMatrix::gSum(std::vector<scalar>& v) const {
     if (comm_) comm_->allreduceSum(v);
 }
 
+const std::vector<label>& LduMatrix::gatherAddr() const {
+    const auto& l = *a_.lo;
+    const auto& u = *a_.up;
+    if (gFor_ == a_.lo && gForN_ == l.size() && !gStart_.empty()) return gFace_;
+    const label n = a_.nCells, nf = label(l.size());
+    gStart_.assign(size_t(n) + 1, 0);
+    for (label f = 0; f < nf; ++f) {
+        ++gStart_[size_t(l[f]) + 1];
+        ++gStart_[size_t(u[f]) + 1];
+    }
+    for (label c = 0; c < n; ++c) gStart_[size_t(c) + 1] += gStart_[size_t(c)];
+    gFace_.assign(size_t(gStart_.back()), 0);
+    std::vector<label> pos(gStart_.begin(), gStart_.end() - 1);
+    for (label f = 0; f < nf; ++f) {   // f artan -> her hücrenin listesi f artan
+        gFace_[size_t(pos[size_t(l[f])]++)] = f << 1;         // sahip: upper[f] * x[komşu]
+        gFace_[size_t(pos[size_t(u[f])]++)] = (f << 1) | 1;   // komşu: lower[f] * x[sahip]
+    }
+    gFor_ = a_.lo;
+    gForN_ = l.size();
+    return gFace_;
+}
+
 void LduMatrix::Amul(const std::vector<scalar>& x, std::vector<scalar>& y) const {
     sendInterfaces(x);
     const auto& l = *a_.lo;
     const auto& u = *a_.up;
     const label n = a_.nCells, nf = label(l.size());
     y.resize(static_cast<size_t>(n));
-    for (label c = 0; c < n; ++c) y[c] = diag[c] * x[c];
-    for (label f = 0; f < nf; ++f) {
-        y[l[f]] += upper[f] * x[u[f]];
-        y[u[f]] += lower[f] * x[l[f]];
+    if (pool_ && pool_->size() > 1 && n >= kForRangeMinParallel) {
+        // hücre-topla: hücre c'nin satırı köşegenle başlar, yüzleri artan sırada eklenir -> seri döngüyle bit aynı
+        const std::vector<label>& gf = gatherAddr();
+        forRange(n, [&](label c) {
+            scalar s = diag[c] * x[c];
+            for (label q = gStart_[size_t(c)]; q < gStart_[size_t(c) + 1]; ++q) {
+                const label e = gf[size_t(q)], f = e >> 1;
+                s += (e & 1) ? lower[f] * x[l[f]] : upper[f] * x[u[f]];
+            }
+            y[c] = s;
+        }, pool_);
+    } else {
+        for (label c = 0; c < n; ++c) y[c] = diag[c] * x[c];
+        for (label f = 0; f < nf; ++f) {
+            y[l[f]] += upper[f] * x[u[f]];
+            y[u[f]] += lower[f] * x[l[f]];
+        }
     }
     recvAddInterfaces(y);
 }
@@ -119,7 +155,7 @@ void LduMatrix::offDiagMul(const std::vector<scalar>& x, std::vector<scalar>& ou
 
 void LduMatrix::residual(const std::vector<scalar>& x, const std::vector<scalar>& b, std::vector<scalar>& r) const {
     Amul(x, r);
-    for (size_t c = 0; c < r.size(); ++c) r[c] = b[c] - r[c];
+    forRange(label(r.size()), [&](label c) { r[c] = b[c] - r[c]; }, pool_);
 }
 
 scalar LduMatrix::normFactor(const std::vector<scalar>& x, const std::vector<scalar>& b) const {

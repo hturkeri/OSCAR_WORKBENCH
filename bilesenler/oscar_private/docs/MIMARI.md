@@ -100,6 +100,41 @@ Altyapı değişiklikleri (k-ω SST bit düzeyinde aynı): `solveTurbScalar` ala
 Doğrulama: `python3 -B tests/dogrulama_ke.py <cozucu>` (regresyona girmez, ~20 dk): kanal (Dean Cf), düz levha (White
 Cf), geri basamak (Driver & Seegmiller x_r/H = 6.26) ve düşük giriş türbülanslı sağlamlık vakası.
 
+## İş parçacığı havuzu (İP-8t)
+
+`src/core/ThreadPool.hpp`: kalıcı işçiler (çağıran tid 0), `run(fn(tid))`, `barrier()`, sabit dilim `block()`; işçiler
+kısa süre döner sonra uyur. `forRange(n, fn, pool)` havuz verilince aralığı sabit dilimlere böler (4096 altı seri).
+Çözücü: `oscar_private vaka.json --threads T` (seri kip; 0 = donanım sayısı; `--np` ile birlikte verilemez).
+`Solver::setThreadPool` havuzu üç LDU matrisine ve Gamg'ye geçirir.
+
+Havuzda çalışanlar: momentum/enerji/gradyan forRange döngüleri, `LduMatrix::Amul` (hücre-topla: hücre başına yüzler artan
+sırada, seri yüz döngüsüyle aynı toplama sırası), `residual`, GAMG `Csr::mul`, V-döngüsü vektör işlemleri, kısıtlama
+(kaba hücre başına ince hücreler artan sırada toplanır), FCG güncellemeleri. İndirgemeler (iç çarpım, |r| toplamı) seri.
+
+Gauss-Seidel düzleştirici iki kipte:
+* `numerics.amg_smoother: gauss-seidel` (varsayılan): doğal sıralı GS. İş parçacıklı sürüm **dalga cepheli**: satır i,
+  taramada kendinden önce güncellenen komşularının en büyük dalgasından sonraki dalgadadır; aynı dalgadaki satırlar
+  paralel güncellenir ve seri taramayla aynı değerleri görür → sonuç seri GS ile ve taban ikiliyle **bit düzeyinde aynı**.
+  Ortalama dalga genişliği 256'nın altındaysa (pair kümelemeli kaba seviyelerin çoğu) o seviye seri taranır.
+* `numerics.amg_smoother: multicolor` (isteğe bağlı): açgözlü boyamalı çok renkli GS (ileri tarama renk 0..C-1, geri
+  tarama ters). Her seviyede ölçeklenir; sonuç iş parçacığı sayısından bağımsızdır ama doğal sıralı GS'den farklıdır
+  (1M kavitede FCG yinelemesi 262 → 277).
+
+Ölçüm (2026-12-12, 4 çekirdekli bulut, 1M hücre laminer kavite, 6 iterasyon, toplam süre; ağ kurulumu dahil):
+
+| düzleştirici | 1 iş p. | 2 iş p. | 4 iş p. | GAMG çözüm süresi 1 → 4 |
+|---|---|---|---|---|
+| taban ikili (havuzsuz) | 50.4 s | – | – | – |
+| gauss-seidel (bit aynı) | 51.6 s | 48.6 s | 35.2 s | 42.0 → 29.0 s |
+| multicolor | 61.4 s | 38.3 s | 25.6 s | 53.3 → 18.8 s |
+
+Denetimler: 13 regresyon koşusu taban ile ve `--threads 4` ile bit düzeyinde aynı; 400×120 SST / k-ε / realizable+EWT,
+200k hücreli ısıl kanal ve 1M kavite `--threads 1` ile `--threads 3/4` arasında result.vtu, boundary.vtp, residuals.csv
+bayt bayt aynı (multicolor dahil); ThreadSanitizer (dalga cepheli ve çok renkli yollar) temiz.
+
+Sıradaki: kalan seri kısımlar (ağ kurulumu, DILU/BiCGStab momentum çözücüsü, iç çarpımlar); `--np` ile birlikte rank
+başına iş parçacığı; çok renkli kipte satırların renk sırasına dizilmesi (tek iş parçacığında %20 yavaşlığı gidermek için).
+
 ## Bilinçli olarak sonraya kalanlar
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,

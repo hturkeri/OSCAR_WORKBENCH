@@ -22,7 +22,7 @@
 namespace oscar {
 
 class ParContext;   // parctx.hpp (İP-8b1): paralel bağlam; nullptr = seri
-class ThreadPool;   // ileride (İP-8t): hücre/yüz döngüleri için iş parçacığı havuzu
+class ThreadPool;   // core/ThreadPool.hpp (İP-8t): hücre/yüz döngüleri ve doğrusal çözücüler için iş parçacığı havuzu
 
 struct Residuals {
     scalar U[3] = {0, 0, 0}, p = 0, T = 0, cont = 0, k = 0, omega = 0;
@@ -63,6 +63,9 @@ public:
     void adoptState(SolverState&& st);
     bool gathered() const { return gathered_; }
     ParContext* parContext() const { return par_; }
+    // İP-8t: iş parçacığı havuzu (sahibi çağıran; çözücüden uzun yaşamalı). nullptr: seri. Sonuçlar havuzun iş parçacığı
+    // sayısından bağımsız olarak bit düzeyinde aynıdır (forRange sözleşmesi + dalga cepheli Gauss-Seidel).
+    void setThreadPool(ThreadPool* pool);
     // döner: 0 yakınsadı, 1 iterasyon sınırı, 2 durduruldu
     int run(const std::function<bool()>& stopRequested);
     // İP-F2: her tamamlanan iterasyonun sonunda (sınır değerleri güncel) çağrılır; boşsa davranış değişmez
@@ -167,7 +170,7 @@ public:
     const Mesh& m_;
     CaseSpec& cs_;
     ParContext* par_ = nullptr;           // İP-8b1: nullptr = seri
-    ThreadPool* pool_ = nullptr;          // İP-8t: ileride forRange'e bağlanacak
+    ThreadPool* pool_ = nullptr;          // İP-8t: forRange ve LduMatrix/Gamg bu havuzu kullanır (nullptr: seri)
     bool gathered_ = false;               // GatheredTag kurucusu (çözmez)
     label nPhys_ = 0;                     // fiziksel yüz sonu: [nI, nPhys_) fiziksel sınır, [nPhys_, nF) işlemci yüzleri
     int nOrigPatches_ = 0;                // cs_.boundaries ile eşleşen (özgün) yama sayısı

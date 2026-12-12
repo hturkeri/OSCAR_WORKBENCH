@@ -309,7 +309,7 @@ def adim4(a, ctx):
         return
     exe_out = os.path.join(a.work, "par_poisson" + (".exe" if IS_WIN else ""))
     srcs = [os.path.join(TESTS, "par_poisson_main.cpp")] + [os.path.join(SRC, f) for f in
-            ("linsolve.cpp", "amg.cpp", "partition.cpp", "decomp.cpp", "comm_thread.cpp", "mesh.cpp",
+            ("linsolve.cpp", "core/ThreadPool.cpp", "amg.cpp", "partition.cpp", "decomp.cpp", "comm_thread.cpp", "mesh.cpp",
              "polymesh_io.cpp", "json.cpp")]
     ok, nw = derle(gpp, srcs, exe_out)
     if not ok:

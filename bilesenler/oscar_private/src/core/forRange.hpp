@@ -9,27 +9,37 @@
 //     katkıyı diziye yazar, sonra hücre döngüsü hücrenin yüzlerini CellFaceAddressing (CSR) sırasıyla toplar.
 //     Atomik işlem yoktur; toplama sırası sabit olduğundan sonuç iş parçacığı / rank sayısından bağımsız BİT AYNIDIR.
 //   * fn içinde indirgeme (toplam, en büyük) yapılmaz; gerekiyorsa çağıran ayrı yapar.
-//   * Şimdilik seri çalışır (sıra 0..n-1); havuz verildiğinde bloklara bölünecek.
+//   * pool == nullptr ya da tek iş parçacığı ya da küçük n: seri (sıra 0..n-1). Aksi halde [begin, end) aralığı
+//     iş parçacıklarına sabit dilimlerle bölünür (ThreadPool::block); sözleşme gereği sonuç bit düzeyinde aynıdır.
 #pragma once
 
 #include "core.hpp"
+#include "core/ThreadPool.hpp"
 
 namespace oscar {
 
-class ThreadPool;   // ileride (İP-8t): forRange bu havuza bağlanacak
-
-// fn(i), i = 0..n-1
-template <class Fn>
-inline void forRange(label n, Fn&& fn, ThreadPool* pool = nullptr) {
-    (void)pool;
-    for (label i = 0; i < n; ++i) fn(i);
-}
+// Bu boyutun altındaki döngüler havuza verilmez (eşitleme maliyeti işten büyük olur). Sonucu etkilemez.
+constexpr label kForRangeMinParallel = 4096;
 
 // fn(i), i = begin..end-1 (ör. bir yamanın yüzleri)
 template <class Fn>
 inline void forRange(label begin, label end, Fn&& fn, ThreadPool* pool = nullptr) {
-    (void)pool;
-    for (label i = begin; i < end; ++i) fn(i);
+    const label n = end - begin;
+    if (!pool || pool->size() == 1 || n < kForRangeMinParallel) {
+        for (label i = begin; i < end; ++i) fn(i);
+        return;
+    }
+    pool->run([&](int tid) {
+        label b, e;
+        ThreadPool::block(n, pool->size(), tid, b, e);
+        for (label i = begin + b; i < begin + e; ++i) fn(i);
+    });
+}
+
+// fn(i), i = 0..n-1
+template <class Fn>
+inline void forRange(label n, Fn&& fn, ThreadPool* pool = nullptr) {
+    forRange(label(0), n, std::forward<Fn>(fn), pool);
 }
 
 }  // namespace oscar
