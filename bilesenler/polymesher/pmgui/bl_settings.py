@@ -82,10 +82,8 @@ def normalize_layers(loaded):
 def effective_method(layers, has_periodics):
     """(method actually written, reason or ""). Periodic patches + layers are not supported by the BL-first method:
     the GUI then writes the legacy method explicitly (the backend would also fall back without a layerMethod line)."""
-    m = layers.get("layerMethod", "first")
-    if m == "first" and has_periodics and layers.get("enabled", True):
-        return "legacy", "periodik"
-    return m, ""
+    # (v33.8) the BL-first generator builds periodic pairs as exact images: no forced legacy method any more
+    return layers.get("layerMethod", "first"), ""
 
 
 def check_layers(layers, has_periodics):
@@ -100,8 +98,8 @@ def check_layers(layers, has_periodics):
     if layers.get("mode") in FIRST_ONLY_MODES and method == "legacy":
         name = {"aspectRatio": "En-boy oranı", "firstHeightRel": "Hücre boyuna oran"}.get(layers.get("mode"), "Son katman oranı")
         if has_periodics:
-            return (f"{name} modu periyodik sınırlarla kullanılamaz (periyodik çiftler eski yöntemi gerektirir, "
-                    "orada bu mod yok). Geçiş oranı veya ilk yükseklik seçin.")
+            return (f"{name} modu eski yöntemde yok: periyodik sınırlarla da BL-önce yöntemini seçin "
+                    "veya geçiş oranı / ilk yükseklik kullanın.")
         if layers.get("mode") == "aspectRatio":
             return "En-boy oranı (aspect ratio) modu eski yöntemde yok: BL-önce yöntemini veya başka bir kalınlık modu seçin."
         if layers.get("mode") == "firstHeightRel":

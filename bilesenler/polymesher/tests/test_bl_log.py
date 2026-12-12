@@ -364,7 +364,7 @@ class TestLayerSettings(unittest.TestCase):
         self.assertIn("layerKeepFirstHeight on", bl_settings.layer_cfg_lines(old, ["w"]))
         self.assertEqual(bl_settings.normalize_layers({"keepFirstMode": "x"})["keepFirstMode"], "grow")
         self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="lastRatio"), False))
-        self.assertIn("periyodik", bl_settings.check_layers(L(mode="lastRatio"), True))
+        self.assertEqual(bl_settings.check_layers(L(mode="lastRatio"), True), "")  # v33.8: BL-first with periodic pairs
 
     def test_legacy(self):
         lines = bl_settings.layer_cfg_lines(L(layerMethod="legacy", mode="transition", keepFirstHeight=True, blRecord=False), ["walls"])
@@ -372,13 +372,15 @@ class TestLayerSettings(unittest.TestCase):
                                  "layers n 4 growth 1.2 transition 0.272 patches walls"])
         self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="aspectRatio"), False))
 
-    def test_periodic_forces_legacy(self):
-        T = L(mode="transition")
-        self.assertEqual(bl_settings.effective_method(T, True), ("legacy", "periodik"))
-        self.assertEqual(bl_settings.layer_cfg_lines(T, ["walls"], has_periodics=True)[0], "layerMethod legacy")
+    def test_periodic_keeps_bl_first(self):
+        # v33.8: periodic pairs are built as exact images by the BL-first generator, no forced legacy method
+        T = L(mode="transition", constant=False)
+        self.assertEqual(bl_settings.effective_method(T, True), ("first", ""))
+        self.assertNotEqual(bl_settings.layer_cfg_lines(T, ["walls"], has_periodics=True)[0], "layerMethod legacy")
         self.assertEqual(bl_settings.check_layers(T, True), "")
-        self.assertIn("periyodik", bl_settings.check_layers(L(), True))  # default firstHeightRel: BL-first only
-        self.assertIn("periyodik", bl_settings.check_layers(L(mode="aspectRatio"), True))
+        self.assertEqual(bl_settings.check_layers(L(), True), "")
+        self.assertEqual(bl_settings.check_layers(L(mode="lastRatio"), True), "")
+        self.assertIn("eski yöntemde yok", bl_settings.check_layers(L(layerMethod="legacy", mode="lastRatio"), True))
         self.assertEqual(bl_settings.effective_method(L(enabled=False), True), ("first", ""))
 
     def test_layers_off_or_no_wall(self):
