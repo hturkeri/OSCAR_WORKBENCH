@@ -49,7 +49,8 @@ void Solver::resolveNonOrthCorrectors() {
     if (par_)
         for (const ProcFaceGeom& g : par_->procGeom()) t = std::max(t, mag(g.corrVec));
     t = gMax(t);
-    const scalar deg = std::atan(t) * 180.0 / M_PI;
+    constexpr scalar kPi = 3.14159265358979323846;   // M_PI standart değil (MinGW -std=c++17 tanımlamaz)
+    const scalar deg = std::atan(t) * 180.0 / kPi;
     cs_.num.nonOrthCorrectors = deg <= Numerics::kNonOrthAutoDeg ? 0 : 1;
     if (master() && !gathered_)
         std::printf("Non-ortogonal düzeltici: otomatik -> %d (en büyük non-ortogonallik %.3g°, eşik %.0f°)\n",
