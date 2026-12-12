@@ -573,6 +573,40 @@ class Delaunay3
         }
         return hasEdge(a, b) ? Rec::Recovered : Rec::Stuck;
     }
+    // ab runs outside the tetrahedralization (segmentCrossings finds nothing, recoverEdge: Stuck): on a flat part of the
+    // hull whose nodes are coplanar only to rounding (periodic images, nodes moved with the boundary layer) the hull
+    // after dropFar can fold the other way than the input diagonal, so ab lies just outside it, beyond the hull edge st
+    // of the two hull faces (s, t, a) and (s, t, b). The open-ring flip of st (removeEdge) makes ab and the faces
+    // (a, b, s), (a, b, t). Only st whose open ring runs from a to b is tried.
+    Rec recoverEdgeOverHull(int a, int b)
+    {
+        if (hasEdge(a, b)) return Rec::Present;
+        std::vector<std::pair<int, int>> cand;
+        for (int T : star(a))
+            for (int i = 0; i < 4; ++i)
+            {
+                const int* v = &tv_[4 * std::size_t(T)];
+                if (tn_[4 * std::size_t(T) + std::size_t(i)] >= 0 || v[i] == a) continue; // a hull face through a
+                int s = -1, t = -1;
+                for (int j = 0; j < 3; ++j)
+                {
+                    const int w = v[F[i][j]];
+                    if (w != a) (s < 0 ? s : t) = w;
+                }
+                if (s < 0 || t < 0 || s == b || t == b) continue;
+                cand.push_back({std::min(s, t), std::max(s, t)});
+            }
+        std::sort(cand.begin(), cand.end());
+        cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+        for (auto& [s, t] : cand)
+        {
+            std::vector<int> rt, rv;
+            if (!ring(s, t, rt, rv) || rv.size() != rt.size() + 1) continue;
+            if (!((rv.front() == a && rv.back() == b) || (rv.front() == b && rv.back() == a))) continue;
+            if (removeEdge(s, t, [&] { return hasEdge(a, b); }) || hasEdge(a, b)) return Rec::Recovered;
+        }
+        return Rec::Stuck;
+    }
     Rec recoverFace(int a, int b, int c)
     {
         if (hasFace(a, b, c)) return Rec::Present;
@@ -1865,6 +1899,7 @@ struct ConformityReport
     std::vector<int> worstFaces; // faces with the most missing triangles (first few)
     // boundary recovery by flips (recover = true)
     bool recovered = false;
+    std::size_t hullFlips = 0; // edges recovered by recoverEdgeOverHull (rounding-level fold of a flat hull part)
     std::size_t steiner = 0, outsideSplit = 0, edgeRec = 0, edgeCol = 0, edgeStuck = 0, faceRec = 0, faceCol = 0, faceStuck = 0, flips = 0, undone = 0;
     bool structureAfter = false;
     double recoverSeconds = 0;
@@ -2317,6 +2352,8 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         {
             const auto res = dt.recoverEdge(a, b);
             if (res == Delaunay3::Rec::Recovered) dt.protectEdge(a, b), ++r.edgeRec;
+            // last resort, only where the edge is otherwise lost (meshes that recover without it stay the same)
+            else if (res == Delaunay3::Rec::Stuck && dt.recoverEdgeOverHull(a, b) == Delaunay3::Rec::Recovered) dt.protectEdge(a, b), ++r.edgeRec, ++r.hullFlips;
             else (res == Delaunay3::Rec::Collinear ? r.edgeCol : r.edgeStuck)++;
         }
     for (int pass = 0; pass < 3; ++pass)
