@@ -686,7 +686,8 @@ class PolyMesherEngine(CellEngine):
         write_json_atomic(self.stamp_path(ctx), {
             "project": file_stamp(self.project_path(ctx)), "save": None,
             "settings_sha": self._settings_sha("\n".join(cfg0) + "\n", meta0),
-            "step_sha": file_sha256(step), "mesh": self._gui_mesh_stamp(state)})
+            "step_sha": file_sha256(step), "mesh": self._gui_mesh_stamp(state),
+            "faces": str(self._gui_paths(state)[2]) if state.get("workdir") else None})
         env = dict(os.environ)
         env["DESIGNLOOP_SAVE_TO"] = str(self.save_path(ctx))
         env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-4.15.dll
@@ -764,6 +765,23 @@ class PolyMesherEngine(CellEngine):
 
     def end_edit(self, ctx) -> None:
         self.stamp_path(ctx).unlink(missing_ok=True)
+
+    def edit_unsaved_result(self, ctx) -> str | None:
+        """GUI açıkken: hacim ağı dosyası son işlenen kayıttan / son uyarıdan sonra değişti mi? Değiştiyse (yeni ağ
+        üretildi ama henüz Kaydet'e basılmadı) kullanıcıya söylenecek ileti; yoksa None. Aynı ağ için bir kez döner.
+        Ör. ayarlar değiştirilip önce Kaydet'e basıldı (ağ eski: benimsenmedi), sonra ağ üretildi: hücre ancak
+        yeniden Kaydet'le güncel olur."""
+        rec = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if not isinstance(rec, dict) or not rec.get("faces"):
+            return None
+        faces = Path(rec["faces"])
+        now = file_stamp(faces)
+        if now is None or now in (rec.get("mesh"), rec.get("hint_mesh")) or not settled(faces, age=1.0):
+            return None
+        rec["hint_mesh"] = now
+        write_json_atomic(self.stamp_path(ctx), rec)
+        return ("MiHAD Mesher'da yeni hacim ağı üretildi ama henüz kaydedilmedi; hücrenin güncel olması (ağın "
+                "benimsenmesi) için MiHAD Mesher'da Kaydet'e basın")
 
     def collect_edit(self, ctx):
         rec = read_json_atomic(self.stamp_path(ctx), retries=1)

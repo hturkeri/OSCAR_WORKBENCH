@@ -78,6 +78,7 @@ class ProjectController(QObject):
         self._edits: dict[str, tuple] = {}
         self._queued_updates: list[str] = []
         self._edit_seen: set[str] = set()        # açık düzenlemede kaydı alınmış hücreler (kapanış iletisi için)
+        self._edit_deferred: set[str] = set()    # güncelleme sürerken kaydedilen (alınması ertelenen) düzenlemeler
         self._edit_timer = QTimer(self)
         self._edit_timer.setInterval(500)
         self._edit_timer.timeout.connect(self._poll_edits)
@@ -599,22 +600,63 @@ class ProjectController(QObject):
 
     def _poll_edits(self):
         for uid, (proc, eng, ctx) in list(self._edits.items()):
-            # güncelleme sürerken şema/ayar değiştirilemez: kapanan yazılımın sonucu güncelleme bitince alınır
-            if proc.poll() is not None and not self.busy:
+            if self.busy:
+                # güncelleme sürerken şema/ayar değiştirilemez: kayıt / kapanan yazılımın sonucu güncelleme bitince
+                # alınır; kullanıcıya hemen söylenir (yoksa Kaydet'e bastığında hiçbir şey olmamış gibi görünür)
+                self._note_deferred_edit(uid, proc, eng, ctx)
+                continue
+            if proc.poll() is not None:
                 del self._edits[uid]
                 self._collect(uid, eng, ctx)
-            elif getattr(eng, "live_collect", False) and not self.busy:
+            elif getattr(eng, "live_collect", False):
                 # yazılım açıkken "Workbench'e Kaydet": damga değiştiyse hemen al (pencere açık kalır)
-                try:
-                    changed = bool(eng.edit_changed(ctx))
-                except Exception:  # noqa: BLE001
-                    changed = False
-                if changed:
+                if self._edit_changed_now(eng, ctx):
                     self._collect(uid, eng, ctx, final=False)
+                else:
+                    self._hint_unsaved_result(uid, eng, ctx)
         if not self._edits:
             self._edit_timer.stop()
 
+    @staticmethod
+    def _edit_changed_now(eng, ctx) -> bool:
+        fn = getattr(eng, "edit_changed", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(ctx))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _note_deferred_edit(self, uid, proc, eng, ctx):
+        """Güncelleme sürerken arayüzde Kaydet'e basıldı: bir kez bildir (sonuç güncelleme bitince alınır)."""
+        if uid in self._edit_deferred or not self._edit_changed_now(eng, ctx):
+            return
+        self._edit_deferred.add(uid)
+        from .icons import norm_state as _ns
+        cell = self.project.cells.get(uid) if self.project is not None else None
+        title = getattr(eng, "title", "") or "yazılım"
+        msg = (f"{uid}: {title} kaydı alındı; '{self._label}' sürdüğü için kayıt güncelleme bitince işlenecek "
+               f"(geçerli ağ o zaman benimsenir, hücre güncel olur)")
+        if cell is not None and _ns(cell.state) == "pending":
+            msg += (f" — {uid} şu an güncellemede yeniden üretiliyor; arayüzdeki sonucu kullanacaksanız güncellemeyi "
+                    "durdurabilirsiniz")
+        self.logMessage.emit("info", msg)
+        self.statusMessage.emit(f"{uid}: kayıt güncelleme bitince alınacak")
+
+    def _hint_unsaved_result(self, uid, eng, ctx):
+        fn = getattr(eng, "edit_unsaved_result", None)
+        if not callable(fn):
+            return
+        try:
+            msg = fn(ctx)
+        except Exception:  # noqa: BLE001
+            msg = None
+        if msg:
+            self.logMessage.emit("info", f"{uid}: {msg}")
+            self.statusMessage.emit(f"{uid}: {msg}")
+
     def _collect(self, uid, eng, ctx, final: bool = True):
+        self._edit_deferred.discard(uid)
         try:
             new = eng.collect_edit(ctx)
         except Exception as exc:  # noqa: BLE001
