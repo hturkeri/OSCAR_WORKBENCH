@@ -292,7 +292,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
     checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
                                           "pressure_solver", "p_rel_tol", "skew_correction",
-                                          "amg_aggregation", "amg_coarse_scaling"}, lw);   // İP-8a2: amg_*
+                                          "amg_aggregation", "amg_coarse_scaling", "amg_smoother"}, lw);   // İP-8a2/İP-8t: amg_*
     checkKeys(r["numerics"]["skew_correction"], "numerics.skew_correction", {"enabled", "limit", "bound"}, lw);
     checkKeys(r["numerics"]["relax"], "numerics.relax", {"U", "p", "T", "turbulence", "k"}, lw);
     checkKeys(r["control"], "control", {"iterations", "tolerance", "write_interval", "log_interval"}, lw);
@@ -402,10 +402,14 @@ CaseSpec CaseSpec::load(const std::string& file) {
     if (c.num.amgAggregation != "pair" && c.num.amgAggregation != "quad")
         throw Error("numerics.amg_aggregation: pair | quad");
     c.num.amgCoarseScaling = nu.boolean("amg_coarse_scaling", c.num.amgCoarseScaling);
+    c.num.amgSmoother = nu.str("amg_smoother", c.num.amgSmoother);
+    if (c.num.amgSmoother != "gauss-seidel" && c.num.amgSmoother != "multicolor")
+        throw Error("numerics.amg_smoother: gauss-seidel | multicolor");
     {
         GamgOptions go;
         go.quadAggregation = c.num.amgAggregation == "quad";
         go.coarseScaling = c.num.amgCoarseScaling;
+        go.multicolor = c.num.amgSmoother == "multicolor";
         Gamg::setProcessDefaults(go);
     }
 

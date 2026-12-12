@@ -40,6 +40,12 @@ Solver::Solver(const Mesh& globalMesh, CaseSpec& cs, GatheredTag) : m_(globalMes
     kWall_.assign(nB, cs_.fluid.k);
 }
 
+void Solver::setThreadPool(ThreadPool* pool) {
+    pool_ = pool;
+    for (LduMatrix* M : {MU_.get(), MP_.get(), MT_.get()})
+        if (M) M->setPool(pool);
+}
+
 void Solver::adoptState(SolverState&& st) {
     const size_t nC = static_cast<size_t>(m_.nCells), nF = static_cast<size_t>(m_.nFaces());
     const size_t nB = nF - static_cast<size_t>(m_.nInternalFaces());
@@ -86,8 +92,8 @@ bool Solver::master() const { return !par_ || par_->master(); }
 // Kurucular arası ortak kurulum. Seride (par_ == nullptr) İP-8b1 öncesi kurucu gövdesiyle aynı işlemleri aynı sırada yapar.
 void Solver::setupCommon() {
     // İP-8a2: GAMG seçenekleri vaka anahtarlarından (numerics.amg_aggregation / amg_coarse_scaling; varsayılanlar eski davranış)
-    gamg_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling});
-    gamgT_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling});
+    gamg_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling, cs_.num.amgSmoother == "multicolor"});
+    gamgT_.setOptions({cs_.num.amgAggregation == "quad", cs_.num.amgCoarseScaling, cs_.num.amgSmoother == "multicolor"});
     const label nI = m_.nInternalFaces(), nF = m_.nFaces(), nB = nF - nI;
     nPhys_ = par_ ? par_->nPhysFaces() : nF;
     nOrigPatches_ = par_ ? par_->nOrigPatches() : int(m_.patches.size());

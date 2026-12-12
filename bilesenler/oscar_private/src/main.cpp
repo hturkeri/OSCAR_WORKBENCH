@@ -37,6 +37,7 @@
 #include "case.hpp"
 #include "cluster.hpp"
 #include "comm.hpp"
+#include "core/ThreadPool.hpp"
 #include "decomp.hpp"
 #include "decomp_regions.hpp"
 #include "decomp_tool.hpp"
@@ -73,7 +74,7 @@ bool fileExists(const std::string& p) {
 }
 
 void printUsage() {
-    std::printf("Kullanım: oscar_private <vaka.json> [--check] [--check-mesh] [--write-mesh <dizin>]\n");
+    std::printf("Kullanım: oscar_private <vaka.json> [--threads T] [--check] [--check-mesh] [--write-mesh <dizin>]\n");
     std::printf("          oscar_private --version\n");
     std::printf("          oscar_private <vaka.json> --np N   (masaüstü paralel: tek süreçte N rank)\n");
     std::printf("          oscar_private <vaka.json> --comm tcp [--secret-file F] [--port P] [--scheduler auto|slurm|pbs|env] [--comm-check]\n");
@@ -86,6 +87,8 @@ void printUsage() {
     std::printf("  --version      sürümü yazar\n");
     std::printf("  --restart F    HDF5 veri dosyasından (.odat.h5; output.hdf5 ile yazılır) sürdürür; yazıldığı rank sayısından\n");
     std::printf("                 bağımsız (seri, --np, --comm). control.iterations EK iterasyon sayısıdır. Vakadaki restart.file'a üstündür.\n");
+    std::printf("  --threads T    (seri kip) paylaşımlı bellekte T iş parçacığı (varsayılan 1; 0 = donanım sayısı). Sonuç T'den\n");
+    std::printf("                 bağımsızdır (bit düzeyinde aynı); yalnız süre değişir\n");
     std::printf("  --np N         masaüstü paralel çözüm: global ağ bu süreçte okunur, --decompose ile aynı atama (RCB) bellek\n");
     std::printf("                 içinde yapılır, N rank iş parçacığı olarak çözer; çıktılar seri kiple aynı yerde TEK PARÇA\n");
     std::printf("                 (processor dizinleri kullanılmaz). 1 <= N <= hücre sayısı; --np 1 = seri yol.\n");
@@ -147,8 +150,18 @@ static int serialMain(int argc, char** argv) {
 
     std::string caseFile, writeMeshDir, restartCli;
     bool checkMeshOnly = false, checkCase = false;
+    int nThreads = 1;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--threads") {
+            if (i + 1 >= argc) return usageError("--threads bir sayı ister (örn. --threads 4; 0 = donanım)");
+            const std::string v = argv[++i];
+            char* e = nullptr;
+            const long n = std::strtol(v.c_str(), &e, 10);
+            if (v.empty() || !e || *e || n < 0 || n > 1024) return usageError("--threads değeri '" + v + "' geçersiz (0..1024 tamsayı)");
+            nThreads = ThreadPool::resolve(int(n));
+            continue;
+        }
         if (a == "--help" || a == "-h") {
             printUsage();
             return 0;
@@ -228,6 +241,12 @@ static int serialMain(int argc, char** argv) {
         }
 
         Solver solver(mesh, cs);
+        std::unique_ptr<ThreadPool> pool;   // İP-8t: çözüm ve çıktı boyunca yaşar (çözücü yıkıcısı havuzu kullanmaz)
+        if (nThreads > 1) {
+            pool = std::make_unique<ThreadPool>(nThreads);
+            solver.setThreadPool(pool.get());
+            std::printf("İş parçacığı: %d (paylaşımlı bellek; sonuç iş parçacığı sayısından bağımsız)\n", nThreads);
+        }
         std::unique_ptr<ReportWriter> reportWriter;   // İP-F2: output.reports (yoksa hiçbir şey yazılmaz)
         if (!cs.reports.empty()) {
             reportWriter = std::make_unique<ReportWriter>(solver, cs);
@@ -813,6 +832,7 @@ int desktopMain(int argc, char** argv) {
     rest.push_back(argv[0]);
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--threads") return usageError("--threads şimdilik yalnız seri kipte; --np ile birlikte verilemez");
         if (a == "--np") {
             if (npVal >= 0) return usageError("--np birden fazla verildi");
             if (i + 1 >= argc) return usageError("--np bir rank sayısı ister (örn. --np 4)");

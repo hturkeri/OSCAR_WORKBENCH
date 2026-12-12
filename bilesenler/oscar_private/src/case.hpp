@@ -102,6 +102,8 @@ struct Numerics {
     // amgCoarseScaling: false -> paralelde kaba dağıtık seviyelerde düzeltme ölçeklemesi yok (α = 1)
     std::string amgAggregation = "pair";
     bool amgCoarseScaling = true;
+    // İP-8t: GAMG düzleştirici: gauss-seidel (varsayılan, doğal sıra) | multicolor (çok renkli GS, iş parçacığıyla ölçeklenir)
+    std::string amgSmoother = "gauss-seidel";
     SolverControls solU{"PBiCGStab", 1e-10, 0.1, 200};
     SolverControls solP{"PCG", 1e-9, 0.05, 2000};
     SolverControls solT{"PBiCGStab", 1e-12, 0.1, 200};
