@@ -37,7 +37,9 @@ Denetimler (kapsam: OP/src altındaki C++ kaynakları; 1. denetim ayrıca OP/ al
      (bkz. ESIK_NOTU). Bir eşik aşıldığında rapor OpenFOAM tarafındaki dosya ve satırı verir: o bölge elle
      incelenir; gerçekten ortak C++ kalıbıysa (ör. standart döngü) yeniden yazılır ya da eşik gerekçeyle güncellenir.
   4. Yalnız standart başlık kuralı: #include <...> yalnız C++17 standart başlıkları + aşağıdaki platform başlıkları;
-     #include "..." yalnız OP/src içindeki dosyalar (dosyanın dizinine ya da src/ köküne göre; derleme -I src verir). (HDF5/zlib istisnası eklendiğinde PLATFORM'a yazılır.)
+     #include "..." yalnız OP/src içindeki dosyalar (dosyanın dizinine ya da src/ köküne göre; derleme -I src verir).
+     Sıfır bağımlılık kuralının TEK istisnası HDF5'tir (zlib yalnız HDF5'in içinden kullanılır): <hdf5.h> YALNIZ
+     src/io/hdf5/H5File.cpp'de ve OSCAR_WITH_HDF5 koşulu altında içerilebilir (DIS_BAGIMLILIK).
 
 Yalnız Python standart kütüphanesi. Çıkış kodu: 0 GEÇTİ, 1 GEÇMEDİ, 2 kullanım hatası.
 Bu betik hukuki görüş değildir; mühendislik güvencesidir (yol haritası: "hukuki görüş değil").
@@ -384,6 +386,9 @@ PLATFORM = set("""windows.h winsock2.h ws2tcpip.h direct.h io.h process.h
 unistd.h fcntl.h poll.h netdb.h signal.h errno.h spawn.h arpa/inet.h netinet/in.h netinet/tcp.h sys/socket.h sys/stat.h
 sys/types.h sys/wait.h sys/prctl.h sys/time.h sys/resource.h sys/mman.h sys/sysinfo.h
 mpi.h""".split())
+# Sıfır bağımlılık kuralının tek istisnası (kullanıcı kararı 2026-12-11): başlık -> izinli TEK dosya (OP/src'ye göre).
+# Kütüphane statik bağlanır (ucuncu_taraf/hdf5_derle.sh); include koşulu OSCAR_WITH_HDF5'tir.
+DIS_BAGIMLILIK = {"hdf5.h": "io/hdf5/H5File.cpp"}
 
 
 # ---------------------------------------------------------------- denetimler
@@ -429,6 +434,12 @@ def denetim_baslik():
             if not m:
                 continue
             q, h = m.group(1), m.group(2).strip()
+            rel = os.path.relpath(p, SRC).replace(os.sep, "/")
+            if q == "<" and h in DIS_BAGIMLILIK:
+                if rel != DIS_BAGIMLILIK[h]:
+                    bulgu.append("%s:%d  <%s> yalnız src/%s içinde içerilebilir (tek dış bağımlılık kapısı)"
+                                 % (os.path.relpath(p, OP), i + 1, h, DIS_BAGIMLILIK[h]))
+                continue
             if q == "<" and h not in STD_BASLIK and h not in PLATFORM:
                 bulgu.append("%s:%d  standart/platform dışı başlık <%s>" % (os.path.relpath(p, OP), i + 1, h))
             if q == '"':

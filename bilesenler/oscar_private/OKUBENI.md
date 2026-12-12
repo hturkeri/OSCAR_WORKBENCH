@@ -9,6 +9,10 @@ doğrusal çözücüler (PCG, PBiCGStab, AMG), ağ okuyucu (OpenFOAM polyMesh *d
 bu kaynakta özgün olarak yazılmıştır. OpenFOAM, PETSc, Eigen, nlohmann/json vb. eklenmez; `#include` yalnız `src/` içi
 başlıklar ve standart başlıklar olabilir. Test betikleri yalnız Python standart kütüphanesi (+ isteğe bağlı numpy) kullanır.
 
+**Tek istisna: HDF5 (+ onun kullandığı zlib)**, kayıt / restart dosyaları için (kullanıcı kararı 2026-12-11). Statik
+bağlanır, `<hdf5.h>` yalnız `src/io/hdf5/H5File.cpp` içinde. Kurulum ve lisanslar: `ucuncu_taraf/OKUBENI.md`.
+HDF5'siz derleme de çalışır (yalnız `.ocas.h5` / `.odat.h5` özellikleri hata verir). HDF5 testleri h5py (+ isteğe bağlı vtk) kullanır.
+
 ## Dizin yapısı
 ```
 oscar_private/
@@ -26,17 +30,21 @@ oscar_private/
   derle.sh             Linux/VM derleme (çıktı klasör DIŞINA)
   derle_windows.sh     MinGW-w64 ile statik Windows exe (çıktı bin/oscar_private.exe; İP-4)
   docs/SOZLESME.md     Python <-> çözücü dosya sözleşmesi (DONDURULDU)
+  docs/KAYIT_HDF5.md   HDF5 vaka/veri dosyaları (.ocas.h5/.odat.h5), restart, XDMF, paralel yazım
+  ucuncu_taraf/        HDF5 + zlib statik derleme betiği (hdf5_derle.sh) ve lisans metinleri
+  tests/hdf5_restart_testi.py, tests/hdf5_mpi_testi.sh   kayıt/restart testleri (G0 kapısı)
 ```
 
 ## Derleme
 Linux / VM (g++ >= 9, C++17):
 ```
+bash ucuncu_taraf/hdf5_derle.sh   # bir kez: HDF5 + zlib statik ($HOME/op_build/hdf5-linux, ~30 s); yoksa HDF5'siz derlenir
 bash derle.sh                  # çıktı: $HOME/op_build/oscar_private
 bash derle.sh /yol/oscar_private
 ```
 Eşdeğer elle komut: `g++ -std=c++17 -O2 -Wall -Wextra -o oscar_private src/*.cpp` — **0 uyarı** şarttır;
 `derle.sh` uyarı görürse hata ile çıkar.
-Windows exe (bulutta/Linux'ta, `x86_64-w64-mingw32-g++` ile): `bash derle_windows.sh [çıktı]` -> `bin/oscar_private.exe` (statik; yalnız KERNEL32/msvcrt). `derle.sh` çıktı yolu OP/ içindeyse reddeder.
+Windows exe (bulutta/Linux'ta, `x86_64-w64-mingw32-g++` ile): `bash derle_windows.sh [çıktı]` -> `bin/oscar_private.exe` (statik; yalnız Windows sistem DLL'leri: KERNEL32, msvcrt, WS2_32, HDF5'li derlemede SHLWAPI). HDF5 için önce `bash ucuncu_taraf/hdf5_derle.sh --hedef mingw`. `derle.sh` çıktı yolu OP/ içindeyse reddeder.
 
 ## Çalıştırma
 ```
@@ -46,7 +54,10 @@ oscar_private <vaka.json> --np N                      # masaüstü paralel (tek 
 oscar_private <vaka.json> --decompose N [--regions bolgeler.json]   # küme için ön ayrıştırma (processor<K>/)
 oscar_private <vaka.json> --comm tcp|mpi [--reduce tree|mpi]        # küme: dağıtık çözüm (processor<rank>/ okur)
 oscar_private <vaka.json | kök> --reconstruct [--time N]           # processor<K>/<N>/ -> <kök>/<N>/
+oscar_private <vaka.json> [--np N | --comm ...] --restart results/oscar.odat.h5   # HDF5 kaydından sürdür (her rank sayısıyla)
 ```
+HDF5 kayıt: vakada `"output": {"hdf5": {"enabled": true, "write_interval": 100}}` -> `results/oscar.ocas.h5` (ağ + ayarlar),
+`results/oscar.odat.h5` (çözüm + geçmiş), `results/oscar.xmf` (ParaView). Ayrıntı: `docs/KAYIT_HDF5.md`.
 Göreli yollar (ağ yolu, `output.dir`) vaka dosyasının dizinine göredir. Çıktılar `output.dir` içine yazılır.
 Durdurmak için vaka dizinine ya da çıktı dizinine `oscar_private.stop` dosyası konur. Çıkış kodları: 0 başarı, 1 hata, 2 kullanım. `--check` vakayı çözmeden doğrular. Hata durumunda çıktı dizinine `summary.json` (`status: error`) yazılır.
 Ayrıntı: `docs/SOZLESME.md`.

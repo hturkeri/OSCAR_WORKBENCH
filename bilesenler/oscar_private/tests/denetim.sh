@@ -102,7 +102,7 @@ FNR==1 { depth=0 }
   if (match(line,/^[ \t]*#[ \t]*endif/)) { if(depth>0) depth--; next }
   if (match(line,/^[ \t]*#[ \t]*include[ \t]*[<"]/)) {
     h=line; sub(/^[ \t]*#[ \t]*include[ \t]*/,"",h); q=substr(h,1,1); sub(/^[<"]/,"",h); sub(/[>"].*/,"",h)
-    win=0; nonwin=0; lin=0; mpi=0; for(i=1;i<=depth;i++){ if(cond[i]=="_WIN32"||cond[i]=="defined(_WIN32)") win=1; if(cond[i]=="!_WIN32"||cond[i]=="!defined(_WIN32)") nonwin=1; if(cond[i]=="__linux__"||cond[i]=="defined(__linux__)") lin=1; if(cond[i]=="OSCAR_WITH_MPI"||cond[i]=="defined(OSCAR_WITH_MPI)") mpi=1 }
+    win=0; nonwin=0; lin=0; mpi=0; h5=0; for(i=1;i<=depth;i++){ if(cond[i]=="_WIN32"||cond[i]=="defined(_WIN32)") win=1; if(cond[i]=="!_WIN32"||cond[i]=="!defined(_WIN32)") nonwin=1; if(cond[i]=="__linux__"||cond[i]=="defined(__linux__)") lin=1; if(cond[i]=="OSCAR_WITH_MPI"||cond[i]=="defined(OSCAR_WITH_MPI)") mpi=1; if(cond[i]=="OSCAR_WITH_HDF5"||cond[i]=="defined(OSCAR_WITH_HDF5)") h5=1 }
     sinif="";
     if (q=="\"") { if ((getline t < (srcdir "/" h)) >= 0) { sinif="YEREL" } else sinif="YASAK(yerel dosya yok)"; close(srcdir "/" h) }
     else if (h in S) sinif="STD"
@@ -110,11 +110,12 @@ FNR==1 { depth=0 }
     else if (h in CSTD) sinif="STD(C)"
     else if (h=="sys/prctl.h") sinif= (nonwin && lin) ? "PLATFORM(POSIX+__linux__)" : "YASAK(POSIX/__linux__ kolu dışında sys/prctl.h)"
     else if (h=="mpi.h") sinif= mpi ? "KOSULLU(OSCAR_WITH_MPI; kümenin MPI kurulumu, varsayılan derlemede yok)" : "YASAK(OSCAR_WITH_MPI dışında mpi.h)"
+    else if (h=="hdf5.h") sinif= (h5 && FILENAME ~ /io\/hdf5\/H5File\.cpp$/) ? "KOSULLU(OSCAR_WITH_HDF5; tek dış bağımlılık, statik)" : "YASAK(hdf5.h yalnız io/hdf5/H5File.cpp içinde, OSCAR_WITH_HDF5 altında)"
     else if (h in POSIXH) sinif= nonwin ? "PLATFORM(POSIX)" : "YASAK(POSIX kolu dışında " h ")"
     else sinif="YASAK(standart dışı)"
     printf "%s:%d\t%s\t%s\t%s\n", FILENAME, FNR, h, (q=="\""?"\"\"":"<>"), sinif
   }
-}' "$SRC"/*.cpp "$SRC"/*.hpp | sed "s|$SRC/|src/|" > "$IS/includes.tsv"
+}' $(find "$SRC" -name '*.cpp' -o -name '*.hpp' | LC_ALL=C sort) | sed "s|$SRC/|src/|" > "$IS/includes.tsv"
 NINC=$(wc -l < "$IS/includes.tsv")
 echo "  toplam #include: $NINC (liste: $IS/includes.tsv)"
 awk -F'\t' '{c[$4]++} END{for(k in c) printf "    %-34s %d\n", k, c[k]}' "$IS/includes.tsv" | sort

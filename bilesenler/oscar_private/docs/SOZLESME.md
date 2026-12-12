@@ -29,9 +29,9 @@ Hepsi isteğe bağlıdır (varsayılanlar aşağıda), ama pratikte `mesh` gerek
 
 | Anahtar | Tip | Varsayılan | Açıklama |
 |---|---|---|---|
-| `mesh.type` | string | `"polyMesh"` | `polyMesh` veya `box`; başka değer HATA. |
+| `mesh.type` | string | `"polyMesh"` | `polyMesh`, `box` veya `ocas` (HDF5 vaka dosyası `.ocas.h5`; bkz. (g)); başka değer HATA. |
 | `mesh.scale` | number | `1.0` | Tüm nokta koordinatları bu çarpanla ölçeklenir (her iki tipte). |
-| `mesh.path` | string | `"constant/polyMesh"` | (`polyMesh`) OpenFOAM polyMesh dizini; göreli ise vaka dosyası dizinine göredir. ascii/binary, label 32/64, scalar 32/64 desteklenir. |
+| `mesh.path` | string | `"constant/polyMesh"` | (`polyMesh`) OpenFOAM polyMesh dizini; göreli ise vaka dosyası dizinine göredir. ascii/binary, label 32/64, scalar 32/64 desteklenir. (`ocas`) `.ocas.h5` dosyası (zorunlu). |
 | `mesh.n` | [int,int,int] | **zorunlu** | (`box`) x,y,z hücre sayıları, hepsi >= 1; yoksa/yanlışsa HATA. |
 | `mesh.min` | [x,y,z] | `[0,0,0]` | (`box`) alt köşe. |
 | `mesh.max` | [x,y,z] | `[1,1,1]` | (`box`) üst köşe. |
@@ -171,7 +171,7 @@ Doğrusal çözücü ayarları (U/T: PBiCGStab, mutlak tol 1e-10/1e-12, bağıl 
 | `control.tolerance.T` | number | `1e-6` | Sıcaklık kalıntı ölçütü. |
 | `control.tolerance.continuity` | number | `1e-6` | Bağıl süreklilik hatası `Σ\|∇·φ\| / giriş debisi` (giriş debisi ~0 ise `Σ\|φ\|` ile normalize edilir) için ölçüt; `flow` açıkken yakınsama testine girer. Önceki davranışta yalnız okunuyordu. Aşağıdaki **Davranış değişikliği** notuna bakın. |
 | `control.tolerance.turbulence` (takma `k`) | number | `1e-4` | k ve omega kalıntı ölçütü. |
-| `control.write_interval` | int | `0` | **Ayrılmış, v0.1'de etkisiz** (okunur; sonuç yalnız sonda yazılır). |
+| `control.write_interval` | int | `0` | HDF5 ara kayıt aralığı (`output.hdf5` açıkken; `output.hdf5.write_interval` buna üstündür). 0: yalnız sonda. `output.hdf5` kapalıyken UYARI verir, yok sayılır. Diğer çıktılar (VTU, summary) yine yalnız sonda. |
 | `control.log_interval` | int | `1` | stdout satırı her N iterasyonda; en az 1'e kıstırılır. |
 
 Yakınsama: tüm etkin denklemlerin kalıntıları ölçütün altında ve iterasyon > 1 (U için `empty` yönü hariç; türbülanslıda k ve omega dahil); `flow` açıksa bağıl süreklilik hatası da `control.tolerance.continuity` altında olmalı.
@@ -192,6 +192,7 @@ Yakınsama: tüm etkin denklemlerin kalıntıları ölçütün altında ve itera
 | `output.foam.operating_pressure` | number | `101325` | Pa; yalnız `pressure="absolute"` ile kullanılır (aksi UYARI, yok sayılır). |
 | `output.foam.case_dir` | string | yok | OpenFOAM vaka kökü. Göreli ise vaka dosyasının dizinine göre. Yoksa `mesh.path`'ten türetilir (`…/constant/polyMesh` → iki üstü; `…/constant` → bir üstü; `constant/polyMesh/boundary` içeren dizin → kendisi). Kutu ağında (`mesh.type=box`) `case_dir` yoksa yazılmaz (UYARI). |
 | `output.foam.keep` | int | `0` | İP-8o1. `k > 0`: zaman dizini yazıldıktan sonra çözücünün KENDİ yazdığı (içinde `oscar_written.lst` işareti olan) en yeni `k` zaman dizini kalır; daha eskilerinde yalnız çözücünün yazdığı alan dosyaları + işaret silinir (dizin boşalırsa kalkar). İşaretsiz dizinlere (`0/`, kullanıcı/OpenFOAM) ASLA dokunulmaz. `0`: hiçbir şey silinmez, işaret yazılmaz. Küme kipinde her `processor<K>/` için ayrı uygulanır. |
+| `output.hdf5` | object \| bool | yok | HDF5 vaka (`<ad>.ocas.h5`) + veri (`<ad>.odat.h5`) dosyaları ve XDMF eki (bkz. (g), `docs/KAYIT_HDF5.md`). **Anahtar yoksa davranış birebir aynıdır.** Alt anahtarlar: `enabled` (blok varsa `true`), `name` (`"oscar"`), `write_interval` (vars. `control.write_interval`), `xdmf` (`true`), `compression` 0..9 (`1`), `aggregators` (`0` = otomatik), `keep` (`0`). HDF5'siz derlenmiş ikilide HATA. |
 | `output.reports` | array | yok | İP-F2, isteğe bağlı. Rapor tanımları `[{name, kind, operation, field, patch \| patches}]`; her iterasyonda `postProcessing/<name>/0/<dosya>.dat`'a bir satır eklenir (bkz. (e2)). **Anahtar yoksa (ya da boş dizi) davranış birebir aynıdır; raporlar çözümü değiştirmez.** |
 
 ---------------------------------------------------------------------------------------------------
@@ -283,6 +284,7 @@ Dosyayı **çözücü silmez** (silmek Workbench'in işidir); Workbench sonraki 
 `oscar_private <vaka.json> [--check] [--check-mesh] [--write-mesh <dizin>]`, `oscar_private --version` (`OSCAR Private 0.1.0`; argv'nin **herhangi bir yerinde** geçerli, çıkış 0), `--help`/`-h` (kullanım, çıkış 0).
 `--check`: vaka + ağ + sınır koşulu eşlemesini doğrular, çözmez; başarıda `KONTROL TAMAM: ...` satırı ve çıkış 0, aksi halde `HATA:` ve 1 (summary.json yazılmaz).
 `--check-mesh` yalnız ağı okuyup kalite raporu verir; `--write-mesh` ağı OpenFOAM polyMesh olarak yazar.
+`--restart <kayıt.odat.h5>` (her kipte: seri, `--np N`, `--comm tcp|mpi`): HDF5 veri dosyasından sürdürür; vakadaki `restart.file`'a üstündür (bkz. (g)).
 Bilinmeyen bayrak, `--write-mesh`'te eksik dizin, vaka dosyası yok ya da birden fazla vaka -> `HATA: <Türkçe ileti>` + kullanım, çıkış 2.
 Tamsayı anahtarlarda aralık denetimi (aralık dışı/NaN -> HATA): `control.iterations` 1..1e8, `numerics.non_orth_correctors` 0..50, `control.write_interval` 0..1e9, `control.log_interval` (<1 ise 1'e kıstırılır; üst sınır 1e9), `mesh.n[i]` 1..1e6 (toplam hücre <= 3e8). Tamsayı olmayan değer kesilir ve UYARI verilir.
 Bilinmeyen anahtar denetimi (iç içe bloklar dahil, `boundaries.<yama>` anahtarları dahil; `mesh.types` ve yama adları serbest): `UYARI: bilinmeyen anahtar 'control.itrations' (yok sayıldı)`.
@@ -568,3 +570,17 @@ faceBlockStart, nParts, partOffset`), `interfaces[]` (`id, a, b, nFaces, nPointP
 `warnings`. `partStats` bölgeli sayımlardır (`nComponents` örnek içi bölümleme istatistiğinden).
 - **Doğrulama:** `bash tests/decomp_regions_testi.sh [--catal <polyMesh>]` (`tests/decomp_regions_test_main.cpp`,
   üreteç/birleştirici `tests/bolge_uret.py`).
+
+## (g) HDF5 kayıt dosyaları ve restart (Faz 0; kaynak `src/io/`, ayrıntı `docs/KAYIT_HDF5.md`)
+
+Vaka anahtarları: `output.hdf5` (bkz. (a) output), `control.write_interval`, `restart.file` (göreli yol vaka dizinine göre;
+komut satırında `--restart` üstündür), `mesh.type = "ocas"`. Anahtarlar yoksa davranış ve tüm çıktılar bayt aynıdır.
+
+* `<output.dir>/<ad>.ocas.h5` koşu başında, `<ad>.odat.h5` her `write_interval` iterasyonda ve sonda (atomik değiştirme),
+  `<ad>.xmf` her veri yazımında. `keep > 0`: ara kayıtlar `<ad>-<iterasyon 6 hane>.odat.h5`, bu koşunun en yeni `keep` tanesi.
+* Diziler global sıradadır; kayıt yazıldığı rank sayısından bağımsız olarak her kipte ve her rank sayısıyla açılır.
+* Restart: `control.iterations` EK iterasyon sayısıdır; iterasyon numarası, `residuals.csv` geçmişi ve summary
+  `iterations` kayıttan sürer. Ağ boyutu / topoloji sağlaması ya da türbülans modeli uyuşmazsa, dosya bozuksa
+  `HATA: restart: ...` (çözme kipindeki gibi summary.json `status=error`), çıkış 1.
+* stdout ek satırları (yalnız anahtarlar varken): `HDF5 kayıt: <ocas> (vaka), <odat> (veri, ...; yazım: <kip>)` ve
+  `Restart: <dosya> (iterasyon N; P rank'la yazılmış, commit C; bu koşu Q rank)`.

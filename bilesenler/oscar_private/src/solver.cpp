@@ -294,13 +294,15 @@ TransportBcContext<scalar> Solver::temperatureBcContext() const {
 // Yazdırma yalnız rank 0; history_ her rank'ta global değerlerle tutulur. Seride (par_ == nullptr) eski davranış bit aynı.
 int Solver::run(const std::function<bool()>& stopRequested) {
     auto t0 = std::chrono::steady_clock::now();
-    updateBoundaryValues();
-    if (cs_.flow) {
-        gradGauss(p, pb, gradP_);
+    if (!restarted_) {   // restart: sınır değerleri ve ∇p kayıttan (kesintisiz koşunun iterasyon sınırındaki durumu)
+        updateBoundaryValues();
+        if (cs_.flow) {
+            gradGauss(p, pb, gradP_);
+        }
     }
-    const int nIt = cs_.ctl.iterations;
+    const int nIt = iterStart_ + cs_.ctl.iterations;
     int status = 1;
-    for (iter_ = 1; iter_ <= nIt; ++iter_) {
+    for (iter_ = iterStart_ + 1; iter_ <= nIt; ++iter_) {
         if (cs_.flow) {
             momentumPredictor();
             updateBoundaryValues();

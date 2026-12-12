@@ -207,6 +207,11 @@ public:
     Residuals res_;
     int iter_ = 0;
     bool converged_ = false;
+    // Kayıt/restart (io/OscarH5): iterStart_ = kayıttaki son iterasyon (numaralandırma oradan sürer; control.iterations
+    // EK iterasyon sayısıdır). restarted_: alanlar (gradP_ dahil) kayıttan geldi -> run() başındaki sınır değeri / ∇p
+    // yeniden hesabı atlanır, kesintisiz koşunun iterasyon sınırındaki durumu aynen sürer. Restart yoksa ikisi de etkisiz.
+    int iterStart_ = 0;
+    bool restarted_ = false;
     bool hasPressureBc_ = false;
     label pRefCell_ = 0;
     // İP-8b3 (solver_pressure.cpp): dağıtık basınç düzeltmesi. pRefCell_ GLOBAL hücre numarasıdır; paralelde yalnız
