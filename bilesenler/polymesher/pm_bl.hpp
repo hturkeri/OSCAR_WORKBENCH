@@ -1452,6 +1452,17 @@ struct Params
     // FirstHeight mode: h_1 = firstHRel x reference L_b of all BL wall nodes (one value for the whole surface; < 0: off)
     double firstHRel = -1;
     int firstHRef = 0;             // reference of firstHRel: 0 median L_b, 1 smallest L_b, 2 mean L_b
+    // (v33.8) periodic patches: surface node pairs (a, b, map) with x_b = M(x_a), M = perMaps[map] (x -> R x + t).
+    // Paired columns are kept exact images of each other (profile, direction, fitted heights, level positions) and
+    // paired non-BL nodes get image positions on the core boundary, so the prism side faces and the core boundary on
+    // the two periodic sides match.  Empty: no periodic patches (output unchanged).
+    struct PeriodicMap
+    {
+        double R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        V3 t;
+    };
+    std::vector<PeriodicMap> perMaps;
+    std::vector<std::array<int, 3>> perPairs;
 };
 
 // reasons for a column being thinner than requested (bit flags; a column can have several)
@@ -1644,6 +1655,7 @@ private:
                     blNbr[a].push_back(b), blNbr[b].push_back(a);
                 }
         for (auto& l : blNbr) std::sort(l.begin(), l.end()), l.erase(std::unique(l.begin(), l.end()), l.end());
+        setupPeriodic(R);
 
         blProf().lap("columns");
         const int nThrC = parThreads(P.threads, nC, 2000); // per-column loops: every column writes only itself
@@ -1738,6 +1750,7 @@ private:
             c.h = c.hReq, c.n = P.N;
         }
         if (P.thickSmoothSlope > 0) smoothThickness(R);
+        syncProfile(R);
 
         blProf().lap("profile");
         // ---- [16] direction candidates from the incident BL faces
@@ -1945,6 +1958,7 @@ private:
         }
 
         blProf().lap("direction smoothing");
+        syncDirections(R, fan);
         // ---- search structure over the wall surface (all boundary triangles) for the opposite-face search [18]
         std::vector<Box> tb(nT);
 #pragma omp parallel for num_threads(parThreads(P.threads, nT, 20000)) schedule(static)
@@ -2019,13 +2033,18 @@ private:
         {
             R.rounds = round + 1;
             blProf().lap("rounds: misc");
+            syncExtra(extra);
             fitAll(R, extra);
+            for (int it = 0; it < 4 && syncFitLimits(R, extra); ++it) fitAll(R, extra); // the ramp follows the pair minimum
+            copyFit(R);
             blProf().lap("rounds: fitAll (gap/ramp)");
             march(R);
             blProf().lap("rounds: march");
             if (P.regularise) regularise(R);
+            syncPositions(R);
             blProf().lap("rounds: regularise");
             adaptSides(R);
+            syncCore(R);
             blProf().lap("rounds: adaptSides");
             std::vector<char> bad(nC, 0);
             unsigned why = 0;
@@ -2037,6 +2056,13 @@ private:
             blProf().lap("rounds: checkIntersections");
             R.nBadCells = P.checkCells ? checkCells(R, bad) : 0;
             blProf().lap("rounds: checkCells");
+            for (auto& pr : perCol) // a failing column thins its periodic image too
+            {
+                const char v = std::max(bad[size_t(pr[0])], bad[size_t(pr[1])]);
+                if (!v) continue;
+                if (R.col[size_t(pr[0])].n > 0) bad[size_t(pr[0])] = v;
+                if (R.col[size_t(pr[1])].n > 0) bad[size_t(pr[1])] = v;
+            }
             long nBad = 0;
             for (int ci = 0; ci < nC; ++ci) nBad += bad[ci];
             char buf[256];
@@ -2092,7 +2118,15 @@ private:
                               "boundary-layer stage failed: after %d validity rounds %ld invalid prisms, %ld inverted side triangles and "
                               "%ld intersections of the layer front remain",
                               round + 1, R.nInvalidPrisms, R.nSideInverted, R.nIntersections);
-                throw std::runtime_error(buf);
+                std::string msg = buf;
+                if (!sideBadByPatch.empty())
+                {
+                    msg += " (inverted side triangles per patch:";
+                    for (size_t pt = 0; pt < sideBadByPatch.size(); ++pt)
+                        if (sideBadByPatch[pt]) msg += " " + std::to_string(pt) + ":" + std::to_string(sideBadByPatch[pt]);
+                    msg += ")";
+                }
+                throw std::runtime_error(msg);
             }
             for (int ci = 0; ci < nC; ++ci)
             {
@@ -2189,6 +2223,154 @@ private:
         return f;
     }
     static constexpr unsigned kConstEnd = R_NoDirection | R_JunctionCorner | R_JunctionTangent; // layerConstant: no direction at all
+
+    // ---- (v33.8) periodic pairs: the two sides of a periodic pair are built as exact images of each other
+    std::vector<std::array<int, 3>> perCol, perNode; // column pairs (ca, cb, map) / non-BL node pairs (a, b, map)
+    V3 perVec(int m, V3 v, bool inv = false) const
+    {
+        const auto& M = P.perMaps[size_t(m)].R;
+        if (!inv) return V3{M[0][0] * v.x + M[0][1] * v.y + M[0][2] * v.z, M[1][0] * v.x + M[1][1] * v.y + M[1][2] * v.z,
+                            M[2][0] * v.x + M[2][1] * v.y + M[2][2] * v.z};
+        return V3{M[0][0] * v.x + M[1][0] * v.y + M[2][0] * v.z, M[0][1] * v.x + M[1][1] * v.y + M[2][1] * v.z,
+                  M[0][2] * v.x + M[1][2] * v.y + M[2][2] * v.z};
+    }
+    V3 perPt(int m, V3 p) const { return perVec(m, p) + P.perMaps[size_t(m)].t; }
+    V3 perPtInv(int m, V3 p) const { return perVec(m, p - P.perMaps[size_t(m)].t, true); }
+    void setupPeriodic(Result& R)
+    {
+        perCol.clear(), perNode.clear();
+        if (P.perPairs.empty()) return;
+        const int nN = int(S.x.size());
+        std::vector<char> seen(size_t(nN), 0);
+        double worst = 0;
+        for (const auto& pr : P.perPairs)
+        {
+            const int a = pr[0], b = pr[1], m = pr[2];
+            if (a < 0 || b < 0 || a >= nN || b >= nN || m < 0 || m >= int(P.perMaps.size()))
+                throw std::runtime_error("layers: invalid periodic node pair");
+            if (a == b || seen[size_t(a)] || seen[size_t(b)]) continue; // node on the axis / already paired by another map
+            seen[size_t(a)] = seen[size_t(b)] = 1;
+            worst = std::max(worst, norm(perPt(m, S.x[size_t(a)]) - S.x[size_t(b)]));
+            const int ca = R.colOf[size_t(a)], cb = R.colOf[size_t(b)];
+            if ((ca >= 0) != (cb >= 0))
+            {
+                const V3 x = S.x[size_t(ca >= 0 ? a : b)];
+                char buf[300];
+                std::snprintf(buf, sizeof buf, "layers: periodic node pair with layers on one side only (node at %.6g %.6g %.6g): the walls "
+                              "selected for layers must be periodic images of each other", x.x, x.y, x.z);
+                throw std::runtime_error(buf);
+            }
+            if (ca >= 0) perCol.push_back({ca, cb, m});
+            else perNode.push_back({a, b, m});
+        }
+        char buf[260];
+        std::snprintf(buf, sizeof buf, "periodic: %zu column pairs and %zu non-BL node pairs kept as exact images (largest wall node "
+                      "mismatch %.3g)", perCol.size(), perNode.size(), worst);
+        R.log.push_back(buf);
+    }
+    static constexpr unsigned kTermBits = R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch;
+    // requested profile: both columns take the thinner request
+    void syncProfile(Result& R)
+    {
+        for (const auto& pr : perCol)
+        {
+            Column &A = R.col[size_t(pr[0])], &B = R.col[size_t(pr[1])];
+            const bool aThin = A.totalReq() <= B.totalReq();
+            const Column& t = aThin ? A : B;
+            Column& o = aThin ? B : A;
+            o.hReq = t.hReq, o.h = t.h, o.n = t.n, o.LbUsed = t.LbUsed, o.Tsmooth = t.Tsmooth;
+        }
+    }
+    // marching direction: the mean of the two (mapped onto side A), a termination on one side ends both
+    void syncDirections(Result& R, const std::vector<std::vector<V3>>& fan)
+    {
+        for (const auto& pr : perCol)
+        {
+            const int ca = pr[0], cb = pr[1], m = pr[2];
+            Column &A = R.col[size_t(ca)], &B = R.col[size_t(cb)];
+            const unsigned tb = (A.reasons | B.reasons) & kTermBits;
+            A.reasons |= tb, B.reasons |= tb;
+            if (A.n == 0 || B.n == 0)
+            {
+                const unsigned why = tb ? tb : R_NoDirection;
+                if (A.n > 0) terminate(A, why);
+                if (B.n > 0) terminate(B, why);
+                continue;
+            }
+            bool ok;
+            const V3 d = blm::normalized(A.dir + perVec(m, B.dir, true), ok, 1e-9);
+            if (ok) A.dir = d, B.dir = perVec(m, d);
+            else B.dir = perVec(m, A.dir);
+            A.q = blm::compatibility(fan[size_t(ca)], A.dir), B.q = blm::compatibility(fan[size_t(cb)], B.dir);
+            A.pathFactor = B.pathFactor = std::max(A.pathFactor, B.pathFactor);
+            A.corrected = B.corrected = A.corrected || B.corrected;
+            if (std::min(A.q, B.q) <= 0) terminate(A, R_NoDirection), terminate(B, R_NoDirection);
+        }
+    }
+    void syncExtra(std::vector<double>& extra) const
+    {
+        for (const auto& pr : perCol)
+        {
+            const double v = std::min(extra[size_t(pr[0])], extra[size_t(pr[1])]);
+            extra[size_t(pr[0])] = extra[size_t(pr[1])] = v;
+        }
+    }
+    // after a fit: pairs that came out different limit both to the thinner total (true: fit again)
+    bool syncFitLimits(const Result& R, std::vector<double>& extra) const
+    {
+        bool again = false;
+        for (const auto& pr : perCol)
+        {
+            const Column &A = R.col[size_t(pr[0])], &B = R.col[size_t(pr[1])];
+            const double ta = A.total(), tb = B.total();
+            if (A.n == B.n && std::abs(ta - tb) <= 1e-12 * std::max(ta, tb)) continue;
+            const double v = std::min({ta, tb, extra[size_t(pr[0])], extra[size_t(pr[1])]});
+            if (v < extra[size_t(pr[0])] || v < extra[size_t(pr[1])]) again = true;
+            extra[size_t(pr[0])] = extra[size_t(pr[1])] = v;
+        }
+        return again;
+    }
+    void copyFit(Result& R)
+    {
+        for (const auto& pr : perCol)
+        {
+            Column &A = R.col[size_t(pr[0])], &B = R.col[size_t(pr[1])];
+            const bool aThin = A.total() <= B.total();
+            const Column& t = aThin ? A : B;
+            Column& o = aThin ? B : A;
+            o.h = t.h, o.n = t.n, o.allowed = t.allowed;
+            A.reasons |= B.reasons & ~kTermBits, B.reasons |= A.reasons & ~kTermBits;
+        }
+    }
+    void syncPositions(Result& R)
+    {
+        for (const auto& pr : perCol)
+        {
+            Column &A = R.col[size_t(pr[0])], &B = R.col[size_t(pr[1])];
+            for (size_t k = 1; k < A.pos.size() && k < B.pos.size(); ++k)
+            {
+                const V3 pa = 0.5 * (A.pos[k] + perPtInv(pr[2], B.pos[k]));
+                A.pos[k] = pa, B.pos[k] = perPt(pr[2], pa);
+            }
+        }
+    }
+    void syncCore(Result& R)
+    {
+        for (const auto& pr : perNode)
+        {
+            const size_t a = size_t(pr[0]), b = size_t(pr[1]);
+            const V3 &ca = R.core[a], &cb = R.core[b];
+            if (ca.x == S.x[a].x && ca.y == S.x[a].y && ca.z == S.x[a].z && cb.x == S.x[b].x && cb.y == S.x[b].y && cb.z == S.x[b].z) continue;
+            const V3 pa = 0.5 * (ca + perPtInv(pr[2], cb));
+            R.core[a] = pa, R.core[b] = perPt(pr[2], pa);
+        }
+        for (const auto& pr : perCol)
+            for (int k = 0; k < 2; ++k)
+            {
+                const Column& c = R.col[size_t(pr[size_t(k)])];
+                R.core[size_t(c.node)] = c.pos[size_t(P.N)];
+            }
+    }
 
     void terminate(Column& c, unsigned reason)
     {
@@ -3156,9 +3338,11 @@ private:
         }
     }
     // non-BL triangles next to the layers must keep their orientation and a usable shape
+    mutable std::vector<long> sideBadByPatch; // diagnosis: failing side triangles per patch in the last check
     long checkSides(Result& R, std::vector<char>& bad, unsigned& why) const
     {
         long nBad = 0;
+        sideBadByPatch.clear();
         for (int t = 0; t < int(S.tri.size()); ++t)
         {
             if (S.triBL[t]) continue;
@@ -3171,6 +3355,11 @@ private:
             // orientation kept, and not a needle: height over the longest edge at least 5 % of that edge
             if (dot(n0, n1) > 0 && norm(n1) / (lmax * lmax + 1e-300) > 0.05) continue;
             ++nBad, why |= R_SideMesh;
+            if (S.triPatch[t] >= 0) // diagnosis: failing side triangles per patch (reported when the stage fails)
+            {
+                if (size_t(S.triPatch[t]) >= sideBadByPatch.size()) sideBadByPatch.resize(size_t(S.triPatch[t]) + 1, 0);
+                ++sideBadByPatch[size_t(S.triPatch[t])];
+            }
             for (int v : q)
                 if (sideSrc[v] >= 0 && !bad[sideSrc[v]]) bad[sideSrc[v]] = 2;
         }
