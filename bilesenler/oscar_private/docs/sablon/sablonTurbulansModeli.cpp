@@ -15,9 +15,9 @@
 #include <cmath>
 #include <vector>
 
-#include "parctx.hpp"
-#include "solver.hpp"
-#include "turbulence/TurbulenceModel.hpp"
+#include "parallel/context/parctx.hpp"
+#include "solvers/simple/solver.hpp"
+#include "models/turbulence/TurbulenceModel.hpp"
 
 namespace oscar {
 

@@ -1,5 +1,5 @@
 // OSCAR Private — İP-8b5 test sürücüsü: dağıtık enerji denklemi, kontrol akışı (run) ve yama raporları (reports).
-// (ayrı main; src/main.cpp ile BAĞLANMAZ). Betik: tests/par_energy_testi.sh
+// (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ). Betik: tests/par_energy_testi.sh
 // Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_energy_main.cpp $(ls src/*.cpp | grep -v main.cpp)
 //          -o par_energy_test      (OSCAR_PAR_CHECK süreç içinde 1'e ayarlanır)
 // Kullanım: par_energy_test --case vaka.json [--case ...] [--parts 2,3,4] [--tcp-parts 2] [--no-tcp]
@@ -31,12 +31,12 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-#include "../src/comm.hpp"
-#include "../src/comm_tcp.hpp"
-#include "../src/decomp.hpp"
-#include "../src/parctx.hpp"
-#include "../src/partition.hpp"
-#include "../src/solver.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/communication/comm_tcp.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/context/parctx.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
+#include "../src/solvers/simple/solver.hpp"
 
 namespace oscar {
 // Solver'ın friend'i: özel durumu kurar / enerji denklemini tek başına koşar

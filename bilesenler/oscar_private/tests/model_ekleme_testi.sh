@@ -6,7 +6,7 @@
 #   2. Şablon modeli dTdx = 0 ile, yerleşik fixedWallTemperature ile AYNI sonucu vermeli (result.vtu, residuals.csv bayt aynı).
 #   3. dTdx > 0 ile duvar sıcaklığı x boyunca doğrusal olmalı (boundary.vtp yerine summary: duvar ısısı işaret/değer kontrolü).
 #   4. Bilinmeyen temperature_bc adı açık bir HATA vermeli ve kayıtlı adları listelemeli.
-#   5. docs/sablon/sablonTurbulansModeli.cpp src/turbulence/ altına kopyalanır: kanal seride ve --np 2'de koşmalı (basınç
+#   5. docs/sablon/sablonTurbulansModeli.cpp src/models/turbulence/ altına kopyalanır: kanal seride ve --np 2'de koşmalı (basınç
 #      düşüşü %0.1 içinde aynı), duvar kayma kuvveti laminerden belirgin büyük olmalı (ν_t > 0); bilinmeyen
 #      physics.turbulence adı kayıtlı modelleri listelemeli.
 # Kaynağı DEĞİŞTİRMEZ.
@@ -16,8 +16,8 @@ OUT="${OP_ME_OUT:-$HOME/op_model_ekleme}"
 rm -rf "$OUT"; mkdir -p "$OUT/kopya"
 cp -r "$DIR/src" "$DIR/derle.sh" "$OUT/kopya/"
 cp "$DIR/docs/sablon/sablonDuvarSicakligi.cpp" "$OUT/kopya/src/discretisation/boundaryConditions/temperature/"
-mkdir -p "$OUT/kopya/src/turbulence/sablonKarisimUzunlugu"
-cp "$DIR/docs/sablon/sablonTurbulansModeli.cpp" "$OUT/kopya/src/turbulence/sablonKarisimUzunlugu/"
+mkdir -p "$OUT/kopya/src/models/turbulence/sablonKarisimUzunlugu"
+cp "$DIR/docs/sablon/sablonTurbulansModeli.cpp" "$OUT/kopya/src/models/turbulence/sablonKarisimUzunlugu/"
 bash "$OUT/kopya/derle.sh" "$OUT/bin/oscar_private" || { echo "model_ekleme_testi: GEÇMEDİ (derleme)"; exit 1; }
 B="$OUT/bin/oscar_private"
 python3 -B - "$B" "$OUT" <<'PY'

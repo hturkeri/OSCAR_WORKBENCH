@@ -1,7 +1,7 @@
-// OSCAR Private — İP-8a2 GAMG ölçeklenme test sürücüsü (ayrı main; src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8a2 GAMG ölçeklenme test sürücüsü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Derleme (bkz. par_amg_olcek.sh):
-//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_amg_olcek_main.cpp src/linsolve.cpp src/amg.cpp
-//       src/partition.cpp src/decomp.cpp src/comm_thread.cpp src/mesh.cpp src/polymesh_io.cpp src/json.cpp
+//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_amg_olcek_main.cpp src/linearAlgebra/linsolve.cpp src/linearAlgebra/amg.cpp
+//       src/parallel/decomposition/partition.cpp src/parallel/decomposition/decomp.cpp src/parallel/communication/comm_thread.cpp src/mesh/mesh.cpp src/io/mesh/polymesh_io.cpp src/core/json.cpp
 // Problem: par_poisson_main.cpp ile aynı Poisson denklemi (iki noktalı akı; Dirichlet yamaları, diğerleri sıfır akı).
 // Ölçülenler (her P, kümeleme kipi ve ölçekleme seçeneği için, ThreadWorld):
 //   GAMG-FCG yineleme sayısı, dağıtık seviye sayısı, toplanan seviyenin global boyutu, rank 0 kuyruk seviyesi,
@@ -28,11 +28,11 @@
 #include <string>
 #include <vector>
 
-#include "../src/amg.hpp"
-#include "../src/comm.hpp"
-#include "../src/decomp.hpp"
-#include "../src/linsolve.hpp"
-#include "../src/partition.hpp"
+#include "../src/linearAlgebra/amg.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/linearAlgebra/linsolve.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
 
 using namespace oscar;
 

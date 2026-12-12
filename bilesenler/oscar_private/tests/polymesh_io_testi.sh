@@ -20,7 +20,7 @@ mkdir -p "$OUT"
 T="$OUT/polymesh_io_testi"
 FAIL=0
 derle() {
-  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/polymesh_io_testi.cpp" "$DIR/src/mesh.cpp" "$DIR/src/json.cpp" "$DIR/src/polymesh_io.cpp" -o "$T" >"$OUT/derle.log" 2>&1 \
+  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/polymesh_io_testi.cpp" "$DIR/src/mesh/mesh.cpp" "$DIR/src/core/json.cpp" "$DIR/src/io/mesh/polymesh_io.cpp" -o "$T" >"$OUT/derle.log" 2>&1 \
     || { cat "$OUT/derle.log"; echo "DERLEME BAŞARISIZ"; exit 1; }
   NW=$(grep -c "warning:" "$OUT/derle.log"); echo "polymesh_io_testi derlendi, uyarı: $NW"; [ "$NW" -eq 0 ] || { cat "$OUT/derle.log"; exit 1; }
 }

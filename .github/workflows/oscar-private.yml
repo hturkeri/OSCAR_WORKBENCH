@@ -5,6 +5,7 @@
 #      Bilerek sayısal sonuç değiştiren PR'a 'sayisal-degisiklik' etiketi konur: kapı farkı raporlar ama işi düşürmez
 #      (o PR'da referans yenilemesi tests/regresyon.py --referans-olustur ile yapılmış olmalı).
 #   3. Temiz oda lisans denetimi (tests/lisans_denetimi.py): yasaklı belirteç + OpenFOAM-v2106'ya karşı winnowing.
+#   0. Kaynak düzeni (tests/kaynak_duzeni.py): src/ kategorilere göre mi, katmanlar doğru yönde mi (docs/KAYNAK_DUZENI.md).
 #   4. Windows: MinGW-w64 ile statik exe (derle_windows.sh, 0 uyarı) ve Windows koşucusunda regresyon.
 name: OSCAR Private
 
@@ -29,6 +30,26 @@ env:
   PYTHONUNBUFFERED: "1"
 
 jobs:
+  duzen:
+    name: Kaynak düzeni (kategori + katman denetimi)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            /.github/
+            !*.exe
+            !*.dll
+      - name: Kaynak düzeni denetimi
+        run: |
+          python3 -B "$OP/tests/kaynak_duzeni.py" --ozet-md "$GITHUB_STEP_SUMMARY" || {
+            echo "::error title=Kaynak düzeni::src/ düzeni kurala uymuyor. Yukarıdaki HATA satırlarına göre dosyaları doğru kategoriye taşıyın; kural: $OP/docs/KAYNAK_DUZENI.md"
+            exit 1; }
+
   linux:
     name: Linux derleme + regresyon + bit kapısı
     # Sürüm sabit: bit kapısı aynı derleyici/glibc ile iki ikiliyi kıyaslar; referanslar da gcc 13 / glibc 2.39'da üretildi

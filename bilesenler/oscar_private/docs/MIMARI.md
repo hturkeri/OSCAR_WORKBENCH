@@ -7,17 +7,23 @@ takma adlarıyla çalışmaya devam eder. Her PR'da kapılar: 13 regresyon koşu
 
 ## Hedef ağaç
 
+Kesin ağaç, katman yönü ve "yeni dosya nereye?" karar ağacı: `docs/KAYNAK_DUZENI.md` (her PR'da
+`tests/kaynak_duzeni.py` ile denetlenir).
+
 ```
 src/
-  core/              temel tipler, forRange döngü katmanı, ModelRegistry (adla model fabrikası)
-  mesh/              MeshTopology (adresleme), MeshGeometry (geometri), CellFaceAddressing (hücre->yüz CSR)
+  core/              temel tipler, JSON, forRange, ThreadPool, ModelRegistry (adla model fabrikası)
+  mesh/              Mesh, MeshTopology, MeshGeometry, CellFaceAddressing
   linearAlgebra/     LDU matris, Krylov çözücüler, AMG
   discretisation/
     fields/          CellField<Type>
     boundaryConditions/  BoundaryCondition<Type> + alan başına alt dizinler (temperature/, ...)
-  turbulence/        türbülans modelleri (k-ω SST, ...)
-  apps/              çözücü uygulamaları
-cases/               örnek vakalar
+  models/
+    turbulence/      türbülans modelleri (k-ω SST, k-ε ailesi) ve duvar işlemleri
+  solvers/simple/    SIMPLE/SIMPLEC çözücü (Solver sınıfı, denklem montajı)
+  parallel/          communication/ (Comm + arka uçlar), decomposition/ (bölümleme, ayrıştırma), context/ (ParContext)
+  io/                case/ (vaka sözlüğü), mesh/ (polyMesh), output/ (VTK, OpenFOAM biçimi, raporlar)
+  apps/              oscarPrivate/main.cpp, utilities/decompose, utilities/reconstruct
 ```
 
 ## Adım 1 (bu PR) — yapılanlar
@@ -64,9 +70,9 @@ enum'u yalnız türbülans (k, ω, duvar mesafesi), gradyan (empty) ve raporlard
 
 ## Adım 5 — türbülans modeli arayüzü, k-ω SST kayıtlı model
 
-`src/turbulence/TurbulenceModel.hpp`: adla kayıtlı model arayüzü (`initialise`, `correct`, `updateWallValues`,
+`src/models/turbulence/TurbulenceModel.hpp`: adla kayıtlı model arayüzü (`initialise`, `correct`, `updateWallValues`,
 `thermalWallFunction`). Vakadaki `physics.turbulence` değeri kayıt adıdır; bilinmeyen ad kayıtlı modelleri listeleyen
-bir hatayla durur. k-ω SST `src/turbulence/kOmegaSST/kOmegaSST.cpp` (`KOmegaSST`, kayıt adı `k-omega-sst`) altına
+bir hatayla durur. k-ω SST `src/models/turbulence/kOmegaSST/kOmegaSST.cpp` (`KOmegaSST`, kayıt adı `k-omega-sst`) altına
 taşındı: denklemler, F1/F2, duvar hücresi ω'sı ve üretimi, ν_t ve duvar yüzü işlemi (ω duvar değeri, duvar ν_t'si, y+).
 `turbulence.cpp` modelden bağımsız altyapı olarak kaldı: duvar uzaklığı, duvar fonksiyonları (Spalding, Jayatilleke),
 giriş / geri akış k, ω değerleri, `solveTurbScalar`, sınır değerlerinin tazelenmesi, ısıl duvar fonksiyonu, mut halosu ve
@@ -139,8 +145,14 @@ başına iş parçacığı; çok renkli kipte satırların renk sırasına dizil
 
 * **Vec3 alanlarının SoA'ya geçişi** (U, Sf, C, Cf): şimdilik yapı dizisi (x,y,z yan yana). Bütün çekirdekleri etkiler,
   hız ölçümüyle ayrı PR'da yapılacak. Skaler alanlar ve adresleme dizileri zaten düz dizidir.
-* **Dosya taşımaları** (`mesh.cpp` → `mesh/`, `linsolve/amg` → `linearAlgebra/`, `turbulence.cpp` → `turbulence/`):
-  derleme betikleri artık `src/` ağacını özyinelemeli tarar ve `-I src` verir; taşımalar ayrı, davranışsız PR'larda.
+* ~~**Dosya taşımaları**~~ yapıldı (2026-12-12, davranışsız; 14 regresyon koşusu + ek bit vakaları bit düzeyinde aynı):
+  bütün dosyalar kategori dizinlerinde, `turbulence.cpp` → `solvers/simple/solver_turbulence.cpp` (Solver üyeleri).
+  Kalan katman borcu (`docs/kaynak_duzeni.json` → `gecici_istisnalar`, 15 dosya çifti): türbülans modelleri
+  `Solver`/`solver_internal`/`ParContext`'e doğrudan erişiyor (dar `TurbulenceContext` arayüzü gerekli); `case`
+  model adlarını kayıttan doğruluyor ve `SolverControls`'u linsolve'dan alıyor; `linsolve.cpp` `ProcPatch` uyarlayıcısı.
+  Gradyan/sınırlayıcı (`solvers/simple/solver_grad.cpp`) ve duvar fonksiyonları (`solver_turbulence.cpp`) Solver
+  üyesi oldukları için şimdilik `solvers/` altında; sınıf olarak çıkarılınca `discretisation/gradSchemes/` ve
+  `models/turbulence/wallTreatments/` altına geçecekler.
 * Vec3 SoA ölçümü (`tests/soa_olcum_main.cpp`, 2026-12-11, 4 çekirdekli bulut, gcc 13 -O2): 1M hücrede SoA
   Vec3-yoğun çekirdeklerde %8-21 hızlı (Green-Gauss saçma 13.0 → 10.8 ms, toplama 10.3 → 9.5 ms, yüz akısı
   13.6 → 10.7 ms), 216k hücrede karışık (saçma %18 yavaş, yüz akısı %8 hızlı). Bu çekirdekler iterasyon süresinin küçük

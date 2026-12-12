@@ -13,7 +13,7 @@
 
 #include <vector>
 
-#include "core.hpp"
+#include "core/core.hpp"
 #include "mesh/MeshTopology.hpp"
 
 namespace oscar {

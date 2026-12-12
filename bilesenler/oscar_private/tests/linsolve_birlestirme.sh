@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OSCAR Private — İP-8b6a: Krylov döngülerinde birleşik indirgeme testi (bit aynılığı + allreduce sayısı + süre).
 # Kullanım: bash tests/linsolve_birlestirme.sh [--taban DIZIN] [--ranks-say 2,4,16,64] [--ranks-zaman 4,16,64] [--hizli]
-#   --taban DIZIN : karşılaştırma tabanı (eski kaynak ağacı kökü; DIZIN/src/linsolve.cpp ile derlenir). Verilirse
+#   --taban DIZIN : karşılaştırma tabanı (eski kaynak ağacı kökü; DIZIN/src/linearAlgebra/linsolve.cpp ile derlenir). Verilirse
 #                   "--bit" özeti (iterasyon sayısı, kalıntı bitleri, çözüm özeti; seri + P=1,2,4,7,16) eski/yeni diff'lenir:
 #                   FARK = hata (çıkış 1). Verilmezse yalnız yeni ikili koşulur (bit özeti yazılır, diff yok).
 #   --hizli       : süre ölçümünü atla.
@@ -25,7 +25,7 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"
 FAIL=0
 derle() {   # derle KÖK ÇIKTI
-  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$1/src" "$1/tests/linsolve_birlestirme_main.cpp" "$1/src/linsolve.cpp" $( [ -f "$1/src/core/ThreadPool.cpp" ] && echo "$1/src/core/ThreadPool.cpp" ) "$1/src/comm_thread.cpp" -o "$2" >"$2.log" 2>&1 \
+  $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$1/src" "$1/tests/linsolve_birlestirme_main.cpp" "$1/src/linearAlgebra/linsolve.cpp" $( [ -f "$1/src/core/ThreadPool.cpp" ] && echo "$1/src/core/ThreadPool.cpp" ) "$1/src/parallel/communication/comm_thread.cpp" -o "$2" >"$2.log" 2>&1 \
     || { cat "$2.log"; exit 1; }
   local nw; nw=$(grep -c "warning:" "$2.log"); echo "derlendi: $(basename "$2"), uyarı: $nw"; [ "$nw" -eq 0 ] || { cat "$2.log"; exit 1; }
 }

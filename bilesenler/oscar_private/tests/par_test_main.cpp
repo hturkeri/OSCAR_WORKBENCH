@@ -1,6 +1,6 @@
-// OSCAR Private — İP-8p test sürücüsü (ayrı main; src/main.cpp ile BAĞLANMAZ).
-// Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_test_main.cpp src/partition.cpp src/decomp.cpp
-//          src/comm_thread.cpp src/mesh.cpp src/polymesh_io.cpp src/json.cpp -o par_test
+// OSCAR Private — İP-8p test sürücüsü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
+// Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_test_main.cpp src/parallel/decomposition/partition.cpp src/parallel/decomposition/decomp.cpp
+//          src/parallel/communication/comm_thread.cpp src/mesh/mesh.cpp src/io/mesh/polymesh_io.cpp src/core/json.cpp -o par_test
 // Kullanım: par_test [--catal <polyMesh dizini>] [--only comm,tree,box,catal] [--parts 2,3,4,8] [--json <çıktı.json>]
 //                    [--tree-max P]   (tree: binomial ağaç toplu işlemleri P=1..P_maks, vars. 512; TSan için küçültün)
 #include <algorithm>
@@ -17,9 +17,9 @@
 #include <sstream>
 #include <thread>
 
-#include "../src/comm.hpp"
-#include "../src/decomp.hpp"
-#include "../src/partition.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
 
 using namespace oscar;
 

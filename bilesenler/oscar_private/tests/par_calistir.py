@@ -10,7 +10,7 @@ import argparse, os, platform, subprocess, sys
 
 OP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = [os.path.join(OP, 'tests', 'par_test_main.cpp')] + [os.path.join(OP, 'src', f) for f in
-       ('partition.cpp', 'decomp.cpp', 'comm_thread.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
+       ('parallel/decomposition/partition.cpp', 'parallel/decomposition/decomp.cpp', 'parallel/communication/comm_thread.cpp', 'mesh/mesh.cpp', 'io/mesh/polymesh_io.cpp', 'core/json.cpp')]
 
 
 def build(out, extra):

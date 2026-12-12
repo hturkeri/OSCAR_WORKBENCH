@@ -1,4 +1,4 @@
-// OSCAR Private — İP-8b2 test sürücüsü: dağıtık momentum tahmincisi + gradyanlar (ayrı main; src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8b2 test sürücüsü: dağıtık momentum tahmincisi + gradyanlar (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Betik: tests/par_mom_testi.sh
 // Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_mom_main.cpp $(ls src/*.cpp | grep -v main.cpp)
 //          -o par_mom_test      (MPI: mpicxx ... -DOSCAR_WITH_MPI; mpirun -np P par_mom_test --mpi ...)
@@ -31,14 +31,14 @@
 #include <sstream>
 #include <thread>
 
-#include "../src/comm.hpp"
-#include "../src/comm_tcp.hpp"
-#include "../src/decomp.hpp"
-#include "../src/parctx.hpp"
-#include "../src/partition.hpp"
-#include "../src/solver.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/communication/comm_tcp.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/context/parctx.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
+#include "../src/solvers/simple/solver.hpp"
 #ifdef OSCAR_WITH_MPI
-#include "../src/comm_mpi.hpp"
+#include "../src/parallel/communication/comm_mpi.hpp"
 #endif
 
 namespace oscar {

@@ -1,12 +1,12 @@
 // OSCAR Private — AoS / SoA ölçümü (mimari 7. adım kararı için): Vec3-yoğun çekirdekler, kutu ağında.
-// Derleme: g++ -std=c++17 -O2 -ffp-contract=off -I src -o soa_olcum tests/soa_olcum_main.cpp src/mesh.cpp src/json.cpp
+// Derleme: g++ -std=c++17 -O2 -ffp-contract=off -I src -o soa_olcum tests/soa_olcum_main.cpp src/mesh/mesh.cpp src/core/json.cpp
 // Kullanım: ./soa_olcum [n]   (n^3 hücre; varsayılan 100). "denetim 0" = iki düzen bit düzeyinde aynı sonuç.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <vector>
-#include "json.hpp"
-#include "mesh.hpp"
+#include "core/json.hpp"
+#include "mesh/mesh.hpp"
 #include "mesh/CellFaceAddressing.hpp"
 using namespace oscar;
 template <class F> double best(F f, int rep = 15) {

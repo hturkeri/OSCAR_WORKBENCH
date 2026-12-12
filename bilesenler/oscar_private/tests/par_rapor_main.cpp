@@ -1,5 +1,5 @@
 // OSCAR Private — İP-8b7a test sürücüsü: dağıtık postProcessing rapor yazıcı (ReportWriter, ParContext ile). Ayrı main;
-// src/main.cpp ile BAĞLANMAZ. Koşucu: tests/par_rapor_testi.sh
+// src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ. Koşucu: tests/par_rapor_testi.sh
 // Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_rapor_main.cpp $(ls src/*.cpp | grep -v main.cpp)
 //          -o par_rapor_test      (MPI: mpicxx ... -DOSCAR_WITH_MPI; mpirun -np P par_rapor_test --mpi ...)
 // Kullanım: par_rapor_test --out <dizin> [--catal <polyMesh>] [--parts 2,3,4,8] [--tcp-parts 2,4] [--mpi]
@@ -27,16 +27,16 @@
 #include <sstream>
 #include <thread>
 
-#include "../src/case.hpp"
-#include "../src/comm.hpp"
-#include "../src/comm_tcp.hpp"
-#include "../src/decomp.hpp"
-#include "../src/foam_reports.hpp"
-#include "../src/parctx.hpp"
-#include "../src/partition.hpp"
-#include "../src/solver.hpp"
+#include "../src/io/case/case.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/communication/comm_tcp.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/io/output/foam_reports.hpp"
+#include "../src/parallel/context/parctx.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
+#include "../src/solvers/simple/solver.hpp"
 #ifdef OSCAR_WITH_MPI
-#include "../src/comm_mpi.hpp"
+#include "../src/parallel/communication/comm_mpi.hpp"
 #endif
 
 using namespace oscar;

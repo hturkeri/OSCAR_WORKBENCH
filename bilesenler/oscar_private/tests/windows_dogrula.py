@@ -309,8 +309,8 @@ def adim4(a, ctx):
         return
     exe_out = os.path.join(a.work, "par_poisson" + (".exe" if IS_WIN else ""))
     srcs = [os.path.join(TESTS, "par_poisson_main.cpp")] + [os.path.join(SRC, f) for f in
-            ("linsolve.cpp", "core/ThreadPool.cpp", "amg.cpp", "partition.cpp", "decomp.cpp", "comm_thread.cpp", "mesh.cpp",
-             "polymesh_io.cpp", "json.cpp")]
+            ("linearAlgebra/linsolve.cpp", "core/ThreadPool.cpp", "linearAlgebra/amg.cpp", "parallel/decomposition/partition.cpp", "parallel/decomposition/decomp.cpp", "parallel/communication/comm_thread.cpp", "mesh/mesh.cpp",
+             "io/mesh/polymesh_io.cpp", "core/json.cpp")]
     ok, nw = derle(gpp, srcs, exe_out)
     if not ok:
         adim_bitir("4) Paralel ölçekleme", KALDI, t0, "par_poisson derlenemedi")
@@ -411,8 +411,8 @@ def adim5(a, ctx):
         return
     exe_out = os.path.join(a.work, "par_tcp_test" + (".exe" if IS_WIN else ""))
     srcs = [os.path.join(TESTS, "par_tcp_main.cpp")] + [os.path.join(SRC, f) for f in
-            ("comm_tcp.cpp", "launcher.cpp", "comm_thread.cpp", "partition.cpp", "decomp.cpp", "mesh.cpp",
-             "polymesh_io.cpp", "json.cpp")]
+            ("parallel/communication/comm_tcp.cpp", "parallel/communication/launcher.cpp", "parallel/communication/comm_thread.cpp", "parallel/decomposition/partition.cpp", "parallel/decomposition/decomp.cpp", "mesh/mesh.cpp",
+             "io/mesh/polymesh_io.cpp", "core/json.cpp")]
     ok, nw = derle(gpp, srcs, exe_out, ekstra_lib=(["-lws2_32"] if IS_WIN else []))
     if not ok:
         adim_bitir("5b) TCP test sürücüsü (bilgi)", KALDI, t1, "derlenemedi (ayrıntı yukarıda)")
