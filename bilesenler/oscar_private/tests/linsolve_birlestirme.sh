@@ -42,11 +42,13 @@ if [ -n "$TABAN" ]; then
   "$OUT/lb_taban" --say --ranks "$RS" --nz 128 | sed 's/^/TABAN /' | grep -v GENEL
 fi
 "$OUT/lb_yeni" --say --ranks "$RS" --nz 128 | sed 's/^/YENİ  /' | grep -v GENEL
-# denetim: PCG <= 2, PBiCGStab <= 3 allreduce/iterasyon (bit-aynı kalarak ulaşılabilir alt sınır)
+# denetim: PCG <= 3, PBiCGStab <= 5 allreduce/iterasyon. Hızlandırma 5 (2026-12-12): kalıntı denetimi artık hemen
+# indirgeniyor (birleşik "bekleyen denetim" son yinelemede önkoşul+Amul boşa harcıyordu; rank içi allreduce ~5 us).
+# Eski sınırlar (birleşik yol): PCG <= 2, PBiCGStab <= 3.
 "$OUT/lb_yeni" --say --ranks "$RS" --nz 128 | awk '
-  /PCG/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 2.001) bad=1 }
-  /PBiCGStab/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 3.001) bad=1 }
-  END { exit bad }' && echo "[GEÇTİ]  allreduce/iterasyon: PCG <= 2, PBiCGStab <= 3" || { echo "[GEÇMEDİ] allreduce/iterasyon sınırı aşıldı"; FAIL=1; }
+  /PCG/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 3.001) bad=1 }
+  /PBiCGStab/ && /allreduce\/iter=/ { split($4,a,"="); if (a[2] > 5.001) bad=1 }
+  END { exit bad }' && echo "[GEÇTİ]  allreduce/iterasyon: PCG <= 3, PBiCGStab <= 5" || { echo "[GEÇMEDİ] allreduce/iterasyon sınırı aşıldı"; FAIL=1; }
 if [ "$HIZLI" -eq 0 ]; then
   "$OUT/lb_yeni" --zaman --ranks "$RZ" --nx 24 --ny 24 --nz 128 | grep -v GENEL
 fi
