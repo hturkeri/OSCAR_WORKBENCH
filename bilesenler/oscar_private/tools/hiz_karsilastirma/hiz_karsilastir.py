@@ -18,6 +18,7 @@ Kullanım:
   --of-bashrc      OpenFOAM ortam dosyası (varsayılan /usr/share/openfoam/etc/bashrc, Debian/Ubuntu paketi)
   --of-simplec     yalnız OpenFOAM: SIMPLEC (consistent yes, p gevşetmesiz, U/k/ω/ε 0.9) — iterasyon sayısı
                    kaldıracını ölçmek için (OSCAR'da SIMPLEC yok; --etiket ile ayrı dizine yazın)
+  --oscar-num JSON OSCAR numerics'e eklenecek anahtarlar, örn. '{"amg_smoother": "multicolor"}'
   --oscar-ek       OSCAR komut satırına eklenecek argümanlar (örn. iş parçacığı havuzu dalında "--threads 4")
 
 Ölçülenler (her koşu için sonuc.json):
@@ -203,6 +204,7 @@ def oscar_vakasi(v, pm, out):
          "control": {"iterations": v["iterations"],
                      "tolerance": dict(v["tol"], continuity=1e3), "log_interval": 1},
          "output": {"dir": out}}
+    c["numerics"].update(OSCAR_NUM)
     if turb:
         c["numerics"]["relax"]["turbulence"] = 0.8
         c["turbulence"] = {"intensity": 0.05}
@@ -242,6 +244,7 @@ def _sinir(pm):
     return out
 
 
+OSCAR_NUM = {}       # --oscar-num JSON: OSCAR numerics'e eklenecek anahtarlar (örn. {"amg_smoother": "multicolor"})
 OF_SIMPLEC = False   # --of-simplec: yalnız OpenFOAM tarafında SIMPLEC (consistent yes, p gevşetmesiz, U/k/ω 0.9)
 
 
@@ -540,6 +543,8 @@ def main(argv):
             bashrc = b
         elif a == "--oscar-ek":
             ek = b.split()
+        elif a == "--oscar-num":
+            OSCAR_NUM.update(json.loads(b))
         elif a == "--of-simplec":
             global OF_SIMPLEC
             OF_SIMPLEC = True
