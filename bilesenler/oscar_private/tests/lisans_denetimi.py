@@ -107,7 +107,7 @@ ORAN_ESIK = 0.15    # eşleşen belirteç oranı: > ise GEÇMEZ (yalnız >= 400 
 ORAN_MIN_BELIRTEC = 400
 PERIYOT_MAKS = 13   # bu uzunluğa kadar desen tekrarından ibaret k-gram'lar sorgulanmaz (bkz. periyodik_kgramlar)
 ESIK_NOTU = """2026-12-11 başlangıç denetimi: 51 dosya / 209 843 belirteç, OpenFOAM-v2106 src+applications+modules
-(11 900 dosya, 383 553 parmak izi). En uzun ortak bölge 85 belirteç (src/json.hpp: 'bool isX() const { return a == b; }'
+(11 900 dosya, 383 553 parmak izi). En uzun ortak bölge 85 belirteç (src/core/json.hpp: 'bool isX() const { return a == b; }'
 erişimci dizisi, genel C++ kalıbı), sonraki 43; en yüksek oran %9.4 (json.hpp, 901 belirteç), büyük dosyalarda <= %1.5.
 Öz-test: 150 belirteçlik yeniden adlandırılmış OpenFOAM parçaları 128-147 belirteçlik bölgeyle yakalanır.
 Eşik 120 iki dağılımın arasındadır; yaklaşık 8-10 satırdan uzun yapısal kopya GEÇMEZ."""

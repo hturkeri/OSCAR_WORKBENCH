@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-#include "../src/mesh.hpp"
-#include "../src/polymesh_io.hpp"
+#include "../src/mesh/mesh.hpp"
+#include "../src/io/mesh/polymesh_io.hpp"
 
 using namespace oscar;
 

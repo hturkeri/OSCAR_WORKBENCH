@@ -19,7 +19,7 @@ CXX="${CXX:-g++}"
 NT="${OLCEK_T:-$(nproc 2>/dev/null || echo 4)}"
 case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak klasörünün içinde" >&2; exit 2;; esac
 mkdir -p "$OUT"
-SRCS="$DIR/tests/par_olcek_main.cpp $DIR/src/partition.cpp $DIR/src/mesh.cpp $DIR/src/polymesh_io.cpp $DIR/src/json.cpp"
+SRCS="$DIR/tests/par_olcek_main.cpp $DIR/src/parallel/decomposition/partition.cpp $DIR/src/mesh/mesh.cpp $DIR/src/io/mesh/polymesh_io.cpp $DIR/src/core/json.cpp"
 EXE="$OUT/par_olcek"
 derle() {
     $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" $SRCS -o "$EXE" >"$OUT/derle.log" 2>&1 || { cat "$OUT/derle.log"; exit 1; }

@@ -13,7 +13,7 @@
 //     iş parçacıklarına sabit dilimlerle bölünür (ThreadPool::block); sözleşme gereği sonuç bit düzeyinde aynıdır.
 #pragma once
 
-#include "core.hpp"
+#include "core/core.hpp"
 #include "core/ThreadPool.hpp"
 
 namespace oscar {

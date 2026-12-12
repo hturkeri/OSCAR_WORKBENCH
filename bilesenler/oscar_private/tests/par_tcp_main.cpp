@@ -1,4 +1,4 @@
-// OSCAR Private — İP-8c: TCP arka ucu test sürücüsü (ayrı main; src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8c: TCP arka ucu test sürücüsü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Derleme: tests/par_tcp_calistir.py (g++ -std=c++17 -O2 -Wall -Wextra -pthread ... par_tcp_main.cpp comm_tcp.cpp launcher.cpp
 //          comm_thread.cpp partition.cpp decomp.cpp mesh.cpp polymesh_io.cpp json.cpp)
 //
@@ -21,13 +21,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "../src/amg.hpp"
-#include "../src/cluster.hpp"
-#include "../src/comm_tcp.hpp"
-#include "../src/linsolve.hpp"
-#include "../src/decomp.hpp"
-#include "../src/launcher.hpp"
-#include "../src/partition.hpp"
+#include "../src/linearAlgebra/amg.hpp"
+#include "../src/parallel/communication/cluster.hpp"
+#include "../src/parallel/communication/comm_tcp.hpp"
+#include "../src/linearAlgebra/linsolve.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/communication/launcher.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
 
 using namespace oscar;
 namespace fs = std::filesystem;

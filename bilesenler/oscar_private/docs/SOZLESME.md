@@ -1,15 +1,15 @@
 # OSCAR Private — Dosya Sözleşmesi (DONDURULDU)
 
 Sürüm: vaka `oscar-private-case/1`, sonuç `oscar-private-result/1`, çözücü 0.1.0.
-Kaynak: `src/case.cpp`, `src/mesh.cpp` (kutu ağı), `src/output.cpp` (`writeSummary`, `writeHistory`),
-`src/solver.cpp` (`Solver::run`), `src/main.cpp`. Aşağıdakiler bu kaynaklardan birebir çıkarılmıştır.
+Kaynak: `src/io/case/case.cpp`, `src/mesh/mesh.cpp` (kutu ağı), `src/io/output/output.cpp` (`writeSummary`, `writeHistory`),
+`src/solvers/simple/solver.cpp` (`Solver::run`), `src/apps/oscarPrivate/main.cpp`. Aşağıdakiler bu kaynaklardan birebir çıkarılmıştır.
 
 > **DEĞİŞİKLİK KURALI.** Bu sözleşmedeki anahtar, tip, varsayılan, sütun, mesaj biçimi ve çıkış kodları
 > yalnızca **mimar onayıyla** ve **şema sürümü artırılarak** (`.../2`) değiştirilir. Geriye dönük uyumlu
 > ekleme (yeni isteğe bağlı anahtar) bile onay ister. Workbench (Python) tarafı bu belgeye göre yazılır;
 > çözücü tarafı bu belgeyi bozan değişiklik yapamaz. `tests/regresyon.py` bu sözleşmenin bekçisidir.
 
-Genel JSON kuralları (`src/json.cpp`): UTF-8 (BOM kabul), `//` satır yorumu kabul edilir, **bilinmeyen anahtarlar
+Genel JSON kuralları (`src/core/json.cpp`): UTF-8 (BOM kabul), `//` satır yorumu kabul edilir, **bilinmeyen anahtarlar
 yok sayılır** (hata vermez; stdout'a ve summary `warnings`'e `UYARI: bilinmeyen anahtar '<yol>' (yok sayıldı)` yazılır, bkz. (c)), `null` değer "yok" sayılır (varsayılan kullanılır). Anahtar adları büyük/küçük
 harfe duyarlıdır; `type` ve `thermal` değerleri küçük harfe çevrilerek okunur.
 Birimler SI'dir (m, kg, s, K, Pa, W). Basınç gauge (kinematik değil, **Pa**) kabul edilir.
@@ -49,7 +49,7 @@ Ağ tipi `empty` olan yama, vakada ne yazılırsa yazılsın `empty`'ye çevrili
 | `physics.flow` | bool | `true` | Momentum + basınç çözülür. |
 | `physics.energy` | bool | `false` | Enerji (sıcaklık) denklemi çözülür. |
 | `physics.heat_source` | number | `0` | Hacimsel ısı kaynağı [W/m³]. |
-| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`, `k-epsilon` (standart, Launder-Spalding), `realizable-k-epsilon` (Shih vd. 1995). Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
+| `physics.turbulence` | string | `"laminar"` | `laminar` ya da kayıtlı bir türbülans modelinin adı (`src/models/turbulence/<model>/`, `OSCAR_REGISTER_MODEL(TurbulenceModel, ...)`); yerleşik: `k-omega-sst`, `k-epsilon` (standart, Launder-Spalding), `realizable-k-epsilon` (Shih vd. 1995). Takma adlar `kOmegaSST`, `sst`, `k-omega` -> `k-omega-sst`. Başka değer HATA ("physics.turbulence: laminar \| <kayıtlı adlar>"). |
 
 `flow=false` ve `energy=false` birlikte HATA ("akış ve enerji kapalı"). `flow=false, energy=true` = yalnız ısı iletimi (katı).
 
@@ -341,7 +341,7 @@ Bilinmeyen anahtar denetimi (iç içe bloklar dahil, `boundaries.<yama>` anahtar
 * Vakanın ağını (`mesh.type=polyMesh`: `mesh.path`; `box`: bellek içi kutu ağı; `mesh.scale` uygulanır) N parçaya böler ve
   `<vaka kökü>/processor<K>/constant/polyMesh/{points,faces,owner,neighbour}` (ikili, `LSB;label=32|64;scalar=64`, faceCompactList),
   `boundary` (ascii; özgün yamalar + `procBoundary<K>to<M>`), `{cell,face,point,boundary}ProcAddressing` yazar (kanonik sözleşme:
-  `src/decomp.hpp` başı; dosyalar bellek içi `decompose()+writeProcessorMeshes` ile aynı atamada **bayt aynı**). **Vaka kökü:**
+  `src/parallel/decomposition/decomp.hpp` başı; dosyalar bellek içi `decompose()+writeProcessorMeshes` ile aynı atamada **bayt aynı**). **Vaka kökü:**
   polyMesh dizini `…/constant/polyMesh` ise iki üstü; değilse ve kutu ağında vaka dosyasının dizini.
 * Kökte en son `decomp.json` (şema `oscar-private-decomp/1`) yazılır: `nParts`, `method`, `tool`, `global` (`nCells`, `nFaces`,
   `nInternalFaces`, `nPoints`, `nPatches`), `source` (`path`, `bytes`, `mtime_utc`), `options`, `partStats` (dengesizlik, kesik yüz,
@@ -349,11 +349,11 @@ Bilinmeyen anahtar denetimi (iç içe bloklar dahil, `boundaries.<yama>` anahtar
   `decomp.json` yoksa ayrıştırma yarım kalmıştır. Paralel çözücü (İP-8b1) `nParts`ı rank sayısıyla karşılaştırmak içindir (P≠nParts -> HATA beklenir).
 * **Üzerine yazma yok:** kökte `processor<sayı>` dizini varsa `HATA: vaka kökünde önceki ayrıştırmaya ait processor dizinleri var ...`,
   çıkış 1 (araç hiçbir şey silmez; eski dizinleri kullanıcı siler/taşır). `--force` yoktur.
-* Bölümleme varsayılanı RCB + sınır iyileştirme + bağlantı onarımı (`src/partition.hpp`); hücre merkezi = yüz nokta ortalamalarının
+* Bölümleme varsayılanı RCB + sınır iyileştirme + bağlantı onarımı (`src/parallel/decomposition/partition.hpp`); hücre merkezi = yüz nokta ortalamalarının
   ortalaması. Bozuk ağ (kesik dosya, aralık dışı indis, üst üçgen dışı sıra, yama sırası) -> `HATA: <dosya>: ...`, çıkış 1.
   Geçersiz/eksik `N`, `--method`, `--threads` (1..1024), bilinmeyen bayrak, vaka yok -> `HATA: ...` + kullanım, çıkış 2.
 
-### Paralel iletişim: toplu işlemler, determinizm ve etiketler (İP-8k1; kaynak `src/comm.hpp`)
+### Paralel iletişim: toplu işlemler, determinizm ve etiketler (İP-8k1; kaynak `src/parallel/communication/comm.hpp`)
 Tüm arka uçlar (bellek içi `ThreadWorld`, TCP `TcpComm`, MPI `MpiComm`) toplu işlemleri **aynı** `Comm` koduyla, `send`/`recv` üzerine
 kurulu **sabit binomial ağaç** ile yapar (allreduce Sum/Max/Min — tek değer, vektör, işlem başına karışık vektör, `long long` —,
 broadcast, broadcastVec, gather, gatherVec, barrier).
@@ -405,7 +405,7 @@ Biçim: VTK XML, `byte_order="LittleEndian"`, `header_type="UInt64"`, veri `appe
 
 ---------------------------------------------------------------------------------------------------
 
-## (e) OpenFOAM biçiminde alan çıktısı (`output.foam`, İP-F1; kaynak `src/foam_output.cpp`)
+## (e) OpenFOAM biçiminde alan çıktısı (`output.foam`, İP-F1; kaynak `src/io/output/foam_output.cpp`)
 
 FoamStudio / ParaView'in OpenFOAM okuyucusu (`<vaka>.foam`) sonuçları vaka dizininden okusun diye yazılır.
 OpenFOAM yalnız **dosya biçimi** olarak kullanılır (kod özgündür, bağımlılık yoktur).
@@ -440,7 +440,7 @@ OpenFOAM yalnız **dosya biçimi** olarak kullanılır (kod özgündür, bağım
 
 ---------------------------------------------------------------------------------------------------
 
-## (e3) Küme kipi çıktısı: parça başına yazım ve `--reconstruct` (İP-8o1; `src/foam_output.cpp`, `src/reconstruct.cpp`, `src/output.cpp`)
+## (e3) Küme kipi çıktısı: parça başına yazım ve `--reconstruct` (İP-8o1; `src/io/output/foam_output.cpp`, `src/apps/utilities/reconstruct/reconstruct.cpp`, `src/io/output/output.cpp`)
 
 - **Parça başına yazım:** ParContext'li ve P > 1 bir Solver için `writeFoamFields` TOPLU çalışır (tüm rank'lar çağırır); her rank
   `<kök>/processor<K>/<N>/` altına seri çıktıyla AYNI alan dosyalarını (U, p, T, k, omega, nut, yPlus, wallHeatFlux), aynı biçimde
@@ -455,14 +455,14 @@ OpenFOAM yalnız **dosya biçimi** olarak kullanılır (kod özgündür, bağım
 - **VTU (küme):** varsayılan KAPALI; yalnız `output.vtu` vakada açıkça `true` ise (`CaseSpec::vtuExplicit && writeVtu`) sürücü
   `writeVtuParallel` çağırır: `result_<K>.vtu`, `result.pvtu` (ve `boundary_<K>.vtp`, `boundary.pvtp`; işlemci yüzleri hariç). Nokta verisi
   parça içi ağırlıklıdır (arayüzde süreksiz olabilir).
-- **`--reconstruct [--time N] [--fields U,p]`:** `oscar_private <vaka.json | kök dizini> --reconstruct` (`src/main.cpp` bağlantısı İP-8b7;
+- **`--reconstruct [--time N] [--fields U,p]`:** `oscar_private <vaka.json | kök dizini> --reconstruct` (`src/apps/oscarPrivate/main.cpp` bağlantısı İP-8b7;
   `--version` önceliklidir). Tek düğümde `cellProcAddressing`,
   `boundaryProcAddressing` ve `faceProcAddressing` ile `<kök>/<N>/` altına birleştirir (kökte `constant/polyMesh/boundary` gerekir; global ağ
   okunmaz). `--time` yoksa processor0'daki en büyük (0 hariç) zaman. Bellek: tek alan + parça başına 32 bit hücre haritası; dosyalar akışlı yazılır.
   Çıktı seri tek parça çıktıyla BAYT AYNIDIR (aynı yazıcı; ascii `%.15g` gidiş-dönüşte kayıpsız). Eksik/çift hücre ya da yüz -> Error.
 - **Doğrulama:** `bash tests/par_cikti_testi.sh` (`tests/par_cikti_main.cpp` + `tests/par_cikti_kontrol.py`).
 
-## (e2) Rapor çıktısı (`output.reports`, İP-F2; kaynak `src/foam_reports.cpp`)
+## (e2) Rapor çıktısı (`output.reports`, İP-F2; kaynak `src/io/output/foam_reports.cpp`)
 
 FoamStudio / Workbench rapor okuyucuları (`results_oscar.parse_dat_last`, `read_fo_header`, `collect_metrics`) OpenFOAM
 işlev nesnesi çıktılarını okur; OSCAR Private aynı **dosya biçimini** yazar (kod özgündür).
@@ -530,7 +530,7 @@ sözleşmeden okuduğu kısmın özetidir; çelişki olursa ortak belge geçerli
 (`kind` başka değer HATA; `instances[].region` `regions`'ta yoksa UYARI).
 
 `oscar_private [<vaka.json>] --decompose N --regions bolgeler.json [--root D] [--method rcb|graph] [--threads T]`
-(`src/main.cpp`, İP-8b7: `wantsDecompose && wantsRegions` -> `decomposeRegionsMain`; `--version` önceliklidir).
+(`src/apps/oscarPrivate/main.cpp`, İP-8b7: `wantsDecompose && wantsRegions` -> `decomposeRegionsMain`; `--version` önceliklidir).
 polyMesher'ın ayrı ikili polyMesh olarak ürettiği bölgelerden GLOBAL AĞ KURMADAN `<kök>/processor<K>/constant/polyMesh`
 (+ `*ProcAddressing`, `decomp.json`) yazar. Dosya biçimi ve processor dizini sözleşmesi `--decompose` ile aynıdır (label=32
 otomatik: tüm sayılar < 2^31 ise; OpenFOAM v1912 okur). Kök: `--root` > vaka dosyasının dizini > manifest `root` > manifest dizini.

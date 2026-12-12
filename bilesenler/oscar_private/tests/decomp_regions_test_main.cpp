@@ -1,5 +1,5 @@
 // OSCAR Private — OP-B1 test sürücüsü: bölgeli ön ayrıştırma (`--decompose N --regions bolgeler.json`).
-// Ayrı main; src/main.cpp ile BAĞLANMAZ. Koşucu: tests/decomp_regions_testi.sh
+// Ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ. Koşucu: tests/decomp_regions_testi.sh
 // Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/decomp_regions_test_main.cpp $(ls src/*.cpp | grep -v main.cpp)
 // Kipler:
 //   bayt  --manifest M --merged D --parts N --out O [--method rcb|graph] [--threads T]
@@ -27,14 +27,14 @@
 #include <string>
 #include <vector>
 
-#include "../src/case.hpp"
-#include "../src/comm.hpp"
-#include "../src/decomp.hpp"
-#include "../src/decomp_regions.hpp"
-#include "../src/decomp_tool.hpp"
-#include "../src/parctx.hpp"
-#include "../src/polymesh_io.hpp"
-#include "../src/solver.hpp"
+#include "../src/io/case/case.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/decomposition/decomp_regions.hpp"
+#include "../src/apps/utilities/decompose/decomp_tool.hpp"
+#include "../src/parallel/context/parctx.hpp"
+#include "../src/io/mesh/polymesh_io.hpp"
+#include "../src/solvers/simple/solver.hpp"
 
 using namespace oscar;
 namespace fs = std::filesystem;

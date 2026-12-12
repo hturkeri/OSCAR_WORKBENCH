@@ -2,7 +2,7 @@
 
 Bu rehber, çözücü koduna dokunmadan yeni bir model eklemeyi anlatır. Şu an bu yolla eklenebilen model türleri
 **sınır koşulları** (sıcaklık `temperature/`, hız `velocity/`, basınç `pressure/`, k / ω `turbulence/`; her biri
-vakada `<alan>_bc` + `<alan>_bc_params` ile seçilir) ve **türbülans modelleri**dir (`src/turbulence/<model>/`, vakada
+vakada `<alan>_bc` + `<alan>_bc_params` ile seçilir) ve **türbülans modelleri**dir (`src/models/turbulence/<model>/`, vakada
 `physics.turbulence` + `turbulence.model_params`; bkz. aşağıda "Türbülans modeli"). Kaynak terimleri ve diğer model
 türleri mimari geçişin sonraki adımlarında aynı düzene katılacak (bkz. [MIMARI.md](MIMARI.md)).
 
@@ -100,14 +100,14 @@ değişmeden çalışır.
 
 ## Türbülans modeli
 
-Arayüz: `src/turbulence/TurbulenceModel.hpp`. Yerleşik modeller: `k-omega-sst` (`kOmegaSST/`), `k-epsilon` ve
+Arayüz: `src/models/turbulence/TurbulenceModel.hpp`. Yerleşik modeller: `k-omega-sst` (`kOmegaSST/`), `k-epsilon` ve
 `realizable-k-epsilon` (`kEpsilon/`; ortak gövde `KEpsilonBase`, yeni bir k-ε türevi için yalnız `epsilonSource` ve
 `cmu` yazılır). ε tabanlı modellerin duvar işlemi ayrıca adla seçilir (`turbulence.wall_treatment`:
-`standard-wall-functions`, `enhanced-wall-treatment`; arayüz `src/turbulence/wallTreatments/WallTreatment.hpp`, yeni bir
+`standard-wall-functions`, `enhanced-wall-treatment`; arayüz `src/models/turbulence/wallTreatments/WallTreatment.hpp`, yeni bir
 duvar işlemi `OSCAR_REGISTER_MODEL(WallTreatment, ...)` ile eklenir). Şablon:
 `docs/sablon/sablonTurbulansModeli.cpp` (Prandtl karışım uzunluğu, ~90 satır).
 
-1. Şablonu `src/turbulence/benimModelim/benimModelim.cpp` olarak kopyalayın; sınıf adını, `typeName()`'i ve
+1. Şablonu `src/models/turbulence/benimModelim/benimModelim.cpp` olarak kopyalayın; sınıf adını, `typeName()`'i ve
    `OSCAR_REGISTER_MODEL(TurbulenceModel, ..., "benimModelim")` satırındaki adı değiştirin.
 2. Dört yöntemi yazın:
 

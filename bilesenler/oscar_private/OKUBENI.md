@@ -12,7 +12,9 @@ başlıklar ve standart başlıklar olabilir. Test betikleri yalnız Python stan
 ## Dizin yapısı
 ```
 oscar_private/
-  src/                 tüm C++ kaynağı (*.hpp, *.cpp)
+  src/                 tüm C++ kaynağı, kategorilere ayrılmış (docs/KAYNAK_DUZENI.md):
+    core/ mesh/ linearAlgebra/ discretisation/ models/ solvers/ parallel/ io/ apps/
+  docs/KAYNAK_DUZENI.md  kaynak düzeni kuralı; tests/kaynak_duzeni.py her PR'da denetler
   tests/cases/*.json   doğrulama vakaları (poiseuille, zigzag_poiseuille, cavity, conduction, heated_channel, turbulent_channel,
                        turb_channel_20, turb_channel_20_standard ...)
   tests/referans/*.json  regresyon referansları (summary.json; elle eklenen "referans_notu" alanı karşılaştırılmaz)
@@ -34,7 +36,7 @@ Linux / VM (g++ >= 9, C++17):
 bash derle.sh                  # çıktı: $HOME/op_build/oscar_private
 bash derle.sh /yol/oscar_private
 ```
-Eşdeğer elle komut: `g++ -std=c++17 -O2 -Wall -Wextra -o oscar_private src/*.cpp` — **0 uyarı** şarttır;
+Eşdeğer elle komut: `g++ -std=c++17 -O2 -Wall -Wextra -o oscar_private $(find src -name '*.cpp')` — **0 uyarı** şarttır;
 `derle.sh` uyarı görürse hata ile çıkar.
 Windows exe (bulutta/Linux'ta, `x86_64-w64-mingw32-g++` ile): `bash derle_windows.sh [çıktı]` -> `bin/oscar_private.exe` (statik; yalnız KERNEL32/msvcrt). `derle.sh` çıktı yolu OP/ içindeyse reddeder.
 

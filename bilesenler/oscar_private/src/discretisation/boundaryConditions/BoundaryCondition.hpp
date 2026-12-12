@@ -16,11 +16,11 @@
 #include <string>
 #include <vector>
 
-#include "case.hpp"
-#include "core.hpp"
+#include "io/case/case.hpp"
+#include "core/core.hpp"
 #include "core/ModelRegistry.hpp"
 #include "core/forRange.hpp"
-#include "mesh.hpp"
+#include "mesh/mesh.hpp"
 
 namespace oscar {
 

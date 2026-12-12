@@ -1,7 +1,7 @@
-// OSCAR Private — İP-8p1 bölümleyici ölçek/kalite/belirlenim sürücüsü (ayrı main; src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8p1 bölümleyici ölçek/kalite/belirlenim sürücüsü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Derleme (bkz. tests/par_olcek.sh):
-//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_olcek_main.cpp src/partition.cpp src/mesh.cpp
-//       src/polymesh_io.cpp src/json.cpp -o par_olcek
+//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_olcek_main.cpp src/parallel/decomposition/partition.cpp src/mesh/mesh.cpp
+//       src/io/mesh/polymesh_io.cpp src/core/json.cpp -o par_olcek
 // Kullanım:
 //   par_olcek [--hex NX,NY,NZ] [--bcc NX,NY,NZ] [--polymesh DIZIN] [--box-mesh NX,NY,NZ]
 //             [--parts 4,64,512] [--threads 1,2,4,8] [--det-threads 1,2,4,8] [--json DOSYA] [--etiket AD]
@@ -30,7 +30,7 @@
 #include <string>
 #include <vector>
 
-#include "../src/partition.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
 
 using namespace oscar;
 

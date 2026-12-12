@@ -27,8 +27,8 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"
 FAIL=0
 T="$OUT/procmesh_test"
-$CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/procmesh_test_main.cpp" "$DIR/src/partition.cpp" \
-  "$DIR/src/decomp.cpp" "$DIR/src/comm_thread.cpp" "$DIR/src/mesh.cpp" "$DIR/src/polymesh_io.cpp" "$DIR/src/json.cpp" \
+$CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/procmesh_test_main.cpp" "$DIR/src/parallel/decomposition/partition.cpp" \
+  "$DIR/src/parallel/decomposition/decomp.cpp" "$DIR/src/parallel/communication/comm_thread.cpp" "$DIR/src/mesh/mesh.cpp" "$DIR/src/io/mesh/polymesh_io.cpp" "$DIR/src/core/json.cpp" \
   -o "$T" >"$OUT/derle.log" 2>&1 || { cat "$OUT/derle.log"; echo "DERLEME BAŞARISIZ"; exit 1; }
 NW=$(grep -c "warning:" "$OUT/derle.log"); echo "procmesh_test derlendi, uyarı: $NW"; [ "$NW" -eq 0 ] || { cat "$OUT/derle.log"; exit 1; }
 

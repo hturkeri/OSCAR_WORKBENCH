@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OSCAR Private — OP-B1 testi: bölgeli ön ayrıştırma (`oscar_private [vaka.json] --decompose N --regions bolgeler.json`).
 # Kullanım: bash tests/decomp_regions_testi.sh [--catal <polyMesh>] [--parts 4,8,16] [--openfoam-yok] [--rss-yok]
-#   1. decomp_regions_test (src/*.cpp, main.cpp hariç) -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
+#   1. decomp_regions_test (src/ ağacındaki *.cpp, main.cpp hariç) -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
 #   2. tests/bolge_uret.py: kutu (hex, poli) ve (varsa) çatal ağı düzlem / θ kesimiyle 2/3/5 bölgeye bölünür (örnek sırası
 #      karıştırılmış, öteleme/dönme dönüşümlü bölgeler dahil); sektör ağı 4 ve 12 dönel örnekle (kapalı halka) ve 5x30° (açık)
 #      manifestlenir. Her manifest için bağımsız birleştirici (bolge_uret.py birlestir) global numaralamalı tek parça ağı yazar.

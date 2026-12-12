@@ -1,0 +1,247 @@
+{
+ "surum": 1,
+ "kategoriler": {
+  "core": {
+   "tur": "temel",
+   "aciklama": "temel tipler (Vec3, scalar), JSON, ModelRegistry, ThreadPool, forRange; yalnız C++ std'ye bağlı",
+   "bagimlilik": []
+  },
+  "mesh": {
+   "tur": "ağ",
+   "aciklama": "polihedral ağ veri yapıları: topoloji, geometri, hücre->yüz adresleme, kalite",
+   "bagimlilik": [
+    "core"
+   ]
+  },
+  "parallel/communication": {
+   "tur": "paralel",
+   "aciklama": "rank'lar arası iletişim arayüzü (Comm) ve arka uçları (iş parçacığı, TCP, MPI), başlatıcı, küme",
+   "bagimlilik": [
+    "core"
+   ]
+  },
+  "io/mesh": {
+   "tur": "G/Ç",
+   "aciklama": "ağ dosya biçimleri (OpenFOAM polyMesh okuyucu/yazıcı)",
+   "bagimlilik": [
+    "core",
+    "mesh"
+   ]
+  },
+  "parallel/decomposition": {
+   "tur": "paralel",
+   "aciklama": "bölümleme (RCB/grafik), alan ayrıştırma, halo, bölgeli ön ayrıştırma",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "io/mesh",
+    "parallel/communication"
+   ]
+  },
+  "linearAlgebra": {
+   "tur": "numerik",
+   "aciklama": "LDU matris, Krylov çözücüler, AMG önkoşullayıcı",
+   "bagimlilik": [
+    "core",
+    "parallel/communication"
+   ]
+  },
+  "io/case": {
+   "tur": "G/Ç",
+   "aciklama": "vaka sözlüğü (JSON şeması) okuma ve doğrulama",
+   "bagimlilik": [
+    "core",
+    "mesh"
+   ]
+  },
+  "parallel/context": {
+   "tur": "paralel",
+   "aciklama": "rank başına paralel çözüm bağlamı (ParContext): alt ağ, halo, global indirgemeler",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "linearAlgebra",
+    "parallel/communication",
+    "parallel/decomposition"
+   ]
+  },
+  "discretisation": {
+   "tur": "numerik",
+   "aciklama": "sonlu hacim ayrıklaştırma: alanlar, sınır koşulları, (ileride) gradyan / taşınım / interpolasyon şemaları",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "io/case"
+   ]
+  },
+  "models": {
+   "tur": "fiziksel model",
+   "aciklama": "fiziksel modeller: models/turbulence (RANS + duvar işlemleri); ileride models/thermophysics, models/combustion, models/radiation, models/spray",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "discretisation",
+    "linearAlgebra",
+    "io/case"
+   ]
+  },
+  "solvers": {
+   "tur": "çözüm algoritması",
+   "aciklama": "basınç-hız eşleme algoritmaları ve denklem montajı (solvers/simple: SIMPLE/SIMPLEC)",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "linearAlgebra",
+    "discretisation",
+    "models",
+    "io/case",
+    "parallel/communication",
+    "parallel/decomposition",
+    "parallel/context"
+   ]
+  },
+  "io/output": {
+   "tur": "G/Ç",
+   "aciklama": "sonuç yazıcıları: VTK, özet JSON, OpenFOAM biçimli alanlar, iterasyon raporları",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "io/case",
+    "io/mesh",
+    "solvers",
+    "parallel/communication",
+    "parallel/decomposition",
+    "parallel/context",
+    "linearAlgebra",
+    "discretisation",
+    "models"
+   ]
+  },
+  "apps": {
+   "tur": "uygulama",
+   "aciklama": "giriş noktaları ve yardımcı araçlar (apps/oscarPrivate/main.cpp, apps/utilities/decompose, apps/utilities/reconstruct); her şeye bağımlı olabilir, hiçbir kategori apps'e bağımlı olamaz",
+   "bagimlilik": [
+    "core",
+    "mesh",
+    "parallel/communication",
+    "io/mesh",
+    "parallel/decomposition",
+    "linearAlgebra",
+    "io/case",
+    "parallel/context",
+    "discretisation",
+    "models",
+    "solvers",
+    "io/output"
+   ]
+  }
+ },
+ "model_kayit_yerleri": {
+  "TurbulenceModel": [
+   "models/turbulence/"
+  ],
+  "WallTreatment": [
+   "models/turbulence/wallTreatments/"
+  ],
+  "BoundaryCondition": [
+   "discretisation/boundaryConditions/"
+  ]
+ },
+ "buyuk_dosya_satir": 1500,
+ "anma_haric": [],
+ "gecici_istisnalar": [
+  {
+   "dosya": "io/case/case.hpp",
+   "include": "linearAlgebra/linsolve.hpp",
+   "neden": "Case, çözücü ayar yapısı SolverControls'u linsolve.hpp'den alıyor",
+   "plan": "SolverControls'u core/ ya da io/case/ altındaki bir ayar başlığına taşı"
+  },
+  {
+   "dosya": "io/case/case.cpp",
+   "include": "linearAlgebra/amg.hpp",
+   "neden": "vaka okunurken Gamg::setProcessDefaults çağrılıyor (İP-8a2)",
+   "plan": "AMG varsayılanlarını apps/solvers tarafında uygula; case yalnız değeri taşısın"
+  },
+  {
+   "dosya": "io/case/case.cpp",
+   "include": "models/turbulence/TurbulenceModel.hpp",
+   "neden": "model adı ModelRegistry<TurbulenceModel> ile doğrulanıyor",
+   "plan": "doğrulamayı model seçimi anına (solvers) taşı ya da kayıt adlarını core'da topla"
+  },
+  {
+   "dosya": "io/case/case.cpp",
+   "include": "models/turbulence/wallTreatments/WallTreatment.hpp",
+   "neden": "duvar işlemi adı ModelRegistry<WallTreatment> ile doğrulanıyor",
+   "plan": "yukarıdakiyle aynı"
+  },
+  {
+   "dosya": "linearAlgebra/linsolve.cpp",
+   "include": "parallel/decomposition/decomp.hpp",
+   "neden": "makeInterfaces(ProcPatch) uyarlayıcısı ProcPatch tanımına ihtiyaç duyuyor",
+   "plan": "uyarlayıcıyı parallel/context'e taşı; linearAlgebra yalnız LduInterface görsün"
+  },
+  {
+   "dosya": "models/turbulence/TurbulenceModel.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına (U, nu, wallDist, ...) doğrudan erişiyor",
+   "plan": "modele dar bir arayüz (TurbulenceContext: ağ, alanlar, transport çözücüsü) ver; Solver'ı görmesin"
+  },
+  {
+   "dosya": "models/turbulence/wallTreatments/WallTreatment.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına (U, nu, wallDist, ...) doğrudan erişiyor",
+   "plan": "modele dar bir arayüz (TurbulenceContext: ağ, alanlar, transport çözücüsü) ver; Solver'ı görmesin"
+  },
+  {
+   "dosya": "models/turbulence/wallTreatments/enhancedWallTreatment.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına (U, nu, wallDist, ...) doğrudan erişiyor",
+   "plan": "modele dar bir arayüz (TurbulenceContext: ağ, alanlar, transport çözücüsü) ver; Solver'ı görmesin"
+  },
+  {
+   "dosya": "models/turbulence/wallTreatments/standardWallFunctions.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına (U, nu, wallDist, ...) doğrudan erişiyor",
+   "plan": "modele dar bir arayüz (TurbulenceContext: ağ, alanlar, transport çözücüsü) ver; Solver'ı görmesin"
+  },
+  {
+   "dosya": "models/turbulence/kEpsilon/KEpsilonBase.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına doğrudan erişiyor",
+   "plan": "TurbulenceContext arayüzü"
+  },
+  {
+   "dosya": "models/turbulence/kEpsilon/KEpsilonBase.cpp",
+   "include": "solvers/simple/solver_internal.hpp",
+   "neden": "Solver iç yardımcıları (gradyan, taşınım montajı) kullanılıyor",
+   "plan": "yardımcıları discretisation/ altına (gradSchemes, convectionSchemes) çıkar"
+  },
+  {
+   "dosya": "models/turbulence/kEpsilon/KEpsilonBase.cpp",
+   "include": "parallel/context/parctx.hpp",
+   "neden": "paralel halo/indirgeme için ParContext kullanılıyor",
+   "plan": "TurbulenceContext üzerinden soyut halo/indirgeme"
+  },
+  {
+   "dosya": "models/turbulence/kOmegaSST/kOmegaSST.cpp",
+   "include": "solvers/simple/solver.hpp",
+   "neden": "model Solver nesnesinin alanlarına doğrudan erişiyor",
+   "plan": "TurbulenceContext arayüzü"
+  },
+  {
+   "dosya": "models/turbulence/kOmegaSST/kOmegaSST.cpp",
+   "include": "solvers/simple/solver_internal.hpp",
+   "neden": "Solver iç yardımcıları (gradyan, taşınım montajı) kullanılıyor",
+   "plan": "yardımcıları discretisation/ altına (gradSchemes, convectionSchemes) çıkar"
+  },
+  {
+   "dosya": "models/turbulence/kOmegaSST/kOmegaSST.cpp",
+   "include": "parallel/context/parctx.hpp",
+   "neden": "paralel halo/indirgeme için ParContext kullanılıyor",
+   "plan": "TurbulenceContext üzerinden soyut halo/indirgeme"
+  }
+ ],
+ "anma_yer_tutucular": [
+  "benimModelim"
+ ]
+}

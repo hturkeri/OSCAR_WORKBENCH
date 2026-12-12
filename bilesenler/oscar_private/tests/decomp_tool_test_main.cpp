@@ -1,5 +1,5 @@
 // OSCAR Private — İP-8d2 test sürücüsü: ön ayrıştırma aracı (decomp_tool) eşdeğerliği ve doğrulaması.
-// (ayrı main; src/main.cpp ile BAĞLANMAZ; src/*.cpp'nin main.cpp dışındakilerle derlenir — bkz. tests/decomp_tool_testi.sh)
+// (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ; src/*.cpp'nin main.cpp dışındakilerle derlenir — bkz. tests/decomp_tool_testi.sh)
 // Kullanım: decomp_tool_test --out <dizin> [--mesh ad=<polyMesh>]... [--case ad=<vaka.json>]... [--parts 2,4,8,64]
 //                            [--methods rcb,graph] [--threads 1,2,4] [--json <dosya>]
 //   Her ağ x parça sayısı x yöntem için:
@@ -19,11 +19,11 @@
 #include <map>
 #include <sstream>
 
-#include "../src/case.hpp"
-#include "../src/decomp.hpp"
-#include "../src/decomp_tool.hpp"
-#include "../src/partition.hpp"
-#include "../src/polymesh_io.hpp"
+#include "../src/io/case/case.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/apps/utilities/decompose/decomp_tool.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
+#include "../src/io/mesh/polymesh_io.hpp"
 
 using namespace oscar;
 namespace fs = std::filesystem;

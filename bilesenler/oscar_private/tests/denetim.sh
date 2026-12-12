@@ -57,6 +57,9 @@ if [ -n "$TABAN" ]; then
 else
   echo "  (taban verilmedi: --taban DIZIN ile karşılaştırma yapılır)"
 fi
+# kaynak düzeni (kategoriler + katman yönü; docs/KAYNAK_DUZENI.md)
+if python3 -B "$OP/tests/kaynak_duzeni.py" --sessiz > "$IS/kaynak_duzeni.out" 2>&1; then gec "kaynak düzeni (tests/kaynak_duzeni.py)"
+else gecmez "kaynak düzeni ihlali:"; sed 's/^/      /' "$IS/kaynak_duzeni.out"; fi
 # istenmeyen dosyalar
 # GUI/ (FoamStudio kopyası, OSCAR Private arayüzü) bu çözücü denetiminin dosya-hijyeni adımlarına girmez:
 # görseller (png/ico), CRLF betikleri vardır; kendi testleri GUI/tests altındadır. Kişisel yol taraması GUI'yi de kapsar.
@@ -114,7 +117,7 @@ FNR==1 { depth=0 }
     else sinif="YASAK(standart dışı)"
     printf "%s:%d\t%s\t%s\t%s\n", FILENAME, FNR, h, (q=="\""?"\"\"":"<>"), sinif
   }
-}' "$SRC"/*.cpp "$SRC"/*.hpp | sed "s|$SRC/|src/|" > "$IS/includes.tsv"
+}' $(find "$SRC" -name '*.cpp' -o -name '*.hpp' | LC_ALL=C sort) | sed "s|$SRC/|src/|" > "$IS/includes.tsv"
 NINC=$(wc -l < "$IS/includes.tsv")
 echo "  toplam #include: $NINC (liste: $IS/includes.tsv)"
 awk -F'\t' '{c[$4]++} END{for(k in c) printf "    %-34s %d\n", k, c[k]}' "$IS/includes.tsv" | sort
@@ -128,13 +131,13 @@ if [ -z "$LIC" ]; then gec "lisans/telif/kopya ifadesi yok (src, betikler)"; els
 OF=$(grep -rnIiE 'openfoam' "$OP/src" | sed "s|$OP/||")
 [ -n "$OF" ] && { echo "  OpenFOAM anmaları (yalnız dosya biçimi uyumu kabul; her satırı değerlendir):"; echo "$OF" | sed 's/^/      /'; }
 # OpenFOAM kodu izi: FOAM_ makroları / Foam:: ad alanı / fvCFD
-# İstisna (kontrollü): src/foam_output.cpp'de OpenFOAM DOSYA BİÇİMİ başlığı için zorunlu sınıf adı dizgileri
+# İstisna (kontrollü): src/io/output/foam_output.cpp'de OpenFOAM DOSYA BİÇİMİ başlığı için zorunlu sınıf adı dizgileri
 # ("volScalarField"/"volVectorField", tırnak içinde). Bu dizgiler satırdan silinip desen yeniden aranır; satırda
 # başka bir iz kalırsa yine GEÇMEZ.
 FOAMDESEN='Foam::|namespace Foam|fvCFD|fvMesh|volScalarField|FOAM_|WM_PROJECT|#include *"(fv|vol|surface)[A-Za-z]*\.H"'
 FOAMKOD=$(grep -rnIE "$FOAMDESEN" "$OP/src" | sed "s|$OP/||" | while IFS= read -r satir; do
   case "$satir" in
-    src/foam_output.cpp:*) printf '%s\n' "$satir" | sed -E 's/"vol(Scalar|Vector)Field"//g' | grep -qE "$FOAMDESEN" && printf '%s\n' "$satir" ;;
+    src/io/output/foam_output.cpp:*) printf '%s\n' "$satir" | sed -E 's/"vol(Scalar|Vector)Field"//g' | grep -qE "$FOAMDESEN" && printf '%s\n' "$satir" ;;
     *) printf '%s\n' "$satir" ;;
   esac
 done)
@@ -151,9 +154,9 @@ else gec "derleme betikleri harici kütüphane/-I/-L içermiyor"; fi
 if [ "${D3_HIZLI:-0}" -eq 1 ]; then echo "-- 3. (atlandı: D3_HIZLI=1)"; else
 echo "-- 3. Derleme uyarıları"
 : > "$IS/wallextra.log"; : > "$IS/strict.log"
-for f in "$SRC"/*.cpp; do
-  "$CXX" -std=c++17 -O2 -Wall -Wextra -fsyntax-only "$f" >> "$IS/wallextra.log" 2>&1
-  "$CXX" -std=c++17 -O1 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -fsyntax-only "$f" >> "$IS/strict.log" 2>&1
+for f in $(find "$SRC" -name '*.cpp' | LC_ALL=C sort); do
+  "$CXX" -std=c++17 -O2 -Wall -Wextra -I"$SRC" -fsyntax-only "$f" >> "$IS/wallextra.log" 2>&1
+  "$CXX" -std=c++17 -O1 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -I"$SRC" -fsyntax-only "$f" >> "$IS/strict.log" 2>&1
 done
 NE=$(grep -c 'error:' "$IS/strict.log")
 NWE=$(grep 'warning:' "$IS/wallextra.log" | sort -u | wc -l)
@@ -270,7 +273,7 @@ fi
 echo "-- 4b. SHA-256/HMAC (python hashlib/hmac ile çapraz sınama), platform başlıkları, Windows exe"
 echo "  platform (koşullu) başlıklar:"; awk -F"\t" '$4 ~ /^PLATFORM/ {printf "      %s  <%s>  %s\n",$1,$2,$4}' "$IS/includes.tsv" | sort -u | head -60
 cat > "$IS/sha_drv.cpp" <<'CPPEOF'
-#include "comm_tcp.hpp"
+#include "parallel/communication/comm_tcp.hpp"
 #include <cstdio>
 #include <iostream>
 #include <string>
@@ -283,7 +286,7 @@ int main() {   // satır: "S <hex>" -> sha256 ; "H <hexkey> <hexmsg>" -> hmac
     }
 }
 CPPEOF
-if "$CXX" -std=c++17 -O1 -fsanitize=address,undefined -pthread -I"$SRC" "$IS/sha_drv.cpp" "$SRC/comm_tcp.cpp" "$SRC/comm_thread.cpp" -o "$IS/sha_drv" > "$IS/sha_drv.log" 2>&1; then
+if "$CXX" -std=c++17 -O1 -fsanitize=address,undefined -pthread -I"$SRC" "$IS/sha_drv.cpp" "$SRC/parallel/communication/comm_tcp.cpp" "$SRC/parallel/communication/comm_thread.cpp" -o "$IS/sha_drv" > "$IS/sha_drv.log" 2>&1; then
   python3 -B - "$IS/sha_drv" <<'PYEOF'
 import hashlib, hmac, os, random, subprocess, sys
 random.seed(7); lines=[]; exp=[]

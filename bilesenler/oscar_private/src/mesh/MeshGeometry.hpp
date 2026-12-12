@@ -7,7 +7,7 @@
 
 #include <vector>
 
-#include "core.hpp"
+#include "core/core.hpp"
 
 namespace oscar {
 

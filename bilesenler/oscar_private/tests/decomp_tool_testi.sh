@@ -2,7 +2,7 @@
 # OSCAR Private — İP-8d2 testi: ön ayrıştırma aracı (`oscar_private vaka.json --decompose N [--method] [--threads]`).
 # Kullanım: bash tests/decomp_tool_testi.sh [--catal <polyMesh|vaka dizini>] [--parts 2,4,8,64] [--methods rcb,graph]
 #                                          [--threads 1,2,4] [--hucre N] [--openfoam-yok]
-#   1. decomp_tool_test (src/*.cpp, main.cpp hariç) ve oscar_private -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
+#   1. decomp_tool_test (src/ ağacındaki *.cpp, main.cpp hariç) ve oscar_private -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
 #   2. tests/ag_uret.py ile hex ve poli ağları (--hucre, varsayılan 50000) üretilir (numpy yoksa atlanır)
 #   3. decomp_tool_test: (çatal), hex, poli, kutu (par_kanal3b) x P x yöntem: araç çıktısı = decompose()+writeProcessorMeshes
 #      (BAYT AYNI), hücre->parça ataması = bellek içi partition, readProcessorMesh + syncProcFaceGeometry (sıfır fark) +

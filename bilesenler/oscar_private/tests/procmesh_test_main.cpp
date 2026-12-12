@@ -1,7 +1,7 @@
 // OSCAR Private — İP-8g1 test sürücüsü: yön-duyarlı alt ağ geometrisi + kanonik hücre yüz sırası + işlemci dizinleri.
-// (ayrı main; src/main.cpp ile BAĞLANMAZ)
-// Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/procmesh_test_main.cpp src/partition.cpp src/decomp.cpp
-//          src/comm_thread.cpp src/mesh.cpp src/polymesh_io.cpp src/json.cpp -o procmesh_test
+// (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ)
+// Derleme: g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/procmesh_test_main.cpp src/parallel/decomposition/partition.cpp src/parallel/decomposition/decomp.cpp
+//          src/parallel/communication/comm_thread.cpp src/mesh/mesh.cpp src/io/mesh/polymesh_io.cpp src/core/json.cpp -o procmesh_test
 // Kullanım: procmesh_test --out <dizin> [--catal <polyMesh>] [--poly <polyMesh>] [--parts 2,3,4,8] [--json <dosya>]
 //   Her ağ ve parça sayısı için:
 //   A) Seri I1: yeni Mesh::computeGeometry = İP-8g1 öncesi algoritmanın (bu dosyada başvuru kopyası) BİT AYNI sonucu
@@ -22,10 +22,10 @@
 #include <numeric>
 #include <sstream>
 
-#include "../src/comm.hpp"
-#include "../src/decomp.hpp"
-#include "../src/partition.hpp"
-#include "../src/polymesh_io.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
+#include "../src/io/mesh/polymesh_io.hpp"
 
 using namespace oscar;
 
