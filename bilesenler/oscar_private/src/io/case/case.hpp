@@ -135,6 +135,20 @@ struct FoamOutputSpec {
     int keep = 0;
 };
 
+// HDF5 kayıt dosyaları (output.hdf5; bkz. docs/KAYIT_HDF5.md). Anahtar yoksa enabled=false: davranış değişmez.
+//   <output.dir>/<name>.ocas.h5   vaka: ağ (global sıra) + vaka JSON metni + sürüm/commit/sağlama (koşu başında bir kez)
+//   <output.dir>/<name>.odat.h5   veri: çözüm alanları + kalıntı geçmişi (her write_interval'da ve sonda; atomik değiştirme)
+//   <output.dir>/<name>.xmf       XDMF eki (ParaView): ağı .ocas.h5'ten, alanları .odat.h5'ten okur
+struct Hdf5OutputSpec {
+    bool enabled = false;
+    std::string name = "oscar";
+    int writeInterval = 0;   // 0: yalnız sonda; anahtar yoksa control.write_interval
+    bool xdmf = true;
+    int compression = 1;     // 0..9 (deflate)
+    int aggregators = 0;     // 0: otomatik (min(rank, 8)); birleştirici rank sayısı (MPI'sız kiplerde sırayla yazarlar)
+    int keep = 0;            // > 0: ara kayıtlar <name>-<iterasyon>.odat.h5 olarak tutulur, bu koşunun en yeni 'keep' tanesi kalır
+};
+
 struct CaseSpec {
     std::string caseDir;           // vaka dosyasının dizini (göreli yollar buna göre)
     Json raw;
@@ -152,6 +166,9 @@ struct CaseSpec {
     bool vtuExplicit = false;   // İP-8o1: output.vtu anahtarı vakada AÇIKÇA verildi (kümede VTU varsayılanı kapalıdır)
     FoamOutputSpec foam;
     std::vector<ReportSpec> reports;          // İP-F2: output.reports (yoksa boş: davranış değişmez)
+    Hdf5OutputSpec h5;                        // output.hdf5
+    std::string restartFile;                  // restart.file ya da --restart (çözülmüş yol; "" = restart yok)
+    std::string caseFile;                     // load() edilen vaka dosyası (kayıt dosyasına yazılır)
     std::vector<std::string> loadWarnings;   // load() uyarıları (bilinmeyen anahtar vb.); main stdout/summary'ye yazar
 
     // JSON okunabiliyorsa çıktı dizinini (mutlak/vaka dizinine göre çözülmüş) döndürür; yoksa "" (hata summary'si için)

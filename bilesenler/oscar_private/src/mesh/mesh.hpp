@@ -43,6 +43,9 @@ public:
 
 // polyMesh dizinini oku (ascii / binary; faceList / faceCompactList). path: vaka dizini, constant/ ya da polyMesh/
 Mesh readPolyMesh(const std::string& path);
+// .ocas.h5 (HDF5 vaka dosyası) -> global ağ (seri okuma; mesh.type = "ocas"). Geometri hesaplanmaz.
+// Tanımı io/output/OscarH5.cpp; HDF5'siz derlemede açık hata verir.
+Mesh readOcasMesh(const std::string& path);
 // polyMesh yaz (ascii) — kutu ağını polyMesher/OpenFOAM araçlarıyla incelemek için
 void writePolyMesh(const Mesh& m, const std::string& dir);
 // Kartezyen kutu ağı (doğrulama vakaları için): {"n":[nx,ny,nz],"min":[..],"max":[..],"grading":[..],

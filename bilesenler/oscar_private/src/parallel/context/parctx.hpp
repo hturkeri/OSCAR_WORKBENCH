@@ -52,8 +52,9 @@ constexpr int kWallDist = 7305;      // duvar mesafesi
 constexpr int kInit = 7306;          // başlangıç (nbrCells, komşu C/V, başlangıç akıları)
 constexpr int kOutput = 7401;        // çıktı birleştirme (gather)
 constexpr int kReports = 7501;       // yama raporları
+constexpr int kHdf5 = 7601;          // HDF5 kayıt dosyaları (io/output/GlobalIo: birleştiricilere dağıtım)
 constexpr int kAll[] = {kHalo, kGeoSync, kLdu, kGamgHalo, kGamgSetup, kGamgCoarse, kMomentum, kPressure,
-                        kTurbulence, kEnergy, kWallDist, kInit, kOutput, kReports};
+                        kTurbulence, kEnergy, kWallDist, kInit, kOutput, kReports, kHdf5};
 }  // namespace partag
 static_assert(partag::kHalo == Halo::kDefaultTag, "etiket tablosu: Halo");
 static_assert(partag::kLdu == LduMatrix::kDefaultHaloTag, "etiket tablosu: LduMatrix");

@@ -7,6 +7,9 @@
 #   3. Temiz oda lisans denetimi (tests/lisans_denetimi.py): yasaklı belirteç + OpenFOAM-v2106'ya karşı winnowing.
 #   0. Kaynak düzeni (tests/kaynak_duzeni.py): src/ kategorilere göre mi, katmanlar doğru yönde mi (docs/KAYNAK_DUZENI.md).
 #   4. Windows: MinGW-w64 ile statik exe (derle_windows.sh, 0 uyarı) ve Windows koşucusunda regresyon.
+#   5. HDF5 kayıt/restart (docs/KAYIT_HDF5.md): HDF5+zlib ucuncu_taraf/hdf5_derle.sh ile statik derlenir (önbellekli);
+#      PR ikilisi HDF5'le (OSCAR_HDF5=on) bağlanır, bit kapısı bu ikiliyle koşar; tests/hdf5_restart_testi.py (G0 dahil),
+#      MPI işinde tests/hdf5_mpi_testi.sh (MPI-IO toplu yazım), Windows exe de HDF5'le.
 name: OSCAR Private
 
 on:
@@ -97,13 +100,24 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: numpy (regresyon analitik ölçütleri)
-        run: python -m pip install -q numpy
+      - name: numpy, h5py, vtk (regresyon ölçütleri, HDF5 testi)
+        run: python -m pip install -q numpy h5py vtk
+
+      - name: HDF5 + zlib önbelleği (Linux)
+        uses: actions/cache@v4
+        with:
+          path: ~/op_build/hdf5-linux
+          key: hdf5-linux-ubuntu-24.04-${{ hashFiles('yeni/bilesenler/oscar_private/ucuncu_taraf/hdf5_derle.sh') }}
+
+      - name: HDF5 + zlib statik derle (önbellekte yoksa)
+        run: |
+          [ -f ~/op_build/hdf5-linux/lib/libhdf5.a ] && { echo "önbellekten: $(cat ~/op_build/hdf5-linux/OSCAR_HDF5_SURUM)"; exit 0; }
+          bash "yeni/$OP/ucuncu_taraf/hdf5_derle.sh" --hedef linux
 
       - name: Derle (PR ve taban paralel; -Wall -Wextra, 0 uyarı)
         run: |
           g++ --version | head -1; ldd --version | head -1
-          bash "yeni/$OP/derle.sh" /tmp/opb/yeni/oscar_private > /tmp/derle_yeni.txt 2>&1 & p1=$!
+          OSCAR_HDF5=on bash "yeni/$OP/derle.sh" /tmp/opb/yeni/oscar_private > /tmp/derle_yeni.txt 2>&1 & p1=$!
           taban_var=0
           if [ -f "taban/$OP/derle.sh" ]; then
             taban_var=1
@@ -171,6 +185,9 @@ jobs:
           if [ $rc -ne 0 ] && [ "$SAYISAL_ETIKET" = "true" ]; then echo "::warning::ek vakalarda bit farkı (etiketli PR)"; exit 0; fi
           exit $rc
 
+      - name: HDF5 kayıt/restart testi (R1-R4, G0 4→1/16 rank, TCP küme, bozuk dosya, XDMF)
+        run: python -B "yeni/$OP/tests/hdf5_restart_testi.py" /tmp/opb/yeni/oscar_private /tmp/oph5
+
       - name: Model ekleme testi (docs/MODEL_EKLEME.md şablonu çözücüye dokunmadan derlenip seçilebilmeli)
         run: OP_ME_OUT=/tmp/op_model_ekleme bash "yeni/$OP/tests/model_ekleme_testi.sh"
 
@@ -186,7 +203,56 @@ jobs:
             /tmp/oprun/bit_sonuc.json
             /tmp/regresyon_*.txt
             /tmp/opb/**/derle.log
+            /tmp/oph5/**/*.log
           retention-days: 14
+
+  mpi-hdf5:
+    name: MPI + paralel HDF5 (MPI-IO) kayıt/restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            !*.exe
+            !*.dll
+
+      - name: Open MPI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libopenmpi-dev openmpi-bin
+          mpirun --version | head -1
+
+      - name: Paralel HDF5 önbelleği
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/op_build/hdf5-mpi
+            ~/op_build/hdf5-linux
+          key: hdf5-mpi-ubuntu-24.04-${{ hashFiles('bilesenler/oscar_private/ucuncu_taraf/hdf5_derle.sh') }}
+
+      - name: Paralel HDF5 + zlib statik derle (önbellekte yoksa)
+        run: |
+          [ -f ~/op_build/hdf5-mpi/lib/libhdf5.a ] && { echo "önbellekten"; exit 0; }
+          bash "$OP/ucuncu_taraf/hdf5_derle.sh" --hedef mpi
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Derle (MPI ve seri, 0 uyarı)
+        run: |
+          python -m pip install -q numpy h5py
+          OSCAR_HDF5=on bash "$OP/derle_mpi.sh" /tmp/opm/oscar_private_mpi
+          # Seri ikili (M3: MPI'yla yazılan kayıttan seri sürdürme) MPI'sız HDF5 ister
+          [ -f ~/op_build/hdf5-linux/lib/libhdf5.a ] || bash "$OP/ucuncu_taraf/hdf5_derle.sh" --hedef linux
+          OSCAR_HDF5=on bash "$OP/derle.sh" /tmp/opm/oscar_private
+
+      - name: HDF5 MPI testi (M1-M4)
+        run: bash "$OP/tests/hdf5_mpi_testi.sh" /tmp/opm/oscar_private_mpi /tmp/opm/oscar_private /tmp/opm/is
 
   lisans:
     name: Temiz oda lisans denetimi
@@ -249,17 +315,32 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /bilesenler/oscar_private/src/
+            /bilesenler/oscar_private/ucuncu_taraf/
             /bilesenler/oscar_private/derle_windows.sh
 
-      - name: MinGW-w64 (posix iş parçacığı modeli)
+      - name: MinGW-w64 (posix iş parçacığı modeli) + CMake
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix cmake
           x86_64-w64-mingw32-g++-posix --version | head -1
 
-      - name: Derle (0 uyarı)
+      - name: HDF5 + zlib önbelleği (MinGW)
+        uses: actions/cache@v4
+        with:
+          path: ~/op_build/hdf5-mingw
+          key: hdf5-mingw-ubuntu-24.04-${{ hashFiles('bilesenler/oscar_private/ucuncu_taraf/hdf5_derle.sh') }}
+
+      - name: HDF5 + zlib statik derle, MinGW (önbellekte yoksa)
+        env:
+          MINGW_CC: x86_64-w64-mingw32-gcc-posix
+        run: |
+          [ -f ~/op_build/hdf5-mingw/lib/libhdf5.a ] && { echo "önbellekten"; exit 0; }
+          bash bilesenler/oscar_private/ucuncu_taraf/hdf5_derle.sh --hedef mingw
+
+      - name: Derle (0 uyarı, HDF5'li)
         env:
           CXX: x86_64-w64-mingw32-g++-posix
+          OSCAR_HDF5: "on"
         run: bash bilesenler/oscar_private/derle_windows.sh /tmp/w/oscar_private.exe
 
       - uses: actions/upload-artifact@v4
@@ -300,4 +381,13 @@ jobs:
           python -m pip install -q numpy
           & "$env:RUNNER_TEMP\opw\oscar_private.exe" --version
           python -B bilesenler/oscar_private/tests/regresyon.py "$env:RUNNER_TEMP\opw\oscar_private.exe" "$env:RUNNER_TEMP\oprun"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: HDF5 kayıt/restart testi (Windows exe; TCP küme denetimleri Windows'ta atlanır)
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python -m pip install -q h5py
+          python -B bilesenler/oscar_private/tests/hdf5_restart_testi.py "$env:RUNNER_TEMP\opw\oscar_private.exe" "$env:RUNNER_TEMP\oph5"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
