@@ -149,7 +149,7 @@ except Exception:  # numpy yok
     HAVE_NP = False
 
 VAKALAR = ["poiseuille", "zigzag_poiseuille", "zigzag100", "zigzag_rot30", "zigzag_rot30_100", "cavity", "cavity128",
-           "conduction", "heated_channel", "turb_channel_20", "turb_channel_20_standard"]
+           "cavity_simplec", "conduction", "heated_channel", "turb_channel_20", "turb_channel_20_standard"]
 YAVAS = {"turb_channel_20", "turb_channel_20_standard"}          # --hizli ile atlanır
 # referans_notu: referans dosyasına elle eklenen gerekçe notu (summary'de yok; karşılaştırılmaz)
 ATLA = {"elapsed_s", "referans_notu"}
@@ -172,6 +172,8 @@ T2_BANT = (1.08, 1.10)
 KAVITE128 = {"mesh/n": [128, 128, 1], "numerics/relax": {"U": 0.9, "p": 0.1},
              "control/iterations": 4000, "control/tolerance": {"U": 1e-7, "p": 1e-7},
              "output/dir": "out_cavity128"}
+# SIMPLEC (numerics.algorithm, 2026-12-12): aynı 64² kavite; gevşetme SIMPLEC varsayılanları (U 0.9, p 1.0)
+KAVITE_SIMPLEC = {"numerics/algorithm": "SIMPLEC", "numerics/relax": {}, "output/dir": "out_cavity_simplec"}
 
 # 100x20 zikzak: zigzag_poiseuille.json'dan yalnız n ve çıktı dizini değiştirilerek türetilir (ağ yakınsaması ölçütü).
 ZIKZAK100 = {"mesh/n": [100, 20, 1], "output/dir": "out_zigzag100"}
@@ -536,6 +538,20 @@ def olcut_cavity128(d):
 
 
 # ---------------------------------------------------------------- L3
+def olcut_cavity_simplec(d):
+    """SIMPLEC: aynı çözüm (merkez hattı uçları SIMPLE'a göre <= 2e-4), Marchi'ye göre 64² eşiği, iterasyon <= SIMPLE/2."""
+    s = kavite_uclar(d, "out_cavity_simplec")
+    s0 = kavite_uclar(d, "out_cavity")
+    um, vn, _ = s["deg"]
+    um0, vn0, _ = s0["deg"]
+    it = summary(d, "out_cavity_simplec")["iterations"]
+    it0 = summary(d, "out_cavity")["iterations"]
+    return [satir("L2s SIMPLEC |u_min-ref| (u_min=%.6f; Marchi 2009)" % um, s["umin"], L2_EXT),
+            satir("L2s SIMPLEC |v_min-ref| (v_min=%.6f)" % vn, s["vmin"], L2_EXT),
+            satir("L2s SIMPLEC-SIMPLE max(|Δu_min|, |Δv_min|)", max(abs(um - um0), abs(vn - vn0)), 2e-4),
+            satir("L2s iterasyon oranı SIMPLEC/SIMPLE (%d / %d)" % (it, it0), it / max(it0, 1), 0.5)]
+
+
 def olcut_conduction(d, vaka):
     v = yukle(d, "out_conduction", "result.vtu")
     c = vturead.cell_centres(v)
@@ -661,7 +677,8 @@ def calistir(cozucu, vaka_json, log):
 
 def vaka_json(v):
     """Vaka sözlüğü (cavity128 cavity.json'dan, zigzag100 zigzag_poiseuille.json'dan türetilir)."""
-    turev = {"cavity128": ("cavity", KAVITE128), "zigzag100": ("zigzag_poiseuille", ZIKZAK100)}
+    turev = {"cavity128": ("cavity", KAVITE128), "zigzag100": ("zigzag_poiseuille", ZIKZAK100),
+             "cavity_simplec": ("cavity", KAVITE_SIMPLEC)}
     turev.update({k: (a, b) for k, (a, b, _) in DONDURULMUS.items()})
     if v in turev:
         kaynak, degisim = turev[v]
@@ -958,6 +975,7 @@ def main(argv):
                  ("zigzag_rot30", lambda d: olcut_zigzag_rot(d), ["zigzag_rot30", "zigzag_rot30_100"]),
                  ("cavity", lambda d: olcut_cavity(d), ["cavity"]),
                  ("cavity128", lambda d: olcut_cavity128(d), ["cavity", "cavity128"]),
+                 ("cavity_simplec", lambda d: olcut_cavity_simplec(d), ["cavity", "cavity_simplec"]),
                  ("conduction", lambda d: olcut_conduction(d, vakalar["conduction"]), ["conduction"]),
                  ("heated_channel", lambda d: olcut_heated(d, vakalar["heated_channel"]), ["heated_channel"]),
                  ("turb_channel_20", lambda d: olcut_turb_kanal(d, vakalar["turb_channel_20"]), ["turb_channel_20"]),

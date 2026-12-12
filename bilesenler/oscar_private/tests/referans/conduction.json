@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 0.000876819,
+ "elapsed_s": 0.001224599,
  "energy": true,
  "files": {
   "boundary": "boundary.vtp",
@@ -8,7 +8,7 @@
   "volume": "result.vtu"
  },
  "global": {
-  "heat_imbalance": -7.46069872548e-14,
+  "heat_imbalance": 1.52322598979e-13,
   "heat_source_total": 4
  },
  "iterations": 2,
@@ -60,11 +60,12 @@
   }
  ],
  "residuals": {
-  "T": 2.46378773686e-14
+  "T": 2.6272521967e-14
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
- "warnings": []
+ "warnings": [],
+ "referans_notu": "2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

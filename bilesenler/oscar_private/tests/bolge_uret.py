@@ -20,7 +20,7 @@ Kullanım:
   sektor    Halka sektörü ağı (r, θ, z altıyüzlü; açı --aci, vars. 360/N) tek artefakt C/sektor/constant/polyMesh +
             C/bolgeler.json: N dönel örnek (z ekseni, açı k·aci; k=0 özdeş), ardışık örnekler arası arayüz
             (s<k>/arayuz_sag <-> s<k+1>/arayuz_sol); N·aci = 360 ise halka kapalı (son -> ilk).
-  birlestir Manifest + bölge ağlarından GLOBAL NUMARALAMA sözleşmesine (src/decomp_regions.hpp) göre tek parça polyMesh
+  birlestir Manifest + bölge ağlarından GLOBAL NUMARALAMA sözleşmesine (src/parallel/decomposition/decomp_regions.hpp) göre tek parça polyMesh
             yazar (bağımsız Python uygulaması; bayt-aynılık testinin referansı). Dönüşüm aritmetiği çözücüyle aynı sırada.
   kutu      tests/ag_uret.py hex/poli kutu kanal ağı (inlet/outlet/walls).
 Yalnız standart kütüphane + numpy. Çıkış kodu 0 tamam, 1 hata, 2 kullanım.

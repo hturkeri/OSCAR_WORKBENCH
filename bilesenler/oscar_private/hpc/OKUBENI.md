@@ -1,6 +1,6 @@
 # OSCAR Private — HPC küme başlatma (İP-8c2 TCP, İP-8m MPI)
 
-İki küme kipi vardır; ikisi de aynı `Comm` arayüzünü (`src/comm.hpp`) uygular ve toplu işlemler bit düzeyinde aynı sonucu verir:
+İki küme kipi vardır; ikisi de aynı `Comm` arayüzünü (`src/parallel/communication/comm.hpp`) uygular ve toplu işlemler bit düzeyinde aynı sonucu verir:
 * `--comm mpi` (İP-8m, kümede **BİRİNCİL**): kümenin kendi MPI kurulumu (OpenMPI + UCX/InfiniBand, Slurm `srun --mpi=pmix`).
   Yalnız isteğe bağlı MPI derlemesinde (`derle_mpi.sh`, `-DOSCAR_WITH_MPI`) vardır; varsayılan derleme MPI'sızdır. Bkz. "MPI kipi".
 * `--comm tcp` (İP-8c2, yedek/taşınabilir): her rank (ayrı süreç, ayrı düğüm olabilir) TCP ile tam bağlantılı bir ağa katılır.
@@ -58,7 +58,7 @@ Her bağlantıda karşılıklı HMAC-SHA256 meydan okuma/yanıt yapılır; sır 
 ### Derleme (kümede, bir kez)
 ```
 module load gcc openmpi            # kümeye göre; ikili ile çalışma zamanındaki MPI AYNI olmalı
-bash derle_mpi.sh $HOME/oscar/oscar_private_mpi      # mpicxx -std=c++17 -O2 -Wall -Wextra -DOSCAR_WITH_MPI src/*.cpp (0 uyarı şart)
+bash derle_mpi.sh $HOME/oscar/oscar_private_mpi      # mpicxx -std=c++17 -O2 -Wall -Wextra -DOSCAR_WITH_MPI $(find src -name '*.cpp') (0 uyarı şart)
 ```
 `MPICXX=...` ile sarmalayıcı seçilir (örn. `MPICXX=mpicxx.mpich`), `EXTRA_FLAGS="-march=native"` eklenebilir.
 Varsayılan derlemeler (`derle.sh`, `derle_windows.sh`) değişmez: `comm_mpi.cpp` orada boş çeviri birimidir, ikili MPI'a bağlanmaz;
@@ -91,7 +91,7 @@ srun --mpi=pmix -n 480 $HOME/oscar/oscar_private_mpi --comm mpi --comm-check   #
   (3) isteğe bağlı `OSCAR_MPI_RECV_TIMEOUT=<s>`: aşılırsa Error -> MPI_Abort, (4) Slurm `--time`.
 * Tüm MPI çağrıları `MPI_ERRORS_RETURN` ile dönüş kodu verir; sıfırdan farklı kod `Error("MPI <çağrı>: <MPI_Error_string>")` olur.
 
-### Taşıma ayrıntıları (`src/comm_mpi.hpp`)
+### Taşıma ayrıntıları (`src/parallel/communication/comm_mpi.hpp`)
 * `send` tamponludur: sahipli kopya + `MPI_Isend` + istek havuzu (her çağrıda `MPI_Testsome`; 64 istek üstünde amortize).
   `MPI_Send` büyük iletide (rendezvous) bloklanacağı için "önce tüm gönderimler, sonra alımlar" deseni böylece kilitlenmez.
 * `recv`: boyutu bilinmeyen ileti `MPI_Mprobe` + `MPI_Get_elements_x` + `MPI_Mrecv` (probe/alım arası yarış yok).

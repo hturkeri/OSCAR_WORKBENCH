@@ -1,0 +1,100 @@
+{
+ "schema": "oscar-private-case/1",
+ "mesh": {
+  "type": "box",
+  "n": [
+   50,
+   20,
+   1
+  ],
+  "min": [
+   0,
+   0,
+   0
+  ],
+  "max": [
+   1.0,
+   0.2,
+   0.01
+  ],
+  "faces": {
+   "xmin": "inlet",
+   "xmax": "outlet",
+   "ymin": "sym",
+   "ymax": "lid",
+   "zmin": "fb",
+   "zmax": "fb"
+  },
+  "types": {
+   "lid": "wall",
+   "sym": "symmetry",
+   "fb": "empty"
+  }
+ },
+ "physics": {
+  "flow": true,
+  "energy": true
+ },
+ "fluid": {
+  "rho": 1.0,
+  "mu": 0.005,
+  "cp": 1000,
+  "k": 0.5
+ },
+ "boundaries": {
+  "inlet": {
+   "type": "velocity-inlet",
+   "velocity": [
+    1.0,
+    0.15,
+    0
+   ],
+   "temperature": 305
+  },
+  "outlet": {
+   "type": "pressure-outlet",
+   "pressure": 0,
+   "temperature": 300
+  },
+  "lid": {
+   "type": "wall",
+   "wall_velocity": [
+    0.5,
+    0.3,
+    0
+   ],
+   "thermal": "temperature",
+   "wall_temperature": 330
+  },
+  "sym": {
+   "type": "symmetry"
+  }
+ },
+ "initial": {
+  "velocity": [
+   1,
+   0,
+   0
+  ],
+  "temperature": 300
+ },
+ "numerics": {
+  "convection": "linearUpwind",
+  "relax": {
+   "U": 0.7,
+   "p": 0.3,
+   "T": 0.9
+  }
+ },
+ "control": {
+  "iterations": 120,
+  "tolerance": {
+   "U": 1e-14,
+   "p": 1e-14,
+   "T": 1e-14
+  }
+ },
+ "output": {
+  "dir": "out_tb_vel"
+ }
+}

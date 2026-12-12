@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 7.250933121,
+ "elapsed_s": 4.167244289,
  "energy": false,
  "files": {
   "boundary": "boundary.vtp",
@@ -12,7 +12,7 @@
   "mass_imbalance": 0,
   "mass_imbalance_rel": 0
  },
- "iterations": 1167,
+ "iterations": 1166,
  "mesh": {
   "cells": 4096,
   "faces": 16512,
@@ -27,20 +27,20 @@
    "U_avg": [0, 0, 0],
    "area": 0.03,
    "faces": 192,
-   "force": [0.00181702750836, -0.000321766625607, 0],
+   "force": [0.00181702763774, -0.000321766872336, 0],
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 0.0141104700527,
+   "p_avg": 0.0141105073262,
    "type": "wall/adiabatic"
   },
   {
    "U_avg": [1, 0, 0],
    "area": 0.01,
    "faces": 64,
-   "force": [-0.00188269908412, 0.000312532286666, 0],
+   "force": [-0.00188269923264, 0.000312532546169, 0],
    "mass_flow": 0,
    "name": "lid",
-   "p_avg": 0.0312532286666,
+   "p_avg": 0.0312532546169,
    "type": "wall/adiabatic"
   },
   {
@@ -55,15 +55,16 @@
   }
  ],
  "residuals": {
-  "Ux": 6.16051684263e-07,
-  "Uy": 7.81539781036e-07,
+  "Ux": 6.2034798753e-07,
+  "Uy": 7.86990062644e-07,
   "Uz": 0,
-  "continuity": 3.71977198136e-12,
-  "p": 9.93203575049e-07
+  "continuity": 1.21003622713e-10,
+  "p": 9.96800856227e-07
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
- "warnings": []
+ "warnings": [],
+ "referans_notu": "2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer. | 2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

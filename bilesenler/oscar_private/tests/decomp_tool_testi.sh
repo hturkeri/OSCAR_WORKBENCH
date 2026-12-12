@@ -2,7 +2,7 @@
 # OSCAR Private — İP-8d2 testi: ön ayrıştırma aracı (`oscar_private vaka.json --decompose N [--method] [--threads]`).
 # Kullanım: bash tests/decomp_tool_testi.sh [--catal <polyMesh|vaka dizini>] [--parts 2,4,8,64] [--methods rcb,graph]
 #                                          [--threads 1,2,4] [--hucre N] [--openfoam-yok]
-#   1. decomp_tool_test (src/*.cpp, main.cpp hariç) ve oscar_private -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
+#   1. decomp_tool_test (src/ ağacındaki *.cpp, main.cpp hariç) ve oscar_private -O2 -Wall -Wextra ile derlenir (0 uyarı şart)
 #   2. tests/ag_uret.py ile hex ve poli ağları (--hucre, varsayılan 50000) üretilir (numpy yoksa atlanır)
 #   3. decomp_tool_test: (çatal), hex, poli, kutu (par_kanal3b) x P x yöntem: araç çıktısı = decompose()+writeProcessorMeshes
 #      (BAYT AYNI), hücre->parça ataması = bellek içi partition, readProcessorMesh + syncProcFaceGeometry (sıfır fark) +
@@ -33,12 +33,12 @@ case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak kl
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 FAIL=0
-SRCS=$(ls "$DIR"/src/*.cpp | grep -v '/main\.cpp$')
+SRCS=$(find "$DIR/src" -name '*.cpp' ! -name main.cpp | LC_ALL=C sort)
 T="$OUT/decomp_tool_test"; B="$OUT/oscar_private"
 # shellcheck disable=SC2086
 $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" "$DIR/tests/decomp_tool_test_main.cpp" $SRCS -o "$T" >"$OUT/derle_test.log" 2>&1 \
   || { cat "$OUT/derle_test.log"; echo "DERLEME BAŞARISIZ (test)"; exit 1; }
-$CXX -std=c++17 -O2 -Wall -Wextra -pthread "$DIR"/src/*.cpp -o "$B" >"$OUT/derle.log" 2>&1 \
+$CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" $(find "$DIR/src" -name '*.cpp' | LC_ALL=C sort) -o "$B" >"$OUT/derle.log" 2>&1 \
   || { cat "$OUT/derle.log"; echo "DERLEME BAŞARISIZ (oscar_private)"; exit 1; }
 NW=$(cat "$OUT/derle_test.log" "$OUT/derle.log" | grep -c "warning:")
 echo "decomp_tool_test + oscar_private derlendi, uyarı: $NW"; [ "$NW" -eq 0 ] || { cat "$OUT/derle_test.log" "$OUT/derle.log"; exit 1; }

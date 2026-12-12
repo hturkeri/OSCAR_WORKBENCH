@@ -1,7 +1,7 @@
-// OSCAR Private — İP-8a Poisson test sürücüsü (dağıtık lineer cebir; ayrı main, src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8a Poisson test sürücüsü (dağıtık lineer cebir; ayrı main, src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Derleme (bkz. par_poisson.sh):
-//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_poisson_main.cpp src/linsolve.cpp src/amg.cpp
-//       src/partition.cpp src/decomp.cpp src/comm_thread.cpp src/mesh.cpp src/polymesh_io.cpp src/json.cpp
+//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/par_poisson_main.cpp src/linearAlgebra/linsolve.cpp src/linearAlgebra/amg.cpp
+//       src/parallel/decomposition/partition.cpp src/parallel/decomposition/decomp.cpp src/parallel/communication/comm_thread.cpp src/mesh/mesh.cpp src/io/mesh/polymesh_io.cpp src/core/json.cpp
 // Problem: -∇²φ = -f  ->  Σ_f a_f (φ_N - φ_P) = f_P V_P, a_f = |Sf|² / |Sf·d| (iki noktalı akı, ortogonal kısım).
 //   Dirichlet yamaları (ad=değer), diğer yamalar sıfır akı (Neumann), f = A sin(π x̂) cos(π ŷ) (x̂,ŷ: kutu kutusu
 //   içinde normalleştirilmiş koordinat).
@@ -35,11 +35,11 @@
 #include <string>
 #include <vector>
 
-#include "../src/amg.hpp"
-#include "../src/comm.hpp"
-#include "../src/decomp.hpp"
-#include "../src/linsolve.hpp"
-#include "../src/partition.hpp"
+#include "../src/linearAlgebra/amg.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/parallel/decomposition/decomp.hpp"
+#include "../src/linearAlgebra/linsolve.hpp"
+#include "../src/parallel/decomposition/partition.hpp"
 
 using namespace oscar;
 

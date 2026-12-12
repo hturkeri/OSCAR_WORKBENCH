@@ -575,9 +575,10 @@ def test_setup_missing_boundary_condition_errors(tmp_path):
     _e, c3, res_d = run_setup(tmp_path, m_d, exe, case=default_bc(), wd="s_d")
     assert not res_d.ok and "desteklemiyor" in res_d.message and "per1" in res_d.message
     assert not (Path(c3.workdir) / "case" / "case.json").exists()          # yarım vaka (case.json) bırakılmadı
-    # (d) desteklenmeyen FoamStudio modeli: k-epsilon, zamana bağlı -> hepsi tek iletide, alan yollarıyla
+    # (d) desteklenmeyen FoamStudio modeli: Spalart-Allmaras, zamana bağlı -> hepsi tek iletide, alan yollarıyla
     cell = make_cell("A3", C.SETUP, "oscar_private_setup",
-                     settings={"model": {"general": {"time": "transient"}, "models": {"viscous": {"model": "k-epsilon"}}}})
+                     settings={"model": {"general": {"time": "transient"},
+                                         "models": {"viscous": {"model": "spalart-allmaras"}}}})
     ctx_e = make_ctx(cell, tmp_path / "s_e", inputs=[mesh_cell(tmp_path, name="m_e")], tool_settings=tsettings(exe))
     res_e = OscarPrivateSetupEngine().update(ctx_e)
     assert not res_e.ok and "general.time" in res_e.message and "models.viscous.model" in res_e.message
@@ -1512,8 +1513,9 @@ def test_f4_setup_edit_launches_private_foamstudio_with_designloop_save_to(tmp_p
         return "PROC"
     monkeypatch.setattr(sop, "launch_gui", fake_launch)
     py = _fake_py(tmp_path)
-    # desteklenmeyen seçenek olsa da (k-epsilon) düzenleyici açılır: FoamStudio'da düzeltilebilsin
-    cell = make_cell("A3", C.SETUP, "oscar_private_setup", settings={"model": {"models": {"viscous": {"model": "k-epsilon"}}}})
+    # desteklenmeyen seçenek olsa da (Spalart-Allmaras) düzenleyici açılır: FoamStudio'da düzeltilebilsin
+    cell = make_cell("A3", C.SETUP, "oscar_private_setup",
+                     settings={"model": {"models": {"viscous": {"model": "spalart-allmaras"}}}})
     ctx = make_ctx(cell, tmp_path / "stp", inputs=[mesh_cell(tmp_path)], tool_settings=tsettings(exe, solver_python=str(py)))
     eng = OscarPrivateSetupEngine()
     stale = eng.save_path(ctx)

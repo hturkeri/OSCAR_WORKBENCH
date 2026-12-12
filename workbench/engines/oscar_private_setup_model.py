@@ -36,11 +36,14 @@ class Field:
 
 
 F = Field
+# çözücüde kayıtlı türbülans modelleri (bilesenler/oscar_private/src/turbulence/)
+TURBULENCE_MODELS = ("laminar", "k-omega-sst", "k-epsilon", "realizable-k-epsilon")
 PHYSICS_FIELDS = [
     F("physics.flow", "Akış (momentum + basınç)", "", "bool", True, tip="Kapalıysa yalnız ısı iletimi (katı) çözülür."),
     F("physics.energy", "Enerji denklemi", "", "bool", False, tip="Sıcaklık alanını çözer."),
     F("physics.turbulence", "Türbülans modeli", "", "choice", "laminar",
-      (("laminar", "Laminer"), ("k-omega-sst", "k-ω SST"))),
+      (("laminar", "Laminer"), ("k-omega-sst", "k-ω SST"), ("k-epsilon", "Standart k-ε"),
+       ("realizable-k-epsilon", "Realizable k-ε"))),
     F("physics.heat_source", "Hacimsel ısı kaynağı", "W/m³", "float", 0.0, tip="Enerji denklemi açıkken etkilidir.",
       needs_energy=True),
 ]
@@ -52,6 +55,10 @@ TURB_FIELDS = [
     F("turbulence.intensity", "Türbülans şiddeti (varsayılan)", "-", "float", 0.05, tip="Oran (0.05 = %5)."),
     F("turbulence.length_scale", "Türbülans uzunluk ölçeği (varsayılan)", "m", "float", 0.01),
     F("turbulence.prt", "Türbülans Prandtl sayısı Prt", "-", "float", 0.85, needs_energy=True),
+    F("turbulence.wall_treatment", "Duvar işlemi (k-ε)", "", "choice", "standard-wall-functions",
+      (("standard-wall-functions", "Standart duvar fonksiyonları"), ("enhanced-wall-treatment", "Enhanced wall treatment")),
+      tip="Yalnız k-ε modellerinde: standart duvar fonksiyonları (duvar hücresi y+ 30-300) ya da enhanced "
+          "(iki katmanlı, y+ ~ 1 ağlarda duvara kadar çözümlü, kaba ağlarda duvar fonksiyonu gibi)."),
 ]
 INITIAL_FIELDS = [
     F("initial.velocity", "Başlangıç hızı [x y z]", "m/s", "vec3", [0.0, 0.0, 0.0]),
@@ -573,16 +580,16 @@ class SetupModel:
             turb = "k-omega-sst"
         if not flow and not energy:
             add("error", "global", "physics.flow", "Akış ve enerji birlikte kapalı: en az biri açık olmalı")
-        if turb not in ("laminar", "k-omega-sst"):
+        if turb not in TURBULENCE_MODELS:
             add("error", "global", "physics.turbulence", f"Türbülans modeli tanınmadı: {turb!r}")
-        if turb == "k-omega-sst" and not flow:
+        if turb != "laminar" and not flow:
             add("warning", "global", "physics.turbulence", "Akış kapalıyken türbülans modeli etkisizdir")
         hs = num("global", "physics.heat_source", "Isı kaynağı")
         if hs not in (None, 0.0) and not energy:
             add("warning", "global", "physics.heat_source", "Hacimsel ısı kaynağı verilmiş ama enerji denklemi kapalı: kaynak yok sayılır")
         for k in ("rho", "mu", "cp", "k"):
             num("global", "fluid." + k, GLOBAL_FIELDS["fluid." + k].label, pos=True)
-        if turb == "k-omega-sst":
+        if turb != "laminar":
             ti = num("global", "turbulence.intensity", "Türbülans şiddeti", pos=True, hi=1.0)
             if ti is not None and 0.3 < ti <= 1.0:
                 add("warning", "global", "turbulence.intensity", f"Türbülans şiddeti {ti:g} çok yüksek (oran girilir: %5 = 0.05)")

@@ -19,8 +19,8 @@ import argparse, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 OP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = [os.path.join(OP, 'tests', 'par_mpi_main.cpp')] + [os.path.join(OP, 'src', f) for f in
-       ('comm_mpi.cpp', 'comm_tcp.cpp', 'launcher.cpp', 'cluster.cpp', 'linsolve.cpp', 'amg.cpp', 'comm_thread.cpp',
-        'partition.cpp', 'decomp.cpp', 'mesh.cpp', 'polymesh_io.cpp', 'json.cpp')]
+       ('core/ThreadPool.cpp', 'parallel/communication/comm_mpi.cpp', 'parallel/communication/comm_tcp.cpp', 'parallel/communication/launcher.cpp', 'parallel/communication/cluster.cpp', 'linearAlgebra/linsolve.cpp', 'linearAlgebra/amg.cpp', 'parallel/communication/comm_thread.cpp',
+        'parallel/decomposition/partition.cpp', 'parallel/decomposition/decomp.cpp', 'mesh/mesh.cpp', 'io/mesh/polymesh_io.cpp', 'core/json.cpp')]
 fails = 0
 
 

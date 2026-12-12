@@ -1,0 +1,303 @@
+# OSCAR Private (kendi çözücümüz, bilesenler/oscar_private): her PR'da
+#   1. Linux derleme (derle.sh, -Wall -Wextra, 0 uyarı şart) + regresyon (tests/regresyon.py, 14 koşu, referansa karşı)
+#   2. Bit kapısı: PR ikilisi ile TABAN ikilisi (PR'ın hedef dalı) AYNI koşucuda derlenip aynı vakalarla koşulur;
+#      result.vtu / boundary.vtp / residuals.csv / summary.json bit düzeyinde aynı olmalı (tests/bit_karsilastir.py).
+#      Bilerek sayısal sonuç değiştiren PR'a 'sayisal-degisiklik' etiketi konur: kapı farkı raporlar ama işi düşürmez
+#      (o PR'da referans yenilemesi tests/regresyon.py --referans-olustur ile yapılmış olmalı).
+#   3. Temiz oda lisans denetimi (tests/lisans_denetimi.py): yasaklı belirteç + OpenFOAM-v2106'ya karşı winnowing.
+#   0. Kaynak düzeni (tests/kaynak_duzeni.py): src/ kategorilere göre mi, katmanlar doğru yönde mi (docs/KAYNAK_DUZENI.md).
+#   4. Windows: MinGW-w64 ile statik exe (derle_windows.sh, 0 uyarı) ve Windows koşucusunda regresyon.
+name: OSCAR Private
+
+on:
+  push:
+    branches: [main]
+    paths: ["bilesenler/oscar_private/**", ".github/workflows/oscar-private.yml"]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths: ["bilesenler/oscar_private/**", ".github/workflows/oscar-private.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oscar-private-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OP: bilesenler/oscar_private
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  duzen:
+    name: Kaynak düzeni (kategori + katman denetimi)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            /.github/
+            !*.exe
+            !*.dll
+      - name: Kaynak düzeni denetimi
+        run: |
+          python3 -B "$OP/tests/kaynak_duzeni.py" --ozet-md "$GITHUB_STEP_SUMMARY" || {
+            echo "::error title=Kaynak düzeni::src/ düzeni kurala uymuyor. Yukarıdaki HATA satırlarına göre dosyaları doğru kategoriye taşıyın; kural: $OP/docs/KAYNAK_DUZENI.md"
+            exit 1; }
+
+  linux:
+    name: Linux derleme + regresyon + bit kapısı
+    # Sürüm sabit: bit kapısı aynı derleyici/glibc ile iki ikiliyi kıyaslar; referanslar da gcc 13 / glibc 2.39'da üretildi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: PR kaynağı
+        uses: actions/checkout@v6
+        with:
+          path: yeni
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            /.github/
+            !*.exe
+            !*.dll
+
+      - name: Taban commit'i belirle
+        id: taban
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          sha="${PR_BASE:-}"
+          if [ -z "$sha" ] && [ "${{ github.event_name }}" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] \
+             && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then sha="$PUSH_BEFORE"; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Taban: ${sha:-(yok: bit kapısı atlanır)}"
+
+      - name: Taban kaynağı
+        if: steps.taban.outputs.sha != ''
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.taban.outputs.sha }}
+          path: taban
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            !*.exe
+            !*.dll
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: numpy (regresyon analitik ölçütleri)
+        run: python -m pip install -q numpy
+
+      - name: Derle (PR ve taban paralel; -Wall -Wextra, 0 uyarı)
+        run: |
+          g++ --version | head -1; ldd --version | head -1
+          bash "yeni/$OP/derle.sh" /tmp/opb/yeni/oscar_private > /tmp/derle_yeni.txt 2>&1 & p1=$!
+          taban_var=0
+          if [ -f "taban/$OP/derle.sh" ]; then
+            taban_var=1
+            bash "taban/$OP/derle.sh" /tmp/opb/taban/oscar_private > /tmp/derle_taban.txt 2>&1 & p2=$!
+          fi
+          rc=0; wait $p1 || rc=$?
+          cat /tmp/derle_yeni.txt
+          if [ $taban_var = 1 ]; then
+            wait $p2 || { echo "::warning::taban derlenemedi; bit kapısı atlanacak"; cat /tmp/derle_taban.txt; rm -f /tmp/opb/taban/oscar_private; }
+          fi
+          [ $rc = 0 ] || { echo "::error::OSCAR Private derlemesi başarısız ya da uyarı içeriyor (0 uyarı şart)"; exit 1; }
+          /tmp/opb/yeni/oscar_private --version
+
+      - name: Regresyon (PR ikilisi, referansa karşı) + taban koşusu (bit kapısı için)
+        run: |
+          # Taban ikilisi PR'ın vaka tanımlarıyla (PR'daki tests/regresyon.py) koşulur: aynı girdi, farklı kod.
+          # Tabanın kendi referans sonucu önemsizdir; yalnız çıktıları bit kapısına gider.
+          if [ -x /tmp/opb/taban/oscar_private ]; then
+            python -B "yeni/$OP/tests/regresyon.py" /tmp/opb/taban/oscar_private /tmp/oprun/taban > /tmp/regresyon_taban.txt 2>&1 &
+            pt=$!
+          fi
+          set +e
+          python -B "yeni/$OP/tests/regresyon.py" /tmp/opb/yeni/oscar_private /tmp/oprun/yeni 2>&1 | tee /tmp/regresyon_yeni.txt
+          rc=${PIPESTATUS[0]}
+          [ -n "${pt:-}" ] && { wait $pt; echo "taban koşusu bitti (çıkış $?; bilgi)"; }
+          {
+            echo "### OSCAR Private: regresyon (referansa karşı)"; echo; echo '```'
+            grep -E "KALDI|GENEL|Toplam süre" /tmp/regresyon_yeni.txt | tail -40; echo '```'; echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: Bit kapısı (taban ↔ PR, aynı koşucu)
+        if: always() && steps.taban.outputs.sha != ''
+        env:
+          SAYISAL_ETIKET: ${{ contains(github.event.pull_request.labels.*.name, 'sayisal-degisiklik') }}
+        run: |
+          if [ ! -d /tmp/oprun/taban ] || [ ! -d /tmp/oprun/yeni ]; then
+            echo "::warning::taban ya da PR koşusu yok (taban derlenemedi veya oscar_private tabanda yok); bit kapısı atlandı"
+            echo "Bit kapısı ATLANDI (taban koşusu yok)" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          set +e
+          python -B "yeni/$OP/tests/bit_karsilastir.py" --yalniz-ortak /tmp/oprun/taban /tmp/oprun/yeni \
+            --ozet-md "$GITHUB_STEP_SUMMARY" --json /tmp/oprun/bit_sonuc.json
+          rc=$?
+          if [ $rc -ne 0 ] && [ "$SAYISAL_ETIKET" = "true" ]; then
+            echo "::warning::Bit farkı var; PR 'sayisal-degisiklik' etiketli olduğu için iş düşürülmedi (referans yenilemesini doğrulayın)"
+            exit 0
+          fi
+          [ $rc -eq 0 ] || echo "::error::PR, regresyon çıktılarını bit düzeyinde değiştiriyor. Bilerek ise PR'a 'sayisal-degisiklik' etiketi koyun ve referansları gerekçeyle yenileyin."
+          exit $rc
+
+      - name: Bit kapısı ek vakaları (ısıl sınır tipleri, seri + --np 3)
+        if: always() && steps.taban.outputs.sha != ''
+        env:
+          SAYISAL_ETIKET: ${{ contains(github.event.pull_request.labels.*.name, 'sayisal-degisiklik') }}
+        run: |
+          if [ ! -x /tmp/opb/taban/oscar_private ]; then echo "taban ikilisi yok; atlandı"; exit 0; fi
+          bash "yeni/$OP/tests/bit_vakalar/kos.sh" /tmp/opb/taban/oscar_private /tmp/opek/taban || true
+          bash "yeni/$OP/tests/bit_vakalar/kos.sh" /tmp/opb/yeni/oscar_private /tmp/opek/yeni || exit 1
+          set +e; rc=0
+          for kip in seri np3; do
+            python -B "yeni/$OP/tests/bit_karsilastir.py" --yalniz-ortak /tmp/opek/taban/$kip /tmp/opek/yeni/$kip \
+              --ozet-md "$GITHUB_STEP_SUMMARY" || rc=1
+          done
+          if [ $rc -ne 0 ] && [ "$SAYISAL_ETIKET" = "true" ]; then echo "::warning::ek vakalarda bit farkı (etiketli PR)"; exit 0; fi
+          exit $rc
+
+      - name: Model ekleme testi (docs/MODEL_EKLEME.md şablonu çözücüye dokunmadan derlenip seçilebilmeli)
+        run: OP_ME_OUT=/tmp/op_model_ekleme bash "yeni/$OP/tests/model_ekleme_testi.sh"
+
+      - name: Koşu çıktıları (hata durumunda)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oscar-private-kosular
+          path: |
+            /tmp/oprun/**/summary.json
+            /tmp/oprun/**/residuals.csv
+            /tmp/oprun/*.log
+            /tmp/oprun/bit_sonuc.json
+            /tmp/regresyon_*.txt
+            /tmp/opb/**/derle.log
+          retention-days: 14
+
+  lisans:
+    name: Temiz oda lisans denetimi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OF_URL: https://sourceforge.net/projects/openfoam/files/v2106/OpenFOAM-v2106.tgz/download
+      OF_SHA256: 11e41e5b9a253ef592a8f6b79f6aded623b28308192d02cec1327078523b5a37
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/
+            /.github/
+            !*.exe
+            !*.dll
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # Karşılaştırma kaynağı: ESI OpenFOAM-v2106 resmi kaynak paketi (SourceForge), SHA-256 sabit.
+      # Yalnız kaynak C++ dosyaları açılır; parmak izi dizini önbellekte tutulur (kaynak ve K/W değişmedikçe).
+      - name: OpenFOAM-v2106 kaynağı ve parmak izi önbelleği
+        id: of
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/of/OpenFOAM-v2106
+            ~/of/parmakizi.idx
+          key: of-v2106-src-${{ hashFiles('bilesenler/oscar_private/tests/lisans_denetimi.py') }}
+          restore-keys: of-v2106-src-
+
+      - name: OpenFOAM-v2106 indir (önbellekte yoksa)
+        run: |
+          if [ -d ~/of/OpenFOAM-v2106/src ]; then echo "önbellekten"; exit 0; fi
+          mkdir -p ~/of && cd ~/of
+          curl -fsSL --retry 5 --retry-delay 10 -o of.tgz "$OF_URL"
+          echo "$OF_SHA256  of.tgz" | sha256sum -c -
+          tar -xzf of.tgz --wildcards '*/src/*' '*/applications/*'
+          rm -f of.tgz
+          find OpenFOAM-v2106 -name '*.[CH]' | wc -l
+
+      - name: Lisans denetimi (+ öz-test)
+        working-directory: bilesenler/oscar_private
+        run: |
+          python -B tests/lisans_denetimi.py --kaynak ~/of/OpenFOAM-v2106 --onbellek ~/of/parmakizi.idx --oz-test \
+            --ozet-md "$GITHUB_STEP_SUMMARY"
+
+  windows-exe:
+    name: Windows exe (MinGW-w64, statik)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/src/
+            /bilesenler/oscar_private/derle_windows.sh
+
+      - name: MinGW-w64 (posix iş parçacığı modeli)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix
+          x86_64-w64-mingw32-g++-posix --version | head -1
+
+      - name: Derle (0 uyarı)
+        env:
+          CXX: x86_64-w64-mingw32-g++-posix
+        run: bash bilesenler/oscar_private/derle_windows.sh /tmp/w/oscar_private.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oscar_private-windows
+          path: /tmp/w/oscar_private.exe
+          retention-days: 14
+
+  windows-regresyon:
+    name: Windows regresyon (exe)
+    needs: windows-exe
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bilesenler/oscar_private/tests/
+            !*.exe
+            !*.dll
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: oscar_private-windows
+          path: ${{ runner.temp }}\opw
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Regresyon (Windows exe, referansa karşı)
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python -m pip install -q numpy
+          & "$env:RUNNER_TEMP\opw\oscar_private.exe" --version
+          python -B bilesenler/oscar_private/tests/regresyon.py "$env:RUNNER_TEMP\opw\oscar_private.exe" "$env:RUNNER_TEMP\oprun"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

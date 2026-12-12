@@ -20,7 +20,7 @@ CXX="${CXX:-g++}"
 case "$(realpath -m "$OUT")/" in "$DIR"/*) echo "HATA: çıktı dizini kaynak klasörünün içinde" >&2; exit 2;; esac
 mkdir -p "$OUT"
 T="$OUT/par_amg_olcek"
-SRCS="$DIR/tests/par_amg_olcek_main.cpp $DIR/src/linsolve.cpp $DIR/src/amg.cpp $DIR/src/partition.cpp $DIR/src/decomp.cpp $DIR/src/comm_thread.cpp $DIR/src/mesh.cpp $DIR/src/polymesh_io.cpp $DIR/src/json.cpp"
+SRCS="$DIR/tests/par_amg_olcek_main.cpp $DIR/src/linearAlgebra/linsolve.cpp $DIR/src/core/ThreadPool.cpp $DIR/src/linearAlgebra/amg.cpp $DIR/src/parallel/decomposition/partition.cpp $DIR/src/parallel/decomposition/decomp.cpp $DIR/src/parallel/communication/comm_thread.cpp $DIR/src/mesh/mesh.cpp $DIR/src/io/mesh/polymesh_io.cpp $DIR/src/core/json.cpp"
 derle() {
     $CXX -std=c++17 -O2 -Wall -Wextra -pthread -I"$DIR/src" $SRCS -o "$T" >"$OUT/derle.log" 2>&1 || { cat "$OUT/derle.log"; exit 1; }
     NW=$(grep -c "warning:" "$OUT/derle.log"); echo "par_amg_olcek derlendi, uyarı: $NW"; [ "$NW" -eq 0 ] || { cat "$OUT/derle.log"; exit 1; }

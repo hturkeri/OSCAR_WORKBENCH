@@ -12,12 +12,16 @@ başlıklar ve standart başlıklar olabilir. Test betikleri yalnız Python stan
 ## Dizin yapısı
 ```
 oscar_private/
-  src/                 tüm C++ kaynağı (*.hpp, *.cpp)
+  src/                 tüm C++ kaynağı, kategorilere ayrılmış (docs/KAYNAK_DUZENI.md):
+    core/ mesh/ linearAlgebra/ discretisation/ models/ solvers/ parallel/ io/ apps/
+  docs/KAYNAK_DUZENI.md  kaynak düzeni kuralı; tests/kaynak_duzeni.py her PR'da denetler
   tests/cases/*.json   doğrulama vakaları (poiseuille, zigzag_poiseuille, cavity, conduction, heated_channel, turbulent_channel,
                        turb_channel_20, turb_channel_20_standard ...)
   tests/referans/*.json  regresyon referansları (summary.json; elle eklenen "referans_notu" alanı karşılaştırılmaz)
   tests/vturead.py     result.vtu / boundary.vtp okuyucu (numpy)
   tests/regresyon.py   L1-L4 regresyon betiği
+  tests/bit_karsilastir.py  iki regresyon koşusunu bit düzeyinde karşılaştırır (CI bit kapısı)
+  tests/lisans_denetimi.py  temiz oda lisans denetimi (yasaklı belirteç + OpenFOAM'a karşı winnowing benzerliği)
   tests/foam_cikti_testi.py  OpenFOAM biçiminde alan çıktısı testi (output.foam, İP-F1)
   tests/rapor_testi.py  rapor çıktısı (output.reports) + sınır türbülans girişleri testi (İP-F2)
   tests/decomp_tool_testi.sh  ön ayrıştırma aracı (--decompose) eşdeğerlik/doğrulama testi (İP-8d2)
@@ -32,7 +36,7 @@ Linux / VM (g++ >= 9, C++17):
 bash derle.sh                  # çıktı: $HOME/op_build/oscar_private
 bash derle.sh /yol/oscar_private
 ```
-Eşdeğer elle komut: `g++ -std=c++17 -O2 -Wall -Wextra -o oscar_private src/*.cpp` — **0 uyarı** şarttır;
+Eşdeğer elle komut: `g++ -std=c++17 -O2 -Wall -Wextra -o oscar_private $(find src -name '*.cpp')` — **0 uyarı** şarttır;
 `derle.sh` uyarı görürse hata ile çıkar.
 Windows exe (bulutta/Linux'ta, `x86_64-w64-mingw32-g++` ile): `bash derle_windows.sh [çıktı]` -> `bin/oscar_private.exe` (statik; yalnız KERNEL32/msvcrt). `derle.sh` çıktı yolu OP/ içindeyse reddeder.
 
@@ -59,6 +63,21 @@ zikzak 25° ağda Poiseuille dp/dx ve ağ yakınsaması, aynı ağın 30° dönd
 türevi (zigzag_rot30, zigzag_rot30_100), türbülanslı kanal T1b/T2 (Spalding ve `wall_function: standard`),
 kavite Ghia Re=100, iletim analitik, ısıtılan kanal Nu=7.541) tablo olarak yazar. Referansları bilinçli yenilemek için
 `--referans-olustur` (yalnız mimar onayıyla).
+
+## CI (`.github/workflows/oscar-private.yml`)
+`bilesenler/oscar_private/**`'a dokunan her PR'da ve main'e her push'ta:
+1. **Linux** (ubuntu-24.04, gcc 13): `derle.sh` (0 uyarı) + `tests/regresyon.py` (13 koşu, referansa karşı).
+2. **Bit kapısı:** PR'ın hedef dalı (taban) aynı koşucuda derlenir, PR'ın vaka tanımlarıyla koşulur;
+   `tests/bit_karsilastir.py --yalniz-ortak taban yeni` ile `result.vtu`, `boundary.vtp`, `residuals.csv`, `summary.json`
+   (`elapsed_s` hariç) ve döndürülmüş ağ dosyaları BİT DÜZEYİNDE aynı olmalı. Regresyon referansı (bağıl 1e-8) 1e-14'lük
+   sabit değişikliğini kaçırır; bit kapısı yakalar. Bilerek sayısal sonuç değiştiren PR'a `sayisal-degisiklik` etiketi
+   konur (kapı farkı raporlar, işi düşürmez) ve referanslar `--referans-olustur` ile gerekçeli yenilenir.
+3. **Lisans denetimi:** `tests/lisans_denetimi.py --kaynak OpenFOAM-v2106 --oz-test` (ESI resmi kaynak paketi, SHA-256
+   sabit). Yerelde `--kaynak` olmadan da koşar (benzerlik ATLANIR).
+4. **Windows:** MinGW-w64 posix ile statik exe (`derle_windows.sh`, 0 uyarı) ve `windows-latest`'te regresyon.
+
+Yerelde bit kapısı: iki ikiliyi derleyip aynı `regresyon.py` ile iki ayrı dizinde koşun, sonra
+`python3 -B tests/bit_karsilastir.py <taban_dizini> <yeni_dizini>`.
 
 ## HPC / TCP iletişimi (İP-8c, İP-8c2)
 `oscar_private <vaka.json> --comm tcp` : Slurm/PBS kümesinde rank'lar TCP ile bağlanır (MPI yok; HMAC-SHA256 kimlikli, paylaşılan sır dosyası).

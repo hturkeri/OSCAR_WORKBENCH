@@ -1,6 +1,6 @@
-// OSCAR Private — İP-8b6a: Krylov döngülerinde birleşik indirgeme testi / ölçümü (ayrı main; src/main.cpp ile BAĞLANMAZ).
+// OSCAR Private — İP-8b6a: Krylov döngülerinde birleşik indirgeme testi / ölçümü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ).
 // Derleme (bkz. linsolve_birlestirme.sh):
-//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/linsolve_birlestirme_main.cpp src/linsolve.cpp src/comm_thread.cpp
+//   g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc tests/linsolve_birlestirme_main.cpp src/linearAlgebra/linsolve.cpp src/parallel/communication/comm_thread.cpp
 // Problem: dilim (slab) ayrıştırmalı 3B kutu (nx*ny*nz), 7 noktalı Laplace benzeri LDU matris; z uçlarında Dirichlet,
 //   diğer yüzlerde sıfır akı. --asym 1: upper=-1.1, lower=-0.9 (PBiCGStab için asimetrik, konveksiyon benzeri).
 // Kullanım:
@@ -23,8 +23,8 @@
 #include <string>
 #include <vector>
 
-#include "../src/comm.hpp"
-#include "../src/linsolve.hpp"
+#include "../src/parallel/communication/comm.hpp"
+#include "../src/linearAlgebra/linsolve.hpp"
 
 using namespace oscar;
 

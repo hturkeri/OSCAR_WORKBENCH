@@ -225,7 +225,9 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
         if visc.get("kw_variant") != "sst":
             iss.error("models.viscous.kw_variant", "Standart k-omega desteklenmiyor; yalnız SST k-omega.")
     elif model_name == "k-epsilon":
-        iss.error("models.viscous.model", f"k-epsilon ({visc.get('ke_variant')}) desteklenmiyor; laminer ya da SST k-omega seçin.")
+        if visc.get("ke_variant") not in ("standard", "realizable"):
+            iss.error("models.viscous.ke_variant",
+                      f"k-epsilon ({visc.get('ke_variant')}) desteklenmiyor; standart ya da realizable k-epsilon seçin.")
     elif model_name == "spalart-allmaras":
         iss.error("models.viscous.model", "Spalart-Allmaras desteklenmiyor; laminer ya da SST k-omega seçin.")
     elif model_name == "les":
@@ -234,7 +236,20 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
         iss.error("models.viscous.model", f"Bilinmeyen viskoz model '{model_name}'.")
     near_wall = str(visc.get("near_wall", "standard"))
     turb_block: dict = {}
-    if turbulent:
+    k_eps = model_name == "k-epsilon"
+    if turbulent and k_eps:
+        # k-epsilon ailesi: duvar işlemi standart duvar fonksiyonları (standard | spalding u+) ya da enhanced
+        turb_block["prt"] = _f(visc.get("prt"), 0.85)
+        if near_wall in ("standard", "spalding"):
+            turb_block.update(wall_treatment="standard-wall-functions", wall_function=near_wall)
+        elif near_wall == "enhanced":
+            turb_block["wall_treatment"] = "enhanced-wall-treatment"
+        elif near_wall == "low-re":
+            iss.error("models.viscous.near_wall", "k-epsilon ile düşük Re duvar yaklaşımı yok; Enhanced Wall Treatment "
+                                                  "seçin (y+ ~ 1 ağlarda duvara kadar çözümlü).")
+        else:
+            iss.error("models.viscous.near_wall", f"Bilinmeyen duvar yaklaşımı '{near_wall}'.")
+    elif turbulent:
         turb_block["prt"] = _f(visc.get("prt"), 0.85)
         if near_wall == "standard":
             turb_block.update(wall_function="standard", omega_wall="wall-function")
@@ -245,7 +260,7 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
             iss.info("models.viscous.near_wall", "Düşük Re: omega duvar değeri Menter 60ν/(β1 y²); MiHAD CFD'deki "
                                                  "k=1e-10 duvar koşulu yerine MiHAD CFD'de k duvarda sıfır gradyandır.")
         elif near_wall == "enhanced":
-            iss.error("models.viscous.near_wall", "Enhanced Wall Treatment (FGM EWT) desteklenmiyor.")
+            iss.error("models.viscous.near_wall", "Enhanced Wall Treatment yalnız k-epsilon (standart / realizable) ile.")
         else:
             iss.error("models.viscous.near_wall", f"Bilinmeyen duvar yaklaşımı '{near_wall}'.")
     if mo.get("radiation", "off") != "off":
@@ -367,7 +382,8 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
     if me.get("non_orthogonal", "corrected") != "corrected":
         iss.info("methods.non_orthogonal", f"'{me.get('non_orthogonal')}' laplasyen sınırlaması yok; tam düzeltme kullanılır.")
     pv = str(me.get("p_v_coupling", "SIMPLE"))
-    if pv != "SIMPLE":
+    simplec = pv.upper() == "SIMPLEC"
+    if pv != "SIMPLE" and not simplec:
         iss.warning("methods.p_v_coupling", f"'{pv}' yerine SIMPLE kullanılır.")
     if not co.get("momentum_predictor", True):
         iss.warning("controls.momentum_predictor", "Momentum öngörücüsü kapatılamaz (SIMPLE her iterasyonda çözer).")
@@ -379,9 +395,12 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
     if p_solver not in ("GAMG", "PCG"):
         iss.info("controls.p_solver", f"'{p_solver}' tanınmadı; OSCAR Private GAMG dışındaki her değerde PCG kullanır.")
     numerics = {"convection": conv, "limit_gradients": limit,
-                "relax": {"p": _f(co.get("urf_pressure"), 0.3), "U": _f(co.get("urf_momentum"), 0.7),
-                          "turbulence": _f(co.get("urf_turbulence"), 0.8), "T": _f(co.get("urf_energy"), 0.9)},
+                "relax": {"p": _f(co.get("urf_pressure"), 1.0 if simplec else 0.3),
+                          "U": _f(co.get("urf_momentum"), 0.9 if simplec else 0.7),
+                          "turbulence": _f(co.get("urf_turbulence"), 0.9 if simplec else 0.8), "T": _f(co.get("urf_energy"), 0.9)},
                 "non_orth_correctors": noc, "pressure_solver": p_solver, "p_rel_tol": _f(co.get("p_rel_tol"), 0.05)}
+    if simplec:   # SIMPLEC: gevşetme varsayılanları U 0.9, p 1.0, türbülans 0.9 (FoamStudio'da açıkça verilen değer geçerli)
+        numerics["algorithm"] = "SIMPLEC"
 
     # ------------------------------------------------------------------ yakınsama / koşu
     crit = _merged(DEFAULTS["residuals"]["criteria"], rs.get("criteria"))
@@ -445,7 +464,7 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
 
     case = {"schema": CASE_SCHEMA,
             "mesh": {"type": "polyMesh", "path": "constant/polyMesh", "scale": _f(_get(settings, "mesh_scale"), 1.0) or 1.0},
-            "physics": {"flow": True, "energy": energy, "turbulence": "k-omega-sst" if turbulent else "laminar"},
+            "physics": {"flow": True, "energy": energy, "turbulence": _turbulence_model(model_name, visc)},
             "fluid": fluid, "initial": initial, "boundaries": out_b, "numerics": numerics, "control": control,
             "output": output}
     if energy and heat_source:
@@ -453,6 +472,15 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
     if turbulent:
         case["turbulence"] = turb_block
     return case, list(iss)
+
+
+def _turbulence_model(model_name: str, visc: dict) -> str:
+    """FoamStudio viskoz modeli -> OSCAR Private physics.turbulence (kayıtlı model adı)."""
+    if model_name == "laminar":
+        return "laminar"
+    if model_name == "k-epsilon":
+        return "realizable-k-epsilon" if visc.get("ke_variant") == "realizable" else "k-epsilon"
+    return "k-omega-sst"
 
 
 def _intensity_length(b: dict) -> tuple[float, float | None]:

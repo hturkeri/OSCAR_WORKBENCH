@@ -1,4 +1,4 @@
-// OSCAR Private — İP-8m: MPI arka ucu test sürücüsü (ayrı main; src/main.cpp ile BAĞLANMAZ). Yalnız MPI'lı test derlemesi.
+// OSCAR Private — İP-8m: MPI arka ucu test sürücüsü (ayrı main; src/apps/oscarPrivate/main.cpp ile BAĞLANMAZ). Yalnız MPI'lı test derlemesi.
 //
 // Eşdeğerlik senaryoları (traffic, allreduce, collective, big, halo-box, poisson[, halo-catal]) tests/par_tcp_main.cpp'deki
 // AYNI kaynaktan gelir (o dosya burada #include edilir; main'i yeniden adlandırılır): her senaryo her rank'ta gözlenen her şeyin
@@ -28,7 +28,7 @@
 #include <climits>
 #include <functional>
 
-#include "../src/comm_mpi.hpp"
+#include "../src/parallel/communication/comm_mpi.hpp"
 
 namespace {
 

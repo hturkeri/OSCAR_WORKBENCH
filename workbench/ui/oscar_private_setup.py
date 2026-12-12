@@ -353,13 +353,16 @@ class SetupWindow(QMainWindow):
     # ------------------------------------------------------------------ yenile / doğrula
     def _apply_gates(self):
         energy = bool(self.model.get("physics.energy"))
-        turb = str(self.model.get("physics.turbulence")) == "k-omega-sst"
+        model = str(self.model.get("physics.turbulence"))
+        turb = model not in ("", "laminar", "None")
         for lab, ed, f in self._gated:
             on = True
             if f.needs_energy and not energy:
                 on = False
             if f.key in ("turbulence.intensity", "turbulence.length_scale", "initial.k", "initial.omega",
                          "numerics.relax.turbulence", "control.tolerance.turbulence") and not turb:
+                on = False
+            if f.key == "turbulence.wall_treatment" and "k-epsilon" not in model:
                 on = False
             lab.setEnabled(on)
             ed.setEnabled(on)
