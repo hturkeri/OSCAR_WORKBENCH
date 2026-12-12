@@ -106,7 +106,7 @@ struct Numerics {
     // İP-8a2: GAMG seçenekleri (isteğe bağlı anahtarlar; yoksa eski davranış, bit uyumlu).
     // amgAggregation: pair (ikili, varsayılan) | quad (iki kez ikili eşleme, ~4 hücrelik küme)
     // amgCoarseScaling: false -> paralelde kaba dağıtık seviyelerde düzeltme ölçeklemesi yok (α = 1)
-    std::string amgAggregation = "pair";
+    std::string amgAggregation = "quad";   // 2026-12-12: varsayılan quad (1M basınç çözümü ~%24 kısa)
     bool amgCoarseScaling = true;
     // İP-8t: GAMG düzleştirici: gauss-seidel (varsayılan, doğal sıra) | multicolor (çok renkli GS, iş parçacığıyla ölçeklenir)
     std::string amgSmoother = "gauss-seidel";

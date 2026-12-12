@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 2.072605422,
+ "elapsed_s": 1.847671524,
  "energy": true,
  "files": {
   "boundary": "boundary.vtp",
@@ -8,16 +8,16 @@
   "volume": "result.vtu"
  },
  "global": {
-  "heat_imbalance": 5.56869395041e-07,
+  "heat_imbalance": 6.4970465985e-07,
   "heat_source_total": 0,
   "inlet_mass_flow": 0.001,
-  "mass_imbalance": 6.28403579173e-16,
-  "mass_imbalance_rel": 6.28403579173e-13,
-  "p_inlet_avg": 48.6711358266,
+  "mass_imbalance": 1.4476267407e-15,
+  "mass_imbalance_rel": 1.4476267407e-12,
+  "p_inlet_avg": 48.6711357788,
   "p_outlet_avg": 0,
-  "pressure_drop": 48.6711358266
+  "pressure_drop": 48.6711357788
  },
- "iterations": 167,
+ "iterations": 166,
  "mesh": {
   "cells": 10240,
   "faces": 41312,
@@ -38,17 +38,17 @@
    "heat_rate": 298.93722848,
    "mass_flow": -0.001,
    "name": "inlet",
-   "p_avg": 48.6711358266,
+   "p_avg": 48.6711357788,
    "type": "velocity-inlet"
   },
   {
-   "T_avg_area": 396.402847171,
-   "T_avg_mass": 395.602654311,
-   "U_avg": [1, -2.23110259903e-09, 0],
+   "T_avg_area": 396.402847136,
+   "T_avg_mass": 395.602654268,
+   "U_avg": [1, -2.37659846511e-09, 0],
    "area": 0.001,
    "faces": 32,
    "force": [0, 0, 0],
-   "heat_rate": -395.602654311,
+   "heat_rate": -395.602654269,
    "mass_flow": 0.001,
    "name": "outlet",
    "p_avg": 0,
@@ -60,11 +60,11 @@
    "U_avg": [0, 0, 0],
    "area": 0.08,
    "faces": 640,
-   "force": [0.0485281497916, 7.52060214234e-11, 0],
-   "heat_rate": 96.6654263878,
+   "force": [0.048528149786, 7.74714583527e-11, 0],
+   "heat_rate": 96.6654264383,
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 23.9619731211,
+   "p_avg": 23.9619730951,
    "type": "wall/temperature"
   },
   {
@@ -82,17 +82,17 @@
   }
  ],
  "residuals": {
-  "T": 9.42463177435e-10,
-  "Ux": 4.98904312495e-09,
-  "Uy": 2.24467791193e-08,
+  "T": 9.96569166096e-10,
+  "Ux": 5.33768150794e-09,
+  "Uy": 2.72302198324e-08,
   "Uz": 0,
-  "continuity": 2.17571930618e-09,
-  "p": 7.6506968391e-10
+  "continuity": 1.40152995901e-09,
+  "p": 1.23978125355e-09
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
  "warnings": [],
- "referans_notu": "2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer."
+ "referans_notu": "2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer. | 2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 5.891618271,
+ "elapsed_s": 6.599364884,
  "energy": false,
  "files": {
   "boundary": "boundary.vtp",
@@ -9,11 +9,11 @@
  },
  "global": {
   "inlet_mass_flow": 0.01225,
-  "mass_imbalance": 2.15426634864e-13,
-  "mass_imbalance_rel": 1.7585847744e-11,
-  "p_inlet_avg": 65.6432476263,
+  "mass_imbalance": -1.93543098215e-13,
+  "mass_imbalance_rel": -1.5799436589e-11,
+  "p_inlet_avg": 65.6432476162,
   "p_outlet_avg": 0,
-  "pressure_drop": 65.6432476263
+  "pressure_drop": 65.6432476162
  },
  "iterations": 375,
  "mesh": {
@@ -33,15 +33,15 @@
    "force": [0, 0, 0],
    "mass_flow": -0.01225,
    "name": "inlet",
-   "p_avg": 65.6432476263,
+   "p_avg": 65.6432476162,
    "type": "velocity-inlet"
   },
   {
-   "U_avg": [10.0001389005, 5.64987324906e-08, 0],
+   "U_avg": [10.0001389001, 5.52629454293e-08, 0],
    "area": 0.001,
    "faces": 20,
    "force": [0, 0, 0],
-   "mass_flow": 0.0122500000002,
+   "mass_flow": 0.0122499999998,
    "name": "outlet",
    "p_avg": 0,
    "type": "pressure"
@@ -50,12 +50,12 @@
    "U_avg": [0, 0, 0],
    "area": 0.24,
    "faces": 1200,
-   "force": [0.0644761857686, 3.91917947494e-09, 0],
+   "force": [0.0644761857682, 3.91768911509e-09, 0],
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 32.0054463979,
+   "p_avg": 32.0054463881,
    "type": "wall/adiabatic",
-   "yplus_avg": 78.878837212,
+   "yplus_avg": 78.8788372119,
    "yplus_max": 84.9251388619
   },
   {
@@ -70,18 +70,18 @@
   }
  ],
  "residuals": {
-  "Ux": 3.72523187711e-08,
-  "Uy": 9.99029225457e-07,
+  "Ux": 3.72453587086e-08,
+  "Uy": 9.98358377865e-07,
   "Uz": 0,
-  "continuity": 2.29414868786e-10,
-  "k": 2.41652055176e-08,
-  "omega": 1.61472187526e-09,
-  "p": 1.88322866614e-08
+  "continuity": 3.40295582422e-10,
+  "k": 2.41714112497e-08,
+  "omega": 1.61482547436e-09,
+  "p": 1.85489802242e-08
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "k-omega-sst",
  "warnings": [],
- "referans_notu": "İP-3z2 (2026-12-05): bu dosya, İP-3 öncesi yazılmış turb_channel_20 referansının (wall_function standard davranışı) birebir kopyasıdır (yalnız bu not eklendi). turb_channel_20_standard.json (turb_channel_20 + turbulence.wall_function 'standard') yeni çözücüyle bu değerleri birebir yeniden üretir (dp 65.6432476249 Pa, 375 iterasyon; tüm fiziksel alanlarda fark 0). | 2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer."
+ "referans_notu": "İP-3z2 (2026-12-05): bu dosya, İP-3 öncesi yazılmış turb_channel_20 referansının (wall_function standard davranışı) birebir kopyasıdır (yalnız bu not eklendi). turb_channel_20_standard.json (turb_channel_20 + turbulence.wall_function 'standard') yeni çözücüyle bu değerleri birebir yeniden üretir (dp 65.6432476249 Pa, 375 iterasyon; tüm fiziksel alanlarda fark 0). | 2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer. | 2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

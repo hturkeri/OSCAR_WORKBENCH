@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 2.030899942,
+ "elapsed_s": 2.465541751,
  "energy": false,
  "files": {
   "boundary": "boundary.vtp",
@@ -9,11 +9,11 @@
  },
  "global": {
   "inlet_mass_flow": 0.0001,
-  "mass_imbalance": 8.25018222142e-15,
-  "mass_imbalance_rel": 8.25018222142e-11,
-  "p_inlet_avg": 1.27443737604,
+  "mass_imbalance": -1.52967374011e-15,
+  "mass_imbalance_rel": -1.52967374011e-11,
+  "p_inlet_avg": 1.2744373759,
   "p_outlet_avg": 0,
-  "pressure_drop": 1.27443737604
+  "pressure_drop": 1.2744373759
  },
  "iterations": 326,
  "mesh": {
@@ -27,72 +27,40 @@
  },
  "patches": [
   {
-   "U_avg": [
-    0.0866025403784,
-    0.05,
-    -1.16467030247e-19
-   ],
+   "U_avg": [0.0866025403784, 0.05, -1.16467030247e-19],
    "area": 0.001,
    "faces": 40,
-   "force": [
-    0,
-    0,
-    0
-   ],
+   "force": [0, 0, 0],
    "mass_flow": -0.0001,
    "name": "inlet",
-   "p_avg": 1.27443737604,
+   "p_avg": 1.2744373759,
    "type": "velocity-inlet"
   },
   {
-   "U_avg": [
-    0.0883931985511,
-    0.0467468863666,
-    0
-   ],
+   "U_avg": [0.0883931999531, 0.0467468839262, 0],
    "area": 0.001,
    "faces": 40,
-   "force": [
-    0,
-    0,
-    0
-   ],
-   "mass_flow": 0.000100000000008,
+   "force": [0, 0, 0],
+   "mass_flow": 9.99999999985e-05,
    "name": "outlet",
    "p_avg": 0,
    "type": "pressure"
   },
   {
-   "U_avg": [
-    0,
-    0,
-    0
-   ],
+   "U_avg": [0, 0, 0],
    "area": 0.02,
    "faces": 400,
-   "force": [
-    0.00110570284458,
-    0.000643753778989,
-    4.13604770868e-20
-   ],
+   "force": [0.00110570284623, 0.000643753774908, 4.13604770709e-20],
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 0.60416403802,
+   "p_avg": 0.604164037719,
    "type": "wall/adiabatic"
   },
   {
-   "U_avg": [
-    0,
-    0,
-    0
-   ],
+   "U_avg": [0, 0, 0],
    "area": 0,
    "faces": 16000,
-   "force": [
-    0,
-    0,
-    0
-   ],
+   "force": [0, 0, 0],
    "mass_flow": 0,
    "name": "frontBack",
    "p_avg": 0,
@@ -100,16 +68,16 @@
   }
  ],
  "residuals": {
-  "Ux": 7.66847683983e-08,
-  "Uy": 9.93927137713e-08,
+  "Ux": 7.66225658307e-08,
+  "Uy": 9.93369840356e-08,
   "Uz": 0,
-  "continuity": 5.75480594551e-10,
-  "p": 6.25322036839e-07
+  "continuity": 5.69925622583e-10,
+  "p": 6.22523844902e-07
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
  "warnings": [],
- "referans_notu": "İP-3z2 (2026-12-05) ilk referans: zigzag_poiseuille (25° zikzak) ağı --check-mesh --write-mesh ile polyMesh yazılıp z çevresinde 30° döndürülerek (regresyon.py DONDURULMUS) polyMesh yolundan koşulur; varsayılan sınırlı çarpıklık düzeltmesi (limit 0.5 + neighbours). dp/dx hatası 100x20 %1.222, 200x40 %0.336 (400x80 %0.086)."
+ "referans_notu": "İP-3z2 (2026-12-05) ilk referans: zigzag_poiseuille (25° zikzak) ağı --check-mesh --write-mesh ile polyMesh yazılıp z çevresinde 30° döndürülerek (regresyon.py DONDURULMUS) polyMesh yolundan koşulur; varsayılan sınırlı çarpıklık düzeltmesi (limit 0.5 + neighbours). dp/dx hatası 100x20 %1.222, 200x40 %0.336 (400x80 %0.086). | 2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

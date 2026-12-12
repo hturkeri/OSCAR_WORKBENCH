@@ -93,7 +93,7 @@ void coarsePattern(const C& a, const std::vector<label>& agg, label nc, C& c, st
                 if (J == I) { coarseIdx[size_t(k)] = -1; continue; }
                 if (marker[size_t(J)] < rowStart) {
                     marker[size_t(J)] = label(c.col.size());
-                    c.col.push_back(J);
+                    c.col.push_back(std::int32_t(J));
                 }
                 coarseIdx[size_t(k)] = marker[size_t(J)];
             }
@@ -433,7 +433,7 @@ void Gamg::setupGather() {
     pack.push_back(C.A.n);
     for (label i = 0; i < C.A.n; ++i) {
         pack.insert(pack.end(), {i, me, i});
-        for (label k = C.A.start[i]; k < C.A.start[i + 1]; ++k) pack.insert(pack.end(), {i, me, C.A.col[k]});
+        for (label k = C.A.start[i]; k < C.A.start[i + 1]; ++k) pack.insert(pack.end(), {i, me, label(C.A.col[k])});
     }
     for (const Iface& f : C.ifs)
         for (size_t k = 0; k < f.faceCells.size(); ++k) pack.insert(pack.end(), {f.faceCells[k], label(f.nbr), f.nbrCells[k]});
@@ -561,6 +561,7 @@ void Gamg::build(const LduMatrix& A) {
     const auto& lo = *A.addr().lo;
     const auto& up = *A.addr().up;
     const label n = A.n();
+    if (n >= label(INT32_MAX)) throw Error("GAMG: yerel hücre sayısı 2^31'i aşıyor (32 bit CSR sütun indisi)");
     // seviye 0 CSR deseni
     Level L0;
     Csr& c0 = L0.A;
@@ -574,8 +575,8 @@ void Gamg::build(const LduMatrix& A) {
     posUpper_.resize(lo.size());
     posLower_.resize(lo.size());
     for (size_t f = 0; f < lo.size(); ++f) {
-        posUpper_[f] = fill[lo[f]]; c0.col[size_t(fill[lo[f]]++)] = up[f];
-        posLower_[f] = fill[up[f]]; c0.col[size_t(fill[up[f]]++)] = lo[f];
+        posUpper_[f] = fill[lo[f]]; c0.col[size_t(fill[lo[f]]++)] = std::int32_t(up[f]);
+        posLower_[f] = fill[up[f]]; c0.col[size_t(fill[up[f]]++)] = std::int32_t(lo[f]);
     }
     c0.diag.assign(static_cast<size_t>(n), 0.0);
     for (size_t f = 0; f < lo.size(); ++f) { c0.val[posUpper_[f]] = A.upper[f]; c0.val[posLower_[f]] = A.lower[f]; }

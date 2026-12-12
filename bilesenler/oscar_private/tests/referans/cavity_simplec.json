@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 1.412858162,
+ "elapsed_s": 1.280535668,
  "energy": false,
  "files": {
   "boundary": "boundary.vtp",
@@ -27,20 +27,20 @@
    "U_avg": [0, 0, 0],
    "area": 0.03,
    "faces": 192,
-   "force": [0.00176783370033, -0.000317373234002, 0],
+   "force": [0.00176783368971, -0.000317373172524, 0],
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 0.0140993590531,
+   "p_avg": 0.014099354328,
    "type": "wall/adiabatic"
   },
   {
    "U_avg": [1, 0, 0],
    "area": 0.01,
    "faces": 64,
-   "force": [-0.00185043192384, 0.000305334692744, 0],
+   "force": [-0.00185043192491, 0.000305334656779, 0],
    "mass_flow": 0,
    "name": "lid",
-   "p_avg": 0.0305334692744,
+   "p_avg": 0.0305334656779,
    "type": "wall/adiabatic"
   },
   {
@@ -55,15 +55,16 @@
   }
  ],
  "residuals": {
-  "Ux": 6.3987242077e-07,
-  "Uy": 9.92549037956e-07,
+  "Ux": 6.39899195589e-07,
+  "Uy": 9.92606286238e-07,
   "Uz": 0,
-  "continuity": 3.81591740146e-10,
-  "p": 7.15797730777e-07
+  "continuity": 4.94079675343e-10,
+  "p": 7.15326393982e-07
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
- "warnings": []
+ "warnings": [],
+ "referans_notu": "2026-12-12: numerics.amg_aggregation varsayılanı quad (GAMG; 1M basınç çözümü ~%24 kısa); fark çözücü toleransı düzeyinde, analitik ölçütler geçer."
 }

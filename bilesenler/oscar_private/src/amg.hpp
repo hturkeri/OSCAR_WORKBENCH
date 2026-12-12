@@ -35,6 +35,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -85,7 +86,8 @@ public:
 private:
     struct Csr {
         label n = 0;
-        std::vector<label> start, col;
+        std::vector<label> start;
+        std::vector<std::int32_t> col;   // sütun indisi 32 bit: düzleştirici/çarpımda bellek trafiği ~%25 az (n < 2^31)
         std::vector<scalar> val, diag;
         void mul(const std::vector<scalar>& x, std::vector<scalar>& y, ThreadPool* pool = nullptr) const;
     };
