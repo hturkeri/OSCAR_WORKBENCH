@@ -491,7 +491,7 @@ def test_fo_names_matches_results_oscar_rule():
 @pytest.mark.parametrize("mutate,path", [
     (lambda d: d["models"].update(radiation="p1"), "models.radiation"),
     (lambda d: d["models"].update(multiphase="vof"), "models.multiphase"),
-    (lambda d: d["methods"].update(p_v_coupling="SIMPLEC"), "methods.p_v_coupling"),
+    (lambda d: d["methods"].update(p_v_coupling="PISO"), "methods.p_v_coupling"),
     (lambda d: d["controls"].update(momentum_predictor=False), "controls.momentum_predictor"),
     (lambda d: d["residuals"].update(average_iterations=50), "residuals.average_iterations"),
     (lambda d: d["init"].update(method="hybrid"), "init.method"),
@@ -502,6 +502,17 @@ def test_warning_rows(mutate, path):
     mutate(d)
     case, iss = run(d)
     assert has(iss, "warning", path) and errors(iss) == []
+
+
+def test_simplec_maps_to_algorithm():
+    d = default_model()
+    d["methods"]["p_v_coupling"] = "SIMPLEC"
+    for k in ("urf_pressure", "urf_momentum", "urf_turbulence"):
+        d["controls"].pop(k, None)
+    case, iss = run(d)
+    nu = case["numerics"]
+    assert nu["algorithm"] == "SIMPLEC" and errors(iss) == []
+    assert not has(iss, "warning", "methods.p_v_coupling")
 
 
 def test_warning_init_from_previous():

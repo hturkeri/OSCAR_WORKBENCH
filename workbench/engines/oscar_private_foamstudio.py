@@ -382,7 +382,8 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
     if me.get("non_orthogonal", "corrected") != "corrected":
         iss.info("methods.non_orthogonal", f"'{me.get('non_orthogonal')}' laplasyen sınırlaması yok; tam düzeltme kullanılır.")
     pv = str(me.get("p_v_coupling", "SIMPLE"))
-    if pv != "SIMPLE":
+    simplec = pv.upper() == "SIMPLEC"
+    if pv != "SIMPLE" and not simplec:
         iss.warning("methods.p_v_coupling", f"'{pv}' yerine SIMPLE kullanılır.")
     if not co.get("momentum_predictor", True):
         iss.warning("controls.momentum_predictor", "Momentum öngörücüsü kapatılamaz (SIMPLE her iterasyonda çözer).")
@@ -394,9 +395,12 @@ def translate(model_dict: dict, patches, settings=None) -> tuple[dict, list[tupl
     if p_solver not in ("GAMG", "PCG"):
         iss.info("controls.p_solver", f"'{p_solver}' tanınmadı; OSCAR Private GAMG dışındaki her değerde PCG kullanır.")
     numerics = {"convection": conv, "limit_gradients": limit,
-                "relax": {"p": _f(co.get("urf_pressure"), 0.3), "U": _f(co.get("urf_momentum"), 0.7),
-                          "turbulence": _f(co.get("urf_turbulence"), 0.8), "T": _f(co.get("urf_energy"), 0.9)},
+                "relax": {"p": _f(co.get("urf_pressure"), 1.0 if simplec else 0.3),
+                          "U": _f(co.get("urf_momentum"), 0.9 if simplec else 0.7),
+                          "turbulence": _f(co.get("urf_turbulence"), 0.9 if simplec else 0.8), "T": _f(co.get("urf_energy"), 0.9)},
                 "non_orth_correctors": noc, "pressure_solver": p_solver, "p_rel_tol": _f(co.get("p_rel_tol"), 0.05)}
+    if simplec:   # SIMPLEC: gevşetme varsayılanları U 0.9, p 1.0, türbülans 0.9 (FoamStudio'da açıkça verilen değer geçerli)
+        numerics["algorithm"] = "SIMPLEC"
 
     # ------------------------------------------------------------------ yakınsama / koşu
     crit = _merged(DEFAULTS["residuals"]["criteria"], rs.get("criteria"))
