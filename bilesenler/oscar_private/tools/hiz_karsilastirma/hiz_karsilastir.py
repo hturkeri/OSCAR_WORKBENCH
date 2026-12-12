@@ -16,6 +16,8 @@ Kullanım:
   --kip            yakinsama: aynı kalıntı eşiğine kadar koş (varsayılan); iter: sabit --iter iterasyon (iterasyon
                    başına süre ölçümü; ilk --isinma iterasyon ortalamaya girmez)
   --of-bashrc      OpenFOAM ortam dosyası (varsayılan /usr/share/openfoam/etc/bashrc, Debian/Ubuntu paketi)
+  --of-simplec     yalnız OpenFOAM: SIMPLEC (consistent yes, p gevşetmesiz, U/k/ω/ε 0.9) — iterasyon sayısı
+                   kaldıracını ölçmek için (OSCAR'da SIMPLEC yok; --etiket ile ayrı dizine yazın)
   --oscar-ek       OSCAR komut satırına eklenecek argümanlar (örn. iş parçacığı havuzu dalında "--threads 4")
 
 Ölçülenler (her koşu için sonuc.json):
@@ -240,6 +242,9 @@ def _sinir(pm):
     return out
 
 
+OF_SIMPLEC = False   # --of-simplec: yalnız OpenFOAM tarafında SIMPLEC (consistent yes, p gevşetmesiz, U/k/ω 0.9)
+
+
 def openfoam_vakasi(v, pm, d, np_, iters):
     """d altına simpleFoam vakası yazar (constant/polyMesh -> pm kopyası)."""
     turb = v["model"] != "laminar"
@@ -309,10 +314,12 @@ def openfoam_vakasi(v, pm, d, np_, iters):
       "        tolerance       1e-09;\n        relTol          0.05;\n        maxIter         2000;\n    }\n\n"
       '    "(U|k|omega|epsilon)"\n    {\n        solver          PBiCGStab;\n        preconditioner  DILU;\n'
       "        tolerance       1e-10;\n        relTol          0.1;\n        maxIter         200;\n    }\n}\n\n"
-      "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n    consistent      no;\n" + ref +
-      "    residualControl\n    {\n" + rc + "    }\n}\n\n"
-      "relaxationFactors\n{\n    fields\n    {\n        p               0.3;\n    }\n"
-      '    equations\n    {\n        U               0.7;\n        "(k|omega|epsilon)" 0.8;\n    }\n}\n')
+      "SIMPLE\n{\n    nNonOrthogonalCorrectors 0;\n    consistent      %s;\n" % ("yes" if OF_SIMPLEC else "no") + ref +
+      "    residualControl\n    {\n" + rc + "    }\n}\n\n" +
+      ("relaxationFactors\n{\n    equations\n    {\n        U               0.9;\n        \"(k|omega|epsilon)\" 0.9;\n    }\n}\n"
+       if OF_SIMPLEC else
+       "relaxationFactors\n{\n    fields\n    {\n        p               0.3;\n    }\n"
+       '    equations\n    {\n        U               0.7;\n        "(k|omega|epsilon)" 0.8;\n    }\n}\n'))
     if np_ > 1:
         W("system/decomposeParDict", _bas("dictionary", "decomposeParDict", "system") +
           "numberOfSubdomains %d;\n\nmethod          hierarchical;\n\nhierarchicalCoeffs\n{\n"
@@ -533,6 +540,11 @@ def main(argv):
             bashrc = b
         elif a == "--oscar-ek":
             ek = b.split()
+        elif a == "--of-simplec":
+            global OF_SIMPLEC
+            OF_SIMPLEC = True
+            i += 1
+            continue
         elif a == "--etiket":
             etiket = "_" + b
         else:

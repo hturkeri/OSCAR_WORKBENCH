@@ -163,6 +163,17 @@ def main(argv):
                 f = fark(vaka, a["dizin"], b["dizin"])
                 if f:
                     farklar["%s np%d%s" % (vaka, np_, " " + et if et else "")] = f
+    # etiketli (ör. simplec) yalnız-OpenFOAM koşuları: aynı vaka/np'deki OSCAR SIMPLE koşusuyla
+    ek = ["| vaka | np | koşu | iterasyon | döngü [s] | OSCAR SIMPLE iterasyon | OSCAR döngü [s] | OSCAR / koşu süre oranı |",
+          "|---|---|---|---|---|---|---|---|"]
+    for (vaka, kip, np_, et), g in sorted(gruplar.items()):
+        if et and "openfoam" in g and "oscar" not in g:
+            a = gruplar.get((vaka, kip, np_, ""), {}).get("oscar")
+            b = g["openfoam"]
+            if a:
+                ek.append("| %s | %d | openfoam %s | %d | %.1f | %d | %.1f | %.2f |" % (
+                    vaka, np_, et, b["iterasyon"], b.get("dongu_s", math.nan), a["iterasyon"],
+                    a.get("dongu_s", math.nan), a.get("dongu_s", math.nan) / b.get("dongu_s", math.nan)))
     dsat = ["| vaka | dU_L2 / U_ref | dU_maks / U_ref | dp_L2 / (½ρU²) | büyüklük: OSCAR | büyüklük: OpenFOAM |",
             "|---|---|---|---|---|---|"]
     for k, f in farklar.items():
@@ -172,7 +183,8 @@ def main(argv):
             bo += " (orta çizgi u farkı maks %.3g)" % f["u_cizgi_maks_fark"]
         dsat.append("| %s | %.3g | %.3g | %.3g | %s | %s |" % (k, f["dU_L2"], f["dU_maks"], f["dp_L2"], bo, bf))
     metin = "## Koşular\n\n" + "\n".join(satir) + "\n\n## Oranlar (>1: OSCAR daha hızlı / daha az bellek)\n\n" + \
-        "\n".join(oran) + "\n\n## Sonuç farkı\n\n" + "\n".join(dsat) + "\n"
+        "\n".join(oran) + ("\n\n## Etiketli OpenFOAM koşuları (ör. SIMPLEC) ve OSCAR SIMPLE\n\n" + "\n".join(ek)
+                             if len(ek) > 2 else "") + "\n\n## Sonuç farkı\n\n" + "\n".join(dsat) + "\n"
     print(metin)
     if md:
         open(md, "w").write(metin)
