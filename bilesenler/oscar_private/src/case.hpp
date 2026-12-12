@@ -88,6 +88,9 @@ struct Numerics {
     std::string convection = "linearUpwind";   // upwind | linearUpwind
     bool limitGradients = true;
     scalar relaxU = 0.7, relaxP = 0.3, relaxT = 0.9, relaxTurb = 0.8;
+    // Basınç-hız bağlaması: false = SIMPLE (varsayılan) | true = SIMPLEC (numerics.algorithm). SIMPLEC'te gevşetme
+    // varsayılanları U 0.9, p 1.0, türbülans 0.9 (anahtar verilmişse o geçerli).
+    bool simplec = false;
     // -1 = otomatik (varsayılan): Solver kurulumda ağın en büyük non-ortogonalliğine bakar; <= kNonOrthAutoDeg ise 0,
     // aksi halde 1 düzeltici. Kurulumdan sonra bu alan çözülmüş değeri (0 / 1) taşır.
     int nonOrthCorrectors = -1;

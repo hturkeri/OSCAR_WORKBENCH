@@ -287,7 +287,7 @@ CaseSpec CaseSpec::load(const std::string& file) {
                                               "wall_function", "omega_wall", "wall_distance", "model_params",
                                               "wall_treatment", "production_limiter"}, lw);
     checkKeys(r["initial"], "initial", {"velocity", "pressure", "temperature", "k", "omega"}, lw);
-    checkKeys(r["numerics"], "numerics", {"convection", "limit_gradients", "relax", "non_orth_correctors",
+    checkKeys(r["numerics"], "numerics", {"algorithm", "convection", "limit_gradients", "relax", "non_orth_correctors",
                                           "pressure_solver", "p_rel_tol", "skew_correction",
                                           "amg_aggregation", "amg_coarse_scaling", "amg_smoother"}, lw);   // İP-8a2/İP-8t: amg_*
     checkKeys(r["numerics"]["skew_correction"], "numerics.skew_correction", {"enabled", "limit", "bound"}, lw);
@@ -372,6 +372,16 @@ CaseSpec CaseSpec::load(const std::string& file) {
     if (c.num.convection != "upwind" && c.num.convection != "linearUpwind")
         throw Error("numerics.convection: upwind | linearUpwind");
     c.num.limitGradients = nu.boolean("limit_gradients", true);
+    {
+        const std::string alg = nu.str("algorithm", "SIMPLE");
+        if (alg == "SIMPLEC" || alg == "simplec") c.num.simplec = true;
+        else if (alg != "SIMPLE" && alg != "simple") throw Error("numerics.algorithm: SIMPLE | SIMPLEC");
+        if (c.num.simplec) {
+            c.num.relaxU = 0.9;
+            c.num.relaxP = 1.0;
+            c.num.relaxTurb = 0.9;
+        }
+    }
     const Json& rl = nu["relax"];
     c.num.relaxU = rl.num("U", c.num.relaxU);
     c.num.relaxP = rl.num("p", c.num.relaxP);

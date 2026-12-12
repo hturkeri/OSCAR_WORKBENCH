@@ -300,6 +300,27 @@ void Solver::momentumPredictor() {
     }
     hOp(U, haloU_, HbyA_);
     for (label c = 0; c < nC; ++c) rAUV_[c] = m_.V[c] / M.diag[c];
+    if (cs_.num.simplec) {
+        // SIMPLEC (Van Doormaal & Raithby 1984): komşu düzeltmeleri ihmal edilmez, yaklaşık olarak hücreninkine eşit
+        // alınır -> basınç denklemi katsayısı V / (a_P + Σ a_N) (a_N < 0). HbyA bu farkı eski ∇p ile taşır:
+        //   HbyA <- HbyA − (V/a_P − V/ã_P) ∇p,   rAU <- V/ã_P,   ã_P = a_P + Σ a_N
+        // Böylece basınç düzeltici (seri ve paralel) değişmeden kullanılır; yakınsamada U = HbyA − rAU ∇p aynı kalır.
+        // ã_P >= 0.1 a_P kırpması: gevşetmesiz (U 1.0) momentumda ã_P -> 0 olmasın.
+        forRange(nC, [&](label c) {
+            scalar sOff = 0.0;
+            for (label q = cs.start[c]; q < cs.start[c + 1]; ++q) {
+                const label f = cs.idx[q];
+                if (f >= nI && f < nPhys_) continue;
+                sOff += offCoef(f, cs.sign[q]);
+            }
+            const scalar aT = std::max(M.diag[c] + sOff, 0.1 * M.diag[c]);
+            const scalar rAt = m_.V[c] / aT;
+            const scalar dr = rAUV_[c] - rAt;
+            for (int i = 0; i < 3; ++i)
+                if (i != skipDir_) HbyA_[z(c)][i] -= dr * gradP_[c][i];
+            rAUV_[c] = rAt;
+        }, pool_);
+    }
 }
 
 }  // namespace oscar

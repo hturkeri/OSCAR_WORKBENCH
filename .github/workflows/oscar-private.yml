@@ -1,5 +1,5 @@
 # OSCAR Private (kendi çözücümüz, bilesenler/oscar_private): her PR'da
-#   1. Linux derleme (derle.sh, -Wall -Wextra, 0 uyarı şart) + regresyon (tests/regresyon.py, 13 koşu, referansa karşı)
+#   1. Linux derleme (derle.sh, -Wall -Wextra, 0 uyarı şart) + regresyon (tests/regresyon.py, 14 koşu, referansa karşı)
 #   2. Bit kapısı: PR ikilisi ile TABAN ikilisi (PR'ın hedef dalı) AYNI koşucuda derlenip aynı vakalarla koşulur;
 #      result.vtu / boundary.vtp / residuals.csv / summary.json bit düzeyinde aynı olmalı (tests/bit_karsilastir.py).
 #      Bilerek sayısal sonuç değiştiren PR'a 'sayisal-degisiklik' etiketi konur: kapı farkı raporlar ama işi düşürmez
