@@ -206,8 +206,9 @@ static int serialMain(int argc, char** argv) {
         std::printf("Fizik: akış %s, enerji %s | rho %g, mu %g, cp %g, k %g\n",
                     cs.flow ? (cs.turb.on() ? "açık (k-ω SST)" : "açık (laminer)") : "kapalı",
                     cs.energy ? "açık" : "kapalı", cs.fluid.rho, cs.fluid.mu, cs.fluid.cp, cs.fluid.k);
-        std::printf("Sayısal: taşınım %s, gevşetme U %.2f p %.2f T %.2f, non-ortogonal düzeltici %d, basınç %s\n",
-                    cs.num.convection.c_str(), cs.num.relaxU, cs.num.relaxP, cs.num.relaxT, cs.num.nonOrthCorrectors,
+        std::printf("Sayısal: taşınım %s, gevşetme U %.2f p %.2f T %.2f, non-ortogonal düzeltici %s, basınç %s\n",
+                    cs.num.convection.c_str(), cs.num.relaxU, cs.num.relaxP, cs.num.relaxT,
+                    cs.num.nonOrthCorrectors < 0 ? "otomatik" : std::to_string(cs.num.nonOrthCorrectors).c_str(),
                     cs.num.pressureSolver.c_str());
         for (size_t i = 0; i < cs.boundaries.size(); ++i) {
             const auto& b = cs.boundaries[i];
@@ -444,8 +445,9 @@ void printPhysics(const CaseSpec& cs) {
     std::printf("Fizik: akış %s, enerji %s | rho %g, mu %g, cp %g, k %g\n",
                 cs.flow ? (cs.turb.on() ? "açık (k-ω SST)" : "açık (laminer)") : "kapalı", cs.energy ? "açık" : "kapalı",
                 cs.fluid.rho, cs.fluid.mu, cs.fluid.cp, cs.fluid.k);
-    std::printf("Sayısal: taşınım %s, gevşetme U %.2f p %.2f T %.2f, non-ortogonal düzeltici %d, basınç %s\n",
-                cs.num.convection.c_str(), cs.num.relaxU, cs.num.relaxP, cs.num.relaxT, cs.num.nonOrthCorrectors,
+    std::printf("Sayısal: taşınım %s, gevşetme U %.2f p %.2f T %.2f, non-ortogonal düzeltici %s, basınç %s\n",
+                cs.num.convection.c_str(), cs.num.relaxU, cs.num.relaxP, cs.num.relaxT,
+                    cs.num.nonOrthCorrectors < 0 ? "otomatik" : std::to_string(cs.num.nonOrthCorrectors).c_str(),
                 cs.num.pressureSolver.c_str());
     for (size_t i = 0; i < cs.boundaries.size(); ++i) {
         const auto& b = cs.boundaries[i];

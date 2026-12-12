@@ -88,7 +88,10 @@ struct Numerics {
     std::string convection = "linearUpwind";   // upwind | linearUpwind
     bool limitGradients = true;
     scalar relaxU = 0.7, relaxP = 0.3, relaxT = 0.9, relaxTurb = 0.8;
-    int nonOrthCorrectors = 1;
+    // -1 = otomatik (varsayılan): Solver kurulumda ağın en büyük non-ortogonalliğine bakar; <= kNonOrthAutoDeg ise 0,
+    // aksi halde 1 düzeltici. Kurulumdan sonra bu alan çözülmüş değeri (0 / 1) taşır.
+    int nonOrthCorrectors = -1;
+    static constexpr double kNonOrthAutoDeg = 5.0;
     std::string pressureSolver = "GAMG";   // GAMG | PCG
     // İP-3z2: Rhie–Chow (HbyA)_f çarpıklık düzeltmesi k·(∇U)_f ve sınırlayıcısı (numerics.skew_correction).
     // skewLimit: |k| <= skewLimit·|d| kırpması (k yönü korunur); skewBound: none | cell | neighbours

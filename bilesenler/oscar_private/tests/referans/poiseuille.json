@@ -1,6 +1,6 @@
 {
  "converged": true,
- "elapsed_s": 0.248136251,
+ "elapsed_s": 0.179071091,
  "energy": false,
  "files": {
   "boundary": "boundary.vtp",
@@ -9,11 +9,11 @@
  },
  "global": {
   "inlet_mass_flow": 0.0001,
-  "mass_imbalance": -7.89125709222e-15,
-  "mass_imbalance_rel": -7.89125709222e-11,
-  "p_inlet_avg": 1.24258850542,
+  "mass_imbalance": -7.02520994936e-15,
+  "mass_imbalance_rel": -7.02520994936e-11,
+  "p_inlet_avg": 1.24258850707,
   "p_outlet_avg": 0,
-  "pressure_drop": 1.24258850542
+  "pressure_drop": 1.24258850707
  },
  "iterations": 103,
  "mesh": {
@@ -33,15 +33,15 @@
    "force": [0, 0, 0],
    "mass_flow": -0.0001,
    "name": "inlet",
-   "p_avg": 1.24258850542,
+   "p_avg": 1.24258850707,
    "type": "velocity-inlet"
   },
   {
-   "U_avg": [0.0999999999422, 1.90079247283e-08, 0],
+   "U_avg": [0.0999999999409, 1.87044634749e-08, 0],
    "area": 0.001,
    "faces": 20,
    "force": [0, 0, 0],
-   "mass_flow": 9.99999999921e-05,
+   "mass_flow": 9.9999999993e-05,
    "name": "outlet",
    "p_avg": 0,
    "type": "pressure"
@@ -50,10 +50,10 @@
    "U_avg": [0, 0, 0],
    "area": 0.02,
    "faces": 200,
-   "force": [0.00124742960212, 4.02818258312e-11, 0],
+   "force": [0.00124742960209, 3.70215995674e-11, 0],
    "mass_flow": 0,
    "name": "walls",
-   "p_avg": 0.599945978497,
+   "p_avg": 0.599945979254,
    "type": "wall/adiabatic"
   },
   {
@@ -68,15 +68,16 @@
   }
  ],
  "residuals": {
-  "Ux": 1.0680439789e-08,
-  "Uy": 9.46534762871e-08,
+  "Ux": 1.06844855692e-08,
+  "Uy": 9.51028733175e-08,
   "Uz": 0,
-  "continuity": 1.10020604963e-09,
-  "p": 9.38082855979e-09
+  "continuity": 1.55804409919e-09,
+  "p": 9.86689113631e-09
  },
  "schema": "oscar-private-result/1",
  "solver": "OSCAR Private",
  "status": "converged",
  "turbulence": "laminar",
- "warnings": []
+ "warnings": [],
+ "referans_notu": "2026-12-12: numerics.non_orth_correctors varsayılanı auto (dik ağda 0 düzeltici, ikinci basınç çözümü yok); fark çözücü toleransı düzeyinde, L1-L4 doğruluk ölçütleri geçer."
 }

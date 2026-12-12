@@ -66,6 +66,7 @@ public:
     // İP-8t: iş parçacığı havuzu (sahibi çağıran; çözücüden uzun yaşamalı). nullptr: seri. Sonuçlar havuzun iş parçacığı
     // sayısından bağımsız olarak bit düzeyinde aynıdır (forRange sözleşmesi + dalga cepheli Gauss-Seidel).
     void setThreadPool(ThreadPool* pool);
+    void resolveNonOrthCorrectors();   // numerics.non_orth_correctors = auto -> 0 / 1 (kurulumda)
     // döner: 0 yakınsadı, 1 iterasyon sınırı, 2 durduruldu
     int run(const std::function<bool()>& stopRequested);
     // İP-F2: her tamamlanan iterasyonun sonunda (sınır değerleri güncel) çağrılır; boşsa davranış değişmez

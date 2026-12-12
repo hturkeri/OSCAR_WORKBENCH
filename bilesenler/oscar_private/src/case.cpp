@@ -377,7 +377,13 @@ CaseSpec CaseSpec::load(const std::string& file) {
     c.num.relaxP = rl.num("p", c.num.relaxP);
     c.num.relaxT = rl.num("T", c.num.relaxT);
     c.num.relaxTurb = rl.num("turbulence", rl.num("k", c.num.relaxTurb));
-    c.num.nonOrthCorrectors = getInt(nu, "numerics", "non_orth_correctors", c.num.nonOrthCorrectors, 0, 50, lw);
+    if (nu.has("non_orth_correctors") && nu["non_orth_correctors"].isString()) {
+        if (nu["non_orth_correctors"].str() != "auto")
+            throw Error("numerics.non_orth_correctors: 0..50 tamsayı ya da \"auto\"");
+        c.num.nonOrthCorrectors = -1;
+    } else {
+        c.num.nonOrthCorrectors = getInt(nu, "numerics", "non_orth_correctors", c.num.nonOrthCorrectors, 0, 50, lw);
+    }
     c.num.pressureSolver = nu.str("pressure_solver", c.num.pressureSolver);
     c.num.solP.relTol = nu.num("p_rel_tol", c.num.solP.relTol);
     if (nu.has("skew_correction")) {   // İP-3z2: isteğe bağlı; yoksa varsayılanlar (açık, limit 0.5, bound neighbours)

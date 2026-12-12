@@ -40,6 +40,22 @@ Solver::Solver(const Mesh& globalMesh, CaseSpec& cs, GatheredTag) : m_(globalMes
     kWall_.assign(nB, cs_.fluid.k);
 }
 
+// numerics.non_orth_correctors = auto (-1): dik / az çarpık ağda ikinci basınç çözümü gereksizdir (düzeltme terimi
+// |corrVec| = tan θ ile orantılı, yakınsamış çözüm düzeltici sayısından bağımsız). En büyük açı global (işlemci yüzleri dahil).
+void Solver::resolveNonOrthCorrectors() {
+    if (cs_.num.nonOrthCorrectors >= 0) return;
+    scalar t = 0.0;
+    for (label f = 0; f < m_.nInternalFaces(); ++f) t = std::max(t, mag(m_.corrVec[f]));
+    if (par_)
+        for (const ProcFaceGeom& g : par_->procGeom()) t = std::max(t, mag(g.corrVec));
+    t = gMax(t);
+    const scalar deg = std::atan(t) * 180.0 / M_PI;
+    cs_.num.nonOrthCorrectors = deg <= Numerics::kNonOrthAutoDeg ? 0 : 1;
+    if (master() && !gathered_)
+        std::printf("Non-ortogonal düzeltici: otomatik -> %d (en büyük non-ortogonallik %.3g°, eşik %.0f°)\n",
+                    cs_.num.nonOrthCorrectors, deg, Numerics::kNonOrthAutoDeg);
+}
+
 void Solver::setThreadPool(ThreadPool* pool) {
     pool_ = pool;
     for (LduMatrix* M : {MU_.get(), MP_.get(), MT_.get()})
@@ -108,6 +124,7 @@ void Solver::setupCommon() {
     MP_ = std::make_unique<LduMatrix>(addr_);
     MT_ = std::make_unique<LduMatrix>(addr_);
     MP_->symmetric = true;
+    resolveNonOrthCorrectors();
 
     // sınır yüzü -> yama (yalnız özgün yamalar; işlemci yüzleri -1 kalır ve fiziksel döngülere girmez)
     faceBc_.assign(static_cast<size_t>(nB), -1);
