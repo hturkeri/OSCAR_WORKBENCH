@@ -1848,14 +1848,8 @@ static Config readConfig(const std::string& file)
     // layerConstant default (2026-12-10): on whenever the first height is one value for the whole surface (firstHeight,
     // firstHeightRel, lastRatio) and the layers are built first; 'layerConstant off' restores the old termination rules
     if (!c.layerConstantSet) c.layerConstant = c.layerFirst && (c.layerMode == 0 || c.layerMode == 3);
-    // BL-first does not support periodic patches yet: without an explicit layerMethod keep the old behaviour for such cases
-    if (!c.layerMethodSet && c.layerFirst && !c.periodics.empty() && c.nLayers > 0 && !c.layerPatches.empty() && c.layerMode != 1 && c.layerMode != 3)
-    {
-        c.layerFirst = false;
-        if (!c.layerConstantSet) c.layerConstant = false;
-        std::printf("NOTE: periodic patches with boundary layers: layerMethod first does not support this yet, using layerMethod legacy "
-                    "(layers added after the polyhedral mesh)\n");
-    }
+    // (v33.8) BL-first supports periodic patches: the paired columns are built as exact images (pm_bl.hpp, perPairs);
+    // 'layerMethod legacy' stays available explicitly
     return c;
 }
 
@@ -6381,6 +6375,35 @@ static std::vector<PointPair> pairPeriodicPoints(PolyMesh& pm, const std::vector
                     B.name.c_str(), pa.size(), worst);
     }
     return pairs;
+}
+
+// (v33.8) BL-first with periodic patches: the stages after the join that move points one column / one point at a time
+// (local column compression, column lifting, local repair) may move a point of one periodic side only.  The pairs are
+// taken right after the join (pairPeriodicPoints: exact there); this copies the move of the side that moved onto its
+// image (the larger move wins), so both sides stay images.  ref: positions of the pair points at the last call (2 per
+// pair).  Returns the number of pairs changed.
+static long mirrorPeriodicPoints(PolyMesh& pm, const std::vector<PointPair>& pairs, const std::vector<PeriodicLink>& links, std::vector<Vec3>& ref)
+{
+    if (ref.size() != 2 * pairs.size())
+    {
+        ref.resize(2 * pairs.size());
+        for (size_t i = 0; i < pairs.size(); ++i) ref[2 * i] = pm.pts[size_t(pairs[i].a)], ref[2 * i + 1] = pm.pts[size_t(pairs[i].b)];
+        return 0;
+    }
+    long n = 0;
+    for (size_t i = 0; i < pairs.size(); ++i)
+    {
+        const PointPair& pr = pairs[i];
+        const Xform& T = links[size_t(pr.link)].T;
+        Vec3 &a = pm.pts[size_t(pr.a)], &b = pm.pts[size_t(pr.b)];
+        const double da = mag(a - ref[2 * i]), db = mag(b - ref[2 * i + 1]);
+        if (da == 0 && db == 0) continue;
+        if (da >= db) b = T.pt(a);
+        else a = T.rot(b - T.t, -1);
+        ref[2 * i] = a, ref[2 * i + 1] = b;
+        ++n;
+    }
+    return n;
 }
 
 // Reorder the faces of side B so that face i of A matches face i of B and the
@@ -11764,10 +11787,6 @@ int main(int argc, char** argv)
                                              (repairWhy.empty() ? std::string() : "; automatic repair of the degenerate triangles refused: " + repairWhy));
                 std::printf("    WARNING: %s\n", msg.c_str());
             }
-            if (B.active && !links.empty())
-                throw std::runtime_error("layerMethod first: periodic patches together with boundary layers are not supported yet (the columns on the "
-                                         "periodic sides would have to be exact images); use 'layerMethod legacy' for this case - it does NOT "
-                                         "satisfy the BL-before-tet order");
         }
         stages.end("REGIONS", "kabuk=" + std::to_string(B.check.nShells) + " ucgen=" + std::to_string(B.check.nTris) +
                                   (B.nRepairCollapses ? " onarilan_kenar=" + std::to_string(B.nRepairCollapses) : std::string()));
@@ -11926,6 +11945,66 @@ int main(int argc, char** argv)
                 if (wallEc.nCad > 0) wallFeatKeys = pmsf::featureKeys(wallEc), P.featureEdges = &wallFeatKeys;
                 g_feat.nEdges = long(wallEc.edges.size()), g_feat.nCad = wallEc.nCad, g_feat.nNeedle = wallEc.nNeedle;
                 g_feat.on = cfg.cadFeatures && wallEc.nCad + wallEc.nNeedle > 0;
+            }
+            // (v33.8) periodic patches: pairs of surface nodes x_b = T(x_a) on the two sides (the Gmsh surface mesh of a periodic
+            // pair is a copy, so every node of side A has its image on side B); the generator keeps the paired columns and the
+            // paired core-boundary nodes exact images of each other
+            P.perMaps.clear(), P.perPairs.clear();
+            const bool perOff = std::getenv("PM_TEST_HOOKS") && std::getenv("PM_BL_NO_PERIODIC_PAIRS"); // test hook: the v33.7 behaviour (sides independent)
+            for (int l = 0; l < int(links.size()) && !perOff; ++l)
+            {
+                const Xform& T = links[size_t(l)].T;
+                bl::Params::PeriodicMap M;
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) M.R[i][j] = T.R[i][j];
+                M.t = toB(T.t);
+                P.perMaps.push_back(M);
+                const bl::Surface& ss = B.sm.s;
+                std::vector<char> side(ss.x.size(), 0);
+                std::vector<double> hLoc(ss.x.size(), 1e300);
+                for (size_t t = 0; t < ss.tri.size(); ++t)
+                {
+                    const int pt = ss.triPatch[t];
+                    const char sd = pt == links[size_t(l)].patchA ? 1 : pt == links[size_t(l)].patchB ? 2 : 0;
+                    if (!sd) continue;
+                    for (int e = 0; e < 3; ++e)
+                    {
+                        const int v = ss.tri[t][size_t(e)], w = ss.tri[t][size_t((e + 1) % 3)];
+                        side[size_t(v)] |= sd;
+                        const double le = blm::norm(ss.x[size_t(v)] - ss.x[size_t(w)]);
+                        hLoc[size_t(v)] = std::min(hLoc[size_t(v)], le), hLoc[size_t(w)] = std::min(hLoc[size_t(w)], le);
+                    }
+                }
+                std::vector<int> na, nb;
+                std::vector<Vec3> xb;
+                for (size_t v = 0; v < side.size(); ++v)
+                {
+                    if (side[v] & 1) na.push_back(int(v));
+                    if (side[v] & 2) nb.push_back(int(v)), xb.push_back(toV(ss.x[v]));
+                }
+                if (na.size() != nb.size())
+                    throw std::runtime_error("boundary layers: periodic patches " + patches[size_t(links[size_t(l)].patchA)].name + "/" +
+                                             patches[size_t(links[size_t(l)].patchB)].name + " have different surface meshes (" +
+                                             std::to_string(na.size()) + " / " + std::to_string(nb.size()) + " nodes)");
+                KdTree kd;
+                kd.build(xb);
+                std::vector<char> used(nb.size(), 0);
+                double worst = 0;
+                for (int a : na)
+                {
+                    double d = 0;
+                    const int j = kd.nearest(T.pt(toV(ss.x[size_t(a)])), &d);
+                    if (j < 0 || d > 1e-3 * hLoc[size_t(a)] || used[size_t(j)])
+                        throw std::runtime_error("boundary layers: surface node (" + std::to_string(ss.x[size_t(a)].x) + ", " + std::to_string(ss.x[size_t(a)].y) +
+                                                 ", " + std::to_string(ss.x[size_t(a)].z) + ") of periodic patch " +
+                                                 patches[size_t(links[size_t(l)].patchA)].name + " has no image on " +
+                                                 patches[size_t(links[size_t(l)].patchB)].name);
+                    used[size_t(j)] = 1;
+                    worst = std::max(worst, d / hLoc[size_t(a)]);
+                    P.perPairs.push_back({a, nb[size_t(j)], l});
+                }
+                std::printf("    periodic %s/%s: %zu surface node pairs for the layers (largest mismatch %.2e of the local edge)\n",
+                            patches[size_t(links[size_t(l)].patchA)].name.c_str(), patches[size_t(links[size_t(l)].patchB)].name.c_str(), na.size(), worst);
             }
             bl::Generator gen(B.sm.s, P, [](int dim, int tag, blm::V3& p) {
                 Vec3 q = toV(p);
@@ -12785,6 +12864,28 @@ int main(int argc, char** argv)
         // DualGuard after the repair: a split piece that the relaxed dual points (repair below) turned degenerate is refused
         // and the dual built again (at most twice); a mesh without such pieces goes through once, unchanged (class A)
         std::vector<int> guardRefuse;
+        // (v33.7) Periodic patches: the reflex-edge split of a vertex cell (buildDualOnce) is decided from the tets around
+        // the vertex.  The core tets are not periodic, so the same split could be taken on one side of a periodic pair
+        // and refused on the other; the boundary points of the two sides then no longer match (pairPeriodicPoints:
+        // "do not match under the given transformation ... already taken by another point").  The vertices of the
+        // boundary triangles on a periodic patch are refused for the split, so both sides are built the same way.
+        if (!links.empty())
+        {
+            std::vector<char> perPatch;
+            for (const auto& l : links)
+                for (int p : {l.patchA, l.patchB})
+                    if (p >= 0) { if (size_t(p) >= perPatch.size()) perPatch.resize(size_t(p) + 1, 0); perPatch[size_t(p)] = 1; }
+            const auto& tiPer = B.active ? triInfo0 : tm.triInfo;
+            std::vector<char> onPer(tm.pts.size(), 0);
+            for (const auto& [tri, info] : tiPer)
+                if (info.first >= 0 && size_t(info.first) < perPatch.size() && perPatch[size_t(info.first)])
+                    for (int v : tri)
+                        if (v >= 0 && size_t(v) < onPer.size()) onPer[size_t(v)] = 1;
+            long nPer = 0;
+            for (size_t v = 0; v < onPer.size(); ++v)
+                if (onPer[v]) guardRefuse.push_back(int(v)), ++nPer;
+            std::printf("[PERIODIC] refleks_bolme_reddi dugum=%ld (periyodik yama dugumlerinde hucre bolunmez: iki yan ayni kurulur)\n", nPer);
+        }
         std::vector<Vec3> featCrossAt; // (v33.2) centres of the boundary polygons over >= 2 CAD faces not explained by the needle guard
         for (int guardRound = 0;; ++guardRound)
         {
@@ -13050,6 +13151,21 @@ int main(int argc, char** argv)
             std::printf("    [ORDER] %s: order violations %ld (below 10 %%: %ld)\n", tag, n, n10);
         };
         std::vector<char> blProtected; // points of the layer structure: never moved by the optimiser
+        std::vector<PointPair> perPairsJ; // (v33.8) periodic point pairs of the joined mesh (BL-first)
+        std::vector<int> perEntPartner;   // (v33.8) layer column (entity) on the other periodic side, -1: none
+        std::vector<Vec3> perRef;         // (v33.8) positions of the pair points at the last mirror call
+        size_t perNPts = 0;               // (v33.8) point count the pairs belong to
+        auto perMirror = [&](const char* where) { // (v33.8) one-sided moves on the periodic patches copied to the image
+            if (perPairsJ.empty()) return;
+            if (mesh.pts.size() != perNPts) // the points were renumbered: pair again (exact where the sides are images)
+            {
+                perPairsJ = pairPeriodicPoints(mesh, links), perRef.clear(), perNPts = mesh.pts.size();
+                mirrorPeriodicPoints(mesh, perPairsJ, links, perRef);
+                return;
+            }
+            const long n = mirrorPeriodicPoints(mesh, perPairsJ, links, perRef);
+            if (n) std::printf("    periodic (%s): %ld point pairs moved on one side only, copied to the other side\n", where, n);
+        };
         if (B.active)
         {
             stages.begin("BLJOIN");
@@ -13090,6 +13206,26 @@ int main(int argc, char** argv)
                 Quality qj; // short edges / small faces of the joined mesh (layer structure and boundary protected)
                 dualCleanupStage(mesh, qj, cfg, &J, &blProtected, &QS); // QS: the tracker of the cleaned mesh, if it was changed
             }
+            if (!links.empty()) // (v33.8) the joined mesh must be periodic here: pairs of the points of the periodic patches (throws if not)
+            {
+                perPairsJ = pairPeriodicPoints(mesh, links);
+                perEntPartner.assign(J.ent.size(), -1);
+                std::unordered_map<int, int> entOfWall;
+                for (size_t e = 0; e < J.ent.size(); ++e)
+                    if (!J.ent[e].lev.empty() && J.ent[e].lev[0] >= 0) entOfWall[J.ent[e].lev[0]] = int(e);
+                long nEp = 0;
+                for (const auto& pr : perPairsJ)
+                {
+                    const auto ia = entOfWall.find(pr.a), ib = entOfWall.find(pr.b);
+                    if (ia == entOfWall.end() || ib == entOfWall.end()) continue;
+                    perEntPartner[size_t(ia->second)] = ib->second, perEntPartner[size_t(ib->second)] = ia->second, ++nEp;
+                }
+                perRef.clear();
+                mirrorPeriodicPoints(mesh, perPairsJ, links, perRef); // takes the reference positions
+                perNPts = mesh.pts.size();
+                std::printf("    periodic after the join: %zu point pairs, %ld layer column pairs (local column repairs act on both sides)\n",
+                            perPairsJ.size(), nEp);
+            }
             ffDiag(mesh, "TOPO-temizlik", cfg); orderDiag("TOPO-temizlik");
             Quality q0 = live()->make();
             int nMoved = 0;
@@ -13125,6 +13261,8 @@ int main(int argc, char** argv)
                         if (e >= 0) hitEnt[e] = 1;
                 }
                 if (!nStacks) break;
+                for (size_t e = 0; e < hitEnt.size() && !perEntPartner.empty(); ++e) // (v33.8) a periodic column and its image together
+                    if (hitEnt[e] && perEntPartner[e] >= 0) hitEnt[size_t(perEntPartner[e])] = 1;
                 std::vector<Vec3> keep = mesh.pts;
                 long nEnt = 0;
                 for (size_t e = 0; e < J.ent.size(); ++e)
@@ -13940,6 +14078,7 @@ int main(int argc, char** argv)
         PlanarInfo planarInf;
         if (cfg.planarFaces)
         {
+            perMirror("before PLANAR");
             stages.begin("PLANAR");
             pmif::stageDumpCfg(mesh, cfg, "6_prePlanar"); // A0/A1 test hook
             if (!links.empty()) QS.reset(); // matchPeriodicFaces reorders the faces of periodic patches: a new tracker is needed
@@ -14351,6 +14490,7 @@ int main(int argc, char** argv)
         }
         if (B.active)
             stages.end("AUTOREPAIR", std::string("yerel_onarim=") + (arRan ? (arKept ? "tutuldu" : "geri_alindi") : "gerekmedi"));
+        perMirror("before CHECK");
         stages.begin("CHECK");
         if (!planarInf.ran) matchPeriodicFaces(mesh, links);
         pmif::stageDumpCfg(mesh, cfg, "7_check"); // A0/A1 test hook
