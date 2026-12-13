@@ -101,6 +101,7 @@ FGMTable::FGMTable(const fileName& path)
     }
     iCu_=cu; iCb_=cb; iH_=h; iHad_=ha; iHmin_=hm; iHmax_=hp;
     iOmegaC_=field("omega_C_kg_m3_s");
+    iT_=field("T_K");
     locate(2,0,leftC0_,tC0_);
     locate(3,0,leftEta0_,tEta0_);
     Info<<"FGM table: "<<shape_<<" nodes, "<<names_.size()<<" fields"<<nl;
@@ -130,13 +131,22 @@ void FGMTable::locate(label a,scalar x,label& left,scalar& t) const
 }
 void FGMTable::makeStencil(const label left[4],const scalar t[4],Stencil& s) const
 {
+    // Per-axis factors once (not 16x4 times); node offsets instead of flat().
+    const scalar f[4][2]={{1-t[0],t[0]},{1-t[1],t[1]},{1-t[2],t[2]},{1-t[3],t[3]}};
+    const label s2=shape_[3],s1=shape_[2]*s2,s0=shape_[1]*s1;
+    const label base=flat(left[0],left[1],left[2],left[3]);
+    label n=0;
     for(label corner=0;corner<16;++corner)
     {
-        label idx[4];scalar w=1;
-        for(label a=0;a<4;++a){label b=(corner>>a)&1;idx[a]=left[a]+b;w*=b?t[a]:1-t[a];}
-        s.node[corner]=flat(idx[0],idx[1],idx[2],idx[3]);
-        s.w[corner]=w;
+        const label b0=corner&1,b1=(corner>>1)&1,b2=(corner>>2)&1,b3=(corner>>3)&1;
+        // Same rounding as the former w=1; w*=f0; w*=f1; ... (1*f0 == f0)
+        const scalar w=((f[0][b0]*f[1][b1])*f[2][b2])*f[3][b3];
+        if(w==0) continue;   // table values are finite: w*v is +-0 and cannot change the sum
+        s.node[n]=base+b0*s0+b1*s1+b2*s2+b3;
+        s.w[n]=w;
+        ++n;
     }
+    s.n=n;
 }
 void FGMTable::stencil(scalar z,scalar g,scalar c,scalar eta,Stencil& s) const
 {
@@ -154,7 +164,7 @@ void FGMTable::interpolateSlots(const Stencil& s,label first,label n,scalar* __r
 {
     const label stride=nFields_;
     for(label k=0;k<n;++k) out[k]=0;
-    for(label corner=0;corner<16;++corner)
+    for(label corner=0;corner<s.n;++corner)
     {
         const scalar w=s.w[corner];
         const scalar* __restrict__ row=packed_.cdata()+s.node[corner]*stride+first;
@@ -245,16 +255,36 @@ scalar FGMTable::progressSource(const Coordinates& q) const
 scalar FGMTable::enthalpyAtTemperature(scalar z,scalar v,scalar C,scalar T) const
 {
     auto q=coordinates(z,v,C,0);
-    label ti=field("T_K"),hi=field("h_J_kg");
+    // T at every eta node from one (z,g,c) stencil. For node i, lookup() would
+    // locate eta at left=i, t=0 (last node: left=n-2, t=1): the same corners,
+    // weights ((f0*f1)*f2)*1 and order, only shifted by i along eta. So each
+    // T(eta_i) below is bit-identical to lookup(T_K,q.z,q.g,q.c,eta_i), without
+    // re-locating Z, g, c and rebuilding 16 weights twice per eta interval.
+    label left[4]; scalar t[4];
+    locate(0,q.z,left[0],t[0]);
+    locate(1,q.g,left[1],t[1]);
+    locate(2,q.c,left[2],t[2]);
+    left[3]=0; t[3]=0;
+    Stencil s;
+    makeStencil(left,t,s);
+    const label slotT=slot_[iT_];
+    auto Tnode=[&](label i)
+    {
+        scalar r=0;
+        for(label corner=0;corner<s.n;++corner)
+            r+=s.w[corner]*packed_[(s.node[corner]+i)*nFields_+slotT];
+        return r;
+    };
+    scalar tb=Tnode(0);
     for(label i=0;i<axes_[3].size()-1;++i)
     {
         scalar a=axes_[3][i],b=axes_[3][i+1];
-        scalar ta=lookup(ti,q.z,q.g,q.c,a),tb=lookup(ti,q.z,q.g,q.c,b);
+        scalar ta=tb; tb=Tnode(i+1);
         if(tb<ta-1e-7) FatalErrorInFunction<<"Nonmonotone T(eta)"<<exit(FatalError);
         if(T>=ta-1e-6 && T<=tb+1e-6)
         {
             scalar e=tb-ta>1e-10?a+(b-a)*bound((T-ta)/(tb-ta),0,1):a;
-            return lookup(hi,q.z,q.g,q.c,e);
+            return lookup(iH_,q.z,q.g,q.c,e);
         }
     }
     FatalErrorInFunction<<"Temperature "<<T<<" outside table bounds"<<exit(FatalError);

@@ -13,12 +13,15 @@ public:
         scalar z, g, c, eta, hResidual, cResidual;
         bool clipped;
     };
-    //- 4-D multilinear stencil of one query point: 16 corner nodes and weights.
-    //  Built once per point and shared by every column (field) read there.
-    //  Weights use the same product order as the single-column lookup, so a
-    //  column read through a stencil is bit-identical to lookup().
+    //- 4-D multilinear stencil of one query point: the corners with a nonzero
+    //  weight (at most 16) in corner order. Built once per point and shared by
+    //  every column read there. A weight is the product ((f0*f1)*f2)*f3, the
+    //  same rounding sequence as before; corners of exactly zero weight (a
+    //  coordinate on an axis node: c=0 and eta=0 bounds, g=0, clipped Z) add
+    //  only +-0 to the sum and are dropped, so every column stays bit-identical.
     struct Stencil
     {
+        label n;
         label node[16];
         scalar w[16];
     };
@@ -38,7 +41,7 @@ private:
     labelList fieldAt_;   // slot -> field
     bool identityOrder_;  // slot == field for every column
     //- Column indices used by coordinates()/progressSource() (no string search per call)
-    label iCu_, iCb_, iH_, iHad_, iHmin_, iHmax_, iOmegaC_;
+    label iCu_, iCb_, iH_, iHad_, iHmin_, iHmax_, iOmegaC_, iT_;
     //- Constant axis positions of c=0 and eta=0 (identical to locate(2,0)/locate(3,0))
     label leftC0_, leftEta0_;
     scalar tC0_, tEta0_;
@@ -78,8 +81,9 @@ public:
         scalar interpolate(const Stencil& s, label field) const
         {
             scalar result=0;
-            for(label corner=0;corner<16;++corner)
-                result+=s.w[corner]*packed_[s.node[corner]*nFields_+slot_[field]];
+            const label k=slot_[field];
+            for(label corner=0;corner<s.n;++corner)
+                result+=s.w[corner]*packed_[s.node[corner]*nFields_+k];
             return result;
         }
         //- All columns through a stencil; out must hold nFields() values.

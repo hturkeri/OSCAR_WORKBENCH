@@ -136,6 +136,10 @@ aynı stencil, sütun başına aynı köşe toplama sırası.
 - `controlDict` → `functions` içinde `fgm_Y` geçiyorsa (probes, fieldAverage…) bütün
   türler her iterasyon hesaplanır; fonksiyon nesneleri alanı doğrudan kayıttan okur.
 - Eski davranış: `constant/fgmProperties` içinde `deferSpecies false;`.
+- Stencil yalnızca sıfır olmayan ağırlıklı köşeleri tutar (c=0/eta=0 sınır sorgularında 16
+  köşenin 12'si, g=0'da yarısı sıfırdır); ağırlıklar eksen başına çarpanlardan aynı çarpım
+  sırasıyla kurulur. `enthalpyAtTemperature` T(eta) düğümlerini tek (Z,g,c) stencil'den okur.
+  İkisi de bit-bit aynıdır.
 - Ölçüm ve bit-bit denetim: `tests/deferredColumns/OKU_BENI.md`.
 Tablo tüm işlemcilerde bir kez okunur. Her işlemciye ait hücre ve yüz sorguları yereldir.
 
