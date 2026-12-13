@@ -61,6 +61,8 @@ def main(argv=None):
         w.model.run.cores = launcher_cores
         w.refresh_all()
     w.show()
+    from .ui.mcp_live import install as install_live_mcp
+    install_live_mcp(w)          # canlı MCP (mihad-cfd-canli); --no-mcp / MIHAD_CFD_NO_MCP=1 kapatır
     if case_arg is not None:
         w.open_case(case_arg)
     elif session[0] == "open" and session[1]:

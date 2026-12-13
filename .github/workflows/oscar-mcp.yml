@@ -6,8 +6,8 @@ on:
     branches: [main]
     paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/core/**", ".github/workflows/oscar-mcp.yml"]
   pull_request:
-    paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/**", "bilesenler/oscar/GUI/tests/**",
-            ".github/workflows/oscar-mcp.yml"]
+    paths: ["mcp_servers/oscar/**", "mcp_servers/mihad_cfd_canli/**", "mcp_servers/mihad_canli/mihad_mcp_kopru.py",
+            "bilesenler/oscar/GUI/foamstudio/**", "bilesenler/oscar/GUI/tests/**", ".github/workflows/oscar-mcp.yml"]
   workflow_dispatch:
 
 permissions:
@@ -45,3 +45,11 @@ jobs:
         run: python -m pytest -q bilesenler/oscar/GUI/tests/test_debug_report.py
       - name: selftest
         run: python -I mcp_servers/oscar/run_oscar_mcp.py --selftest --repo "$PWD" --work-dir /tmp/oscar_work --state-dir /tmp/oscar_state
+      - name: Canlı MCP (mihad-cfd-canli) - gerçek FoamStudio penceresi, offscreen Qt
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglu1-mesa
+          python -m pip install PySide6-Essentials vtk pyvista pyvistaqt pyqtgraph QtPy
+          python -m pytest -q bilesenler/oscar/GUI/tests/test_mcp_live.py
+          python -I mcp_servers/mihad_cfd_canli/cfd_mcp_kopru.py --repo "$PWD" --list-instances
