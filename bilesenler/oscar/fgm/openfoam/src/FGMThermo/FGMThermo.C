@@ -95,10 +95,11 @@ tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const sc
 {
     tmp<scalarField> t(new scalarField(h.size()));
     const auto& tab=chemistry_.table();
+    const label iT=tab.field("T_K");
     forAll(h,i)
     {
         label k=cells[i];auto q=tab.coordinates(chemistry_.Z()[k],chemistry_.variance()[k],chemistry_.progress()[k],h[i]);
-        t.ref()[i]=tab.lookup(tab.field("T_K"),q.z,q.g,q.c,q.eta);
+        t.ref()[i]=tab.lookup(iT,q.z,q.g,q.c,q.eta);
     }
     return t;
 }
@@ -106,11 +107,12 @@ tmp<scalarField> FGMThermo::THE(const scalarField& h,const scalarField&,const sc
 {
     tmp<scalarField> t(new scalarField(h.size()));
     const auto& tab=chemistry_.table();
+    const label iT=tab.field("T_K");
     forAll(h,i)
     {
         auto q=tab.coordinates(chemistry_.Z().boundaryField()[p][i],chemistry_.variance().boundaryField()[p][i],
                               chemistry_.progress().boundaryField()[p][i],h[i]);
-        t.ref()[i]=tab.lookup(tab.field("T_K"),q.z,q.g,q.c,q.eta);
+        t.ref()[i]=tab.lookup(iT,q.z,q.g,q.c,q.eta);
     }
     return t;
 }

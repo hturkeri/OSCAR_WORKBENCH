@@ -3,6 +3,8 @@
 // progressSource, enthalpyAtTemperature) bit desenleriyle (hex) yazar. Eski ve yeni
 // kütüphaneyle ayrı derlenip çıktılar karşılaştırılır. FGM_STENCIL tanımlıysa (yeni API)
 // stencil/interpolate/interpolateAll yolunun lookup ile bit-bit aynı olduğu da denetlenir.
+// FGM_SLOTS tanımlıysa sütun yeniden sıralamasının (setLeadingColumns/interpolateSlots) hiçbir
+// biti değiştirmediği de denetlenir.
 // Kullanım: fgmLookupEquiv <tablo> <çıktı> [rastgeleSayısı=20000] [tohum=12345]
 #include "FGMTable.H"
 #include <cstdio>
@@ -83,9 +85,43 @@ int main(int argc,char* argv[])
         ++nCoord;
     }
     std::fclose(out);
+#ifdef FGM_SLOTS
+    // Column reordering (FGMCombustion moves the per-iteration columns to the
+    // front of each packed row) must not change a single bit: lookup() of every
+    // column and interpolateSlots() of the active/deferred ranges are compared
+    // with the values read before the reorder.
+    long slotMism=0;
+    {
+        std::vector<std::vector<double>> before(pts.size(),std::vector<double>(nF));
+        for(size_t i=0;i<pts.size();++i)
+            for(label f=0;f<nF;++f)before[i][f]=tab.lookup(f,pts[i][0],pts[i][1],pts[i][2],pts[i][3]);
+        DynamicList<label> lead;
+        for(label f=nF-1;f>=0;--f) if(tab.names()[f].find("Y_")!=0) lead.append(f);
+        tab.setLeadingColumns(lead);
+        const label nA=lead.size();
+        std::vector<double> buf(nF);
+        for(size_t i=0;i<pts.size();++i)
+        {
+            const auto& p=pts[i];
+            for(label f=0;f<nF;++f)
+                if(bits(tab.lookup(f,p[0],p[1],p[2],p[3]))!=bits(before[i][f]))++slotMism;
+            FGMTable::Stencil s; tab.stencil(p[0],p[1],p[2],p[3],s);
+            tab.interpolateSlots(s,0,nA,buf.data());
+            tab.interpolateSlots(s,nA,nF-nA,buf.data()+nA);
+            for(label k=0;k<nF;++k)
+                if(bits(buf[k])!=bits(before[i][tab.fieldAtSlot(k)]))++slotMism;
+            std::vector<double> all(nF); tab.interpolateAll(s,all.data());
+            for(label f=0;f<nF;++f) if(bits(all[f])!=bits(before[i][f]))++slotMism;
+        }
+    }
+    mism+=slotMism;
+#endif
     Info<<"points "<<label(pts.size())<<" x "<<nF<<" columns, coordinate samples "<<label(nCoord)
 #ifdef FGM_STENCIL
         <<", stencil-path mismatches "<<label(mism)
+#endif
+#ifdef FGM_SLOTS
+        <<" (column-reorder mismatches "<<label(slotMism)<<")"
 #endif
         <<nl;
     return mism?1:0;

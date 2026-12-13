@@ -119,6 +119,28 @@ sonuçlarıyla devam etmek için startFrom/latestTime kullanın ve yalnız solve
   nonadiabatic flamelet kimyası değildir. Isı akısı için Le=1 entalpi difüzyonu kullanılır.
 
 Tür alanları `fgm_Y_*`, kaynak `fgm_omega_C_kg_m3_s` olarak yazılır.
+
+### Ertelenmiş tür sütunları (`deferSpecies`)
+
+Her `correct()` çağrısında yalnızca denklemlerin, termonun ve tanılamanın okuduğu
+tablo sütunları (T, rho, cp, cv, R, mu, lambda, omega_C, h sınırları, C_u/C_b, hc…;
+GRI-3.0 tablosunda 70 sütunun 17'si) enterpole edilir. `Y_*` tür sütunları her
+noktanın son girdileriyle (Z, Zvar, C, ha bit deseni) yalnızca yazma anında ya da
+`property()` ile okunduğunda hesaplanır. Değerler eski yolla bit-bit aynıdır:
+aynı stencil, sütun başına aynı köşe toplama sırası.
+
+- Sprey çözücülerinde taşıyıcı türleri (`fgmCarrierThermo` → `tableFields`) damlacık
+  buharlaşması her iterasyonda okuduğu için ertelenmez (`FGMSprayThermo` bunları
+  `require()` ile bildirir). Arayüzün yazdığı tam mekanizma taşıyıcısında bu, sprey
+  çözücülerinde bütün türlerin her iterasyon hesaplanması demektir.
+- `controlDict` → `functions` içinde `fgm_Y` geçiyorsa (probes, fieldAverage…) bütün
+  türler her iterasyon hesaplanır; fonksiyon nesneleri alanı doğrudan kayıttan okur.
+- Eski davranış: `constant/fgmProperties` içinde `deferSpecies false;`.
+- Stencil yalnızca sıfır olmayan ağırlıklı köşeleri tutar (c=0/eta=0 sınır sorgularında 16
+  köşenin 12'si, g=0'da yarısı sıfırdır); ağırlıklar eksen başına çarpanlardan aynı çarpım
+  sırasıyla kurulur. `enthalpyAtTemperature` T(eta) düğümlerini tek (Z,g,c) stencil'den okur.
+  İkisi de bit-bit aynıdır.
+- Ölçüm ve bit-bit denetim: `tests/deferredColumns/OKU_BENI.md`.
 Tablo tüm işlemcilerde bir kez okunur. Her işlemciye ait hücre ve yüz sorguları yereldir.
 
 ## Kontroller
