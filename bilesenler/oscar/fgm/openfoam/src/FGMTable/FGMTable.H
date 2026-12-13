@@ -28,10 +28,15 @@ private:
     labelList shape_;
     scalar referencePressure_;
     label nFields_;
-    //- Node-major (interleaved) table: packed_[node*nFields_ + field].
+    //- Node-major (interleaved) table: packed_[node*nFields_ + slot_[field]].
     //  All columns of one node are contiguous, so a 16-corner gather of all
     //  columns reads 16 short contiguous rows instead of 16*nFields scattered values.
+    //  The slot order can be changed (setLeadingColumns) so that the columns a
+    //  solver reads every iteration form a contiguous prefix of each row.
     List<scalar> packed_;
+    labelList slot_;      // field -> slot in a packed row
+    labelList fieldAt_;   // slot -> field
+    bool identityOrder_;  // slot == field for every column
     //- Column indices used by coordinates()/progressSource() (no string search per call)
     label iCu_, iCb_, iH_, iHad_, iHmin_, iHmax_, iOmegaC_;
     //- Constant axis positions of c=0 and eta=0 (identical to locate(2,0)/locate(3,0))
@@ -48,6 +53,13 @@ public:
     label field(const string& name) const;
     const List<string>& names() const { return names_; }
     label nFields() const { return nFields_; }
+    //- Position of a column inside a packed row (identity until setLeadingColumns)
+    label slot(label field) const { return slot_[field]; }
+    label fieldAtSlot(label slot) const { return fieldAt_[slot]; }
+    //- Repack the table so that `fields` occupy slots 0..n-1 in the given order;
+    //  the remaining columns follow in table order. Values are moved, never
+    //  changed, so every lookup stays bit-identical.
+    void setLeadingColumns(const labelList& fields);
     scalar referencePressure() const {return referencePressure_;}
     bool contains(scalar z, scalar g, scalar c, scalar eta) const
     {
@@ -67,12 +79,16 @@ public:
         {
             scalar result=0;
             for(label corner=0;corner<16;++corner)
-                result+=s.w[corner]*packed_[s.node[corner]*nFields_+field];
+                result+=s.w[corner]*packed_[s.node[corner]*nFields_+slot_[field]];
             return result;
         }
         //- All columns through a stencil; out must hold nFields() values.
         //  Per column the accumulation order is corner 0..15 as in lookup().
         void interpolateAll(const Stencil& s, scalar* out) const;
+        //- Contiguous slot range [first, first+n) through a stencil;
+        //  out[k] is the column fieldAtSlot(first+k). Per column the
+        //  accumulation is exactly that of interpolate()/interpolateAll().
+        void interpolateSlots(const Stencil& s, label first, label n, scalar* out) const;
 
     Coordinates coordinates(scalar z, scalar variance, scalar C, scalar ha) const;
     //- As above; also returns the stencil of (q.z,q.g,q.c,q.eta) for reuse

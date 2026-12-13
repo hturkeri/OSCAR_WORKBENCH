@@ -91,6 +91,9 @@ FGMTable::FGMTable(const fileName& path)
     nFields_=names_.size();
     if (count>labelMax/nFields_) FatalErrorInFunction<<"Table too large"<<exit(FatalError);
     packed_.setSize(count*nFields_);
+    slot_=identity(nFields_);
+    fieldAt_=identity(nFields_);
+    identityOrder_=true;
     forAll(data_,f)
     {
         const scalarField& col=data_[f];
@@ -147,18 +150,50 @@ scalar FGMTable::lookup(label f,scalar z,scalar g,scalar c,scalar eta) const
     stencil(z,g,c,eta,s);
     return interpolate(s,f);
 }
-void FGMTable::interpolateAll(const Stencil& s,scalar* __restrict__ out) const
+void FGMTable::interpolateSlots(const Stencil& s,label first,label n,scalar* __restrict__ out) const
 {
-    const label n=nFields_;
-    for(label f=0;f<n;++f) out[f]=0;
+    const label stride=nFields_;
+    for(label k=0;k<n;++k) out[k]=0;
     for(label corner=0;corner<16;++corner)
     {
         const scalar w=s.w[corner];
-        const scalar* __restrict__ row=packed_.cdata()+s.node[corner]*n;
+        const scalar* __restrict__ row=packed_.cdata()+s.node[corner]*stride+first;
         // Element-wise only (no reduction across columns): vectorisation keeps
         // each column's corner order 0..15, identical to lookup().
-        for(label f=0;f<n;++f) out[f]+=w*row[f];
+        for(label k=0;k<n;++k) out[k]+=w*row[k];
     }
+}
+void FGMTable::interpolateAll(const Stencil& s,scalar* __restrict__ out) const
+{
+    if(identityOrder_) { interpolateSlots(s,0,nFields_,out); return; }
+    List<scalar> bySlot(nFields_);
+    interpolateSlots(s,0,nFields_,bySlot.data());
+    for(label k=0;k<nFields_;++k) out[fieldAt_[k]]=bySlot[k];
+}
+void FGMTable::setLeadingColumns(const labelList& fields)
+{
+    labelList order(nFields_,-1);
+    boolList taken(nFields_,false);
+    label k=0;
+    for(const label f:fields)
+    {
+        if(f<0 || f>=nFields_) FatalErrorInFunction<<"Invalid column "<<f<<exit(FatalError);
+        if(taken[f]) continue;
+        taken[f]=true; order[k++]=f;
+    }
+    for(label f=0;f<nFields_;++f) if(!taken[f]) order[k++]=f;
+    if(order==fieldAt_) return;
+    const label count=nFields_?packed_.size()/nFields_:0;
+    List<scalar> row(nFields_);
+    for(label n=0;n<count;++n)
+    {
+        scalar* r=packed_.data()+n*nFields_;
+        for(label j=0;j<nFields_;++j) row[j]=r[slot_[order[j]]];
+        for(label j=0;j<nFields_;++j) r[j]=row[j];
+    }
+    fieldAt_=order;
+    forAll(order,j) slot_[order[j]]=j;
+    identityOrder_=(order==identity(nFields_));
 }
 FGMTable::Coordinates FGMTable::coordinates(scalar z,scalar variance,scalar C,scalar h) const
 {

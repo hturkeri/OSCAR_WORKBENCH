@@ -32,6 +32,9 @@ FGMSprayThermo::FGMSprayThermo
     if(tableFields_.size()!=species().size() || zWeights_.size()!=species().size()
        || cWeights_.size()!=species().size())
         FatalErrorInFunction<<"Carrier field/weight counts differ"<<exit(FatalError);
+    // The parcels read the carrier species every iteration (evaporation uses
+    // all of them), so their table columns are not deferred to write time.
+    reaction_.require(tableFields_);
     syncSpecies();
     // Match the formation-enthalpy reference actually used by the PDF table.
     scalarField hc(mesh.nCells(),Zero);
