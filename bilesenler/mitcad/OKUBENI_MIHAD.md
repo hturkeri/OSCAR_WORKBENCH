@@ -36,7 +36,21 @@ Belge: `core/model-api/src/commands.md` > *Selection sets*.
 
 Kod: `app/OcctViewer.cpp` (`hideFaces`, `showHiddenFaces`, `updateVisiblePart`), `app/MainWindowContextMenu.cpp`.
 
+### 3. Workbench'ten açılınca Kaydet hep etkin
+
+MitCad, kaydedilmemiş değişiklik yokken Kaydet'i kapatır ("no unsaved changes"). Workbench Geometri hücresi MitCad'i
+`MITCAD_WORKBENCH_SAVE=1` ortam değişkeniyle açar; bu derlemede Kaydet o zaman da etkindir ve tasarımı dosyasına
+yazar (Workbench dosyayı izler). Kod: `app/files/MainWindowFiles.cpp` (`workbenchSave`, `runs.saveEnabled`).
+Windows derlemesi gerektirir; eski derlemede Workbench yine de açılan tasarımı canlı bağlantıyla alır (aşağıda).
+
 ## Workbench ve polyMesher
+
+Workbench **Geometri (MitCad)** hücresinde çift tık MitCad'i hücrenin `geometri.mitcad` belgesiyle açar. Workbench
+MitCad'in yerel MCP dinleyicisine bağlanır (`workbench/engines/mitcad_live.py`, `document_list` / `document_save`):
+pencerede başka bir tasarım açılırsa (Dosya > Aç) içeriği hücre belgesine kopyalanır ve kullanıcı onu her
+kaydettiğinde yeniden alınır; STEP / IGES gibi içe aktarılmış, hiç kaydedilmemiş tasarım önce hücre klasörüne
+kaydettirilir. Hücre belgesi değişince geometri otomatik güncellenir (STEP + adlı yüzler) ve alt Ağ (polyMesher)
+hücresine aktarılır; hücre ayarı `auto_mesh_after_edit: true` ise ağ da üretilir.
 
 Workbench'te **Dış Veri** hücresine bir `.mitcad` dosyası verilir. Güncellemede Workbench arayüzsüz
 

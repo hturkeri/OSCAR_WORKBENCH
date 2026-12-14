@@ -402,6 +402,25 @@ class Updater:
             with prj.lock:
                 prj._set_state(c, CellState.UPDATE_REQUIRED)
 
+    @journaled_updater
+    def refresh_cell(self, uid: str) -> None:
+        """Tek hücreyi yenile (ANSYS: hücrede Refresh): üst verisi değişmişse (REFRESH_REQUIRED) veriyi alır
+        (motorda varsa refresh(ctx)) ve UPDATE_REQUIRED olur. Yenilenmesi gerekmiyorsa bir şey yapmaz."""
+        prj = self.project
+        c = prj.get_cell(uid)
+        if c.state != CellState.REFRESH_REQUIRED:
+            return
+        eng = self.engine_for(c)
+        if eng is not None and hasattr(eng, "refresh"):
+            try:
+                with prj.lock:
+                    ctx = self.make_context(c)
+                eng.refresh(ctx)
+            except Exception as exc:  # noqa: BLE001
+                self.log("warning", f"[{c.uid}] yenileme hatası: {exc}")
+        with prj.lock:
+            prj._set_state(c, CellState.UPDATE_REQUIRED)
+
     def cancel(self) -> None:
         """Varsayılan iptal olayını tetikle (GUI 'Durdur')."""
         self.cancel_event.set()

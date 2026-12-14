@@ -188,6 +188,7 @@ def script_namespace(project: "Project", updater: "Updater") -> dict[str, Any]:
         "wb": project, "project": project, "updater": updater,
         "update_project": updater.update_project, "update_cell": updater.update_cell,
         "update_system": updater.update_system, "refresh_project": updater.refresh_project,
+        "refresh_cell": updater.refresh_cell,
         "update_design_points": updater.update_design_points,
         "set_parameter": project.set_parameter, "save": save, "archive": project.archive,
         "run_doe": lambda uid: dx.run_doe(project, updater, uid),
