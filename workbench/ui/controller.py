@@ -79,6 +79,7 @@ class ProjectController(QObject):
         self._queued_updates: list[str] = []
         self._edit_seen: set[str] = set()        # açık düzenlemede kaydı alınmış hücreler (kapanış iletisi için)
         self._edit_deferred: set[str] = set()    # güncelleme sürerken kaydedilen (alınması ertelenen) düzenlemeler
+        self._edit_transfer: set[str] = set()    # kaydedilip otomatik güncellenen; bitince alt ağ hücreleri yenilenir
         self._edit_timer = QTimer(self)
         self._edit_timer.setInterval(500)
         self._edit_timer.timeout.connect(self._poll_edits)
@@ -608,7 +609,9 @@ class ProjectController(QObject):
             if proc.poll() is not None:
                 del self._edits[uid]
                 self._collect(uid, eng, ctx)
-            elif getattr(eng, "live_collect", False):
+                continue
+            self._edit_poll(uid, eng, ctx)
+            if getattr(eng, "live_collect", False):
                 # yazılım açıkken "Workbench'e Kaydet": damga değiştiyse hemen al (pencere açık kalır)
                 if self._edit_changed_now(eng, ctx):
                     self._collect(uid, eng, ctx, final=False)
@@ -616,6 +619,21 @@ class ProjectController(QObject):
                     self._hint_unsaved_result(uid, eng, ctx)
         if not self._edits:
             self._edit_timer.stop()
+
+    def _edit_poll(self, uid, eng, ctx):
+        """Yazılım açıkken motorun canlı izlemesi (ör. MitCad'de açılan başka tasarımı hücre belgesine almak).
+        Motor bildirmek istediği iletileri döndürür."""
+        fn = getattr(eng, "edit_poll", None)
+        if not callable(fn):
+            return
+        try:
+            msgs = fn(ctx) or []
+        except Exception as exc:  # noqa: BLE001
+            msgs = [("warning", f"canlı izleme hatası: {exc}")]
+        for item in msgs:
+            level, msg = item if isinstance(item, tuple) else ("info", str(item))
+            self.logMessage.emit(level, f"{uid}: {msg}")
+            self.statusMessage.emit(f"{uid}: {msg}")
 
     @staticmethod
     def _edit_changed_now(eng, ctx) -> bool:
@@ -691,9 +709,7 @@ class ProjectController(QObject):
             self._op("Düzenleme ayarları uygulanamadı", do)
             self.logMessage.emit("info", f"{uid}: düzenleme ayarları alındı")
             if getattr(eng, "auto_update_after_edit", False):
-                self.logMessage.emit("info", f"{uid}: {getattr(eng, 'title', 'yazılım')} belgesi kaydedildi — hücre "
-                                             "arka planda otomatik güncelleniyor (alt hücreler yeni veriyi alacak)")
-                self._queue_update(uid)
+                self._auto_update_after_edit(uid, eng)
         elif final and uid in self._edit_seen:
             self.logMessage.emit("info", f"{uid}: yazılım kapatıldı (son kayıt zaten alınmıştı)")
         elif final and (new is not None or getattr(eng, "auto_update_after_edit", False)):
@@ -784,6 +800,64 @@ class ProjectController(QObject):
                 same = v == par.value
             if not same:
                 p.set_parameter(par.id, v)
+
+    def _mesh_downstream(self, uid) -> list:
+        """Hücrenin altındaki Ağ hücreleri (geçişli, bağımlılık sırasıyla)."""
+        from workbench.core.registry import CellType
+        try:
+            return [d for d in self.project.downstream(uid) if d.type == CellType.MESH]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _auto_update_after_edit(self, uid, eng):
+        """Kaydedilen belge: hücre arka planda güncellenir ve yeni veri alt Ağ hücresine aktarılır (Yenile). Hücre
+        ayarı `auto_mesh_after_edit` açıksa ağ da üretilir (Ağ hücresinin güncellemesi geometriyi önce günceller)."""
+        title = getattr(eng, "title", "yazılım")
+        cell = self.project.cells.get(uid)
+        meshes = self._mesh_downstream(uid)
+        if meshes and bool(((cell.settings if cell else None) or {}).get("auto_mesh_after_edit")):
+            names = ", ".join(m.uid for m in meshes)
+            self.logMessage.emit("info", f"{uid}: {title} belgesi kaydedildi — geometri güncellenip ağ ({names}) "
+                                         "arka planda otomatik üretiliyor")
+            for m in meshes:
+                self._queue_update(m.uid)
+            return
+        tail = (f"; bitince yeni geometri ağ hücresine ({', '.join(m.uid for m in meshes)}) aktarılacak"
+                if meshes else " (alt hücreler yeni veriyi alacak)")
+        self.logMessage.emit("info", f"{uid}: {title} belgesi kaydedildi — hücre arka planda otomatik "
+                                     f"güncelleniyor{tail}")
+        if meshes:
+            self._edit_transfer.add(uid)
+        self._queue_update(uid)
+
+    def _transfer_after_edit(self, ok: bool):
+        """Otomatik güncellenen (kaydedilen) hücre güncel olduysa alt Ağ hücrelerini yenile: yeni geometri ağ
+        hücresine aktarılır (ANSYS: Refresh), hücre 'güncelleme gerekiyor' olur; çift tık polyMesher'ı yeni
+        geometriyle açar."""
+        if not self._edit_transfer or self.project is None:
+            return
+        from .icons import norm_state as _ns
+        for uid in list(self._edit_transfer):
+            cell = self.project.cells.get(uid)
+            if cell is None:
+                self._edit_transfer.discard(uid)
+                continue
+            if _ns(cell.state) != "uptodate":
+                if self._label == f"{uid} güncellemesi":     # bu hücrenin güncellemesi başarısız / durduruldu
+                    self._edit_transfer.discard(uid)
+                continue
+            self._edit_transfer.discard(uid)
+            done = []
+            for m in self._mesh_downstream(uid):
+                if _ns(m.state) != "refresh":
+                    continue
+                if self._op("Ağ hücresi yenilenemedi", lambda u=m.uid: (self.updater.refresh_cell(u), True)[1]):
+                    done.append(m.uid)
+            if done:
+                self.logMessage.emit("info", f"{uid}: yeni geometri ağ hücresine aktarıldı ({', '.join(done)}: "
+                                             "'güncelleme gerekiyor'; Güncelle ile ağ üretin ya da çift tıkla "
+                                             "polyMesher'da açın)")
+                self.statusMessage.emit(f"{uid}: yeni geometri {', '.join(done)} hücresine aktarıldı")
 
     def _queue_update(self, uid):
         """Hücreyi arka planda güncelle; bir güncelleme sürüyorsa bitince başlat."""
@@ -1468,6 +1542,7 @@ class ProjectController(QObject):
         self.busyChanged.emit(False)
         self.dirty = True
         self.updateFinished.emit(ok)
+        self._transfer_after_edit(ok)
         uid, self._pending_edit = getattr(self, "_pending_edit", None), None
         if uid:
             if ok and not cancelled:

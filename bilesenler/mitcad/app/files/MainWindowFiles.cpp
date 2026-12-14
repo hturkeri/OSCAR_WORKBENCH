@@ -263,6 +263,14 @@ QJsonObject dropPlacement(const gp_Pnt& worldPoint, const gp_Dir& worldNormal, c
 // The gap between files imported side by side into a design (mitcad#1894).
 constexpr double kImportGapMm = 10.0;
 
+// MiHAD Workbench starts MitCad with MITCAD_WORKBENCH_SAVE=1: Save stays
+// enabled with no unsaved changes, so a design just opened can be written to
+// its file (Workbench takes the design from the file it watches).
+bool workbenchSave() {
+  static const bool on = qEnvironmentVariableIntValue("MITCAD_WORKBENCH_SAVE") != 0;
+  return on;
+}
+
 } // namespace
 
 // Design files of other formats into the open design (mitcad#1894,
@@ -312,7 +320,10 @@ void MainWindow::registerFileCommands() {
   // A change since it was saved (the title's mark, which updateWindowTitle
   // keeps; it refreshes Save's state too), an untitled design, or a
   // read-only window, whose Save offers a copy or a new version.
-  runs.saveEnabled = [this] { return isWindowModified() || m_filePath.isEmpty() || windowReadOnly(); };
+  // (MiHAD: always, when Workbench started MitCad, workbenchSave.)
+  runs.saveEnabled = [this] {
+    return isWindowModified() || m_filePath.isEmpty() || windowReadOnly() || workbenchSave();
+  };
   for (const CommandDef& fileCommand : fileDocumentCommands(runs)) {
     m_registry->add(fileCommand);
   }

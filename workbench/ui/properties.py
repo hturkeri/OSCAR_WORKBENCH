@@ -171,6 +171,13 @@ class PropertiesPanel(QWidget):
                 self._row(gs, "Düzenle", "çift tık akış alanını persistCAD'de açar; sağ tık ▸ Swirler Designer'ı Aç")
                 ns = [x.get("name") for x in (cell.outputs or {}).get("named_selections", []) or []]
                 self._row(gs, "İsimli yüzler (STEP)", ", ".join(n for n in ns if n) or "(güncellemeden sonra)")
+            elif cell.engine_id == "mitcad":
+                gm = self._section("MitCad")
+                self._row(gm, "Düzenle", "çift tık MitCad'i açar; Kaydet (Ctrl+S) ya da MitCad'de başka bir tasarım "
+                                         "açmak hücre belgesine alınır, geometri güncellenir ve ağ hücresine aktarılır")
+                auto = bool((cell.settings or {}).get("auto_mesh_after_edit"))
+                self._row(gm, "Kaydedince ağı da üret", ("açık" if auto else "kapalı") +
+                          "  (ayar: auto_mesh_after_edit = true / false)")
         s = self._section("Ayarlar (düzenlenebilir)")
         s.setData(0, ROLE_PATH, ("__settings__",))
         self._fill_dict(s, cell.settings or {}, ())

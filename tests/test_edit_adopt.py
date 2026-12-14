@@ -493,7 +493,9 @@ def test_persistcad_save_regenerates_once_and_same_content_does_nothing(pc_ctrl,
     edit_and_wait(c, "A1")
     assert pump(lambda: not c.busy and states(c)["A1"] == "uptodate")
     st = states(c)
-    assert st["A1"] == "uptodate" and st["A2"] == "refresh"
+    # yeni geometri ağ hücresine aktarıldı (Yenile): A2 'güncelleme gerekiyor', alttakiler yenileme bekler
+    assert st["A1"] == "uptodate" and st["A2"] == "update" and st["A3"] == "refresh", st
+    assert "yeni geometri ağ hücresine aktarıldı (A2" in text(c)
     assert mkapp_runs(c.bin) == n0 + 1
     assert c.project.cells["A1"].settings["param_values"]["W"] == 95.0
     # aynı içerik (yalnız biçim / zaman damgası değişti): hiçbir şey yeniden üretilmez, durum değişmez
@@ -506,3 +508,20 @@ def test_persistcad_save_regenerates_once_and_same_content_does_nothing(pc_ctrl,
     (c.bin / "scenario.json").write_text(json.dumps({"mode": "none"}))
     edit_and_wait(c, "A1")
     assert states(c) == before and mkapp_runs(c.bin) == n0 + 1
+
+
+def test_save_with_auto_mesh_updates_mesh_cell(pc_ctrl, tmp_path):
+    """auto_mesh_after_edit: kaydedince geometri güncellenir ve ağ da üretilir (Ağ hücresi güncel olur)."""
+    c = pc_ctrl
+    pcad = tmp_path / "boru.pcad"
+    pcad.write_text(json.dumps({"schema": "persistcad/1", "name": "Boru", "features": [], "parameters": [
+        {"name": "W", "expr": "90", "kind": "length", "exposed": True}]}))
+    s = c.add_system("fluid_flow", (40, 40))
+    c.set_cell_settings(s.cells[0], {"pcad": str(pcad), "auto_mesh_after_edit": True})
+    assert c.update_project() and c.wait(60000)
+    (c.bin / "scenario.json").write_text(json.dumps({"mode": "change"}))
+    edit_and_wait(c, "A1")
+    assert pump(lambda: not c.busy and states(c)["A2"] == "uptodate"), text(c)
+    st = states(c)
+    assert st["A1"] == "uptodate" and st["A2"] == "uptodate" and st["A3"] == "refresh", st
+    assert "ağ (A2) arka planda otomatik üretiliyor" in text(c)

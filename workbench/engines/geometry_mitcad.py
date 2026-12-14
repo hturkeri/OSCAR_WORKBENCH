@@ -12,8 +12,13 @@ Gerçek arayüzler (mitcad-cli 0.81.0 ile doğrulandı):
 * Güncelleme: `mitcad-cli run wb_script.json --open geometri.mitcad --json --properties`. Betik JSON komut
   dizisidir: `set_parameter` (ifade birimiyle: "35 mm", "12 deg"), `recompute`, `export` (STEP). Belge DEĞİŞMEZ
   (`--save` verilmez); stdout = `{"report": {bodies, timeline}, "properties": {bodies: [... mass ...]}}`.
-* Düzenleme: `mitcad.exe --no-recovery [--set AD=DEĞER ...] geometri.mitcad`. Kullanıcı Ctrl+S ile kaydeder;
-  Workbench belge içeriği değişince (SHA-256) parametreleri alır ve hücreyi otomatik günceller (persistCAD gibi).
+* Düzenleme: `mitcad.exe --no-recovery --mcp-folder <hücre> [--set AD=DEĞER ...] geometri.mitcad`
+  (`MITCAD_WORKBENCH_SAVE=1`: MiHAD MitCad derlemesinde Kaydet değişiklik yokken de etkin). Kullanıcı Ctrl+S ile
+  kaydeder; Workbench belge içeriği değişince (SHA-256) parametreleri alır, hücreyi otomatik günceller ve yeni
+  geometriyi alt Ağ hücresine aktarır (Yenile; `auto_mesh_after_edit: true` ise ağı da üretir).
+  Pencerede başka bir tasarım açılırsa (Dosya > Aç ya da STEP / IGES içe aktarımı) Workbench bunu MitCad'in yerel MCP
+  dinleyicisinden (`mitcad_live`) görür: kayıtlı .mitcad hücre belgesine kopyalanır (kullanıcı onu her kaydettiğinde
+  yeniden), hiç kaydedilmemiş tasarım önce hücre klasörüne kaydettirilir (`edit_poll`). `MTAGWB_MITCAD_LIVE=0` kapatır.
 * İçe aktarma: `mitcad-cli import <STEP|IGES|BRep|STL|OBJ> --save`, `import-f3d`, `import-fcstd`, `import-ipt`.
 
 Adlandırılmış yüzler (geliştirme kalemi G1): MitCad dalı `tei/g1-named-faces` içinde geliştiriliyor (adlandırılmış
@@ -28,12 +33,15 @@ import datetime
 import json
 import math
 import os
+import re
 import shutil
+import time
 from pathlib import Path
 
 from workbench.core.registry import CellType
 
 from . import base as _base
+from . import mitcad_live as _live
 from .swirler_design import step_face_names
 from .base import (CellEngine, EngineError, EngineResult, check_cancel, file_stamp, find_exe, fmt_num, guarded,
                    json_content_sha256, launch_gui, num, read_json_atomic, run_process, settled, tool_setting,
@@ -357,6 +365,21 @@ def named_selections(report: dict, step: str | os.PathLike, log=lambda s: None) 
     return out
 
 
+#: canlı izleme durumu (hücre klasörü -> bağlantı, sonraki yoklama anı); edit_poll
+_LIVE: dict[str, dict] = {}
+LIVE_PERIOD = 2.0
+
+
+def untitled_name(name, cell_doc: str = DOC_NAME) -> str:
+    """Kaydedilmemiş (içe aktarılmış) tasarımın hücre klasöründeki dosya adı: MitCad'in verdiği addan,
+    hücre belgesiyle çakışmadan."""
+    stem = Path(str(name or "")).stem or "tasarim"
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .") or "tasarim"
+    if stem.lower() == Path(cell_doc).stem.lower():
+        stem += "_mitcad"
+    return stem + ".mitcad"
+
+
 def _now_iso() -> str:
     return datetime.datetime.now().isoformat(timespec="milliseconds")
 
@@ -546,8 +569,105 @@ class MitCadEngine(CellEngine):
         # --mcp-folder: canlı MCP bağlantısındaki asistan belgeyi yalnız bu hücre klasörüne kaydedebilsin (kullanıcı onayıyla)
         cmd = [exe, "--no-recovery", "--mcp-folder", str(doc.parent), *sets, str(doc)]
         ctx.log("MitCad açılıyor: " + _base.format_cmd(cmd))
-        return launch_gui(cmd, env=cli_env(ctx.settings), cwd=Path(exe).parent,
-                          log_path=ctx.workdir / "mitcad_gui.log")
+        env = cli_env(ctx.settings)
+        env["MITCAD_WORKBENCH_SAVE"] = "1"            # Kaydet değişiklik yokken de etkin (MiHAD MitCad derlemesi)
+        proc = launch_gui(cmd, env=env, cwd=Path(exe).parent, log_path=ctx.workdir / "mitcad_gui.log")
+        stamp = read_json_atomic(self.stamp_path(ctx), retries=1) or {}
+        stamp["pid"] = getattr(proc, "pid", None)
+        write_json_atomic(self.stamp_path(ctx), stamp)
+        _LIVE.pop(str(ctx.workdir), None)
+        return proc
+
+    # ------------------------------------------------------------------ canlı izleme (MitCad penceresi)
+    def edit_poll(self, ctx) -> list:
+        """MitCad açıkken (yaklaşık 2 s'de bir): pencerede hücre belgesi dışında bir tasarım açıldıysa onu hücre
+        belgesine al. Kaydedilmiş bir .mitcad açıldıysa (Dosya > Aç) içeriği hücre belgesine kopyalanır ve kullanıcı o
+        dosyayı her kaydettiğinde yeniden kopyalanır; hiç kaydedilmemiş bir tasarım (STEP / IGES / f3d ... içe
+        aktarımı) önce MitCad'e hücre klasörüne kaydettirilir. Hücre belgesi değişince olağan kayıt akışı
+        (collect_edit -> otomatik güncelleme -> ağ hücresine aktarım) çalışır. Dönen: [(düzey, ileti)]."""
+        if os.environ.get("MTAGWB_MITCAD_LIVE", "1").strip() in ("0", "false", "no", "hayir"):
+            return []
+        key = str(ctx.workdir)
+        st = _LIVE.setdefault(key, {"next": 0.0, "fails": 0, "client": None, "said": set()})
+        now = time.monotonic()
+        if now < st["next"]:
+            return []
+        st["next"] = now + LIVE_PERIOD
+        stamp = read_json_atomic(self.stamp_path(ctx), retries=1)
+        if not isinstance(stamp, dict):
+            return []
+        doc = Path(stamp.get("doc") or self.source_doc(ctx))
+        client = st.get("client")
+        if client is None or not client.connected:
+            client = _live.connect_instance(stamp.get("pid"), folder=doc.parent)
+            st["client"] = client
+            if client is None:
+                st["fails"] += 1
+                st["next"] = now + min(LIVE_PERIOD * (1 + st["fails"]), 10.0)
+                return []
+            st["fails"] = 0
+        try:
+            docs, _folders = client.documents()
+        except _live.LiveError:
+            client.close()
+            return []
+        return self._follow_document(ctx, client, docs, doc, stamp, st)
+
+    def _follow_document(self, ctx, client, docs, doc: Path, stamp: dict, st: dict) -> list:
+        msgs: list = []
+
+        def say(level, text):
+            if text not in st["said"]:              # aynı uyarı her turda yinelenmesin
+                st["said"].add(text)
+                msgs.append((level, text))
+        cur = _live.pick_document(docs)
+        if cur is None or cur.get("busy"):
+            return msgs
+        path = cur.get("path")
+        if path and _live.same_path(path, doc):
+            return msgs                                 # hücre belgesi: olağan Ctrl+S akışı
+        if not path:
+            # hiç kaydedilmemiş tasarım (içe aktarılmış STEP vb.): hücre klasörüne kaydettir
+            if not _live.document_modified(cur) or cur.get("editable") is False:
+                return msgs
+            target = doc.parent / untitled_name(cur.get("name"), doc.name)
+            try:
+                res = client.call("document_save", {"document": cur.get("document"), "path": str(target),
+                                                    "overwrite": True})
+            except _live.LiveError as exc:
+                say("warning", f"MitCad'deki kaydedilmemiş tasarım hücre klasörüne kaydedilemedi: {exc}")
+                return msgs
+            path = str(res.get("path") or target)
+            msgs.append(("info", f"MitCad'de içe aktarılan tasarım kaydedildi: {path}"))
+        src = Path(path)
+        if src.suffix.lower() != ".mitcad" or not src.is_file() or not settled(src, age=0.5):
+            return msgs
+        sha = json_content_sha256(src)
+        if not sha or (stamp.get("source") == str(src) and stamp.get("source_sha") == sha):
+            return msgs
+        if any(_live.same_path(d.get("path"), doc) and _live.document_modified(d) for d in docs):
+            say("warning", f"MitCad'de {src.name} açık, ama hücre belgesi {doc.name} başka bir pencerede kaydedilmemiş "
+                           "değişikliklerle açık: önce onu kaydedin ya da kapatın")
+            return msgs
+        try:
+            load_doc(src)
+        except EngineError as exc:
+            say("warning", str(exc))
+            return msgs
+        if sha != json_content_sha256(doc):
+            _backup(doc)
+            tmp = doc.with_name(doc.name + ".wb_tmp")
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, doc)
+            first = stamp.get("source") != str(src)
+            msgs.append(("info", (f"MitCad'de açılan {src.name} hücre belgesine alındı" if first else
+                                  f"{src.name} kaydedildi, hücre belgesine alındı") +
+                         " — geometri güncellenip ağ hücresine aktarılacak"))
+        cur_stamp = read_json_atomic(self.stamp_path(ctx), retries=1) or stamp
+        cur_stamp.update({"source": str(src), "source_sha": sha})
+        write_json_atomic(self.stamp_path(ctx), cur_stamp)
+        stamp.update({"source": str(src), "source_sha": sha})
+        return msgs
 
     def edit_changed(self, ctx) -> bool:
         stamp = read_json_atomic(self.stamp_path(ctx), retries=1)
@@ -557,6 +677,9 @@ class MitCadEngine(CellEngine):
         return stamp.get("stamp") != file_stamp(doc) and settled(doc)
 
     def end_edit(self, ctx) -> None:
+        st = _LIVE.pop(str(ctx.workdir), None)
+        if st and st.get("client") is not None:
+            st["client"].close()
         self.stamp_path(ctx).unlink(missing_ok=True)
 
     def edit_settings_changed(self, ctx, new) -> bool:
