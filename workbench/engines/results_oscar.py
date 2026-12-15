@@ -230,6 +230,12 @@ class OscarResultsEngine(CellEngine):
                 raise EngineError(f"foamstudio.json okunamadı: {case}")
             solver = (sol.outputs or {}).get("solver", "") or model.get("last_solver", "")
             metrics = collect_metrics(case, model, solver, st.get("extract"), ctx.log)
+            if st.get("exit_profile") is not None:   # yanma odası çıkış profili: OTDF, RTDF (exit_profile.py)
+                from .exit_profile import ExitProfileError, compute as exit_compute
+                try:
+                    metrics.update(exit_compute(case, st.get("exit_profile") or {}, ctx.log, ctx.workdir))
+                except ExitProfileError as exc:
+                    raise EngineError(f"Çıkış profili hesaplanamadı: {exc}") from exc
             apply_derived(metrics, st.get("derived"))
             ctx.workdir.mkdir(parents=True, exist_ok=True)
             foam = case / f"{case.name}.foam"

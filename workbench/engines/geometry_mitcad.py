@@ -437,6 +437,8 @@ class MitCadEngine(CellEngine):
         msgs = []
         if not os.path.isfile(src):
             msgs.append(f"MitCad belgesi bulunamadı: {src}")
+        if (ctx.cell.settings or {}).get("gate"):          # kapı kendi mitcad-cli'sini kullanır
+            return msgs
         if not os.path.isfile(cli_path(ctx.settings)):
             msgs.append(f"mitcad-cli bulunamadı: {cli_path(ctx.settings)} (Seçenekler > MitCad dizini).")
         return msgs
@@ -463,11 +465,63 @@ class MitCadEngine(CellEngine):
                            "direction": "output"})
         return params
 
+    def _gated_update(self, ctx, gate: dict, src: str) -> EngineResult:
+        """Parametreleri bir dış imalat/aero kapısından geçirerek uygula (ör. AeroJET).
+
+        Ayar: ``"gate": {"kind": "aerojet", "cmd": ["python", "-m", "aerojet"], "cwd": "<aerojet>",
+        "design": "<başlangıç .mitcad; boşsa hücre belgesi>"}``. Kapı ``apply --out <dp>/aerojet --step --json-last``
+        ile çağrılır: DFM + sert aero kriterleri, MitCAD yeniden kurulum, fillet onarımı, topoloji kontrolü, adlı
+        yüzlü STEP (inlet/outlet/periodic_*). Kapı reddederse hücre başarısız olur; geometri yazılmaz, ağ/çözüm
+        koşmaz. Son satır JSON: {"ok", "mitcad", "step", "faces", "report"} ya da {"ok": false, "error"}."""
+        cmd0 = list(gate.get("cmd") or [])
+        if not cmd0:
+            raise EngineError("gate.cmd eksik (ör. [\"python\", \"-m\", \"aerojet\"])")
+        out_dir = ctx.workdir / "aerojet"
+        shutil.rmtree(out_dir, ignore_errors=True)
+        vals = {k: v for k, v in self.values(ctx).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        design = gate.get("design") or src
+        cmd = cmd0 + ["apply", "--name", "dp", "--out", str(out_dir), "--step", "--json-last",
+                      "--note", f"MiHAD Workbench {ctx.cell.uid}"]
+        if design:
+            cmd += ["--design", str(design)]
+        for k, v in sorted(vals.items()):
+            cmd += ["--set", f"{k}={fmt_num(v)}"]
+        lines: list[str] = []
+        ctx.log(f"Kapı ({gate.get('kind', 'dış')}): {len(vals)} parametre")
+        rc = run_process(cmd, cwd=gate.get("cwd") or None, log=lambda s: None, cancel=ctx.cancel, capture=lines,
+                         echo=False, log_file=ctx.workdir / "kapi.log")
+        check_cancel(ctx)
+        res = None
+        for ln in reversed(lines):
+            ln = ln.strip()
+            if ln.startswith("{") and ln.endswith("}"):
+                try:
+                    res = json.loads(ln)
+                    break
+                except ValueError:
+                    continue
+        if rc != 0 or not res or not res.get("ok"):
+            why = (res or {}).get("error") or " | ".join([x for x in lines if x.strip()][-4:])
+            raise EngineError(f"Kapı reddetti ya da başarısız (kod {rc}): {why}")
+        step_src = res.get("step")
+        if not step_src or not os.path.isfile(step_src):
+            raise EngineError("Kapı STEP üretmedi")
+        step = ctx.workdir / STEP_OUT
+        shutil.copyfile(step_src, step)
+        named = named_selections({}, step, ctx.log)
+        metrics = {"n_named_selections": float(len(named))}
+        ctx.log(f"Kapı: OK, {len(named)} adlandırılmış yüz: " + ", ".join(n["name"] for n in named))
+        outputs = {"step": str(step), "mitcad": res.get("mitcad") or "", "named_selections": named, "bodies": [],
+                   "metrics": metrics, "gate_report": res.get("report") or "", "gate": gate.get("kind", "")}
+        return EngineResult(True, outputs=outputs, out_params=dict(metrics), message="Kapıdan geçti, STEP üretildi")
+
     @guarded
     def update(self, ctx) -> EngineResult:
         st = ctx.cell.settings or {}
         src = self.source_doc(ctx)
         ctx.workdir.mkdir(parents=True, exist_ok=True)
+        if st.get("gate"):
+            return self._gated_update(ctx, st["gate"], src)
         if not src:
             src_cell, ext_step = upstream_output(ctx, "step")
             if ext_step and os.path.isfile(ext_step):          # Dış Veri STEP geçişi (parametresiz)
