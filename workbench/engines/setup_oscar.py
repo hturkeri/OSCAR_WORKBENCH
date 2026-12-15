@@ -380,6 +380,8 @@ class OscarSetupEngine(CellEngine):
             ctx.log(f"[{lv}] {t}")
         if errs:
             raise EngineError("Vaka hatalı: " + " | ".join(errs))
+        if model.models.fgm_on:
+            self._prepare_fgm_table(ctx, case, model, w)
         w.initialize_properties_from_inlet()
         w.write_all(write_fields=True)
         fc = st.get("force_coeffs")
@@ -391,6 +393,41 @@ class OscarSetupEngine(CellEngine):
         write_json_atomic(ctx.workdir / ".written_stamp.json", {"stamp": _stamp(case / fs.model.PROJECT_FILE)})
         return {"case_dir": str(case), "solver": w.solver, "model_path": str(case / fs.model.PROJECT_FILE),
                 "inst": inst, "model": model}
+
+    def _prepare_fgm_table(self, ctx, case: Path, model, w) -> None:
+        """FGM vakası: PDF tablosunu çözücü biçimine çevirip constant/fgmTable'a koyar (sprey vakasında taşıyıcı
+        termo da). MiHAD CFD arayüzü bunu "Initialize / Calculate" öncesinde yapar; Workbench zinciri arayüzü açmadığı
+        için burada yapılır. Hücre ayarı "fgm_python": Cantera/SciPy'li yorumlayıcı (yoksa otomatik aranır)."""
+        import subprocess
+
+        from foamstudio.core import fgmlink as fl
+        st = ctx.cell.settings or {}
+        pdf = fl.resolve(case, model.models.fgm.pdf_dir)
+        if not fl.pdf_ready(pdf):
+            return                              # w.check() tablosuz vakayı zaten hatayla durdurur
+        liquid = w.liquid if model.models.dpm.enabled else ""
+        if not fl.needs_prepare(case, pdf, liquid, w.spray):
+            return
+        engine = fl.engine_dir(st.get("fgm_engine") or None)
+        py = [st["fgm_python"]] if st.get("fgm_python") else None
+        if py is None:
+            py, _info, tried = fl.find_python(None, engine)
+            if py is None:
+                raise EngineError("FGM tablosu hazırlanamadı: Cantera/SciPy'li Python bulunamadı (denenen: "
+                                  + ", ".join(tried) + "). Kurulum hücresi ayarı 'fgm_python' ile verin.")
+        prog, args = fl.prepare_cmd(py, engine, pdf, case / "constant", liquid, w.spray)
+        log = case / "fgm" / "log.prepare"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        ctx.log(f"FGM tablosu hazırlanıyor: {pdf} -> constant/fgmTable" + (f" (sıvı {liquid})" if liquid else ""))
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        with open(log, "w", encoding="utf-8") as fh:
+            r = subprocess.run([prog] + list(args), cwd=str(engine), stdout=fh, stderr=subprocess.STDOUT, env=env,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0 or not (case / "constant" / "fgmTable").is_file():
+            tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-6:]
+            raise EngineError("FGM tablosu hazırlanamadı (fgm/log.prepare): " + " | ".join(tail))
+        fl.write_case_table_stamp(case, pdf, liquid, w.spray)
+        w._table_loaded = False                 # hazırlanan kopya okunsun
 
     # ------------------------------------------------------------------ güncelle
     @guarded
