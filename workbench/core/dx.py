@@ -12,6 +12,9 @@ Optimizasyon::
      "max_evals": 60, "tol": 1e-4, "x0": {"P1": 0.5}, "scan_levels": 5, "insert_best": true,
      "keep": "best"|"all"|"none", "restart": false}
 
+    Vekil model (kısıtlı Bayesçi) optimizasyon: ``"method": "vekil-bo"`` (ayarlar ve ön süzgeç protokolü:
+    workbench/core/dx_bo.py; docs/DX_VEKIL_BO.md).
+
 İzleme sözleşmesi: docs/DX_IZLEME.md (dx_progress olayları, <dx hücre dizini>/run/ kayıtları, en_iyi/,
 best_paths/apply_best/read_run, sürdürme).
 """
@@ -853,17 +856,31 @@ def run_optimization(project: "Project", updater: "Updater", cell_uid: str,
         return False
     goal = st.get("goal", "min")
     sign = -1.0 if goal == "max" else 1.0
-    max_evals = int(st.get("max_evals", 60))
-    tol = float(st.get("tol", 1e-4))
     method = st.get("method", "nelder-mead")
+    if method == "vekil-bo":
+        from . import dx_bo
+        max_evals = dx_bo.max_evals_of(st)              # null = sınırsız (durma: durgunluk ya da kullanıcı)
+    else:
+        max_evals = int(st.get("max_evals", 60))
+    tol = float(st.get("tol", 1e-4))
     keys = list(var)
     lo = [var[k][0] for k in keys]
     hi = [var[k][1] for k in keys]
     x0_raw = st.get("x0", {})
+    steps: dict[str, float] = {}
+    for k_, s_ in (st.get("steps") or {}).items():     # imalat ızgarası: değerler bu adımın katlarına yuvarlanır
+        try:
+            steps[project.find_parameter(k_).id] = float(s_)
+        except KeyError:
+            pass
 
     def to_real(u: Sequence[float]) -> dict[str, float]:
         # float(): scipy numpy sayıları verir; motorlara (ör. persistCAD --set) "np.float64(..)" gitmesin
-        return {k: float(lo[i] + (hi[i] - lo[i]) * min(1.0, max(0.0, float(u[i])))) for i, k in enumerate(keys)}
+        out = {k: float(lo[i] + (hi[i] - lo[i]) * min(1.0, max(0.0, float(u[i])))) for i, k in enumerate(keys)}
+        if steps:
+            from .dx_bo import snap
+            out = {k: float(snap(v, steps.get(k), lo[i], hi[i])) for i, (k, v) in enumerate(out.items())}
+        return out
 
     x0 = []
     for i, k in enumerate(keys):
@@ -872,6 +889,8 @@ def run_optimization(project: "Project", updater: "Updater", cell_uid: str,
         else:
             x0.append(0.5)
     total = max_evals
+    if method == "vekil-bo" and max_evals >= 10 ** 9:     # sınırsız: ilerleme başlangıç taramasına göre
+        total = int(st.get("initial") or 2 * len(keys) + 2)
     if method == "scan":
         total = min(max_evals, int(st.get("scan_levels", 5)) ** len(keys))
 
@@ -1009,7 +1028,26 @@ def run_optimization(project: "Project", updater: "Updater", cell_uid: str,
 
     interrupted = False
     try:
-        if method == "scan":
+        if method == "vekil-bo":
+            from . import dx_bo
+            with project.lock:
+                pnames = [project.parameters[k].name for k in keys]
+
+            def ev(u: list[float]) -> dict | None:
+                n_before = len(history)
+                f(u)                                   # _Stop (bütçe/iptal) yukarıya geçer
+                if len(history) > n_before:
+                    return history[-1]
+                key = key_of(to_real(u))
+                return next((r for r in history if key_of(r) == key), None)
+
+            res = dx_bo.run(st, keys, pnames, lo, hi, cons, obj, sign, ev, lambda: list(history), cancel,
+                            lambda t: updater.log("info", f"[{c.uid}] {t}"), mon.dir)
+            if res == "stopped":
+                raise _Stop()
+            flags["budget"] = len(history) >= max_evals
+            flags["stalled"] = res == "stalled"
+        elif method == "scan":
             n = int(st.get("scan_levels", 5))
             for combo in itertools.product(*[_lin(0.0, 1.0, n) for _ in keys]):
                 f(list(combo))
