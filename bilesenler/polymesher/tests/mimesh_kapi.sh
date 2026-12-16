@@ -4,7 +4,8 @@
 #   - gecerli ag yok (RESULT: mesh valid yok), Gmsh'siz cekirdek secilmedi, MiMesh yuz ya da tet aglamadi
 #   - onarim oncesi sinir alti hucre ([STAGE] POLYQUALITY end sinir_alti_hucre=) Gmsh yolundakinden fazla
 #   - periyodik vakada her cift icin 'conformal' satiri yok (tests/data/periyodik: eksen egrisi paylasan dilim, delikli
-#     periyodik yuz, cift periyodik kanal, iki yuzlu periyodik yamalar; uretici tests/data/periyodik/uret.py)
+#     periyodik yuz, cift periyodik kanal, iki yuzlu periyodik yamalar, periyodik duzlemden duzleme refleks basamak
+#     kenari katmansiz / katmanli (v33.9, basamakli_sektor[_bl]); uretici tests/data/periyodik/uret.py)
 # Ayrica iki vakada gelistirme kipi (MIMESH_HIBRIT=1 + MIMESH_DEPO_DENETIM=1): MiMesh deposu (mimesh/mm_store.hpp) ayni
 # cagrilarda Gmsh deposuyla ayni sonucu vermeli ('[MIMESH-DEPO] fark' yok).
 # AUTOREPAIR suresi bilgi olarak yazilir (makineye bagli, hata sayilmaz).
@@ -12,7 +13,7 @@
 set -u
 BIN=$1; OUT=$2; shift 2
 K=$(pwd); A=$K/run/accept
-VAKALAR=${*:-"sektor boru kutu_silindir_bl_yok aralik_1x cad_dikis cad_dikis_dar keskin_kama keskin_kama_ar pasta delikli_kanal cift_periyodik parcali_sektor"}
+VAKALAR=${*:-"sektor boru kutu_silindir_bl_yok aralik_1x cad_dikis cad_dikis_dar keskin_kama keskin_kama_ar pasta delikli_kanal cift_periyodik parcali_sektor basamakli_sektor basamakli_sektor_bl"}
 PER=$K/tests/data/periyodik
 fail=0
 val() { grep -m1 -oE "$2=[0-9.]+" "$1" | cut -d= -f2; }
@@ -21,7 +22,7 @@ for v in $VAKALAR; do
   for m in gmsh mimesh; do
     d=$OUT/$v/$m; rm -rf "$d"; mkdir -p "$d"
     if [ "$v" = sektor ]; then cp ornek/sektor.cfg "$d/c.cfg"; cp ornek/sektor.step "$d/"; sed -i '/^output fluent/d' "$d/c.cfg"
-    elif [ -f "$PER/$v.cfg" ]; then cp "$PER/$v.cfg" "$PER/$v.step" "$d/"; mv "$d/$v.cfg" "$d/c.cfg"; echo "output openfoam case" >> "$d/c.cfg"
+    elif [ -f "$PER/$v.cfg" ]; then cp "$PER/$v.cfg" "$d/c.cfg"; cp "$PER/$(awk '$1=="geometry"{print $2}' "$PER/$v.cfg")" "$d/"; echo "output openfoam case" >> "$d/c.cfg"
     else cp "$A/$v.cfg" "$d/c.cfg"; cp "$A/$(awk '$1=="geometry"{print $2}' "$d/c.cfg")" "$d/"; fi
     echo "mesher $m" >> "$d/c.cfg"
     (cd "$d" && "$BIN" c.cfg > pm.log 2>&1) || true

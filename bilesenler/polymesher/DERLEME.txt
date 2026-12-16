@@ -175,6 +175,13 @@ cfg anahtarlari (hepsi istege bagli):
   periodic <yanA> <yanB> translational dx dy dz                   conformal periyodik cift (oteleme)
       iki yan birbirinin tam goruntusu olmali; OpenFOAM'a cyclic, Fluent'e periodic/shadow yazilir.
       Yan A yuzey agini belirler. Periyodik yanlara sinir tabakasi verilmez.
+      (v33.9) Katmanli ve katmansiz POLY adiminda iki yan eslesik kalir; 'splitAngle 360' gecici cozumu gerekmez
+      (periyodik dugumde refleks bolme ve zincir ucu kenar yukseltmesi yapilmaz: [PERIODIC] zincir_ucu_atlanan=N).
+  layerPinchPoint end|error        (v33.9) varsayilan end: yuzeyin tek kusuru nokta temasi ise (iki kapali akis hacmi parcasi tek
+                                   noktada degiyor, CAD sikisma noktasi; [SURF] cakisik_dugum ... tur=nokta_temasi) katmanlar
+                                   kurulur, temas dugumlerinde ve periyodik goruntulerinde sutun kurulmaz (neden point-contact),
+                                   komsular rampa ile iner. error: REGIONS'ta nokta ve CAD yuzleri adlandirilarak durur.
+                                   Dikis (tur=dikis) ve diger yuzey kusurlari her zaman durdurur. Katmansiz kosuda yalniz loglanir.
   renumber on|off                  varsayilan on: yazmadan once ters Cuthill-McKee hucre numaralamasi (dusuk bant genisligi);
                                    OpenFOAM'da renumberMesh gerekmez
   maxCellSize <s>                  en buyuk hucre boyutu siniri (hucre hacminin kup koku). Verilmezse ic hacim maxSize'a kadar buyur.

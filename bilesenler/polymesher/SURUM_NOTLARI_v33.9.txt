@@ -1,0 +1,82 @@
+polyMesher v33.9 - periyodik yamalar POLY adiminda eslesik kalir (katmanli ve katmansiz); nokta temasi tanisi (2026-12-16)
+=======================================================================================================================
+
+Periyodik yamasi olmayan aglar v33.8 ile bayt bayt aynidir (POLY'ye giden periyodik maske bos isaretci; yuzeyinde cakisik
+dugum olmayan aglarda REGIONS ciktisi degismez). Denetlenen: run/accept basamak, boru_bl_yok, cad_dikis, keskin_kama
+(polyMesh dosyalari ve zaman satirlari ayiklanmis log ayni). Periyodik aglarda log degisir (asagida), ornek/sektor'un
+polyMesh dosyalari ayni kaldi.
+
+1. Kok neden (saha vakasi: 45 derecelik sektor, varsayilan splitAngle, 'splitAngle 360' gecici cozumu olmadan)
+   Hata: "[STAGE] POLY fail periodic patches periodic_1/periodic_2 do not match under the given transformation: point
+   (-10.2352 61.4933 25.4713) mapped to (-10.2352 61.4933 -25.4713), nearest point of periodic_2 at 0.289 (local edge 0.289),
+   already taken by another point".
+   buildDualOnce'un "refleks kenar zinciri ucu" adimi: bir refleks kenar zinciri bir duvarda bittiginde uc dugumdeki bir duvar
+   kenari ozellik kenarina yukseltilir (bolme duvar boyunca surer). Kenar halka acilarindan / aciortaydan, yani cekirdek
+   tetlerinden secilir; tetler periyodik degildir. v33.7 korumasi (periyodik dugumde hucre bolunmez) bu adimi kapsamiyordu.
+   Gecici olcumle dogrulandi: uc dugum c = (-10, 61.9, 25.64) (CAD yay egrisi 134, yuz 7 / yuz 38, periyodik duzlemden
+   periyodik duzleme), yukseltilen kenarin ucu (-10.47, 61.087, 25.303); kenarin orta noktasi (-10.235, 61.4935, 25.4715) =
+   hatali nokta. Karsi yanda c = (-10, 61.9, -25.64) baska bir kenari (-9.4923, 61.028, -25.279) yukseltti.
+
+2. Duzeltme (polyMesher.cpp)
+   a. Periyodik dugum maskesi buildDual / buildDualOnce'a ayri parametre (perVertex) olarak gider; artik DualGuard'in ret
+      listesinden gecmez. Sonuc: "[DUAL] reflex splits refused (degenerate piece)" satiri ve polyMesher_kayit.json
+      dual.reddedilen_bolme yalniz dejenere parcalari sayar (onceden periyodik dugum sayisi da eklenirdi); maske
+      PM_DUAL_GUARD=0 ile de gecerli. "[PERIODIC] refleks_bolme_reddi dugum=N" satiri degismedi.
+   b. Zincir ucu periyodik yamadaysa duvar kenari yukseltilmez; periyodik dugum yukseltilen kenarin uzak ucu da olamaz.
+      Yeni log satiri (periyodik aglarda, ilk dual kurulumundan sonra):
+        [PERIODIC] zincir_ucu_atlanan=N (periyodik yamada biten refleks kenar zinciri: duvar kenari ozellik kenarina yukseltilmedi)
+      Test kancasi (yalniz karsilastirma): PM_TEST_HOOKS=1 PM_PERIODIC_CHAIN_END=1 eski yukseltmeyi geri getirir.
+   c. Cakisik noktalarda belirlenimci esleme. pairPeriodicPoints: en yakin noktaya ~esit uzaklikta ikinci bir aday varsa
+      (CAD sikisma noktasi: her yanda ayni konumda iki nokta) nokta ikinci gecise kalir ve zaten eslenmis bir yuz komsusunun
+      goruntusuyle B yaninda yuz paylasan adayla eslenir ("    [PERIODIC] cakisik_nokta_eslestirme A/B: N nokta yuz
+      komsulugu ile eslendi"). BL-first yuzey dugum ciftleri (perPairs): ayni durumda CAD yuz goruntuleriyle
+      ("    [PERIODIC] cakisik_dugum_eslestirme A/B: N dugum CAD yuzleri ile eslendi"). Belirsizlik yoksa yol, A sirasi ve
+      sonuc ayni. Karar verilemezse eski mesajla durur ("... N coincident candidate points on B and no shared face decides").
+   d. "do not match" mesajina ipucu: "(refleks kenar zinciri ucu / cakisik nokta? bkz. [PERIODIC] satirlari)".
+
+3. Nokta temasi (CAD sikisma noktasi) - tani ve katmanli kosuda tolerans (pm_bl.hpp, polyMesher.cpp)
+   a. bl::SurfaceCheck: kenarla bagli olmayan cakisik dugum ciftleri siniflanir (coUnlinked, coUnlinkedPoint,
+      nPointContact, pointContactsOnly()). Nokta temasi: iki dugum ucgen / komsu paylasmaz, her birinin ucgen yelpazesi tek
+      kapali cevrim, birinin komsusu digerinin komsusuyla cakisik degil. Degilse dikis.
+   b. REGIONS, yalniz boyle cift varsa (en cok 32 satir):
+        [SURF] cakisik_dugum (x, y, z) tur=nokta_temasi|dikis yuzler=<A dugumunun CAD yuzleri> | <B'ninkiler> yamalar=... | ...
+      Katmanli kosuda durma mesajina ayni metin (ilk 4 cift) ve "iki akis hacmi parcasi tek noktada degiyor (CAD sikisma
+      noktasi): MitCad'de govdeleri minSize'dan fazla ayirin ya da ortusturun" eklenir. Temas varken sonraki bir asama
+      durursa mesaja "(yuzeyde N nokta temasi var: bkz. [SURF] cakisik_dugum)" eklenir.
+   c. Yeni cfg anahtari layerPinchPoint end|error (varsayilan end). end: yuzeyin tek kusuru nokta temasiysa katmanlar
+      kurulur; temas dugumlerinde ve periyodik goruntulerinde sutun kurulmaz (yeni neden point-contact, bl::Params::endNodes;
+      layerConstant'ta nConstUnavoidable'a sayilir), komsular rampa ile iner; on kesisim denetimi temasin iki cakisik
+      dugumunu tek kose sayar. Log: "WARNING: [BL] N nokta temasi: bu dugumlerde katman kurulmaz ..." ve
+      "    [BL] nokta_temasi sonlandirilan_dugum=N (...)". error: REGIONS'ta yukaridaki mesajla durur. Dikis ve diger
+      kusurlar her zaman durdurur. Katmansiz kosu: yalniz [SURF] satirlari (uyari eskisi gibi).
+   Gmsh ve MiMesh cekirdekleri iki cakisik dugumlu cekirdek sinirini kabul etti (tests/data/nokta_temasi/iki_kutu: kose
+   temasli iki kutu, katmanli; mimesh 2000, gmsh 2420 hucre, gecerli, "point-contact 2").
+
+4. Olcumler (Linux, OCCT derlemesi, 4 is parcacigi)
+   Saha vakasi (geometry.step, mesh.cfg; splitAngle 360 ve surfaceLoad satirlari silindi):
+     katmansiz, mesher mimesh:  v33.8 POLY'de "do not match" ile durur.  v33.9: RESULT mesh valid, all quality limits met;
+       425911 hucre, non-orthogonality max 65.76, skewness max 3.866, cyclic periodic_1 / periodic_2 12386 / 12386 yuz,
+       25919 nokta cifti (conformal, uyumsuzluk 0), [PERIODIC] zincir_ucu_atlanan=56, cakisik_nokta_eslestirme 2.
+     katmanli (layers n 3 growth 1.2 transition 0.272, butun duvar yamalari): v33.8 REGIONS'ta "coincident nodes 2" ile durur.
+       v33.9: iki nokta temasi adlandirilir ((86, 27.2544, +-11.2892), yuzler 5,23,24 | 221,230 ve 4,23,24 | 221,229),
+       katmanlar kurulmaya baslar; BL asamasi 12 gecerlilik turundan sonra on kesisimleriyle durur (mimesh 1872, gmsh 1457).
+       Neden nokta temasi degil: STEP'te 3 kati var ve kati 2 (106086 mm3) kati 1'in (228157 mm3) icinde (kesisim 105828 mm3;
+       yuz 4 / 229 ve 5 / 230 ayni duzlemde 2896 mm2 ortusuyor). Katmanlar temas bolgesindeki duvarlara verilmese de (yalniz
+       wall_swirler_*, wall_jets) 798 on kesisimi kalir. Katmansiz ag da bu yuzden ortusen iki hacim icerir (tet hacmi
+       340831 = uc katinin toplami; bagli_bolge=3). CAD duzeltilmeli (katilar birlestirilmeli ya da cikarilmali).
+     layerPinchPoint error: REGIONS'ta nokta / yuzler / yamalar ve CAD onerisiyle durur.
+   Yeni test geometrisi tests/data/periyodik/basamakli_sektor (30 derece, r 10 -> 20 basamak; x = 20, r = 10 yayi
+   periyodik duzlemden duzleme 270 derecelik refleks kenar), minSize 0.5, maxSize 1.2:
+     katmansiz:  v33.8 gmsh / mimesh gecerli (denenen minSize 0.3 .. 1.0, maxSize 0.5 .. 2'de de); v33.9 gecerli, 2 zincir ucu
+                 atlandi (mimesh 2824, gmsh 2743 hucre).
+     katmanli:   v33.8 mimesh "do not match ... already taken", gmsh gecerli (maxSize 1.0'da gmsh de durur); v33.9 ikisi de
+                 gecerli (mimesh 5508, gmsh 5229 hucre); 1 ve 4 is parcacigi ayni polyMesh. Kanca ile (PM_PERIODIC_CHAIN_END=1)
+                 mimesh yine durur.
+
+5. Testler
+   tests/test_periyodik_zincir_ucu.py (6 test), tests/cpp/bl_periodic_tests.cpp (endNodes, +12 denetim: 64),
+   tests/cpp/surf_tol_tests.cpp (nokta temasi / dikis siniflamasi, +7 denetim: 90), tests/mimesh_kapi.sh VAKALAR'a
+   basamakli_sektor ve basamakli_sektor_bl. Uretec: tests/data/periyodik/uret.py [vaka ...] (vaka secimi eklendi; mevcut STEP
+   dosyalari yeniden uretilmedi), tests/data/nokta_temasi/uret.py.
+   Bilinen, bu surumle ilgisiz: bu makinede MiMesh katmanli 'pasta' (ve basamakli_sektor_bl'nin bazi boyutlari) TETREFINE'da
+   sifir hacimli tetle durur; v33.8 ikilisinde de ayni.
