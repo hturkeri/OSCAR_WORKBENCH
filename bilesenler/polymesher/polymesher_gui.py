@@ -597,6 +597,98 @@ class PolyMeshData:
 # ----------------------------------------------------------------------------- periodic pair detection (numpy only)
 PER_TOL = 1e-3  # accepted residual: largest distance between the transformed side and the other side / bbox diagonal
 PER_AREA_TOL = 1e-3  # relative difference of the total areas of the two sides
+PER_COM_TOL = 1e-3  # CAD face centre of the image vs. the partner face / bbox diagonal (the backend's 'tolCom')
+PER_SAG_FACTOR = 1.5  # safety factor on the estimated chord error (sagitta) of the display tessellation
+PER_SAG_ANGLE = 0.6  # rad; a larger bend between neighbouring facets / boundary segments is a real CAD corner
+PER_SOFT_TOL = 1e-2  # display residual still accepted (with a note) when the exact CAD face test passes
+
+
+def tess_sagitta(V, T, F):
+    """Estimated chord error of a display tessellation (largest distance between the facets and the true CAD
+    surface): OpenCASCADE's angular / relative deflection leaves curved faces and curved boundary curves as chords.
+    Smooth bends only (below PER_SAG_ANGLE): inside a face, between two facets with normals ψ apart and widths h1, h2
+    across their common edge, sag ≈ (h1 + h2) / 2 · ψ / 8; on a boundary curve, at a vertex where the polyline turns by
+    φ between segments of length L1, L2, sag ≈ max(L1, L2) · φ / 8 (arc of radius r: chord L = r φ, sag = r φ² / 8)."""
+    if len(T) == 0:
+        return 0.0
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    nrm = np.cross(b - a, c - a)
+    dbl = np.linalg.norm(nrm, axis=1)  # 2 x area
+    nrm = nrm / np.maximum(dbl, 1e-300)[:, None]
+    nv = len(V) + 1
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    tri = np.tile(np.arange(len(T)), 3)
+    lo, hi = E.min(1), E.max(1)
+    key = (F[tri].astype(np.int64) * nv + lo) * nv + hi  # edges per CAD face
+    order = np.argsort(key, kind="stable")
+    ks, ts, los, his = key[order], tri[order], lo[order], hi[order]
+    L = np.linalg.norm(V[his] - V[los], axis=1)
+    sag = 0.0
+    # interior edges (two facets of the same face)
+    same = np.flatnonzero(ks[1:] == ks[:-1])
+    if len(same):
+        t1, t2 = ts[same], ts[same + 1]
+        psi = np.arccos(np.clip(np.abs((nrm[t1] * nrm[t2]).sum(1)), 0.0, 1.0))
+        Le = np.maximum(L[same], 1e-300)
+        h = 0.5 * (dbl[t1] + dbl[t2]) / Le
+        m = psi < PER_SAG_ANGLE
+        if m.any():
+            sag = max(sag, float((h[m] * psi[m] / 8.0).max()))
+    # boundary edges (one facet of the face): turning of the boundary polyline at its vertices
+    cnt = np.ones(len(ks), dtype=bool)
+    cnt[same] = False
+    cnt[same + 1] = False
+    bi = np.flatnonzero(cnt)
+    if len(bi):
+        fb = ks[bi] // (nv * nv)
+        vk = np.concatenate([fb * nv + los[bi], fb * nv + his[bi]])  # (face, vertex) of each segment end
+        other = np.concatenate([his[bi], los[bi]])
+        o = np.argsort(vk, kind="stable")
+        vk, other = vk[o], other[o]
+        _, first, n = np.unique(vk, return_index=True, return_counts=True)
+        g = first[n == 2]  # vertices with exactly two boundary segments in their face
+        if len(g):
+            v = V[vk[g] % nv]
+            d1, d2 = V[other[g]] - v, V[other[g + 1]] - v
+            l1, l2 = np.linalg.norm(d1, axis=1), np.linalg.norm(d2, axis=1)
+            cosang = (d1 * d2).sum(1) / np.maximum(l1 * l2, 1e-300)
+            phi = np.pi - np.arccos(np.clip(cosang, -1.0, 1.0))
+            m = phi < PER_SAG_ANGLE
+            if m.any():
+                sag = max(sag, float((np.maximum(l1, l2)[m] * phi[m] / 8.0).max()))
+    return sag
+
+
+def cad_pair_check(R, t, ca, cb, diag):
+    """The backend's pairing test on the exact CAD data: the image of the centre of every face of side 1 must lie
+    within PER_COM_TOL x diagonal of the centre of one face of side 2 with the same area (0.1 %), each side-2 face
+    used once. ca, cb: lists of (tag, centre (3,), area). Returns (ok, worst centre distance, [problem texts])."""
+    msgs = []
+    if len(ca) != len(cb):
+        msgs.append(f"CAD yüz sayıları farklı ({len(ca)} / {len(cb)})")
+    tol = PER_COM_TOL * diag
+    CB = np.array([c for _, c, _ in cb], dtype=float).reshape(-1, 3)
+    AB = np.array([ar for _, _, ar in cb], dtype=float)
+    worst, used, bad = 0.0, {}, []
+    for tag, c, ar in ca:
+        if not len(CB):
+            break
+        d = np.linalg.norm(CB - (R @ np.asarray(c, dtype=float) + t), axis=1)
+        worst = max(worst, float(d.min()))
+        okb = (d <= tol) & (np.abs(AB - ar) <= PER_AREA_TOL * np.maximum(AB, ar))
+        if not okb.any():
+            bad.append((tag, float(d.min())))
+            continue
+        j = int(np.flatnonzero(okb)[np.argmin(d[okb])])
+        used.setdefault(j, []).append(tag)
+    if bad:
+        bad.sort(key=lambda x: -x[1])
+        msgs.append("eşi bulunmayan yüz(ler): " + ", ".join(f"{tg} (merkez {dd:.3g} uzakta)" for tg, dd in bad[:5]) +
+                    (" ..." if len(bad) > 5 else ""))
+    for j, tags in used.items():
+        if len(tags) > 1:
+            msgs.append(f"yüz {', '.join(map(str, tags))} aynı yüze ({cb[j][0]}) düşüyor")
+    return not msgs, worst, msgs
 
 
 def rodrigues(u, ang):
@@ -684,9 +776,12 @@ class SideGeom:
         T = inv.reshape(-1, 3)
         self.empty = len(T) == 0
         self.diag = diag
-        self.V, self.T = V, T
+        self.V, self.T, self.F = V, T, F
+        self.sag = 0.0  # estimated chord error of the display tessellation (tess_sagitta)
+        self.cad = None  # exact CAD data of the faces: [(tag, centre, area)] (set by the GUI; None in plain use)
         if self.empty:
             return
+        self.sag = tess_sagitta(V, T, F)
         a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
         self.ta, self.tb, self.tc = a, b, c
         ar = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
@@ -853,6 +948,7 @@ def _canonical(u, theta_deg, p, diag):
     u = np.where(np.abs(u) < 1e-9, 0.0, u)
     if u[int(np.argmax(np.abs(u)))] < 0:
         u, theta_deg = -u, -theta_deg
+    u = u + 0.0  # no negative zeros in the fields
     p = np.asarray(p, dtype=float)
     p = p - (p @ u) * u
     p = np.where(np.abs(p) < 1e-5 * diag, 0.0, p)
@@ -865,10 +961,12 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     Returns a dict: kind, origin, axis, angle (deg), n (sector count or 0), shift, res_max, res_rms, rel (res_max /
     diagonal), ok, tried (number of candidates) and note."""
     diag = A.diag
-    tol_abs = tol * diag
+    # the sides are compared through their display tessellations: allow for their chord error (curved faces and
+    # curved boundary curves are polygons; two independently tessellated sides then differ by up to the sagitta)
+    tol_abs = tol * diag + PER_SAG_FACTOR * max(getattr(A, "sag", 0.0), getattr(B, "sag", 0.0))
     res = {"kind": "rotational", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 0.0, "n": 0,
            "shift": [0.0, 0.0, 0.0], "res_max": float("inf"), "res_rms": float("inf"), "rel": float("inf"),
-           "ok": False, "tried": 0, "note": ""}
+           "ok": False, "tried": 0, "note": "", "tol_abs": tol_abs, "cad_ok": None, "warn": ""}
     if A.empty or B.empty:
         res["note"] = "bir tarafın yüzü yok"
         return res
@@ -992,11 +1090,68 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
         res.update(kind="rotational", origin=[float(x) for x in p], axis=[float(x) for x in u], angle=float(th_deg),
                    n=int(n), res_max=mx, res_rms=rms)
     res["rel"] = mx / diag
-    res["ok"] = mx <= tol_abs
-    if not res["ok"]:
-        res["note"] = (f"1. tarafı 2. tarafa model boyutunun {tol:g} katı içinde taşıyan bir rijit dönüşüm yok; "
-                       f"en iyi artık {mx:.4g} (sınır kutusu köşegeninin {res['rel']:.2g} katı)")
+    tess_ok = mx <= tol_abs
+    Rf, tf = spec_to_rt(res)
+    cad = pair_cad_test(Rf, tf, A, B)
+    if cad is not None:
+        res["cad_ok"], res["cad_worst"] = cad[0], cad[1]
+    if tess_ok and (cad is None or cad[0]):
+        res["ok"] = True
+    elif cad is not None and cad[0] and mx <= PER_SOFT_TOL * diag:
+        # the exact CAD faces pair up (the backend's own test); only the display tessellations differ more
+        res["ok"] = True
+        res["warn"] = (f"görüntü üçgenlemesi arasındaki en büyük fark {mx:.3g} (izin {tol_abs:.3g}) ama CAD yüz "
+                       f"merkezleri ve alanları birebir eşleşiyor (en büyük merkez farkı {cad[1]:.3g})")
+    else:
+        why = []
+        if not tess_ok:
+            why.append(f"1. tarafı 2. tarafa model boyutunun {tol:g} katı içinde taşıyan bir rijit dönüşüm yok; "
+                       f"en iyi artık {mx:.4g} (sınır kutusu köşegeninin {res['rel']:.2g} katı, üçgenleme payı dahil "
+                       f"izin {tol_abs:.3g})" + worst_place(Rf, tf, A, B, tol_abs))
+        if cad is not None and not cad[0]:
+            why.append("CAD yüzleri bu dönüşümle eşleşmiyor: " + "; ".join(cad[2]))
+        res["note"] = ". ".join(why)
     return res
+
+
+def pair_cad_test(R, t, A, B):
+    """cad_pair_check for side A -> side B under (R, t) or its inverse (the backend accepts both senses);
+    None when the sides carry no CAD data."""
+    if getattr(A, "cad", None) is None or getattr(B, "cad", None) is None:
+        return None
+    r1 = cad_pair_check(R, t, A.cad, B.cad, A.diag)
+    if r1[0]:
+        return r1
+    r2 = cad_pair_check(R.T, -R.T @ t, A.cad, B.cad, A.diag)
+    return r2 if r2[0] else r1
+
+
+def worst_place(R, t, A, B, tol=None, nmax=4):
+    """'; en büyük fark ...': where the two sides differ most under (R, t), as CAD faces of each side with their
+    largest distance (faces above tol only, when given) and the farthest point, so the user can find the culprit."""
+    try:
+        parts, far = [], (-1.0, None, 0)
+        for side, S, O, Q in ((1, A, B, A.q @ R.T + t), (2, B, A, (B.q - t) @ R)):
+            d = O.dist(Q)
+            P = A.q if side == 1 else B.q
+            _, tri = S.dist(P, want_idx=True)
+            tags = S.F[tri]
+            worst = {}
+            for tg, dd in zip(tags.tolist(), d.tolist()):
+                if dd > worst.get(tg, -1.0):
+                    worst[tg] = dd
+            k = int(np.argmax(d))
+            if d[k] > far[0]:
+                far = (float(d[k]), P[k], side)
+            lst = sorted(((dd, tg) for tg, dd in worst.items() if tol is None or dd > tol), reverse=True)
+            if lst:
+                parts.append(f"{side}. tarafta yüz " + ", ".join(f"{tg} ({dd:.3g})" for dd, tg in lst[:nmax]) +
+                             (" ..." if len(lst) > nmax else ""))
+        p = far[1]
+        return (f"; en büyük fark {far[2]}. taraftaki ({p[0]:.4g}, {p[1]:.4g}, {p[2]:.4g}) noktasında" +
+                (f"; diğer tarafa uzak yüzler: {'; '.join(parts)}" if parts else ""))
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return ""
 
 
 # ----------------------------------------------------------------------------- 3D view
@@ -4452,6 +4607,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._side_cache.clear()
             pts, tris, ftag = self.cad
             g = SideGeom(pts, tris, ftag, faces, self._diag())
+            if self.faces and all(f in self.faces for f in faces):
+                g.cad = [(f, np.asarray(self.faces[f]["com"], dtype=float), float(self.faces[f]["area"]))
+                         for f in faces]
             b = self.bbox
             g.bbox_centre = (np.array(b[:3]) + np.array(b[3:])) / 2.0
             self._side_cache[key] = g
@@ -4602,7 +4760,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             what = f"öteleme ({res['shift'][0]:.6g}, {res['shift'][1]:.6g}, {res['shift'][2]:.6g})"
         if res["ok"]:
-            txt = (f"Algılandı: {what}. Artık {res['res_max']:.3g} (sınır kutusu köşegeninin {res['rel']:.2g} katı).")
+            txt = (f"Algılandı: {what}. Artık {res['res_max']:.3g} (sınır kutusu köşegeninin {res['rel']:.2g} katı)" +
+                   (f"; not: {res['warn']}." if res.get("warn") else "."))
             self._per_set_status(txt, "ok")
         else:
             txt = ("Algılanamadı: " + res["note"] + ". Alanlar en iyi adaya ayarlandı ve düzenlenebilir.")
@@ -4644,15 +4803,25 @@ class MainWindow(QtWidgets.QMainWindow):
             return False, msgs, None
         A, B = self._side(a), self._side(b)
         diag = self._diag()
+        tol = PER_TOL * diag + PER_SAG_FACTOR * max(A.sag, B.sag)  # display tessellations: allow their chord error
         R, t = spec_to_rt(spec)
-        mx, _ = residual(R, t, A, B, PER_TOL * diag)
-        if mx > PER_TOL * diag:  # the opposite sense is accepted by the backend as well
-            mx2, _ = residual(R.T, -R.T @ t, A, B, PER_TOL * diag)
-            mx = min(mx, mx2)
+        mx, _ = residual(R, t, A, B, tol)
+        Rw, tw = R, t
+        if mx > tol:  # the opposite sense is accepted by the backend as well
+            mx2, _ = residual(R.T, -R.T @ t, A, B, tol)
+            if mx2 < mx:
+                mx, Rw, tw = mx2, R.T, -R.T @ t
         rel = mx / diag
-        if mx > PER_TOL * diag:
+        cad = pair_cad_test(R, t, A, B)
+        if cad is not None and not cad[0] and not msgs:
+            msgs.append(f"CAD yüzleri bu dönüşümle eşleşmiyor (ağ üretici de aynı denetimi yapar): {'; '.join(cad[2])}.")
+        if mx > tol:
+            if cad is not None and cad[0] and mx <= PER_SOFT_TOL * diag:
+                return True, [f"CAD yüz merkezleri ve alanları eşleşiyor; görüntü üçgenlemeleri arasında {mx:.3g} fark "
+                              f"var (izin {tol:.3g}), bu ağ üretimini etkilemez."], rel
             msgs.append(f"Dönüşüm '{a}' bölgesini '{b}' bölgesine taşımıyor: en büyük uzaklık {mx:.4g} "
-                        f"(sınır kutusu köşegeninin {rel:.2g} katı, sınır {PER_TOL:g}).")
+                        f"(sınır kutusu köşegeninin {rel:.2g} katı, üçgenleme payı dahil izin {tol:.3g})"
+                        f"{worst_place(Rw, tw, A, B, tol)}.")
         return not msgs, msgs, rel
 
     def _confirm(self, text, accept="Yine de ekle"):
