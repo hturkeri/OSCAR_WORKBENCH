@@ -117,6 +117,20 @@ class PeriodicDetection(unittest.TestCase):
         self.assertTrue(r["ok"], r["note"])
         self.assertTrue(r["warn"])
 
+    def test_tilted_axis_snapped_to_x(self):
+        """The rotation reported in the field case (axis 0.006 rad off x, pivot 0.24 off the axis): the cleanest
+        variant tried first is the exact x axis through the origin with 360/8."""
+        v = g._clean_variants([0.999979, 0.0, -0.006483], np.array([0.0, 0.002715, -0.239166]), -44.99, 158.0)
+        uc, pc, ac = v[0]
+        np.testing.assert_allclose(uc, [1, 0, 0])
+        np.testing.assert_allclose(pc, [0, 0, 0])
+        self.assertEqual(ac, -45.0)
+        R, t = g.spec_to_rt({"kind": "rotational", "axis": [0.999979, 0.0, -0.006483],
+                             "origin": [0.0, 0.002715, -0.239166], "angle": -45.0})
+        A, B, diag = self.build()
+        c = g.pair_cad_test(R, t, A, B)
+        self.assertFalse(c[0])  # the tilted axis moves the face centre beyond the backend's tolerance
+
     def test_cad_pair_check(self):
         R = g.rodrigues([1, 0, 0], np.radians(ANG))
         ca = [(1, np.array([10.0, 30.0, 0.0]), 5.0), (2, np.array([50.0, 40.0, 0.0]), 7.0)]

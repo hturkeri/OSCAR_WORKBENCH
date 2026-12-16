@@ -955,6 +955,38 @@ def _canonical(u, theta_deg, p, diag):
     return u, float(theta_deg), p
 
 
+def _clean_variants(u, p, th_deg, diag):
+    """Cleaner versions of a rotation (axis u, pivot p, angle deg), cleanest first: axis snapped to the nearest
+    coordinate axis (within 3 deg), pivot moved to the origin (within 1 % of the diagonal, along the axis
+    allowed) or its tiny components zeroed, angle snapped to 360/N (within 0.5 deg)."""
+    u = np.asarray(u, dtype=float)
+    p = np.asarray(p, dtype=float)
+    us = [u]
+    i = int(np.argmax(np.abs(u)))
+    if abs(u[i]) >= np.cos(np.radians(3.0)):
+        e = np.zeros(3)
+        e[i] = 1.0
+        us.insert(0, e)  # same orientation: the largest component is positive (_canonical)
+    a = abs(th_deg)
+    angs = [th_deg]
+    if a > 1e-9:
+        nn = int(round(360.0 / a))
+        if 2 <= nn <= 360 and abs(a - 360.0 / nn) < 0.5:
+            angs.insert(0, float(np.sign(th_deg) * 360.0 / nn))
+    out = []
+    for uc in us:
+        pp = p - (p @ uc) * uc
+        ps = [pp]
+        if np.linalg.norm(pp) < 1e-2 * diag:
+            ps.insert(0, np.zeros(3))
+        for pc in ps:
+            for ac in angs:
+                if uc is u and pc is pp and ac == th_deg:
+                    continue
+                out.append((uc, pc, ac))
+    return out
+
+
 def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     """Find the rigid motion (rotation about an axis, or translation) that maps side A onto side B.
 
@@ -1043,20 +1075,25 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     res["tried"] = len(cands)
     # --- stage 1: coarse ranking, stage 2: exact residual of the best few
     scored = sorted(((_coarse(R, t, A, B), key) for key, (R, t) in cands.items()), key=lambda x: x[0])
+    def cad_bad(R, t):  # 0: the exact CAD faces pair up (the backend's test) or no CAD data, 1: they do not
+        c = pair_cad_test(R, t, A, B)
+        return 0 if c is None or c[0] else 1
+
     best, bkey = None, None
     for _, key in scored[:10]:
         R, t = cands[key]
         mx, rms = residual(R, t, A, B, tol_abs)
         if mx > tol_abs:
-            k = (1, 1, 0.0, mx)
-        else:  # valid: prefer the right sense (fluid on opposite sides), then the smallest rotation, then the residual
+            k = (1, cad_bad(R, t), 1, 0, mx)
+        else:  # valid: prefer the CAD pairing, the right sense (fluid on opposite sides), then the smallest rotation
+            # (whole degrees: 45 before 90, but no slightly tilted 44.99 before the exact 45), then the residual
             o = orientation_score(R, t, A, B)
             _u, th_, _p, _al = rigid_to_axis(R, t)
-            k = (0, 1 if (o is not None and o < 0.5) else 0, round(float(np.degrees(th_)), 3), mx)
+            k = (0, cad_bad(R, t), 1 if (o is not None and o < 0.5) else 0, int(round(float(np.degrees(th_)))), mx)
         if bkey is None or k < bkey:
             best, bkey = (mx, rms, R, t), k
     mx, rms, R, t = best
-    if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves
+    if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves (and does not break the CAD pairing)
         try:
             R2, t2 = _icp(R, t, A, B)
             u2, th2, p2, _al = rigid_to_axis(R2, t2)
@@ -1066,7 +1103,7 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
             else:
                 R2 = np.eye(3)
             mx2, rms2 = residual(R2, t2, A, B, tol_abs)
-            if mx2 < mx:
+            if mx2 < mx and cad_bad(R2, t2) <= cad_bad(R, t):
                 mx, rms, R, t = mx2, rms2, R2, t2
         except np.linalg.LinAlgError:
             pass
@@ -1080,13 +1117,17 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     else:
         th_deg = float(np.degrees(th))
         u, th_deg, p = _canonical(u, th_deg, p, diag)
-        ang, n = _nice_angle(th_deg)
-        Rn = rodrigues(u, np.radians(ang))
-        mx2, rms2 = residual(Rn, p - Rn @ p, A, B, tol_abs)
-        if mx2 <= mx * 1.25 + 1e-5 * diag:
-            mx, rms, th_deg = mx2, rms2, ang
-        else:
-            n = _nice_angle(th_deg)[1]
+        n = _nice_angle(th_deg)[1]
+        # clean variants first (coordinate axis, pivot at the origin, 360/N angle): the backend maps exact CAD
+        # centres, so a slightly tilted axis that fits the display tessellation a bit better is the wrong answer
+        for uc, pc, ac in _clean_variants(u, p, th_deg, diag):
+            Rn = rodrigues(uc, np.radians(ac))
+            tn = pc - Rn @ pc
+            mx2, rms2 = residual(Rn, tn, A, B, tol_abs)
+            if (mx2 <= mx * 1.25 + 1e-5 * diag or mx2 <= tol_abs) and cad_bad(Rn, tn) <= cad_bad(R, t):
+                mx, rms, u, p, th_deg = mx2, rms2, uc, pc, ac
+                n = _nice_angle(ac)[1]
+                break
         res.update(kind="rotational", origin=[float(x) for x in p], axis=[float(x) for x in u], angle=float(th_deg),
                    n=int(n), res_max=mx, res_rms=rms)
     res["rel"] = mx / diag
