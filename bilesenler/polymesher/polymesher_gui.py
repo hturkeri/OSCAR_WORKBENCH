@@ -599,14 +599,16 @@ PER_TOL = 1e-3  # accepted residual: largest distance between the transformed si
 PER_AREA_TOL = 1e-3  # relative difference of the total areas of the two sides
 PER_COM_TOL = 1e-3  # CAD face centre of the image vs. the partner face / bbox diagonal (the backend's 'tolCom')
 PER_SAG_FACTOR = 1.5  # safety factor on the estimated chord error (sagitta) of the display tessellation
-PER_SAG_ANGLE = 0.6  # rad; a larger bend between neighbouring facets / boundary segments is a real CAD corner
-PER_SOFT_TOL = 1e-2  # display residual still accepted (with a note) when the exact CAD face test passes
+PER_SAG_ANGLE = 0.35  # rad; a larger bend between neighbouring facets / boundary segments is a real CAD corner
+PER_SAG_FLAT = 0.01  # rad; a boundary vertex counts as a point of a curve only if a neighbour on the boundary bends too
+PER_SOFT_TOL = 2e-2  # display residual still accepted (with a note) when the exact CAD face test passes
 
 
 def tess_sagitta(V, T, F):
     """Estimated chord error of a display tessellation (largest distance between the facets and the true CAD
     surface): OpenCASCADE's angular / relative deflection leaves curved faces and curved boundary curves as chords.
-    Smooth bends only (below PER_SAG_ANGLE): inside a face, between two facets with normals ψ apart and widths h1, h2
+    Smooth bends only (below PER_SAG_ANGLE; on a boundary also a neighbouring boundary vertex must bend by more than
+    PER_SAG_FLAT, so the corner between two straight CAD edges is not taken for a coarse arc): inside a face, between two facets with normals ψ apart and widths h1, h2
     across their common edge, sag ≈ (h1 + h2) / 2 · ψ / 8; on a boundary curve, at a vertex where the polyline turns by
     φ between segments of length L1, L2, sag ≈ max(L1, L2) · φ / 8 (arc of radius r: chord L = r φ, sag = r φ² / 8)."""
     if len(T) == 0:
@@ -653,7 +655,15 @@ def tess_sagitta(V, T, F):
             l1, l2 = np.linalg.norm(d1, axis=1), np.linalg.norm(d2, axis=1)
             cosang = (d1 * d2).sum(1) / np.maximum(l1 * l2, 1e-300)
             phi = np.pi - np.arccos(np.clip(cosang, -1.0, 1.0))
-            m = phi < PER_SAG_ANGLE
+            # neighbours along the boundary: does the polyline bend there too (a curve) or not (a corner)?
+            keys = vk[g]  # sorted (vk is sorted, g ascending)
+            bent = np.zeros(len(g), dtype=bool)
+            for oth in (other[g], other[g + 1]):
+                kk = (keys // nv) * nv + oth
+                j = np.clip(np.searchsorted(keys, kk), 0, len(keys) - 1)
+                hit = keys[j] == kk
+                bent |= hit & (phi[j] > PER_SAG_FLAT) & (phi[j] < PER_SAG_ANGLE)
+            m = (phi < PER_SAG_ANGLE) & bent
             if m.any():
                 sag = max(sag, float((np.maximum(l1, l2)[m] * phi[m] / 8.0).max()))
     return sag
@@ -1079,20 +1089,26 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
         c = pair_cad_test(R, t, A, B)
         return 0 if c is None or c[0] else 1
 
-    best, bkey = None, None
+    def cad_worst(R, t):  # largest CAD face-centre distance of the pairing (0 without CAD data)
+        c = pair_cad_test(R, t, A, B)
+        return 0.0 if c is None else c[1]
+
+    ev = []
     for _, key in scored[:10]:
         R, t = cands[key]
         mx, rms = residual(R, t, A, B, tol_abs)
-        if mx > tol_abs:
-            k = (1, cad_bad(R, t), 1, 0, mx)
-        else:  # valid: prefer the CAD pairing, the right sense (fluid on opposite sides), then the smallest rotation
-            # (whole degrees: 45 before 90, but no slightly tilted 44.99 before the exact 45), then the residual
-            o = orientation_score(R, t, A, B)
-            _u, th_, _p, _al = rigid_to_axis(R, t)
-            k = (0, cad_bad(R, t), 1 if (o is not None and o < 0.5) else 0, int(round(float(np.degrees(th_)))), mx)
-        if bkey is None or k < bkey:
-            best, bkey = (mx, rms, R, t), k
-    mx, rms, R, t = best
+        o = orientation_score(R, t, A, B) if mx <= tol_abs else None
+        _u, th_, _p, _al = rigid_to_axis(R, t)
+        # class: valid, CAD pairing (the backend's test), right sense (fluid on opposite sides)
+        cls = (0 if mx <= tol_abs else 1, cad_bad(R, t), 1 if (o is not None and o < 0.5) else 0)
+        ev.append((cls, mx, float(np.degrees(th_)), rms, R, t))
+    top_cls = min(e[0] for e in ev)
+    pool = [e for e in ev if e[0] == top_cls]
+    m0 = min(e[1] for e in pool)
+    # within the best class the smallest residual wins; the smallest rotation only breaks ties between candidates
+    # that fit equally well (a large allowance must not let a 33 deg candidate beat the exact 45 deg one)
+    near = [e for e in pool if e[1] <= m0 + 0.5 * tol * diag]
+    _c, mx, _a, rms, R, t = min(near, key=lambda e: (int(round(e[2])), e[1]))
     if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves (and does not break the CAD pairing)
         try:
             R2, t2 = _icp(R, t, A, B)
@@ -1103,7 +1119,7 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
             else:
                 R2 = np.eye(3)
             mx2, rms2 = residual(R2, t2, A, B, tol_abs)
-            if mx2 < mx and cad_bad(R2, t2) <= cad_bad(R, t):
+            if mx2 < mx and cad_bad(R2, t2) <= cad_bad(R, t) and cad_worst(R2, t2) <= cad_worst(R, t) + 1e-9 * diag:
                 mx, rms, R, t = mx2, rms2, R2, t2
         except np.linalg.LinAlgError:
             pass
@@ -1124,7 +1140,8 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
             Rn = rodrigues(uc, np.radians(ac))
             tn = pc - Rn @ pc
             mx2, rms2 = residual(Rn, tn, A, B, tol_abs)
-            if (mx2 <= mx * 1.25 + 1e-5 * diag or mx2 <= tol_abs) and cad_bad(Rn, tn) <= cad_bad(R, t):
+            if ((mx2 <= mx * 1.25 + 1e-5 * diag or mx2 <= tol_abs) and cad_bad(Rn, tn) <= cad_bad(R, t)
+                    and cad_worst(Rn, tn) <= max(cad_worst(R, t), PER_COM_TOL * 0.1 * diag)):
                 mx, rms, u, p, th_deg = mx2, rms2, uc, pc, ac
                 n = _nice_angle(ac)[1]
                 break

@@ -117,6 +117,16 @@ class PeriodicDetection(unittest.TestCase):
         self.assertTrue(r["ok"], r["note"])
         self.assertTrue(r["warn"])
 
+    def test_corner_is_not_a_curve(self):
+        """Field case: two straight CAD edges (93.75 and 28 long) meeting at 30 deg on a planar face. Taking the corner
+        for a coarse arc gave a sagitta of 6.1 and an allowance of 9.4; a corner has no chord error."""
+        c30, s30 = np.cos(np.radians(30)), np.sin(np.radians(30))
+        poly = np.array([[0, 0], [93.75, 0], [93.75 + 28 * c30, 28 * s30], [60, 40], [0, 40]], dtype=float)
+        V = np.vstack([np.c_[poly, np.zeros(len(poly))], [[poly[:, 0].mean(), poly[:, 1].mean(), 0.0]]])
+        n = len(poly)
+        T = np.array([(i, (i + 1) % n, n) for i in range(n)])
+        self.assertLess(g.tess_sagitta(V, T, np.ones(len(T), dtype=int)), 1e-12)
+
     def test_tilted_axis_snapped_to_x(self):
         """The rotation reported in the field case (axis 0.006 rad off x, pivot 0.24 off the axis): the cleanest
         variant tried first is the exact x axis through the origin with 360/8."""
