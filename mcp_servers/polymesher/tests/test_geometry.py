@@ -205,3 +205,16 @@ def test_store_and_load_parsed(tmp_path):
     bad = tmp_path / "geo_cache" / "bad"
     G.store_parsed(bad, ["error: cannot read"])                                    # failed run is not cached as parsed
     assert not (bad / "parsed.json").exists()
+
+
+def test_volume_names_and_boi_warning():
+    """v33.9: 'VOLUME <id> <V> name <ad>'; a solid named BOI... is a body of influence (warning with the cfg line)."""
+    lines = ["BBOX 0 0 0 1 1 1", "VOLUME 1 10 name CC", "VOLUME 2 5 name BOI_FlameTube", "FACE 1 Plane 1 0 0 0 a",
+             "FACEVOL 1 1"]
+    p = G.parse_tessellate_output(lines)
+    assert p["volumes"] == [(1, 10.0), (2, 5.0)] and p["volume_names"] == {1: "CC", 2: "BOI_FlameTube"}
+    s = G.geometry_summary(json.loads(json.dumps(p)), 10)          # JSON round trip (cache) keeps the names
+    assert s["volumes"] == [{"id": 1, "volume": 10.0, "name": "CC"}, {"id": 2, "volume": 5.0, "name": "BOI_FlameTube"}]
+    assert any("boiBody volume 2" in w for w in s["warnings_tr"])
+    old = G.geometry_summary(G.parse_tessellate_output(["VOLUME 1 10", "FACE 1 Plane 1 0 0 0 a"]), 10)
+    assert old["volumes"] == [{"id": 1, "volume": 10.0}] and not any("boiBody" in w for w in old["warnings_tr"])

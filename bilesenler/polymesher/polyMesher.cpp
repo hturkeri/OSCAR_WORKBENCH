@@ -242,6 +242,12 @@
 //                                   is removed before meshing (with its faces; they never become patches, and the
 //                                   ids of the remaining faces stay those of --list).  Typical use: one STEP with the
 //                                   fluid solid and an overlapping, not fragmented, BOI solid.
+//                                   Naming convention (v33.9): a solid whose STEP name starts with BOI (any case; then
+//                                   end, '_', '-' or space: BOI_FlameTube) is a BOI.  The GUI and Workbench write its
+//                                   'boiBody volume' line automatically (default size 0.5 x maxSize, at least minSize,
+//                                   to be set by the user); the mesher itself never changes the run: with more than one
+//                                   volume and no such line it prints "WARNING: volume <id> '<name>' is named as a body
+//                                   of influence ..." and meshes the solid as fluid.
 //   Inside a BOI the size is at most <size>; outside it grows at growthRate with the distance to the BOI surface
 //   (exact distance to a tessellation of the solid).  It caps the surface mesh (pass 2: all faces and curves, also in
 //   the parts of a face inside the BOI with faceSizing uniform, whose one-size-per-face rule it overrides there) and
@@ -255,6 +261,11 @@
 //                        small boxes around tiny CAD faces / micro edges (e.g. a fin tip) that need cells below minSize.
 //                        off (default): unchanged, byte-identical output.  See SizeFloor for the per-site decisions.
 //   --list / --tessellate print "FACEVOL <face> <volume> [<volume>...]": the volume(s) every face bounds.
+//   (v33.9) with more than one volume they also print the STEP solid names at the end of the volume lines:
+//   "volume <id>  V=<V>  name <solid name>" (--list), "VOLUME <id> <V> name <solid name>" (--tessellate).  The name is
+//   that of the solid item (MANIFOLD_SOLID_BREP / BREP_WITH_VOIDS), else of its part (product); with OCCT (PM_OCCT)
+//   from a separate XCAF read matched to the volumes by volume and centre of mass (both kernels), without OCCT from
+//   the STEP text in file order when the counts agree.  Lines of unnamed volumes are unchanged.
 //
 // Periodicity (conformal cyclic patches):
 //   periodic <A> <B> rotational ox oy oz ax ay az angleDeg | periodic <A> <B> translational dx dy dz
@@ -8310,6 +8321,95 @@ static void matchFaces(const std::string& idFile)
     for (auto& [tag, moniker] : mapping) std::printf("MATCH %d %s\n", tag, moniker.c_str());
 }
 
+// (v33.9) solid names.  A volume named BOI... (BOI, then end, '_', '-' or space; any case) is a body of influence by
+// naming convention: the GUI and Workbench give it as 'boiBody volume <id> <size>'; the mesher itself only warns.
+static bool isBoiSolidName(const std::string& n)
+{
+    if (n.size() < 3) return false;
+    for (int k = 0; k < 3; ++k)
+        if (std::toupper(static_cast<unsigned char>(n[k])) != "BOI"[k]) return false;
+    return n.size() == 3 || n[3] == '_' || n[3] == '-' || n[3] == ' ';
+}
+
+static bool isStepFile(const std::string& file)
+{
+    std::string ext = std::filesystem::path(file).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return ext == ".step" || ext == ".stp";
+}
+
+// names of the solid items of a STEP file (MANIFOLD_SOLID_BREP / BREP_WITH_VOIDS), in file order; text scan, no CAD kernel
+static std::vector<std::string> stepSolidNamesText(const std::string& file)
+{
+    std::vector<std::string> names;
+    std::ifstream is(std::filesystem::u8path(file), std::ios::binary);
+    if (!is) return names;
+    const std::string t((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<size_t, std::string>> hits;
+    for (const std::string key : {"MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS"})
+        for (size_t at = t.find(key); at != std::string::npos; at = t.find(key, at + key.size()))
+        {
+            size_t q = at + key.size();
+            while (q < t.size() && std::isspace(static_cast<unsigned char>(t[q]))) ++q;
+            if (q >= t.size() || t[q] != '(') continue; // a longer keyword / a reference in another entity
+            ++q;
+            while (q < t.size() && std::isspace(static_cast<unsigned char>(t[q]))) ++q;
+            std::string n;
+            if (q < t.size() && t[q] == '\'')
+                for (++q; q < t.size(); ++q)
+                {
+                    if (t[q] == '\'' && q + 1 < t.size() && t[q + 1] == '\'') { n += '\'', ++q; continue; }
+                    if (t[q] == '\'') break;
+                    if (t[q] != '\r' && t[q] != '\n') n += t[q];
+                }
+            hits.push_back({at, n});
+        }
+    std::sort(hits.begin(), hits.end());
+    for (auto& h : hits) names.push_back(h.second);
+    return names;
+}
+
+// volume tag -> solid name ("" when unknown).  With OCCT (PM_OCCT): the solids of a separate XCAF read, matched to the
+// volumes of the model by volume and centre of mass (any kernel, assemblies too).  Without OCCT: the solid items of the
+// STEP text in file order, only when their number equals the number of volumes.  Read-only: the model is not changed.
+static std::map<int, std::string> volumeNames(const std::string& file, const pm::kern::vectorpair& vols)
+{
+    std::map<int, std::string> out;
+    if (vols.size() < 2 || !isStepFile(file)) return out; // one solid: never a BOI, no second STEP read
+#ifdef PM_OCCT
+    {
+        const std::vector<pm::mimesh::StepSolid> sol = pm::mimesh::stepSolids(file);
+        double x0, y0, z0, x1, y1, z1;
+        pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+        const double diag = std::max(mag(Vec3{x1 - x0, y1 - y0, z1 - z0}), 1e-300);
+        std::vector<char> used(sol.size(), 0);
+        for (auto& [d, tag] : vols)
+        {
+            double m = 0, cx = 0, cy = 0, cz = 0;
+            pm::kern::geom().getMass(3, tag, m);
+            pm::kern::geom().getCenterOfMass(3, tag, cx, cy, cz);
+            int best = -1;
+            double bestErr = 0;
+            for (size_t i = 0; i < sol.size(); ++i)
+            {
+                if (used[i]) continue;
+                const double dv = std::abs(sol[i].volume - m) / std::max({std::abs(m), std::abs(sol[i].volume), 1e-300});
+                const double dc = mag(Vec3{sol[i].cx - cx, sol[i].cy - cy, sol[i].cz - cz}) / diag;
+                if (dv > 1e-4 || dc > 1e-5) continue;
+                const double err = dv + dc;
+                if (best < 0 || err < bestErr) best = int(i), bestErr = err;
+            }
+            if (best >= 0) used[best] = 1, out[tag] = sol[best].name;
+        }
+        if (!sol.empty()) return out;
+    }
+#endif
+    const std::vector<std::string> names = stepSolidNamesText(file);
+    if (names.size() == vols.size())
+        for (size_t i = 0; i < vols.size(); ++i) out[vols[i].second] = names[i];
+    return out;
+}
+
 // machine-readable face -> volume table: "FACEVOL <face> <volume> [<volume> ...]" for every face bounding a volume
 // (two volumes: a face shared by fragmented solids); lets the GUI tell fluid faces from 'boiBody volume' faces
 static void printFaceVolumes(const std::vector<CadFace>& faces)
@@ -8421,11 +8521,14 @@ static void tessellate(const std::string& file, const std::string& out, const st
     std::printf("BBOX %.10g %.10g %.10g %.10g %.10g %.10g\n", x0, y0, z0, x1, y1, z1);
     pm::kern::vectorpair vols;
     pm::kern::geom().getEntities(vols, 3);
+    const std::map<int, std::string> vname = volumeNames(file, vols); // (v33.9) "VOLUME <id> <V> name <solid name>"
     for (auto& [d, t] : vols)
     {
         double m;
         pm::kern::geom().getMass(3, t, m);
-        std::printf("VOLUME %d %.10g\n", t, m);
+        auto it = vname.find(t);
+        if (it != vname.end() && !it->second.empty()) std::printf("VOLUME %d %.10g name %s\n", t, m, it->second.c_str());
+        else std::printf("VOLUME %d %.10g\n", t, m);
     }
     std::vector<CadFace> faces = cadFaces();
     for (auto& f : faces)
@@ -8627,11 +8730,14 @@ static void listGeometry(const std::string& file)
     std::printf("bounding box (%g %g %g) - (%g %g %g)\n", x0, y0, z0, x1, y1, z1);
     pm::kern::vectorpair vols;
     pm::kern::geom().getEntities(vols, 3);
+    const std::map<int, std::string> vname = volumeNames(file, vols); // (v33.9) "volume <id>  V=<V>  name <solid name>"
     for (auto& [d, t] : vols)
     {
         double m;
         pm::kern::geom().getMass(3, t, m);
-        std::printf("volume %d  V=%g\n", t, m);
+        auto it = vname.find(t);
+        if (it != vname.end() && !it->second.empty()) std::printf("volume %d  V=%g  name %s\n", t, m, it->second.c_str());
+        else std::printf("volume %d  V=%g\n", t, m);
     }
     std::printf("%5s %-12s %12s  %-32s %s\n", "face", "type", "area", "centre", "label");
     const std::vector<CadFace> faces = cadFaces();
@@ -10642,6 +10748,24 @@ int main(int argc, char** argv)
         pm::kern::geom().getEntities(vols, 3);
         if (vols.empty()) throw std::runtime_error("the STEP file contains no solid (fluid volume) to mesh");
         std::map<int, std::vector<int>> boiVolFaces; // 'boiBody volume': BOI volume -> its faces (not boundary patches)
+        if (vols.size() > 1 && isStepFile(cfg.geometry))
+        {
+            // (v33.9) safety net, report only: a solid named BOI... that is not given as 'boiBody volume' is meshed as
+            // fluid.  The STEP text is scanned first, the solids are matched to volumes only when such a name exists.
+            bool any = false;
+            for (const auto& n : stepSolidNamesText(cfg.geometry)) any = any || isBoiSolidName(n);
+            if (any)
+            {
+                std::set<int> given;
+                for (auto& b : cfg.boiBodies)
+                    if (b.file.empty()) given.insert(b.volume);
+                for (auto& [v, n] : volumeNames(cfg.geometry, vols))
+                    if (isBoiSolidName(n) && !given.count(v))
+                        std::printf("WARNING: volume %d '%s' is named as a body of influence (BOI...) but there is no 'boiBody volume %d <size>' "
+                                    "line: it is meshed as FLUID and its faces are boundaries. Add the line to use it for sizing only "
+                                    "(the GUI and Workbench add it automatically).\n", v, n.c_str(), v);
+            }
+        }
         if (!cfg.boiBodies.empty())
         {
             ScopedTimer timer_("BOI bodies: check / remove BOI volumes");
@@ -10777,10 +10901,18 @@ int main(int argc, char** argv)
             int id = getPatch(pd.name, pd.type);
             for (int t : pd.faces)
             {
+                // (v33.9) a face of a BOI volume (boiBody volume) in a patch list is skipped with a warning: the BOI
+                // solid is removed before meshing, its faces are not boundaries of the fluid (e.g. a BOI face on a
+                // periodic plane picked together with the fluid face)
+                int boiOf = 0;
                 for (auto& [v, fl] : boiVolFaces)
-                    if (!faceByTag.count(t) && std::count(fl.begin(), fl.end(), t))
-                        throw std::runtime_error("patch " + pd.name + ": face " + std::to_string(t) + " belongs to the BOI volume " +
-                                                 std::to_string(v) + " (boiBody), it is not a boundary of the fluid");
+                    if (!faceByTag.count(t) && std::count(fl.begin(), fl.end(), t)) boiOf = v;
+                if (boiOf)
+                {
+                    std::printf("WARNING: patch %s: face %d belongs to the BOI volume %d (boiBody), it is not a boundary of the "
+                                "fluid - skipped\n", pd.name.c_str(), t, boiOf);
+                    continue;
+                }
                 if (!faceByTag.count(t)) throw std::runtime_error("patch " + pd.name + ": no face " + std::to_string(t));
                 faceByTag[t]->patch = id;
             }

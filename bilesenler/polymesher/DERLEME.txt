@@ -164,6 +164,8 @@ cfg anahtarlari (hepsi istege bagli):
                                    ICBUKEY seritte (akiskandan bakinca pah) sutunlar kesisir, kullanmayin (aspect 1)
   boiBody file "<dosya.step>" <boyut>   body of influence: ayri STEP dosyasindaki kati(lar); aglanmaz
   boiBody volume <id> <boyut>           ana geometrideki bir govde BOI olur; aglanmaz, yuzleri sinir olmaz
+                                        (v33.9) adi BOI... olan kati (BOI_FlameTube) icin GUI / Workbench bu satiri
+                                        otomatik yazar; yoksa arka uc uyarir (WARNING: volume ... named as a body of influence)
   boi x0 y0 z0 x1 y1 z1 <boyut>         kutu seklinde BOI
   boiBelowMinSize off|on           varsayilan off (onceki surumle bayt bayt ayni). on: kutu BOI (boi) ve boiBody boyutu
                                    minSize'in altina inebilir; alt sinir konuma bagli olur: BOI icinde BOI boyutu, disinda

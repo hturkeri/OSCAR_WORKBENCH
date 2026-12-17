@@ -80,3 +80,34 @@ polyMesh dosyalari ayni kaldi.
    dosyalari yeniden uretilmedi), tests/data/nokta_temasi/uret.py.
    Bilinen, bu surumle ilgisiz: bu makinede MiMesh katmanli 'pasta' (ve basamakli_sektor_bl'nin bazi boyutlari) TETREFINE'da
    sifir hacimli tetle durur; v33.8 ikilisinde de ayni.
+
+6. Adli etki govdesi (BOI) katilari (saha vakasi: aerojet, /pcase: 'CC' akis hacmi + 'BOI_FlameTube', 'BOI_Swirler')
+   Kural: STEP kati adi BOI ile basliyorsa (buyuk/kucuk harf fark etmez; ardindan ad biter ya da '_', '-', bosluk gelir) kati
+   akis hacmi degil, ag boyutlandirmada kullanilan etki govdesidir. Yukaridaki 3 katili vakada katilar 2 ve 3 akis olarak
+   aglaniyor, yuzleri (229/230 dahil) periyodik / duvar yamalarina giriyordu.
+   a. Arka uc (polyMesher.cpp, mimesh/mm_occ.cpp): --list / --tessellate birden cok katida kati adini satir sonuna yazar:
+        volume 2  V=106086  name BOI_FlameTube          VOLUME 2 106086.0127 name BOI_FlameTube
+      Ad: kati ogesinin adi (MANIFOLD_SOLID_BREP / BREP_WITH_VOIDS), yoksa parca (PRODUCT) adi. OCCT'li derlemede ayri bir
+      XCAF okumasi, katilara hacim + agirlik merkeziyle eslenir (gmsh ve mimesh cekirdegi); OCCT'siz derlemede STEP metni,
+      kati sayisi tutarsa dosya sirasiyla. Adsiz katilarin satirlari ve tek katili geometrilerin ciktisi degismedi.
+      Koşuda yalniz uyari (ag degismez): birden cok katida BOI adli bir kati icin 'boiBody volume' satiri yoksa
+        WARNING: volume 2 'BOI_Kutu' is named as a body of influence (BOI...) but there is no 'boiBody volume 2 <size>' line: ...
+      BOI adi yoksa ek okuma yok; polyMesh dosyalari v33.9 ikilisiyle ayni (akis_boi a/b, nokta_temasi iki_kutu denendi).
+   b. GUI (polymesher_gui.py, ortak yardimci pmgui/boi_auto.py): ice aktarmada BOI adli ve henuz BOI olmayan her kati
+      {kind boi, source volume, body <id>, size, name, auto} girdisi alir; boyut OTOMATIK VARSAYILAN 0.5 x maxSize (en az
+      minSize), kullanici ayarlar (gunluk, Yerel Boyutlandirma listesi "(otomatik varsayilan, ayarlayin)" ve ipucu metni).
+      Yuzleri bolgelerden ve periyodik ciftlerden cikarilir (gunluge yazilir; bos kalan bolge ve onu kullanan cift duser),
+      secilemez, bolgeye atanamaz. Akis katisiyla paylasilan yuz akisin siniri kalir (FACEVOL'deki tum katilar BOI ise BOI
+      yuzu). Son akis katisi asla isaretlenmez (hepsi BOI adliysa uyari). Govde secicide kati adi gorunur ("2  BOI_FlameTube").
+      Elle eklenen 'gövde' BOI'si de artik yuzlerini bolgelerden cikarir.
+   c. Workbench GUI'siz zincir (workbench/engines/mesher_cfg.apply_auto_boi, mesh_polymesher.update): ayni kural ayni
+      yardimciyla (pmgui/boi_auto.py dosya yolundan yuklenir): 'boiBody volume <id> <boyut>' satiri eklenir, BOI yuzleri
+      yuz numarali yamalardan ve atanmamis yuzlerden cikar. MCP inspect_geometry kati adlarini ve BOI uyarisini gosterir.
+   d. Eski exe (kati adi yazmayan, v33.9 oncesi) ile: GUI ve Workbench adlari STEP metnindeki MANIFOLD_SOLID_BREP
+      adlarindan okur (yalniz kati sayisi hacim sayisina esitse, dosya sirasi = hacim numarasi; gunluge "NOT: kati adlari
+      STEP dosyasindan okundu"). Workbench --list ciktisindaki kucuk harfli 'volume <id>  V=<v>' satirlarini da okur.
+   e. Arka uc: yuz numarali yama listesinde BOI hacminin (boiBody volume) yuzu artik hata degil, uyariyla atlanir:
+        WARNING: patch periodic_1: face 230 belongs to the BOI volume 2 (boiBody), it is not a boundary of the fluid - skipped
+      (onceki surum: "error: patch ...: face ... belongs to the BOI volume ..." ile dururdu).
+   Test: tests/test_boi_adli.py (13), kok tests/test_mesher_boi_adli.py (5; gercek arka uc PM_TEST_POLYMESHER ile),
+   mcp_servers/polymesher/tests/test_geometry.py::test_volume_names_and_boi_warning. Veri: tests/data/boi_adli (uret.py).
