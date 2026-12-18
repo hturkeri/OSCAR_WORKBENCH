@@ -10267,6 +10267,7 @@ static bool readFileBytes(const std::string& file, std::string& out)
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
 static const char* const kPolyMesherVersion = "33.6";
 
+#include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
 int main(int argc, char** argv)
 {
     // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
@@ -10336,6 +10337,7 @@ int main(int argc, char** argv)
         if (kernelUp) pm::kern::session().finalize();
         kernelUp = false;
     };
+    if (pmyerel::isMode(argv[1])) return pmyerel::run(argc, argv, kernelStart, kernelStop); // pm_yerel.hpp
     if (std::string(argv[1]) == "--tessellate" || std::string(argv[1]) == "--list")
         if (const char* e = std::getenv("PM_MESHER"); e && *e)
         {

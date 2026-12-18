@@ -19,3 +19,6 @@ PureKernelHandle makePureKernel()
     return {&k.session, &k.geom, &k.store, &k.mesher};
 }
 }} // namespace pm::mimesh
+
+// (yerel yeniden ag) --split / yuz adlari: OCCT ile STEP bolme ve yazma
+#include "mm_yerel.hpp"
