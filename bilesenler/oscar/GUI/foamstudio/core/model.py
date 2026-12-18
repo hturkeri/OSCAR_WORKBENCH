@@ -91,7 +91,7 @@ class FGMModel:
     temperature_rise: float = 500.0
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
     counterflow_k: float = 500.0            # strain rate [1/s]
-    width: float = 0.04                     # flame domain [m]
+    width: float = 0.0                      # flame domain [m]; 0 = auto (0.04 m * 1 atm / p)
     slope: float = 0.06
     curve: float = 0.12
     flame_timeout: float = 600.0
