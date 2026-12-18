@@ -48,19 +48,19 @@ jobs:
           sudo apt-get install -y -qq libglu1-mesa libxcursor1 libxinerama1 libxft2 libxrender1 libgl1 \
             libegl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3
 
-      # gmsh 4.15.2 tekerleği gmsh.h ve libgmsh.so taşır (DERLEME.txt: gmsh.h sürümü DLL ile aynı olmalı)
+      # Gmsh 5.0.0 tekerleği gmsh.h ve libgmsh.so taşır (DERLEME.txt: gmsh.h sürümü DLL ile aynı olmalı)
       - name: Python bağımlılıkları ve gmsh SDK
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "gmsh==4.15.2" numpy scipy pytest PyQt5 vtk
-          python -m pip download "gmsh==4.15.2" --no-deps -d /tmp/gmsh_whl -q
+          python -m pip install "gmsh==5.0.0" numpy scipy pytest PyQt5 vtk
+          python -m pip download "gmsh==5.0.0" --no-deps -d /tmp/gmsh_whl -q
           mkdir -p /tmp/gmsh && cd /tmp/gmsh && unzip -q /tmp/gmsh_whl/*.whl
-          echo "GMSH=/tmp/gmsh/gmsh-4.15.2.data/data" >> "$GITHUB_ENV"
+          echo "GMSH=/tmp/gmsh/gmsh-5.0.0.data/data" >> "$GITHUB_ENV"
 
       - name: polyMesher derle (Linux, -Wall -Wextra)
         working-directory: bilesenler/polymesher
         run: |
-          ln -sf "$GMSH/lib/libgmsh.so.4.15" /tmp/gmsh/libgmsh.so
+          ln -sf "$GMSH/lib/libgmsh.so.5.0" /tmp/gmsh/libgmsh.so
           g++ -O2 -std=c++17 -fopenmp -Wall -Wextra polyMesher.cpp -I"$GMSH/include" -L/tmp/gmsh -lgmsh \
             -Wl,-rpath,"$GMSH/lib" -o polyMesher
           ./polyMesher 2>&1 | head -1
@@ -148,7 +148,7 @@ jobs:
             libocct-data-exchange-dev libocct-modeling-algorithms-dev libocct-foundation-dev libocct-modeling-data-dev \
             libocct-ocaf-dev libocct-visualization-dev
           python -m pip install --upgrade pip
-          python -m pip install "gmsh==4.15.2"
+          python -m pip install "gmsh==5.0.0"
 
       - name: mm_geom_dump derle (-Wall -Wextra)
         working-directory: bilesenler/polymesher
@@ -163,10 +163,10 @@ jobs:
       - name: polyMesher (PM_OCCT) derle
         working-directory: bilesenler/polymesher
         run: |
-          python -m pip download "gmsh==4.15.2" --no-deps -d /tmp/gmsh_whl -q
+          python -m pip download "gmsh==5.0.0" --no-deps -d /tmp/gmsh_whl -q
           mkdir -p /tmp/gmsh && cd /tmp/gmsh && unzip -q /tmp/gmsh_whl/*.whl
           cd "$GITHUB_WORKSPACE/bilesenler/polymesher"
-          bash mimesh/derle_polymesher_occt.sh /tmp/gmsh/gmsh-4.15.2.data/data /tmp/polyMesher_occt
+          bash mimesh/derle_polymesher_occt.sh /tmp/gmsh/gmsh-5.0.0.data/data /tmp/polyMesher_occt
 
       # MiMesh kapisi: her vaka 'mesher gmsh' ve 'mesher mimesh' (Gmsh'siz cekirdek) ile; MiMesh yolu gecerli ag vermeli,
       # yuz ve tet aglamali, onarim oncesi sinir alti hucre sayisi Gmsh yolundakinden fazla olmamali; depo denetimi ve

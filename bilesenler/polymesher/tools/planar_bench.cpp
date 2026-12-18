@@ -3,7 +3,7 @@
 //   planar_bench case.cfg <file> [out.bin]   runs planarFaces with the cfg's settings (threads: PM_THREADS / cfg),
 //   prints the PLANAR report, the timers and a 64-bit FNV hash of the result (points, faces, owner, neighbour);
 //   out.bin: the result mesh in the same dump format (for comparisons).
-// Build: g++ -O2 -std=c++17 -fopenmp tools/planar_bench.cpp -o pb -I. -I/usr/local/include /usr/local/lib/libgmsh.so.4.15 -Wl,-rpath,/usr/local/lib
+// Build: g++ -O2 -std=c++17 -fopenmp tools/planar_bench.cpp -o pb -I. -I/usr/local/include /usr/local/lib/libgmsh.so.5.0 -Wl,-rpath,/usr/local/lib
 #define main polymesher_main
 #include "../polyMesher.cpp"
 #undef main

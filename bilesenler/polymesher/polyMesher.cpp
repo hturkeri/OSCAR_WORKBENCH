@@ -323,7 +323,7 @@
 //                        surface max size is reduced to it too, so no cell is built on larger surface triangles.
 //                        The limit applies to the finished cells measured as the cube root of the cell volume; the
 //                        final report prints the largest cell and warns if it is above the limit
-//   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 4.15) | mimesh
+//   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 5.0) | mimesh
 //                        (in-house kernel MiMesh, built in phases: curve and surface meshes by MiMesh, CAD, tets
 //                        and periodic / pole faces still by Gmsh; see pm_kernel_select.hpp, docs/mimesh.md)
 //   tetAlgorithm hxt     hxt (default): Gmsh HXT (Mesh.Algorithm3D 10), about 4x faster than delaunay, slightly
@@ -805,7 +805,7 @@ static void memTrim()
     malloc_trim(0);
 #endif
 }
-// Determinism guard for Gmsh's HXT tet optimiser (Gmsh 4.15, contrib/hxt/tetMesh).  Its edge removal and smoothing passes
+// Determinism guard for Gmsh's HXT tet optimiser (found in Gmsh 4.15, kept for Gmsh 5.0; contrib/hxt/tetMesh).  Its edge removal and smoothing passes
 // (hxt_edgeRemoval.c, hxt_smoothing.c) write only the 'creation' half of the per-tet date record {creation, check} of
 // the tets they create, and the small polyhedron reconnection later reads 'check' of such a tet (hxtSPR_opti:
 // lastCheck, then verifyDates: creation >= lastCheck).  For a tet slot that was never used before, 'check' is the

@@ -690,7 +690,7 @@ class PolyMesherEngine(CellEngine):
             "faces": str(self._gui_paths(state)[2]) if state.get("workdir") else None})
         env = dict(os.environ)
         env["DESIGNLOOP_SAVE_TO"] = str(self.save_path(ctx))
-        env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-4.15.dll
+        env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-5.0.dll
         env["QT_API"] = "pyqt5"      # Workbench ortamında PySide6 de var: qtpy kullanan modüller PyQt5'i seçsin
         be = self.backend(ctx)
         if os.path.isfile(be):

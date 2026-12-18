@@ -17,7 +17,7 @@ ilgili hücre "bileşen bulunamadı" uyarısı verir. `run_windows_demo.bat` sah
   `scripts/windows`. Çalışma zamanında Workbench `msys64\clang64\bin`'i PATH'e ekler.
 
 ## polyMesher → `bilesenler/polymesher/`
-- `polyMesher.exe` ve `gmsh-4.15.dll` (Gmsh 4.15.2 SDK). Derleme komutları: `bilesenler/polymesher/DERLEME.txt`.
+- `polyMesher.exe` ve `gmsh-5.0.dll` (Gmsh 5.0.0 SDK). Derleme komutları: `bilesenler/polymesher/DERLEME.txt`.
 - Büyük örnek geometriler (`ornek/CRM_*.step`) depoda yoktur.
 
 ## OSCAR / OpenFOAM v2106 Windows çalışma zamanı → `bilesenler/oscar/openfoam/bin/`

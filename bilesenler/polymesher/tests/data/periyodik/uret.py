@@ -1,6 +1,6 @@
 """Periyodik MiMesh kapi vakalarinin STEP dosyalarini uretir (gmsh python, OCC cekirdegi).
 
-    pip install gmsh==4.15.2 && python uret.py      (bu dizinde)
+    pip install gmsh==5.0.0 && python uret.py      (bu dizinde)
 
 Her vaka MiMesh'in periyodik yuz kopyasinda ayri bir durumu sinar:
   pasta           30 derecelik dilim eksenden gecer: iki periyodik yuz eksen egrisini paylasir (T altinda sabit egri)
