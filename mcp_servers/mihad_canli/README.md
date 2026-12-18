@@ -46,7 +46,7 @@ rehber notu).
 
 | Araç | Ne yapar |
 |---|---|
-| `controls_list` | Menü çubuğu (objectName, kısayol, işaretli), araç çubuğu, pencere / sekme / iletişim kutusu düğmeleri, sağ tık menüleri (`cell_menu`, `system_menu`, `link_menu`, `params_menu`, `background_menu`) |
+| `controls_list` | Menü çubuğu (objectName, kısayol, işaretli), şerit (`toolbar` kapsamı: şeritteki tüm düğmeler), pencere / sekme / iletişim kutusu düğmeleri, sağ tık menüleri (`cell_menu`, `system_menu`, `link_menu`, `params_menu`, `background_menu`) |
 | `control_click` | Düğme / menü / sağ tık öğesine basar; olay döngüsünde çalışır, `wait_ms` sonra durum + yeni Mesajlar satırları + açılan iletişim kutusu döner. Çıkış reddedilir |
 | `cell_action` | Hücre sağ tık menüsü (Düzenle, Güncelle, Sıfırla, Çalıştırma Konumu, Parametreleri Yönet, Canlı İzle, Ön Ayar Uygula, ...) |
 | `ui_dialog` | Açık iletişim kutusunu okur (başlık, metin, alanlar, düğmeler), alanları doldurur, düğmeye basar (Tamam / İptal / Evet / Hayır ya da yazısı) |

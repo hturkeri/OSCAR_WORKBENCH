@@ -184,7 +184,17 @@ PACK_THEME = "light"
 CELL_PACK_ICONS = {"geometry": "geometry", "mesh": "mesh", "setup": "boundary", "solution": "residuals",
                    "results": "contour", "external_data": "import"}
 ACTION_PACK_ICONS = {"new": "new", "open": "open", "save": "save", "undo": "undo", "redo": "redo",
-                     "stop": "stop", "options": "settings", "archive": "export", "update_project": "play"}
+                     "stop": "stop", "options": "settings",
+                     # şerit simgeleri (resources/icons/serit_simgeleri_uret.py üretir)
+                     **{n: n for n in (
+                         "save_as", "archive", "archive_open", "recent", "quit", "delete", "update_project",
+                         "refresh_project", "update_dps", "layout", "zoom_fit", "zoom_in", "zoom_out", "zoom_100",
+                         "params", "panel_toolbox", "panel_props", "panel_messages", "panel_progress",
+                         "ribbon_collapse", "ribbon_expand", "sync", "script", "journal", "save_msgs", "units",
+                         "show_units", "conn_help", "about")}}
+#: Şeritteki "Sistemler" sayfasında şablon simgeleri: paket v1'de olmayan hücre tiplerinin çizgi simgeleri
+RIBBON_CELL_PACK_ICONS = {"parameters": "parameters", "doe": "doe", "optimization": "optimization",
+                          "swirler_design": "swirler_design", "requirements": "requirements"}
 TEMPLATE_PACK_ICONS = {"fluid_flow": "flow"}
 
 
@@ -476,7 +486,7 @@ def _paint_template_base(p: QPainter, rect: QRectF, template_id: str) -> None:
 # --------------------------------------------------------------------------- QIcon üreticileri
 def _icon_from(painter_fn, size=16) -> QIcon:
     icon = QIcon()
-    for s in (size, 24, 32):
+    for s in (size, 24, 32, 48, 64):
         pm = QPixmap(s, s)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
@@ -499,6 +509,22 @@ def cell_type_icon(cell_type: str) -> QIcon:
 @lru_cache(maxsize=None)
 def template_icon(template_id: str) -> QIcon:
     return _icon_from(lambda p, r: paint_template(p, r, template_id))
+
+
+def _paint_ribbon_template(p: QPainter, rect: QRectF, template_id: str) -> None:
+    key = TEMPLATE_MAIN_TYPE.get(template_id, template_id)
+    name = RIBBON_CELL_PACK_ICONS.get(norm_type(key))
+    if name and paint_pack_icon(p, rect, name):
+        if template_id in PRIVATE_TEMPLATES:
+            _paint_private_badge(p, rect)
+        return
+    paint_template(p, rect, template_id)
+
+
+@lru_cache(maxsize=None)
+def ribbon_template_icon(template_id: str) -> QIcon:
+    """Şerit düğmesi için şablon simgesi: tüm şablonlar aynı çizgi diliyle (32 px'te de keskin)."""
+    return _icon_from(lambda p, r: _paint_ribbon_template(p, r, template_id))
 
 
 def _paint_action(p: QPainter, r: QRectF, name: str) -> None:
