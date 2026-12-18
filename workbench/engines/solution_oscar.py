@@ -55,6 +55,8 @@ def _copy_case(src: Path, dst: Path) -> None:
 
     def ignore(d, names):
         out = []
+        if Path(d) == src / "constant":      # polyMesher yerel yeniden ağlamanın sakladığı eski ağ: çözüm vakasında gereksiz
+            return [n for n in names if n == "polyMesh.onceki"]
         for n in names:
             p = Path(d) / n
             if Path(d) == src:
