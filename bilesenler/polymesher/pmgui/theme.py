@@ -304,6 +304,19 @@ QLabel#noticeBad {{ background: {c.warn_bg}; color: {c.failed}; border: 1px soli
 QFrame#viewHeader, QFrame#consoleHeader {{ background: {c.header_bg}; border: none; }}
 QLabel#viewTitle, QLabel#consoleTitle {{ color: {c.header_fg}; font-weight: bold; }}
 QLabel#staleChip {{ background: {c.warn_bg}; color: {c.warn_fg}; border: 1px solid {c.warn_border}; border-radius: {r}px; padding: 1px 6px; font-weight: bold; }}
+QFrame#toolStrip {{ background: {c.ribbon_bg}; border: 1px solid {c.border_light}; }}
+QFrame#toolStripSep {{ background: {c.ribbon_sep}; border: none; margin: 2px; }}
+QToolButton#toolStripButton, QToolButton#rowTool {{ background: transparent; border: 1px solid transparent; border-radius: {r}px; padding: 0px; }}
+QToolButton#toolStripButton:hover, QToolButton#rowTool:hover {{ background: {c.hover_bg}; border-color: {c.hover_border}; }}
+QToolButton#toolStripButton:pressed, QToolButton#rowTool:pressed {{ background: {c.pressed_bg}; }}
+QToolButton#toolStripButton:checked {{ background: {c.checked_bg}; border-color: {c.hover_border}; }}
+QToolButton#toolStripButton:disabled, QToolButton#rowTool:disabled {{ color: {c.text_disabled}; border-color: transparent; background: transparent; }}
+QToolButton#rowTool::menu-indicator {{ image: none; }}
+QLabel#selInfo {{ color: {c.text_muted}; padding: 0px 6px; }}
+QTabBar#viewTabs::tab {{ background: transparent; color: {c.header_fg}; border: none; border-bottom: 2px solid transparent; padding: 2px 12px; min-height: {h - 8}px; }}
+QTabBar#viewTabs::tab:selected {{ background: {c.ribbon_bg}; border-bottom: 2px solid {c.ribbon_accent}; font-weight: bold; }}
+QTabBar#viewTabs::tab:hover {{ background: {c.hover_bg}; }}
+QTabBar#viewTabs::tab:disabled {{ color: {c.text_disabled}; }}
 QPlainTextEdit#console {{ background: {c.console_bg}; color: {c.console_fg}; border: none; }}
 
 QSplitter::handle {{ background: {c.border_light}; }}

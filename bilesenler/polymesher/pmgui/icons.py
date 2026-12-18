@@ -431,7 +431,8 @@ PACK_THEME = "light"
 _PACK_MAP = {"open": "open", "save": "save", "import": "import", "task_import": "import", "undo": "undo",
              "stop": "stop", "prefs": "settings", "iso": "geometry", "clip": "section", "select": "select_face",
              "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search",
-             "volume_mesh": "task_volume", "help": "shortcuts"}
+             "volume_mesh": "task_volume", "help": "shortcuts", "workflow": "flow", "grp_geometry": "geometry",
+             "grp_zones": "boundary", "grp_mesh": "mesh"}
 _RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 _svg_cache = {}
 
