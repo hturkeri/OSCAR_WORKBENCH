@@ -893,3 +893,62 @@ def test_basarim_200bin_hucre(tmp_path):
     g = ic_oku(dst / "0/T")[:, 0]
     cy = yeni["merkez"]
     assert np.abs(g - (300 + 100 * cy[:, 0] + 50 * cy[:, 1])).max() < 1.0
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# (11) Gerçek OpenFOAM (v1912 simpleFoam) ile doğrulamada bulunan hatalar
+# ---------------------------------------------------------------------------------------------------------------
+
+_MAKRO_SINIR = ("    inlet\n    {\n        type            fixedValue;\n        value           $internalField;\n    }\n"
+                "    outlet\n    {\n        type            inletOutlet;\n        inletValue      ${internalField};\n"
+                "        value           $internalField;\n    }\n"
+                "    walls\n    {\n        type            kqRWallFunction;\n        value           $:internalField;\n"
+                "    }\n")
+
+
+def test_sablondaki_internalField_makrosu_acilir(tmp_path):
+    """Şablonda `$internalField` kalırsa internalField hücre listesine dönüşünce makro yamaya hücre sayısı
+    uzunluğunda liste taşır; simpleFoam dosyayı okurken durur.  Makro şablonun özgün değeriyle açılmalı."""
+    eski = hex_ag(dogrusal(4, 0, 1), dogrusal(2, 0, 1), dogrusal(2, 0, 1))
+    yeni = hex_ag(dogrusal(6, 0, 1), dogrusal(2, 0, 1), dogrusal(2, 0, 1))
+    src, dst = cift(tmp_path, eski, yeni)
+    alan_yaz(src / "50", "k", 1 + eski["merkez"][:, 0])
+    alan_yaz(dst / "0", "k", 0.375, sinir=_MAKRO_SINIR)
+    r = aktar(src, "50", dst)
+    assert r["atlanan"] == [] and r["alanlar"][0]["sinir_guncellenen"] == ["outlet", "walls"]
+    metin = (dst / "0/k").read_text(encoding="latin-1")
+    assert "$" not in metin
+    assert re.search(r"type\s+fixedValue;\s+value\s+uniform 0\.375;", yama_metni(dst / "0/k", "inlet"))
+    assert re.search(r"inletValue\s+uniform 0\.375;", yama_metni(dst / "0/k", "outlet"))
+    bas, n = {ad: (b, m) for ad, _t, b, m in yeni["patches"]}["outlet"]
+    np.testing.assert_allclose(yama_degeri(dst / "0/k", "outlet"), ic_oku(dst / "0/k")[yeni["owner"][bas:bas + n]])
+    assert len(yama_degeri(dst / "0/k", "walls")) == {ad: m for ad, _t, _b, m in yeni["patches"]}["walls"]
+    # başka makrolar ve benzer adlar olduğu gibi kalır
+    alan_yaz(dst / "0", "k", 0.375, sinir=_MAKRO_SINIR.replace("${internalField}", "$internalFieldX")
+             .replace("fixedValue;\n        value           $internalField;",
+                      "fixedValue;\n        value           $kGiris;"))
+    aktar(src, "50", dst)
+    metin = (dst / "0/k").read_text(encoding="latin-1")
+    assert "$internalFieldX;" in metin and "$kGiris;" in metin and metin.count("$") == 2
+
+
+def test_birlestirilmemis_paralel_sonuc_uyarisi(tmp_path):
+    """Kök dizinde yalnız 0/, sonuç processor*/ altında: "son" seçimi başlangıç alanını aktarır; uyarı verilmeli."""
+    eski = hex_ag(dogrusal(4, 0, 1), dogrusal(2, 0, 1), dogrusal(1, 0, 1))
+    yeni = hex_ag(dogrusal(5, 0, 1), dogrusal(2, 0, 1), dogrusal(1, 0, 1))
+    src, dst = cift(tmp_path, eski, yeni)
+    alan_yaz(src / "0", "T", 0.0)
+    alan_yaz(dst / "0", "T", 0.0)
+    for i in range(2):
+        (src / f"processor{i}" / "0").mkdir(parents=True)
+        (src / f"processor{i}" / "constant").mkdir()
+    r = aktar(src, None, dst)
+    assert r["kaynak_zaman"] == "0" and r["uyarilar"] == []        # işlemci klasörlerinde yeni zaman yok
+    (src / "processor0" / "120").mkdir()
+    (src / "processor1" / "309").mkdir()
+    r = aktar(src, None, dst)
+    assert r["kaynak_zaman"] == "0" and len(r["uyarilar"]) == 1
+    assert "processor" in r["uyarilar"][0] and "309" in r["uyarilar"][0]
+    alan_yaz(src / "309", "T", 1.0)                                # birleştirilmiş sonuç: uyarı yok
+    r = aktar(src, None, dst)
+    assert r["kaynak_zaman"] == "309" and r["uyarilar"] == []

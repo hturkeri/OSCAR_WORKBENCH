@@ -713,6 +713,20 @@ def _deger_guncellenir(tur: str) -> bool:
     return tur in _DEGER_GUNCELLENEN or tur.endswith("WallFunction")
 
 
+_IC_ALAN_MAKRO = re.compile(rb"\$(?:\{:?internalField\}|:?internalField(?![\w.:]))")
+
+
+def _deger_araliklari(girdiler, haric):
+    """Tüm (iç içe) `ad deger;` girdilerinin değer aralıkları [d_bas, d_son); `haric` girdisi atlanır."""
+    for gi in girdiler:
+        if gi is haric:
+            continue
+        if gi.tur == "sozluk":
+            yield from _deger_araliklari(gi.alt, haric)
+        elif gi.tur == "deger":
+            yield gi.d_bas, gi.d_son
+
+
 def _sablona_yaz(sablon: bytes, ad: str, sinif: str, yeni: np.ndarray, ag: Ag):
     """Şablon dosyasının metnini korur; internalField ve güncellenebilir yama `value` girdilerini değiştirir.
     -> (yeni dosya içeriği, value'su güncellenen yama adları)."""
@@ -724,6 +738,10 @@ def _sablona_yaz(sablon: bytes, ad: str, sinif: str, yeni: np.ndarray, ag: Ag):
     if g is None:
         raise _AlanHatasi("şablonda internalField yok")
     degisim = [(g.bas, g.son, b"internalField   nonuniform " + _liste_metni(tip, yeni) + b";")]
+    # Şablondaki `$internalField` makroları (ör. `value $internalField;`, `inletValue $internalField;`) şablonun
+    # ÖZGÜN internalField değeriyle açılır: internalField hücre sayısı uzunluğunda listeye dönüştüğünde makro
+    # yama girdisine o listeyi taşır ve OpenFOAM dosyayı okurken durur (gerçek simpleFoam ile doğrulandı).
+    makro_degeri = sablon[g.d_bas:g.d_son].strip() if g.tur == "deger" and t.degerdeki_liste(g) is None else None
     guncellenen = []
     sinir = t.bul("boundaryField")
     if sinir is not None and sinir.tur == "sozluk":
@@ -741,6 +759,14 @@ def _sablona_yaz(sablon: bytes, ad: str, sinif: str, yeni: np.ndarray, ag: Ag):
             degisim.append((vg.bas, vg.son,
                             b"value           nonuniform " + _liste_metni(tip, yeni[y["sahip"]]) + b";"))
             guncellenen.append(yg.ad)
+    if makro_degeri:
+        for bas, son in _deger_araliklari(t.girdiler, g):
+            if any(b0 <= bas and son <= s0 for b0, s0, _ in degisim):
+                continue                      # girdinin tamamı zaten yeniden yazılıyor (güncellenen `value`)
+            listeler = [(L.bas, L.son) for L in t.listeler if bas <= L.bas and L.son <= son]
+            for m in _IC_ALAN_MAKRO.finditer(sablon, bas, son):
+                if not any(lb <= m.start() < ls for lb, ls in listeler):
+                    degisim.append((m.start(), m.end(), makro_degeri))
     if t.ikili:
         # Şablon ikili yazılmışsa çıktı ASCII'ye çevrilir: başlık + değiştirilmeyen ikili listeler.
         for L in t.listeler:
@@ -905,6 +931,30 @@ def _zaman_klasoru(src: Path, src_time) -> tuple[Path, str]:
     return p, str(src_time)
 
 
+def _islemci_zamani(src: Path, src_time: str) -> str | None:
+    """processor*/ altında `src_time`'dan büyük sayısal zaman klasörü varsa en büyüğünün adı (yoksa None).
+    Birleştirilmemiş paralel sonuçta kök dizinde yalnız 0/ bulunur; "son" seçimi sessizce başlangıç alanını alır."""
+    try:
+        secilen = float(src_time)
+    except ValueError:
+        return None
+    en = None
+    try:
+        for d in src.glob("processor*"):
+            if not d.is_dir():
+                continue
+            for p in d.iterdir():
+                try:
+                    z = float(p.name)
+                except ValueError:
+                    continue
+                if z > secilen and p.is_dir() and (en is None or z > en[0]):
+                    en = (z, p.name)
+    except OSError:
+        return None
+    return en[1] if en else None
+
+
 def _kaynak_alanlari(zaman_dizini: Path, atlanan: list):
     """Zaman klasöründeki vol alan dosyaları -> [(ad, yol, sınıf)]; diğerleri nedenleriyle `atlanan`a."""
     adaylar = {}
@@ -963,6 +1013,10 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
     hedef_dizini = dst / str(dst_time)
     if not hedef_dizini.is_dir():
         raise AktarimHatasi(f"Hedef zaman klasörü yok: {hedef_dizini} (önce vaka dosyaları yazılmalı).")
+    yeni_zaman = _islemci_zamani(src, src_time)
+    if yeni_zaman is not None:
+        log(f"UYARI: kaynak vakanın processor* klasörlerinde daha yeni bir zaman ({yeni_zaman}) var; t={src_time} "
+            f"aktarılıyor. Paralel sonuç birleştirilmeden (reconstructPar) aktarılamaz.")
     kaynaklar = _kaynak_alanlari(zaman_dizini, atlanan)
     if not kaynaklar:
         ek = " (ayrıştırılmış vaka ise önce birleştirilmeli: processor* klasörleri okunmaz)" \
