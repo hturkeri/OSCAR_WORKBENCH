@@ -57,7 +57,7 @@ def main():
         for M, off, mp in ((A, 0, None), (B, nC1, pmap)):
             for n, t, s, k, e in M['patches']:
                 if n != nm: continue
-                tip, ek = t, {kk: vv for kk, vv in e.items() if kk in ('inGroups', 'physicalType')}
+                tip, ek = t, {kk: vv for kk, vv in e.items() if kk not in ('type', 'nFaces', 'startFace')}  # cyclic anahtarlari (neighbourPatch, transform, ...) korunur
                 for i in range(s, s + k):
                     faces.append(M['faces'][i] if mp is None else mp[M['faces'][i]]); owner.append(int(M['owner'][i]) + off)
         patches.append((nm, tip, start, len(faces) - start, ek))

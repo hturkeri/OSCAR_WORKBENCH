@@ -883,6 +883,8 @@ class HybridMesher final : public kern::Mesher
         // (the flips leave non-Delaunay tets, whose dual cells are not orthogonal)
         o.odtRounds = 4, o.odtInPlace = true, o.qualityFlips = false, o.refine = 1.2, o.sliverFix = 0.3, o.sliverSplit = 0;
         o.fill = 1, o.latticeScale = 2.2, o.latticeGap = 0.9; // inner points at once from a graded grid
+        // last resort of the caller (polyMesher: the core mesh holds a zero-volume tet of four boundary nodes): split it
+        if (opt("MiMesh.FlatTetSplit", 0) != 0) o.flatSplit = 1e-9;
         if (const char* e = std::getenv("MIMESH_TET_ODT")) o.odtRounds = std::atoi(e), o.qualityFlips = o.odtRounds == 0;
         if (const char* e = std::getenv("MIMESH_TET_INCE")) o.refine = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_SLIVER")) o.sliverFix = std::atof(e);

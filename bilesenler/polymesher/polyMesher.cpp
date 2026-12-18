@@ -344,8 +344,8 @@
 //   regionName <name>    region name in the record / bolge_artefakt.json (default: cfg file name)
 //   interfaceSnap on     fallback: a point that is not bit-identical is snapped onto the record and counted; off: invalid
 //                        Without these keys nothing changes (output byte-identical).  Not with surfaceLoad / surfaceImprove
-//                        on (read side) or layerMethod legacy; an interface patch carries no layers and does not touch a
-//                        periodic patch.  Output <foamCase>/bolge_artefakt.json; log lines [BOLGE]
+//                        on (read side) or layerMethod legacy; an interface patch carries no layers; it may cross a
+//                        periodic pair with 'mesher mimesh' only (contract section 7).  Output <foamCase>/bolge_artefakt.json; log lines [BOLGE]
 //
 // Layer repair rounds (thinning / collapse at the wall points of failing cells) start from the optimised mesh of
 // the previous round: only the cells around the changed layer columns start afresh and need the optimiser again.
@@ -3174,7 +3174,14 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
         Vec3 m = 0.5 * (tm.pts[a] + tm.pts[b]), q = m;
         auto ec = tm.edgeCurve.find(key);
         const bool onCurve = ec != tm.edgeCurve.end();
+        // (A1, periodic + interface) an edge of a region interface that is on no CAD curve (the first core edge above a layer
+        // column on the periodic / interface edge: its lower node is the lifted column top) keeps the plain midpoint: the
+        // surface it would be projected on is the one of whichever triangle comes first, and the two regions list them in
+        // different orders (measured: parcali_sektor cut at x = 20, 2 of 210 interface points; default path unchanged)
+        const bool ifaceFree = !onCurve && !g_ifacePatch.empty() &&
+                               (ifaceTriPatch(btris[bedges.at(key).tri[0]].patch) || ifaceTriPatch(btris[bedges.at(key).tri[1]].patch));
         if (reuseX) m = guard->X.at(X.size());
+        else if (ifaceFree) {}
         else if (project && project(onCurve ? 1 : 2, onCurve ? ec->second : btris[bedges.at(key).tri[0]].surf, q) &&
                  mag(q - m) < 0.25 * mag(tm.pts[a] - tm.pts[b]))
             m = q;
@@ -10970,7 +10977,7 @@ int main(int argc, char** argv)
             patches[ia].isMaster = true, patches[ib].isMaster = false;
             links.push_back({ia, ib, T, pd});
         }
-        if (ifaceOn) // (v33.6, A1) interface patches: plain patches, no layers, no periodicity, not touching a periodic patch
+        if (ifaceOn) // (v33.6, A1) interface patches: plain patches, no layers, no periodicity; touching a periodic patch: mimesh only
         {
             g_ifacePatch.assign(patches.size(), 0);
             std::set<int> perCurves;
@@ -10994,10 +11001,13 @@ int main(int argc, char** argv)
                         pm::kern::vectorpair bd;
                         pm::kern::geom().getBoundary({{2, f->tag}}, bd, false, false, false);
                         for (auto& [d, t] : bd)
-                            if (perCurves.count(std::abs(t)))
+                            // an interface crossing a periodic pair (a periodic sector cut by axial planes): 'mesher mimesh'
+                            // only.  MiMesh copies the slave curves / faces itself, so the frozen master and slave curve nodes
+                            // of the interface are plain store entries; Gmsh copies a slave curve only from a master IT meshed
+                            if (perCurves.count(std::abs(t)) && pm::kern::name() != "mimesh")
                                 throw std::runtime_error("interface patch " + k.patch + " intersects a periodic patch (CAD curve " + std::to_string(std::abs(t)) +
-                                                         "): not supported (docs/bolgeli_ag_sozlesmesi.md, section 7). Cut the ring at theta = const: "
-                                                         "the periodic pair then becomes the interface between neighbouring regions");
+                                                         "): supported with 'mesher mimesh' only (docs/bolgeli_ag_sozlesmesi.md, section 7). With "
+                                                         "'mesher gmsh' the frozen interface curve cannot be the master / copy of a periodic curve");
                     }
                     if (patches[size_t(patchId[k.patch])].type == "wall")
                         std::printf("NOTE: interface patch %s has type wall; the contract expects type patch (it becomes internal faces)\n", k.patch.c_str());
@@ -12446,6 +12456,60 @@ int main(int argc, char** argv)
                 }
             }
             else coreGenerate();
+            // 'mesher mimesh', last resort: the core mesh holds a zero-volume tet (four boundary nodes coplanar and cocircular
+            // to rounding: two nodes of a periodic face and their images in a sector through its axis; the core check of
+            // TETREFINE rejects the mesh for it - tests/data/periyodik/pasta).  The core is meshed once more with MiMesh's
+            // flat-tet split (a point at the centroid of such a tet).  Only a run that would fail is changed.
+            if (B.active && pm::kern::name() == "mimesh")
+            {
+                long nFlat = 0;
+                {
+                    std::vector<std::size_t> nt, et, en;
+                    std::vector<double> xc, par;
+                    pm::kern::store().getNodes(nt, xc, par, -1, -1, false, false);
+                    pm::kern::store().getElementsByType(4, et, en);
+                    std::size_t mx = 0;
+                    for (std::size_t t : nt) mx = std::max(mx, t);
+                    std::vector<int> at(mx + 1, -1);
+                    for (size_t i = 0; i < nt.size(); ++i) at[nt[i]] = int(i);
+                    for (size_t t = 0; t + 3 < en.size(); t += 4)
+                    {
+                        Vec3 p[4];
+                        bool ok = true;
+                        for (int k = 0; k < 4 && ok; ++k)
+                        {
+                            const int i = en[t + size_t(k)] <= mx ? at[en[t + size_t(k)]] : -1;
+                            ok = i >= 0;
+                            if (ok) p[k] = {xc[3 * size_t(i)], xc[3 * size_t(i) + 1], xc[3 * size_t(i) + 2]};
+                        }
+                        if (!ok) continue;
+                        double lmax = 0;
+                        for (int i = 0; i < 4; ++i)
+                            for (int k = i + 1; k < 4; ++k) lmax = std::max(lmax, mag(p[i] - p[k]));
+                        // the stored orientation is not assumed (TETREFINE orients the tets it reads): |V|
+                        nFlat += !(std::abs(dot(cross(p[1] - p[0], p[2] - p[0]), p[3] - p[0])) / 6 > 1e-14 * lmax * lmax * lmax);
+                    }
+                }
+                bool haveOpt = nFlat > 0;
+                if (haveOpt)
+                {
+                    try
+                    {
+                        pm::kern::session().setOptionNumber("MiMesh.FlatTetSplit", 1);
+                    }
+                    catch (...) // MIMESH_HIBRIT (development kernel: Gmsh session and tets): no such option, nothing is retried
+                    {
+                        haveOpt = false;
+                    }
+                }
+                if (haveOpt)
+                {
+                    std::printf("[MIMESH] cekirdek aginda %ld sifir hacimli tet (es duzlemli dort sinir dugumu): cekirdek duz tet bolmesiyle yeniden orulur\n", nFlat);
+                    pm::kern::store().clearMesh(vols);
+                    coreGenerate();
+                    pm::kern::session().setOptionNumber("MiMesh.FlatTetSplit", 0);
+                }
+            }
             if (const char* df = std::getenv("PM_CB_DUMP"))
             {
                 std::FILE* f = std::fopen(df, "wb");
@@ -12598,6 +12662,10 @@ int main(int argc, char** argv)
                         bV[size_t(j)] = V;
                         qmn = std::min(qmn, ql), qmx = std::max(qmx, ql);
                         c01 += ql < 0.1, c005 += ql < 0.05, cZero += !(V > 1e-14 * lmax * lmax * lmax);
+                        if (!(V > 1e-14 * lmax * lmax * lmax) && std::getenv("PM_TEST_HOOKS") && std::getenv("PM_A0_DIAG"))
+#pragma omp critical
+                            std::printf("[TESTHOOK] zero tet V=%.3g: (%.17g %.17g %.17g) (%.17g %.17g %.17g) (%.17g %.17g %.17g) (%.17g %.17g %.17g)\n", V, p[0].x, p[0].y,
+                                        p[0].z, p[1].x, p[1].y, p[1].z, p[2].x, p[2].y, p[2].z, p[3].x, p[3].y, p[3].z);
                     }
                     qmin = qmn, qmax = qmx;
                     n01 += int(c01), n005 += int(c005), nZero += long(cZero);
