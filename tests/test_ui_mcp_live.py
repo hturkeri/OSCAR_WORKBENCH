@@ -462,4 +462,7 @@ def test_solution_init_source_catalog_and_set(win):
     assert ed["value"] == "auto" and set(ed["choices"]) == {"auto", "self", "linked", "none"}
     assert ed["choices"]["linked"] == "Bağlı çözüm hücresi"
     assert st["n_changed"] == 1 and cat1["editors"]["init_source"]["value"] == "none"
+    gt = cat0["editors"]["init_geometry_follow"]
+    assert gt["value"] == "auto" and gt["default"] == "auto" and set(gt["choices"]) == {"auto", "off"}
+    assert gt["settings_key"] == "init_geometry_follow"
     assert any("Başlangıç Alanı" in str(x) for x in cat1.get("context_menu", []))

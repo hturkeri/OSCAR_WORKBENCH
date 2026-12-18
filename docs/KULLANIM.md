@@ -380,6 +380,27 @@ Nasıl çalışır:
 `alan_aktarim.json`; kopyalanan, enterpolasyonla doldurulan ve eski ağın dışında kalan hücre sayıları, alan listesi)
 ve çıktı parametresi `init_mapped` (1 / 0).
 
+**Geometri takibi** (`init_geometry_follow` = `auto` (varsayılan) | `off`; sağ tık ▸ Başlangıç Alanı ▸ *Geometriyi
+Takip Et*): bir geometri parçası yer değiştirdiğinde (ör. gömlek üzerindeki jet deliği eksenel olarak kaydırıldı)
+aynı konumdan aktarım eski jeti eski yerinde, artık duvar olan bölgede bırakır; yeni delik ise durgun değerlerle
+dolar. Takip açıkken iki ağın sınır yüzleri karşılaştırılır:
+
+- Yer değiştiren parça (delik çeperi, çıkıntı, giriş yaması) eski yeriyle eşlenir ve kopyalanmayan hücreler eski
+  alanı ötelenmiş konumda örnekler; öteleme parçanın yakınında tam, etki yarıçapına doğru düzgünce sıfıra iner.
+  Böylece jet ve izi delikle birlikte taşınır.
+- Kendi normali boyunca kayan duvarlarda (çap, yükseklik değişimi) duvar yakınındaki hücreler eski alanı **aynı
+  duvar uzaklığında** örnekler; sınır tabaka profili duvarla birlikte gelir.
+- Hiçbir şey saptanmazsa (yalnız ağ yenilendi, geometri aynı) sonuç takip kapalıyken olduğu gibidir.
+
+Değişmeyen (kopyalanan) hücreler her durumda bire bir kopyadır; yerel yeniden ağlamada öteleme yalnız yeniden
+ağlanan bölgede uygulanır. Vektör alanları ötelenir, döndürülmez. Saptanan bölgeler raporda `tasinan` listesinde
+(eski merkez, yeni merkez, öteleme, etki yarıçapı), etkilenen hücre sayıları `n_tasinan_hucre` ve `n_duvar_duzeltme`
+alanlarındadır; Mesajlar'da her taşınan bölge için bir satır görülür.
+
+Bu ayardan bağımsız olarak enterpolasyon **duvarın öte yanından değer almaz**: örnekleme noktasıyla arasına eski
+ağın bir duvar yüzü giren komşu hücreler ağırlık dışı kalır (hücre boyutundan ince gömlek sacında yanma odası
+değerinin halka kanala sızmasını önler; rapor `n_duvar_ayrilan`).
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

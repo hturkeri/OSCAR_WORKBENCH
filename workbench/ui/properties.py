@@ -153,9 +153,12 @@ class PropertiesPanel(QWidget):
             prof = hpc.load_profile(getattr(self.controller, "settings", None)) if mode == "hpc" else None
             self._row(g, "Çalıştırma konumu", hpc.describe(mode, n, prof) + "  (sağ tık ▸ Çalıştırma Konumu…)")
         if t == "solution" and cell.engine_id == "oscar_solution":
-            from workbench.engines.solution_oscar import INIT_SOURCE_LABELS, init_source_of
+            from workbench.engines.solution_oscar import (INIT_GEOMETRY_FOLLOW_LABELS, INIT_SOURCE_LABELS,
+                                                          init_geometry_follow_of, init_source_of)
             self._row(g, "Başlangıç alanı", INIT_SOURCE_LABELS[init_source_of(cell.settings)]
                       + "  (sağ tık ▸ Başlangıç Alanı; ayar: init_source = auto / self / linked / none)")
+            self._row(g, "Geometri takibi", INIT_GEOMETRY_FOLLOW_LABELS[init_geometry_follow_of(cell.settings)]
+                      + "  (ayar: init_geometry_follow = auto / off)")
         if t == "requirements":
             self._fill_requirements(p, cell)
         if t == "swirler_design":

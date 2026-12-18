@@ -1344,7 +1344,8 @@ class SchematicScene(QGraphicsScene):
                       "act_run_location", not busy)
         if t == "solution" and cell.engine_id == "oscar_solution":
             # başlangıç alanı kaynağı (hücre ayarı init_source): önceki sonuçtan aktarım
-            from workbench.engines.solution_oscar import INIT_SOURCE_LABELS, INIT_SOURCES, init_source_of
+            from workbench.engines.solution_oscar import (INIT_SOURCE_LABELS, INIT_SOURCES, init_geometry_follow_of,
+                                                          init_source_of)
             cur_init = init_source_of(cell.settings)
             subi = m.addMenu("Başlangıç Alanı")
             subi.setObjectName("menu_init_source")
@@ -1354,6 +1355,15 @@ class SchematicScene(QGraphicsScene):
                               f"act_init_source_{v}", not busy)
                 a.setCheckable(True)
                 a.setChecked(v == cur_init)
+            # aktarımda geometri takibi (hücre ayarı init_geometry_follow = auto / off)
+            subi.addSeparator()
+            takip = init_geometry_follow_of(cell.settings) == "auto"
+            a = self._act(subi, "Geometriyi Takip Et (taşınan delik / duvar)",
+                          lambda _=False, v=("off" if takip else "auto"):
+                          c.set_cell_settings(uid, {"init_geometry_follow": v}),
+                          "act_init_geometry_follow", not busy)
+            a.setCheckable(True)
+            a.setChecked(takip)
         m.addSeparator()
         self._act(m, "Güncelle", lambda: c.update_cell(uid), "act_update", not busy, action_icon("update_project"))
         self._act(m, "Yenile", lambda: c.refresh_cell(uid), "act_refresh", not busy, action_icon("refresh_project"))

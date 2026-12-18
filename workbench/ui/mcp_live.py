@@ -1311,7 +1311,18 @@ class LiveServer(QtCore.QObject):
                                    "tool": "run_location_set"}
         editors: dict = {}
         if t == "solution" and c.engine_id == "oscar_solution":
-            from workbench.engines.solution_oscar import INIT_SOURCE_LABELS, init_source_of
+            from workbench.engines.solution_oscar import (INIT_GEOMETRY_FOLLOW_LABELS, INIT_SOURCE_LABELS,
+                                                          init_geometry_follow_of, init_source_of)
+            editors["init_geometry_follow"] = {
+                "settings_key": "init_geometry_follow", "value": init_geometry_follow_of(c.settings),
+                "default": "auto", "choices": dict(INIT_GEOMETRY_FOLLOW_LABELS),
+                "outputs": ["init_report"],
+                "how_tr": "settings_set(cell, values={'init_geometry_follow': 'auto'|'off'}) ya da "
+                          "cell_action(cell, 'Başlangıç Alanı > Geometriyi Takip Et (taşınan delik / duvar)'). "
+                          "auto: önceki sonuç aktarılırken taşınan geometri parçası (delik, çıkıntı) ya da kendi "
+                          "normali boyunca kayan duvar saptanırsa alanlar geometriyle birlikte taşınır; saptanan "
+                          "bölgeler init_report dosyasındaki 'tasinan' listesindedir. off: her hücre kendi "
+                          "konumundaki eski değeri alır."}
             editors["init_source"] = {
                 "settings_key": "init_source", "value": init_source_of(c.settings), "default": "auto",
                 "choices": dict(INIT_SOURCE_LABELS),

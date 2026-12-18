@@ -952,3 +952,255 @@ def test_birlestirilmemis_paralel_sonuc_uyarisi(tmp_path):
     alan_yaz(src / "309", "T", 1.0)                                # birleştirilmiş sonuç: uyarı yok
     r = aktar(src, None, dst)
     assert r["kaynak_zaman"] == "309" and r["uyarilar"] == []
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Geometri takibi: kaynak noktası taşınan geometriyle (delik, duvar) birlikte ötelenir
+# ---------------------------------------------------------------------------------------------------------------
+
+def yama_ayir(ag, ad, tur, secici):
+    """`walls` yamasının `secici(yüz merkezleri)` ile seçilen yüzlerini sona, yeni bir yamaya taşır."""
+    ag = dict(ag)
+    (w_ad, w_tur, bas, n), = [p for p in ag["patches"] if p[0] == "walls"]
+    assert ag["patches"][-1][0] == "walls"
+    yuz = ag["faces"][bas:bas + n]
+    sec = secici(ag["points"][yuz].mean(axis=1))
+    sira = np.concatenate([np.flatnonzero(~sec), np.flatnonzero(sec)])
+    ag["faces"] = np.concatenate([ag["faces"][:bas], yuz[sira]])
+    ag["owner"] = np.concatenate([ag["owner"][:bas], ag["owner"][bas:bas + n][sira]])
+    k = int(sec.sum())
+    assert 0 < k < n
+    ag["patches"] = ag["patches"][:-1] + [(w_ad, w_tur, bas, n - k), (ad, tur, bas + n - k, k)]
+    return ag
+
+
+_JET_SINIR = ("    jet\n    {\n        type            zeroGradient;\n    }\n")
+
+
+def _jet_plaka(xc, ny, jet=True):
+    """4 x 1 x 1 kutu; y = 0 duvarında merkezi (xc, 0.5) olan 0.6 x 0.6 kare `jet` yaması (delik)."""
+    ag = hex_ag(dogrusal(40, 0, 4), dogrusal(ny, 0, 1), dogrusal(10, 0, 1))
+    if jet:
+        ag = yama_ayir(ag, "jet", "patch", lambda c: (c[:, 1] < 1e-9) & (np.abs(c[:, 0] - xc) < 0.3)
+                       & (np.abs(c[:, 2] - 0.5) < 0.3))
+    return ag
+
+
+def _jet_alani(c, xc):
+    """Deliğe göre konumun işlevi olan alan (delikten çıkan iz)."""
+    return np.exp(-((c[:, 0] - xc) ** 2 + (c[:, 2] - 0.5) ** 2) / 0.3 ** 2) * np.exp(-c[:, 1] / 0.5)
+
+
+def _jet_cifti(tmp_path, jet=True):
+    eski, yeni = _jet_plaka(1.0, 10, jet), _jet_plaka(1.6, 13, jet)
+    src, dst = cift(tmp_path, eski, yeni)
+    ek = _varsayilan_sinir(1) + (_JET_SINIR if jet else "")
+    alan_yaz(src / "100", "T", _jet_alani(eski["merkez"], 1.0), sinir=ek)
+    alan_yaz(src / "100", "U", np.stack([_jet_alani(eski["merkez"], 1.0)] * 3, axis=1),
+             sinir=_varsayilan_sinir(3) + (_JET_SINIR if jet else ""))
+    return src, dst, yeni, ek
+
+
+def _jet_kos(src, dst, ek, jet=True, **kw):
+    alan_yaz(dst / "0", "T", 0.0, sinir=ek)
+    alan_yaz(dst / "0", "U", (0, 0, 0), sinif="volVectorField",
+             sinir=_varsayilan_sinir(3) + (_JET_SINIR if jet else ""))
+    r = aktar(src, "100", dst, **kw)
+    return r, ic_oku(dst / "0/T")[:, 0], ic_oku(dst / "0/U")
+
+
+def test_geometri_takip_tasinan_delik(tmp_path):
+    """Delik (jet yaması) 0.6 ötelendi: deliğe bağlı alan delikle birlikte taşınır."""
+    src, dst, yeni, ek = _jet_cifti(tmp_path)
+    cy = yeni["merkez"]
+    beklenen = _jet_alani(cy, 1.6)
+    r0, T0, _U0 = _jet_kos(src, dst, ek, geometri_takip=False)
+    gunluk = []
+    r1, T1, U1 = _jet_kos(src, dst, ek, log=gunluk.append)                # varsayılan: "auto"
+    assert r0["geometri_takip"] is False and r0["tasinan"] == [] and r0["n_tasinan_hucre"] == 0
+    assert r1["geometri_takip"] is True and len(r1["tasinan"]) == 1
+    t = r1["tasinan"][0]
+    assert t["oteleme"] == pytest.approx([0.6, 0, 0], abs=1e-9) and t["n_yuz"] == 36
+    assert t["yeni_merkez"] == pytest.approx([1.6, 0, 0.5], abs=1e-9)
+    assert t["eski_merkez"] == pytest.approx([1.0, 0, 0.5], abs=1e-9)
+    assert t["alan"] == pytest.approx(0.36) and t["etki_yaricapi"] > 0.6
+    assert r1["n_tasinan_hucre"] > 0 and r1["n_kopya"] == 0
+    assert any("geometri takibi: taşınan bölge" in s for s in gunluk)
+    h0 = np.sqrt(np.mean((T0 - beklenen) ** 2))
+    h1 = np.sqrt(np.mean((T1 - beklenen) ** 2))
+    assert h1 < 0.15 * h0
+    yakin = (np.abs(cy[:, 0] - 1.6) < 0.5) & (np.abs(cy[:, 2] - 0.5) < 0.5)
+    assert np.abs(T1 - beklenen)[yakin].max() < 0.08 < 0.5 < np.abs(T0 - beklenen)[yakin].max()
+    # değerler kaynak aralığının dışına çıkmaz; vektör alanı ötelenir (bileşenler aynı ağırlıklarla), döndürülmez
+    assert T1.min() >= 0.0 and T1.max() <= 1.0
+    assert np.allclose(U1, np.stack([T1] * 3, axis=1), atol=1e-8)
+    # etki yarıçapının dışındaki hücreler takip kapalıyken aldıkları değeri alır
+    r2, T2, _U2 = _jet_kos(src, dst, ek, etki=0.5)
+    R = r2["tasinan"][0]["etki_yaricapi"]
+    assert R < t["etki_yaricapi"]
+    uzak = np.hypot(cy[:, 0] - 1.6, cy[:, 2] - 0.5) > R + 0.5
+    assert uzak.any() and np.array_equal(T2[uzak], T0[uzak]) and not np.array_equal(T2[~uzak], T0[~uzak])
+
+
+def test_geometri_takip_normali_boyunca_kayan_duvar(tmp_path):
+    """Alt duvar 0.1 yukarı taşındı: yalnız duvar uzaklığına bağlı alan duvar yakınında yeniden üretilir."""
+    eski = hex_ag(dogrusal(10, 0, 1), dogrusal(20, 0, 1), dogrusal(10, 0, 1))
+    yeni = hex_ag(dogrusal(10, 0, 1), dogrusal(21, 0.1, 1), dogrusal(10, 0, 1))
+    src, dst = cift(tmp_path, eski, yeni)
+
+    def profil(eta):
+        return np.tanh(eta / 0.1)
+
+    alan_yaz(src / "5", "T", profil(eski["merkez"][:, 1]))
+    beklenen = profil(yeni["merkez"][:, 1] - 0.1)
+    sonuc = {}
+    for takip in (False, "auto"):
+        alan_yaz(dst / "0", "T", 0.0)
+        r = aktar(src, "5", dst, geometri_takip=takip)
+        sonuc[takip] = (r, ic_oku(dst / "0/T")[:, 0])
+    r0, T0 = sonuc[False]
+    r1, T1 = sonuc["auto"]
+    assert r1["geometri_takip"] is True and r1["tasinan"] == [] and r1["n_tasinan_hucre"] == 0
+    assert r1["n_duvar_duzeltme"] > 0 and r0["n_duvar_duzeltme"] == 0
+    assert np.abs(T1 - beklenen).max() < 0.05
+    assert np.abs(T0 - beklenen).max() > 0.4
+    # üst duvar yerinde: oradaki hücreler etkilenmez
+    ust = yeni["merkez"][:, 1] > 0.85
+    assert np.array_equal(T1[ust], T0[ust])
+
+
+def _halka_sektor(n_teta, n_r, n_z):
+    """60 derecelik halka sektör (iç yarıçap 1, dış 1.5): eğri duvarlar kirişlerle üçgenlenir."""
+    ag = hex_ag(dogrusal(n_teta, 0, np.pi / 3), dogrusal(n_r, 1.0, 1.5), dogrusal(n_z, 0, 0.5))
+    teta, rr = ag["points"][:, 0].copy(), ag["points"][:, 1].copy()
+    ag["points"] = np.stack([rr * np.cos(teta), rr * np.sin(teta), ag["points"][:, 2]], axis=1)
+    ag["faces"] = ag["faces"][:, ::-1].copy()        # (teta, r, z) sol el üçlüsü: yüz yönelimi çevrilir
+    return ag
+
+
+def test_geometri_takip_ayni_egri_geometri_farkli_ag(tmp_path):
+    """Geometri aynı, ağ baştan (farklı çözünürlükte) üretildi: hiçbir şey saptanmaz, sonuç takipsizle aynı."""
+    src, dst = cift(tmp_path, _halka_sektor(12, 6, 3), _halka_sektor(17, 8, 4))
+    ce = aa.ag_oku(src).merkez
+    assert aa.ag_oku(src).hacim.min() > 0
+    alan_yaz(src / "9", "T", np.hypot(ce[:, 0], ce[:, 1]) * 10 + ce[:, 2])
+    alan_yaz(src / "9", "U", np.stack([ce[:, 1], -ce[:, 0], ce[:, 2]], axis=1))
+    cikti = {}
+    for takip in (False, "auto", True):
+        alan_yaz(dst / "0", "T", 0.0)
+        alan_yaz(dst / "0", "U", (0, 0, 0), sinif="volVectorField")
+        r = aktar(src, "9", dst, geometri_takip=takip)
+        assert r["geometri_takip"] is False and r["tasinan"] == []
+        assert r["n_tasinan_hucre"] == 0 and r["n_duvar_duzeltme"] == 0 and r["n_kopya"] == 0
+        cikti[takip] = ((dst / "0/T").read_bytes(), (dst / "0/U").read_bytes())
+    assert cikti[False] == cikti["auto"] == cikti[True]
+
+
+def test_geometri_takip_verilen_tasima(tmp_path):
+    """Sınırdan saptanamayan öteleme (yama yok) `tasima` ile verilir."""
+    src, dst, yeni, ek = _jet_cifti(tmp_path, jet=False)
+    cy = yeni["merkez"]
+    beklenen = _jet_alani(cy, 1.6)
+    r0, T0, _u = _jet_kos(src, dst, ek, jet=False)
+    assert r0["geometri_takip"] is False and r0["tasinan"] == []         # otomatik: saptanacak bir şey yok
+    tasima = [{"eski_merkez": (1.0, 0, 0.5), "yeni_merkez": (1.6, 0, 0.5), "yaricap": 0.45}]
+    r1, T1, _u = _jet_kos(src, dst, ek, jet=False, tasima=tasima)
+    assert r1["geometri_takip"] is True and r1["n_tasinan_hucre"] > 0
+    t = r1["tasinan"][0]
+    assert t["kaynak"] == "verilen" and t["oteleme"] == pytest.approx([0.6, 0, 0])
+    assert t["etki_yaricapi"] == pytest.approx(0.45 + 2.0 * 0.9)          # yarıçap + etki x max(2 x yarıçap, |t|)
+    assert np.sqrt(np.mean((T1 - beklenen) ** 2)) < 0.25 * np.sqrt(np.mean((T0 - beklenen) ** 2))
+    r2, T2, _u = _jet_kos(src, dst, ek, jet=False, tasima=tasima, etki=4.0)
+    assert r2["tasinan"][0]["etki_yaricapi"] == pytest.approx(0.45 + 4.0 * 0.9)
+    assert (r2["n_tasinan_hucre"] + r2["n_takip_geri_donen"]
+            > r1["n_tasinan_hucre"] + r1["n_takip_geri_donen"])
+    # takip kapalıyken verilen öteleme kullanılmaz
+    r3, T3, _u = _jet_kos(src, dst, ek, jet=False, tasima=tasima, geometri_takip="off")
+    assert r3["geometri_takip"] is False and np.array_equal(T3, T0)
+    for bozuk in ([{"eski_merkez": (0, 0, 0)}], [{"eski_merkez": (0, 0, 0), "yeni_merkez": (1, 0, 0), "yaricap": 0}]):
+        with pytest.raises(AktarimHatasi, match="tasima"):
+            _jet_kos(src, dst, ek, jet=False, tasima=bozuk)
+    with pytest.raises(AktarimHatasi, match="geometri_takip"):
+        _jet_kos(src, dst, ek, jet=False, geometri_takip="belki")
+    with pytest.raises(AktarimHatasi, match="etki"):
+        _jet_kos(src, dst, ek, jet=False, etki=0)
+
+
+def test_geometri_takip_kaynak_disarida_kendi_konumuna_doner(tmp_path):
+    """Ötelenmiş kaynak noktası eski alanın dışına düşen hücre kendi konumunda örneklenir (eski davranış)."""
+    src, dst, yeni, ek = _jet_cifti(tmp_path, jet=False)
+    cy = yeni["merkez"]
+    r0, T0, _u = _jet_kos(src, dst, ek, jet=False, geometri_takip=False)
+    # girişin (x = 0) hemen yanındaki bölge +x yönünde 1.0 "taşınmış": kaynak x - 1.0 < 0 eski alanın dışı
+    tasima = [{"eski_merkez": (-0.8, 0.5, 0.5), "yeni_merkez": (0.2, 0.5, 0.5), "yaricap": 0.3}]
+    r1, T1, _u = _jet_kos(src, dst, ek, jet=False, tasima=tasima)
+    assert r1["n_takip_geri_donen"] > 0 and r1["n_disarida"] == 0
+    geri = np.linalg.norm(cy - np.array([0.2, 0.5, 0.5]), axis=1) < 0.3      # w = 1: kaynak x - 1.0 < 0
+    assert geri.any() and np.array_equal(T1[geri], T0[geri])
+    assert r1["n_tasinan_hucre"] + r1["n_takip_geri_donen"] <= r1["n_enterpolasyon"]
+    assert T1.min() >= 0.0 and T1.max() <= 1.0
+
+
+def test_geometri_takip_rapor_ve_kopya_hucreler(tmp_path):
+    """Rapor anahtarları; yerel yeniden ağlamada kopyalanan hücreler takip açıkken de bire bir kopyadır."""
+    rng = np.random.default_rng(3)
+    eski = _jet_plaka(1.0, 10)
+    # x > 2.5 bölgesi aynı ağ (kopya), x < 2.5 bölgesi yeniden ağlandı ve delik 0.6 ötelendi
+    yeni = hex_ag(np.concatenate([dogrusal(20, 0, 2.5), dogrusal(15, 2.5, 4)[1:]]), dogrusal(10, 0, 1),
+                  dogrusal(10, 0, 1))
+    yeni = yama_ayir(yeni, "jet", "patch", lambda c: (c[:, 1] < 1e-9) & (np.abs(c[:, 0] - 1.625) < 0.26)
+                     & (np.abs(c[:, 2] - 0.5) < 0.3))
+    src, dst = cift(tmp_path, eski, yeni)
+    T = np.round(_jet_alani(eski["merkez"], 1.0) + 0.01 * rng.random(eski["n"]), 6)
+    ek = _varsayilan_sinir(1) + _JET_SINIR
+    alan_yaz(src / "100", "T", T, sinir=ek)
+    alan_yaz(dst / "0", "T", 0.0, sinir=ek)
+    r = aktar(src, "100", dst)
+    for anahtar in ("geometri_takip", "tasinan", "n_tasinan_hucre", "n_duvar_duzeltme", "n_takip_geri_donen"):
+        assert anahtar in r
+    assert r["geometri_takip"] is True and r["n_kopya"] == 1500 and len(r["tasinan"]) == 1
+    assert set(r["tasinan"][0]) >= {"eski_merkez", "yeni_merkez", "oteleme", "n_yuz", "alan", "etki_yaricapi"}
+    assert r["tasinan"][0]["oteleme"] == pytest.approx([0.625, 0, 0], abs=1e-9)
+    assert r["n_tasinan_hucre"] <= r["n_enterpolasyon"]
+    kayit = json.loads((dst / "alan_aktarim.json").read_text(encoding="utf-8"))
+    assert kayit["tasinan"] == r["tasinan"] and kayit["geometri_takip"] is True
+    g = ic_oku(dst / "0/T")[:, 0]
+    for c in np.flatnonzero(yeni["merkez"][:, 0] > 2.5)[::7]:
+        e = np.argmin(np.linalg.norm(eski["merkez"] - yeni["merkez"][c], axis=1))
+        assert g[c] == T[e]
+
+
+def _yarik_halka(n_teta, n_r, n_z):
+    """Neredeyse tam halka (0 .. 359 derece): iki ucu 1 derecelik ince bir duvar ayırır (uçlar `wall` türünde)."""
+    ag = hex_ag(dogrusal(n_teta, 0, np.radians(359)), dogrusal(n_r, 1.0, 1.5), dogrusal(n_z, 0, 0.5))
+    teta, rr = ag["points"][:, 0].copy(), ag["points"][:, 1].copy()
+    ag["points"] = np.stack([rr * np.cos(teta), rr * np.sin(teta), ag["points"][:, 2]], axis=1)
+    ag["faces"] = ag["faces"][:, ::-1].copy()
+    ag["patches"] = [(ad, "wall", bas, n) for ad, _tur, bas, n in ag["patches"]]
+    return ag
+
+
+def test_ince_duvarin_ote_yanindan_deger_alinmaz(tmp_path):
+    """Hücre boyu duvar kalınlığından büyük: en yakın merkezler duvarın öte yanına uzanır.  duvar_ayir (varsayılan)
+    açıkken öte yandaki hücreler enterpolasyona girmez."""
+    src, dst = cift(tmp_path, _yarik_halka(20, 3, 2), _yarik_halka(27, 4, 2))
+    ce, cy = aa.ag_oku(src).merkez, aa.ag_oku(dst).merkez
+
+    def aci(c):
+        return np.degrees(np.arctan2(c[:, 1], c[:, 0])) % 360.0
+
+    alan_yaz(src / "1", "T", aci(ce))                     # duvarın bir yanında ~0, öte yanında ~359
+    sonuc = {}
+    for ayir in (False, True):
+        alan_yaz(dst / "0", "T", 0.0)
+        r = aktar(src, "1", dst, duvar_ayir=ayir)
+        sonuc[ayir] = (r, ic_oku(dst / "0/T")[:, 0])
+    (r0, T0), (r1, T1) = sonuc[False], sonuc[True]
+    assert r0["n_duvar_ayrilan"] == 0 and r1["n_duvar_ayrilan"] > 0
+    assert r1["geometri_takip"] is False                 # geometri değişmedi
+    uc = (aci(cy) < 20) | (aci(cy) > 330)
+    assert np.abs(T0 - aci(cy))[uc].max() > 15           # öte yandan sızan değer (ölçülen: 19.6 derece)
+    assert np.abs(T1 - aci(cy))[uc].max() < 4            # yalnız kendi yanından (ölçülen: 2.6 derece)
+    assert np.abs(T1 - aci(cy)).max() < 4
+    assert np.array_equal(T1[~uc & (np.abs(aci(cy) - 180) < 100)], T0[~uc & (np.abs(aci(cy) - 180) < 100)])
+    assert T1.min() >= aci(ce).min() and T1.max() <= aci(ce).max()

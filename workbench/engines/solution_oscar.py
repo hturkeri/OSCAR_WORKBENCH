@@ -41,6 +41,12 @@ INIT_SOURCES = ("auto", "self", "linked", "none")
 INIT_SOURCE_DEFAULT = "auto"
 INIT_SOURCE_LABELS = {"auto": "Otomatik (önceki sonuç varsa ondan)", "self": "Bu hücrenin önceki sonucu",
                       "linked": "Bağlı çözüm hücresi", "none": "Varsayılan başlangıç değerleri"}
+# Aktarımda geometri takibi (hücre ayarı init_geometry_follow): taşınan delik / kayan duvar saptanırsa alanlar
+# geometriyle birlikte taşınır (alan_aktarim.aktar(geometri_takip=...)).
+INIT_GEOMETRY_FOLLOW = ("auto", "off")
+INIT_GEOMETRY_FOLLOW_DEFAULT = "auto"
+INIT_GEOMETRY_FOLLOW_LABELS = {"auto": "Otomatik (taşınan delik / duvar saptanırsa alanı birlikte taşı)",
+                               "off": "Kapalı (her hücre kendi konumundaki eski değeri alır)"}
 PREV_DIR = "onceki_sonuc"          # <workdir>/onceki_sonuc: bu hücrenin bir önceki sonucu (son zaman + polyMesh)
 PREV_INFO = "bilgi.json"
 INVALID_MARK = "wb_sonuc_gecersiz"  # <case>/wb_sonuc_gecersiz: bu vakadaki sonuç sonraki koşuya başlangıç olmaz
@@ -85,6 +91,15 @@ def init_source_of(settings) -> str:
     if not st.get("init_from_previous", True):
         return "none"
     return INIT_SOURCE_DEFAULT
+
+
+def init_geometry_follow_of(settings) -> str:
+    """Hücre ayarlarından geometri takibi: "auto" | "off" (geçersiz / verilmemiş değer "auto")."""
+    v = (settings or {}).get("init_geometry_follow")
+    if v is False:
+        return "off"
+    v = str(v or "").strip().lower()
+    return v if v in INIT_GEOMETRY_FOLLOW else INIT_GEOMETRY_FOLLOW_DEFAULT
 
 
 def _positive_time(name) -> bool:
@@ -346,8 +361,12 @@ class OscarSolutionEngine(CellEngine):
             return None
         return Path(prev_case), str(prev_time)
 
-    def _initial_fields(self, ctx, inst, case: Path, env, mode: str, setup_case: Path) -> tuple[str, str, bool]:
+    def _initial_fields(self, ctx, inst, case: Path, env, mode: str, setup_case: Path,
+                        geometry_follow: str = INIT_GEOMETRY_FOLLOW_DEFAULT) -> tuple[str, str, bool]:
         """Başlangıç alanını `mode`'a (init_source) göre önceki bir sonuçtan `case/0`'a aktarır.
+
+        `geometry_follow` (init_geometry_follow): "auto" = taşınan geometri / kayan duvar saptanırsa alanlar
+        geometriyle birlikte taşınır; "off" = her hücre kendi konumunda örneklenir.
 
         Dönüş: (kullanılan kaynak "self" | "linked" | "none", rapor yolu ya da "", aktarıldı mı).
         Aktarım `workbench.engines.alan_aktarim.aktar` ile yapılır (OpenFOAM gerektirmez; HPC kipinde de çalışır).
@@ -372,7 +391,8 @@ class OscarSolutionEngine(CellEngine):
         ctx.log(f"Başlangıç alanı {nereden} aktarılıyor (t={src_time}, kaynak: {src_case}) …")
         try:
             mod = importlib.import_module("workbench.engines.alan_aktarim")   # geç içe aktarma: scipy yoksa yalnız uyarı
-            rep = mod.aktar(src_case, src_time, case, dst_time="0", log=ctx.log, cancel=ctx.cancel) or {}
+            rep = mod.aktar(src_case, src_time, case, dst_time="0", log=ctx.log, cancel=ctx.cancel,
+                            geometri_takip=geometry_follow) or {}
             check_cancel(ctx)
         except EngineCancelled:
             raise
@@ -393,6 +413,10 @@ class OscarSolutionEngine(CellEngine):
                 f"{rep.get('n_hucre_eski', '?')} → {rep.get('n_hucre_yeni', '?')} hücre; "
                 f"kopya {rep.get('n_kopya', 0)}, enterpolasyon {rep.get('n_enterpolasyon', 0)}, "
                 f"dışarıda {rep.get('n_disarida', 0)} hücre; {num(rep.get('sure_s'), 0.0):.1f} s.")
+        if rep.get("geometri_takip"):
+            ctx.log(f"Geometri takibi: {len(rep.get('tasinan') or [])} taşınan bölge, "
+                    f"{rep.get('n_tasinan_hucre', 0)} hücrenin kaynağı ötelendi, "
+                    f"{rep.get('n_duvar_duzeltme', 0)} hücrede duvar uzaklığı korundu.")
         if atlanan:
             ctx.log("NOT: aktarılmayan alanlar (varsayılan değerleriyle kaldı): " + ", ".join(
                 f"{a.get('ad', '?')} ({a.get('neden', '')})" if isinstance(a, dict) else str(a) for a in atlanan[:30]))
@@ -524,7 +548,8 @@ class OscarSolutionEngine(CellEngine):
         env = inst.environment() if inst is not None else None
         # decomposePar / HPC yüklemesinden önce: 0/ aktarılmış alanları taşımalı. Bundan sonra bu motorda 0/'ı yeniden
         # yazan adım yoktur (potentialFoam / setFields yalnız MiHAD CFD arayüzünden çalışır).
-        init_used, init_report, init_mapped = self._initial_fields(ctx, inst, case, env, init_mode, Path(setup_case))
+        init_used, init_report, init_mapped = self._initial_fields(ctx, inst, case, env, init_mode, Path(setup_case),
+                                                                   init_geometry_follow_of(st))
         if init_mapped and getattr(getattr(model, "init", None), "method", "") == "hybrid":
             ctx.log("NOT: Kurulum'da hibrit başlatma (potentialFoam) seçili; başlangıç alanı önceki sonuçtan "
                     "aktarıldığı için uygulanmaz.")

@@ -36,10 +36,10 @@ def aktarim(monkeypatch):
     mod.hata = None
     mod.calls = calls
 
-    def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8):
+    def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8, geometri_takip="auto"):
         src_case, dst_case = Path(src_case), Path(dst_case)
         calls.append({"src_case": str(src_case), "src_time": str(src_time), "dst_case": str(dst_case),
-                      "dst_time": dst_time, "cancel": cancel,
+                      "dst_time": dst_time, "cancel": cancel, "geometri_takip": geometri_takip,
                       "src_ok": (src_case / "constant" / "polyMesh").is_dir() and (src_case / str(src_time) / "U").is_file(),
                       "dst_ok": (dst_case / "constant" / "polyMesh").is_dir() and (dst_case / "0" / "U").is_file(),
                       "decomposed": any(dst_case.glob("processor*"))})
@@ -60,6 +60,14 @@ def aktarim(monkeypatch):
 
 def _mode(solver_dir, text):
     (solver_dir / "openfoam" / "bin" / "mode.txt").write_text(text)
+
+
+def test_init_geometry_follow_of():
+    from workbench.engines.solution_oscar import init_geometry_follow_of
+    assert init_geometry_follow_of(None) == "auto" and init_geometry_follow_of({}) == "auto"
+    assert init_geometry_follow_of({"init_geometry_follow": " OFF"}) == "off"
+    assert init_geometry_follow_of({"init_geometry_follow": False}) == "off"
+    assert init_geometry_follow_of({"init_geometry_follow": "bozuk"}) == "auto"
 
 
 def test_init_source_of():
@@ -101,6 +109,7 @@ def test_reupdate_moves_previous_result_and_maps(tmp_path, solver_dir, aktarim):
     c = aktarim.calls[0]
     assert c["src_case"] == str(work / "onceki_sonuc") and c["src_time"] == "4" and c["dst_case"] == str(case)
     assert c["dst_time"] == "0" and c["src_ok"] and c["dst_ok"] and c["cancel"] is ctx2.cancel
+    assert c["geometri_takip"] == "auto"                       # init_geometry_follow varsayılanı
     assert seen["u"] == "eski-sonuc" and seen["case_times"] == ["0"]            # taşındı (kopya değil), vaka taze
     assert seen["bilgi"]["time"] == "4" and seen["bilgi"]["nCells"] == 500 and seen["bilgi"]["solver"] == "simpleFoam"
     assert seen["bilgi"]["timestamp"]
@@ -143,8 +152,9 @@ def test_auto_prefers_linked_and_self_setting_overrides(tmp_path, solver_dir, ak
     assert not [x for x in fcalls(solver_dir) if x["tool"] == "mapFields.exe"]
     # init_source = self: bağlı hücre olsa da kendi önceki sonucu
     cell, ctx, r4 = run_solution(tmp_path, solver_dir, setup, uid="B5", extra_inputs=[first], params={"iterations": 3},
-                                 settings_={"init_source": "self"})
+                                 settings_={"init_source": "self", "init_geometry_follow": "off"})
     assert r4.outputs["init_source_used"] == "self"
+    assert aktarim.calls[-1]["geometri_takip"] == "off" and aktarim.calls[-2]["geometri_takip"] == "auto"
     assert aktarim.calls[-1]["src_case"] == str(tmp_path / "B5" / "onceki_sonuc") and aktarim.calls[-1]["src_time"] == "3"
     # init_source = linked, bağlı hücre yok: varsayılan
     n = len(aktarim.calls)
@@ -356,6 +366,20 @@ def test_init_source_menu_properties_and_catalog(tmp_path, monkeypatch):
     for i in range(w.props.tree.topLevelItemCount()):
         walk(w.props.tree.topLevelItem(i))
     assert rows["Başlangıç alanı"].startswith("Bu hücrenin önceki sonucu") and rows["init_source"] == "self"
+    # geometri takibi: varsayılan açık (auto); menüden kapatılır / açılır
+    takip = find_action(keep(w.scene.cell_menu(sol)), "act_init_geometry_follow")
+    assert takip.isCheckable() and takip.isChecked() and "init_geometry_follow" not in p.cells[sol].settings
+    takip.trigger()
+    assert p.cells[sol].settings["init_geometry_follow"] == "off"
+    takip = find_action(keep(w.scene.cell_menu(sol)), "act_init_geometry_follow")
+    assert not takip.isChecked()
+    w.props.show_item("cell", sol)
+    rows.clear()
+    for i in range(w.props.tree.topLevelItemCount()):
+        walk(w.props.tree.topLevelItem(i))
+    assert rows["Geometri takibi"].startswith("Kapalı")
+    takip.trigger()
+    assert p.cells[sol].settings["init_geometry_follow"] == "auto"
     # eski ayar
     p.set_cell_settings(sol, {"init_from_previous": False}, replace=True)
     assert find_action(keep(w.scene.cell_menu(sol)), "act_init_source_none").isChecked()

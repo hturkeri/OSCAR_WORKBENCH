@@ -19,8 +19,15 @@ Yöntem
    `nonuniform List<..>` (ASCII) olur; `value` taşıyan ve türü güncellenebilir olan yama girdilerinde `value`, yüzün
    sahibi olan hücrenin aktarılmış değerinden yazılır.  Kullanıcının verdiği sabit değerli türlere dokunulmaz.
 
-Genel arayüz: `aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8) -> dict`,
-`AktarimHatasi`.  Yardımcılar: `ag_oku(case) -> Ag`, `alan_oku(dosya) -> (sınıf, dizi)`.
+5. Geometri takibi (`geometri_takip`, varsayılan "auto"): delik, çıkıntı gibi bir geometri parçası taşındıysa ya
+   da bir duvar kendi normali boyunca kaydıysa kopyalanmayan hücreler eski alanı kendi konumlarında değil,
+   geometriyle birlikte taşınmış kaynak noktasında örnekler (ayrıntı: "Geometri takibi" bölümü).
+6. Duvar ayrımı (`duvar_ayir`, varsayılan açık): enterpolasyonda, örnekleme noktasıyla arasına eski ağın bir duvar
+   yüzü giren komşu hücreler ağırlık dışı bırakılır; hücre boyutundan ince bir duvarın (gömlek sacı) öte yanındaki
+   değer bu yana sızmaz.
+
+Genel arayüz: `aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8,
+geometri_takip="auto", etki=2.0, tasima=None, duvar_ayir=True) -> dict`, `AktarimHatasi`.  Yardımcılar: `ag_oku(case) -> Ag`, `alan_oku(dosya) -> (sınıf, dizi)`.
 """
 from __future__ import annotations
 
@@ -331,7 +338,8 @@ class Ag:
     """Okunmuş ağın aktarım için gereken özeti.
 
     n_hucre, n_yuz, n_ic_yuz; merkez (n,3), hacim (n,), boyut (n,) = cbrt(|hacim|);
-    yamalar: [{"ad", "tur", "baslangic", "n_yuz", "sahip" (yüzün sahibi hücreler), "yuz_merkez" (n_yuz,3)}].
+    yamalar: [{"ad", "tur", "baslangic", "n_yuz", "sahip" (yüzün sahibi hücreler), "yuz_merkez" (n_yuz,3),
+    "yuz_alan" (n_yuz,3; alan vektörü, akışkandan dışarı bakar), "yuz_yaricap" (n_yuz,; merkezden en uzak köşe)}].
     """
     __slots__ = ("n_hucre", "n_yuz", "n_ic_yuz", "merkez", "hacim", "boyut", "yamalar")
 
@@ -398,7 +406,18 @@ def _geometri(noktalar, ofset, bag, sahip, komsu, n_hucre):
     iyi = np.abs(hac) > 1e-300
     merkez[iyi] = mom[iyi] / hac[iyi, None]
     hac /= 3.0
-    return fc, merkez, hac
+    return fc, sf, merkez, hac
+
+
+def _sinir_yaricap(noktalar, ofset, bag, fc, n_ic):
+    """Sınır yüzlerinin (n_ic .. son) yarıçapı: yüz merkezinden en uzak köşeye uzaklık."""
+    n_yuz = len(ofset) - 1
+    if n_yuz <= n_ic:
+        return np.zeros(0)
+    o = np.asarray(ofset[n_ic:], dtype=np.int64)
+    boy = np.diff(o)
+    v = noktalar[bag[o[0]:o[-1]]] - np.repeat(fc[n_ic:], boy, axis=0)
+    return np.sqrt(np.maximum.reduceat(np.einsum("ij,ij->i", v, v), o[:-1] - o[0]))
 
 
 def ag_oku(case) -> Ag:
@@ -432,7 +451,8 @@ def ag_oku(case) -> Ag:
         for y in yamalar:
             if y["baslangic"] < 0 or y["n_yuz"] < 0 or y["baslangic"] + y["n_yuz"] > n_yuz:
                 raise _AlanHatasi(f"boundary: '{y['ad']}' yaması yüz aralığı dışında")
-        fc, merkez, hacim = _geometri(noktalar, ofset, bag, sahip, komsu, n_hucre)
+        fc, sf, merkez, hacim = _geometri(noktalar, ofset, bag, sahip, komsu, n_hucre)
+        yaricap = _sinir_yaricap(noktalar, ofset, bag, fc, len(komsu))
     except _AlanHatasi as e:
         raise AktarimHatasi(f"Ağ okunamadı ({d}): {e}") from None
     except Exception as e:  # bozuk dosya hangi hatayı verirse versin çağırana tek tür hata gider
@@ -448,6 +468,8 @@ def ag_oku(case) -> Ag:
         s = slice(y["baslangic"], y["baslangic"] + y["n_yuz"])
         y["sahip"] = np.asarray(sahip[s], dtype=np.int64)
         y["yuz_merkez"] = fc[s].copy()
+        y["yuz_alan"] = sf[s].copy()
+        y["yuz_yaricap"] = yaricap[y["baslangic"] - len(komsu):y["baslangic"] - len(komsu) + y["n_yuz"]].copy()
     ag.yamalar = yamalar
     return ag
 
@@ -793,7 +815,8 @@ def _sablona_yaz(sablon: bytes, ad: str, sinif: str, yeni: np.ndarray, ag: Ag):
 
 class _Esleme:
     """Yeni hücre -> eski hücre(ler): doğrudan kopya, k komşudan ağırlıklı ortalama (seyrek matris), en yakın."""
-    __slots__ = ("n_yeni", "kopya_yeni", "kopya_eski", "enterp_yeni", "agirlik", "dis_yeni", "dis_eski", "yontem")
+    __slots__ = ("n_yeni", "kopya_yeni", "kopya_eski", "enterp_yeni", "agirlik", "dis_yeni", "dis_eski", "yontem",
+                 "n_duvar_ayrilan")
 
     def uygula(self, f: np.ndarray) -> np.ndarray:
         out = np.empty((self.n_yeni, f.shape[1]))
@@ -809,6 +832,73 @@ class _Esleme:
 def _iptal_mi(cancel) -> None:
     if cancel is not None and cancel.is_set():
         raise AktarimHatasi("iptal")
+
+
+class _DuvarAyirici:
+    """Eski ağın duvar yüzleri (merkez, akışkana bakan normal, yarıçap) ve kd-ağacı."""
+    __slots__ = ("c", "n", "r", "r_ust", "agac")
+
+
+def _duvar_ayirici(eski: Ag):
+    c, n, r = [], [], []
+    for y in eski.yamalar:
+        if y["tur"] != "wall" or y["n_yuz"] == 0 or "yuz_alan" not in y:
+            continue
+        sf = y["yuz_alan"]
+        a = np.sqrt(np.einsum("ij,ij->i", sf, sf))
+        iyi = a > 1e-300
+        c.append(y["yuz_merkez"][iyi])
+        n.append(-sf[iyi] / a[iyi, None])
+        r.append(y["yuz_yaricap"][iyi])
+    if not c:
+        return None
+    da = _DuvarAyirici()
+    da.c, da.n, da.r = np.concatenate(c), np.concatenate(n), np.concatenate(r)
+    if len(da.c) == 0:
+        return None
+    da.r_ust = float(da.r.max())
+    da.agac = cKDTree(da.c, balanced_tree=False)
+    return da
+
+
+def _duvar_ardini_ele(da: _DuvarAyirici, nokta, merkez, ind, d, w) -> int:
+    """İnce duvarın (gömlek, kanat) öte yanındaki eski hücreleri enterpolasyondan çıkarır (w yerinde sıfırlanır).
+
+    En yakın k merkez duvarı tanımaz: hücre boyu duvar kalınlığından büyükse halka kanal hücresi oda hücrelerinden
+    değer alırdı.  Yakınında (komşuların ulaştığı uzaklık içinde) duvar yüzü bulunan her örnekleme noktası için,
+    noktayı komşu eski hücre merkezine bağlayan doğru parçası bir duvar yüzünü kesiyorsa o komşunun ağırlığı
+    sıfırlanır.  Kesişim, parçanın orta noktasına en yakın duvar yüzünün düzlemiyle sınanır (iki uç düzlemin ayrı
+    yanlarında ve kesişim noktası yüzün yarıçapı + yarım parça boyu içinde).  Bütün komşuları elenen noktaya
+    (eski alanın dışındaki yeni bölge) dokunulmaz.  -> en az bir komşusu elenen hücre sayısı."""
+    # Üst sınır: duvar yüzü komşuların ulaştığı uzaklıktan uzaksa aranmaz (iç hücrelerin çoğu hemen elenir).
+    df, jf = da.agac.query(nokta, k=1, distance_upper_bound=float(d[:, -1].max()) + da.r_ust, workers=-1)
+    yakin = np.flatnonzero(np.isfinite(df))
+    yakin = yakin[df[yakin] < d[yakin, -1] + da.r[jf[yakin]]]
+    if len(yakin) == 0:
+        return 0
+    k = ind.shape[1]
+    p0 = np.repeat(nokta[yakin], k, axis=0)
+    p1 = merkez[ind[yakin]].reshape(-1, 3)
+    yari = 0.5 * d[yakin].ravel()
+    dm, jm = da.agac.query(0.5 * (p0 + p1), k=1, distance_upper_bound=float(yari.max()) + da.r_ust, workers=-1)
+    aday = np.flatnonzero(np.isfinite(dm))
+    ele = np.zeros(len(p0), bool)
+    if len(aday):
+        cf, nf = da.c[jm[aday]], da.n[jm[aday]]
+        a = np.einsum("ij,ij->i", p0[aday] - cf, nf)
+        b = np.einsum("ij,ij->i", p1[aday] - cf, nf)
+        karsi = a * b < 0.0
+        t = a / np.where(karsi, a - b, 1.0)
+        q = p0[aday] + t[:, None] * (p1[aday] - p0[aday]) - cf
+        ele[aday] = karsi & (np.sqrt(np.einsum("ij,ij->i", q, q)) < da.r[jm[aday]] + yari[aday])
+    ele = ele.reshape(len(yakin), k)
+    ele &= ~ele.all(axis=1)[:, None]
+    sat = ele.any(axis=1)
+    if sat.any():
+        ws = w[yakin[sat]]
+        ws[ele[sat]] = 0.0
+        w[yakin[sat]] = ws
+    return int(sat.sum())
 
 
 def _esleme_dosyasi(dst: Path, eski: Ag, yeni: Ag, log):
@@ -832,7 +922,7 @@ def _esleme_dosyasi(dst: Path, eski: Ag, yeni: Ag, log):
     return e
 
 
-def _esle(eski: Ag, yeni: Ag, dst: Path, k: int, log, cancel) -> _Esleme:
+def _esle(eski: Ag, yeni: Ag, dst: Path, k: int, log, cancel, takip=None, duvar=None) -> _Esleme:
     n = yeni.n_hucre
     k = max(1, min(int(k), eski.n_hucre))
     agac = cKDTree(eski.merkez, balanced_tree=False)
@@ -857,14 +947,30 @@ def _esle(eski: Ag, yeni: Ag, dst: Path, k: int, log, cancel) -> _Esleme:
     es.kopya_eski = harita[es.kopya_yeni]
     kalan = np.flatnonzero(harita < 0)
     del harita
+    # Geometri takibi: kopyalanmayan hücreler eski alanı kendi merkezlerinde değil, kaynak noktalarında örnekler.
+    kaynak = _takip_kaynak(takip, eski, kalan, cancel) if takip is not None and len(kalan) else None
     e_yeni, e_ind, e_w, d_yeni, d_eski = [], [], [], [], []
+    es.n_duvar_ayrilan = 0
     for a in range(0, len(kalan), _SORGU_ADIM):
         _iptal_mi(cancel)
         hucre = kalan[a:a + _SORGU_ADIM]
-        d, ind = agac.query(yeni.merkez[hucre], k=k, workers=-1)
+        nokta = yeni.merkez[hucre] if kaynak is None else kaynak[a:a + _SORGU_ADIM].copy()
+        d, ind = agac.query(nokta, k=k, workers=-1)
         d = d.reshape(len(hucre), k)
         ind = ind.reshape(len(hucre), k)
         dis = d[:, 0] > DIS_KATSAYI * eski.boyut[ind[:, 0]]
+        if kaynak is not None and dis.any():
+            # Kaynak nokta eski alanın dışına düştü: bu hücreler kendi merkezlerinde örneklenir (eski davranış).
+            geri = np.flatnonzero(dis & (takip.tas[a:a + _SORGU_ADIM] | takip.duv[a:a + _SORGU_ADIM]))
+            if len(geri):
+                d2, i2 = agac.query(yeni.merkez[hucre[geri]], k=k, workers=-1)
+                d[geri] = d2.reshape(len(geri), k)
+                ind[geri] = i2.reshape(len(geri), k)
+                nokta[geri] = yeni.merkez[hucre[geri]]
+                dis = d[:, 0] > DIS_KATSAYI * eski.boyut[ind[:, 0]]
+                takip.tas[a + geri] = False
+                takip.duv[a + geri] = False
+                takip.n_geri += len(geri)
         d_yeni.append(hucre[dis])
         d_eski.append(ind[dis, 0])
         ic = ~dis
@@ -872,6 +978,8 @@ def _esle(eski: Ag, yeni: Ag, dst: Path, k: int, log, cancel) -> _Esleme:
         # 1/d^2 ağırlık; çakışan merkezde (d ~ 0) ağırlığın tamamı o hücreye gider
         alt = (1e-12 * yeni.boyut[hucre[ic]]) ** 2
         w = 1.0 / np.maximum(d * d, np.maximum(alt, 1e-300)[:, None])
+        if duvar is not None and k > 1 and len(w):
+            es.n_duvar_ayrilan += _duvar_ardini_ele(duvar, nokta[ic], eski.merkez, ind[ic], d, w)
         w /= w.sum(axis=1, keepdims=True)
         e_yeni.append(hucre[ic])
         e_ind.append(ind[ic].astype(np.int32 if eski.n_hucre < (1 << 31) else np.int64))
@@ -888,17 +996,514 @@ def _esle(eski: Ag, yeni: Ag, dst: Path, k: int, log, cancel) -> _Esleme:
                                        shape=(m, eski.n_hucre))
     else:
         es.agirlik = None
+    if kaynak is not None:
+        takip.n_tasinan = int(np.count_nonzero(takip.tas))
+        takip.n_duvar = int(np.count_nonzero(takip.duv))
     return es
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# Ana işlev
-# ---------------------------------------------------------------------------------------------------------------
 
 def _sayi(x) -> float | None:
     x = float(x)
     return x if np.isfinite(x) else None
 
+
+# ---------------------------------------------------------------------------------------------------------------
+# Geometri takibi: kaynak noktayı değişen geometriyle birlikte taşıma (geri çekme, pull-back)
+# ---------------------------------------------------------------------------------------------------------------
+#
+# Kopyalanmayan her YENİ hücre merkezi x için eski alan x'te değil, s(x) noktasında örneklenir:
+#   1. İki ağın sınır yüzleri karşılaştırılır.  Altında eski sınır yüzü bulunmayan yeni yüzler "taşınmış", altında
+#      yeni yüz bulunmayan eski yüzler "boşalmış" sayılır (aynı yüzeyin farklı üçgenlenmesi işaretlenmez).
+#   2. Taşınmış ve boşalmış yüzler ayrı ayrı kümelenir; her yeni küme, biçimi (alan, yayılım, normal dağılımı)
+#      benzeyen boşalmış kümeyle eşlenir: t = yeni ağırlık merkezi - eski ağırlık merkezi (katı öteleme).
+#   3. Öteleme alanı: delta(x) = t * w(kümenin yeni yüzlerine uzaklık); w kümenin yakınında 1, etki yarıçapında 0
+#      (düzgün, katlanmasız).  s = x - delta(x).  Aday çiftlerden yalnız "taşınmış yüzleri eski sınırın üzerine
+#      düşüren" alt küme kullanılır (delik taşınınca hem delik çeperi hem eski deliği kapatan duvar parçası küme
+#      olur; ikincisi birincinin ötelemesiyle zaten açıklanır ve ters yönde ikinci bir öteleme eklenmez).
+#   4. Duvar uzaklığı korunur: x'in yeni duvara uzaklığı y, s'nin (aynı yöne bakan) eski duvara uzaklığı y_e ise
+#      s, eski duvar normali boyunca (y - y_e) kadar kaydırılır (duvar yakınında tam, uzaklaştıkça sönerek).
+#      Kendi normali boyunca taşınan duvarlar (çap / yükseklik değişimi) yalnız bu adımla izlenir.
+# Vektör alanları ötelenir, DÖNDÜRÜLMEZ.  Kopyalanan hücreler bire bir kopya kalır.
+
+ETKI = 2.0                 # etki yarıçapı = küme yarı boyu + ETKI x max(küme boyu, |öteleme|)
+_ESLI_TURLER = {"cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip", "nonuniformTransformCyclic", "processor",
+                "processorCyclic", "empty", "wedge", "symmetry", "symmetryPlane"}
+_NORMAL_ESIK = 0.8         # "aynı yöne bakan" yüz: birim normallerin iç çarpımı
+_DUZLEM_TOL = 0.5          # "üzerinde": noktanın yüz düzlemine uzaklığı / yerel yüz boyu
+_KOMSU_YUZ = 8             # sınır yüzü aramalarında bakılan en yakın yüz sayısı
+_DUVAR_TAM = 2.0           # duvar düzeltmesi: y <= _DUVAR_TAM x yüz boyu içinde tam
+_DUVAR_SONME = 4.0         # ... sonra max(_DUVAR_SONME x yüz boyu, 3 x |düzeltme|) içinde sıfıra iner
+_NORMAL_UST = 10.0         # normal doğrultuda izlenen en büyük duvar kayması / yüz boyu
+_EN_COK_CIFT = 200         # değerlendirilen en çok küme çifti (alanı büyük olanlar)
+
+
+class _Sinir:
+    """Bir ağın gerçek sınır yüzleri (eşli / boş / simetri yamaları hariç): merkez c, akışkana bakan birim normal
+    n, alan, yarıçap r, yüz boyu h = sqrt(alan), duvar (tür wall) mı, yama sırası, eğrilik kestirimi."""
+    __slots__ = ("c", "n", "alan", "r", "h", "duvar", "yama", "egrilik", "agac")
+
+    def __len__(self):
+        return len(self.c)
+
+
+def _sinir_kur(ag: Ag, yama_no: dict) -> _Sinir:
+    c, n, al, r, dv, ym = [], [], [], [], [], []
+    for y in ag.yamalar:
+        if y["tur"] in _ESLI_TURLER or y["n_yuz"] == 0 or "yuz_alan" not in y:
+            continue
+        sf = y["yuz_alan"]
+        a = np.sqrt(np.einsum("ij,ij->i", sf, sf))
+        iyi = a > 1e-300
+        c.append(y["yuz_merkez"][iyi])
+        n.append(-sf[iyi] / a[iyi, None])
+        al.append(a[iyi])
+        r.append(y["yuz_yaricap"][iyi])
+        duvar = y["tur"] == "wall"
+        dv.append(np.full(int(iyi.sum()), duvar))
+        # duvarlar tek sınıf (yama adı değişse de aynı yüzey); duvar olmayan yamalar adlarıyla ayrılır
+        ym.append(np.full(int(iyi.sum()), 0 if duvar else yama_no.setdefault(y["ad"], len(yama_no) + 1)))
+    s = _Sinir()
+    if not c:
+        s.c = s.n = np.zeros((0, 3))
+        s.alan = s.r = s.h = s.egrilik = np.zeros(0)
+        s.duvar = np.zeros(0, bool)
+        s.yama = np.zeros(0, np.int64)
+        s.agac = None
+        return s
+    s.c, s.n, s.alan, s.r = np.concatenate(c), np.concatenate(n), np.concatenate(al), np.concatenate(r)
+    s.h = np.sqrt(s.alan)
+    s.duvar, s.yama = np.concatenate(dv), np.concatenate(ym)
+    s.agac = cKDTree(s.c, balanced_tree=False)
+    # Eğrilik kestirimi: komşu yüzlerle normal farkı / merkez uzaklığı (keskin kenarın öte yanı sayılmaz).
+    kk = min(13, len(s))
+    if kk > 1:
+        d, j = s.agac.query(s.c, k=kk, workers=-1)
+        dot = np.einsum("ij,ikj->ik", s.n, s.n[j[:, 1:]])
+        fark = np.sqrt(np.maximum(2.0 - 2.0 * dot, 0.0)) / np.maximum(d[:, 1:], 1e-300)
+        s.egrilik = np.where(dot > 0.5, fark, 0.0).max(axis=1)
+    else:
+        s.egrilik = np.zeros(len(s))
+    return s
+
+
+def _ustunde(c, n, h, r, yama, hedef: _Sinir, tol=_DUZLEM_TOL):
+    """(c, n, ...) yüzleri `hedef` sınırının üzerinde mi?  -> bool dizisi.  Üzerinde: aynı sınıftan (duvar / aynı
+    adlı yama), aynı yöne bakan bir hedef yüzünün düzlemine tol x yüz boyundan yakın ve o yüzün yarıçapı içinde."""
+    if len(c) == 0 or len(hedef) == 0:
+        return np.zeros(len(c), bool)
+    kk = min(_KOMSU_YUZ, len(hedef))
+    out = np.zeros(len(c), bool)
+    for a in range(0, len(c), _SORGU_ADIM):
+        b = min(a + _SORGU_ADIM, len(c))
+        d, j = hedef.agac.query(c[a:b], k=kk, workers=-1)
+        d = d.reshape(b - a, kk)
+        j = j.reshape(b - a, kk)
+        nh = hedef.n[j]
+        dot = np.einsum("ij,ikj->ik", n[a:b], nh)
+        dn = np.einsum("ikj,ikj->ik", c[a:b, None, :] - hedef.c[j], nh)
+        dt = np.sqrt(np.maximum(d * d - dn * dn, 0.0))
+        hh = np.maximum(h[a:b, None], hedef.h[j])
+        rr = np.maximum(r[a:b, None], hedef.r[j])
+        out[a:b] = ((dot > _NORMAL_ESIK) & (np.abs(dn) < tol * hh) & (dt < rr)
+                    & (yama[a:b, None] == hedef.yama[j])).any(axis=1)
+    return out
+
+
+_YONLER = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+                   + [[i, j, k] for i in (1, -1) for j in (1, -1) for k in (1, -1)], float)
+_YONLER /= np.linalg.norm(_YONLER, axis=1, keepdims=True)
+_YON_ESIK = 0.30           # cos(72.5 derece): 37 derece (aynı yöne bakma) + 35.3 derece (en yakın yöne en büyük açı)
+
+
+class _YonluArama:
+    """"Verilen normalle aynı yöne bakan en yakın duvar yüzü" araması.  Düz en-yakın-komşu araması, köşe yakınında
+    başka yöne bakan duvarın yüzleriyle dolar; bu yüzden yüzler 14 yön kümesine (6 eksen + 8 köşegen) ayrılır ve
+    her sorgu kendi normaline en yakın yönün ağacında yapılır (ağaçlar ilk kullanımda kurulur)."""
+
+    def __init__(self, s: _Sinir):
+        self.s = s
+        self.duvar = np.flatnonzero(s.duvar)
+        self.agaclar: dict = {}
+
+    def ara(self, p, n, esik=_NORMAL_ESIK):
+        """p noktaları ve n normalleri -> (yüz indisi (bulunamazsa -1), bulundu mu).  esik: normallerin iç çarpımı
+        için alt sınır (>= _NORMAL_ESIK olmalı: yön kümeleri ona göre kurulur)."""
+        s = self.s
+        yuz = np.full(len(p), -1, np.int64)
+        if len(self.duvar) == 0 or len(p) == 0:
+            return yuz, yuz >= 0
+        yon = (n @ _YONLER.T).argmax(axis=1)
+        for b in np.unique(yon):
+            if b not in self.agaclar:
+                ind = self.duvar[s.n[self.duvar] @ _YONLER[b] > _YON_ESIK]
+                self.agaclar[b] = (ind, cKDTree(s.c[ind], balanced_tree=False) if len(ind) else None)
+            ind, agac = self.agaclar[b]
+            if agac is None:
+                continue
+            q = np.flatnonzero(yon == b)
+            kk = min(_KOMSU_YUZ, len(ind))
+            for a in range(0, len(q), _SORGU_ADIM):
+                i = q[a:a + _SORGU_ADIM]
+                d, j = agac.query(p[i], k=kk, workers=-1)
+                d = d.reshape(len(i), kk)
+                j = ind[j.reshape(len(i), kk)]
+                d = np.where(np.einsum("ij,ikj->ik", n[i], s.n[j]) > esik, d, np.inf)
+                sec = d.argmin(axis=1)
+                sat = np.arange(len(i))
+                var = np.isfinite(d[sat, sec])
+                yuz[i[var]] = j[sat, sec][var]
+        return yuz, yuz >= 0
+
+
+def _normal_aciklar(a: _Sinir, ind, hedef: _Sinir, arama: _YonluArama):
+    """a'nın `ind` yüzlerinden hangileri hedef duvarın kendi normali boyunca kaymasıyla açıklanır?  Açıklanır:
+    normali neredeyse aynı (20 derece içinde) en yakın hedef duvar yüzü, teğet doğrultuda yüzün yarıçapı içinde ve
+    normal doğrultuda en çok _NORMAL_UST x yüz boyu uzakta.  Çoğu yüzü böyle olan küme öteleme adayı olmaz; duvar
+    adımı izler (çap / yükseklik değişimi, kendi normali boyunca taşınan basamak yüzü)."""
+    out = np.zeros(len(ind), bool)
+    dv = np.flatnonzero(a.duvar[ind])
+    if len(dv) == 0:
+        return out
+    i = ind[dv]
+    j, var = arama.ara(a.c[i], a.n[i], 0.94)
+    v = a.c[i] - hedef.c[j]
+    dn = np.einsum("ij,ij->i", v, hedef.n[j])
+    dt = np.sqrt(np.maximum(np.einsum("ij,ij->i", v, v) - dn * dn, 0.0))
+    out[dv] = var & (dt < np.maximum(a.r[i], hedef.r[j])) & \
+        (np.abs(dn) <= _NORMAL_UST * np.maximum(a.h[i], hedef.h[j]))
+    return out
+
+
+def _duvar_kaymasi(yeni: _Sinir, eski: _Sinir, arama: _YonluArama, tasimalar=()):
+    """Her yeni DUVAR yüzü için aynı yöne bakan en yakın eski duvar yüzüne göre normal doğrultudaki kayma e
+    (bulunamazsa inf) ve üçgenleme gürültüsü eşiği (eğrilik x yarıçap^2 mertebesi).  Yüz merkezi önce seçilen
+    ötelemelerle geri çekilir: ötelemeyle açıklanan yüzler (taşınan delik çeperi) "kaymış" sayılmaz.
+    -> (yeni duvar yüzlerinin indisleri, e, eşik)."""
+    yi = np.flatnonzero(yeni.duvar)
+    e = np.full(len(yi), np.inf)
+    esik = np.zeros(len(yi))
+    if len(yi) == 0 or len(arama.duvar) == 0:
+        return yi, e, esik
+    c = yeni.c[yi] - _oteleme(yeni.c[yi], tasimalar) if tasimalar else yeni.c[yi]
+    js, var = arama.ara(c, yeni.n[yi])
+    v = c - eski.c[js]
+    dn = np.einsum("ij,ij->i", v, eski.n[js])
+    var &= np.abs(dn) <= _NORMAL_UST * np.maximum(yeni.h[yi], eski.h[js])
+    e[var] = dn[var]
+    esik = _gurultu_esigi(yeni.h[yi], yeni.r[yi], yeni.egrilik[yi], eski.r[js], eski.egrilik[js],
+                          np.einsum("ij,ij->i", yeni.n[yi], eski.n[js]),
+                          np.sqrt(np.maximum(np.einsum("ij,ij->i", v, v) - dn * dn, 0.0)))
+    return yi, e, esik
+
+
+def _gurultu_esigi(h_y, r_y, k_y, r_e, k_e, dot, teget):
+    """Aynı (eğri) yüzeyin iki farklı üçgenlenmesinde düzleme-uzaklık farkının üst sınırı: eğrilik x yarıçap^2
+    (yüzün kendi kirişi) + iki yüzün normalleri arasındaki açı x teğet uzaklık (eğrilik komşulardan
+    kestirilemediğinde de eğri yüzeyi yakalar).  Düz duvarda ~1e-3 x yüz boyu."""
+    aci = np.sqrt(np.maximum(2.0 - 2.0 * dot, 0.0))
+    return 1e-3 * h_y + 1.5 * np.maximum(k_y, k_e) * (r_y * r_y + r_e * r_e) + aci * (teget + r_y + r_e)
+
+
+def _yumusak(u):
+    """Düzgün basamak: u<=0 -> 0, u>=1 -> 1."""
+    u = np.clip(u, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _kumele(c, r, nrm, yama):
+    """Yüz merkezlerini yarıçap çizgesinin bağlı bileşenlerine ayırır -> (küme sayısı, etiketler).  Keskin kenarın
+    iki yanı (normaller arası açı > 60 derece) ve farklı sınıftan yüzler (duvar / adlı yama) ayrı kümedir: delik
+    çeperi ile deliğin açıldığı duvar, giriş yaması ile çevresindeki duvar karışmaz."""
+    n = len(c)
+    if n == 0:
+        return 0, np.zeros(0, np.int64)
+    kk = min(9, n)
+    if kk < 2:
+        return 1, np.zeros(n, np.int64)
+    d, j = cKDTree(c).query(c, k=kk, workers=-1)
+    i = np.repeat(np.arange(n), kk - 1)
+    j = j[:, 1:].ravel()
+    bagli = (d[:, 1:].ravel() < 1.5 * (r[i] + r[j])) & (np.einsum("ij,ij->i", nrm[i], nrm[j]) > 0.5) \
+        & (yama[i] == yama[j])
+    g = sparse.coo_matrix((np.ones(int(bagli.sum())), (i[bagli], j[bagli])), shape=(n, n))
+    return sparse.csgraph.connected_components(g, directed=False)
+
+
+def _kume_ozet(s: _Sinir, ind):
+    """Küme tanımlayıcıları: alan, ağırlık merkezi, eksen yönlü yayılım (std), normal tensörü ve ortalama normal."""
+    a = s.alan[ind]
+    top = float(a.sum())
+    c = (a[:, None] * s.c[ind]).sum(0) / top
+    v = s.c[ind] - c
+    yay = np.sqrt((a[:, None] * v * v).sum(0) / top)
+    nn = np.einsum("i,ij,ik->jk", a, s.n[ind], s.n[ind]) / top
+    m = (a[:, None] * s.n[ind]).sum(0) / top
+    alt, ust = s.c[ind].min(0), s.c[ind].max(0)
+    return {"ind": ind, "sinif": int(s.yama[ind[0]]), "alan": top, "merkez": c, "yayilim": yay, "nn": nn, "m": m,
+            "boy": float(np.linalg.norm(ust - alt)) + 2.0 * float(np.median(s.r[ind])), "n_yuz": int(len(ind))}
+
+
+class _Tasima:
+    """Bir öteleme: `agac` (kümenin yeni yüz merkezleri ya da tek merkez), t, düz bölge r0, etki yarıçapı R."""
+    __slots__ = ("agac", "t", "r0", "R", "alt", "ust", "bilgi")
+
+    def agirlik(self, p):
+        """p noktalarında ağırlık w (0..1); etki kutusunun dışındakiler sorgulanmaz."""
+        w = np.zeros(len(p))
+        ic = np.flatnonzero(np.all((p >= self.alt) & (p <= self.ust), axis=1))
+        for a in range(0, len(ic), _SORGU_ADIM):
+            i = ic[a:a + _SORGU_ADIM]
+            d, _j = self.agac.query(p[i], k=1, distance_upper_bound=self.R, workers=-1)
+            w[i] = 1.0 - _yumusak((d - self.r0) / (self.R - self.r0))     # d = inf -> 0
+        return w
+
+
+def _tasima_kur(noktalar, t, boy, etki, bilgi, r0=None) -> _Tasima:
+    ts = _Tasima()
+    ts.agac = cKDTree(noktalar)
+    ts.t = np.asarray(t, float)
+    tb = float(np.linalg.norm(ts.t))
+    ts.r0 = 0.5 * boy if r0 is None else float(r0)
+    # Katlanmama: |t| x en büyük eğim (1.5 / (R - r0)) < 1  ->  R - r0 > 1.5 |t|
+    ts.R = ts.r0 + max(float(etki) * max(boy, tb), 1.6 * tb, 1e-300)
+    ts.alt = noktalar.min(0) - ts.R
+    ts.ust = noktalar.max(0) + ts.R
+    bilgi["etki_yaricapi"] = _sayi(ts.R)
+    ts.bilgi = bilgi
+    return ts
+
+
+def _oteleme(p, tasimalar, agirliklar=None):
+    """delta(p) = sum(w_i t_i) / max(1, sum(w_i)): tek kümenin etkisinde t x w, çakışmada ağırlıklı ortalama."""
+    top = np.zeros((len(p), 3))
+    wt = np.zeros(len(p))
+    for i, ts in enumerate(tasimalar):
+        w = ts.agirlik(p) if agirliklar is None else agirliklar[i]
+        top += w[:, None] * ts.t
+        wt += w
+    return top / np.maximum(wt, 1.0)[:, None]
+
+
+def _aday_ciftler(sy: _Sinir, se: _Sinir, tas_y, bos_e, log):
+    """Taşınmış yeni yüz kümeleri ile boşalmış eski yüz kümelerini biçim benzerliğiyle eşler
+    -> [(yeni küme özeti, eski küme özeti)]."""
+    from scipy.optimize import linear_sum_assignment
+    kumeler = []
+    for s, ind in ((sy, tas_y), (se, bos_e)):
+        nk, et = _kumele(s.c[ind], s.r[ind], s.n[ind], s.yama[ind])
+        sira = np.argsort(et, kind="stable")
+        sinir = np.flatnonzero(np.diff(et[sira])) + 1
+        parcalar = np.split(ind[sira], sinir) if nk else []
+        ozet = [_kume_ozet(s, q) for q in parcalar if len(q) >= 3]
+        ozet.sort(key=lambda o: -o["alan"])
+        if len(ozet) > _EN_COK_CIFT:
+            log(f"UYARI: geometri takibi: {len(ozet)} yüz kümesi var; en büyük {_EN_COK_CIFT} küme değerlendirildi.")
+            ozet = ozet[:_EN_COK_CIFT]
+        kumeler.append(ozet)
+    ky, ke = kumeler
+    if not ky or not ke:
+        return []
+    BUYUK = 1e30
+    maliyet = np.full((len(ky), len(ke)), BUYUK)
+    for i, a in enumerate(ky):
+        for j, b in enumerate(ke):
+            oran = a["alan"] / b["alan"]
+            if a["sinif"] != b["sinif"] or not 0.5 <= oran <= 2.0:
+                continue
+            f_n = float(np.linalg.norm(a["nn"] - b["nn"]))
+            f_m = float(np.linalg.norm(a["m"] - b["m"]))
+            f_y = float(np.abs(a["yayilim"] - b["yayilim"]).max() / max(a["yayilim"].max(), b["yayilim"].max(),
+                                                                         1e-300))
+            if f_n > 0.35 or f_m > 0.5 or f_y > 0.35:
+                continue
+            uzak = float(np.linalg.norm(a["merkez"] - b["merkez"]))
+            maliyet[i, j] = (uzak + 1e-3 * a["boy"]) * (1.0 + abs(np.log(oran)) + f_n + f_m + f_y)
+    ii, jj = linear_sum_assignment(maliyet)
+    return [(ky[i], ke[j]) for i, j in zip(ii, jj) if maliyet[i, j] < BUYUK]
+
+
+class _Takip:
+    """Geometri takibinin sonucu: `kaynak(hucreler)` kopyalanmayan hücreler için örnekleme noktalarını verir."""
+    __slots__ = ("yeni", "sy", "se", "tasimalar", "duvar_yuz", "duvar_e", "duvar_har", "n_tasinan", "n_duvar",
+                 "n_geri", "tas", "duv", "arama")
+
+    def bos_mu(self) -> bool:
+        return not self.tasimalar and self.duvar_yuz is None
+
+
+def _takip_kur(eski: Ag, yeni: Ag, etki: float, tasima, log, cancel):
+    """Sınır karşılaştırması -> _Takip (taşınan küme ve duvar kayması yoksa None: takip kapalı, ek maliyet yok)."""
+    yama_no: dict = {}
+    sy = _sinir_kur(yeni, yama_no)
+    se = _sinir_kur(eski, yama_no)
+    tk = _Takip()
+    tk.yeni, tk.sy, tk.se = yeni, sy, se
+    tk.tasimalar = []
+    tk.duvar_yuz = None
+    tk.n_tasinan = tk.n_duvar = tk.n_geri = 0
+    tk.tas = tk.duv = None
+    tk.arama = _YonluArama(se)
+    if tasima is not None:
+        for g in tasima:
+            try:
+                ce = np.asarray(g["eski_merkez"], float).reshape(3)
+                cy = np.asarray(g["yeni_merkez"], float).reshape(3)
+                yr = float(g["yaricap"])
+            except (KeyError, TypeError, ValueError) as h:
+                raise AktarimHatasi(f"tasima girdisi geçersiz ({h}): 'eski_merkez', 'yeni_merkez' (3 sayı) ve "
+                                    f"'yaricap' gerekli.") from None
+            if not (np.all(np.isfinite(ce)) and np.all(np.isfinite(cy)) and np.isfinite(yr) and yr > 0):
+                raise AktarimHatasi("tasima girdisi geçersiz: sonlu merkezler ve pozitif yarıçap gerekli.")
+            t = cy - ce
+            bilgi = {"eski_merkez": [_sayi(v) for v in ce], "yeni_merkez": [_sayi(v) for v in cy],
+                     "oteleme": [_sayi(v) for v in t], "n_yuz": 0, "alan": None, "kaynak": "verilen"}
+            tk.tasimalar.append(_tasima_kur(cy[None, :], t, 2.0 * yr, etki, bilgi, r0=yr))
+    elif len(sy) and len(se):
+        _iptal_mi(cancel)
+        tas_y = np.flatnonzero(~_ustunde(sy.c, sy.n, sy.h, sy.r, sy.yama, se))
+        bos_e = np.flatnonzero(~_ustunde(se.c, se.n, se.h, se.r, se.yama, sy))
+        _iptal_mi(cancel)
+        if len(tas_y) and len(bos_e):
+            adaylar = []
+            for a, b in _aday_ciftler(sy, se, tas_y, bos_e, log):
+                t = a["merkez"] - b["merkez"]
+                tb = float(np.linalg.norm(t))
+                if tb < 0.5 * float(np.median(sy.r[a["ind"]])):
+                    continue                  # yerinde duran (yalnız boyutu değişen) küme: duvar adımı izler
+                mb = float(np.linalg.norm(a["m"]))
+                if mb > 0.9 and abs(float(t @ a["m"])) > 0.9 * tb * mb:
+                    continue                  # kendi normali boyunca taşınan düz duvar: duvar adımı izler
+                nor = _normal_aciklar(sy, a["ind"], se, tk.arama)
+                if float(sy.alan[a["ind"]][nor].sum()) > 0.5 * a["alan"]:
+                    continue                  # yüzlerin çoğu duvarın normal kaymasıyla açıklanıyor (boyut değişimi)
+                bilgi = {"eski_merkez": [_sayi(v) for v in b["merkez"]],
+                         "yeni_merkez": [_sayi(v) for v in a["merkez"]], "oteleme": [_sayi(v) for v in t],
+                         "n_yuz": a["n_yuz"], "alan": _sayi(a["alan"]), "kaynak": "otomatik"}
+                adaylar.append((a, _tasima_kur(sy.c[a["ind"]], t, a["boy"], etki, bilgi)))
+            tk.tasimalar = _cift_sec(sy, se, tas_y, adaylar, tk.arama)
+    # Duvar kayması: yalnız kayan (ya da karşılığı olmayan) yeni duvar yüzlerinin yakınındaki hücreler düzeltilir.
+    if len(sy) and len(se):
+        yi, e, esik = _duvar_kaymasi(sy, se, tk.arama, tk.tasimalar)
+        hareketli = ~(np.abs(e) <= esik)
+        if hareketli.any() or tk.tasimalar:
+            tk.duvar_yuz, tk.duvar_e, tk.duvar_har = yi, e, hareketli
+    return None if tk.bos_mu() else tk
+
+
+def _cift_sec(sy: _Sinir, se: _Sinir, tas_y, adaylar, arama: _YonluArama):
+    """Aday ötelemelerden, yeni sınırı eski sınırın üzerine düşüren alt kümeyi seçer (açgözlü).
+
+    Ölçüt (etki bölgesindeki yeni sınır yüzleri geri çekilir: c - delta): taşınmış yüzlerden eski sınırın üzerine
+    düşmeyenlerin alanı + yerinde duran duvar yüzlerinden eski duvarın ARKASINA (eski katının içine) düşenlerin
+    alanı.  Açık sınırın (giriş / çıkış) ötesine kayan yüzler sayılmaz: orada kaynak noktası zaten kendi konumuna
+    döner.  Bir aday bu alanı kendi küme alanının en az onda biri kadar azaltıyorsa eklenir.
+    Böylece (a) taşınan delik çeperi seçilince eski deliği kapatan duvar parçası için ters yönde ikinci bir öteleme
+    eklenmez (zaten açıklanmıştır), (b) kendi kümesini açıklasa da çevresindeki duvarı eski katının içine çeken
+    öteleme (boyutu değişen çıkıntının kenar şeritleri) reddedilir."""
+    if not adaylar:
+        return []
+    ws = [ts.agirlik(sy.c) for _a, ts in adaylar]
+    ilgili = np.zeros(len(sy), bool)
+    for w in ws:
+        ilgili |= w > 0.0
+    ilgili = np.flatnonzero(ilgili)
+    if len(ilgili) == 0:
+        return []
+    c, n, h, r, ym, al = (v[ilgili] for v in (sy.c, sy.n, sy.h, sy.r, sy.yama, sy.alan))
+    ws = [w[ilgili] for w in ws]
+
+    tasinmis = np.zeros(len(sy), bool)
+    tasinmis[tas_y] = True
+    tasinmis = tasinmis[ilgili]
+    duran = np.flatnonzero(~tasinmis & sy.duvar[ilgili])
+
+    def aciklanmayan(secili):
+        d = _oteleme(c, [adaylar[i][1] for i in secili], [ws[i] for i in secili])
+        kotu = tasinmis & ~_ustunde(c - d, n, h, r, ym, se)
+        q = duran[np.einsum("ij,ij->i", d[duran], d[duran]) > 0.0]
+        if len(q):
+            cg = c[q] - d[q]
+            j, var = arama.ara(cg, n[q])
+            v = cg - se.c[j]
+            dn = np.einsum("ij,ij->i", v, se.n[j])
+            dt = np.sqrt(np.maximum(np.einsum("ij,ij->i", v, v) - dn * dn, 0.0))
+            kotu[q] = var & (dn < -_DUZLEM_TOL * np.maximum(h[q], se.h[j])) & (dt < np.maximum(r[q], se.r[j]))
+        return float(al[kotu].sum())
+
+    u = float(al[tasinmis].sum())                   # öteleme yokken: eski sınırın üzerinde olmayan yüzler
+    tek = [aciklanmayan([i]) for i in range(len(adaylar))]
+    secili: list[int] = []
+    for i in np.argsort(tek, kind="stable"):
+        u2 = aciklanmayan(secili + [int(i)])
+        if u - u2 > 0.1 * adaylar[i][0]["alan"]:
+            secili.append(int(i))
+            u = u2
+    return [adaylar[i][1] for i in secili]
+
+
+def _takip_kaynak(tk: _Takip, eski: Ag, hucreler: np.ndarray, cancel) -> np.ndarray:
+    """Kopyalanmayan `hucreler` için eski alandaki örnekleme noktaları s (len, 3)."""
+    x = tk.yeni.merkez[hucreler]
+    s = x.copy()
+    tk.tas = np.zeros(len(x), bool)
+    tk.duv = np.zeros(len(x), bool)
+    if tk.tasimalar:
+        _iptal_mi(cancel)
+        d = _oteleme(x, tk.tasimalar)
+        tk.tas = np.einsum("ij,ij->i", d, d) > 0.0
+        s -= d
+    if tk.duvar_yuz is None or len(tk.duvar_yuz) == 0:
+        return s
+    sy, se = tk.sy, tk.se
+    yi = tk.duvar_yuz
+    if len(tk.arama.duvar) == 0:
+        return s
+
+    def duzelt(i, fy, d):
+        """i hücrelerinin kaynağını, fy yeni duvar yüzlerine göre duvar uzaklığı korunacak biçimde kaydırır."""
+        n_y = sy.n[fy]
+        y = np.einsum("ij,ij->i", x[i] - sy.c[fy], n_y)         # yeni duvara uzaklık
+        fe, var = tk.arama.ara(s[i], n_y)                       # aynı yöne bakan en yakın eski duvar yüzü
+        n_e = se.n[fe]
+        v = s[i] - se.c[fe]
+        y_e = np.einsum("ij,ij->i", v, n_e)                     # eski duvara (işaretli) uzaklık
+        c = np.where(var, y - y_e, 0.0)
+        c[np.abs(c) > _NORMAL_UST * np.maximum(sy.h[fy], se.h[fe])] = 0.0     # uzak, ilgisiz duvar: düzeltme yok
+        esik = _gurultu_esigi(sy.h[fy], sy.r[fy], sy.egrilik[fy], se.r[fe], se.egrilik[fe],
+                              np.einsum("ij,ij->i", n_y, n_e),
+                              np.sqrt(np.maximum(np.einsum("ij,ij->i", v, v) - y_e * y_e, 0.0)))
+        c *= _yumusak((np.abs(c) - esik) / np.maximum(esik, 1e-300))      # gürültü altı: düzeltme yok
+        h = sy.h[fy]
+        uzak = np.maximum(y, d - sy.r[fy])                      # yüzün yanında kalan hücre: gerçek uzaklık
+        c *= 1.0 - _yumusak((uzak - _DUVAR_TAM * h) / np.maximum(_DUVAR_SONME * h, 3.0 * np.abs(c)))
+        uygula = c != 0.0
+        s[i[uygula]] += c[uygula, None] * n_e[uygula]
+        tk.duv[i[uygula]] = True
+
+    # Kayan (ya da karşılığı olmayan) yeni duvar yüzlerinin yakınındaki hücreler o yüze göre düzeltilir.  Kayma,
+    # yüz merkezi ötelemeyle geri çekildikten sonra ölçüldüğünden (bkz. _duvar_kaymasi) ötelemenin duvara teğet
+    # olmadığı yerler de (eğri duvar üzerinde taşınan delik) buraya düşer.
+    hy = yi[tk.duvar_har]
+    if len(hy):
+        e_mut = np.where(np.isfinite(tk.duvar_e), np.abs(tk.duvar_e), 0.0)[tk.duvar_har]
+        ulas = (_DUVAR_TAM + _DUVAR_SONME) * sy.h[hy] + 3.0 * e_mut + sy.r[hy]
+        ust = float(ulas.max())
+        ic = np.flatnonzero(np.all((x >= sy.c[hy].min(0) - ust) & (x <= sy.c[hy].max(0) + ust), axis=1))
+        agac_h = cKDTree(sy.c[hy], balanced_tree=False)
+        for a in range(0, len(ic), _SORGU_ADIM):
+            _iptal_mi(cancel)
+            i = ic[a:a + _SORGU_ADIM]
+            d, j = agac_h.query(x[i], k=1, distance_upper_bound=ust, workers=-1)
+            var = np.isfinite(d)
+            var[var] = d[var] <= ulas[j[var]]
+            if var.any():
+                duzelt(i[var], hy[j[var]], d[var])
+    return s
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Ana işlev
+# ---------------------------------------------------------------------------------------------------------------
 
 def _istatistik(f: np.ndarray, hacim: np.ndarray):
     """Hacim ağırlıklı ortalama (vektör / tensörde bileşen bileşen liste) ve en küçük / en büyük (büyüklük)."""
@@ -983,17 +1588,39 @@ def _kaynak_alanlari(zaman_dizini: Path, atlanan: list):
     return out
 
 
-def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8) -> dict:
+def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, k=8,
+          geometri_takip="auto", etki=ETKI, tasima=None, duvar_ayir=True) -> dict:
     """Eski vakadaki (`src_case`, `src_time`) hacim alanlarını yeni vakanın (`dst_case`) ağına aktarır.
 
     Hedefte `dst_time` klasöründe aynı adlı dosyası (şablon: doğru sınır koşullarını taşır) olan her
     volScalar / volVector / volSymmTensor / volTensor alanı yazılır; rapor `dst_case/alan_aktarim.json`
     dosyasına da yazılır ve döndürülür.  `log`: çağrılabilir(str); `cancel`: threading.Event (alanlar arasında
     denetlenir, kuruluysa AktarimHatasi("iptal")).  `k`: enterpolasyonda kullanılan en yakın eski hücre sayısı.
+    `geometri_takip`: "auto" / True = sınır yüzlerinden taşınan geometri (delik, çıkıntı ...) ya da kayan duvar
+    saptanırsa kopyalanmayan hücrelerin kaynak noktası geometriyle birlikte taşınır (hiçbir şey saptanmazsa sonuç
+    kapalı ile aynıdır); False / "off" = her hücre kendi konumunda örneklenir.  `etki`: ötelemenin etki yarıçapı
+    katsayısı (küme yarı boyu + etki x max(küme boyu, |öteleme|)).  `tasima`: otomatik saptama yerine verilen
+    ötelemeler, [{"eski_merkez": (x, y, z), "yeni_merkez": (x, y, z), "yaricap": r}, ...] (CAD değişikliğini bilen
+    araç için); verilirse küme saptama atlanır.  Vektör alanları ötelenir, döndürülmez.
+    `duvar_ayir`: True = örnekleme noktasıyla arasına eski ağın duvar yüzü giren komşular enterpolasyona katılmaz
+    (ince duvarın öte yanından değer alınmaz; rapor `n_duvar_ayrilan`); False = yalnız uzaklığa bakılır.
     Kullanılamaz girdi (ağ yok, alan yok, okunamayan biçim) -> AktarimHatasi.
     """
     t0 = time.time()
     kullanici_log = log
+    if isinstance(geometri_takip, str):
+        gt = geometri_takip.strip().lower()
+        if gt not in ("auto", "otomatik", "on", "acik", "açık", "off", "kapali", "kapalı"):
+            raise AktarimHatasi(f"geometri_takip geçersiz: {geometri_takip!r} ('auto' ya da 'off').")
+        takip_iste = gt not in ("off", "kapali", "kapalı")
+    else:
+        takip_iste = bool(geometri_takip)
+    try:
+        etki = float(etki)
+    except (TypeError, ValueError):
+        raise AktarimHatasi(f"etki geçersiz: {etki!r} (pozitif sayı).") from None
+    if not np.isfinite(etki) or etki <= 0:
+        raise AktarimHatasi(f"etki geçersiz: {etki!r} (pozitif sayı).")
 
     def log(mesaj: str) -> None:  # noqa: F811 - kullanıcının log'u yoksa sessiz
         if mesaj.startswith("UYARI"):
@@ -1029,8 +1656,26 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
     log(f"Alan aktarımı: yeni ağ okunuyor ({dst})")
     yeni = ag_oku(dst)
     _iptal_mi(cancel)
+    takip = None
+    if takip_iste:
+        try:
+            takip = _takip_kur(eski, yeni, etki, tasima, log, cancel)
+        except AktarimHatasi:
+            raise
+        except Exception as e:  # takip bir iyileştirmedir: hata aktarımı durdurmaz, eski davranışa dönülür
+            log(f"UYARI: geometri takibi kurulamadı ({type(e).__name__}: {e}); hücreler kendi konumunda örneklenecek.")
+        if takip is not None:
+            for ts in takip.tasimalar:
+                b = ts.bilgi
+                log("Alan aktarımı: geometri takibi: taşınan bölge ({}) öteleme = ({:.6g} {:.6g} {:.6g}), {} yüz, "
+                    "etki yarıçapı {:.6g}".format(b["kaynak"], *b["oteleme"], b["n_yuz"], b["etki_yaricapi"]))
     log(f"Alan aktarımı: hücre eşleme ({eski.n_hucre} eski, {yeni.n_hucre} yeni hücre)")
-    es = _esle(eski, yeni, dst, k, log, cancel)
+    es = _esle(eski, yeni, dst, k, log, cancel, takip, _duvar_ayirici(eski) if duvar_ayir else None)
+    takip_kullanildi = takip is not None and (takip.n_tasinan > 0 or takip.n_duvar > 0)
+    if takip is not None:
+        log(f"Alan aktarımı: geometri takibi: {takip.n_tasinan} hücrenin kaynağı ötelendi, {takip.n_duvar} hücrede "
+            f"duvar uzaklığı korundu" + (f", {takip.n_geri} hücre eski alanın dışına düşüp kendi konumunda "
+                                         f"örneklendi" if takip.n_geri else ""))
     log(f"Alan aktarımı: eşleme = {es.yontem}; {len(es.kopya_yeni)} hücre doğrudan kopya, "
         f"{len(es.enterp_yeni)} hücre enterpolasyon, {len(es.dis_yeni)} hücre eski alanın dışında (en yakın değer)")
 
@@ -1095,6 +1740,12 @@ def aktar(src_case, src_time, dst_case, *, dst_time="0", log=None, cancel=None, 
         "n_hucre_eski": int(eski.n_hucre), "n_hucre_yeni": int(yeni.n_hucre),
         "n_kopya": int(len(es.kopya_yeni)), "n_enterpolasyon": int(len(es.enterp_yeni)),
         "n_disarida": int(len(es.dis_yeni)), "eslesme": es.yontem, "k": int(max(1, min(int(k), eski.n_hucre))),
+        "n_duvar_ayrilan": int(es.n_duvar_ayrilan),
+        "geometri_takip": bool(takip_kullanildi),
+        "tasinan": [ts.bilgi for ts in takip.tasimalar] if takip is not None else [],
+        "n_tasinan_hucre": int(takip.n_tasinan) if takip is not None else 0,
+        "n_duvar_duzeltme": int(takip.n_duvar) if takip is not None else 0,
+        "n_takip_geri_donen": int(takip.n_geri) if takip is not None else 0,
         "alanlar": alanlar, "atlanan": atlanan, "aktarilmayan_hedef": hedefte_kalan, "uyarilar": uyarilar,
         "sure_s": round(time.time() - t0, 3),
     }
