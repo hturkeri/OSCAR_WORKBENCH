@@ -93,5 +93,9 @@ def test_dialog_request_and_live_contours(tmp_path, monkeypatch, fake_foam):
             writer.close()
     finally:
         w.live_monitor.stop()
+        for dialog in list(getattr(w, "_result_dialogs", {}).values()):
+            dialog.reject()                           # leave no open dialog behind for other GUI tests
         w.dirty = False
         w.close()
+        w.deleteLater()
+        app.processEvents()
