@@ -1,6 +1,6 @@
 # Yerel yeniden ağ (tasarım bölgesi) — `pmyerel`
 
-Durum: **v1, 2026-12-18.** Tasarım yinelemesinde (CAD'de bir parametre değişir, STEP yeniden yazılır) önceki ağın değişmeyen
+Durum: **v1, 2026-12-18** (periyodik yamayla kesişen arayüz ve Workbench Ağ hücresi ayarı dahil). Tasarım yinelemesinde (CAD'de bir parametre değişir, STEP yeniden yazılır) önceki ağın değişmeyen
 kısmı korunur, yalnız değişen bölge yeniden ağlanır ve uyumlu (conformal) tek OpenFOAM polyMesh'e birleştirilir.
 Bölgeli ağ sözleşmesinin (`docs/bolgeli_ag_sozlesmesi.md`: `interfaceWrite` / `interfaceRead` / `.pmif`) üzerine kuruludur.
 
@@ -38,6 +38,10 @@ STEP `ADVANCED_FACE` adını (OCCT'li derleme), her eğri için tür / uzunluk /
 Değişen kutu (eski ∪ yeni): eklenen / silinen yüzlerin kutuları + değişen çiftlerde **yalnız değişen eğrilerin** kutuları
 (yüzeyi analitik — düzlem, silindir, koni, küre, torus — ve en az bir eğrisi korunmuş yüz: delik taşınan düz duvar gibi).
 Analitik olmayan (B-spline) ya da hiçbir eğrisi korunmayan değişen yüz bütün kutusuyla sayılır (temkinli).
+**Uzayan / kısalan doğru kenarlar** (`fark._egri_kutulari`): değişen eğrilerden biri eski, biri yeni geometride aynı doğru
+üzerinde duran ve örtüşen iki doğru parçasıysa (komşu özelliğin kayması yüzünden bir ucu oynayan uzun kenar: ör. basamağı
+eksenel kayan bir göbeğin ana doğrusu) yalnız **fark aralığı** (iki uçtaki oynayan kısımlar) kutuya girer; kenarın değişmeyen
+uzun kısmı değişmiş sayılmaz. Eşleşmeyen eğriler (yay, spline, başka doğru üzerindeki kenar) bütün kutularıyla sayılır.
 Yama ataması (cfg `patch ... faces`) imzanın parçasıdır: yama değişikliği de bölgeyi "değişmiş" yapar.
 
 ### 2.2 Tasarım bölgesi (`bolge`)
@@ -117,7 +121,7 @@ hücrelerin merkez ve hacimlerini önceki ağla karşılaştırır.
 
 ## 3. Kullanım
 
-Python (Workbench motoru):
+Python (Workbench motoru bu çağrıyı yapar; hücre ayarı için bölüm 4a):
 ```python
 from pmyerel.calistir import calistir          # paket düzeyinde: pmyerel.yerel_ag
 r = calistir(exe, cfg, durum, step=None, cikis=None, sabit_duzlemler=None, eksenler=None, k=2.0, yerel_k=1.0, ek_pay=0.0,
@@ -169,15 +173,74 @@ non-orthogonality en çok 18.0°; korunan hücrelerin merkez sapması 3.4e-16 ×
 
 Testler: `python -m pytest -q tests/test_yerel_fark.py tests/test_yerel_birlestir.py` (polyMesher gerekmez),
 `PM_BIN=<polyMesher> python -m pytest -q tests/test_yerel_e2e.py` (gmsh Python modülü yalnız test geometrisi için).
+Workbench motoru: depo kökünden `python -m pytest -q tests/test_mesh_yerel.py` (`PM_BIN` verilirse gerçek polyMesher ile
+motorun uçtan uca testi de koşar).
+
+## 4a. MiHAD Workbench: Ağ hücresi ayarı "Yerel yeniden ağlama"
+
+Ağ hücresinin (MiHAD Mesher, `workbench/engines/mesh_polymesher.py`) ayarları:
+
+| Ayar | Değer | Anlam |
+|---|---|---|
+| `yerel_yeniden_ag` | `kapali` (varsayılan) \| `otomatik` | `kapali`: akış eskisiyle aynıdır (tek parça ağ). `otomatik`: güncelleme `pmyerel.yerel_ag` ile yapılır; değişen bölge önceki geometriyle karşılaştırılarak bulunur |
+| `yerel_bolge_eksen` | `x` \| `y` \| `z` (isteğe bağlı) | sabit tasarım bölgesinin kesim ekseni (`sabit_duzlemler.eksen`) |
+| `yerel_bolge_konumlar` | `[konum]` ya da `[konum1, konum2]` (isteğe bağlı) | kesim düzlemlerinin konumları, **geometri biriminde** (cfg `scale` öncesi). İkisi de geçerliyse bölge sabitlenir; biri eksik / hatalıysa uyarıyla otomatik seçime dönülür |
+
+Akış (ayar `otomatik`, çalıştırma konumu bu bilgisayar):
+
+1. Motor cfg'yi her zamanki gibi kurar, ama yamaları **yüz numarasıyla** yazar (`patch ... faces`; pmyerel `label` yamayı
+   bölgelere taşıyamaz) ve `output fluent`, `surfaceLoad`, `surfaceSave` satırlarını yazmaz. cfg: `<hücre>/mesh.cfg`.
+2. `pmyerel.yerel_ag(exe, <hücre>/mesh.cfg, <hücre>/yerel_durum, sabit_duzlemler=..., gunluk=..., iptal=...)` çağrılır.
+   Durum dizini `<hücre>/yerel_durum/` güncellemeler arasında kalır (önceki STEP, yüz imzaları, bölge ağları, `.pmif`).
+   pmyerel'in ilerleme satırları (`[yerel ağ] ...`) ve her polyMesher koşusunun günlüğü hücre günlüğüne ve
+   `<hücre>/polyMesher.log`'a akar; hücrenin iptali polyMesher sürecini durdurur.
+3. Birleşik ağ sahneleme olmadan doğrudan `<hücre>/foamCase` içine yazılır; önceki ağ ancak yenisi hazır olunca
+   `constant/polyMesh.onceki`'ye taşınır (başarısız koşu önceki çıktıyı bozmaz).
+4. Hücre çıktıları normal ağdaki gibidir (`foam_case`, `patches`, `cells`, `metrics`, `verdict` ...). Ölçüler: `tam` kipte tek
+   parça koşunun günlüğünden; `bolgeli_ilk` / `yerel` kipte non-orthogonality ve skewness birleşik ağın pmyerel denetiminden
+   (`denetim.sayilar`), orthogonal quality / tet kalitesi bölge günlüklerinin en küçüğünden; `ayni` kipte önceki çıktıdan.
+5. Ek çıktı `yerel_ag`: `kip`, `yerel`, `neden[]`, `uyarilar[]`, `hucre{toplam, korunan, yeni}`, `kesim` (ör. `x = 15, 36`),
+   `kesim_duzlemleri`, `bolgeler[]`, `sureler`, `hucre_eslesme` (`<foamCase>/constant/polyMesh/hucreEslesme`), `onceki_ag`
+   (`<foamCase>/constant/polyMesh.onceki`), `kayit` (`<foamCase>/yerel_yeniden_ag.json`), `durum_dizini`, `notlar[]`.
+   Çözüm tarafı (alan aktarımı: `workbench/engines/alan_aktarim.py`) eşlemeyi ve önceki ağı bu yollardan ya da doğrudan
+   `foam_case` altından bulur. Kip, korunan / yeni hücre sayıları, kesim düzlemleri ve nedenler hücre mesajında ve günlükteki
+   "Yerel yeniden ağlama özeti" bloğunda da yazar; Özellikler panelinde "Yerel yeniden ağlama" bölümü son sonucu gösterir.
+
+Normal (tek parça) ağa dönülen durumlar — her biri günlükte `UYARI: yerel yeniden ağ yapılamıyor ...` satırı, hücre
+mesajında neden ve `yerel_ag.neden` ile bildirilir, akış ayar kapalıykenki ile aynıdır:
+
+* **polyMesher'da `--faces-json` / `--split` kipleri yok** (motor ikilide bu iki işaret dizesini arar, exe'yi çalıştırmaz).
+  Depodaki Windows `polyMesher.exe` bu kipler eklenmeden önce derlenmiştir: yeniden derlenene kadar ayar açık olsa da
+  her güncelleme tam ağdır.
+* Çalıştırma konumu **HPC** (yerel yeniden ağ yalnız bu bilgisayarda koşar).
+* `pmyerel` paketi mesher dizininde yok (eski bileşen kopyası) ya da yüklenemedi (numpy yok).
+* pmyerel beklenmeyen bir hata verdi.
+
+pmyerel'in kendi kararıyla tam ağ (`yerel_ag.kip = tam`, neden `yerel_ag.neden` içinde): ilk güncelleme, ön koşul tutmadı
+(bölüm 2.2–2.3), bölgeli koşu başarısız. Bu durumda da `hucreEslesme` yazılır (hepsi `-1`).
+
+Notlar:
+* Ayar açıkken **Fluent `.msh` yazılmaz** (`fluent` ayarı yok sayılır, çıktı `fluent_msh` boş, eski `mesh.msh` silinir);
+  Fluent çıktısı gerekiyorsa ayarı `kapali` yapın. Yüzey ağı yeniden kullanımı (`surface.pmsurf`) da bu kipte kullanılmaz.
+* Yüz numarası bilinmeyen yamalar (`--list` STEP yüz adı vermediyse) `label` ile kalır; pmyerel bunu nedeniyle reddeder (tam ağ).
+* Hücrenin ağı arada başka yolla yenilenirse (ayar kapatılıp güncelleme, MiHAD Mesher arayüzünde üretilip benimsenen ağ)
+  durum dizini bayatlar: motor bunu `yerel_durum/wb_baglam.json` kimliğiyle (points SHA-256 + dosya boyutları) fark eder,
+  durumu sıfırlar ve o güncellemede tam ağ yapar. Ayar kapalıyken durum dizinine dokunulmaz (disk: ≈ birleşik ağ kadar);
+  hücreyi **Sıfırla** hücre klasörüyle birlikte onu da siler.
+* Her tasarım noktasının hücre klasörü (dolayısıyla durumu) ayrıdır.
 
 ## 5. Sınırlar (v1)
 
 * Kesim düzlemleri koordinat eksenine dik ve birbirine paraleldir; θ = sabit ya da eğik kesim yok.
-* **Arayüz × periyodik yama:** Python tarafı (eksen seçimi, bölge cfg'sinde `periodic` satırları, birleştirmede cyclic girdileri
-  ve i. yüz eşleşmesi) hazırdır ve gerçek çift periyodik ağ bölünüp birleştirilerek sınanmıştır; polyMesher çekirdeği bu
-  kesişimi henüz reddettiği için (sözleşme bölüm 7) böyle vakalar bugün nedeniyle tam ağa döner.
-* Yerelleştirme sınır eğrilerine dayanır: değişen yüz B-spline ise ya da uzun kenarları değişiyorsa (ör. kutu boyu) değişen
-  kutu bütün yüzü kaplar → çoğunlukla tam ağ.
+* **Arayüz × periyodik yama: `mesher mimesh` ile DESTEKLENİR** (sözleşme `docs/bolgeli_ag_sozlesmesi.md` bölüm 7; 2026-12-18).
+  Kesim düzlemi periyodik çifti kesebilir (dönel sektörde dönme eksenine dik düzlem); bölge cfg'lerine `periodic` satırları
+  taşınır, birleştirmede cyclic girdileri ve i. yüz eşleşmesi korunur ve denetlenir. Uçtan uca doğrulama
+  (`tests/test_yerel_e2e.py::test_periyodik_sektor_yerel`): 30° periyodik sektör, göbek basamağı yarıçapı 12.8 → 13.5 mm ve
+  1 mm eksenel kayma; 7925 hücrenin 5789'u korundu, 2136'sı yeniden ağlandı; ağ geçerli, non-orthogonality en çok 64.8°,
+  cyclic eşleşme sapması 8.0e-14. `mesher gmsh` ile bu kesişim hâlâ hatadır → nedeniyle tam ağa dönülür.
+* Yerelleştirme sınır eğrilerine dayanır: değişen yüz B-spline ise ya da eğri kenarları (yay, spline) bütünüyle değişiyorsa
+  değişen kutu bütün yüzü kaplar → çoğunlukla tam ağ. Aynı doğru üzerinde yalnız uzayan / kısalan doğru kenarlar bunun
+  dışındadır (yalnız fark aralığı sayılır; bölüm 2.1).
 * Bölgeli ağ tek parça ağla aynı ağ değildir (kesim düzleminde düzlemsel bir yüz katmanı olur; hücre sayısı ±%2 oynadı).
 * Tek katı; `output fluent`, `surfaceImprove on`, `layerMethod legacy`, `patch label/near`, `boiBody volume` bölgeli yolda yok.
 * Birleşik Fluent `.msh` yazılmaz; `bolgeler.json` (OSCAR bölgeli ayrıştırma) üretilmez; `bolge_artefakt.json`'daki

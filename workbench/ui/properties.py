@@ -178,6 +178,27 @@ class PropertiesPanel(QWidget):
                 auto = bool((cell.settings or {}).get("auto_mesh_after_edit"))
                 self._row(gm, "Kaydedince ağı da üret", ("açık" if auto else "kapalı") +
                           "  (ayar: auto_mesh_after_edit = true / false)")
+        if t == "mesh" and cell.engine_id == "polymesher":
+            from workbench.engines.mesh_polymesher import YEREL_AXIS_KEY, YEREL_KEY, YEREL_PLANES_KEY, yerel_setting
+            ymode, yplanes, _w = yerel_setting(cell.settings)
+            gy = self._section("Yerel yeniden ağlama")
+            self._row(gy, "Yerel yeniden ağlama", ("otomatik" if ymode != "kapali" else "kapalı") +
+                      f"  (ayar: {YEREL_KEY} = kapali / otomatik)")
+            if ymode != "kapali":
+                self._row(gy, "Tasarım bölgesi", ("sabit: %s = %s" % (yplanes["eksen"], ", ".join(
+                    "%g" % x for x in yplanes["konumlar"])) if yplanes else "otomatik (değişen bölgeden)") +
+                    f"  (ayar: {YEREL_AXIS_KEY} = x / y / z, {YEREL_PLANES_KEY} = [konum1, konum2])")
+            ya = (cell.outputs or {}).get("yerel_ag")
+            if isinstance(ya, dict):
+                hc = ya.get("hucre") or {}
+                txt = str(ya.get("kip") or "")
+                if ya.get("kip") == "yerel":
+                    txt += f": {hc.get('korunan', 0)} hücre korundu, {hc.get('yeni', 0)} hücre yeniden ağlandı"
+                if ya.get("kesim"):
+                    txt += f"; kesim {ya['kesim']}"
+                if ya.get("neden") and ya.get("kip") != "yerel":
+                    txt += " — " + " | ".join(str(x) for x in ya["neden"])
+                self._row(gy, "Son güncelleme", txt)
         s = self._section("Ayarlar (düzenlenebilir)")
         s.setData(0, ROLE_PATH, ("__settings__",))
         self._fill_dict(s, cell.settings or {}, ())

@@ -342,6 +342,32 @@ Kümede gerekenler: Linux polyMesher derlemesi (Ağ hücresi için; yüz listesi
 OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki çözümden başlatma (`mapFields`) bu bilgisayarda
 yapılır; burada OpenFOAM yoksa atlanır. İşlemci sayısı tasarım noktası parametresi (`nprocs`) olarak da verilebilir.
 
+## 5b. Yerel yeniden ağlama (Ağ hücresi)
+
+Tasarım yinelemesinde (CAD'de bir ölçü değişir, geometri yeniden yazılır) ağın tamamını yeniden üretmek yerine yalnız
+değişen bölge yeniden ağlanabilir; önceki ağın kalanı aynen korunur. Ağ hücresini seçip **Özellikler ▸ Ayarlar**'a şu
+anahtarları ekleyin (sağ tık ▸ Anahtar ekle):
+
+| Ayar | Değer | Anlam |
+|---|---|---|
+| `yerel_yeniden_ag` | `kapali` (varsayılan) ya da `otomatik` | `otomatik`: değişen bölge önceki geometriyle karşılaştırılarak bulunur. `kapali`: her güncellemede tam ağ (eski davranış). |
+| `yerel_bolge_eksen` | `x`, `y` ya da `z` (isteğe bağlı) | Tasarım bölgesini kendiniz sabitlemek için kesim ekseni. |
+| `yerel_bolge_konumlar` | `[15, 36]` gibi bir ya da iki konum (isteğe bağlı) | Kesim düzlemlerinin konumları, geometri biriminde. İki düzlem arası (ya da değişikliği içeren taraf) tasarım bölgesidir. |
+
+Nasıl çalışır: ilk güncelleme tam ağdır. Geometri ilk kez yerel olarak değiştiğinde ağ bir kereliğine bölgeli kurulur
+(bütün bölgeler ağlanır). Sonraki değişikliklerde yalnız değişen bölge ağlanır. Hücre mesajı ve Mesajlar paneli kipi
+(`tam`, `bolgeli_ilk`, `yerel`, `ayni`), korunan ve yeniden ağlanan hücre sayılarını, kesim düzlemlerini ve tam ağa
+dönüldüyse nedenini yazar. Özellikler panelindeki **Yerel yeniden ağlama** bölümü son sonucu gösterir.
+
+Ağ klasöründe (`foamCase`) çözüm tarafı için şu dosyalar bulunur: `constant/polyMesh/hucreEslesme` (yeni hücre → önceki
+ağdaki hücre, yeniden ağlananlarda `-1`), `constant/polyMesh/cellZones` (`yenidenAglanan` bölgesi),
+`constant/polyMesh.onceki` (önceki ağ) ve `yerel_yeniden_ag.json` (özet). Hücre çıktısı `yerel_ag` bu yolları verir.
+
+Sınırlar: yalnız bu bilgisayarda (seri ya da paralel) çalışır, HPC'de tam ağ üretilir. Fluent `.msh` bu kipte yazılmaz.
+polyMesher'ın `--faces-json` ve `--split` kiplerini içeren güncel derlemesi gerekir; eski `polyMesher.exe` ile ayar açık
+olsa da tam ağ üretilir ve neden Mesajlar'da yazar. Hücrenin durum önbelleği hücre klasöründeki `yerel_durum`
+dizinindedir (disk: yaklaşık ağ kadar). Ayrıntı: `bilesenler\polymesher\docs\yerel_yeniden_ag.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.
@@ -442,6 +468,7 @@ boru_files\
 | Geometri düzenlemesi sonuca yansımadı. | persistCAD'de **designLoop için kaydet** yapılmadan pencere kapatılmıştır. Kaydedip yeniden kapatın. |
 | Ağ ayarları alınmadı. | MiHAD Mesher'de **Projeyi kaydet** yapılmamıştır. Kaydedip GUI'yi kapatın. |
 | MiHAD Mesher'da ağ ürettim ama Ağ hücresi güncel görünmüyor. | Mesajlar panelindeki nedene bakın: ağ geçersiz, ayarlar ağdan sonra değişti, geometri değişti ya da proje kaydedilmedi. Geçerli ağı üretip MiHAD Mesher'da **Kaydet**'e basın ya da Workbench'te **Güncelle** ile ağı ürettirin. |
+| Yerel yeniden ağlama açık ama her güncellemede tam ağ üretiliyor. | Mesajlar'daki `yerel yeniden ağ yapılamıyor` ya da `neden:` satırına bakın: `polyMesher.exe` eski (`--faces-json` / `--split` yok; güncel kaynaktan yeniden derleyin), çalıştırma konumu HPC, değişiklik alanın büyük kısmını kaplıyor ya da yamalar yüz numarasına çözülemedi. |
 | Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
 | `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
 | Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve `mapFields` hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |

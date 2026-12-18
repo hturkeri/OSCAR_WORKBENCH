@@ -213,6 +213,9 @@ def test_schema_settings_set_and_undo(win):
     assert cat_["type"] == "mesh" and cat_["run_location"]["run_mode"] in ("parallel", "serial")
     assert any(p["key"] == "maxSize" for p in cat_["engine_parameters"])
     assert cat_["context_menu"], "sağ tık menüsü listelenmeli"
+    if cat_["engine_id"] == "polymesher":                # yerel yeniden ağlama ayarı katalogda (varsayılan kapalı)
+        y = cat_["editors"]["yerel_yeniden_ag"]
+        assert y["current"]["mode"] == "kapali" and y["keys"]["yerel_yeniden_ag"]["values"] == ["kapali", "otomatik"]
     assert {x["path"] for x in st["changed"]} == {"maxSize", "bl.n"}
     assert after["cell_settings"][uid]["maxSize"] == 3.5 and after["cell_settings"][uid]["bl"] == {"n": 4}
     assert u["done"] is True
