@@ -38,7 +38,7 @@ from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
 from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
 from pmgui import live_feed  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
-from pmgui.ribbon import Ribbon, ribbon_button  # noqa: E402
+from pmgui.ribbon import RibbonBar  # noqa: E402
 from pmgui.settings import ViewerPrefs, settings  # noqa: E402
 from pmgui.theme import TOKENS, TYPE_COLORS, ZONE_PALETTE, Sizes, ensure_theme, rgb01, rgb255  # noqa: E402
 from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT,  # noqa: E402
@@ -2029,6 +2029,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_actions()
         self._build_menus()
         self.ribbon = self._build_ribbon()
+        self._menu_view.insertAction(self.act["prefs"], self.ribbon.act_collapse)
+        self._menu_view.insertSeparator(self.act["prefs"])
+        self.addAction(self.ribbon.act_collapse)  # Ctrl+F1 works wherever the focus is
 
         # left: workflow / outline tabs
         self.left_tabs = QtWidgets.QTabWidget()
@@ -2267,6 +2270,14 @@ class MainWindow(QtWidgets.QMainWindow):
         A("mouse_help", "Fare kullanımı", lambda: self._info("Fare kullanımı", MOUSE_HELP.replace("   ", "\n")), "help",
           "3B görünümde fare ve tuş kullanımı")
         A("about", "Hakkında", self._show_about, "help", f"{APP_NAME} hakkında")
+        # ribbon icons of the actions created without one (drawn in pmgui/resources/mihad_icons/serit_simgeleri_uret.py)
+        for key, name in (("new", "new"), ("saveas", "save_as"), ("browse", "geo_file"), ("convert", "convert"),
+                          ("backend", "backend"), ("exit", "quit"), ("clear_sel", "clear_sel"), ("axes", "axes"),
+                          ("hideface", "hide_face"), ("isolateface", "isolate_face"), ("showfaces", "show_faces"),
+                          ("planar_merge", "planar"), ("report_quality", "report_quality"), ("fault", "fault"),
+                          ("report_mesh", "report_mesh"), ("save_console", "save_console"), ("mouse_help", "mouse"),
+                          ("about", "about")):
+            self.act[key].setIcon(icons.icon(name))
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -2293,6 +2304,7 @@ class MainWindow(QtWidgets.QMainWindow):
                   "planar_merge", None, "hide", "isolate", "showall", None, "hideface", "isolateface", "showfaces", None,
                   "prefs"):
             m.addSeparator() if k is None else m.addAction(a[k])
+        self._menu_view = m  # the ribbon's collapse action is added here once the ribbon exists
         m = mb.addMenu("&Rapor")
         for k in ("report_mesh", "save_console", None, "report_quality"):
             m.addSeparator() if k is None else m.addAction(a[k])
@@ -2301,22 +2313,105 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addSeparator() if k is None else m.addAction(a[k])
 
     def _build_ribbon(self):
+        """Tabbed ribbon (pmgui.ribbon): Proje, Ağ, Görünüm, Yardım. Every button is bound to an action of
+        _make_actions, so rules (enabled state + reason tooltip) and shortcuts are shared with the menus."""
         sz = self.sz
-        rb = Ribbon(sz)
+        rb = RibbonBar(sz)
         a = self.act
-        B = lambda key, large=False, text=None: ribbon_button(a[key], sz, large, text)  # noqa: E731
-        g = rb.add_group("Dosya")
-        g.add(B("open", True, "Aç"), 0, 0, 3, 1)
-        g.add(B("save", True, "Kaydet"), 0, 1, 3, 1)
-        g.add(B("import", True, "İçe aktar"), 0, 2, 3, 1)
-        g = rb.add_group("Mesh")
-        g.add(B("check", True, "Kontrol"), 0, 0, 3, 1)
-        g.add(B("quality", True, "Kalite"), 0, 1, 3, 1)
-        g.add(B("undo", False, "Geri al"), 0, 2)
-        g.add(B("revisions", False, "Revizyonlar"), 1, 2)
-        g = rb.add_group("Sınırlar")
-        g.add(B("bounds", True, "Aralıklar"), 0, 0, 3, 1)
-        g = rb.add_group("Kesit Düzlemleri")
+
+        # ---- Proje
+        pg = rb.add_page("Proje", "proje")
+        g = pg.add_group("Proje")
+        g.add_large(a["new"], "Yeni")
+        g.add_large(a["open"], "Aç")
+        g.add_large(a["save"], "Kaydet")
+        g.add_small(a["saveas"], "Farklı kaydet")
+        g.add_small(a["exit"], "Çıkış")
+        g = pg.add_group("Geometri")
+        g.add_large(a["browse"], "Geometri\nSeç")
+        g.add_large(a["import"], "İçe\nAktar")
+        g.add_small(a["convert"], "SCDOC → STEP")
+        g.add_small(a["backend"], "Arka uç programı")
+        g = pg.add_group("Rapor")
+        g.add_large(a["report_mesh"], "Ağ\nRaporu")
+        g.add_small(a["report_quality"], "Kalite raporu")
+        g.add_small(a["save_console"], "Konsolu kaydet")
+        g.add_small(a["screenshot"], "Ekran görüntüsü")
+
+        # ---- Ağ
+        pg = rb.add_page("Ağ", "ag")
+        g = pg.add_group("İş Akışı Görevleri")
+        for i, short in enumerate(("Geometri", "Bölgeler", "Periyodik", "Yerel boyut", "Yüzey ağı", "Sınır tabakası",
+                                   "Hacim ağı")):
+            g.add_small(a[f"task{i}"], f"{i + 1}. {short}")
+        g = pg.add_group("Üret")
+        g.add_large(a["surface"], "Yüzey\nAğı")
+        g.add_large(a["volume"], "Hacim\nAğı")
+        g.add_large(a["cancel"], "İptal")
+        g = pg.add_group("Denetim")
+        g.add_large(a["check"], "Ağ\nKontrolü")
+        g.add_large(a["quality"], "Kalite")
+        g.add_large(a["bounds"], "Sınır\nAralıkları")
+        g.add_small(a["undo"], "Geri al")
+        g.add_small(a["revisions"], "Revizyonlar")
+        g = pg.add_group("Seçim")
+        g.add_small(a["select"], "Seç")
+        g.add_small(a["box"], "Kutu yakınlaştırma")
+        g.add_small(a["clear_sel"], "Seçimi temizle")
+
+        # ---- Görünüm
+        pg = rb.add_page("Görünüm", "gorunum")
+        g = pg.add_group("Kamera")
+        g.add_large(a["fit"], "Sığdır")
+        g.add_large(a["iso"], "İzometrik")
+        for k, n in enumerate(("+X", "+Y", "+Z", "-X", "-Y", "-Z")):
+            b = g.add_action_cell(a["view" + n], k % 3, k // 3)
+            b.setMinimumWidth(max(sz.control_h + 6, b.sizeHint().width()))
+        g.add_small(a["prev"], "Önceki")
+        g.add_small(a["next"], "Sonraki")
+        g.add_small(a["persp"], "Perspektif")
+        g.add_small(a["axes"], "Eksen üçlüsü")
+        g.add_small(a["screenshot"], "Görüntü")
+        g.add_small(a["prefs"], "Tercihler")
+        g = pg.add_group("Gösterim")
+        self.display_mode = QtWidgets.QComboBox()
+        self.display_mode.addItems(["Geometri", "Yüzey ağı", "Hacim ağı"])
+        self.display_mode.setAccessibleName("Gösterilen veri")
+        self.display_mode.setToolTip("3B görünümde gösterilen veri ürünü: CAD geometrisi, üretilen yüzey ağı veya "
+                                     "hacim ağı (dış yüzeyi / kesit)")
+        self.display_mode.currentIndexChanged.connect(lambda *_: self._redraw())
+        self.chk_edges = QtWidgets.QCheckBox("Ağ kenarları", checked=True)
+        self.chk_edges.setAccessibleName("Ağ kenarlarını göster")
+        self.chk_edges.toggled.connect(lambda on: self.viewer.set_edges(on and self._edges_allowed()))
+        self.chk_wire = QtWidgets.QCheckBox("Tel kafes")
+        self.chk_wire.setAccessibleName("Tel kafes gösterimi")
+        self.chk_wire.toggled.connect(lambda on: self.viewer.set_wireframe(on))
+        self.chk_transp = QtWidgets.QCheckBox("Saydam")
+        self.chk_transp.setAccessibleName("Saydam gösterim")
+        self.chk_transp.toggled.connect(lambda on: self.viewer.set_opacity(0.45 if on else 1.0))
+        self.chk_boi = QtWidgets.QCheckBox("Etki gövdeleri", checked=True)
+        self.chk_boi.setAccessibleName("Etki gövdelerini göster")
+        self.chk_boi.toggled.connect(lambda on: self.viewer.set_boi_visible(on))
+        for chk, key in ((self.chk_edges, "edges"), (self.chk_wire, "wire"), (self.chk_transp, "transp")):
+            act = a[key]
+            act.setChecked(chk.isChecked())
+            act.toggled.connect(chk.setChecked)
+            chk.toggled.connect(act.setChecked)
+        lab = QtWidgets.QLabel("Veri")
+        lab.setBuddy(self.display_mode)
+        g.add(lab, 0, 0)
+        g.add(self.display_mode, 0, 1)
+        g.add(self.chk_edges, 1, 0)
+        g.add(self.chk_wire, 1, 1)
+        g.add(self.chk_transp, 2, 0)
+        g.add(self.chk_boi, 2, 1)
+        self._bind("disp.mode", self.display_mode)
+        self._bind("disp.edges", self.chk_edges, "Ağ kenarlarını çiz (yüzey + kenar gösterimi)")
+        self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
+        self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
+        self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
+        g.add_small(a["planar_merge"], "Birleşik yüzler")
+        g = pg.add_group("Kesit Düzlemi")
         self.clip_box = QtWidgets.QCheckBox("Kesit düzlemi")
         self.clip_box.setAccessibleName("Kesit düzlemi ekle")
         self.clip_flip = QtWidgets.QCheckBox("Ters çevir")
@@ -2356,66 +2451,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clip_axis.currentIndexChanged.connect(self._schedule_redraw)
         self.clip_slider.valueChanged.connect(self._schedule_redraw)
         self.clip_flip.toggled.connect(self._schedule_redraw)
-        g = rb.add_group("Fare")
-        g.add(B("select", False, "Seç"), 0, 0)
-        g.add(B("box", False, "Kutu zoom"), 1, 0)
-        g.add(B("clear_sel", False, "Seçimi temizle"), 2, 0)
-        g = rb.add_group("Görünüm")
-        g.add(B("fit", False, "Sığdır"), 0, 0)
-        g.add(B("iso", False, "İzometrik"), 1, 0)
-        g.add(B("persp", False, "Perspektif"), 2, 0)
-        for k, n in enumerate(("+X", "+Y", "+Z", "-X", "-Y", "-Z")):
-            b = B("view" + n, False)
-            b.setMinimumWidth(max(sz.control_h + 6, b.sizeHint().width()))
-            g.add(b, k // 3, 1 + k % 3)
-        g.add(B("prefs", False, "Tercihler"), 2, 1, 1, 3)
-        g.add(B("prev", False, "Önceki"), 0, 4)
-        g.add(B("next", False, "Sonraki"), 1, 4)
-        g.add(B("screenshot", False, "Görüntü"), 2, 4)
-        g = rb.add_group("Gösterim")
-        self.display_mode = QtWidgets.QComboBox()
-        self.display_mode.addItems(["Geometri", "Yüzey ağı", "Hacim ağı"])
-        self.display_mode.setAccessibleName("Gösterilen veri")
-        self.display_mode.setToolTip("3B görünümde gösterilen veri ürünü: CAD geometrisi, üretilen yüzey ağı veya "
-                                     "hacim ağı (dış yüzeyi / kesit)")
-        self.display_mode.currentIndexChanged.connect(lambda *_: self._redraw())
-        self.chk_edges = QtWidgets.QCheckBox("Ağ kenarları", checked=True)
-        self.chk_edges.setAccessibleName("Ağ kenarlarını göster")
-        self.chk_edges.toggled.connect(lambda on: self.viewer.set_edges(on and self._edges_allowed()))
-        self.chk_wire = QtWidgets.QCheckBox("Tel kafes")
-        self.chk_wire.setAccessibleName("Tel kafes gösterimi")
-        self.chk_wire.toggled.connect(lambda on: self.viewer.set_wireframe(on))
-        self.chk_transp = QtWidgets.QCheckBox("Saydam")
-        self.chk_transp.setAccessibleName("Saydam gösterim")
-        self.chk_transp.toggled.connect(lambda on: self.viewer.set_opacity(0.45 if on else 1.0))
-        self.chk_boi = QtWidgets.QCheckBox("Etki gövdeleri", checked=True)
-        self.chk_boi.setAccessibleName("Etki gövdelerini göster")
-        self.chk_boi.toggled.connect(lambda on: self.viewer.set_boi_visible(on))
-        for chk, key in ((self.chk_edges, "edges"), (self.chk_wire, "wire"), (self.chk_transp, "transp")):
-            act = a[key]
-            act.setChecked(chk.isChecked())
-            act.toggled.connect(chk.setChecked)
-            chk.toggled.connect(act.setChecked)
-        lab = QtWidgets.QLabel("Veri")
-        lab.setBuddy(self.display_mode)
-        g.add(lab, 0, 0)
-        g.add(self.display_mode, 0, 1)
-        g.add(self.chk_edges, 1, 0)
-        g.add(self.chk_wire, 1, 1)
-        g.add(self.chk_transp, 2, 0)
-        g.add(self.chk_boi, 2, 1)
-        self._bind("disp.mode", self.display_mode)
-        self._bind("disp.edges", self.chk_edges, "Ağ kenarlarını çiz (yüzey + kenar gösterimi)")
-        self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
-        self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
-        self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
-        g = rb.add_group("Görünürlük")
-        g.add(B("hide", False, "Gizle"), 0, 0)
-        g.add(B("isolate", False, "Yalnız seçili"), 1, 0)
-        g.add(B("showall", False, "Tümünü göster"), 2, 0)
-        g.add(B("hideface", False, "Yüzü gizle"), 0, 1)
-        g.add(B("isolateface", False, "Yalnız seçili yüzler"), 1, 1)
-        g.add(B("showfaces", False, "Tüm yüzler"), 2, 1)
+        g = pg.add_group("Görünürlük")
+        g.add_small(a["hide"], "Gizle")
+        g.add_small(a["isolate"], "Yalnız seçili")
+        g.add_small(a["showall"], "Tümünü göster")
+        g.add_small(a["hideface"], "Yüzü gizle")
+        g.add_small(a["isolateface"], "Yalnız seçili yüzler")
+        g.add_small(a["showfaces"], "Tüm yüzler")
+        g = pg.add_group("Fare")
+        g.add_small(a["select"], "Seç")
+        g.add_small(a["box"], "Kutu zoom")
+        g.add_small(a["clear_sel"], "Seçimi temizle")
+
+        # ---- Yardım
+        pg = rb.add_page("Yardım", "yardim")
+        g = pg.add_group("Yardım")
+        g.add_large(a["shortcuts"], "Kısayollar")
+        g.add_large(a["mouse_help"], "Fare\nKullanımı")
+        g.add_large(a["about"], "Hakkında")
+        rb.collapsedChanged.connect(lambda *_: self.save_ribbon_state())
+        rb.tabbar.currentChanged.connect(lambda *_: self.save_ribbon_state())
         return rb
 
     # --- left panel
@@ -2582,6 +2637,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.left_tabs.setCurrentIndex(int(tab))
             except (TypeError, ValueError):
                 pass
+        self._ribbon_restoring = True
+        page = qs.value("ui/ribbonPage")
+        if page is not None:
+            self.ribbon.set_current_page(str(page))
+        self.ribbon.set_collapsed(str(qs.value("ui/ribbonCollapsed", "false")).lower() in ("true", "1"))
+        self._ribbon_restoring = False
+
+    def save_ribbon_state(self):
+        """Current ribbon tab and collapsed state (kept between sessions)."""
+        if getattr(self, "_ribbon_restoring", True):
+            return
+        qs = settings()
+        page = self.ribbon.current_page()
+        if page is not None:
+            qs.setValue("ui/ribbonPage", page.name)
+        qs.setValue("ui/ribbonCollapsed", self.ribbon.is_collapsed())
 
     def save_ui_state(self):
         qs = settings()
