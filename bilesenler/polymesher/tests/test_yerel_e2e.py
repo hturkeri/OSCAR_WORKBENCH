@@ -157,9 +157,13 @@ def test_tam_bolgeli_yerel_zinciri(tmp_path):
     # 5: ağ ayarı değişti -> bütün bölgeler (parmak izleri)
     r5 = kos(d, [(27, 3.5), (50, 2)], duvar="2 3 4 5 7 8", ek="maxNonOrtho 69\n")
     assert r5["kip"] == "bolgeli_ilk" and "ayarları" in r5["ozet"] and r5["hucre"]["korunan"] == 0
-    # 6: kutu uzadı (uzun kenarlar değişti): yerelleştirilemez -> nedeniyle tam ağ
+    # 6: kutu uzadı (uzun kenarlar aynı doğru üzerinde uzar): yalnız çıkış ucundaki bölge yeniden ağlanır
     r6 = kos(d, [(27, 3.5), (50, 2)], L=62.0, duvar="2 3 4 5 7 8", ek="maxNonOrtho 69\n")
-    assert (r6["durum"], r6["kip"], r6["yerel"]) == ("tamam", "tam", "hayir") and r6["neden"], r6["ozet"]
+    assert r6["durum"] == "tamam" and r6["kip"] in ("yerel", "bolgeli_ilk"), r6["ozet"]
+    bagimsiz_denetim(vaka)
+    # 7: değişiklik alanın çoğuna yayıldı: yerelleştirilemez -> nedeniyle tam ağ
+    r7 = kos(d, [(8, 3.5), (52, 2)], L=62.0, duvar="2 3 4 5 7 8", ek="maxNonOrtho 69\n")
+    assert (r7["durum"], r7["kip"], r7["yerel"]) == ("tamam", "tam", "hayir") and r7["neden"], r7["ozet"]
     assert not (d / "durum" / "bolgeler").exists()
     assert json.loads((d / "durum" / "durum.json").read_text(encoding="utf-8"))["kip"] == "tam"
     assert np.all(P.etiket_listesi_oku(pm / "hucreEslesme") == -1)
@@ -251,3 +255,65 @@ def test_periyodik_gercek_ag_birlestirme(tmp_path):
     assert dn["sayilar"]["hacim_toplam"] == pytest.approx(D.denetle(M)["sayilar"]["hacim_toplam"], rel=1e-12)
     from pmgui.meshio_poly import read_openfoam_polymesh, validate_mesh
     assert validate_mesh(read_openfoam_polymesh(str(tmp_path / "bir")), topology=True, openfoam_order=True).ok
+
+
+def sektor_uret(d, rg, x0):
+    """30 derecelik periyodik halka sektörü (x 0..80, r 10..20), göbekte x0..x0+10 arasında rg yarıçaplı basamak."""
+    import math
+    import gmsh
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        o = gmsh.model.occ
+        a = o.addCylinder(0, 0, 0, 80, 0, 0, 20, angle=math.radians(30))
+        h = o.addCylinder(-1, 0, 0, 82, 0, 0, 10)
+        g = o.addCylinder(x0, 0, 0, 10, 0, 0, rg)
+        o.cut([(3, a)], [(3, h), (3, g)])
+        o.synchronize()
+        yama = {"in": [], "out": [], "per1": [], "per2": [], "wall": []}
+        per = []
+        for _, t in gmsh.model.getEntities(2):
+            c = o.getCenterOfMass(2, t)
+            bb = gmsh.model.getBoundingBox(2, t)
+            if gmsh.model.getType(2, t) != "Plane":
+                yama["wall"].append(t)
+            elif bb[3] - bb[0] < 1e-6:
+                yama["in" if abs(c[0]) < 1e-6 else "out" if abs(c[0] - 80) < 1e-6 else "wall"].append(t)
+            else:
+                per.append((math.atan2(c[2], c[1]), t))
+        per.sort()
+        yama["per1"], yama["per2"] = [per[0][1]], [per[1][1]]
+        gmsh.write(str(d / "g.step"))
+    finally:
+        gmsh.finalize()
+    tip = {"in": "inlet", "out": "outlet", "per1": "patch", "per2": "patch", "wall": "wall"}
+    s = "geometry g.step\nscale 0.001\nmesher mimesh\nminSize 0.4\nmaxSize 1.5\n"
+    for k, f in yama.items():
+        s += "patch %s type %s faces %s\n" % (k, tip[k], " ".join(map(str, f)))
+    s += "periodic per1 per2 rotational 0 0 0 1 0 0 30\nlayers n 3 growth 1.2 transition 0.272 patches wall\noutput openfoam vakaCase\n"
+    (d / "vaka.cfg").write_text(s, encoding="utf-8")
+
+
+def test_periyodik_sektor_yerel(tmp_path):
+    """Kesim düzlemleri periyodik çifti keser (arayüz x periyodik yama, mesher mimesh): yalnız tasarım bölgesi yeniden ağlanır."""
+    d = tmp_path
+
+    def kos_s(rg, x0):
+        sektor_uret(d, rg, x0)
+        return calistir(PM, d / "vaka.cfg", d / "durum", denetim="tam")
+
+    r0 = kos_s(12.0, 35.0)
+    assert (r0["durum"], r0["kip"]) == ("tamam", "tam"), r0["ozet"]
+    r1 = kos_s(12.8, 35.0)
+    assert (r1["durum"], r1["kip"]) == ("tamam", "bolgeli_ilk"), r1["ozet"]
+    assert len(r1["kesim_duzlemleri"]) == 2
+    r2 = kos_s(13.5, 36.0)   # yarıçap + eksenel konum: göbek yüzlerinin uzun kenarları bir uçtan kısalır / uzar
+    assert (r2["durum"], r2["kip"], r2["yerel"]) == ("tamam", "yerel", "evet"), r2["ozet"]
+    assert [b["yeniden_kullanildi"] for b in r2["bolgeler"]] == [True, False, True]
+    assert r2["hucre"]["korunan"] > r2["hucre"]["yeni"]
+    vaka = d / "vakaCase"
+    dn = D.denetle(P.oku(vaka), max_non_ortho=70.0, max_carpiklik=4.0)
+    assert dn["gecerli"], dn["hatalar"]
+    assert dn["sayilar"]["cyclic_per1_per2_sapma"] < 1e-9
+    ed = D.eslesme_dogrula(vaka, vaka / "constant" / "polyMesh.onceki")
+    assert ed["gecerli"], ed["hatalar"]

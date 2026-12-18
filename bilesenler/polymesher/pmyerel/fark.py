@@ -64,6 +64,54 @@ def _kutu_birlesim(kutular):
     return [float(x) for x in np.concatenate([k[:, :3].min(axis=0), k[:, 3:].max(axis=0)])]
 
 
+def _dogru_yonu(c):
+    """Doğru parçasının birim yönü: sınır kutusunun köşegenlerinden biri (eksene paralel olmayan parçada işaret belirsizliği
+    kutunun dört köşegeni denenerek çağıran tarafından çözülür). Dönüş: aday birim yönler."""
+    b = np.array(c["bbox"], float)
+    d = b[3:] - b[:3]
+    n = float(np.linalg.norm(d))
+    if n <= 0:
+        return []
+    return [d * np.array(s, float) / n for s in ((1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1))]
+
+
+def _egri_kutulari(eski_egri, yeni_egri, eps):
+    """Değişen eğrilerin kutuları. Aynı doğru üzerinde uzayan / kısalan doğru parçası çiftlerinde (komşu özelliğin kayması
+    yüzünden bir ucu oynayan uzun kenar) yalnız FARK aralığı sayılır; diğer eğriler bütün kutularıyla."""
+    kutular = []
+    kalan_y = list(yeni_egri)
+    for e in eski_egri:
+        es = None
+        if e.get("type") == "Line":
+            me, le = np.array(e["centre"], float), float(e["length"])
+            for k, y in enumerate(kalan_y):
+                if y.get("type") != "Line":
+                    continue
+                my, ly = np.array(y["centre"], float), float(y["length"])
+                for u in _dogru_yonu(e):
+                    if any(abs(abs(float(np.dot(u, v))) - 1.0) <= 1e-9 for v in _dogru_yonu(y)) and \
+                            float(np.linalg.norm(np.cross(my - me, u))) <= eps:
+                        te, ty = 0.0, float(np.dot(my - me, u))
+                        a0, a1, b0, b1 = te - le / 2, te + le / 2, ty - ly / 2, ty + ly / 2
+                        if min(a1, b1) - max(a0, b0) <= eps:      # örtüşmüyor: ayrı eğriler
+                            continue
+                        es = (k, [(min(a0, b0), max(a0, b0)), (min(a1, b1), max(a1, b1))], me, u)
+                        break
+                if es:
+                    break
+        if es is None:
+            kutular.append(e["bbox"])
+            continue
+        k, araliklar, me, u = es
+        kalan_y.pop(k)
+        for t0, t1 in araliklar:
+            if t1 - t0 > eps:
+                p, q = me + t0 * u, me + t1 * u
+                kutular.append(list(np.minimum(p, q) - eps) + list(np.maximum(p, q) + eps))
+    kutular += [y["bbox"] for y in kalan_y]
+    return kutular
+
+
 def yuz_farki(eski: dict, yeni: dict, *, eski_yama: dict | None = None, yeni_yama: dict | None = None,
               tolerans: float = VARSAYILAN_TOLERANS) -> dict:
     """eski / yeni: --faces-json sözlükleri; *_yama: yüz numarası -> yama adı (cfg'den; yoksa yamalar karşılaştırılmaz).
@@ -134,7 +182,7 @@ def yuz_farki(eski: dict, yeni: dict, *, eski_yama: dict | None = None, yeni_yam
         korunan = len(e.get("curves", [])) - len(d_e)
         yerel = bool(d_e or d_y) and korunan > 0 and e.get("type") in ANALITIK and e.get("type") == y.get("type")
         if yerel:
-            kutular += [ce[ce_id[c]]["bbox"] for c in d_e] + [cy[cy_id[c]]["bbox"] for c in d_y]
+            kutular += _egri_kutulari([ce[ce_id[c]] for c in d_e], [cy[cy_id[c]] for c in d_y], tolerans * L)
         else:
             kutular += [e["bbox"], y["bbox"]]
         degisen.append({"eski": e["id"], "yeni": y["id"], "eslesme": nasil, "yerel": yerel,

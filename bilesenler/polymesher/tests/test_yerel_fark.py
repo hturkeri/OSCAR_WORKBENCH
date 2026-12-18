@@ -51,10 +51,17 @@ def test_yuz_eklendi():
     assert f["degisen_kutu"][0] == pytest.approx(28.0) and f["degisen_kutu"][3] == pytest.approx(32.0)
 
 
-def test_kutu_uzadi_butun_alan_degisir():
+def test_kutu_uzadi_yalniz_uc_degisir():
     f = F.yuz_farki(kutu_yz(L=40), kutu_yz(L=42))
     k = f["degisen_kutu"]
-    assert k[0] <= 1e-9 and k[3] >= 42 - 1e-9   # uzun kenarlar değişti: yerelleştirilemez
+    # uzun kenarlar aynı doğru üzerinde uzadı: yalnız fark aralığı (x = 40..42) değişmiş sayılır
+    assert k[0] == pytest.approx(40.0, abs=1e-3) and k[3] == pytest.approx(42.0, abs=1e-3)
+
+
+def test_kutu_genisledi_butun_alan_degisir():
+    f = F.yuz_farki(kutu_yz(W=20), kutu_yz(W=21))
+    k = f["degisen_kutu"]
+    assert k[0] <= 1e-3 and k[3] >= 40 - 1e-3   # x boyunca her şey değişti: yerelleştirilemez
 
 
 def test_ada_gore_esleme_ve_yama_degisimi():
@@ -141,8 +148,8 @@ def test_bolge_reddi():
     c = C.ayristir(KUTU_CFG)
     with pytest.raises(BG.BolgeReddi, match="değişen yüz yok"):
         BG.bolge_sec(None, ALAN, c)
-    f = F.yuz_farki(kutu_yz(L=40), kutu_yz(L=42))
-    with pytest.raises(BG.BolgeReddi, match="yerelleştirilemedi"):
+    f = F.yuz_farki(kutu_yz(W=20), kutu_yz(W=21))
+    with pytest.raises(BG.BolgeReddi):
         BG.bolge_sec(f["degisen_kutu"], ALAN, c)
     f = F.yuz_farki(kutu_yz(cx=18), kutu_yz(cx=19))
     with pytest.raises(BG.BolgeReddi, match="%"):
