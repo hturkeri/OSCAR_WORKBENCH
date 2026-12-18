@@ -152,6 +152,10 @@ class PropertiesPanel(QWidget):
             mode, n = hpc.run_location(cell.settings, None, *(("parallel", 0) if t == "mesh" else ("serial", 1)))
             prof = hpc.load_profile(getattr(self.controller, "settings", None)) if mode == "hpc" else None
             self._row(g, "Çalıştırma konumu", hpc.describe(mode, n, prof) + "  (sağ tık ▸ Çalıştırma Konumu…)")
+        if t == "solution" and cell.engine_id == "oscar_solution":
+            from workbench.engines.solution_oscar import INIT_SOURCE_LABELS, init_source_of
+            self._row(g, "Başlangıç alanı", INIT_SOURCE_LABELS[init_source_of(cell.settings)]
+                      + "  (sağ tık ▸ Başlangıç Alanı; ayar: init_source = auto / self / linked / none)")
         if t == "requirements":
             self._fill_requirements(p, cell)
         if t == "swirler_design":

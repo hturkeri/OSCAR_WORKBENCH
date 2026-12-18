@@ -1310,6 +1310,16 @@ class LiveServer(QtCore.QObject):
                                                 else "Çözüm: paralelde nprocs ≥ 2 (decomposePar + MPI)"),
                                    "tool": "run_location_set"}
         editors: dict = {}
+        if t == "solution" and c.engine_id == "oscar_solution":
+            from workbench.engines.solution_oscar import INIT_SOURCE_LABELS, init_source_of
+            editors["init_source"] = {
+                "settings_key": "init_source", "value": init_source_of(c.settings), "default": "auto",
+                "choices": dict(INIT_SOURCE_LABELS),
+                "outputs": ["init_source_used", "init_report", "metrics.init_mapped"],
+                "how_tr": "settings_set(cell, values={'init_source': 'auto'|'self'|'linked'|'none'}) ya da "
+                          "cell_action(cell, 'Başlangıç Alanı > <seçenek>'). Başlangıç alanı önceki sonuçtan yeni ağa "
+                          "aktarılır (auto: bağlı çözüm hücresi varsa o, yoksa bu hücrenin önceki sonucu). Eski "
+                          "init_from_previous=false, init_source verilmemişse 'none' sayılır."}
         if c.engine_id == "oscar_private_setup" and defaults:
             try:
                 from workbench.engines.oscar_private_foamstudio import DEFAULTS
