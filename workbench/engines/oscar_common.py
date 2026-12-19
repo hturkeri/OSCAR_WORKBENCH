@@ -107,9 +107,20 @@ def foamstudio_command(settings, case_dir: str | os.PathLike) -> list[str]:
                       "bağımlılıklarını kurun (E) ya da Seçenekler > Çözücü Python'a MiHAD CFD'nin python(w).exe yolunu yazın.")
 
 
-def foamstudio_env(settings, inst=None) -> dict:
+# Workbench -> MiHAD CFD: çözüm hücresinin işlemci sayısı (Çalıştırma Konumu). MiHAD CFD bunu vakaya uygular,
+# kendi tercihini (solver_processes) kullanmaz ve çekirdek sayısını yeniden sormaz.
+CORES_ENV = "MIHAD_CFD_CORES"
+# Workbench Kurulum vakası: çözüm hücresi kendi kopyasını ayrıştırır; MiHAD CFD burada ağ değişince decomposePar yapmaz.
+SETUP_ENV = "MIHAD_CFD_WB_KURULUM"
+
+
+def foamstudio_env(settings, inst=None, cores: int | None = None) -> dict:
     env = dict(os.environ)
     env.setdefault("QT_API", "pyside6")
+    env.pop(CORES_ENV, None)
+    env.pop(SETUP_ENV, None)
+    if cores:
+        env[CORES_ENV] = str(max(1, int(cores)))
     if inst is not None:
         env["FOAMSTUDIO_FOAM_ROOT"] = str(inst.root)
     else:
