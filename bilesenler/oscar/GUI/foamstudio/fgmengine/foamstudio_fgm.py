@@ -8,7 +8,8 @@ stream   --mechanism M --fuel F --oxidizer O
                               stoichiometric mixture fraction of the two streams
 prepare  --pdf DIR --constant DIR [--liquid NAME]
                               copy a Favre PDF table into a case (fgmTable, table.npz,
-                              tableMetadata.json) and, for spray, write fgmCarrierThermo
+                              tableMetadata.json) and write fgmCarrierThermo (required for
+                              spray, written for every case when the table allows it)
 
 The last line written to stdout starts with ``FOAMSTUDIO_RESULT`` followed by
 a JSON object; FoamStudio parses it.  The FGM engine folder (this folder, or a
@@ -94,10 +95,21 @@ def main(argv=None):
         axes, names, values, meta = prepare_table(Path(a.pdf), constant, a.mechanism or None)
         out = {"shape": list(values.shape), "columns": len(names),
                "pressure": meta["source_metadata"]["config"]["pressure"]}
-        if a.liquid or a.carrier:
-            from openfoam.tools.prepare_spray_thermo import prepare as prepare_carrier
-            print(f"Writing spray carrier thermo (liquid {a.liquid or '-'}) ...", flush=True)
-            prepare_carrier(constant, liquid_name=a.liquid or None)
+        from openfoam.tools.prepare_spray_thermo import prepare as prepare_carrier
+        required = bool(a.liquid or a.carrier)
+        print(f"Writing spray carrier thermo (liquid {a.liquid or '-'}) ...", flush=True)
+        try:
+            # Always written so the same constant/ serves every FGM solver (spray and CHT spray).
+            prepare_carrier(constant, liquid_name=a.liquid or None, mechanism=a.mechanism or None)
+        except Exception as error:
+            if required:
+                raise
+            for stale in ("fgmCarrierThermo", "fgmCarrierThermo.json"):
+                (constant / stale).unlink(missing_ok=True)
+            print(f"WARNING: spray carrier thermo not written (only spray solvers need it): "
+                  f"{error}", flush=True)
+            required = None
+        if required is not None:
             import re
             txt = (constant / "fgmCarrierThermo").read_text(encoding="utf-8")
             m = re.search(r"compatibleVapors\s*\(([^)]*)\)", txt)
