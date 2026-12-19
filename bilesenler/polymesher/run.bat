@@ -29,8 +29,8 @@ if not exist "%POLYMESHER%" (
     echo [HATA] polyMesher.exe bulunamadi: %POLYMESHER%
     goto :fail
 )
-if not exist "%APPDIR%gmsh-4.15.dll" (
-    echo [HATA] gmsh-4.15.dll bulunamadi. polyMesher.exe ile ayni klasorde olmali.
+if not exist "%APPDIR%gmsh-5.0.dll" (
+    echo [HATA] gmsh-5.0.dll bulunamadi. polyMesher.exe ile ayni klasorde olmali.
     goto :fail
 )
 if not exist "%APPDIR%polymesher_gui.py" (

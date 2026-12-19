@@ -2,7 +2,7 @@
 """MiMesh geometri cekirdegini (mimesh/mm_geom.hpp) Gmsh ile karsilastirir (MiMesh Faz 1 kapisi).
 
 Kullanim: python3 mimesh/tools/mimesh_geom_karsilastir.py <mm_geom_dump ikilisi> model1.step [model2.step ...]
-Gerekenler: pip install gmsh==4.15.2 (Gmsh tarafi yalniz bu karsilastirmada kullanilir).
+Gerekenler: pip install gmsh==5.0.0 (Gmsh tarafi yalniz bu karsilastirmada kullanilir; 4.15.2 ile de calisir).
 
 Karsilastirilanlar, her varlik icin: numara ve sayi (her boyutta), tur adi, ad, yukari/asagi komsuluklar, yonlu sinir,
 sinir kutusu, kutle ve agirlik merkezi, parametre araligi; tum modelin sinir kutusu, birlesik ve ozyinelemeli sinir; her
@@ -15,6 +15,7 @@ import json, math, os, subprocess, sys, tempfile
 
 import gmsh
 
+GMSH_MAJOR = int(gmsh.__version__.split(".")[0])
 TOL = 1e-9
 TOL_CURV = 1e-6
 
@@ -75,6 +76,29 @@ def close(a, b, tol, scale):
     return abs(a - b) <= tol * max(scale, abs(a), abs(b), 1e-300)
 
 
+def bnd_equal(k, gb, m, me):
+    """Yonlu sinir esit mi. MiMesh, Gmsh 4.15 kuralini korur (mm_surfmesh.hpp buna gore yazildi): hacmin yuzleri hacme gore
+    isaretli, yuzun egrileri CAD yuzunun kendi yonune (FORWARD) gore. Gmsh 5.0 kurali degistirdi (olculdu, 5.0.0): hacmin
+    yuzleri isaretsiz doner; yuzun egrileri yuzun hacimdeki yonune gore doner, yani hacminde ters (REVERSED) duran yuzde
+    4.15 listesinin tum isaretleri cevrilmis halidir. Sira ve goreli isaretler iki kuralda da ayni olmalidir."""
+    mb = m["bnd"]
+    if GMSH_MAJOR < 5 or k[0] != 2 and k[0] != 3:
+        return gb == mb
+    if k[0] == 3:
+        return gb == [abs(x) for x in mb]
+    signs = set()
+    for v in m["up"]:
+        for x in me.get((3, v), {}).get("bnd", []):
+            if abs(x) == k[1]:
+                signs.add(x > 0)
+    neg = [-x for x in mb]
+    if signs == {True}:
+        return gb == mb
+    if signs == {False}:
+        return gb == neg
+    return gb in (mb, neg)  # iki hacmin paylastigi ya da hacimsiz yuz: yon iki hacimde farkli
+
+
 def compare(step, dump_bin):
     with tempfile.TemporaryDirectory() as tmp:
         sp = os.path.join(tmp, "ornekler.txt")
@@ -82,7 +106,7 @@ def compare(step, dump_bin):
         S = [list(map(float, l.split()[2:])) for l in open(sp)]
         r = subprocess.run([dump_bin, step, sp], capture_output=True, text=True)
         if r.returncode != 0:
-            return ["MiMesh dokumu basarisiz: " + r.stderr.strip()], {}, 0
+            return ["MiMesh dokumu basarisiz: " + r.stderr.strip()], {}, 0, 0
         M = json.loads(r.stdout)
     # egrilikler MiMesh'in parametresinde Gmsh ile de hesaplanir (Gmsh'in egri izdusumu parametre dondurmeyebilir)
     gmsh.initialize()
@@ -113,6 +137,7 @@ def compare(step, dump_bin):
     finally:
         gmsh.finalize()
     errs = []
+    loose = [0]
     bb = G["allbb"]
     diag = math.dist(bb[:3], bb[3:])
     ge = {(e["dim"], e["tag"]): e for e in G["entities"]}
@@ -126,11 +151,20 @@ def compare(step, dump_bin):
         m = me.get(k)
         if m is None:
             continue
-        for f in ("type", "name", "up", "dn", "bnd"):
+        for f in ("type", "name", "up", "dn"):
             if g[f] != m[f]:
                 errs.append("%s %s: Gmsh %r, MiMesh %r" % (k, f, g[f], m[f]))
+        if not bnd_equal(k, g["bnd"], m, me):
+            errs.append("%s bnd: Gmsh %r, MiMesh %r" % (k, g["bnd"], m["bnd"]))
         for f, sc in (("bb", diag), ("pmin", diag), ("pmax", diag)):
             if len(g[f]) != len(m[f]) or not all(close(a, b, TOL, sc) for a, b in zip(g[f], m[f])):
+                # OCCT'nin yuzey kutusu siki degildir ve surume baglidir: Gmsh 5.0 (OCCT 8) simit yamasinda 7.x'ten farkli,
+                # yine gevsek bir kutu verir (enjektor_09DB01 yuz 5: gercek yaricap 0.270, kutular 0.345 ve 0.347).
+                # Kutunun en buyuk kenarinin %1'ine kadar fark sayilir, hata degildir.
+                ext = max([g[f][i + 3] - g[f][i] for i in range(3)]) if f == "bb" and len(g[f]) == 6 else 0.0
+                if GMSH_MAJOR >= 5 and k[0] == 2 and ext > 0 and len(m[f]) == 6 and all(abs(a - b) <= 0.01 * ext for a, b in zip(g[f], m[f])):
+                    loose[0] += 1
+                    continue
                 errs.append("%s %s: Gmsh %r, MiMesh %r" % (k, f, g[f], m[f]))
         if g["mc"]:
             msc = diag ** k[0]
@@ -173,7 +207,7 @@ def compare(step, dump_bin):
             if g["same"] is not None and g["same"] <= 1e-9 * diag:
                 continue
             errs.append("%s uv: Gmsh %r, MiMesh %r" % (k, g["uv"], m["uv"]))
-    return errs, M.get("facenames", {}), nearer
+    return errs, M.get("facenames", {}), nearer, loose[0]
 
 
 def main():
@@ -183,10 +217,11 @@ def main():
     dump_bin, files = sys.argv[1], sys.argv[2:]
     bad = 0
     for f in files:
-        errs, names, nearer = compare(f, dump_bin)
+        errs, names, nearer, loose = compare(f, dump_bin)
         tag = "ESIT" if not errs else "FARK (%d)" % len(errs)
         extra = " | STEP yuz adlari: %d" % len(names) if names else ""
         extra += " | %d izdusumde MiMesh Gmsh'ten yakin" % nearer if nearer else ""
+        extra += " | %d yuzde gevsek kutu OCCT surumune gore farkli" % loose if loose else ""
         print("%-45s %s%s" % (os.path.basename(f), tag, extra))
         for e in errs[:12]:
             print("    " + e)

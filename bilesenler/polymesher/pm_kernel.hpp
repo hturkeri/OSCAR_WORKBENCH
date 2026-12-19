@@ -1,8 +1,8 @@
 // pm_kernel.hpp - polyMesher ag cekirdegi arayuzleri (MiMesh Faz 0)
 // polyMesher'in Gmsh'e yaptigi her cagri bu dort arayuzden gecer. Iki uygulama vardir: GmshKernel (pm_kernel_gmsh.hpp,
-// Gmsh 4.15'e birebir iletir, bugunku davranis bayt bayt ayni) ve MiMesh (ozgun cekirdek, fazlar halinde gelir).
+// Gmsh 5.0'a birebir iletir, bugunku davranis bayt bayt ayni) ve MiMesh (ozgun cekirdek, fazlar halinde gelir).
 // Secim cfg'deki 'mesher gmsh|mimesh' anahtariyla yapilir (varsayilan gmsh). Bu dosya Gmsh basligini icermez.
-// Imzalar gmsh.h 4.15.2'deki karsiliklariyla ayni (varsayilan degerler dahil), boylece cagri yerleri yalniz on ek degistirir.
+// Imzalar gmsh.h 5.0.0'daki karsiliklariyla ayni (varsayilan degerler dahil), boylece cagri yerleri yalniz on ek degistirir.
 // Bu dosya tools/kernel_uret.py ile uretildi (python3 tools/kernel_uret.py <gmsh.h> .); elle degistirmeyin.
 #pragma once
 #include <cstddef>

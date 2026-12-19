@@ -4,7 +4,7 @@ polyMesher iki ağ çekirdeğiyle çalışacak şekilde kuruludur. Seçim cfg'de
 
 | `mesher` | Ne yapar | Durum |
 | --- | --- | --- |
-| `gmsh` (varsayılan) | CAD içe aktarma, yüzey ağı ve çekirdek tet Gmsh 4.15'te | Bugünkü davranış, bayt bayt aynı |
+| `gmsh` (varsayılan) | CAD içe aktarma, yüzey ağı ve çekirdek tet Gmsh 5.0'da | Bugünkü davranış, bayt bayt aynı |
 | `mimesh` | Özgün çekirdek MiMesh | Faz 2: eğri ve yüz ağları (periyodik eşler dahil) MiMesh'te; CAD, ağ deposu, tet ve kutuplu yüzler henüz Gmsh'te |
 
 Gmsh seçeneği kaldırılmayacak: MiMesh hazır olduğunda da `mesher gmsh` çalışmaya devam eder.
@@ -24,7 +24,7 @@ polyMesher'ın Gmsh'e yaptığı her çağrı `pm::kern` arayüzlerinden geçer.
 
 Dosyalar:
 
-- `pm_kernel.hpp`: dört arayüz. Gmsh başlığını içermez; imzalar gmsh.h 4.15.2'dekilerle aynıdır (varsayılan değerler dahil).
+- `pm_kernel.hpp`: dört arayüz. Gmsh başlığını içermez; imzalar gmsh.h 5.0.0'dakilerle aynıdır (varsayılan değerler dahil).
 - `pm_kernel_gmsh.hpp`: Gmsh uygulaması; her yöntem aynı adlı Gmsh işlevine birebir iletir.
 - `pm_kernel_select.hpp`: etkin çekirdeğin seçimi (`mesher` anahtarı) ve `session()`, `geom()`, `store()`, `mesher()`.
 - `tools/kernel_uret.py`: ilk iki dosyanın üreticisi. Yeni bir Gmsh işlevi gerekirse önce bu betiğin `M` tablosuna eklenir:
@@ -52,7 +52,7 @@ belgelenmiş API'sinden ve çıktılarının karşılaştırılmasından kuruldu
 - MiMesh'e özgü: STEP'te ad taşıyan yüzlerin adları (`stepFaceNames()`); Gmsh bunları okumaz.
 - Henüz yok: `addPoint` / `fragment` (periyodik köşe işleme, Faz 5) ve IGES. Çağrılırsa açık hatayla durur.
 
-Doğrulama: `mimesh/tools/mimesh_geom_karsilastir.py`, her modeli Gmsh 4.15.2 ve MiMesh ile açıp karşılaştırır
+Doğrulama: `mimesh/tools/mimesh_geom_karsilastir.py`, her modeli Gmsh 5.0.0 ve MiMesh ile açıp karşılaştırır
 (topoloji tam eşit, sayılar göreli 1e-9, eğrilik 1e-6). CI'daki `mimesh-geom` işi bunu 21 modelde koşar:
 `run/accept` (14), `ornek` (3), persistCAD örnekleri (enjektör, 5 hacim ve 129 yüz dahil 4 model). 2026-12-09 sonucu:
 21 / 21 eşit. Endüstriyel modellerde 209 izdüşümde Gmsh yerel bir en yakın noktada kalırken MiMesh gerçek en yakın
@@ -63,7 +63,7 @@ Derleme ve karşılaştırma (Linux):
 ```
 sudo apt-get install libocct-data-exchange-dev libocct-modeling-algorithms-dev libocct-foundation-dev \
     libocct-modeling-data-dev libocct-ocaf-dev libocct-visualization-dev
-pip install gmsh==4.15.2
+pip install gmsh==5.0.0
 bash mimesh/derle.sh /tmp/mm_geom_dump
 python3 mimesh/tools/mimesh_geom_karsilastir.py /tmp/mm_geom_dump run/accept/*.step ornek/*.step
 ```

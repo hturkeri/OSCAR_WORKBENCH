@@ -1,5 +1,5 @@
 # polyMesher'in OCCT geometri cekirdekli Windows derlemesi (MiMesh Faz 2c, PM_OCCT): MSYS2 MinGW-w64 + OCCT paketi,
-# gmsh 4.15.2 Windows tekerlegi. Cikti: polyMesher_occt.exe + gereken DLL'ler (OCCT LGPL-2.1 + istisna; dagitimda
+# Gmsh 5.0.0 Windows tekerlegi. Cikti: polyMesher_occt.exe + gereken DLL'ler (OCCT LGPL-2.1 + istisna; dagitimda
 # lisans metinleri birlikte verilmeli). Varsayilan exe (Gmsh-only, DERLEME.txt'deki capraz derleme) bundan etkilenmez.
 # Windows dakikalari pahali oldugu icin yalniz OCCT'ye dokunan degisikliklerde ve elle (workflow_dispatch) calisir.
 # MinGW notu: <unistd.h> R_OK makrosu tanimlar (pm_dual.hpp bu yuzden R_ACCEPT kullanir); OCCT <windows.h> getirebilir
@@ -45,10 +45,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: gmsh 4.15.2 Windows SDK (tekerlekten)
+      - name: Gmsh 5.0.0 Windows SDK (tekerlekten)
         shell: pwsh
         run: |
-          python -m pip download "gmsh==4.15.2" --no-deps --platform win_amd64 --only-binary=:all: -d "$env:RUNNER_TEMP\gwhl" -q
+          python -m pip download "gmsh==5.0.0" --no-deps --platform win_amd64 --only-binary=:all: -d "$env:RUNNER_TEMP\gwhl" -q
           python -c "import zipfile,glob,sys; zipfile.ZipFile(glob.glob(sys.argv[1]+'/*.whl')[0]).extractall(sys.argv[2])" "$env:RUNNER_TEMP\gwhl" "$env:RUNNER_TEMP\gmsh"
 
       - uses: msys2/setup-msys2@v2
@@ -63,7 +63,7 @@ jobs:
         shell: msys2 {0}
         working-directory: bilesenler/polymesher
         run: |
-          G=$(cygpath -u "$RUNNER_TEMP")/gmsh/gmsh-4.15.2.data/data
+          G=$(cygpath -u "$RUNNER_TEMP")/gmsh/gmsh-5.0.0.data/data
           INC=/mingw64/include/opencascade
           if ls /mingw64/lib/libTKDESTEP.dll.a >/dev/null 2>&1; then STEP="-lTKDESTEP -lTKDE"
           else STEP="-lTKXDESTEP -lTKSTEP -lTKSTEPAttr -lTKSTEP209 -lTKSTEPBase"; fi
@@ -71,9 +71,9 @@ jobs:
                 -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKShHealing -lTKBO -lTKPrim -lTKV3d -lTKService -lTKMesh -lTKHLR"
           g++ --version | head -1
           g++ -O2 -std=c++17 -fopenmp -DPM_OCCT -D_USE_MATH_DEFINES -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp -I"$G/include" \
-              "$G/lib/gmsh-4.15.dll" $LIBS -static-libgcc -static-libstdc++ -o polyMesher_occt.exe
+              "$G/lib/gmsh-5.0.dll" $LIBS -static-libgcc -static-libstdc++ -o polyMesher_occt.exe
           mkdir -p dist
-          cp polyMesher_occt.exe "$G/lib/gmsh-4.15.dll" dist/
+          cp polyMesher_occt.exe "$G/lib/gmsh-5.0.dll" dist/
           ldd polyMesher_occt.exe | awk '$3 ~ /^\/mingw64\// {print $3}' | sort -u | xargs -r -I{} cp {} dist/
           ls dist | wc -l; du -sh dist
 
@@ -102,6 +102,13 @@ jobs:
               # artifact indirilemeyen ortamlar icin: basarisiz tet girdisi gunlukte (gzip+base64)
               for t in "$d"/hata_*.tet; do [ -f "$t" ] || continue; echo "TETDOSYA-BASLA $(basename "$t")"; gzip -9c "$t" | base64 -w 0; echo; echo "TETDOSYA-BITTI"; done; }
           done
+          # Gmsh cekirdegi (gmsh-5.0.dll, MinGW + C sarmalayicili gmsh.h): boru 'mesher gmsh' ile gecerli ag vermeli
+          d=$RUNNER_TEMP/smoke_boru_gmsh; mkdir -p "$d"
+          cp run/accept/boru.cfg "$d/c.cfg"; cp run/accept/boru.step "$d/"; echo "mesher gmsh" >> "$d/c.cfg"
+          (cd "$d" && PATH="$(dirname "$B"):$PATH" "$B" c.cfg > pm.log 2>&1) || true
+          echo "== boru (mesher gmsh)"; grep -E '^\[MESHER\]|^RESULT' "$d/pm.log"
+          grep -q '^\[MESHER\] cekirdek: gmsh' "$d/pm.log" || { echo "::error::boru: Gmsh cekirdegi devrede degil"; fail=1; }
+          grep -q '^RESULT: mesh valid' "$d/pm.log" || { echo "::error::boru (mesher gmsh): gecerli ag yok"; tail -20 "$d/pm.log"; fail=1; }
           exit $fail
 
       - name: duman testi kayitlari (basarisizsa)

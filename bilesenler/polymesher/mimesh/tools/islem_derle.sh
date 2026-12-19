@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MiMesh / Gmsh islem karsilastirma aracini derler (OCCT + Gmsh SDK). Kullanim: bash mimesh/tools/islem_derle.sh <gmsh-sdk> [cikti]
-# Gerekenler: apt libocct-*-dev (7.6 / 7.9), gmsh 4.15.2 SDK (pip tekerleginden; DERLEME.txt).
+# Gerekenler: apt libocct-*-dev (7.6 / 7.9), Gmsh 5.0.0 SDK (pip tekerleginden; DERLEME.txt).
 set -euo pipefail
 SDK=$1; OUT=${2:-mm_islem_karsilastir}
 INC=${OCCT_INC:-/usr/include/opencascade}

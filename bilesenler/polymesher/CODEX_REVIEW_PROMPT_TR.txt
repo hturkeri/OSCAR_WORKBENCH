@@ -6,14 +6,14 @@ OpenFOAM polyhedral ag ureticisi) incele. KOD DEGISTIRME, commit atma, dosya sil
 kucuk vakalari kos, ve bulgularini CODEX_REVIEW_RAPORU.md dosyasina yaz (bu klasorun kokunde). Baska dosya yazma.
 
 Proje ozeti
-- Akis: CAD (STEP, Gmsh 4.15.2 OCC) -> yuzey agi -> REGIONS (yuzey hijyeni: mikro kenar / kanat / kapak ucgeni temizligi)
+- Akis: CAD (STEP, Gmsh 5.0.0 OCC) -> yuzey agi -> REGIONS (yuzey hijyeni: mikro kenar / kanat / kapak ucgeni temizligi)
   -> BL prizma sutunlari (BL-once) -> HXT cekirdek tet -> dual polyhedra (buildDual) -> BLJOIN -> POLYQUALITY -> PLANAR
   (duzlemsel yuz zorunlu) -> AUTOREPAIR (AUTO-BL / AUTO-SURF) -> CHECK -> WRITE (OpenFOAM polyMesh, Fluent .msh).
 - Ana kaynak: polyMesher.cpp (~13k satir) ve pm_*.hpp (pm_bl, pm_blhost, pm_blmath, pm_surf, pm_surfhost, pm_surfreuse,
   pm_dual, pm_dualhost, pm_planar, pm_planarhost, pm_captrans, pm_captranshost, pm_volratio, pm_localrepair, pm_size,
   pm_sizehost, pm_tetextract, pm_facecheck, pm_facelist, pm_topocheck). GUI: polymesher_gui.py + pmgui/. Testler: tests/
   (pytest) ve tests/cpp/*_tests.cpp. Araclar: tools/.
-- Derleme: DERLEME.txt (Windows: MinGW-w64 GCC 13 posix, -O2 -std=c++17 -fopenmp, gmsh-4.15.dll'e bagli, -static).
+- Derleme: DERLEME.txt (Windows: MinGW-w64 GCC 13 posix, -O2 -std=c++17 -fopenmp, gmsh-5.0.dll'e bagli, -static).
 - Surum gecmisi ve tasarim: SURUM_NOTLARI_v30..v33.2.txt, docs/ (ozellikle docs/v33/, docs/v33.1/, docs/v33.2/
   DEGISIKLIK_*.md, docs/bl_once_mimari.md, docs/tet_poly_donusum.md, docs/yuzey_denetim.md, docs/kalite_metrikleri.md,
   docs/paralel_asamalar.md).

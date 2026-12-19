@@ -3,7 +3,7 @@
 # (mimesh/mm_dualgeom.hpp), Gmsh modeli depo ve tet icin es tutulur. 'mesher gmsh' yolu degismez.
 # Kullanim (polymesher kokunden): bash mimesh/derle_polymesher_occt.sh <gmsh-sdk dizini (include/, lib/)> [cikti]
 # MPI ile (dagitik MiMesh, 'mpirun -np N'): PM_MPI=1 bash mimesh/derle_polymesher_occt.sh ... (mpicxx gerekir, apt libopenmpi-dev).
-# Gerekenler: apt libocct-*-dev (7.6 / 7.9), gmsh 4.15.2 SDK (pip tekerleginden; DERLEME.txt).
+# Gerekenler: apt libocct-*-dev (7.6 / 7.9), Gmsh 5.0.0 SDK (pip tekerleginden; DERLEME.txt).
 set -euo pipefail
 SDK=$1; OUT=${2:-polyMesher_occt}
 INC=${OCCT_INC:-/usr/include/opencascade}

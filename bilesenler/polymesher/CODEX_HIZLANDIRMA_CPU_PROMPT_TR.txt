@@ -41,7 +41,7 @@ K4. Paylaşılan veri yapılarının yerleşimi (PolyMesh, faceGeom imzası, Qua
     değişirse bütün testler (tests/cpp/*, tests/*.py) güncellenip geçer.
 K5. GUI (polymesher_gui.py, pmgui/) logu okumaya devam eder; [STAGE] satırlarının mevcut anahtarları değişmez,
     yalnız sona yeni anahtar eklenebilir (pmgui/bl_log.py).
-K6. Derleme DERLEME.txt'deki MinGW-w64 GCC 13 posix çapraz derlemesiyle; exe statik, gmsh-4.15.dll ile.
+K6. Derleme DERLEME.txt'deki MinGW-w64 GCC 13 posix çapraz derlemesiyle; exe statik, gmsh-5.0.dll ile.
     Derlenmiş exe depoya konur, run.bat çalışır.
 K7. Bu makinede (2 çekirdek, paylaşımlı) 24 çekirdek süresi ÖLÇÜLEMEZ: 24 çekirdek rakamlarını yalnız
     "tahmin" (tools/amdahl.py) olarak ver; ölçülen ile tahmini her yerde ayır.
