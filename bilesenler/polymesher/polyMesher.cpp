@@ -9837,7 +9837,13 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     P.maxNonOrtho = cfg.maxNonOrtho, P.maxSkew = cfg.maxSkewness, P.signedCentre = g_dual.signedCentre;
     P.maxPasses = 100, P.rings = 1, P.margin = mTarget;
     // ---- 2. first stage
+    if (const char* dumpTo = std::getenv("PM_LR_DUMP")) // dev: the input of the search, for tools/lr_harness (pm_localrepair.hpp)
+        plr::dumpInput(dumpTo, mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, slide);
+    const double tR0 = omp_get_wtime();
     plr::Report R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
+    if (std::getenv("PM_LR_STATS"))
+        std::printf("[AUTO-BL] search: %lld movable points, %d passes, %lld trial moves, %lld kept, %.2fs\n", R.movablePoints, R.passes, R.trials,
+                    R.movesKept, omp_get_wtime() - tR0);
     info.regionCells = R.regionCells;
     Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
     const plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
@@ -9894,7 +9900,13 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     {
         plr::Params P2 = P;
         P2.margin = mMargin, P2.keepBelow = true, P2.maxPasses = 30;
+        if (const char* dumpTo = std::getenv("PM_LR_DUMP"))
+            plr::dumpInput((std::string(dumpTo) + ".margin").c_str(), mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, band, P2, slide);
+        const double tR2 = omp_get_wtime();
         const plr::Report R2 = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, band, P2, &slide);
+        if (std::getenv("PM_LR_STATS"))
+            std::printf("[AUTO-BL] margin search: %lld movable points, %d passes, %lld trial moves, %lld kept, %.2fs\n", R2.movablePoints, R2.passes,
+                        R2.trials, R2.movesKept, omp_get_wtime() - tR2);
         bool ok2 = R2.worstAfter < R2.worstBefore - 0.5;
         Quality q2;
         if (ok2)
