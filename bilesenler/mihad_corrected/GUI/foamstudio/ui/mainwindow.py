@@ -51,6 +51,7 @@ from .dialogs.results_dialogs import (ParticlesDialog, ContoursDialog, VectorsDi
 from .dialogs.misc_dialogs import PreferencesDialog, CasePreviewDialog, ABOUT, show_about
 from .widgets import FluentDialog
 from .fgm_actions import FGMActions
+from .live_view import LiveFieldDialog, LiveFieldMonitor
 
 RES_FILE = "foamstudio_residuals.json"
 CONSTRAINT_MESH_TYPES = {"empty": "empty", "cyclic": "cyclic", "cyclicAMI": "cyclic",
@@ -197,6 +198,13 @@ class MainWindow(FGMActions, QMainWindow):
         self.graphics.message.connect(lambda m: self.console.write(m))
         self.graphics.data_loaded.connect(self._graphics_loaded)
         self.gtabs.addTab(self.graphics, icon("display"), "Graphics")
+        # Live field: contours refreshed from the running solver's memory (no result files)
+        self._livefield_arm = False
+        self._livefield_run = None
+        self.live_monitor = LiveFieldMonitor(self._livefield_token, self)
+        self.live_monitor.frame.connect(self._livefield_frame)
+        self.live_monitor.status.connect(self._livefield_status)
+        self.live_monitor.start()
         self.residual_plot = ResidualPlot()
         self.gtabs.addTab(self.residual_plot, icon("residual"), "Scaled Residuals")
         self.vsplit.addWidget(self.gtabs)
@@ -342,6 +350,7 @@ class MainWindow(FGMActions, QMainWindow):
         g = t.add_group("Graphics")
         g.add_button("Mesh...", "mesh", lambda: self.graphics_setup("mesh"))
         g.add_button("Contours...", "contour", lambda: self.graphics_setup("contours"))
+        g.add_button("Live Field...", "contour", self.live_field_setup)
         g.add_button("Particles...", "spray", self.particles_setup)
         g.add_button("Vectors...", "vector", lambda: self.graphics_setup("vectors"))
         g.add_button("Pathlines...", "pathline", lambda: self.graphics_setup("pathlines"))
@@ -394,10 +403,12 @@ class MainWindow(FGMActions, QMainWindow):
     # helpers
     # ================================================================== #
     def writer(self) -> CaseWriter:
-        return CaseWriter(self.model, self.case_dir or Path.cwd() / "_nocase", self.mesh_info,
-                          self.inst.version if self.inst else "v2106", self.patch_areas,
-                          windows=self.inst.windows_binaries if self.inst else True,
-                          patch_area=self._patch_area)
+        w = CaseWriter(self.model, self.case_dir or Path.cwd() / "_nocase", self.mesh_info,
+                       self.inst.version if self.inst else "v2106", self.patch_areas,
+                       windows=self.inst.windows_binaries if self.inst else True,
+                       patch_area=self._patch_area)
+        w.live_lib = bool(self.inst and self.inst.has_lib("oscarLive"))
+        return w
 
     def _patch_area(self, name):
         # Mass-flow turbulence initialization also works before opening graphics.
@@ -2697,9 +2708,89 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.display.connect(display)
         self._show_result_dialog("particles", dlg)
 
+    # ---- live field (solver memory -> graphics, no files) ----------------
+    def _livefield_token(self) -> str:
+        live = self.model.live
+        return live.token if (live.enabled and self.case_dir is not None) else ""
+
+    def live_field_setup(self):
+        if self._raise_result_dialog("live"):
+            return
+        if not self.require_mesh():
+            return
+        w = self.writer()
+        if not w.live_lib:
+            self.console.warn("Live Field: liboscarLive is not part of this OpenFOAM installation; "
+                              "the solver cannot publish fields to memory.")
+        data = self.graphics.data
+        bounds = data.bounds() if data is not None else None
+        centre = [(bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2,
+                  (bounds[4] + bounds[5]) / 2] if bounds else None
+        zones = [b.name for b in self.model.boundaries]
+        dlg = LiveFieldDialog(self.model.live, w.field_names(), zones, self.dialog_state.get("live"),
+                              centre, self)
+        dlg.set_status(self.live_monitor.current_status())
+        self.live_monitor.status.connect(dlg.set_status)
+        dlg.display.connect(self._livefield_apply)
+        self._show_result_dialog("live", dlg)
+
+    def _livefield_apply(self, p: dict):
+        live = self.model.live
+        changed = (live.enabled, live.interval, live.fields, live.surfaces, live.show) != \
+                  (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"])
+        live.enabled, live.interval, live.show = p["enabled"], p["interval"], p["show"]
+        live.fields, live.surfaces = list(p["fields"]), list(p["surfaces"])
+        live.display = p["draw"].get("key", "")
+        self.dialog_state["live"] = dict(p["draw"])
+        if changed:
+            self.set_dirty()
+        if not live.enabled:
+            self.console.write("Live Field: publishing is off (applies at the next Calculate).")
+            return
+        if not live.surfaces:
+            self.console.warn("Live Field: select a plane or at least one boundary zone.")
+            return
+        self._livefield_arm = True
+        self.gtabs.setCurrentWidget(self.graphics)
+        surfaces = {s["name"]: s for s in live.surfaces}
+        if self.live_monitor.request(interval=live.interval, fields=live.fields, surfaces=surfaces,
+                                     publish_now=True):
+            self.console.write("Live Field: request sent to the running solver; the display updates at "
+                               "the next iteration.")
+        elif self.live_monitor.current_status().attached:
+            self.live_monitor.refresh()          # solver finished: redraw its last published values
+        else:
+            self.console.write("Live Field: no solver is publishing now; the display starts with the "
+                               f"next Calculate (every {live.interval} iterations).")
+
+    def _livefield_status(self, st):
+        if st.attached and st.running and self._livefield_run != st.run_id:
+            self._livefield_run = st.run_id
+            if self.model.live.show and self.model.live.surfaces:
+                self._livefield_arm = True       # a new run started (here, in MiHAD or by MCP)
+        if st.message and st.message != getattr(self, "_livefield_msg", ""):
+            self.console.warn(f"Live Field: {st.message}")
+        self._livefield_msg = st.message
+
+    def _livefield_frame(self, frame):
+        if not (self._livefield_arm or self.graphics.live_active):
+            return
+        draw = dict(self.dialog_state.get("live") or {})
+        draw.setdefault("key", self.model.live.display)
+        try:
+            shown = self.graphics.show_live(frame, **draw)
+        except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
+            self.console.error(f"Live Field display failed: {exc}")
+            self._livefield_arm = False
+            return
+        if shown:
+            self._livefield_arm = False
+
     def graphics_setup(self, kind: str):
         if kind == "particles":
             return self.particles_setup()
+        if kind == "live":
+            return self.live_field_setup()
         if kind == "mesh":
             return self.dlg_mesh_display()
         if self._raise_result_dialog(kind):

@@ -760,7 +760,7 @@ def test_17_every_template_on_every_drop_zone(win):
     flush()
     tids = [t for _g, items in __import__("workbench.ui.model", fromlist=["x"]).toolbox_groups() for t in
             [__import__("workbench.ui.model", fromlist=["x"])._tmpl_id(i) for i in items]]
-    assert len(tids) == 13, tids         # + Tasarım Araçları ▸ İsterler, Swirler Designer; Geometri (MitCad); OSCAR Private (akış + çözüm)
+    assert len(tids) == 15, tids         # + Tasarım Araçları ▸ İsterler, Swirler Designer; Geometri (MitCad); OSCAR Private (akış + çözüm); MiHAD Corrected (akış + bileşen)
     n_drops = 0
     for tid in tids:
         targets = p.valid_drop_targets(tid)

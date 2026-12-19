@@ -48,6 +48,13 @@ def default_registry(fake: bool = False) -> EngineRegistry:
     for e in engines:
         if e.engine_id in ("oscar_setup", "oscar_solution", "oscar_results"):
             exclude_private(e)         # OpenFOAM hücreleri OSCAR Private hücrelerinden veri almaz (karışma yok)
+            # MiHAD Corrected (bilesenler/mihad_corrected, OpenCFD v2106 DEV-021) aynı motorları kendi GUI ve
+            # çalışma zamanıyla kullanır (EngineContext yolları değiştirir); canlı alan ve önceki sonuçtan başlatma dahil
+            corrected = type(e)()
+            exclude_private(corrected)
+            corrected.engine_id = e.engine_id.replace("oscar_", "oscar_corrected_", 1)
+            corrected.title = "MiHAD Corrected " + {"setup": "Kurulum", "solution": "Çözüm", "results": "Sonuçlar"}[e.cell_type.value]
+            reg.register(corrected)
         reg.register(e, *ALIASES.get(e.engine_id, ()))
     if "mitcad" not in reg:            # sahte motorlar: MitCad Geometri hücresi sahte geometriyle çalışır
         reg.register(reg.get("persistcad"), "mitcad", "geometry_mitcad")

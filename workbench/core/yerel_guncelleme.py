@@ -4,7 +4,7 @@ Açıkken bir geometri değişikliğinden sonra güncelleme şöyle davranır:
 
 * polyMesher Ağ hücresi yalnız değişen bölgeyi yeniden ağlar, önceki ağın kalanını korur
   (hücre ayarı ``yerel_yeniden_ag = otomatik``; ``engines/mesh_polymesher.py``),
-* MiHAD CFD (OSCAR) Çözüm hücresi başlangıç alanını önceki sonuçtan yeni ağa aktarır, taşınan delik / duvar
+* MiHAD CFD (OSCAR) ve MiHAD Corrected Çözüm hücresi başlangıç alanını önceki sonuçtan yeni ağa aktarır, taşınan delik / duvar
   saptanırsa alanı geometriyle birlikte taşır (``init_source = auto``, ``init_geometry_follow = auto``;
   ``engines/solution_oscar.py``).
 
@@ -24,7 +24,9 @@ PROJECT_KEY = "yerel_guncelleme"     # Project.options anahtarı (yeni sistemler
 
 MESH_ENGINE = "polymesher"
 SOLUTION_ENGINE = "oscar_solution"
-ENGINES = (MESH_ENGINE, SOLUTION_ENGINE)
+#: önceki sonuçtan başlatmayı bilen çözüm motorları (MiHAD Corrected aynı OscarSolutionEngine'i kullanır)
+SOLUTION_ENGINES = (SOLUTION_ENGINE, "oscar_corrected_solution")
+ENGINES = (MESH_ENGINE, *SOLUTION_ENGINES)
 
 LABEL = "Yerel Güncelleme"
 TIP = ("Yerel güncelleme: geometri değişince ağda yalnız değişen bölge yeniden ağlanır, çözüm önceki sonuçtan "
@@ -33,6 +35,10 @@ MESH_LABEL = "Yalnız Değişen Bölgeyi Yeniden Ağla"
 SOLUTION_LABEL = "Önceki Sonuçtan Başlat"
 
 
+def is_solution(cell: Any) -> bool:
+    """Başlangıç alanı (init_source) ayarını bilen çözüm hücresi mi?"""
+    return getattr(cell, "engine_id", "") in SOLUTION_ENGINES and cell_type_name(cell) == "solution"
+
 
 def cell_type_name(cell: Any) -> str:
     t = getattr(cell, "type", "")
@@ -40,10 +46,10 @@ def cell_type_name(cell: Any) -> str:
 
 
 def eligible(cell: Any) -> bool:
-    """Bu kipi bilen hücre mi (polyMesher Ağ ya da MiHAD CFD Çözüm)?"""
+    """Bu kipi bilen hücre mi (polyMesher Ağ ya da MiHAD CFD / MiHAD Corrected Çözüm)?"""
     eid = getattr(cell, "engine_id", "")
     t = cell_type_name(cell)
-    return (eid == MESH_ENGINE and t == "mesh") or (eid == SOLUTION_ENGINE and t == "solution")
+    return (eid == MESH_ENGINE and t == "mesh") or (eid in SOLUTION_ENGINES and t == "solution")
 
 
 def cell_on(cell: Any) -> bool | None:

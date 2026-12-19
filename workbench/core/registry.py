@@ -164,6 +164,11 @@ TEMPLATES: dict[str, SystemTemplate] = {
               "MiHAD Mesher ağ üretimi"),
         _tmpl("oscar", "MiHAD CFD Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OSCAR",
               "MiHAD CFD kurulum, çözüm ve sonuçlar"),
+        _tmpl("mihad_corrected", "MiHAD Corrected", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS],
+              "MCFD", "OpenCFD v2106 • DEV-021 FGM, CHT1 ve oscarCellPoint"),
+        _tmpl("fluid_flow_corrected", "Akış Analizi (MiHAD Corrected)", GROUP_ANALYSIS,
+              [C.GEOMETRY, C.MESH, C.SETUP, C.SOLUTION, C.RESULTS], "FFMC",
+              "Geometri → Ağ → MiHAD Corrected v2106"),
         _tmpl("oscar_private", "OSCAR Private Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OPRV",
               "OSCAR Private (özgün C++ sonlu hacim çözücüsü) kurulum, çözüm ve sonuçlar; ağ OpenFOAM polyMesh"),
         _tmpl("results", "Sonuçlar", GROUP_COMPONENT, [C.RESULTS], "Post",
@@ -191,12 +196,16 @@ for _tid in ("oscar_private", "fluid_flow_private"):
 del _tid, _ct, _eid
 TEMPLATES["swirler_designer"].feeds_on_drop = True
 TEMPLATES["requirements"].feeds_on_drop = True
+for _tid in ("mihad_corrected", "fluid_flow_corrected"):
+    for _ct in (C.SETUP, C.SOLUTION, C.RESULTS):
+        TEMPLATES[_tid].engine_ids[_ct] = "oscar_corrected_" + _ct.value
+del _tid, _ct
 del C
 
 # Araç kutusu sırası: (grup başlığı, [şablon id'leri])
 TOOLBOX: list[tuple[str, list[str]]] = [
-    (GROUP_ANALYSIS, ["fluid_flow", "fluid_flow_private"]),
-    (GROUP_COMPONENT, ["geometry", "geometry_mitcad", "mesh", "oscar", "oscar_private", "results",
+    (GROUP_ANALYSIS, ["fluid_flow", "fluid_flow_corrected", "fluid_flow_private"]),
+    (GROUP_COMPONENT, ["geometry", "geometry_mitcad", "mesh", "oscar", "mihad_corrected", "oscar_private", "results",
                      "external_data"]),
     (GROUP_TOOLS, ["requirements", "swirler_designer"]),
     (GROUP_DX, ["doe", "direct_opt"]),

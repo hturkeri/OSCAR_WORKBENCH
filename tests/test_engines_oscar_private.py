@@ -226,7 +226,7 @@ def test_no_new_cell_type_and_is_private_engine():
 
 def test_toolbox_contains_private_templates_in_right_groups():
     groups = dict(R.TOOLBOX)
-    assert groups[R.GROUP_ANALYSIS] == ["fluid_flow", "fluid_flow_private"]
+    assert groups[R.GROUP_ANALYSIS] == ["fluid_flow", "fluid_flow_corrected", "fluid_flow_private"]
     assert "oscar_private" in groups[R.GROUP_COMPONENT]
     flat = [t for _, ts in R.TOOLBOX for t in ts]
     assert len(flat) == len(set(flat)) and set(flat) == set(R.TEMPLATES)      # her şablon araç kutusunda, tekrarsız

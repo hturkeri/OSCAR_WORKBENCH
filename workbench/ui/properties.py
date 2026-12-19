@@ -9,6 +9,8 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QHeaderView, QInputDialog, QLabel, QMenu, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
+from workbench.core import yerel_guncelleme as yg
+
 from . import model
 from .icons import STATE_TEXT, cell_type_icon, norm_state, norm_type, state_icon
 
@@ -152,7 +154,7 @@ class PropertiesPanel(QWidget):
             mode, n = hpc.run_location(cell.settings, None, *(("parallel", 0) if t == "mesh" else ("serial", 1)))
             prof = hpc.load_profile(getattr(self.controller, "settings", None)) if mode == "hpc" else None
             self._row(g, "Çalıştırma konumu", hpc.describe(mode, n, prof) + "  (sağ tık ▸ Çalıştırma Konumu…)")
-        if t == "solution" and cell.engine_id == "oscar_solution":
+        if t == "solution" and yg.is_solution(cell):
             from workbench.engines.solution_oscar import (INIT_GEOMETRY_FOLLOW_LABELS, INIT_SOURCE_LABELS,
                                                           init_geometry_follow_of, init_source_of)
             self._row(g, "Başlangıç alanı", INIT_SOURCE_LABELS[init_source_of(cell.settings)]
