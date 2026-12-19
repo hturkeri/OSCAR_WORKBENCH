@@ -4,11 +4,14 @@ FoamStudio'nun `ui/mainwindow.calculate / _parallel_solver_jobs` dizisi taklit e
   seri:      <bin>/<çözücü>.exe -case <vaka>
   paralel:   decomposePar -force -case <vaka>  [renumberMesh (mpiexec, -parallel)]
              <mpi>/mpiexec.exe -n N <bin>/<çözücü>.exe -parallel -case <vaka>   ->   reconstructPar -latestTime
+  durdur:    nazik durdurma; parçalar birleştirilmez (wb_kosu.json "durduruldu")
+  devam:     Kurulum değişmediyse vaka silinmez, decomposePar yapılmaz, son ortak kayıttan sürer
 Ortam `foamstudio.core.foamenv.FoamInstallation.environment()` (WM_PROJECT_DIR, PATH vb.).
 Günlük `foamstudio.core.logparse.SolverLogParser` ile çözülür (kalıntılar, yakınsama, ölümcül hata).
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -29,7 +32,6 @@ from .oscar_common import foamstudio_command, foamstudio_env, gui_dir, app_cmd, 
 
 STOP_FILE = "foamstudio.stop"     # = foamstudio casewriter.STOP_FILE (foamstudioStop abort fonksiyon objesi)
 STOP_GRACE_S = 120.0              # nazik durdurmada çözücünün yazıp çıkması için azami bekleme (hücre ayarı stop_grace_s)
-POST_LIMIT_S = 120.0              # nazik durdurmadan sonra reconstructPar için azami süre
 
 # fgmEWT'li durağan vakada yakınsama sonrası ortalama (designLoop specs/ornek_swirler.json: average_iterations 300).
 # fgmEWT ile epsilon residualControl'dan çıkarıldığı için ölçüt artık sağlanabiliyor; ortalamasız durmak swirl_chamber'ı
@@ -53,6 +55,10 @@ PREV_DIR = "onceki_sonuc"          # <workdir>/onceki_sonuc: bu hücrenin bir ö
 PREV_INFO = "bilgi.json"
 INVALID_MARK = "wb_sonuc_gecersiz"  # <case>/wb_sonuc_gecersiz: bu vakadaki sonuç sonraki koşuya başlangıç olmaz
 MAP_REPORT = "alan_aktarim.json"   # alan_aktarim.aktar'ın <case>/ altına yazdığı rapor
+# <case>/wb_kosu.json: son koşunun Kurulum girdi imzası, işlemci sayısı ve durumu. Durdurulan (ya da yarıda kalan)
+# koşu, girdiler aynıysa bir sonraki güncellemede vaka silinmeden ve yeniden ayrıştırılmadan son ortak kayıttan sürer.
+RUN_STATE = "wb_kosu.json"
+RESUMABLE = ("durduruldu", "calisiyor")
 
 _SKIP = re.compile(r"^(processor\d+|postProcessing|log\..*|foamstudio_residuals\.json|foamstudio\.stop)$")
 
@@ -200,6 +206,67 @@ def preserve_previous_result(workdir: Path, case: Path, log, solver: str = "") -
         return False
     log(f"Önceki sonuç saklandı: {PREV_DIR} (t={t}" + (f", {n_cells} hücre" if n_cells else "") + ").")
     return True
+
+
+# ---------------------------------------------------------------------- durdur / kaldığı yerden devam
+def input_signature(setup_case: Path) -> str:
+    """Kurulum vakasının (çözüme kopyalanan dosyalar: ağ, 0/, system/, foamstudio.json …) imzası.
+
+    Dosya yolu + boyut + değişiklik zamanı; içerik okunmaz (ağ dosyaları GB olabilir). Kurulum hücresi vakayı yeniden
+    yazınca imza değişir ve durdurulan çözüm kaldığı yerden sürdürülmez (baştan başlar)."""
+    root = Path(setup_case)
+    h = hashlib.sha1(str(root.resolve()).encode("utf-8", "replace"))
+    for dirpath, dirnames, filenames in os.walk(root):
+        d = Path(dirpath)
+        rel = d.relative_to(root)
+        if d == root:            # _copy_case'in atladıkları: sonuç zamanları, processor*, günlükler
+            dirnames[:] = [n for n in dirnames if not _SKIP.match(n) and not _positive_time(n)]
+            filenames = [n for n in filenames if not _SKIP.match(n)]
+        elif rel == Path("constant"):
+            dirnames[:] = [n for n in dirnames if n != "polyMesh.onceki"]
+        dirnames.sort()
+        for n in sorted(filenames):
+            try:
+                s = (d / n).stat()
+            except OSError:
+                continue
+            h.update(f"{(rel / n).as_posix()}|{s.st_size}|{s.st_mtime_ns}\n".encode("utf-8", "replace"))
+    return h.hexdigest()
+
+
+def read_run_state(case: Path) -> dict:
+    try:
+        d = json.loads((Path(case) / RUN_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def write_run_state(case: Path, **kw) -> None:
+    """<case>/wb_kosu.json'u günceller (var olan anahtarlar korunur)."""
+    d = read_run_state(case)
+    d.update(kw)
+    d["zaman"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        (Path(case) / RUN_STATE).write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def processor_dirs(case: Path) -> list[Path]:
+    """processor0..N-1 (sıralı ve eksiksizse); yoksa ya da numaralar delikliyse boş liste."""
+    procs = [p for p in Path(case).glob("processor[0-9]*") if p.is_dir() and re.fullmatch(r"processor\d+", p.name)]
+    if {p.name for p in procs} != {f"processor{i}" for i in range(len(procs))}:
+        return []
+    return sorted(procs, key=lambda p: int(p.name[9:]))
+
+
+def _truthy(v, default: bool = True) -> bool:
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() not in ("0", "false", "hayır", "hayir", "no", "off", "kapali", "kapalı")
 
 
 class SolutionLog:
@@ -470,8 +537,13 @@ class OscarSolutionEngine(CellEngine):
             raise EngineError("Vaka dizini yok; önce Kurulum hücresini güncelleyin.")
         cmd = foamstudio_command(ctx.settings, case)
         ctx.log("> " + " ".join(cmd))
-        launch_gui(cmd, env=foamstudio_env(ctx.settings), cwd=gui_dir(ctx.settings))
+        launch_gui(cmd, env=foamstudio_env(ctx.settings, cores=self._gui_cores(ctx)), cwd=gui_dir(ctx.settings))
         return None                          # ayar geri alınmaz (yalnız izleme)
+
+    def _gui_cores(self, ctx) -> int | None:
+        """MiHAD CFD'ye geçirilecek işlemci sayısı: hücrenin Çalıştırma Konumu (yerel seri/paralel); HPC'de yok."""
+        mode, n = self.run_loc(ctx)
+        return None if mode == "hpc" else n
 
     def watch(self, ctx, job):
         """Süren çözüm işini MiHAD CFD'de izleme kipinde aç (DETJOB_WATCH; kalıntı/rapor geçmişi + canlı)."""
@@ -480,7 +552,7 @@ class OscarSolutionEngine(CellEngine):
         if not os.path.isdir(case):
             raise EngineError("Çözüm vakası henüz hazırlanmadı; biraz sonra yeniden deneyin.")
         cmd = foamstudio_command(ctx.settings, case)
-        env = foamstudio_env(ctx.settings)
+        env = foamstudio_env(ctx.settings, cores=self._gui_cores(ctx))
         env.pop("DESIGNLOOP_SAVE_TO", None)
         env["DETJOB_WATCH"] = str(getattr(job, "job_dir", job))
         ctx.log("> " + " ".join(cmd) + f"   (izleme: DETJOB_WATCH={env['DETJOB_WATCH']})")
@@ -511,15 +583,22 @@ class OscarSolutionEngine(CellEngine):
         if own is not None:
             raise EngineError(f"Bu çözüm vakasında MiHAD CFD'den başlatılmış bir hesap sürüyor ({own.title or own.job_id}); "
                               "önce onu MiHAD CFD'de durdurun ya da bitmesini bekleyin.")
-        # başlangıç alanı kaynağı; bu hücrenin önceki sonucu gerekebilecekse vaka silinmeden önce saklanır (taşınır)
+        iters = (ctx.params or {}).get("iterations", st.get("iterations"))
+        signature = input_signature(Path(setup_case))
+        # durdurulan koşu, Kurulum girdileri aynıysa kaldığı yerden sürer: vaka silinmez, yeniden ayrıştırılmaz
+        resume = None if on_hpc else self._resume_plan(ctx, fs, inst, case, signature, nprocs, iters)
         init_mode = init_source_of(st)
-        if init_mode == "self" or (init_mode == "auto" and self._linked_source(ctx, quiet=True) is None):
-            preserve_previous_result(ctx.workdir, case, ctx.log, solver=(ctx.cell.outputs or {}).get("solver") or solver)
-        _copy_case(Path(setup_case), case)
+        if resume is None:
+            # başlangıç alanı kaynağı; bu hücrenin önceki sonucu gerekebilecekse vaka silinmeden önce saklanır (taşınır)
+            if init_mode == "self" or (init_mode == "auto" and self._linked_source(ctx, quiet=True) is None):
+                if inst is not None:
+                    self._reconstruct_for_seed(ctx, inst, case)
+                preserve_previous_result(ctx.workdir, case, ctx.log,
+                                         solver=(ctx.cell.outputs or {}).get("solver") or solver)
+            _copy_case(Path(setup_case), case)
         publish(ctx, phase="prepare", gui_ready=True, case_dir=case)
         # modeli çözüm ayarlarıyla yeniden yaz (iterasyon, çekirdek sayısı -> controlDict, decomposeParDict)
         model = fs.model.CaseModel.load(case)
-        iters = (ctx.params or {}).get("iterations", st.get("iterations"))
         if iters is not None:
             model.run.iterations = int(round(float(iters)))
         model.run.cores = nprocs
@@ -541,7 +620,11 @@ class OscarSolutionEngine(CellEngine):
         flags = [] if on_hpc else list(getattr(inst, "solver_flags", []) or [])
         self._set_average(ctx, model, w, flags)
         self._set_live(ctx, model, w, None if on_hpc else inst)
-        w.write_system()
+        if resume is not None:
+            w.restart_time = resume["time"]          # startFrom startTime; renumberMesh yapılmaz
+            w.write_system(end_time=resume["end"])   # iterasyon üst sınırı toplamdır: kaldığı yerden sınıra kadar
+        else:
+            w.write_system()
         fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
         if not on_hpc:
@@ -550,16 +633,36 @@ class OscarSolutionEngine(CellEngine):
             if nprocs > 1 and not inst.parallel_available:
                 raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
         env = inst.environment() if inst is not None else None
-        # decomposePar / HPC yüklemesinden önce: 0/ aktarılmış alanları taşımalı. Bundan sonra bu motorda 0/'ı yeniden
-        # yazan adım yoktur (potentialFoam / setFields yalnız MiHAD CFD arayüzünden çalışır).
-        init_used, init_report, init_mapped = self._initial_fields(ctx, inst, case, env, init_mode, Path(setup_case),
-                                                                   init_geometry_follow_of(st))
-        if init_mapped and getattr(getattr(model, "init", None), "method", "") == "hybrid":
-            ctx.log("NOT: Kurulum'da hibrit başlatma (potentialFoam) seçili; başlangıç alanı önceki sonuçtan "
-                    "aktarıldığı için uygulanmaz.")
-        check_cancel(ctx)
-        slog = SolutionLog(fs, ctx.log, every=int(st.get("log_every", 10)), transient=not w.steady)
         logfile = case / f"log.{solver}"
+        start_iteration = 0
+        if resume is not None:
+            init_used, init_report, init_mapped = "devam", "", False
+            try:
+                self._prepare_resume(ctx, inst, w, case, env, resume, nprocs)
+            except EngineCancelled:
+                raise
+            except Exception as exc:
+                write_run_state(case, durum="hata")
+                _mark_invalid(case, f"kaldığı yerden devam hazırlığı başarısız: {str(exc)[:200]}")
+                raise
+            if w.steady:
+                start_iteration = int(round(float(resume["time"]) / resume["dt"]))
+            if logfile.is_file():       # önceki parçanın günlüğü korunur (run_process günlüğü baştan yazar)
+                try:
+                    os.replace(logfile, case / f"log.{solver}.onceki")
+                except OSError:
+                    pass
+        else:
+            # decomposePar / HPC yüklemesinden önce: 0/ aktarılmış alanları taşımalı. Bundan sonra bu motorda 0/'ı
+            # yeniden yazan adım yoktur (potentialFoam / setFields yalnız MiHAD CFD arayüzünden çalışır).
+            init_used, init_report, init_mapped = self._initial_fields(ctx, inst, case, env, init_mode,
+                                                                       Path(setup_case), init_geometry_follow_of(st))
+            if init_mapped and getattr(getattr(model, "init", None), "method", "") == "hybrid":
+                ctx.log("NOT: Kurulum'da hibrit başlatma (potentialFoam) seçili; başlangıç alanı önceki sonuçtan "
+                        "aktarıldığı için uygulanmaz.")
+        check_cancel(ctx)
+        slog = SolutionLog(fs, ctx.log, every=int(st.get("log_every", 10)), start_iteration=start_iteration,
+                           transient=not w.steady)
         cn = native(case)
         if flags:       # writeFinal fonksiyon objesi kapalı: son iterasyonda yazılması için writeInterval = üst sınır
             cd = case / "system" / "controlDict"
@@ -571,23 +674,39 @@ class OscarSolutionEngine(CellEngine):
             (case / STOP_FILE).unlink(missing_ok=True)       # eski durdurma işareti yeni koşuyu durdurmasın
         except OSError:
             pass
+        if not on_hpc:
+            write_run_state(case, imza=signature, nprocs=nprocs, durum="hazirlaniyor", solver=solver)
         try:
             if on_hpc:
                 rc = self._run_hpc(ctx, prof, w, solver, nprocs, case, slog)
             elif nprocs == 1:
-                publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
+                write_run_state(case, durum="calisiyor")
+                publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=start_iteration,
+                        transient=not w.steady)
                 with _GracefulStop(ctx, case, grace) as gs:
                     rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
                                      cancel=gs.kill, log_file=logfile)
                 if gs.kill.is_set():
                     _mark_invalid(case, "çözücü zorla sonlandırıldı")
+                if ctx.cancel.is_set():
+                    raise EngineCancelled()
             else:
-                rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile, grace=grace)
+                rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile, grace=grace,
+                                    decompose=resume is None, start_iteration=start_iteration)
         except EngineCancelled:
+            if not on_hpc and read_run_state(case).get("durum") == "calisiyor":
+                write_run_state(case, durum="durduruldu")
+                ctx.log("Koşu durduruldu; vaka olduğu gibi bırakıldı" + (" (paralel parçalar birleştirilmedi)"
+                        if nprocs > 1 else "") + ". Hücre yeniden güncellenince Kurulum değişmediyse son kayıttan "
+                        "devam edilir.")
             raise
         except Exception as exc:        # decomposePar / reconstructPar / küme hatası: sonuç başlangıç alanı olmasın
             _mark_invalid(case, f"koşu hatayla bitti: {str(exc)[:200]}")
+            if not on_hpc:
+                write_run_state(case, durum="hata")
             raise
+        if not on_hpc:
+            write_run_state(case, durum="tamam" if (rc == 0 and not slog.fatal) else "hata")
         if slog.fatal or rc != 0:
             _mark_invalid(case, "çözücü hatayla bitti")
         if flags and rc == 0 and not slog.fatal and not ctx.cancel.is_set():
@@ -720,29 +839,37 @@ class OscarSolutionEngine(CellEngine):
                                  remote.RUN_LOG, remote.RUN_SCRIPT, remote.SCHED_OUT))
 
     def _parallel(self, ctx, inst, w, solver: str, n: int, case: Path, env, slog, logfile: Path,
-                  grace: float = STOP_GRACE_S) -> int:
+                  grace: float = STOP_GRACE_S, decompose: bool = True, start_iteration: int = 0) -> int:
+        """decomposePar (yalnız taze koşuda) -> [renumberMesh] -> mpiexec çözücü -> reconstructPar -latestTime.
+
+        `decompose=False`: vaka kaldığı yerden sürüyor, processor* hazır (_prepare_resume). Nazik durdurmada
+        reconstructPar ÇALIŞTIRILMAZ: parçalar yerinde kalır, sonraki güncelleme onlardan devam eder (MiHAD CFD de
+        ayrıştırılmış sonucu doğrudan gösterir)."""
         cn = native(case)
         for app in ("decomposePar", "reconstructPar"):
             if not inst.has_app(app):
                 raise EngineError(f"OpenFOAM aracı bulunamadı: {app}")
         mpi_cmd = getattr(inst, "mpi_command", None)       # Linux: mpirun --allow-run-as-root --oversubscribe -np N
         mpiexec = str(inst.mpi_bin / ("mpiexec.exe" if inst.windows_binaries else "mpiexec"))
-        rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-case", cn]), cwd=case, env=env, log=ctx.log,
-                         cancel=ctx.cancel, log_file=case / "log.decomposePar")
-        check_cancel(ctx)
-        if rc != 0:
-            raise EngineError(f"decomposePar başarısız (kod {rc})")
-        renum = getattr(w, "renumber_after_decompose", None)
-        if renum is not None and renum() and inst.has_app("renumberMesh"):
-            rargs = ["-parallel", "-overwrite", "-latestTime", "-dict", f"{cn}/system/renumberMeshDict", "-case", cn]
-            rc = run_process(mpi_cmd(n, "renumberMesh", rargs) if mpi_cmd else
-                             [mpiexec, "-n", str(n), str(inst.exe("renumberMesh")), *rargs], cwd=case, env=env,
-                             log=ctx.log, cancel=ctx.cancel, log_file=case / "log.renumberMesh")
+        if decompose:
+            rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-case", cn]), cwd=case, env=env, log=ctx.log,
+                             cancel=ctx.cancel, log_file=case / "log.decomposePar")
             check_cancel(ctx)
             if rc != 0:
-                raise EngineError(f"renumberMesh başarısız (kod {rc})")
+                raise EngineError(f"decomposePar başarısız (kod {rc})")
+            renum = getattr(w, "renumber_after_decompose", None)
+            if renum is not None and renum() and inst.has_app("renumberMesh"):
+                rargs = ["-parallel", "-overwrite", "-latestTime", "-dict", f"{cn}/system/renumberMeshDict", "-case", cn]
+                rc = run_process(mpi_cmd(n, "renumberMesh", rargs) if mpi_cmd else
+                                 [mpiexec, "-n", str(n), str(inst.exe("renumberMesh")), *rargs], cwd=case, env=env,
+                                 log=ctx.log, cancel=ctx.cancel, log_file=case / "log.renumberMesh")
+                check_cancel(ctx)
+                if rc != 0:
+                    raise EngineError(f"renumberMesh başarısız (kod {rc})")
         sargs = [*(getattr(inst, "solver_flags", []) or []), "-parallel", "-case", cn]
-        publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
+        write_run_state(case, durum="calisiyor")
+        publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=start_iteration,
+                transient=not w.steady)
         with _GracefulStop(ctx, case, grace) as gs:
             rc = run_process(mpi_cmd(n, solver, sargs) if mpi_cmd else
                              [mpiexec, "-n", str(n), str(inst.exe(solver)), *sargs],
@@ -750,10 +877,6 @@ class OscarSolutionEngine(CellEngine):
         if gs.kill.is_set():
             _mark_invalid(case, "çözücü zorla sonlandırıldı")
         if ctx.cancel.is_set():
-            # nazik durdurma: yazılan son zaman yine birleştirilir (sınırlı süre), sonuç "İptal edildi"
-            publish(ctx, phase="post")
-            run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", cn]), cwd=case, env=env,
-                        log=ctx.log, timeout=POST_LIMIT_S, log_file=case / "log.reconstructPar")
             raise EngineCancelled()
         if rc != 0:
             return rc
@@ -764,3 +887,119 @@ class OscarSolutionEngine(CellEngine):
         if rc2 != 0:
             raise EngineError(f"reconstructPar başarısız (kod {rc2})")
         return 0
+
+    # ------------------------------------------------------------------ durdur / devam
+    @staticmethod
+    def _end_total(w, model) -> tuple[float, float]:
+        """(endTime, adım) — taze koşuyla aynı üst sınır (iterasyon / zaman adımı sayısı toplamdır, 0'dan sayılır)."""
+        run = model.run
+        if w.steady:
+            dt = float(model.models.dpm.particle_time_step) if w.unsteady_particles else 1.0
+            return float(run.iterations) * dt, dt
+        return float(run.time_step) * float(run.n_time_steps), float(run.time_step)
+
+    def _resume_plan(self, ctx, fs, inst, case: Path, signature: str, nprocs: int, iters) -> dict | None:
+        """Durdurulan koşu sürdürülebilir mi? Koşul: hücre ayarı resume_after_stop kapalı değil, wb_kosu.json
+        "durduruldu"/"calisiyor", Kurulum imzası aynı, root ya da processor* içinde eksiksiz bir kayıt (>0) var ve
+        iterasyon üst sınırına ulaşılmamış. Dönüş: {"time", "src": "processor"|"root", "n_proc", "end", "dt"} ya da None."""
+        st = ctx.cell.settings or {}
+        state = read_run_state(case)
+        if not _truthy(st.get("resume_after_stop"), True) or state.get("durum") not in RESUMABLE:
+            return None
+        if (case / INVALID_MARK).is_file():     # varsayılan alandan başlamış / zorla kesilmiş yarım sonuç sürdürülmez
+            ctx.log("NOT: yarıda kalan koşunun sonucu geçersiz işaretli; çözüm baştan başlıyor.")
+            return None
+        if state.get("imza") != signature:
+            ctx.log("NOT: önceki koşu yarıda kalmıştı ama Kurulum vakası o zamandan beri değişti; çözüm baştan başlıyor.")
+            return None
+        try:
+            model = fs.model.CaseModel.load(case)
+            if iters is not None:
+                model.run.iterations = int(round(float(iters)))
+            w = fs.casewriter.CaseWriter(model, case, mesh=None, version=getattr(inst, "version", "v2106"),
+                                         windows=getattr(inst, "windows_binaries", True))
+            procs = processor_dirs(case)
+            t_proc = None
+            if procs:
+                try:
+                    t_proc = w.parallel_restart_time(len(procs))
+                except ValueError as exc:
+                    ctx.log(f"NOT: processor klasörlerinde kullanılabilir kayıt yok ({exc}).")
+            t_root = w.latest_time_dir()
+            end, dt = self._end_total(w, model)
+        except Exception as exc:  # noqa: BLE001  - bozuk model / vaka: baştan
+            ctx.log(f"NOT: yarıda kalan koşu okunamadı ({type(exc).__name__}: {exc}); çözüm baştan başlıyor.")
+            return None
+        cands = []
+        if t_proc and _positive_time(t_proc):
+            cands.append((float(t_proc), 1 if len(procs) == nprocs else 0, "processor", t_proc))
+        if t_root and _positive_time(t_root):
+            cands.append((float(t_root), 1 if nprocs == 1 else 0, "root", t_root))
+        if not cands:
+            ctx.log("NOT: yarıda kalan koşunun yazılmış bir kaydı yok; çözüm baştan başlıyor.")
+            return None
+        tv, _pref, src, t = max(cands)       # en yeni kayıt; eşitse ek iş gerektirmeyen
+        if tv >= end - 1e-9 * max(1.0, abs(end)):
+            ctx.log(f"NOT: yarıda kalan koşu üst sınıra ulaşmış (t={t}); çözüm baştan başlıyor. "
+                    "Sürdürmek için iterasyon sayısını artırın.")
+            return None
+        return {"time": t, "src": src, "n_proc": len(procs), "end": end, "dt": dt}
+
+    def _prepare_resume(self, ctx, inst, w, case: Path, env, plan: dict, nprocs: int) -> None:
+        """Kaldığı yerden devam için vakayı hazırlar; yalnız gereken dönüşüm yapılır:
+        aynı çekirdek sayısı + processor kaydı -> hiçbir şey; çekirdek sayısı değişti -> reconstructPar -time t +
+        decomposePar -time t; seri devam processor kaydından -> reconstructPar -time t."""
+        cn, t = native(case), plan["time"]
+        need = []
+        if plan["src"] == "processor" and plan["n_proc"] != nprocs:
+            need.append("reconstructPar")
+        if nprocs > 1 and not (plan["src"] == "processor" and plan["n_proc"] == nprocs):
+            need.append("decomposePar")
+        for app in need:
+            if not inst.has_app(app):
+                raise EngineError(f"OpenFOAM aracı bulunamadı: {app}")
+        if "reconstructPar" in need:
+            ctx.log(f"Kaldığı yerden devam: {plan['n_proc']} parçalı kayıt birleştiriliyor (t={t}) …")
+            rc = run_process(app_cmd(inst, "reconstructPar", ["-time", str(t), "-case", cn]), cwd=case, env=env,
+                             log=ctx.log, cancel=ctx.cancel, log_file=case / "log.reconstructPar")
+            check_cancel(ctx)
+            if rc != 0:
+                raise EngineError(f"reconstructPar başarısız (kod {rc})")
+            if nprocs == 1:
+                for p in processor_dirs(case):
+                    shutil.rmtree(p, ignore_errors=True)
+        if "decomposePar" in need:
+            ctx.log(f"Kaldığı yerden devam: t={t} kaydı {nprocs} parçaya ayrıştırılıyor …")
+            rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-time", str(t), "-case", cn]), cwd=case,
+                             env=env, log=ctx.log, cancel=ctx.cancel, log_file=case / "log.decomposePar")
+            check_cancel(ctx)
+            if rc != 0:
+                raise EngineError(f"decomposePar başarısız (kod {rc})")
+        if not need:
+            ctx.log(f"Kaldığı yerden devam: t={t}" + (f", {nprocs} parça hazır (decomposePar / reconstructPar yok)."
+                                                     if nprocs > 1 else " (seri)."))
+        ensure = getattr(w, "ensure_carrier_restart_templates", None)
+        if ensure is not None and nprocs > 1:
+            restored = ensure()
+            if restored:
+                ctx.log(f"Eksik {len(restored)} taşıyıcı başlangıç şablonu processor*/0 altına yazıldı.")
+
+    def _reconstruct_for_seed(self, ctx, inst, case: Path) -> None:
+        """Vaka silinmeden önce: önceki koşu paralel durdurulmuş ve sonucu yalnız processor* içindeyse, başlangıç
+        alanı olarak saklanabilmesi için son kayıt birleştirilir (yalnız gerektiğinde; normal koşuda birleştirme
+        zaten koşu sonunda yapılır)."""
+        procs = processor_dirs(case)
+        if not procs or (case / INVALID_MARK).is_file() or not inst.has_app("reconstructPar"):
+            return
+        t_proc = latest_time_dir(procs[0])
+        t_root = latest_time_dir(case)
+        if not t_proc or not _positive_time(t_proc) or (t_root and _positive_time(t_root)
+                                                         and float(t_root) >= float(t_proc)):
+            return
+        ctx.log(f"Önceki paralel sonuç başlangıç alanı için birleştiriliyor (t={t_proc}) …")
+        rc = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", native(case)]), cwd=case,
+                         env=inst.environment(), log=ctx.log, cancel=ctx.cancel,
+                         log_file=case / "log.reconstructPar")
+        check_cancel(ctx)
+        if rc != 0:
+            ctx.log(f"UYARI: reconstructPar başarısız (kod {rc}); önceki sonuç başlangıç alanı olarak saklanamayacak.")

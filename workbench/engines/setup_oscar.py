@@ -19,7 +19,7 @@ from .base import (CellEngine, EngineContext, EngineError, EngineResult, IS_WIND
 from . import freestream as fsx
 from .foamtools import has_polymesh, patches_of, polymesh_dir
 from .oscar_common import (foamstudio_command, foamstudio_env, app_cmd, find_installation, gui_dir, load_foamstudio, native, require_installation,
-                           solver_python)
+                           solver_python, SETUP_ENV)
 
 #: parametre anahtarında kullanılabilecek kısa adlar -> BoundaryCondition alanı
 BC_ALIASES = {"velocity": "vel_mag", "speed": "vel_mag", "vel": "vel_mag", "pressure": "gauge_pressure",
@@ -138,6 +138,22 @@ def patch_areas(case, mesher_dir, names) -> dict:
             a += 0.5 * float(np.linalg.norm(c))
         out[p["name"]] = a
     return out
+
+
+def _downstream_cores(ctx) -> int | None:
+    """Kurulumu MiHAD CFD'de açarken gösterilecek işlemci sayısı: bağlı (alt) MiHAD CFD Çözüm hücresinin yerel
+    Çalıştırma Konumu. Kullanıcı çekirdek sayısını yalnız Çalıştırma Konumu'nda verir; MiHAD CFD yeniden sormaz."""
+    from workbench.core import hpc
+    try:
+        cells = ctx.project.downstream(ctx.cell)
+    except Exception:  # noqa: BLE001  - proje yok (testler) ya da hücre bulunamadı
+        return None
+    for c in cells:
+        if getattr(c, "type", None) != CellType.SOLUTION:
+            continue
+        mode, n = hpc.run_location(c.settings, None, default_mode="serial", default_n=1)
+        return None if mode == "hpc" else max(1, n)
+    return None
 
 
 class OscarSetupEngine(CellEngine):
@@ -407,7 +423,8 @@ class OscarSetupEngine(CellEngine):
     def edit(self, ctx):
         r = self.prepare_case(ctx)          # EngineError -> arayüzde anlaşılır ileti
         self.save_path(ctx).unlink(missing_ok=True)
-        env = foamstudio_env(ctx.settings, r["inst"])
+        env = foamstudio_env(ctx.settings, r["inst"], cores=_downstream_cores(ctx))
+        env[SETUP_ENV] = "1"
         env["DESIGNLOOP_SAVE_TO"] = str(self.save_path(ctx))
         cmd = foamstudio_command(ctx.settings, r["case_dir"])
         # FoamStudio'da normal "Save" ile kaydedilen model de alınsın: foamstudio.json'un damgası saklanır

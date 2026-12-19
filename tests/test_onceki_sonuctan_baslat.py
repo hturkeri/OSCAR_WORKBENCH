@@ -272,8 +272,11 @@ def test_cancelled_run_result_becomes_next_source(tmp_path, solver_dir, aktarim,
         mp.setattr(so, "run_process", cancelling)
         r = OscarSolutionEngine().update(ctx)
     assert not r.ok and previous_result(work) == (work / "onceki_sonuc", "4")     # iptalde silinmez
+    n_aktarim = len(aktarim.calls)
     cell, ctx, r2 = run_solution(tmp_path, solver_dir, setup, params={"iterations": 5})
-    assert r2.ok and aktarim.calls[-1]["src_time"] == "3"       # aktarılmış alandan süren yarım koşu daha güncel
+    # Kurulum değişmedi: aktarılmış alandan süren yarım koşu yeniden aktarılmadan kaldığı yerden (t=3) sürer
+    assert r2.ok and len(aktarim.calls) == n_aktarim and r2.outputs["init_source_used"] == "devam"
+    assert not (work / "onceki_sonuc").exists()                  # yeni sonuç hazır: saklanan silindi
 
 
 @needs_ref
