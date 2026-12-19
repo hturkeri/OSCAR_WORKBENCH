@@ -8,7 +8,8 @@
 // Expected now, for every far field: the same gate decision (topologyOk), no coincident node outside a mesh edge, the
 // same micro-feature census, and after the micro cleanup exactly the same cleaned body surface, which passes ok().
 // Counter-checks: two bodies touching at a corner (coincident nodes NOT joined by an edge) and a non-manifold edge
-// stop the gate at every size.
+// stop the gate at every size.  (v33.9) The unlinked pairs are classified: a corner contact of two closed bodies is a
+// point contact (SurfaceCheck::pointContactsOnly), an unstitched common face is a seam.
 #include "pm_bl.hpp"
 
 #include <cstdio>
@@ -237,6 +238,39 @@ int main()
         const bl::SurfaceCheck c1 = bl::checkSurface(a, tol, 1), c4 = bl::checkSurface(b, tol, 4);
         checkTrue("1 and 4 threads: same counts", "L 3e6 + touching body", "equal",
                   c1.nCoincidentNodes == c4.nCoincidentNodes && c1.nCoincidentLinked == c4.nCoincidentLinked && c1.nDegenerateTris == c4.nDegenerateTris);
+    }
+    std::printf("=== 5. (v33.9) unlinked coincident pairs: point contact vs seam\n");
+    {
+        // two closed cubes touching in one corner (1,1,1): a point contact (layerPinchPoint end may build the layers)
+        Model m;
+        addCube(m, 2, 1.0, V3{0, 0, 0}, 0, 0, true);
+        addCube(m, 2, 1.0, V3{1, 1, 1}, 10, 1000, true);
+        bl::Surface a = m.s, b = m.s;
+        const bl::SurfaceCheck c = bl::checkSurface(a, 1e-9), c4 = bl::checkSurface(b, 1e-9, 4);
+        check("corner contact: point contacts", "2 cubes, corner (1,1,1)", 1, double(c.nPointContact), 0);
+        checkTrue("corner contact: pair listed as point contact", "2 cubes, corner (1,1,1)", "1 / point",
+                  c.coUnlinked.size() == 1 && c.coUnlinkedPoint.size() == 1 && c.coUnlinkedPoint[0] == 1 &&
+                      blm::norm(a.x[size_t(c.coUnlinked[0][0])] - V3{1, 1, 1}) < 1e-12 && blm::norm(a.x[size_t(c.coUnlinked[0][1])] - V3{1, 1, 1}) < 1e-12);
+        checkTrue("corner contact: pointContactsOnly, ok() false", "2 cubes, corner (1,1,1)", "true", c.pointContactsOnly() && !c.ok() && !c.topologyOk());
+        checkTrue("corner contact: 1 and 4 threads alike", "2 cubes, corner (1,1,1)", "equal",
+                  c4.coUnlinked == c.coUnlinked && c4.coUnlinkedPoint == c.coUnlinkedPoint && c4.nPointContact == c.nPointContact);
+        // two closed cubes side by side, the common face x = 1 not stitched: coincident nodes whose neighbours are
+        // coincident too (a seam, not a point contact)
+        Model w;
+        addCube(w, 2, 1.0, V3{0, 0, 0}, 0, 0, true);
+        addCube(w, 2, 1.0, V3{1, 0, 0}, 10, 1000, true);
+        bl::Surface sw = w.s;
+        const bl::SurfaceCheck cw = bl::checkSurface(sw, 1e-9);
+        long nPoint = 0;
+        for (char v : cw.coUnlinkedPoint) nPoint += v;
+        check("unstitched face: unlinked pairs (3 x 3 nodes)", "cubes [0,1] + [1,2] in x", 9, double(cw.coUnlinked.size()), 0);
+        checkTrue("unstitched face: no point contact", "cubes [0,1] + [1,2] in x", "0", cw.nPointContact == 0 && nPoint == 0 && !cw.pointContactsOnly());
+        // a surface without coincident nodes: nothing listed
+        Model one;
+        addCube(one, 2, 1.0, V3{0, 0, 0}, 0, 0, true);
+        bl::Surface so = one.s;
+        const bl::SurfaceCheck c1 = bl::checkSurface(so, 1e-9);
+        checkTrue("single cube: nothing listed, pointContactsOnly false", "unit cube", "empty", c1.coUnlinked.empty() && c1.nPointContact == 0 && !c1.pointContactsOnly() && c1.ok());
     }
     std::printf("\n%d passed, %d failed\n", nPass, nFail);
     return nFail ? 1 : 0;

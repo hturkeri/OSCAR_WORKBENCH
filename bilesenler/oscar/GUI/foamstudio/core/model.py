@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .materials import FLUIDS
 
@@ -91,7 +92,7 @@ class FGMModel:
     temperature_rise: float = 500.0
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
     counterflow_k: float = 500.0            # strain rate [1/s]
-    width: float = 0.04                     # flame domain [m]
+    width: float = 0.0                      # flame domain [m]; 0 = auto (0.04 m * 1 atm / p)
     slope: float = 0.06
     curve: float = 0.12
     flame_timeout: float = 600.0
@@ -394,6 +395,24 @@ class RunSettings:
 
 
 @dataclass
+class LiveFields:
+    """Canlı alan kanalı (core/live_fields.py): çözücü belleğinden grafiğe, dosyasız.
+
+    Eski proje dosyalarında yok -> varsayılanlar. `surfaces` boşken kanal açık ama boştadır;
+    GUI koşu sırasında yüzey / alan isteyebilir.
+    """
+    enabled: bool = True
+    interval: int = 100                     # zaman adımı / iterasyon
+    fields: list = field(default_factory=lambda: ["U", "p", "T"])
+    # [{"name": "kesit", "type": "plane", "point": [x, y, z], "normal": [nx, ny, nz]} |
+    #  {"name": "duvar", "type": "patch", "patches": ["wall"]}]
+    surfaces: list = field(default_factory=list)
+    token: str = field(default_factory=lambda: uuid4().hex[:12])
+    show: bool = True                       # koşu başlayınca grafiği canlı kipe al
+    display: str = ""                       # gösterilen büyüklük ("U", "U:x", "p" ...); boş = ilk alan
+
+
+@dataclass
 class Surface:
     name: str
     kind: str = "plane"                     # plane | line | point
@@ -418,6 +437,7 @@ class CaseModel:
     init: Initialization = field(default_factory=Initialization)
     run: RunSettings = field(default_factory=RunSettings)
     surfaces: list = field(default_factory=list)
+    live: LiveFields = field(default_factory=LiveFields)
     iteration_count: int = 0
     last_solver: str = ""
     managed: bool = True                    # False: case was not written by FoamStudio
@@ -500,6 +520,7 @@ class CaseModel:
         m.init = build(Initialization, d.get("init", {}))
         m.run = build(RunSettings, d.get("run", {}))
         m.surfaces = [build(Surface, x) for x in d.get("surfaces", [])]
+        m.live = build(LiveFields, d.get("live", {}))
         m.iteration_count = int(d.get("iteration_count", 0))
         m.last_solver = d.get("last_solver", "")
         m.managed = bool(d.get("managed", True))

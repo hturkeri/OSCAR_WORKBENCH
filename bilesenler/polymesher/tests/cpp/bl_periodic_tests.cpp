@@ -199,6 +199,70 @@ int main()
             checkTrue(vn + ": columns on the periodic side stay in its plane", off < 1e-12);
         }
     }
+    // (v33.9) Params::endNodes (point contacts, 'layerPinchPoint end'): the listed columns end (reason point-contact), their
+    // neighbours ramp down; a node listed on one periodic side only ends its image too, so the sides stay images
+    std::printf("=== (v33.9) endNodes: columns ended at point contacts, periodic images included\n");
+    {
+        Case C = build(16, 10, 5);
+        bl::checkSurface(C.s, 1e-9);
+        std::vector<char> isBL(C.s.x.size(), 0);
+        for (size_t t = 0; t < C.s.tri.size(); ++t)
+            if (C.s.triBL[t])
+                for (int v : C.s.tri[t]) isBL[size_t(v)] = 1;
+        int a = -1, b = -1, mid = -1; // a wall node of the 0 deg side (middle of the duct) and its image; an interior wall node
+        for (auto& pr : C.pairs)
+            if (isBL[size_t(pr[0])] && std::abs(C.s.x[size_t(pr[0])].x - 0.5 * LX) < 0.1 && std::abs(std::hypot(C.s.x[size_t(pr[0])].y, C.s.x[size_t(pr[0])].z) - R1) < 1e-9)
+                a = pr[0], b = pr[1];
+        for (size_t v = 0; v < C.s.x.size(); ++v)
+        {
+            const V3& x = C.s.x[v];
+            if (isBL[v] && std::abs(x.x - 0.5 * LX) < 0.1 && std::abs(std::hypot(x.y, x.z) - R0) < 1e-9 && std::atan2(x.z, x.y) > 0.3 * ANG &&
+                std::atan2(x.z, x.y) < 0.7 * ANG)
+                mid = int(v);
+        }
+        checkTrue("endNodes: test nodes found", a >= 0 && b >= 0 && mid >= 0);
+        bl::Params P;
+        P.N = 5, P.growth = 1.2, P.mode = bl::Mode::Transition, P.value = 0.15;
+        P.perMaps = {rot45()};
+        P.perPairs = C.pairs;
+        P.endNodes = {std::min(a, mid), std::max(a, mid)}; // side A node only: its image must end as well
+        for (int nt : {1, 3})
+        {
+            P.threads = nt;
+            bl::Generator g(C.s, P, project);
+            const bl::Result R = g.run();
+            const std::string tn = " (" + std::to_string(nt) + " threads)";
+            checkTrue("endNodes: the stage succeeds" + tn, R.ok, R.error);
+            if (!R.ok) continue;
+            const auto &A = R.col[size_t(R.colOf[size_t(a)])], &B = R.col[size_t(R.colOf[size_t(b)])], &Mc = R.col[size_t(R.colOf[size_t(mid)])];
+            checkTrue("endNodes: listed columns have no layers, reason point-contact" + tn,
+                      A.n == 0 && Mc.n == 0 && (A.reasons & bl::R_PointContact) && (Mc.reasons & bl::R_PointContact), bl::reasonText(Mc.reasons));
+            checkTrue("endNodes: the periodic image of a listed node ends too" + tn, B.n == 0, bl::reasonText(B.reasons));
+            double ec, en, eh;
+            mismatch(C, R, rot45(), ec, en, eh);
+            char bb[160];
+            std::snprintf(bb, sizeof bb, "(columns %.2e, core %.2e, totals %.2e)", ec, en, eh);
+            checkTrue("endNodes: paired columns and core nodes are still images" + tn, ec < 1e-12 && en < 1e-12 && eh < 1e-14, bb);
+            long nRamp = 0, nNbr = 0; // wall neighbours of the ended interior column are thinner than requested
+            for (size_t t = 0; t < C.s.tri.size(); ++t)
+            {
+                if (!C.s.triBL[t]) continue;
+                const auto& q = C.s.tri[t];
+                if (q[0] != mid && q[1] != mid && q[2] != mid) continue;
+                for (int v : q)
+                    if (v != mid)
+                    {
+                        const auto& c = R.col[size_t(R.colOf[size_t(v)])];
+                        ++nNbr, nRamp += c.n > 0 && c.total() < c.totalReq() * (1 - 1e-9);
+                    }
+            }
+            checkTrue("endNodes: the neighbours ramp down (thinner, not ended)" + tn, nNbr > 0 && nRamp == nNbr,
+                      std::to_string(nRamp) + " of " + std::to_string(nNbr));
+            bl::Surface core = C.s;
+            core.x = R.core;
+            checkTrue("endNodes: core boundary is a closed valid surface" + tn, bl::checkSurface(core, 1e-12).ok());
+        }
+    }
     std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
     return nFail ? 1 : 0;
 }

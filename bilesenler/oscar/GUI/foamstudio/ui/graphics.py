@@ -477,6 +477,98 @@ class GraphicsView(QWidget):
             self.show_injections(**params)
         elif kind == "pathline":
             self.show_pathlines(**params)
+        elif kind == "live" and self._live_frame is not None:
+            self._live_items = {}
+            self.show_live(self._live_frame, **params)
+
+    # -------------------------------------------------------------- #
+    # Live field: values straight from the running solver's memory (core/live_fields.py).
+    # Geometry is built once per generation; later frames only overwrite the scalar arrays.
+    # -------------------------------------------------------------- #
+    _live_frame = None
+    _live_items: dict = {}
+
+    @property
+    def live_active(self) -> bool:
+        return self.current[0] == "live"
+
+    def show_live(self, frame, key: str = "", cmap: str = "jet", levels: int = 20,
+                  auto_range: bool = True, vmin: float = 0.0, vmax: float = 1.0,
+                  node_values: bool = True, draw_mesh: bool = False, banded: bool = True):
+        """Draw / refresh contours of a LiveFrame. Returns False when nothing can be shown."""
+        from ..core import live_fields
+        keys = live_fields.display_keys(frame)
+        if not key or key not in dict(keys):
+            key = keys[0][0] if keys else ""
+        params = dict(key=key, cmap=cmap, levels=levels, auto_range=auto_range, vmin=vmin, vmax=vmax,
+                      node_values=node_values, draw_mesh=draw_mesh, banded=banded)
+        rebuild = (frame.geometry_changed or self.current != ("live", params) or not self._live_items
+                   or set(self._live_items) != {n for n, s in frame.surfaces.items() if s.n_faces})
+        self._live_frame = frame
+        values = {}
+        for name, surf in frame.surfaces.items():
+            arr = live_fields.display_values(surf, key) if key and surf.n_faces else None
+            if arr is not None:
+                values[name] = arr
+        if not values:
+            if not self.live_active:
+                return False
+            self.plotter.add_text(f"Live: iteration {frame.time_index} (no data on the selected surfaces)",
+                                  position="upper_right", font_size=8, color=self.text_color, name="timetext")
+            self.plotter.render()
+            return False
+        if auto_range:
+            lo = min(float(np.nanmin(a)) for a in values.values())
+            hi = max(float(np.nanmax(a)) for a in values.values())
+        else:
+            lo, hi = vmin, vmax
+        if not hi > lo:
+            hi = lo + max(abs(lo) * 1e-6, 1e-12)
+        label = dict(keys).get(key, key)
+        if rebuild:
+            first_time = not self.live_active
+            cam = self._reset_scene()
+            self.current = ("live", params)
+            self._live_items = {}
+            n_colors = max(2, int(levels)) if banded else 256
+            first = True
+            for name, arr in values.items():
+                cells = live_fields.to_polydata(frame.surfaces[name])
+                cells.cell_data["_live"] = arr
+                ds = cells.cell_data_to_point_data() if node_values else cells
+                actor = self.plotter.add_mesh(
+                    ds, scalars="_live", cmap=cmap, clim=(lo, hi), n_colors=n_colors,
+                    show_edges=draw_mesh, edge_color="#404040", line_width=0.4, show_scalar_bar=first,
+                    interpolate_before_map=True, scalar_bar_args=self._scalar_bar_args(label, min(levels + 1, 11)),
+                    preference="point" if node_values else "cell", name=f"live:{name}")
+                self._register(actor, name, ds, "_live", label)
+                self._live_items[name] = (cells, ds, actor)
+                first = False
+            self.plotter.add_text(f"Live contours of {label}", position="lower_right", font_size=9,
+                                  color=self.text_color, name="title")
+            if cam is None or first_time or self._fresh:
+                self._fresh = False
+                b = self.plotter.renderer.ComputeVisiblePropBounds()
+                span = [b[1] - b[0], b[3] - b[2], b[5] - b[4]]
+                flat = min(range(3), key=lambda i: span[i])
+                if span[flat] <= 1e-9 * max(max(span), 1e-30):
+                    (self.plotter.view_yz, self.plotter.view_xz, self.plotter.view_xy)[flat]()
+                else:
+                    self._iso()
+                self.fit(render=False)
+            else:
+                self.plotter.camera_position = cam
+        else:
+            for name, arr in values.items():
+                cells, ds, actor = self._live_items[name]
+                cells.cell_data["_live"] = arr
+                if node_values:
+                    ds.point_data["_live"] = cells.cell_data_to_point_data().point_data["_live"]
+                actor.mapper.scalar_range = (lo, hi)
+        self.plotter.add_text(f"Live: iteration {frame.time_index}", position="upper_right",
+                              font_size=8, color=self.text_color, name="timetext")
+        self.plotter.render()
+        return True
 
     def set_particles(self, options):
         self.particle_options = dict(options)

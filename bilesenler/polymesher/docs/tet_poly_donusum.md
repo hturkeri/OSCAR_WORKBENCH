@@ -98,6 +98,38 @@ Sınır: ağ dejenere hücreyi önler, kapağı gidermez. Bölünmeden kalan kap
 piramitleri negatif kalabilir (ağ yine geçersiz sayılır). Asıl çözüm yüzey hijyenidir (K1: kapak / mikro kenar
 temizliği); bu ağ yalnız onun kaçırdığı kusurun sıfır kalınlıklı hücreye dönüşmesini engeller.
 
+### 2a.1 Periyodik yamalar (v33.7, v33.9)
+
+Refleks bölme ve onun zincir ucu devamı, düğümün çevresindeki **çekirdek tetlerinden** karar verir; tetler periyodik
+değildir. Periyodik bir çiftin iki yanında farklı karar verilirse sınır noktaları artık birbirinin görüntüsü olmaz ve
+`pairPeriodicPoints` durur: `periodic patches A/B do not match under the given transformation: point (...) mapped to
+(...), nearest point of B at d (local edge d), already taken by another point`.
+
+- v33.7: periyodik yama üçgenlerinin düğümlerinde hücre bölünmez (`[PERIODIC] refleks_bolme_reddi dugum=N`).
+- v33.9: bu düğümler `buildDual`'a ayrı bir maske (`perVertex`) olarak verilir; artık DualGuard listesinden geçmez
+  (`[DUAL] reflex splits refused` satırı ve kayıttaki `reddedilen_bolme` yalnız dejenere parçaları sayar; maske
+  `PM_DUAL_GUARD=0` ile de geçerlidir).
+- v33.9: **zincir ucu yükseltmesi.** Bir refleks kenar zinciri bir duvara bittiğinde (kanat kenarı uç duvara varır),
+  bölmeyi duvar boyunca sürdürmek için uç düğümdeki bir duvar kenarı özellik kenarına yükseltilir; kenar halka
+  açılarından / açıortaydan, yani yine tetlerden seçilir ve orta noktası bir sınır noktası olur. Zincir ucu periyodik
+  yamadaysa (periyodik düzlemden periyodik düzleme uzanan basamak / yay kenarı) iki yan farklı kenarı yükseltebilir;
+  yükseltilen kenarın orta noktasının karşı yanda görüntüsü olmaz (saha vakası: 45° sektör, yay eğrisi x = -10,
+  r = 67'de; hatalı nokta köşeden 0.5 mm, yükseltilen kenarın orta noktası). Periyodik yamadaki zincir ucu artık
+  yükseltilmez, periyodik düğüm de yükseltilen kenarın uzak ucu olamaz: `[PERIODIC] zincir_ucu_atlanan=N (periyodik
+  yamada biten refleks kenar zinciri: duvar kenari ozellik kenarina yukseltilmedi)`. Bu, `splitAngle 360` geçici
+  çözümünün (refleks haritası boş, yükseltme yok) yerine geçer. Test kancası: `PM_TEST_HOOKS=1 PM_PERIODIC_CHAIN_END=1`
+  eski yükseltmeyi geri getirir (yalnız karşılaştırma).
+- v33.9: **çakışık noktalar.** CAD sıkışma noktasında (iki akış hacmi parçası tek noktada değiyor) her periyodik
+  yanda aynı konumda iki ayrı nokta bulunur. En yakın nokta tek başına kd-ağacının seçimi olur (çapraz eşleşme ya da
+  "already taken"). `pairPeriodicPoints` belirsiz noktaları ikinci geçişte, zaten eşlenmiş bir yüz komşusunun
+  görüntüsüyle B yanında yüz paylaşan adayla eşler (`    [PERIODIC] cakisik_nokta_eslestirme A/B: N nokta yuz
+  komsulugu ile eslendi`); BL-first'ün yüzey düğüm çiftleri (`perPairs`) aynı durumda CAD yüzleriyle eşlenir (`[PERIODIC]
+  cakisik_dugum_eslestirme`). Belirsizlik yoksa yol, sıra ve sonuç önceki gibidir.
+
+Periyodik yaması olmayan ağlar bayt bayt aynıdır (maske boş işaretçi). Testler: `tests/test_periyodik_zincir_ucu.py`,
+`tests/data/periyodik/basamakli_sektor[_bl].cfg` (`tests/mimesh_kapi.sh`). Nokta teması ve katmanlar için
+`layerPinchPoint` (polyMesher.cpp başlığı, `DERLEME.txt`).
+
 ## 3. Tet merkezi ve dejenerasyon
 
 Yön: (p0, p1, p2, p3) pozitif ⇔ D = a·(b×c) > 0, a = p1−p0, b = p2−p0, c = p3−p0; V_s = D/6.

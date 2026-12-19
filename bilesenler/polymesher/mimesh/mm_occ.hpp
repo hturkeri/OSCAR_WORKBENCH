@@ -22,4 +22,13 @@ struct PureKernelHandle
 PureKernelHandle makePureKernel();
 // marker of a build with the Gmsh-free kernel (the GUI looks for it in the executable)
 const char* pureKernelMarker();
+// (v33.9) solids of a STEP file with their names: the name of the solid item itself (MANIFOLD_SOLID_BREP /
+// BREP_WITH_VOIDS, from the transfer of a separate XCAF read), else the name of the part (product) that holds it.  Volume and centre of mass (placed, in the units of the import) let the caller match the solids to the
+// volume tags of any kernel.  Independent of the import used for meshing (its face names do not change).  Empty on error.
+struct StepSolid
+{
+    std::string name;
+    double volume = 0, cx = 0, cy = 0, cz = 0;
+};
+std::vector<StepSolid> stepSolids(const std::string& file);
 }} // namespace pm::mimesh

@@ -47,7 +47,64 @@ def beta_weights(z, mean, segregation):
     return w
 
 
-def export_foam(path, axes, columns, values):
+# Columns every project FGM solver reads besides the integrated manifold
+# (FGMThermo: R, Cv, formation enthalpy; FGMSprayThermo: hc check).
+THERMO_AUXILIARY = ('R_J_kg_K', 'cv_J_kg_K', 'hc_J_kg')
+# Every column the solver readers look up by name (FGMTable, FGMThermo, FGMCombustion).
+SOLVER_FIELDS = ('C', 'C_u', 'C_b', 'h_J_kg', 'h_ad_J_kg', 'h_min_J_kg', 'h_max_J_kg',
+                 'T_K', 'rho_kg_m3', 'cp_J_kg_K', 'mu_Pa_s', 'lambda_W_m_K',
+                 'omega_C_kg_m3_s') + THERMO_AUXILIARY
+FGM_SOLVERS = ('reactingFGMFoam', 'sprayFGMFoam', 'simpleSprayFGMFOAM',
+               'chtMultiRegionReactingFGMFoam', 'chtMultiRegionSimpleSprayFGMFoam')
+
+
+def load_mechanism(config, mechanism=None, search=()):
+    """Cantera mechanism of the manifold; tries the stored path, then by file name
+    next to the manifold, in the engine mechanisms folder and Cantera's data path."""
+    import cantera as ct
+    stored = str(mechanism or config['mechanism'])
+    candidates = [stored]
+    name = Path(stored.replace('\\', '/')).name
+    here = Path(__file__).resolve().parent
+    for folder in (*map(Path, search), here / 'mechanisms', here):
+        candidates += [str(folder / name), *map(str, sorted(folder.glob('*/' + name)))]
+    if name != stored:
+        candidates.append(name)
+    errors = []
+    for candidate in dict.fromkeys(candidates):
+        try:
+            return ct.Solution(candidate)
+        except Exception as error:  # Cantera raises CanteraError / OSError / ValueError
+            errors.append(f'{candidate}: {str(error).splitlines()[0] if str(error) else error}')
+    raise ValueError('FGM mechanism cannot be loaded for the solver thermo fields '
+                     f'(R, Cv, hc): {stored}. Tried: ' + '; '.join(errors[:4]))
+
+
+def thermo_auxiliary(gas, names, values, pressure):
+    """Append R, Cv=Cp-R and formation enthalpy hc(298.15 K), all linear in Favre Y.
+
+    Existing auxiliary columns are replaced, so the call is idempotent."""
+    keep = [i for i, n in enumerate(names) if n not in THERMO_AUXILIARY]
+    names = [names[i] for i in keep]
+    if len(keep) != values.shape[-1]:
+        values = values[..., keep]
+    missing = [s for s in gas.species_names if 'Y_' + s not in names]
+    if missing:
+        raise ValueError('Table lacks mechanism species columns: ' + ', '.join(missing[:8]))
+    import cantera as ct
+    y = values[..., [names.index('Y_' + s) for s in gas.species_names]]
+    R = np.einsum('...i,i->...', y, ct.gas_constant / gas.molecular_weights)
+    gas.TP = 298.15, pressure
+    hf = gas.standard_enthalpies_RT * ct.gas_constant * gas.T / gas.molecular_weights
+    hc = np.einsum('...i,i->...', y, hf)
+    cv = values[..., names.index('cp_J_kg_K')] - R
+    if np.any(cv <= 0):
+        raise ValueError('Nonpositive Cv')
+    return names + list(THERMO_AUXILIARY), np.concatenate(
+        [values, np.stack([R, cv, hc], axis=-1)], axis=-1)
+
+
+def export_foam(path, axes, columns, values, reference_pressure=None):
     """Versioned dictionary contract independent of any solver ABI."""
     def scalar_list(f, name, x):
         f.write(f'{name}\n{len(x)}\n(\n')
@@ -71,6 +128,8 @@ def export_foam(path, axes, columns, values):
         for i, alias in enumerate(aliases):
             scalar_list(f, alias, values[..., i].ravel(order='C'))
         f.write('}\n')
+        if reference_pressure is not None:
+            f.write(f'referencePressure {float(reference_pressure):.17g};\n')
 
 
 def _pdf_job(mean, *, work, z, g, rho_i, sources, frozen_source_eta_index=None):
@@ -106,17 +165,19 @@ def mean_grid(z, count, extra, mode, z_st, power=3.):
 
 
 def generate(folder, output='output/pdf_table', mean_count=51,
-             segregations=(0., .01, .05, .1, .25, .5, .9, 1.), log=print, overwrite=False, extra_means=(), max_cpu=10, mean_grid_mode='augmented'):
+             segregations=(0., .01, .05, .1, .25, .5, .9, 1.), log=print, overwrite=False, extra_means=(), max_cpu=10, mean_grid_mode='augmented',
+             write_csv=False):
     worker_count(max_cpu, mean_count)
     if Path(folder).resolve() == Path(output).resolve():
         raise ValueError('Manifold input and PDF output folders must be different')
     with output_directory(output, 'pdf', overwrite) as stage:
-        _generate(folder, stage, mean_count, segregations, log, extra_means, max_cpu, mean_grid_mode)
+        _generate(folder, stage, mean_count, segregations, log, extra_means, max_cpu, mean_grid_mode, write_csv)
     log(f'Completed: {Path(output).resolve()}')
     return Path(output)
 
 
-def _generate(folder, output, mean_count, segregations, log, extra_means=(), max_cpu=10, mean_grid_mode='augmented'):
+def _generate(folder, output, mean_count, segregations, log, extra_means=(), max_cpu=10, mean_grid_mode='augmented',
+              write_csv=False):
     folder, out = Path(folder), Path(output)
     if isinstance(mean_count, bool) or not isinstance(mean_count, int) or mean_count < 2:
         raise ValueError('mean_count must be an integer >= 2')
@@ -141,6 +202,12 @@ def _generate(folder, output, mean_count, segregations, log, extra_means=(), max
     if normalized and (h[0] != -1 or h[-1] != (1 if gain else 0) or not np.any(h==0)):
         raise ValueError('Normalized enthalpy axis must include its bounds and adiabatic zero')
     names = list(columns)
+    config = meta.get('config') or {}
+    # Load the mechanism before the long integration so a missing file fails early.
+    gas = load_mechanism(config, search=(folder,)) if config.get('mechanism') else None
+    if gas is None:
+        log('Solver thermo fields skipped: manifold metadata has no mechanism '
+            '(fgmTable is not solver-ready; run openfoam/tools/prepare_table.py)')
     rho_i = names.index('rho_kg_m3')
     if np.any(v[..., rho_i] <= 0):
         raise ValueError('Density must be positive')
@@ -175,13 +242,21 @@ def _generate(folder, output, mean_count, segregations, log, extra_means=(), max
         raise FileExistsError('Choose a new PDF output directory')
     axes = dict(Zmean=means,Zseg=g,c=c)
     axes['eta' if normalized else 'enthalpyDefect'] = h
+    pressure = float(config['pressure']) if gas is not None else None
+    if gas is not None:
+        # Solver-ready in place: FGMThermo needs R, Cv, hc and referencePressure.
+        names, result = thermo_auxiliary(gas, names, result, pressure)
+        columns = np.array(names)
     np.savez_compressed(out/'table.npz', **axes, values=result, columns=columns)
-    with (out/'table.csv').open('w', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        writer.writerow([*axes, *names])
-        for index in np.ndindex(result.shape[:-1]):
-            writer.writerow([*[axis[i] for axis,i in zip(axes.values(),index)], *result[index]])
-    export_foam(out/'fgmTable',axes,columns,result)
+    if write_csv:
+        # Nothing reads table.csv; at production size it is ~1 GB and the
+        # slowest step of this stage, so it is written only on request.
+        with (out/'table.csv').open('w', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow([*axes, *names])
+            for index in np.ndindex(result.shape[:-1]):
+                writer.writerow([*[axis[i] for axis,i in zip(axes.values(),index)], *result[index]])
+    export_foam(out/'fgmTable',axes,columns,result,pressure)
     info = dict(schema='fgm-pdf-3' if gain else ('fgm-pdf-2' if normalized else 'fgm-pdf-1'), axes=list(axes), shape=list(result.shape), columns=names,
         source=str(folder.resolve()), source_metadata=meta, extra_means=extra.tolist(), mean_grid_mode=mean_grid_mode,
         max_cpu=max_cpu, workers=workers, parallel_backend='shared-memory-threads',
@@ -199,8 +274,38 @@ def _generate(folder, output, mean_count, segregations, log, extra_means=(), max
         info['enthalpy_lookup'] = 'h_mean=h_ad_mean+eta*(h_ad_mean-h_min_mean). At fixed c,eta, physical h varies with Z; delta is on eta, not physical h. Bounds are Favre averaged fields.'
         if gain:
             info['enthalpy_lookup'] += ' For eta>0 use h_mean=h_ad_mean+eta*(h_max_mean-h_ad_mean) instead.'
+    if gas is not None:
+        info['thermo_auxiliary'] = ('R and hFormation(298.15 K) linear in Favre Y; Cv=Cp-R. '
+                                    'No chemistry reevaluation at mean T.')
+        info['openfoam'] = ('fgmTable is solver-ready (schemaVersion 3, referencePressure, '
+                            'R/Cv/hc); fgmCarrierThermo is the spray carrier thermo')
     (out/'metadata.json').write_text(json.dumps(info, indent=2),encoding='utf-8')
+    if gas is not None:
+        info['solver_ready'] = _solver_ready(out, info, names, pressure, log)
+        (out/'metadata.json').write_text(json.dumps(info, indent=2),encoding='utf-8')
     return out
+
+
+def _solver_ready(out, info, names, pressure, log):
+    """Write the spray carrier thermo next to the table and report solver coverage."""
+    missing = [n for n in SOLVER_FIELDS if n not in names]
+    if missing:
+        log('WARNING: fgmTable is not solver-ready, missing fields: ' + ', '.join(missing))
+        return dict(referencePressure=pressure, solvers=[], missing_fields=missing)
+    spray = dict(fgmCarrierThermo=False)
+    try:
+        from openfoam.tools.prepare_spray_thermo import prepare as prepare_carrier
+        prepare_carrier(out, metadata=out/'metadata.json')
+        spray['fgmCarrierThermo'] = True
+    except Exception as error:  # spray only: gas-phase solvers still use the table
+        spray['error'] = str(error)
+        log(f'WARNING: spray carrier thermo (fgmCarrierThermo) not written: {error}')
+    solvers = [s for s in FGM_SOLVERS if spray['fgmCarrierThermo'] or 'Spray' not in s
+               and s != 'sprayFGMFoam']
+    log(f'Solver-ready fgmTable: referencePressure {pressure:.12g} Pa, '
+        f'{len(names)} columns; solvers: {", ".join(solvers)}')
+    return dict(referencePressure=pressure, solvers=solvers, **spray,
+                required_fields=list(SOLVER_FIELDS))
 
 
 def main():
@@ -213,9 +318,10 @@ def main():
     parser.add_argument('--mean-grid-mode',choices=['exact','augmented'],default='augmented')
     parser.add_argument('--extra-means',default='',help='Comma-separated additional Zmean nodes')
     parser.add_argument('--segregations',default='0,0.01,0.05,0.1,0.25,0.5,0.9,1')
+    parser.add_argument('--csv',action='store_true',help='Also write table.csv (large; not read by any solver)')
     args = parser.parse_args()
     generate(args.folder,args.output,args.mean_count,[float(x) for x in args.segregations.split(',')], overwrite=args.overwrite,
-             max_cpu=args.max_cpu, extra_means=[float(x) for x in args.extra_means.split(',') if x.strip()],mean_grid_mode=args.mean_grid_mode)
+             max_cpu=args.max_cpu, extra_means=[float(x) for x in args.extra_means.split(',') if x.strip()],mean_grid_mode=args.mean_grid_mode,write_csv=args.csv)
 
 
 if __name__ == '__main__':

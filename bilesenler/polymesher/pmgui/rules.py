@@ -40,6 +40,9 @@ class RuleContext:
     face_view: bool = False        # CAD / surface shown (faces have their CAD tag)
     hidden_faces_any: bool = False
     has_report: bool = False
+    task_update_rule: str = ""     # rule key of the main action of the task selected in the workflow tree
+    task_chain_n: int = 0          # backend tasks "update up to here" would run for the selected task
+    task_revert_ok: bool = False   # the selected task has a result / state to revert
 
 
 def _all(*conds):
@@ -121,4 +124,12 @@ def compute(c: RuleContext):
     r["report.console"] = (True, "")
     r["help"] = (True, "")
     r["task.goto"] = (True, "")
+    r["view.panels"] = (True, "")
+    # commands of the task selected in the workflow tree
+    r["task.update"] = r[c.task_update_rule] if c.task_update_rule in r else (False, "Önce iş akışında bir görev seçin.")
+    r["task.update_to"] = _all(idle, backend, (c.task_chain_n > 0,
+                                              "Seçili göreve kadar çalıştırılacak görev yok: üretim görevleri güncel."),
+                            sizes if c.has_geometry else (True, ""))
+    r["task.revert"] = _all(idle, (c.task_revert_ok, "Geri alınacak bir şey yok: görev henüz tamamlanmadı "
+                                                     "(geometri için yeniden içe aktarın)."))
     return r

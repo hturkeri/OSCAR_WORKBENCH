@@ -6,7 +6,9 @@ asil yuzlere eslenir, patch isimleri korunur; kesim yuzu 'arayuz_1' (type patch)
 asil cfg'nin patch / periodic disindaki satirlari aynen, patch satirlari yeni yuz numaralariyla.
 
 Kullanim:
-  a0_bolge_bol.py <vaka.cfg> <cikis_dizini> px py pz nx ny nz [--ek "anahtar deger" ...]
+  a0_bolge_bol.py <vaka.cfg> <cikis_dizini> px py pz nx ny nz [--arayuz <yama adi>] [--ek "anahtar deger" ...]
+--arayuz: kesim yuzunun yama adi (varsayilan arayuz_1). Uc bolge icin ikinci kesim, ilk kesimin bir bolge cfg'sine
+baska bir adla (ornegin arayuz_2) uygulanir; ilk kesimin arayuz yamasi siradan bir yama gibi korunur.
 Cikis: bolge1.step bolge2.step bolge1.cfg bolge2.cfg (bolge1: n yonunun ters tarafi), harita.json
 """
 import json, math, os, sys
@@ -43,6 +45,10 @@ def main():
     ek = []
     if '--ek' in a:
         ek = a[a.index('--ek') + 1:]
+        a = a[:a.index('--ek')]
+    arayuz = 'arayuz_1'
+    if '--arayuz' in a:
+        arayuz = a[a.index('--arayuz') + 1]
     nn = math.sqrt(sum(x * x for x in N)); N = [x / nn for x in N]
     os.makedirs(out, exist_ok=True)
     base = os.path.dirname(os.path.abspath(cfg))
@@ -113,7 +119,7 @@ def main():
             d, f = esle(pt)
             # duzlem uzerinde ve asil yuzlerin hicbirinde degilse: arayuz
             if dpl < 1e-9 * R and d > 1e-7 * R:
-                key = ('arayuz_1', 'patch')
+                key = (arayuz, 'patch')
             else:
                 if d > 1e-6 * R:
                     raise SystemExit('yuz %d asil yuzlere eslenemedi (d=%g)' % (t, d))
@@ -124,7 +130,7 @@ def main():
                     hk[t] = {'asil': f, 'patch': None}  # defaultPatch'e kalir
                     continue
             grup.setdefault(key, []).append(t)
-            hk[t] = {'asil': f if key[0] != 'arayuz_1' else None, 'patch': key[0]}
+            hk[t] = {'asil': f if key[0] != arayuz else None, 'patch': key[0]}
         harita[nm] = hk
         with open(os.path.join(out, nm + '.cfg'), 'w', encoding='utf-8') as c:
             c.write('# A0 kanit deneyi: tools/a0_bolge_bol.py ile uretildi (%s, duzlem P=%s n=%s)\n' % (os.path.basename(cfg), P, N))

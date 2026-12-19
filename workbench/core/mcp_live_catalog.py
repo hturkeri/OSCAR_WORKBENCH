@@ -166,7 +166,8 @@ GUI_TOOLS = [
     _t("settings_catalog",
        "Arayüzdeki tüm ayarlar. cell verilirse: Özellikler panelindeki her ayar yolu (tür, değer), motorun açılabilir "
        "parametreleri (anahtar, birim, değer), çalıştırma konumu (Ağ / Çözüm), hücreye özgü düzenleyiciler (OSCAR "
-       "Private kurulum bölümleri ve varsayılanları, Swirler ön ayarları, isterler). cell verilmezse: program "
+       "Private kurulum bölümleri ve varsayılanları, Swirler ön ayarları, isterler, MiHAD CFD Çözüm hücresinin "
+       "başlangıç alanı kaynağı init_source = auto | self | linked | none). cell verilmezse: program "
        "seçenekleri (Araçlar > Seçenekler), birim sistemleri, HPC profili.",
        {"cell": {"type": "string", "description": _REF_CELL},
         "defaults": {"type": "boolean", "default": True, "description": "bilinen varsayılanları da ver"}}, ro=True),

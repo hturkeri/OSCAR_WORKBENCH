@@ -430,27 +430,31 @@ _PAINTERS = {
 PACK_THEME = "light"
 _PACK_MAP = {"open": "open", "save": "save", "import": "import", "task_import": "import", "undo": "undo",
              "stop": "stop", "prefs": "settings", "iso": "geometry", "clip": "section", "select": "select_face",
-             "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search"}
+             "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search",
+             "volume_mesh": "task_volume", "help": "shortcuts", "workflow": "flow", "grp_geometry": "geometry",
+             "grp_zones": "boundary", "grp_mesh": "mesh"}
 _RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 _svg_cache = {}
 
 
 def _pack_renderer(name):
-    pack = _PACK_MAP.get(name)
-    if not pack:
-        return None
-    if pack not in _svg_cache:
+    """Pack SVG of an icon key: the file named like the key (ribbon icons, see mihad_icons/serit_simgeleri_uret.py),
+    else the pack v1 file the key is mapped to."""
+    if name not in _svg_cache:
         r = None
-        path = os.path.join(_RES, "mihad_icons", PACK_THEME, pack + ".svg")
-        if os.path.isfile(path):
-            try:
-                from PyQt5.QtSvg import QSvgRenderer
-                r = QSvgRenderer(path)
-                r = r if r.isValid() else None
-            except ImportError:
-                r = None
-        _svg_cache[pack] = r
-    return _svg_cache[pack]
+        for pack in (name, _PACK_MAP.get(name)):
+            path = os.path.join(_RES, "mihad_icons", PACK_THEME, pack + ".svg") if pack else ""
+            if path and os.path.isfile(path):
+                try:
+                    from PyQt5.QtSvg import QSvgRenderer
+                    r = QSvgRenderer(path)
+                    r = r if r.isValid() else None
+                except ImportError:
+                    r = None
+                if r is not None:
+                    break
+        _svg_cache[name] = r
+    return _svg_cache[name]
 
 
 def pixmap(name, size=16, dpr=None):

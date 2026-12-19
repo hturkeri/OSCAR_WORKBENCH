@@ -18,6 +18,7 @@ TASKS_TR = ["Geometriyi İçe Aktar", "Sınır Bölgelerini Tanımla", "Periyodi
 TASK_ICONS = ["task_import", "task_zones", "task_periodic", "task_local", "task_surface", "task_layers", "task_volume"]
 OPTIONAL = {T_PERIODIC, T_LOCAL, T_LAYERS}
 RESULT_TASKS = {T_IMPORT, T_SURFACE, T_VOLUME}  # tasks that produce a file result
+ROOT_TITLE = "İş Akışı"
 
 
 def task_title(i):
@@ -63,11 +64,13 @@ def display_status(base, running=False, blocked_reason=""):
 
 
 class WorkflowTree(QtWidgets.QTreeWidget):
-    """Task tree: top-level items = tasks, children = entries of the project (periodic pairs, local sizes,
-    boundary-layer setting). Offers the QListWidget-like API used by the existing code and tests:
-    currentRow(), setCurrentRow(i), signal currentRowChanged(int)."""
+    """Task tree: one collapsible root ("İş Akışı"), below it the tasks, below a task the entries of the project
+    (periodic pairs, local sizes, boundary-layer setting). Offers the QListWidget-like API used by the existing
+    code and tests: currentRow(), setCurrentRow(i), item(i), count(), signal currentRowChanged(int).
+    Right click on a task emits taskMenuRequested(task, global position)."""
     currentRowChanged = QtCore.pyqtSignal(int)
     childSelected = QtCore.pyqtSignal(int, int)  # task, child index
+    taskMenuRequested = QtCore.pyqtSignal(int, QtCore.QPoint)
 
     def __init__(self, sizes, parent=None):
         super().__init__(parent)
@@ -86,12 +89,24 @@ class WorkflowTree(QtWidgets.QTreeWidget):
         hdr.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
         hdr.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         self._row = -1
+        self.root = QtWidgets.QTreeWidgetItem([ROOT_TITLE, ""])
+        self.root.setData(0, Qt.UserRole, (-1, -1))
+        self.root.setFlags(Qt.ItemIsEnabled)  # a heading: collapses / expands, is never the current task
+        self.root.setIcon(0, icons.icon("workflow", sizes.icon))
+        self.root.setToolTip(0, "İş akışı (Workflow): görevler yukarıdan aşağıya yapılır. Sağ tık: görev menüsü.")
+        f = self.root.font(0)
+        f.setBold(True)
+        self.root.setFont(0, f)
+        self.addTopLevelItem(self.root)
         for i, name in enumerate(TASKS_TR):
             it = QtWidgets.QTreeWidgetItem([name, ""])
             it.setData(0, Qt.UserRole, (i, -1))
             it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            self.addTopLevelItem(it)
+            self.root.addChild(it)
+        self.root.setExpanded(True)
         self.currentItemChanged.connect(self._current_changed)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu_requested)
 
     # QListWidget-compatible API
     def currentRow(self):
@@ -101,19 +116,33 @@ class WorkflowTree(QtWidgets.QTreeWidget):
         return it.data(0, Qt.UserRole)[0]
 
     def setCurrentRow(self, row):
-        if 0 <= row < self.topLevelItemCount():
-            self.setCurrentItem(self.topLevelItem(row))
+        if 0 <= row < self.root.childCount():
+            self.root.setExpanded(True)
+            self.setCurrentItem(self.root.child(row))
 
     def count(self):
-        return self.topLevelItemCount()
+        return self.root.childCount()
 
     def item(self, row):
-        return self.topLevelItem(row)
+        return self.root.child(row)
+
+    def task_at(self, pos):
+        """Task index of the row at a viewport position (a task or one of its entries); -1 elsewhere."""
+        it = self.itemAt(pos)
+        return it.data(0, Qt.UserRole)[0] if it is not None else -1
+
+    def _menu_requested(self, pos):
+        task = self.task_at(pos)
+        if task >= 0:
+            self.setCurrentRow(task)
+            self.taskMenuRequested.emit(task, self.viewport().mapToGlobal(pos))
 
     def _current_changed(self, cur, _prev):
         if cur is None:
             return
         task, child = cur.data(0, Qt.UserRole)
+        if task < 0:
+            return
         if task != self._row:
             self._row = task
             self.currentRowChanged.emit(task)
@@ -121,7 +150,7 @@ class WorkflowTree(QtWidgets.QTreeWidget):
             self.childSelected.emit(task, child)
 
     def set_task(self, i, status, tooltip, children=(), status_text=None):
-        it = self.topLevelItem(i)
+        it = self.item(i)
         it.setIcon(0, icons.combined([status, TASK_ICONS[i]], self.sizes.icon))
         txt = status_text or STATUS_TEXT[status]
         it.setText(1, txt)
@@ -151,4 +180,4 @@ class WorkflowTree(QtWidgets.QTreeWidget):
             it.setExpanded(True)
 
     def status_of(self, i):
-        return self.topLevelItem(i).data(1, Qt.UserRole + 1)
+        return self.item(i).data(1, Qt.UserRole + 1)

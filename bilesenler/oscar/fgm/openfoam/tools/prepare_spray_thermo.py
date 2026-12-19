@@ -7,8 +7,10 @@ from pathlib import Path
 import argparse
 import json
 import re
+import sys
 import cantera as ct
 import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Absolute numerical budgets on dimensionless conserved coordinates. These
 # allow ppm-level discretization drift, not a different stream or mechanism.
@@ -37,11 +39,18 @@ def validate_coordinates(y,zmean,progress,zw,cw,elements,fuel_y,oxidizer_y,eleme
         print(f'Sayısal korunum notu: max |ΔZ|={z_error:.9g}; {Z_ABSOLUTE_BUDGET:g} mutlak sınır içinde. Element korunumu da doğrulandı; tablo değiştirilmedi.',flush=True)
     return report
 
-def prepare(constant, liquid_name=None):
+def prepare(constant, liquid_name=None, metadata=None, mechanism=None):
+    """constant: folder with table.npz; metadata defaults to its tableMetadata.json
+    (prepared case) or metadata.json (pdf_table.py output)."""
     constant = Path(constant)
-    meta = json.loads((constant / 'tableMetadata.json').read_text(encoding='utf-8'))
+    if metadata is None:
+        metadata = constant / 'tableMetadata.json'
+        if not metadata.is_file():
+            metadata = constant / 'metadata.json'
+    meta = json.loads(Path(metadata).read_text(encoding='utf-8'))
     cfg = meta['source_metadata']['config']
-    gas = ct.Solution(cfg['mechanism'])
+    from pdf_table import load_mechanism
+    gas = load_mechanism(cfg, mechanism, search=(constant, Path(meta.get('source', constant))))
     weights = dict(item.strip().split(':') for item in cfg['progress'].split(','))
     weights = {k: float(v) for k, v in weights.items()}
     beta = np.zeros(gas.n_species)

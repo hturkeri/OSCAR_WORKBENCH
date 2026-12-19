@@ -168,6 +168,109 @@ int main()
         const int v = d.addSteinerInto(-0.054, 0, 0, ch);
         check("firar kenari seridi: dis noktayla kosegen kuruldu", v >= 0 && d.recoverEdge(a, b) == Delaunay3::Rec::Recovered && d.valid());
     }
+    {
+        // A thin sector through its axis (30 degrees about x) with the options of 'mesher mimesh' (ODT in place, no quality
+        // flips): the side nodes lie on their planes only to rounding (y = O(1e-13), as after a boundary-layer move) and the
+        // nodes of side b are the rotated images of side a (periodic copy). Two neighbouring nodes of a and their images
+        // are then coplanar AND cocircular to rounding, and the Delaunay tet of the four can be flat (volume ~1e-16: the
+        // core mesh of tests/data/periyodik/pasta was rejected for one such tet). With TetMeshOptions::flatSplit meshTets
+        // splits a flat tet of four fixed points with a point at its centroid. Variants 2 and 21 hold one flat tet each
+        // without it.
+        // (Variant 20 of this family fails earlier, in the boundary recovery - a separate, known limit - and is not used.)
+        for (int variant : {0, 2, 7, 21, 33})
+        {
+            TetInput in;
+            const int n = 6;
+            const double ang = 30.0 * M_PI / 180.0, c = std::cos(ang), s = std::sin(ang);
+            auto add = [&](double x, double y, double z) {
+                in.tags.push_back(in.tags.size() + 1), in.xyz.insert(in.xyz.end(), {x, y, z});
+                return int(in.tags.size()) - 1;
+            };
+            std::vector<int> ax(n + 1), a1(n + 1), a2(n + 1), b1(n + 1), b2(n + 1);
+            for (int i = 0; i <= n; ++i)
+            {
+                const double x = 3.1 * i + 0.37 * std::sin(1.7 * i + variant), r1 = 4.8 + 0.3 * std::sin(2.3 * i + 0.7 * variant), r2 = 9.0;
+                const double y1 = 1e-13 * std::sin(5.1 * i + variant), y2 = 1e-13 * std::cos(3.3 * i + variant);
+                ax[std::size_t(i)] = add(x, 0, 0);
+                a1[std::size_t(i)] = add(x, y1, r1), a2[std::size_t(i)] = add(x, y2, r2);
+                b1[std::size_t(i)] = add(x, c * y1 - s * r1, s * y1 + c * r1), b2[std::size_t(i)] = add(x, c * y2 - s * r2, s * y2 + c * r2);
+            }
+            auto tri = [&](int f, int p, int q, int r) { in.tri.insert(in.tri.end(), {p, q, r}), in.triFace.push_back(f); };
+            for (std::size_t i = 0; i < std::size_t(n); ++i)
+            {
+                for (int side = 0; side < 2; ++side)
+                {
+                    const auto &r1 = side ? b1 : a1, &r2 = side ? b2 : a2;
+                    tri(1 + side, ax[i], ax[i + 1], r1[i + 1]), tri(1 + side, ax[i], r1[i + 1], r1[i]);
+                    tri(1 + side, r1[i], r1[i + 1], r2[i + 1]), tri(1 + side, r1[i], r2[i + 1], r2[i]);
+                }
+                tri(3, a2[i], a2[i + 1], b2[i + 1]), tri(3, a2[i], b2[i + 1], b2[i]);
+            }
+            for (int e = 0; e < 2; ++e)
+            {
+                const std::size_t i = e ? std::size_t(n) : 0;
+                tri(4 + e, ax[i], a1[i], b1[i]), tri(4 + e, a1[i], a2[i], b2[i]), tri(4 + e, a1[i], b2[i], b1[i]);
+            }
+            TetVolume v;
+            v.tag = 1;
+            for (int f = 1; f <= 5; ++f) v.faces.push_back({f, true});
+            const bool oriented = orientVolume(in, v);
+            in.volumes.push_back(v);
+            double vSurf = 0; // enclosed volume from the oriented surface
+            for (std::size_t t = 0; t < in.triFace.size(); ++t)
+            {
+                const double *p = &in.xyz[3 * std::size_t(in.tri[3 * t])], *q = &in.xyz[3 * std::size_t(in.tri[3 * t + 1])], *r = &in.xyz[3 * std::size_t(in.tri[3 * t + 2])];
+                const double det = p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0]) + p[2] * (q[0] * r[1] - q[1] * r[0]);
+                vSurf += (v.faces[std::size_t(in.triFace[t] - 1)].second ? 1 : -1) * det / 6;
+            }
+            in.size = [](double, double, double) { return 6.0; };
+            TetMeshOptions o;
+            o.odtRounds = 4, o.odtInPlace = true, o.qualityFlips = false, o.refine = 1.2, o.sliverFix = 0.3, o.sliverSplit = 0;
+            if (variant == 2 || variant == 21) // without the split (the default) these two hold a flat tet
+            {
+                TetOutput o0;
+                const auto m0 = meshTets(in, o0, o);
+                std::vector<double> x0 = in.xyz;
+                x0.insert(x0.end(), o0.newXyz.begin(), o0.newXyz.end());
+                int flat0 = 0;
+                for (std::size_t t = 0; t < o0.tetVolume.size(); ++t)
+                {
+                    const double* P[4];
+                    for (std::size_t k = 0; k < 4; ++k) P[k] = &x0[3 * std::size_t(o0.tet[4 * t + k])];
+                    double l2 = 0;
+                    for (int i = 0; i < 4; ++i)
+                        for (int k = i + 1; k < 4; ++k)
+                            l2 = std::max(l2, (P[i][0] - P[k][0]) * (P[i][0] - P[k][0]) + (P[i][1] - P[k][1]) * (P[i][1] - P[k][1]) + (P[i][2] - P[k][2]) * (P[i][2] - P[k][2]));
+                    flat0 += !(pred::orient3d(P[0], P[1], P[2], P[3]) / 6 > 1e-14 * l2 * std::sqrt(l2));
+                }
+                check(("eksenden gecen ince sektor (varyant " + std::to_string(variant) + "): bolme kapaliyken duz tet var (testin konusu)").c_str(),
+                      m0.ok && flat0 == 1 && m0.splits == 0);
+            }
+            o.flatSplit = 1e-9; // the last resort of 'mesher mimesh' (MiMesh.FlatTetSplit)
+            TetOutput out;
+            const auto m = meshTets(in, out, o);
+            std::vector<double> x = in.xyz;
+            x.insert(x.end(), out.newXyz.begin(), out.newXyz.end());
+            int flat = 0;
+            double V = 0;
+            for (std::size_t t = 0; t < out.tetVolume.size(); ++t)
+            {
+                const double* P[4];
+                for (std::size_t k = 0; k < 4; ++k) P[k] = &x[3 * std::size_t(out.tet[4 * t + k])];
+                const double vol = pred::orient3d(P[0], P[1], P[2], P[3]) / 6;
+                double l2 = 0;
+                for (int i = 0; i < 4; ++i)
+                    for (int k = i + 1; k < 4; ++k)
+                        l2 = std::max(l2, (P[i][0] - P[k][0]) * (P[i][0] - P[k][0]) + (P[i][1] - P[k][1]) * (P[i][1] - P[k][1]) + (P[i][2] - P[k][2]) * (P[i][2] - P[k][2]));
+                V += vol, flat += !(vol > 1e-14 * l2 * std::sqrt(l2)); // polyMesher's zero-volume test of the core tets
+            }
+            const std::string w = "eksenden gecen ince sektor (varyant " + std::to_string(variant) + "): ";
+            check((w + "yuzey yonlendirildi, ag tamam").c_str(), oriented && m.ok && !out.tetVolume.empty());
+            check((w + "duz (sifir hacimli) tet yok").c_str(), flat == 0);
+            check((w + "hacim korunuyor").c_str(), std::abs(V / std::abs(vSurf) - 1) < 1e-9);
+            if (variant == 2 || variant == 21) check((w + "duz tet bir noktayla bolundu").c_str(), m.splits >= 1);
+        }
+    }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
 }

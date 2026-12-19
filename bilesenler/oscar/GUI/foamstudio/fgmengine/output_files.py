@@ -11,7 +11,8 @@ def inspect_output(output, kind):
     out = Path(output).resolve()
     if not out.exists():return []
     if not out.is_dir():raise ValueError('Çıktı yolu bir klasör olmalı: '+str(out))
-    fixed = {'manifold.npz', 'manifold.csv'} if kind == 'manifold' else {'table.npz', 'table.csv', 'fgmTable'}
+    fixed = {'manifold.npz', 'manifold.csv'} if kind == 'manifold' else {'table.npz', 'table.csv', 'fgmTable',
+                                                                         'fgmCarrierThermo', 'fgmCarrierThermo.json'}
     if kind == 'manifold':
         fixed.update({'equilibrium_comparison.csv','equilibrium_report.md','equilibrium_comparison.png','flame_attempts.csv'})
     marker = out / 'metadata.json'

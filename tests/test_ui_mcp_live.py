@@ -213,6 +213,9 @@ def test_schema_settings_set_and_undo(win):
     assert cat_["type"] == "mesh" and cat_["run_location"]["run_mode"] in ("parallel", "serial")
     assert any(p["key"] == "maxSize" for p in cat_["engine_parameters"])
     assert cat_["context_menu"], "sağ tık menüsü listelenmeli"
+    if cat_["engine_id"] == "polymesher":                # yerel yeniden ağlama ayarı katalogda (varsayılan kapalı)
+        y = cat_["editors"]["yerel_yeniden_ag"]
+        assert y["current"]["mode"] == "kapali" and y["keys"]["yerel_yeniden_ag"]["values"] == ["kapali", "otomatik"]
     assert {x["path"] for x in st["changed"]} == {"maxSize", "bl.n"}
     assert after["cell_settings"][uid]["maxSize"] == 3.5 and after["cell_settings"][uid]["bl"] == {"n": 4}
     assert u["done"] is True
@@ -447,3 +450,22 @@ def test_istemci_kaydet_claude_desktop_and_registered_command(tmp_path, monkeypa
     finally:
         p.kill()
     assert len(rep[0]["result"]["tools"]) == len(cat.all_tools())
+
+
+def test_solution_init_source_catalog_and_set(win):
+    """MiHAD CFD Çözüm hücresi: başlangıç alanı kaynağı (init_source) kataloğu, settings_set ve sağ tık menüsü."""
+    def fn(c):
+        c.call("add_system", template_id="fluid_flow", title="Akış")
+        cat0 = c.call("settings_catalog", cell="A:solution")
+        st = c.call("settings_set", cell="A:solution", values={"init_source": "auto"})
+        cat1 = c.call("settings_catalog", cell="A:solution")
+        return cat0, st, cat1
+    cat0, st, cat1 = run_client(win, fn)
+    ed = cat0["editors"]["init_source"]
+    assert ed["value"] == "none" and ed["default"] == "none" and set(ed["choices"]) == {"auto", "self", "linked", "none"}
+    assert ed["choices"]["linked"] == "Bağlı çözüm hücresi"
+    assert st["n_changed"] == 1 and cat1["editors"]["init_source"]["value"] == "auto"
+    gt = cat0["editors"]["init_geometry_follow"]
+    assert gt["value"] == "auto" and gt["default"] == "auto" and set(gt["choices"]) == {"auto", "off"}
+    assert gt["settings_key"] == "init_geometry_follow"
+    assert any("Başlangıç Alanı" in str(x) for x in cat1.get("context_menu", []))

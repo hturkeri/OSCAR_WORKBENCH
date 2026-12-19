@@ -1,7 +1,7 @@
 // pm_kernel_select.hpp - etkin ag cekirdeginin secimi (cfg: mesher gmsh|mimesh)
 //
 // polyMesher iki cekirdekle calisacak sekilde kuruldu:
-//   gmsh    (varsayilan) Gmsh 4.15: CAD ice aktarma, yuzey agi ve cekirdek tet Gmsh'te. Bugunku davranis, bayt bayt ayni.
+//   gmsh    (varsayilan) Gmsh 5.0: CAD ice aktarma, yuzey agi ve cekirdek tet Gmsh'te. Bugunku davranis, bayt bayt ayni.
 //   mimesh  ozgun cekirdek (MiMesh, yalniz PM_OCCT derlemesinde): CAD OCCT'de, ag deposu, egri / yuz / tet aglari MiMesh'te
 //           (mimesh/mm_pure.hpp). Gmsh hicbir asamada kullanilmaz ve baslatilmaz; MiMesh'in aglayamadigi varlik acik hatadir.
 //           Her generate'te '[MIMESH]' satirlari ne uretildigini yazar.

@@ -25,7 +25,8 @@
 //               the layer columns on the final mesh
 //   WRITE       OpenFOAM polyMesh (cyclic patches matched) and/or Fluent .msh, reproducibility record
 // 'layerMethod legacy' keeps the old flow (layers added to the finished poly mesh by shrinking it): it does NOT
-// satisfy the BL-before-tet order and is kept for comparison only.  Periodic patches + layers still need it.
+// satisfy the BL-before-tet order and is kept for comparison only.  (v33.8: periodic patches + layers run BL-first too,
+// the paired columns are built as exact images; legacy is no longer needed for them.)
 //
 // Boundary-layer keywords (all lengths in geometry units; see docs/bl_once_mimari.md):
 //   layers n <N> growth <r> firstHeight <h1> | aspectRatio <A1> | transition <ratio> patches <wall patches ...>
@@ -58,6 +59,12 @@
 //                               grow: keep h_1, lower the column growth (>= 1), then drop upper layers (Fluent 'keep first layer offsets')
 //   layerTermination full       full (default): a column the floor stops is terminated completely | stair: only its
 //                               upper layers are dropped
+//   layerPinchPoint end         end (default) | error (v33.9): a surface whose only defect are point contacts (two closed pieces
+//                               of the fluid boundary touching in one point, a CAD pinch point: coincident nodes not joined by
+//                               an edge, '[SURF] cakisik_dugum (x, y, z) tur=nokta_temasi yuzler=... yamalar=...') is meshed
+//                               with layers: the columns at these nodes and at their periodic images end (reason point-contact),
+//                               the neighbours ramp down.  error: stop at REGIONS with the point / faces in the message.  Seams
+//                               (tur=dikis) and other defects always stop.  Without layers: logged only
 //   layerBlendSlope 0.3         largest change of the total thickness per unit wall distance next to a thinner column
 //   layerThicknessSmooth off    <s> [up <f>] (v29): requested total thickness limited to |dT/ds| <= s along the wall
 //                               (lower envelope, only thins; up f > 1: first raised towards thicker neighbours, at
@@ -235,6 +242,12 @@
 //                                   is removed before meshing (with its faces; they never become patches, and the
 //                                   ids of the remaining faces stay those of --list).  Typical use: one STEP with the
 //                                   fluid solid and an overlapping, not fragmented, BOI solid.
+//                                   Naming convention (v33.9): a solid whose STEP name starts with BOI (any case; then
+//                                   end, '_', '-' or space: BOI_FlameTube) is a BOI.  The GUI and Workbench write its
+//                                   'boiBody volume' line automatically (default size 0.5 x maxSize, at least minSize,
+//                                   to be set by the user); the mesher itself never changes the run: with more than one
+//                                   volume and no such line it prints "WARNING: volume <id> '<name>' is named as a body
+//                                   of influence ..." and meshes the solid as fluid.
 //   Inside a BOI the size is at most <size>; outside it grows at growthRate with the distance to the BOI surface
 //   (exact distance to a tessellation of the solid).  It caps the surface mesh (pass 2: all faces and curves, also in
 //   the parts of a face inside the BOI with faceSizing uniform, whose one-size-per-face rule it overrides there) and
@@ -248,6 +261,11 @@
 //                        small boxes around tiny CAD faces / micro edges (e.g. a fin tip) that need cells below minSize.
 //                        off (default): unchanged, byte-identical output.  See SizeFloor for the per-site decisions.
 //   --list / --tessellate print "FACEVOL <face> <volume> [<volume>...]": the volume(s) every face bounds.
+//   (v33.9) with more than one volume they also print the STEP solid names at the end of the volume lines:
+//   "volume <id>  V=<V>  name <solid name>" (--list), "VOLUME <id> <V> name <solid name>" (--tessellate).  The name is
+//   that of the solid item (MANIFOLD_SOLID_BREP / BREP_WITH_VOIDS), else of its part (product); with OCCT (PM_OCCT)
+//   from a separate XCAF read matched to the volumes by volume and centre of mass (both kernels), without OCCT from
+//   the STEP text in file order when the counts agree.  Lines of unnamed volumes are unchanged.
 //
 // Periodicity (conformal cyclic patches):
 //   periodic <A> <B> rotational ox oy oz ax ay az angleDeg | periodic <A> <B> translational dx dy dz
@@ -258,7 +276,11 @@
 //                        sides (a faceSize on either side is applied to both; a BOI touching only side B refines the
 //                        cells next to B but not B's face).  CAD vertices present on one side only (e.g. a cylinder
 //                        seam) are imprinted on the other side's edges.  Periodic patches cannot carry layers; walls
-//                        meeting them get transform-consistent layer columns.  The final mesh is checked: per pair
+//                        meeting them get transform-consistent layer columns (BL-first, v33.8: the paired columns are exact
+//                        images).  POLY (v33.9): no reflex-edge split at a periodic vertex and no wall edge promoted at a
+//                        reflex edge chain end on a periodic patch ('[PERIODIC] zincir_ucu_atlanan=N'); coincident points
+//                        of a periodic side (CAD pinch point) are paired by their faces, not by the nearest point.  The
+//                        'splitAngle 360' workaround is not needed.  The final mesh is checked: per pair
 //                        "periodic A/B: ... max point mismatch (relative to the local edge length) conformal"; above
 //                        1e-6 of the local edge the RESULT is "MESH INVALID (periodic patches not conformal)".  The
 //                        non-orthogonality / skewness across the coupled faces is reported ("cyclic A/B: ...") and
@@ -323,7 +345,7 @@
 //                        surface max size is reduced to it too, so no cell is built on larger surface triangles.
 //                        The limit applies to the finished cells measured as the cube root of the cell volume; the
 //                        final report prints the largest cell and warns if it is above the limit
-//   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 4.15) | mimesh
+//   mesher gmsh          mesh kernel: gmsh (default; CAD import, surface mesh and core tets by Gmsh 5.0) | mimesh
 //                        (in-house kernel MiMesh, built in phases: curve and surface meshes by MiMesh, CAD, tets
 //                        and periodic / pole faces still by Gmsh; see pm_kernel_select.hpp, docs/mimesh.md)
 //   tetAlgorithm hxt     hxt (default): Gmsh HXT (Mesh.Algorithm3D 10), about 4x faster than delaunay, slightly
@@ -344,8 +366,8 @@
 //   regionName <name>    region name in the record / bolge_artefakt.json (default: cfg file name)
 //   interfaceSnap on     fallback: a point that is not bit-identical is snapped onto the record and counted; off: invalid
 //                        Without these keys nothing changes (output byte-identical).  Not with surfaceLoad / surfaceImprove
-//                        on (read side) or layerMethod legacy; an interface patch carries no layers and does not touch a
-//                        periodic patch.  Output <foamCase>/bolge_artefakt.json; log lines [BOLGE]
+//                        on (read side) or layerMethod legacy; an interface patch carries no layers; it may cross a
+//                        periodic pair with 'mesher mimesh' only (contract section 7).  Output <foamCase>/bolge_artefakt.json; log lines [BOLGE]
 //
 // Layer repair rounds (thinning / collapse at the wall points of failing cells) start from the optimised mesh of
 // the previous round: only the cells around the changed layer columns start afresh and need the optimiser again.
@@ -805,7 +827,7 @@ static void memTrim()
     malloc_trim(0);
 #endif
 }
-// Determinism guard for Gmsh's HXT tet optimiser (Gmsh 4.15, contrib/hxt/tetMesh).  Its edge removal and smoothing passes
+// Determinism guard for Gmsh's HXT tet optimiser (found in Gmsh 4.15, kept for Gmsh 5.0; contrib/hxt/tetMesh).  Its edge removal and smoothing passes
 // (hxt_edgeRemoval.c, hxt_smoothing.c) write only the 'creation' half of the per-tet date record {creation, check} of
 // the tets they create, and the small polyhedron reconnection later reads 'check' of such a tet (hxtSPR_opti:
 // lastCheck, then verifyDates: creation >= lastCheck).  For a tet slot that was never used before, 'check' is the
@@ -1145,6 +1167,7 @@ struct Config
     double layerGapClearance = -1, layerGapClearanceRel = 0.5; // clearance c: length | ratio of the local base size
     double layerHeightFloor = -1, layerHeightFloorRel = 0.05;   // floor: length | ratio of the requested height
     bool layerStair = false;        // layerTermination stair | full
+    bool layerPinchError = false;   // (v33.9) layerPinchPoint error | end (default): point contacts of the surface with layers
     int layerKeepFirst = 0;         // 1 'on': keep h_1, squeeze the upper layers; 2 'grow' (Fluent-like): keep h_1, lower the growth, then drop layers
     bool layerRegularise = true;    // midpoint regularisation candidate with rollback
     std::string blRecord = "";      // BL record file ("": <output>/bl_kayit.json, "off": none)
@@ -1498,6 +1521,13 @@ static Config readConfig(const std::string& file)
             s >> v;
             if (v != "median" && v != "min" && v != "mean") throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerFirstHeightRef: median | min | mean");
             c.firstHeightRef = v == "min" ? 1 : v == "mean" ? 2 : 0;
+        }
+        else if (key == "layerPinchPoint")
+        {
+            std::string v;
+            s >> v;
+            if (v != "end" && v != "error") throw std::runtime_error(file + ":" + std::to_string(ln) + ": layerPinchPoint: end | error");
+            c.layerPinchError = v == "error";
         }
         else if (key == "layerTermination")
         {
@@ -2463,6 +2493,7 @@ struct DualOut
     std::vector<double> featAngle; // per tet vertex: largest fluid angle [deg] around its feature edges
     std::vector<int> cellVertex;   // per cell: tet vertex it was built around
     int nSplit = 0;
+    int nPerChainSkip = 0; // (v33.9) reflex edge chain ends on a periodic patch: no wall edge promoted (perVertex of buildDual)
     struct Split // a split face: its points (before orientation) and the tets on either side
     {
         int face; // its index in the final mesh (an internal face (a, new cell): stored as built)
@@ -2696,7 +2727,8 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
                              const std::vector<uint64_t>* extraFeature, // boundary edges forced to be feature edges
                              const std::unordered_map<uint64_t, char>* wallFeature, // featureEdges wall: decision taken on the original wall surface
                              bool keepRawMap, // diagnostics: out.rawMap
-                             DualGuard* guard)
+                             DualGuard* guard,
+                             const std::vector<char>* perVertex = nullptr) // (v33.9) vertices on a periodic patch (see buildDual)
 {
     ScopedTimer timer_("buildDual");
     ProfMarks pmk("buildDual");
@@ -3103,9 +3135,23 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
             if (reflexAt[q].size() == 1 && reflexCount[q] == 1) bNbr[q].push_back(p);
         }
         std::vector<uint64_t> added;
+        // (v33.9) periodic patches: the wall edge below is chosen from the tets around c (ring angles, bisector), and the
+        // core tets are not periodic - the two sides of a periodic pair would promote different edges, and the midpoint
+        // of the promoted edge (a boundary point) would have no image on the other side ("do not match ... already
+        // taken").  A chain end on a periodic patch is left as it is (no promoted edge on either side), and a periodic
+        // vertex is never the far end of a promoted edge.  PM_TEST_HOOKS=1 + PM_PERIODIC_CHAIN_END=1: old promotion.
+        const std::vector<char>* perChain = perVertex;
+        if (perChain && std::getenv("PM_TEST_HOOKS"))
+            if (const char* e = std::getenv("PM_PERIODIC_CHAIN_END"); e && std::atoi(e) == 1) perChain = nullptr;
+        auto onPerChain = [&](int v) { return perChain && size_t(v) < perChain->size() && (*perChain)[size_t(v)]; };
         for (int c = 0; c < nV; ++c)
         {
             if (reflexAt[c].size() != 1 || reflexCount[c] != 1) continue;
+            if (onPerChain(c))
+            {
+                ++out.nPerChainSkip;
+                continue;
+            }
             const uint64_t kr = reflexAt[c][0];
             Reflex& rr = reflex[kr];
             const int a = int(kr >> 32) == c ? int(kr & 0xffffffffu) : int(kr >> 32);
@@ -3117,7 +3163,7 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
             {
                 const int w = rr.nodes[k];
                 const BEdge* be = bedges.find(edgeKey(c, w));
-                if (!be || be->feature || reflexCount[w] != 0 || bedges.count(edgeKey(a, w))) continue;
+                if (!be || be->feature || reflexCount[w] != 0 || bedges.count(edgeKey(a, w)) || onPerChain(w)) continue;
                 if (bestK == 0 || std::abs(rr.cum[k] - half) < std::abs(rr.cum[bestK] - half)) bestK = k, best = w;
             }
             if (best >= 0) rr.k = bestK, rr.fin = best;
@@ -3132,7 +3178,7 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
                 for (int w : bNbr[c])
                 {
                     const BEdge& be = bedges.at(edgeKey(c, w));
-                    if (be.feature || reflexCount[w] != 0) continue;
+                    if (be.feature || reflexCount[w] != 0 || onPerChain(w)) continue;
                     double d = dot(unit(tm.pts[w] - tm.pts[c]), db);
                     if (d > bestDot) bestDot = d, best = w;
                 }
@@ -3174,7 +3220,14 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
         Vec3 m = 0.5 * (tm.pts[a] + tm.pts[b]), q = m;
         auto ec = tm.edgeCurve.find(key);
         const bool onCurve = ec != tm.edgeCurve.end();
+        // (A1, periodic + interface) an edge of a region interface that is on no CAD curve (the first core edge above a layer
+        // column on the periodic / interface edge: its lower node is the lifted column top) keeps the plain midpoint: the
+        // surface it would be projected on is the one of whichever triangle comes first, and the two regions list them in
+        // different orders (measured: parcali_sektor cut at x = 20, 2 of 210 interface points; default path unchanged)
+        const bool ifaceFree = !onCurve && !g_ifacePatch.empty() &&
+                               (ifaceTriPatch(btris[bedges.at(key).tri[0]].patch) || ifaceTriPatch(btris[bedges.at(key).tri[1]].patch));
         if (reuseX) m = guard->X.at(X.size());
+        else if (ifaceFree) {}
         else if (project && project(onCurve ? 1 : 2, onCurve ? ec->second : btris[bedges.at(key).tri[0]].surf, q) &&
                  mag(q - m) < 0.25 * mag(tm.pts[a] - tm.pts[b]))
             m = q;
@@ -3235,6 +3288,7 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
         auto decide = [&](int ci, Cut& C) -> bool {
             const int a = cand[size_t(ci)];
             const uint64_t kp = reflexAt[a][0], km = reflexAt[a][1];
+            if (perVertex && size_t(a) < perVertex->size() && (*perVertex)[size_t(a)]) return false; // (v33.9) periodic vertex: no split (both sides alike)
             if (guard && !guard->refuse.empty() && guard->refuse[size_t(a)]) return false; // degenerate piece (DualGuard)
             if (reflex.at(kp).fin < 0 || reflex.at(km).fin < 0) return false;
             auto otherEnd = [&](uint64_t key) { return int(key >> 32) == a ? int(key & 0xffffffffu) : int(key >> 32); };
@@ -3950,13 +4004,15 @@ static std::vector<int> dualDegenerateSplits(const TetMesh& tm, const DualOut& d
 // degenerate piece it is built again with those splits refused (at most two more rounds).  PM_TEST_HOOKS=1 +
 // PM_DUAL_GUARD=0 switches the net off (comparison only).
 static DualGuard g_dualGuard; // of the last dual built (report / record)
+static long g_nPointContact = 0; // (v33.9) point contacts of the surface (REGIONS, [SURF] cakisik_dugum): named in a later error message
 static int g_dualGuardPass = 0; // its pass (AUTO-SURF / AUTO-BL passes)
 static DualOut buildDual(const TetMesh& tm, double featureAngleDeg, double splitAngleDeg,
                          const std::vector<double>& alpha, const Projector& project,
                          const std::vector<uint64_t>* extraFeature = nullptr, // boundary edges forced to be feature edges
                          const std::unordered_map<uint64_t, char>* wallFeature = nullptr, // featureEdges wall: decision taken on the original wall surface
                          bool keepRawMap = false, // diagnostics: out.rawMap
-                         const std::vector<int>* preRefuse = nullptr) // DualGuard: splits refused before (pieces degenerated in the repair)
+                         const std::vector<int>* preRefuse = nullptr, // DualGuard: splits refused before (pieces degenerated in the repair)
+                         const std::vector<char>* perVertex = nullptr) // (v33.9) per tet vertex: on a periodic patch (no split, no chain-end promotion)
 {
     DualGuard& g = g_dualGuard;
     g = DualGuard();
@@ -3967,7 +4023,7 @@ static DualOut buildDual(const TetMesh& tm, double featureAngleDeg, double split
         g.refuse.assign(tm.pts.size(), 0);
         for (int a : *preRefuse) g.refuse[size_t(a)] = 1, g.refused.push_back(a), g.refusedAt.push_back(tm.pts[size_t(a)]);
     }
-    DualOut out = buildDualOnce(tm, featureAngleDeg, splitAngleDeg, alpha, project, extraFeature, wallFeature, keepRawMap, g.on ? &g : nullptr);
+    DualOut out = buildDualOnce(tm, featureAngleDeg, splitAngleDeg, alpha, project, extraFeature, wallFeature, keepRawMap, g.on ? &g : nullptr, perVertex);
     for (int round = 0; g.on && out.nSplit > 0; ++round)
     {
         const std::vector<int> bad = dualDegenerateSplits(tm, out);
@@ -3980,7 +4036,7 @@ static DualOut buildDual(const TetMesh& tm, double featureAngleDeg, double split
         if (g.refuse.empty()) g.refuse.assign(tm.pts.size(), 0);
         for (int a : bad) g.refuse[size_t(a)] = 1, g.refused.push_back(a), g.refusedAt.push_back(tm.pts[size_t(a)]);
         out = DualOut(); // memory: before the rebuild
-        out = buildDualOnce(tm, featureAngleDeg, splitAngleDeg, alpha, project, extraFeature, wallFeature, keepRawMap, &g);
+        out = buildDualOnce(tm, featureAngleDeg, splitAngleDeg, alpha, project, extraFeature, wallFeature, keepRawMap, &g, perVertex);
     }
     std::vector<Vec3>().swap(g.X);
     if (!g.refused.empty() || g.nLeft) // only then: the log of a mesh without degenerate pieces is unchanged
@@ -6352,25 +6408,103 @@ static std::vector<PointPair> pairPeriodicPoints(PolyMesh& pm, const std::vector
         const double tolMean = 0.02 * std::sqrt(areaA / std::max(1, A.size));
         std::vector<char> used(pb.size(), 0);
         double worst = 0;
-        for (int i : pa)
+        auto fail = [&](int i, const Vec3& q, double d, int j, const char* why) {
+            char buf[384];
+            std::snprintf(buf, sizeof buf, ": point (%g %g %g) mapped to (%g %g %g), nearest point of %s at %.3g (local edge %.3g)%s", pm.pts[i].x,
+                          pm.pts[i].y, pm.pts[i].z, q.x, q.y, q.z, B.name.c_str(), d, hLoc[i],
+                          why ? why : j >= 0 && used[size_t(j)] ? ", already taken by another point" : "");
+            throw std::runtime_error("periodic patches " + A.name + "/" + B.name + " do not match under the given transformation" + buf +
+                                     " (refleks kenar zinciri ucu / cakisik nokta? bkz. [PERIODIC] satirlari)");
+        };
+        // (v33.9) pass 1: the nearest image as before; a point with two (near) coincident candidates on side B (a CAD pinch
+        // point: two nodes at the same place, one per touching piece) is left to pass 2 - the nearest one alone would be
+        // the kd-tree's pick (cross pairing, or "already taken" for the second point)
+        std::vector<int> pairB(pa.size(), -1); // per point of side A: its image (index into pb)
+        std::vector<std::vector<int>> amb;     // per point of side A left to pass 2: its candidates (index into pb)
+        std::vector<size_t> ambAt;
+        for (size_t ia = 0; ia < pa.size(); ++ia)
         {
+            const int i = pa[ia];
             double d;
             Vec3 q = links[l].T.pt(pm.pts[i]);
             int j = kd.nearest(q, &d);
             const double tol = std::min(tolMean, 0.1 * hLoc[i]);
             worst = std::max(worst, d / std::max(hLoc[i], 1e-300));
-            if (d > tol || used[j])
+            if (d > tol) fail(i, q, d, j, nullptr);
+            std::vector<std::pair<double, int>> cand;
+            kd.radius(q, tol, [&](int k) { cand.push_back({mag(bp[size_t(k)] - q), k}); });
+            std::sort(cand.begin(), cand.end());
+            if (cand.size() >= 2 && cand[1].first - cand[0].first <= 0.25 * tol)
             {
-                char buf[256];
-                std::snprintf(buf, sizeof buf, ": point (%g %g %g) mapped to (%g %g %g), nearest point of %s at %.3g (local edge %.3g)%s",
-                              pm.pts[i].x, pm.pts[i].y, pm.pts[i].z, q.x, q.y, q.z, B.name.c_str(), d, hLoc[i],
-                              used[j] ? ", already taken by another point" : "");
-                throw std::runtime_error("periodic patches " + A.name + "/" + B.name + " do not match under the given transformation" + buf);
+                std::vector<int> c;
+                for (const auto& [dk, k] : cand)
+                    if (dk - cand[0].first <= 0.25 * tol) c.push_back(k);
+                amb.push_back(std::move(c)), ambAt.push_back(ia);
+                continue;
             }
-            used[j] = 1;
-            pm.pts[pb[j]] = q;
-            pairs.push_back({i, pb[j], l});
+            if (used[size_t(j)]) fail(i, q, d, j, nullptr);
+            used[size_t(j)] = 1;
+            pm.pts[pb[size_t(j)]] = q;
+            pairB[ia] = j;
         }
+        // (v33.9) pass 2: a candidate that shares a face of side B with the image of an already paired face neighbour of
+        // the point (topology, not distance); repeated while it pairs points; still undecided: stop with the message
+        if (!amb.empty())
+        {
+            std::unordered_map<int, int> posA, posB; // point -> index into pa / pb
+            for (size_t k = 0; k < pa.size(); ++k) posA[pa[k]] = int(k);
+            for (size_t k = 0; k < pb.size(); ++k) posB[pb[k]] = int(k);
+            std::vector<std::vector<int>> nbrA(pa.size()), facesB(pb.size()); // face neighbours (A) / faces (B) of the points
+            for (int f = A.start; f < A.start + A.size; ++f)
+                for (int v : pm.faces[f])
+                    for (int w : pm.faces[f])
+                        if (v != w) nbrA[size_t(posA[v])].push_back(posA[w]);
+            for (int f = B.start; f < B.start + B.size; ++f)
+                for (int v : pm.faces[f]) facesB[size_t(posB[v])].push_back(f);
+            std::vector<char> done(amb.size(), 0);
+            for (bool progress = true; progress;)
+            {
+                progress = false;
+                for (size_t m = 0; m < amb.size(); ++m)
+                {
+                    if (done[m]) continue;
+                    const size_t ia = ambAt[m];
+                    int best = -1, bestScore = 0, nBest = 0;
+                    for (int c : amb[m])
+                    {
+                        if (used[size_t(c)]) continue;
+                        int score = 0;
+                        for (int n : nbrA[ia])
+                        {
+                            const int jn = pairB[size_t(n)];
+                            if (jn < 0) continue;
+                            bool shared = false;
+                            for (int f : facesB[size_t(c)])
+                                for (int v : pm.faces[f])
+                                    if (v == pb[size_t(jn)]) shared = true;
+                            score += shared;
+                        }
+                        if (score > bestScore) best = c, bestScore = score, nBest = 1;
+                        else if (score == bestScore && score > 0) ++nBest;
+                    }
+                    if (best < 0 || nBest != 1) continue;
+                    const int i = pa[ia];
+                    used[size_t(best)] = 1;
+                    pm.pts[pb[size_t(best)]] = links[l].T.pt(pm.pts[i]);
+                    pairB[ia] = best, done[m] = 1, progress = true;
+                }
+            }
+            for (size_t m = 0; m < amb.size(); ++m)
+                if (!done[m])
+                {
+                    const int i = pa[ambAt[m]];
+                    const Vec3 q = links[l].T.pt(pm.pts[i]);
+                    fail(i, q, mag(bp[size_t(amb[m][0])] - q), amb[m][0],
+                         (", " + std::to_string(amb[m].size()) + " coincident candidate points on " + B.name + " and no shared face decides").c_str());
+                }
+            std::printf("    [PERIODIC] cakisik_nokta_eslestirme %s/%s: %zu nokta yuz komsulugu ile eslendi\n", A.name.c_str(), B.name.c_str(), amb.size());
+        }
+        for (size_t ia = 0; ia < pa.size(); ++ia) pairs.push_back({pa[ia], pb[size_t(pairB[ia])], l});
         std::printf("    periodic %s/%s: %zu point pairs, largest mismatch before snapping %.2e of the local edge length\n", A.name.c_str(),
                     B.name.c_str(), pa.size(), worst);
     }
@@ -8194,6 +8328,95 @@ static void matchFaces(const std::string& idFile)
     for (auto& [tag, moniker] : mapping) std::printf("MATCH %d %s\n", tag, moniker.c_str());
 }
 
+// (v33.9) solid names.  A volume named BOI... (BOI, then end, '_', '-' or space; any case) is a body of influence by
+// naming convention: the GUI and Workbench give it as 'boiBody volume <id> <size>'; the mesher itself only warns.
+static bool isBoiSolidName(const std::string& n)
+{
+    if (n.size() < 3) return false;
+    for (int k = 0; k < 3; ++k)
+        if (std::toupper(static_cast<unsigned char>(n[k])) != "BOI"[k]) return false;
+    return n.size() == 3 || n[3] == '_' || n[3] == '-' || n[3] == ' ';
+}
+
+static bool isStepFile(const std::string& file)
+{
+    std::string ext = std::filesystem::path(file).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return ext == ".step" || ext == ".stp";
+}
+
+// names of the solid items of a STEP file (MANIFOLD_SOLID_BREP / BREP_WITH_VOIDS), in file order; text scan, no CAD kernel
+static std::vector<std::string> stepSolidNamesText(const std::string& file)
+{
+    std::vector<std::string> names;
+    std::ifstream is(std::filesystem::u8path(file), std::ios::binary);
+    if (!is) return names;
+    const std::string t((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<size_t, std::string>> hits;
+    for (const std::string key : {"MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS"})
+        for (size_t at = t.find(key); at != std::string::npos; at = t.find(key, at + key.size()))
+        {
+            size_t q = at + key.size();
+            while (q < t.size() && std::isspace(static_cast<unsigned char>(t[q]))) ++q;
+            if (q >= t.size() || t[q] != '(') continue; // a longer keyword / a reference in another entity
+            ++q;
+            while (q < t.size() && std::isspace(static_cast<unsigned char>(t[q]))) ++q;
+            std::string n;
+            if (q < t.size() && t[q] == '\'')
+                for (++q; q < t.size(); ++q)
+                {
+                    if (t[q] == '\'' && q + 1 < t.size() && t[q + 1] == '\'') { n += '\'', ++q; continue; }
+                    if (t[q] == '\'') break;
+                    if (t[q] != '\r' && t[q] != '\n') n += t[q];
+                }
+            hits.push_back({at, n});
+        }
+    std::sort(hits.begin(), hits.end());
+    for (auto& h : hits) names.push_back(h.second);
+    return names;
+}
+
+// volume tag -> solid name ("" when unknown).  With OCCT (PM_OCCT): the solids of a separate XCAF read, matched to the
+// volumes of the model by volume and centre of mass (any kernel, assemblies too).  Without OCCT: the solid items of the
+// STEP text in file order, only when their number equals the number of volumes.  Read-only: the model is not changed.
+static std::map<int, std::string> volumeNames(const std::string& file, const pm::kern::vectorpair& vols)
+{
+    std::map<int, std::string> out;
+    if (vols.size() < 2 || !isStepFile(file)) return out; // one solid: never a BOI, no second STEP read
+#ifdef PM_OCCT
+    {
+        const std::vector<pm::mimesh::StepSolid> sol = pm::mimesh::stepSolids(file);
+        double x0, y0, z0, x1, y1, z1;
+        pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
+        const double diag = std::max(mag(Vec3{x1 - x0, y1 - y0, z1 - z0}), 1e-300);
+        std::vector<char> used(sol.size(), 0);
+        for (auto& [d, tag] : vols)
+        {
+            double m = 0, cx = 0, cy = 0, cz = 0;
+            pm::kern::geom().getMass(3, tag, m);
+            pm::kern::geom().getCenterOfMass(3, tag, cx, cy, cz);
+            int best = -1;
+            double bestErr = 0;
+            for (size_t i = 0; i < sol.size(); ++i)
+            {
+                if (used[i]) continue;
+                const double dv = std::abs(sol[i].volume - m) / std::max({std::abs(m), std::abs(sol[i].volume), 1e-300});
+                const double dc = mag(Vec3{sol[i].cx - cx, sol[i].cy - cy, sol[i].cz - cz}) / diag;
+                if (dv > 1e-4 || dc > 1e-5) continue;
+                const double err = dv + dc;
+                if (best < 0 || err < bestErr) best = int(i), bestErr = err;
+            }
+            if (best >= 0) used[best] = 1, out[tag] = sol[best].name;
+        }
+        if (!sol.empty()) return out;
+    }
+#endif
+    const std::vector<std::string> names = stepSolidNamesText(file);
+    if (names.size() == vols.size())
+        for (size_t i = 0; i < vols.size(); ++i) out[vols[i].second] = names[i];
+    return out;
+}
+
 // machine-readable face -> volume table: "FACEVOL <face> <volume> [<volume> ...]" for every face bounding a volume
 // (two volumes: a face shared by fragmented solids); lets the GUI tell fluid faces from 'boiBody volume' faces
 static void printFaceVolumes(const std::vector<CadFace>& faces)
@@ -8305,11 +8528,14 @@ static void tessellate(const std::string& file, const std::string& out, const st
     std::printf("BBOX %.10g %.10g %.10g %.10g %.10g %.10g\n", x0, y0, z0, x1, y1, z1);
     pm::kern::vectorpair vols;
     pm::kern::geom().getEntities(vols, 3);
+    const std::map<int, std::string> vname = volumeNames(file, vols); // (v33.9) "VOLUME <id> <V> name <solid name>"
     for (auto& [d, t] : vols)
     {
         double m;
         pm::kern::geom().getMass(3, t, m);
-        std::printf("VOLUME %d %.10g\n", t, m);
+        auto it = vname.find(t);
+        if (it != vname.end() && !it->second.empty()) std::printf("VOLUME %d %.10g name %s\n", t, m, it->second.c_str());
+        else std::printf("VOLUME %d %.10g\n", t, m);
     }
     std::vector<CadFace> faces = cadFaces();
     for (auto& f : faces)
@@ -8511,11 +8737,14 @@ static void listGeometry(const std::string& file)
     std::printf("bounding box (%g %g %g) - (%g %g %g)\n", x0, y0, z0, x1, y1, z1);
     pm::kern::vectorpair vols;
     pm::kern::geom().getEntities(vols, 3);
+    const std::map<int, std::string> vname = volumeNames(file, vols); // (v33.9) "volume <id>  V=<V>  name <solid name>"
     for (auto& [d, t] : vols)
     {
         double m;
         pm::kern::geom().getMass(3, t, m);
-        std::printf("volume %d  V=%g\n", t, m);
+        auto it = vname.find(t);
+        if (it != vname.end() && !it->second.empty()) std::printf("volume %d  V=%g  name %s\n", t, m, it->second.c_str());
+        else std::printf("volume %d  V=%g\n", t, m);
     }
     std::printf("%5s %-12s %12s  %-32s %s\n", "face", "type", "area", "centre", "label");
     const std::vector<CadFace> faces = cadFaces();
@@ -10260,6 +10489,7 @@ static bool readFileBytes(const std::string& file, std::string& out)
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
 static const char* const kPolyMesherVersion = "33.6";
 
+#include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
 int main(int argc, char** argv)
 {
     // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
@@ -10329,6 +10559,7 @@ int main(int argc, char** argv)
         if (kernelUp) pm::kern::session().finalize();
         kernelUp = false;
     };
+    if (pmyerel::isMode(argv[1])) return pmyerel::run(argc, argv, kernelStart, kernelStop); // pm_yerel.hpp
     if (std::string(argv[1]) == "--tessellate" || std::string(argv[1]) == "--list")
         if (const char* e = std::getenv("PM_MESHER"); e && *e)
         {
@@ -10526,6 +10757,24 @@ int main(int argc, char** argv)
         pm::kern::geom().getEntities(vols, 3);
         if (vols.empty()) throw std::runtime_error("the STEP file contains no solid (fluid volume) to mesh");
         std::map<int, std::vector<int>> boiVolFaces; // 'boiBody volume': BOI volume -> its faces (not boundary patches)
+        if (vols.size() > 1 && isStepFile(cfg.geometry))
+        {
+            // (v33.9) safety net, report only: a solid named BOI... that is not given as 'boiBody volume' is meshed as
+            // fluid.  The STEP text is scanned first, the solids are matched to volumes only when such a name exists.
+            bool any = false;
+            for (const auto& n : stepSolidNamesText(cfg.geometry)) any = any || isBoiSolidName(n);
+            if (any)
+            {
+                std::set<int> given;
+                for (auto& b : cfg.boiBodies)
+                    if (b.file.empty()) given.insert(b.volume);
+                for (auto& [v, n] : volumeNames(cfg.geometry, vols))
+                    if (isBoiSolidName(n) && !given.count(v))
+                        std::printf("WARNING: volume %d '%s' is named as a body of influence (BOI...) but there is no 'boiBody volume %d <size>' "
+                                    "line: it is meshed as FLUID and its faces are boundaries. Add the line to use it for sizing only "
+                                    "(the GUI and Workbench add it automatically).\n", v, n.c_str(), v);
+            }
+        }
         if (!cfg.boiBodies.empty())
         {
             ScopedTimer timer_("BOI bodies: check / remove BOI volumes");
@@ -10661,10 +10910,18 @@ int main(int argc, char** argv)
             int id = getPatch(pd.name, pd.type);
             for (int t : pd.faces)
             {
+                // (v33.9) a face of a BOI volume (boiBody volume) in a patch list is skipped with a warning: the BOI
+                // solid is removed before meshing, its faces are not boundaries of the fluid (e.g. a BOI face on a
+                // periodic plane picked together with the fluid face)
+                int boiOf = 0;
                 for (auto& [v, fl] : boiVolFaces)
-                    if (!faceByTag.count(t) && std::count(fl.begin(), fl.end(), t))
-                        throw std::runtime_error("patch " + pd.name + ": face " + std::to_string(t) + " belongs to the BOI volume " +
-                                                 std::to_string(v) + " (boiBody), it is not a boundary of the fluid");
+                    if (!faceByTag.count(t) && std::count(fl.begin(), fl.end(), t)) boiOf = v;
+                if (boiOf)
+                {
+                    std::printf("WARNING: patch %s: face %d belongs to the BOI volume %d (boiBody), it is not a boundary of the "
+                                "fluid - skipped\n", pd.name.c_str(), t, boiOf);
+                    continue;
+                }
                 if (!faceByTag.count(t)) throw std::runtime_error("patch " + pd.name + ": no face " + std::to_string(t));
                 faceByTag[t]->patch = id;
             }
@@ -10970,7 +11227,7 @@ int main(int argc, char** argv)
             patches[ia].isMaster = true, patches[ib].isMaster = false;
             links.push_back({ia, ib, T, pd});
         }
-        if (ifaceOn) // (v33.6, A1) interface patches: plain patches, no layers, no periodicity, not touching a periodic patch
+        if (ifaceOn) // (v33.6, A1) interface patches: plain patches, no layers, no periodicity; touching a periodic patch: mimesh only
         {
             g_ifacePatch.assign(patches.size(), 0);
             std::set<int> perCurves;
@@ -10994,10 +11251,13 @@ int main(int argc, char** argv)
                         pm::kern::vectorpair bd;
                         pm::kern::geom().getBoundary({{2, f->tag}}, bd, false, false, false);
                         for (auto& [d, t] : bd)
-                            if (perCurves.count(std::abs(t)))
+                            // an interface crossing a periodic pair (a periodic sector cut by axial planes): 'mesher mimesh'
+                            // only.  MiMesh copies the slave curves / faces itself, so the frozen master and slave curve nodes
+                            // of the interface are plain store entries; Gmsh copies a slave curve only from a master IT meshed
+                            if (perCurves.count(std::abs(t)) && pm::kern::name() != "mimesh")
                                 throw std::runtime_error("interface patch " + k.patch + " intersects a periodic patch (CAD curve " + std::to_string(std::abs(t)) +
-                                                         "): not supported (docs/bolgeli_ag_sozlesmesi.md, section 7). Cut the ring at theta = const: "
-                                                         "the periodic pair then becomes the interface between neighbouring regions");
+                                                         "): supported with 'mesher mimesh' only (docs/bolgeli_ag_sozlesmesi.md, section 7). With "
+                                                         "'mesher gmsh' the frozen interface curve cannot be the master / copy of a periodic curve");
                     }
                     if (patches[size_t(patchId[k.patch])].type == "wall")
                         std::printf("NOTE: interface patch %s has type wall; the contract expects type patch (it becomes internal faces)\n", k.patch.c_str());
@@ -11776,17 +12036,70 @@ int main(int argc, char** argv)
                 std::sort(B.standingNodes.begin(), B.standingNodes.end());
                 B.standingNodes.erase(std::unique(B.standingNodes.begin(), B.standingNodes.end()), B.standingNodes.end());
             }
+            // (v33.9) coincident nodes not joined by an edge: where they are, of which kind, which CAD faces / patches meet there
+            B.pinchNodes.clear();
+            g_nPointContact = 0;
+            std::string pinchMsg; // the same text for the error message (first 4 pairs)
+            if (!c.coUnlinked.empty())
+            {
+                const bl::Surface& ss = B.sm.s;
+                std::map<int, std::set<int>> nodeFaces, nodePatches;
+                for (const auto& pr : c.coUnlinked) nodeFaces[pr[0]], nodeFaces[pr[1]], nodePatches[pr[0]], nodePatches[pr[1]];
+                for (size_t t = 0; t < ss.tri.size(); ++t)
+                    for (int v : ss.tri[t])
+                        if (auto it = nodeFaces.find(v); it != nodeFaces.end())
+                            it->second.insert(ss.triFace[t]), nodePatches[v].insert(ss.triPatch[t]);
+                auto join = [](const std::set<int>& f, auto&& name) {
+                    std::string r;
+                    for (int x : f) r += (r.empty() ? "" : ",") + name(x);
+                    return r;
+                };
+                auto faceName = [](int f) { return std::to_string(f); };
+                auto patchName = [&](int p) { return p >= 0 && size_t(p) < patches.size() ? patches[size_t(p)].name : std::to_string(p); };
+                for (size_t k = 0; k < c.coUnlinked.size(); ++k)
+                {
+                    const int a = c.coUnlinked[k][0], b = c.coUnlinked[k][1];
+                    const blm::V3 x = ss.x[size_t(a)];
+                    char at[128];
+                    std::snprintf(at, sizeof at, "(%.6g, %.6g, %.6g)", x.x, x.y, x.z);
+                    const std::string line = std::string(at) + " tur=" + (c.coUnlinkedPoint[k] ? "nokta_temasi" : "dikis") + " yuzler=" +
+                                             join(nodeFaces[a], faceName) + " | " + join(nodeFaces[b], faceName) + " yamalar=" + join(nodePatches[a], patchName) +
+                                             " | " + join(nodePatches[b], patchName);
+                    if (k < 32) std::printf("[SURF] cakisik_dugum %s\n", line.c_str());
+                    if (k < 4) pinchMsg += (pinchMsg.empty() ? "" : "; ") + line;
+                    if (c.coUnlinkedPoint[k]) B.pinchNodes.push_back(a), B.pinchNodes.push_back(b);
+                }
+                if (c.coUnlinked.size() > 32) std::printf("[SURF] cakisik_dugum ... (%zu cift, ilk 32 yazildi)\n", c.coUnlinked.size());
+                if (c.coUnlinked.size() > 4) pinchMsg += "; ...";
+                std::sort(B.pinchNodes.begin(), B.pinchNodes.end());
+                B.pinchNodes.erase(std::unique(B.pinchNodes.begin(), B.pinchNodes.end()), B.pinchNodes.end());
+                g_nPointContact = c.nPointContact;
+            }
             if (!c.ok())
             {
                 const std::string msg = "the surface mesh is not a valid closed boundary of the fluid (free edges " + std::to_string(c.nFreeEdges) +
                                         ", non-manifold edges " + std::to_string(c.nNonManifoldEdges) + ", duplicate triangles " +
                                         std::to_string(c.nDuplicateTris) + ", degenerate triangles " + std::to_string(c.nDegenerateTris) +
                                         ", coincident nodes " + std::to_string(c.nCoincidentNodes) + linkedNote(c) + (c.orientable ? "" : ", not orientable") + ")";
-                if (B.active)
-                    throw std::runtime_error(msg + "; boundary layers need a closed manifold surface - heal the CAD model" +
+                // (v33.9) point contacts only (two pieces of the fluid touching in one point): with 'layerPinchPoint end' (default)
+                // the layers are built, the columns at these nodes and at their periodic images end (Params::endNodes)
+                const bool pinchEnd = B.active && c.pointContactsOnly() && !cfg.layerPinchError;
+                const std::string pinchWhy =
+                    pinchMsg.empty() ? std::string()
+                                     : "; coincident nodes not joined by an edge ([SURF] cakisik_dugum): " + pinchMsg +
+                                           (c.nPointContact > 0 ? " - iki akis hacmi parcasi tek noktada degiyor (CAD sikisma noktasi): MitCad'de govdeleri "
+                                                                  "minSize'dan fazla ayirin ya da ortusturun" +
+                                                                      std::string(c.pointContactsOnly() ? " (ya da 'layerPinchPoint end': bu dugumlerde katman kurulmaz)" : "")
+                                                                : std::string());
+                if (B.active && !pinchEnd)
+                    throw std::runtime_error(msg + "; boundary layers need a closed manifold surface - heal the CAD model" + pinchWhy +
                                              (repairWhy.empty() ? std::string() : "; automatic repair of the degenerate triangles refused: " + repairWhy));
-                std::printf("    WARNING: %s\n", msg.c_str());
+                if (pinchEnd)
+                    std::printf("WARNING: [BL] %ld nokta temasi: bu dugumlerde katman kurulmaz (sutun sonlandirildi, komsular rampa ile iner; "
+                                "layerPinchPoint end) - [SURF] cakisik_dugum satirlarina bakin\n", c.nPointContact);
+                else std::printf("    WARNING: %s\n", msg.c_str());
             }
+            if (!B.active || c.ok()) B.pinchNodes.clear(); // only a surface with layers that passed through its point contacts ends columns
         }
         stages.end("REGIONS", "kabuk=" + std::to_string(B.check.nShells) + " ucgen=" + std::to_string(B.check.nTris) +
                                   (B.nRepairCollapses ? " onarilan_kenar=" + std::to_string(B.nRepairCollapses) : std::string()));
@@ -11990,21 +12303,89 @@ int main(int argc, char** argv)
                 kd.build(xb);
                 std::vector<char> used(nb.size(), 0);
                 double worst = 0;
-                for (int a : na)
+                auto noImage = [&](int a, const std::string& why) {
+                    throw std::runtime_error("boundary layers: surface node (" + std::to_string(ss.x[size_t(a)].x) + ", " + std::to_string(ss.x[size_t(a)].y) +
+                                             ", " + std::to_string(ss.x[size_t(a)].z) + ") of periodic patch " +
+                                             patches[size_t(links[size_t(l)].patchA)].name + " has no image on " +
+                                             patches[size_t(links[size_t(l)].patchB)].name + why);
+                };
+                // (v33.9) two coincident nodes on side B (CAD pinch point: one node per touching piece): the nearest one alone
+                // is the kd-tree's pick; such nodes are paired in a second pass by their CAD faces (the image of every periodic
+                // CAD face of node a must be a face of its partner)
+                std::vector<int> pairJ(na.size(), -1);
+                std::vector<std::vector<int>> amb;
+                std::vector<size_t> ambAt;
+                for (size_t ia = 0; ia < na.size(); ++ia)
                 {
+                    const int a = na[ia];
                     double d = 0;
-                    const int j = kd.nearest(T.pt(toV(ss.x[size_t(a)])), &d);
-                    if (j < 0 || d > 1e-3 * hLoc[size_t(a)] || used[size_t(j)])
-                        throw std::runtime_error("boundary layers: surface node (" + std::to_string(ss.x[size_t(a)].x) + ", " + std::to_string(ss.x[size_t(a)].y) +
-                                                 ", " + std::to_string(ss.x[size_t(a)].z) + ") of periodic patch " +
-                                                 patches[size_t(links[size_t(l)].patchA)].name + " has no image on " +
-                                                 patches[size_t(links[size_t(l)].patchB)].name);
+                    const Vec3 q = T.pt(toV(ss.x[size_t(a)]));
+                    const int j = kd.nearest(q, &d);
+                    const double tol = 1e-3 * hLoc[size_t(a)];
+                    if (j < 0 || d > tol) noImage(a, "");
+                    std::vector<int> cand;
+                    kd.radius(q, tol, [&](int k) { cand.push_back(k); });
+                    if (cand.size() >= 2)
+                    {
+                        std::sort(cand.begin(), cand.end());
+                        amb.push_back(std::move(cand)), ambAt.push_back(ia);
+                        continue;
+                    }
+                    if (used[size_t(j)]) noImage(a, "");
                     used[size_t(j)] = 1;
                     worst = std::max(worst, d / hLoc[size_t(a)]);
-                    P.perPairs.push_back({a, nb[size_t(j)], l});
+                    pairJ[ia] = j;
                 }
+                if (!amb.empty())
+                {
+                    std::map<int, int> faceImage; // CAD face of side A -> its image on side B
+                    for (const auto& [fa, fb] : periodicFaces) faceImage[fa] = fb;
+                    std::vector<std::vector<int>> nodeFaces(ss.x.size());
+                    for (size_t t = 0; t < ss.tri.size(); ++t)
+                        for (int v : ss.tri[t]) nodeFaces[size_t(v)].push_back(ss.triFace[t]);
+                    for (auto& f : nodeFaces) std::sort(f.begin(), f.end()), f.erase(std::unique(f.begin(), f.end()), f.end());
+                    for (size_t m = 0; m < amb.size(); ++m)
+                    {
+                        const int a = na[ambAt[m]];
+                        std::vector<int> img; // images of the periodic CAD faces at node a
+                        for (int f : nodeFaces[size_t(a)])
+                            if (auto it = faceImage.find(f); it != faceImage.end()) img.push_back(it->second);
+                        int best = -1, nBest = 0;
+                        for (int c : amb[m])
+                        {
+                            if (used[size_t(c)]) continue;
+                            const auto& fc = nodeFaces[size_t(nb[size_t(c)])];
+                            bool all = !img.empty();
+                            for (int f : img) all = all && std::binary_search(fc.begin(), fc.end(), f);
+                            if (all) best = c, ++nBest;
+                        }
+                        if (nBest != 1)
+                            noImage(a, " (" + std::to_string(amb[m].size()) + " coincident nodes there; their CAD faces do not decide the pairing)");
+                        used[size_t(best)] = 1;
+                        worst = std::max(worst, blm::norm(toB(T.pt(toV(ss.x[size_t(a)]))) - ss.x[size_t(nb[size_t(best)])]) / hLoc[size_t(a)]);
+                        pairJ[ambAt[m]] = best;
+                    }
+                    std::printf("    [PERIODIC] cakisik_dugum_eslestirme %s/%s: %zu dugum CAD yuzleri ile eslendi\n",
+                                patches[size_t(links[size_t(l)].patchA)].name.c_str(), patches[size_t(links[size_t(l)].patchB)].name.c_str(), amb.size());
+                }
+                for (size_t ia = 0; ia < na.size(); ++ia) P.perPairs.push_back({na[ia], nb[size_t(pairJ[ia])], l});
                 std::printf("    periodic %s/%s: %zu surface node pairs for the layers (largest mismatch %.2e of the local edge)\n",
                             patches[size_t(links[size_t(l)].patchA)].name.c_str(), patches[size_t(links[size_t(l)].patchB)].name.c_str(), na.size(), worst);
+            }
+            // (v33.9) point contacts (layerPinchPoint end): no column at their nodes, nor at the periodic images of these nodes
+            P.endNodes = B.pinchNodes;
+            if (!P.endNodes.empty())
+            {
+                const std::set<int> pin(B.pinchNodes.begin(), B.pinchNodes.end());
+                for (const auto& pr : P.perPairs)
+                {
+                    if (pin.count(pr[0])) P.endNodes.push_back(pr[1]);
+                    if (pin.count(pr[1])) P.endNodes.push_back(pr[0]);
+                }
+                std::sort(P.endNodes.begin(), P.endNodes.end());
+                P.endNodes.erase(std::unique(P.endNodes.begin(), P.endNodes.end()), P.endNodes.end());
+                std::printf("    [BL] nokta_temasi sonlandirilan_dugum=%zu (temas dugumu %zu, periyodik goruntu %zu)\n", P.endNodes.size(), B.pinchNodes.size(),
+                            P.endNodes.size() - B.pinchNodes.size());
             }
             bl::Generator gen(B.sm.s, P, [](int dim, int tag, blm::V3& p) {
                 Vec3 q = toV(p);
@@ -12446,6 +12827,60 @@ int main(int argc, char** argv)
                 }
             }
             else coreGenerate();
+            // 'mesher mimesh', last resort: the core mesh holds a zero-volume tet (four boundary nodes coplanar and cocircular
+            // to rounding: two nodes of a periodic face and their images in a sector through its axis; the core check of
+            // TETREFINE rejects the mesh for it - tests/data/periyodik/pasta).  The core is meshed once more with MiMesh's
+            // flat-tet split (a point at the centroid of such a tet).  Only a run that would fail is changed.
+            if (B.active && pm::kern::name() == "mimesh")
+            {
+                long nFlat = 0;
+                {
+                    std::vector<std::size_t> nt, et, en;
+                    std::vector<double> xc, par;
+                    pm::kern::store().getNodes(nt, xc, par, -1, -1, false, false);
+                    pm::kern::store().getElementsByType(4, et, en);
+                    std::size_t mx = 0;
+                    for (std::size_t t : nt) mx = std::max(mx, t);
+                    std::vector<int> at(mx + 1, -1);
+                    for (size_t i = 0; i < nt.size(); ++i) at[nt[i]] = int(i);
+                    for (size_t t = 0; t + 3 < en.size(); t += 4)
+                    {
+                        Vec3 p[4];
+                        bool ok = true;
+                        for (int k = 0; k < 4 && ok; ++k)
+                        {
+                            const int i = en[t + size_t(k)] <= mx ? at[en[t + size_t(k)]] : -1;
+                            ok = i >= 0;
+                            if (ok) p[k] = {xc[3 * size_t(i)], xc[3 * size_t(i) + 1], xc[3 * size_t(i) + 2]};
+                        }
+                        if (!ok) continue;
+                        double lmax = 0;
+                        for (int i = 0; i < 4; ++i)
+                            for (int k = i + 1; k < 4; ++k) lmax = std::max(lmax, mag(p[i] - p[k]));
+                        // the stored orientation is not assumed (TETREFINE orients the tets it reads): |V|
+                        nFlat += !(std::abs(dot(cross(p[1] - p[0], p[2] - p[0]), p[3] - p[0])) / 6 > 1e-14 * lmax * lmax * lmax);
+                    }
+                }
+                bool haveOpt = nFlat > 0;
+                if (haveOpt)
+                {
+                    try
+                    {
+                        pm::kern::session().setOptionNumber("MiMesh.FlatTetSplit", 1);
+                    }
+                    catch (...) // MIMESH_HIBRIT (development kernel: Gmsh session and tets): no such option, nothing is retried
+                    {
+                        haveOpt = false;
+                    }
+                }
+                if (haveOpt)
+                {
+                    std::printf("[MIMESH] cekirdek aginda %ld sifir hacimli tet (es duzlemli dort sinir dugumu): cekirdek duz tet bolmesiyle yeniden orulur\n", nFlat);
+                    pm::kern::store().clearMesh(vols);
+                    coreGenerate();
+                    pm::kern::session().setOptionNumber("MiMesh.FlatTetSplit", 0);
+                }
+            }
             if (const char* df = std::getenv("PM_CB_DUMP"))
             {
                 std::FILE* f = std::fopen(df, "wb");
@@ -12598,6 +13033,10 @@ int main(int argc, char** argv)
                         bV[size_t(j)] = V;
                         qmn = std::min(qmn, ql), qmx = std::max(qmx, ql);
                         c01 += ql < 0.1, c005 += ql < 0.05, cZero += !(V > 1e-14 * lmax * lmax * lmax);
+                        if (!(V > 1e-14 * lmax * lmax * lmax) && std::getenv("PM_TEST_HOOKS") && std::getenv("PM_A0_DIAG"))
+#pragma omp critical
+                            std::printf("[TESTHOOK] zero tet V=%.3g: (%.17g %.17g %.17g) (%.17g %.17g %.17g) (%.17g %.17g %.17g) (%.17g %.17g %.17g)\n", V, p[0].x, p[0].y,
+                                        p[0].z, p[1].x, p[1].y, p[1].z, p[2].x, p[2].y, p[2].z, p[3].x, p[3].y, p[3].z);
                     }
                     qmin = qmn, qmax = qmx;
                     n01 += int(c01), n005 += int(c005), nZero += long(cZero);
@@ -12869,6 +13308,10 @@ int main(int argc, char** argv)
         // and refused on the other; the boundary points of the two sides then no longer match (pairPeriodicPoints:
         // "do not match under the given transformation ... already taken by another point").  The vertices of the
         // boundary triangles on a periodic patch are refused for the split, so both sides are built the same way.
+        // (v33.9) They are passed to buildDual as a mask of their own (no longer through the DualGuard list: the guard
+        // report stays that of the degenerate pieces, and the mask holds with PM_DUAL_GUARD=0 too); the same mask leaves
+        // the reflex edge chain ends on a periodic patch without a promoted wall edge (buildDualOnce).
+        std::vector<char> perVertexMask;
         if (!links.empty())
         {
             std::vector<char> perPatch;
@@ -12883,7 +13326,8 @@ int main(int argc, char** argv)
                         if (v >= 0 && size_t(v) < onPer.size()) onPer[size_t(v)] = 1;
             long nPer = 0;
             for (size_t v = 0; v < onPer.size(); ++v)
-                if (onPer[v]) guardRefuse.push_back(int(v)), ++nPer;
+                if (onPer[v]) ++nPer;
+            perVertexMask = std::move(onPer);
             std::printf("[PERIODIC] refleks_bolme_reddi dugum=%ld (periyodik yama dugumlerinde hucre bolunmez: iki yan ayni kurulur)\n", nPer);
         }
         std::vector<Vec3> featCrossAt; // (v33.2) centres of the boundary polygons over >= 2 CAD faces not explained by the needle guard
@@ -12891,7 +13335,10 @@ int main(int argc, char** argv)
         {
             d = buildDual(tm, cfg.featureAngle, cfg.splitAngle, alpha, B.active ? cadProject : Projector(closestPoint),
                           B.active ? &blSplitEdges : featExtra.empty() ? nullptr : &featExtra, wallFeature.empty() ? nullptr : &wallFeature,
-                          dualVerify || dualRing, guardRefuse.empty() ? nullptr : &guardRefuse);
+                          dualVerify || dualRing, guardRefuse.empty() ? nullptr : &guardRefuse, links.empty() ? nullptr : &perVertexMask);
+            if (guardRound == 0 && !links.empty())
+                std::printf("[PERIODIC] zincir_ucu_atlanan=%d (periyodik yamada biten refleks kenar zinciri: duvar kenari ozellik kenarina yukseltilmedi)\n",
+                            d.nPerChainSkip);
             if (g_feat.on) // (v33.2) [FEAT] exact counter: CAD faces per boundary polygon of the dual (before the mesh is taken over)
             {
                 const auto& ti = B.active ? triInfo0 : tm.triInfo;
@@ -14903,11 +15350,14 @@ int main(int argc, char** argv)
             try { reportSurfaceIntersections(); } catch (...) { std::printf("[TANI] yuzey kesisim taramasi yapilamadi\n"); }
             std::fflush(stdout);
         }
-        const std::string st = stages.fail(e.what());
+        std::string what = e.what();
+        if (g_nPointContact > 0 && what.find("cakisik_dugum") == std::string::npos) // (v33.9) a later stage failed on a surface with point contacts
+            what += " (yuzeyde " + std::to_string(g_nPointContact) + " nokta temasi var: bkz. [SURF] cakisik_dugum)";
+        const std::string st = stages.fail(what);
         run.result = "basarisiz:" + (st.empty() ? std::string("?") : st);
         writeRunRecord(run, stages);
         std::fflush(stdout);
-        std::cerr << "error: " << e.what() << '\n';
+        std::cerr << "error: " << what << '\n';
         rc = 1;
     }
     catch (...)

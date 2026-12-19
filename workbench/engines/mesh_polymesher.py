@@ -16,6 +16,12 @@ Gerçek arayüzler (ref/Claude_Mesher_BL):
   "tamam") ve geometri ağın üretildiği geometriyle aynıysa (`girdi.sha256` / açılıştaki STEP özeti) ağ hücre çıktısı
   olarak benimsenir (`edit_outcome`), polyMesher yeniden çalıştırılmaz. Aksi hâlde hücre "güncelleme gerekiyor" olur;
   ağ üretimi otomatik başlatılmaz.
+* Yerel yeniden ağlama (hücre ayarı `yerel_yeniden_ag: otomatik`; varsayılan `kapali` = akış aynen eskisi): güncelleme
+  `<mesher_dir>/pmyerel` paketinin `yerel_ag` işleviyle yapılır; CAD değişikliğinden sonra yalnız değişen bölge
+  ağlanır, birleşik ağ doğrudan `foamCase`'e yazılır (`constant/polyMesh/hucreEslesme`, `constant/polyMesh.onceki`),
+  durum `<hücre>/yerel_durum/` altında güncellemeler arasında kalır. HPC'de, `--faces-json` / `--split` kipleri olmayan
+  eski exe ile ya da paket yoksa nedeni günlüğe yazılıp normal akışa dönülür. Belge:
+  `bilesenler/polymesher/docs/yerel_yeniden_ag.md` bölüm 4a.
 """
 from __future__ import annotations
 
@@ -79,6 +85,219 @@ def mesher_version(backend: str) -> str | None:
         ver = None
     _VERSION_CACHE[key] = ver
     return ver
+
+
+# --------------------------------------------------------------------------------------------- yerel yeniden ağ
+YEREL_KEY = "yerel_yeniden_ag"              # hücre ayarı: "kapali" (varsayılan) | "otomatik"
+YEREL_AXIS_KEY = "yerel_bolge_eksen"        # isteğe bağlı sabit tasarım bölgesi: "x" | "y" | "z"
+YEREL_PLANES_KEY = "yerel_bolge_konumlar"   # isteğe bağlı: bir ya da iki düzlem konumu (geometri birimi, `scale` öncesi)
+YEREL_STATE = "yerel_durum"                 # hücre klasöründe pmyerel durum / önbellek dizini (güncellemeler arasında kalır)
+YEREL_CONTEXT = "wb_baglam.json"            # durum dizininde: bu durumun anlattığı ağın kimliği (hücre ağıyla eşleşmeli)
+YEREL_RECORD = "yerel_yeniden_ag.json"      # ağ klasöründe pmyerel sonuç kaydı
+YEREL_CELL_MAP = "hucreEslesme"             # constant/polyMesh altında: yeni hücre -> önceki ağdaki hücre (-1 = yeni)
+YEREL_PREVIOUS = "polyMesh.onceki"          # constant altında: üzerine yazılan önceki ağ
+YEREL_EXE_MARKERS = (b"--faces-json", b"--split")
+_YEREL_ON = ("otomatik", "acik", "açık", "on", "true", "evet", "sabit", "1")
+_YEREL_OFF = ("", "kapali", "kapalı", "off", "false", "hayir", "hayır", "0", "none")
+
+
+def yerel_setting(st: dict | None) -> tuple[str, dict | None, list[str]]:
+    """Hücre ayarlarından yerel yeniden ağ isteği: (kip, sabit_duzlemler, uyarılar).
+
+    kip "kapali" | "otomatik". `yerel_bolge_eksen` + `yerel_bolge_konumlar` ikisi de geçerliyse sabit_duzlemler
+    `{"eksen": "x", "konumlar": [a, b]}` olur (pmyerel `sabit_duzlemler`); yoksa None (bölge otomatik seçilir)."""
+    st = st or {}
+    warns: list[str] = []
+    raw = st.get(YEREL_KEY)
+    if isinstance(raw, bool):
+        mode = "otomatik" if raw else "kapali"
+    else:
+        v = str(raw if raw is not None else "").strip().lower()
+        if v in _YEREL_OFF:
+            mode = "kapali"
+        elif v in _YEREL_ON:
+            mode = "otomatik"
+        else:
+            mode = "kapali"
+            warns.append(f"'{YEREL_KEY}' ayarı tanınmadı ({raw!r}); 'kapali' ya da 'otomatik' olmalı. Kapalı sayıldı.")
+    if mode == "kapali":
+        return mode, None, warns
+    axis, planes = st.get(YEREL_AXIS_KEY), st.get(YEREL_PLANES_KEY)
+    if axis in (None, "") and planes in (None, "", []):
+        return mode, None, warns
+    ax = str(axis or "").strip().lower()
+    if isinstance(planes, str):
+        planes = [t for t in planes.replace(";", " ").replace(",", " ").split() if t]
+    elif isinstance(planes, (int, float)) and not isinstance(planes, bool):
+        planes = [planes]
+    try:
+        pos = sorted({float(x) for x in (planes or [])})
+    except (TypeError, ValueError):
+        pos = []
+    if ax not in ("x", "y", "z") or not 1 <= len(pos) <= 2:
+        warns.append(f"sabit tasarım bölgesi ayarı geçersiz ({YEREL_AXIS_KEY}={axis!r}, {YEREL_PLANES_KEY}={planes!r}): "
+                     "eksen x | y | z ve bir ya da iki farklı düzlem konumu gerekir. Bölge otomatik seçilecek.")
+        return mode, None, warns
+    return mode, {"eksen": ax, "konumlar": pos}, warns
+
+
+_YEREL_EXE_CACHE: dict = {}
+
+
+def exe_supports_yerel(backend: str) -> bool:
+    """polyMesher'da yerel yeniden ağın gerektirdiği `--faces-json` ve `--split` kipleri var mı? (ikilide işaret dizesi
+    aranır; exe çalıştırılmaz. Yol + boyut + değişiklik zamanına göre önbelleğe alınır.)"""
+    try:
+        stt = os.stat(backend)
+        key = (os.path.abspath(backend), stt.st_size, int(stt.st_mtime))
+        if key not in _YEREL_EXE_CACHE:
+            with open(backend, "rb") as f:
+                data = f.read()
+            _YEREL_EXE_CACHE[key] = all(m in data for m in YEREL_EXE_MARKERS)
+        return _YEREL_EXE_CACHE[key]
+    except OSError:
+        return False
+
+
+def load_pmyerel(mesher_dir):
+    """`<mesher_dir>/pmyerel` paketini içe aktarır (mesher dizini sys.path'te değildir; sys.path değiştirilmez).
+
+    Dönüş: (modül, None) ya da (None, neden). Paket yoksa (eski bileşen kopyası) ya da bağımlılığı (numpy) eksikse
+    neden Türkçe metindir. Başka bir dizinden yüklenmiş `pmyerel` varsa bu dizindeki ile değiştirilir."""
+    import importlib.util
+    pkg = Path(mesher_dir) / "pmyerel"
+    init = pkg / "__init__.py"
+    if not init.is_file():
+        return None, f"pmyerel paketi bulunamadı: {pkg} (eski MiHAD Mesher bileşen kopyası)"
+    cur = sys.modules.get("pmyerel")
+    try:
+        if cur is not None and getattr(cur, "__file__", None) and callable(getattr(cur, "yerel_ag", None)) \
+                and os.path.samefile(cur.__file__, init):
+            return cur, None
+    except OSError:
+        pass
+    old = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "pmyerel" or k.startswith("pmyerel.")}
+    try:
+        spec = importlib.util.spec_from_file_location("pmyerel", str(init), submodule_search_locations=[str(pkg)])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["pmyerel"] = mod
+        spec.loader.exec_module(mod)
+        if not callable(getattr(mod, "yerel_ag", None)):
+            raise ImportError("pmyerel.yerel_ag yok")
+        return mod, None
+    except Exception as exc:  # noqa: BLE001 - numpy yok, bozuk kopya ...: nedeniyle normal ağa dönülür
+        for k in [k for k in sys.modules if k == "pmyerel" or k.startswith("pmyerel.")]:
+            sys.modules.pop(k, None)
+        sys.modules.update(old)
+        return None, f"pmyerel paketi yüklenemedi ({type(exc).__name__}: {exc})"
+
+
+class _YerelFallback(Exception):
+    """Yerel yeniden ağ yapılamıyor: nedeni günlüğe yazılır, normal (tek parça) ağ akışı sürer."""
+
+
+class _YerelLog:
+    """pmyerel'in ilerleme satırlarını ve polyMesher günlük dosyalarını (durum/yeni/gunluk.txt, durum/bolgeler/b<i>/
+    gunluk.txt) hücre günlüğüne ve polyMesher.log'a aktarır. İş parçacığı açmaz: pmyerel `gunluk` ve (süreç koşarken
+    0,25 s'de bir çağrılan) `iptal` geri çağrıları çağıranın iş parçacığındadır."""
+
+    def __init__(self, state: Path, log, log_file: Path):
+        self.state, self.log = Path(state), log
+        self.off: dict[Path, int] = {}
+        self.buf: dict[Path, bytes] = {}
+        try:
+            self.fh = open(log_file, "w", encoding="utf-8", newline="\n")
+        except OSError:
+            self.fh = None
+        self._mark_existing()
+
+    def _files(self) -> list[Path]:
+        out = [self.state / "yeni" / "gunluk.txt"]
+        try:
+            out += sorted((self.state / "bolgeler").glob("*/gunluk.txt"))
+        except OSError:
+            pass
+        return out
+
+    def _mark_existing(self) -> None:
+        """Şu an var olan günlükler bitmiş koşulara aittir (yeniden gösterilmez); olmayanlar baştan izlenir."""
+        self.off, self.buf = {}, {}
+        for p in self._files():
+            try:
+                self.off[p] = os.stat(p).st_size
+            except OSError:
+                pass
+
+    def _emit(self, line: str) -> None:
+        self.log(line)
+        if self.fh is not None:
+            try:
+                self.fh.write(line + "\n")
+            except OSError:
+                pass
+
+    def message(self, line: str) -> None:
+        """pmyerel `gunluk` geri çağrısı."""
+        line = str(line)
+        start = line.startswith("polyMesher:") and line.rstrip().endswith("...")
+        if not start:
+            self.pump(final=True)
+        self._emit("[yerel ağ] " + line)
+        if start:                      # yeni polyMesher koşusu: günlüğü henüz yok, eskiler bitmiş sayılır
+            self._mark_existing()
+        if self.fh is not None:
+            try:
+                self.fh.flush()
+            except OSError:
+                pass
+
+    def pump(self, final: bool = False) -> None:
+        from .base import decode_line
+        for p in self._files():
+            try:
+                size = os.stat(p).st_size
+            except OSError:
+                continue
+            o = self.off.get(p, 0)
+            if size < o:
+                o = 0
+                self.buf.pop(p, None)
+            if size == o:
+                continue
+            try:
+                with open(p, "rb") as f:
+                    f.seek(o)
+                    data = f.read(size - o)
+            except OSError:
+                continue
+            self.off[p] = o + len(data)
+            data = self.buf.pop(p, b"") + data
+            parts = data.split(b"\n")
+            if parts[-1]:
+                self.buf[p] = parts[-1]
+            for raw in parts[:-1]:
+                self._emit(decode_line(raw + b"\n"))
+        if final:
+            for p, rest in list(self.buf.items()):
+                if rest.strip():
+                    self._emit(decode_line(rest))
+            self.buf = {}
+
+    def close(self) -> None:
+        self.pump(final=True)
+        if self.fh is not None:
+            try:
+                self.fh.close()
+            except OSError:
+                pass
+            self.fh = None
+
+
+def _read_lines(p: Path) -> list[str]:
+    try:
+        return Path(p).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
 
 
 class PolyMesherEngine(CellEngine):
@@ -407,10 +626,14 @@ class PolyMesherEngine(CellEngine):
         patches, unassigned = self._apply_default_patch(ctx, patches, unassigned, labels)
         for m in missing:
             ctx.log(f"UYARI: adlandırılmış seçim '{m}' STEP yüz adlarında bulunamadı (yama oluşturulmadı)")
-        wall_names = [n for n, t, _ in patches if t == "wall"] + ([mc.DEFAULT_PATCH] if unassigned else [])
         lines, bad = mc.apply_params(self._template(ctx), ctx.params or {})
         for k in bad:
             ctx.log(f"UYARI: parametre '{k}' cfg'ye uygulanamadı")
+        # BOI... adlı katılar akış hacmi değil etki gövdesi: boiBody volume satırı, yüzleri yama değil (pmgui.boi_auto)
+        lines, patches, unassigned, notes = mc.apply_auto_boi(info, lines, patches, unassigned, self.mesher_dir(ctx), step)
+        for n in notes:
+            ctx.log(n)
+        wall_names = [n for n, t, _ in patches if t == "wall"] + ([mc.DEFAULT_PATCH] if unassigned else [])
         lines = mc.resolve_walls(lines, wall_names)
         mode, nproc = self.run_loc(ctx)
         prof = hpc.load_profile(ctx.settings) if mode == "hpc" else None
@@ -420,6 +643,19 @@ class PolyMesherEngine(CellEngine):
         # yüzey ağı yeniden kullanımı (polyMesher parmak izini kendisi doğrular)
         ver = mesher_version(backend)
         ctx.log(f"polyMesher sürümü: {ver or 'bilinmiyor (exe --version desteklemiyor; v33.6 öncesi)'} ({backend})")
+        # yerel yeniden ağ (ayar kapalıysa aşağıdaki akış aynen eskisi gibidir)
+        yerel_mode, yerel_planes, yerel_warns = yerel_setting(st)
+        for w in yerel_warns:
+            ctx.log("UYARI: " + w)
+        yerel_note = None
+        if yerel_mode != "kapali":
+            try:
+                return self._update_yerel(ctx, backend=backend, mode=mode, omp=omp, lines=lines, patches=patches,
+                                          labels=labels, unassigned=unassigned, info=info, fluent=fluent, ver=ver,
+                                          planes=yerel_planes)
+            except _YerelFallback as exc:
+                yerel_note = str(exc)
+                ctx.log(f"UYARI: yerel yeniden ağ yapılamıyor, normal (tek parça) ağ üretilecek: {yerel_note}")
         reuse = self._supports_reuse(backend)
         surface_load = None
         if reuse:
@@ -502,7 +738,245 @@ class PolyMesherEngine(CellEngine):
             ctx.log("UYARI: periyodik yamalar nedeniyle sınır tabakası eski yöntemle (poly ağından SONRA) eklendi; "
                     "BL-çekirdek geçişi BL-önce yönteminden daha zayıf olabilir.")
             msg += "; BL eski yöntemle (periyodik)"
+        if yerel_note:
+            outputs["yerel_ag"] = {"kip": "tam", "yerel": "hayir", "neden": [yerel_note], "hucre_eslesme": None,
+                                   "onceki_ag": None}
+            msg += f"; yerel yeniden ağ yapılmadı (tek parça ağ): {yerel_note}"
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    # ------------------------------------------------------------------ yerel yeniden ağ (pmyerel)
+    def yerel_state_dir(self, ctx) -> Path:
+        return ctx.workdir / YEREL_STATE
+
+    @staticmethod
+    def _mesh_identity(case: Path) -> dict | None:
+        """Ağın ucuz kimliği: points SHA-256 + faces / owner boyutları (yerel durum bu ağı mı anlatıyor?)."""
+        pm = Path(case) / "constant" / "polyMesh"
+        try:
+            return {"points_sha256": file_sha256(pm / "points"), "faces": os.stat(pm / "faces").st_size,
+                    "owner": os.stat(pm / "owner").st_size}
+        except OSError:
+            return None
+
+    def _update_yerel(self, ctx, *, backend, mode, omp, lines, patches, labels, unassigned, info, fluent, ver,
+                      planes) -> EngineResult:
+        """Ayar açıkken ağ üretimi: `pmyerel.yerel_ag` (tam / bolgeli_ilk / yerel / ayni kararını kendisi verir).
+
+        Yapılamıyorsa (HPC, eski exe, paket yok, beklenmeyen hata) `_YerelFallback` atar; çağıran normal akışı sürdürür.
+        Birleşik ağ doğrudan `foamCase` içine yazılır (sahneleme yok): pmyerel önceki ağı ancak yenisi hazır olunca
+        `constant/polyMesh.onceki`'ye taşır, başarısız koşu önceki çıktıyı bozmaz."""
+        st = ctx.cell.settings or {}
+        wd = ctx.workdir
+        if mode == "hpc":
+            raise _YerelFallback("çalıştırma konumu HPC: yerel yeniden ağ yalnız bu bilgisayarda (seri / paralel) koşar")
+        if not exe_supports_yerel(backend):
+            raise _YerelFallback(f"bu polyMesher sürümünde yerel yeniden ağın gerektirdiği --faces-json / --split kipleri "
+                                 f"yok ({backend}); polyMesher'ı güncel kaynaktan yeniden derleyin")
+        pmy, why = load_pmyerel(self.mesher_dir(ctx))
+        if pmy is None:
+            raise _YerelFallback(why)
+        # yamalar yüz numarasıyla (pmyerel `patch ... label` satırını bölgelere taşıyamaz); numarası bilinmeyen
+        # (--list etiket vermedi) yama label ile kalır -> pmyerel nedenini söyleyip tam ağ yapar
+        ylabels = {n: labels[n] for n, _t, ids in patches if not ids and labels.get(n)}
+        extra = list(st.get("extra_cfg", []) or [])
+        cfg = mc.build_cfg(lines, geometry="geometry.step", patches=patches, labels=ylabels, output_openfoam="foamCase",
+                           output_fluent=None, bbox=info.get("bbox"), extra=extra)
+        (wd / "mesh.cfg").write_text("\n".join(cfg) + "\n", encoding="utf-8")
+        try:
+            self._write_watch_project(ctx, run_lines=cfg, patches=patches)
+        except Exception as exc:  # noqa: BLE001
+            ctx.log(f"NOT: izleme proje dosyası yazılamadı: {exc}")
+        ctx.log(f"cfg yazıldı: {wd / 'mesh.cfg'} ({len(patches)} adlı yama, atanmamış yüz: {len(unassigned)})")
+        notes: list[str] = []
+        if fluent:
+            notes.append("Fluent .msh yerel yeniden ağlamada yazılmaz (birleşik .msh üretilmez)")
+            ctx.log("NOT: yerel yeniden ağlama açıkken Fluent .msh yazılmaz ('fluent' ayarı yok sayıldı). Fluent çıktısı "
+                    f"gerekiyorsa '{YEREL_KEY}: kapali' yapın.")
+        foam = wd / "foamCase"
+        state = self.yerel_state_dir(ctx)
+        self._yerel_check_state(ctx, state, foam)
+        ctx.log("Yerel yeniden ağlama: " + ("sabit tasarım bölgesi (%s = %s)" % (
+            planes["eksen"], ", ".join("%g" % x for x in planes["konumlar"])) if planes else "otomatik (değişen bölge "
+            "önceki geometriyle karşılaştırılarak bulunur)") + f"; durum dizini: {state}")
+        t0 = time.monotonic()
+        publish(ctx, phase="mesh", gui_ready=True, log=wd / "polyMesher.log", result_dir=foam)
+        pump = _YerelLog(state, ctx.log, wd / "polyMesher.log")
+
+        def cancelled() -> bool:
+            pump.pump()
+            return ctx.cancel is not None and ctx.cancel.is_set()
+
+        env = self._env(ctx, omp)
+        saved = {k: os.environ.get(k) for k in ("PATH", "OMP_NUM_THREADS")}
+        try:
+            for k in saved:
+                if k in env:
+                    os.environ[k] = env[k]
+            try:
+                res = pmy.yerel_ag(backend, wd / "mesh.cfg", state, sabit_duzlemler=planes, gunluk=pump.message,
+                                   iptal=cancelled)
+            except Exception as exc:  # noqa: BLE001 - pmyerel'de beklenmeyen hata: normal ağ akışına dön
+                check_cancel(ctx)
+                raise _YerelFallback(f"pmyerel beklenmeyen hata verdi ({type(exc).__name__}: {exc})") from exc
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            pump.close()
+        check_cancel(ctx)
+        if not isinstance(res, dict):
+            raise _YerelFallback("pmyerel sonuç döndürmedi")
+        if res.get("durum") == "iptal":
+            from .base import EngineCancelled
+            raise EngineCancelled()
+        reasons = [str(x) for x in res.get("neden") or []]
+        if res.get("durum") != "tamam":
+            raise EngineError("MiHAD Mesher başarısız (yerel yeniden ağ): " + ("; ".join(reasons) or res.get("ozet", "?")))
+        if not has_polymesh(foam):
+            raise EngineError("MiHAD Mesher polyMesh üretmedi (foamCase/constant/polyMesh yok).")
+        kip = str(res.get("kip") or "tam")
+        # Fluent çıktısı bu ağı anlatmaz: eski dosya kaldırılır
+        if kip != "ayni":
+            (wd / "mesh.msh").unlink(missing_ok=True)
+        write_json_atomic(state / YEREL_CONTEXT, {"mesh": self._mesh_identity(foam), "foam_case": str(foam)})
+        hints = {n: t for n, t, _ in patches}
+        hints[mc.DEFAULT_PATCH] = "wall"
+        plist = patches_of(foam, hints)
+        counts = read_counts(foam)
+        hc = res.get("hucre") or {}
+        cells = int(hc.get("toplam") or counts.get("nCells") or 0)
+        prev = ctx.cell.outputs or {}
+        metrics, verdict = self._yerel_metrics(res, state, kip, cells, prev)
+        warns = [str(x) for x in res.get("uyarilar") or []]
+        for w in warns:
+            ctx.log("UYARI: " + w)
+        pmdir = foam / "constant" / "polyMesh"
+        cmap = pmdir / YEREL_CELL_MAP
+        prev_mesh = foam / "constant" / YEREL_PREVIOUS
+        kept, new = int(hc.get("korunan") or 0), int(hc.get("yeni") or 0)
+        if kip == "ayni":
+            old_y = prev.get("yerel_ag") if isinstance(prev.get("yerel_ag"), dict) else {}
+            kept, new = int((old_y.get("hucre") or {}).get("korunan") or 0), int((old_y.get("hucre") or {}).get("yeni") or 0)
+        plan = res.get("plan") or {}
+        cut = ""
+        if plan.get("konumlar"):
+            ax = "xyz"[int(plan.get("eksen", 0))] if str(plan.get("eksen", 0)).isdigit() else str(plan.get("eksen"))
+            cut = f"{ax} = " + ", ".join("%g" % float(x) for x in plan["konumlar"])
+        yerel = {"kip": kip, "yerel": res.get("yerel", "hayir"), "neden": reasons, "uyarilar": warns,
+                 "hucre": {"toplam": cells, "korunan": kept, "yeni": new},
+                 "kesim_duzlemleri": res.get("kesim_duzlemleri") or [], "kesim": cut,
+                 "bolgeler": [{"ad": b.get("ad"), "hucre": b.get("hucre"), "yeniden_kullanildi": b.get("yeniden_kullanildi"),
+                               "tasarim_bolgesi": b.get("tasarim_bolgesi"), "neden": b.get("neden")}
+                              for b in res.get("bolgeler") or []],
+                 "sureler": res.get("sureler") or {},
+                 "hucre_eslesme": str(cmap) if cmap.is_file() else None,
+                 "onceki_ag": str(prev_mesh) if prev_mesh.is_dir() else None,
+                 "kayit": str(foam / YEREL_RECORD) if (foam / YEREL_RECORD).is_file() else None,
+                 "durum_dizini": str(state), "notlar": notes}
+        kip_tr = {"tam": "tam ağ (tek parça)", "bolgeli_ilk": "bölgeli ilk kuruluş (bütün bölgeler ağlandı)",
+                  "yerel": "yerel (yalnız değişen bölge ağlandı)", "ayni": "aynı (değişiklik yok, ağ yeniden üretilmedi)"}
+        ctx.log("---- Yerel yeniden ağlama özeti ----")
+        ctx.log(f"  kip: {kip_tr.get(kip, kip)}")
+        if kip == "yerel":
+            ctx.log(f"  hücre: {cells} toplam, {kept} korundu (önceki ağdan), {new} yeniden ağlandı")
+        elif kip != "ayni":
+            ctx.log(f"  hücre: {cells} toplam (hepsi yeni; korunan hücre yok)")
+        if cut:
+            ctx.log(f"  kesim düzlemleri: {cut} (geometri birimi)")
+        for b in yerel["bolgeler"]:
+            ctx.log(f"  bölge {b['ad']}{' (tasarım bölgesi)' if b.get('tasarim_bolgesi') else ''}: {b.get('hucre')} hücre, "
+                    + ("önbellekten" if b.get("yeniden_kullanildi") else "yeniden ağlandı") + f" — {b.get('neden')}")
+        if reasons:
+            ctx.log("  neden: " + " | ".join(reasons))
+        if yerel["hucre_eslesme"]:
+            ctx.log(f"  hücre eşlemesi: {cmap}" + (f"; önceki ağ: {prev_mesh}" if yerel["onceki_ag"] else ""))
+        for n in notes:
+            ctx.log("  not: " + n)
+        outputs = {"foam_case": str(foam), "fluent_msh": None, "patches": plist, "cells": cells,
+                   "step": str(wd / "geometry.step"), "surface_file": None, "metrics": metrics, "cfg": str(wd / "mesh.cfg"),
+                   "verdict": verdict, "mesher_version": ver,
+                   "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t, _ in patches],
+                   "yerel_ag": yerel}
+        msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s); yerel yeniden ağ: {kip_tr.get(kip, kip)}"
+        if kip == "yerel":
+            msg += f", {kept} hücre korundu, {new} hücre yeniden ağlandı"
+        if cut:
+            msg += f"; kesim {cut}"
+        if reasons and kip != "yerel":
+            msg += "; neden: " + " | ".join(reasons)
+        if verdict == "valid_limits_exceeded":
+            msg += "; kalite sınırları aşıldı"
+        for n in notes:
+            msg += "; " + n
+        return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    def _yerel_check_state(self, ctx, state: Path, foam: Path) -> None:
+        """Durum dizini hücrenin şimdiki ağını anlatmıyorsa (ağ arada normal koşuyla / arayüzde üretilip benimsenerek
+        yenilenmiş, ağ klasörü silinmiş) sıfırlanır: bayat önbellekten hücre eşlemesi üretilmesin."""
+        if not (state / "durum.json").is_file():
+            return
+        rec = read_json_atomic(state / YEREL_CONTEXT, retries=1)
+        same = isinstance(rec, dict) and rec.get("mesh") is not None and rec.get("mesh") == self._mesh_identity(foam)
+        if same:
+            return
+        ctx.log("Yerel yeniden ağlama: kayıtlı durum hücrenin şimdiki ağıyla eşleşmiyor (ağ başka bir yolla yenilenmiş ya "
+                "da silinmiş); durum sıfırlandı, bu güncellemede tam ağ yapılacak.")
+        try:
+            fsutil.rmtree(state, what="Yerel yeniden ağ durum dizini")
+        except fsutil.FileLockedError as exc:
+            raise EngineError(str(exc)) from exc
+
+    @staticmethod
+    def _yerel_metrics(res: dict, state: Path, kip: str, cells: int, prev: dict) -> tuple[dict, str]:
+        """Normal koşuda polyMesher günlüğünden okunan ölçülerin karşılıkları: (metrics, verdict).
+
+        tam: tek parça koşunun günlüğü (durum/yeni/gunluk.txt). bolgeli_ilk / yerel: non-orthogonality ve skewness
+        birleşik ağın pmyerel denetiminden (`denetim.sayilar`), orthogonal quality / tet kalitesi bölge günlüklerinin en
+        küçüğü. ayni: önceki hücre çıktısındaki ölçüler."""
+        metrics: dict = {"cells": float(cells)}
+        if kip == "ayni" and isinstance(prev.get("metrics"), dict) and prev.get("cells") == cells:
+            m = dict(prev["metrics"])
+            m["cells"] = float(cells)
+            return m, str(prev.get("verdict") or "valid")
+        logs = []
+        if kip == "tam":
+            logs = [state / "yeni" / "gunluk.txt"]
+        if not logs or not logs[0].is_file():
+            logs = sorted((state / "bolgeler").glob("*/gunluk.txt")) or [state / "yeni" / "gunluk.txt"]
+        verdict = "valid"
+        no, sk, oq, tq = [], [], [], []
+        for p in logs:
+            parsed = mc.parse_mesher_log(_read_lines(p))
+            if parsed["verdict"] == "valid_limits_exceeded":
+                verdict = "valid_limits_exceeded"
+            s = parsed["summary"]
+            if "nonOrthoMax" in s:
+                no.append(float(s["nonOrthoMax"]))
+            if "skewnessMax" in s:
+                sk.append(float(s["skewnessMax"]))
+            if "min" in parsed["polyq"]:
+                oq.append(float(parsed["polyq"]["min"]))
+            if parsed["tetq"] and "min" in parsed["tetq"][0]:
+                tq.append(float(parsed["tetq"][0]["min"]))
+        say = ((res.get("denetim") or {}).get("sayilar") or {}) if kip in ("bolgeli_ilk", "yerel") else {}
+        if "non_ortho_max" in say:
+            no = [float(say["non_ortho_max"])]
+        if "carpiklik_max" in say:
+            sk = [float(say["carpiklik_max"])]
+        if no:
+            metrics["non_orthogonality_max"] = max(no)
+        if sk:
+            metrics["skewness_max"] = max(sk)
+        if oq:
+            metrics["orthogonal_quality_min"] = min(oq)
+        if tq:
+            metrics["tet_quality_min"] = min(tq)
+        if any("kalite sınır" in str(u) or str(u).startswith(("non-orthogonality", "skewness"))
+               for u in res.get("uyarilar") or []):
+            verdict = "valid_limits_exceeded"
+        return metrics, verdict
 
     def _supports_reuse(self, backend: str) -> bool:
         try:
@@ -690,7 +1164,7 @@ class PolyMesherEngine(CellEngine):
             "faces": str(self._gui_paths(state)[2]) if state.get("workdir") else None})
         env = dict(os.environ)
         env["DESIGNLOOP_SAVE_TO"] = str(self.save_path(ctx))
-        env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-4.15.dll
+        env["PATH"] = str(self.mesher_dir(ctx)) + os.pathsep + env.get("PATH", "")   # gmsh-5.0.dll
         env["QT_API"] = "pyqt5"      # Workbench ortamında PySide6 de var: qtpy kullanan modüller PyQt5'i seçsin
         be = self.backend(ctx)
         if os.path.isfile(be):

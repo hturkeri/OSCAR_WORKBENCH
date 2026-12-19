@@ -9,10 +9,13 @@ Günlük `foamstudio.core.logparse.SolverLogParser` ile çözülür (kalıntıla
 """
 from __future__ import annotations
 
+import importlib
+import json
 import os
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from workbench.core import hpc
@@ -33,6 +36,24 @@ POST_LIMIT_S = 120.0              # nazik durdurmadan sonra reconstructPar için
 # 2400 iterasyonluk çözüme göre ~-0.20 % kaydırıyordu (sınır 0.1 %).
 EWT_AVERAGE_DEFAULT = 300
 
+# Başlangıç alanı kaynağı (hücre ayarı init_source)
+INIT_SOURCES = ("auto", "self", "linked", "none")
+# Varsayılan: önceki sonuç kullanılmaz (olağan davranış). Önceki sonuçtan başlatma "Yerel Güncelleme" kipiyle ya da
+# hücrede init_source seçilerek açılır (core/yerel_guncelleme.py).
+INIT_SOURCE_DEFAULT = "none"
+INIT_SOURCE_LABELS = {"auto": "Otomatik (önceki sonuç varsa ondan)", "self": "Bu hücrenin önceki sonucu",
+                      "linked": "Bağlı çözüm hücresi", "none": "Varsayılan başlangıç değerleri"}
+# Aktarımda geometri takibi (hücre ayarı init_geometry_follow): taşınan delik / kayan duvar saptanırsa alanlar
+# geometriyle birlikte taşınır (alan_aktarim.aktar(geometri_takip=...)).
+INIT_GEOMETRY_FOLLOW = ("auto", "off")
+INIT_GEOMETRY_FOLLOW_DEFAULT = "auto"
+INIT_GEOMETRY_FOLLOW_LABELS = {"auto": "Otomatik (taşınan delik / duvar saptanırsa alanı birlikte taşı)",
+                               "off": "Kapalı (her hücre kendi konumundaki eski değeri alır)"}
+PREV_DIR = "onceki_sonuc"          # <workdir>/onceki_sonuc: bu hücrenin bir önceki sonucu (son zaman + polyMesh)
+PREV_INFO = "bilgi.json"
+INVALID_MARK = "wb_sonuc_gecersiz"  # <case>/wb_sonuc_gecersiz: bu vakadaki sonuç sonraki koşuya başlangıç olmaz
+MAP_REPORT = "alan_aktarim.json"   # alan_aktarim.aktar'ın <case>/ altına yazdığı rapor
+
 _SKIP = re.compile(r"^(processor\d+|postProcessing|log\..*|foamstudio_residuals\.json|foamstudio\.stop)$")
 
 
@@ -42,6 +63,8 @@ def _copy_case(src: Path, dst: Path) -> None:
 
     def ignore(d, names):
         out = []
+        if Path(d) == src / "constant":      # polyMesher yerel yeniden ağlamanın sakladığı eski ağ: çözüm vakasında gereksiz
+            return [n for n in names if n == "polyMesh.onceki"]
         for n in names:
             p = Path(d) / n
             if Path(d) == src:
@@ -56,6 +79,127 @@ def _copy_case(src: Path, dst: Path) -> None:
         return out
 
     shutil.copytree(src, dst, ignore=ignore)
+
+
+def init_source_of(settings) -> str:
+    """Hücre ayarlarından başlangıç alanı kaynağı: "auto" | "self" | "linked" | "none".
+
+    `init_source` açıkça (geçerli bir değerle) verilmişse o geçerlidir. Verilmemişse eski projelerdeki
+    `init_from_previous` (true -> "auto", false -> "none") kullanılır; ikisi de yoksa "none" (olağan davranış:
+    varsayılan başlangıç değerleri; açmak için Yerel Güncelleme kipi)."""
+    st = settings or {}
+    v = str(st.get("init_source") or "").strip().lower()
+    if v in INIT_SOURCES:
+        return v
+    if "init_from_previous" in st:
+        return "auto" if st.get("init_from_previous") else "none"
+    return INIT_SOURCE_DEFAULT
+
+
+def init_geometry_follow_of(settings) -> str:
+    """Hücre ayarlarından geometri takibi: "auto" | "off" (geçersiz / verilmemiş değer "auto")."""
+    v = (settings or {}).get("init_geometry_follow")
+    if v is False:
+        return "off"
+    v = str(v or "").strip().lower()
+    return v if v in INIT_GEOMETRY_FOLLOW else INIT_GEOMETRY_FOLLOW_DEFAULT
+
+
+def _positive_time(name) -> bool:
+    try:
+        return float(name) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _has_polymesh(case: Path) -> bool:
+    return (Path(case) / "constant" / "polyMesh").is_dir()
+
+
+def _mark_invalid(case: Path, reason: str) -> None:
+    """Vakadaki sonucu "sonraki koşuya başlangıç olmaz" diye işaretler (onceki_sonuc korunur)."""
+    try:
+        (Path(case) / INVALID_MARK).write_text(reason + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def previous_result(workdir: Path) -> tuple[Path, str] | None:
+    """<workdir>/onceki_sonuc geçerliyse (polyMesh + alanlı zaman dizini > 0) (dizin, zaman); değilse None."""
+    prev = Path(workdir) / PREV_DIR
+    if not _has_polymesh(prev):
+        return None
+    t = None
+    try:
+        t = str(json.loads((prev / PREV_INFO).read_text(encoding="utf-8")).get("time") or "") or None
+    except (OSError, ValueError, AttributeError):
+        t = None
+    if not t or not (prev / t).is_dir():
+        t = latest_time_dir(prev)
+    if not t or not _positive_time(t) or not (prev / t).is_dir():
+        return None
+    return prev, t
+
+
+def preserve_previous_result(workdir: Path, case: Path, log, solver: str = "") -> bool:
+    """`case` silinmeden önce içindeki geçerli sonucu <workdir>/onceki_sonuc altına TAŞIR (kopyalamaz: vakalar birkaç
+    GB, aynı birimde os.replace). Taşınan: son zaman dizini ve constant/polyMesh; yanına bilgi.json yazılır.
+
+    Geçerli sonuç yoksa (hiç çözülmemiş, önceki koşu hatayla bitmiş, paralel sonuç birleştirilmemiş) var olan
+    onceki_sonuc'a dokunulmaz. Eski onceki_sonuc ancak yenisi tümüyle hazır olunca silinir. True = taşındı."""
+    workdir, case = Path(workdir), Path(case)
+    prev, tmp = workdir / PREV_DIR, workdir / (PREV_DIR + ".yeni")
+    if tmp.is_dir():        # yarıda kalmış bir taşıma: tamamsa (bilgi.json en son yazılır) ve eskisi yoksa onu kullan
+        if not prev.exists() and (tmp / PREV_INFO).is_file():
+            try:
+                os.replace(tmp, prev)
+            except OSError:
+                pass
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not case.is_dir():
+        return False
+    mark = case / INVALID_MARK
+    if mark.is_file():
+        try:
+            why = mark.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            why = ""
+        log("NOT: bu hücrenin son koşusunun sonucu başlangıç alanı olarak kullanılmayacak"
+            + (f" ({why})" if why else "") + (f"; {PREV_DIR} korunuyor." if prev.is_dir() else "."))
+        return False
+    t = latest_time_dir(case)
+    t_ok = bool(t) and _positive_time(t)
+    t_proc = None
+    for pd in sorted(case.glob("processor[0-9]*")):
+        if pd.is_dir():
+            t_proc = latest_time_dir(pd)
+            break
+    if t_proc and _positive_time(t_proc) and (not t_ok or float(t_proc) > float(t)):
+        log(f"NOT: önceki paralel sonuç birleştirilmemiş (processor*/{t_proc}); başlangıç alanı için saklanmadı.")
+        return False
+    if not t_ok or not _has_polymesh(case):
+        return False
+    try:
+        n_cells = read_counts(case).get("nCells")
+    except Exception:  # noqa: BLE001
+        n_cells = None
+    try:
+        (tmp / "constant").mkdir(parents=True)
+        os.replace(case / "constant" / "polyMesh", tmp / "constant" / "polyMesh")
+        os.replace(case / t, tmp / t)
+        (tmp / PREV_INFO).write_text(json.dumps(
+            {"time": t, "nCells": n_cells, "solver": solver or "", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "source_case": str(case)}, ensure_ascii=False, indent=1), encoding="utf-8")
+        shutil.rmtree(prev, ignore_errors=True)
+        if prev.exists():
+            raise OSError(f"eski {PREV_DIR} silinemedi")
+        os.replace(tmp, prev)
+    except OSError as exc:
+        log(f"UYARI: önceki sonuç {PREV_DIR} klasörüne taşınamadı ({exc}).")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return False
+    log(f"Önceki sonuç saklandı: {PREV_DIR} (t={t}" + (f", {n_cells} hücre" if n_cells else "") + ").")
+    return True
 
 
 class SolutionLog:
@@ -172,7 +316,7 @@ class OscarSolutionEngine(CellEngine):
         except EngineError as exc:
             return [str(exc)]
         if mode == "hpc":
-            return msgs                     # çözücü kümede çalışır; yerel OpenFOAM yalnız mapFields için (isteğe bağlı)
+            return msgs                     # çözücü kümede çalışır; yerel OpenFOAM gerekmez
         inst = find_installation(ctx.settings, fs)
         if inst is None:
             msgs.append("OpenFOAM çalışma zamanı bulunamadı (Seçenekler > MiHAD CFD çözücü klasörü).")
@@ -199,24 +343,103 @@ class OscarSolutionEngine(CellEngine):
                {"key": "iterations_done", "name": "Yapılan iterasyon", "value": m.get("iterations_done", 0), "unit": "",
                 "direction": "output"},
                {"key": "converged", "name": "Yakınsadı (1/0)", "value": m.get("converged", 0), "unit": "",
-                "direction": "output"}]
+                "direction": "output"},
+               {"key": "init_mapped", "name": "Başlangıç alanı önceki sonuçtan aktarıldı (1/0)",
+                "value": m.get("init_mapped", 0), "unit": "", "direction": "output"}]
         for k, v in m.items():
             if k.startswith("res_"):
                 out.append({"key": k, "name": f"Son kalıntı {k[4:]}", "value": v, "unit": "", "direction": "output"})
         return out
 
     # ------------------------------------------------------------------ ön hazırlık
-    def _map_previous(self, ctx, fs, inst, case: Path, env) -> bool:
+    def _linked_source(self, ctx, quiet: bool = False) -> tuple[Path, str] | None:
+        """Bağlı (üst) Çözüm hücresinin sonucu: (vaka dizini, zaman) ya da None."""
         prev_cell, prev_case = upstream_output(ctx, "case_dir", types=(CellType.SOLUTION,))
-        if not prev_cell or not (ctx.cell.settings or {}).get("init_from_previous", True):
-            return False
+        if not prev_cell:
+            return None
         prev_time = (prev_cell.outputs or {}).get("latest_time") or latest_time_dir(prev_case)
-        if not prev_time or not (Path(prev_case) / str(prev_time)).is_dir():
-            ctx.log("NOT: önceki çözümün zaman dizini yok; başlangıç alanı kullanılacak.")
-            return False
-        if not inst.has_app("mapFields"):
-            ctx.log("UYARI: mapFields bulunamadı; önceki çözümden başlatma atlandı.")
-            return False
+        if not prev_time or not _positive_time(prev_time) or not (Path(prev_case) / str(prev_time)).is_dir():
+            if not quiet:
+                ctx.log("NOT: bağlı çözüm hücresinin sonuç zaman dizini yok.")
+            return None
+        return Path(prev_case), str(prev_time)
+
+    def _initial_fields(self, ctx, inst, case: Path, env, mode: str, setup_case: Path,
+                        geometry_follow: str = INIT_GEOMETRY_FOLLOW_DEFAULT) -> tuple[str, str, bool]:
+        """Başlangıç alanını `mode`'a (init_source) göre önceki bir sonuçtan `case/0`'a aktarır.
+
+        `geometry_follow` (init_geometry_follow): "auto" = taşınan geometri / kayan duvar saptanırsa alanlar
+        geometriyle birlikte taşınır; "off" = her hücre kendi konumunda örneklenir.
+
+        Dönüş: (kullanılan kaynak "self" | "linked" | "none", rapor yolu ya da "", aktarıldı mı).
+        Aktarım `workbench.engines.alan_aktarim.aktar` ile yapılır (OpenFOAM gerektirmez; HPC kipinde de çalışır).
+        Başarısız olursa UYARI yazılır, `case/0` Kurulum vakasından geri yüklenir; yalnız bağlı kaynakta ve mapFields
+        varsa eski mapFields yolu denenir; o da olmazsa varsayılan başlangıç alanıyla devam edilir."""
+        if mode == "none":
+            return "none", "", False
+        src, kind = None, "none"
+        if mode in ("auto", "linked"):
+            src = self._linked_source(ctx)
+            kind = "linked" if src else "none"
+        if src is None and mode in ("auto", "self"):
+            src = previous_result(ctx.workdir)
+            kind = "self" if src else "none"
+        if src is None:
+            ctx.log({"self": "NOT: bu hücrenin saklanmış önceki sonucu yok; varsayılan başlangıç alanı kullanılacak.",
+                     "linked": "NOT: bağlı çözüm hücresi sonucu yok; varsayılan başlangıç alanı kullanılacak.",
+                     }.get(mode, "Başlangıç alanı: önceki sonuç yok; varsayılan başlangıç değerleri kullanılacak."))
+            return "none", "", False
+        src_case, src_time = src
+        nereden = "bağlı çözüm hücresinden" if kind == "linked" else "bu hücrenin önceki sonucundan"
+        ctx.log(f"Başlangıç alanı {nereden} aktarılıyor (t={src_time}, kaynak: {src_case}) …")
+        try:
+            mod = importlib.import_module("workbench.engines.alan_aktarim")   # geç içe aktarma: scipy yoksa yalnız uyarı
+            rep = mod.aktar(src_case, src_time, case, dst_time="0", log=ctx.log, cancel=ctx.cancel,
+                            geometri_takip=geometry_follow) or {}
+            check_cancel(ctx)
+        except EngineCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001  - AktarimHatasi, ImportError (modül / scipy yok), beklenmeyen hata
+            check_cancel(ctx)
+            ctx.log(f"UYARI: başlangıç alanı aktarılamadı ({type(exc).__name__}: {exc}).")
+            self._restore_zero(ctx, case, setup_case)
+            if kind == "linked" and inst is not None and inst.has_app("mapFields"):
+                if self._map_fields(ctx, inst, case, env, src_case, src_time):
+                    return "linked", "", True
+            if kind == "self":      # saklanan sonuç bu koşu başarıyla bitene dek korunur (bkz. preserve_previous_result)
+                _mark_invalid(case, "önceki sonuçtan aktarım başarısız; koşu varsayılan başlangıç alanıyla yapıldı")
+            ctx.log("Varsayılan başlangıç alanıyla devam ediliyor.")
+            return "none", "", False
+        alanlar = rep.get("alanlar") or []
+        atlanan = rep.get("atlanan") or []
+        ctx.log(f"Başlangıç alanı {nereden} aktarıldı (t={src_time}): {len(alanlar)} alan; "
+                f"{rep.get('n_hucre_eski', '?')} → {rep.get('n_hucre_yeni', '?')} hücre; "
+                f"kopya {rep.get('n_kopya', 0)}, enterpolasyon {rep.get('n_enterpolasyon', 0)}, "
+                f"dışarıda {rep.get('n_disarida', 0)} hücre; {num(rep.get('sure_s'), 0.0):.1f} s.")
+        if rep.get("geometri_takip"):
+            ctx.log(f"Geometri takibi: {len(rep.get('tasinan') or [])} taşınan bölge, "
+                    f"{rep.get('n_tasinan_hucre', 0)} hücrenin kaynağı ötelendi, "
+                    f"{rep.get('n_duvar_duzeltme', 0)} hücrede duvar uzaklığı korundu.")
+        if atlanan:
+            ctx.log("NOT: aktarılmayan alanlar (varsayılan değerleriyle kaldı): " + ", ".join(
+                f"{a.get('ad', '?')} ({a.get('neden', '')})" if isinstance(a, dict) else str(a) for a in atlanan[:30]))
+        report = case / MAP_REPORT
+        return kind, (str(report) if report.is_file() else ""), True
+
+    @staticmethod
+    def _restore_zero(ctx, case: Path, setup_case: Path) -> None:
+        """Yarıda kalan aktarım `0/`'ı karışık bırakmasın: `0/` Kurulum vakasından yeniden kopyalanır."""
+        src = Path(setup_case) / "0"
+        if not src.is_dir():
+            return
+        try:
+            shutil.rmtree(case / "0", ignore_errors=True)
+            shutil.copytree(src, case / "0")
+        except OSError as exc:
+            ctx.log(f"UYARI: 0/ Kurulum vakasından geri yüklenemedi ({exc}).")
+
+    def _map_fields(self, ctx, inst, case: Path, env, prev_case: Path, prev_time: str) -> bool:
+        """Eski yol: OpenFOAM mapFields (yalnız bağlı çözüm hücresi kaynağı ve mapFields kuruluysa)."""
         (case / "system").mkdir(exist_ok=True)
         (case / "system" / "mapFieldsDict").write_text(
             "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n"
@@ -232,7 +455,8 @@ class OscarSolutionEngine(CellEngine):
         if rc != 0:
             ctx.log(f"UYARI: mapFields başarısız (kod {rc}); varsayılan başlangıç alanıyla devam.")
             return False
-        ctx.log(f"Başlangıç alanı önceki çözümden eşlendi (t={prev_time}, {'tutarlı' if same else 'enterpolasyon'}).")
+        ctx.log(f"Başlangıç alanı önceki çözümden eşlendi (mapFields, t={prev_time}, "
+                f"{'tutarlı' if same else 'enterpolasyon'}).")
         return True
 
     # ------------------------------------------------------------------ güncelle
@@ -268,7 +492,7 @@ class OscarSolutionEngine(CellEngine):
         mode, nprocs = self.run_loc(ctx)
         on_hpc = mode == "hpc"
         prof = hpc.load_profile(ctx.settings) if on_hpc else None
-        # HPC: yerel OpenFOAM gerekmez (varsa önceki çözümden eşleme için kullanılır)
+        # HPC: yerel OpenFOAM gerekmez (başlangıç alanı aktarımı OpenFOAM'sız çalışır)
         inst = find_installation(ctx.settings, fs) if on_hpc else require_installation(ctx.settings, fs)
         st = ctx.cell.settings or {}
         ctx.log("Çalıştırma konumu: " + hpc.describe(mode, nprocs, prof))
@@ -287,6 +511,10 @@ class OscarSolutionEngine(CellEngine):
         if own is not None:
             raise EngineError(f"Bu çözüm vakasında MiHAD CFD'den başlatılmış bir hesap sürüyor ({own.title or own.job_id}); "
                               "önce onu MiHAD CFD'de durdurun ya da bitmesini bekleyin.")
+        # başlangıç alanı kaynağı; bu hücrenin önceki sonucu gerekebilecekse vaka silinmeden önce saklanır (taşınır)
+        init_mode = init_source_of(st)
+        if init_mode == "self" or (init_mode == "auto" and self._linked_source(ctx, quiet=True) is None):
+            preserve_previous_result(ctx.workdir, case, ctx.log, solver=(ctx.cell.outputs or {}).get("solver") or solver)
         _copy_case(Path(setup_case), case)
         publish(ctx, phase="prepare", gui_ready=True, case_dir=case)
         # modeli çözüm ayarlarıyla yeniden yaz (iterasyon, çekirdek sayısı -> controlDict, decomposeParDict)
@@ -312,6 +540,7 @@ class OscarSolutionEngine(CellEngine):
         solver = w.solver or solver
         flags = [] if on_hpc else list(getattr(inst, "solver_flags", []) or [])
         self._set_average(ctx, model, w, flags)
+        self._set_live(ctx, model, w, None if on_hpc else inst)
         w.write_system()
         fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
@@ -321,10 +550,13 @@ class OscarSolutionEngine(CellEngine):
             if nprocs > 1 and not inst.parallel_available:
                 raise EngineError("Çok çekirdekli çalıştırma için MS-MPI'li MiHAD CFD kurulumu gerekli.")
         env = inst.environment() if inst is not None else None
-        if inst is not None:
-            self._map_previous(ctx, fs, inst, case, env)
-        elif upstream_output(ctx, "case_dir", types=(CellType.SOLUTION,))[0] is not None:
-            ctx.log("NOT: yerel OpenFOAM yok; önceki çözümden başlatma (mapFields) atlandı.")
+        # decomposePar / HPC yüklemesinden önce: 0/ aktarılmış alanları taşımalı. Bundan sonra bu motorda 0/'ı yeniden
+        # yazan adım yoktur (potentialFoam / setFields yalnız MiHAD CFD arayüzünden çalışır).
+        init_used, init_report, init_mapped = self._initial_fields(ctx, inst, case, env, init_mode, Path(setup_case),
+                                                                   init_geometry_follow_of(st))
+        if init_mapped and getattr(getattr(model, "init", None), "method", "") == "hybrid":
+            ctx.log("NOT: Kurulum'da hibrit başlatma (potentialFoam) seçili; başlangıç alanı önceki sonuçtan "
+                    "aktarıldığı için uygulanmaz.")
         check_cancel(ctx)
         slog = SolutionLog(fs, ctx.log, every=int(st.get("log_every", 10)), transient=not w.steady)
         logfile = case / f"log.{solver}"
@@ -339,15 +571,25 @@ class OscarSolutionEngine(CellEngine):
             (case / STOP_FILE).unlink(missing_ok=True)       # eski durdurma işareti yeni koşuyu durdurmasın
         except OSError:
             pass
-        if on_hpc:
-            rc = self._run_hpc(ctx, prof, w, solver, nprocs, case, slog)
-        elif nprocs == 1:
-            publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
-            with _GracefulStop(ctx, case, grace) as gs:
-                rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
-                                 cancel=gs.kill, log_file=logfile)
-        else:
-            rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile, grace=grace)
+        try:
+            if on_hpc:
+                rc = self._run_hpc(ctx, prof, w, solver, nprocs, case, slog)
+            elif nprocs == 1:
+                publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=0, transient=not w.steady)
+                with _GracefulStop(ctx, case, grace) as gs:
+                    rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
+                                     cancel=gs.kill, log_file=logfile)
+                if gs.kill.is_set():
+                    _mark_invalid(case, "çözücü zorla sonlandırıldı")
+            else:
+                rc = self._parallel(ctx, inst, w, solver, nprocs, case, env, slog, logfile, grace=grace)
+        except EngineCancelled:
+            raise
+        except Exception as exc:        # decomposePar / reconstructPar / küme hatası: sonuç başlangıç alanı olmasın
+            _mark_invalid(case, f"koşu hatayla bitti: {str(exc)[:200]}")
+            raise
+        if slog.fatal or rc != 0:
+            _mark_invalid(case, "çözücü hatayla bitti")
         if flags and rc == 0 and not slog.fatal and not ctx.cancel.is_set():
             from .foam_fallback import write_surface_reports
             write_surface_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log)
@@ -366,13 +608,22 @@ class OscarSolutionEngine(CellEngine):
         if rc != 0:
             raise EngineError(f"{solver} başarısız (çıkış kodu {rc}); bkz. {logfile}")
         t = latest_time_dir(case) or "0"
+        # koşu başarılı: bu vakadaki sonuç artık en güncel; saklanan önceki sonuç gereksiz (disk yeri geri verilir)
+        try:
+            (case / INVALID_MARK).unlink(missing_ok=True)
+        except OSError:
+            pass
+        if _positive_time(t) and (ctx.workdir / PREV_DIR).is_dir():
+            shutil.rmtree(ctx.workdir / PREV_DIR, ignore_errors=True)
+            ctx.log(f"{PREV_DIR} silindi (yeni sonuç hazır: t={t}).")
         converged = slog.converged_at is not None
-        metrics: dict = {"iterations_done": float(slog.parser.iteration), "converged": 1.0 if converged else 0.0}
+        metrics: dict = {"iterations_done": float(slog.parser.iteration), "converged": 1.0 if converged else 0.0,
+                         "init_mapped": 1.0 if init_mapped else 0.0}
         if slog.last is not None:
             for label, v in slog.last.residuals.items():
                 metrics["res_" + sanitize_key(label)] = float(v)
         outputs = {"case_dir": str(case), "log": str(logfile), "latest_time": t, "converged": converged,
-                   "averaged_reports": averaged,
+                   "averaged_reports": averaged, "init_source_used": init_used, "init_report": init_report,
                    "solver": solver, "model": str(case / fs.model.PROJECT_FILE), "metrics": metrics}
         msg = (f"{solver}: {int(metrics['iterations_done'])} iterasyon, "
                + ("yakınsadı" if converged else "yakınsama ölçütü sağlanmadı"))
@@ -395,6 +646,42 @@ class OscarSolutionEngine(CellEngine):
         if flags and w.average_iterations():
             ctx.log("UYARI: bu OpenFOAM kurulumunda fonksiyon objeleri kapalı; yakınsama sonrası ortalama ve erken "
                     "durdurma çalışmaz, çözüm iterasyon üst sınırına kadar sürer.")
+
+    def _set_live(self, ctx, model, w, inst) -> None:
+        """Canlı alan kanalı: çözücü seçilen alanları seçilen yüzeyde belleğe kopyalar, MiHAD CFD grafiği oradan
+        okur (dosya yok). Hücre ayarları (isteğe bağlı) FoamStudio modelindeki `live` değerlerini ezer:
+        live_enabled, live_interval, live_fields ("U p T"), live_plane ("px py pz nx ny nz"), live_patches ("a b")."""
+        live = getattr(model, "live", None)
+        if live is None:
+            return
+        st = ctx.cell.settings or {}
+        if st.get("live_enabled") not in (None, ""):
+            live.enabled = str(st["live_enabled"]).strip().lower() not in ("0", "false", "hayır", "hayir", "no", "off")
+        if st.get("live_interval") not in (None, ""):
+            live.interval = max(1, int(round(num(st["live_interval"], live.interval))))
+        fields = st.get("live_fields")
+        if fields:
+            live.fields = fields.replace(",", " ").split() if isinstance(fields, str) else [str(f) for f in fields]
+        plane, patches = st.get("live_plane"), st.get("live_patches")
+        if plane:
+            v = [num(x, 0.0) for x in (plane.replace(",", " ").split() if isinstance(plane, str) else plane)]
+            if len(v) != 6 or not any(v[3:]):
+                raise EngineError("live_plane altı sayı olmalı: nokta (x y z) ve sıfırdan farklı normal (nx ny nz).")
+            live.surfaces = [{"name": "live_plane", "type": "plane", "point": v[:3], "normal": v[3:]}]
+        elif patches:
+            names = patches.replace(",", " ").split() if isinstance(patches, str) else [str(p) for p in patches]
+            live.surfaces = [{"name": "live_zones", "type": "patch", "patches": names}]
+        has_lib = getattr(inst, "has_lib", None)
+        w.live_lib = bool(live.enabled and has_lib is not None and has_lib("oscarLive"))
+        if not live.enabled:
+            return
+        if inst is None:
+            ctx.log("NOT: canlı alan kanalı (çözücü belleğinden grafik) küme koşusunda kullanılamaz; yalnız yerel koşuda.")
+        elif not w.live_lib:
+            ctx.log("NOT: bu OpenFOAM kurulumunda liboscarLive yok; canlı alan kanalı kapalı.")
+        else:
+            what = ", ".join(s.get("name", "?") for s in live.surfaces) or "yüzey seçilmedi (MiHAD CFD > Results > Live Field)"
+            ctx.log(f"Canlı alan kanalı açık: her {live.interval} iterasyonda {' '.join(live.fields)} -> bellek ({what}).")
 
     def _run_hpc(self, ctx, prof, w, solver: str, n: int, case: Path, slog) -> int:
         """Vakayı kümeye yükle, (paralelde decomposePar + mpirun + reconstructPar) çöz, sonuçları indir."""
@@ -460,6 +747,8 @@ class OscarSolutionEngine(CellEngine):
             rc = run_process(mpi_cmd(n, solver, sargs) if mpi_cmd else
                              [mpiexec, "-n", str(n), str(inst.exe(solver)), *sargs],
                              cwd=case, env=env, log=slog.feed, cancel=gs.kill, log_file=logfile)
+        if gs.kill.is_set():
+            _mark_invalid(case, "çözücü zorla sonlandırıldı")
         if ctx.cancel.is_set():
             # nazik durdurma: yazılan son zaman yine birleştirilir (sınırlı süre), sonuç "İptal edildi"
             publish(ctx, phase="post")

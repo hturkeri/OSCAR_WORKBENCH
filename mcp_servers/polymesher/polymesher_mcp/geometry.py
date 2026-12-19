@@ -121,6 +121,7 @@ def parse_tessellate_output(lines: list[str], *, ident_given: bool = False) -> d
             result = l[7:].strip()
     match = mc.parse_match_lines(lines) if (has_match or ident_given) else None
     return {"bbox": info["bbox"], "volumes": [(int(i), float(v)) for i, v in info["volumes"]],
+            "volume_names": dict(info.get("volume_names") or {}),
             "faces": info["faces"], "facevol": facevol, "match": match, "warnings": warnings[:20],
             "result_line": result}
 
@@ -131,6 +132,7 @@ def _norm(parsed: dict) -> dict:
     out["faces"] = {int(k): v for k, v in (parsed.get("faces") or {}).items()}
     out["facevol"] = {int(k): [int(x) for x in v] for k, v in (parsed.get("facevol") or {}).items()}
     out["volumes"] = [(int(a), float(b)) for a, b in (parsed.get("volumes") or [])]
+    out["volume_names"] = {int(k): str(v) for k, v in (parsed.get("volume_names") or {}).items()}
     return out
 
 
@@ -196,9 +198,15 @@ def geometry_summary(parsed: dict, max_faces: int) -> dict:
     elif not groups:
         warnings_tr.append("Yüzlerde STEP adı yok (Gmsh STEP yüz adlarını içe aktarmaz): yama atamak için "
                            "'face_identities.txt' verin ya da 'faces' kipinde yüz numaralarını kullanın.")
+    for i, n in sorted(parsed["volume_names"].items()):   # BOI adlandırma kuralı (pmgui.boi_auto.is_boi_name)
+        if len(parsed["volumes"]) > 1 and re.match(r"^boi($|[_\- ])", n.strip(), re.I):
+            warnings_tr.append(f"Katı {i} '{n}' adı BOI ile başlıyor: akış hacmi değil etki gövdesidir; cfg'ye "
+                               f"'boiBody volume {i} <boyut>' ekleyin ve yüzlerini yamalara koymayın (GUI ve Workbench "
+                               "bunu otomatik yapar).")
     m = parsed.get("match")
     return {"bbox": bbox, "extent": extent, "diagonal": diagonal, "suggested_sizes": sizes,
-            "volumes": [{"id": i, "volume": v} for i, v in parsed["volumes"]],
+            "volumes": [dict({"id": i, "volume": v}, **({"name": parsed["volume_names"][i]} if i in parsed["volume_names"] else {}))
+                        for i, v in parsed["volumes"]],
             "n_faces": len(faces), "face_types": types, "labels_present": bool(groups),
             "faces": rows, "truncated": len(ids) > len(shown), "n_labels": n_labels,
             "label_groups": lg, "label_groups_truncated": lg_trunc,

@@ -16,8 +16,11 @@ from PySide6.QtWidgets import (QApplication, QGraphicsItem, QGraphicsObject, QGr
                                QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsTextItem, QGraphicsView, QMenu,
                                QStyleOptionGraphicsItem)
 
+from workbench.core import yerel_guncelleme as yg
+
 from . import model
-from .icons import STATE_TEXT, norm_state, norm_type, paint_cell_type, paint_state, paint_template
+from .icons import (STATE_TEXT, norm_state, norm_type, paint_cell_type, paint_pack_icon, paint_state,
+                    paint_template)
 
 MIME_TEMPLATE = "application/x-mtag-template"
 
@@ -117,6 +120,7 @@ class CellItem(QGraphicsObject):
             paint_state(p, QRectF(BLOCK_W - 20, 3, 16, 16), cell.state)
             self._paint_dx_badge(p, cell)
             self._paint_req_badge(p, cell)
+            self._paint_local_badge(p, cell)
         elif self.virtual:
             p.setPen(QPen(QColor("#888"), 1))
             p.drawText(QRectF(BLOCK_W - 22, 0, 18, ROW_H), Qt.AlignCenter, "")
@@ -152,6 +156,15 @@ class CellItem(QGraphicsObject):
         p.fillRect(QRectF(NUM_W + 1, ROW_H - 3, BLOCK_W - NUM_W - 1, 2), QColor("#dbe7fb"))
         p.fillRect(QRectF(NUM_W + 1, ROW_H - 3, (BLOCK_W - NUM_W - 1) * frac, 2), QColor("#2f6fd0"))
 
+    def _paint_local_badge(self, p: QPainter, cell):
+        """Yerel Güncelleme kipindeki Ağ / Çözüm hücresi: durum simgesinin solunda küçük kip simgesi."""
+        if not yg.cell_on(cell):
+            return
+        if not paint_pack_icon(p, QRectF(BLOCK_W - 40, 4, 14, 14), "local_update"):
+            p.setPen(QPen(LINK_COLOR, 1.4))
+            p.setBrush(QColor("#d6e4ff"))
+            p.drawRoundedRect(QRectF(BLOCK_W - 39, 5, 12, 12), 2, 2)
+
     def _paint_req_badge(self, p: QPainter, cell):
         """İsterler hücresi: ihlal varsa turuncu '2/9 ✗' rozeti (hücre yine güncel ✓)."""
         if norm_type(cell.type) != "requirements":
@@ -185,6 +198,9 @@ class CellItem(QGraphicsObject):
                 tip += f"\n{cell.message}"
             if cell.system != self.sys_item.sid:
                 tip += f"\nPaylaşılan hücre (sahibi: {cell.system})"
+            if yg.cell_on(cell):
+                tip += ("\nYerel güncelleme: yalnız değişen bölge yeniden ağlanır" if cell.engine_id == yg.MESH_ENGINE
+                        else "\nYerel güncelleme: önceki sonuçtan başlatılır")
             self.setToolTip(tip)
         else:
             self.setToolTip("Parametreler — çift tık: Parametre Kümesi görünümü")
@@ -1342,6 +1358,36 @@ class SchematicScene(QGraphicsScene):
         if t in ("mesh", "solution"):
             self._act(m, "Çalıştırma Konumu…", lambda: self.actionRequested.emit("run_location", uid),
                       "act_run_location", not busy)
+        if yg.eligible(cell):
+            # Yerel Güncelleme kipi bu hücre için (ana araç çubuğundaki anahtar tüm hücreler için)
+            on_now = bool(yg.cell_on(cell))
+            a = self._act(m, yg.MESH_LABEL if cell.engine_id == yg.MESH_ENGINE else yg.SOLUTION_LABEL,
+                          lambda _=False, v=not on_now: c.set_local_update(v, [uid]), "act_local_update", not busy,
+                          action_icon("local_update"))
+            a.setCheckable(True)
+            a.setChecked(on_now)
+        if t == "solution" and cell.engine_id == "oscar_solution":
+            # başlangıç alanı kaynağı (hücre ayarı init_source): önceki sonuçtan aktarım
+            from workbench.engines.solution_oscar import (INIT_SOURCE_LABELS, INIT_SOURCES, init_geometry_follow_of,
+                                                          init_source_of)
+            cur_init = init_source_of(cell.settings)
+            subi = m.addMenu("Başlangıç Alanı")
+            subi.setObjectName("menu_init_source")
+            for v in INIT_SOURCES:
+                a = self._act(subi, INIT_SOURCE_LABELS[v],
+                              lambda _=False, v=v: c.set_cell_settings(uid, {"init_source": v}),
+                              f"act_init_source_{v}", not busy)
+                a.setCheckable(True)
+                a.setChecked(v == cur_init)
+            # aktarımda geometri takibi (hücre ayarı init_geometry_follow = auto / off)
+            subi.addSeparator()
+            takip = init_geometry_follow_of(cell.settings) == "auto"
+            a = self._act(subi, "Geometriyi Takip Et (taşınan delik / duvar)",
+                          lambda _=False, v=("off" if takip else "auto"):
+                          c.set_cell_settings(uid, {"init_geometry_follow": v}),
+                          "act_init_geometry_follow", not busy)
+            a.setCheckable(True)
+            a.setChecked(takip)
         m.addSeparator()
         self._act(m, "Güncelle", lambda: c.update_cell(uid), "act_update", not busy, action_icon("update_project"))
         self._act(m, "Yenile", lambda: c.refresh_cell(uid), "act_refresh", not busy, action_icon("refresh_project"))

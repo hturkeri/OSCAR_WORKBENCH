@@ -360,8 +360,10 @@ def parse_match_lines(lines: list[str]) -> dict:
 
 
 def parse_face_lines(lines: list[str]) -> dict:
-    """`BBOX x0 y0 z0 x1 y1 z1`, `VOLUME id v`, `FACE id tür alan cx cy cz etiket...` (polymesher_gui._import_done)."""
-    faces, volumes, bbox = {}, [], None
+    """`BBOX x0 y0 z0 x1 y1 z1`, `VOLUME id v [name ad]`, `FACE id tür alan cx cy cz etiket...`,
+    `FACEVOL yüz katı [katı...]` (polymesher_gui._import_done). `volume_names`: {katı: STEP katı adı} (v33.9 arka uç),
+    `facevol`: {yüz: [katı...]}."""
+    faces, volumes, bbox, names, facevol = {}, [], None, {}, {}
     for line in lines:
         p = line.split()
         if not p:
@@ -371,12 +373,20 @@ def parse_face_lines(lines: list[str]) -> dict:
                 bbox = [float(x) for x in p[1:7]]
             elif p[0] == "VOLUME" and len(p) >= 3:
                 volumes.append((int(p[1]), float(p[2])))
+                if len(p) >= 5 and p[3] == "name":
+                    names[int(p[1])] = " ".join(p[4:])
+            elif p[0] == "volume" and len(p) >= 3 and p[2].startswith("V="):  # --list: `volume <id>  V=<v>  [name ad]`
+                volumes.append((int(p[1]), float(p[2][2:])))
+                if len(p) >= 5 and p[3] == "name":
+                    names[int(p[1])] = " ".join(p[4:])
             elif p[0] == "FACE" and len(p) >= 7:
                 faces[int(p[1])] = {"type": p[2], "area": float(p[3]), "com": [float(x) for x in p[4:7]],
                                     "label": " ".join(p[7:])}
+            elif p[0] == "FACEVOL" and len(p) >= 3:
+                facevol[int(p[1])] = [int(x) for x in p[2:]]
         except ValueError:
             continue
-    return {"faces": faces, "volumes": volumes, "bbox": bbox}
+    return {"faces": faces, "volumes": volumes, "bbox": bbox, "volume_names": names, "facevol": facevol}
 
 
 def label_patches(wanted: list[str], patch_map: dict | None = None) -> tuple[list, dict, list[str]]:
@@ -552,6 +562,88 @@ def load_pmgui(mesher_dir: str | Path):
             mods = None
     _PMGUI_CACHE[key] = mods
     return mods
+
+
+def load_boi_auto(mesher_dir: str | Path | None):
+    """`pmgui/boi_auto.py` (BOI adlandırma kuralı; Qt'siz, yalnız standart kitaplık) mesher_dir'den, dosya yolundan
+    yüklenir (sys.modules'teki başka bir pmgui kopyası karışmaz); bulunamazsa None."""
+    if not mesher_dir:
+        return None
+    path = Path(mesher_dir) / "pmgui" / "boi_auto.py"
+    if not path.is_file():
+        return None
+    key = str(path.resolve())
+    if key not in _BOI_AUTO_CACHE:
+        mod = None
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(f"_wb_pm_boi_auto_{len(_BOI_AUTO_CACHE)}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:  # noqa: BLE001
+            mod = None
+        _BOI_AUTO_CACHE[key] = mod
+    return _BOI_AUTO_CACHE[key]
+
+
+_BOI_AUTO_CACHE: dict = {}
+
+
+def boi_body_volumes(lines: list[str]) -> set[int]:
+    """Şablondaki `boiBody volume <id> <boyut>` katıları."""
+    out = set()
+    for l in lines:
+        a = l.split()
+        if len(a) >= 4 and a[0] == "boiBody" and a[1] == "volume":
+            try:
+                out.add(int(a[2]))
+            except ValueError:
+                pass
+    return out
+
+
+def apply_auto_boi(info: dict, lines: list[str], patches: list, unassigned: list[int],
+                   mesher_dir: str | Path | None, step_path: str | Path | None = None) -> tuple[list[str], list, list[int], list[str]]:
+    """GUI'siz zincirde BOI adlandırma kuralı (polymesher_gui._auto_boi_from_names ile aynı, pmgui.boi_auto):
+    adı BOI... olan ve şablonda `boiBody volume` olarak verilmemiş katılar için `boiBody volume <id> <boyut>` satırı
+    eklenir (boyut: 0.5 x maxSize, en az minSize); BOI katılarının yüzleri yamalardan ve atanmamış yüzlerden çıkar
+    (akışın sınırı değiller; arka uç yüz numaralı yamada BOI yüzünü hata sayar). Son akış katısı BOI yapılmaz.
+    Döner: (şablon satırları, yamalar, atanmamış yüzler, günlük iletileri)."""
+    ba = load_boi_auto(mesher_dir)
+    if ba is None:
+        return lines, patches, unassigned, []
+    have = boi_body_volumes(lines)
+    vols = [int(v) for v, _ in info.get("volumes") or []]
+    mx, mn = get_param(lines, "maxSize"), get_param(lines, "minSize")
+    bbox = info.get("bbox")
+    if bbox and len(bbox) >= 6:
+        longest = max(bbox[3] - bbox[0], bbox[4] - bbox[1], bbox[5] - bbox[2])
+        if not mx or mx <= 0:               # 0 / yok: arka uçtaki gibi en uzun kenar / 40 ve / 1024
+            mx = longest / 40
+        if not mn or mn <= 0:
+            mn = longest / 1024
+    names = info.get("volume_names") or {}
+    logs = []
+    if not names and step_path and len(vols) > 1 and hasattr(ba, "fallback_volume_names"):
+        # v33.9 öncesi arka uç katı adı yazmaz: STEP metninden (katı sayısı eşitse, dosya sırasıyla)
+        names = ba.fallback_volume_names(step_path, vols)
+        if names:
+            logs.append("NOT: katı adları STEP dosyasından okundu (arka uç ad vermedi): " +
+                        ", ".join(f"{v} {n}" for v, n in sorted(names.items())))
+    entries, note = ba.auto_boi_entries(names, vols, have, mx or 0.0, mn or 0.0)
+    if note:
+        logs.append("UYARI: " + note)
+    ids = have | {int(e["body"]) for e in entries}
+    bf = ba.boi_faces(info.get("facevol") or {}, ids)
+    patches, removed = ba.strip_patch_faces(patches, bf)
+    unassigned = [i for i in unassigned if i not in bf]
+    if removed:
+        logs.append("NOT: etki gövdesi yüzleri yamalardan çıkarıldı (akış sınırı değiller): " +
+                    "; ".join(f"{n}: {', '.join(map(str, f))}" for n, f in removed.items()))
+    if entries:
+        lines = list(lines) + [ba.cfg_line(e) for e in entries]
+        logs.append(ba.describe(entries))
+    return lines, patches, unassigned, logs
 
 
 def cfg_from_state(state: dict, mesher_dir: str | Path | None = None) -> tuple[list[str], dict]:

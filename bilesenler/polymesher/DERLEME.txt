@@ -1,12 +1,12 @@
 polyMesher - derleme ve anahtarlar
 
 Linux'ta Windows icin capraz derleme (bu exe boyle uretildi, MinGW-w64 GCC 13 posix, OpenMP statik):
-  x86_64-w64-mingw32-g++-posix -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>/include gmsh-4.15.dll -static -static-libgcc -static-libstdc++
+  x86_64-w64-mingw32-g++-posix -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>/include gmsh-5.0.dll -static -static-libgcc -static-libstdc++
 
 Windows'ta MSYS2/MinGW-w64 ile:
-  g++ -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>\include gmsh-4.15.dll -static
+  g++ -O2 -std=c++17 -fopenmp polyMesher.cpp -o polyMesher.exe -I<gmsh-sdk>\include gmsh-5.0.dll -static
 
--fopenmp olmadan da derlenir (tek cekirdek, ayni sonuc). gmsh.h surumu DLL ile ayni olmali (4.15.2).
+-fopenmp olmadan da derlenir (tek cekirdek, ayni sonuc). gmsh.h surumu DLL ile ayni olmali (5.0.0).
 
 OCCT geometri cekirdegi (-DPM_OCCT): 'mesher mimesh' (GUI varsayilani) icin GEREKLI. Bu derlemede 'mesher mimesh' Gmsh'siz
 cekirdektir (mimesh/mm_pure.hpp: CAD OCCT'de, depo ve aglar MiMesh'te, Gmsh baslatilmaz); OCCT'siz derlemede 'mesher mimesh'
@@ -138,7 +138,7 @@ cfg anahtarlari (hepsi istege bagli):
   cadFastParam off|on              varsayilan off. on (v30.1): yuzey boyut alani egrilik icin ic dugumlerin (u,v)'sini
                                    Gmsh'ten alir, CAD'e yeniden yansitmaz. Agir B-spline modellerde yuzey asamasi
                                    cok kisalir (CRM: 83 s -> 38 s; 20 mm'de 40+ dk -> 8 dk). Ag cok az farkli olabilir.
-  mesher gmsh|mimesh               varsayilan gmsh. Ag cekirdegi: gmsh = Gmsh 4.15 (CAD, yuzey, tet); mimesh = ozgun
+  mesher gmsh|mimesh               varsayilan gmsh. Ag cekirdegi: gmsh = Gmsh 5.0 (CAD, yuzey, tet); mimesh = ozgun
                                    cekirdek MiMesh (fazlar halinde; Faz 2: egri ve yuzey aglari MiMesh'te, CAD, tet,
                                    periyodik ve kutuplu yuzler henuz Gmsh'te; [MIMESH] satirlari neyin nerede yapildigini yazar).
                                    Bkz. docs/mimesh.md
@@ -164,6 +164,8 @@ cfg anahtarlari (hepsi istege bagli):
                                    ICBUKEY seritte (akiskandan bakinca pah) sutunlar kesisir, kullanmayin (aspect 1)
   boiBody file "<dosya.step>" <boyut>   body of influence: ayri STEP dosyasindaki kati(lar); aglanmaz
   boiBody volume <id> <boyut>           ana geometrideki bir govde BOI olur; aglanmaz, yuzleri sinir olmaz
+                                        (v33.9) adi BOI... olan kati (BOI_FlameTube) icin GUI / Workbench bu satiri
+                                        otomatik yazar; yoksa arka uc uyarir (WARNING: volume ... named as a body of influence)
   boi x0 y0 z0 x1 y1 z1 <boyut>         kutu seklinde BOI
   boiBelowMinSize off|on           varsayilan off (onceki surumle bayt bayt ayni). on: kutu BOI (boi) ve boiBody boyutu
                                    minSize'in altina inebilir; alt sinir konuma bagli olur: BOI icinde BOI boyutu, disinda
@@ -175,6 +177,13 @@ cfg anahtarlari (hepsi istege bagli):
   periodic <yanA> <yanB> translational dx dy dz                   conformal periyodik cift (oteleme)
       iki yan birbirinin tam goruntusu olmali; OpenFOAM'a cyclic, Fluent'e periodic/shadow yazilir.
       Yan A yuzey agini belirler. Periyodik yanlara sinir tabakasi verilmez.
+      (v33.9) Katmanli ve katmansiz POLY adiminda iki yan eslesik kalir; 'splitAngle 360' gecici cozumu gerekmez
+      (periyodik dugumde refleks bolme ve zincir ucu kenar yukseltmesi yapilmaz: [PERIODIC] zincir_ucu_atlanan=N).
+  layerPinchPoint end|error        (v33.9) varsayilan end: yuzeyin tek kusuru nokta temasi ise (iki kapali akis hacmi parcasi tek
+                                   noktada degiyor, CAD sikisma noktasi; [SURF] cakisik_dugum ... tur=nokta_temasi) katmanlar
+                                   kurulur, temas dugumlerinde ve periyodik goruntulerinde sutun kurulmaz (neden point-contact),
+                                   komsular rampa ile iner. error: REGIONS'ta nokta ve CAD yuzleri adlandirilarak durur.
+                                   Dikis (tur=dikis) ve diger yuzey kusurlari her zaman durdurur. Katmansiz kosuda yalniz loglanir.
   renumber on|off                  varsayilan on: yazmadan once ters Cuthill-McKee hucre numaralamasi (dusuk bant genisligi);
                                    OpenFOAM'da renumberMesh gerekmez
   maxCellSize <s>                  en buyuk hucre boyutu siniri (hucre hacminin kup koku). Verilmezse ic hacim maxSize'a kadar buyur.
@@ -191,6 +200,6 @@ Eski surumler: yedek_v4 (ilk hal), yedek_v5, yedek_v6, yedek_v7, yedek_v8, yedek
 OpenFOAM notu: periyodik (cyclic) aglarda noktalari yeniden yazan araclar (renumberMesh, transformPoints, decomposePar...)
 icin system/controlDict icine writePrecision 12 veya ustu yazin; varsayilan 6 hane cyclic eslesmesini bozar.
 
-HXT ilklenmemis bellek (v33.1, WP8; yalniz Linux/glibc): Gmsh 4.15 HXT tet iyilestiricisi bir kayit alanini ilklemeden okur; ASLR'ye bagli
+HXT ilklenmemis bellek (v33.1, WP8; yalniz Linux/glibc): Gmsh 4.15 HXT tet iyilestiricisi (Gmsh 5.0 icin korundu) bir kayit alanini ilklemeden okur; ASLR'ye bagli
   ara sira 1 tet farki verir. generate(3) suresince mallopt(M_PERTURB, 1) bu belirsizligi giderir (PM_HEAPFILL=0 kapatir). Windows'ta
   yok: kalici cozum Gmsh DLL yamasi. tetThreads > 1 baska bir HXT belirsizligine sahiptir (cozulmedi). Ayrinti docs/tet_asamasi.md §8.

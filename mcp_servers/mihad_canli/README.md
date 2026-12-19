@@ -46,7 +46,7 @@ rehber notu).
 
 | Araç | Ne yapar |
 |---|---|
-| `controls_list` | Menü çubuğu (objectName, kısayol, işaretli), araç çubuğu, pencere / sekme / iletişim kutusu düğmeleri, sağ tık menüleri (`cell_menu`, `system_menu`, `link_menu`, `params_menu`, `background_menu`) |
+| `controls_list` | Menü çubuğu (objectName, kısayol, işaretli), şerit (`toolbar` kapsamı: şeritteki tüm düğmeler), pencere / sekme / iletişim kutusu düğmeleri, sağ tık menüleri (`cell_menu`, `system_menu`, `link_menu`, `params_menu`, `background_menu`) |
 | `control_click` | Düğme / menü / sağ tık öğesine basar; olay döngüsünde çalışır, `wait_ms` sonra durum + yeni Mesajlar satırları + açılan iletişim kutusu döner. Çıkış reddedilir |
 | `cell_action` | Hücre sağ tık menüsü (Düzenle, Güncelle, Sıfırla, Çalıştırma Konumu, Parametreleri Yönet, Canlı İzle, Ön Ayar Uygula, ...) |
 | `ui_dialog` | Açık iletişim kutusunu okur (başlık, metin, alanlar, düğmeler), alanları doldurur, düğmeye basar (Tamam / İptal / Evet / Hayır ya da yazısı) |
@@ -58,9 +58,10 @@ rehber notu).
 | Araç | Ne yapar |
 |---|---|
 | `project_get` | Sistemler, hücreler (durum, ayarlar), bağlar, parametreler, tasarım noktaları |
-| `settings_catalog` | Bir hücrenin arayüzdeki tüm ayarları: Özellikler'deki her yol (tür, değer), motorun açılabilir parametreleri, açılmış parametreler, çalıştırma konumu, hücreye özgü düzenleyiciler (OSCAR Private kurulum varsayılanları, Swirler ön ayarları, isterler), sağ tık menüsü. Hücresiz: program ayarları |
+| `settings_catalog` | Bir hücrenin arayüzdeki tüm ayarları: Özellikler'deki her yol (tür, değer), motorun açılabilir parametreleri, açılmış parametreler, çalıştırma konumu, hücreye özgü düzenleyiciler (OSCAR Private kurulum varsayılanları, Swirler ön ayarları, isterler, Ağ hücresinde yerel yeniden ağlama: `yerel_yeniden_ag` = `kapali` / `otomatik`, `yerel_bolge_eksen`, `yerel_bolge_konumlar`, son sonuç), sağ tık menüsü. Hücresiz: program ayarları |
 | `settings_set` | Hücre ayarı: `values={"boundaries.inlet.velocity": 12}` (nokta ile iç içe), `unset`, `replace`. Tek geri al adımı |
 | `run_location_set` | Ağ / Çözüm: seri, paralel (N işlemci), HPC |
+| `settings_set` ile `init_source` | MiHAD CFD Çözüm hücresinin başlangıç alanı: `auto` (bağlı çözüm hücresi varsa o, yoksa hücrenin önceki sonucu), `self`, `linked`, `none`. `settings_catalog` yanıtında `editors.init_source` (değer, seçenekler); sağ tık karşılığı `cell_action(cell, "Başlangıç Alanı > …")` |
 | `app_options_get` / `app_options_set` / `app_options_undo` | Araçlar > Seçenekler (bileşen dizinleri, Python yolları, işlemci sayısı, dosya saklama, ek seçenekler), Birimler menüsü, "değerleri proje birimlerinde göster", HPC profili (parola hariç); settings.json'a yazılır |
 | şema araçları (40) | Workbench MCP'nin dosya kipindeki eylemlerin aynısı, canlı: `add_system`, `connect`, `disconnect`, `delete_system`, `duplicate_system`, `modify_system`, `replace_cell_source`, `auto_layout`, `set_cell_settings`, `reset_cell`, `expose_parameter`, `unexpose_parameter`, `set_parameter`, `add_derived_parameter`, `set_parameter_expression`, `rename_parameter`, `add_design_point`, `remove_design_point`, `duplicate_design_point`, `set_design_point_value`, `set_design_point_retain`, `set_current_design_point`, `set_requirement`, `add_requirement`, `remove_requirement`, `set_requirements`, `describe`, `describe_cell`, `list_templates`, `connection_options`, `validate`, `list_parameters`, `available_parameters`, `list_design_points`, `list_requirements`, `journal`, `plan_update`, `archive`, `export_journal`, `requirements_report` |
 | `apply_operations` | Atomik toplu işlem (tek geri al adımı, `dry_run`) |

@@ -43,6 +43,7 @@ class GraphicsPage(TaskPage):
         g.layout().addRow("Time / Iteration", row)
         self.lay.addWidget(g)
         _list_page(self, [("mesh", "Mesh", "mesh"), ("contours", "Contours", "contour"),
+                          ("live", "Live Field (solver memory)", "contour"),
                           ("particles", "Particles", "spray"),
                           ("vectors", "Vectors", "vector"),
                           ("pathlines", "Pathlines", "pathline")], self.mw.graphics_setup)

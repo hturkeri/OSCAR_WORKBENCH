@@ -1310,6 +1310,27 @@ class LiveServer(QtCore.QObject):
                                                 else "Çözüm: paralelde nprocs ≥ 2 (decomposePar + MPI)"),
                                    "tool": "run_location_set"}
         editors: dict = {}
+        if t == "solution" and c.engine_id == "oscar_solution":
+            from workbench.engines.solution_oscar import (INIT_GEOMETRY_FOLLOW_LABELS, INIT_SOURCE_LABELS,
+                                                          init_geometry_follow_of, init_source_of)
+            editors["init_geometry_follow"] = {
+                "settings_key": "init_geometry_follow", "value": init_geometry_follow_of(c.settings),
+                "default": "auto", "choices": dict(INIT_GEOMETRY_FOLLOW_LABELS),
+                "outputs": ["init_report"],
+                "how_tr": "settings_set(cell, values={'init_geometry_follow': 'auto'|'off'}) ya da "
+                          "cell_action(cell, 'Başlangıç Alanı > Geometriyi Takip Et (taşınan delik / duvar)'). "
+                          "auto: önceki sonuç aktarılırken taşınan geometri parçası (delik, çıkıntı) ya da kendi "
+                          "normali boyunca kayan duvar saptanırsa alanlar geometriyle birlikte taşınır; saptanan "
+                          "bölgeler init_report dosyasındaki 'tasinan' listesindedir. off: her hücre kendi "
+                          "konumundaki eski değeri alır."}
+            editors["init_source"] = {
+                "settings_key": "init_source", "value": init_source_of(c.settings), "default": "none",
+                "choices": dict(INIT_SOURCE_LABELS),
+                "outputs": ["init_source_used", "init_report", "metrics.init_mapped"],
+                "how_tr": "settings_set(cell, values={'init_source': 'auto'|'self'|'linked'|'none'}) ya da "
+                          "cell_action(cell, 'Başlangıç Alanı > <seçenek>'). Başlangıç alanı önceki sonuçtan yeni ağa "
+                          "aktarılır (auto: bağlı çözüm hücresi varsa o, yoksa bu hücrenin önceki sonucu). Verilmemişse "
+                          "'none' (olağan davranış). Ağ ile birlikte açıp kapatmak için set_local_update."}
         if c.engine_id == "oscar_private_setup" and defaults:
             try:
                 from workbench.engines.oscar_private_foamstudio import DEFAULTS
@@ -1327,6 +1348,25 @@ class LiveServer(QtCore.QObject):
             editors["requirements"] = {"fields": list(rq.FIELDS), "records": rq.records(c),
                                        "tools": ["add_requirement", "set_requirement", "remove_requirement",
                                                  "set_requirements"]}
+        if t == "mesh" and c.engine_id == "polymesher":
+            try:
+                from workbench.engines import mesh_polymesher as mp
+                ymode, yplanes, ywarn = mp.yerel_setting(c.settings)
+                editors["yerel_yeniden_ag"] = {
+                    "label_tr": "Yerel yeniden ağlama",
+                    "keys": {mp.YEREL_KEY: {"values": ["kapali", "otomatik"], "default": "kapali"},
+                             mp.YEREL_AXIS_KEY: {"values": ["x", "y", "z"], "optional": True},
+                             mp.YEREL_PLANES_KEY: {"type": "list[float]", "optional": True,
+                                                   "unit_tr": "geometri birimi (cfg scale öncesi)"}},
+                    "current": {"mode": ymode, "sabit_duzlemler": yplanes, "warnings": ywarn},
+                    "last_result": (c.outputs or {}).get("yerel_ag"),
+                    "how_tr": "settings_set(cell, values={'yerel_yeniden_ag': 'otomatik'}): CAD değişikliğinden sonra "
+                              "yalnız değişen bölge yeniden ağlanır, önceki ağın kalanı korunur. Tasarım bölgesini "
+                              "sabitlemek: yerel_bolge_eksen + yerel_bolge_konumlar (bir ya da iki düzlem). Sonuç: hücre "
+                              "çıktısı yerel_ag (kip, hücre sayıları, hucre_eslesme, onceki_ag). HPC'de ve eski "
+                              "polyMesher.exe ile tam ağa döner (nedeni günlükte)."}
+            except Exception:  # noqa: BLE001
+                pass
         if t == "external_data":
             editors["external_data"] = {"keys": ["file", "case_dir"],
                                         "how_tr": "replace_cell_source ya da settings_set(values={'file': yol})"}

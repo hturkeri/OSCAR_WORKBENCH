@@ -19,7 +19,10 @@ class Colors:
     menu_popup_bg: str = "#FFFFFF"
     ribbon_bg: str = "#F9F9F9"
     ribbon_sep: str = "#D9DDE3"
-    ribbon_title: str = "#1F2A38"
+    ribbon_title: str = "#566070"  # group names under the groups
+    ribbon_tabs_bg: str = "#E6E9EE"  # strip behind the tab names
+    ribbon_accent: str = "#246BFD"  # selected tab line; accent colour of the line icons
+    ribbon_tab_fg: str = "#1A56C4"
     window_bg: str = "#F0F1F3"
     workflow_bg: str = "#EDEEF0"
     panel_bg: str = "#F4F4F4"
@@ -179,7 +182,7 @@ def arrow_images(color="#4A5563"):
 
 
 def build_qss(tokens=TOKENS, sizes=None, arrows=None):
-    """The application style sheet. Object names used: #menubar (QMenuBar), #ribbon, #ribbonGroup, #ribbonTitle,
+    """The application style sheet. Object names used: #menubar (QMenuBar), #ribbon* (see pmgui.ribbon),
     #workflowTree, #taskTitle, #hint, #actionRow, #primary (main action buttons), #console, #consoleHeader,
     #viewHeader, #staleChip, #quality, #statusOk/#statusWarn/#statusBad/#statusInfo/#statusRun (message labels),
     #sectionTitle, #noticeWarn/#noticeBad (inline notices)."""
@@ -223,10 +226,18 @@ QMenu::item:selected {{ background: {c.selection_bg}; color: {c.selection_fg}; }
 QMenu::item:disabled {{ color: {c.text_disabled}; }}
 QMenu::separator {{ height: 1px; background: {c.border_light}; margin: 3px 6px; }}
 
-QScrollArea#ribbon, QWidget#ribbonInner {{ background: {c.ribbon_bg}; border: none; }}
-QScrollArea#ribbon {{ border-bottom: 1px solid {c.ribbon_sep}; }}
-QFrame#ribbonGroup {{ background: {c.ribbon_bg}; border: none; border-right: 1px solid {c.ribbon_sep}; }}
-QLabel#ribbonTitle {{ color: {c.ribbon_title}; font-weight: bold; padding: 0px 2px; }}
+QWidget#ribbon {{ background: {c.ribbon_tabs_bg}; }}
+QTabBar#ribbonTabs {{ background: transparent; }}
+QTabBar#ribbonTabs::tab {{ padding: 4px 14px; margin: 0px; background: transparent; color: {c.text};
+    border: 1px solid transparent; border-bottom: none; }}
+QTabBar#ribbonTabs::tab:hover {{ background: {c.hover_bg}; }}
+QTabBar#ribbonTabs::tab:selected {{ background: {c.ribbon_bg}; border-color: {c.ribbon_sep};
+    border-top: 2px solid {c.ribbon_accent}; color: {c.ribbon_tab_fg}; }}
+QStackedWidget#ribbonPages {{ background: {c.ribbon_bg}; border-top: 1px solid {c.ribbon_sep};
+    border-bottom: 1px solid {c.ribbon_sep}; }}
+QScrollArea#ribbonScroll, QWidget#ribbonPage, QFrame#ribbonGroup {{ background: transparent; border: none; }}
+QLabel#ribbonTitle {{ color: {c.ribbon_title}; font-size: {max(7.0, s.base_pt - 1.0):.1f}pt; padding: 0px 4px 1px 4px; }}
+QFrame#ribbonSeparator {{ color: {c.ribbon_sep}; }}
 
 QPushButton, QToolButton {{
     background: {c.control_bg}; color: {c.text}; border: 1px solid {c.border}; border-radius: {r}px;
@@ -242,7 +253,14 @@ QPushButton#primary:hover {{ background: {c.primary_hover}; }}
 QPushButton#primary:pressed {{ background: {c.primary_pressed}; }}
 QPushButton#primary:focus {{ border: 2px solid {c.focus}; }}
 QPushButton#primary:disabled {{ background: {c.disabled_bg}; color: {c.text_disabled}; border-color: {c.border_light}; font-weight: normal; }}
-QToolButton#ribbonButton {{ background: transparent; border: 1px solid transparent; }}
+QToolButton#ribbonButton, QToolButton#ribbonCollapseButton {{ background: transparent; border: 1px solid transparent; }}
+QToolButton#ribbonButton[ribbonSize="large"] {{ padding: 2px 3px 1px 3px; }}
+QToolButton#ribbonButton[ribbonSize="small"] {{ padding: 0px 5px 0px 3px; }}
+QToolButton#ribbonCollapseButton {{ min-height: 0px; padding: 1px; }}
+QToolButton#ribbonCollapseButton:hover {{ background: {c.hover_bg}; border-color: {c.hover_border}; }}
+QToolButton#ribbonScrollButton {{ background: {c.ribbon_bg}; border: none; border-radius: 0px; padding: 0px;
+    color: {c.text}; font-weight: bold; }}
+QToolButton#ribbonScrollButton:hover {{ background: {c.hover_bg}; }}
 QToolButton#ribbonButton:hover {{ background: {c.hover_bg}; border-color: {c.hover_border}; }}
 QToolButton#ribbonButton:pressed {{ background: {c.pressed_bg}; }}
 QToolButton#ribbonButton:checked {{ background: {c.checked_bg}; border-color: {c.hover_border}; }}
@@ -286,6 +304,19 @@ QLabel#noticeBad {{ background: {c.warn_bg}; color: {c.failed}; border: 1px soli
 QFrame#viewHeader, QFrame#consoleHeader {{ background: {c.header_bg}; border: none; }}
 QLabel#viewTitle, QLabel#consoleTitle {{ color: {c.header_fg}; font-weight: bold; }}
 QLabel#staleChip {{ background: {c.warn_bg}; color: {c.warn_fg}; border: 1px solid {c.warn_border}; border-radius: {r}px; padding: 1px 6px; font-weight: bold; }}
+QFrame#toolStrip {{ background: {c.ribbon_bg}; border: 1px solid {c.border_light}; }}
+QFrame#toolStripSep {{ background: {c.ribbon_sep}; border: none; margin: 2px; }}
+QToolButton#toolStripButton, QToolButton#rowTool {{ background: transparent; border: 1px solid transparent; border-radius: {r}px; padding: 0px; }}
+QToolButton#toolStripButton:hover, QToolButton#rowTool:hover {{ background: {c.hover_bg}; border-color: {c.hover_border}; }}
+QToolButton#toolStripButton:pressed, QToolButton#rowTool:pressed {{ background: {c.pressed_bg}; }}
+QToolButton#toolStripButton:checked {{ background: {c.checked_bg}; border-color: {c.hover_border}; }}
+QToolButton#toolStripButton:disabled, QToolButton#rowTool:disabled {{ color: {c.text_disabled}; border-color: transparent; background: transparent; }}
+QToolButton#rowTool::menu-indicator {{ image: none; }}
+QLabel#selInfo {{ color: {c.text_muted}; padding: 0px 6px; }}
+QTabBar#viewTabs::tab {{ background: transparent; color: {c.header_fg}; border: none; border-bottom: 2px solid transparent; padding: 2px 12px; min-height: {h - 8}px; }}
+QTabBar#viewTabs::tab:selected {{ background: {c.ribbon_bg}; border-bottom: 2px solid {c.ribbon_accent}; font-weight: bold; }}
+QTabBar#viewTabs::tab:hover {{ background: {c.hover_bg}; }}
+QTabBar#viewTabs::tab:disabled {{ color: {c.text_disabled}; }}
 QPlainTextEdit#console {{ background: {c.console_bg}; color: {c.console_fg}; border: none; }}
 
 QSplitter::handle {{ background: {c.border_light}; }}

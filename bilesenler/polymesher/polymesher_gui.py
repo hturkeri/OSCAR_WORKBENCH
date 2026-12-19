@@ -31,14 +31,15 @@ from vtk.util import numpy_support as nps
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from pmgui import bl_log, bl_settings, icons, rules, run_settings  # noqa: E402
+from pmgui import bl_log, bl_settings, boi_auto, icons, rules, run_settings  # noqa: E402
 from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, VolRatioSummary,  # noqa: E402
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
 from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
 from pmgui import live_feed  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
-from pmgui.ribbon import Ribbon, ribbon_button  # noqa: E402
+from pmgui.ribbon import RibbonBar  # noqa: E402
+from pmgui.view_tools import ToolStrip, ViewTabs  # noqa: E402
 from pmgui.settings import ViewerPrefs, settings  # noqa: E402
 from pmgui.theme import TOKENS, TYPE_COLORS, ZONE_PALETTE, Sizes, ensure_theme, rgb01, rgb255  # noqa: E402
 from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT,  # noqa: E402
@@ -597,6 +598,108 @@ class PolyMeshData:
 # ----------------------------------------------------------------------------- periodic pair detection (numpy only)
 PER_TOL = 1e-3  # accepted residual: largest distance between the transformed side and the other side / bbox diagonal
 PER_AREA_TOL = 1e-3  # relative difference of the total areas of the two sides
+PER_COM_TOL = 1e-3  # CAD face centre of the image vs. the partner face / bbox diagonal (the backend's 'tolCom')
+PER_SAG_FACTOR = 1.5  # safety factor on the estimated chord error (sagitta) of the display tessellation
+PER_SAG_ANGLE = 0.35  # rad; a larger bend between neighbouring facets / boundary segments is a real CAD corner
+PER_SAG_FLAT = 0.01  # rad; a boundary vertex counts as a point of a curve only if a neighbour on the boundary bends too
+PER_SOFT_TOL = 2e-2  # display residual still accepted (with a note) when the exact CAD face test passes
+
+
+def tess_sagitta(V, T, F):
+    """Estimated chord error of a display tessellation (largest distance between the facets and the true CAD
+    surface): OpenCASCADE's angular / relative deflection leaves curved faces and curved boundary curves as chords.
+    Smooth bends only (below PER_SAG_ANGLE; on a boundary also a neighbouring boundary vertex must bend by more than
+    PER_SAG_FLAT, so the corner between two straight CAD edges is not taken for a coarse arc): inside a face, between two facets with normals ψ apart and widths h1, h2
+    across their common edge, sag ≈ (h1 + h2) / 2 · ψ / 8; on a boundary curve, at a vertex where the polyline turns by
+    φ between segments of length L1, L2, sag ≈ max(L1, L2) · φ / 8 (arc of radius r: chord L = r φ, sag = r φ² / 8)."""
+    if len(T) == 0:
+        return 0.0
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    nrm = np.cross(b - a, c - a)
+    dbl = np.linalg.norm(nrm, axis=1)  # 2 x area
+    nrm = nrm / np.maximum(dbl, 1e-300)[:, None]
+    nv = len(V) + 1
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    tri = np.tile(np.arange(len(T)), 3)
+    lo, hi = E.min(1), E.max(1)
+    key = (F[tri].astype(np.int64) * nv + lo) * nv + hi  # edges per CAD face
+    order = np.argsort(key, kind="stable")
+    ks, ts, los, his = key[order], tri[order], lo[order], hi[order]
+    L = np.linalg.norm(V[his] - V[los], axis=1)
+    sag = 0.0
+    # interior edges (two facets of the same face)
+    same = np.flatnonzero(ks[1:] == ks[:-1])
+    if len(same):
+        t1, t2 = ts[same], ts[same + 1]
+        psi = np.arccos(np.clip(np.abs((nrm[t1] * nrm[t2]).sum(1)), 0.0, 1.0))
+        Le = np.maximum(L[same], 1e-300)
+        h = 0.5 * (dbl[t1] + dbl[t2]) / Le
+        m = psi < PER_SAG_ANGLE
+        if m.any():
+            sag = max(sag, float((h[m] * psi[m] / 8.0).max()))
+    # boundary edges (one facet of the face): turning of the boundary polyline at its vertices
+    cnt = np.ones(len(ks), dtype=bool)
+    cnt[same] = False
+    cnt[same + 1] = False
+    bi = np.flatnonzero(cnt)
+    if len(bi):
+        fb = ks[bi] // (nv * nv)
+        vk = np.concatenate([fb * nv + los[bi], fb * nv + his[bi]])  # (face, vertex) of each segment end
+        other = np.concatenate([his[bi], los[bi]])
+        o = np.argsort(vk, kind="stable")
+        vk, other = vk[o], other[o]
+        _, first, n = np.unique(vk, return_index=True, return_counts=True)
+        g = first[n == 2]  # vertices with exactly two boundary segments in their face
+        if len(g):
+            v = V[vk[g] % nv]
+            d1, d2 = V[other[g]] - v, V[other[g + 1]] - v
+            l1, l2 = np.linalg.norm(d1, axis=1), np.linalg.norm(d2, axis=1)
+            cosang = (d1 * d2).sum(1) / np.maximum(l1 * l2, 1e-300)
+            phi = np.pi - np.arccos(np.clip(cosang, -1.0, 1.0))
+            # neighbours along the boundary: does the polyline bend there too (a curve) or not (a corner)?
+            keys = vk[g]  # sorted (vk is sorted, g ascending)
+            bent = np.zeros(len(g), dtype=bool)
+            for oth in (other[g], other[g + 1]):
+                kk = (keys // nv) * nv + oth
+                j = np.clip(np.searchsorted(keys, kk), 0, len(keys) - 1)
+                hit = keys[j] == kk
+                bent |= hit & (phi[j] > PER_SAG_FLAT) & (phi[j] < PER_SAG_ANGLE)
+            m = (phi < PER_SAG_ANGLE) & bent
+            if m.any():
+                sag = max(sag, float((np.maximum(l1, l2)[m] * phi[m] / 8.0).max()))
+    return sag
+
+
+def cad_pair_check(R, t, ca, cb, diag):
+    """The backend's pairing test on the exact CAD data: the image of the centre of every face of side 1 must lie
+    within PER_COM_TOL x diagonal of the centre of one face of side 2 with the same area (0.1 %), each side-2 face
+    used once. ca, cb: lists of (tag, centre (3,), area). Returns (ok, worst centre distance, [problem texts])."""
+    msgs = []
+    if len(ca) != len(cb):
+        msgs.append(f"CAD yüz sayıları farklı ({len(ca)} / {len(cb)})")
+    tol = PER_COM_TOL * diag
+    CB = np.array([c for _, c, _ in cb], dtype=float).reshape(-1, 3)
+    AB = np.array([ar for _, _, ar in cb], dtype=float)
+    worst, used, bad = 0.0, {}, []
+    for tag, c, ar in ca:
+        if not len(CB):
+            break
+        d = np.linalg.norm(CB - (R @ np.asarray(c, dtype=float) + t), axis=1)
+        worst = max(worst, float(d.min()))
+        okb = (d <= tol) & (np.abs(AB - ar) <= PER_AREA_TOL * np.maximum(AB, ar))
+        if not okb.any():
+            bad.append((tag, float(d.min())))
+            continue
+        j = int(np.flatnonzero(okb)[np.argmin(d[okb])])
+        used.setdefault(j, []).append(tag)
+    if bad:
+        bad.sort(key=lambda x: -x[1])
+        msgs.append("eşi bulunmayan yüz(ler): " + ", ".join(f"{tg} (merkez {dd:.3g} uzakta)" for tg, dd in bad[:5]) +
+                    (" ..." if len(bad) > 5 else ""))
+    for j, tags in used.items():
+        if len(tags) > 1:
+            msgs.append(f"yüz {', '.join(map(str, tags))} aynı yüze ({cb[j][0]}) düşüyor")
+    return not msgs, worst, msgs
 
 
 def rodrigues(u, ang):
@@ -684,9 +787,12 @@ class SideGeom:
         T = inv.reshape(-1, 3)
         self.empty = len(T) == 0
         self.diag = diag
-        self.V, self.T = V, T
+        self.V, self.T, self.F = V, T, F
+        self.sag = 0.0  # estimated chord error of the display tessellation (tess_sagitta)
+        self.cad = None  # exact CAD data of the faces: [(tag, centre, area)] (set by the GUI; None in plain use)
         if self.empty:
             return
+        self.sag = tess_sagitta(V, T, F)
         a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
         self.ta, self.tb, self.tc = a, b, c
         ar = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
@@ -853,10 +959,43 @@ def _canonical(u, theta_deg, p, diag):
     u = np.where(np.abs(u) < 1e-9, 0.0, u)
     if u[int(np.argmax(np.abs(u)))] < 0:
         u, theta_deg = -u, -theta_deg
+    u = u + 0.0  # no negative zeros in the fields
     p = np.asarray(p, dtype=float)
     p = p - (p @ u) * u
     p = np.where(np.abs(p) < 1e-5 * diag, 0.0, p)
     return u, float(theta_deg), p
+
+
+def _clean_variants(u, p, th_deg, diag):
+    """Cleaner versions of a rotation (axis u, pivot p, angle deg), cleanest first: axis snapped to the nearest
+    coordinate axis (within 3 deg), pivot moved to the origin (within 1 % of the diagonal, along the axis
+    allowed) or its tiny components zeroed, angle snapped to 360/N (within 0.5 deg)."""
+    u = np.asarray(u, dtype=float)
+    p = np.asarray(p, dtype=float)
+    us = [u]
+    i = int(np.argmax(np.abs(u)))
+    if abs(u[i]) >= np.cos(np.radians(3.0)):
+        e = np.zeros(3)
+        e[i] = 1.0
+        us.insert(0, e)  # same orientation: the largest component is positive (_canonical)
+    a = abs(th_deg)
+    angs = [th_deg]
+    if a > 1e-9:
+        nn = int(round(360.0 / a))
+        if 2 <= nn <= 360 and abs(a - 360.0 / nn) < 0.5:
+            angs.insert(0, float(np.sign(th_deg) * 360.0 / nn))
+    out = []
+    for uc in us:
+        pp = p - (p @ uc) * uc
+        ps = [pp]
+        if np.linalg.norm(pp) < 1e-2 * diag:
+            ps.insert(0, np.zeros(3))
+        for pc in ps:
+            for ac in angs:
+                if uc is u and pc is pp and ac == th_deg:
+                    continue
+                out.append((uc, pc, ac))
+    return out
 
 
 def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
@@ -865,10 +1004,12 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     Returns a dict: kind, origin, axis, angle (deg), n (sector count or 0), shift, res_max, res_rms, rel (res_max /
     diagonal), ok, tried (number of candidates) and note."""
     diag = A.diag
-    tol_abs = tol * diag
+    # the sides are compared through their display tessellations: allow for their chord error (curved faces and
+    # curved boundary curves are polygons; two independently tessellated sides then differ by up to the sagitta)
+    tol_abs = tol * diag + PER_SAG_FACTOR * max(getattr(A, "sag", 0.0), getattr(B, "sag", 0.0))
     res = {"kind": "rotational", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "angle": 0.0, "n": 0,
            "shift": [0.0, 0.0, 0.0], "res_max": float("inf"), "res_rms": float("inf"), "rel": float("inf"),
-           "ok": False, "tried": 0, "note": ""}
+           "ok": False, "tried": 0, "note": "", "tol_abs": tol_abs, "cad_ok": None, "warn": ""}
     if A.empty or B.empty:
         res["note"] = "bir tarafın yüzü yok"
         return res
@@ -945,20 +1086,31 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     res["tried"] = len(cands)
     # --- stage 1: coarse ranking, stage 2: exact residual of the best few
     scored = sorted(((_coarse(R, t, A, B), key) for key, (R, t) in cands.items()), key=lambda x: x[0])
-    best, bkey = None, None
+    def cad_bad(R, t):  # 0: the exact CAD faces pair up (the backend's test) or no CAD data, 1: they do not
+        c = pair_cad_test(R, t, A, B)
+        return 0 if c is None or c[0] else 1
+
+    def cad_worst(R, t):  # largest CAD face-centre distance of the pairing (0 without CAD data)
+        c = pair_cad_test(R, t, A, B)
+        return 0.0 if c is None else c[1]
+
+    ev = []
     for _, key in scored[:10]:
         R, t = cands[key]
         mx, rms = residual(R, t, A, B, tol_abs)
-        if mx > tol_abs:
-            k = (1, 1, 0.0, mx)
-        else:  # valid: prefer the right sense (fluid on opposite sides), then the smallest rotation, then the residual
-            o = orientation_score(R, t, A, B)
-            _u, th_, _p, _al = rigid_to_axis(R, t)
-            k = (0, 1 if (o is not None and o < 0.5) else 0, round(float(np.degrees(th_)), 3), mx)
-        if bkey is None or k < bkey:
-            best, bkey = (mx, rms, R, t), k
-    mx, rms, R, t = best
-    if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves
+        o = orientation_score(R, t, A, B) if mx <= tol_abs else None
+        _u, th_, _p, _al = rigid_to_axis(R, t)
+        # class: valid, CAD pairing (the backend's test), right sense (fluid on opposite sides)
+        cls = (0 if mx <= tol_abs else 1, cad_bad(R, t), 1 if (o is not None and o < 0.5) else 0)
+        ev.append((cls, mx, float(np.degrees(th_)), rms, R, t))
+    top_cls = min(e[0] for e in ev)
+    pool = [e for e in ev if e[0] == top_cls]
+    m0 = min(e[1] for e in pool)
+    # within the best class the smallest residual wins; the smallest rotation only breaks ties between candidates
+    # that fit equally well (a large allowance must not let a 33 deg candidate beat the exact 45 deg one)
+    near = [e for e in pool if e[1] <= m0 + 0.5 * tol * diag]
+    _c, mx, _a, rms, R, t = min(near, key=lambda e: (int(round(e[2])), e[1]))
+    if mx > 0.2 * tol_abs:  # polish with ICP, keep what improves (and does not break the CAD pairing)
         try:
             R2, t2 = _icp(R, t, A, B)
             u2, th2, p2, _al = rigid_to_axis(R2, t2)
@@ -968,7 +1120,7 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
             else:
                 R2 = np.eye(3)
             mx2, rms2 = residual(R2, t2, A, B, tol_abs)
-            if mx2 < mx:
+            if mx2 < mx and cad_bad(R2, t2) <= cad_bad(R, t) and cad_worst(R2, t2) <= cad_worst(R, t) + 1e-9 * diag:
                 mx, rms, R, t = mx2, rms2, R2, t2
         except np.linalg.LinAlgError:
             pass
@@ -982,21 +1134,83 @@ def detect_periodic(A, B, tol=PER_TOL, hint_angles=None):
     else:
         th_deg = float(np.degrees(th))
         u, th_deg, p = _canonical(u, th_deg, p, diag)
-        ang, n = _nice_angle(th_deg)
-        Rn = rodrigues(u, np.radians(ang))
-        mx2, rms2 = residual(Rn, p - Rn @ p, A, B, tol_abs)
-        if mx2 <= mx * 1.25 + 1e-5 * diag:
-            mx, rms, th_deg = mx2, rms2, ang
-        else:
-            n = _nice_angle(th_deg)[1]
+        n = _nice_angle(th_deg)[1]
+        # clean variants first (coordinate axis, pivot at the origin, 360/N angle): the backend maps exact CAD
+        # centres, so a slightly tilted axis that fits the display tessellation a bit better is the wrong answer
+        for uc, pc, ac in _clean_variants(u, p, th_deg, diag):
+            Rn = rodrigues(uc, np.radians(ac))
+            tn = pc - Rn @ pc
+            mx2, rms2 = residual(Rn, tn, A, B, tol_abs)
+            if ((mx2 <= mx * 1.25 + 1e-5 * diag or mx2 <= tol_abs) and cad_bad(Rn, tn) <= cad_bad(R, t)
+                    and cad_worst(Rn, tn) <= max(cad_worst(R, t), PER_COM_TOL * 0.1 * diag)):
+                mx, rms, u, p, th_deg = mx2, rms2, uc, pc, ac
+                n = _nice_angle(ac)[1]
+                break
         res.update(kind="rotational", origin=[float(x) for x in p], axis=[float(x) for x in u], angle=float(th_deg),
                    n=int(n), res_max=mx, res_rms=rms)
     res["rel"] = mx / diag
-    res["ok"] = mx <= tol_abs
-    if not res["ok"]:
-        res["note"] = (f"1. tarafı 2. tarafa model boyutunun {tol:g} katı içinde taşıyan bir rijit dönüşüm yok; "
-                       f"en iyi artık {mx:.4g} (sınır kutusu köşegeninin {res['rel']:.2g} katı)")
+    tess_ok = mx <= tol_abs
+    Rf, tf = spec_to_rt(res)
+    cad = pair_cad_test(Rf, tf, A, B)
+    if cad is not None:
+        res["cad_ok"], res["cad_worst"] = cad[0], cad[1]
+    if tess_ok and (cad is None or cad[0]):
+        res["ok"] = True
+    elif cad is not None and cad[0] and mx <= PER_SOFT_TOL * diag:
+        # the exact CAD faces pair up (the backend's own test); only the display tessellations differ more
+        res["ok"] = True
+        res["warn"] = (f"görüntü üçgenlemesi arasındaki en büyük fark {mx:.3g} (izin {tol_abs:.3g}) ama CAD yüz "
+                       f"merkezleri ve alanları birebir eşleşiyor (en büyük merkez farkı {cad[1]:.3g})")
+    else:
+        why = []
+        if not tess_ok:
+            why.append(f"1. tarafı 2. tarafa model boyutunun {tol:g} katı içinde taşıyan bir rijit dönüşüm yok; "
+                       f"en iyi artık {mx:.4g} (sınır kutusu köşegeninin {res['rel']:.2g} katı, üçgenleme payı dahil "
+                       f"izin {tol_abs:.3g})" + worst_place(Rf, tf, A, B, tol_abs))
+        if cad is not None and not cad[0]:
+            why.append("CAD yüzleri bu dönüşümle eşleşmiyor: " + "; ".join(cad[2]))
+        res["note"] = ". ".join(why)
     return res
+
+
+def pair_cad_test(R, t, A, B):
+    """cad_pair_check for side A -> side B under (R, t) or its inverse (the backend accepts both senses);
+    None when the sides carry no CAD data."""
+    if getattr(A, "cad", None) is None or getattr(B, "cad", None) is None:
+        return None
+    r1 = cad_pair_check(R, t, A.cad, B.cad, A.diag)
+    if r1[0]:
+        return r1
+    r2 = cad_pair_check(R.T, -R.T @ t, A.cad, B.cad, A.diag)
+    return r2 if r2[0] else r1
+
+
+def worst_place(R, t, A, B, tol=None, nmax=4):
+    """'; en büyük fark ...': where the two sides differ most under (R, t), as CAD faces of each side with their
+    largest distance (faces above tol only, when given) and the farthest point, so the user can find the culprit."""
+    try:
+        parts, far = [], (-1.0, None, 0)
+        for side, S, O, Q in ((1, A, B, A.q @ R.T + t), (2, B, A, (B.q - t) @ R)):
+            d = O.dist(Q)
+            P = A.q if side == 1 else B.q
+            _, tri = S.dist(P, want_idx=True)
+            tags = S.F[tri]
+            worst = {}
+            for tg, dd in zip(tags.tolist(), d.tolist()):
+                if dd > worst.get(tg, -1.0):
+                    worst[tg] = dd
+            k = int(np.argmax(d))
+            if d[k] > far[0]:
+                far = (float(d[k]), P[k], side)
+            lst = sorted(((dd, tg) for tg, dd in worst.items() if tol is None or dd > tol), reverse=True)
+            if lst:
+                parts.append(f"{side}. tarafta yüz " + ", ".join(f"{tg} ({dd:.3g})" for dd, tg in lst[:nmax]) +
+                             (" ..." if len(lst) > nmax else ""))
+        p = far[1]
+        return (f"; en büyük fark {far[2]}. taraftaki ({p[0]:.4g}, {p[1]:.4g}, {p[2]:.4g}) noktasında" +
+                (f"; diğer tarafa uzak yüzler: {'; '.join(parts)}" if parts else ""))
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return ""
 
 
 # ----------------------------------------------------------------------------- 3D view
@@ -1959,6 +2173,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.named_selections = {}  # SCDOC: name -> face monikers
         self.volumes = []
         self.facevol = {}  # CAD face tag -> volume id (backend FACEVOL lines; empty = unknown)
+        self.facevol_all = {}  # CAD face tag -> [volume ids] (all volumes a face bounds; FACEVOL lines)
+        self.volume_names = {}  # volume id -> STEP solid name (backend 'VOLUME <id> <V> name <ad>', v33.9; empty = unknown)
         self._boi_cache = {}  # BOI file name -> (pts, tris) from the backend tessellation
         self._boi_pending = []  # BOI files waiting for their (asynchronous) tessellation
         self.bbox = None
@@ -1987,6 +2203,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._out = ""
         self._job = None  # running backend job: {task, label, rev, t0, cleanup}
         self._last_job = None
+        self._chain = []  # tasks still to run of an 'update up to here' request
         self._cancelled = False
         self._watch_info = None  # attached detached job {job_id, own, state, title, owner} (MCP status), else None
         # progress of a watched job (MiHAD / MCP) read from its log: the task running now, the tasks its stages
@@ -2029,6 +2246,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_actions()
         self._build_menus()
         self.ribbon = self._build_ribbon()
+        self._menu_view.insertAction(self.act["prefs"], self.ribbon.act_collapse)
+        self._menu_view.insertSeparator(self.act["prefs"])
+        self.addAction(self.ribbon.act_collapse)  # Ctrl+F1 works wherever the focus is
 
         # left: workflow / outline tabs
         self.left_tabs = QtWidgets.QTabWidget()
@@ -2049,6 +2269,10 @@ class MainWindow(QtWidgets.QMainWindow):
         head.setObjectName("viewHeader")
         hl = QtWidgets.QHBoxLayout(head)
         hl.setContentsMargins(sz.margin, 2, sz.margin, 2)
+        self.view_tabs = ViewTabs(self.display_mode)
+        self.view_tabs.setToolTip("Grafik penceresinde gösterilen veri: CAD geometrisi, yüzey ağı veya hacim ağı")
+        self._bind("disp.mode", self.view_tabs)
+        hl.addWidget(self.view_tabs)
         self.lbl_view_title = QtWidgets.QLabel("Ağ görünümü")
         self.lbl_view_title.setObjectName("viewTitle")
         self.lbl_stale = QtWidgets.QLabel("")
@@ -2058,9 +2282,17 @@ class MainWindow(QtWidgets.QMainWindow):
         hl.addWidget(self.lbl_view_title)
         hl.addStretch(1)
         hl.addWidget(self.lbl_stale)
-        head.setFixedHeight(sz.control_h)
+        head.setFixedHeight(sz.control_h + 2)
         vl.addWidget(head)
-        vl.addWidget(self.viewer, 1)
+        body = QtWidgets.QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.strip_left, self.strip_right, self.strip_bottom = self._build_view_strips()
+        body.addWidget(self.strip_left)
+        body.addWidget(self.viewer, 1)
+        body.addWidget(self.strip_right)
+        vl.addLayout(body, 1)
+        vl.addWidget(self.strip_bottom)
         cf = QtWidgets.QFrame()
         cl = QtWidgets.QVBoxLayout(cf)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -2080,6 +2312,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.split_right.setObjectName("splitRight")
         self.split_right.addWidget(vf)
         self.split_right.addWidget(cf)
+        self._console_frame = cf
         self.split_right.setStretchFactor(0, 5)
         self.split_right.setStretchFactor(1, 1)
         self.split_right.setCollapsible(0, False)
@@ -2131,7 +2364,56 @@ class MainWindow(QtWidgets.QMainWindow):
         w = max(self.width(), 900)
         left = max(self.sz.left_min, int(w * TOKENS.metrics.left_panel_frac))
         self.split_main.setSizes([left, w - left])
-        self.split_left.setSizes([self.sz.em(13), self.sz.em(28)])
+        self.split_left.setSizes([self.sz.em(15), self.sz.em(28)])
+        self.split_right.setSizes([700, 190])
+
+    def _build_view_strips(self):
+        """Tool strips around the 3D view: pointer + camera tools (left), display + zone visibility tools (right),
+        selection tools and the selection read-out (below). All buttons are the window's own actions."""
+        a, sz = self.act, self.sz
+        left = ToolStrip(sz, Qt.Vertical)
+        left.setAccessibleName("Fare ve kamera araçları")
+        for group in (("select", "box"), ("fit", "iso"), ("view+X", "view+Y", "view+Z", "view-X", "view-Y", "view-Z"),
+                      ("prev", "next"), ("persp", "axes")):
+            if left.buttons:
+                left.add_separator()
+            for key in group:
+                left.add_action(a[key], a[key].text() if key.startswith("view") else None)
+        right = ToolStrip(sz, Qt.Vertical)
+        right.setAccessibleName("Gösterim araçları")
+        for group in (("edges", "wire", "transp"), ("clip", "planar_merge"), ("hide", "isolate", "showall"),
+                      ("screenshot", "prefs")):
+            if right.buttons:
+                right.add_separator()
+            for key in group:
+                right.add_action(a[key])
+        bottom = ToolStrip(sz, Qt.Horizontal)
+        bottom.setAccessibleName("Seçim araçları")
+        for key in ("clear_sel", None, "hideface", "isolateface", "showfaces"):
+            bottom.add_separator() if key is None else bottom.add_action(a[key])
+        bottom.add_separator()
+        self.lbl_sel_info = QtWidgets.QLabel("Seçim: yok")
+        self.lbl_sel_info.setObjectName("selInfo")
+        self.lbl_sel_info.setAccessibleName("Seçim bilgisi")
+        self.lbl_sel_info.setToolTip("3B görünümde seçili yüzler ve bölgeleri")
+        self.lbl_sel_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bottom.add_widget(self.lbl_sel_info)
+        return left, right, bottom
+
+    # --- window layout: panel visibility
+    def _set_left_panel_visible(self, on):
+        self.left_tabs.setVisible(bool(on))
+
+    def _set_console_visible(self, on):
+        self._console_frame.setVisible(bool(on))
+
+    def reset_layout(self):
+        for key in ("panel_left", "panel_console"):
+            self.act[key].setChecked(True)
+        self.left_tabs.setCurrentIndex(0)
+        self._default_split()
+        if self.ribbon.is_collapsed():
+            self.ribbon.set_collapsed(False)
 
     # --- actions, menus
     def _bind(self, key, obj, tip=None):
@@ -2263,10 +2545,40 @@ class MainWindow(QtWidgets.QMainWindow):
         A("report_mesh", "Hacim ağı raporu", self._show_mesh_report, "report.mesh",
           "Son hacim ağının arka uç kalite raporunu göster")
         A("save_console", "Konsolu kaydet...", self._save_console, "report.console", "Konsol metnini dosyaya kaydet")
+        A("clip", "Kesit düzlemi", None, "clip.enable",
+          "Hacim ağını bir düzlemle kes (Kesit Düzlemi grubundaki kutuyla aynı)", None, "clip", checkable=True)
+        # workflow task commands: act on the task selected in the workflow tree (tree right click, action row, menu)
+        A("task_update", "Güncelle", self.update_task, "task.update",
+          "Seçili görevi çalıştır / güncelle (görev panelindeki ana düğmeyle aynı)", "Ctrl+U", "update")
+        A("task_update_to", "Buraya kadar güncelle", self.update_to_task, "task.update_to",
+          "Seçili göreve kadar tamamlanmamış ya da güncel olmayan üretim görevlerini sırayla çalıştır "
+          "(içe aktarma, yüzey ağı, hacim ağı)", "Ctrl+Shift+U", "update_to")
+        A("task_revert", "Geri al ve düzenle", self.revert_task, "task.revert",
+          "Seçili görevi yeniden düzenlemeye aç: durumu 'işlem bekliyor' olur, ona bağlı sonuçlar güncel değil "
+          "diye işaretlenir. Önceki geçerli ağ dosyaları silinmez.", None, "revert")
+        # window layout
+        A("panel_left", "Sol panel (İş Akışı / Ağaç)", self._set_left_panel_visible, "view.panels",
+          "Sol paneli (İş Akışı ve Ağaç sekmeleri) göster / gizle", "F9", "panel_left", checkable=True)
+        A("panel_console", "Konsol", self._set_console_visible, "view.panels", "Konsolu göster / gizle", "F8",
+          "panel_console", checkable=True)
+        A("reset_layout", "Pencere düzenini sıfırla", self.reset_layout, "view.panels",
+          "Panelleri göster ve ayırıcıları varsayılan konumlarına getir", None, "reset_layout")
+        for key in ("panel_left", "panel_console"):
+            self.act[key].blockSignals(True)
+            self.act[key].setChecked(True)
+            self.act[key].blockSignals(False)
         A("shortcuts", "Kısayollar", self._show_shortcuts, "help", "Klavye kısayolları listesi", "F1", "help")
         A("mouse_help", "Fare kullanımı", lambda: self._info("Fare kullanımı", MOUSE_HELP.replace("   ", "\n")), "help",
           "3B görünümde fare ve tuş kullanımı")
         A("about", "Hakkında", self._show_about, "help", f"{APP_NAME} hakkında")
+        # ribbon icons of the actions created without one (drawn in pmgui/resources/mihad_icons/serit_simgeleri_uret.py)
+        for key, name in (("new", "new"), ("saveas", "save_as"), ("browse", "geo_file"), ("convert", "convert"),
+                          ("backend", "backend"), ("exit", "quit"), ("clear_sel", "clear_sel"), ("axes", "axes"),
+                          ("hideface", "hide_face"), ("isolateface", "isolate_face"), ("showfaces", "show_faces"),
+                          ("planar_merge", "planar"), ("report_quality", "report_quality"), ("fault", "fault"),
+                          ("report_mesh", "report_mesh"), ("save_console", "save_console"), ("mouse_help", "mouse"),
+                          ("about", "about")):
+            self.act[key].setIcon(icons.icon(name))
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -2280,8 +2592,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for k in ("task1", "task2", None, "clear_sel", None, "bounds"):
             m.addSeparator() if k is None else m.addAction(a[k])
         m = mb.addMenu("&Mesh")
-        for k in ("task0", "task3", "surface", "task5", "volume", "cancel", None, "check", "quality", "undo", "revisions",
-                  None, "fault"):
+        for k in ("task0", "task3", "surface", "task5", "volume", "cancel", None, "task_update", "task_update_to",
+                  "task_revert", None, "check", "quality", "undo", "revisions", None, "fault"):
             m.addSeparator() if k is None else m.addAction(a[k])
         m = mb.addMenu("&Görünüm")
         for k in ("fit", "iso"):
@@ -2290,9 +2602,10 @@ class MainWindow(QtWidgets.QMainWindow):
         for n in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
             sub.addAction(a["view" + n])
         for k in ("prev", "next", None, "persp", "axes", None, "select", "box", None, "edges", "wire", "transp",
-                  "planar_merge", None, "hide", "isolate", "showall", None, "hideface", "isolateface", "showfaces", None,
-                  "prefs"):
+                  "planar_merge", "clip", None, "hide", "isolate", "showall", None, "hideface", "isolateface",
+                  "showfaces", None, "panel_left", "panel_console", "reset_layout", None, "prefs"):
             m.addSeparator() if k is None else m.addAction(a[k])
+        self._menu_view = m  # the ribbon's collapse action is added here once the ribbon exists
         m = mb.addMenu("&Rapor")
         for k in ("report_mesh", "save_console", None, "report_quality"):
             m.addSeparator() if k is None else m.addAction(a[k])
@@ -2301,22 +2614,47 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addSeparator() if k is None else m.addAction(a[k])
 
     def _build_ribbon(self):
+        """Tabbed ribbon (pmgui.ribbon): Proje, Ağ, Görünüm, Yardım. Every button is bound to an action of
+        _make_actions, so rules (enabled state + reason tooltip) and shortcuts are shared with the menus."""
         sz = self.sz
-        rb = Ribbon(sz)
+        rb = RibbonBar(sz)
         a = self.act
-        B = lambda key, large=False, text=None: ribbon_button(a[key], sz, large, text)  # noqa: E731
-        g = rb.add_group("Dosya")
-        g.add(B("open", True, "Aç"), 0, 0, 3, 1)
-        g.add(B("save", True, "Kaydet"), 0, 1, 3, 1)
-        g.add(B("import", True, "İçe aktar"), 0, 2, 3, 1)
-        g = rb.add_group("Mesh")
-        g.add(B("check", True, "Kontrol"), 0, 0, 3, 1)
-        g.add(B("quality", True, "Kalite"), 0, 1, 3, 1)
-        g.add(B("undo", False, "Geri al"), 0, 2)
-        g.add(B("revisions", False, "Revizyonlar"), 1, 2)
-        g = rb.add_group("Sınırlar")
-        g.add(B("bounds", True, "Aralıklar"), 0, 0, 3, 1)
-        g = rb.add_group("Kesit Düzlemleri")
+
+        # ---- Proje
+        pg = rb.add_page("Proje", "proje")
+        g = pg.add_group("Proje")
+        g.add_large(a["new"], "Yeni")
+        g.add_large(a["open"], "Aç")
+        g.add_large(a["save"], "Kaydet")
+        g.add_small(a["saveas"], "Farklı kaydet")
+        g.add_small(a["exit"], "Çıkış")
+        g = pg.add_group("Geometri")
+        g.add_large(a["browse"], "Geometri\nSeç")
+        g.add_large(a["import"], "İçe\nAktar")
+        g.add_small(a["convert"], "SCDOC → STEP")
+        g.add_small(a["backend"], "Arka uç programı")
+        g = pg.add_group("Rapor")
+        g.add_large(a["report_mesh"], "Ağ\nRaporu")
+        g.add_small(a["report_quality"], "Kalite raporu")
+        g.add_small(a["save_console"], "Konsolu kaydet")
+        g.add_small(a["screenshot"], "Ekran görüntüsü")
+        g = pg.add_group("İş Akışı")
+        for i, short in enumerate(("Geometri", "Bölgeler", "Periyodik", "Yerel boyut", "Yüzey ağı", "Sınır tabakası",
+                                   "Hacim ağı")):
+            g.add_small(a[f"task{i}"], f"{i + 1}. {short}")
+        g.add_small(a["task_update"], "Görevi güncelle")
+        g.add_small(a["task_revert"], "Geri al ve düzenle")
+
+        # ---- Ağ: the groups stand side by side in the order of use, as in the reference meshing layout
+        # (generate, bounds, clipping plane, mouse function, display, examine)
+        pg = rb.add_page("Ağ", "ag")
+        g = pg.add_group("Üret")
+        g.add_large(a["surface"], "Yüzey\nAğı")
+        g.add_large(a["volume"], "Hacim\nAğı")
+        g.add_large(a["cancel"], "İptal")
+        g = pg.add_group("Sınır Aralıkları")
+        g.add_large(a["bounds"], "Sınır\nAralıkları")
+        g = pg.add_group("Kesit Düzlemi")
         self.clip_box = QtWidgets.QCheckBox("Kesit düzlemi")
         self.clip_box.setAccessibleName("Kesit düzlemi ekle")
         self.clip_flip = QtWidgets.QCheckBox("Ters çevir")
@@ -2356,23 +2694,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.clip_axis.currentIndexChanged.connect(self._schedule_redraw)
         self.clip_slider.valueChanged.connect(self._schedule_redraw)
         self.clip_flip.toggled.connect(self._schedule_redraw)
-        g = rb.add_group("Fare")
-        g.add(B("select", False, "Seç"), 0, 0)
-        g.add(B("box", False, "Kutu zoom"), 1, 0)
-        g.add(B("clear_sel", False, "Seçimi temizle"), 2, 0)
-        g = rb.add_group("Görünüm")
-        g.add(B("fit", False, "Sığdır"), 0, 0)
-        g.add(B("iso", False, "İzometrik"), 1, 0)
-        g.add(B("persp", False, "Perspektif"), 2, 0)
-        for k, n in enumerate(("+X", "+Y", "+Z", "-X", "-Y", "-Z")):
-            b = B("view" + n, False)
-            b.setMinimumWidth(max(sz.control_h + 6, b.sizeHint().width()))
-            g.add(b, k // 3, 1 + k % 3)
-        g.add(B("prefs", False, "Tercihler"), 2, 1, 1, 3)
-        g.add(B("prev", False, "Önceki"), 0, 4)
-        g.add(B("next", False, "Sonraki"), 1, 4)
-        g.add(B("screenshot", False, "Görüntü"), 2, 4)
-        g = rb.add_group("Gösterim")
+        act = a["clip"]
+        act.toggled.connect(self.clip_box.setChecked)
+        self.clip_box.toggled.connect(act.setChecked)
+        g = pg.add_group("Fare")
+        g.add_small(a["select"], "Seç")
+        g.add_small(a["box"], "Kutu yakınlaştırma")
+        g.add_small(a["clear_sel"], "Seçimi temizle")
+        g = pg.add_group("Gösterim")
         self.display_mode = QtWidgets.QComboBox()
         self.display_mode.addItems(["Geometri", "Yüzey ağı", "Hacim ağı"])
         self.display_mode.setAccessibleName("Gösterilen veri")
@@ -2409,13 +2738,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
         self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
         self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
-        g = rb.add_group("Görünürlük")
-        g.add(B("hide", False, "Gizle"), 0, 0)
-        g.add(B("isolate", False, "Yalnız seçili"), 1, 0)
-        g.add(B("showall", False, "Tümünü göster"), 2, 0)
-        g.add(B("hideface", False, "Yüzü gizle"), 0, 1)
-        g.add(B("isolateface", False, "Yalnız seçili yüzler"), 1, 1)
-        g.add(B("showfaces", False, "Tüm yüzler"), 2, 1)
+        g.add_small(a["planar_merge"], "Birleşik yüzler")
+        g = pg.add_group("İncele")
+        g.add_large(a["check"], "Ağ\nKontrolü")
+        g.add_large(a["quality"], "Kalite")
+        g.add_small(a["report_mesh"], "Ağ raporu")
+        g.add_small(a["undo"], "Geri al")
+        g.add_small(a["revisions"], "Revizyonlar")
+
+        # ---- Görünüm
+        pg = rb.add_page("Görünüm", "gorunum")
+        g = pg.add_group("Kamera")
+        g.add_large(a["fit"], "Sığdır")
+        g.add_large(a["iso"], "İzometrik")
+        for k, n in enumerate(("+X", "+Y", "+Z", "-X", "-Y", "-Z")):
+            b = g.add_action_cell(a["view" + n], k % 3, k // 3)
+            b.setMinimumWidth(max(sz.control_h + 6, b.sizeHint().width()))
+        g.add_small(a["prev"], "Önceki")
+        g.add_small(a["next"], "Sonraki")
+        g.add_small(a["persp"], "Perspektif")
+        g.add_small(a["axes"], "Eksen üçlüsü")
+        g.add_small(a["screenshot"], "Görüntü")
+        g.add_small(a["prefs"], "Tercihler")
+        g = pg.add_group("Görünürlük")
+        g.add_small(a["hide"], "Gizle")
+        g.add_small(a["isolate"], "Yalnız seçili")
+        g.add_small(a["showall"], "Tümünü göster")
+        g.add_small(a["hideface"], "Yüzü gizle")
+        g.add_small(a["isolateface"], "Yalnız seçili yüzler")
+        g.add_small(a["showfaces"], "Tüm yüzler")
+        g = pg.add_group("Pencere")
+        g.add_large(a["panel_left"], "Sol\nPanel")
+        g.add_large(a["panel_console"], "Konsol")
+        g.add_small(a["reset_layout"], "Düzeni sıfırla")
+
+        # ---- Yardım
+        pg = rb.add_page("Yardım", "yardim")
+        g = pg.add_group("Yardım")
+        g.add_large(a["shortcuts"], "Kısayollar")
+        g.add_large(a["mouse_help"], "Fare\nKullanımı")
+        g.add_large(a["about"], "Hakkında")
+        rb.collapsedChanged.connect(lambda *_: self.save_ribbon_state())
+        rb.tabbar.currentChanged.connect(lambda *_: self.save_ribbon_state())
         return rb
 
     # --- left panel
@@ -2443,7 +2807,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_workflow.setToolTip("İş akışı türü. Bu ürün Su Geçirmez Geometri (Watertight Geometry) akışını uygular; "
                                     "Hataya Dayanıklı Ağ desteklenmez.")
         top.addWidget(self.cb_workflow, 1)
-        for key in ("open", "save"):
+        for key in ("open", "save", "new", "shortcuts"):
             b = QtWidgets.QToolButton()
             b.setDefaultAction(self.act[key])
             b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
@@ -2453,6 +2817,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.task_list = WorkflowTree(sz)
         self.task_list.currentRowChanged.connect(self._task_changed)
         self.task_list.childSelected.connect(self._task_child_selected)
+        self.task_list.taskMenuRequested.connect(lambda _t, pos: self._task_menu().exec_(pos))
         self.task_list.setMinimumHeight(sz.em(7))
         # task panel: title, scrolled settings, action row pinned below (never scrolled away)
         panel = QtWidgets.QWidget()
@@ -2481,6 +2846,23 @@ class MainWindow(QtWidgets.QMainWindow):
             build(page)
             page.layout().setContentsMargins(sz.margin + 2, sz.margin, sz.margin + 2, sz.margin)
             rl.addStretch(1)
+            # end of every action row: "revert and edit" and the task menu (same commands as the tree's right click)
+            for key, style in (("task_revert", Qt.ToolButtonIconOnly), ("task_more", None)):
+                b = QtWidgets.QToolButton()
+                b.setObjectName("rowTool")
+                b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
+                b.setFixedHeight(sz.control_h)
+                if key == "task_more":
+                    b.setIcon(icons.icon("more"))
+                    b.setToolTip("Görev menüsü: güncelle, buraya kadar güncelle, geri al ve düzenle")
+                    b.setAccessibleName("Görev menüsü")
+                    b.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+                    b.setMenu(self._task_menu(b))
+                else:
+                    b.setDefaultAction(self.act[key])
+                    b.setToolButtonStyle(style)
+                b.setMinimumWidth(sz.control_h + (8 if key == "task_more" else 0))
+                rl.addWidget(b)
             sc = QtWidgets.QScrollArea()
             sc.setObjectName("taskScroll")
             sc.setWidgetResizable(True)
@@ -2503,6 +2885,104 @@ class MainWindow(QtWidgets.QMainWindow):
         panel.setMinimumHeight(self.action_stack.height() + sz.control_h * 3)
         v.addWidget(self.split_left, 1)
         return w
+
+    def _task_menu(self, parent=None):
+        """Menu of the selected workflow task (right click in the tree, "⋯" button of the action row)."""
+        m = QtWidgets.QMenu(parent or self)
+        m.setToolTipsVisible(True)
+        for key in ("task_update", "task_update_to", None, "task_revert", None, "cancel"):
+            m.addSeparator() if key is None else m.addAction(self.act[key])
+        return m
+
+    # --- workflow task commands (act on the task selected in the tree)
+    #: task -> (rule key, method name) of its main action
+    TASK_UPDATE = {T_IMPORT: ("file.import", "import_geometry"), T_ZONES: ("zones.assign", "assign_selection"),
+                   T_PERIODIC: ("per.add", "add_periodic"), T_LOCAL: ("loc.add", "add_local"),
+                   T_SURFACE: ("surface.run", "generate_surface"), T_LAYERS: ("layers.apply", "apply_layers"),
+                   T_VOLUME: ("volume.run", "generate_volume")}
+    CHAIN_TASKS = (T_IMPORT, T_SURFACE, T_VOLUME)  # tasks that run the backend, in workflow order
+
+    def current_task(self):
+        t = self.task_list.currentRow()
+        return t if 0 <= t < len(TASKS) else -1
+
+    def update_task(self, task=None):
+        """Run the main action of a task (default: the selected one), exactly as its panel button does."""
+        t = self.current_task() if task is None or task is False else task
+        if t < 0:
+            return
+        rule, method = self.TASK_UPDATE[t]
+        ok, why = self.rule_table()[rule]
+        if not ok:
+            return self._error(f"{TASKS_TR[t]} güncellenemiyor: {why}")
+        getattr(self, method)()
+
+    def _chain_for(self, t):
+        """Backend tasks to run, in order, to bring task t up to date (empty: nothing to do)."""
+        if t < 0:
+            return []
+        out = []
+        for k in self.CHAIN_TASKS:
+            if k > t:
+                break
+            if k == T_IMPORT and self.faces and self.status[k] != "failed":
+                continue  # geometry is loaded
+            if self.status[k] != "done":
+                out.append(k)
+        return out
+
+    def update_to_task(self, task=None):
+        """Run every backend task up to the selected one that is not up to date, one after the other; the chain
+        stops at the first task that fails or is cancelled."""
+        t = self.current_task() if task is None or task is False else task
+        chain = self._chain_for(t)
+        if not chain or self.proc is not None:
+            return
+        self.log("Buraya kadar güncelle: " + ", ".join(TASKS_TR[k] for k in chain))
+        self._chain = chain
+        self._chain_step()
+
+    def _chain_step(self):
+        while self._chain and self.proc is None:
+            t = self._chain.pop(0)
+            rule, method = self.TASK_UPDATE[t]
+            ok, why = self.rule_table()[rule]
+            if not ok:
+                self._chain = []
+                return self._error(f"{TASKS_TR[t]} çalıştırılamadı: {why}")
+            getattr(self, method)()
+            if self.proc is None and self.status[t] != "done":  # did not start (invalid settings)
+                self._chain = []
+
+    def _chain_job_ended(self, job, ok):
+        """A backend job ended: continue the 'update up to here' chain, or drop it after a failure / cancel."""
+        if not self._chain:
+            return
+        t = job.get("task") if job else None
+        if not ok or t is None or self.status[t] != "done":
+            self.log("Buraya kadar güncelle durdu: kalan görevler çalıştırılmadı ("
+                     + ", ".join(TASKS_TR[k] for k in self._chain) + ").")
+            self._chain = []
+            return
+        QtCore.QTimer.singleShot(0, self._chain_step)
+
+    def _can_revert(self, t):
+        return t > T_IMPORT and self.status[t] in ("done", "stale", "failed")
+
+    def revert_task(self, task=None):
+        """Open a finished task for editing again: it is shown as waiting for action and the results depending on
+        it are marked out of date. Result files of earlier valid runs are kept on disk."""
+        t = self.current_task() if task is None or task is False else task
+        if t < 0 or not self._can_revert(t) or self.proc is not None:
+            return
+        self._invalidate([t] + self._dependents(t))
+        self.status[t] = "todo"
+        self._fail_info.pop(t, None)
+        self.log(f"Geri al ve düzenle: {TASKS_TR[t]} yeniden düzenlemeye açıldı; bağlı sonuçlar güncel değil.")
+        if t in (T_SURFACE, T_VOLUME) and self.display_mode.currentIndex() == (1 if t == T_SURFACE else 2):
+            self.display_mode.setCurrentIndex(0 if t == T_SURFACE or self.surf is None else 1)
+        self._goto_task(t)
+        self._refresh_tasks()
 
     def _row_button(self, task, text, slot, rule, tip, primary=False, name=None):
         b = QtWidgets.QPushButton(text)
@@ -2550,10 +3030,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.outline.setHeaderLabels(["Bölge / yüz", "Tür", "Alan"])
         self.outline.setColumnWidth(0, sz.em(10))
         self.outline.setAccessibleName("Sınır bölgeleri ağacı")
-        self.outline.setToolTip("Kutucuk: bölgeyi göster / gizle. Tıklama: bölgenin (veya yüzün) yüzlerini seç.")
+        self.outline.setToolTip("Kutucuk: bölgeyi göster / gizle. Tıklama: bölgenin (veya yüzün) yüzlerini seç. "
+                                "Sağ tık: bölge menüsü (tür, yeniden adlandır, sil).")
         self.outline.itemChanged.connect(self._outline_changed)
         self.outline.itemClicked.connect(self._outline_clicked)
         self.outline.currentItemChanged.connect(lambda *_: self._apply_rules())
+        self.outline.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.outline.customContextMenuRequested.connect(self._outline_menu)
         ol.addWidget(self.outline, 1)
         return ow
 
@@ -2582,6 +3065,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.left_tabs.setCurrentIndex(int(tab))
             except (TypeError, ValueError):
                 pass
+        for key, name in (("panel_left", "ui/leftPanel"), ("panel_console", "ui/console")):
+            self.act[key].setChecked(str(qs.value(name, "true")).lower() not in ("false", "0"))
+        self._ribbon_restoring = True
+        page = qs.value("ui/ribbonPage")
+        # first start: the Ağ page (generate, clipping plane, mouse, display, examine) is the working page
+        self.ribbon.set_current_page(str(page) if page is not None else "ag")
+        self.ribbon.set_collapsed(str(qs.value("ui/ribbonCollapsed", "false")).lower() in ("true", "1"))
+        self._ribbon_restoring = False
+
+    def save_ribbon_state(self):
+        """Current ribbon tab and collapsed state (kept between sessions)."""
+        if getattr(self, "_ribbon_restoring", True):
+            return
+        qs = settings()
+        page = self.ribbon.current_page()
+        if page is not None:
+            qs.setValue("ui/ribbonPage", page.name)
+        qs.setValue("ui/ribbonCollapsed", self.ribbon.is_collapsed())
 
     def save_ui_state(self):
         qs = settings()
@@ -2590,6 +3091,8 @@ class MainWindow(QtWidgets.QMainWindow):
             qs.setValue("ui/" + sp.objectName(), sp.saveState())
         qs.setValue("ui/leftTab", self.left_tabs.currentIndex())
         qs.setValue("ui/planarMerge", self.act["planar_merge"].isChecked())
+        qs.setValue("ui/leftPanel", self.act["panel_left"].isChecked())
+        qs.setValue("ui/console", self.act["panel_console"].isChecked())
         qs.sync()
 
     def closeEvent(self, ev):
@@ -3736,6 +4239,8 @@ class MainWindow(QtWidgets.QMainWindow):
         ids = self.boi_volume_ids()
         if not ids or not self.facevol:
             return set()
+        if self.facevol_all:  # a face shared with a fluid volume stays a boundary of the fluid
+            return boi_auto.boi_faces(self.facevol_all, ids)
         return {f for f, v in self.facevol.items() if v in ids}
 
     def wall_zone_names(self):
@@ -3769,9 +4274,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if l["kind"] == "boi":
             src = l.get("source", "box")
             tgt = {"file": lambda: f"dosya {os.path.basename(l.get('file', ''))}",
-                   "volume": lambda: f"gövde {l['body']}",
+                   "volume": lambda: f"gövde {l['body']}" + (f" ({l['name']})" if l.get("name") else ""),
                    "box": lambda: f"kutu {tuple(l['box'][:3])} - {tuple(l['box'][3:])}"}[src]()
-            return f"BOI: {tgt} - boyut {l['size']:g}"
+            return f"BOI: {tgt} - boyut {l['size']:g}" + (" (otomatik varsayılan, ayarlayın)" if l.get("auto") else "")
         tgt = {"face": lambda: f"bölge {l['zone']}", "body": lambda: f"gövde {l['body']}"}[l["kind"]]()
         return f"{ {'face': 'Yüz boyutu', 'body': 'Gövde boyutu'}[l['kind']] }: {tgt}, boyut {l['size']:g}"
 
@@ -3798,8 +4303,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if (not cur or cb.currentText() != cur) and cb in (self.cb_per_a, self.cb_per_b):
                 cb.setCurrentIndex(-1)  # the periodic zones are chosen explicitly
             cb.blockSignals(False)
+        cur_body = self.cb_loc_body.currentText()
         self.cb_loc_body.clear()
-        self.cb_loc_body.addItems([str(v) for v, _ in self.volumes])
+        self.cb_loc_body.addItems([f"{v}  {self.volume_names[v]}" if self.volume_names.get(v) else str(v)
+                                   for v, _ in self.volumes])  # the id is the first word (add_local)
+        if cur_body:
+            self.cb_loc_body.setCurrentText(cur_body)
         self.lst_per.blockSignals(True)
         self.lst_per.clear()
         for p in s["periodics"]:
@@ -3830,10 +4339,58 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_boi_display()
         self._per_schedule_preview()
 
+    # --- outline tab: Geometri / Sınır Bölgeleri (grouped by type) / Ağ
+    OUTLINE_TYPE_ORDER = ("inlet", "outlet", "wall", "symmetry", "patch", "periodic")
+
+    def _outline_zone_items(self):
+        """Zone items of the outline (below their type groups), in tree order."""
+        root = getattr(self, "_ol_zones", None)
+        if root is None:
+            return []
+        return [root.child(g).child(k) for g in range(root.childCount()) for k in range(root.child(g).childCount())]
+
+    def _outline_zone_names(self):
+        return {it.text(0) for it in self._outline_zone_items()}
+
     def _refresh_outline(self):
         hidden = self._hidden_zone_names()
-        self.outline.blockSignals(True)
-        self.outline.clear()
+        ol = self.outline
+        # keep what the user collapsed / expanded and the current zone
+        closed = set()
+        opened = set()
+        it = QtWidgets.QTreeWidgetItemIterator(ol)
+        while it.value() is not None:
+            node = it.value()
+            key = node.data(0, Qt.UserRole)
+            if node.childCount() and key:
+                (opened if node.isExpanded() else closed).add(tuple(key))
+            it += 1
+        cur = ol.currentItem().data(0, Qt.UserRole) if ol.currentItem() is not None else None
+        ol.blockSignals(True)
+        ol.clear()
+        bold = ol.font()
+        bold.setBold(True)
+
+        def group(text, key, icon_name, tip):
+            g = QtWidgets.QTreeWidgetItem([text, "", ""])
+            g.setData(0, Qt.UserRole, key)
+            g.setFont(0, bold)
+            g.setIcon(0, icons.icon(icon_name, self.sz.icon))
+            g.setToolTip(0, tip)
+            g.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            ol.addTopLevelItem(g)
+            return g
+
+        # geometry
+        self._ol_geo = group("Geometri", ("group", "geometry"), "grp_geometry",
+                             "İçe aktarılan CAD geometrisi. Tıklama: grafik penceresinde geometriyi göster.")
+        if self.faces:
+            name = os.path.basename(self.state["geometry"]) or "geometri"
+            ch = QtWidgets.QTreeWidgetItem([name, f"{len(self.volumes)} katı", f"{len(self.faces)} yüz"])
+            ch.setData(0, Qt.UserRole, ("data", 0))
+            ch.setToolTip(0, self.state["geometry"])
+            self._ol_geo.addChild(ch)
+        # boundary zones grouped by type
         per = {p[k] for p in self.state["periodics"] for k in ("a", "b")}
         groups = [(z["name"], "periodic" if z["name"] in per else z["type"], z["faces"], self._zone_rgb(i, z))
                   for i, z in enumerate(self.state["zones"])]
@@ -3841,30 +4398,195 @@ class MainWindow(QtWidgets.QMainWindow):
         boif = self.boi_faces()
         if un:
             groups.append((DEFAULT_ZONE, "wall", un, self._wall_rgb()))
-        for name, typ, faces, col in groups:
-            top = QtWidgets.QTreeWidgetItem([name, ZONE_TYPE_TR.get(typ, typ),
-                                             f"{sum(self.faces[f]['area'] for f in faces if f in self.faces and f not in boif):.4g}"])
-            top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
-            top.setCheckState(0, Qt.Unchecked if name in hidden else Qt.Checked)
-            top.setData(0, Qt.DecorationRole, QtGui.QColor(*col))
-            top.setData(0, Qt.UserRole, ("zone", name))
-            top.setToolTip(0, f"Bölge {name} ({ZONE_TYPE_TR.get(typ, typ)}): kutucuk görünürlüğü değiştirir.")
-            for f in faces:
-                if f not in self.faces or f in boif:
-                    continue
-                ch = QtWidgets.QTreeWidgetItem([f"Yüz {f}", self.faces[f]["type"], f"{self.faces[f]['area']:.4g}"])
-                ch.setData(0, Qt.UserRole, ("face", f))
-                top.addChild(ch)
-            self.outline.addTopLevelItem(top)
-        self.outline.blockSignals(False)
+        self._ol_zones = group(f"Sınır Bölgeleri ({len(groups)})" if groups else "Sınır Bölgeleri", ("group", "zones"),
+                               "grp_zones", "Sınır bölgeleri, türlerine göre. Kutucuk: göster / gizle. Sağ tık: bölge menüsü.")
+        types = [t for t in self.OUTLINE_TYPE_ORDER if any(g[1] == t for g in groups)]
+        types += sorted({g[1] for g in groups} - set(types))
+        for typ in types:
+            members = [g for g in groups if g[1] == typ]
+            tg = QtWidgets.QTreeWidgetItem([ZONE_TYPE_TR.get(typ, typ), "", ""])
+            tg.setData(0, Qt.UserRole, ("type", typ))
+            tg.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            tg.setToolTip(0, f"Türü {ZONE_TYPE_TR.get(typ, typ)} olan bölgeler ({len(members)}). Tıklama: hepsinin "
+                             "yüzlerini seç.")
+            self._ol_zones.addChild(tg)
+            for name, _typ, faces, col in members:
+                area = sum(self.faces[f]['area'] for f in faces if f in self.faces and f not in boif)
+                top = QtWidgets.QTreeWidgetItem([name, ZONE_TYPE_TR.get(typ, typ), f"{area:.4g}"])
+                top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
+                top.setCheckState(0, Qt.Unchecked if name in hidden else Qt.Checked)
+                top.setData(0, Qt.DecorationRole, QtGui.QColor(*col))
+                top.setData(0, Qt.UserRole, ("zone", name))
+                top.setToolTip(0, f"Bölge {name} ({ZONE_TYPE_TR.get(typ, typ)}): kutucuk görünürlüğü değiştirir; "
+                                  "sağ tık: göster / gizle, tür, yeniden adlandır, sil.")
+                for f in faces:
+                    if f not in self.faces or f in boif:
+                        continue
+                    ch = QtWidgets.QTreeWidgetItem([f"Yüz {f}", self.faces[f]["type"], f"{self.faces[f]['area']:.4g}"])
+                    ch.setData(0, Qt.UserRole, ("face", f))
+                    top.addChild(ch)
+                tg.addChild(top)
+        # mesh products
+        self._ol_mesh = group("Ağ", ("group", "mesh"), "grp_mesh",
+                              "Üretilen ağlar. Tıklama: grafik penceresinde o ağı göster.")
+        self._ol_surf = QtWidgets.QTreeWidgetItem(["Yüzey ağı", "", ""])
+        self._ol_surf.setData(0, Qt.UserRole, ("data", 1))
+        self._ol_vol = QtWidgets.QTreeWidgetItem(["Hacim ağı", "", ""])
+        self._ol_vol.setData(0, Qt.UserRole, ("data", 2))
+        self._ol_mesh.addChildren([self._ol_surf, self._ol_vol])
+        # expansion: groups open, zones closed, unless the user changed it
+        it = QtWidgets.QTreeWidgetItemIterator(ol)
+        while it.value() is not None:
+            node = it.value()
+            key = node.data(0, Qt.UserRole)
+            if node.childCount() and key:
+                key = tuple(key)
+                node.setExpanded(key in opened or (key not in closed and key[0] != "zone"))
+                if cur is not None and key == tuple(cur):
+                    ol.setCurrentItem(node)
+            it += 1
+        ol.blockSignals(False)
+        self._refresh_outline_data()
+
+    def _refresh_outline_data(self):
+        """Texts of the mesh rows of the outline (what exists, cell count, validity)."""
+        if getattr(self, "_ol_surf", None) is None:
+            return
+        try:
+            self._ol_surf.setText(1, "var" if self.surf is not None else "henüz yok")
+            if self.mesh is not None:
+                self._ol_vol.setText(1, "GEÇERSİZ" if self.mesh_invalid else "var")
+                self._ol_vol.setText(2, f"{self.mesh.n_cells:,} hücre".replace(",", "."))
+            else:
+                self._ol_vol.setText(1, "henüz yok")
+                self._ol_vol.setText(2, "")
+        except RuntimeError:  # items deleted with the tree (window closing)
+            pass
 
     def _hidden_zone_names(self):
-        out = set()
-        for i in range(self.outline.topLevelItemCount()):
-            it = self.outline.topLevelItem(i)
-            if it.checkState(0) == Qt.Unchecked:
-                out.add(it.text(0))
-        return out
+        return {it.text(0) for it in self._outline_zone_items() if it.checkState(0) == Qt.Unchecked}
+
+    def _outline_zone_of(self, item):
+        """Zone name an outline item belongs to (a zone row or one of its faces), else None."""
+        while item is not None:
+            key = item.data(0, Qt.UserRole)
+            if key and key[0] == "zone":
+                return key[1]
+            item = item.parent()
+        return None
+
+    def _outline_menu(self, pos):
+        item = self.outline.itemAt(pos)
+        if item is None:
+            return
+        key = item.data(0, Qt.UserRole) or ("", None)
+        kind, val = key[0], key[1]
+        m = QtWidgets.QMenu(self)
+        zone = self._outline_zone_of(item)
+        if kind == "data":
+            m.addAction("Grafik penceresinde göster", lambda: self.display_mode.setCurrentIndex(val))
+        elif kind == "face":
+            a = m.addAction(f"Yüzü gizle: {val}", lambda: self._face_hide({val}))
+            b = m.addAction(f"Yalnız bu yüzü göster: {val}", lambda: self._face_isolate({val}))
+            ok, why = self.rule_table()["vis.hideface"]
+            face_view = not (self.display_mode.currentIndex() == 2 and self.mesh is not None)
+            for x in (a, b):
+                x.setEnabled(face_view)
+            m.addAction(self.act["showfaces"])
+        if zone is not None and kind in ("zone", "face"):
+            if kind == "face":
+                m.addSeparator()
+            hidden = self._hidden_zone_names()
+            if zone in hidden:
+                m.addAction(icons.icon("show"), f"Bölgeyi göster: {zone}", lambda: self._set_hidden(hidden - {zone}))
+            else:
+                m.addAction(icons.icon("hide"), f"Bölgeyi gizle: {zone}", lambda: self._set_hidden(hidden | {zone}))
+            m.addAction(icons.icon("isolate"), f"Yalnız bu bölgeyi göster: {zone}",
+                        lambda: self._set_hidden(self._outline_zone_names() - {zone}))
+        if kind == "type":
+            names = {it.text(0) for it in self._outline_zone_items() if it.parent() is item}
+            hidden = self._hidden_zone_names()
+            m.addAction(icons.icon("hide"), "Bu türdeki bölgeleri gizle", lambda: self._set_hidden(hidden | names))
+            m.addAction(icons.icon("isolate"), "Yalnız bu türdeki bölgeleri göster",
+                        lambda: self._set_hidden(self._outline_zone_names() - names))
+        if kind in ("zone", "face", "type", "group"):
+            m.addAction(self.act["showall"])
+        if kind == "zone":
+            named = any(z["name"] == zone for z in self.state["zones"])
+            periodic = zone in self._periodic_zone_names()
+            busy = self.proc is not None
+            m.addSeparator()
+            sub = m.addMenu("Türü")
+            cur = next((z["type"] for z in self.state["zones"] if z["name"] == zone), "wall")
+            for t in ZONE_TYPES:
+                a = sub.addAction(ZONE_TYPE_TR[t], lambda t=t: self.set_zone_type(zone, t))
+                a.setCheckable(True)
+                a.setChecked(t == cur)
+            sub.setEnabled(named and not periodic and not busy)
+            if not named:
+                sub.setToolTip(f"'{DEFAULT_ZONE}' atanmamış yüzlerin duvar bölgesidir: önce yüzleri bir bölgeye atayın.")
+            a = m.addAction(icons.icon("rename"), "Yeniden adlandır...", lambda: self.rename_zone(zone))
+            a.setEnabled(named and not busy)
+            a = m.addAction(icons.icon("delete"), "Bölgeyi sil", lambda: self.delete_zone(zone))
+            a.setEnabled(named and not busy)
+            m.addSeparator()
+            m.addAction(self.act["task1"])
+        if not m.isEmpty():
+            m.exec_(self.outline.viewport().mapToGlobal(pos))
+
+    def set_zone_type(self, name, ztype):
+        z = next((z for z in self.state["zones"] if z["name"] == name), None)
+        if z is None or ztype not in ZONE_TYPES or z["type"] == ztype:
+            return
+        if name in self._periodic_zone_names():
+            return self._error(f"'{name}' bir periyodik çiftin parçası; türü patch kalır.")
+        self._collect_widgets()
+        z["type"] = ztype
+        self.log(f"Bölge türü değişti: {name} -> {ZONE_TYPE_TR.get(ztype, ztype)}")
+        self._refresh_lists()
+        self._mark(T_ZONES, "done", T_PERIODIC)
+        self._redraw()
+
+    def rename_zone(self, name, new=None):
+        """Rename a zone everywhere it is referred to (periodic pairs, face sizes, layer and gap zone lists)."""
+        z = next((z for z in self.state["zones"] if z["name"] == name), None)
+        if z is None:
+            return
+        if new is None:
+            new, ok = QtWidgets.QInputDialog.getText(self, "Bölgeyi yeniden adlandır", "Yeni bölge adı:", text=name)
+            if not ok:
+                return
+        new = str(new).strip().replace(" ", "_")
+        if not new or new == name:
+            return
+        if new == DEFAULT_ZONE or any(o["name"] == new for o in self.state["zones"]):
+            return self._error(f"'{new}' adı kullanılamaz: ayrılmış ya da başka bir bölgenin adı.")
+        self._collect_widgets()
+        hidden = self._hidden_zone_names()
+        s = self.state
+        z["name"] = new
+        for p in s["periodics"]:
+            for k in ("a", "b"):
+                if p[k] == name:
+                    p[k] = new
+        for l in s["local"]:
+            if l.get("zone") == name:
+                l["zone"] = new
+        s["layers"]["zones"] = [new if n == name else n for n in s["layers"]["zones"]]
+        s["sizing"]["gapPatches"] = [new if n == name else n for n in s["sizing"].get("gapPatches", [])]
+        self.log(f"Bölge yeniden adlandırıldı: {name} -> {new}")
+        self._refresh_lists()
+        if name in hidden:
+            self._set_hidden((hidden - {name}) | {new})
+        self._mark(T_ZONES, "done", T_PERIODIC)
+        self._redraw()
+
+    def delete_zone(self, name):
+        r = next((i for i, z in enumerate(self.state["zones"]) if z["name"] == name), -1)
+        if r < 0:
+            return
+        self.tbl_zones.setCurrentCell(r, 0)
+        self._delete_zone()
 
     def _collect_widgets(self):
         s = self.state
@@ -3927,6 +4649,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.action_stack.setCurrentIndex(row)
             self.lbl_task_title.setText(task_title(row))
             self._per_preview()  # periodic highlight / overlay only while its task is shown
+            self._apply_rules()  # the task commands (update / revert) follow the selected task
 
     def _task_child_selected(self, task, k):
         lst = {T_PERIODIC: self.lst_per, T_LOCAL: self.lst_loc}.get(task)
@@ -3959,6 +4682,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 hint = "Seçilen katı ağlanmaz ve yüzleri sınır olmaz. En az bir katı ağlanmalıdır."
         elif boi and src == "file":
             hint = "BOI katısı ağlanmaz. Geometriyle aynı koordinat sisteminde ve birimde olmalıdır."
+        auto = [l for l in self.state["local"] if l.get("auto") and l["kind"] == "boi"]
+        if auto:  # automatic BOI entries (solid names BOI...): always visible in this panel
+            hint = (hint + "\n\n" if hint else "") + boi_auto.describe(auto) + (
+                " Boyutu değiştirmek için girdiyi listeden kaldırıp 'Etki gövdesi' > 'İçe aktarılan geometrinin bir "
+                "gövdesi' ile istediğiniz boyutta yeniden ekleyin.")
         self.lbl_boi_hint.setText(hint)
         self.lbl_boi_hint.setVisible(bool(hint))
 
@@ -4116,7 +4844,8 @@ class MainWindow(QtWidgets.QMainWindow):
             title += " (henüz yok - geometri gösteriliyor)" if self.cad is not None else " (henüz yok)"
         if mode == 2 and self.mesh is None:
             title += " (henüz yok)"
-        self.lbl_view_title.setText("Görünüm: " + title)
+        self.lbl_view_title.setText(title[title.index("("):] if "(" in title else "")
+        self._refresh_outline_data()
 
     # --- enable / disable rules
     def _rule_ctx(self):
@@ -4139,7 +4868,10 @@ class MainWindow(QtWidgets.QMainWindow):
             vis_target=bool(self._vis_targets()), hidden_any=bool(self._hidden_zone_names()),
             face_view=not (self.display_mode.currentIndex() == 2 and self.mesh is not None) and self.cad is not None,
             hidden_faces_any=bool(self.hidden_faces),
-            has_report=bool(self.lbl_quality.text().strip()))
+            has_report=bool(self.lbl_quality.text().strip()),
+            task_update_rule=self.TASK_UPDATE[self.current_task()][0] if self.current_task() >= 0 else "",
+            task_chain_n=len(self._chain_for(self.current_task())),
+            task_revert_ok=self.current_task() >= 0 and self._can_revert(self.current_task()))
 
     def rule_table(self):
         return rules.compute(self._rule_ctx())
@@ -4241,6 +4973,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ selection / zones
     def _picked(self, tag, ctrl):
+        if tag in self.boi_faces():  # faces of a BOI solid are no boundary: never part of a zone
+            return
         if ctrl:
             self.selection = [t for t in self.selection if t != tag] if tag in self.selection else self.selection + [tag]
         else:
@@ -4292,8 +5026,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 zone = names[zi] if 0 <= zi < len(names) else None
             if zone:
                 menu.addAction(f"Bölgeyi gizle: {zone}", lambda z=zone: self._set_hidden(self._hidden_zone_names() | {z}))
-                menu.addAction(f"Yalnız bu bölgeyi göster: {zone}", lambda z=zone: self._set_hidden(
-                    {self.outline.topLevelItem(i).text(0) for i in range(self.outline.topLevelItemCount())} - {z}))
+                menu.addAction(f"Yalnız bu bölgeyi göster: {zone}",
+                               lambda z=zone: self._set_hidden(self._outline_zone_names() - {z}))
             a = menu.addAction("Tüm bölgeleri göster", self._vis_show_all)
             a.setEnabled(bool(self._hidden_zone_names()))
         else:
@@ -4322,6 +5056,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_selection_label(self):
         self.lbl_sel.setText("Seçili yüzler: " + (", ".join(map(str, sorted(self.selection))) or "yok"))
+        if self.selection:
+            zones = sorted({self._zone_name_of(f) for f in self.selection})
+            shown = ", ".join(zones[:4]) + (f" ve {len(zones) - 4} bölge daha" if len(zones) > 4 else "")
+            self.lbl_sel_info.setText(f"Seçim: {len(self.selection)} yüz | bölge: {shown}")
+        else:
+            self.lbl_sel_info.setText("Seçim: yok")
         self._apply_rules()
 
     # --- visibility of zones (hide / isolate / show all), through the outline check boxes
@@ -4337,17 +5077,20 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             it = self.outline.currentItem()
             if it is not None:
-                top = it.parent() or it
-                names.add(top.text(0))
+                key = it.data(0, Qt.UserRole) or ("",)
+                if key[0] == "type":  # a type group stands for all of its zones
+                    names |= {z.text(0) for z in self._outline_zone_items() if z.parent() is it}
+                elif self._outline_zone_of(it) is not None:
+                    names.add(self._outline_zone_of(it))
         return names
 
     def _set_hidden(self, hidden):
         self.outline.blockSignals(True)
-        for i in range(self.outline.topLevelItemCount()):
-            it = self.outline.topLevelItem(i)
+        for it in self._outline_zone_items():
             it.setCheckState(0, Qt.Unchecked if it.text(0) in hidden else Qt.Checked)
         self.outline.blockSignals(False)
         self._redraw()
+        self._apply_rules()
 
     def _vis_hide(self):
         t = self._vis_targets()
@@ -4359,8 +5102,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _vis_isolate(self):
         t = self._vis_targets()
         if t:
-            allz = {self.outline.topLevelItem(i).text(0) for i in range(self.outline.topLevelItemCount())}
-            self._set_hidden(allz - t)
+            self._set_hidden(self._outline_zone_names() - t)
 
     def _vis_show_all(self):
         self._set_hidden(set())
@@ -4370,9 +5112,23 @@ class MainWindow(QtWidgets.QMainWindow):
         return self.state["zones"][zof[f]]["name"] if f in zof else DEFAULT_ZONE
 
     def _outline_clicked(self, item, _col):
-        kind, val = item.data(0, Qt.UserRole)
+        key = item.data(0, Qt.UserRole)
+        if not key:
+            return
+        kind, val = key[0], key[1]
+        if kind == "data":  # geometry / surface mesh / volume mesh row: show it
+            self.display_mode.setCurrentIndex(val)
+            return
+        if kind == "group":
+            mode = {"geometry": 0}.get(val)
+            if mode is not None:
+                self.display_mode.setCurrentIndex(mode)
+            return
         if kind == "face":
             self.selection = [val]
+        elif kind == "type":
+            self.selection = [f for z in self._outline_zone_items() if z.parent() is item
+                              for f in self._zone_faces(z.text(0))]
         else:
             z = [z for z in self.state["zones"] if z["name"] == val]
             self.selection = list(z[0]["faces"]) if z else self.unassigned_faces()
@@ -4398,7 +5154,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return self._error("En az bir yüz seçin ve bir bölge adı girin.")
         if name == DEFAULT_ZONE:
             return self._error(f"'{DEFAULT_ZONE}' adı atanmamış yüzler için ayrılmıştır.")
-        sel = set(self.selection)
+        sel = set(self.selection) - self.boi_faces()  # faces of a BOI solid are no boundary
+        if not sel:
+            return self._error("Seçili yüzler etki gövdesi (BOI) katısına ait; bölgeye atanamaz.")
         for z in self.state["zones"]:
             z["faces"] = [f for f in z["faces"] if f not in sel]
         zone = next((z for z in self.state["zones"] if z["name"] == name), None)
@@ -4452,6 +5210,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._side_cache.clear()
             pts, tris, ftag = self.cad
             g = SideGeom(pts, tris, ftag, faces, self._diag())
+            if self.faces and all(f in self.faces for f in faces):
+                g.cad = [(f, np.asarray(self.faces[f]["com"], dtype=float), float(self.faces[f]["area"]))
+                         for f in faces]
             b = self.bbox
             g.bbox_centre = (np.array(b[:3]) + np.array(b[3:])) / 2.0
             self._side_cache[key] = g
@@ -4602,7 +5363,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             what = f"öteleme ({res['shift'][0]:.6g}, {res['shift'][1]:.6g}, {res['shift'][2]:.6g})"
         if res["ok"]:
-            txt = (f"Algılandı: {what}. Artık {res['res_max']:.3g} (sınır kutusu köşegeninin {res['rel']:.2g} katı).")
+            txt = (f"Algılandı: {what}. Artık {res['res_max']:.3g} (sınır kutusu köşegeninin {res['rel']:.2g} katı)" +
+                   (f"; not: {res['warn']}." if res.get("warn") else "."))
             self._per_set_status(txt, "ok")
         else:
             txt = ("Algılanamadı: " + res["note"] + ". Alanlar en iyi adaya ayarlandı ve düzenlenebilir.")
@@ -4644,15 +5406,25 @@ class MainWindow(QtWidgets.QMainWindow):
             return False, msgs, None
         A, B = self._side(a), self._side(b)
         diag = self._diag()
+        tol = PER_TOL * diag + PER_SAG_FACTOR * max(A.sag, B.sag)  # display tessellations: allow their chord error
         R, t = spec_to_rt(spec)
-        mx, _ = residual(R, t, A, B, PER_TOL * diag)
-        if mx > PER_TOL * diag:  # the opposite sense is accepted by the backend as well
-            mx2, _ = residual(R.T, -R.T @ t, A, B, PER_TOL * diag)
-            mx = min(mx, mx2)
+        mx, _ = residual(R, t, A, B, tol)
+        Rw, tw = R, t
+        if mx > tol:  # the opposite sense is accepted by the backend as well
+            mx2, _ = residual(R.T, -R.T @ t, A, B, tol)
+            if mx2 < mx:
+                mx, Rw, tw = mx2, R.T, -R.T @ t
         rel = mx / diag
-        if mx > PER_TOL * diag:
+        cad = pair_cad_test(R, t, A, B)
+        if cad is not None and not cad[0] and not msgs:
+            msgs.append(f"CAD yüzleri bu dönüşümle eşleşmiyor (ağ üretici de aynı denetimi yapar): {'; '.join(cad[2])}.")
+        if mx > tol:
+            if cad is not None and cad[0] and mx <= PER_SOFT_TOL * diag:
+                return True, [f"CAD yüz merkezleri ve alanları eşleşiyor; görüntü üçgenlemeleri arasında {mx:.3g} fark "
+                              f"var (izin {tol:.3g}), bu ağ üretimini etkilemez."], rel
             msgs.append(f"Dönüşüm '{a}' bölgesini '{b}' bölgesine taşımıyor: en büyük uzaklık {mx:.4g} "
-                        f"(sınır kutusu köşegeninin {rel:.2g} katı, sınır {PER_TOL:g}).")
+                        f"(sınır kutusu köşegeninin {rel:.2g} katı, üçgenleme payı dahil izin {tol:.3g})"
+                        f"{worst_place(Rw, tw, A, B, tol)}.")
         return not msgs, msgs, rel
 
     def _confirm(self, text, accept="Yine de ekle"):
@@ -4824,7 +5596,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if spec is None:
             k = ["face", "body", "boi"][self.cb_loc_kind.currentIndex()]
             spec = {"kind": k, "size": self.sp_loc_size.value(), "zone": self.cb_loc_zone.currentText(),
-                    "body": int(self.cb_loc_body.currentText() or 1),
+                    "body": int((self.cb_loc_body.currentText() or "1").split()[0]),
                     "box": [s.value() for s in self.sp_boi_lo] + [s.value() for s in self.sp_boi_hi]}
             if k == "boi":
                 spec["source"] = self.cb_boi_src.currentData()
@@ -4834,9 +5606,13 @@ class MainWindow(QtWidgets.QMainWindow):
                         return
                 elif spec["source"] == "volume" and not self._check_volume_boi(spec["body"]):
                     return
+                elif spec["source"] == "volume" and self.volume_names.get(spec["body"]):
+                    spec["name"] = self.volume_names[spec["body"]]  # shown in the list (the cfg uses the id)
         if spec["kind"] == "face" and not spec["zone"]:
             return self._error("Yüz boyutu için bir bölge seçin.")
         self.state["local"].append(spec)
+        if spec["kind"] == "boi" and spec.get("source") == "volume":
+            self._strip_boi_faces_from_zones()
         self._refresh_lists()
         self._mark(T_LOCAL, "done", T_SURFACE)
         self._after_local_change(spec)
@@ -4862,6 +5638,37 @@ class MainWindow(QtWidgets.QMainWindow):
             self._error("Geometrinin en az bir katısı ağlanmalı; tüm gövdeler etki gövdesi olamaz.")
             return False
         return True
+
+    def _auto_boi_from_names(self):
+        """Solids named BOI... (v33.9 backend: 'VOLUME <id> <V> name <ad>') become 'boiBody volume' entries with an
+        automatic default size; their faces leave the zones (and periodic pairs). The last fluid solid is never marked.
+        Returns the added entries."""
+        s = self.state
+        add, note = boi_auto.auto_boi_entries(self.volume_names, [v for v, _ in self.volumes], self.boi_volume_ids(),
+                                              self.sp_max.value(), self.sp_min.value())
+        if note:
+            self.log("UYARI: " + note)
+        if not add:
+            return []
+        s["local"].extend(add)
+        if not self.facevol:
+            self.log("NOT: arka uç yüz -> katı eşlemesini (FACEVOL) bildirmedi; BOI yüzleri bölgelerden çıkarılamadı.")
+        self._strip_boi_faces_from_zones()
+        self.log(boi_auto.describe(add))
+        return add
+
+    def _strip_boi_faces_from_zones(self):
+        """Faces of 'boiBody volume' solids leave the zones (and so the periodic pairs); emptied zones and the pairs
+        and layer choices that used them go too. Logged."""
+        s = self.state
+        s["zones"], removed = boi_auto.strip_faces(s["zones"], self.boi_faces())
+        if removed:
+            self.log("NOT: etki gövdesi yüzleri bölgelerden çıkarıldı (akış sınırı değiller): " +
+                     "; ".join(f"{n}: {', '.join(map(str, f))}" for n, f in removed.items()))
+            self._prune_periodics()
+            chosen = {z["name"] for z in s["zones"]}
+            s["layers"]["zones"] = [z for z in s["layers"]["zones"] if z in chosen or z == DEFAULT_ZONE]
+        return removed
 
     def _import_boi_file(self, src):
         """Bring a BOI file into the working folder as boi_<n>.step (SCDOC converted, STEP copied, like the main
@@ -5122,7 +5929,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_job.setText(f"{self._job['label']}: {self._elapsed_text()}")
         t = self._job["task"]
         if t is not None:
-            it = self.task_list.topLevelItem(t)
+            it = self.task_list.item(t)
             it.setText(1, STATUS_TEXT["running"] + " " + self._elapsed_text())
 
     def cancel_job(self):
@@ -5196,6 +6003,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.stage_list.lbl_head.setText("Aşamalar (iptal edildi)")
         if self._cancelled:
             self._cancelled = False
+            self._chain = []
             self.progress.setValue(0)
             if detached:
                 self._detached_collected(detached, job)
@@ -5214,6 +6022,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fail_info[job["task"]] = self.error_summary(self._out)
         if cb:
             cb(ok, self._out)
+        self._chain_job_ended(job, ok)
         if job and job.get("task") == T_IMPORT:
             self._stage_name = STAGE_DIR  # after an import into a side stage (a detached job owns STAGE_DIR)
         if detached:
@@ -5892,6 +6701,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.named_selections = named
         self.faces, self.volumes = {}, []
         self.facevol = self._parse_facevol(out)
+        self.facevol_all = boi_auto.parse_facevol_all(out.splitlines())
+        self.volume_names = boi_auto.parse_volume_names(out.splitlines())
         for line in out.splitlines():
             p = line.split()
             if line.startswith("BBOX "):
@@ -5901,6 +6712,12 @@ class MainWindow(QtWidgets.QMainWindow):
             elif line.startswith("FACE "):
                 self.faces[int(p[1])] = {"type": p[2], "area": float(p[3]), "com": [float(x) for x in p[4:7]],
                                          "label": " ".join(p[7:])}
+        if not self.volume_names and len(self.volumes) > 1:
+            # v33.9 oncesi arka uc katı adı yazmaz: adlar STEP metninden (katı sayısı eşitse, dosya sırasıyla)
+            self.volume_names = boi_auto.fallback_volume_names(s.get("geometry"), [v for v, _ in self.volumes])
+            if self.volume_names:
+                self.log("NOT: katı adları STEP dosyasından okundu (arka uç ad vermedi): " +
+                         ", ".join(f"{v} {n}" for v, n in sorted(self.volume_names.items())))
         *cad, self.cad_normals = self._read_vtk(os.path.join(self.workdir(), "cad.vtk"), with_normals=True)
         self.cad = tuple(cad)
         self.surf = self.mesh = None
@@ -5949,6 +6766,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.log("Sınır bölgeleri SCDOC adlandırılmış seçimlerinden oluşturuldu - türlerini sonraki görevde kontrol edin.")
         if self.state["zones"] and (keep_setup or self.named_selections):
             self._mark(T_ZONES)
+        self._auto_boi_from_names()
         if self.boi_volume_ids() and not self.facevol:
             self.log("NOT: arka uç hangi yüzün hangi katıya ait olduğunu bildirmedi (FACEVOL); "
                      "katı etki gövdeleri ayrı gösterilemez.")
@@ -6463,6 +7281,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.faces, self.volumes, self.cad, self.surf, self.mesh, self.selection = {}, [], None, None, None, []
         self.mesh_invalid = False
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self.facevol_all, self.volume_names = {}, {}
         self.status = ["todo"] * len(TASKS)
         self._fail_info = {}
         self._side_cache, self._per_ov_key, self._per_touched = {}, None, False
@@ -6609,6 +7428,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except OSError:
             self._project_mtime = None
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self.facevol_all, self.volume_names = {}, {}
         self._results = {}
         self._restore_after_import = rec if isinstance(rec, dict) else None
         self._refresh_all()

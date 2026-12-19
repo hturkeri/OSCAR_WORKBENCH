@@ -39,13 +39,18 @@ class Config:
             raise ValueError("slope and curve must be <= 1")
 
 
+PROGRESS_FOLD_TOLERANCE = 1e-3
+
+
 def resample(progress, values, count):
     """Keep spatial order; reject folded progress coordinates instead of sorting them."""
     span = progress[-1] - progress[0]
     if span <= 1e-8:
         raise ValueError("Progress variable has no positive burned/unburned span")
     c = (progress - progress[0]) / span
-    if np.any(np.diff(c) < -1e-6):
+    # Imposed equilibrium products can leave c a few 1e-5 above 1 (CO+CO2 at
+    # pressure); the accumulate below flattens that. Only real folds are rejected.
+    if np.max(np.maximum.accumulate(c) - c) > PROGRESS_FOLD_TOLERANCE:
         raise ValueError("Nonmonotonic progress variable: choose different progress weights")
     c = np.maximum.accumulate(c)
     keep = np.r_[True, np.diff(c) > 1e-12]

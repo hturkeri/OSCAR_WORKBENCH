@@ -8,7 +8,7 @@ import time
 import numpy as np
 from fgm_legacy import Config as BaseConfig, resample
 from output_files import output_directory
-from parallel_utils import ordered_map, worker_count
+from parallel_utils import completed_map, worker_count
 from equilibrium_report import compare_temperatures, write_report
 
 
@@ -24,7 +24,7 @@ class Config:
     z_cluster_power: float = 3.0
     flame_timeout: float = 600.0
     c_count: int = 101
-    width: float = 0.04
+    width: float = 0.0  # 0 = auto: 0.04 m at 1 atm, scaled with 1/pressure
     progress: str = 'CO:1,CO2:1'
     slope: float = 0.06
     curve: float = 0.12
@@ -41,7 +41,10 @@ class Config:
             raise ValueError('flame_type must be free or counterflow-premixed')
         if not np.isfinite(self.counterflow_k) or self.counterflow_k <= 0:
             raise ValueError('counterflow_k must be finite and positive [1/s]')
+        if not np.isfinite(self.width) or self.width < 0:
+            raise ValueError('width must be finite and positive [m], or 0 for automatic')
         legacy = {k: v for k, v in asdict(self).items() if k in BaseConfig.__dataclass_fields__}
+        legacy['width'] = self.resolved_width
         BaseConfig(**legacy).validate()
         if isinstance(self.z_count, bool) or not isinstance(self.z_count,int) or self.z_count < 3:
             raise ValueError('z_count must be an integer >= 3, including Z=0, Zst and Z=1')
@@ -59,6 +62,14 @@ class Config:
         if not np.isfinite(self.minimum_temperature) or (self.minimum_temperature != 0 and
                 not 200 <= self.minimum_temperature <= min(self.fuel_temperature, self.oxidizer_temperature)):
             raise ValueError('minimum_temperature: 0=auto, otherwise 200..min(Tfuel,Toxidizer) K')
+
+    @property
+    def resolved_width(self):
+        """Flame thickness falls roughly as 1/p, so the 0.04 m used at 1 atm
+        wastes most of the solve on grid refinement at combustor pressure."""
+        if self.width:
+            return self.width
+        return float(np.clip(0.04*101325./self.pressure, 5e-4, 0.2))
 
     @property
     def resolved_minimum_temperature(self):
@@ -205,6 +216,11 @@ def interpolate_enthalpy_slice(gas, low, high, fraction, pressure, weights):
     return result
 
 
+COUNTERFLOW_START_POINTS = 65
+COUNTERFLOW_START_MIN_RISE = 500.   # K, equilibrium minus fresh temperature
+COUNTERFLOW_START_BUDGET = 0.25     # share of flame_timeout
+
+
 class FlameAttemptRejected(RuntimeError):
     pass
 
@@ -223,32 +239,53 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
     eq.TPY=tu,config.pressure,gas.Y
     eq.equilibrate('HP',rtol=1e-10,max_steps=2000)
     counterflow=config.flame_type=='counterflow-premixed'
+    width=config.resolved_width
     inlet_y=gas.Y.copy()
     if counterflow:
-        mdot_u,mdot_b=counterflow_mass_fluxes(config.counterflow_k,config.width,gas.density,eq.density)
-        flame=ct.CounterflowPremixedFlame(gas,width=config.width)
-        flame.reactants.T=tu
-        flame.reactants.Y=inlet_y
-        flame.products.T=eq.T
-        flame.products.Y=eq.Y
-        flame.reactants.mdot=mdot_u
-        flame.products.mdot=mdot_b
-        flame.set_initial_guess(equilibrate=False)
-    else:
-        flame=ct.FreeFlame(gas,width=config.width)
-    flame.transport_model='unity-Lewis-number'
-    if counterflow:
-        if restart is not None:
+        mdot_u,mdot_b=counterflow_mass_fluxes(config.counterflow_k,width,gas.density,eq.density)
+    def build(start_points):
+        if counterflow:
+            flame=(ct.CounterflowPremixedFlame(gas,grid=np.linspace(0.,width,start_points))
+                   if start_points else ct.CounterflowPremixedFlame(gas,width=width))
+            flame.reactants.T=tu
+            flame.reactants.Y=inlet_y
+            flame.products.T=eq.T
+            flame.products.Y=eq.Y
+            flame.reactants.mdot=mdot_u
+            flame.products.mdot=mdot_b
+            flame.set_initial_guess(equilibrate=False)
+        else:
+            flame=ct.FreeFlame(gas,width=width)
+        flame.transport_model='unity-Lewis-number'
+        if counterflow and restart is not None:
             flame.set_initial_guess(data=str(restart),group='flame')
-    flame.set_refine_criteria(ratio=3,slope=config.slope,curve=config.curve)
+        flame.set_refine_criteria(ratio=3,slope=config.slope,curve=config.curve)
+        return flame
     started=time.monotonic()
-    def interrupt(_):
-        if time.monotonic()-started>config.flame_timeout:
-            raise TimeoutError(f'Flame solve exceeded {config.flame_timeout:g} s')
-        return 0.
-    flame.set_interrupt(interrupt)
-    flame.solve(loglevel=0,auto=True)
-    flame.set_interrupt(lambda _:0.)
+    def solve(flame,limit):
+        def interrupt(_):
+            if time.monotonic()-started>limit:
+                raise TimeoutError(f'Flame solve exceeded {config.flame_timeout:g} s')
+            return 0.
+        flame.set_interrupt(interrupt)
+        flame.solve(loglevel=0,auto=True)
+        flame.set_interrupt(lambda _:0.)
+    # Cantera's 5-point start needs ~20 refinement passes with failed Newton
+    # steps for a thin flame; a uniform start grid is ~10x cheaper there. It can
+    # stall on a nearly inert mixing layer, so it only gets part of the budget
+    # and weak mixtures (cheap anyway) keep Cantera's own start.
+    fast=(counterflow and restart is None and
+          eq.T-tu>=COUNTERFLOW_START_MIN_RISE)
+    flame=build(COUNTERFLOW_START_POINTS if fast else 0)
+    try:
+        solve(flame,config.flame_timeout*COUNTERFLOW_START_BUDGET if fast else config.flame_timeout)
+    except (ct.CanteraError,TimeoutError) as exc:
+        if not fast:
+            raise
+        log(f'  Uniform start grid did not converge ({type(exc).__name__}); retrying from the default start')
+        gas.TPY=tu,config.pressure,inlet_y
+        flame=build(0)
+        solve(flame,config.flame_timeout)
     if not np.isfinite(flame.T).all() or (not counterflow and flame.T.max()-tu<200):
         raise FlameAttemptRejected('Temperature rise <200 K or nonfinite solution; numerical acceptance criterion only')
     progress=sum(w*flame.Y[i] for i,w in weights.items())
@@ -381,7 +418,9 @@ def _generate(config, output, log):
     workers = worker_count(config.max_cpu, len(order))
     log(f'Laminar CPU workers: {workers} (requested maximum: {config.max_cpu})')
     jobs = [(config, iz, z[iz], weights, hf, ho, c, defects, out) for iz in order]
-    results = ordered_map(_flame_job, jobs, workers)
+    # Flame cost varies ~100x with Z; collect as completed so no worker idles
+    # behind a slow stoichiometric flame.
+    results = completed_map(_flame_job, jobs, workers)
     for trial, (iz, values, summary, reason, seconds, messages) in enumerate(results, 1):
         log(f'Finished attempt {trial}/{len(order)}: Z={z[iz]:.8g}')
         for message in messages:
@@ -447,7 +486,7 @@ def _generate(config, output, log):
                     writer.writerow([zi, ci, hi, *data[iz, ic, ih]])
     meta = dict(schema='fgm-manifold-4', config=asdict(config), cantera_version=ct.__version__,
         axes=['Z', 'c', 'eta'], shape=list(data.shape), columns=columns, flames=summaries,
-        Z_st=z_st, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
+        Z_st=z_st, flame_domain_width_m=config.resolved_width, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
         acceptance=('Counterflow: numerical convergence and monotone progress, or degenerate progress (pure endpoints use fresh stream closure; other nodes require constant composition). Hot products are imposed; convergence does not demonstrate a self-sustained flame.'
                     if config.flame_type=='counterflow-premixed' else
                     'Numerical convergence, temperature rise >=200 K, monotone progress. Not experimental flammability limits.'),

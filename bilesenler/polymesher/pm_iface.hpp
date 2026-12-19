@@ -19,6 +19,9 @@
 //                                        - CHECK: the poly points of the patch are paired with the record (anchors + face
 //                                          walk), compared BIT BY BIT, the faces put in record order (face i = recorded
 //                                          face i, first point shared, cycle reversed: canonical s = 0 of the contract).
+// Periodic pairs (contract section 7): an interface may cross a periodic pair with 'mesher mimesh' (a periodic sector cut
+// by axial planes).  The record then holds the master and the slave curve of the interface face; the reader injects
+// both, MiMesh copies the periodic slave face against them.  'mesher gmsh': explicit error.
 // Snap (A0): only as a fallback ('interfaceSnap on', default): a point that is not bit-identical is moved onto the
 // record and counted ([BOLGE] ... snap=<n>, bolge_artefakt.json).  With 'interfaceSnap off' such a mesh is invalid.
 #ifndef PM_IFACE_HPP
@@ -185,16 +188,18 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
         if (m.F.size() != fset.size())
             throw std::runtime_error("interfaceRead " + R.patch + ": the patch has " + std::to_string(fset.size()) + " CAD faces here, the record " +
                                      std::to_string(m.F.size()));
-        // contract (docs/bolgeli_ag_sozlesmesi.md 7): an interface does not touch a periodic patch.  Checked again on the
-        // Gmsh model (the cfg check covers named periodic patches; this one any periodic curve of the model)
+        // contract (docs/bolgeli_ag_sozlesmesi.md 7): an interface may cross a periodic pair with 'mesher mimesh' only.
+        // MiMesh: the recorded nodes of the master AND of the slave curve are injected like every other curve (the writer's
+        // slave nodes are the images of its master nodes, so the pair stays periodic; the slave face is copied from the
+        // master face against them in generate(2)).  Gmsh: a slave curve is copied only from a master Gmsh meshed itself.
         for (auto& [a, b] : m.C)
         {
             std::vector<int> pm;
             pm::kern::store().getPeriodic(1, {b}, pm);
-            if (!pm.empty() && pm[0] != b)
+            if (!pm.empty() && pm[0] != b && pm::kern::name() != "mimesh")
                 throw std::runtime_error("interfaceRead " + R.patch + ": curve " + std::to_string(b) + " of the interface is the periodic copy of curve " +
-                                         std::to_string(pm[0]) + " - an interface may not intersect a periodic patch (docs/bolgeli_ag_sozlesmesi.md, "
-                                         "section 7: cut the ring at theta = const, the periodic pair then becomes an interface between regions)");
+                                         std::to_string(pm[0]) + " - an interface crossing a periodic patch needs 'mesher mimesh' "
+                                         "(docs/bolgeli_ag_sozlesmesi.md, section 7)");
         }
         pm::kern::vectorpair clr;
         for (auto& [a, b] : m.C)

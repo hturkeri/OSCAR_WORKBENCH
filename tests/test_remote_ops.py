@@ -223,6 +223,20 @@ def test_next_free_pos(prj, ctx):
 
 # --------------------------------------------------------------------------- hücre / parametre / DP / ister
 
+def test_set_local_update(ff, ctx):
+    p = ff
+    assert ro.describe_project(p)["local_update"] == "off"
+    r = res(p, ctx, "set_local_update", on=True)
+    assert set(r["changed_cells"]) == {"A2", "A4"} and r["state"] == "on"
+    assert p.get_cell("A2").settings["yerel_yeniden_ag"] == "otomatik"
+    assert p.get_cell("A4").settings["init_source"] == "auto"
+    assert ro.describe_project(p)["local_update"] == "on"
+    r = res(p, ctx, "set_local_update", on=False, cells=["A:solution"])
+    assert r["changed_cells"] == ["A4"] and r["state"] == "mixed"
+    err(p, ctx, "set_local_update", "rule", on=True, cells=["A1"])
+    err(p, ctx, "set_local_update", "invalid")
+
+
 def test_cell_settings_and_reset(ff, ctx):
     p = ff
     r = res(p, ctx, "set_cell_settings", cell="A2", settings={"n": 3})

@@ -246,7 +246,7 @@ Both `calisma_mcp` and `.pm_mcp` are created and gitignored, so all three client
   - the configured polyMesher exe (basename `polyMesher(.exe)`) or the dev prefix;
   - `sys.executable` (runner and worker);
   - `taskkill.exe` and `tasklist.exe` resolved from `%SystemRoot%\System32`.
-- Environment: `os.environ` copy, plus the exe dir prepended to `PATH` (for `gmsh-4.15.dll`), plus only `PM_DIAG` and `PM_JT_DIAG` from user input.
+- Environment: `os.environ` copy, plus the exe dir prepended to `PATH` (for `gmsh-5.0.dll`), plus only `PM_DIAG` and `PM_JT_DIAG` from user input.
 - Children get `stdin=DEVNULL` and stdout/stderr to a file. They **never inherit the MCP stdio pipes** (that would corrupt JSON-RPC); use `close_fds=True`.
 - The server itself never prints to stdout. Logging goes to stderr and to `state_dir/server.log`. Library calls are wrapped in `contextlib.redirect_stdout(sys.stderr)`.
 

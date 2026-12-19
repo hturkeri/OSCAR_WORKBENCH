@@ -67,6 +67,9 @@ class CaseWriter:
         self.patch_areas = patch_areas or {}
         self.patch_area = patch_area
         self.windows = windows
+        # Kurulumda liboscarLive varsa çağıran True yapar (inst.has_lib("oscarLive")); yoksa controlDict'e
+        # canlı alan fonksiyon objesi yazılmaz.
+        self.live_lib = False
         self._table: FGMTable | None = None
         self._table_loaded = False
         self.restart_time: str | None = None
@@ -1170,6 +1173,7 @@ class CaseWriter:
             getattr(self.m.run, "debug_level", "off"), self.field_names(),
             transient=not self.steady, fgm=self.fgm, raw=Raw,
             compressible=not self.incompressible))
+        fos.update(self.live_function_object())
         if conv_end:
             # Last in the list: when it fires (writeAndEnd) OpenFOAM re-runs the whole function
             # object list once ("one more execute"); everything listed before it is then complete.
@@ -1379,6 +1383,22 @@ class CaseWriter:
         if self.fgm and self.m.models.ignition.enabled:     # no convergence stop with ignition
             return 0
         return n
+
+    def live_function_object(self) -> dict:
+        """Canlı alan kanalı (çözücü belleği -> GUI grafiği, dosyasız): `oscarLiveFields`."""
+        live = getattr(self.m, "live", None)
+        if live is None or not live.enabled or not self.live_lib or not live.token:
+            return {}
+        from . import live_fields
+        surfaces = {}
+        for spec in live.surfaces:
+            name = re.sub(r"\W", "_", str(spec.get("name") or "surface"))
+            surfaces[name] = {k: Raw(v) for k, v in live_fields.surface_items(spec).items()}
+        return {"oscarLive": {"type": "oscarLiveFields",
+                              "libs": Raw('("' + self.lib_name("oscarLive") + '")'),
+                              "token": live.token, "interval": max(1, int(live.interval)),
+                              "fields": Raw("(" + " ".join(live.fields) + ")"),
+                              "surfaces": surfaces}}
 
     def convergence_functions(self) -> dict:
         """Function objects that replace SIMPLE residualControl when average_iterations > 0.

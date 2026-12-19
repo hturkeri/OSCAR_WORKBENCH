@@ -7,6 +7,8 @@ export FOAM_USER_LIBBIN="$PWD/platforms/$WM_OPTIONS/lib"
 export FOAM_USER_APPBIN="$PWD/platforms/$WM_OPTIONS/bin"
 mkdir -p "$FOAM_USER_LIBBIN" "$FOAM_USER_APPBIN"
 export LD_LIBRARY_PATH="$FOAM_USER_LIBBIN:$LD_LIBRARY_PATH"
+# Canlı alan kanalı (çözücü belleği -> GUI grafiği): yalnız OpenFOAM çekirdek kitaplıklarına bağlıdır.
+wmake libso src/oscarLive
 if [[ ${1:-} == --gas ]]; then
     for lib in FGMTable FGMCombustion FGMThermo; do
         wmake libso "src/$lib"
