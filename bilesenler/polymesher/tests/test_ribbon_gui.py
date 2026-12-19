@@ -59,7 +59,21 @@ class TestRibbon(unittest.TestCase):
         for p in self.rb.pages:
             self.assertTrue(p.groups, p.name)
         self.assertIsNotNone(self.rb.page("ag").group("Üret"))
-        self.assertIsNotNone(self.rb.page("gorunum").group("Kesit Düzlemi"))
+        # Ağ sayfası: gruplar kullanım sırasıyla yan yana (üret, sınır aralıkları, kesit, fare, gösterim, incele)
+        for title in ("Üret", "Sınır Aralıkları", "Kesit Düzlemi", "Fare", "Gösterim", "İncele"):
+            self.assertIsNotNone(self.rb.page("ag").group(title), title)
+        for title in ("Kamera", "Görünürlük", "Pencere"):
+            self.assertIsNotNone(self.rb.page("gorunum").group(title), title)
+        self.assertIsNotNone(self.rb.page("proje").group("İş Akışı"))
+
+    def test_first_start_opens_mesh_page(self):
+        g.settings().remove("ui/ribbonPage")  # kayıtlı sekme yok: ilk açılış
+        w2 = g.MainWindow()
+        try:
+            self.assertEqual(w2.ribbon.current_page().name, "ag")
+        finally:
+            w2.close()
+            w2.deleteLater()
 
     def test_every_button_has_icon_or_axis_text(self):
         axis = {self.w.act["view" + n] for n in ("+X", "-X", "+Y", "-Y", "+Z", "-Z")}
