@@ -27,7 +27,7 @@ Veri aktarımı ve tasarım keşfi bağları aşağıdaki tabloya göre kurulur.
 | Dış Veri | Geometri, Ağ, Kurulum | Motor dosya türünü kabul ediyorsa bağlanır (bkz. Yöntem 9). |
 | Ağ | Ağ, Kurulum | Ağ zinciri ve çözücü kurulumu. |
 | Kurulum | Kurulum, Çözüm | Kurulum hücresi birden çok kaynak alabilir. |
-| Çözüm | Çözüm, Sonuçlar | Çözüm → Çözüm bağı önceki çözümü başlangıç koşulu olarak kullanır. |
+| Çözüm | Çözüm, Sonuçlar | Çözüm → Çözüm bağı önceki çözümü başlangıç koşulu olarak kullanır (alanlar yeni ağa aktarılır; Çözüm hücresi ayarı `init_source`, bkz. KULLANIM §5b). Bağ olmadan da hücre yeniden güncellenince kendi önceki sonucundan başlar. |
 | Sonuçlar | Sonuçlar | İki sonuç hücresini karşılaştırmak için kullanılır. |
 | Parametre Kümesi | DOE, Optimizasyon | Yalnız tasarım keşfi bağı kurulur (bkz. Yöntem 11). |
 

@@ -339,8 +339,67 @@ Bilgisi Yöneticisi'nde (`keyring`), değilse yalnız açık oturumun belleğind
 `%APPDATA%\MTAGWorkbench\known_hosts` dosyasına kaydedilir; sonradan değişirse bağlantı reddedilir.
 
 Kümede gerekenler: Linux polyMesher derlemesi (Ağ hücresi için; yüz listesi `--list` yine bu bilgisayarda alınır) ve
-OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki çözümden başlatma (`mapFields`) bu bilgisayarda
-yapılır; burada OpenFOAM yoksa atlanır. İşlemci sayısı tasarım noktası parametresi (`nprocs`) olarak da verilebilir.
+OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki sonuçtan başlatma (bkz. 5b) bu bilgisayarda,
+vaka kümeye yüklenmeden önce yapılır ve yerel OpenFOAM gerektirmez. İşlemci sayısı tasarım noktası parametresi
+(`nprocs`) olarak da verilebilir.
+
+## 5b. Çözüm hücresi: başlangıç alanı (önceki sonuçtan başlatma)
+
+Geometri ya da ağ değişip Çözüm (MiHAD CFD) hücresi yeniden güncellendiğinde çözüm sıfırdan değil, önceki sonucun
+yeni ağa aktarılmış alanlarından başlar. Değişmeyen hücreler olduğu gibi kopyalanır, değişen bölge enterpolasyonla
+doldurulur. Aktarım Workbench'in kendi aracıyla yapılır (OpenFOAM `mapFields` gerekmez), `decomposePar` ve HPC
+yüklemesinden önce çalışır.
+
+Kaynak, Çözüm hücresinde sağ tık ▸ **Başlangıç Alanı** ile (ya da Özellikler ▸ Ayarlar'da `init_source` anahtarıyla)
+seçilir:
+
+| Seçenek | `init_source` | Davranış |
+|---|---|---|
+| Otomatik (önceki sonuç varsa ondan) | `auto` (varsayılan) | Çözüm → Çözüm bağıyla bağlı hücrenin sonucu varsa o; yoksa bu hücrenin önceki sonucu; o da yoksa varsayılan başlangıç değerleri |
+| Bu hücrenin önceki sonucu | `self` | Bağlı hücre olsa da bu hücrenin önceki sonucu |
+| Bağlı çözüm hücresi | `linked` | Yalnız bağlı Çözüm hücresinin sonucu |
+| Varsayılan başlangıç değerleri | `none` | Aktarım yapılmaz (Kurulum'daki başlangıç değerleri) |
+
+Eski projelerdeki `init_from_previous = false` ayarı, `init_source` verilmemişse `none` gibi davranır.
+
+Nasıl çalışır:
+
+- Hücre yeniden güncellenirken eski vaka silinmeden önce son zaman dizini ve `constant/polyMesh`, hücre dizinindeki
+  `onceki_sonuc/` klasörüne **taşınır** (kopyalanmaz; ek disk yeri gerekmez). Yanına `bilgi.json` (zaman, hücre sayısı,
+  çözücü, tarih) yazılır.
+- Yeni koşu başarıyla bitince `onceki_sonuc/` silinir (yeni sonuç artık vakadadır). Koşu hata verir ya da iptal
+  edilirse `onceki_sonuc/` yerinde kalır ve sonraki denemede yine kullanılır. Hatayla biten bir koşunun yarım sonucu
+  başlangıç alanı olarak kullanılmaz; nazikçe durdurulan (iptal) koşunun yazdığı son adım kullanılır.
+- Paralel koşunun sonucu birleştirilmemişse (`reconstructPar` çalışmamış, son zaman yalnız `processor*/` altında)
+  saklanmaz; Mesajlar'da NOT görülür.
+- Aktarım başarısız olursa (ör. alan dosyası okunamadı) Mesajlar'a UYARI yazılır ve çözüm varsayılan başlangıç
+  değerleriyle sürer. Kaynak bağlı Çözüm hücresiyse ve kurulumda `mapFields` varsa o denenir.
+- Hücreyi **Sıfırla** hücre dizinini, dolayısıyla `onceki_sonuc/` klasörünü de siler.
+
+Çözüm hücresinin çıktıları: `init_source_used` (`self` / `linked` / `none`), `init_report` (aktarım raporu
+`alan_aktarim.json`; kopyalanan, enterpolasyonla doldurulan ve eski ağın dışında kalan hücre sayıları, alan listesi)
+ve çıktı parametresi `init_mapped` (1 / 0).
+
+**Geometri takibi** (`init_geometry_follow` = `auto` (varsayılan) | `off`; sağ tık ▸ Başlangıç Alanı ▸ *Geometriyi
+Takip Et*): bir geometri parçası yer değiştirdiğinde (ör. gömlek üzerindeki jet deliği eksenel olarak kaydırıldı)
+aynı konumdan aktarım eski jeti eski yerinde, artık duvar olan bölgede bırakır; yeni delik ise durgun değerlerle
+dolar. Takip açıkken iki ağın sınır yüzleri karşılaştırılır:
+
+- Yer değiştiren parça (delik çeperi, çıkıntı, giriş yaması) eski yeriyle eşlenir ve kopyalanmayan hücreler eski
+  alanı ötelenmiş konumda örnekler; öteleme parçanın yakınında tam, etki yarıçapına doğru düzgünce sıfıra iner.
+  Böylece jet ve izi delikle birlikte taşınır.
+- Kendi normali boyunca kayan duvarlarda (çap, yükseklik değişimi) duvar yakınındaki hücreler eski alanı **aynı
+  duvar uzaklığında** örnekler; sınır tabaka profili duvarla birlikte gelir.
+- Hiçbir şey saptanmazsa (yalnız ağ yenilendi, geometri aynı) sonuç takip kapalıyken olduğu gibidir.
+
+Değişmeyen (kopyalanan) hücreler her durumda bire bir kopyadır; yerel yeniden ağlamada öteleme yalnız yeniden
+ağlanan bölgede uygulanır. Vektör alanları ötelenir, döndürülmez. Saptanan bölgeler raporda `tasinan` listesinde
+(eski merkez, yeni merkez, öteleme, etki yarıçapı), etkilenen hücre sayıları `n_tasinan_hucre` ve `n_duvar_duzeltme`
+alanlarındadır; Mesajlar'da her taşınan bölge için bir satır görülür.
+
+Bu ayardan bağımsız olarak enterpolasyon **duvarın öte yanından değer almaz**: örnekleme noktasıyla arasına eski
+ağın bir duvar yüzü giren komşu hücreler ağırlık dışı kalır (hücre boyutundan ince gömlek sacında yanma odası
+değerinin halka kanala sızmasını önler; rapor `n_duvar_ayrilan`).
 
 ## 6. DOE ve Doğrudan Optimizasyon
 
@@ -444,7 +503,7 @@ boru_files\
 | MiHAD Mesher'da ağ ürettim ama Ağ hücresi güncel görünmüyor. | Mesajlar panelindeki nedene bakın: ağ geçersiz, ayarlar ağdan sonra değişti, geometri değişti ya da proje kaydedilmedi. Geçerli ağı üretip MiHAD Mesher'da **Kaydet**'e basın ya da Workbench'te **Güncelle** ile ağı ürettirin. |
 | Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
 | `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
-| Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve `mapFields` hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
+| Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve başlangıç alanı aktarımı (bkz. 5b) hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
 | Alan görüntüleri beklenenden farklı. | MiHAD CFD yama alanlarını pyvista yerine `pmgui.foam_binary` modülüyle okur. Görüntü farkı fark ederseniz not edin. |
 | Hücre "motor bulunamadı" ya da araç bulunamadı diyor. | Seçenekler'deki dizinleri ve Python yollarını kontrol edin. `foam_root` boşsa OpenFOAM çalışma zamanı üç klasörde aranır. |
 | Güncelleme sürerken şema değiştirilemiyor. | Güncelleme bitene kadar bekleyin ya da **Durdur** kullanın. |

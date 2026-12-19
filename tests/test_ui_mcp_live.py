@@ -447,3 +447,22 @@ def test_istemci_kaydet_claude_desktop_and_registered_command(tmp_path, monkeypa
     finally:
         p.kill()
     assert len(rep[0]["result"]["tools"]) == len(cat.all_tools())
+
+
+def test_solution_init_source_catalog_and_set(win):
+    """MiHAD CFD Çözüm hücresi: başlangıç alanı kaynağı (init_source) kataloğu, settings_set ve sağ tık menüsü."""
+    def fn(c):
+        c.call("add_system", template_id="fluid_flow", title="Akış")
+        cat0 = c.call("settings_catalog", cell="A:solution")
+        st = c.call("settings_set", cell="A:solution", values={"init_source": "none"})
+        cat1 = c.call("settings_catalog", cell="A:solution")
+        return cat0, st, cat1
+    cat0, st, cat1 = run_client(win, fn)
+    ed = cat0["editors"]["init_source"]
+    assert ed["value"] == "auto" and set(ed["choices"]) == {"auto", "self", "linked", "none"}
+    assert ed["choices"]["linked"] == "Bağlı çözüm hücresi"
+    assert st["n_changed"] == 1 and cat1["editors"]["init_source"]["value"] == "none"
+    gt = cat0["editors"]["init_geometry_follow"]
+    assert gt["value"] == "auto" and gt["default"] == "auto" and set(gt["choices"]) == {"auto", "off"}
+    assert gt["settings_key"] == "init_geometry_follow"
+    assert any("Başlangıç Alanı" in str(x) for x in cat1.get("context_menu", []))

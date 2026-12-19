@@ -115,7 +115,7 @@ Değiştirici:
 | `modify_system` | Başlık / konum |
 | `duplicate_system` | Çoğalt |
 | `replace_cell_source` | Değiştir: hücre girdisini dış veri sistemiyle değiştir |
-| `set_cell_settings` | Hücre ayarları (birleştirme ya da `replace`) |
+| `set_cell_settings` | Hücre ayarları (birleştirme ya da `replace`). MiHAD CFD Çözüm hücresi: `init_source` = `auto` \| `self` \| `linked` \| `none` (başlangıç alanını önceki sonuçtan yeni ağa aktarma) |
 | `reset_cell` | Hücreyi sıfırla |
 | `parameters` | `op`: expose, unexpose, set, add_derived, set_expression, rename |
 | `design_points` | `op`: add, remove, duplicate, set_value, set_retain, set_current |
