@@ -38,7 +38,9 @@ EWT_AVERAGE_DEFAULT = 300
 
 # Başlangıç alanı kaynağı (hücre ayarı init_source)
 INIT_SOURCES = ("auto", "self", "linked", "none")
-INIT_SOURCE_DEFAULT = "auto"
+# Varsayılan: önceki sonuç kullanılmaz (olağan davranış). Önceki sonuçtan başlatma "Yerel Güncelleme" kipiyle ya da
+# hücrede init_source seçilerek açılır (core/yerel_guncelleme.py).
+INIT_SOURCE_DEFAULT = "none"
 INIT_SOURCE_LABELS = {"auto": "Otomatik (önceki sonuç varsa ondan)", "self": "Bu hücrenin önceki sonucu",
                       "linked": "Bağlı çözüm hücresi", "none": "Varsayılan başlangıç değerleri"}
 # Aktarımda geometri takibi (hücre ayarı init_geometry_follow): taşınan delik / kayan duvar saptanırsa alanlar
@@ -83,13 +85,14 @@ def init_source_of(settings) -> str:
     """Hücre ayarlarından başlangıç alanı kaynağı: "auto" | "self" | "linked" | "none".
 
     `init_source` açıkça (geçerli bir değerle) verilmişse o geçerlidir. Verilmemişse eski projelerdeki
-    `init_from_previous = false` "none" sayılır; ikisi de yoksa "auto"."""
+    `init_from_previous` (true -> "auto", false -> "none") kullanılır; ikisi de yoksa "none" (olağan davranış:
+    varsayılan başlangıç değerleri; açmak için Yerel Güncelleme kipi)."""
     st = settings or {}
     v = str(st.get("init_source") or "").strip().lower()
     if v in INIT_SOURCES:
         return v
-    if not st.get("init_from_previous", True):
-        return "none"
+    if "init_from_previous" in st:
+        return "auto" if st.get("init_from_previous") else "none"
     return INIT_SOURCE_DEFAULT
 
 

@@ -339,14 +339,33 @@ Bilgisi Yöneticisi'nde (`keyring`), değilse yalnız açık oturumun belleğind
 `%APPDATA%\MTAGWorkbench\known_hosts` dosyasına kaydedilir; sonradan değişirse bağlantı reddedilir.
 
 Kümede gerekenler: Linux polyMesher derlemesi (Ağ hücresi için; yüz listesi `--list` yine bu bilgisayarda alınır) ve
-OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki sonuçtan başlatma (bkz. 5b) bu bilgisayarda,
+OSCAR çözücüleri (FGM kitaplıkları dahil) derlenmiş OpenFOAM. Önceki sonuçtan başlatma (bkz. 5c) bu bilgisayarda,
 vaka kümeye yüklenmeden önce yapılır ve yerel OpenFOAM gerektirmez. İşlemci sayısı tasarım noktası parametresi
 (`nprocs`) olarak da verilebilir.
 
-## 5b. Çözüm hücresi: başlangıç alanı (önceki sonuçtan başlatma)
+## 5b. Yerel Güncelleme (tasarım yinelemesi)
 
-Geometri ya da ağ değişip Çözüm (MiHAD CFD) hücresi yeniden güncellendiğinde çözüm sıfırdan değil, önceki sonucun
-yeni ağa aktarılmış alanlarından başlar. Değişmeyen hücreler olduğu gibi kopyalanır, değişen bölge enterpolasyonla
+Ana araç çubuğundaki **Yerel Güncelleme** düğmesi (Araçlar menüsünde de) ağ ve çözüm hücrelerinin tek anahtarıdır:
+
+| Düğme | Ağ (MiHAD Mesher) | Çözüm (MiHAD CFD) |
+|---|---|---|
+| Basılı (açık) | Geometri değişince yalnız değişen bölge yeniden ağlanır, önceki ağın kalanı korunur (`yerel_yeniden_ag = otomatik`) | Başlangıç alanı önceki sonuçtan yeni ağa aktarılır, taşınan delik / duvar izlenir (`init_source = auto`) |
+| Basılı değil (kapalı, varsayılan) | Her güncellemede tam ağ (`yerel_yeniden_ag = kapali`) | Varsayılan başlangıç değerleri (`init_source = none`) |
+
+- Düğme projedeki tüm Ağ ve Çözüm hücrelerini birlikte çevirir; açıkken eklenen yeni sistemler de açık başlar.
+- Tek hücre için: hücrede sağ tık ▸ **Yalnız Değişen Bölgeyi Yeniden Ağla** (Ağ) ya da **Önceki Sonuçtan Başlat** (Çözüm).
+  Hücrelerin bir kısmı açıksa düğme "Yerel Güncelleme (kısmi)" yazar; tıklanınca hepsinde açılır.
+- Kipteki hücrelerin şemadaki satırında durum simgesinin solunda küçük bir simge görünür.
+- Düğme hücreleri "güncelleme gerekiyor" durumuna düşürmez (kip girdiyi değiştirmez, sonraki güncellemenin nasıl
+  yapılacağını belirler) ve Ctrl+Z ile geri alınır.
+- Betik / MCP: `wb.set_local_update(True)` ya da `set_local_update` eylemi (`on`, isteğe bağlı `cells`).
+  `describe_project` çıktısında `local_update` = `on` | `off` | `mixed`.
+- Ayrıntılı ayarlar aşağıdaki iki bölümdedir (sabit tasarım bölgesi, başlangıç alanı kaynağı, geometri takibi).
+
+## 5c. Çözüm hücresi: başlangıç alanı (önceki sonuçtan başlatma)
+
+Başlangıç alanı kaynağı seçilmişse (Yerel Güncelleme açıkken `auto`) geometri ya da ağ değişip Çözüm (MiHAD CFD)
+hücresi yeniden güncellendiğinde çözüm sıfırdan değil, önceki sonucun yeni ağa aktarılmış alanlarından başlar. Değişmeyen hücreler olduğu gibi kopyalanır, değişen bölge enterpolasyonla
 doldurulur. Aktarım Workbench'in kendi aracıyla yapılır (OpenFOAM `mapFields` gerekmez), `decomposePar` ve HPC
 yüklemesinden önce çalışır.
 
@@ -355,7 +374,7 @@ seçilir:
 
 | Seçenek | `init_source` | Davranış |
 |---|---|---|
-| Otomatik (önceki sonuç varsa ondan) | `auto` (varsayılan) | Çözüm → Çözüm bağıyla bağlı hücrenin sonucu varsa o; yoksa bu hücrenin önceki sonucu; o da yoksa varsayılan başlangıç değerleri |
+| Otomatik (önceki sonuç varsa ondan) | `auto` (Yerel Güncelleme açıkken) | Çözüm → Çözüm bağıyla bağlı hücrenin sonucu varsa o; yoksa bu hücrenin önceki sonucu; o da yoksa varsayılan başlangıç değerleri |
 | Bu hücrenin önceki sonucu | `self` | Bağlı hücre olsa da bu hücrenin önceki sonucu |
 | Bağlı çözüm hücresi | `linked` | Yalnız bağlı Çözüm hücresinin sonucu |
 | Varsayılan başlangıç değerleri | `none` | Aktarım yapılmaz (Kurulum'daki başlangıç değerleri) |
@@ -401,7 +420,7 @@ Bu ayardan bağımsız olarak enterpolasyon **duvarın öte yanından değer alm
 ağın bir duvar yüzü giren komşu hücreler ağırlık dışı kalır (hücre boyutundan ince gömlek sacında yanma odası
 değerinin halka kanala sızmasını önler; rapor `n_duvar_ayrilan`).
 
-## 5b. Yerel yeniden ağlama (Ağ hücresi)
+## 5d. Yerel yeniden ağlama (Ağ hücresi)
 
 Tasarım yinelemesinde (CAD'de bir ölçü değişir, geometri yeniden yazılır) ağın tamamını yeniden üretmek yerine yalnız
 değişen bölge yeniden ağlanabilir; önceki ağın kalanı aynen korunur. Ağ hücresini seçip **Özellikler ▸ Ayarlar**'a şu
@@ -530,7 +549,7 @@ boru_files\
 | Yerel yeniden ağlama açık ama her güncellemede tam ağ üretiliyor. | Mesajlar'daki `yerel yeniden ağ yapılamıyor` ya da `neden:` satırına bakın: `polyMesher.exe` eski (`--faces-json` / `--split` yok; güncel kaynaktan yeniden derleyin), çalıştırma konumu HPC, değişiklik alanın büyük kısmını kaplıyor ya da yamalar yüz numarasına çözülemedi. |
 | Yama (patch) beklenenden farklı eşleşti. | Yüz adları birbirinin alt dizesidir. Yüz adlarını benzersiz yapın. Mesajlar'daki uyarıya bakın. |
 | `.pcad` geometrisinde adlandırılmış seçimler eksik görünüyor. | Arayüz `.pcad` dosyasını persistCAD çalıştırıcısının kabul ettiği `.pcapp` biçimine dönüştürür. Adlandırılmış seçimlerin bu dönüşümde taşındığı ilk kullanımda tam doğrulanmamıştır. Geometri çıktısında adlandırılmış seçimleri ve Ağ yamalarını kontrol edin. |
-| Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve başlangıç alanı aktarımı (bkz. 5b) hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
+| Çözüm "tamam" ama Mesajlar'da uyarı var. | `reconstructPar` ve başlangıç alanı aktarımı (bkz. 5c) hataları uyarı olarak geçilir. Çözümün günlük dosyasını (Çözüm hücresinin çıktısı `log`) kontrol edin. |
 | Alan görüntüleri beklenenden farklı. | MiHAD CFD yama alanlarını pyvista yerine `pmgui.foam_binary` modülüyle okur. Görüntü farkı fark ederseniz not edin. |
 | Hücre "motor bulunamadı" ya da araç bulunamadı diyor. | Seçenekler'deki dizinleri ve Python yollarını kontrol edin. `foam_root` boşsa OpenFOAM çalışma zamanı üç klasörde aranır. |
 | Güncelleme sürerken şema değiştirilemiyor. | Güncelleme bitene kadar bekleyin ya da **Durdur** kullanın. |

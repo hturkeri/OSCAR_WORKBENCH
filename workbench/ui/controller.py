@@ -456,6 +456,11 @@ class ProjectController(QObject):
     def set_cell_settings(self, uid, settings: dict):
         return self._op("Ayarlar uygulanamadı", self.project.set_cell_settings, uid, settings)
 
+    def set_local_update(self, on: bool, uids=None):
+        """Yerel Güncelleme kipi (tüm uygun hücreler ya da `uids`); geri alınabilir."""
+        return self._op("Yerel güncelleme ayarlanamadı", self.project.set_local_update, bool(on),
+                        None if uids is None else list(uids))
+
     def links_of_cell(self, uid) -> list:
         return [l for l in self.project.links.values() if uid in (l.src, l.dst)]
 

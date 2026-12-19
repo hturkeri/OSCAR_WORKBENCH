@@ -184,7 +184,8 @@ PACK_THEME = "light"
 CELL_PACK_ICONS = {"geometry": "geometry", "mesh": "mesh", "setup": "boundary", "solution": "residuals",
                    "results": "contour", "external_data": "import"}
 ACTION_PACK_ICONS = {"new": "new", "open": "open", "save": "save", "undo": "undo", "redo": "redo",
-                     "stop": "stop", "options": "settings", "archive": "export", "update_project": "play"}
+                     "stop": "stop", "options": "settings", "archive": "export", "update_project": "play",
+                     "local_update": "local_update"}
 TEMPLATE_PACK_ICONS = {"fluid_flow": "flow"}
 
 

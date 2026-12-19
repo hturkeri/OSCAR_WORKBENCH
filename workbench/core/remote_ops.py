@@ -174,6 +174,13 @@ _SPECS: list[ActionSpec] = [
     ActionSpec("set_cell_settings", "Hücre ayarlarını birleştir (replace=True: tamamen değiştir)", True,
                args=_args({"cell": _p("string", _REF_CELL), "settings": _p("object", "ayarlar"),
                            "replace": _p("boolean", "tamamen değiştir")}, ("cell", "settings"))),
+    ActionSpec("set_local_update",
+               "Yerel Güncelleme kipi: açıkken geometri değişince Ağ (polyMesher) yalnız değişen bölgeyi yeniden ağlar, "
+               "Çözüm (MiHAD CFD) önceki sonuçtan başlar; kapalıyken tam ağ ve varsayılan başlangıç. cells verilmezse "
+               "tüm uygun hücreler ve sonradan eklenecek sistemler", True,
+               args=_args({"on": _p("boolean", "true = aç, false = kapat"),
+                           "cells": _p("array", "yalnız bu hücreler (polyMesher Ağ / MiHAD CFD Çözüm); " + _REF_CELL,
+                                       items={"type": "string"})}, ("on",))),
     ActionSpec("reset_cell", "Hücreyi sıfırla (ayarlar, çıktılar ve dp0 dizini silinir)", True, file_io=True,
                batchable=False, args=_args({"cell": _p("string", _REF_CELL)}, ("cell",))),
     ActionSpec("expose_parameter", "Hücre parametresini Parametre Kümesi'ne aç", True,
@@ -441,6 +448,7 @@ def describe_project(project: Project, detail: str = "normal") -> dict:
             "systems": [_system_info(project, s, brief) for s in project._sys.values()],
             "links": [_link_info(l) for l in project.links.values()],
             "state_summary": _state_summary(project),
+            "local_update": project.local_update_state(),
             "text": project.summary(),
         }
         if not brief:
@@ -1086,6 +1094,14 @@ def _a_set_cell_settings(r: _Run, a: dict) -> dict:
     c = r.cell(a["cell"])
     r.project.set_cell_settings(c.cid, a["settings"], replace=bool(a.get("replace", False)))
     return {"cell": _cell_brief(r.project, c), "settings": c.settings}
+
+
+def _a_set_local_update(r: _Run, a: dict) -> dict:
+    from . import yerel_guncelleme as yg
+    cells = None if a.get("cells") is None else [r.cell(x).cid for x in a["cells"]]
+    changed = r.project.set_local_update(bool(a["on"]), cells)
+    return {"changed_cells": changed,
+            **yg.describe(r.project._cells.values(), bool(r.project.options.get(yg.PROJECT_KEY)))}
 
 
 def _a_reset_cell(r: _Run, a: dict) -> dict:
