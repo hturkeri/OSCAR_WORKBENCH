@@ -1,4 +1,4 @@
-"""MiHAD ana penceresi: menü, araç çubuğu, Araç Kutusu, Proje Şeması, Özellikler, Mesajlar/İlerleme."""
+"""MiHAD ana penceresi: menü, şerit (ribbon), Araç Kutusu, Proje Şeması, Özellikler, Mesajlar/İlerleme."""
 from __future__ import annotations
 
 import os
@@ -8,17 +8,18 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QTabWidget, QToolBar)
+                               QPushButton, QTabWidget, QToolBar, QToolButton)
 
 from . import model
 from .controller import ProjectController
 from .dx_views import DOEView, OptimizationView
-from .icons import action_icon, app_icon, norm_state, norm_type
+from .icons import action_icon, app_icon, norm_state, norm_type, ribbon_template_icon
 from .messages import MessagesPanel
 from .options_dialog import OptionsDialog
 from .parameters_view import ManageParametersDialog, ParametersView
 from .progress import ProgressPanel
 from .properties import PropertiesPanel
+from .ribbon import RibbonBar
 from .schematic import SchematicScene, SchematicView
 from .toolbox import ToolboxWidget
 
@@ -68,10 +69,10 @@ class MainWindow(QMainWindow):
         self.dock_messages.raise_()
         self.resizeDocks([self.dock_toolbox, self.dock_props], [230, 330], Qt.Horizontal)
         self.resizeDocks([self.dock_messages, self.dock_progress], [260, 260], Qt.Vertical)
-        # ---- eylemler, menüler, araç çubuğu
+        # ---- eylemler, menüler, şerit
         self._build_actions()
         self._build_menus()
-        self._build_toolbar()
+        self._build_ribbon()
         self.dx_status = QPushButton("")
         self.dx_status.setObjectName("dxStatusButton")
         self.dx_status.setFlat(True)
@@ -144,19 +145,24 @@ class MainWindow(QMainWindow):
         self.act_new = A("Yeni", self.new_project, "actNew", QKeySequence.New, "new")
         self.act_open = A("Aç…", self.open_dialog, "actOpen", QKeySequence.Open, "open")
         self.act_save = A("Kaydet", self.save, "actSave", QKeySequence.Save, "save", "Projeyi kaydet")
-        self.act_save_as = A("Farklı Kaydet…", self.save_as, "actSaveAs", QKeySequence.SaveAs)
+        self.act_save_as = A("Farklı Kaydet…", self.save_as, "actSaveAs", QKeySequence.SaveAs, "save_as",
+                              "Projeyi yeni bir adla kaydet")
         self.act_archive = A("Arşivle…", self.archive, "actArchive", None, "archive", "Projeyi .wbpz olarak arşivle")
-        self.act_restore = A("Arşivden Aç…", self.restore_archive, "actRestore", None, "archive")
-        self.act_quit = A("Çıkış", self.close, "actQuit", QKeySequence.Quit)
+        self.act_restore = A("Arşivden Aç…", self.restore_archive, "actRestore", None, "archive_open",
+                              "Bir .wbpz arşivini seçilen dizine açar")
+        self.act_quit = A("Çıkış", self.close, "actQuit", QKeySequence.Quit, "quit")
         self.act_undo = A("Geri Al", self.undo, "actUndo", QKeySequence.Undo, "undo")
         self.act_redo = A("İleri Al", self.redo, "actRedo", QKeySequence.Redo, "redo")
-        self.act_delete = A("Sil", self.request_delete_selected, "actDelete", None)
+        self.act_delete = A("Sil", self.request_delete_selected, "actDelete", None, "delete",
+                                 "Şemada seçili sistemi / bağlantıyı sil (Delete)")
         self.act_layout = A("Şemayı Düzenle", self.scene.auto_layout, "actLayout", "Ctrl+L", "layout",
                             "Sistemleri otomatik yerleştir")
         self.act_fit = A("Sığdır", self.view.zoom_fit, "actFit", "Ctrl+0", "zoom_fit")
-        self.act_zoom_in = A("Yakınlaştır", lambda: self.view.zoom(1.15), "actZoomIn", QKeySequence.ZoomIn)
-        self.act_zoom_out = A("Uzaklaştır", lambda: self.view.zoom(1 / 1.15), "actZoomOut", QKeySequence.ZoomOut)
-        self.act_zoom_100 = A("%100", self.view.reset_zoom, "actZoom100", "Ctrl+1")
+        self.act_zoom_in = A("Yakınlaştır", lambda: self.view.zoom(1.15), "actZoomIn", QKeySequence.ZoomIn,
+                              "zoom_in")
+        self.act_zoom_out = A("Uzaklaştır", lambda: self.view.zoom(1 / 1.15), "actZoomOut", QKeySequence.ZoomOut,
+                               "zoom_out")
+        self.act_zoom_100 = A("%100", self.view.reset_zoom, "actZoom100", "Ctrl+1", "zoom_100")
         self.act_params = A("Parametre Kümesi", self.open_parameters, "actParams", None, "params",
                             "Parametreler ve Tasarım Noktaları")
         self.act_update = A("Proje Güncelle", c.update_project, "actUpdateProject", "F5", "update_project",
@@ -170,13 +176,30 @@ class MainWindow(QMainWindow):
         self.act_script = A("Betik Çalıştır…", self.run_script, "actRunScript", None, "script")
         self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True, bundled_build=True),
                           "actSyncComponents", None,
-                          "update_project", "persistCAD'i gerekirse derle (dış eşitleme kapalıyken gömülü kaynak "
+                          "sync", "persistCAD'i gerekirse derle (dış eşitleme kapalıyken gömülü kaynak "
                           "bilesenler\\persistcad, MSYS2 CLANG64); persistCAD, MiHAD Mesher ve MiHAD CFD'nin yeni "
                           "dosyalarını bilesenler klasörüne al")
-        self.act_journal = A("Günlüğü Kaydet…", self.save_journal, "actSaveJournal", None, "script")
-        self.act_save_msgs = A("Mesajları Kaydet…", self.save_messages, "actSaveMessages")
-        self.act_about = A("Hakkında", self.about, "actAbout")
-        self.act_methods = A("Bağlantı Yöntemleri", self.connection_help, "actConnHelp")
+        self.act_journal = A("Günlüğü Kaydet…", self.save_journal, "actSaveJournal", None, "journal",
+                              "Yapılan işlemleri Python betiği olarak kaydet")
+        self.act_save_msgs = A("Mesajları Kaydet…", self.save_messages, "actSaveMessages", None, "save_msgs",
+                                "Mesajlar panelinin içeriğini metin dosyasına yaz")
+        self.act_about = A("Hakkında", self.about, "actAbout", None, "about")
+        self.act_methods = A("Bağlantı Yöntemleri", self.connection_help, "actConnHelp", None, "conn_help",
+                              "Sistemleri bağlama yollarının özeti")
+        self.act_units = A("Birimler", self._popup_units, "actUnitsMenu", None, "units", "Proje birim sistemi")
+        # Araç Kutusu şablonları: şeritteki "Sistemler" sayfasından tek tıkla şemaya eklenir
+        self.act_add: dict[str, QAction] = {}
+        for _group, items in model.toolbox_groups():
+            for tmpl in items:
+                tid = model._tmpl_id(tmpl)
+                a = A(model.template_title(tid), lambda _=False, t=tid: self.add_from_toolbox(t), f"actAdd_{tid}",
+                      None, None, f"Şemaya yeni “{model.template_title(tid)}” sistemi ekle")
+                a.setIcon(ribbon_template_icon(tid))
+                self.act_add[tid] = a
+        for d, icon in ((self.dock_toolbox, "panel_toolbox"), (self.dock_props, "panel_props"),
+                        (self.dock_messages, "panel_messages"), (self.dock_progress, "panel_progress")):
+            d.toggleViewAction().setIcon(action_icon(icon))
+            d.toggleViewAction().setToolTip(f"{d.windowTitle()} panelini göster / gizle")
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -189,6 +212,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self.recent_menu = m.addMenu("Son Projeler")
         self.recent_menu.setObjectName("menuRecent")
+        self.recent_menu.setIcon(action_icon("recent"))
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         self._fill_recent()
         m.addSeparator()
@@ -216,6 +240,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_journal)
         m.addAction(self.act_save_msgs)
         m = mb.addMenu("&Birimler")
+        self.units_menu = m
         self.units_group = QActionGroup(self)
         cur = self._extra().get("units", "si_mm")
         for key, text in UNIT_SYSTEMS:
@@ -227,30 +252,110 @@ class MainWindow(QMainWindow):
             m.addAction(a)
         m.addSeparator()
         self.act_show_units = QAction("Değerleri Proje Birimlerinde Göster", self, checkable=True)
+        self.act_show_units.setObjectName("actShowUnits")
+        self.act_show_units.setIcon(action_icon("show_units"))
         self.act_show_units.setChecked(True)
         m.addAction(self.act_show_units)
         m = mb.addMenu("&Yardım")
         m.addAction(self.act_methods)
         m.addAction(self.act_about)
 
-    def _build_toolbar(self):
-        tb = QToolBar("Ana araç çubuğu")
+    def _build_ribbon(self):
+        """Şerit: Proje / Sistemler / Görünüm / Araçlar / Yardım sekmeleri (menü çubuğu da durur)."""
+        rb = RibbonBar(self)
+        # ---- Proje
+        pg = rb.add_page("Proje", "project")
+        g = pg.add_group("Dosya")
+        g.add_large(self.act_new)
+        g.add_large(self.act_open, "Aç", menu=self.recent_menu)
+        g.add_large(self.act_save)
+        g.add_small(self.act_save_as, "Farklı Kaydet")
+        g.add_small(self.act_archive, "Arşivle")
+        g.add_small(self.act_restore, "Arşivden Aç")
+        g = pg.add_group("Güncelleme")
+        g.add_large(self.act_update, "Proje\nGüncelle")
+        g.add_large(self.act_refresh, "Projeyi\nYenile")
+        g.add_large(self.act_update_dps, "Tasarım\nNoktaları")
+        g.add_large(self.act_stop)
+        g = pg.add_group("Düzen")
+        g.add_small(self.act_undo)
+        g.add_small(self.act_redo)
+        g.add_small(self.act_delete)
+        g = pg.add_group("Şema")
+        g.add_large(self.act_layout, "Şemayı\nDüzenle")
+        g.add_large(self.act_fit)
+        g = pg.add_group("Parametreler")
+        g.add_large(self.act_params, "Parametre\nKümesi")
+        # ---- Sistemler (Araç Kutusu grupları)
+        pg = rb.add_page("Sistemler", "systems")
+        for group, items in model.toolbox_groups():
+            g = pg.add_group(group)
+            for tmpl in items:
+                tid = model._tmpl_id(tmpl)
+                g.add_large(self.act_add[tid], self._ribbon_label(model.template_title(tid)))
+        # ---- Görünüm
+        pg = rb.add_page("Görünüm", "view")
+        g = pg.add_group("Yakınlaştırma")
+        g.add_large(self.act_fit)
+        g.add_small(self.act_zoom_in)
+        g.add_small(self.act_zoom_out)
+        g.add_small(self.act_zoom_100)
+        g = pg.add_group("Şema")
+        g.add_large(self.act_layout, "Şemayı\nDüzenle")
+        g.add_large(self.act_params, "Parametre\nKümesi")
+        g = pg.add_group("Paneller")
+        for d in (self.dock_toolbox, self.dock_props, self.dock_messages, self.dock_progress):
+            g.add_large(d.toggleViewAction(), self._ribbon_label(d.windowTitle()))
+        g = pg.add_group("Şerit")
+        g.add_large(rb.act_collapse, "Şeridi\nDaralt")
+        # ---- Araçlar
+        pg = rb.add_page("Araçlar", "tools")
+        g = pg.add_group("Ayarlar")
+        g.add_large(self.act_options, "Seçenekler")
+        g.add_large(self.act_units, menu=self.units_menu, popup=QToolButton.InstantPopup)
+        g = pg.add_group("Bileşenler")
+        g.add_large(self.act_sync, "Derle ve\nGüncelle")
+        g = pg.add_group("Betik ve Günlük")
+        g.add_large(self.act_script, "Betik\nÇalıştır")
+        g.add_large(self.act_journal, "Günlüğü\nKaydet")
+        g.add_large(self.act_save_msgs, "Mesajları\nKaydet")
+        # ---- Yardım
+        pg = rb.add_page("Yardım", "help")
+        g = pg.add_group("Yardım")
+        g.add_large(self.act_methods, "Bağlantı\nYöntemleri")
+        g.add_large(self.act_about)
+        self.addAction(rb.act_collapse)
+        rb.set_collapsed(bool(self._extra().get("ribbon_collapsed", False)))
+        rb.collapsedChanged.connect(self._ribbon_collapsed)
+        tb = QToolBar("Şerit")
         tb.setObjectName("mainToolbar")
-        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         tb.setMovable(False)
-        tb.addAction(self.act_save)
-        tb.addSeparator()
-        for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_stop):
-            tb.addAction(a)
-        tb.addSeparator()
-        tb.addAction(self.act_undo)
-        tb.addAction(self.act_redo)
-        tb.addSeparator()
-        tb.addAction(self.act_layout)
-        tb.addAction(self.act_fit)
-        tb.addAction(self.act_params)
+        tb.setFloatable(False)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setStyleSheet("QToolBar#mainToolbar { border: none; padding: 0; spacing: 0; }")
+        tb.addWidget(rb)
+        tb.toggleViewAction().setEnabled(False)      # şerit gizlenmez (daraltılır: Ctrl+F1)
         self.addToolBar(tb)
-        self.toolbar = tb
+        self.ribbon_toolbar = tb
+        self.ribbon = rb
+        self.toolbar = rb                             # .actions(): şeritteki tüm eylemler (canlı MCP "toolbar")
+
+    @staticmethod
+    def _ribbon_label(text: str) -> str:
+        """Büyük düğme yazısı: uzun adları ortaya en yakın boşluktan iki satıra böler."""
+        text = text.replace("&", "").rstrip("…")
+        if len(text) <= 10 or " " not in text:
+            return text
+        cuts = [i for i, ch in enumerate(text) if ch == " "]
+        i = min(cuts, key=lambda k: abs(k - len(text) / 2))
+        return text[:i] + "\n" + text[i + 1:]
+
+    def _ribbon_collapsed(self, on):
+        self._extra()["ribbon_collapsed"] = bool(on)
+        self._save_settings()
+
+    def _popup_units(self):
+        self.units_menu.popup(self.cursor().pos())
 
     # ------------------------------------------------------------------ durum
     def show_status(self, text):
@@ -258,7 +363,8 @@ class MainWindow(QMainWindow):
 
     def _busy(self, on):
         for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_new, self.act_open,
-                  self.act_restore, self.act_layout, self.act_script, self.act_undo, self.act_redo):
+                  self.act_restore, self.act_layout, self.act_script, self.act_undo, self.act_redo,
+                  *self.act_add.values()):
             a.setEnabled(not on)
         self.act_stop.setEnabled(on)
         self.toolbox.setEnabled(not on)

@@ -157,7 +157,7 @@ Menüde yalnız uygun şablonlar listelenir. Uygun şablon yoksa alt menü devre
 1. Hücreye sağ tıklayın, **Parametreleri Yönet…** seçin.
 2. Açılan listede açmak istediğiniz parametrelerin **Aç** kutusunu işaretleyin. Ad sütunu düzenlenebilir.
 3. **Uygula**'ya basın. Parametreler P1, P2... olarak numaralanır.
-4. Parametre Kümesi'ni **Görünüm ▸ Parametre Kümesi** ya da araç çubuğundaki **Parametre Kümesi** düğmesiyle açın.
+4. Parametre Kümesi'ni **Görünüm ▸ Parametre Kümesi** ya da şeritteki **Parametre Kümesi** düğmesiyle açın.
 5. Türetilmiş bir parametre için **Türetilmiş Parametre Ekle…** düğmesini kullanın. İfade, P-numaralarını ve `+ - * / ** ( )`, `sqrt`, `sin`, `cos`, `exp`, `log`, `pi` gibi işleçleri kullanabilir (ör. `P1/P2`).
 6. Parametreyi kaldırmak için Parametre Kümesi'nde satırı seçip **Parametreyi Kaldır**'a basın.
 
@@ -286,10 +286,10 @@ Tasarım keşfi hücreleri Proje Güncelle ile çalışmaz. DOE veya Optimizasyo
 | Güncelle | Hücre sağ tık menüsü | Önce üst hücreleri, sonra seçili hücreyi hesaplar. |
 | Yenile | Hücre sağ tık menüsü | Yalnız veri aktarımı yapar; hesap yapmaz. |
 | Sistemi Güncelle | Sistem başlığı sağ tık menüsü | Sistemin güncel olmayan hücrelerini hesaplar. |
-| Proje Güncelle (F5) | Araçlar menüsü, araç çubuğu, boş alan sağ tık | Güncel olmayan tüm hücreleri hesaplar. Tasarım keşfi hücreleri bu işlemde çalışmaz. |
-| Projeyi Yenile (F6) | Araçlar menüsü, araç çubuğu | Üst verisi değişen hücrelere veri aktarır. |
-| Tüm Tasarım Noktalarını Güncelle | Araçlar menüsü, araç çubuğu, Parametre Kümesi | Tasarım noktalarını hesaplar. |
-| Durdur | Araçlar menüsü, araç çubuğu, İlerleme paneli | Çalışan hücreyi "Kesildi" yapar. Kalan hücreler değişmez. |
+| Proje Güncelle (F5) | Araçlar menüsü, şerit (Proje sekmesi), boş alan sağ tık | Güncel olmayan tüm hücreleri hesaplar. Tasarım keşfi hücreleri bu işlemde çalışmaz. |
+| Projeyi Yenile (F6) | Araçlar menüsü, şerit (Proje sekmesi) | Üst verisi değişen hücrelere veri aktarır. |
+| Tüm Tasarım Noktalarını Güncelle | Araçlar menüsü, şerit (Proje sekmesi), Parametre Kümesi | Tasarım noktalarını hesaplar. |
+| Durdur | Araçlar menüsü, şerit (Proje sekmesi), İlerleme paneli | Çalışan hücreyi "Kesildi" yapar. Kalan hücreler değişmez. |
 
 Güncelleme sürerken şema değiştirilemez. Önce durdurun.
 
