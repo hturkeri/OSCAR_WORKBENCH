@@ -407,10 +407,14 @@ class PolyMesherEngine(CellEngine):
         patches, unassigned = self._apply_default_patch(ctx, patches, unassigned, labels)
         for m in missing:
             ctx.log(f"UYARI: adlandırılmış seçim '{m}' STEP yüz adlarında bulunamadı (yama oluşturulmadı)")
-        wall_names = [n for n, t, _ in patches if t == "wall"] + ([mc.DEFAULT_PATCH] if unassigned else [])
         lines, bad = mc.apply_params(self._template(ctx), ctx.params or {})
         for k in bad:
             ctx.log(f"UYARI: parametre '{k}' cfg'ye uygulanamadı")
+        # BOI... adlı katılar akış hacmi değil etki gövdesi: boiBody volume satırı, yüzleri yama değil (pmgui.boi_auto)
+        lines, patches, unassigned, notes = mc.apply_auto_boi(info, lines, patches, unassigned, self.mesher_dir(ctx), step)
+        for n in notes:
+            ctx.log(n)
+        wall_names = [n for n, t, _ in patches if t == "wall"] + ([mc.DEFAULT_PATCH] if unassigned else [])
         lines = mc.resolve_walls(lines, wall_names)
         mode, nproc = self.run_loc(ctx)
         prof = hpc.load_profile(ctx.settings) if mode == "hpc" else None

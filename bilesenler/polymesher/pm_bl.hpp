@@ -319,6 +319,14 @@ struct SurfaceCheck
     // edges: the micro cleanup / degenerate repair collapses them).  Only the other pairs (coincident nodes NOT joined by
     // an edge: two sheets touching, a seam that was not merged) are a topology defect.
     long nCoincidentLinked = 0;
+    // (v33.9) the coincident pairs NOT joined by an edge (sorted; node ids, smaller first), whether each is a point
+    // contact (1) or a seam (0), and the number of point contacts among all of them.  Point contact: the two nodes share no
+    // triangle and no neighbour, the triangle fan of each is one closed cycle and no neighbour of one is coincident with a
+    // neighbour of the other - two closed pieces of the fluid boundary touching in one point (CAD pinch point).  Otherwise
+    // a seam (two sheets along a line, an unstitched edge).
+    std::vector<std::array<int, 2>> coUnlinked;
+    std::vector<char> coUnlinkedPoint;
+    long nPointContact = 0;
     long nFlipped = 0;      // triangles whose orientation was reversed to make the surface consistently oriented
     int nShells = 0;        // connected closed components
     int nInnerShells = 0;   // components that bound a hole inside the fluid
@@ -339,6 +347,13 @@ struct SurfaceCheck
     bool topologyOk() const
     {
         return closed && orientable && nNonManifoldEdges == 0 && nDuplicateTris == 0 && nCoincidentNodes - nCoincidentLinked == 0 && volume > 0;
+    }
+    // (v33.9) everything of ok() holds except the coincident nodes, and every coincident pair is a point contact: the boundary
+    // layers can be built with the columns at these nodes ended (layerPinchPoint end)
+    bool pointContactsOnly() const
+    {
+        return closed && orientable && nNonManifoldEdges == 0 && nDuplicateTris == 0 && nDegenerateTris == 0 && volume > 0 && nCoincidentNodes > 0 &&
+               nCoincidentLinked == 0 && nPointContact == nCoincidentNodes;
     }
 };
 // (v33.2) length tolerance of the surface checks (coincident nodes, degenerate triangles; geometry units): 1e-9 of the
@@ -428,6 +443,64 @@ inline SurfaceCheck checkSurface(Surface& s, double mergeTol, int nThreads = 1)
     {
         auto it = std::lower_bound(et.begin(), et.end(), std::pair<uint64_t, int>{k, std::numeric_limits<int>::min()});
         if (it != et.end() && it->first == k) c.nCoincidentLinked++;
+    }
+    // (v33.9) the pairs not joined by an edge: point contact or seam (see SurfaceCheck::coUnlinked); only when there are some
+    {
+        std::vector<uint64_t> un;
+        for (uint64_t k : coPairs)
+        {
+            auto it = std::lower_bound(et.begin(), et.end(), std::pair<uint64_t, int>{k, std::numeric_limits<int>::min()});
+            if (it == et.end() || it->first != k) un.push_back(k);
+        }
+        std::sort(un.begin(), un.end());
+        if (!un.empty())
+        {
+            std::map<int, std::vector<int>> nt; // node of a pair -> its triangles
+            for (uint64_t k : un) nt[int(k >> 32)], nt[int(k & 0xffffffffu)];
+            for (int t = 0; t < nT; ++t)
+                for (int v : s.tri[t])
+                    if (auto it = nt.find(v); it != nt.end()) it->second.push_back(t);
+            // fan of v one closed cycle: every link node has two link edges and one walk visits all of them
+            auto fanClosed = [&](int v, std::vector<int>& nbr) {
+                std::map<int, std::vector<int>> adj;
+                for (int t : nt[v])
+                {
+                    int o[2], q = 0;
+                    for (int w : s.tri[t])
+                        if (w != v && q < 2) o[q++] = w;
+                    if (q != 2) return false;
+                    adj[o[0]].push_back(o[1]), adj[o[1]].push_back(o[0]);
+                }
+                nbr.clear();
+                for (auto& [w, l] : adj)
+                {
+                    nbr.push_back(w);
+                    if (l.size() != 2) return false;
+                }
+                if (adj.empty()) return false;
+                int prev = -1, cur = adj.begin()->first;
+                size_t len = 0;
+                do
+                {
+                    const auto& l = adj[cur];
+                    const int nx = l[0] != prev ? l[0] : l[1];
+                    prev = cur, cur = nx, ++len;
+                } while (cur != adj.begin()->first && len <= adj.size());
+                return len == adj.size();
+            };
+            for (uint64_t k : un)
+            {
+                const int a = int(k >> 32), b = int(k & 0xffffffffu);
+                std::vector<int> na, nb;
+                bool pc = fanClosed(a, na);
+                pc = fanClosed(b, nb) && pc;
+                for (int p : na)
+                    for (int q : nb)
+                        if (pc && (p == q || norm(s.x[size_t(p)] - s.x[size_t(q)]) <= mergeTol)) pc = false;
+                c.nPointContact += pc;
+                c.coUnlinked.push_back({a, b}), c.coUnlinkedPoint.push_back(char(pc));
+            }
+        }
     }
     std::vector<std::array<int, 3>> nb(nT, {-1, -1, -1}); // neighbour across edge e (manifold edges only)
     for (size_t i = 0; i < et.size();)
@@ -1463,6 +1536,10 @@ struct Params
     };
     std::vector<PeriodicMap> perMaps;
     std::vector<std::array<int, 3>> perPairs;
+    // (v33.9) surface nodes whose columns are ended from the start (reason point-contact; sorted): the nodes of point
+    // contacts (SurfaceCheck::pointContactsOnly, 'layerPinchPoint end') and their periodic images.  The neighbours ramp
+    // down to them like to any terminated column.  Empty: no change.
+    std::vector<int> endNodes;
 };
 
 // reasons for a column being thinner than requested (bit flags; a column can have several)
@@ -1484,20 +1561,21 @@ enum Reason : unsigned
     R_GapVerify = 1u << 13,      // the fit was violated again after compression (floor / protection): re-fitted
     R_CellQuality = 1u << 14,    // a polygonal layer cell of the column would be invalid or beyond the quality limits
     R_Pinch = 1u << 15,          // most neighbours are terminated: terminated too (regular pinch-out region)
-    R_Junction = 1u << 16        // layerJunctionThinning: thinned because its final layer cells failed the limits
+    R_Junction = 1u << 16,       // layerJunctionThinning: thinned because its final layer cells failed the limits
+    R_PointContact = 1u << 17    // (v33.9) node of a point contact (CAD pinch point) or its periodic image: no layers (Params::endNodes)
 };
 inline std::string reasonText(unsigned r)
 {
     static const char* names[] = {"gap",          "gap-no-room",     "floor",            "first-height-kept", "first-height-conflict",
                                   "ramp",         "sharp-edge",      "no-direction",     "junction-corner",   "junction-tangent",
                                   "invalid-prism", "intersection",   "side-mesh",        "gap-refit",         "cell-quality",
-                                  "pinch-region", "junction-thinning"};
+                                  "pinch-region", "junction-thinning", "point-contact"};
     std::string s;
-    for (int i = 0; i < 17; ++i)
+    for (int i = 0; i < 18; ++i)
         if (r & (1u << i)) s += (s.empty() ? "" : "+") + std::string(names[i]);
     return s.empty() ? "none" : s;
 }
-constexpr int kNumReasons = 17;
+constexpr int kNumReasons = 18;
 
 struct Column
 {
@@ -1620,6 +1698,7 @@ private:
     CadProjector cad_;
     std::vector<int> ntStart, ntList; // node -> triangles
     std::vector<std::vector<int>> blNbr; // per column: neighbouring columns over BL triangle edges
+    std::map<int, int> endTwin;          // (v33.9) node of a point contact -> its coincident partner (Params::endNodes)
 
     static double rad(double deg) { return deg * 3.14159265358979323846 / 180.0; }
 
@@ -1806,6 +1885,23 @@ private:
                 c.edgeKind = nPos && !nNeg ? 1 : nNeg && !nPos ? 2 : 3;
             }
             if (c.cand.method == blm::DirMethod::None) terminate(c, R_NoDirection);
+        }
+        // (v33.9) point contacts: no layers at the node; the two coincident nodes of a contact count as one vertex in the
+        // front intersection test (their triangles touch there by construction)
+        endTwin.clear();
+        if (!P.endNodes.empty())
+        {
+            V3 lo = S.x[0], hi = S.x[0];
+            for (const V3& x : S.x)
+                lo = V3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)}, hi = V3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+            const double tol = 1e-8 * norm(hi - lo);
+            for (int v : P.endNodes)
+            {
+                if (v < 0 || v >= nN) continue;
+                if (R.colOf[size_t(v)] >= 0) terminate(R.col[size_t(R.colOf[size_t(v)])], R_PointContact);
+                for (int w : P.endNodes)
+                    if (w != v && w >= 0 && w < nN && norm(S.x[size_t(v)] - S.x[size_t(w)]) <= tol) endTwin[v] = w;
+            }
         }
         blProf().lap("direction candidates");
         // ---- junctions with non-BL boundaries: the column must stay ON the adjacent boundary
@@ -2222,7 +2318,7 @@ private:
         f.lowered = true;
         return f;
     }
-    static constexpr unsigned kConstEnd = R_NoDirection | R_JunctionCorner | R_JunctionTangent; // layerConstant: no direction at all
+    static constexpr unsigned kConstEnd = R_NoDirection | R_JunctionCorner | R_JunctionTangent | R_PointContact; // layerConstant: no direction at all
 
     // ---- (v33.8) periodic pairs: the two sides of a periodic pair are built as exact images of each other
     std::vector<std::array<int, 3>> perCol, perNode; // column pairs (ca, cb, map) / non-BL node pairs (a, b, map)
@@ -2268,7 +2364,7 @@ private:
                       "mismatch %.3g)", perCol.size(), perNode.size(), worst);
         R.log.push_back(buf);
     }
-    static constexpr unsigned kTermBits = R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch;
+    static constexpr unsigned kTermBits = R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch | R_PointContact;
     // requested profile: both columns take the thinner request
     void syncProfile(Result& R)
     {
@@ -2518,7 +2614,7 @@ private:
                 if (c.reasons & kConstEnd) limit(ci, 0, 0);
                 else if (c.reasons & R_SharpEdge) limit(ci, P.N * c.hReq[0], 0); // smallest stack: N layers of h_1
             }
-            else if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch)) limit(ci, 0, 0);
+            else if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch | R_PointContact)) limit(ci, 0, 0);
             if (extra[ci] < 1e300) limit(ci, extra[ci], 0);
         }
         // layerConstant: the clearance of [18] never takes more than half of the gap (a column always keeps room)
@@ -2531,7 +2627,7 @@ private:
             if (c.oppTri < 0 || allowed[ci] <= 0) continue;
             c.Tself = c.totalReq() * c.pathFactor;
             c.Topp = 0;
-            const unsigned ended = P.constant ? kConstEnd : (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent);
+            const unsigned ended = P.constant ? kConstEnd : (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_PointContact);
             for (int nd : c.oppNodeList)
             {
                 const int j = R.colOf[nd];
@@ -2645,7 +2741,7 @@ private:
             }
             if (allowed[ci] >= c.totalReq())
             {
-                if (!(c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent))) c.h = c.hReq, c.n = P.N;
+                if (!(c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_PointContact))) c.h = c.hReq, c.n = P.N;
                 continue;
             }
             // the height floor belongs to the gap compression of [18]; a ramp towards a thinner neighbour is a plain
@@ -3402,6 +3498,11 @@ private:
                     for (int i : a)
                         for (int j : q)
                             if (i == j) return;
+                    if (!endTwin.empty()) // (v33.9) triangles meeting at a point contact (two coincident nodes) touch there
+                        for (int i : a)
+                            if (auto it = endTwin.find(i); it != endTwin.end())
+                                for (int j : q)
+                                    if (j == it->second) return;
                     const V3 pb[3] = {R.core[q[0]], R.core[q[1]], R.core[q[2]]};
                     if (trianglesIntersect(pa, pb)) out.push_back({t, u});
                 });

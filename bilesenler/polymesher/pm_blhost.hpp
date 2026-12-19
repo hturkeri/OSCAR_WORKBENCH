@@ -598,6 +598,7 @@ struct BlFirst
     long nRepairCollapses = 0; // REGIONS: edges collapsed by the repair of degenerate surface triangles (0: surface untouched)
     long nMicroFeatures = 0;   // REGIONS: CAD micro edges + fins of the surface before any repair ([AUTO-SURF], v32)
     std::vector<int> standingNodes; // REGIONS (v33.1, surfaceCleanup first): nodes of the standing triangles left (BL diagnosis)
+    std::vector<int> pinchNodes;    // REGIONS (v33.9): nodes of the point contacts (CAD pinch points) left without layers
     std::vector<std::pair<int, int>> splitEdges; // surface node pairs: wall edges that split a polygon around a sharp solid edge
     std::string recordFile;
     // filled after the tets: surface node of every tet-mesh vertex (-1: interior)

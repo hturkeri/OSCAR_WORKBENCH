@@ -164,6 +164,8 @@ cfg anahtarlari (hepsi istege bagli):
                                    ICBUKEY seritte (akiskandan bakinca pah) sutunlar kesisir, kullanmayin (aspect 1)
   boiBody file "<dosya.step>" <boyut>   body of influence: ayri STEP dosyasindaki kati(lar); aglanmaz
   boiBody volume <id> <boyut>           ana geometrideki bir govde BOI olur; aglanmaz, yuzleri sinir olmaz
+                                        (v33.9) adi BOI... olan kati (BOI_FlameTube) icin GUI / Workbench bu satiri
+                                        otomatik yazar; yoksa arka uc uyarir (WARNING: volume ... named as a body of influence)
   boi x0 y0 z0 x1 y1 z1 <boyut>         kutu seklinde BOI
   boiBelowMinSize off|on           varsayilan off (onceki surumle bayt bayt ayni). on: kutu BOI (boi) ve boiBody boyutu
                                    minSize'in altina inebilir; alt sinir konuma bagli olur: BOI icinde BOI boyutu, disinda
@@ -175,6 +177,13 @@ cfg anahtarlari (hepsi istege bagli):
   periodic <yanA> <yanB> translational dx dy dz                   conformal periyodik cift (oteleme)
       iki yan birbirinin tam goruntusu olmali; OpenFOAM'a cyclic, Fluent'e periodic/shadow yazilir.
       Yan A yuzey agini belirler. Periyodik yanlara sinir tabakasi verilmez.
+      (v33.9) Katmanli ve katmansiz POLY adiminda iki yan eslesik kalir; 'splitAngle 360' gecici cozumu gerekmez
+      (periyodik dugumde refleks bolme ve zincir ucu kenar yukseltmesi yapilmaz: [PERIODIC] zincir_ucu_atlanan=N).
+  layerPinchPoint end|error        (v33.9) varsayilan end: yuzeyin tek kusuru nokta temasi ise (iki kapali akis hacmi parcasi tek
+                                   noktada degiyor, CAD sikisma noktasi; [SURF] cakisik_dugum ... tur=nokta_temasi) katmanlar
+                                   kurulur, temas dugumlerinde ve periyodik goruntulerinde sutun kurulmaz (neden point-contact),
+                                   komsular rampa ile iner. error: REGIONS'ta nokta ve CAD yuzleri adlandirilarak durur.
+                                   Dikis (tur=dikis) ve diger yuzey kusurlari her zaman durdurur. Katmansiz kosuda yalniz loglanir.
   renumber on|off                  varsayilan on: yazmadan once ters Cuthill-McKee hucre numaralamasi (dusuk bant genisligi);
                                    OpenFOAM'da renumberMesh gerekmez
   maxCellSize <s>                  en buyuk hucre boyutu siniri (hucre hacminin kup koku). Verilmezse ic hacim maxSize'a kadar buyur.

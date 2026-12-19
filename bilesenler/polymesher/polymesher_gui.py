@@ -31,7 +31,7 @@ from vtk.util import numpy_support as nps
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from pmgui import bl_log, bl_settings, icons, rules, run_settings  # noqa: E402
+from pmgui import bl_log, bl_settings, boi_auto, icons, rules, run_settings  # noqa: E402
 from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, VolRatioSummary,  # noqa: E402
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
@@ -2172,6 +2172,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.named_selections = {}  # SCDOC: name -> face monikers
         self.volumes = []
         self.facevol = {}  # CAD face tag -> volume id (backend FACEVOL lines; empty = unknown)
+        self.facevol_all = {}  # CAD face tag -> [volume ids] (all volumes a face bounds; FACEVOL lines)
+        self.volume_names = {}  # volume id -> STEP solid name (backend 'VOLUME <id> <V> name <ad>', v33.9; empty = unknown)
         self._boi_cache = {}  # BOI file name -> (pts, tris) from the backend tessellation
         self._boi_pending = []  # BOI files waiting for their (asynchronous) tessellation
         self.bbox = None
@@ -3949,6 +3951,8 @@ class MainWindow(QtWidgets.QMainWindow):
         ids = self.boi_volume_ids()
         if not ids or not self.facevol:
             return set()
+        if self.facevol_all:  # a face shared with a fluid volume stays a boundary of the fluid
+            return boi_auto.boi_faces(self.facevol_all, ids)
         return {f for f, v in self.facevol.items() if v in ids}
 
     def wall_zone_names(self):
@@ -3982,9 +3986,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if l["kind"] == "boi":
             src = l.get("source", "box")
             tgt = {"file": lambda: f"dosya {os.path.basename(l.get('file', ''))}",
-                   "volume": lambda: f"gövde {l['body']}",
+                   "volume": lambda: f"gövde {l['body']}" + (f" ({l['name']})" if l.get("name") else ""),
                    "box": lambda: f"kutu {tuple(l['box'][:3])} - {tuple(l['box'][3:])}"}[src]()
-            return f"BOI: {tgt} - boyut {l['size']:g}"
+            return f"BOI: {tgt} - boyut {l['size']:g}" + (" (otomatik varsayılan, ayarlayın)" if l.get("auto") else "")
         tgt = {"face": lambda: f"bölge {l['zone']}", "body": lambda: f"gövde {l['body']}"}[l["kind"]]()
         return f"{ {'face': 'Yüz boyutu', 'body': 'Gövde boyutu'}[l['kind']] }: {tgt}, boyut {l['size']:g}"
 
@@ -4011,8 +4015,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if (not cur or cb.currentText() != cur) and cb in (self.cb_per_a, self.cb_per_b):
                 cb.setCurrentIndex(-1)  # the periodic zones are chosen explicitly
             cb.blockSignals(False)
+        cur_body = self.cb_loc_body.currentText()
         self.cb_loc_body.clear()
-        self.cb_loc_body.addItems([str(v) for v, _ in self.volumes])
+        self.cb_loc_body.addItems([f"{v}  {self.volume_names[v]}" if self.volume_names.get(v) else str(v)
+                                   for v, _ in self.volumes])  # the id is the first word (add_local)
+        if cur_body:
+            self.cb_loc_body.setCurrentText(cur_body)
         self.lst_per.blockSignals(True)
         self.lst_per.clear()
         for p in s["periodics"]:
@@ -4172,6 +4180,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 hint = "Seçilen katı ağlanmaz ve yüzleri sınır olmaz. En az bir katı ağlanmalıdır."
         elif boi and src == "file":
             hint = "BOI katısı ağlanmaz. Geometriyle aynı koordinat sisteminde ve birimde olmalıdır."
+        auto = [l for l in self.state["local"] if l.get("auto") and l["kind"] == "boi"]
+        if auto:  # automatic BOI entries (solid names BOI...): always visible in this panel
+            hint = (hint + "\n\n" if hint else "") + boi_auto.describe(auto) + (
+                " Boyutu değiştirmek için girdiyi listeden kaldırıp 'Etki gövdesi' > 'İçe aktarılan geometrinin bir "
+                "gövdesi' ile istediğiniz boyutta yeniden ekleyin.")
         self.lbl_boi_hint.setText(hint)
         self.lbl_boi_hint.setVisible(bool(hint))
 
@@ -4454,6 +4467,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ selection / zones
     def _picked(self, tag, ctrl):
+        if tag in self.boi_faces():  # faces of a BOI solid are no boundary: never part of a zone
+            return
         if ctrl:
             self.selection = [t for t in self.selection if t != tag] if tag in self.selection else self.selection + [tag]
         else:
@@ -4611,7 +4626,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return self._error("En az bir yüz seçin ve bir bölge adı girin.")
         if name == DEFAULT_ZONE:
             return self._error(f"'{DEFAULT_ZONE}' adı atanmamış yüzler için ayrılmıştır.")
-        sel = set(self.selection)
+        sel = set(self.selection) - self.boi_faces()  # faces of a BOI solid are no boundary
+        if not sel:
+            return self._error("Seçili yüzler etki gövdesi (BOI) katısına ait; bölgeye atanamaz.")
         for z in self.state["zones"]:
             z["faces"] = [f for f in z["faces"] if f not in sel]
         zone = next((z for z in self.state["zones"] if z["name"] == name), None)
@@ -5051,7 +5068,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if spec is None:
             k = ["face", "body", "boi"][self.cb_loc_kind.currentIndex()]
             spec = {"kind": k, "size": self.sp_loc_size.value(), "zone": self.cb_loc_zone.currentText(),
-                    "body": int(self.cb_loc_body.currentText() or 1),
+                    "body": int((self.cb_loc_body.currentText() or "1").split()[0]),
                     "box": [s.value() for s in self.sp_boi_lo] + [s.value() for s in self.sp_boi_hi]}
             if k == "boi":
                 spec["source"] = self.cb_boi_src.currentData()
@@ -5061,9 +5078,13 @@ class MainWindow(QtWidgets.QMainWindow):
                         return
                 elif spec["source"] == "volume" and not self._check_volume_boi(spec["body"]):
                     return
+                elif spec["source"] == "volume" and self.volume_names.get(spec["body"]):
+                    spec["name"] = self.volume_names[spec["body"]]  # shown in the list (the cfg uses the id)
         if spec["kind"] == "face" and not spec["zone"]:
             return self._error("Yüz boyutu için bir bölge seçin.")
         self.state["local"].append(spec)
+        if spec["kind"] == "boi" and spec.get("source") == "volume":
+            self._strip_boi_faces_from_zones()
         self._refresh_lists()
         self._mark(T_LOCAL, "done", T_SURFACE)
         self._after_local_change(spec)
@@ -5089,6 +5110,37 @@ class MainWindow(QtWidgets.QMainWindow):
             self._error("Geometrinin en az bir katısı ağlanmalı; tüm gövdeler etki gövdesi olamaz.")
             return False
         return True
+
+    def _auto_boi_from_names(self):
+        """Solids named BOI... (v33.9 backend: 'VOLUME <id> <V> name <ad>') become 'boiBody volume' entries with an
+        automatic default size; their faces leave the zones (and periodic pairs). The last fluid solid is never marked.
+        Returns the added entries."""
+        s = self.state
+        add, note = boi_auto.auto_boi_entries(self.volume_names, [v for v, _ in self.volumes], self.boi_volume_ids(),
+                                              self.sp_max.value(), self.sp_min.value())
+        if note:
+            self.log("UYARI: " + note)
+        if not add:
+            return []
+        s["local"].extend(add)
+        if not self.facevol:
+            self.log("NOT: arka uç yüz -> katı eşlemesini (FACEVOL) bildirmedi; BOI yüzleri bölgelerden çıkarılamadı.")
+        self._strip_boi_faces_from_zones()
+        self.log(boi_auto.describe(add))
+        return add
+
+    def _strip_boi_faces_from_zones(self):
+        """Faces of 'boiBody volume' solids leave the zones (and so the periodic pairs); emptied zones and the pairs
+        and layer choices that used them go too. Logged."""
+        s = self.state
+        s["zones"], removed = boi_auto.strip_faces(s["zones"], self.boi_faces())
+        if removed:
+            self.log("NOT: etki gövdesi yüzleri bölgelerden çıkarıldı (akış sınırı değiller): " +
+                     "; ".join(f"{n}: {', '.join(map(str, f))}" for n, f in removed.items()))
+            self._prune_periodics()
+            chosen = {z["name"] for z in s["zones"]}
+            s["layers"]["zones"] = [z for z in s["layers"]["zones"] if z in chosen or z == DEFAULT_ZONE]
+        return removed
 
     def _import_boi_file(self, src):
         """Bring a BOI file into the working folder as boi_<n>.step (SCDOC converted, STEP copied, like the main
@@ -6119,6 +6171,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.named_selections = named
         self.faces, self.volumes = {}, []
         self.facevol = self._parse_facevol(out)
+        self.facevol_all = boi_auto.parse_facevol_all(out.splitlines())
+        self.volume_names = boi_auto.parse_volume_names(out.splitlines())
         for line in out.splitlines():
             p = line.split()
             if line.startswith("BBOX "):
@@ -6128,6 +6182,12 @@ class MainWindow(QtWidgets.QMainWindow):
             elif line.startswith("FACE "):
                 self.faces[int(p[1])] = {"type": p[2], "area": float(p[3]), "com": [float(x) for x in p[4:7]],
                                          "label": " ".join(p[7:])}
+        if not self.volume_names and len(self.volumes) > 1:
+            # v33.9 oncesi arka uc katı adı yazmaz: adlar STEP metninden (katı sayısı eşitse, dosya sırasıyla)
+            self.volume_names = boi_auto.fallback_volume_names(s.get("geometry"), [v for v, _ in self.volumes])
+            if self.volume_names:
+                self.log("NOT: katı adları STEP dosyasından okundu (arka uç ad vermedi): " +
+                         ", ".join(f"{v} {n}" for v, n in sorted(self.volume_names.items())))
         *cad, self.cad_normals = self._read_vtk(os.path.join(self.workdir(), "cad.vtk"), with_normals=True)
         self.cad = tuple(cad)
         self.surf = self.mesh = None
@@ -6176,6 +6236,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.log("Sınır bölgeleri SCDOC adlandırılmış seçimlerinden oluşturuldu - türlerini sonraki görevde kontrol edin.")
         if self.state["zones"] and (keep_setup or self.named_selections):
             self._mark(T_ZONES)
+        self._auto_boi_from_names()
         if self.boi_volume_ids() and not self.facevol:
             self.log("NOT: arka uç hangi yüzün hangi katıya ait olduğunu bildirmedi (FACEVOL); "
                      "katı etki gövdeleri ayrı gösterilemez.")
@@ -6690,6 +6751,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.faces, self.volumes, self.cad, self.surf, self.mesh, self.selection = {}, [], None, None, None, []
         self.mesh_invalid = False
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self.facevol_all, self.volume_names = {}, {}
         self.status = ["todo"] * len(TASKS)
         self._fail_info = {}
         self._side_cache, self._per_ov_key, self._per_touched = {}, None, False
@@ -6836,6 +6898,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except OSError:
             self._project_mtime = None
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
+        self.facevol_all, self.volume_names = {}, {}
         self._results = {}
         self._restore_after_import = rec if isinstance(rec, dict) else None
         self._refresh_all()
