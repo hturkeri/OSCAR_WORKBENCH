@@ -204,6 +204,7 @@ struct TetMeshOptions
     int fillRefinePasses = 2;  // fill 1: circumcentre refinement passes after the grid (the gaps by the boundary)
     double latticeGap = 0.6;   // fill 1: no point closer than latticeGap x (mean of the two sizes) to a boundary point
     double sliverFix = 0;      // without qualityFlips: flips / moves on the tets below this quality only (local, after ODT)
+    double flatSplit = 0;      // without qualityFlips: > 0: a tet of four fixed points below this quality (flat) gets a point at its centroid
 };
 
 inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshOptions& opt = TetMeshOptions())
@@ -710,6 +711,40 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         if (opt.sliverFix > 0)
         {
             const auto im = dt.improve(region, opt.sliverFix, 6, int(in.numPoints()));
+            rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
+        }
+        // a FLAT tet of four fixed points (zero volume to rounding: two edge nodes of a periodic face and their images on
+        // the other side of a sector through its axis are coplanar, the Delaunay tet of the four is flat) cannot be
+        // flipped away (the flips keep the fixed surface) and is an invalid core mesh for the caller: a point at its
+        // centroid splits it, as in the quality path below. Off by default (flatSplit 0): the caller turns it on as a last
+        // resort, when the mesh without it holds such a tet (HybridMesher: MiMesh.FlatTetSplit), so every mesh that was
+        // accepted without it stays as it was
+        for (int round = 0; round < 3 && opt.flatSplit > 0; ++round)
+        {
+            std::vector<std::array<double, 3>> split;
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+            {
+                if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0 || dt.quality(int(t)) >= opt.flatSplit) continue;
+                bool fixed = true;
+                for (int i = 0; i < 4; ++i) fixed = fixed && dt.vert(int(t), i) < int(in.numPoints());
+                if (!fixed) continue;
+                std::array<double, 3> g{0, 0, 0};
+                for (int i = 0; i < 4; ++i)
+                    for (int k = 0; k < 3; ++k) g[std::size_t(k)] += dt.point(dt.vert(int(t), i))[k] / 4;
+                split.push_back(g);
+            }
+            if (split.empty()) break;
+            std::size_t added = 0;
+            for (auto& g : split)
+                if (dt.addSteiner(g[0], g[1], g[2]) >= 0) ++added, ++rep.splits;
+            if (!added) break;
+            if (!classifyTets(dt, in, region, rep.unreached))
+            {
+                rep.why = "duz tet bolmesinde alan ayrimi bozuldu";
+                return rep;
+            }
+            // the new point lies in the plane of the four: its moves (it is free) take it out of the plane
+            const auto im = dt.improve(region, std::max(opt.sliverFix, 0.1), 6, int(in.numPoints()));
             rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
         }
         goto output;

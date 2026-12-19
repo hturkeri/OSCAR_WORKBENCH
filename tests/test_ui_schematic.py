@@ -351,6 +351,14 @@ def test_cell_selection_shows_properties_and_edit_settings(win):
     found[0].setText(1, "3.5")
     flush()
     assert win.controller.project.cells["A2"].settings["maxSize"] == 3.5
+    # Ağ hücresi: yerel yeniden ağlama satırı (varsayılan kapalı)
+    yerel = win.props.tree.findItems("Yerel yeniden ağlama", Qt.MatchRecursive | Qt.MatchExactly, 0)
+    assert yerel and any(i.text(1).startswith("kapalı") for i in yerel)
+    win.controller.set_cell_settings("A2", {"yerel_yeniden_ag": "otomatik", "yerel_bolge_eksen": "x",
+                                            "yerel_bolge_konumlar": [15, 36]})
+    flush()
+    bolge = win.props.tree.findItems("Tasarım bölgesi", Qt.MatchRecursive | Qt.MatchExactly, 0)
+    assert bolge and bolge[0].text(1).startswith("sabit: x = 15, 36")
 
 
 def test_move_and_auto_layout(win):

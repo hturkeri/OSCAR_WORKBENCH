@@ -1348,6 +1348,25 @@ class LiveServer(QtCore.QObject):
             editors["requirements"] = {"fields": list(rq.FIELDS), "records": rq.records(c),
                                        "tools": ["add_requirement", "set_requirement", "remove_requirement",
                                                  "set_requirements"]}
+        if t == "mesh" and c.engine_id == "polymesher":
+            try:
+                from workbench.engines import mesh_polymesher as mp
+                ymode, yplanes, ywarn = mp.yerel_setting(c.settings)
+                editors["yerel_yeniden_ag"] = {
+                    "label_tr": "Yerel yeniden ağlama",
+                    "keys": {mp.YEREL_KEY: {"values": ["kapali", "otomatik"], "default": "kapali"},
+                             mp.YEREL_AXIS_KEY: {"values": ["x", "y", "z"], "optional": True},
+                             mp.YEREL_PLANES_KEY: {"type": "list[float]", "optional": True,
+                                                   "unit_tr": "geometri birimi (cfg scale öncesi)"}},
+                    "current": {"mode": ymode, "sabit_duzlemler": yplanes, "warnings": ywarn},
+                    "last_result": (c.outputs or {}).get("yerel_ag"),
+                    "how_tr": "settings_set(cell, values={'yerel_yeniden_ag': 'otomatik'}): CAD değişikliğinden sonra "
+                              "yalnız değişen bölge yeniden ağlanır, önceki ağın kalanı korunur. Tasarım bölgesini "
+                              "sabitlemek: yerel_bolge_eksen + yerel_bolge_konumlar (bir ya da iki düzlem). Sonuç: hücre "
+                              "çıktısı yerel_ag (kip, hücre sayıları, hucre_eslesme, onceki_ag). HPC'de ve eski "
+                              "polyMesher.exe ile tam ağa döner (nedeni günlükte)."}
+            except Exception:  # noqa: BLE001
+                pass
         if t == "external_data":
             editors["external_data"] = {"keys": ["file", "case_dir"],
                                         "how_tr": "replace_cell_source ya da settings_set(values={'file': yol})"}

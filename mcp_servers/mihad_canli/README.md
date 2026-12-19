@@ -58,7 +58,7 @@ rehber notu).
 | Araç | Ne yapar |
 |---|---|
 | `project_get` | Sistemler, hücreler (durum, ayarlar), bağlar, parametreler, tasarım noktaları |
-| `settings_catalog` | Bir hücrenin arayüzdeki tüm ayarları: Özellikler'deki her yol (tür, değer), motorun açılabilir parametreleri, açılmış parametreler, çalıştırma konumu, hücreye özgü düzenleyiciler (OSCAR Private kurulum varsayılanları, Swirler ön ayarları, isterler), sağ tık menüsü. Hücresiz: program ayarları |
+| `settings_catalog` | Bir hücrenin arayüzdeki tüm ayarları: Özellikler'deki her yol (tür, değer), motorun açılabilir parametreleri, açılmış parametreler, çalıştırma konumu, hücreye özgü düzenleyiciler (OSCAR Private kurulum varsayılanları, Swirler ön ayarları, isterler, Ağ hücresinde yerel yeniden ağlama: `yerel_yeniden_ag` = `kapali` / `otomatik`, `yerel_bolge_eksen`, `yerel_bolge_konumlar`, son sonuç), sağ tık menüsü. Hücresiz: program ayarları |
 | `settings_set` | Hücre ayarı: `values={"boundaries.inlet.velocity": 12}` (nokta ile iç içe), `unset`, `replace`. Tek geri al adımı |
 | `run_location_set` | Ağ / Çözüm: seri, paralel (N işlemci), HPC |
 | `settings_set` ile `init_source` | MiHAD CFD Çözüm hücresinin başlangıç alanı: `auto` (bağlı çözüm hücresi varsa o, yoksa hücrenin önceki sonucu), `self`, `linked`, `none`. `settings_catalog` yanıtında `editors.init_source` (değer, seçenekler); sağ tık karşılığı `cell_action(cell, "Başlangıç Alanı > …")` |

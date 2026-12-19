@@ -111,3 +111,6 @@ std::vector<StepSolid> stepSolids(const std::string& file)
     return out;
 }
 }} // namespace pm::mimesh
+
+// (yerel yeniden ag) --split / yuz adlari: OCCT ile STEP bolme ve yazma
+#include "mm_yerel.hpp"

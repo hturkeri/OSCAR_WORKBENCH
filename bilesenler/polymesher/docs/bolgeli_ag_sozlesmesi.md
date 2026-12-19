@@ -1,6 +1,7 @@
 # Bölgeli ağ sözleşmesi — v1 (A1)
 
-Durum: **v1, 2026-12-07.** Bu belge polyMesher ile OSCAR Private arasındaki bölgeli ağ sözleşmesinin **tek kaynağıdır**.
+Durum: **v1, 2026-12-07; bölüm 7 kuralı 2026-12-18'de genişletildi** (periyodik yamayla kesişen arayüz, `mesher mimesh`; `.pmif`
+biçimi değişmedi). Bu belge polyMesher ile OSCAR Private arasındaki bölgeli ağ sözleşmesinin **tek kaynağıdır**.
 OSCAR `docs/SOZLESME.md` (f) bölümü buraya referans verir; iki belge çelişirse bu belge geçerlidir ve (f) düzeltilir.
 polyMesher tarafındaki cfg anahtarları (bölüm 8) **deneysel** işaretlidir (v33.6): biçimler (bölüm 2–6) dondurulmuştur,
 anahtar adları ve günlük satırları A2'de değişebilir.
@@ -10,7 +11,7 @@ ağ kurmadan vermek; bir bölge değişince yalnız o bölge (ve dondurulmuş ar
 
 Kaynak dosyalar: polyMesher `pm_ifacefmt.hpp` (.pmif biçimi, bağımsız başlık), `pm_iface.hpp` (Gmsh / BL / poly tarafı),
 `polyMesher.cpp` (anahtarlar, aşama kancaları), `tools/bolge_manifest.py`, `tools/bolge_kok_boundary.py`,
-`tools/bolge_uctan_uca.sh`, `tests/cpp/iface_tests.cpp`; OSCAR `src/decomp_regions.*`.
+`tools/bolge_uctan_uca.sh`, `tests/cpp/iface_tests.cpp`, `tests/arayuz_periyodik.sh` (bölüm 7); OSCAR `src/decomp_regions.*`.
 
 ## 1. Terimler
 
@@ -159,7 +160,12 @@ A sınıfını sağlayan mekanizma (A0'daki snap'in yerine):
    tutulan geçişindeki değerlerini kayıttan alır — periyodik çiftteki "identical motion"ın dosyadan beslenen hali.
 3. **Sıralı üçgen merkezi:** arayüz yamasındaki sınır üçgenlerinin dual noktası `(a+b+c)/3` köşeler koordinata göre sıralanarak
    toplanır (iki bölge üçgeni ters yönlü görür; toplama sırası son biti etkiler). Varsayılan yol (arayüz anahtarı yok) değişmez.
-4. Sonuç (snap'siz): kutu_silindir (x = 25) 3468/3468, çatal (x = 700) 707/707 arayüz noktası her aşamada (dual, çökertme, temizlik,
+4. **Eğrisiz arayüz kenarının orta noktası (2026-12-18):** arayüz yamasına komşu olup CAD eğrisi üzerinde OLMAYAN özellik kenarının
+   (katman sütununun hemen üstündeki ilk çekirdek kenarı: alt düğümü yükseltilmiş sütun tepesidir) dual noktası düz orta noktadır
+   `0.5 (a + b)`, CAD'e izdüşürülmez. Önceden nokta, kenarın "ilk" sınır üçgeninin yüzeyine izdüşürülüyordu; iki bölge üçgenleri
+   farklı sırada gördüğünden biri arayüz düzlemine, öbürü komşu yüzeye izdüşürüyordu (ölçüm: parcali_sektor x = 20, 210 noktadan 2'si,
+   7.2e-13 mm). Varsayılan yol (arayüz anahtarı yok) değişmez.
+5. Sonuç (snap'siz): kutu_silindir (x = 25) 3468/3468, çatal (x = 700) 707/707 arayüz noktası her aşamada (dual, çökertme, temizlik,
    iyileştirme, BL birleşimi, PLANAR, CHECK) bit aynı.
 
 Platform notu: A sınıfı aynı ikili/platform çifti için doğrulanmıştır (Linux g++ 13 + Gmsh 4.15.2). Yazan Linux, okuyan Windows
@@ -169,34 +175,79 @@ kaydırır; v1'de bunun kayıttan beslenmesi yoktur (legacy yalnız karşılaşt
 
 ## 7. Periyodik yama + arayüz kesişim kuralı
 
-**Kural: bir arayüz yaması periyodik bir yamayla kesişemez** (ortak CAD eğrisi olamaz), arayüz yaması periyodik olamaz ve katman almaz.
-**θ = sabit kesiminde periyodik çift, komşu bölgeler arasında arayüz olur.**
+**Kural (2026-12-18): bir arayüz yaması periyodik bir yamayla kesişebilir (ortak CAD eğrisi), ama yalnız `mesher mimesh` ile.**
+`mesher gmsh` ile kesişim açık HATA'dır. Arayüz yamasının kendisi periyodik olamaz ve katman almaz (değişmedi).
+θ = sabit kesiminde periyodik çift, komşu bölgeler arasında arayüz olur (değişmedi).
 
-Karar ve gerekçe (çözmek yerine açık hata):
-* Kesişim (periyodik sektörü eksenel düzlemle kesmek) arayüz eğrisini periyodik bir yamanın *slave* eğrisi yapar; Gmsh slave'i
-  ancak "örülmüş" (DONE) master'dan kopyalar, API ile konan dondurulmuş master ise DONE sayılmaz ("Cannot find periodic counterpart /
-  No elements in curve", A0). Çözmek için polyMesher'ın slave kopyasını kendisinin kurması, karşılık listesini kaydetmesi ve periyodik
-  yüz eşlemesini (Gmsh `setPeriodic` düğüm karşılıkları) elle beslemesi gerekir — Gmsh'in periyodik iç durumuna bağımlı, riskli.
-* Kullanıcı kararıyla tam halka periyodik olmayan parçalar içerir ve θ kesimli bölgeler birincildir: halka θ = sabit düzlemlerle
-  kesildiğinde komşu sektörlerin ortak yüzü periyodik bir çift değil, sıradan bir **arayüzdür** (`kind: region`, A sınıfı, `.pmif`).
-  Aynı sektörün dönel kopyaları (ikincil yol) arasında ise periyodik çift OSCAR'da `kind: periodic` arayüz olur (B sınıfı, `.pmif` yok).
-  Her iki yolda da eksenel kesim + periyodiklik birlikte gerekmez; gerekirse önce θ kesimi, sonra eksenel kesim periyodik olmayan
-  bölgelerde yapılır.
-* Hata iletileri: cfg aşamasında `interface patch <ad> intersects a periodic patch (CAD curve <n>): not supported ...`; Gmsh
-  modelinde yakalanan periyodik eğri için `interfaceRead ...: curve <n> of the interface is the periodic copy of curve <m> ...`.
+Ürün kullanımı: dönel periyodik bir swirler SEKTÖRÜ eksenel düzlemlerle (x = sabit) sabit bölge(ler) ve "tasarım bölgesi" olarak
+kesilir; CAD parametresi değişince yalnız tasarım bölgesi yeniden ağlanır. Eksenel düzlem arayüzü iki periyodik yüze de değer;
+tasarım dilimi iki arayüz okur (x = a ve x = b), ikisi de aynı periyodik çifti keser.
+
+Koşullar:
+* Her bölgede periyodik çift kendi içinde eşleşmelidir: kesim yüzeyi periyodik dönüşüm altında kendi üzerine gitmelidir (dönel çift
+  için eksene dik düzlem / eksen etrafında dönel yüzey, öteleme çifti için öteleme yönünü içeren düzlem). Değilse bölgenin
+  periyodik yüzleri eşleşmez ve polyMesher bunu zaten HATA ile bildirir (`periodic patches ... do not match`).
+* Bölgelerin `periodic` satırı aynı olmalıdır (aynı dönüşüm: `tools/a0_bolge_bol.py` satırı aynen kopyalar). Dönüşüm `.pmif`'e
+  yazılmaz ve karşılaştırılmaz; farklıysa eş kenardaki arayüz noktaları bit aynı çıkmaz (`different N`; `interfaceSnap off` ile ağ
+  geçersiz) ya da periyodik kopya kayıttaki eş eğri düğümleriyle eşleşmez (HATA).
+
+Nasıl çalışır (`mesher mimesh`):
+* **Yazan, yüzey:** arayüz yüzünün periyodik iki kenarından biri *ana*, öbürü *eş* eğridir. MiMesh ana eğriyi ağlar, eş eğri
+  düğümlerini dönüşümle kopyalar (`mm_hybrid.hpp` `copyPeriodicCurves`); arayüz yüzü bu dört eğriyle örülür. Kayıt (`section surface`)
+  iki eğrinin düğümlerini de bit kesin taşır (eş eğrinin `periyodikMaster` alanı dolu).
+* **Okuyan, yüzey:** `generate(1)` bütün eğrileri (periyodik kopyalar dahil) ağlar; arayüz eğrilerinin ağı silinir, kayıttaki ana VE eş
+  eğri düğümleri konur. MiMesh'te bu düğümler deponun sıradan girdileridir (Gmsh'in "örülmüş master" koşulu yok). `generate(2)`
+  periyodik ana yüzü dondurulmuş eğri düğümlerine göre örer, eş yüzü ana yüzün kopyası olarak kurar; kopyanın sınır düğümleri
+  kayıttaki eş eğri düğümleriyle eşlenir (yazanın eş düğümleri ana düğümlerinin görüntüsü olduğundan eşleşme tamdır).
+* **BL:** periyodik çiftin sütunları / çekirdek sınırı düğümleri her bölgede birbirinin tam görüntüsüdür (v33.8 `perPairs`).
+  Okuyan, arayüz düğümlerinde (periyodik kenardakiler dahil) yazanın tutulan geçişindeki değerleri kayıttan alır (bölüm 6, madde 2);
+  yazanın değerleri kendi içinde periyodik olduğundan okuyanın periyodik kenarı da periyodik kalır.
+* **Poly dual:** periyodik kenardaki arayüz noktaları iki bölgede aynı işlemlerle üretilir: bölüm 6 madde 3–4, ardından
+  `pairPeriodicPoints` eş taraf noktasını ana taraf noktasının görüntüsüne oturtur (B = T(A)); A bit aynı ve T aynı olduğundan B de
+  bit aynıdır. CHECK'teki periyodik uyum denetimi (`periodic a/b: ... conformal`) her bölgede ayrıca koşar.
+* **Eksenden geçen sektör (pasta):** arayüz, iki periyodik yüzün ORTAK eksen eğrisine de değer; eksen düğümleri kendi periyodik
+  görüntüleridir, ek kural gerekmez. (Bu geometride MiMesh çekirdek tet ağı arayüzden bağımsız olarak sıfır hacimli bir tet
+  üretebiliyordu — periyodik yüzün iki düğümü ile karşı yüzdeki görüntüleri yuvarlama hassasiyetinde eş düzlemli ve eş çemberli;
+  bölünmemiş `pasta.cfg` de `mesher mimesh` ile aynı HATA'yı veriyordu. Çözüm: çekirdek ağında sıfır hacimli tet kalırsa çekirdek,
+  MiMesh'in düz tet bölmesiyle bir kez daha örülür; `[MIMESH] cekirdek aginda N sifir hacimli tet ...` satırı. Yalnız başarısız olacak
+  koşu değişir.)
+
+`mesher gmsh` neden desteklenmiyor: Gmsh eş (slave) eğriyi ancak kendisinin "ördüğü" (DONE) ana eğriden kopyalar; API ile konan
+dondurulmuş ana eğri DONE sayılmaz ("Cannot find periodic counterpart / No elements in curve", A0). Çözmek Gmsh'in periyodik iç
+durumunu elle beslemeyi gerektirir. Hata iletileri: cfg aşamasında `interface patch <ad> intersects a periodic patch (CAD curve <n>):
+supported with 'mesher mimesh' only ...`; Gmsh modelinde yakalanan periyodik eğri için `interfaceRead ...: curve <n> of the interface
+is the periodic copy of curve <m> - an interface crossing a periodic patch needs 'mesher mimesh' ...`.
+
+Ölçüm (`tests/arayuz_periyodik.sh`, Linux g++ 13, OCCT, `mesher mimesh`, `interfaceSnap off` — snap YOK; PM_THREADS 1 / 2 / 4 aynı
+sonuç). Her bölge `mesh valid`, her bölgede periyodik çift `conformal` (uyumsuzluk 0), `tools/poly_denetim.py` (bağımsız) her bölgede
+ve birleşik ağda GEÇTİ, `tools/a0_birlestir.py` (bit aynı nokta şartı) başarılı:
+
+| Test | Vaka / kesim | Bölge hücreleri | Arayüz noktaları bit aynı / farklı | Birleşik ağ |
+|---|---|---|---|---|
+| ps2 | parcali_sektor (30° halka sektör, 3 katman), x = 20 | 1400 + 1400 | 210 / 0 | 2800 hücre, arayüz yüzlerinde non-ortho en çok 10.1° |
+| ps2_ince | aynı, x = 17, minSize 0.25 / maxSize 1 | 3577 + 4768 | 389 / 0 | 8345 hücre |
+| ps3 | aynı, x = 15 ve x = 25; orta bölge iki arayüz okur | 1071 + 856 + 1046 | 207 / 0 ve 207 / 0 | 2973 hücre |
+| sektor3 | ornek/sektor (hub / shroud / kanat, 4 katman), x = 20 ve x = 40; kanat orta bölgede | 1413 + 5524 + 1393 | 286 / 0 ve 292 / 0 | 8330 hücre, arayüz yüzlerinde non-ortho en çok 19.5° / 16.9° |
+| pasta2 | pasta (eksenden geçen sektör), x = 20 | 664 + 608 | 129 / 0 | 1272 hücre |
+| delikli2 | delikli_kanal (öteleme çifti in/out), z = 10 | 2884 + 3438 | 702 / 0 | 6322 hücre |
+| cift2 | cift_periyodik (iki öteleme çifti), y = 5: arayüz iki çifti de keser | 2047 + 2094 | 594 / 0 | 4141 hücre |
+
+Bölgelerde en büyük non-orthogonality 59.9°–65.2° (sınır 70°); bölge başına süre 0.1–0.9 s (küçük vakalar). Ek denemeler (betikte yok):
+parcali_sektor x = 7 / 13.3 / 31 (en ince: 20081 + 6081 hücre, 827 / 0), sektor x = 22 ve x = 30 (kesim kanadın İÇİNDEN: 918 / 0),
+pasta x = 11 / 27.5 — hepsi bit aynı, birleşik ağ geçerli.
 
 ## 8. polyMesher anahtarları (DENEYSEL, v33.6)
 
 | Anahtar | Anlam |
 |---|---|
 | `interfaceWrite <yama> <dosya.pmif>` | bu bölge arayüzü yazar (SURFACE sonu yüzey, CHECK'te BL + poly). Birden çok satır olabilir (farklı yamalar) |
-| `interfaceRead <yama> <dosya.pmif>` | bu bölge arayüzü kayda göre ağlar; birden çok satır olabilir (v1: iki okunan arayüz CAD eğrisi paylaşamaz, nokta paylaşabilir) |
+| `interfaceRead <yama> <dosya.pmif>` | bu bölge arayüzü kayda göre ağlar; birden çok satır olabilir (v1: iki okunan arayüz CAD eğrisi paylaşamaz, nokta paylaşabilir; ikisi de aynı periyodik çifti kesebilir — bölüm 7) |
 | `regionName <ad>` | bölge adı (vars. cfg dosya adı) — `.pmif` `region`, artefakt, manifest |
 | `interfaceSnap on\|off` | vars. `on`: A sınıfı tutmazsa noktaları kayda oturt ve SAY (geçici güvenlik ağı); `off`: ağ geçersiz |
 
 `a0InterfaceWrite` / `a0InterfaceRead` eski adlar olarak kabul edilir (NOT satırı). Kısıtlar (açık HATA): `interfaceRead` +
-`surfaceLoad`; `interfaceRead` + `surfaceImprove on`; arayüz + `layerMethod legacy` (katmanlıyken); arayüz yaması `layers` listesinde,
-periyodik ya da periyodik yamayla kesişen; `.pmif` başka yamanın kaydı, `scale` farklı, `transform` özdeş değil, bozuk/kesik (SHA).
+`surfaceLoad`; `interfaceRead` + `surfaceImprove on`; arayüz + `layerMethod legacy` (katmanlıyken); arayüz yaması `layers` listesinde ya da
+periyodik; arayüz yaması periyodik yamayla kesişiyor ve `mesher gmsh` (bölüm 7: `mesher mimesh` ile desteklenir); `.pmif` başka yamanın kaydı, `scale` farklı, `transform` özdeş değil, bozuk/kesik (SHA).
 Okuyanın BL seçimi arayüzde yazanınkiyle uyuşmalı (aynı düğümde sütun var/yok) ve katman sayısı aynı olmalı.
 Günlük: `[BOLGE]` satırları (ör. `[BOLGE] interfaceRead arayuz_1: ... bit-identical points 707, different 0 ... bit-identical`).
 Çıktı: `<foamCase>/bolge_artefakt.json`. Anahtar yokken çıktı bayt bayt aynıdır (20 vaka, bölüm 10).
@@ -220,14 +271,17 @@ Her adım `durum.txt`'ye satır yazar, biten adım işaret dosyasıyla atlanır 
 ## 10. Doğrulama
 
 * polyMesher: `g++ -O1 -std=c++17 -I. tests/cpp/iface_tests.cpp -o iface_tests && ./iface_tests` (hex-float, SHA-256, kayıt
-  gidiş-dönüş, bozuk/kesik/CRLF/yabancı dosya, bilinmeyen bölüm); `tests/a0_regresyon.sh` (anahtarsız 20 vaka bayt aynı).
+  gidiş-dönüş, bozuk/kesik/CRLF/yabancı dosya, bilinmeyen bölüm); `tests/a0_regresyon.sh` (anahtarsız 20 vaka bayt aynı);
+  `tests/arayuz_periyodik.sh <ikili> <iş dizini>` (periyodik yamayla kesişen arayüz: 2 ve 3 bölge, bölüm 7; `mesher mimesh`,
+  PM_OCCT derlemesi); `tests/cpp/mimesh_tet_tests.cpp` (eksenden geçen ince sektörde düz tet bölmesi).
 * OSCAR: `bash tests/decomp_regions_testi.sh`, `python3 tests/regresyon.py`, `bash tests/denetim.sh`.
 * Ölçüm sonuçları: `SURUM_NOTLARI_v33.6.txt`.
 
 ## 11. Sürüm ve uyum
 
 v1'de donmuş: `.pmif` dilbilgisi (bölüm 2.2), bölüm adları `surface/bl/poly`, SHA kuralı; `bolgeler.json` OSCAR anahtarları;
-numaralama; yön/eşleme; bit sınıfları; periyodik kuralı. Genişleme yolu: yeni `.pmif` bölümü (okuyucu atlar), yeni manifest anahtarı
+numaralama; yön/eşleme; bit sınıfları; periyodik kuralı (2026-12-18'de GENİŞLETİLDİ: önceden reddedilen kesişim `mesher mimesh` ile
+kabul edilir; önceden geçerli her girdi aynı kalır, `.pmif` ve manifest değişmedi). Genişleme yolu: yeni `.pmif` bölümü (okuyucu atlar), yeni manifest anahtarı
 (OSCAR'ın bilinen listesine eklenir, yoksa UYARI). Uyumsuz değişiklik = `PMIF 2` / `oscar-private-regions/2`.
 A2'ye ayrılanlar: `fingerprint` doldurma ve önbellek, `--propose-regions`, `section cells`, karışık platform A sınıfı ölçümü,
 OSCAR'ın kökte global `boundary` yazması, Windows (MinGW) çalışma zamanı doğrulaması.
