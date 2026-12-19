@@ -128,6 +128,7 @@ class Project:
         self._used_dirnames: set[str] = set()
         self._quiet = 0
         self._req_sync = False
+        self.options: dict[str, Any] = {}   # proje düzeyi seçenekler (ör. yerel_guncelleme: yeni sistemlerin kipi)
 
     # ------------------------------------------------------------------ yardımcılar
     @staticmethod
@@ -695,8 +696,19 @@ class Project:
             self._add_link("dx", PARAMS, s.cell_ids[0])
         self._after_structure()
         self._init_new_cells([self._cells[c] for c in s.cell_ids if self._cells[c].system_sid == s.sid])
+        self._apply_local_update_default([self._cells[c] for c in s.cell_ids if self._cells[c].system_sid == s.sid])
         self.emit("system_added", system=s.id, sid=s.sid)
         return s
+
+    def _apply_local_update_default(self, cells: list[Cell]) -> None:
+        """Yeni hücreler: proje Yerel Güncelleme kipindeyse uygun hücreler o kiple başlar."""
+        from . import yerel_guncelleme as yg
+        if not self.options.get(yg.PROJECT_KEY):
+            return
+        for c in cells:
+            patch = yg.settings_for(c, True)
+            if patch:
+                c.settings.update(patch)
 
     def _init_new_cells(self, cells: list[Cell]) -> None:
         """Yeni hücreler için motorun isteğe bağlı ``init_cell(project, cell)`` kancası (ör. Swirler Designer:
@@ -977,6 +989,40 @@ class Project:
         self._refresh_fulfillment()
         self._mark_changed(c)
         self.emit("cell_changed", cell=c.uid, cid=c.cid)
+
+    @journaled
+    def set_local_update(self, on: bool, cells: list[str] | None = None) -> list[str]:
+        """Yerel güncelleme kipi (core/yerel_guncelleme.py): açıkken Ağ yalnız değişen bölgeyi yeniden ağlar, Çözüm
+        önceki sonuçtan başlar; kapalıyken olağan davranış.
+
+        `cells` verilmezse projedeki tüm uygun hücreler (polyMesher Ağ, MiHAD CFD Çözüm) değişir ve kip sonradan
+        eklenen sistemlerin varsayılanı olur. Hücreler güncel olmayan duruma düşmez (kip girdiyi değiştirmez).
+        Değişen hücrelerin uid listesini döndürür."""
+        from . import yerel_guncelleme as yg
+        on = bool(on)
+        if cells is None:
+            self.options[yg.PROJECT_KEY] = on
+            targets = list(self._cells.values())
+        else:
+            targets = [self.get_cell(u) for u in cells]
+            bad = [c.uid for c in targets if not yg.eligible(c)]
+            if bad:
+                raise ValueError("Yerel güncelleme yalnız polyMesher Ağ ve MiHAD CFD Çözüm hücrelerinde: "
+                                 + ", ".join(bad))
+        changed: list[str] = []
+        for c in targets:
+            patch = yg.settings_for(c, on)
+            if patch and any(c.settings.get(k) != v for k, v in patch.items()):
+                c.settings.update(patch)
+                changed.append(c.uid)
+                self.emit("cell_changed", cell=c.uid, cid=c.cid)
+        self.emit("local_update", on=on, cells=changed)
+        return changed
+
+    def local_update_state(self) -> str:
+        """"on" | "off" | "mixed" (uygun hücre yoksa yeni sistemlerin varsayılanı)."""
+        from . import yerel_guncelleme as yg
+        return yg.state(self._cells.values(), bool(self.options.get(yg.PROJECT_KEY)))
 
     @journaled
     def adopt_cell_result(self, cell_uid: str, settings: dict | None, outputs: dict, out_params: dict | None = None,
@@ -1383,6 +1429,7 @@ class Project:
                       for l in self.links.values()],
             "parameters": [p.to_dict() for p in self.parameters.values()],
             "design_points": [d.to_dict() for d in self.design_points],
+            "options": copy.deepcopy(self.options),
         }
 
     def _load_dict(self, data: dict) -> None:
@@ -1411,6 +1458,7 @@ class Project:
         self.parameters = {p["id"]: Parameter.from_dict(p) for p in data.get("parameters", [])}
         dps = [DesignPoint.from_dict(d) for d in data.get("design_points", [])]
         self.design_points = dps or [DesignPoint("DP0", state="update", retain=True)]
+        self.options = dict(data.get("options") or {})
         for c in self._cells.values():   # yarıda kalmış güncellemeler
             if c.state == CellState.PENDING:
                 c.state = CellState.INTERRUPTED

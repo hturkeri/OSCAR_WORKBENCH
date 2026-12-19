@@ -191,7 +191,7 @@ ACTION_PACK_ICONS = {"new": "new", "open": "open", "save": "save", "undo": "undo
                          "refresh_project", "update_dps", "layout", "zoom_fit", "zoom_in", "zoom_out", "zoom_100",
                          "params", "panel_toolbox", "panel_props", "panel_messages", "panel_progress",
                          "ribbon_collapse", "ribbon_expand", "sync", "script", "journal", "save_msgs", "units",
-                         "show_units", "conn_help", "about")}}
+                         "show_units", "conn_help", "about", "local_update")}}
 #: Şeritteki "Sistemler" sayfasında şablon simgeleri: paket v1'de olmayan hücre tiplerinin çizgi simgeleri
 RIBBON_CELL_PACK_ICONS = {"parameters": "parameters", "doe": "doe", "optimization": "optimization",
                           "swirler_design": "swirler_design", "requirements": "requirements"}

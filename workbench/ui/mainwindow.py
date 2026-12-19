@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDockWidget, QFileDialog, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QTabWidget, QToolBar, QToolButton)
 
+from workbench.core import yerel_guncelleme as yg
 from . import model
 from .controller import ProjectController
 from .dx_views import DOEView, OptimizationView
@@ -113,6 +114,7 @@ class MainWindow(QMainWindow):
         self._busy(False)
         self._update_title()
         self._update_undo()
+        self._sync_local_update()
         self.show_status("Hazır")
 
     # ------------------------------------------------------------------ kurulum yardımcıları
@@ -172,6 +174,9 @@ class MainWindow(QMainWindow):
         self.act_update_dps = A("Tüm Tasarım Noktalarını Güncelle", lambda: c.update_design_points(None),
                                 "actUpdateAllDPs", None, "update_dps")
         self.act_stop = A("Durdur", c.stop, "actStop", None, "stop", "Çalışan güncellemeyi durdur")
+        # Yerel Güncelleme kipi: Ağ yalnız değişen bölgeyi yeniden ağlar, Çözüm önceki sonuçtan başlar
+        self.act_local_update = A(yg.LABEL, self.toggle_local_update, "actLocalUpdate", None, "local_update", yg.TIP)
+        self.act_local_update.setCheckable(True)
         self.act_options = A("Seçenekler…", self.options, "actOptions", None, "options")
         self.act_script = A("Betik Çalıştır…", self.run_script, "actRunScript", None, "script")
         self.act_sync = A("Bileşenleri Derle ve Güncelle", lambda: c.sync_components(True, bundled_build=True),
@@ -233,6 +238,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Araçlar")
         for a in (self.act_update, self.act_refresh, self.act_update_dps, self.act_stop):
             m.addAction(a)
+        m.addAction(self.act_local_update)
         m.addSeparator()
         m.addAction(self.act_options)
         m.addAction(self.act_sync)
@@ -277,6 +283,7 @@ class MainWindow(QMainWindow):
         g.add_large(self.act_refresh, "Projeyi\nYenile")
         g.add_large(self.act_update_dps, "Tasarım\nNoktaları")
         g.add_large(self.act_stop)
+        g.add_large(self.act_local_update, "Yerel\nGüncelleme")
         g = pg.add_group("Düzen")
         g.add_small(self.act_undo)
         g.add_small(self.act_redo)
@@ -367,6 +374,7 @@ class MainWindow(QMainWindow):
                   *self.act_add.values()):
             a.setEnabled(not on)
         self.act_stop.setEnabled(on)
+        self.act_local_update.setEnabled(not on)
         self.toolbox.setEnabled(not on)
         if on:
             self.dock_progress.raise_()
@@ -414,6 +422,29 @@ class MainWindow(QMainWindow):
         name = p.path.name if getattr(p, "path", None) else "Adsız"
         self.setWindowTitle(f"{name}{' *' if self.controller.dirty else ''} — {APP_TITLE}")
 
+    # ------------------------------------------------------------------ yerel güncelleme
+    def toggle_local_update(self, _checked=False):
+        """Yerel Güncelleme anahtarı: kapalı ya da kısmi ise tüm uygun hücrelerde açar, açıksa kapatır."""
+        on = self.controller.project.local_update_state() != "on"
+        if self.controller.set_local_update(on) is not None:
+            self.show_status(f"{yg.LABEL} {'açık' if on else 'kapalı'}: " +
+                             ("geometri değişince ağda yalnız değişen bölge yeniden ağlanır, çözüm önceki sonuçtan "
+                              "başlar" if on else "tam ağ ve varsayılan başlangıç değerleri"))
+        self._sync_local_update()
+
+    def _sync_local_update(self):
+        a = getattr(self, "act_local_update", None)
+        if a is None:
+            return
+        st = self.controller.project.local_update_state()
+        a.blockSignals(True)
+        a.setChecked(st != "off")
+        a.blockSignals(False)
+        a.setText(yg.LABEL + (" (kısmi)" if st == "mixed" else ""))
+        tip = yg.TIP + ("\nŞu an yalnız bazı hücrelerde açık; tıklayınca hepsinde açılır." if st == "mixed" else "")
+        a.setToolTip(tip)
+        a.setStatusTip(tip)
+
     def _project_replaced(self):
         for i in range(self.tabs.count() - 1, 0, -1):
             self.tabs.removeTab(i)
@@ -423,10 +454,13 @@ class MainWindow(QMainWindow):
         self._dx_status_update("")
         self._update_title()
         self._update_undo()
+        self._sync_local_update()
         QTimer.singleShot(0, self.view.zoom_fit)
 
     def _project_event(self, ev, data):
         self._update_title()
+        if ev in ("cell_changed", "local_update", "system_added", "system_removed", "project_loaded"):
+            self._sync_local_update()
         if ev in ("system_removed", "renamed", "project_loaded"):
             QTimer.singleShot(0, self._prune_dx_tabs)
 

@@ -457,14 +457,14 @@ def test_solution_init_source_catalog_and_set(win):
     def fn(c):
         c.call("add_system", template_id="fluid_flow", title="Akış")
         cat0 = c.call("settings_catalog", cell="A:solution")
-        st = c.call("settings_set", cell="A:solution", values={"init_source": "none"})
+        st = c.call("settings_set", cell="A:solution", values={"init_source": "auto"})
         cat1 = c.call("settings_catalog", cell="A:solution")
         return cat0, st, cat1
     cat0, st, cat1 = run_client(win, fn)
     ed = cat0["editors"]["init_source"]
-    assert ed["value"] == "auto" and set(ed["choices"]) == {"auto", "self", "linked", "none"}
+    assert ed["value"] == "none" and ed["default"] == "none" and set(ed["choices"]) == {"auto", "self", "linked", "none"}
     assert ed["choices"]["linked"] == "Bağlı çözüm hücresi"
-    assert st["n_changed"] == 1 and cat1["editors"]["init_source"]["value"] == "none"
+    assert st["n_changed"] == 1 and cat1["editors"]["init_source"]["value"] == "auto"
     gt = cat0["editors"]["init_geometry_follow"]
     assert gt["value"] == "auto" and gt["default"] == "auto" and set(gt["choices"]) == {"auto", "off"}
     assert gt["settings_key"] == "init_geometry_follow"

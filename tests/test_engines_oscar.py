@@ -305,6 +305,8 @@ def test_solution_parallel_sequence(tmp_path, solver_dir):
 def test_solution_from_previous_uses_mapfields(tmp_path, solver_dir, monkeypatch):
     """Bağlı çözüm hücresi + alan aktarımı (alan_aktarim) kullanılamıyor: eski mapFields yoluna düşülür."""
     monkeypatch.setitem(sys.modules, "workbench.engines.alan_aktarim", None)     # içe aktarma ImportError verir
+    import workbench.engines.solution_oscar as so
+    monkeypatch.setattr(so, "INIT_SOURCE_DEFAULT", "auto")     # init_source verilmemiş = Yerel Güncelleme açık gibi
     setup, _c, _r = run_setup(tmp_path, solver_dir)
     first, _ctx, r1 = run_solution(tmp_path, solver_dir, setup, uid="A5", params={"iterations": 4})
     cell, ctx, r2 = run_solution(tmp_path, solver_dir, setup, uid="B5", extra_inputs=[first], params={"iterations": 4})

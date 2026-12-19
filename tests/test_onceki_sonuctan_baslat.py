@@ -55,6 +55,10 @@ def aktarim(monkeypatch):
 
     mod.aktar = aktar
     monkeypatch.setitem(sys.modules, "workbench.engines.alan_aktarim", mod)
+    # bu dosyadaki motor testleri aktarım yolunu sınar: init_source verilmemiş hücre "auto" sayılır (Yerel Güncelleme
+    # açık). Gerçek varsayılan "none"dır (olağan davranış; test_init_source_of, tests/test_yerel_guncelleme.py).
+    import workbench.engines.solution_oscar as so
+    monkeypatch.setattr(so, "INIT_SOURCE_DEFAULT", "auto")
     return mod
 
 
@@ -71,11 +75,11 @@ def test_init_geometry_follow_of():
 
 
 def test_init_source_of():
-    assert init_source_of(None) == "auto" and init_source_of({}) == "auto"
+    assert init_source_of(None) == "none" and init_source_of({}) == "none"    # olağan: önceki sonuç kullanılmaz
     assert init_source_of({"init_from_previous": False}) == "none"          # eski projeler
     assert init_source_of({"init_from_previous": True}) == "auto"
     assert init_source_of({"init_source": "SELF "}) == "self"
-    assert init_source_of({"init_source": "bozuk"}) == "auto"
+    assert init_source_of({"init_source": "bozuk"}) == "none"
     assert init_source_of({"init_source": "self", "init_from_previous": False}) == "self"   # açık ayar önceliklidir
     assert init_source_of({"init_source": "none"}) == "none"
 
@@ -190,6 +194,8 @@ def test_mapper_failure_warns_restores_zero_and_continues(tmp_path, solver_dir, 
 @needs_ref
 def test_missing_mapper_module_only_warns(tmp_path, solver_dir, monkeypatch):
     monkeypatch.setitem(sys.modules, "workbench.engines.alan_aktarim", None)      # import -> ImportError
+    import workbench.engines.solution_oscar as so
+    monkeypatch.setattr(so, "INIT_SOURCE_DEFAULT", "auto")                        # Yerel Güncelleme açık gibi
     setup, _c, _r = run_setup(tmp_path, solver_dir)
     run_solution(tmp_path, solver_dir, setup, params={"iterations": 4})
     cell, ctx, r2 = run_solution(tmp_path, solver_dir, setup, params={"iterations": 5})
@@ -347,7 +353,7 @@ def test_init_source_menu_properties_and_catalog(tmp_path, monkeypatch):
     mesh = next(c.uid for c in p.cells.values() if norm_type(c.type) == "mesh")
     m = keep(w.scene.cell_menu(sol))
     acts = {v: find_action(m, f"act_init_source_{v}") for v in ("auto", "self", "linked", "none")}
-    assert acts["auto"].isChecked() and not acts["none"].isChecked()
+    assert acts["none"].isChecked() and not acts["auto"].isChecked()      # varsayılan: olağan davranış
     assert acts["auto"].text() == "Otomatik (önceki sonuç varsa ondan)"
     assert acts["none"].text() == "Varsayılan başlangıç değerleri"
     with pytest.raises(Exception):
