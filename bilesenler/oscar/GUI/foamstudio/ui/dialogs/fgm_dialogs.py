@@ -236,7 +236,7 @@ class SpeciesModelDialog(FluentDialog):
         self.strain = NumEdit(f.counterflow_k)
         fl.addRow("Strain Rate (counterflow)", with_unit(self.strain, "1/s"))
         self.width = NumEdit(f.width)
-        fl.addRow("Flamelet Domain Width", with_unit(self.width, "m"))
+        fl.addRow("Flamelet Domain Width (0 = auto)", with_unit(self.width, "m"))
         self.slope = NumEdit(f.slope)
         self.curve = NumEdit(f.curve)
         fl.addRow("Grid Refinement Slope", self.slope)

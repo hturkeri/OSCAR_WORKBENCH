@@ -47,6 +47,10 @@ class Numerics(unittest.TestCase):
                 np.testing.assert_allclose(t['values'][1,1,0,0],[4/3,4,8,.5,.5])
                 self.assertEqual(t['values'].shape,(3,3,2,2,5))
             text=(dest/'fgmTable').read_text()
+            self.assertFalse((dest/'table.csv').exists())
+            with_csv=generate(src,root/'csv',3,[0,.5,1],log=lambda x:None,write_csv=True)
+            self.assertEqual(len((with_csv/'table.csv').read_text().splitlines()),1+3*3*2*2)
+            self.assertEqual(text,(with_csv/'fgmTable').read_text())
             parallel=generate(src,root/'parallel',3,[0,.5,1],log=lambda x:None,max_cpu=2)
             with np.load(dest/'table.npz') as serial, np.load(parallel/'table.npz') as other:
                 np.testing.assert_array_equal(serial['values'],other['values'])

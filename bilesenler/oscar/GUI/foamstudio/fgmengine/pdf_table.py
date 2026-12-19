@@ -165,17 +165,19 @@ def mean_grid(z, count, extra, mode, z_st, power=3.):
 
 
 def generate(folder, output='output/pdf_table', mean_count=51,
-             segregations=(0., .01, .05, .1, .25, .5, .9, 1.), log=print, overwrite=False, extra_means=(), max_cpu=10, mean_grid_mode='augmented'):
+             segregations=(0., .01, .05, .1, .25, .5, .9, 1.), log=print, overwrite=False, extra_means=(), max_cpu=10, mean_grid_mode='augmented',
+             write_csv=False):
     worker_count(max_cpu, mean_count)
     if Path(folder).resolve() == Path(output).resolve():
         raise ValueError('Manifold input and PDF output folders must be different')
     with output_directory(output, 'pdf', overwrite) as stage:
-        _generate(folder, stage, mean_count, segregations, log, extra_means, max_cpu, mean_grid_mode)
+        _generate(folder, stage, mean_count, segregations, log, extra_means, max_cpu, mean_grid_mode, write_csv)
     log(f'Completed: {Path(output).resolve()}')
     return Path(output)
 
 
-def _generate(folder, output, mean_count, segregations, log, extra_means=(), max_cpu=10, mean_grid_mode='augmented'):
+def _generate(folder, output, mean_count, segregations, log, extra_means=(), max_cpu=10, mean_grid_mode='augmented',
+              write_csv=False):
     folder, out = Path(folder), Path(output)
     if isinstance(mean_count, bool) or not isinstance(mean_count, int) or mean_count < 2:
         raise ValueError('mean_count must be an integer >= 2')
@@ -246,11 +248,14 @@ def _generate(folder, output, mean_count, segregations, log, extra_means=(), max
         names, result = thermo_auxiliary(gas, names, result, pressure)
         columns = np.array(names)
     np.savez_compressed(out/'table.npz', **axes, values=result, columns=columns)
-    with (out/'table.csv').open('w', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        writer.writerow([*axes, *names])
-        for index in np.ndindex(result.shape[:-1]):
-            writer.writerow([*[axis[i] for axis,i in zip(axes.values(),index)], *result[index]])
+    if write_csv:
+        # Nothing reads table.csv; at production size it is ~1 GB and the
+        # slowest step of this stage, so it is written only on request.
+        with (out/'table.csv').open('w', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow([*axes, *names])
+            for index in np.ndindex(result.shape[:-1]):
+                writer.writerow([*[axis[i] for axis,i in zip(axes.values(),index)], *result[index]])
     export_foam(out/'fgmTable',axes,columns,result,pressure)
     info = dict(schema='fgm-pdf-3' if gain else ('fgm-pdf-2' if normalized else 'fgm-pdf-1'), axes=list(axes), shape=list(result.shape), columns=names,
         source=str(folder.resolve()), source_metadata=meta, extra_means=extra.tolist(), mean_grid_mode=mean_grid_mode,
@@ -313,9 +318,10 @@ def main():
     parser.add_argument('--mean-grid-mode',choices=['exact','augmented'],default='augmented')
     parser.add_argument('--extra-means',default='',help='Comma-separated additional Zmean nodes')
     parser.add_argument('--segregations',default='0,0.01,0.05,0.1,0.25,0.5,0.9,1')
+    parser.add_argument('--csv',action='store_true',help='Also write table.csv (large; not read by any solver)')
     args = parser.parse_args()
     generate(args.folder,args.output,args.mean_count,[float(x) for x in args.segregations.split(',')], overwrite=args.overwrite,
-             max_cpu=args.max_cpu, extra_means=[float(x) for x in args.extra_means.split(',') if x.strip()],mean_grid_mode=args.mean_grid_mode)
+             max_cpu=args.max_cpu, extra_means=[float(x) for x in args.extra_means.split(',') if x.strip()],mean_grid_mode=args.mean_grid_mode,write_csv=args.csv)
 
 
 if __name__ == '__main__':

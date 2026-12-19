@@ -1,5 +1,5 @@
 """Bounded, ordered multiprocessing with one numerical thread per worker."""
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from collections import deque
 import multiprocessing
 import os
@@ -34,6 +34,15 @@ def worker_count(max_cpu, jobs):
 
 def ordered_map(function, jobs, max_cpu=1, initializer=None, initargs=()):
     """Keep at most one pending result per worker; preserve input ordering."""
+    return _process_map(function, jobs, max_cpu, initializer, initargs, ordered=True)
+
+
+def completed_map(function, jobs, max_cpu=1, initializer=None, initargs=()):
+    """Same bounded pool; yield results as they finish so no worker waits."""
+    return _process_map(function, jobs, max_cpu, initializer, initargs, ordered=False)
+
+
+def _process_map(function, jobs, max_cpu, initializer, initargs, ordered):
     jobs = iter(jobs)
     keys = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
             'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'BLIS_NUM_THREADS')
@@ -51,7 +60,12 @@ def ordered_map(function, jobs, max_cpu=1, initializer=None, initargs=()):
                 if item is not None:
                     pending.append(pool.submit(function, item))
             while pending:
-                yield pending.popleft().result()
+                if ordered:
+                    future = pending.popleft()
+                else:
+                    future = next(iter(wait(pending, return_when=FIRST_COMPLETED).done))
+                    pending.remove(future)
+                yield future.result()
                 item = next(jobs, None)
                 if item is not None:
                     pending.append(pool.submit(function, item))

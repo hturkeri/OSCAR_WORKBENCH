@@ -4,11 +4,17 @@ import tempfile
 import unittest
 import numpy as np
 from fgm import Config, _flame_job, stream_enthalpies, defect_grid
-from parallel_utils import ordered_map, worker_count
+import time
+from parallel_utils import completed_map, ordered_map, worker_count
 
 
 def fail_job(value):
     raise RuntimeError('worker failure')
+
+
+def sleep_job(seconds):
+    time.sleep(seconds)
+    return seconds
 
 
 class ParallelTests(unittest.TestCase):
@@ -20,6 +26,17 @@ class ParallelTests(unittest.TestCase):
         before = os.environ.get('OMP_NUM_THREADS')
         with self.assertRaisesRegex(RuntimeError, 'worker failure'):
             list(ordered_map(fail_job, [1, 2], 2))
+        self.assertEqual(before, os.environ.get('OMP_NUM_THREADS'))
+
+    def test_completed_map_does_not_wait_behind_slow_job(self):
+        jobs = [1.5, 0., 0., 0.]
+        self.assertEqual(list(ordered_map(sleep_job, jobs, 2)), jobs)
+        done = list(completed_map(sleep_job, jobs, 2))
+        self.assertEqual(sorted(done), sorted(jobs))
+        self.assertEqual(done[-1], 1.5)
+        before = os.environ.get('OMP_NUM_THREADS')
+        with self.assertRaisesRegex(RuntimeError, 'worker failure'):
+            list(completed_map(fail_job, [1, 2], 2))
         self.assertEqual(before, os.environ.get('OMP_NUM_THREADS'))
 
     def test_cantera_process_isolation(self):
