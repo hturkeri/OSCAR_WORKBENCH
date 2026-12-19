@@ -91,7 +91,9 @@ TOOL_DESC = {
     "replace_cell_source": "Değiştir: hücrenin girdisini dış veri sistemiyle değiştirir (ör. Geometri yerine STEP "
                            "dosyası). settings yeni sistemin hücresine uygulanır, ör. {\"file\": \"C:/.../x.step\"}.",
     "set_cell_settings": "Hücre ayarlarını günceller (birleştirerek; replace=true ise tümüyle değiştirir). Yol "
-                         "değerleri denetlenmez (motor girdisidir).",
+                         "değerleri denetlenmez (motor girdisidir). MiHAD CFD Çözüm hücresi: init_source = auto | self "
+                         "| linked | none (başlangıç alanı: auto = bağlı çözüm hücresi varsa onun, yoksa bu hücrenin "
+                         "önceki sonucu yeni ağa aktarılır; none = varsayılan başlangıç değerleri).",
     "reset_cell": "Hücreyi sıfırlar: çıktılar ve hücre dizini temizlenir, durum güncelleme gerekli olur.",
     "parameters": "Parametre işlemleri: op=expose (cell+key[+name,value,unit,direction]), unexpose (parameter), set "
                   "(parameter+value), add_derived (name+expression[+unit]), set_expression (parameter+expression), "

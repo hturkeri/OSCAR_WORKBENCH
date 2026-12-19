@@ -302,7 +302,9 @@ def test_solution_parallel_sequence(tmp_path, solver_dir):
     assert (tmp_path / "A5" / "case" / "processor2").is_dir()
 
 
-def test_solution_from_previous_uses_mapfields(tmp_path, solver_dir):
+def test_solution_from_previous_uses_mapfields(tmp_path, solver_dir, monkeypatch):
+    """Bağlı çözüm hücresi + alan aktarımı (alan_aktarim) kullanılamıyor: eski mapFields yoluna düşülür."""
+    monkeypatch.setitem(sys.modules, "workbench.engines.alan_aktarim", None)     # içe aktarma ImportError verir
     setup, _c, _r = run_setup(tmp_path, solver_dir)
     first, _ctx, r1 = run_solution(tmp_path, solver_dir, setup, uid="A5", params={"iterations": 4})
     cell, ctx, r2 = run_solution(tmp_path, solver_dir, setup, uid="B5", extra_inputs=[first], params={"iterations": 4})
@@ -322,6 +324,8 @@ def test_solution_from_previous_uses_mapfields(tmp_path, solver_dir):
     cell, ctx, r4 = run_solution(tmp_path, solver_dir, setup, uid="D5", extra_inputs=[first], params={"iterations": 4},
                                  settings_={"init_from_previous": False})
     assert not [x for x in fcalls(solver_dir)[n0:] if x["tool"] == "mapFields.exe"]
+    assert r4.outputs["init_source_used"] == "none" and r2.outputs["init_source_used"] == "linked"
+    assert r2.out_params["init_mapped"] == 1.0 and r3.out_params["init_mapped"] == 0.0
 
 
 def test_solution_validate(tmp_path, solver_dir):
