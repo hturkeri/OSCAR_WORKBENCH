@@ -168,6 +168,12 @@ class FoamInstallation:
     def has_app(self, name: str) -> bool:
         return self.exe(name).exists()
 
+    def has_lib(self, name: str) -> bool:
+        """lib<name>.dll / lib<name>.so kurulumda var mı (ör. "oscarLive")."""
+        if self.windows_binaries:
+            return (self.bin_dir / f"lib{name}.dll").exists()
+        return any((d / f"lib{name}.so").exists() for d in [*self.lib_dirs, self.bin_dir])
+
     def list_apps(self) -> list[str]:
         if not self.bin_dir.is_dir():
             return []

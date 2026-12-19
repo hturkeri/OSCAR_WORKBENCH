@@ -613,6 +613,11 @@
                       "sha256":  "578AAFF93BD7504F88942FEBE546CB51358600FC7859787E9E9AF9A0DDE74040"
                   },
                   {
+                      "path":  "bin/liboscarLive.dll",
+                      "bytes":  142336,
+                      "sha256":  "DEB4434DFA055FF1D8E76FD97860B0571F02B68F523F9B277C273E4449758BC4"
+                  },
+                  {
                       "path":  "bin/liboverset.dll",
                       "bytes":  1907712,
                       "sha256":  "747EA55B15DCA04C7E51D63F0A24A2BFC447B38DB20627BFEAF165B651C40B15"

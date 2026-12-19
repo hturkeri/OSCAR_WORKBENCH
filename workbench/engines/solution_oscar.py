@@ -312,6 +312,7 @@ class OscarSolutionEngine(CellEngine):
         solver = w.solver or solver
         flags = [] if on_hpc else list(getattr(inst, "solver_flags", []) or [])
         self._set_average(ctx, model, w, flags)
+        self._set_live(ctx, model, w, None if on_hpc else inst)
         w.write_system()
         fsx.inject_functions(case)       # Kurulum'un ek fonksiyon objeleri (forceCoeffs) controlDict'e yeniden bağlanır
         model.save(case)
@@ -395,6 +396,42 @@ class OscarSolutionEngine(CellEngine):
         if flags and w.average_iterations():
             ctx.log("UYARI: bu OpenFOAM kurulumunda fonksiyon objeleri kapalı; yakınsama sonrası ortalama ve erken "
                     "durdurma çalışmaz, çözüm iterasyon üst sınırına kadar sürer.")
+
+    def _set_live(self, ctx, model, w, inst) -> None:
+        """Canlı alan kanalı: çözücü seçilen alanları seçilen yüzeyde belleğe kopyalar, MiHAD CFD grafiği oradan
+        okur (dosya yok). Hücre ayarları (isteğe bağlı) FoamStudio modelindeki `live` değerlerini ezer:
+        live_enabled, live_interval, live_fields ("U p T"), live_plane ("px py pz nx ny nz"), live_patches ("a b")."""
+        live = getattr(model, "live", None)
+        if live is None:
+            return
+        st = ctx.cell.settings or {}
+        if st.get("live_enabled") not in (None, ""):
+            live.enabled = str(st["live_enabled"]).strip().lower() not in ("0", "false", "hayır", "hayir", "no", "off")
+        if st.get("live_interval") not in (None, ""):
+            live.interval = max(1, int(round(num(st["live_interval"], live.interval))))
+        fields = st.get("live_fields")
+        if fields:
+            live.fields = fields.replace(",", " ").split() if isinstance(fields, str) else [str(f) for f in fields]
+        plane, patches = st.get("live_plane"), st.get("live_patches")
+        if plane:
+            v = [num(x, 0.0) for x in (plane.replace(",", " ").split() if isinstance(plane, str) else plane)]
+            if len(v) != 6 or not any(v[3:]):
+                raise EngineError("live_plane altı sayı olmalı: nokta (x y z) ve sıfırdan farklı normal (nx ny nz).")
+            live.surfaces = [{"name": "live_plane", "type": "plane", "point": v[:3], "normal": v[3:]}]
+        elif patches:
+            names = patches.replace(",", " ").split() if isinstance(patches, str) else [str(p) for p in patches]
+            live.surfaces = [{"name": "live_zones", "type": "patch", "patches": names}]
+        has_lib = getattr(inst, "has_lib", None)
+        w.live_lib = bool(live.enabled and has_lib is not None and has_lib("oscarLive"))
+        if not live.enabled:
+            return
+        if inst is None:
+            ctx.log("NOT: canlı alan kanalı (çözücü belleğinden grafik) küme koşusunda kullanılamaz; yalnız yerel koşuda.")
+        elif not w.live_lib:
+            ctx.log("NOT: bu OpenFOAM kurulumunda liboscarLive yok; canlı alan kanalı kapalı.")
+        else:
+            what = ", ".join(s.get("name", "?") for s in live.surfaces) or "yüzey seçilmedi (MiHAD CFD > Results > Live Field)"
+            ctx.log(f"Canlı alan kanalı açık: her {live.interval} iterasyonda {' '.join(live.fields)} -> bellek ({what}).")
 
     def _run_hpc(self, ctx, prof, w, solver: str, n: int, case: Path, slog) -> int:
         """Vakayı kümeye yükle, (paralelde decomposePar + mpirun + reconstructPar) çöz, sonuçları indir."""
