@@ -1,0 +1,448 @@
+{
+  "openfoam": "OpenCFD v2106",
+  "runtime_manifest": "openfoam/runtime-manifest.json",
+  "source_archive_sha256": "92e61acc2f97a3067c4ccf50b6c5d4cdefddec8d74abaa26913da8219e21c829",
+  "base_reference": {
+    "source_repository": "https://github.com/hturkeri/fgm-studio",
+    "source_commit": "7f7430556c3e59e63dc1bbfcee79e5a63382868a",
+    "openfoam": "OpenCFD v2106",
+    "windows_compiler": "WSL MinGW GCC 9 / MS-MPI",
+    "source_archive_sha256": "92e61acc2f97a3067c4ccf50b6c5d4cdefddec8d74abaa26913da8219e21c829",
+    "runtime_manifest": "openfoam/runtime-manifest.json",
+    "note": "Native binaries were carried over from the validated v2106 runtime; restructuring does not recompile C++."
+  },
+  "base_manifest_sha256": "49b0682ff41b394cf70fce20bad33cc876247e87798c1bacbec36961881b8cd2",
+  "profile": "MiHAD Corrected | DEV-021 v2106 + HPC-022 CHT1 + HPC-024 oscarCellPoint",
+  "compiler_sha256": "cd65c087ad69a877e5a105c607cc910abfabcc52ba7e9448572f36567b51698c",
+  "native_targets": {
+    "bin/liblagrangianSpray.dll": {
+      "origin": "007",
+      "sha256": "293b03f790973b0eb078aea2e59b42a078772355b4fefe8649941e27247ab26d",
+      "objects": {
+        "array_length_compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83",
+        "sprayCloud.o": "941b6cc8b29c1cdf8caad7bd819a5f808717a31a18e72fd53129bc73fbfecd06",
+        "defineBasicSprayParcel.o": "64e44286f07f5de0dbf149c4688252bd082b3514b84b75ad64b2885eff57a423",
+        "modelGroup0.o": "d0dedcb782860100f4c64f20ca918b67be84e663672ca6958028b7458f59eb88",
+        "modelGroup1.o": "1e3e369067f1fe7b03371941b9fa69483f07f76eb6b03e7cfb75767dcdb275a9",
+        "modelGroup2.o": "e9a4298f9dfd8f5f0ffcb9bead1f4317dd2d806d2f183e7a41c0049ddd934105",
+        "modelGroup3.o": "539fed40bd5c7e828519d2f5861f0f0eec8563fb036c427d63263fe049559330",
+        "modelGroup4.o": "f1c9e22a858beb1f84fdbd794f1aa61fb8fdedf99e17d708370de3400e51504d",
+        "modelGroup5.o": "8a38d83f159a9e75cf686d19bed2f995349c7bcfd5fd228a882a4f38a04a4db7",
+        "modelGroup6.o": "42fb5a30a9f5fab4574f18cde45aaa87de63d64eafcae28d6f9c068ac520e820"
+      }
+    },
+    "bin/libFGMTable.dll": {
+      "origin": "007",
+      "sha256": "27882531a4419eb397372a9d2ceed55ace49a2b135d605b28dde59ef68b72102",
+      "objects": {
+        "FGMTable.o": "862af716cfbbc1f860686957ff9769c6765dba2f9d799b4f05adfc29a2d11b77"
+      }
+    },
+    "bin/libFGMCombustion.dll": {
+      "origin": "008",
+      "sha256": "ac6e47fa369940e74483cbd625649f908bbc026d6e94c1a9cbee149f8ddd5238",
+      "objects": {
+        "FGMCombustion.o": "b862370f42439d64d8d005a3b8985180cc53c02320ef301434c1c32628a1d5ed"
+      }
+    },
+    "bin/libFGMThermo.dll": {
+      "origin": "010",
+      "sha256": "37978016222333529b7c2db12dc181c74f4b114384816ac1c96c2a1355640061",
+      "objects": {
+        "FGMThermo.o": "cd4dacd44d26c6771910eb863f887a7121ab8947a60322f0bca83336fd0acbba"
+      }
+    },
+    "bin/libfgmLagrangian.dll": {
+      "origin": "015",
+      "sha256": "0a1ccd2b02a17b3e47e06c8bd5288b5b5da93bf9c46f975fcd288d865876a972",
+      "objects": {
+        "FGMSprayThermo.o": "185fc20867c12ed14e85526ec4109ea1793875f71d9584eac1b048dc67954e6b",
+        "fgmSprayCloud.o": "a766f436e9646f625e18b8bd33cfc57d6b9410922caa0f4d96f91e8ca174ede8",
+        "fgmLaw2Evaporation.o": "0e798d7a5deaafd4650e17778bd0f45535b7fd0fe6935c627165c8d0a344c881"
+      },
+      "templates": {
+        "Cloud.C": "24ffd44518c944ab6110ac7355165b812727c99fceaa0de9a990d233cad7c308",
+        "Cloud.H": "f9010b31166a8ac8a53358cdef6bdb6c2aed0beaa9f762a6fb4489b3823a78f2",
+        "InjectionModel.C": "8b31849a1b4ce309bea66dc1806e90de62a2405110a4a3448fca0395dbf97f50",
+        "KinematicCloud.C": "edf0264acf5b3027c376ad279eb9b833f6af7327f50039fd7ef780c67d310e5b"
+      },
+      "generator": "2d745ecb3195da9dce8702f83b531610a88f23aebe08b5d8a279c689796443ce",
+      "source": "5b6a0883bf61fff13dba5451bd6685911a3d230bcb5fa4cd165223cd37a3f2a7",
+      "mapping": "f2eb05f1be5ae2a2e2121a73449b82a31e7e3afa95abe15f8ff854e112027dc5"
+    },
+    "bin/libfgmThermalCoupling.dll": {
+      "origin": "008",
+      "sha256": "8a720964c176742e702ad500c0d127f2fa6d7ee27de50a59f3932a151b7d30d0",
+      "objects": {
+        "fgmCoupledTemperatureFvPatchScalarField.o": "3326867d95f7f6e9915a4b1e2845709798da527752267e3f759c92fd8b302011",
+        "fgmCoupledEnthalpyFvPatchScalarField.o": "f885b2c3ee771fd907c92d88b9cfc59a7dcaf329d4d7540de187d58069235d93"
+      }
+    },
+    "bin/libfgmEnhancedWallTreatment.dll": {
+      "origin": "007",
+      "sha256": "1699731c50f193166ffb725d978fa7dfda0a2b1d971ce30258b95b9d9d2d2377",
+      "objects": {
+        "makeEWT.o": "f4c3b235f9a712ce22668614d42f6c5284d8167bbd0fd94d9eb59c5d6b1d2a08",
+        "makeIncompressibleEWT.o": "22a98acdad2829c224cdc613e154de7baa75cd885718cf52a7250453bd55b965",
+        "fgmEWTNutWallFunctionFvPatchScalarField.o": "37c82e9331339421842f3b1be901301625ae7e3e15c0444de08c6087f0c5d705",
+        "fgmEWTAlphatWallFunctionFvPatchScalarField.o": "a7a7dc91befb8245f18f248ca4c5f091fbe2839a593ff565e8cb47cfa447abf9"
+      }
+    },
+    "bin/reactingFGMFoam.exe": {
+      "origin": "021",
+      "sha256": "dddd26509e6ef246939cb151079665ab2932daa615fff63985e32afb0a32447d",
+      "objects": {
+        "reactingFGMFoam.o": "f1c2a29fae6b1d6646cca7a86981d295abd4a0150fc21c8305e4c4cc7380c4d9"
+      }
+    },
+    "bin/simpleSprayFGMFOAM.exe": {
+      "origin": "012",
+      "sha256": "3e95de9878d79b5a88895c19c60e1fb620d856ffcf3b504dc4e1711174242038",
+      "objects": {
+        "simpleSprayFGMFOAM.o": "e9a9ae356d5157dbe76a6c4dd661b22df93cce567b7773cb5c2c1e98448bf945"
+      }
+    },
+    "bin/sprayFGMFoam.exe": {
+      "origin": "011",
+      "sha256": "5161c806c3dc696ca9afb8c3102924fd7260c9ab9f2e4fce4fab9fd16347c7dc",
+      "objects": {
+        "sprayFGMFoam.o": "5c1fb5c9d17c4026a719630ffbfd5fedf268d0cd4783375d477ec0b8279e3ee1"
+      }
+    },
+    "bin/chtMultiRegionSimpleSprayFGMFoam.exe": {
+      "origin": "HPC-022",
+      "sha256": "b3a0ea6c44c69e3280c98118d06b95e33569de5384154633ec347af74bead314",
+      "objects": {
+        "chtMultiRegionSimpleSprayFGMFoam.o": "a007ce041b67a67e26b977229e54c0fc576410e2a350e6626f713b7fa0756380"
+      }
+    },
+    "bin/chtMultiRegionReactingFGMFoam.exe": {
+      "origin": "HPC-022",
+      "sha256": "96a42a25c6013f33eee2c22ae1a52ad70d1c044fd43e0d3542abc18fab7b3377",
+      "objects": {
+        "chtMultiRegionReactingFGMFoam.o": "d364da764a842a5acaaa4fb42d3826a63a0db19792b00bfba3bbb96c9662569e"
+      }
+    },
+    "bin/fgmQueryTable.exe": {
+      "origin": "007",
+      "sha256": "d67f55a44d620ddfeedfea4e127a82a7a1d6bdc16da81468e62ac15b6a303f60",
+      "objects": {
+        "queryTable.o": "c633342e2b979e461c359d12323e7119125eb765be7475d205a4ffa32f07e884"
+      }
+    },
+    "bin/fgmProgressSourceTest.exe": {
+      "origin": "007",
+      "sha256": "0ae7fb866acf11f61edc85169a60ab7dc42c550491b649491d460c49826eb7ad",
+      "objects": {
+        "progressSource.o": "9526a82218436df25799345093f5d5cfdeca6c2929662767d9f134403986da1a"
+      }
+    },
+    "bin/fgmSpraySourceTest.exe": {
+      "origin": "013",
+      "sha256": "0838b37a76fc639a17ccbd038656ec4c911dfd9d7b5b13b8a688feea7755c6ba",
+      "objects": {
+        "spraySources.o": "c9362bb7d5ba75ba1c912729a32829348a6c5d96c437c4e12422aa62839c77e5"
+      }
+    },
+    "bin/liboscarKEpsilon.dll": {
+      "origin": "008B",
+      "sha256": "a2d7c1d8010f5f9164ce908501a0a7acd3aef95d0ad0c307dd5fd2f93144d6eb"
+    },
+    "bin/ansysToFoam.exe": {
+      "origin": "019",
+      "sha256": "225f8938b5d277f4e61ece04f13a495fdd63d6387eaaf351a2de4f22c6e7872c",
+      "objects": {
+        "ansysToFoam_ansysToFoam.o": "9ae88caeba7ee63d3e9593d202387df77469a783cda33f4e93c5b28c5691ad6c"
+      },
+      "dir64": 81
+    },
+    "bin/blockMesh.exe": {
+      "origin": "019",
+      "sha256": "ea1694120dcda04a7e68663435445c18e70b65e122d77b7b1bae76cd832dfc36",
+      "objects": {
+        "blockMesh_blockMesh.o": "1f41a21481b92a61e0a96c22f82af64e5afb9ed1aaa9792c0911115ea0ade815"
+      },
+      "dir64": 226
+    },
+    "bin/buoyantPimpleFoam.exe": {
+      "origin": "019",
+      "sha256": "94c5822cc223672df9a4563aefb12e4d5de9481ffcadecc4bd51af5225d66bb7",
+      "objects": {
+        "buoyantPimpleFoam_buoyantPimpleFoam.o": "04c728f8356a99e0e269d1f0a18846a8e16ed8290a16e6b3194a6ea220f5c811"
+      },
+      "dir64": 760
+    },
+    "bin/buoyantSimpleFoam.exe": {
+      "origin": "019",
+      "sha256": "dee36ea1548b0eee2ee405689738240427e2bb6b884140256264d3c3286a52d2",
+      "objects": {
+        "buoyantSimpleFoam_buoyantSimpleFoam.o": "cc4d8a4dd7ec1aa64cb1d39703ee1339224e17d29d38a38971391efa945446cd"
+      },
+      "dir64": 758
+    },
+    "bin/cfx4ToFoam.exe": {
+      "origin": "019",
+      "sha256": "5a790c903994f5713f088cdd1b79931370992f1eec5c2e5940cb98426168d170",
+      "objects": {
+        "cfx4ToFoam_hexBlock.o": "6c536327ad0b504cc9b2a42cfafe25dc097535112125296dce5cd5b787fa8940",
+        "cfx4ToFoam_cfx4ToFoam.o": "0b400c1430bdd4bff9f2669d680dc318cc99ae17f8cf0f9bb24313cfd6e43f4c"
+      },
+      "dir64": 69
+    },
+    "bin/checkMesh.exe": {
+      "origin": "019",
+      "sha256": "95b71b1a24b6e8cb46331bae3bd6ee69e87116af2a1c66919e7f5240b7713a23",
+      "objects": {
+        "checkMesh_writeFields.o": "4592a67efbe039ef13c3bcb9e0c0728e5aa6a055bd0fe67494c3c96dac0a0912",
+        "checkMesh_checkTools.o": "1c2a7dca30f092a6a90a59ad272d1ad5cdedaea165cc5eb98a4dfe6ba24894f4",
+        "checkMesh_checkTopology.o": "29cb3127f5410922efd8253309f70ef9783525b2e9ec665d0ffde889293d56e3",
+        "checkMesh_checkGeometry.o": "f2249fda9ad2818bca509986cd8439b6d8d797f216566db2acd0efe08c31376b",
+        "checkMesh_checkMeshQuality.o": "57215c278e68ce9b6eb03cbdc00cfa9309804fd2140a5bd88bafba3cde7f8b04",
+        "checkMesh_checkMesh.o": "f2d2f15f32f6ea60abb430583fc71b4cdf437b802d873ebac3b9a58718e635ff",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 798
+    },
+    "bin/decomposePar.exe": {
+      "origin": "019",
+      "sha256": "e3df16b6196aca77cdd45ca7ed53be0ded2b9275c401262ff0d7d03a2551e154",
+      "objects": {
+        "decomposePar_decomposePar.o": "87b7c0b3fa6b23a5e7917c19f9b7c5e3cc3ac7331bc4a819ca34debe1a83ca01",
+        "decomposePar_domainDecomposition.o": "aa9c9af4b7a37f1296c47835e916a5dba693f89cadf5d13823f5756ce62b3b35",
+        "decomposePar_domainDecompositionMesh.o": "7043f69b1d626e9b0decac7aceb8104f9434dcf7e403d03177602b8ba2b075ca",
+        "decomposePar_domainDecompositionDistribute.o": "fc75c335f907accf48aa53b1cf3ec3a9d4d17705cc3ed3366fdd67bf8e79ed8c",
+        "decomposePar_domainDecompositionWrite.o": "1bfeeece0cffab96794879d5ed7d6c27e308304e68c3082dbd79475063c5ebe2",
+        "decomposePar_domainDecompositionDryRun.o": "f66f1a629e7d8fae9eebb2f0ac14012173fcfb634986510373cc77dc4a2ed4d3",
+        "decomposePar_domainDecompositionDryRunWrite.o": "19989c4ad5b3a92ce1cfdbaf8c1ebe807532b99b8a27d4b4f60cc5b6a50d0f45",
+        "decomposePar_lagrangianFieldDecomposer.o": "1246fa9407927ff920f9b8629be5cc17aac24f947bedc5fd8b370f1643ee4894",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 6534
+    },
+    "bin/ewtLawsEquivTest.exe": {
+      "origin": "019",
+      "sha256": "79287f32a154dd1ece612808d5942f540c0f7eb3d678be67a1297237355f66f4",
+      "objects": {
+        "ewtLawsEquivTest_ewtLawsEquivTest.o": "ac42ef8b3cd02c6046b59a965b3a0285fc0756e5e5e774ae53e8889edef68991"
+      },
+      "dir64": 360
+    },
+    "bin/fluent3DMeshToFoam.exe": {
+      "origin": "019",
+      "sha256": "00ad6a809961591e5b64f8e1aed3ceb4598b21605a657d91a93c60d48ab43209",
+      "objects": {
+        "fluent3DMeshToFoam_fluent3DMeshToFoam.o": "7abd7125c3c90b12c4dca622a34df83408b138188dc15bc10e3260be3179c6d6"
+      },
+      "dir64": 90
+    },
+    "bin/fluentMeshToFoam.exe": {
+      "origin": "019",
+      "sha256": "50f9386eb83d001896fda040c652252546a16b3d63f3c2e2909fbf8ebbdbccee",
+      "objects": {
+        "fluentMeshToFoam_extrudedTriangleCellShape.o": "b0088aa17f318313a794252c66074b38f2fc0313ec721ffbdf24a5c5a713e8e5",
+        "fluentMeshToFoam_extrudedQuadCellShape.o": "dbe61589b7d59830c87a6e02f3783d7ce1d7fd016ce638e0af38bdaf9b523f60",
+        "fluentMeshToFoam_create3DCellShape.o": "66971b563da59b414cdd7dc07f9ddf7a45a6754df76b2c63664d6ec8e02ed0a7",
+        "fluentMeshToFoam_fluentMeshToFoam.o": "650e228ab27291975a131fb5c424c848b782740970e958fe9d80d1010abd2193"
+      },
+      "dir64": 94
+    },
+    "bin/foamDictionary.exe": {
+      "origin": "019",
+      "sha256": "a9d676ae794f21f8a735d6701ac39ab5c0574d260ad1dbc62ce65664982d0704",
+      "objects": {
+        "foamDictionary_foamDictionary.o": "453aef3fc223d87f88f83191cb29a8836e7f3a7a5c1684bf07faf97032639a39"
+      },
+      "dir64": 80
+    },
+    "bin/foamMeshToFluent.exe": {
+      "origin": "019",
+      "sha256": "452c99f2204b07d9100c4dc8f706ac82d015242a0c6a3913dd9f814665778f21",
+      "objects": {
+        "foamMeshToFluent_fluentFvMesh.o": "3a3f87018c82808ca2b05d66552c79051e4063ce6356132ffab176273c416442",
+        "foamMeshToFluent_foamMeshToFluent.o": "01f7cadcbe322633c23cb399061c764570166b63dc906bc7e0bfb140c705b219"
+      },
+      "dir64": 314
+    },
+    "bin/foamToVTK.exe": {
+      "origin": "019",
+      "sha256": "5788c8c173484f05bf4d99b4f57daea7fa7da60d82681e05cd9051cd546f94ca",
+      "objects": {
+        "foamToVTK_foamToVTK.o": "90e926d00d4ff98704e64f450713f9adb441b2f230a24792b0e04a373195a9d0",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 2845
+    },
+    "bin/gmshToFoam.exe": {
+      "origin": "019",
+      "sha256": "b8b76f3aedfc12f6da440f39c5777dedf26c2f2c5c44265d42253540e9e9e66d",
+      "objects": {
+        "gmshToFoam_gmshToFoam.o": "2738ff71b4311146ef76494c970cf1c8f20a903b641eab172cb29ec845676111"
+      },
+      "dir64": 87
+    },
+    "bin/ideasUnvToFoam.exe": {
+      "origin": "019",
+      "sha256": "46abc9d9c1de811a2c4733e783cf0f492e6d8f57d72b5058cb7d3af9c56e33d4",
+      "objects": {
+        "ideasUnvToFoam_ideasUnvToFoam.o": "f4d9cb930f07aeb4e732f70afbadf9a42dd9d7a9987cf9433be702b1206a9b2a"
+      },
+      "dir64": 278
+    },
+    "bin/netgenNeutralToFoam.exe": {
+      "origin": "019",
+      "sha256": "1acaf1e6c329d855d630ca0a6143e5315f6a7f420d672b3466763cdb6c64aad8",
+      "objects": {
+        "netgenNeutralToFoam_netgenNeutralToFoam.o": "4f6650bd0cbe288a8c53f0634d68686d8decbacc3e1d4cac48df49a4f28523d8"
+      },
+      "dir64": 68
+    },
+    "bin/pimpleFoam.exe": {
+      "origin": "019",
+      "sha256": "822751a644cce2c4dafb7fddbbb5d8db5acdbc85748ac5c31ed741ac486dce9b",
+      "objects": {
+        "pimpleFoam_pimpleFoam.o": "01b2b0cbeb925faa701ef45578945ab5c17e0cbc322ba37658028b225f8dd4c9"
+      },
+      "dir64": 511
+    },
+    "bin/plot3dToFoam.exe": {
+      "origin": "019",
+      "sha256": "24a7a183169bdabbecfcc11b53e76f880b954ae58037e4da787bab061c47c69a",
+      "objects": {
+        "plot3dToFoam_hexBlock.o": "b688df429a3fc65d9ad8456d211cb769ecb46ddbe6794ea7174601edff0ca79b",
+        "plot3dToFoam_plot3dToFoam.o": "8a80fb2e23d627992ca8ff44a4900bd7af80299938545d0a9299782c95ee3dba"
+      },
+      "dir64": 71
+    },
+    "bin/potentialFoam.exe": {
+      "origin": "019",
+      "sha256": "74d1877ae9271749b6fbf9c1322e373d2c29e5c375706325a107afc583eeb111",
+      "objects": {
+        "potentialFoam_potentialFoam.o": "9caa309a52f09a58664cb414dcef5bbb945bf50f1e3264789791976df1f248ff"
+      },
+      "dir64": 612
+    },
+    "bin/reconstructPar.exe": {
+      "origin": "019",
+      "sha256": "eb7b97431cd67bcad8430e0ff1e942afd93d8c1a2810c62ffb82f7343e3496b9",
+      "objects": {
+        "reconstructPar_reconstructPar.o": "002470e1ec1a5cee9502caa1fe8242b0c91368a0e41b56cc339195534823e1e5",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 2059
+    },
+    "bin/renumberMesh.exe": {
+      "origin": "019",
+      "sha256": "46f73b3394aec769cdecba7d0aa33b4cf372806d5165542a414b0c466c4d967c",
+      "objects": {
+        "renumberMesh_renumberMesh.o": "e81d7cc7133951b791f9e5b21f0cf62df2959f5da69d7fdcdffbb8778add9f67",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 1310
+    },
+    "bin/rhoCentralFoam.exe": {
+      "origin": "019",
+      "sha256": "860c858854fdc1b9e58505086197a5835b27011711c02a74140aeb6af95e3904",
+      "objects": {
+        "rhoCentralFoam_rhoCentralFoam.o": "f4d204ea34335a4962144ef673bdcfd41cf413293c85ef4cfd7f2d5ab0e5fe3a"
+      },
+      "dir64": 841
+    },
+    "bin/rhoPimpleFoam.exe": {
+      "origin": "019",
+      "sha256": "1532d34d13760d37458f3e1b38477e4b46fe92480b8b5b99f0345cca7936cd52",
+      "objects": {
+        "rhoPimpleFoam_rhoPimpleFoam.o": "47483b2f01513acf61f3ee2399963e20e8668e95ac872f57713093442c82b7ed"
+      },
+      "dir64": 516
+    },
+    "bin/rhoSimpleFoam.exe": {
+      "origin": "019",
+      "sha256": "75e1644755b5f4b75e202925cc35f8b5abcc26ccf507869c1248ec4b2f50d7ae",
+      "objects": {
+        "rhoSimpleFoam_rhoSimpleFoam.o": "046287d0de87e0e44acae6692841973425b7950ed33cd6bf7e1160e890ba62ea"
+      },
+      "dir64": 505
+    },
+    "bin/setFields.exe": {
+      "origin": "019",
+      "sha256": "51dc6d2820aed40a515ef100d21f7930b99635159628831b03677873c328af4d",
+      "objects": {
+        "setFields_setFields.o": "c2d6b286242756a78bf73b8afac078d928940fa7e4d9ecb066f085b2b7d1cbc4"
+      },
+      "dir64": 490
+    },
+    "bin/simpleFoam.exe": {
+      "origin": "019",
+      "sha256": "361c3bedeb4a7498e2d197135ba1acb33bf1fdaad0f034f96d66f2713138a10d",
+      "objects": {
+        "simpleFoam_simpleFoam.o": "61d47be8cbe1ef22c2bf813d9b71b44d53e0d544a07133f7159d6be6603e27aa"
+      },
+      "dir64": 503
+    },
+    "bin/snappyHexMesh.exe": {
+      "origin": "019",
+      "sha256": "6ffc0b116afc8cbc08ca550bee50ff584bbc81c014dc2a5a4fe72ad5b63c5260",
+      "objects": {
+        "snappyHexMesh_snappyHexMesh.o": "cececbc935a6a30f5994b4f7f25a9f4d05cd1e715a4cdfd7a04101ff7b813fd6",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 753
+    },
+    "bin/star4ToFoam.exe": {
+      "origin": "019",
+      "sha256": "54e674632e3a14231ad8810f4978a09902691e81b1ccdc867ae159946b945e46",
+      "objects": {
+        "star4ToFoam_star4ToFoam.o": "a267c6f27f8eda0bffafc2d4b2a0b33dd785409e97f09f96cd9c1bbee1771194"
+      },
+      "dir64": 52
+    },
+    "bin/transformPoints.exe": {
+      "origin": "019",
+      "sha256": "482e0ea0b03c087ab44fc1e37cfe354f074cbbf9c2faf41fef6dddd3601d5b4f",
+      "objects": {
+        "transformPoints_transformPoints.o": "cea4f47aa19e1aa29c261ee9906b782ee097ed8dab10dca95d7fe45ff0e24552",
+        "compat.o": "5a1de3650cf0e1dc3242b21de8353d17f16eef54122a272eb41e8ea208297a83"
+      },
+      "dir64": 986
+    },
+    "bin/vtkUnstructuredToFoam.exe": {
+      "origin": "019",
+      "sha256": "ee01eac568219361dd55d4b12985f5101366a34274f05e5a4c8189fef1421193",
+      "objects": {
+        "vtkUnstructuredToFoam_vtkUnstructuredToFoam.o": "2228350d34eb6ae68df546e946bae0469b3588634f73073e90dbd0af3752e2dd"
+      },
+      "dir64": 66
+    },
+    "bin/liboscarCellPoint.dll": {
+      "origin": "HPC-024",
+      "sha256": "b2bd83e94db8f64d5a3dbb5af4de0daf495c6565ba3361860fb3808872431d0c",
+      "objects": {
+        "osc.o": "bdbe2ccd89d22d6cd13da58392fb69a365432e7e51b0cc5643ee6707fd76509b"
+      }
+    }
+  },
+  "inherited_without_independent_build_proof": [
+    "bin/dogrula_hizlandirma.bat"
+  ],
+  "launcher": "DEV-002",
+  "createPatch_git_blob": "28d2b579c532c9c1a1c3db63c7f89127af6dbff4",
+  "parent_manifest_sha256": "b119f46b8c3f1a6c0ec67e96d0c1ad7f71175031c4d2a3f143e617f4c4512a6e",
+  "excluded_from_windows_runtime": [
+    {
+      "path": "bin/dbus-1.dll",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "reason": "empty file"
+    },
+    {
+      "path": "bin/libfaAvalanche.dll",
+      "sha256": "7536cbd12ae19f340891d091bc5ea448d7b2a45388249a03c27ca4f91589d09d",
+      "reason": "unresolved local imports; optional library not supported"
+    },
+    {
+      "path": "bin/libmeshLibrary.dll",
+      "sha256": "b339b5df9db76f08695ffe169830b46b064ac496516cc1e36ecdfeaf22cbeac7",
+      "reason": "unresolved local imports; optional library not supported"
+    }
+  ],
+  "rebuild": "DEV-021 Windows v2106, HPC-022 CHT rebuilt with legacy source ordering. HPC-024 optional cellPoint plugin."
+}
