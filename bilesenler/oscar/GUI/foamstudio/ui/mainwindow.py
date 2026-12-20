@@ -34,6 +34,7 @@ from ..core.postfields import PostContext, compute, quantity
 from ..core.runner import FoamRunner, FoamJob
 from .console import Console
 from .graphics import CaseData, GraphicsView
+from ..core.live_fields import LIVE_ALL
 from .icons import icon, app_icon
 from .outline import OutlineView
 from .plots import ResidualPlot, ReportPlot, XYPlot
@@ -2791,7 +2792,7 @@ class MainWindow(FGMActions, QMainWindow):
                   (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"])
         live.enabled, live.interval, live.show = p["enabled"], p["interval"], p["show"]
         live.fields, live.surfaces = list(p["fields"]), list(p["surfaces"])
-        live.display = p["draw"].get("key", "")
+        live.display = p["draw"].get("key", "") if p["draw"].get("picked") else ""
         self.dialog_state["live"] = dict(p["draw"])
         if changed:
             self.set_dirty()
@@ -2819,7 +2820,7 @@ class MainWindow(FGMActions, QMainWindow):
         """Display quantity / colormap changed in the dialog: redraw from the last published frame now
         (the solver publishes every checked field; waiting for its next update is not needed)."""
         self.dialog_state["live"] = dict(draw)
-        self.model.live.display = draw.get("key", "")
+        self.model.live.display = draw.get("key", "") if draw.get("picked") else ""
         if self.graphics.live_active and self.live_monitor.current_status().attached:
             self._livefield_arm = True
             self.live_monitor.refresh()
@@ -2837,7 +2838,10 @@ class MainWindow(FGMActions, QMainWindow):
         if not (self._livefield_arm or self.graphics.live_active):
             return
         draw = dict(self.dialog_state.get("live") or {})
-        draw.setdefault("key", self.model.live.display)
+        # A single quantity only when the user picked one; otherwise every published field.
+        if not draw.pop("picked", False):
+            draw["key"] = LIVE_ALL
+        draw.setdefault("key", self.model.live.display or LIVE_ALL)
         try:
             shown = self.graphics.show_live(frame, **draw)
         except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run

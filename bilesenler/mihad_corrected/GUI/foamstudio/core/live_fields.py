@@ -427,6 +427,8 @@ class LiveReader:
 
 COMPONENTS = {"x": 0, "y": 1, "z": 2}
 
+LIVE_ALL = "*"          # display key: every published field side by side
+
 
 def display_keys(frame: LiveFrame) -> list[tuple[str, str]]:
     """Gösterilebilir büyüklükler: [(anahtar, etiket)]. Vektör alanı: büyüklük ve bileşenler."""

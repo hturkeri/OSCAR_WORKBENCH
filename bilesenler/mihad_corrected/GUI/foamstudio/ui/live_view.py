@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLis
                                QPushButton, QStackedWidget, QWidget, QAbstractItemView)
 
 from ..core import live_fields
+from ..core.live_fields import LIVE_ALL
 from .widgets import FluentDialog, NumEdit, VecEdit, combo, group, set_combo
 
 POLL_MS = 200
@@ -198,13 +199,17 @@ class LiveFieldDialog(FluentDialog):
         self.quantity.setToolTip("Quantity drawn in the graphics window. Every checked field is published; "
                                  "switching here redraws at once from the last published values.")
         f.addRow("Display", self.quantity)
-        self._wanted = st.get("key") or live.display
+        # Default: every checked field side by side; a single quantity only when the user picked one.
+        self._wanted = (st.get("key") or LIVE_ALL) if st.get("picked") else LIVE_ALL
         self._checked = set(self.selected_fields())
         self._fill_quantities()
         self.cmap = combo([(c, c) for c in CMAPS], st.get("cmap", "jet"))
         f.addRow("Colormap", self.cmap)
         self.levels = NumEdit(int(st.get("levels", 20)), minimum=2, integer=True)
         f.addRow("Levels", self.levels)
+        self.banded = QCheckBox("Banded colours (off: smooth)")
+        self.banded.setChecked(bool(st.get("banded", False)))
+        f.addRow(self.banded)
         self.node = QCheckBox("Node values (smooth)")
         self.node.setChecked(st.get("node_values", True))
         f.addRow(self.node)
@@ -226,7 +231,7 @@ class LiveFieldDialog(FluentDialog):
 
         for w in (self.quantity, self.cmap):
             w.currentIndexChanged.connect(self._emit_redraw)
-        for w in (self.node, self.auto):
+        for w in (self.node, self.auto, self.banded):
             w.toggled.connect(self._emit_redraw)
 
         self.status_label = QLabel(status_text(live_fields.LiveStatus()))
@@ -249,10 +254,12 @@ class LiveFieldDialog(FluentDialog):
         checked = set(self.selected_fields())
         added = [n for n in self.selected_fields() if n not in getattr(self, "_checked", checked)]
         self._checked = checked
-        if added:
+        if added and current != LIVE_ALL:
             current = added[-1]          # a field just ticked is the one the user wants to see
         self.quantity.blockSignals(True)
         self.quantity.clear()
+        if self.selected_fields():
+            self.quantity.addItem("All checked fields (side by side)", LIVE_ALL)
         for name in self.selected_fields():
             if name in VECTOR_FIELDS or name.startswith("U"):
                 self.quantity.addItem(f"{name} magnitude", name)
@@ -279,8 +286,11 @@ class LiveFieldDialog(FluentDialog):
     def params(self) -> dict:
         return {"enabled": self.enabled.isChecked(), "interval": int(self.interval.value()),
                 "show": self.auto_show.isChecked(), "fields": self.selected_fields(), "surfaces": self.surfaces(),
-                "draw": {"key": self.quantity.currentData() or "", "cmap": self.cmap.currentData(),
+                "draw": {"key": self.quantity.currentData() or LIVE_ALL,
+                         "picked": (self.quantity.currentData() or LIVE_ALL) != LIVE_ALL,
+                         "cmap": self.cmap.currentData(),
                          "levels": int(self.levels.value()), "node_values": self.node.isChecked(),
+                         "banded": self.banded.isChecked(),
                          "auto_range": self.auto.isChecked(), "vmin": self.vmin.value(),
                          "vmax": self.vmax.value()}}
 
