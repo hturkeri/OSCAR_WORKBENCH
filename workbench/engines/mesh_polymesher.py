@@ -391,7 +391,7 @@ class PolyMesherEngine(CellEngine):
         except OSError:
             be = "?"
         idsha = file_sha256(Path(ident)) if ident and os.path.isfile(ident) else ""
-        return "v1|" + file_sha256(step) + "|" + be + "|" + idsha
+        return "v2|" + file_sha256(step) + "|" + be + "|" + idsha
 
     def _list_faces(self, ctx, backend: str, step: Path) -> dict:
         """Yüz listesi ve STEP ad eşlemesi; aynı STEP (sha256) + aynı polyMesher için önbellekten.
@@ -402,15 +402,10 @@ class PolyMesherEngine(CellEngine):
         import pickle
         cache = step.parent / self.FACE_CACHE
         key = self._face_cache_key(ctx, backend, step)
-        try:
-            with open(cache, "rb") as fh:
-                data = pickle.load(fh)
-            if isinstance(data, dict) and data.get("key") == key and (
-                    not data.get("needs_vtk") or (step.parent / "cad.vtk").is_file()):
-                ctx.log("Yüz listesi önbellekten (geometri değişmedi): MiHAD Mesher --list/--tessellate atlandı")
-                return data["info"]
-        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, KeyError, TypeError, ValueError):
-            pass
+        info = self._face_cache_read(cache, key, step.parent)
+        if info is not None:
+            ctx.log("Yüz listesi önbellekten (geometri değişmedi): MiHAD Mesher --list/--tessellate atlandı")
+            return info
         (step.parent / "cad.vtk").unlink(missing_ok=True)
         info = self._list_faces_uncached(ctx, backend, step)
         try:
@@ -419,6 +414,20 @@ class PolyMesherEngine(CellEngine):
         except OSError:
             pass
         return info
+
+    @staticmethod
+    def _face_cache_read(cache: Path, key: str, folder: Path):
+        """Önbellekteki yüz listesi (anahtar tutuyorsa ve gereken cad.vtk duruyorsa), yoksa None."""
+        import pickle
+        try:
+            with open(cache, "rb") as fh:
+                data = pickle.load(fh)
+            if isinstance(data, dict) and data.get("key") == key and (
+                    not data.get("needs_vtk") or (folder / "cad.vtk").is_file()):
+                return data["info"]
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, KeyError, TypeError, ValueError):
+            pass
+        return None
 
     def _list_faces_uncached(self, ctx, backend: str, step: Path) -> dict:
         _c, ident = upstream_output(ctx, "face_identities")
@@ -533,6 +542,34 @@ class PolyMesherEngine(CellEngine):
         unassigned = sorted(i for i in faces if i not in taken)
         return patches, missing, unassigned, labels
 
+    def _drop_boi_faces(self, ctx, info, patches, unassigned):
+        """BOI gövdelerinin (boiBody volume N) yalnız kendilerine ait yüzleri akışkan sınırı değildir: hiçbir yamaya
+        girmez. Geometrik ad eşlemesi düzlemsel BOI yan yüzlerini (ör. periyodik düzlemdeki) yanlışlıkla bir yamaya
+        katabiliyordu; polyMesher bunu 'face N belongs to the BOI volume' hatasıyla reddeder."""
+        boi = set()
+        for l in self._template(ctx) + list((ctx.cell.settings or {}).get("extra_cfg", []) or []):
+            a = str(l).split()
+            if len(a) >= 3 and a[0] == "boiBody" and a[1] == "volume":
+                try:
+                    boi.add(int(float(a[2])))
+                except ValueError:
+                    pass
+        fv = info.get("facevol") or {}
+        if not boi or not fv:
+            return patches, unassigned
+        drop = {f for f, vs in fv.items() if vs and set(vs) <= boi}
+        if not drop:
+            return patches, unassigned
+        out = []
+        for n, t, ids in patches:
+            keep = [i for i in ids if i not in drop]
+            gone = [i for i in ids if i in drop]
+            if gone:
+                ctx.log(f"Yama '{n}': BOI gövdesine ait {len(gone)} yüz çıkarıldı ({', '.join(map(str, gone))})")
+            if keep:
+                out.append((n, t, keep))
+        return out, [i for i in unassigned if i not in drop]
+
     def _apply_default_patch(self, ctx, patches, unassigned, labels):
         """Üst geometri 'default_patch' ipucu verirse (Swirler Designer: 'wall_swirler') eşleşmeyen yüzler o yamaya
         katılır — step_faces analitik olmayan yüzleri (SURFACE_OF_REVOLUTION / LINEAR_EXTRUSION) eşleyemez. İpucu
@@ -624,6 +661,7 @@ class PolyMesherEngine(CellEngine):
         info = self._list_faces(ctx, backend, step)
         patches, missing, unassigned, labels = self._patches_for(ctx, info)
         patches, unassigned = self._apply_default_patch(ctx, patches, unassigned, labels)
+        patches, unassigned = self._drop_boi_faces(ctx, info, patches, unassigned)
         for m in missing:
             ctx.log(f"UYARI: adlandırılmış seçim '{m}' STEP yüz adlarında bulunamadı (yama oluşturulmadı)")
         lines, bad = mc.apply_params(self._template(ctx), ctx.params or {})
@@ -1122,6 +1160,56 @@ class PolyMesherEngine(CellEngine):
         python = self.gui_python(ctx)          # ortam yoksa dosya yazmadan önce anlaşılır hata
         step = wd / "geometry.step"
         shutil.copyfile(step_src, step)
+        state = self._edit_state(ctx, step)
+        if not state.get("zones"):
+            try:
+                backend = self.backend(ctx)
+                if os.path.isfile(backend):
+                    info = self._list_faces(ctx, backend, step)
+                    patches, _m, _u, _l = self._patches_for(ctx, info)
+                    state["zones"] = [{"name": n, "type": t, "faces": ids} for n, t, ids in patches]
+            except EngineError:
+                pass
+        return self._edit_launch(ctx, gui, python, step, state)
+
+    # Düzenle'den önce arka planda (MiHAD penceresini dondurmadan) yapılacak hazırlık: yüz listesi / üçgenleme.
+    # Yeni projede ya da geometri değişince `--tessellate` büyük STEP'te dakikalar sürer; edit() GUI iş
+    # parçacığında çağrıldığı için bu iş önce denetleyicinin işçi iş parçacığında koşturulur (önbelleğe yazar),
+    # sonra edit() önbellekten anında açar.
+    def edit_prepare_needed(self, ctx) -> bool:
+        try:
+            _c, step_src = upstream_output(ctx, "step")
+            if not step_src or not os.path.isfile(step_src):
+                return False
+            backend = self.backend(ctx)
+            if not os.path.isfile(backend):
+                return False
+            wd = ctx.workdir
+            if self._edit_state(ctx, wd / "geometry.step").get("zones"):
+                return False
+            key = self._face_cache_key(ctx, backend, Path(step_src))   # anahtar STEP içeriğinden (kopya ile aynı)
+            return self._face_cache_read(wd / self.FACE_CACHE, key, wd) is None
+        except Exception:  # noqa: BLE001 - emin değilsek eski yol (edit içinde) sürer
+            return False
+
+    def edit_prepare(self, ctx) -> None:
+        _c, step_src = upstream_output(ctx, "step")
+        if not step_src or not os.path.isfile(step_src):
+            return
+        backend = self.backend(ctx)
+        if not os.path.isfile(backend):
+            return
+        wd = ctx.workdir
+        wd.mkdir(parents=True, exist_ok=True)
+        step = wd / "geometry.step"
+        shutil.copyfile(step_src, step)
+        ctx.log("MiHAD Mesher açılmadan önce geometri yüzleri okunuyor (büyük STEP'te birkaç dakika sürebilir)")
+        try:
+            self._list_faces(ctx, backend, step)
+        except EngineError as exc:
+            ctx.log(f"UYARI: yüz listesi alınamadı: {exc}")
+
+    def _edit_state(self, ctx, step: Path) -> dict:
         st = ctx.cell.settings or {}
         # hücrenin güncel ayarları (parametre/DP değerleri uygulanmış) GUI durumuna; önceki GUI durumu taban
         lines, _bad = mc.apply_params(self._template(ctx), ctx.params or {})
@@ -1129,7 +1217,7 @@ class PolyMesherEngine(CellEngine):
         state = mc.state_from_cfg(lines, base)
         state["volume"]["fluent"] = bool(st.get("fluent", True))
         state["geometry"] = str(step)
-        state["workdir"] = str(wd / "gui")
+        state["workdir"] = str(ctx.workdir / "gui")
         if base.get("volume") is not None:
             # son GUI kaydı hücrenin güncel ayarlarıyla (parametreler dahil) aynı cfg'yi veriyorsa GUI durumu AYNEN
             # verilir: cfg -> durum dönüşümü sayı türlerini/varsayılanları değiştirip GUI'nin ağ parmak izini bozmasın
@@ -1140,15 +1228,9 @@ class PolyMesherEngine(CellEngine):
             mdir = self.mesher_dir(ctx)
             if mc.cfg_from_state(exact, mdir) == mc.cfg_from_state(state, mdir):
                 state = exact
-        if not state.get("zones"):
-            try:
-                backend = self.backend(ctx)
-                if os.path.isfile(backend):
-                    info = self._list_faces(ctx, backend, step)
-                    patches, _m, _u, _l = self._patches_for(ctx, info)
-                    state["zones"] = [{"name": n, "type": t, "faces": ids} for n, t, ids in patches]
-            except EngineError:
-                pass
+        return state
+
+    def _edit_launch(self, ctx, gui, python, step: Path, state: dict):
         # önceki GUI kaydının sonuç kaydı (workflow) korunur: GUI, ayar parmak izi ve dosya damgası tutuyorsa
         # önceki ağı yeniden gösterir (kendi denetimi); tutmuyorsa yok sayar
         old = read_json_atomic(self.project_path(ctx), retries=1)
