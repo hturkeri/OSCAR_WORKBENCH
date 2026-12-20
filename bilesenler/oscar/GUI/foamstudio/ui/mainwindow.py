@@ -2632,6 +2632,7 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.set_status(self.live_monitor.current_status())
         self.live_monitor.status.connect(dlg.set_status)
         dlg.display.connect(self._livefield_apply)
+        dlg.redraw.connect(self._livefield_redraw)
         self._show_result_dialog("live", dlg)
 
     def _livefield_apply(self, p: dict):
@@ -2652,6 +2653,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         self._livefield_arm = True
         self.gtabs.setCurrentWidget(self.graphics)
+        self.live_monitor.refresh()              # new quantity at once from the last frame, then live updates
         surfaces = {s["name"]: s for s in live.surfaces}
         if self.live_monitor.request(interval=live.interval, fields=live.fields, surfaces=surfaces,
                                      publish_now=True):
@@ -2662,6 +2664,15 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             self.console.write("Live Field: no solver is publishing now; the display starts with the "
                                f"next Calculate (every {live.interval} iterations).")
+
+    def _livefield_redraw(self, draw: dict):
+        """Display quantity / colormap changed in the dialog: redraw from the last published frame now
+        (the solver publishes every checked field; waiting for its next update is not needed)."""
+        self.dialog_state["live"] = dict(draw)
+        self.model.live.display = draw.get("key", "")
+        if self.graphics.live_active and self.live_monitor.current_status().attached:
+            self._livefield_arm = True
+            self.live_monitor.refresh()
 
     def _livefield_status(self, st):
         if st.attached and st.running and self._livefield_run != st.run_id:

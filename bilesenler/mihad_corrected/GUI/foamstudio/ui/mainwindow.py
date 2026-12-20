@@ -88,13 +88,31 @@ def _designloop_target() -> str:
     return os.environ.get("DESIGNLOOP_SAVE_TO", "")
 
 
+def _workbench_cores() -> int | None:
+    """MiHAD Workbench'in geçirdiği işlemci sayısı (MIHAD_CFD_CORES, hücrenin Çalıştırma Konumu) ya da None.
+
+    Verildiğinde vakanın çekirdek sayısı odur: GUI tercihi (solver_processes) kullanılmaz, kullanıcıya sorulmaz."""
+    import os
+    try:
+        n = int(os.environ.get("MIHAD_CFD_CORES", "") or 0)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def _workbench_setup_case() -> bool:
+    """MiHAD Workbench Kurulum vakası: çözüm hücresi kendi kopyasını ayrıştırır; burada decomposePar gereksiz."""
+    import os
+    return os.environ.get("MIHAD_CFD_WB_KURULUM", "") == "1"
+
+
 class MainWindow(FGMActions, QMainWindow):
     def __init__(self, settings, inst: FoamInstallation | None):
         super().__init__()
         self.settings = settings
         self.inst = inst
         self.model = CaseModel()
-        self.model.run.cores = max(1, self.settings.get("solver_processes", 1, int))
+        self.model.run.cores = _workbench_cores() or max(1, self.settings.get("solver_processes", 1, int))
         self.case_dir: Path | None = None
         self.mesh_info: polymesh.MeshInfo | None = None
         self.patch_areas: dict[str, float] = {}
@@ -658,7 +676,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.case_dir = p
         self.model = CaseModel(title=p.name)
         if self.inst and self.inst.parallel_available:
-            self.model.run.cores = self.settings.get("solver_processes", 1, int)
+            self.model.run.cores = _workbench_cores() or self.settings.get("solver_processes", 1, int)
         self.runner.configure(self.inst, p)
         self.writer().write_minimal_controldict()
         self.model.save(p)
@@ -727,7 +745,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.warn("This case was not created with MiHAD CFD: the mesh and zones "
                               "are read, the physics set-up starts from defaults. Existing "
                               "dictionaries are only overwritten when you write the case.")
-        core_count_changed = self._confirm_case_processor_count(selected_cores)
+        core_count_changed = self._confirm_case_processor_count(selected_cores, forced=_workbench_cores())
         self.settings.add_recent(str(path))
         self.settings.set("last_dir", str(path.parent))
         self.console.write(f"Reading case {path} ...")
@@ -742,10 +760,19 @@ class MainWindow(FGMActions, QMainWindow):
         self._restart_field_baseline = self.writer().restart_field_signature()
         self._adopt_case_job()
 
-    def _confirm_case_processor_count(self, selected_cores: int) -> bool:
-        """Keep the selected count unless the user accepts the case partition count."""
+    def _confirm_case_processor_count(self, selected_cores: int, forced: int | None = None) -> bool:
+        """Keep the selected count unless the user accepts the case partition count.
+
+        `forced` (MiHAD Workbench: the cell's run location) wins and is applied without asking."""
         processors = [p for p in self.case_dir.iterdir()
                       if p.is_dir() and re.fullmatch(r"processor\d+", p.name)]
+        if forced:
+            old_saved_count = self.model.run.cores
+            self.model.run.cores = forced
+            if processors and len(processors) != forced:
+                self.console.warn(f"The case has {len(processors)} processor folders; MiHAD Workbench runs it on "
+                                  f"{forced} CPU cores (the Workbench update redistributes the latest result).")
+            return old_saved_count != forced
         if not processors:
             return False
         count = len(processors)
@@ -1164,7 +1191,10 @@ class MainWindow(FGMActions, QMainWindow):
             self.model.save(self.case_dir)
         self.dirty = True
         self.refresh_all()
-        if new_mesh and self.model.run.cores > 1 and ready:
+        if new_mesh and self.model.run.cores > 1 and ready and _workbench_setup_case():
+            self.console.write("MiHAD Workbench set-up case: the Solution cell decomposes its own copy; "
+                               "no decomposition here.")
+        elif new_mesh and self.model.run.cores > 1 and ready:
             if not self.inst or not self.inst.has_app("decomposePar"):
                 self.console.error("decomposePar is unavailable; the new mesh has not been decomposed.")
             else:
@@ -2742,6 +2772,7 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.set_status(self.live_monitor.current_status())
         self.live_monitor.status.connect(dlg.set_status)
         dlg.display.connect(self._livefield_apply)
+        dlg.redraw.connect(self._livefield_redraw)
         self._show_result_dialog("live", dlg)
 
     def _livefield_apply(self, p: dict):
@@ -2762,6 +2793,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         self._livefield_arm = True
         self.gtabs.setCurrentWidget(self.graphics)
+        self.live_monitor.refresh()              # new quantity at once from the last frame, then live updates
         surfaces = {s["name"]: s for s in live.surfaces}
         if self.live_monitor.request(interval=live.interval, fields=live.fields, surfaces=surfaces,
                                      publish_now=True):
@@ -2772,6 +2804,15 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             self.console.write("Live Field: no solver is publishing now; the display starts with the "
                                f"next Calculate (every {live.interval} iterations).")
+
+    def _livefield_redraw(self, draw: dict):
+        """Display quantity / colormap changed in the dialog: redraw from the last published frame now
+        (the solver publishes every checked field; waiting for its next update is not needed)."""
+        self.dialog_state["live"] = dict(draw)
+        self.model.live.display = draw.get("key", "")
+        if self.graphics.live_active and self.live_monitor.current_status().attached:
+            self._livefield_arm = True
+            self.live_monitor.refresh()
 
     def _livefield_status(self, st):
         if st.attached and st.running and self._livefield_run != st.run_id:
