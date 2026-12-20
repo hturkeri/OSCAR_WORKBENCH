@@ -14,7 +14,7 @@ def prepare(source, destination, mechanism=None):
     cfg=meta['source_metadata']['config']
     if mechanism:
         cfg['mechanism']=str(mechanism)
-    gas=load_mechanism(cfg,search=(source,Path(meta.get('source',source))))
+    gas=load_mechanism(cfg,search=(source,Path(meta.get('source',source)),source.parent/'manifold'))
     with np.load(source/'table.npz') as data:
         axes={key:data[key].copy() for key in ('Zmean','Zseg','c','eta')}
         names=list(map(str,data['columns']));values=data['values'].copy()
