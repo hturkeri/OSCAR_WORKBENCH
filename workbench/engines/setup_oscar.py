@@ -397,7 +397,7 @@ class OscarSetupEngine(CellEngine):
     # MiHAD CFD'de bu vakada koşulan çözümün verisi (Fluent'teki "data"): sonuç zamanları (>0), processor*,
     # postProcessing, günlükler ve artık geçmişi. Vaka yeniden kurulurken (Düzenle / güncelle) ağ aynı kaldıkça korunur;
     # yoksa Workbench'i kaydedip yeniden açınca ya da modeli değiştirince MiHAD CFD sonuçsuz açılıyordu.
-    _RESULT_FILES = ("foamstudio_residuals.json",)
+    _RESULT_FILES = ("foamstudio_residuals.json", "foamstudio_session.json")
 
     @staticmethod
     def _is_result_item(p: Path) -> bool:
@@ -429,8 +429,8 @@ class OscarSetupEngine(CellEngine):
 
     def _stash_results(self, case: Path, workdir: Path, log) -> dict | None:
         items = [p for p in sorted(case.iterdir()) if self._is_result_item(p)] if case.is_dir() else []
-        if not any(p.is_dir() for p in items):
-            return None                                   # çözülmemiş vaka: korunacak veri yok
+        if not any(p.is_dir() or p.name in self._RESULT_FILES for p in items):
+            return None                                   # çözülmemiş, oturumsuz vaka: korunacak veri yok
         stash = Path(workdir) / "_result_keep"
         if stash.exists() and any(stash.iterdir()):
             # önceki bir kurulum yarıda kalmış: içindeki veri silinmez, yeni öğeler yanına taşınır

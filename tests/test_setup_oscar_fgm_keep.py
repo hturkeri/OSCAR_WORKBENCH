@@ -84,3 +84,14 @@ def test_unsolved_case_has_nothing_to_keep(tmp_path):
     case = _case(tmp_path)
     (case / "0").mkdir()
     assert OscarSetupEngine()._stash_results(case, tmp_path, lambda *_: None) is None
+
+
+def test_session_file_kept_without_results(tmp_path):
+    """Çözülmemiş vakada da MiHAD CFD oturum dosyası (konsol, grafik durumu) korunur."""
+    eng, case = OscarSetupEngine(), _case(tmp_path)
+    (case / "constant" / "polyMesh" / "points").write_text("p1")
+    (case / "constant" / "polyMesh" / "owner").write_text("o1")
+    (case / "foamstudio_session.json").write_text('{"console": [["x", null]]}')
+    kept = _rebuild(eng, case, tmp_path, "p1")
+    assert kept is not None
+    assert (case / "foamstudio_session.json").read_text() == '{"console": [["x", null]]}'

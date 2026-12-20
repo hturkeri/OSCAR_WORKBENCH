@@ -54,6 +54,19 @@ from .fgm_actions import FGMActions
 from .live_view import LiveFieldDialog, LiveFieldMonitor
 
 RES_FILE = "foamstudio_residuals.json"
+# Console lines, report plots, graphics and dialog state of the case: a reopened window
+# (also after a MiHAD Workbench restart) continues where the last one stopped.
+SESSION_FILE = "foamstudio_session.json"
+SESSION_GRAPHICS = ("contour", "vector", "pathline")
+
+
+def _float_or_none(name: str):
+    """Time folder name -> its value when it is a time after 0, else None."""
+    try:
+        t = float(name)
+    except ValueError:
+        return None
+    return t if t > 0 else None
 CONSTRAINT_MESH_TYPES = {"empty": "empty", "cyclic": "cyclic", "cyclicAMI": "cyclic",
                          "cyclicACMI": "cyclic", "cyclicSlip": "cyclic", "wedge": "wedge",
                          "processor": "constraint", "processorCyclic": "constraint"}
@@ -139,6 +152,12 @@ class MainWindow(FGMActions, QMainWindow):
         self.residual_history: list[dict] = []
         self.report_plots: dict[str, ReportPlot] = {}
         self.report_values: dict[str, dict[int, dict]] = {}
+        self.report_points: dict[str, list[list]] = {}     # plotted report points (session file)
+        self._session_mark = None
+        self._session_timer = QTimer(self)
+        self._session_timer.setInterval(20000)
+        self._session_timer.timeout.connect(lambda: self._save_session(only_if_changed=True))
+        self._session_timer.start()
         self.fo_map: dict[str, tuple[str, str | None]] = {}
         self.dialog_state: dict[str, dict] = {}
         self._stop_requested = False
@@ -705,6 +724,7 @@ class MainWindow(FGMActions, QMainWindow):
             if i >= 0:
                 self.gtabs.removeTab(i)
         self.report_values = {}
+        self.report_points = {}
         self.mesh_info = None
         self.graphics.clear_case()
         self.dialog_state.get("mesh", {}).pop("surfaces", None)
@@ -737,9 +757,12 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             candidate = CaseModel(title=path.name, managed=False)
         selected_cores = self.model.run.cores
+        self._save_session()
         self._reset_session()
         self.case_dir = path
         self.runner.configure(self.inst, path)
+        session = self._read_session()
+        self._restore_console(session)
         self.model = candidate
         if not candidate.managed:
             self.console.warn("This case was not created with MiHAD CFD: the mesh and zones "
@@ -754,9 +777,11 @@ class MainWindow(FGMActions, QMainWindow):
             preview = self.settings.get("preview_boundary_on_open", False, bool)
             self.after_mesh_read(display=preview, announce=True)
         self._load_residual_history()
+        self._restore_session(session)
         self.dirty = core_count_changed
         self.refresh_all()
-        self.show_page("general")
+        page = session.get("page") if session else None
+        self.show_page(page if page in self.pages else "general")
         self._restart_field_baseline = self.writer().restart_field_signature()
         self._adopt_case_job()
 
@@ -1094,6 +1119,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.residual_history = []
         self.residual_plot.clear()
         self.report_values = {}
+        self.report_points = {}
         for plot in self.report_plots.values():
             plot.clear()
         self.graphics.data = None
@@ -1775,6 +1801,7 @@ class MainWindow(FGMActions, QMainWindow):
         for p in self.report_plots.values():
             p.clear()
         self.report_values = {}
+        self.report_points = {}
         self.bc_changed_since_run = False
         self._restart_field_baseline = w.restart_field_signature()
         self.model.save(self.case_dir)
@@ -2174,6 +2201,7 @@ class MainWindow(FGMActions, QMainWindow):
             for lab, val in rec["r"].items():
                 self.residual_plot.add_point(lab, rec["i"], val)
         self.report_values = {}
+        self.report_points = {}
         for rp in self.report_plots.values():
             rp.clear()
 
@@ -2503,14 +2531,14 @@ class MainWindow(FGMActions, QMainWindow):
                 sum_type = rep.operation in ("mass-flow-rate", "integral") or rep.kind == "force"
                 if len(per) == 1:
                     if rp:
-                        rp.add_point(rep_name, it, val)
+                        self._report_point(rp, rep_name, rep_name, it, val)
                 elif sum_type:
                     if rp:
-                        rp.add_point(rep_name, it, sum(per.values()))
+                        self._report_point(rp, rep_name, rep_name, it, sum(per.values()))
                 else:
                     if rp:
                         for s, v in per.items():
-                            rp.add_point(f"{rep_name}:{s}", it, v)
+                            self._report_point(rp, rep_name, f"{rep_name}:{s}", it, v)
         elif kind == "converged":
             self._flush_row(raw)
             self.console.write(f"\n  ! {ev[1]} solution is converged", "#2e7d32")
@@ -2638,6 +2666,128 @@ class MainWindow(FGMActions, QMainWindow):
                                                   encoding="utf-8")
         except OSError:
             pass
+        self._save_session()
+
+    # ------------------------------------------------------------------ #
+    # Session file: what the window showed, so close / reopen continues as it was.
+    # ------------------------------------------------------------------ #
+    def _report_point(self, rp, rep_name: str, label: str, it, val):
+        self.report_points.setdefault(rep_name, []).append([label, it, float(val)])
+        rp.add_point(label, it, val)
+
+    def _session_state(self) -> dict:
+        def jsonable(value):
+            try:
+                json.dumps(value)
+                return True
+            except (TypeError, ValueError):
+                return False
+        state = {"version": 1, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "console": self.console.session_lines(),
+                 "reports": self.report_points,
+                 "dialogs": {k: v for k, v in self.dialog_state.items() if jsonable(v)}}
+        page = self.pages_stack.currentWidget()
+        state["page"] = next((k for k, w in self.pages.items() if w is page), None)
+        tab = self.gtabs.currentWidget()
+        state["tab"] = ("graphics" if tab is self.graphics else "residuals" if tab is self.residual_plot
+                        else next((f"report:{k}" for k, w in self.report_plots.items() if w is tab), None))
+        kind, params = self.graphics.current
+        if kind in SESSION_GRAPHICS and self.graphics.data is not None and jsonable(params):
+            state["graphics"] = [kind, params]
+            try:
+                state["camera"] = [list(map(float, c)) for c in self.graphics.plotter.camera_position]
+            except Exception:  # noqa: BLE001 - no camera yet
+                pass
+        return state
+
+    def _save_session(self, only_if_changed: bool = False):
+        if self.case_dir is None or not self.case_dir.is_dir():
+            return
+        mark = (self.console.written, len(self.residual_history),
+                sum(len(v) for v in self.report_points.values()), id(self.case_dir))
+        if only_if_changed and mark == self._session_mark:
+            return
+        try:
+            state = self._session_state()
+            target = self.case_dir / SESSION_FILE
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, target)
+            self._session_mark = mark
+        except Exception:  # noqa: BLE001 - never break the GUI for the session file
+            pass
+
+    def _read_session(self) -> dict:
+        try:
+            data = json.loads((self.case_dir / SESSION_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _restore_console(self, session: dict):
+        self.console.begin_session()
+        if self.console.restore_lines(session.get("console")):
+            self.console.write(f"---- previous session (saved {session.get('saved', '?')}) ----",
+                               "#7a7a7a")
+
+    def _results_exist(self) -> bool:
+        def has_time(folder: Path) -> bool:
+            try:
+                return any(d.is_dir() and _float_or_none(d.name) is not None
+                           and ((d / "U").exists() or (d / "p").exists())
+                           for d in folder.iterdir())
+            except OSError:
+                return False
+        return self.case_dir is not None and (has_time(self.case_dir) or
+                                              (self.case_dir / "processor0").is_dir()
+                                              and has_time(self.case_dir / "processor0"))
+
+    def _restore_session(self, session: dict):
+        if not session:
+            return
+        dialogs = session.get("dialogs")
+        if isinstance(dialogs, dict):
+            for k, v in dialogs.items():
+                if isinstance(v, dict):
+                    self.dialog_state[k] = v
+        reports = session.get("reports")
+        if isinstance(reports, dict) and reports and self.model.reports:
+            try:
+                self._prepare_report_plots(self.writer())
+            except Exception:  # noqa: BLE001
+                pass
+            for name, points in reports.items():
+                rp = self.report_plots.get(name)
+                if rp is None or not isinstance(points, list):
+                    continue
+                for pt in points:
+                    if isinstance(pt, list) and len(pt) == 3:
+                        self._report_point(rp, name, str(pt[0]), pt[1], pt[2])
+        tab = session.get("tab")
+        target = (self.residual_plot if tab == "residuals" else
+                  self.report_plots.get(tab[7:]) if isinstance(tab, str) and tab.startswith("report:")
+                  else None)
+        if target is not None:
+            self.gtabs.setCurrentWidget(target)
+        graphics = session.get("graphics")
+        if (isinstance(graphics, list) and len(graphics) == 2 and graphics[0] in SESSION_GRAPHICS
+                and isinstance(graphics[1], dict) and self._results_exist()):
+            camera = session.get("camera")
+
+            def shown():
+                if isinstance(camera, list) and len(camera) == 3:
+                    try:
+                        self.graphics.plotter.camera_position = [tuple(c) for c in camera]
+                        self.graphics.plotter.render()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if target is not None:
+                    self.gtabs.setCurrentWidget(target)
+
+            self.graphics.current = (graphics[0], graphics[1])
+            self.console.write(f"Restoring the {graphics[0]} display of the previous session ...")
+            self.reload_graphics(then=shown, on_error=lambda: setattr(
+                self.graphics, "current", ("mesh", {})))
 
     def _load_residual_history(self):
         self.residual_history = []
@@ -3265,6 +3415,8 @@ class MainWindow(FGMActions, QMainWindow):
         if not self.maybe_save():
             ev.ignore()
             return
+        self._save_session()
+        self._session_timer.stop()
         self._job_scan.stop()
         try:
             self.graphics.plotter.close()
