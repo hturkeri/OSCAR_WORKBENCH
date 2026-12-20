@@ -124,15 +124,23 @@ class OutlineView(QWidget):
         e["dpm"].setText(0, f"Discrete Phase ({'On' if mm.dpm.enabled else 'Off'})")
         e["ignition"].setText(0, f"Spark Ignition ({'On' if mm.ignition.enabled else 'Off'})")
         e["ignition"].setHidden(not mm.fgm_on)
-        inj = e["dpm"]
-        inj.takeChildren()
-        if mm.dpm.enabled:
+        dpm = e["dpm"]
+        dpm.takeChildren()
+        e.pop("injections", None)
+        if mm.fgm_on:
+            # MSH: Models > Discrete Phase > Injections > <injection>
+            inj = QTreeWidgetItem(["Injections"])
+            inj.setData(0, Qt.UserRole, "injections")
+            inj.setIcon(0, icon("spray"))
+            dpm.addChild(inj)
+            e["injections"] = inj
             for j in mm.dpm.injections:
                 it = QTreeWidgetItem([f"{j.name} ({j.material})"])
-                it.setData(0, Qt.UserRole, "dpm")
+                it.setData(0, Qt.UserRole, f"injection:{j.name}")
                 it.setIcon(0, icon("inlet"))
                 inj.addChild(it)
             inj.setExpanded(True)
+            dpm.setExpanded(True)
         # materials
         fl = e["materials-fluid"]
         fl.takeChildren()

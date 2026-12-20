@@ -19,7 +19,8 @@ from ..core import fgmlink
 from ..core.fgmtable import FGMTable, pressures_match
 from ..core.model import FGM_SOLVERS, FGM_SOLVER_INFO, FGMModel
 from ..core.runner import FoamJob
-from .dialogs.fgm_dialogs import (SpeciesModelDialog, DiscretePhaseDialog, SparkIgnitionDialog,
+from .dialogs.fgm_dialogs import (SpeciesModelDialog, DiscretePhaseDialog, InjectionsDialog,
+                                  SparkIgnitionDialog,
                                   TableViewerDialog)
 
 PYTHON_HELP = ("The FGM table generator needs Python 3.10+ with the packages cantera, numpy "
@@ -138,16 +139,37 @@ class FGMActions:
         self._species_dlg = dlg
         dlg.show()
 
+    def _dpm_needs_fgm(self) -> bool:
+        if self.model.models.fgm_on:
+            return False
+        QMessageBox.information(self, "Discrete Phase", "The spray (discrete phase) model "
+                                "of the FGM solvers needs Species > Partially Premixed "
+                                "Combustion (FGM). Enable it first.")
+        return True
+
+    def _dpm_applied(self, old_solver: str):
+        """Common tail after the discrete phase settings or injections change."""
+        m = self.model
+        w = self.writer()
+        if m.models.dpm.enabled and not w.spray:
+            if m.general.fgm_solver == "auto" or m.general.fgm_solver == "reactingFGMFoam":
+                new = "simpleSprayFGMFOAM" if m.general.time == "steady" else "sprayFGMFoam"
+                if m.general.fgm_solver != "auto":
+                    m.general.fgm_solver = new
+                self.console.write(f"Discrete phase on: FGM spray solver {new}.")
+        self.solver_family_changed(old_solver)
+        self.set_dirty()
+        self.refresh_all(keep_page=True)
+
     def edit_dpm(self):
         m = self.model
-        if not m.models.fgm_on:
-            QMessageBox.information(self, "Discrete Phase", "The spray (discrete phase) model "
-                                    "of the FGM solvers needs Species > Partially Premixed "
-                                    "Combustion (FGM). Enable it first.")
+        if self._dpm_needs_fgm():
             return
         if getattr(self, "_dpm_dlg", None) is not None:
             self._dpm_dlg.raise_()
             return
+        if getattr(self, "_injections_dlg", None) is not None:
+            self._injections_dlg.close()
         dlg = DiscretePhaseDialog(m.models.dpm, self, self)
         self._dpm_dlg = dlg
         dlg.setAttribute(Qt.WA_DeleteOnClose)
@@ -156,22 +178,52 @@ class FGMActions:
                 return
             old = self.writer().solver
             m.models.dpm = dlg.result()
-            w = self.writer()
-            if m.models.dpm.enabled and not w.spray:
-                if m.general.fgm_solver == "auto" or m.general.fgm_solver == "reactingFGMFoam":
-                    new = "simpleSprayFGMFOAM" if m.general.time == "steady" else "sprayFGMFoam"
-                    if m.general.fgm_solver != "auto":
-                        m.general.fgm_solver = new
-                    self.console.write(f"Discrete phase on: FGM spray solver {new}.")
             self.console.write(f"Discrete phase {'on' if m.models.dpm.enabled else 'off'}: "
                                f"{len(m.models.dpm.injections)} injection(s), breakup "
-                               f"{m.models.dpm.breakup}, wall {m.models.dpm.wall_interaction}.")
-            self.solver_family_changed(old)
-            self.set_dirty()
-            self.refresh_all(keep_page=True)
+                               f"{m.models.dpm.breakup}; particle boundary conditions in "
+                               "Boundary Conditions > DPM.")
+            self._dpm_applied(old)
         dlg.accepted.connect(apply)
         dlg.destroyed.connect(lambda *_: setattr(self, "_dpm_dlg", None))
         dlg.show()
+        return dlg
+
+    def edit_injections(self, select: str | None = None, edit: bool = False):
+        """MSH Discrete Phase > Injections list (tree item, ribbon Injections...)."""
+        m = self.model
+        if self._dpm_needs_fgm():
+            return None
+        dpm_dlg = getattr(self, "_dpm_dlg", None)
+        if dpm_dlg is not None:
+            # The open Discrete Phase dialog owns a working copy: edit that one.
+            dpm_dlg.raise_()
+            dlg = dpm_dlg.open_injections(select)
+        else:
+            dlg = getattr(self, "_injections_dlg", None)
+            if dlg is None:
+                def changed():
+                    if self.model is not m:
+                        return
+                    old = self.writer().solver
+                    d = m.models.dpm
+                    if d.injections and not d.enabled:
+                        d.enabled = True
+                        self.console.write("Discrete phase on (injection created).")
+                    self.console.write(f"Injections: {len(d.injections)} "
+                                       f"({', '.join(j.name for j in d.injections) or '-'}).")
+                    self._dpm_applied(old)
+                dlg = InjectionsDialog(m.models.dpm.injections, self, self, on_change=changed)
+                dlg.setAttribute(Qt.WA_DeleteOnClose)
+                dlg.destroyed.connect(lambda *_: setattr(self, "_injections_dlg", None))
+                self._injections_dlg = dlg
+                dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+            if select:
+                dlg.select(select)
+        if edit and select and dlg.select(select):
+            dlg._edit()
+        return dlg
 
     def display_ignition(self, ignition):
         from ..core import polymesh

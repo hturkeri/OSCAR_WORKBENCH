@@ -157,6 +157,17 @@ class DPMModel:
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil
     injections: list = field(default_factory=list)
 
+    def boundary_interaction(self, bc) -> dict:
+        """Particle boundary condition of one zone (MSH Boundary Conditions > DPM tab).
+
+        Walls reflect (normal 1, tangent 1) and openings let particles escape
+        unless the zone has its own entry in ``wall_interactions``."""
+        is_wall = bc.zone_type == "wall" or bc.mesh_type == "wall"
+        saved = self.wall_interactions.get(bc.name, {})
+        return {"type": saved.get("type", "rebound" if is_wall else "escape"),
+                "normal": float(saved.get("normal", 1.0)),
+                "tangent": float(saved.get("tangent", 1.0))}
+
 
 @dataclass
 class IgnitionModel:
