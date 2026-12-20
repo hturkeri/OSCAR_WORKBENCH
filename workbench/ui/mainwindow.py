@@ -885,7 +885,7 @@ class MainWindow(QMainWindow):
 
     def about(self):
         QMessageBox.about(self, APP_TITLE, f"<b>MiHAD Workbench</b><br>{APP_FULL_NAME}<br><br>Proje şeması tabanlı mühendislik iş akışı.<br>"
-                          "Geometri: persistCAD · Ağ: MiHAD Mesher · Çözücü: MiHAD CFD / OpenFOAM")
+                          "Geometri: MitCad · Ağ: MiHAD Mesher · Çözücü: MiHAD (OpenFOAM v2106)")
 
     def connection_help(self):
         QMessageBox.information(self, "Bağlantı Yöntemleri", (

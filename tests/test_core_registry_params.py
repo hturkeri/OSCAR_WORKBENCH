@@ -5,16 +5,23 @@ import pytest
 from core_support import *  # noqa: F401,F403
 
 from workbench.core.params import ExpressionError, dp_dirname, expression_refs, safe_eval
-from workbench.core.registry import (CONNECTION_RULES, DEFAULT_ENGINE_IDS, TEMPLATES, TOOLBOX, CellType,
+from workbench.core.registry import (CONNECTION_RULES, DEFAULT_ENGINE_IDS, LEGACY_TEMPLATES, TEMPLATES, TOOLBOX, CellType,
                                      can_flow, multi_input)
 from workbench.core.settings import WorkbenchSettings, default_config_path
 
 
 def test_templates_and_toolbox():
     ids = [t for _, ts in TOOLBOX for t in ts]
-    assert ids == ["fluid_flow", "fluid_flow_corrected", "fluid_flow_private", "geometry", "geometry_mitcad", "mesh",
-                   "oscar", "mihad_corrected", "oscar_private",
+    assert ids == ["fluid_flow_corrected", "geometry_mitcad", "mesh", "mihad_corrected",
                    "results", "external_data", "requirements", "swirler_designer", "doe", "direct_opt"]
+    # araç kutusundan kaldırılanlar eski projeler için kayıtlı kalır
+    assert set(LEGACY_TEMPLATES) == {"fluid_flow", "fluid_flow_private", "geometry", "oscar", "oscar_private"}
+    assert set(LEGACY_TEMPLATES) <= set(TEMPLATES) and not set(LEGACY_TEMPLATES) & set(ids)
+    assert set(ids) | set(LEGACY_TEMPLATES) == set(TEMPLATES)
+    assert (TEMPLATES["mihad_corrected"].title, TEMPLATES["fluid_flow_corrected"].title) == ("MiHAD", "Akış Analizi (MiHAD)")
+    for tid in ("fluid_flow_corrected", "mesh", "geometry_mitcad"):      # yeni sistemlerde CAD MitCad
+        assert TEMPLATES[tid].engine_ids[CellType.GEOMETRY] == "mitcad", tid
+    assert TEMPLATES["geometry"].engine_ids[CellType.GEOMETRY] == "persistcad"
     ff = TEMPLATES["fluid_flow"]
     assert ff.cells == [CellType.GEOMETRY, CellType.MESH, CellType.SETUP, CellType.SOLUTION, CellType.RESULTS]
     assert ff.engine_ids[CellType.MESH] == "polymesher"

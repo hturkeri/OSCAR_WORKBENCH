@@ -1295,7 +1295,8 @@ class SchematicScene(QGraphicsScene):
         m = QMenu()
         m.setObjectName(f"cellMenu_{uid}")
         sw_up = c.swirler_upstream(uid) if t == "geometry" and hasattr(c, "swirler_upstream") else None
-        label = {"geometry": "Düzenle (persistCAD)…", "mesh": "Düzenle (MiHAD Mesher)…", "setup": "Düzenle (MiHAD CFD)…",
+        gtool = c.geometry_tool_title(uid) if t == "geometry" and hasattr(c, "geometry_tool_title") else "MitCad"
+        label = {"geometry": f"Düzenle ({gtool})…", "mesh": "Düzenle (MiHAD Mesher)…", "setup": "Düzenle (MiHAD CFD)…",
                  "solution": "MiHAD CFD'de Aç…", "results": "Sonuçları Aç…",
                  "external_data": "Uygulamada Aç…", "swirler_design": "Düzenle (Swirler Designer)…",
                  "requirements": "Düzenle (İsterler)…"}.get(t, "Düzenle…")
@@ -1341,10 +1342,10 @@ class SchematicScene(QGraphicsScene):
             self._act(m, "Uygunluk Raporu…", lambda: c.requirements_report(uid), "act_req_report")
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         if t == "geometry" and sw_up:
-            self._act(m, "persistCAD'de Görüntüle", lambda: c.view_geometry_in_persistcad(uid),
+            self._act(m, f"{gtool}'de Görüntüle", lambda: c.view_geometry_in_persistcad(uid),
                       "act_view_persistcad", norm_state(cell.state) == "uptodate" or bool((cell.outputs or {}).get("step")))
             self._act(m, "Swirler Designer'ı Aç", lambda: c.edit_cell(sw_up), "act_open_swirler_designer", not busy)
-            self._act(m, "STEP İçe Aktar (persistCAD)…", lambda: self.actionRequested.emit("import_step", uid),
+            self._act(m, f"STEP İçe Aktar ({gtool})…", lambda: self.actionRequested.emit("import_step", uid),
                       "act_import_step", False)   # geometri swirler'dan gelir
             self._act(m, "Dosya Konumunu Aç", lambda: self.actionRequested.emit("open_folder", uid), "act_open_folder")
         elif t == "geometry":

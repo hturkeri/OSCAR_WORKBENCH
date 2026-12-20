@@ -134,7 +134,8 @@ def test_5_transfer_to_and_from_new(prj):
     prj.add_system("fluid_flow")
     b = prj.transfer_to_new("A2", "oscar")
     assert prj.cells[b.cells[0]].type == CellType.SETUP and kinds(prj, "transfer") == [("A2", "B1")]
-    assert "oscar" in prj.transfer_to_new_templates("A2")
+    # araç kutusundaki çözücü MiHAD; eski MiHAD CFD Çözücü yalnız eski projelerde (doğrudan add/transfer çalışır)
+    assert "mihad_corrected" in prj.transfer_to_new_templates("A2") and "oscar" not in prj.transfer_to_new_templates("A2")
     c = prj.transfer_from_new("B1", "mesh")          # B1 Setup çoklu kaynak -> yeni Mesh sistemi
     assert ("C2", "B1") in kinds(prj, "transfer")
     assert "mesh" in prj.transfer_from_new_templates("B1")

@@ -551,7 +551,8 @@ class ProjectController(QObject):
         cell = self.project.cells.get(uid)
         sw = self.swirler_upstream(uid) if cell is not None else None
         if sw is not None:
-            # Geometri Swirler Designer'dan geliyor: çift tık / Düzenle aktarılan akış alanını persistCAD'de açar
+            # Geometri Swirler Designer'dan geliyor: çift tık / Düzenle aktarılan akış alanını CAD'de (MitCad ya da
+            # eski projelerde persistCAD) açar
             # (Swirler Designer'ın kendisi Swirler Tasarımı hücresinden açılır).
             from .icons import norm_state as _ns
             st = _ns(cell.state)
@@ -562,12 +563,12 @@ class ProjectController(QObject):
                     return False
                 if not _after_update:
                     up = self.updater
-                    ok = self._run(f"{uid} persistCAD'de açılmadan önce güncelleme",
+                    ok = self._run(f"{uid} {self.geometry_tool_title(uid)}'de açılmadan önce güncelleme",
                                    lambda c: all(up.update_cell(u, cancel=c) for u in dict.fromkeys(stale)))
                     if ok:
                         self._pending_edit = uid
                     return ok
-            self.logMessage.emit("info", f"{uid}: Swirler akış alanı ({sw}) persistCAD'de açılıyor")
+            self.logMessage.emit("info", f"{uid}: Swirler akış alanı ({sw}) {self.geometry_tool_title(uid)}'de açılıyor")
             return self.view_geometry_in_persistcad(uid)
         eng = self.engine_for(cell) if cell else None
         if eng is None:
@@ -1195,8 +1196,9 @@ class ProjectController(QObject):
         return html_p, csv_p
 
     def view_geometry_in_persistcad(self, uid):
-        """Geometri hücresinin (Swirler'den gelen) STEP'ini persistCAD'de salt görüntüle."""
+        """Geometri hücresinin (Swirler'den gelen) STEP'ini hücrenin CAD'inde (MitCad / persistCAD) salt görüntüle."""
         cell = self.project.cells.get(uid)
+        tool = self.geometry_tool_title(uid)
         eng = self.engine_for(cell) if cell else None
         fn = getattr(eng, "view_step", None)
         try:
@@ -1207,10 +1209,10 @@ class ProjectController(QObject):
                 return self.open_path(step)
             fn(self.make_context(uid))
         except Exception as exc:  # noqa: BLE001
-            self.statusMessage.emit(f"{uid}: persistCAD'de görüntülenemedi: {exc}")
-            self.logMessage.emit("warning", f"{uid}: persistCAD'de görüntülenemedi: {exc}")
+            self.statusMessage.emit(f"{uid}: {tool}'de görüntülenemedi: {exc}")
+            self.logMessage.emit("warning", f"{uid}: {tool}'de görüntülenemedi: {exc}")
             return False
-        self.statusMessage.emit(f"{uid}: STEP persistCAD'de açıldı (salt görüntüleme)")
+        self.statusMessage.emit(f"{uid}: STEP {tool}'de açıldı (salt görüntüleme)")
         return True
 
     # ------------------------------------------------------------------ Geometri hücresi belgesi (ANSYS gibi projeye ait)

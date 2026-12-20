@@ -344,3 +344,25 @@ def test_real_cli_update(tmp_path):
     step = tmp_path / "dp0" / "geometry.step"
     imp = gm.import_step_document(tmp_path / "imp", step, ts)
     assert json.loads(imp.read_text())["features"][0]["type"] == "base"
+
+
+def test_swirler_designer_feeds_mitcad_geometry(tmp_path):
+    """persistCAD araç kutusundan kalktı: Swirler Designer → Geometri (MitCad) CFD STEP'ini olduğu gibi geçirir."""
+    from workbench.engines import fake as F
+    step = tmp_path / "cfd.step"
+    step.write_text(F.fake_cylinder_step(5.0, 10.0))
+    sw = make_cell("S1", CellType.SWIRLER_DESIGN, "swirler_design", outputs={"cfd_step": str(step)})
+    eng = MitCadEngine()
+    assert eng.accepts(sw)
+    cell = make_cell(engine_id="mitcad")
+    ctx = make_ctx(cell, tmp_path / "geo", inputs=[sw], tool_settings=settings(mitcad_dir=str(tmp_path / "yok")))
+    assert eng.validate(ctx) == []                       # mitcad-cli gerekmez
+    res = eng.update(ctx)
+    assert res.ok and res.outputs["source"] == "swirler"
+    assert Path(res.outputs["step"]).read_text() == step.read_text()
+    with pytest.raises(EngineError, match="Swirler"):
+        eng.import_step(ctx, str(step))
+    assert [p["key"] for p in eng.available_parameters(ctx)] == ["volume_mm3", "n_named_selections"]
+    empty = make_ctx(make_cell(engine_id="mitcad"), tmp_path / "g2",
+                     inputs=[make_cell("S2", CellType.SWIRLER_DESIGN, "swirler_design")])
+    assert "CFD STEP" in eng.validate(empty)[0]

@@ -158,9 +158,9 @@ def test_01_independent_system_drop_and_double_click(win):
     p = win.controller.project
     assert list(p.systems) == ["A"] and p.systems["A"].cells == ["A1", "A2", "A3", "A4", "A5"] and not p.links
     # çift tık
-    win.toolbox.tree.itemDoubleClicked.emit(win.toolbox.tree.item_for("geometry"), 0)
+    win.toolbox.tree.itemDoubleClicked.emit(win.toolbox.tree.item_for("geometry_mitcad"), 0)
     flush()
-    assert list(p.systems) == ["A", "B"] and p.systems["B"].template_id == "geometry"
+    assert list(p.systems) == ["A", "B"] and p.systems["B"].template_id == "geometry_mitcad"
     assert all(c.state in (S.UNFULFILLED, S.UPDATE_REQUIRED, S.ATTENTION) for c in p.cells.values())
 
 
@@ -270,7 +270,7 @@ def test_05_context_menu_transfer_to_new_and_from_new(win):
     fluid(win)
     p = win.controller.project
     update_via_ui(win)
-    ctx_trigger(win, "A2", "act_to_new_fluid_flow")          # Mesh -> yeni Akış: paylaşım (aynı tip hücre var)
+    ctx_trigger(win, "A2", "act_to_new_fluid_flow_corrected")    # Mesh -> yeni Akış: paylaşım (aynı tip hücre var)
     assert "B" in p.systems
     ctx_trigger(win, "A4", "act_to_new_results")
     res = [s for s in p.systems.values() if s.template_id == "results"]
@@ -760,7 +760,9 @@ def test_17_every_template_on_every_drop_zone(win):
     flush()
     tids = [t for _g, items in __import__("workbench.ui.model", fromlist=["x"]).toolbox_groups() for t in
             [__import__("workbench.ui.model", fromlist=["x"])._tmpl_id(i) for i in items]]
-    assert len(tids) == 15, tids         # + Tasarım Araçları ▸ İsterler, Swirler Designer; Geometri (MitCad); OSCAR Private (akış + çözüm); MiHAD Corrected (akış + bileşen)
+    # Akış Analizi (MiHAD); Geometri (MitCad), Ağ, MiHAD, Sonuçlar, Dış Veri; İsterler, Swirler Designer; DOE, Opt.
+    # (MiHAD CFD Çözücü, OSCAR Private ve persistCAD araç kutusundan kaldırıldı — registry.LEGACY_TEMPLATES)
+    assert len(tids) == 10, tids
     n_drops = 0
     for tid in tids:
         targets = p.valid_drop_targets(tid)
