@@ -667,6 +667,8 @@ def cfg_from_state(state: dict, mesher_dir: str | Path | None = None) -> tuple[l
          f"maxSkewness {volume.get('maxSkew', 4):g}"]
     if float(volume.get("maxCellSize", 0.0) or 0.0) > 0:
         L.append(f"maxCellSize {volume['maxCellSize']:g}")
+    if float(volume.get("splitAngle", 0.0) or 0.0) > 0:  # keskin kenar hücre bölme eşiği (GUI ile aynı)
+        L.append(f"splitAngle {volume['splitAngle']:g}")
     mods = load_pmgui(mesher_dir) if mesher_dir else None
     if mods:
         rs, bl = mods

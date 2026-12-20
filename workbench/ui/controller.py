@@ -589,6 +589,29 @@ class ProjectController(QObject):
             self.statusMessage.emit(f"{uid}: yazılım zaten açık")
             self.logMessage.emit("info", f"{uid}: {getattr(eng, 'title', '') or 'yazılım'} zaten açık")
             return True
+        if getattr(self, "_edit_prepared", None) == uid:
+            self._edit_prepared = None
+        elif callable(getattr(eng, "edit_prepare_needed", None)) and callable(getattr(eng, "edit_prepare", None)):
+            # uzun hazırlık (ör. polyMesher --tessellate) GUI iş parçacığında koşup pencereyi dondurmasın:
+            # işçi iş parçacığında yapılır, bitince yazılım açılır (önbellekten)
+            try:
+                need = bool(eng.edit_prepare_needed(self.make_context(uid)))
+            except Exception:  # noqa: BLE001
+                need = False
+            if need:
+                if self.busy:
+                    self.editError.emit(uid, "Bir güncelleme sürüyor; bittikten sonra yeniden deneyin.")
+                    return False
+                up = self.updater
+
+                def _prepare(c, _cell=cell, _eng=eng):
+                    _eng.edit_prepare(up.make_context(_cell, "dp0", cancel=c))
+                    return True
+                ok = self._run(f"{uid} açılmadan önce geometri hazırlığı", _prepare)
+                if ok:
+                    self._pending_edit = uid
+                    self._edit_prepared = uid
+                return ok
         try:
             ctx = self.make_context(uid)
             proc = eng.edit(ctx)
@@ -1555,6 +1578,7 @@ class ProjectController(QObject):
             if ok and not cancelled:
                 self.edit_cell(uid, _after_update=True)
             else:
+                self._edit_prepared = None
                 self.editError.emit(uid, f"{uid} açılamadı: üst hücrelerin güncellemesi başarısız (Mesajlar paneline bakın).")
         if self._queued_updates and not self.busy:
             nxt = self._queued_updates.pop(0)
@@ -1593,6 +1617,7 @@ class ProjectController(QObject):
             return False
         self._queued_updates.clear()           # sıradaki güncellemeler ayrılmadan sonra başlamasın
         self._pending_edit = None
+        self._edit_prepared = None
         fn()
         self.statusMessage.emit("Güncellemeden ayrılınıyor — iş arka planda sürüyor")
         self.logMessage.emit("info", "Ayrık hücre işleri arka planda sürüyor; proje yeniden açılınca izlenecek")
