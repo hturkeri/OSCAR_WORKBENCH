@@ -368,6 +368,20 @@ def generate(config, output='output/fgm_v2', log=print, overwrite=False):
     return Path(output)
 
 
+def keep_mechanism_copy(mechanism, out):
+    """Copy a file mechanism next to the manifold (same file name). The table steps that follow
+    (PDF table, solver table preparation) need its species thermo; the stored path alone breaks
+    when the case folder is rebuilt or moved and the original file is gone."""
+    import shutil
+    src = Path(str(mechanism))
+    if not src.is_file():
+        return None   # Cantera data-path name such as gri30.yaml
+    dst = Path(out) / src.name
+    if dst.resolve() != src.resolve():
+        shutil.copy2(src, dst)
+    return dst
+
+
 def _generate(config, output, log):
     import cantera as ct
     config.validate()
@@ -376,6 +390,7 @@ def _generate(config, output, log):
     if any(out.glob('manifold.*')) or (out / 'metadata.json').exists():
         raise FileExistsError('Choose a new output directory; existing library will not be overwritten')
     gas = ct.Solution(config.mechanism)
+    keep_mechanism_copy(config.mechanism, out)
     gas.transport_model = 'unity-Lewis-number'
     hf, ho = stream_enthalpies(gas, config)
     weights = {}

@@ -112,6 +112,7 @@ def status_text(st: live_fields.LiveStatus) -> str:
 
 class LiveFieldDialog(FluentDialog):
     display = Signal(dict)
+    redraw = Signal(dict)              # only the drawing changed (quantity, colormap ...): no solver request
 
     def __init__(self, live, field_names: list[str], zones: list[str], state: dict | None = None,
                  centre=None, parent=None):
@@ -194,8 +195,11 @@ class LiveFieldDialog(FluentDialog):
         self.fields.itemChanged.connect(self._fill_quantities)
         f.addRow(self.fields)
         self.quantity = combo([])
+        self.quantity.setToolTip("Quantity drawn in the graphics window. Every checked field is published; "
+                                 "switching here redraws at once from the last published values.")
         f.addRow("Display", self.quantity)
         self._wanted = st.get("key") or live.display
+        self._checked = set(self.selected_fields())
         self._fill_quantities()
         self.cmap = combo([(c, c) for c in CMAPS], st.get("cmap", "jet"))
         f.addRow("Colormap", self.cmap)
@@ -220,6 +224,11 @@ class LiveFieldDialog(FluentDialog):
         self._range_enabled()
         self.body.addWidget(g)
 
+        for w in (self.quantity, self.cmap):
+            w.currentIndexChanged.connect(self._emit_redraw)
+        for w in (self.node, self.auto):
+            w.toggled.connect(self._emit_redraw)
+
         self.status_label = QLabel(status_text(live_fields.LiveStatus()))
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("color:#444;")
@@ -237,6 +246,11 @@ class LiveFieldDialog(FluentDialog):
 
     def _fill_quantities(self, *_):
         current = self.quantity.currentData() or getattr(self, "_wanted", "")
+        checked = set(self.selected_fields())
+        added = [n for n in self.selected_fields() if n not in getattr(self, "_checked", checked)]
+        self._checked = checked
+        if added:
+            current = added[-1]          # a field just ticked is the one the user wants to see
         self.quantity.blockSignals(True)
         self.quantity.clear()
         for name in self.selected_fields():
@@ -248,6 +262,7 @@ class LiveFieldDialog(FluentDialog):
                 self.quantity.addItem(name, name)
         self.quantity.blockSignals(False)
         set_combo(self.quantity, current)
+        self._emit_redraw()
 
     def set_status(self, st):
         self.status_label.setText(status_text(st))
@@ -271,3 +286,7 @@ class LiveFieldDialog(FluentDialog):
 
     def _emit(self):
         self.display.emit(self.params())
+
+    def _emit_redraw(self, *_):
+        if hasattr(self, "status_label"):          # not while the dialog is being built
+            self.redraw.emit(self.params()["draw"])

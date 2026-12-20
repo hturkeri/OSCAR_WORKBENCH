@@ -157,6 +157,13 @@ class CaseWriter:
         return f"lib{name}." + ("dll" if self.windows else "so")
 
     @property
+    def decomposition_method(self) -> str:
+        """decomposeParDict yöntemi. Windows çalışma ortamındaki metisDecomp kukla (dummy) derlemedir:
+        orada METIS yerine aynı türden çizge ayrıştırıcı Scotch yazılır."""
+        m = decomposition.normalise_method(self.m.run.decomposition_method)
+        return "scotch" if (self.windows and m == "metis") else m
+
+    @property
     def solver(self) -> str:
         g = self.m.general
         if self.fgm:
@@ -966,7 +973,7 @@ class CaseWriter:
         if cores > 1 or not (s / "decomposeParDict").exists():
             write_foam_file(s / "decomposeParDict", "decomposeParDict",
                             body=decomposition.decompose_par_dict(
-                                run.decomposition_method, cores, run.decomposition_weight_field),
+                                self.decomposition_method, cores, run.decomposition_weight_field),
                             location="system", version=self.version)
         rn = decomposition.renumber_mesh_dict(run.renumber_method)
         if rn is not None:
@@ -1160,6 +1167,10 @@ class CaseWriter:
                                       else "compressibleTurbulenceModels"))
         if self.ewt:
             libs.append(self.lib_name("fgmEnhancedWallTreatment"))
+        if self.windows and self.m.run.cores > 1 and self.decomposition_method == "scotch":
+            # Windows derlemesinde decomposePar scotchDecomp'u kendiliğinden yüklemez ("Unknown decompositionMethod
+            # type scotch"); controlDict libs'i decomposePar / redistributePar da okur.
+            libs.append(self.lib_name("scotchDecomp"))
         if libs:
             body["libs"] = Raw("(" + " ".join(f'"{n}"' for n in libs) + ")")
         dbg = getattr(run, "debug_level", "off")
@@ -1477,7 +1488,9 @@ class CaseWriter:
             surfaces[name] = {k: Raw(v) for k, v in live_fields.surface_items(spec).items()}
         return {"oscarLive": {"type": "oscarLiveFields",
                               "libs": Raw('("' + self.lib_name("oscarLive") + '")'),
-                              "token": live.token, "interval": max(1, int(live.interval)),
+                              # Tırnaklı: belirteç onaltılıktır (uuid4().hex) ve rakamla başlayınca ("24c7...") OpenFOAM
+                              # onu sayı (label) okur -> "Wrong token type - expected word". v2106 tırnaklı dizgiyi word'e çevirir.
+                              "token": Raw(f'"{live.token}"'), "interval": max(1, int(live.interval)),
                               "fields": Raw("(" + " ".join(live.fields) + ")"),
                               "surfaces": surfaces}}
 

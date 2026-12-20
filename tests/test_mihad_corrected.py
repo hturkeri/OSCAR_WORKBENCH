@@ -170,7 +170,7 @@ def test_corrected_foamstudio_has_live_field_channel(tmp_path):
     assert w.live_function_object() == {}                 # kurulumda kitaplık yoksa yazılmaz
     w.live_lib = True
     fo = w.live_function_object()["oscarLive"]
-    assert fo["type"] == "oscarLiveFields" and fo["token"] == model.live.token and "kesit" in fo["surfaces"]
+    assert fo["type"] == "oscarLiveFields" and fo["token"] == f'"{model.live.token}"' and "kesit" in fo["surfaces"]
     # model JSON'a yazılıp okunur (Workbench Kurulum hücresi foamstudio.json üzerinden taşır)
     back = fs.model.CaseModel.from_dict(json.loads(model.to_json()))
     assert back.live.enabled and back.live.surfaces == model.live.surfaces

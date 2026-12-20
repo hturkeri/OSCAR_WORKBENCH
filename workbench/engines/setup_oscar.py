@@ -348,6 +348,52 @@ class OscarSetupEngine(CellEngine):
             model.reports.append(R(name="p_outlet", kind="surface", operation="area-weighted-average", quantity="p",
                                    surfaces=list(outs), plot=False))
 
+    # FGM/kimya varlıkları pahalı (tablo üretimi dakikalar-saatler): vaka yeniden kurulurken korunur.
+    _FGM_KEEP_DIRS = ("fgm", "chemistry")
+    # constant/ altında tablonun ön hazırlığıyla (prepare) oluşan dosyalar: fgmTable, table.npz, tableMetadata.json,
+    # fgmCarrierThermo(.json), foamstudio_fgm.json ... Hepsi korunur; biri eksik kalırsa (ör. tableMetadata.json)
+    # tablo basıncı 0 okunur ve çözücü "Invalid table pressure settings" ile durur.
+    _FGM_KEEP_PREFIXES = ("fgmTable", "fgmCarrierThermo", "table.npz", "tableMetadata", "foamstudio_fgm")
+    # Vaka kökündeki Cantera mekanizması (MiHAD CFD "Import CHEMKIN" varsayılan olarak <case>/mechanism.yaml yazar).
+    # Vaka yazıcısı kökte YAML üretmez; korunmazsa FGM tablo hazırlığı "mechanism.yaml not found" ile durur.
+    _FGM_KEEP_SUFFIXES = (".yaml", ".yml")
+
+    def _fgm_keep_items(self, case: Path) -> list[str]:
+        items = [d for d in self._FGM_KEEP_DIRS if (case / d).exists()]
+        if case.is_dir():
+            items += [f.name for f in sorted(case.iterdir())
+                      if f.is_file() and f.suffix.lower() in self._FGM_KEEP_SUFFIXES]
+        const = case / "constant"
+        if const.is_dir():
+            items += [f"constant/{f.name}" for f in sorted(const.iterdir())
+                      if f.is_file() and f.name.startswith(self._FGM_KEEP_PREFIXES)]
+        return items
+
+    def _stash_fgm_assets(self, case: Path, workdir: Path, log) -> Path | None:
+        items = self._fgm_keep_items(case)
+        if not items:
+            return None
+        stash = Path(workdir) / "_fgm_keep"
+        if stash.exists():
+            shutil.rmtree(stash, ignore_errors=True)
+        for rel in items:
+            dst = stash / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(case / rel), str(dst))
+        log("FGM/kimya dosyaları korunuyor: " + ", ".join(items))
+        return stash
+
+    def _restore_fgm_assets(self, case: Path, stash: Path | None, log) -> None:
+        if stash is None or not stash.exists():
+            return
+        for src in sorted(stash.rglob("*")):
+            if not src.is_file():
+                continue
+            dst = case / src.relative_to(stash)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+        shutil.rmtree(stash, ignore_errors=True)
+
     def _adopt_external_model(self, ctx, model_file: Path) -> None:
         """FoamStudio'da (Workbench dışında) kaydedilmiş vaka modelini hücreye al; yoksa vaka yeniden yazılırken
         kullanıcının değişiklikleri (ör. Energy açık -> rhoSimpleFoam) kaybolurdu."""
@@ -409,7 +455,7 @@ class OscarSetupEngine(CellEngine):
         return {"case_dir": str(case), "solver": rec.get("solver", ""), "model_path": str(model_file),
                 "inst": find_installation(ctx.settings, fs), "model": None}
 
-    def prepare_case(self, ctx, write: bool = True) -> dict:
+    def prepare_case(self, ctx, write: bool = True, for_edit: bool = False) -> dict:
         """Vakayı <workdir>/case altında (yeniden) kurar. Döner: {"case_dir","solver","model_path","messages":[...]}."""
         fs = load_foamstudio(ctx.settings)
         case = ctx.workdir / "case"
@@ -421,11 +467,13 @@ class OscarSetupEngine(CellEngine):
         st = ctx.cell.settings or {}
         inst = find_installation(ctx.settings, fs)
         model = self._base_model(ctx, fs)
+        kept = self._stash_fgm_assets(case, ctx.workdir, ctx.log)
         try:
             fsutil.rmtree(case, what="Vaka dizini")
         except fsutil.FileLockedError as exc:
             raise EngineError(f"{exc}. Dizini kullanan programı kapatıp yeniden güncelleyin.") from exc
         case.mkdir(parents=True, exist_ok=True)
+        self._restore_fgm_assets(case, kept, ctx.log)
         mesh_res = self._import_mesh(ctx, fs, inst, case, model)
         check_cancel(ctx)
         info = fs.polymesh.read_mesh_info(case)
@@ -458,6 +506,14 @@ class OscarSetupEngine(CellEngine):
         errs = [t for lv, t in msgs if lv == "error"]
         for lv, t in msgs:
             ctx.log(f"[{lv}] {t}")
+        table_errs = [t for t in errs if "No FGM table" in t]
+        if errs and for_edit and len(table_errs) == len(errs):
+            ctx.log("UYARI: FGM tablosu yok - MiHAD CFD açılıyor; tabloyu Species > Flamelet Generated Manifold > "
+                    "Calculate FGM / PDF ile üretin. Vaka dosyaları tablo üretildikten sonra yazılacak.")
+            model.save(case)
+            write_json_atomic(ctx.workdir / ".written_stamp.json", {"stamp": _stamp(case / fs.model.PROJECT_FILE)})
+            return {"case_dir": str(case), "solver": w.solver, "model_path": str(case / fs.model.PROJECT_FILE),
+                    "inst": inst, "model": model}
         if errs:
             raise EngineError("Vaka hatalı: " + " | ".join(errs))
         w.initialize_properties_from_inlet()
@@ -490,7 +546,7 @@ class OscarSetupEngine(CellEngine):
         if r is not None:
             ctx.log("Vaka son yazıldığından beri değişmedi; yeniden kurulmadan açılıyor.")
         else:
-            r = self.prepare_case(ctx)      # EngineError -> arayüzde anlaşılır ileti
+            r = self.prepare_case(ctx, for_edit=True)   # EngineError -> arayüzde anlaşılır ileti
         self.save_path(ctx).unlink(missing_ok=True)
         env = foamstudio_env(ctx.settings, r["inst"], cores=_downstream_cores(ctx))
         env[SETUP_ENV] = "1"

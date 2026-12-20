@@ -9,6 +9,37 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from pdf_table import export_foam, validate_zseg
 
 
+def load_mechanism(cfg, source, meta):
+    """Cantera mechanism of the table: the stored path first, then a file of the same name next to the
+    manifold / PDF table (fgm.py keeps a copy there), the engine folder and Cantera's data path.
+    The stored path is lost when Workbench rebuilds the case folder or the case is moved.
+    A fallback found here is written back into cfg['mechanism']."""
+    stored = str(cfg['mechanism'])
+    name = Path(stored.replace('\\', '/')).name
+    here = Path(__file__).resolve().parents[2]
+    folders = [source, Path(str(meta.get('source', source))), source.parent / 'manifold',
+               here / 'mechanisms', here]
+    candidates = [stored] + [str(f / name) for f in folders]
+    if name != stored:
+        candidates.append(name)
+    errors = []
+    for candidate in dict.fromkeys(candidates):
+        try:
+            gas = ct.Solution(candidate)
+        except Exception as error:  # CanteraError / OSError / ValueError
+            lines = [l for l in str(error).splitlines() if l.strip() and not l.startswith('*')]
+            errors.append(f'{candidate}: {lines[-1] if lines else type(error).__name__}')
+            continue
+        if candidate != stored:
+            print(f'FGM mechanism {stored} not found; using {candidate}', flush=True)
+            # tableMetadata.json carries the working path to the next steps (spray carrier thermo).
+            cfg['mechanism'] = str(Path(candidate).resolve()) if Path(candidate).is_file() else candidate
+        return gas
+    raise ValueError(f'FGM mechanism cannot be loaded for the solver thermo fields (R, Cv, hc): {stored}. '
+                     'Select the mechanism again under Species > FGM (or copy it next to the manifold). Tried: '
+                     + '; '.join(errors[:4]))
+
+
 def prepare(source, destination, mechanism=None):
     source,destination=Path(source),Path(destination)
     meta=json.loads((source/'metadata.json').read_text(encoding='utf-8'))
@@ -21,7 +52,7 @@ def prepare(source, destination, mechanism=None):
         names=list(map(str,data['columns']));values=data['values'].copy()
     if values.ndim != 5 or values.shape[1] != axes['Zseg'].size:
         raise ValueError('Zseg size does not match PDF table shape')
-    gas=ct.Solution(cfg['mechanism'])
+    gas=load_mechanism(cfg,source,meta)
     y=values[...,[names.index('Y_'+name) for name in gas.species_names]]
     R=np.einsum('...i,i->...',y,ct.gas_constant/gas.molecular_weights)
     gas.TP=298.15,cfg['pressure']
