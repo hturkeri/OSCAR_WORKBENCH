@@ -349,7 +349,7 @@ Pressures are gauge values relative to the operating pressure (as in MSH)."""
 
 class BoundaryDialog(FluentDialog):
     def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
-                 fgm: bool = False, table=None):
+                 fgm: bool = False, table=None, dpm=None):
         super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
                          help_text=BC_HELP)
         self.bc = copy.deepcopy(bc)
@@ -357,6 +357,7 @@ class BoundaryDialog(FluentDialog):
         self.visc = viscous
         self.fgm = fgm
         self.table = table
+        self.dpm = dpm
         f = QFormLayout()
         self.body.addLayout(f)
         name = QLineEdit(bc.name)
@@ -371,15 +372,8 @@ class BoundaryDialog(FluentDialog):
             if t == "Species" and self.fgm:
                 self._build_species()
                 continue
-            if t == "DPM" and self.fgm and bc.zone_type in ("wall", "pressure-outlet",
-                                                            "velocity-inlet",
-                                                            "mass-flow-inlet",
-                                                            "pressure-inlet"):
-                lab = QLabel("Discrete phase boundary condition: set globally in\n"
-                             "Models > Discrete Phase > Wall interaction\n"
-                             "(escape at openings).")
-                lab.setAlignment(Qt.AlignCenter)
-                self.tabs.addTab(lab, t)
+            if t == "DPM":
+                self._build_dpm()
                 continue
             w = QLabel("Not available in this version.")
             w.setAlignment(Qt.AlignCenter)
@@ -552,6 +546,75 @@ class BoundaryDialog(FluentDialog):
         v.addStretch(1)
         idx = self.tabs.addTab(w, "Thermal")
         self.tabs.setTabEnabled(idx, self.energy)
+
+    # ---------------------------------------------------------------- #
+    def _build_dpm(self):
+        """MSH 'DPM' tab: Discrete Phase Model Conditions of this zone."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        if b.zone_type == "symmetry":
+            v.addWidget(QLabel("Particles reflect specularly at symmetry planes\n"
+                               "(handled by the particle tracking; no input)."))
+            v.addStretch(1)
+            self.tabs.addTab(w, "DPM")
+            return
+        from ...core.model import DPMModel
+        dpm = self.dpm if self.dpm is not None else DPMModel()
+        cur = dpm.boundary_interaction(b)
+        g = group("Discrete Phase Model Conditions")
+        f = g.layout()
+        self.dpm_type = QComboBox()
+        for key, label in (("rebound", "reflect"), ("stick", "trap"), ("escape", "escape"),
+                           ("wall-jet", "wall-jet"), ("wall-film", "wall-film")):
+            self.dpm_type.addItem(label, key)
+            if key in ("wall-jet", "wall-film"):
+                item = self.dpm_type.model().item(self.dpm_type.count() - 1)
+                item.setEnabled(False)
+                item.setToolTip("Not available in the MiHAD CFD spray cloud.")
+        set_combo(self.dpm_type, cur["type"])
+        f.addRow("Boundary Cond. Type", self.dpm_type)
+        v.addWidget(g)
+        self.dpm_coef_box = group("Discrete Phase Reflection Coefficients")
+        cf = self.dpm_coef_box.layout()
+        self.dpm_normal = NumEdit(cur["normal"])
+        self.dpm_tangent = NumEdit(cur["tangent"])
+        for label, edit in (("Normal", self.dpm_normal), ("Tangent", self.dpm_tangent)):
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            kind = QComboBox()
+            kind.addItem("constant")
+            kind.setEnabled(False)
+            h.addWidget(kind)
+            h.addWidget(edit)
+            h.addStretch(1)
+            cf.addRow(label, row)
+        v.addWidget(self.dpm_coef_box)
+        v.addWidget(QLabel("reflect: normal 0 = stop, 1 = elastic; tangent 0 = stop, 1 = preserve.\n"
+                           "trap: the particle stops on the zone and stays there (OpenFOAM stick).\n"
+                           "escape: the particle leaves the domain."))
+        if self.dpm is None or not self.dpm.enabled:
+            note = QLabel("Discrete Phase model is off: these values are used once it is on "
+                          "(Models > Discrete Phase).")
+            note.setWordWrap(True)
+            note.setStyleSheet("color:#8a6d1f;")
+            v.addWidget(note)
+        v.addStretch(1)
+        self.dpm_type.currentIndexChanged.connect(self._dpm_update)
+        self._dpm_update()
+        self.tabs.addTab(w, "DPM")
+
+    def _dpm_update(self):
+        self.dpm_coef_box.setEnabled(self.dpm_type.currentData() == "rebound")
+
+    def dpm_result(self) -> dict | None:
+        """Particle condition of this zone, or None when the zone has none."""
+        if not hasattr(self, "dpm_type"):
+            return None
+        clip = lambda x: min(max(float(x), 0.0), 1.0)  # noqa: E731
+        return {"type": self.dpm_type.currentData(), "normal": clip(self.dpm_normal.value()),
+                "tangent": clip(self.dpm_tangent.value())}
 
     # ---------------------------------------------------------------- #
     def _build_species(self):

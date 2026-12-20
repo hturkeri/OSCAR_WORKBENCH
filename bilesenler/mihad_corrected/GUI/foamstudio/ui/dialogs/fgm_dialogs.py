@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -812,18 +813,34 @@ Unsteady Particle Tracking          transient particles; with the steady solver
 Drag                                sphereDrag;  Heat transfer RanzMarshall
 Evaporation                         liquidEvaporation / liquidEvaporationBoil
 Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman
-Wall interaction                    escape / rebound (reflect) / stick (trap)
+
+Injections...   opens the Injections list (Create / Copy / Delete / Set...).
+Particle boundary conditions are set per zone, as in MSH:
+Boundary Conditions > zone > DPM tab (reflect / trap / escape, reflection
+coefficients). Walls reflect and openings escape by default.
 
 The injected liquid must be compatible with the FGM table: its vapour must lie on
 the fuel/oxidizer line (e.g. a CH3OH-air table for methanol). Liquid properties
 come from the MiHAD CFD liquidProperties library (name = material)."""
 
 
+def _disabled_tab(tabs: QTabWidget, title: str, text: str = "Not available in this version."):
+    lab = QLabel(text)
+    lab.setAlignment(Qt.AlignCenter)
+    idx = tabs.addTab(lab, title)
+    tabs.setTabEnabled(idx, False)
+
+
 class DiscretePhaseDialog(FluentDialog):
+    """MSH 'Discrete Phase Model': Interaction, Particle Treatment, Tracking /
+    Physical Models tabs and the Injections... button."""
+
     def __init__(self, dpm: DPMModel, mw, parent=None):
-        super().__init__("Discrete Phase Model", parent, help_text=DPM_HELP)
+        super().__init__("Discrete Phase Model", parent, buttons=("OK", "Injections...", "Cancel"),
+                         help_text=DPM_HELP)
         self.d = copy.deepcopy(dpm)
         self.mw = mw
+        self._injections_dlg = None
         top = QHBoxLayout()
         self.body.addLayout(top)
         gi = QGroupBox("Interaction")
@@ -834,206 +851,108 @@ class DiscretePhaseDialog(FluentDialog):
         self.inter = QCheckBox("Interaction with Continuous Phase")
         self.inter.setChecked(self.d.interaction)
         il.addWidget(self.inter)
+        il.addStretch(1)
+        top.addWidget(gi)
+        gpt = QGroupBox("Particle Treatment")
+        pl = QVBoxLayout(gpt)
         self.unst = QCheckBox("Unsteady Particle Tracking")
         self.unst.setChecked(mw.writer().unsteady_particles if self.d.unsteady_tracking is None
                              else self.d.unsteady_tracking)
-        il.addWidget(self.unst)
+        pl.addWidget(self.unst)
         f = QFormLayout()
         self.pdt = NumEdit(self.d.particle_time_step)
         f.addRow("Particle Time Step Size", with_unit(self.pdt, "s"))
-        il.addLayout(f)
-        top.addWidget(gi)
-        gt = group("Tracking")
+        pl.addLayout(f)
+        pl.addStretch(1)
+        top.addWidget(gpt)
+
+        self.tabs = QTabWidget()
+        self.body.addWidget(self.tabs)
+        tw = QWidget()
+        tf = QFormLayout(tw)
+        tf.setLabelAlignment(Qt.AlignLeft)
+        gt = group("Tracking Parameters")
         self.mtt = NumEdit(self.d.max_track_time)
         gt.layout().addRow("Max. Tracking Time (steady)", with_unit(self.mtt, "s"))
         self.mco = NumEdit(self.d.max_courant)
         gt.layout().addRow("Max. Particle Courant Number", self.mco)
-        top.addWidget(gt)
+        tf.addRow(gt)
+        self.tabs.addTab(tw, "Tracking")
 
-        gp = group("Physical Models")
-        pl = gp.layout()
+        pw = QWidget()
+        pv = QVBoxLayout(pw)
+        gm = group("Options")
+        ml = gm.layout()
         self.drag = combo([("sphereDrag", "Spherical")], self.d.drag)
-        pl.addRow("Drag Law", self.drag)
-        self.breakup = combo([("none", "None"), ("ReitzDiwakar", "Reitz-Diwakar"),
+        ml.addRow("Drag Law", self.drag)
+        self.breakup_on = QCheckBox("Breakup")
+        self.breakup_on.setChecked(self.d.breakup != "none")
+        ml.addRow(self.breakup_on)
+        self.breakup = combo([("ReitzDiwakar", "Reitz-Diwakar"),
                               ("ReitzKHRT", "KHRT (Kelvin-Helmholtz / Rayleigh-Taylor)"),
-                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman")], self.d.breakup)
-        pl.addRow("Breakup Model", self.breakup)
+                              ("TAB", "TAB"), ("PilchErdman", "Pilch-Erdman")],
+                             self.d.breakup if self.d.breakup != "none" else "TAB")
+        ml.addRow("Breakup Model", self.breakup)
         self.evap = combo([("liquidEvaporation", "Evaporation (liquidEvaporation)"),
                            ("liquidEvaporationBoil", "Evaporation + Boiling")], self.d.evaporation)
-        pl.addRow("Phase Change", self.evap)
-        self.wall = combo([("escape", "Escape"), ("rebound", "Reflect (rebound)"),
-                           ("stick", "Trap (stick)")], self.d.wall_interaction)
-        self.wall.hide()  # Defaults are now explicit in each boundary row.
-        self.wall_table = QTableWidget(0, 5)
-        self.wall_table.setHorizontalHeaderLabels(["Boundary", "Type", "Interaction", "Normal", "Tangent"])
-        self.wall_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.wall_table.setToolTip("Reflect: normal 0 stops normal motion, 1 reflects it. "
-                                   "Tangent 0 stops tangential motion, 1 preserves it (relative to the wall).")
-        self._wall_rows = []
-        for boundary in mw.model.boundaries:
-            row = self.wall_table.rowCount()
-            self.wall_table.insertRow(row)
-            item = QTableWidgetItem(boundary.name)
-            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-            self.wall_table.setItem(row, 0, item)
-            is_wall = boundary.zone_type == "wall" or boundary.mesh_type == "wall"
-            boundary_type = QTableWidgetItem("Wall" if is_wall else boundary.zone_type)
-            boundary_type.setFlags(boundary_type.flags() & ~Qt.ItemIsEditable)
-            self.wall_table.setItem(row, 1, boundary_type)
-            saved = self.d.wall_interactions.get(boundary.name, {})
-            mode = combo([("escape", "Escape"), ("rebound", "Reflect"),
-                          ("stick", "Trap")], saved.get("type", "rebound" if is_wall else "escape"))
-            self.wall_table.setCellWidget(row, 2, mode)
-            values = []
-            for column, key in ((3, "normal"), (4, "tangent")):
-                spin = QDoubleSpinBox()
-                spin.setRange(0, 1)
-                spin.setDecimals(4)
-                spin.setSingleStep(0.05)
-                spin.setValue(saved.get(key, 1.0))
-                self.wall_table.setCellWidget(row, column, spin)
-                values.append(spin)
-            def update_coefficients(*_, mode=mode, values=values):
-                for spin in values:
-                    spin.setEnabled(mode.currentData() == "rebound")
-            mode.currentIndexChanged.connect(update_coefficients)
-            update_coefficients()
-            self._wall_rows.append((boundary.name, mode, *values))
-        self.body.addWidget(gp)
-        boundary_group = QGroupBox("Boundary Interactions")
-        boundary_layout = QVBoxLayout(boundary_group)
-        note = QLabel("Inlets / outlets: Escape  |  Walls: Reflect, normal 1 / tangent 1")
-        note.setObjectName("BoundaryHint")
-        boundary_layout.addWidget(note)
-        self.wall_table.verticalHeader().hide()
-        self.wall_table.verticalHeader().setDefaultSectionSize(38)
-        self.wall_table.setAlternatingRowColors(True)
-        self.wall_table.setShowGrid(False)
-        self.wall_table.setMinimumHeight(200)
-        boundary_layout.addWidget(self.wall_table)
-        hint = QLabel("Normal: 0 = stop, 1 = full reflection    |    Tangent: 0 = stop, 1 = preserve")
-        hint.setObjectName("BoundaryHint")
-        boundary_layout.addWidget(hint)
-        self.body.addWidget(boundary_group)
-        self.setObjectName("SpraySetup")
-        self.setStyleSheet("""
-            QDialog#SpraySetup { background: #f4f7fb; }
-            #SpraySetup QGroupBox { background: white; border: 1px solid #dbe3ed;
-                border-radius: 8px; margin-top: 14px; padding: 14px 12px 10px; font-weight: 600; }
-            #SpraySetup QGroupBox::title { subcontrol-origin: margin; left: 14px;
-                padding: 0 6px; color: #245677; }
-            #SpraySetup QLabel#BoundaryHint { color: #62748a; font-weight: 400; padding: 3px 0; }
-            #SpraySetup QTableWidget { background: white; alternate-background-color: #f3f7fb;
-                border: 1px solid #e1e8f0; border-radius: 6px; selection-background-color: #e0edf7; }
-            #SpraySetup QHeaderView::section { background: #eaf0f6; color: #344d65;
-                border: none; padding: 8px 6px; font-weight: 600; }
-            #SpraySetup QComboBox, #SpraySetup QDoubleSpinBox { background: white;
-                border: 1px solid #d2dce7; border-radius: 5px; padding: 4px 6px; }
-            #SpraySetup QPushButton { border-radius: 5px; padding: 5px 12px; }
-        """)
+        ml.addRow("Phase Change", self.evap)
+        pv.addWidget(gm)
+        note = QLabel("Drag, breakup and phase change apply to all injections (one spray cloud).")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#62748a;")
+        pv.addWidget(note)
+        pv.addStretch(1)
+        self.tabs.addTab(pw, "Physical Models")
+        for t in ("UDF", "Numerics", "Parallel"):
+            _disabled_tab(self.tabs, t)
 
-        gj = group("Injections", QVBoxLayout())
-        self.lst = QListWidget()
-        self.lst.itemDoubleClicked.connect(lambda *_: self._edit())
-        gj.layout().addWidget(self.lst)
-        h = QHBoxLayout()
-        for t, fn in (("Create...", self._create), ("Copy", self._copy), ("Delete", self._delete),
-                      ("Set...", self._edit), ("Display Injection", self._display_injections)):
-            b = QPushButton(t)
-            b.clicked.connect(fn)
-            h.addWidget(b)
-        h.addStretch(1)
-        gj.layout().addLayout(h)
-        self.body.addWidget(gj)
+        hint = QLabel("Particle boundary conditions: Boundary Conditions > zone > DPM tab "
+                      "(walls reflect, openings escape by default).")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#2f5f8f;")
+        self.body.addWidget(hint)
+        self.summary = QLabel()
+        self.body.addWidget(self.summary)
+
+        self.btns["Injections..."].clicked.connect(self.open_injections)
         self.unst.toggled.connect(self._upd)
         self.on.toggled.connect(self._upd)
+        self.breakup_on.toggled.connect(self._upd)
+        self.finished.connect(self._close_injections)
         self._fill()
         self._upd()
-        self.resize(820, 800)
+        self.resize(640, 460)
 
     def _upd(self):
+        on = self.on.isChecked()
         steady = self.mw.writer().steady
-        self.pdt.setEnabled(self.unst.isChecked() and steady)
-        self.mtt.setEnabled(not self.unst.isChecked() and steady)
-        for w in (self.inter, self.unst, self.lst, self.breakup, self.evap, self.wall, self.drag, self.wall_table):
-            w.setEnabled(self.on.isChecked())
+        for w in (self.inter, self.unst, self.tabs):
+            w.setEnabled(on)
+        self.pdt.setEnabled(on and self.unst.isChecked() and steady)
+        self.mtt.setEnabled(on and not self.unst.isChecked() and steady)
+        self.breakup.setEnabled(on and self.breakup_on.isChecked())
 
     def _fill(self):
-        self.lst.clear()
-        for j in self.d.injections:
-            d = j.d_mean if j.diameter_dist == "rosin-rammler" else j.diameter
-            self.lst.addItem(f"{j.name}  ({j.material}, {j.mass_flow:g} kg/s, "
-                             f"d {d * 1e6:g} um, {j.velocity:g} m/s)")
+        n = len(self.d.injections)
+        self.summary.setText(f"Injections: {n}" + ("" if n else "  (use Injections... to create one)"))
 
-    def _display_injections(self):
-        i = self.lst.currentRow()
-        self.mw.display_injections([self.d.injections[i]] if i >= 0 else self.d.injections)
+    def open_injections(self, select: str | None = None):
+        dlg = self._injections_dlg
+        if dlg is None:
+            dlg = InjectionsDialog(self.d.injections, self.mw, self, on_change=self._fill)
+            dlg.setAttribute(Qt.WA_DeleteOnClose)
+            dlg.destroyed.connect(lambda *_: setattr(self, "_injections_dlg", None))
+            self._injections_dlg = dlg
+            dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        if select:
+            dlg.select(select)
+        return dlg
 
-    def _liquids(self) -> list[str]:
-        vap = list(dict.fromkeys(clean_liquid_name(v)
-                                    for v in self.mw.writer().compatible_vapors()))
-        return vap + [x for x in OPENFOAM_LIQUIDS if x not in vap]
-
-    def _show_injection_editor(self, dlg, apply):
-        current = getattr(self, "_injection_editor", None)
-        if current is not None:
-            dlg.deleteLater()
-            current.raise_()
-            return
-        self._injection_editor = dlg
-        dlg.setAttribute(Qt.WA_DeleteOnClose)
-        dlg.accepted.connect(apply)
-        dlg.destroyed.connect(lambda *_: setattr(self, "_injection_editor", None))
-        self.finished.connect(dlg.reject)
-        dlg.show()
-
-    def _create(self):
-        n = 0
-        names = {j.name for j in self.d.injections}
-        while f"injection-{n}" in names:
-            n += 1
-        j = Injection(f"injection-{n}")
-        if self.d.injections:
-            j.material = self.d.injections[0].material
-        else:
-            vap = list(dict.fromkeys(clean_liquid_name(v)
-                                    for v in self.mw.writer().compatible_vapors()))
-            if vap:
-                j.material = next((v for v in vap if v in OPENFOAM_LIQUIDS), j.material)
-        dlg = InjectionDialog(j, self._liquids(), self)
-        def apply():
-            self.d.injections.append(dlg.result())
-            self._fill()
-        self._show_injection_editor(dlg, apply)
-
-    def _copy(self):
-        i = self.lst.currentRow()
-        if i < 0:
-            return
-        j = copy.deepcopy(self.d.injections[i])
-        j.name += "-copy"
-        self.d.injections.append(j)
-        self._fill()
-
-    def _delete(self):
-        i = self.lst.currentRow()
-        if i >= 0:
-            del self.d.injections[i]
-            self._fill()
-
-    def _edit(self):
-        i = self.lst.currentRow()
-        if i < 0:
-            return
-        dlg = InjectionDialog(self.d.injections[i], self._liquids(), self)
-        original = self.d.injections[i]
-        def apply():
-            for index, injection in enumerate(self.d.injections):
-                if injection is original:
-                    self.d.injections[index] = dlg.result()
-                    break
-            self._fill()
-        self._show_injection_editor(dlg, apply)
+    def _close_injections(self, *_):
+        if self._injections_dlg is not None:
+            self._injections_dlg.close()
 
     def result(self) -> DPMModel:
         d = self.d
@@ -1044,41 +963,319 @@ class DiscretePhaseDialog(FluentDialog):
         d.max_track_time = max(self.mtt.value(), 1e-12)
         d.max_courant = max(self.mco.value(), 1e-6)
         d.drag = self.drag.currentData()
-        d.breakup = self.breakup.currentData()
+        d.breakup = self.breakup.currentData() if self.breakup_on.isChecked() else "none"
         d.evaporation = self.evap.currentData()
-        d.wall_interaction = self.wall.currentData()
-        d.wall_interactions = {
-            name: {"type": mode.currentData(), "normal": normal.value(), "tangent": tangent.value()}
-            for name, mode, normal, tangent in self._wall_rows
-        }
         return d
 
 
-class InjectionDialog(FluentDialog):
-    """MSH 'Set Injection Properties' (cone injection)."""
+INJECTIONS_HELP = """Injections (MSH Discrete Phase > Injections)
 
-    def __init__(self, inj: Injection, liquids: list[str], parent=None):
+Create     new cone injection, opens Set Injection Properties
+Copy       duplicate the selected injections
+Delete     remove the selected injections
+Set...     edit the selected injection (double-click works too)
+Display    draw position, axis and cone of the selected (or all) injections
+List Properties   print the properties of the selected injections
+Read / Write      injections as a JSON file (*.inj.json)
+
+All injections must use the same liquid (one spray cloud). The spray is
+written to constant/sprayCloudProperties > injectionModels."""
+
+
+def unique_injection_name(base: str, names) -> str:
+    names = set(names)
+    if base not in names:
+        return base
+    stem = re.sub(r"-\d+$", "", base)
+    n = 0
+    while f"{stem}-{n}" in names:
+        n += 1
+    return f"{stem}-{n}"
+
+
+class InjectionsDialog(FluentDialog):
+    """MSH 'Injections' list: filter, Create / Copy / Delete / Set..."""
+
+    def __init__(self, injections: list, mw, parent=None, on_change=None):
+        super().__init__("Injections", parent, buttons=("Set...", "Close"),
+                         help_text=INJECTIONS_HELP)
+        self.injections = injections          # edited in place
+        self.mw = mw
+        self.on_change = on_change
+        self._injection_editor = None
+        h = QHBoxLayout()
+        self.body.addLayout(h)
+        left = QVBoxLayout()
+        h.addLayout(left, 1)
+        fl = QHBoxLayout()
+        fl.addWidget(QLabel("Injections"))
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Filter Text")
+        self.filter.textChanged.connect(lambda *_: self._fill())
+        fl.addWidget(self.filter, 1)
+        left.addLayout(fl)
+        self.lst = QListWidget()
+        self.lst.setSelectionMode(QListWidget.ExtendedSelection)
+        self.lst.itemDoubleClicked.connect(lambda *_: self._edit())
+        left.addWidget(self.lst)
+        right = QVBoxLayout()
+        h.addLayout(right)
+        self.buttons = {}
+        for t, fn in (("Create", self._create), ("Copy", self._copy), ("Delete", self._delete),
+                      ("Display", self._display), ("List Properties", self._list_properties),
+                      ("Read...", self._read), ("Write...", self._write)):
+            b = QPushButton(t)
+            b.clicked.connect(fn)
+            right.addWidget(b)
+            self.buttons[t] = b
+        right.addStretch(1)
+        self.btns["Set..."].clicked.connect(self._edit)
+        self.finished.connect(self._close_editor)
+        self._fill()
+        self.resize(520, 360)
+
+    # ------------------------------------------------------------------ #
+    def _fill(self):
+        sel = set(self.selected_names())
+        text = self.filter.text().strip().lower()
+        self.lst.clear()
+        for j in self.injections:
+            if text and text not in j.name.lower():
+                continue
+            d = j.d_mean if j.diameter_dist == "rosin-rammler" else j.diameter
+            it = QListWidgetItem(j.name)
+            it.setData(Qt.UserRole, j.name)
+            it.setToolTip(f"{j.material}, {j.mass_flow:g} kg/s, d {d * 1e6:g} um, {j.velocity:g} m/s")
+            self.lst.addItem(it)
+            it.setSelected(j.name in sel)
+        has = bool(self.injections)
+        for t in ("Copy", "Delete", "List Properties", "Write..."):
+            self.buttons[t].setEnabled(has)
+        self.btns["Set..."].setEnabled(has)
+
+    def _changed(self):
+        self._fill()
+        if self.on_change is not None:
+            self.on_change()
+
+    def selected_names(self) -> list[str]:
+        if not hasattr(self, "lst"):
+            return []
+        return [it.data(Qt.UserRole) for it in self.lst.selectedItems()]
+
+    def _selected(self) -> list[Injection]:
+        names = set(self.selected_names())
+        return [j for j in self.injections if j.name in names]
+
+    def _current(self) -> Injection | None:
+        it = self.lst.currentItem()
+        sel = self._selected()
+        if it is not None and it.isSelected():
+            name = it.data(Qt.UserRole)
+            return next((j for j in self.injections if j.name == name), None)
+        return sel[0] if sel else None
+
+    def select(self, name: str):
+        self.lst.clearSelection()
+        for i in range(self.lst.count()):
+            it = self.lst.item(i)
+            if it.data(Qt.UserRole) == name:
+                self.lst.setCurrentItem(it)
+                it.setSelected(True)
+                return True
+        return False
+
+    def liquids(self) -> list[str]:
+        vap = list(dict.fromkeys(clean_liquid_name(v)
+                                 for v in self.mw.writer().compatible_vapors()))
+        return vap + [x for x in OPENFOAM_LIQUIDS if x not in vap]
+
+    # ------------------------------------------------------------------ #
+    def _show_editor(self, dlg, apply):
+        if self._injection_editor is not None:
+            dlg.deleteLater()
+            self._injection_editor.raise_()
+            return
+        self._injection_editor = dlg
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        dlg.accepted.connect(apply)
+        dlg.destroyed.connect(lambda *_: setattr(self, "_injection_editor", None))
+        dlg.show()
+
+    def _close_editor(self, *_):
+        if self._injection_editor is not None:
+            self._injection_editor.reject()
+
+    def _create(self):
+        names = [j.name for j in self.injections]
+        j = Injection(unique_injection_name("injection-0", names))
+        if self.injections:
+            j.material = self.injections[0].material
+        else:
+            vap = [clean_liquid_name(v) for v in self.mw.writer().compatible_vapors()]
+            j.material = next((v for v in vap if v in OPENFOAM_LIQUIDS), j.material)
+        dlg = InjectionDialog(j, self.liquids(), self, dpm=self._dpm(),
+                              taken=names)
+        def apply():
+            new = dlg.result()
+            self.injections.append(new)
+            self._changed()
+            self.select(new.name)
+        self._show_editor(dlg, apply)
+
+    def _copy(self):
+        for j in self._selected():
+            c = copy.deepcopy(j)
+            c.name = unique_injection_name(j.name + "-copy", [x.name for x in self.injections])
+            self.injections.append(c)
+        self._changed()
+
+    def _delete(self):
+        names = set(self.selected_names())
+        if not names:
+            return
+        self.injections[:] = [j for j in self.injections if j.name not in names]
+        self._changed()
+
+    def _edit(self):
+        original = self._current()
+        if original is None:
+            return
+        others = [j.name for j in self.injections if j is not original]
+        dlg = InjectionDialog(original, self.liquids(), self, dpm=self._dpm(), taken=others)
+        def apply():
+            new = dlg.result()
+            for index, injection in enumerate(self.injections):
+                if injection is original:
+                    self.injections[index] = new
+                    break
+            self._changed()
+            self.select(new.name)
+        self._show_editor(dlg, apply)
+
+    def _dpm(self):
+        p = self.parent()
+        if isinstance(p, DiscretePhaseDialog):
+            return p.d
+        model = getattr(self.mw, "model", None)
+        return model.models.dpm if model is not None else None
+
+    def _display(self):
+        sel = self._selected()
+        self.mw.display_injections(sel or list(self.injections))
+
+    def _list_properties(self):
+        from dataclasses import asdict
+        lines = []
+        for j in self._selected() or list(self.injections):
+            lines.append(f"[{j.name}]")
+            for k, v in asdict(j).items():
+                if k != "name":
+                    lines.append(f"  {k} = {v}")
+        text = "\n".join(lines)
+        console = getattr(self.mw, "console", None)
+        if console is not None:
+            console.write(text)
+        QMessageBox.information(self, "Injection Properties", text or "No injections.")
+
+    def _read(self):
+        import json
+        path, _ = QFileDialog.getOpenFileName(self, "Read Injections", "",
+                                              "Injections (*.inj.json *.json)")
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data = data.get("injections", [data])
+            fields = set(Injection.__dataclass_fields__)
+            new = [Injection(**{k: v for k, v in x.items() if k in fields}) for x in data]
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Read Injections", f"Cannot read {path}:\n{exc}")
+            return
+        for j in new:
+            j.name = unique_injection_name(j.name, [x.name for x in self.injections])
+            self.injections.append(j)
+        self._changed()
+
+    def _write(self):
+        import json
+        from dataclasses import asdict
+        items = self._selected() or list(self.injections)
+        if not items:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Write Injections", "injections.inj.json",
+                                              "Injections (*.inj.json *.json)")
+        if not path:
+            return
+        Path(path).write_text(json.dumps({"injections": [asdict(j) for j in items]}, indent=2),
+                              encoding="utf-8")
+
+
+class InjectionDialog(FluentDialog):
+    """MSH 'Set Injection Properties' (cone injection, droplet particles)."""
+
+    def __init__(self, inj: Injection, liquids: list[str], parent=None, dpm: DPMModel | None = None,
+                 taken=()):
         super().__init__("Set Injection Properties", parent)
         self.j = copy.deepcopy(inj)
+        self.taken = set(taken)
         j = self.j
-        g = group("Injection")
-        f = g.layout()
+        top = QGridLayout()
+        self.body.addLayout(top)
+        top.addWidget(QLabel("Injection Name"), 0, 0)
         self.name = QLineEdit(j.name)
-        f.addRow("Injection Name", self.name)
-        self.typ = combo([("cone", "Cone (solid / hollow)")], j.injection_type)
-        f.addRow("Injection Type", self.typ)
+        top.addWidget(self.name, 1, 0)
+        top.addWidget(QLabel("Injection Type"), 0, 1)
+        self.typ = combo([("cone", "cone")], j.injection_type)
+        top.addWidget(self.typ, 1, 1)
+        top.addWidget(QLabel("Reference Frame"), 2, 0)
+        frame = combo([("global", "global")], "global")
+        frame.setEnabled(False)
+        top.addWidget(frame, 3, 0)
+
+        gpt = QGroupBox("Particle Type")
+        ph = QHBoxLayout(gpt)
+        self.ptype = QButtonGroup(self)
+        for key, label in (("massless", "Massless"), ("inert", "Inert"), ("droplet", "Droplet"),
+                           ("combusting", "Combusting"), ("multicomponent", "Multicomponent")):
+            r = QRadioButton(label)
+            r.setEnabled(key == "droplet")
+            r.setChecked(key == "droplet")
+            if key != "droplet":
+                r.setToolTip("The FGM spray solvers inject evaporating droplets only.")
+            self.ptype.addButton(r)
+            ph.addWidget(r)
+        top.addWidget(gpt, 4, 0, 1, 2)
+
+        mat = QGridLayout()
+        self.body.addLayout(mat)
+        mat.addWidget(QLabel("Material"), 0, 0)
         self.mat = QComboBox()
         self.mat.setEditable(True)
         self.mat.addItems(liquids)
         self.mat.setCurrentText(j.material)
-        f.addRow("Material (liquid)", self.mat)
-        self.dist = combo([("uniform", "Uniform"), ("rosin-rammler", "Rosin-Rammler")],
+        mat.addWidget(self.mat, 1, 0)
+        mat.addWidget(QLabel("Diameter Distribution"), 0, 1)
+        self.dist = combo([("uniform", "uniform"), ("rosin-rammler", "rosin-rammler")],
                           j.diameter_dist)
-        f.addRow("Diameter Distribution", self.dist)
-        self.body.addWidget(g)
+        mat.addWidget(self.dist, 1, 1)
+        mat.addWidget(QLabel("Evaporating Species"), 0, 2)
+        self.evap_species = QLineEdit()
+        self.evap_species.setReadOnly(True)
+        self.evap_species.setToolTip("Vapour of the liquid material (must lie on the FGM fuel stream).")
+        mat.addWidget(self.evap_species, 1, 2)
+        self.mat.currentTextChanged.connect(
+            lambda t: self.evap_species.setText(clean_liquid_name(t)))
+        self.evap_species.setText(clean_liquid_name(j.material))
 
-        gp = group("Point Properties")
-        pf = gp.layout()
+        self.tabs = QTabWidget()
+        self.body.addWidget(self.tabs)
+        pw = QWidget()
+        pv = QVBoxLayout(pw)
+        pf = QFormLayout()
+        pf.setLabelAlignment(Qt.AlignLeft)
+        pv.addLayout(pf)
         self.pos = VecEdit(j.position)
         pf.addRow("Position [m]", self.pos)
         self.axis = VecEdit(j.direction)
@@ -1107,16 +1304,41 @@ class InjectionDialog(FluentDialog):
         pf.addRow("Mean Diameter", with_unit(self.dmean, "m"))
         self.spread = NumEdit(j.spread)
         pf.addRow("Spread Parameter", with_unit(self.spread, ""))
-        self.np = NumEdit(j.parcels, integer=True)
-        pf.addRow("Number of Parcels (per injector)", self.np)
-        self.body.addWidget(gp)
-        self.display_button = QPushButton("Display Injection")
+        self.display_button = QPushButton("Update Injection Display")
         self.display_button.setToolTip("Preview the current position, axis and cone half angles without saving.")
         self.display_button.clicked.connect(self._display_injection)
-        self.body.addWidget(self.display_button)
+        pv.addWidget(self.display_button, 0, Qt.AlignLeft)
+        pv.addStretch(1)
+        self.tabs.addTab(pw, "Point Properties")
+
+        mw_ = QWidget()
+        mv = QVBoxLayout(mw_)
+        if dpm is not None:
+            breakup = dpm.breakup if dpm.breakup != "none" else "off"
+            txt = (f"Drag Law: {dpm.drag}\nBreakup: {breakup}\nPhase Change: {dpm.evaporation}\n\n"
+                   "These apply to all injections (one spray cloud). "
+                   "Change them in Discrete Phase Model > Physical Models.")
+        else:
+            txt = "Drag, breakup and phase change: Discrete Phase Model > Physical Models."
+        lab = QLabel(txt)
+        lab.setWordWrap(True)
+        mv.addWidget(lab)
+        mv.addStretch(1)
+        self.tabs.addTab(mw_, "Physical Models")
+        _disabled_tab(self.tabs, "Turbulent Dispersion")
+        cw = QWidget()
+        cf = QFormLayout(cw)
+        self.np = NumEdit(j.parcels, integer=True)
+        cf.addRow("Number of Parcels (per injector)", self.np)
+        cf.addRow(QLabel("Parcel basis: mass (constant mass per parcel)."))
+        self.tabs.addTab(cw, "Parcel")
+        for t in ("Wet Combustion", "Components", "UDF", "Multiple Reactions"):
+            _disabled_tab(self.tabs, t)
+
         self._pf = pf
         self.dist.currentIndexChanged.connect(self._upd)
         self._upd()
+        self.resize(720, 640)
 
     def _display_injection(self):
         parent = self.parent()
@@ -1130,6 +1352,10 @@ class InjectionDialog(FluentDialog):
             self._pf.setRowVisible(w.parentWidget(), on)
 
     def accept(self):
+        name = self.name.text().strip()
+        if name and name in self.taken:
+            QMessageBox.warning(self, "Injection", f"An injection named '{name}' already exists.")
+            return
         if self.mdot.value() <= 0 or self.vel.value() < 0 or self.temp.value() <= 0:
             QMessageBox.warning(self, "Injection", "Flow rate and temperature must be positive.")
             return

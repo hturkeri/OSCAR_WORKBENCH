@@ -310,7 +310,7 @@ class MainWindow(FGMActions, QMainWindow):
         g.add_button("Display FGM...", "xyplot", lambda: self.fgm_display("fgm"))
         g.add_button("Display PDF Table...", "xyplot", lambda: self.fgm_display("pdf"))
         g.add_button("Spark Ignition...", "light", lambda: self.edit_model("ignition"))
-        g.add_button("Injections...", "spray", lambda: self.edit_model("dpm"))
+        g.add_button("Injections...", "spray", self.edit_injections)
         g.add_button("Display Injection", "spray", self.display_injections)
         g = t.add_group("Materials")
         g.add_button("Create/Edit...", "materials", lambda: self.edit_material(None), large=True)
@@ -495,6 +495,7 @@ class MainWindow(FGMActions, QMainWindow):
         mapping = {"setup": "general", "solution": "methods", "results": "graphics",
                    "energy": "models", "viscous": "models", "multiphase": "models",
                    "radiation": "models", "species": "models", "dpm": "models",
+                   "injections": "models",
                    "ignition": "models",
                    "materials-fluid": "materials", "materials-solid": "materials",
                    "operating": "cellzones", "residuals": "monitors",
@@ -504,6 +505,9 @@ class MainWindow(FGMActions, QMainWindow):
                    "plots-residuals": "plots", "reports-fluxes": "reports",
                    "reports-forces": "reports", "reports-surface": "reports",
                    "reports-volume": "reports"}
+        if key.startswith("injection:"):
+            self.show_page("models")
+            return
         if key.startswith("bc:"):
             self.show_page("boundaries")
             self.pages["boundaries"].select(key[3:])
@@ -525,6 +529,10 @@ class MainWindow(FGMActions, QMainWindow):
     def _outline_double(self, key: str):
         if key in ("energy", "viscous", "multiphase", "radiation", "species", "dpm", "ignition"):
             self.edit_model(key)
+        elif key == "injections":
+            self.edit_injections()
+        elif key.startswith("injection:"):
+            self.edit_injections(select=key[10:], edit=True)
         elif key.startswith("bc:"):
             self.edit_boundary(key[3:])
         elif key.startswith("material:"):
@@ -1535,16 +1543,18 @@ class MainWindow(FGMActions, QMainWindow):
         if b.is_constraint and b.zone_type != "symmetry":
             QMessageBox.information(self, "Boundary Conditions",
                                     f"{name} is a '{b.mesh_type}' patch - its conditions follow "
-                                    "the mesh patch type and need no input.")
-            return
-        if b.zone_type == "symmetry":
-            QMessageBox.information(self, "Symmetry", "Symmetry boundaries need no input.")
+                                    "the mesh patch type and need no input. Particles cross it "
+                                    "as the patch type dictates.")
             return
         dlg = BoundaryDialog(b, self.model.models.energy, self.model.models.viscous, self,
-                             fgm=self.model.models.fgm_on, table=self.fgm_table())
+                             fgm=self.model.models.fgm_on, table=self.fgm_table(),
+                             dpm=self.model.models.dpm)
         if dlg.exec():
             idx = self.model.boundaries.index(b)
             self.model.boundaries[idx] = dlg.result()
+            particle = dlg.dpm_result()
+            if particle is not None:
+                self.model.models.dpm.wall_interactions[name] = particle
             self.set_dirty()
             self.refresh_all()
             self.pages["boundaries"].select(name)

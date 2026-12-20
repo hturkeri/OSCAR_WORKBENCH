@@ -797,9 +797,8 @@ class CaseWriter:
         # tangential velocity removal: Un_after=-e*Un, Ut_after=(1-mu)*Ut.
         patches = []
         for boundary in self.m.boundaries:
-            is_wall = boundary.zone_type == "wall" or boundary.mesh_type == "wall"
-            settings = d.wall_interactions.get(boundary.name, {})
-            kind = settings.get("type", "rebound" if is_wall else "escape")
+            settings = d.boundary_interaction(boundary)
+            kind = settings["type"]
             if kind not in ("escape", "rebound", "stick"):
                 raise ValueError(f"Invalid particle interaction for {boundary.name}: {kind}")
             normal = float(settings.get("normal", 1.0))
