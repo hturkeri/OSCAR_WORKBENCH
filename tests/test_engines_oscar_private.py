@@ -224,14 +224,13 @@ def test_no_new_cell_type_and_is_private_engine():
             assert R.is_private_engine(eid) == (ct in R.OSCAR_PRIVATE_ENGINE_IDS), (tid, ct, eid)
 
 
-def test_toolbox_contains_private_templates_in_right_groups():
-    groups = dict(R.TOOLBOX)
-    assert groups[R.GROUP_ANALYSIS] == ["fluid_flow", "fluid_flow_corrected", "fluid_flow_private"]
-    assert "oscar_private" in groups[R.GROUP_COMPONENT]
+def test_private_templates_removed_from_toolbox_but_registered():
+    # araç kutusundan kaldırıldı (kullanıcı isteği); eski projeler açılabilsin diye şablonlar kayıtlı
     flat = [t for _, ts in R.TOOLBOX for t in ts]
-    assert len(flat) == len(set(flat)) and set(flat) == set(R.TEMPLATES)      # her şablon araç kutusunda, tekrarsız
+    assert "oscar_private" not in flat and "fluid_flow_private" not in flat
+    assert {"oscar_private", "fluid_flow_private"} <= set(R.LEGACY_TEMPLATES) <= set(R.TEMPLATES)
+    assert len(flat) == len(set(flat))
     assert [t.id for t in R.toolbox_templates()] == flat
-    assert flat.index("oscar") < flat.index("oscar_private") < flat.index("results")
 
 
 @pytest.mark.parametrize("fake", [True, False])

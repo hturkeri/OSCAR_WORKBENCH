@@ -80,11 +80,13 @@ def test_ribbon_label_is_independent_of_action_text(win):
 def test_systems_page_adds_system(win):
     win.ribbon.set_current_page("systems")
     QApplication.processEvents()
-    b = win.ribbon.button("actAdd_fluid_flow")
+    b = win.ribbon.button("actAdd_fluid_flow_corrected")
     assert b is not None and b.isVisible()
+    for gone in ("fluid_flow", "fluid_flow_private", "geometry", "oscar", "oscar_private"):
+        assert win.ribbon.button(f"actAdd_{gone}") is None, gone      # araç kutusundan kaldırıldı
     QTest.mouseClick(b, Qt.LeftButton)
     p = win.controller.project
-    assert [s.template_id for s in p.systems.values()] == ["fluid_flow"]
+    assert [s.template_id for s in p.systems.values()] == ["fluid_flow_corrected"]
     win.ribbon.button("actAdd_mesh").click()
     assert len(p.systems) == 2
     win._busy(True)                                # güncelleme sürerken sistem eklenmez
@@ -114,7 +116,7 @@ def test_collapse_and_peek(win):
     # daraltılmışken sekmeye tık: sayfa geçici açılır; bir düğmeye basınca kapanır
     QTest.mouseClick(rb.tabbar, Qt.LeftButton, pos=rb.tabbar.tabRect(1).center())
     assert rb.stack.isVisible() and rb.stack.currentIndex() == 1 and rb.is_collapsed()
-    rb.button("actAdd_geometry").click()
+    rb.button("actAdd_geometry_mitcad").click()
     assert not rb.stack.isVisible()
     assert len(win.controller.project.systems) == 1
     # şeridin dışına tık da kapatır

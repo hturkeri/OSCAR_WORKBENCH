@@ -99,19 +99,21 @@ def test_window_opens(win):
     tree = win.toolbox.tree
     groups = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
     assert groups == ["Analiz Sistemleri", "Bileşen Sistemleri", "Tasarım Araçları", "Tasarım Keşfi"]
-    assert tree.item_for("fluid_flow") is not None and tree.item_for("direct_opt") is not None
+    assert tree.item_for("fluid_flow_corrected") is not None and tree.item_for("direct_opt") is not None
+    for gone in ("fluid_flow", "fluid_flow_private", "geometry", "oscar", "oscar_private"):
+        assert tree.item_for(gone) is None, gone
     assert win.tabs.tabText(0) == "Proje Şeması"
 
 
 def test_toolbox_double_click_and_mime(win):
     tree = win.toolbox.tree
-    it = tree.item_for("geometry")
+    it = tree.item_for("geometry_mitcad")
     tree.itemDoubleClicked.emit(it, 0)
     flush()
     p = win.controller.project
-    assert len(p.systems) == 1 and next(iter(p.systems.values())).template_id == "geometry"
+    assert len(p.systems) == 1 and next(iter(p.systems.values())).template_id == "geometry_mitcad"
     md = tree.mimeData([it])
-    assert bytes(md.data(MIME_TEMPLATE)).decode() == "geometry"
+    assert bytes(md.data(MIME_TEMPLATE)).decode() == "geometry_mitcad"
     assert "A" in win.scene.system_items
 
 
@@ -238,7 +240,7 @@ def test_cell_context_menu_actions(win):
               "act_manage_params", "act_properties"):
         find_action(m, n)
     assert [a.text() for a in m.actions() if a.menu()] == ["Yeni Sisteme Veri Aktar", "Yeniden Veri Al", "Değiştir"]
-    find_action(m, "act_to_new_fluid_flow").trigger()
+    find_action(m, "act_to_new_fluid_flow_corrected").trigger()
     flush()
     assert "B" in c.project.systems
     # Yeniden Veri Al: A3 Kurulum'a yeni Dış Veri sisteminden veri

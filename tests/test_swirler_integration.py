@@ -103,7 +103,7 @@ def test_connection_rules(tmp_path):
     assert not p.can_connect(a.cells[0], s1)[0]                  # Geometri → Swirler yok
     sw2 = p.add_system("swirler_designer", (40, 800))
     assert not p.can_connect(s1, sw2.cells[0], "share")[0]
-    assert "fluid_flow" in p.transfer_to_new_templates(s1) and "mesh" in p.transfer_to_new_templates(s1)
+    assert "fluid_flow_corrected" in p.transfer_to_new_templates(s1) and "mesh" in p.transfer_to_new_templates(s1)
     assert "swirler_designer" in p.transfer_from_new_templates(a.cells[0])
     # bırakma = transfer_from_new: Geometri hücresine bağlanır
     s3 = p.transfer_from_new(m.cells[0], "swirler_designer")
@@ -599,14 +599,15 @@ def test_context_menu_chain_and_geometry_menu(win):
     menu = win.scene.cell_menu(s.cells[0])
     assert _action(menu, "act_edit").text() == "Düzenle (Swirler Designer)…"
     assert _action(menu, "act_swirler_publish") and _action(menu, "act_swirler_preset_1")
-    _action(menu, "act_to_new_fluid_flow").trigger()
+    _action(menu, "act_to_new_fluid_flow_corrected").trigger()
     flush()
     p = c.project
-    ff = next(x for x in p.systems.values() if x.template_id == "fluid_flow")
+    ff = next(x for x in p.systems.values() if x.template_id == "fluid_flow_corrected")
+    assert p.cells[ff.cells[0]].engine_id == "mitcad"            # yeni akış sistemlerinde CAD MitCad
     assert p.inputs(ff.cells[0])[0].uid == s.cells[0]
     geo_menu = win.scene.cell_menu(ff.cells[0])
     assert "Swirler Designer" in _action(geo_menu, "act_edit").text()
-    assert _action(geo_menu, "act_view_persistcad")
+    assert _action(geo_menu, "act_view_persistcad").text() == f"{c.geometry_tool_title(ff.cells[0])}'de Görüntüle"
     with pytest.raises(LookupError):
         _action(geo_menu, "act_import_geometry")
     # bağlantı silinince eski menü

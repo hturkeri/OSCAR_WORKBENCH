@@ -391,7 +391,7 @@ class MitCadEngine(CellEngine):
     title = "MitCad"
     doc_key = "mitcad"                       # hücre ayarlarında belgenin anahtarı (persistCAD: "pcad")
     import_filter = IMPORT_FILTER
-    input_types = (CellType.GEOMETRY, CellType.EXTERNAL_DATA)
+    input_types = (CellType.GEOMETRY, CellType.EXTERNAL_DATA, CellType.SWIRLER_DESIGN)
 
     # ------------------------------------------------------------------ araçlar
     def tool(self, ctx, name: str) -> str:
@@ -403,7 +403,14 @@ class MitCadEngine(CellEngine):
         if src.type == CellType.EXTERNAL_DATA:
             o = src.outputs or {}
             return (not o) or ("step" in o) or ("mitcad" in o)
+        if src.type == CellType.SWIRLER_DESIGN:      # Tasarım Araçları: CFD STEP geçişi (swirler_design)
+            return True
         return False
+
+    def swirler_source(self, ctx):
+        """Doğrudan girdideki Swirler Tasarımı hücresi; yoksa None."""
+        from .swirler_design import swirler_source
+        return swirler_source(ctx)
 
     # ------------------------------------------------------------------ belge
     def source_doc(self, ctx) -> str:
@@ -419,6 +426,8 @@ class MitCadEngine(CellEngine):
         return import_document(ctx.workdir, src, ctx.settings, log=ctx.log, cancel=ctx.cancel)
 
     def import_step(self, ctx, step) -> Path:
+        if self.swirler_source(ctx) is not None:
+            raise EngineError("Swirler Tasarımı bağlı: geometri swirler'dan gelir, STEP içe aktarılamaz.")
         return import_step_document(ctx.workdir, step, ctx.settings, log=ctx.log, cancel=ctx.cancel)
 
     def values(self, ctx) -> dict:
@@ -428,6 +437,10 @@ class MitCadEngine(CellEngine):
 
     # ------------------------------------------------------------------ sözleşme
     def validate(self, ctx) -> list[str]:
+        sw = self.swirler_source(ctx)
+        if sw is not None:          # Swirler Designer geçişi: MitCad araçları gerekmez
+            from .swirler_design import geometry_validate
+            return geometry_validate(ctx, sw)
         src = self.source_doc(ctx)
         if not src:
             _c, ext_step = upstream_output(ctx, "step")
@@ -442,6 +455,9 @@ class MitCadEngine(CellEngine):
         return msgs
 
     def available_parameters(self, ctx) -> list[dict]:
+        if self.swirler_source(ctx) is not None:
+            from .swirler_design import geometry_parameters
+            return geometry_parameters(ctx)
         st = ctx.cell.settings or {}
         src = self.source_doc(ctx)
         params: list[dict] = []
@@ -465,6 +481,11 @@ class MitCadEngine(CellEngine):
 
     @guarded
     def update(self, ctx) -> EngineResult:
+        sw = self.swirler_source(ctx)
+        if sw is not None:
+            # Swirler Designer üst akışta: CFD STEP'i olduğu gibi alınır, isimli seçimler STEP yüz adlarından
+            from .swirler_design import geometry_from_swirler
+            return geometry_from_swirler(ctx, sw)
         st = ctx.cell.settings or {}
         src = self.source_doc(ctx)
         ctx.workdir.mkdir(parents=True, exist_ok=True)
@@ -537,7 +558,25 @@ class MitCadEngine(CellEngine):
     def stamp_path(self, ctx) -> Path:
         return ctx.workdir / STAMP
 
+    def view_step(self, ctx, step: str | None = None):
+        """Geometri hücresinin STEP'ini MitCad'de görüntüle (Swirler geçişi); MitCad yoksa ilişkili uygulama."""
+        step = step or (ctx.cell.outputs or {}).get("step") or ""
+        if not step or not os.path.isfile(step):
+            sw = self.swirler_source(ctx)
+            step = ((sw.outputs or {}).get("cfd_step") if sw is not None else "") or ""
+        if not step or not os.path.isfile(step):
+            raise EngineError("Görüntülenecek STEP yok: önce hücreyi güncelleyin.")
+        exe = gui_path(ctx.settings)
+        if not os.path.isfile(exe):
+            ctx.log(f"MitCad bulunamadı ({exe}); STEP ilişkili uygulamada açılıyor")
+            _base.open_with_system(step)
+            return None
+        ctx.log(f"MitCad'de görüntüleme: {step}")
+        return launch_gui([exe, "--no-recovery", step], env=cli_env(ctx.settings), cwd=Path(exe).parent)
+
     def edit(self, ctx):
+        if self.swirler_source(ctx) is not None:
+            return self.view_step(ctx)
         src = self.source_doc(ctx)
         if not src:
             for c in ctx.inputs:

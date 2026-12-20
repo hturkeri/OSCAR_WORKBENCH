@@ -24,7 +24,8 @@ from typing import Any, Callable
 from . import fsutil
 from .params import ExpressionError, safe_eval
 from .project import PARAMS, Cell, Link, Project, System
-from .registry import (CELL_INFO, CELL_TITLES, CONNECTION_RULES, TEMPLATES, TOOLBOX, CellType, get_template)
+from .registry import (CELL_INFO, CELL_TITLES, CONNECTION_RULES, LEGACY_TEMPLATES, TEMPLATES, TOOLBOX, CellType,
+                       get_template)
 from .states import STATE_SYMBOLS, STATE_TITLES, CellState
 
 __all__ = [
@@ -550,9 +551,12 @@ def list_templates() -> dict:
     groups = [{"group": g, "templates": [_template_info(TEMPLATES[t]) for t in ids if t in TEMPLATES]}
               for g, ids in TOOLBOX]
     listed = {t for _, ids in TOOLBOX for t in ids}
-    extra = [_template_info(t) for tid, t in TEMPLATES.items() if tid not in listed]
+    extra = [_template_info(t) for tid, t in TEMPLATES.items() if tid not in listed and tid not in LEGACY_TEMPLATES]
     if extra:
         groups.append({"group": "Diğer", "templates": extra})
+    legacy = [_template_info(TEMPLATES[t]) for t in LEGACY_TEMPLATES if t in TEMPLATES]
+    if legacy:      # araç kutusundan kaldırıldı: eski projelerde görülür, yeni sistem için önerilmez
+        groups.append({"group": "Eski (araç kutusunda yok)", "templates": legacy})
     cell_types = {ct.value: {"title": CELL_TITLES.get(ct, ct.value), "multi_input": info.multi_input,
                              "root_capable": info.root_capable, "root_keys": list(info.root_keys), "dx": info.dx,
                              "self_contained": info.self_contained} for ct, info in CELL_INFO.items()}

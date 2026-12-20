@@ -177,7 +177,8 @@ class PropertiesPanel(QWidget):
                 gs = self._section("Geometri kaynağı")
                 self._row(gs, "Swirler Designer", f"{sw[-1].uid} — CFD akış alanı STEP'i olduğu gibi alınır",
                           cell_type_icon("swirler_design"))
-                self._row(gs, "Düzenle", "çift tık akış alanını persistCAD'de açar; sağ tık ▸ Swirler Designer'ı Aç")
+                self._row(gs, "Düzenle", "çift tık akış alanını " + ("MitCad" if cell.engine_id == "mitcad" else "persistCAD") +
+                          "'de açar; sağ tık ▸ Swirler Designer'ı Aç")
                 ns = [x.get("name") for x in (cell.outputs or {}).get("named_selections", []) or []]
                 self._row(gs, "İsimli yüzler (STEP)", ", ".join(n for n in ns if n) or "(güncellemeden sonra)")
             elif cell.engine_id == "mitcad":

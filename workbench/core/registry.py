@@ -164,11 +164,11 @@ TEMPLATES: dict[str, SystemTemplate] = {
               "MiHAD Mesher ağ üretimi"),
         _tmpl("oscar", "MiHAD CFD Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OSCAR",
               "MiHAD CFD kurulum, çözüm ve sonuçlar"),
-        _tmpl("mihad_corrected", "MiHAD Corrected", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS],
-              "MCFD", "OpenCFD v2106 • DEV-021 FGM, CHT1 ve oscarCellPoint"),
-        _tmpl("fluid_flow_corrected", "Akış Analizi (MiHAD Corrected)", GROUP_ANALYSIS,
+        _tmpl("mihad_corrected", "MiHAD", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS],
+              "MCFD", "MiHAD CFD (OpenCFD v2106 • DEV-021 FGM, CHT1 ve oscarCellPoint) kurulum, çözüm ve sonuçlar"),
+        _tmpl("fluid_flow_corrected", "Akış Analizi (MiHAD)", GROUP_ANALYSIS,
               [C.GEOMETRY, C.MESH, C.SETUP, C.SOLUTION, C.RESULTS], "FFMC",
-              "Geometri → Ağ → MiHAD Corrected v2106"),
+              "MitCad → MiHAD Mesher → MiHAD (v2106) tam akış analizi"),
         _tmpl("oscar_private", "OSCAR Private Çözücü", GROUP_COMPONENT, [C.SETUP, C.SOLUTION, C.RESULTS], "OPRV",
               "OSCAR Private (özgün C++ sonlu hacim çözücüsü) kurulum, çözüm ve sonuçlar; ağ OpenFOAM polyMesh"),
         _tmpl("results", "Sonuçlar", GROUP_COMPONENT, [C.RESULTS], "Post",
@@ -188,7 +188,10 @@ TEMPLATES: dict[str, SystemTemplate] = {
               "Bir Akış Analizi sisteminin Geometri hücresine bırakın: geometri ve parametreler buradan gelir."),
     ]
 }
-TEMPLATES["geometry_mitcad"].engine_ids[CellType.GEOMETRY] = "mitcad"
+# Yeni sistemlerde CAD MitCad'dir (persistCAD araç kutusundan kaldırıldı; eski projelerdeki persistCAD hücreleri
+# kayıtlı engine_id'leriyle açılmaya devam eder).
+for _tid in ("geometry_mitcad", "mesh", "fluid_flow_corrected"):
+    TEMPLATES[_tid].engine_ids[CellType.GEOMETRY] = "mitcad"
 for _tid in ("oscar_private", "fluid_flow_private"):
     for _ct, _eid in OSCAR_PRIVATE_ENGINE_IDS.items():
         if _ct in TEMPLATES[_tid].engine_ids:
@@ -204,9 +207,8 @@ del C
 
 # Araç kutusu sırası: (grup başlığı, [şablon id'leri])
 TOOLBOX: list[tuple[str, list[str]]] = [
-    (GROUP_ANALYSIS, ["fluid_flow", "fluid_flow_corrected", "fluid_flow_private"]),
-    (GROUP_COMPONENT, ["geometry", "geometry_mitcad", "mesh", "oscar", "mihad_corrected", "oscar_private", "results",
-                     "external_data"]),
+    (GROUP_ANALYSIS, ["fluid_flow_corrected"]),
+    (GROUP_COMPONENT, ["geometry_mitcad", "mesh", "mihad_corrected", "results", "external_data"]),
     (GROUP_TOOLS, ["requirements", "swirler_designer"]),
     (GROUP_DX, ["doe", "direct_opt"]),
 ]
@@ -221,6 +223,11 @@ CONNECTION_RULES: dict[CellType, set[CellType]] = {
     CellType.SWIRLER_DESIGN: {CellType.GEOMETRY},   # yalnız Geometri hücresine (CFD STEP + isimli yüzler)
     CellType.REQUIREMENTS: {CellType.SWIRLER_DESIGN},  # ister akışı: İsterler → tasarım aracı (docs/ISTERLER.md)
 }
+
+#: Araç kutusundan kaldırılan eski şablonlar (MiHAD CFD Çözücü, OSCAR Private, persistCAD). Kayıtlı projeler bunlarla
+#: açılmaya ve güncellenmeye devam eder; yalnız yeni sistem eklenecek listelerde (araç kutusu, şerit, Yeni Sisteme
+#: Veri Aktar, MCP list_templates) görünmezler.
+LEGACY_TEMPLATES: tuple[str, ...] = ("fluid_flow", "fluid_flow_private", "geometry", "oscar", "oscar_private")
 
 #: İsterler hücresinden beslenebilen tasarım aracı hücre tipleri (bağlantı çizgisi kesik turuncu)
 REQUIREMENT_CONSUMERS: set[CellType] = {CellType.SWIRLER_DESIGN}
