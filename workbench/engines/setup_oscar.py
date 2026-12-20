@@ -40,6 +40,24 @@ def _stamp(path) -> list | None:
     return [int(st.st_mtime_ns), int(st.st_size)]
 
 
+#: vaka girdi imzasının biçimi; yazılan vakanın içeriğini değiştiren bir motor değişikliğinde artırılır
+CASE_SIG_VERSION = 1
+
+
+def _dir_stamps(d) -> dict:
+    """Dizindeki dosyaların (alt dizinsiz) damgaları: ad -> [mtime_ns, boyut]. Okumaz, yalnız listeler."""
+    out = {}
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                if e.is_file():
+                    st = e.stat()
+                    out[e.name] = [int(st.st_mtime_ns), int(st.st_size)]
+    except OSError:
+        return {}
+    return out
+
+
 # --------------------------------------------------------------------------------------------- model yolları
 def _coerce(old, value):
     if isinstance(old, bool):
@@ -349,11 +367,57 @@ class OscarSetupEngine(CellEngine):
             ctx.cell.settings["model"] = {k: v for k, v in data.items() if k != "schema"}
             ctx.log("MiHAD CFD'de kaydedilmiş vaka modeli hücreye alındı (Workbench dışındaki değişiklikler korunuyor).")
 
+    def _input_signature(self, ctx) -> str:
+        """Vakanın içeriğini belirleyen her şeyin özeti: hücre ayarları, parametreler, araç yolları, üst hücre çıktıları
+        ve üst ağ dosyalarının damgaları (dosyalar okunmaz). Aynıysa yazılı vaka yeniden kurulmadan açılabilir."""
+        import hashlib
+        from .base import tool_setting
+        ups = []
+        for c in ctx.inputs or []:
+            o = dict(c.outputs or {})
+            files = {}
+            fc = o.get("foam_case")
+            if fc and has_polymesh(fc):
+                files["polyMesh"] = _dir_stamps(polymesh_dir(fc))
+            for k in ("fluent_msh", "model"):
+                if o.get(k):
+                    files[k] = _stamp(o[k])
+            ups.append({"uid": getattr(c, "uid", ""), "type": str(getattr(c, "type", "")), "outputs": o,
+                        "files": files})
+        data = {"v": CASE_SIG_VERSION, "settings": ctx.cell.settings or {}, "params": ctx.params or {},
+                "tools": {k: str(tool_setting(ctx.settings, k) or "") for k in ("solver_dir", "foam_root", "mesher_dir")},
+                "inputs": ups}
+        raw = json.dumps(data, sort_keys=True, default=str, ensure_ascii=False)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def reusable_case(self, ctx) -> dict | None:
+        """Düzenle (çift tık) hızlı yolu: <workdir>/case son yazıldığından beri hiçbir girdisi değişmediyse ve
+        MiHAD CFD'de dışarıdan değiştirilmediyse vaka yeniden kurulmaz (ağ kopyası + alan yazımı atlanır)."""
+        fs = load_foamstudio(ctx.settings)
+        case = ctx.workdir / "case"
+        model_file = case / fs.model.PROJECT_FILE
+        rec = read_json_atomic(ctx.workdir / ".written_stamp.json")
+        if not isinstance(rec, dict) or not rec.get("sig") or not has_polymesh(case) or not (case / "0").is_dir():
+            return None
+        cur = _stamp(model_file)
+        if cur is None or rec.get("stamp") != cur:
+            return None                     # MiHAD CFD'de kaydedilmiş: tam yol modeli hücreye alır
+        if any(p.name.startswith("processor") for p in case.iterdir() if p.is_dir()):
+            return None
+        if rec["sig"] != self._input_signature(ctx):
+            return None
+        return {"case_dir": str(case), "solver": rec.get("solver", ""), "model_path": str(model_file),
+                "inst": find_installation(ctx.settings, fs), "model": None}
+
     def prepare_case(self, ctx, write: bool = True) -> dict:
         """Vakayı <workdir>/case altında (yeniden) kurar. Döner: {"case_dir","solver","model_path","messages":[...]}."""
         fs = load_foamstudio(ctx.settings)
         case = ctx.workdir / "case"
         self._adopt_external_model(ctx, case / fs.model.PROJECT_FILE)
+        rec = read_json_atomic(ctx.workdir / ".written_stamp.json")
+        if isinstance(rec, dict) and rec.pop("sig", None):     # yarıda kalan yazım hızlı yolla açılmasın
+            write_json_atomic(ctx.workdir / ".written_stamp.json", rec)
+        sig = self._input_signature(ctx)
         st = ctx.cell.settings or {}
         inst = find_installation(ctx.settings, fs)
         model = self._base_model(ctx, fs)
@@ -404,7 +468,8 @@ class OscarSetupEngine(CellEngine):
             ctx.log("forceCoeffs fonksiyon objesi yazıldı (system/" + fsx.FUNCS_FILE + ")")
         model.last_solver = w.solver
         model.save(case)
-        write_json_atomic(ctx.workdir / ".written_stamp.json", {"stamp": _stamp(case / fs.model.PROJECT_FILE)})
+        write_json_atomic(ctx.workdir / ".written_stamp.json", {"stamp": _stamp(case / fs.model.PROJECT_FILE),
+                                                                 "sig": sig, "solver": w.solver})
         return {"case_dir": str(case), "solver": w.solver, "model_path": str(case / fs.model.PROJECT_FILE),
                 "inst": inst, "model": model}
 
@@ -421,7 +486,11 @@ class OscarSetupEngine(CellEngine):
         return ctx.workdir / "edit_save.json"
 
     def edit(self, ctx):
-        r = self.prepare_case(ctx)          # EngineError -> arayüzde anlaşılır ileti
+        r = self.reusable_case(ctx)
+        if r is not None:
+            ctx.log("Vaka son yazıldığından beri değişmedi; yeniden kurulmadan açılıyor.")
+        else:
+            r = self.prepare_case(ctx)      # EngineError -> arayüzde anlaşılır ileti
         self.save_path(ctx).unlink(missing_ok=True)
         env = foamstudio_env(ctx.settings, r["inst"], cores=_downstream_cores(ctx))
         env[SETUP_ENV] = "1"
