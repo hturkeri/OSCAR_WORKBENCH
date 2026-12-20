@@ -31,6 +31,9 @@ def main(argv=None):
     app.setStyleSheet(QSS)
     from .ui.icons import app_icon
     app.setWindowIcon(app_icon())
+    # The main window pulls in VTK / PyVista / Matplotlib, which takes several seconds on a cold
+    # Windows start. Show a splash at once so the user sees the program open immediately.
+    splash = _show_splash(app, app_icon())
 
     from .config import Settings, autodetect
     from .ui.dialogs.misc_dialogs import LauncherDialog
@@ -47,6 +50,8 @@ def main(argv=None):
     session = ("empty", None)
     launcher_cores = None
     if not skip_launcher and case_arg is None:
+        _close_splash(splash)
+        splash = None
         dlg = LauncherDialog(settings, inst)
         if not dlg.exec():
             return 0
@@ -54,6 +59,8 @@ def main(argv=None):
         session = dlg.session()
         launcher_cores = settings.get("solver_processes", 1, int)
     if inst is None:
+        _close_splash(splash)
+        splash = None
         QMessageBox.warning(None, "MiHAD CFD", "No OpenFOAM installation was found. "
                                                 "Set it in File > Preferences.")
     w = MainWindow(settings, inst)
@@ -61,6 +68,8 @@ def main(argv=None):
         w.model.run.cores = launcher_cores
         w.refresh_all()
     w.show()
+    if splash is not None:
+        splash.finish(w)
     if case_arg is not None:
         w.open_case(case_arg)
     elif session[0] == "open" and session[1]:
@@ -72,6 +81,45 @@ def main(argv=None):
     if watch_job:
         w.watch_job_dir(watch_job)
     return app.exec()
+
+
+def _show_splash(app, icon):
+    """Small splash window shown before the heavy UI modules are imported (None if it cannot be shown)."""
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+        from PySide6.QtWidgets import QSplashScreen
+        from . import APP_TITLE
+        w, h = 420, 150
+        pix = QPixmap(w, h)
+        pix.fill(QColor("#f4f6f8"))
+        p = QPainter(pix)
+        p.setPen(QColor("#c8ced6"))
+        p.drawRect(0, 0, w - 1, h - 1)
+        icon.paint(p, 24, (h - 64) // 2, 64, 64)
+        p.setPen(QColor("#1f2933"))
+        f = QFont()
+        f.setPointSize(15)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(108, 30, w - 120, 40, Qt.AlignLeft | Qt.AlignVCenter, APP_TITLE)
+        f.setPointSize(9)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QColor("#52606d"))
+        p.drawText(108, 72, w - 120, 40, Qt.AlignLeft | Qt.AlignVCenter, "Starting...")
+        p.end()
+        splash = QSplashScreen(pix, Qt.WindowStaysOnTopHint)
+        splash.show()
+        app.processEvents()
+        return splash
+    except Exception:  # noqa: BLE001 - a missing splash must never stop the program
+        return None
+
+
+def _close_splash(splash):
+    if splash is not None:
+        splash.close()
 
 
 if __name__ == "__main__":

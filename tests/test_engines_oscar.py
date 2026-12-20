@@ -236,6 +236,57 @@ def test_setup_edit_collect(tmp_path, solver_dir):
     assert ps["boundaries.inlet.velocity"]["value"] == 12.5
 
 
+def test_setup_edit_reuses_unchanged_case(tmp_path, solver_dir):
+    """Çift tık hızlı yolu: girdiler değişmediyse vaka yeniden kurulmaz (ağ kopyası + alan yazımı atlanır)."""
+    cell, ctx, r = run_setup(tmp_path, solver_dir)
+    assert r.ok, r.message
+    eng = OscarSetupEngine()
+    case = Path(r.outputs["case_dir"])
+    marker = case / "isaret.txt"
+    marker.write_text("x")
+    assert eng.reusable_case(ctx) is not None
+    assert eng.edit(ctx).wait(30) == 0
+    assert marker.exists()                                           # yeniden kurulmadı
+    g = json.load(open(solver_dir / "GUI" / "gui_calls.json"))
+    assert g["argv"][0] == str(case) and g["save_to"].endswith("edit_save.json")
+    # hücre ayarı değişti -> yeniden kurulur
+    cell.settings = {**(cell.settings or {}), "auto_reports": False}
+    ctx.cell = cell
+    assert eng.reusable_case(ctx) is None
+    assert eng.edit(ctx).wait(30) == 0
+    assert not marker.exists()
+    # üst ağ dosyası değişti -> yeniden kurulur
+    marker.write_text("x")
+    assert eng.reusable_case(ctx) is not None
+    owner = Path(ctx.inputs[0].outputs["foam_case"]) / "constant" / "polyMesh" / "owner"
+    owner.write_text(owner.read_text() + "\n")
+    assert eng.reusable_case(ctx) is None
+    # parametre değişti -> yeniden kurulur
+    eng.prepare_case(ctx)
+    assert eng.reusable_case(ctx) is not None
+    ctx.params = {"boundaries.inlet.velocity": 3.0}
+    assert eng.reusable_case(ctx) is None
+
+
+def test_setup_edit_rebuilds_after_external_save(tmp_path, solver_dir):
+    """MiHAD CFD'de dışarıdan kaydedilen model hızlı yolu kapatır; tam yol modeli hücreye alır."""
+    cell, ctx, r = run_setup(tmp_path, solver_dir)
+    eng = OscarSetupEngine()
+    mf = Path(r.outputs["model"])
+    data = json.loads(mf.read_text())
+    data["run"]["iterations"] = 777
+    mf.write_text(json.dumps(data))
+    os.utime(mf, ns=(1, 1))
+    assert eng.reusable_case(ctx) is None
+    assert eng.edit(ctx).wait(30) == 0
+    assert cell.settings["model"]["run"]["iterations"] == 777
+    # yarıda kalan yazım (imzasız damga) hızlı yolla açılmaz
+    rec = json.loads((ctx.workdir / ".written_stamp.json").read_text())
+    rec.pop("sig")
+    (ctx.workdir / ".written_stamp.json").write_text(json.dumps(rec))
+    assert eng.reusable_case(ctx) is None
+
+
 # ------------------------------------------------------------------------------------------ Çözüm
 def run_solution(tmp_path, solver_dir, setup, params=None, settings_=None, extra_inputs=(), uid="A5"):
     cell = make_cell(uid, CellType.SOLUTION, settings=settings_)
