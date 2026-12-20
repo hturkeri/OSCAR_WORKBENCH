@@ -417,6 +417,8 @@ TEMPLATE_MAIN_TYPE = {
     "geometry": "geometry",
     "mesh": "mesh",
     "oscar": "setup",
+    "mihad_corrected": "setup",
+    "fluid_flow_corrected": "fluid_flow",
     "oscar_private": "setup",
     "fluid_flow_private": "fluid_flow",
     "results": "results",

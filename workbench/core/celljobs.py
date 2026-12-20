@@ -165,7 +165,7 @@ def start(engine, ctx, dp: str, owner=None) -> detjob.JobInfo:
     Path(ctx.workdir).mkdir(parents=True, exist_ok=True)
     cell = ctx.cell
     title = f"{getattr(cell, 'uid', '')} {getattr(cell, 'title', '') or getattr(engine, 'title', '')}".strip()
-    tool = {"polymesher": "polymesher", "oscar_solution": "openfoam",
+    tool = {"polymesher": "polymesher", "oscar_solution": "openfoam", "oscar_corrected_solution": "openfoam",
             "oscar_private_solution": "oscar_private"}.get(getattr(engine, "engine_id", ""),
                                                            getattr(engine, "engine_id", ""))
     meta = {"cell": getattr(cell, "uid", ""), "cid": getattr(cell, "cid", ""),

@@ -1007,7 +1007,7 @@ class Project:
             targets = [self.get_cell(u) for u in cells]
             bad = [c.uid for c in targets if not yg.eligible(c)]
             if bad:
-                raise ValueError("Yerel güncelleme yalnız polyMesher Ağ ve MiHAD CFD Çözüm hücrelerinde: "
+                raise ValueError("Yerel güncelleme yalnız polyMesher Ağ ve MiHAD CFD / MiHAD Corrected Çözüm hücrelerinde: "
                                  + ", ".join(bad))
         changed: list[str] = []
         for c in targets:

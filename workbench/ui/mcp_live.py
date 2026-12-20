@@ -29,6 +29,7 @@ from PySide6 import QtCore, QtGui, QtNetwork, QtWidgets
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
+from workbench.core import yerel_guncelleme as yg
 from workbench.core import live_feed, remote_ops
 from workbench.core import mcp_live_catalog as cat
 from workbench.core.remote_ops import RemoteOpError
@@ -1310,7 +1311,7 @@ class LiveServer(QtCore.QObject):
                                                 else "Çözüm: paralelde nprocs ≥ 2 (decomposePar + MPI)"),
                                    "tool": "run_location_set"}
         editors: dict = {}
-        if t == "solution" and c.engine_id == "oscar_solution":
+        if t == "solution" and yg.is_solution(c):
             from workbench.engines.solution_oscar import (INIT_GEOMETRY_FOLLOW_LABELS, INIT_SOURCE_LABELS,
                                                           init_geometry_follow_of, init_source_of)
             editors["init_geometry_follow"] = {

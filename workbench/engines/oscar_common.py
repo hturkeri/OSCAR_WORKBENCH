@@ -139,6 +139,17 @@ def load_foamstudio(settings) -> SimpleNamespace:
         return _LOADED[key]
     if not (gui / "foamstudio" / "core" / "model.py").is_file():
         raise EngineError(f"MiHAD CFD bulunamadı: {gui} (Seçenekler > MiHAD CFD çözücü klasörü).")
+    if gui.parent.name.lower() == "mihad_corrected":
+        # Isolate the corrected package from the standard FoamStudio import cache.
+        from importlib.util import spec_from_file_location, module_from_spec
+        pkg = "_mihad_corrected_foamstudio"
+        spec = spec_from_file_location(pkg, gui / "foamstudio" / "__init__.py")
+        module = module_from_spec(spec)
+        sys.modules[pkg] = module
+        spec.loader.exec_module(module)
+        names = ("model", "casewriter", "polymesh", "foamenv", "logparse", "fluentmsh")
+        _LOADED[key] = SimpleNamespace(**{name: importlib.import_module(f"{pkg}.core.{name}") for name in names})
+        return _LOADED[key]
     if key not in sys.path:
         sys.path.insert(0, key)
     for name in [n for n in sys.modules if n == "foamstudio" or n.startswith("foamstudio.")]:
@@ -160,6 +171,8 @@ def load_foamstudio(settings) -> SimpleNamespace:
 
 
 def foam_root_candidates(settings) -> list[Path]:
+    if solver_dir(settings).name.lower() == "mihad_corrected":
+        return [solver_dir(settings) / "openfoam"]
     c: list[Path] = []
     for v in (tool_setting(settings, "foam_root"), os.environ.get("MTAGWB_FOAM_ROOT", ""),
               os.environ.get("FOAMSTUDIO_FOAM_ROOT", "")):
@@ -325,7 +338,12 @@ def app_cmd(inst, app: str, args: list) -> list:
 
 
 def native(path) -> str:
-    from foamstudio.core.foamenv import to_native_path   # noqa: PLC0415 (load_foamstudio sonrası)
+    # load_foamstudio sonrası: MiHAD CFD ya da (yalnız o yüklüyse) MiHAD Corrected kopyasının dönüştürücüsü; ikisi aynıdır
+    for name in ("foamstudio.core.foamenv", "_mihad_corrected_foamstudio.core.foamenv"):
+        mod = sys.modules.get(name)
+        if mod is not None:
+            return mod.to_native_path(path)
+    from foamstudio.core.foamenv import to_native_path   # noqa: PLC0415
     return to_native_path(path)
 
 

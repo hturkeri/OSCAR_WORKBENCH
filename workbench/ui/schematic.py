@@ -1366,7 +1366,7 @@ class SchematicScene(QGraphicsScene):
                           action_icon("local_update"))
             a.setCheckable(True)
             a.setChecked(on_now)
-        if t == "solution" and cell.engine_id == "oscar_solution":
+        if t == "solution" and yg.is_solution(cell):
             # başlangıç alanı kaynağı (hücre ayarı init_source): önceki sonuçtan aktarım
             from workbench.engines.solution_oscar import (INIT_SOURCE_LABELS, INIT_SOURCES, init_geometry_follow_of,
                                                           init_source_of)
