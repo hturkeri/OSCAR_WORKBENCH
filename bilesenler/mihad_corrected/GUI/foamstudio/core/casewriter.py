@@ -1488,7 +1488,9 @@ class CaseWriter:
             surfaces[name] = {k: Raw(v) for k, v in live_fields.surface_items(spec).items()}
         return {"oscarLive": {"type": "oscarLiveFields",
                               "libs": Raw('("' + self.lib_name("oscarLive") + '")'),
-                              "token": live.token, "interval": max(1, int(live.interval)),
+                              # Tırnaklı: belirteç onaltılıktır (uuid4().hex) ve rakamla başlayınca ("24c7...") OpenFOAM
+                              # onu sayı (label) okur -> "Wrong token type - expected word". v2106 tırnaklı dizgiyi word'e çevirir.
+                              "token": Raw(f'"{live.token}"'), "interval": max(1, int(live.interval)),
                               "fields": Raw("(" + " ".join(live.fields) + ")"),
                               "surfaces": surfaces}}
 

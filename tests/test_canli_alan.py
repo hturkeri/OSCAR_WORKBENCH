@@ -170,7 +170,7 @@ def test_casewriter_writes_function_object_only_with_library(tmp_path):
     w.live_lib = True
     fo = w.live_function_object()["oscarLive"]
     assert fo["type"] == "oscarLiveFields" and fo["libs"] == '("liboscarLive.dll")'
-    assert fo["token"] == model.live.token and fo["interval"] == 100 and fo["fields"] == "(U p T)"
+    assert fo["token"] == f'"{model.live.token}"' and fo["interval"] == 100 and fo["fields"] == "(U p T)"
     assert fo["surfaces"]["orta_kesit"] == {"type": "plane", "point": "(0.0 0.0 0.0)", "normal": "(0.0 0.0 1.0)"}
     assert "oscarLive" in w.function_objects()
     model.live.enabled = False
