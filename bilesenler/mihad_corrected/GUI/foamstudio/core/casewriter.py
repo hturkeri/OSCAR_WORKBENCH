@@ -1018,6 +1018,8 @@ class CaseWriter:
         data = asdict(self.m)
         models = data["models"]
         dpm = models.pop("dpm")
+        # Ignition / automatic patch acts on the running fields only; it defines no field or boundary.
+        models.pop("ignition", None)
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
         models["spray_restart"] = {

@@ -2062,16 +2062,14 @@ class MainWindow(FGMActions, QMainWindow):
             names = ", ".join(r.name for r in spec["regions"])
             extra = "" if st is None else f"; from the FGM table T = {st['T']:.1f} K, ha = {st['ha']:.6g} J/kg"
             self.console.write(f"Patching {vals} in {names}{extra} ...")
-            self._submit_set_fields(self.case_dir / "system" / "setFieldsDict",
-                                    lambda code: (self.console.write(
-                                        "Patch done." if code == 0 else "setFields failed (see log.setFields)."),
-                                        self.reload_graphics()))
 
-        def run_auto(spec):
-            remember()
-            if busy():
-                return
-            self._start_auto_patch(spec, dlg)
+            def done(code):
+                self.console.write("Patch done." if code == 0 else "setFields failed (see log.setFields).")
+                self.reload_graphics()
+                if code == 0 and spec.get("auto"):       # keep patching every iteration of the next Calculate
+                    self._start_auto_patch(dict(spec, iterations=spec["auto"]), dlg)
+
+            self._submit_set_fields(self.case_dir / "system" / "setFieldsDict", done)
 
         def stop_auto():
             ig = self.model.models.ignition
@@ -2082,7 +2080,6 @@ class MainWindow(FGMActions, QMainWindow):
             dlg.set_auto_status(self._auto_patch_status())
 
         dlg.patch.connect(run_patch)
-        dlg.auto_patch.connect(run_auto)
         dlg.stop_auto.connect(stop_auto)
         dlg.regions_changed.connect(regions_changed)
         dlg.finished.connect(lambda *_: remember())

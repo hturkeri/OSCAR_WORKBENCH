@@ -366,3 +366,24 @@ def test_window_apply_automatically_builds_zone_and_ignition(monkeypatch, comp, 
     win._clear_run_state()                                                  # Initialize/Reset: kapanır
     assert not ig.enabled
     win.dirty = False
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_patch_checkbox_keeps_patching_and_ignition_not_a_field_change(monkeypatch, comp, tmp_path):
+    model, cw, pd = _fs(monkeypatch, comp)
+    dlg = pd.PatchDialog(FIELDS, [model.PatchRegion("tube", shape="cylinder")], values={"C": 1.0},
+                         selected=["tube"], time_step=1e-5, iterations=500)
+    sent = []
+    dlg.patch.connect(sent.append)
+    dlg.auto_chk.setChecked(True)
+    dlg._patch()
+    assert sent == []                                             # Zmean yok: sürekli yama için gerekli
+    dlg.values["Zmean"] = 0.06
+    dlg._patch()
+    assert sent[0]["auto"] == 500 and dlg.auto_time.text() == "= 0.005 s"
+    dlg.auto_chk.setChecked(False); dlg._patch()
+    assert sent[1]["auto"] is None
+    w = cw.CaseWriter(model.CaseModel(), tmp_path)
+    before = w.restart_field_signature()
+    w.m.models.ignition.enabled, w.m.models.ignition.shape = True, "cellZone"
+    assert w.restart_field_signature() == before                  # Calculate "Reconstruct Case" istemez
