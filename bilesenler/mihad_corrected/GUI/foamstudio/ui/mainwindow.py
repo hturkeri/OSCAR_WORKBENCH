@@ -1976,6 +1976,12 @@ class MainWindow(FGMActions, QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Calculate", str(exc))
             return
+        skipped = getattr(w, "restart_skipped", None)
+        if w.restart_time is not None and skipped:
+            self.console.warn(
+                f"Time {skipped[-1]:g} has no spray injection history (it was not an autosave step); "
+                f"continuing from the last complete checkpoint, time {w.restart_time}. "
+                "The iterations after it are computed again.")
         baseline = getattr(self, "_restart_field_baseline", None)
         boundary_changed = self.bc_changed_since_run
         if baseline is not None:
@@ -2065,9 +2071,19 @@ class MainWindow(FGMActions, QMainWindow):
                                       transient=not w.steady)
         self.solver_running = True
         self._stop_requested = False
-        self._run_target = (self.model.iteration_count + self.model.run.iterations) if w.steady \
+        extra = w.spray_history_steps() if hasattr(w, "spray_history_steps") else 0
+        if extra:
+            unit = "iterations" if w.steady else "time steps"
+            self.console.write(f"Spray: {extra} {unit} added so the run ends on an autosave step "
+                               f"(Autosave Every {self.model.run.autosave_every}); the injection history "
+                               "is saved there and the next Calculate continues from it.")
+        elif hasattr(w, "spray_history_missing") and w.spray_history_missing():
+            self.console.warn("Spray: this run does not end on an autosave step, so its last time cannot be "
+                              "continued (no injection history). Set Autosave Every to a divisor of the "
+                              "number of iterations.")
+        self._run_target = (self.model.iteration_count + self.model.run.iterations + extra) if w.steady \
             else None
-        self._end_time = w.latest_time() + (self.model.run.time_step * self.model.run.n_time_steps)
+        self._end_time = w.latest_time() + (self.model.run.time_step * (self.model.run.n_time_steps + extra))
         self._labels: list[str] = []
         self._rows = 0
         self._t_last = None
@@ -2077,7 +2093,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.gtabs.setCurrentWidget(self.residual_plot)
         self.console.write("")
         self.console.write(f"Calculating with {w.solver} "
-                           f"({'steady, ' + str(self.model.run.iterations) + ' iterations' if w.steady else 'transient, ' + str(self.model.run.n_time_steps) + ' time steps of ' + str(self.model.run.time_step) + ' s'}) ...")
+                           f"({'steady, ' + str(self.model.run.iterations + extra) + ' iterations' if w.steady else 'transient, ' + str(self.model.run.n_time_steps + extra) + ' time steps of ' + str(self.model.run.time_step) + ' s'}) ...")
         cores = self.model.run.cores
         if cores == 1:
             jobs = [FoamJob(w.solver, self._pause_args(), log_name=f"log.{w.solver}",

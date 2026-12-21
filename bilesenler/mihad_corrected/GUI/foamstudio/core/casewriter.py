@@ -1063,6 +1063,8 @@ class CaseWriter:
                              "Use the original core count to continue this decomposed case.")
         common = None
         names = {}
+        no_history: set[float] = set()
+        self.restart_skipped = []           # newer times without spray injection history
         # Ydefault.carrier is a time-0 template, not an evolved checkpoint field.
         # Carrier fractions are rebuilt from the FGM table (NO_WRITE).
         required = [f for f in self.field_names() if f != "Ydefault.carrier"]
@@ -1085,6 +1087,7 @@ class CaseWriter:
                     history = directory / "uniform/lagrangian/sprayCloud/sprayCloudOutputProperties"
                     if not any(p.is_file() and p.stat().st_size > 0 for p in
                                (history, history.with_name(history.name + ".gz"))):
+                        no_history.add(value)
                         continue
                 if all(any((directory / (f + suffix)).is_file() and
                            (directory / (f + suffix)).stat().st_size > 0
@@ -1097,7 +1100,9 @@ class CaseWriter:
                 common &= set(available)
         if not common:
             raise ValueError("No complete common checkpoint exists in all processor folders.")
-        return names[max(common)]
+        best = max(common)
+        self.restart_skipped = sorted(t for t in no_history if t > best)
+        return names[best]
 
     def latest_time(self) -> float:
         if self.restart_time is not None:
@@ -1141,16 +1146,70 @@ class CaseWriter:
             return [(safe, rep.surfaces[0] if rep.kind == "surface" and rep.surfaces else None)]
         return [(f"{safe}__{s}", s) for s in rep.surfaces]
 
+    def _start_time_index(self, t0: float, dt: float) -> int:
+        """OpenFOAM time index of the start time (uniform/time "index"), else t0 / dt."""
+        name = self.restart_time or self.latest_time_dir()
+        if name:
+            for base in (self.case / "processor0", self.case):
+                try:
+                    text = (base / name / "uniform" / "time").read_text(errors="replace")
+                except OSError:
+                    continue
+                m = re.search(r"^\s*index\s+(\d+)\s*;", text, re.M)
+                if m:
+                    return int(m.group(1))
+        return int(round(t0 / dt)) if dt > 0 else 0
+
+    def spray_history_steps(self) -> int:
+        """Extra steps so a spray run ends on an autosave step. The cloud writes its injection
+        history (uniform/lagrangian/<cloud>/<cloud>OutputProperties) only at scheduled writes; a
+        run that ends between them leaves a last time that cannot be continued, and the next
+        Calculate would start again from the previous autosave. 0 when not needed or when more
+        steps than the run itself would be added (then the console warns)."""
+        if not self.spray:
+            return 0
+        run = self.m.run
+        if self.steady:
+            if not self.unsteady_particles:
+                return 0
+            dt, n = float(self.m.models.dpm.particle_time_step), int(run.iterations)
+        else:
+            if run.adaptive:
+                return 0
+            dt, n = float(run.time_step), int(run.n_time_steps)
+        wi = max(1, int(run.autosave_every))
+        if n < 1 or dt <= 0:
+            return 0
+        extra = -(self._start_time_index(self.latest_time(), dt) + n) % wi
+        return extra if extra <= n else 0
+
+    def spray_history_missing(self) -> bool:
+        """True when the run will end between autosaves and spray_history_steps cannot fix it."""
+        if not self.spray or self.spray_history_steps():
+            return False
+        run = self.m.run
+        if self.steady:
+            if not self.unsteady_particles:
+                return False
+            dt, n = float(self.m.models.dpm.particle_time_step), int(run.iterations)
+        else:
+            if run.adaptive:
+                return False
+            dt, n = float(run.time_step), int(run.n_time_steps)
+        wi = max(1, int(run.autosave_every))
+        return dt > 0 and (self._start_time_index(self.latest_time(), dt) + n) % wi != 0
+
     def control_dict(self, end_time: float | None = None) -> dict:
         run = self.m.run
         t0 = self.latest_time()
         if self.steady:
             dt = self.m.models.dpm.particle_time_step if self.unsteady_particles else 1
-            end = end_time if end_time is not None else t0 + run.iterations * dt
+            end = end_time if end_time is not None else t0 + (run.iterations + self.spray_history_steps()) * dt
             wc, wi = "timeStep", max(1, run.autosave_every)
         else:
             dt = run.time_step
-            end = end_time if end_time is not None else t0 + run.time_step * run.n_time_steps
+            end = end_time if end_time is not None else \
+                t0 + run.time_step * (run.n_time_steps + self.spray_history_steps())
             if run.adaptive:
                 wc, wi = "adjustableRunTime", run.time_step * max(1, run.autosave_every)
             else:
