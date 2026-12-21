@@ -1160,60 +1160,58 @@ class CaseWriter:
                     return int(m.group(1))
         return int(round(t0 / dt)) if dt > 0 else 0
 
-    def spray_history_steps(self) -> int:
-        """Extra steps so a spray run ends on an autosave step. The cloud writes its injection
-        history (uniform/lagrangian/<cloud>/<cloud>OutputProperties) only at scheduled writes; a
-        run that ends between them leaves a last time that cannot be continued, and the next
-        Calculate would start again from the previous autosave. 0 when not needed or when more
-        steps than the run itself would be added (then the console warns)."""
+    def spray_write_plan(self) -> dict | None:
+        """Make the last step of a spray run a scheduled write without changing the number of steps.
+
+        The cloud writes its injection history (uniform/lagrangian/<cloud>/<cloud>OutputProperties)
+        only at scheduled writes (timeIndex % writeInterval == 0). A run that ends between autosaves
+        leaves a last time that cannot be continued. Plan (OpenFOAM time indices):
+          start: writeInterval at the start of the run;
+          switch_after / final: once the solver is past index switch_after, writeInterval is changed
+          to final (= end index; controlDict is re-read while running), so the end is a write step.
+        Only the autosave just before the end is given up. None when nothing has to change."""
         if not self.spray:
-            return 0
+            return None
         run = self.m.run
         if self.steady:
             if not self.unsteady_particles:
-                return 0
+                return None
             dt, n = float(self.m.models.dpm.particle_time_step), int(run.iterations)
         else:
             if run.adaptive:
-                return 0
+                return None
             dt, n = float(run.time_step), int(run.n_time_steps)
         wi = max(1, int(run.autosave_every))
         if n < 1 or dt <= 0:
-            return 0
-        extra = -(self._start_time_index(self.latest_time(), dt) + n) % wi
-        return extra if extra <= n else 0
-
-    def spray_history_missing(self) -> bool:
-        """True when the run will end between autosaves and spray_history_steps cannot fix it."""
-        if not self.spray or self.spray_history_steps():
-            return False
-        run = self.m.run
-        if self.steady:
-            if not self.unsteady_particles:
-                return False
-            dt, n = float(self.m.models.dpm.particle_time_step), int(run.iterations)
-        else:
-            if run.adaptive:
-                return False
-            dt, n = float(run.time_step), int(run.n_time_steps)
-        wi = max(1, int(run.autosave_every))
-        return dt > 0 and (self._start_time_index(self.latest_time(), dt) + n) % wi != 0
+            return None
+        s0 = self._start_time_index(self.latest_time(), dt)
+        end = s0 + n
+        if end % wi == 0:
+            return None
+        autosaves = [k for k in range((s0 // wi + 1) * wi, end, wi)]
+        if len(autosaves) <= 1:
+            return {"start": end, "switch_after": None, "final": end, "end": end, "start_index": s0,
+                    "skipped": autosaves[-1] if autosaves else None}
+        return {"start": wi, "switch_after": autosaves[-2], "final": end, "end": end, "start_index": s0,
+                "skipped": autosaves[-1]}
 
     def control_dict(self, end_time: float | None = None) -> dict:
         run = self.m.run
         t0 = self.latest_time()
         if self.steady:
             dt = self.m.models.dpm.particle_time_step if self.unsteady_particles else 1
-            end = end_time if end_time is not None else t0 + (run.iterations + self.spray_history_steps()) * dt
+            end = end_time if end_time is not None else t0 + run.iterations * dt
             wc, wi = "timeStep", max(1, run.autosave_every)
         else:
             dt = run.time_step
-            end = end_time if end_time is not None else \
-                t0 + run.time_step * (run.n_time_steps + self.spray_history_steps())
+            end = end_time if end_time is not None else t0 + run.time_step * run.n_time_steps
             if run.adaptive:
                 wc, wi = "adjustableRunTime", run.time_step * max(1, run.autosave_every)
             else:
                 wc, wi = "timeStep", max(1, run.autosave_every)
+        plan = self.spray_write_plan() if end_time is None and wc == "timeStep" else None
+        if plan:
+            wi = plan["start"]
         body = {
             "application": self.solver,
             "startFrom": "startTime" if self.restart_time is not None else "latestTime",

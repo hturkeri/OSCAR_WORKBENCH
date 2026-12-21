@@ -1830,6 +1830,20 @@ class MainWindow(FGMActions, QMainWindow):
         return bool(self.case_dir is not None and (self._results_exist() or self.model.iteration_count > 0
                                                    or self.residual_history))
 
+    def _set_write_interval(self, value: int):
+        """Change writeInterval of the running case (runTimeModifiable: read at the next step)."""
+        p = self.case_dir / "system" / "controlDict" if self.case_dir is not None else None
+        try:
+            text = p.read_text(encoding="utf-8")
+            new, n = re.subn(r"^(\s*writeInterval\s+)[^;]*;", lambda m: f"{m.group(1)}{int(value)};",
+                             text, count=1, flags=re.M)
+            if n:
+                tmp = p.with_name(p.name + ".tmp")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, p)
+        except (OSError, AttributeError) as exc:
+            self.console.warn(f"Spray: could not schedule the final write ({exc}).")
+
     def confirm_discard_results(self, title: str) -> bool:
         """Ask before the results are deleted. True when there is nothing to delete or the user agrees."""
         if self.solver_running or self.runner.busy:
@@ -2067,16 +2081,17 @@ class MainWindow(FGMActions, QMainWindow):
                                       transient=not w.steady)
         self.solver_running = True
         self._stop_requested = False
-        extra = w.spray_history_steps() if hasattr(w, "spray_history_steps") else 0
-        if extra:
-            unit = "iterations" if w.steady else "time steps"
-            self.console.write(f"Spray: {extra} {unit} added so the run ends on an autosave step "
-                               f"(Autosave Every {self.model.run.autosave_every}); the injection history "
-                               "is saved there and the next Calculate continues from it.")
-        elif hasattr(w, "spray_history_missing") and w.spray_history_missing():
-            self.console.warn("Spray: this run does not end on an autosave step, so its last time cannot be "
-                              "continued (no injection history). Set Autosave Every to a divisor of the "
-                              "number of iterations.")
+        extra = 0
+        plan = w.spray_write_plan() if hasattr(w, "spray_write_plan") else None
+        self._spray_switch = None
+        if plan:
+            base = self.model.iteration_count - plan["start_index"]     # GUI iteration = index + base
+            note = ("" if plan["skipped"] is None else
+                    f" The autosave at iteration {plan['skipped'] + base} is skipped for it.")
+            self.console.write("Spray: the last iteration is written with its injection history, so the "
+                               "next Calculate continues from it." + note)
+            if plan["switch_after"] is not None:
+                self._spray_switch = (plan["switch_after"] + base, plan["final"])
         self._run_target = (self.model.iteration_count + self.model.run.iterations + extra) if w.steady \
             else None
         self._end_time = w.latest_time() + (self.model.run.time_step * (self.model.run.n_time_steps + extra))
@@ -2540,6 +2555,10 @@ class MainWindow(FGMActions, QMainWindow):
                 for lab, val in rec.residuals.items():
                     self.residual_plot.add_point(lab, rec.iteration, val)
             self.model.iteration_count = rec.iteration
+            sw = getattr(self, "_spray_switch", None)
+            if sw is not None and rec.iteration > sw[0]:
+                self._spray_switch = None
+                self._set_write_interval(sw[1])
         elif kind == "report":
             rv = ev[1]
             if rv.name not in self.fo_map:
