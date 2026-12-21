@@ -188,11 +188,16 @@ class TestVolumeLines(unittest.TestCase):
         self.assertFalse(e["sizeSources"][0])
         self.assertTrue(e["capThicknessRatio"][0] and e["capGapCells"][0])
 
+    def test_checkmesh_limits_default_on_written_only_when_off(self):
+        self.assertNotIn("checkMeshLimits off", vlines(V()))
+        self.assertIn("checkMeshLimits off", vlines(V(checkMeshLimits=False)))
+
     def test_options_the_backend_ignores_are_greyed_and_not_written(self):
-        # no layers / no wall / legacy method / periodic fallback: no cap data, no wall-decided feature edges
+        # no layers / no wall / legacy method: no cap data, no wall-decided feature edges
+        # (v33.8: periodic patches no longer force the legacy method, so they are not in this list)
         busy = V(sizeSources="cap", capStart=True, capThicknessRatio=2.0, featureEdges="wall")
         for layers, zones, per in ((dict(LAY, enabled=False), WALLS, False), (LAY, [], False),
-                                   (dict(LAY, layerMethod="legacy"), WALLS, False), (LAY, WALLS, True)):
+                                   (dict(LAY, layerMethod="legacy"), WALLS, False), (dict(LAY, layerMethod="legacy"), WALLS, True)):
             e = rs.effects(S(), busy, layers, zones, per)
             for k in ("capStart", "sizeSources", "capThicknessRatio", "capGapCells", "featureEdges"):
                 self.assertFalse(e[k][0], (k, layers, zones, per))

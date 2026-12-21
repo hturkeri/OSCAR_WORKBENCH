@@ -1,0 +1,16 @@
+[
+  "SI conversions, arithmetic, rejection of invalid inputs",
+  "Atomic BC selection, undo/redo, stale edits",
+  "Solver and CPU safeguards",
+  "VTK barycentric point value and cell scalar",
+  "Live residual and fault parser",
+  "Synthetic 4D table, metadata mismatch and NaN rejection",
+  "Atomic report / preservation on error",
+  "Qt window and missing mesh check",
+  "Qt bulk editing, undo and filtering",
+  "Qt FGM gate and threaded audit",
+  "Real OpenFOAM blockMesh / 160 cells",
+  "Studio save to Workbench setup / read-back",
+  "Real single-process simpleFoam / 3 iterations / residuals",
+  "JSON report with live case model"
+]

@@ -48,7 +48,7 @@ VOLUME_DEFAULTS = {"maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": Fal
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric", "volumeSizeScale": 1.0,
                    "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05, "planarSplit": True,
                    "planarStrict": False, "edgeMerge": True, "smallFace": True, "smoothTarget": True,
-                   "smoothPerturb": True, "meshFormat": "binary"}
+                   "smoothPerturb": True, "meshFormat": "binary", "checkMeshLimits": True}
 GROWTH_DEFAULT = 1.2
 
 # ------------------------------------------------------------------------------------------- texts (Turkish)
@@ -230,6 +230,7 @@ def normalize_volume(loaded):
     out["sizeFieldMode"] = _choice(out["sizeFieldMode"], SIZE_MODES, "geometric")
     out["featureEdges"] = _choice(out["featureEdges"], FEATURE_EDGES, "union")
     out["meshFormat"] = _choice(out["meshFormat"], MESH_FORMATS, "binary")
+    out["checkMeshLimits"] = bool(out["checkMeshLimits"])
     out["capThicknessRatio"] = _num(out["capThicknessRatio"], 3.0, 0.0)
     out["capGapCells"] = _num(out["capGapCells"], 2.0, 0.0)
     out["volumeSizeScale"] = _num(out["volumeSizeScale"], 1.0, 1e-9, 1.0)
@@ -373,6 +374,8 @@ def volume_cfg_lines(volume, sizing, layers, zones, has_periodics=False):
     out = []
     if v["maxVolumeRatio"] > 1:
         out.append(f"maxVolumeRatio {v['maxVolumeRatio']:g}")
+    if not v["checkMeshLimits"]:      # on (default): checkMesh errors are quality limits of the volume mesh (v33.8)
+        out.append("checkMeshLimits off")
     if v["sizeGrowth"] != "envelope":
         out.append(f"sizeGrowth {v['sizeGrowth']}")
     if eff["sizeFieldMode"][0] and v["sizeFieldMode"] == "field":

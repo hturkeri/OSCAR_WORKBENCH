@@ -1,0 +1,68 @@
+polyMesher v33.8 - BL-first periyodik sınırlarla (2026-12-12)
+
+Sorun
+  BL-first (layerMethod first) periyodik yamalarla reddediliyordu; GUI ve arka uç sessizce eski (legacy) yönteme
+  geçiyordu. Bu yüzden son katman oranı / en-boy oranı / hücre boyuna oran modları ve layerConstant (sabit h1 + sabit N)
+  periyodik vakalarda kullanılamıyordu. Kısıtı yalnızca kaldırmak işe yaramıyor: iki periyodik yandaki BL sütunları
+  bağımsız hesaplanıyor (yerel taban ölçüsü, yön, boşluk, rampa) ve birbirinin görüntüsü olmuyor. AeroJET-CC'de fark
+  0.0204 mm idi; POLY aşaması "periodic patches do not match" hatasıyla duruyordu.
+
+Çözüm
+  pm_bl.hpp  Params::perMaps / perPairs: yüzey düğüm eşleri (x_b = T x_a). Generator eşli sütunları tam görüntü tutar:
+             profil (ince olanın isteği), yön (iki yönün ortalaması, termination iki yana birden), her turda izin verilen
+             kalınlık (eş minimumu, rampa yeniden), seviye konumları, adaptSides sonrası BL'siz periyodik düğümler;
+             geçersiz bulunan sütunun eşi de inceltilir. Eş yoksa davranış ve çıktı değişmez (90 eski test bit-aynı).
+             BL aşaması başarısızsa ters yan üçgenler yama yama raporlanır.
+  polyMesher.cpp
+             - BL öncesi: periyodik yamaların yüzey düğümleri T ile eşlenir (tolerans 1e-3 x yerel kenar).
+             - "layerMethod first: periodic ... not supported" hatası ve legacy'ye otomatik geçiş kaldırıldı
+               (layerMethod legacy açıkça seçilebilir).
+             - BLJOIN sonrası: birleşik ağın periyodik nokta eşleri kurulur (pairPeriodicPoints: burada simetri doğrulanır),
+               sütun eşleri bulunur; yerel sütun sıkıştırması eş sütunlara birlikte uygulanır; PLANAR ve CHECK öncesi
+               tek yanda kalan nokta hareketleri öbür yana kopyalanır (mirrorPeriodicPoints).
+             - Test kancası: PM_TEST_HOOKS=1 PM_BL_NO_PERIODIC_PAIRS=1 -> eşsiz (v33.7) davranış.
+  pmgui/bl_settings.py  effective_method artık periyodikte legacy'ye zorlamaz; mesajlar güncellendi.
+  tests/cpp/bl_periodic_tests.cpp (yeni, 51 kontrol): 45 derece halka dilimi, açısal kademeli ağ; eşsiz iki yan farklı
+             (test sorunu görüyor), eşli sütunlar / çekirdek düğümleri farkı 0, iplik sayısından bağımsız, katman kaybı yok.
+  tests/test_bl_log.py  periyodik testleri yeni davranışa göre güncellendi.
+
+Doğrulama (Linux derlemesi, Gmsh 4.15.0, AeroJET-CC, 5 katman lastRatio h1 0.02 oran 0.272, layerConstant on)
+  - Tam boyutlu ağ: BL 3 turda geçerli (sonlandırılan 0), 981 sütun eşi + 9327 BL'siz düğüm eşi; POLY periyodik eşleşme
+    21624 nokta, fark 1.0e-10 x kenar. (POLYQUALITY'de 4 GB VM belleği yetmedi; Windows'ta denenmeli.)
+  - Kaba ağ (optimizeSweeps 0): CHECK "periodic periodic_1/periodic_2: 7624 / 7624 faces, 10687 / 10687 points,
+    max point mismatch 1.59e-14 ... conformal".
+  - Kaba ağ, iyileştiriciler açık: PLANAR'a kadar periyodik uyum korundu; AUTOREPAIR VM süre sınırı yüzünden bitirilemedi.
+
+Derleme: kaynak değişti, polyMesher.exe yeniden derlenmeli (v33.7'nin periyodik refleks bölme düzeltmesi de
+kaynakta; derlenince splitAngle 360 gerekmez).
+
+--- checkMesh isterleri (2026-12-12 akşam)
+  pm_ofcheck.hpp (yeni): OpenFOAM checkMesh -allGeometry geometri denetimleri OpenFOAM'un kendi tanımlarıyla: yüz merkez/alan
+             (primitiveMeshFaceCentresAndAreas), hücre merkez/hacim, hücre determinantı (/8 normalizasyonu), içbükey hücre
+             (yüz düzlemleri, planarCosAngle 1e-6), yüz interpolasyon ağırlığı (iç + cyclic yüzler), içbükey yüz açısı (uyarı).
+             Doğrulama (tests/cpp/ofcheck_tool.cpp, AeroJET-CC 1.94 M hücre, checkMesh çıktısıyla): determinant min 7.0081865e-05,
+             ortalama 27.838635, <0.001: 2467 hücre; içbükey hücre 294851; ağırlık min 0.021494868, <0.05: 7 yüz; içbükey yüz
+             35932, en büyük açı 89.99 -> hepsi birebir aynı.  Süre ~0.1-3 s.
+  polyMesher.cpp: CHECK aşamasında ofCheckReport -> "checkMesh (OpenFOAM definitions): ..." satırı ve [CHECKMESH] anahtar=değer
+             satırı (katman / çekirdek ayrımıyla).  Yeni cfg: checkMeshLimits on|off (varsayılan on), minCellDeterminant 0.001,
+             minFaceWeight 0.05.  on iken yüz tetleri + determinant + içbükey hücre + düşük ağırlık > 0 ise
+             "RESULT: mesh valid, some cells exceed the quality limits (checkMesh errors)" (ağ yazılır, "tüm sınırlar sağlandı" denmez).
+  GUI: Hacim Ağı paneli "checkMesh isterleri" onay kutusu (varsayılan açık; kapalıysa cfg'ye "checkMeshLimits off").
+  polyMesher MCP: yeni araç run_check_mesh (OpenFOAM checkMesh'i MiHAD CFD çalışma zamanıyla çalıştırır, özetler; worker
+             'checkmesh', polymesher_mcp/checkmesh.py); get_mesh_result quality.checkmesh ([CHECKMESH] satırından).
+
+--- checkMesh hatalarının kaynakları ve çözümler (2026-12-12 gece)
+  Tanı: PM_OFCHECK_STAGES=1 her aşamadan sonra [OFSTAGE] satırı (determinant / içbükey hücre [katman, sınır, şiddet sınıfları] /
+        ağırlık / içbükey yüz).  Test kancası PM_TEST_HOOKS=1 PM_STOP_AFTER=<aşama> (DUAL-ham, POLY-cekirdek, BLJOIN, POLYQUALITY,
+        PLANAR, AUTOREPAIR) ölçümden sonra durdurur.
+  Kaba AeroJET-CC ölçümleri (içbükey hücre): ham dual 29-36k (%18, çoğu iç hücre, HXT tetleri Delaunay değil; dualSafeZone /
+        dualCentre etkisiz), BLJOIN +31k katman hücresi (eğri duvarda ince prizma), PLANAR kesimli 69k -> 85k, kesimsiz 69k -> 57k.
+  Çözüm 1 - determinant: pm_bl.hpp determinant koruması (layerDetGuard, checkMeshLimits ile açık): L_b / h_2 <= 26 için sütun
+        büyümesi yükseltilir (layerDetMaxGrowth 2.5); ilk katman L_b / h_1 > 48 ise sayılır ve gereken duvar yüz boyutu raporlanır.
+        (Düzgün 5-7 kenarlı prizma: iç katman sınırı 29.9-37.5, ilk katman 56-75; AeroJET'te bozuklar 2. katman, L/h ~ 33.)
+  Çözüm 2 - içbükey hücre: checkMeshLimits açıkken planarSplit varsayılanı kapalı (kesim, iki hücreden birini içbükey yapar;
+        çarpık yüz checkMesh'te yalnız uyarı).  Açık 'planarSplit on' yine keser.
+  Çözüm 3 - yüz tetleri: AUTOREPAIR sonrası (checkMeshLimits) yüz-tet cilası (faceTetPolish geçişi; hiçbir hücre kötüleşmezse ve
+        sayı düşerse tutulur).
+  Düzeltme: AUTOREPAIR aşamasının stages.end çağrısı B.active koşuluna geri alındı (ölçüm satırı eklenirken bozulmuştu).
+  Açık kalan: ham dualın içbükeyliği (dual algoritması), eğri duvardaki ince katman hücrelerinin içbükeyliği, düşük ağırlık.

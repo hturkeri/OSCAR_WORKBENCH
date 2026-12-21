@@ -16,6 +16,7 @@ GLIB=$SDK/lib
 [ -e "$GLIB/libgmsh.so" ] || { mkdir -p /tmp/gmsh_lnk; ln -sf "$(ls "$GLIB"/libgmsh.so* | head -1)" /tmp/gmsh_lnk/libgmsh.so; GLIB_L=/tmp/gmsh_lnk; }
 CXX=g++; MPIF=""
 [ "${PM_MPI:-0}" = 1 ] && CXX=mpicxx && MPIF=-DPM_MPI
-$CXX -O2 -std=c++17 -fopenmp -Wall -Wextra -DPM_OCCT $MPIF -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp -I"$SDK/include" \
+$CXX -O2 -ffp-contract=off -std=c++17 -fopenmp -Wall -Wextra -DPM_OCCT $MPIF -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp \
+    quality/engine.cpp quality/native.cpp review15/src/surface6.cpp -I"$SDK/include" \
     -L"${GLIB_L:-$GLIB}" -lgmsh $LIBS -Wl,-rpath,"$GLIB" -o "$OUT"
 echo "derlendi: $OUT"

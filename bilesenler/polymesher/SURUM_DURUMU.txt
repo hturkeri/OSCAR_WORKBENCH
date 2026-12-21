@@ -4,12 +4,8 @@ polyMesher sürüm durumu (MTAG Workbench içinde)
   + v33.7 / v33.8 (periyodik BL-first) ve v33.9 (2026-12-16: periyodik POLY eşleşmesi, nokta teması; SURUM_NOTLARI_v33.9.txt)
 - polymesher_gui.py, pmgui/, tests/, tools/, docs/*.md .... v33.6
 - Sürüm notları ............. SURUM_NOTLARI_v33*.txt
-- polyMesher.exe ............ v32.1 (2026-12-01) - KAYNAKTAN GERİDE
+- polyMesher.exe ............ kaynaktan derlendi (2026-12-12, CI polymesher-windows-occt, OCCT + MiMesh, yerel kaynak: v33.8 BL-first periyodik; dal claude/polymesher-yerel-derleme-20261212 f9f3d17e: + MiMesh tet govde kivrimi duzeltmesi (mimesh/mm_tet.hpp recoverEdgeOverHull); onceki exe polyMesher_onceki_20261212.exe)
 
-DİKKAT: Bu depodaki polyMesher.exe v32.1'dir; v33.x C++ değişikliklerini içermez. Geliştirme
-klasöründeki exe de (2026-12-06 21:33) v33.6 kaynağından önce derlenmiştir (interfaceWrite /
-regionName / interfaceSnap anahtarları yok). Exe bu kaynaktan yeniden derlenip (DERLEME.txt)
-buraya konunca bu dosya kaldırılmalıdır.
-
-Doğrulama (Linux, GCC 13, gmsh 4.15.2): kaynak derleniyor; tests/cpp 16 paket, 1455 kontrol
-geçiyor; ornek/sektor ve kutu_silindir ağları v30 ile bayt bayt aynı.
+Exe surum ciktisi:
+  polyMesher v33.6
+  mesher: gmsh | mimesh (Gmsh'siz, PM_MIMESH_GMSHSIZ_1)
