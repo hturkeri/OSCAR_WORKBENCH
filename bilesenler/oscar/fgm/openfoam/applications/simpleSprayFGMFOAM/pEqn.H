@@ -38,8 +38,10 @@ while (simple.correctNonOrthogonal())
 
 p.relax();
 
-// Thermodynamic density update
-thermo.correct();
+// psi comes from the table at the reference pressure and does not depend on
+// p, so the table state from the ha step is kept; only the pressure range
+// of the single-pressure table is checked. rho=psi*p below uses the new p.
+thermo.checkPressure();
 
 #include "compressibleContinuityErrs.H"
 

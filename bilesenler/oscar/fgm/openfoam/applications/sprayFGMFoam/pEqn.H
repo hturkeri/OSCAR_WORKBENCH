@@ -24,7 +24,8 @@ p.relax();
 U=HbyA-rAU*fvc::grad(p);
 U.correctBoundaryConditions();fvOptions.correct(U);K=.5*magSqr(U);
 if(pressureControl.limit(p))p.correctBoundaryConditions();
-thermo.correct();
+// psi does not depend on p: keep the table state of the ha step, check the range only.
+thermo.checkPressure();
 #include "rhoEqn.H"
 #include "compressibleContinuityErrs.H"
 rho=thermo.rho();

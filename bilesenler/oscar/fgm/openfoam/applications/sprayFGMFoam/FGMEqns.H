@@ -15,7 +15,9 @@
     );
     VEqn.relax();fvOptions.constrain(VEqn);VEqn.solve();fvOptions.correct(Zvar);
     Zvar.correctBoundaryConditions();
-    reaction.correct();
+    // FGM table is queried once per iteration, after the ha equation
+    // (EEqn.H thermo.correct()). C uses omega_C from that lookup, unchanged
+    // since the previous iteration.
     fvScalarMatrix CEqn
     (
         fvm::ddt(rho,C)+fvm::div(phi,C)-fvm::laplacian(D,C)
@@ -26,5 +28,4 @@
     CEqn.relax();fvOptions.constrain(CEqn);CEqn.solve();fvOptions.correct(C);
     if(physicalC.valid())reaction.reportProgress(physicalC(),CEqn);
     C.correctBoundaryConditions();
-    reaction.correct();
 }

@@ -42,7 +42,8 @@ int main(int argc,char *argv[])
             }
             if(pimple.turbCorr())turbulence->correct();
         }
-        thermo.correct();
+        // Table state of the last ha step is kept; only the pressure range is checked.
+        thermo.checkPressure();
         rho=thermo.rho();
         runTime.write();
         runTime.printExecutionTime(Info);

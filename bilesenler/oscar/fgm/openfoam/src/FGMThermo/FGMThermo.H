@@ -18,6 +18,8 @@ public:
     TypeName("FGMThermo");
     FGMThermo(const fvMesh&,FGMCombustion&,volScalarField&);
     virtual void correct();
+    //- Single-pressure table check only (no table lookup); correct() also runs it
+    void checkPressure() const;
     virtual word thermoName() const {return "FGM_absoluteEnthalpy";}
     virtual bool incompressible() const {return false;}
     virtual bool isochoric() const {return false;}

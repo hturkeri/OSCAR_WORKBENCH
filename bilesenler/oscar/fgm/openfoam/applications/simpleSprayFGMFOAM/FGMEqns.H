@@ -29,7 +29,9 @@
     ignition.correct(Zvar);
 #endif
     Zvar.correctBoundaryConditions();
-    reaction.correct();
+    // FGM table is queried once per iteration, after the ha equation
+    // (EEqn.H thermo.correct()). C uses omega_C from that lookup, unchanged
+    // since the previous iteration.
     fvScalarMatrix CEqn
     (
         fvm::div(phi,C)-fvm::laplacian(D,C)
@@ -47,5 +49,4 @@
 #endif
     if(physicalC.valid())reaction.reportProgress(physicalC(),CEqn);
     C.correctBoundaryConditions();
-    reaction.correct();
 }

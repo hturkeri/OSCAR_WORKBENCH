@@ -104,7 +104,7 @@ public:
         if(simple.dict().getOrDefault<bool>("transonic",false) || simple.dict().getOrDefault<bool>("consistent",false))
             FatalErrorInFunction<<"Use standard non-transonic SIMPLE"<<exit(FatalError);
         p.storePrevIter(); rho.storePrevIter();
-        thermo.correct();
+        // No table query here: the state of the last ha step carries over.
         // One cloud evolution per global SIMPLE iteration, not per CHT sweep.
         if(firstCoupling) {parcels.evolve(); parcels.updateFGMSources(Zmean);}
         #include "../simpleSprayFGMFOAM/UEqn.H"
@@ -131,6 +131,7 @@ public:
             if(pimple.turbCorr())turbulence->correct();
         }
 #endif
-        thermo.correct(); rho=thermo.rho();
+        // Table state of the last ha step is kept; only the pressure range is checked.
+        thermo.checkPressure(); rho=thermo.rho();
     }
 };
