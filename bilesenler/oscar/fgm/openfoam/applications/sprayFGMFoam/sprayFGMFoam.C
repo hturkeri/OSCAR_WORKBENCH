@@ -35,7 +35,7 @@ int main(int argc,char *argv[])
         #include "setDeltaT.H"
         ++runTime;
         Info<<"Time = "<<runTime.timeName()<<nl;
-        thermo.correct();
+        // No table query here: the state of the last ha step carries over.
         parcels.evolve(); // Exactly once per physical time step, outside PIMPLE.
         parcels.updateFGMSources(Zmean);
         #include "rhoEqn.H"
@@ -52,7 +52,8 @@ int main(int argc,char *argv[])
             }
             if(pimple.turbCorr())turbulence->correct();
         }
-        thermo.correct();
+        // Table state of the last ha step is kept; only the pressure range is checked.
+        thermo.checkPressure();
         rho=thermo.rho();
         Info<<"FGM gas mass [kg]: "<<fvc::domainIntegrate(rho).value()<<nl;
         bool paused = false;
