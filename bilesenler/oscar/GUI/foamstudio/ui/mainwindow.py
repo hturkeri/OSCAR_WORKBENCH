@@ -281,6 +281,8 @@ class MainWindow(FGMActions, QMainWindow):
         fm.addAction(icon("box"), "Generate Box / Channel Mesh...", self.generate_box_mesh)
         fm.addSeparator()
         fm.addAction(icon("save"), "Write Case", self.write_case, QKeySequence.Save)
+        fm.addAction(icon("save"), "Write Data", self.write_data, QKeySequence("Ctrl+Alt+S"))
+        fm.addAction(icon("save"), "Write Case && Data", self.write_case_data, QKeySequence("Ctrl+Shift+S"))
         if _designloop_target():
             fm.addAction(icon("save"), "Save for designLoop", self.save_for_designloop)
         fm.addAction(icon("files"), "Preview Case Files...", self.preview_case)
@@ -841,6 +843,47 @@ class MainWindow(FGMActions, QMainWindow):
         if not quiet:
             self.console.write(f"Writing \"{self.case_dir}\" ... Done.")
         return True
+
+    def _latest_result_time(self) -> tuple[float, str]:
+        """Latest solution time on disk and where it is (case folder or processor folders)."""
+        best, where = 0.0, ""
+        for folder, label in ((self.case_dir, "case folder"),
+                              (self.case_dir / "processor0", "processor folders")):
+            try:
+                for d in folder.iterdir():
+                    t = _float_or_none(d.name)
+                    if d.is_dir() and t is not None and t > best and ((d / "U").exists() or (d / "p").exists()):
+                        best, where = t, label
+            except OSError:
+                pass
+        return best, where
+
+    def write_data(self, quiet: bool = False) -> bool:
+        """Write Data: the solution and everything the window shows (console, residual and report
+        plots, graphics and live views, open tabs), so closing and reopening the case - also from
+        MiHAD Workbench - continues exactly from this moment."""
+        if not self.require_case():
+            return False
+        if self.solver_running:
+            self.console.warn("Write Data: the solver writes its fields at the write interval; the "
+                              "window state is saved now. Stop the calculation for the final fields.")
+        self._save_residual_history()            # also writes the session file and the live frame
+        t, where = self._latest_result_time()
+        try:
+            state = self._read_session()
+            state["data"] = {"time": t, "where": where, "saved": time.strftime("%Y-%m-%d %H:%M:%S")}
+            (self.case_dir / SESSION_FILE).write_text(json.dumps(state), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Write Data", f"Writing failed:\n{exc}")
+            return False
+        if not quiet:
+            what = f"solution time {t:g} ({where})" if where else "no solution yet"
+            self.console.write(f"Writing data \"{self.case_dir}\": {what}, console, plots and "
+                               "displays ... Done.")
+        return True
+
+    def write_case_data(self) -> bool:
+        return self.write_case() and self.write_data()
 
     def save_for_designloop(self):
         """designLoop: write the case and hand its set-up (foamstudio.json model) to the workbench."""
@@ -3311,6 +3354,10 @@ class MainWindow(FGMActions, QMainWindow):
             return self.mesh_info_report()
         if head == "write":
             return self.write_case()
+        if head in ("write-data", "wd"):
+            return self.write_data()
+        if head in ("write-case-data", "wcd"):
+            return self.write_case_data()
         if head == "case":
             return self.check_case()
         if head == "clear":

@@ -193,3 +193,38 @@ def test_results_without_saved_display_are_loaded(app, comp, monkeypatch, tmp_pa
     w.open_case(case)
     assert len(calls) == 1 and calls[0]["then"] == w._default_result_view
     w.close()
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_write_data_saves_solution_and_window_state(app, comp, monkeypatch, tmp_path):
+    """File > Write Data: çözüm zamanı, konsol, grafikler ve canlı görünüm kaydedilir; yeniden açınca aynen gelir."""
+    lf, _ = _fs(monkeypatch, comp)
+    import json
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "processor0" / "0.003").mkdir(parents=True)
+    (case / "processor0" / "0.003" / "T").write_text("t")
+    (case / "processor0" / "0.003" / "U").write_text("u")
+    w1 = mw.MainWindow(_Settings(), None)
+    w1._session_timer.stop()
+    monkeypatch.setattr(w1, "reload_graphics", lambda **kw: None)
+    w1.open_case(case)
+    w1.dialog_state["live"] = {"key": "*", "picked": False, "cmap": "jet", "levels": 20,
+                               "node_values": True, "banded": False, "auto_range": True}
+    w1._livefield_arm = True
+    w1._livefield_frame(_frame(lf, t=300))
+    w1.console.write("   300  1.0e-03  2.0e-04")
+    assert w1.write_data()
+    state = json.loads((case / mw.SESSION_FILE).read_text(encoding="utf-8"))
+    assert state["data"]["time"] == pytest.approx(0.003) and state["data"]["where"] == "processor folders"
+    assert ["   300  1.0e-03  2.0e-04", None] in state["console"]
+    assert (case / mw.LIVE_FRAME_FILE).is_file()
+    w1.close()
+
+    w2 = mw.MainWindow(_Settings(), None)
+    w2._session_timer.stop()
+    w2.open_case(case)
+    w2.console._flush()
+    assert "300  1.0e-03  2.0e-04" in w2.console.text.toPlainText()
+    assert w2.graphics.live_active and list(w2.live_tabs) == ["U", "T", "p", "Zmean"]
+    w2.close()
