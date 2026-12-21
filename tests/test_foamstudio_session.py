@@ -131,3 +131,30 @@ def test_saved_display_not_redrawn_without_results(app, comp, monkeypatch, tmp_p
     monkeypatch.setattr(w, "reload_graphics", lambda **kw: calls.append(kw))
     w.open_case(case)
     assert calls == []
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_last_parallel_run_core_count_kept_over_workbench_default(app, comp, monkeypatch, tmp_path):
+    """4 çekirdekle koşulmuş vaka Workbench'ten (çalıştırma konumu 1) açılınca 4 çekirdekle gelir."""
+    mw = _foamstudio(monkeypatch, comp)
+    case = tmp_path / "case"
+    for i in range(4):
+        (case / f"processor{i}" / "0.003").mkdir(parents=True)
+    monkeypatch.setenv("MIHAD_CFD_CORES", "4")
+    w0 = mw.MainWindow(_Settings(), None)
+    w0._session_timer.stop()
+    w0.open_case(case)
+    w0.model.run.cores = 4
+    w0.model.managed = True
+    w0.model.save(case)
+    monkeypatch.setenv("MIHAD_CFD_CORES", "1")
+    w = mw.MainWindow(_Settings(), None)
+    w._session_timer.stop()
+    w.open_case(case)
+    assert w.model.run.cores == 4
+    # bölüm sayısı kayıtla uyuşmuyorsa Workbench'in değeri geçerli kalır
+    (case / "processor3").rename(case / "spare3")
+    w2 = mw.MainWindow(_Settings(), None)
+    w2._session_timer.stop()
+    w2.open_case(case)
+    assert w2.model.run.cores == 1

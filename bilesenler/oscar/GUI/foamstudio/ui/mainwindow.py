@@ -798,6 +798,14 @@ class MainWindow(FGMActions, QMainWindow):
         processors = [p for p in self.case_dir.iterdir()
                       if p.is_dir() and re.fullmatch(r"processor\d+", p.name)]
         if forced:
+            count = len(processors)
+            if (count > 1 and count != forced and count == old_saved_count
+                    and {p.name for p in processors} == {f"processor{i}" for i in range(count)}):
+                # The last calculation of this case ran on `count` cores and its results are in these
+                # processor folders: reopening keeps that count (it can still be changed under Run Calculation).
+                self.console.write(f"CPU cores: {count}, as in the last calculation of this case (processor "
+                                   f"folders). The MiHAD Workbench run location is {forced}.")
+                return False
             self.model.run.cores = forced
             if processors and len(processors) != forced:
                 self.console.warn(f"The case has {len(processors)} processor folders; MiHAD Workbench runs it on "
