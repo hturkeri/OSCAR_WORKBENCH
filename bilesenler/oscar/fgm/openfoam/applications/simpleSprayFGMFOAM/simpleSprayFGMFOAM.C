@@ -49,8 +49,13 @@ int main(int argc,char *argv[])
             Zmean.correctBoundaryConditions(); Zvar.correctBoundaryConditions();
             C.correctBoundaryConditions(); ha.correctBoundaryConditions();
         }
-        thermo.correct();
-        if (ignition.active()) rho=thermo.rho();
+        // The table state of the previous ha step carries over unchanged.
+        // Only an active ignition window rewrites Z, Zvar, C and ha here.
+        if (ignition.active())
+        {
+            thermo.correct();
+            rho=thermo.rho();
+        }
         parcels.evolve();
         parcels.updateFGMSources(Zmean);
         #include "UEqn.H"
