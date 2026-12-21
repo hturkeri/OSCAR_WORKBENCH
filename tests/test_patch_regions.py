@@ -220,9 +220,102 @@ def test_decomposed_case_patches_processor_folders(monkeypatch, comp, tmp_path):
     assert job.program.endswith("mpiexec.exe") and "-parallel" in job.args and job.args[:2] == ["-n", "4"]
     assert job.args[job.args.index("-dict") + 1].endswith("setFieldsDict")   # mutlak yol (processor'lar için)
     cd = case / "system" / "controlDict"
-    assert "startFrom       latestTime;" in cd.read_text()        # setFields processor'ların son zamanını okur
+    assert "startFrom       startTime;\nstartTime       0.004;" in cd.read_text()   # sonraki Calculate'in zamanı
     job.on_done(0)
     assert "startFrom       startTime;" in cd.read_text()          # sonra geri alınır
+    win.dirty = False
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_decomposed_patch_uses_restart_checkpoint_not_newest(monkeypatch, comp, tmp_path):
+    """Sprey: enjeksiyon geçmişi olmayan son zamandan Calculate devam etmez; yama devam edilen zamana gider."""
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "0" / "U").write_text("u0")
+    for i in range(2):
+        for t in ("0.02", "0.02715"):
+            (case / f"processor{i}" / t).mkdir(parents=True)
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    monkeypatch.setattr(cw.CaseWriter, "parallel_restart_time", lambda s, cores: "0.02")
+    dirs, latest = win._patch_time_dirs()
+    assert latest == "0.02" and [d.name for d in dirs] == ["0.02", "0.02"]
+    monkeypatch.setattr(cw.CaseWriter, "parallel_restart_time",
+                        lambda s, cores: (_ for _ in ()).throw(ValueError("no checkpoint")))
+    assert win._patch_time_dirs()[1] == "0.02715"                  # denetim yapılamazsa en yeni zaman
+    win.dirty = False
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_patch_while_paused_stops_solver_patches_and_resumes_rest(monkeypatch, comp, tmp_path):
+    """Duraklatılmış koşu: Patch çözücüye kontrol noktası yazdırıp kapatır, yamayı uygular; Resume kalan
+    iterasyonları yamalı alandan koşar (önceden "A job is running" uyarısı veriyordu)."""
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "0" / "U").write_text("u0")
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    (case / "system").mkdir(exist_ok=True)
+    (case / "system" / "controlDict").write_text(
+        "startFrom       latestTime;\nstartTime       0;\nendTime         0.05;\ndeltaT          1e-05;\n")
+    monkeypatch.setattr(win, "require_mesh", lambda *a: True)
+    monkeypatch.setattr(win, "require_foam", lambda *a: True)
+    monkeypatch.setattr(cw.CaseWriter, "steady", property(lambda s: True))
+    busy = {"v": True}
+    monkeypatch.setattr(type(win.runner), "busy", property(lambda s: busy["v"]))
+    jobs = []
+    monkeypatch.setattr(win.runner, "submit", lambda job: jobs.append(job))
+    win.model.regions = [model.PatchRegion("tube", shape="cylinder", p2=[0.1, 0, 0], radius=0.05)]
+    win.solver_running = True
+    win._labels, win._rows, win._pending_rec = [], 0, None        # _start_solver'ın koşu durumu
+    win._pause_file = case / "oscar-pause-abc"
+    win._pause_file.touch()
+    win._pause_state = "requested"
+    win._on_runner_line("OSCAR_PAUSED oscar-pause-abc 0.02715")    # dosya ile duraklatma işareti
+    win._pause_state = "paused"
+    assert win._paused_time == "0.02715"
+
+    def go(dlg):
+        dlg.reg.item(0).setSelected(True)
+        dlg.var.setCurrentRow(0); dlg.val.setText("101325"); dlg.val.textEdited.emit("101325")
+        dlg._patch()
+        return 0
+
+    monkeypatch.setattr(pd.PatchDialog, "exec", go)
+    win.dlg_patch()
+    assert jobs == [] and (case / "oscar-pause-abc-stop").exists()  # önce çözücü yazıp çıkar
+    assert win._pause_state == "patching" and win._patch_resume == {"end": 0.05, "dt": 1e-05}
+    # çözücü kontrol noktasını yazdı ve çıktı
+    (case / "0.02715").mkdir()
+    (case / "0.02715" / "U").write_text("u")
+    busy["v"] = False
+    win._solver_done(0, "simpleSprayFGMFOAM")
+    assert not (case / "oscar-pause-abc-stop").exists()
+    win._run_after_solver_exit()
+    assert len(jobs) == 1 and jobs[0].app == "setFields"
+    assert "cylinderToCell" in (case / "system" / "setFieldsDict").read_text()
+    jobs[0].on_done(0)
+    win._busy_changed(False)
+    assert win.rb_calc.text() == "Resume"
+    seen = []
+    monkeypatch.setattr(win, "calculate", lambda: seen.append(win.model.run.iterations))
+    old = win.model.run.iterations
+    win._resume_after_patch()
+    assert seen == [2285]                                         # (0.05 - 0.02715) / 1e-5 kalan iterasyon
+    assert win.model.run.iterations == old and win._patch_resume is None
+    win._busy_changed(False)
+    assert win.rb_calc.text() == "Calculate"
     win.dirty = False
 
 

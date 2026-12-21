@@ -178,6 +178,9 @@ class MainWindow(FGMActions, QMainWindow):
         self._pause_state = "running"
         self._memory_pause = False
         self._live_snapshot = None
+        self._paused_time: str | None = None
+        self._after_solver_exit = None      # Patch while paused: runs once the solver has exited
+        self._patch_resume: dict | None = None   # Resume after such a patch: the end of the paused run
         self._live_write_timer = QTimer(self)
         self._live_write_timer.setSingleShot(True)
         self._live_write_timer.setInterval(800)
@@ -667,8 +670,9 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _busy_changed(self, busy: bool):
         paused = busy and self._pause_state == "paused"
+        resume = paused or (not busy and getattr(self, "_patch_resume", None) is not None)
         self.rb_calc.setEnabled(not busy or paused)
-        self.rb_calc.setText("Resume" if paused else "Calculate")
+        self.rb_calc.setText("Resume" if resume else "Calculate")
         self.rb_stop.setEnabled(busy and self.solver_running and self._pause_state == "running")
         self.pages["run-calculation"].set_running(busy and self.solver_running)
         if busy:
@@ -2051,12 +2055,16 @@ class MainWindow(FGMActions, QMainWindow):
 
         def busy():
             if self.runner.busy or self.solver_running:
-                QMessageBox.warning(dlg, "Patch", "A job is running. Patch after it finishes.")
+                QMessageBox.warning(dlg, "Patch", "A job is running. Patch after it finishes "
+                                                  "(or Interrupt it: a paused calculation can be patched).")
                 return True
             return False
 
         def run_patch(spec):
             remember()
+            if self._can_patch_paused():
+                self._stop_paused_for_patch(lambda: run_patch(spec))
+                return
             if busy():
                 return
             regs = [dict(dataclasses.asdict(r), values=spec["values"]) for r in spec["regions"]]
@@ -2095,6 +2103,66 @@ class MainWindow(FGMActions, QMainWindow):
 
     AUTO_ZONE = "patch_ignition"
 
+    # ---- Patch while the calculation is paused ------------------------------
+    # The paused solver keeps its fields in memory and reads fgmIgnitionProperties and the cell zones
+    # only at start-up, so a patch cannot reach it. Patch therefore asks the paused solver to write its
+    # fields and exit (the same checkpoint as closing a paused calculation), applies the patch to that
+    # time, and Resume starts the solver again from the patched fields up to the end of the paused run.
+    def _can_patch_paused(self) -> bool:
+        return (self._pause_state == "paused" and self._pause_file is not None
+                and self.runner.busy and not self._watch_external)
+
+    def _paused_run_end(self) -> dict | None:
+        """endTime / deltaT of the paused run (controlDict), so Resume runs only what was left."""
+        try:
+            text = (self.case_dir / "system" / "controlDict").read_text(encoding="utf-8")
+            end = float(re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", text).group(1))
+            dt = float(re.search(r"(?m)^\s*deltaT\s+([^;\s]+)\s*;", text).group(1))
+        except (OSError, AttributeError, ValueError):
+            return None
+        return {"end": end, "dt": dt} if dt > 0 else None
+
+    def _stop_paused_for_patch(self, then) -> bool:
+        pause = self._pause_file
+        try:
+            pause.with_name(pause.name + "-stop").touch()
+        except OSError as exc:
+            self.console.error(f"Could not stop the paused solver for the patch: {exc}")
+            return False
+        self._patch_resume = self._paused_run_end()
+        self._after_solver_exit = then
+        self._pause_state = "patching"
+        self._busy_changed(True)
+        at = f" at time {self._paused_time}" if self._paused_time else ""
+        self.console.write(f"Patch: the paused solver writes its fields{at} and exits; the patch is applied "
+                           "to them and Resume continues from the patched fields.")
+        return True
+
+    def _run_after_solver_exit(self):
+        if self.runner.busy:                 # remaining steps of the job chain
+            QTimer.singleShot(200, self._run_after_solver_exit)
+            return
+        then, self._after_solver_exit = self._after_solver_exit, None
+        target, self._stop_target = self._stop_target, None
+        if then is None:
+            return
+        if self._memory_pause and target is not None:
+            try:
+                if isinstance(self, QMainWindow):
+                    check_before_close(self, target)
+                else:
+                    check_stop(target)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._patch_resume = None
+                self._busy_changed(False)
+                message = (f"The solver exited, but its checkpoint could not be verified, so the patch was "
+                           f"not applied.\n{exc}")
+                self.console.error(message)
+                QMessageBox.critical(self, "Patch", message)
+                return
+        then()
+        self._busy_changed(self.runner.busy)
+
     def _auto_patch_status(self) -> str:
         ig = self.model.models.ignition
         if not (ig.enabled and ig.shape == "cellZone"):
@@ -2110,6 +2178,12 @@ class MainWindow(FGMActions, QMainWindow):
         ptimes = [d.name for d in procs[0].iterdir() if d.is_dir() and _is_time_name(d.name)] if procs else []
         if ptimes:
             latest = max(ptimes, key=float)
+            try:                                # spray: a time without injection history is not used
+                restart = self.writer().parallel_restart_time(len(procs))
+            except (ValueError, OSError):
+                restart = None
+            if restart is not None and restart in ptimes:
+                latest = restart
             return [p / latest for p in procs], latest
         t = self.writer().latest_time_dir()
         return ([self.case_dir / t] if t is not None else []), t
@@ -2121,8 +2195,16 @@ class MainWindow(FGMActions, QMainWindow):
         cdict = self.case_dir / "system" / "controlDict"
         saved = cdict.read_text(encoding="utf-8") if cdict.exists() else None
         if saved is not None:
-            cdict.write_text(re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1latestTime;", saved, count=1),
-                             encoding="utf-8")
+            text = re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1latestTime;", saved, count=1)
+            if latest is not None and any(d.parent.name.startswith("processor") for d in dirs):
+                # the checkpoint the next Calculate continues from (can be older than the newest folder)
+                text = re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1startTime;", text, count=1)
+                text, n = re.subn(r"(?m)^(\s*startTime\s+)[^;]*;", lambda m: f"{m.group(1)}{latest};",
+                                  text, count=1)
+                if not n:
+                    text = re.sub(r"(?m)^(\s*startFrom\s+startTime;)", lambda m: f"{m.group(1)}\nstartTime       "
+                                  f"{latest};", text, count=1)
+            cdict.write_text(text, encoding="utf-8")
 
         def done(code):
             if saved is not None:
@@ -2254,6 +2336,9 @@ class MainWindow(FGMActions, QMainWindow):
             self._live_snapshot = None
             self._busy_changed(True)
             return
+        if self._patch_resume is not None and not self.runner.busy:
+            self._resume_after_patch()
+            return
         if not self.require_mesh() or not self.require_foam() or self.runner.busy:
             return
         cores = self.model.run.cores
@@ -2349,6 +2434,33 @@ class MainWindow(FGMActions, QMainWindow):
         self._update_title()
         self._start_solver(w)
 
+    def _resume_after_patch(self):
+        """Resume after Patch on a paused calculation: a new solver run from the patched checkpoint up to
+        the end time of the paused run."""
+        plan, self._patch_resume = self._patch_resume, None
+        run, w = self.model.run, self.writer()
+        attr = "iterations" if w.steady else "n_time_steps"
+        try:
+            t0 = w.parallel_restart_time(run.cores) if run.cores > 1 else None
+            t0 = float(t0) if t0 is not None else w.latest_time()
+            n = int(round((plan["end"] - t0) / plan["dt"]))
+        except (ValueError, OSError, TypeError, KeyError, ZeroDivisionError):
+            n = 0
+        if n < 1 or (not w.steady and run.adaptive):
+            self.calculate()
+            return
+        old = getattr(run, attr)
+        setattr(run, attr, n)
+        self.console.write(f"Resume: {n} {'iterations' if w.steady else 'time steps'} left of the paused run.")
+        try:
+            self.calculate()
+        finally:
+            setattr(run, attr, old)
+            try:
+                self.model.save(self.case_dir)
+            except OSError:
+                pass
+
     def _wait_then_calc(self):
         if self.runner.busy:
             QTimer.singleShot(300, self._wait_then_calc)
@@ -2365,6 +2477,8 @@ class MainWindow(FGMActions, QMainWindow):
         self._stop_target = None
         self._memory_pause = False
         self._live_snapshot = None
+        self._paused_time = None
+        self._patch_resume = None
         # Detect support in the selected native binary so older installations
         # retain their existing write-and-stop behavior.
         if self.inst.windows_binaries and w.solver in {"simpleSprayFGMFOAM", "sprayFGMFoam"}:
@@ -2604,6 +2718,7 @@ class MainWindow(FGMActions, QMainWindow):
         name = self._pause_file.name
         if len(mk) >= 2 and mk[0] in ("OSCAR_PAUSED", "OSCAR_MEMORY_PAUSED") and mk[1] == name:
             self._stop_target = memory_target(self._pause_file, mk)
+            self._paused_time = mk[2] if len(mk) >= 3 else None
             if self._pause_state != "stopping":
                 self._pause_state = "paused"
             return True
@@ -2852,6 +2967,7 @@ class MainWindow(FGMActions, QMainWindow):
                     for event in self.parser.close():
                         self._handle_event(event, self.console.raw_toggle.isChecked())
                 self._flush_row(self.console.raw_toggle.isChecked())
+                self._paused_time = marker[2]
                 self.console.write(f"Paused at time {marker[2]}. Resume continues the same solver.")
                 def snapshot_ready():
                     if self._pause_state == "loading":
@@ -2991,6 +3107,7 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _solver_done(self, code: int, stage: str | None = None):
         stage = stage or self.writer().solver
+        patching = self._pause_state == "patching"
         for ev in (self.parser.close() if self.parser else []):
             self._handle_event(ev, self.console.raw_toggle.isChecked())
         self._flush_row(False)
@@ -3013,8 +3130,17 @@ class MainWindow(FGMActions, QMainWindow):
         self.pages["run-calculation"].set_running(False)
         fatal = getattr(self, "_last_fatal", None)
         self._last_fatal = None
-        completed = code == 0 and not self._stop_requested
-        if self._stop_requested:
+        completed = code == 0 and not self._stop_requested and not patching
+        if patching:
+            if code == 0 and self._after_solver_exit is not None:
+                self.console.write("Solver stopped at the paused time for the patch.")
+                QTimer.singleShot(0, self._run_after_solver_exit)
+            else:
+                self._after_solver_exit = None
+                self._patch_resume = None
+                self.console.error(f"The paused solver did not stop cleanly (exit code {code}); "
+                                   f"the patch was not applied. See log.{stage}.")
+        elif self._stop_requested:
             self.console.warn("Calculation stopped by the user.")
         elif code == 0:
             self.console.write("Calculation complete.", "#2e7d32")
@@ -3033,7 +3159,7 @@ class MainWindow(FGMActions, QMainWindow):
             pass
         self._write_debug_report()
         self.pages["run-calculation"].refresh()
-        if (self._pause_state != "stopping" or not self._memory_pause) and (
+        if not patching and (self._pause_state != "stopping" or not self._memory_pause) and (
                 self.graphics.data is not None or self.settings.get("display_mesh", True, bool)):
             self.reload_graphics(then=lambda: self.gtabs.setCurrentWidget(self.residual_plot))
         if completed:
