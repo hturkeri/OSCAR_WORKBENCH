@@ -62,7 +62,8 @@ def test_region_dialog_create_modify_delete(monkeypatch, comp):
     dlg = pd.RegionDialog([], (0, 0.11, -0.07, 0.07, -0.03, 0.03))
     dlg.name.setText("flame-tube")
     pd.set_combo(dlg.shape, "cylinder")
-    dlg.p1.setValue((0.005, 0, 0)); dlg.p2.setValue((0.05, 0, 0))
+    assert dlg.c_axis.currentData() == "x" and not dlg.p1.isVisibleTo(dlg)        # sade: eksen + aralık
+    dlg.c_from.setValue(0.005); dlg.c_to.setValue(0.05)
     dlg.c_rad.setValue(0.066); dlg.c_inner.setValue(0.0295)
     dlg._create()
     dlg.name.setText("flame-tube"); dlg._create()                 # aynı ad ikinci kez eklenmez
@@ -130,7 +131,7 @@ def test_window_patch_remembers_values_and_saves_regions(monkeypatch, comp, tmp_
     def first(dlg):
         reg = pd.RegionDialog(dlg.regions, None, dlg)
         reg.name.setText("flame-tube"); pd.set_combo(reg.shape, "cylinder")
-        reg.p1.setValue((0.005, 0, 0)); reg.p2.setValue((0.11, 0, 0))
+        reg.c_from.setValue(0.005); reg.c_to.setValue(0.11)
         reg.c_rad.setValue(0.066); reg.c_inner.setValue(0.0295)
         reg._create()
         monkeypatch.setattr(pd.RegionDialog, "exec", lambda self: (setattr(self, "regions", reg.regions), 1)[1])
@@ -154,3 +155,22 @@ def test_window_patch_remembers_values_and_saves_regions(monkeypatch, comp, tmp_
     win.dlg_patch()                                               # yeniden açınca değer ve seçim duruyor
     assert seen == [({"Zmean": 0.25}, ["flame-tube"])]
     win.dirty = False
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_cylinder_axis_choice_and_reload(monkeypatch, comp):
+    model, _, pd = _fs(monkeypatch, comp)
+    dlg = pd.RegionDialog([], (0, 1, 0, 1, 0, 1))
+    dlg.name.setText("z-tube"); pd.set_combo(dlg.shape, "cylinder")
+    dlg.c_axis.setCurrentIndex(dlg.c_axis.findData("z"))          # kullanıcı seçimi gibi (sinyal)
+    assert dlg.c_range_lab.text().startswith("From Z")
+    dlg.c_from.setValue(0.1); dlg.c_to.setValue(0.4); dlg.c_centre.setValue((0.2, 0.3)); dlg.c_rad.setValue(0.05)
+    dlg._create()
+    r = dlg.regions[0]
+    assert r.p1 == [0.2, 0.3, 0.1] and r.p2 == [0.2, 0.3, 0.4]
+    tilted = model.PatchRegion("tilted", shape="cylinder", p1=[0, 0, 0], p2=[1, 1, 0], radius=0.1)
+    dlg2 = pd.RegionDialog([r, tilted], None)
+    dlg2.list.setCurrentRow(0)
+    assert dlg2.c_axis.currentData() == "z" and dlg2.c_centre.value() == [0.2, 0.3]
+    dlg2.list.setCurrentRow(1)
+    assert dlg2.c_axis.currentData() == "custom" and dlg2.p2.value() == [1, 1, 0]

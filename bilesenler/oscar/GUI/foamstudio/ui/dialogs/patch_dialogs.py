@@ -73,14 +73,35 @@ class RegionDialog(FluentDialog):
         self.s_rad = NumEdit(0.25 * max(b[1] - b[0], b[3] - b[2])); g.addRow("Radius [m]", self.s_rad)
         self.s_inner = NumEdit(0.0, minimum=0.0); g.addRow("Inner Radius [m]", self.s_inner)
         self.stack.addWidget(w)
-        # cylinder
+        # cylinder: axis direction, length range along it, radii (axis through the origin by default)
         w = QWidget(); g = QFormLayout(w)
-        self.p1 = VecEdit((b[0], c[1], c[2])); g.addRow("Axis Point 1 [m]", self.p1)
-        self.p2 = VecEdit((b[1], c[1], c[2])); g.addRow("Axis Point 2 [m]", self.p2)
-        self.c_rad = NumEdit(0.25 * max(b[3] - b[2], b[5] - b[4])); g.addRow("Radius [m]", self.c_rad)
-        self.c_inner = NumEdit(0.0, minimum=0.0); g.addRow("Inner Radius [m]", self.c_inner)
-        g.addRow(QLabel("Inner Radius > 0 selects an annulus (cells between the two radii)."))
+        self.c_axis = combo([("x", "X"), ("y", "Y"), ("z", "Z"), ("custom", "Custom (two points)")], "x")
+        g.addRow("Axis", self.c_axis)
+        self.c_from = NumEdit(b[0], width=90); self.c_to = NumEdit(b[1], width=90)
+        self.c_range_lab = QLabel("From X")
+        rng = QWidget(); hr = QHBoxLayout(rng); hr.setContentsMargins(0, 0, 0, 0)
+        hr.addWidget(self.c_from); hr.addWidget(QLabel("to")); hr.addWidget(self.c_to); hr.addStretch(1)
+        self.c_range_row = (self.c_range_lab, rng)
+        g.addRow(self.c_range_lab, rng)
+        self.c_inner = NumEdit(0.0, minimum=0.0, width=90)
+        self.c_rad = NumEdit(0.25 * max(b[3] - b[2], b[5] - b[4]), width=90)
+        rad = QWidget(); hr = QHBoxLayout(rad); hr.setContentsMargins(0, 0, 0, 0)
+        hr.addWidget(QLabel("Inner")); hr.addWidget(self.c_inner)
+        hr.addWidget(QLabel("Outer")); hr.addWidget(self.c_rad); hr.addStretch(1)
+        g.addRow("Radius [m]", rad)
+        self.c_centre = VecEdit((0.0, 0.0), labels=("Y", "Z"))
+        self.c_centre_lab = QLabel("Axis Through [m]")
+        g.addRow(self.c_centre_lab, self.c_centre)
+        self.p1 = VecEdit((b[0], c[1], c[2])); self.p1_lab = QLabel("Axis Point 1 [m]")
+        self.p2 = VecEdit((b[1], c[1], c[2])); self.p2_lab = QLabel("Axis Point 2 [m]")
+        g.addRow(self.p1_lab, self.p1)
+        g.addRow(self.p2_lab, self.p2)
+        hint = QLabel("Inner 0: solid cylinder. Inner > 0: annulus (e.g. flame tube between two liners).")
+        hint.setWordWrap(True)
+        g.addRow(hint)
         self.stack.addWidget(w)
+        self.c_axis.currentIndexChanged.connect(self._axis_changed)
+        self._axis_changed()
         self.shape.currentIndexChanged.connect(lambda i: self.stack.setCurrentIndex(i))
         row = QHBoxLayout()
         for txt, fn in (("Create", self._create), ("Modify", self._modify), ("Delete", self._delete)):
@@ -97,6 +118,47 @@ class RegionDialog(FluentDialog):
             self.list.setCurrentRow(0)
         else:
             self.name.setText("region-1")
+
+    AXES = {"x": (0, 1, 2), "y": (1, 2, 0), "z": (2, 0, 1)}
+
+    def _axis_changed(self, *_):
+        ax = self.c_axis.currentData()
+        custom = ax == "custom"
+        for wdg in (self.c_range_lab, self.c_range_row[1], self.c_centre_lab, self.c_centre):
+            wdg.setVisible(not custom)
+        for wdg in (self.p1_lab, self.p1, self.p2_lab, self.p2):
+            wdg.setVisible(custom)
+        if not custom:
+            i, j, k = self.AXES[ax]
+            n = "XYZ"
+            self.c_range_lab.setText(f"From {n[i]} [m]")
+            for lab, t in zip([x for x in self.c_centre.findChildren(QLabel)], (n[j], n[k])):
+                lab.setText(t)
+
+    def _cyl_points(self):
+        ax = self.c_axis.currentData()
+        if ax == "custom":
+            return self.p1.value(), self.p2.value()
+        i, j, k = self.AXES[ax]
+        cj, ck = self.c_centre.value()
+        p1, p2 = [0.0] * 3, [0.0] * 3
+        p1[i], p2[i] = self.c_from.value(), self.c_to.value()
+        p1[j] = p2[j] = cj
+        p1[k] = p2[k] = ck
+        return p1, p2
+
+    def _set_cyl(self, p1, p2):
+        d = [b - a for a, b in zip(p1, p2)]
+        for ax, (i, j, k) in self.AXES.items():
+            if d[j] == 0 and d[k] == 0 and d[i] != 0:
+                set_combo(self.c_axis, ax)
+                self.c_from.setValue(p1[i]); self.c_to.setValue(p2[i])
+                self.c_centre.setValue((p1[j], p1[k]))
+                break
+        else:
+            set_combo(self.c_axis, "custom")
+        self.p1.setValue(p1); self.p2.setValue(p2)
+        self._axis_changed()
 
     def _fill(self, select: str | None = None):
         self.list.blockSignals(True)
@@ -120,7 +182,7 @@ class RegionDialog(FluentDialog):
         self.stack.setCurrentIndex(self.shape.currentIndex())
         self.bmin.setValue(r.min); self.bmax.setValue(r.max)
         self.centre.setValue(r.centre); self.s_rad.setValue(r.radius); self.s_inner.setValue(r.inner_radius)
-        self.p1.setValue(r.p1); self.p2.setValue(r.p2)
+        self._set_cyl(r.p1, r.p2)
         self.c_rad.setValue(r.radius); self.c_inner.setValue(r.inner_radius)
 
     def _current(self) -> PatchRegion | None:
@@ -138,14 +200,14 @@ class RegionDialog(FluentDialog):
         elif shape == "sphere":
             r.centre, r.radius, r.inner_radius = self.centre.value(), self.s_rad.value(), self.s_inner.value()
         else:
-            r.p1, r.p2 = self.p1.value(), self.p2.value()
+            r.p1, r.p2 = self._cyl_points()
             r.radius, r.inner_radius = self.c_rad.value(), self.c_inner.value()
             if r.p1 == r.p2:
-                QMessageBox.warning(self, "Region", "Cylinder: the two axis points must differ.")
+                QMessageBox.warning(self, "Region", "Cylinder: From and To (or the two axis points) must differ.")
                 return None
         if shape != "box":
             if r.radius <= 0 or r.inner_radius >= r.radius:
-                QMessageBox.warning(self, "Region", "Radius must be > 0 and larger than Inner Radius.")
+                QMessageBox.warning(self, "Region", "Outer radius must be > 0 and larger than the inner radius.")
                 return None
         return r
 
