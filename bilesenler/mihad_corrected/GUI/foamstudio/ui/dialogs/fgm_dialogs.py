@@ -1439,9 +1439,11 @@ class SparkIgnitionDialog(FluentDialog):
         f.addRow("Start Time", with_unit(self.t0, "s"))
         self.dt = NumEdit(ig.duration)
         f.addRow("Duration", with_unit(self.dt, "s"))
-        self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")],
-                           ig.shape)
+        self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder"),
+                            ("cellZone", "Cell Zone (Patch regions)")], ig.shape)
         f.addRow("Shape", self.shape)
+        self.zone_lab = QLabel(f"{ig.zone or '-'}: {', '.join(ig.regions) or 'Patch > Apply Automatically'}")
+        f.addRow("Cell Zone", self.zone_lab)
         self.c = VecEdit(ig.centre)
         f.addRow("Center [m]", self.c)
         self.r = NumEdit(ig.radius)
@@ -1492,7 +1494,7 @@ class SparkIgnitionDialog(FluentDialog):
         s = self.shape.currentData()
         rows = ((self.c, s == "sphere"), (self.r, s in ("sphere", "cylinder")),
                 (self.bmin, s == "box"), (self.bmax, s == "box"),
-                (self.p1, s == "cylinder"), (self.p2, s == "cylinder"))
+                (self.p1, s == "cylinder"), (self.p2, s == "cylinder"), (self.zone_lab, s == "cellZone"))
         for w, on in rows:
             fw = w.parentWidget() if isinstance(w, NumEdit) else w
             self._f.setRowVisible(fw, on)

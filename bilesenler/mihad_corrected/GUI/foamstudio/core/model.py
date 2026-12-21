@@ -188,6 +188,8 @@ class IgnitionModel:
     progress: float = 1.0                   # normalized c
     energy_mode: str = "adiabatic"          # adiabatic | temperature
     temperature: float = 2000.0
+    zone: str = ""                          # shape "cellZone": cell zone (Patch > Apply Automatically)
+    regions: list = field(default_factory=list)   # Patch region names that built the zone
 
 
 @dataclass

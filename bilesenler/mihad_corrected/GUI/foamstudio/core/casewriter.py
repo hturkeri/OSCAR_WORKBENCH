@@ -878,7 +878,9 @@ class CaseWriter:
         ig = self.m.models.ignition
         if not ig.enabled:
             return {"enabled": "false"}
-        if ig.shape == "box":
+        if ig.shape == "cellZone":
+            region = {"type": "cellZone", "name": ig.zone}
+        elif ig.shape == "box":
             region = {"type": "box", "min": Raw(vec(ig.box_min)), "max": Raw(vec(ig.box_max))}
         elif ig.shape == "cylinder":
             region = {"type": "cylinder", "point1": Raw(vec(ig.point1)),
@@ -1972,7 +1974,59 @@ class CaseWriter:
     # ================================================================== #
     # Patch (setFields)
     # ================================================================== #
-    def write_set_fields_dict(self, regions: list[dict]) -> Path:
+    def patch_state(self, values: dict) -> dict | None:
+        """FGM: adiabatic table state (ha, T) of a patched C (normalized) and Zmean, as the solver's
+        fgmIgnition does (table eta = 0); None when no progress variable is patched."""
+        if not self.fgm or "C" not in values:
+            return None
+        i = self.m.init
+        z = float(values.get("Zmean", i.mixture_fraction))
+        zv = float(values.get("Zvar", i.mixture_variance))
+        c = min(max(float(values["C"]), 0.0), 1.0)
+        t = self.require_table()
+        g = t.segregation(z, zv)
+        row = t.at(z, g, c, 0.0)
+        return {"ha": float(row[t.col("h_J_kg")]), "T": float(row[t.col("T_K")]),
+                "C": t.physical_progress(z, zv, c)}
+
+    def _patch_energy(self, values: dict) -> list[str]:
+        st = self.patch_state(values)
+        if st is None:
+            return []
+        return [f"volScalarFieldValue ha {fnum(st['ha'])}", f"volScalarFieldValue T {fnum(st['T'])}"]
+
+    @staticmethod
+    def _topo_source(r: dict) -> dict:
+        inner = float(r.get("inner_radius") or 0.0)
+        shape = r.get("shape", "box")
+        if shape == "box":
+            d = {"source": "boxToCell", "box": Raw(f"{vec(r['min'])} {vec(r['max'])}")}
+        elif shape == "sphere":
+            d = {"source": "sphereToCell", "origin": Raw(vec(r["centre"])), "radius": fnum(r["radius"])}
+        else:
+            d = {"source": "cylinderToCell", "p1": Raw(vec(r["p1"])), "p2": Raw(vec(r["p2"])),
+                 "radius": fnum(r["radius"])}
+        if shape != "box" and inner > 0:
+            d["innerRadius"] = fnum(inner)
+        return d
+
+    def write_topo_set_dict(self, regions: list[dict], zone: str) -> Path:
+        """topoSetDict: the union of the Patch regions as cellZone `zone` (fgmIgnition region)."""
+        set_name = f"{zone}Set"
+        lines = ["actions\n(\n"]
+        for k, r in enumerate(regions):
+            src = self._topo_source(r)
+            body = "".join(f"        {key} {val};\n" for key, val in src.items())
+            lines.append(f"    // region {r.get('name', k)}\n    {{\n        name {set_name};\n"
+                         f"        type cellSet;\n        action {'new' if k == 0 else 'add'};\n{body}    }}\n")
+        lines.append(f"    {{\n        name {zone};\n        type cellZoneSet;\n        action new;\n"
+                     f"        source setToCellZone;\n        set {set_name};\n    }}\n);\n")
+        path = self.case / "system" / "topoSetDict"
+        write_foam_file(path, "topoSetDict", body="".join(lines), location="system",
+                        version=self.version)
+        return path
+
+    def write_set_fields_dict(self, regions: list[dict], name: str = "setFieldsDict") -> Path:
         """regions: [{'shape': 'box'|'sphere'|'cylinder', 'field': 'T', 'value': 400,
         'min':[..], 'max':[..], 'centre':[..], 'radius': r, 'p1':[..], 'p2':[..]}]"""
         lines = ["defaultFieldValues\n(\n);\n\nregions\n(\n"]
@@ -1993,6 +2047,7 @@ class CaseWriter:
                     fvs.append(f"volVectorFieldValue U {vec(val)}")
                 else:
                     fvs.append(f"volScalarFieldValue {fld} {fnum(val)}")
+            fvs += self._patch_energy(values)
             fv = "\n            ".join(fvs)
             shape = r.get("shape", "box")
             inner = float(r.get("inner_radius") or 0.0)
@@ -2005,12 +2060,12 @@ class CaseWriter:
             else:                                    # v2106 cylinderToCell: p1, p2, radius, innerRadius
                 sel = (f"cylinderToCell\n    {{\n        p1 {vec(r['p1'])};\n"
                        f"        p2 {vec(r['p2'])};\n        radius {fnum(r['radius'])};\n{inner_line}")
-            name = r.get("name")
-            head = f"    // region {name}\n" if name else ""
+            rname = r.get("name")
+            head = f"    // region {rname}\n" if rname else ""
             lines.append(f"{head}    {sel}        fieldValues\n        (\n            {fv}\n"
                          f"        );\n    }}\n")
         lines.append(");\n")
-        path = self.case / "system" / "setFieldsDict"
+        path = self.case / "system" / name
         write_foam_file(path, "setFieldsDict", body="".join(lines), location="system",
                         version=self.version)
         return path

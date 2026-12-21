@@ -18,6 +18,7 @@ def _fs(monkeypatch, comp):
     QApplication.instance() or QApplication([])
     for n in ("warning", "information", "critical"):
         monkeypatch.setattr(QMessageBox, n, staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
     from foamstudio.core import model, casewriter
     from foamstudio.ui.dialogs import patch_dialogs
     return model, casewriter, patch_dialogs
@@ -174,3 +175,194 @@ def test_cylinder_axis_choice_and_reload(monkeypatch, comp):
     assert dlg2.c_axis.currentData() == "z" and dlg2.c_centre.value() == [0.2, 0.3]
     dlg2.list.setCurrentRow(1)
     assert dlg2.c_axis.currentData() == "custom" and dlg2.p2.value() == [1, 1, 0]
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_decomposed_case_patches_processor_folders(monkeypatch, comp, tmp_path):
+    """Koşmuş paralel vakada sonraki Calculate processor klasörlerinden devam eder: yama oraya gitmeli."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from test_live_all_fields import _Settings
+    model, _, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "0" / "U").write_text("u0")
+    for i in range(4):
+        (case / f"processor{i}" / "0.004").mkdir(parents=True)
+        (case / f"processor{i}" / "constant").mkdir()
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    (case / "system").mkdir(exist_ok=True)
+    (case / "system" / "controlDict").write_text("startFrom       startTime;\nstartTime       0.004;\n")
+    monkeypatch.setattr(win, "require_mesh", lambda *a: True)
+    monkeypatch.setattr(win, "require_foam", lambda *a: True)
+    inst = SimpleNamespace(exe=lambda a: Path("C:/of/bin") / f"{a}.exe", mpi_bin=Path("C:/of/mpi/bin"),
+                           environment=lambda: {}, version="v2106", windows_binaries=True,
+                           has_lib=lambda n: False, has_app=lambda n: True, wm_options="x")
+    monkeypatch.setattr(win, "inst", inst)
+    jobs = []
+    monkeypatch.setattr(win.runner, "submit", lambda job: jobs.append(job))
+    win.model.regions = [model.PatchRegion("tube", shape="cylinder", p2=[0.1, 0, 0], radius=0.05)]
+
+    def go(dlg):
+        dlg.reg.item(0).setSelected(True)
+        dlg.var.setCurrentRow(0); dlg.val.setText("0"); dlg.val.textEdited.emit("0")
+        dlg._patch()
+        return 0
+
+    monkeypatch.setattr(pd.PatchDialog, "exec", go)
+    win.dlg_patch()
+    job = jobs[0]
+    assert job.program.endswith("mpiexec.exe") and "-parallel" in job.args and job.args[:2] == ["-n", "4"]
+    assert job.args[job.args.index("-dict") + 1].endswith("setFieldsDict")   # mutlak yol (processor'lar için)
+    cd = case / "system" / "controlDict"
+    assert "startFrom       latestTime;" in cd.read_text()        # setFields processor'ların son zamanını okur
+    job.on_done(0)
+    assert "startFrom       startTime;" in cd.read_text()          # sonra geri alınır
+    win.dirty = False
+
+
+# ---------------------------------------------------------------- otomatik yama (fgmIgnition, cellZone)
+def _scalar_field(n, binary=False):
+    head = ("FoamFile\n{\n    version 2.0;\n    format " + ("binary" if binary else "ascii") +
+            ";\n    class volScalarField;\n    object Zvar;\n}\n\ndimensions [0 0 0 0 0 0 0];\n\n")
+    if binary:
+        import numpy as np
+        return (head + f"internalField nonuniform List<scalar> {n}(").encode() + \
+            np.zeros(n).astype("<f8").tobytes() + b")\n;\nboundaryField\n{\n}\n"
+    return (head + f"internalField nonuniform List<scalar> \n{n}\n(\n" + "0\n" * n +
+            ")\n;\n\nboundaryField\n{\n}\n").encode()
+
+
+def _mark(path, cells, binary=False):
+    import numpy as np
+    from foamstudio.core import patchzone as pz
+    data = path.read_bytes()
+    n = len(pz.read_internal(path))
+    v = np.zeros(n); v[list(cells)] = pz.MARK
+    if binary:
+        i = data.index(b"(") + 1
+        path.write_bytes(data[:i] + v.astype("<f8").tobytes() + data[i + 8 * n:])
+    else:
+        head, rest = data.split(b"(\n", 1)
+        path.write_bytes(head + b"(\n" + b"".join(f"{x:g}\n".encode() for x in v) + rest[rest.index(b")"):])
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+@pytest.mark.parametrize("binary", [False, True])
+def test_patchzone_marker_and_zone_files(monkeypatch, comp, tmp_path, binary):
+    _fs(monkeypatch, comp)
+    from foamstudio.core import patchzone as pz
+    t = tmp_path / "0.004"; t.mkdir()
+    (t / "Zvar").write_bytes(_scalar_field(6, binary))
+    m = pz.make_marker(t)
+    assert b"object patchZoneMarker;" in m.read_bytes()[:400]
+    _mark(m, [1, 4], binary)
+    assert list(pz.marked_cells(t)) == [1, 4]
+    pm = tmp_path / "constant" / "polyMesh"; pm.mkdir(parents=True)
+    pz.write_cell_zone(pm, "other", [0])
+    pz.write_cell_zone(pm, "patch_ignition", [1, 4])
+    pz.write_cell_zone(pm, "patch_ignition", [2])                  # yeniden: değiştirilir, diğer bölge kalır
+    txt = (pm / "cellZones").read_text()
+    assert txt.count("type cellZone;") == 2 and "\n2\n(" in txt and "List<label> 1\n(\n2\n)" in txt
+    (pm / "cellProcAddressing").write_text("FoamFile\n{\n    format ascii;\n}\n\n3\n(\n10\n11\n12\n)\n")
+    assert list(pz.proc_addressing(pm)) == [10, 11, 12]
+
+
+class _Table:
+    """FGM tablosu yerine: C_u = 0, C_b = 0.2, T = 300 + 2000 c, h = -1e5 c."""
+    def segregation(self, z, zv):
+        return 0.0
+
+    def progress_bounds(self, z, zv=0.0):
+        return (0.0, 0.2) if z > 0.02 else (0.0, 0.0)
+
+    def physical_progress(self, z, zv, c):
+        return 0.2 * c
+
+    def col(self, n):
+        return {"T_K": 0, "h_J_kg": 1}[n]
+
+    def at(self, z, g, c, eta):
+        return [300 + 2000 * c, -1e5 * c]
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_patch_updates_temperature_and_ignition_zone_dict(monkeypatch, comp, tmp_path):
+    model, cw, _ = _fs(monkeypatch, comp)
+    (tmp_path / "system").mkdir()
+    monkeypatch.setattr(cw.CaseWriter, "fgm", property(lambda s: True))
+    monkeypatch.setattr(cw.CaseWriter, "require_table", lambda s: _Table())
+    w = cw.CaseWriter(model.CaseModel(), tmp_path)
+    s = w.write_set_fields_dict([{"shape": "sphere", "centre": [0, 0, 0], "radius": 1,
+                                  "values": {"C": 1.0, "Zmean": 0.06}}]).read_text()
+    assert "volScalarFieldValue C 0.2" in s and "volScalarFieldValue T 2300" in s and "ha -100000" in s
+    m = w.m.models.ignition
+    m.enabled, m.shape, m.zone = True, "cellZone", "patch_ignition"
+    assert w.ignition_properties()["region"] == {"type": "cellZone", "name": "patch_ignition"}
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_window_apply_automatically_builds_zone_and_ignition(monkeypatch, comp, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "constant" / "polyMesh").mkdir(parents=True)
+    for i in range(2):
+        t = case / f"processor{i}" / "0.004"; t.mkdir(parents=True)
+        (t / "Zvar").write_bytes(_scalar_field(3))
+        pm = case / f"processor{i}" / "constant" / "polyMesh"; pm.mkdir(parents=True)
+        (pm / "cellProcAddressing").write_text("FoamFile\n{\n}\n3\n(\n" + "".join(f"{3 * i + k}\n" for k in range(3))
+                                               + ")\n")
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    (case / "system").mkdir(exist_ok=True)
+    (case / "system" / "controlDict").write_text("startFrom       startTime;\nstartTime       0.004;\n")
+    inst = SimpleNamespace(exe=lambda a: Path("C:/of/bin") / f"{a}.exe", mpi_bin=Path("C:/of/mpi/bin"),
+                           environment=lambda: {}, version="v2106", windows_binaries=True,
+                           has_lib=lambda n: False, has_app=lambda n: True, wm_options="x")
+    monkeypatch.setattr(win, "inst", inst)
+    monkeypatch.setattr(cw.CaseWriter, "solver", property(lambda s: "simpleSprayFGMFOAM"))
+    monkeypatch.setattr(cw.CaseWriter, "fgm", property(lambda s: True))
+    monkeypatch.setattr(cw.CaseWriter, "spray", property(lambda s: True))
+    monkeypatch.setattr(cw.CaseWriter, "steady", property(lambda s: True))
+    monkeypatch.setattr(cw.CaseWriter, "require_table", lambda s: _Table())
+    win.model.models.dpm.particle_time_step = 1e-5
+    jobs = []
+    monkeypatch.setattr(win.runner, "submit", lambda job: jobs.append(job))
+    regs = [model.PatchRegion("tube", shape="cylinder", p2=[0.1, 0, 0], radius=0.05, inner_radius=0.02)]
+    win.model.regions = regs
+    lean = {"values": {"C": 1.0, "Zmean": 0.01}, "regions": regs, "iterations": 50}
+    win._start_auto_patch(lean)
+    assert jobs == [] and not win.model.models.ignition.enabled           # yanmaz karışım: reddedilir
+    win._start_auto_patch(dict(lean, values={"C": 1.0, "Zmean": 0.06}))
+    job = jobs[0]
+    assert "setFieldsDict.patchZone" in " ".join(job.args) and "-parallel" in job.args
+    sf = (case / "system" / "setFieldsDict.patchZone").read_text()
+    assert "patchZoneMarker -12345" in sf and "innerRadius 0.02;" in sf
+    _mark(case / "processor0" / "0.004" / "patchZoneMarker", [2])
+    _mark(case / "processor1" / "0.004" / "patchZoneMarker", [0, 1])
+    job.on_done(0)
+    assert not list(case.glob("processor*/0.004/patchZoneMarker"))       # işaret alanı silinir
+    assert "List<label> 3\n(\n2\n3\n4\n)" in (case / "constant" / "polyMesh" / "cellZones").read_text()
+    assert "List<label> 2\n(\n0\n1\n)" in (case / "processor1" / "constant" / "polyMesh" / "cellZones").read_text()
+    ig = win.model.models.ignition
+    assert ig.enabled and ig.shape == "cellZone" and ig.zone == "patch_ignition" and ig.regions == ["tube"]
+    assert ig.start_time == 0.004 and ig.duration == pytest.approx(50 * 1e-5)
+    assert ig.mixture_fraction == 0.06 and ig.progress == 1.0 and ig.energy_mode == "adiabatic"
+    assert "startFrom       startTime;" in (case / "system" / "controlDict").read_text()
+    assert "On: tube" in win._auto_patch_status()
+    win._clear_run_state()                                                  # Initialize/Reset: kapanır
+    assert not ig.enabled
+    win.dirty = False

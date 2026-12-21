@@ -112,6 +112,14 @@ def _workbench_setup_case() -> bool:
     return os.environ.get("MIHAD_CFD_WB_KURULUM", "") == "1"
 
 
+def _is_time_name(name: str) -> bool:
+    try:
+        float(name)
+        return True
+    except ValueError:
+        return False
+
+
 class MainWindow(FGMActions, QMainWindow):
     def __init__(self, settings, inst: FoamInstallation | None):
         super().__init__()
@@ -1867,6 +1875,10 @@ class MainWindow(FGMActions, QMainWindow):
     def _clear_run_state(self):
         """Everything of the previous runs except the case setup and 0/: counters, plots, live view,
         saved session, solver logs and the console."""
+        ig = self.model.models.ignition
+        auto_off = ig.enabled and ig.shape == "cellZone"   # its start time belongs to the discarded run
+        if auto_off:
+            ig.enabled = False
         self.model.iteration_count = 0
         self.residual_history = []
         self.residual_plot.clear()
@@ -1900,6 +1912,8 @@ class MainWindow(FGMActions, QMainWindow):
                 except OSError as exc:
                     self.console.warn(f"Could not delete {f.name}: {exc}")
         self.console.clear()
+        if auto_off:
+            self.console.write("Automatic patch switched off (results reset); apply it again from Patch.")
 
     def reset_solution(self):
         """Solution > Initialization > Reset: initial values back to their defaults and, after
@@ -1939,40 +1953,212 @@ class MainWindow(FGMActions, QMainWindow):
                 fields.append((f, f))
         b = self.graphics.data.bounds() if self.graphics.data else None
         state = self.dialog_state.setdefault("patch", {})
+        try:
+            dt = w.spray_time_step() if w.spray else float(self.model.run.time_step)
+        except Exception:
+            dt = None
         dlg = PatchDialog(fields, self.model.regions, values=state.get("values"),
-                          selected=state.get("selected"), bounds=b, parent=self)
+                          selected=state.get("selected"), bounds=b, parent=self, time_step=dt,
+                          iterations=state.get("iterations", 50), auto_status=self._auto_patch_status())
 
         def remember():
             state["values"] = dict(dlg.values)
             state["selected"] = [r.name for r in dlg.selected_regions()]
+            state["iterations"] = dlg.auto_n.value()
 
         def regions_changed(regions):
             self.model.regions = list(regions)
             self.set_dirty()
             remember()
 
-        def run_patch(spec):
-            remember()
+        def busy():
             if self.runner.busy or self.solver_running:
                 QMessageBox.warning(dlg, "Patch", "A job is running. Patch after it finishes.")
+                return True
+            return False
+
+        def run_patch(spec):
+            remember()
+            if busy():
                 return
             regs = [dict(dataclasses.asdict(r), values=spec["values"]) for r in spec["regions"]]
-            w.write_set_fields_dict(regs)
+            try:
+                w.write_set_fields_dict(regs)
+                st = w.patch_state(spec["values"])
+            except Exception as exc:
+                QMessageBox.warning(dlg, "Patch", str(exc))
+                return
             vals = ", ".join(f"{k} = {v}" for k, v in spec["values"].items())
             names = ", ".join(r.name for r in spec["regions"])
-            self.console.write(f"Patching {vals} in {names} ...")
-            if any(self.case_dir.glob("processor*")):
-                self.console.warn("Patch: setFields changes the serial case only; the processor folders of a "
-                                  "decomposed run keep their values (patch after Initialize, before Calculate).")
-            self.runner.submit(FoamJob("setFields", [], log_name="log.setFields",
-                                       on_done=lambda c: (self.console.write(
-                                           "Patch done." if c == 0 else "setFields failed (see log.setFields)."),
-                                           self.reload_graphics())))
+            extra = "" if st is None else f"; from the FGM table T = {st['T']:.1f} K, ha = {st['ha']:.6g} J/kg"
+            self.console.write(f"Patching {vals} in {names}{extra} ...")
+            self._submit_set_fields(self.case_dir / "system" / "setFieldsDict",
+                                    lambda code: (self.console.write(
+                                        "Patch done." if code == 0 else "setFields failed (see log.setFields)."),
+                                        self.reload_graphics()))
+
+        def run_auto(spec):
+            remember()
+            if busy():
+                return
+            self._start_auto_patch(spec, dlg)
+
+        def stop_auto():
+            ig = self.model.models.ignition
+            if ig.enabled and ig.shape == "cellZone":
+                ig.enabled = False
+                self.set_dirty()
+                self.console.write("Automatic patch switched off.")
+            dlg.set_auto_status(self._auto_patch_status())
 
         dlg.patch.connect(run_patch)
+        dlg.auto_patch.connect(run_auto)
+        dlg.stop_auto.connect(stop_auto)
         dlg.regions_changed.connect(regions_changed)
         dlg.finished.connect(lambda *_: remember())
         dlg.exec()
+
+    AUTO_ZONE = "patch_ignition"
+
+    def _auto_patch_status(self) -> str:
+        ig = self.model.models.ignition
+        if not (ig.enabled and ig.shape == "cellZone"):
+            return ""
+        regs = ", ".join(ig.regions) or ig.zone
+        return (f"On: {regs}; C (normalized) = {ig.progress:g}, Zmean = {ig.mixture_fraction:g}, every iteration "
+                f"from t = {ig.start_time:g} s to {ig.start_time + ig.duration:g} s.")
+
+    def _patch_time_dirs(self) -> tuple[list[Path], str | None]:
+        """Time folders a patch must change: the latest time of every processor folder of a decomposed run
+        (the next Calculate continues from them), else the latest serial time."""
+        procs = sorted(self.case_dir.glob("processor[0-9]*"))
+        ptimes = [d.name for d in procs[0].iterdir() if d.is_dir() and _is_time_name(d.name)] if procs else []
+        if ptimes:
+            latest = max(ptimes, key=float)
+            return [p / latest for p in procs], latest
+        t = self.writer().latest_time_dir()
+        return ([self.case_dir / t] if t is not None else []), t
+
+    def _submit_set_fields(self, dict_path: Path, on_done):
+        """setFields on the latest time (controlDict startFrom latestTime for the job, then restored); in
+        parallel on the processor folders of a decomposed run."""
+        dirs, latest = self._patch_time_dirs()
+        cdict = self.case_dir / "system" / "controlDict"
+        saved = cdict.read_text(encoding="utf-8") if cdict.exists() else None
+        if saved is not None:
+            cdict.write_text(re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1latestTime;", saved, count=1),
+                             encoding="utf-8")
+
+        def done(code):
+            if saved is not None:
+                cdict.write_text(saved, encoding="utf-8")
+            on_done(code)
+
+        args = ["-dict", to_native_path(dict_path)]
+        procs = [d.parent for d in dirs if d.parent.name.startswith("processor")]
+        if not procs:
+            self.runner.submit(FoamJob("setFields", args, log_name="log.setFields", on_done=done))
+            return
+        self.console.write(f"Patch: decomposed case, patching the processor folders at time {latest} "
+                           f"({len(procs)} processes).")
+        inst, case = self.inst, to_native_path(self.case_dir)
+        self.runner.submit(FoamJob("setFields", ["-n", str(len(procs)), to_native_path(inst.exe("setFields")),
+                                                 "-parallel", *args, "-case", case],
+                                   program=str(inst.mpi_bin / "mpiexec.exe"), env=inst.environment(),
+                                   add_case_arg=False, log_name="log.setFields", on_done=done,
+                                   **({"inherit_environment": False}
+                                      if "inherit_environment" in getattr(FoamJob, "__dataclass_fields__", {})
+                                      else {})))
+
+    def _start_auto_patch(self, spec: dict, dlg=None):
+        """Patch > Apply Automatically: the selected regions become a cellZone (marked by setFields) and the
+        solver's fgmIgnition raises C and Zmean there every iteration for the given duration."""
+        from ..core import patchzone as pz
+        w = self.writer()
+        parent = dlg or self
+        vals = spec["values"]
+        if w.solver != "simpleSprayFGMFOAM":
+            QMessageBox.warning(parent, "Patch", "Automatic patch is applied by simpleSprayFGMFOAM (FGM with "
+                                                 "spray, steady carrier) only.")
+            return
+        z, zv, c = float(vals["Zmean"]), float(vals.get("Zvar", 0.0)), float(vals["C"])
+        try:
+            t = w.require_table()
+            cu, cb = t.progress_bounds(z, zv)
+            st = w.patch_state(vals)
+        except Exception as exc:
+            QMessageBox.warning(parent, "Patch", str(exc))
+            return
+        if not (0 <= z <= 1 and 0 <= c <= 1 and 0 <= zv <= z * (1 - z)):
+            QMessageBox.warning(parent, "Patch", "0 <= Zmean <= 1, 0 <= C <= 1 and 0 <= Zvar <= Zmean(1-Zmean) "
+                                                 "are required.")
+            return
+        if cb - cu <= 1e-12:
+            QMessageBox.warning(parent, "Patch", f"Zmean = {z:g} is not combustible in the FGM table "
+                                                 "(burnt and unburnt progress are equal): choose another value.")
+            return
+        dirs, latest = self._patch_time_dirs()
+        if not dirs:
+            QMessageBox.information(parent, "Patch", "Initialize the solution first.")
+            return
+        dt = w.spray_time_step()
+        n = int(spec["iterations"])
+        try:
+            for d in dirs:
+                pz.make_marker(d, "Zvar" if (d / "Zvar").exists() else "Zmean")
+            regs = [dict(dataclasses.asdict(r), values={pz.MARKER: pz.MARK}) for r in spec["regions"]]
+            path = w.write_set_fields_dict(regs, name="setFieldsDict.patchZone")
+        except Exception as exc:
+            for d in dirs:
+                pz.remove_marker(d)
+            QMessageBox.warning(parent, "Patch", f"Could not prepare the patch zone:\n{exc}")
+            return
+        names = [r.name for r in spec["regions"]]
+        self.console.write(f"Automatic patch: building cell zone '{self.AUTO_ZONE}' from {', '.join(names)} ...")
+
+        def done(code):
+            try:
+                if code:
+                    raise RuntimeError("setFields failed (see log.setFields).")
+                procs = [d.parent for d in dirs if d.parent.name.startswith("processor")]
+                total = []
+                for d in dirs:
+                    cells = pz.marked_cells(d)
+                    if procs:
+                        pz.write_cell_zone(d.parent / "constant" / "polyMesh", self.AUTO_ZONE, cells)
+                        total.append(pz.proc_addressing(d.parent / "constant" / "polyMesh")[cells])
+                    else:
+                        total.append(cells)
+                import numpy as np
+                cells = np.sort(np.concatenate(total)) if total else np.zeros(0, int)
+                if len(cells) == 0:
+                    raise RuntimeError("the selected regions contain no cell centres.")
+                pz.write_cell_zone(self.case_dir / "constant" / "polyMesh", self.AUTO_ZONE, cells)
+            except Exception as exc:
+                self.console.error(f"Automatic patch: {exc}") if hasattr(self.console, "error") else \
+                    self.console.warn(f"Automatic patch: {exc}")
+                return
+            finally:
+                for d in dirs:
+                    pz.remove_marker(d)
+            ig = self.model.models.ignition
+            ig.enabled, ig.shape, ig.zone, ig.regions = True, "cellZone", self.AUTO_ZONE, names
+            ig.start_time, ig.duration = float(latest), n * dt
+            ig.mixture_fraction, ig.variance, ig.progress = z, zv, c
+            ig.energy_mode = "adiabatic"
+            self.set_dirty()
+            temp = "" if st is None else f" (FGM table: T = {st['T']:.1f} K)"
+            self.console.write(f"Automatic patch on: {len(cells)} cells; every iteration from t = {latest} s for "
+                               f"{n} iterations (to t = {ig.start_time + ig.duration:g} s) C and Zmean are raised "
+                               f"to C = {c:g} (normalized), Zmean = {z:g}{temp}; larger cell values are kept. "
+                               "Press Calculate.")
+            if dlg is not None:
+                try:
+                    dlg.set_auto_status(self._auto_patch_status())
+                except RuntimeError:
+                    pass
+
+        self._submit_set_fields(path, done)
 
     # ================================================================== #
     # Run calculation

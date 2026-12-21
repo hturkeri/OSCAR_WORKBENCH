@@ -10,8 +10,8 @@ import copy
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from ...core.model import PatchRegion
@@ -247,10 +247,13 @@ class RegionDialog(FluentDialog):
 class PatchDialog(FluentDialog):
     """Variables with a remembered patch value each (green when set) and the registers to patch."""
     patch = Signal(dict)            # {"values": {field: value}, "regions": [PatchRegion]}
+    auto_patch = Signal(dict)       # same + {"iterations": n}: applied by the solver every iteration
+    stop_auto = Signal()
     regions_changed = Signal(list)
 
     def __init__(self, fields: list[tuple[str, str]], regions: list[PatchRegion], values: dict | None = None,
-                 selected: list[str] | None = None, bounds=None, parent=None):
+                 selected: list[str] | None = None, bounds=None, parent=None, time_step: float | None = None,
+                 iterations: int = 50, auto_status: str = ""):
         super().__init__("Patch", parent, buttons=("Patch", "Close"),
                          help_text="Enter a value for every variable to patch (the variables with a value "
                                    "are green), select the registers and press Patch. MiHAD writes "
@@ -298,6 +301,37 @@ class PatchDialog(FluentDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         self.body.addWidget(self.summary)
+        # ---- automatic patch: fgmIgnition, every iteration for the given duration
+        self._dt = time_step
+        ag = QGroupBox("Apply Automatically During Calculation")
+        av = QVBoxLayout(ag)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Duration"))
+        self.auto_n = QSpinBox()
+        self.auto_n.setRange(1, 10 ** 7)
+        self.auto_n.setValue(max(1, int(iterations)))
+        self.auto_n.setSuffix(" iterations")
+        row.addWidget(self.auto_n)
+        self.auto_time = QLabel()
+        row.addWidget(self.auto_time)
+        row.addStretch(1)
+        self.auto_btn = QPushButton("Apply Automatically")
+        self.auto_btn.setToolTip("Every iteration of the next Calculate, for the given duration: in the selected "
+                                 "registers Progress Variable and Mean Mixture Fraction are raised to the patch "
+                                 "values (larger cell values are kept) and the energy is set from the FGM table.")
+        self.auto_btn.clicked.connect(self._auto)
+        row.addWidget(self.auto_btn)
+        self.auto_stop = QPushButton("Stop")
+        self.auto_stop.clicked.connect(self.stop_auto.emit)
+        row.addWidget(self.auto_stop)
+        av.addLayout(row)
+        self.auto_info = QLabel()
+        self.auto_info.setWordWrap(True)
+        av.addWidget(self.auto_info)
+        self.body.addWidget(ag)
+        self.auto_n.valueChanged.connect(self._auto_time)
+        self._auto_time()
+        self.set_auto_status(auto_status)
         self.btns["Patch"].clicked.connect(self._patch)
         self.var.currentRowChanged.connect(self._show_value)
         self.val.textEdited.connect(self._store_scalar)
@@ -401,6 +435,25 @@ class PatchDialog(FluentDialog):
         vals = [k for k, _ in self.fields if k in self.values]
         self.summary.setText(f"Patch: {', '.join(vals) or 'no value entered'}  \u2192  "
                              f"{', '.join(regs) or 'no register selected'}")
+
+    def _auto_time(self, *_):
+        self.auto_time.setText(f"= {self.auto_n.value() * self._dt:.4g} s" if self._dt else "")
+
+    def set_auto_status(self, text: str):
+        self.auto_info.setText(text or "Off. Needs Progress Variable and Mean Mixture Fraction values; a cell "
+                                       "keeps its C or Zmean when it is larger than the patch value.")
+        self.auto_stop.setEnabled(bool(text))
+
+    def _auto(self):
+        regs = self.selected_regions()
+        if "C" not in self.values or "Zmean" not in self.values:
+            QMessageBox.warning(self, "Patch", "Automatic patch needs values for Progress Variable and "
+                                               "Mean Mixture Fraction.")
+            return
+        if not regs:
+            QMessageBox.warning(self, "Patch", "Select at least one register (Create Region... defines them).")
+            return
+        self.auto_patch.emit({"values": dict(self.values), "regions": regs, "iterations": self.auto_n.value()})
 
     def _patch(self):
         regs = self.selected_regions()
