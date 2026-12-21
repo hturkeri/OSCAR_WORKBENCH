@@ -1765,12 +1765,8 @@ class MainWindow(FGMActions, QMainWindow):
         if errs:
             QMessageBox.warning(self, "Initialize", "\n".join(errs))
             return
-        if w.latest_time() > 0:
-            r = QMessageBox.question(self, "Initialize", "Initialization will discard the "
-                                                         "current solution (time directories > 0)."
-                                                         " Continue?")
-            if r != QMessageBox.Yes:
-                return
+        if not self.confirm_discard_results("Initialize"):
+            return
         page = self.pages["initialization"]
         hybrid = self.model.init.method == "hybrid" and w.incompressible
         if hybrid and not self.inst.has_app("potentialFoam"):
@@ -1787,6 +1783,7 @@ class MainWindow(FGMActions, QMainWindow):
                                    f"k = {initial.k:.6g}, epsilon = {initial.epsilon:.6g}, "
                                    f"omega = {initial.omega:.6g}")
             w.remove_results()
+            self._clear_run_state()
             w.write_all(write_fields=True)
         except Exception as exc:  # noqa: BLE001
             page.set_initialization_status("Initialization failed while writing the case.")
@@ -1825,6 +1822,75 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.write("Initialization complete (uniform fields written to 0/).", "#176447")
             self.reload_graphics()
         self.pages["run-calculation"].refresh()
+
+    # ---- discarding the results (Initialize / Reset) ------------------------
+    RUN_FILES = (SESSION_FILE, LIVE_FRAME_FILE, RES_FILE)
+
+    def _has_run_results(self) -> bool:
+        return bool(self.case_dir is not None and (self._results_exist() or self.model.iteration_count > 0
+                                                   or self.residual_history))
+
+    def confirm_discard_results(self, title: str) -> bool:
+        """Ask before the results are deleted. True when there is nothing to delete or the user agrees."""
+        if self.solver_running or self.runner.busy:
+            QMessageBox.warning(self, title, "A calculation is running. Stop it before resetting the solution.")
+            return False
+        if not self._has_run_results():
+            return True
+        it = self.model.iteration_count
+        r = QMessageBox.question(
+            self, title,
+            "The current results will be deleted:\n\n"
+            "  \u2022 solution data (time folders > 0 and processor folders)\n"
+            f"  \u2022 iteration count ({it}), residual and report plots, live view\n"
+            "  \u2022 solver logs (log.*) and the console\n\n"
+            "This cannot be undone. Continue?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return r == QMessageBox.Yes
+
+    def _clear_run_state(self):
+        """Everything of the previous runs except the case setup and 0/: counters, plots, live view,
+        saved session, solver logs and the console."""
+        self.model.iteration_count = 0
+        self.residual_history = []
+        self.residual_plot.clear()
+        for p in self.report_plots.values():
+            p.clear()
+        self.report_values = {}
+        self.report_points = {}
+        for k in list(getattr(self, "live_tabs", {})):
+            self._remove_live_tab(k)
+        self._live_tabs_closed = set()
+        self._live_last = None
+        self._live_saved = None
+        if self.case_dir is not None:
+            files = [self.case_dir / n for n in self.RUN_FILES] + list(self.case_dir.glob("log.*"))
+            for f in files:
+                try:
+                    if f.is_file() and not f.is_symlink():
+                        f.unlink()
+                except OSError as exc:
+                    self.console.warn(f"Could not delete {f.name}: {exc}")
+        self.console.clear()
+
+    def reset_solution(self):
+        """Solution > Initialization > Reset: initial values back to their defaults and, after
+        confirmation, the results of the previous runs deleted."""
+        if not self.confirm_discard_results("Reset"):
+            return False
+        had = self._has_run_results()
+        if had:
+            try:
+                self.writer().remove_results()
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, "Reset", f"Could not delete the results:\n{exc}")
+                return False
+            self._clear_run_state()
+            self.model.save(self.case_dir)
+            self.console.write("Solution reset: results, iteration count, plots and logs deleted.")
+            self.reload_graphics(mesh_view=True)
+            self.pages["run-calculation"].refresh()
+        return True
 
     def dlg_patch(self):
         if not self.require_mesh() or not self.require_foam():

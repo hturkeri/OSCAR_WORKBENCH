@@ -476,6 +476,8 @@ class InitializationPage(TaskPage):
 
     def reset(self):
         from ...core.model import Initialization
+        if not self.mw.reset_solution():
+            return
         self.m.init = Initialization()
         self.set_initialization_status()
         self.mw.set_dirty()
