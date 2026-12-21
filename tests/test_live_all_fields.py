@@ -90,3 +90,48 @@ def test_dialog_defaults_to_all_fields_and_smooth(app, comp, monkeypatch):
     dlg.quantity.setCurrentIndex(dlg.quantity.findData("T"))
     assert dlg.params()["draw"]["key"] == "T" and dlg.params()["draw"]["picked"] is True
     dlg.close()
+
+
+class _Settings:
+    def __init__(self):
+        self.d = {}
+
+    def get(self, key, default=None, typ=None):
+        return self.d.get(key, default)
+
+    def set(self, key, value):
+        self.d[key] = value
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_each_live_field_gets_its_own_tab(app, comp, monkeypatch):
+    lf, g = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    w = mw.MainWindow(_Settings(), None)
+    w._session_timer.stop()
+    w.dialog_state["live"] = {"key": "*", "picked": False, "cmap": "jet", "levels": 20,
+                              "node_values": True, "banded": False, "auto_range": True}
+    w._livefield_arm = True
+    w._livefield_frame(_frame(lf))
+    titles = [w.gtabs.tabText(i) for i in range(w.gtabs.count())]
+    assert titles[:2] == ["Graphics", "Scaled Residuals"]
+    assert [t for t in titles if t.startswith("Live ")] == ["Live U", "Live T", "Live p", "Live Zmean"]
+    # sekmeye geçince o alan kendi sekmesinde çizilir
+    w.gtabs.setCurrentWidget(w.live_tabs["T"])
+    tab = w.live_tabs["T"]
+    assert tab.current[0] == "live" and tab.current[1]["key"] == "T"
+    assert tab._live_items and tab.current[1]["banded"] is False
+    # gizli sekmeler sonraki karede çizilmez; görünür olan güncellenir
+    assert not w.live_tabs["p"]._live_items
+    f2 = _frame(lf, t=2)
+    f2.geometry_changed = False
+    w._livefield_frame(f2)
+    assert "iteration" in str(tab.current) or tab._live_items
+    # kullanıcı kapattığı sekme yeni karede geri açılmaz
+    w._close_tab(w.gtabs.indexOf(w.live_tabs["p"]))
+    w._livefield_frame(_frame(lf, t=3))
+    assert "p" not in w.live_tabs and "U" in w.live_tabs
+    w.close()

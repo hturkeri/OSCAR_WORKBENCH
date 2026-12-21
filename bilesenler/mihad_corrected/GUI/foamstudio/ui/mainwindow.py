@@ -232,6 +232,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.gtabs.setObjectName("GraphicsTabs")
         self.gtabs.setTabsClosable(True)
         self.gtabs.tabCloseRequested.connect(self._close_tab)
+        self.gtabs.currentChanged.connect(self._live_tab_shown)
         self.graphics = GraphicsView()
         self.graphics.message.connect(lambda m: self.console.write(m))
         self.graphics.data_loaded.connect(self._graphics_loaded)
@@ -239,6 +240,11 @@ class MainWindow(FGMActions, QMainWindow):
         # Live field: contours refreshed from the running solver's memory (no result files)
         self._livefield_arm = False
         self._livefield_run = None
+        # One tab per published live field ("Live T", "Live p" ...): drawn when shown, from the last frame.
+        self.live_tabs: dict[str, GraphicsView] = {}
+        self._live_tabs_closed: set[str] = set()
+        self._live_last = None                      # (frame, draw) last received
+        self._live_geom_seq = 0                     # bumped on every new live geometry
         self.live_monitor = LiveFieldMonitor(self._livefield_token, self)
         self.live_monitor.frame.connect(self._livefield_frame)
         self.live_monitor.status.connect(self._livefield_status)
@@ -606,6 +612,11 @@ class MainWindow(FGMActions, QMainWindow):
         w = self.gtabs.widget(idx)
         if w in (self.graphics, self.residual_plot):
             return
+        for k, v in list(self.live_tabs.items()):
+            if v is w:
+                self._live_tabs_closed.add(k)       # stays closed until Display is pressed again
+                self._remove_live_tab(k)
+                return
         for k, v in list(self.report_plots.items()):
             if v is w:
                 del self.report_plots[k]
@@ -724,6 +735,9 @@ class MainWindow(FGMActions, QMainWindow):
             i = self.gtabs.indexOf(w)
             if i >= 0:
                 self.gtabs.removeTab(i)
+        for k in list(getattr(self, "live_tabs", {})):
+            self._remove_live_tab(k)
+        self._live_last = None
         self.report_values = {}
         self.report_points = {}
         self.mesh_info = None
@@ -2943,6 +2957,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.warn("Live Field: select a plane or at least one boundary zone.")
             return
         self._livefield_arm = True
+        self._live_tabs_closed.clear()
         self.gtabs.setCurrentWidget(self.graphics)
         self.live_monitor.refresh()              # new quantity at once from the last frame, then live updates
         surfaces = {s["name"]: s for s in live.surfaces}
@@ -2975,6 +2990,11 @@ class MainWindow(FGMActions, QMainWindow):
         self._livefield_msg = st.message
 
     def _livefield_frame(self, frame):
+        if frame.geometry_changed:
+            self._live_geom_seq += 1
+        if self.live_tabs:
+            self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+            self._update_live_tabs(frame)
         if not (self._livefield_arm or self.graphics.live_active):
             return
         draw = dict(self.dialog_state.get("live") or {})
@@ -2990,6 +3010,63 @@ class MainWindow(FGMActions, QMainWindow):
             return
         if shown:
             self._livefield_arm = False
+            self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+            self._update_live_tabs(frame)
+
+    # ---- one tab per live field ------------------------------------------
+    def _update_live_tabs(self, frame):
+        """Keep a "Live <field>" tab for every published field; redraw only the one on screen."""
+        from ..core import live_fields
+        keys = [k for k, _ in live_fields.display_keys(frame) if ":" not in k]
+        for k in list(self.live_tabs):
+            if k not in keys:
+                self._remove_live_tab(k)
+        for k in keys:
+            if k in self.live_tabs or k in self._live_tabs_closed:
+                continue
+            view = GraphicsView()
+            view.message.connect(lambda m: self.console.write(m))
+            view._live_seq = None
+            self.live_tabs[k] = view
+            self.gtabs.addTab(view, icon("display"), f"Live {k}")
+        cur = self.gtabs.currentWidget()
+        for k, view in self.live_tabs.items():
+            if view is cur:
+                self._draw_live_tab(k)
+
+    def _draw_live_tab(self, key: str):
+        view = self.live_tabs.get(key)
+        if view is None or self._live_last is None:
+            return
+        frame, draw = self._live_last
+        if view._live_seq != self._live_geom_seq:
+            view._live_items = {}                   # missed a geometry change while hidden: rebuild
+        d = {k: v for k, v in draw.items() if k not in ("picked", "vmin", "vmax")}
+        d["key"], d["auto_range"] = key, True
+        try:
+            view.show_live(frame, **d)
+            view._live_seq = self._live_geom_seq
+        except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
+            self.console.error(f"Live Field display ({key}) failed: {exc}")
+
+    def _live_tab_shown(self, idx: int):
+        w = self.gtabs.widget(idx)
+        for k, view in getattr(self, "live_tabs", {}).items():
+            if view is w:
+                self._draw_live_tab(k)
+
+    def _remove_live_tab(self, key: str):
+        view = self.live_tabs.pop(key, None)
+        if view is None:
+            return
+        i = self.gtabs.indexOf(view)
+        if i >= 0:
+            self.gtabs.removeTab(i)
+        try:
+            view.plotter.close()
+        except Exception:  # noqa: BLE001
+            pass
+        view.deleteLater()
 
     def graphics_setup(self, kind: str):
         if kind == "particles":
@@ -3422,6 +3499,8 @@ class MainWindow(FGMActions, QMainWindow):
         self._save_session()
         self._session_timer.stop()
         self._job_scan.stop()
+        for k in list(self.live_tabs):
+            self._remove_live_tab(k)
         try:
             self.graphics.plotter.close()
         except Exception:  # noqa: BLE001
