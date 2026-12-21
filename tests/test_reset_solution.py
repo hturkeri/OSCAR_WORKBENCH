@@ -44,6 +44,12 @@ def test_reset_asks_then_clears_everything(app, comp, monkeypatch, tmp_path):
     w.model.iteration_count = 775
     w.residual_history = [{"i": 775, "r": {"p": 1e-3}}]
     w.console.write("old solver line")
+    import test_live_all_fields as t
+    lf = sys.modules["foamstudio.core.live_fields"]
+    w.dialog_state["live"] = {"key": "*", "picked": False}
+    w._livefield_arm = True
+    w._livefield_frame(t._frame(lf))
+    assert w.graphics.live_active
     asked.clear()
     answer[0] = mw.QMessageBox.No
 
@@ -60,6 +66,7 @@ def test_reset_asks_then_clears_everything(app, comp, monkeypatch, tmp_path):
         assert not (case / n).exists()
     assert (case / "0" / "U").is_file()                        # başlangıç alanları kalır
     assert w.model.iteration_count == 0 and w.residual_history == []
+    assert not w.graphics.live_active and w.graphics._live_frame is None   # eski canlı görüntü gitti
     assert w.console.session_lines() == [] or all("old solver line" not in t for t, _ in w.console.session_lines())
     assert "old solver line" not in w.console.text.toPlainText()
 

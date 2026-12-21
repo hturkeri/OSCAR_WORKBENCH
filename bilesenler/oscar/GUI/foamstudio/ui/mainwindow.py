@@ -1863,6 +1863,18 @@ class MainWindow(FGMActions, QMainWindow):
         self._live_tabs_closed = set()
         self._live_last = None
         self._live_saved = None
+        self._livefield_arm = False
+        # Graphics tab: drop the old (live) display; the next reload draws the mesh.
+        g = self.graphics
+        g._live_frame = None
+        g._live_items = {}
+        g.current = ("mesh", {})
+        try:
+            g._reset_scene()
+            g.plotter.render()
+        except Exception:  # noqa: BLE001 - a display problem must never stop the reset
+            pass
+        g.reset_view_on_next_draw()
         if self.case_dir is not None:
             files = [self.case_dir / n for n in self.RUN_FILES] + list(self.case_dir.glob("log.*"))
             for f in files:
