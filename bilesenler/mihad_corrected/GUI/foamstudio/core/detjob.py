@@ -447,6 +447,74 @@ def kill_tree(pid, images=(), ctime=None) -> bool:
     return not pid_alive(pid)
 
 
+def _win_children() -> dict:  # pragma: no cover - Windows
+    """{ebeveyn pid: [çocuk pid]} (Toolhelp32 anlık görüntüsü)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PE(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    out: dict = {}
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return out
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    return out
+
+
+def full_speed_tree(root_pid: int, done: set) -> int:
+    """Windows 11 güç kısıtlamasını (EcoQoS) süreç ağacında kapatır: pencere arka plandayken / simge
+    durumundayken Windows arka plan süreçlerini verimlilik (E) çekirdeklerine ve düşük frekansa iter; ölçülen
+    etki: aynı FGM sprey koşusunda adım 5,5 s -> 1,9 s. `done` daha önce ayarlanan pid'leri tutar; en iyi çaba."""
+    if not IS_WINDOWS or not root_pid:
+        return 0
+    try:  # pragma: no cover - Windows
+        import ctypes
+        from ctypes import wintypes
+
+        class PPT(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        kids = _win_children()
+        todo, n = [int(root_pid)], 0
+        seen = set()
+        while todo:
+            pid = todo.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            todo.extend(kids.get(pid, ()))
+            if pid in done:
+                continue
+            h = k32.OpenProcess(0x0200, False, pid)  # PROCESS_SET_INFORMATION
+            if not h:
+                continue
+            try:
+                st = PPT(1, 1, 0)  # EXECUTION_SPEED denetimi açık, durum kapalı = tam hız (HighQoS)
+                if k32.SetProcessInformation(h, 4, ctypes.byref(st), ctypes.sizeof(st)):
+                    done.add(pid)
+                    n += 1
+            finally:
+                k32.CloseHandle(h)
+        return n
+    except Exception:  # noqa: BLE001 - yalnız hız ayarı; işi asla bozmasın
+        return 0
+
+
 def _list_processes() -> list:
     """[(pid, imaj, komut satırı, ctime)] — yalnız ikinci tur temizlik için; en iyi çaba."""
     out = []
@@ -1381,6 +1449,8 @@ def _run_step(sess: RunnerSession, i: int, st: dict, deadline: Optional[float], 
     ended_by = None
     soft_deadline = None
     images = _solver_images(argv)
+    fast: set = set()
+    fast_next = 0.0
     case = str(st.get("cwd") or "")
 
     def kill_all():
@@ -1394,6 +1464,10 @@ def _run_step(sess: RunnerSession, i: int, st: dict, deadline: Optional[float], 
             break
         except subprocess.TimeoutExpired:
             pass
+        if IS_WINDOWS and time.monotonic() >= fast_next:
+            # mpiexec -> smpd -> çözücü sıraları birkaç saniyede doğar: ilk dakika sık, sonra seyrek bak
+            fast_next = time.monotonic() + (2.0 if time.time() - t_start < 60 else 20.0)
+            full_speed_tree(proc.pid, fast)
         req = sess.cancel_requested()
         if req == "force" and ended_by != "force":
             ended_by = "force"
