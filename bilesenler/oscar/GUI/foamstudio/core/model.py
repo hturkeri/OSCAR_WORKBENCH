@@ -133,7 +133,8 @@ class Injection:
     d_max: float = 1.5e-4
     d_mean: float = 5e-5
     spread: float = 3.0
-    parcels: int = 100                      # parcels per injector (steady) / per s x 1e-5 (transient)
+    parcels: int = 100                      # see parcels_mode
+    parcels_mode: str = "total"             # total: parcels over the whole injection | per_step: per time step
 
 
 @dataclass

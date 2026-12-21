@@ -765,6 +765,22 @@ class CaseWriter:
                                        "constantVolume": "false"},
                 "subModels": sub, "cloudFunctions": {}}
 
+    def spray_time_step(self) -> float:
+        """Time step of the spray (particle) calculation."""
+        if self.steady:
+            return float(self.m.models.dpm.particle_time_step)
+        return float(self.m.run.time_step)
+
+    def parcels_per_injector(self, j, transient: bool) -> int:
+        """coneInjection parcelsPerInjector: the parcels of the whole injection. "per_step": the given
+        number every spray time step (parcels x duration / time step)."""
+        n = max(1, int(j.parcels))
+        if getattr(j, "parcels_mode", "total") == "per_step" and transient:
+            dt = self.spray_time_step()
+            if dt > 0:
+                n = int(round(n * max(j.duration, 1e-12) / dt))
+        return max(1, min(n, 2_000_000_000))
+
     def injection_dict(self, j, transient: bool) -> dict:
         n = [float(x) for x in j.direction]
         nm = math.sqrt(sum(x * x for x in n)) or 1.0
@@ -779,11 +795,12 @@ class CaseWriter:
         duration = max(j.duration, 1e-12)
         return {"type": "coneInjection", "SOI": fnum(j.start_time),
                 "massFlowRate": f"constant {fnum(j.mass_flow)}",
-                "massTotal": fnum(j.mass_flow if transient and self.solver == "simpleSprayFGMFOAM"
-                                  else j.mass_flow * duration),
+                # coneInjection injects massTotal*dt/duration per step (flowRateProfile constant 1):
+                # massTotal = mass flow x duration keeps the mass flow constant for any duration.
+                "massTotal": fnum(j.mass_flow * duration),
                 "parcelBasisType": "mass",
                 "positionAxis": Raw(f"(({vec(j.position)} {vec(n)}))"),
-                "duration": fnum(duration), "parcelsPerInjector": int(max(1, j.parcels)),
+                "duration": fnum(duration), "parcelsPerInjector": self.parcels_per_injector(j, transient),
                 "flowRateProfile": "constant 1", "Umag": f"constant {fnum(j.velocity)}",
                 "thetaInner": f"constant {fnum(j.inner_angle)}",
                 "thetaOuter": f"constant {fnum(j.outer_angle)}",

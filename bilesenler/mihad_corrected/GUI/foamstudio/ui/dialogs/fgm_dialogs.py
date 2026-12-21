@@ -1329,7 +1329,14 @@ class InjectionDialog(FluentDialog):
         cw = QWidget()
         cf = QFormLayout(cw)
         self.np = NumEdit(j.parcels, integer=True)
-        cf.addRow("Number of Parcels (per injector)", self.np)
+        self.np_mode = combo([("per_step", "per time step"), ("total", "over the whole injection")],
+                             getattr(j, "parcels_mode", "total"))
+        self.np_mode.setToolTip("per time step: this many parcels are injected every (spray) time step "
+                                "from Start Time to Stop Time; the flow rate stays constant.")
+        row = QHBoxLayout()
+        row.addWidget(self.np, 1)
+        row.addWidget(self.np_mode)
+        cf.addRow("Number of Parcels", row)
         cf.addRow(QLabel("Parcel basis: mass (constant mass per parcel)."))
         self.tabs.addTab(cw, "Parcel")
         for t in ("Wet Combustion", "Components", "UDF", "Multiple Reactions"):
@@ -1391,6 +1398,7 @@ class InjectionDialog(FluentDialog):
         j.d_mean = self.dmean.value()
         j.spread = self.spread.value()
         j.parcels = max(1, int(self.np.value()))
+        j.parcels_mode = self.np_mode.currentData() or "total"
         return j
 
 
