@@ -488,6 +488,27 @@ class GraphicsView(QWidget):
     # -------------------------------------------------------------- #
     _live_frame = None
     _live_items: dict = {}
+    _live_droplets = None                       # spray parcel positions (N x 3) over the live contours
+    _live_offsets = (np.zeros(3),)              # tile offsets of the live surfaces (all-fields view)
+    _live_drop_actors = 0
+
+    def set_live_droplets(self, pts):
+        self._live_droplets = None if pts is None else np.asarray(pts, dtype=float).reshape(-1, 3)
+        if self.live_active:
+            self._draw_live_droplets()
+            self.plotter.render()
+
+    def _draw_live_droplets(self):
+        for i in range(self._live_drop_actors):
+            self.plotter.remove_actor(f"live:drops:{i}", render=False)
+        self._live_drop_actors = 0
+        pts = self._live_droplets
+        if pts is None or not len(pts):
+            return
+        for i, off in enumerate(self._live_offsets):
+            self.plotter.add_points(pts + off, color="#111111", point_size=3, render_points_as_spheres=True,
+                                    name=f"live:drops:{i}", pickable=False, reset_camera=False)
+            self._live_drop_actors = i + 1
 
     @property
     def live_active(self) -> bool:
@@ -536,6 +557,8 @@ class GraphicsView(QWidget):
             cam = self._reset_scene()
             self.current = ("live", params)
             self._live_items = {}
+            self._live_offsets = (np.zeros(3),)
+            self._live_drop_actors = 0
             n_colors = max(2, int(levels)) if banded else 256
             first = True
             for name, arr in values.items():
@@ -552,6 +575,7 @@ class GraphicsView(QWidget):
                 first = False
             self.plotter.add_text(f"Live contours of {label}", position="lower_right", font_size=9,
                                   color=self.text_color, name="title")
+            self._draw_live_droplets()
             if cam is None or first_time or self._fresh:
                 self._fresh = False
                 b = self.plotter.renderer.ComputeVisiblePropBounds()
@@ -621,9 +645,12 @@ class GraphicsView(QWidget):
             n_colors = max(2, int(levels)) if banded else 256
             n = len(keys)
             h = 0.86 / n
+            offsets = []
+            self._live_drop_actors = 0
             for i, k in enumerate(keys):
                 off = np.zeros(3)
                 off[axis] = -i * step                     # first field on top / at the front
+                offsets.append(off.copy())
                 lo, hi = ranges[k]
                 first = True
                 for name in surfaces:
@@ -653,6 +680,8 @@ class GraphicsView(QWidget):
                                               show_points=False, always_visible=True)
             self.plotter.add_text("Live contours: " + ", ".join(labels.get(k, k) for k in keys),
                                   position="lower_right", font_size=9, color=self.text_color, name="title")
+            self._live_offsets = tuple(offsets) or (np.zeros(3),)
+            self._draw_live_droplets()
             if cam is None or first_time or self._fresh:
                 self._fresh = False
                 if planar:

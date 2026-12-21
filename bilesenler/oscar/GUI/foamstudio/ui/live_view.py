@@ -138,6 +138,10 @@ class LiveFieldDialog(FluentDialog):
         self.auto_show = QCheckBox("Show live contours when the calculation starts")
         self.auto_show.setChecked(bool(live.show))
         f.addRow(self.auto_show)
+        self.droplets = QCheckBox("Show spray droplets (parcel positions)")
+        self.droplets.setChecked(bool(getattr(live, "droplets", True)))
+        self.droplets.setToolTip("Spray cases: the parcels are drawn over the live contours, updated with them.")
+        f.addRow(self.droplets)
         self.body.addWidget(g)
 
         g = group("Surface")
@@ -285,7 +289,7 @@ class LiveFieldDialog(FluentDialog):
 
     def params(self) -> dict:
         return {"enabled": self.enabled.isChecked(), "interval": int(self.interval.value()),
-                "show": self.auto_show.isChecked(), "fields": self.selected_fields(), "surfaces": self.surfaces(),
+                "show": self.auto_show.isChecked(), "droplets": self.droplets.isChecked(), "fields": self.selected_fields(), "surfaces": self.surfaces(),
                 "draw": {"key": self.quantity.currentData() or LIVE_ALL,
                          "picked": (self.quantity.currentData() or LIVE_ALL) != LIVE_ALL,
                          "cmap": self.cmap.currentData(),

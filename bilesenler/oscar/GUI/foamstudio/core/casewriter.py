@@ -56,6 +56,8 @@ STOP_FILE = "foamstudio.stop"
 R_UNIVERSAL = 8314.462618
 
 
+LIVE_DROPLETS = "liveDroplets"     # vtkCloud function object / postProcessing folder
+
 class CaseWriter:
     def __init__(self, model: CaseModel, case_dir: Path, mesh: polymesh.MeshInfo | None = None,
                  version: str = "v2106", patch_areas: dict | None = None,
@@ -1485,13 +1487,25 @@ class CaseWriter:
         for spec in live.surfaces:
             name = re.sub(r"\W", "_", str(spec.get("name") or "surface"))
             surfaces[name] = {k: Raw(v) for k, v in live_fields.surface_items(spec).items()}
-        return {"oscarLive": {"type": "oscarLiveFields",
+        fos = {}
+        if self.spray and getattr(live, "droplets", True):
+            # Spray parcels for the live view: positions + diameter of the whole cloud, gathered on the
+            # master, every live interval (vtkCloud; small .vtp files, the GUI keeps the newest ones).
+            fos[LIVE_DROPLETS] = {"type": "vtkCloud", "libs": Raw('("' + self.lib_name("lagrangianFunctionObjects")
+                                                                   + '")'),
+                                  "clouds": Raw("(sprayCloud)"), "fields": Raw("(d)"), "format": "binary",
+                                  "prune": "true", "writeControl": "timeStep",
+                                  "writeInterval": max(1, int(live.interval))}
+        return {**fos, "oscarLive": {"type": "oscarLiveFields",
                               "libs": Raw('("' + self.lib_name("oscarLive") + '")'),
                               # Tırnaklı: belirteç onaltılıktır (uuid4().hex) ve rakamla başlayınca ("24c7...") OpenFOAM
                               # onu sayı (label) okur -> "Wrong token type - expected word". v2106 tırnaklı dizgiyi word'e çevirir.
                               "token": Raw(f'"{live.token}"'), "interval": max(1, int(live.interval)),
                               "fields": Raw("(" + " ".join(live.fields) + ")"),
                               "surfaces": surfaces}}
+
+    def live_droplets_dir(self) -> Path:
+        return self.case / "postProcessing" / LIVE_DROPLETS
 
     def convergence_functions(self) -> dict:
         """Function objects that replace SIMPLE residualControl when average_iterations > 0.

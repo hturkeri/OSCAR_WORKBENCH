@@ -423,6 +423,7 @@ class LiveFields:
     surfaces: list = field(default_factory=list)
     token: str = field(default_factory=lambda: uuid4().hex[:12])
     show: bool = True                       # koşu başlayınca grafiği canlı kipe al
+    droplets: bool = True                   # sprey: damlacık konumları da (vtkCloud, postProcessing/liveDroplets)
     display: str = ""                       # gösterilen büyüklük ("U", "U:x", "p" ...); boş = ilk alan
 
 

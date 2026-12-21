@@ -1966,6 +1966,14 @@ class MainWindow(FGMActions, QMainWindow):
         g = self.graphics
         g._live_frame = None
         g._live_items = {}
+        g._live_droplets = None
+        self._live_drop_key = None
+        if self.case_dir is not None:
+            for f in (self.case_dir / "postProcessing" / "liveDroplets").glob("*"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
         g.current = ("mesh", {})
         try:
             g._reset_scene()
@@ -3362,9 +3370,12 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _livefield_apply(self, p: dict):
         live = self.model.live
-        changed = (live.enabled, live.interval, live.fields, live.surfaces, live.show) != \
-                  (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"])
-        live.enabled, live.interval, live.show = p["enabled"], p["interval"], p["show"]
+        drops = bool(p.get("droplets", getattr(live, "droplets", True)))
+        changed = (live.enabled, live.interval, live.fields, live.surfaces, live.show, live.droplets) != \
+                  (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"], drops)
+        live.enabled, live.interval, live.show, live.droplets = p["enabled"], p["interval"], p["show"], drops
+        if not drops:
+            self._set_live_droplets(None)
         live.fields, live.surfaces = list(p["fields"]), list(p["surfaces"])
         live.display = p["draw"].get("key", "") if p["draw"].get("picked") else ""
         self.dialog_state["live"] = dict(p["draw"])
@@ -3410,6 +3421,7 @@ class MainWindow(FGMActions, QMainWindow):
         self._livefield_msg = st.message
 
     def _livefield_frame(self, frame):
+        self._update_live_droplets()
         if frame.geometry_changed:
             self._live_geom_seq += 1
         if self.live_tabs or self.graphics.live_active:
@@ -3433,6 +3445,49 @@ class MainWindow(FGMActions, QMainWindow):
             self._livefield_arm = False
             self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
             self._update_live_tabs(frame)
+
+    # ---- spray droplets in the live view -----------------------------------
+    _live_drop_key = None
+
+    def _update_live_droplets(self):
+        """Newest vtkCloud file of the running spray case -> parcel points over the live contours."""
+        if self.case_dir is None or not getattr(self.model.live, "droplets", True):
+            return
+        d = self.case_dir / "postProcessing" / "liveDroplets"
+        try:
+            files = sorted(d.glob("*.vtp"), key=lambda f: f.stat().st_mtime)
+        except OSError:
+            return
+        if not files:
+            return
+        newest = files[-1]
+        try:
+            key = (newest.name, newest.stat().st_mtime_ns)
+        except OSError:
+            return
+        if key == self._live_drop_key:
+            return
+        try:
+            import pyvista as pv
+            cloud = pv.read(str(newest))
+            pts = np.asarray(cloud.points, dtype=float).reshape(-1, 3)
+        except Exception:  # noqa: BLE001 - being written: the next frame reads it
+            return
+        self._live_drop_key = key
+        for old in files[:-3]:                     # keep the folder small (the solver adds one per update)
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        self._set_live_droplets(pts)
+
+    def _set_live_droplets(self, pts):
+        for view in [self.graphics, *getattr(self, "live_tabs", {}).values()]:
+            try:
+                view.set_live_droplets(pts)
+            except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
+                self.console.error(f"Live droplets display failed: {exc}")
+                return
 
     # ---- one tab per live field ------------------------------------------
     def _update_live_tabs(self, frame):
