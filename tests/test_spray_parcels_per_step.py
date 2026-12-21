@@ -62,3 +62,11 @@ def test_dialog_parcel_mode_roundtrip(comp, monkeypatch):
     j = dlg.result()
     assert j.parcels_mode == "per_step" and j.parcels == 100
     dlg.close()
+
+
+@pytest.mark.parametrize("idx", [0, 1], ids=["oscar", "mihad_corrected"])
+def test_new_cases_write_binary(tmp_path, idx):
+    fs = _copies()[idx]
+    model = fs.model.CaseModel()
+    assert model.run.write_format == "binary"
+    assert fs.casewriter.CaseWriter(model, tmp_path).control_dict()["writeFormat"] == "binary"

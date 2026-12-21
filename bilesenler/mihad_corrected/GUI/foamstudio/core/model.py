@@ -402,7 +402,7 @@ class RunSettings:
     max_delta_t: float = 1.0
     autosave_every: int = 100
     retain_files: int = 0
-    write_format: str = "ascii"
+    write_format: str = "binary"
     # Parallel set-up (WP1/2). Old project files lack these keys -> dataclass defaults apply.
     decomposition_method: str = "scotch"    # scotch | metis | hierarchical | simple
     decomposition_weight_field: str = ""    # optional volScalarField name -> decomposeParDict weightField
