@@ -135,3 +135,61 @@ def test_each_live_field_gets_its_own_tab(app, comp, monkeypatch):
     w._livefield_frame(_frame(lf, t=3))
     assert "p" not in w.live_tabs and "U" in w.live_tabs
     w.close()
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_live_frame_file_roundtrip(app, comp, monkeypatch, tmp_path):
+    lf, _ = _fs(monkeypatch, comp)
+    f = _frame(lf, t=300)
+    lf.save_frame(f, tmp_path / "live.npz")
+    g = lf.load_frame(tmp_path / "live.npz")
+    assert g.time_index == 300 and list(g.surfaces) == ["live_plane"]
+    s0, s1 = f.surfaces["live_plane"], g.surfaces["live_plane"]
+    assert s1.n_faces == s0.n_faces and np.array_equal(s1.faces, s0.faces)
+    assert set(s1.fields) == {"U", "T", "p", "Zmean"} and np.allclose(s1.fields["T"], s0.fields["T"])
+    assert lf.load_frame(tmp_path / "yok.npz") is None
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_live_view_and_tabs_come_back_after_reopen(app, comp, monkeypatch, tmp_path):
+    """Koşu, Write Case, kapat, Workbench'ten yeniden aç: son canlı görünüm ve alan sekmeleri aynen gelir."""
+    lf, _ = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    case.mkdir()
+    w1 = mw.MainWindow(_Settings(), None)
+    w1._session_timer.stop()
+    w1.open_case(case)
+    w1.dialog_state["live"] = {"key": "*", "picked": False, "cmap": "jet", "levels": 20,
+                               "node_values": True, "banded": False, "auto_range": True}
+    w1._livefield_arm = True
+    w1._livefield_frame(_frame(lf, t=300))
+    w1.gtabs.setCurrentWidget(w1.live_tabs["T"])
+    w1._save_session()
+    assert (case / mw.LIVE_FRAME_FILE).is_file()
+    w1.close()
+
+    w2 = mw.MainWindow(_Settings(), None)
+    w2._session_timer.stop()
+    w2.open_case(case)
+    assert w2.graphics.live_active and w2.graphics._live_items
+    assert list(w2.live_tabs) == ["U", "T", "p", "Zmean"]
+    assert w2.gtabs.currentWidget() is w2.live_tabs["T"]
+    assert w2.live_tabs["T"].current[1]["key"] == "T"
+    w2.close()
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_results_without_saved_display_are_loaded(app, comp, monkeypatch, tmp_path):
+    _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    case = tmp_path / "case"
+    (case / "processor0" / "0.003").mkdir(parents=True)
+    (case / "processor0" / "0.003" / "U").write_text("u")
+    w = mw.MainWindow(_Settings(), None)
+    w._session_timer.stop()
+    calls = []
+    monkeypatch.setattr(w, "reload_graphics", lambda **kw: calls.append(kw))
+    w.open_case(case)
+    assert len(calls) == 1 and calls[0]["then"] == w._default_result_view
+    w.close()

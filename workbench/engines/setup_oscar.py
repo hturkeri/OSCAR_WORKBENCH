@@ -397,7 +397,7 @@ class OscarSetupEngine(CellEngine):
     # MiHAD CFD'de bu vakada koşulan çözümün verisi (Fluent'teki "data"): sonuç zamanları (>0), processor*,
     # postProcessing, günlükler ve artık geçmişi. Vaka yeniden kurulurken (Düzenle / güncelle) ağ aynı kaldıkça korunur;
     # yoksa Workbench'i kaydedip yeniden açınca ya da modeli değiştirince MiHAD CFD sonuçsuz açılıyordu.
-    _RESULT_FILES = ("foamstudio_residuals.json", "foamstudio_session.json")
+    _RESULT_FILES = ("foamstudio_residuals.json", "foamstudio_session.json", "foamstudio_live.npz")
 
     @staticmethod
     def _is_result_item(p: Path) -> bool:

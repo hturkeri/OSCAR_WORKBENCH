@@ -55,6 +55,7 @@ RES_FILE = "foamstudio_residuals.json"
 # Console lines, report plots, graphics and dialog state of the case: a reopened window
 # (also after a MiHAD Workbench restart) continues where the last one stopped.
 SESSION_FILE = "foamstudio_session.json"
+LIVE_FRAME_FILE = "foamstudio_live.npz"     # last live field frame, shown again on reopen
 SESSION_GRAPHICS = ("contour", "vector", "pathline")
 
 
@@ -233,6 +234,7 @@ class MainWindow(FGMActions, QMainWindow):
         self._live_tabs_closed: set[str] = set()
         self._live_last = None                      # (frame, draw) last received
         self._live_geom_seq = 0                     # bumped on every new live geometry
+        self._live_saved = None                     # frame last written to LIVE_FRAME_FILE
         self.live_monitor = LiveFieldMonitor(self._livefield_token, self)
         self.live_monitor.frame.connect(self._livefield_frame)
         self.live_monitor.status.connect(self._livefield_status)
@@ -2565,7 +2567,11 @@ class MainWindow(FGMActions, QMainWindow):
         state["page"] = next((k for k, w in self.pages.items() if w is page), None)
         tab = self.gtabs.currentWidget()
         state["tab"] = ("graphics" if tab is self.graphics else "residuals" if tab is self.residual_plot
-                        else next((f"report:{k}" for k, w in self.report_plots.items() if w is tab), None))
+                        else next((f"report:{k}" for k, w in self.report_plots.items() if w is tab),
+                                  next((f"live:{k}" for k, w in self.live_tabs.items() if w is tab), None)))
+        if (self.graphics.live_active or self.live_tabs) and self._live_last is not None:
+            state["live"] = {"graphics": self.graphics.live_active, "tabs": list(self.live_tabs),
+                             "closed": sorted(self._live_tabs_closed)}
         kind, params = self.graphics.current
         if kind in SESSION_GRAPHICS and self.graphics.data is not None and jsonable(params):
             state["graphics"] = [kind, params]
@@ -2579,9 +2585,18 @@ class MainWindow(FGMActions, QMainWindow):
         if self.case_dir is None or not self.case_dir.is_dir():
             return
         mark = (self.console.written, len(self.residual_history),
-                sum(len(v) for v in self.report_points.values()), id(self.case_dir))
+                sum(len(v) for v in self.report_points.values()), id(self.case_dir),
+                id(self._live_last[0]) if self._live_last is not None else None)
         if only_if_changed and mark == self._session_mark:
             return
+        live = self._live_last[0] if self._live_last is not None else None
+        if live is not None and live is not self._live_saved:
+            try:
+                from ..core import live_fields
+                live_fields.save_frame(live, self.case_dir / LIVE_FRAME_FILE)
+                self._live_saved = live
+            except Exception:  # noqa: BLE001 - the session file is still written
+                pass
         try:
             state = self._session_state()
             target = self.case_dir / SESSION_FILE
@@ -2618,8 +2633,7 @@ class MainWindow(FGMActions, QMainWindow):
                                               and has_time(self.case_dir / "processor0"))
 
     def _restore_session(self, session: dict):
-        if not session:
-            return
+        session = session or {}
         dialogs = session.get("dialogs")
         if isinstance(dialogs, dict):
             for k, v in dialogs.items():
@@ -2638,7 +2652,25 @@ class MainWindow(FGMActions, QMainWindow):
                 for pt in points:
                     if isinstance(pt, list) and len(pt) == 3:
                         self._report_point(rp, name, str(pt[0]), pt[1], pt[2])
+        live = session.get("live")
+        live_shown = False
+        if isinstance(live, dict) and (self.case_dir / LIVE_FRAME_FILE).is_file():
+            from ..core import live_fields
+            frame = live_fields.load_frame(self.case_dir / LIVE_FRAME_FILE)
+            if frame is not None:
+                self._live_tabs_closed = set(live.get("closed") or [])
+                self._livefield_arm = bool(live.get("graphics", True))
+                if not live.get("graphics", True) and live.get("tabs"):
+                    self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+                    self._update_live_tabs(frame)
+                else:
+                    self._livefield_frame(frame)
+                self._live_saved = frame
+                live_shown = True
+                self.console.write(f"Live field of the previous session shown (iteration {frame.time_index}).")
         tab = session.get("tab")
+        if isinstance(tab, str) and tab.startswith("live:") and tab[5:] in self.live_tabs:
+            self.gtabs.setCurrentWidget(self.live_tabs[tab[5:]])
         target = (self.residual_plot if tab == "residuals" else
                   self.report_plots.get(tab[7:]) if isinstance(tab, str) and tab.startswith("report:")
                   else None)
@@ -2663,6 +2695,22 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.write(f"Restoring the {graphics[0]} display of the previous session ...")
             self.reload_graphics(then=shown, on_error=lambda: setattr(
                 self.graphics, "current", ("mesh", {})))
+        elif not live_shown and self._results_exist():
+            self.console.write("Loading the latest results for graphics ...")
+            self.reload_graphics(then=self._default_result_view)
+
+    def _default_result_view(self):
+        """Reopened case with results but no saved display: contours on the boundary zones."""
+        d = self.graphics.data
+        if d is None:
+            return
+        zt = self._zone_types()
+        names = [n for n in d.patches if zt.get(n, "wall") not in ("cyclic", "empty", "constraint", "wedge")]
+        key = "temperature" if "T" in d.fields else "velocity-magnitude"
+        try:
+            self.graphics.show_contours(key=key, surfaces=names or list(d.patches))
+        except Exception:  # noqa: BLE001 - the mesh view stays
+            pass
 
     def _load_residual_history(self):
         self.residual_history = []
@@ -2852,8 +2900,9 @@ class MainWindow(FGMActions, QMainWindow):
     def _livefield_frame(self, frame):
         if frame.geometry_changed:
             self._live_geom_seq += 1
-        if self.live_tabs:
+        if self.live_tabs or self.graphics.live_active:
             self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+        if self.live_tabs:
             self._update_live_tabs(frame)
         if not (self._livefield_arm or self.graphics.live_active):
             return
