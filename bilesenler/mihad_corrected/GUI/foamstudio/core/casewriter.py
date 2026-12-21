@@ -1977,28 +1977,37 @@ class CaseWriter:
         'min':[..], 'max':[..], 'centre':[..], 'radius': r, 'p1':[..], 'p2':[..]}]"""
         lines = ["defaultFieldValues\n(\n);\n\nregions\n(\n"]
         for r in regions:
-            fld = r["field"]
-            val = r["value"]
-            if fld in ("p", "p_rgh"):
-                val = self.p_value(val)
-            if fld == "C" and self.fgm:          # normalized c -> physical C
-                i = self.m.init
-                val = self.require_table().physical_progress(i.mixture_fraction,
-                                                             i.mixture_variance, float(val))
-            if fld == "U":
-                fv = f"volVectorFieldValue U {vec(val)}"
-            else:
-                fv = f"volScalarFieldValue {fld} {fnum(val)}"
+            values = r.get("values") or {r["field"]: r["value"]}
+            fvs = []
+            for fld, val in values.items():
+                if fld == "p" and self.buoyant:
+                    fld = "p_rgh"
+                if fld in ("p", "p_rgh"):
+                    val = self.p_value(val)
+                if fld == "C" and self.fgm:          # normalized c -> physical C
+                    i = self.m.init
+                    z = float(values.get("Zmean", i.mixture_fraction))
+                    zv = float(values.get("Zvar", i.mixture_variance))
+                    val = self.require_table().physical_progress(z, zv, float(val))
+                if fld == "U":
+                    fvs.append(f"volVectorFieldValue U {vec(val)}")
+                else:
+                    fvs.append(f"volScalarFieldValue {fld} {fnum(val)}")
+            fv = "\n            ".join(fvs)
             shape = r.get("shape", "box")
+            inner = float(r.get("inner_radius") or 0.0)
+            inner_line = f"        innerRadius {fnum(inner)};\n" if inner > 0 else ""
             if shape == "box":
                 sel = f"boxToCell\n    {{\n        box {vec(r['min'])} {vec(r['max'])};\n"
             elif shape == "sphere":
                 sel = (f"sphereToCell\n    {{\n        origin {vec(r['centre'])};\n"
-                       f"        radius {fnum(r['radius'])};\n")
-            else:
-                sel = (f"cylinderToCell\n    {{\n        point1 {vec(r['p1'])};\n"
-                       f"        point2 {vec(r['p2'])};\n        radius {fnum(r['radius'])};\n")
-            lines.append(f"    {sel}        fieldValues\n        (\n            {fv}\n"
+                       f"        radius {fnum(r['radius'])};\n{inner_line}")
+            else:                                    # v2106 cylinderToCell: p1, p2, radius, innerRadius
+                sel = (f"cylinderToCell\n    {{\n        p1 {vec(r['p1'])};\n"
+                       f"        p2 {vec(r['p2'])};\n        radius {fnum(r['radius'])};\n{inner_line}")
+            name = r.get("name")
+            head = f"    // region {name}\n" if name else ""
+            lines.append(f"{head}    {sel}        fieldValues\n        (\n            {fv}\n"
                          f"        );\n    }}\n")
         lines.append(");\n")
         path = self.case / "system" / "setFieldsDict"

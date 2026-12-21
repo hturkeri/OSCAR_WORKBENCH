@@ -442,6 +442,20 @@ class Surface:
 
 
 @dataclass
+class PatchRegion:
+    """Named cell register for Patch (MSH Adapt > Region): cells whose centres lie in the shape."""
+    name: str
+    shape: str = "box"                      # box | sphere | cylinder
+    min: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    max: list = field(default_factory=lambda: [1.0, 1.0, 1.0])
+    centre: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    p1: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    p2: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
+    radius: float = 0.1
+    inner_radius: float = 0.0               # > 0: spherical shell / cylindrical annulus
+
+
+@dataclass
 class CaseModel:
     title: str = "untitled"
     general: General = field(default_factory=General)
@@ -456,6 +470,7 @@ class CaseModel:
     init: Initialization = field(default_factory=Initialization)
     run: RunSettings = field(default_factory=RunSettings)
     surfaces: list = field(default_factory=list)
+    regions: list = field(default_factory=list)        # PatchRegion
     live: LiveFields = field(default_factory=LiveFields)
     iteration_count: int = 0
     last_solver: str = ""
@@ -548,6 +563,8 @@ class CaseModel:
         m.init = build(Initialization, d.get("init", {}))
         m.run = build(RunSettings, d.get("run", {}))
         m.surfaces = [build(Surface, x) for x in d.get("surfaces", [])]
+        m.regions = [r for r in (build(PatchRegion, x) for x in d.get("regions", []) if isinstance(x, dict))
+                     if r is not None]
         m.live = build(LiveFields, d.get("live", {}))
         m.iteration_count = int(d.get("iteration_count", 0))
         m.last_solver = d.get("last_solver", "")

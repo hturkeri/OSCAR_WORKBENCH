@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import dataclasses
 import os
 import re
 import shutil
@@ -45,7 +46,8 @@ from .dialogs.setup_dialogs import (ViscousDialog, MaterialDialog, CellZoneDialo
 from .dialogs.results_dialogs import (ParticlesDialog, ContoursDialog, VectorsDialog, PathlinesDialog,
                                       MeshDisplayDialog, XYPlotDialog, SurfaceDialog,
                                       IntegralsDialog, FluxesDialog, ForcesDialog,
-                                      ReportDefDialog, ResidualDialog, PatchDialog)
+                                      ReportDefDialog, ResidualDialog)
+from .dialogs.patch_dialogs import PatchDialog
 from .dialogs.misc_dialogs import PreferencesDialog, CasePreviewDialog, ABOUT, show_about
 from .widgets import FluentDialog
 from .fgm_actions import FGMActions
@@ -1936,18 +1938,41 @@ class MainWindow(FGMActions, QMainWindow):
             if f != "nut":
                 fields.append((f, f))
         b = self.graphics.data.bounds() if self.graphics.data else None
-        dlg = PatchDialog(fields, b, self)
-        if not dlg.exec():
-            return
-        reg = dlg.region()
-        if reg["field"] == "p" and w.buoyant:
-            reg["field"] = "p_rgh"
-        w.write_set_fields_dict([reg])
-        self.console.write(f"Patching {reg['field']} = {reg['value']} in {reg['shape']} ...")
-        self.runner.submit(FoamJob("setFields", [], log_name="log.setFields",
-                                   on_done=lambda c: (self.console.write(
-                                       "Patch done." if c == 0 else "setFields failed."),
-                                       self.reload_graphics())))
+        state = self.dialog_state.setdefault("patch", {})
+        dlg = PatchDialog(fields, self.model.regions, values=state.get("values"),
+                          selected=state.get("selected"), bounds=b, parent=self)
+
+        def remember():
+            state["values"] = dict(dlg.values)
+            state["selected"] = [r.name for r in dlg.selected_regions()]
+
+        def regions_changed(regions):
+            self.model.regions = list(regions)
+            self.set_dirty()
+            remember()
+
+        def run_patch(spec):
+            remember()
+            if self.runner.busy or self.solver_running:
+                QMessageBox.warning(dlg, "Patch", "A job is running. Patch after it finishes.")
+                return
+            regs = [dict(dataclasses.asdict(r), values=spec["values"]) for r in spec["regions"]]
+            w.write_set_fields_dict(regs)
+            vals = ", ".join(f"{k} = {v}" for k, v in spec["values"].items())
+            names = ", ".join(r.name for r in spec["regions"])
+            self.console.write(f"Patching {vals} in {names} ...")
+            if any(self.case_dir.glob("processor*")):
+                self.console.warn("Patch: setFields changes the serial case only; the processor folders of a "
+                                  "decomposed run keep their values (patch after Initialize, before Calculate).")
+            self.runner.submit(FoamJob("setFields", [], log_name="log.setFields",
+                                       on_done=lambda c: (self.console.write(
+                                           "Patch done." if c == 0 else "setFields failed (see log.setFields)."),
+                                           self.reload_graphics())))
+
+        dlg.patch.connect(run_patch)
+        dlg.regions_changed.connect(regions_changed)
+        dlg.finished.connect(lambda *_: remember())
+        dlg.exec()
 
     # ================================================================== #
     # Run calculation
