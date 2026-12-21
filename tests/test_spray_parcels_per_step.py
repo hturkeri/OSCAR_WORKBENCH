@@ -58,8 +58,13 @@ def test_dialog_parcel_mode_roundtrip(comp, monkeypatch):
     from foamstudio.core.model import Injection
     from foamstudio.ui.dialogs.fgm_dialogs import InjectionDialog
     dlg = InjectionDialog(Injection("injection-0", material="C12H26"), ["C12H26"])
+    assert dlg.np_label.text() == "Number of Parcels (whole injection)"     # eski vaka: toplam
     dlg.np_mode.setCurrentIndex(dlg.np_mode.findData("per_step"))
+    assert dlg.np_label.text() == "Parcels per Time Step"
+    dlg.np.setValue(20)
     j = dlg.result()
+    assert j.parcels == 20
+    j.parcels = 100
     assert j.parcels_mode == "per_step" and j.parcels == 100
     dlg.close()
 

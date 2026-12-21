@@ -1108,7 +1108,7 @@ class InjectionsDialog(FluentDialog):
 
     def _create(self):
         names = [j.name for j in self.injections]
-        j = Injection(unique_injection_name("injection-0", names))
+        j = Injection(unique_injection_name("injection-0", names), parcels_mode="per_step")
         if self.injections:
             j.material = self.injections[0].material
         else:
@@ -1289,7 +1289,25 @@ class InjectionDialog(FluentDialog):
         self.temp = NumEdit(j.temperature)
         pf.addRow("Temperature", with_unit(self.temp, "K"))
         self.mdot = NumEdit(j.mass_flow)
-        pf.addRow("Total Flow Rate", with_unit(self.mdot, "kg/s"))
+        self.mdot.setToolTip("Mass flow rate, constant from Start Time to Stop Time. It does not depend on "
+                             "the time step or on the injection duration (massTotal = flow rate x duration).")
+        pf.addRow("Flow Rate", with_unit(self.mdot, "kg/s"))
+        self.np = NumEdit(j.parcels, integer=True)
+        self.np.setToolTip("Parcels injected in every spray time step from Start Time to Stop Time, "
+                           "whatever the time step size (parcelsPerInjector = parcels x duration / time step).")
+        self.np_mode = combo([("per_step", "per time step"), ("total", "over the whole injection")],
+                             getattr(j, "parcels_mode", "total"))
+        np_row = QHBoxLayout()
+        np_row.addWidget(self.np, 1)
+        np_row.addWidget(self.np_mode)
+        self.np_label = QLabel()
+        pf.addRow(self.np_label, np_row)
+
+        def _np_label(*_):
+            self.np_label.setText("Parcels per Time Step" if self.np_mode.currentData() == "per_step"
+                                  else "Number of Parcels (whole injection)")
+        self.np_mode.currentIndexChanged.connect(_np_label)
+        _np_label()
         self.t0 = NumEdit(j.start_time)
         pf.addRow("Start Time", with_unit(self.t0, "s"))
         self.t1 = NumEdit(j.start_time + j.duration)
@@ -1328,15 +1346,7 @@ class InjectionDialog(FluentDialog):
         _disabled_tab(self.tabs, "Turbulent Dispersion")
         cw = QWidget()
         cf = QFormLayout(cw)
-        self.np = NumEdit(j.parcels, integer=True)
-        self.np_mode = combo([("per_step", "per time step"), ("total", "over the whole injection")],
-                             getattr(j, "parcels_mode", "total"))
-        self.np_mode.setToolTip("per time step: this many parcels are injected every (spray) time step "
-                                "from Start Time to Stop Time; the flow rate stays constant.")
-        row = QHBoxLayout()
-        row.addWidget(self.np, 1)
-        row.addWidget(self.np_mode)
-        cf.addRow("Number of Parcels", row)
+        cf.addRow(QLabel("Number of parcels: Point Properties > Parcels per Time Step."))
         cf.addRow(QLabel("Parcel basis: mass (constant mass per parcel)."))
         self.tabs.addTab(cw, "Parcel")
         for t in ("Wet Combustion", "Components", "UDF", "Multiple Reactions"):
