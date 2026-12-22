@@ -1,0 +1,9 @@
+{"aciklama": "polyMesher performans vaka seti (tools/perf_olcum.py). aerojet_* icin PM_PERF_VERI = temel.cfg + temel.step bulunan dizin.",
+ "vakalar": [
+  {"ad": "sektor", "cfg": "../ornek/sektor.cfg", "mesher": ["mimesh", "gmsh"], "is": [4], "tekrar": 3},
+  {"ad": "kutu_20k", "cfg": "../run/accept/kutu_silindir.cfg", "ekle": ["minSize 0.5", "maxSize 1.2"], "mesher": ["mimesh", "gmsh"], "is": [4], "tekrar": 3},
+  {"ad": "kutu_300k", "cfg": "../run/accept/kutu_silindir.cfg", "ekle": ["minSize 0.25", "maxSize 0.5"], "mesher": ["mimesh", "gmsh"], "is": [1, 4]},
+  {"ad": "kutu_1M", "cfg": "../run/accept/kutu_silindir.cfg", "ekle": ["minSize 0.2", "maxSize 0.33"], "mesher": ["mimesh", "gmsh"], "is": [4]},
+  {"ad": "aerojet", "cfg": "${PM_PERF_VERI}/temel.cfg", "mesher": ["mimesh", "gmsh"], "is": [1, 4]},
+  {"ad": "aerojet_bl", "cfg": "${PM_PERF_VERI}/temel.cfg", "ekle": ["layers n 3 growth 1.2 transition 0.272 patches swirler wall"], "mesher": ["mimesh"], "is": [4]}
+ ]}
