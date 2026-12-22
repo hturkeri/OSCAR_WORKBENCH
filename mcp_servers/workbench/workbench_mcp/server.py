@@ -1160,8 +1160,8 @@ def build_server(cfg: ServerConfig) -> MCPServer:
 
     # ============================================================================================ istemler
     @server.prompt(name="build_cfd_workflow",
-                   description="Geometri -> Ağ -> OSCAR akışını apply_operations ile kurma adımları.")
-    def build_cfd_workflow(geometri_dosyasi: str = "", cozucu: str = "oscar") -> str:
+                   description="Geometri -> Ağ -> MiHAD Corrected akışını apply_operations ile kurma adımları.")
+    def build_cfd_workflow(geometri_dosyasi: str = "", cozucu: str = "mihad_corrected") -> str:
         return build_cfd_workflow_text(geometri_dosyasi, cozucu)
 
     @server.prompt(name="diagnose_project",

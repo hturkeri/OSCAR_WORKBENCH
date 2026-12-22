@@ -87,7 +87,7 @@ def test_job_lock_fails_fast_and_stale_after_exit(cfg, prj):
 
 
 def test_write_op_load_execute_save(cfg, prj):
-    env, project, saved = filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow", "title": "Akış"})
+    env, project, saved = filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow_corrected", "title": "Akış"})
     assert saved and env["changed"] and env["result"]["system"]["letter"] == "A"
     data = json.loads(prj.read_text(encoding="utf-8"))
     assert json.dumps(data, ensure_ascii=False).count("Akış") >= 1
@@ -97,7 +97,7 @@ def test_write_op_load_execute_save(cfg, prj):
 
 
 def test_error_leaves_file_unchanged(cfg, prj):
-    filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow"})
+    filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow_corrected"})
     before = prj.read_bytes()
     from workbench.core.remote_ops import RemoteOpError
     with pytest.raises(RemoteOpError) as ei:
@@ -106,7 +106,7 @@ def test_error_leaves_file_unchanged(cfg, prj):
     with pytest.raises(RemoteOpError):
         filemode.write_op(cfg, prj, "add_system", {"template_id": "yok_boyle"})
     with pytest.raises(RemoteOpError) as ei:
-        filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow", "bilinmeyen": 1})
+        filemode.write_op(cfg, prj, "add_system", {"template_id": "fluid_flow_corrected", "bilinmeyen": 1})
     assert ei.value.code == "invalid"
     assert prj.read_bytes() == before
     assert not filemode.lock_path(prj).exists()
@@ -115,7 +115,7 @@ def test_error_leaves_file_unchanged(cfg, prj):
 def test_apply_ops_atomic_and_dry_run(cfg, prj):
     before = prj.read_bytes()
     ops = [{"action": "add_system", "args": {"template_id": "mesh", "as": "m"}},
-           {"action": "add_system", "args": {"template_id": "oscar", "transfer_from": "$m:mesh"}}]
+           {"action": "add_system", "args": {"template_id": "mihad_corrected", "transfer_from": "$m:mesh"}}]
     res, _p, saved = filemode.apply_ops(cfg, prj, ops, atomic=True, dry_run=True)
     assert not saved and res["dry_run"] and prj.read_bytes() == before
     from workbench.core.remote_ops import RemoteOpError

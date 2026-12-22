@@ -32,6 +32,7 @@ except Exception:  # noqa: BLE001 - motor paketi henüz yoksa aynı alanlı yede
         cancel: threading.Event = field(default_factory=threading.Event)
         settings: Any = None
         publish: Any = None
+        simulated: bool = False
 
 LogFn = Callable[[str, str], None]
 StageFn = Callable[[dict], None]
@@ -150,7 +151,8 @@ class Updater:
         return EngineContext(
             project=prj, cell=cell, workdir=prj.cell_dir(cell.cid, dp), inputs=prj.inputs(cell),
             params=params, log=lambda text, _u=uid: self.log("info", f"[{_u}] {text}"),
-            cancel=cancel or threading.Event(), settings=self._get_settings())
+            cancel=cancel or threading.Event(), settings=self._get_settings(),
+            simulated=bool(getattr(self.engine_for(cell), "simulated", False)))
 
     # ------------------------------------------------------------------ çekirdek döngü
     def _plan(self, targets: list[str]) -> list[str]:

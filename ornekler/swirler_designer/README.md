@@ -1,7 +1,7 @@
 # Örnek: Swirler Designer + Akış Analizi (Tasarım Araçları)
 
 `olustur.py` bir journal betiğidir. Swirler Designer sistemini kurar, Swirler Tasarımı hücresinden
-**Yeni Sisteme Veri Aktar ▸ Akış Analizi (OSCAR)** ile akış zincirini bağlar, Swirler'a bir **İsterler** hücresi
+**Yeni Sisteme Veri Aktar ▸ Akış Analizi (MiHAD)** ile akış zincirini bağlar, Swirler'a bir **İsterler** hücresi
 bağlar (araç kutusunda İsterler'i Swirler Tasarımı'nın üstüne bırakmakla aynı; docs/ISTERLER.md), bir Doğrudan
 Optimizasyon sistemi ekler ve projeyi `swirler_designer.wbpj` olarak kaydeder.
 
@@ -16,7 +16,7 @@ set MTAGWB_ORNEK_GUNCELLE=1
 |---|---|
 | C İsterler | C1: 9 ister (IST-001 … IST-009), Swirler'ın ister kataloğundan aracın mevcut değerleriyle doldu; IST-001 ve debi isterine kaynak/gerekçe yazıldı. Sınırlar Swirler build'ine `--set req_*=` ile gider; sağ tık ▸ Uygunluk Raporu… → `uygunluk.html/.csv` |
 | A Swirler Designer | A1 Swirler Tasarımı: `swirler.json` (ön ayar 0 — CFM56 tipi CR swirl cup). `wb_bridge.py build` → `build\swirler_cfd.step` (CFD akış alanı, yüz adları = yama adları), `swirler_hardware.step`, `results.json` |
-| B Swirler soğuk akış | B1 Geometri: A1'in CFD STEP'i olduğu gibi alınır; isimli seçimler STEP yüz adlarından (`inlet`, `outlet`, `wall_swirler`, `wall_plenum`, `wall_chamber`, `wall_nozzle`). B2 Ağ → B3 Kurulum → B4 Çözüm → B5 Sonuçlar (polyMesher ve OSCAR ayarları kullanıcıya kalır) |
+| B Swirler soğuk akış | B1 Geometri: A1'in CFD STEP'i olduğu gibi alınır; isimli seçimler STEP yüz adlarından (`inlet`, `outlet`, `wall_swirler`, `wall_plenum`, `wall_chamber`, `wall_nozzle`). B2 Ağ → B3 Kurulum → B4 Çözüm → B5 Sonuçlar (polyMesher ve MiHAD ayarları kullanıcıya kalır) |
 
 Parametre Kümesi'ne Swirler'in yayınladığı 19 tasarım/çalışma girdisi ve 31 çıktısı (ölçülen değerler + `req_*_margin`
 ister payları) açılır. İsterler bağlı olduğundan Swirler'ın kendi `req_*` girdileri yayınlanmaz; ister sınırları C1'in

@@ -1,5 +1,8 @@
 # Örnek: persistCAD'de çizilmiş boru — persistCAD → polyMesher → OSCAR, parametrik
 
+> Kayıtlı `.wbpj` ve aşağıdaki sonuçlar emekli MiHAD CFD (OSCAR) ile üretildi ve açılmaya devam eder. `olustur.py` artık projeyi
+> MiHAD Corrected ile kurar: A Geometri (persistCAD) → B Akış Analizi (MiHAD); bu yeni zincir gerçek çözücüyle henüz koşulmadı.
+
 Proje: `boru_ornek.wbpj` (A: Akış Analizi). Çalıştırma: `ornek_boru_calistir.bat` (tüm DP'ler, `sonuclar.csv`) ya da
 Workbench → Dosya → Aç → Parametre Kümesi → Tümünü Güncelle.
 

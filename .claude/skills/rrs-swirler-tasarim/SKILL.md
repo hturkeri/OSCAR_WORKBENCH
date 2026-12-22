@@ -28,7 +28,7 @@ Bütün komutlar depo kökündeki `rrs_ajan/` klasöründen çalıştırılır:
 
 ```
 cd rrs_ajan
-python -m rrs araclar           # mitcad-cli, polyMesher, OpenFOAM/OSCAR bulunuyor mu
+python -m rrs araclar           # mitcad-cli, polyMesher, OpenFOAM/MiHAD Corrected bulunuyor mu
 ```
 
 Araç yolları ortam değişkenleriyle verilebilir: `RRS_MITCAD_CLI`, `RRS_POLYMESHER`, `RRS_FOAM_ROOT`.

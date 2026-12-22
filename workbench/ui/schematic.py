@@ -339,6 +339,9 @@ class SystemItem(QGraphicsObject):
         if has_in or has_out:
             self.param_row = CellItem(self, PARAM_ROW, len(system.cells))
         self.name_item = NameItem(self, system.title)
+        if model.is_retired_template(self.template_id):
+            self.setToolTip(f"{model.template_title(self.template_id)}: emekli çözücü. Bu sistem çalışmaya devam eder; "
+                            "yeni işlerde MiHAD (Corrected) kullanılır.")
 
     def n_rows(self):
         return len(self.cell_items) + (1 if self.param_row else 0)
@@ -373,7 +376,7 @@ class SystemItem(QGraphicsObject):
         fm = QFontMetricsF(p.font())
         avail = BLOCK_W - NUM_W - 28
         p.drawText(QRectF(NUM_W + 24, 0, avail, HEADER_H), Qt.AlignVCenter | Qt.AlignLeft,
-                   fm.elidedText(model.template_title(self.template_id), Qt.ElideRight, avail))
+                   fm.elidedText(model.system_header(self.template_id), Qt.ElideRight, avail))
         # çerçeve
         sel = self.isSelected()
         p.setBrush(Qt.NoBrush)

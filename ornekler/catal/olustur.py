@@ -18,17 +18,16 @@ Optimizasyon (B): orifis çapı do [25, 100] mm değişken; amaç |oran − 0.30
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from workbench.core.settings import WorkbenchSettings
+from workbench.core.settings import active_solver_dir
 from workbench.engines.geometry_persistcad import import_document, owned_settings
+from workbench.engines.oscar_common import load_foamstudio
 
 HERE = Path(__file__).resolve().parent
 PROJ = Path(os.environ.get("MTAGWB_CATAL_PROJ") or HERE / "catal.wbpj")
-S = WorkbenchSettings.load()
-SOLVER = Path(os.environ.get("MTAGWB_SOLVER_DIR") or S.solver_dir)
+SOLVER = Path(os.environ.get("MTAGWB_SOLVER_DIR") or active_solver_dir())
 V0, HEDEF = 5.0, 0.30
 
 MESH_CFG = """scale 0.001
@@ -50,10 +49,8 @@ threads 0
 
 
 def case_model() -> dict:
-    gui = SOLVER / "GUI"
-    if str(gui) not in sys.path:
-        sys.path.insert(0, str(gui))
-    from foamstudio.core.model import BoundaryCondition, CaseModel, ReportDefinition
+    fm = load_foamstudio({"solver_dir": str(SOLVER)}).model
+    BoundaryCondition, CaseModel, ReportDefinition = fm.BoundaryCondition, fm.CaseModel, fm.ReportDefinition
     m = CaseModel(title="boru çatallanması")
     m.general.time = "steady"
     m.models.energy = False
@@ -92,9 +89,11 @@ def build(wb):
     if wb.systems:
         raise SystemExit("Boş bir projede çalıştırın.")
     wb.save(PROJ)
-    ff = wb.add_system("fluid_flow", pos=(60, 40))
+    g = wb.add_system("geometry", pos=(60, 40))                  # persistCAD belgesi (A1)
+    geo = g.cells[0]
+    ff = wb.add_system("fluid_flow_corrected", pos=(360, 40), transfer_from=geo)     # Ağ → Kurulum → Çözüm → Sonuçlar
     wb.rename_system(ff.id, "Boru çatallanması")
-    geo, mesh, setup, sol, res = [c.uid for c in wb.system_cells(ff.id)]
+    mesh, setup, sol, res = [c.uid for c in wb.system_cells(ff.id)]
     pcad = import_document(wb.cell_dir(geo), HERE / "catal.pcad")
     wb.set_cell_settings(geo, owned_settings(pcad))
     wb.set_cell_settings(mesh, {"cfg_text": MESH_CFG, "fluent": False})

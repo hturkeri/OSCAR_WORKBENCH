@@ -67,6 +67,9 @@ bağlantıları üzerinden) her hücre en az `REFRESH_REQUIRED` olur. Parametre 
 Hücre tipleri (`CellType` str Enum): `GEOMETRY, MESH, SETUP, SOLUTION, RESULTS, EXTERNAL_DATA, PARAMETERS(DX),
 DOE, OPTIMIZATION`.
 
+> Güncel durum: etkin tek CFD çözücüsü MiHAD Corrected (`fluid_flow_corrected`, `mihad_corrected`). `fluid_flow`, `oscar`,
+> `fluid_flow_private`, `oscar_private` emeklidir (`registry.RETIRED_SOLVER_TEMPLATES`), yalnız eski projelerde kullanılır.
+
 Sistem şablonları (`SystemTemplate(id, title, group, cells: list[CellType], engine_ids: dict[CellType,str])`):
 
 | Grup | id | Başlık | Hücreler |

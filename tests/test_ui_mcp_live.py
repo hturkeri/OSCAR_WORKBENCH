@@ -225,7 +225,7 @@ def test_schema_settings_set_and_undo(win):
 
 def test_run_location_and_unset(win):
     def fn(c):
-        c.call("add_system", template_id="fluid_flow")
+        c.call("add_system", template_id="fluid_flow_corrected")
         r = c.call("run_location_set", cell="A:mesh", run_mode="parallel", nprocs=0)
         e = c.call_err("run_location_set", cell="A:solution", run_mode="parallel", nprocs=1)
         r2 = c.call("run_location_set", cell="A:solution", run_mode="parallel", nprocs=4)
@@ -341,7 +341,7 @@ def test_ui_watch_sees_user_changes(win, env):
 
 def test_update_and_job_wait(win):
     def fn(c):
-        c.call("add_system", template_id="fluid_flow")
+        c.call("add_system", template_id="fluid_flow_corrected")
         up = c.call("update", scope="project")
         for _ in range(10):
             jw = c.call("job_wait", wait_sec=10)
@@ -455,7 +455,7 @@ def test_istemci_kaydet_claude_desktop_and_registered_command(tmp_path, monkeypa
 def test_solution_init_source_catalog_and_set(win):
     """MiHAD CFD Çözüm hücresi: başlangıç alanı kaynağı (init_source) kataloğu, settings_set ve sağ tık menüsü."""
     def fn(c):
-        c.call("add_system", template_id="fluid_flow", title="Akış")
+        c.call("add_system", template_id="fluid_flow_corrected", title="Akış")
         cat0 = c.call("settings_catalog", cell="A:solution")
         st = c.call("settings_set", cell="A:solution", values={"init_source": "auto"})
         cat1 = c.call("settings_catalog", cell="A:solution")

@@ -45,16 +45,16 @@ class EngineContext:
     #: ayrık hücre işinde izleyicilere durum yayını (detjob runner.json "watch"); süreç içinde None (no-op).
     #: Doğrudan değil `publish(ctx, phase=..., log=...)` yardımcısıyla çağrılır.
     publish: Callable[[dict], None] | None = None
+    #: sahte motor (deneme kipi, testler): bileşen ikilileri aranmaz
+    simulated: bool = False
 
     def __post_init__(self):
         self.workdir = Path(self.workdir)
         if str(getattr(self.cell, "engine_id", "")).startswith("oscar_corrected_"):
             from copy import copy
-            from workbench.core.settings import bundled_dir
-            folder = bundled_dir("mihad_corrected")
-            if not folder.is_dir():
-                folder = bundled_dir("oscar") / "mihad_corrected"
-            if not (folder / "openfoam/bin/reactingFGMFoam.exe").is_file():
+            from workbench.core.settings import active_solver_dir
+            folder = active_solver_dir()
+            if not self.simulated and not (folder / "openfoam/bin/reactingFGMFoam.exe").is_file():
                 raise EngineError(f"MiHAD Corrected v2106 bulunamadı: {folder}")
             paths = dict(solver_dir=str(folder), foam_root=str(folder / "openfoam"))
             if self.settings is None or isinstance(self.settings, Mapping):

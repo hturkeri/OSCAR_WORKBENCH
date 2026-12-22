@@ -9,7 +9,7 @@
    var olan paketlerin üzerine yazılmadı).
 3. Bileşenler: geliştirme makinesinde `python3 paket_hazirla.py <ANSYS_WORKBENCH> <msys64/clang64> <çıktı> <grup>`
    (grup: kaynak, oscar, persistcad, polymesher, mitcad, persistcad_dll) → `pkg/` altına açılır. Seçim:
-   workbench, docs, mcp_servers (tests hariç), ornekler (küçük dosyalar), bilesenler/{oscar, oscar_private, swirler,
+   workbench, docs, mcp_servers (tests hariç), ornekler (küçük dosyalar), bilesenler/{mihad_corrected, oscar, oscar_private, swirler,
    persistcad (bin+share+src+docs; Qt6/OCCT DLL kapanışı bin/ içinde), polymesher (exe, gmsh dll, GUI, docs, küçük
    örnekler), mitcad (uygulama/ taşınabilir sürüm + .bat/.md)}.
 4. Kurulum kökü: `MTAG_Workbench.exe` (başlatıcı, launcher.c), `mtagwb.bat`, `wb.ico`, `AGENTS.md`, `OPENCODE.md`,

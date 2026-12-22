@@ -1,4 +1,4 @@
-"""Örnek: Tasarım Araçları ▸ İsterler + Swirler Designer + Akış Analizi (OSCAR) zinciri.
+"""Örnek: Tasarım Araçları ▸ İsterler + Swirler Designer + Akış Analizi (MiHAD) zinciri.
 
 Çalıştırma (Workbench klasöründen):
     .venv\\Scripts\\python.exe run_workbench.py -B -R ornekler\\swirler_designer\\olustur.py
@@ -11,14 +11,14 @@ Kurulan şema (docs/ISTERLER.md):
        ┆ ister akışı (kesik turuncu): sınırlar Swirler build'ine --set req_*= ile gider
     A  Swirler Designer      A1 Swirler Tasarımı  (ön ayar 0; başlıca tasarım değişkenleri yayınlanır)
        │ veri aktarımı (CFD akış alanı STEP'i, yüz adları = yama adları)
-    B  Akış Analizi (OSCAR)  B1 Geometri → B2 Ağ → B3 Kurulum → B4 Çözüm → B5 Sonuçlar
+    B  Akış Analizi (MiHAD)  B1 Geometri → B2 Ağ → B3 Kurulum → B4 Çözüm → B5 Sonuçlar
     D  Doğrudan Optimizasyon D1 (sekonder açı; İsterleri kısıt olarak ekle = açık; çalıştırılmaz)
 Parametre Kümesi: Swirler tasarım girdileri ve çıktıları (ölçülen değerler, ister payları); ister sınırları C1'in
 (role=requirement, DOE/optimizasyon değişken listelerinde gizli); C1 çıktıları "İsterler sağlanan / ihlal".
 Tasarım noktaları: DP1 sekonder kanat açısı 65°, DP2 DP'ye özgü ister: en büyük dış çap ≤ 35 mm (ihlal → uyarı).
 
 MTAGWB_ORNEK_GUNCELLE=1 ortam değişkeniyle C1, A1 (ve geometri B1) güncellenir, Uygunluk Raporu yazılır
-(cadquery-ocp gerekir; ağ/çözüm için polyMesher ve OSCAR kurulu olmalı — burada yalnız C1, A1 ve B1).
+(cadquery-ocp gerekir; ağ/çözüm için polyMesher ve MiHAD Corrected kurulu olmalı — burada yalnız C1, A1 ve B1).
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ HERE = Path(os.path.abspath(__file__)).parent
 PROJ = Path(os.environ.get("MTAGWB_SWIRLER_PROJ") or HERE / "swirler_designer.wbpj")
 
 sw = wb.add_system("swirler_designer", pos=(340, 40))                   # noqa: F821 (betik ad alanı)
-akis = wb.transfer_to_new(sw.cells[0], "fluid_flow", pos=(630, 40))     # noqa: F821
+akis = wb.transfer_to_new(sw.cells[0], "fluid_flow_corrected", pos=(630, 40))     # noqa: F821
 wb.rename_system(akis.id, "Swirler soğuk akış")                        # noqa: F821
 # Araç kutusundan İsterler'i Swirler Tasarımı'nın üstüne bırakmakla aynı: aracın mevcut ister değerleriyle dolar
 ist = wb.transfer_from_new(sw.cells[0], "requirements", pos=(40, 40))   # noqa: F821

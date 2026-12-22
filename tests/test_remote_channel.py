@@ -140,7 +140,7 @@ def test_remote_ops_through_channel(tmp_path, prj, reg):
         return ro.execute(prj, action, args, ctx=ctx)
 
     with ServerThread(tmp_path, handler) as st:
-        r = rc.request(st.session, "add_system", {"template_id": "fluid_flow"}, timeout=5)
+        r = rc.request(st.session, "add_system", {"template_id": "fluid_flow_corrected"}, timeout=5)
         assert r["result"]["system"]["letter"] == "A"
         with pytest.raises(RemoteOpError) as ei:
             rc.request(st.session, "connect", {"src": "A5", "dst": "A1"}, timeout=5)

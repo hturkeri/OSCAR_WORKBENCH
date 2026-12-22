@@ -11,7 +11,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 SERVER_DIR = HERE.parent
 REPO = SERVER_DIR.parent.parent
-for p in (str(SERVER_DIR), str(REPO / "bilesenler" / "oscar" / "GUI")):
+for p in (str(SERVER_DIR), str(REPO / "bilesenler" / "mihad_corrected" / "GUI")):
     if p not in sys.path:
         sys.path.insert(0, p)
 

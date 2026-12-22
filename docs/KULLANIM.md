@@ -1,6 +1,6 @@
 # MiHAD (Milli Hesaplamalı Akışkanlar Dinamiği Yazılımı): Kullanım Kılavuzu
 
-MiHAD Workbench, ANSYS Workbench'teki proje şemasına benzer bir arayüzle analiz zincirini yönetir. Zincir şöyledir: persistCAD ile geometri, MiHAD Mesher ile ağ, MiHAD CFD / OpenFOAM ile çözüm. Her adım bir **hücre** olarak şemada görünür. Hücreler **sistem** adı verilen bloklarda toplanır ve **bağlantılarla** birbirine bağlanır. Bağlantı yöntemlerinin ayrıntısı için [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesine bakın.
+MiHAD Workbench, ANSYS Workbench'teki proje şemasına benzer bir arayüzle analiz zincirini yönetir. Zincir şöyledir: persistCAD ile geometri, MiHAD Mesher ile ağ, MiHAD (Corrected) / OpenFOAM ile çözüm. Her adım bir **hücre** olarak şemada görünür. Hücreler **sistem** adı verilen bloklarda toplanır ve **bağlantılarla** birbirine bağlanır. Bağlantı yöntemlerinin ayrıntısı için [BAGLANTI_YONTEMLERI.md](BAGLANTI_YONTEMLERI.md) belgesine bakın.
 
 ![Ana pencere](shots/01_ana_pencere.png)
 
@@ -39,13 +39,18 @@ python run_workbench.py
 
 ### 1.1 Gömülü bileşenler
 
-Üç bileşen yazılımı Workbench klasörünün içindedir:
+Bileşen yazılımları Workbench klasörünün içindedir:
 
 ```
 bilesenler\persistcad\bin\       persistcad.exe, persistcad_runner.exe, pc_mkapp.exe, ... (share\ klasörüne göreli bakar)
 bilesenler\polymesher\           polyMesher.exe, gmsh-5.0.dll, polymesher_gui.py, pmgui\, scdoc_cad\ ...
-bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
+bilesenler\mihad_corrected\      GUI\run_foamstudio.py, openfoam\ ... (etkin CFD çözücüsü)
+bilesenler\oscar\                emekli MiHAD CFD: eski projeler ve ortak dosyalar
 ```
+
+**Etkin tek CFD çözücüsü MiHAD Corrected'dır**; Araç Kutusu'nda "MiHAD" ve "Akış Analizi (MiHAD)" olarak görünür. MiHAD CFD
+(OSCAR) ve OSCAR Private emeklidir: yeni sistem olarak sunulmaz, MCP `add_system` bunları reddeder. Bu çözücülerle
+yapılmış projeler açılır, düzenlenir ve güncellenir; şemada başlıkları "Emekli" ile başlar.
 
 - Seçenekler'deki varsayılan dizinler bu klasörlerdir. Eski sürümlerin varsayılan dış yolları
   (`Downloads\designLoop\components\persistcad`, `Downloads\Claude_Mesher_BL`, `Downloads\designLoop\components\solver`)
@@ -77,7 +82,7 @@ bilesenler\oscar\                GUI\run_foamstudio.py, openfoam\, fgm\ ...
 |---|---|---|
 | persistCAD dizini | `bilesenler\persistcad` | Exe'ler önce `bin\`, sonra eski düzendeki `build-clang64\bin\` altında aranır. |
 | MiHAD Mesher dizini | `bilesenler\polymesher` | `polyMesher.exe` ve `polymesher_gui.py` bu dizindedir. |
-| MiHAD CFD dizini | `bilesenler\oscar` | `GUI\run_foamstudio.py` ve `openfoam\bin` bu dizindedir. |
+| MiHAD CFD dizini (emekli; eski projeler) | `bilesenler\oscar` | Yalnız emekli MiHAD CFD hücreleri kullanır. MiHAD Corrected her zaman `bilesenler\mihad_corrected` klasöründen çalışır. |
 | MiHAD Mesher arayüzü Python | Boş (otomatik) | Boşsa Workbench ortamı (PyQt5 ve vtk), sonra `.venv` klasörleri denenir. |
 | MiHAD CFD Python | `python` | MiHAD CFD'yi çalıştıran Python. |
 | İşlemci sayısı | 1 | Çözücü için paralel işlemci sayısı. |
@@ -99,7 +104,7 @@ Dikkat: `foam_root` ve `paraview_exe` alanları etiketsiz, anahtar adlarıyla g�
 Bu örnek bir boru akışı analizini baştan sona anlatır.
 
 1. **Dosya ▸ Yeni** (Ctrl+N) ile yeni proje açın.
-2. Araç Kutusu'nda **Analiz Sistemleri ▸ Akış Analizi (MiHAD CFD)** öğesini şemaya sürükleyin. Sistem A oluşur: A1 Geometri, A2 Ağ, A3 Kurulum, A4 Çözüm, A5 Sonuçlar.
+2. Araç Kutusu'nda **Analiz Sistemleri ▸ Akış Analizi (MiHAD)** öğesini şemaya sürükleyin. Sistem A oluşur: A1 Geometri, A2 Ağ, A3 Kurulum, A4 Çözüm, A5 Sonuçlar.
 3. **Geometri (A1)** hücresine çift tıklayın. Hücrenin henüz belgesi yoksa hücre dizininde boş bir `geometri.pcad` oluşturulur ve persistCAD onunla açılır. Elinizdeki bir `.pcad` dosyasını kullanmak için A1'e sağ tıklayıp **Geometri İçe Aktar (.pcad)…** seçin (bkz. 3.1).
 4. Modeli persistCAD'de oluşturun ya da düzenleyin ve **Ctrl+S** (ya da **designLoop için kaydet**) ile kaydedin. Ardından pencereyi kapatın. Kaydettiyseniz Geometri hücresi arka planda otomatik güncellenir. Yeni STEP ve adlandırılmış seçimler Ağ hücresine geçer.
 5. Geometride tanımlı **adlandırılmış seçimler** (yüzler) ağ aşamasında yama olarak kullanılır. Yüz adları birbirinin alt dizesi olmamalıdır. Örneğin `inlet` ve `inlet2` çakışır. Eşleşme alt dizeyle yapılır ve çakışmada günlüğe uyarı düşer.
@@ -162,7 +167,7 @@ Araç Kutusu'ndaki **Tasarım Araçları** bölümü bileşen tasarım yazılım
   "Swirler'dan al" bölgesiyle vurgulanır. Swirler sistemi solda oluşur ve Geometri hücresine veri aktarımı okuyla
   bağlanır.
 - Boş alana bırakırsanız (ya da çift tıklarsanız) bağımsız bir Swirler sistemi oluşur. Swirler Tasarımı hücresine
-  sağ tıklayıp **Yeni Sisteme Veri Aktar ▸ Akış Analizi (MiHAD CFD)** seçerseniz zincir kurulur.
+  sağ tıklayıp **Yeni Sisteme Veri Aktar ▸ Akış Analizi (MiHAD)** seçerseniz zincir kurulur.
 - Geometri hücresinde sağ tık ▸ **Yeniden Veri Al ▸ Swirler Designer** da aynı bağlantıyı kurar.
 - Swirler Tasarımı yalnız Geometri hücrelerine bağlanır. Bağlantıyı silerseniz Geometri hücresi eski davranışına
   döner (kendi `.pcad` belgesi varsa onu kullanır, yoksa "?").
@@ -499,9 +504,9 @@ python run_workbench.py -B -R betik.py proje.wbpj
 
 ```python
 # ornek.py: boru akışında çap taraması
-wb.add_system('fluid_flow', pos=(40, 40))                 # A1..A5
-wb.set_cell_settings('A1', {'pcad': r'D:\modeller\boru.pcad'})
-wb.expose_parameter('A1', 'D', 'Çap D', 50, 'mm')         # P1; 'D' persistCAD modelindeki parametre adıdır
+wb.add_system('fluid_flow_corrected', pos=(40, 40))       # A1..A5
+wb.set_cell_settings('A1', {'mitcad': r'D:\modeller\boru.mitcad'})
+wb.expose_parameter('A1', 'D', 'Çap D', 50, 'mm')         # P1; 'D' MitCad modelindeki parametre adıdır
 wb.add_system('doe', pos=(40, 400))                       # B1: DOE, Parametre Kümesi'ne dx bağlı
 wb.set_cell_settings('B1', {
     'method': 'lhs', 'ranges': {'P1': [40, 60]}, 'samples': 5,
@@ -511,7 +516,7 @@ run_doe('B1')                                             # DOE'yi çalıştır
 save(r'D:\calismalar\boru_doe.wbpj')
 ```
 
-Anahtar adları (`D`, `P1`) örnektir. Gerçek adlar kullandığınız persistCAD modeline göre değişir. Betik `--fake` ile önce sahte motorlarda denenebilir.
+Anahtar adları (`D`, `P1`) örnektir. Gerçek adlar kullandığınız MitCad modeline göre değişir. Betik `--fake` ile önce sahte motorlarda denenebilir.
 
 ---
 
@@ -574,7 +579,9 @@ Geliştiriciler için: Test paketi Linux'ta `QT_QPA_PLATFORM=offscreen` ile çal
 
 ---
 
-## 11. OSCAR Private ile akış analizi
+## 11. OSCAR Private ile akış analizi (emekli)
+
+> OSCAR Private emeklidir; yeni sistem eklenemez. Bu bölüm eski projeler içindir. Yeni işlerde MiHAD (Corrected) kullanın.
 
 OSCAR Private, TEI'nin özgün C++ sonlu hacim çözücüsüdür; OpenFOAM kurulumu gerektirmez. Workbench'te iki şablonla kullanılır: **Akış Analizi (OSCAR Private)** (`fluid_flow_private`: Geometri, Ağ, Kurulum, Çözüm, Sonuçlar) ve bileşen olarak **OSCAR Private Çözücü** (`oscar_private`: Kurulum, Çözüm, Sonuçlar). Kurulum ve sonuç arayüzü OSCAR Private'a ait MiHAD CFD kopyasıdır (`bilesenler\oscar_private\GUI`, pencere başlığı "OSCAR Private CFD"); MiHAD CFD'deki MiHAD CFD ile aynı görünür.
 

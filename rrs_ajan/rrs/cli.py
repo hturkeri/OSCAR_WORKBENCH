@@ -197,7 +197,7 @@ def ayristirici() -> argparse.ArgumentParser:
     for ad, fn, yardim in (("hesapla", k_hesapla, "bir tasarımın analitik hesabı + kurallar"),
                            ("ciz", k_ciz, "MitCad betiği / çizim / adlı STEP"),
                            ("ag", k_ag, "polyMesher cfg ve ağ"),
-                           ("cfd-kur", k_cfd_kur, "OSCAR vakası yaz"),
+                           ("cfd-kur", k_cfd_kur, "MiHAD Corrected vakası yaz"),
                            ("degerlendir", k_degerlendir, "CFD sonuçlarını değerlendir"),
                            ("kalibre", k_kalibre, "CFD C_d'si ile tasarımı kalibre et"),
                            ("optimize", k_optimize, "parametre optimizasyonu")):

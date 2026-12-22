@@ -1443,13 +1443,28 @@ class ProjectController(QObject):
         self.statusMessage.emit(f"MiHAD Mesher açıldı (yalnız görüntüleme): {cfg}")
         return True
 
+    def _case_settings(self, case):
+        """Vakayı açacak çözücünün ayarları: vaka emekli bir çözücü hücresinin dizinindeyse kayıtlı `solver_dir`
+        (MiHAD CFD), değilse etkin çözücü MiHAD Corrected."""
+        from copy import copy
+        from workbench.core.registry import is_retired_engine
+        from workbench.core.settings import active_solver_dir
+        path = "/" + str(case).replace("\\", "/").strip("/") + "/"
+        for c in self.project.cells.values():
+            if is_retired_engine(c.engine_id) and c.dirname and f"/{c.dirname}/" in path:
+                return self.settings
+        s = copy(self.settings)
+        s.solver_dir = str(active_solver_dir())
+        s.foam_root = str(active_solver_dir() / "openfoam")
+        return s
+
     def open_in_foamstudio(self, case):
         """Vakayı FoamStudio'da aç (kalıntılar, raporlar, alanlar); olmazsa vaka klasörü."""
         from workbench.engines.base import launch_gui
         try:
             from workbench.engines.oscar_common import foamstudio_command, foamstudio_env, gui_dir
-            cmd = foamstudio_command(self.settings, case)
-            launch_gui(cmd, env=foamstudio_env(self.settings), cwd=gui_dir(self.settings))
+            st = self._case_settings(case)
+            launch_gui(foamstudio_command(st, case), env=foamstudio_env(st), cwd=gui_dir(st))
         except Exception as exc:  # noqa: BLE001
             self.logMessage.emit("info", f"MiHAD CFD başlatılamadı ({exc}); vaka klasörü açılıyor")
             return self.open_path(case)

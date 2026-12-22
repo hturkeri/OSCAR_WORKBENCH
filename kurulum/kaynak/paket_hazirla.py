@@ -129,6 +129,10 @@ def grup_oscar():
     b = KOK / "bilesenler"
     for ad in ["OKUBENI.md", "bilesenleri_guncelle.bat"]:
         yield b / ad, f"bilesenler/{ad}"
+    # etkin çözücü; yoksa kurulum çözücüsüz kalır (oscar ve oscar_private emekli: yalnız eski projeler için)
+    if not (b / "mihad_corrected/openfoam/bin/reactingFGMFoam.exe").is_file():
+        sys.exit("bilesenler/mihad_corrected eksik: MiHAD Corrected ikilileri olmadan paket hazırlanmaz")
+    yield from topla(b / "mihad_corrected", ek_disla=["backup", "_yedek_*"])
     yield from topla(b / "oscar")
     yield from topla(b / "oscar_private")
     yield from topla(b / "swirler", ek_disla=["_yedek_*"])

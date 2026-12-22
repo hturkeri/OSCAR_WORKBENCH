@@ -103,6 +103,11 @@ class SystemTemplate:
     def is_dx(self) -> bool:
         return any(CELL_INFO[c].dx for c in self.cells)
 
+    @property
+    def retired(self) -> bool:
+        """Emekli çözücü şablonu mu (yalnız eski projeler için; bkz. RETIRED_SOLVER_TEMPLATES)."""
+        return self.id in RETIRED_SOLVER_TEMPLATES
+
 
 DEFAULT_ENGINE_IDS: dict[CellType, str] = {
     CellType.GEOMETRY: "persistcad",
@@ -199,9 +204,10 @@ for _tid in ("oscar_private", "fluid_flow_private"):
 del _tid, _ct, _eid
 TEMPLATES["swirler_designer"].feeds_on_drop = True
 TEMPLATES["requirements"].feeds_on_drop = True
-for _tid in ("mihad_corrected", "fluid_flow_corrected"):
+for _tid in ("mihad_corrected", "fluid_flow_corrected", "results"):
     for _ct in (C.SETUP, C.SOLUTION, C.RESULTS):
-        TEMPLATES[_tid].engine_ids[_ct] = "oscar_corrected_" + _ct.value
+        if _ct in TEMPLATES[_tid].engine_ids:
+            TEMPLATES[_tid].engine_ids[_ct] = "oscar_corrected_" + _ct.value
 del _tid, _ct
 del C
 
@@ -228,6 +234,23 @@ CONNECTION_RULES: dict[CellType, set[CellType]] = {
 #: açılmaya ve güncellenmeye devam eder; yalnız yeni sistem eklenecek listelerde (araç kutusu, şerit, Yeni Sisteme
 #: Veri Aktar, MCP list_templates) görünmezler.
 LEGACY_TEMPLATES: tuple[str, ...] = ("fluid_flow", "fluid_flow_private", "geometry", "oscar", "oscar_private")
+
+#: Emekli CFD çözücüleri → yerine kullanılacak şablon. Etkin tek CFD çözücüsü MiHAD Corrected'dır
+#: (bilesenler/mihad_corrected). Emekli şablonlarla yeni sistem önerilmez, MCP add_system bunları reddeder; kodları ve
+#: motorları durur, bu çözücülerle yapılmış projeler açılır, düzenlenir ve güncellenir.
+RETIRED_SOLVER_TEMPLATES: dict[str, str] = {
+    "fluid_flow": "fluid_flow_corrected",
+    "fluid_flow_private": "fluid_flow_corrected",
+    "oscar": "mihad_corrected",
+    "oscar_private": "mihad_corrected",
+}
+
+
+def is_retired_engine(engine_id: str) -> bool:
+    """engine_id emekli bir çözücünün (MiHAD CFD / OSCAR, OSCAR Private) motoru mu."""
+    e = str(engine_id or "")
+    return e.startswith("oscar_") and not e.startswith("oscar_corrected_")
+
 
 #: İsterler hücresinden beslenebilen tasarım aracı hücre tipleri (bağlantı çizgisi kesik turuncu)
 REQUIREMENT_CONSUMERS: set[CellType] = {CellType.SWIRLER_DESIGN}

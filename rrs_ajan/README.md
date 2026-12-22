@@ -22,7 +22,7 @@ Dış araçlar (yoksa ilgili adım `..._yok` durumu döner):
 |------|-----------------|-------------------|
 | mitcad-cli | `RRS_MITCAD_CLI` / `MTAGWB_MITCAD_CLI` | `ciz` |
 | polyMesher | `RRS_POLYMESHER` / `MTAGWB_POLYMESHER` | `ag` |
-| OpenFOAM / OSCAR | `RRS_FOAM_ROOT` | `cfd-calistir` |
+| OpenFOAM / MiHAD Corrected | `RRS_FOAM_ROOT` | `cfd-calistir` |
 
 ## Hızlı başlangıç
 

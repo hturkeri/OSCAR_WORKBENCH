@@ -27,7 +27,7 @@ def test_live_tools_through_fake_bridge(cfg, saved_project):
         async def body(c):
             ss = (await call(c, "list_sessions")).structured_content
             assert ss["count"] == 1 and ss["sessions"][0]["pid"] == fb.pid
-            r = (await call(c, "add_system", {"template_id": "fluid_flow", "title": "Akış"})).structured_content
+            r = (await call(c, "add_system", {"template_id": "fluid_flow_corrected", "title": "Akış"})).structured_content
             assert r["mode"] == "live" and r["session"] == fb.pid and r["saved"] is False
             assert r["result"]["system"]["letter"] == "A"
             assert r["schematic"] and r["schematic"][0]["cells"].startswith("A1:geometry")
@@ -61,7 +61,7 @@ def test_live_update_and_status(cfg, saved_project, monkeypatch):
     monkeypatch.setenv("MTAGWB_FAKE_DELAY", "0.3")
     with FakeBridge(cfg, saved_project) as fb:
         async def body(c):
-            await call(c, "add_system", {"template_id": "fluid_flow"})
+            await call(c, "add_system", {"template_id": "fluid_flow_corrected"})
             await call(c, "set_cell_settings", {"cell": "A1", "settings": {"pcad": "x.pcad"}})
             u = (await call(c, "update", {"scope": "project"})).structured_content
             assert u["update_id"] == f"live:{fb.pid}:1" and u["mode"] == "live"
@@ -86,7 +86,7 @@ def test_live_cancel(cfg, saved_project, monkeypatch):
     monkeypatch.setenv("MTAGWB_FAKE_DELAY", "3")
     with FakeBridge(cfg, saved_project) as fb:
         async def body(c):
-            await call(c, "add_system", {"template_id": "fluid_flow"})
+            await call(c, "add_system", {"template_id": "fluid_flow_corrected"})
             await call(c, "set_cell_settings", {"cell": "A1", "settings": {"pcad": "x.pcad"}})
             u = (await call(c, "update", {"scope": "project"})).structured_content
             cz = (await call(c, "cancel_update", {"update_id": u["update_id"]})).structured_content

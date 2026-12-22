@@ -1,5 +1,8 @@
 # MiHAD CFD canlı MCP (`mihad-cfd-canli`)
 
+> MiHAD CFD (OSCAR) emekli çözücüdür. Bu köprü yalnız onun penceresini sürer; etkin çözücü MiHAD Corrected'ın
+> penceresinde canlı dinleyici henüz yoktur.
+
 Açık **MiHAD CFD (FoamStudio)** penceresini, yani OSCAR çözücü kurulum penceresini (Workbench'te çözüm kurulum
 hücresi, ör. C1, sağ tık > **Düzenle**), yapay zekâ istemcisinden canlı süren MCP sunucusu. Mimari `mihad-canli` (MiHAD
 Workbench) ve polyMesher canlı MCP'siyle aynıdır: her değişiklik pencerede anında görünür, kullanıcının arayüzde yaptığı

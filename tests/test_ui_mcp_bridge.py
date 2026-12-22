@@ -87,7 +87,7 @@ def states(win):
 
 
 def ready_fluid(bridge):
-    bridge.handle("add_system", {"template_id": "fluid_flow", "pos": [40, 40]})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected", "pos": [40, 40]})
     bridge.handle("set_cell_settings", {"cell": "A1", "settings": {"pcad": "boru.pcad"}})
     flush()
 
@@ -95,7 +95,7 @@ def ready_fluid(bridge):
 # --------------------------------------------------------------------------- şema işlemleri + geri al
 def test_add_system_undo_redo(win, bridge):
     c = win.controller
-    env = bridge.handle("add_system", {"template_id": "fluid_flow"})
+    env = bridge.handle("add_system", {"template_id": "fluid_flow_corrected"})
     assert env["changed"] and env["result"]["system"]["letter"] == "A"
     flush()
     assert set(win.scene.system_items) == {"A"}
@@ -114,7 +114,7 @@ def test_add_system_undo_redo(win, bridge):
 
 
 def test_readonly_and_errors(win, bridge):
-    bridge.handle("add_system", {"template_id": "fluid_flow"})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected"})
     n_undo = len(win.controller._undo)
     d = bridge.handle("describe", {"detail": "brief"})
     assert d["action"] == "describe" and d["result"]["counts"]["systems"] == 1
@@ -130,7 +130,7 @@ def test_readonly_and_errors(win, bridge):
 
 
 def test_noop_mutation_leaves_no_undo_step(win, bridge):
-    bridge.handle("add_system", {"template_id": "fluid_flow", "title": "Akış"})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected", "title": "Akış"})
     n = len(win.controller._undo)
     bridge.handle("modify_system", {"system": "A", "title": "Akış"})
     assert len(win.controller._undo) == n
@@ -139,9 +139,9 @@ def test_noop_mutation_leaves_no_undo_step(win, bridge):
 def test_apply_operations_single_undo_and_rollback(win, bridge):
     c = win.controller
     ops = [
-        {"action": "add_system", "args": {"template_id": "fluid_flow", "as": "f"}},
+        {"action": "add_system", "args": {"template_id": "fluid_flow_corrected", "as": "f"}},
         {"action": "set_cell_settings", "args": {"cell": "$f#1", "settings": {"pcad": "boru.pcad"}}},
-        {"action": "add_system", "args": {"template_id": "fluid_flow", "share_from": "$f:geometry", "as": "g"}},
+        {"action": "add_system", "args": {"template_id": "fluid_flow_corrected", "share_from": "$f:geometry", "as": "g"}},
         {"action": "modify_system", "args": {"system": "$g", "title": "İkinci akış"}},
     ]
     res = bridge.handle("apply_operations", {"operations": ops})
@@ -222,7 +222,7 @@ def test_modal_dialog_blocks_mutation(win, bridge):
 # --------------------------------------------------------------------------- dosya / görünüm
 def test_save_open_project(win, bridge, sd, tmp_path):
     assert err(bridge.handle, "save", {}).code == "invalid"        # adsız proje
-    bridge.handle("add_system", {"template_id": "fluid_flow"})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected"})
     path = tmp_path / "proje.wbpj"
     r = bridge.handle("save", {"path": str(path)})
     assert path.is_file() and r["dirty"] is False
@@ -244,7 +244,7 @@ def test_save_open_project(win, bridge, sd, tmp_path):
 
 
 def test_open_project_warns_on_active_mcp_lock(win, bridge, tmp_path):
-    bridge.handle("add_system", {"template_id": "fluid_flow"})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected"})
     path = tmp_path / "kilitli.wbpj"
     bridge.handle("save", {"path": str(path)})
     lock = Path(str(path.resolve()) + ".mcp.lock")
@@ -258,7 +258,7 @@ def test_none_args_are_ignored(win, bridge):
 
 
 def test_screenshot_fit_view_log_message(win, bridge, tmp_path):
-    bridge.handle("add_system", {"template_id": "fluid_flow"})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected"})
     assert bridge.handle("fit_view", {})["done"]
     r = bridge.handle("screenshot", {})
     p = Path(r["path"])
@@ -275,8 +275,8 @@ def test_screenshot_fit_view_log_message(win, bridge, tmp_path):
 
 def test_auto_layout_matches_scene(win, bridge):
     c = win.controller
-    bridge.handle("add_system", {"template_id": "fluid_flow", "pos": [900, 500]})
-    bridge.handle("add_system", {"template_id": "fluid_flow", "share_from": "A2", "pos": [10, 700]})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected", "pos": [900, 500]})
+    bridge.handle("add_system", {"template_id": "fluid_flow_corrected", "share_from": "A2", "pos": [10, 700]})
     bridge.handle("add_system", {"template_id": "results", "transfer_from": "B5", "pos": [300, 10]})
     bridge.handle("add_system", {"template_id": "geometry", "pos": [600, 600]})
     bridge.handle("add_system", {"template_id": "doe", "pos": [0, 0]})
@@ -316,7 +316,7 @@ def test_end_to_end_request_through_channel(win, bridge, sd):
 
     def client():
         try:
-            box["res"] = remote_channel.request(sess, "add_system", {"template_id": "fluid_flow"}, timeout=5.0)
+            box["res"] = remote_channel.request(sess, "add_system", {"template_id": "fluid_flow_corrected"}, timeout=5.0)
             try:
                 remote_channel.request(sess, "delete_system", {"system": "Q"}, timeout=5.0)
             except RemoteOpError as exc:

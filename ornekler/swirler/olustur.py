@@ -7,7 +7,7 @@
 Şema
   A  Dış Veri          : swirler.scdoc (SpaceClaim; polyMesher'in scdoc_cad okuyucusu ile STEP'e çevrilir,
                           adlandırılmış seçimler inlet / outlet / plenum_wall / chamber_wall / swirler_wall)
-  B  Akış Analizi      : B1 Geometri <- A1 (veri aktarımı) -> B2 Ağ (polyMesher) -> B3 Kurulum (OSCAR, simpleFoam,
+  B  Akış Analizi      : B1 Geometri <- A1 (veri aktarımı) -> B2 Ağ (polyMesher) -> B3 Kurulum (MiHAD, simpleFoam,
                           k-omega SST) -> B4 Çözüm -> B5 Sonuçlar
 Parametreler
   girdi : P1 azami hücre boyutu [mm], P2 sınır tabakası katman sayısı, P3 giriş hızı [m/s], P4 iterasyon üst sınırı
@@ -20,17 +20,17 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from workbench.core.settings import WorkbenchSettings
+from workbench.core.settings import WorkbenchSettings, active_solver_dir
+from workbench.engines.oscar_common import load_foamstudio
 
 HERE = Path(__file__).resolve().parent
 PROJ = HERE / "swirler_ornek.wbpj"
 S = WorkbenchSettings.load()
 MESHER = Path(os.environ.get("MTAGWB_MESHER_DIR") or S.mesher_dir)
-SOLVER = Path(os.environ.get("MTAGWB_SOLVER_DIR") or S.solver_dir)
+SOLVER = Path(os.environ.get("MTAGWB_SOLVER_DIR") or active_solver_dir())
 
 RHO = 1.225                 # hava [kg/m3], FoamStudio varsayılan malzemesi
 V0 = 10.0                   # giriş hızı [m/s]; giriş alanı 2816 mm2 -> ~0.0345 kg/s
@@ -65,11 +65,9 @@ tetThreads 1
 
 
 def case_model() -> dict:
-    """FoamStudio vaka modeli (CaseModel) — OSCAR'ın kendi veri sınıflarıyla, böylece alanlar sürümle uyumlu kalır."""
-    gui = SOLVER / "GUI"
-    if str(gui) not in sys.path:
-        sys.path.insert(0, str(gui))
-    from foamstudio.core.model import BoundaryCondition, CaseModel, ReportDefinition
+    """FoamStudio vaka modeli (CaseModel) — çözücünün kendi veri sınıflarıyla, böylece alanlar sürümle uyumlu kalır."""
+    fm = load_foamstudio({"solver_dir": str(SOLVER)}).model
+    BoundaryCondition, CaseModel, ReportDefinition = fm.BoundaryCondition, fm.CaseModel, fm.ReportDefinition
 
     m = CaseModel(title="swirler soğuk akış")
     m.general.time = "steady"
@@ -126,7 +124,7 @@ def build(wb):
     a1 = wb.system_cells(ext.id)[0].uid
     wb.set_cell_settings(a1, {"path": str(scdoc), "copy": True})
 
-    ff = wb.add_system("fluid_flow", pos=(340, 40), transfer_from=a1)
+    ff = wb.add_system("fluid_flow_corrected", pos=(340, 40), transfer_from=a1)
     wb.rename_system(ff.id, "Swirler soğuk akış")
     geo, mesh, setup, sol, res = [c.uid for c in wb.system_cells(ff.id)]
 

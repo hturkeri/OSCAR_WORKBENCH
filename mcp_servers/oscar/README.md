@@ -2,7 +2,7 @@
 
 Bu sunucu, MiHAD CFD / FoamStudio arayüzündeki menü işlevlerini ve modelleri Claude Code, Codex ve opencode gibi yapay zekâ istemcilerine açar. Vaka kurma, ağ içe aktarma, model ve sınır koşulu düzenleme, FGM tablosu üretme, çözücüyü arka planda çalıştırma, sonuçları okuma ve **koşan işlerin loglarından debug raporu çıkarma** bu sunucudan yapılabilir.
 
-Sunucu FoamStudio'nun Qt'siz çekirdeğini (`bilesenler/oscar/GUI/foamstudio/core`) doğrudan kullanır. Bu yüzden MCP ile yazılan vaka, GUI'nin yazdığıyla aynıdır ve GUI'de açılabilir.
+Sunucu FoamStudio'nun Qt'siz çekirdeğini (varsayılan etkin çözücü MiHAD Corrected: `bilesenler/mihad_corrected/GUI/foamstudio/core`) doğrudan kullanır. Bu yüzden MCP ile yazılan vaka, GUI'nin yazdığıyla aynıdır ve GUI'de açılabilir.
 
 ## Kurulum
 
@@ -29,8 +29,8 @@ Kök `.gitignore` dosyasına `gitignore_ekleri.txt` içindeki satırlar eklenmi�
 | Argüman | Ortam değişkeni | Varsayılan |
 |---|---|---|
 | `--repo` | `OSCAR_MCP_REPO` | betiğin bulunduğu depo |
-| `--gui-dir` | `OSCAR_MCP_GUI_DIR` | `bilesenler/oscar/GUI` (OSCAR Private kopyası da verilebilir) |
-| `--foam-root` | `OSCAR_MCP_FOAM_ROOT`, `FOAMSTUDIO_FOAM_ROOT` | `bilesenler/oscar/openfoam` |
+| `--gui-dir` | `OSCAR_MCP_GUI_DIR` | `bilesenler/mihad_corrected/GUI` (emekli çözücülerin kopyası da verilebilir) |
+| `--foam-root` | `OSCAR_MCP_FOAM_ROOT`, `FOAMSTUDIO_FOAM_ROOT` | `bilesenler/mihad_corrected/openfoam` |
 | `--fgm-python` | `OSCAR_MCP_FGM_PYTHON` | Cantera'lı Python, otomatik aranır |
 | `--work-dir` | `OSCAR_MCP_WORK_DIR` | `<repo>/calisma_mcp/oscar` |
 | `--state-dir` | `OSCAR_MCP_STATE_DIR` | `<repo>/.oscar_mcp` |

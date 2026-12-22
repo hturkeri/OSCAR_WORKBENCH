@@ -95,6 +95,16 @@ def template_title(tid: str) -> str:
     return getattr(t, "title", None) or tid
 
 
+def is_retired_template(tid: str) -> bool:
+    """Emekli çözücü şablonu mu (MiHAD CFD / OSCAR, OSCAR Private): yalnız eski projelerde bulunur."""
+    return bool(getattr(get_template(tid), "retired", False))
+
+
+def system_header(tid: str) -> str:
+    """Şemadaki sistem başlığı; emekli çözücü sistemlerinin önüne "Emekli" yazılır."""
+    return ("Emekli · " if is_retired_template(tid) else "") + template_title(tid)
+
+
 def template_group(tid: str) -> str:
     t = get_template(tid)
     return getattr(t, "group", "") or ""

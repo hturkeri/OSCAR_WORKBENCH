@@ -1,5 +1,8 @@
 # Örnek: boru çatallanması — 2. kata %30 hava, orifis çapı optimizasyonu
 
+> Kayıtlı `.wbpj` ve aşağıdaki sonuçlar emekli MiHAD CFD (OSCAR) ile üretildi ve açılmaya devam eder. `olustur.py` artık projeyi
+> MiHAD Corrected ile kurar: A Geometri (persistCAD) → B Akış Analizi (MiHAD); bu yeni zincir gerçek çözücüyle henüz koşulmadı.
+
 Proje: `catal.wbpj` (kaydedilmiş, çözülmüş). Workbench → Dosya → Aç → `ornekler\catal\catal.wbpj`.
 
 **Problem:** Ø100 mm ana hattan 5 m/s gelen hava (ṁ = 0.0481 kg/s), girişten 500 mm sonra ana hatta dik Ø50 mm hatla
