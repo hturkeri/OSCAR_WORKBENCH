@@ -24,8 +24,8 @@ from typing import Any, Callable
 from . import fsutil
 from .params import ExpressionError, safe_eval
 from .project import PARAMS, Cell, Link, Project, System
-from .registry import (CELL_INFO, CELL_TITLES, CONNECTION_RULES, LEGACY_TEMPLATES, TEMPLATES, TOOLBOX, CellType,
-                       get_template)
+from .registry import (CELL_INFO, CELL_TITLES, CONNECTION_RULES, LEGACY_TEMPLATES, RETIRED_SOLVER_TEMPLATES,
+                       TEMPLATES, TOOLBOX, CellType, get_template)
 from .states import STATE_SYMBOLS, STATE_TITLES, CellState
 
 __all__ = [
@@ -408,6 +408,7 @@ def _cell_brief(project: Project, c: Cell, system: System | None = None, brief: 
 def _system_info(project: Project, s: System, brief: bool = False) -> dict:
     return {"letter": s.id, "sid": s.sid, "template_id": s.template_id, "title": s.title,
             "group": TEMPLATES[s.template_id].group if s.template_id in TEMPLATES else "",
+            "retired": s.template_id in RETIRED_SOLVER_TEMPLATES,
             "pos": [float(s.pos[0]), float(s.pos[1])],
             "cells": [_cell_brief(project, c, s, brief) for c in project.system_cells(s)]}
 
@@ -543,7 +544,19 @@ def describe_cell(project: Project, ref: str, *, engines: Any = None,
 def _template_info(t: Any) -> dict:
     return {"id": t.id, "title": t.title, "group": t.group, "description": t.description,
             "cells": [c.value for c in t.cells], "engine_ids": {c.value: e for c, e in t.engine_ids.items()},
-            "is_dx": t.is_dx, "feeds_on_drop": bool(getattr(t, "feeds_on_drop", False))}
+            "is_dx": t.is_dx, "feeds_on_drop": bool(getattr(t, "feeds_on_drop", False)),
+            "retired": t.retired, "replaced_by": RETIRED_SOLVER_TEMPLATES.get(t.id, "")}
+
+
+def _new_template(tid: str) -> str:
+    """Yeni sistemde kullanılabilecek şablon kimliği; bilinmeyen ya da emekli çözücü şablonunda RemoteOpError."""
+    if tid not in TEMPLATES:
+        raise RemoteOpError(f"Bilinmeyen sistem şablonu: {tid!r}", "not_found")
+    if tid in RETIRED_SOLVER_TEMPLATES:
+        yeni = RETIRED_SOLVER_TEMPLATES[tid]
+        raise RemoteOpError(f"{TEMPLATES[tid].title} emekli bir çözücüdür; yeni sistem eklenemez. Etkin CFD çözücüsü "
+                            f"MiHAD Corrected: template_id={yeni!r} kullanın", "rule", {"replaced_by": yeni})
+    return tid
 
 
 def list_templates() -> dict:
@@ -554,7 +567,10 @@ def list_templates() -> dict:
     extra = [_template_info(t) for tid, t in TEMPLATES.items() if tid not in listed and tid not in LEGACY_TEMPLATES]
     if extra:
         groups.append({"group": "Diğer", "templates": extra})
-    legacy = [_template_info(TEMPLATES[t]) for t in LEGACY_TEMPLATES if t in TEMPLATES]
+    retired = [_template_info(TEMPLATES[t]) for t in LEGACY_TEMPLATES if t in RETIRED_SOLVER_TEMPLATES]
+    if retired:     # yalnız eski projelerde görülür; add_system reddeder
+        groups.append({"group": "Emekli çözücüler (yeni sistem eklenemez)", "templates": retired})
+    legacy = [_template_info(TEMPLATES[t]) for t in LEGACY_TEMPLATES if t not in RETIRED_SOLVER_TEMPLATES]
     if legacy:      # araç kutusundan kaldırıldı: eski projelerde görülür, yeni sistem için önerilmez
         groups.append({"group": "Eski (araç kutusunda yok)", "templates": legacy})
     cell_types = {ct.value: {"title": CELL_TITLES.get(ct, ct.value), "multi_input": info.multi_input,
@@ -930,9 +946,7 @@ def _new_links(project: Project, before: set[str]) -> list[dict]:
 
 def _a_add_system(r: _Run, a: dict) -> dict:
     p = r.project
-    tid = a["template_id"]
-    if tid not in TEMPLATES:
-        raise RemoteOpError(f"Bilinmeyen sistem şablonu: {tid!r}", "not_found")
+    tid = _new_template(a["template_id"])
     srcs = [k for k in ("share_from", "transfer_from", "feed_to") if k in a]
     if len(srcs) > 1:
         raise RemoteOpError(f"En çok biri verilebilir: {', '.join(srcs)}", "invalid")
@@ -1073,9 +1087,7 @@ def _a_modify_system(r: _Run, a: dict) -> dict:
 def _a_replace_cell_source(r: _Run, a: dict) -> dict:
     p = r.project
     x = r.cell(a["cell"])
-    tid = a.get("template_id", "external_data")
-    if tid not in TEMPLATES:
-        raise RemoteOpError(f"Bilinmeyen sistem şablonu: {tid!r}", "not_found")
+    tid = _new_template(a.get("template_id", "external_data"))
     links0 = set(p.links)
     s = p.replace_cell_source(x.cid, tid)
     if a.get("settings"):

@@ -1,4 +1,4 @@
-"""Depo içi yollar ve dış araçların (mitcad-cli, polyMesher, OpenFOAM/OSCAR) bulunması."""
+"""Depo içi yollar ve dış araçların (mitcad-cli, polyMesher, OpenFOAM / MiHAD Corrected) bulunması."""
 from __future__ import annotations
 
 import os
@@ -10,6 +10,7 @@ PAKET = Path(__file__).resolve().parent
 AJAN = PAKET.parent                      # rrs_ajan/
 DEPO = AJAN.parent                       # OSCAR_WORKBENCH/
 BILESENLER = DEPO / "bilesenler"
+COZUCU = BILESENLER / "mihad_corrected"  # etkin tek CFD çözücüsü (OSCAR ve OSCAR Private emekli)
 VERI = PAKET / "veri"
 
 
@@ -34,8 +35,8 @@ def depo_ice_aktar():
 
 
 def foamstudio_ice_aktar():
-    """OSCAR FoamStudio (Qt'siz çekirdek: foamstudio.core.model / casewriter)."""
-    p = str(BILESENLER / "oscar" / "GUI")
+    """MiHAD Corrected FoamStudio (Qt'siz çekirdek: foamstudio.core.model / casewriter)."""
+    p = str(COZUCU / "GUI")
     if p not in sys.path:
         sys.path.insert(0, p)
     from foamstudio.core import casewriter, model  # noqa: F401

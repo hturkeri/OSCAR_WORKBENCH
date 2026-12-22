@@ -2,7 +2,7 @@
 
 Bu belge proje şemasında sistemleri ve hücreleri birbirine bağlamanın on beş yöntemini anlatır. Önce terimler:
 
-- **Sistem**: Araç Kutusu'ndaki bir şablondan (ör. Akış Analizi (MiHAD CFD)) oluşturulan blok. Sistemler oluşturulma sırasıyla A, B, C... diye harflenir.
+- **Sistem**: Araç Kutusu'ndaki bir şablondan (ör. Akış Analizi (MiHAD)) oluşturulan blok. Sistemler oluşturulma sırasıyla A, B, C... diye harflenir.
 - **Hücre**: Sistemin bir satırı (Geometri, Ağ, Kurulum, Çözüm, Sonuçlar, Dış Veri, Parametreler). Hücre adresi harf ve sıra numarasıyla yazılır (ör. A3 = A sisteminin Kurulum hücresi).
 - **Bağlantı**: İki hücre arasındaki ilişki. Dört türü vardır: paylaşım, veri aktarımı, parametre bağı ve tasarım keşfi bağı.
 

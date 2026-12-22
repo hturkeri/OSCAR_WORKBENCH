@@ -7,7 +7,9 @@ Kurum içi bileşenleri tek şemada bağlar:
 |---|---|---|
 | persistCAD | `bilesenler/persistcad` | Parametrik katı modelleyici (C++17, Qt 6, OpenCASCADE) — Geometri hücresi |
 | MiHAD Mesher | `bilesenler/polymesher` | Polihedral / sınır katmanlı hacim ağı (C++, Gmsh) + PyQt5 arayüzü — Ağ hücresi |
-| MiHAD CFD | `bilesenler/oscar` | OpenFOAM v2106 tabanlı çözücü, MiHAD CFD arayüzü, FGM kütüphaneleri — Kurulum/Çözüm/Sonuçlar |
+| MiHAD (Corrected) | `bilesenler/mihad_corrected` | **Etkin tek CFD çözücüsü**: OpenCFD v2106, FGM, CHT, arayüz — Kurulum/Çözüm/Sonuçlar |
+| MiHAD CFD (OSCAR) | `bilesenler/oscar` | Emekli: yalnız eski projeler; ortak dosyalar (FGM belgeleri, öğreticiler) |
+| OSCAR Private | `bilesenler/oscar_private` | Emekli: yalnız eski projeler |
 | Swirler Designer | `bilesenler/swirler` | Radial–radial swirler tasarım aracı (Python, OCP) — Tasarım Araçları |
 | MitCad | `bilesenler/mitcad` | MIT lisanslı parametrik CAD (Rust model, C++ OCCT, Qt 6) — ikinci Geometri motoru: **Geometri (MitCad)** |
 

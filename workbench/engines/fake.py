@@ -102,6 +102,8 @@ def _outputs_records(metrics: dict, spec: list[tuple]) -> list[dict]:
 
 
 class _Fake(CellEngine):
+    simulated = True                  # EngineContext bileşen ikililerini aramaz
+
     def _prologue(self, ctx) -> None:
         ctx.workdir.mkdir(parents=True, exist_ok=True)
         ctx.log(f"[sahte {self.engine_id}] başladı")

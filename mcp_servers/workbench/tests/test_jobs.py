@@ -14,7 +14,7 @@ from workbench_mcp import filemode, jobs, procutil  # noqa: E402
 
 async def _setup(c, name="is.wbpj"):
     prj = (await call(c, "create_project", {"path": name})).structured_content["project_path"]
-    await call(c, "add_system", {"template_id": "fluid_flow", "project": prj})
+    await call(c, "add_system", {"template_id": "fluid_flow_corrected", "project": prj})
     await call(c, "set_cell_settings", {"cell": "A1", "settings": {"pcad": "model.pcad"}, "project": prj})
     return prj
 

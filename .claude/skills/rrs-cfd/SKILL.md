@@ -1,6 +1,6 @@
 ---
 name: rrs-cfd
-description: Tek sektör can tipi yanma odası CFD vakasını OSCAR/FoamStudio ile kurar ve çalıştırır; önce soğuk (reaksiyonsuz, sıkıştırılamaz), sonra FGM ile reaktif. Sınır koşulları isterlerden ve kurallardan hesaplanır.
+description: Tek sektör can tipi yanma odası CFD vakasını MiHAD Corrected (FoamStudio) ile kurar ve çalıştırır; önce soğuk (reaksiyonsuz, sıkıştırılamaz), sonra FGM ile reaktif. Sınır koşulları isterlerden ve kurallardan hesaplanır.
 ---
 
 # CFD: soğuk ve reaktif
@@ -37,5 +37,5 @@ python -m rrs cfd-calistir --vaka <c>/05_cfd_reaktif
 
 ## Çalıştırma
 
-`cfd-calistir` OpenFOAM/OSCAR kurulumunu `RRS_FOAM_ROOT` ya da `bilesenler/oscar` altından bulur. Kurulum
+`cfd-calistir` OpenFOAM kurulumunu `RRS_FOAM_ROOT` ya da `bilesenler/mihad_corrected` altından bulur. Kurulum
 bulunamazsa `arac_yok` döner. Uzun koşular için komutu arka planda çalıştır ve `log.*` dosyasını izle.

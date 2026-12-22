@@ -41,7 +41,7 @@ def err(prj, ctx, action, code, **args):
 @pytest.fixture
 def ff(prj, ctx):
     """A = Akış Analizi (A1 geometri pcad ile karşılanmış)."""
-    res(prj, ctx, "add_system", template_id="fluid_flow", **{"as": "ff"})
+    res(prj, ctx, "add_system", template_id="fluid_flow_corrected", **{"as": "ff"})
     res(prj, ctx, "set_cell_settings", cell="A1", settings={"pcad": "g.pcad"})
     return prj
 
@@ -50,7 +50,7 @@ def ff(prj, ctx):
 
 def test_resolve_references(ff, ctx):
     p = ff
-    res(p, ctx, "add_system", template_id="fluid_flow", share_from="A2", **{"as": "sh"})
+    res(p, ctx, "add_system", template_id="fluid_flow_corrected", share_from="A2", **{"as": "sh"})
     a2 = p.get_cell("A2")
     assert ro.resolve_cell(p, "A2") is a2
     assert ro.resolve_cell(p, "a2") is a2
@@ -91,7 +91,7 @@ def test_add_system_variants(ff, ctx):
     r = res(p, ctx, "add_system", template_id="mesh", share_from="A1", title="Paylaşan")
     assert r["system"]["title"] == "Paylaşan" and r["links_added"][0]["kind"] == "share"
     assert r["system"]["cells"][0]["owned"] is False
-    r = res(p, ctx, "add_system", template_id="oscar", transfer_from="A2")
+    r = res(p, ctx, "add_system", template_id="mihad_corrected", transfer_from="A2")
     assert [l["kind"] for l in r["links_added"]] == ["transfer"]
     r = res(p, ctx, "add_system", template_id="swirler_designer", feed_to="A1", title="Swirler", **{"as": "sw"})
     assert r["system"]["title"] == "Swirler"
@@ -198,7 +198,7 @@ def test_replace_cell_source(ff, ctx):
 
 def test_auto_layout_action(ff, ctx):
     p = ff
-    res(p, ctx, "add_system", template_id="oscar", transfer_from="A2", pos=[0, 0])
+    res(p, ctx, "add_system", template_id="mihad_corrected", transfer_from="A2", pos=[0, 0])
     res(p, ctx, "add_system", template_id="doe", pos=[0, 0])
     r = ex(p, ctx, "auto_layout")
     pos = r["result"]["positions"]
@@ -215,7 +215,7 @@ def test_auto_layout_action(ff, ctx):
 
 def test_next_free_pos(prj, ctx):
     assert ro.next_free_pos(prj) == (40.0, 40.0)
-    res(prj, ctx, "add_system", template_id="fluid_flow", pos=[100, 100])
+    res(prj, ctx, "add_system", template_id="fluid_flow_corrected", pos=[100, 100])
     assert ro.next_free_pos(prj) == (400.0, 100.0)
     x, y = ro.next_free_pos(prj, (100, 100))
     assert x == 100 and y >= 100 + ro.system_height(prj, prj.systems["A"])
@@ -403,7 +403,7 @@ def test_validate_codes(prj, ctx):
     p = prj
     v = res(p, ctx, "validate")
     assert [i["code"] for i in v["issues"]] == ["empty_project"] and v["ok"]
-    res(p, ctx, "add_system", template_id="fluid_flow")
+    res(p, ctx, "add_system", template_id="fluid_flow_corrected")
     codes = {i["code"] for i in res(p, ctx, "validate")["issues"]}
     assert "unfulfilled" in codes
     unf = next(i for i in res(p, ctx, "validate")["issues"] if i["cell"] == "A1")
@@ -487,7 +487,7 @@ def test_every_action_tested():
 
 def _six_steps(bad_step4=False):
     return [
-        {"action": "add_system", "args": {"template_id": "fluid_flow", "as": "ff"}},
+        {"action": "add_system", "args": {"template_id": "fluid_flow_corrected", "as": "ff"}},
         {"action": "replace_cell_source", "args": {"cell": "$ff:mesh", "settings": {"file": "ag.msh"}, "as": "ext"}},
         {"action": "add_system", "args": {"template_id": "results", "title": "Karşılaştırma", "as": "cmp"}},
         {"action": "connect", "args": ({"src": "$cmp:results", "dst": "$ff:setup"} if bad_step4

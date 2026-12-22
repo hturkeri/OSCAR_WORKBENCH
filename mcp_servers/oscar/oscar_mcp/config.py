@@ -27,8 +27,8 @@ class Root:
 @dataclass(frozen=True)
 class ServerConfig:
     repo_root: Path
-    gui_dir: Path                      # bilesenler/oscar/GUI (foamstudio paketinin üstü)
-    oscar_dir: Path                    # bilesenler/oscar
+    gui_dir: Path                      # bilesenler/mihad_corrected/GUI (foamstudio paketinin üstü)
+    oscar_dir: Path                    # bilesenler/oscar (ortak belgeler, öğreticiler)
     foam_root: Path | None             # açıkça verilmiş OpenFOAM kökü (yoksa otomatik bulunur)
     fgm_python: str | None
     work_dir: Path
@@ -87,7 +87,7 @@ def parse_root_spec(spec: str, *, cli: bool) -> tuple[str, bool]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="oscar_mcp", add_help=True)
     p.add_argument("--repo")
-    p.add_argument("--gui-dir", help="foamstudio paketini içeren klasör (varsayılan bilesenler/oscar/GUI)")
+    p.add_argument("--gui-dir", help="foamstudio paketini içeren klasör (varsayılan bilesenler/mihad_corrected/GUI)")
     p.add_argument("--foam-root", help="OpenFOAM (OSCAR çalışma zamanı) kökü")
     p.add_argument("--fgm-python", help="FGM motoru için Cantera'lı Python")
     p.add_argument("--work-dir")
@@ -105,8 +105,9 @@ def load_config(argv: list[str] | None = None, env: Mapping[str, str] | None = N
         else find_repo(SERVER_DIR)
     if repo is None or not repo.is_dir():
         raise OscarMcpError("Depo kökü bulunamadı (--repo / OSCAR_MCP_REPO).", code="config")
-    oscar_dir = repo / "bilesenler" / "oscar"
-    gui = _abs(args.gui_dir or env.get("OSCAR_MCP_GUI_DIR") or oscar_dir / "GUI")
+    solver_dir = repo / "bilesenler" / "mihad_corrected"     # etkin tek CFD çözücüsü (oscar emekli; --gui-dir ile açılır)
+    oscar_dir = repo / "bilesenler" / "oscar"                # ortak FGM belgeleri ve öğreticiler burada
+    gui = _abs(args.gui_dir or env.get("OSCAR_MCP_GUI_DIR") or solver_dir / "GUI")
     if not (gui / "foamstudio" / "core" / "model.py").is_file():
         raise OscarMcpError(f"foamstudio paketi bulunamadı: {gui}", code="config")
     fr = args.foam_root or env.get("OSCAR_MCP_FOAM_ROOT") or env.get("FOAMSTUDIO_FOAM_ROOT")

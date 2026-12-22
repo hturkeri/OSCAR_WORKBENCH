@@ -43,6 +43,13 @@ def bundled_dir(name: str) -> Path:
     return app_root() / "bilesenler" / BUNDLED.get(name, name)
 
 
+def active_solver_dir() -> Path:
+    """Etkin tek CFD çözücüsünün (MiHAD Corrected) klasörü. `solver_dir` ayarı emekli MiHAD CFD'yi (bilesenler/oscar)
+    gösterir ve yalnız eski projelerin hücrelerinde kullanılır."""
+    d = bundled_dir("mihad_corrected")
+    return d if d.is_dir() else bundled_dir("oscar") / "mihad_corrected"
+
+
 def is_legacy_default(name: str, value) -> bool:
     """Değer eski varsayılan dış yol mu (ya da boş mu)?"""
     v = str(value or "").strip()

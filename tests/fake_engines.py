@@ -22,6 +22,8 @@ class FakeEngine:
     raise -> istisna. out_params: value, y=(x-2)^2+1 (x varsa), x2=x*2.
     """
 
+    simulated = True
+
     def __init__(self, engine_id: str, cell_type: CellType, reject: set | None = None):
         self.engine_id, self.cell_type, self.title = engine_id, cell_type, engine_id
         self.calls: list[tuple[str, str]] = []
@@ -94,6 +96,10 @@ class FakeRegistry:
     def __init__(self):
         self.engines = {eid: (FakeOpenFoamEngine if ct in OSCAR_PRIVATE_ENGINE_IDS else FakeEngine)(eid, ct)
                         for ct, eid in DEFAULT_ENGINE_IDS.items()}
+        self.engines["mitcad"] = FakeEngine("mitcad", CellType.GEOMETRY)
+        for ct in OSCAR_PRIVATE_ENGINE_IDS:             # etkin çözücü: MiHAD Corrected
+            eid = "oscar_corrected_" + ct.value
+            self.engines[eid] = FakeOpenFoamEngine(eid, ct)
         for ct, eid in OSCAR_PRIVATE_ENGINE_IDS.items():
             self.engines[eid] = FakePrivateEngine(eid, ct)
 

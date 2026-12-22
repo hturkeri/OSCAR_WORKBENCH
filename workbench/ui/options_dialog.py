@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 LABELS = {
     "persistcad_dir": "persistCAD dizini",
     "mesher_dir": "MiHAD Mesher dizini",
-    "solver_dir": "MiHAD CFD dizini",
+    "solver_dir": "MiHAD CFD dizini (emekli; eski projeler)",
     "mesher_python": "MiHAD Mesher arayüzü Python",
     "solver_python": "MiHAD CFD Python",
     "swirler_dir": "Swirler Designer dizini",

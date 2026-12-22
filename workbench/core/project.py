@@ -25,7 +25,7 @@ from . import fsutil
 from .journal import Journal, journaled
 from .params import (DesignPoint, ExpressionError, Parameter, ParameterSet, Value, dp_dirname,
                      expression_refs, next_dp_name, safe_eval, to_value)
-from .registry import (CELL_INFO, CONNECTION_RULES, CellType, SystemTemplate, can_flow, get_template,
+from .registry import (CELL_INFO, CONNECTION_RULES, CellType, SystemTemplate, can_flow, get_template, is_retired_engine,
                        multi_input)
 from .states import CellState
 
@@ -913,7 +913,10 @@ class Project:
                 if c.system_sid != owner_sid:
                     continue
                 ti = t.cells.index(c.type) if c.type in t.cells else i
-                nc = self._new_cell(host, ti, c.type, t.engine_ids.get(c.type, c.engine_id), c.settings)
+                eid = t.engine_ids.get(c.type, c.engine_id)
+                if t.id == "results" and is_retired_engine(c.engine_id):
+                    eid = c.engine_id              # eski proje: Sonuçlar sistemi kendi (emekli) çözücüsünde kalır
+                nc = self._new_cell(host, ti, c.type, eid, c.settings)
                 host.cell_ids[i] = nc.cid
                 c.shared_sids.remove(host.sid)
             self._after_structure()

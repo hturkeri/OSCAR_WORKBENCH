@@ -47,7 +47,9 @@ TOOL_DESC = {
     "server_info": "Sunucu sürümü, depo/çalışma/durum klasörleri, izinli kökler, sınırlar, açık MiHAD pencereleri, "
                    "çalışan güncelleme işleri, motor kipi (sahte/gerçek) ve uyarılar.",
     "list_templates": "Sistem şablonları (id, başlık, grup, hücre tipleri) ve bağlantı kuralları (hangi hücre tipi "
-                      "hangisine veri aktarabilir, paylaşım/aktarım/dx bağ türleri).",
+                      "hangisine veri aktarabilir, paylaşım/aktarım/dx bağ türleri). Etkin CFD çözücüsü MiHAD "
+                      "Corrected'dır (fluid_flow_corrected, mihad_corrected); retired=true şablonlar yalnız eski "
+                      "projelerde bulunur, add_system bunları reddeder.",
     "list_sessions": "Açık MiHAD pencereleri (canlı oturumlar): pid, proje yolu, kaydedilmemiş değişiklik (dirty), "
                      "meşgul (busy) ve yanıt vermiyor (stale) bilgisi.",
     "list_projects": "İzinli köklerde (ya da verilen klasörde) .wbpj projelerini arar: ad, yol, değişiklik zamanı, "
@@ -147,11 +149,13 @@ DOCS = {
 
 
 def build_cfd_workflow_text(geometri_dosyasi: str, cozucu: str) -> str:
-    solver = (cozucu or "oscar").strip().lower()
-    tmpl = "oscar_private" if "private" in solver else "oscar"
+    tmpl = "mihad_corrected"       # etkin tek CFD çözücüsü
+    solver = (cozucu or "").strip().lower()
+    note = "" if solver in ("", tmpl, "mihad", "corrected") else \
+        f"\nNot: '{cozucu}' istendi; etkin tek CFD çözücüsü MiHAD Corrected olduğundan akış onunla kurulur.\n"
     return f"""\
 Amaç: '{geometri_dosyasi or '<geometri dosyası>'}' geometrisinden Geometri -> Ağ -> {tmpl} çözücü akışını kurmak.
-
+{note}
 1. describe_project(detail="brief") ile mevcut şemayı okuyun (boş değilse kullanıcıya sorun: yeni sistemler sağa
    eklenecek).
 2. apply_operations ile tek atomik çağrıda kurun (önce dry_run=true deneyin):
@@ -162,7 +166,7 @@ Amaç: '{geometri_dosyasi or '<geometri dosyası>'}' geometrisinden Geometri -> 
    Geometri bir dosyaysa Geometri hücresini dış veriyle değiştirin:
      {{"action": "replace_cell_source", "args": {{"cell": "$mesh:geometry", "template_id": "external_data",
        "settings": {{"file": "{geometri_dosyasi or '<yol>'}"}}, "as": "ext"}}}}
-   Tam akış tek sistemde isteniyorsa template_id="fluid_flow" (ya da fluid_flow_private) yeterlidir.
+   Tam akış tek sistemde isteniyorsa template_id="fluid_flow_corrected" yeterlidir.
 3. validate_project ile eksikleri görün (unfulfilled hücreler için ipucundaki connection_options önerisini izleyin).
 4. Gerekirse set_cell_settings ile ağ/kurulum ayarlarını verin (get_cell ile mevcut ayarları okuyun).
 5. update(scope="project") -> get_update_status(update_id, wait_sec=40) döngüsü finished=true olana dek.

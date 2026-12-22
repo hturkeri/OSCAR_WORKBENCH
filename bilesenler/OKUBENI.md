@@ -10,7 +10,8 @@ Kopyalama tarihi: **2026-11-28**
 |---|---|---|
 | `persistcad\` | `%USERPROFILE%\Downloads\designLoop\components\persistcad` | `build-clang64\bin` → `bin\` (persistcad.exe, persistcad_runner.exe, pc_mkapp.exe, pc_kesit.exe, pc_drawing_cli.exe), `build-clang64\share` → `share\` (exe'ler `..\share` klasörüne göreli bakar), ayrıca `src\`, `docs\`, `samples\` |
 | `polymesher\` | `%USERPROFILE%\Downloads\Claude_Mesher_BL` | polyMesher.exe, gmsh-5.0.dll, polymesher_gui.py, pmgui\, scdoc_cad\, *.hpp, polyMesher.cpp, run.bat, tools\, tests\, docs\, `ornek\` (yalnız örnek geometri). `.venv`, `yedek_*` ve örnek çıktıları kopyalanmadı. |
-| `oscar\` | `%USERPROFILE%\Downloads\designLoop\components\solver` | GUI\ (run_foamstudio.py, foamstudio\), openfoam\ (bin, mpi, etc), fgm\, packaging\ ... |
+| `mihad_corrected\` | ayrı kurulum (WB-025) | **Etkin tek CFD çözücüsü** (OpenCFD v2106). GUI\, openfoam\. `bilesenleri_guncelle.bat` dokunmaz. |
+| `oscar\` (emekli; eski projeler ve ortak dosyalar) | `%USERPROFILE%\Downloads\designLoop\components\solver` | GUI\ (run_foamstudio.py, foamstudio\), openfoam\ (bin, mpi, etc), fgm\, packaging\ ... |
 | `swirler\` (2026-11-29) | `%USERPROFILE%\Downloads\designLoop\components\cad` | Swirler Designer (Tasarım Araçları): app.py, gui\, swirler\, tools\ (`wb_bridge.py` = Workbench köprüsü), tests\. `.venv` ve `__pycache__` kopyalanmadı. Workbench için yapılan değişiklikler (isterler, köprü, `--wb-save` kipi) kaynağa da taşındı. |
 | `mitcad\` (2026-12-05) | github.com/mitcad/Mitcad (MIT lisansı) | MitCad 0.81.0 — ikinci Geometri motoru (**Geometri (MitCad)** şablonu): `uygulama\bin` (mitcad.exe, mitcad-cli.exe; resmi taşınabilir Windows sürümü, Qt/OCCT DLL'leri yanında), `kaynak\` (git deposu, geliştirme), `mitcad_indir.bat`. Workbench deposuna girmez (.gitignore); ayrıntı `mitcad\OKUBENI.md`, `docs\MITCAD_ENTEGRASYON.md`. `bilesenleri_guncelle.bat` bu klasöre dokunmaz. |
 

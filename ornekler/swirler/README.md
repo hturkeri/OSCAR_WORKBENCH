@@ -1,5 +1,7 @@
 # Örnek: swirler soğuk akış — parametrik çalışma
 
+> Kayıtlı `.wbpj` emekli MiHAD CFD (OSCAR) ile kuruldu ve açılmaya devam eder. `olustur.py` artık projeyi MiHAD Corrected ile kurar.
+
 Geometri `Claude_Mesher_BL\ornek\swirler.scdoc` (SpaceClaim). Proje: `swirler_ornek.wbpj`.
 
 | Sistem | Ne yapar |

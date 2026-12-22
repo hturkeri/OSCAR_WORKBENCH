@@ -1,20 +1,25 @@
 # MiHAD Workbench — opencode talimatı
 
 Bu depo MiHAD Workbench'tir (ANSYS Workbench benzeri proje şeması): CAD (MitCad / persistCAD) → ağ (polyMesher)
-→ çözüm (OSCAR, OpenFOAM tabanlı; FoamStudio arayüzü). opencode bu bileşenlerle üç MCP sunucusu üzerinden
+→ çözüm (MiHAD Corrected, OpenFOAM v2106 tabanlı; FoamStudio arayüzü). opencode bu bileşenlerle üç MCP sunucusu üzerinden
 konuşur (`opencode.json` → `mcp.servers`). Kabuk ya da Python ile bu araçların işini taklit etme; önce MCP aracını kullan.
 
 ## MCP sunucuları
 
 | sunucu | araç öneki | ne için | not |
 |---|---|---|---|
-| workbench | `workbench_*` | proje şeması: sistem ekle/bağla, hücre ayarı, parametre, tasarım noktası, isterler, `update` (geometri → ağ → OSCAR zincirini koşturur), `cancel_update`, kaydet | Kabuk komutu çalıştırmaz. Canlı kip: proje açık MiHAD penceresindeyse değişiklik pencerede görünür, Ctrl+Z ile geri alınır |
+| workbench | `workbench_*` | proje şeması: sistem ekle/bağla, hücre ayarı, parametre, tasarım noktası, isterler, `update` (geometri → ağ → çözüm zincirini koşturur), `cancel_update`, kaydet | Kabuk komutu çalıştırmaz. Canlı kip: proje açık MiHAD penceresindeyse değişiklik pencerede görünür, Ctrl+Z ile geri alınır |
 | polymesher | `polymesher_*` | ağ: geometri inceleme, yama önerisi, cfg üretme/doğrulama, arka planda ağ işi, kalite ölçümü, karşılaştırma | Örnekler (`bilesenler\polymesher\ornek`) salt okunur: önce `prepare_case`; yazma alanı `calisma_mcp\` |
 | mitcad | `mitcad_*` | CAD: belge aç/kaydet, model komutları, sorgu, dışa aktarma (STEP), ekran görüntüsü | Varsayılan `connect` kipi: açık MitCad penceresine bağlanır, kullanıcı değişiklikleri canlı izler. Pencere kapalıysa önce MitCad'i açın (Workbench Geometri hücresine çift tık ya da `bilesenler\mitcad\mitcad_g1_ac.bat`) |
 | mihad-canli | `mihad-canli_*` | Açık MiHAD Workbench penceresini canlı sürme: durum, ekran görüntüsü, kullanıcı değişikliklerini izleme (`ui_watch`), her düğme / menü / sağ tık / iletişim kutusu / alan, hücrenin tüm ayarları (`settings_catalog`, `settings_set`), çalıştırma konumu, program seçenekleri, şema araçları, güncelleme | Pencere içi dinleyici + stdio köprüsü (`mcp_servers\mihad_canli`, kayıt: `mihad_canli_mcp_kaydet.bat`). Değişiklikler pencerede anında görünür, Ctrl+Z ile geri alınır. Pencere kapalıyken araçlar "MiHAD açık değil" der |
 | mihad-cfd-canli | `mihad-cfd-canli_*` | Açık MiHAD CFD (FoamStudio, OSCAR kurulum) penceresini canlı sürme: durum, ekran görüntüsü, `ui_watch`, şerit düğmeleri, iletişim kutuları, tüm kurulum ayarları (`settings_set` yol sözdizimi), `case_write`, `initialize`, `calculate`, `job_wait` | Pencere içi dinleyici (`bilesenler\oscar\GUI\foamstudio\ui\mcp_live.py`) + köprü (`mcp_servers\mihad_cfd_canli`, kayıt: `mihad_cfd_canli_mcp_kaydet.bat`). Pencere kapalıyken "MiHAD CFD açık değil" |
 
-OSCAR'ın ayrı MCP sunucusu yoktur: çözüm `workbench_add_system(template_id="oscar", transfer_from=<ağ hücresi>)`
+**Etkin tek CFD çözücüsü MiHAD Corrected'dır** (`bilesenler\mihad_corrected`; şablonlar `mihad_corrected`,
+`fluid_flow_corrected`). MiHAD CFD / OSCAR (`oscar`, `fluid_flow`) ve OSCAR Private (`oscar_private`,
+`fluid_flow_private`) emeklidir: yeni işte kullanma, önerme, geliştirme; kodlarını silme (eski projeler açılır,
+bazı dosyalar ortaktır). `mihad-cfd-canli` yalnız emekli MiHAD CFD penceresinde vardır, Corrected penceresini sürmez.
+
+Çözüm `workbench_add_system(template_id="mihad_corrected", transfer_from=<ağ hücresi>)`
 ile kurulur, `workbench_update` ile koşar, `workbench_get_update_status(wait_sec=40)` ile izlenir,
 `workbench_tail_cell_log(source="tool")` ile çözücü logu okunur, `workbench_watch_cell` FoamStudio'da izleme açar.
 
@@ -53,7 +58,8 @@ ile kurulur, `workbench_update` ile koşar, `workbench_get_update_status(wait_se
 - `bilesenler/swirler` — Swirler Designer (radyal-radyal swirler parametrik model ve analitik hesap).
 - `bilesenler/mitcad` — MitCad CAD (mitcad-cli JSON betikleri, adlı yüzeyler → STEP).
 - `bilesenler/polymesher` — polyMesher ağ üretici.
-- `bilesenler/oscar` — OSCAR / OpenFOAM çözücüleri, FGM ve FoamStudio (`GUI/foamstudio`).
+- `bilesenler/mihad_corrected` — MiHAD Corrected: etkin tek CFD çözücüsü ve FoamStudio arayüzü (`GUI/foamstudio`).
+- `bilesenler/oscar`, `bilesenler/oscar_private` — emekli çözücüler (yalnız eski projeler ve ortak dosyalar).
 - `rrs_ajan/` — radyal-radyal swirler tasarım ajanının Python araçları (`python -m rrs ...`).
 - `.claude/skills/` — ajan skill'leri (Claude Code ve OpenCode ikisi de buradan okur).
 

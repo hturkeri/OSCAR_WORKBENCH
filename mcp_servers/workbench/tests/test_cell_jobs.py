@@ -169,7 +169,7 @@ def test_live_mode_watch_tail_and_force_stop(make_cfg, tmp_path):
     assert job.state == "done"
     with FakeBridge(cfg) as fb:
         from workbench.core.remote_ops import execute
-        execute(fb.project, "add_system", {"template_id": "fluid_flow"})
+        execute(fb.project, "add_system", {"template_id": "fluid_flow_corrected"})
         fb.cell_jobs = [{"cell": "A2", "tool": "polymesher", "state": "running", "phase": "mesh",
                          "job_dir": str(job.job_dir), "log": str(step_log), "elapsed_s": 1.0}]
 

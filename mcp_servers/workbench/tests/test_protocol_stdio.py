@@ -75,7 +75,7 @@ def test_stdio_full_flow(tmp_path):
             assert sw["result"]["system"]["template_id"] == "swirler_designer"
             await call("delete_system", {"system": "A", "project": prj})
             ap = await call("apply_operations", {"project": prj, "operations": [
-                {"action": "add_system", "args": {"template_id": "fluid_flow", "as": "ff"}},
+                {"action": "add_system", "args": {"template_id": "fluid_flow_corrected", "as": "ff"}},
                 {"action": "set_cell_settings", "args": {"cell": "$ff:geometry", "settings": {"pcad": "m.pcad"}}}]})
             assert ap["ok"] and ap["saved"]
             t_flow = time.monotonic()
@@ -116,7 +116,7 @@ def test_real_gui_live_mode(tmp_path):
             pid = ow["session"]["pid"]
             state["pid"] = pid
             state["launcher"] = ow.get("launcher_pid")
-            r = await call("add_system", {"template_id": "fluid_flow"})
+            r = await call("add_system", {"template_id": "fluid_flow_corrected"})
             assert r["mode"] == "live" and r["session"] == pid and r["saved"] is False
             ap = await call("apply_operations", {"operations": [
                 {"action": "add_system", "args": {"template_id": "results", "as": "r"}},

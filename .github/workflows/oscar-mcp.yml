@@ -4,10 +4,12 @@ name: OSCAR MCP
 on:
   push:
     branches: [main]
-    paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/core/**", ".github/workflows/oscar-mcp.yml"]
+    paths: ["mcp_servers/oscar/**", "bilesenler/oscar/GUI/foamstudio/core/**",
+            "bilesenler/mihad_corrected/GUI/foamstudio/core/**", ".github/workflows/oscar-mcp.yml"]
   pull_request:
     paths: ["mcp_servers/oscar/**", "mcp_servers/mihad_cfd_canli/**", "mcp_servers/mihad_canli/mihad_mcp_kopru.py",
-            "bilesenler/oscar/GUI/foamstudio/**", "bilesenler/oscar/GUI/tests/**", ".github/workflows/oscar-mcp.yml"]
+            "bilesenler/oscar/GUI/foamstudio/**", "bilesenler/mihad_corrected/GUI/foamstudio/core/**",
+            "bilesenler/oscar/GUI/tests/**", ".github/workflows/oscar-mcp.yml"]
   workflow_dispatch:
 
 permissions:

@@ -132,8 +132,8 @@ def test_file_mode_full_flow(cfg):
         assert cp["saved"] and prj.endswith("ilk.wbpj")
         again = await call(c, "create_project", {"path": "akis/ilk.wbpj"}, ok=False)
         assert "[conflict]" in text_of(again)
-        ops = [{"action": "add_system", "args": {"template_id": "fluid_flow", "title": "Akış", "as": "ff"}},
-               {"action": "add_system", "args": {"template_id": "oscar", "transfer_from": "$ff:mesh", "as": "os"}}]
+        ops = [{"action": "add_system", "args": {"template_id": "fluid_flow_corrected", "title": "Akış", "as": "ff"}},
+               {"action": "add_system", "args": {"template_id": "mihad_corrected", "transfer_from": "$ff:mesh", "as": "os"}}]
         dry = (await call(c, "apply_operations", {"operations": ops, "dry_run": True, "project": prj})).structured_content
         assert dry["result"]["dry_run"] and not dry["changed"] and not dry["saved"]
         ap = (await call(c, "apply_operations", {"operations": ops, "project": prj})).structured_content
@@ -203,7 +203,7 @@ def test_error_paths(cfg):
     async def body(c):
         cp = (await call(c, "create_project", {"path": "hata.wbpj"})).structured_content
         prj = cp["project_path"]
-        await call(c, "add_system", {"template_id": "fluid_flow", "project": prj})
+        await call(c, "add_system", {"template_id": "fluid_flow_corrected", "project": prj})
         r = await call(c, "connect_cells", {"src": "A5", "dst": "A1", "kind": "transfer", "project": prj}, ok=False)
         t = text_of(r)
         assert "[rule]" in t and re.search("[ığüşöçİ]", t), t
@@ -246,7 +246,7 @@ def test_no_qt_in_server_process():
 def test_journal_path_suffix_and_unfulfilled_hint(cfg):
     async def body(c):
         prj = (await call(c, "create_project", {"path": "g/p.wbpj"})).structured_content["project_path"]
-        await call(c, "add_system", {"template_id": "fluid_flow", "project": prj})
+        await call(c, "add_system", {"template_id": "fluid_flow_corrected", "project": prj})
         r = await call(c, "save_project", {"project": prj, "journal_path": "g/ayar.json"}, ok=False)
         assert "[invalid]" in text_of(r)
         r = await call(c, "save_project", {"project": prj, "journal_path": str(REPO / "run_workbench.py")}, ok=False)

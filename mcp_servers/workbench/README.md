@@ -149,18 +149,20 @@ Kaynaklar: `workbench://templates`, `workbench://connection-rules`, `workbench:/
 
 ## Tipik akışlar
 
-**Geometri → Ağ → OSCAR kurmak (tek atomik çağrı):**
+**Geometri → Ağ → MiHAD Corrected kurmak (tek atomik çağrı):**
 
 ```json
 apply_operations(project="calisma/akis.wbpj", operations=[
   {"action": "add_system", "args": {"template_id": "mesh", "title": "Ağ", "as": "m"}},
   {"action": "replace_cell_source", "args": {"cell": "$m:geometry", "template_id": "external_data",
      "settings": {"file": "C:/veri/kanal.step"}, "as": "ext"}},
-  {"action": "add_system", "args": {"template_id": "oscar", "transfer_from": "$m:mesh", "as": "cfd"}}
+  {"action": "add_system", "args": {"template_id": "mihad_corrected", "transfer_from": "$m:mesh", "as": "cfd"}}
 ])
 ```
 
-Önce `dry_run=true` ile önizleyin. Hepsi tek sistemde isteniyorsa `add_system(template_id="fluid_flow")`.
+Önce `dry_run=true` ile önizleyin. Hepsi tek sistemde isteniyorsa `add_system(template_id="fluid_flow_corrected")`.
+Emekli çözücü şablonları (`fluid_flow`, `oscar`, `fluid_flow_private`, `oscar_private`) `rule` hatasıyla reddedilir;
+`list_templates` bunları `retired: true` ve `replaced_by` ile gösterir.
 
 **Hücre bağlamak:**
 

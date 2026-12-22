@@ -1,6 +1,6 @@
-"""Tek sektör can yanma odası CFD vakası (OSCAR / FoamStudio çekirdeği): önce reaksiyonsuz, sonra reaktif FGM.
+"""Tek sektör can yanma odası CFD vakası (MiHAD Corrected / FoamStudio çekirdeği): önce reaksiyonsuz, sonra reaktif FGM.
 
-Vaka `foamstudio.core.model.CaseModel` ile kurulur ve `casewriter.CaseWriter` ile yazılır (Workbench OSCAR Kurulum
+Vaka `foamstudio.core.model.CaseModel` ile kurulur ve `casewriter.CaseWriter` ile yazılır (Workbench MiHAD Kurulum
 hücresiyle aynı yol). Sınır koşullarının bütün sayıları isterlerden, ön tasarım çıktısından ve kurallardan gelir.
 
 Sınır koşulları (yama adları rrs.mitcad.YAMALAR):
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import kurallar as kr
 from .kaynak import Defter
-from .yollar import BILESENLER, foamstudio_ice_aktar, swirler_ice_aktar
+from .yollar import COZUCU, foamstudio_ice_aktar, swirler_ice_aktar
 
 # IUPAC standart atom kütleleri [g/mol]
 ATOM = {"C": 12.011, "H": 1.008, "O": 15.999, "N": 14.007}
@@ -269,7 +269,7 @@ def _kurulum():
     fm, _cw = foamstudio_ice_aktar()
     from foamstudio.core import foamenv
     kokler = [os.environ.get(k, "") for k in ("RRS_FOAM_ROOT", "MTAGWB_FOAM_ROOT", "FOAMSTUDIO_FOAM_ROOT")]
-    kokler += [str(BILESENLER / "oscar" / "openfoam"), str(BILESENLER / "oscar" / "runtime" / "windows")]
+    kokler.append(str(COZUCU / "openfoam"))
     for k in kokler:
         if not k:
             continue
@@ -295,7 +295,7 @@ def calistir(vaka, cekirdek: int = 1) -> dict:
         elif shutil.which(app):
             komutlar.append(([app, *args, "-case", str(vaka)], None, app))
         else:
-            return {"durum": "openfoam_yok", "mesaj": f"{app} bulunamadı. OSCAR çalışma zamanını RRS_FOAM_ROOT ile "
+            return {"durum": "openfoam_yok", "mesaj": f"{app} bulunamadı. MiHAD Corrected çalışma zamanını RRS_FOAM_ROOT ile "
                                                      "verin ya da OpenFOAM ortamını (etc/bashrc) yükleyin.",
                     "komutlar": [[a] + b for a, b in adimlar]}
     for cmd, env, app in komutlar:
