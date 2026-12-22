@@ -243,7 +243,7 @@ class SpeciesModelDialog(FluentDialog):
         fl.addRow("Grid Refinement Slope", self.slope)
         fl.addRow("Grid Refinement Curvature", self.curve)
         self.tout = NumEdit(f.flame_timeout)
-        fl.addRow("Time Limit per Flamelet", with_unit(self.tout, "s"))
+        fl.addRow("Time Limit per Flamelet Attempt", with_unit(self.tout, "s"))
         self.cpu = NumEdit(f.max_cpu, integer=True)
         fl.addRow("Number of CPU Processes", self.cpu)
         self.mdir = QLineEdit(f.manifold_dir)

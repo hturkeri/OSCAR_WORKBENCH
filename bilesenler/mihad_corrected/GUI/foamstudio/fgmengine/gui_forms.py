@@ -4,8 +4,8 @@ from dataclasses import asdict
 from PySide6.QtWidgets import (QWidget,QFormLayout,QCheckBox,QComboBox,QSpinBox,QLineEdit,QHBoxLayout,QPushButton,QFileDialog,QScrollArea)
 LABELS={'mechanism':'Kimyasal mekanizma','fuel':'Yakıt bileşimi (mol)','oxidizer':'Oksitleyici bileşimi (mol)',
  'fuel_temperature':'Yakıt sıcaklığı [K]','oxidizer_temperature':'Oksitleyici sıcaklığı [K]','pressure':'Basınç [Pa]',
- 'z_count':'Z düğüm sayısı','z_cluster_power':'Stokiyometri çevresi sıklaştırma','flame_timeout':'Alev çözümü zaman sınırı [s]',
- 'c_count':'c düğüm sayısı','width':'Alev genişliği [m]','progress':'İlerleme değişkeni tür ağırlıkları','slope':'Ağ slope kriteri',
+ 'z_count':'Z düğüm sayısı','z_cluster_power':'Stokiyometri çevresi sıklaştırma','flame_timeout':'Alev denemesi başına zaman sınırı [s]',
+ 'c_count':'c düğüm sayısı','width':'Alev genişliği [m] (0 = otomatik)','progress':'İlerleme değişkeni tür ağırlıkları','slope':'Ağ slope kriteri',
  'curve':'Ağ curve kriteri','defect_number':'η düğüm sayısı (−1…1)','minimum_temperature':'Minimum sıcaklık [K]',
  'temperature_rise':'Maksimum sıcaklık artımı [K]','flame_type':'Alev tipi','counterflow_k':'Counterflow K [1/s]',
  'max_cpu':'Kullanılacak CPU İşlemci Sayısı','solver':'Çözücü','region':'Akışkan bölgesi','pressure_tolerance':'Bağıl basınç toleransı','enforce_pressure_tolerance':'Tablo basınç toleransı aşılırsa durdur',
