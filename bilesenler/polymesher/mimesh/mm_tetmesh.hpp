@@ -30,6 +30,7 @@ struct TetMeshReport
     double minDihedral = 180, seconds = 0;
     std::size_t below5 = 0, below10 = 0, below20 = 0;
     std::size_t edgeFlips = 0, faceFlips = 0, moves = 0, splits = 0, odtRounds = 0;
+    std::size_t chainBad = 0, chainFixed = 0; // sliverChain: tets below the limit after the single flips, removed by flip chains
     std::size_t wellCentred = 0; // tets whose circumcentre is inside with all barycentric coordinates >= 0.04 (polyMesher's dual rule)
     std::string odtStop; // why the ODT rounds ended early (empty: all rounds done or nothing to move)
 };
@@ -205,8 +206,17 @@ struct TetMeshOptions
     double latticeGap = 0.6;   // fill 1: no point closer than latticeGap x (mean of the two sizes) to a boundary point
     double sliverFix = 0;      // without qualityFlips: flips / moves on the tets below this quality only (local, after ODT)
     double flatSplit = 0;      // without qualityFlips: > 0: a tet of four fixed points below this quality (flat) gets a point at its centroid
+    double sliverChain = 0;    // without qualityFlips: > 0: tets still below this SHAPE (Delaunay3::shape, the caller's measure) after sliverFix: chains of ring re-triangulations (Delaunay3::chainFix)
+    int sliverChainDepth = 3;  // sliverChain: steps a chain may take after its first one
+    double sliverEmbeddedBelow = 1e300; // sliverChain: a sliver with an embedded input point (on no boundary triangle) is repaired only below this shape
+    double sliverRingBelow = 1e300; // sliverRingSplit: only the slivers below this shape get a point (the others stay)
+    double sliverRingSplit = 0; // sliverChain: > 0: a sliver the chains leave gets a point inside the ring of one of its edges when every new tet is above this shape
 };
 
+struct ChainTotals
+{
+    std::size_t bad = 0, left = 0, moves = 0, fixed = 0, flips = 0, splits = 0;
+};
 inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshOptions& opt = TetMeshOptions())
 {
     TetMeshReport rep;
@@ -724,6 +734,75 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         {
             const auto im = dt.improve(region, opt.sliverFix, 6, int(in.numPoints()));
             rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
+        }
+        // what the single flips leave (flat tets between two layers of fixed points: layer cap nodes and their seed
+        // points): short flip chains, no new point
+        if (opt.sliverChain > 0)
+        {
+            ChainTotals ct;
+            // embedded input points: those on no boundary triangle (the seed points of a layer cap)
+            std::vector<char> embedded(in.numPoints(), 1);
+            for (int v : in.tri) embedded[std::size_t(v)] = 0;
+            for (int round = 0; round < 3; ++round)
+            {
+                // the tets below the limit, worst first (one pass over the mesh per round)
+                std::vector<std::pair<double, int>> bad;
+                auto collect = [&] {
+                    bad.clear();
+                    for (std::size_t t = 0; t < dt.slots(); ++t)
+                        if (dt.alive(int(t)) && t < region.size() && region[t] >= 0)
+                        {
+                            const double q = dt.shape(int(t));
+                            if (!(q < opt.sliverChain)) continue;
+                            // one with an embedded point is the caller's (it moves the point), unless it is flat
+                            bool emb = false;
+                            for (int i = 0; i < 4 && !emb; ++i) emb = dt.vert(int(t), i) < int(in.numPoints()) && embedded[std::size_t(dt.vert(int(t), i))];
+                            if (emb && !(q < opt.sliverEmbeddedBelow)) continue;
+                            bad.push_back({q, int(t)});
+                        }
+                    std::sort(bad.begin(), bad.end());
+                };
+                auto still = [&](const std::pair<double, int>& b) { // not replaced or reshaped meanwhile
+                    return dt.alive(b.second) && std::size_t(b.second) < region.size() && region[std::size_t(b.second)] >= 0 && dt.shape(b.second) < opt.sliverChain;
+                };
+                collect();
+                if (round == 0) ct.bad = bad.size();
+                if (bad.empty()) break;
+                // 1. their free vertices move (nothing else changes)
+                std::size_t movedNow = 0;
+                for (auto& b : bad)
+                {
+                    if (!still(b)) continue;
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const int x = dt.vert(b.second, i);
+                        if (x < int(in.numPoints()) || (std::size_t(x) < pinned.size() && pinned[std::size_t(x)])) continue;
+                        if (dt.shapeSmooth(x, region)) ++movedNow;
+                        if (!still(b)) break;
+                    }
+                }
+                ct.moves += movedNow, rep.moves += movedNow;
+                // 2. flip chains, 3. a point inside the ring of one of the sliver's edges
+                const auto cs = dt.chainFix(region, bad, opt.sliverChain, opt.sliverChain, opt.sliverChainDepth);
+                rep.edgeFlips += cs.flips - cs.undone, ct.fixed += cs.fixed, ct.flips += cs.flips - cs.undone;
+                std::size_t splitNow = 0;
+                if (opt.sliverRingSplit > 0)
+                {
+                    collect(); // again: an undone chain puts its tets back in other slots
+                    for (auto& b : bad)
+                    {
+                        if (!still(b)) continue; // gone with an earlier split
+                        if (!(dt.shape(b.second) < opt.sliverRingBelow)) continue; // only poor, not flat: left as it is
+                        if (dt.ringSplit(b.second, region, std::max(opt.sliverRingSplit, dt.shape(b.second))) >= 0) ++splitNow, ++rep.splits;
+                    }
+                }
+                ct.splits += splitNow;
+                if (!movedNow && !cs.fixed && !splitNow) break;
+            }
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+                ct.left += dt.alive(int(t)) && t < region.size() && region[t] >= 0 && dt.shape(int(t)) < opt.sliverChain;
+            rep.chainBad = ct.bad, rep.chainFixed = ct.bad - std::min(ct.bad, ct.left);
+            if (zaman) std::fprintf(stderr, "  [tet] ince tet onarimi: %zu kotu tet (sekil < %.3g) -> %zu; %zu nokta tasindi, %zu zincir (%zu takas), %zu halka noktasi\n", ct.bad, opt.sliverChain, ct.left, ct.moves, ct.fixed, ct.flips, ct.splits);
         }
         // a FLAT tet of four fixed points (zero volume to rounding: two edge nodes of a periodic face and their images on
         // the other side of a sector through its axis are coplanar, the Delaunay tet of the four is flat) cannot be

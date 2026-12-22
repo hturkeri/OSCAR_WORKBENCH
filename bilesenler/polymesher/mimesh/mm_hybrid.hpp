@@ -910,6 +910,16 @@ class HybridMesher final : public kern::Mesher
         o.fill = 1, o.latticeScale = 2.2, o.latticeGap = 0.9; // inner points at once from a graded grid
         // last resort of the caller (polyMesher: the core mesh holds a zero-volume tet of four boundary nodes): split it
         if (opt("MiMesh.FlatTetSplit", 0) != 0) o.flatSplit = 1e-9;
+        // slivers the single flips leave between fixed points (layer cap nodes and their seed points): flip chains, then
+        // a point inside an edge ring (mm_tet.hpp: chainFix, ringSplit). 0 turns them off
+        o.sliverChain = 0.11, o.sliverRingSplit = 0.11; // polyMesher counts the tets below 0.1 (TETQ, capSeedMinTet)
+        // a sliver with a seed point (an embedded point: on no boundary triangle) is repaired here only when it is FLAT
+        // (zero volume to rounding: polyMesher takes all its cap seeds back for one of them); the merely poor ones are
+        // polyMesher's (its local seed repair moves the seed), as before: flips in the cap / seed layer left cells below
+        // the limits in the dual (tests/mimesh_kapi.sh, parcali_sektor). Slivers without a seed are all repaired here
+        o.sliverEmbeddedBelow = 1e-9;
+        if (const char* e = std::getenv("MIMESH_TET_TOHUM_ALT")) o.sliverEmbeddedBelow = std::atof(e);
+        if (const char* e = std::getenv("MIMESH_TET_HALKA_ALT")) o.sliverRingBelow = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_ODT")) o.odtRounds = std::atoi(e), o.qualityFlips = o.odtRounds == 0;
         if (const char* e = std::getenv("MIMESH_TET_INCE")) o.refine = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_SLIVER")) o.sliverFix = std::atof(e);
@@ -949,6 +959,19 @@ class HybridMesher final : public kern::Mesher
                     TetInput alt;
                     const std::string file = std::string(f) + "_" + std::to_string(++nLoad) + "_v" + std::to_string(v) + ".tet";
                     if (loadTetInput(alt, file)) alt.size = in.size, in = std::move(alt), std::fprintf(stderr, "[MIMESH-TET] girdi dosyadan: %s\n", file.c_str());
+                }
+                // debug: every input of this run -> <prefix>_<n>_v<tag>.tet (the names MIMESH_TET_GIRDI_YERINE reads; the
+                // tet core alone can then be rerun off-line on the real boundary + embedded points)
+                if (const char* pre = std::getenv("MIMESH_TET_GIRDI_DOSYA"))
+                {
+                    static int nSave = 0;
+                    const std::string file = std::string(pre) + "_" + std::to_string(++nSave) + "_v" + std::to_string(v) + ".tet";
+                    saveTetInput(in, file);
+                    if (FILE* fb = std::fopen((file + ".boy").c_str(), "w")) // the target size at every input point
+                    {
+                        for (std::size_t i = 0; i < in.numPoints(); ++i) std::fprintf(fb, "%.17g\n", in.size(in.xyz[3 * i], in.xyz[3 * i + 1], in.xyz[3 * i + 2]));
+                        std::fclose(fb);
+                    }
                 }
                 ins.push_back(std::move(in)), todo.push_back(v);
             }
