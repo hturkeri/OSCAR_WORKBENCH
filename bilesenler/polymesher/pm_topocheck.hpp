@@ -66,17 +66,22 @@ inline BoundaryTopo boundaryTopo(int nF, int nI, int nP, int nCells, const int* 
     // lists share their smallest vertex, so the sort is done per smallest vertex (counting sort by it, then the
     // few faces of a vertex sorted by the same key) - the same neighbour pairs as one sort of all faces, without
     // a vector per face.  Performance only: dup / dupWall are the same counts.
-    long dup = 0, dupWall = 0;
+    // faces that list a point twice (a spike a-b-a or a figure of eight: zero area, OpenFOAM "faces inside another
+    // face"); none may pass silently
+    long dup = 0, dupWall = 0, repeated = 0;
     {
         std::vector<size_t> vs(size_t(nF) + 1, 0);
         for (int f = 0; f < nF; ++f) vs[f + 1] = vs[f] + getFace(f).size();
         std::vector<int> sv(vs[nF]);
-#pragma omp parallel for num_threads(nT) schedule(dynamic, 4096)
+        // (faces that list a point twice are counted here, on the sorted vertex list of the face: the count of the
+        // former serial loop that sorted a copy of every face again)
+#pragma omp parallel for num_threads(nT) schedule(dynamic, 4096) reduction(+ : repeated)
         for (int f = 0; f < nF; ++f)
         {
             const auto fv = getFace(f);
             std::copy(fv.begin(), fv.end(), sv.begin() + vs[f]);
             std::sort(sv.begin() + vs[f], sv.begin() + vs[f + 1]);
+            repeated += std::adjacent_find(sv.begin() + vs[f], sv.begin() + vs[f + 1]) != sv.begin() + vs[f + 1];
         }
         std::vector<int> bs(size_t(nP) + 1, 0), bf;
         for (int f = 0; f < nF; ++f)
@@ -120,36 +125,42 @@ inline BoundaryTopo boundaryTopo(int nF, int nI, int nP, int nCells, const int* 
             for (size_t i = 1; i < e.size(); ++i) dup++, dupWall += e[i] >= nI && e[i - 1] >= nI;
         }
     }
-    std::unordered_map<uint64_t, int> val, dir;
-    for (int f = nI; f < nF; ++f)
+    // Boundary edges: uses and direction balance per edge.  The (edge key, direction) records are sorted by the key and
+    // the runs of equal keys counted - the same two integer counts as the former hash maps (edge -> uses, edge ->
+    // direction sum), whatever the order inside a run.
+    long nonManifold = 0, misoriented = 0;
     {
-        const auto fv = getFace(f);
-        const size_t n = fv.size();
-        for (size_t i = 0; i < n; ++i)
+        size_t nE = 0;
+        for (int f = nI; f < nF; ++f) nE += getFace(f).size();
+        std::vector<std::pair<uint64_t, int>> ed;
+        ed.reserve(nE);
+        for (int f = nI; f < nF; ++f)
         {
-            const uint32_t a = uint32_t(fv[i]), b = uint32_t(fv[(i + 1) % n]);
-            const uint64_t k = a < b ? (uint64_t(a) << 32 | b) : (uint64_t(b) << 32 | a);
-            val[k]++, dir[k] += a < b ? 1 : -1;
+            const auto fv = getFace(f);
+            const size_t n = fv.size();
+            for (size_t i = 0; i < n; ++i)
+            {
+                const uint32_t a = uint32_t(fv[i]), b = uint32_t(fv[(i + 1) % n]);
+                const uint64_t k = a < b ? (uint64_t(a) << 32 | b) : (uint64_t(b) << 32 | a);
+                ed.push_back({k, a < b ? 1 : -1});
+            }
+        }
+        std::sort(ed.begin(), ed.end());
+        for (size_t i = 0; i < ed.size();)
+        {
+            size_t j = i;
+            int d = 0;
+            while (j < ed.size() && ed[j].first == ed[i].first) d += ed[j].second, ++j;
+            nonManifold += j - i != 2, misoriented += d != 0;
+            i = j;
         }
     }
-    long nonManifold = 0, misoriented = 0;
-    for (auto& [k, n] : val) nonManifold += n != 2, misoriented += dir[k] != 0;
     std::vector<int> par(size_t(std::max(nCells, 0)));
     std::iota(par.begin(), par.end(), 0);
-    std::function<int(int)> root = [&](int c) { while (par[c] != c) c = par[c] = par[par[c]]; return c; };
+    auto root = [&](int c) { while (par[c] != c) c = par[c] = par[par[c]]; return c; };
     for (int f = 0; f < nI; ++f) par[root(owner[f])] = root(neigh[f]);
     long regions = 0;
     for (int c = 0; c < nCells; ++c) regions += root(c) == c;
-    // faces that list a point twice (a spike a-b-a or a figure of eight: zero area, OpenFOAM "faces inside another
-    // face"); none may pass silently
-    long repeated = 0;
-    for (int f = 0; f < nF; ++f)
-    {
-        const auto fv = getFace(f);
-        std::vector<int> s(fv.begin(), fv.end());
-        std::sort(s.begin(), s.end());
-        repeated += std::adjacent_find(s.begin(), s.end()) != s.end();
-    }
     R.dup = dup, R.dupWall = dupWall, R.nonManifold = nonManifold, R.misoriented = misoriented, R.regions = regions, R.repeated = repeated;
     return R;
 }

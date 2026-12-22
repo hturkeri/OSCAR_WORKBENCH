@@ -21,6 +21,9 @@
 #include <cstdint>
 #include <utility>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace pfc
 {
@@ -77,9 +80,10 @@ inline char pairRule(const FA& A, const FB& B, int n)
 }
 
 // nPoints: number of points; nFaces faces, faceOf(f) returns a vertex list (operator[], size()).  wantFlags: fill
-// r.flag; maxPairs: failing pairs kept for diagnostics.
+// r.flag; maxPairs: failing pairs kept for diagnostics.  nThreads: threads of the pair loop (0: the OpenMP default - which
+// is 1 once Gmsh has set its own thread count, so the caller passes its own number).
 template <class FaceOf>
-inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& faceOf, bool wantFlags = false, size_t maxPairs = 0)
+inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& faceOf, bool wantFlags = false, size_t maxPairs = 0, int nThreads = 0)
 {
     FaceFaceResult r;
     // point -> faces (CSR, ascending face ids)
@@ -97,7 +101,10 @@ inline FaceFaceResult checkFaceFaces(int nPoints, int nFaces, const FaceOf& face
     std::vector<char> fl, own(size_t(nFaces), 0);
     long dup = 0, baf = 0, ord = 0;
 #ifdef _OPENMP
-#pragma omp parallel reduction(+ : dup, baf, ord)
+    const int nT = nThreads > 0 ? nThreads : omp_get_max_threads();
+#pragma omp parallel num_threads(nT) reduction(+ : dup, baf, ord)
+#else
+    (void)nThreads;
 #endif
     {
         std::vector<int> nb; // neighbour faces with a higher index, one entry per shared point (reused)

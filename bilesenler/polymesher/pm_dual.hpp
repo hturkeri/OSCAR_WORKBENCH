@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <sstream>
@@ -1197,6 +1198,7 @@ struct Work
     // move a point and refresh the geometry of its faces and cells ('cells' = cellsOfPoint(p))
     void setPoint(int p, V3 x, const std::vector<int>& cells)
     {
+        edgeRecsHave = false; // (a point moved outside tryMerge: the kept short-edge records are not used again)
         pts[p] = x;
         for (int f : pf[p]) faceUpdate(f);
         for (int c : cells) cellUpdate(c);
@@ -1298,6 +1300,9 @@ struct Work
         if (!blockedCell.empty())
             for (int c : cells)
                 if (blockedCell[c]) return ++nBlocked, R_STALE;
+        if (int(candDirty.size()) == nCells) // (edgeCandidates, incremental form) whatever the outcome of the attempt
+            for (int c : cells)
+                if (!candDirty[c]) candDirty[c] = 1, candDirtyList.push_back(c);
         const double Jb = worstJ(cells);
         Saved S;
         for (int f : touched) S.faces.push_back({f, faces[f]}), S.fDead.push_back({f, fDead[f]}), S.fGeom.push_back({f, {fC[f], fS[f]}}), S.fFl.push_back({f, fFlat[f]});
@@ -1417,16 +1422,49 @@ struct Work
     // Short-edge candidates (section 5).  General cells: R_c = max(R0, 2 AR_c) on every face of the cell.  Prism
     // cells: only their cap faces are examined (the edges along the layer path are never candidates), R = R0, and
     // the short edge must pass the guard l^2 < H_min^2 over the prisms that hold the edge in a cap.
+    // Incremental form (exact): the records of a call are kept with the cell they came from (few: only the candidate
+    // edges), and every merge attempt marks the cells of the faces it touches (tryMerge: candDirty).  A record of the
+    // pair (face f, cell c) depends only on the vertices of f and on the faces / centre of c, and every change of
+    // these goes through tryMerge, which touches c.  So the next call keeps the records of the unmarked cells and
+    // computes those of the marked cells again (their alive faces: cf) - the same set of records as the full scan;
+    // the list below is sorted and grouped, so the order of the records does not matter (records of one edge carry
+    // the same l2: the squares of the same or the negated edge vector).  PM_VERIFY compares with the full scan.
+    struct EdgeRec
+    {
+        uint64_t key;
+        double l2;
+        int kind; // 0 general cell, 1 prism cell
+        double H2;
+        int c; // the cell of the record
+    };
+    mutable std::vector<EdgeRec> edgeRecs;      // records of the last edgeCandidates call
+    mutable bool edgeRecsHave = false;
+    mutable double edgeRecsR0 = 0, edgeRecsHmin = 0;
+    mutable std::vector<char> candDirty;        // per cell: touched by a merge attempt since that call
+    mutable std::vector<int> candDirtyList;
     std::vector<EdgeCand> edgeCandidates(double R0, double hmin, EdgeCandStats* st = nullptr) const
     {
-        std::vector<double> ar(nCells, -1.0);
-        struct Rec
+        const bool incr = edgeRecsHave && edgeRecsR0 == R0 && edgeRecsHmin == hmin && int(candDirty.size()) == nCells;
+        static const bool verify = std::getenv("PM_VERIFY") != nullptr;
+        EdgeCandStats st0;
+        if (st) st0 = *st;
+        std::vector<EdgeCand> out = edgeCandidatesOf(R0, hmin, st, incr);
+        if (incr && verify)
         {
-            uint64_t key;
-            double l2;
-            int kind; // 0 general cell, 1 prism cell
-            double H2;
-        };
+            EdgeCandStats a = st0, *pa = st ? &a : nullptr;
+            const std::vector<EdgeRec> keepRecs = edgeRecs; // (the full scan below stores its own records: the same set)
+            const std::vector<EdgeCand> full = edgeCandidatesOf(R0, hmin, pa, false);
+            bool same = full.size() == out.size() && keepRecs.size() == edgeRecs.size();
+            for (size_t i = 0; same && i < full.size(); ++i) same = full[i].l2 == out[i].l2 && full[i].a == out[i].a && full[i].b == out[i].b;
+            if (same && st) same = a.poly == st->poly && a.prism == st->prism && a.prismGuardRejected == st->prismGuardRejected && a.hmin == st->hmin;
+            if (!same) throw std::runtime_error("PM_VERIFY: incremental short-edge candidates differ from the full scan");
+        }
+        return out;
+    }
+    std::vector<EdgeCand> edgeCandidatesOf(double R0, double hmin, EdgeCandStats* st, bool incr) const
+    {
+        std::vector<double> ar(incr ? 0 : nCells, -1.0);
+        typedef EdgeRec Rec;
         std::vector<Rec> recs;
         auto capDist2 = [&](int c) {
             V3 m[2];
@@ -1442,7 +1480,7 @@ struct Work
         // Several threads (host sets 'threads'): the aspect of every non-prism cell first (a pure function of the
         // cell: the same value the lazy cache would hold), then the records per fixed block of faces, concatenated
         // in block order - the vector of the serial loop, sorted by the same serial sort below.
-        const int nT = std::max(1, std::min(threads, nF / 20000));
+        const int nT = incr ? 1 : std::max(1, std::min(threads, nF / 20000));
         if (nT > 1)
         {
 #pragma omp parallel for num_threads(nT) schedule(static)
@@ -1450,6 +1488,20 @@ struct Work
                 if (!prism[c]) ar[c] = cellAspect(c);
         }
         std::vector<std::vector<Rec>> part(nT);
+        // the records of the pair (face f, cell c); l2: the squared edge lengths of f; arc: aspect of c (general cell)
+        auto faceCell = [&](int f, int c, const std::vector<double>& l2, double arc, std::vector<Rec>& out) {
+            const auto& fv = faces[f];
+            const int n = int(fv.size());
+            const bool pr = prism[c] != 0;
+            const double R = edgeRatioFor(R0, pr ? 0.0 : arc, pr);
+            const double H2 = pr ? capDist2(c) : 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                const int j = (i + 1) % n, r = shortEdgeCandidate(l2[i], l2[j], R, hmin);
+                if (r & 1) out.push_back({ekey(fv[i], fv[j]), l2[i], pr, H2, c});
+                if (r & 2) out.push_back({ekey(fv[j], fv[(j + 1) % n]), l2[j], pr, H2, c});
+            }
+        };
         auto faceRange = [&](int t, int f0, int f1) {
             std::vector<double> l2;
             std::vector<Rec>& out = nT > 1 ? part[t] : recs;
@@ -1466,24 +1518,44 @@ struct Work
                     const bool pr = prism[c] != 0;
                     if (pr && caps[c][0] != f && caps[c][1] != f) continue;
                     if (!pr && ar[c] < 0) ar[c] = cellAspect(c);
-                    const double R = edgeRatioFor(R0, pr ? 0.0 : ar[c], pr);
-                    const double H2 = pr ? capDist2(c) : 0.0;
-                    for (int i = 0; i < n; ++i)
-                    {
-                        const int j = (i + 1) % n, r = shortEdgeCandidate(l2[i], l2[j], R, hmin);
-                        if (r & 1) out.push_back({ekey(fv[i], fv[j]), l2[i], pr, H2});
-                        if (r & 2) out.push_back({ekey(fv[j], fv[(j + 1) % n]), l2[j], pr, H2});
-                    }
+                    faceCell(f, c, l2, pr ? 0.0 : ar[c], out);
                 }
             }
         };
-        if (nT <= 1) faceRange(0, 0, nF);
+        if (incr)
+        {
+            for (const Rec& r : edgeRecs)
+                if (!candDirty[r.c]) recs.push_back(r);
+            std::vector<double> l2;
+            for (int c : candDirtyList)
+            {
+                const bool pr = prism[c] != 0;
+                const double arc = pr ? 0.0 : cellAspect(c);
+                for (int f : cf[c])
+                {
+                    if (fDead[f]) continue;
+                    if (pr && caps[c][0] != f && caps[c][1] != f) continue;
+                    const auto& fv = faces[f];
+                    const int n = int(fv.size());
+                    l2.resize(n);
+                    for (int i = 0; i < n; ++i) l2[i] = norm2(pts[fv[i]] - pts[fv[(i + 1) % n]]);
+                    faceCell(f, c, l2, arc, recs);
+                }
+            }
+        }
+        else if (nT <= 1) faceRange(0, 0, nF);
         else
         {
 #pragma omp parallel for num_threads(nT) schedule(static, 1)
             for (int t = 0; t < nT; ++t) faceRange(t, int(int64_t(nF) * t / nT), int(int64_t(nF) * (t + 1) / nT));
             for (auto& v : part) recs.insert(recs.end(), v.begin(), v.end());
         }
+        // the records of this call for the next one; the marks start again
+        edgeRecs = recs, edgeRecsHave = true, edgeRecsR0 = R0, edgeRecsHmin = hmin;
+        if (int(candDirty.size()) != nCells) candDirty.assign(nCells, 0);
+        else
+            for (int c : candDirtyList) candDirty[c] = 0;
+        candDirtyList.clear();
         std::sort(recs.begin(), recs.end(), [](const Rec& x, const Rec& y) { return x.key != y.key ? x.key < y.key : x.kind < y.kind; });
         // an edge that lies in a cap of a prism must pass the guard of ALL prisms holding it; H_min over them
         std::vector<EdgeCand> out;

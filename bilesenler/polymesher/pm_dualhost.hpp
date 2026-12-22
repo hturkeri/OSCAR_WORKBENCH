@@ -935,6 +935,8 @@ struct DualCleanupReuse
     std::vector<std::array<int, 2>> caps;
     std::vector<pmd::Work::EdgeCand> edges;
     pmd::EdgeCandStats edgeStats;
+    std::vector<pmd::Work::EdgeRec> edgeRecs; // the records behind 'edges' (pmd::Work::edgeCandidates, incremental form)
+    double edgeR0 = 0, edgeHmin = 0;
 };
 static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector<char>* blPts, const BlJoin* J, double bboxMin, PolyMesh& out,
                         std::vector<int>& newId, const std::vector<char>* blockedCells = nullptr, long* nBlocked = nullptr,
@@ -979,7 +981,18 @@ static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector
             if (pass == 0 && reuse)
             {
                 // the first pass of a repeated cleanup starts from the same mesh: the same candidates
-                if (!again) reuse->edges = W.edgeCandidates(s.edgeRatio, s.edgeMinLength, &reuse->edgeStats);
+                if (!again)
+                {
+                    reuse->edges = W.edgeCandidates(s.edgeRatio, s.edgeMinLength, &reuse->edgeStats);
+                    reuse->edgeRecs = W.edgeRecs, reuse->edgeR0 = W.edgeRecsR0, reuse->edgeHmin = W.edgeRecsHmin;
+                }
+                else
+                {
+                    // the same mesh as when these records were made: the working copy starts with them, unmarked, so
+                    // the candidates of the second pass are found from the cells this round's merges touch
+                    W.edgeRecs = reuse->edgeRecs, W.edgeRecsR0 = reuse->edgeR0, W.edgeRecsHmin = reuse->edgeHmin, W.edgeRecsHave = true;
+                    W.candDirty.assign(size_t(W.nCells), 0), W.candDirtyList.clear();
+                }
                 es = reuse->edgeStats;
                 W.mergeEdges(s.edgeRatio, s.edgeMinLength, Jgate, ms, nullptr, &reuse->edges);
             }
@@ -1298,15 +1311,19 @@ static long dualScore(const Quality& q) { return 1000L * (q.negVol + q.negPyr) +
 // here when the stage ran).  J / blProtected: layer structure of a joined BL-first mesh (remapped on success).
 // trackOut (optional): receives the incremental check (QualityTracker) of the new mesh when the stage changed it -
 // the check of the trial mesh is then made with it (make() = checkQuality) and the caller goes on with it.
+// qKnown: q already is checkQuality(mesh) with the limits of cfg (the caller has just computed it for this very mesh):
+// the check at the start is not repeated.
 static bool dualCleanupStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJoin* J, std::vector<char>* blProtected,
-                             std::unique_ptr<QualityTracker>* trackOut = nullptr)
+                             std::unique_ptr<QualityTracker>* trackOut = nullptr, bool qKnown = false)
 {
     if (!cfg.dual.edgeMerge && !cfg.dual.smallFace) return false;
     Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
     for (auto& p : mesh.pts)
         lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}, hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
     const double Lmin = std::min({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
-    const Quality q0 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
+    if (qKnown && std::getenv("PM_VERIFY") && !sameQuality(q, checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness)))
+        throw std::runtime_error("PM_VERIFY: dualCleanupStage: the quality handed in is not that of the mesh");
+    const Quality q0 = qKnown ? q : checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
     q = q0;
     if (!cfg.diagLight) dualRatioReport(mesh, "once");
     PolyMesh trial;
