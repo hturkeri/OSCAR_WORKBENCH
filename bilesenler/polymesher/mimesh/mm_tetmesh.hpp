@@ -199,7 +199,7 @@ struct TetMeshOptions
     double sliverSplit = 0.1;  // ODT rounds: slivers of four surface points below this quality get a point at their centroid
     int fill = 0;              // 1: inner points at once from a size-graded cell grid, one new Delaunay (then refinement)
     double latticeScale = 1.0; // fill 1: cell side = latticeScale x size
-    int blocks = 1;  // > 1: parallel insertion in this many fixed spatial blocks (Delaunay3::insertBatch)
+    int blocks = 1;  // > 1: parallel insertion in this many fixed spatial blocks (Delaunay3::insertBatch); 1: one by one in BRIO order (faster, see ownTets)
     int threads = 1; // threads of the parallel parts (the mesh does not depend on it)
     bool fillInsert = true;    // fill 1: grid points inserted into the recovered mesh (else one new Delaunay + recovery)
     int fillRefinePasses = 2;  // fill 1: circumcentre refinement passes after the grid (the gaps by the boundary)
@@ -223,11 +223,21 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
     const auto t0 = std::chrono::steady_clock::now();
     const bool zaman = std::getenv("MIMESH_TET_ZAMAN") != nullptr;
     auto TP = t0;
+    double CP = double(std::clock()) / CLOCKS_PER_SEC;
     auto phase = [&](const char* w) {
         if (!zaman) return;
         const auto n = std::chrono::steady_clock::now();
-        std::fprintf(stderr, "  [tet] %-12s %.3f s\n", w, std::chrono::duration<double>(n - TP).count());
-        TP = n;
+        const double c = double(std::clock()) / CLOCKS_PER_SEC; // islemci suresi (butun is parcaciklari): yuklu makinede duvar suresi yaniltir
+        long hwm = 0; // surecin o ana kadarki bellek tepesi (Linux: /proc/self/status VmHWM, kB)
+        if (FILE* f = std::fopen("/proc/self/status", "r"))
+        {
+            char line[256];
+            while (std::fgets(line, sizeof line, f))
+                if (std::sscanf(line, "VmHWM: %ld", &hwm) == 1) break;
+            std::fclose(f);
+        }
+        std::fprintf(stderr, "  [tet] %-12s %.3f s  (islemci %.3f; bellek tepesi %ld MB)\n", w, std::chrono::duration<double>(n - TP).count(), c - CP, hwm / 1024);
+        TP = n, CP = c;
     };
     Delaunay3 dt(in.xyz);
     phase("delaunay");
@@ -421,9 +431,31 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 if (zaman) std::fprintf(stderr, "  [tet] izgara blok: %zu nokta, ertelenen %zu (%zu tur; yuruyus %zu, bosluk %zu, yuva %zu), %.3f s\n", bs.points, bs.deferred1, bs.deferred2, dt.stats().deferWalk, dt.stats().deferCavity, dt.stats().deferSlots, bs.seconds);
             }
             else
-                for (std::size_t i = 0; 3 * i + 2 < pts.size(); ++i)
-                    if (dt.addSteiner(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]) >= 0) ++added;
-            if (region.size() < dt.slots()) region.resize(dt.slots(), -1);
+            {
+                // one by one, in BRIO order: random rounds of doubling size (fixed seed), each round in the cell order
+                // (spatially coherent). In the plain cell order every point lies on the front between the filled and
+                // the empty part of the volume, where the tets of the boundary-only mesh span the domain: its cavity
+                // is large every time. A random first round breaks those tets up everywhere at once.
+                const std::size_t n = pts.size() / 3;
+                std::vector<std::size_t> perm(n);
+                for (std::size_t i = 0; i < n; ++i) perm[i] = i;
+                std::mt19937_64 rr(0x5EED);
+                for (std::size_t i = n; i > 1; --i) std::swap(perm[i - 1], perm[std::size_t(rr() % i)]);
+                std::vector<std::size_t> cut{n};
+                while (cut.back() > 64) cut.push_back(cut.back() / 2);
+                cut.push_back(0);
+                std::reverse(cut.begin(), cut.end());
+                for (std::size_t j = 0; j + 1 < cut.size(); ++j)
+                {
+                    std::sort(perm.begin() + long(cut[j]), perm.begin() + long(cut[j + 1]));
+                    for (std::size_t q = cut[j]; q < cut[j + 1]; ++q)
+                    {
+                        const std::size_t i = perm[q];
+                        if (dt.addSteiner(pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]) >= 0) ++added;
+                    }
+                }
+            }
+            dt.sortTetsSpatially(opt.threads); // the tets in spatial order (classified again just below)
             if (!classifyTets(dt, in, region, rep.unreached))
             {
                 rep.why = "izgarada alan ayrimi bozuldu";
@@ -498,6 +530,9 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             cand.push_back(k);
         }
         if (cand.empty()) break;
+        // largest circumradius first. (Tried: radius classes of ratio 1.1 with the spatial slot order inside a class;
+        // the pass was ~2x faster, but the coarse Aerojet case then kept 19 tets below shape 0.1 instead of 11-13:
+        // the exact order matters where the mesh is a few cells thick.)
         std::sort(cand.begin(), cand.end(), [](const Cand& x, const Cand& y) { return x.r > y.r; });
         // points of this pass on a grid: two new points closer than 0.5 h are not both taken
         double hMinC = cand[0].h;
@@ -538,6 +573,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         }
         rep.passes = std::size_t(pass + 1);
         if (zaman) std::fprintf(stderr, "  [tet] inceltme turu %d: aday %zu, eklenen %zu\n", pass, cand.size(), added);
+        dt.sortTetsSpatially(opt.threads);
         if (!classifyTets(dt, in, region, rep.unreached))
         {
             rep.why = "iyilestirmede alan ayrimi bozuldu";
@@ -554,12 +590,13 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
     {
         const int n0 = int(in.numPoints());
         auto TZ = std::chrono::steady_clock::now();
-        auto tz = [&](const char* w) { if (std::getenv("MIMESH_TET_ZAMAN")) { auto n = std::chrono::steady_clock::now(); std::fprintf(stderr, "  [odt %d] %s %.3f\n", round, w, std::chrono::duration<double>(n - TZ).count()); TZ = n; } };
+        double CZ = double(std::clock()) / CLOCKS_PER_SEC;
+        auto tz = [&](const char* w) { if (zaman) { auto n = std::chrono::steady_clock::now(); const double c = double(std::clock()) / CLOCKS_PER_SEC; std::fprintf(stderr, "  [odt %d] %s %.3f (islemci %.3f)\n", round, w, std::chrono::duration<double>(n - TZ).count(), c - CZ); TZ = n, CZ = c; } };
         // ODT moves on the connectivity of dt: opt.odtInner Jacobi steps (circumcentres from the moved positions), each
         // move kept only if it stays in the vertex's volume (walk in dt: its boundary does not move); then one rebuild
         const std::size_t NP = dt.numAllPoints();
-        std::vector<std::array<double, 3>> pos(NP);
-        for (std::size_t v = 0; v < NP; ++v)
+        std::vector<std::array<double, 3>> pos(opt.odtInPlace ? 0 : NP); // (the in-place path moves the points themselves)
+        for (std::size_t v = 0; v < pos.size(); ++v)
         {
             const double* p = dt.point(int(v));
             pos[v] = {p[0], p[1], p[2]};
@@ -596,34 +633,136 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 if (!(r < 1e300) || !(vol > 0)) continue;
                 tcc[4 * t + 3] = vol, tok[t] = 1;
             }
+            // (the per-vertex sums above: slot order, as the lists below are; summed there on all threads)
+            // vertex -> tets lists of the free points (counting sort over the slots: every list in slot order)
+            const std::size_t NF = NP - std::size_t(n0);
+            std::vector<int> vOff(NF + 1, 0), vTet;
             for (std::size_t t = 0; t < dt.slots(); ++t)
+                if (dt.alive(int(t)) && t < region.size() && region[t] >= 0)
+                    for (int i = 0; i < 4; ++i)
+                        if (dt.vert(int(t), i) >= n0) ++vOff[std::size_t(dt.vert(int(t), i) - n0) + 1];
+            for (std::size_t k = 0; k < NF; ++k) vOff[k + 1] += vOff[k];
+            vTet.resize(std::size_t(vOff[NF]));
             {
-                if (!tok[t]) continue;
-                int v[4];
-                for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
-                const double* cc = &tcc[4 * t];
-                const double vol = cc[3];
-                for (int x : v)
-                    if (x >= n0)
-                    {
-                        auto& s4 = acc[std::size_t(x)];
-                        s4[0] += vol * cc[0], s4[1] += vol * cc[1], s4[2] += vol * cc[2], s4[3] += vol;
-                    }
+                std::vector<int> at(vOff.begin(), vOff.end() - 1);
+                for (std::size_t t = 0; t < dt.slots(); ++t)
+                    if (dt.alive(int(t)) && t < region.size() && region[t] >= 0)
+                        for (int i = 0; i < 4; ++i)
+                            if (dt.vert(int(t), i) >= n0) vTet[std::size_t(at[std::size_t(dt.vert(int(t), i) - n0)]++)] = int(t);
+            }
+            tz("listeler");
+            // the points that may move (their target; all their tets in their own region), in index order
+            std::vector<char> movable(NP, 0);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, opt.threads))
+            for (long xx = n0; xx < long(NP); ++xx)
+            {
+                const std::size_t x = std::size_t(xx);
+                auto& s4 = acc[x];
+                const int* S = vTet.data() + vOff[x - std::size_t(n0)];
+                const std::size_t ns = std::size_t(vOff[x - std::size_t(n0) + 1] - vOff[x - std::size_t(n0)]);
+                for (std::size_t j = 0; j < ns; ++j)
+                {
+                    const std::size_t t = std::size_t(S[j]);
+                    if (!tok[t]) continue;
+                    const double* cc = &tcc[4 * t];
+                    s4[0] += cc[3] * cc[0], s4[1] += cc[3] * cc[1], s4[2] += cc[3] * cc[2], s4[3] += cc[3];
+                }
+                if (!seen[x] || outV[x] || (x < pinned.size() && pinned[x]) || !(s4[3] > 0) || !ns) continue;
+                bool inside = true;
+                for (std::size_t j = 0; j < ns && inside; ++j) inside = region[std::size_t(S[j])] == vreg[x];
+                movable[x] = inside;
+            }
+            std::vector<double>().swap(tcc), std::vector<char>().swap(tok); // (not needed any more: the round's memory peak is lower)
+            std::vector<int> mv;
+            for (std::size_t x = std::size_t(n0); x < NP; ++x)
+                if (movable[x]) mv.push_back(int(x));
+            tz("hedef");
+            // independent sets: greedy colouring of the movable points in index order (two points sharing a tet get
+            // different colours). The neighbours with a smaller index are gathered on all threads in fixed chunks of
+            // the list (the same lists for every thread count), the colours are given one by one
+            const std::size_t CH = 2048, nCh = (mv.size() + CH - 1) / CH;
+            std::vector<std::vector<int>> nbL(nCh), nbO(nCh);
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::max(1, opt.threads))
+            for (long cc = 0; cc < long(nCh); ++cc)
+            {
+                auto& L = nbL[std::size_t(cc)];
+                auto& O = nbO[std::size_t(cc)];
+                O.push_back(0);
+                for (std::size_t k = std::size_t(cc) * CH; k < std::min(mv.size(), (std::size_t(cc) + 1) * CH); ++k)
+                {
+                    const int x = mv[k];
+                    const std::size_t b = L.size();
+                    for (int j = vOff[std::size_t(x - n0)]; j < vOff[std::size_t(x - n0) + 1]; ++j)
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            const int y = dt.vert(vTet[std::size_t(j)], i);
+                            if (y >= x || y < n0 || !movable[std::size_t(y)]) continue;
+                            if (std::find(L.begin() + long(b), L.end(), y) == L.end()) L.push_back(y);
+                        }
+                    O.push_back(int(L.size()));
+                }
+            }
+            std::vector<unsigned char> colour(NP, 255);
+            std::vector<std::size_t> nCol(65, 0);
+            for (std::size_t k = 0; k < mv.size(); ++k)
+            {
+                const auto& L = nbL[k / CH];
+                const auto& O = nbO[k / CH];
+                std::uint64_t used = 0;
+                for (int j = O[k % CH]; j < O[k % CH + 1]; ++j)
+                {
+                    const unsigned char c = colour[std::size_t(L[std::size_t(j)])];
+                    if (c < 64) used |= std::uint64_t(1) << c;
+                    else used = ~std::uint64_t(0); // a neighbour left for the serial pass: this one too
+                }
+                int c = 0;
+                while (c < 64 && (used >> c & 1)) ++c;
+                colour[std::size_t(mv[k])] = static_cast<unsigned char>(c), ++nCol[std::size_t(c)]; // 64: more than 64 colours, serial pass
+            }
+            std::vector<std::vector<int>>().swap(nbL), std::vector<std::vector<int>>().swap(nbO);
+            std::vector<std::size_t> cAt(66, 0);
+            for (int c = 0; c < 65; ++c) cAt[std::size_t(c) + 1] = cAt[std::size_t(c)] + nCol[std::size_t(c)];
+            std::vector<int> byCol(mv.size());
+            {
+                std::vector<std::size_t> at(cAt.begin(), cAt.end() - 1);
+                for (int x : mv) byCol[at[colour[std::size_t(x)]]++] = x;
+            }
+            tz("renk");
+            dt.dropBoxes();
+            std::vector<char> movedF(NP, 0);
+            auto moveOne = [&](int x) {
+                const double m[3] = {acc[std::size_t(x)][0] / acc[std::size_t(x)][3], acc[std::size_t(x)][1] / acc[std::size_t(x)][3], acc[std::size_t(x)][2] / acc[std::size_t(x)][3]};
+                const std::size_t o = std::size_t(x - n0);
+                if (dt.moveVertexShared(x, m, vTet.data() + vOff[o], std::size_t(vOff[o + 1] - vOff[o]))) movedF[std::size_t(x)] = 1;
+            };
+            for (int c = 0; c < 64; ++c)
+            {
+                const long b = long(cAt[std::size_t(c)]), e = long(cAt[std::size_t(c) + 1]);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, opt.threads)) if (e - b > 256)
+                for (long k = b; k < e; ++k) moveOne(byCol[std::size_t(k)]);
+            }
+            for (std::size_t k = cAt[64]; k < cAt[65]; ++k) moveOne(byCol[k]);
+            std::size_t movedN = 0;
+            for (int x : mv) movedN += std::size_t(movedF[std::size_t(x)]);
+            tz("tasima");
+            // the tets of the moved points whose faces break the Delaunay property now (tested on all threads: a
+            // tet writes only its own cached sphere), in slot order: the flips start from them
+            std::vector<char> bad(dt.slots(), 0);
+#pragma omp parallel for schedule(dynamic, 4096) num_threads(std::max(1, opt.threads))
+            for (long tt = 0; tt < long(dt.slots()); ++tt)
+            {
+                const std::size_t t = std::size_t(tt);
+                if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0) continue;
+                bool m = false;
+                for (int i = 0; i < 4; ++i) m = m || movedF[std::size_t(dt.vert(int(t), i))];
+                if (m) bad[t] = dt.breaksDelaunay(int(t), region);
             }
             std::vector<int> queue;
-            std::size_t movedN = 0;
-            for (std::size_t x = std::size_t(n0); x < NP; ++x)
-            {
-                if (!seen[x] || outV[x] || (x < pinned.size() && pinned[x]) || !(acc[x][3] > 0)) continue;
-                const double m[3] = {acc[x][0] / acc[x][3], acc[x][1] / acc[x][3], acc[x][2] / acc[x][3]};
-                const std::vector<int> S = dt.star(int(x));
-                bool inside = !S.empty();
-                for (int t : S) inside = inside && std::size_t(t) < region.size() && region[std::size_t(t)] == vreg[x];
-                if (!inside || !dt.moveVertex(int(x), m, S)) continue;
-                ++movedN;
-                queue.insert(queue.end(), S.begin(), S.end());
-            }
-            tz("tasima");
+            for (std::size_t t = dt.slots(); t-- > 0;)
+                if (bad[t]) queue.push_back(int(t));
+            std::vector<int>().swap(vTet), std::vector<int>().swap(vOff), std::vector<int>().swap(byCol), std::vector<int>().swap(mv);
+            std::vector<char>().swap(bad), std::vector<char>().swap(movedF), std::vector<char>().swap(movable);
+            tz("denetim");
             const std::size_t fl = dt.delaunayFlips(region, queue, 50 * NP);
             tz("takas");
             if (zaman) std::fprintf(stderr, "  [odt %d] yerinde: %zu nokta, %zu takas\n", round, movedN, fl);
@@ -732,7 +871,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         // rest of the mesh stays Delaunay
         if (opt.sliverFix > 0)
         {
-            const auto im = dt.improve(region, opt.sliverFix, 6, int(in.numPoints()));
+            const auto im = dt.improve(region, opt.sliverFix, 6, int(in.numPoints()), opt.threads);
             rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
         }
         // what the single flips leave (flat tets between two layers of fixed points: layer cap nodes and their seed
@@ -835,7 +974,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 return rep;
             }
             // the new point lies in the plane of the four: its moves (it is free) take it out of the plane
-            const auto im = dt.improve(region, std::max(opt.sliverFix, 0.1), 6, int(in.numPoints()));
+            const auto im = dt.improve(region, std::max(opt.sliverFix, 0.1), 6, int(in.numPoints()), opt.threads);
             rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
         }
         goto output;
@@ -844,7 +983,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
     // surface) nor smoothed: a point at their centroid splits them, then its moves repair the neighbourhood
     for (int round = 0; round < 3; ++round)
     {
-        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()));
+        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()), opt.threads);
         rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
         std::vector<std::array<double, 3>> split;
         for (std::size_t t = 0; t < dt.slots(); ++t)
@@ -870,7 +1009,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         }
     }
     {
-        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()));
+        const auto im = dt.improve(region, 0.35, 12, int(in.numPoints()), opt.threads);
         rep.edgeFlips += im.edgeFlips, rep.faceFlips += im.faceFlips, rep.moves += im.moves;
     }
 output:
@@ -898,11 +1037,20 @@ output:
             }
         }
         out.tet.insert(out.tet.end(), v, v + 4), out.tetVolume.push_back(in.volumes[std::size_t(region[t])].tag);
-        const double md = tetdetail::minDihedral(dt.point(dt.vert(int(t), 0)), dt.point(dt.vert(int(t), 1)), dt.point(dt.vert(int(t), 2)), dt.point(dt.vert(int(t), 3)));
-        rep.minDihedral = std::min(rep.minDihedral, md);
-        rep.below5 += md < 5, rep.below10 += md < 10, rep.below20 += md < 20;
+    }
+    {
+        // the quality numbers of the report on all threads (a minimum and counts: the same for every thread count)
+        double mdMin = rep.minDihedral;
+        std::size_t b5 = 0, b10 = 0, b20 = 0, wc = 0;
+#pragma omp parallel for schedule(static) num_threads(std::max(1, opt.threads)) reduction(min : mdMin) reduction(+ : b5, b10, b20, wc)
+        for (long tt = 0; tt < long(dt.slots()); ++tt)
         {
+            const std::size_t t = std::size_t(tt);
+            if (!dt.alive(int(t)) || region[t] < 0) continue;
             const double* X[4] = {dt.point(dt.vert(int(t), 0)), dt.point(dt.vert(int(t), 1)), dt.point(dt.vert(int(t), 2)), dt.point(dt.vert(int(t), 3))};
+            const double md = tetdetail::minDihedral(X[0], X[1], X[2], X[3]);
+            mdMin = std::min(mdMin, md);
+            b5 += md < 5, b10 += md < 10, b20 += md < 20;
             double cc[3], r;
             tetdetail::circumcenter(X[0], X[1], X[2], X[3], cc, r);
             const double vol = pred::orient3d(X[0], X[1], X[2], X[3]);
@@ -913,8 +1061,9 @@ output:
                 Q[i] = cc;
                 well = pred::orient3d(Q[0], Q[1], Q[2], Q[3]) / vol >= 0.04;
             }
-            rep.wellCentred += well;
+            wc += well;
         }
+        rep.minDihedral = mdMin, rep.below5 += b5, rep.below10 += b10, rep.below20 += b20, rep.wellCentred += wc;
     }
     phase("cikti");
     rep.tets = out.tetVolume.size(), rep.newPoints = out.newVolume.size();

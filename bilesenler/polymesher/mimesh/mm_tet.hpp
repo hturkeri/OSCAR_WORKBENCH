@@ -371,11 +371,13 @@ class Delaunay3
     void protectEdge(int a, int b)
     {
         if (cEdge_.insert(ekey(a, b)).second && jr_.on) jr_.edges.push_back(ekey(a, b));
+        maskAdd(cMaskE_, a, b), maskAdd(cMaskE_, b, a);
         markC(a), markC(b);
     }
     void protectFace(int a, int b, int c)
     {
         if (cFace_.insert(tkey(a, b, c)).second && jr_.on) jr_.faces.push_back(tkey(a, b, c));
+        maskAdd(cMaskF_, a, b), maskAdd(cMaskF_, a, c), maskAdd(cMaskF_, b, a), maskAdd(cMaskF_, b, c), maskAdd(cMaskF_, c, a), maskAdd(cMaskF_, c, b);
         markC(a), markC(b), markC(c);
     }
     // ---- checkpoint / rollback: boundary recovery tries a strategy (Steiner points + flips) and takes it back when
@@ -429,6 +431,29 @@ class Delaunay3
         cVert_[std::size_t(v)] = 1;
     }
     bool isC(int v) const { return std::size_t(v) < cVert_.size() && cVert_[std::size_t(v)]; }
+    // On suzgec (korunan kenar / yuz kumelerinin onunde): her dugumde 64 bitlik bir maske, korunan kenarlarinin
+    // (yuzlerinin) diger uclarinin ozet biti. Maskede biti olmayan bir cift korunan kenar olamaz; biti olan cift
+    // icin kume sorulur (cevap her zaman kumeninkiyle ayni). Geri alma (rollback) maskeyi silmez: fazla bit yalniz
+    // gereksiz bir kume sorgusu demektir. Kume tablosu buyuk aglarda onbellek disidir; bosluk basina onlarca sorgu
+    // ekleme suresinin ~%40'iydi.
+    std::vector<std::uint64_t> cMaskE_, cMaskF_;
+    static std::uint64_t maskBit(int w) { return std::uint64_t(1) << ((std::uint32_t(w) * 0x9E3779B1u) >> 26); }
+    static void maskAdd(std::vector<std::uint64_t>& m, int v, int w)
+    {
+        if (m.size() <= std::size_t(v)) m.resize(std::size_t(v) + 1 + m.size() / 2, 0);
+        m[std::size_t(v)] |= maskBit(w);
+    }
+    bool mayEdge(int a, int b) const
+    {
+        return std::size_t(a) < cMaskE_.size() && std::size_t(b) < cMaskE_.size() && (cMaskE_[std::size_t(a)] & maskBit(b)) && (cMaskE_[std::size_t(b)] & maskBit(a));
+    }
+    bool mayFace(int a, int b, int c) const
+    {
+        const std::size_t n = cMaskF_.size();
+        if (std::size_t(a) >= n || std::size_t(b) >= n || std::size_t(c) >= n) return false;
+        const std::uint64_t A = maskBit(a), B = maskBit(b), C = maskBit(c);
+        return (cMaskF_[std::size_t(a)] & B) && (cMaskF_[std::size_t(a)] & C) && (cMaskF_[std::size_t(b)] & A) && (cMaskF_[std::size_t(b)] & C) && (cMaskF_[std::size_t(c)] & A) && (cMaskF_[std::size_t(c)] & B);
+    }
     // ---- quality improvement (after recovery and classification). region[t] >= 0: a tet of the mesh; flips stay in
     // one region (protected faces separate regions and are never removed).
     // shape measure: 6 sqrt(2) V / l_rms^3 (1 for the regular tet, 0 for a flat one, negative if inverted)
@@ -480,7 +505,7 @@ class Delaunay3
     };
     // flips (edge removal with the best ring triangulation, 2-3 face flips) and moves of the free points (index >=
     // firstFree, e.g. the Steiner and refinement points) on the tets with quality below 'thresh'
-    ImproveStats improve(std::vector<int>& region, double thresh, int sweeps, int firstFree)
+    ImproveStats improve(std::vector<int>& region, double thresh, int sweeps, int firstFree, int threads = 1)
     {
         ImproveStats st;
         auto grow = [&] {
@@ -494,12 +519,20 @@ class Delaunay3
         {
             ++st.sweeps;
             std::vector<std::pair<double, int>> bad;
-            for (std::size_t t = 0; t < alive_.size(); ++t)
-                if (alive_[t] && t < region.size() && region[t] >= 0)
-                {
-                    const double q = quality(int(t));
-                    if (q < thresh) bad.push_back({q, int(t)});
-                }
+            {
+                // the qualities on all threads (fixed chunks of slots, joined in slot order: the same list as one by one)
+                const std::size_t CH = 16384, nCh = (alive_.size() + CH - 1) / CH;
+                std::vector<std::vector<std::pair<double, int>>> part(nCh);
+#pragma omp parallel for schedule(dynamic, 4) num_threads(std::max(1, threads))
+                for (long c = 0; c < long(nCh); ++c)
+                    for (std::size_t t = std::size_t(c) * CH; t < std::min(alive_.size(), (std::size_t(c) + 1) * CH); ++t)
+                        if (alive_[t] && t < region.size() && region[t] >= 0)
+                        {
+                            const double q = quality(int(t));
+                            if (q < thresh) part[std::size_t(c)].push_back({q, int(t)});
+                        }
+                for (auto& pc : part) bad.insert(bad.end(), pc.begin(), pc.end());
+            }
             if (bad.empty()) break;
             std::sort(bad.begin(), bad.end());
             std::size_t changed = 0;
@@ -835,6 +868,138 @@ class Delaunay3
         p[0] = o[0], p[1] = o[1], p[2] = o[2];
         return false;
     }
+    // the same for several threads at once: S[0..n) are ALL the tets of x (the caller's vertex -> tet lists). Safe when
+    // no two vertices moved at the same time share a tet (an independent set of the vertex graph): a move reads and
+    // writes only its own star. The slot boxes are not touched (dropBoxes() once, before).
+    bool moveVertexShared(int x, const double* m, const int* S, std::size_t n)
+    {
+        if (!n) return false;
+        double* p = &p_[3 * std::size_t(x)];
+        const double o[3] = {p[0], p[1], p[2]};
+        for (double w : {1.0, 0.5, 0.25})
+        {
+            for (int k = 0; k < 3; ++k) p[k] = o[k] + w * (m[k] - o[k]);
+            bool ok = true;
+            for (std::size_t j = 0; j < n && ok; ++j)
+            {
+                const int* v = &tv_[4 * std::size_t(S[j])];
+                ok = pred::orient3d(P(v[0]), P(v[1]), P(v[2]), P(v[3])) > 0;
+            }
+            if (ok)
+            {
+                for (std::size_t j = 0; j < n; ++j) dropSphere(S[j]);
+                return true;
+            }
+        }
+        p[0] = o[0], p[1] = o[1], p[2] = o[2];
+        return false;
+    }
+    void dropBoxes() { bbOn_ = false; }
+    // The live tets renumbered in the Morton order of their centroids, the dead slots removed: tets near in space are
+    // near in memory (the insertions and flips leave them in the order they were made; a walk, a cavity or a star then
+    // reads a cold cache line per tet). Every tet index held outside is void afterwards (the caller classifies the
+    // tets again). The mesh itself does not change; the order depends only on the mesh (not on the thread count).
+    // Not while a checkpoint is open.
+    void sortTetsSpatially(int threads)
+    {
+        if (jr_.on) return;
+        const std::size_t S = alive_.size();
+        if (S >= (std::size_t(1) << 25)) return; // the sort key holds a 25-bit slot index (33 M slots): larger meshes stay as they are
+        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+        for (std::size_t v = 0; 3 * v + 2 < p_.size(); ++v)
+        {
+            if (v >= n_ && v < n_ + 4) continue; // the far vertices
+            for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], p_[3 * v + std::size_t(k)]), hi[k] = std::max(hi[k], p_[3 * v + std::size_t(k)]);
+        }
+        double sc[3];
+        for (int k = 0; k < 3; ++k) sc[k] = hi[k] > lo[k] ? 8191.0 / (hi[k] - lo[k]) : 0.0;
+        // key: 39-bit Morton code of the centroid (13 bits per axis), then the old slot (a total order); dead slots last
+        std::vector<std::uint64_t> key(S);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, threads))
+        for (long tt = 0; tt < long(S); ++tt)
+        {
+            const std::size_t t = std::size_t(tt);
+            if (!alive_[t])
+            {
+                key[t] = ~std::uint64_t(0);
+                continue;
+            }
+            const int* v = &tv_[4 * t];
+            std::uint64_t code = 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double c = (P(v[0])[k] + P(v[1])[k] + P(v[2])[k] + P(v[3])[k]) / 4;
+                std::uint64_t x = std::uint64_t(std::min(8191.0, std::max(0.0, (c - lo[k]) * sc[k]))) & 0x1fff;
+                // 13 bits spread to every third bit
+                x = (x | x << 16) & 0x1f0000ff0000ffull, x = (x | x << 8) & 0x100f00f00f00f00full;
+                x = (x | x << 4) & 0x10c30c30c30c30c3ull, x = (x | x << 2) & 0x1249249249249249ull;
+                code |= x << (2 - k);
+            }
+            key[t] = code << 25 | std::uint64_t(t);
+        }
+        std::sort(key.begin(), key.end());
+        std::size_t n = S;
+        while (n > 0 && key[n - 1] == ~std::uint64_t(0)) --n;
+        key.resize(n), key.shrink_to_fit();
+        const std::uint64_t idMask = (std::uint64_t(1) << 25) - 1;
+        std::vector<int> to(S, -1);
+        for (std::size_t k = 0; k < n; ++k) to[std::size_t(key[k] & idMask)] = int(k);
+        // (room for the tets the next flips / insertions add: without it the first new slot would copy every array)
+        const std::size_t room = n + n / 8 + 64;
+        {
+            std::vector<int> a;
+            a.reserve(4 * room), a.resize(4 * n);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, threads))
+            for (long k = 0; k < long(n); ++k)
+                for (int i = 0; i < 4; ++i) a[4 * std::size_t(k) + std::size_t(i)] = tv_[4 * std::size_t(key[std::size_t(k)] & idMask) + std::size_t(i)];
+            tv_.swap(a);
+        }
+        {
+            std::vector<int> a;
+            a.reserve(4 * room), a.resize(4 * n);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, threads))
+            for (long k = 0; k < long(n); ++k)
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int u = tn_[4 * std::size_t(key[std::size_t(k)] & idMask) + std::size_t(i)];
+                    a[4 * std::size_t(k) + std::size_t(i)] = u < 0 ? -1 : to[std::size_t(u)];
+                }
+            tn_.swap(a);
+        }
+        // the cached spheres are dropped, not moved (computed again when asked, the same answers): no second copy
+        std::vector<double>().swap(cs_);
+        cs_.reserve(4 * room), cs_.assign(4 * n, std::numeric_limits<double>::quiet_NaN());
+        {
+            std::vector<char> a;
+            a.reserve(room), a.assign(n, 1);
+            alive_.swap(a);
+        }
+        std::vector<int>().swap(free_);
+        last_ = last_ >= 0 && std::size_t(last_) < S ? to[std::size_t(last_)] : -1;
+        mark_.assign(n, 0u), stamp_ = 0;
+        bbOn_ = false;
+        rebuildHints();
+    }
+    // tet t has a face inside its region that breaks the Delaunay property (the opposite vertex of the neighbour is
+    // inside t's circumsphere) and is not protected: the test of delaunayFlips, without the flip. Writes only the
+    // cached sphere of t itself, so different tets may be asked from different threads.
+    bool breaksDelaunay(int t, const std::vector<int>& region)
+    {
+        auto reg = [&](int u) { return std::size_t(u) < region.size() ? region[std::size_t(u)] : -1; };
+        const int r = reg(t);
+        if (r < 0) return false;
+        const int* v = &tv_[4 * std::size_t(t)];
+        for (int i = 0; i < 4; ++i)
+        {
+            const int u = tn_[4 * std::size_t(t) + std::size_t(i)];
+            if (u < 0 || reg(u) != r) continue;
+            if (!inSphere(t, P(opposite(u, t)))) continue;
+            const int a = v[F[i][0]], b = v[F[i][1]], c = v[F[i][2]];
+            if (isC(a) && isC(b) && isC(c) && cFace_.count(tkey(a, b, c))) continue;
+            return true;
+        }
+        return false;
+    }
     // Lawson flips towards the Delaunay property inside the regions: a face whose opposite vertex is inside the
     // circumsphere is flipped (2-3, or 3-2 through one of its edges of degree 3); protected faces / edges and faces
     // between regions stay. Every flip lowers the lifted surface, so this ends; faces that cannot be flipped stay.
@@ -864,7 +1029,7 @@ class Delaunay3
                 const int q = opposite(u, t);
                 if (!inSphere(t, P(q))) continue;
                 const int a = v[F[i][0]], b = v[F[i][1]], c = v[F[i][2]], ap = v[i];
-                if (isC(a) && isC(b) && isC(c) && cFace_.count(tkey(a, b, c))) continue;
+                if (mayFace(a, b, c) && cFace_.count(tkey(a, b, c))) continue;
                 if (flip23(t, i, made, old))
                 {
                     setReg(r), ++flips;
@@ -875,7 +1040,7 @@ class Delaunay3
                 const int ed[3][2] = {{a, b}, {b, c}, {c, a}};
                 for (auto& e : ed)
                 {
-                    if (isC(e[0]) && isC(e[1]) && cEdge_.count(ekey(e[0], e[1]))) continue;
+                    if (mayEdge(e[0], e[1]) && cEdge_.count(ekey(e[0], e[1]))) continue;
                     if (!ringOf3(t, e[0], e[1])) continue; // three steps round the edge; ring() (a star search) only then
                     if (!ring(e[0], e[1], rt, rv) || rt.size() != 3 || rv.size() != 3) continue;
                     if (reg(rt[0]) != r || reg(rt[1]) != r || reg(rt[2]) != r) continue;
@@ -1174,13 +1339,13 @@ class Delaunay3
             }
             for (int i = 0; i < 4; ++i)
             {
-                if (isC(v[F[i][0]]) && isC(v[F[i][1]]) && isC(v[F[i][2]]))
+                if (mayFace(v[F[i][0]], v[F[i][1]], v[F[i][2]]))
                 {
                     const Tri k = tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]]);
                     if (cFace_.count(k) && !hasF(k)) return false;
                 }
                 for (int j = i + 1; j < 4; ++j)
-                    if (isC(v[i]) && isC(v[j]) && cEdge_.count(ekey(v[i], v[j])) && !hasE(ekey(v[i], v[j]))) return false;
+                    if (mayEdge(v[i], v[j]) && cEdge_.count(ekey(v[i], v[j])) && !hasE(ekey(v[i], v[j]))) return false;
             }
         }
         oldv.clear();
@@ -1344,7 +1509,7 @@ class Delaunay3
         if (u2 < 0) return false;
         const int* v = &tv_[4 * std::size_t(t)];
         const int a = v[F[i][0]], b = v[F[i][1]], c = v[F[i][2]], p = v[i], q = opposite(u2, t);
-        if (cFace_.count(tkey(a, b, c))) return false;
+        if (mayFace(a, b, c) && cFace_.count(tkey(a, b, c))) return false;
         // valid iff the segment pq crosses the triangle abc in its interior: the three new tets have one orientation
         std::array<int, 4> n1{a, b, p, q}, n2{b, c, p, q}, n3{c, a, p, q};
         const double o1 = pred::orient3d(P(a), P(b), P(p), P(q)), o2 = pred::orient3d(P(b), P(c), P(p), P(q)), o3 = pred::orient3d(P(c), P(a), P(p), P(q));
@@ -2014,7 +2179,7 @@ class Delaunay3
         auto protectedFace = [&](int t, int i) {
             if (!constrained) return false;
             const int* v = &tv_[4 * std::size_t(t)];
-            if (!isC(v[F[i][0]]) || !isC(v[F[i][1]]) || !isC(v[F[i][2]])) return false;
+            if (!mayFace(v[F[i][0]], v[F[i][1]], v[F[i][2]])) return false;
             return cFace_.count(tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]])) > 0;
         };
         // cavity: tets whose circumsphere contains p, connected to t0
@@ -2083,7 +2248,7 @@ class Delaunay3
                     for (int i = 0; i < 4; ++i)
                         for (int j = i + 1; j < 4; ++j)
                         {
-                            if (!isC(v[i]) || !isC(v[j])) continue;
+                            if (!mayEdge(v[i], v[j])) continue;
                             const std::uint64_t e = ekey(v[i], v[j]);
                             if (!cEdge_.count(e)) continue;
                             if (!sorted) std::sort(onB.begin(), onB.end()), sorted = true;
@@ -2448,7 +2613,7 @@ class Delaunay3
         auto protectedFace = [&](int t, int i) {
             if (!constrained) return false;
             const int* v = &tv_[4 * std::size_t(t)];
-            if (!isC(v[F[i][0]]) || !isC(v[F[i][1]]) || !isC(v[F[i][2]])) return false;
+            if (!mayFace(v[F[i][0]], v[F[i][1]], v[F[i][2]])) return false;
             return cFace_.count(tkey(v[F[i][0]], v[F[i][1]], v[F[i][2]])) > 0;
         };
         if (++c.stamp == 0) std::fill(c.mark.begin(), c.mark.end(), 0u), c.stamp = 1;
@@ -2500,7 +2665,7 @@ class Delaunay3
                 for (int i = 0; i < 4; ++i)
                     for (int j = i + 1; j < 4; ++j)
                     {
-                        if (!isC(v[i]) || !isC(v[j])) continue;
+                        if (!mayEdge(v[i], v[j])) continue;
                         const std::uint64_t e = ekey(v[i], v[j]);
                         if (!cEdge_.count(e)) continue;
                         if (!sorted) std::sort(onB.begin(), onB.end()), sorted = true;

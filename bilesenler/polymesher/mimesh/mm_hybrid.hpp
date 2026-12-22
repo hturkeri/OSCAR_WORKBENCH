@@ -931,7 +931,11 @@ class HybridMesher final : public kern::Mesher
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_EKLE")) o.fillInsert = std::atoi(e) != 0;
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_OLCEK")) o.latticeScale = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_IZGARA_BOSLUK")) o.latticeGap = std::atof(e);
-        o.blocks = 8, o.threads = par::threads(); // parallel insertion in 8 fixed blocks (same mesh for every thread count)
+        // parallel insertion of the grid points in 8 fixed blocks (same mesh for every thread count).
+        // MIMESH_TET_BLOK=1: one by one in BRIO order instead (meshTets): faster on one thread (Aerojet: 6.2 s
+        // against 10.6 s) and without the per-block marks and slot allowance (the memory peak of the stage), slower
+        // on four (7.1-8.1 s against 6.5 s), and another mesh.
+        o.blocks = 8, o.threads = par::threads();
         if (const char* e = std::getenv("MIMESH_TET_BLOK")) o.blocks = std::atoi(e);
         int odtDone = o.odtRounds;
         // inputs from the store (one thread), meshes in parallel (threads, MPI ranks), stored in the volume order
