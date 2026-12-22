@@ -38,7 +38,7 @@ def valid_engine(p: str | os.PathLike | None) -> bool:
     if not p:
         return False
     p = Path(p)
-    # laminar_flame.py: MiHAD Corrected only generates with the own flame solver, so an
+    # laminar_flame.py: MiHAD Corrected only generates with the MiChem flame solver, so an
     # fgm-studio checkout without it is not a usable engine.
     return all((p / f).is_file() for f in ("fgm.py", "pdf_table.py", "laminar_flame.py",
                                            "openfoam/tools/prepare_table.py"))
@@ -286,15 +286,15 @@ def table_flame_type(d: Path) -> str | None:
 
 
 def existing_table_note(manifold: Path, pdf: Path) -> str:
-    """Tells the user when the table on disk predates the own flame solver."""
+    """Tells the user when the table on disk predates the MiChem flame solver."""
     for label, d in (("PDF table", pdf), ("manifold", manifold)):
         kind = table_flame_type(d)
         if kind is None:
             continue
         if kind == STRAINED_FLAME:
-            return f"Existing {label}: generated with this solver."
+            return f"Existing {label}: generated with MiChem."
         return (f"Existing {label} was generated with Cantera flamelets ({kind}). "
-                "It stays in use until Calculate FGM is run again.")
+                "It stays in use until Calculate FGM is run again with MiChem.")
     return "No table has been generated for this case yet."
 
 

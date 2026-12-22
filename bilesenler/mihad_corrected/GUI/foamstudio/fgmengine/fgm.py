@@ -12,7 +12,7 @@ from parallel_utils import ordered_map, worker_count
 from equilibrium_report import compare_temperatures, write_report
 
 
-STRAINED = 'strained-premixed'   # own solver (laminar_flame.py), total enthalpy conserved exactly
+STRAINED = 'strained-premixed'   # MiChem flame solver (laminar_flame.py), total enthalpy conserved exactly
 FLAME_TYPES = ('free', 'counterflow-premixed', STRAINED)
 
 
@@ -339,7 +339,7 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
         if flame is not None:
             break
     if flame is None:
-        raise FlameAttemptRejected('Strained flame did not converge with any numerical setting')
+        raise FlameAttemptRejected('MiChem: flame did not converge with any numerical setting')
     stats = flame.stats
     progress = sum(w*flame.Y[:, i] for i, w in weights.items())
     source = sum(w*gas.molecular_weights[i]*flame.net_production_rates[:, i] for i, w in weights.items())
@@ -365,7 +365,7 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
     values = heat_loss_slices(gas, table, target_h, config.pressure, weights, span, eta,
         config.resolved_minimum_temperature, frozen=degenerate, temperature_rise=config.temperature_rise)
     summary = dict(Z=float(z), phi=phi if np.isfinite(phi) else None, reference_eta=0., inlet_T_K=float(tu),
-        flame_type=config.flame_type, flame_solver='laminar_flame.StrainedPremixedFlame',
+        flame_type=config.flame_type, flame_solver='MiChem (laminar_flame.StrainedPremixedFlame)',
         inlet_velocity_m_s=float(flame.velocity[0]), Tmax_K=float(table[:, 0].max()),
         raw_Tmax_K=float(flame.T.max()), grid_points=len(flame.grid), inlet_h_J_kg=float(target_h),
         max_temperature_correction_K=correction, corrected_max_h_error_J_kg=error,
@@ -379,7 +379,7 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
         newton_steps=stats['newton_steps'], pseudo_time_steps=stats['time_steps'],
         progress_degenerate=bool(degenerate))
     summary.update(compare_temperatures(flame.equilibrium_T, flame.T[-1], table[-1, 0]))
-    log(f"  Solved phi={phi:.5g}: {len(flame.grid)} points, {stats['seconds']:.1f} s, "
+    log(f"  MiChem solved phi={phi:.5g}: {len(flame.grid)} points, {stats['seconds']:.1f} s, "
         f"max |h-h_in|/|h_in| on flame grid = {stats['max_relative_enthalpy_error']:.2e}")
     np.savez_compressed(out/f'flame_z{iz:03d}_adiabatic.npz', grid=flame.grid, T=flame.T, Y=flame.Y,
         mass_flux=flame.mass_flux, U=flame.U, density=flame.density, enthalpy_mass=flame.enthalpy_mass,
@@ -519,7 +519,7 @@ def _generate(config, output, log):
     if config.flame_type == STRAINED:
         failed = [f'{z[i]:.6g}' for i in order if attempts[i]['status'] == 'failed']
         if failed:
-            raise RuntimeError('Strained flames not converged at Z = '+', '.join(failed)+
+            raise RuntimeError('MiChem: flames not converged at Z = '+', '.join(failed)+
                 '. No table written: flames are never filled in from neighbouring Z. Previous output preserved.')
     if not successful:
         raise RuntimeError('No accepted flame at any Z; cannot interpolate a burning manifold. Previous output preserved. Check logs, mesh, timeout and chemistry.')
@@ -559,7 +559,7 @@ def _generate(config, output, log):
     meta = dict(schema='fgm-manifold-4', config=asdict(config), cantera_version=ct.__version__,
         axes=['Z', 'c', 'eta'], shape=list(data.shape), columns=columns, flames=summaries,
         Z_st=z_st, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
-        flame_solver=('laminar_flame.StrainedPremixedFlame: fresh mixture against its HP-equilibrium products in a '
+        flame_solver=('MiChem (laminar_flame.StrainedPremixedFlame): fresh mixture against its HP-equilibrium products in a '
                       'stagnation flow, strain K=-du/dx in the fresh gas (counterflow_k), unity Lewis, h(T,Y)=h_inlet '
                       'imposed at every grid point. Inlets sit 30 diffusion lengths from the flame / stagnation plane.'
                       if config.flame_type==STRAINED else 'Cantera 1D'),

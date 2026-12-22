@@ -621,7 +621,11 @@ Derleme ve paket ayrıntıları: [packaging/README.md](packaging/README.md).
 GUI’de **Dosya seç…** ile Cantera YAML mekanizmasını seçebilirsiniz. Minimum sıcaklık otomatik modda iki giriş sıcaklığının küçüğünü gösterir ve girişler değiştiğinde güncellenir. **Manuel minimum sıcaklık** seçeneği alanı düzenlemeye açar. Otomatik mod JSON ayarlarında `minimum_temperature: 0` ile saklanır; eski ayar dosyaları desteklenir.
 
 
-## Entalpiyi koruyan gerinimli premixed alev çözücüsü (`strained-premixed`)
+## MiChem: entalpiyi koruyan gerinimli premixed alev çözücüsü (`strained-premixed`)
+
+Çözücünün adı 22 Aralık 2026 itibarıyla MiChem'dir. Dosya (`laminar_flame.py`), sınıf
+(`StrainedPremixedFlame`) ve ayar anahtarı (`strained-premixed`) kayıtlı proje ve tablolar
+açılabilsin diye değişmedi.
 
 `laminar_flame.py` kendi 1B alev çözücümüzdür; Cantera yalnız termodinamik, kinetik ve
 taşınım özelliklerini verir. `flame_type: "strained-premixed"` ile seçilir, gerinim hızı

@@ -175,7 +175,7 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
         self.flame_type = combo([("counterflow-premixed", "Counterflow Premixed Flamelets"),
-                                 ("strained-premixed", "Strained Premixed Flamelets (enthalpy-conserving solver)"),
+                                 ("strained-premixed", "MiChem Strained Premixed Flamelets (enthalpy-conserving solver)"),
                                  ("free", "Freely Propagating Premixed Flamelets")], f.flame_type)
         fl.addRow("Flamelet Type", self.flame_type)
         p = self.mw.model.general.operating_pressure

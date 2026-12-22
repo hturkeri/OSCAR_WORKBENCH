@@ -48,4 +48,4 @@ def test_existing_table_note(tmp_path):
     p.mkdir()
     (p / "metadata.json").write_text(json.dumps(
         {"source_metadata": {"config": {"flame_type": "strained-premixed"}}}))
-    assert "this solver" in fgmlink.existing_table_note(m, p)
+    assert "with MiChem." in fgmlink.existing_table_note(m, p)

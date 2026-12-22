@@ -78,7 +78,7 @@ STRAINED_FLAME = "strained-premixed"
 class FGMModel:
     """Fluent: Species Model > Partially Premixed Combustion > FGM.
 
-    The manifold is generated with the enthalpy-conserving strained premixed flame
+    The manifold is generated with MiChem, the enthalpy-conserving strained premixed flame
     solver (fgmengine/laminar_flame.py, driven by fgm.py; Cantera supplies properties)
     and integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
     """
@@ -122,7 +122,7 @@ class FGMModel:
     coupled_progress_source: bool = False
 
     def __post_init__(self):
-        # Projects saved with the Cantera flamelet types open with the own solver.
+        # Projects saved with the Cantera flamelet types open with MiChem.
         self.flame_type = STRAINED_FLAME
 
 

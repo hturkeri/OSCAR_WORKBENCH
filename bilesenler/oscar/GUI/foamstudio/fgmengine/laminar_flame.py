@@ -1,4 +1,4 @@
-"""Strained premixed laminar flame solver that conserves total enthalpy exactly.
+"""MiChem: strained premixed laminar flame solver that conserves total enthalpy exactly.
 
 Fresh mixture flows against its own adiabatic equilibrium products in a
 stagnation-point flow (similarity solution on the axis). Cantera supplies only

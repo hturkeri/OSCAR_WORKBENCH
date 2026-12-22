@@ -40,7 +40,7 @@ table is generated at the operating pressure (Operating Conditions).
 
 Flamelet: strained premixed laminar flamelets (fresh mixture against its own
 equilibrium products, unity Lewis number) are solved on the mixture fraction
-grid with the built-in enthalpy-conserving flame solver: total enthalpy is held
+grid with MiChem, the built-in enthalpy-conserving flame solver: total enthalpy is held
 at its inlet value along every flame. Cantera only supplies thermodynamic,
 transport and reaction-rate data. Every flamelet between pure oxidizer and pure
 fuel is solved; none is interpolated from its neighbours, and the table is not
@@ -179,10 +179,10 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setWordWrap(True)
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
-        self.flame_type = QLabel("Strained Premixed Flamelets (enthalpy-conserving solver)")
-        self.flame_type.setToolTip("MiHAD Corrected generates the manifold only with its own "
+        self.flame_type = QLabel("MiChem (strained premixed flamelets, enthalpy-conserving)")
+        self.flame_type.setToolTip("MiHAD Corrected generates the manifold only with MiChem, its own "
                                    "laminar flame solver.\nProjects saved with another flamelet "
-                                   "type are generated with this solver as well.")
+                                   "type are generated with MiChem as well.")
         fl.addRow("Flamelet Solver", self.flame_type)
         self.table_note = QLabel(fgmlink.existing_table_note(*self.mw.fgm_paths(f)))
         self.table_note.setWordWrap(True)

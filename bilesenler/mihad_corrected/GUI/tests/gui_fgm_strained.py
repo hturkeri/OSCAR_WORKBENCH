@@ -1,4 +1,4 @@
-"""GUI scenario: the Species dialog generates the FGM only with the own strained-flame solver.
+"""GUI scenario: the Species dialog generates the FGM only with MiChem, the own strained-flame solver.
 
 No OpenFOAM is needed:  xvfb-run -a python tests/gui_fgm_strained.py
 Screenshots go to $SHOTS (default /tmp/shots_fgm_strained).
@@ -107,6 +107,6 @@ assert (pd / "table.npz").is_file()
 d.tabs.setCurrentIndex(0)
 shot("species_after", d)
 print("note:", d.table_note.text())
-assert "this solver" in d.table_note.text()
+assert "with MiChem" in d.table_note.text()
 print("OK")
 os._exit(0)
