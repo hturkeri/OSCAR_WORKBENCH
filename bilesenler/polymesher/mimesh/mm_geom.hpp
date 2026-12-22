@@ -60,8 +60,10 @@
 #include <XCAFDoc_ShapeTool.hxx>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -192,7 +194,7 @@ class OccGeom final : public kern::Geom
                     if (int t0 = tagOf(d, s); t0 && t0 != int(i) + 1) { mine.push_back(t0); continue; } // already an image of another
                     if (first)
                     {
-                        ent_[d][i] = s, bind(d, s, int(i) + 1);
+                        ent_[d][i] = s, bind(d, s, int(i) + 1), geo_[d][i].reset(new GeoCache);
                         mine.push_back(int(i) + 1), first = false;
                     }
                     else mine.push_back(add(d, s));
@@ -456,17 +458,28 @@ class OccGeom final : public kern::Geom
             coord = {p.X(), p.Y(), p.Z()};
         }
         else if (dim == 1)
+        {
+            if (parametricCoord.empty()) return;
+            // one adaptor for the call (its B-spline span cache depends on the span only, not on the parameter that
+            // built it: the same values as a new adaptor per parameter)
+            const GeomAdaptor_Curve c = curveAdaptor(tag);
+            coord.reserve(3 * parametricCoord.size());
             for (double t : parametricCoord)
             {
-                gp_Pnt p = curveAdaptor(tag).Value(t);
+                gp_Pnt p = c.Value(t);
                 coord.insert(coord.end(), {p.X(), p.Y(), p.Z()});
             }
+        }
         else if (dim == 2)
+        {
+            const Handle(Geom_Surface)& s = surface(tag);
+            coord.reserve(3 * (parametricCoord.size() / 2));
             for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
             {
-                gp_Pnt p = surface(tag)->Value(parametricCoord[i], parametricCoord[i + 1]);
+                gp_Pnt p = s->Value(parametricCoord[i], parametricCoord[i + 1]);
                 coord.insert(coord.end(), {p.X(), p.Y(), p.Z()});
             }
+        }
     }
 
     void getCurvature(const int dim, const int tag, const std::vector<double>& parametricCoord, std::vector<double>& curvatures) override
@@ -474,8 +487,7 @@ class OccGeom final : public kern::Geom
         curvatures.clear();
         if (dim == 1)
         {
-            double a, b;
-            Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
+            const Handle(Geom_Curve)& c = geo(1, tag).c;
             for (double t : parametricCoord)
             {
                 if (c.IsNull()) { curvatures.push_back(0); continue; }
@@ -485,7 +497,7 @@ class OccGeom final : public kern::Geom
         }
         else if (dim == 2)
         {
-            Handle(Geom_Surface) s = surface(tag);
+            const Handle(Geom_Surface)& s = surface(tag);
             for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
             {
                 GeomLProp_SLProps pr(s, parametricCoord[i], parametricCoord[i + 1], 2, 1e-12);
@@ -499,7 +511,7 @@ class OccGeom final : public kern::Geom
                                 std::vector<double>& curvatureMin, std::vector<double>& directionMax, std::vector<double>& directionMin) override
     {
         curvatureMax.clear(), curvatureMin.clear(), directionMax.clear(), directionMin.clear();
-        Handle(Geom_Surface) s = surface(tag);
+        const Handle(Geom_Surface)& s = surface(tag);
         for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
         {
             GeomLProp_SLProps pr(s, parametricCoord[i], parametricCoord[i + 1], 2, 1e-12);
@@ -534,7 +546,7 @@ class OccGeom final : public kern::Geom
         }
         else if (dim == 2)
         {
-            Handle(Geom_Surface) s = surface(tag);
+            const Handle(Geom_Surface)& s = surface(tag);
             for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
             {
                 gp_Pnt p;
@@ -550,7 +562,7 @@ class OccGeom final : public kern::Geom
     void getNormal(const int tag, const std::vector<double>& parametricCoord, std::vector<double>& normals) override
     {
         normals.clear();
-        Handle(Geom_Surface) s = surface(tag);
+        const Handle(Geom_Surface)& s = surface(tag);
         const bool rev = shape(2, tag).Orientation() == TopAbs_REVERSED;
         for (size_t i = 0; i + 1 < parametricCoord.size(); i += 2)
         {
@@ -628,9 +640,40 @@ class OccGeom final : public kern::Geom
         return t[d];
     }
 
+    // Geometry of a curve / face in the model's coordinates, kept per entity. BRep_Tool::Curve / ::Surface return a
+    // transformed COPY of the geometry on every call when the shape carries a location (every entity of an assembly
+    // STEP); the copy made once gives the same values. Filled on first use (any thread: flag + lock), dropped when
+    // the entity's shape changes (add, fragment: one thread, no query running).
+    struct GeoCache
+    {
+        std::atomic<int> ready{0};
+        Handle(Geom_Curve) c;
+        double a = 0, b = 0;
+        Handle(Geom_Surface) s;
+    };
+    mutable std::vector<std::unique_ptr<GeoCache>> geo_[4];
+    mutable std::mutex geoMutex_;
+    const GeoCache& geo(int d, int tag) const
+    {
+        const TopoDS_Shape& sh = shape(d, tag);
+        GeoCache& g = *geo_[d][std::size_t(tag - 1)];
+        if (g.ready.load(std::memory_order_acquire) != 1)
+        {
+            std::lock_guard<std::mutex> lk(geoMutex_);
+            if (g.ready.load(std::memory_order_relaxed) != 1)
+            {
+                if (d == 1) g.c = BRep_Tool::Curve(TopoDS::Edge(sh), g.a, g.b);
+                else g.s = BRep_Tool::Surface(TopoDS::Face(sh));
+                g.ready.store(1, std::memory_order_release);
+            }
+        }
+        return g;
+    }
+
     int add(int d, const TopoDS_Shape& s)
     {
         ent_[d].push_back(s);
+        geo_[d].emplace_back(new GeoCache);
         alive_[d].push_back(1);
         int tag = int(ent_[d].size());
         bind(d, s, tag);
@@ -734,24 +777,35 @@ class OccGeom final : public kern::Geom
 
     GProp_GProps props(int dim, int tag) const
     {
-        GProp_GProps g;
         const TopoDS_Shape& s = shape(dim, tag);
+        // the last result of this thread (getMass and getCenterOfMass of one entity follow each other; the
+        // integration is the costly part). The shape itself is compared: a changed model computes again.
+        struct Last
+        {
+            const void* self = nullptr;
+            int dim = -1, tag = 0;
+            TopoDS_Shape s;
+            GProp_GProps g;
+        };
+        thread_local Last last;
+        if (last.self == this && last.dim == dim && last.tag == tag && last.s.IsEqual(s)) return last.g;
+        GProp_GProps g;
         if (dim == 3) BRepGProp::VolumeProperties(s, g);
         else if (dim == 2) BRepGProp::SurfaceProperties(s, g);
         else if (dim == 1) BRepGProp::LinearProperties(s, g);
         else throw std::runtime_error("MiMesh: noktanin kutlesi yok");
+        last.self = this, last.dim = dim, last.tag = tag, last.s = s, last.g = g;
         return g;
     }
 
     GeomAdaptor_Curve curveAdaptor(int tag) const
     {
-        double a, b;
-        Handle(Geom_Curve) c = BRep_Tool::Curve(TopoDS::Edge(shape(1, tag)), a, b);
-        if (c.IsNull()) throw std::runtime_error("MiMesh: egrinin 3B geometrisi yok (" + std::to_string(tag) + ")");
-        return GeomAdaptor_Curve(c, a, b);
+        const GeoCache& g = geo(1, tag);
+        if (g.c.IsNull()) throw std::runtime_error("MiMesh: egrinin 3B geometrisi yok (" + std::to_string(tag) + ")");
+        return GeomAdaptor_Curve(g.c, g.a, g.b);
     }
 
-    Handle(Geom_Surface) surface(int tag) const { return BRep_Tool::Surface(TopoDS::Face(shape(2, tag))); }
+    const Handle(Geom_Surface)& surface(int tag) const { return geo(2, tag).s; }
 
     // projections reuse one initialised projector per curve / surface and thread (OCCT samples the geometry when a
     // projector is initialised, the costly part; Perform on an initialised projector gives the same result)
