@@ -1,0 +1,14 @@
+[MESHER] cekirdek: mimesh (Gmsh kullanilmiyor)
+[STAGE] SURFACE begin
+[STAGE] SURFACE end 1.188s cpu_s=1.496 is_parcacigi=4
+[MEM] stage=SURFACE rss=81.5 tepe=81.5
+[STAGE] REGIONS begin
+[STAGE] REGIONS end 0.083s kabuk=1 ucgen=52828 cpu_s=0.104 is_parcacigi=4
+[MEM] stage=REGIONS rss=82.2 tepe=82.2
+[STAGE] BL begin
+[STAGE] BL end 0.999s sutun=22707 prizma=133239 sikistirilan=1456 sonlandirilan=82 cpu_s=1.729 is_parcacigi=4
+[MEM] stage=BL rss=117.5 tepe=117.5
+[STAGE] TET begin
+[CAPTRANS] tohum dugum=26294 yerlesti=18657 uygun_degil=4897 kalinlik_yok=0 aralik=503 sinir_yakin=523 tohum_yakin=1069 yuz_yakin=645 | toplam_tohum=18657 | sinir: hedef=17185 alt_en_boy=250 ust_en_boy=1 aralikla_kisalan=932 aralik_ortasi=289
+[STAGE] TET fail MiMesh: 3B tet agi uretilemedi (1 hacim: sinir kurtarilamadi (kenar: 4 takili, 0 ici nokta; yuz: 8 takili, 0 ici nokta)); mesher mimesh Gmsh'e dusmez
+error: MiMesh: 3B tet agi uretilemedi (1 hacim: sinir kurtarilamadi (kenar: 4 takili, 0 ici nokta; yuz: 8 takili, 0 ici nokta)); mesher mimesh Gmsh'e dusmez

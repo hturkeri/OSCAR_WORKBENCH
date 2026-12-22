@@ -115,21 +115,28 @@ class Store final : public kern::MeshStore
     }
     void clearMesh(const kern::vectorpair& dimTags = kern::vectorpair()) override
     {
-        auto clearOne = [&](Ent& e) {
-            for (std::size_t t : e.nodes) node_.erase(t);
-            e.nodes.clear(), e.xyz.clear(), e.par.clear(), e.el.clear(), e.npar = -1;
+        // Bellek: vector::clear() kapasiteyi, unordered_map::clear() kova dizisini tutar; ag birakilinca (polyMesher tet
+        // cikarimindan sonra butun agi siler) bu bellek kosunun sonuna kadar bos dururdu. Bos kapla takas kapasiteyi de
+        // geri verir; varligin kaydi (ents_ girdisi, npar = -1) eskisiyle aynidir.
+        auto clearOne = [&](Ent& e, bool eraseNodes) {
+            if (eraseNodes)
+                for (std::size_t t : e.nodes) node_.erase(t);
+            std::vector<std::size_t>().swap(e.nodes);
+            std::vector<double>().swap(e.xyz);
+            std::vector<double>().swap(e.par);
+            e.el.clear(), e.npar = -1;
         };
         if (dimTags.empty())
         {
-            for (auto& [k, e] : ents_) clearOne(e);
-            node_.clear();
+            for (auto& [k, e] : ents_) clearOne(e, false);
+            std::unordered_map<std::size_t, NodeRef>().swap(node_);
             perNodes_.clear();
             return;
         }
         for (auto& dt : dimTags)
         {
             auto it = ents_.find(dt);
-            if (it != ents_.end()) clearOne(it->second);
+            if (it != ents_.end()) clearOne(it->second, true);
             perNodes_.erase(dt);
         }
     }

@@ -1,0 +1,40 @@
+[MESHER] cekirdek: mimesh (Gmsh kullanilmiyor)
+[STAGE] SURFACE begin
+[STAGE] SURFACE end 2.888s cpu_s=1.855 is_parcacigi=4
+[MEM] stage=SURFACE rss=82.1 tepe=82.1
+[STAGE] REGIONS begin
+[STAGE] REGIONS end 0.207s kabuk=1 ucgen=52828 cpu_s=0.108 is_parcacigi=4
+[MEM] stage=REGIONS rss=82.3 tepe=82.3
+[STAGE] BL skip katman-istenmedi
+[STAGE] TET begin
+[MIMESH] 3B: 1 hacim MiMesh (189633 tet, 26294 sinir/gomulu + 18654 ic nokta (0 ince tet bolme), cevrel 0.540, ODT 4/4 tur)   5.00s
+[STAGE] TET end 5.015s algoritma=mimesh cpu_s=3.454 is_parcacigi=4
+[MEM] stage=TET rss=136.6 tepe=165.0
+[STAGE] TETREFINE begin
+    44948 nodes, 189633 tets, 52828 boundary triangles
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.0419835 max=0.984157 esik=0.1 esik_alti=18
+[STAGE] TETREFINE end 0.645s inceltme-ve-iyilestirme=mimesh-tet-icinde cpu_s=0.377 is_parcacigi=4
+[MEM] stage=TETREFINE rss=97.7 tepe=165.0
+[STAGE] POLY begin
+[STAGE] POLY end 10.778s hucre=46422 cevrel=99861 karisim=85530 agirlik=4242 cpu_s=6.930 is_parcacigi=4
+[MEM] stage=POLY rss=201.1 tepe=201.1
+[STAGE] BLJOIN skip katman-yok
+[STAGE] POLYQUALITY begin
+[STAGE] POLYQUALITY end 3.906s sinir_alti_hucre=0 cpu_s=2.544 is_parcacigi=4
+[MEM] stage=POLYQUALITY rss=185.2 tepe=200.7
+[STAGE] PLANAR begin
+[STAGE] PLANAR end 22.183s ustu_once=65033 ustu_sonra=1455 eklenen_yuz=19470 cpu_s=14.855 is_parcacigi=4
+[MEM] stage=PLANAR rss=194.6 tepe=200.7
+[STAGE] AUTOREPAIR skip katman_yok
+[STAGE] CHECK begin
+  points 253924  faces 316933 (internal 284686)  cells 46422
+  non-orthogonality max 69.73 avg 7.44  (> 70: 0 faces)
+  skewness max 3.939 (> 4.0: 0 faces)   face flatness min 0.695
+  orthogonal quality (polyhedral, larger is better): min 0.0630; quantiles 1% 0.242, 5% 0.374, 25% 0.844, 50% 0.947, 75% 0.972; cells below 0.10: 4, below 0.20: 20, below 0.25: 573
+  non-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0
+[STAGE] CHECK end 2.539s gecerli=evet cpu_s=1.586 is_parcacigi=4
+[MEM] stage=CHECK rss=195.2 tepe=200.7
+[STAGE] WRITE begin
+[STAGE] WRITE end 0.203s cpu_s=0.129 is_parcacigi=4
+[MEM] stage=WRITE rss=195.3 tepe=200.7
+RESULT: mesh valid, all quality limits met  (48.4s)

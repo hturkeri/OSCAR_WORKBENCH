@@ -1,0 +1,568 @@
+{
+ "aciklama": "Gercek geometri kabul kapisi (tests/gercek_kapi.py, docs/gercek_kapi.md). Sinirlar 2026-12-22 olcumlerinden; sure sinirlari 4 cekirdekli paylasimli makine icin genistir.",
+ "varsayilan": {
+  "is": 4,
+  "zaman_asimi_s": 900,
+  "sinir": {
+   "*": {
+    "gecerli": {
+     "esit": true
+    },
+    "sinirlar_tamam": {
+     "esit": true
+    },
+    "zaman_asimi": {
+     "esit": 0
+    },
+    "sinir_disi_hucre": {
+     "en_fazla": 0
+    },
+    "cekirdek_orgu_toplam": {
+     "esit": 1
+    },
+    "tetq_esik_alti": {
+     "en_fazla": 0
+    },
+    "oq_010": {
+     "en_fazla": 0
+    }
+   },
+   "mimesh": {
+    "cekirdek": {
+     "esit": "mimesh"
+    },
+    "mimesh_3b": {
+     "en_az": 1
+    }
+   }
+  },
+  "oran": {
+   "hucre": {
+    "en_az": 0.75,
+    "en_fazla": 1.25
+   },
+   "kb_hucre": {
+    "en_fazla": 1.25
+   },
+   "cpu_s": {
+    "en_fazla": 2.0
+   }
+  },
+  "fark": {
+   "sinir_alti_hucre": {
+    "en_fazla": 0
+   },
+   "tetq_esik_alti": {
+    "en_fazla": 0
+   },
+   "oq_010": {
+    "en_fazla": 0
+   }
+  }
+ },
+ "sablon": {
+  "katmanli": {
+   "sinir": {
+    "*": {
+     "tohum_geri_alindi": {
+      "esit": 0
+     },
+     "tohum_kayip_orani": {
+      "en_fazla": 0.02
+     },
+     "bl_katmansiz": {
+      "en_fazla": 0
+     },
+     "bl_tam_orani": {
+      "en_az": 0.98
+     },
+     "sinir_alti_hucre": {
+      "en_fazla": 0
+     },
+     "asama_cpu.AUTOREPAIR": {
+      "en_fazla": 10.0
+     }
+    }
+   }
+  }
+ },
+ "taban_tolerans": {
+  "hucre": {
+   "bagil": 0.03
+  },
+  "tet": {
+   "bagil": 0.03
+  },
+  "tepe_rss_mb": {
+   "bagil": 0.1,
+   "mutlak": 20,
+   "yon": "ust"
+  },
+  "duvar_s": {
+   "bagil": 0.5,
+   "mutlak": 5,
+   "yon": "ust"
+  },
+  "tetq_min": {
+   "bagil": 0.25,
+   "yon": "alt"
+  },
+  "oq_min": {
+   "bagil": 0.25,
+   "yon": "alt"
+  },
+  "tetq_esik_alti": {
+   "mutlak": 0,
+   "yon": "ust"
+  },
+  "oq_010": {
+   "mutlak": 0,
+   "yon": "ust"
+  },
+  "sinir_alti_hucre": {
+   "mutlak": 0,
+   "yon": "ust"
+  },
+  "bl_katmansiz": {
+   "mutlak": 0,
+   "yon": "ust"
+  },
+  "cekirdek_orgu_toplam": {
+   "mutlak": 0,
+   "yon": "ust"
+  },
+  "tohum_uygulanan": {
+   "bagil": 0.03,
+   "yon": "alt"
+  }
+ },
+ "vakalar": [
+  {
+   "ad": "kutu_20k",
+   "kademe": "hizli",
+   "cfg": "../run/accept/kutu_silindir.cfg",
+   "ekle": [
+    "minSize 0.5",
+    "maxSize 1.2"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "sinir": {
+    "*": {
+     "kb_hucre": {
+      "en_fazla": 6.5
+     },
+     "cpu_s": {
+      "en_fazla": 40
+     }
+    }
+   }
+  },
+  {
+   "ad": "kutu_80k",
+   "kademe": "hizli",
+   "cfg": "../run/accept/kutu_silindir.cfg",
+   "ekle": [
+    "minSize 0.35",
+    "maxSize 0.7"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "sinir": {
+    "*": {
+     "kb_hucre": {
+      "en_fazla": 4.5
+     },
+     "cpu_s": {
+      "en_fazla": 120
+     }
+    }
+   }
+  },
+  {
+   "ad": "sektor",
+   "kademe": "hizli",
+   "cfg": "../ornek/sektor.cfg",
+   "ekle": [
+    "output openfoam sektorCase"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "sinir": {
+    "*": {
+     "kb_hucre": {
+      "en_fazla": 11.0
+     },
+     "cpu_s": {
+      "en_fazla": 60
+     }
+    }
+   }
+  },
+  {
+   "ad": "aerojet_kaba",
+   "kademe": "hizli",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "ekle": [
+    "minSize 1.0",
+    "maxSize 5",
+    "faceSize swirler 1.5"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sinir": {
+    "*": {
+     "kb_hucre": {
+      "en_fazla": 6.0
+     },
+     "cpu_s": {
+      "en_fazla": 240
+     },
+     "tetq_esik_alti": {
+      "en_fazla": 12
+     }
+    }
+   },
+   "bilinen_acik": [
+    {
+     "cekirdek": "mimesh",
+     "tur": "fark",
+     "olcut": "tetq_esik_alti",
+     "not": "ayni kusur: Gmsh cekirdeginden fazla kotu tet"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "oq_010",
+     "not": "son agda ortogonal kalite < 0.10 hucre: MiMesh 4, Gmsh 0"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "fark",
+     "olcut": "oq_010",
+     "not": "ayni kusur"
+    }
+   ]
+  },
+  {
+   "ad": "aerojet_kaba_bl",
+   "kademe": "hizli",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "ekle": [
+    "minSize 1.0",
+    "maxSize 5",
+    "faceSize swirler 1.5",
+    "layers n 3 growth 1.2 transition 0.272 patches swirler wall"
+   ],
+   "mesher": [
+    "mimesh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "zaman_asimi_s": 300,
+   "bilinen_acik": [
+    {
+     "cekirdek": "mimesh",
+     "olcut": "gecerli",
+     "not": "MiMesh tet: sinir kurtarilamadi (TET fail); Gmsh cekirdegi ayni girdide gecerli ag veriyor"
+    }
+   ]
+  },
+  {
+   "ad": "kutu_300k",
+   "kademe": "orta",
+   "cfg": "../run/accept/kutu_silindir.cfg",
+   "ekle": [
+    "minSize 0.25",
+    "maxSize 0.5"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "sinir": {
+    "*": {
+     "kb_hucre": {
+      "en_fazla": 3.6
+     },
+     "cpu_s": {
+      "en_fazla": 300
+     }
+    }
+   }
+  },
+  {
+   "ad": "keskin_kama",
+   "kademe": "orta",
+   "cfg": "../run/accept/keskin_kama.cfg",
+   "mesher": [
+    "mimesh"
+   ],
+   "zaman_asimi_s": 600,
+   "sinir": {
+    "*": {
+     "asama_cpu.AUTOREPAIR": {
+      "en_fazla": 10.0
+     },
+     "cekirdek_orgu_toplam": null,
+     "tetq_esik_alti": null,
+     "oq_010": null
+    }
+   },
+   "bilinen_acik": [
+    {
+     "cekirdek": "mimesh",
+     "olcut": "asama_cpu.AUTOREPAIR",
+     "not": "2,6 bin hucreli agda AUTOREPAIR 123 s (yerel_onarim=geri_alindi)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "sinirlar_tamam",
+     "not": "keskin kama: bazi hucreler sinir disi (onarim geri aliniyor)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "sinir_disi_hucre",
+     "not": "ayni kusur"
+    }
+   ]
+  },
+  {
+   "ad": "aerojet_kaba_bl_gmsh",
+   "kademe": "orta",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "ekle": [
+    "minSize 1.0",
+    "maxSize 5",
+    "faceSize swirler 1.5",
+    "layers n 3 growth 1.2 transition 0.272 patches swirler wall"
+   ],
+   "mesher": [
+    "gmsh"
+   ],
+   "sinir": {
+    "*": {
+     "tetq_esik_alti": {
+      "en_fazla": 12
+     },
+     "oq_010": {
+      "en_fazla": 5
+     },
+     "bl_katmansiz": {
+      "en_fazla": 0
+     },
+     "bl_tam_orani": {
+      "en_az": 0.97
+     },
+     "kb_hucre": {
+      "en_fazla": 4.0
+     },
+     "asama_cpu.AUTOREPAIR": {
+      "en_fazla": 60
+     }
+    }
+   }
+  },
+  {
+   "ad": "aerojet_orta_bl",
+   "kademe": "orta",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "ekle": [
+    "minSize 0.6",
+    "maxSize 4",
+    "faceSize swirler 0.9",
+    "layers n 3 growth 1.2 transition 0.272 patches swirler wall"
+   ],
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "zaman_asimi_s": 1500,
+   "sinir": {
+    "*": {
+     "sinirlar_tamam": null,
+     "oq_010": {
+      "en_fazla": 20
+     },
+     "sinir_alti_hucre": {
+      "en_fazla": 0
+     },
+     "kb_hucre": {
+      "en_fazla": 3.0
+     },
+     "asama_cpu.AUTOREPAIR": {
+      "en_fazla": 30
+     }
+    }
+   },
+   "bilinen_acik": [
+    {
+     "cekirdek": "mimesh",
+     "olcut": "tohum_geri_alindi",
+     "not": "tohumlu tet orgusu basarisiz (neden=tet-uretici-hatasi): butun tohumlar geri aliniyor"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "tohum_kayip_orani",
+     "not": "ayni kusur"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "cekirdek_orgu_toplam",
+     "not": "cekirdek 4 kez orguleniyor (2 gecis x 2)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "tetq_esik_alti",
+     "not": "katmanli gercek geometride kotu tet: 25 (Gmsh 0)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "fark",
+     "olcut": "tetq_esik_alti",
+     "not": "ayni kusur"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "sinir_alti_hucre",
+     "not": "onarim oncesi sinir alti hucre 98 (Gmsh 0)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "fark",
+     "olcut": "sinir_alti_hucre",
+     "not": "ayni kusur"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "oq_010",
+     "not": "son agda ortogonal kalite < 0.10: 189 hucre (Gmsh 16)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "fark",
+     "olcut": "oq_010",
+     "not": "ayni kusur"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "bl_katmansiz",
+     "not": "2 duvar yuzu katman hucresiz"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "asama_cpu.AUTOREPAIR",
+     "not": "AUTOREPAIR 85 s + ic kosu: toplam 442 s (Gmsh 79 s)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "kb_hucre",
+     "not": "tepe 1362 MB / 351 bin hucre = 3,97 KB/hucre (onarim eski agi tutarken boru hattini yeniden kosturuyor)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "oran",
+     "olcut": "kb_hucre",
+     "not": "ayni kusur"
+    },
+    {
+     "cekirdek": "mimesh",
+     "tur": "oran",
+     "olcut": "cpu_s",
+     "not": "ayni kusur: sure"
+    }
+   ]
+  },
+  {
+   "ad": "aerojet",
+   "kademe": "tam",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "mesher": [
+    "mimesh",
+    "gmsh"
+   ],
+   "zaman_asimi_s": 1800,
+   "sinir": {
+    "*": {
+     "tetq_esik_alti": {
+      "en_fazla": 12
+     },
+     "kb_hucre": {
+      "en_fazla": 3.6
+     }
+    }
+   }
+  },
+  {
+   "ad": "aerojet_bl",
+   "kademe": "tam",
+   "cfg": "${PM_PERF_VERI}/temel.cfg",
+   "ekle": [
+    "layers n 3 growth 1.2 transition 0.272 patches swirler wall"
+   ],
+   "mesher": [
+    "mimesh"
+   ],
+   "sablon": [
+    "katmanli"
+   ],
+   "zaman_asimi_s": 3600,
+   "sinir": {
+    "*": {
+     "sinirlar_tamam": null,
+     "kb_hucre": {
+      "en_fazla": 1.5
+     },
+     "asama_cpu.AUTOREPAIR": {
+      "en_fazla": 30
+     }
+    }
+   },
+   "bilinen_acik": [
+    {
+     "cekirdek": "mimesh",
+     "olcut": "tetq_esik_alti",
+     "not": "2026-12-22 olcumu: [TETQ] esik_alti=11"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "oq_010",
+     "not": "2026-12-22 olcumu: cells below 0.10: 73"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "asama_cpu.AUTOREPAIR",
+     "not": "2026-12-22 olcumu: AUTOREPAIR 62 s"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "kb_hucre",
+     "not": "2026-12-22 olcumu: 3945 MB / 1 738 184 hucre = 2,3 KB/hucre; yol haritasi hedefi < 1,5"
+    }
+   ]
+  }
+ ]
+}

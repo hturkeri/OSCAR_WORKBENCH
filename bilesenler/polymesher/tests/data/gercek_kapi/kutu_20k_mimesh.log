@@ -1,0 +1,52 @@
+[MESHER] cekirdek: mimesh (Gmsh kullanilmiyor)
+[STAGE] SURFACE begin
+[STAGE] SURFACE end 0.098s cpu_s=0.190 is_parcacigi=4
+[MEM] stage=SURFACE rss=50.7 tepe=50.7
+[STAGE] REGIONS begin
+[STAGE] REGIONS end 0.008s kabuk=1 ucgen=7438 cpu_s=0.023 is_parcacigi=4
+[MEM] stage=REGIONS rss=50.8 tepe=50.8
+[STAGE] BL begin
+[STAGE] BL end 0.069s sutun=3103 prizma=18222 sikistirilan=0 sonlandirilan=0 cpu_s=0.068 is_parcacigi=4
+[MEM] stage=BL rss=56.1 tepe=56.3
+[STAGE] TET begin
+[CAPTRANS] tohum dugum=3719 yerlesti=2411 uygun_degil=752 kalinlik_yok=0 aralik=0 sinir_yakin=323 tohum_yakin=41 yuz_yakin=192 | toplam_tohum=2411 | sinir: hedef=2411 alt_en_boy=0 ust_en_boy=0 aralikla_kisalan=0 aralik_ortasi=0
+[MIMESH] 3B: 1 hacim MiMesh (58489 tet, 6130 sinir/gomulu + 5374 ic nokta (0 ince tet bolme), cevrel 0.627, ODT 4/4 tur)   0.37s
+[CAPTRANS] tohum aday_denetimi tet=58489 tohum_dugumu=2411/2411 sifir_hacim=0 sinir_yuzu=7438 kisit_ucgeni=7438 eksik_kisit=0 cok_paylasilan=0 hacim_farki=9.10e-15 tohumlu_kotu_tet=14 (sekil < 0.1)
+[CAPTRANS] tohum cekirdek_orgusu=1 onarim=local (tam cekirdek tet orgusu sayisi)
+[CAPTRANS] tohum sonuc uygulanan=2411 kotu_tet_nedeniyle_cikarilan_dugum=0 geri_alindi=hayir neden=-
+[STAGE] TET end 0.405s algoritma=mimesh cpu_s=0.493 is_parcacigi=4
+[MEM] stage=TET rss=68.8 tepe=74.3
+[STAGE] TETREFINE begin
+    11504 nodes, 58489 tets, 7438 boundary triangles
+[TETQ] metric=gamma_6sqrt6_V_over_Lmax_A yon=high min=0.14504 max=0.987714 esik=0.1 esik_alti=0
+[STAGE] TETREFINE end 0.022s inceltme-ve-iyilestirme=mimesh-tet-icinde cpu_s=0.045 is_parcacigi=4
+[MEM] stage=TETREFINE rss=60.4 tepe=74.3
+[STAGE] POLY begin
+[STAGE] POLY end 0.154s hucre=11504 cevrel=36531 karisim=21901 agirlik=57 cpu_s=0.448 is_parcacigi=4
+[MEM] stage=POLY rss=83.6 tepe=83.6
+[STAGE] BLJOIN begin
+[STAGE] BLJOIN end 0.015s katman_hucresi=9855 gecis_hucresi=0 cpu_s=0.030 is_parcacigi=4
+[MEM] stage=BLJOIN rss=69.7 tepe=83.3
+[STAGE] POLYQUALITY begin
+    after the join: cells below the quality limits 0 (invalid faces 0); optimised with the layer structure protected: 0 points moved -> 0 cells below the limits (0 layer cells, 0 core cells), invalid faces 0
+[STAGE] POLYQUALITY end 0.149s sinir_alti_hucre=0 cpu_s=0.522 is_parcacigi=4
+[MEM] stage=POLYQUALITY rss=103.1 tepe=103.1
+[STAGE] PLANAR begin
+[STAGE] PLANAR end 0.232s ustu_once=7579 ustu_sonra=60 eklenen_yuz=534 cpu_s=0.766 is_parcacigi=4
+[MEM] stage=PLANAR rss=103.4 tepe=103.4
+[STAGE] AUTOREPAIR begin
+[STAGE] AUTOREPAIR end 0.010s yerel_onarim=gerekmedi cpu_s=0.044 is_parcacigi=4
+[MEM] stage=AUTOREPAIR rss=103.4 tepe=103.4
+[STAGE] CHECK begin
+  points 86562  faces 118015 (internal 113162)  cells 21359
+  non-orthogonality max 64.57 avg 5.92  (> 70: 0 faces)
+  skewness max 3.413 (> 4.0: 0 faces)   face flatness min 0.917
+  orthogonal quality (polyhedral, larger is better): min 0.2042; quantiles 1% 0.364, 5% 0.471, 25% 0.925, 50% 0.969, 75% 0.986; cells below 0.10: 0, below 0.20: 0, below 0.25: 34
+  non-orthogonality / skewness (smaller is better): faces above 70 deg: 0, above skewness 4.0: 0; cells below the limits: 0
+  layers on walls: 3285 wall faces, 3285 with all 3 layer cells, 0 transition (fewer layers; not 'no BL'), 0 without a layer cell; largest move of a layer point since the BL stage 0.403
+[STAGE] CHECK end 0.119s gecerli=evet cpu_s=0.424 is_parcacigi=4
+[MEM] stage=CHECK rss=103.8 tepe=103.8
+[STAGE] WRITE begin
+[STAGE] WRITE end 0.010s cpu_s=0.022 is_parcacigi=4
+[MEM] stage=WRITE rss=103.8 tepe=103.8
+RESULT: mesh valid, all quality limits met  (1.3s)
