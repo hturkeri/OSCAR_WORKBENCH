@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 import cantera as ct
 import numpy as np
-from fgm import Config, generate
+import fgm
+from fgm import Config, generate, strained_solutions_differ, strained_start_plan
+from parallel_utils import JobQueue, completed_map
 from laminar_flame import FlameSolveError, StrainedPremixedFlame
 
 
@@ -64,6 +66,62 @@ class StrainedPremixedFlameTests(unittest.TestCase):
         np.testing.assert_array_equal(parallel.mass_flux, self.flame.mass_flux)
         self.assertEqual(parallel.stats['workers'], 2)
 
+    def test_central_convection_is_second_order_and_upwind_still_selectable(self):
+        def solve(slope, convection):
+            flame = StrainedPremixedFlame(fresh(), 200., slope=slope, curve=2.*slope, convection=convection,
+                                          max_points=4000).solve()
+            return flame.stats
+        fine = solve(0.015, 'central')
+        speed = lambda stats: stats['reference_flame_speed_m_s']/fine['reference_flame_speed_m_s']-1.
+        integral = lambda stats: abs(stats['consumption_speed_m_s']/fine['consumption_speed_m_s']-1.)
+        coarse, medium = solve(0.12, 'central'), solve(0.03, 'central')
+        upwind = solve(0.06, 'upwind')
+        self.assertEqual((self.flame.stats['convection'], upwind['convection']), ('central', 'upwind'))
+        # default grid: first-order upwind is percent-level off, the default scheme is not
+        self.assertLess(abs(speed(self.flame.stats)), 5e-3)
+        self.assertGreater(speed(upwind), 1e-2)
+        self.assertLess(abs(speed(medium)), 5e-3)
+        # error of the integrated source against the number of points
+        order = np.log(integral(coarse)/integral(medium))/np.log(medium['points']/coarse['points'])
+        self.assertGreater(order, 1.5)
+        with self.assertRaises(ValueError):
+            StrainedPremixedFlame(fresh(), 200., convection='quick')
+
+    def test_inlets_sit_at_the_same_place_whatever_the_start(self):
+        other = StrainedPremixedFlame(fresh(), 200., flame_speed_guess=3.).solve()
+        for flame in (self.flame, other):
+            np.testing.assert_allclose(flame.stats['inlet_peclet'], 30., rtol=1e-3)
+            self.assertAlmostEqual(flame.stats['approach_length_m'], -flame.grid[0])
+        np.testing.assert_allclose(other.grid[[0, -1]], self.flame.grid[[0, -1]], rtol=5e-3)
+        far = StrainedPremixedFlame(fresh(), 200., inlet_peclet=40.).solve()
+        np.testing.assert_allclose(far.stats['inlet_peclet'], 40., rtol=1e-3)
+        self.assertLess(far.grid[0], self.flame.grid[0])
+        # hydrogen at 300 K does not react before the flame: only conduction reaches that far
+        self.assertLess(abs(self.flame.stats['fresh_gas_self_heating_K']), 0.2)
+
+    def test_start_from_a_neighbouring_flame_gives_the_cold_start_solution(self):
+        cold = StrainedPremixedFlame(fresh(0.9), 200.).solve()
+        warm = StrainedPremixedFlame(fresh(0.9), 200., initial=self.flame).solve()
+        self.assertEqual((cold.stats['start'], warm.stats['start']), ('built-in', 'profile'))
+        for key in ('reference_flame_speed_m_s', 'consumption_speed_m_s'):
+            self.assertAlmostEqual(warm.stats[key]/cold.stats[key], 1., delta=5e-3)
+        np.testing.assert_allclose(warm.grid[[0, -1]], cold.grid[[0, -1]], rtol=5e-3)
+        np.testing.assert_allclose(np.interp(cold.grid, warm.grid, warm.T), cold.T, atol=5.)
+        # the neighbour is only a first iterate: the result is this mixture's own flame
+        self.assertLess(warm.stats['max_relative_enthalpy_error'], 1e-10)
+        self.assertEqual(warm.inlet_enthalpy, cold.inlet_enthalpy)
+        np.testing.assert_allclose(warm.Y[0], fresh(0.9).Y, atol=1e-7)
+        self.assertAlmostEqual(warm.T[-1], cold.equilibrium_T, delta=0.5)
+        # the same mapping works from plain arrays
+        arrays = dict(grid=self.flame.grid, mass_flux=self.flame.mass_flux, U=self.flame.U, T=self.flame.T,
+                      Y=self.flame.Y)
+        again = StrainedPremixedFlame(fresh(0.9), 200., initial=arrays).solve()
+        np.testing.assert_array_equal(again.T, warm.T)
+        with self.assertRaises(ValueError):
+            StrainedPremixedFlame(fresh(0.9), 200., initial=dict(arrays, Y=self.flame.Y[:, :3])).solve()
+        with self.assertRaises(FlameSolveError):
+            StrainedPremixedFlame(fresh(0.9), 200., flame_speed_guess=30., max_time_steps=1).solve()
+
     def test_rejects_bad_input(self):
         with self.assertRaises(ValueError):
             StrainedPremixedFlame(fresh(), 0.)
@@ -93,6 +151,75 @@ class StrainedManifoldTests(unittest.TestCase):
             h, h_ad = values[..., columns.index('h_J_kg')], values[..., columns.index('h_ad_J_kg')]
             np.testing.assert_allclose(h[:, :, 1], h_ad[:, :, 1], rtol=1e-8, atol=1e-3)
             self.assertTrue((out/'flame_z002_adiabatic.npz').exists())
+
+    def test_start_plan_depends_on_the_mesh_only(self):
+        z_st = 0.0625
+        z = fgm.clustered_z_grid(50, z_st)
+        plan = strained_start_plan(z, z_st)
+        centre = int(np.argmin(abs(z-z_st)))
+        self.assertEqual(sorted(plan), list(range(1, 49)))
+        self.assertIsNone(plan[centre])
+        cold = [i for i, parent in plan.items() if parent is None]
+        for i, parent in plan.items():
+            if parent is None:
+                continue
+            # the starting neighbour is the next flame towards stoichiometry, a small step away
+            self.assertEqual(parent, i+(1 if i < centre else -1))
+            self.assertLessEqual(abs(z[i]-z[parent]), fgm.STRAINED_WARM_DZ*z_st)
+        # chains are bounded, and large Z steps start cold
+        lean = [i for i in cold if i < centre]
+        self.assertEqual(lean[:2], [centre-fgm.STRAINED_CHAIN_LENGTH, centre-2*fgm.STRAINED_CHAIN_LENGTH])
+        self.assertTrue(all(plan[i] is None for i in range(centre+1, 49)
+                            if z[i]-z[i-1] > fgm.STRAINED_WARM_DZ*z_st))
+        self.assertGreater(sum(parent is not None for parent in plan.values()), 20)
+        self.assertEqual(strained_start_plan(fgm.clustered_z_grid(5, z_st), z_st), {2: None, 1: None, 3: None})
+        self.assertFalse(strained_solutions_differ(0.400, 0.405, 0.03))
+        self.assertTrue(strained_solutions_differ(0.40, 0.45, 0.03))
+        self.assertFalse(strained_solutions_differ(1e-4, 3e-4, 0.03))   # not a flame: speeds near zero
+
+    def test_job_queue_takes_jobs_that_depend_on_results(self):
+        queue = JobQueue([1, 2])
+        seen = []
+        for value in completed_map(abs, queue, 2):
+            seen.append(value)
+            if value < 4:
+                queue.add(value+2)
+                queue.add(-(value+2))
+        self.assertEqual(sorted(seen), [1, 2, 3, 3, 4, 4, 5, 5, 5, 5])
+
+    def test_manifold_chain_and_second_start(self):
+        """Every flame from its neighbour, every flame solved twice: same table as cold starts."""
+        cfg = Config(mechanism='h2o2.yaml', fuel='H2:1', progress='H2O:1', flame_type='strained-premixed',
+                     z_count=5, c_count=11, defect_number=3, max_cpu=2, z_cluster_power=1.)
+        import json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            cold = generate(cfg, Path(directory)/'cold', log=lambda _: None)
+            lines = []
+            with mock.patch.multiple(fgm, STRAINED_WARM_DZ=100., STRAINED_SELF_HEATING_K=-1.):
+                chained = generate(cfg, Path(directory)/'chained', log=lines.append)
+            metas = [json.loads((out/'metadata.json').read_text(encoding='utf-8')) for out in (cold, chained)]
+            self.assertEqual([row['start'] for row in metas[0]['flame_attempts']], ['']+['cold']*3+[''])
+            self.assertEqual(sum(row['start'].startswith('Z=') for row in metas[1]['flame_attempts']), 2)
+            for flame in metas[1]['flames']:
+                self.assertIn(flame['branch_check']['status'], ('same', 'different'))
+                self.assertNotEqual([flame['branch_check'][key] for key in ('start', 'speed_guess_m_s')],
+                                    [flame[key] for key in ('start', 'speed_guess_m_s')])
+                self.assertLess(flame['relative_h_drift'], 1e-10)
+                np.testing.assert_allclose(flame['inlet_peclet'], 30., rtol=1e-3)
+            self.assertFalse(any(flame['multi_solution'] for flame in metas[1]['flames']))
+            self.assertTrue(any('Two starts' in line for line in lines))
+            self.assertEqual(sorted(path.name for path in chained.glob('flame_z*')),
+                             [f'flame_z{i:03d}_adiabatic.npz' for i in range(1, 4)])
+            for a, b in zip(metas[0]['flames'], metas[1]['flames']):
+                self.assertFalse(strained_solutions_differ(a['reference_flame_speed_m_s'],
+                    b['reference_flame_speed_m_s'], a['strain_diffusion_speed_m_s']))
+                if a['consumption_speed_m_s'] > 0.01:    # the very rich mixtures do not burn
+                    self.assertAlmostEqual(b['consumption_speed_m_s']/a['consumption_speed_m_s'], 1., delta=1e-2)
+            with np.load(cold/'manifold.npz') as first, np.load(chained/'manifold.npz') as second:
+                columns = list(first['columns'])
+                T = columns.index('T_K')
+                np.testing.assert_allclose(second['values'][..., T], first['values'][..., T], atol=3.)
 
     def test_config_accepts_the_flame_type(self):
         Config(flame_type='strained-premixed').validate()

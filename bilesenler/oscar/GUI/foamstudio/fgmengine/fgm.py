@@ -8,7 +8,7 @@ import time
 import numpy as np
 from fgm_legacy import Config as BaseConfig, resample
 from output_files import output_directory
-from parallel_utils import completed_map, worker_count
+from parallel_utils import JobQueue, completed_map, worker_count
 from equilibrium_report import compare_temperatures, write_report
 
 
@@ -347,33 +347,91 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
 
 STRAINED_SPEED_GUESSES = (0.4, 0.1, 1.5, 0.03)   # m/s, starting profiles tried in turn
 STRAINED_TOLERANCES = (1e-5, 1e-4)               # Newton relative tolerance, second pass looser
+# Starting profiles (see strained_start_plan). None of these changes what a flame
+# converges to; they only decide where its iteration starts.
+STRAINED_WARM_DZ = 0.1            # neighbour used as starting profile up to |dZ| = this share of Zst
+STRAINED_CHAIN_LENGTH = 8         # flames in a row started from their neighbour before a cold start
+STRAINED_WARM_TIME_STEPS = 100    # pseudo-time steps granted to a start from the neighbour
+# Second solve from another start (see _strained_results).
+STRAINED_SELF_HEATING_K = 0.5     # fresh gas warming on its own ahead of the flame: check the branch
+STRAINED_BRANCH_TOLERANCE = 0.03  # relative flame speed difference that counts as another solution
+STRAINED_BRANCH_FLOOR = 0.02      # plus this share of sqrt(alpha_u K), the speed scale of a non-flame
 
 
-def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log):
+def strained_start_plan(z, z_st):
+    """Where each interior flame starts: {index: index of its starting neighbour, or None (cold)}.
+
+    The flame nearest stoichiometry starts cold. Going outwards on each side, a
+    flame starts from its neighbour on the stoichiometric side while the Z step
+    is small (STRAINED_WARM_DZ); every STRAINED_CHAIN_LENGTH-th flame, and every
+    flame behind a large step, starts cold. The plan depends on the Z mesh only,
+    not on the number of CPUs, so a table does not change with max_cpu.
+    """
+    interior = range(1, len(z)-1)
+    centre = min(interior, key=lambda i: abs(z[i]-z_st))
+    plan = {centre: None}
+    for step in (-1, 1):
+        run = 0
+        i = centre+step
+        while 0 < i < len(z)-1:
+            run += 1
+            if abs(z[i]-z[i-step]) <= STRAINED_WARM_DZ*z_st and run % STRAINED_CHAIN_LENGTH:
+                plan[i] = i-step
+            else:
+                plan[i] = None
+                run = 0
+            i += step
+    return plan
+
+
+def strained_solutions_differ(speed, other, diffusion_speed):
+    """Two converged flames of one mixture count as different solutions (reference flame speeds)."""
+    return abs(speed-other) > (STRAINED_BRANCH_TOLERANCE*max(abs(speed), abs(other))
+                               + STRAINED_BRANCH_FLOOR*diffusion_speed)
+
+
+def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log, start=None):
     """Flame from laminar_flame.py: h = h_inlet is part of the equations, not a correction.
 
-    Every numerical setting is tried before the flame is given up; nothing is
-    taken from neighbouring Z.
+    Every numerical setting is tried before the flame is given up. Nothing in
+    the answer is taken from neighbouring Z: a neighbouring flame may serve as
+    the starting profile of the iteration (`start`), and the flame is then
+    converged on its own equations to the same tolerance as from a cold start.
+    If that start does not converge the cold starts follow.
     """
     from laminar_flame import StrainedPremixedFlame, FlameSolveError
+    start = start or {}
     tu, inlet_y = gas.T, gas.Y.copy()
     phi = float(gas.equivalence_ratio(config.fuel, config.oxidizer))
+    diffusion_speed = float(np.sqrt(gas.thermal_conductivity/(gas.cp_mass*gas.density)*config.counterflow_k))
     # Flames already fill the cores when there are at least as many flames as cores;
     # only spare cores go to the per-flame workers (Jacobian columns, properties).
     inner = max(1, worker_count(config.max_cpu, 10**9)//max(1, config.z_count-2))
+    options = dict(slope=config.slope, curve=config.curve, workers=inner, timeout=config.flame_timeout)
     flame = None
+    used = dict(start='cold', start_Z=None, speed_guess_m_s=None, warm_start_failed=False)
+    if start.get('source') is not None:
+        try:
+            with np.load(start['source']) as data:
+                profile = {key: data[key] for key in ('grid', 'mass_flux', 'U', 'T', 'Y')}
+            flame = StrainedPremixedFlame(gas, config.counterflow_k, rtol=STRAINED_TOLERANCES[0], initial=profile,
+                max_time_steps=STRAINED_WARM_TIME_STEPS, **options).solve()
+            used.update(start='neighbour', start_Z=float(start['source_Z']), rtol=STRAINED_TOLERANCES[0])
+        except (FlameSolveError, TimeoutError, OSError, KeyError, ValueError) as exc:
+            used['warm_start_failed'] = True
+            log(f"  Not converged from the flame at Z={start['source_Z']:.8g} as starting profile: {exc}; cold start follows")
     for rtol in STRAINED_TOLERANCES:
-        for guess in STRAINED_SPEED_GUESSES:
+        if flame is not None:
+            break
+        for guess in start.get('guesses', STRAINED_SPEED_GUESSES):
             gas.TPY = tu, config.pressure, inlet_y
             try:
-                flame = StrainedPremixedFlame(gas, config.counterflow_k, slope=config.slope,
-                    curve=config.curve, rtol=rtol, flame_speed_guess=guess, workers=inner,
-                    timeout=config.flame_timeout).solve()
+                flame = StrainedPremixedFlame(gas, config.counterflow_k, rtol=rtol, flame_speed_guess=guess,
+                    **options).solve()
             except (FlameSolveError, TimeoutError) as exc:
                 log(f'  Not converged with speed guess {guess:g} m/s, rtol {rtol:g}: {exc}')
                 continue
-            break
-        if flame is not None:
+            used.update(speed_guess_m_s=guess, rtol=rtol)
             break
     if flame is None:
         raise FlameAttemptRejected('MiChem: flame did not converge with any numerical setting')
@@ -414,17 +472,24 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
         reference_flame_speed_m_s=stats['reference_flame_speed_m_s'],
         flame_domain_m=stats['domain_m'], solve_seconds=stats['seconds'],
         newton_steps=stats['newton_steps'], pseudo_time_steps=stats['time_steps'],
-        progress_degenerate=bool(degenerate))
+        progress_degenerate=bool(degenerate), convection=stats['convection'],
+        inlet_peclet=stats['inlet_peclet'], approach_length_m=stats['approach_length_m'],
+        fresh_gas_self_heating_K=stats['fresh_gas_self_heating_K'],
+        strain_diffusion_speed_m_s=diffusion_speed, **used, branch_check=None, multi_solution=False)
     summary.update(compare_temperatures(flame.equilibrium_T, flame.T[-1], table[-1, 0]))
-    log(f"  MiChem solved phi={phi:.5g}: {len(flame.grid)} points, {stats['seconds']:.1f} s, "
+    origin = (f"started from Z={used['start_Z']:.8g}" if used['start'] == 'neighbour'
+              else f"cold start, speed guess {used['speed_guess_m_s']:g} m/s")
+    log(f"  MiChem solved phi={phi:.5g} ({origin}): {len(flame.grid)} points, {stats['seconds']:.1f} s, "
+        f"S_ref = {stats['reference_flame_speed_m_s']:.5g} m/s, inlet {stats['approach_length_m']*1e3:.4g} mm "
+        f"(Pe {stats['inlet_peclet'][0]:.2f}) upstream, "
         f"max |h-h_in|/|h_in| on flame grid = {stats['max_relative_enthalpy_error']:.2e}")
-    np.savez_compressed(out/f'flame_z{iz:03d}_adiabatic.npz', grid=flame.grid, T=flame.T, Y=flame.Y,
+    np.savez_compressed(out/f"flame_z{iz:03d}_adiabatic{start.get('tag', '')}.npz", grid=flame.grid, T=flame.T, Y=flame.Y,
         mass_flux=flame.mass_flux, U=flame.U, density=flame.density, enthalpy_mass=flame.enthalpy_mass,
         net_production_rates=flame.net_production_rates, species=np.array(gas.species_names))
     return values, summary
 
 
-def _flame_job(job):
+def _flame_job(job, start=None):
     import cantera as ct
     config, iz, zi, weights, hf, ho, c, defects, out = job
     gas = ct.Solution(config.mechanism)
@@ -433,15 +498,127 @@ def _flame_job(job):
     messages = [f'Z={zi:.8g}, Tu={gas.T:.3f} K']
     started = time.monotonic()
     try:
-        solver = solve_strained_flame if config.flame_type == STRAINED else solve_reference_flame
-        values, summary = solver(config, gas, weights, zi,
-            target_h, c, defects, out, iz, messages.append)
+        if config.flame_type == STRAINED:
+            values, summary = solve_strained_flame(config, gas, weights, zi,
+                target_h, c, defects, out, iz, messages.append, start)
+        else:
+            values, summary = solve_reference_flame(config, gas, weights, zi,
+                target_h, c, defects, out, iz, messages.append)
         reason = ''
     except (ct.CanteraError, TimeoutError, FlameAttemptRejected) as exc:
         values, summary = None, None
         reason = f'{type(exc).__name__}: {str(exc).strip()}'
         messages.append(f'  Failed: {reason[-500:]}')
     return iz, values, summary, reason, time.monotonic()-started, messages
+
+
+def _strained_job(task):
+    role, job, start = task
+    return role, _flame_job(job, start)
+
+
+def _strained_results(jobs, z, z_st, out, workers):
+    """Solve the MiChem flames in the order of strained_start_plan; yield one result per flame.
+
+    A flame whose fresh gas warms on its own ahead of the flame (low-temperature
+    chemistry; STRAINED_SELF_HEATING_K) is solved a second time from another
+    start, because that is the kind of flame whose solution was seen to depend
+    on the start (before the inlets were placed exactly; see laminar_flame.py):
+      started from its neighbour -> also from a cold start;
+      started cold               -> also from its neighbour on the stoichiometric
+                                    side when that is within STRAINED_WARM_DZ,
+                                    otherwise from the remaining speed guesses.
+    If the two flame speeds differ (strained_solutions_differ) the flame is
+    recorded as multi_solution. Accepted is then the solution continued from
+    the stoichiometric side, i.e. from mixtures that burn on their own; when no
+    such neighbour exists, the cold start with the first speed guess that
+    converges in the order of STRAINED_SPEED_GUESSES. Other flames are solved once.
+    """
+    plan = strained_start_plan(z, z_st)
+    centre = min(plan, key=lambda i: abs(z[i]-z_st))
+    queue = JobQueue()
+    released, held, deferred = {}, {}, {}
+
+    def name(i, tag=''):
+        return out/f'flame_z{i:03d}_adiabatic{tag}.npz'
+
+    def submit(i, role, source, **more):
+        usable = source is not None and released.get(source)
+        queue.add((role, jobs[i], dict(source=name(source) if usable else None,
+                                       source_Z=float(z[source]) if usable else None, **more)))
+
+    def release(i, solved):
+        released[i] = solved
+        for child, parent in plan.items():
+            if parent == i:
+                submit(child, 'flame', i)
+        if i in deferred:
+            submit(deferred.pop(i), 'check', i, tag='.check', guesses=())
+
+    for i in sorted((i for i, parent in plan.items() if parent is None), key=lambda i: abs(z[i]-z_st)):
+        submit(i, 'flame', None)
+    for role, result in completed_map(_strained_job, queue, workers):
+        iz, values, summary, reason, seconds, messages = result
+        if role == 'flame':
+            if values is None or summary['fresh_gas_self_heating_K'] <= STRAINED_SELF_HEATING_K:
+                release(iz, values is not None)
+                yield result
+                continue
+            neighbour = iz+(1 if iz < centre else -1)
+            continued = (summary['start'] == 'cold' and iz != centre and not summary['warm_start_failed']
+                         and released.get(neighbour, True) and abs(z[neighbour]-z[iz]) <= STRAINED_WARM_DZ*z_st)
+            rest = () if summary['start'] != 'cold' else STRAINED_SPEED_GUESSES[
+                STRAINED_SPEED_GUESSES.index(summary['speed_guess_m_s'])+1:]
+            if summary['start'] == 'cold' and not continued and not rest:
+                release(iz, True)
+                yield result
+                continue
+            held[iz] = result
+            messages.append(f"  Fresh gas warms by {summary['fresh_gas_self_heating_K']:.2f} K on its own ahead of the "
+                            'flame: solving again from another start')
+            if summary['start'] == 'neighbour':
+                release(iz, True)
+                submit(iz, 'check', None, tag='.check')
+            elif continued:
+                # children wait: the continued solution may replace this one
+                if neighbour in released:
+                    submit(iz, 'check', neighbour, tag='.check', guesses=())
+                else:
+                    deferred[neighbour] = iz
+            else:
+                release(iz, True)
+                submit(iz, 'check', None, tag='.check', guesses=rest)
+            continue
+        _, first_values, first, _, first_seconds, first_messages = held.pop(iz)
+        messages = first_messages+['  Second solve:']+messages[1:]
+        check = dict(status='not converged', start=None, start_Z=None, speed_guess_m_s=None,
+                     reference_flame_speed_m_s=None, consumption_speed_m_s=None)
+        accepted_values, accepted = first_values, first
+        if values is not None:
+            differ = strained_solutions_differ(first['reference_flame_speed_m_s'],
+                summary['reference_flame_speed_m_s'], first['strain_diffusion_speed_m_s'])
+            other = summary
+            if differ and summary['start'] == 'neighbour':
+                accepted_values, accepted, other = values, summary, first
+                name(iz, '.check').replace(name(iz))
+            check = dict(status='different' if differ else 'same',
+                         **{key: other[key] for key in ('start', 'start_Z', 'speed_guess_m_s',
+                            'reference_flame_speed_m_s', 'consumption_speed_m_s')})
+            accepted['multi_solution'] = bool(differ)
+            messages.append(
+                f"  Two starts: S_ref = {first['reference_flame_speed_m_s']:.5g} and "
+                f"{summary['reference_flame_speed_m_s']:.5g} m/s: "+(
+                    'MULTI-SOLUTION; accepted: '+('continued from the stoichiometric side'
+                        if accepted['start'] == 'neighbour' else 'first cold start in the fixed order')
+                    if differ else 'same solution'))
+        else:
+            messages.append('  Second solve did not converge; the first one stands')
+        if name(iz, '.check').exists():
+            name(iz, '.check').unlink()
+        accepted['branch_check'] = check
+        if iz not in released:
+            release(iz, True)
+        yield iz, accepted_values, accepted, '', first_seconds+seconds, messages
 
 
 def generate(config, output='output/fgm_v2', log=print, overwrite=False):
@@ -500,7 +677,7 @@ def _generate(config, output, log):
     data = np.empty((len(z), len(c), len(defects), len(columns)))
     summaries = []
     attempts = [dict(index=i,Z=float(zi),status='pending',reason='',seconds=0.,retry_count=0,
-                     left_Z=None,right_Z=None) for i,zi in enumerate(z)]
+                     left_Z=None,right_Z=None,start='',multi_solution=False) for i,zi in enumerate(z)]
     # The pure streams are boundary states, not candidates for a propagating flame.
     for iz in (0,len(z)-1):
         target_h=set_inlet(gas,config,z[iz],0.,hf,ho)
@@ -519,7 +696,10 @@ def _generate(config, output, log):
     jobs = [(config, iz, z[iz], weights, hf, ho, c, defects, out) for iz in order]
     # Flame cost varies ~100x with Z; collect as completed so no worker idles
     # behind a slow stoichiometric flame.
-    results = completed_map(_flame_job, jobs, workers)
+    if config.flame_type == STRAINED:
+        results = _strained_results({job[1]: job for job in jobs}, z, z_st, out, workers)
+    else:
+        results = completed_map(_flame_job, jobs, workers)
     for trial, (iz, values, summary, reason, seconds, messages) in enumerate(results, 1):
         log(f'Finished attempt {trial}/{len(order)}: Z={z[iz]:.8g}')
         for message in messages:
@@ -533,6 +713,9 @@ def _generate(config, output, log):
             successful.append(iz)
             summaries.append(summary)
             attempts[iz]['status'] = 'solved'
+            if config.flame_type == STRAINED:
+                attempts[iz].update(start='cold' if summary['start'] == 'cold' else f"Z={summary['start_Z']:.8g}",
+                                    multi_solution=summary['multi_solution'])
     if config.flame_type=='counterflow-premixed' and successful:
         for iz in order:
             if attempts[iz]['status'] not in ('failed','pure_stream_fallback'):
@@ -593,7 +776,14 @@ def _generate(config, output, log):
         Z_st=z_st, flame_domain_width_m=config.resolved_width, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
         flame_solver=('MiChem (laminar_flame.StrainedPremixedFlame): fresh mixture against its HP-equilibrium products in a '
                       'stagnation flow, strain K=-du/dx in the fresh gas (counterflow_k), unity Lewis, h(T,Y)=h_inlet '
-                      'imposed at every grid point. Inlets sit 30 diffusion lengths from the flame / stagnation plane.'
+                      'imposed at every grid point. Inlets sit 30 diffusion lengths from the flame / stagnation plane '
+                      '(placed exactly; achieved values per flame: inlet_peclet, approach_length_m). Convection: central '
+                      'differences blended smoothly to upwind where the cell Peclet number exceeds about 2. '
+                      'A flame may start its iteration from the converged neighbour on the stoichiometric side '
+                      '(per flame: start, start_Z); nothing of the neighbour is kept, every flame is converged on its own '
+                      'equations. Flames whose fresh gas warms on its own ahead of the flame are solved from two starts; '
+                      'multi_solution marks those where the two differ (branch_check holds the other one). Accepted then: '
+                      'the solution continued from the stoichiometric side, else the first cold start in the fixed order.'
                       if config.flame_type==STRAINED else 'Cantera 1D'),
         acceptance=('Strained: converged Newton solution on the refined grid and monotone progress; every interior Z is solved, none interpolated.'
                     if config.flame_type==STRAINED else 'Counterflow: numerical convergence and monotone progress, or degenerate progress (pure endpoints use fresh stream closure; other nodes require constant composition). Hot products are imposed; convergence does not demonstrate a self-sustained flame.'
