@@ -12,6 +12,10 @@ from parallel_utils import ordered_map, worker_count
 from equilibrium_report import compare_temperatures, write_report
 
 
+STRAINED = 'strained-premixed'   # MiChem flame solver (laminar_flame.py), total enthalpy conserved exactly
+FLAME_TYPES = ('free', 'counterflow-premixed', STRAINED)
+
+
 @dataclass
 class Config:
     mechanism: str = 'gri30.yaml'
@@ -37,8 +41,8 @@ class Config:
 
     def validate(self):
         worker_count(self.max_cpu, 1)
-        if self.flame_type not in ('free', 'counterflow-premixed'):
-            raise ValueError('flame_type must be free or counterflow-premixed')
+        if self.flame_type not in FLAME_TYPES:
+            raise ValueError('flame_type must be one of: '+', '.join(FLAME_TYPES))
         if not np.isfinite(self.counterflow_k) or self.counterflow_k <= 0:
             raise ValueError('counterflow_k must be finite and positive [1/s]')
         legacy = {k: v for k, v in asdict(self).items() if k in BaseConfig.__dataclass_fields__}
@@ -304,6 +308,85 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
     return values,summary
 
 
+STRAINED_SPEED_GUESSES = (0.4, 0.1, 1.5, 0.03)   # m/s, starting profiles tried in turn
+STRAINED_TOLERANCES = (1e-5, 1e-4)               # Newton relative tolerance, second pass looser
+
+
+def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log):
+    """Flame from laminar_flame.py: h = h_inlet is part of the equations, not a correction.
+
+    Every numerical setting is tried before the flame is given up; nothing is
+    taken from neighbouring Z.
+    """
+    from laminar_flame import StrainedPremixedFlame, FlameSolveError
+    tu, inlet_y = gas.T, gas.Y.copy()
+    phi = float(gas.equivalence_ratio(config.fuel, config.oxidizer))
+    # Flames already fill the cores when there are at least as many flames as cores;
+    # only spare cores go to the per-flame workers (Jacobian columns, properties).
+    inner = max(1, worker_count(config.max_cpu, 10**9)//max(1, config.z_count-2))
+    flame = None
+    for rtol in STRAINED_TOLERANCES:
+        for guess in STRAINED_SPEED_GUESSES:
+            gas.TPY = tu, config.pressure, inlet_y
+            try:
+                flame = StrainedPremixedFlame(gas, config.counterflow_k, slope=config.slope,
+                    curve=config.curve, rtol=rtol, flame_speed_guess=guess, workers=inner,
+                    timeout=config.flame_timeout).solve()
+            except (FlameSolveError, TimeoutError) as exc:
+                log(f'  Not converged with speed guess {guess:g} m/s, rtol {rtol:g}: {exc}')
+                continue
+            break
+        if flame is not None:
+            break
+    if flame is None:
+        raise FlameAttemptRejected('MiChem: flame did not converge with any numerical setting')
+    stats = flame.stats
+    progress = sum(w*flame.Y[:, i] for i, w in weights.items())
+    source = sum(w*gas.molecular_weights[i]*flame.net_production_rates[:, i] for i, w in weights.items())
+    raw = np.column_stack([flame.T, flame.density, flame.cp_mass, flame.viscosity,
+        flame.thermal_conductivity, source, source, flame.enthalpy_mass, progress,
+        np.full(len(progress), progress[0]), np.full(len(progress), progress[-1]), flame.Y])
+    raw[:, 11:] /= raw[:, 11:].sum(axis=1, keepdims=True)
+    degenerate = np.ptp(progress) <= 1e-8
+    if degenerate:
+        table = np.tile(raw[0], (len(c), 1))
+        span = 1.
+    else:
+        try:
+            _, table, span = resample(progress, raw, len(c))
+        except ValueError as exc:
+            raise FlameAttemptRejected(str(exc)) from exc
+    # Recomputes properties and sources at the c nodes; h already equals target_h
+    # on the flame grid, so the temperature change here is interpolation error only.
+    correction = correct_table_enthalpy(gas, table, target_h, config.pressure, weights, span)
+    error = float(np.max(abs(table[:, 7]-target_h)))
+    if error > max(1e-3, abs(target_h)*1e-8):
+        raise FlameAttemptRejected(f'Enthalpy projection failed: {error:g} J/kg')
+    values = heat_loss_slices(gas, table, target_h, config.pressure, weights, span, eta,
+        config.resolved_minimum_temperature, frozen=degenerate, temperature_rise=config.temperature_rise)
+    summary = dict(Z=float(z), phi=phi if np.isfinite(phi) else None, reference_eta=0., inlet_T_K=float(tu),
+        flame_type=config.flame_type, flame_solver='MiChem (laminar_flame.StrainedPremixedFlame)',
+        inlet_velocity_m_s=float(flame.velocity[0]), Tmax_K=float(table[:, 0].max()),
+        raw_Tmax_K=float(flame.T.max()), grid_points=len(flame.grid), inlet_h_J_kg=float(target_h),
+        max_temperature_correction_K=correction, corrected_max_h_error_J_kg=error,
+        relative_h_drift=stats['max_relative_enthalpy_error'],
+        flame_h_error_J_kg=stats['max_enthalpy_error_J_kg'],
+        progress_unburned=float(progress[0]), progress_burned=float(progress[-1]),
+        strain_rate_s_inv=config.counterflow_k,
+        consumption_speed_m_s=stats['consumption_speed_m_s'],
+        reference_flame_speed_m_s=stats['reference_flame_speed_m_s'],
+        flame_domain_m=stats['domain_m'], solve_seconds=stats['seconds'],
+        newton_steps=stats['newton_steps'], pseudo_time_steps=stats['time_steps'],
+        progress_degenerate=bool(degenerate))
+    summary.update(compare_temperatures(flame.equilibrium_T, flame.T[-1], table[-1, 0]))
+    log(f"  MiChem solved phi={phi:.5g}: {len(flame.grid)} points, {stats['seconds']:.1f} s, "
+        f"max |h-h_in|/|h_in| on flame grid = {stats['max_relative_enthalpy_error']:.2e}")
+    np.savez_compressed(out/f'flame_z{iz:03d}_adiabatic.npz', grid=flame.grid, T=flame.T, Y=flame.Y,
+        mass_flux=flame.mass_flux, U=flame.U, density=flame.density, enthalpy_mass=flame.enthalpy_mass,
+        net_production_rates=flame.net_production_rates, species=np.array(gas.species_names))
+    return values, summary
+
+
 def _flame_job(job):
     import cantera as ct
     config, iz, zi, weights, hf, ho, c, defects, out = job
@@ -313,7 +396,8 @@ def _flame_job(job):
     messages = [f'Z={zi:.8g}, Tu={gas.T:.3f} K']
     started = time.monotonic()
     try:
-        values, summary = solve_reference_flame(config, gas, weights, zi,
+        solver = solve_strained_flame if config.flame_type == STRAINED else solve_reference_flame
+        values, summary = solver(config, gas, weights, zi,
             target_h, c, defects, out, iz, messages.append)
         reason = ''
     except (ct.CanteraError, TimeoutError, FlameAttemptRejected) as exc:
@@ -432,6 +516,11 @@ def _generate(config, output, log):
                 summaries.append(summary)
                 attempts[iz]['status']='solved'
             attempts[iz]['seconds']+=time.monotonic()-started
+    if config.flame_type == STRAINED:
+        failed = [f'{z[i]:.6g}' for i in order if attempts[i]['status'] == 'failed']
+        if failed:
+            raise RuntimeError('MiChem: flames not converged at Z = '+', '.join(failed)+
+                '. No table written: flames are never filled in from neighbouring Z. Previous output preserved.')
     if not successful:
         raise RuntimeError('No accepted flame at any Z; cannot interpolate a burning manifold. Previous output preserved. Check logs, mesh, timeout and chemistry.')
     # Pure streams and frozen states can seed retries and bound interpolation.
@@ -470,6 +559,10 @@ def _generate(config, output, log):
     meta = dict(schema='fgm-manifold-4', config=asdict(config), cantera_version=ct.__version__,
         axes=['Z', 'c', 'eta'], shape=list(data.shape), columns=columns, flames=summaries,
         Z_st=z_st, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
+        flame_solver=('MiChem (laminar_flame.StrainedPremixedFlame): fresh mixture against its HP-equilibrium products in a '
+                      'stagnation flow, strain K=-du/dx in the fresh gas (counterflow_k), unity Lewis, h(T,Y)=h_inlet '
+                      'imposed at every grid point. Inlets sit 30 diffusion lengths from the flame / stagnation plane.'
+                      if config.flame_type==STRAINED else 'Cantera 1D'),
         acceptance=('Counterflow requires at least one converged interior flame (0 < Z < 1) with nondegenerate monotone progress. '
                     'Degenerate nodes use fresh stream closure at pure endpoints and require constant composition elsewhere. '
                     'Hot products are imposed. Convergence does not demonstrate a self-sustained flame.'

@@ -123,7 +123,7 @@ class Atelier:
         self.toggle_k(enabled)
 
     def flame_type_changed(self):
-        counter=self.w.fgm_model.form.controls['flame_type'].currentText()=='counterflow-premixed'
+        counter=self.w.fgm_model.form.controls['flame_type'].currentText() in ('counterflow-premixed','strained-premixed')
         self.k_panel.setVisible(counter)
 
     def refresh(self):

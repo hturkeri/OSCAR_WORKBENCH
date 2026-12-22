@@ -619,3 +619,43 @@ Sonuçlar varsayılan olarak `%LOCALAPPDATA%\FGM Studio\output` klasörüne yaz�
 Derleme ve paket ayrıntıları: [packaging/README.md](packaging/README.md).
 
 GUI’de **Dosya seç…** ile Cantera YAML mekanizmasını seçebilirsiniz. Minimum sıcaklık otomatik modda iki giriş sıcaklığının küçüğünü gösterir ve girişler değiştiğinde güncellenir. **Manuel minimum sıcaklık** seçeneği alanı düzenlemeye açar. Otomatik mod JSON ayarlarında `minimum_temperature: 0` ile saklanır; eski ayar dosyaları desteklenir.
+
+
+## MiChem: entalpiyi koruyan gerinimli premixed alev çözücüsü (`strained-premixed`)
+
+Çözücünün adı 22 Aralık 2026 itibarıyla MiChem'dir. Dosya (`laminar_flame.py`), sınıf
+(`StrainedPremixedFlame`) ve ayar anahtarı (`strained-premixed`) kayıtlı proje ve tablolar
+açılabilsin diye değişmedi.
+
+`laminar_flame.py` kendi 1B alev çözücümüzdür; Cantera yalnız termodinamik, kinetik ve
+taşınım özelliklerini verir. `flame_type: "strained-premixed"` ile seçilir, gerinim hızı
+`counterflow_k` alanından okunur (K = taze gazda −du/dx, eksenel simetrik durma noktası akışı).
+
+- Taze karışım kendi HP denge ürünlerine karşı akar. Birim Lewis sayısı ve iki girişte eşit
+  toplam entalpi ile entalpi denkleminin kesin çözümü h = h_giriş olduğundan sıcaklık her ağ
+  noktasında h(T, Y) = h_giriş cebirsel koşulundan bulunur. Ayrıklaştırılmış bir sıcaklık
+  denklemi çözülmediği için entalpi ağa bağlı olarak sapmaz.
+- Alev x = 0 noktasına sabitlenir, o noktadaki kütle akısı özdeğerdir. Alev ağ üzerinde
+  yürümez ve girişe yapışmaz.
+- Girişler alevden / durma düzleminden 30 difüzyon uzunluğu ötededir. Ön ısıtılmış ve düşük
+  sıcaklık kimyası olan karışımlarda taze gaz kendi kendine tepkidiğinden bu uzunluk tanımın
+  parçasıdır (`inlet_peclet`).
+- Newton yakınsamazsa sözde zaman adımına geçilir; yine olmazsa başlangıç profili ve tolerans
+  değiştirilerek yeniden denenir. Çözülemeyen Z olursa tablo yazılmaz, komşu alevden doldurma yoktur.
+
+Ölçüm (4 çekirdek): Yao2017 SK54, n-dodekan, hava 713 K, yakıt 300 K, 16,4 bar, K = 500 1/s,
+50 Z düğümü: 48 iç alevin tamamı çözüldü, toplam 278 s, alev ızgarasında en büyük
+|h − h_giriş| 1,7e-9 J/kg. CH4/hava 1 atm φ = 1, K = 20 1/s: tüketim hızı 0,2899 m/s, Cantera
+birim Lewis serbest alev 0,2879 m/s; Cantera serbest alevinde entalpi sapması 3441 J/kg.
+
+### Paralel çalışma
+
+- Manifoldda her alev ayrı süreçte çözülür. Alev sayısı çekirdek sayısından azsa boşta kalan
+  çekirdekler tek alevin içinde kullanılır (`StrainedPremixedFlame(..., workers=N)`): Jacobian
+  sütunları ve nokta bazlı özellik hesabı işçi süreçlere dağıtılır. Cantera Python kilidini
+  bırakmadığı için iş parçacığı değil süreç kullanılır; süreçler Windows'taki gibi `spawn` ile açılır.
+- Her sütun ve her nokta hangi süreçte hesaplanırsa hesaplansın aynı işlemlerle hesaplandığından
+  sonuç seri çözümle bit düzeyinde aynıdır.
+- Ölçüm (bulut, 4 çekirdek, SK54 16,4 bar): stokiyometrik tek alev 1/2/4 işçi ile 19,2 / 15,5 / 12,2 s.
+  Kalan süre bant LU ayrıştırması ve çözümüdür (LAPACK, seri). 50 düğümlü manifold 1/2/4 çekirdekte
+  993 / 503 / 268 s, üç tablo birbirinin aynısı.

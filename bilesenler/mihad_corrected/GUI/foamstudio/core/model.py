@@ -71,11 +71,15 @@ FGM_SOLVER_INFO = {
 }
 
 
+STRAINED_FLAME = "strained-premixed"
+
+
 @dataclass
 class FGMModel:
     """Fluent: Species Model > Partially Premixed Combustion > FGM.
 
-    The manifold is generated with Cantera laminar premixed flamelets (fgm.py)
+    The manifold is generated with MiChem, the enthalpy-conserving strained premixed flame
+    solver (fgmengine/laminar_flame.py, driven by fgm.py; Cantera supplies properties)
     and integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
     """
     # --- Chemistry --------------------------------------------------------
@@ -84,7 +88,7 @@ class FGMModel:
     oxidizer: str = "O2:1,N2:3.76"
     fuel_temperature: float = 300.0
     oxidizer_temperature: float = 300.0
-    flame_type: str = "counterflow-premixed"   # counterflow-premixed | free
+    flame_type: str = STRAINED_FLAME         # the only flamelet solver of MiHAD Corrected
     # --- Flamelet ---------------------------------------------------------
     z_count: int = 32
     z_cluster_power: float = 3.0
@@ -92,8 +96,8 @@ class FGMModel:
     defect_number: int = 11                 # heat-loss/gain levels (eta in [-1, 1])
     temperature_rise: float = 500.0
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
-    counterflow_k: float = 500.0            # strain rate [1/s]
-    width: float = 0.04                     # flame domain [m]
+    counterflow_k: float = 500.0            # strain rate K = -du/dx on the fresh side [1/s]
+    width: float = 0.04                     # unused (kept so that older projects load)
     slope: float = 0.06
     curve: float = 0.12
     flame_timeout: float = 600.0
@@ -116,6 +120,10 @@ class FGMModel:
     pdf_model: str = "beta"
     match_scalar_diffusion: bool = False
     coupled_progress_source: bool = False
+
+    def __post_init__(self):
+        # Projects saved with the Cantera flamelet types open with MiChem.
+        self.flame_type = STRAINED_FLAME
 
 
 @dataclass

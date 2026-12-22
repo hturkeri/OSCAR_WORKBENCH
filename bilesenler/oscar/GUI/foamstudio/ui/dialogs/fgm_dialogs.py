@@ -175,6 +175,7 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
         self.flame_type = combo([("counterflow-premixed", "Counterflow Premixed Flamelets"),
+                                 ("strained-premixed", "MiChem Strained Premixed Flamelets (enthalpy-conserving solver)"),
                                  ("free", "Freely Propagating Premixed Flamelets")], f.flame_type)
         fl.addRow("Flamelet Type", self.flame_type)
         p = self.mw.model.general.operating_pressure
@@ -235,7 +236,7 @@ class SpeciesModelDialog(FluentDialog):
         self.tmin = NumEdit(f.minimum_temperature)
         fl.addRow("Minimum Temperature (0 = auto)", with_unit(self.tmin, "K"))
         self.strain = NumEdit(f.counterflow_k)
-        fl.addRow("Strain Rate (counterflow)", with_unit(self.strain, "1/s"))
+        fl.addRow("Strain Rate (counterflow / strained)", with_unit(self.strain, "1/s"))
         self.width = NumEdit(f.width)
         fl.addRow("Flamelet Domain Width (0 = auto)", with_unit(self.width, "m"))
         self.slope = NumEdit(f.slope)

@@ -25,7 +25,7 @@ LABELS={'mechanism':'Kimyasal mekanizma','fuel':'Yakıt bileşimi (mol)','oxidiz
  'z_count':'Z düğüm sayısı','z_cluster_power':'Stokiyometri çevresi sıklaştırma','flame_timeout':'Alev çözümü zaman sınırı [s]',
  'c_count':'c düğüm sayısı','width':'Alev genişliği [m]','progress':'İlerleme değişkeni tür ağırlıkları','slope':'Ağ slope kriteri',
  'curve':'Ağ curve kriteri','defect_number':'η düğüm sayısı (−1…1)','minimum_temperature':'Minimum sıcaklık [K]',
- 'temperature_rise':'Maksimum sıcaklık artımı [K]','flame_type':'Alev tipi','counterflow_k':'Counterflow K [1/s]',
+ 'temperature_rise':'Maksimum sıcaklık artımı [K]','flame_type':'Alev tipi','counterflow_k':'Gerinim hızı K [1/s]',
  'max_cpu':'Kullanılacak CPU İşlemci Sayısı','solver':'Çözücü','region':'Akışkan bölgesi','pressure_tolerance':'Bağıl basınç toleransı','enforce_pressure_tolerance':'Tablo basınç toleransı aşılırsa durdur',
  'sct':'Türbülans Schmidt sayısı','variance_dissipation':'Varyans sönüm katsayısı','turbulence':'Türbülans',
  'radiation':'Gaz radyasyonu (P1)','absorption':'Absorpsiyon [1/m]','emission':'Emisyon [1/m]',
@@ -39,7 +39,7 @@ class DataForm(QWidget):
     def __init__(self,instance,hidden=(),parent=None):
         super().__init__(parent);self.original=asdict(instance);self.controls={};form=QFormLayout(self);self.form=form;self.rows={}
         from windows_runtime import SOLVERS
-        choices={'flame_type':['free','counterflow-premixed'],'solver':SOLVERS,'turbulence':['laminar','kEpsilon','fgmEWTKEpsilon']}
+        choices={'flame_type':['free','counterflow-premixed','strained-premixed'],'solver':SOLVERS,'turbulence':['laminar','kEpsilon','fgmEWTKEpsilon']}
         for k,v in self.original.items():
             if k in hidden:continue
             if isinstance(v,bool):w=QCheckBox();w.setChecked(v)

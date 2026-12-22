@@ -38,8 +38,13 @@ Chemistry: Cantera mechanism (YAML; gri30.yaml is built in), fuel and oxidizer
 stream compositions (mole fractions, SPECIES:value,...) and temperatures. The
 table is generated at the operating pressure (Operating Conditions).
 
-Flamelet: premixed laminar flamelets (counterflow or freely propagating) are
-solved with Cantera (unity Lewis number) on the mixture fraction grid; heat
+Flamelet: strained premixed laminar flamelets (fresh mixture against its own
+equilibrium products, unity Lewis number) are solved on the mixture fraction
+grid with MiChem, the built-in enthalpy-conserving flame solver: total enthalpy is held
+at its inlet value along every flame. Cantera only supplies thermodynamic,
+transport and reaction-rate data. Every flamelet between pure oxidizer and pure
+fuel is solved; none is interpolated from its neighbours, and the table is not
+written if one fails. Heat
 loss / gain levels extend the manifold in normalized enthalpy eta in [-1, 1].
 The progress variable is defined here as C = sum(w_i Y_i).
 "Calculate FGM" runs fgm.py.
@@ -174,9 +179,15 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setWordWrap(True)
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
-        self.flame_type = combo([("counterflow-premixed", "Counterflow Premixed Flamelets"),
-                                 ("free", "Freely Propagating Premixed Flamelets")], f.flame_type)
-        fl.addRow("Flamelet Type", self.flame_type)
+        self.flame_type = QLabel("MiChem (strained premixed flamelets, enthalpy-conserving)")
+        self.flame_type.setToolTip("MiHAD Corrected generates the manifold only with MiChem, its own "
+                                   "laminar flame solver.\nProjects saved with another flamelet "
+                                   "type are generated with MiChem as well.")
+        fl.addRow("Flamelet Solver", self.flame_type)
+        self.table_note = QLabel(fgmlink.existing_table_note(*self.mw.fgm_paths(f)))
+        self.table_note.setWordWrap(True)
+        self.table_note.setStyleSheet("color:#555;")
+        fl.addRow("", self.table_note)
         p = self.mw.model.general.operating_pressure
         self.p_lab = QLabel(f"{p:g} Pa  (Operating Conditions)")
         fl.addRow("Operating Pressure", self.p_lab)
@@ -235,9 +246,9 @@ class SpeciesModelDialog(FluentDialog):
         self.tmin = NumEdit(f.minimum_temperature)
         fl.addRow("Minimum Temperature (0 = auto)", with_unit(self.tmin, "K"))
         self.strain = NumEdit(f.counterflow_k)
-        fl.addRow("Strain Rate (counterflow)", with_unit(self.strain, "1/s"))
-        self.width = NumEdit(f.width)
-        fl.addRow("Flamelet Domain Width", with_unit(self.width, "m"))
+        self.strain.setToolTip("K = -du/dx on the fresh-mixture side (axisymmetric stagnation "
+                               "flow).\nThe flame domain is sized by the solver.")
+        fl.addRow("Strain Rate", with_unit(self.strain, "1/s"))
         self.slope = NumEdit(f.slope)
         self.curve = NumEdit(f.curve)
         fl.addRow("Grid Refinement Slope", self.slope)
@@ -245,6 +256,8 @@ class SpeciesModelDialog(FluentDialog):
         self.tout = NumEdit(f.flame_timeout)
         fl.addRow("Time Limit per Flamelet", with_unit(self.tout, "s"))
         self.cpu = NumEdit(f.max_cpu, integer=True)
+        self.cpu.setToolTip("Flamelets are solved in parallel. Processes beyond the number of "
+                            "flamelets speed up each flame;\nresults do not depend on this number.")
         fl.addRow("Number of CPU Processes", self.cpu)
         self.mdir = QLineEdit(f.manifold_dir)
         fl.addRow("Manifold Folder (relative to case)", self.mdir)
@@ -359,6 +372,7 @@ class SpeciesModelDialog(FluentDialog):
     # ---------------------------------------------------------------- #
     def refresh_properties(self):
         mw = self.mw
+        self.table_note.setText(fgmlink.existing_table_note(*mw.fgm_paths(self._values())))
         lines = []
         t = mw.fgm_table()
         if t is None:
@@ -531,7 +545,6 @@ class SpeciesModelDialog(FluentDialog):
     def _values(self) -> FGMModel:
         f = copy.deepcopy(self.f)
         f.mechanism = self.mech.text().strip() or "gri30.yaml"
-        f.flame_type = self.flame_type.currentData()
         f.fuel = self.fuel.text().replace(" ", "")
         f.oxidizer = self.oxid.text().replace(" ", "")
         f.fuel_temperature = self.tf.value()
@@ -543,7 +556,6 @@ class SpeciesModelDialog(FluentDialog):
         f.temperature_rise = self.trise.value()
         f.minimum_temperature = self.tmin.value()
         f.counterflow_k = self.strain.value()
-        f.width = self.width.value()
         f.slope = self.slope.value()
         f.curve = self.curve.value()
         f.flame_timeout = self.tout.value()
