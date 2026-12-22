@@ -83,6 +83,30 @@ class EveryFlameSolvedTests(unittest.TestCase):
         self.assertEqual(len({c[1:] for c in calls}),1)
         self.assertEqual((summary['numerics'],summary['solve_attempts']),(calls[-1][0],4))
 
+    def test_weak_mixture_skips_all_free_flame_starts(self):
+        calls=[]
+        def attempt(*args):
+            calls.append(args[-2])
+            if args[-2].velocity_ratio:
+                raise fgm.FlameStartUnavailable('no free flame')
+            return real(*args)
+        real=fgm._attempt_flame
+        self.solve(attempt)
+        self.assertEqual([bool(n.velocity_ratio) for n in calls],[True,False])
+
+    def test_free_flame_start_and_plain_start_give_the_same_flame(self):
+        tables=[]
+        for name in ('free-flame-start','uniform-65'):
+            only=tuple(n for n in fgm.COUNTERFLOW_NUMERICS if n.name==name)
+            self.cfg.width,self.cfg.slope,self.cfg.curve=.02,.06,.12
+            with patch('fgm.COUNTERFLOW_NUMERICS',only):
+                values,summary=self.solve(fgm._attempt_flame)
+            self.assertEqual(summary['numerics'],name)
+            tables.append(values)
+        np.testing.assert_allclose(tables[0][...,0],tables[1][...,0],rtol=5e-3)
+        peak=tables[1][...,6].max()
+        np.testing.assert_allclose(tables[0][...,6],tables[1][...,6],atol=.03*peak)
+
     def test_attached_flame_gets_a_wider_domain(self):
         # K*width/2 = 0.05 m/s is far below the burning velocity of this mixture.
         self.cfg.width=2e-4
@@ -91,6 +115,35 @@ class EveryFlameSolvedTests(unittest.TestCase):
         self.assertGreater(summary['solve_attempts'],1)
         self.assertLess(summary['progress_unburned'],
                         2*fgm.INLET_ATTACHMENT_TOLERANCE*summary['progress_burned'])
+
+    def test_flame_sheet_position_balances_the_layers(self):
+        # rho_u*u^2 is 4x rho_b*u_b^2; with a cold flame (rho_b=rho_u) and no burning
+        # velocity the stagnation plane is at 2/3 of the domain.
+        position,stagnation,_,_,profiles=fgm.locate_flame(10.,5.,1.,1.,1e-9,.03)
+        self.assertAlmostEqual(stagnation,.02,places=6)
+        position,stagnation,spread,pressure,profiles=fgm.locate_flame(4.,5.,6.,1.,1.,.01)
+        x=np.array([0.,position*(1-1e-9),position*(1+1e-9),stagnation,.01])
+        u,v=profiles(x)
+        np.testing.assert_allclose(u,[4.,1.,6.,0.,-5.],atol=1e-5)
+        np.testing.assert_allclose(v[[0,-1]],0.,atol=1e-9)
+        self.assertAlmostEqual(v[1],v[2],places=3)
+        with self.assertRaises(fgm.FlameStartUnavailable):
+            fgm.locate_flame(1.,5.,6.,1.,2.,.01)
+
+    def test_stalled_solve_is_stopped_but_a_converging_one_is_not(self):
+        class Flame:
+            def set_interrupt(self,f): self.interrupt=f
+            def set_steady_callback(self,f): self.converged=f
+        flame=Flame()
+        clock=[0.]
+        with patch('fgm.time.monotonic',lambda:clock[0]):
+            fgm._limit_time(flame,10.)
+            for _ in range(4):
+                clock[0]+=9.
+                flame.interrupt(0.); flame.converged(0.)
+            clock[0]+=11.
+            with self.assertRaises(TimeoutError):
+                flame.interrupt(0.)
 
     def test_numerics_are_exhausted_before_giving_up(self):
         calls=[]

@@ -560,7 +560,14 @@ Counterflow modunda Z=0 ve Z=1 saf akım durumudur, alev çözülmez. Aradaki **
 kullanılmaz. Çözüm yakınsamazsa aynı karışım, basınç, K ve son ağ ölçütleriyle yalnız sayısal ayarlar
 değiştirilir (`COUNTERFLOW_NUMERICS`: başlangıç ızgarası, zaman adımı dizisi, Jacobian yaşı, önce kaba
 ağ). Liste dört kez dolaşılır; her turda süre sınırı iki katına, alan genişliği üç katına çıkar.
-`flame_timeout` tek bir denemenin temel süre sınırıdır, alevin toplam süresi değildir.
+`flame_timeout` tek bir denemenin temel süre sınırıdır, alevin toplam süresi değildir; yeni bir ağda
+yakınsama olmadan geçen süreyi sınırlar, ilerleyen çözüm bu sınırın dört katına kadar kesilmez.
+
+İlk ayar, yanan karışımlarda **aynı karışımın serbest alevinden** başlar: serbest alev kısa sürede çözülür,
+yanma hızından alevin karşı akıştaki yeri sürtünmesiz akış çözümüyle hesaplanır (`locate_flame`) ve alev o
+yere ince ağıyla konur. Kaba ağdan başlayan ince bir alev tek hücre kalınlığında kalıp düğümden düğüme
+yürüdüğü için çok yavaştır. Serbest alev yalnız başlangıç tahminidir; tabloya yakınsayan karşı akış alevi girer.
+Kaba ağla başlayan ayarlar toleransı da geçici olarak gevşetir, son çözüm normal toleransla biter.
 
 Alev hızı giriş hızını (K·L/2) aşarsa alev girişe yapışır: girişte yanmış gaz görülür, alev girişe ısı
 kaybeder. Böyle bir çözüm yakınsasa da kabul edilmez; aynı K ile alan genişletilip yeniden çözülür.
