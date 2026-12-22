@@ -13533,6 +13533,42 @@ int main(int argc, char** argv)
         if (dualRing) // the dual as the ring report reads it (points and faces after the repairs, before the collapse)
             d.faces = rawDualFaces(base, d.rawMap), d.pts = base.pts;
         std::vector<int>().swap(d.rawMap);
+        // dual point per tet: which candidate was used and why (specification section 5): integer counts per block, added
+        // in block order (the same numbers in any grouping).  Read from the branch stored with the tet's current point
+        // (buildDual / redualPoints) and the blend factors - both final here (the repair loop above is the last writer).
+        long nCho[pmd::C_NBRANCH] = {0, 0, 0, 0, 0, 0}, nRepair = 0;
+        const size_t nTetDual = tm.tets.size();
+        auto dualChoiceCounts = [&]() {
+            const long nTet = long(tm.tets.size());
+            const int nTh = ompThreadsFor(nTet, 20000);
+            std::vector<std::array<long, pmd::C_NBRANCH + 1>> part(std::max(1, nTh));
+            for (auto& a : part) a.fill(0);
+            ParScope ps(nTet, 20000);
+            forBlocks(nTet, nTh, [&](int th, long t0, long t1) {
+                auto& a = part[th];
+                for (long t = t0; t < t1; ++t) a[d.branch[size_t(t)]]++, a[pmd::C_NBRANCH] += alpha[t] < 1; // the same alpha
+            });
+            for (auto& a : part)
+            {
+                for (int k = 0; k < pmd::C_NBRANCH; ++k) nCho[k] += a[k];
+                nRepair += a[pmd::C_NBRANCH];
+            }
+        };
+        // Memory (v33.10): without layers nothing below reads the tet mesh, the blend factors or the construction records of
+        // the dual any more, except these counts and the ring report - so the counts are taken here and the data is
+        // released before the collapse / cleanup / optimiser, where POLY has its high-water mark (old mesh + working
+        // copy + new mesh).  BL-first keeps them for the join, the legacy layers for their own stage.
+        const bool dualEarlyRelease = !B.active && !legacyLayers && !dualRing;
+        if (dualEarlyRelease)
+        {
+            dualChoiceCounts();
+            const DualOut keepCounts = std::move(d); // the scalars the POLY report reads stay in 'd'
+            d = DualOut();
+            d.nCells = keepCounts.nCells, d.nProjected = keepCounts.nProjected, d.nFeatureEdges = keepCounts.nFeatureEdges, d.nSplit = keepCounts.nSplit;
+            d.nPerChainSkip = keepCounts.nPerChainSkip, d.nTet = keepCounts.nTet;
+            std::vector<double>().swap(alpha);
+            releaseTetMesh(tm);
+        }
         pmif::stageDumpCfg(base, cfg, "1_dual"); // A0/A1 test hook
         for (int pass = 0; pass < 3; ++pass)
         {
@@ -13575,28 +13611,7 @@ int main(int argc, char** argv)
         {
             // dual point per tet: which candidate was used and why (specification section 5).  The mesh is a
             // quality-driven dual with projected / relocated points - not a pure Voronoi mesh.
-            long nCho[pmd::C_NBRANCH] = {0, 0, 0, 0, 0, 0}, nRepair = 0;
-            {
-                // integer counts per block, added in block order (the same numbers in any grouping)
-                const long nTet = long(tm.tets.size());
-                const int nTh = ompThreadsFor(nTet, 20000);
-                std::vector<std::array<long, pmd::C_NBRANCH + 1>> part(std::max(1, nTh));
-                for (auto& a : part) a.fill(0);
-                ParScope ps(nTet, 20000);
-                forBlocks(nTet, nTh, [&](int th, long t0, long t1) {
-                    auto& a = part[th];
-                    for (long t = t0; t < t1; ++t)
-                    {
-                        // the branch stored with the tet's current point (buildDual / redualPoints): the same alpha
-                        a[d.branch[size_t(t)]]++, a[pmd::C_NBRANCH] += alpha[t] < 1;
-                    }
-                });
-                for (auto& a : part)
-                {
-                    for (int k = 0; k < pmd::C_NBRANCH; ++k) nCho[k] += a[k];
-                    nRepair += a[pmd::C_NBRANCH];
-                }
-            }
+            if (!dualEarlyRelease) dualChoiceCounts(); // (otherwise counted before the collapse, see there)
             // [DUAL]: every branch separately; the existing line below keeps its three groups (blended includes the
             // triangle / edge branches of 'dualCentre staged', centroid includes the degenerate trigger)
             std::printf("[DUAL] merkez mod=%s cevrel=%ld karisim=%ld agirlik=%ld dejenere_tetik=%ld ucgen_cevrel=%ld kenar_ortasi=%ld onarimla_gevsetilen=%ld "
@@ -13614,7 +13629,7 @@ int main(int argc, char** argv)
             d.nCircum = nCho[0], d.nBlend = nCho[1] + nCho[4] + nCho[5], d.nCentroid = nCho[2] + nCho[3];
             std::printf("    dual points of the %zu tets: circumcentre %ld, blended towards the centroid %ld (circumcentre outside the safe zone of "
                         "the tet, or quality repair), centroid %ld (degenerate tet or repair); relaxed by the quality repair: %ld\n",
-                        tm.tets.size(), d.nCircum, d.nBlend, d.nCentroid, nRepair);
+                        nTetDual, d.nCircum, d.nBlend, d.nCentroid, nRepair);
         }
         pmpc::passReport(); // (v33.5)
         stages.end("POLY", "hucre=" + std::to_string(base.nCells) + " cevrel=" + std::to_string(d.nCircum) + " karisim=" + std::to_string(d.nBlend) +
@@ -14422,7 +14437,9 @@ int main(int argc, char** argv)
                          gateSkew = std::max(qStart.skewMax, cfg.optimizeMargin * cfg.maxSkewness) * (1 + 1e-12);
             // strictLimits refuses cells beyond the user's limits; the gate refuses cells beyond (gateNonOrtho, gateSkew).
             // Not above the user's limits: every cell strictLimits would refuse is refused anyway (same 'worse' flags)
-            if (B.active && !(gateNonOrtho <= cfg.maxNonOrtho && gateSkew <= cfg.maxSkewness)) vrStrictMatters = true;
+            // (v33.10) Above them the answer is taken per candidate sweep (below): the cells strictLimits would add to 'worse'
+            // are counted read-only; none in any sweep -> the same decisions, sweep by sweep, as with strictLimits
+            const bool vrStrictCould = B.active && !(gateNonOrtho <= cfg.maxNonOrtho && gateSkew <= cfg.maxSkewness);
             int nKept = 0;
             Quality qtWork; // the gate's quality check of every candidate sweep (arrays reused)
             // layerJunctionThinning: a cell inside the user's limits at the start of the stage must stay inside them (the
@@ -14483,6 +14500,35 @@ int main(int argc, char** argv)
                         {
                             if (qt.bad[c] || oc[c] < oqFloor || (strictLimits && qtUser.bad[c] && !qStart.bad[c])) worse[c] = 1, ++nWorse;
                             if (tets && !cfg.faceTetGateStrict && qt.tet[c] && !q.tet[c]) worse[c] = 1, ++nWorse;
+                        }
+                    }
+                    // [AUTO-BL] (v33.10) would strictLimits refuse a cell this gate lets pass?  Such a cell is inside the gate's
+                    // limits (not in qt.bad: valid, no pyramid flag) and beyond the user's: one of its faces is beyond the user's
+                    // non-orthogonality / skewness limit (the flags checkQuality gives with the user's limits; tracker
+                    // values, read only).  Counted until the first hit: from there on a strict pass may differ.
+                    if (vrStrictCould && !strictLimits && !vrStrictMatters)
+                    {
+                        const QualityTracker& T = *live();
+                        const int nFl = int(mesh.faces.size()), nIl = mesh.nInternal();
+                        long nStrict = 0; // integer count: the same in any order
+                        ParScope psS(nFl, 50000);
+#pragma omp parallel for num_threads(ompThreadsFor(nFl, 50000)) schedule(static) reduction(+ : nStrict)
+                        for (int f = 0; f < nFl; ++f)
+                        {
+                            if (!((f < nIl && T.ang[f] > cfg.maxNonOrtho) || T.skew[f] > cfg.maxSkewness)) continue;
+                            const int o = mesh.owner[f], nb = f < nIl ? mesh.neigh[f] : -1;
+                            if (!worse[o] && !qStart.bad[o]) ++nStrict;
+                            if (nb >= 0 && !worse[nb] && !qStart.bad[nb]) ++nStrict;
+                        }
+                        if (nStrict > 0) vrStrictMatters = true;
+                        if (std::getenv("PM_VERIFY")) // self-check (tests only): the cells strictLimits adds, from its own check
+                        {
+                            checkQuality(*live(), cfg.maxNonOrtho, cfg.maxSkewness, qtUser);
+                            long nRef = 0;
+                            for (int c = 0; c < nCl; ++c) nRef += qtUser.bad[c] && !qStart.bad[c] && !worse[c];
+                            checkQuality(*live(), gateNonOrtho, gateSkew, qtWork); // the gate's flags again (a function of the limits)
+                            if ((nRef > 0) != (nStrict > 0))
+                                throw std::runtime_error("PM_VERIFY: the read-only count of the strict volume-transition gate differs from its check");
                         }
                     }
                     if (!nWorse && !tets && !qt.negVol && !qt.negPyr && qt.openMax < 1e-9)
@@ -14944,7 +14990,10 @@ int main(int argc, char** argv)
             // request at the round the rule is applied: counted read-only in the BL stage; the gate not above the user's
             // limits, or no volume-transition improvement) it would build this mesh again: equal score, pass 1 kept (it
             // was built a third time before v33).  It is not built: same output, same record.
-            const bool sameLayers = cfg.jtEnd <= 0 || B.res.nSqueezeWouldEnd == 0;
+            // (v33.10) -1 with the count requested: the validity rounds never reached the round the rule is applied at (invalid
+            // prisms / inverted sides / intersections in every round, or 'layerConstant': the rule is off there).  The rounds
+            // of a pass with squeezeEnd are the same up to that round, so its rule is never applied either: same layers.
+            const bool sameLayers = cfg.jtEnd <= 0 || B.res.nSqueezeWouldEnd == 0 || (B.res.nSqueezeWouldEnd < 0 && B.par.squeezeCount > 0);
             if (!g_jt.autoPass && score > 0 && nearBl > 0 && forceLevel < 2 && sameLayers && !vrStrictMatters)
             {
                 g_jt.autoScore1 = score;
@@ -15416,6 +15465,8 @@ int main(int argc, char** argv)
         std::fflush(stdout);
         kernelStop();
         kernelStart();
+        memTrim(); // (v33.10) the released pass goes back to the system before the next one starts (a kept first pass stays)
+        memMark("nokta", "gecis-birakildi", 2);
     }
     catch (const std::exception& e)
     {
