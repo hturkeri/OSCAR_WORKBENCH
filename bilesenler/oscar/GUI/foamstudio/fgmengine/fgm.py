@@ -250,8 +250,8 @@ COUNTERFLOW_NUMERICS = (
     FlameNumerics('free-flame-start-fine', 0, .5, velocity_ratio=5., guess_refinement=.6),
     # Cheap for a thick burning flame, but can stall on thin or weak ones.
     FlameNumerics('uniform-65', 65, .15),
-    FlameNumerics('uniform-9', 9, 1.),
     FlameNumerics('cantera-5', 0, 1.),
+    FlameNumerics('uniform-9', 9, 1.),
     FlameNumerics('uniform-17-small-steps', 17, .5, (1e-6, (10, 20, 50, 100)), (10, 10)),
     FlameNumerics('cantera-5-coarse-first', 0, .5, (1e-6, (20, 50, 100)), (5, 5), True),
     FlameNumerics('uniform-129-tiny-steps', 129, .5, (1e-7, (20, 50, 100, 200)), (10, 10), True),
