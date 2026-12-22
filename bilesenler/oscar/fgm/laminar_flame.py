@@ -107,6 +107,57 @@ class _Banded:
         return x[:, 0]
 
 
+# -- worker processes ----------------------------------------------------------
+# One flame can spread its two expensive loops over processes: the Jacobian
+# columns and the per-point property evaluation. Every column and every point
+# is computed by the same code on the same numbers whichever process runs it,
+# so the solution is bit-identical to the serial one. Processes rather than
+# threads because Cantera holds the interpreter lock; started with "spawn" so
+# Windows and Linux behave alike.
+_WORKER = None
+_SHARED = ('p', 'W', 'K', 'n', 'j', 'a', 'rho_u', 'hu', 'Yu', 'Yeq', 'sw')
+
+
+def _gas_recipe(gas):
+    import os
+    source = getattr(gas, 'source', '')
+    if source and (os.path.isfile(source) or not os.path.dirname(source)):
+        return dict(source=source, name=gas.name, transport=gas.transport_model)
+    import pickle
+    return dict(pickled=pickle.dumps(gas))
+
+
+def _worker_start(recipe, shared):
+    global _WORKER
+    import cantera as ct
+    if 'pickled' in recipe:
+        import pickle
+        gas = pickle.loads(recipe['pickled'])
+    else:
+        try:
+            gas = ct.Solution(recipe['source'], recipe['name'])
+        except Exception:
+            gas = ct.Solution(recipe['source'])
+        gas.transport_model = recipe['transport']
+    flame = object.__new__(StrainedPremixedFlame)
+    flame.__dict__.update(shared)
+    flame.gas = gas
+    flame.pool = None
+    flame.timeout = None
+    flame.counts = dict(property_points=0)
+    _WORKER = flame
+
+
+def _worker_columns(grid, ipin, x, P, R0, variables):
+    _WORKER.grid, _WORKER.ipin = grid, ipin
+    return variables, _WORKER._jacobian_columns(x, P, R0, variables)
+
+
+def _worker_props(x, transport):
+    P = _WORKER._props(x, transport=transport, local=True)
+    return P
+
+
 class StrainedPremixedFlame:
     IM, IU, IT, IY = 0, 1, 2, 3
     T_BOUNDS = (150., 6000.)
@@ -114,7 +165,7 @@ class StrainedPremixedFlame:
 
     def __init__(self, gas, strain_rate, *, axisymmetric=True, slope=0.06, curve=0.12,
                  ratio=3., max_points=1500, rtol=1e-5, atol=1e-10, timeout=None, log=None,
-                 flame_speed_guess=0.4, inlet_peclet=30.):
+                 flame_speed_guess=0.4, inlet_peclet=30., workers=1):
         """`gas` holds the fresh mixture state (T, p, Y) and a transport model."""
         if not np.isfinite(strain_rate) or strain_rate <= 0:
             raise ValueError('strain_rate must be finite and positive [1/s]')
@@ -148,6 +199,10 @@ class StrainedPremixedFlame:
             raise FlameSolveError('Fresh mixture is already at equilibrium; there is no flame to solve')
         self.sw = span/norm       # s = sw.(Y-Yu): 0 fresh, 1 equilibrium
         self.s0_guess = flame_speed_guess
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            raise ValueError('workers must be an integer >= 1')
+        self.workers = workers
+        self.pool = None
         self.counts = dict(jacobians=0, newton_steps=0, time_steps=0, refinements=0, property_points=0)
 
     # -- properties ---------------------------------------------------------
@@ -155,8 +210,10 @@ class StrainedPremixedFlame:
         if self.timeout is not None and time.monotonic()-self.started > self.timeout:
             raise TimeoutError(f'Flame solve exceeded {self.timeout:g} s')
 
-    def _props(self, x, previous=None, idx=None, transport=True):
+    def _props(self, x, previous=None, idx=None, transport=True, local=False):
         """rho, cp, h, lambda, mu, W*wdot at the points idx (all when None)."""
+        if self.pool is not None and not local and previous is None and len(x) >= 8*self.workers:
+            return self._props_parallel(x, transport)
         gas, N = self.gas, len(x)
         if previous is None:
             P = dict(rho=np.empty(N), cp=np.empty(N), h=np.empty(N), lam=np.empty(N),
@@ -180,6 +237,13 @@ class StrainedPremixedFlame:
         w[list(points) if idx is not None else slice(None)] *= self.W
         self.counts['property_points'] += len(points)
         return P
+
+    def _props_parallel(self, x, transport):
+        bounds = np.linspace(0, len(x), self.workers+1).astype(int)
+        parts = [self.pool.submit(_worker_props, x[a:b], transport) for a, b in zip(bounds[:-1], bounds[1:])]
+        parts = [part.result() for part in parts]
+        self.counts['property_points'] += len(x)
+        return {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
 
     # -- residual -----------------------------------------------------------
     def _residual(self, x, P, x_old=None, rdt=0.):
@@ -230,7 +294,33 @@ class StrainedPremixedFlame:
         lower = np.zeros((N, n, n))
         diag = np.zeros((N, n, n))
         upper = np.zeros((N, n, n))
-        for v in range(n):
+        if self.pool is None:
+            pieces = [(np.arange(n), self._jacobian_columns(x, P, R0, np.arange(n)))]
+        else:
+            # m and U columns are cheap (no property evaluation): keep them here.
+            cheap = np.arange(self.IT)
+            shares = [np.arange(self.IT+k, n, self.workers) for k in range(self.workers)]
+            futures = [self.pool.submit(_worker_columns, self.grid, self.ipin, x, P, R0, share)
+                       for share in shares if len(share)]
+            pieces = [(cheap, self._jacobian_columns(x, P, R0, cheap))]+[f.result() for f in futures]
+            self.counts['property_points'] += (n-self.IT)*N
+        for variables, (d, lo, up) in pieces:
+            diag[:, :, variables], lower[:, :, variables], upper[:, :, variables] = d, lo, up
+        if self.band is None or self.band.points != N:
+            self.band = _Banded(n, N)
+        self.band.set_blocks(lower, diag, upper)
+        self.jac_rho = P['rho'].copy()
+        self.jac_age = 0
+        self.factored_rdt = None
+        self.counts['jacobians'] += 1
+
+    def _jacobian_columns(self, x, P, R0, variables):
+        """dR/dx for the given unknowns at every point: (diag, lower, upper), each (N, n, len(variables))."""
+        N, n = len(x), self.n
+        lower = np.zeros((N, n, len(variables)))
+        diag = np.zeros((N, n, len(variables)))
+        upper = np.zeros((N, n, len(variables)))
+        for column, v in enumerate(variables):
             thermo = v >= self.IT
             for group in range(3):
                 idx = np.arange(group, N, 3)
@@ -249,18 +339,12 @@ class StrainedPremixedFlame:
                 xp[idx, v] = base+delta
                 Pp = self._props(xp, P, idx, transport=False) if thermo else P
                 dR = self._residual(xp, Pp)-R0
-                diag[idx, :, v] = dR[idx]/delta[:, None]
+                diag[idx, :, column] = dR[idx]/delta[:, None]
                 lo = idx[idx+1 < N]     # rows idx+1 depend on column idx
-                lower[lo+1, :, v] = dR[lo+1]/delta[:len(lo), None]
+                lower[lo+1, :, column] = dR[lo+1]/delta[:len(lo), None]
                 hi = idx[idx >= 1]
-                upper[hi-1, :, v] = dR[hi-1]/delta[len(idx)-len(hi):, None]
-        if self.band is None or self.band.points != N:
-            self.band = _Banded(n, N)
-        self.band.set_blocks(lower, diag, upper)
-        self.jac_rho = P['rho'].copy()
-        self.jac_age = 0
-        self.factored_rdt = None
-        self.counts['jacobians'] += 1
+                upper[hi-1, :, column] = dR[hi-1]/delta[len(idx)-len(hi):, None]
+        return diag, lower, upper
 
     def _factor(self, rdt):
         if self.factored_rdt == rdt:
@@ -316,14 +400,19 @@ class StrainedPremixedFlame:
         """Damped Newton. Returns (x, P) or None when it does not converge."""
         w = self._weights(x)
         shape = x.shape
+        carried = None   # the accepted trial's Newton step is the next iteration's step
         for _ in range(max_iterations):
             self._check_time()
             if self.band is None or self.band.points != len(x) or self.jac_age > self.max_jac_age:
                 self._jacobian(x, P)
+                carried = None
             self._factor(rdt)
             self.jac_age += 1
-            R = self._residual(x, P, x_old, rdt)
-            step0 = -self.band.solve(R.ravel()).reshape(shape)
+            if carried is None:
+                R = self._residual(x, P, x_old, rdt)
+                step0 = -self.band.solve(R.ravel()).reshape(shape)
+            else:
+                step0, carried = carried, None
             s0 = self._norm(step0, w)
             if not np.isfinite(s0):
                 return None
@@ -351,7 +440,7 @@ class StrainedPremixedFlame:
                     self._jacobian(x, P)   # stale Jacobian: refresh and try again
                     continue
                 return None
-            x, P = x1, P1
+            x, P, carried = x1, P1, step1
             if s1 < 1.:
                 return x, P
         return None
@@ -556,6 +645,20 @@ class StrainedPremixedFlame:
             steps = min(steps+5, 40)
 
     def solve(self):
+        if self.workers == 1:
+            return self._solve()
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        shared = {key: getattr(self, key) for key in _SHARED}
+        with ProcessPoolExecutor(max_workers=self.workers, mp_context=multiprocessing.get_context('spawn'),
+                                 initializer=_worker_start, initargs=(_gas_recipe(self.gas), shared)) as pool:
+            self.pool = pool
+            try:
+                return self._solve()
+            finally:
+                self.pool = None
+
+    def _solve(self):
         self.band = None
         self.jac_age = 0
         self.max_jac_age = 12
@@ -585,7 +688,7 @@ class StrainedPremixedFlame:
         s = (Y-self.Yu)@self.sw
         m = x[:, self.IM]
         stats = dict(self.counts)
-        stats.update(points=len(x), seconds=time.monotonic()-self.started,
+        stats.update(points=len(x), seconds=time.monotonic()-self.started, workers=self.workers,
                      strain_rate_s_inv=self.strain_rate,
                      mass_flux_at_flame_kg_m2_s=float(m[self.ipin]),
                      reference_flame_speed_m_s=float(m[self.ipin]/self.rho_u),

@@ -358,13 +358,16 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
     from laminar_flame import StrainedPremixedFlame, FlameSolveError
     tu, inlet_y = gas.T, gas.Y.copy()
     phi = float(gas.equivalence_ratio(config.fuel, config.oxidizer))
+    # Flames already fill the cores when there are at least as many flames as cores;
+    # only spare cores go to the per-flame workers (Jacobian columns, properties).
+    inner = max(1, worker_count(config.max_cpu, 10**9)//max(1, config.z_count-2))
     flame = None
     for rtol in STRAINED_TOLERANCES:
         for guess in STRAINED_SPEED_GUESSES:
             gas.TPY = tu, config.pressure, inlet_y
             try:
                 flame = StrainedPremixedFlame(gas, config.counterflow_k, slope=config.slope,
-                    curve=config.curve, rtol=rtol, flame_speed_guess=guess,
+                    curve=config.curve, rtol=rtol, flame_speed_guess=guess, workers=inner,
                     timeout=config.flame_timeout).solve()
             except (FlameSolveError, TimeoutError) as exc:
                 log(f'  Not converged with speed guess {guess:g} m/s, rtol {rtol:g}: {exc}')

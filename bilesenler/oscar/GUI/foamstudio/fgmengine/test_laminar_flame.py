@@ -56,9 +56,19 @@ class StrainedPremixedFlameTests(unittest.TestCase):
         self.assertAlmostEqual(other.stats['consumption_speed_m_s']/self.flame.stats['consumption_speed_m_s'],
                                1., delta=5e-3)
 
+    def test_worker_processes_give_the_identical_solution(self):
+        parallel = StrainedPremixedFlame(fresh(), 200., workers=2).solve()
+        np.testing.assert_array_equal(parallel.grid, self.flame.grid)
+        np.testing.assert_array_equal(parallel.T, self.flame.T)
+        np.testing.assert_array_equal(parallel.Y, self.flame.Y)
+        np.testing.assert_array_equal(parallel.mass_flux, self.flame.mass_flux)
+        self.assertEqual(parallel.stats['workers'], 2)
+
     def test_rejects_bad_input(self):
         with self.assertRaises(ValueError):
             StrainedPremixedFlame(fresh(), 0.)
+        with self.assertRaises(ValueError):
+            StrainedPremixedFlame(fresh(), 200., workers=0)
         gas = fresh()
         gas.equilibrate('HP')
         with self.assertRaises(FlameSolveError):
