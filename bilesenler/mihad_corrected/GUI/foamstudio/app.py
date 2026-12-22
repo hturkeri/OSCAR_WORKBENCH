@@ -16,6 +16,27 @@ def main(argv=None):
     if len(argv) > 2 and argv[1] == "--detjob-run":     # detached job runner (frozen exe)
         from .core.detjob import runner_main
         return runner_main(argv[2])
+    from .ui.loading_window import FLAG as LOADING_FLAG, LoadingWindow
+    if len(argv) > 1 and argv[1] == LOADING_FLAG:        # "Case hazırlanıyor" göstergesi (ayrı süreç)
+        from .ui.loading_window import main as loading_main
+        return loading_main()
+    # Gösterge her şeyden önce başlatılır: Qt / VTK içe aktarımı da saniyeler sürer.
+    loading = LoadingWindow("MiHAD CFD açılıyor" if _case_arg(argv) is None else "Case hazırlanıyor")
+    try:
+        return _run(argv, loading)
+    finally:
+        loading.close()
+
+
+def _case_arg(argv) -> Path | None:
+    case = None
+    for a in argv[1:]:
+        if not a.startswith("--"):
+            case = Path(a)
+    return case
+
+
+def _run(argv, loading):
     from .ui.taskbar_identity import set_process_app_id
     from .ui.icons import APP_ID
     set_process_app_id(APP_ID)   # kendi görev çubuğu grubu / ikonu (python'unki değil)
@@ -23,6 +44,7 @@ def main(argv=None):
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    case_arg = _case_arg(argv)
     app = QApplication(argv)
     app.setApplicationName("FoamStudio")
     app.setOrganizationName("FoamStudio")
@@ -31,27 +53,22 @@ def main(argv=None):
     app.setStyleSheet(QSS)
     from .ui.icons import app_icon
     app.setWindowIcon(app_icon())
-    # The main window pulls in VTK / PyVista / Matplotlib, which takes several seconds on a cold
-    # Windows start. Show a splash at once so the user sees the program open immediately.
-    splash = _show_splash(app, app_icon())
-
+    if case_arg is not None:
+        loading.case(_case_label(case_arg))
+    loading.step("Arayüz modülleri yükleniyor")
     from .config import Settings, autodetect
     from .ui.dialogs.misc_dialogs import LauncherDialog
     from .ui.mainwindow import MainWindow
+    from .ui.hidden_opening import HiddenOpening
 
     settings = Settings()
     inst = autodetect(settings)
-    case_arg = None
     watch_job = os.environ.get("DETJOB_WATCH", "")     # set by MiHAD / MCP: watch this job
     skip_launcher = "--no-launcher" in argv or bool(watch_job)
-    for a in argv[1:]:
-        if not a.startswith("--"):
-            case_arg = Path(a)
     session = ("empty", None)
     launcher_cores = None
     if not skip_launcher and case_arg is None:
-        _close_splash(splash)
-        splash = None
+        loading.close()
         dlg = LauncherDialog(settings, inst)
         if not dlg.exec():
             return 0
@@ -59,67 +76,40 @@ def main(argv=None):
         session = dlg.session()
         launcher_cores = settings.get("solver_processes", 1, int)
     if inst is None:
-        _close_splash(splash)
-        splash = None
+        loading.close()
         QMessageBox.warning(None, "MiHAD CFD", "No OpenFOAM installation was found. "
                                                 "Set it in File > Preferences.")
+    if session[0] == "open" and session[1]:
+        p = Path(session[1])
+        if p.is_dir() and ((p / "foamstudio.json").exists() or (p / "constant").is_dir()):
+            case_arg = p
+    if case_arg is not None and not loading.active:      # başlatma penceresinden vaka seçildi
+        loading.reopen("Case hazırlanıyor")
+        loading.case(_case_label(case_arg))
+    loading.step("Pencere kuruluyor")
     w = MainWindow(settings, inst)
     if launcher_cores is not None:
         w.model.run.cores = launcher_cores
         w.refresh_all()
-    w.show()
-    if splash is not None:
-        splash.finish(w)
-    if case_arg is not None:
-        w.open_case(case_arg)
-    elif session[0] == "open" and session[1]:
-        p = Path(session[1])
-        if p.is_dir() and ((p / "foamstudio.json").exists() or (p / "constant").is_dir()):
-            w.open_case(p)
-        else:
-            w.console.warn(f"No case found in {p} - use File > New Case.")
-    if watch_job:
-        w.watch_job_dir(watch_job)
+    opener = HiddenOpening(app, w, loading)
+    opener.begin()
+    try:
+        if case_arg is not None:
+            loading.step("Case ve ağ okunuyor")
+            w.open_case(case_arg)
+        elif session[0] == "open" and session[1]:
+            w.console.warn(f"No case found in {session[1]} - use File > New Case.")
+        if watch_job:
+            w.watch_job_dir(watch_job)
+    finally:
+        opener.finish_when_drawn()
     return app.exec()
 
 
-def _show_splash(app, icon):
-    """Small splash window shown before the heavy UI modules are imported (None if it cannot be shown)."""
-    try:
-        from PySide6.QtCore import Qt
-        from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
-        from PySide6.QtWidgets import QSplashScreen
-        from . import APP_TITLE
-        w, h = 420, 150
-        pix = QPixmap(w, h)
-        pix.fill(QColor("#f4f6f8"))
-        p = QPainter(pix)
-        p.setPen(QColor("#c8ced6"))
-        p.drawRect(0, 0, w - 1, h - 1)
-        icon.paint(p, 24, (h - 64) // 2, 64, 64)
-        p.setPen(QColor("#1f2933"))
-        f = QFont()
-        f.setPointSize(15)
-        f.setBold(True)
-        p.setFont(f)
-        p.drawText(108, 30, w - 120, 40, Qt.AlignLeft | Qt.AlignVCenter, APP_TITLE)
-        f.setPointSize(9)
-        f.setBold(False)
-        p.setFont(f)
-        p.setPen(QColor("#52606d"))
-        p.drawText(108, 72, w - 120, 40, Qt.AlignLeft | Qt.AlignVCenter, "Starting...")
-        p.end()
-        splash = QSplashScreen(pix, Qt.WindowStaysOnTopHint)
-        splash.show()
-        app.processEvents()
-        return splash
-    except Exception:  # noqa: BLE001 - a missing splash must never stop the program
-        return None
-
-
-def _close_splash(splash):
-    if splash is not None:
-        splash.close()
+def _case_label(case: Path) -> str:
+    """Workbench vakaları hep <hücre>/case altındadır: "case" yerine hücre klasörü de yazılır."""
+    case = Path(case)
+    return f"{case.parent.name}/{case.name}" if case.name.lower() == "case" and case.parent.name else case.name
 
 
 if __name__ == "__main__":

@@ -251,6 +251,7 @@ class GraphicsView(QWidget):
         self.particle_options = {"enabled": False}
         self.background = "gradient"
         self._thread: LoadThread | None = None
+        self._pending_loads = 0                 # started, not yet drawn
         self._press_pos = None
         self._build_toolbar()
         self._setup_scene()
@@ -341,6 +342,12 @@ class GraphicsView(QWidget):
         th = LoadThread(Path(case_dir), time, mesh_only, self, surface_only, live_snapshot)
 
         def done(data, err):
+            try:
+                finished(data, err)
+            finally:
+                self._pending_loads -= 1
+
+        def finished(data, err):
             QApplication.restoreOverrideCursor()
             if data is None:
                 self.message.emit(f"Error reading case for graphics: {err}")
@@ -359,7 +366,13 @@ class GraphicsView(QWidget):
 
         th.loaded.connect(done)
         self._thread = th
+        self._pending_loads += 1
         th.start()
+
+    @property
+    def loading(self) -> bool:
+        """True from load() until its data has been drawn (or has failed)."""
+        return self._pending_loads > 0
 
     def wait(self):
         if self._thread is not None:
