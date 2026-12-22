@@ -15,6 +15,16 @@ class ResampleTests(unittest.TestCase):
         self.assertTrue(np.all(np.diff(table[:, 0]) >= 0))
         self.assertEqual(table[0, 0], 0.)
 
+    def test_overshoot_keeps_the_burned_end_state(self):
+        progress = np.array([0., .1, .19, .2 * 1.008, .2 * 1.004, .2])
+        temperature = np.array([700., 1500., 2300., 2440., 2455., 2460.])
+        _, table, span = resample(progress, temperature[:, None], 11)
+        self.assertEqual((span, table[-1, 0]), (.2, 2460.))
+        self.assertTrue(np.all(np.diff(table[:, 0]) > 0))
+        progress[3] = .2 * 1.2
+        with self.assertRaisesRegex(ValueError, 'Nonmonotonic'):
+            resample(progress, temperature[:, None], 11)
+
     def test_folded_progress_is_rejected(self):
         progress = np.array([0., .1, .19, .18, .19])
         with self.assertRaisesRegex(ValueError, 'Nonmonotonic'):

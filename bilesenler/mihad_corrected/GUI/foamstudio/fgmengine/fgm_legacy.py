@@ -39,13 +39,26 @@ class Config:
             raise ValueError("slope and curve must be <= 1")
 
 
+PROGRESS_FOLD_TOLERANCE = 1e-3
+PROGRESS_OVERSHOOT_TOLERANCE = 5e-2
+
+
 def resample(progress, values, count):
     """Keep spatial order; reject folded progress coordinates instead of sorting them."""
     span = progress[-1] - progress[0]
     if span <= 1e-8:
         raise ValueError("Progress variable has no positive burned/unburned span")
     c = (progress - progress[0]) / span
-    if np.any(np.diff(c) < -1e-6):
+    # CO+CO2 can pass its equilibrium value behind the flame front (up to ~1 % at
+    # pressure) and relax back. One c cannot hold that tail: the rise up to c=1 is
+    # kept and c=1 is the burned end state itself. Real folds are still rejected.
+    if c.max() > 1 + PROGRESS_OVERSHOOT_TOLERANCE:
+        raise ValueError("Nonmonotonic progress variable: choose different progress weights")
+    if c.max() > 1:
+        first = int(np.argmax(c >= 1))
+        c = np.r_[c[:first], 1.]
+        values = np.vstack([values[:first], values[-1:]])
+    if np.max(np.maximum.accumulate(c) - c) > PROGRESS_FOLD_TOLERANCE:
         raise ValueError("Nonmonotonic progress variable: choose different progress weights")
     c = np.maximum.accumulate(c)
     keep = np.r_[True, np.diff(c) > 1e-12]

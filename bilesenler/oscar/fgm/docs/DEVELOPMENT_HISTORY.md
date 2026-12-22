@@ -433,7 +433,8 @@ ilerleme değişkeni başarısız deneme olarak kaydedilir. Bunlar **deneysel
 alevlenebilirlik sınırı değildir**. Hiç kabul edilmiş alev yoksa tablo üretilmez;
 mevcut çıktılar overwrite seçilmiş olsa bile korunur.
 
-Başarısız Z noktalarında yalnız özgün başarılı çözümler ve saf akımlar ankrajdır:
+Serbest alev (`free`) modunda başarısız Z noktalarında yalnız özgün başarılı çözümler ve saf akımlar
+ankrajdır (counterflow modunda bu tamamlama yapılmaz, aşağıdaki bölüme bakın):
 
 - Fakir dış bölge: Z=0 ile en fakir başarılı alev.
 - Zengin dış bölge: en zengin başarılı alev ile Z=1.
@@ -554,14 +555,36 @@ K varsayılan 500 s⁻¹; mdot birimi kg/(m² s). Yoğunluklar ilgili giriş dur
 K, bağıntının giriş parametresidir; çözülen akış alanının ölçülmüş maksimum gerinim hızı değildir.
 Giriş hızı counterflow için alev hızı olarak raporlanmaz. İki mdot metadata ve denge CSV'sinde yer alır.
 
-Z=0 ve Z=1 dahil her Z için counterflow çözümü denenir. Sıcaklık artışına göre 200 K elemesi
-bu modda uygulanmaz. Sabit bileşimli ve ilerleme farkı sıfıra yakın çözümler için c yönünde
-aynı termodinamik durum tekrarlanır ve kaynak sıfırlanır. Saf uçlarda c tanımsızsa taze saf
-akım tabloya konur; çözülen uzaysal profil YAML içinde ayrıca korunur. Başarısız noktalar,
-en yakın başarılı profil ile bir kez daha denenir (her denemenin kendi süre sınırı vardır). Yakınsama veya tek değerli ilerleme
-koordinatı başarısızlığı gerçek çözüm olarak gösterilmez: iç noktalar önceki Y,h interpolasyonuyla,
-başarısız saf uç noktalar saf akım durumu ile tamamlanır. Ayrıntılar `flame_attempts.csv` içindedir.
-Her Z'de tablo bulunması, her Z'de yakınsamış veya kendi kendine yanan bir alev bulunduğu anlamına gelmez.
+Counterflow modunda Z=0 ve Z=1 saf akım durumudur, alev çözülmez. Aradaki **her Z kendi alevi olarak
+çözülür**; komşu alevlerden interpolasyon yapılmaz ve komşu çözüm başlangıç tahmini olarak da
+kullanılmaz. Çözüm yakınsamazsa aynı karışım, basınç, K ve son ağ ölçütleriyle yalnız sayısal ayarlar
+değiştirilir (`COUNTERFLOW_NUMERICS`: başlangıç ızgarası, zaman adımı dizisi, Jacobian yaşı, önce kaba
+ağ). Liste dört kez dolaşılır; her turda süre sınırı iki katına, alan genişliği üç katına çıkar.
+`flame_timeout` tek bir denemenin temel süre sınırıdır, alevin toplam süresi değildir; yeni bir ağda
+yakınsama olmadan geçen süreyi sınırlar, ilerleyen çözüm bu sınırın dört katına kadar kesilmez.
+
+İlk ayar, yanan karışımlarda **aynı karışımın serbest alevinden** başlar: serbest alev kısa sürede çözülür,
+yanma hızından alevin karşı akıştaki yeri sürtünmesiz akış çözümüyle hesaplanır (`locate_flame`) ve alev o
+yere ince ağıyla konur. Kaba ağdan başlayan ince bir alev tek hücre kalınlığında kalıp düğümden düğüme
+yürüdüğü için çok yavaştır. Serbest alev yalnız başlangıç tahminidir; tabloya yakınsayan karşı akış alevi girer.
+Kaba ağla başlayan ayarlar toleransı da geçici olarak gevşetir, son çözüm normal toleransla biter.
+
+Alev hızı giriş hızını (K·L/2) aşarsa alev girişe yapışır: girişte yanmış gaz görülür, alev girişe ısı
+kaybeder. Böyle bir çözüm yakınsasa da kabul edilmez; aynı K ile alan genişletilip yeniden çözülür.
+Otomatik genişlik (`width: 0`) bu yüzden taze karışım sıcaklığıyla (Tu/300)² oranında büyür.
+
+Yüksek basınçta CO+CO2 alevin hemen arkasında denge değerini binde birkaç aşıp geri iner. En çok %5'lik bu
+aşım kabul edilir (`progress_overshoot`): c=1'e kadarki yükseliş korunur, c=1 satırı yanmış uç durumdur.
+Daha büyük aşım ya da gerçek katlanma sayısal ayarla düzelmez; ilerleme değişkeni ağırlıkları değiştirilmelidir.
+
+Kullanılan ayar, deneme sayısı ve genişlik `flame_attempts.csv` ile metadata'da her alev için yazılır.
+Bütün denemelere rağmen tek bir iç Z bile çözülemezse tablo yazılmaz, önceki çıktı korunur ve hata
+hangi Z'nin neden çözülemediğini bildirir.
+
+Sıcaklık artışına göre 200 K elemesi bu modda uygulanmaz. Yanma sınırı dışındaki Z'lerde bulunan çözüm,
+sağdan dayatılan denge ürünleri ile taze karışım arasındaki karşı akış katmanıdır; kendi kendine yanan bir
+alev olduğu anlamına gelmez. Sabit bileşimli ve ilerleme farkı sıfıra yakın çözümlerde c yönünde aynı
+termodinamik durum tekrarlanır ve kaynak sıfırlanır.
 
 Sağdaki denge sıcaklığı sınır koşuludur. Denge grafiği ve raporu bu modda **dayatılmış ürün girişi
 kontrolü** olarak okunmalıdır. Entalpi düzeltmesi ve η∈[-1,1] uzatması önceki yöntemle yapılır;
@@ -595,7 +618,7 @@ Ayar JSON dosyasındaki `max_cpu` alanıyla kaydedilir.
 .venv\Scripts\python.exe pdf_table.py output/parallel_fgm --output output/parallel_pdf --max-cpu 8
 ```
 
-FGM ilk Z denemelerini paralel çözer. Komşu alev profilinden yeniden denemeler,
+FGM bütün Z alevlerini, yeniden denemeleriyle birlikte paralel çözer. Serbest alev modundaki
 entalpi ile tamamlama ve dosya yazımı sıralıdır. PDF hesabı Zmean noktalarını
 paralel işler; salt okunur integrand dizisini aynı süreçte iş parçacıkları paylaşır.
 PDF hesabı Windows süreç kuyruğu kullanmaz; bekleyen blok sayısı çalışan sayısıyla sınırlıdır.

@@ -8,7 +8,7 @@ import time
 import numpy as np
 from fgm_legacy import Config as BaseConfig, resample
 from output_files import output_directory
-from parallel_utils import ordered_map, worker_count
+from parallel_utils import completed_map, worker_count
 from equilibrium_report import compare_temperatures, write_report
 
 
@@ -24,7 +24,7 @@ class Config:
     z_cluster_power: float = 3.0
     flame_timeout: float = 600.0
     c_count: int = 101
-    width: float = 0.04
+    width: float = 0.0  # 0 = auto: 0.04 m at 1 atm, scaled with 1/pressure
     progress: str = 'CO:1,CO2:1'
     slope: float = 0.06
     curve: float = 0.12
@@ -41,7 +41,10 @@ class Config:
             raise ValueError('flame_type must be free or counterflow-premixed')
         if not np.isfinite(self.counterflow_k) or self.counterflow_k <= 0:
             raise ValueError('counterflow_k must be finite and positive [1/s]')
+        if not np.isfinite(self.width) or self.width < 0:
+            raise ValueError('width must be finite and positive [m], or 0 for automatic')
         legacy = {k: v for k, v in asdict(self).items() if k in BaseConfig.__dataclass_fields__}
+        legacy['width'] = self.resolved_width
         BaseConfig(**legacy).validate()
         if isinstance(self.z_count, bool) or not isinstance(self.z_count,int) or self.z_count < 3:
             raise ValueError('z_count must be an integer >= 3, including Z=0, Zst and Z=1')
@@ -59,6 +62,14 @@ class Config:
         if not np.isfinite(self.minimum_temperature) or (self.minimum_temperature != 0 and
                 not 200 <= self.minimum_temperature <= min(self.fuel_temperature, self.oxidizer_temperature)):
             raise ValueError('minimum_temperature: 0=auto, otherwise 200..min(Tfuel,Toxidizer) K')
+
+    @property
+    def resolved_width(self):
+        """Flame thickness falls roughly as 1/p, so the 0.04 m used at 1 atm
+        wastes most of the solve on grid refinement at combustor pressure."""
+        if self.width:
+            return self.width
+        return float(np.clip(0.04*101325./self.pressure, 5e-4, 0.2))
 
     @property
     def resolved_minimum_temperature(self):
@@ -205,8 +216,59 @@ def interpolate_enthalpy_slice(gas, low, high, fraction, pressure, weights):
     return result
 
 
+COUNTERFLOW_START_MIN_RISE = 500.   # K, equilibrium minus fresh temperature
+COUNTERFLOW_CYCLES = 4              # passes over the numerics, each with twice the time
+COUNTERFLOW_WIDEN = 3.              # domain growth when the flame sits on the inlet
+COUNTERFLOW_MAX_WIDENINGS = 5
+PREHEAT_WIDTH_EXPONENT = 2.         # burning velocity grows about as Tu^2
+STALL_LIMIT_FACTOR = 4.            # total time / time without a newly converged grid
+INLET_ATTACHMENT_TOLERANCE = 1e-2   # (C(x=0)-C_inlet)/(C_burned-C_inlet)
+
+
+@dataclass(frozen=True)
+class FlameNumerics:
+    """Solver settings only: mixture, pressure, K and the final refinement
+    criteria are the same for every entry."""
+    name: str
+    start_points: int            # 0 = Cantera's own 5-point start
+    share: float                 # of flame_timeout, for one attempt
+    time_step: tuple = ()        # (first step [s], step counts); empty = Cantera's defaults
+    jacobian_age: tuple = ()
+    coarse_first: bool = False   # loose refinement and tolerances first, then the normal ones
+    velocity_ratio: float = 0.   # >0: start from this mixture's own free flame, with
+                                 # inlet velocity / burning velocity at least this
+    guess_refinement: float = .7 # free-flame refinement relative to slope and curve
+
+
+COUNTERFLOW_NUMERICS = (
+    # On a coarse start grid a thin flame is one cell thick and creeps from node
+    # to node; here it starts resolved and within about one thickness of its place.
+    # Newton then mostly converges at once; a small change of the start helps if not.
+    FlameNumerics('free-flame-start', 0, .3, velocity_ratio=4.),
+    FlameNumerics('free-flame-start-narrow', 0, .3, velocity_ratio=3., guess_refinement=.8),
+    FlameNumerics('free-flame-start-wide', 0, .3, velocity_ratio=6.),
+    FlameNumerics('free-flame-start-fine', 0, .5, velocity_ratio=5., guess_refinement=.6),
+    # Cheap for a thick burning flame, but can stall on thin or weak ones.
+    FlameNumerics('uniform-65', 65, .15),
+    FlameNumerics('cantera-5', 0, 1.),
+    FlameNumerics('uniform-9', 9, 1.),
+    FlameNumerics('uniform-17-small-steps', 17, .5, (1e-6, (10, 20, 50, 100)), (10, 10)),
+    FlameNumerics('cantera-5-coarse-first', 0, .5, (1e-6, (20, 50, 100)), (5, 5), True),
+    FlameNumerics('uniform-129-tiny-steps', 129, .5, (1e-7, (20, 50, 100, 200)), (10, 10), True),
+)
+
+
 class FlameAttemptRejected(RuntimeError):
-    pass
+    """Converged, but not usable as a flamelet at this Z."""
+
+
+class InletAttachedFlame(FlameAttemptRejected):
+    """Flame speed exceeds the inlet velocity K*width/2: the flame loses heat to
+    the inlet and burned gas reaches it. A wider domain at the same K cures it."""
+
+
+class FlameStartUnavailable(RuntimeError):
+    """No free flame, or no place for it in the domain; use another start."""
 
 
 def counterflow_mass_fluxes(k, width, rho_u, rho_b):
@@ -215,39 +277,259 @@ def counterflow_mass_fluxes(k, width, rho_u, rho_b):
     return k*width*rho_u/2, k_b*width*rho_b/2
 
 
-def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, log, restart=None):
+def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, log):
+    """Solve one Z. Counterflow flames go through COUNTERFLOW_NUMERICS until one
+    converges; no other flame's solution is used, not even as a starting guess."""
     import cantera as ct
     tu=gas.T
+    inlet_y=gas.Y.copy()
     phi=float(gas.equivalence_ratio(config.fuel,config.oxidizer))
     eq=ct.Solution(config.mechanism)
     eq.TPY=tu,config.pressure,gas.Y
     eq.equilibrate('HP',rtol=1e-10,max_steps=2000)
-    counterflow=config.flame_type=='counterflow-premixed'
-    inlet_y=gas.Y.copy()
-    if counterflow:
-        mdot_u,mdot_b=counterflow_mass_fluxes(config.counterflow_k,config.width,gas.density,eq.density)
-        flame=ct.CounterflowPremixedFlame(gas,width=config.width)
-        flame.reactants.T=tu
-        flame.reactants.Y=inlet_y
-        flame.products.T=eq.T
-        flame.products.Y=eq.Y
-        flame.reactants.mdot=mdot_u
-        flame.products.mdot=mdot_b
-        flame.set_initial_guess(equilibrate=False)
-    else:
-        flame=ct.FreeFlame(gas,width=config.width)
-    flame.transport_model='unity-Lewis-number'
-    if counterflow:
-        if restart is not None:
-            flame.set_initial_guess(data=str(restart),group='flame')
-    flame.set_refine_criteria(ratio=3,slope=config.slope,curve=config.curve)
+    state=(phi,tu,inlet_y,eq)
+    if config.flame_type!='counterflow-premixed':
+        result=_attempt_flame(config,gas,weights,z,target_h,c,eta,state,config.resolved_width,
+                              None,config.flame_timeout)
+        return _finish_flame(result,out,iz,log)
+    width=config.resolved_width
+    if not config.width:
+        # Inlet velocity is K*width/2; keep it above the burning velocity of preheated mixtures.
+        width*=max(1.,tu/300.)**PREHEAT_WIDTH_EXPONENT
+    burning=eq.T-tu>=COUNTERFLOW_START_MIN_RISE
+    numerics=[n for n in COUNTERFLOW_NUMERICS if
+              (not n.velocity_ratio or burning) and
+              (n.start_points!=65 or (burning and width<=1.5*config.resolved_width))]
+    widenings=trials=0
+    last=''
+    for cycle in range(COUNTERFLOW_CYCLES):
+        index=0
+        while index<len(numerics):
+            setting=numerics[index]
+            trials+=1
+            gas.TPY=tu,config.pressure,inlet_y
+            try:
+                result=_attempt_flame(config,gas,weights,z,target_h,c,eta,state,width,
+                                      setting,config.flame_timeout*setting.share*2**cycle)
+            except InletAttachedFlame as exc:
+                last=f'{type(exc).__name__}: {str(exc).strip()}'
+                log(f'  Attempt {trials} ({setting.name}, width {width:.4g} m) rejected: {exc}')
+                if widenings==COUNTERFLOW_MAX_WIDENINGS:
+                    raise FlameAttemptRejected(f'{last} (after {trials} attempts, width up to {width:.4g} m)') from exc
+                widenings+=1
+                width*=COUNTERFLOW_WIDEN
+                # The 65-point start is too coarse for the same flame in a wider domain.
+                numerics=[n for n in numerics if n.start_points!=65]
+                index=0
+                continue
+            except (ct.CanteraError,TimeoutError,FlameStartUnavailable) as exc:
+                last=f'{type(exc).__name__}: {str(exc).strip()[-300:]}'
+                log(f'  Attempt {trials} ({setting.name}, width {width:.4g} m) did not converge ({type(exc).__name__})')
+                if isinstance(exc,FlameStartUnavailable):
+                    # Too weak to burn on its own: none of these starts can work.
+                    numerics=[n for n in numerics if not n.velocity_ratio]
+                    index=0
+                    continue
+                index+=1
+                continue
+            result[1].update(numerics=setting.name,solve_attempts=trials)
+            return _finish_flame(result,out,iz,log)
+        # A flame close to the inlet is stiff; move it away for the next pass.
+        if widenings<COUNTERFLOW_MAX_WIDENINGS:
+            widenings+=1
+            width*=COUNTERFLOW_WIDEN
+    raise FlameAttemptRejected(f'No converged flame after {trials} attempts; last: {last}')
+
+
+def _finish_flame(result, out, iz, log):
+    values,summary,flame=result
+    log(f"  Solved phi={summary['phi']:.5g}; equilibrium delta T raw={summary['delta_T_raw_K']:+.4f} K, corrected={summary['delta_T_corrected_K']:+.4f} K")
+    if not np.isfinite(summary['phi']):
+        summary['phi']=None  # Pure fuel has undefined/infinite equivalence ratio.
+    flame.save(str(out/f'flame_z{iz:03d}_adiabatic.yaml'),name='flame',overwrite=True)
+    return values,summary
+
+
+def _limit_time(flame, limit):
+    """Stop a solve that converges no new grid for `limit` seconds. A solve that
+    keeps converging is not cut off, up to STALL_LIMIT_FACTOR times the limit."""
     started=time.monotonic()
+    latest=[started]
     def interrupt(_):
-        if time.monotonic()-started>config.flame_timeout:
-            raise TimeoutError(f'Flame solve exceeded {config.flame_timeout:g} s')
+        now=time.monotonic()
+        if now-latest[0]>limit or now-started>STALL_LIMIT_FACTOR*limit:
+            raise TimeoutError(f'No converged grid for {now-latest[0]:.0f} s, {now-started:.0f} s in total')
+        return 0.
+    def converged(_):
+        latest[0]=time.monotonic()
         return 0.
     flame.set_interrupt(interrupt)
-    flame.solve(loglevel=0,auto=True)
+    flame.set_steady_callback(converged)
+
+
+def _own_free_flame(config, gas, state, limit, refinement):
+    """Free flame of the same mixture; only a starting guess for its counterflow flame."""
+    import cantera as ct
+    _,tu,inlet_y,_=state
+    diffusivity=gas.thermal_conductivity/gas.density/gas.cp_mass
+    guess=.2*(tu/300.)**1.6      # m/s; sets the domain to roughly 10 flame thicknesses
+    for factor in (1.,2.,.5):
+        gas.TPY=tu,config.pressure,inlet_y
+        flame=ct.FreeFlame(gas,width=factor*45.*diffusivity/guess)
+        flame.transport_model='unity-Lewis-number'
+        flame.set_refine_criteria(ratio=3,slope=.15,curve=.25)
+        _limit_time(flame,limit)
+        try:
+            flame.solve(loglevel=0,auto=True)
+            # Slightly finer than the final criteria, so that the counterflow flame
+            # needs few refinement passes; each one costs a slow steady solve.
+            flame.set_refine_criteria(ratio=2,slope=refinement*config.slope,curve=refinement*config.curve)
+            flame.solve(loglevel=0,auto=False)
+        except (ct.CanteraError,TimeoutError):
+            continue
+        if flame.T[-1]-tu>=200:
+            return flame
+    raise FlameStartUnavailable('No free flame for the starting guess')
+
+
+def locate_flame(u_u, u_b, rho_u, rho_b, burning_velocity, width):
+    """Inviscid counterflow with a flame sheet: u is quadratic in each layer.
+
+    Returns flame position, stagnation position, V at the flame, Lambda and the
+    velocity and spread-rate profiles as functions of x.
+    """
+    def layers(length):
+        flame=length*np.sqrt(1-burning_velocity/u_u)
+        spread=u_u*flame/length**2
+        pressure=rho_u*u_u**2/length**2           # -Lambda, the same in all layers
+        start=burning_velocity*rho_u/rho_b
+        curvature=(spread**2-pressure/rho_b)/start
+        roots=np.roots([curvature,-2*spread,start])
+        roots=roots[np.isreal(roots)].real
+        roots=roots[roots>0]
+        burned=roots.min() if len(roots) else np.inf
+        return flame,burned,u_b*np.sqrt(rho_b/pressure),spread,pressure,start,curvature
+    if not 0<burning_velocity<u_u:
+        raise FlameStartUnavailable('Burning velocity exceeds the inlet velocity')
+    low,high=0.,width/np.sqrt(1-burning_velocity/u_u)
+    for _ in range(100):
+        middle=.5*(low+high)
+        if sum(layers(middle)[:3])>width:
+            high=middle
+        else:
+            low=middle
+    flame,burned,products,spread,pressure,start,curvature=layers(low)
+    stagnation=flame+burned
+    if not np.isfinite(stagnation) or abs(stagnation+products-width)>1e-3*width:
+        raise FlameStartUnavailable('No stagnation plane inside the domain')
+    def profiles(x):
+        y=x-flame
+        zone=[x<flame,x<stagnation]
+        u=np.select(zone,[u_u*(1-(x/low)**2),start-2*spread*y+curvature*y**2],
+                    -u_b*(1-((width-x)/products)**2))
+        v=np.select(zone,[u_u*x/low**2,spread-curvature*y],u_b*(width-x)/products**2)
+        return u,v
+    return flame,stagnation,spread,-pressure,profiles
+
+
+def _start_from_free_flame(config, gas, state, width, free):
+    """Counterflow flame object on a grid that resolves the flame at its expected place."""
+    import cantera as ct
+    _,tu,inlet_y,eq=state
+    gas.TPY=tu,config.pressure,inlet_y
+    rho_u,rho_b=gas.density,eq.density
+    mdot_u,mdot_b=counterflow_mass_fluxes(config.counterflow_k,width,rho_u,rho_b)
+    position,stagnation,_,pressure,profiles=locate_flame(
+        mdot_u/rho_u,mdot_b/rho_b,rho_u,rho_b,float(free.velocity[0]),width)
+    gradient=np.gradient(free.T,free.grid)
+    thickness=np.ptp(free.T)/gradient.max()
+    offset=free.grid-free.grid[np.argmax(gradient)]
+    reach=8*thickness
+    if position<1.5*reach or position+1.5*reach>width:
+        raise FlameStartUnavailable('Flame too thick for the domain')
+    points=[]
+    for x in np.unique(np.r_[np.linspace(-reach,reach,33),offset[abs(offset)<reach]]):
+        if not points or x-points[-1]>thickness/200:
+            points.append(x)
+    core=position+np.array(points)
+    def stretch(distance):
+        steps=[]
+        x,step=0.,thickness/3
+        while x+1.3*step<distance:
+            x+=step
+            steps.append(x)
+            step=min(1.4*step,width/25)
+        return np.array(steps)
+    grid=np.r_[0.,(core[0]-stretch(core[0]))[::-1],core,core[-1]+stretch(width-core[-1]),width]
+    flame=ct.CounterflowPremixedFlame(gas,grid=grid)
+    _set_counterflow_inlets(flame,state,mdot_u,mdot_b)
+    flame.set_initial_guess(equilibrate=False)
+    # Behind the flame the free-flame state relaxes to the imposed products.
+    blend=np.clip((grid-position-.3*reach)/max(stagnation-position,reach),0.,1.)
+    def own(values):
+        return np.interp(grid-position,offset,values)
+    z=grid/width
+    flame.flame.set_profile('T',z,own(free.T)*(1-blend)+eq.T*blend)
+    for k,name in enumerate(gas.species_names):
+        flame.flame.set_profile(name,z,own(free.Y[k])*(1-blend)+eq.Y[k]*blend)
+    u,v=profiles(grid)
+    flux=np.where(grid<position,rho_u,rho_b)*u
+    flame.flame.set_profile('velocity',z,np.where(grid<stagnation,flux/own(free.density),u))
+    flame.flame.set_profile('spreadRate',z,v)
+    flame.flame.set_profile('Lambda',z,np.full(len(z),pressure))
+    return flame
+
+
+def _set_counterflow_inlets(flame, state, mdot_u, mdot_b):
+    _,tu,inlet_y,eq=state
+    flame.reactants.T=tu
+    flame.reactants.Y=inlet_y
+    flame.products.T=eq.T
+    flame.products.Y=eq.Y
+    flame.reactants.mdot=mdot_u
+    flame.products.mdot=mdot_b
+
+
+def _attempt_flame(config, gas, weights, z, target_h, c, eta, state, width, numerics, limit):
+    """One solve with one set of numerics (None = Cantera defaults, free flame)."""
+    import cantera as ct
+    phi,tu,inlet_y,eq=state
+    counterflow=numerics is not None
+    if counterflow:
+        free=None
+        if numerics.velocity_ratio:
+            free=_own_free_flame(config,gas,state,.3*limit,numerics.guess_refinement)
+            # An explicit width is kept while it leaves the flame off the inlet.
+            ratio=1.5 if config.width else numerics.velocity_ratio
+            if not config.width:
+                width=min(width,config.resolved_width*numerics.velocity_ratio/4)
+            width=max(width,2*ratio*float(free.velocity[0])/config.counterflow_k)
+            gas.TPY=tu,config.pressure,inlet_y
+        mdot_u,mdot_b=counterflow_mass_fluxes(config.counterflow_k,width,gas.density,eq.density)
+        if free is not None:
+            flame=_start_from_free_flame(config,gas,state,width,free)
+        else:
+            flame=(ct.CounterflowPremixedFlame(gas,grid=np.linspace(0.,width,numerics.start_points))
+                   if numerics.start_points else ct.CounterflowPremixedFlame(gas,width=width))
+            _set_counterflow_inlets(flame,state,mdot_u,mdot_b)
+            flame.set_initial_guess(equilibrate=False)
+        if numerics.time_step:
+            flame.set_time_step(numerics.time_step[0],list(numerics.time_step[1]))
+        if numerics.jacobian_age:
+            flame.set_max_jac_age(*numerics.jacobian_age)
+    else:
+        flame=ct.FreeFlame(gas,width=width)
+    flame.transport_model='unity-Lewis-number'
+    _limit_time(flame,limit)
+    if counterflow and numerics.coarse_first:
+        flame.flame.set_steady_tolerances(default=(1e-3,1e-7))
+        flame.flame.set_transient_tolerances(default=(1e-3,1e-8))
+        flame.set_refine_criteria(ratio=5,slope=max(.25,config.slope),curve=max(.35,config.curve))
+        flame.solve(loglevel=0,auto=True)
+        flame.flame.set_steady_tolerances(default=(1e-4,1e-9))      # Cantera's defaults
+        flame.flame.set_transient_tolerances(default=(1e-4,1e-11))
+    flame.set_refine_criteria(ratio=3,slope=config.slope,curve=config.curve)
+    flame.solve(loglevel=0,auto=not (counterflow and numerics.velocity_ratio))
     flame.set_interrupt(lambda _:0.)
     if not np.isfinite(flame.T).all() or (not counterflow and flame.T.max()-tu<200):
         raise FlameAttemptRejected('Temperature rise <200 K or nonfinite solution; numerical acceptance criterion only')
@@ -257,6 +539,11 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
         flame.thermal_conductivity,source,source,flame.enthalpy_mass,progress,
         np.full(len(progress),progress[0]),np.full(len(progress),progress[-1]),flame.Y.T])
     degenerate=counterflow and np.ptp(progress)<=1e-8
+    if counterflow and not degenerate:
+        fresh=sum(w*inlet_y[i] for i,w in weights.items())
+        attachment=abs(progress[0]-fresh)/max(abs(progress[-1]-fresh),1e-12)
+        if attachment>INLET_ATTACHMENT_TOLERANCE:
+            raise InletAttachedFlame(f'Flame attached to the inlet (burned progress at the inlet {attachment:.3g})')
     if degenerate:
         # c is undefined for a nonreacting stream; repeat its state, without
         # manufacturing a progress source by division by a tiny span.
@@ -267,24 +554,28 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
             table[:,11:]=inlet_y
             table[:,8:11]=sum(w*inlet_y[i] for i,w in weights.items())
         span=1.
+        overshoot=0.
     else:
+        overshoot=float((progress.max()-progress[-1])/abs(progress[-1]-progress[0]))
         try:
             _,table,span=resample(progress,raw,len(c))
         except ValueError as exc:
-            raise FlameAttemptRejected(str(exc)) from exc
+            # A property of the converged flame: other numerics cannot change it.
+            raise FlameAttemptRejected(f'{exc} (largest excess {overshoot:.3g} of the burned value)') from exc
     correction=correct_table_enthalpy(gas,table,target_h,config.pressure,weights,span)
     error=float(np.max(abs(table[:,7]-target_h)))
     if error>max(1e-3,abs(target_h)*1e-8):
         raise FlameAttemptRejected(f'Enthalpy correction failed: {error:g} J/kg')
     values=heat_loss_slices(gas,table,target_h,config.pressure,weights,span,eta,
         config.resolved_minimum_temperature,frozen=degenerate,temperature_rise=config.temperature_rise)
-    summary=dict(Z=float(z),phi=phi,reference_eta=0.,inlet_T_K=float(tu),
+    summary=dict(Z=float(z),phi=phi,reference_eta=0.,inlet_T_K=float(tu),domain_width_m=float(width),
         flame_type=config.flame_type,inlet_velocity_m_s=float(flame.velocity[0]),
         Tmax_K=float(table[:,0].max()),
         raw_Tmax_K=float(flame.T.max()),grid_points=len(flame.grid),inlet_h_J_kg=float(target_h),
         max_temperature_correction_K=correction,corrected_max_h_error_J_kg=error,
         relative_h_drift=float(np.max(abs(flame.enthalpy_mass-target_h)))/max(abs(target_h),1e5),
-        progress_unburned=float(progress[0]),progress_burned=float(progress[-1]))
+        progress_unburned=float(progress[0]),progress_burned=float(progress[-1]),
+        progress_overshoot=overshoot)
     if counterflow:
         summary.update(counterflow_K_s_inv=config.counterflow_k,
             mdot_reactants_kg_m2_s=float(mdot_u),mdot_products_kg_m2_s=float(mdot_b),
@@ -297,11 +588,7 @@ def solve_reference_flame(config, gas, weights, z, target_h, c, eta, out, iz, lo
     else:
         summary['flame_speed_m_s']=float(flame.velocity[0])
     summary.update(compare_temperatures(eq.T,flame.T[-1],table[-1,0]))
-    log(f"  Solved phi={phi:.5g}; equilibrium delta T raw={summary['delta_T_raw_K']:+.4f} K, corrected={summary['delta_T_corrected_K']:+.4f} K")
-    if not np.isfinite(phi):
-        summary['phi']=None  # Pure fuel has undefined/infinite equivalence ratio.
-    flame.save(str(out/f'flame_z{iz:03d}_adiabatic.yaml'),name='flame',overwrite=True)
-    return values,summary
+    return values,summary,flame
 
 
 def _flame_job(job):
@@ -379,7 +666,7 @@ def _generate(config, output, log):
     data = np.empty((len(z), len(c), len(defects), len(columns)))
     summaries = []
     attempts = [dict(index=i,Z=float(zi),status='pending',reason='',seconds=0.,retry_count=0,
-                     left_Z=None,right_Z=None) for i,zi in enumerate(z)]
+                     numerics='',width_m=None,left_Z=None,right_Z=None) for i,zi in enumerate(z)]
     # The pure streams are boundary states, not candidates for a propagating flame.
     for iz in (0,len(z)-1):
         target_h=set_inlet(gas,config,z[iz],0.,hf,ho)
@@ -391,55 +678,39 @@ def _generate(config, output, log):
             defects,config.resolved_minimum_temperature,frozen=True,temperature_rise=config.temperature_rise)
         attempts[iz]['status']='pure_stream'
     successful=[]
-    candidates=range(len(z)) if config.flame_type=='counterflow-premixed' else range(1,len(z)-1)
-    order=sorted(candidates,key=lambda i:abs(z[i]-z_st))
+    counterflow=config.flame_type=='counterflow-premixed'
+    order=sorted(range(1,len(z)-1),key=lambda i:abs(z[i]-z_st))
     workers = worker_count(config.max_cpu, len(order))
     log(f'Laminar CPU workers: {workers} (requested maximum: {config.max_cpu})')
     jobs = [(config, iz, z[iz], weights, hf, ho, c, defects, out) for iz in order]
-    results = ordered_map(_flame_job, jobs, workers)
+    # Flame cost varies ~100x with Z; collect as completed so no worker idles
+    # behind a slow stoichiometric flame.
+    results = completed_map(_flame_job, jobs, workers)
     for trial, (iz, values, summary, reason, seconds, messages) in enumerate(results, 1):
         log(f'Finished attempt {trial}/{len(order)}: Z={z[iz]:.8g}')
         for message in messages:
             log(message)
         attempts[iz]['seconds'] = seconds
         if values is None:
-            attempts[iz].update(status='pure_stream_fallback' if iz in (0,len(z)-1) else 'failed',
-                                reason=reason)
+            attempts[iz].update(status='failed',reason=reason)
         else:
             data[iz] = values
             successful.append(iz)
             summaries.append(summary)
-            attempts[iz]['status'] = 'solved'
-    if config.flame_type=='counterflow-premixed' and successful:
-        for iz in order:
-            if attempts[iz]['status'] not in ('failed','pure_stream_fallback'):
-                continue
-            nearest=min(successful,key=lambda j:abs(z[j]-z[iz]))
-            gas=ct.Solution(config.mechanism)
-            gas.transport_model='unity-Lewis-number'
-            target_h=set_inlet(gas,config,z[iz],0.,hf,ho)
-            log(f'Retry Z={z[iz]:.8g} from converged Z={z[nearest]:.8g}')
-            started=time.monotonic()
-            attempts[iz]['retry_count']=1
-            try:
-                data[iz],summary=solve_reference_flame(config,gas,weights,z[iz],target_h,c,defects,out,iz,log,
-                    restart=out/f'flame_z{nearest:03d}_adiabatic.yaml')
-            except (ct.CanteraError,TimeoutError,FlameAttemptRejected) as exc:
-                attempts[iz]['reason']+=f'; retry: {type(exc).__name__}: {str(exc).strip()}'
-                log(f'  Retry failed: {str(exc).strip()[-500:]}')
-            else:
-                successful.append(iz)
-                summaries.append(summary)
-                attempts[iz]['status']='solved'
-            attempts[iz]['seconds']+=time.monotonic()-started
+            attempts[iz].update(status='solved', retry_count=summary.get('solve_attempts', 1)-1,
+                                numerics=summary.get('numerics', ''), width_m=summary['domain_width_m'])
+    failed=[a for a in attempts if a['status']=='failed']
+    if counterflow and failed:
+        raise RuntimeError(f'{len(failed)} of {len(order)} counterflow flames have no solution; they are not interpolated '
+                           'from neighbours, so no manifold was written. Previous output preserved. '
+                           + ' | '.join(f"Z={a['Z']:.6g}: {a['reason'][-300:]}" for a in failed))
     if not successful:
         raise RuntimeError('No accepted flame at any Z; cannot interpolate a burning manifold. Previous output preserved. Check logs, mesh, timeout and chemistry.')
-    # Pure streams and frozen states can seed retries and bound interpolation.
     # A burning manifold also needs a solved interior flame with progress.
     if config.flame_type == 'counterflow-premixed' and not any(
         0. < row['Z'] < 1. and not row['progress_degenerate'] for row in summaries
     ):
-        raise RuntimeError('No nondegenerate interior counterflow flame (0 < Z < 1) after retries. '
+        raise RuntimeError('No nondegenerate interior counterflow flame (0 < Z < 1). '
                            'Previous output preserved. Check logs, timeout and progress species.')
     # Use original successful anchors only: no chained interpolation.
     anchors=sorted(set([0,*successful,len(z)-1]))
@@ -469,14 +740,12 @@ def _generate(config, output, log):
                     writer.writerow([zi, ci, hi, *data[iz, ic, ih]])
     meta = dict(schema='fgm-manifold-4', config=asdict(config), cantera_version=ct.__version__,
         axes=['Z', 'c', 'eta'], shape=list(data.shape), columns=columns, flames=summaries,
-        Z_st=z_st, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
-        acceptance=('Counterflow requires at least one converged interior flame (0 < Z < 1) with nondegenerate monotone progress. '
-                    'Degenerate nodes use fresh stream closure at pure endpoints and require constant composition elsewhere. '
-                    'Hot products are imposed. Convergence does not demonstrate a self-sustained flame.'
+        Z_st=z_st, flame_domain_width_m=config.resolved_width, flame_attempts=attempts, accepted_Z_range=[float(z[min(successful)]),float(z[max(successful)])],
+        acceptance=('Counterflow: numerical convergence and monotone progress, or degenerate progress with constant composition, and no burned gas at the reactant inlet. Every interior Z is solved; numerics and domain width may differ per flame (flames[].numerics, domain_width_m). Hot products are imposed; convergence does not demonstrate a self-sustained flame.'
                     if config.flame_type=='counterflow-premixed' else
                     'Numerical convergence, temperature rise >=200 K, monotone progress. Not experimental flammability limits.'),
         counterflow_mass_flux_definition='K_b=0.5*K*sqrt(rho_u/rho_b); mdot_u=K*width*rho_u/2; mdot_b=K_b*width*rho_b/2; densities at fresh / HP-equilibrium inlets.',
-        mesh='Piecewise power clustering about Zst; z_count includes 0,Zst,1; counterflow attempts all nodes including endpoints; free flame attempts interior nodes.',
+        mesh='Piecewise power clustering about Zst; z_count includes 0,Zst,1; interior nodes are solved, Z=0 and Z=1 are the pure stream states.',
         progress_definition='C=sum(w_i Y_i); c=(C-C_u)/(C_b-C_u)',
         enthalpy_definition='eta<=0: h=h_ad+eta*(h_ad-h_min); eta>0: h=h_ad+eta*(h_max-h_ad). h_min=h(Tmin,Y_ad); h_max=h(Tmax(Z),Y_ad); h_ad=Z*h_fuel+(1-Z)*h_oxidizer.',
         maximum_temperature_definition='Solved nodes: Tmax(Z)=max_c(T_ad(Z,c))+temperature_rise. Interpolated nodes: h_max is interpolated from anchors (Tmax not independently reset).',
@@ -486,7 +755,7 @@ def _generate(config, output, log):
         enthalpy_correction='Fixed-Y HP projection using piecewise loss/gain enthalpy bounds. Recomputed T,rho,cp,mu,lambda; progress sources remain at the corrected adiabatic reference. Total thermochemical h includes formation, excludes kinetic energy. YAML and flame speeds remain raw solved flame quantities.',
         transport='unity-Lewis-number',
         scope='Fixed-composition and fixed-volumetric-source heat-loss/gain extension of Le=1 adiabatic flames; not full nonadiabatic flame generation.',
-        tail_closure='Unsolved Z: interpolate Y,h,omega_C and h bounds at fixed c,eta between nearest accepted anchors/pure streams; recover T,rho,cp,mu,lambda by HP; renormalize omega_c. Interior gaps use two accepted flames. Not extinction limits.',
+        tail_closure='Unsolved Z: interpolate Y,h,omega_C and h bounds at fixed c,eta between nearest accepted anchors/pure streams; recover T,rho,cp,mu,lambda by HP; renormalize omega_c. Interior gaps use two accepted flames. Not extinction limits. Free flames only: every interior counterflow Z is a converged flame of its own, or generation fails.',
         source_enthalpy_policy='adiabatic-volumetric-frozen',
         source_endpoint_policy='zero-at-c0-c1',
         source_definition='Interior c: adiabatic omega_C=sum(w_i MW_i wdot_i); omega_c=omega_C/(C_b-C_u). Both volumetric sources are zero at c=0 and c=1 and held fixed across heat loss/gain. Coordinate-gradient terms excluded.')
