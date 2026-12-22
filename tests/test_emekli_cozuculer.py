@@ -138,7 +138,8 @@ def test_case_opens_in_its_own_solver(tmp_path, monkeypatch, fake_reg):
 def test_unshared_old_results_keeps_its_solver(fake_reg):
     p = _project(fake_reg)
     p.add_system("fluid_flow")
-    p.add_system("results", pos=(300, 0), share_from="A5")
+    p.add_system("results", pos=(300, 0))
+    p.connect("A5", "B1", "share")
     p.delete_link(next(l.id for l in p.links.values() if l.kind == "share"))
     assert p.system_cells("B")[0].engine_id == "oscar_results"
     assert p.system_cells(p.add_system("results", pos=(600, 0)))[0].engine_id == "oscar_corrected_results"
