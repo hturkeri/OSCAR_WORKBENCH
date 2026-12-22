@@ -5,12 +5,40 @@ ekranda beyaz / "(Not Responding)" bir pencere görünmez. Bu sırada kullanıc�
 """
 from __future__ import annotations
 
+import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QDialog
 
 MAX_WAIT_S = 120.0      # grafik verisi arka planda bundan uzun okunursa pencere yine de açılır
+
+FRAME_W, FRAME_H = 16, 40       # pencere çerçevesi + başlık çubuğu payı (gösterilmeden önce ölçülemez)
+
+
+def fitted_geometry(size, available: QRect) -> QRect:
+    """Pencerenin içeriği için ekrana sığan, ortalanmış dikdörtgen (çerçeve ve başlık çubuğu payıyla)."""
+    w = min(size.width(), available.width() - FRAME_W)
+    h = min(size.height(), available.height() - FRAME_H)
+    x = available.x() + (available.width() - w) // 2
+    y = available.y() + FRAME_H - FRAME_W // 2 + (available.height() - FRAME_H - h) // 2
+    return QRect(x, y, w, h)
+
+
+def bring_to_top(window) -> None:
+    """Pencereyi öne getirir. Windows, kullanıcı başka programdayken activateWindow'u yok sayar ve pencere
+    arkada kalır; kısa süre "en üstte" yapmak onu klavye odağını çalmadan öne taşır."""
+    window.raise_()
+    window.activateWindow()
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    fn = ctypes.windll.user32.SetWindowPos
+    fn.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    for after in (-1, -2):                                  # HWND_TOPMOST, HWND_NOTOPMOST
+        fn(int(window.winId()), after, 0, 0, 0, 0, 0x13)    # NOSIZE | NOMOVE | NOACTIVATE
 
 
 class HiddenOpening(QObject):
@@ -66,9 +94,11 @@ class HiddenOpening(QObject):
         self.app.removeEventFilter(self)
         w.hide()
         w.setAttribute(Qt.WA_DontShowOnScreen, False)
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            w.setGeometry(fitted_geometry(w.size(), screen.availableGeometry()))
         w.show()
-        w.raise_()
-        w.activateWindow()
+        bring_to_top(w)
         self.app.processEvents()        # ilk boyama bitmeden gösterge kapanmasın
         self.app.setQuitOnLastWindowClosed(self._quit)
         self.loading.close()

@@ -8,11 +8,11 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import Qt, QTimer                                   # noqa: E402
+from PySide6.QtCore import QRect, QSize, Qt, QTimer                     # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QWidget  # noqa: E402
 
 from foamstudio.app import _case_arg, _case_label                       # noqa: E402
-from foamstudio.ui.hidden_opening import HiddenOpening                  # noqa: E402
+from foamstudio.ui.hidden_opening import HiddenOpening, fitted_geometry  # noqa: E402
 from foamstudio.ui.loading_window import LoadingWindow, make_panel      # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -110,6 +110,14 @@ class HiddenWindow(unittest.TestCase):
         self.assertEqual(self.loading.visible, [False, True])
         o.finish_when_drawn()
         self.assertTrue(pump(lambda: self.loading.closed))
+
+
+class WindowGeometry(unittest.TestCase):
+    def test_window_fits_screen(self):
+        for avail in (QRect(0, 0, 1920, 1040), QRect(1920, 0, 1366, 728)):
+            r = fitted_geometry(QSize(1600, 960), avail)
+            self.assertTrue(avail.contains(r.adjusted(-8, -32, 8, 8)), (avail, r))
+        self.assertEqual(fitted_geometry(QSize(1600, 960), QRect(0, 0, 1920, 1040)).size(), QSize(1600, 960))
 
 
 class CaseArgument(unittest.TestCase):
