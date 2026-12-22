@@ -83,7 +83,7 @@ class FGMModel:
     oxidizer: str = "O2:1,N2:3.76"
     fuel_temperature: float = 300.0
     oxidizer_temperature: float = 300.0
-    flame_type: str = "counterflow-premixed"   # counterflow-premixed | free
+    flame_type: str = "counterflow-premixed"   # counterflow-premixed | strained-premixed | free
     # --- Flamelet ---------------------------------------------------------
     z_count: int = 32
     z_cluster_power: float = 3.0
