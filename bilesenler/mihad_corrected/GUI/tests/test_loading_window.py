@@ -116,7 +116,8 @@ class CaseArgument(unittest.TestCase):
     def test_case_argument_and_label(self):
         self.assertEqual(_case_arg(["x", "/p/A4/case", "--no-launcher"]), Path("/p/A4/case"))
         self.assertIsNone(_case_arg(["x", "--no-launcher"]))
-        self.assertEqual(_case_label(Path("/p/A4/case")), "A4/case")
+        self.assertEqual(_case_label(Path("/p/dp0/MCFD/setup/case")), "MCFD/setup")
+        self.assertEqual(_case_label(Path("/case")), "case")
         self.assertEqual(_case_label(Path("/p/boru")), "boru")
 
 

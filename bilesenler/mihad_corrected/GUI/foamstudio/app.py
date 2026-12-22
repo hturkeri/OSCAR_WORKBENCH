@@ -107,9 +107,10 @@ def _run(argv, loading):
 
 
 def _case_label(case: Path) -> str:
-    """Workbench vakaları hep <hücre>/case altındadır: "case" yerine hücre klasörü de yazılır."""
+    """Workbench vakaları hep <sistem>/<hücre>/case altındadır; "case" yerine ör. "MCFD/setup" yazılır."""
     case = Path(case)
-    return f"{case.parent.name}/{case.name}" if case.name.lower() == "case" and case.parent.name else case.name
+    parents = [p for p in case.parts[-3:-1] if p != case.anchor]
+    return "/".join(parents) if case.name.lower() == "case" and parents else case.name
 
 
 if __name__ == "__main__":
