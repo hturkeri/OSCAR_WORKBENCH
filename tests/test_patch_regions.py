@@ -480,3 +480,60 @@ def test_patch_checkbox_keeps_patching_and_ignition_not_a_field_change(monkeypat
     before = w.restart_field_signature()
     w.m.models.ignition.enabled, w.m.models.ignition.shape = True, "cellZone"
     assert w.restart_field_signature() == before                  # Calculate "Reconstruct Case" istemez
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_reset_and_initialize_while_paused_stop_solver_and_discard(monkeypatch, comp, tmp_path):
+    """Interrupt ile duraklatılmış koşuda Reset "A calculation is running" diyordu, Initialize sessizce hiçbir şey
+    yapmıyordu. Şimdi tek onayla duraklatılmış çözücü kapatılır, sonuçlar silinir."""
+    from PySide6.QtWidgets import QMessageBox
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: (asked.append(a[1]), QMessageBox.Yes)[1]))
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "0" / "U").write_text("u0")
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    busy = {"v": True}
+    monkeypatch.setattr(type(win.runner), "busy", property(lambda s: busy["v"]))
+
+    def pause():
+        busy["v"] = True
+        win.solver_running = True
+        win._labels, win._rows, win._pending_rec = [], 0, None
+        win._pause_file = case / "oscar-pause-abc"
+        win._pause_file.touch()
+        win._pause_state = "paused"
+        win.model.iteration_count = 911
+        (case / "0.09119").mkdir(exist_ok=True)
+        (case / "0.09119" / "U").write_text("u")
+
+    pause()
+    win.pages["initialization"].reset()
+    assert asked == ["Reset"] and (case / "oscar-pause-abc-stop").exists() and win._pause_state == "patching"
+    assert (case / "0.09119").exists()                            # çözücü çıkmadan bir şey silinmez
+    busy["v"] = False
+    win._solver_done(0, "simpleSprayFGMFOAM")
+    win._run_after_solver_exit()
+    assert asked == ["Reset"]                                     # ikinci kez sorulmaz
+    assert not (case / "0.09119").exists() and win.model.iteration_count == 0
+    win._busy_changed(False)
+    assert win.rb_calc.text() == "Calculate" and win._patch_resume is None
+
+    pause()
+    calls = []
+    monkeypatch.setattr(win, "require_mesh", lambda *a: (calls.append("init"), False)[1])
+    win.initialize()
+    assert asked[-1] == "Initialize" and win._pause_state == "patching" and calls == []
+    busy["v"] = False
+    win._solver_done(0, "simpleSprayFGMFOAM")
+    win._run_after_solver_exit()
+    assert calls == ["init"]                                      # çözücü çıktıktan sonra Initialize sürer
+    win.dirty = False

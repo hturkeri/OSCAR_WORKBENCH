@@ -181,6 +181,7 @@ class MainWindow(FGMActions, QMainWindow):
         self._paused_time: str | None = None
         self._after_solver_exit = None      # Patch while paused: runs once the solver has exited
         self._patch_resume: dict | None = None   # Resume after such a patch: the end of the paused run
+        self._discard_confirmed = False     # Reset / Initialize on a paused run: asked once, before the stop
         self._live_write_timer = QTimer(self)
         self._live_write_timer.setSingleShot(True)
         self._live_write_timer.setInterval(800)
@@ -1837,7 +1838,13 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.exec()
 
     def initialize(self):
-        if not self.require_mesh() or not self.require_foam() or self.runner.busy:
+        if self._stop_paused_then_discard("Initialize", self.initialize):
+            return
+        if self.runner.busy:
+            QMessageBox.warning(self, "Initialize", "A calculation is running. Interrupt it first: a paused "
+                                                    "calculation is stopped and initialized here.")
+            return
+        if not self.require_mesh() or not self.require_foam():
             return
         if self.fgm_prepare_then(self.initialize):
             return
@@ -1931,9 +1938,10 @@ class MainWindow(FGMActions, QMainWindow):
     def confirm_discard_results(self, title: str) -> bool:
         """Ask before the results are deleted. True when there is nothing to delete or the user agrees."""
         if self.solver_running or self.runner.busy:
-            QMessageBox.warning(self, title, "A calculation is running. Stop it before resetting the solution.")
+            QMessageBox.warning(self, title, "A calculation is running. Interrupt it first: a paused calculation "
+                                             "is stopped and reset here.")
             return False
-        if not self._has_run_results():
+        if not self._has_run_results() or self._discard_confirmed:
             return True
         it = self.model.iteration_count
         r = QMessageBox.question(
@@ -2000,6 +2008,8 @@ class MainWindow(FGMActions, QMainWindow):
     def reset_solution(self):
         """Solution > Initialization > Reset: initial values back to their defaults and, after
         confirmation, the results of the previous runs deleted."""
+        if self._stop_paused_then_discard("Reset", self.pages["initialization"].reset):
+            return False
         if not self.confirm_discard_results("Reset"):
             return False
         had = self._has_run_results()
@@ -2122,20 +2132,52 @@ class MainWindow(FGMActions, QMainWindow):
             return None
         return {"end": end, "dt": dt} if dt > 0 else None
 
-    def _stop_paused_for_patch(self, then) -> bool:
+    def _stop_paused_then(self, then, resume: bool, note: str) -> bool:
+        """Ask the paused solver to write its fields and exit; *then* runs once it has exited. *resume*:
+        Resume afterwards continues the paused run (Patch); otherwise the run ends (Reset / Initialize)."""
         pause = self._pause_file
         try:
             pause.with_name(pause.name + "-stop").touch()
         except OSError as exc:
-            self.console.error(f"Could not stop the paused solver for the patch: {exc}")
+            self.console.error(f"Could not stop the paused solver: {exc}")
             return False
-        self._patch_resume = self._paused_run_end()
+        self._patch_resume = self._paused_run_end() if resume else None
         self._after_solver_exit = then
+        self._after_exit_resume = resume
         self._pause_state = "patching"
         self._busy_changed(True)
+        self.console.write(note)
+        return True
+
+    def _stop_paused_for_patch(self, then) -> bool:
         at = f" at time {self._paused_time}" if self._paused_time else ""
-        self.console.write(f"Patch: the paused solver writes its fields{at} and exits; the patch is applied "
-                           "to them and Resume continues from the patched fields.")
+        return self._stop_paused_then(then, True, f"Patch: the paused solver writes its fields{at} and exits; "
+                                      "the patch is applied to them and Resume continues from the patched fields.")
+
+    def _stop_paused_then_discard(self, title: str, then) -> bool:
+        """Reset / Initialize while the calculation is paused: after confirmation the paused solver is stopped
+        and *then* (Reset / Initialize) runs without asking again. True when the call was handled here."""
+        if not self._can_patch_paused():
+            return False
+        r = QMessageBox.question(
+            self, title,
+            "The calculation is paused. The paused solver will be stopped and the current results deleted:\n\n"
+            "  \u2022 solution data (time folders > 0 and processor folders)\n"
+            f"  \u2022 iteration count ({self.model.iteration_count}), residual and report plots, live view\n"
+            "  \u2022 solver logs (log.*) and the console\n\n"
+            "This cannot be undone. Continue?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return True
+
+        def go():
+            self._discard_confirmed = True
+            try:
+                then()
+            finally:
+                self._discard_confirmed = False
+
+        self._stop_paused_then(go, False, f"{title}: stopping the paused solver first ...")
         return True
 
     def _run_after_solver_exit(self):
@@ -2146,7 +2188,7 @@ class MainWindow(FGMActions, QMainWindow):
         target, self._stop_target = self._stop_target, None
         if then is None:
             return
-        if self._memory_pause and target is not None:
+        if self._memory_pause and target is not None and getattr(self, "_after_exit_resume", True):
             try:
                 if isinstance(self, QMainWindow):
                     check_before_close(self, target)
@@ -3133,13 +3175,13 @@ class MainWindow(FGMActions, QMainWindow):
         completed = code == 0 and not self._stop_requested and not patching
         if patching:
             if code == 0 and self._after_solver_exit is not None:
-                self.console.write("Solver stopped at the paused time for the patch.")
+                self.console.write("Paused solver stopped.")
                 QTimer.singleShot(0, self._run_after_solver_exit)
             else:
                 self._after_solver_exit = None
                 self._patch_resume = None
                 self.console.error(f"The paused solver did not stop cleanly (exit code {code}); "
-                                   f"the patch was not applied. See log.{stage}.")
+                                   f"nothing was changed. See log.{stage}.")
         elif self._stop_requested:
             self.console.warn("Calculation stopped by the user.")
         elif code == 0:
