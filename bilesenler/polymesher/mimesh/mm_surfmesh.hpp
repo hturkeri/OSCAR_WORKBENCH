@@ -36,64 +36,124 @@ using P3 = std::array<double, 3>;
 inline double dist(const P3& a, const P3& b) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
 
 // ------------------------------------------------------------------------------------------------ small kd-tree
+// Nearest-point distance over a fixed point set: median splits along the longest side of each node's box, the points
+// stored in leaf order, every node with the box of its points. A node is skipped when its box is not nearer than the
+// best distance so far (for points sampled on surfaces the boxes are thin: far tighter than the splitting plane alone).
+// The result is the minimum of the same squared distances whatever the order of the visits: (dx^2 + dy^2) + dz^2 per
+// point, and a box's distance, summed the same way, is never above that of a point inside it.
 class KdTree
 {
   public:
     void build(std::vector<P3> pts)
     {
         p_ = std::move(pts);
-        idx_.resize(p_.size());
-        for (size_t i = 0; i < idx_.size(); ++i) idx_[i] = int(i);
         node_.clear();
-        if (!p_.empty()) rec(0, int(idx_.size()), 0);
+        if (p_.empty()) return;
+        node_.reserve(p_.size() / 2 + 2);
+        rec(0, int(p_.size()));
     }
     bool empty() const { return p_.empty(); }
-    double nearest(const P3& q) const
+    // distance to the nearest point; with a bound (> 0) the search only looks below it: the result is the exact
+    // nearest distance when that is below the bound and a value not below the bound otherwise (the caller only asks
+    // "nearer than the bound, and then how near": Threshold fields)
+    double nearest(const P3& q, double bound = 0) const
     {
         double best = 1e300;
-        if (!p_.empty()) search(0, int(idx_.size()), 0, q, best);
+        if (bound > 0 && bound < 1e150)
+        {
+            const double b = bound * (1 + 1e-12);
+            best = b * b;
+        }
+        if (p_.empty()) return std::sqrt(best);
+        if (boxDist(node_[0], q) >= best) return std::sqrt(best);
+        // the nearest point of this thread's previous query (successive queries are neighbours on a face) gives a
+        // tight first limit; it is one of the points, so the minimum is unchanged
+        thread_local const KdTree* hintTree = nullptr;
+        thread_local int hint = 0;
+        if (hintTree != this || hint >= int(p_.size())) hintTree = this, hint = 0;
+        int bi = hint;
+        {
+            const P3& p = p_[std::size_t(hint)];
+            const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+            best = std::min(best, s);
+        }
+        int stack[64], ns = 0;
+        stack[ns++] = 0;
+        while (ns)
+        {
+            int c = stack[--ns];
+            if (c & kFar) // the farther child of its parent: only if still nearer than the best found since
+            {
+                c &= ~kFar;
+                if (!(boxDist(node_[std::size_t(c)], q) < best)) continue;
+            }
+            const Node& N = node_[std::size_t(c)];
+            if (N.left < 0)
+            {
+                for (int i = N.lo; i < N.hi; ++i)
+                {
+                    const P3& p = p_[std::size_t(i)];
+                    const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+                    if (s < best) best = s, bi = i;
+                }
+                continue;
+            }
+            const double dl = boxDist(node_[std::size_t(N.left)], q), dr = boxDist(node_[std::size_t(N.right)], q);
+            // the nearer child first (last in, first out)
+            if (dl <= dr)
+            {
+                if (dr < best) stack[ns++] = N.right | kFar;
+                if (dl < best) stack[ns++] = N.left;
+            }
+            else
+            {
+                if (dl < best) stack[ns++] = N.left | kFar;
+                if (dr < best) stack[ns++] = N.right;
+            }
+        }
+        hint = bi;
         return std::sqrt(best);
     }
 
   private:
+    struct Node
+    {
+        double lo3[3], hi3[3]; // box of the points
+        int lo = 0, hi = 0;    // point range
+        int left = -1, right = -1;
+    };
+    static constexpr int kFar = 1 << 30;
     std::vector<P3> p_;
-    std::vector<int> idx_;
-    std::vector<int> node_;
-    void rec(int lo, int hi, int d)
+    std::vector<Node> node_;
+    static double boxDist(const Node& N, const P3& q)
     {
-        if (hi - lo <= 8) return;
-        const int mid = (lo + hi) / 2;
-        std::nth_element(idx_.begin() + lo, idx_.begin() + mid, idx_.begin() + hi, [&](int a, int b) { return p_[a][d] < p_[b][d]; });
-        rec(lo, mid, (d + 1) % 3), rec(mid + 1, hi, (d + 1) % 3);
+        const double e0 = std::max({N.lo3[0] - q[0], 0.0, q[0] - N.hi3[0]}), e1 = std::max({N.lo3[1] - q[1], 0.0, q[1] - N.hi3[1]}),
+                     e2 = std::max({N.lo3[2] - q[2], 0.0, q[2] - N.hi3[2]});
+        return e0 * e0 + e1 * e1 + e2 * e2;
     }
-    void search(int lo, int hi, int d, const P3& q, double& best) const
+    int rec(int lo, int hi)
     {
-        if (hi - lo <= 8)
+        const int id = int(node_.size());
+        node_.emplace_back();
         {
+            Node& N = node_.back();
+            N.lo = lo, N.hi = hi;
+            for (int k = 0; k < 3; ++k) N.lo3[k] = 1e300, N.hi3[k] = -1e300;
             for (int i = lo; i < hi; ++i)
-            {
-                const P3& p = p_[idx_[i]];
-                const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
-                best = std::min(best, s);
-            }
-            return;
+                for (int k = 0; k < 3; ++k) N.lo3[k] = std::min(N.lo3[k], p_[std::size_t(i)][k]), N.hi3[k] = std::max(N.hi3[k], p_[std::size_t(i)][k]);
+        }
+        if (hi - lo <= 8) return id;
+        int d = 0;
+        {
+            const Node& N = node_[std::size_t(id)];
+            for (int k = 1; k < 3; ++k)
+                if (N.hi3[k] - N.lo3[k] > N.hi3[d] - N.lo3[d]) d = k;
         }
         const int mid = (lo + hi) / 2;
-        const P3& p = p_[idx_[mid]];
-        const double s = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
-        best = std::min(best, s);
-        const double diff = q[d] - p[d];
-        const int nd = (d + 1) % 3;
-        if (diff < 0)
-        {
-            search(lo, mid, nd, q, best);
-            if (diff * diff < best) search(mid + 1, hi, nd, q, best);
-        }
-        else
-        {
-            search(mid + 1, hi, nd, q, best);
-            if (diff * diff < best) search(lo, mid, nd, q, best);
-        }
+        std::nth_element(p_.begin() + lo, p_.begin() + mid, p_.begin() + hi, [d](const P3& a, const P3& b) { return a[d] < b[d]; });
+        const int l = rec(lo, mid), r = rec(mid, hi);
+        node_[std::size_t(id)].left = l, node_[std::size_t(id)].right = r;
+        return id;
     }
 };
 
@@ -105,6 +165,39 @@ struct Field
     std::map<std::string, std::vector<double>> nums;
     // built lazily
     std::shared_ptr<KdTree> tree;
+    // the options an evaluation reads, looked up once (SizeField::prepare; kind 0: not looked up, eval reads the maps).
+    // Whoever changes num / nums sets kind = 0 (HybridMesher::fieldSetNumber(s)).
+    int kind = 0; // 1 Distance, 2 Threshold, 3 Box, 4 Min, 5 Max
+    double lcMin = 0, lcMax = 0, dMin = 0, dMax = 0, vin = 0, vout = 0, th = 0, blo[3] = {0, 0, 0}, bhi[3] = {0, 0, 0};
+    bool stop = false, sigmoid = false;
+    int inField = -1;
+    std::vector<int> sub;
+    void lookUp()
+    {
+        kind = 0;
+        if (type == "Distance") kind = 1;
+        else if (type == "Threshold")
+        {
+            lcMin = get("SizeMin", get("LcMin", 0.1)), lcMax = get("SizeMax", get("LcMax", 1));
+            dMin = get("DistMin", 1), dMax = get("DistMax", 10);
+            stop = get("StopAtDistMax", 0) != 0, sigmoid = get("Sigmoid", 0) != 0;
+            inField = int(get("InField", -1));
+            kind = 2;
+        }
+        else if (type == "Box")
+        {
+            vin = get("VIn", 1e22), vout = get("VOut", 1e22), th = get("Thickness", 0);
+            blo[0] = get("XMin", 0), blo[1] = get("YMin", 0), blo[2] = get("ZMin", 0);
+            bhi[0] = get("XMax", 0), bhi[1] = get("YMax", 0), bhi[2] = get("ZMax", 0);
+            kind = 3;
+        }
+        else if (type == "Min" || type == "Max")
+        {
+            sub.clear();
+            for (double x : list("FieldsList")) sub.push_back(int(x));
+            kind = type == "Min" ? 4 : 5;
+        }
+    }
     double get(const std::string& k, double def) const
     {
         auto it = num.find(k);
@@ -169,6 +262,7 @@ class SizeField
 
     void prepare() // build the distance samples of Distance fields
     {
+        for (auto& [t, f] : fields) f.lookUp();
         for (auto& [t, f] : fields)
         {
             if (f.type != "Distance" || f.tree) continue;
@@ -208,12 +302,54 @@ class SizeField
         auto it = fields.find(id);
         if (it == fields.end()) throw std::runtime_error("MiMesh: boyut alani " + std::to_string(id) + " yok");
         const Field& f = it->second;
+        switch (f.kind) // the options looked up by prepare(): the same rules as below
+        {
+        case 1: return f.tree && !f.tree->empty() ? f.tree->nearest(x) : 1e22;
+        case 2:
+        {
+            const double d = evalBounded(f.inField, dim, tag, x, std::max(f.dMin, f.dMax));
+            if (f.stop && d >= f.dMax) return 1e22;
+            if (d <= f.dMin) return f.lcMin;
+            if (d >= f.dMax) return f.lcMax;
+            double r = (d - f.dMin) / std::max(f.dMax - f.dMin, 1e-300);
+            if (f.sigmoid) r = 1 / (1 + std::exp(-12 * (r - 0.5)));
+            return f.lcMin + r * (f.lcMax - f.lcMin);
+        }
+        case 3:
+        {
+            double d2 = 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double e = std::max({f.blo[k] - x[k], 0.0, x[k] - f.bhi[k]});
+                d2 += e * e;
+            }
+            if (d2 == 0) return f.vin;
+            const double d = std::sqrt(d2);
+            if (f.th > 0 && d < f.th) return f.vin + d / f.th * (f.vout - f.vin);
+            return f.vout;
+        }
+        case 4:
+        {
+            double h = 1e22;
+            for (int s : f.sub) h = std::min(h, eval(s, dim, tag, x));
+            return h;
+        }
+        case 5:
+        {
+            double h = -1e22;
+            for (int s : f.sub) h = std::max(h, eval(s, dim, tag, x));
+            return h;
+        }
+        default: break;
+        }
         if (f.type == "Distance") return f.tree && !f.tree->empty() ? f.tree->nearest(x) : 1e22;
         if (f.type == "Threshold")
         {
-            const double d = eval(int(f.get("InField", -1)), dim, tag, x);
             const double lcMin = f.get("SizeMin", f.get("LcMin", 0.1)), lcMax = f.get("SizeMax", f.get("LcMax", 1));
             const double dMin = f.get("DistMin", 1), dMax = f.get("DistMax", 10);
+            // a distance at or above both limits gives the same size whatever it is: the nearest-point search of a
+            // Distance field stops there (most of a model is far from the refined faces)
+            const double d = evalBounded(int(f.get("InField", -1)), dim, tag, x, std::max(dMin, dMax));
             if (f.get("StopAtDistMax", 0) != 0 && d >= dMax) return 1e22;
             if (d <= dMin) return lcMin;
             if (d >= dMax) return lcMax;
@@ -258,6 +394,17 @@ class SizeField
 
   private:
     kern::Geom& g_;
+    // eval for a caller that treats every value above 'bound' alike (Threshold)
+    double evalBounded(int id, int dim, int tag, const P3& x, double bound) const
+    {
+        auto it = fields.find(id);
+        if (it != fields.end() && it->second.type == "Distance")
+        {
+            const Field& f = it->second;
+            return f.tree && !f.tree->empty() ? f.tree->nearest(x, bound) : 1e22;
+        }
+        return eval(id, dim, tag, x);
+    }
     // Constant field: is the entity (dim, tag) one of the listed ones or (IncludeBoundary) on their boundary
     bool entityIn(const Field& f, int dim, int tag) const
     {
@@ -589,7 +736,10 @@ class FaceMesher
         tri2d::V2 a, b, t, n; // (u, v) segment, its direction, the inward normal
         double len = 0, depth = 0; // length, depth of the first row
     };
-    std::vector<double> derivNoPole(int tag, double u, double v, const std::vector<double>& lo, const std::vector<double>& hi, const std::vector<Pole>& poles) const
+    // d: the result; uv: scratch of the caller (both keep their storage between calls: one metric evaluation per
+    // point tried, no allocation)
+    void derivNoPole(int tag, double u, double v, const std::vector<double>& lo, const std::vector<double>& hi, const std::vector<Pole>& poles,
+                     std::vector<double>& d, std::vector<double>& uv) const
     {
         for (const Pole& P : poles)
         {
@@ -600,16 +750,17 @@ class FaceMesher
             u = P.a.u + sc * P.t.u + P.depth * P.n.u, v = P.a.v + sc * P.t.v + P.depth * P.n.v;
             break;
         }
-        std::vector<double> d;
-        g_.getDerivative(2, tag, {u, v}, d);
+        uv.resize(2);
+        uv[0] = u, uv[1] = v;
+        g_.getDerivative(2, tag, uv, d);
         for (double w : {1e-4, 1e-3, 1e-2, 5e-2})
         {
             const double E = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], G = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
             if (E > 1e-8 * G && G > 1e-8 * E) break;
             const double uc = 0.5 * (lo[0] + hi[0]), vc = 0.5 * (lo[1] + hi[1]);
-            g_.getDerivative(2, tag, {u + w * (uc - u), v + w * (vc - v)}, d);
+            uv[0] = u + w * (uc - u), uv[1] = v + w * (vc - v);
+            g_.getDerivative(2, tag, uv, d);
         }
-        return d;
     }
     bool smallGap(int tag, const tri2d::V2& a, const tri2d::V2& b) const
     {
@@ -864,18 +1015,22 @@ class FaceMesher
             bo.acceptRadius = 1e300;
             bo.smoothIters = 0;
             bo.rescueQuality = -1; // boundary points only
+            std::vector<double> bd, buv;
             auto r = bm.run(uvLoops, [&](double u, double v) { // first fundamental form: Delaunay as on the surface
-                return firstForm(derivNoPole(tag, u, v, lo, hi, poles), 1.0);
+                derivNoPole(tag, u, v, lo, hi, poles, bd, buv);
+                return firstForm(bd, 1.0);
             }, bo);
             if (!r.error.empty()) throw std::runtime_error("sinir ucgenlemesi: " + r.error);
             ext.build(r, bh);
         }
         // the metric: first fundamental form / h^2
+        std::vector<double> x, k, d, uvS, uvP(2);
         auto metric = [&](double u, double v) {
-            std::vector<double> x, k;
-            const std::vector<double> d = derivNoPole(tag, u, v, lo, hi, poles);
-            g_.getValue(2, tag, {u, v}, x);
-            if (h_.fromCurvature > 0) g_.getCurvature(2, tag, {u, v}, k);
+            k.clear();
+            derivNoPole(tag, u, v, lo, hi, poles, d, uvS);
+            uvP[0] = u, uvP[1] = v;
+            g_.getValue(2, tag, uvP, x);
+            if (h_.fromCurvature > 0) g_.getCurvature(2, tag, uvP, k);
             const double ext0 = h_.extendFromBoundary ? ext.at(u, v) : 0;
             const double h = h_(2, tag, {x[0], x[1], x[2]}, k.empty() ? 0.0 : k[0], ext0);
             return firstForm(d, 1 / (h * h));

@@ -456,6 +456,19 @@ static std::string capSeedCheck(CapSeedHost& H, const BlFirst& B, double minTet,
             }
             nZero += long(nZeroBlk);
             for (int64_t j = 0; j < nbk; ++j) vTet += bV[size_t(j)];
+            // PM_CAPSEED_DIAG (diagnostics only): the zero-volume tets with their seed nodes - whether the rollback
+            // "sifir-hacimli-tet" comes from tets at the seeds (a local repair could take them) or from the mesher alone
+            if (nZeroBlk > 0 && std::getenv("PM_CAPSEED_DIAG"))
+                for (int64_t j = 0; j < nbk; ++j)
+                {
+                    const double l = bL[size_t(j)];
+                    if (bV[size_t(j)] > 1e-14 * l * l * l) continue;
+                    int nSeed = 0;
+                    for (int k = 0; k < 4; ++k) nSeed += seedOfTag.count(en[size_t(4 * (b0 + j) + k)]) != 0;
+                    const size_t r0 = size_t(rawTets[size_t(b0 + j)][0]);
+                    std::printf("[CAPTRANS] tani sifir_hacim_tet=%lld tohum_dugumu=%d V/l^3=%.3e l=%.4g yer=(%.5g %.5g %.5g)\n", (long long)(b0 + j), nSeed,
+                                bV[size_t(j)] / (l * l * l), l, coord[3 * r0], coord[3 * r0 + 1], coord[3 * r0 + 2]);
+                }
             if (minTet > 0 && qMinBlk < minTet)
                 for (int64_t j = 0; j < nbk; ++j)
                 {

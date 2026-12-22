@@ -174,7 +174,7 @@ inline bool classifyTets(Delaunay3& dt, const TetInput& in, std::vector<int>& re
         for (int i = 0; i < 4; ++i)
         {
             const int u = dt.nbr(t, i);
-            if (u < 0) continue;
+            if (u < 0 || region[std::size_t(u)] == r) continue; // same region already: nothing to do on either branch below
             int f[3];
             for (int j = 0; j < 3; ++j) f[j] = dt.vert(t, Delaunay3::F[i][j]);
             if (dt.isProtectedFace(f[0], f[1], f[2])) continue;
@@ -571,16 +571,28 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         if (opt.odtInPlace)
         {
             // targets from the current mesh, moves in place (star stays positive), then Lawson flips back towards Delaunay
-            for (std::size_t t = 0; t < dt.slots(); ++t)
+            // (circumcentre and volume of every tet on all threads, then summed per vertex in slot order as before)
+            std::vector<double> tcc(4 * dt.slots());
+            std::vector<char> tok(dt.slots(), 0);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, opt.threads))
+            for (long tt = 0; tt < long(dt.slots()); ++tt)
             {
+                const std::size_t t = std::size_t(tt);
                 if (!dt.alive(int(t)) || t >= region.size() || region[t] < 0) continue;
-                int v[4];
-                for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
-                const double *a = dt.point(v[0]), *b = dt.point(v[1]), *c = dt.point(v[2]), *d = dt.point(v[3]);
-                double cc[3], r;
-                tetdetail::circumcenter(a, b, c, d, cc, r);
+                const double *a = dt.point(dt.vert(int(t), 0)), *b = dt.point(dt.vert(int(t), 1)), *c = dt.point(dt.vert(int(t), 2)), *d = dt.point(dt.vert(int(t), 3));
+                double r;
+                tetdetail::circumcenter(a, b, c, d, &tcc[4 * t], r);
                 const double vol = pred::orient3d(a, b, c, d) / 6;
                 if (!(r < 1e300) || !(vol > 0)) continue;
+                tcc[4 * t + 3] = vol, tok[t] = 1;
+            }
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+            {
+                if (!tok[t]) continue;
+                int v[4];
+                for (int i = 0; i < 4; ++i) v[i] = dt.vert(int(t), i);
+                const double* cc = &tcc[4 * t];
+                const double vol = cc[3];
                 for (int x : v)
                     if (x >= n0)
                     {
@@ -786,7 +798,7 @@ output:
     phase("iyilestirme");
     // output
     const int n = int(in.numPoints());
-    std::unordered_map<int, int> newIndex;
+    std::vector<int> newIndex(dt.numAllPoints(), -1); // output index of every new point, in the order they are met
     for (std::size_t t = 0; t < dt.slots(); ++t)
     {
         if (!dt.alive(int(t)) || region[t] < 0) continue;
@@ -796,15 +808,14 @@ output:
             v[i] = dt.vert(int(t), i);
             if (v[i] >= n)
             {
-                auto it = newIndex.find(v[i]);
-                if (it == newIndex.end())
+                int& k = newIndex[std::size_t(v[i])];
+                if (k < 0)
                 {
-                    const int k = n + int(out.newVolume.size());
+                    k = n + int(out.newVolume.size());
                     const double* x = dt.point(v[i]);
                     out.newXyz.insert(out.newXyz.end(), x, x + 3), out.newVolume.push_back(in.volumes[std::size_t(region[t])].tag);
-                    it = newIndex.emplace(v[i], k).first;
                 }
-                v[i] = it->second;
+                v[i] = k;
             }
         }
         out.tet.insert(out.tet.end(), v, v + 4), out.tetVolume.push_back(in.volumes[std::size_t(region[t])].tag);

@@ -109,14 +109,14 @@ class HybridMesher final : public kern::Mesher
     {
         auto& f = M().sf.fields[tag];
         f.num[option] = value;
-        f.tree.reset();
+        f.tree.reset(), f.kind = 0;
         back_.fieldSetNumber(tag, option, value);
     }
     void fieldSetNumbers(const int tag, const std::string& option, const std::vector<double>& values) override
     {
         auto& f = M().sf.fields[tag];
         f.nums[option] = values;
-        f.tree.reset();
+        f.tree.reset(), f.kind = 0;
         back_.fieldSetNumbers(tag, option, values);
     }
     void fieldSetAsBackgroundMesh(const int tag) override
@@ -787,8 +787,19 @@ class HybridMesher final : public kern::Mesher
             cost[i] = nb * nb; // inner points grow with the square of the boundary nodes
         }
         par::Work W = par::work("2B", pg != nullptr);
-        par::run(W, todo.size(), cost, [&](std::size_t i) { FM[i] = fm.mesh(todo[i], curves, cnodes, faceOptions); },
+        // MIMESH_YUZ_SURE=1 (diagnostics only): seconds of the preparation, the parallel loop and the store writes, and
+        // the faces that took longest
+        static const bool timing = std::getenv("MIMESH_YUZ_SURE") != nullptr;
+        std::vector<double> sec(timing ? todo.size() : 0, 0.0);
+        const auto t1 = std::chrono::steady_clock::now();
+        par::run(W, todo.size(), cost, [&](std::size_t i) {
+                     if (!timing) { FM[i] = fm.mesh(todo[i], curves, cnodes, faceOptions); return; }
+                     const auto a = std::chrono::steady_clock::now();
+                     FM[i] = fm.mesh(todo[i], curves, cnodes, faceOptions);
+                     sec[i] = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+                 },
                  [&](std::size_t i, par::Buffer& b) { putFaceMesh(b, FM[i]); }, [&](std::size_t i, par::Buffer& b) { getFaceMesh(b, FM[i]); });
+        const auto t2 = std::chrono::steady_clock::now();
         for (std::size_t k = 0; k < todo.size(); ++k)
         {
             const int f = todo[k];
@@ -828,6 +839,20 @@ class HybridMesher final : public kern::Mesher
             backFill(2, w);
         }
         if (nF + nBack == 0) return;
+        if (timing)
+        {
+            std::vector<std::size_t> o(todo.size());
+            for (std::size_t i = 0; i < o.size(); ++i) o[i] = i;
+            std::sort(o.begin(), o.end(), [&](std::size_t a, std::size_t b) { return sec[a] > sec[b]; });
+            double sum = 0;
+            for (double x : sec) sum += x;
+            std::printf("[MIMESH] 2B sure: hazirlik %.3fs, yuz dongusu %.3fs (yuzlerin toplami %.3fs), depo + kopya %.3fs; en uzun yuzler:",
+                        std::chrono::duration<double>(t1 - t0).count(), std::chrono::duration<double>(t2 - t1).count(), sum,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t2).count());
+            for (std::size_t k = 0; k < o.size() && k < 6; ++k) std::printf(" %d: %.3fs (%zu ucgen, maliyet sirasi %zu)", todo[o[k]], sec[o[k]], FM[o[k]].tri.size(),
+                                                                          std::size_t(std::count_if(cost.begin(), cost.end(), [&](double c) { return c > cost[o[k]]; })));
+            std::printf("\n");
+        }
         std::printf("[MIMESH] 2B: %d yuz MiMesh%s (%zu ucgen)%s   %.2fs\n", nF, nCopy ? (", " + std::to_string(nCopy) + " periyodik kopya").c_str() : "", nTri, nBack ? (", " + std::to_string(nBack) + " yuz arka uc").c_str() : "",
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         for (auto& [r, n] : why) std::printf("[MIMESH]   arka uc nedeni: %s (%d yuz:%s)\n", r.c_str(), n, whyTags[r].c_str());

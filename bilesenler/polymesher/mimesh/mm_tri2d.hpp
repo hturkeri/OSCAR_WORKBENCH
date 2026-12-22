@@ -63,6 +63,28 @@ namespace detail
 // exact sign (mm_predicates.hpp): > 0 counter-clockwise
 inline double orient(const V2& a, const V2& b, const V2& c)
 {
+    // Exactly collinear points are the common case that the predicate's filter cannot decide (boundary points on a
+    // u = const / v = const line of the parameter plane) and its exact path is slow. Proven here without it: the
+    // differences are exact (Two-Sum error 0) and the two products are equal (both zero by a zero factor, or the same
+    // Two-Product pair) -> the determinant is exactly 0, the value the exact path returns. Anything else: the predicate.
+    const double adx = a.u - c.u, ady = a.v - c.v, bdx = b.u - c.u, bdy = b.v - c.v;
+    const double l = adx * bdy, r = ady * bdx;
+    if (l == r)
+    {
+        double x, e0, e1, e2, e3;
+        pred::detail::twoSum(a.u, -c.u, x, e0), pred::detail::twoSum(a.v, -c.v, x, e1);
+        pred::detail::twoSum(b.u, -c.u, x, e2), pred::detail::twoSum(b.v, -c.v, x, e3);
+        if (e0 == 0 && e1 == 0 && e2 == 0 && e3 == 0)
+        {
+            if ((adx == 0 || bdy == 0) && (ady == 0 || bdx == 0)) return 0.0;
+            if (std::abs(l) > 1e-250 && std::abs(l) < 1e250) // Two-Product exact (no underflow / overflow)
+            {
+                double lx, ly, rx, ry;
+                pred::detail::twoProd(adx, bdy, lx, ly), pred::detail::twoProd(ady, bdx, rx, ry);
+                if (lx == rx && ly == ry) return 0.0;
+            }
+        }
+    }
     const double A[2] = {a.u, a.v}, B[2] = {b.u, b.v}, C[2] = {c.u, c.v};
     return pred::orient2d(A, B, C);
 }
@@ -227,10 +249,11 @@ class Mesher
         const auto& v = T_[t].v;
         return opt_.sizeMean ? detail::avgSize(M_[v[0]], M_[v[1]], M_[v[2]]) : detail::avg(M_[v[0]], M_[v[1]], M_[v[2]]);
     }
-    int addPoint(const V2& p)
+    int addPoint(const V2& p) { return addPoint(p, metricAt(p)); }
+    int addPoint(const V2& p, const Metric& m) // m: the metric at p, already evaluated
     {
         P_.push_back(p);
-        M_.push_back(metricAt(p));
+        M_.push_back(m);
         pTri_.push_back(-1);
         return int(P_.size()) - 1;
     }
@@ -270,6 +293,14 @@ class Mesher
     std::vector<int> cav_, cavMark_;
     int cavStamp_ = 0;
     std::vector<int> created_;
+    struct BE
+    {
+        int a, b, out;
+        char c;
+    };
+    std::vector<BE> be_;                 // scratch of insert(): cavity boundary edges
+    std::vector<int> keep_, vMark_, vFan_;
+    int vStamp_ = 0;
 
     bool inCircle(int t, int p, const detail::Map& L) const
     {
@@ -335,7 +366,8 @@ class Mesher
         // connectivity after removals: keep the part reachable from t0
         {
             ++cavStamp_;
-            std::vector<int> keep{t0};
+            std::vector<int>& keep = keep_;
+            keep.clear(), keep.push_back(t0);
             const int old = cavStamp_ - 1;
             cavMark_[t0] = cavStamp_;
             for (std::size_t k = 0; k < keep.size(); ++k)
@@ -363,12 +395,8 @@ class Mesher
             cav_.swap(keep);
         }
         // boundary edges of the cavity -> fan
-        struct BE
-        {
-            int a, b, out;
-            char c;
-        };
-        std::vector<BE> be;
+        std::vector<BE>& be = be_;
+        be.clear();
         for (int t : cav_)
         {
             const Tri& T = T_[t];
@@ -380,19 +408,18 @@ class Mesher
             }
         }
         // no vertex may be swallowed by the cavity (possible with the anisotropic test): each must lie on its boundary
+        // (per point: a stamp for "on the cavity boundary", then the fan triangle that starts at the point)
+        if (vMark_.size() < P_.size()) vMark_.resize(P_.size() + 1024, 0), vFan_.resize(P_.size() + 1024, -1);
         {
-            std::vector<int> onB;
-            onB.reserve(2 * be.size());
-            for (auto& e : be) onB.push_back(e.a), onB.push_back(e.b);
-            std::sort(onB.begin(), onB.end());
+            ++vStamp_;
+            for (auto& e : be) vMark_[e.a] = vStamp_, vMark_[e.b] = vStamp_;
             for (int t : cav_)
                 for (int k = 0; k < 3; ++k)
-                    if (!std::binary_search(onB.begin(), onB.end(), T_[t].v[k])) return false;
+                    if (vMark_[T_[t].v[k]] != vStamp_) return false;
         }
         for (int t : cav_) kill(t);
         created_.clear();
-        std::unordered_map<int, int> byStart; // fan triangle (a, b, p) keyed by a
-        byStart.reserve(be.size() * 2);
+        ++vStamp_; // from here: vMark_[a] == vStamp_ <=> vFan_[a] is the fan triangle (a, b, p) of this insertion
         for (auto& e : be)
         {
             const int t = newTri(e.a, e.b, p); // edge (a, b) is opposite p = v[2]
@@ -404,17 +431,17 @@ class Mesher
                 T_[e.out].n[j] = t;
                 T_[t].n[2] = e.out;
             }
-            byStart[e.a] = t;
+            vFan_[e.a] = t, vMark_[e.a] = vStamp_;
             created_.push_back(t);
         }
         for (int t : created_)
         {
             // edge (b, p) opposite a = v[0]: neighbour is the fan triangle starting at b
             const int b = T_[t].v[1];
-            auto it = byStart.find(b);
-            if (it == byStart.end()) throw std::runtime_error("tri2d: bosluk siniri kapali degil");
-            T_[t].n[0] = it->second;
-            T_[it->second].n[1] = t; // edge (p, a') opposite b' = v[1] of the next
+            if (vMark_[b] != vStamp_) throw std::runtime_error("tri2d: bosluk siniri kapali degil");
+            const int nb = vFan_[b];
+            T_[t].n[0] = nb;
+            T_[nb].n[1] = t; // edge (p, a') opposite b' = v[1] of the next
         }
         if (cavMark_.size() < T_.size()) cavMark_.resize(T_.size() + 1024, 0);
         return true;
@@ -565,9 +592,10 @@ class Mesher
         }
     }
 
+    mutable std::vector<int> starTmp_;
     bool hasEdge(int a, int b, int& tOut, int& iOut) const
     {
-        std::vector<int> st;
+        std::vector<int>& st = starTmp_;
         star(a, st);
         for (int t : st)
         {
@@ -765,11 +793,12 @@ class Mesher
                 chk(at);
                 for (int k = 0; k < 3; ++k)
                     if (T_[at].n[k] >= 0) chk(T_[at].n[k]);
-                if (!close && std::getenv("MIMESH_TRI2D_DUMP") && x.v < 1e-6 && P_.size() % 2000 == 0)
+                static const bool dump = std::getenv("MIMESH_TRI2D_DUMP") != nullptr; // (not per point: getenv scans the environment)
+                if (!close && dump && x.v < 1e-6 && P_.size() % 2000 == 0)
                     std::fprintf(stderr, "[TRI2D] x=(%.4g %.4g) a=(%.4g %.4g) b=(%.4g %.4g) c=(%.4g %.4g) r=%.3g p=%.3g d=%.3g q=%.3g M=(%.3g %.3g %.3g)\n", x.u, x.v, a.u, a.v, b.u, b.v, P_[ic].u, P_[ic].v, r, p, d, q, mm.a, mm.b, mm.c);
                 if (!close)
                 {
-                    const int pi = addPoint(x);
+                    const int pi = addPoint(x, mx);
                     if (insert(pi, at, detail::Map(M_[pi])))
                     {
                         ok = true;

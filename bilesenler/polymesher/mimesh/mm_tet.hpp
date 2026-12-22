@@ -30,6 +30,69 @@
 
 namespace pm { namespace mimesh {
 
+// Hash set with open addressing for the protected edges / faces (insert, count, erase; never iterated): one probe
+// sequence in one array, where std::unordered_set follows two or three pointers per lookup. Millions of lookups per
+// mesh (every cavity face and flip of the constrained insertion, the flood of classifyTets).
+template <class K, class Ops> class FlatSet
+{
+  public:
+    bool empty() const { return n_ == 0; }
+    std::size_t size() const { return n_; }
+    std::size_t count(const K& k) const
+    {
+        if (tab_.empty()) return 0;
+        for (std::size_t i = Ops::hash(k) & mask_;; i = (i + 1) & mask_)
+        {
+            if (tab_[i] == k) return 1;
+            if (tab_[i] == Ops::none()) return 0;
+        }
+    }
+    std::pair<std::size_t, bool> insert(const K& k)
+    {
+        if (2 * (used_ + 1) > tab_.size()) rehash();
+        std::size_t gone = ~std::size_t(0);
+        for (std::size_t i = Ops::hash(k) & mask_;; i = (i + 1) & mask_)
+        {
+            if (tab_[i] == k) return {i, false};
+            if (tab_[i] == Ops::gone() && gone == ~std::size_t(0)) gone = i;
+            if (tab_[i] == Ops::none())
+            {
+                if (gone != ~std::size_t(0)) i = gone;
+                else ++used_;
+                tab_[i] = k, ++n_;
+                return {i, true};
+            }
+        }
+    }
+    std::size_t erase(const K& k)
+    {
+        if (tab_.empty()) return 0;
+        for (std::size_t i = Ops::hash(k) & mask_;; i = (i + 1) & mask_)
+        {
+            if (tab_[i] == k)
+            {
+                tab_[i] = Ops::gone(), --n_;
+                return 1;
+            }
+            if (tab_[i] == Ops::none()) return 0;
+        }
+    }
+
+  private:
+    std::vector<K> tab_;
+    std::size_t mask_ = 0, n_ = 0, used_ = 0; // used_: full + erased entries
+    void rehash()
+    {
+        std::size_t cap = 64;
+        while (cap < 4 * (n_ + 1)) cap *= 2;
+        std::vector<K> old(cap, Ops::none());
+        old.swap(tab_);
+        mask_ = cap - 1, n_ = used_ = 0;
+        for (const K& k : old)
+            if (!(k == Ops::none()) && !(k == Ops::gone())) insert(k);
+    }
+};
+
 // Delaunay tetrahedralization of a point set (indices 0..n-1 of the caller's array; 4 far vertices are added at n..n+3)
 class Delaunay3
 {
@@ -128,11 +191,12 @@ class Delaunay3
     {
         return a < b ? (std::uint64_t(std::uint32_t(a)) << 32) | std::uint32_t(b) : (std::uint64_t(std::uint32_t(b)) << 32) | std::uint32_t(a);
     }
-    static Tri tkey(int a, int b, int c)
+    static Tri tkey(int a, int b, int c) // sorted
     {
-        Tri t{a, b, c};
-        std::sort(t.begin(), t.end());
-        return t;
+        if (a > b) std::swap(a, b);
+        if (b > c) std::swap(b, c);
+        if (a > b) std::swap(a, b);
+        return Tri{a, b, c};
     }
     // remove the tets of the far vertices: the tetrahedralization of the convex hull of the input points remains,
     // hull faces get no neighbour (-1). Boundary recovery works on this one (open rings on the hull).
@@ -154,6 +218,7 @@ class Delaunay3
         }
         for (int& h : hint_)
             if (h >= 0 && !alive_[std::size_t(h)]) h = -1;
+        farDropped_ = true;
     }
     // raw access for the mesher on top (mm_tetmesh.hpp)
     std::size_t slots() const { return alive_.size(); }
@@ -303,13 +368,64 @@ class Delaunay3
         }
         return v;
     }
-    void protectEdge(int a, int b) { cEdge_.insert(ekey(a, b)), markC(a), markC(b); }
-    void protectFace(int a, int b, int c) { cFace_.insert(tkey(a, b, c)), markC(a), markC(b), markC(c); }
+    void protectEdge(int a, int b)
+    {
+        if (cEdge_.insert(ekey(a, b)).second && jr_.on) jr_.edges.push_back(ekey(a, b));
+        markC(a), markC(b);
+    }
+    void protectFace(int a, int b, int c)
+    {
+        if (cFace_.insert(tkey(a, b, c)).second && jr_.on) jr_.faces.push_back(tkey(a, b, c));
+        markC(a), markC(b), markC(c);
+    }
+    // ---- checkpoint / rollback: boundary recovery tries a strategy (Steiner points + flips) and takes it back when
+    // the edge and its triangles do not all come out. Instead of a copy of the whole triangulation (hundreds of MB on
+    // a mesh of millions of tets, per try) the slots, free list entries, vertex hints and protected entities changed
+    // since the checkpoint are recorded and put back: rollback() leaves exactly the state at checkpoint() (same slot
+    // numbers, free list order, hints, walk state), so the mesh is the one the copy gave. One level (no nesting).
+    void checkpoint()
+    {
+        Journal& j = jr_;
+        j.on = true;
+        j.slots = alive_.size(), j.np = p_.size(), j.nHint = hint_.size(), j.freeLow = free_.size();
+        j.freeSaved.clear(), j.slotId.clear(), j.slotData.clear(), j.hints.clear(), j.edges.clear(), j.faces.clear(), j.cverts.clear();
+        j.st = st_, j.fs = fs_, j.last = last_, j.walkRng = walkRng_;
+        if (j.mark.size() < j.slots) j.mark.resize(j.slots + j.slots / 2 + 16, 0u);
+        if (++j.stamp == 0) std::fill(j.mark.begin(), j.mark.end(), 0u), j.stamp = 1;
+    }
+    void commit() { jr_.on = false; }
+    void rollback()
+    {
+        Journal& j = jr_;
+        if (!j.on) return;
+        j.on = false;
+        for (std::size_t k = 0; k < j.slotId.size(); ++k)
+        {
+            const std::size_t t = std::size_t(j.slotId[k]);
+            const int* d = &j.slotData[9 * k];
+            for (int i = 0; i < 4; ++i) tv_[4 * t + std::size_t(i)] = d[i], tn_[4 * t + std::size_t(i)] = d[4 + i];
+            alive_[t] = char(d[8]);
+            dropSphere(int(t)); // the cached sphere may be another tet's: computed again when asked (same answers)
+            if (bbOn_ && alive_[t]) bbAdd(int(t));
+        }
+        alive_.resize(j.slots), tv_.resize(4 * j.slots), tn_.resize(4 * j.slots);
+        free_.resize(j.freeLow);
+        for (std::size_t k = j.freeSaved.size(); k-- > 0;) free_.push_back(j.freeSaved[k]);
+        for (std::size_t k = j.hints.size(); k-- > 0;) hint_[std::size_t(j.hints[k].first)] = j.hints[k].second;
+        if (hint_.size() > j.nHint) hint_.resize(j.nHint);
+        p_.resize(j.np);
+        for (std::uint64_t e : j.edges) cEdge_.erase(e);
+        for (const Tri& t : j.faces) cFace_.erase(t);
+        for (int v : j.cverts) cVert_[std::size_t(v)] = 0;
+        st_ = j.st, fs_ = j.fs, last_ = j.last, walkRng_ = j.walkRng;
+        splitOnly_ = false;
+    }
     // vertices of protected entities (cheap filter before the hash lookups)
     std::vector<char> cVert_;
     void markC(int v)
     {
         if (cVert_.size() <= std::size_t(v)) cVert_.resize(std::size_t(v) + 1 + cVert_.size() / 2, 0);
+        if (jr_.on && !cVert_[std::size_t(v)]) jr_.cverts.push_back(v);
         cVert_[std::size_t(v)] = 1;
     }
     bool isC(int v) const { return std::size_t(v) < cVert_.size() && cVert_[std::size_t(v)]; }
@@ -420,6 +536,7 @@ class Delaunay3
             if (ok)
             {
                 for (int t : S) dropSphere(t);
+                bbOn_ = false;
                 return true;
             }
         }
@@ -467,6 +584,7 @@ class Delaunay3
                 for (auto& e : ed)
                 {
                     if (isC(e[0]) && isC(e[1]) && cEdge_.count(ekey(e[0], e[1]))) continue;
+                    if (!ringOf3(t, e[0], e[1])) continue; // three steps round the edge; ring() (a star search) only then
                     if (!ring(e[0], e[1], rt, rv) || rt.size() != 3 || rv.size() != 3) continue;
                     if (reg(rt[0]) != r || reg(rt[1]) != r || reg(rt[2]) != r) continue;
                     if (!ringTriangulation(e[0], e[1], rv, nv)) continue;
@@ -511,17 +629,45 @@ class Delaunay3
             }
         return out;
     }
+    // the first tet of star(a), in its order, for which stop(t) holds (-1: none); the star is walked only that far and
+    // nothing is allocated
+    template <class Stop> int starFind(int a, Stop stop)
+    {
+        int t0 = hint_.size() > std::size_t(a) ? hint_[std::size_t(a)] : -1;
+        if (t0 < 0 || !alive_[std::size_t(t0)] || !has(t0, a))
+        {
+            t0 = -1;
+            for (std::size_t t = 0; t < alive_.size() && t0 < 0; ++t)
+                if (alive_[t] && has(int(t), a)) t0 = int(t);
+            if (t0 < 0) return -1;
+        }
+        if (mark_.size() < alive_.size()) mark_.resize(alive_.size() + alive_.size() / 2 + 16, 0);
+        if (++stamp_ == 0) std::fill(mark_.begin(), mark_.end(), 0u), stamp_ = 1;
+        const unsigned st = stamp_;
+        std::vector<int>& out = starBuf_;
+        out.assign(1, t0);
+        mark_[std::size_t(t0)] = st;
+        if (stop(t0)) return t0;
+        for (std::size_t k = 0; k < out.size(); ++k)
+            for (int i = 0; i < 4; ++i)
+            {
+                if (tv_[4 * std::size_t(out[k]) + std::size_t(i)] == a) continue;
+                const int u = tn_[4 * std::size_t(out[k]) + std::size_t(i)];
+                if (u >= 0 && mark_[std::size_t(u)] != st)
+                {
+                    mark_[std::size_t(u)] = st, out.push_back(u);
+                    if (stop(u)) return u;
+                }
+            }
+        return -1;
+    }
     bool hasEdge(int a, int b)
     {
-        for (int t : star(a))
-            if (has(t, b)) return true;
-        return false;
+        return starFind(a, [&](int t) { return has(t, b); }) >= 0;
     }
     bool hasFace(int a, int b, int c)
     {
-        for (int t : star(a))
-            if (has(t, b) && has(t, c)) return true;
-        return false;
+        return starFind(a, [&](int t) { return has(t, b) && has(t, c); }) >= 0;
     }
 
     enum class Rec
@@ -639,11 +785,56 @@ class Delaunay3
     std::vector<char> alive_;
     std::vector<int> free_;
     Stats st_;
-    std::unordered_set<std::uint64_t> cEdge_;
-    std::unordered_set<Tri, TriHash> cFace_;
+    struct EdgeOps // keys of real vertex pairs never have all bits set
+    {
+        static std::uint64_t none() { return ~std::uint64_t(0); }
+        static std::uint64_t gone() { return ~std::uint64_t(0) - 1; }
+        static std::size_t hash(std::uint64_t k) { return std::size_t((k * 0x9E3779B97F4A7C15ull) >> 24); }
+    };
+    struct FaceOps
+    {
+        static Tri none() { return Tri{-1, -1, -1}; }
+        static Tri gone() { return Tri{-2, -2, -2}; }
+        static std::size_t hash(const Tri& t)
+        {
+            const std::uint64_t h = std::uint64_t(std::uint32_t(t[0])) * 0x9E3779B97F4A7C15ull ^ std::uint64_t(std::uint32_t(t[1])) * 0xC2B2AE3D27D4EB4Full ^
+                                    std::uint64_t(std::uint32_t(t[2])) * 0x165667B19E3779F9ull;
+            return std::size_t((h ^ (h >> 29)) * 0xBF58476D1CE4E5B9ull >> 24);
+        }
+    };
+    FlatSet<std::uint64_t, EdgeOps> cEdge_;
+    FlatSet<Tri, FaceOps> cFace_;
     std::vector<int> hint_; // a live tet of each vertex (may be stale)
     bool splitOnly_ = false;
     FlipStats fs_;
+    struct Journal
+    {
+        bool on = false;
+        std::size_t slots = 0, np = 0, nHint = 0, freeLow = 0;
+        std::vector<int> freeSaved;                // free list entries below freeLow, in the order they were taken
+        std::vector<int> slotId, slotData;         // slots changed (first change only): 4 vertices, 4 neighbours, alive
+        std::vector<std::pair<int, int>> hints;    // (vertex, old hint)
+        std::vector<std::uint64_t> edges;          // protected entities added
+        std::vector<Tri> faces;
+        std::vector<int> cverts;
+        std::vector<unsigned> mark;
+        unsigned stamp = 0;
+        Stats st;
+        FlipStats fs;
+        int last = 0;
+        std::uint64_t walkRng = 0;
+    };
+    Journal jr_;
+    // before any change of slot t while a checkpoint is open
+    void touch(int t)
+    {
+        Journal& j = jr_;
+        if (!j.on || std::size_t(t) >= j.slots || j.mark[std::size_t(t)] == j.stamp) return;
+        j.mark[std::size_t(t)] = j.stamp;
+        j.slotId.push_back(t);
+        const int *v = &tv_[4 * std::size_t(t)], *n = &tn_[4 * std::size_t(t)];
+        j.slotData.insert(j.slotData.end(), v, v + 4), j.slotData.insert(j.slotData.end(), n, n + 4), j.slotData.push_back(alive_[std::size_t(t)]);
+    }
 
     bool has(int t, int v) const
     {
@@ -705,6 +896,7 @@ class Delaunay3
         {
             const int* v = &tv_[4 * std::size_t(t)];
             oldv.push_back({v[0], v[1], v[2], v[3]});
+            touch(t);
             alive_[std::size_t(t)] = 0;
         }
         made.clear();
@@ -722,7 +914,7 @@ class Delaunay3
                 if (o != outer.end())
                 {
                     tn_[4 * std::size_t(t) + std::size_t(i)] = o->u;
-                    if (o->u >= 0) tn_[4 * std::size_t(o->u) + std::size_t(o->slot)] = t;
+                    if (o->u >= 0) touch(o->u), tn_[4 * std::size_t(o->u) + std::size_t(o->slot)] = t;
                     continue;
                 }
                 auto in = std::find_if(inner.begin(), inner.end(), [&](const IF& f) { return f.k == k; });
@@ -762,8 +954,10 @@ class Delaunay3
         std::vector<std::array<int, 4>> bestNv;
         for (int sigma : {1, -1})
         {
-            std::vector<std::vector<double>> q(std::size_t(n), std::vector<double>(std::size_t(n), -1));
-            std::vector<std::vector<int>> via(std::size_t(n), std::vector<int>(std::size_t(n), -1));
+            double q[7][7]; // n <= 7 (checked above)
+            int via[7][7];
+            for (int i = 0; i < n; ++i)
+                for (int k = 0; k < n; ++k) q[i][k] = -1, via[i][k] = -1;
             for (int i = 0; i + 1 < n; ++i) q[std::size_t(i)][std::size_t(i + 1)] = 1e300;
             for (int len = 2; len < n; ++len)
                 for (int i = 0; i + len < n; ++i)
@@ -839,6 +1033,7 @@ class Delaunay3
             if (q > bestQ + 1e-12) bestQ = q, best[0] = p[0], best[1] = p[1], best[2] = p[2];
         }
         p[0] = best[0], p[1] = best[1], p[2] = best[2];
+        bbOn_ = false;
         for (int t : S) dropSphere(t);
         return bestQ > qOld + 1e-12;
     }
@@ -867,19 +1062,36 @@ class Delaunay3
         ++fs_.flips23;
         return true;
     }
+    // edge ab of tet T has exactly three tets around it (a closed ring)
+    bool ringOf3(int T, int a, int b) const
+    {
+        int cur = T, from = -1;
+        for (int j = 0; j < 4 && from < 0; ++j)
+            if (tv_[4 * std::size_t(T) + std::size_t(j)] != a && tv_[4 * std::size_t(T) + std::size_t(j)] != b) from = tv_[4 * std::size_t(T) + std::size_t(j)];
+        for (int step = 0; step < 3; ++step)
+        {
+            // cross the face opposite 'from' (it holds a, b and the other vertex 'to'), which is 'from' of the next tet
+            const int* v = &tv_[4 * std::size_t(cur)];
+            int slot = -1, to = -1;
+            for (int j = 0; j < 4; ++j)
+            {
+                if (v[j] == from) slot = j;
+                else if (v[j] != a && v[j] != b) to = v[j];
+            }
+            if (slot < 0 || to < 0) return false;
+            const int u = tn_[4 * std::size_t(cur) + std::size_t(slot)];
+            if (u < 0 || (u == T && step < 2)) return false;
+            cur = u, from = to;
+        }
+        return cur == T;
+    }
     // the tets around edge st in rotation order, and the ring vertices between them
     // the tets around edge st in rotation order and the ring vertices between them; on the boundary of the
     // tetrahedralization (after dropFar) the ring is open: n tets, n + 1 vertices from one boundary face to the other
     bool ring(int s, int t, std::vector<int>& tets, std::vector<int>& verts)
     {
         tets.clear(), verts.clear();
-        int t0 = -1;
-        for (int x : star(s))
-            if (has(x, t))
-            {
-                t0 = x;
-                break;
-            }
+        const int t0 = starFind(s, [&](int x) { return has(x, t); });
         if (t0 < 0) return false;
         auto others = [&](int T, int& x, int& y) {
             const int* v = &tv_[4 * std::size_t(T)];
@@ -896,7 +1108,8 @@ class Delaunay3
         };
         int x = -1, y = -1;
         others(t0, x, y);
-        std::vector<int> fwdT{t0}, fwdV{x, y};
+        std::vector<int>&fwdT = ringF_[0], &fwdV = ringF_[1];
+        fwdT.assign(1, t0), fwdV.assign({x, y});
         bool closed = false;
         for (int cur = t0;;)
         {
@@ -920,7 +1133,8 @@ class Delaunay3
             return verts.size() == tets.size();
         }
         // open: walk the other way from t0 (cross the face opposite y)
-        std::vector<int> bwdT, bwdV;
+        std::vector<int>&bwdT = ringF_[2], &bwdV = ringF_[3];
+        bwdT.clear(), bwdV.clear();
         int prevV = y, nearV = x;
         for (int cur = t0;;)
         {
@@ -946,8 +1160,37 @@ class Delaunay3
         for (int sigma : {1, -1})
         {
             // ok[i][k]: the sub-polygon r[i..k] can be triangulated; via[i][k]: the apex used
-            std::vector<std::vector<char>> ok(std::size_t(n), std::vector<char>(std::size_t(n), 0));
-            std::vector<std::vector<int>> via(std::size_t(n), std::vector<int>(std::size_t(n), -1));
+            // (tables on the stack for the usual small rings)
+            char okS[81];
+            int viaS[81];
+            std::vector<char> okV;
+            std::vector<int> viaV;
+            if (n > 9) okV.resize(std::size_t(n) * std::size_t(n)), viaV.resize(std::size_t(n) * std::size_t(n));
+            char* const okP = n > 9 ? okV.data() : okS;
+            int* const viaP = n > 9 ? viaV.data() : viaS;
+            for (int i = 0; i < n * n; ++i) okP[i] = 0, viaP[i] = -1;
+            struct Row
+            {
+                char* p;
+                char& operator[](std::size_t k) const { return p[k]; }
+            };
+            struct RowI
+            {
+                int* p;
+                int& operator[](std::size_t k) const { return p[k]; }
+            };
+            struct Tab
+            {
+                char* p;
+                int n;
+                Row operator[](std::size_t i) const { return Row{p + i * std::size_t(n)}; }
+            } ok{okP, n};
+            struct TabI
+            {
+                int* p;
+                int n;
+                RowI operator[](std::size_t i) const { return RowI{p + i * std::size_t(n)}; }
+            } via{viaP, n};
             auto good = [&](int i, int j, int k) {
                 const double os = pred::orient3d(P(r[std::size_t(i)]), P(r[std::size_t(j)]), P(r[std::size_t(k)]), P(s));
                 const double ot = pred::orient3d(P(r[std::size_t(i)]), P(r[std::size_t(j)]), P(r[std::size_t(k)]), P(t));
@@ -1131,7 +1374,7 @@ class Delaunay3
     };
     std::vector<unsigned> mark_;
     unsigned stamp_ = 0;
-    std::vector<int> cavBuf_;
+    std::vector<int> cavBuf_, starBuf_, ringF_[4];
     std::vector<BF> bndBuf_;
     std::vector<std::pair<std::uint64_t, int>> pairBuf_; // (edge key, 4 * tet + face)
     std::vector<std::pair<std::uint64_t, int>> ptab_;    // pairing table
@@ -1154,7 +1397,12 @@ class Delaunay3
     int newTet(int a, int b, int c, int d)
     {
         int t;
-        if (!free_.empty()) t = free_.back(), free_.pop_back(), alive_[std::size_t(t)] = 1;
+        if (!free_.empty())
+        {
+            t = free_.back();
+            if (jr_.on && free_.size() == jr_.freeLow) jr_.freeSaved.push_back(t), --jr_.freeLow;
+            free_.pop_back(), touch(t), alive_[std::size_t(t)] = 1;
+        }
         else t = int(alive_.size()), alive_.push_back(1), tv_.resize(tv_.size() + 4), tn_.resize(tn_.size() + 4);
         tv_[4 * std::size_t(t)] = a, tv_[4 * std::size_t(t) + 1] = b, tv_[4 * std::size_t(t) + 2] = c, tv_[4 * std::size_t(t) + 3] = d;
         if (cs_.size() < tv_.size()) cs_.resize(tv_.size());
@@ -1163,8 +1411,10 @@ class Delaunay3
         for (int v : {a, b, c, d})
         {
             if (hint_.size() <= std::size_t(v)) hint_.resize(std::size_t(v) + 1, -1);
+            if (jr_.on && std::size_t(v) < jr_.nHint) jr_.hints.push_back({v, hint_[std::size_t(v)]});
             hint_[std::size_t(v)] = t;
         }
+        if (bbOn_) bbAdd(t);
         return t;
     }
 
@@ -1262,8 +1512,42 @@ class Delaunay3
             if (next < 0 || guard > maxSteps)
             {
                 if (!scan) return -1;
-                for (std::size_t k = 0; k < alive_.size(); ++k)
-                    if (alive_[k] && inside(int(k))) return int(k);
+                if (next < 0 && outsideHull(t, p)) return t; // as the search below ends: outside every tet
+                // the first live tet holding p (in slot order, as a plain search of all tets gives). The slots are
+                // grouped in blocks of 16 with a bounding box of their tets, the blocks in groups of 64 with a box
+                // (bbBuild; kept up by newTet): only the blocks whose box holds p are searched, there a tet whose cached circumsphere (inSphere: the same
+                // 1e-6 margin) does not hold p is skipped, the exact test decides the rest
+                if (!bbOn_) bbBuild();
+                const std::size_t nb = (alive_.size() + 15) / 16;
+                auto out = [&](const double* B) { return p[0] < B[0] || p[1] < B[1] || p[2] < B[2] || p[0] > B[3] || p[1] > B[4] || p[2] > B[5]; };
+                for (std::size_t g = 0; 64 * g < nb; ++g)
+                {
+                    if (out(&bb2_[6 * g])) continue;
+                    const std::size_t be = std::min(nb, 64 * g + 64);
+                    for (std::size_t b = 64 * g; b < be; ++b)
+                    {
+                        if (out(&bb_[6 * b])) continue;
+                        const std::size_t e = std::min(alive_.size(), 16 * b + 16);
+                        for (std::size_t k = 16 * b; k < e; ++k)
+                        {
+                            if (!alive_[k]) continue;
+                            const double* s = &cs_[4 * k];
+                            if (s[3] > 0)
+                            {
+                                const double dx = p[0] - s[0], dy = p[1] - s[1], dz = p[2] - s[2];
+                                if (dx * dx + dy * dy + dz * dz > s[3] * (1 + 1e-6)) continue;
+                            }
+                            // outside the tet's own box (a flat tet between far points has a huge sphere)
+                            const int* v = &tv_[4 * k];
+                            const double *x0 = P(v[0]), *x1 = P(v[1]), *x2 = P(v[2]), *x3 = P(v[3]);
+                            bool off = false;
+                            for (int q = 0; q < 3 && !off; ++q)
+                                off = p[q] < std::min(std::min(x0[q], x1[q]), std::min(x2[q], x3[q])) || p[q] > std::max(std::max(x0[q], x1[q]), std::max(x2[q], x3[q]));
+                            if (off) continue;
+                            if (inside(int(k))) return int(k);
+                        }
+                    }
+                }
                 return t; // outside every tet
             }
             t = next, ++st_.walkSteps;
@@ -1311,6 +1595,108 @@ class Delaunay3
         if (!(s[3] > 0) || !std::isfinite(s[3])) s[3] = -1;
     }
     void dropSphere(int t) { cs_[4 * std::size_t(t) + 3] = std::numeric_limits<double>::quiet_NaN(); }
+    // bounding boxes of the slot blocks (16 slots each) for the search of all tets in locate(): built at the first
+    // search, then every new tet widens its block's box (never narrowed: a box may be larger than its live tets).
+    // Dropped (bbOn_ = false; built again when needed) where points move or tets are made by several threads.
+    // p beyond a plane that has every point on its other side is outside every tet (the tets lie in the convex hull of
+    // the points; after dropFar only). The recovery places many points just outside a hull face, each one a walk that
+    // ends at the hull: the plane of that hull face of tet t is checked against all points once and kept (the next
+    // points beside the same edge meet it again). New points go into tets and moved points stay in their stars, so a
+    // kept plane stays valid. false: not shown (the search of the tets decides).
+    std::vector<std::array<double, 4>> hullPlane_; // unit normal, offset: n . x <= d for every point
+    std::vector<int> hullVert_;
+    std::size_t hullNext_ = 0;
+    double hullTol_ = 0;
+    bool farDropped_ = false;
+    bool outsideHull(int t, const double* p)
+    {
+        if (!farDropped_) return false;
+        for (std::size_t k = hullPlane_.size(); k-- > 0;)
+        {
+            const auto& h = hullPlane_[k];
+            if (h[0] * p[0] + h[1] * p[1] + h[2] * p[2] > h[3] + hullTol_) return true;
+        }
+        const int* v = &tv_[4 * std::size_t(t)];
+        for (int i = 0; i < 4; ++i)
+        {
+            if (tn_[4 * std::size_t(t) + std::size_t(i)] >= 0) continue;
+            const double *a = P(v[F[i][0]]), *b = P(v[F[i][1]]), *c = P(v[F[i][2]]);
+            if (!(pred::orient3d(a, b, c, p) < 0)) continue;
+            const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            double n[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
+            const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (!(l > 0) || !std::isfinite(l)) continue;
+            for (double& x : n) x /= l;
+            if ((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1] + (p[2] - a[2]) * n[2] < 0)
+                for (double& x : n) x = -x;
+            // offset and tolerance: the largest n . x over the points; rounding of a dot product is far below 1e-10 x
+            // the largest coordinate
+            // (the largest is at a corner of the convex hull, and those are among the vertices of the faces without a
+            // neighbour when the far tets were dropped: hullVert_)
+            if (hullVert_.empty())
+            {
+                std::vector<char> on(p_.size() / 3, 0);
+                double m = 0;
+                for (std::size_t T = 0; T < alive_.size(); ++T)
+                    if (alive_[T])
+                        for (int f = 0; f < 4; ++f)
+                            if (tn_[4 * T + std::size_t(f)] < 0)
+                                for (int q = 0; q < 3; ++q) on[std::size_t(tv_[4 * T + std::size_t(F[f][q])])] = 1;
+                for (std::size_t k = 0; k < on.size(); ++k)
+                    if (on[k])
+                    {
+                        hullVert_.push_back(int(k));
+                        const double* x = &p_[3 * k];
+                        m = std::max(m, std::max(std::abs(x[0]), std::max(std::abs(x[1]), std::abs(x[2]))));
+                    }
+                hullTol_ = 1e-10 * m;
+            }
+            const double dp = n[0] * p[0] + n[1] * p[1] + n[2] * p[2] - hullTol_;
+            double d = -1e300;
+            for (int k : hullVert_)
+            {
+                const double* x = &p_[3 * std::size_t(k)];
+                d = std::max(d, n[0] * x[0] + n[1] * x[1] + n[2] * x[2]);
+                if (!(d < dp)) break; // a point as far out as p: this plane does not show it
+            }
+            if (!(d < dp)) continue;
+            const std::array<double, 4> h{n[0], n[1], n[2], d};
+            if (hullPlane_.size() < 64) hullPlane_.push_back(h);
+            else hullPlane_[hullNext_++ % 64] = h;
+            return true;
+        }
+        return false;
+    }
+    std::vector<double> bb_, bb2_; // xmin, ymin, zmin, xmax, ymax, zmax per block of 16 slots / per group of 64 blocks
+    bool bbOn_ = false;
+    static void bbGrow(std::vector<double>& v, std::size_t n) // n empty boxes at least
+    {
+        const std::size_t n0 = v.size() / 6;
+        if (n0 >= n) return;
+        v.resize(6 * n);
+        for (std::size_t k = n0; k < n; ++k)
+            for (int q = 0; q < 3; ++q) v[6 * k + std::size_t(q)] = 1e300, v[6 * k + 3 + std::size_t(q)] = -1e300;
+    }
+    void bbAdd(int t)
+    {
+        const std::size_t b = std::size_t(t) / 16;
+        bbGrow(bb_, b + 1), bbGrow(bb2_, b / 64 + 1);
+        double *B = &bb_[6 * b], *G = &bb2_[6 * (b / 64)];
+        for (int i = 0; i < 4; ++i)
+        {
+            const double* x = P(tv_[4 * std::size_t(t) + std::size_t(i)]);
+            for (int q = 0; q < 3; ++q) B[q] = std::min(B[q], x[q]), B[3 + q] = std::max(B[3 + q], x[q]);
+        }
+        for (int q = 0; q < 3; ++q) G[q] = std::min(G[q], B[q]), G[3 + q] = std::max(G[3 + q], B[3 + q]);
+    }
+    void bbBuild()
+    {
+        bb_.clear(), bb2_.clear();
+        bbGrow(bb_, (alive_.size() + 15) / 16), bbGrow(bb2_, (alive_.size() + 1023) / 1024);
+        for (std::size_t t = 0; t < alive_.size(); ++t)
+            if (alive_[t]) bbAdd(int(t));
+        bbOn_ = true;
+    }
 
     // Bowyer-Watson insertion; with protected entities (boundary recovery) the cavity does not cross a protected face
     // and must keep every protected edge, else nothing changes and false is returned
@@ -1415,6 +1801,8 @@ class Delaunay3
             }
         }
         st_.cavityTets += cav.size();
+        if (jr_.on)
+            for (int t : cav) touch(t);
         for (int t : cav) alive_[std::size_t(t)] = 0; // their slots are reused only after the new tets are linked
         // new tets (a, b, c, p): face 3 = (a, b, c) towards the outside tet; faces 0-2 (through p) are paired by edge
         // afterwards (each cavity boundary edge belongs to exactly two new tets)
@@ -1434,7 +1822,7 @@ class Delaunay3
                         // the outside tet's face towards the cavity: the one made of a, b, c
                         const int* ov = &tv_[4 * std::size_t(f.outside)];
                         const int opp = ov[j];
-                        if (opp != f.a && opp != f.b && opp != f.c) tn_[4 * std::size_t(f.outside) + std::size_t(j)] = t;
+                        if (opp != f.a && opp != f.b && opp != f.c) touch(f.outside), tn_[4 * std::size_t(f.outside) + std::size_t(j)] = t;
                     }
                 }
             // faces 0, 1, 2 contain p: face i is opposite vertex i of (a, b, c), i.e. made of the other two + p
@@ -1497,6 +1885,7 @@ class Delaunay3
     {
         const auto t0 = std::chrono::steady_clock::now();
         BatchStats bs;
+        bbOn_ = false; // the blocks make tets on their own threads (newTetOwned)
         bs.points = pts.size();
         inserted.assign(pts.size(), 0);
         // BRIO-like: a random order (fixed seed); the first points one by one (the empty volume has tets across
@@ -1923,25 +2312,72 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     hp("gecerlilik");
     if (checkDelaunay) r.nonDelaunay = dt.nonDelaunayFaces();
     auto k2 = [](int a, int b) { return a < b ? (std::uint64_t(std::uint32_t(a)) << 32) | std::uint32_t(b) : (std::uint64_t(std::uint32_t(b)) << 32) | std::uint32_t(a); };
-    struct H
-    {
-        std::size_t operator()(const std::array<int, 3>& a) const { return std::size_t(a[0]) * 73856093u ^ std::size_t(a[1]) * 19349663u ^ std::size_t(a[2]) * 83492791u; }
-    };
-    // E / T: the input edges / triangles present in the tets (looked up in the small input sets, not a set of all tets)
-    std::unordered_set<std::uint64_t> QE, E;
-    std::unordered_set<std::array<int, 3>, H> QT, T;
+    // the input edges (triangle edges + embedded edges) and triangles as sorted lists, the entries of a vertex (the
+    // smaller index of an edge, the smallest of a triangle) side by side: a lookup reads one offset and a few
+    // neighbours (hash sets of a million entries cost a cache miss or two per lookup, ten lookups per tet). eHas /
+    // tHas: the entry is an edge / face of the tets (set by scanEdges / scanFaces).
+    std::vector<std::pair<int, int>> ue;
+    for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
+        for (int k = 0; k < 3; ++k)
+        {
+            const int a = in.tri[3 * t + std::size_t(k)], b = in.tri[3 * t + std::size_t((k + 1) % 3)];
+            ue.push_back({std::min(a, b), std::max(a, b)});
+        }
+    for (const TetVolume& v : in.volumes)
+        for (auto& [a, b] : v.embeddedEdges) ue.push_back({std::min(a, b), std::max(a, b)});
+    std::sort(ue.begin(), ue.end());
+    ue.erase(std::unique(ue.begin(), ue.end()), ue.end());
+    std::vector<std::array<int, 3>> tris;
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
     {
         std::array<int, 3> f{in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]};
-        for (int k = 0; k < 3; ++k) QE.insert(k2(f[std::size_t(k)], f[std::size_t((k + 1) % 3)]));
         std::sort(f.begin(), f.end());
-        QT.insert(f);
+        tris.push_back(f);
     }
-    for (const TetVolume& v : in.volumes)
-        for (auto& [a, b] : v.embeddedEdges) QE.insert(k2(a, b));
+    std::sort(tris.begin(), tris.end());
+    tris.erase(std::unique(tris.begin(), tris.end()), tris.end());
+    const std::size_t nV = dt.numAllPoints() + 8;
+    std::vector<int> eOff(nV + 1, 0), tOff(nV + 1, 0);
+    for (auto& e : ue)
+        if (e.first >= 0 && std::size_t(e.first) < nV) ++eOff[std::size_t(e.first) + 1];
+    for (auto& f : tris)
+        if (f[0] >= 0 && std::size_t(f[0]) < nV) ++tOff[std::size_t(f[0]) + 1];
+    for (std::size_t v = 0; v < nV; ++v) eOff[v + 1] += eOff[v], tOff[v + 1] += tOff[v];
+    auto findE = [&](int a, int b) -> int { // index in ue, -1: not an input edge
+        if (a > b) std::swap(a, b);
+        if (a < 0 || std::size_t(a) >= nV) return -1;
+        for (int k = eOff[std::size_t(a)]; k < eOff[std::size_t(a) + 1]; ++k)
+            if (ue[std::size_t(k)].second == b) return k;
+        return -1;
+    };
+    auto findT = [&](const std::array<int, 3>& f) -> int { // f sorted; index in tris, -1: not an input triangle
+        if (f[0] < 0 || std::size_t(f[0]) >= nV) return -1;
+        for (int k = tOff[std::size_t(f[0])]; k < tOff[std::size_t(f[0]) + 1]; ++k)
+            if (tris[std::size_t(k)][1] == f[1] && tris[std::size_t(k)][2] == f[2]) return k;
+        return -1;
+    };
+    std::vector<char> eHas(ue.size(), 0), tHas(tris.size(), 0), eTri(ue.size(), 0);
+    std::vector<int> triIdx(in.triFace.size(), -1); // input triangle -> index in tris
+    for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
+    {
+        std::array<int, 3> f{in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]};
+        for (int k = 0; k < 3; ++k)
+        {
+            const int e = findE(f[std::size_t(k)], f[std::size_t((k + 1) % 3)]);
+            if (e >= 0) eTri[std::size_t(e)] = 1;
+        }
+        std::sort(f.begin(), f.end());
+        if (t < triIdx.size()) triIdx[t] = findT(f);
+    }
+    auto hasE = [&](int a, int b) {
+        const int e = findE(a, b);
+        return e >= 0 && eHas[std::size_t(e)] != 0;
+    };
+    auto hasT = [&](std::size_t t) { return t < triIdx.size() && triIdx[t] >= 0 && tHas[std::size_t(triIdx[t])]; };
     // only vertices of input edges / triangles can make them (most tets have an inner vertex: skipped cheaply)
-    std::vector<char> onB(dt.numAllPoints() + 8, 0);
-    for (auto e : QE) onB[std::size_t(e >> 32)] = onB[std::size_t(e & 0xffffffffu)] = 1;
+    std::vector<char> onB(nV, 0);
+    for (auto& e : ue)
+        if (e.first >= 0 && std::size_t(e.second) < nV) onB[std::size_t(e.first)] = onB[std::size_t(e.second)] = 1;
     auto isB = [&](int v) { return std::size_t(v) < onB.size() && onB[std::size_t(v)]; };
     auto scanEdges = [&] {
         dt.forEachTet([&](const int* v) {
@@ -1950,8 +2386,8 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 for (int j = i + 1; j < 4; ++j)
                 {
                     if (!b[i] || !b[j]) continue;
-                    const std::uint64_t e = k2(v[i], v[j]);
-                    if (QE.count(e)) E.insert(e);
+                    const int e = findE(v[i], v[j]);
+                    if (e >= 0) eHas[std::size_t(e)] = 1;
                 }
         });
     };
@@ -1963,27 +2399,24 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                 if (!b[Delaunay3::F[i][0]] || !b[Delaunay3::F[i][1]] || !b[Delaunay3::F[i][2]]) continue;
                 std::array<int, 3> f{v[Delaunay3::F[i][0]], v[Delaunay3::F[i][1]], v[Delaunay3::F[i][2]]};
                 std::sort(f.begin(), f.end());
-                if (QT.count(f)) T.insert(f);
+                const int k = findT(f);
+                if (k >= 0) tHas[std::size_t(k)] = 1;
             }
         });
     };
     dt.forEachTet([&](const int*) { ++r.tets; });
     scanEdges(), scanFaces();
     hp("tarama");
-    std::unordered_set<std::uint64_t> inEdges;
     std::map<int, std::size_t> missByFace;
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
     {
-        std::array<int, 3> f{in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]};
-        for (int k = 0; k < 3; ++k) inEdges.insert(k2(f[std::size_t(k)], f[std::size_t((k + 1) % 3)]));
-        std::sort(f.begin(), f.end());
         ++r.triangles;
-        if (!T.count(f)) ++r.missingTriangles, ++missByFace[in.triFace[t]];
+        if (!hasT(t)) ++r.missingTriangles, ++missByFace[in.triFace[t]];
     }
-    r.edges = inEdges.size();
-    for (auto e : inEdges) r.missingEdges += !E.count(e);
+    for (std::size_t e = 0; e < ue.size(); ++e)
+        if (eTri[e]) ++r.edges, r.missingEdges += !eHas[e];
     for (const TetVolume& v : in.volumes)
-        for (auto& [a, b] : v.embeddedEdges) ++r.embeddedEdges, r.missingEmbeddedEdges += !E.count(k2(a, b));
+        for (auto& [a, b] : v.embeddedEdges) ++r.embeddedEdges, r.missingEmbeddedEdges += !hasE(a, b);
     std::vector<std::pair<std::size_t, int>> w;
     for (auto& [f, n] : missByFace) w.push_back({n, f});
     std::sort(w.rbegin(), w.rend());
@@ -1994,41 +2427,43 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     r.recovered = true;
     dt.dropFar();
     hp("uzak");
+    // the work list: triangle edges (smaller index first) and embedded edges (as given), sorted
     std::vector<std::pair<int, int>> edges;
-    for (auto e : inEdges) edges.push_back({int(e >> 32), int(e & 0xffffffffu)});
+    for (std::size_t e = 0; e < ue.size(); ++e)
+        if (eTri[e]) edges.push_back(ue[e]);
     for (const TetVolume& v : in.volumes)
         for (auto& e : v.embeddedEdges) edges.push_back(e);
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
     for (auto& [a, b] : edges)
-        if (E.count(k2(a, b))) dt.protectEdge(a, b);
+        if (hasE(a, b)) dt.protectEdge(a, b);
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
     {
         std::array<int, 3> f{in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]};
         std::sort(f.begin(), f.end());
-        if (T.count(f)) dt.protectFace(f[0], f[1], f[2]);
+        if (hasT(t)) dt.protectFace(f[0], f[1], f[2]);
     }
     // only the missing edges and triangles are worked on (the others are protected above); hasEdge walks a star
     std::vector<std::pair<int, int>> missE;
     for (auto& e : edges)
-        if (!E.count(k2(e.first, e.second))) missE.push_back(e);
+        if (!hasE(e.first, e.second)) missE.push_back(e);
     std::vector<std::size_t> missT;
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
-    {
-        std::array<int, 3> f{in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]};
-        std::sort(f.begin(), f.end());
-        if (!T.count(f)) missT.push_back(t);
-    }
+        if (!hasT(t)) missT.push_back(t);
     // interior Steiner points for what the flips left: a point just inside the domain beside the missing edge (offset
     // from its midpoint along the inward normal of its two input triangles); the surface is not touched
     {
         std::map<int, bool> outward;
         for (const TetVolume& v : in.volumes)
             for (auto& [f, o] : v.faces) outward.emplace(f, o);
+        // (summed over the input triangles of the edge in their order; only the missing edges are looked up)
         std::unordered_map<std::uint64_t, std::array<double, 3>> inward;
-        for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
+        std::unordered_set<std::uint64_t> missKey;
+        for (auto& [a, b] : missE) missKey.insert(k2(a, b));
+        for (std::size_t t = 0; !missKey.empty() && 3 * t + 2 < in.tri.size(); ++t)
         {
             const int a = in.tri[3 * t], b = in.tri[3 * t + 1], c = in.tri[3 * t + 2];
+            if (!missKey.count(k2(a, b)) && !missKey.count(k2(b, c)) && !missKey.count(k2(c, a))) continue;
             const double *A = &in.xyz[std::size_t(3 * a)], *B = &in.xyz[std::size_t(3 * b)], *C = &in.xyz[std::size_t(3 * c)];
             const double u[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]}, w[3] = {C[0] - A[0], C[1] - A[1], C[2] - A[2]};
             double n[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
@@ -2038,7 +2473,9 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
             const double sg = (it == outward.end() || it->second) ? -1.0 / l : 1.0 / l; // inward
             for (int k = 0; k < 3; ++k)
             {
-                auto& d = inward[k2(in.tri[3 * t + std::size_t(k)], in.tri[3 * t + std::size_t((k + 1) % 3)])];
+                const std::uint64_t e = k2(in.tri[3 * t + std::size_t(k)], in.tri[3 * t + std::size_t((k + 1) % 3)]);
+                if (!missKey.count(e)) continue;
+                auto& d = inward[e];
                 for (int q = 0; q < 3; ++q) d[std::size_t(q)] += sg * n[q];
             }
         }
@@ -2070,7 +2507,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
             for (double fr : {0.05, 0.1, 0.02, 0.2})
                 for (int mode = outerChain.empty() ? 1 : 0; mode < 2; ++mode) // 0: outer tets only, 1: split
                 {
-                    Delaunay3 save = dt;
+                    dt.checkpoint();
                     const ConformityReport rs = r;
                     double x[3];
                     for (int q = 0; q < 3; ++q) x[q] = 0.5 * (A[q] + B[q]) - fr * L * in3[std::size_t(q)] / dl;
@@ -2089,9 +2526,9 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                             else if (!(dt.hasEdge(p, q) && dt.hasEdge(q, s) && dt.hasEdge(s, p))) continue; // another edge still missing: its own turn
                             else ok = false;
                         }
-                        if (ok) return ++r.outsideSplit, true;
+                        if (ok) return dt.commit(), ++r.outsideSplit, true;
                     }
-                    dt = std::move(save), r = rs;
+                    dt.rollback(), r = rs;
                 }
             return false;
         };
@@ -2269,13 +2706,13 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
             bool done = false;
             for (auto& [from, count] : strat)
             {
-                Delaunay3 save = dt;
+                dt.checkpoint();
                 const ConformityReport rs = r;
                 bool ok = ringEdge(a, b, it->second, from, count);
                 for (std::size_t t : tris)
                     ok = ok && (tryFace(t) || pokeFace(t, from == 18 ? -1.0 : 1.0));
-                if (ok) { done = true; break; }
-                dt = std::move(save), r = rs;
+                if (ok) { dt.commit(), done = true; break; }
+                dt.rollback(), r = rs;
             }
             // a flat triangle on the edge or another surface close to it (a narrow face, a small step): one point beside
             // the edge is not enough. A row of points along the whole edge, closer to it than the nearest other input
@@ -2311,7 +2748,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                                 if (done) break;
                                 const int k = std::max(2, std::min(256, int(std::ceil(L / (spacing * gap)))));
                                 const double c = std::cos(an * 0.2617993877991494), sn = std::sin(an * 0.2617993877991494);
-                                Delaunay3 save = dt;
+                                dt.checkpoint();
                                 const ConformityReport rs = r;
                                 for (int i = 0; i < k; ++i)
                                 {
@@ -2324,8 +2761,8 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
                                 if (ok) dt.protectEdge(a, b), ++r.edgeRec;
                                 for (std::size_t tr : tris)
                                     ok = ok && (tryFace(tr) || pokeFace(tr, 1.0));
-                                if (ok) { done = true; break; }
-                                dt = std::move(save), r = rs;
+                                if (ok) { dt.commit(), done = true; break; }
+                                dt.rollback(), r = rs;
                             }
                 }
             }
@@ -2336,19 +2773,19 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
             if (tryFace(t)) continue;
             for (double side : {1.0, -1.0})
             {
-                Delaunay3 save = dt;
+                dt.checkpoint();
                 const ConformityReport rs = r;
-                if (pokeFace(t, side)) break;
-                dt = std::move(save), r = rs;
+                if (pokeFace(t, side)) { dt.commit(); break; }
+                dt.rollback(), r = rs;
             }
         }
     }
     hp("kurtarma");
     // final check over all edges and triangles from one pass over the tets
-    E.clear(), T.clear();
+    std::fill(eHas.begin(), eHas.end(), char(0)), std::fill(tHas.begin(), tHas.end(), char(0));
     scanEdges();
     for (auto& [a, b] : edges)
-        if (!E.count(k2(a, b)) && !dt.hasEdge(a, b))
+        if (!hasE(a, b) && !dt.hasEdge(a, b))
         {
             const auto res = dt.recoverEdge(a, b);
             if (res == Delaunay3::Rec::Recovered) dt.protectEdge(a, b), ++r.edgeRec;
@@ -2372,9 +2809,7 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
     {
         const int a = in.tri[3 * t], b = in.tri[3 * t + 1], c = in.tri[3 * t + 2];
-        std::array<int, 3> f{a, b, c};
-        std::sort(f.begin(), f.end());
-        if (T.count(f)) continue;
+        if (hasT(t)) continue;
         if (dt.hasEdge(a, b) && dt.hasEdge(b, c) && dt.hasEdge(c, a) && dt.recoverFace(a, b, c) == Delaunay3::Rec::Collinear) ++r.faceCol;
         else ++r.faceStuck;
     }

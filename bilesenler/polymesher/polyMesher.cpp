@@ -6333,7 +6333,7 @@ static bool report(const PolyMesh& pm, const Quality& q, const Config& cfg, cons
         // get poor decomposition tets.  Counted as OpenFOAM counts them (faces, lower index of each pair).
         {
             ScopedTimer timerFF_("CHECK: face-face topology");
-            const pfc::FaceFaceResult ff = pfc::checkFaceFaces(int(pm.pts.size()), nF, [&](int f) { return pm.faces[f]; }, false, 5);
+            const pfc::FaceFaceResult ff = pfc::checkFaceFaces(int(pm.pts.size()), nF, [&](int f) { return pm.faces[f]; }, false, 5, ompThreadsFor(nF, 4000));
             const bool ffOk = !ff.duplicate && !ff.order && !ff.baffle;
             std::printf("  face-face topology (all faces): faces inside another face %ld, non-consecutive shared points %ld, same vertex set %ld: %s\n",
                         ff.duplicate, ff.order, ff.baffle, ffOk ? "OK" : "WARNING (OpenFOAM checkMesh -allTopology reports them)");
@@ -6636,24 +6636,52 @@ static int cyclicQuality(const PolyMesh& pm, const std::vector<PeriodicLink>& li
     if (links.empty()) return 0;
     ScopedTimer timer_("cyclicQuality");
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells;
-    std::vector<Vec3> fC(nF), fS(nF), cEst(nC), cC(nC);
-    std::vector<double> vol(nC, 0);
-    std::vector<int> nFc(nC, 0);
-    for (int f = 0; f < nF; ++f) faceGeom(pm.pts, pm.faces[f], fC[f], fS[f]);
+    // Only the cells that own a face of a periodic patch are read below: their centres are computed alone, with the
+    // operations of the former loops over all faces in the same order (the faces of a cell in ascending order, the
+    // owner side of a face before its neighbour side), i.e. the same bits.  fC / fS: of the faces of these cells.
+    std::vector<int> slot(nC, -1); // cell -> index among the needed cells
+    int nS = 0;
+    for (auto& lk : links)
+        for (int pi : {lk.patchA, lk.patchB})
+        {
+            const Patch& P = pm.patches[pi];
+            for (int f = P.start; f < P.start + P.size; ++f)
+                if (slot[pm.owner[f]] < 0) slot[pm.owner[f]] = nS++;
+        }
+    struct Use
+    {
+        int f, s, g; // face, side (0 owner, 1 neighbour), index of the face geometry
+    };
+    std::vector<Use> use;
+    std::vector<Vec3> gC, gS; // centre / area vector of the faces of the needed cells
     for (int f = 0; f < nF; ++f)
     {
-        cEst[pm.owner[f]] = cEst[pm.owner[f]] + fC[f], nFc[pm.owner[f]]++;
-        if (f < nI) cEst[pm.neigh[f]] = cEst[pm.neigh[f]] + fC[f], nFc[pm.neigh[f]]++;
+        const bool o = slot[pm.owner[f]] >= 0, n = f < nI && slot[pm.neigh[f]] >= 0;
+        if (!o && !n) continue;
+        const int g = int(gC.size());
+        gC.emplace_back(), gS.emplace_back();
+        faceGeom(pm.pts, pm.faces[f], gC[g], gS[g]);
+        if (o) use.push_back({f, 0, g});
+        if (n) use.push_back({f, 1, g});
     }
-    for (int c = 0; c < nC; ++c) cEst[c] = (1.0 / std::max(1, nFc[c])) * cEst[c];
-    for (int f = 0; f < nF; ++f)
-        for (int s = 0; s < (f < nI ? 2 : 1); ++s)
-        {
-            const int c = s ? pm.neigh[f] : pm.owner[f];
-            const double pv = (s ? -1.0 : 1.0) * dot(fS[f], fC[f] - cEst[c]) / 3.0;
-            vol[c] += pv, cC[c] = cC[c] + pv * (0.75 * fC[f] + 0.25 * cEst[c]);
-        }
-    for (int c = 0; c < nC; ++c) cC[c] = vol[c] > 0 ? (1.0 / vol[c]) * cC[c] : cEst[c];
+    std::vector<Vec3> cEst(nS), cCs(nS);
+    std::vector<double> vol(nS, 0);
+    std::vector<int> nFc(nS, 0);
+    for (const Use& u : use)
+    {
+        const int c = slot[u.s ? pm.neigh[u.f] : pm.owner[u.f]];
+        cEst[c] = cEst[c] + gC[u.g], nFc[c]++;
+    }
+    for (int c = 0; c < nS; ++c) cEst[c] = (1.0 / std::max(1, nFc[c])) * cEst[c];
+    for (const Use& u : use)
+    {
+        const int c = slot[u.s ? pm.neigh[u.f] : pm.owner[u.f]];
+        const double pv = (u.s ? -1.0 : 1.0) * dot(gS[u.g], gC[u.g] - cEst[c]) / 3.0;
+        vol[c] += pv, cCs[c] = cCs[c] + pv * (0.75 * gC[u.g] + 0.25 * cEst[c]);
+    }
+    for (int c = 0; c < nS; ++c) cCs[c] = vol[c] > 0 ? (1.0 / vol[c]) * cCs[c] : cEst[c];
+    // the patch faces are boundary faces: their owner is a needed cell, their geometry is recomputed (same function)
+    auto cC = [&](int c) -> const Vec3& { return cCs[size_t(slot[c])]; };
     int nBad = 0;
     for (auto& lk : links)
     {
@@ -6667,14 +6695,16 @@ static int cyclicQuality(const PolyMesh& pm, const std::vector<PeriodicLink>& li
         for (int i = 0; i < std::min(A.size, B.size); ++i)
         {
             const int f = A.start + i;
-            const Vec3 co = cC[pm.owner[f]], cn = Ti.pt(cC[pm.owner[B.start + i]]);
+            const Vec3 co = cC(pm.owner[f]), cn = Ti.pt(cC(pm.owner[B.start + i]));
+            Vec3 fCf, fSf;
+            faceGeom(pm.pts, pm.faces[f], fCf, fSf);
             const Vec3 d = cn - co;
-            const double dS = dot(d, fS[f]);
-            const double ang = std::acos(std::max(-1.0, std::min(1.0, dS / (mag(d) * mag(fS[f]) + 1e-300)))) * 180.0 / M_PI;
-            const Vec3 sv = fC[f] - (co + (dot(fC[f] - co, fS[f]) / (std::abs(dS) > 1e-300 ? dS : 1e-300)) * d);
+            const double dS = dot(d, fSf);
+            const double ang = std::acos(std::max(-1.0, std::min(1.0, dS / (mag(d) * mag(fSf) + 1e-300)))) * 180.0 / M_PI;
+            const Vec3 sv = fCf - (co + (dot(fCf - co, fSf) / (std::abs(dS) > 1e-300 ? dS : 1e-300)) * d);
             const Vec3 svHat = unit(sv);
             double fd = 0.2 * mag(d) + 1e-300;
-            for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - fC[f])));
+            for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - fCf)));
             const double sk = mag(sv) / fd;
             noMax = std::max(noMax, ang), skMax = std::max(skMax, sk);
             nNo += ang > maxNonOrtho, nSk += sk > maxSkew;
@@ -13485,7 +13515,11 @@ int main(int argc, char** argv)
             std::printf("    collapsed %d sliver faces; %d cells remain below the quality limits\n", nCol, q.nBadCells);
         }
         pmif::stageDumpCfg(base, cfg, "2_collapse"); // A0/A1 test hook
-        if (!B.active) Tb.reset(), dualCleanupStage(base, q, cfg, nullptr, nullptr); // short edges / small faces (BL-first: after the join)
+        // short edges / small faces (BL-first: after the join).  q is checkQuality(base) (the repair loop / the collapse
+        // above left it so): not computed again.  The cleaned mesh comes back with its tracker (Tb: built from the
+        // lists / geometry of the cleanup, its make() is the check of the candidate), which the optimiser below takes
+        // over instead of building one.
+        if (!B.active) Tb.reset(), dualCleanupStage(base, q, cfg, nullptr, nullptr, &Tb, true);
         pmif::stageDumpCfg(base, cfg, "3_cleanup"); // A0/A1 test hook
         if ((q.nBadCells > 0 || q.nWarp > 0) && cfg.optimizeSweeps > 0)
         {
