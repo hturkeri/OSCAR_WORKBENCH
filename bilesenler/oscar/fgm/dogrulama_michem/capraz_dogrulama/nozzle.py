@@ -34,6 +34,7 @@ class NozzleFlame(StrainedPremixedFlame):
         w[0]+=self.rtol*self.rho_u*1e-3; w[2]=self.rtol*np.mean(x[:,2]); w[1]+=self.rtol*10.; w[3]+=self.rtol*abs(x[:,3]).mean()+1e-3
         return w
     def _extend(self, x, P): return None
+    def _place_inlets(self, x, P): return None   # nozzles are fixed
     def _initial(self):
         x=self._project_temperature(self.x0); return x, self._props(x)
     def _consumption_speed(self, P): return 0.
@@ -48,7 +49,7 @@ def run(i):
     Tu=float(f.reactants.T); Yu=np.array(f.reactants.Y); mu_=float(f.reactants.mdot); mb=float(f.products.mdot)
     hct=np.array(f.enthalpy_mass)
     gas.TPY=Tu,16.4e5,Yu
-    nf=NozzleFlame(gas,500.,timeout=900,slope=0.06,curve=0.12)
+    nf=NozzleFlame(gas,500.,timeout=900,slope=0.06,curve=0.12,convection='upwind')   # _residual above is upwind
     x=np.empty((len(g),gas.n_species+4)); x[:,0]=rho*np.array(f.velocity); x[:,1]=np.array(f.spread_rate); x[:,2]=T; x[:,3]=np.array(f.L); x[:,4:]=Y
     nf.setup(g,x,mu_,mb)
     t=time.time(); r=nf.solve(); dt=time.time()-t
