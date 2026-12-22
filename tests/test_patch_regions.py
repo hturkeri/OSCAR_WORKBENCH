@@ -520,7 +520,7 @@ def test_reset_and_initialize_while_paused_stop_solver_and_discard(monkeypatch, 
     assert asked == ["Reset"] and (case / "oscar-pause-abc-stop").exists() and win._pause_state == "patching"
     assert (case / "0.09119").exists()                            # çözücü çıkmadan bir şey silinmez
     busy["v"] = False
-    win._solver_done(0, "simpleSprayFGMFOAM")
+    win._solver_done(1, "simpleSprayFGMFOAM")                     # kontrol noktası hatası: yine de sıfırlanır
     win._run_after_solver_exit()
     assert asked == ["Reset"]                                     # ikinci kez sorulmaz
     assert not (case / "0.09119").exists() and win.model.iteration_count == 0

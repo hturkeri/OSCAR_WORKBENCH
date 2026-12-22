@@ -3020,8 +3020,11 @@ class MainWindow(FGMActions, QMainWindow):
         self._last_fatal = None
         completed = code == 0 and not self._stop_requested and not patching
         if patching:
-            if code == 0 and self._after_solver_exit is not None:
-                self.console.write("Paused solver stopped.")
+            resume = getattr(self, "_after_exit_resume", True)
+            if self._after_solver_exit is not None and (code == 0 or not resume):
+                # Reset / Initialize delete the results: a failed stop checkpoint does not matter there
+                self.console.write("Paused solver stopped." if code == 0 else
+                                   f"Paused solver stopped (exit code {code}; its checkpoint is discarded).")
                 QTimer.singleShot(0, self._run_after_solver_exit)
             else:
                 self._after_solver_exit = None
