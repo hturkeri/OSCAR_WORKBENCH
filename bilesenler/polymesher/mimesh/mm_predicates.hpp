@@ -209,7 +209,155 @@ inline double orient3d(const double* a, const double* b, const double* c, const 
     return orient3dExact(a, b, c, d);
 }
 
+// ---- exact insphere without heap allocation. The expansions live in fixed arrays on the stack and are summed by the
+// linear-time merge (Shewchuk 1997: fast expansion sum and scale expansion, with zero elimination); the std::vector
+// expansions above allocate at every step (~100 us per call, and a mesh with many nearly cospherical points - a graded
+// surface grid, ODT flips - asks thousands of times). Only the sign of the result is used (insphere callers compare
+// with 0), and it is the sign of the same exact value as insphereExactRef (the vector form, kept for the tests).
+namespace detail
+{
+inline int xProd(double a, double b, double* h) // a * b: 2 components at most
+{
+    double x, y;
+    twoProd(a, b, x, y);
+    int n = 0;
+    if (y != 0) h[n++] = y;
+    h[n++] = x;
+    return n;
+}
+// h = e + f (ne, nf >= 1; h holds ne + nf): merge by magnitude, one two-sum per component
+inline int xSum(const double* e, int ne, const double* f, int nf, double* h)
+{
+    int i = 0, j = 0, k = 0;
+    auto next = [&]() -> double {
+        if (j >= nf || (i < ne && std::abs(e[i]) <= std::abs(f[j]))) return e[i++];
+        return f[j++];
+    };
+    double q = next();
+    for (int t = 1; t < ne + nf; ++t)
+    {
+        double sm, r;
+        twoSum(q, next(), sm, r);
+        q = sm;
+        if (r != 0) h[k++] = r;
+    }
+    if (q != 0 || k == 0) h[k++] = q;
+    return k;
+}
+// h = e * b (n >= 1; h holds 2 n)
+inline int xScale(const double* e, int n, double b, double* h)
+{
+    double q, r;
+    int k = 0;
+    twoProd(e[0], b, q, r);
+    if (r != 0) h[k++] = r;
+    for (int i = 1; i < n; ++i)
+    {
+        double p1, p0, sm;
+        twoProd(e[i], b, p1, p0);
+        twoSum(q, p0, sm, r);
+        if (r != 0) h[k++] = r;
+        twoSum(p1, sm, q, r);
+        if (r != 0) h[k++] = r;
+    }
+    if (q != 0 || k == 0) h[k++] = q;
+    return k;
+}
+inline void xNeg(double* e, int n)
+{
+    for (int i = 0; i < n; ++i) e[i] = -e[i];
+}
+// | x y z | of the rows a, b, c: 24 components at most
+inline int xDet3(const double* a, const double* b, const double* c, double* h)
+{
+    auto minor = [](double p, double q, double r, double s, double* out) { // p q - r s
+        double x[2], y[2];
+        const int nx = xProd(p, q, x), ny = xProd(-r, s, y);
+        return xSum(x, nx, y, ny, out);
+    };
+    double m[4], t[8], u[8], v[8], w[16];
+    int n = minor(b[1], c[2], b[2], c[1], m);
+    const int nt = xScale(m, n, a[0], t);
+    n = minor(b[2], c[0], b[0], c[2], m);
+    const int nu = xScale(m, n, a[1], u);
+    n = minor(b[0], c[1], b[1], c[0], m);
+    const int nv = xScale(m, n, a[2], v);
+    const int nw = xSum(t, nt, u, nu, w);
+    return xSum(w, nw, v, nv, h);
+}
+// | x y z 1 | of the rows a, b, c, d (as det4xyz1): 96 components at most
+inline int xDet4(const double* a, const double* b, const double* c, const double* d, double* h)
+{
+    double p[24], q[24], r[24], s[24], pq[48], rs[48];
+    const int np = xDet3(b, c, d, p), nq = xDet3(a, c, d, q), nr = xDet3(a, b, d, r), ns = xDet3(a, b, c, s);
+    xNeg(p, np), xNeg(r, nr);
+    const int npq = xSum(p, np, q, nq, pq), nrs = xSum(r, nr, s, ns, rs);
+    return xSum(pq, npq, rs, nrs, h);
+}
+inline int xLift3(const double* p, double* h) // x^2 + y^2 + z^2: 6 components at most
+{
+    double x[2], y[2], z[2], xy[4];
+    const int nx = xProd(p[0], p[0], x), ny = xProd(p[1], p[1], y), nz = xProd(p[2], p[2], z);
+    const int nxy = xSum(x, nx, y, ny, xy);
+    return xSum(xy, nxy, z, nz, h);
+}
+// h = e * f (ne <= 96, nf <= 6; h holds 2 ne nf <= 1152)
+inline int xMul(const double* e, int ne, const double* f, int nf, double* h)
+{
+    double sc[192], acc[2][1152];
+    int n = xScale(e, ne, f[0], acc[0]), cur = 0;
+    for (int j = 1; j < nf; ++j)
+    {
+        const int ns = xScale(e, ne, f[j], sc);
+        n = xSum(acc[cur], n, sc, ns, acc[1 - cur]);
+        cur = 1 - cur;
+    }
+    for (int i = 0; i < n; ++i) h[i] = acc[cur][i];
+    return n;
+}
+} // namespace detail
 inline double insphereExact(const double* a, const double* b, const double* c, const double* d, const double* e)
+{
+    using namespace detail;
+    double term[1152], lift[6], sum[2][5760];
+    int n = 0, cur = 0;
+    auto addTerm = [&](const double* dt, int nd, const double* p, bool minus) { // sum += (+/-) lift3(p) * dt
+        const int nl = xLift3(p, lift);
+        int nt = xMul(dt, nd, lift, nl, term);
+        if (minus) xNeg(term, nt);
+        if (n == 0)
+        {
+            for (int i = 0; i < nt; ++i) sum[cur][i] = term[i];
+            n = nt;
+            return;
+        }
+        n = xSum(sum[cur], n, term, nt, sum[1 - cur]);
+        cur = 1 - cur;
+    };
+    {
+        const double* r[4] = {a, b, c, d};
+        double t[4][3];
+        if (exactDiffs(r, 4, e, t))
+        {
+            // the filtered formula on exact differences: (ld abc - lc dab) + (lb cda - la bcd), xyz = det of the rows
+            double abc[24], bcd[24], cda[24], dab[24];
+            const int n1 = xDet3(t[0], t[1], t[2], abc), n2 = xDet3(t[1], t[2], t[3], bcd), n3 = xDet3(t[2], t[3], t[0], cda), n4 = xDet3(t[3], t[0], t[1], dab);
+            addTerm(abc, n1, t[3], false), addTerm(dab, n4, t[2], true), addTerm(cda, n3, t[1], false), addTerm(bcd, n2, t[0], true);
+            return sum[cur][n - 1];
+        }
+    }
+    // | x y z l 1 | rows a..e, along the lift column (index 3): sum_i (-1)^(i+3) l_i M_i, M_i = | x y z 1 | of the others
+    double m[96];
+    int nm = xDet4(b, c, d, e, m);
+    addTerm(m, nm, a, true);
+    nm = xDet4(a, c, d, e, m), addTerm(m, nm, b, false);
+    nm = xDet4(a, b, d, e, m), addTerm(m, nm, c, true);
+    nm = xDet4(a, b, c, e, m), addTerm(m, nm, d, false);
+    nm = xDet4(a, b, c, d, m), addTerm(m, nm, e, true);
+    return sum[cur][n - 1]; // the largest component: the sign of the exact value
+}
+// the same value by the std::vector expansions (reference for the tests)
+inline double insphereExactRef(const double* a, const double* b, const double* c, const double* d, const double* e)
 {
     using namespace detail;
     {
