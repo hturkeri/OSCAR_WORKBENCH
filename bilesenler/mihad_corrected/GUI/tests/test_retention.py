@@ -1,4 +1,4 @@
-import json, sys, tempfile, unittest
+import json, os, sys, tempfile, time, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from foamstudio.core import retention
@@ -105,6 +105,37 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(before, "0.003")
         (self.case / "processor1/0.003/U").unlink()           # tek eksiksiz kayıt kaldı: hiçbir şey silinmez
         self.assertEqual(retention.prune(self.w), [])
+
+    def age(self, seconds, *times, ranks):
+        for r in range(ranks):
+            for t in times:
+                for p in (self.case / f"processor{r}" / t).iterdir():
+                    os.utime(p, (time.time() - seconds,) * 2)
+
+    def test_watcher_deletes_during_run_but_not_for_a_time_being_written(self):
+        """Spreyli çözücü purgeWrite'ı uygulamaz: silme koşu sürerken dışarıdan yapılır."""
+        retention.begin(self.w)
+        self.write("0", "100", "200", "300", ranks=2)
+        self.age(60, "100", "200", ranks=2)                    # 300 henüz yazılıyor
+        with retention.Watcher(self.w, interval=0.01) as watcher:
+            time.sleep(0.15)
+            self.assertEqual(self.times("processor0"), ["0", "100", "200", "300"])
+            self.age(60, "300", ranks=2)
+            self.w.m.run.retain_files = 1                      # süren koşuyu etkilemez
+            end = time.time() + 5
+            while not watcher.removed and time.time() < end:
+                time.sleep(0.01)
+        self.assertEqual(watcher.removed, ["100"])
+        for r in range(2):
+            self.assertEqual(self.times(f"processor{r}"), ["0", "200", "300"])
+
+    def test_watcher_keep_all_does_nothing(self):
+        self.w.m.run.retain_files = 0
+        retention.begin(self.w)
+        self.write("100", "200", "300")
+        with retention.Watcher(self.w, interval=0.01, settle=0):
+            time.sleep(0.05)
+        self.assertEqual(self.times(), ["100", "200", "300"])
 
 
 if __name__ == "__main__":

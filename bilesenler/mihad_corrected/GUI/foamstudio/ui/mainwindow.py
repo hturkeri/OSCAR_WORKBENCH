@@ -2002,6 +2002,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.warn(f"Old results will not be cleaned up after this run: {exc}")
         if not self._submit_solver_jobs(jobs, w):
             return
+        self._watch_results(w)
         self.rb_stop.setEnabled(True)
         self.pages["run-calculation"].set_running(True)
 
@@ -2159,6 +2160,8 @@ class MainWindow(FGMActions, QMainWindow):
             self._watch_external = False
             return False
         if own:
+            if job.active():
+                self._watch_results(w)
             self.console.write(f"Background calculation ({job.state}): {self._watch_title}")
         else:
             self.console.write(f"Watching: {self._watch_title} (job of {(job.owner or {}).get('app', '?')}, "
@@ -2570,6 +2573,7 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _solver_done(self, code: int, stage: str | None = None):
         stage = stage or self.writer().solver
+        self._watch_results(None)
         for ev in (self.parser.close() if self.parser else []):
             self._handle_event(ev, self.console.raw_toggle.isChecked())
         self._flush_row(False)
@@ -2624,6 +2628,17 @@ class MainWindow(FGMActions, QMainWindow):
             notice.setAttribute(Qt.WA_DeleteOnClose)
             notice.open()
             self._completion_notice = notice
+
+    def _watch_results(self, w: CaseWriter | None):
+        """Delete older results while the solver runs (w), or stop doing so (None)."""
+        old, self._result_watcher = self.__dict__.get("_result_watcher"), None
+        if old is not None:
+            removed = old.stop()
+            if removed:
+                self.console.write(f"Old results deleted during the run (the last {old.keep} are kept): "
+                                   + ", ".join(removed))
+        if w is not None:
+            self._result_watcher = retention.Watcher(w).start()
 
     def _prune_results(self):
         """Keep only the most recent results (Calculation Activities) after a clean end of the solver."""

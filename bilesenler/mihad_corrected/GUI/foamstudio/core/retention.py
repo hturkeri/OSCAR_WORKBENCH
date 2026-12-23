@@ -1,7 +1,10 @@
 """Yalnız en yeni sonuç zamanlarını saklar (Calculation Activities > Retain Only the Most Recent Files).
 
-Çözücünün `purgeWrite` ayarı yalnız kendi koşusunda yazdığı zamanları siler; durdurulup sürdürülen bir vakada her
-koşudan N zaman daha kalır. Bu modül koşu temiz bitince kalanı siler: kök dizinde ve processor* klasörlerinde.
+Çözücünün `purgeWrite` ayarı tek başına yetmez:
+  - yalnız kendi koşusunda yazdığı zamanları siler; durdurulup sürdürülen bir vakada her koşudan N zaman daha kalır;
+  - v2106 Time::writeObject, kayıtlı nesnelerden biri yazmada false dönerse silme adımını hiç çalıştırmaz. Sprey
+    bulutu (0 baytlık <zaman>/sprayCloud) her yazmada false döndürür: spreyli koşuda purgeWrite hiçbir şey silmez.
+Bu modül kök dizindeki ve processor* klasörlerindeki eski zamanları koşu sürerken (Watcher) ve temiz bitince siler.
 
 Silinmeyenler:
   - 0 zamanı ve en yeni N *eksiksiz* zaman (yarım yazılmış bir zaman sayıya girmez; restart, Patch ve önceki sonuçtan
@@ -14,12 +17,15 @@ import json
 import math
 import re
 import shutil
+import threading
+import time
 from pathlib import Path
 
 from . import debugmode
 
 LEDGER = "sonuc_saklama.json"       # {"korunan": ["0.01", ...]}
 TRASH = ".silinecek"                # silmeden önce yeniden adlandırılır: yarım silinmiş zaman dizini kalmaz
+SETTLE = 20.0                       # sn: koşu sürerken bu kadar süredir değişmeyen zaman "yazılmış" sayılır
 SPRAY_HISTORY = "uniform/lagrangian/sprayCloud/sprayCloudOutputProperties"
 
 
@@ -75,27 +81,38 @@ def begin(writer) -> None:
     _write(case, present if old is None else old & present)
 
 
+def _required(writer) -> list[str]:
+    # Ydefault.carrier yalnız 0 zamanında bulunan bir şablondur.
+    return [f for f in writer.field_names() if f != "Ydefault.carrier"]
+
+
 def prune(writer) -> list[str]:
     """Temiz biten koşudan sonra: en yeni N eksiksiz zaman dışındakileri siler, silinen zaman adlarını döndürür."""
     case, keep = Path(writer.case), keep_count(writer.m.run)
+    if keep <= 0:                       # "keep all" ile yazılanlar sonraki koşularda da silinmez
+        if _read(case) is not None:
+            _write(case, _all_times(case))
+        return []
+    return _prune(case, keep, _required(writer), bool(writer.spray))
+
+
+def _prune(case: Path, keep: int, required: list[str], spray: bool, settle: float = 0.0) -> list[str]:
     protected = _read(case)
     if protected is None:
         return []
-    if keep <= 0:                       # "keep all" ile yazılanlar sonraki koşularda da silinmez
-        _write(case, _all_times(case))
-        return []
-    # Ydefault.carrier yalnız 0 zamanında bulunan bir şablondur.
-    required = [f for f in writer.field_names() if f != "Ydefault.carrier"]
     processors = _processors(case)
+    now = time.time()
 
     def complete(d: Path, history: bool) -> bool:
-        return all(_written(d / f) for f in required) and (not history or _written(d / SPRAY_HISTORY))
+        if not all(_written(d / f) for f in required) or (history and not _written(d / SPRAY_HISTORY)):
+            return False
+        return not settle or now - max(p.stat().st_mtime for p in d.iterdir()) >= settle
 
     removed: set[str] = set()
     for group in ([case], processors):
         if not group:
             continue
-        history = bool(writer.spray) and (group is processors or not processors)
+        history = spray and (group is processors or not processors)
         listed = [_times(folder) for folder in group]
         common = set.intersection(*({t for t, d in times.items() if complete(d, history)} for times in listed))
         if len(common) < keep:
@@ -114,3 +131,42 @@ def prune(writer) -> list[str]:
         for d in folder.glob("*" + TRASH):
             shutil.rmtree(d, ignore_errors=True)
     return sorted(removed, key=float)
+
+
+class Watcher:
+    """Koşu sürerken eski zamanları arka planda siler (`with Watcher(writer):` ya da start / stop).
+
+    Ayarlar başlangıçta kopyalanır: arayüzde koşu sırasında yapılan değişiklik süren koşuyu etkilemez. Yazılmakta olan
+    zaman sayıya girmez (SETTLE), böylece diskte her an N eksiksiz zaman bulunur."""
+
+    def __init__(self, writer, interval: float = 30.0, settle: float = SETTLE):
+        self.case, self.keep = Path(writer.case), keep_count(writer.m.run)
+        self.required, self.spray = _required(writer), bool(writer.spray)
+        self.interval, self.settle = interval, settle
+        self.removed: list[str] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.removed += _prune(self.case, self.keep, self.required, self.spray, self.settle)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass                    # çözücü aynı anda yazıyor olabilir; sonraki turda yeniden denenir
+
+    def start(self) -> "Watcher":
+        if self.keep > 0:
+            self._thread.start()
+        return self
+
+    def stop(self) -> list[str]:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+        return self.removed
+
+    def __enter__(self) -> "Watcher":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()

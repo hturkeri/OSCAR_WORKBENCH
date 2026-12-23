@@ -19,6 +19,7 @@ import re
 import shutil
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from workbench.core import hpc
@@ -688,7 +689,7 @@ class OscarSolutionEngine(CellEngine):
                 write_run_state(case, durum="calisiyor")
                 publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=start_iteration,
                         transient=not w.steady)
-                with _GracefulStop(ctx, case, grace) as gs:
+                with self._retention_watch(ctx, w), _GracefulStop(ctx, case, grace) as gs:
                     rc = run_process(app_cmd(inst, solver, [*flags, "-case", cn]), cwd=case, env=env, log=slog.feed,
                                      cancel=gs.kill, log_file=logfile)
                 if gs.kill.is_set():
@@ -756,6 +757,20 @@ class OscarSolutionEngine(CellEngine):
         msg = (f"{solver}: {int(metrics['iterations_done'])} iterasyon, "
                + ("yakınsadı" if converged else "yakınsama ölçütü sağlanmadı"))
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    @staticmethod
+    @contextmanager
+    def _retention_watch(ctx, w):
+        """Çözücü koşarken eski sonuçları siler (foamstudio.core.retention.Watcher); emekli çözücülerde yok."""
+        mod = getattr(load_foamstudio(ctx.settings), "retention", None)
+        if mod is None:
+            yield
+            return
+        with mod.Watcher(w) as watcher:
+            yield
+        if watcher.removed:
+            ctx.log(f"Koşu sırasında eski sonuçlar silindi (son {watcher.keep} saklandı): "
+                    + ", ".join(watcher.removed))
 
     @staticmethod
     def _retention(ctx, fs, w, step: str) -> None:
@@ -893,7 +908,7 @@ class OscarSolutionEngine(CellEngine):
         write_run_state(case, durum="calisiyor")
         publish(ctx, phase="solver", log=logfile, solver=solver, start_iteration=start_iteration,
                 transient=not w.steady)
-        with _GracefulStop(ctx, case, grace) as gs:
+        with self._retention_watch(ctx, w), _GracefulStop(ctx, case, grace) as gs:
             rc = run_process(mpi_cmd(n, solver, sargs) if mpi_cmd else
                              [mpiexec, "-n", str(n), str(inst.exe(solver)), *sargs],
                              cwd=case, env=env, log=slog.feed, cancel=gs.kill, log_file=logfile)
