@@ -11,13 +11,13 @@ os.environ.setdefault("QT_API", "pyside6")
 
 import numpy as np
 import pyvista as pv
-from pyvistaqt import QtInteractor
 from PySide6.QtCore import Qt, Signal, QThread, QSize
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QToolBar, QToolButton, QMenu,
                                QLabel, QApplication)
 
 from ..core.mesh_preview import read_ascii_boundary
 from ..core.postfields import PostContext, compute, quantity
+from .cursor_zoom import CursorZoomInteractor
 from .icons import icon
 
 pv.global_theme.allow_empty_mesh = True
@@ -237,7 +237,7 @@ class GraphicsView(QWidget):
         self.toolbar.setOrientation(Qt.Vertical)
         self.toolbar.setIconSize(QSize(20, 20))
         h.addWidget(self.toolbar)
-        self.plotter = QtInteractor(self)
+        self.plotter = CursorZoomInteractor(self)
         h.addWidget(self.plotter.interactor, 1)
         self.data: CaseData | None = None
         self.ctx = PostContext()
@@ -250,11 +250,9 @@ class GraphicsView(QWidget):
         self.particle_options = {"enabled": False}
         self.background = "gradient"
         self._thread: LoadThread | None = None
-        self._press_pos = None
         self._build_toolbar()
         self._setup_scene()
-        self.plotter.iren.add_observer("RightButtonPressEvent", self._rb_press)
-        self.plotter.iren.add_observer("RightButtonReleaseEvent", self._rb_release)
+        self.plotter.right_clicked.connect(self.probe)
 
     # -------------------------------------------------------------- #
     def _build_toolbar(self):
@@ -297,7 +295,7 @@ class GraphicsView(QWidget):
         tb.addSeparator()
         info = tb.addAction(icon("probe"), "Probe: right-click on the model")
         info.triggered.connect(lambda: self.message.emit(
-            "Mouse: left = rotate, middle / Shift+left = pan, right-drag / wheel = zoom, "
+            "Mouse: left = rotate, middle / Shift+left = pan, right-drag / wheel = zoom at cursor, "
             "right-click = probe value"))
 
     def _setup_scene(self):
@@ -1080,19 +1078,6 @@ class GraphicsView(QWidget):
     # -------------------------------------------------------------- #
     # probing (right click)
     # -------------------------------------------------------------- #
-    def _rb_press(self, obj, ev):
-        self._press_pos = self.plotter.iren.get_event_position()
-
-    def _rb_release(self, obj, ev):
-        if self._press_pos is None:
-            return
-        pos = self.plotter.iren.get_event_position()
-        moved = abs(pos[0] - self._press_pos[0]) + abs(pos[1] - self._press_pos[1])
-        self._press_pos = None
-        if moved > 4:
-            return
-        self.probe(pos)
-
     def probe(self, pos):
         import vtk
         picker = vtk.vtkCellPicker()

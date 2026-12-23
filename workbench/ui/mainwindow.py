@@ -898,7 +898,7 @@ class MainWindow(QMainWindow):
             "7. Hücre sağ tık → Parametreleri Yönet → Parametre Kümesi\n"
             "8. Parametre Kümesi çift tık → Tasarım Noktaları\n"
             "9. DOE / Doğrudan Optimizasyon → Parametre Kümesi'ne otomatik bağlanır\n"
-            "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · Ctrl+tekerlek yakınlaştır · orta tuş kaydır"))
+            "Ctrl+Z / Ctrl+Y geri al / ileri al · Delete sil · tekerlek imleçte yakınlaştır · Shift+tekerlek yatay, orta tuş her yöne kaydır"))
 
     def _ask_close_busy(self, jobs: list[dict]) -> str:
         """Meşgulken ve ayrık hücre işi varken kapanış sorusu: 'detach' | 'stop' | 'cancel'.

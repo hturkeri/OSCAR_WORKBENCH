@@ -8,9 +8,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import (QAction, QDragEnterEvent, QDragMoveEvent, QDropEvent, QFocusEvent, QKeyEvent,  # noqa: E402
-                           QMouseEvent)
+                           QMouseEvent, QWheelEvent)
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from workbench.app import create_app  # noqa: E402
@@ -431,3 +431,44 @@ def test_geometry_double_click_creates_document_then_edits(win, tmp_path):
     st = win.controller.project.cells["A1"].settings
     assert st["pcad"].endswith("geometri.pcad") and st["pcad_owned"] is True
     assert Path(st["pcad"]).is_file()
+
+
+# ------------------------------------------------------------------ yakınlaştırma
+def wheel(view, pos, delta, mods=Qt.NoModifier):
+    vp = view.viewport()
+    e = QWheelEvent(QPointF(pos), QPointF(vp.mapToGlobal(pos)), QPoint(0, 0), QPoint(0, delta), Qt.NoButton, mods,
+                    Qt.NoScrollPhase, False)
+    QApplication.sendEvent(vp, e)
+
+
+@pytest.mark.parametrize("mods", [Qt.NoModifier, Qt.ControlModifier])
+@pytest.mark.parametrize("fx, fy", [(0.5, 0.5), (0.02, 0.03), (0.97, 0.95), (0.3, 0.8)])
+def test_wheel_zooms_about_cursor(win, fx, fy, mods):
+    win.controller.add_system("mihad_corrected")
+    flush()
+    v = win.view
+    v.reset_zoom()
+    pos = QPoint(int(v.viewport().width() * fx), int(v.viewport().height() * fy))
+    before = v.viewportTransform().inverted()[0].map(QPointF(pos))
+    for delta in [120] * 6 + [-120] * 16 + [40] * 9:      # yaklaş, tüm şemadan küçük ölçeğe uzaklaş, dokunmatik yüzey
+        wheel(v, pos, delta, mods)
+        d = v.viewportTransform().map(before) - QPointF(pos)
+        assert max(abs(d.x()), abs(d.y())) <= 0.51, (delta, d)
+    assert v.transform().m11() == pytest.approx(1.15 ** (6 - 16 + 3), rel=1e-6)
+    assert win.zoom_label.text() == f"{v.transform().m11() * 100:.0f}%"
+
+
+def test_zoom_limits_and_shift_wheel(win):
+    v = win.view
+    c = v.viewport().rect().center()
+    for _ in range(30):
+        wheel(v, c, 120)
+    assert v.transform().m11() == pytest.approx(4.0)
+    x = v.horizontalScrollBar().value()
+    wheel(v, c, -120, Qt.ShiftModifier)
+    assert v.horizontalScrollBar().value() > x and v.transform().m11() == pytest.approx(4.0)
+    for _ in range(40):
+        wheel(v, c, -120)
+    assert v.transform().m11() == pytest.approx(0.2)
+    v.reset_zoom()
+    assert v.transform().m11() == 1.0 and v.sceneRect() == win.view.sc.sceneRect()
