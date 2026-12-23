@@ -1,0 +1,12 @@
+# WP2 integrator notes
+- parse_log_lines/parse_log_file take kw `finished: bool|None`, `cancelled: bool`; pass finished=True once job state terminal.
+- job_status_extras(log_path, *, tail, finished) -> also last_lines, progress(float), complete, total_seconds.
+- mesh_result(..., job_id, cwd, run_record, bl_record, finished, max_json_mb): pass cwd = job cfg dir (relative [RECORD]/[BLRECORD] paths). Sections not in include -> None.
+- geometry_cache_dir(cfg, step, ident=None); parse_tessellate_output(lines, *, ident_given=False); geometry.store_parsed(cache_dir, lines, ident_given=...) / load_parsed(cache_dir) must be called by server after tessellate job; inspect_geometry adds cached, step_sha256, cad_vtk itself using geometry_summary.
+- results.record_cfg_text(path) -> cfg text of run record (for compare_runs / diff_cfg). logparse.verdict_from_result.
+- Stage state values English (pending/running/done/skipped/failed/cancelled) + state_tr.
+- Worker: JobSpec kind="quality", result_file="{job_dir}/result.json", cmd [sys.executable,"-I",run_script,"--worker","quality","--case",X,"--out",job_dir/result.json, ...,"--repo",repo]; writes [WORKER] lines to stdout (log). Exit 0 ok /2 user err/1 unexpected; on failure result.json {"ok":false,"error_tr":...}. compare-deep: --worker compare-deep --a X --b Y --out ...
+- compare.compare_results(a,b,cfg_diff) with cfg_diff from cfgtools.diff_cfg_text on record_cfg_text of each source.run_record; deep_job_id filled by server.
+- suggest_patches raises PmMcpError on bad mode/empty geometry; "geometry not inspected" error belongs to server.
+- verdict None while running; "failed" when stage failed or error: lines w/o RESULT.
+- tests/_wp2_shim.py: test-only shim, removable.

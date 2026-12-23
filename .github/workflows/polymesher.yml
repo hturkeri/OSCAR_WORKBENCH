@@ -61,7 +61,7 @@ jobs:
         working-directory: bilesenler/polymesher
         run: |
           ln -sf "$GMSH/lib/libgmsh.so.5.0" /tmp/gmsh/libgmsh.so
-          g++ -O2 -std=c++17 -fopenmp -Wall -Wextra polyMesher.cpp -I"$GMSH/include" -L/tmp/gmsh -lgmsh \
+          g++ -O2 -std=c++17 -fopenmp -Wall -Wextra polyMesher.cpp quality/engine.cpp quality/native.cpp review15/src/surface6.cpp -I. -I"$GMSH/include" -L/tmp/gmsh -lgmsh \
             -Wl,-rpath,"$GMSH/lib" -o polyMesher
           ./polyMesher 2>&1 | head -1
 

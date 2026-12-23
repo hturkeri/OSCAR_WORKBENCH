@@ -1,0 +1,11 @@
+# WP3 integrator notes
+- Catalog: 162 keys (110 readConfig, 18 pm_captrans, 34 pm_dual). Snapshot polymesher_mcp/data/cfg_keys_snapshot.json must ship.
+- create_cfg_text extra kw: include_default_patch=False (pass from suggest_patches when unassigned faces remain), bbox=None (from inspect_geometry -> min/maxSize), surface_load, surface_save. template: workbench_default | gui_new_geometry | cfg path | raw text.
+- file_refs(parsed, cfg_dir, sandbox=None) -> role, raw, resolved, mode, exists, allowed, line.
+- parse_cfg_text(text, catalog=None) fills unknown_keys; read_cfg must add path, text, file_refs.
+- diff_cfg_text(a,b,*,rules=None,catalog=None) -> + summary_tr; repeated keys compared as lists.
+- load_catalog accepts ServerConfig or mesher_dir.
+- Validation items have `code`; missing geometry/boiBody = error code "input_missing" -> start_mesh_job must block. Missing surfaceLoad = note.
+- literal @walls in validated cfg = warning.
+- effective_cfg_text adds `threads <cap>` when missing; lowers tetThreads/surfaceThreads.
+- list_docs/read_doc entries carry uri_name ('/'->'--').

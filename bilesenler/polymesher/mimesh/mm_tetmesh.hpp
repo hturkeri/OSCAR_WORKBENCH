@@ -162,7 +162,7 @@ struct SizedPointSearch
             cls.push_back(std::move(c));
         }
     }
-    bool near(const double* x, double hx, std::size_t* seen = nullptr) const // seen: counts the points looked at
+    bool nearPoint(const double* x, double hx, std::size_t* seen = nullptr) const // seen: counts the points looked at
     {
         for (const Class& c : cls)
             if (c.grid.any(x, f * (hx + c.hMax), [&](int k, double d2) {
@@ -549,7 +549,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 hint = T;
                 const double hx = size(x);
                 // (a boundary point closer than latticeGap x the mean of the two sizes)
-                if (!wall.near(x, hx)) pts.insert(pts.end(), x, x + 3), ptet.push_back(T);
+                if (!wall.nearPoint(x, hx)) pts.insert(pts.end(), x, x + 3), ptet.push_back(T);
             }
         }
         std::vector<double> pts;

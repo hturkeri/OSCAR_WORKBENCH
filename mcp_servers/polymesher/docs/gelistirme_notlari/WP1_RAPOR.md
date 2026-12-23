@@ -1,0 +1,15 @@
+# WP1 integrator notes
+- PmMcpError(message_tr, *, code="error", details=None); .code .details .to_dict(). Codes: path_denied, path_readonly, path_invalid, not_found, max_jobs, lock_conflict, not_allowed, invalid, start_failed, io_error, config, import_error, qt_loaded, lock_timeout.
+- ServerConfig extra: deny_write, warnings_tr, jobs_dir, server_log, exe_image, ensure_dirs(). config.RUN_SCRIPT, config.find_repo_root().
+- Roots: repo(ro), work(rw), mesher(ro if outside repo), state(ro if outside), extraN.
+- sandbox.check_path_syntax(s,*,windows,unc_allowed).
+- pmlib: quiet_stdout(), qt_modules_loaded(), numpy_version(); auto init.
+- textdecode: split_lines, read_lines(path,max_bytes=None), read_text.
+- procutil.spawn_detached(cmd,cwd,env,*,stdout_path=None)
+- JobStore.job_dir(job_id); JobRecord.to_dict(); list(limit=0)=all.
+- `{job_dir}` placeholder in cmd/outputs/result_file is substituted: use `--out {job_dir}/result.json` and result_file="result.json".
+- env_extra only PM_DIAG, PM_JT_DIAG, PM_MCP_*. JobStore.start accepts only configured exe, dev prefix, or sys.executable.
+- States: done (rc0), error (rc!=0 / max runtime), lost, cancelled. Reasons Turkish.
+- __main__ already implements serve path: build_server(cfg).run("stdio"); logs to stderr+server.log; prunes old jobs. WP4 must NOT edit __main__ unless needed.
+- Thread-cap and disk-free checks are server.py/cfgtools responsibility.
+- read_log reads whole log; for tails on big logs use textdecode.read_lines(max_bytes=...).
