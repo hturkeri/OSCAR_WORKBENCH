@@ -68,6 +68,9 @@ CFG_RULES = {
     "cellEdgeFactor": V, "planarVolumeKeep": V, "planarSoftNonOrtho": V, "meshFormat": V,
     # diagnostics light (default since v27) | full: log / report detail only, never the mesh
     "diagnostics": NONE,
+    # diagnosis files next to the mesh (docs/tani_ciktilari.md): constant/polyMesh/sets, polymesher_tani.json and the
+    # 0/katmanNo, 0/sutunNo, 0/taniKodu fields; the mesh files (points, faces, owner, neighbour, boundary) stay the same
+    "diagSets": NONE, "diagFields": NONE,
     # full debug report (polyMesher debug off|on|full, debugFile): log / report files only, never the mesh
     "debug": NONE, "debugFile": NONE,
     # v25: local repair of poor seeded tets (TET stage of the volume run)

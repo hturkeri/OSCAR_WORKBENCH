@@ -82,6 +82,7 @@ SPECIAL_SYNTAX: dict[str, tuple[str, str, list[str]]] = {
     "runRecord": ("path", "runRecord <dosya>|off", []),
     "capRecord": ("path", "capRecord <dosya>|off", []),
     "capSizeReach": ("complex", "capSizeReach <tam> <bitiş>", []),
+    "diagSets": ("enum", "diagSets auto|on|off", ["auto", "on", "off"]),
 }
 
 #: sayısal sınırlar: key -> (min, max, min_exclusive, max_exclusive)  (None = sınırsız)
@@ -123,7 +124,7 @@ DEFAULT_FORCE: dict[str, Any] = {
     "sizeFaceLinks": "on", "sizeCompare": "off", "capStart": "off", "capThicknessRatio": 3, "capGapCells": 2,
     "surfaceCurvature": "off", "gapCells": 0, "narrowFaceCells": 0, "narrowFaceSpread": 0,
     "layerThicknessSmooth": "off", "layerNarrowEdges": "off", "maxVolumeRatio": "off", "layers": None,
-    "capSizeReach": "3 8", "keepStages": None, "layerJunctionThinning": "auto",
+    "capSizeReach": "3 8", "keepStages": None, "layerJunctionThinning": "auto", "diagSets": "auto",
 }
 #: üst bilgide / DERLEME'de olmayan anahtarlar için kısa İngilizce açıklama
 SUPPLEMENTAL_DOC: dict[str, str] = {
@@ -166,6 +167,9 @@ DEFAULT_NOTES_TR: dict[str, str] = {
     "capSizeReach": "3 8 (tam etki / bitiş, kapak boyutu katı olarak).",
 }
 
+#: run_settings.TIPS içinde ipucu olan ama arayüzün cfg'ye yazmadığı anahtarlar (``gui_exposed`` yanlış çıkmasın)
+TIP_ONLY_KEYS = frozenset({"diagSets", "diagFields"})
+
 _CATEGORY_EXACT = {
     "geometry": "geometry", "scale": "geometry", "patch": "geometry", "defaultPatch": "geometry",
     "minSize": "sizing", "maxSize": "sizing", "growthRate": "sizing", "curvatureAngle": "sizing",
@@ -178,7 +182,7 @@ _CATEGORY_EXACT = {
     "output": "output", "meshFormat": "output", "renumber": "output", "surfaceOnly": "output",
     "surfaceSave": "output", "surfaceLoad": "output",
     "threads": "threads", "tetThreads": "threads", "surfaceThreads": "threads", "tetReproducible": "threads",
-    "diagnostics": "diagnostics",
+    "diagnostics": "diagnostics", "diagSets": "diagnostics", "diagFields": "diagnostics",
     "blRecord": "records", "runRecord": "records", "keepStages": "records", "capRecord": "records",
     "orthoPolish": "layers", "layers": "layers",
     "boi": "boi", "boiBody": "boi", "boiBelowMinSize": "boi",
@@ -780,7 +784,7 @@ def build_catalog(mesher_dir: Path) -> dict[str, Any]:
     derleme = parse_derleme(_read(derleme_path), known | set(header_docs)) if derleme_path.is_file() else {}
     tips = _load_tips(mesher_dir)
     rules = _load_cfg_rules(mesher_dir)
-    gui_keys = _gui_written_keys(mesher_dir)
+    gui_keys = _gui_written_keys(mesher_dir) - TIP_ONLY_KEYS
 
     # doc_only anahtarlar: belgelenmiş ama hiçbir ayrıştırıcıda olmayan camelCase başlıklar
     for k, d in header_docs.items():

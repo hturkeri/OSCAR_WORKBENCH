@@ -59,7 +59,7 @@ def test_catalog_has_every_readconfig_key(catalog, by_key):
     assert all(by_key[k]["recognised_by"] == "readConfig" for k in keys)
     assert catalog["stats"]["readConfig"] >= 110
     assert catalog["catalog_version"] == keyref.CATALOG_VERSION
-    assert catalog["release_version"] == "v33.2"
+    assert re.fullmatch(r"v\d+(\.\d+)*", catalog["release_version"])    # SURUM_NOTLARI_v*.txt içindeki en yeni sürüm
     assert len(catalog["source"]["cpp_sha256"]) == 64
 
 
@@ -102,6 +102,32 @@ def test_defaults_spot_check(by_key):
     # işaretçi (negatif) varsayılanlar boş bırakılır, nedeni notta yazılır
     assert by_key["minSize"]["default"] is None and by_key["minSize"]["default_note_tr"]
     assert by_key["maxCellSize"]["default"] is None
+
+
+def test_diag_keys(by_key):
+    """Tanı çıktısı anahtarları (docs/tani_ciktilari.md): katalogda, anlık görüntüde, 'ağı değiştirmez' sınıfında."""
+    s, f = by_key["diagSets"], by_key["diagFields"]
+    assert s["type"] == "enum" and s["values"] == ["auto", "on", "off"] and s["default"] == "auto"
+    assert s["syntax"] == "diagSets auto|on|off"
+    assert f["type"] == "onoff" and f["default"] == "off"
+    for e in (s, f):
+        assert e["recognised_by"] == "readConfig" and e["category"] == "diagnostics"
+        assert e["affects"] == "none" and e["affects_unclassified"] is False        # pmgui.rev_deps: ağı değiştirmez
+        assert e["doc_en"] and e["doc_tr_tooltip"] and not e["gui_exposed"]
+    assert "polymesher_tani.json" in s["doc_en"] and "taniKodu" in f["doc_en"]
+    snap = {e["key"]: e for e in json.loads(keyref.SNAPSHOT_PATH.read_text(encoding="utf-8"))["entries"]}
+    assert snap["diagSets"]["values"] == ["auto", "on", "off"] and snap["diagFields"]["affects"] == "none"
+
+
+def test_diag_keys_validate(catalog):
+    from polymesher_mcp import cfgtools
+
+    def V(text):
+        return cfgtools.validate(text, cfg_dir=Path("/nonexistent_dir"), sandbox=None, catalog=catalog, max_threads=2)
+    ok = V("geometry a.step\ndiagSets on\ndiagFields on\n")
+    assert not [e for e in ok["errors"] + ok["warnings"] if e.get("key") in ("diagSets", "diagFields")]
+    bad = V("geometry a.step\ndiagSets belki\n")
+    assert [e for e in bad["errors"] if e.get("key") == "diagSets" and e.get("code") == "enum"]
 
 
 def test_values_types_and_ranges(by_key):

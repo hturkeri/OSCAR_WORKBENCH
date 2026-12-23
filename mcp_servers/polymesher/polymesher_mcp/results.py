@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from . import logparse
+from . import tani as tani_mod
 
 DEFAULT_INCLUDE = ("stages", "quality", "bl", "records", "warnings")
 ALL_INCLUDE = DEFAULT_INCLUDE + ("planar", "volratio", "surface", "polymesh_check")
@@ -332,6 +333,8 @@ def _fit(res: dict, limit: int = MAX_RESULT_CHARS) -> dict:
     cut: list[str] = []
     steps = [("run_record.asamalar", lambda r: r.get("run_record") and r["run_record"].update(asamalar=[])),
              ("surface", lambda r: r.update(surface=None)),
+             ("tani.en_kotu", lambda r: [k.update(en_kotu=k.get("en_kotu", [])[:1])
+                                         for k in (r.get("tani") or {}).get("kumeler", [])]),
              ("planar", lambda r: r.update(planar=None)),
              ("bl.request", lambda r: r.get("bl") and r["bl"].update(request=None)),
              ("quality.tetq", lambda r: r.get("quality") and r["quality"].update(tetq=[])),
@@ -359,7 +362,12 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
     surface, polymesh_check).  Extra keyword arguments beyond the plan: ``job_id`` (copied to ``source``), ``cwd``
     (the job's working directory: base of the relative ``[RECORD]``/``[BLRECORD]`` paths of the log), explicit
     record paths, ``finished`` (the process ended: a stage left running is reported as failed) and ``max_json_mb``
-    (see ``summarize_bl_record``)."""
+    (see ``summarize_bl_record``).
+
+    With the ``quality`` section and a ``<foam_case>/polymesher_tani.json`` that belongs to the mesh (schema
+    ``polymesher-tani/1``, same cell count), the result also has the short ``tani`` block of ``tani.tani_block``
+    (counts, per set: name, count, bounding box, kind counts, the 3 worst cells / faces).  Without the file (older
+    polyMesher, clean mesh with ``diagSets auto``, ``diagSets off``) the key is absent and nothing else changes."""
     inc = set(DEFAULT_INCLUDE) if include is None else {str(x) for x in include}
     log_path = Path(log_path) if log_path else None
     foam_case = Path(foam_case) if foam_case else None
@@ -489,4 +497,9 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
         res["surface"] = s
     if log.get("log_truncated"):
         res["log_truncated"] = True
+    if "quality" in inc and foam_case is not None:
+        blk = tani_mod.tani_block(tani_mod.read_tani(foam_case, cells=mesh.get("cells"), faces=mesh.get("faces")))
+        if blk is not None:
+            res["tani"] = blk
+            res["files"][tani_mod.FILE_NAME] = _file_info(Path(blk["path"]))
     return _fit(res)

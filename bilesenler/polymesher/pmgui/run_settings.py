@@ -176,6 +176,20 @@ TIPS = {
     "surfaceImprove": "surfaceImprove on|off (varsayılan kapalı): BL'den önce CAD'e kısıtlı yüzey düğümü düzenleme "
                       "(geri almalı; köşe düğümleri sabit). Yüzey üçgen kalitesini küçük ölçüde artırır; aşağı "
                       "akışta karışık küçük değişiklikler görüldü.",
+    # tanı çıktıları (docs/tani_ciktilari.md): arayüz bu iki satırı yazmaz (arka uç varsayılanı geçerlidir); ağ
+    # dosyalarını değiştirmezler (pmgui.rev_deps: hiçbir çıktıyı eskitmez)
+    "diagSets": "diagSets auto|on|off (varsayılan auto): tanı çıktıları. constant/polyMesh/sets altına kötü hücre / "
+                "yüz kümeleri (kotuHucreler, nonOrthoHucreler, carpikHucreler, gecersizHucreler, dusukOQHucreler, "
+                "nonOrthoYuzler, carpikYuzler, gecersizYuzler) ve vaka klasörüne polymesher_tani.json (sayılar, küme "
+                "başına sınırlayıcı kutu, en kötü 10 kayıt) yazılır. auto: yalnız sınır dışı hücre / yüz ya da "
+                "ortogonal kalitesi 0,1 altında hücre varsa; on: JSON her zaman (boş küme dosyası yazılmaz); off: "
+                "hiçbir şey. Ağı değiştirmez: points / faces / owner / neighbour / boundary aynı kalır. Yalnız "
+                "OpenFOAM çıktısında çalışır. Ortam değişkeni PM_TANI=off|auto|on|alan bu anahtarı ezer.",
+    "diagFields": "diagFields on|off (varsayılan kapalı): vaka klasörünün 0/ altına katmanNo (0 = çekirdek, 1..n = "
+                  "duvardan itibaren katman), sutunNo (katman sütunu kimliği, çekirdekte -1) ve taniKodu (bit "
+                  "toplamı: 1 non-ortogonal, 2 çarpık, 4 geçersiz, 8 ortogonal kalite < 0,1) alanları "
+                  "(volScalarField, ASCII) yazılır; ParaView ve FoamStudio'da hücre dizisi olarak görünür. Ağı "
+                  "değiştirmez. Ortam değişkeni PM_TANI=alan ikisini de açar.",
 }
 
 

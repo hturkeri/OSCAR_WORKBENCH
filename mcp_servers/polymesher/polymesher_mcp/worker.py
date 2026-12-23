@@ -160,8 +160,15 @@ def run_quality(args) -> dict:
             audit = _compact_audit(_jsonable(pd.denetle(mesh, kimlik={"ad": case.name, "kaynak": str(case)})))
         except Exception as exc:  # noqa: BLE001
             audit = {"error_tr": f"Bağımsız denetim çalışmadı: {type(exc).__name__}: {exc}"[:300]}
+    tani_blk = None
+    try:  # polyMesher'in kendi tanı özeti varsa (polymesher_tani.json) hesaplanan ölçütlerin yanına kısa hali eklenir
+        from . import tani as tani_mod
+        tani_blk = tani_mod.tani_block(tani_mod.read_tani(case, cells=mesh.n_cells, faces=mesh.n_faces))
+    except Exception:  # noqa: BLE001 - tanı yalnız ek bilgidir
+        tani_blk = None
     return {
-        "ok": True, "kind": "quality", "case": str(case), "elapsed_s": round(time.perf_counter() - t0, 3),
+        "ok": True, "kind": "quality", "source": "computed", "case": str(case),
+        "elapsed_s": round(time.perf_counter() - t0, 3),
         "mesh": {"cells": mesh.n_cells, "faces": mesh.n_faces, "internal_faces": mesh.n_internal,
                  "points": mesh.n_points,
                  "patches": [{"name": p.name, "type": p.type, "n_faces": p.size} for p in mesh.patches][:100]},
@@ -169,6 +176,7 @@ def run_quality(args) -> dict:
         "validation": {"ok": bool(rd["ok"]), "issues": issues, "info": rd.get("info")},
         "metrics": entries,
         "audit": audit,
+        **({"tani": tani_blk} if tani_blk is not None else {}),
     }
 
 

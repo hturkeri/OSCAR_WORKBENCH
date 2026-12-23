@@ -34,6 +34,8 @@ def kos(dizin, ek_cfg=(), ortam=None, is_parcacigi=2):
     with open(os.path.join(dizin, "keskin_kama.cfg"), "w", encoding="utf-8") as f:
         f.write(cfg)
     env = dict(os.environ, PM_THREADS=str(is_parcacigi), OMP_NUM_THREADS=str(is_parcacigi))
+    # keskin kenarda katman dusurme (PM_BL_CONST_DROP) bu vakayi temizler; kumelerin dolu olmasi icin eski davranis
+    env["PM_BL_CONST_DROP"] = "0"
     env.pop("PM_TANI", None)
     env.update(ortam or {})
     o = subprocess.run([IKILI, "keskin_kama.cfg"], cwd=dizin, env=env, capture_output=True, text=True, errors="replace")

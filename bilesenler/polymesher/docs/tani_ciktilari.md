@@ -96,6 +96,36 @@ Tutarlılık (JSON `katman` bloğu): her sütunda katmanlar 1..n birer kez bulun
 
 Günlük satırı: `[TANI] kume=<n> <ad>=<sayı> ... ; kotuHucreler: katman .., gecis .., cekirdek ..; ozet <json>`.
 
+## Arayüzde ve MCP sunucusunda kullanım
+
+**polyMesher arayüzü** (`pmgui/tani.py`, `pmgui/ayar_widgets.py` `TaniSummary`, `polymesher_gui.py` `_tani_refresh` /
+`_tani_overlay`; test `tests/test_tani_gui.py`). Gösterilen hacim ağının vaka klasöründe `polymesher_tani.json` varsa
+Hacim Ağı panelinde, "Hacim geçişi" özetinin altında **Kötü hücreler (tanı)** bölümü açılır:
+
+- üst satır: sınır dışı hücre sayısı (katman / geçiş / çekirdek dağılımıyla), sınır üstü yüz sayıları, ortogonal kalitesi
+  eşiğin altındaki hücre sayısı;
+- küme listesi: boş olmayan kümeler (`Sınır dışı hücreler (kotuHucreler): n` ...); seçilen kümenin tür sayıları ve kutusu;
+- tablo: kümenin en kötü kayıtları (en çok 10). Hücre kümesinde Hücre, Tür, Katman, Sütun, Değer, Merkez; yüz kümesinde
+  Yüz, Tür, Sahip, Komşu, Değer, Merkez. Çekirdek hücresinde katman / sütun `-` yazılır. Merkez ve kutu ağ dosyasının
+  (`points`) birimindedir;
+- **Kümeyi 3B görünümde göster**: seçili kümenin hücrelerini (kümenin dış yüzleriyle: bir yanı kümede, öbür yanı dışında olan
+  iç yüzler ve kümedeki hücrelerin sınır yüzleri) ya da yüz kümesinin yüzlerini görüntüleyicinin katman (overlay)
+  düzeneğiyle vurgular; kimlikler `constant/polyMesh/sets/<ad>` dosyasından okunur. Tablodan bir satır seçilirse yalnız o
+  hücre / yüz vurgulanır. Küme dosyası yoksa JSON'daki `en_kotu` kayıtları gösterilir. İçte kalan hücreler için Saydam
+  gösterimi ya da Kesit Düzlemi kullanılır. Periyodik çift önizlemesi aynı katmanı kullanır; önizleme gösterilirken onun
+  önceliği vardır, bitince küme geri gelir.
+
+Dosya yoksa, bozuksa ya da hücre / yüz sayısı gösterilen ağla tutmuyorsa bölüm görünmez; arayüz eskisi gibi çalışır. Arayüzün
+kendi koşusunda `polymesher_tani.json` ağla birlikte vaka klasörüne taşınır (kümeler `constant/polyMesh` ile birlikte gelir); bu
+koşu dosyayı yazmadıysa eski kopya silinir. Arayüz `diagSets` / `diagFields` satırlarını cfg'ye yazmaz (arka uç varsayılanı
+`auto` / `off` geçerlidir); iki anahtar `pmgui/rev_deps.py` içinde "hiçbir çıktıyı eskitmez" sınıfındadır ve ipuçları
+`pmgui/run_settings.py` `TIPS` içindedir. `diagFields on` ile yazılan `0/` alanlarını arayüz taşımaz ve göstermez.
+
+**MCP sunucusu** (`mcp_servers/polymesher/polymesher_mcp/tani.py`; `mcp_servers/polymesher/README.md` "Tanı çıktıları"):
+`get_mesh_result` sonuca kısa `tani` bloğunu ekler (sayılar; küme başına ad, sayı, kutu, tür sayıları, en kötü 3 kayıt);
+`check_mesh_quality` dosya varsa kötü hücre / yüz yerlerini ağı yeniden okumadan oradan verir (`source: tani_json`), yoksa
+ölçütleri hesaplar (`source: computed`).
+
 ## Maliyet
 
 Kümeler yazılacaksa son ağda bir ek `checkQuality` geçişi ve hücre → yüz listesi kurulur (WRITE içinde

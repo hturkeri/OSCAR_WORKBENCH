@@ -1,11 +1,11 @@
 """Widgets of the volume / surface option groups and of their result summaries (driven by pmgui.run_log, which has
 no Qt): a collapsed-by-default option group, the face-planarity result, the volume-transition ('Hacim geçişi')
-summary and the surface size-field summary.  Colours come from the theme (style sheet object names, TOKENS); a state is
+summary, the surface size-field summary and the diagnosis ('Kötü hücreler') summary of pmgui.tani.  Colours come from the theme (style sheet object names, TOKENS); a state is
 never shown by colour alone (a warning carries the ⚠ sign and a text)."""
-from PyQt5 import QtGui, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
-from . import run_log
+from . import run_log, tani
 from .bl_widgets import _restyle
 from .theme import TOKENS
 
@@ -328,3 +328,134 @@ class SurfSummary(_Panel):
         _restyle(self.lbl_warn, "statusWarn")
         self.lbl_warn.setVisible(bool(warns))
         self.setVisible(True)
+
+
+class TaniSummary(_Panel):
+    """'Kötü hücreler (tanı)': the diagnosis summary the backend writes next to the mesh (<case>/polymesher_tani.json,
+    docs/tani_ciktilari.md).  Counts, a set selector, the worst cells / faces of the chosen set (kind, layer, column,
+    value, centre) and a check box that asks the main window to show the set in the 3D view (``changed`` signal; the
+    window draws it with the viewer overlay).  Hidden when the case has no such file (older backend, clean mesh)."""
+
+    changed = QtCore.pyqtSignal()  # the set, the selected row or the 'show' box changed
+
+    def __init__(self, parent=None):
+        super().__init__("Kötü hücreler (tanı)", parent)
+        self.lbl_head.setToolTip("Arka ucun ağın yanına yazdığı tanı özeti (polymesher_tani.json) ve kötü hücre / yüz "
+                                 "kümeleri (constant/polyMesh/sets). Ağ dosyaları değişmez; ParaView'da aynı kümeler "
+                                 "foamToVTK -cellSet kotuHucreler ile açılır.")
+        self.lbl_info = self._label()
+        self.cb_set = QtWidgets.QComboBox()
+        self.cb_set.setAccessibleName("Tanı kümesi")
+        self.cb_set.setToolTip("Gösterilecek küme: sınır dışı hücreler, non-ortogonal / çarpık / geçersiz hücreler ve "
+                               "yüzler, ortogonal kalitesi düşük hücreler. Yalnız boş olmayan kümeler listelenir.")
+        self.v.addWidget(self.cb_set)
+        self.lbl_set = self._label()
+        self.tbl = self._table("taniWorst", "En kötü hücreler / yüzler tablosu")
+        self.tbl.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.tbl.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.chk_show = QtWidgets.QCheckBox("Kümeyi 3B görünümde göster")
+        self.chk_show.setToolTip("Seçili kümenin hücrelerini (dış yüzleriyle) ya da yüzlerini 3B görünümde vurgular. "
+                                 "Tablodan bir satır seçilirse yalnız o hücre / yüz vurgulanır. İçte kalan hücreler "
+                                 "için Saydam gösterimi ya da Kesit Düzlemi'ni kullanın.")
+        self.v.addWidget(self.chk_show)
+        self.lbl_note = self._label(False)
+        self.lbl_note.setObjectName("hint")
+        self._sets = []
+        self._ids = []
+        self.cb_set.currentIndexChanged.connect(self._set_changed)
+        self.tbl.itemSelectionChanged.connect(self.changed)
+        self.chk_show.toggled.connect(self.changed)
+        self.clear()
+
+    def clear(self):
+        had = getattr(self, "data", None) is not None
+        self.setVisible(False)
+        self.data = None
+        self._sets, self._ids = [], []
+        for w in (self.cb_set, self.chk_show, self.tbl):
+            w.blockSignals(True)
+        self.cb_set.clear()
+        self.chk_show.setChecked(False)
+        self.tbl.setRowCount(0)
+        for w in (self.cb_set, self.chk_show, self.tbl):
+            w.blockSignals(False)
+        self.lbl_note.setText("")
+        self.lbl_note.setVisible(False)
+        if had:
+            self.changed.emit()  # the window removes the set from the 3D view
+
+    def show_data(self, data):
+        """Fill from a diagnosis dict (pmgui.tani.read); None / no usable set: hidden."""
+        sets = tani.sets(data) if data else []
+        if not sets:
+            self.clear()
+            return
+        keep = self.current_name()
+        self.data, self._sets = data, sets
+        self.lbl_info.setText(tani.summary_text(data))
+        self.cb_set.blockSignals(True)
+        self.cb_set.clear()
+        for k in sets:
+            self.cb_set.addItem(tani.set_title(k), k["ad"])
+        names = [k["ad"] for k in sets]
+        self.cb_set.setCurrentIndex(names.index(keep) if keep in names else 0)
+        self.cb_set.blockSignals(False)
+        self._fill_set()
+        self.setVisible(True)
+        self.changed.emit()
+
+    def _set_changed(self, *_):
+        self._fill_set()
+        self.changed.emit()
+
+    def _fill_set(self):
+        k = self.current_set()
+        self.tbl.blockSignals(True)
+        self.tbl.clearSelection()
+        if k is None:
+            self.tbl.setRowCount(0)
+            self.tbl.blockSignals(False)
+            return
+        header, rows, self._ids, val = tani.worst_rows(k)
+        self.lbl_set.setText("\n".join(t for t in (tani.kind_text(k), tani.box_text(k)) if t))
+        self.lbl_set.setToolTip("Tür: katman = sınır tabakası hücresi, geçiş = bir katman hücresiyle yüz paylaşan "
+                                "çekirdek hücresi, çekirdek = diğerleri. Kutu ve merkez ağ dosyasının (points) "
+                                "birimindedir.")
+        self.tbl.setColumnCount(len(header))
+        self.tbl.setHorizontalHeaderLabels(header)
+        self.tbl.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, txt in enumerate(row):
+                it = QtWidgets.QTableWidgetItem(txt)
+                if c not in (1, len(row) - 1):  # numbers right; kind and centre left
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                it.setToolTip(f"{header[c]}: {txt}" + (f" ({val})" if header[c] == "Değer" else ""))
+                self.tbl.setItem(r, c, it)
+        self.tbl.setVisible(bool(rows))
+        if rows:
+            _fit_table(self.tbl, stretch=False)
+            self.tbl.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+            self.tbl.horizontalHeader().setStretchLastSection(True)
+        self.tbl.blockSignals(False)
+
+    def current_name(self):
+        return self.cb_set.currentData() if self.cb_set.count() else None
+
+    def current_set(self):
+        i = self.cb_set.currentIndex()
+        return self._sets[i] if 0 <= i < len(self._sets) else None
+
+    def selected_ids(self):
+        """Ids of the selected table row ([id]) or None when no row is selected (= the whole set)."""
+        rows = sorted({i.row() for i in self.tbl.selectedIndexes()})
+        return [self._ids[r] for r in rows if r < len(self._ids)] or None
+
+    def show_requested(self):
+        return self.data is not None and self.chk_show.isChecked()
+
+    def set_note(self, text):
+        self.lbl_note.setText(text)
+        self.lbl_note.setVisible(bool(text))
+
+    def rows_text(self):
+        return [[self.tbl.item(r, c).text() for c in range(self.tbl.columnCount())] for r in range(self.tbl.rowCount())]

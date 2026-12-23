@@ -451,6 +451,64 @@ polyMesher'ın `--faces-json` ve `--split` kiplerini içeren güncel derlemesi g
 olsa da tam ağ üretilir ve neden Mesajlar'da yazar. Hücrenin durum önbelleği hücre klasöründeki `yerel_durum`
 dizinindedir (disk: yaklaşık ağ kadar). Ayrıntı: `bilesenler\polymesher\docs\yerel_yeniden_ag.md`.
 
+**Boyut sürekliliği (bölgeden bağımsız boyut alanı).** Kesilmiş bir bölge yalnız kendi parçasını gördüğünde aynı CAD yüzünün
+parçaları bölgeden bölgeye farklı boy alabilir (`faceSizing auto` / `uniform`). Bunu önlemek için yerel yeniden ağlama, tek
+parça modelin boyut alanını bir kez kaydedip bölgelere taşır. Aşağıdaki polyMesher cfg anahtarlarını `pmyerel` kendisi yazar;
+elle eklemeniz gerekmez, bölge cfg'lerinde ve günlükte görürsünüz:
+
+| Anahtar / değişken | Değer | Anlam |
+|---|---|---|
+| `sizeRecordWrite` | `<dosya>` (ör. `boyut_tam.pmb`) | Tek seferlik bölgeli kuruluşta tek parça modelin yüzey geçiş-1 boyut alanını yazar: her CAD yüzünün boyu ve `auto` kipinde kademeli alanın kaynakları. `faceSizing auto` ya da `uniform` ister. |
+| `sizeRecordOnly` | `on` | `sizeRecordWrite` ile birlikte: yalnız geçiş-1 yapılır, kayıt yazılır, ağ üretilmez (ölçülen süre 0.12 s). |
+| `sizeRecordRead` | `<dosya>` (ör. `boyut.pmb`) | Bölge cfg'sine yazılır: kayıttaki yüz boyları aynen kullanılır, bölgenin dışındaki kaynaklar kademeli alana eklenir. Kayıtta olmayan yüzler (arayüz yüzleri, yeni yüzler) eskisi gibi hesaplanır. |
+| `interfaceSizing` | `off` (varsayılan), `on` ya da `buffer` | Okuyan bölge, dondurulmuş arayüzün gerçek kenar boylarını boyut kaynağı yapar. `on`: üst sınır. `buffer`: ayrıca alt sınır (tampon halka). `pmyerel`de `--arayuz-boyut` / `calistir(..., arayuz_boyut=...)`; ortam `PM_ARAYUZ_BOYUT=0` her zaman kapatır. |
+| ortam `PMYEREL_BOYUT` | `0` = kapalı | Boyut kaydını kapatır: kayıt üretilmez, bölge cfg'leri kayıtsız haliyle aynıdır (`pmyerel`de `--boyut-kapali` / `calistir(..., boyut=False)` ile aynı). polyMesher tarafında `PM_BOYUT_KAYDI=0` `sizeRecordRead` satırını yok sayar. |
+
+Ölçüm (eksenel swirler sektörü, `mesher mimesh`, 3 katman): kayıt yokken bölünmüş ağ tek parça ağın 0.583 katı hücre içeriyor
+ve arayüzün iki yanındaki hücrelerin hacim oranı ortancası 1.54 oluyordu; kayıtla 1.032 kat ve 1.09 / 1.08. Tek eğri yüzü
+tümüyle tasarım bölgesinde kalan vakada (delikli kutu) kayıt ağı değiştirmez. `graded` / `local` kiplerinde kayıt üretilmez;
+`sizeRecord*` anahtarlarını bilmeyen eski polyMesher ile uyarı verilip kayıtsız davranışa dönülür. `interfaceSizing` aynı
+ölçümde kayıt varken ölçülebilir ek kazanç vermedi; `buffer` kayıtsız koşuda ortancayı 1.54'ten 1.19–1.23'e indirdi ama dar
+katmanlı bir tasarım bölgesinde bölgeyi geçersiz yapıp tam ağa dönüşe yol açtı. Bu yüzden varsayılanı kapalıdır.
+
+İlk değişikliğin maliyeti: önceki ağ tek parçaysa ilk yerel değişiklik bütün bölgeleri bir kez ağlar (`bolgeli_ilk`) ve tek
+parça ağdan uzun sürebilir (ölçüm: 99 804 hücreli delikli kutuda tek parça 10.7 s, `bolgeli_ilk` toplam 16.7 s). Tasarım
+bölgesini baştan biliyorsanız `yerel_bolge_eksen` + `yerel_bolge_konumlar` ile ilk ağı bölgeli kurun: kuruluş maliyeti ilk ağa
+taşınır ve ilk değişiklik doğrudan `yerel` olur (aynı vakada 4.8 s). Ayrıntı ve bütün ölçümler:
+`bilesenler\polymesher\docs\yerel_yeniden_ag.md` bölüm 2.7, 4b, 4c.
+
+## 5e. Ağ tanı çıktıları (kötü hücreler nerede?)
+
+polyMesher, sınır dışı hücre / yüz ya da ortogonal kalitesi 0,1 altında hücre olan her koşunun sonunda ağın yanına tanı
+dosyaları yazar. Ağ dosyaları (`points`, `faces`, `owner`, `neighbour`, `boundary`) bundan etkilenmez.
+
+| Çıktı | Yer | İçerik |
+|---|---|---|
+| Kümeler | `<vaka>\constant\polyMesh\sets\` | `cellSet`: `kotuHucreler` (günlükteki "cells below the limits"), `nonOrthoHucreler`, `carpikHucreler`, `gecersizHucreler`, `dusukOQHucreler`. `faceSet`: `nonOrthoYuzler`, `carpikYuzler`, `gecersizYuzler`. Boş küme dosyası yazılmaz. |
+| Özet | `<vaka>\polymesher_tani.json` | Sayılar, küme başına sınırlayıcı kutu, tür sayıları (`katman` / `gecis` / `cekirdek`) ve en kötü 10 kayıt (merkez, değer, tür, katman, sütun). |
+| Alanlar (isteğe bağlı) | `<vaka>\0\katmanNo`, `sutunNo`, `taniKodu` | Hücre başına katman numarası (0 = çekirdek), katman sütunu kimliği ve bit toplamı tanı kodu (1 non-ortogonal, 2 çarpık, 4 geçersiz, 8 ortogonal kalite < 0,1). |
+
+cfg anahtarları (MiHAD Mesher arayüzü bunları yazmaz; arka uç varsayılanı geçerlidir, elle cfg'de ya da MCP ile verilebilir):
+
+| Anahtar | Değer | Anlam |
+|---|---|---|
+| `diagSets` | `auto` (varsayılan), `on`, `off` | `auto`: kümeler ve özet yalnız sınır dışı bir şey varsa yazılır (temiz ağda hiçbir dosya yazılmaz). `on`: özet her zaman. `off`: hiçbir şey. |
+| `diagFields` | `off` (varsayılan), `on` | `0\` altındaki üç alanı yazar; `katmanNo` / `sutunNo` yalnız katmanlı ağda. |
+| ortam `PM_TANI` | `off`, `auto`, `on`, `alan` | İki anahtarı da ezer; `alan` = `on` + alanlar. |
+
+Nerede görülür:
+
+- **MiHAD Mesher arayüzü**: Hacim Ağı panelindeki **Kötü hücreler (tanı)** bölümü sayıları, seçilen kümenin en kötü
+  hücrelerini (tür, katman, sütun, değer, merkez) listeler; **Kümeyi 3B görünümde göster** kutusu kümeyi görünümde vurgular
+  (tablodan bir satır seçilirse yalnız o hücre). İçte kalan hücreler için Saydam gösterimi ya da Kesit Düzlemi'ni kullanın.
+  Vaka klasöründe özet dosyası yoksa bölüm görünmez.
+- **MCP**: `polymesher_get_mesh_result` sonucundaki `tani` bloğu; `polymesher_check_mesh_quality` özet dosyası varsa kötü
+  hücre / yüz yerlerini ağı yeniden okumadan oradan verir (sonuçtaki `source` alanı hangi yolun kullanıldığını söyler).
+- **ParaView / OpenFOAM**: `foamToVTK -cellSet kotuHucreler`, `paraFoam` "Include Sets", `subsetMesh kotuHucreler`. ParaView'ın
+  yerleşik OpenFOAM okuyucusu kümeleri göstermez; orada `diagFields on` ile yazılan `taniKodu` alanını kullanın (Threshold > 0).
+
+Ayrıntı: `bilesenler\polymesher\docs\tani_ciktilari.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

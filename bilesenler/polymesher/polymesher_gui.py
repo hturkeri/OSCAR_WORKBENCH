@@ -32,10 +32,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from pmgui import bl_log, bl_settings, boi_auto, icons, rules, run_settings  # noqa: E402
-from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, VolRatioSummary,  # noqa: E402
+from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, TaniSummary, VolRatioSummary,  # noqa: E402
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
 from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
+from pmgui import tani as pm_tani  # noqa: E402
 from pmgui import live_feed  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
 from pmgui.ribbon import RibbonBar  # noqa: E402
@@ -70,6 +71,7 @@ PER_COL_B = rgb255(_C.per_b)
 PER_COL_OVERLAY = rgb01(_C.per_overlay)
 PER_COL_AXIS = rgb01(_C.per_axis)
 PER_OVERLAY_OPACITY = 0.35
+TANI_COL_OVERLAY = rgb01(_C.bad_cells)  # diagnosis cell / face set shown in the 3D view (pmgui.tani)
 BOI_FILE_EXT = (".step", ".stp", ".scdoc", ".scdocx")
 DEFAULT_ZONE = "walls"
 STAGE_DIR = ".pm_stage"  # backend outputs are written here first and moved into place only on success
@@ -3829,6 +3831,11 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(self.planar_summary)
         self.volratio_summary = VolRatioSummary()
         v.addWidget(self.volratio_summary)
+        # diagnosis summary of the shown volume mesh (<case>/polymesher_tani.json); hidden without the file
+        self.tani_summary = TaniSummary()
+        self.tani_summary.changed.connect(self._tani_overlay)
+        self._tani_ov = False  # the viewer overlay currently shows a diagnosis set
+        v.addWidget(self.tani_summary)
         self._bl_log = None  # BLLog of the running / last volume job
         self._bl_records = []  # [(label, path)] record files of the last volume job
         self.lbl_quality = QtWidgets.QLabel("")
@@ -5490,6 +5497,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.state["periodics"] = keep
             self._per_ov_key = None
             self.viewer.clear_overlay()
+            self._tani_overlay(restore=True)
 
     def per_use_selection(self, side):
         """Create / update the zone periodic_<k>a (side 1) or periodic_<k>b (side 2) from the selected faces."""
@@ -5564,6 +5572,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._per_ov_key = key
             if key is None:
                 self.viewer.clear_overlay()
+                self._tani_overlay(restore=True)  # the diagnosis set comes back when the preview releases the overlay
             else:
                 self.viewer.set_overlay(self._per_overlay_items(a, sp))
         if hl != self._per_hl:
@@ -5711,6 +5720,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if key == "periodics":
                 self._per_ov_key = None
                 self.viewer.clear_overlay()
+                self._tani_overlay(restore=True)
             self._refresh_lists()
             if key == "periodics":  # nothing of the removed pair stays in the panel or the view
                 for cb in (self.cb_per_a, self.cb_per_b):
@@ -6158,6 +6168,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.bl_summary.clear()
                 self.planar_summary.clear()
                 self.volratio_summary.clear()
+                self.tani_summary.clear()
         self.progress.setValue(0)
         self.lbl_job.setText(f"{label}: {self._elapsed_text()}")
         self._watch_proc(job, own)
@@ -6559,6 +6570,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 shutil.rmtree(old, ignore_errors=True)
             self._commit_side_file(self._stage("foamCase", planar_view.FILE),
                                    os.path.join(wd, case, planar_view.FILE))
+            # diagnosis summary of the run (the sets moved with constant/polyMesh); an older copy never stays
+            self._commit_side_file(self._stage("foamCase", pm_tani.FILE), os.path.join(wd, case, pm_tani.FILE))
         if V["fluent"] and os.path.isfile(self._stage("fluent.msh")):
             target = V["fluentFile"]
             if suffix:
@@ -6724,6 +6737,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_invalid = False
         self._side_cache, self._per_ov_key = {}, None
         self.viewer.clear_overlay()
+        self._tani_ov = False
+        self.tani_summary.clear()
         self.selection = []
         if not keep_setup:
             self.hidden_faces = set()
@@ -6872,6 +6887,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bl_summary.clear()
         self.planar_summary.clear()
         self.volratio_summary.clear()
+        self.tani_summary.clear()
         self.run_backend([os.path.relpath(cfg, self.workdir())], self._volume_done, "Hacim Ağını Üret", T_VOLUME,
                          self._clean_stage, detach=True, role="volume")
 
@@ -6954,6 +6970,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status[T_VOLUME] = "failed"
             return self._error(f"Ağ yazıldı ancak gösterilemedi: {e}")
         self.mesh, self.mesh_invalid = mesh, not ok
+        self._tani_refresh()
         for t in (T_ZONES, T_PERIODIC, T_LOCAL, T_SURFACE, T_LAYERS):
             if self.status[t] == "todo":
                 self.status[t] = "done"
@@ -6989,11 +7006,85 @@ class MainWindow(QtWidgets.QMainWindow):
             self.log(f"UYARI: izlenen işin ağı gösterilemedi: {e}")
             return None
         self.mesh, self.mesh_invalid = mesh, "MESH INVALID" in out
+        self._tani_refresh()
         self._shown_rev[id(mesh)] = -1  # not a result of this window's settings
         self.log(f"İzlenen işin ağı gösteriliyor (yalnız görüntüleme): {polymesh_dir}")
         self.display_mode.setCurrentIndex(2)
         self._redraw()
         return mesh
+
+    # ------------------------------------------------------------------ diagnosis sets (pmgui.tani)
+    def _tani_refresh(self):
+        """Fill the diagnosis panel from <case>/polymesher_tani.json of the shown volume mesh; hidden when the case
+        has no such file or it belongs to another mesh (older backend, clean mesh: everything as before)."""
+        data = None
+        m = self.mesh
+        if m is not None:
+            try:
+                data = pm_tani.read(m.polymesh_dir, m.n_cells, m.n_faces)
+            except Exception as e:  # noqa: BLE001 - display aid only
+                self.log(f"NOT: {pm_tani.FILE} okunamadı ({e}).")
+        self.tani_summary.show_data(data)
+        if data is not None and self.tani_summary.data is not None:
+            self.log(f"Tanı özeti okundu ({pm_tani.FILE}): {pm_tani.summary_text(data)}")
+        self._tani_overlay()
+
+    def _tani_overlay(self, restore=False):
+        """Show / remove the chosen diagnosis set in the 3D view with the viewer overlay (the mechanism of the
+        periodic preview). The periodic preview has priority while it is shown; the faces drawn are the outer faces
+        of the cell set (or the faces of a face set, or of the selected table row). restore: the overlay was just
+        cleared by its other user."""
+        ts = getattr(self, "tani_summary", None)
+        if ts is None:
+            return
+        if restore:
+            self._tani_ov = False
+        if getattr(self, "_per_ov_key", None) is not None:
+            self._tani_ov = False  # the periodic preview replaced the overlay
+            return
+        m, k = self.mesh, ts.current_set()
+        faces = None
+        if ts.show_requested() and m is not None and k is not None:
+            try:
+                faces = pm_tani.highlight_faces(m, m.polymesh_dir, k, ts.selected_ids())
+            except Exception as e:  # noqa: BLE001 - display aid only
+                self.log(f"NOT: tanı kümesi gösterilemedi ({e}).")
+            ts.set_note("" if faces is not None and len(faces) else
+                        "Küme dosyası okunamadı ya da bu ağa ait değil; gösterilecek yüz yok.")
+        elif ts.data is not None:
+            ts.set_note("")
+        if faces is None or not len(faces):
+            if self._tani_ov:
+                self.viewer.clear_overlay()
+                self._tani_ov = False
+            return
+        offsets, conn = m.poly_arrays(faces)
+        used, inv = np.unique(conn, return_inverse=True)  # only the points of the shown faces
+        self.viewer.set_overlay([(self._polys_from(m.pts[used], offsets, inv), TANI_COL_OVERLAY, 1.0, 0)])
+        self._tani_ov = True
+
+    @staticmethod
+    def _polys_from(pts, offsets, conn):
+        """vtkPolyData of polygons given as (offsets (n+1), connectivity) into pts."""
+        pd = vtk.vtkPolyData()
+        vp = vtk.vtkPoints()
+        vp.SetData(nps.numpy_to_vtk(np.ascontiguousarray(pts, dtype=np.float64), deep=True))
+        pd.SetPoints(vp)
+        n = len(offsets) - 1
+        legacy = np.empty(len(conn) + n, dtype=np.int64)
+        pos = np.asarray(offsets[:-1], dtype=np.int64) + np.arange(n)
+        legacy[pos] = np.diff(offsets)
+        mask = np.ones(len(legacy), dtype=bool)
+        mask[pos] = False
+        legacy[mask] = conn
+        ca = vtk.vtkCellArray()
+        ids = nps.numpy_to_vtkIdTypeArray(np.ascontiguousarray(legacy), deep=True)
+        if hasattr(ca, "ImportLegacyFormat"):
+            ca.ImportLegacyFormat(ids)
+        else:
+            ca.SetCells(n, ids)
+        pd.SetPolys(ca)
+        return pd
 
     # ------------------------------------------------------------------ drawing
     def _load_polymesh(self, polymesh_dir):
@@ -7286,6 +7377,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fail_info = {}
         self._side_cache, self._per_ov_key, self._per_touched = {}, None, False
         self.viewer.clear_overlay()
+        self._tani_ov = False
         self.lbl_geom.setText("")
         self.lbl_surf.setText("")
         self.lbl_quality.setText("")
@@ -7294,6 +7386,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bl_summary.clear()
         self.planar_summary.clear()
         self.volratio_summary.clear()
+        self.tani_summary.clear()
         self.surf_summary.clear()
         self._refresh_all()
         self.viewer.clear()
@@ -7360,6 +7453,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 else:
                     self.mesh = self._load_polymesh(os.path.dirname(f))
                     self._shown_rev[id(self.mesh)] = self._rev[T_VOLUME]
+                    self._tani_refresh()
             except Exception as exc:  # noqa: BLE001
                 self.log(f"UYARI: {f} yüklenemedi: {exc}")
                 continue
