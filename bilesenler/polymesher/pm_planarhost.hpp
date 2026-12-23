@@ -1302,7 +1302,6 @@ struct SplitCheck
         Quality q;
         q.bad = bad, q.warp = warp, q.tet = tet;
         q.badFace.assign(nF, 0);
-        q.faceArea.assign(nF, 0.0);
         struct Part
         {
             double flatMin = 1, vMin = 1e300, vMax = 0, openMax = 0, aspectMax = 0, nonOrthMax = 0, skewMax = 0;
@@ -1335,7 +1334,6 @@ struct SplitCheck
                         P.skewMax = std::max(P.skewMax, skew[s]);
                         P.nSkew += (b & 16) != 0;
                         q.badFace[g] = (b & 3) ? 2 : (b & 8) ? 1 : (b & 16) ? 3 : 0;
-                        q.faceArea[g] = mag(fS[s]);
                     }
                 }
             });
