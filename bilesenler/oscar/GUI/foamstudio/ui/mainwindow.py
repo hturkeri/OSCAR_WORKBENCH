@@ -1990,7 +1990,7 @@ class MainWindow(FGMActions, QMainWindow):
 
         def regions_changed(regions):
             self.model.regions = list(regions)
-            self.set_dirty()
+            self._set_dirty_keep_fields()
             remember()
 
         def busy():
@@ -2007,31 +2007,13 @@ class MainWindow(FGMActions, QMainWindow):
                 return
             if busy():
                 return
-            regs = [dict(dataclasses.asdict(r), values=spec["values"]) for r in spec["regions"]]
-            try:
-                w.write_set_fields_dict(regs)
-                st = w.patch_state(spec["values"])
-            except Exception as exc:
-                QMessageBox.warning(dlg, "Patch", str(exc))
-                return
-            vals = ", ".join(f"{k} = {v}" for k, v in spec["values"].items())
-            names = ", ".join(r.name for r in spec["regions"])
-            extra = "" if st is None else f"; from the FGM table T = {st['T']:.1f} K, ha = {st['ha']:.6g} J/kg"
-            self.console.write(f"Patching {vals} in {names}{extra} ...")
-
-            def done(code):
-                self.console.write("Patch done." if code == 0 else "setFields failed (see log.setFields).")
-                self.reload_graphics()
-                if code == 0 and spec.get("auto"):       # keep patching every iteration of the next Calculate
-                    self._start_auto_patch(dict(spec, iterations=spec["auto"]), dlg)
-
-            self._submit_set_fields(self.case_dir / "system" / "setFieldsDict", done)
+            self._run_patch(spec, dlg)
 
         def stop_auto():
             ig = self.model.models.ignition
             if ig.enabled and ig.shape == "cellZone":
                 ig.enabled = False
-                self.set_dirty()
+                self._set_dirty_keep_fields()
                 self.console.write("Automatic patch switched off.")
             dlg.set_auto_status(self._auto_patch_status())
 
@@ -2184,17 +2166,21 @@ class MainWindow(FGMActions, QMainWindow):
                                       if "inherit_environment" in getattr(FoamJob, "__dataclass_fields__", {})
                                       else {})))
 
-    def _start_auto_patch(self, spec: dict, dlg=None):
-        """Patch > Apply Automatically: the selected regions become a cellZone (marked by setFields) and the
-        solver's fgmIgnition raises C and Zmean there every iteration for the given duration."""
-        from ..core import patchzone as pz
+    def _set_dirty_keep_fields(self):
+        """Patch / region edits: unsaved, but no boundary or field-defining setting changed, so the next
+        Calculate must not rebuild the processor folders from the (unpatched) root case."""
+        bc = self.bc_changed_since_run
+        self.set_dirty()
+        self.bc_changed_since_run = bc
+
+    def _auto_patch_check(self, spec: dict, parent) -> dict | None:
+        """Automatic patch (fgmIgnition) settings of a Patch, None (after a message) when not possible."""
         w = self.writer()
-        parent = dlg or self
         vals = spec["values"]
         if w.solver != "simpleSprayFGMFOAM":
             QMessageBox.warning(parent, "Patch", "Automatic patch is applied by simpleSprayFGMFOAM (FGM with "
                                                  "spray, steady carrier) only.")
-            return
+            return None
         z, zv, c = float(vals["Zmean"]), float(vals.get("Zvar", 0.0)), float(vals["C"])
         try:
             t = w.require_table()
@@ -2202,77 +2188,157 @@ class MainWindow(FGMActions, QMainWindow):
             st = w.patch_state(vals)
         except Exception as exc:
             QMessageBox.warning(parent, "Patch", str(exc))
-            return
+            return None
         if not (0 <= z <= 1 and 0 <= c <= 1 and 0 <= zv <= z * (1 - z)):
             QMessageBox.warning(parent, "Patch", "0 <= Zmean <= 1, 0 <= C <= 1 and 0 <= Zvar <= Zmean(1-Zmean) "
                                                  "are required.")
-            return
+            return None
         if cb - cu <= 1e-12:
             QMessageBox.warning(parent, "Patch", f"Zmean = {z:g} is not combustible in the FGM table "
                                                  "(burnt and unburnt progress are equal): choose another value.")
-            return
+            return None
+        return {"z": z, "zv": zv, "c": c, "st": st, "n": int(spec["iterations"]), "dt": w.spray_time_step()}
+
+    def _remove_markers(self, dirs):
+        from ..core import patchzone as pz
+        for d in dirs:
+            try:
+                pz.remove_marker(d)
+            except OSError as exc:
+                self.console.warn(f"Patch: could not delete the temporary {pz.MARKER} in {d}: {exc} "
+                                  "(harmless, the solver does not read it).")
+
+    def _mark_patch_cells(self, spec: dict, then, extra: dict | None = None, parent=None) -> bool:
+        """setFields marks the cells of the Patch regions (the solver's cell-centre test) in a copy of a
+        scalar field, also setting the *extra* values (U) there. then(dirs, cells, sizes, global_cells,
+        latest): marked cells per patched time folder, their cell counts and, for a decomposed case, the
+        global cell labels."""
+        from ..core import patchzone as pz
+        w = self.writer()
+        parent = parent or self
         dirs, latest = self._patch_time_dirs()
         if not dirs:
             QMessageBox.information(parent, "Patch", "Initialize the solution first.")
-            return
-        dt = w.spray_time_step()
-        n = int(spec["iterations"])
+            return False
         try:
             for d in dirs:
-                pz.make_marker(d, "Zvar" if (d / "Zvar").exists() else "Zmean")
-            regs = [dict(dataclasses.asdict(r), values={pz.MARKER: pz.MARK}) for r in spec["regions"]]
+                pz.make_marker(d, pz.marker_template(d))
+            regs = [dict(dataclasses.asdict(r), values={pz.MARKER: pz.MARK, **(extra or {})})
+                    for r in spec["regions"]]
             path = w.write_set_fields_dict(regs, name="setFieldsDict.patchZone")
         except Exception as exc:
-            for d in dirs:
-                pz.remove_marker(d)
-            QMessageBox.warning(parent, "Patch", f"Could not prepare the patch zone:\n{exc}")
-            return
-        names = [r.name for r in spec["regions"]]
-        self.console.write(f"Automatic patch: building cell zone '{self.AUTO_ZONE}' from {', '.join(names)} ...")
+            self._remove_markers(dirs)
+            QMessageBox.warning(parent, "Patch", f"Could not prepare the patch:\n{exc}")
+            return False
 
         def done(code):
             try:
                 if code:
                     raise RuntimeError("setFields failed (see log.setFields).")
-                procs = [d.parent for d in dirs if d.parent.name.startswith("processor")]
-                total = []
-                for d in dirs:
-                    cells = pz.marked_cells(d)
-                    if procs:
-                        pz.write_cell_zone(d.parent / "constant" / "polyMesh", self.AUTO_ZONE, cells)
-                        total.append(pz.proc_addressing(d.parent / "constant" / "polyMesh")[cells])
-                    else:
-                        total.append(cells)
-                import numpy as np
-                cells = np.sort(np.concatenate(total)) if total else np.zeros(0, int)
-                if len(cells) == 0:
-                    raise RuntimeError("the selected regions contain no cell centres.")
-                pz.write_cell_zone(self.case_dir / "constant" / "polyMesh", self.AUTO_ZONE, cells)
-            except Exception as exc:
-                self.console.error(f"Automatic patch: {exc}") if hasattr(self.console, "error") else \
-                    self.console.warn(f"Automatic patch: {exc}")
+                cells = [pz.marked_cells(d) for d in dirs]
+                sizes = [pz.marker_size(d) for d in dirs]
+                glob = None
+                if any(d.parent.name.startswith("processor") for d in dirs):
+                    glob = [pz.proc_addressing(d.parent / "constant" / "polyMesh")[c] for d, c in zip(dirs, cells)]
+            except Exception as exc:  # noqa: BLE001
+                self._remove_markers(dirs)
+                self.console.error(f"Patch: {exc}")
                 return
-            finally:
-                for d in dirs:
-                    pz.remove_marker(d)
-            ig = self.model.models.ignition
-            ig.enabled, ig.shape, ig.zone, ig.regions = True, "cellZone", self.AUTO_ZONE, names
-            ig.start_time, ig.duration = float(latest), n * dt
-            ig.mixture_fraction, ig.variance, ig.progress = z, zv, c
-            ig.energy_mode = "adiabatic"
-            self.set_dirty()
-            temp = "" if st is None else f" (FGM table: T = {st['T']:.1f} K)"
-            self.console.write(f"Automatic patch on: {len(cells)} cells; every iteration from t = {latest} s for "
-                               f"{n} iterations (to t = {ig.start_time + ig.duration:g} s) C and Zmean are raised "
-                               f"to C = {c:g} (normalized), Zmean = {z:g}{temp}; larger cell values are kept. "
-                               "Press Calculate.")
-            if dlg is not None:
-                try:
-                    dlg.set_auto_status(self._auto_patch_status())
-                except RuntimeError:
-                    pass
+            self._remove_markers(dirs)
+            try:
+                then(dirs, cells, sizes, glob, latest)
+            except Exception as exc:  # noqa: BLE001 - report, never leave the dialog in a half state
+                self.console.error(f"Patch: {exc}")
 
         self._submit_set_fields(path, done)
+        return True
+
+    def _run_patch(self, spec: dict, dlg=None):
+        """Patch: the larger value wins in the selected regions (C as normalized progress), in every
+        patched time folder and, for a decomposed case, also in the root case's copy of that time (a later
+        decomposePar keeps the patch). With "Patch every iteration" the same cells become the fgmIgnition
+        cell zone."""
+        import numpy as np
+        w = self.writer()
+        parent = dlg or self
+        values = dict(spec["values"])
+        auto = None
+        if spec.get("auto"):
+            auto = self._auto_patch_check(dict(spec, iterations=spec["auto"]), parent)
+            if auto is None:
+                return
+        vals = ", ".join(f"{k} = {v}" for k, v in values.items())
+        names = [r.name for r in spec["regions"]]
+        self.console.write(f"Patching {vals} in {', '.join(names)} (a cell keeps a larger value) ...")
+        extra = {"U": values["U"]} if "U" in values else None
+
+        def then(dirs, cells, sizes, glob, latest):
+            scal = {k: v for k, v in values.items() if k != "U"}
+            changed = sum(w.apply_patch_max(d, c, n, scal) for d, c, n in zip(dirs, cells, sizes))
+            root = self.case_dir / str(latest) if latest is not None else None
+            if glob is not None and root is not None and root.is_dir() and any(root.glob("*")):
+                gcells = np.unique(np.concatenate(glob)) if glob else np.zeros(0, np.int64)
+                try:
+                    w.apply_patch_max(root, gcells, int(sum(sizes)), scal)
+                except Exception as exc:  # noqa: BLE001
+                    self.console.warn(f"Patch: the root case copy of time {latest} was not patched ({exc}); "
+                                      "use Results > Reconstruct Case before changing boundary conditions.")
+            total = int(sum(len(c) for c in cells))
+            self.console.write(f"Patch done: {total} cells in the regions, {changed} changed "
+                               f"(the others already had larger values).")
+            if auto is not None:
+                self._enable_auto_patch(spec, auto, dirs, cells, glob, latest, dlg)
+            self.reload_graphics()
+
+        self._mark_patch_cells(spec, then, extra=extra, parent=parent)
+
+    def _start_auto_patch(self, spec: dict, dlg=None):
+        """Automatic patch only (no field change now): the selected regions become a cellZone and the
+        solver's fgmIgnition raises C and Zmean there every iteration for the given duration."""
+        parent = dlg or self
+        auto = self._auto_patch_check(spec, parent)
+        if auto is None:
+            return
+        names = [r.name for r in spec["regions"]]
+        self.console.write(f"Automatic patch: building cell zone '{self.AUTO_ZONE}' from {', '.join(names)} ...")
+        self._mark_patch_cells(
+            spec, lambda dirs, cells, sizes, glob, latest:
+            self._enable_auto_patch(spec, auto, dirs, cells, glob, latest, dlg), parent=parent)
+
+    def _enable_auto_patch(self, spec, auto, dirs, cells, glob, latest, dlg=None):
+        from ..core import patchzone as pz
+        import numpy as np
+        try:
+            if glob is not None:
+                for d, c in zip(dirs, cells):
+                    pz.retry_io(pz.write_cell_zone, d.parent / "constant" / "polyMesh", self.AUTO_ZONE, c)
+                total = np.sort(np.concatenate(glob)) if glob else np.zeros(0, np.int64)
+            else:
+                total = np.sort(np.concatenate(cells)) if cells else np.zeros(0, np.int64)
+            if len(total) == 0:
+                raise RuntimeError("the selected regions contain no cell centres.")
+            pz.retry_io(pz.write_cell_zone, self.case_dir / "constant" / "polyMesh", self.AUTO_ZONE, total)
+        except Exception as exc:  # noqa: BLE001
+            self.console.error(f"Automatic patch: {exc}")
+            return
+        names = [r.name for r in spec["regions"]]
+        z, zv, c, st, n, dt = auto["z"], auto["zv"], auto["c"], auto["st"], auto["n"], auto["dt"]
+        ig = self.model.models.ignition
+        ig.enabled, ig.shape, ig.zone, ig.regions = True, "cellZone", self.AUTO_ZONE, names
+        ig.start_time, ig.duration = float(latest), n * dt
+        ig.mixture_fraction, ig.variance, ig.progress = z, zv, c
+        ig.energy_mode = "adiabatic"
+        self._set_dirty_keep_fields()
+        temp = "" if st is None else f" (FGM table: T = {st['T']:.1f} K)"
+        self.console.write(f"Automatic patch on: {len(total)} cells; every iteration from t = {latest} s for "
+                           f"{n} iterations (to t = {ig.start_time + ig.duration:g} s) C and Zmean are raised "
+                           f"to C = {c:g} (normalized), Zmean = {z:g}{temp}; larger cell values are kept. "
+                           "Press Calculate.")
+        if dlg is not None:
+            try:
+                dlg.set_auto_status(self._auto_patch_status())
+            except RuntimeError:
+                pass
 
     # ================================================================== #
     # Run calculation

@@ -1938,6 +1938,80 @@ class CaseWriter:
         return {"ha": float(row[t.col("h_J_kg")]), "T": float(row[t.col("T_K")]),
                 "C": t.physical_progress(z, zv, c)}
 
+    def apply_patch_max(self, time_dir: Path, cells, n: int, values: dict) -> int:
+        """Patch rule in the given cells: a field keeps its value when it is larger than the patch value,
+        otherwise it gets the patch value. FGM: Zmean / Zvar compared directly, C as normalized progress
+        at the cell's mixture; the cells that change get the adiabatic table state (C, ha, T) of their new
+        Zmean, Zvar and progress. U (a vector) is set by setFields. Returns the number of changed cells."""
+        import numpy as np
+        from . import patchzone as pz
+        cells = np.asarray(cells, dtype=np.int64)
+        if not len(cells):
+            return 0
+        vals = {k: float(v) for k, v in values.items() if k != "U"}
+        fgm_keys = ({"C", "Zmean", "Zvar"} & set(vals)) if self.fgm else set()
+        if not ((time_dir / "Zmean").is_file() and (time_dir / "C").is_file()):
+            fgm_keys = set()                       # no FGM state here: plain larger-value rule
+        changed = np.zeros(len(cells), bool)
+        read = lambda name: pz.retry_io(pz.read_field, time_dir / name, n)            # noqa: E731
+        write = lambda name, a: pz.retry_io(pz.write_field, time_dir / name, a)       # noqa: E731
+        for fld, v in vals.items():
+            if fld in fgm_keys:
+                continue
+            name = "p_rgh" if (fld == "p" and self.buoyant) else fld
+            if name in ("p", "p_rgh"):
+                v = self.p_value(v)
+            if not (time_dir / name).is_file():
+                continue
+            a = read(name)
+            old = a[cells]
+            new = np.maximum(old, v)
+            if np.any(new != old):
+                a[cells] = new
+                write(name, a)
+                changed |= new != old
+        if fgm_keys:
+            t = self.require_table()
+            Z, C = read("Zmean"), read("C")
+            has_v = (time_dir / "Zvar").is_file()
+            V = read("Zvar") if has_v else np.zeros(n)
+            z0, v0, c0 = Z[cells], V[cells], C[cells]
+
+            def seg(z, v):
+                zz = np.clip(z, 0.0, 1.0)
+                vm = zz * (1.0 - zz)
+                return np.where(vm > 1e-14, np.clip(v / np.where(vm > 1e-14, vm, 1.0), 0.0, 1.0), 0.0)
+
+            iu, ib = t.col("C_u"), t.col("C_b")
+            b0 = pz.table_at(t, z0, seg(z0, v0), 0.0, 0.0, [iu, ib])
+            span0 = b0[:, 1] - b0[:, 0]
+            cn0 = np.where(span0 > 1e-14, np.clip((c0 - b0[:, 0]) / np.where(span0 > 1e-14, span0, 1.0), 0, 1), 0.0)
+            z1 = np.maximum(z0, vals["Zmean"]) if "Zmean" in vals else z0
+            v1 = np.maximum(v0, vals["Zvar"]) if "Zvar" in vals else v0
+            v1 = np.clip(v1, 0.0, z1 * (1.0 - z1))
+            cn1 = np.maximum(cn0, min(max(vals["C"], 0.0), 1.0)) if "C" in vals else cn0
+            moved = (z1 != z0) | (v1 != v0) | (cn1 > cn0 + 1e-12)
+            if np.any(moved):
+                k = np.flatnonzero(moved)
+                g1 = seg(z1[k], v1[k])
+                cols = [iu, ib, t.col("h_J_kg"), t.col("T_K")]
+                b1 = pz.table_at(t, z1[k], g1, 0.0, 0.0, cols[:2])
+                st = pz.table_at(t, z1[k], g1, cn1[k], 0.0, cols[2:])
+                idx = cells[k]
+                Z[idx], V[idx] = z1[k], v1[k]
+                C[idx] = b1[:, 0] + cn1[k] * (b1[:, 1] - b1[:, 0])
+                write("Zmean", Z)
+                write("C", C)
+                if has_v:
+                    write("Zvar", V)
+                for name, col in (("ha", 0), ("T", 1)):
+                    if (time_dir / name).is_file():
+                        a = read(name)
+                        a[idx] = st[:, col]
+                        write(name, a)
+                changed |= moved
+        return int(changed.sum())
+
     def _patch_energy(self, values: dict) -> list[str]:
         st = self.patch_state(values)
         if st is None:

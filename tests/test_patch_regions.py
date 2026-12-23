@@ -118,6 +118,7 @@ def test_window_patch_remembers_values_and_saves_regions(monkeypatch, comp, tmp_
     case = tmp_path / "case"
     (case / "0").mkdir(parents=True)
     (case / "0" / "U").write_text("u0")
+    (case / "0" / "Zmean").write_bytes(_scalar_field(3))
     win = mw.MainWindow(_Settings(), None)
     win._session_timer.stop()
     monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
@@ -148,11 +149,22 @@ def test_window_patch_remembers_values_and_saves_regions(monkeypatch, comp, tmp_
     calls = iter([first, second])
     monkeypatch.setattr(pd.PatchDialog, "exec", lambda self: next(calls)(self))
     monkeypatch.setattr(type(win.model.models), "fgm_on", property(lambda s: True))
+    from foamstudio.core import casewriter as cw
+    monkeypatch.setattr(cw.CaseWriter, "require_table", lambda s: _grid_table())
     win.dlg_patch()
     assert [r.name for r in win.model.regions] == ["flame-tube"] and win.dirty
     assert len(jobs) == 1 and "setFields" in str(getattr(jobs[0], "app", jobs[0].__dict__))
-    s = (case / "system" / "setFieldsDict").read_text()
-    assert "innerRadius 0.0295;" in s and "Zmean 0.25" in s
+    s = (case / "system" / "setFieldsDict.patchZone").read_text()          # hücreler işaretlenir
+    assert "innerRadius 0.0295;" in s and "patchZoneMarker -12345" in s
+    _mark(case / "0" / "patchZoneMarker", [1])
+    msgs = []
+    monkeypatch.setattr(win.console, "error", lambda m, *a: msgs.append(m))
+    jobs[0].on_done(0)
+    assert msgs == []
+    import numpy as np
+    from foamstudio.core import patchzone as pz
+    assert np.allclose(pz.read_internal(case / "0" / "Zmean"), [0, 0.25, 0])  # büyük değer kazanır
+    assert not (case / "0" / "patchZoneMarker").exists()
     win.dlg_patch()                                               # yeniden açınca değer ve seçim duruyor
     assert seen == [({"Zmean": 0.25}, ["flame-tube"])]
     win.dirty = False
@@ -190,6 +202,7 @@ def test_decomposed_case_patches_processor_folders(monkeypatch, comp, tmp_path):
     (case / "0" / "U").write_text("u0")
     for i in range(4):
         (case / f"processor{i}" / "0.004").mkdir(parents=True)
+        (case / f"processor{i}" / "0.004" / "Zvar").write_bytes(_scalar_field(3))
         (case / f"processor{i}" / "constant").mkdir()
     win = mw.MainWindow(_Settings(), None)
     win._session_timer.stop()
@@ -218,7 +231,7 @@ def test_decomposed_case_patches_processor_folders(monkeypatch, comp, tmp_path):
     win.dlg_patch()
     job = jobs[0]
     assert job.program.endswith("mpiexec.exe") and "-parallel" in job.args and job.args[:2] == ["-n", "4"]
-    assert job.args[job.args.index("-dict") + 1].endswith("setFieldsDict")   # mutlak yol (processor'lar için)
+    assert job.args[job.args.index("-dict") + 1].endswith("setFieldsDict.patchZone")   # mutlak yol
     cd = case / "system" / "controlDict"
     assert "startFrom       startTime;\nstartTime       0.004;" in cd.read_text()   # sonraki Calculate'in zamanı
     job.on_done(0)
@@ -299,12 +312,13 @@ def test_patch_while_paused_stops_solver_patches_and_resumes_rest(monkeypatch, c
     # çözücü kontrol noktasını yazdı ve çıktı
     (case / "0.02715").mkdir()
     (case / "0.02715" / "U").write_text("u")
+    (case / "0.02715" / "p").write_bytes(_scalar_field(3))
     busy["v"] = False
     win._solver_done(0, "simpleSprayFGMFOAM")
     assert not (case / "oscar-pause-abc-stop").exists()
     win._run_after_solver_exit()
     assert len(jobs) == 1 and jobs[0].app == "setFields"
-    assert "cylinderToCell" in (case / "system" / "setFieldsDict").read_text()
+    assert "cylinderToCell" in (case / "system" / "setFieldsDict.patchZone").read_text()
     jobs[0].on_done(0)
     win._busy_changed(False)
     assert win.rb_calc.text() == "Resume"
@@ -364,6 +378,24 @@ def test_patchzone_marker_and_zone_files(monkeypatch, comp, tmp_path, binary):
     assert txt.count("type cellZone;") == 2 and "\n2\n(" in txt and "List<label> 1\n(\n2\n)" in txt
     (pm / "cellProcAddressing").write_text("FoamFile\n{\n    format ascii;\n}\n\n3\n(\n10\n11\n12\n)\n")
     assert list(pz.proc_addressing(pm)) == [10, 11, 12]
+
+
+def _grid_table():
+    """Gerçek FGMTable (vektörel arama için): C_u = 0; C_b = 0 (Z <= 0.02), 0.2 (Z >= 0.021);
+    T = 300 + 2000 c, h = -1e5 c (eta = 0)."""
+    import numpy as np
+    from foamstudio.core.fgmtable import FGMTable
+    t = FGMTable.__new__(FGMTable)
+    t.axes = [np.array([0.0, 0.02, 0.021, 1.0]), np.array([0.0]), np.array([0.0, 1.0]), np.array([0.0])]
+    t.names = ["C_u", "C_b", "T_K", "h_J_kg"]
+    t._idx = {n: i for i, n in enumerate(t.names)}
+    t.meta = {}
+    v = np.zeros((4, 1, 2, 1, 4))
+    for i, z in enumerate(t.axes[0]):
+        for k, c in enumerate(t.axes[2]):
+            v[i, 0, k, 0] = [0.0, 0.2 if z > 0.02 else 0.0, 300 + 2000 * c, -1e5 * c]
+    t.values = v
+    return t
 
 
 class _Table:
@@ -537,3 +569,154 @@ def test_reset_and_initialize_while_paused_stop_solver_and_discard(monkeypatch, 
     win._run_after_solver_exit()
     assert calls == ["init"]                                      # çözücü çıktıktan sonra Initialize sürer
     win.dirty = False
+
+
+def _field(values, binary=False, name="C"):
+    import numpy as np
+    n = len(values)
+    head = ("FoamFile\n{\n    version 2.0;\n    format " + ("binary" if binary else "ascii") +
+            f";\n    class volScalarField;\n    object {name};\n}}\n\ndimensions [0 0 0 0 0 0 0];\n\n")
+    tail = b"\n;\n\nboundaryField\n{\n    wall\n    {\n        type zeroGradient;\n    }\n}\n"
+    if binary:
+        return (head + f"internalField nonuniform List<scalar> {n}(").encode() + \
+            np.asarray(values, "<f8").tobytes() + b")" + tail
+    return (head + f"internalField nonuniform List<scalar> \n{n}\n(\n" +
+            "".join(f"{v:g}\n" for v in values) + ")").encode() + tail
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+@pytest.mark.parametrize("binary", [False, True])
+def test_patch_larger_value_wins_fgm_state(monkeypatch, comp, tmp_path, binary):
+    """Altın kural: hücre değeri büyükse korunur, küçükse patch değeri atanır; C normalize ilerlemeyle
+    karşılaştırılır; değişen hücrelerin ha ve T'si tablodan."""
+    import numpy as np
+    model, cw, _ = _fs(monkeypatch, comp)
+    from foamstudio.core import patchzone as pz
+    monkeypatch.setattr(cw.CaseWriter, "fgm", property(lambda s: True))
+    monkeypatch.setattr(cw.CaseWriter, "require_table", lambda s: _grid_table())
+    t = tmp_path / "0.01"
+    t.mkdir()
+    Z = [0.0, 0.05, 0.05, 0.3, 0.0]
+    C = [0.0, 0.2, 0.02, 0.0, 0.0]
+    for name, v in (("Zmean", Z), ("C", C), ("Zvar", [0.0] * 5), ("ha", [7.0] * 5), ("T", [300.0] * 5),
+                    ("k", [1.0, 5.0, 0.1, 0.1, 0.1])):
+        (t / name).write_bytes(_field(v, binary, name))
+    (t / "p").write_bytes(b"FoamFile\n{\n    format ascii;\n}\ninternalField   uniform 0;\nboundaryField\n{\n}\n")
+    w = cw.CaseWriter(model.CaseModel(), tmp_path)
+    n = w.apply_patch_max(t, [0, 1, 2, 3], 5, {"C": 0.5, "Zmean": 0.06, "k": 2.0})
+    r = lambda f: pz.read_field(t / f, 5)                                    # noqa: E731
+    assert np.allclose(r("Zmean"), [0.06, 0.06, 0.06, 0.3, 0.0])
+    assert np.allclose(r("C"), [0.1, 0.2, 0.1, 0.1, 0.0])             # hücre 1: c = 1 > 0.5, korunur
+    assert np.allclose(r("T"), [1300, 2300, 1300, 1300, 300]) and np.allclose(r("ha")[[0, 2, 3, 4]], [-5e4, -5e4, -5e4, 7])
+    assert np.allclose(r("k"), [2.0, 5.0, 2.0, 2.0, 0.1])             # k = 5 korunur
+    assert n == 4
+    assert b"zeroGradient" in (t / "C").read_bytes() and (b"format binary" in (t / "C").read_bytes()) == binary
+    assert w.apply_patch_max(t, [0, 1, 2, 3], 5, {"C": 0.5, "Zmean": 0.06, "k": 2.0}) == 0   # ikinci kez: değişmez
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_table_at_matches_scalar_lookup(monkeypatch, comp):
+    import numpy as np
+    _fs(monkeypatch, comp)
+    from foamstudio.core import patchzone as pz
+    t = _grid_table()
+    z = np.array([0.0, 0.01, 0.0205, 0.5, 2.0])
+    c = np.array([0.0, 0.3, 0.7, 1.0, 0.5])
+    got = pz.table_at(t, z, 0.0, c, 0.0, [0, 1, 2, 3])
+    want = np.array([t.at(a, 0.0, b, 0.0) for a, b in zip(z, c)])
+    assert np.allclose(got, want)
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_decomposed_patch_and_keep_patching_one_run_root_copy_kept(monkeypatch, comp, tmp_path):
+    """Ekran görüntüsündeki durum: patch işlemci klasörlerine yazılıyor, Calculate ise kökten yeniden
+    ayrıştırıyordu (patch kayboluyordu) ve otomatik patch işaret dosyası kilitlenince açılmıyordu."""
+    import numpy as np
+    from pathlib import Path
+    from types import SimpleNamespace
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    from foamstudio.core import patchzone as pz
+    case = tmp_path / "case"
+    (case / "constant" / "polyMesh").mkdir(parents=True)
+    (case / "0").mkdir()
+    root = case / "0.01"
+    root.mkdir()
+    for name in ("Zmean", "C", "Zvar", "T", "ha"):
+        (root / name).write_bytes(_field([0.0] * 6, False, name))
+    (root / "U").write_text("u")
+    for i in range(2):
+        d = case / f"processor{i}" / "0.01"; d.mkdir(parents=True)
+        for name in ("Zmean", "C", "Zvar", "T", "ha"):
+            (d / name).write_bytes(_field([0.0] * 3, True, name))
+        pm = case / f"processor{i}" / "constant" / "polyMesh"; pm.mkdir(parents=True)
+        (pm / "cellProcAddressing").write_text("FoamFile\n{\n}\n3\n(\n" + "".join(f"{3 * i + k}\n" for k in range(3))
+                                               + ")\n")
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    (case / "system").mkdir(exist_ok=True)
+    (case / "system" / "controlDict").write_text("startFrom       latestTime;\nstartTime       0;\n")
+    inst = SimpleNamespace(exe=lambda a: Path("C:/of/bin") / f"{a}.exe", mpi_bin=Path("C:/of/mpi/bin"),
+                           environment=lambda: {}, version="v2106", windows_binaries=True,
+                           has_lib=lambda n: False, has_app=lambda n: True, wm_options="x")
+    monkeypatch.setattr(win, "inst", inst)
+    monkeypatch.setattr(win, "require_mesh", lambda *a: True)
+    monkeypatch.setattr(win, "require_foam", lambda *a: True)
+    for prop, val in (("solver", "simpleSprayFGMFOAM"), ("fgm", True), ("spray", True), ("steady", True)):
+        monkeypatch.setattr(cw.CaseWriter, prop, property(lambda s, v=val: v))
+    monkeypatch.setattr(cw.CaseWriter, "require_table", lambda s: _grid_table())
+    monkeypatch.setattr(cw.CaseWriter, "parallel_restart_time", lambda s, cores: "0.01")
+    monkeypatch.setattr(type(win.model.models), "fgm_on", property(lambda s: True))
+    win.model.models.dpm.particle_time_step = 1e-5
+    jobs = []
+    monkeypatch.setattr(win.runner, "submit", lambda job: jobs.append(job))
+    win.model.regions = [model.PatchRegion("region-1", shape="cylinder", p2=[0.1, 0, 0], radius=0.05)]
+    win.bc_changed_since_run = False
+
+    def go(dlg):
+        dlg.reg.item(0).setSelected(True)
+        dlg.values.update({"C": 1.0, "Zmean": 0.06})
+        dlg.auto_chk.setChecked(True); dlg.auto_n.setValue(100)
+        dlg._patch()
+        return 0
+
+    monkeypatch.setattr(pd.PatchDialog, "exec", go)
+    win.dlg_patch()
+    assert len(jobs) == 1                                         # tek setFields: yama + bölge aynı hücreler
+    _mark(case / "processor0" / "0.01" / "patchZoneMarker", [2], binary=True)
+    _mark(case / "processor1" / "0.01" / "patchZoneMarker", [0, 1], binary=True)
+    real_unlink = Path.unlink
+    locked = {"n": 2}
+
+    def flaky_unlink(self, *a, **k):                              # Windows: dosya bir an kilitli (WinError 32)
+        if self.name == pz.MARKER and locked["n"]:
+            locked["n"] -= 1
+            raise PermissionError(32, "The process cannot access the file")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(pz, "retry_io", lambda fn, *a, tries=25, wait=0.0: _retry(fn, *a))
+    jobs[0].on_done(0)
+    assert not list(case.glob("processor*/0.01/patchZoneMarker"))
+    assert np.allclose(pz.read_field(case / "processor1" / "0.01" / "C", 3), [0.2, 0.2, 0.0])
+    assert np.allclose(pz.read_field(root / "C", 6), [0, 0, 0.2, 0.2, 0.2, 0])   # kök kopya da yamalı
+    assert np.allclose(pz.read_field(root / "Zmean", 6), [0, 0, 0.06, 0.06, 0.06, 0])
+    ig = win.model.models.ignition
+    assert ig.enabled and ig.zone == "patch_ignition" and ig.start_time == 0.01
+    assert ig.duration == pytest.approx(100 * 1e-5)
+    assert "List<label> 3\n(\n2\n3\n4\n)" in (case / "constant" / "polyMesh" / "cellZones").read_text()
+    assert not win.bc_changed_since_run                           # Calculate kökten yeniden ayrıştırmaz
+    win.dirty = False
+
+
+def _retry(fn, *args):
+    for k in range(5):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if k == 4:
+                raise
