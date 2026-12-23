@@ -121,6 +121,40 @@ int main()
         check("kup hacim agi: ic noktalar eklendi", m.newPoints > 20 && out.newVolume.size() == m.newPoints);
         check("kup hacim agi: tetler hacim 1'de", tagged);
         check("kup hacim agi: en kucuk dihedral > 10 derece", m.minDihedral > 10);
+        // reservation rounds (grid fill + refinement on all threads): the mesh does not depend on the thread count
+        // nor on the run; the volume stays exact; the old serial path (reserve off) still meshes
+        in.size = [](double, double, double) { return 0.12; };
+        TetMeshOptions o1;
+        o1.threads = 1, o1.reserve = true;
+        TetOutput a1, a1b, a2, a4, off;
+        const auto r1 = meshTets(in, a1, o1), r1b = meshTets(in, a1b, o1);
+        o1.threads = 2;
+        const auto r2 = meshTets(in, a2, o1);
+        o1.threads = 4;
+        const auto r4 = meshTets(in, a4, o1);
+        o1.reserve = false;
+        const auto r0 = meshTets(in, off, o1);
+        auto vol = [&](const TetOutput& o) {
+            double W = 0;
+            for (std::size_t t = 0; t < o.tetVolume.size(); ++t)
+            {
+                const double* P[4];
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int q = o.tet[4 * t + std::size_t(k)];
+                    P[k] = q < int(in.numPoints()) ? &in.xyz[3 * std::size_t(q)] : &o.newXyz[3 * std::size_t(q - int(in.numPoints()))];
+                }
+                W += pred::orient3d(P[0], P[1], P[2], P[3]) / 6;
+            }
+            return W;
+        };
+        check("rezervasyon: basarili, binlerce ic nokta", r1.ok && r2.ok && r4.ok && r1.newPoints > 2000);
+        check("rezervasyon: hacim 8", std::fabs(vol(a1) - 8) < 1e-9 && std::fabs(vol(a4) - 8) < 1e-9);
+        check("rezervasyon: kosudan kosuya ayni ag", r1b.ok && a1.tet == a1b.tet && a1.newXyz == a1b.newXyz);
+        check("rezervasyon: 1 ve 2 is parcacigi ayni ag", a1.tet == a2.tet && a1.newXyz == a2.newXyz);
+        check("rezervasyon: 1 ve 4 is parcacigi ayni ag", a1.tet == a4.tet && a1.newXyz == a4.newXyz);
+        check("rezervasyon acikken ag eski yolunkinden baska (turlar calisti)", a1.tet != off.tet || a1.newXyz != off.newXyz);
+        check("rezervasyon kapali: eski yol calisiyor, hacim 8", r0.ok && std::fabs(vol(off) - 8) < 1e-9 && off.newVolume.size() == r0.newPoints);
     }
     {
         // blunt trailing edge cap under a thin boundary layer (kanat-govde, MiMesh): a flat strip of cocircular quads,
@@ -176,8 +210,10 @@ int main()
         // core mesh of tests/data/periyodik/pasta was rejected for one such tet). With TetMeshOptions::flatSplit meshTets
         // splits a flat tet of four fixed points with a point at its centroid. Variants 2 and 21 hold one flat tet each
         // without it.
-        // (Variant 20 of this family fails earlier, in the boundary recovery - a separate, known limit - and is not used.)
-        for (int variant : {0, 2, 7, 21, 33})
+        // Variant 20 needs the last resort of the boundary recovery (an edge of the flat end cap crossed by its other
+        // diagonal on the hull: Delaunay3::splitEdgeAt + partVertex); it failed there before. (Variant 41 of this family
+        // is recovered only with MIMESH_TET_KURTARMA_ERKEN=1 and is not used.)
+        for (int variant : {0, 2, 7, 20, 21, 33})
         {
             TetInput in;
             const int n = 6;
