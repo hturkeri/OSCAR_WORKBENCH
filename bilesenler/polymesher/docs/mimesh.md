@@ -431,6 +431,18 @@ kalıyordu. Sonsuz döngü değil, iki yavaş arama:
 - Sınır kurtarmanın son taraması: kenar başına `hasEdge` / `hasFace` (uzak alan noktasının yıldızı çok büyük) ve artık teti
   olmayan kurtarma noktaları için `star()` (her biri bütün tetleri okur). Yerine tetler üzerinde tek geçiş (`rescan`, `liveFrom`).
 
+### Aynı ağda sınır dışı katman hücreleri
+
+İlk tamamlanan ağ geçersizdi: 169 sınır dışı katman hücresi (hepsi burnun ilk 13 mm'sinde, simetri düzleminde) ve kapanmayan iki
+hücre. İki ayrı neden, ikisi de çekirdekten bağımsız (polyMesher tarafı):
+
+- Katman ile komşu sınırın birleşim kenarı (`blEntityPoint`): duvardaki kenar ortası CAD eğrisine taşınıyor, üstündeki katman
+  noktaları taşınmıyordu. Kenarın sehmi (burunda 0,010 mm) h1'den (0,005 mm) büyük olunca ilk katmanlar duvarın arkasında
+  kalıyordu. Artık her düzey aynı kaymayı alır. Test: `tests/test_ince_h1_birlesim.py` (110 → 0 hücre).
+- Keskin kenarda bölünen hücrenin ortak yüzü (`buildDual`): yönü, yüzün alan vektörü ile iki tet kümesinin ortalama noktalarından
+  tahmin ediliyordu; parçalar yan yana durunca tahmin ters çıkıyordu. Yön artık tetin pozitif sırasından gelir; harman katsayısı
+  değişince (`redualPoints`) dönmez.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
