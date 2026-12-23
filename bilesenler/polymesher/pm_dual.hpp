@@ -843,6 +843,30 @@ public:
         }
         release();
     }
+    // The rows that are not 'dead', every entry renumbered through newId, as flat arrays in row order - written
+    // forwards inside this list's own storage (a row never starts before the end of the rows written so far while no
+    // row left its slot: compactable()), then moved out.  The list is empty afterwards.
+    bool compactable() const { return spill_.empty(); }
+    void compactInto(const std::vector<char>& dead, const std::vector<int>& newId, std::vector<int64_t>& start, std::vector<int>& data)
+    {
+        if (!compactable()) throw std::logic_error("RowList::compactInto: a row has a block of its own");
+        const size_t n = size();
+        int64_t w = 0;
+        size_t k = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (dead[i]) continue;
+            const int64_t b = start_[i]; // read before start_[k] (k <= i) is written
+            const int len = len_[i];
+            for (int j = 0; j < len; ++j) data_[size_t(w + j)] = newId[size_t(data_[size_t(b + j)])];
+            start_[k++] = w;
+            w += len;
+        }
+        start_[k] = w;
+        start_.resize(k + 1), data_.resize(size_t(w));
+        start.swap(start_), data.swap(data_);
+        release();
+    }
     bool operator==(const RowList& o) const
     {
         if (size() != o.size()) return false;

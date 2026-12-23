@@ -66,6 +66,9 @@ düğümler istenen boyuta ulaşamıyorsa (minSize) uyarı gösterilir.
   R için tümü / core–core / BL–core / BL–BL, SC için tümü / core / BL. Sınır girilmişse "τ üstü" sütunu (⚠) eklenir ve yalnız o hücre renklenir;
   sınır yoksa renk/uyarı yoktur ("yalnız rapor"). BL–çekirdek arayüzü için d_n / t_N ve d_t / h_kap gösterilir. Eski arka uç günlüğünde
   bu bölümler gizlidir.
+- **Kötü hücreler (tanı)** vaka klasöründeki `polymesher_tani.json` dosyasından (günlükten değil): sayılar, küme seçimi, kümenin
+  en kötü hücreleri / yüzleri (tür, katman, sütun, değer, merkez) ve "Kümeyi 3B görünümde göster" kutusu. Dosya yoksa (eski arka uç,
+  temiz ağ) bölüm gizlidir. Ayrıntı: `docs/tani_ciktilari.md` "Arayüzde ve MCP sunucusunda kullanım".
 - Proje kaydı, etiket satırlarını saklar; yüklenince özetler yeniden dolar.
 
 ## Eskime (stale) kuralları

@@ -90,8 +90,8 @@ Başlatma komutu her zaman şu biçimdedir:
 
 **Sonuç, kalite ve karşılaştırma**
 
-- `get_mesh_result`: Bir işin veya elle çalıştırılmış bir durumun ağ sonucunu (aşamalar, kalite, BL, uyarılar) özetler.
-- `check_mesh_quality`: OpenFOAM ağını kalite ölçütlerine göre inceler; histogram ve en kötü hücreleri verir.
+- `get_mesh_result`: Bir işin veya elle çalıştırılmış bir durumun ağ sonucunu (aşamalar, kalite, BL, uyarılar) özetler. Vaka klasöründe `polymesher_tani.json` varsa kısa `tani` bloğunu da verir (aşağıda "Tanı çıktıları").
+- `check_mesh_quality`: OpenFOAM ağının kötü hücre / yüz yerlerini ve kalite ölçütlerini verir. `polymesher_tani.json` varsa ağı yeniden okumadan oradan (`source: tani_json`), yoksa ölçütleri hesaplayarak (`source: computed`; histogram ve en kötü hücreler).
 - `get_job_result`: Tamamlanmış bir işin sonuç dosyasını getirir.
 - `compare_runs`: İki çalışmayı süre, hücre sayısı, kalite ve cfg farkı açısından karşılaştırır.
 - `list_cases`: Örnek ve kabul durumlarını, varsa son sonuçlarıyla listeler.
@@ -112,6 +112,70 @@ Başlatma komutu her zaman şu biçimdedir:
 - `gui_sessions`: Bilgisayarda açık polyMesher arayüzlerini listeler (elle açılmış olanlar dahil).
 - `gui_snapshot`: Bir arayüzün anlık durumu: görev, görev durumları, çalışan iş, bütün proje ayarları, bir sonraki koşunun cfg önizlemesi, son RESULT, debug raporu yolu, konsolun sonu.
 - `gui_watch`: Kullanıcının arayüzde yaptığı değişiklikleri `since_seq`'ten itibaren döndürür; yoksa `wait_sec` kadar bekler (ayar, görev, iş başladı/bitti, hata, konsol olayları).
+
+## Tanı çıktıları (`tani` bloğu)
+
+polyMesher, sınır dışı hücre / yüz ya da ortogonal kalitesi 0,1 altında hücre olan koşuların sonunda vaka klasörüne
+`polymesher_tani.json` ve `constant/polyMesh/sets/` altına kötü hücre / yüz kümelerini yazar (cfg `diagSets auto|on|off`,
+`diagFields on|off`, ortam `PM_TANI`; ayrıntı `bilesenler/polymesher/docs/tani_ciktilari.md`). Sunucu bu dosyayı iki yerde kullanır;
+kod `polymesher_mcp/tani.py`.
+
+**`get_mesh_result` / `get_job_result` (ağ işi).** `quality` bölümü istenmişse (varsayılan) ve dosya o ağa aitse sonuca `tani`
+anahtarı eklenir. Dosya yoksa (eski polyMesher, temiz ağda `diagSets auto`, `diagSets off`), bozuksa ya da hücre / yüz sayısı
+klasördeki ağla tutmuyorsa anahtar hiç gelmez ve sonucun kalanı değişmez. Alanlar:
+
+- `sayilar`: `hucre`, `yuz`, `ic_yuz` ve her kümenin eleman sayısı (boş kümeler 0).
+- `sinirlar`: `maxNonOrtho`, `maxSkewness`, `oq_esik`. `katman`: `var`, `katman_hucre`, `sutun`, `en_buyuk_katman`, `tutarli`.
+- `alanlar`: yazılmışsa `0/katmanNo`, `0/sutunNo`, `0/taniKodu`. `notlar`: motorun uyarıları (varsa).
+- `kumeler[]`: boş olmayan her küme için `ad` (dosyası `constant/polyMesh/sets/<ad>`), `tur` (`cellSet` | `faceSet`), `sayi`,
+  `olcut` (`deger` alanının anlamı), `tur_sayilari` (`katman` / `gecis` / `cekirdek`, yüzde ayrıca `sinir`), `kutu` (`min`, `max`)
+  ve `en_kotu` (en kötü 3 kayıt; hücrede `hucre`, `merkez`, `deger`, `nonortho_derece`, `carpiklik`, `oq`, `tur`, `katman`, `sutun`;
+  yüzde `yuz`, `merkez`, `deger`, `tur`, `sahip`, `komsu`).
+- `merkez` ve `kutu` yazılan `points` dosyasının birimindedir (cfg `scale` uygulanmış). Sayılar 6 anlamlı basamağa yuvarlanır.
+
+Örnek (kabul vakası `keskin_kama`, `mesher mimesh`, `PM_BL_CONST_DROP=0 PM_TANI=alan`; kümelerin ve kayıtların çoğu kısaltıldı):
+
+```json
+"tani": {
+  "schema": "polymesher-tani/1", "kip": "on", "kume_klasoru": "constant/polyMesh/sets",
+  "sinirlar": {"maxNonOrtho": 70, "maxSkewness": 4, "oq_esik": 0.1},
+  "sayilar": {"hucre": 2588, "yuz": 13060, "ic_yuz": 11505, "kotuHucreler": 49, "nonOrthoHucreler": 49, "carpikHucreler": 0,
+              "gecersizHucreler": 0, "dusukOQHucreler": 62, "nonOrthoYuzler": 32, "carpikYuzler": 0, "gecersizYuzler": 0},
+  "katman": {"var": true, "katman_hucre": 1716, "sutun": 572, "en_buyuk_katman": 3, "tutarli": true},
+  "alanlar": ["0/katmanNo", "0/sutunNo", "0/taniKodu"],
+  "kumeler": [
+    {"ad": "kotuHucreler", "tur": "cellSet", "sayi": 49,
+     "olcut": "asim = max(nonortho / maxNonOrtho, carpiklik / maxSkewness) (gecersiz hucre: en basta)",
+     "tur_sayilari": {"katman": 47, "gecis": 2, "cekirdek": 0},
+     "kutu": {"min": [0.0236618, -2.01662e-20, -1.88651e-20], "max": [0.025, 0.008, 0.000235555]},
+     "en_kotu": [{"hucre": 2417, "merkez": [0.0245601, 0.00401265, 2.28699e-05], "deger": 1.19131, "nonortho_derece": 83.3919,
+                  "carpiklik": 1.31029, "oq": 0.0389462, "tur": "katman", "katman": 3, "sutun": 246}, "..."]},
+    "... nonOrthoHucreler, dusukOQHucreler, nonOrthoYuzler"
+  ]
+}
+```
+
+Bu örnekte bloğun JSON boyutu yaklaşık 4 KB'dir (4 küme, küme başına 3 kayıt). Sonuç 58 000 karakter sınırını aşarsa önce
+`en_kotu` listeleri küme başına 1 kayda indirilir (`truncated_keys` içinde `tani.en_kotu`).
+
+**`check_mesh_quality`.** Yeni parametre `source`:
+
+| `source` | davranış | sonuçtaki `source` |
+|---|---|---|
+| `auto` (varsayılan) | tanı dosyası kullanılabiliyorsa ve `metrics`, `patches`, `bl_patch`, `independent_audit` verilmediyse dosyadan; yoksa hesap | `tani_json` ya da `computed` |
+| `tani` | yalnız dosya; yoksa `not_found` hatası | `tani_json` |
+| `compute` | her zaman hesap (bugünkü yol: worker işi, numpy) | `computed` |
+
+Dosyadan gelen sonuç iş başlatmaz, hemen döner ve ağı Python'da yeniden okumaz: `mesh` (hücre / yüz sayıları), `limits`,
+`bad_cells`, `tani` (yukarıdaki blok; `en_kotu` küme başına `worst_n` kayıt, motor en çok 10 yazar) ve `source_tr` (hangi yolun
+kullanıldığı). Histogram ve yüzdelikler bu yolda yoktur; gerekirse `metrics=[...]` ya da `source="compute"` verin. Hesaplanan
+sonuçta da dosya varsa kısa `tani` bloğu eklenir.
+
+**cfg anahtarları.** `cfg_key_reference(keys=["diagSets", "diagFields"])` iki anahtarı `diagnostics` kategorisinde,
+`affects: none` (ağı değiştirmez) olarak verir; `validate_cfg` `diagSets` için `auto | on | off` dışındaki değeri reddeder.
+Anahtar kataloğunun anlık görüntüsü (`polymesher_mcp/data/cfg_keys_snapshot.json`; `polyMesher.cpp` yokken kullanılır)
+`polyMesher.cpp` değişince `python -m polymesher_mcp.keyref --write-snapshot` ile yenilenir (`tests/test_keyref.py` eskimiş
+görüntüyü yakalar).
 
 ## Tam debug raporu ve canlı izleme
 

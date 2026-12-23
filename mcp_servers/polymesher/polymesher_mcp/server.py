@@ -32,6 +32,7 @@ from mcp_types import ToolAnnotations
 
 from . import (__version__, canli, cfgtools, compare, debugreport, geometry, guikanal, keyref, knowledge, logparse, pmlib,
                procutil, results, textdecode, tuner)
+from . import tani as tani_mod
 from .config import RUN_SCRIPT, ServerConfig
 from .errors import PmMcpError
 from .jobs import JOB_ID_RE, JobRecord, JobSpec, JobStore, active_pointer, new_job_id
@@ -972,8 +973,22 @@ def build_server(cfg: ServerConfig) -> MCPServer:
     @tool("check_mesh_quality", ro=True, idempotent=True)
     def check_mesh_quality(case_path: str, metrics: Optional[List[str]] = None, patches: Optional[List[str]] = None,
                            bl_patch: Optional[str] = None, bins: int = 10, worst_n: int = 10,
-                           independent_audit: bool = False, wait_sec: Optional[float] = None) -> dict[str, Any]:
+                           independent_audit: bool = False, wait_sec: Optional[float] = None,
+                           source: Literal["auto", "tani", "compute"] = "auto") -> dict[str, Any]:
         case = sb.resolve(case_path, must_exist=True, kind="dir")
+        # polyMesher'in yazdığı tanı özeti varsa ağ Python'da yeniden okunmaz (auto: yalnız hesap gerektiren bir
+        # istek yokken); dosya yoksa / bozuksa / bu ağa ait değilse bugünkü hesap yoluna düşülür.
+        needs_compute = bool(metrics or patches or bl_patch or independent_audit)
+        td = None
+        if source == "tani" or (source == "auto" and not needs_compute):
+            td = tani_mod.read_tani(case)
+            fast = tani_mod.quality_result(td, tani_mod.case_dir_of(case), worst_n) if td is not None else None
+            if fast is not None:
+                return clip(fast)
+            if source == "tani":
+                raise PmMcpError(f"'{case}' içinde kullanılabilir {tani_mod.FILE_NAME} yok (eski polyMesher, temiz ağ "
+                                 "ya da diagSets off). source='auto' ya da 'compute' ile ölçütleri hesaplatın.",
+                                 code="not_found")
         if pmlib.numpy_version() is None:
             raise PmMcpError("numpy kurulu değil: kalite denetimi çalışamaz (pip install numpy).", code="import_error")
         cmd = [sys.executable, "-I", str(RUN_SCRIPT), "--worker", "quality", "--case", str(case),

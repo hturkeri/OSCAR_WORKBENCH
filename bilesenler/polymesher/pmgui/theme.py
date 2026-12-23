@@ -76,6 +76,7 @@ class Colors:
     per_b: str = "#D6288C"
     per_overlay: str = "#8CE633"
     per_axis: str = "#D91A1A"
+    bad_cells: str = "#E6007E"  # overlay of the diagnosis cell / face sets (pmgui.tani)
 
 
 ZONE_PALETTE = ((86, 156, 214), (236, 151, 78), (120, 190, 110), (214, 110, 110), (160, 130, 210), (110, 200, 200),

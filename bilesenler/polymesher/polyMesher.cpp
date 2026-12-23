@@ -97,6 +97,16 @@
 //   blRecord <file>|off         BL record written after the BL stage, before the tets (default <output>/bl_kayit.json)
 //   runRecord <file>|off        reproducibility record (default <output>/polyMesher_kayit.json)
 //   keepStages bl tet           keep the prism layers / the core tets as VTK files next to the records
+//   diagSets auto               auto (default) | on | off: diagnosis files of the OpenFOAM output (pm_tani.hpp;
+//                               docs/tani_ciktilari.md).  constant/polyMesh/sets: cellSets kotuHucreler (the "cells below
+//                               the limits"), nonOrthoHucreler, carpikHucreler, gecersizHucreler, dusukOQHucreler (orthogonal
+//                               quality < 0.1), faceSets nonOrthoYuzler ("faces above 70 deg"), carpikYuzler, gecersizYuzler;
+//                               <output>/polymesher_tani.json (counts, bounding box, the 10 worst of every set).  auto: only
+//                               when a cell / face is beyond a limit; on: always (empty sets are never written); off: nothing.
+//   diagFields off              off (default) | on: <output>/0/katmanNo (0 core, k = layer k from the wall), 0/sutunNo (layer
+//                               column id, -1 core), 0/taniKodu (bits: 1 non-ortho, 2 skew, 4 invalid, 8 low OQ) as ASCII
+//                               volScalarField (shown as cell arrays by ParaView's OpenFOAM reader and FoamStudio).
+//                               Environment PM_TANI=off|auto|on|alan overrides both (alan = on + fields).  Same mesh files.
 //   meshFormat binary           binary (default since v27.1) | ascii: OpenFOAM polyMesh and Fluent .msh file format.
 //                               binary: polyMesh 'format binary; arch "LSB;label=32;scalar=64"' (faces faceCompactList);
 //                               v33.3: arch "LSB;label=64;scalar=64" (every polyMesh file) when the face-node entries
@@ -395,6 +405,7 @@
 #include "pm_dual.hpp" // tet -> poly conversion rules, topological cleanup, smoothing formulas (docs/tet_poly_donusum.md)
 #include "pm_debug.hpp" // full debug report: cfg debug on|full, --debug, PM_DEBUG (tee of the output + summary JSON)
 #include "pm_localrepair.hpp" // [AUTO-BL] local quality-targeted point relocation around the faces still beyond the limits
+#include "pm_tani.hpp" // diagnosis output next to the mesh: cellSets / faceSets, polymesher_tani.json, 0/ fields (glue: pm_tanihost.hpp)
 
 #include <algorithm>
 #include <array>
@@ -1140,6 +1151,9 @@ struct Config
     std::vector<IfaceKey> ifaceWrite, ifaceRead; // interfaceWrite / interfaceRead <patch> <file.pmif> (A0 names a0Interface* accepted)
     std::string regionName;                       // regionName <name> (default: the cfg file name without extension)
     bool ifaceSnap = true;                        // interfaceSnap on|off: fallback snap of non-bit-identical interface points
+    std::string sizeRecWrite, sizeRecRead;        // sizeRecordWrite / sizeRecordRead <file> (pm_yerelboyut.hpp: region-independent sizes)
+    bool sizeRecOnly = false;                     // sizeRecordOnly on: stop after the record is written
+    int ifaceSizing = 0;                          // interfaceSizing off (0, default) | on (1) | buffer (2): sizes from the frozen interface
     // ---- boundary layers first (default) / legacy shrink method
     bool layerMethodSet = false;    // layerMethod given explicitly in the cfg
     bool layerFirst = true;         // layerMethod first (BL prisms before the core tets) | legacy (shrink the finished poly mesh)
@@ -1172,6 +1186,8 @@ struct Config
     bool layerRegularise = true;    // midpoint regularisation candidate with rollback
     std::string blRecord = "";      // BL record file ("": <output>/bl_kayit.json, "off": none)
     std::string runRecord = "";     // reproducibility record ("": <output>/polyMesher_kayit.json, "off": none)
+    int diagSets = 1;               // diagSets auto|on|off (pm_tani.hpp: 1 auto, 2 on, 0 off): cellSets / faceSets + polymesher_tani.json
+    bool diagFields = false;        // diagFields on|off: 0/katmanNo, 0/sutunNo, 0/taniKodu (volScalarField)
     std::set<std::string> keepStages; // bl | tet: intermediate meshes kept as VTK next to the records
     // ---- volume size field h(x) (pm_size.hpp): how the surface sizes grow into the volume at growthRate
     int sizeGrowth = 0;             // 0 envelope (straight-line minimum over all surface nodes, no carrier) | 1 graph | 2 source
@@ -1539,6 +1555,14 @@ static Config readConfig(const std::string& file)
         else if (key == "layerRegularise") c.layerRegularise = onOff(s, key);
         else if (key == "blRecord") s >> c.blRecord;
         else if (key == "runRecord") s >> c.runRecord;
+        else if (key == "diagSets")
+        {
+            std::string v;
+            s >> v;
+            if (pmtani::parseMode(v) < 0) throw std::runtime_error(file + ":" + std::to_string(ln) + ": diagSets: auto | on | off");
+            c.diagSets = pmtani::parseMode(v);
+        }
+        else if (key == "diagFields") c.diagFields = onOff(s, key);
         else if (key == "keepStages")
         {
             while (s >> w)
@@ -1813,6 +1837,16 @@ static Config readConfig(const std::string& file)
             for (auto& ch : w) ch = char(std::tolower((unsigned char)ch));
             if (w != "ascii" && w != "binary") throw std::runtime_error(file + ":" + std::to_string(ln) + ": meshFormat: ascii|binary expected");
             c.meshBinary = w == "binary";
+        }
+        else if (key == "sizeRecordWrite") s >> c.sizeRecWrite; // (yerel yeniden ag, pm_yerelboyut.hpp)
+        else if (key == "sizeRecordRead") s >> c.sizeRecRead;
+        else if (key == "sizeRecordOnly") c.sizeRecOnly = onOff(s, key);
+        else if (key == "interfaceSizing")
+        {
+            std::string v;
+            s >> v;
+            if (v != "off" && v != "on" && v != "buffer") throw std::runtime_error(file + ":" + std::to_string(ln) + ": interfaceSizing: off | on | buffer");
+            c.ifaceSizing = v == "off" ? 0 : v == "on" ? 1 : 2;
         }
         else if (key == "interfaceWrite" || key == "interfaceRead" || key == "a0InterfaceWrite" || key == "a0InterfaceRead") // (v33.6, A1, experimental)
         {
@@ -4179,13 +4213,14 @@ struct Quality
     int nFaceTet = 0;
     int nFewFaces = 0;         // cells with fewer than 4 faces (v33.1): invalid, and flagged in bad[] (no point motion repairs them)
     std::vector<char> badFace; // per face: 1 = non-orthogonal, 3 = skew (beyond the limits), 2 = wrongly oriented pyramid (invalid)
-    std::vector<double> faceArea;
+    std::vector<double> faceArea; // not filled any more (8 bytes per face in every Quality): the one reader, collapseTinyBadFaces, takes |S| of faceGeom itself
     bool valid() const { return negVol == 0 && negPyr == 0 && openMax < 1e-9 && orderErr == 0 && nFewFaces == 0; }
 };
 
 // angOut (optional): the non-orthogonality angle of every internal face (the values the limits were applied to; the
-// entries of the boundary faces are not angles)
-static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew, std::vector<double>* angOut = nullptr)
+// entries of the boundary faces are not angles); skewOut (optional, pm_tanihost.hpp): the skewness of every face
+static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew, std::vector<double>* angOut = nullptr,
+                            std::vector<double>* skewOut = nullptr)
 {
     ScopedTimer timer_("checkQuality");
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells;
@@ -4194,7 +4229,6 @@ static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSk
     q.warp.assign(nC, 0);
     q.tet.assign(nC, 0);
     q.badFace.assign(nF, 0);
-    q.faceArea.assign(nF, 0.0);
     // Exact parallel form (any thread count gives the serial result bit for bit): per-face values in parallel into
     // per-face slots; per-cell values in parallel over the cells, each cell running over its faces in ascending
     // order (cellFacesAscending) - the order in which the serial face loop added into it, so every cell sees the
@@ -4214,7 +4248,7 @@ static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSk
     {
         ParScope ps(nF);
 #pragma omp parallel for num_threads(nT) schedule(static)
-        for (int f = 0; f < nF; ++f) faceGeom(pm.pts, pm.faces[f], fC[f], fS[f], &fV[f]), q.faceArea[f] = mag(fS[f]);
+        for (int f = 0; f < nF; ++f) faceGeom(pm.pts, pm.faces[f], fC[f], fS[f], &fV[f]);
     }
     struct Part
     {
@@ -4343,6 +4377,7 @@ static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSk
     for (int f = 0; f < nI; ++f) sum += fV[f];
     q.nonOrthAvg = sum / std::max(1, nI);
     if (angOut) angOut->swap(fV);
+    if (skewOut) skewOut->swap(fT);
     return q;
 }
 
@@ -4400,8 +4435,63 @@ struct QualityTracker
     std::vector<int> oqDirty;                     // cells whose oq is out of date
     std::vector<char> oqStale;
 
+    // the cells of every point (pcStart / pcList): each thread a block of points into its own list, then copied in order
+    void buildPointCells()
+    {
+        pcStart.assign(nP + 1, 0);
+        const int nT = ompThreadsFor(std::max(nP, nF));
+        (void)nT; // unused without OpenMP
+        auto pointCells = [&](int p, std::vector<int>& tmp) {
+            tmp.clear();
+            for (int64_t i = pfStart[p]; i < pfStart[p + 1]; ++i)
+            {
+                const int f = pfList[i];
+                tmp.push_back(pm.owner[f]);
+                if (f < nI) tmp.push_back(pm.neigh[f]);
+            }
+            std::sort(tmp.begin(), tmp.end());
+            tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+        };
+#pragma omp parallel num_threads(nT)
+        {
+            int t = 0, nt = 1;
+#ifdef _OPENMP
+            t = omp_get_thread_num(), nt = omp_get_num_threads();
+#endif
+            const int p0 = int(int64_t(nP) * t / nt), p1 = int(int64_t(nP) * (t + 1) / nt);
+            std::vector<int> tmp, loc;
+            for (int p = p0; p < p1; ++p)
+            {
+                pointCells(p, tmp);
+                loc.insert(loc.end(), tmp.begin(), tmp.end());
+                pcStart[p + 1] = int(tmp.size());
+            }
+#pragma omp barrier
+#pragma omp single
+            {
+                for (int p = 0; p < nP; ++p) pcStart[p + 1] += pcStart[p];
+                pcList.resize(size_t(pcStart[nP]));
+            }
+            std::copy(loc.begin(), loc.end(), pcList.begin() + pcStart[p0]);
+        }
+    }
+    // A lean tracker (constructed with lean = true) has everything make() reads - lists of the cells, geometry, flags,
+    // counts - but not the point -> cells lists, the marks and the copy of the positions, which only update() / sync() /
+    // the optimiser need.  complete() adds them (the points must not have moved since the construction); until
+    // then only make() may be called.  Used where a candidate mesh is checked while the previous mesh is still held
+    // (dualCleanupStage): the rest is built once the previous mesh is gone.
+    bool lean_ = false;
+    void complete()
+    {
+        if (!lean_) return;
+        ScopedTimer timer_("quality tracker: build");
+        buildPointCells();
+        markF.assign(nF, 0), markC.assign(nC, 0);
+        seen = pm.pts;
+        lean_ = false;
+    }
     // seed (optional): lists and geometry taken over (TrackerSeed); everything else is computed as without it
-    QualityTracker(const PolyMesh& m, double no, double sk, TrackerSeed* seed = nullptr) : pm(m), maxNO(no), maxSkew(sk)
+    QualityTracker(const PolyMesh& m, double no, double sk, TrackerSeed* seed = nullptr, bool lean = false) : pm(m), maxNO(no), maxSkew(sk), lean_(lean)
     {
         ScopedTimer timer_("quality tracker: build");
         nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells, nP = int(pm.pts.size());
@@ -4430,43 +4520,9 @@ struct QualityTracker
                 for (int v : pm.faces[f]) pfList[size_t(fp[v]++)] = f;
             }
         }
-        pcStart.assign(nP + 1, 0);
         const int nT = ompThreadsFor(std::max(nP, nF));
         (void)nT; // unused without OpenMP
-        auto pointCells = [&](int p, std::vector<int>& tmp) {
-            tmp.clear();
-            for (int64_t i = pfStart[p]; i < pfStart[p + 1]; ++i)
-            {
-                const int f = pfList[i];
-                tmp.push_back(pm.owner[f]);
-                if (f < nI) tmp.push_back(pm.neigh[f]);
-            }
-            std::sort(tmp.begin(), tmp.end());
-            tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
-        };
-        // the cells of every point: each thread a block of points into its own list, then copied in order
-#pragma omp parallel num_threads(nT)
-        {
-            int t = 0, nt = 1;
-#ifdef _OPENMP
-            t = omp_get_thread_num(), nt = omp_get_num_threads();
-#endif
-            const int p0 = int(int64_t(nP) * t / nt), p1 = int(int64_t(nP) * (t + 1) / nt);
-            std::vector<int> tmp, loc;
-            for (int p = p0; p < p1; ++p)
-            {
-                pointCells(p, tmp);
-                loc.insert(loc.end(), tmp.begin(), tmp.end());
-                pcStart[p + 1] = int(tmp.size());
-            }
-#pragma omp barrier
-#pragma omp single
-            {
-                for (int p = 0; p < nP; ++p) pcStart[p + 1] += pcStart[p];
-                pcList.resize(size_t(pcStart[nP]));
-            }
-            std::copy(loc.begin(), loc.end(), pcList.begin() + pcStart[p0]);
-        }
+        if (!lean_) buildPointCells();
         const bool seeded = seed && seed->have;
         if (seeded) fC.swap(seed->fC), fS.swap(seed->fS), flat.swap(seed->flat), cC.swap(seed->cC), vol.swap(seed->vol);
         else fC.resize(nF), fS.resize(nF), flat.assign(nF, 1.0), cC.resize(nC), vol.assign(nC, 0.0);
@@ -4483,8 +4539,7 @@ struct QualityTracker
             }
             orderErr0 = oe;
         }
-        markF.assign(nF, 0), markC.assign(nC, 0);
-        seen = pm.pts;
+        if (!lean_) markF.assign(nF, 0), markC.assign(nC, 0), seen = pm.pts;
         if (std::getenv("PM_VERIFY")) topo0 = topoHash();
         if (seeded)
         {
@@ -4744,6 +4799,36 @@ struct QualityTracker
         }
     }
     std::vector<int> updFlagCells; // last setLimits(): the cells whose flags were evaluated again
+    // ---- visit records of the point-relocation optimiser (QualityOptimizer::sweep; class A: the same moves, less work)
+    // A visit of point p that ends without a move (penalty already zero, or no descent step found) changes nothing
+    // and is a function of the positions of the points of the cells of p and of their face neighbours, of the
+    // optimiser's limits / weights and (no step found) of the step length of p.  optStamp[c] = optClock of the last
+    // update() (or optimiser commit) that moved a point of cell c; a record (point, optClock then, limits, length)
+    // says: visited without a move.  While no cell around p carries a later stamp the visit would end the same way
+    // and is skipped.  Every move reaches the tracker through update() (sync() calls it for moves behind its back).
+    // Off: PM_OPT_KAYIT=0.  PM_VERIFY: the skipped visit is made anyway and must end without a move.
+    // Times are (optClock << 32 | k): an update() from outside a sweep takes a new optClock with k = 0; a sweep takes
+    // a new optClock and its visit number a (in the serial order the parallel sweep reproduces) is k = a + 1, for the
+    // stamps of its commit and for its record - so a visit that ended without a move after an earlier move of the
+    // same sweep keeps a valid record (it saw that move), and a later move of the sweep makes it stale.
+    struct OptRec
+    {
+        int p, sig;
+        int64_t time;
+        double len; // < 0: the penalty was zero (the step length is not read)
+    };
+    std::vector<int64_t> optStamp;                // per cell (empty until the first sweep)
+    int64_t optClock = 0;
+    bool optInSweep = false;                      // the update() of the sweep's own moves: stamped by the commits already
+    std::vector<OptRec> optRecs;                  // ascending p, one per point
+    std::vector<std::array<double, 6>> optSigs;   // the limits / weights the records were made with (index = OptRec::sig)
+    long optVisits = 0, optSkipped = 0, optZero = 0, optStuck = 0, optMoved = 0; // statistics (PM_PROF)
+    void optStampCells(const std::vector<int>& cells)
+    {
+        if (optStamp.empty() || optInSweep) return;
+        ++optClock;
+        for (int c : cells) optStamp[c] = optClock << 32;
+    }
     std::vector<int> updLimitFaces; // last setLimits(): the faces whose flags changed
     // the given points moved: update everything that depends on them
     // geomCurrent: the face centres / area vectors / flatness already belong to the current points (the optimiser
@@ -4866,6 +4951,7 @@ struct QualityTracker
             const int p = movedPts[k];
             for (int64_t i = pcStart[p]; i < pcStart[p + 1]; ++i) add(pcList[i]);
         }, 1000);
+        optStampCells(cells);
         if (!geomCurrent)
             claimAscending(updGeom, markF, m1, nM, nTm, [&](int k, auto&& add) {
                 const int p = movedPts[k];
@@ -4933,6 +5019,7 @@ struct QualityTracker
         for (int p : movedPts)
             for (int64_t i = pcStart[p]; i < pcStart[p + 1]; ++i)
                 if (markC[pcList[i]] != mark) markC[pcList[i]] = mark, cells.push_back(pcList[i]);
+        optStampCells(cells);
         // centre / area vector / flatness depend on the vertices of the face only: computed again for the faces of
         // the moved points; the other faces of their cells keep their values (the same numbers would come out)
         if (!geomCurrent)
@@ -5081,7 +5168,7 @@ struct QualityTracker
         q.bad = bad, q.warp = warp, q.tet = tet;
         q.negVol = negVol, q.negPyr = negPyr, q.nNonOrtho = nNonOrtho, q.nSkew = nSkew, q.nWarp = nWarp, q.nFaceTet = nFaceTet;
         q.nBadCells = nBadCells, q.orderErr = orderErr0, q.nFewFaces = nFewFaces;
-        q.badFace.resize(nF), q.faceArea.resize(nF);
+        q.badFace.resize(nF);
         // per cell / per face (independent entries): in parallel; every reduction below serially in the order of checkQuality
 #pragma omp parallel for num_threads(ompThreadsFor(nC, 20000)) schedule(static)
         for (int c = 0; c < nC; ++c)
@@ -5089,7 +5176,6 @@ struct QualityTracker
 #pragma omp parallel for num_threads(ompThreadsFor(nF, 20000)) schedule(static)
         for (int f = 0; f < nF; ++f)
         {
-            q.faceArea[f] = mag(fS[f]);
             const unsigned char b = ff[f];
             q.badFace[f] = (b & (FPO | FPN)) ? 2 : (b & FNO) ? 1 : (b & FSK) ? 3 : 0;
         }
@@ -5448,21 +5534,84 @@ struct QualityOptimizer
     // per-thread working data of eval(): the trial centres of the cells of the point (a handful,
     // looked up linearly) and the faces it influences; one cache line set per thread (lastVol is written by every
     // centre() call: without the alignment it shared a line with the vector headers of the next thread's scratch)
+    // What the penalty reads of a face whose points do not move during a visit (every touched face without the
+    // visited point): the flatness term, |S|, the unit normal (boundary faces), vertex - face centre, the fan
+    // triangle normals about the face centre with their lengths, and the triangle normals of faceTetBest for every
+    // base vertex - each stored exactly as the expression in evalImpl / faceTetBest computes it, so a penalty with the
+    // cache is the penalty without it bit for bit (PM_VERIFY compares them).  Off: PM_OPT_ONBELLEK=0.
+    struct FaceCache
+    {
+        double flatTerm = 0, magS = 0;
+        Vec3 nrm;
+        int off = 0, tbOff = 0; // first entry in rel / fanN / fanA, in tbN
+    };
+    static bool cacheOn()
+    {
+        static const bool on = [] {
+            const char* e = std::getenv("PM_OPT_ONBELLEK");
+            return !(e && e[0] == '0');
+        }();
+        return on;
+    }
+    // faceTetBest with the triangle normals given: nt[b * (n - 2) + k - 1] = the normal of base vertex b, step k
+    static double faceTetBestCached(const std::vector<Vec3>& pts, const FaceView& f, const Vec3* nt, const Vec3& Co, const Vec3* Cn, double sMag, double enough)
+    {
+        const int n = int(f.size());
+        double best = -1e300;
+        for (int b = 0; b < n; ++b)
+        {
+            const Vec3& pb = pts[f[b]];
+            const Vec3 ro = pb - Co, rn = Cn ? *Cn - pb : Vec3{};
+            const double lo = 2 * sMag * mag(ro) + 1e-300, ln = 2 * sMag * mag(rn) + 1e-300;
+            double mn = 1e300;
+            const Vec3* row = nt + size_t(b) * size_t(n - 2);
+            for (int k = 1; k < n - 1 && mn > best; ++k)
+            {
+                const Vec3& t = row[k - 1];
+                mn = std::min(mn, dot(t, ro) / lo);
+                if (Cn) mn = std::min(mn, dot(t, rn) / ln);
+            }
+            best = std::max(best, mn);
+            if (best >= enough) break;
+        }
+        return best;
+    }
     struct alignas(64) Scratch
     {
         std::vector<int> lc;
         std::vector<Vec3> lC;
         std::vector<int> touched;
         double lastVol = 0;
+        // per touched face without the visited point (FaceCache), filled by prepare()
+        std::vector<char> hasP;
+        std::vector<FaceCache> fcache;
+        std::vector<Vec3> rel, fanN, tbN;
+        std::vector<double> fanA;
     };
     std::vector<Scratch> scratch;
     std::vector<int> last; // sweep schedule (parallel runs only)
     std::vector<char> pointMoved;
+    QualityTracker& trk;        // visit records (QualityTracker::optRecs)
+    std::vector<char> outcome;  // per active point of the sweep: 0 moved, 1 zero penalty, 2 no step found, 3 skipped (record)
+    std::vector<int> recOf;     // per active point: its usable record in trk.optRecs, -1 none
+    bool stamped = false;       // the last sweep ran with records: its commits stamped the cells of the moved points
+    // PM_PROF (diagnostics only): wall seconds of the sweeps of this optimiser - dependency lists, the ordered run,
+    // and the visits themselves summed over the threads (run wall x threads - visits = waiting for predecessors)
+    double profDag = 0, profRun = 0, profVisit = 0;
+    long profSweeps = 0, profItems = 0;
+    static bool recordsOn()
+    {
+        static const bool on = [] {
+            const char* e = std::getenv("PM_OPT_KAYIT");
+            return !(e && e[0] == '0');
+        }();
+        return on;
+    }
 
     // the tracker must hold the geometry of the current points (after its construction, update() or sync())
     QualityOptimizer(PolyMesh& m, QualityTracker& T, double no, double sk)
         : pm(m), maxNO(no), maxSkew(sk), cfStart(T.cfStart), cfList(T.cfList), pcStart(T.pcStart), pcList(T.pcList),
-          pfStart(T.pfStart), pfList(T.pfList), cC(T.cC), fC(T.fC), fS(T.fS), fFlat(T.flat)
+          pfStart(T.pfStart), pfList(T.pfList), cC(T.cC), fC(T.fC), fS(T.fS), fFlat(T.flat), trk(T)
     {
         nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells, nP = int(pm.pts.size());
         fValid.assign(nF, 1);
@@ -5526,6 +5675,65 @@ struct QualityOptimizer
         std::sort(touched.begin(), touched.end());
         touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
         sc.lC.resize(sc.lc.size());
+        if (!cacheOn()) return;
+        // the touched faces with p (its face row is ascending, like 'touched'), then the cache of the others
+        const size_t nTc = touched.size();
+        sc.hasP.assign(nTc, 0), sc.fcache.resize(nTc);
+        {
+            size_t j = 0;
+            for (int64_t i = pfStart[p]; i < pfStart[p + 1]; ++i)
+            {
+                const int f = pfList[i];
+                while (j < nTc && touched[j] < f) ++j;
+                if (j < nTc && touched[j] == f) sc.hasP[j] = 1;
+            }
+        }
+        size_t nRel = 0, nTb = 0;
+        for (size_t j = 0; j < nTc; ++j)
+        {
+            if (sc.hasP[j]) continue;
+            const size_t n = pm.faces[touched[j]].size();
+            sc.fcache[j].off = int(nRel), sc.fcache[j].tbOff = int(nTb);
+            nRel += n, nTb += n > 2 ? n * (n - 2) : 0;
+        }
+        if (sc.rel.size() < nRel) sc.rel.resize(nRel), sc.fanN.resize(nRel), sc.fanA.resize(nRel);
+        if (sc.tbN.size() < nTb) sc.tbN.resize(nTb);
+        for (size_t j = 0; j < nTc; ++j)
+        {
+            if (sc.hasP[j]) continue;
+            const int f = touched[j];
+            FaceCache& fc = sc.fcache[j];
+            const Vec3 &Cf = fC[f], &S = fS[f];
+            {
+                const double t = std::max(0.0, (minFlat - fFlat[f]) / 0.35);
+                fc.flatTerm = t * t * (1 + t * t);
+            }
+            fc.magS = mag(S);
+            fc.nrm = f < nI ? Vec3{} : unit(S);
+            const auto& fv = pm.faces[f];
+            const int n = int(fv.size());
+            Vec3* rel = sc.rel.data() + fc.off;
+            Vec3* fn = sc.fanN.data() + fc.off;
+            double* fa = sc.fanA.data() + fc.off;
+            for (int i = 0; i < n; ++i) rel[i] = pm.pts[fv[i]] - Cf;
+            for (int i = 0; i < n; ++i)
+            {
+                fn[i] = cross(pm.pts[fv[i]] - Cf, pm.pts[fv[i + 1 < n ? i + 1 : 0]] - Cf);
+                fa[i] = mag(fn[i]);
+            }
+            Vec3* tb = n > 2 ? sc.tbN.data() + fc.tbOff : nullptr;
+            for (int b = 0; b < n && tb; ++b) // the triangles of faceTetBest, in its order
+            {
+                const Vec3& pb = pm.pts[fv[b]];
+                int i1 = b + 1 < n ? b + 1 : 0;
+                for (int k = 1; k < n - 1; ++k)
+                {
+                    const int i2 = i1 + 1 < n ? i1 + 1 : 0;
+                    tb[size_t(b) * size_t(n - 2) + size_t(k - 1)] = cross(pm.pts[fv[i1]] - pb, pm.pts[fv[i2]] - pb);
+                    i1 = i2;
+                }
+            }
+        }
     }
     // penalty of everything that depends on the position of point p (after prepare(p)).
     // Reads: the positions of the points of the cells of p, the centres of these cells and of their
@@ -5534,7 +5742,7 @@ struct QualityOptimizer
     // a floating-point sum of non-negative terms never decreases, so once the partial sum has reached 'enough'
     // the full sum is not below it either (a NaN term makes the comparison false in both cases): the rest is
     // skipped and the partial sum returned - the caller's decision is the one the full sum gives.
-    double eval(int p, Scratch& sc, double enough = 1e300)
+    double evalImpl(int p, Scratch& sc, double enough, bool useCache)
     {
         invalidate(p);
         double F = 0;
@@ -5556,20 +5764,24 @@ struct QualityOptimizer
             const double t = std::max(0.0, (ratio - 0.85) / 0.15);
             return t * t * (1 + t * t);
         };
-        auto pyr = [&](const Vec3& S, const Vec3& r) { // r: cell centre -> face centre
-            const double c = dot(S, r) / (mag(S) * mag(r) + 1e-300);
-            return c < pyrMin ? 4000 * sq(pyrMin - c) : 0.0;
-        };
         // cosine above which the non-orthogonality term is exactly 0 (see below); NaN: never
         const double cosNoZero = maxNO > 1 && maxNO < 180 / 0.85 ? std::cos(0.85 * maxNO * M_PI / 180.0) + 1e-6 : std::nan("");
         const double cosSoft = softNO > 0 ? std::cos(softNO * M_PI / 180.0) + 1e-6 : 2.0; // soft term exactly 0 above this cosine
-        for (int f : touched)
+        const size_t nTouched = touched.size();
+        for (size_t j = 0; j < nTouched; ++j)
         {
+            const int f = touched[j];
             const Vec3 &Cf = fC[f], &S = fS[f];
             const int o = pm.owner[f];
             // the centres of the two cells (C looked up once per face; the same values)
             const Vec3& Co = C(o);
             const Vec3& Cn = f < nI ? C(pm.neigh[f]) : Co;
+            // a face without p: its points, centre, area vector and flatness do not change during the visit - the
+            // values prepare() stored are the ones the expressions below give (FaceCache)
+            const FaceCache* fc = useCache && !sc.hasP[j] ? &sc.fcache[j] : nullptr;
+            const double magS = fc ? fc->magS : mag(S);
+            if (fc) F += fc->flatTerm;
+            else
             {
                 const double t = std::max(0.0, (minFlat - fFlat[f]) / 0.35); // 1 at flatness 0.4
                 F += t * t * (1 + t * t);
@@ -5579,11 +5791,14 @@ struct QualityOptimizer
             {
                 const auto& fv = pm.faces[f];
                 const Vec3 ro = Cf - Co, rn = f < nI ? Cn - Cf : Vec3{};
-                const double lo = mag(ro) + 1e-300, ln = mag(rn) + 1e-300, sMag = mag(S) + 1e-300;
-                for (size_t i = 0; i < fv.size(); ++i)
+                const double lo = mag(ro) + 1e-300, ln = mag(rn) + 1e-300, sMag = magS + 1e-300;
+                const size_t n = fv.size();
+                const Vec3* cN = fc ? sc.fanN.data() + fc->off : nullptr;
+                const double* cA = fc ? sc.fanA.data() + fc->off : nullptr;
+                for (size_t i = 0; i < n; ++i)
                 {
-                    const Vec3 nt = cross(pm.pts[fv[i]] - Cf, pm.pts[fv[i + 1 < fv.size() ? i + 1 : 0]] - Cf);
-                    const double a = mag(nt);
+                    const Vec3 nt = cN ? cN[i] : cross(pm.pts[fv[i]] - Cf, pm.pts[fv[i + 1 < n ? i + 1 : 0]] - Cf);
+                    const double a = cA ? cA[i] : mag(nt);
                     if (a < 1e-4 * sMag) continue; // degenerate fan triangle
                     const double co = dot(nt, ro) / (a * lo);
                     if (co < 0.02) F += tetWeight * 50 * sq(0.02 - co);
@@ -5595,9 +5810,15 @@ struct QualityOptimizer
                 }
                 Vec3 cn2;
                 if (f < nI) cn2 = Cn;
-                const double tb = faceTetBest(pm.pts, fv, Co, f < nI ? &cn2 : nullptr, sMag, 0.005);
+                const double tb = fc ? faceTetBestCached(pm.pts, fv, sc.tbN.data() + fc->tbOff, Co, f < nI ? &cn2 : nullptr, sMag, 0.005)
+                                     : faceTetBest(pm.pts, fv, Co, f < nI ? &cn2 : nullptr, sMag, 0.005);
                 if (tb < 0.005) F += tetWeight * 2e3 * sq(0.005 - tb);
             }
+            auto pyrM = [&](const Vec3& r) { // pyr(S, r) with |S| given (the same value)
+                const double c = dot(S, r) / (magS * mag(r) + 1e-300);
+                return c < pyrMin ? 4000 * sq(pyrMin - c) : 0.0;
+            };
+            const Vec3* rel = fc ? sc.rel.data() + fc->off : nullptr; // vertex - face centre
             if (f < nI)
             {
                 const Vec3 d = Cn - Co;
@@ -5605,7 +5826,7 @@ struct QualityOptimizer
                 // pen(ang / maxNO) is exactly +0 when ang / maxNO <= 0.85 (t = max(0, <= 0) = +0), and F + 0 = F.  The
                 // angle is a decreasing function of the cosine x: when x exceeds cos(0.85 maxNO) by a margin far above the
                 // rounding of acos and of the division, ang / maxNO is below 0.85 and acos is not needed.
-                const double x = dS / (mag(d) * mag(S) + 1e-300);
+                const double x = dS / (mag(d) * magS + 1e-300);
                 if (!(x > cosNoZero))
                 {
                     const double ang = std::acos(std::max(-1.0, std::min(1.0, x))) * 180.0 / M_PI;
@@ -5626,31 +5847,124 @@ struct QualityOptimizer
                 Vec3 sv = Cf - (Co + (dot(Cf - Co, S) / (std::abs(dS) > 1e-300 ? dS : 1e-300)) * d);
                 Vec3 svHat = unit(sv);
                 double fd = 0.2 * mag(d) + 1e-300;
-                for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - Cf)));
+                if (rel)
+                    for (size_t i = 0, n = pm.faces[f].size(); i < n; ++i) fd = std::max(fd, std::abs(dot(svHat, rel[i])));
+                else
+                    for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - Cf)));
                 F += pen(mag(sv) / fd / maxSkew);
-                F += pyr(S, Cf - Co) + pyr(S, Cn - Cf);
+                F += pyrM(Cf - Co) + pyrM(Cn - Cf);
             }
             else
             {
-                const Vec3 Cpf = Cf - Co, nrm = unit(S);
+                const Vec3 Cpf = Cf - Co, nrm = fc ? fc->nrm : unit(S);
                 const Vec3 d = dot(nrm, Cpf) * nrm;
                 Vec3 sv = Cpf - (dot(S, Cpf) / (dot(S, d) + 1e-300)) * d;
                 Vec3 svHat = unit(sv);
                 double fd = 0.4 * mag(d) + 1e-300;
-                for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - Cf)));
+                if (rel)
+                    for (size_t i = 0, n = pm.faces[f].size(); i < n; ++i) fd = std::max(fd, std::abs(dot(svHat, rel[i])));
+                else
+                    for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(svHat, pm.pts[v] - Cf)));
                 F += pen(mag(sv) / fd / maxSkew);
-                F += pyr(S, Cpf);
+                F += pyrM(Cpf);
             }
             if (F >= enough) return F;
+        }
+        return F;
+    }
+    // the penalty; PM_VERIFY: with and without the per-visit face cache, bit for bit (enough = 1e300 runs both to the end)
+    double eval(int p, Scratch& sc, double enough = 1e300)
+    {
+        if (!cacheOn()) return evalImpl(p, sc, enough, false);
+        const double F = evalImpl(p, sc, enough, true);
+        if (verifyOpt())
+        {
+            const double G = evalImpl(p, sc, enough, false);
+            if (std::memcmp(&F, &G, sizeof(double)) != 0) throw std::runtime_error("PM_VERIFY: the optimiser's face cache changed a penalty");
         }
         return F;
     }
     // writes: the centres of the cells of p.  Called right after the eval() of the accepted position, which ran to
     // its end (an accepted penalty is below 'enough'): the faces of p match that position and sc.lC holds the
     // centres of the cells of p there - the values centre() would give again.
-    void commit(Scratch& sc)
+    // The cells of the moved point get the time of this visit (QualityTracker::OptRec; a >= 0: visit number of the
+    // sweep).  A later visit of the sweep that reads these stamps is ordered after this one (runOrdered: the cells of
+    // one are cells or face neighbours of cells of the other), and two visits that write the same cell are ordered
+    // too, so every stamp read or left behind is the one of the serial sweep.
+    void commit(Scratch& sc, int a = -1)
     {
         for (size_t i = 0; i < sc.lc.size(); ++i) cC[sc.lc[i]] = sc.lC[i];
+        if (a >= 0)
+            for (int c : sc.lc) trk.optStamp[c] = trk.optClock << 32 | int64_t(a + 1);
+    }
+    // a point of a cell of p, or of a face neighbour of such a cell, moved after 'time'
+    bool changedSince(int p, int64_t time) const
+    {
+        const std::vector<int64_t>& st = trk.optStamp;
+        for (int64_t i = pcStart[p]; i < pcStart[p + 1]; ++i)
+        {
+            const int c = pcList[i];
+            if (st[c] > time) return true;
+            for (int k = cfStart[c]; k < cfStart[c + 1]; ++k)
+            {
+                const int f = cfList[k];
+                if (st[pm.owner[f]] > time || (f < nI && st[pm.neigh[f]] > time)) return true;
+            }
+        }
+        return false;
+    }
+    int signature() const
+    {
+        const std::array<double, 6> s{maxNO, maxSkew, minFlat, tetWeight, pyrMin, softNO};
+        for (size_t i = 0; i < trk.optSigs.size(); ++i)
+            if (std::memcmp(trk.optSigs[i].data(), s.data(), sizeof(s)) == 0) return int(i);
+        trk.optSigs.push_back(s);
+        return int(trk.optSigs.size()) - 1;
+    }
+    // before a sweep: the usable record of every active point (same limits; same step length when one was read)
+    bool recordsBegin(const std::vector<int>& active, const std::vector<double>& len)
+    {
+        const int nA = int(active.size());
+        if (!recordsOn() || !std::is_sorted(active.begin(), active.end())) return false;
+        if (trk.optStamp.empty()) trk.optStamp.assign(size_t(nC), 0);
+        ++trk.optClock; // the time of this sweep
+        const int sig = signature();
+        outcome.assign(size_t(nA), 0), recOf.assign(size_t(nA), -1);
+        const auto& R = trk.optRecs;
+        size_t r = 0;
+        for (int a = 0; a < nA; ++a)
+        {
+            const int p = active[a];
+            while (r < R.size() && R[r].p < p) ++r;
+            if (r < R.size() && R[r].p == p && R[r].sig == sig && (R[r].len < 0 || std::memcmp(&R[r].len, &len[p], sizeof(double)) == 0)) recOf[a] = int(r);
+        }
+        return true;
+    }
+    // after a sweep (before the tracker's update): the records of the active points renewed
+    void recordsEnd(const std::vector<int>& active, const std::vector<double>& len)
+    {
+        const int nA = int(active.size());
+        const int sig = signature();
+        std::vector<QualityTracker::OptRec> out;
+        const auto& R = trk.optRecs;
+        out.reserve(R.size() + size_t(nA));
+        size_t r = 0;
+        for (int a = 0; a < nA; ++a)
+        {
+            const int p = active[a];
+            while (r < R.size() && R[r].p < p) out.push_back(R[r++]);
+            const bool had = r < R.size() && R[r].p == p;
+            const char o = outcome[a];
+            trk.optVisits++;
+            const int64_t now = trk.optClock << 32 | int64_t(a + 1);
+            if (o == 3) out.push_back(R[r]), trk.optSkipped++;
+            else if (o == 1) out.push_back({p, sig, now, -1.0}), trk.optZero++;
+            else if (o == 2) out.push_back({p, sig, now, len[p]}), trk.optStuck++;
+            else trk.optMoved++;
+            if (had) ++r;
+        }
+        while (r < R.size()) out.push_back(R[r++]);
+        trk.optRecs.swap(out);
     }
     // one sweep over the given points (ascending, Gauss-Seidel); returns the number of accepted moves.
     // Parallel version, identical to the serial order: the visit of point p reads and writes only
@@ -5665,11 +5979,15 @@ struct QualityOptimizer
         movedPts.clear();
         const int nA = int(active.size());
         const int nT = ompThreadsFor(nA, 64);
+        const auto tProf0 = std::chrono::steady_clock::now();
+        const bool rec = recordsBegin(active, len);
+        stamped = rec;
         if (nT <= 1)
         {
             int moved = 0;
-            for (int p : active)
-                if (visit(p, len, scratch[0])) ++moved, movedPts.push_back(p);
+            for (int a = 0; a < nA; ++a)
+                if (visit(active[a], len, scratch[0], rec ? a : -1)) ++moved, movedPts.push_back(active[a]);
+            if (rec) recordsEnd(active, len);
             return moved;
         }
         if (int(scratch.size()) < nT) scratch.resize(nT);
@@ -5695,22 +6013,52 @@ struct QualityOptimizer
             predStart[a + 1] = int(pred.size());
             for (int64_t i = pcStart[p]; i < pcStart[p + 1]; ++i) last[pcList[i]] = a;
         }
-        runOrdered(nA, predStart, pred, nT, [&](int a, int thread) { pointMoved[a] = visit(active[a], len, scratch[thread]); });
+        if (!profTimers()) runOrdered(nA, predStart, pred, nT, [&](int a, int thread) { pointMoved[a] = visit(active[a], len, scratch[thread], rec ? a : -1); });
+        else
+        {
+            const auto t1 = std::chrono::steady_clock::now();
+            std::vector<double> busy(size_t(nT) * 8, 0.0); // one cache line per thread
+            runOrdered(nA, predStart, pred, nT, [&](int a, int thread) {
+                const auto v0 = std::chrono::steady_clock::now();
+                pointMoved[a] = visit(active[a], len, scratch[thread], rec ? a : -1);
+                busy[size_t(thread) * 8] += std::chrono::duration<double>(std::chrono::steady_clock::now() - v0).count();
+            });
+            const auto t2 = std::chrono::steady_clock::now();
+            profDag += std::chrono::duration<double>(t1 - tProf0).count(), profRun += std::chrono::duration<double>(t2 - t1).count();
+            for (int t = 0; t < nT; ++t) profVisit += busy[size_t(t) * 8];
+            profSweeps++, profItems += nA;
+        }
+        if (rec) recordsEnd(active, len);
         int moved = 0;
         for (int a = 0; a < nA; ++a)
             if (pointMoved[a]) ++moved, movedPts.push_back(active[a]);
         return moved;
     }
     // a few descent steps of point p; true if it moved
-    bool visit(int p, const std::vector<double>& len, Scratch& sc)
+    // a: index of p in the active list of the sweep (visit records), -1: no records
+    bool visit(int p, const std::vector<double>& len, Scratch& sc, int a = -1)
     {
         bool any = false;
         double Facc = 0; // penalty at the last accepted position (= eval(p) there)
+        bool expectNoMove = false;
+        if (a >= 0 && recOf[a] >= 0 && !changedSince(p, trk.optRecs[size_t(recOf[a])].time))
+        {
+            if (!verifyOpt())
+            {
+                outcome[a] = 3;
+                return false;
+            }
+            expectNoMove = true;
+        }
         prepare(p, sc);
         for (int rep = 0; rep < 3; ++rep) // a few descent steps per visit
         {
             const double F0 = rep == 0 ? eval(p, sc) : Facc;
-            if (F0 < 1e-12) break;
+            if (F0 < 1e-12)
+            {
+                if (rep == 0 && a >= 0) outcome[a] = 1;
+                break;
+            }
             const Vec3 x0 = pm.pts[p];
             const double h = 0.02 * len[p];
             Vec3 g;
@@ -5744,9 +6092,17 @@ struct QualityOptimizer
             {
                 pm.pts[p] = x0;
                 restore(p);
+                if (rep == 0 && a >= 0) outcome[a] = 2;
                 break;
             }
-            commit(sc), any = true;
+            if (expectNoMove) throw std::runtime_error("PM_VERIFY: an optimiser visit skipped by its record would have moved the point");
+            commit(sc, a), any = true;
+        }
+        if (expectNoMove)
+        {
+            const QualityTracker::OptRec& r = trk.optRecs[size_t(recOf[a])];
+            if (any || outcome[a] != (r.len < 0 ? 1 : 2)) throw std::runtime_error("PM_VERIFY: an optimiser visit skipped by its record ends differently");
+            outcome[a] = 3;
         }
         return any;
     }
@@ -5832,12 +6188,22 @@ static Quality optimizeQuality(PolyMesh& pm, const Config& cfg, int maxSweeps, i
             if (nMoved) *nMoved += moved;
             if (moved) changed = true;
             T->lenRecordMoves(opt->movedPts);
+            T->optInSweep = opt->stamped; // the cells of these points carry the times of their visits already
             T->update(opt->movedPts, true);
+            T->optInSweep = false;
             const long s2 = 1000L * (T->negVol + T->negPyr) + T->nBadCells + T->nWarp + (tetStage ? T->nFaceTet : 0);
             stall = s2 < s1 ? 0 : stall + 1;
             if ((T->nBadCells == 0 && T->nWarp == 0 && (!tetStage || T->nFaceTet == 0)) || moved == 0 || stall >= (T->nBadCells ? 6 : 2)) break;
         }
         if (stage == 0) nBad1 = T->nBadCells;
+    }
+    if (T && profTimers())
+    {
+        std::printf("[PROF] m optimizeQuality/ziyaret (izleyici toplami) ziyaret=%ld atlanan=%ld sifir=%ld adimsiz=%ld tasinan=%ld kayit=%zu\n", T->optVisits,
+                    T->optSkipped, T->optZero, T->optStuck, T->optMoved, T->optRecs.size());
+        if (opt)
+            std::printf("[PROF] m optimizeQuality/supurme supurme=%ld nokta=%ld bagimlilik_s=%.3f sirali_kosu_s=%.3f ziyaret_s(is parcaciklari toplami)=%.3f\n",
+                        opt->profSweeps, opt->profItems, opt->profDag, opt->profRun, opt->profVisit);
     }
     if (changed)
     {
@@ -5905,6 +6271,12 @@ static int collapseTinyBadFaces(const PolyMesh& pm, const Quality& q, double rel
         for (auto& p : part) bad.insert(bad.end(), p.begin(), p.end());
     }
     if (bad.empty()) return 0;
+    // |S| of a face: the value checkQuality / the tracker have for the same points (faceGeom), for the few faces read here
+    auto faceAreaOf = [&](int f) {
+        Vec3 C, S;
+        faceGeom(pm.pts, pm.faces[size_t(f)], C, S);
+        return mag(S);
+    };
     std::vector<char> onBnd(static_cast<size_t>(nP), 0);
     {
         const long nB = long(nF) - nI;
@@ -5951,7 +6323,7 @@ static int collapseTinyBadFaces(const PolyMesh& pm, const Quality& q, double rel
         for (auto& p : part)
             for (auto& e : p) lst[size_t(fill[size_t(e.first)]++)] = e.second; // ascending faces per slot
         for (int u = 0; u < nU; ++u)
-            for (int k = st[size_t(u)]; k < st[size_t(u) + 1]; ++k) cellArea[size_t(u)] += q.faceArea[size_t(lst[size_t(k)])], cellFaces[size_t(u)]++;
+            for (int k = st[size_t(u)]; k < st[size_t(u) + 1]; ++k) cellArea[size_t(u)] += faceAreaOf(lst[size_t(k)]), cellFaces[size_t(u)]++;
     }
     std::vector<int> rep(static_cast<size_t>(nP));
     {
@@ -5972,7 +6344,7 @@ static int collapseTinyBadFaces(const PolyMesh& pm, const Quality& q, double rel
         const int o = pm.owner[size_t(f)], nb = pm.neigh[size_t(f)];
         const int so = slot[size_t(o)], sn = slot[size_t(nb)];
         const double ref = std::min(cellArea[size_t(so)] / cellFaces[size_t(so)], cellArea[size_t(sn)] / cellFaces[size_t(sn)]);
-        if (q.faceArea[size_t(f)] > (q.badFace[size_t(f)] == 2 ? relAreaInvalid : relArea) * ref) continue;
+        if (faceAreaOf(f) > (q.badFace[size_t(f)] == 2 ? relAreaInvalid : relArea) * ref) continue;
         // interior points merge into one point; a boundary point in the face stays where it is
         int anchor = -1, nBnd = 0;
         for (int v : pm.faces[f])
@@ -9919,6 +10291,8 @@ static void tetDiag(const PolyMesh& m, const char* tag, const Config& cfg, const
 //    angles of the first check (no second full check), and both searches stop without progress (stallFail / stallWorst);
 //  - the search of an input seen before (the junction-thinning pass rebuilding the same mesh) is not repeated
 //    (plr::repair memo).  PM_LR_DUMP / PM_LR_STATS / PM_LR_TRACE / PM_LR_NOMEMO: diagnostics (pm_localrepair.hpp).
+// v36: stage 2b - failing faces left with every point held by the periodic-cell rule are searched once more with the
+//    interior points of those cells released (only when the mesh still fails; PM_LR_NOPERFREE=1 switches it off).
 struct AutoRepairInfo
 {
     bool ran = false, kept = false, skipped = false;
@@ -10010,6 +10384,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             }
         }
     }
+    std::vector<int> perHeld; // interior points of the cells with a periodic face
     for (int p = 0; p < int(mesh.patches.size()); ++p)
     {
         const Patch& pa = mesh.patches[p];
@@ -10018,7 +10393,11 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         for (int f = pa.start; f < pa.start + pa.size; ++f) cellP[mesh.owner[f]] = 1;
         for (int f = 0; f < nF; ++f)
             if (cellP[mesh.owner[f]] || (f < nI && cellP[mesh.neigh[f]]))
-                for (int v : mesh.faces[f]) fixed[v] = 1;
+                for (int v : mesh.faces[f])
+                {
+                    if (fixed[v] == 0) perHeld.push_back(v); // an interior point, fixed only by this rule (see stage 2b)
+                    fixed[v] = 1;
+                }
     }
     std::unordered_map<int, plr::V> slide;
     const double cosTol = 0.99996192306417128; // cos 0.5 deg (a literal: the same on every platform)
@@ -10027,7 +10406,11 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         const int v = bPts[b0], b = int(b0);
         if (fixed[v] != 2) continue;
         if (bPatch[b] < 0 || !(bCos[b] >= cosTol) || !(mag(bN[b]) > 0.5)) fixed[v] = 1;
-        else slide[v] = plr::V{bN[b].x, bN[b].y, bN[b].z};
+        else
+        {
+            slide[v] = plr::V{bN[b].x, bN[b].y, bN[b].z};
+            if (bCos[b] >= 1.0 - 1e-10) fixed[v] = 3; // exactly planar wall: the layer column may move as a whole (pm_localrepair.hpp)
+        }
     }
     // ---- layer order constraints and displacement bounds of the BL columns
     std::vector<plr::OrderCon> cons;
@@ -10140,6 +10523,60 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 bad.size(), undoLift.empty() ? "" : (" (" + std::to_string(info.lifted) + " columns lifted back first)").c_str(), R.regionCells,
                 R.pointsMoved, c0.turned, c1.turned, c0.invalid, c1.invalid, c0.badCells, c1.badCells, info.facesBefore, q1.nNonOrtho + q1.nSkew,
                 c0.nonOrthMax, c1.nonOrthMax, c0.faceTet, c1.faceTet, c0.warp, c1.warp, keep1 ? "kept" : "rolled back");
+    // ---- 2b. (v36) failing faces held by the periodic-cell rule.  Every point of a cell with a periodic face is fixed
+    //         above, so a failing face whose two cells are such cells (or made only of their points: the small cell
+    //         squeezed between two cells on the periodic patch) has no movable point at all and survives any number of
+    //         passes - measured: the 1 - 2 invalid faces left on aerojet_kaba_bl and on aerojet_bl with reserved parallel
+    //         insertion, docs/yerel_onarim_periyodik.md.  Only where the mesh still fails after the first stage AND a
+    //         cell of a failing face has such a point: the INTERIOR points of those cells are released (the points on
+    //         the periodic patches and every other boundary point stay as they were, so the two patches still match
+    //         point by point; the layer-order constraints and bounds hold as before) and the faces still failing are
+    //         searched once more from the present state (first stage kept), or the first stage is searched again from
+    //         its start (first stage rolled back).  Kept by the same rule as every step.  PM_LR_NOPERFREE=1: off.
+    if (!perHeld.empty() && (!keep1 || !q1.valid() || q1.nBadCells > 0 || c1.turned > 0) && !std::getenv("PM_LR_NOPERFREE"))
+    {
+        std::vector<int> left;
+        if (keep1)
+        {
+            for (int f = 0; f < nF && f < int(q1.badFace.size()); ++f)
+                if (q1.badFace[f]) left.push_back(f);
+        }
+        else left = bad;
+        std::vector<char> held(mesh.pts.size(), 0);
+        for (int v : perHeld) held[v] = 1;
+        if (plr::heldTouch(mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, left, held))
+        {
+            std::vector<char> fixedR = fixed;
+            const long long nRel = plr::releaseHeld(fixedR, held);
+            if (!keep1) autoBlUndo(mesh, R.undo); // back to the start of the first stage (the lifted columns stay lifted)
+            plr::Report Rp = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixedR, cons, left, P, &slide);
+            std::vector<double> angP;
+            Quality qp = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angP);
+            const plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            const plr::CheckCounts& cb = keep1 ? c1 : c0;
+            const bool keepP = plr::keepRepair(cb, cp);
+            std::printf("[AUTO-BL] local repair, periodic-cell stage: %zu failing faces %s, with points held because their cell has a periodic face -> "
+                        "%lld interior points of such cells released, region of %lld cells, %lld points moved; invalid faces %lld -> %lld, cells beyond the "
+                        "limits %lld -> %lld, non-orthogonality max %.2f -> %.2f, poor decomposition tets %lld -> %lld: %s\n",
+                        left.size(), keep1 ? "left by the first stage" : "(first stage rolled back)", nRel, Rp.regionCells, Rp.pointsMoved, cb.invalid,
+                        cp.invalid, cb.badCells, cp.badCells, cb.nonOrthMax, cp.nonOrthMax, cb.faceTet, cp.faceTet, keepP ? "kept" : "rolled back");
+            if (!keepP) autoBlUndo(mesh, Rp.undo); // (first stage rolled back: the mesh is at its start again; undone once more below, same values)
+            else
+            {
+                if (keep1)
+                {
+                    // one undo list: rolled back in reverse order, the start positions of the first stage are written last
+                    std::unordered_map<int, char> seen;
+                    for (auto& u : R.undo) seen[u.first] = 1;
+                    for (auto& u : Rp.undo) R.pointsMoved += !seen.count(u.first);
+                    R.undo.insert(R.undo.end(), Rp.undo.begin(), Rp.undo.end());
+                    R.maxSlide = std::max(R.maxSlide, Rp.maxSlide);
+                }
+                else R = std::move(Rp), info.regionCells = R.regionCells;
+                q1 = std::move(qp), ang1.swap(angP), c1 = cp, keep1 = true;
+            }
+        }
+    }
     if (!keep1)
     {
         autoBlUndo(mesh, R.undo);
@@ -10153,7 +10590,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     std::unordered_map<int, char> movedPts;
     for (auto& u : R.undo) movedPts[u.first] = 1;
     for (auto& u : undoLift) movedPts[u.first] = 1;
-    for (auto& kv : movedPts) info.slidePoints += fixed[kv.first] == 2;
+    for (auto& kv : movedPts) info.slidePoints += fixed[kv.first] >= 2;
     q = std::move(q1);
     // ---- 3. margin stage: the region's faces in the band just below the limit (the points of stage 2 are not yet in
     //         movedPts; c1 is the state after stage 1)
@@ -10211,7 +10648,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         {
             q = std::move(q2);
             for (auto& u : R2.undo)
-                if (!movedPts.count(u.first)) movedPts[u.first] = 1, ++info.pointsMoved, info.slidePoints += fixed[u.first] == 2;
+                if (!movedPts.count(u.first)) movedPts[u.first] = 1, ++info.pointsMoved, info.slidePoints += fixed[u.first] >= 2;
             info.maxSlide = std::max(info.maxSlide, R2.maxSlide);
         }
     }
@@ -10276,8 +10713,17 @@ static int polishOrthogonal(PolyMesh& pm, const Config& cfg, const std::vector<c
         const int moved = opt.sweep(active, T.lenC);
         total += moved;
         T.lenRecordMoves(opt.movedPts);
+        T.optInSweep = opt.stamped; // the cells of these points carry the times of their visits already
         T.update(opt.movedPts, true);
+        T.optInSweep = false;
         if (!moved) break;
+    }
+    if (profTimers())
+    {
+        std::printf("[PROF] m polishOrthogonal/ziyaret (izleyici toplami) ziyaret=%ld atlanan=%ld sifir=%ld adimsiz=%ld tasinan=%ld kayit=%zu\n", T.optVisits,
+                    T.optSkipped, T.optZero, T.optStuck, T.optMoved, T.optRecs.size());
+        std::printf("[PROF] m polishOrthogonal/supurme supurme=%ld nokta=%ld bagimlilik_s=%.3f sirali_kosu_s=%.3f ziyaret_s(is parcaciklari toplami)=%.3f\n",
+                    opt.profSweeps, opt.profItems, opt.profDag, opt.profRun, opt.profVisit);
     }
     return total;
 }
@@ -10560,7 +11006,9 @@ static bool readFileBytes(const std::string& file, std::string& out)
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
 static const char* const kPolyMesherVersion = "33.6";
 
+#include "pm_tanihost.hpp" // diagnosis files of the final mesh (WRITE): sets, polymesher_tani.json, layer / column fields
 #include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
+#include "pm_yerelboyut.hpp" // (yerel yeniden ag) bolgeden bagimsiz boyut alani: sizeRecord*, interfaceSizing
 int main(int argc, char** argv)
 {
     // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
@@ -11394,10 +11842,28 @@ int main(int argc, char** argv)
         }
         std::string p1log; // surfaceSave: the lines of pass 1 and its size field (pass-1 record of the saved file)
         const std::set<int> gradedFaces0 = cfg.gradedFaces;
+        // (yerel yeniden ag, pm_yerelboyut.hpp) region-independent sizes: record of the one-piece model read by a region run /
+        // written by the one-piece run; sizes of the frozen interfaces (interfaceRead) as sources of the graded field
+        pmyerel::BoyutKaydi sizeRecIn, sizeRecOut;
+        if (!cfg.sizeRecRead.empty() && pmyerel::boyutKaydiAcik()) sizeRecIn = pmyerel::boyutOku(cfg.sizeRecRead);
+        const int ifaceSizing = !cfg.ifaceRead.empty() && pmyerel::arayuzBoyutAcik() ? cfg.ifaceSizing : 0;
+        // per-face / per-curve sizes near a frozen interface: on -> h <= h_i + slope d; buffer -> also h >= h_i - slope d
+        GradedSize ifaceUp, ifaceLow; // ifaceLow: sources -h_i, so that -ifaceLow(q, 0) = max(0, max_i (h_i - slope d))
+        bool ifaceUpOn = false, ifaceLowOn = false;
+        std::vector<Vec3> ifaceP; // interface nodes and their real mean edge length (pm_yerelboyut.hpp)
+        std::vector<double> ifaceHh;
+        auto ifaceClamp = [&](double h, double x, double y, double z) {
+            if (ifaceUpOn) h = ifaceUp({x, y, z}, h);
+            if (ifaceLowOn) h = std::max(h, -ifaceLow({x, y, z}, 0.0));
+            return h;
+        };
         // pass 1 and the size field of pass 2 computed from it (normal run; load run without a usable pass-1 record,
         // or whose load failed after the coarse mesh)
         auto runPass1 = [&]() {
             sPts.clear(), sH.clear(), planar.clear(), cfg.gradedFaces = gradedFaces0; // runs at most once; starts from the settings
+            // A rebuild (AUTO-BL second pass) must not mesh pass 1 with the volume callback of the previous build: that
+            // callback holds references to locals of the previous build (dangling), and pass 1 is defined without a callback.
+            pm::kern::mesher().removeSizeCallback();
             if (!cfg.surfaceSave.empty()) p1log.clear(), g_surfLog = &p1log;
             {
                 ScopedTimer timer_("surface pass 1 generate(2)");
@@ -11495,6 +11961,32 @@ int main(int argc, char** argv)
                     }
                     for (auto& [name, size] : cfg.faceSizes)
                         for (auto* f : patchFaces(name)) faceH[f->tag] = std::max(cfg.minSize, std::min(faceH[f->tag], size));
+                    if (ifaceSizing)
+                    {
+                        ifaceP.clear(), ifaceHh.clear();
+                        for (auto& R : ifR) pmyerel::arayuzKaynaklari(R, ifaceP, ifaceHh);
+                        double lo = 1e300, hi = 0;
+                        for (auto& h : ifaceHh) lo = std::min(lo, h), hi = std::max(hi, h), h = std::max(cfg.minSize, std::min(cfg.maxSize, h));
+                        if (!ifaceP.empty())
+                        {
+                            ifaceUp.build(ifaceP, ifaceHh, slope), ifaceUpOn = true;
+                            if (ifaceSizing == 2)
+                            {
+                                std::vector<double> neg(ifaceHh.size());
+                                for (size_t i = 0; i < neg.size(); ++i) neg[i] = -ifaceHh[i];
+                                ifaceLow.build(ifaceP, neg, slope), ifaceLowOn = true;
+                            }
+                        }
+                        surfLog("    interfaceSizing %s: %zu interface nodes are size sources (real edge length %.3g .. %.3g)\n",
+                                ifaceSizing == 2 ? "buffer" : "on", ifaceP.size(), ifaceP.empty() ? 0.0 : lo, hi);
+                    }
+                    std::set<int> recFixed; // faces sized by the record of the one-piece model (sizeRecordRead): not changed below
+                    for (auto& f : faces)
+                    {
+                        auto it = sizeRecIn.faceH.find(f.tag);
+                        if (it != sizeRecIn.faceH.end()) faceH[f.tag] = it->second, recFixed.insert(f.tag);
+                    }
+                    if (sizeRecIn.on) surfLog("    sizeRecordRead: %zu of %zu faces sized by the record, %zu outside sources\n", recFixed.size(), faces.size(), sizeRecIn.sp.size());
                     std::map<int, std::vector<int>> curveFaces;
                     for (auto& f : faces)
                     {
@@ -11526,10 +12018,11 @@ int main(int argc, char** argv)
                             double m = 1e300;
                             for (int t : fl) m = std::min(m, faceH[t]);
                             for (int t : fl)
-                                if (faceH[t] > cfg.faceSizeRatio * m * (1 + 1e-9)) faceH[t] = cfg.faceSizeRatio * m, changed = true;
+                                if (faceH[t] > cfg.faceSizeRatio * m * (1 + 1e-9) && !recFixed.count(t)) faceH[t] = cfg.faceSizeRatio * m, changed = true;
                         }
                         for (auto& [a, b] : periodicFaces)
-                            if (std::abs(faceH[a] - faceH[b]) > 1e-12 * cfg.maxSize) faceH[a] = faceH[b] = std::min(faceH[a], faceH[b]), changed = true;
+                            if (std::abs(faceH[a] - faceH[b]) > 1e-12 * cfg.maxSize && !(recFixed.count(a) && recFixed.count(b)))
+                                faceH[a] = faceH[b] = std::min(faceH[a], faceH[b]), changed = true;
                     }
                     for (auto& [c, fl] : curveFaces)
                     {
@@ -11561,6 +12054,12 @@ int main(int argc, char** argv)
                         std::vector<double> gh;
                         for (size_t i = 0; i < sPts.size(); ++i)
                             if (src[i] < 1e300) gp.push_back(sPts[i]), gh.push_back(std::max(cfg.minSize, std::min(cfg.maxSize, src[i]))); // intermediate (SizeFloor)
+                        if (!cfg.sizeRecWrite.empty()) sizeRecOut.sp = gp, sizeRecOut.sh = gh;
+                        // (yerel yeniden ag) sources this region does not see: the neighbouring geometry of the one-piece model
+                        // (record) and the real edge lengths of the frozen interfaces (interfaceRead)
+                        for (size_t i = 0; i < sizeRecIn.sp.size(); ++i)
+                            gp.push_back(sizeRecIn.sp[i]), gh.push_back(std::max(cfg.minSize, std::min(cfg.maxSize, sizeRecIn.sh[i])));
+                        for (size_t i = 0; i < ifaceP.size(); ++i) gp.push_back(ifaceP[i]), gh.push_back(ifaceHh[i]);
                         graded.build(gp, gh, slope);
                         cfg.gradedFaces = planar;
                         if (cfg.localFaces) // every face is graded inside
@@ -11617,6 +12116,19 @@ int main(int argc, char** argv)
             sizeTree.build(sPts);
         }
         else runPass1();
+        if (!cfg.sizeRecWrite.empty())
+        {
+            if (pass1Skipped || !(cfg.uniformFaces || cfg.autoFaces)) throw std::runtime_error("sizeRecordWrite: needs faceSizing auto | uniform and no surfaceLoad");
+            pmyerel::boyutYaz(cfg.sizeRecWrite, faceH, sizeRecOut.sp, sizeRecOut.sh);
+            std::printf("[BOLGE] sizeRecordWrite %s: %zu faces, %zu sources\n", cfg.sizeRecWrite.c_str(), faceH.size(), sizeRecOut.sp.size());
+            if (cfg.sizeRecOnly)
+            {
+                stages.end("SURFACE", "boyut_kaydi");
+                std::printf("RESULT: size record written  (%.1fs)\n", elapsed());
+                kernelStop();
+                return 0;
+            }
+        }
         // Called concurrently by Gmsh when it meshes in parallel: read-only lookups only (find, no operator[]),
         // const kd-trees, no shared scratch state.
         // Size before the BOI bodies; with BOI bodies the result is capped by them (all sizing modes, surface pass 2 and tets)
@@ -11627,17 +12139,19 @@ int main(int argc, char** argv)
             if (perFace && dim == 2 && !planar.count(tag))
             {
                 auto it = faceH.find(tag);
-                if (it != faceH.end()) return std::max(floorAt(x, y, z), std::min(lc, it->second));
+                if (it != faceH.end()) return std::max(floorAt(x, y, z), std::min(lc, ifaceClamp(it->second, x, y, z)));
             }
             if (perFace && dim == 1)
             {
                 auto it = curveH.find(tag);
-                if (it != curveH.end()) return std::max(floorAt(x, y, z), std::min(lc, it->second));
+                if (it != curveH.end()) return std::max(floorAt(x, y, z), std::min(lc, ifaceClamp(it->second, x, y, z)));
             }
             const double cap = dim == 3 ? hCellMax : cfg.maxSize; // volume fill: maxCellSize, curves and faces: maxSize
             // volume: volumeSizeScale scales the GRADED size (the tet mesher realises longer edges than it is given),
             // the explicit cell size cap is a limit on the finished cells and stays unscaled (cellEdgeFactor calibrates it)
             const double fs = dim == 3 ? cfg.volumeSizeScale : 1.0;
+            if (cfg.autoFaces && ifaceLowOn && dim >= 2) // interfaceSizing buffer: never below what the frozen interface grades down to
+                return std::max(floorAt(x, y, z), std::min({lc, cap, fs * std::max(graded({x, y, z}, cap / fs), -ifaceLow({x, y, z}, 0.0))}));
             if (cfg.autoFaces) return std::max(floorAt(x, y, z), std::min({lc, cap, fs * graded({x, y, z}, cap / fs)}));
             double d;
             int i = sizeTree.nearest({x, y, z}, &d);
@@ -12209,6 +12723,12 @@ int main(int argc, char** argv)
             P.firstH = cfg.lastRatioH1;
             P.firstHRel = cfg.layerMode == 0 ? cfg.firstHeightRel : -1, P.firstHRef = cfg.firstHeightRef;
             P.constant = cfg.layerConstant, P.constLastRatio = cfg.layerConstantLast, P.constMaxGrowth = cfg.layerConstantMaxGrowth;
+            {
+                // (v35) layerConstant stair at sharp edges / where N x h_1 does not fit (docs/bl_keskin_kenar_basamak.md);
+                // PM_BL_CONST_DROP=0 restores the v34 rule (N layers compressed below h_1)
+                const char* e = std::getenv("PM_BL_CONST_DROP");
+                P.constDrop = P.constant && !(e && e[0] == '0');
+            }
             P.perFaceSize = cfg.layerPerFace && (cfg.layerMode != 0 || P.constant);
             P.groupAngleDeg = cfg.layerGroupAngle, P.smoothIter = std::max(0, cfg.layerNormalSmooth);
             P.offsetCorrection = cfg.layerOffsetCorrection, P.terminateAngleDeg = cfg.layerTerminateAngle;
@@ -12254,6 +12774,9 @@ int main(int argc, char** argv)
                             "growth per column %s%s; restricted columns lower the growth (>= 1), h_1 is only given up when N x h_1 does not fit\n",
                             P.N, last > 0 ? ("r = (" + num(last) + " x L_b / h_1)^(1/(N-1))").c_str() : ("r = " + num(P.growth)).c_str(),
                             P.constMaxGrowth > 0 ? (", at most " + num(P.constMaxGrowth)).c_str() : "");
+                if (P.constDrop)
+                    std::printf("    layerConstant stair (v35): around a sharp concave edge (columns nearly tangential to a wall face) the columns "
+                                "where N x h_1 does not fit keep h_1 and drop upper layers; PM_BL_CONST_DROP=0 compresses N layers there as before\n");
                 if (cfg.layerJunctionThinning || g_jt.autoPass)
                     std::printf("    layerConstant: layerJunctionThinning only thins (growth); squeezed columns keep their layers\n");
             }
@@ -15089,6 +15612,10 @@ int main(int argc, char** argv)
         }
 
         // -------------------------------------------------------------- 8. report
+        const pmtani::Switch taniSw = pmtani::resolve(cfg.diagSets, cfg.diagFields, std::getenv("PM_TANI"));
+        std::vector<int> taniNewIdx;  // renumbering of the cells (kept for the layer / column ids of pm_tanihost.hpp)
+        std::vector<double> taniOq;   // orthogonal quality per cell of the final mesh (kept only when the sets are written)
+        long taniOqBelow = 0;
         {
             ScopedTimer timer_("CHECK: renumber + band");
             long long band0, band1;
@@ -15098,6 +15625,7 @@ int main(int argc, char** argv)
             {
                 std::vector<int> newIdx;
                 renumberCells(mesh, &newIdx);
+                if (B.active && taniSw.mode != pmtani::Off && !cfg.foamCase.empty()) taniNewIdx = newIdx;
                 std::vector<char> k2(cellIsBl.size());
                 for (size_t c = 0; c < cellIsBl.size(); ++c) k2[newIdx[c]] = cellIsBl[c];
                 capTopoRenumber(capTopo, newIdx);
@@ -15190,6 +15718,8 @@ int main(int argc, char** argv)
             std::printf("  non-orthogonality / skewness (smaller is better): faces above %.0f deg: %d, above skewness %.1f: %d; cells below the limits: %d\n",
                         cfg.maxNonOrtho, q.nNonOrtho, cfg.maxSkewness, q.nSkew, q.nBadCells);
             dualFinalReport(mesh, cfg, oq.min, oq.below01);
+            taniOqBelow = oq.below01;
+            if (!cfg.foamCase.empty() && (taniSw.fields || pmtani::wanted(taniSw, q.nBadCells, q.nNonOrtho, q.nSkew, oq.below01))) taniOq = oq.cell;
         }
         if (B.active)
         {
@@ -15222,6 +15752,12 @@ int main(int argc, char** argv)
         {
             writeOpenFoam(mesh, links, cfg.foamCase, cfg.scale, cfg.meshBinary);
             std::printf("  wrote OpenFOAM mesh  %s/constant/polyMesh\n", cfg.foamCase.c_str());
+            // diagnosis files next to the mesh (pm_tanihost.hpp): only reads the mesh; nothing with diagSets off / PM_TANI=off
+            std::vector<int> taniLayer, taniColumn;
+            const bool taniHave = B.active && taniSw.mode != pmtani::Off &&
+                                  taniLayersFinal(J.cellLayer, J.cellColumn, taniNewIdx, cellIsBl, mesh.nCells, taniLayer, taniColumn);
+            taniWrite(mesh, cfg, taniSw, q, taniOqBelow, taniOq, cellIsBl, B.active ? &taniLayer : nullptr, taniHave ? &taniColumn : nullptr,
+                      (std::string("polyMesher-v") + kPolyMesherVersion).c_str());
         }
         if (!cfg.fluentFile.empty())
         {

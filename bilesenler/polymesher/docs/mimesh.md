@@ -296,6 +296,9 @@ dik (Voronoi) dual yüzler verir. Bu yüzden:
   taşınır, Delaunay yeniden kurulur ve sınır yeniden kurtarılır. Kurtarma Steiner noktaları sabit kalır.
 - Takas yok (Delaunay bozulur); yalnız kalite < `sliverFix` (0.3) tetlerde yerel takas/taşıma (kapak tohumları ile yüzey
   arasındaki ince tetler, yoksa polyMesher tohumları geri alıp çekirdeği yeniden örüyor).
+  Kısa bir sınır kenarının (boyut alanının çok altında iki sınır düğümü) tuttuğu ince tete kenarın yanına nokta
+  ekleme adımı vardır ama varsayılan KAPALI (`Delaunay3::needleSplit`, `MIMESH_TET_IGNE=1` açar;
+  `docs/tet_rezervasyon.md` bölüm 5); tek tek inceltmede bölgeler eklemeyle taşınır (bölüm 6, ağ aynı).
 - İnce tet bölmesi (`sliverSplit`) kapalı: polyMesher girdisinde iç noktaların yarısını oluşturuyordu.
 - Yoğunluk: çevrel yarıçap > 1.2 h olan tet inceltilir; h = tepe noktalarındaki boyutların ortalaması (Gmsh ile ±3% hücre).
 - Ortam değişkenleri: `MIMESH_TET_ODT`, `MIMESH_TET_INCE`, `MIMESH_TET_SLIVER`, `MIMESH_TET_BOLME`, `MIMESH_TET_ZAMAN` (faz

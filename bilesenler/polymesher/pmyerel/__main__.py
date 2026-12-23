@@ -3,6 +3,7 @@
   python -m pmyerel calistir --exe polyMesher --cfg vaka.cfg --durum durum_dizini [--step yeni.step] [--cikis vaka]
                              [--eksen x --duzlem 12.5 --duzlem 30 [--tasarim 1]] [--eksenler x,y,z] [--k 2] [--yerel-k 1]
                              [--ek-pay 0] [--en-cok-oran 0.6] [--tam] [--onceki-saklama] [--denetim arayuz|tam|yok] [--ascii]
+                             [--boyut-kapali] [--arayuz-boyut on|buffer|off]
   python -m pmyerel yuzler   --exe polyMesher model.step [--cekirdek mimesh|gmsh]
   python -m pmyerel fark     --exe polyMesher --eski eski.step --yeni yeni.step [--cfg-eski a.cfg] [--cfg-yeni b.cfg]
   python -m pmyerel bolge    --exe polyMesher --eski eski.step --yeni yeni.step --cfg yeni.cfg [--k 2] [--eksenler x]
@@ -55,6 +56,8 @@ def main(argv=None) -> int:
     c.add_argument("--tolerans", type=float, default=1e-6)
     c.add_argument("--tam", action="store_true", help="tam (tek parça) ağı zorla")
     c.add_argument("--onceki-saklama", action="store_true", help="üzerine yazılan ağı polyMesh.onceki olarak saklama")
+    c.add_argument("--boyut-kapali", action="store_true", help="bölgeden bağımsız boyut alanını kullanma (her bölge kendi boyutunu hesaplar)")
+    c.add_argument("--arayuz-boyut", choices=["on", "buffer", "off"], default=None, help="okuyan bölgelerde interfaceSizing (vars. off)")
     c.add_argument("--denetim", choices=["arayuz", "tam", "yok"], default="arayuz", help="birleşik ağın bağımsız denetimi (vars. arayuz)")
     c.add_argument("--ascii", action="store_true", help="birleşik ağı ASCII yaz")
     c.add_argument("--cekirdek", choices=["mimesh", "gmsh"])
@@ -100,7 +103,7 @@ def main(argv=None) -> int:
             sabit = {"eksen": a.eksen, "konumlar": a.duzlem, "tasarim": a.tasarim} if a.duzlem else None
             r = calistir(a.exe, a.cfg, a.durum, step=a.step, cikis=a.cikis, sabit_duzlemler=sabit,
                          eksenler=a.eksenler.split(",") if a.eksenler else None, k=a.k, yerel_k=a.yerel_k, ek_pay=a.ek_pay,
-                         en_cok_oran=a.en_cok_oran, tolerans=a.tolerans, zorla_tam=a.tam, onceki_sakla=not a.onceki_saklama,
+                         en_cok_oran=a.en_cok_oran, tolerans=a.tolerans, zorla_tam=a.tam, onceki_sakla=not a.onceki_saklama, boyut=not a.boyut_kapali, arayuz_boyut=a.arayuz_boyut,
                          denetim=False if a.denetim == "yok" else a.denetim, bicim="ascii" if a.ascii else None, cekirdek=a.cekirdek, zaman_asimi=a.zaman_asimi,
                          gunluk=None if a.sessiz else (lambda s: print(s, file=sys.stderr, flush=True)))
             return _yaz(r, 0 if r["durum"] == "tamam" else 2)

@@ -30,9 +30,16 @@ def cfg_etkin_satirlari(metin: str) -> list:
     return out
 
 
-def parmak_izi(exe, cekirdek: str, cfg_metni: str, imza: dict, pmif: dict | None = None) -> dict:
-    """pmif: {arayüz adı: okunan .pmif dosyasının yolu}."""
+def parmak_izi(exe, cekirdek: str, cfg_metni: str, imza: dict, pmif: dict | None = None, boyut=None) -> dict:
+    """pmif: {arayüz adı: okunan .pmif dosyasının yolu}; boyut: bölgenin okuduğu boyut kaydı (`sizeRecordRead`; yoksa None)."""
     sat = cfg_etkin_satirlari(cfg_metni)
+    iz = _parmak_izi(exe, cekirdek, sat, imza, pmif)
+    if boyut is not None:      # yalnız kayıt varken eklenir: kayıtsız (eski) parmak izleri değişmez
+        iz["boyut_sha256"] = surec.dosya_sha(boyut)
+    return iz
+
+
+def _parmak_izi(exe, cekirdek, sat, imza, pmif) -> dict:
     return {"sema": IZ_SEMASI, "program_sha256": surec.program_sha(exe), "cekirdek": cekirdek, "cfg": sat,
             "cfg_sha256": hashlib.sha256("\n".join(sat).encode("utf-8")).hexdigest(),
             "pmif_sha256": {ad: (surec.dosya_sha(p) if Path(p).is_file() else None) for ad, p in sorted((pmif or {}).items())},
@@ -53,6 +60,8 @@ def iz_farki(eski: dict | None, yeni: dict, tolerans: float = _fark.VARSAYILAN_T
         return "ağ ayarları değişti (" + ", ".join(fark[:6]) + ("..." if len(fark) > 6 else "") + ")"
     if eski.get("pmif_sha256") != yeni["pmif_sha256"]:
         return "okunan arayüz kaydı (.pmif) değişti"
+    if eski.get("boyut_sha256") != yeni.get("boyut_sha256"):
+        return "bölgenin boyut kaydı değişti"
     if not _fark.imzalar_ayni(eski.get("geometri", {"faces": [], "bbox": [0] * 6}), yeni["geometri"], tolerans):
         return "bölge geometrisi değişti"
     return None

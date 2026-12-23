@@ -209,6 +209,31 @@ inline double orient3d(const double* a, const double* b, const double* c, const 
     return orient3dExact(a, b, c, d);
 }
 
+// ---- static filter (one error bound per mesh, in front of the semi-static bound above). When every coordinate
+// difference of a call is at most M in absolute value, the permanent of orient3d is at most 6 M^3 (six products of three
+// differences), so bound <= kOrient3 * 6 M^3 * (1 + rounding). A determinant beyond staticOrient3d(M) is therefore
+// beyond the bound the plain orient3d would compute: the same value is returned without the permanent (9 abs, 4
+// products, 5 sums less per call). Otherwise the call goes on exactly as orient3d does: the result (value and sign) is
+// the one of orient3d in every case. M: e.g. the largest side of the bounding box of all the points the caller passes
+// (it must hold for every call the bound is given to; infinity turns the filter off).
+// (Idea: Bartels, Fisikopoulos, Weiser 2022, static filters in front of the semi-static ones; the bound here is the
+// crude one from the box, not their per-expression one.)
+inline double staticOrient3d(double M) { return detail::kOrient3 * 6.0 * M * M * M * (1.0 + 1e-9); }
+inline double orient3d(const double* a, const double* b, const double* c, const double* d, double staticBound)
+{
+    const double adx = a[0] - d[0], ady = a[1] - d[1], adz = a[2] - d[2];
+    const double bdx = b[0] - d[0], bdy = b[1] - d[1], bdz = b[2] - d[2];
+    const double cdx = c[0] - d[0], cdy = c[1] - d[1], cdz = c[2] - d[2];
+    const double bc = bdy * cdz - bdz * cdy, ca = cdy * adz - cdz * ady, ab = ady * bdz - adz * bdy;
+    const double det = adx * bc + bdx * ca + cdx * ab;
+    if (det > staticBound || -det > staticBound) return det;
+    const double perm = (std::abs(bdy * cdz) + std::abs(bdz * cdy)) * std::abs(adx) + (std::abs(cdy * adz) + std::abs(cdz * ady)) * std::abs(bdx) +
+                        (std::abs(ady * bdz) + std::abs(adz * bdy)) * std::abs(cdx);
+    const double bound = detail::kOrient3 * perm;
+    if (det > bound || -det > bound) return det;
+    return orient3dExact(a, b, c, d);
+}
+
 // ---- exact insphere without heap allocation. The expansions live in fixed arrays on the stack and are summed by the
 // linear-time merge (Shewchuk 1997: fast expansion sum and scale expansion, with zero elimination); the std::vector
 // expansions above allocate at every step (~100 us per call, and a mesh with many nearly cospherical points - a graded
@@ -404,5 +429,24 @@ inline double insphere(const double* a, const double* b, const double* c, const 
     const double bound = detail::kInSphere * perm;
     if (det > bound || -det > bound) return det;
     return insphereExact(a, b, c, d, e);
+}
+// static filter of insphere (see staticOrient3d): with every coordinate difference at most M in absolute value the
+// permanent is at most 4 lifts (3 M^2 each) x 3 x 2 M^3 = 72 M^5. The same value as insphere in every case.
+inline double staticInsphere(double M) { return detail::kInSphere * 72.0 * M * M * M * M * M * (1.0 + 1e-9); }
+inline double insphere(const double* a, const double* b, const double* c, const double* d, const double* e, double staticBound)
+{
+    const double aex = a[0] - e[0], aey = a[1] - e[1], aez = a[2] - e[2];
+    const double bex = b[0] - e[0], bey = b[1] - e[1], bez = b[2] - e[2];
+    const double cex = c[0] - e[0], cey = c[1] - e[1], cez = c[2] - e[2];
+    const double dex = d[0] - e[0], dey = d[1] - e[1], dez = d[2] - e[2];
+    const double ab = aex * bey - bex * aey, bc = bex * cey - cex * bey, cd = cex * dey - dex * cey;
+    const double da = dex * aey - aex * dey, ac = aex * cey - cex * aey, bd = bex * dey - dex * bey;
+    const double abc = aez * bc - bez * ac + cez * ab, bcd = bez * cd - cez * bd + dez * bc;
+    const double cda = cez * da + dez * ac + aez * cd, dab = dez * ab + aez * bd + bez * da;
+    const double la = aex * aex + aey * aey + aez * aez, lb = bex * bex + bey * bey + bez * bez;
+    const double lc = cex * cex + cey * cey + cez * cez, ld = dex * dex + dey * dey + dez * dez;
+    const double det = (ld * abc - lc * dab) + (lb * cda - la * bcd);
+    if (det > staticBound || -det > staticBound) return det;
+    return insphere(a, b, c, d, e);
 }
 } // namespace pm::mimesh::pred
