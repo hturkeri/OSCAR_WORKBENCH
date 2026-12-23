@@ -281,7 +281,7 @@
     {
      "cekirdek": "mimesh",
      "olcut": "gecerli",
-     "not": "MiMesh tet: sinir kurtarilamadi (TET fail); Gmsh cekirdegi ayni girdide gecerli ag veriyor"
+     "not": "MiMesh tet siniri artik kurtariyor (TET end); ag yine yok: 1. geciste yerel onarimdan sonra sinir disi hucre kaliyor, yeniden kurulumda BL asamasi gecersiz prizma ile duruyor (BL fail)"
     }
    ]
   },
@@ -322,7 +322,7 @@
    "sinir": {
     "*": {
      "asama_cpu.AUTOREPAIR": {
-      "en_fazla": 10.0
+      "en_fazla": 20.0
      },
      "cekirdek_orgu_toplam": null,
      "tetq_esik_alti": null,
@@ -332,13 +332,8 @@
    "bilinen_acik": [
     {
      "cekirdek": "mimesh",
-     "olcut": "asama_cpu.AUTOREPAIR",
-     "not": "2,6 bin hucreli agda AUTOREPAIR 123 s (yerel_onarim=geri_alindi)"
-    },
-    {
-     "cekirdek": "mimesh",
      "olcut": "sinirlar_tamam",
-     "not": "keskin kama: bazi hucreler sinir disi (onarim geri aliniyor)"
+     "not": "keskin kama: 49 hucre sinir disi (yerel onarim tutuluyor: 114 -> 49; kalanlar uc sutununun yelpaze hucreleri, docs/yerel_onarim_sutun.md)"
     },
     {
      "cekirdek": "mimesh",

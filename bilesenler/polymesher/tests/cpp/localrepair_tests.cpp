@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using plr::V;
@@ -280,6 +281,89 @@ int main()
             maxDiff = std::max(maxDiff, std::abs(a - pr.probe(f).angle));
         }
         check("metric = checker formulas (jittered 5^3 grid)", "largest angle difference [deg]", 0.0, maxDiff, 1e-9);
+    }
+    // ---- column moves (v34): a stack of thin layers on a planar wall, one column displaced sideways as a whole (the
+    //      defect of the wall polygons under a layer stack).  The column comes back as a whole: every level keeps its
+    //      height and stays above its wall point; without the mark 3 nothing changes.
+    {
+        Mesh g = hexGrid(6);
+        const double hL = 0.02; // levels 0 .. 3: three layers of 0.02; above: unit cells
+        for (V& q : g.pts) q.z = q.z <= 3 ? hL * q.z : 3 * hL + (q.z - 3);
+        std::vector<char> fx = boundaryFixed(g);
+        std::unordered_map<int, V> slide;
+        std::vector<plr::OrderCon> cons;
+        for (int j = 1; j < 6; ++j)
+            for (int i = 1; i < 6; ++i)
+            {
+                fx[size_t(g.pid(i, j, 0))] = 3, slide[g.pid(i, j, 0)] = V{0, 0, 1};
+                for (int k = 1; k <= 3; ++k)
+                {
+                    plr::OrderCon c;
+                    c.lo = g.pid(i, j, k - 1), c.hi = g.pid(i, j, k), c.u = V{0, 0, hL}, c.minDot = 0.1 * hL * hL;
+                    c.x0 = g.pts[size_t(c.hi)], c.rMax = 3 * hL;
+                    cons.push_back(c);
+                }
+            }
+        for (int k = 0; k <= 3; ++k) g.pts[size_t(g.pid(3, 3, k))].x += 0.6;
+        plr::Params Pc;
+        Pc.maxNonOrtho = 20, Pc.margin = 2, Pc.maxPasses = 20;
+        std::vector<int> badC;
+        {
+            std::vector<char> fx1(g.pts.size(), 1);
+            std::vector<V> pp = g.pts;
+            std::vector<int> all;
+            for (size_t f = 0; f < g.neigh.size(); ++f) all.push_back(int(f));
+            plr::Repairer<V, std::vector<std::vector<int>>> probe(pp, g.faces, g.owner, g.neigh, g.nCells, fx1, {}, Pc);
+            probe.run(all);
+            for (int f : all)
+                if (probe.probe(f).angle > 20) badC.push_back(f);
+        }
+        checkTrue("column: displaced column gives failing faces", std::to_string(badC.size()) + " faces > 20 deg", badC.size() >= 4);
+        Mesh a = g;
+        const plr::Report Ra = plr::repair(a.pts, a.faces, a.owner, a.neigh, a.nCells, fx, cons, badC, Pc, &slide);
+        check("column: failing faces after", "column moves on", 0, double(Ra.facesAfter + Ra.invAfter), 0);
+        checkTrue("column: whole-column moves kept", std::to_string(Ra.columnMoves) + " column moves", Ra.columnMoves > 0);
+        bool heights = true, plane = true;
+        for (int j = 1; j < 6; ++j)
+            for (int i = 1; i < 6; ++i)
+            {
+                plane = plane && a.pts[size_t(a.pid(i, j, 0))].z == 0.0;
+                for (int k = 1; k <= 3; ++k) heights = heights && a.pts[size_t(a.pid(i, j, k))].z - a.pts[size_t(a.pid(i, j, k - 1))].z > 0.5 * hL;
+            }
+        checkTrue("column: wall points stay in the wall plane", "z == 0 (bitwise)", plane);
+        checkTrue("column: every layer step keeps more than half its height", "25 columns x 3 steps", heights);
+        const double back = g.pts[size_t(g.pid(3, 3, 0))].x - a.pts[size_t(a.pid(3, 3, 0))].x;
+        checkTrue("column: the displaced wall point moved back", "x shift " + std::to_string(back), back > 0.05 && back <= 0.5 + 0.5 * hL + 1e-12);
+        // a tight bound holds
+        Mesh b = g;
+        plr::Params Pb = Pc;
+        Pb.colSlideMax = 0.1;
+        plr::repair(b.pts, b.faces, b.owner, b.neigh, b.nCells, fx, cons, badC, Pb, &slide);
+        double far = 0;
+        for (int j = 1; j < 6; ++j)
+            for (int i = 1; i < 6; ++i) far = std::max(far, plr::mag(b.pts[size_t(b.pid(i, j, 0))] - g.pts[size_t(g.pid(i, j, 0))]));
+        // (point moves of a wall point: slideMax x its shortest edge = 0.5 x 0.02 on top of the column bound)
+        checkTrue("column: colSlideMax 0.1 bounds the wall points", "largest wall slide " + std::to_string(far), far <= 0.1 * 1.0 + 0.5 * hL + 1e-12);
+        // without the mark 3 (sliding points marked 2): no column move, the same points as with colSlideMax = 0
+        std::vector<char> fx2 = fx;
+        for (char& c : fx2)
+            if (c == 3) c = 2;
+        Mesh c2 = g, c0 = g;
+        const plr::Report R2 = plr::repair(c2.pts, c2.faces, c2.owner, c2.neigh, c2.nCells, fx2, cons, badC, Pc, &slide);
+        plr::Params P0 = Pc;
+        P0.colSlideMax = 0;
+        plr::repair(c0.pts, c0.faces, c0.owner, c0.neigh, c0.nCells, fx, cons, badC, P0, &slide);
+        bool same = R2.columnMoves == 0;
+        for (size_t i = 0; i < c2.pts.size(); ++i) same = same && c2.pts[i].x == c0.pts[i].x && c2.pts[i].y == c0.pts[i].y && c2.pts[i].z == c0.pts[i].z;
+        checkTrue("column: no mark 3 = colSlideMax 0 (bitwise)", "sliding points marked 2", same);
+        // the experimental gradient stage keeps the mesh valid and the constraints
+        Mesh d = g;
+        plr::Params Pg = Pc;
+        Pg.gradIters = 30;
+        const plr::Report Rg = plr::repair(d.pts, d.faces, d.owner, d.neigh, d.nCells, fx, cons, badC, Pg, &slide);
+        bool consOk = Rg.invAfter == 0;
+        for (const plr::OrderCon& oc : cons) consOk = consOk && plr::dot(d.pts[size_t(oc.hi)] - d.pts[size_t(oc.lo)], oc.u) >= oc.minDot;
+        checkTrue("gradient stage: valid, layer order kept", "gradIters 30, then the pattern search", consOk && Rg.facesAfter <= Rg.facesBefore);
     }
     std::printf("\n%d passed, %d failed\n", nPass, nFail);
     return nFail ? 1 : 0;

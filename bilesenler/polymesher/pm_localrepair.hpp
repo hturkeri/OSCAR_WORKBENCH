@@ -24,6 +24,14 @@
 //            outside its bound may still move back towards it.  Only points whose neighbourhood changed in the last
 //            pass are tried again; at most 64 kept moves per point and step level.  Optional early stop when the
 //            passes make no progress (Params::stallFail / stallWorst).
+//   columns  (v34) a layer column above a wall point that slides in an exactly planar wall (fixed[v] = 3) is also
+//            moved as a whole, in the wall plane (8 directions, first step 0.3 x the shortest wall edge at its wall
+//            point, halved 5 times; at most colSlideMax x that edge in total): every layer height and column step
+//            stays as it is.  This is the move for a defect of the wall polygons themselves - a side face of the
+//            prisms almost along the line of its two cell centres, the same at every level of the stack - which no
+//            single point can mend (see tryColumn).  PM_LR_NOCOLUMN=1 switches it off.
+//   gradient (experimental, off: PM_LR_GRAD=<iterations>) all points together along an L-BFGS direction of the same
+//            penalty before the pattern search (see gradStage; measured: no fewer failing faces than the pattern search).
 //   speed    local numbering and flat arrays for everything a trial reads, the geometry of a rejected trial restored
 //            instead of recomputed, the penalty sum of a trial given up as soon as it cannot be accepted (see run());
 //            repair() remembers the last searches by a hash of their input.  Diagnostics (environment): PM_LR_DUMP=<file>
@@ -83,6 +91,14 @@ struct Params
     // (centre fan fails OR no vertex fan positive), whose count vetoes a repair in keepRepair: the search to use when
     // the first one was refused by that veto.
     bool tetChecker = false;
+    // Experimental gradient stage before the pattern search (see Repairer::gradStage): all movable points of the
+    // region move together along a quasi-Newton (L-BFGS) direction of the same penalty, with a backtracking line
+    // search; the pattern search then starts from its result.  0: off (default; PM_LR_GRAD=<n> sets it).
+    int gradIters = 0;
+    // Column moves (0: off).  A layer column whose wall point slides in an exactly planar wall (fixed[v] = 3) is also
+    // tried as a whole: every point of it moves by the same vector in the wall plane, at most colSlideMax x the
+    // shortest wall edge at its wall point (see Repairer::tryColumn).  Without points marked 3 nothing changes.
+    double colSlideMax = 0.5;
 };
 // layer order: dot(p[hi] - p[lo], u) must stay >= minDot (the column steps of the BL structure)
 struct OrderCon
@@ -98,7 +114,7 @@ struct Report
     int facesBefore = 0, facesAfter = 0; // faces of the region beyond the limits (angle or skew)
     int invBefore = 0, invAfter = 0;     // invalid faces of the region (face pyramid / cell volume)
     double worstBefore = 0, worstAfter = 0;
-    long long movesKept = 0, pointsMoved = 0, regionCells = 0, movablePoints = 0;
+    long long movesKept = 0, pointsMoved = 0, regionCells = 0, movablePoints = 0, columnMoves = 0;
     int passes = 0;
     bool stalled = false;  // the search stopped early (Params::stallFail / stallWorst)
     double maxSlide = 0;   // largest displacement of a sliding (boundary) point
@@ -182,7 +198,8 @@ template <class Pt, class Faces>
 class Repairer
 {
 public:
-    // fixed[v]: 0 free, 1 fixed, 2 slides in the plane with the normal slide[v] (planar boundary: the point stays on it)
+    // fixed[v]: 0 free, 1 fixed, 2 slides in the plane with the normal slide[v] (planar boundary: the point stays on it),
+    // 3 as 2 and the wall around the point is exactly planar: its layer column may move as a whole (Params::colSlideMax)
     // cons: read during run(), not copied (millions of column steps on a large layered mesh) - it must outlive the
     // Repairer; a temporary is taken over (second form).
     Repairer(std::vector<Pt>& pts, const Faces& faces, const std::vector<int>& owner, const std::vector<int>& neigh, int nCells,
@@ -254,9 +271,50 @@ public:
         for (int c : region)
             for (int i = cfS_[size_t(c)]; i < cfS_[size_t(c) + 1]; ++i)
                 for (int v : faces_[size_t(cfL_[size_t(i)])])
-                    if (fixed_[size_t(v)] == 0 || (fixed_[size_t(v)] == 2 && slide_ && slide_->count(v))) mov.push_back(v);
+                    if (fixed_[size_t(v)] == 0 || (fixed_[size_t(v)] >= 2 && slide_ && slide_->count(v))) mov.push_back(v);
         std::sort(mov.begin(), mov.end());
         mov.erase(std::unique(mov.begin(), mov.end()), mov.end());
+        // layer columns that can move as a whole (Params::colSlideMax): the chain of column steps (the constraints
+        // with a displacement bound) above a wall point marked 3, every other point of it free.  A column with a
+        // movable point becomes movable over its whole height.
+        std::vector<std::vector<int>> colPts; // global point numbers, wall point first
+        if (P_.colSlideMax > 0 && slide_)
+        {
+            bool any3 = false;
+            for (int v : mov) any3 = any3 || fixed_[size_t(v)] == 3;
+            if (any3)
+            {
+                std::vector<int> up(pts_.size(), -1), down(pts_.size(), -1), bases, col;
+                std::vector<char> inMov(pts_.size(), 0);
+                for (int v : mov) inMov[size_t(v)] = 1;
+                for (const OrderCon& c : *cons_)
+                    if (c.rMax > 0 && c.lo >= 0 && c.hi >= 0) up[size_t(c.lo)] = c.hi, down[size_t(c.hi)] = c.lo;
+                for (int v : mov)
+                {
+                    if (up[size_t(v)] < 0 && down[size_t(v)] < 0) continue;
+                    int b = v, n = 0;
+                    while (down[size_t(b)] >= 0 && n < 1000) b = down[size_t(b)], ++n;
+                    if (n < 1000 && fixed_[size_t(b)] == 3 && up[size_t(b)] >= 0 && slide_->count(b)) bases.push_back(b);
+                }
+                std::sort(bases.begin(), bases.end());
+                bases.erase(std::unique(bases.begin(), bases.end()), bases.end());
+                for (int b : bases)
+                {
+                    col.assign(1, b);
+                    bool ok = true;
+                    for (int v = up[size_t(b)]; v >= 0 && ok; v = up[size_t(v)])
+                    {
+                        ok = fixed_[size_t(v)] == 0 && down[size_t(v)] == col.back() && col.size() < 1000;
+                        col.push_back(v);
+                    }
+                    if (!ok) continue;
+                    for (int v : col)
+                        if (!inMov[size_t(v)]) inMov[size_t(v)] = 1, mov.push_back(v);
+                    colPts.push_back(col);
+                }
+                std::sort(mov.begin(), mov.end());
+            }
+        }
         R.movablePoints = long(mov.size());
         const int nM = int(mov.size());
         // point -> faces of the movable points (one sweep over all faces), ascending face numbers
@@ -368,9 +426,62 @@ public:
             for (int i = 0; i < nM; ++i) mL = std::max(mL, size_t(lpS_[size_t(i) + 1] - lpS_[size_t(i)]));
             tc_.assign(mL, 0.0), tt_.assign(mL, 0.0), isHot_.assign(mL, 0);
         }
+        // columns: local point numbers, faces / cells whose geometry a column move changes, the faces of its penalty
+        // sum (ascending global numbers), in-plane directions, shortest wall edge at the wall point
+        colS_.assign(1, 0), colL_.clear(), colFS_.assign(1, 0), colF_.clear(), colCS_.assign(1, 0), colC_.clear(), colPS_.assign(1, 0), colP_.clear();
+        colLat_.clear(), colT1_.clear(), colT2_.clear();
+        shift_.assign(mov.size(), V{});
+        {
+            std::vector<int> ptLoc(colPts.empty() ? 0 : pts_.size(), -1), tmp;
+            if (!colPts.empty())
+                for (int i = 0; i < nM; ++i) ptLoc[size_t(mov[size_t(i)])] = i;
+            size_t mF = saveF_.size(), mC = saveC_.size(), mP = 0;
+            for (const auto& col : colPts)
+            {
+                for (int v : col) colL_.push_back(ptLoc[size_t(v)]);
+                colS_.push_back(int(colL_.size()));
+                const int cb = colS_[colS_.size() - 2], ce = colS_.back();
+                tmp.clear();
+                for (int k = cb; k < ce; ++k) tmp.insert(tmp.end(), pfL_.begin() + pfS_[size_t(colL_[size_t(k)])], pfL_.begin() + pfS_[size_t(colL_[size_t(k)]) + 1]);
+                std::sort(tmp.begin(), tmp.end()), tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+                colF_.insert(colF_.end(), tmp.begin(), tmp.end()), colFS_.push_back(int(colF_.size())), mF = std::max(mF, tmp.size());
+                tmp.clear();
+                for (int k = cb; k < ce; ++k) tmp.insert(tmp.end(), pcL_.begin() + pcS_[size_t(colL_[size_t(k)])], pcL_.begin() + pcS_[size_t(colL_[size_t(k)]) + 1]);
+                std::sort(tmp.begin(), tmp.end()), tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+                colC_.insert(colC_.end(), tmp.begin(), tmp.end()), colCS_.push_back(int(colC_.size())), mC = std::max(mC, tmp.size());
+                tmp.clear();
+                for (int k = cb; k < ce; ++k) tmp.insert(tmp.end(), lpL_.begin() + lpS_[size_t(colL_[size_t(k)])], lpL_.begin() + lpS_[size_t(colL_[size_t(k)]) + 1]);
+                std::sort(tmp.begin(), tmp.end(), [&](int a, int b) { return fGlob_[size_t(a)] < fGlob_[size_t(b)]; });
+                tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
+                colP_.insert(colP_.end(), tmp.begin(), tmp.end()), colPS_.push_back(int(colP_.size())), mP = std::max(mP, tmp.size());
+                // in-plane unit directions: the coordinate axis least along the normal, projected
+                const V n = slide_->at(col[0]);
+                const double ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
+                V e = ax <= ay && ax <= az ? V{1, 0, 0} : ay <= az ? V{0, 1, 0} : V{0, 0, 1};
+                e = e - dot(e, n) * n;
+                e = (1.0 / (mag(e) + 1e-300)) * e;
+                colT1_.push_back(e), colT2_.push_back(cross(n, e));
+                // shortest edge at the wall point that does not go up its column
+                double lat = 1e300;
+                for (int f : pf[size_t(ptLoc[size_t(col[0])])])
+                {
+                    const auto& fv = faces_[size_t(f)];
+                    const size_t nv = fv.size();
+                    for (size_t k = 0; k < nv; ++k)
+                    {
+                        const int a = fv[k], b = fv[k + 1 < nv ? k + 1 : 0];
+                        if ((a != col[0] && b != col[0]) || a == col[1] || b == col[1]) continue;
+                        lat = std::min(lat, mag(P3(b) - P3(a)));
+                    }
+                }
+                colLat_.push_back(lat < 1e300 ? lat : 0.0);
+            }
+            saveF_.resize(mF), saveC_.resize(mC), colSaveP_.resize(colPts.empty() ? 0 : 1000);
+            (void)mP;
+        }
         slideN_.assign(mov.size(), V{});
         for (int i = 0; i < nM; ++i)
-            if (fixed_[size_t(mov[size_t(i)])] == 2) slideN_[size_t(i)] = slide_->at(mov[size_t(i)]);
+            if (fixed_[size_t(mov[size_t(i)])] >= 2) slideN_[size_t(i)] = slide_->at(mov[size_t(i)]);
         auto summary = [&](int& nBad, int& nInv, double& worst) {
             wantAngle_ = true;
             nBad = nInv = 0, worst = 0;
@@ -413,7 +524,7 @@ public:
         for (size_t i = 0; i < mov.size(); ++i)
         {
             start_[i] = P3(mov[i]);
-            if (fixed_[size_t(mov[i])] == 2) bound_[i] = P_.slideMax * hMin[i];
+            if (fixed_[size_t(mov[i])] >= 2) bound_[i] = P_.slideMax * hMin[i];
         }
         // cell -> movable points (local), for the active set: a point is tried again only if a point of one of its
         // cells moved in the last pass
@@ -434,6 +545,19 @@ public:
                     for (int c = -1; c <= 1; ++c)
                         if (std::abs(a) + std::abs(b) + std::abs(c) >= 2) dirs.push_back((1.0 / std::sqrt(double(std::abs(a) + std::abs(b) + std::abs(c)))) * V{double(a), double(b), double(c)});
         const bool trace = std::getenv("PM_LR_TRACE") != nullptr; // diagnostics: one line per pass
+        static const double cdir[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7071067811865476, 0.7071067811865476}, {0.7071067811865476, -0.7071067811865476},
+                                          {-0.7071067811865476, 0.7071067811865476}, {-0.7071067811865476, -0.7071067811865476}};
+        if (P_.gradIters > 0)
+        {
+            gradStage(evalFaces, hMin, movedAny, trace, cmS, cmL);
+            if (trace)
+            {
+                int nb, ni;
+                double w;
+                summary(nb, ni, w);
+                std::printf("[LR] gradient stage: %d iterations, %lld gradient evaluations | beyond %d invalid %d worst %.4f penalty %.6g\n", gIter_, nGrad_, nb, ni, w, totalPenalty(evalFaces));
+            }
+        }
         long long bestCount = 1000LL * R.invBefore + R.facesBefore;
         double bestWorst = R.worstBefore;
         int stall = 0;
@@ -466,6 +590,41 @@ public:
                 if (movedHere)
                     for (int k = pcS_[i]; k < pcS_[i + 1]; ++k)
                         for (int j = cmS[size_t(pcL_[size_t(k)])]; j < cmS[size_t(pcL_[size_t(k)]) + 1]; ++j) next[size_t(cmL[size_t(j)])] = 1;
+            }
+            // column moves: the columns with a point whose neighbourhood changed in the last pass
+            for (size_t c = 0; c + 1 < colS_.size(); ++c)
+            {
+                bool act = false;
+                for (int k = colS_[c]; k < colS_[c + 1] && !act; ++k) act = active[size_t(colL_[size_t(k)])] != 0;
+                if (!act || !(colLat_[c] > 0)) continue;
+                double cur = 0;
+                for (int k = colPS_[c]; k < colPS_[c + 1]; ++k) cur += facePenalty(colP_[size_t(k)]);
+                if (cur <= 0) continue;
+                double h = P_.stepRel * colLat_[c];
+                bool movedHere = false;
+                for (int lev = 0; lev < P_.stepLevels && cur > 0; ++lev, h *= 0.5)
+                {
+                    bool improved = true;
+                    for (int nk = 0; improved && cur > 0 && nk < 64; ++nk)
+                    {
+                        improved = false;
+                        for (int di = 0; di < 8 && !improved; ++di)
+                        {
+                            const double a = cdir[di][0], b = cdir[di][1];
+                            const V dv = h * (a * colT1_[c] + b * colT2_[c]);
+                            const double trial = tryColumn(int(c), dv, cur);
+                            if (trial < cur) cur = trial, improved = true, ++kept, ++R.columnMoves, movedHere = true;
+                        }
+                    }
+                }
+                if (movedHere)
+                    for (int k = colS_[c]; k < colS_[c + 1]; ++k)
+                    {
+                        const size_t i = size_t(colL_[size_t(k)]);
+                        movedAny[i] = 1;
+                        for (int q = pcS_[i]; q < pcS_[i + 1]; ++q)
+                            for (int j = cmS[size_t(pcL_[size_t(q)])]; j < cmS[size_t(pcL_[size_t(q)]) + 1]; ++j) next[size_t(cmL[size_t(j)])] = 1;
+                    }
             }
             R.movesKept += kept;
             active.swap(next);
@@ -507,7 +666,7 @@ public:
             if (!movedAny[i]) continue;
             ++R.pointsMoved;
             R.undo.push_back({mov[i], start_[i]});
-            if (fixed_[size_t(mov[i])] == 2) R.maxSlide = std::max(R.maxSlide, mag(P3(mov[i]) - start_[i]));
+            if (fixed_[size_t(mov[i])] >= 2) R.maxSlide = std::max(R.maxSlide, mag(P3(mov[i]) - start_[i]));
         }
         summary(R.facesAfter, R.invAfter, R.worstAfter);
         wantAngle_ = true;
@@ -516,9 +675,10 @@ public:
             const FaceQ fq = measure(lf);
             if (fq.invalid || fq.angle > P_.maxNonOrtho || fq.skew > P_.maxSkew) R.left.push_back(fGlob_[size_t(lf)]);
         }
+        if (std::getenv("PM_LR_STATS")) termReport(evalFaces);
         if (std::getenv("PM_LR_STATS"))
-            std::printf("[LR] region %lld cells, movable %d, local cells %d, local faces %d, passes %d, kept moves %lld, trials %lld (%lld rejected before every face was measured)\n",
-                        R.regionCells, nM, nLC, nLF, R.passes, R.movesKept, nTrial_, nEarly_);
+            std::printf("[LR] region %lld cells, movable %d, local cells %d, local faces %d, passes %d, kept moves %lld (%lld of whole columns, %zu columns), trials %lld (%lld rejected before every face was measured)\n",
+                        R.regionCells, nM, nLC, nLF, R.passes, R.movesKept, R.columnMoves, colS_.size() - 1, nTrial_, nEarly_);
         return R;
     }
 
@@ -782,15 +942,16 @@ private:
             if (!(dot(P3(c.hi) - P3(c.lo), c.u) >= c.minDot)) return false;
             if (c.rMax > 0 && v == c.hi)
             {
-                const double r = mag(P3(c.hi) - c.x0);
-                if (r > c.rMax && r > mag(prev_ - c.x0)) return false; // outside its bound: only moves back towards it
+                const V ref = c.x0 + shift_[size_t(i)]; // (shift_: the column moves of the point so far)
+                const double r = mag(P3(c.hi) - ref);
+                if (r > c.rMax && r > mag(prev_ - ref)) return false; // outside its bound: only moves back towards it
             }
         }
         return true;
     }
     double tryMove(int i, int v, V d, double cur)
     {
-        if (fixed_[size_t(v)] == 2)
+        if (fixed_[size_t(v)] >= 2)
         {
             const V& n = slideN_[size_t(i)];
             const double l = mag(d);
@@ -802,8 +963,9 @@ private:
         pts_[size_t(v)].x += d.x, pts_[size_t(v)].y += d.y, pts_[size_t(v)].z += d.z;
         if (bound_[size_t(i)] > 0)
         {
-            const double r = mag(P3(v) - start_[size_t(i)]);
-            if (r > bound_[size_t(i)] && r > mag(prev_ - start_[size_t(i)]))
+            const V ref = start_[size_t(i)] + shift_[size_t(i)];
+            const double r = mag(P3(v) - ref);
+            if (r > bound_[size_t(i)] && r > mag(prev_ - ref))
             {
                 pts_[size_t(v)] = keep;
                 return cur;
@@ -831,6 +993,339 @@ private:
         for (int k = cb; k < ce; ++k) cG_[size_t(pcL_[size_t(k)])] = saveC_[size_t(k - cb)];
         return cur;
     }
+public:
+    // diagnostics (PM_LR_STATS): the penalty of the measured faces by term, and how many movable points sit at a constraint
+    void termReport(const std::vector<int>& evalFaces)
+    {
+        double t[6] = {0, 0, 0, 0, 0, 0};
+        long long n[6] = {0, 0, 0, 0, 0, 0};
+        for (int lf : evalFaces)
+        {
+            const FaceQ q = measure(lf);
+            if (q.invalid) { t[0] += 1e6 * (1.0 + q.depth), ++n[0]; continue; }
+            if (q.tet && !tet0_[size_t(lf)]) t[1] += 1e3, ++n[1];
+            double ct = cosTarget_;
+            const double ts = P_.maxSkew - 0.2;
+            if (P_.keepBelow && hasAng0_[size_t(lf)]) ct = ang0_[size_t(lf)];
+            if (fInt_[size_t(lf)] && q.cosA < ct) t[2] += 3282.806350011744 * (ct - q.cosA) * (ct - q.cosA), ++n[2];
+            if (q.skew > ts) t[3] += 100.0 * (q.skew - ts) * (q.skew - ts), ++n[3];
+            if (q.qf < P_.oqFloor) t[4] += 1e4 * (P_.oqFloor - q.qf) * (P_.oqFloor - q.qf), ++n[4];
+            const double ff = flat0_[size_t(lf)];
+            if (q.flat < ff) t[5] += 1e4 * (ff - q.flat) * (ff - q.flat), ++n[5];
+        }
+        std::printf("[LR] penalty by term: invalid %.4g (%lld) new poor tet %.4g (%lld) angle %.4g (%lld) skew %.4g (%lld) OQ floor %.4g (%lld) flatness %.4g (%lld)\n",
+                    t[0], n[0], t[1], n[1], t[2], n[2], t[3], n[3], t[4], n[4], t[5], n[5]);
+        long long atB = 0, atC = 0, atR = 0, hot = 0;
+        for (size_t i = 0; i < mov_.size(); ++i)
+        {
+            if (!(localPenalty(int(i)) > 0)) continue;
+            ++hot;
+            const int v = mov_[i];
+            if (bound_[i] > 0 && mag(P3(v) - (start_[i] + shift_[i])) > 0.95 * bound_[i]) ++atB;
+            bool c1 = false, c2 = false;
+            for (int k = conS_[i], e = conS_[i + 1]; k < e; ++k)
+            {
+                const OrderCon& c = (*cons_)[size_t(conL_[size_t(k)])];
+                const double dd = dot(P3(c.hi) - P3(c.lo), c.u);
+                if (dd < c.minDot + 0.05 * std::abs(c.minDot) + 1e-300) c1 = true;
+                if (c.rMax > 0 && v == c.hi && mag(P3(c.hi) - (c.x0 + shift_[i])) > 0.95 * c.rMax) c2 = true;
+            }
+            atC += c1, atR += c2;
+        }
+        std::printf("[LR] movable points with a penalty around them: %lld; of them at the slide bound %lld, at a layer-order limit %lld, at the displacement bound %lld\n", hot, atB, atC, atR);
+    }
+
+private:
+    double totalPenalty(const std::vector<int>& evalFaces)
+    {
+        double s = 0;
+        for (int lf : evalFaces) s += facePenalty(lf);
+        return s;
+    }
+    // geometry of the faces / cells around the points of 'list' (after their positions changed)
+    void refresh(const std::vector<int>& list)
+    {
+        for (int i : list)
+            for (int k = pfS_[size_t(i)]; k < pfS_[size_t(i) + 1]; ++k) updateFace(pfL_[size_t(k)]);
+        for (int i : list)
+            for (int k = pcS_[size_t(i)]; k < pcS_[size_t(i) + 1]; ++k) updateCell(pcL_[size_t(k)]);
+    }
+    // local penalty of point i with the point displaced by d (geometry restored afterwards)
+    double probeAt(int i, const V& d)
+    {
+        const int v = mov_[size_t(i)];
+        const Pt keep = pts_[size_t(v)];
+        pts_[size_t(v)].x += d.x, pts_[size_t(v)].y += d.y, pts_[size_t(v)].z += d.z;
+        const int fb = pfS_[size_t(i)], fe = pfS_[size_t(i) + 1], cb = pcS_[size_t(i)], ce = pcS_[size_t(i) + 1];
+        for (int k = fb; k < fe; ++k) saveF_[size_t(k - fb)] = fG_[size_t(pfL_[size_t(k)])], updateFace(pfL_[size_t(k)]);
+        for (int k = cb; k < ce; ++k) saveC_[size_t(k - cb)] = cG_[size_t(pcL_[size_t(k)])], updateCell(pcL_[size_t(k)]);
+        const double p = localPenalty(i);
+        pts_[size_t(v)] = keep;
+        for (int k = fb; k < fe; ++k) fG_[size_t(pfL_[size_t(k)])] = saveF_[size_t(k - fb)];
+        for (int k = cb; k < ce; ++k) cG_[size_t(pcL_[size_t(k)])] = saveC_[size_t(k - cb)];
+        return p;
+    }
+    // Gradient stage (experimental, Params::gradIters; off by default).  Every movable point with a penalty around
+    // it moves in the same step:
+    //   variables y = x / (shortest edge at the point), so that thin layer points and core points step alike;
+    //   gradient  central differences of the local penalty per point and axis (step 1e-5 x its shortest edge; a
+    //             difference across a jump of the penalty - a face turning invalid, a new poor tet - is replaced by
+    //             the one-sided difference of the other side, or 0); sliding points: projected on their plane;
+    //   direction L-BFGS (8 pairs; steepest descent at the start and after a failed step);
+    //   step      no point more than stepRel x its shortest edge per iteration; halved (10 times) until the penalty
+    //             summed over the measured faces drops (Armijo, 1e-4).  Barrier per point: a point whose step breaks
+    //             a layer-order constraint or its displacement bound, or is a point of a cell with a face that the
+    //             step turns invalid / into a new poor tet, stays where it was in that step (a whole-step line search
+    //             alone is stopped by the first such face: measured, steps of 1e-9).
+    // Serial, fixed order, no transcendental function: the same result on every thread count.
+    // Measured (v34, docs/yerel_onarim_sutun.md): from the same start the pattern search reaches a lower penalty
+    // (keskin_kama: 300 iterations 25341 -> 12108 with 121 failing faces, the pattern search 4840 with 49); as a
+    // stage before or between pattern searches it changes the failing faces left by 0 - 4 (keskin_kama 49 -> 47,
+    // kanat 68 -> 68).  Kept for comparison.
+    void gradStage(const std::vector<int>& evalFaces, const std::vector<double>& hMin, std::vector<char>& movedAny, bool trace,
+                   const std::vector<int>& cmS, const std::vector<int>& cmL)
+    {
+        const int nM = int(mov_.size());
+        const size_t nMs = mov_.size();
+        // scaled variables y = x / hMin (per point): G = hMin x dF/dx, a step D moves the point by hMin x D
+        std::vector<V> g(nMs), gNew(nMs), d(nMs), x0(nMs), sv(nMs), yv(nMs);
+        std::vector<int> act, moved;
+        std::vector<char> on(nMs, 0);
+        std::vector<char> st0(fG_.size(), 0);
+        auto gradient = [&](std::vector<V>& G) {
+            ++nGrad_;
+            for (int i = 0; i < nM; ++i)
+            {
+                G[size_t(i)] = V{};
+                const double base = localPenalty(i);
+                if (!(base > 0)) continue;
+                const double e = 1e-5 * hMin[size_t(i)];
+                double gg[3];
+                for (int a = 0; a < 3; ++a)
+                {
+                    V dv;
+                    (a == 0 ? dv.x : a == 1 ? dv.y : dv.z) = e;
+                    const double fp = probeAt(i, dv), fm = probeAt(i, -1.0 * dv);
+                    const bool jp = std::abs(fp - base) > 500, jm = std::abs(fm - base) > 500;
+                    gg[a] = !jp && !jm ? (fp - fm) / 2e-5 : !jp ? (fp - base) / 1e-5 : !jm ? (base - fm) / 1e-5 : 0.0;
+                }
+                V gi{gg[0], gg[1], gg[2]};
+                if (fixed_[size_t(mov_[size_t(i)])] >= 2) gi = gi - dot(gi, slideN_[size_t(i)]) * slideN_[size_t(i)];
+                G[size_t(i)] = gi;
+            }
+        };
+        auto vdot = [&](const std::vector<V>& a, const std::vector<V>& b) {
+            double s = 0;
+            for (int i = 0; i < nM; ++i) s += dot(a[size_t(i)], b[size_t(i)]);
+            return s;
+        };
+        auto jumpState = [&](int lf) -> char {
+            const FaceQ q = measure(lf);
+            return q.invalid ? 2 : (q.tet && !tet0_[size_t(lf)]) ? 1 : 0;
+        };
+        auto putBack = [&](int i) {
+            Pt& p = pts_[size_t(mov_[size_t(i)])];
+            p.x = x0[size_t(i)].x, p.y = x0[size_t(i)].y, p.z = x0[size_t(i)].z;
+            on[size_t(i)] = 0;
+        };
+        const int mem = 8;
+        std::vector<std::vector<V>> Ss, Ys;
+        std::vector<double> rho;
+        double F = totalPenalty(evalFaces);
+        gradient(g);
+        int fails = 0;
+        gIter_ = 0;
+        for (int it = 0; it < P_.gradIters && F > 0; ++it)
+        {
+            gIter_ = it + 1;
+            // direction: two-loop recursion
+            for (int i = 0; i < nM; ++i) d[size_t(i)] = -1.0 * g[size_t(i)];
+            if (!Ss.empty())
+            {
+                std::vector<double> al(Ss.size());
+                for (int k = int(Ss.size()) - 1; k >= 0; --k)
+                {
+                    al[size_t(k)] = rho[size_t(k)] * vdot(Ss[size_t(k)], d);
+                    for (int i = 0; i < nM; ++i) d[size_t(i)] = d[size_t(i)] - al[size_t(k)] * Ys[size_t(k)][size_t(i)];
+                }
+                const double gam = vdot(Ss.back(), Ys.back()) / vdot(Ys.back(), Ys.back());
+                for (int i = 0; i < nM; ++i) d[size_t(i)] = gam * d[size_t(i)];
+                for (size_t k = 0; k < Ss.size(); ++k)
+                {
+                    const double be = rho[k] * vdot(Ys[k], d);
+                    for (int i = 0; i < nM; ++i) d[size_t(i)] = d[size_t(i)] + (al[k] - be) * Ss[k][size_t(i)];
+                }
+            }
+            double gd = vdot(g, d);
+            if (!(gd < 0)) // not a descent direction: steepest descent
+            {
+                Ss.clear(), Ys.clear(), rho.clear();
+                for (int i = 0; i < nM; ++i) d[size_t(i)] = -1.0 * g[size_t(i)];
+                gd = vdot(g, d);
+                if (!(gd < 0)) break; // zero gradient
+            }
+            double dMax = 0;
+            act.clear();
+            for (int i = 0; i < nM; ++i)
+            {
+                if (fixed_[size_t(mov_[size_t(i)])] >= 2) d[size_t(i)] = d[size_t(i)] - dot(d[size_t(i)], slideN_[size_t(i)]) * slideN_[size_t(i)];
+                const double l = mag(d[size_t(i)]);
+                if (!(l > 0)) continue;
+                act.push_back(i);
+                dMax = std::max(dMax, l);
+            }
+            if (act.empty()) break;
+            double t = Ss.empty() ? P_.stepRel / dMax : 1.0;
+            for (int i : act) x0[size_t(i)] = P3(mov_[size_t(i)]);
+            for (int lf : evalFaces) st0[size_t(lf)] = jumpState(lf);
+            bool ok = false;
+            double Fn = F;
+            for (int ls = 0; ls < 10; ++ls, t *= 0.5)
+            {
+                for (int i : act)
+                {
+                    const double l = t * mag(d[size_t(i)]);
+                    const double sc = (l > P_.stepRel ? P_.stepRel / l : 1.0) * t * hMin[size_t(i)]; // no point beyond stepRel x its shortest edge
+                    const V x = x0[size_t(i)] + sc * d[size_t(i)];
+                    Pt& p = pts_[size_t(mov_[size_t(i)])];
+                    p.x = x.x, p.y = x.y, p.z = x.z;
+                    on[size_t(i)] = 1;
+                }
+                // points whose step breaks a constraint, or makes a face invalid / a new poor tet, stay where they were
+                for (int round = 0; round < 50; ++round)
+                {
+                    for (bool again = true; again;)
+                    {
+                        again = false;
+                        for (int i : act)
+                        {
+                            if (!on[size_t(i)]) continue;
+                            const int v = mov_[size_t(i)];
+                            prev_ = x0[size_t(i)];
+                            bool good = true;
+                            if (bound_[size_t(i)] > 0)
+                            {
+                                const V ref = start_[size_t(i)] + shift_[size_t(i)];
+                                const double r = mag(P3(v) - ref);
+                                good = !(r > bound_[size_t(i)] && r > mag(prev_ - ref));
+                            }
+                            if (good && orderOk(i, v)) continue;
+                            putBack(i), again = true;
+                        }
+                    }
+                    refresh(act);
+                    bool jump = false;
+                    for (int lf : evalFaces)
+                    {
+                        if (jumpState(lf) <= st0[size_t(lf)]) continue;
+                        for (int c : {fOwn_[size_t(lf)], fNei_[size_t(lf)]})
+                            if (c >= 0)
+                                for (int j = cmS[size_t(c)]; j < cmS[size_t(c) + 1]; ++j)
+                                    if (on[size_t(cmL[size_t(j)])]) putBack(cmL[size_t(j)]), jump = true;
+                    }
+                    if (!jump) break;
+                }
+                refresh(act);
+                moved.clear();
+                for (int i : act)
+                    if (on[size_t(i)]) moved.push_back(i);
+                Fn = totalPenalty(evalFaces);
+                double gdm = 0; // slope along the step actually made
+                for (int i : moved) gdm += dot(g[size_t(i)], P3(mov_[size_t(i)]) - x0[size_t(i)]) / hMin[size_t(i)];
+                if (!moved.empty() && Fn < F + 1e-4 * gdm && Fn < F - 1e-12 * (1.0 + F))
+                {
+                    ok = true;
+                    break;
+                }
+                for (int i : act) putBack(i);
+            }
+            if (!ok)
+            {
+                refresh(act);
+                if (trace) std::printf("[LR] grad it %d: no step (F %.6g, memory %zu)\n", it + 1, F, Ss.size());
+                if (Ss.empty() || ++fails > 5) break; // steepest descent failed too
+                Ss.clear(), Ys.clear(), rho.clear();
+                continue;
+            }
+            for (int i : moved) movedAny[size_t(i)] = 1;
+            for (int i : act) on[size_t(i)] = 0;
+            gradient(gNew);
+            for (int i = 0; i < nM; ++i) sv[size_t(i)] = V{}, yv[size_t(i)] = gNew[size_t(i)] - g[size_t(i)];
+            for (int i : moved) sv[size_t(i)] = (1.0 / hMin[size_t(i)]) * (P3(mov_[size_t(i)]) - x0[size_t(i)]);
+            const double sy = vdot(sv, yv);
+            if (sy > 1e-10 * std::sqrt(vdot(sv, sv) * vdot(yv, yv)))
+            {
+                if (int(Ss.size()) == mem) Ss.erase(Ss.begin()), Ys.erase(Ys.begin()), rho.erase(rho.begin());
+                Ss.push_back(sv), Ys.push_back(yv), rho.push_back(1.0 / sy);
+            }
+            else Ss.clear(), Ys.clear(), rho.clear();
+            if (trace && (it < 10 || it % 10 == 9)) std::printf("[LR] grad it %d F %.6g -> %.6g t %.3g moved %zu / %zu\n", it + 1, F, Fn, t, moved.size(), act.size());
+            g.swap(gNew);
+            F = Fn;
+        }
+    }
+    int gIter_ = 0;
+    long long nGrad_ = 0;
+    // Column move: every point of column c by d (in the wall plane).  A defect of the wall polygons under a layer
+    // stack - a side face of the prisms almost along the line of its two cell centres - is the same at every level,
+    // and no single point can mend it: one level moved sideways by more than its (thin) layer height shears two
+    // layers.  The column as a whole keeps every layer height and every column step as it is; the move is kept, like
+    // a point move, only if the penalty over every face of every cell around the column drops.  Bound: the wall
+    // point at most colSlideMax x its shortest wall edge from its start (it may always move back towards it).
+    double tryColumn(int c, const V& d, double cur)
+    {
+        const int pb = colS_[size_t(c)], pe = colS_[size_t(c) + 1];
+        const int base = colL_[size_t(pb)];
+        {
+            const V s0 = shift_[size_t(base)], s1 = s0 + d;
+            const double r = mag(s1), lim = P_.colSlideMax * colLat_[size_t(c)];
+            if (r > lim && r > mag(s0)) return cur;
+        }
+        for (int k = pb; k < pe; ++k)
+        {
+            Pt& p = pts_[size_t(mov_[size_t(colL_[size_t(k)])])];
+            colSaveP_[size_t(k - pb)] = V{p.x, p.y, p.z};
+            p.x += d.x, p.y += d.y, p.z += d.z;
+        }
+        ++nTrial_;
+        const int fb = colFS_[size_t(c)], fe = colFS_[size_t(c) + 1], cb = colCS_[size_t(c)], ce = colCS_[size_t(c) + 1];
+        for (int k = fb; k < fe; ++k) saveF_[size_t(k - fb)] = fG_[size_t(colF_[size_t(k)])], updateFace(colF_[size_t(k)]);
+        for (int k = cb; k < ce; ++k) saveC_[size_t(k - cb)] = cG_[size_t(colC_[size_t(k)])], updateCell(colC_[size_t(k)]);
+        const double stop = cur - 1e-12 * (1.0 + cur);
+        double s = 0;
+        bool ok = stop > 0;
+        // the column steps do not change (both ends move); a step shared with a point outside the column must hold
+        for (int k = pb; k < pe && ok; ++k)
+        {
+            const int i = colL_[size_t(k)];
+            for (int q = conS_[size_t(i)], e = conS_[size_t(i) + 1]; q < e && ok; ++q)
+            {
+                const OrderCon& oc = (*cons_)[size_t(conL_[size_t(q)])];
+                ok = dot(P3(oc.hi) - P3(oc.lo), oc.u) >= oc.minDot;
+            }
+        }
+        for (int k = colPS_[size_t(c)], e = colPS_[size_t(c) + 1]; k < e && ok; ++k)
+        {
+            s += facePenalty(colP_[size_t(k)]);
+            ok = s < stop; // every term is >= 0: a prefix at the bound decides
+        }
+        if (ok)
+        {
+            for (int k = pb; k < pe; ++k) shift_[size_t(colL_[size_t(k)])] = shift_[size_t(colL_[size_t(k)])] + d;
+            return s;
+        }
+        for (int k = pb; k < pe; ++k)
+        {
+            Pt& p = pts_[size_t(mov_[size_t(colL_[size_t(k)])])];
+            p.x = colSaveP_[size_t(k - pb)].x, p.y = colSaveP_[size_t(k - pb)].y, p.z = colSaveP_[size_t(k - pb)].z;
+        }
+        for (int k = fb; k < fe; ++k) fG_[size_t(colF_[size_t(k)])] = saveF_[size_t(k - fb)];
+        for (int k = cb; k < ce; ++k) cG_[size_t(colC_[size_t(k)])] = saveC_[size_t(k - cb)];
+        return cur;
+    }
+    std::vector<int> colS_, colL_, colFS_, colF_, colCS_, colC_, colPS_, colP_; // per column (CSR): points, faces, cells, penalty faces
+    std::vector<double> colLat_;
+    std::vector<V> colT1_, colT2_, colSaveP_, shift_; // shift_: per movable point, the sum of its column moves
     std::vector<double> flat0_, ang0_; // ang0_: cos of the own target of a face (keepBelow; hasAng0_)
     std::vector<char> tet0_, hasAng0_; // tet0_: faces with a poor decomposition tet at the start
     std::vector<V> start_;
@@ -951,14 +1446,19 @@ struct Hash128
 // putting the moved points where the first one left them.  The caller's checks run as before.
 template <class Pt, class Faces>
 inline Report repair(std::vector<Pt>& pts, const Faces& faces, const std::vector<int>& owner, const std::vector<int>& neigh, int nCells,
-                     const std::vector<char>& fixed, const std::vector<OrderCon>& cons, const std::vector<int>& badFaces, const Params& P,
+                     const std::vector<char>& fixed, const std::vector<OrderCon>& cons, const std::vector<int>& badFaces, const Params& Pin,
                      const std::unordered_map<int, V>* slide = nullptr)
 {
     if (const char* e = std::getenv("PM_LR_DUMP"))
     {
         static int nDump = 0;
-        dumpCase((std::string(e) + "." + std::to_string(nDump++)).c_str(), pts, faces, owner, neigh, nCells, fixed, cons, badFaces, P, slide);
+        dumpCase((std::string(e) + "." + std::to_string(nDump++)).c_str(), pts, faces, owner, neigh, nCells, fixed, cons, badFaces, Pin, slide);
     }
+    // switches (environment): PM_LR_NOCOLUMN=1 no column moves (the search until v33.9); PM_LR_GRAD=<n> the
+    // experimental gradient stage with at most n iterations before the pattern search (default: none)
+    Params P = Pin;
+    if (std::getenv("PM_LR_NOCOLUMN")) P.colSlideMax = 0;
+    if (const char* e = std::getenv("PM_LR_GRAD")) P.gradIters = std::max(0, std::atoi(e));
     struct Memo
     {
         std::uint64_t a = 0, b = 0;
@@ -988,7 +1488,7 @@ inline Report repair(std::vector<Pt>& pts, const Faces& faces, const std::vector
         }
         h.pod(P.maxNonOrtho), h.pod(P.maxSkew), h.pod(P.margin), h.pod(P.rings), h.pod(P.maxPasses), h.pod(P.stepRel), h.pod(P.stepLevels);
         h.pod(P.signedCentre), h.pod(P.diagonals), h.pod(P.oqFloor), h.pod(P.flatCap), h.pod(P.slideMax), h.pod(P.keepBelow), h.pod(P.stallDeg);
-        h.pod(P.stallFail), h.pod(P.stallWorst), h.pod(P.tetChecker);
+        h.pod(P.stallFail), h.pod(P.stallWorst), h.pod(P.tetChecker), h.pod(P.gradIters), h.pod(P.colSlideMax);
         std::vector<int> sk;
         if (slide)
             for (auto& kv : *slide) sk.push_back(kv.first);
