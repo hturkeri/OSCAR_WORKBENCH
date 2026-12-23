@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <random>
 #include <array>
 #include <unordered_map>
@@ -124,6 +125,52 @@ struct MultiGrid
                         if (f(id, d2)) return true;
                     }
                 }
+        return false;
+    }
+};
+
+// is there a point i with |x - x_i| < f (hx + h_i)? The points lie on one MultiGrid per class of sizes h_i (factor 2), so
+// the radius a query looks through is bounded by the largest size of the class, not of all points. (With one grid, a far
+// field of 150 mm around a wall of 1 mm made every query near the wall read all wall points within 70 mm: the 35-layer
+// aircraft did not leave the lattice step.) Queries may run on several threads.
+struct SizedPointSearch
+{
+    struct Class
+    {
+        double hMax = 0;
+        std::vector<int> pt;
+        MultiGrid grid{1.0, 1};
+    };
+    std::vector<Class> cls;
+    const std::vector<double>& h;
+    double f;
+    // the first n points of xyz with their sizes h (kept by reference); extent: the size of the domain
+    SizedPointSearch(const std::vector<double>& xyz, std::size_t n, const std::vector<double>& h_, double f_, double extent) : h(h_), f(f_)
+    {
+        std::map<int, Class> m;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            int e = 0;
+            std::frexp(std::max(h[i], 1e-300), &e);
+            Class& c = m[e];
+            c.hMax = std::max(c.hMax, h[i]), c.pt.push_back(int(i));
+        }
+        for (auto& [e, c] : m)
+        {
+            c.grid = MultiGrid(std::max(f * c.hMax, 1e-300), 20, extent); // (no query of the class is smaller)
+            for (int i : c.pt) c.grid.add(&xyz[3 * std::size_t(i)]);
+            cls.push_back(std::move(c));
+        }
+    }
+    bool near(const double* x, double hx, std::size_t* seen = nullptr) const // seen: counts the points looked at
+    {
+        for (const Class& c : cls)
+            if (c.grid.any(x, f * (hx + c.hMax), [&](int k, double d2) {
+                    if (seen) ++*seen;
+                    const double r = f * (hx + h[std::size_t(c.pt[std::size_t(k)])]);
+                    return d2 < r * r;
+                }))
+                return true;
         return false;
     }
 };
@@ -398,16 +445,11 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
         double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
         for (std::size_t i = 0; i < nIn; ++i)
             for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], in.xyz[3 * i + std::size_t(k)]), hi[k] = std::max(hi[k], in.xyz[3 * i + std::size_t(k)]);
-        // boundary points on a hash grid (cell = mean boundary edge)
-        const double g = std::max(meanEdge, 1e-300);
-        MultiGrid bgrid(g, 20, std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}));
-        for (std::size_t i = 0; i < nIn; ++i) bgrid.add(&in.xyz[3 * i]);
         // the size at every boundary point first (the leaves read them from several threads)
         if (hv.size() < dt.numAllPoints()) hv.resize(dt.numAllPoints(), -1.0);
 #pragma omp parallel for schedule(dynamic, 1024) num_threads(std::max(1, opt.threads))
         for (long i = 0; i < long(nIn); ++i) hv[std::size_t(i)] = size(dt.point(int(i)));
-        double hMaxB = 0;
-        for (std::size_t i = 0; i < nIn; ++i) hMaxB = std::max(hMaxB, hv[i]);
+        const SizedPointSearch wall(in.xyz, nIn, hv, 0.5 * opt.latticeGap, std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}));
         int hint0 = -1;
         for (std::size_t t = 0; t < dt.slots() && hint0 < 0; ++t)
             if (dt.alive(int(t)) && region[t] >= 0) hint0 = int(t);
@@ -506,13 +548,8 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 if (T < 0 || std::size_t(T) >= region.size() || region[std::size_t(T)] < 0) continue;
                 hint = T;
                 const double hx = size(x);
-                // a boundary point b closer than latticeGap x (mean of the two sizes); r bounds that radius
-                const double r = opt.latticeGap * 0.5 * (hx + hMaxB);
-                const bool nearB = bgrid.any(x, r, [&](int bp, double d2) {
-                    const double rb = opt.latticeGap * 0.5 * (hx + hv[std::size_t(bp)]);
-                    return d2 < rb * rb;
-                });
-                if (!nearB) pts.insert(pts.end(), x, x + 3), ptet.push_back(T);
+                // (a boundary point closer than latticeGap x the mean of the two sizes)
+                if (!wall.near(x, hx)) pts.insert(pts.end(), x, x + 3), ptet.push_back(T);
             }
         }
         std::vector<double> pts;
