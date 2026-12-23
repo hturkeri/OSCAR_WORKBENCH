@@ -105,6 +105,13 @@ TOOL_DESC = {
         "Bitmiş (ya da süren) bir ağ işinin ayrıntılı sonucu: karar, aşama süreleri, ağ boyutu, kalite (non-ortho, skewness, OQ, ihlaller), "
         "sınır tabakası özeti, uyarılar/hatalar, çalıştırma kaydı. job_id verin; sunucunun başlatmadığı bir koşu için case_dir (+ log_path) verin. "
         "include ile bölüm seçilir (stages, quality, bl, records, warnings, planar, volratio, surface, polymesh_check)."),
+    "run_check_mesh": (
+        "OpenFOAM checkMesh'i (MiHAD CFD / OSCAR çalışma zamanı) bir vakada çalıştırır ve özetler: ağ boyutu, temel ölçütler "
+        "(non-ortho, skewness, determinant, interpolasyon ağırlığı, içbükey açı, en kısa kenar), hata (***) ve uyarı (*) satırları, "
+        "başarısız denetim sayısı, yazılan hücre/yüz kümeleri ve 'mesh_ok'. case_path system/controlDict ve constant/polyMesh içeren "
+        "bir OpenFOAM vakası olmalı (polyMesher foamCase ya da MiHAD CFD kurulum vakası). Vakaya log.checkMesh ve "
+        "constant/polyMesh/sets yazar (ağın kendisi değişmez). Varsayılan argümanlar: -allGeometry -allTopology. Ayrı bir iştir: "
+        "wait_sec içinde bitmezse pending_job_id döner; wait_job + get_job_result ile alın."),
     "check_mesh_quality": (
         "Bir OpenFOAM polyMesh üzerinde ayrıntılı kalite ölçütleri hesaplar (özet, histogram, en kötü hücreler; isteğe bağlı bağımsız "
         "denetim). Ayrı bir worker işi olarak çalışır: wait_sec içinde bitmezse `pending_job_id` döner; wait_job ile bekleyip sonucu "

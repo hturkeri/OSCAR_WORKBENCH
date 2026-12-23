@@ -48,7 +48,7 @@ def test_stdio_full_flow(tmp_path):
             tools = (await c.list_tools()).tools
             marks["startup"] = time.monotonic() - t_launch
             names = {t.name for t in tools}
-            assert len(tools) == 31 and {"start_mesh_job", "wait_job", "get_mesh_result"} <= names
+            assert len(tools) == 32 and {"start_mesh_job", "wait_job", "get_mesh_result"} <= names
             assert c.instructions and "wait_job" in c.instructions
             t_flow = time.monotonic()
 

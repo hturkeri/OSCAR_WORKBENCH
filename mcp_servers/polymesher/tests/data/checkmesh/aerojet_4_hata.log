@@ -1,0 +1,168 @@
+/*---------------------------------------------------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  com                                   |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+Build  : 155455398e-20210624 OPENFOAM=2106
+Arch   : "LSB;label=32;scalar=64"
+Exec   : C:\Users\hasret\Downloads\ANSYS_WORKBENCH\bilesenler\oscar\openfoam\bin\checkMesh.exe -allGeometry -allTopology -case C:\Users\hasret\Downloads\ANSYS_WORKBENCH\proje99_files\dp0\OSCAR\setup\case
+Date   : Dec 12 2026
+Time   : 21:02:24
+Host   : DESKTOP-RP34HRB
+PID    : 14036
+I/O    : uncollated
+Case   : C:/Users/hasret/Downloads/ANSYS_WORKBENCH/proje99_files/dp0/OSCAR/setup/case
+nProcs : 1
+trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).
+fileModificationChecking : Monitoring run-time modified files using timeStampMaster (fileModificationSkew 5, maxFileModificationPolls 20)
+allowSystemOperations : Allowing user-supplied system call operations
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+Create time
+
+Create mesh for time = 0
+
+Enabling all (cell, face, edge, point) topology checks.
+
+Enabling all geometry checks.
+
+Time = 0
+
+Mesh stats
+    points:           9127784
+    faces:            11960510
+    internal faces:   11784278
+    cells:            1936798
+    faces per cell:   12.259816
+    boundary patches: 8
+    point zones:      0
+    face zones:       0
+    cell zones:       0
+
+Overall number of cells of each type:
+    hexahedra:     2969
+    prisms:        3
+    wedges:        0
+    pyramids:      0
+    tet wedges:    0
+    tetrahedra:    0
+    polyhedra:     1933826
+    Breakdown of polyhedra by number of faces:
+        faces   number of cells
+            6   3
+            7   55315
+            8   543727
+            9   68862
+           10   31161
+           11   66559
+           12   129921
+           13   202159
+           14   242304
+           15   224336
+           16   165279
+           17   99122
+           18   50772
+           19   23671
+           20   11393
+           21   5976
+           22   3606
+           23   2393
+           24   1715
+           25   1167
+           26   943
+           27   680
+           28   570
+           29   441
+           30   360
+           31   272
+           32   220
+           33   176
+           34   132
+           35   136
+           36   101
+           37   83
+           38   68
+           39   53
+           40   35
+           41   28
+           42   22
+           43   12
+           44   12
+           45   16
+           46   6
+           47   6
+           48   6
+           49   4
+           50   1
+           51   2
+
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+  <<Found 167586 neighbouring cells with multiple inbetween faces.
+    Upper triangular ordering OK.
+  <<Writing 534061 unordered faces to set upperTriangularFace
+    Face vertices OK.
+    Topological cell zip-up check OK.
+    Face-face connectivity OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+                   Patch    Faces   Points                  Surface topology Bounding box
+                   inlet     1606     2215  ok (non-closed singly connected) (-0.024 0.062823808 -0.028318574) (-0.024 0.074 0.028318574)
+                  outlet     1419     2299  ok (non-closed singly connected) (0.11 0.028640266 -0.019134172) (0.11 0.05 0.019134172)
+              periodic_1    20106    31440  ok (non-closed singly connected) (-0.024 0.012934313 0.0053575681) (0.11 0.068367085 0.028318574)
+              periodic_2    20106    31440  ok (non-closed singly connected) (-0.024 0.012934313 -0.028318574) (0.11 0.068367085 -0.0053575681)
+               wall_jets     7928    18830  ok (non-closed singly connected) (0.0184 0.025868627 -0.026022473) (0.078997264 0.068 0.026022473)
+      wall_swirler_blade    19899    41016  ok (non-closed singly connected) (-0.0082242641 0.0412 -0.0068) (-0.0041 0.0548 0.0068)
+       wall_swirler_body    39335    80718  ok (non-closed singly connected) (-0.0178 0.0336 -0.0144) (0.001 0.0624 0.0144)
+                   walls    65833   137214  ok (non-closed singly connected) (-0.024 0.012934313 -0.028318574) (0.11 0.074 0.028318574)
+
+Checking faceZone topology for multiply connected surfaces...
+    No faceZones found.
+
+Checking basic cellZone addressing...
+    No cellZones found.
+
+Checking geometry...
+    Overall domain bounding box (-0.024 0.012934313 -0.028318574) (0.11 0.074 0.028318574)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Boundary openness (-4.6276988e-16 3.0222576e-15 1.5943746e-15) OK.
+    Max cell openness = 5.6056882e-16 OK.
+    Max aspect ratio = 56.5248 OK.
+    Minimum face area = 6.4479312e-14. Maximum face area = 3.2017653e-06.  Face area magnitudes OK.
+    Min volume = 1.5412388e-15. Max volume = 7.3306708e-09.  Total volume = 0.0002280849.  Cell volumes OK.
+    Mesh non-orthogonality Max: 69.985942 average: 10.485966
+    Non-orthogonality check OK.
+    Face pyramids OK.
+    Max skewness = 3.8677505 OK.
+    Coupled point location match (average 6.0776997e-18) OK.
+ ***Error in face tets: 5817 faces with low quality or negative volume decomposition tets.
+  <<Writing 4892 faces with low quality or negative volume decomposition tets to set lowQualityTetFaces
+   *Edges too small, min/max edge length = 5.5585246e-09 0.0019473371, number too small: 28
+  <<Writing 28 points on short edges to set shortEdges
+   *There are 35932 faces with concave angles between consecutive edges. Max concave angle = 89.992459 degrees.
+  <<Writing 35932 faces with concave angles to set concaveFaces
+    Face flatness (1 = flat, 0 = butterfly) : min = 0.43379173  average = 0.99828704
+   *There are 1224 faces with ratio between projected and actual area < 0.8
+    Minimum ratio (minimum flatness, maximum warpage) = 0.43379173
+  <<Writing 1224 warped faces to set warpedFaces
+    Cell determinant (wellposedness) : minimum: 7.0081865e-05 average: 27.838635
+ ***Cells with small determinant (< 0.001) found, number of cells: 2467
+  <<Writing 2467 under-determined cells to set underdeterminedCells
+ ***Concave cells (using face planes) found, number of cells: 294851
+  <<Writing 294851 concave cells to set concaveCells
+    Face interpolation weight : minimum: 0.021494868 average: 0.46316513
+ ***Faces with small interpolation weight (< 0.05) found, number of faces: 7
+  <<Writing 7 faces with low interpolation weights to set lowWeightFaces
+    Face volume ratio : minimum: 0.011867189 average: 0.76226682
+    Face volume ratio check OK.
+
+Failed 4 mesh checks.
+
+End
+
