@@ -10,7 +10,7 @@ f=ct.CounterflowPremixedFlame(gas,width=w); f.restore(A+f'flame_z{i:03d}_adiabat
 Tu=float(f.reactants.T); Yu=np.array(f.reactants.Y); mu_=float(f.reactants.mdot); mb=float(f.products.mdot)
 gT=np.array(f.grid); T=np.array(f.T); Y=np.array(f.Y.T); wr=np.array(f.net_production_rates.T)
 gas.TPY=Tu,16.4e5,Yu
-nf=NozzleFlame(gas,500.,timeout=1500)
+nf=NozzleFlame(gas,500.,timeout=1500,convection='upwind')
 g=np.linspace(0,w,81); s=0.5*(1+np.tanh((g-0.55*w)/(0.08*w)))
 x=np.empty((len(g),gas.n_species+4)); x[:,4:]=Yu+s[:,None]*(nf.Yeq-Yu); x[:,2]=Tu+s*(nf.Teq-Tu)
 x[:,0]=mu_+(-mb-mu_)*g/w; x[:,1]=(mu_+mb)/(2*w)*4*(g/w)*(1-g/w)/nf.rho_u*3; x[:,3]=-nf.rho_u*(2*mu_/nf.rho_u/w)**2

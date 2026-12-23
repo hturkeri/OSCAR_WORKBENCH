@@ -34,6 +34,28 @@ Y - Y_u on Y_eq - Y_u) equals 0.5 at x = 0, and the mass flux through that
 point is the eigenvalue. This is the same problem as the unpinned one seen
 from the flame, but the flame can neither walk across the grid nor attach to
 an inlet, so the fine grid is in the right place from the first iteration.
+
+Convection. m dY/dx and m dU/dx use a blend of the central difference (second
+order on the non-uniform grid) and the upwind difference. With the cell Peclet
+number Pe = |m| dx_upwind / (rho D) the upwind share is 1 - 2/(Pe^4 + 16)^(1/4),
+a smooth form of max(0, 1 - 2/Pe). Any share at or above 1 - 2/Pe keeps the
+coefficient of the downstream point from changing sign, so there are no
+wiggles at any Pe; this one is below 1.5 % up to Pe = 1 and tends to pure
+upwind on a coarse far field. Upstream of the pin the grid is refined until
+Pe <= 1 in every cell across which the solution changes; inside the flame the
+slope and curvature criteria already give Pe << 1. So what enters the flame,
+and the flame itself, are second order. Behind the flame the remaining upwind
+share only shifts the slow relaxation towards equilibrium along x; it does not
+feed back into the flame. (The exponentially fitted share coth(Pe/2) - 2/Pe
+was tried: it leaves Pe/6 of upwind at small Pe, which cost 2 % in flame speed
+where fresh gas reacts on its way to the flame.)
+`convection='upwind'` gives the first-order scheme used before.
+
+Inlet position. While the solution develops the inlets move in coarse steps
+(extend below inlet_peclet/1.2, trim above 1.5 inlet_peclet). Once the flame is
+converged both inlets are put exactly at `inlet_peclet` and the flame is
+converged again, so the approach length of the fresh gas does not depend on
+how the solution was reached.
 """
 from dataclasses import dataclass, field
 import time
@@ -107,6 +129,11 @@ class _Banded:
         return x[:, 0]
 
 
+def _upwind_share(peclet):
+    """Upwind share of the convective difference: a smooth max(0, 1 - 2/Pe)."""
+    return 1.-2./(peclet**4+16.)**0.25
+
+
 # -- worker processes ----------------------------------------------------------
 # One flame can spread its two expensive loops over processes: the Jacobian
 # columns and the per-point property evaluation. Every column and every point
@@ -115,7 +142,7 @@ class _Banded:
 # threads because Cantera holds the interpreter lock; started with "spawn" so
 # Windows and Linux behave alike.
 _WORKER = None
-_SHARED = ('p', 'W', 'K', 'n', 'j', 'a', 'rho_u', 'hu', 'Yu', 'Yeq', 'sw')
+_SHARED = ('p', 'W', 'K', 'n', 'j', 'a', 'rho_u', 'hu', 'Yu', 'Yeq', 'sw', 'central')
 
 
 def _gas_recipe(gas):
@@ -165,8 +192,16 @@ class StrainedPremixedFlame:
 
     def __init__(self, gas, strain_rate, *, axisymmetric=True, slope=0.06, curve=0.12,
                  ratio=3., max_points=1500, rtol=1e-5, atol=1e-10, timeout=None, log=None,
-                 flame_speed_guess=0.4, inlet_peclet=30., workers=1):
-        """`gas` holds the fresh mixture state (T, p, Y) and a transport model."""
+                 flame_speed_guess=0.4, inlet_peclet=30., workers=1, convection='central',
+                 initial=None, max_time_steps=None):
+        """`gas` holds the fresh mixture state (T, p, Y) and a transport model.
+
+        convection: 'central' (second order, see the module text) or 'upwind' (first order).
+        initial: starting profile, e.g. the FlameResult of a neighbouring mixture, or a
+        mapping with grid, mass_flux, U, T, Y. It is only the first iterate: the flame
+        is converged to the same tolerances as from the built-in start.
+        max_time_steps: give up (FlameSolveError) beyond this many pseudo-time steps.
+        """
         if not np.isfinite(strain_rate) or strain_rate <= 0:
             raise ValueError('strain_rate must be finite and positive [1/s]')
         import cantera as ct
@@ -176,6 +211,12 @@ class StrainedPremixedFlame:
         self.a = self.strain_rate/self.j
         self.slope, self.curve, self.ratio = slope, curve, ratio
         self.max_points = max_points
+        if convection not in ('central', 'upwind'):
+            raise ValueError("convection must be 'central' or 'upwind'")
+        self.convection = convection
+        self.central = convection == 'central'
+        self.initial = initial
+        self.max_time_steps = max_time_steps
         if not np.isfinite(inlet_peclet) or inlet_peclet < 10.:
             raise ValueError('inlet_peclet must be at least 10 diffusion lengths')
         # extend below / target / trim above
@@ -203,7 +244,8 @@ class StrainedPremixedFlame:
             raise ValueError('workers must be an integer >= 1')
         self.workers = workers
         self.pool = None
-        self.counts = dict(jacobians=0, newton_steps=0, time_steps=0, refinements=0, property_points=0)
+        self.counts = dict(jacobians=0, newton_steps=0, time_steps=0, refinements=0, property_points=0,
+                           inlet_moves=0)
 
     # -- properties ---------------------------------------------------------
     def _check_time(self):
@@ -261,10 +303,21 @@ class StrainedPremixedFlame:
         dY = (Y[1:]-Y[:-1])/dx[:, None]
         flux = rhoD_h[:, None]*dY
         conv = np.where(up[:, None], dY[:-1], dY[1:])
+        dU = (U[1:]-U[:-1])/dx
+        convU = np.where(up, dU[:-1], dU[1:])
+        if self.central:
+            # blend: central + share*(upwind - central)
+            wl, wr = dx[1:]/(dx[1:]+dx[:-1]), dx[:-1]/(dx[1:]+dx[:-1])
+            reach = np.abs(m[1:-1])*np.where(up, dx[:-1], dx[1:])
+            share = _upwind_share(reach/rhoD[1:-1])[:, None]
+            central = wl[:, None]*dY[:-1]+wr[:, None]*dY[1:]
+            conv = central+share*(conv-central)
+            share = _upwind_share(reach/mu[1:-1])
+            central = wl*dU[:-1]+wr*dU[1:]
+            convU = central+share*(convU-central)
         R[1:-1, self.IY:] = -m[1:-1, None]*conv+(flux[1:]-flux[:-1])/dxc[:, None]+P['w'][1:-1]
         # momentum
-        dU = (U[1:]-U[:-1])/dx
-        R[1:-1, self.IU] = (-m[1:-1]*np.where(up, dU[:-1], dU[1:])+(mu_h[1:]*dU[1:]-mu_h[:-1]*dU[:-1])/dxc
+        R[1:-1, self.IU] = (-m[1:-1]*convU+(mu_h[1:]*dU[1:]-mu_h[:-1]*dU[:-1])/dxc
                             - rho[1:-1]*U[1:-1]**2+self.rho_u*self.a**2)
         if rdt:
             R[1:-1, self.IY:] -= rdt*rho[1:-1, None]*(Y[1:-1]-x_old[1:-1, self.IY:])
@@ -448,6 +501,8 @@ class StrainedPremixedFlame:
     # -- grid ---------------------------------------------------------------
     def _initial(self):
         """tanh progress profile at the pin on a grid stretched away from it."""
+        if self.initial is not None:
+            return self._initial_from(self.initial)
         gas = self.gas
         gas.TPY = self.Tu, self.p, self.Yu
         alpha_u = gas.thermal_conductivity/(gas.cp_mass*self.rho_u)
@@ -481,6 +536,38 @@ class StrainedPremixedFlame:
         x[:, self.IM] = self._integrate_mass_flux(x, P, m_pin)
         return x, P
 
+    def _initial_from(self, profile):
+        """Start from another flame's solution (grid, mass_flux, U, T, Y).
+
+        The other flame may belong to a different mixture: its composition is moved
+        onto this one's fresh and equilibrium states at equal reaction progress and
+        the temperature follows from h = h_u. This is only the first iterate.
+        """
+        get = profile.get if isinstance(profile, dict) else (lambda key: getattr(profile, key))
+        grid = np.array(get('grid'), float)
+        Y = np.array(get('Y'), float)
+        if grid.ndim != 1 or len(grid) < 5 or Y.shape != (len(grid), self.K) or np.any(np.diff(grid) <= 0.):
+            raise ValueError('initial: grid must increase and Y must be (points, species)')
+        if not grid[0] < 0. < grid[-1]:
+            raise ValueError('initial: the grid must contain the pinned flame position x = 0')
+        ipin = int(np.argmin(np.abs(grid)))
+        grid = grid-grid[ipin]
+        span = Y[-1]-Y[0]
+        norm = float(span@span)
+        if norm < 1e-16:
+            raise ValueError('initial: the profile holds no flame')
+        s = ((Y-Y[0])@span/norm)[:, None]
+        x = np.empty((len(grid), self.n))
+        x[:, self.IY:] = np.maximum(Y+(1.-s)*(self.Yu-Y[0])+s*(self.Yeq-Y[-1]), 0.)
+        x[:, self.IT] = np.clip(np.array(get('T'), float), *self.T_BOUNDS)
+        x[:, self.IM] = get('mass_flux')
+        x[:, self.IU] = get('U')
+        if not np.isfinite(x).all():
+            raise ValueError('initial: profile is not finite')
+        self.grid, self.ipin = grid, ipin
+        x = self._project_temperature(x)
+        return x, self._props(x)
+
     def _integrate_mass_flux(self, x, P, m_pin):
         rhoU = P['rho']*x[:, self.IU]
         step = self.j*0.5*(rhoU[1:]+rhoU[:-1])*np.diff(self.grid)
@@ -507,12 +594,21 @@ class StrainedPremixedFlame:
             x[i, self.IT] = T
         return x
 
-    def _refine(self, x):
+    CELL_PECLET = 1.     # largest cell Peclet number where the solution varies
+    FLAT = 2e-4          # "does not vary": change across a cell below this share of the span
+
+    def _refine(self, x, P):
         """Cantera-like slope / curvature / ratio criteria; returns new grid or None."""
         g = self.grid
         dx = np.diff(g)
         need = np.zeros(len(dx), bool)
         components = [self.IT, self.IU]+[self.IY+k for k in range(self.K)]
+        # Fresh side: cells too coarse for the central difference (see "Convection"
+        # above) are split unless nothing changes across them.
+        coarse = np.zeros(len(dx), bool)
+        if self.central:
+            q = np.abs(x[:, self.IM])*P['cp']/P['lam']
+            coarse[:self.ipin] = (np.maximum(q[1:], q[:-1])*dx)[:self.ipin] > self.CELL_PECLET
         for comp in components:
             f = x[:, comp]
             span = np.ptp(f)
@@ -520,6 +616,7 @@ class StrainedPremixedFlame:
                 continue
             df = np.diff(f)
             need |= np.abs(df) > self.slope*span
+            need |= coarse & (np.abs(df) > self.FLAT*span)
             slope = df/dx
             sspan = np.ptp(slope)
             if sspan > 1e-12*max(abs(slope).max(), 1e-300):
@@ -545,6 +642,91 @@ class StrainedPremixedFlame:
         self.band = None
         return xn
 
+    def _peclet_fresh(self, x, P):
+        """Diffusion lengths from every point at or upstream of the pin to the pin."""
+        g, ip, m = self.grid, self.ipin, x[:, self.IM]
+        q = m[:ip+1]*P['cp'][:ip+1]/P['lam'][:ip+1]
+        return np.r_[0., np.cumsum((0.5*(q[1:]+q[:-1])*np.diff(g[:ip+1]))[::-1])][::-1]
+
+    def _peclet_burned(self, x, P):
+        """Diffusion lengths of product inflow between the stagnation plane and every point."""
+        inflow = np.maximum(-x[:, self.IM], 0.)
+        return np.r_[0., np.cumsum(0.5*(inflow[1:]+inflow[:-1])*P['cp'][-1]/P['lam'][-1]*np.diff(self.grid))]
+
+    INLET_TOLERANCE = 1e-3     # relative, on the Peclet number of both inlets
+    INLET_MOVES = 12
+    # Temperature rise of the fresh gas this many diffusion lengths ahead of the pin
+    # is reported as self-heating: heat conducted from the flame is exp(-10) there.
+    SELF_HEATING_PECLET = 10.
+
+    def _place_inlets(self, x, P):
+        """Put both inlets exactly `inlet_peclet` diffusion lengths out. Returns x or None.
+
+        _extend leaves each inlet wherever the coarse steps of the search ended,
+        anywhere in its dead band. The fresh gas of a preheated mixture reacts on
+        the way in, so that leftover would be part of the answer.
+        """
+        if self.counts['inlet_moves'] >= self.INLET_MOVES:
+            return None
+        target = self.inlet_peclet[1]
+        g, ip = self.grid, self.ipin
+        m = x[:, self.IM]
+        moved = False
+        pe = self._peclet_fresh(x, P)[:ip+1]
+        pe_b = self._peclet_burned(x, P)
+        rhoD_b = P['lam'][-1]/P['cp'][-1]
+        if abs(pe[0]-target) > self.INLET_TOLERANCE*target:
+            q = m[:ip+1]*P['cp'][:ip+1]/P['lam'][:ip+1]
+            growth = self.j*P['rho'][0]*x[0, self.IU]
+            g, x = self._move_end(g, x, q, pe, target, growth, growth*P['cp'][0]/P['lam'][0])
+            moved = True
+        # burned side: the same arrays seen from the other end
+        if abs(pe_b[-1]-target) > self.INLET_TOLERANCE*target:
+            first = int(np.argmax(pe_b > 0.))-1
+            q = (np.maximum(-m, 0.)/rhoD_b)[first:][::-1]
+            growth = self.j*P['rho'][-1]*x[-1, self.IU]
+            g2, x2 = self._move_end(-g[::-1], x[::-1], q, pe_b[first:][::-1], target, -growth, growth/rhoD_b)
+            g, x = -g2[::-1], x2[::-1]
+            moved = True
+        if not moved:
+            return None
+        self.counts['inlet_moves'] += 1
+        self.grid = np.ascontiguousarray(g)
+        self.ipin = int(np.argmin(np.abs(self.grid)))
+        self.band = None
+        return np.ascontiguousarray(x)
+
+    def _move_end(self, g, x, q, pe, target, m_growth, q_growth):
+        """Replace the points outside `target` by one point exactly at it.
+
+        g ascending with the inlet first. q[i]: diffusion lengths per metre at
+        point i; pe[i]: their trapezoidal sum from the inner reference point out to
+        i, so it falls with i. Beyond the inlet the gas is uniform: the mass flux
+        changes by m_growth and q by q_growth per metre outwards.
+        """
+        def distance(amount, q0, slope):
+            # amount = q0*d + slope*d^2/2, the trapezoid with q linear in d
+            if abs(slope)*amount < 1e-12*q0*q0:
+                return amount/q0
+            return (np.sqrt(max(q0*q0+2.*slope*amount, 0.))-q0)/slope
+        if pe[0] >= target:
+            # the target lies inside the grid: cut there
+            k = int(np.searchsorted(-pe, -target, side='right'))-1     # pe[k] >= target > pe[k+1]
+            h = g[k+1]-g[k]
+            f = min(distance(pe[k]-target, q[k], (q[k+1]-q[k])/h)/h, 1.)
+            pos = g[k]+f*h
+            point = x[k]+f*(x[k+1]-x[k])
+            keep = k+1
+            # no sliver cell next to the inlet
+            if keep+1 < len(pe)-1 and g[keep]-pos < 0.3*(g[keep+1]-g[keep]):
+                keep += 1
+            return np.r_[pos, g[keep:]], np.vstack([point, x[keep:]])
+        # the target lies outside: slide the inlet point out through uniform gas
+        d = min(distance(target-pe[0], q[0], q_growth), 4.*(g[1]-g[0]))
+        point = x[0].copy()
+        point[self.IM] += m_growth*d
+        return np.r_[g[0]-d, g[1:]], np.vstack([point, x[1:]])
+
     def _extend(self, x, P):
         """Grow the domain when a boundary is not yet in uniform gas. Returns x or None."""
         g = self.grid
@@ -556,7 +738,7 @@ class StrainedPremixedFlame:
         # the result depend on how long the gas is given before it meets the flame.
         ip = self.ipin
         rhoD = P['lam']/P['cp']
-        peclet = np.r_[0., np.cumsum((0.5*(m[1:ip+1]/rhoD[1:ip+1]+m[:ip]/rhoD[:ip])*np.diff(g[:ip+1]))[::-1])][::-1]
+        peclet = self._peclet_fresh(x, P)
         if peclet[0] < self.inlet_peclet[0]:
             step = g[1]-g[0]
             extra = []
@@ -584,8 +766,8 @@ class StrainedPremixedFlame:
         rhoD = P['lam'][-1]/P['cp'][-1]
         rhoU = P['rho'][-1]*x[-1, self.IU]
         m = x[:, self.IM]
-        inflow = np.maximum(-m, 0.)
-        peclet = np.r_[0., np.cumsum(0.5*(inflow[1:]+inflow[:-1])/rhoD*np.diff(g))]
+        self.grid = g
+        peclet = self._peclet_burned(x, P)
         if peclet[-1] < self.inlet_peclet[0]:
             step = g[-1]-g[-2]
             extra = []
@@ -640,6 +822,8 @@ class StrainedPremixedFlame:
                 x, P = result
                 done += 1
                 self.counts['time_steps'] += 1
+                if self.max_time_steps is not None and self.counts['time_steps'] > self.max_time_steps:
+                    raise FlameSolveError(f'No converged flame within {self.max_time_steps} pseudo-time steps')
                 dt = min(dt*1.5, 1e-2)
             self.log(f'  {done} pseudo-time steps, dt={dt:.3g} s, points={len(x)}')
             steps = min(steps+5, 40)
@@ -672,9 +856,14 @@ class StrainedPremixedFlame:
                 P = self._props(x)
                 self.log(f'  Domain extended to [{self.grid[0]:.3e}, {self.grid[-1]:.3e}] m')
                 continue
-            new_grid = self._refine(x)
+            new_grid = self._refine(x, P)
             if new_grid is None:
-                break
+                placed = self._place_inlets(x, P)
+                if placed is None:
+                    break
+                x = placed
+                P = self._props(x)
+                continue
             x = self._regrid(x, new_grid)
             P = self._props(x)
             self.counts['refinements'] += 1
@@ -688,6 +877,8 @@ class StrainedPremixedFlame:
         s = (Y-self.Yu)@self.sw
         m = x[:, self.IM]
         stats = dict(self.counts)
+        pe = self._peclet_fresh(x, P)
+        ahead = float(np.interp(self.SELF_HEATING_PECLET, pe[::-1], x[:self.ipin+1, self.IT][::-1]))
         stats.update(points=len(x), seconds=time.monotonic()-self.started, workers=self.workers,
                      strain_rate_s_inv=self.strain_rate,
                      mass_flux_at_flame_kg_m2_s=float(m[self.ipin]),
@@ -700,7 +891,11 @@ class StrainedPremixedFlame:
                      burned_T_error_K=float(x[-1, self.IT]-self.Teq),
                      progress_fresh=float(s[0]), progress_burned=float(s[-1]),
                      species_residual_max=float(np.max(np.abs(residual[1:-1, self.IY:]))),
-                     domain_m=[float(self.grid[0]), float(self.grid[-1])])
+                     domain_m=[float(self.grid[0]), float(self.grid[-1])],
+                     inlet_peclet=[float(pe[0]), float(self._peclet_burned(x, P)[-1])],
+                     approach_length_m=float(-self.grid[0]), convection=self.convection,
+                     fresh_gas_self_heating_K=ahead-self.Tu,
+                     start='profile' if self.initial is not None else 'built-in')
         return FlameResult(grid=self.grid.copy(), T=x[:, self.IT].copy(), Y=np.clip(Y, 0., None),
                            mass_flux=m.copy(), U=x[:, self.IU].copy(), density=P['rho'], cp_mass=P['cp'],
                            viscosity=P['mu'], thermal_conductivity=P['lam'], enthalpy_mass=P['h'],

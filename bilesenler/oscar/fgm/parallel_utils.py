@@ -26,6 +26,27 @@ def ordered_thread_map(function, jobs, max_cpu=1):
                 future.cancel()
 
 
+class JobQueue:
+    """Jobs for completed_map that may be added while results are being consumed.
+
+    Add the jobs a result makes possible before asking for the next result.
+    """
+
+    def __init__(self, jobs=()):
+        self.jobs = deque(jobs)
+
+    def add(self, job):
+        self.jobs.append(job)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.jobs:
+            raise StopIteration
+        return self.jobs.popleft()
+
+
 def worker_count(max_cpu, jobs):
     if isinstance(max_cpu, bool) or not isinstance(max_cpu, int) or max_cpu < 1:
         raise ValueError('max_cpu must be an integer >= 1')
@@ -66,8 +87,12 @@ def _process_map(function, jobs, max_cpu, initializer, initargs, ordered):
                     future = next(iter(wait(pending, return_when=FIRST_COMPLETED).done))
                     pending.remove(future)
                 yield future.result()
-                item = next(jobs, None)
-                if item is not None:
+                # Refill every free worker: the consumer may have added jobs that
+                # depend on the result it was just given (see JobQueue).
+                while len(pending) < max_cpu:
+                    item = next(jobs, None)
+                    if item is None:
+                        break
                     pending.append(pool.submit(function, item))
     finally:
         for key, value in previous.items():
