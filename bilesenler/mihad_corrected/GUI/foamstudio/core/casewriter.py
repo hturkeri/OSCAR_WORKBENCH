@@ -806,6 +806,15 @@ class CaseWriter:
         for boundary in self.m.boundaries:
             settings = d.boundary_interaction(boundary)
             kind = settings["type"]
+            if kind == "none":
+                # Cyclic / symmetry / wedge / empty zones.  OpenFOAM v2106 applies
+                # the patch interaction model to every non-processor patch, so an
+                # "escape" entry (or the ".*" fallback below) would delete the
+                # parcel at a periodic face.  "none" hands it back to the particle
+                # tracking, which moves it to the neighbour cyclic face and
+                # rotates its velocity.
+                patches.append(f'"{re.escape(boundary.name)}" {{ type none; }}')
+                continue
             if kind not in ("escape", "rebound", "stick"):
                 raise ValueError(f"Invalid particle interaction for {boundary.name}: {kind}")
             normal = float(settings.get("normal", 1.0))

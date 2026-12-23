@@ -169,7 +169,14 @@ class DPMModel:
         """Particle boundary condition of one zone (MSH Boundary Conditions > DPM tab).
 
         Walls reflect (normal 1, tangent 1) and openings let particles escape
-        unless the zone has its own entry in ``wall_interactions``."""
+        unless the zone has its own entry in ``wall_interactions``.
+
+        Periodic / symmetry / wedge / empty / processor zones always return
+        ``none``: the particle tracking itself transfers the parcel to the
+        neighbour cyclic face (or reflects it at a symmetry plane).  Any other
+        type there would delete or bounce the parcel before that transfer."""
+        if is_particle_constraint(bc):
+            return {"type": "none", "normal": 1.0, "tangent": 1.0}
         is_wall = bc.zone_type == "wall" or bc.mesh_type == "wall"
         saved = self.wall_interactions.get(bc.name, {})
         return {"type": saved.get("type", "rebound" if is_wall else "escape"),
@@ -565,6 +572,18 @@ class CaseModel:
 def _needs_name(cls) -> bool:
     return any(f.name == "name" and f.default is dataclasses.MISSING
                for f in dataclasses.fields(cls))
+
+
+# Mesh patch types whose particle behaviour belongs to the tracking algorithm.
+PARTICLE_CONSTRAINT_MESH_TYPES = ("cyclic", "cyclicAMI", "cyclicACMI", "cyclicSlip",
+                                  "processor", "processorCyclic", "symmetry",
+                                  "symmetryPlane", "wedge", "empty")
+
+
+def is_particle_constraint(bc) -> bool:
+    """True when the spray patch interaction model must leave the zone alone."""
+    return (bc.zone_type in ("symmetry", "empty", "cyclic", "wedge", "constraint")
+            or bc.mesh_type in PARTICLE_CONSTRAINT_MESH_TYPES)
 
 
 def guess_zone_type(name: str, mesh_type: str) -> str:
