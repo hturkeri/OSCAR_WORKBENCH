@@ -443,6 +443,15 @@ hücre. İki ayrı neden, ikisi de çekirdekten bağımsız (polyMesher tarafı)
   tahmin ediliyordu; parçalar yan yana durunca tahmin ters çıkıyordu. Yön artık tetin pozitif sırasından gelir; harman katsayısı
   değişince (`redualPoints`) dönmez.
 
+### Katlanan duvar yüzleri (CRM, 2026-12-23)
+
+Vaka: NASA CRM, 35 katman, h1 0,025 mm, kapak kalınlığı duvar üçgenlerinden büyük. Duvarda 901 çokgen katlanmış (iç açı 320
+dereceye kadar) ve bunların %73'ünün ilk katman hücresi sınır dışıydı. Neden: `featureEdges union` özellik kenarını duvardan
+**ve** kaldırılmış kapaktan alıyordu. Kapak, sütun yükseklikleri ve yönleri farklı olduğu için düzgün CAD yüzünün üstünde de
+kırışır; bu kenarlar yüzey üçgenlerini zikzak izler ve düğümün duvar çokgenini 50 / 310 derece gibi iki parçaya böler. Artık
+CAD yüzünün içinde kalan ve duvarda keskin olmayan kenar, kapakta kırışsa da özellik değildir. CAD eğrisi ve yama sınırı
+üstündeki kenarların kuralı değişmedi. Eski davranış: `capCreases on`. Test: `tests/test_kapak_kirisigi.py`.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

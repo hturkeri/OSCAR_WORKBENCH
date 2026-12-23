@@ -206,6 +206,12 @@
 //                        the original wall surface (same rule as the BL generator) and carried to the dual;
 //                        union: cap decision, plus every wall edge that is sharp on the original wall surface
 //                        (a sharp CAD edge whose cap was rounded by the layer fans stays a feature edge of the dual)
+//   capCreases off       (v34.1) off (default) | on (up to v34.0): with featureEdges union, a crease of the lifted cap INSIDE one
+//                        CAD face whose wall edge is not sharp is a feature edge of the dual.  Such creases come from columns
+//                        of different height / direction, not from the geometry; they zigzag over the surface triangles, and
+//                        every wall polygon and layer column on them is cut into a thin wedge and a notched rest (reflex
+//                        corner up to ~310 deg: folded wall face, inverted thin layer cells).  Edges on CAD curves and patch
+//                        borders keep the cap decision
 //   cadFeatures on       (v33.2, default on) a surface edge between two different CAD faces is a feature edge too (no
 //                        angle threshold: tangent seams included; a seam of ONE face is not), so that no wall polygon /
 //                        BL column of the dual spans a CAD face border; except next to a needle triangle (the face is
@@ -1118,6 +1124,7 @@ struct Config
     double narrowAspect = 1;     // narrowFaceSpread ... aspect A: strip length along the strip <= A x width (one row across); 1 = strip size = width
     double narrowMaxGrowth = 1.3; // narrowFaceSpread ... maxGrowth g: largest growth ratio of the band on the neighbouring faces
     bool featureFromWall = true;  // featureEdges wall: the dual takes the feature-edge decision of the original wall surface (cap: lifted cap)
+    bool capCreases = false;      // capCreases on: a cap crease inside a CAD face is a feature edge of the dual (up to v34.0)
     bool featureUnion = true;     // featureEdges union (default since v29; with featureFromWall): cap decision OR sharp on the original wall surface
     bool cadFeatures = true;      // (v33.2) cadFeatures on: CAD face borders are feature edges (needle guard); off: v33.1
     bool surfImprove = false;    // surfaceImprove on: CAD-constrained node regularisation of the surface triangles before the BL
@@ -1377,6 +1384,7 @@ static Config readConfig(const std::string& file)
             c.gapAngle = num(s);
             if (!(c.gapAngle > 0 && c.gapAngle < 90)) throw std::runtime_error("gapAngle: 0 < angle < 90 degrees");
         }
+        else if (key == "capCreases") c.capCreases = onOff(s, key);
         else if (key == "featureEdges")
         {
             std::string v;
@@ -13861,7 +13869,9 @@ int main(int argc, char** argv)
                 if (a < 0 || b < 0) continue;
                 const uint64_t key = edgeKey(a, b);
                 // union: only the sharp wall edges are listed (buildDual: listed -> feature; not listed -> cap decision)
-                if (!cfg.featureUnion || e.feature) wallFeature[key] = e.feature;
+                // and the smooth edges inside a CAD face, whose cap crease is no feature (capCreases off)
+                const bool inFace = e.curve < 0 && !e.patchDiffer && !e.cad;
+                if (!cfg.featureUnion || e.feature || (inFace && !cfg.capCreases)) wallFeature[key] = e.feature;
                 auto it = capN.find(key);
                 if (it == capN.end() || it->second.size() != 2) continue;
                 const bool raised = B.nOf(e.a) > 0 || B.nOf(e.b) > 0;
