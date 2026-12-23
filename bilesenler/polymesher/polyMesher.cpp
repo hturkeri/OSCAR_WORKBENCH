@@ -1151,6 +1151,9 @@ struct Config
     std::vector<IfaceKey> ifaceWrite, ifaceRead; // interfaceWrite / interfaceRead <patch> <file.pmif> (A0 names a0Interface* accepted)
     std::string regionName;                       // regionName <name> (default: the cfg file name without extension)
     bool ifaceSnap = true;                        // interfaceSnap on|off: fallback snap of non-bit-identical interface points
+    std::string sizeRecWrite, sizeRecRead;        // sizeRecordWrite / sizeRecordRead <file> (pm_yerelboyut.hpp: region-independent sizes)
+    bool sizeRecOnly = false;                     // sizeRecordOnly on: stop after the record is written
+    int ifaceSizing = 0;                          // interfaceSizing off (0, default) | on (1) | buffer (2): sizes from the frozen interface
     // ---- boundary layers first (default) / legacy shrink method
     bool layerMethodSet = false;    // layerMethod given explicitly in the cfg
     bool layerFirst = true;         // layerMethod first (BL prisms before the core tets) | legacy (shrink the finished poly mesh)
@@ -1834,6 +1837,16 @@ static Config readConfig(const std::string& file)
             for (auto& ch : w) ch = char(std::tolower((unsigned char)ch));
             if (w != "ascii" && w != "binary") throw std::runtime_error(file + ":" + std::to_string(ln) + ": meshFormat: ascii|binary expected");
             c.meshBinary = w == "binary";
+        }
+        else if (key == "sizeRecordWrite") s >> c.sizeRecWrite; // (yerel yeniden ag, pm_yerelboyut.hpp)
+        else if (key == "sizeRecordRead") s >> c.sizeRecRead;
+        else if (key == "sizeRecordOnly") c.sizeRecOnly = onOff(s, key);
+        else if (key == "interfaceSizing")
+        {
+            std::string v;
+            s >> v;
+            if (v != "off" && v != "on" && v != "buffer") throw std::runtime_error(file + ":" + std::to_string(ln) + ": interfaceSizing: off | on | buffer");
+            c.ifaceSizing = v == "off" ? 0 : v == "on" ? 1 : 2;
         }
         else if (key == "interfaceWrite" || key == "interfaceRead" || key == "a0InterfaceWrite" || key == "a0InterfaceRead") // (v33.6, A1, experimental)
         {
@@ -10278,6 +10291,8 @@ static void tetDiag(const PolyMesh& m, const char* tag, const Config& cfg, const
 //    angles of the first check (no second full check), and both searches stop without progress (stallFail / stallWorst);
 //  - the search of an input seen before (the junction-thinning pass rebuilding the same mesh) is not repeated
 //    (plr::repair memo).  PM_LR_DUMP / PM_LR_STATS / PM_LR_TRACE / PM_LR_NOMEMO: diagnostics (pm_localrepair.hpp).
+// v36: stage 2b - failing faces left with every point held by the periodic-cell rule are searched once more with the
+//    interior points of those cells released (only when the mesh still fails; PM_LR_NOPERFREE=1 switches it off).
 struct AutoRepairInfo
 {
     bool ran = false, kept = false, skipped = false;
@@ -10369,6 +10384,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             }
         }
     }
+    std::vector<int> perHeld; // interior points of the cells with a periodic face
     for (int p = 0; p < int(mesh.patches.size()); ++p)
     {
         const Patch& pa = mesh.patches[p];
@@ -10377,7 +10393,11 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         for (int f = pa.start; f < pa.start + pa.size; ++f) cellP[mesh.owner[f]] = 1;
         for (int f = 0; f < nF; ++f)
             if (cellP[mesh.owner[f]] || (f < nI && cellP[mesh.neigh[f]]))
-                for (int v : mesh.faces[f]) fixed[v] = 1;
+                for (int v : mesh.faces[f])
+                {
+                    if (fixed[v] == 0) perHeld.push_back(v); // an interior point, fixed only by this rule (see stage 2b)
+                    fixed[v] = 1;
+                }
     }
     std::unordered_map<int, plr::V> slide;
     const double cosTol = 0.99996192306417128; // cos 0.5 deg (a literal: the same on every platform)
@@ -10503,6 +10523,60 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 bad.size(), undoLift.empty() ? "" : (" (" + std::to_string(info.lifted) + " columns lifted back first)").c_str(), R.regionCells,
                 R.pointsMoved, c0.turned, c1.turned, c0.invalid, c1.invalid, c0.badCells, c1.badCells, info.facesBefore, q1.nNonOrtho + q1.nSkew,
                 c0.nonOrthMax, c1.nonOrthMax, c0.faceTet, c1.faceTet, c0.warp, c1.warp, keep1 ? "kept" : "rolled back");
+    // ---- 2b. (v36) failing faces held by the periodic-cell rule.  Every point of a cell with a periodic face is fixed
+    //         above, so a failing face whose two cells are such cells (or made only of their points: the small cell
+    //         squeezed between two cells on the periodic patch) has no movable point at all and survives any number of
+    //         passes - measured: the 1 - 2 invalid faces left on aerojet_kaba_bl and on aerojet_bl with reserved parallel
+    //         insertion, docs/yerel_onarim_periyodik.md.  Only where the mesh still fails after the first stage AND a
+    //         cell of a failing face has such a point: the INTERIOR points of those cells are released (the points on
+    //         the periodic patches and every other boundary point stay as they were, so the two patches still match
+    //         point by point; the layer-order constraints and bounds hold as before) and the faces still failing are
+    //         searched once more from the present state (first stage kept), or the first stage is searched again from
+    //         its start (first stage rolled back).  Kept by the same rule as every step.  PM_LR_NOPERFREE=1: off.
+    if (!perHeld.empty() && (!keep1 || !q1.valid() || q1.nBadCells > 0 || c1.turned > 0) && !std::getenv("PM_LR_NOPERFREE"))
+    {
+        std::vector<int> left;
+        if (keep1)
+        {
+            for (int f = 0; f < nF && f < int(q1.badFace.size()); ++f)
+                if (q1.badFace[f]) left.push_back(f);
+        }
+        else left = bad;
+        std::vector<char> held(mesh.pts.size(), 0);
+        for (int v : perHeld) held[v] = 1;
+        if (plr::heldTouch(mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, left, held))
+        {
+            std::vector<char> fixedR = fixed;
+            const long long nRel = plr::releaseHeld(fixedR, held);
+            if (!keep1) autoBlUndo(mesh, R.undo); // back to the start of the first stage (the lifted columns stay lifted)
+            plr::Report Rp = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixedR, cons, left, P, &slide);
+            std::vector<double> angP;
+            Quality qp = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angP);
+            const plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            const plr::CheckCounts& cb = keep1 ? c1 : c0;
+            const bool keepP = plr::keepRepair(cb, cp);
+            std::printf("[AUTO-BL] local repair, periodic-cell stage: %zu failing faces %s, with points held because their cell has a periodic face -> "
+                        "%lld interior points of such cells released, region of %lld cells, %lld points moved; invalid faces %lld -> %lld, cells beyond the "
+                        "limits %lld -> %lld, non-orthogonality max %.2f -> %.2f, poor decomposition tets %lld -> %lld: %s\n",
+                        left.size(), keep1 ? "left by the first stage" : "(first stage rolled back)", nRel, Rp.regionCells, Rp.pointsMoved, cb.invalid,
+                        cp.invalid, cb.badCells, cp.badCells, cb.nonOrthMax, cp.nonOrthMax, cb.faceTet, cp.faceTet, keepP ? "kept" : "rolled back");
+            if (!keepP) autoBlUndo(mesh, Rp.undo); // (first stage rolled back: the mesh is at its start again; undone once more below, same values)
+            else
+            {
+                if (keep1)
+                {
+                    // one undo list: rolled back in reverse order, the start positions of the first stage are written last
+                    std::unordered_map<int, char> seen;
+                    for (auto& u : R.undo) seen[u.first] = 1;
+                    for (auto& u : Rp.undo) R.pointsMoved += !seen.count(u.first);
+                    R.undo.insert(R.undo.end(), Rp.undo.begin(), Rp.undo.end());
+                    R.maxSlide = std::max(R.maxSlide, Rp.maxSlide);
+                }
+                else R = std::move(Rp), info.regionCells = R.regionCells;
+                q1 = std::move(qp), ang1.swap(angP), c1 = cp, keep1 = true;
+            }
+        }
+    }
     if (!keep1)
     {
         autoBlUndo(mesh, R.undo);
@@ -10934,6 +11008,7 @@ static const char* const kPolyMesherVersion = "33.6";
 
 #include "pm_tanihost.hpp" // diagnosis files of the final mesh (WRITE): sets, polymesher_tani.json, layer / column fields
 #include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
+#include "pm_yerelboyut.hpp" // (yerel yeniden ag) bolgeden bagimsiz boyut alani: sizeRecord*, interfaceSizing
 int main(int argc, char** argv)
 {
     // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
@@ -11767,6 +11842,21 @@ int main(int argc, char** argv)
         }
         std::string p1log; // surfaceSave: the lines of pass 1 and its size field (pass-1 record of the saved file)
         const std::set<int> gradedFaces0 = cfg.gradedFaces;
+        // (yerel yeniden ag, pm_yerelboyut.hpp) region-independent sizes: record of the one-piece model read by a region run /
+        // written by the one-piece run; sizes of the frozen interfaces (interfaceRead) as sources of the graded field
+        pmyerel::BoyutKaydi sizeRecIn, sizeRecOut;
+        if (!cfg.sizeRecRead.empty() && pmyerel::boyutKaydiAcik()) sizeRecIn = pmyerel::boyutOku(cfg.sizeRecRead);
+        const int ifaceSizing = !cfg.ifaceRead.empty() && pmyerel::arayuzBoyutAcik() ? cfg.ifaceSizing : 0;
+        // per-face / per-curve sizes near a frozen interface: on -> h <= h_i + slope d; buffer -> also h >= h_i - slope d
+        GradedSize ifaceUp, ifaceLow; // ifaceLow: sources -h_i, so that -ifaceLow(q, 0) = max(0, max_i (h_i - slope d))
+        bool ifaceUpOn = false, ifaceLowOn = false;
+        std::vector<Vec3> ifaceP; // interface nodes and their real mean edge length (pm_yerelboyut.hpp)
+        std::vector<double> ifaceHh;
+        auto ifaceClamp = [&](double h, double x, double y, double z) {
+            if (ifaceUpOn) h = ifaceUp({x, y, z}, h);
+            if (ifaceLowOn) h = std::max(h, -ifaceLow({x, y, z}, 0.0));
+            return h;
+        };
         // pass 1 and the size field of pass 2 computed from it (normal run; load run without a usable pass-1 record,
         // or whose load failed after the coarse mesh)
         auto runPass1 = [&]() {
@@ -11868,6 +11958,32 @@ int main(int argc, char** argv)
                     }
                     for (auto& [name, size] : cfg.faceSizes)
                         for (auto* f : patchFaces(name)) faceH[f->tag] = std::max(cfg.minSize, std::min(faceH[f->tag], size));
+                    if (ifaceSizing)
+                    {
+                        ifaceP.clear(), ifaceHh.clear();
+                        for (auto& R : ifR) pmyerel::arayuzKaynaklari(R, ifaceP, ifaceHh);
+                        double lo = 1e300, hi = 0;
+                        for (auto& h : ifaceHh) lo = std::min(lo, h), hi = std::max(hi, h), h = std::max(cfg.minSize, std::min(cfg.maxSize, h));
+                        if (!ifaceP.empty())
+                        {
+                            ifaceUp.build(ifaceP, ifaceHh, slope), ifaceUpOn = true;
+                            if (ifaceSizing == 2)
+                            {
+                                std::vector<double> neg(ifaceHh.size());
+                                for (size_t i = 0; i < neg.size(); ++i) neg[i] = -ifaceHh[i];
+                                ifaceLow.build(ifaceP, neg, slope), ifaceLowOn = true;
+                            }
+                        }
+                        surfLog("    interfaceSizing %s: %zu interface nodes are size sources (real edge length %.3g .. %.3g)\n",
+                                ifaceSizing == 2 ? "buffer" : "on", ifaceP.size(), ifaceP.empty() ? 0.0 : lo, hi);
+                    }
+                    std::set<int> recFixed; // faces sized by the record of the one-piece model (sizeRecordRead): not changed below
+                    for (auto& f : faces)
+                    {
+                        auto it = sizeRecIn.faceH.find(f.tag);
+                        if (it != sizeRecIn.faceH.end()) faceH[f.tag] = it->second, recFixed.insert(f.tag);
+                    }
+                    if (sizeRecIn.on) surfLog("    sizeRecordRead: %zu of %zu faces sized by the record, %zu outside sources\n", recFixed.size(), faces.size(), sizeRecIn.sp.size());
                     std::map<int, std::vector<int>> curveFaces;
                     for (auto& f : faces)
                     {
@@ -11899,10 +12015,11 @@ int main(int argc, char** argv)
                             double m = 1e300;
                             for (int t : fl) m = std::min(m, faceH[t]);
                             for (int t : fl)
-                                if (faceH[t] > cfg.faceSizeRatio * m * (1 + 1e-9)) faceH[t] = cfg.faceSizeRatio * m, changed = true;
+                                if (faceH[t] > cfg.faceSizeRatio * m * (1 + 1e-9) && !recFixed.count(t)) faceH[t] = cfg.faceSizeRatio * m, changed = true;
                         }
                         for (auto& [a, b] : periodicFaces)
-                            if (std::abs(faceH[a] - faceH[b]) > 1e-12 * cfg.maxSize) faceH[a] = faceH[b] = std::min(faceH[a], faceH[b]), changed = true;
+                            if (std::abs(faceH[a] - faceH[b]) > 1e-12 * cfg.maxSize && !(recFixed.count(a) && recFixed.count(b)))
+                                faceH[a] = faceH[b] = std::min(faceH[a], faceH[b]), changed = true;
                     }
                     for (auto& [c, fl] : curveFaces)
                     {
@@ -11934,6 +12051,12 @@ int main(int argc, char** argv)
                         std::vector<double> gh;
                         for (size_t i = 0; i < sPts.size(); ++i)
                             if (src[i] < 1e300) gp.push_back(sPts[i]), gh.push_back(std::max(cfg.minSize, std::min(cfg.maxSize, src[i]))); // intermediate (SizeFloor)
+                        if (!cfg.sizeRecWrite.empty()) sizeRecOut.sp = gp, sizeRecOut.sh = gh;
+                        // (yerel yeniden ag) sources this region does not see: the neighbouring geometry of the one-piece model
+                        // (record) and the real edge lengths of the frozen interfaces (interfaceRead)
+                        for (size_t i = 0; i < sizeRecIn.sp.size(); ++i)
+                            gp.push_back(sizeRecIn.sp[i]), gh.push_back(std::max(cfg.minSize, std::min(cfg.maxSize, sizeRecIn.sh[i])));
+                        for (size_t i = 0; i < ifaceP.size(); ++i) gp.push_back(ifaceP[i]), gh.push_back(ifaceHh[i]);
                         graded.build(gp, gh, slope);
                         cfg.gradedFaces = planar;
                         if (cfg.localFaces) // every face is graded inside
@@ -11990,6 +12113,19 @@ int main(int argc, char** argv)
             sizeTree.build(sPts);
         }
         else runPass1();
+        if (!cfg.sizeRecWrite.empty())
+        {
+            if (pass1Skipped || !(cfg.uniformFaces || cfg.autoFaces)) throw std::runtime_error("sizeRecordWrite: needs faceSizing auto | uniform and no surfaceLoad");
+            pmyerel::boyutYaz(cfg.sizeRecWrite, faceH, sizeRecOut.sp, sizeRecOut.sh);
+            std::printf("[BOLGE] sizeRecordWrite %s: %zu faces, %zu sources\n", cfg.sizeRecWrite.c_str(), faceH.size(), sizeRecOut.sp.size());
+            if (cfg.sizeRecOnly)
+            {
+                stages.end("SURFACE", "boyut_kaydi");
+                std::printf("RESULT: size record written  (%.1fs)\n", elapsed());
+                kernelStop();
+                return 0;
+            }
+        }
         // Called concurrently by Gmsh when it meshes in parallel: read-only lookups only (find, no operator[]),
         // const kd-trees, no shared scratch state.
         // Size before the BOI bodies; with BOI bodies the result is capped by them (all sizing modes, surface pass 2 and tets)
@@ -12000,17 +12136,19 @@ int main(int argc, char** argv)
             if (perFace && dim == 2 && !planar.count(tag))
             {
                 auto it = faceH.find(tag);
-                if (it != faceH.end()) return std::max(floorAt(x, y, z), std::min(lc, it->second));
+                if (it != faceH.end()) return std::max(floorAt(x, y, z), std::min(lc, ifaceClamp(it->second, x, y, z)));
             }
             if (perFace && dim == 1)
             {
                 auto it = curveH.find(tag);
-                if (it != curveH.end()) return std::max(floorAt(x, y, z), std::min(lc, it->second));
+                if (it != curveH.end()) return std::max(floorAt(x, y, z), std::min(lc, ifaceClamp(it->second, x, y, z)));
             }
             const double cap = dim == 3 ? hCellMax : cfg.maxSize; // volume fill: maxCellSize, curves and faces: maxSize
             // volume: volumeSizeScale scales the GRADED size (the tet mesher realises longer edges than it is given),
             // the explicit cell size cap is a limit on the finished cells and stays unscaled (cellEdgeFactor calibrates it)
             const double fs = dim == 3 ? cfg.volumeSizeScale : 1.0;
+            if (cfg.autoFaces && ifaceLowOn && dim >= 2) // interfaceSizing buffer: never below what the frozen interface grades down to
+                return std::max(floorAt(x, y, z), std::min({lc, cap, fs * std::max(graded({x, y, z}, cap / fs), -ifaceLow({x, y, z}, 0.0))}));
             if (cfg.autoFaces) return std::max(floorAt(x, y, z), std::min({lc, cap, fs * graded({x, y, z}, cap / fs)}));
             double d;
             int i = sizeTree.nearest({x, y, z}, &d);

@@ -1,6 +1,6 @@
 # Yerel yeniden ağ (tasarım bölgesi) — `pmyerel`
 
-Durum: **v1, 2026-12-18** (periyodik yamayla kesişen arayüz ve Workbench Ağ hücresi ayarı dahil). Tasarım yinelemesinde (CAD'de bir parametre değişir, STEP yeniden yazılır) önceki ağın değişmeyen
+Durum: **v1, 2026-12-18** (periyodik yamayla kesişen arayüz ve Workbench Ağ hücresi ayarı dahil); **2026-12-23:** bölgeden bağımsız boyut alanı (bölüm 2.7, 4b, 4c). Tasarım yinelemesinde (CAD'de bir parametre değişir, STEP yeniden yazılır) önceki ağın değişmeyen
 kısmı korunur, yalnız değişen bölge yeniden ağlanır ve uyumlu (conformal) tek OpenFOAM polyMesh'e birleştirilir.
 Bölgeli ağ sözleşmesinin (`docs/bolgeli_ag_sozlesmesi.md`: `interfaceWrite` / `interfaceRead` / `.pmif`) üzerine kuruludur.
 
@@ -87,7 +87,8 @@ Durum dizini:
 ```
 <durum>/durum.json            kip, plan, roller, bölge parmak izleri, birleştirme sırası
 <durum>/geometri.step         son ağlanan STEP ve yüz imzaları (geometri.yuzler.json)
-<durum>/bolgeler/b<i>/        bolge.step, bolge.cfg, gunluk.txt, parmakizi.json, vaka/ (bölge polyMesh + bolge_artefakt.json)
+<durum>/boyut.pmb             tek parça modelin boyut kaydı, son ağlanan geometrinin yüz numaralarıyla (bölüm 2.7)
+<durum>/bolgeler/b<i>/        bolge.step, bolge.cfg, boyut.pmb, gunluk.txt, parmakizi.json, vaka/ (bölge polyMesh + bolge_artefakt.json)
 <durum>/bolgeler/arayuz_<k>.pmif [+ .ayna.pmif]
 <durum>/yeni/                 son koşunun çalışma dosyaları (kesim çıktıları, tek parça koşu)
 ```
@@ -119,6 +120,50 @@ Korunan bölgeler birleşik ağda **önce**, yeniden ağlananlar **sonda** yer a
 tekrar tekrar değişiyorsa indisleri hiç kaymaz). `python -m pmyerel eslesme <vaka> <vaka>/constant/polyMesh.onceki` korunan
 hücrelerin merkez ve hacimlerini önceki ağla karşılaştırır.
 
+### 2.7 Bölgeden bağımsız boyut alanı (`boyut`, 2026-12-23)
+
+Sorun: `faceSizing auto` (varsayılan) ve `uniform` kiplerinde eğri bir CAD yüzünün boyu yüzün **tamamından** hesaplanır
+(yüzey geçiş-1 düğüm boylarının alt çeyreği, sonra komşu yüzlerle `faceSizeRatio` yayılımı); düzlem yüzler ve hacim, eğri yüz /
+eğri kaynaklarından `growthRate` ile büyür. Kesilmiş bir bölge yalnız kendi parçasını gördüğünde aynı yüzün parçaları bölgeden
+bölgeye farklı boy alıyordu: eksenel swirler sektöründe göbek / kasa silindirleri kanatlı dilimde ince, komşu dilimlerde kaba
+çıkıyor, bölünmüş ağ tek parça ağın 0.58'i kadar hücre içeriyor ve arayüzde boy bir hücrede sıçrıyordu (bölüm 4b).
+
+Çözüm — bölgenin boyut alanı tek parça modeldeki ile **aynı kaynaklardan** kurulur:
+
+1. **Kayıt.** Tek seferlik bölgeli kuruluşta polyMesher tek parça modelin yüzey geçiş-1 boyut alanını yazar
+   (`sizeRecordWrite boyut_tam.pmb` + `sizeRecordOnly on`: yalnız geçiş-1, ağ üretilmez; ölçülen süre 0.12 s): her CAD yüzünün
+   boyu (yayılımdan sonra) ve `auto` kipinde kademeli alanın kaynakları (nokta + boy). Biçim: `PMBOYUT 1` / `F <yüz> <h>` /
+   `S <x> <y> <z> <h>` / `end` (metin, `%.17g`).
+2. **Bölge kaydı.** `pmyerel/boyut.py` kaydı her bölgenin yüz numaralarına çevirir (`--split` köken kaydıyla) ve bölgenin
+   **dışında** kalan kaynaklardan bölgeye etkisi olabilenleri ekler (`h + (growthRate - 1) × uzaklık < en büyük boy`). Bölge
+   cfg'sine `sizeRecordRead boyut.pmb` yazılır; polyMesher kayıttaki yüz boylarını aynen kullanır (bölgenin kendi çeyreği ve
+   komşuluk yayılımı o yüzleri değiştirmez; kayıtta olmayan yüzler — arayüz yüzleri, yeni yüzler — eskisi gibi hesaplanır ve
+   yayılımla kayıtlı komşularına uyar) ve dış kaynakları kademeli alana ekler.
+3. **Yerel koşu.** Kayıt durum dizininde saklanır (`<durum>/boyut.pmb`) ve her koşuda yeni geometrinin yüz numaralarına taşınır:
+   aynı kalan yüzler ve **birden çok bölgeye yayılan (kesilen) değişen yüzler** eski boyunu korur; tümüyle tasarım bölgesinde
+   kalan değişen / yeni yüzler boyunu bölgenin kendi geçiş-1'inden alır (yüzün tamamı bölgede olduğundan tek parça modelle aynı
+   girdidir). Kaynaklar kuruluştaki haliyle kalır. Böylece korunan bölgelerin kaydı bayt bayt aynı kalır (parmak izi
+   değişmez, yeniden ağlanmaz) ve yeniden ağlanan bölge, kesilen yüzlerde korunan komşusuyla aynı boyu kullanır; yerel koşuda
+   tek parça model yeniden ağlanmaz. Kayıt, bölgenin parmak izine `boyut_sha256` olarak girer (yalnız kayıt varken).
+
+Kapsam ve sınırlar: `faceSizing auto | uniform` (`graded` / `local` kiplerinde kayıt üretilmez; `local` zaten konuma göre
+hesaplar). Kayıt üretilemezse (ör. `sizeRecord*` anahtarlarını bilmeyen eski polyMesher) uyarıyla eski davranışa dönülür.
+Tümüyle tasarım bölgesinde kalan yeni bir yüz, kayıtlı (sabit) komşusunu `faceSizeRatio` ile inceltemez: komşu yüz korunan
+bölgelere de yayıldığı için boyu bilerek sabit tutulur. **Kapatma:** `PMYEREL_BOYUT=0` ortam değişkeni ya da
+`calistir(..., boyut=False)` / `--boyut-kapali` (kayıt üretilmez, bölge cfg'leri eskisiyle aynıdır); polyMesher tarafında
+`PM_BOYUT_KAYDI=0` `sizeRecordRead` satırını yok sayar.
+
+**Arayüzün gerçek kenar boyları (`interfaceSizing`, isteğe bağlı, varsayılan `off`).** Okuyan bölge dondurulmuş arayüz
+kaydındaki (`.pmif`, `section surface`) düğümleri ve gerçek kenar boylarını (sınır eğrisi düğümünde eğri kenarları, iç düğümde
+üçgen kenarları; iki kez komşu ortalaması) boyut kaynağı yapabilir: `on` = üst sınır (`h ≤ h_arayüz + (growthRate - 1) d`:
+kademeli alanın kaynağı, "yüz / eğri başına tek boy"da kelepçe), `buffer` = ayrıca alt sınır / tampon halka
+(`h ≥ h_arayüz - (growthRate - 1) d`: hacim, yüzler ve tek boylu eğriler). `calistir(..., arayuz_boyut="on" | "buffer")` /
+`--arayuz-boyut`; `PM_ARAYUZ_BOYUT=0` her zaman kapatır. Ölçüm (bölüm 4b): boyut kaydı varken `on` / `buffer` ölçülebilir ek
+kazanç vermedi (iki taraf zaten aynı alanı kullanıyor; gerçek yüzey kenarları hedef boydan sistematik kısa olduğundan `on`
+okuyan tarafı hafifçe inceltiyor). `buffer` kayıtsız koşuda arayüz hacim oranı ortancasını 1.54'ten 1.19–1.23'e indirdi, ama
+dar katmanlı bir tasarım bölgesinde (basamaklı sektör) eğri duvarı arayüz yakınında kabalaştırıp bölgeyi geçersiz yaptı
+(→ tam ağa dönüş). Bu yüzden varsayılan kapalıdır; kayıt kullanılamayan durumlar için seçenek olarak durur.
+
 ## 3. Kullanım
 
 Python (Workbench motoru bu çağrıyı yapar; hücre ayarı için bölüm 4a):
@@ -126,7 +171,7 @@ Python (Workbench motoru bu çağrıyı yapar; hücre ayarı için bölüm 4a):
 from pmyerel.calistir import calistir          # paket düzeyinde: pmyerel.yerel_ag
 r = calistir(exe, cfg, durum, step=None, cikis=None, sabit_duzlemler=None, eksenler=None, k=2.0, yerel_k=1.0, ek_pay=0.0,
              en_cok_oran=0.6, tolerans=1e-6, zorla_tam=False, onceki_sakla=True, denetim="arayuz", bicim=None, cekirdek=None,
-             zaman_asimi=None, gunluk=None, iptal=None)
+             zaman_asimi=None, gunluk=None, iptal=None, boyut=True, arayuz_boyut=None)
 # r["durum"] tamam | hata | iptal;  r["kip"] tam | bolgeli_ilk | yerel | ayni;  r["ozet"] "durum=... kip=... yerel=... neden=..."
 ```
 `sabit_duzlemler = {"eksen": "x", "konumlar": [15.0, 36.0], "tasarim": 1}`; `gunluk(str)` ilerleme satırları; `iptal()`
@@ -138,6 +183,7 @@ Komut satırı (`bilesenler/polymesher` dizininden; stdout JSON, çıkış 0 = t
 python -m pmyerel calistir --exe polyMesher --cfg vaka.cfg --durum durum [--step yeni.step] [--cikis vaka]
                            [--eksen x --duzlem 15 --duzlem 36 [--tasarim 1]] [--eksenler x] [--k 2] [--yerel-k 1]
                            [--ek-pay 0] [--en-cok-oran 0.6] [--tam] [--onceki-saklama] [--denetim arayuz|tam|yok] [--ascii]
+                           [--boyut-kapali] [--arayuz-boyut on|buffer|off]
 python -m pmyerel yuzler --exe polyMesher model.step
 python -m pmyerel fark   --exe polyMesher --eski a.step --yeni b.step [--cfg-eski a.cfg --cfg-yeni b.cfg]
 python -m pmyerel bolge  --exe polyMesher --eski a.step --yeni b.step --cfg b.cfg
@@ -175,6 +221,80 @@ Testler: `python -m pytest -q tests/test_yerel_fark.py tests/test_yerel_birlesti
 `PM_BIN=<polyMesher> python -m pytest -q tests/test_yerel_e2e.py` (gmsh Python modülü yalnız test geometrisi için).
 Workbench motoru: depo kökünden `python -m pytest -q tests/test_mesh_yerel.py` (`PM_BIN` verilirse gerçek polyMesher ile
 motorun uçtan uca testi de koşar).
+
+## 4b. Boyut sürekliliği ölçümü (2026-12-23, Linux, 4 çekirdek, `mesher mimesh`, 3 katman)
+
+`python3 bench/yerel_boyut_olcum.py <polyMesher> <iş dizini> <vaka> [iş parçacığı] [ek cfg satırı ...]` — zincir: tek parça →
+tek seferlik bölgeli kuruluş → yerel; adım 1 ve 2'nin geometrisi ayrıca tek parça ağlanır. Vakalar: **eksenel swirler** (45°
+periyodik halka sektörü, göbek r 15 / kasa r 25, x 0..60, tek düz kanat; kanat 35° → 38° → 42°, x 30 → 30.5 → 31; `minSize 0.4`,
+`maxSize 1.5`), **basamaklı sektör** (`tests/test_yerel_e2e.py::sektor_uret`; göbek basamağı r 12 → 12.8 → 13.5), **delikli kutu**
+(60 × 20 × 20, delik x 25 → 26 → 26.5). "Arayüz oranı": arayüz yüzünün iki yanındaki hücrelerin hacim oranı (büyük / küçük), iki
+arayüz için ayrı ayrı. "Önce" = boyut kaydı olmayan başlangıç ikilisi (`PMYEREL_BOYUT=0` ile bayt bayt aynı ağ), "sonra" = kayıtla.
+Kalite sütunu: sınır dışı hücre; orthogonal quality en küçük; non-orthogonality en büyük (°).
+
+| Vaka | Adım | tek parça hücre | bölünmüş hücre önce → sonra | bölünmüş / tek parça | korunan hücre | arayüz oranı ortanca | %95 | en büyük | kalite | süre s (tek parça) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| eksenel swirler | bölgeli ilk | 26 214 | 15 281 → 27 044 | 0.583 → 1.032 | 0 | 1.54 / 1.54 → 1.09 / 1.08 | 2.19 / 2.33 → 1.36 / 1.37 | 3.04 / 2.66 → 1.76 / 1.76 | 0; 0.201; 65.4 → 0; 0.203; 65.4 | 5.6 → 7.0 (4.8) |
+| eksenel swirler | yerel | 26 240 | 15 322 → 27 070 | 0.584 → 1.032 | 6 262 → 17 796 | 1.53 / 1.53 → 1.08 / 1.12 | 2.26 / 2.13 → 1.35 / 1.40 | 2.80 / 2.83 → 2.97 / 1.97 | 0; 0.201; 65.2 → 0; 0.201; 65.4 | 3.0 → 3.4 (5.1) |
+| eksenel swirler, `faceSizing uniform` | bölgeli ilk | 26 865 | 16 473 → 27 629 | 0.613 → 1.028 | 0 | 1.43 / 1.42 → 1.08 / 1.09 | 2.14 / 2.34 → 1.43 / 1.43 | 2.67 / 2.68 → 2.85 / 2.46 | 0; 0.201; 65.9 → 0; 0.200; 65.1 | 4.9 → 8.1 (5.2) |
+| eksenel swirler, `faceSizing uniform` | yerel | 26 814 | 16 470 → 27 634 | 0.614 → 1.031 | 6 382 → 17 354 | 1.43 / 1.46 → 1.08 / 1.11 | 2.54 / 2.30 → 1.38 / 1.46 | 2.90 / 3.25 → 2.51 / 2.23 | 0; 0.202; 65.9 → 0; 0.200; 65.4 | 2.9 → 3.5 (4.8) |
+| basamaklı sektör | bölgeli ilk | 7 165 | 8 022 → 7 353 | 1.120 → 1.026 | 0 | 1.22 / 1.15 → 1.09 / 1.11 | 1.84 / 1.92 → 1.34 / 1.36 | 2.43 / 1.93 → 1.84 / 1.98 | 0; 0.201; 65.9 → 0; 0.201; 65.3 | 3.7 → 3.5 (2.4) |
+| basamaklı sektör | yerel | 7 176 | 7 925 → 7 367 | 1.104 → 1.027 | 5 789 → 5 368 | 1.12 / 1.21 → 1.07 / 1.16 | 1.95 / 1.88 → 1.36 / 1.44 | 3.15 / 2.36 → 1.87 / 2.00 | 0; 0.201; 65.7 → 0; 0.201; 65.7 | 2.0 → 1.4 (3.4) |
+| basamaklı sektör, `minSize 0.25` `maxSize 1` | bölgeli ilk | 16 166 | 16 645 → 16 466 | 1.030 → 1.019 | 0 | 1.09 / 1.10 → 1.15 / 1.11 | 1.46 / 1.47 → 1.48 / 1.49 | 1.80 / 1.93 → 2.63 / 1.74 | 2; 0.200; 76.8 → 0; 0.200; 65.2 | 6.6 → 5.4 (4.2) |
+| basamaklı sektör, `minSize 0.25` `maxSize 1` | yerel | 16 229 | 16 749 → 16 442 | 1.032 → 1.013 | 13 050 → 12 958 | 1.11 / 1.14 → 1.14 / 1.10 | 1.53 / 2.07 → 1.56 / 1.62 | 2.04 / 3.01 → 2.00 / 2.90 | 0; 0.174; 67.3 → 0; 0.200; 66.2 | 3.0 → 2.5 (3.5) |
+| delikli kutu | bölgeli ilk | 11 371 | 12 028 → 12 028 | 1.058 → 1.058 | 0 | 1.08 / 1.09 (aynı ağ) | 1.43 / 1.46 | 1.99 / 2.30 | 0; 0.201; 64.8 | 3.9 → 3.5 (2.1) |
+| delikli kutu | yerel | 11 869 | 12 589 → 12 589 | 1.061 → 1.061 | 6 686 | 1.11 / 1.09 (aynı ağ) | 1.39 / 1.57 | 2.34 / 2.14 | 0; 0.201; 65.8 | 1.9 → 2.1 (1.8) |
+
+Notlar:
+* Aynı kesim düzleminin **tek parça ağdaki** değeri (düzlemi kesen iç yüzlerde, eksenel swirler yerel adımı): ortanca 1.21 / 1.21,
+  %95 2.71 / 2.65. Kayıtla bölünmüş ağın arayüzü bu değerlerin altındadır (arayüz düzlemsel bir yüz katmanıdır).
+* Delikli kutuda tek eğri yüz (delik) tümüyle tasarım bölgesindedir ve düzlem yüzlerin kaynakları düzlemlere uzaktır: kayıt ağı
+  değiştirmez (polyMesh dosyaları bayt bayt aynı).
+* Eksenel swirlerde süre artışı hücre sayısı artışındandır (sabit bölgeler artık tek parça ağın yoğunluğunda); kaydın kendi
+  maliyeti 0.12 s'dir. Süreler paylaşılan makinede ±%30 oynar.
+* Her satırda 1 ve 4 iş parçacığı aynı birleşik polyMesh'i verdi (SHA-256; `interfaceSizing on` / `buffer` ile de). Korunan
+  hücreler önceki ağla aynıdır (`eslesme`: merkez sapması ≤ 3.4e-16 × köşegen).
+
+`interfaceSizing` (isteğe bağlı; eksenel swirler, arayüz oranı ortanca; %95):
+
+| Ayar | bölgeli ilk | yerel | bölünmüş / tek parça |
+|---|---|---|---|
+| kayıt, `off` (varsayılan) | 1.09 / 1.08; 1.36 / 1.37 | 1.08 / 1.12; 1.35 / 1.40 | 1.032 |
+| kayıt, `on` | 1.09 / 1.08; 1.36 / 1.37 | 1.09 / 1.12; 1.36 / 1.36 | 1.030–1.032 |
+| kayıt, `buffer` | 1.08 / 1.09; 1.38 / 1.43 | 1.12 / 1.12; 1.40 / 1.45 | 1.029–1.033 |
+| kayıt yok (`PMYEREL_BOYUT=0`), `off` | 1.54 / 1.54; 2.19 / 2.33 | 1.53 / 1.53; 2.26 / 2.13 | 0.583 |
+| kayıt yok, `on` | `off` ile aynı ağ (arayüz bölgeden kaba: üst sınır etkisiz) | | 0.583 |
+| kayıt yok, `buffer` | 1.20 / 1.20; 1.65 / 1.53 | 1.19 / 1.23; 1.73 / 1.53 | 0.546–0.550 |
+
+Basamaklı sektörde `on` kayıtla birlikte %95 değerini biraz büyüttü (bölgeli ilk 1.34 / 1.36 → 1.47 / 1.48), `buffer` ise bir
+koşuda tasarım bölgesini geçersiz yaptı (dar basamak, 3 katman; tam ağa dönüldü). Sonuç: süreklilik için doğru araç iki
+tarafın aynı boyut **alanını** kullanmasıdır (kayıt); gerçekleşmiş kenar boylarından türetilen kaynaklar yalnız kayıt
+kullanılamadığında yararlıdır.
+
+## 4c. Bölünmemiş ağda ilk değişikliğin maliyeti: seçenek ölçümü (2026-12-23; uygulanmadı)
+
+Önceki ağ tek parçaysa ilk yerel değişiklik bütün bölgeleri bir kez ağlar (`bolgeli_ilk`). Ölçüm (4 çekirdek, boyut kaydı açık;
+süreler duvar saati, paylaşılan makinede gürültülü):
+
+| Vaka | hücre | değişiklikten sonra tek parça ağ | bugünkü `bolgeli_ilk` (toplam; yalnız ağ) | A: sabit bölgeler eşzamanlı (yalnız ağ) | B: baştan bölgeli — ilk ağ / ilk değişiklik |
+|---|---|---|---|---|---|
+| delikli kutu 120 × 20 × 20, `maxSize 1` | 99 804 | 10.7 s | 16.7 s; 14.6 s | 5.7 + 3.1 = 8.7 s | 14.6 s (tek parça ilk ağ 8.3 s) / 4.8 s |
+| eksenel swirler | 27 044 | 5.8 s | 8.1 s; 7.2 s | 0.8 + 2.3 = 3.1 s | 6.7 s (5.8 s) / 3.0 s |
+| eksenel swirler, `minSize 0.2` `maxSize 0.75` | 67 635 | 9.8 s | 13.5 s; 12.0 s | 3.6 + 4.9 = 8.4 s | 14.2 s (9.0 s) / 5.3 s |
+
+* **A — sabit (yazan) bölgeleri eşzamanlı ağlamak.** Yazan bölgeler birbirinden bağımsızdır (yalnız tasarım bölgesi onların
+  kayıtlarını okur). İki sabit bölge 2'şer iş parçacığıyla aynı anda, sonra tasarım bölgesi 4 iş parçacığıyla koşuldu: ağ süresi
+  14.6 → 8.7 s, 7.2 → 3.1 s, 12.0 → 8.4 s; kuruluş tek parça ağın süresine iner. Ağ iş parçacığı sayısından bağımsız olduğundan
+  sonuç aynı ağdır (bu ölçümde ayrıca karşılaştırılmadı). Değişiklik `calistir.bolgeli_kos` içindedir (yazanlar için süreç havuzu,
+  iptal ve günlük akışı); bellek tepe değeri iki bölgenin toplamı olur.
+* **B — ilk ağı baştan bölgeli kurmak** (`sabit_duzlemler` / Workbench `yerel_bolge_eksen` + `yerel_bolge_konumlar`; bugün de
+  var). Kuruluş maliyeti ilk ağa taşınır (ilk ağ tek parçaya göre +%15–77), ilk değişiklik doğrudan `yerel` olur (4.8 s, 3.0 s,
+  5.3 s). Tasarım bölgesini kullanıcı önceden bilmelidir; A ile birleşirse ilk ağın ek maliyeti de kalkar.
+* **C — tek parça ağı hücre düzeyinde kesip korumak** (kesim düzleminin dışındaki eski hücreler kalır, basamaklı hücre sınırı
+  arayüz olur): ölçülmedi. `.pmif` sözleşmesi arayüzü bir CAD yüzü (düzlem) olarak dondurur; çokyüzlü basamaklı bir sınıra karşı
+  ağlama polyMesher'da yoktur (yeni bir sınır türü ve BL sütunlarının kesilmesi gerekir).
+* Küçük vakalarda `bolgeli_ilk`in tek parçadan pahalı olmasının bir nedeni de üç ayrı süreç ve 4 iş parçacığının küçük bölgelerde
+  verimsiz olmasıdır (eksenel swirlerde üç bölgenin ağ süresi 1 iş parçacığıyla 2.7 s, 4 iş parçacığıyla 5.8 s ölçüldü).
 
 ## 4a. MiHAD Workbench: Ağ hücresi ayarı "Yerel yeniden ağlama"
 
@@ -241,7 +361,9 @@ Notlar:
 * Yerelleştirme sınır eğrilerine dayanır: değişen yüz B-spline ise ya da eğri kenarları (yay, spline) bütünüyle değişiyorsa
   değişen kutu bütün yüzü kaplar → çoğunlukla tam ağ. Aynı doğru üzerinde yalnız uzayan / kısalan doğru kenarlar bunun
   dışındadır (yalnız fark aralığı sayılır; bölüm 2.1).
-* Bölgeli ağ tek parça ağla aynı ağ değildir (kesim düzleminde düzlemsel bir yüz katmanı olur; hücre sayısı ±%2 oynadı).
+* Bölgeli ağ tek parça ağla aynı ağ değildir (kesim düzleminde düzlemsel bir yüz katmanı olur). Boyut kaydıyla (bölüm 2.7)
+  ölçülen bölünmüş / tek parça hücre sayısı oranı 1.01–1.06'dır (bölüm 4b); kayıt kapalıyken eğri yüzleri kesilen vakalarda
+  0.58'e kadar düşer.
 * Tek katı; `output fluent`, `surfaceImprove on`, `layerMethod legacy`, `patch label/near`, `boiBody volume` bölgeli yolda yok.
 * Birleşik Fluent `.msh` yazılmaz; `bolgeler.json` (OSCAR bölgeli ayrıştırma) üretilmez; `bolge_artefakt.json`'daki
   `fingerprint` alanı polyMesher tarafında hâlâ `null` (parmak izi `parmakizi.json` / `durum.json`'dadır).
