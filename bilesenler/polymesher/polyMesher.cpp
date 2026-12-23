@@ -97,6 +97,16 @@
 //   blRecord <file>|off         BL record written after the BL stage, before the tets (default <output>/bl_kayit.json)
 //   runRecord <file>|off        reproducibility record (default <output>/polyMesher_kayit.json)
 //   keepStages bl tet           keep the prism layers / the core tets as VTK files next to the records
+//   diagSets auto               auto (default) | on | off: diagnosis files of the OpenFOAM output (pm_tani.hpp;
+//                               docs/tani_ciktilari.md).  constant/polyMesh/sets: cellSets kotuHucreler (the "cells below
+//                               the limits"), nonOrthoHucreler, carpikHucreler, gecersizHucreler, dusukOQHucreler (orthogonal
+//                               quality < 0.1), faceSets nonOrthoYuzler ("faces above 70 deg"), carpikYuzler, gecersizYuzler;
+//                               <output>/polymesher_tani.json (counts, bounding box, the 10 worst of every set).  auto: only
+//                               when a cell / face is beyond a limit; on: always (empty sets are never written); off: nothing.
+//   diagFields off              off (default) | on: <output>/0/katmanNo (0 core, k = layer k from the wall), 0/sutunNo (layer
+//                               column id, -1 core), 0/taniKodu (bits: 1 non-ortho, 2 skew, 4 invalid, 8 low OQ) as ASCII
+//                               volScalarField (shown as cell arrays by ParaView's OpenFOAM reader and FoamStudio).
+//                               Environment PM_TANI=off|auto|on|alan overrides both (alan = on + fields).  Same mesh files.
 //   meshFormat binary           binary (default since v27.1) | ascii: OpenFOAM polyMesh and Fluent .msh file format.
 //                               binary: polyMesh 'format binary; arch "LSB;label=32;scalar=64"' (faces faceCompactList);
 //                               v33.3: arch "LSB;label=64;scalar=64" (every polyMesh file) when the face-node entries
@@ -395,6 +405,7 @@
 #include "pm_dual.hpp" // tet -> poly conversion rules, topological cleanup, smoothing formulas (docs/tet_poly_donusum.md)
 #include "pm_debug.hpp" // full debug report: cfg debug on|full, --debug, PM_DEBUG (tee of the output + summary JSON)
 #include "pm_localrepair.hpp" // [AUTO-BL] local quality-targeted point relocation around the faces still beyond the limits
+#include "pm_tani.hpp" // diagnosis output next to the mesh: cellSets / faceSets, polymesher_tani.json, 0/ fields (glue: pm_tanihost.hpp)
 
 #include <algorithm>
 #include <array>
@@ -1172,6 +1183,8 @@ struct Config
     bool layerRegularise = true;    // midpoint regularisation candidate with rollback
     std::string blRecord = "";      // BL record file ("": <output>/bl_kayit.json, "off": none)
     std::string runRecord = "";     // reproducibility record ("": <output>/polyMesher_kayit.json, "off": none)
+    int diagSets = 1;               // diagSets auto|on|off (pm_tani.hpp: 1 auto, 2 on, 0 off): cellSets / faceSets + polymesher_tani.json
+    bool diagFields = false;        // diagFields on|off: 0/katmanNo, 0/sutunNo, 0/taniKodu (volScalarField)
     std::set<std::string> keepStages; // bl | tet: intermediate meshes kept as VTK next to the records
     // ---- volume size field h(x) (pm_size.hpp): how the surface sizes grow into the volume at growthRate
     int sizeGrowth = 0;             // 0 envelope (straight-line minimum over all surface nodes, no carrier) | 1 graph | 2 source
@@ -1539,6 +1552,14 @@ static Config readConfig(const std::string& file)
         else if (key == "layerRegularise") c.layerRegularise = onOff(s, key);
         else if (key == "blRecord") s >> c.blRecord;
         else if (key == "runRecord") s >> c.runRecord;
+        else if (key == "diagSets")
+        {
+            std::string v;
+            s >> v;
+            if (pmtani::parseMode(v) < 0) throw std::runtime_error(file + ":" + std::to_string(ln) + ": diagSets: auto | on | off");
+            c.diagSets = pmtani::parseMode(v);
+        }
+        else if (key == "diagFields") c.diagFields = onOff(s, key);
         else if (key == "keepStages")
         {
             while (s >> w)
@@ -4184,8 +4205,9 @@ struct Quality
 };
 
 // angOut (optional): the non-orthogonality angle of every internal face (the values the limits were applied to; the
-// entries of the boundary faces are not angles)
-static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew, std::vector<double>* angOut = nullptr)
+// entries of the boundary faces are not angles); skewOut (optional, pm_tanihost.hpp): the skewness of every face
+static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew, std::vector<double>* angOut = nullptr,
+                            std::vector<double>* skewOut = nullptr)
 {
     ScopedTimer timer_("checkQuality");
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells;
@@ -4342,6 +4364,7 @@ static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSk
     for (int f = 0; f < nI; ++f) sum += fV[f];
     q.nonOrthAvg = sum / std::max(1, nI);
     if (angOut) angOut->swap(fV);
+    if (skewOut) skewOut->swap(fT);
     return q;
 }
 
@@ -10909,6 +10932,7 @@ static bool readFileBytes(const std::string& file, std::string& out)
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
 static const char* const kPolyMesherVersion = "33.6";
 
+#include "pm_tanihost.hpp" // diagnosis files of the final mesh (WRITE): sets, polymesher_tani.json, layer / column fields
 #include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
 int main(int argc, char** argv)
 {
@@ -12558,6 +12582,12 @@ int main(int argc, char** argv)
             P.firstH = cfg.lastRatioH1;
             P.firstHRel = cfg.layerMode == 0 ? cfg.firstHeightRel : -1, P.firstHRef = cfg.firstHeightRef;
             P.constant = cfg.layerConstant, P.constLastRatio = cfg.layerConstantLast, P.constMaxGrowth = cfg.layerConstantMaxGrowth;
+            {
+                // (v35) layerConstant stair at sharp edges / where N x h_1 does not fit (docs/bl_keskin_kenar_basamak.md);
+                // PM_BL_CONST_DROP=0 restores the v34 rule (N layers compressed below h_1)
+                const char* e = std::getenv("PM_BL_CONST_DROP");
+                P.constDrop = P.constant && !(e && e[0] == '0');
+            }
             P.perFaceSize = cfg.layerPerFace && (cfg.layerMode != 0 || P.constant);
             P.groupAngleDeg = cfg.layerGroupAngle, P.smoothIter = std::max(0, cfg.layerNormalSmooth);
             P.offsetCorrection = cfg.layerOffsetCorrection, P.terminateAngleDeg = cfg.layerTerminateAngle;
@@ -12603,6 +12633,9 @@ int main(int argc, char** argv)
                             "growth per column %s%s; restricted columns lower the growth (>= 1), h_1 is only given up when N x h_1 does not fit\n",
                             P.N, last > 0 ? ("r = (" + num(last) + " x L_b / h_1)^(1/(N-1))").c_str() : ("r = " + num(P.growth)).c_str(),
                             P.constMaxGrowth > 0 ? (", at most " + num(P.constMaxGrowth)).c_str() : "");
+                if (P.constDrop)
+                    std::printf("    layerConstant stair (v35): around a sharp concave edge (columns nearly tangential to a wall face) the columns "
+                                "where N x h_1 does not fit keep h_1 and drop upper layers; PM_BL_CONST_DROP=0 compresses N layers there as before\n");
                 if (cfg.layerJunctionThinning || g_jt.autoPass)
                     std::printf("    layerConstant: layerJunctionThinning only thins (growth); squeezed columns keep their layers\n");
             }
@@ -15438,6 +15471,10 @@ int main(int argc, char** argv)
         }
 
         // -------------------------------------------------------------- 8. report
+        const pmtani::Switch taniSw = pmtani::resolve(cfg.diagSets, cfg.diagFields, std::getenv("PM_TANI"));
+        std::vector<int> taniNewIdx;  // renumbering of the cells (kept for the layer / column ids of pm_tanihost.hpp)
+        std::vector<double> taniOq;   // orthogonal quality per cell of the final mesh (kept only when the sets are written)
+        long taniOqBelow = 0;
         {
             ScopedTimer timer_("CHECK: renumber + band");
             long long band0, band1;
@@ -15447,6 +15484,7 @@ int main(int argc, char** argv)
             {
                 std::vector<int> newIdx;
                 renumberCells(mesh, &newIdx);
+                if (B.active && taniSw.mode != pmtani::Off && !cfg.foamCase.empty()) taniNewIdx = newIdx;
                 std::vector<char> k2(cellIsBl.size());
                 for (size_t c = 0; c < cellIsBl.size(); ++c) k2[newIdx[c]] = cellIsBl[c];
                 capTopoRenumber(capTopo, newIdx);
@@ -15539,6 +15577,8 @@ int main(int argc, char** argv)
             std::printf("  non-orthogonality / skewness (smaller is better): faces above %.0f deg: %d, above skewness %.1f: %d; cells below the limits: %d\n",
                         cfg.maxNonOrtho, q.nNonOrtho, cfg.maxSkewness, q.nSkew, q.nBadCells);
             dualFinalReport(mesh, cfg, oq.min, oq.below01);
+            taniOqBelow = oq.below01;
+            if (!cfg.foamCase.empty() && (taniSw.fields || pmtani::wanted(taniSw, q.nBadCells, q.nNonOrtho, q.nSkew, oq.below01))) taniOq = oq.cell;
         }
         if (B.active)
         {
@@ -15571,6 +15611,12 @@ int main(int argc, char** argv)
         {
             writeOpenFoam(mesh, links, cfg.foamCase, cfg.scale, cfg.meshBinary);
             std::printf("  wrote OpenFOAM mesh  %s/constant/polyMesh\n", cfg.foamCase.c_str());
+            // diagnosis files next to the mesh (pm_tanihost.hpp): only reads the mesh; nothing with diagSets off / PM_TANI=off
+            std::vector<int> taniLayer, taniColumn;
+            const bool taniHave = B.active && taniSw.mode != pmtani::Off &&
+                                  taniLayersFinal(J.cellLayer, J.cellColumn, taniNewIdx, cellIsBl, mesh.nCells, taniLayer, taniColumn);
+            taniWrite(mesh, cfg, taniSw, q, taniOqBelow, taniOq, cellIsBl, B.active ? &taniLayer : nullptr, taniHave ? &taniColumn : nullptr,
+                      (std::string("polyMesher-v") + kPolyMesherVersion).c_str());
         }
         if (!cfg.fluentFile.empty())
         {
