@@ -953,6 +953,10 @@ static Vec3 blEntityPoint(const BlFirst& B, const BlEntity& e, int k, const Proj
     if (e.type == 2) return p;
     if (e.type == 1 && e.sideFace >= 0 && k > 0)
     {
+        // the wall-level offset first, as on every other entity, then back onto the neighbouring boundary: without it
+        // only the wall point left the chord, and where the chord height of the edge exceeds h_1 the first levels
+        // lay behind the wall (nose of an aircraft at the symmetry plane: chord height 0.010, h_1 0.005)
+        p = p + e.delta;
         Vec3 q = p;
         if (project && project(2, e.sideFace, q) && mag(q - p) < e.guard) p = q;
         return p;

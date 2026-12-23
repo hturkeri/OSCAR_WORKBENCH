@@ -2528,12 +2528,12 @@ struct DualOut
     std::vector<int> cellVertex;   // per cell: tet vertex it was built around
     int nSplit = 0;
     int nPerChainSkip = 0; // (v33.9) reflex edge chain ends on a periodic patch: no wall edge promoted (perVertex of buildDual)
-    struct Split // a split face: its points (before orientation) and the tets on either side
+    struct Split // a split face and the tets on either side
     {
         int face; // its index in the final mesh (an internal face (a, new cell): stored as built)
-        std::vector<int> v, t1, t2;
+        std::vector<int> t1, t2;
     };
-    std::vector<Split> splits; // their orientation depends on the tet dual points (see redualPoints)
+    std::vector<Split> splits;
     // origin of the boundary points (used by the boundary-layer join): point nTet + i is the centre of boundary
     // triangle btri[i]; featMid lists the middle points of the feature edges; vertexPt the points at tet vertices
     int nTet = 0;
@@ -3454,15 +3454,13 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
             const int newCell = out.nCells++;
             out.cellVertex.push_back(a);
             splitV[size_t(a)] = 1;
-            Vec3 c1, c2;
-            int n1 = 0, n2 = 0;
             DualOut::Split split;
             for (size_t w = 0; w < ts.size(); ++w)
             {
-                if (g1[w]) c1 = c1 + P[ts[w]], n1++, split.t1.push_back(ts[w]);
+                if (g1[w]) split.t1.push_back(ts[w]);
                 else
                 {
-                    c2 = c2 + P[ts[w]], n2++, split.t2.push_back(ts[w]);
+                    split.t2.push_back(ts[w]);
                     for (int k = 0; k < 4; ++k)
                         if (tm.tets[ts[w]][k] == a) cellOver.push_back({ts[w], k, newCell});
                 }
@@ -3479,11 +3477,28 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
                 sf.v.push_back(it->second);
             }
             sf.v.push_back(bedges.at(km).mid);
-            split.face = int(splitFaces.size()), split.v = sf.v;
+            // Orientation (first group -> new cell) from the tets, not from geometry: the polygon runs around a like the
+            // first fan triangle (a, ap, xp), whose normal points into the first group when the group's tet on it is
+            // (a, ap, xp, d) in positive order.  The area vector against the mean dual points of the two groups fails for
+            // two pieces that lie side by side (cells of the half aircraft at the symmetry plane: a reversed face, both
+            // cells open).
+            {
+                const int ap = int(kp >> 32) == a ? int(kp & 0xffffffffu) : int(kp >> 32), xp = reflex.at(kp).fin;
+                bool found = false, intoFirst = false;
+                for (int t : split.t1)
+                {
+                    const auto& q = tm.tets[size_t(t)];
+                    int d = -1, n = 0;
+                    for (int v : q)
+                        if (v == a || v == ap || v == xp) n++;
+                        else d = v;
+                    if (n == 3) found = true, intoFirst = evenPermutation(q, {a, ap, xp, d});
+                }
+                if (!found) throw std::runtime_error("internal error: split face without a tet of the first group on it");
+                if (intoFirst) std::reverse(sf.v.begin(), sf.v.end());
+            }
+            split.face = int(splitFaces.size());
             out.splits.push_back(std::move(split));
-            Vec3 C, S;
-            faceGeom(P, sf.v, C, S);
-            if (dot(S, (1.0 / n2) * c2 - (1.0 / n1) * c1) < 0) std::reverse(sf.v.begin(), sf.v.end());
             splitFaces.push_back(sf);
             out.nSplit++;
             cuts[size_t(ci)] = Cut(); // memory
@@ -4089,18 +4104,15 @@ static DualOut buildDual(const TetMesh& tm, double featureAngleDeg, double split
     return out;
 }
 
-// The dual for other blending factors alpha: only the tet dual points, and with them the orientation
-// of the split faces, depend on alpha.  Updates a buildDual result in place, with the same outcome
-// as a new buildDual (whose CAD projections and topology are reused).
-// Returns whether a face changed (a split face whose orientation flipped); otherwise only the points changed.
+// The dual for other blending factors alpha: only the tet dual points depend on alpha (the faces and their
+// orientation follow from the tets).  Updates a buildDual result in place, with the same outcome as a new buildDual
+// (whose CAD projections and topology are reused).
 // only: if given, the tets whose alpha changed since d.pts was computed (the point of every other tet is a pure
 // function of its unchanged tet and alpha, so it is already the value a full pass would write)
-static bool redualPoints(const TetMesh& tm, const std::vector<double>& alpha, DualOut& d, PolyMesh& base,
+static void redualPoints(const TetMesh& tm, const std::vector<double>& alpha, DualOut& d, PolyMesh& base,
                          const std::vector<int>* only = nullptr)
 {
-    // base: the dual mesh (dualMeshOf): its points ARE the dual points (point t = tet t) and its split faces are the
-    // faces d.splits[].face, stored as built (internal faces (a, new cell): never reversed by the ordering)
-    bool changed = false;
+    // base: the dual mesh (dualMeshOf): its points ARE the dual points (point t = tet t)
     const long nTet = only ? long(only->size()) : long(tm.tets.size());
     ParScope ps(nTet, 5000);
 #pragma omp parallel for num_threads(ompThreadsFor(nTet, 5000)) schedule(static)
@@ -4112,20 +4124,6 @@ static bool redualPoints(const TetMesh& tm, const std::vector<double>& alpha, Du
         base.pts[t] = tetDualPoint(tm.pts[q[0]], tm.pts[q[1]], tm.pts[q[2]], tm.pts[q[3]], alpha[t], &ch);
         d.branch[size_t(t)] = (signed char)ch;
     }
-    for (auto& s : d.splits)
-    {
-        Vec3 c1, c2, C, S;
-        for (int t : s.t1) c1 = c1 + base.pts[t];
-        for (int t : s.t2) c2 = c2 + base.pts[t];
-        const int n1 = int(s.t1.size()), n2 = int(s.t2.size());
-        faceGeom(base.pts, s.v, C, S);
-        const FaceRef fv = base.faces[size_t(s.face)];
-        const bool rev = dot(S, (1.0 / n2) * c2 - (1.0 / n1) * c1) < 0;
-        changed = changed || !std::equal(s.v.begin(), s.v.end(), fv.begin()) != rev;
-        fv = s.v;
-        if (rev) std::reverse(fv.begin(), fv.end());
-    }
-    return changed;
 }
 
 // The core mesh of a buildDual result: the mesh assemble(d.pts, raw faces, d.nCells, patches) gave, taken over without
@@ -13970,9 +13968,7 @@ int main(int argc, char** argv)
             for (int it = 0;; ++it)
             {
                 // The dual is built in its final order (buildDual): 'base' takes it over once (points and faces moved, no
-                // assemble); a repair updates the points of the relaxed tets in place and reverses a split face in place
-                // when its orientation flips - the mesh assemble() gave from the updated raw faces, whose topology differs
-                // from the previous one exactly then (the tracker is dropped then, as the comparison did).
+                // assemble); a repair updates the points of the relaxed tets in place (same faces, so the tracker stays).
                 if (it == 0)
                 {
                     ScopedTimer timer_("dual: copy faces for assemble");
@@ -13981,7 +13977,7 @@ int main(int argc, char** argv)
                 else
                 {
                     ScopedTimer timer_("redualPoints"); // repair: same topology, new dual points
-                    if (redualPoints(tm, alpha, d, base, &relaxedTets)) Tb.reset(); // only the tets relaxed by the last repair
+                    redualPoints(tm, alpha, d, base, &relaxedTets); // only the tets relaxed by the last repair
                 }
                 q = Tb ? checkQuality(*Tb, cfg.maxNonOrtho, cfg.maxSkewness) : checkQuality(base, cfg.maxNonOrtho, cfg.maxSkewness);
                 if (it == 0 && dualVerify)
