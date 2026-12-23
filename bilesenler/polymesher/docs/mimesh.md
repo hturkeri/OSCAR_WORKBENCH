@@ -420,6 +420,17 @@ Kişinin isteği: "tek bir yerden seçim yapılsın, açılan kutu seçici, mime
 Sonuç (21 vaka, 2 iş parçacığı): hepsi geçerli ağ, Gmsh hiç başlatılmadan; hücre sayıları karma yolla (OCCT sorguları + Gmsh
 deposu) aynı (screw +2: Gmsh / OCCT sorgu farkı). surfaceSave → surfaceLoad aynı dosyaları yazar.
 
+## 35 katmanlı uçakta takılma (2026-12-23)
+
+Vaka: yarım uçak, 548 bin yüzey üçgeni (duvarda yaklaşık 1 mm), uzak alan yüzünde 150 mm, 35 katman. Tet aşaması çıktı vermeden
+kalıyordu. Sonsuz döngü değil, iki yavaş arama:
+
+- Izgara doldurma: "yakında sınır noktası var mı" sorgusunun yarıçapı bütün sınırın en büyük boyutuyla (150 mm) bulunuyordu;
+  duvar yakınındaki her aday yaklaşık 70 mm içindeki bütün duvar noktalarını okuyordu. `SizedPointSearch`: noktalar boyut
+  sınıflarına (2 kat) ayrılır, yarıçap sınıfın en büyük boyutundan gelir. Cevap aynı, ağ aynı.
+- Sınır kurtarmanın son taraması: kenar başına `hasEdge` / `hasFace` (uzak alan noktasının yıldızı çok büyük) ve artık teti
+  olmayan kurtarma noktaları için `star()` (her biri bütün tetleri okur). Yerine tetler üzerinde tek geçiş (`rescan`, `liveFrom`).
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

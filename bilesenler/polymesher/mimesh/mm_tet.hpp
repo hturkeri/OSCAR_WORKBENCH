@@ -297,7 +297,31 @@ class Delaunay3
         const int t = hint_[std::size_t(v)];
         return t >= 0 && std::size_t(t) < alive_.size() && alive_[std::size_t(t)] && has(t, v) ? t : -1;
     }
-    // the same, its walk starting at tet 'hint' (a tet near the point)
+    // one pass over the tets: the vertices >= from that have a live tet, highest first; their stale hints are set to
+    // the tet star() would search for (its first live one). star() of a vertex without tets (a recovery point that
+    // was removed again, a dropped far vertex) reads every slot before it gives up: ask only for these
+    std::vector<int> liveFrom(int from)
+    {
+        const std::size_t nv = p_.size() / 3;
+        std::vector<int> first(nv > std::size_t(from) ? nv - std::size_t(from) : 0, -1), out;
+        for (std::size_t t = 0; t < alive_.size(); ++t)
+            if (alive_[t])
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int v = tv_[4 * t + std::size_t(i)];
+                    if (v >= from && std::size_t(v) < nv && first[std::size_t(v - from)] < 0) first[std::size_t(v - from)] = int(t);
+                }
+        if (hint_.size() < nv) hint_.resize(nv, -1);
+        for (int v = int(nv) - 1; v >= from; --v)
+        {
+            const int t = first[std::size_t(v - from)];
+            if (t < 0) continue;
+            if (tetOf(v) < 0) hint_[std::size_t(v)] = t;
+            out.push_back(v);
+        }
+        return out;
+    }
+    // the same as addSteiner, its walk starting at tet 'hint' (a tet near the point)
     int addSteinerNear(double x, double y, double z, int hint)
     {
         if (hint >= 0 && std::size_t(hint) < alive_.size() && alive_[std::size_t(hint)]) last_ = hint;
@@ -5241,9 +5265,17 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         }
     }
     hp("kurtarma");
-    // final check over all edges and triangles from one pass over the tets
-    std::fill(eHas.begin(), eHas.end(), char(0)), std::fill(tHas.begin(), tHas.end(), char(0));
-    scanEdges();
+    // final check over all edges and triangles from one pass over the tets. (hasEdge / hasFace per input edge walk the
+    // star of a vertex; a far-field vertex of a boundary-only mesh sees a large part of a fine wall, and one query per
+    // edge of such a star is quadratic: 70 s of the 35-layer aircraft)
+    auto rescan = [&](bool faces) {
+        std::fill(eHas.begin(), eHas.end(), char(0));
+        scanEdges();
+        if (!faces) return;
+        std::fill(tHas.begin(), tHas.end(), char(0));
+        scanFaces();
+    };
+    rescan(false);
     std::vector<std::pair<int, int>> lostE;
     for (auto& [a, b] : edges)
         if (!hasE(a, b) && !dt.hasEdge(a, b))
@@ -5259,8 +5291,9 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
     // protected first (one found present along the way is not, and a flip for another edge can take it away again)
     if (!lostE.empty())
     {
+        rescan(false);
         for (auto& [a, b] : edges)
-            if (dt.hasEdge(a, b)) dt.protectEdge(a, b);
+            if (hasE(a, b)) dt.protectEdge(a, b);
         for (auto& [a, b] : lostE)
         {
             if (dt.hasEdge(a, b)) { dt.protectEdge(a, b); continue; }
@@ -5293,10 +5326,11 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         {
             lastNeeded = true;
             // (the input edges and triangles that exist must stay while the others are worked on)
+            rescan(true);
             for (auto& [a, b] : edges)
-                if (dt.hasEdge(a, b)) dt.protectEdge(a, b);
+                if (hasE(a, b)) dt.protectEdge(a, b);
             for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
-                if (dt.hasFace(in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2])) dt.protectFace(in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]);
+                if (hasT(t)) dt.protectFace(in.tri[3 * t], in.tri[3 * t + 1], in.tri[3 * t + 2]);
             conforming(LE, LT);
         }
         for (auto& [a, b] : lostE)
@@ -5310,10 +5344,13 @@ inline ConformityReport harvestConformity(const TetInput& in, Delaunay3& dt, boo
         for (int pass = 0; pass < 4; ++pass)
         {
             std::size_t now = 0;
-            for (int v = int(dt.numAllPoints()) - 1; v >= int(in.numPoints()); --v) now += dt.collapseInner(v, 0.1);
+            const std::vector<int> live = dt.liveFrom(int(in.numPoints()));
+            if (hz && pass == 0) std::fprintf(stderr, "    [sinir] sadelestirme: %zu kurtarma noktasi, tetli %zu\n", dt.numAllPoints() - in.numPoints(), live.size());
+            for (int v : live) now += dt.collapseInner(v, 0.1);
             r.steinerRemoved += now;
             if (!now) break;
         }
+    std::fill(tHas.begin(), tHas.end(), char(0));
     scanFaces();
     for (std::size_t t = 0; 3 * t + 2 < in.tri.size(); ++t)
     {

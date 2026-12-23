@@ -383,6 +383,53 @@ int main()
         check("lastMade: son eklemenin tetleri (yildizin tamami)", all && starN == d.lastMade().size());
         d.trackMade(false);
     }
+    {
+        // SizedPointSearch: a fine wall patch (size 1) and a coarse far field (size 150), as around an aircraft: the
+        // answer of a search over all points, and a query near the wall does not read the whole wall
+        std::vector<double> x, h;
+        for (int i = 0; i < 120; ++i)
+            for (int j = 0; j < 120; ++j) x.push_back(i), x.push_back(j), x.push_back(0), h.push_back(1 + 0.3 * U(g));
+        for (int i = 0; i < 300; ++i)
+        {
+            for (int k = 0; k < 3; ++k) x.push_back(3000 * (U(g) - 0.5));
+            h.push_back(150);
+        }
+        const double f = 0.45;
+        const SizedPointSearch s(x, h.size(), h, f, 3000);
+        bool same = true;
+        std::size_t seen = 0, nNear = 0;
+        const int nq = 2000;
+        for (int q = 0; q < nq; ++q)
+        {
+            const double y[3] = {120 * U(g), 120 * U(g), 8 * U(g)}, hy = 1 + 0.2 * y[2];
+            bool all = false;
+            for (std::size_t i = 0; i < h.size(); ++i)
+            {
+                const double d2 = (x[3 * i] - y[0]) * (x[3 * i] - y[0]) + (x[3 * i + 1] - y[1]) * (x[3 * i + 1] - y[1]) + (x[3 * i + 2] - y[2]) * (x[3 * i + 2] - y[2]);
+                all = all || d2 < f * (hy + h[i]) * f * (hy + h[i]);
+            }
+            same = same && s.near(y, hy, &seen) == all, nNear += all;
+        }
+        check("boyutlu arama: butun noktalari tarayan aramayla ayni", same && nNear > 0 && nNear < std::size_t(nq));
+        check("boyutlu arama: sorgu basina okunan nokta < 200 (14400 duvar noktasi)", seen < 200u * std::size_t(nq));
+    }
+    {
+        // liveFrom: exactly the vertices that have a live tet (not the dropped far vertices), highest first
+        std::vector<double> x;
+        for (int i = 0; i < 300; ++i)
+            for (int k = 0; k < 3; ++k) x.push_back(U(g));
+        Delaunay3 d(x);
+        d.dropFar();
+        const int v = d.addSteiner(0.5, 0.5, 0.5);
+        const std::vector<int> live = d.liveFrom(int(x.size() / 3));
+        check("liveFrom: yalniz tetli noktalar", v >= 0 && live == std::vector<int>{v});
+        std::vector<char> has(d.numAllPoints(), 0);
+        for (std::size_t t = 0; t < d.slots(); ++t)
+            if (d.alive(int(t)))
+                for (int i = 0; i < 4; ++i) has[std::size_t(d.vert(int(t), i))] = 1;
+        const std::vector<int> all = d.liveFrom(0);
+        check("liveFrom: azalan sirada, eksiksiz", std::is_sorted(all.rbegin(), all.rend()) && long(all.size()) == long(std::count(has.begin(), has.end(), char(1))));
+    }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
 }
