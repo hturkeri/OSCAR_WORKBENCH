@@ -4183,7 +4183,9 @@ struct Quality
     bool valid() const { return negVol == 0 && negPyr == 0 && openMax < 1e-9 && orderErr == 0 && nFewFaces == 0; }
 };
 
-static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew)
+// angOut (optional): the non-orthogonality angle of every internal face (the values the limits were applied to; the
+// entries of the boundary faces are not angles)
+static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSkew, std::vector<double>* angOut = nullptr)
 {
     ScopedTimer timer_("checkQuality");
     const int nF = int(pm.faces.size()), nI = pm.nInternal(), nC = pm.nCells;
@@ -4340,6 +4342,7 @@ static Quality checkQuality(const PolyMesh& pm, double maxNonOrtho, double maxSk
     double sum = 0;
     for (int f = 0; f < nI; ++f) sum += fV[f];
     q.nonOrthAvg = sum / std::max(1, nI);
+    if (angOut) angOut->swap(fV);
     return q;
 }
 
@@ -9908,6 +9911,14 @@ static void tetDiag(const PolyMesh& m, const char* tag, const Config& cfg, const
 //     worst angle of the region drops by more than 0.5 deg.
 // Each step is a candidate: plr::keepRepair on the full check before / after (relative counts); a rejected step puts
 // its points back from the undo lists (no copy of the mesh).  Returns what was done; q is the quality as left.
+// v33.9 (speed; a mesh that needs no repair is untouched as before):
+//  - a first stage refused only by its count of poor decomposition tets is searched once more with the tet test of
+//    the final check in the penalty (plr::Params::tetChecker) - before, such a repair was simply rolled back;
+//  - open cells are compared at the validity threshold 1e-9 (plr::keepRepair), not at round-off level;
+//  - the margin stage is not tried while the mesh still fails after the first stage, its band is read from the face
+//    angles of the first check (no second full check), and both searches stop without progress (stallFail / stallWorst);
+//  - the search of an input seen before (the junction-thinning pass rebuilding the same mesh) is not repeated
+//    (plr::repair memo).  PM_LR_DUMP / PM_LR_STATS / PM_LR_TRACE / PM_LR_NOMEMO: diagnostics (pm_localrepair.hpp).
 struct AutoRepairInfo
 {
     bool ran = false, kept = false, skipped = false;
@@ -9969,7 +9980,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     }
     // ---- boundary points: fixed, or sliding in the plane of a planar neighbourhood (compact: boundary points only)
     std::vector<char> fixed(mesh.pts.size(), 0);
-    std::unordered_map<int, int> bIdx;
+    std::vector<int> bIdx(mesh.pts.size(), -1), bPts; // boundary point -> compact index; the boundary points in first-seen order
     std::vector<int> bPatch;
     std::vector<Vec3> bN;
     std::vector<double> bCos;
@@ -9985,15 +9996,14 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             const Vec3 n = m > 0 ? (1.0 / m) * S : Vec3{};
             for (int v : mesh.faces[f])
             {
-                auto it = bIdx.find(v);
-                if (it == bIdx.end())
+                if (bIdx[v] < 0)
                 {
-                    bIdx[v] = int(bPatch.size()), bPatch.push_back(periodic ? -2 : p), bN.push_back(n), bCos.push_back(1.0);
+                    bIdx[v] = int(bPatch.size()), bPts.push_back(v), bPatch.push_back(periodic ? -2 : p), bN.push_back(n), bCos.push_back(1.0);
                     fixed[v] = 2;
                 }
                 else
                 {
-                    const int b = it->second;
+                    const int b = bIdx[v];
                     if (bPatch[b] != p || periodic) bPatch[b] = -2;
                     bCos[b] = std::min(bCos[b], dot(n, bN[b]));
                 }
@@ -10012,9 +10022,9 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     }
     std::unordered_map<int, plr::V> slide;
     const double cosTol = 0.99996192306417128; // cos 0.5 deg (a literal: the same on every platform)
-    for (auto& kv : bIdx)
+    for (size_t b0 = 0; b0 < bPts.size(); ++b0)
     {
-        const int v = kv.first, b = kv.second;
+        const int v = bPts[b0], b = int(b0);
         if (fixed[v] != 2) continue;
         if (bPatch[b] < 0 || !(bCos[b] >= cosTol) || !(mag(bN[b]) > 0.5)) fixed[v] = 1;
         else slide[v] = plr::V{bN[b].x, bN[b].y, bN[b].z};
@@ -10095,12 +10105,35 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     plr::Params P;
     P.maxNonOrtho = cfg.maxNonOrtho, P.maxSkew = cfg.maxSkewness, P.signedCentre = g_dual.signedCentre;
     P.maxPasses = 100, P.rings = 1, P.margin = mTarget;
+    // a search without progress gives up (v33.9): while the region fails, 25 passes in a row without a lower count of
+    // invalid / beyond-limit faces; in the margin stage (region within the limits), 3 passes in a row without 0.01 deg
+    // off its worst angle.  (Measured on keskin_kama / kanat: the count of a failing region still creeps down for
+    // 50 - 70 passes; stopping after 5 flat passes left 10 - 25 % more failing faces.)
+    P.stallFail = 25;
     // ---- 2. first stage
     plr::Report R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
     info.regionCells = R.regionCells;
-    Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
-    const plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
-    const bool keep1 = plr::keepRepair(c0, c1);
+    if (R.stalled)
+        std::printf("[AUTO-BL] local repair: the search stopped after %d passes (25 passes without fewer failing faces in the region: %d left)\n", R.passes,
+                    int(R.left.size()));
+    std::vector<double> ang1; // face angles of the check (the band of the margin stage is read from them)
+    Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
+    plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
+    bool keep1 = plr::keepRepair(c0, c1);
+    // refused only by the count of poor decomposition tets: the search is run once more from the same start with the
+    // tet test of the final check in its penalty (plr::Params::tetChecker), and that result is the candidate
+    if (!keep1 && plr::refusedByTetsOnly(c0, c1))
+    {
+        std::printf("[AUTO-BL] local repair: first search refused by its poor decomposition tets (%lld -> %lld; cells beyond the limits %lld -> %lld): "
+                    "searched again with these faces penalised\n", c0.faceTet, c1.faceTet, c0.badCells, c1.badCells);
+        autoBlUndo(mesh, R.undo);
+        P.tetChecker = true;
+        R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
+        info.regionCells = R.regionCells;
+        q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
+        c1 = autoBlCounts(q1, J, mesh);
+        keep1 = plr::keepRepair(c0, c1);
+    }
     std::printf("[AUTO-BL] local repair: %zu failing faces%s -> region of %lld cells, %lld points moved; turned-over layer steps %lld -> %lld, "
                 "invalid faces %lld -> %lld, cells beyond the limits %lld -> %lld, faces beyond the limits %d -> %d, non-orthogonality max %.2f -> %.2f, "
                 "poor decomposition tets %lld -> %lld, warped faces %lld -> %lld: %s\n",
@@ -10125,6 +10158,8 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     // ---- 3. margin stage: the region's faces in the band just below the limit (the points of stage 2 are not yet in
     //         movedPts; c1 is the state after stage 1)
     std::vector<int> band;
+    const bool fails1 = !q.valid() || q.nBadCells > 0 || c1.turned > 0;
+    if (!fails1)
     {
         std::vector<char> near(mesh.nCells, 0);
         for (int f : bad)
@@ -10139,10 +10174,16 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 if (near[mesh.owner[f]] || near[mesh.neigh[f]]) nx[mesh.owner[f]] = nx[mesh.neigh[f]] = 1;
             near.swap(nx);
         }
-        const Quality qb = checkQuality(mesh, cfg.maxNonOrtho - mBand, cfg.maxSkewness);
+        // the faces a check at the limit maxNonOrtho - mBand flags as non-orthogonal (badFace 1: both face pyramids
+        // valid, angle above that limit) - read from the angles of the check just made (same mesh, same values)
+        // instead of a second full check
         for (int f = 0; f < nI; ++f)
-            if (qb.badFace[f] == 1 && (near[mesh.owner[f]] || near[mesh.neigh[f]])) band.push_back(f);
+            if (q.badFace[f] != 2 && ang1[f] > cfg.maxNonOrtho - mBand && (near[mesh.owner[f]] || near[mesh.neigh[f]])) band.push_back(f);
     }
+    // the mesh still fails after the first stage (it goes on to the junction-thinning pass or fails the final check):
+    // a margin below the limit is of no use there, and its search over the many faces of a failing region is the
+    // expensive one - not tried
+    if (fails1) std::printf("[AUTO-BL] local repair, margin stage: not tried (the mesh still fails after the first stage)\n");
     if (band.size() > 2000) // a margin over thousands of faces is a global task (the global optimisers' job): not tried
     {
         std::printf("[AUTO-BL] local repair, margin stage: %zu region faces above %.1f deg (more than 2000): not tried\n", band.size(),
@@ -10152,7 +10193,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     if (!band.empty())
     {
         plr::Params P2 = P;
-        P2.margin = mMargin, P2.keepBelow = true, P2.maxPasses = 30;
+        P2.margin = mMargin, P2.keepBelow = true, P2.maxPasses = 30, P2.stallWorst = 3;
         const plr::Report R2 = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, band, P2, &slide);
         bool ok2 = R2.worstAfter < R2.worstBefore - 0.5;
         Quality q2;
@@ -10160,7 +10201,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         {
             q2 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
             const plr::CheckCounts b = autoBlCounts(q2, J, mesh);
-            ok2 = b.openMax <= c1.openMax && b.orderErr <= c1.orderErr && b.turned <= c1.turned && b.invalid <= c1.invalid && b.badCells <= c1.badCells &&
+            ok2 = (b.openMax < 1e-9 || b.openMax <= c1.openMax) && b.orderErr <= c1.orderErr && b.turned <= c1.turned && b.invalid <= c1.invalid && b.badCells <= c1.badCells &&
                   b.faceTet <= 2 * c1.faceTet + 10 && b.warp <= 2 * c1.warp + 10;
         }
         std::printf("[AUTO-BL] local repair, margin stage: %zu region faces above %.1f deg -> %lld points moved, worst angle of the region %.2f -> %.2f: %s\n",
@@ -13492,6 +13533,42 @@ int main(int argc, char** argv)
         if (dualRing) // the dual as the ring report reads it (points and faces after the repairs, before the collapse)
             d.faces = rawDualFaces(base, d.rawMap), d.pts = base.pts;
         std::vector<int>().swap(d.rawMap);
+        // dual point per tet: which candidate was used and why (specification section 5): integer counts per block, added
+        // in block order (the same numbers in any grouping).  Read from the branch stored with the tet's current point
+        // (buildDual / redualPoints) and the blend factors - both final here (the repair loop above is the last writer).
+        long nCho[pmd::C_NBRANCH] = {0, 0, 0, 0, 0, 0}, nRepair = 0;
+        const size_t nTetDual = tm.tets.size();
+        auto dualChoiceCounts = [&]() {
+            const long nTet = long(tm.tets.size());
+            const int nTh = ompThreadsFor(nTet, 20000);
+            std::vector<std::array<long, pmd::C_NBRANCH + 1>> part(std::max(1, nTh));
+            for (auto& a : part) a.fill(0);
+            ParScope ps(nTet, 20000);
+            forBlocks(nTet, nTh, [&](int th, long t0, long t1) {
+                auto& a = part[th];
+                for (long t = t0; t < t1; ++t) a[d.branch[size_t(t)]]++, a[pmd::C_NBRANCH] += alpha[t] < 1; // the same alpha
+            });
+            for (auto& a : part)
+            {
+                for (int k = 0; k < pmd::C_NBRANCH; ++k) nCho[k] += a[k];
+                nRepair += a[pmd::C_NBRANCH];
+            }
+        };
+        // Memory (v33.10): without layers nothing below reads the tet mesh, the blend factors or the construction records of
+        // the dual any more, except these counts and the ring report - so the counts are taken here and the data is
+        // released before the collapse / cleanup / optimiser, where POLY has its high-water mark (old mesh + working
+        // copy + new mesh).  BL-first keeps them for the join, the legacy layers for their own stage.
+        const bool dualEarlyRelease = !B.active && !legacyLayers && !dualRing;
+        if (dualEarlyRelease)
+        {
+            dualChoiceCounts();
+            const DualOut keepCounts = std::move(d); // the scalars the POLY report reads stay in 'd'
+            d = DualOut();
+            d.nCells = keepCounts.nCells, d.nProjected = keepCounts.nProjected, d.nFeatureEdges = keepCounts.nFeatureEdges, d.nSplit = keepCounts.nSplit;
+            d.nPerChainSkip = keepCounts.nPerChainSkip, d.nTet = keepCounts.nTet;
+            std::vector<double>().swap(alpha);
+            releaseTetMesh(tm);
+        }
         pmif::stageDumpCfg(base, cfg, "1_dual"); // A0/A1 test hook
         for (int pass = 0; pass < 3; ++pass)
         {
@@ -13534,28 +13611,7 @@ int main(int argc, char** argv)
         {
             // dual point per tet: which candidate was used and why (specification section 5).  The mesh is a
             // quality-driven dual with projected / relocated points - not a pure Voronoi mesh.
-            long nCho[pmd::C_NBRANCH] = {0, 0, 0, 0, 0, 0}, nRepair = 0;
-            {
-                // integer counts per block, added in block order (the same numbers in any grouping)
-                const long nTet = long(tm.tets.size());
-                const int nTh = ompThreadsFor(nTet, 20000);
-                std::vector<std::array<long, pmd::C_NBRANCH + 1>> part(std::max(1, nTh));
-                for (auto& a : part) a.fill(0);
-                ParScope ps(nTet, 20000);
-                forBlocks(nTet, nTh, [&](int th, long t0, long t1) {
-                    auto& a = part[th];
-                    for (long t = t0; t < t1; ++t)
-                    {
-                        // the branch stored with the tet's current point (buildDual / redualPoints): the same alpha
-                        a[d.branch[size_t(t)]]++, a[pmd::C_NBRANCH] += alpha[t] < 1;
-                    }
-                });
-                for (auto& a : part)
-                {
-                    for (int k = 0; k < pmd::C_NBRANCH; ++k) nCho[k] += a[k];
-                    nRepair += a[pmd::C_NBRANCH];
-                }
-            }
+            if (!dualEarlyRelease) dualChoiceCounts(); // (otherwise counted before the collapse, see there)
             // [DUAL]: every branch separately; the existing line below keeps its three groups (blended includes the
             // triangle / edge branches of 'dualCentre staged', centroid includes the degenerate trigger)
             std::printf("[DUAL] merkez mod=%s cevrel=%ld karisim=%ld agirlik=%ld dejenere_tetik=%ld ucgen_cevrel=%ld kenar_ortasi=%ld onarimla_gevsetilen=%ld "
@@ -13573,7 +13629,7 @@ int main(int argc, char** argv)
             d.nCircum = nCho[0], d.nBlend = nCho[1] + nCho[4] + nCho[5], d.nCentroid = nCho[2] + nCho[3];
             std::printf("    dual points of the %zu tets: circumcentre %ld, blended towards the centroid %ld (circumcentre outside the safe zone of "
                         "the tet, or quality repair), centroid %ld (degenerate tet or repair); relaxed by the quality repair: %ld\n",
-                        tm.tets.size(), d.nCircum, d.nBlend, d.nCentroid, nRepair);
+                        nTetDual, d.nCircum, d.nBlend, d.nCentroid, nRepair);
         }
         pmpc::passReport(); // (v33.5)
         stages.end("POLY", "hucre=" + std::to_string(base.nCells) + " cevrel=" + std::to_string(d.nCircum) + " karisim=" + std::to_string(d.nBlend) +
@@ -14381,7 +14437,9 @@ int main(int argc, char** argv)
                          gateSkew = std::max(qStart.skewMax, cfg.optimizeMargin * cfg.maxSkewness) * (1 + 1e-12);
             // strictLimits refuses cells beyond the user's limits; the gate refuses cells beyond (gateNonOrtho, gateSkew).
             // Not above the user's limits: every cell strictLimits would refuse is refused anyway (same 'worse' flags)
-            if (B.active && !(gateNonOrtho <= cfg.maxNonOrtho && gateSkew <= cfg.maxSkewness)) vrStrictMatters = true;
+            // (v33.10) Above them the answer is taken per candidate sweep (below): the cells strictLimits would add to 'worse'
+            // are counted read-only; none in any sweep -> the same decisions, sweep by sweep, as with strictLimits
+            const bool vrStrictCould = B.active && !(gateNonOrtho <= cfg.maxNonOrtho && gateSkew <= cfg.maxSkewness);
             int nKept = 0;
             Quality qtWork; // the gate's quality check of every candidate sweep (arrays reused)
             // layerJunctionThinning: a cell inside the user's limits at the start of the stage must stay inside them (the
@@ -14442,6 +14500,35 @@ int main(int argc, char** argv)
                         {
                             if (qt.bad[c] || oc[c] < oqFloor || (strictLimits && qtUser.bad[c] && !qStart.bad[c])) worse[c] = 1, ++nWorse;
                             if (tets && !cfg.faceTetGateStrict && qt.tet[c] && !q.tet[c]) worse[c] = 1, ++nWorse;
+                        }
+                    }
+                    // [AUTO-BL] (v33.10) would strictLimits refuse a cell this gate lets pass?  Such a cell is inside the gate's
+                    // limits (not in qt.bad: valid, no pyramid flag) and beyond the user's: one of its faces is beyond the user's
+                    // non-orthogonality / skewness limit (the flags checkQuality gives with the user's limits; tracker
+                    // values, read only).  Counted until the first hit: from there on a strict pass may differ.
+                    if (vrStrictCould && !strictLimits && !vrStrictMatters)
+                    {
+                        const QualityTracker& T = *live();
+                        const int nFl = int(mesh.faces.size()), nIl = mesh.nInternal();
+                        long nStrict = 0; // integer count: the same in any order
+                        ParScope psS(nFl, 50000);
+#pragma omp parallel for num_threads(ompThreadsFor(nFl, 50000)) schedule(static) reduction(+ : nStrict)
+                        for (int f = 0; f < nFl; ++f)
+                        {
+                            if (!((f < nIl && T.ang[f] > cfg.maxNonOrtho) || T.skew[f] > cfg.maxSkewness)) continue;
+                            const int o = mesh.owner[f], nb = f < nIl ? mesh.neigh[f] : -1;
+                            if (!worse[o] && !qStart.bad[o]) ++nStrict;
+                            if (nb >= 0 && !worse[nb] && !qStart.bad[nb]) ++nStrict;
+                        }
+                        if (nStrict > 0) vrStrictMatters = true;
+                        if (std::getenv("PM_VERIFY")) // self-check (tests only): the cells strictLimits adds, from its own check
+                        {
+                            checkQuality(*live(), cfg.maxNonOrtho, cfg.maxSkewness, qtUser);
+                            long nRef = 0;
+                            for (int c = 0; c < nCl; ++c) nRef += qtUser.bad[c] && !qStart.bad[c] && !worse[c];
+                            checkQuality(*live(), gateNonOrtho, gateSkew, qtWork); // the gate's flags again (a function of the limits)
+                            if ((nRef > 0) != (nStrict > 0))
+                                throw std::runtime_error("PM_VERIFY: the read-only count of the strict volume-transition gate differs from its check");
                         }
                     }
                     if (!nWorse && !tets && !qt.negVol && !qt.negPyr && qt.openMax < 1e-9)
@@ -14903,7 +14990,10 @@ int main(int argc, char** argv)
             // request at the round the rule is applied: counted read-only in the BL stage; the gate not above the user's
             // limits, or no volume-transition improvement) it would build this mesh again: equal score, pass 1 kept (it
             // was built a third time before v33).  It is not built: same output, same record.
-            const bool sameLayers = cfg.jtEnd <= 0 || B.res.nSqueezeWouldEnd == 0;
+            // (v33.10) -1 with the count requested: the validity rounds never reached the round the rule is applied at (invalid
+            // prisms / inverted sides / intersections in every round, or 'layerConstant': the rule is off there).  The rounds
+            // of a pass with squeezeEnd are the same up to that round, so its rule is never applied either: same layers.
+            const bool sameLayers = cfg.jtEnd <= 0 || B.res.nSqueezeWouldEnd == 0 || (B.res.nSqueezeWouldEnd < 0 && B.par.squeezeCount > 0);
             if (!g_jt.autoPass && score > 0 && nearBl > 0 && forceLevel < 2 && sameLayers && !vrStrictMatters)
             {
                 g_jt.autoScore1 = score;
@@ -15375,6 +15465,8 @@ int main(int argc, char** argv)
         std::fflush(stdout);
         kernelStop();
         kernelStart();
+        memTrim(); // (v33.10) the released pass goes back to the system before the next one starts (a kept first pass stays)
+        memMark("nokta", "gecis-birakildi", 2);
     }
     catch (const std::exception& e)
     {

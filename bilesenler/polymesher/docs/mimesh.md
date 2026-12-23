@@ -90,6 +90,8 @@ Dosyalar (hepsi bağımsız yazıldı, Gmsh kodu kullanılmadı):
   uzun kenara metrikte 0.3'ten yakın olan üçgene (boydan dar şerit) eklenmez. Sınır
   noktalarına dokunmaz, sınıra nokta eklemez (komşu yüzlerin eğri ağları ortaktır). Tekrarlanabilir (aynı girdi, bit bit
   aynı ağ).
+  Kenar çevirme ve düzgünleştirme turlarında sonucu önceki denemeyle aynı olacak denemeler atlanır (ilgili noktalar ve
+  üçgenler değişmemişse; ağ bit bit aynı, `MIMESH_TRI2D_ATLAMA=0` kapatır; ölçüm: `docs/yuzey_iki_gecis.md`).
 - `mimesh/mm_surfmesh.hpp`: boyut alanı, eğri ve yüz ağı.
   - Boyut: `Mesh.MeshSizeMin/Max/Factor`, `MeshSizeFromCurvature` (2π'de N eleman), `MeshSizeExtendFromBoundary`
     (sınır boylarının yüz içine doğrusal aktarımı), `MinimumCircleNodes` / `MinimumCurveNodes`, boyut geri çağrısı ve

@@ -161,6 +161,11 @@ class Mesher
         R_ = Result{};
         metric_ = metric;
         opt_ = opt;
+        chg_.clear(), tChk_.clear(), pTry_.clear(), clock_ = 1;
+        {
+            static const bool off = [] { const char* e = std::getenv("MIMESH_TRI2D_ATLAMA"); return e && e[0] == '0'; }();
+            skipOn_ = !off;
+        }
         try
         {
             build(loops);
@@ -203,6 +208,24 @@ class Mesher
     std::vector<Tri> T_;
     std::vector<int> free_;
     int nSuper_ = 0;        // super triangle points: indices nB .. nB+2
+    // Tekrar atlama (flipAll / smooth): sonucu onceden bilinen denemeler yeniden hesaplanmaz, ag bit bit ayni kalir.
+    // chg_[p]: p noktasinin konumu / metrigi ya da bir ucgeni en son degistiginde saat; tChk_[t]: t ucgeninin butun
+    // kenarlari en son "cevirme yok" bulundugunda saat; pTry_[p]: p'nin duzgunlestirmesi en son reddedildiginde saat.
+    // Bir denemenin sonucu yalniz ilgili noktalarin P_ / M_ degerlerine ve yildizin ucgenlerine baglidir (metrik
+    // konumun saf islevi); hicbiri o zamandan beri degismediyse sonuc aynidir (yine ret).  0 = hic denenmedi.
+    std::vector<std::uint64_t> chg_, tChk_, pTry_;
+    std::uint64_t clock_ = 1;
+    bool skipOn_ = true;    // MIMESH_TRI2D_ATLAMA=0: atlama kapali (karsilastirma icin)
+    void touch(int p)
+    {
+        if (std::size_t(p) < chg_.size()) chg_[std::size_t(p)] = ++clock_;
+    }
+    void syncStamps()
+    {
+        if (chg_.size() < P_.size()) chg_.resize(P_.size(), ++clock_);
+        if (pTry_.size() < P_.size()) pTry_.resize(P_.size(), 0);
+        if (tChk_.size() < T_.size()) tChk_.resize(T_.size(), 0);
+    }
     std::size_t nB_ = 0;
     double scaleU_ = 1, scaleV_ = 1;
 
@@ -214,6 +237,8 @@ class Mesher
         else t = int(T_.size()), T_.emplace_back();
         T_[t].v = {a, b, c};
         pTri_[a] = pTri_[b] = pTri_[c] = t;
+        if (std::size_t(t) < tChk_.size()) tChk_[std::size_t(t)] = 0;
+        touch(a), touch(b), touch(c);
         return t;
     }
     void kill(int t)
@@ -640,6 +665,7 @@ class Mesher
         };
         fix(nBD, t, b, d), fix(nAB, t, a, b), fix(nDC, s, d, c), fix(nCA, s, c, a);
         pTri_[a] = t, pTri_[b] = t, pTri_[d] = t, pTri_[c] = s;
+        touch(a), touch(b), touch(c), touch(d);
         return true;
     }
 
@@ -870,12 +896,28 @@ class Mesher
 
     void flipAll()
     {
+        syncStamps();
         for (int pass = 0; pass < 20; ++pass)
         {
             int n = 0;
             for (int t = 0; t < int(T_.size()); ++t)
             {
                 if (T_[t].dead) continue;
+                if (skipOn_ && tChk_[std::size_t(t)])
+                {
+                    // hicbir kenari cevrilmemisti; kendi noktalari ve denenen kenarlarin karsi noktalari o zamandan
+                    // beri degismediyse sonuc ayni (komsu ucgeni degistiren her cevirme ortak iki noktayi da damgalar)
+                    const std::uint64_t c0 = tChk_[std::size_t(t)];
+                    bool same = chg_[std::size_t(T_[t].v[0])] < c0 && chg_[std::size_t(T_[t].v[1])] < c0 && chg_[std::size_t(T_[t].v[2])] < c0;
+                    for (int i = 0; i < 3 && same; ++i)
+                    {
+                        const int s = T_[t].n[i];
+                        if (s < 0 || T_[t].c[i] || s < t) continue;
+                        same = chg_[std::size_t(T_[s].v[edgeIndex(s, T_[t].v[(i + 1) % 3], T_[t].v[(i + 2) % 3])])] < c0;
+                    }
+                    if (same) continue;
+                }
+                bool flipped = false;
                 for (int i = 0; i < 3; ++i)
                 {
                     const int s = T_[t].n[i];
@@ -885,8 +927,9 @@ class Mesher
                     const double now = std::min(triQ(a, b, c), triQ(d, c, b));
                     if (detail::orient(P_[a], P_[b], P_[d]) <= 0 || detail::orient(P_[a], P_[d], P_[c]) <= 0) continue;
                     const double then = std::min(triQ(a, b, d), triQ(a, d, c));
-                    if (then > now + 1e-6 && flip(t, i)) { ++n; break; }
+                    if (then > now + 1e-6 && flip(t, i)) { ++n, flipped = true; break; }
                 }
+                tChk_[std::size_t(t)] = flipped ? 0 : ++clock_;
             }
             if (!n) break;
         }
@@ -898,11 +941,24 @@ class Mesher
         std::vector<char> bnd(np, 0);
         for (std::size_t i = 0; i < nB_; ++i) bnd[i] = 1;
         std::vector<int> st;
+        syncStamps();
         for (int p = int(nB_) + 3; p < np; ++p)
         {
             if (bnd[p] || pTri_[p] < 0 || T_[pTri_[p]].dead) continue;
             star(p, st);
             if (st.size() < 3) continue;
+            if (skipOn_ && pTry_[std::size_t(p)])
+            {
+                // son deneme reddedilmisti; yildizin hicbir noktasi (p dahil) o zamandan beri degismediyse yine reddedilir
+                const std::uint64_t c0 = pTry_[std::size_t(p)];
+                bool same = true;
+                for (std::size_t k = 0; k < st.size() && same; ++k)
+                {
+                    const auto& v = T_[st[k]].v;
+                    same = chg_[std::size_t(v[0])] < c0 && chg_[std::size_t(v[1])] < c0 && chg_[std::size_t(v[2])] < c0;
+                }
+                if (same) continue;
+            }
             // metric-weighted centroid of the neighbours
             double su = 0, sv = 0;
             int cnt = 0;
@@ -927,9 +983,14 @@ class Mesher
                     const auto& v = T_[t].v;
                     q1 = std::min(q1, detail::orient(P_[v[0]], P_[v[1]], P_[v[2]]) <= 0 ? -1.0 : triQ(v[0], v[1], v[2]));
                 }
-                if (q1 > q0 + 1e-9) goto accepted;
+                if (q1 > q0 + 1e-9)
+                {
+                    touch(p);
+                    goto accepted;
+                }
             }
             P_[p] = old, M_[p] = oldM;
+            pTry_[std::size_t(p)] = ++clock_;
         accepted:;
         }
     }

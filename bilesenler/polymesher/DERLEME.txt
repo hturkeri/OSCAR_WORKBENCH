@@ -63,12 +63,41 @@ cfg anahtarlari (hepsi istege bagli):
                                    3. pay asamasi: bolgede maxNonOrtho - min(3, 0.05 x maxNonOrtho) ustu yuzler icin hedef
                                       maxNonOrtho - min(8, 0.12 x maxNonOrtho), diger yuzler baslangic + 0.5 dereceyi gecemez;
                                       bolgenin en kotu acisi 0.5 dereceden fazla dusmezse geri alinir
-                                   Her adim tam denetimle karsilastirilir (goreli sayilar, onceye gore): acik hucre, yuz sirasi,
-                                   ters adim artamaz; 1000 x gecersiz yuz + sinir disi hucre azalmali. Kotu ayrisim teti ve
-                                   cok egri yuz (yalniz raporlanir) ancak iki katini asarsa veto eder. Geri alma kopyasiz
-                                   (tasinan noktalarin eski konumlari).
+                                      (v33.9) Ag ilk asamadan sonra hala basarisizsa pay asamasi denenmez (logda 'margin
+                                      stage: not tried'); bandi ilk denetimin yuz acilarindan okunur (ikinci tam denetim yok);
+                                      bantta 2000'den fazla yuz varsa denenmez
+                                   Her adim tam denetimle karsilastirilir (goreli sayilar, onceye gore): acik hucre (gecerlilik
+                                   esigi 1e-9'da karsilastirilir, yuvarlama duzeyinde degil), yuz sirasi, ters adim artamaz;
+                                   1000 x gecersiz yuz + sinir disi hucre azalmali. Kotu ayrisim teti ve cok egri yuz (yalniz
+                                   raporlanir) ancak iki katini asarsa veto eder. (v33.9) Ilk arama yalniz kotu ayrisim teti
+                                   sayisiyla reddedilirse ayni baslangictan, son denetimin tet testi cezaya eklenerek bir kez
+                                   daha aranir (logda 'searched again with these faces penalised'); aday o sonuctur. Geri alma
+                                   kopyasiz (tasinan noktalarin eski konumlari).
+                                   (v33.9) Arama ilerleme olmadan durur: bolge basarisizken ust uste 25 geciste bozuk yuz
+                                   sayisi dusmezse (logda 'the search stopped after N passes'), pay asamasinda ust uste 3
+                                   geciste en kotu aci 0.01 derece dusmezse. Ayni girdinin aramasi (ayni agi yeniden kuran
+                                   birlesim inceltme gecisi) yinelenmez (plr::repair bellegi; PM_LR_NOMEMO=1 kapatir).
+                                   Tani: PM_LR_DUMP=<dosya> (arama girdisi; tools/lr_harness.cpp tek basina kosturur),
+                                   PM_LR_STATS, PM_LR_TRACE.
                                    4. sonra gerekirse otomatik layerJunctionThinning gecisi (yukarida; 5 milyon hucre ustu
-                                      otomatik yapilmaz, logda yazar; esitlikte inceltmesiz ag tutulur)
+                                      otomatik yapilmaz, logda yazar; esitlikte inceltmesiz ag tutulur). (v33) Ilk gecis
+                                      bellekte tutulur, ikinci gecis daha iyi degilse geri yuklenir (ucuncu kez uretilmez).
+                                      (v33) Ikinci gecis ilkiyle ayni agi kuracaksa hic kurulmaz (logda 'a junction-thinning
+                                      pass would build the same mesh ...: not built, pass 1 is kept'). Ikinci gecis ilkinden
+                                      yalniz iki yerde ayrilir: BL gecerlilik turlarindaki 'end' kurali ve hacim gecisi
+                                      kapisinin kati siniri. (v33.10) Ikisi de ilk geciste salt okunur olarak sayilir:
+                                      - 'end' kurali: kuralin uygulanacagi turda istegin 'end' katinin altinda sutun yoksa,
+                                        ya da o tur hic gelmediyse (her turda gecersiz prizma / kesisim; layerConstant - sabit
+                                        ilk yukseklik kiplerinde varsayilan -: kural orada kapali) katmanlar aynidir. Onceden ikinci durum
+                                        'bilinmiyor' sayiliyor ve ag bosuna ikinci kez kuruluyordu (15 katmanli kanat govde:
+                                        ayni ag, ~190 s ve ilk gecisin bellekte tutulan agi).
+                                      - kati sinir: hacim gecisi iyilestirmesinin her aday turunda, kapinin gecirdigi ama
+                                        kati sinirin reddedecegi hucre (kullanici siniri disinda, asama basinda icinde) var mi
+                                        diye bakilir; hic yoksa iki gecisin kararlari tur tur aynidir. Onceden kapi kullanici
+                                        sinirinin ustundeyse (asama basinda sinir disi hucre varsa hep boyle) 'fark eder'
+                                        sayiliyordu.
+                                      Kisayol alindiginda yazilan ag, ikinci gecis kurulup esit puanla ilk gecise donuldugunde
+                                      yazilanla bayt bayt aynidir.
                                    Logda '[AUTO-BL] ...' satirlari ve '[AUTO-BL] ozet ...'; kayitta 'otomatik_bl'.
                                    SSAM-Gen5 (3 katman, anahtarsiz): MESH INVALID (sira ihlali 21, >70 derece 52 yuz) ->
                                    mesh valid, all quality limits met; ayrinti SURUM_NOTLARI_v31.txt.

@@ -21,11 +21,15 @@
 #include <TopLoc_Location.hxx>
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#ifdef __GLIBC__
+#include <malloc.h> // mallopt
+#endif
 
 namespace pm { namespace mimesh {
 
@@ -284,6 +288,24 @@ class PureSession final : public kern::Session
     {
         clearAll();
         defaults();
+        heapTuning();
+    }
+    // Bellek (yalniz glibc, yalniz 'mesher mimesh'): mmap esigi 1 MB'a sabitlenir. glibc'nin dinamik esigi, bosaltilan
+    // her buyuk blokla 32 MB'a kadar yukselir; ondan sonra MiMesh is parcaciklarinin (tet cekirdegi, yuzey) buyuk gecici
+    // dizileri is parcacigi arenalarindan ayrilir ve bosalinca sisteme donmez (malloc_trim sonrasi bile: kutu_300k, 4 is
+    // parcacigi, tet cikarimindan sonra RSS 183 MB; tek arenayla 97 MB). Sabit esikle 1 MB ve ustu her blok kendi
+    // eslemesidir ve free ile hemen geri verilir. Sonuca etkisi yoktur (yalniz ayiricinin bellegi nereden aldigi degisir);
+    // Gmsh yolunda uygulanmaz (orada HXT'nin okudugu ilklenmemis yigin icerigi icin M_PERTURB korumasi var, bkz.
+    // polyMesher.cpp HxtHeapFill). Kullanicinin MALLOC_MMAP_THRESHOLD_ ayari varsa dokunulmaz; kapatmak icin PM_MMAP_ESIK=0,
+    // baska deger icin PM_MMAP_ESIK=<bayt>. Olcum: docs/mimesh_bellek.md.
+    static void heapTuning()
+    {
+#ifdef __GLIBC__
+        if (std::getenv("MALLOC_MMAP_THRESHOLD_")) return;
+        long esik = 1L << 20;
+        if (const char* e = std::getenv("PM_MMAP_ESIK")) esik = std::atol(e);
+        if (esik > 0) mallopt(M_MMAP_THRESHOLD, int(esik));
+#endif
     }
     void finalize() override { clearAll(); }
     void clearAll() override
