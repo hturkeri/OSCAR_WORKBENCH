@@ -237,7 +237,8 @@ class Delaunay3
     bool alive(int t) const { return alive_[std::size_t(t)] != 0; }
     int vert(int t, int i) const { return tv_[4 * std::size_t(t) + std::size_t(i)]; }
     int nbr(int t, int i) const { return tn_[4 * std::size_t(t) + std::size_t(i)]; }
-    bool isProtectedFace(int a, int b, int c) const { return cFace_.count(tkey(a, b, c)) > 0; }
+    // (the masks first: a triple without their bits is not in the set, so the answer is the set's)
+    bool isProtectedFace(int a, int b, int c) const { return mayFace(a, b, c) && cFace_.count(tkey(a, b, c)) > 0; }
     int locateTet(const double* x) { return locate(x); }
     // walk only (no search of all tets): -1 when the walk leaves the triangulation (outside, or a concave hull between)
     int locateWalk(const double* x, int hint, std::size_t maxSteps = 20000)
@@ -765,6 +766,171 @@ class Delaunay3
         if (region.size() < alive_.size()) region.resize(alive_.size(), -1);
         for (int t : star(nv)) region[std::size_t(t)] = reg;
         return nv;
+    }
+    // on: every insertion lists the tets it makes (lastMade: those of the last successful insertion)
+    void trackMade(bool on) { trackMade_ = on, made_.clear(); }
+    const std::vector<int>& lastMade() const { return made_; }
+    // A sliver held by a SHORT PROTECTED EDGE: two boundary nodes much closer to each other than the size around them
+    // (a sliver face of the CAD model, a needle triangle of the surface mesh). A tet on such an edge of length e
+    // whose longest edge is L has shape <= sqrt(6) e / L whatever its other angles are, so no flip and no move of a
+    // far point repairs it: its other vertices have to be near the edge. Whether an inner point lies that near is
+    // not decided by the size function (the point density follows the size, e is far below it), so it used to depend
+    // on the order the points were inserted in. This puts one point in: inside T, on the segment from the middle of the
+    // short edge to the middle of the opposite edge, by an ordinary (constrained Delaunay) insertion; of a few
+    // places on the segment the one with the best worst new tet, and only when the tets it makes are better than
+    // the ones it removes (worst shape higher, no more tets at or below 'goal' than before). A place closer than
+    // 'minOff' x e to the short edge is not tried (a point that close to the surface would be a sliver of its own).
+    // Returns the new point (free), or -1.
+    int needleSplit(int T, std::vector<int>& region, double goal, double minOff = 3.0)
+    {
+        if (jr_.on || splitOnly_ || T < 0 || std::size_t(T) >= alive_.size() || !alive_[std::size_t(T)]) return -1;
+        const int reg = region[std::size_t(T)];
+        const std::array<int, 4> v{tv_[4 * std::size_t(T)], tv_[4 * std::size_t(T) + 1], tv_[4 * std::size_t(T) + 2], tv_[4 * std::size_t(T) + 3]};
+        auto len = [&](int a, int b) { return std::sqrt((P(a)[0] - P(b)[0]) * (P(a)[0] - P(b)[0]) + (P(a)[1] - P(b)[1]) * (P(a)[1] - P(b)[1]) + (P(a)[2] - P(b)[2]) * (P(a)[2] - P(b)[2])); };
+        int si = 0, sj = 1;
+        double e = 1e300, L = 0;
+        for (int i = 0; i < 4; ++i)
+            for (int j = i + 1; j < 4; ++j)
+            {
+                const double l = len(v[std::size_t(i)], v[std::size_t(j)]);
+                L = std::max(L, l);
+                if (l < e) e = l, si = i, sj = j;
+            }
+        // held by the short edge: protected, and the bound sqrt(6) e / L is itself poor
+        if (!(e > 0) || !cEdge_.count(ekey(v[std::size_t(si)], v[std::size_t(sj)])) || !(std::sqrt(6.0) * e / L < 2 * goal)) return -1;
+        int o[2], k = 0;
+        for (int i = 0; i < 4; ++i)
+            if (i != si && i != sj) o[k++] = v[std::size_t(i)];
+        double m[3], d[3], D = 0;
+        for (int q = 0; q < 3; ++q)
+        {
+            m[q] = 0.5 * (P(v[std::size_t(si)])[q] + P(v[std::size_t(sj)])[q]);
+            d[q] = 0.5 * (P(o[0])[q] + P(o[1])[q]) - m[q];
+            D += d[q] * d[q];
+        }
+        D = std::sqrt(D);
+        if (rctx_.empty()) rctx_.resize(1);
+        ResCtx& c = rctx_[0];
+        if (c.mark.size() < alive_.size()) c.mark.resize(alive_.size() + alive_.size() / 2 + 4096, 0u);
+        if (cs_.size() < tv_.size()) cs_.resize(tv_.size(), std::numeric_limits<double>::quiet_NaN());
+        const int np = int(p_.size() / 3);
+        double best[3] = {0, 0, 0}, bestQ = -1;
+        std::size_t bestBad = ~std::size_t(0);
+        static const bool trace = std::getenv("MIMESH_TET_IGNE_IZ") != nullptr; // every place tried
+        p_.resize(p_.size() + 3); // the candidate point, for shape()
+        for (double f : {0.5, 0.35, 0.25, 0.18, 0.12, 0.08})
+        {
+            if (f * D < minOff * e) continue;
+            double* w = &p_[3 * std::size_t(np)];
+            for (int q = 0; q < 3; ++q) w[q] = m[q] + f * d[q];
+            if (!resProbe(c, w, T))
+            {
+                if (trace) std::fprintf(stderr, "      [igne] tet %d f %.2f: eklenemez (bosluk %zu tet)\n", T, f, c.cav.size());
+                continue; // (not in T to rounding, or not insertable)
+            }
+            double qOld = 1e300, qNew = 1e300;
+            std::size_t badOld = 0, badNew = 0;
+            bool same = true;
+            for (int t : c.cav)
+            {
+                same = same && std::size_t(t) < region.size() && region[std::size_t(t)] == reg;
+                const double q = shape(t);
+                qOld = std::min(qOld, q), badOld += !(q > goal);
+            }
+            if (!same) continue;
+            for (const RFace& bf : c.bnd)
+            {
+                const double q = shape(bf.a, bf.b, bf.c, np);
+                qNew = std::min(qNew, q), badNew += !(q > goal);
+            }
+            if (trace) std::fprintf(stderr, "      [igne] tet %d f %.2f: bosluk %zu tet (en kotu %.4f, %zu kotu) -> %zu tet (en kotu %.4f, %zu kotu)\n", T, f, c.cav.size(), qOld, badOld, c.bnd.size(), qNew, badNew);
+            if (!(qNew > qOld + 1e-9) || badNew > badOld) continue;
+            if (badNew < bestBad || (badNew == bestBad && qNew > bestQ)) bestBad = badNew, bestQ = qNew, best[0] = w[0], best[1] = w[1], best[2] = w[2];
+        }
+        p_.resize(p_.size() - 3);
+        if (bestQ < 0) return -1;
+        const int nv = addSteinerNear(best[0], best[1], best[2], T);
+        if (nv < 0) return -1;
+        if (region.size() < alive_.size()) region.resize(alive_.size(), -1);
+        for (int t : star(nv)) region[std::size_t(t)] = reg;
+        return nv;
+    }
+    // diagnostics (MIMESH_TET_KOTU_IZ=1): why the sliver T stays - per edge: length, protected, ring (size, closed, one
+    // region), the best worst shape of a single ring re-triangulation and of a point at the ring's centre
+    void sliverDiag(int T, const std::vector<int>& region, std::FILE* f)
+    {
+        const int reg = region[std::size_t(T)];
+        const std::array<int, 4> v{tv_[4 * std::size_t(T)], tv_[4 * std::size_t(T) + 1], tv_[4 * std::size_t(T) + 2], tv_[4 * std::size_t(T) + 3]};
+        double g[3] = {0, 0, 0};
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 3; ++k) g[k] += P(v[std::size_t(i)])[k] / 4;
+        int nb = 0, npf = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const int u = tn_[4 * std::size_t(T) + std::size_t(i)];
+            if (u < 0 || std::size_t(u) >= region.size() || region[std::size_t(u)] != reg) ++nb;
+            int w[3], k = 0;
+            for (int j = 0; j < 4; ++j)
+                if (j != i) w[k++] = v[std::size_t(j)];
+            if (cFace_.count(tkey(w[0], w[1], w[2]))) ++npf;
+        }
+        std::fprintf(f, "    [kotu] tet %d sekil %.4f merkez %.4f %.4f %.4f dugum %d %d %d %d sinir yuzu %d korunan yuz %d\n", T, shape(T), g[0], g[1], g[2], v[0], v[1], v[2], v[3], nb, npf);
+        std::vector<int> Tr, V;
+        std::vector<std::vector<std::array<int, 3>>> tris;
+        const int np = int(p_.size() / 3);
+        for (int i = 0; i < 4; ++i)
+            for (int j = i + 1; j < 4; ++j)
+            {
+                const int s = v[std::size_t(i)], t = v[std::size_t(j)];
+                const double L = std::sqrt((P(s)[0] - P(t)[0]) * (P(s)[0] - P(t)[0]) + (P(s)[1] - P(t)[1]) * (P(s)[1] - P(t)[1]) + (P(s)[2] - P(t)[2]) * (P(s)[2] - P(t)[2]));
+                const bool prot = cEdge_.count(ekey(s, t)) != 0;
+                const bool rg = ring(s, t, Tr, V);
+                const bool closed = rg && V.size() == Tr.size();
+                bool same = true;
+                for (int x : Tr) same = same && std::size_t(x) < region.size() && region[std::size_t(x)] == reg;
+                double qFlip = -1, qPt = -1, qRingMin = 1e300;
+                for (int x : Tr) qRingMin = std::min(qRingMin, shape(x));
+                if (closed && same && V.size() >= 3 && V.size() <= 8)
+                {
+                    if (V.size() <= 7)
+                    {
+                        ringTriangulations(0, int(V.size()) - 1, tris);
+                        for (auto& tr : tris)
+                            for (int sigma : {1, -1})
+                            {
+                                double q = 1e300;
+                                for (std::size_t k = 0; k < tr.size(); ++k)
+                                {
+                                    const int A = V[std::size_t(tr[k][0])], B = V[std::size_t(tr[k][1])], C = V[std::size_t(tr[k][2])];
+                                    q = std::min(q, sigma > 0 ? shape(A, B, C, s) : shape(B, A, C, s));
+                                    q = std::min(q, sigma > 0 ? shape(B, A, C, t) : shape(A, B, C, t));
+                                }
+                                qFlip = std::max(qFlip, q);
+                            }
+                    }
+                    p_.resize(p_.size() + 3);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        double c = 0;
+                        for (int x : V) c += P(x)[k];
+                        p_[3 * std::size_t(np) + std::size_t(k)] = (c + P(s)[k] + P(t)[k]) / double(V.size() + 2);
+                    }
+                    qPt = 1e300;
+                    for (int x : Tr)
+                    {
+                        const int* w = &tv_[4 * std::size_t(x)];
+                        for (int m = 0; m < 4; ++m)
+                        {
+                            if (w[m] != s && w[m] != t) continue;
+                            int n[4] = {w[0], w[1], w[2], w[3]};
+                            n[m] = np;
+                            qPt = std::min(qPt, shape(n[0], n[1], n[2], n[3]));
+                        }
+                    }
+                    p_.resize(p_.size() - 3);
+                }
+                std::fprintf(f, "      kenar %d-%d boy %.4f %s halka %s n=%zu %s enKotuHalka %.3f | takas %.3f nokta %.3f\n", s, t, L, prot ? "KORUNAN" : "serbest", !rg ? "yok" : closed ? "kapali" : "acik", Tr.size(), same ? "tekBolge" : "cokBolge", qRingMin, qFlip, qPt);
+            }
     }
     // move the free vertex x so that the worst SHAPE of its star rises: towards the mean of its neighbours, and away
     // from the opposite face of its worst tet (a sliver of three fixed points and x is only opened by lifting x off
@@ -2529,6 +2695,8 @@ class Delaunay3
     std::vector<std::pair<std::uint64_t, int>> pairBuf_; // (edge key, 4 * tet + face)
     std::vector<std::pair<std::uint64_t, int>> ptab_;    // pairing table
     std::vector<std::uint64_t> edgeBuf_;
+    bool trackMade_ = false; // insert() lists its new tets in made_ (trackMade / lastMade)
+    std::vector<int> made_;
     // replace() scratch
     std::vector<std::array<int, 3>> rF_;
     std::vector<std::uint64_t> rE_;
@@ -2862,6 +3030,7 @@ class Delaunay3
     // and must keep every protected edge, else nothing changes and false is returned
     bool insert(int pv)
     {
+        if (trackMade_) made_.clear();
         const double* p = P(pv);
         const int t0 = locate(p);
         if (t0 < 0) return false;
@@ -2990,6 +3159,7 @@ class Delaunay3
             const int vv[3] = {f.a, f.b, f.c};
             for (int i = 0; i < 3; ++i) pairs.push_back({key(vv[(i + 1) % 3], vv[(i + 2) % 3]), 4 * t + i});
             last_ = t;
+            if (trackMade_) made_.push_back(t);
         }
         // pair by an open-addressing table (each edge key comes twice)
         {

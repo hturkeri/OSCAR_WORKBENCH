@@ -917,6 +917,10 @@ class HybridMesher final : public kern::Mesher
         // (zero volume to rounding: polyMesher takes all its cap seeds back for one of them); the merely poor ones are
         // polyMesher's (its local seed repair moves the seed), as before: flips in the cap / seed layer left cells below
         // the limits in the dual (tests/mimesh_kapi.sh, parcali_sektor). Slivers without a seed are all repaired here
+        // a sliver held by a short boundary edge (a CAD sliver face far below the size) gets a point beside the edge
+        // (mm_tet.hpp: needleSplit). Off by default (the dual's OQ count is not better everywhere); MIMESH_TET_IGNE=1: on
+        o.sliverNeedleSplit = 0;
+        if (const char* e = std::getenv("MIMESH_TET_IGNE")) o.sliverNeedleSplit = std::atof(e) > 0 ? (std::atof(e) == 1 ? 0.11 : std::atof(e)) : 0;
         o.sliverEmbeddedBelow = 1e-9;
         if (const char* e = std::getenv("MIMESH_TET_TOHUM_ALT")) o.sliverEmbeddedBelow = std::atof(e);
         if (const char* e = std::getenv("MIMESH_TET_HALKA_ALT")) o.sliverRingBelow = std::atof(e);

@@ -280,6 +280,10 @@ struct TetMeshOptions
     double sliverEmbeddedBelow = 1e300; // sliverChain: a sliver with an embedded input point (on no boundary triangle) is repaired only below this shape
     double sliverRingBelow = 1e300; // sliverRingSplit: only the slivers below this shape get a point (the others stay)
     double sliverRingSplit = 0; // sliverChain: > 0: a sliver the chains leave gets a point inside the ring of one of its edges when every new tet is above this shape
+    // sliverChain: > 0: a sliver held by a short protected edge (two boundary nodes far closer than the size around
+    // them) that is still below this shape after the steps above gets a point beside that edge when the tets it
+    // makes are better than the ones it removes (Delaunay3::needleSplit; docs/tet_rezervasyon.md, section 5)
+    double sliverNeedleSplit = 0;
     // grid points and refinement points go in by reservation rounds on all threads (Delaunay3::resRound; the same mesh
     // for every thread count). false (or MIMESH_TET_REZERV=0): the grid by 'blocks', the refinement one by one.
     // Off unless asked for (MIMESH_TET_REZERV=1): the mesh is another one of the same tet quality, and the coarse
@@ -291,7 +295,7 @@ struct TetMeshOptions
 
 struct ChainTotals
 {
-    std::size_t bad = 0, left = 0, moves = 0, fixed = 0, flips = 0, splits = 0;
+    std::size_t bad = 0, left = 0, moves = 0, fixed = 0, flips = 0, splits = 0, needles = 0;
 };
 inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshOptions& opt = TetMeshOptions())
 {
@@ -304,6 +308,7 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
     int resWindow = std::max(16, opt.reserveWindow), resGrow = 8;
     if (const char* e = std::getenv("MIMESH_TET_REZERV_PENCERE")) resWindow = std::max(16, std::atoi(e));
     if (const char* e = std::getenv("MIMESH_TET_REZERV_BUYUME")) resGrow = std::max(1, std::atoi(e));
+    static const bool carryRegions = [] { const char* e = std::getenv("MIMESH_TET_BOLGE_TASI"); return !(e && e[0] == '0'); }();
     bool resInheritAll = false;
     if (const char* e = std::getenv("MIMESH_TET_REZERV_BOLGE")) resInheritAll = std::atoi(e) != 0;
     auto resLine = [&](const char* w, const Delaunay3& d) {
@@ -746,6 +751,11 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
             resLine("inceltme", dt);
         }
         else
+        {
+        // (one by one. The region of every new tet as the flood of classifyTets would give it is kept beside the
+        // region array the candidates are tested with: a new tet takes the region of its cavity, which never
+        // crosses a protected face. MIMESH_TET_BOLGE_TASI=0: the flood after the pass, as before - the same regions)
+        if (carryRegions) regionTrue = region, regionCarried = true, dt.trackMade(true);
         for (const Cand& k : cand)
         {
             if (zaman && ++seenC % 1000000 == 0)
@@ -770,10 +780,18 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                 return d2 < 0.25 * m * m;
             });
             if (close) continue;
+            const int rt = regionCarried ? regionTrue[std::size_t(T)] : -1;
             if (dt.addSteinerNear(k.x[0], k.x[1], k.x[2], T) < 0) continue;
             grid.add(k.x), gridH.push_back(k.h);
             ++added;
             if (region.size() < dt.slots()) region.resize(dt.slots(), -1);
+            if (regionCarried)
+            {
+                if (regionTrue.size() < dt.slots()) regionTrue.resize(dt.slots(), -1);
+                for (int m : dt.lastMade()) regionTrue[std::size_t(m)] = rt;
+            }
+        }
+        dt.trackMade(false);
         }
         rep.passes = std::size_t(pass + 1);
         if (zaman) std::fprintf(stderr, "  [tet] inceltme turu %d: aday %zu, eklenen %zu\n", pass, cand.size(), added);
@@ -1158,12 +1176,24 @@ inline TetMeshReport meshTets(const TetInput& in, TetOutput& out, const TetMeshO
                     }
                 }
                 ct.splits += splitNow;
-                if (!movedNow && !cs.fixed && !splitNow) break;
+                std::size_t needleNow = 0;
+                if (opt.sliverNeedleSplit > 0)
+                {
+                    collect();
+                    for (auto& b : bad)
+                    {
+                        if (!still(b)) continue; // gone with an earlier point
+                        if (dt.needleSplit(b.second, region, opt.sliverNeedleSplit) >= 0) ++needleNow, ++rep.splits;
+                    }
+                    if (pinned.size() < dt.numAllPoints()) pinned.resize(dt.numAllPoints(), char(0)); // (the new points are free)
+                }
+                ct.needles += needleNow;
+                if (!movedNow && !cs.fixed && !splitNow && !needleNow) break;
             }
             for (std::size_t t = 0; t < dt.slots(); ++t)
                 ct.left += dt.alive(int(t)) && t < region.size() && region[t] >= 0 && dt.shape(int(t)) < opt.sliverChain;
             rep.chainBad = ct.bad, rep.chainFixed = ct.bad - std::min(ct.bad, ct.left);
-            if (zaman) std::fprintf(stderr, "  [tet] ince tet onarimi: %zu kotu tet (sekil < %.3g) -> %zu; %zu nokta tasindi, %zu zincir (%zu takas), %zu halka noktasi\n", ct.bad, opt.sliverChain, ct.left, ct.moves, ct.fixed, ct.flips, ct.splits);
+            if (zaman) std::fprintf(stderr, "  [tet] ince tet onarimi: %zu kotu tet (sekil < %.3g) -> %zu; %zu nokta tasindi, %zu zincir (%zu takas), %zu halka noktasi, %zu kisa kenar noktasi\n", ct.bad, opt.sliverChain, ct.left, ct.moves, ct.fixed, ct.flips, ct.splits, ct.needles);
         }
         // a FLAT tet of four fixed points (zero volume to rounding: two edge nodes of a periodic face and their images on
         // the other side of a sector through its axis are coplanar, the Delaunay tet of the four is flat) cannot be
@@ -1258,6 +1288,20 @@ output:
             if (!k.first) k.second = q;
             ++k.first, k.second = std::min(k.second, q);
         }
+        // MIMESH_TET_KOTU_IZ=1: every tet below shape 0.11 with the state of its six edges (Delaunay3::sliverDiag)
+        if (std::getenv("MIMESH_TET_KOTU_IZ"))
+            for (std::size_t t = 0; t < dt.slots(); ++t)
+                if (dt.alive(int(t)) && region[t] >= 0 && dt.shape(int(t)) < 0.11)
+                {
+                    char kd[5] = {0, 0, 0, 0, 0};
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const int x = dt.vert(int(t), i);
+                        kd[i] = x < int(in.numPoints()) ? (emb[std::size_t(x)] ? 'T' : 'Y') : (std::size_t(x) < pinned.size() && pinned[std::size_t(x)]) ? 'K' : 'I';
+                    }
+                    std::fprintf(stderr, "    [kotu] tur %s h %.3f %.3f %.3f %.3f\n", kd, size(dt.point(dt.vert(int(t), 0))), size(dt.point(dt.vert(int(t), 1))), size(dt.point(dt.vert(int(t), 2))), size(dt.point(dt.vert(int(t), 3))));
+                    dt.sliverDiag(int(t), region, stderr);
+                }
         std::fprintf(stderr, "  [tet] kotu tet dokumu (sekil < 0.1; Y sinir, T tohum, K kurtarma, I ic nokta: adet / en kotu):");
         for (auto& [k, v] : kinds) std::fprintf(stderr, " %s %d/%.2g", k.c_str(), v.first, v.second);
         std::fprintf(stderr, "\n");

@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#ifndef M_PI // (not in <cmath> of a strict ISO C++ build, e.g. MinGW -std=c++17)
+#define M_PI 3.14159265358979323846
+#endif
 
 using namespace pm::mimesh;
 static int nPass = 0, nFail = 0;
@@ -306,6 +309,79 @@ int main()
             check((w + "hacim korunuyor").c_str(), std::abs(V / std::abs(vSurf) - 1) < 1e-9);
             if (variant == 2 || variant == 21) check((w + "duz tet bir noktayla bolundu").c_str(), m.splits >= 1);
         }
+    }
+    {
+        // needleSplit: a short protected edge (two nodes 0.03 apart on the axis) of half a wheel of far points (radius
+        // ~1.3; the two on the hull at 0.45, as the needle triangles of a surface): every tet on it has shape <= sqrt(6) e / L. A point beside the edge raises the worst shape
+        // of the tets it replaces; the triangulation stays valid, and a tet without a short protected edge is refused
+        std::vector<double> x{0, 0, -0.015, 0, 0, 0.015};
+        for (int i = 0; i < 6; ++i)
+        {
+            // (half a wheel: the short edge lies on the hull, as a boundary edge does)
+            const double a = 3.141592653589793 * (0.08 + 0.84 * i / 5), r = (i == 0 || i == 5 ? 0.45 : 1.3) + 0.03 * i; // (near on the hull: the needle triangles)
+            x.push_back(r * std::cos(a)), x.push_back(r * std::sin(a)), x.push_back(0.02 * (i % 2));
+        }
+        x.push_back(0.1), x.push_back(0.3), x.push_back(1.2), x.push_back(-0.1), x.push_back(0.3), x.push_back(-1.2);
+        Delaunay3 d(x);
+        d.dropFar();
+        check("igne: baslangic gecerli", d.valid());
+        std::vector<int> region(d.slots(), 0);
+        int T = -1, other = -1;
+        double q0 = 1e300;
+        for (std::size_t t = 0; t < d.slots(); ++t)
+        {
+            if (!d.alive(int(t))) continue;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) q0 = std::min(q0, d.shape(int(t))), T = int(t);
+            else other = int(t);
+        }
+        check("igne: kisa kenarda tet var ve kotu", T >= 0 && q0 < 0.11);
+        check("igne: korunmayan kisa kenar reddedilir", T >= 0 && d.needleSplit(T, region, 0.11) < 0);
+        d.protectEdge(0, 1);
+        check("igne: kisa kenari olmayan tet reddedilir", other >= 0 && d.needleSplit(other, region, 0.11) < 0);
+        const std::size_t np0 = d.numAllPoints();
+        int nv = -1;
+        for (std::size_t t = 0; t < d.slots() && nv < 0; ++t) // (the first tet on the edge that takes a point)
+        {
+            if (!d.alive(int(t))) continue;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) nv = d.needleSplit(int(t), region, 0.11);
+        }
+        check("igne: nokta eklendi", nv >= 0 && d.numAllPoints() == np0 + 1);
+        check("igne: ag gecerli", d.valid());
+        double q1 = 1e300;
+        bool regOk = region.size() >= d.slots();
+        for (std::size_t t = 0; t < d.slots() && regOk; ++t)
+        {
+            if (!d.alive(int(t))) continue;
+            regOk = region[t] == 0;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) q1 = std::min(q1, d.shape(int(t)));
+        }
+        check("igne: yeni tetlerin bolgesi tasindi", regOk);
+        check("igne: kisa kenardaki en kotu tet iyilesti", nv >= 0 && q1 > q0 + 1e-6);
+    }
+    {
+        // lastMade: the tets of the last insertion, when tracking is on
+        std::vector<double> x;
+        std::mt19937 g2(11);
+        std::uniform_real_distribution<double> U2(0, 1);
+        for (int i = 0; i < 200; ++i)
+            for (int k = 0; k < 3; ++k) x.push_back(U2(g2));
+        Delaunay3 d(x);
+        d.trackMade(true);
+        const int v = d.addSteiner(0.5, 0.5, 0.5);
+        bool all = v >= 0 && !d.lastMade().empty();
+        std::size_t starN = 0;
+        for (std::size_t t = 0; t < d.slots(); ++t)
+            if (d.alive(int(t)))
+                for (int i = 0; i < 4; ++i) starN += d.vert(int(t), i) == v;
+        for (int t : d.lastMade()) all = all && d.alive(t) && (d.vert(t, 0) == v || d.vert(t, 1) == v || d.vert(t, 2) == v || d.vert(t, 3) == v);
+        check("lastMade: son eklemenin tetleri (yildizin tamami)", all && starN == d.lastMade().size());
+        d.trackMade(false);
     }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;
