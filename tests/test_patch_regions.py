@@ -720,3 +720,59 @@ def _retry(fn, *args):
         except PermissionError:
             if k == 4:
                 raise
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_signature_changes_names_the_setting(monkeypatch, comp):
+    _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    a = {"boundaries": [{"name": "inlet", "velocity": 1.0}, {"name": "wall", "t": 300}],
+         "models": {"fgm": {"table": "a"}, "energy": True}}
+    b = {"boundaries": [{"name": "inlet", "velocity": 2.0}, {"name": "wall", "t": 300}],
+         "models": {"fgm": {"table": "b"}, "energy": True}}
+    assert mw._signature_changes(a, b) == ["boundaries.inlet.velocity", "models.fgm.table"]
+    assert mw._signature_changes(a, a) == []
+
+
+@pytest.mark.parametrize("comp", ["oscar", "mihad_corrected"])
+def test_calculate_offers_reconstruct_then_continues(monkeypatch, comp, tmp_path):
+    """Sınır/model ayarı değişmiş ayrıştırılmış vaka: uyarıp durmak yerine reconstructPar -time t, sonra Calculate."""
+    from PySide6.QtWidgets import QMessageBox
+    from types import SimpleNamespace
+    from pathlib import Path
+    from test_live_all_fields import _Settings
+    model, cw, pd = _fs(monkeypatch, comp)
+    from foamstudio.ui import mainwindow as mw
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    case = tmp_path / "case"
+    (case / "0").mkdir(parents=True)
+    (case / "0" / "U").write_text("u0")
+    win = mw.MainWindow(_Settings(), None)
+    win._session_timer.stop()
+    monkeypatch.setattr(win, "reload_graphics", lambda *a, **kw: None)
+    monkeypatch.setattr(win, "_save_session", lambda *a, **kw: None)
+    win.open_case(case)
+    inst = SimpleNamespace(exe=lambda a: Path("C:/of/bin") / f"{a}.exe", mpi_bin=Path("C:/of/mpi/bin"),
+                           environment=lambda: {}, version="v2106", windows_binaries=True, parallel_available=True,
+                           has_lib=lambda n: False, has_app=lambda n: True, wm_options="x")
+    monkeypatch.setattr(win, "inst", inst)
+    monkeypatch.setattr(win, "require_mesh", lambda *a: True)
+    monkeypatch.setattr(win, "require_foam", lambda *a: True)
+    monkeypatch.setattr(win, "fgm_prepare_then", lambda *a: False)
+    monkeypatch.setattr(cw.CaseWriter, "check", lambda s: [])
+    monkeypatch.setattr(cw.CaseWriter, "parallel_restart_time", lambda s, cores: "0.011")
+    win.model.run.cores = 4
+    win._restart_field_baseline = {"boundaries": [{"name": "inlet", "velocity": 1.0}]}
+    monkeypatch.setattr(cw.CaseWriter, "restart_field_signature",
+                        lambda s: {"boundaries": [{"name": "inlet", "velocity": 2.0}]})
+    jobs = []
+    monkeypatch.setattr(win.runner, "submit", lambda job: jobs.append(job))
+    win.calculate()
+    assert len(jobs) == 1 and jobs[0].app == "reconstructPar" and jobs[0].args == ["-time", "0.011"]
+    again = []
+    monkeypatch.setattr(mw.QTimer, "singleShot", staticmethod(lambda ms, fn: again.append(fn)))
+    (case / "0.011").mkdir()
+    (case / "0.011" / "U").write_text("u")
+    jobs[0].on_done(0)
+    assert again == [win.calculate]
+    win.dirty = False

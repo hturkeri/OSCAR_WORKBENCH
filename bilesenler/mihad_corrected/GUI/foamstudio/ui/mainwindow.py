@@ -131,6 +131,22 @@ def _is_time_name(name: str) -> bool:
         return False
 
 
+def _signature_changes(old, new, prefix: str = "", depth: int = 3) -> list[str]:
+    """Dotted names of the restart-signature entries that differ (for the Calculate message)."""
+    if isinstance(old, dict) and isinstance(new, dict) and depth > 0:
+        out = []
+        for k in sorted(set(old) | set(new), key=str):
+            out += _signature_changes(old.get(k), new.get(k), f"{prefix}{k}.", depth - 1)
+        return out
+    if isinstance(old, list) and isinstance(new, list) and depth > 0 and len(old) == len(new):
+        out = []
+        for i, (a, b) in enumerate(zip(old, new)):
+            name = (a.get("name") if isinstance(a, dict) else None) or str(i)
+            out += _signature_changes(a, b, f"{prefix}{name}.", depth - 1)
+        return out
+    return [] if old == new else [prefix.rstrip(".") or "settings"]
+
+
 class MainWindow(FGMActions, QMainWindow):
     def __init__(self, settings, inst: FoamInstallation | None):
         super().__init__()
@@ -1257,7 +1273,8 @@ class MainWindow(FGMActions, QMainWindow):
                 b.zone_type = guess_zone_type(p.name, p.type)
             new.append(b)
         self.model.boundaries = new
-        zones = info.cell_zones or ["fluid"]
+        # patch_ignition is the Patch's fgmIgnition cell set, not a material zone
+        zones = [z for z in info.cell_zones if z != self.AUTO_ZONE] or ["fluid"]
         oldz = {z.name: z for z in self.model.cell_zones}
         mat = self.model.materials[0].name
         self.model.cell_zones = [oldz.get(z) or CellZone(z, mat) for z in zones]
@@ -2493,9 +2510,37 @@ class MainWindow(FGMActions, QMainWindow):
                 # A manual reconstruction already preserved this checkpoint.
                 w.restart_time = None
             else:
-                QMessageBox.warning(self, "Calculate",
-                    "Boundary or field-defining model settings changed. Use Results > Reconstruct Case once before "
-                    "restarting with changed boundary conditions. Existing processor results were preserved.")
+                changed = _signature_changes(baseline, w.restart_field_signature()) if baseline else []
+                what = f" ({', '.join(changed[:6])}{', ...' if len(changed) > 6 else ''})" if changed else ""
+                if changed:
+                    self.console.write(f"Changed since the case was opened / last run: {', '.join(changed)}")
+                r = QMessageBox.question(
+                    self, "Calculate",
+                    f"Boundary or field-defining model settings changed{what}.\n\n"
+                    f"The processor results of time {w.restart_time} (with any patch) are reconstructed into the "
+                    "case folder once, then the calculation continues from them with the changed settings.\n\n"
+                    "Reconstruct now and continue?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if r != QMessageBox.Yes:
+                    self.console.write("Calculate cancelled; processor results were preserved "
+                                       "(Results > Reconstruct Case, then Calculate).")
+                    return
+                if not self.inst.has_app("reconstructPar"):
+                    QMessageBox.warning(self, "Calculate", "reconstructPar is missing from the selected "
+                                                           "OpenFOAM installation.")
+                    return
+                t = str(w.restart_time)
+                self.console.write(f"Reconstructing time {t} into the case folder before the calculation ...")
+
+                def rebuilt(code):
+                    if code == 0 and self.writer().latest_time() >= float(t):
+                        QTimer.singleShot(0, self.calculate)
+                    else:
+                        self.console.error(f"reconstructPar failed (exit code {code}), see log.reconstructPar; "
+                                           "the calculation was not started.")
+
+                self.runner.submit(FoamJob("reconstructPar", ["-time", t], log_name="log.reconstructPar",
+                                           on_done=rebuilt))
                 return
         tdir = w.latest_time_dir()
         if tdir is None:
