@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import polymesh
+from ..core import polymesh, retention
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -1996,6 +1996,10 @@ class MainWindow(FGMActions, QMainWindow):
                                "(report: OSCAR_debug.md in the case folder after the run).")
             for job in jobs:
                 job.env = {**(job.env or {}), **dbg_env}
+        try:
+            retention.begin(w)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.console.warn(f"Old results will not be cleaned up after this run: {exc}")
         if not self._submit_solver_jobs(jobs, w):
             return
         self.rb_stop.setEnabled(True)
@@ -2607,6 +2611,9 @@ class MainWindow(FGMActions, QMainWindow):
         except OSError:
             pass
         self._write_debug_report()
+        # Not while a paused solver exits for Patch / Close: those still check their checkpoint.
+        if code == 0 and self._pause_state == "running":
+            self._prune_results()
         self.pages["run-calculation"].refresh()
         if (self._pause_state != "stopping" or not self._memory_pause) and (
                 self.graphics.data is not None or self.settings.get("display_mesh", True, bool)):
@@ -2617,6 +2624,17 @@ class MainWindow(FGMActions, QMainWindow):
             notice.setAttribute(Qt.WA_DeleteOnClose)
             notice.open()
             self._completion_notice = notice
+
+    def _prune_results(self):
+        """Keep only the most recent results (Calculation Activities) after a clean end of the solver."""
+        try:
+            removed = retention.prune(self.writer())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.console.warn(f"Old results could not be cleaned up: {exc}")
+            return
+        if removed:
+            self.console.write(f"Old results deleted (the last {retention.keep_count(self.model.run)} are kept): "
+                               + ", ".join(removed))
 
     def _write_debug_report(self):
         """Debug mode: OSCAR_debug.json / .md in the case folder (core/debugreport)."""

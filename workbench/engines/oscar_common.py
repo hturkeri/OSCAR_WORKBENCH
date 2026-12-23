@@ -147,7 +147,7 @@ def load_foamstudio(settings) -> SimpleNamespace:
         module = module_from_spec(spec)
         sys.modules[pkg] = module
         spec.loader.exec_module(module)
-        names = ("model", "casewriter", "polymesh", "foamenv", "logparse", "fluentmsh")
+        names = ("model", "casewriter", "polymesh", "foamenv", "logparse", "fluentmsh", "retention")
         _LOADED[key] = SimpleNamespace(**{name: importlib.import_module(f"{pkg}.core.{name}") for name in names})
         return _LOADED[key]
     if key not in sys.path:

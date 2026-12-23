@@ -424,7 +424,10 @@ class OscarSolutionEngine(CellEngine):
         prev_cell, prev_case = upstream_output(ctx, "case_dir", types=(CellType.SOLUTION,))
         if not prev_cell:
             return None
-        prev_time = (prev_cell.outputs or {}).get("latest_time") or latest_time_dir(prev_case)
+        prev_time = (prev_cell.outputs or {}).get("latest_time")
+        if not prev_time or not (Path(prev_case) / str(prev_time)).is_dir():
+            # vaka MiHAD'da sürdürülmüş olabilir: kayıtlı zaman silinmiştir, en yeni sonuç kullanılır
+            prev_time = latest_time_dir(prev_case)
         if not prev_time or not _positive_time(prev_time) or not (Path(prev_case) / str(prev_time)).is_dir():
             if not quiet:
                 ctx.log("NOT: bağlı çözüm hücresinin sonuç zaman dizini yok.")
@@ -670,6 +673,8 @@ class OscarSolutionEngine(CellEngine):
             n_it = int(model.run.iterations)
             cd.write_text(re.sub(r"(?m)^(\s*writeInterval\s+)\S+;", rf"\g<1>{n_it};", txt, count=1), encoding="utf-8")
         grace = num(st.get("stop_grace_s"), STOP_GRACE_S)
+        if not on_hpc:
+            self._retention(ctx, fs, w, "begin")
         try:
             (case / STOP_FILE).unlink(missing_ok=True)       # eski durdurma işareti yeni koşuyu durdurmasın
         except OSError:
@@ -696,6 +701,8 @@ class OscarSolutionEngine(CellEngine):
         except EngineCancelled:
             if not on_hpc and read_run_state(case).get("durum") == "calisiyor":
                 write_run_state(case, durum="durduruldu")
+                if not (case / INVALID_MARK).is_file():
+                    self._retention(ctx, fs, w, "prune")
                 ctx.log("Koşu durduruldu; vaka olduğu gibi bırakıldı" + (" (paralel parçalar birleştirilmedi)"
                         if nprocs > 1 else "") + ". Hücre yeniden güncellenince Kurulum değişmediyse son kayıttan "
                         "devam edilir.")
@@ -726,6 +733,8 @@ class OscarSolutionEngine(CellEngine):
                 [l.strip() for l in slog.fatal.splitlines() if l.strip()][:3])[:300])
         if rc != 0:
             raise EngineError(f"{solver} başarısız (çıkış kodu {rc}); bkz. {logfile}")
+        if not on_hpc:
+            self._retention(ctx, fs, w, "prune")
         t = latest_time_dir(case) or "0"
         # koşu başarılı: bu vakadaki sonuç artık en güncel; saklanan önceki sonuç gereksiz (disk yeri geri verilir)
         try:
@@ -747,6 +756,20 @@ class OscarSolutionEngine(CellEngine):
         msg = (f"{solver}: {int(metrics['iterations_done'])} iterasyon, "
                + ("yakınsadı" if converged else "yakınsama ölçütü sağlanmadı"))
         return EngineResult(True, outputs=outputs, out_params=dict(metrics), message=msg)
+
+    @staticmethod
+    def _retention(ctx, fs, w, step: str) -> None:
+        """Yalnız son N sonucu sakla (foamstudio.core.retention begin / prune); emekli çözücülerde yok."""
+        mod = getattr(fs, "retention", None)
+        if mod is None:
+            return
+        try:
+            removed = getattr(mod, step)(w)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            ctx.log(f"UYARI: eski sonuçlar temizlenemedi ({exc}).")
+            return
+        if removed:
+            ctx.log(f"Eski sonuçlar silindi (son {mod.keep_count(w.m.run)} saklandı): " + ", ".join(removed))
 
     def _set_average(self, ctx, model, w, flags: list) -> None:
         """Yakınsama sonrası ortalama: hücre ayarı/parametresi varsa o; yoksa fgmEWT'li durağan vakada (FoamStudio'da 0

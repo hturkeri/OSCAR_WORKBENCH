@@ -505,7 +505,8 @@ class ActivitiesPage(TaskPage):
         g.layout().addRow("Data File Format", self.fmt)
         self.lay.addWidget(g)
         lab = QLabel("Autosave -> writeInterval, Retain -> purgeWrite in system/controlDict. "
-                     "The data at the end of every calculation is always written.")
+                     "The data at the end of every calculation is always written. Older results are "
+                     "deleted; choose 'keep all' before a run whose iterations will be averaged.")
         lab.setWordWrap(True)
         lab.setStyleSheet("color:#555;")
         self.lay.addWidget(lab)
