@@ -281,7 +281,7 @@
     {
      "cekirdek": "mimesh",
      "olcut": "gecerli",
-     "not": "MiMesh tet siniri artik kurtariyor (TET end); ag yine yok: 1. geciste yerel onarimdan sonra sinir disi hucre kaliyor, yeniden kurulumda BL asamasi gecersiz prizma ile duruyor (BL fail)"
+     "not": "BL asamasi artik bitiyor (periyodik ciftte biten sutun duzeltmesi, docs/bl_keskin_kenar_basamak.md) ve iki gecis de kuruluyor; ag yine gecersiz: 1. geciste yerel onarimdan sonra 1 gecersiz yuz (periyodik sinirdaki egik birlesim sutununun 3. katman hucresi ile cekirdek arasi) ve 53 sinir disi hucre kaliyor, birlesim inceltme gecisi daha iyi degil (2 gecersiz yuz, biri cekirdek-cekirdek)"
     }
    ]
   },
@@ -328,19 +328,7 @@
      "tetq_esik_alti": null,
      "oq_010": null
     }
-   },
-   "bilinen_acik": [
-    {
-     "cekirdek": "mimesh",
-     "olcut": "sinirlar_tamam",
-     "not": "keskin kama: 49 hucre sinir disi (yerel onarim tutuluyor: 114 -> 49; kalanlar uc sutununun yelpaze hucreleri, docs/yerel_onarim_sutun.md)"
-    },
-    {
-     "cekirdek": "mimesh",
-     "olcut": "sinir_disi_hucre",
-     "not": "ayni kusur"
-    }
-   ]
+   }
   },
   {
    "ad": "aerojet_kaba_bl_gmsh",

@@ -437,6 +437,62 @@ int main()
         checkTrue("layerConstant needs a constant first height", "transition mode", "clear error", !R.ok && R.error.find("layerConstant") != std::string::npos);
     }
 
+    std::printf("=== 3c. layerConstant stair (v35): layers dropped around a sharp concave edge only\n");
+    {
+        // 10 degree wedge (apex edge along x at y = z = 0), every face carries layers
+        auto run = [&](bool drop, bl::Surface& s, bl::Result& R) {
+            s = makeExtrusion({{0, 0}, {10, -0.875}, {10, 0.875}}, 3.0, 6, 0.5);
+            bl::checkSurface(s, 1e-9);
+            bl::Params P;
+            P.N = 3, P.growth = 1.2, P.mode = bl::Mode::FirstHeight, P.value = 0.2, P.constant = true, P.constDrop = drop;
+            bl::Generator g(s, P, [](int, int, V3&) { return false; });
+            R = g.run();
+        };
+        bl::Surface s;
+        bl::Result R;
+        run(true, s, R);
+        if (!R.ok) std::printf("  error: %s\n", R.error.c_str());
+        int nLow = 0, nH1 = 0, nLay = 0, nSharpWith = 0, maxStep = 0;
+        if (R.ok)
+        {
+            for (auto& c : R.col)
+            {
+                nLow += c.n < 3, nSharpWith += (c.reasons & bl::R_SharpEdge) && c.n > 0;
+                for (int i = 0; i < c.n; ++i) ++nLay, nH1 += c.n == 3 || std::abs(c.h[size_t(i)] - 0.2) < 1e-12;
+            }
+            for (size_t t = 0; t < s.tri.size(); ++t)
+                for (int k = 0; k < 3; ++k)
+                {
+                    const bl::Column &a = R.col[size_t(R.colOf[size_t(s.tri[t][size_t(k)])])], &b = R.col[size_t(R.colOf[size_t(s.tri[t][size_t((k + 1) % 3)])])];
+                    const bool aDrop = a.n < 3 && !(a.reasons & (bl::R_NoDirection | bl::R_SharpEdge)), bDrop = b.n < 3 && !(b.reasons & (bl::R_NoDirection | bl::R_SharpEdge));
+                    if (aDrop || bDrop) maxStep = std::max(maxStep, std::abs(a.n - b.n));
+                }
+        }
+        checkTrue("stair: columns with fewer than N layers exist and are counted", "10 deg wedge, h1 0.2, N 3", "nConstDropped > 0, none compressed",
+                  R.ok && nLow > 0 && R.nConstDropped > 0 && R.nConstCompressed == 0);
+        checkTrue("stair: a dropped column keeps h1 in every layer it has", "layers of columns with n < 3", "h = 0.2", R.ok && nH1 == nLay);
+        checkTrue("stair: sharp-edge columns end", "columns with reason sharp-edge", "no layers", R.ok && nSharpWith == 0);
+        checkTrue("stair: neighbouring columns differ by at most one layer", "edges of the wall triangles at a dropped column", "|dn| <= 1", R.ok && maxStep <= 1);
+        bl::Surface s0;
+        bl::Result R0;
+        run(false, s0, R0);
+        int nLow0 = 0;
+        if (R0.ok)
+            for (auto& c : R0.col) nLow0 += c.n < 3 && !(c.reasons & bl::R_NoDirection);
+        checkTrue("stair off (v34): every column with a direction keeps N layers", "constDrop = false", "no column with n < 3", R0.ok && nLow0 == 0 && R0.nConstDropped == 0);
+        // a narrow gap without a sharp edge is not a stair region: N layers compressed as before
+        Box3 b = makeBox(8, 6, 0.5, 8, 6, 1, {1, 2});
+        bl::checkSurface(b.s, 1e-9);
+        bl::Params P;
+        P.N = 3, P.growth = 1.2, P.mode = bl::Mode::FirstHeight, P.value = 0.2, P.gapClearance = 0.2, P.constant = true, P.constDrop = true;
+        bl::Generator g(b.s, P, planeProjector(b));
+        const bl::Result Rg = g.run();
+        int nAll = 0;
+        if (Rg.ok)
+            for (auto& c : Rg.col) nAll += c.n == 3;
+        checkTrue("stair: a narrow gap without a sharp edge keeps N layers", "box D = 0.5", "all columns n = 3", Rg.ok && nAll == int(Rg.col.size()) && Rg.nConstDropped == 0);
+    }
+
     std::printf("=== 4. unit change: the same plate in mm and in m [19]\n");
     {
         bl::Result Rmm, Rm;
