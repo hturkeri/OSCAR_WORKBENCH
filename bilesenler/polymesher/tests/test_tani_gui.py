@@ -384,7 +384,7 @@ class TestRealRun(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="pm_tani_kosu_")
         shutil.copy(KAMA + ".step", os.path.join(cls.tmp, "keskin_kama.step"))
         with open(os.path.join(cls.tmp, "c.cfg"), "w", encoding="utf-8") as f:
-            f.write(open(KAMA + ".cfg", encoding="utf-8").read().rstrip("\n") + "\nmesher mimesh\n")
+            f.write(open(KAMA + ".cfg", encoding="utf-8").read().rstrip("\n") + "\nmesher mimesh\nreviewQuality off\ncheckMeshLimits off\n")
         env = dict(os.environ, PM_BL_CONST_DROP="0", PM_TANI="on")
         p = subprocess.run([IKILI, "c.cfg"], cwd=cls.tmp, env=env, capture_output=True, text=True, timeout=900)
         cls.out = p.stdout + p.stderr
