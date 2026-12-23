@@ -365,6 +365,55 @@ int main()
         for (const plr::OrderCon& oc : cons) consOk = consOk && plr::dot(d.pts[size_t(oc.hi)] - d.pts[size_t(oc.lo)], oc.u) >= oc.minDot;
         checkTrue("gradient stage: valid, layer order kept", "gradIters 30, then the pattern search", consOk && Rg.facesAfter <= Rg.facesBefore);
     }
+    // ---- (v36) faces held by the periodic-cell rule: heldTouch / releaseHeld
+    {
+        // 3 x 3 x 3 grid; the patches x = 0 and x = 3 play a periodic pair: every point of the cells i = 0 and i = 2 is
+        // fixed (the rule of the caller), and the cells i = 1 between them consist of such points only - the measured
+        // case.  The interior point (1, 1, 1) pushed into the middle cell turns faces invalid; no point can move.
+        Mesh g = hexGrid(3);
+        std::vector<char> fx = boundaryFixed(g), held(g.pts.size(), 0);
+        for (int k = 0; k <= 3; ++k)
+            for (int j = 0; j <= 3; ++j)
+                for (int i : {0, 1, 2, 3})
+                    if (!fx[size_t(g.pid(i, j, k))]) fx[size_t(g.pid(i, j, k))] = 1, held[size_t(g.pid(i, j, k))] = 1;
+        const int pv = g.pid(1, 1, 1);
+        g.pts[size_t(pv)] = V{2.8, 1.2, 1.1};
+        std::vector<int> all;
+        for (int f = 0; f < int(g.neigh.size()); ++f) all.push_back(f);
+        plr::Params P;
+        P.maxPasses = 60;
+        std::vector<plr::OrderCon> cons;
+        Mesh a = g;
+        plr::Repairer<V, std::vector<std::vector<int>>> ra(a.pts, a.faces, a.owner, a.neigh, a.nCells, fx, cons, P);
+        const plr::Report Ra = ra.run(all);
+        checkTrue("held: the invalid faces stay while the point is fixed", "invalid " + std::to_string(Ra.invBefore) + " -> " + std::to_string(Ra.invAfter),
+                  Ra.invBefore > 0 && Ra.invAfter == Ra.invBefore && a.pts[size_t(pv)].x == 2.8);
+        checkTrue("held: heldTouch finds the held point", std::to_string(Ra.left.size()) + " faces left",
+                  plr::heldTouch(a.faces, a.owner, a.neigh, a.nCells, Ra.left, held));
+        // a failing face whose cells have no held point is no trigger: the face between the cells (1,0,0) and (2,0,0)
+        int fMid = -1;
+        for (int f = 0; f < int(g.neigh.size()); ++f)
+            if (g.owner[size_t(f)] == g.cid(1, 0, 0) && g.neigh[size_t(f)] == g.cid(2, 0, 0)) fMid = f;
+        std::vector<char> heldFar(g.pts.size(), 0);
+        for (int j = 0; j <= 3; ++j)
+            for (int i = 0; i <= 3; ++i) heldFar[size_t(g.pid(i, j, 3))] = 1;
+        checkTrue("held: no held point around the face, no trigger", "face " + std::to_string(fMid),
+                  fMid >= 0 && !plr::heldTouch(g.faces, g.owner, g.neigh, g.nCells, std::vector<int>{fMid}, heldFar));
+        std::vector<char> fr = fx;
+        const long long nRel = plr::releaseHeld(fr, held);
+        check("held: releaseHeld frees the interior points only", "the 8 interior points", 8, double(nRel), 0);
+        bool bndKept = true;
+        for (size_t v = 0; v < fr.size(); ++v) bndKept = bndKept && (held[v] || fr[v] == fx[v]);
+        checkTrue("held: every other mark unchanged", "boundary points stay fixed", bndKept);
+        plr::Repairer<V, std::vector<std::vector<int>>> rb(a.pts, a.faces, a.owner, a.neigh, a.nCells, fr, cons, P);
+        const plr::Report Rb = rb.run(Ra.left);
+        bool bndSame = true;
+        for (size_t v = 0; v < a.pts.size(); ++v)
+            if (!held[v] && fx[v]) bndSame = bndSame && a.pts[v].x == g.pts[v].x && a.pts[v].y == g.pts[v].y && a.pts[v].z == g.pts[v].z;
+        checkTrue("held: released, the second search mends them", "invalid " + std::to_string(Rb.invBefore) + " -> " + std::to_string(Rb.invAfter),
+                  Rb.invAfter == 0 && Rb.facesAfter == 0);
+        checkTrue("held: boundary points not moved", "bitwise", bndSame);
+    }
     std::printf("\n%d passed, %d failed\n", nPass, nFail);
     return nFail ? 1 : 0;
 }

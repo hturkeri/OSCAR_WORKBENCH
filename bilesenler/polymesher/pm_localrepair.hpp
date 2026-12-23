@@ -37,6 +37,8 @@
 //            repair() remembers the last searches by a hash of their input.  Diagnostics (environment): PM_LR_DUMP=<file>
 //            writes the input of every repair() call (tools/lr_harness.cpp reruns the search from it), PM_LR_STATS=1 one
 //            line of counters per search, PM_LR_TRACE=1 one line per pass, PM_LR_NOMEMO=1 no reuse of an earlier search.
+//   held     (v36) heldTouch / releaseHeld: a second search for the faces left failing with every point fixed by the
+//            caller's periodic-cell rule (see there; polyMesher stage 2b, PM_LR_NOPERFREE=1 switches it off);
 //   result   positions before the search of every moved point (Report::undo), so that the caller can roll back
 //            without a copy of the mesh; the caller compares its full check before / after (keepRepair below).
 #ifndef PM_LOCALREPAIR_HPP
@@ -156,6 +158,40 @@ inline bool refusedByTetsOnly(const CheckCounts& a, const CheckCounts& b)
     CheckCounts b2 = b;
     b2.faceTet = std::min(b.faceTet, a.faceTet);
     return keepRepair(a, b2);
+}
+
+// (v36) Points held by a rule of the caller that is wider than validity needs - polyMesher fixes every point of a cell
+// with a periodic face, although only the points ON the periodic patches must stay for the two patches to match.  A
+// failing face whose cells consist of such points has no movable point: no pass of the search can mend it (measured:
+// the one or two invalid faces left on aerojet_kaba_bl / aerojet_bl with reserved insertion, a small cell squeezed
+// between two cells on the periodic patch; docs/yerel_onarim_periyodik.md).  The caller keeps the list of the
+// INTERIOR points held only by that rule and, when the mesh still fails after the first search, asks:
+//   heldTouch    does a cell of a face still failing have a held point?  (the trigger: otherwise nothing changes)
+//   releaseHeld  the fixed marks with the held points free again (returns how many); boundary points are never in
+//                the list, so every patch - the periodic ones included - keeps its points.
+template <class Faces>
+inline bool heldTouch(const Faces& faces, const std::vector<int>& owner, const std::vector<int>& neigh, int nCells, const std::vector<int>& left,
+                      const std::vector<char>& held)
+{
+    const int nF = int(faces.size()), nI = int(neigh.size());
+    std::vector<char> cell(size_t(nCells), 0);
+    for (int f : left)
+    {
+        cell[size_t(owner[size_t(f)])] = 1;
+        if (f < nI) cell[size_t(neigh[size_t(f)])] = 1;
+    }
+    for (int f = 0; f < nF; ++f)
+        if (cell[size_t(owner[size_t(f)])] || (f < nI && cell[size_t(neigh[size_t(f)])]))
+            for (int v : faces[size_t(f)])
+                if (held[size_t(v)]) return true;
+    return false;
+}
+inline long long releaseHeld(std::vector<char>& fixed, const std::vector<char>& held)
+{
+    long long n = 0;
+    for (size_t v = 0; v < fixed.size() && v < held.size(); ++v)
+        if (held[v] && fixed[v] == 1) fixed[v] = 0, ++n;
+    return n;
 }
 
 // Face centre / area vector as polyMesher's faceGeom (and OpenFOAM): triangle fan about the vertex average.
