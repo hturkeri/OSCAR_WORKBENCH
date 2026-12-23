@@ -553,13 +553,21 @@ class BoundaryDialog(FluentDialog):
         b = self.bc
         w = QWidget()
         v = QVBoxLayout(w)
-        if b.zone_type == "symmetry":
-            v.addWidget(QLabel("Particles reflect specularly at symmetry planes\n"
-                               "(handled by the particle tracking; no input)."))
+        from ...core.model import DPMModel, is_particle_constraint
+        if is_particle_constraint(b):
+            if b.zone_type == "symmetry" or b.mesh_type in ("symmetry", "symmetryPlane"):
+                text = ("Particles reflect specularly at symmetry planes\n"
+                        "(handled by the particle tracking; no input).")
+            elif b.zone_type == "cyclic" or b.mesh_type.startswith("cyclic"):
+                text = ("Particles that reach a periodic zone continue from the\n"
+                        "neighbour periodic zone with their velocity transformed\n"
+                        "(handled by the particle tracking; no input).")
+            else:
+                text = "Handled by the particle tracking; no input."
+            v.addWidget(QLabel(text))
             v.addStretch(1)
             self.tabs.addTab(w, "DPM")
             return
-        from ...core.model import DPMModel
         dpm = self.dpm if self.dpm is not None else DPMModel()
         cur = dpm.boundary_interaction(b)
         g = group("Discrete Phase Model Conditions")
