@@ -11861,6 +11861,9 @@ int main(int argc, char** argv)
         // or whose load failed after the coarse mesh)
         auto runPass1 = [&]() {
             sPts.clear(), sH.clear(), planar.clear(), cfg.gradedFaces = gradedFaces0; // runs at most once; starts from the settings
+            // A rebuild (AUTO-BL second pass) must not mesh pass 1 with the volume callback of the previous build: that
+            // callback holds references to locals of the previous build (dangling), and pass 1 is defined without a callback.
+            pm::kern::mesher().removeSizeCallback();
             if (!cfg.surfaceSave.empty()) p1log.clear(), g_surfLog = &p1log;
             {
                 ScopedTimer timer_("surface pass 1 generate(2)");
