@@ -738,7 +738,7 @@ struct Runner
                         const std::string &own = side ? G.nameB : G.nameA, &oth = side ? G.nameA : G.nameB;
                         const size_t p = b.find("\n    " + own + "\n");
                         if (p == std::string::npos) throw std::runtime_error("region " + reg[r].name + ": patch " + own + " is not in the mesh");
-                        rep("wall;", "mappedWall;\n        inGroups        1(wall);\n        sampleMode      nearestPatchFace;\n        sampleRegion    " +
+                        rep("wall;", "mappedWall;\n        sampleMode      nearestPatchFace;\n        sampleRegion    " +
                                          reg[size_t(side ? G.a : G.b)].name + ";\n        samplePatch     " + oth + ";", p);
                     }
             const fs::path from = dir(r) / "vaka" / "constant" / "polyMesh", to = con / reg[r].name / "polyMesh";

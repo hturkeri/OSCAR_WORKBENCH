@@ -799,6 +799,10 @@ class FaceMesher
         std::vector<char> used(pool.size(), 0);
         // follow the given order while it connects (a closed curve, e.g. a circle between two seam uses, ends where it
         // starts but the loop goes on); close the loop when the order breaks and it is closed; otherwise search
+        // a wire whose edges are not stored in order (a Boolean's result): never turn back along the seam just walked while
+        // another curve leaves the point, and a rim (closed curve) met at a seam's end belongs to the seam's loop
+        auto isSeam = [&](const Seg& g) { return count[std::abs(g.c)] > 1; };
+        auto isRim = [&](const Seg& g) { return g.a == g.b && !isSeam(g) && !curves.at(std::abs(g.c)).degenerate; };
         for (size_t s = 0; s < pool.size(); ++s)
         {
             if (used[s]) continue;
@@ -812,11 +816,20 @@ class FaceMesher
                     used[++at] = 1, L.push_back(pool[at]);
                     continue;
                 }
-                if (L.back().b == L.front().a) break;
-                bool found = false;
-                for (size_t k = 0; k < pool.size() && !found; ++k)
-                    if (!used[k] && pool[k].a == L.back().b) used[k] = 1, L.push_back(pool[k]), at = k, found = true;
-                if (!found) throw std::runtime_error("sinir dongusu kapanmiyor");
+                size_t next = pool.size();
+                if (L.back().b == L.front().a)
+                {
+                    const bool rim = L.size() == 1 && isRim(L[0]), seam = std::any_of(L.begin(), L.end(), isSeam);
+                    for (size_t k = 0; k < pool.size() && next == pool.size(); ++k)
+                        if (!used[k] && pool[k].a == L.back().b && ((rim && isSeam(pool[k])) || (seam && isRim(pool[k])))) next = k;
+                    if (next == pool.size()) break;
+                }
+                for (size_t k = 0; k < pool.size() && next == pool.size(); ++k)
+                    if (!used[k] && pool[k].a == L.back().b && pool[k].c != -L.back().c) next = k;
+                for (size_t k = 0; k < pool.size() && next == pool.size(); ++k)
+                    if (!used[k] && pool[k].a == L.back().b) next = k;
+                if (next == pool.size()) throw std::runtime_error("sinir dongusu kapanmiyor");
+                used[next] = 1, L.push_back(pool[next]), at = next;
             }
             loops.push_back(L);
         }
