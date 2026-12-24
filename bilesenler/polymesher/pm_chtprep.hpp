@@ -20,6 +20,7 @@ struct ChtFace // bolge CAD'inin bir yuzu; dizindeki yeri + 1 = o dosyanin --lis
     int other = -1, otherFace = -1;       // ortak yuz: komsu bolge ve onun yuz dizini (yoksa -1)
     double area = 0;
     std::array<double, 3> centre{};
+    std::vector<int> edges;               // sinir kenarlari (bolge icinde ortak numara: komsu yuzleri bulmak icin)
     double thickness = 0;                 // karsi yuze uzaklik (alt %10'luk deger; 0: olculmedi / karsi yuz yok)
 };
 struct ChtPrepResult

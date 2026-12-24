@@ -258,6 +258,7 @@ struct Runner
     std::vector<Group> groups;
     std::vector<std::map<std::string, std::vector<int>>> outer;               // bolge: ortak olmayan yama -> yuzler
     std::vector<std::map<std::string, std::vector<std::string>>> nameOf;      // bolge: kullanici adi -> bolgedeki yama adlari
+    std::vector<std::vector<std::string>> layered;                             // bolge: sinir tabakasi konan yamalar
     double hMin = 0, hMax = 0;
     struct Done { std::string result; long long cells = 0; double nonOrtho = 0, skew = 0, sec = 0; };
     std::vector<Done> done;
@@ -428,7 +429,7 @@ struct Runner
                     if ((side ? G.b : G.a) == int(r))
                     {
                         const std::string &u = side ? G.ub : G.ua, &n = side ? G.nameB : G.nameA;
-                        if (!u.empty()) nameOf[r][u].push_back(n);
+                        nameOf[r][u.empty() ? cfg.defaultPatch : u].push_back(n); // ad verilmeyen yuzler tek bolgeli yoldaki gibi defaultPatch sayilir
                         if (n != u) nameOf[r][n].push_back(n);
                     }
         }
@@ -440,6 +441,7 @@ struct Runner
             if (!fl && !so) throw std::runtime_error("layers: unknown patch '" + p + "' (patches of the regions: see the [CHT] lines)");
             if (!fl) std::printf("UYARI: layers: %s yalniz kati bolgede; katilara sinir tabakasi konmaz\n", p.c_str());
         }
+        layers();
         for (size_t r = 0; r < nR; ++r)
         {
             std::printf("[CHT] bolge %s: %s, hacim", reg[r].name.c_str(), reg[r].fluid ? "akiskan" : "kati");
@@ -458,6 +460,39 @@ struct Runner
                         G.nameB.c_str(), G.facesA.size(), a);
             if (t < 1e299) std::printf(", %s kalinligi en az %g", reg[size_t(G.b)].name.c_str(), t);
             std::printf("\n");
+        }
+    }
+
+    // Sinir tabakasi konan yamalar.  Tabakali bir duvara komsu tabakasiz duvarda katman sutunlarinin yan yuzleri durur; kati
+    // tarafin orada bu yuzlerin karsiligi yoktur.  Bu yuzden tabakali duvara degen ortak duvarlar da tabaka alir.
+    void layers()
+    {
+        layered.assign(reg.size(), {});
+        if (cfg.nLayers <= 0) return;
+        for (size_t r = 0; r < reg.size(); ++r)
+        {
+            if (!reg[r].fluid) continue;
+            std::vector<std::string> L = mapNames(r, cfg.layerPatches, 0);
+            if (L.empty()) continue;
+            std::map<std::string, std::set<int>> edges; // yama -> sinir kenarlari
+            auto add = [&](const std::string& n, const std::vector<int>& f) {
+                for (int t : f) edges[n].insert(prep.faces[r][size_t(t - 1)].edges.begin(), prep.faces[r][size_t(t - 1)].edges.end());
+            };
+            for (auto& [n, f] : outer[r]) add(n, f);
+            std::vector<std::string> shared;
+            for (auto& G : groups)
+                if (G.a == int(r)) add(G.nameA, G.facesA), shared.push_back(G.nameA);
+            for (size_t k = 0; k < L.size(); ++k) // L buyurken
+                for (auto& n : shared)
+                {
+                    if (std::find(L.begin(), L.end(), n) != L.end()) continue;
+                    const auto& e = edges[L[k]];
+                    if (std::none_of(edges[n].begin(), edges[n].end(), [&](int x) { return e.count(x) > 0; })) continue;
+                    L.push_back(n);
+                    std::printf("[CHT] bolge %s: %s tabakali %s duvarina komsu, ona da sinir tabakasi kondu (ortak duvarda tabaka yarida kesilemez)\n",
+                                reg[r].name.c_str(), n.c_str(), L[k].c_str());
+                }
+            layered[r] = L;
         }
     }
 
@@ -480,7 +515,7 @@ struct Runner
     // bolgenin cfg metni; sizeOnly: yalniz boyut kaydi (ortak duvar anahtarlari ve cikti yok)
     std::string regionCfg(size_t r, bool sizeOnly) const
     {
-        static const std::set<std::string> skip = {"geometry", "output", "patch", "periodic", "defaultPatch", "region", "regionTolerance", "regionName",
+        static const std::set<std::string> skip = {"geometry", "output", "patch", "periodic", "defaultPatch", "region", "regionTolerance", "regionCheck", "regionName",
             "interfaceWrite", "interfaceRead", "a0InterfaceWrite", "a0InterfaceRead", "interfaceSnap", "surfaceLoad", "surfaceSave", "surfaceOnly", "blRecord",
             "runRecord", "capRecord", "debugFile", "minSize", "maxSize", "sizeRecordRead", "sizeRecordWrite", "sizeRecordOnly"};
         std::ostringstream o;
@@ -496,8 +531,8 @@ struct Runner
             {
                 size_t p = 0;
                 while (p < w.size() && w[p] != "patches") ++p;
-                const auto n = mapNames(r, w, p + 1);
-                if (reg[r].fluid && !n.empty()) o << join(w, 0, p) << " patches " << join(n, 0, n.size()) << "\n";
+                const auto& n = layered[r];
+                if (!n.empty()) o << join(w, 0, p) << " patches " << join(n, 0, n.size()) << "\n";
                 continue;
             }
             if (k == "faceSize" && w.size() == 3)
@@ -578,16 +613,18 @@ struct Runner
         return rc;
     }
 
-    // kalinlik istegi: duvar boyunca h <= t / (n - 1) (n hucre; kati agi her yuz dugumunde bir yari hucreyle baslar)
+    // kalinlik istegi (n hucre): h <= 0.85 t / (n - 1).  Kati agi her yuzde bir yari hucreyle baslar (n = 2 kendiliginden
+    // saglanir); katsayi 1 mm levhada olculdu (docs/cht_cok_bolge.md): n = 3 her yerde, n = 4 ve 5 isinlarin %90'inda
     double thicknessLimit(size_t r, size_t face) const
     {
         const double t = prep.faces[r][face].thickness;
-        return reg[r].thicknessCells >= 3 && t > 0 ? t / (reg[r].thicknessCells - 1) : 0;
+        return reg[r].thicknessCells >= 3 && t > 0 ? 0.85 * t / (reg[r].thicknessCells - 1) : 0;
     }
 
     void sizes()
     {
         const size_t nR = reg.size();
+        std::vector<std::map<int, double>> own(nR); // bolge: yuz -> kendi istedigi boy
         std::vector<std::map<int, double>> lim(nR); // bolge: yuz -> en buyuk boy (komsunun ve kalinligin istegi)
         auto put = [&](size_t r, int f, double h) {
             auto [it, isNew] = lim[r].insert({f, h});
@@ -597,19 +634,27 @@ struct Runner
         for (size_t r = 0; r < nR; ++r)
         {
             std::map<int, double> want;
+            double hThin = 1e300;
             for (size_t i = 0; i < prep.faces[r].size(); ++i)
-                if (const double h = thicknessLimit(r, i); h > 0) want[int(i) + 1] = h;
-            bool reads = false;
-            for (auto& G : groups) reads = reads || G.b == int(r);
-            if (reads && record)
+                if (const double h = thicknessLimit(r, i); h > 0) want[int(i) + 1] = h, hThin = std::min(hThin, h);
+            double floor = minOf(r);
+            for (auto& G : groups)
+                if (G.b == int(r)) floor = std::max(floor, minOf(size_t(G.a)));
+            if (hThin < floor)
+                std::printf("UYARI: bolge %s: thicknessCells %d icin yuzey boyu %.3g gerekiyor, minSize %.3g buna izin vermiyor (minSize'i kucultun)\n",
+                            reg[r].name.c_str(), reg[r].thicknessCells, hThin, floor);
+            bool reads = false, writes = false;
+            for (auto& G : groups) reads = reads || G.b == int(r), writes = writes || G.a == int(r);
+            if ((reads || writes) && record)
             {
-                std::printf("\n[CHT] bolge %s: ortak duvardan istedigi yuzey boyu\n", reg[r].name.c_str());
+                std::printf("\n[CHT] bolge %s: kendi yuzey boylari\n", reg[r].name.c_str());
                 writeText(dir(r) / "istek.cfg", regionCfg(r, true));
                 if (const int rc = child(r, "istek.cfg")) throw std::runtime_error("region " + reg[r].name + ": the surface size request failed (exit code " + std::to_string(rc) + ", see above)");
                 for (auto& [f, h] : pmyerel::boyutOku((dir(r) / "istek.pmb").string()).faceH)
                 {
                     const auto it = want.find(f);
                     want[f] = it == want.end() ? h : std::min(it->second, h);
+                    own[r][f] = h;
                 }
             }
             else if (reads)
@@ -624,6 +669,12 @@ struct Runner
         }
         for (size_t r = 0; r < nR; ++r)
         {
+            // bolgenin kendi boyundan kucuk olmayan sinir yazilmaz: komsusu daha ince istemeyen bolge, tek basina aglandigindaki agi alir
+            for (auto it = lim[r].begin(); it != lim[r].end();)
+            {
+                const auto o = own[r].find(it->first);
+                it = o != own[r].end() && it->second >= 0.95 * o->second ? lim[r].erase(it) : std::next(it);
+            }
             if (lim[r].empty()) continue;
             std::string s = "PMBOYUT 1\n";
             for (auto& [f, h] : lim[r]) s += "M " + std::to_string(f) + " " + num(h) + "\n";
@@ -642,8 +693,11 @@ struct Runner
             const int rc = child(r, "bolge.cfg");
             Done& d = done[r];
             d.sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (rc) throw std::runtime_error("region " + reg[r].name + ": meshing failed (exit code " + std::to_string(rc) + ", see the messages above)");
-            std::istringstream s(readText(dir(r) / "vaka" / "sonuc.txt")); // <durum> <hucre> <nonOrtho> <skewness>
+            // gecersiz ag cikis kodu 1 verir ama yazilir: incelenebilsin diye devam edilir, sonuc 'MESH INVALID' olur
+            const fs::path res = dir(r) / "vaka" / "sonuc.txt";
+            if (rc && !(rc == 1 && fs::exists(res)))
+                throw std::runtime_error("region " + reg[r].name + ": meshing failed (exit code " + std::to_string(rc) + ", see the messages above)");
+            std::istringstream s(readText(res)); // <durum> <hucre> <nonOrtho> <skewness>
             if (!(s >> d.result >> d.cells >> d.nonOrtho >> d.skew)) throw std::runtime_error("region " + reg[r].name + ": no result file");
         }
     }
@@ -692,6 +746,12 @@ struct Runner
             fs::create_directories(to.parent_path());
             fs::remove_all(to, ec);
             fs::rename(from, to);
+            for (const char* f : {"duzlem_parcalar.json", "polymesher_tani.json", "polyMesher_kayit.json"}) // agin yan dosyalari
+            {
+                const fs::path src = dir(r) / "vaka" / f, dst = con / reg[r].name / f;
+                fs::remove(dst, ec);
+                if (fs::exists(src)) fs::rename(src, dst);
+            }
         }
         if (fs::exists(con / "polyMesh")) // onceki tek bolgeli kosunun agi: cozucu ve arayuzler onu guncel ag sanmasin
         {
@@ -751,6 +811,28 @@ struct Runner
         std::printf("[CHT] cok bolgeli ag: %zu bolge, CAD hazirligi\n", cfg.regions.size());
         geometry();
         name();
+        if (cfg.regionCheck)
+        {
+            // arayuzler icin: CHTWALL <bolge> <yama> <komsu bolge> <komsu yama> <alan> <kalinlik | 0> yuzler <asil yuzler> komsu <asil yuzler>
+            for (auto& G : groups)
+            {
+                double a = 0, t = 0;
+                std::set<int> fa, fb;
+                for (size_t i = 0; i < G.facesA.size(); ++i)
+                {
+                    const auto &x = prep.faces[size_t(G.a)][size_t(G.facesA[i] - 1)], &y = prep.faces[size_t(G.b)][size_t(G.facesB[i] - 1)];
+                    a += x.area, fa.insert(x.origin), fb.insert(y.origin);
+                    if (y.thickness > 0) t = t > 0 ? std::min(t, y.thickness) : y.thickness;
+                }
+                std::printf("CHTWALL %s %s %s %s %.6g %.6g yuzler", reg[size_t(G.a)].name.c_str(), G.nameA.c_str(), reg[size_t(G.b)].name.c_str(), G.nameB.c_str(), a, t);
+                for (int f : fa) std::printf(" %d", f);
+                std::printf(" komsu");
+                for (int f : fb) std::printf(" %d", f);
+                std::printf("\n");
+            }
+            std::printf("RESULT: region check finished, no mesh made\n");
+            return 0;
+        }
         sizes();
         mesh();
         const bool conform = finish();
@@ -772,7 +854,7 @@ struct Runner
         std::printf("[CHT]   toplam hucre %lld; vaka %s (constant/<bolge>/polyMesh, constant/regionProperties)\n", cells, cfg.foamCase.c_str());
         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("RESULT: %s  (%.1fs)\n", (pass ? std::string("mesh valid, all quality limits met") : valid ? std::string("mesh valid, some cells exceed the quality limits") : "MESH INVALID" + bad).c_str(), sec);
-        return 0;
+        return valid ? 0 : 1;
     }
 };
 

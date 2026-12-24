@@ -22,8 +22,16 @@ FILE = "duzlem_parcalar.json"
 
 
 def pieces_file(polymesh_dir):
-    """<case>/duzlem_parcalar.json of <case>/constant/polyMesh (whether or not it exists)."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(polymesh_dir))), FILE)
+    """<case>/duzlem_parcalar.json of <case>/constant/polyMesh, or constant/<region>/duzlem_parcalar.json of a region
+    mesh constant/<region>/polyMesh (whether or not it exists)."""
+    return os.path.join(side_dir(polymesh_dir), FILE)
+
+
+def side_dir(polymesh_dir):
+    """Folder of the files polyMesher writes next to a mesh: the case, or constant/<region> for a region mesh."""
+    parent = os.path.dirname(os.path.abspath(polymesh_dir))
+    above = os.path.dirname(parent)
+    return parent if os.path.basename(above) == "constant" else above
 
 
 def read_groups(path, n_faces):

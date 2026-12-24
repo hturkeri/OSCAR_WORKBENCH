@@ -146,7 +146,12 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                                          " from the recorded one (the two regions do not share this corner bit-exactly: the STEP files of the "
                                          "regions must come from one split of one model)");
         }
-        // curves / faces: same mapped boundary, then the farthest recorded node from the candidate
+        std::map<std::size_t, const double*> at; // recorded node -> coordinates
+        for (auto& e : R.ents)
+            for (size_t i = 0; i < e.nodes.size(); ++i) at[e.nodes[i]] = &e.xyz[3 * i];
+        // curves / faces: same mapped boundary, then the farthest recorded node from the candidate.  An entity without inner
+        // nodes (a short arc, a narrow ring face) is probed at the middle of its segments / triangles; those lie off a curved
+        // entity, so they only choose between candidates and are not held against the tolerance.
         auto pick = [&](const Ent& e, const std::set<int>& cand, const std::map<int, int>& bmap) {
             std::set<int> want;
             for (int b : e.bnd) want.insert(bmap.at(b));
@@ -161,12 +166,14 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                 if (have != want) continue;
                 double worst = 0;
                 std::vector<double> probe = e.xyz;
-                if (probe.empty()) // a curve without inner nodes: the midpoint of its end points
-                {
-                    std::vector<double> a, c;
-                    pm::kern::geom().getValue(0, *want.begin(), {}, a), pm::kern::geom().getValue(0, *want.rbegin(), {}, c);
-                    probe = {0.5 * (a[0] + c[0]), 0.5 * (a[1] + c[1]), 0.5 * (a[2] + c[2])};
-                }
+                if (probe.empty())
+                    for (size_t k = size_t(e.dim) + 1, i = 0; i + k <= e.conn.size(); i += k)
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            double v = 0;
+                            for (size_t q = 0; q < k; ++q) v += at.at(e.conn[i + q])[j] / double(k);
+                            probe.push_back(v);
+                        }
                 for (size_t i = 0; 3 * i < probe.size(); ++i)
                 {
                     std::vector<double> q(probe.begin() + 3 * i, probe.begin() + 3 * i + 3), cc, pp;
@@ -175,9 +182,11 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                 }
                 if (worst < best) best = worst, bt = t;
             }
-            if (bt < 0 || best > 1e-5 * diag)
+            if (bt < 0 || (!e.xyz.empty() && best > 1e-5 * diag))
                 throw std::runtime_error("interfaceRead " + R.patch + ": CAD entity (" + std::to_string(e.dim) + ", " + std::to_string(e.tag) +
-                                         ") of the record has no counterpart here");
+                                         ") of the record has no counterpart here" +
+                                         (bt < 0 ? std::string(" (no entity with the same boundary)")
+                                                 : " (entity " + std::to_string(bt) + " has the same boundary, but a recorded node lies " + hexd(best) + " = " + std::to_string(best) + " away from it)"));
             return bt;
         };
         for (auto& e : R.ents)
@@ -488,8 +497,59 @@ static void adoptWall(PolyMesh& pm, const Record& R)
         }
         used[size_t(j)] = 1, map[i] = mine[size_t(j)], dMax = std::max(dMax, d), moved += d > 0;
     }
+    // points the writer moved after its dual (a repair slides points along planar walls): paired polygon by polygon.  A
+    // recorded polygon with two consecutive paired points names one polygon here (the directed edge between them); with the
+    // same number of corners its other points follow.  The host check below proves the result face by face.
+    long slid = 0;
+    if (noPoint && nR == mine.size())
+    {
+        std::unordered_map<uint64_t, std::pair<int, int>> edgeHere; // directed edge -> (face of the patch, position of its first point)
+        const auto dir = [](int a, int b) { return uint64_t(uint32_t(a)) << 32 | uint32_t(b); };
+        std::unordered_map<int, size_t> slot; // point here -> index in mine
+        for (size_t j = 0; j < mine.size(); ++j) slot[mine[j]] = j;
+        for (int f = P.start; f < P.start + P.size; ++f)
+        {
+            const auto v = pm.faces[f];
+            for (int k = 0, n = int(v.size()); k < n; ++k) edgeHere[dir(v[k], v[(k + 1) % n])] = {f, k};
+        }
+        std::vector<int> open; // recorded polygons with unpaired points
+        for (size_t g = 0; g < R.faces.size(); ++g)
+            for (int v : R.faces[g])
+                if (map[size_t(v)] < 0) { open.push_back(int(g)); break; }
+        for (bool again = true; again && noPoint;)
+        {
+            again = false;
+            for (int gi : open)
+            {
+                const auto& g = R.faces[size_t(gi)];
+                const int n = int(g.size());
+                for (int k = 0; k < n; ++k)
+                {
+                    const int a = map[size_t(g[size_t(k)])], b = map[size_t(g[size_t((k + 1) % n)])];
+                    if (a < 0 || b < 0) continue;
+                    const auto it = edgeHere.find(dir(b, a)); // the cycle runs the other way here
+                    if (it == edgeHere.end() || int(pm.faces[it->second.first].size()) != n) continue;
+                    const auto fv = pm.faces[it->second.first];
+                    for (int m = 0; m < n; ++m) // g[k + 1 - m] <-> fv[pos + m]
+                    {
+                        int& to = map[size_t(g[size_t(((k + 1 - m) % n + n) % n)])];
+                        const int y = fv[(it->second.second + m) % n];
+                        if (to < 0 && !used[slot.at(y)]) to = y, used[slot.at(y)] = 1, ++slid, --noPoint, again = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
     if (noPoint || nR != mine.size())
     {
+        if (std::getenv("PM_CHT_DUVAR_DEBUG")) // the unpaired points of both sides
+        {
+            for (size_t i = 0; i < nR; ++i)
+                if (map[i] < 0) std::printf("[CHT-DUVAR] kayit %zu %.9g %.9g %.9g\n", i, rp(i).x, rp(i).y, rp(i).z);
+            for (size_t j = 0; j < mine.size(); ++j)
+                if (!used[j]) std::printf("[CHT-DUVAR] burada %d %.9g %.9g %.9g\n", mine[j], xp[j].x, xp[j].y, xp[j].z);
+        }
         std::ostringstream os;
         os << "interfaceRead " << R.patch << " wall: " << nR << " recorded wall points, " << mine.size() << " here, " << noPoint
            << " without a counterpart";
@@ -556,8 +616,8 @@ static void adoptWall(PolyMesh& pm, const Record& R)
         pm.patches[size_t(pi)].size += add;
         pm.faces.swap(fl), pm.owner.swap(own);
     }
-    std::printf("[CHT] duvar %s: %zu yuz / %zu nokta kayittan alindi (yuvarlama farki %ld noktada, en buyuk %.3g; %ld yuz gaz tarafindaki gibi "
-                "parcali)\n", R.patch.c_str(), R.faces.size(), nR, moved, dMax, nCut);
+    std::printf("[CHT] duvar %s: %zu yuz / %zu nokta kayittan alindi (yuvarlama farki %ld noktada, en buyuk %.3g; %ld yuz yazan taraftaki gibi "
+                "parcali; %ld nokta yazan tarafin onarimiyla kaymisti)\n", R.patch.c_str(), R.faces.size(), nR, moved, dMax, nCut, slid);
 }
 
 struct PolyStats

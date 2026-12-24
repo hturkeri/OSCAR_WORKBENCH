@@ -36,8 +36,10 @@ from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, TaniSum
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
 from pmgui import bigmesh, planar_view, project_paths  # noqa: E402
+from pmgui import cht as pm_cht  # noqa: E402
 from pmgui import tani as pm_tani  # noqa: E402
 from pmgui import live_feed  # noqa: E402
+from pmgui.cht_widgets import RegionPanel  # noqa: E402
 from pmgui.prefs_dialog import PreferencesDialog  # noqa: E402
 from pmgui.ribbon import RibbonBar  # noqa: E402
 from pmgui.view_tools import ToolStrip, ViewTabs  # noqa: E402
@@ -94,6 +96,7 @@ def default_state():
         "geometry": "", "unit": "mm", "workdir": "",
         "zones": [],  # {name, type, faces: [int]}
         "periodics": [],  # {a, b, kind, origin, axis, angle, shift; optional n (sectors), residual (bbox diagonal fraction)}
+        "regions": pm_cht.default_regions(),  # multi-region (CHT) mesh: {on, tol, list} (pmgui.cht)
         "local": [],  # {kind: face|body|boi, zone, body, box, size; boi: source file|volume|box, file (path rel. to workdir)}
         # surface size options: keys and defaults mirror pmgui.run_settings.SIZING_DEFAULTS (checked by a test)
         "sizing": {"minSize": 0.0, "maxSize": 0.0, "growth": 1.2, "curvAngle": 18.0,
@@ -2175,6 +2178,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.named_selections = {}  # SCDOC: name -> face monikers
         self.volumes = []
         self.facevol = {}  # CAD face tag -> volume id (backend FACEVOL lines; empty = unknown)
+        self._regions_ready = False  # the region table belongs to the project's geometry (set by the import)
+        self._cht = None  # shown multi-region mesh: {case, summary, meshes {region: PolyMeshData}, shown}
         self.facevol_all = {}  # CAD face tag -> [volume ids] (all volumes a face bounds; FACEVOL lines)
         self.volume_names = {}  # volume id -> STEP solid name (backend 'VOLUME <id> <V> name <ad>', v33.9; empty = unknown)
         self._boi_cache = {}  # BOI file name -> (pts, tris) from the backend tessellation
@@ -3244,6 +3249,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_geom.setWordWrap(True)
         self.lbl_geom.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lbl_geom)
+        self.regions_panel = RegionPanel()
+        self.regions_panel.setVisible(False)
+        self.regions_panel.suggest = lambda: pm_cht.suggest([x for x in self.volumes if x[0] in self._region_volume_ids()],
+                                                            self.volume_names, self._face_volumes(), self.state["zones"])
+        self.regions_panel.changed.connect(self._regions_changed)
+        self.regions_panel.visibilityChanged.connect(self._regions_visibility)
+        self.regions_panel.wallPicked.connect(self._region_wall_picked)
+        self.regions_panel.findRequested.connect(self.find_region_walls)
+        v.addWidget(self.regions_panel)
         v.addStretch(1)
         self.btn_import = self._row_button(T_IMPORT, "Geometriyi İçe Aktar", self.import_geometry, "file.import",
                                            "Geometriyi arka uçla yüzeylere ayır ve göster (Ctrl+I)", primary=True)
@@ -4321,6 +4335,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for p in s["periodics"]:
             self.lst_per.addItem(f"{p['a']}  <->  {p['b']}   ({self._per_text(p)})")
         self.lst_per.blockSignals(False)
+        self._refresh_regions()
         self.lst_loc.clear()
         for l in s["local"]:
             self.lst_loc.addItem(self._loc_text(l))
@@ -4345,6 +4360,100 @@ class MainWindow(QtWidgets.QMainWindow):
         self._loc_kind_changed()
         self._update_boi_display()
         self._per_schedule_preview()
+
+    # --- multi-region (CHT) mesh: pmgui.cht, panel pmgui.cht_widgets
+    def _region_volume_ids(self):
+        """Solids that are meshed (bodies of influence left out)."""
+        boi = self.boi_volume_ids()
+        return [v for v, _ in self.volumes if v not in boi]
+
+    def _face_volumes(self):
+        """CAD face -> [solids it bounds]."""
+        return self.facevol_all or {f: [v] for f, v in self.facevol.items()}
+
+    def regions_on(self):
+        return bool(self.state["regions"]["on"])
+
+    def _refresh_regions(self):
+        ids = self._region_volume_ids() if self._regions_ready else []
+        reg = pm_cht.normalize(self.state["regions"], set(ids) if self._regions_ready else None)
+        self.state["regions"] = reg
+        self.regions_panel.set_geometry(ids, self.volume_names, reg)
+
+    def _regions_changed(self):
+        self.state["regions"] = self.regions_panel.value()
+        self._param_changed(T_VOLUME)
+        self._apply_rules()
+
+    def _hidden_volume_faces(self):
+        """CAD faces all of whose solids are switched off in the region table."""
+        hv = self.regions_panel.hidden_volumes()
+        return {f for f, vols in self._face_volumes().items() if vols and set(vols) <= hv} if hv else set()
+
+    def _regions_visibility(self):
+        self._show_regions()
+        self._redraw()
+
+    def _show_regions(self):
+        """Volume view of a multi-region mesh: the regions with a visible solid (all, when none is visible)."""
+        if self._cht is None or self.mesh is None:
+            return
+        hv = self.regions_panel.hidden_volumes()
+        off = {x["name"] for x in self.state["regions"]["list"] if set(x["volumes"]) <= hv}
+        names = tuple(n for n in self._cht["meshes"] if n not in off) or tuple(self._cht["meshes"])
+        if names == self._cht["shown"]:
+            return
+        rev = self._shown_rev.get(id(self.mesh))
+        self.mesh = pm_cht.combine(PolyMeshData, [self._cht["meshes"][n] for n in names], self._cht["case"])
+        self._cht["shown"], self._shown_rev[id(self.mesh)] = names, rev
+        self._tani_refresh()
+        self._refresh_outline_data()
+
+    def _load_case_mesh(self, case_dir):
+        """The volume mesh of an OpenFOAM case for display: constant/polyMesh or the regions of cht_ag.json together."""
+        summary = pm_cht.read_summary(case_dir)
+        if summary is None:
+            m = self._load_polymesh(os.path.join(case_dir, "constant", "polyMesh"))
+            self._cht = None
+            return m
+        meshes = {n: self._load_polymesh(d) for n, _t, d in pm_cht.region_dirs(case_dir, summary)}
+        self._cht = {"case": case_dir, "summary": summary, "meshes": meshes, "shown": tuple(meshes)}
+        return pm_cht.combine(PolyMeshData, list(meshes.values()), case_dir)
+
+    def _region_wall_picked(self, faces):
+        self.display_mode.setCurrentIndex(0)
+        self.selection = [f for f in faces if f in self.faces]
+        self._update_selection_label()
+        self._redraw()
+
+    def _regions_error(self):
+        """Why the region settings cannot be used ('' = fine or switched off)."""
+        if not self.regions_on():
+            return ""
+        if self.backend and not pm_cht.backend_supports(self.backend):
+            return "Bu polyMesher programı çok bölgeli ağı bilmiyor; güncel polyMesher gerekir."
+        return pm_cht.check(self.state["regions"], self._region_volume_ids(), self.state["volume"].get("mesher", "mimesh"))
+
+    def find_region_walls(self):
+        """List the shared walls: the backend prepares the CAD only (cfg 'regionCheck on')."""
+        if not self.faces:
+            return self._error("Önce bir geometri içe aktarın.")
+        self._collect_widgets()
+        err = self._regions_error()
+        if err:
+            return self._error("Bölge ayarları geçersiz:\n" + err)
+        self._new_stage()
+        path = self._stage("bolge.cfg")
+        with open(path, "w") as f:
+            f.write("\n".join(self._cfg_lines(False, staged=True) + ["regionCheck on"]) + "\n")
+
+        def done(ok, out):
+            self._clean_stage()
+            if not ok:
+                return self._error("Ortak duvarlar bulunamadı.\n\nHata özeti:\n" + self.error_summary(out))
+            self.regions_panel.set_walls(pm_cht.parse_walls(out), self.state["unit"])
+
+        self.run_backend([os.path.relpath(path, self.workdir())], done, "Ortak Duvarları Bul", None, self._clean_stage)
 
     # --- outline tab: Geometri / Sınır Bölgeleri (grouped by type) / Ağ
     OUTLINE_TYPE_ORDER = ("inlet", "outlet", "wall", "symmetry", "patch", "periodic")
@@ -4600,6 +4709,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s["geometry"] = self.ed_geom.text().strip()
         s["unit"] = self.cb_unit.currentText()
         s["workdir"] = self.ed_workdir.text().strip()
+        if self._regions_ready:  # before the import the table has no rows: the stored setting stays
+            s["regions"] = self.regions_panel.value()
         s["sizing"] = {"minSize": self.sp_min.value(), "maxSize": self.sp_max.value(),
                        "growth": self.sp_growth.value(), "curvAngle": self.sp_curv.value(),
                        "faceSizing": self.cb_face_sizing.currentText(), "faceSizeRatio": self.sp_face_ratio.value(),
@@ -6261,7 +6372,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _written_polymesh(out, anchor):
         """polyMesh folder the run wrote, from its log line '  wrote OpenFOAM mesh  <dir>' (<dir> is the case or
         already its constant/polyMesh; relative to the job's work folder), or None."""
-        hits = re.findall(r"^\s*wrote OpenFOAM mesh\s+(.+?)\s*$", out, re.M)
+        hits = re.findall(r"^\[CHT\]   toplam hucre .*?; vaka (.+?) \(constant/<bolge>/polyMesh", out, re.M) or \
+            re.findall(r"^\s*wrote OpenFOAM mesh\s+(.+?)\s*$", out, re.M)
         if not hits:
             return None
         d = hits[-1].strip().strip('"')
@@ -6492,6 +6604,9 @@ class MainWindow(QtWidgets.QMainWindow):
                     L.append(f"boiBody volume {int(l['body'])} {l['size']:g}")
                 else:
                     L.append("boi " + " ".join(f"{v:g}" for v in l["box"]) + f" {l['size']:g}")
+        regions = self.regions_on() and not surface_only
+        if regions:
+            L += pm_cht.cfg_lines(s["regions"])
         if surface_only:
             if staged and backend_supports_surface_reuse(self.backend):
                 # the run copy saves the surface (the user's surface.cfg stays as before: display only)
@@ -6508,17 +6623,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 L.append(f"tetThreads {s['volume'].get('tetThreads', 1)}")
             # saved surface of the surface step: the backend re-uses it only if its fingerprint matches (a missing file
             # is not an error: the hand-run mesh.cfg still works without it)
-            reuse = backend_supports_surface_reuse(self.backend)
+            reuse = backend_supports_surface_reuse(self.backend) and not regions  # regions mesh their own surfaces
+            fluent = s["volume"]["fluent"] and not regions  # a multi-region mesh is written for OpenFOAM only
             if reuse and self.workdir() and os.path.isfile(os.path.join(self.workdir(), SURF_SAVE)):
                 L.append(f"surfaceLoad {SURF_SAVE}")
             if reuse and staged:
                 L.append(f"surfaceSave {STAGE_DIR}/{SURF_SAVE}")
                 L.append(f"output openfoam {STAGE_DIR}/foamCase")
-                if s["volume"]["fluent"]:
+                if fluent:
                     L.append(f"output fluent {STAGE_DIR}/fluent.msh")
+            elif regions and staged:
+                L.append(f"output openfoam {STAGE_DIR}/foamCase")
             else:
                 L.append(f"output openfoam {s['volume']['foamCase']}")
-                if s["volume"]["fluent"]:
+                if fluent:
                     L.append(f"output fluent {s['volume']['fluentFile']}")
         return L
 
@@ -6558,6 +6676,9 @@ class MainWindow(QtWidgets.QMainWindow):
         src = self._stage("foamCase", "constant", "polyMesh")
         case = V["foamCase"] + suffix
         dst = os.path.join(wd, case, "constant", "polyMesh")
+        if pm_cht.read_summary(self._stage("foamCase")) is not None:
+            pm_cht.commit(self._stage("foamCase"), os.path.join(wd, case), self._stage("eski"))
+            return dst
         if os.path.isdir(src):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             old = None
@@ -6566,6 +6687,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 shutil.rmtree(old, ignore_errors=True)
                 os.replace(dst, old)
             os.replace(src, dst)
+            pm_cht.retire(os.path.join(wd, case))
             if old:
                 shutil.rmtree(old, ignore_errors=True)
             self._commit_side_file(self._stage("foamCase", planar_view.FILE),
@@ -6710,6 +6832,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s = self.state
         if not keep_setup:
             s["zones"], s["periodics"], s["local"] = [], [], []
+            s["regions"] = pm_cht.default_regions()
             s["layers"]["zones"] = []
         self.named_selections = named
         self.faces, self.volumes = {}, []
@@ -6733,7 +6856,7 @@ class MainWindow(QtWidgets.QMainWindow):
                          ", ".join(f"{v} {n}" for v, n in sorted(self.volume_names.items())))
         *cad, self.cad_normals = self._read_vtk(os.path.join(self.workdir(), "cad.vtk"), with_normals=True)
         self.cad = tuple(cad)
-        self.surf = self.mesh = None
+        self.surf = self.mesh = self._cht = None
         self.mesh_invalid = False
         self._side_cache, self._per_ov_key = {}, None
         self.viewer.clear_overlay()
@@ -6782,6 +6905,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.state["zones"] and (keep_setup or self.named_selections):
             self._mark(T_ZONES)
         self._auto_boi_from_names()
+        self._regions_ready = True
         if self.boi_volume_ids() and not self.facevol:
             self.log("NOT: arka uç hangi yüzün hangi katıya ait olduğunu bildirmedi (FACEVOL); "
                      "katı etki gövdeleri ayrı gösterilemez.")
@@ -6878,6 +7002,9 @@ class MainWindow(QtWidgets.QMainWindow):
             run_settings.check_volume(self.state["volume"])
         if err:
             return self._error("Hacim ağı ayarları geçersiz:\n" + err)
+        err = self._regions_error()
+        if err:
+            return self._error("Bölge ayarları geçersiz:\n" + err)
         self.write_cfg(False)  # user copy (final output names)
         self._new_stage()
         cfg = self.write_cfg(False, staged=True)
@@ -6897,6 +7024,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Move the record files of the staged run (bl_kayit.json, polyMesher_kayit.json) to dest_dir; returns
         [(label, absolute path)]. The backend prints the paths relative to the work folder (inside STAGE_DIR)."""
         log = self._bl_log or bl_log.BLLog()
+        if os.path.isdir(self._stage("foamCase", "cht_bolge")):  # multi-region run: the records stay with the regions
+            return []
         found = dict(log.records())
         if "run" not in found and os.path.isfile(self._stage("foamCase", "polyMesher_kayit.json")):
             found["run"] = os.path.join(STAGE_DIR, "foamCase", "polyMesher_kayit.json")  # failed run: no [RECORD] line
@@ -6932,7 +7061,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._bl_log is None:  # job started without generate_volume (tests): parse the whole output
             self._bl_log = bl_log.BLLog().feed(out).finish()
         self._present_volume(out)
-        written = "wrote OpenFOAM mesh" in out and os.path.isdir(self._stage("foamCase", "constant", "polyMesh"))
+        written = "wrote OpenFOAM mesh" in out and (os.path.isdir(self._stage("foamCase", "constant", "polyMesh"))
+                                                    or pm_cht.read_summary(self._stage("foamCase")) is not None)
         self._log_surface_reuse(self._bl_log)
         self._commit_saved_surface()  # a surface saved by this run is valid even when a later stage failed
         werr = bl_log.write_failure(self._bl_log)
@@ -6965,7 +7095,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_bl_result(self._commit_records(os.path.dirname(os.path.dirname(pm_dir))))
         self._clean_stage()
         try:
-            mesh = self._load_polymesh(pm_dir)
+            mesh = self._load_case_mesh(os.path.dirname(os.path.dirname(pm_dir)))
         except Exception as e:  # noqa: BLE001
             self.status[T_VOLUME] = "failed"
             return self._error(f"Ağ yazıldı ancak gösterilemedi: {e}")
@@ -6975,6 +7105,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.status[t] == "todo":
                 self.status[t] = "done"
         self._shown_rev[id(self.mesh)] = self._last_job["rev"][T_VOLUME] if self._last_job else self._rev[T_VOLUME]
+        self._show_regions()
         if ok:
             self._mark(T_VOLUME, "stale" if self._job_params_changed(T_VOLUME) else "done")
             self._results_meta("volume")
@@ -6992,22 +7123,28 @@ class MainWindow(QtWidgets.QMainWindow):
         """Show a volume run's result without taking it over: the quality report of its output and, with
         polymesh_dir, the mesh in the viewer (watched jobs of MiHAD / MCP). Statuses, workflow record and the stage
         folder are not touched. Returns the loaded mesh or None."""
-        if "[7] final mesh" in out:
+        if "[CHT] ozet" in out:  # multi-region run: the closing summary instead of one region's report
+            self.lbl_quality.setText(pm_cht.result_text(out))
+        elif "[7] final mesh" in out:
             rep = bl_log.strip_tag_lines(out[out.index("[7] final mesh"):].splitlines()[1:])
             self.lbl_quality.setText("\n".join(l.strip() for l in rep if l.strip()))
         if not polymesh_dir:
             return None
-        if not os.path.isfile(os.path.join(polymesh_dir, "faces")):
+        case = os.path.dirname(os.path.dirname(polymesh_dir))
+        if "[CHT] ozet" not in out or pm_cht.read_summary(case) is None:
+            case = None
+        if case is None and not os.path.isfile(os.path.join(polymesh_dir, "faces")):
             self.log(f"NOT: izlenen işin ağı bulunamadı ({polymesh_dir}).")
             return None
         try:
-            mesh = self._load_polymesh(polymesh_dir)
+            mesh = self._load_case_mesh(os.path.dirname(os.path.dirname(polymesh_dir)))
         except Exception as e:  # noqa: BLE001
             self.log(f"UYARI: izlenen işin ağı gösterilemedi: {e}")
             return None
         self.mesh, self.mesh_invalid = mesh, "MESH INVALID" in out
         self._tani_refresh()
         self._shown_rev[id(mesh)] = -1  # not a result of this window's settings
+        self._show_regions()
         self.log(f"İzlenen işin ağı gösteriliyor (yalnız görüntüleme): {polymesh_dir}")
         self.display_mode.setCurrentIndex(2)
         self._redraw()
@@ -7218,6 +7355,9 @@ class MainWindow(QtWidgets.QMainWindow):
         for f in boif:
             if 0 <= f < ntab:
                 tag_vis[f] = False
+        for f in self._hidden_volume_faces():  # solids switched off in the region table
+            if 0 <= f < ntab:
+                tag_vis[f] = False
         for f in self.hidden_faces:  # faces hidden one by one (display only)
             if 0 <= f < ntab:
                 tag_vis[f] = False
@@ -7370,6 +7510,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.state = default_state()
         self.project_file = ""
         self.faces, self.volumes, self.cad, self.surf, self.mesh, self.selection = {}, [], None, None, None, []
+        self._cht, self._regions_ready = None, False
         self.mesh_invalid = False
         self.facevol, self._boi_cache, self._boi_pending = {}, {}, []
         self.facevol_all, self.volume_names = {}, {}
@@ -7403,6 +7544,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if kind == "volume":
             keys += ["layers", "volume"]
         sub = {k: s[k] for k in keys}
+        if kind == "volume" and self.regions_on():  # key only when used: older fingerprints stay valid
+            sub["regions"] = s["regions"]
         if kind == "volume":
             sub["volume"] = {k: v for k, v in s["volume"].items() if k not in ("threads", "tetThreads")}
         return json.dumps(sub, sort_keys=True)
@@ -7411,7 +7554,8 @@ class MainWindow(QtWidgets.QMainWindow):
         wd = self.workdir()
         if kind == "surface":
             return os.path.join(wd, "surface.vtk")
-        return os.path.join(wd, self.state["volume"]["foamCase"], "constant", "polyMesh", "faces")
+        con = os.path.join(wd, self.state["volume"]["foamCase"], "constant")
+        return os.path.join(con, pm_cht.SUMMARY) if self.regions_on() else os.path.join(con, "polyMesh", "faces")
 
     def _results_meta(self, kind):
         meta = getattr(self, "_results", {})
@@ -7451,7 +7595,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.surf = self._read_vtk(f)
                     self._shown_rev[id(self.surf)] = self._rev[T_SURFACE]
                 else:
-                    self.mesh = self._load_polymesh(os.path.dirname(f))
+                    self.mesh = self._load_case_mesh(os.path.join(self.workdir(), self.state["volume"]["foamCase"]))
                     self._shown_rev[id(self.mesh)] = self._rev[T_VOLUME]
                     self._tani_refresh()
             except Exception as exc:  # noqa: BLE001
@@ -7510,6 +7654,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 st[k].update(v)
             else:
                 st[k] = v
+        st["regions"] = pm_cht.normalize(st["regions"])
+        self._regions_ready = False
         st["layers"] = bl_settings.normalize_layers(loaded.get("layers"))  # old projects: new layer keys -> defaults
         st["sizing"] = run_settings.normalize_sizing(st["sizing"])  # old projects: surface option keys -> defaults
         st["volume"].update(run_settings.normalize_volume(st["volume"]))  # old projects: volume option keys -> defaults

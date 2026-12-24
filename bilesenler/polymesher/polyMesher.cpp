@@ -387,8 +387,9 @@
 //                        one line per region; every volume of the STEP belongs to one region.  Touching faces become one shared
 //                        wall (partial overlap is split), meshed at the finer of the two regions' sizes; layers stand on the fluid
 //                        side only.  Output constant/<name>/polyMesh with mutual mappedWall patches, constant/regionProperties and
-//                        constant/cht_ag.json.  thicknessCells: surface size <= thickness / (n - 1) on that solid's walls
+//                        constant/cht_ag.json.  thicknessCells: surface size <= 0.85 thickness / (n - 1) on that solid's walls
 //   regionTolerance 0    contact tolerance for small CAD gaps between the regions (CAD units)
+//   regionCheck on       only split the CAD into regions and list the shared walls found (CHTWALL lines); no mesh
 //
 // Layer repair rounds (thinning / collapse at the wall points of failing cells) start from the optimised mesh of
 // the previous round: only the cells around the changed layer columns start afresh and need the optimiser again.
@@ -1066,6 +1067,7 @@ struct Config
     };
     std::vector<Region> regions;
     double regionTol = 0; // regionTolerance: contact tolerance between the regions (CAD units)
+    bool regionCheck = false; // regionCheck on: only prepare the CAD and list the shared walls (CHTWALL lines), no mesh
     struct Boi
     {
         Vec3 lo, hi;
@@ -1643,6 +1645,13 @@ static Config readConfig(const std::string& file)
             }
             if (g.volumes.empty()) throw std::runtime_error(at + g.name + ": volumes <ids> missing (see polyMesher --list)");
             c.regions.push_back(g);
+        }
+        else if (key == "regionCheck")
+        {
+            std::string v;
+            s >> v;
+            if (v != "on" && v != "off") throw std::runtime_error("regionCheck: on | off");
+            c.regionCheck = v == "on";
         }
         else if (key == "regionTolerance")
         {
@@ -15939,6 +15948,14 @@ int main(int argc, char** argv)
         {
             writeOpenFoam(mesh, links, cfg.foamCase, cfg.scale, cfg.meshBinary);
             std::printf("  wrote OpenFOAM mesh  %s/constant/polyMesh\n", cfg.foamCase.c_str());
+            // the case held a multi-region mesh (pm_cht.hpp): its files would make the solver look for the old regions
+            if (const auto con = std::filesystem::path(cfg.foamCase) / "constant"; std::filesystem::exists(con / "cht_ag.json"))
+            {
+                std::error_code ec;
+                for (const char* f : {"cht_ag.json", "regionProperties"})
+                    std::filesystem::rename(con / f, con / (std::string(f) + ".onceki"), ec);
+                std::printf("  the earlier multi-region mesh of this case is no longer active (constant/cht_ag.json, regionProperties -> .onceki)\n");
+            }
             // diagnosis files next to the mesh (pm_tanihost.hpp): only reads the mesh; nothing with diagSets off / PM_TANI=off
             std::vector<int> taniLayer, taniColumn;
             const bool taniHave = B.active && taniSw.mode != pmtani::Off &&

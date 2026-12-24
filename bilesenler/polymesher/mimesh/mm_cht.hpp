@@ -206,6 +206,8 @@ bool chtPrepareImpl(const std::string& cad, const std::vector<ChtPrepRegion>& re
     for (std::size_t r = 0; r < nR; ++r)
     {
         IntCurvesFace_ShapeIntersector sec;
+        TopTools_IndexedMapOfShape em;
+        TopExp::MapShapes(shape[r], TopAbs_EDGE, em);
         if (regions[r].thickness) sec.Load(shape[r], 1e-7 * diag);
         for (int i = 1; i <= fm[r].Extent(); ++i)
         {
@@ -220,6 +222,7 @@ bool chtPrepareImpl(const std::string& cad, const std::vector<ChtPrepRegion>& re
                         if (f.other >= 0) { err = "bir yuz ucten cok bolgeye ait"; return false; }
                         f.other = int(q), f.otherFace = j - 1;
                     }
+            for (TopExp_Explorer x(fm[r](i), TopAbs_EDGE); x.More(); x.Next()) f.edges.push_back(em.FindIndex(x.Current()));
             GProp_GProps p;
             BRepGProp::SurfaceProperties(fm[r](i), p);
             f.area = p.Mass();
