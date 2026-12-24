@@ -77,6 +77,7 @@ class SolverLogParser:
         self._fo_name: str | None = None
         self._fo_type: str | None = None
         self._in_force_sum = False
+        self._fo_area = False
         self.warnings: list[str] = []
         self._courant = None
         self._dt = None
@@ -171,8 +172,15 @@ class SolverLogParser:
         if m:
             self._fo_type, self._fo_name = m.group(1), m.group(2)
             self._in_force_sum = False
+            self._fo_area = False
             return events
         if self._fo_name:
+            if s.lstrip().startswith("total area"):     # first write only: the values follow a blank line
+                self._fo_area = True
+                return events
+            if not s.strip() and self._fo_area:
+                self._fo_area = False
+                return events
             if not s.strip():
                 self._fo_name = None
                 self._in_force_sum = False
@@ -222,9 +230,12 @@ def ordered_labels(labels) -> list[str]:
     return known + sorted(l for l in labels if l not in LABEL_ORDER)
 
 
+TIME_HEADER = f"{'time/iter':>17}"
+
+
 def table_header(labels: list[str]) -> str:
     cols = "".join(f"{l:>12}" for l in labels)
-    return f"  iter{cols}     time/iter"
+    return f"  iter{cols}{TIME_HEADER}"
 
 
 def table_row(rec: IterationRecord, labels: list[str], secs_per_iter: float | None,
@@ -238,7 +249,8 @@ def table_row(rec: IterationRecord, labels: list[str], secs_per_iter: float | No
             eta = int(secs_per_iter * remaining)
             h, r = divmod(eta, 3600)
             mi, se = divmod(r, 60)
-            tail = f"  {h:d}:{mi:02d}:{se:02d} {remaining:5d}"
+            tail = f"{h:d}:{mi:02d}:{se:02d} {remaining:5d}"
         else:
-            tail = f"  {secs_per_iter:8.3f}s"
+            tail = f"{secs_per_iter:.3f}s"
+        tail = f"{tail:>{len(TIME_HEADER)}}"
     return f"{rec.iteration:6d}{cols}{tail}"
