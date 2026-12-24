@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import cht, polymesh
+from ..core import cht, polymesh, solidprops
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -1565,7 +1565,7 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.resize(650, 400)
         dlg.exec()
 
-    def edit_material(self, name: str | None):
+    def edit_material(self, name: str | None) -> str | None:
         mat = self.model.material(name) if name else self.model.fluid
         if self.model.models.fgm_on and mat.kind != "solid":
             self.show_pdf_material()
@@ -1599,18 +1599,42 @@ class MainWindow(FGMActions, QMainWindow):
             for z in self.model.cell_zones:
                 if z.material == old_name:
                     z.material = new.name
+            for b in self.model.boundaries:
+                if b.wall_material == old_name:
+                    b.wall_material = new.name
         for z in self.model.cell_zones:
             if z.is_solid and z.material == new.name:
                 z.material_assumed = False
         if new.kind == "solid":
             self.console.write(f"Solid material {new.name}: density {new.density:g} kg/m3, "
-                               f"cp {new.cp:g} J/kg-K, k {new.k:g} W/m-K")
+                               f"cp {solidprops.describe(new, 'cp')}, "
+                               f"k {solidprops.describe(new, 'k')}")
         else:
             self.console.write(f"Material {new.name}: density {new.density_method} "
                                f"{new.density:g} kg/m3, mu {new.mu:g} kg/m-s, cp {new.cp:g}, "
                                f"k {new.k:g}")
         self.set_dirty()
         self.refresh_all()
+        return new.name
+
+    def _solid_material(self) -> dict[str, Material]:
+        """Selectable solid materials: those of the case, then the database."""
+        own = {m.name: m for m in self.model.materials if m.kind == "solid"}
+        return {n: own.get(n) or Material.from_db(n) for n in cht.solid_names(self.model)}
+
+    def edit_solid_material(self, name: str) -> str:
+        """'Edit...' next to a Material Name; returns the name after the edit."""
+        cht.add_solid(self.model, name)
+        return self.edit_material(name) or name
+
+    def _wall_edited(self, zone: BoundaryCondition) -> None:
+        if zone.wall_material:
+            cht.add_solid(self.model, zone.wall_material)
+        if zone.is_interface:
+            other = cht.set_interface(self.model, self.mesh_info, zone)
+            if other is not None and zone.thermal_condition != "coupled":
+                self.console.write(f"{other.name} was coupled to {zone.name}: it is now an adiabatic "
+                                   "wall. Set its thermal condition as well.")
 
     def edit_cell_zone(self, name: str):
         z = next((z for z in self.model.cell_zones if z.name == name), None)
@@ -1618,7 +1642,8 @@ class MainWindow(FGMActions, QMainWindow):
             return
         names = cht.solid_names(self.model) if z.is_solid else \
             [m.name for m in self.model.materials if m.kind != "solid"]
-        dlg = CellZoneDialog(z, names, self.model.models.energy, self)
+        dlg = CellZoneDialog(z, names, self.model.models.energy, self,
+                             edit_solid=self.edit_solid_material)
         if dlg.exec():
             idx = self.model.cell_zones.index(z)
             new = self.model.cell_zones[idx] = dlg.result()
@@ -1641,14 +1666,17 @@ class MainWindow(FGMActions, QMainWindow):
                                     "as the patch type dictates.")
             return
         solid = any(z.is_solid and z.region == b.region for z in self.model.regions)
+        shadow = cht.shadow(self.model, self.mesh_info, b)
         dlg = BoundaryDialog(b, self.model.models.energy, self.model.models.viscous, self,
+                             adjacent=b.region or ", ".join(z.name for z in self.model.cell_zones),
+                             shadow=shadow.name if shadow else "", solids=self._solid_material,
+                             edit_solid=self.edit_solid_material,
                              fgm=self.model.models.fgm_on and not solid, table=self.fgm_table(),
                              dpm=None if solid else self.model.models.dpm, solid=solid)
         if dlg.exec():
             idx = self.model.boundaries.index(b)
             self.model.boundaries[idx] = new = dlg.result()
-            if new.is_interface:
-                cht.set_interface_layer(self.model, self.mesh_info, new)
+            self._wall_edited(new)
             particle = dlg.dpm_result()
             if particle is not None:
                 self.model.models.dpm.wall_interactions[name] = particle

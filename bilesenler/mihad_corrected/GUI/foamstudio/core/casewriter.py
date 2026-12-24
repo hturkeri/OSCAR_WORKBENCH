@@ -33,6 +33,7 @@ from .model import (CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOL
 from . import polymesh
 from . import decomposition
 from . import debugmode
+from . import wallthermal
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
@@ -459,6 +460,9 @@ class CaseWriter:
                 and not m.models.energy:
             msgs.append(("error", f"Density method '{mat.density_method}' of material "
                                   f"'{mat.name}' requires the Energy equation."))
+        if m.models.energy:
+            for b in m.boundaries:
+                msgs += wallthermal.check(b, m.materials)
         if m.general.solver_type == "density-based" and not m.models.energy:
             msgs.append(("error", "The density-based solver requires the Energy equation."))
         if m.general.solver_type == "density-based" and mat.density_method != "ideal-gas":
@@ -644,10 +648,13 @@ class CaseWriter:
             except TableError as exc:
                 msgs.append(("error", str(exc)))
         for b in m.boundaries:
-            if b.is_wall and b.thermal_condition == "convection":
-                msgs.append(("error", f"{b.name}: convection walls are not available with the "
-                                      "FGM thermo; use a temperature or an adiabatic (zero heat "
+            if b.is_wall and b.thermal_condition in ("convection", "radiation", "mixed"):
+                msgs.append(("error", f"{b.name}: {b.thermal_condition} walls are not available with "
+                                      "the FGM thermo; use a temperature or an adiabatic (zero heat "
                                       "flux) wall."))
+            elif b.is_wall and b.thermal_condition != "coupled" and b.wall_thickness > 0:
+                msgs.append(("warning", f"{b.name}: the wall thickness has no effect on a gas wall "
+                                        "with the FGM thermo."))
             elif b.is_wall and b.thermal_condition == "heat-flux" and b.heat_flux != 0:
                 msgs.append(("error", f"{b.name}: a non-zero wall heat flux is not available with "
                                       "the FGM thermo; use a wall temperature or q = 0."))
@@ -1958,19 +1965,24 @@ class CaseWriter:
     # ---- temperature ---------------------------------------------------
     kappa_method = "fluidThermo"
 
+    def wall_layer(self, bc) -> tuple[float, float] | None:
+        """(thickness, conductivity) of the thin layer of a wall."""
+        mat = next((m for m in self.m.materials if m.name == bc.wall_material), None)
+        k = mat.k if mat else bc.wall_conductivity
+        return (bc.wall_thickness, k) if bc.wall_thickness > 0 and k > 0 else None
+
     @staticmethod
-    def _wall_layer(bc) -> dict:
-        if bc.wall_thickness > 0 and bc.wall_conductivity > 0:
-            return {"thicknessLayers": f"({fnum(bc.wall_thickness)})",
-                    "kappaLayers": f"({fnum(bc.wall_conductivity)})"}
-        return {}
+    def _layer_entries(layer) -> dict:
+        if layer is None:
+            return {}
+        return {"thicknessLayers": f"({fnum(layer[0])})", "kappaLayers": f"({fnum(layer[1])})"}
 
     def coupled_temperature(self, bc) -> dict:
         """Region interface: equal temperature and heat flux on both sides."""
         kind = "fgmCoupledTemperature" if self.solver in FGM_CHT_SOLVERS else \
             "turbulentTemperatureCoupledBaffleMixed"
         return {"type": f"compressible::{kind}", "Tnbr": "T", "kappaMethod": self.kappa_method,
-                **self._wall_layer(bc), "value": uniform(self.internal_value("T"))}
+                **self._layer_entries(self.wall_layer(bc)), "value": uniform(self.internal_value("T"))}
 
     def _bc_T(self, bc, tv, T):
         z = bc.zone_type
@@ -1978,20 +1990,20 @@ class CaseWriter:
             return {"type": "fixedValue", "value": uniform(T)}
         if z == "pressure-outlet":
             return {"type": "inletOutlet", "inletValue": uniform(T), "value": uniform(T)}
-        cond = bc.thermal_condition
-        if cond == "coupled":
+        if bc.thermal_condition == "coupled":
             return self.coupled_temperature(bc)
-        if cond == "temperature":
-            return {"type": "fixedValue", "value": uniform(bc.wall_temperature)}
-        layers = self._wall_layer(bc)
-        if cond == "convection":
+        ext = wallthermal.external(bc, self.wall_layer(bc))
+        if ext.mode == "fixed":
+            return {"type": "fixedValue", "value": uniform(ext.temperature)}
+        if ext.mode == "coefficient":
             return {"type": "externalWallHeatFluxTemperature", "mode": "coefficient",
-                    "h": uniform(bc.htc), "Ta": f"constant {fnum(bc.free_stream_temperature)}",
-                    "kappaMethod": self.kappa_method, **layers,
+                    "h": uniform(ext.h), "Ta": f"constant {fnum(ext.temperature)}",
+                    **({"emissivity": fnum(ext.emissivity)} if ext.emissivity > 0 else {}),
+                    "kappaMethod": self.kappa_method, **self._layer_entries(ext.layer),
                     "value": uniform(self.m.init.temperature)}
-        if bc.heat_flux != 0.0:
+        if ext.flux != 0.0:
             return {"type": "externalWallHeatFluxTemperature", "mode": "flux",
-                    "q": uniform(bc.heat_flux), "kappaMethod": self.kappa_method,
+                    "q": uniform(ext.flux), "kappaMethod": self.kappa_method,
                     "value": uniform(self.m.init.temperature)}
         return {"type": "zeroGradient"}
 

@@ -9,10 +9,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from foamstudio.core import cht, polymesh  # noqa: E402
+from foamstudio.core import cht, polymesh, solidprops, wallthermal  # noqa: E402
 from foamstudio.core.casewriter import CaseWriter  # noqa: E402
 from foamstudio.core.meshreplace import install_mesh  # noqa: E402
-from foamstudio.core.model import CaseModel, ReportDefinition  # noqa: E402
+from foamstudio.core.model import BoundaryCondition, CaseModel, Material, ReportDefinition  # noqa: E402
 
 HEADER = 'FoamFile\n{{\n    version 2.0;\n    format ascii;\n    class {};\n    object {};\n{}}}\n'
 GAS = (("inlet", "patch", ""), ("outlet", "patch", ""), ("sides", "wall", ""),
@@ -164,7 +164,7 @@ def test_interface_layer_is_counted_once(case, side, fgm):
              if b.is_interface]
     assert sum("thicknessLayers" in t for t in texts) == (1 if fgm else 2)
 
-    cht.set_interface_layer(m, w.mesh, m.boundary(side))
+    cht.set_interface(m, w.mesh, m.boundary(side))
     for name in ("gas_to_metal", "metal_to_gas"):
         assert (m.boundary(name).wall_thickness, m.boundary(name).wall_conductivity) == (1e-4, 0.5)
     texts = [r.coupled_temperature(b) for r in w.region_writers() for b in r.m.boundaries
@@ -235,23 +235,178 @@ def test_merged_volume_keeps_gas_only_fields():
 
 def test_dialogs_for_solid_regions(case):
     pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QPushButton
     from foamstudio.ui.dialogs.setup_dialogs import BoundaryDialog, CellZoneDialog, MaterialDialog
     app = QApplication.instance() or QApplication([])
     m, _w, _ = setup(case)
     d = BoundaryDialog(m.boundary("metal_to_gas"), True, m.models.viscous, solid=True)
     assert not d.tabs.isTabEnabled(0) and d.dpm_result() is None
-    assert d.tc_radios["coupled"].isEnabled() and not d.tc_radios["temperature"].isEnabled()
+    assert {k for k, r in d.tc_radios.items() if r.isEnabled()} == {"heat-flux", "temperature", "coupled"}
     d.wthk.setValue(2e-4)
     b = d.result()
     assert b.thermal_condition == "coupled" and b.wall_thickness == pytest.approx(2e-4)
     assert not BoundaryDialog(m.boundary("cold"), True, m.models.viscous).tc_radios["coupled"].isEnabled()
 
-    z = CellZoneDialog(m.cell_zone("metal"), cht.solid_names(m), True)
+    names = list(cht.solid_names(m))
+    z = CellZoneDialog(m.cell_zone("metal"), names, True, edit_solid=lambda name: "my-steel")
     z.t0.setValue(500)
-    assert z.result().initial_temperature == 500
+    z.fixed.setChecked(True)
+    z.fixed_t.setValue(450)
+    next(b for b in z.findChildren(QPushButton) if b.text() == "Edit...").click()
+    zone = z.result()
+    assert (zone.initial_temperature, zone.fixed_values, zone.fixed_temperature) == (500, True, 450)
+    assert zone.material == "my-steel"
     mat = MaterialDialog(m.material("steel"), True, [x.name for x in m.materials])
     mat.k.setValue(25)
     new = mat.result()
     assert (new.kind, new.k, new.density_method) == ("solid", 25, "constant")
     app.processEvents()
+
+
+def test_wall_dialog_follows_the_solver(case):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    from foamstudio.ui.dialogs.setup_dialogs import BoundaryDialog
+    app = QApplication.instance() or QApplication([])
+    m, w, _ = setup(case)
+    shadow = cht.shadow(m, w.mesh, m.boundary("gas_to_metal"))
+    d = BoundaryDialog(m.boundary("gas_to_metal"), True, m.models.viscous, adjacent="gas",
+                       shadow=shadow.name)
+    assert {"gas", "metal_to_gas"} <= {e.text() for e in d.findChildren(QLineEdit)}
+    assert not d.wgen.isEnabled()
+    fgm = BoundaryDialog(m.boundary("gas:sides"), True, m.models.viscous, fgm=True)
+    assert {k for k, r in fgm.tc_radios.items() if r.isEnabled()} == {"heat-flux", "temperature"}
+    assert not fgm.q.isEnabled() and not fgm.wthk.isEnabled()
+
+    copper = Material.from_db("copper")
+    d = BoundaryDialog(m.boundary("cold"), True, m.models.viscous, solid=True,
+                       solids=lambda: {"copper": copper})
+    d.tc_radios["mixed"].setChecked(True)
+    assert d.emis.isEnabled() and d.htc.isEnabled() and not d.wthk.isEnabled()
+    d.tc_radios["convection"].setChecked(True)
+    d.wmat.setCurrentIndex(d.wmat.findData("copper"))
+    assert d.wk.value() == copper.k and not d.wk.isEnabled() and d.wgen.isEnabled()
+    d.wgen.setValue(1e5)
+    b = d.result()
+    assert (b.wall_material, b.wall_heat_generation) == ("copper", 1e5)
+    app.processEvents()
+
+
+def test_solid_profiles_in_the_dialog():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication, QTableWidgetItem
+    from foamstudio.ui.dialogs.setup_dialogs import MaterialDialog, PropertyDialog
+    app = QApplication.instance() or QApplication([])
+    d = PropertyDialog("k", "W/m-K", "piecewise-linear", [[900, 24], [300, 12]])
+    d.grid.setItem(2, 0, QTableWidgetItem("600"))
+    with pytest.raises(ValueError):
+        d.values()
+    d.grid.setItem(2, 1, QTableWidgetItem("18"))
+    assert d.values() == [[300, 12], [600, 18], [900, 24]]
+    assert PropertyDialog("k", "W/m-K", "polynomial", [6, 0.02]).values() == [6, 0.02]
+    steel = Material.from_db("steel")
+    md = MaterialDialog(steel, True, ["steel"])
+    md.k_m.setCurrentIndex(md.k_m.findData("polynomial"))
+    md.mat.k_coeffs = [6, 0.02]
+    assert not md.k.isEnabled() and md.result().k_method == "polynomial"
+    air = MaterialDialog(Material(), True, ["air"])
+    assert not air.k_m.model().item(1).isEnabled() and air.k.isEnabled()
+    app.processEvents()
+
+
+def test_solid_property_profiles():
+    m = Material.from_db("steel")
+    assert solidprops.thermophysical_properties(m, str)["thermoType"]["thermo"] == "hConst"
+    m.k_method, m.k_points = "piecewise-linear", [[900, 24], [300, 12], [600, 18]]
+    assert solidprops.coefficients(m, "k") == pytest.approx([6, 0.02, 0], abs=1e-6)
+    assert solidprops.fit_deviation(m, "k") < 1e-9
+    d = solidprops.thermophysical_properties(m, str)
+    assert d["thermoType"]["transport"] == "polynomial"
+    assert len(d["mixture"]["transport"]["kappaCoeffs<8>"].strip("()").split()) == 8
+    assert any("extrapolated" in t for _, t in solidprops.check(m, 300, 1200))
+    assert not solidprops.check(m, 300, 900)
+    m.k_method, m.k_coeffs = "polynomial", [10, -0.02]
+    assert [lv for lv, _ in solidprops.check(m, 300, 900)] == ["error"]
+    m.k_method, m.k_points = "piecewise-linear", [[300, 12]]
+    assert [lv for lv, _ in solidprops.check(m, 300, 900)] == ["error"]
+
+
+def test_variable_cp_is_written_in_transient_cases_only(case):
+    m, w, _ = setup(case)
+    mat = m.material("steel")
+    mat.cp_method, mat.cp_coeffs = "polynomial", [400, 0.2]
+    m.init.temperature, m.boundary("inlet").temperature = 500, 1000
+    solid = next(r for r in w.region_writers() if r.region == "metal")
+    assert solid.thermophysical_properties()["mixture"]["thermodynamics"]["Cp"] == "500"
+    assert not any("heat fluxes can be off" in t for _, t in w.check())
+    m.general.time = "transient"
+    solid = next(r for r in w.region_writers() if r.region == "metal")
+    assert "CpCoeffs<8>" in solid.thermophysical_properties()["mixture"]["thermodynamics"]
+    assert any("heat fluxes can be off" in t for _, t in w.check())
+
+
+def _wall(**values):
+    b = BoundaryCondition("w", wall_temperature=300.0, htc=50.0, free_stream_temperature=300.0,
+                          external_emissivity=0.8, external_radiation_temperature=500.0)
+    for key, value in values.items():
+        setattr(b, key, value)
+    return b
+
+
+def test_external_wall_conditions():
+    layer, g = (1e-3, 0.1), 1e5
+    ext = wallthermal.external(_wall(thermal_condition="mixed"), None)
+    for tw in (350.0, 700.0):       # same flux as separate convection and radiation temperatures
+        got = ext.h * (ext.temperature - tw) + 0.8 * wallthermal.SIGMA * (ext.temperature ** 4 - tw ** 4)
+        want = 50 * (300 - tw) + 0.8 * wallthermal.SIGMA * (500.0 ** 4 - tw ** 4)
+        assert got == pytest.approx(want, rel=1e-9)
+    ext = wallthermal.external(_wall(thermal_condition="radiation"), None)
+    assert (ext.h, ext.temperature, ext.emissivity) == (0, 500, 0.8)
+    ext = wallthermal.external(_wall(thermal_condition="temperature"), None)
+    assert (ext.mode, ext.temperature) == ("fixed", 300)
+    ext = wallthermal.external(_wall(thermal_condition="temperature", wall_heat_generation=g), layer)
+    assert ext.h == pytest.approx(100) and ext.temperature == pytest.approx(300.5)
+    ext = wallthermal.external(_wall(thermal_condition="convection", wall_heat_generation=g), layer)
+    assert ext.h == pytest.approx(1 / 0.03) and ext.temperature == pytest.approx(302.5)
+    ext = wallthermal.external(_wall(thermal_condition="heat-flux", heat_flux=10.0,
+                                     wall_heat_generation=g), layer)
+    assert (ext.mode, ext.flux) == ("flux", pytest.approx(110))
+    assert wallthermal.external(_wall(thermal_condition="convection"), layer).layer == layer
+
+
+def test_wall_material_gives_the_layer_conductivity(case):
+    m, w, _ = setup(case)
+    cht.add_solid(m, "copper")
+    b = m.boundary("cold")
+    b.thermal_condition, b.wall_material, b.wall_thickness = "convection", "copper", 1e-3
+    w.write_all()
+    assert "kappaLayers     (387.6)" in (case / "0/metal/T").read_text()
+    m.material("copper").k_method = "polynomial"
+    assert any(lv == "error" and "thin wall" in t for lv, t in w.check())
+
+
+def test_interface_can_be_uncoupled(case):
+    m, w, _ = setup(case)
+    gas, metal = m.boundary("gas_to_metal"), m.boundary("metal_to_gas")
+    gas.thermal_condition, gas.wall_temperature = "temperature", 320.0
+    assert cht.set_interface(m, w.mesh, gas) is metal
+    assert (metal.thermal_condition, metal.heat_flux) == ("heat-flux", 0.0)
+    assert any(lv == "warning" and "not coupled" in t for lv, t in w.check())
+    cht.sync_zones(m, w.mesh)                       # the choice survives reading the mesh again
+    assert gas.thermal_condition == "temperature"
+    w.write_all()
+    assert "CoupledBaffleMixed" not in (case / "0/gas/T").read_text()
+    metal.thermal_condition = "coupled"
+    assert cht.set_interface(m, w.mesh, metal) is gas and gas.thermal_condition == "coupled"
+
+
+def test_fixed_solid_temperature(case):
+    m, w, _ = setup(case)
+    z = m.cell_zone("metal")
+    z.fixed_values, z.fixed_temperature = True, 450.0
+    w.write_all()
+    text = (case / "constant/metal/fvOptions").read_text()
+    assert "fixedTemperatureConstraint" in text and "constant 450" in text
+    z.fixed_values = False
+    w.write_all()
+    assert not (case / "constant/metal/fvOptions").exists()

@@ -237,6 +237,13 @@ class Material:
     beta: float = 0.00343
     sutherland_as: float = 1.458e-06
     sutherland_ts: float = 110.4
+    # Solids: Cp and k may depend on temperature.
+    cp_method: str = "constant"             # constant | piecewise-linear | polynomial
+    k_method: str = "constant"
+    cp_points: list = field(default_factory=list)      # [[T, value], ...]
+    k_points: list = field(default_factory=list)
+    cp_coeffs: list = field(default_factory=list)      # value = c0 + c1 T + c2 T^2 + ...
+    k_coeffs: list = field(default_factory=list)
 
     @staticmethod
     def from_db(name: str) -> "Material":
@@ -271,6 +278,8 @@ class CellZone:
     kind: str = "fluid"                     # fluid | solid
     material_assumed: bool = False          # solid material not confirmed by the user yet
     initial_temperature: float = 0.0        # solid: K; 0 = temperature of Initialization
+    fixed_values: bool = False              # solid: hold the temperature below in the whole zone
+    fixed_temperature: float = 300.0
 
     @property
     def is_solid(self) -> bool:
@@ -310,13 +319,18 @@ class BoundaryCondition:
     nutilda_value: float = 1e-4
     # --- thermal ---
     temperature: float = 300.0              # inlet total / outlet backflow temperature
-    thermal_condition: str = "heat-flux"    # heat-flux | temperature | convection | coupled
+    thermal_condition: str = "heat-flux"
+    # heat-flux | temperature | convection | radiation | mixed | coupled
     heat_flux: float = 0.0                  # W/m2
     wall_temperature: float = 300.0
     htc: float = 10.0                       # W/m2K
     free_stream_temperature: float = 300.0
     wall_thickness: float = 0.0             # m (thin wall thermal resistance)
-    wall_conductivity: float = 16.27        # W/m-K (wall material)
+    wall_conductivity: float = 16.27        # W/m-K, used while wall_material is empty
+    wall_material: str = ""                 # solid material of the layer
+    wall_heat_generation: float = 0.0       # W/m3, in the layer
+    external_emissivity: float = 1.0
+    external_radiation_temperature: float = 300.0
     # --- species (FGM, Fluent "Species" tab) ---
     mixture_fraction: float = 0.0           # Mean Mixture Fraction
     mixture_variance: float = 0.0           # Mixture Fraction Variance

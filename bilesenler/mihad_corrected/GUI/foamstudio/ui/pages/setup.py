@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QVBoxLayout, QGridLayout, QPushButto
                                QComboBox, QLineEdit, QTreeWidget, QTreeWidgetItem, QMessageBox,
                                QWidget, QGroupBox, QHeaderView, QInputDialog)
 
+from ...core import cht
 from ...core.model import Material, CellZone, BoundaryCondition
 from ..widgets import NumEdit, VecEdit, group, combo, set_combo, with_unit
 from ..icons import icon
@@ -205,6 +206,16 @@ class ModelsPage(TaskPage):
         self.mw.edit_model(it.data(Qt.UserRole))
 
 
+def _heading(text: str) -> QListWidgetItem:
+    """Group title in a zone / material list; it cannot be selected."""
+    it = QListWidgetItem(text)
+    it.setFlags(Qt.NoItemFlags)
+    font = it.font()
+    font.setBold(True)
+    it.setFont(font)
+    return it
+
+
 class MaterialsPage(TaskPage):
     title = "Materials"
 
@@ -234,12 +245,16 @@ class MaterialsPage(TaskPage):
             it = QListWidgetItem(icon("materials"), "pdf-mixture (FGM table)")
             it.setForeground(Qt.darkBlue)
             self.list.addItem(it)
-        for m in self.m.materials:
-            if m.kind == "solid" or not fgm:
-                it = QListWidgetItem(icon("materials"), m.name)
-                it.setToolTip(f"{m.kind} material")
-                self.list.addItem(it)
+        solids = [m for m in self.m.materials if m.kind == "solid"]
+        fluids = [] if fgm else [m for m in self.m.materials if m.kind != "solid"]
+        for m in fluids:
+            self.list.addItem(QListWidgetItem(icon("materials"), m.name))
         self.list.setCurrentRow(0)
+        if solids:
+            self.list.insertItem(0, _heading("Fluid"))
+            self.list.addItem(_heading("Solid"))
+        for m in solids:
+            self.list.addItem(QListWidgetItem(icon("materials"), m.name))
         f = self.m.fluid
         if fgm:
             self.info.setText("Partially premixed combustion: density, cp, viscosity, thermal "
@@ -265,9 +280,9 @@ class MaterialsPage(TaskPage):
         if it is None or fluids == [it.text()]:
             QMessageBox.information(self, "Materials", "At least one fluid material is required.")
             return
-        used = {z.material for z in self.m.cell_zones}
+        used = {z.material for z in self.m.cell_zones} | {b.wall_material for b in self.m.boundaries}
         if it.text() in used:
-            QMessageBox.warning(self, "Materials", "Material is used by a cell zone.")
+            QMessageBox.warning(self, "Materials", "Material is used by a cell zone or a wall.")
             return
         self.m.materials = [m for m in self.m.materials if m.name != it.text()]
         self.mw.set_dirty()
@@ -302,9 +317,16 @@ class CellZonesPage(TaskPage):
 
     def load(self):
         self.list.clear()
+        solids = [z for z in self.m.cell_zones if z.is_solid]
         for z in self.m.cell_zones:
-            self.list.addItem(QListWidgetItem(icon("cellzone"), z.name))
+            if not z.is_solid:
+                self.list.addItem(QListWidgetItem(icon("cellzone"), z.name))
         self.list.setCurrentRow(0)
+        if solids:
+            self.list.insertItem(0, _heading("Fluid"))
+            self.list.addItem(_heading("Solid"))
+        for z in solids:
+            self.list.addItem(QListWidgetItem(icon("cellzone"), z.name))
 
     def _show_kind(self, name: str):
         z = self.m.cell_zone(name)
@@ -377,7 +399,11 @@ class BoundariesPage(TaskPage):
         for b in self.m.boundaries:
             if t and t not in b.name.lower() and t not in b.zone_type:
                 continue
+            shadow = cht.shadow(self.m, self.mw.mesh_info, b) if b.is_interface else None
             it = QTreeWidgetItem([b.name, b.zone_type])
+            if b.region:
+                it.setToolTip(0, f"Adjacent cell zone: {b.region}"
+                              + (f"\nShadow face zone: {shadow.name}" if shadow else ""))
             ico = {"wall": "wall", "symmetry": "symmetry", "pressure-outlet": "outlet"}.get(
                 b.zone_type, "inlet" if b.is_inlet else "boundary")
             it.setIcon(0, icon(ico))
@@ -469,6 +495,7 @@ class BoundariesPage(TaskPage):
                 new.region, new.patch = tgt.region, tgt.patch
                 idx = self.m.boundaries.index(tgt)
                 self.m.boundaries[idx] = new
+                self.mw._wall_edited(new)
             self.mw.set_dirty()
             self.mw.console.write(f"Copied boundary conditions of {src.name} to "
                                   f"{', '.join(lst.selected())}")

@@ -21,7 +21,7 @@ import copy
 import re
 from dataclasses import replace
 
-from . import decomposition, polymesh
+from . import decomposition, polymesh, solidprops, wallthermal
 from .casewriter import CaseWriter
 from .dictio import Raw, fnum, uniform, write_foam_file
 from .materials import SOLIDS
@@ -78,6 +78,7 @@ def sync_zones(model: CaseModel, info: polymesh.MeshInfo, hints: dict | None = N
             b = BoundaryCondition(pt.name, kind, pt.type)
         elif b.name != pt.name:
             renamed[b.name] = pt.name
+        known = b.region == pt.region and b.is_interface    # the user may have uncoupled it
         b.name, b.region, b.patch, b.mesh_type = pt.name, pt.region, pt.patch, pt.type
         if pt.type in CONSTRAINT_ZONES:
             b.zone_type = CONSTRAINT_ZONES[pt.type]
@@ -86,7 +87,8 @@ def sync_zones(model: CaseModel, info: polymesh.MeshInfo, hints: dict | None = N
         if (solid and not b.is_constraint) or b.is_interface:
             b.zone_type = "wall"
         if b.is_interface:
-            b.thermal_condition = "coupled"
+            if not known:
+                b.thermal_condition = "coupled"
         elif b.thermal_condition == "coupled":
             b.thermal_condition = "heat-flux"
         boundaries.append(b)
@@ -106,7 +108,7 @@ def sync_zones(model: CaseModel, info: polymesh.MeshInfo, hints: dict | None = N
             if r.kind == "fluid":
                 z = replace(single, name=r.name) if single else CellZone(r.name, fluid_material)
             else:
-                _add_solid(model, DEFAULT_SOLID)
+                add_solid(model, DEFAULT_SOLID)
                 z = CellZone(r.name, DEFAULT_SOLID, material_assumed=True)
                 notes.append(f"Solid region {r.name}: material '{DEFAULT_SOLID}' assigned as an "
                              "assumption. Select the real material under Cell Zone Conditions.")
@@ -117,7 +119,7 @@ def sync_zones(model: CaseModel, info: polymesh.MeshInfo, hints: dict | None = N
     return notes
 
 
-def _add_solid(model: CaseModel, name: str) -> None:
+def add_solid(model: CaseModel, name: str) -> None:
     if all(m.name != name for m in model.materials):
         model.materials.append(Material.from_db(name))
 
@@ -130,7 +132,7 @@ def solid_names(model: CaseModel) -> list[str]:
 
 def assign_solid(model: CaseModel, zone: CellZone, name: str) -> None:
     """The user chose the material of a solid region."""
-    _add_solid(model, name)
+    add_solid(model, name)
     zone.material, zone.material_assumed = name, False
 
 
@@ -167,19 +169,31 @@ def _neighbour(p) -> tuple[str, str]:
     return str(p.entries.get("sampleRegion", "")), str(p.entries.get("samplePatch", ""))
 
 
-def set_interface_layer(model: CaseModel, info: polymesh.MeshInfo | None,
-                        zone: BoundaryCondition) -> None:
-    """A thin layer belongs to the interface: show the values of `zone` on the other side too."""
+def shadow(model: CaseModel, info: polymesh.MeshInfo | None,
+           zone: BoundaryCondition) -> BoundaryCondition | None:
+    """Zone on the other side of a two-sided wall."""
     for a, b in interface_zones(model.boundaries, info):
         if zone is a or zone is b:
-            other = b if zone is a else a
-            other.wall_thickness = zone.wall_thickness
-            other.wall_conductivity = zone.wall_conductivity
+            return b if zone is a else a
+    return None
 
 
-def _layer(b: BoundaryCondition) -> tuple[float, float] | None:
-    if b.wall_thickness > 0 and b.wall_conductivity > 0:
-        return b.wall_thickness, b.wall_conductivity
+def set_interface(model: CaseModel, info: polymesh.MeshInfo | None,
+                  zone: BoundaryCondition) -> BoundaryCondition | None:
+    """`zone` was edited: Coupled and its thin layer belong to both sides. Returns the changed
+    shadow zone."""
+    other = shadow(model, info, zone)
+    if other is None:
+        return None
+    if zone.thermal_condition == "coupled":
+        other.thermal_condition = "coupled"
+        other.wall_thickness = zone.wall_thickness
+        other.wall_conductivity = zone.wall_conductivity
+        other.wall_material = zone.wall_material
+        return other
+    if other.thermal_condition == "coupled":
+        other.thermal_condition, other.heat_flux = "heat-flux", 0.0
+        return other
     return None
 
 
@@ -192,7 +206,10 @@ def _place_layers(w: CaseWriter, writers: list[CaseWriter]) -> None:
     on both sides it would count twice."""
     both = w.solver not in FGM_CHT_SOLVERS
     for a, b in interface_zones([b for r in writers for b in r.m.boundaries], w.mesh):
-        thickness, conductivity = _layer(a) or _layer(b) or (0.0, 0.0)
+        if not a.thermal_condition == b.thermal_condition == "coupled":
+            continue
+        thickness, conductivity = w.wall_layer(a) or w.wall_layer(b) or (0.0, 0.0)
+        a.wall_material = b.wall_material = ""
         a.wall_thickness, a.wall_conductivity = thickness, conductivity
         b.wall_thickness, b.wall_conductivity = (thickness, conductivity) if both else (0.0, 0.0)
 
@@ -221,7 +238,7 @@ def region_writers(w: CaseWriter) -> list[CaseWriter]:
 
 
 class SolidWriter(CaseWriter):
-    """Heat conduction in one solid region (solidThermo, constant properties)."""
+    """Heat conduction in one solid region (solidThermo, isotropic)."""
 
     kappa_method = "solidThermo"
     case_solver = ""
@@ -266,15 +283,16 @@ class SolidWriter(CaseWriter):
 
     def thermophysical_properties(self) -> dict:
         mat = self.mat
-        return {"thermoType": {"type": "heSolidThermo", "mixture": "pureMixture",
-                               "transport": "constIso", "thermo": "hConst",
-                               "equationOfState": "rhoConst", "specie": "specie",
-                               "energy": "sensibleEnthalpy"},
-                # molWeight only has to be positive: rho, Cp and kappa are given directly
-                "mixture": {"specie": {"molWeight": 50},
-                            "equationOfState": {"rho": fnum(mat.density)},
-                            "thermodynamics": {"Cp": fnum(mat.cp), "Hf": 0},
-                            "transport": {"kappa": fnum(mat.k)}}}
+        if self.steady:
+            mat = solidprops.constant_cp(mat, self.internal_value("T"))
+        return solidprops.thermophysical_properties(mat, fnum)
+
+    def fv_options(self) -> dict:
+        if not self.zone.fixed_values:
+            return super().fv_options()
+        return {"fixedTemperature": {"type": "fixedTemperatureConstraint", "selectionMode": "all",
+                                     "mode": "uniform",
+                                     "temperature": f"constant {fnum(self.zone.fixed_temperature)}"}}
 
     def fv_schemes(self) -> dict:
         body = super().fv_schemes()
@@ -455,20 +473,34 @@ def check(w: CaseWriter) -> list[tuple[str, str]]:
                                 "has no effect."))
     for r in fluids:
         msgs += r.check()
+    temperatures = _case_temperatures(m)
     for r in solids:
         mat, zone = r.mat, r.zone
         if mat.kind != "solid" or mat.name != zone.material:
             msgs.append(("error", f"Solid region {r.region}: select a solid material under Cell Zone "
                                   "Conditions."))
             continue
-        if min(mat.density, mat.cp, mat.k) <= 0:
-            msgs.append(("error", f"Solid material '{mat.name}': density, Cp and thermal conductivity "
-                                  "must be positive."))
+        t_range = min(temperatures), max(temperatures)
+        found = solidprops.check(mat, *t_range)
+        msgs += found
+        if not w.steady and mat.cp_method != "constant" and all(lv != "error" for lv, _ in found):
+            error = solidprops.cp_flux_error(mat, *t_range)
+            if error > 0.005:
+                msgs.append(("warning", f"Solid material '{mat.name}': with a temperature-dependent Cp the "
+                                        f"wall heat fluxes can be off by up to {error:.1%} between "
+                                        f"{t_range[0]:g} and {t_range[1]:g} K (OpenFOAM enthalpy boundary "
+                                        "condition)."))
+        if zone.fixed_values and zone.fixed_temperature <= 0:
+            msgs.append(("error", f"Solid region {r.region}: the fixed temperature must be positive."))
+        if zone.fixed_values and zone.source_enabled and zone.energy_source:
+            msgs.append(("warning", f"Solid region {r.region}: the energy source has no effect while the "
+                                    "temperature is fixed."))
         if zone.material_assumed:
-            msgs.append(("warning", f"Solid region {r.region}: the material '{mat.name}' (k = {mat.k:g} "
-                                    "W/m-K) is an assumption. Select the real material under Cell Zone "
-                                    "Conditions."))
+            msgs.append(("warning", f"Solid region {r.region}: the material '{mat.name}' (k = "
+                                    f"{solidprops.describe(mat, 'k')}) is an assumption. Select "
+                                    "the real material under Cell Zone Conditions."))
         for b in r.m.boundaries:
+            msgs += wallthermal.check(b, m.materials)
             if not (b.is_wall or b.is_constraint):
                 msgs.append(("error", f"{b.patch_name} is a boundary of the solid {r.region}: only wall "
                                       "and symmetry types are possible."))
@@ -484,6 +516,27 @@ def check(w: CaseWriter) -> list[tuple[str, str]]:
                 (rep.operation == "mass-weighted-average" and rep.region in solid):
             msgs.append(("error", f"Report {rep.name}: flow quantities do not exist in a solid region."))
     return list(dict.fromkeys(msgs))
+
+
+def _case_temperatures(m: CaseModel) -> list[float]:
+    """Temperatures entered in the case: the range in which the solid properties are needed."""
+    out = [m.init.temperature]
+    for z in m.regions:
+        if z.is_solid:
+            out += [z.initial_temperature] if z.initial_temperature > 0 else []
+            out += [z.fixed_temperature] if z.fixed_values and z.fixed_temperature > 0 else []
+    for b in m.boundaries:
+        if b.is_inlet:
+            out.append(b.temperature)
+        elif b.is_wall:
+            c = b.thermal_condition
+            if c == "temperature":
+                out.append(b.wall_temperature)
+            if c in ("convection", "mixed"):
+                out.append(b.free_stream_temperature)
+            if c in wallthermal.RADIATING:
+                out.append(b.external_radiation_temperature)
+    return out
 
 
 def _check_interfaces(w: CaseWriter) -> list[tuple[str, str]]:
@@ -507,8 +560,10 @@ def _check_interfaces(w: CaseWriter) -> list[tuple[str, str]]:
             continue
         if (a.thermal_condition == "coupled") != (b.thermal_condition == "coupled"):
             msgs.append(("error", f"Interface {a.name} / {b.name}: select Coupled on both sides."))
-        if a.thermal_condition == b.thermal_condition == "coupled" and \
-                _layer(a) and _layer(b) and _layer(a) != _layer(b):
+        elif a.thermal_condition != "coupled":
+            msgs.append(("warning", f"Interface {a.name} / {b.name} is not coupled: no heat passes from one "
+                                    "region to the other."))
+        elif w.wall_layer(a) and w.wall_layer(b) and w.wall_layer(a) != w.wall_layer(b):
             msgs.append(("error", f"Interface {a.name} / {b.name}: the two sides have different wall "
                                   "layers. Enter the total thickness and conductivity on one side."))
     return msgs

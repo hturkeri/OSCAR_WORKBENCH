@@ -540,16 +540,26 @@ MiHAD Corrected Kurulum hücresi çok bölgeli ağı (5f) kendisi tanır. MiHAD 
 | Zamana bağlı | FGM, damlacıksız | `chtMultiRegionReactingFGMFoam` |
 
 1. **Cell Zone Conditions**: her metal bölge ayrı bir katı bölgedir. Malzemesini seçin ve başlangıç sıcaklığını girin.
-   Malzeme seçilene kadar çelik **varsayılır** ve bu bir uyarı olarak gösterilir. Kendi malzemeniz için Materials altında
-   yoğunluk, özgül ısı ve ısı iletim katsayısını girin (sabit değerler, izotrop).
-2. **Boundary Conditions**: ortak duvarlar kendiliğinden *Coupled* olur; sıcaklık ve ısı akısı iki tarafta eşittir. Kaplama
-   ya da kurum gibi ince bir katman için kalınlık ve iletkenlik girin. Değer duvarın iki tarafı için ortaktır.
-   Metalin dış yüzeylerine sıcaklık, ısı akısı ya da taşınım verin.
+   Malzeme seçilene kadar çelik **varsayılır** ve bu bir uyarı olarak gösterilir. Malzemenin yanındaki **Edit...** düğmesi
+   yoğunluk, Cp ve ısı iletim katsayısını açar. **Fixed Values** bölgenin tamamını verilen sıcaklıkta tutar, **Source Terms**
+   hacimsel ısı kaynağı verir.
+   - Cp ve iletkenlik *constant*, *piecewise-linear* (sıcaklık tablosu) ya da *polynomial* olabilir. Çözücüde katılar için
+     tablo yoktur: tablo en çok 3. dereceden polinoma çevrilir ve noktalardan sapması pencerede yazılır.
+   - Durağan sonuç Cp'ye bağlı değildir, bu yüzden durağan vakada başlangıç sıcaklığındaki Cp yazılır. Zamana bağlı vakada
+     değişken Cp, OpenFOAM'un duvar koşulu yüzünden ısı akısında hata yapar; Check Case üst sınırını yazar.
+2. **Boundary Conditions**: duvar penceresi Fluent düzenindedir. *Adjacent Cell Zone* komşu bölgeyi, *Shadow Face Zone* ortak
+   duvarın öbür yüzünü gösterir. Ortak duvarlar kendiliğinden *Coupled* olur; sıcaklık ve ısı akısı iki tarafta eşittir.
+   Bir tarafı *Heat Flux* ya da *Temperature* yaparsanız duvar ayrılır ve öbür taraf adyabatik olur; ısı artık geçmez.
+   Dış duvarlarda *Heat Flux*, *Temperature*, *Convection*, *Radiation* (dışarıya ışınım) ve *Mixed* (ikisi birlikte) vardır.
+   - *Material Name*, *Wall Thickness* ve *Heat Generation Rate* ağda olmayan ince bir katman tanımlar. Ortak duvarda katman iki
+     taraf için ortaktır ve ısı üretimi yoktur. *Radiation* ve *Mixed* ile katman birlikte kullanılamaz.
+   - Bir duvara *Temperature* verilip kalınlık da girilirse sıcaklık katmanın dış yüzüne uygulanır.
+   - FGM ile gaz tarafındaki dış duvarlar yalnız adyabatik ya da sabit sıcaklıkta olabilir. Metal duvarlarda sınır yoktur.
 3. Aynı ad iki bölgede varsa ad `bölge:yama` olarak görünür (ör. `metal:yanlar`).
 4. **Solution Controls > CHT Coupling Sweeps**: bir iterasyonda ya da zaman adımında gaz ile metal arasındaki tekrar sayısı.
 5. Hesap, bütün bölgeler yakınsayınca durur. Raporlar, konturlar ve Patch metal bölgelerde de çalışır.
 
-Sınırlar: önceki sonuçtan başlatma ve iterasyon ortalaması çok bölgeli vakada yoktur. Işınım çözülmez. FGM'de duvar ısı
+Sınırlar: Fluent'teki Shell Conduction, yöne bağlı iletkenlik ve hareketli katı bölge yoktur. Önceki sonuçtan başlatma ve iterasyon ortalaması çok bölgeli vakada yoktur. Bölge içi ışınım çözülmez. FGM'de duvar ısı
 akısı yalnız metal tarafında raporlanır. Zamana bağlı CHT çözücüsünde damlacık yoktur. Standart iki çözücünün `.exe`
 dosyaları kurulumda yoksa pencere bunu bildirir.
 
