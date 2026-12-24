@@ -20,7 +20,8 @@ CONT_RE = re.compile(r"^time step continuity errors : sum local = ([-+.\deE]+), 
                      r"global = ([-+.\deE]+)")
 CONV_RE = re.compile(r"(?:SIMPLE|PIMPLE)?\s*solution converged in (\d+) iterations", re.I)
 # runTimeControl "convergenceTrigger" (residuals met, averaging phase starts; casewriter)
-TRIG_RE = re.compile(r"^\s+Setting trigger \d+\s*$")
+# (1, or 100 = every region of a CHT case; other numbers are single regions)
+TRIG_RE = re.compile(r"^\s+Setting trigger (?:1|100)\s*$")
 FO_HEAD_RE = re.compile(r"^(surfaceFieldValue|volFieldValue|forces|forceCoeffs|fieldMinMax)"
                         r" (\S+) (?:write|execute):?")
 FO_VAL_RE = re.compile(r"^\s+(\w+)\((.*)\) (?:of|for) (\S+) = (.+?)\s*$")

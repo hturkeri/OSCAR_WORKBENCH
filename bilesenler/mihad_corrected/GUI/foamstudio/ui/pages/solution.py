@@ -169,6 +169,11 @@ class ControlsPage(TaskPage):
         self.sp = NumEdit(0.9)
         self.sp_lbl = QLabel("Pdf / Progress (Zmean, Zvar, C)")
         f.addRow(self.sp_lbl, self.sp)
+        self.cht = QSpinBox()
+        self.cht.setRange(1, 100)
+        self.cht.setToolTip("Fluid and solid energy sweeps per iteration or time step until the "
+                            "shared walls agree.")
+        f.addRow("CHT Coupling Sweeps", self.cht)
         self.form = f
         self.lay.addWidget(g)
         self.note = QLabel()
@@ -193,9 +198,12 @@ class ControlsPage(TaskPage):
         self.lay.addLayout(row)
         for w in (self.p, self.rho, self.u, self.t, self.e, self.sp):
             w.valueChanged.connect(self.changed)
+        self.cht.valueChanged.connect(self.changed)
 
     def load(self):
         c = self.m.controls
+        self.cht.setValue(c.cht_iterations)
+        self.form.setRowVisible(self.cht, self.m.multi_region)
         self.sp.setValue(c.urf_species)
         self.form.setRowVisible(self.sp, self.m.models.fgm_on)
         self.p.setValue(c.urf_pressure)
@@ -221,6 +229,7 @@ class ControlsPage(TaskPage):
         c.urf_turbulence = self.t.value()
         c.urf_energy = self.e.value()
         c.urf_species = self.sp.value()
+        c.cht_iterations = self.cht.value()
 
     def advanced(self):
         from ..widgets import FluentDialog

@@ -598,12 +598,13 @@ VOL_DEF_OPS = [("volume-average", "Volume-Average"), ("volume-integral", "Volume
 DEF_FIELDS = [("p", "Static Pressure (MiHAD CFD p)"), ("T", "Static Temperature"),
               ("U", "Velocity"), ("k", "Turbulent Kinetic Energy"),
               ("epsilon", "Turbulent Dissipation Rate"), ("omega", "Specific Dissipation Rate"),
-              ("nut", "Turbulent Viscosity (nut)"), ("rho", "Density"), ("p_rgh", "p_rgh")]
+              ("nut", "Turbulent Viscosity (nut)"), ("rho", "Density"), ("p_rgh", "p_rgh"),
+              ("wallHeatFlux", "Wall Heat Flux")]
 
 
 class ReportDefDialog(FluentDialog):
     def __init__(self, rep: ReportDefinition, surfaces: list[str], walls: list[str],
-                 existing: list[str], parent=None):
+                 existing: list[str], parent=None, zones: list[str] = ()):
         title = {"surface": "Surface Report Definition", "volume": "Volume Report Definition",
                  "force": "Force Report Definition"}[rep.kind]
         super().__init__(title, parent,
@@ -651,6 +652,10 @@ class ReportDefDialog(FluentDialog):
             h.addWidget(self.surf, 1)
         else:
             self.surf = None
+        self.zone = None
+        if rep.kind == "volume" and zones:       # one mesh per region: a report covers one of them
+            self.zone = combo([(z, z) for z in zones], rep.region or zones[0])
+            left.addRow("Cell Zone", self.zone)
         self.btns["OK"].clicked.disconnect()
         self.btns["OK"].clicked.connect(self._ok)
         self._upd()
@@ -680,6 +685,7 @@ class ReportDefDialog(FluentDialog):
             r.operation = self.op.currentData()
             r.quantity = "phi" if r.operation == "mass-flow-rate" else self.fld.currentData()
         r.surfaces = self.surf.selected() if self.surf else []
+        r.region = self.zone.currentData() if self.zone else ""
         r.plot = self.plot.isChecked()
         r.print_console = self.prn.isChecked()
         return r
@@ -753,7 +759,8 @@ class ResidualDialog(FluentDialog):
 
 
 class PatchDialog(FluentDialog):
-    def __init__(self, fields: list[tuple[str, str]], bounds, parent=None):
+    def __init__(self, fields: list[tuple[str, str]], bounds, parent=None,
+                 zones: list[str] = ()):
         super().__init__("Patch", parent, buttons=("Patch", "Close"),
                          help_text="Writes system/setFieldsDict and runs setFields on the "
                                    "current solution (like MSH 'Patch' with a region "
@@ -762,6 +769,10 @@ class PatchDialog(FluentDialog):
         self.body.addLayout(h)
         left = QVBoxLayout()
         h.addLayout(left)
+        self.zone = combo([(z, z) for z in zones], zones[0]) if zones else None
+        if self.zone:
+            left.addWidget(QLabel("<b>Zone</b>"))
+            left.addWidget(self.zone)
         left.addWidget(QLabel("<b>Variable</b>"))
         self.var = QListWidget()
         for k, lab in fields:
@@ -805,6 +816,8 @@ class PatchDialog(FluentDialog):
              "shape": self.shape.currentData(), "min": self.bmin.value(),
              "max": self.bmax.value(), "centre": self.centre.value(),
              "p1": self.centre.value(), "p2": self.p2.value(), "radius": self.rad.value()}
+        if self.zone:
+            r["zone"] = self.zone.currentData()
         return r
 
 

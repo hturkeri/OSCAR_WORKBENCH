@@ -27,7 +27,7 @@ from workbench.core.registry import CellType
 from .base import (tool_setting, launch_gui, publish, CellEngine, EngineCancelled, EngineContext, EngineError, EngineResult,
                    check_cancel, guarded, num, run_process, upstream_output)
 from . import freestream as fsx
-from .foamtools import latest_time_dir, read_counts, read_boundary
+from .foamtools import latest_time_dir, read_counts, read_boundary, region_names
 from .oscar_common import foamstudio_command, foamstudio_env, gui_dir, app_cmd, load_foamstudio, native, require_installation, find_installation, sanitize_key
 
 STOP_FILE = "foamstudio.stop"     # = foamstudio casewriter.STOP_FILE (foamstudioStop abort fonksiyon objesi)
@@ -120,6 +120,11 @@ def _positive_time(name) -> bool:
 
 def _has_polymesh(case: Path) -> bool:
     return (Path(case) / "constant" / "polyMesh").is_dir()
+
+
+def region_args(case: Path) -> list[str]:
+    """decomposePar / reconstructPar / renumberMesh'in çok bölgeli (CHT) vakadaki ek seçeneği."""
+    return ["-allRegions"] if region_names(case) else []
 
 
 def _mark_invalid(case: Path, reason: str) -> None:
@@ -444,6 +449,10 @@ class OscarSolutionEngine(CellEngine):
         varsa eski mapFields yolu denenir; o da olmazsa varsayılan başlangıç alanıyla devam edilir."""
         if mode == "none":
             return "none", "", False
+        if region_names(case):
+            ctx.log("NOT: çok bölgeli (CHT) vakada önceki sonuçtan başlangıç alanı aktarılmaz; Kurulum'un başlangıç "
+                    "değerleri kullanılıyor.")
+            return "none", "", False
         src, kind = None, "none"
         if mode in ("auto", "linked"):
             src = self._linked_source(ctx)
@@ -714,7 +723,7 @@ class OscarSolutionEngine(CellEngine):
             write_surface_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log)
         slog.close()
         averaged = False
-        if not flags and rc == 0 and not slog.fatal and w.average_iterations() and slog.converged_at is not None:
+        if not flags and not region_names(case) and rc == 0 and not slog.fatal and w.average_iterations() and slog.converged_at is not None:
             from .foam_fallback import write_mean_reports
             try:
                 averaged = bool(write_mean_reports(case, tool_setting(ctx.settings, "mesher_dir"), ctx.log))
@@ -807,20 +816,21 @@ class OscarSolutionEngine(CellEngine):
         from . import remote
         log_name = f"log.{solver}"
         body = []
+        regions = " -allRegions" if region_names(case) else ""
         if n > 1:
             body += ['echo "[WB] decomposePar"',
-                     'decomposePar -force > log.decomposePar 2>&1 || { echo "[WB] HATA: decomposePar başarısız"; exit 11; }']
+                     f'decomposePar -force{regions} > log.decomposePar 2>&1 || {{ echo "[WB] HATA: decomposePar başarısız"; exit 11; }}']
             renum = getattr(w, "renumber_after_decompose", None)
             if renum is not None and renum():
                 cmd = remote.mpi_launch(prof, n, "renumberMesh -parallel -overwrite -latestTime "
-                                                 "-dict system/renumberMeshDict")
+                                                 "-dict system/renumberMeshDict" + regions)
                 body += ['echo "[WB] renumberMesh"',
                          f'{cmd} > log.renumberMesh 2>&1 || {{ echo "[WB] HATA: renumberMesh başarısız"; exit 12; }}']
             body += [f'echo "[WB] {solver} ({n} süreç)"',
                      f"{remote.mpi_launch(prof, n, solver + ' -parallel')} 2>&1 | tee {log_name}",
                      "rc=$?; [ $rc -eq 0 ] || exit $rc",
                      'echo "[WB] reconstructPar"',
-                     'reconstructPar -latestTime > log.reconstructPar 2>&1 || '
+                     f'reconstructPar -latestTime{regions} > log.reconstructPar 2>&1 || '
                      '{ echo "[WB] HATA: reconstructPar başarısız"; exit 13; }']
         else:
             body += [f'echo "[WB] {solver} (seri)"', f"{solver} 2>&1 | tee {log_name}"]
@@ -852,14 +862,15 @@ class OscarSolutionEngine(CellEngine):
         mpi_cmd = getattr(inst, "mpi_command", None)       # Linux: mpirun --allow-run-as-root --oversubscribe -np N
         mpiexec = str(inst.mpi_bin / ("mpiexec.exe" if inst.windows_binaries else "mpiexec"))
         if decompose:
-            rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-case", cn]), cwd=case, env=env, log=ctx.log,
+            rc = run_process(app_cmd(inst, "decomposePar", ["-force", *region_args(case), "-case", cn]), cwd=case, env=env, log=ctx.log,
                              cancel=ctx.cancel, log_file=case / "log.decomposePar")
             check_cancel(ctx)
             if rc != 0:
                 raise EngineError(f"decomposePar başarısız (kod {rc})")
             renum = getattr(w, "renumber_after_decompose", None)
             if renum is not None and renum() and inst.has_app("renumberMesh"):
-                rargs = ["-parallel", "-overwrite", "-latestTime", "-dict", f"{cn}/system/renumberMeshDict", "-case", cn]
+                rargs = ["-parallel", "-overwrite", "-latestTime", "-dict", f"{cn}/system/renumberMeshDict", *region_args(case),
+                         "-case", cn]
                 rc = run_process(mpi_cmd(n, "renumberMesh", rargs) if mpi_cmd else
                                  [mpiexec, "-n", str(n), str(inst.exe("renumberMesh")), *rargs], cwd=case, env=env,
                                  log=ctx.log, cancel=ctx.cancel, log_file=case / "log.renumberMesh")
@@ -881,7 +892,7 @@ class OscarSolutionEngine(CellEngine):
         if rc != 0:
             return rc
         publish(ctx, phase="post")
-        rc2 = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", cn]), cwd=case, env=env, log=ctx.log,
+        rc2 = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", *region_args(case), "-case", cn]), cwd=case, env=env, log=ctx.log,
                           cancel=ctx.cancel, log_file=case / "log.reconstructPar")
         check_cancel(ctx)
         if rc2 != 0:
@@ -960,7 +971,7 @@ class OscarSolutionEngine(CellEngine):
                 raise EngineError(f"OpenFOAM aracı bulunamadı: {app}")
         if "reconstructPar" in need:
             ctx.log(f"Kaldığı yerden devam: {plan['n_proc']} parçalı kayıt birleştiriliyor (t={t}) …")
-            rc = run_process(app_cmd(inst, "reconstructPar", ["-time", str(t), "-case", cn]), cwd=case, env=env,
+            rc = run_process(app_cmd(inst, "reconstructPar", ["-time", str(t), *region_args(case), "-case", cn]), cwd=case, env=env,
                              log=ctx.log, cancel=ctx.cancel, log_file=case / "log.reconstructPar")
             check_cancel(ctx)
             if rc != 0:
@@ -970,7 +981,7 @@ class OscarSolutionEngine(CellEngine):
                     shutil.rmtree(p, ignore_errors=True)
         if "decomposePar" in need:
             ctx.log(f"Kaldığı yerden devam: t={t} kaydı {nprocs} parçaya ayrıştırılıyor …")
-            rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-time", str(t), "-case", cn]), cwd=case,
+            rc = run_process(app_cmd(inst, "decomposePar", ["-force", "-time", str(t), *region_args(case), "-case", cn]), cwd=case,
                              env=env, log=ctx.log, cancel=ctx.cancel, log_file=case / "log.decomposePar")
             check_cancel(ctx)
             if rc != 0:
@@ -997,7 +1008,7 @@ class OscarSolutionEngine(CellEngine):
                                                          and float(t_root) >= float(t_proc)):
             return
         ctx.log(f"Önceki paralel sonuç başlangıç alanı için birleştiriliyor (t={t_proc}) …")
-        rc = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", "-case", native(case)]), cwd=case,
+        rc = run_process(app_cmd(inst, "reconstructPar", ["-latestTime", *region_args(case), "-case", native(case)]), cwd=case,
                          env=inst.environment(), log=ctx.log, cancel=ctx.cancel,
                          log_file=case / "log.reconstructPar")
         check_cancel(ctx)

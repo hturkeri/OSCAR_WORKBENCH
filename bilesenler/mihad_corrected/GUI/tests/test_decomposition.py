@@ -65,7 +65,7 @@ class DecompositionTests(unittest.TestCase):
                                  has_app=lambda n: True),
             case_dir=Path('.'), console=SimpleNamespace(write=Mock()), _solver_done=Mock())
         run = SimpleNamespace(decomposition_method="scotch", renumber_method="RCM")
-        w = SimpleNamespace(solver='simpleFoam', restart_time=None, m=SimpleNamespace(run=run),
+        w = SimpleNamespace(solver='simpleFoam', restart_time=None, region_args=lambda: [], m=SimpleNamespace(run=run),
                             renumber_after_decompose=lambda: True)
         jobs = MainWindow._parallel_solver_jobs(window, w, 4)
         self.assertEqual([j.app for j in jobs], ['decomposePar', 'renumberMesh', 'simpleFoam'])

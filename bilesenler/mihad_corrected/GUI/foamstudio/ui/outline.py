@@ -142,18 +142,20 @@ class OutlineView(QWidget):
             inj.setExpanded(True)
             dpm.setExpanded(True)
         # materials
-        fl = e["materials-fluid"]
+        fl, solid = e["materials-fluid"], e["materials-solid"]
         fl.takeChildren()
+        solid.takeChildren()
         for mat in m.materials:
             it = QTreeWidgetItem([mat.name])
             it.setData(0, Qt.UserRole, f"material:{mat.name}")
             it.setIcon(0, icon("materials"))
-            fl.addChild(it)
+            (solid if mat.kind == "solid" else fl).addChild(it)
         fl.setExpanded(True)
+        solid.setExpanded(True)
         cz = e["cellzones"]
         cz.takeChildren()
         for z in m.cell_zones:
-            it = QTreeWidgetItem([f"{z.name} (fluid)"])
+            it = QTreeWidgetItem([f"{z.name} ({z.kind})"])
             it.setData(0, Qt.UserRole, f"cellzone:{z.name}")
             it.setIcon(0, icon("cellzone"))
             cz.addChild(it)

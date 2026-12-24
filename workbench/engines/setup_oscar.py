@@ -17,7 +17,7 @@ from workbench.core.registry import CellType
 from .base import (CellEngine, EngineContext, EngineError, EngineResult, IS_WINDOWS, check_cancel, guarded, launch_gui,
                    read_json_atomic, run_process, upstream_output, write_json_atomic)
 from . import freestream as fsx
-from .foamtools import has_polymesh, patches_of, polymesh_dir, read_regions
+from .foamtools import has_case_mesh, has_polymesh, polymesh_dir, region_names
 from .oscar_common import (foamstudio_command, foamstudio_env, app_cmd, find_installation, gui_dir, load_foamstudio, native, require_installation,
                            solver_python, SETUP_ENV)
 
@@ -234,9 +234,19 @@ class OscarSetupEngine(CellEngine):
             for p in (src_cell.outputs or {}).get("patches", []) or []:
                 hints[p["name"]] = p.get("type", "")
             return {"hints": hints, "fluent_types": fluent_types}
-        if foam_case and read_regions(foam_case):
-            raise EngineError("Ağ hücresi çok bölgeli (CHT: akışkan + katı) ağ verdi; bu kurulum hücresi yalnız tek bölgeli "
-                              "ağ alır. Bölge ağları: " + str(foam_case))
+        if foam_case and region_names(foam_case):
+            if not hasattr(fs, "cht"):
+                raise EngineError("Ağ hücresi çok bölgeli (CHT: akışkan + katı) ağ verdi; bu ağı yalnız MiHAD Corrected "
+                                  "kurulum hücresi alır. Bölge ağları: " + str(foam_case))
+            try:
+                regions = fs.polymesh.copy_regions(Path(foam_case), case)
+            except (OSError, ValueError) as exc:
+                raise EngineError(f"Bölge ağları alınamadı: {exc}") from exc
+            ctx.log("Çok bölgeli (CHT) ağ alındı: " + ", ".join(
+                f"{n} ({'katı' if k == 'solid' else 'akışkan'})" for n, k in regions))
+            for p in (src_cell.outputs or {}).get("patches", []) or []:
+                hints[(p.get("region", ""), p["name"])] = p.get("type", "")
+            return {"hints": hints, "fluent_types": fluent_types}
         if fluent and os.path.isfile(fluent):
             if inst is None:
                 raise EngineError("Fluent ağını okumak için OpenFOAM çalışma zamanı gerekli (fluent3DMeshToFoam).")
@@ -277,6 +287,13 @@ class OscarSetupEngine(CellEngine):
         return types
 
     def _ensure_boundaries(self, fs, model, mesh_info, hints: dict, fluent_types: dict, log) -> None:
+        if getattr(mesh_info, "regions", None):
+            zones = {k: ZONE_FROM_HINT[v] for k, v in hints.items() if v in ZONE_FROM_HINT}
+            for note in fs.cht.sync_zones(model, mesh_info, zones):
+                log("NOT: " + note)
+            return
+        if getattr(model, "multi_region", False):
+            fs.cht.leave_multi_region(model)
         old = {b.name: b for b in model.boundaries}
         new = []
         for p in mesh_info.patches:
@@ -297,7 +314,7 @@ class OscarSetupEngine(CellEngine):
         model.boundaries = new
         zones = mesh_info.cell_zones or ["fluid"]
         oldz = {z.name: z for z in model.cell_zones}
-        mat = model.materials[0].name
+        mat = model.fluid.name
         model.cell_zones = [oldz.get(z) or fs.model.CellZone(z, mat) for z in zones]
 
     def _non_ortho_methods(self, ctx, model) -> None:
@@ -428,6 +445,8 @@ class OscarSetupEngine(CellEngine):
             fc = o.get("foam_case")
             if fc and has_polymesh(fc):
                 files["polyMesh"] = _dir_stamps(polymesh_dir(fc))
+            for r in region_names(fc) if fc else ():
+                files[f"{r}/polyMesh"] = _dir_stamps(Path(fc) / "constant" / r / "polyMesh")
             for k in ("fluent_msh", "model"):
                 if o.get(k):
                     files[k] = _stamp(o[k])
@@ -446,7 +465,7 @@ class OscarSetupEngine(CellEngine):
         case = ctx.workdir / "case"
         model_file = case / fs.model.PROJECT_FILE
         rec = read_json_atomic(ctx.workdir / ".written_stamp.json")
-        if not isinstance(rec, dict) or not rec.get("sig") or not has_polymesh(case) or not (case / "0").is_dir():
+        if not isinstance(rec, dict) or not rec.get("sig") or not has_case_mesh(case) or not (case / "0").is_dir():
             return None
         cur = _stamp(model_file)
         if cur is None or rec.get("stamp") != cur:
@@ -498,10 +517,14 @@ class OscarSetupEngine(CellEngine):
         if st.get("auto_reports", True):
             self._auto_reports(fs, model)
         areas = dict(st.get("patch_areas") or {})
-        need = [b.name for b in model.boundaries if b.zone_type == "mass-flow-inlet" and b.name not in areas]
+        need = [b for b in model.boundaries if b.zone_type == "mass-flow-inlet" and b.name not in areas]
         if need:
             from .base import tool_setting
-            areas.update(patch_areas(case, tool_setting(ctx.settings, "mesher_dir"), set(need)))
+            mesher = tool_setting(ctx.settings, "mesher_dir")
+            for region in {getattr(b, "region", "") for b in need}:
+                names = {getattr(b, "patch_name", b.name): b.name for b in need if getattr(b, "region", "") == region}
+                mesh_dir = case / "constant" / region / "polyMesh"
+                areas.update({names[p]: a for p, a in patch_areas(mesh_dir, mesher, set(names)).items()})
         writer_cls = fsx.writer_class(fs.casewriter.CaseWriter, spec)
         w = writer_cls(model, case, mesh=info, version=(inst.version if inst else "v2106"),
                                      windows=(inst.windows_binaries if inst else IS_WINDOWS), patch_areas=areas)

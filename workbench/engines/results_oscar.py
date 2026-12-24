@@ -33,7 +33,15 @@ def fo_names(rep: dict) -> list[tuple[str, str | None]]:
     kind = rep.get("kind", "surface")
     if kind in ("force", "volume") or len(surfaces) <= 1:
         return [(safe, surfaces[0] if kind == "surface" and surfaces else None)]
-    return [(f"{safe}__{s}", s) for s in surfaces]
+    return [(f"{safe}__{s.replace(':', '_')}", s) for s in surfaces]
+
+
+def fo_dir(case: Path, fo: str) -> Path:
+    """postProcessing/<fo>; çok bölgeli (CHT) vakada OpenFOAM postProcessing/<bölge>/<fo> altına yazar."""
+    root = Path(case) / "postProcessing"
+    if (root / fo).is_dir():
+        return root / fo
+    return next((d for d in sorted(root.glob(f"*/{glob.escape(fo)}")) if d.is_dir()), root / fo)
 
 
 def _time_dirs(fo_dir: Path) -> list[Path]:
@@ -70,7 +78,7 @@ def parse_dat_last(path: Path) -> list[float] | None:
 
 def read_fo_value(case: Path, fo: str, fname: str | None = None, kind_files: tuple = ()) -> list[float] | None:
     """postProcessing/<fo>/<en son zaman>/<dosya>.dat son satırı, zaman sütunu atılmış."""
-    root = case / "postProcessing" / fo
+    root = fo_dir(case, fo)
     for d in reversed(_time_dirs(root)):
         names = [fname] if fname else list(kind_files) or sorted(p.name for p in d.glob("*.dat"))
         for n in names:
@@ -84,7 +92,7 @@ def read_fo_value(case: Path, fo: str, fname: str | None = None, kind_files: tup
 
 def read_fo_header(case: Path, fo: str, fname: str) -> list[str]:
     """postProcessing/<fo>/<en son zaman>/<dosya> sütun başlıkları (son '#' satırı; ilk sütun 'Time')."""
-    root = case / "postProcessing" / fo
+    root = fo_dir(case, fo)
     for d in reversed(_time_dirs(root)):
         p = d / fname
         if not p.is_file():

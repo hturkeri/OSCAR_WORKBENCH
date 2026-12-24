@@ -524,9 +524,34 @@ Her bölgenin ağı `constant\<bölge>\polyMesh` altına, bölge listesi `consta
 duvarın iki tarafındaki yüzler birebir aynıdır. Aynı ayarlar `region` cfg satırlarıyla ya da polymesher MCP araçlarıyla da
 verilebilir.
 
-Sınırlar: MiHAD CFD Corrected arayüzü çok bölgeli vakayı henüz kurmaz; Kurulum hücresi bunu açık bir iletiyle bildirir. Yerel
-yeniden ağlama ve Fluent `.msh` bu kipte yoktur. Güncel `polyMesher.exe` gerekir. Ayrıntı:
+Çözüm için ağ hücresini MiHAD Corrected Kurulum hücresine bağlayın (5g). Yerel yeniden ağlama ve Fluent `.msh` bu kipte yoktur. Güncel `polyMesher.exe` gerekir. Ayrıntı:
 `bilesenler\polymesher\docs\cht_cok_bolge.md`.
+
+## 5g. Gaz ve metali birlikte çözme (CHT)
+
+MiHAD Corrected Kurulum hücresi çok bölgeli ağı (5f) kendisi tanır. MiHAD penceresinde **File > Import > Mesh** ile de alınabilir;
+`constant\regionProperties` dosyası olan vaka klasörünü seçin. Çözücü ayarlardan seçilir:
+
+| Zaman | Yanma modeli | Çözücü |
+|---|---|---|
+| Durağan | yok | `chtMultiRegionSimpleFoam` (OpenFOAM v2106) |
+| Zamana bağlı | yok | `chtMultiRegionFoam` (OpenFOAM v2106) |
+| Durağan | FGM, istenirse damlacıklı | `chtMultiRegionSimpleSprayFGMFoam` |
+| Zamana bağlı | FGM, damlacıksız | `chtMultiRegionReactingFGMFoam` |
+
+1. **Cell Zone Conditions**: her metal bölge ayrı bir katı bölgedir. Malzemesini seçin ve başlangıç sıcaklığını girin.
+   Malzeme seçilene kadar çelik **varsayılır** ve bu bir uyarı olarak gösterilir. Kendi malzemeniz için Materials altında
+   yoğunluk, özgül ısı ve ısı iletim katsayısını girin (sabit değerler, izotrop).
+2. **Boundary Conditions**: ortak duvarlar kendiliğinden *Coupled* olur; sıcaklık ve ısı akısı iki tarafta eşittir. Kaplama
+   ya da kurum gibi ince bir katman için kalınlık ve iletkenlik girin. Değer duvarın iki tarafı için ortaktır.
+   Metalin dış yüzeylerine sıcaklık, ısı akısı ya da taşınım verin.
+3. Aynı ad iki bölgede varsa ad `bölge:yama` olarak görünür (ör. `metal:yanlar`).
+4. **Solution Controls > CHT Coupling Sweeps**: bir iterasyonda ya da zaman adımında gaz ile metal arasındaki tekrar sayısı.
+5. Hesap, bütün bölgeler yakınsayınca durur. Raporlar, konturlar ve Patch metal bölgelerde de çalışır.
+
+Sınırlar: önceki sonuçtan başlatma ve iterasyon ortalaması çok bölgeli vakada yoktur. Işınım çözülmez. FGM'de duvar ısı
+akısı yalnız metal tarafında raporlanır. Zamana bağlı CHT çözücüsünde damlacık yoktur. Standart iki çözücünün `.exe`
+dosyaları kurulumda yoksa pencere bunu bildirir.
 
 ## 6. DOE ve Doğrudan Optimizasyon
 
