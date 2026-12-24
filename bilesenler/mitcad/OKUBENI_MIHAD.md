@@ -43,6 +43,21 @@ MitCad, kaydedilmemiş değişiklik yokken Kaydet'i kapatır ("no unsaved change
 yazar (Workbench dosyayı izler). Kod: `app/files/MainWindowFiles.cpp` (`workbenchSave`, `runs.saveEnabled`).
 Windows derlemesi gerektirir; eski derlemede Workbench yine de açılan tasarımı canlı bağlantıyla alır (aşağıda).
 
+### 4. Sol tuşla sürükleyince görüntü döner
+
+- Görünümde **sol tuş + sürükleme** görüntüyü döndürür (model üstünde de boşlukta da). Sol tık yine seçer;
+  4 pikselden kısa hareket tık sayılır, görüntü oynamaz.
+- Pencereyle seçim: **Shift (ya da Ctrl) + sol sürükleme**. Orta tuş kaydırır, tekerlek yakınlaştırır.
+- Eklemleriyle hareket edebilen bileşen sol sürüklemeyle yine taşınır; hareket edemeyen gövdede sürükleme artık
+  görüntüyü döndürür. Eskizde sol tuş eskizindir (çizim, nokta sürükleme).
+- Windows ve Linux'ta varsayılandır; eski ayarda kayıtlı "Middle pans" bir kez buna geçer. Eski davranış:
+  Tools > Preferences > Navigation > Mouse mapping > *Middle pans, Shift + middle orbits*. Özel tabloda (*Custom*)
+  *Left drag* satırı da artık seçilebilir.
+
+Kod: `app/view/Navigation.hpp` (`LeftOrbit`, `leftOrbitByDefault`), `app/OcctViewer.cpp` (`m_leftNavigation`),
+`app/view/ViewController.cpp`. Test: `app/tests/NavigationTests.hpp`. Upstream UI betikleri düz sol sürüklemeyle
+pencere seçimi yaptığı için `MITCAD_TEST_INPUT` altında varsayılan eskisi gibi kalır.
+
 ## Workbench ve polyMesher
 
 Workbench **Geometri (MitCad)** hücresinde çift tık MitCad'i hücrenin `geometri.mitcad` belgesiyle açar. Workbench

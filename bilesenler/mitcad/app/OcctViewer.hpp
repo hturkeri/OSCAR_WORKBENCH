@@ -3371,6 +3371,11 @@ private:
   QPointF m_panRemainder;
   bool m_pointerMoving = false; // in UpdateMousePosition: a drag zoom's step
   bool m_f4Press = false;
+  // MiHAD: a left press without keys whose drag navigates (the scheme's plain
+  // Left drag row, LeftOrbit), and whether it has moved farther than a click:
+  // until then the view gets no move, so a click never turns it.
+  bool m_leftNavigation = false;
+  bool m_leftNavigationMoved = false;
   // A middle-button double-click shows the home view (mitcad#2663,
   // view/MiddleHomeClick.hpp); passHeldMiddlePress gives the view the held
   // press when it turns out to be a drag.
