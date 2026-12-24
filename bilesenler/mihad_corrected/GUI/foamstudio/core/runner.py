@@ -15,6 +15,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal, QTimer
 
+from .echofilter import EchoFilter
 from .foamenv import FoamInstallation, to_native_path
 
 
@@ -78,6 +79,7 @@ class FoamRunner(QObject):
         self._pump = None
         self._tool_follower = None          # solver log of an external engine job
         self._tool_log: str | None = None
+        self._echo = EchoFilter()           # engine log: drops its copy of the solver output
         self._replaying = False
         self._in_poll = False
         self._step_handlers: dict[str, Callable[[int], None]] = {}
@@ -420,6 +422,7 @@ class FoamRunner(QObject):
         self._det_collect_by = collect_by
         self._tool_follower = None
         self._tool_log = None
+        self._echo = EchoFilter()
         self._ok = True
         self._replaying = bool(from_start) if replay is None else bool(replay)
         self._pump = ReplayPump(detjob.JobFollower(job.job_dir, from_start=from_start),
@@ -460,16 +463,27 @@ class FoamRunner(QObject):
         try:
             pump = self._pump
             pump.pump(self._det_event)
-            if self._pump is pump and self._tool_follower is not None:
-                for ln in self._tool_follower.poll():
+            more = False                    # a long solver log takes several polls
+            tool = self._tool_follower
+            if self._pump is pump and tool is not None:
+                pos = tool.position
+                for ln in tool.poll():
                     if self._pump is not pump:
                         break
+                    self._echo.solver(ln)
                     self.line.emit(ln)
-            if (self._pump is pump and self._replaying and pump.backlog == 0):
+                more = tool.position - pos > tool.max_bytes // 2
+                if self._pump is pump and not more:
+                    self._emit_notes()
+            if (self._pump is pump and self._replaying and pump.backlog == 0 and not more):
                 self._replaying = False
                 self.replay_finished.emit()
         finally:
             self._in_poll = False
+
+    def _emit_notes(self, everything: bool = False):
+        for text in self._echo.release(everything):
+            self.note.emit(text)
 
     def _external(self) -> bool:
         return self.det_job is not None and getattr(self.det_job, "kind", "chain") == "engine"
@@ -480,7 +494,9 @@ class FoamRunner(QObject):
         kind = ev[0]
         if kind == "line":
             text = ev[-1]
-            if self._external():
+            if self._external() and self._tool_follower is not None:
+                self._echo.note(text)
+            elif self._external():
                 self.note.emit(text)
             else:
                 self.line.emit(text)
@@ -523,7 +539,9 @@ class FoamRunner(QObject):
         log = w.get("log")
         if self._tool_follower is not None and (phase != "solver" or log != self._tool_log):
             for ln in self._tool_follower.poll():       # rest of the previous solver log first
+                self._echo.solver(ln)
                 self.line.emit(ln)
+            self._emit_notes(everything=True)
             if log != self._tool_log:
                 self._tool_follower = None
                 self._tool_log = None
@@ -560,7 +578,9 @@ class FoamRunner(QObject):
         # lines of the solver log written after the last poll
         if self._tool_follower is not None:
             for ln in self._tool_follower.poll():
+                self._echo.solver(ln)
                 self.line.emit(ln)
+            self._emit_notes(everything=True)
         self.det_job = None          # like the QProcess mode: not busy inside the last handler
         state = info.state
         if info.rc is not None:
