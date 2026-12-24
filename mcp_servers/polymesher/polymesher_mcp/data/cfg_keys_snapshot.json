@@ -2,13 +2,13 @@
  "catalog_version": 1,
  "release_version": "v34.0",
  "source": {
-  "cpp_sha256": "b5f14dc95c08b8329786f62ca4c41be2f5e7d04d16a2704e3fb96ae0f8476fac",
+  "cpp_sha256": "5e0ec47ef68aed0642055ed15c85dcddce54f3fcdc5927a90ac2a3092e209047",
   "from_snapshot": false,
-  "inputs_digest": "78fd7a204a5f73e614f848ad723cf44f0b2f2e4496b797c734b0288f367dcc2c"
+  "inputs_digest": "3c1f2dfb0fd7b627f3eb1f65919bcc35f42dd5280cc9c3637038a0acccb07003"
  },
  "stats": {
-  "total": 195,
-  "readConfig": 143,
+  "total": 196,
+  "readConfig": 144,
   "pm_captrans": 18,
   "pm_dual": 34
  },
@@ -3018,6 +3018,31 @@
    "min_exclusive": false,
    "max_exclusive": false,
    "doc_en": "volumeRatioSweeps 8 sweeps of that improvement volumeRatioEps <V> eps of the ratio guard [length^3] (default 1e-12 x mean cell volume)",
+   "doc_tr_tooltip": "",
+   "doc_tr_derleme": "",
+   "affects_unclassified": true
+  },
+  {
+   "key": "volumeRatioMerge",
+   "syntax": "volumeRatioMerge on|off",
+   "default": "on",
+   "default_note_tr": "",
+   "values": [
+    "on",
+    "off"
+   ],
+   "type": "onoff",
+   "category": "volume",
+   "since": null,
+   "affects": "all",
+   "gui_exposed": false,
+   "recognised_by": "readConfig",
+   "legacy": false,
+   "min": null,
+   "max": null,
+   "min_exclusive": false,
+   "max_exclusive": false,
+   "doc_en": "volumeRatioMerge on with maxVolumeRatio: core cells smaller than a core neighbour by more than tau are first merged into a neighbour where that harms no face (off: only the movement of points, as before)",
    "doc_tr_tooltip": "",
    "doc_tr_derleme": "",
    "affects_unclassified": true

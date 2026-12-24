@@ -362,6 +362,8 @@
 //                        0 / off (default): report only.  Independent of growthRate
 //   volumeRatioSweeps 8  sweeps of that improvement      volumeRatioEps <V>  eps of the ratio guard [length^3]
 //                        (default 1e-12 x mean cell volume)
+//   volumeRatioMerge on  with maxVolumeRatio: core cells smaller than a core neighbour by more than tau are first merged
+//                        into a neighbour where that harms no face (off: only the movement of points, as before)
 // Log lines: [SIZE] (size field, carrier cost, realised growth), [BLCAP] (cap data), [VOLRATIO] (V, R per shared face,
 // SC per cell, split BL-BL / BL-core / core-core, worst cells), [IFACE] (BL / core interface).
 //
@@ -1262,6 +1264,7 @@ struct Config
     double maxVolumeRatio = 0;      // tau: limit of SC = max neighbour volume ratio (0 = report only)
     double volumeRatioEps = -1;     // eps of the ratio guard [geometry unit^3]; -1: 1e-12 x mean cell volume
     int volumeRatioSweeps = 8;      // sweeps of the local improvement (maxVolumeRatio > 0)
+    bool volumeRatioMerge = true;   // small core cells above maxVolumeRatio are merged into a neighbour first
     std::string cfgFile;
     std::vector<std::string> legacyLayerKeys; // legacy-only layer keywords found in the cfg (reported when ignored)
     pct::Options cap;   // BL cap -> core transition keywords (pm_captrans.hpp)
@@ -1952,6 +1955,7 @@ static Config readConfig(const std::string& file)
             c.volumeRatioSweeps = int(num(s));
             if (c.volumeRatioSweeps < 0) throw std::runtime_error(file + ":" + std::to_string(ln) + ": volumeRatioSweeps must be >= 0");
         }
+        else if (key == "volumeRatioMerge") c.volumeRatioMerge = onOff(s, key);
         else if (key == "surfaceOnly") s >> c.surfaceOnly;
         else if (key == "meshFormat")
         {
@@ -10633,6 +10637,118 @@ static void blJoinFollowMerge(BlJoin& J, const std::vector<int>& newId, int nCel
     }
 }
 
+// Core cells much smaller than a core neighbour (volume ratio above tau; pmv::smallSideCandidates) and core cells
+// without a positive volume, each with the neighbour it can go into without harm: the union is one simple closed
+// surface, every face of it keeps a valid pyramid, and no face passes the limits (or its present value, if that is
+// already beyond them).  Of the neighbours that pass, the one with the largest common area.  One round: the chosen
+// pairs have no common neighbour cell, so the test of one is not changed by another; smallest cells first.
+static std::vector<std::pair<int, int>> smallCellMerges(const PolyMesh& pm, const QualityTracker& T, const std::vector<char>& isBl, double eps, double tau,
+                                                        double maxNonOrtho, double maxSkew, const std::vector<char>& banned, long& nCand)
+{
+    const int nI = pm.nInternal();
+    std::vector<int> cand = pmv::smallSideCandidates(T.vol, pm.owner, pm.neigh, isBl, eps, tau);
+    for (int c = 0; c < pm.nCells; ++c)
+        if (!(T.vol[c] > 0) && !isBl[c]) cand.push_back(c);
+    std::sort(cand.begin(), cand.end());
+    cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+    nCand = long(cand.size());
+    std::sort(cand.begin(), cand.end(), [&](int a, int b) { return T.vol[a] != T.vol[b] ? T.vol[a] < T.vol[b] : a < b; });
+    std::vector<char> locked(size_t(pm.nCells), 0);
+    std::vector<std::pair<int, int>> out;
+    auto other = [&](int f, int c) { return f >= nI ? -1 : pm.owner[f] == c ? pm.neigh[f] : pm.owner[f]; };
+    auto lockedAround = [&](int c) {
+        for (int i = T.cfStart[c]; i < T.cfStart[c + 1]; ++i)
+        {
+            const int o = other(T.cfList[i], c);
+            if (o >= 0 && locked[o]) return true;
+        }
+        return bool(locked[c]);
+    };
+    // a and b with their faces as a mesh of two cells (pcm::canMerge)
+    auto simple = [&](int a, int b) {
+        pcm::SubMesh S;
+        S.nCells = 2;
+        std::vector<int> inner, outer;
+        for (int c : {a, b})
+            for (int i = T.cfStart[c]; i < T.cfStart[c + 1]; ++i)
+            {
+                const int f = T.cfList[i], o = other(f, c);
+                if (o == a || o == b) { if (c == a) inner.push_back(f); }
+                else outer.push_back(f);
+            }
+        for (int f : inner) S.faces.push_back(pm.faces[f].vec()), S.owner.push_back(pm.owner[f] == a ? 0 : 1), S.neigh.push_back(pm.owner[f] == a ? 1 : 0);
+        for (int f : outer)
+        {
+            const int o = pm.owner[f];
+            const bool own = o == a || o == b;
+            std::vector<int> v = pm.faces[f].vec();
+            if (!own) std::reverse(v.begin(), v.end());
+            S.faces.push_back(v), S.owner.push_back((own ? o : pm.neigh[f]) == a ? 0 : 1);
+        }
+        return pcm::canMerge(S, pcm::cellFaces(S), 0, 1);
+    };
+    auto harmless = [&](int a, int b) {
+        const double va = std::max(T.vol[a], 0.0), vb = std::max(T.vol[b], 0.0);
+        if (!(va + vb > 0)) return false;
+        const Vec3 C = (1.0 / (va + vb)) * (va * T.cC[a] + vb * T.cC[b]);
+        for (int c : {a, b})
+            for (int i = T.cfStart[c]; i < T.cfStart[c + 1]; ++i)
+            {
+                const int f = T.cfList[i], o = other(f, c);
+                if (o == a || o == b) continue;
+                const double sgn = pm.owner[f] == c ? 1.0 : -1.0;
+                const Vec3 S = sgn * T.fS[f];
+                const double A = mag(S);
+                if (!(dot(S, T.fC[f] - C) > 0)) return false;
+                if (o < 0) continue; // (skewness of a boundary face: seen by the full check)
+                const Vec3 d = T.cC[o] - C;
+                const double dS = dot(d, S);
+                const double ang = std::acos(std::max(-1.0, std::min(1.0, dS / (mag(d) * A + 1e-300)))) * 180.0 / M_PI;
+                if (ang > std::max(maxNonOrtho, T.ang[f])) return false;
+                const Vec3 sv = T.fC[f] - (C + (dot(T.fC[f] - C, S) / (std::abs(dS) > 1e-300 ? dS : 1e-300)) * d);
+                const Vec3 h = unit(sv);
+                double fd = 0.2 * mag(d) + 1e-300;
+                for (int v : pm.faces[f]) fd = std::max(fd, std::abs(dot(h, pm.pts[v] - T.fC[f])));
+                if (mag(sv) / fd > std::max(maxSkew, T.skew[f])) return false;
+                // interpolation weight of the face (distances of the two centres along its normal; checkMesh limit 0.05)
+                auto weight = [&](const Vec3& c0) {
+                    const double x = std::abs(dot(S, T.fC[f] - c0)), y = std::abs(dot(S, T.cC[o] - T.fC[f]));
+                    return std::min(x, y) / (x + y + 1e-300);
+                };
+                if (weight(C) < std::min(0.05, weight(T.cC[c]))) return false;
+            }
+        return true;
+    };
+    for (int a : cand)
+    {
+        if (banned[a] || lockedAround(a)) continue;
+        std::map<int, double> area;
+        for (int i = T.cfStart[a]; i < T.cfStart[a + 1]; ++i)
+        {
+            const int o = other(T.cfList[i], a);
+            if (o >= 0 && !isBl[o]) area[o] += mag(T.fS[T.cfList[i]]);
+        }
+        std::vector<std::pair<double, int>> nb;
+        for (auto& k : area) nb.push_back({-k.second, k.first});
+        std::sort(nb.begin(), nb.end());
+        for (auto& k : nb)
+        {
+            const int b = k.second;
+            if (lockedAround(b) || !harmless(a, b) || !simple(a, b)) continue;
+            out.push_back({a, b});
+            for (int c : {a, b})
+                for (int i = T.cfStart[c]; i < T.cfStart[c + 1]; ++i)
+                {
+                    const int o = other(T.cfList[i], c);
+                    if (o >= 0) locked[o] = 1;
+                }
+            locked[a] = locked[b] = 1;
+            break;
+        }
+    }
+    return out;
+}
+
 // cellMap (optional): filled when cells were merged (stage 2c): cellMap[old cell] = new cell; empty otherwise.  The cell
 // data of J follow here, the caller's own cell data are the caller's.
 static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, BlJoin* J, const Config& cfg, Quality& q, std::vector<int>* cellMap = nullptr)
@@ -15465,6 +15581,64 @@ int main(int argc, char** argv)
             else mesh.pts = keep;
         };
         if (cfg.optimizeSweeps > 0 && cfg.faceTetPolish && cfg.faceTetPolishLocal && q.nFaceTet > 0) localFaceTetPolish();
+        // volumeRatioMerge: core cells far smaller than a core neighbour go into a neighbour (before the point movement of
+        // maxVolumeRatio, which cannot mend a collapsed cell and is refused as a whole by one that is invalid)
+        if (cfg.maxVolumeRatio > 0 && cfg.volumeRatioMerge && !(legacyLayers && mesh.nCells > nBaseCells))
+        {
+            ScopedTimer timer_("volume transition: small cells merged");
+            const Quality qs = q;
+            long cand0 = -1, cand = 0, nMerged = 0;
+            int rounds = 0, nBack = 0;
+            std::vector<char> banned(size_t(mesh.nCells), 0); // cells whose merge the full check refused
+            for (; rounds < 10; ++rounds)
+            {
+                std::vector<char> isBl(size_t(mesh.nCells), 0);
+                if (B.active)
+                    for (int c = 0; c < mesh.nCells; ++c) isBl[c] = J.cellLayer[c] > 0;
+                std::vector<double> vols;
+                const VrAbove s = vrAbove(mesh, isBl, cfg, vols, false);
+                const auto M = smallCellMerges(mesh, *live(), isBl, s.eps, cfg.maxVolumeRatio, cfg.optimizeMargin * cfg.maxNonOrtho,
+                                               cfg.optimizeMargin * cfg.maxSkewness, banned, cand);
+                if (cand0 < 0) cand0 = cand;
+                if (M.empty()) break;
+                PolyMesh before;
+                before.faces = mesh.faces, before.owner = mesh.owner, before.neigh = mesh.neigh, before.patches = mesh.patches, before.nCells = mesh.nCells;
+                std::vector<int> newId;
+                QS.reset();
+                mergeMeshCells(mesh, M, newId);
+                Quality qt = checkQuality(*live(), cfg.maxNonOrtho, cfg.maxSkewness);
+                if (1000L * (qt.negVol + qt.negPyr + qt.nFewFaces) + qt.nBadCells > 1000L * (q.negVol + q.negPyr + q.nFewFaces) + q.nBadCells || qt.orderErr > q.orderErr)
+                {
+                    // back, and once more without the merges with a cell that is worse now at or next to the merged cell
+                    std::vector<char> was(size_t(mesh.nCells), 0), near(size_t(mesh.nCells), 0);
+                    for (size_t c = 0; c < newId.size(); ++c) was[newId[c]] |= q.bad[c];
+                    for (int c = 0; c < mesh.nCells; ++c) near[c] = qt.bad[c] && !was[c];
+                    for (int ring = 0; ring < 2; ++ring)
+                    {
+                        const std::vector<char> n0 = near;
+                        for (int f = 0; f < mesh.nInternal(); ++f)
+                            if (n0[mesh.owner[f]] || n0[mesh.neigh[f]]) near[mesh.owner[f]] = near[mesh.neigh[f]] = 1;
+                    }
+                    long nB = 0;
+                    for (auto& m : M)
+                        if (near[newId[m.first]]) banned[m.first] = 1, ++nB;
+                    QS.reset();
+                    mesh.faces = std::move(before.faces), mesh.owner.swap(before.owner), mesh.neigh.swap(before.neigh);
+                    mesh.patches.swap(before.patches), mesh.nCells = before.nCells;
+                    nBack += int(nB);
+                    if (!nB) break;
+                    continue;
+                }
+                std::vector<char> bn(size_t(mesh.nCells), 0);
+                for (size_t c = 0; c < newId.size(); ++c) bn[newId[c]] |= banned[c];
+                banned.swap(bn);
+                if (B.active) blJoinFollowMerge(J, newId, mesh.nCells);
+                q = std::move(qt), nMerged += long(M.size());
+            }
+            std::printf("[VOLRATIO] birlestirme tau=%.9g aday_hucre %ld -> %ld, birlestirilen_hucre=%ld geri_alinan=%d tur=%d | sinir_alti_hucre %d -> %d, gecersiz_yuz %d -> %d, "
+                        "non-ortho max %.2f -> %.2f, skewness max %.3f -> %.3f\n", cfg.maxVolumeRatio, std::max(0L, cand0), cand, nMerged, nBack, rounds, qs.nBadCells, q.nBadCells,
+                        qs.negVol + qs.negPyr, q.negVol + q.negPyr, qs.nonOrthMax, q.nonOrthMax, qs.skewMax, q.skewMax);
+        }
         // BL / core label of every cell, kept to the report stage (prism layer cell = 1, core cell = 0)
         std::vector<char> cellIsBl(mesh.nCells, 0);
         for (int c = 0; c < mesh.nCells; ++c) cellIsBl[c] = B.active ? J.cellLayer[c] > 0 : (legacyLayers && c >= nBaseCells);
@@ -15525,8 +15699,15 @@ int main(int argc, char** argv)
             Quality qtWork; // the gate's quality check of every candidate sweep (arrays reused)
             // layerJunctionThinning: a cell inside the user's limits at the start of the stage must stay inside them (the
             // gate above tolerates everything up to the current worst value, which lets cells cross the limits)
-            const bool strictLimits = (cfg.layerJunctionThinning || g_jt.autoPass) && B.active;
+            // (always, not only with layerJunctionThinning: with one invalid cell in the mesh the gate's limit is 90 deg, and the
+            // sweeps, no longer refused as a whole, took cells beyond the limits: Tur 12 93 -> 208)
+            const bool strictLimits = true;
             Quality qtUser;
+            // cells that fail the gate already before the first sweep (invalid ones: the gate's limits cover the others) are
+            // no reason to refuse a sweep: before, one such cell in the mesh refused them all
+            checkQuality(*live(), gateNonOrtho, gateSkew, qtWork);
+            const std::vector<char> bad0 = qtWork.bad;
+            const long inv0 = long(qtWork.negVol) + qtWork.negPyr;
             // faceTetGate strict: the faces with a poor decomposition tet of the last kept state (tracker flags); a sweep
             // that flags another face is refused and the points of the cells of the new faces are frozen
             std::vector<char> ftRef;
@@ -15560,7 +15741,9 @@ int main(int argc, char** argv)
                     // per-cell orthogonal quality of the tracker (the values of orthogonalQuality().cell); the full
                     // summary (minimum) only for a kept sweep
                     const std::vector<double>& oc = live()->orthoCells();
-                    const double oqFloor = std::min(o0.min, 0.2) * (1 - 1e-9);
+                    // (below the present minimum for a negative one too: times (1 - 1e-9) lay above it, and the worst cell
+                    // of the mesh, moved or not, then refused every sweep)
+                    const double oqMin0 = std::min(o0.min, 0.2), oqFloor = oqMin0 - 1e-9 * std::abs(oqMin0);
                     // cells that became worse than the limits: their points are frozen (local rollback)
                     const int nCl = mesh.nCells;
                     std::vector<char> worse(nCl, 0);
@@ -15579,7 +15762,7 @@ int main(int argc, char** argv)
 #pragma omp parallel for num_threads(ompThreadsFor(nCl, 50000)) schedule(static) reduction(+ : nWorse)
                         for (int c = 0; c < nCl; ++c)
                         {
-                            if (qt.bad[c] || oc[c] < oqFloor || (strictLimits && qtUser.bad[c] && !qStart.bad[c])) worse[c] = 1, ++nWorse;
+                            if ((qt.bad[c] && !bad0[c]) || oc[c] < oqFloor || (strictLimits && qtUser.bad[c] && !qStart.bad[c])) worse[c] = 1, ++nWorse;
                             if (tets && !cfg.faceTetGateStrict && qt.tet[c] && !q.tet[c]) worse[c] = 1, ++nWorse;
                         }
                     }
@@ -15612,11 +15795,19 @@ int main(int argc, char** argv)
                                 throw std::runtime_error("PM_VERIFY: the read-only count of the strict volume-transition gate differs from its check");
                         }
                     }
-                    if (!nWorse && !tets && !qt.negVol && !qt.negPyr && qt.openMax < 1e-9)
+                    if (!nWorse && !tets && long(qt.negVol) + qt.negPyr <= inv0 && qt.openMax < 1e-9)
                     {
                         q = qt, oqMin = orthogonalQuality(*live(), false).min, nKept++;
                         for (size_t f = 0; f < ftRef.size(); ++f) ftRef[f] = (live()->ff[f] & QualityTracker::FTET) != 0;
                         return true;
+                    }
+                    if (std::getenv("PM_FFDIAG"))
+                    {
+                        long nB = 0, nO = 0, nS = 0;
+                        for (int c = 0; c < nCl; ++c)
+                            nB += qt.bad[c] && !bad0[c], nO += oc[c] < oqFloor, nS += strictLimits && qtUser.bad[c] && !qStart.bad[c];
+                        std::printf("    [FFDIAG] volratio ret: sinir=%ld orto=%ld kati=%ld yuz_tet=%d (izin %d) gecersiz=%ld (once %ld) acik=%.2g\n", nB, nO, nS,
+                                    qt.nFaceTet, qStart.nFaceTet + qStart.nFaceTet / 4 + 20, long(qt.negVol) + qt.negPyr, inv0, qt.openMax);
                     }
                     // the points of the faces of these cells, in face order: the faces of the worse cells (tracker's cell ->
                     // faces lists), ascending and each once - the faces a loop over all faces would visit, in its order
