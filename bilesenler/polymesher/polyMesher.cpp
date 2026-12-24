@@ -151,6 +151,8 @@
 //
 // Quality keywords of the .cfg file (all optional):
 //   maxNonOrtho 70       maxSkewness 4       limits the mesh is checked and repaired against
+//   maxNonOrthoCap 80    hard angle cap of the [AUTO-BL] local repair (default 0: off; else above maxNonOrtho, below 90): where the
+//                        limits cannot all be met (knife edges), faces above the cap are removed first, before skewness
 //   optimizeSweeps 40    sweeps of the point-relocation optimiser (0 switches it off)
 //   optimizeMargin 0.93  once the limits are met, polish against limits scaled by this factor
 //   faceTetPolish on     final optimiser pass on the face decomposition tets (only matters for
@@ -1080,6 +1082,7 @@ struct Config
     double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
     double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
     double maxNonOrtho = 70, maxSkewness = 4;
+    double maxNonOrthoCap = 0; // maxNonOrthoCap: angle no face may exceed in the last local repair, even at the cost of skewness (0: off)
     int layerSmoothIter = 100;
     int optimizeSweeps = 40;    // quality-driven point relocation sweeps (0 = off)
     double optimizeMargin = 0.93; // after success: polish against limits scaled by this factor
@@ -1262,6 +1265,11 @@ static Config readConfig(const std::string& file)
         else if (key == "featureAngle") c.featureAngle = num(s);
         else if (key == "maxNonOrtho") c.maxNonOrtho = num(s);
         else if (key == "maxSkewness") c.maxSkewness = num(s);
+        else if (key == "maxNonOrthoCap")
+        {
+            c.maxNonOrthoCap = num(s);
+            if (c.maxNonOrthoCap != 0 && !(c.maxNonOrthoCap > 1 && c.maxNonOrthoCap < 90)) throw std::runtime_error("maxNonOrthoCap: 0 (off) or an angle below 90");
+        }
         else if (key == "layerSmoothIter") c.layerSmoothIter = int(num(s)), c.legacyLayerKeys.push_back(key);
         else if (key == "optimizeSweeps") c.optimizeSweeps = int(num(s));
         else if (key == "optimizeMargin") c.optimizeMargin = num(s);
@@ -10311,6 +10319,12 @@ struct AutoRepairInfo
     double worstBefore = 0, worstAfter = 0, maxSlide = 0;
     long long pointsMoved = 0, slidePoints = 0, regionCells = 0, lifted = 0, turnedBefore = 0, turnedAfter = 0;
 };
+static long long autoBlOverCap(const std::vector<double>& ang, double cap)
+{
+    long long n = 0;
+    for (double a : ang) n += a > cap;
+    return n;
+}
 static plr::CheckCounts autoBlCounts(const Quality& q, const BlJoin* J, const PolyMesh& mesh)
 {
     plr::CheckCounts c;
@@ -10328,7 +10342,14 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     ScopedTimer timer_("AUTO-BL local repair");
     AutoRepairInfo info;
     const int nF = int(mesh.faces.size()), nI = mesh.nInternal();
-    const plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    const double cap = cfg.maxNonOrthoCap;
+    if (cap > 0 && q.nonOrthMax > cap)
+    {
+        std::vector<double> ang0;
+        checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang0);
+        c0.overCap = autoBlOverCap(ang0, cap);
+    }
     info.turnedBefore = c0.turned;
     std::vector<int> bad;
     for (int f = 0; f < nF && f < int(q.badFace.size()); ++f)
@@ -10504,6 +10525,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     // off its worst angle.  (Measured on keskin_kama / kanat: the count of a failing region still creeps down for
     // 50 - 70 passes; stopping after 5 flat passes left 10 - 25 % more failing faces.)
     P.stallFail = 25;
+    P.capAngle = cap, P.capWeight = 1000;
     // ---- 2. first stage
     plr::Report R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
     info.regionCells = R.regionCells;
@@ -10513,6 +10535,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     std::vector<double> ang1; // face angles of the check (the band of the margin stage is read from them)
     Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
     plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
+    if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
     bool keep1 = plr::keepRepair(c0, c1);
     // refused only by the count of poor decomposition tets: the search is run once more from the same start with the
     // tet test of the final check in its penalty (plr::Params::tetChecker), and that result is the candidate
@@ -10526,6 +10549,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         info.regionCells = R.regionCells;
         q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
         c1 = autoBlCounts(q1, J, mesh);
+        if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
         keep1 = plr::keepRepair(c0, c1);
     }
     std::printf("[AUTO-BL] local repair: %zu failing faces%s -> region of %lld cells, %lld points moved; turned-over layer steps %lld -> %lld, "
@@ -10534,6 +10558,9 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 bad.size(), undoLift.empty() ? "" : (" (" + std::to_string(info.lifted) + " columns lifted back first)").c_str(), R.regionCells,
                 R.pointsMoved, c0.turned, c1.turned, c0.invalid, c1.invalid, c0.badCells, c1.badCells, info.facesBefore, q1.nNonOrtho + q1.nSkew,
                 c0.nonOrthMax, c1.nonOrthMax, c0.faceTet, c1.faceTet, c0.warp, c1.warp, keep1 ? "kept" : "rolled back");
+    if (cap > 0)
+        std::printf("[AUTO-BL] local repair, hard angle cap %.1f deg: faces above it %lld -> %lld, largest skewness of the region %.3f -> %.3f\n", cap,
+                    c0.overCap, c1.overCap, R.skewBefore, R.skewAfter);
     // ---- 2b. (v36) failing faces held by the periodic-cell rule.  Every point of a cell with a periodic face is fixed
     //         above, so a failing face whose two cells are such cells (or made only of their points: the small cell
     //         squeezed between two cells on the periodic patch) has no movable point at all and survives any number of
@@ -10563,7 +10590,8 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             plr::Report Rp = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixedR, cons, left, P, &slide);
             std::vector<double> angP;
             Quality qp = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angP);
-            const plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            if (cap > 0) cp.overCap = autoBlOverCap(angP, cap);
             const plr::CheckCounts& cb = keep1 ? c1 : c0;
             const bool keepP = plr::keepRepair(cb, cp);
             std::printf("[AUTO-BL] local repair, periodic-cell stage: %zu failing faces %s, with points held because their cell has a periodic face -> "

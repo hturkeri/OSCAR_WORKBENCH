@@ -476,6 +476,16 @@ pilonun bıçak kenarı ve ön ucu, gövde kuyruğu 12 mm, kanat kökünün ön�
 kuyruğunun iki sivri ucundadır: kama açısı orada 17 derecenin altına iner ve sırtın iki yanındaki hücrelerin merkezlerini
 birleştiren doğru ortak yüzün uzağından geçer (çarpıklık). Yüzey hücresi 6-60 mm arasında denendi, hiçbiri sıfırlamadı.
 
+**Açı tavanı** (`maxNonOrthoCap 80`, varsayılan 0: kapalı). Kuyruk uçlarında açı ve çarpıklık sınırı birlikte tutmaz. Son yerel
+onarımın açı cezası 90 dereceye doğru doyduğundan arama çarpıklığı açıya çeviriyordu: 505 hücreli ağda en büyük açı onarımdan
+önce 81,5, sonra 90,0 dereceydi. Tavan verilince üstündeki yüzler 1000 kat ağır cezalanır ve onarımın kabulünde sınır dışı
+hücre sayısından önce gelir. Aynı onarım bölgesinde (12 mm kuyruk) tavanı aşan yüz 120 → 0, ama en büyük çarpıklık 11,5 → 16,7:
+tavan tek başına çarpıklığı artırabilir. Kuyruk kesitinde yüzey boyutu tavanla yeniden tarandı; 21-22 mm belirgin biçimde en
+iyisi (70 dereceyi aşan 5-7 yüz, çarpıklık 6,2-6,4; 12 mm'de 170 ve 16,3). Tam CRM, kuyrukta 22 mm ve tavan 80: 248.514 sütunun
+hepsinde 35 katman, en büyük açı 79,5 derece, 70 dereceyi aşan yüz 261 → 65, çarpıklık 12,1 → 6,2 (183 → 50 yüz), sınır dışı
+hücre 505 → 185. Bedeli: kuyruk ucunda son katman / çekirdek hacim oranı 1.300-1.900'e çıktı (oranı 20'yi aşan yüz bütün ağda
+4.071 → 4.138). Test: `tests/test_aci_tavani.py`.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
