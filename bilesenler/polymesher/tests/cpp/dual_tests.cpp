@@ -709,6 +709,17 @@ int main()
         const auto pc = P.faceCandidates(g, &fp);
         check("all cells prism-marked: no relative candidates between cells", "", 0, double(pc.size()), 0);
         checkTrue("... and they are counted as rejected by the prism rule", fmt("%.0f", double(fp.prismRejected)), "> 0", fp.prismRejected > 0);
+        // all points protected (thin layers): not a candidate, and the mesh is the one of the full list
+        Work L = S0;
+        L.prot.assign(L.pts.size(), 3);
+        FaceCandStats fl;
+        const auto lc = L.faceCandidates(g, &fl);
+        check("faces with only protected points: no candidate", "", 0, double(lc.size()), 0);
+        check("... counted apart", "", double(fc.size()) + double(fs.fixedPoints), double(fl.fixedPoints), 0);
+        bool allRejected = true;
+        Work L0 = L;
+        for (const auto& c : fc) allRejected = allRejected && L.removeFace(c.f, 2.0) != R_ACCEPT;
+        checkTrue("... removeFace on them: rejected, mesh untouched", fmt("%.0f faces", double(fc.size())), "as stated", allRejected && sameMesh(L, L0));
         // 6. compact numbering
         std::vector<int> newId;
         std::vector<V3> np;

@@ -1033,10 +1033,10 @@ static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector
             W.removeSmallFaces(g, Jgate, ms, &fs);
             tFace.done();
             std::printf("[TOPO] kucuk_yuz tur=%d A_lim=%.6g (%s%s) f_c=%g R_f=%g gamma=%g f_n=%g aday=%ld (mutlak %ld, goreli %ld; ucgen %ld, dortgen %ld, cokgen %ld; "
-                        "prizma komsusu nedeniyle aday olmayan %ld, sinir yuzu %ld) kaldirilan=%ld birakilan=%ld",
+                        "prizma komsusu nedeniyle aday olmayan %ld, sinir yuzu %ld, tum noktalari korunan %ld) kaldirilan=%ld birakilan=%ld",
                         pass + 1, g.Alim, alimHow,
                         W.faceAlimScale ? "; BOI icinde x (taban/minSize)^2" : "", g.fc, g.Rf, g.gamma, g.fn, ms.candidates, fs.absolute, fs.relative, fs.tri,
-                        fs.quad, fs.polygon, fs.prismRejected, fs.boundary, ms.applied, ms.rejectedTotal());
+                        fs.quad, fs.polygon, fs.prismRejected, fs.boundary, fs.fixedPoints, ms.applied, ms.rejectedTotal());
             for (int r = 1; r < pmd::R_NREASON; ++r) std::printf(" %s=%ld", pmd::rejectName(r), ms.rejected[r]);
             std::printf("\n");
             passApplied += ms.applied;
