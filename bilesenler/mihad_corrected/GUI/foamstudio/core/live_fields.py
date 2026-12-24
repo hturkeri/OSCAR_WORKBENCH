@@ -466,6 +466,28 @@ def load_frame(path) -> "LiveFrame | None":
 
 LIVE_ALL = "*"          # display key: every published field side by side
 
+# Normalized progress variable c = (C - C_u) / (C_b - C_u) in [0, 1]: the FGM solvers compute it in every cell
+# at the local mixture fraction and variance (FGMCombustion) and keep it as a registered field.
+PROGRESS_NORM = "cNorm"
+FIELD_LABELS = {PROGRESS_NORM: "cNorm (normalized progress variable)"}
+FIXED_RANGES = {PROGRESS_NORM: (0.0, 1.0)}
+
+
+def publishable_fields(solution_fields: list[str]) -> list[str]:
+    """Fields the solver can publish: the solution fields and, for FGM, the normalized progress variable."""
+    out = list(solution_fields)
+    if "C" in out and "Zmean" in out and PROGRESS_NORM not in out:
+        out.insert(out.index("C") + 1, PROGRESS_NORM)
+    return out
+
+
+def color_range(key: str, arrays) -> tuple[float, float]:
+    """Automatic colour range of a display key: fixed for bounded fields, otherwise the data range."""
+    if key in FIXED_RANGES:
+        return FIXED_RANGES[key]
+    arrays = list(arrays)
+    return min(float(np.nanmin(a)) for a in arrays), max(float(np.nanmax(a)) for a in arrays)
+
 
 def display_keys(frame: LiveFrame) -> list[tuple[str, str]]:
     """Gösterilebilir büyüklükler: [(anahtar, etiket)]. Vektör alanı: büyüklük ve bileşenler."""
@@ -476,7 +498,7 @@ def display_keys(frame: LiveFrame) -> list[tuple[str, str]]:
                 continue
             seen.add(name)
             if values.ndim == 1:
-                out.append((name, name))
+                out.append((name, FIELD_LABELS.get(name, name)))
             else:
                 out.append((name, f"{name} magnitude"))
                 out += [(f"{name}:{c}", f"{name} {c}") for c in COMPONENTS]

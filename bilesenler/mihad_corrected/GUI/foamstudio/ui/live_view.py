@@ -191,9 +191,10 @@ class LiveFieldDialog(FluentDialog):
         f = g.layout()
         self.fields = QListWidget()
         self.fields.setMaximumHeight(120)
-        names = list(dict.fromkeys([*live.fields, *field_names]))
+        names = list(dict.fromkeys([*live.fields, *live_fields.publishable_fields(field_names)]))
         for n in names:
-            it = QListWidgetItem(n)
+            it = QListWidgetItem(live_fields.FIELD_LABELS.get(n, n))
+            it.setData(Qt.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if n in live.fields else Qt.Unchecked)
             self.fields.addItem(it)
@@ -250,7 +251,7 @@ class LiveFieldDialog(FluentDialog):
         self.vmax.setEnabled(not self.auto.isChecked())
 
     def selected_fields(self) -> list[str]:
-        return [self.fields.item(i).text() for i in range(self.fields.count())
+        return [self.fields.item(i).data(Qt.UserRole) for i in range(self.fields.count())
                 if self.fields.item(i).checkState() == Qt.Checked]
 
     def _fill_quantities(self, *_):
@@ -270,7 +271,7 @@ class LiveFieldDialog(FluentDialog):
                 for c in live_fields.COMPONENTS:
                     self.quantity.addItem(f"{name} {c}", f"{name}:{c}")
             else:
-                self.quantity.addItem(name, name)
+                self.quantity.addItem(live_fields.FIELD_LABELS.get(name, name), name)
         self.quantity.blockSignals(False)
         set_combo(self.quantity, current)
         self._emit_redraw()

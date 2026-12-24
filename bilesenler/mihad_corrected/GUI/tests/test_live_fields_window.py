@@ -100,3 +100,40 @@ def test_dialog_request_and_live_contours(tmp_path, monkeypatch, fake_foam):
         w.close()
         w.deleteLater()
         app.processEvents()
+
+
+def test_normalized_progress_variable_live(tmp_path, monkeypatch):
+    """FGM case: cNorm can be ticked, is requested by its field name and drawn on the fixed 0-1 scale."""
+    app = QApplication.instance() or QApplication([])
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from foamstudio.core import live_fields as lf
+    from foamstudio.ui.graphics import GraphicsView
+    from foamstudio.ui.live_view import LiveFieldDialog
+    live = SimpleNamespace(enabled=True, interval=10, show=True, fields=["U", "C"], surfaces=[], display="")
+    dlg = LiveFieldDialog(live, ["U", "p", "T"], [])
+    assert "cNorm" not in [dlg.fields.item(i).data(Qt.UserRole) for i in range(dlg.fields.count())]   # no FGM
+    dlg.close()
+    dlg = LiveFieldDialog(live, ["U", "p", "T", "Zmean", "Zvar", "C", "ha"], [])
+    view = GraphicsView()
+    try:
+        item = next(dlg.fields.item(i) for i in range(dlg.fields.count())
+                    if dlg.fields.item(i).data(Qt.UserRole) == "cNorm")
+        assert item.checkState() == Qt.Unchecked and "normalized progress variable" in item.text()
+        item.setCheckState(Qt.Checked)
+        assert set(dlg.params()["fields"]) == {"U", "C", "cNorm"}
+        assert dlg.quantity.findData("cNorm") >= 0
+
+        points = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], np.float32)
+        surface = lf.LiveSurface("live_plane", points, np.array([4, 0, 1, 2, 3], np.int32), 1,
+                                 {"C": np.array([0.05], np.float32), "cNorm": np.array([0.4], np.float32)})
+        frame = lf.LiveFrame(10, 10.0, 1, {"live_plane": surface})
+        for key, item_key in (("cNorm", "live_plane"), (lf.LIVE_ALL, ("cNorm", "live_plane"))):
+            assert view.show_live(frame, key=key)
+            assert tuple(view._live_items[item_key][2].mapper.scalar_range) == (0.0, 1.0)
+        assert view._live_items[("C", "live_plane")][2].mapper.scalar_range[0] == pytest.approx(0.05)
+    finally:
+        dlg.close()
+        view.plotter.close()
+        view.deleteLater()
+        app.processEvents()
