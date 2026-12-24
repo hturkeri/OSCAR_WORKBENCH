@@ -1534,6 +1534,16 @@ struct Params
     // Paired columns are kept exact images of each other (profile, direction, fitted heights, level positions) and
     // paired non-BL nodes get image positions on the core boundary, so the prism side faces and the core boundary on
     // the two periodic sides match.  Empty: no periodic patches (output unchanged).
+    // (v33.8) checkMesh cell determinant guard (0: off).  A thin polygonal prism cell of height h on a wall of local
+    // edge length ~L_b has an OpenFOAM cell determinant below 0.001 once L_b / h exceeds ~30 for a layer between two
+    // layers (both caps are internal faces) and ~56 for the first layer (its wall face does not count); regular 5- to
+    // 7-gon prisms: 29.9 .. 37.5 and 56 .. 75.  With detAspectInner > 0 every column whose layer 2 would exceed
+    // L_b / h_2 > detAspectInner gets the growth r = L_b / (detAspectInner h_1) (at most detMaxGrowth), h_1 and N kept.
+    // The first layer cannot be thickened (h_1 is the user's): columns with L_b / h_1 > detAspectFirst are counted and
+    // the wall face size that would remove them is reported.
+    double detAspectInner = 0;
+    double detAspectFirst = 0;
+    double detMaxGrowth = 2.5;
     struct PeriodicMap
     {
         double R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -1605,6 +1615,8 @@ struct Column
     int junction = 0;          // number of non-BL boundary directions at the node (0: wall interior)
     bool joint = false;        // layerNarrowEdges: common direction of nearby sharp edges (kept by the smoothing)
     double Tsmooth = 0;        // layerThicknessSmooth: requested total before the smoothing (0: not applied)
+    int detRaised = 0;         // (v33.8) determinant guard: 1 growth raised, 2 raised but capped (detMaxGrowth)
+    double detGrowth = 0;      // the raised growth
     std::vector<int> slideFaces[2]; // CAD faces the column slides on
     // gap record [18]
     int oppTri = -1;           // selected opposite face
@@ -1653,6 +1665,7 @@ struct Result
     long nSqueezeEnded = 0;                   // layerJunctionThinning: squeezed columns whose layers were ended
     long nSqueezeWouldEnd = -1;               // Params::squeezeCount: columns squeezeEnd would end (-1: not counted)
     double h1Used = 0;                        // first height actually requested (FirstHeight / LastRatio; resolved firstHRel)
+    long nDetRaised = 0, nDetCapped = 0, nDetFirst = 0; // (v33.8) determinant guard
     double h1RefLb = 0;                       // firstHRel: the reference L_b
     // layerConstant: final state of the columns
     long nConstFull = 0, nConstGrowthLowered = 0, nConstCompressed = 0, nConstUnavoidable = 0, nConstSharpKept = 0;
@@ -1818,21 +1831,40 @@ private:
                 const double last = P.mode == Mode::LastRatio ? P.value : P.constLastRatio;
                 double r = last > 0 ? blm::lastRatioGrowth(h1Fixed, last * c.LbUsed, P.N) : P.growth;
                 if (P.constMaxGrowth > 0) r = std::min(r, P.constMaxGrowth);
+                r = detGrowth(c, h1Fixed, r);
                 c.hReq = blm::layerHeights(h1Fixed, std::max(1.0, r), P.N);
                 c.h = c.hReq, c.n = P.N;
                 continue;
             }
             if (P.mode == Mode::LastRatio)
             {
-                c.hReq = blm::layerHeights(P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N), P.N);
+                c.hReq = blm::layerHeights(P.firstH, detGrowth(c, P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N)), P.N);
                 c.h = c.hReq, c.n = P.N;
                 continue;
             }
             const double h1 = P.mode == Mode::FirstHeight   ? h1Fixed
                               : P.mode == Mode::AspectRatio ? blm::firstHeightFromAspect(c.LbUsed, P.value)
                                                             : blm::firstHeightFromTransition(c.LbUsed, P.value, P.growth, P.N);
-            c.hReq = blm::layerHeights(h1, P.growth, P.N);
+            c.hReq = blm::layerHeights(h1, P.mode == Mode::FirstHeight ? detGrowth(c, h1, P.growth) : P.growth, P.N);
             c.h = c.hReq, c.n = P.N;
+        }
+        if (P.detAspectInner > 0 || P.detAspectFirst > 0)
+        {
+            long nRaised = 0, nCapped = 0, nFirst = 0;
+            double rMax = 0, lbFirstMin = 1e300;
+            for (auto& c : R.col)
+            {
+                nRaised += c.detRaised > 0, nCapped += c.detRaised == 2, rMax = std::max(rMax, c.detGrowth);
+                if (P.detAspectFirst > 0 && c.hReq.size() && c.LbUsed > P.detAspectFirst * c.hReq[0]) ++nFirst, lbFirstMin = std::min(lbFirstMin, c.LbUsed);
+            }
+            R.nDetRaised = nRaised, R.nDetCapped = nCapped, R.nDetFirst = nFirst;
+            char buf[420];
+            std::snprintf(buf, sizeof buf,
+                          "checkMesh determinant guard: %ld columns got a larger growth so that L_b / h_2 <= %g (largest growth %.3g; %ld of them "
+                          "capped at %g and still beyond); %ld columns have L_b / h_1 > %g (first layer: determinant < 0.001 expected; wall faces "
+                          "of size <= %.4g there would avoid it)", nRaised, P.detAspectInner, rMax, nCapped, P.detMaxGrowth, nFirst, P.detAspectFirst,
+                          nFirst ? P.detAspectFirst * (R.h1Used > 0 ? R.h1Used : lbFirstMin / P.detAspectFirst) : 0.0);
+            R.log.push_back(buf);
         }
         if (P.thickSmoothSlope > 0) smoothThickness(R);
         syncProfile(R);
@@ -2342,6 +2374,17 @@ private:
     std::vector<char> stairMark_; // (v35) per column: in the stair region of the last fit (empty: no sharp-edge column)
     unsigned constEnd() const { return P.constDrop ? (kConstEnd | R_SharpEdge) : kConstEnd; } // (v35) stair: sharp-edge columns end too
 
+    // (v33.8) growth of a column raised so that layer 2 keeps L_b / h_2 <= detAspectInner (checkMesh cell determinant)
+    double detGrowth(Column& c, double h1, double r) const
+    {
+        if (!(P.detAspectInner > 0) || P.N < 2 || !(h1 > 0)) return r;
+        const double need = c.LbUsed / (P.detAspectInner * h1);
+        if (need <= r) return r;
+        const double rr = std::min(need, std::max(r, P.detMaxGrowth));
+        c.detRaised = rr < need * (1 - 1e-12) ? 2 : 1;
+        c.detGrowth = rr;
+        return rr;
+    }
     // ---- (v33.8) periodic pairs: the two sides of a periodic pair are built as exact images of each other
     std::vector<std::array<int, 3>> perCol, perNode; // column pairs (ca, cb, map) / non-BL node pairs (a, b, map)
     V3 perVec(int m, V3 v, bool inv = false) const

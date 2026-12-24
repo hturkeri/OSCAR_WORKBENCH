@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
+
 from . import fark as _fark
 from . import surec
 from .bolge import BolgePlani
@@ -23,6 +25,27 @@ class KesimHatasi(RuntimeError):
 _ATLANAN = {"geometry", "output", "patch", "periodic", "defaultPatch", "regionName", "interfaceWrite", "interfaceRead",
             "a0InterfaceWrite", "a0InterfaceRead", "surfaceLoad", "surfaceSave", "surfaceOnly", "blRecord", "runRecord",
             "capRecord", "debugFile", "minSize", "maxSize", "layers", "faceSize", "gapCells", "surfaceImprove", "boiBody"}
+
+
+def _koken_esle(yuzler, kayit, L, tol):
+    """Bölge STEP'i yüzü -> `--split` köken kaydı. Önce sıkı ölçüt (alan, merkez, kutu). Kalan yüzler (torus, BSpline, tam
+    silindir: `--split` kutusu gevşek yazılır, alan ve merkez aynıdır) yalnız alan + merkezle KARŞILIKLI TEK adaysa eşlenir;
+    belirsiz yüz eşlenmeden kalır, çağıran tam ağa döner."""
+    es = _fark._esle(yuzler, kayit, L, tol, [("area", 1, 2), ("bbox", 6, 1)], tur=False)
+    a = [i for i in range(len(yuzler)) if i not in es]
+    dolu = set(es.values())
+    b = [j for j in range(len(kayit)) if j not in dolu]
+    if not a or not b:
+        return es
+
+    def dizi(q, ix):
+        return np.array([[*q[i]["centre"], q[i]["area"] / L] for i in ix], float)
+
+    uyar = np.abs(dizi(yuzler, a)[:, None] - dizi(kayit, b)[None]).max(axis=-1) <= tol * L
+    for i, j in zip(*np.nonzero(uyar)):
+        if uyar[i].sum() == 1 and uyar[:, j].sum() == 1:
+            es[a[i]] = b[j]
+    return es
 
 
 @dataclass
@@ -117,7 +140,7 @@ def kes(exe, step, cfg: Cfg, plan: BolgePlani, yz_tam: dict, *, onek: str = "bol
         kay = r["faces"]
         if len(kay) != len(yz["faces"]):
             raise KesimHatasi(f"bölge {i + 1}: STEP yeniden okununca yüz sayısı değişti ({len(kay)} -> {len(yz['faces'])})")
-        es = _fark._esle(yz["faces"], kay, L, tolerans, [("area", 1, 2), ("bbox", 6, 1)], tur=False)
+        es = _koken_esle(yz["faces"], kay, L, tolerans)
         if len(es) != len(kay):
             raise KesimHatasi(f"bölge {i + 1}: {len(kay) - len(es)} yüz köken kaydıyla eşlenemedi")
         yama, koken, ar = {}, {}, []

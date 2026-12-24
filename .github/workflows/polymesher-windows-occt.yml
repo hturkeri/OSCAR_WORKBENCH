@@ -70,7 +70,7 @@ jobs:
           LIBS="$STEP -lTKXCAF -lTKLCAF -lTKCAF -lTKCDF -lTKVCAF -lTKXSBase -lTKBRep -lTKTopAlgo -lTKGeomAlgo -lTKGeomBase
                 -lTKG3d -lTKG2d -lTKMath -lTKernel -lTKShHealing -lTKBO -lTKPrim -lTKV3d -lTKService -lTKMesh -lTKHLR"
           g++ --version | head -1
-          g++ -O2 -std=c++17 -fopenmp -DPM_OCCT -D_USE_MATH_DEFINES -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp -I"$G/include" \
+          g++ -O2 -std=c++17 -fopenmp -DPM_OCCT -D_USE_MATH_DEFINES -isystem "$INC" polyMesher.cpp mimesh/mm_occ.cpp quality/engine.cpp quality/native.cpp review15/src/surface6.cpp -I. -I"$G/include" \
               "$G/lib/gmsh-5.0.dll" $LIBS -static-libgcc -static-libstdc++ -o polyMesher_occt.exe
           mkdir -p dist
           cp polyMesher_occt.exe "$G/lib/gmsh-5.0.dll" dist/
