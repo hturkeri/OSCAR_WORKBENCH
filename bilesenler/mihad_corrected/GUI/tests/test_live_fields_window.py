@@ -28,6 +28,7 @@ _spec = importlib.util.spec_from_file_location("_oscar_mcp_conftest_live", REPO 
                                                "conftest.py")
 _cf = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_cf)
+sys.path.insert(0, str(GUI))       # that conftest puts the retired bilesenler/oscar/GUI first
 write_box_mesh = _cf.write_box_mesh
 fake_foam = _cf.fake_foam          # pytest fixture (fake OpenFOAM root)
 
@@ -79,11 +80,11 @@ def test_dialog_request_and_live_contours(tmp_path, monkeypatch, fake_foam):
             writer.publish(20, 20.0)
             w.live_monitor.tick()
             assert w.graphics.live_active and w.gtabs.currentWidget() is w.graphics
-            assert w.graphics._live_items["live_plane"][0].cell_data["_live"].tolist() == [5.0]
+            assert w.graphics._live_items[("U", "live_plane")][0].cell_data["_live"].tolist() == [5.0]
             surface.fields["U"] = np.array([[0.0, 0.0, 2.0]], np.float32)
             writer.publish(40, 40.0)
             w.live_monitor.tick()
-            assert w.graphics._live_items["live_plane"][0].cell_data["_live"].tolist() == [2.0]
+            assert w.graphics._live_items[("U", "live_plane")][0].cell_data["_live"].tolist() == [2.0]
             # the user draws something else: live frames no longer take over the window
             w.graphics.show_mesh()
             writer.publish(60, 60.0)

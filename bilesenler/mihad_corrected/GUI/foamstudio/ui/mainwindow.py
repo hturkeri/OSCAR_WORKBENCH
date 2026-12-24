@@ -507,10 +507,14 @@ class MainWindow(FGMActions, QMainWindow):
             return
         self.fgm_calculate(kind)
 
-    def set_dirty(self, *_):
+    def _mark_dirty(self):
+        """Unsaved change that must not touch the files of a running solver."""
         self.dirty = True
-        self.bc_changed_since_run = True
         self._update_title()
+
+    def set_dirty(self, *_):
+        self._mark_dirty()
+        self.bc_changed_since_run = True
         self.outline.refresh(self.model, self.mesh_info)
         self._update_status()
         if self.solver_running:
@@ -2798,6 +2802,8 @@ class MainWindow(FGMActions, QMainWindow):
         if job is None or self.case_dir is None or self.runner.busy:
             return False
         meta, watch = dict(job.meta or {}), dict(job.watch or {})
+        if not own:
+            self._reload_watched_model()
         w = self.writer()
         start_it = int(meta.get("start_iteration", watch.get("start_iteration",
                                                                self.model.iteration_count)) or 0)
@@ -2852,6 +2858,31 @@ class MainWindow(FGMActions, QMainWindow):
         self.pages["run-calculation"].set_running(True)
         self._busy_changed(True)
         return True
+
+    def _reload_watched_model(self):
+        """The case was (re)written outside this window (MiHAD / MCP): take its set-up from disk.
+
+        A window left open across runs would otherwise watch the new run with the previous set-up,
+        e.g. a cold run's "droplets off" would hide the spray of the reacting run that follows."""
+        self._live_drop_key = None
+        self._set_live_droplets(None)               # parcels of the previous run
+        if self.case_dir is None or not (self.case_dir / PROJECT_FILE).exists():
+            return
+        try:
+            disk = CaseModel.load(self.case_dir)
+        except Exception as exc:  # noqa: BLE001 - being written: read again when the solver phase starts
+            self.console.warn(f"Could not re-read {PROJECT_FILE}: {exc}")
+            return
+        if self.dirty:
+            # Keep the user's unsaved edits; only the live display follows the run being watched.
+            if disk.live != self.model.live:
+                self.model.live = disk.live
+                self.console.warn("This window has unsaved changes: the set-up of the watched run was not "
+                                  "loaded (only its Live Field settings).")
+            return
+        disk.run.cores = self.model.run.cores       # chosen by the run location when the case was opened
+        self.model = disk
+        self.refresh_all()
 
     def _reset_run_plots(self, start_it: int):
         from ..core.replay import trim_history
@@ -2908,6 +2939,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         self._watch_phase = phase
         if phase == "solver":
+            self._reload_watched_model()        # the case may have been written after the job was found
             start_it = int(watch.get("start_iteration") or 0)
             self._reset_run_plots(start_it)
             self.parser = SolverLogParser(start_iteration=start_it,
@@ -3662,7 +3694,7 @@ class MainWindow(FGMActions, QMainWindow):
         live.display = p["draw"].get("key", "") if p["draw"].get("picked") else ""
         self.dialog_state["live"] = dict(p["draw"])
         if changed:
-            self.set_dirty()
+            self._mark_dirty()                   # display only: no solver file changes
         if not live.enabled:
             self.console.write("Live Field: publishing is off (applies at the next Calculate).")
             return
