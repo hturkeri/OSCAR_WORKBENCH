@@ -151,11 +151,19 @@
 //
 // Quality keywords of the .cfg file (all optional):
 //   maxNonOrtho 70       maxSkewness 4       limits the mesh is checked and repaired against
+//   maxNonOrthoCap 80    hard angle cap of the [AUTO-BL] local repair (default 0: off; else above maxNonOrtho, below 90): where the
+//                        limits cannot all be met (knife edges), faces above the cap are removed first, before skewness
 //   optimizeSweeps 40    sweeps of the point-relocation optimiser (0 switches it off)
 //   optimizeMargin 0.93  once the limits are met, polish against limits scaled by this factor
 //   faceTetPolish on     final optimiser pass on the face decomposition tets (only matters for
 //                        Lagrangian particle tracking; off saves time).  v28: cells the pass takes beyond a limit
 //                        get their points back (local rollback) instead of the whole pass being thrown away
+//   checkMeshLimits on   v33.8: the OpenFOAM 'checkMesh -allGeometry' errors are quality limits of the volume mesh:
+//                        faces with poor decomposition tets, cells with determinant < minCellDeterminant (0.001),
+//                        concave cells (face planes), faces with interpolation weight < minFaceWeight (0.05).  Measured
+//                        with OpenFOAM's definitions (pm_ofcheck.hpp; same counts as checkMesh), reported ([CHECKMESH])
+//                        and, when on, any of them means "some cells exceed the quality limits (checkMesh errors)".
+//                        off: report only
 //   surfaceCleanup first v33.1: CAD micro features of the surface mesh (micro edges, fins, cap triangles: [AUTO-SURF])
 //                        first (default) = cleaned at REGIONS from the first pass on, with or without layers;
 //                        onFail = as v33: only a BL-first pass that failed is built again with them cleaned (the
@@ -206,6 +214,15 @@
 //                        the original wall surface (same rule as the BL generator) and carried to the dual;
 //                        union: cap decision, plus every wall edge that is sharp on the original wall surface
 //                        (a sharp CAD edge whose cap was rounded by the layer fans stays a feature edge of the dual)
+//   layerWarpSplit on    (v34.1) a layer column over a warped wall polygon (curved wall, warp much larger than the first
+//                        layers) whose thin cells would not contain their own centroid, or whose layer faces would be
+//                        beyond maxNonOrtho for the same reason, is cut along diagonals of the polygon into flatter columns; all layers are kept, no point is added.  off: up to v34.0
+//   capCreases off       (v34.1) off (default) | on (up to v34.0): with featureEdges union, a crease of the lifted cap INSIDE one
+//                        CAD face whose wall edge is not sharp is a feature edge of the dual.  Such creases come from columns
+//                        of different height / direction, not from the geometry; they zigzag over the surface triangles, and
+//                        every wall polygon and layer column on them is cut into a thin wedge and a notched rest (reflex
+//                        corner up to ~310 deg: folded wall face, inverted thin layer cells).  Edges on CAD curves and patch
+//                        borders keep the cap decision
 //   cadFeatures on       (v33.2, default on) a surface edge between two different CAD faces is a feature edge too (no
 //                        angle threshold: tangent seams included; a seam of ONE face is not), so that no wall polygon /
 //                        BL column of the dual spans a CAD face border; except next to a needle triangle (the face is
@@ -373,11 +390,23 @@
 //   interfaceWrite <patch> <file.pmif>  this region records the interface patch (surface mesh, BL result, poly faces)
 //   interfaceRead  <patch> <file.pmif>  this region meshes against the record: the interface points come out BIT-IDENTICAL
 //                        to the writer's, the patch faces in record order (canonical s = 0); several lines allowed
+//   ... <file.pmif> wall  the patch is a fluid-solid wall (CHT, docs/cht_cok_bolge.md): the writing (fluid) side may carry
+//                        layers on it; the reading (solid) side has no layers and takes over the recorded wall faces one by
+//                        one, the pieces of a face cut by the writer's PLANAR stage included.  No junction columns are recorded
 //   regionName <name>    region name in the record / bolge_artefakt.json (default: cfg file name)
 //   interfaceSnap on     fallback: a point that is not bit-identical is snapped onto the record and counted; off: invalid
 //                        Without these keys nothing changes (output byte-identical).  Not with surfaceLoad / surfaceImprove
 //                        on (read side) or layerMethod legacy; an interface patch carries no layers; it may cross a
 //                        periodic pair with 'mesher mimesh' only (contract section 7).  Output <foamCase>/bolge_artefakt.json; log lines [BOLGE]
+//
+// Multi-region mesh for conjugate heat transfer (CHT, pm_cht.hpp, docs/cht_cok_bolge.md; 'mesher mimesh'):
+//   region <name> fluid|solid volumes <ids> [minSize h] [maxSize h] [maxCellSize h] [thicknessCells n]
+//                        one line per region; every volume of the STEP belongs to one region.  Touching faces become one shared
+//                        wall (partial overlap is split), meshed at the finer of the two regions' sizes; layers stand on the fluid
+//                        side only.  Output constant/<name>/polyMesh with mutual mappedWall patches, constant/regionProperties and
+//                        constant/cht_ag.json.  thicknessCells: surface size <= 0.85 thickness / (n - 1) on that solid's walls
+//   regionTolerance 0    contact tolerance for small CAD gaps between the regions (CAD units)
+//   regionCheck on       only split the CAD into regions and list the shared walls found (CHTWALL lines); no mesh
 //
 // Layer repair rounds (thinning / collapse at the wall points of failing cells) start from the optimised mesh of
 // the previous round: only the cells around the changed layer columns start afresh and need the optimiser again.
@@ -395,6 +424,7 @@
 #endif
 #include "pm_size.hpp"     // target length field h(x) on a tetrahedral carrier (graph / source propagation)
 #include "pm_volratio.hpp" // real cell volume V and neighbour volume transition SC (report, gates)
+#include "pm_ofcheck.hpp"  // (v33.8) OpenFOAM checkMesh geometry checks: determinant, concave cells, face weight, face angles
 #include "pm_bl.hpp" // boundary-layer prisms on the surface triangulation (before the tets); includes pm_blmath.hpp
 #include "pm_surf.hpp" // surface size field of the final pass (carrier, growth limit, proximity), surface checks
 #include "pm_captrans.hpp" // last BL cell -> first poly core cell: closed forms, seeded offset layer, per-cap measurement (docs/kap_gecisi.md)
@@ -1045,6 +1075,17 @@ struct Config
     std::vector<PatchDef> patches;
     std::vector<std::pair<std::string, double>> faceSizes; // patch name, size
     std::vector<std::pair<int, double>> bodySizes;         // volume id, size
+    struct Region // region <name> fluid|solid volumes <ids> ... : multi-region (CHT) mesh, pm_cht.hpp
+    {
+        std::string name;
+        bool fluid = true;
+        std::vector<int> volumes;
+        double hMin = 0, hMax = 0, hCell = 0; // minSize, maxSize, maxCellSize of the region (0: the global value)
+        int nThick = 0;                       // thicknessCells of a solid (0: not requested)
+    };
+    std::vector<Region> regions;
+    double regionTol = 0; // regionTolerance: contact tolerance between the regions (CAD units)
+    bool regionCheck = false; // regionCheck on: only prepare the CAD and list the shared walls (CHTWALL lines), no mesh
     struct Boi
     {
         Vec3 lo, hi;
@@ -1071,6 +1112,7 @@ struct Config
     double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
     double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
     double maxNonOrtho = 70, maxSkewness = 4;
+    double maxNonOrthoCap = 0; // maxNonOrthoCap: angle no face may exceed in the last local repair, even at the cost of skewness (0: off)
     int layerSmoothIter = 100;
     int optimizeSweeps = 40;    // quality-driven point relocation sweeps (0 = off)
     double optimizeMargin = 0.93; // after success: polish against limits scaled by this factor
@@ -1088,9 +1130,18 @@ struct Config
     double planarSoftNonOrtho = 0;   // planar point motion: no face raised above max(before, this) degrees (0: off; 35 on the swirler: more faces cut, P95 27.4 -> 30.6, so off)
     int planarSweeps = 30;        // sweeps of the planarising point motion (0 = off)
     bool planarSplit = true;      // cut the faces still above the tolerance
+    bool planarSplitSet = false;  // (v33.8) planarSplit given in the cfg
     double planarMinPieceArea = 0.02; // smallest area share of a piece a cut may create
     bool planarStrict = false;    // cut also where the pieces break a quality limit (planarity before quality)
     bool faceTetPolish = true;    // final optimiser pass on the face decomposition tets (particle tracking)
+    // (v33.8) checkMesh requirements of the volume mesh (OpenFOAM 'checkMesh -allGeometry' errors): no face with poor
+    // decomposition tets, no cell with determinant < minCellDeterminant, no concave cell (face planes), no face with
+    // interpolation weight < minFaceWeight.  'checkMeshLimits off': measured and reported only.
+    bool checkMeshLimits = true;
+    double minCellDeterminant = 1e-3; // OpenFOAM primitiveMesh::checkCellDeterminant
+    double minFaceWeight = 0.05;      // OpenFOAM primitiveMesh::checkFaceWeight
+    int layerDetGuard = -1;           // layerDetGuard on|off (-1: = checkMeshLimits): BL growth floor for the cell determinant
+    double layerDetMaxGrowth = 2.5;   // largest growth the determinant guard may give a column
     bool faceTetPolishLocal = false; // faceTetPolish local (v28): pass after the smoothing with local rollback (see below)
     int surfaceCleanup = 0;          // surfaceCleanup (v33.1): 0 first (default), 1 onFail (v33), 2 off
     bool faceTetGateStrict = false;  // faceTetGate strict (v29): the volume-transition improvement adds no poor decomposition tet
@@ -1118,8 +1169,11 @@ struct Config
     double narrowAspect = 1;     // narrowFaceSpread ... aspect A: strip length along the strip <= A x width (one row across); 1 = strip size = width
     double narrowMaxGrowth = 1.3; // narrowFaceSpread ... maxGrowth g: largest growth ratio of the band on the neighbouring faces
     bool featureFromWall = true;  // featureEdges wall: the dual takes the feature-edge decision of the original wall surface (cap: lifted cap)
+    bool capCreases = false;      // capCreases on: a cap crease inside a CAD face is a feature edge of the dual (up to v34.0)
     bool featureUnion = true;     // featureEdges union (default since v29; with featureFromWall): cap decision OR sharp on the original wall surface
     bool cadFeatures = true;      // (v33.2) cadFeatures on: CAD face borders are feature edges (needle guard); off: v33.1
+    bool reviewQuality = true;
+    std::string surface6 = "auto";
     bool surfImprove = false;    // surfaceImprove on: CAD-constrained node regularisation of the surface triangles before the BL
     int surfImproveSweeps = 5;   // surfaceImproveSweeps
     double surfImproveMinGain = 0.01; // surfaceImproveGain: smallest relative gain of the worst incident triangle quality that accepts a move
@@ -1147,6 +1201,7 @@ struct Config
     struct IfaceKey
     {
         std::string patch, file;
+        bool wall = false; // '... wall': fluid-solid wall of a CHT model (docs/cht_cok_bolge.md); layers allowed on the writing side
     };
     std::vector<IfaceKey> ifaceWrite, ifaceRead; // interfaceWrite / interfaceRead <patch> <file.pmif> (A0 names a0Interface* accepted)
     std::string regionName;                       // regionName <name> (default: the cfg file name without extension)
@@ -1174,6 +1229,7 @@ struct Config
     double jtEnd = 0.65;            // layerJunctionThinning: columns squeezed below this x request by the validity rounds end
     double orthoPolish = 0.2;       // BL-first: relax cells whose polyhedral orthogonal quality is below this (0 = off)
     bool layerStrictNormal = false; // optimiser may not turn a layer step against its wall-face normal (costs quality at saddle corners)
+    bool layerWarpSplit = true;     // layerWarpSplit: cut the columns whose thin layer cells would not contain their centroid
     bool layerSectorSplit = false;  // experimental: split wall polygons that wrap around a sharp solid edge
     bool layerOptimize = true;      // layer points above the wall are candidates of the quality optimiser (validated per column)
     bool layerOffsetCorrection = false; // distance correction after the direction change
@@ -1251,6 +1307,11 @@ static Config readConfig(const std::string& file)
         else if (key == "featureAngle") c.featureAngle = num(s);
         else if (key == "maxNonOrtho") c.maxNonOrtho = num(s);
         else if (key == "maxSkewness") c.maxSkewness = num(s);
+        else if (key == "maxNonOrthoCap")
+        {
+            c.maxNonOrthoCap = num(s);
+            if (c.maxNonOrthoCap != 0 && !(c.maxNonOrthoCap > 1 && c.maxNonOrthoCap < 90)) throw std::runtime_error("maxNonOrthoCap: 0 (off) or an angle below 90");
+        }
         else if (key == "layerSmoothIter") c.layerSmoothIter = int(num(s)), c.legacyLayerKeys.push_back(key);
         else if (key == "optimizeSweeps") c.optimizeSweeps = int(num(s));
         else if (key == "optimizeMargin") c.optimizeMargin = num(s);
@@ -1284,7 +1345,7 @@ static Config readConfig(const std::string& file)
             c.renumber = v == "on";
         }
         else if (key == "planarFaces") c.planarFaces = onOff(s, key);
-        else if (key == "planarSplit") c.planarSplit = onOff(s, key);
+        else if (key == "planarSplit") c.planarSplit = onOff(s, key), c.planarSplitSet = true;
         else if (key == "planarStrict") c.planarStrict = onOff(s, key);
         else if (key == "planarColoring") c.planarColoring = onOff(s, key);
         else if (key == "cadProjectionCache") // (v33.5) on | off | <file>
@@ -1311,6 +1372,11 @@ static Config readConfig(const std::string& file)
             if (!(c.planarMinPieceArea > 0 && c.planarMinPieceArea < 0.5)) throw std::runtime_error("planarMinPieceArea: between 0 and 0.5");
         }
         else if (key == "planarTetSplit") c.planarTetSplit = onOff(s, key);
+        else if (key == "checkMeshLimits") c.checkMeshLimits = onOff(s, key);
+        else if (key == "minCellDeterminant") c.minCellDeterminant = num(s);
+        else if (key == "minFaceWeight") c.minFaceWeight = num(s);
+        else if (key == "layerDetGuard") c.layerDetGuard = onOff(s, key) ? 1 : 0;
+        else if (key == "layerDetMaxGrowth") c.layerDetMaxGrowth = num(s);
         else if (key == "faceTetPolish")
         {
             std::string v;
@@ -1377,6 +1443,7 @@ static Config readConfig(const std::string& file)
             c.gapAngle = num(s);
             if (!(c.gapAngle > 0 && c.gapAngle < 90)) throw std::runtime_error("gapAngle: 0 < angle < 90 degrees");
         }
+        else if (key == "capCreases") c.capCreases = onOff(s, key);
         else if (key == "featureEdges")
         {
             std::string v;
@@ -1391,6 +1458,13 @@ static Config readConfig(const std::string& file)
             s >> v;
             if (v != "on" && v != "off") throw std::runtime_error("cadFeatures: on | off");
             c.cadFeatures = v == "on";
+        }
+        else if (key == "reviewQuality") c.reviewQuality = onOff(s,key);
+        else if (key == "surfaceBLQuality")
+        {
+            s >> c.surface6;
+            if (c.surface6 != "auto" && c.surface6 != "off" && c.surface6 != "strict")
+                throw std::runtime_error("surfaceBLQuality: auto | strict | off");
         }
         else if (key == "surfaceImprove")
         {
@@ -1504,6 +1578,7 @@ static Config readConfig(const std::string& file)
             }
         }
         else if (key == "layerOptimize") c.layerOptimize = onOff(s, key);
+        else if (key == "layerWarpSplit") c.layerWarpSplit = onOff(s, key);
         else if (key == "layerSectorSplit") c.layerSectorSplit = onOff(s, key);
         else if (key == "layerStrictNormal") c.layerStrictNormal = onOff(s, key);
         else if (key == "orthoPolish") c.orthoPolish = num(s);
@@ -1587,6 +1662,52 @@ static Config readConfig(const std::string& file)
                 else throw std::runtime_error(file + ":" + std::to_string(ln) + ": unexpected '" + w + "'");
             }
             c.patches.push_back(p);
+        }
+        else if (key == "region")
+        {
+            Config::Region g;
+            std::string kind;
+            s >> g.name >> kind;
+            const std::string at = file + ":" + std::to_string(ln) + ": region: ";
+            bool okName = !g.name.empty() && std::isalpha((unsigned char)g.name[0]) && g.name != "polyMesh" && g.name != "region0";
+            for (char ch : g.name) okName = okName && (std::isalnum((unsigned char)ch) || ch == '_');
+            if (!okName) throw std::runtime_error(at + "the name '" + g.name + "' must start with a letter and hold only letters, digits and _");
+            if (kind != "fluid" && kind != "solid") throw std::runtime_error(at + "<name> fluid|solid volumes <ids> [minSize h] [maxSize h] [maxCellSize h] [thicknessCells n]");
+            g.fluid = kind == "fluid";
+            bool vol = false;
+            while (s >> w)
+            {
+                if (w == "volumes") { vol = true; continue; }
+                if (w == "minSize" || w == "maxSize" || w == "maxCellSize")
+                {
+                    const double v = num(s);
+                    if (!(v > 0) || !std::isfinite(v)) throw std::runtime_error(at + w + " must be positive");
+                    (w == "minSize" ? g.hMin : w == "maxSize" ? g.hMax : g.hCell) = v;
+                }
+                else if (w == "thicknessCells")
+                {
+                    const double v = num(s);
+                    if (g.fluid || !(v >= 2 && v <= 50) || v != std::floor(v)) throw std::runtime_error(at + "thicknessCells <n>: 2 .. 50, solid regions only");
+                    g.nThick = int(v);
+                }
+                else if (vol && w.find_first_not_of("0123456789") == std::string::npos && w.size() < 10) { g.volumes.push_back(std::stoi(w)); continue; }
+                else throw std::runtime_error(at + "unexpected '" + w + "'");
+                vol = false;
+            }
+            if (g.volumes.empty()) throw std::runtime_error(at + g.name + ": volumes <ids> missing (see polyMesher --list)");
+            c.regions.push_back(g);
+        }
+        else if (key == "regionCheck")
+        {
+            std::string v;
+            s >> v;
+            if (v != "on" && v != "off") throw std::runtime_error("regionCheck: on | off");
+            c.regionCheck = v == "on";
+        }
+        else if (key == "regionTolerance")
+        {
+            c.regionTol = num(s);
+            if (!(c.regionTol >= 0) || !std::isfinite(c.regionTol)) throw std::runtime_error("regionTolerance: >= 0");
         }
         else if (key == "faceSize")
         {
@@ -1852,13 +1973,15 @@ static Config readConfig(const std::string& file)
         {
             std::string pn, fn, extra;
             s >> pn >> fn >> extra;
+            const bool wall = extra == "wall";
+            if (wall) extra.clear(), s >> extra;
             if (pn.empty() || fn.empty() || !extra.empty())
-                throw std::runtime_error(file + ":" + std::to_string(ln) + ": " + key + ": <patch> <file.pmif> expected (no spaces in the file name)");
+                throw std::runtime_error(file + ":" + std::to_string(ln) + ": " + key + ": <patch> <file.pmif> [wall] expected (no spaces in the file name)");
             const bool w = key == "interfaceWrite" || key == "a0InterfaceWrite";
             for (auto* l : {&c.ifaceWrite, &c.ifaceRead})
                 for (auto& k : *l)
                     if (k.patch == pn) throw std::runtime_error(file + ":" + std::to_string(ln) + ": " + key + ": patch " + pn + " already has an interface key");
-            (w ? c.ifaceWrite : c.ifaceRead).push_back({pn, fn});
+            (w ? c.ifaceWrite : c.ifaceRead).push_back({pn, fn, wall});
             if (key[0] == 'a') std::printf("NOTE: %s is the A0 name of %s (v33.6)\n", key.c_str(), w ? "interfaceWrite" : "interfaceRead");
         }
         else if (key == "regionName")
@@ -1912,6 +2035,16 @@ static Config readConfig(const std::string& file)
     // layerConstant default (2026-12-10): on whenever the first height is one value for the whole surface (firstHeight,
     // firstHeightRel, lastRatio) and the layers are built first; 'layerConstant off' restores the old termination rules
     if (!c.layerConstantSet) c.layerConstant = c.layerFirst && (c.layerMode == 0 || c.layerMode == 3);
+    // (v33.8) checkMesh limits: a face cut into planar pieces leaves a fold between the pieces that makes one of its two
+    // cells concave by OpenFOAM's face-plane test (AeroJET-CC coarse: 69357 concave cells before PLANAR, 85349 after
+    // it with cuts, 56940 without - the point motion alone reduces them).  A warped face is only a warning for
+    // checkMesh, so without an explicit planarSplit the cuts are off while the checkMesh limits are on.
+    if (c.checkMeshLimits && !c.planarSplitSet && c.planarSplit)
+    {
+        c.planarSplit = false;
+        std::printf("NOTE: checkMeshLimits on: planarSplit off (face cuts make cells concave for checkMesh; warped faces are only a checkMesh "
+                    "warning).  'planarSplit on' cuts them anyway\n");
+    }
     // (v33.8) BL-first supports periodic patches: the paired columns are built as exact images (pm_bl.hpp, perPairs);
     // 'layerMethod legacy' stays available explicitly
     return c;
@@ -2746,6 +2879,15 @@ static uint32_t tetRowsIdBase(int64_t nItems) { return tetRowsBias() ? uint32_t(
 // (v33.6, A1) patches of the region interfaces (pm_iface.hpp; empty without interface keys): the core dual sums the
 // centroids of their boundary triangles in sorted vertex order, independent of the orientation of the triangle
 static std::vector<char> g_ifacePatch;
+// fluid-solid walls ('interfaceWrite / interfaceRead ... wall'): their boundary points are never merged by the dual cleanup
+// (the polygons of the two regions stay the raw dual of the shared surface mesh); with 2 (read side) the faces are the
+// recorded ones and the PLANAR stage does not cut them again
+static std::vector<char> g_ifaceWall;
+static bool ifaceWallPatch(int patch, int least = 1) { return patch >= 0 && size_t(patch) < g_ifaceWall.size() && g_ifaceWall[size_t(patch)] >= least; }
+// read side of the wall interfaces: feature edges (tet-mesh node pairs, sorted) recorded by the fluid side.  Inside such a
+// patch they replace every decision made here (angle, CAD border, promoted chain ends), so both duals cut the wall into the
+// same polygons
+static std::vector<uint64_t> g_wallFeat;
 static bool ifaceTriPatch(int patch) { return patch >= 0 && size_t(patch) < g_ifacePatch.size() && g_ifacePatch[size_t(patch)]; }
 static Vec3 ifaceSortedCentroid(Vec3 a, Vec3 b, Vec3 c)
 {
@@ -2990,6 +3132,19 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
             BEdge* be = bedges.find(key);
             if (be && !be->feature) be->feature = true, featKeys.push_back(key);
         }
+    // edge inside a wall interface read from the fluid side
+    auto wallFixed = [&](const BEdge& be) { return btris[be.tri[0]].patch == btris[be.tri[1]].patch && ifaceWallPatch(btris[be.tri[0]].patch, 2); };
+    if (!g_ifaceWall.empty())
+    {
+        featKeys.clear();
+        for (int kb = 0; kb < int(bedges.e.size()); ++kb)
+        {
+            BEdge& be = bedges.e[size_t(kb)];
+            const uint64_t key = beKey(kb);
+            if (wallFixed(be)) be.feature = std::binary_search(g_wallFeat.begin(), g_wallFeat.end(), key);
+            if (be.feature) featKeys.push_back(key);
+        }
+    }
     std::sort(featKeys.begin(), featKeys.end());
     // ---- tet rings around edges
     pmk.mark("sinir kenarlari + ozellik");
@@ -3197,7 +3352,7 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
             {
                 const int w = rr.nodes[k];
                 const BEdge* be = bedges.find(edgeKey(c, w));
-                if (!be || be->feature || reflexCount[w] != 0 || bedges.count(edgeKey(a, w)) || onPerChain(w)) continue;
+                if (!be || be->feature || wallFixed(*be) || reflexCount[w] != 0 || bedges.count(edgeKey(a, w)) || onPerChain(w)) continue;
                 if (bestK == 0 || std::abs(rr.cum[k] - half) < std::abs(rr.cum[bestK] - half)) bestK = k, best = w;
             }
             if (best >= 0) rr.k = bestK, rr.fin = best;
@@ -3212,7 +3367,7 @@ static DualOut buildDualOnce(const TetMesh& tm, double featureAngleDeg, double s
                 for (int w : bNbr[c])
                 {
                     const BEdge& be = bedges.at(edgeKey(c, w));
-                    if (be.feature || reflexCount[w] != 0 || onPerChain(w)) continue;
+                    if (be.feature || wallFixed(be) || reflexCount[w] != 0 || onPerChain(w)) continue;
                     double d = dot(unit(tm.pts[w] - tm.pts[c]), db);
                     if (d > bestDot) bestDot = d, best = w;
                 }
@@ -6723,6 +6878,118 @@ static bool report(const PolyMesh& pm, const Quality& q, const Config& cfg, cons
                         ffOk ? "gecti" : "UYARI");
         }
         return ok;
+    }
+}
+
+// (v33.8) OpenFOAM checkMesh geometry checks on the final mesh, with OpenFOAM's own definitions (pm_ofcheck.hpp):
+// cell determinant, concave cells (face planes), face interpolation weight (internal + cyclic faces), concave face
+// angles.  Validated against 'checkMesh -allGeometry' (OpenFOAM v2x, AeroJET-CC sector, 1.94 M cells: identical
+// counts and extrema).  cellIsBl (may be empty): split of the failing cells / faces into layer and core.
+static ofc::Result ofCheckReport(const PolyMesh& pm, const std::vector<PeriodicLink>& links, const Config& cfg, const std::vector<char>& cellIsBl,
+                                 int nFaceTet)
+{
+    ScopedTimer timer_("CHECK: checkMesh geometry (OpenFOAM definitions)");
+    std::vector<ofc::Coupled> cpl;
+    for (const auto& lk : links)
+    {
+        const Patch &A = pm.patches[size_t(lk.patchA)], &B = pm.patches[size_t(lk.patchB)];
+        if (A.size != B.size) continue; // reported by the periodic conformity check
+        // x_B = T x_A: a face of A sees the cell behind its partner on B mapped by T^-1, a face of B the one on A by T
+        ofc::Coupled toA, toB;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) toB.R[i][j] = lk.T.R[i][j], toA.R[i][j] = lk.T.R[j][i];
+        toB.t = {lk.T.t.x, lk.T.t.y, lk.T.t.z};
+        const Vec3 ti = lk.T.rot(lk.T.t, -1);
+        toA.t = {-ti.x, -ti.y, -ti.z};
+        for (int i = 0; i < A.size; ++i)
+        {
+            ofc::Coupled a = toA, b = toB;
+            a.face = A.start + i, a.partner = B.start + i;
+            b.face = B.start + i, b.partner = A.start + i;
+            cpl.push_back(a), cpl.push_back(b);
+        }
+    }
+    ofc::Limits L;
+    L.minDeterminant = cfg.minCellDeterminant, L.minWeight = cfg.minFaceWeight;
+    auto fv = [&](long f, std::vector<int>& out) {
+        const auto v = pm.faces[int(f)];
+        out.assign(v.begin(), v.end());
+    };
+    auto par = [](long n, auto fn) {
+        const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
+#pragma omp parallel for num_threads(nt) schedule(static, 1)
+        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+    };
+    const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
+                                     cpl, L, par, true);
+    auto blCells = [&](const std::vector<int>& cells) {
+        long n = 0;
+        for (int c : cells) n += size_t(c) < cellIsBl.size() && cellIsBl[size_t(c)];
+        return n;
+    };
+    auto blFaces = [&](const std::vector<int>& faces) {
+        long n = 0;
+        for (int f : faces)
+        {
+            const int o = pm.owner[size_t(f)], nb = f < pm.nInternal() ? pm.neigh[size_t(f)] : -1;
+            n += (size_t(o) < cellIsBl.size() && cellIsBl[size_t(o)]) || (nb >= 0 && size_t(nb) < cellIsBl.size() && cellIsBl[size_t(nb)]);
+        }
+        return n;
+    };
+    const long nErr = r.errors() + nFaceTet;
+    std::printf("  checkMesh (OpenFOAM definitions): cell determinant min %.4g (< %g: %ld cells, %ld of them layer cells); concave cells (face planes) "
+                "%ld (%ld layer cells); face interpolation weight min %.4g (< %g: %ld faces); face tets %d faces; concave face angles > 10 deg: "
+                "%ld faces (warning, max %.2f deg)%s\n",
+                r.detMin, cfg.minCellDeterminant, r.nUnderDetermined, blCells(r.underDetermined), r.nConcaveCells, blCells(r.concaveCells),
+                r.weightMin, cfg.minFaceWeight, r.nLowWeight, nFaceTet, r.nConcaveFaces, r.concaveAngleMax,
+                nErr == 0 ? ": OK" : cfg.checkMeshLimits ? ": FAILED (checkMesh errors)" : " (checkMeshLimits off: report only)");
+    std::printf("[CHECKMESH] det_min=%.6g det_alti=%ld det_alti_bl=%ld icbukey_hucre=%ld icbukey_hucre_bl=%ld agirlik_min=%.6g agirlik_alti=%ld "
+                "agirlik_alti_bl=%ld yuz_tet=%d icbukey_yuz=%ld icbukey_aci_max=%.4f hata=%ld zorunlu=%s\n",
+                r.detMin, r.nUnderDetermined, blCells(r.underDetermined), r.nConcaveCells, blCells(r.concaveCells), r.weightMin, r.nLowWeight,
+                blFaces(r.lowWeightFaces), nFaceTet, r.nConcaveFaces, r.concaveAngleMax, nErr, cfg.checkMeshLimits ? "evet" : "hayir");
+    return r;
+}
+
+// (v33.8) diagnosis: checkMesh counts after a stage (PM_OFCHECK_STAGES=1); no effect on the mesh
+static void ofStage(const PolyMesh& pm, const char* stage, const std::vector<char>* isBl = nullptr)
+{
+    if (!std::getenv("PM_OFCHECK_STAGES")) return;
+    auto fv = [&](long f, std::vector<int>& out) {
+        const auto v = pm.faces[int(f)];
+        out.assign(v.begin(), v.end());
+    };
+    auto par = [](long n, auto fn) {
+        const int nt = std::max(1, std::min<int>(ompThreads(), int(n / 20000) + 1));
+#pragma omp parallel for num_threads(nt) schedule(static, 1)
+        for (int t = 0; t < nt; ++t) fn(n * t / nt, n * (t + 1) / nt);
+    };
+    const ofc::Result r = ofc::check(pm.pts, long(pm.faces.size()), long(pm.nInternal()), long(pm.nCells), fv, pm.owner.data(), pm.neigh.data(),
+                                     std::vector<ofc::Coupled>(), ofc::Limits(), par, true);
+    long bd = 0, bc = 0;
+    if (isBl && !isBl->empty())
+    {
+        for (int c : r.underDetermined) bd += size_t(c) < isBl->size() && (*isBl)[size_t(c)];
+        for (int c : r.concaveCells) bc += size_t(c) < isBl->size() && (*isBl)[size_t(c)];
+    }
+    std::vector<char> hasBnd(size_t(pm.nCells), 0);
+    for (int f = pm.nInternal(); f < int(pm.faces.size()); ++f) hasBnd[size_t(pm.owner[size_t(f)])] = 1;
+    long cb = 0, s3 = 0, s2 = 0, s1 = 0, sBig = 0;
+    for (size_t i = 0; i < r.concaveCells.size(); ++i)
+    {
+        cb += hasBnd[size_t(r.concaveCells[i])];
+        const double v = r.concaveSeverity[i];
+        (v < 1e-3 ? s3 : v < 1e-2 ? s2 : v < 0.1 ? s1 : sBig)++;
+    }
+    std::printf("[OFSTAGE] asama=%s hucre=%d det_alti=%ld (bl %ld) det_min=%.3g icbukey_hucre=%ld (bl %ld, sinirli %ld; siddet <1e-3 %ld, <1e-2 %ld, "
+                "<0.1 %ld, >=0.1 %ld) agirlik_alti=%ld agirlik_min=%.3g icbukey_yuz=%ld\n", stage, pm.nCells, r.nUnderDetermined, bd, r.detMin,
+                r.nConcaveCells, bc, cb, s3, s2, s1, sBig, r.nLowWeight, r.weightMin, r.nConcaveFaces);
+    std::fflush(stdout);
+    // test hook (PM_TEST_HOOKS=1): PM_STOP_AFTER=<stage> ends the run after this measurement (no output files)
+    if (std::getenv("PM_TEST_HOOKS") && std::getenv("PM_STOP_AFTER") && std::string(std::getenv("PM_STOP_AFTER")) == stage)
+    {
+        std::printf("RESULT: stopped after %s (PM_STOP_AFTER)\n", stage);
+        std::fflush(stdout);
+        std::_Exit(0);
     }
 }
 
@@ -10262,6 +10529,9 @@ static void tetDiag(const PolyMesh& m, const char* tag, const Config& cfg, const
 
 #include "pm_sizehost.hpp" // volume size field on a tet carrier, realised-growth report (uses the types above)
 #include "pm_dualhost.hpp" // tet distortion report, dual verification, topological cleanup and smoothing stages
+std::vector<std::pair<int,int>> surfaceBL6(const std::vector<pmsf::V3>&,
+    const std::vector<std::array<int,3>>&,const std::vector<int>&,const std::vector<char>&,
+    const std::vector<uint64_t>&,bool);
 #include "pm_surfhost.hpp" // surface size field of the final surface pass: local curvature, in-face growth, proximity
 #include "pm_captranshost.hpp" // BL cap -> core transition: seeded offset layer, per-cap report (rules: pm_captrans.hpp)
 
@@ -10298,6 +10568,12 @@ struct AutoRepairInfo
     double worstBefore = 0, worstAfter = 0, maxSlide = 0;
     long long pointsMoved = 0, slidePoints = 0, regionCells = 0, lifted = 0, turnedBefore = 0, turnedAfter = 0;
 };
+static long long autoBlOverCap(const std::vector<double>& ang, double cap)
+{
+    long long n = 0;
+    for (double a : ang) n += a > cap;
+    return n;
+}
 static plr::CheckCounts autoBlCounts(const Quality& q, const BlJoin* J, const PolyMesh& mesh)
 {
     plr::CheckCounts c;
@@ -10315,7 +10591,14 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     ScopedTimer timer_("AUTO-BL local repair");
     AutoRepairInfo info;
     const int nF = int(mesh.faces.size()), nI = mesh.nInternal();
-    const plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    const double cap = cfg.maxNonOrthoCap;
+    if (cap > 0 && q.nonOrthMax > cap)
+    {
+        std::vector<double> ang0;
+        checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang0);
+        c0.overCap = autoBlOverCap(ang0, cap);
+    }
     info.turnedBefore = c0.turned;
     std::vector<int> bad;
     for (int f = 0; f < nF && f < int(q.badFace.size()); ++f)
@@ -10491,6 +10774,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     // off its worst angle.  (Measured on keskin_kama / kanat: the count of a failing region still creeps down for
     // 50 - 70 passes; stopping after 5 flat passes left 10 - 25 % more failing faces.)
     P.stallFail = 25;
+    P.capAngle = cap, P.capWeight = 1000;
     // ---- 2. first stage
     plr::Report R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
     info.regionCells = R.regionCells;
@@ -10500,6 +10784,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     std::vector<double> ang1; // face angles of the check (the band of the margin stage is read from them)
     Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
     plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
+    if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
     bool keep1 = plr::keepRepair(c0, c1);
     // refused only by the count of poor decomposition tets: the search is run once more from the same start with the
     // tet test of the final check in its penalty (plr::Params::tetChecker), and that result is the candidate
@@ -10513,6 +10798,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         info.regionCells = R.regionCells;
         q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
         c1 = autoBlCounts(q1, J, mesh);
+        if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
         keep1 = plr::keepRepair(c0, c1);
     }
     std::printf("[AUTO-BL] local repair: %zu failing faces%s -> region of %lld cells, %lld points moved; turned-over layer steps %lld -> %lld, "
@@ -10521,6 +10807,9 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 bad.size(), undoLift.empty() ? "" : (" (" + std::to_string(info.lifted) + " columns lifted back first)").c_str(), R.regionCells,
                 R.pointsMoved, c0.turned, c1.turned, c0.invalid, c1.invalid, c0.badCells, c1.badCells, info.facesBefore, q1.nNonOrtho + q1.nSkew,
                 c0.nonOrthMax, c1.nonOrthMax, c0.faceTet, c1.faceTet, c0.warp, c1.warp, keep1 ? "kept" : "rolled back");
+    if (cap > 0)
+        std::printf("[AUTO-BL] local repair, hard angle cap %.1f deg: faces above it %lld -> %lld, largest skewness of the region %.3f -> %.3f\n", cap,
+                    c0.overCap, c1.overCap, R.skewBefore, R.skewAfter);
     // ---- 2b. (v36) failing faces held by the periodic-cell rule.  Every point of a cell with a periodic face is fixed
     //         above, so a failing face whose two cells are such cells (or made only of their points: the small cell
     //         squeezed between two cells on the periodic patch) has no movable point at all and survives any number of
@@ -10550,7 +10839,8 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             plr::Report Rp = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixedR, cons, left, P, &slide);
             std::vector<double> angP;
             Quality qp = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angP);
-            const plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            if (cap > 0) cp.overCap = autoBlOverCap(angP, cap);
             const plr::CheckCounts& cb = keep1 ? c1 : c0;
             const bool keepP = plr::keepRepair(cb, cp);
             std::printf("[AUTO-BL] local repair, periodic-cell stage: %zu failing faces %s, with points held because their cell has a periodic face -> "
@@ -11002,11 +11292,14 @@ static bool readFileBytes(const std::string& file, std::string& out)
 
 // Version of this source; "polyMesher --version" prints it (Workbench / MCP read it instead of guessing from file names).
 // Raise it together with SURUM_NOTLARI_v<version>.txt.
-static const char* const kPolyMesherVersion = "33.6";
+#include "quality/host.hpp"
+#include "quality/finish.hpp"
+static const char* const kPolyMesherVersion = "34.0 (Review15-20)";
 
 #include "pm_tanihost.hpp" // diagnosis files of the final mesh (WRITE): sets, polymesher_tani.json, layer / column fields
 #include "pm_yerel.hpp" // (yerel yeniden ag) --faces-json / --split komut satiri kipleri
 #include "pm_yerelboyut.hpp" // (yerel yeniden ag) bolgeden bagimsiz boyut alani: sizeRecord*, interfaceSizing
+#include "pm_cht.hpp" // cok bolgeli (CHT) ag: cfg 'region' satirlari
 int main(int argc, char** argv)
 {
     // MPI (PM_MPI build, 'mpirun -np N'): SPMD, MiMesh shares its faces / volumes among the ranks (mimesh/mm_parallel.hpp)
@@ -11128,6 +11421,18 @@ int main(int argc, char** argv)
             std::printf("[MESHER] cekirdek: %s%s\n", pm::kern::name().c_str(),
                         pm::kern::name() == "mimesh" && !std::getenv("MIMESH_HIBRIT") ? " (Gmsh kullanilmiyor)" : "");
         }
+        if (!cfg.regions.empty()) // multi-region (CHT): every region is meshed by a child run of this program
+        {
+#ifdef PM_OCCT
+            pmcht::Runner cht(cfg);
+            if (pmdbg::requested() > 0) cht.childFlags.push_back(pmdbg::requested() > 1 ? "--debug=full" : "--debug=on");
+            rc = cht.run();
+            kernelStop();
+            return rc;
+#else
+            throw std::runtime_error("region: this build has no OCCT geometry kernel (PM_OCCT)");
+#endif
+        }
         g_threads = cfg.threads;
         requestHighQos();
         g_dual = cfg.dual;
@@ -11198,6 +11503,7 @@ int main(int argc, char** argv)
             for (size_t k = 0; k < cfg.ifaceRead.size(); ++k)
             {
                 ifR[k] = pmif::readRecord(cfg.ifaceRead[k].file);
+                if (cfg.ifaceRead[k].wall) ifR[k].patch = cfg.ifaceRead[k].patch; // CHT wall: each region has its own patch name
                 if (ifR[k].patch != cfg.ifaceRead[k].patch)
                     throw std::runtime_error("interfaceRead " + cfg.ifaceRead[k].patch + ": " + cfg.ifaceRead[k].file + " is the record of patch " + ifR[k].patch);
                 if (ifR[k].transform != "identity") throw std::runtime_error("interfaceRead: .pmif v1 supports 'transform identity' only");
@@ -11335,6 +11641,9 @@ int main(int argc, char** argv)
                 std::printf("\n");
             }
         }
+        if (vols.size() > 1 && cfg.regionName.empty())
+            std::printf("WARNING: %zu solids are meshed as ONE region: touching solids are not connected and there is no fluid / solid distinction. For a "
+                        "conjugate heat transfer (CHT) mesh give 'region <name> fluid|solid volumes <ids>' lines (docs/cht_cok_bolge.md).\n", vols.size());
         std::vector<CadFace> faces = cadFaces();
         double x0, y0, z0, x1, y1, z1;
         pm::kern::geom().getBoundingBox(-1, -1, x0, y0, z0, x1, y1, z1);
@@ -11523,6 +11832,22 @@ int main(int argc, char** argv)
             fld.fieldSetNumber(t, "DistMax", std::max(hFieldMax - size, 1e-12) / slopeDiv);
             fieldIds.push_back(t);
         }
+        if (!cfg.sizeRecRead.empty() && !cfg.uniformFaces && pmyerel::boyutKaydiAcik())
+            for (auto& [tag, size] : pmyerel::boyutOku(cfg.sizeRecRead).faceMax) // upper limits per face (CHT, pm_cht.hpp): as faceSize, on one face
+            {
+                if (!faceByTag.count(tag)) throw std::runtime_error("sizeRecordRead: no face " + std::to_string(tag));
+                if (size >= cfg.maxSize) continue;
+                int d = fld.fieldAdd("Distance");
+                fld.fieldSetNumbers(d, "SurfacesList", {double(tag)});
+                fld.fieldSetNumber(d, "Sampling", 60);
+                int t = fld.fieldAdd("Threshold");
+                fld.fieldSetNumber(t, "InField", d);
+                fld.fieldSetNumber(t, "SizeMin", std::max(size, cfg.minSize));
+                fld.fieldSetNumber(t, "SizeMax", hFieldMax);
+                fld.fieldSetNumber(t, "DistMin", 0);
+                fld.fieldSetNumber(t, "DistMax", std::max(hFieldMax - size, 1e-12) / slopeDiv);
+                fieldIds.push_back(t);
+            }
         for (auto& [vol, size] : cfg.bodySizes)
         {
             int c = fld.fieldAdd("Constant");
@@ -11747,6 +12072,7 @@ int main(int argc, char** argv)
         if (ifaceOn) // (v33.6, A1) interface patches: plain patches, no layers, no periodicity; touching a periodic patch: mimesh only
         {
             g_ifacePatch.assign(patches.size(), 0);
+            g_ifaceWall.assign(patches.size(), 0);
             std::set<int> perCurves;
             for (auto& [a, b] : periodicFaces)
                 for (int f : {a, b})
@@ -11760,7 +12086,9 @@ int main(int argc, char** argv)
                 {
                     const auto fs = patchFaces(k.patch); // throws for an unknown / empty patch
                     for (auto& lp : cfg.layerPatches)
-                        if (lp == k.patch) throw std::runtime_error("interface patch " + k.patch + " is in 'layers ... patches': an interface carries no layers");
+                        if (lp == k.patch && k.wall && l == &cfg.ifaceRead)
+                            throw std::runtime_error("interface patch " + k.patch + " is in 'layers ... patches': the side that reads a wall interface (the solid) has no layers");
+                        else if (lp == k.patch && !k.wall) throw std::runtime_error("interface patch " + k.patch + " is in 'layers ... patches': an interface carries no layers");
                     for (auto& pd : cfg.periodics)
                         if (pd.a == k.patch || pd.b == k.patch) throw std::runtime_error("interface patch " + k.patch + " is periodic");
                     for (auto* f : fs)
@@ -11775,6 +12103,11 @@ int main(int argc, char** argv)
                                 throw std::runtime_error("interface patch " + k.patch + " intersects a periodic patch (CAD curve " + std::to_string(std::abs(t)) +
                                                          "): supported with 'mesher mimesh' only (docs/bolgeli_ag_sozlesmesi.md, section 7). With "
                                                          "'mesher gmsh' the frozen interface curve cannot be the master / copy of a periodic curve");
+                    }
+                    if (k.wall)
+                    {
+                        g_ifaceWall[size_t(patchId[k.patch])] = l == &cfg.ifaceRead ? 2 : 1;
+                        continue;
                     }
                     if (patches[size_t(patchId[k.patch])].type == "wall")
                         std::printf("NOTE: interface patch %s has type wall; the contract expects type patch (it becomes internal faces)\n", k.patch.c_str());
@@ -11978,6 +12311,8 @@ int main(int argc, char** argv)
                         surfLog("    interfaceSizing %s: %zu interface nodes are size sources (real edge length %.3g .. %.3g)\n",
                                 ifaceSizing == 2 ? "buffer" : "on", ifaceP.size(), ifaceP.empty() ? 0.0 : lo, hi);
                     }
+                    for (auto& f : faces) // upper limit from the neighbour region / the wall thickness (CHT, pm_cht.hpp)
+                        if (auto it = sizeRecIn.faceMax.find(f.tag); it != sizeRecIn.faceMax.end()) faceH[f.tag] = std::max(cfg.minSize, std::min(faceH[f.tag], it->second));
                     std::set<int> recFixed; // faces sized by the record of the one-piece model (sizeRecordRead): not changed below
                     for (auto& f : faces)
                     {
@@ -12684,6 +13019,14 @@ int main(int argc, char** argv)
             }
             if (!B.active || c.ok()) B.pinchNodes.clear(); // only a surface with layers that passed through its point contacts ends columns
         }
+        for (size_t k = 0; k < ifW.size(); ++k) // wall interface: the surface after the cleanup of REGIONS (micro edges, fins)
+            if (cfg.ifaceWrite[k].wall && B.nRepairCollapses + g_sf.nMicro + g_sf.nFin + g_sf.nCap > 0)
+            {
+                std::vector<int> ft;
+                for (auto& f : faces)
+                    if (f.patch >= 0 && patches[f.patch].name == cfg.ifaceWrite[k].patch) ft.push_back(f.tag);
+                ifW[k].ents = pmif::recordSurface(ft);
+            }
         stages.end("REGIONS", "kabuk=" + std::to_string(B.check.nShells) + " ucgen=" + std::to_string(B.check.nTris) +
                                   (B.nRepairCollapses ? " onarilan_kenar=" + std::to_string(B.nRepairCollapses) : std::string()));
         // test hook, read only together with PM_TEST_HOOKS=1: PM_STOP_REGIONS=1 ends the run after REGIONS (surface census /
@@ -12728,6 +13071,8 @@ int main(int argc, char** argv)
                 P.constDrop = P.constant && !(e && e[0] == '0');
             }
             P.perFaceSize = cfg.layerPerFace && (cfg.layerMode != 0 || P.constant);
+            if (cfg.layerDetGuard == 1 || (cfg.layerDetGuard < 0 && cfg.checkMeshLimits)) // (v33.8) checkMesh cell determinant
+                P.detAspectInner = 26, P.detAspectFirst = 48, P.detMaxGrowth = std::max(1.0, cfg.layerDetMaxGrowth);
             P.groupAngleDeg = cfg.layerGroupAngle, P.smoothIter = std::max(0, cfg.layerNormalSmooth);
             P.offsetCorrection = cfg.layerOffsetCorrection, P.terminateAngleDeg = cfg.layerTerminateAngle;
             P.concaveOffset = cfg.layerConcaveOffset, P.maxTiltDeg = cfg.layerMaxTilt;
@@ -12844,10 +13189,23 @@ int main(int argc, char** argv)
                 eo.featureAngleDeg = cfg.featureAngle, eo.cadFeatures = cfg.cadFeatures;
                 wallEc = pmsf::classifyEdges(wx, B.sm.s.tri, B.sm.s.triPatch, B.sm.s.triFace, noCurve, eo);
                 wallEcHave = true;
+                // Build polygon sectors on the original surface before any layer is grown.
+                // The same cuts are carried across the column and the lifted core cap.
+                if (cfg.reviewQuality && cfg.surface6 != "off" && !cfg.layerSectorSplit && !ifaceOn && periodicFaces.empty() && cfg.cadFeatures)
+                {
+                    B.splitEdges = surfaceBL6(wx,B.sm.s.tri,B.sm.s.triFace,B.sm.s.triBL,
+                                              pmsf::featureKeys(wallEc),cfg.surface6=="strict");
+                }
                 if (featNoApply())
                     for (auto& e : wallEc.edges)
                         if (e.cad) e.feature = 0, --wallEc.nFeature; // still counted as nCad (the counter runs), given to nobody
-                if (wallEc.nCad > 0) wallFeatKeys = pmsf::featureKeys(wallEc), P.featureEdges = &wallFeatKeys;
+                if (wallEc.nCad > 0 || !B.splitEdges.empty())
+                {
+                    wallFeatKeys = pmsf::featureKeys(wallEc);
+                    for (auto cut : B.splitEdges) wallFeatKeys.push_back(pmsf::edgeKey(cut.first,cut.second));
+                    std::sort(wallFeatKeys.begin(),wallFeatKeys.end());
+                    P.featureEdges = &wallFeatKeys;
+                }
                 g_feat.nEdges = long(wallEc.edges.size()), g_feat.nCad = wallEc.nCad, g_feat.nNeedle = wallEc.nNeedle;
                 g_feat.on = cfg.cadFeatures && wallEc.nCad + wallEc.nNeedle > 0;
             }
@@ -12993,6 +13351,9 @@ int main(int argc, char** argv)
             if (!B.res.ok) throw std::runtime_error("boundary layers: " + B.res.error);
             for (size_t k = 0; k < ifR.size(); ++k) // (v33.6, A1) the interface takes the writer's BL result (identical motion from the file)
             {
+                if (cfg.ifaceRead[k].wall)
+                    throw std::runtime_error("interfaceRead " + cfg.ifaceRead[k].patch + " ... wall: this region has boundary layers; the side that reads a "
+                                             "wall interface (the solid) is meshed without layers");
                 const auto st = pmif::blApply(B, pmif::findPatch(patches, cfg.ifaceRead[k].patch), ifR[k]);
                 std::printf("[BOLGE] interfaceRead %s: BL from the record: %ld interface nodes (%ld moved, largest %.3g), %ld junction columns (%ld "
                             "changed, largest %.3g)\n", cfg.ifaceRead[k].patch.c_str(), st.nodes, st.coreMoved, st.maxCoreShift, st.columns, st.columnsChanged,
@@ -13861,7 +14222,9 @@ int main(int argc, char** argv)
                 if (a < 0 || b < 0) continue;
                 const uint64_t key = edgeKey(a, b);
                 // union: only the sharp wall edges are listed (buildDual: listed -> feature; not listed -> cap decision)
-                if (!cfg.featureUnion || e.feature) wallFeature[key] = e.feature;
+                // and the smooth edges inside a CAD face, whose cap crease is no feature (capCreases off)
+                const bool inFace = e.curve < 0 && !e.patchDiffer && !e.cad;
+                if (!cfg.featureUnion || e.feature || (inFace && !cfg.capCreases)) wallFeature[key] = e.feature;
                 auto it = capN.find(key);
                 if (it == capN.end() || it->second.size() != 2) continue;
                 const bool raised = B.nOf(e.a) > 0 || B.nOf(e.b) > 0;
@@ -13922,12 +14285,53 @@ int main(int argc, char** argv)
             perVertexMask = std::move(onPer);
             std::printf("[PERIODIC] refleks_bolme_reddi dugum=%ld (periyodik yama dugumlerinde hucre bolunmez: iki yan ayni kurulur)\n", nPer);
         }
+        g_wallFeat.clear();
+        for (size_t k = 0; k < ifR.size(); ++k) // wall interfaces: the recorded feature edges in tet-mesh nodes
+        {
+            if (!cfg.ifaceRead[k].wall) continue;
+            if (!ifR[k].hasFeat)
+                throw std::runtime_error("interfaceRead " + ifR[k].patch + " wall: " + cfg.ifaceRead[k].file + " was not written with 'interfaceWrite ... wall'");
+            std::map<pmif::Key3, int> at;
+            for (const auto& [tri, info] : tm.triInfo)
+                if (info.first == pmif::findPatch(patches, ifR[k].patch))
+                    for (int v : tri) at[pmif::key3(tm.pts[size_t(v)].x, tm.pts[size_t(v)].y, tm.pts[size_t(v)].z)] = v;
+            const auto& F = ifR[k].feat;
+            for (size_t i = 0; i + 5 < F.size(); i += 6)
+            {
+                const auto a = at.find(pmif::key3(F[i], F[i + 1], F[i + 2])), b = at.find(pmif::key3(F[i + 3], F[i + 4], F[i + 5]));
+                if (a == at.end() || b == at.end())
+                    throw std::runtime_error("interfaceRead " + ifR[k].patch + " wall: a recorded feature edge has no surface edge here (the surface cleanup changed the wall?)");
+                g_wallFeat.push_back(edgeKey(a->second, b->second));
+            }
+        }
+        std::sort(g_wallFeat.begin(), g_wallFeat.end());
         std::vector<Vec3> featCrossAt; // (v33.2) centres of the boundary polygons over >= 2 CAD faces not explained by the needle guard
         for (int guardRound = 0;; ++guardRound)
         {
             d = buildDual(tm, cfg.featureAngle, cfg.splitAngle, alpha, B.active ? cadProject : Projector(closestPoint),
                           B.active ? &blSplitEdges : featExtra.empty() ? nullptr : &featExtra, wallFeature.empty() ? nullptr : &wallFeature,
                           dualVerify || dualRing, guardRefuse.empty() ? nullptr : &guardRefuse, links.empty() ? nullptr : &perVertexMask);
+            for (size_t k = 0; k < ifW.size(); ++k) // wall interfaces: the feature edges of this dual inside the patch, for the solid side
+            {
+                if (!cfg.ifaceWrite[k].wall) continue;
+                const int pi = pmif::findPatch(patches, ifW[k].patch);
+                std::unordered_map<uint64_t, int> nTriOf;
+                for (const auto& [tri, info] : tm.triInfo)
+                    if (info.first == pi)
+                        for (int e = 0; e < 3; ++e) ++nTriOf[edgeKey(tri[e], tri[(e + 1) % 3])];
+                std::vector<uint64_t> keys;
+                for (const auto& [key, mid] : d.featMid)
+                    if (const auto it = nTriOf.find(key); it != nTriOf.end() && it->second == 2) keys.push_back(key);
+                std::sort(keys.begin(), keys.end());
+                ifW[k].hasFeat = true, ifW[k].feat.clear();
+                for (uint64_t key : keys)
+                    for (int v : {int(key >> 32), int(key & 0xffffffffu)})
+                    {
+                        Vec3 x = tm.pts[size_t(v)];
+                        if (B.active && B.tmNode[v] >= 0) { const auto& p = B.sm.s.x[size_t(B.tmNode[v])]; x = {p.x, p.y, p.z}; } // the wall node below the lifted one
+                        ifW[k].feat.insert(ifW[k].feat.end(), {x.x, x.y, x.z});
+                    }
+            }
             if (guardRound == 0 && !links.empty())
                 std::printf("[PERIODIC] zincir_ucu_atlanan=%d (periyodik yamada biten refleks kenar zinciri: duvar kenari ozellik kenarina yukseltilmedi)\n",
                             d.nPerChainSkip);
@@ -14089,6 +14493,7 @@ int main(int argc, char** argv)
             releaseTetMesh(tm);
         }
         pmif::stageDumpCfg(base, cfg, "1_dual"); // A0/A1 test hook
+        ofStage(base, "DUAL-ham");
         for (int pass = 0; pass < 3; ++pass)
         {
             PolyMesh trial;
@@ -14116,6 +14521,17 @@ int main(int argc, char** argv)
         // lists / geometry of the cleanup, its make() is the check of the candidate), which the optimiser below takes
         // over instead of building one.
         if (!B.active) Tb.reset(), dualCleanupStage(base, q, cfg, nullptr, nullptr, &Tb, true);
+        if (!B.active)
+        {
+            bool adopted = false;
+            for (size_t k = 0; k < ifR.size(); ++k)
+                if (cfg.ifaceRead[k].wall)
+                {
+                    if (!adopted) Tb.reset();
+                    pmif::adoptWall(base, ifR[k]), adopted = true;
+                }
+            if (adopted) q = checkQuality(base, cfg.maxNonOrtho, cfg.maxSkewness);
+        }
         pmif::stageDumpCfg(base, cfg, "3_cleanup"); // A0/A1 test hook
         if ((q.nBadCells > 0 || q.nWarp > 0) && cfg.optimizeSweeps > 0)
         {
@@ -14126,6 +14542,7 @@ int main(int argc, char** argv)
         }
         Tb.reset(); // memory: not used below
         pmif::stageDumpCfg(base, cfg, "4_opt"); // A0/A1 test hook
+        ofStage(base, "POLY-cekirdek");
         std::vector<PointPair> pairs = pairPeriodicPoints(base, links);
         {
             // dual point per tet: which candidate was used and why (specification section 5).  The mesh is a
@@ -14227,7 +14644,12 @@ int main(int argc, char** argv)
             stages.begin("BLJOIN");
             const int nCore = base.nCells;
             ffDiag(base, "POLY(cekirdek)", cfg);
-            mesh = blJoin(B, base, J, cadProject);
+            mesh = blJoin(B, base, J, cadProject, cfg.layerWarpSplit, cfg.maxNonOrtho);
+            {
+                std::vector<char> isBlJ(size_t(mesh.nCells), 0);
+                for (int c = 0; c < mesh.nCells; ++c) isBlJ[size_t(c)] = J.cellLayer[size_t(c)] > 0;
+                ofStage(mesh, "BLJOIN", &isBlJ);
+            }
             ffDiag(mesh, "BLJOIN", cfg);
             // Memory: blJoin was the last reader of the core dual, of the pre-layer boundary maps and of the CAD
             // (projection of the wall-level points); none of them is used below.
@@ -14256,6 +14678,9 @@ int main(int argc, char** argv)
                         "faces shared point by point;\n    %ld layer cells are transition cells (fewer layers than requested or a collapsed edge), "
                         "%ld side faces lie on neighbouring boundaries, %ld wall faces of the selected patches have no layer cell\n",
                         nCore, J.nBlCells, J.stacks.size(), J.nInterfaceFaces, J.nTransitionCells, J.nSideBoundaryFaces, J.nWallFacesNoLayers);
+            if (J.warpSplit.nFaces)
+                std::printf("    warped wall polygons under thin layers: %ld columns cut into %ld along polygon diagonals (every layer kept), %ld pieces "
+                            "without a better cut\n", J.warpSplit.nFaces, J.warpSplit.nPieces, J.warpSplit.nLeft);
             stages.end("BLJOIN", "katman_hucresi=" + std::to_string(J.nBlCells) + " gecis_hucresi=" + std::to_string(J.nTransitionCells));
             stages.begin("POLYQUALITY");
             {
@@ -15160,6 +15585,7 @@ int main(int argc, char** argv)
         }
         ffDiag(mesh, "smooth+volratio", cfg); orderDiag("smooth+volratio");
         if (B.active) tetDiag(mesh, "PLANAR-oncesi", cfg, &J.cellLayer, &J.cellColumn, nullptr);
+        ofStage(mesh, "POLYQUALITY");
         stages.end("POLYQUALITY", "sinir_alti_hucre=" + std::to_string(q.nBadCells));
         // ------------------------------------------------- planarInf faces (after everything that moves points)
         PlanarInfo planarInf;
@@ -15186,6 +15612,7 @@ int main(int argc, char** argv)
             planarReport(planarInf);
             ffDiag(mesh, "PLANAR", cfg); orderDiag("PLANAR");
             tetDiag(mesh, "PLANAR", cfg, pLayer.empty() ? nullptr : &pLayer, pLayer.empty() ? nullptr : &pColumn, &planarInf.pieceKey);
+            ofStage(mesh, "PLANAR");
             stages.end("PLANAR", "ustu_once=" + std::to_string(planarInf.above0) + " ustu_sonra=" + std::to_string(planarInf.above1) +
                                      " eklenen_yuz=" + std::to_string(planarInf.addedFaces));
         }
@@ -15579,7 +16006,38 @@ int main(int argc, char** argv)
             }
         }
         if (B.active)
+        {
+            // (v33.8) checkMesh limits: the local repair above fixes invalid faces / limit cells but may add faces with a
+            // poor decomposition tet (AeroJET-CC: 4610 -> 4884); a face-tet polish of the final mesh (the 'faceTetPolish
+            // on' pass: kept only when no cell gets worse and the count drops)
+            if (cfg.checkMeshLimits && cfg.optimizeSweeps > 0 && cfg.faceTetPolish && q.nFaceTet > 0)
+            {
+                ScopedTimer timer_("face-tet polish (checkMesh)");
+                std::vector<Vec3> keep = mesh.pts;
+                int nMoved = 0;
+                Quality qt = optimizeQuality(mesh, cfg, cfg.optimizeSweeps, &nMoved, true, &q, nullptr, &blProtected, live());
+                if (cfg.layerOptimize)
+                {
+                    std::vector<char> prot2 = blProtected;
+                    if (blValidateColumns(J, mesh, prot2) > 0) qt = checkQuality(*live(), cfg.maxNonOrtho, cfg.maxSkewness);
+                }
+                const bool better = 1000L * (qt.negVol + qt.negPyr) + qt.nBadCells <= 1000L * (q.negVol + q.negPyr) + q.nBadCells && qt.nFaceTet < q.nFaceTet;
+                std::printf("    face-tet polish after the local repair (checkMeshLimits): %d points moved, faces with poor decomposition tets %d -> %d: %s\n",
+                            nMoved, q.nFaceTet, qt.nFaceTet, better ? "kept" : "rolled back");
+                if (better) q = qt, planarStale = planarStale || nMoved > 0;
+                else mesh.pts = std::move(keep), QS.reset();
+            }
+            ofStage(mesh, "AUTOREPAIR");
             stages.end("AUTOREPAIR", std::string("yerel_onarim=") + (arRan ? (arKept ? "tutuldu" : "geri_alindi") : "gerekmedi"));
+        }
+        QS.reset();
+        const auto unifiedStatus = unified::run(mesh, q, cfg, B.active ? &J : nullptr,
+                                                cellIsBl, !links.empty() || ifaceOn);
+        if (unifiedStatus.committed) {
+            topoPreValid = false;
+            planarStale = true;
+        }
+        run.extra.push_back({"qualityCore", unifiedStatus.json});
         perMirror("before CHECK");
         stages.begin("CHECK");
         if (!planarInf.ran) matchPeriodicFaces(mesh, links);
@@ -15595,7 +16053,7 @@ int main(int argc, char** argv)
         }
         for (size_t k = 0; k < ifW.size(); ++k)
         {
-            pmif::blCollect(B, pmif::findPatch(patches, cfg.ifaceWrite[k].patch), ifW[k]);
+            if (!cfg.ifaceWrite[k].wall) pmif::blCollect(B, pmif::findPatch(patches, cfg.ifaceWrite[k].patch), ifW[k]);
             pmif::recordPoly(mesh, ifW[k]);
             pmif::writeRecord(cfg.ifaceWrite[k].file, ifW[k]);
             std::printf("[BOLGE] interfaceWrite %s: %zu poly faces, %zu points, bl %zu nodes -> %s (poly sha256 %s)\n", ifW[k].patch.c_str(), ifW[k].faces.size(),
@@ -15635,6 +16093,9 @@ int main(int argc, char** argv)
             else
                 std::printf("  cell renumbering off: band %lld, profile %.0f\n", band0, prof0);
         }
+        const auto nativeStatus=meshfinish::commit(mesh,q,cfg,B.active?&J:nullptr,cellIsBl,capTopo,!links.empty()||ifaceOn);
+        if(nativeStatus.committed){topoPreValid=false;planarStale=true;}
+        run.extra.push_back({"qualityFinish",nativeStatus.json});
         const bool topoOk = report(mesh, q, cfg, topoPreValid ? &topoPre : nullptr);
         if (planarInf.ran)
         {
@@ -15671,6 +16132,10 @@ int main(int argc, char** argv)
             ScopedTimer timer_("CHECK: cyclicQuality");
             nCyclicBad = cyclicQuality(mesh, links, cfg.maxNonOrtho, cfg.maxSkewness);
         }
+        // (v33.8) checkMesh requirements (OpenFOAM definitions): part of "all quality limits met"
+        const ofc::Result ofr = ofCheckReport(mesh, links, cfg, cellIsBl, q.nFaceTet);
+        const long nOfErr = ofr.errors() + q.nFaceTet;
+        const bool ofPass = !cfg.checkMeshLimits || nOfErr == 0;
         std::printf("  CAD volume %.8g, mesh/CAD volume difference %.2e\n", cadVol, std::abs(q.vTot - cadVol) / cadVol);
         if (!boiField.empty())
         {
@@ -15748,6 +16213,14 @@ int main(int argc, char** argv)
         {
             writeOpenFoam(mesh, links, cfg.foamCase, cfg.scale, cfg.meshBinary);
             std::printf("  wrote OpenFOAM mesh  %s/constant/polyMesh\n", cfg.foamCase.c_str());
+            // the case held a multi-region mesh (pm_cht.hpp): its files would make the solver look for the old regions
+            if (const auto con = std::filesystem::path(cfg.foamCase) / "constant"; std::filesystem::exists(con / "cht_ag.json"))
+            {
+                std::error_code ec;
+                for (const char* f : {"cht_ag.json", "regionProperties"})
+                    std::filesystem::rename(con / f, con / (std::string(f) + ".onceki"), ec);
+                std::printf("  the earlier multi-region mesh of this case is no longer active (constant/cht_ag.json, regionProperties -> .onceki)\n");
+            }
             // diagnosis files next to the mesh (pm_tanihost.hpp): only reads the mesh; nothing with diagSets off / PM_TANI=off
             std::vector<int> taniLayer, taniColumn;
             const bool taniHave = B.active && taniSw.mode != pmtani::Off &&
@@ -15817,7 +16290,7 @@ int main(int argc, char** argv)
         stages.end("WRITE");
         printTimers(elapsed());
         const bool valid = q.valid() && periodicOk && blOk && topoOk && ifaceOk;
-        const bool pass = valid && q.nBadCells == 0 && nCyclicBad == 0;
+        const bool pass = valid && q.nBadCells == 0 && nCyclicBad == 0 && ofPass;
         rc = valid ? 0 : 1;
         run.result = valid ? "tamam" : "basarisiz:CHECK";
         run.blMethod = B.active ? "first: surface-prism columns before the core tets (pm_bl.hpp), joined as polygonal prisms"
@@ -15962,7 +16435,7 @@ int main(int argc, char** argv)
             for (auto& kv : std::vector<std::pair<std::string, std::string>>{
                      {"surfaceCurvature", cfg.surfCurvature ? "true" : "false"}, {"surfaceGrowth", num(cfg.surfGrowth)}, {"gapCells", num(cfg.gapCells)},
                      {"gapAngle", num(cfg.gapAngle)}, {"gapPatches", gp}, {"narrowFaceCells", num(cfg.narrowFaceCells)},
-                     {"featureEdges", cfg.featureUnion ? "\"union\"" : cfg.featureFromWall ? "\"wall\"" : "\"cap\""}, {"surfaceImprove", cfg.surfImprove ? "true" : "false"},
+                     {"reviewQuality", cfg.reviewQuality ? "true" : "false"}, {"surfaceBLQuality", std::string(1,char(34))+cfg.surface6+char(34)}, {"featureEdges", cfg.featureUnion ? "\"union\"" : cfg.featureFromWall ? "\"wall\"" : "\"cap\""}, {"surfaceImprove", cfg.surfImprove ? "true" : "false"},
                      {"surfaceImproveSweeps", std::to_string(cfg.surfImproveSweeps)}, {"surfaceImproveGain", num(cfg.surfImproveMinGain)}})
                 run.settings.push_back(kv);
         }
@@ -15983,9 +16456,15 @@ int main(int argc, char** argv)
         if (planarInf.ran) run.planar = planarJson(planarInf);
         writeRunRecord(run, stages);
         if (!run.file.empty()) std::printf("[RECORD] %s\n", run.file.c_str());
+        if (!cfg.regionName.empty() && !cfg.foamCase.empty()) // read by the multi-region run (pm_cht.hpp)
+        {
+            std::ofstream f(std::filesystem::path(cfg.foamCase) / "sonuc.txt", std::ios::binary);
+            f << (pass ? "gecti" : valid ? "gecerli" : "gecersiz") << ' ' << mesh.nCells << ' ' << q.nonOrthMax << ' ' << q.skewMax << '\n';
+        }
         std::printf("RESULT: %s  (%.1fs)\n",
                     pass ? "mesh valid, all quality limits met"
-                         : valid ? "mesh valid, some cells exceed the quality limits"
+                         : valid ? (q.nBadCells == 0 && nCyclicBad == 0 && !ofPass ? "mesh valid, some cells exceed the quality limits (checkMesh errors)"
+                                                                                  : "mesh valid, some cells exceed the quality limits")
                                  : q.valid() ? (periodicOk ? "MESH INVALID" : "MESH INVALID (periodic patches not conformal)") : "MESH INVALID",
                     elapsed());
     }

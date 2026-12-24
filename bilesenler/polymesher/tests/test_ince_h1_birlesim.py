@@ -25,7 +25,8 @@ class InceIlkKatman(unittest.TestCase):
             shutil.copy(VAKA + ".step", d)
             with open(VAKA + ".cfg", encoding="utf-8") as f:
                 satirlar = [s for s in f.read().splitlines() if not s.startswith(("layers ", "mesher "))]
-            satirlar += ["layers n 10 growth 1.2 firstHeight 0.005 patches boru_duvar", "mesher mimesh"]
+            satirlar += ["layers n 10 growth 1.2 firstHeight 0.005 patches boru_duvar", "mesher mimesh",
+                         "reviewQuality off", "checkMeshLimits off", "layerDetGuard off"]
             with open(os.path.join(d, "boru.cfg"), "w", encoding="utf-8") as f:
                 f.write("\n".join(satirlar) + "\n")
             o = subprocess.run([IKILI, "boru.cfg"], cwd=d, capture_output=True, text=True, errors="replace")

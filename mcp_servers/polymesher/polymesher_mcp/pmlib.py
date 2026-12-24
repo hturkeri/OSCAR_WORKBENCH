@@ -21,7 +21,7 @@ from .config import ServerConfig
 from .errors import PmMcpError
 
 PMGUI_ALLOWED = frozenset({
-    "bl_log", "run_log", "run_settings", "bl_settings", "rev_deps", "rev_checks", "rev_fsutil", "rules",
+    "bl_log", "bolge_oneri", "run_log", "run_settings", "bl_settings", "rev_deps", "rev_checks", "rev_fsutil", "rules",
     "project_paths", "meshio_poly", "foam_binary", "quality", "quality_base", "quality_fluent",
     "quality_geometry", "quality_issues", "quality_openfoam",
 })

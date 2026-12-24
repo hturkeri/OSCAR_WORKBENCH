@@ -123,6 +123,10 @@ static void dualProtection(const PolyMesh& pm, double featureAngleDeg, const std
     if (blPts)
         for (size_t v = 0; v < prot.size() && v < blPts->size(); ++v)
             if ((*blPts)[v]) prot[v] = 3;
+    if (!g_ifaceWall.empty()) // fluid-solid walls: the wall polygons of the two regions must stay the same
+        for (int f = nI; f < nF; ++f)
+            if (ifaceWallPatch(fp[f]))
+                for (int v : pm.faces[f]) prot[v] = 3;
 }
 // prism marks and cap faces of the boundary-layer cells of a joined mesh (BL-first), top-cap flag per face
 static void dualPrisms(const PolyMesh& pm, const BlJoin& J, pmd::Work& W, std::vector<char>* topCap = nullptr)

@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover
 from . import keyref
 
 # tek satırda tekrarlanabilen anahtarlar: bunlarda "birden çok kez" notu verilmez
-REPEATABLE = {"patch", "faceSize", "bodySize", "boi", "boiBody", "periodic", "layers", "output", "keepStages"}
+REPEATABLE = {"patch", "faceSize", "bodySize", "boi", "boiBody", "periodic", "layers", "output", "keepStages", "region"}
 THREAD_KEYS = ("threads", "tetThreads", "surfaceThreads")
 DEFAULT_PATCH_NAME = "walls"
 KNOWN_PATCH_TYPES = ("wall", "inlet", "outlet", "symmetry", "patch", "cyclic")
@@ -373,6 +373,45 @@ def parse_cfg_text(text: str, catalog: dict[str, Any] | None = None) -> dict[str
     return pub
 
 
+def _region_def(toks: list[str], error: Any) -> dict[str, Any] | None:
+    """``region <ad> fluid|solid volumes <no ...> [minSize|maxSize|maxCellSize h] [thicknessCells n]`` -> sözlük;
+    sözdizimi hatalıysa None (``error(mesaj)`` verilirse çağrılır).  Kural: polyMesher.cpp readConfig 'region'."""
+    def bad(m: str) -> None:
+        if error is not None:
+            error("region: " + m)
+
+    if len(toks) < 2 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", toks[0]) or toks[0] in ("polyMesh", "region0"):
+        return bad("bölge adı harfle başlamalı, yalnız harf, rakam ve _ içermeli.")
+    if toks[1] not in ("fluid", "solid"):
+        return bad(f"{toks[0]}: tür 'fluid' ya da 'solid' olmalı, '{toks[1]}' bulundu.")
+    r: dict[str, Any] = {"name": toks[0], "type": toks[1], "volumes": []}
+    i, vol = 2, False
+    while i < len(toks):
+        w = toks[i]
+        if w == "volumes":
+            vol = True
+        elif w in ("minSize", "maxSize", "maxCellSize", "thicknessCells"):
+            vol = False
+            i += 1
+            try:
+                x = _num(toks[i])
+            except (IndexError, ValueError):
+                return bad(f"{r['name']}: {w} için sayı bekleniyor.")
+            if w == "thicknessCells" and (r["type"] != "solid" or not 2 <= x <= 50 or x != int(x)):
+                return bad(f"{r['name']}: thicknessCells yalnız katı bölgede, 2 .. 50 arası tamsayı.")
+            if not x > 0:
+                return bad(f"{r['name']}: {w} > 0 olmalı.")
+            r[w] = x
+        elif vol and w.isdigit():
+            r["volumes"].append(int(w))
+        else:
+            return bad(f"{r['name']}: beklenmeyen '{w}'.")
+        i += 1
+    if not r["volumes"]:
+        return bad(f"{r['name']}: 'volumes <no ...>' yok (numaralar: inspect_geometry).")
+    return r
+
+
 # ------------------------------------------------------------------------------------------------ dosya başvuruları
 def _ref(role: str, raw: str, mode: str, cfg_dir: Path, line: int) -> dict[str, Any]:
     p = Path(raw).expanduser()
@@ -592,6 +631,9 @@ def _check_special(key: str, toks: list[str], no: int, line_code: str, P: _Probl
         if len(toks) < 2 or not isnum(toks[0]) or not isnum(toks[1]):
             P.add(no, key, "bodySize <hacim-no> <boyut> bekleniyor.", code="syntax")
         return True
+    if key == "region":
+        _region_def(toks, lambda m: P.add(no, key, m, code="region_syntax"))
+        return True
     if key == "boi":
         if len(toks) < 7 or not all(isnum(t) for t in toks[:7]):
             P.add(no, key, "boi x0 y0 z0 x1 y1 z1 <boyut>: yedi sayı bekleniyor.", code="syntax")
@@ -688,6 +730,27 @@ def validate(text: str, *, cfg_dir: Path, sandbox: Any, catalog: dict[str, Any],
     patch_types = {p["name"]: p["type"] for p in pub["patches"]}
     default_patch = pub["default_patch"]
     all_patch_names = set(names) | {default_patch}
+    # --- çok bölgeli (CHT) ağ: ortak duvarların otomatik adları da yama adıdır
+    regions = [(L["no"], r) for L in lines if L["key"] == "region" for r in [_region_def(L["rest"].split(), None)] if r]
+    if regions:
+        rn = [r["name"] for _, r in regions]
+        all_patch_names |= {f"{a}_to_{b}" for a in rn + list(all_patch_names) for b in rn if a != b}
+        no_r = regions[0][0]
+        if keys.get("mesher", "").split()[:1] != ["mimesh"]:
+            add(no_r, "region", "region: çok bölgeli ağ 'mesher mimesh' ister.", code="region_mesher")
+        if not any(L["key"] == "output" and L["rest"].split()[:1] == ["openfoam"] for L in lines):
+            add(no_r, "region", "region: çok bölgeli ağ 'output openfoam <klasör>' ister.", code="region_output")
+        if {r["type"] for _, r in regions} != {"fluid", "solid"}:
+            add(no_r, "region", "region: en az bir fluid ve bir solid bölge gerekir.", code="region_kinds")
+        owner: dict[int, str] = {}
+        for no, r in regions:
+            if rn.count(r["name"]) > 1:
+                add(no, "region", f"region {r['name']}: aynı ad iki kez.", code="region_twice")
+            for v in r["volumes"]:
+                if owner.setdefault(v, r["name"]) != r["name"]:
+                    add(no, "region", f"region {r['name']}: hacim {v} zaten {owner[v]} bölgesinde.", code="region_volume")
+        if any(L["key"] == "output" and L["rest"].split()[:1] == ["fluent"] for L in lines):
+            add(no_r, "region", "Çok bölgeli ağda Fluent .msh yazılmaz; 'output fluent' atlanır.", "note", "region_fluent")
     if not any(L["key"] == "output" for L in lines) and not any(L["key"] == "surfaceOnly" for L in lines):
         add(1, "output", "Çıktı satırı yok: OpenFOAM ağı 'polyCase' klasörüne yazılır.", "note", "no_output")
     if "surfaceOnly" in keys:

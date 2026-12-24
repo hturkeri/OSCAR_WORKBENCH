@@ -28,13 +28,13 @@ EXPECTED_TOOLS = {
     "create_cfg", "edit_cfg", "diff_cfg", "start_mesh_job", "get_job", "wait_job", "tail_job_log", "cancel_job",
     "list_jobs", "get_mesh_result", "check_mesh_quality", "get_job_result", "compare_runs", "list_cases",
     "prepare_case", "list_docs", "read_doc", "open_gui", "gui_command", "tune_mesh",
-    "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch",
+    "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch", "run_check_mesh",
 }
 RO_TOOLS = {"server_info", "inspect_geometry", "suggest_patches", "cfg_key_reference", "read_cfg", "validate_cfg",
             "diff_cfg", "get_job", "wait_job", "tail_job_log", "list_jobs", "get_mesh_result", "check_mesh_quality",
             "get_job_result", "compare_runs", "list_cases", "list_docs", "read_doc",
             "read_debug_report", "diagnose_debug", "gui_sessions", "gui_snapshot", "gui_watch"}
-WRITE_TOOLS = {"create_cfg", "edit_cfg", "start_mesh_job", "prepare_case"}
+WRITE_TOOLS = {"create_cfg", "edit_cfg", "start_mesh_job", "prepare_case", "run_check_mesh"}
 EX = MESHER_DIR / "ornek"
 POLYMESH = MESHER_DIR / "tests" / "data" / "openfoam1912_binary" / "blok_3x2x2"
 
@@ -88,7 +88,7 @@ def test_tool_list_schemas_annotations(mk):
     async def body(c, server):
         tools = (await c.list_tools()).tools
         names = [t.name for t in tools]
-        assert len(names) == 31 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
+        assert len(names) == 32 and set(names) == EXPECTED_TOOLS == set(TOOL_NAMES)
         by = {t.name: t for t in tools}
         for t in tools:
             assert re.fullmatch(r"[a-z][a-z0-9_]*", t.name)

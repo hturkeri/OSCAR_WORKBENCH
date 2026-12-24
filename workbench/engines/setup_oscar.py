@@ -17,7 +17,7 @@ from workbench.core.registry import CellType
 from .base import (CellEngine, EngineContext, EngineError, EngineResult, IS_WINDOWS, check_cancel, guarded, launch_gui,
                    read_json_atomic, run_process, upstream_output, write_json_atomic)
 from . import freestream as fsx
-from .foamtools import has_polymesh, patches_of, polymesh_dir
+from .foamtools import has_polymesh, patches_of, polymesh_dir, read_regions
 from .oscar_common import (foamstudio_command, foamstudio_env, app_cmd, find_installation, gui_dir, load_foamstudio, native, require_installation,
                            solver_python, SETUP_ENV)
 
@@ -234,6 +234,9 @@ class OscarSetupEngine(CellEngine):
             for p in (src_cell.outputs or {}).get("patches", []) or []:
                 hints[p["name"]] = p.get("type", "")
             return {"hints": hints, "fluent_types": fluent_types}
+        if foam_case and read_regions(foam_case):
+            raise EngineError("Ağ hücresi çok bölgeli (CHT: akışkan + katı) ağ verdi; bu kurulum hücresi yalnız tek bölgeli "
+                              "ağ alır. Bölge ağları: " + str(foam_case))
         if fluent and os.path.isfile(fluent):
             if inst is None:
                 raise EngineError("Fluent ağını okumak için OpenFOAM çalışma zamanı gerekli (fluent3DMeshToFoam).")

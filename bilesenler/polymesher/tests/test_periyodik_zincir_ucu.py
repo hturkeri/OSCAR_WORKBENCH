@@ -47,7 +47,7 @@ def run_case(data_dir, cfg, extra_lines=(), env_extra=None, threads="2"):
         files = {}
         pdir = os.path.join(d, "case", "constant", "polyMesh")
         if os.path.isdir(pdir):
-            for fn in sorted(os.listdir(pdir)):
+            for fn in sorted(f for f in os.listdir(pdir) if os.path.isfile(os.path.join(pdir, f))):
                 files[fn] = open(os.path.join(pdir, fn), "rb").read()
         return p.returncode, p.stdout + p.stderr, files
     finally:

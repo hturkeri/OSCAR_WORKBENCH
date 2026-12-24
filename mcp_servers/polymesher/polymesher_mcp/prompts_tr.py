@@ -45,7 +45,8 @@ TOOL_DESC = {
         "yol hatası ya da 'exe bulunamadı' durumlarında da bakın."),
     "inspect_geometry": (
         "STEP geometrisini polyMesher ile yüzlerine ayırıp özetler: sınır kutusu, hacimler, yüz listesi (tür, alan, merkez, STEP adı), "
-        "önerilen minSize/maxSize. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
+        "önerilen minSize/maxSize. Birbirine değen katılar varsa `region_suggestion` her katının akışkan mı "
+        "katı mı olduğunu nedeniyle önerir; `region` satırlarını kullanıcı onaylamadan yazmayın. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
         "ardından suggest_patches. face_identities_path verirseniz yüz adları eşleştirilir. Tesselasyon wait_sec içinde bitmezse "
         "`pending_job_id` döner: wait_job(pending_job_id) ile bekleyip aynı aracı yeniden çağırın."),
     "suggest_patches": (
@@ -110,6 +111,13 @@ TOOL_DESC = {
         "`tani` bloğu da gelir: `sayilar` (küme başına eleman sayısı), `kumeler[]` (ad, sayi, kutu min/max, tur_sayilari "
         "katman / gecis / cekirdek, en kötü 3 kayıt: hücre no, merkez, değer, tür, katman, sütun). Kötü hücrelerin YERİ için "
         "önce buna bakın; blok yoksa (eski polyMesher, temiz ağ, diagSets off) anahtar hiç gelmez."),
+    "run_check_mesh": (
+        "OpenFOAM checkMesh'i (MiHAD CFD / OSCAR çalışma zamanı) bir vakada çalıştırır ve özetler: ağ boyutu, temel ölçütler "
+        "(non-ortho, skewness, determinant, interpolasyon ağırlığı, içbükey açı, en kısa kenar), hata (***) ve uyarı (*) satırları, "
+        "başarısız denetim sayısı, yazılan hücre/yüz kümeleri ve 'mesh_ok'. case_path system/controlDict ve constant/polyMesh içeren "
+        "bir OpenFOAM vakası olmalı (polyMesher foamCase ya da MiHAD CFD kurulum vakası). Vakaya log.checkMesh ve "
+        "constant/polyMesh/sets yazar (ağın kendisi değişmez). Varsayılan argümanlar: -allGeometry -allTopology. Ayrı bir iştir: "
+        "wait_sec içinde bitmezse pending_job_id döner; wait_job + get_job_result ile alın."),
     "check_mesh_quality": (
         "Bir OpenFOAM polyMesh'in kötü hücre / yüz yerlerini ve kalite ölçütlerini verir. Sonuçtaki `source` hangi yolun kullanıldığını "
         "söyler. source='auto' (varsayılan): vaka klasöründe polyMesher'in yazdığı polymesher_tani.json varsa ve metrics / patches / "

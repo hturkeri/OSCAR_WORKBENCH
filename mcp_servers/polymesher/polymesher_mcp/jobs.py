@@ -48,7 +48,7 @@ STARTUP_GRACE_SEC = 20.0
 CANCEL_GRACE_SEC = 3.0
 LOCK_TIMEOUT_SEC = 30.0
 JOB_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
-JOB_KINDS = ("mesh", "tessellate", "quality", "compare", "tune")
+JOB_KINDS = ("mesh", "tessellate", "quality", "compare", "tune", "checkmesh")
 # Ağ dışı (hafif) işlerin aynı anda en fazla sayısı; PM_MCP_MAX_LIGHT_JOBS ile değiştirilebilir.
 LIGHT_MAX_JOBS = max(1, int(os.environ.get("PM_MCP_MAX_LIGHT_JOBS", "2") or 2))
 STATES = ("running", "done", "error", "cancelled", "lost")
@@ -61,7 +61,7 @@ DETJOB_DIRNAME = ".detjob"
 # --------------------------------------------------------------------------------------------- veri
 @dataclass
 class JobSpec:
-    kind: Literal["mesh", "tessellate", "quality", "compare"]
+    kind: Literal["mesh", "tessellate", "quality", "compare", "checkmesh"]
     cmd: list[str]
     cwd: Path
     label: str = ""

@@ -443,6 +443,49 @@ hücre. İki ayrı neden, ikisi de çekirdekten bağımsız (polyMesher tarafı)
   tahmin ediliyordu; parçalar yan yana durunca tahmin ters çıkıyordu. Yön artık tetin pozitif sırasından gelir; harman katsayısı
   değişince (`redualPoints`) dönmez.
 
+### Katlanan duvar yüzleri (CRM, 2026-12-23)
+
+Vaka: NASA CRM, 35 katman, h1 0,025 mm, kapak kalınlığı duvar üçgenlerinden büyük. Duvarda 901 çokgen katlanmış (iç açı 320
+dereceye kadar) ve bunların %73'ünün ilk katman hücresi sınır dışıydı. Neden: `featureEdges union` özellik kenarını duvardan
+**ve** kaldırılmış kapaktan alıyordu. Kapak, sütun yükseklikleri ve yönleri farklı olduğu için düzgün CAD yüzünün üstünde de
+kırışır; bu kenarlar yüzey üçgenlerini zikzak izler ve düğümün duvar çokgenini 50 / 310 derece gibi iki parçaya böler. Artık
+CAD yüzünün içinde kalan ve duvarda keskin olmayan kenar, kapakta kırışsa da özellik değildir. CAD eğrisi ve yama sınırı
+üstündeki kenarların kuralı değişmedi. Eski davranış: `capCreases on`. Test: `tests/test_kapak_kirisigi.py`.
+
+### Kalan sınır dışı katman hücreleri (CRM, 2026-12-24)
+
+Yukarıdaki düzeltmeden sonra CRM'de (h1 0,025 mm, yüzey hücresi 30-600 mm) 5.548 hücre kalıyordu. İki ayrı neden; ikisi de
+hücrenin çok yassı olmasından (kalınlık / en ≈ 1/1000) gelir ve yalnız nokta oynatarak onarılamaz:
+
+- **Bombeli duvar çokgeni** (`layerWarpSplit on`, varsayılan). Eğri duvarda dual çokgeni düzlemsel değildir. Sütun yönleri
+  çokgen üzerinde döndüğü için kalınlık değişir ve hacim merkezi yaklaşık bombe × θ²/2 kadar normal yönünde kayar; bu h1/2'yi
+  geçince merkez hücrenin dışındadır (negatif yüz piramidi). Bombesi 1 mm'den az 160.723 duvar yüzünde geçersiz ilk katman hücresi
+  yok, 10 mm'nin üstünde oran %13. Artık böyle bir sütun birleştirmeden önce çokgeninin köşegeni boyunca, duvardan çekirdeğe
+  kadar bütün katmanlarıyla daha düz sütunlara bölünür; nokta eklenmez, komşu sütunlar değişmez (`blSplitWarpedPolygons`).
+  Test: `tests/test_bombeli_duvar.py`.
+- **Komşu sütunların farklı büyümesi** (yüzey ağı ayarı). Sıkışan sütun (bıçak kenarı) katmanlarını 1,0 oranıyla, komşusu 1,1
+  ile dizer. Oran farkı dr, ardışık iki hücrenin merkezini duvar boyunca yaklaşık d dr / 12 kaydırır (d: çokgen boyu); 25
+  mm'lik çokgende bu 0,1 mm, katman ise 0,025 mm: aradaki yüzün açısı 88 dereceyi bulur. dr de d ile büyüdüğü için etki
+  d²'yle artar; kenarda yüzey hücresini küçültmek (`boi`) yeter: 27 derecelik kamada 25 mm → 12 mm, 70 dereceyi aşan yüz
+  103 → 0. Denenip bırakılan: komşu sütunların oran farkını t / d ile sınırlamak. Yerel tutulmazsa kaba yüzeyde bütün
+  tabakayı inceltir (CRM: 182.701 sütunun 121.367'si), halkadan halkaya gevşetilince CRM'de hatalı hücreyi 3.271'den
+  8.771'e çıkardı. `layerWarpSplit` bu tür yüzleri de açı ölçütüyle böler, ama küçük yüzeyin yerini tutmaz.
+
+Sonuç (tam CRM, 35 katman, 251.724 sütunun hepsinde): sınır dışı hücre 5.548 → 505, geçersiz yüz 2.428 → 0. Bunun için
+pilonun bıçak kenarı ve ön ucu, gövde kuyruğu 12 mm, kanat kökünün önü 10 mm yüzey hücresiyle örüldü. Kalanların çoğu gövde
+kuyruğunun iki sivri ucundadır: kama açısı orada 17 derecenin altına iner ve sırtın iki yanındaki hücrelerin merkezlerini
+birleştiren doğru ortak yüzün uzağından geçer (çarpıklık). Yüzey hücresi 6-60 mm arasında denendi, hiçbiri sıfırlamadı.
+
+**Açı tavanı** (`maxNonOrthoCap 80`, varsayılan 0: kapalı). Kuyruk uçlarında açı ve çarpıklık sınırı birlikte tutmaz. Son yerel
+onarımın açı cezası 90 dereceye doğru doyduğundan arama çarpıklığı açıya çeviriyordu: 505 hücreli ağda en büyük açı onarımdan
+önce 81,5, sonra 90,0 dereceydi. Tavan verilince üstündeki yüzler 1000 kat ağır cezalanır ve onarımın kabulünde sınır dışı
+hücre sayısından önce gelir. Aynı onarım bölgesinde (12 mm kuyruk) tavanı aşan yüz 120 → 0, ama en büyük çarpıklık 11,5 → 16,7:
+tavan tek başına çarpıklığı artırabilir. Kuyruk kesitinde yüzey boyutu tavanla yeniden tarandı; 21-22 mm belirgin biçimde en
+iyisi (70 dereceyi aşan 5-7 yüz, çarpıklık 6,2-6,4; 12 mm'de 170 ve 16,3). Tam CRM, kuyrukta 22 mm ve tavan 80: 248.514 sütunun
+hepsinde 35 katman, en büyük açı 79,5 derece, 70 dereceyi aşan yüz 261 → 65, çarpıklık 12,1 → 6,2 (183 → 50 yüz), sınır dışı
+hücre 505 → 185. Bedeli: kuyruk ucunda son katman / çekirdek hacim oranı 1.300-1.900'e çıktı (oranı 20'yi aşan yüz bütün ağda
+4.071 → 4.138). Test: `tests/test_aci_tavani.py`.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.

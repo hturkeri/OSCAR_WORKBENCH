@@ -218,3 +218,18 @@ def test_volume_names_and_boi_warning():
     assert any("boiBody volume 2" in w for w in s["warnings_tr"])
     old = G.geometry_summary(G.parse_tessellate_output(["VOLUME 1 10", "FACE 1 Plane 1 0 0 0 a"]), 10)
     assert old["volumes"] == [{"id": 1, "volume": 10.0}] and not any("boiBody" in w for w in old["warnings_tr"])
+
+
+def test_region_suggestion_for_touching_solids(tmp_path):
+    lines = ["BBOX 0 0 0 2 1 1", "VOLUME 1 9 name Gaz", "VOLUME 2 1 name Metal"]
+    lines += ["FACE 1 Plane 1 0 0 0 a", "FACE 2 Plane 1 1 0 0 b", "FACE 3 Plane 1 1 0 0 c", "FACE 4 Plane 1 2 0 0 d"]
+    own = ["FACEVOL 1 1", "FACEVOL 2 1", "FACEVOL 3 2", "FACEVOL 4 2"]
+    s = G.geometry_summary(G.parse_tessellate_output(lines + own), 10, tmp_path / "yok.vtk")["region_suggestion"]
+    assert s["region_lines"] == ["region Gaz fluid volumes 1", "region Metal solid volumes 2"] and s["unsure"] == []
+    (tmp_path / "cad.vtk").write_text(  # the triangles say that the solids are apart
+        "POINTS 6 double\n0 0 0\n0 1 0\n0 0 1\n2 0 0\n2 1 0\n2 0 1\nPOLYGONS 2 8\n3 0 1 2\n3 3 4 5\nCELL_DATA 2\n"
+        "SCALARS face int 1\nLOOKUP_TABLE default\n1\n4\n")
+    pytest.importorskip("numpy")
+    assert G.geometry_summary(G.parse_tessellate_output(lines + own), 10, tmp_path / "cad.vtk")["region_suggestion"] is None
+    one = G.parse_tessellate_output(["VOLUME 1 9", lines[3], own[0]])
+    assert G.geometry_summary(one, 10)["region_suggestion"] is None

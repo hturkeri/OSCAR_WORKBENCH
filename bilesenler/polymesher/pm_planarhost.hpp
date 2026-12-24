@@ -1432,9 +1432,18 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
             if (pm.faces[A.start + i].size() == pm.faces[B.start + i].size()) // otherwise not a pair (reported by the conformity check)
                 partner[A.start + i] = B.start + i, partner[B.start + i] = A.start + i, isB[B.start + i] = 1;
     }
+    std::vector<char> keepWhole; // faces of a wall interface read from the fluid region: recorded pieces already, never cut here
+    if (!g_ifaceWall.empty())
+        for (size_t p = 0; p < pm.patches.size(); ++p)
+            if (ifaceWallPatch(int(p), 2))
+            {
+                keepWhole.resize(size_t(nF), 0);
+                std::fill(keepWhole.begin() + pm.patches[p].start, keepWhole.begin() + pm.patches[p].start + pm.patches[p].size, 1);
+            }
+    auto whole = [&](int f) { return !keepWhole.empty() && keepWhole[size_t(f)]; };
     std::vector<int> todo; // faces to cut (of a periodic pair: the A side decides for both)
     hitsAscending(nF, 20000, [&](int f) {
-        if (pm.faces[f].size() <= 3 || isB[f]) return false;
+        if (pm.faces[f].size() <= 3 || isB[f] || whole(f)) return false;
         return pln::needsWork(W[f], tol) || (partner[f] >= 0 && pln::needsWork(W[partner[f]], tol));
     }, [&](int f) { todo.push_back(f); });
     // per-face flatness / angle of the caller (planarCount of this mesh): the counts after the cuts are taken from them
@@ -1492,7 +1501,7 @@ static long planarSplit(PolyMesh& pm, const std::vector<PeriodicLink>& links, co
     if (cfg.planarTetSplit)
     {
         const size_t n0 = todo.size();
-        hitsAscending(nF, 20000, [&](int f) { return (ffOrig[f] & QualityTracker::FTET) && orig.faces[f].size() > 3 && partner[f] < 0 && !isB[f]; },
+        hitsAscending(nF, 20000, [&](int f) { return (ffOrig[f] & QualityTracker::FTET) && orig.faces[f].size() > 3 && partner[f] < 0 && !isB[f] && !whole(f); },
                       [&](int f) {
                           tetTarget[f] = 1, info.tetTargets++;
                           if (!std::binary_search(todo.begin(), todo.begin() + long(n0), f)) todo.push_back(f);

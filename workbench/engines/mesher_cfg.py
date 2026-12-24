@@ -274,6 +274,47 @@ layers n 3 growth 1.2 transition 0.272 patches @walls
 """
 
 
+def regions_of(lines: list[str]) -> list[dict]:
+    """cfg'deki `region <ad> fluid|solid volumes <no...> [maxSize h] ...` satırları (çok bölgeli, CHT ağı)."""
+    out = []
+    for ln in lines:
+        t = ln.split("#", 1)[0].split()
+        if len(t) < 5 or t[0] != "region":
+            continue
+        r = {"name": t[1], "type": t[2], "volumes": [], "maxSize": 0.0, "thicknessCells": 0}
+        key = None
+        for w in t[3:]:
+            if w.isdigit() and key == "volumes":
+                r["volumes"].append(int(w))
+            elif key in ("maxSize", "thicknessCells", "minSize", "maxCellSize"):
+                try:
+                    r[key] = int(float(w)) if key == "thicknessCells" else float(w)
+                except ValueError:
+                    pass
+                key = None
+            else:
+                key = w
+        out.append(r)
+    return out
+
+
+def region_lines(regions: dict | None) -> list[str]:
+    """polymesher_gui durumundaki `regions` ayarının cfg satırları (pmgui/cht.py cfg_lines ile aynı); kapalıysa []."""
+    if not isinstance(regions, dict) or not regions.get("on"):
+        return []
+    L = []
+    for r in regions.get("list") or []:
+        s = f"region {r['name']} {r['type']} volumes " + " ".join(str(int(v)) for v in r["volumes"])
+        if float(r.get("maxSize") or 0) > 0:
+            s += f" maxSize {float(r['maxSize']):g}"
+        if r["type"] == "solid" and int(r.get("thicknessCells") or 0) >= 2:
+            s += f" thicknessCells {int(r['thicknessCells'])}"
+        L.append(s)
+    if float(regions.get("tol") or 0) > 0:
+        L.append(f"regionTolerance {float(regions['tol']):g}")
+    return L
+
+
 def resolve_walls(lines: list[str], wall_names: list[str]) -> list[str]:
     """`@walls` yer tutucusunu (ya da `patches` yoksa) duvar yama adlarıyla doldurur; boşsa `patches` yan tümcesi düşer."""
     i = layers_index(lines)
@@ -535,6 +576,15 @@ def parse_mesher_log(lines: list[str]) -> dict:
                 stages[p[1]] = p[2]
         elif l.lower().startswith("error"):
             errors.append(l)
+    # çok bölgeli ağ: günlükte bölgeler art arda; özet satırları bütün bölgeleri verir
+    rows = [m for m in (re.match(r"\[CHT\]\s+(\S+)\s+(akiskan|kati)\s+hucre (\d+), non-orthogonality en buyuk ([\d.]+), "
+                                 r"skewness en buyuk ([\d.]+)", l) for l in ls) if m]
+    if rows:
+        s = {"cells": sum(int(m.group(3)) for m in rows), "nonOrthoMax": max(float(m.group(4)) for m in rows),
+             "skewnessMax": max(float(m.group(5)) for m in rows)}
+        polyq = min((d for d in map(lambda l: _kv(l[7:]), (l for l in ls if l.startswith("[POLYQ]")))
+                     if d.get("metric", "orthogonal_quality") == "orthogonal_quality" and "min" in d),
+                    key=lambda d: float(d["min"]), default={})
     return {"complete": complete, "result": res, "verdict": verdict, "summary": s, "polyq": polyq, "tetq": tetq,
             "stages": stages, "errors": errors}
 
@@ -705,6 +755,7 @@ def cfg_from_state(state: dict, mesher_dir: str | Path | None = None) -> tuple[l
     L.append(f"tetAlgorithm {volume.get('tetAlgorithm', 'hxt')}")
     L.append(f"tetThreads {volume.get('tetThreads', 1)}")
     L.append(f"threads {volume.get('threads', 0)}")
+    L += region_lines(s.get("regions"))
     meta = {"patch_map": {z["name"]: z["type"] for z in zones},
             "zones": [{"name": z["name"], "type": z["type"], "faces": list(z.get("faces", []))} for z in zones],
             "fluent": bool(volume.get("fluent", True))}
@@ -802,6 +853,16 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
             lay["offsetCorrection"] = _ONOFF[a[0]]
         elif k == "layerTermination" and a:
             lay["termination"] = a[0]
+    reg = regions_of(lines)
+    if reg or (st.get("regions") or {}).get("on"):
+        keep = ("name", "type", "volumes", "maxSize", "thicknessCells")
+        st["regions"] = {"on": bool(reg), "tol": f((get_key(lines, "regionTolerance") or [0])[0]) or 0.0,
+                         "list": [{k: r[k] for k in keep} for r in reg] or list(st["regions"].get("list") or [])}
+        # GUI'nin henüz onaylanmamış önerisi cfg'den değiştirilmediyse öneri olarak kalır
+        old = (base or {}).get("regions") or {}
+        same = [[(r["name"], r["type"], list(r["volumes"])) for r in x or []] for x in (reg, old.get("list"))]
+        if reg and old.get("pending") and same[0] == same[1]:
+            st["regions"]["pending"] = True
     return st
 
 

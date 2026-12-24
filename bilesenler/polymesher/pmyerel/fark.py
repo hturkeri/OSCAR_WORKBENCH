@@ -75,10 +75,45 @@ def _dogru_yonu(c):
     return [d * np.array(s, float) / n for s in ((1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1))]
 
 
+def _eksen_dogrulari(eski_egri, yeni_egri, eps):
+    """Eksene paralel doğru kenarları aynı taşıyıcı doğruda BİRLEŞİK kapsama olarak karşılaştırır: iki parçanın tek parçaya
+    birleşmesinde (ya da tersi) yalnız arada kalan aralık değişmiş sayılır. Dönüş: (kutular, kalan eski, kalan yeni)."""
+    gruplar, kalan = [], ([], [])
+    for t, egriler in enumerate((eski_egri, yeni_egri)):
+        for c in egriler:
+            b = np.array(c["bbox"], float)
+            d = b[3:] - b[:3]
+            k = int(np.argmax(d))
+            o = [i for i in range(3) if i != k]
+            if c.get("type") != "Line" or d[k] <= 10 * eps or max(d[o]) > 4 * eps or abs(d[k] - c["length"]) > 4 * eps:
+                kalan[t].append(c)
+                continue
+            m = (b[3:] + b[:3]) / 2
+            g = next((g for g in gruplar if g[0] == k and np.abs(g[1][o] - m[o]).max() <= 2 * eps), None)
+            if g is None:
+                g = (k, m, ([], []))
+                gruplar.append(g)
+            g[2][t].append((m[k] - c["length"] / 2, m[k] + c["length"] / 2, c))
+    kutular = []
+    for k, m, (e, y) in gruplar:
+        if not e or not y:
+            kalan[0].extend(s[2] for s in e)
+            kalan[1].extend(s[2] for s in y)
+            continue
+        uclar = sorted({u for s in e + y for u in s[:2]})
+        for a, b in zip(uclar, uclar[1:]):
+            x = (a + b) / 2
+            if b - a > 4 * eps and any(s[0] < x < s[1] for s in e) != any(s[0] < x < s[1] for s in y):
+                p, q = m.copy(), m.copy()
+                p[k], q[k] = a, b
+                kutular.append(list(p - eps) + list(q + eps))
+    return kutular, kalan[0], kalan[1]
+
+
 def _egri_kutulari(eski_egri, yeni_egri, eps):
     """Değişen eğrilerin kutuları. Aynı doğru üzerinde uzayan / kısalan doğru parçası çiftlerinde (komşu özelliğin kayması
     yüzünden bir ucu oynayan uzun kenar) yalnız FARK aralığı sayılır; diğer eğriler bütün kutularıyla."""
-    kutular = []
+    kutular, eski_egri, yeni_egri = _eksen_dogrulari(eski_egri, yeni_egri, eps)
     kalan_y = list(yeni_egri)
     for e in eski_egri:
         es = None

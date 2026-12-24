@@ -11,6 +11,8 @@ import re
 
 import numpy as np
 
+from .planar_view import side_dir
+
 FILE = "polymesher_tani.json"
 SCHEMA_PREFIX = "polymesher-tani/"
 MAX_BYTES = 8 * 1024 * 1024
@@ -35,8 +37,8 @@ def _num(v):
 
 
 def case_dir(polymesh_dir):
-    """<vaka> of <vaka>/constant/polyMesh."""
-    return os.path.dirname(os.path.dirname(os.path.abspath(polymesh_dir)))
+    """<vaka> of <vaka>/constant/polyMesh; constant/<region> of a region mesh constant/<region>/polyMesh."""
+    return side_dir(polymesh_dir)
 
 
 def read(polymesh_dir, n_cells=None, n_faces=None):

@@ -101,6 +101,11 @@ struct Params
     // tried as a whole: every point of it moves by the same vector in the wall plane, at most colSlideMax x the
     // shortest wall edge at its wall point (see Repairer::tryColumn).  Without points marked 3 nothing changes.
     double colSlideMax = 0.5;
+    // Hard angle cap in degrees (0: off).  The angle term of the penalty is a squared cosine difference and levels off
+    // towards 90 deg, so a search may trade a large skewness for a face near 90 deg.  With a cap, a face above
+    // capAngle - capMargin adds capWeight x (cosine difference to that angle, in degrees)^2, and a pass makes progress
+    // first by fewer faces above the cap.
+    double capAngle = 0, capMargin = 1, capWeight = 100;
 };
 // layer order: dot(p[hi] - p[lo], u) must stay >= minDot (the column steps of the BL structure)
 struct OrderCon
@@ -120,6 +125,8 @@ struct Report
     int passes = 0;
     bool stalled = false;  // the search stopped early (Params::stallFail / stallWorst)
     double maxSlide = 0;   // largest displacement of a sliding (boundary) point
+    int capBefore = 0, capAfter = 0;       // faces above Params::capAngle (0 without a cap)
+    double skewBefore = 0, skewAfter = 0;  // largest skewness of the region
     std::vector<int> left; // faces of the region still beyond the limits / invalid after the search
     std::vector<std::pair<int, V>> undo; // start position of every moved point (roll back without a copy of the mesh)
 };
@@ -132,6 +139,7 @@ struct CheckCounts
 {
     double openMax = 0, nonOrthMax = 0;
     long long orderErr = 0, turned = 0, invalid = 0, badCells = 0, faceTet = 0, warp = 0, faces = 0;
+    long long overCap = 0; // faces above the hard angle cap (0 without a cap)
 };
 inline bool keepRepair(const CheckCounts& a, const CheckCounts& b)
 {
@@ -144,6 +152,8 @@ inline bool keepRepair(const CheckCounts& a, const CheckCounts& b)
     // final check but never fail it: they only veto a repair that more than doubles them (the search penalises every
     // new one anyway), and decide a tie
     if (b.faceTet > 2 * a.faceTet + 10 || b.warp > 2 * a.warp + 10) return false;
+    // hard angle cap: with the same or fewer invalid faces, fewer faces above the cap come before the count of cells
+    if (b.invalid <= a.invalid && b.overCap != a.overCap) return b.overCap < a.overCap;
     const long long s0 = 1000LL * a.invalid + a.badCells, s1 = 1000LL * b.invalid + b.badCells;
     if (s1 != s0) return s1 < s0;
     if (b.nonOrthMax != a.nonOrthMax) return b.nonOrthMax < a.nonOrthMax;
@@ -520,13 +530,14 @@ public:
             if (fixed_[size_t(mov[size_t(i)])] >= 2) slideN_[size_t(i)] = slide_->at(mov[size_t(i)]);
         auto summary = [&](int& nBad, int& nInv, double& worst) {
             wantAngle_ = true;
-            nBad = nInv = 0, worst = 0;
+            nBad = nInv = 0, worst = 0, nCap_ = 0, skewWorst_ = 0;
             for (int lf : evalFaces)
             {
                 const FaceQ fq = measure(lf);
                 nInv += fq.invalid;
                 nBad += !fq.invalid && (fq.angle > P_.maxNonOrtho || fq.skew > P_.maxSkew);
                 worst = std::max(worst, fq.angle);
+                nCap_ += P_.capAngle > 0 && fq.angle > P_.capAngle, skewWorst_ = std::max(skewWorst_, fq.skew);
             }
             wantAngle_ = false;
         };
@@ -541,6 +552,7 @@ public:
                 hasAng0_[size_t(lf)] = 1, ang0_[size_t(lf)] = std::max(cosTarget_, std::cos(std::acos(fq.cosA) + 0.5 * 3.14159265358979323846 / 180.0));
         }
         summary(R.facesBefore, R.invBefore, R.worstBefore);
+        R.capBefore = nCap_, R.skewBefore = skewWorst_;
         // shortest incident edge per movable point (fixed for the run: the step scale)
         std::vector<double> hMin(mov.size(), 1e300);
         for (size_t i = 0; i < mov.size(); ++i)
@@ -594,7 +606,7 @@ public:
                 std::printf("[LR] gradient stage: %d iterations, %lld gradient evaluations | beyond %d invalid %d worst %.4f penalty %.6g\n", gIter_, nGrad_, nb, ni, w, totalPenalty(evalFaces));
             }
         }
-        long long bestCount = 1000LL * R.invBefore + R.facesBefore;
+        long long bestCount = 1000000LL * R.capBefore + 1000LL * R.invBefore + R.facesBefore;
         double bestWorst = R.worstBefore;
         int stall = 0;
         for (int pass = 0; pass < P_.maxPasses; ++pass)
@@ -685,7 +697,7 @@ public:
                 int nb, ni;
                 double w;
                 summary(nb, ni, w);
-                const long long count = 1000LL * ni + nb;
+                const long long count = 1000000LL * nCap_ + 1000LL * ni + nb;
                 if (count < bestCount) bestCount = count, bestWorst = w, stall = 0;
                 else if (count == 0 && w < bestWorst - P_.stallDeg) bestWorst = w, stall = 0;
                 else ++stall;
@@ -705,6 +717,7 @@ public:
             if (fixed_[size_t(mov[i])] >= 2) R.maxSlide = std::max(R.maxSlide, mag(P3(mov[i]) - start_[i]));
         }
         summary(R.facesAfter, R.invAfter, R.worstAfter);
+        R.capAfter = nCap_, R.skewAfter = skewWorst_;
         wantAngle_ = true;
         for (int lf : evalFaces)
         {
@@ -765,11 +778,14 @@ private:
     std::vector<int> hot_;        // positions (in the point's face list) with a penalty in the current state
     std::vector<char> isHot_;
     long long nTrial_ = 0, nEarly_ = 0;
+    int nCap_ = 0;          // summary: faces above the cap
+    double skewWorst_ = 0;  // summary: largest skewness
 
     void init()
     {
         nF_ = int(faces_.size()), nI_ = int(nei_.size());
         cosTarget_ = std::cos((P_.maxNonOrtho - P_.margin) * 3.14159265358979323846 / 180.0);
+        cosCap_ = P_.capAngle > 0 ? std::cos((P_.capAngle - P_.capMargin) * 3.14159265358979323846 / 180.0) : -2.0;
     }
     V P3(int v) const { return V{pts_[size_t(v)].x, pts_[size_t(v)].y, pts_[size_t(v)].z}; }
     void updateFace(int lf)
@@ -904,6 +920,7 @@ private:
         const double ts = P_.maxSkew - 0.2;
         if (P_.keepBelow && hasAng0_[size_t(lf)]) ct = ang0_[size_t(lf)];
         if (fInt_[size_t(lf)] && q.cosA < ct) p += 3282.806350011744 * (ct - q.cosA) * (ct - q.cosA); // (180/pi)^2: about deg^2
+        if (fInt_[size_t(lf)] && q.cosA < cosCap_) p += P_.capWeight * 3282.806350011744 * (cosCap_ - q.cosA) * (cosCap_ - q.cosA);
         if (q.skew > ts) p += 100.0 * (q.skew - ts) * (q.skew - ts);
         if (q.qf < P_.oqFloor) p += 1e4 * (P_.oqFloor - q.qf) * (P_.oqFloor - q.qf); // orthogonal quality kept above a floor
         const double ff = flat0_[size_t(lf)]; // no face flatter than it was (capped): the repair does not undo PLANAR
@@ -1367,7 +1384,7 @@ private:
     std::vector<V> start_;
     std::vector<double> bound_; // per movable point: displacement bound from its start (0: none)
     V prev_;
-    double cosTarget_ = 0;
+    double cosTarget_ = 0, cosCap_ = -2;
     bool wantAngle_ = false;    // measure() computes the angle (reports only)
 };
 
@@ -1525,6 +1542,7 @@ inline Report repair(std::vector<Pt>& pts, const Faces& faces, const std::vector
         h.pod(P.maxNonOrtho), h.pod(P.maxSkew), h.pod(P.margin), h.pod(P.rings), h.pod(P.maxPasses), h.pod(P.stepRel), h.pod(P.stepLevels);
         h.pod(P.signedCentre), h.pod(P.diagonals), h.pod(P.oqFloor), h.pod(P.flatCap), h.pod(P.slideMax), h.pod(P.keepBelow), h.pod(P.stallDeg);
         h.pod(P.stallFail), h.pod(P.stallWorst), h.pod(P.tetChecker), h.pod(P.gradIters), h.pod(P.colSlideMax);
+        h.pod(P.capAngle), h.pod(P.capMargin), h.pod(P.capWeight);
         std::vector<int> sk;
         if (slide)
             for (auto& kv : *slide) sk.push_back(kv.first);

@@ -294,6 +294,17 @@ def _polymesh_check_guarded(pm_dir: Path, max_bytes: int | None = None) -> dict:
     return logparse._rev_checks().check_polymesh(str(pm_dir))
 
 
+def read_regions(foam_case: Path | None) -> dict | None:
+    """``constant/cht_ag.json`` of a multi-region (CHT) mesh, or None."""
+    if foam_case is None:
+        return None
+    try:
+        d = json.loads((foam_case / "constant" / "cht_ag.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("schema") == "polymesher-cht/1" and d.get("regions") else None
+
+
 def _polymesh_dir(foam_case: Path | None) -> Path | None:
     if foam_case is None:
         return None
@@ -407,8 +418,17 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
         elif isinstance(rec.get("hacim_gecisi"), dict) and rec["hacim_gecisi"].get("hucre") is not None:
             mesh["cells"] = rec["hacim_gecisi"]["hucre"]
 
+    cht = read_regions(foam_case)
+    if cht:   # multi-region run: the log holds the regions one after another, the summary file all of them
+        mesh = {k: None for k in mesh}
+        mesh["cells"] = sum(int(r["cells"]) for r in cht["regions"])
+
     # quality (+ limit fallbacks: run record settings, then cfg text)
     q = log["quality"]
+    if cht:
+        q["non_ortho_max"] = max(r["maxNonOrtho"] for r in cht["regions"])
+        q["skewness_max"] = max(r["maxSkewness"] for r in cht["regions"])
+        q["non_ortho_avg"] = None
     lim = q["limits"]
     if lim["maxNonOrtho"] is None or lim["maxSkewness"] is None:
         ay = rec.get("ayarlar") or {}
@@ -472,9 +492,9 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
         "stages": (log["stages"] or _stages_from_record(rec)) if "stages" in inc else None,
         "pass_count": log["pass_count"],
         "mesh": mesh,
-        "quality": ({k: q[k] for k in ("non_ortho_max", "non_ortho_avg", "skewness_max", "oq_min", "oq_threshold",
-                                        "oq_below", "negative_volumes", "negative_face_pyramids", "tetq", "limits",
-                                        "violations")} if "quality" in inc else None),
+        "quality": ({**{k: q[k] for k in ("non_ortho_max", "non_ortho_avg", "skewness_max", "oq_min", "oq_threshold",
+                                           "oq_below", "negative_volumes", "negative_face_pyramids", "tetq", "limits",
+                                           "violations")}, "checkmesh": q.get("checkmesh")} if "quality" in inc else None),
         "bl": bl_section,
         "planar": _planar(log, rec) if "planar" in inc else None,
         "volratio": _volratio(log, rec) if "volratio" in inc else None,
@@ -495,6 +515,12 @@ def mesh_result(*, log_path: Path | None, foam_case: Path | None, fluent_msh: Pa
         s = _surface(log)
         res["feature_edges"] = s.pop("feature_edges")
         res["surface"] = s
+    if cht:
+        res["regions"] = [{k: r.get(k) for k in ("name", "type", "mesh", "result", "cells", "maxNonOrtho", "maxSkewness")}
+                          for r in cht["regions"]]
+        res["interfaces"] = cht["interfaces"][:60]
+        res["conformal"] = cht.get("conformal")
+        res["files"]["cht_ag.json"] = _file_info(foam_case / "constant" / "cht_ag.json")
     if log.get("log_truncated"):
         res["log_truncated"] = True
     if "quality" in inc and foam_case is not None:
