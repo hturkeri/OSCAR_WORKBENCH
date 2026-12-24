@@ -114,3 +114,5 @@ std::vector<StepSolid> stepSolids(const std::string& file)
 
 // (yerel yeniden ag) --split / yuz adlari: OCCT ile STEP bolme ve yazma
 #include "mm_yerel.hpp"
+// cok bolgeli (CHT) ag: bolge CAD'leri ve alt surec (en sonda: Windows'ta <windows.h> ekler)
+#include "mm_cht.hpp"

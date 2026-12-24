@@ -58,6 +58,8 @@ SPECIAL_SYNTAX: dict[str, tuple[str, str, list[str]]] = {
     "defaultPatch": ("name", "defaultPatch <ad>", []),
     "faceSize": ("complex", "faceSize <yama> <boyut>", []),
     "bodySize": ("complex", "bodySize <hacim-no> <boyut>", []),
+    "region": ("complex", "region <ad> fluid|solid volumes <no ...> [minSize h] [maxSize h] [maxCellSize h] [thicknessCells n]",
+               ["fluid", "solid"]),
     "boi": ("complex", "boi x0 y0 z0 x1 y1 z1 <boyut>", []),
     "boiBody": ("complex", "boiBody file <yol> <boyut> | boiBody volume <no> <boyut>", ["file", "volume"]),
     "periodic": ("complex", "periodic <A> <B> rotational ox oy oz ax ay az <açı> | periodic <A> <B> translational dx dy dz",
@@ -110,6 +112,7 @@ RANGES: dict[str, tuple[Any, Any, bool, bool]] = {
     "tetOptimizeThreshold": (0, 1, False, False),
     "layerGroupAngle": (0, 180, True, True),
     "layerTerminateAngle": (0, 90, True, True),
+    "regionTolerance": (0, None, False, False),
     "dualSafeZone": (0, 0.25, False, True),
 }
 
@@ -139,6 +142,12 @@ SUPPLEMENTAL_DOC: dict[str, str] = {
     "faceSize": "faceSize <patch> <size>: upper limit of the surface mesh size on the CAD faces of that patch "
                 "(raised to minSize if smaller).",
     "bodySize": "bodySize <volume-id> <size>: upper limit of the mesh size in that CAD volume (ids as printed by --list).",
+    "region": "region <name> fluid|solid volumes <ids ...> [minSize h] [maxSize h] [maxCellSize h] [thicknessCells n]: "
+              "multi-region (CHT) mesh, one line per region; every solid of the CAD belongs to one region. Each region "
+              "gets constant/<name>/polyMesh; the shared walls have identical faces on both sides and are written as "
+              "mappedWall pairs (default patch names <a>_to_<b> / <b>_to_<a>), with constant/regionProperties and the "
+              "summary constant/cht_ag.json. Needs 'mesher mimesh' and 'output openfoam'. Boundary layers grow only in "
+              "fluid regions. thicknessCells: least number of cells through the thickness of a solid.",
     "output": "output openfoam <dir> | output fluent <file.msh>: files written by a full run (relative to the working "
               "directory). Without any output / surfaceOnly the OpenFOAM mesh goes to 'polyCase'.",
     "surfaceOnly": "surfaceOnly <file.vtk>: write only the surface mesh to this VTK file and stop after the surface "
@@ -171,6 +180,7 @@ DEFAULT_NOTES_TR: dict[str, str] = {
 TIP_ONLY_KEYS = frozenset({"diagSets", "diagFields"})
 
 _CATEGORY_EXACT = {
+    "region": "geometry", "regionTolerance": "geometry", "regionCheck": "geometry", "regionName": "records",
     "geometry": "geometry", "scale": "geometry", "patch": "geometry", "defaultPatch": "geometry",
     "minSize": "sizing", "maxSize": "sizing", "growthRate": "sizing", "curvatureAngle": "sizing",
     "faceSizing": "sizing", "faceSizeRatio": "sizing", "faceSize": "sizing", "bodySize": "sizing",

@@ -509,6 +509,29 @@ Nerede görülür:
 
 Ayrıntı: `bilesenler\polymesher\docs\tani_ciktilari.md`.
 
+## 5f. Çok bölgeli (CHT) ağ: gaz ve metal birlikte
+
+Metalin içindeki ısı iletimi gazla birlikte çözülecekse ağ iki (ya da daha çok) bölgeli üretilir. Geometride gaz ve metal ayrı
+katılar olmalı ve birbirine değmelidir.
+
+1. Ağ hücresini açın (MiHAD Mesher) ve geometriyi içe aktarın. Katılar birbirine değiyorsa program çok bölgeli ağı önerir;
+   kullanmak için **Çok bölgeli ağ (akışkan + katı, CHT)** kutusunu işaretleyin (kendiliğinden işaretlenmez).
+2. Program her katı için bölge adını ve türünü (akışkan / katı) nedeniyle birlikte önerir. Emin olmadıklarını belirtir.
+   CAD'de katılara `gaz`, `metal` gibi adlar verirseniz ya da giriş / çıkış bölgelerini tanımlarsanız öneri kesinleşir.
+   Gerekirse tabloyu değiştirin ve **Öneriyi Onayla**'ya basın; onaydan önce hacim ağı üretilmez. İsterseniz bölgeye özel boy
+   ve metal kalınlığı boyunca hücre sayısı girin.
+3. Ortak duvarlar kendiliğinden bulunup listelenir ve bölgeler değişince yenilenir. Listedeki adları sınır tabakası
+   yamalarında kullanabilirsiniz.
+4. Hacim ağını üretin. Bölgeler 3B görünümde ayrı ayrı gösterilip gizlenebilir.
+
+Her bölgenin ağı `constant\<bölge>\polyMesh` altına, bölge listesi `constant\regionProperties` dosyasına yazılır. Ortak
+duvarın iki tarafındaki yüzler birebir aynıdır. Aynı ayarlar `region` cfg satırlarıyla ya da polymesher MCP araçlarıyla da
+verilebilir.
+
+Sınırlar: MiHAD CFD Corrected arayüzü çok bölgeli vakayı henüz kurmaz; Kurulum hücresi bunu açık bir iletiyle bildirir. Yerel
+yeniden ağlama ve Fluent `.msh` bu kipte yoktur. Güncel `polyMesher.exe` gerekir. Ayrıntı:
+`bilesenler\polymesher\docs\cht_cok_bolge.md`.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

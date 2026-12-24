@@ -85,7 +85,26 @@ class OccGeom final : public kern::Geom
         }
         TopoDS_Shape root;
         std::map<int, std::string> solidNames; // TopExp_Explorer SOLID order -> XCAF label name
-        if (fmt == "step") root = readStep(fileName, solidNames);
+        if (fmt == "step")
+        {
+            root = readStep(fileName, solidNames);
+            if (root.IsNull() || !TopExp_Explorer(root, TopAbs_SOLID).More())
+            {
+                // katilari ortak yuz paylasan STEP (NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION): OCCT bunu varsayilan ayarda
+                // kati olarak okumaz.  Yalniz kati bulunamadiginda ve daha cok kati veriyorsa bu ayarla yeniden okunur.
+                const int before = Interface_Static::IVal("read.step.nonmanifold");
+                Interface_Static::SetIVal("read.step.nonmanifold", 1);
+                std::map<int, std::string> names2;
+                TopoDS_Shape r2;
+                auto kept = pendingFaceNames_;
+                pendingFaceNames_.clear();
+                try { r2 = readStep(fileName, names2); }
+                catch (const std::exception&) { r2.Nullify(); }
+                Interface_Static::SetIVal("read.step.nonmanifold", before);
+                if (!r2.IsNull() && TopExp_Explorer(r2, TopAbs_SOLID).More()) root = r2, solidNames = names2;
+                else pendingFaceNames_ = kept;
+            }
+        }
         else if (fmt == "brep")
         {
             BRep_Builder bb;
