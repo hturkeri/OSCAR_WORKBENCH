@@ -14271,7 +14271,7 @@ int main(int argc, char** argv)
                         "faces shared point by point;\n    %ld layer cells are transition cells (fewer layers than requested or a collapsed edge), "
                         "%ld side faces lie on neighbouring boundaries, %ld wall faces of the selected patches have no layer cell\n",
                         nCore, J.nBlCells, J.stacks.size(), J.nInterfaceFaces, J.nTransitionCells, J.nSideBoundaryFaces, J.nWallFacesNoLayers);
-            if (J.warpSplit.nFaces || J.warpSplit.nLeft)
+            if (J.warpSplit.nFaces)
                 std::printf("    warped wall polygons under thin layers: %ld columns cut into %ld along polygon diagonals (every layer kept), %ld pieces "
                             "without a better cut\n", J.warpSplit.nFaces, J.warpSplit.nPieces, J.warpSplit.nLeft);
             stages.end("BLJOIN", "katman_hucresi=" + std::to_string(J.nBlCells) + " gecis_hucresi=" + std::to_string(J.nTransitionCells));

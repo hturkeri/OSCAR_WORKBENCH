@@ -471,6 +471,11 @@ hücrenin çok yassı olmasından (kalınlık / en ≈ 1/1000) gelir ve yalnız 
   tabakayı inceltir (CRM: 182.701 sütunun 121.367'si), halkadan halkaya gevşetilince CRM'de hatalı hücreyi 3.271'den
   8.771'e çıkardı. `layerWarpSplit` bu tür yüzleri de açı ölçütüyle böler, ama küçük yüzeyin yerini tutmaz.
 
+Sonuç (tam CRM, 35 katman, 251.724 sütunun hepsinde): sınır dışı hücre 5.548 → 505, geçersiz yüz 2.428 → 0. Bunun için
+pilonun bıçak kenarı ve ön ucu, gövde kuyruğu 12 mm, kanat kökünün önü 10 mm yüzey hücresiyle örüldü. Kalanların çoğu gövde
+kuyruğunun iki sivri ucundadır: kama açısı orada 17 derecenin altına iner ve sırtın iki yanındaki hücrelerin merkezlerini
+birleştiren doğru ortak yüzün uzağından geçer (çarpıklık). Yüzey hücresi 6-60 mm arasında denendi, hiçbiri sıfırlamadı.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
