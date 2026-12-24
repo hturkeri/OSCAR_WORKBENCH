@@ -23,7 +23,8 @@ def result_paths(case: Path, include_zero: bool) -> list[Path]:
                 continue
         elif path.name != "foamstudio_residuals.json" or not path.is_file():
             continue
-        if path.is_symlink() or path.is_junction() or path.resolve(strict=True) != path:
+        # Path.is_junction exists from Python 3.12; resolve() also catches junctions before it.
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)() or path.resolve(strict=True) != path:
             raise ValueError(f"Refusing to replace redirected result path: {path}")
         paths.append(path)
     return paths

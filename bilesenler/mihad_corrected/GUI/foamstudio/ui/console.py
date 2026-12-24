@@ -1,6 +1,8 @@
 """Text console with command input (OSCAR transcript window)."""
 from __future__ import annotations
 
+from collections import deque
+
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QTextCursor, QFont, QTextCharFormat, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPlainTextEdit, QLineEdit, QHBoxLayout,
@@ -63,6 +65,10 @@ class Console(QWidget):
         self._hpos = 0
         self.input.installEventFilter(self)
         self._pending: list[tuple[str, str | None]] = []
+        # Lines written since begin_session() (same cap as the text widget): the case
+        # session file stores them so a reopened window shows the console as it was.
+        self.lines: deque[tuple[str, str | None]] = deque(maxlen=20000)
+        self.written = 0                    # lines written so far (session file: changed?)
         self._timer = QTimer(self)
         self._timer.setInterval(80)
         self._timer.timeout.connect(self._flush)
@@ -95,6 +101,25 @@ class Console(QWidget):
     # ------------------------------------------------------------------ #
     def write(self, text: str, color: str | None = None):
         self._pending.append((text, color))
+        self.lines.append((text, color))
+        self.written += 1
+
+    def begin_session(self):
+        """Start recording a new case's console lines (the widget text is kept)."""
+        self.lines.clear()
+
+    def session_lines(self) -> list[list]:
+        return [[t, c] for t, c in self.lines]
+
+    def restore_lines(self, lines) -> int:
+        """Write saved [text, color] lines back (invalid entries are skipped)."""
+        n = 0
+        for item in lines or []:
+            if isinstance(item, (list, tuple)) and item and isinstance(item[0], str):
+                color = item[1] if len(item) > 1 and isinstance(item[1], str) else None
+                self.write(item[0], color)
+                n += 1
+        return n
 
     def error(self, text: str):
         self.write(text, "#b00020")
@@ -123,4 +148,5 @@ class Console(QWidget):
 
     def clear(self):
         self._pending.clear()
+        self.lines.clear()
         self.text.clear()

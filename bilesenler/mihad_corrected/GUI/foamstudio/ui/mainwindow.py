@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import dataclasses
 import os
 import re
 import shutil
@@ -37,6 +38,7 @@ from ..core.runner import FoamRunner, FoamJob
 from ..core.stopcheck import check_before_close, check_stop, memory_target
 from .console import Console
 from .graphics import CaseData, GraphicsView
+from ..core.live_fields import LIVE_ALL
 from .icons import icon, app_icon
 from .outline import OutlineView
 from .plots import ResidualPlot, ReportPlot, XYPlot
@@ -47,13 +49,28 @@ from .dialogs.setup_dialogs import (ViscousDialog, MaterialDialog, CellZoneDialo
 from .dialogs.results_dialogs import (ParticlesDialog, ContoursDialog, VectorsDialog, PathlinesDialog,
                                       MeshDisplayDialog, XYPlotDialog, SurfaceDialog,
                                       IntegralsDialog, FluxesDialog, ForcesDialog,
-                                      ReportDefDialog, ResidualDialog, PatchDialog)
+                                      ReportDefDialog, ResidualDialog)
+from .dialogs.patch_dialogs import PatchDialog
 from .dialogs.misc_dialogs import PreferencesDialog, CasePreviewDialog, ABOUT, show_about
 from .widgets import FluentDialog
 from .fgm_actions import FGMActions
 from .live_view import LiveFieldDialog, LiveFieldMonitor
 
 RES_FILE = "foamstudio_residuals.json"
+# Console lines, report plots, graphics and dialog state of the case: a reopened window
+# (also after a MiHAD Workbench restart) continues where the last one stopped.
+SESSION_FILE = "foamstudio_session.json"
+LIVE_FRAME_FILE = "foamstudio_live.npz"     # last live field frame, shown again on reopen
+SESSION_GRAPHICS = ("contour", "vector", "pathline")
+
+
+def _float_or_none(name: str):
+    """Time folder name -> its value when it is a time after 0, else None."""
+    try:
+        t = float(name)
+    except ValueError:
+        return None
+    return t if t > 0 else None
 CONSTRAINT_MESH_TYPES = {"empty": "empty", "cyclic": "cyclic", "cyclicAMI": "cyclic",
                          "cyclicACMI": "cyclic", "cyclicSlip": "cyclic", "wedge": "wedge",
                          "processor": "constraint", "processorCyclic": "constraint"}
@@ -106,6 +123,30 @@ def _workbench_setup_case() -> bool:
     return os.environ.get("MIHAD_CFD_WB_KURULUM", "") == "1"
 
 
+def _is_time_name(name: str) -> bool:
+    try:
+        float(name)
+        return True
+    except ValueError:
+        return False
+
+
+def _signature_changes(old, new, prefix: str = "", depth: int = 3) -> list[str]:
+    """Dotted names of the restart-signature entries that differ (for the Calculate message)."""
+    if isinstance(old, dict) and isinstance(new, dict) and depth > 0:
+        out = []
+        for k in sorted(set(old) | set(new), key=str):
+            out += _signature_changes(old.get(k), new.get(k), f"{prefix}{k}.", depth - 1)
+        return out
+    if isinstance(old, list) and isinstance(new, list) and depth > 0 and len(old) == len(new):
+        out = []
+        for i, (a, b) in enumerate(zip(old, new)):
+            name = (a.get("name") if isinstance(a, dict) else None) or str(i)
+            out += _signature_changes(a, b, f"{prefix}{name}.", depth - 1)
+        return out
+    return [] if old == new else [prefix.rstrip(".") or "settings"]
+
+
 class MainWindow(FGMActions, QMainWindow):
     def __init__(self, settings, inst: FoamInstallation | None):
         super().__init__()
@@ -139,6 +180,12 @@ class MainWindow(FGMActions, QMainWindow):
         self.residual_history: list[dict] = []
         self.report_plots: dict[str, ReportPlot] = {}
         self.report_values: dict[str, dict[int, dict]] = {}
+        self.report_points: dict[str, list[list]] = {}     # plotted report points (session file)
+        self._session_mark = None
+        self._session_timer = QTimer(self)
+        self._session_timer.setInterval(20000)
+        self._session_timer.timeout.connect(lambda: self._save_session(only_if_changed=True))
+        self._session_timer.start()
         self.fo_map: dict[str, tuple[str, str | None]] = {}
         self.dialog_state: dict[str, dict] = {}
         self._stop_requested = False
@@ -147,6 +194,10 @@ class MainWindow(FGMActions, QMainWindow):
         self._pause_state = "running"
         self._memory_pause = False
         self._live_snapshot = None
+        self._paused_time: str | None = None
+        self._after_solver_exit = None      # Patch while paused: runs once the solver has exited
+        self._patch_resume: dict | None = None   # Resume after such a patch: the end of the paused run
+        self._discard_confirmed = False     # Reset / Initialize on a paused run: asked once, before the stop
         self._live_write_timer = QTimer(self)
         self._live_write_timer.setSingleShot(True)
         self._live_write_timer.setInterval(800)
@@ -212,6 +263,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.gtabs.setObjectName("GraphicsTabs")
         self.gtabs.setTabsClosable(True)
         self.gtabs.tabCloseRequested.connect(self._close_tab)
+        self.gtabs.currentChanged.connect(self._live_tab_shown)
         self.graphics = GraphicsView()
         self.graphics.message.connect(lambda m: self.console.write(m))
         self.graphics.data_loaded.connect(self._graphics_loaded)
@@ -219,6 +271,12 @@ class MainWindow(FGMActions, QMainWindow):
         # Live field: contours refreshed from the running solver's memory (no result files)
         self._livefield_arm = False
         self._livefield_run = None
+        # One tab per published live field ("Live T", "Live p" ...): drawn when shown, from the last frame.
+        self.live_tabs: dict[str, GraphicsView] = {}
+        self._live_tabs_closed: set[str] = set()
+        self._live_last = None                      # (frame, draw) last received
+        self._live_geom_seq = 0                     # bumped on every new live geometry
+        self._live_saved = None                     # frame last written to LIVE_FRAME_FILE
         self.live_monitor = LiveFieldMonitor(self._livefield_token, self)
         self.live_monitor.frame.connect(self._livefield_frame)
         self.live_monitor.status.connect(self._livefield_status)
@@ -265,6 +323,8 @@ class MainWindow(FGMActions, QMainWindow):
         fm.addAction(icon("box"), "Generate Box / Channel Mesh...", self.generate_box_mesh)
         fm.addSeparator()
         fm.addAction(icon("save"), "Write Case", self.write_case, QKeySequence.Save)
+        fm.addAction(icon("save"), "Write Data", self.write_data, QKeySequence("Ctrl+Alt+S"))
+        fm.addAction(icon("save"), "Write Case && Data", self.write_case_data, QKeySequence("Ctrl+Shift+S"))
         if _designloop_target():
             fm.addAction(icon("save"), "Save for designLoop", self.save_for_designloop)
         fm.addAction(icon("files"), "Preview Case Files...", self.preview_case)
@@ -586,6 +646,11 @@ class MainWindow(FGMActions, QMainWindow):
         w = self.gtabs.widget(idx)
         if w in (self.graphics, self.residual_plot):
             return
+        for k, v in list(self.live_tabs.items()):
+            if v is w:
+                self._live_tabs_closed.add(k)       # stays closed until Display is pressed again
+                self._remove_live_tab(k)
+                return
         for k, v in list(self.report_plots.items()):
             if v is w:
                 del self.report_plots[k]
@@ -622,8 +687,9 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _busy_changed(self, busy: bool):
         paused = busy and self._pause_state == "paused"
+        resume = paused or (not busy and getattr(self, "_patch_resume", None) is not None)
         self.rb_calc.setEnabled(not busy or paused)
-        self.rb_calc.setText("Resume" if paused else "Calculate")
+        self.rb_calc.setText("Resume" if resume else "Calculate")
         self.rb_stop.setEnabled(busy and self.solver_running and self._pause_state == "running")
         self.pages["run-calculation"].set_running(busy and self.solver_running)
         if busy:
@@ -704,7 +770,11 @@ class MainWindow(FGMActions, QMainWindow):
             i = self.gtabs.indexOf(w)
             if i >= 0:
                 self.gtabs.removeTab(i)
+        for k in list(getattr(self, "live_tabs", {})):
+            self._remove_live_tab(k)
+        self._live_last = None
         self.report_values = {}
+        self.report_points = {}
         self.mesh_info = None
         self.graphics.clear_case()
         self.dialog_state.get("mesh", {}).pop("surfaces", None)
@@ -737,9 +807,12 @@ class MainWindow(FGMActions, QMainWindow):
         else:
             candidate = CaseModel(title=path.name, managed=False)
         selected_cores = self.model.run.cores
+        self._save_session()
         self._reset_session()
         self.case_dir = path
         self.runner.configure(self.inst, path)
+        session = self._read_session()
+        self._restore_console(session)
         self.model = candidate
         if not candidate.managed:
             self.console.warn("This case was not created with MiHAD CFD: the mesh and zones "
@@ -754,9 +827,11 @@ class MainWindow(FGMActions, QMainWindow):
             preview = self.settings.get("preview_boundary_on_open", False, bool)
             self.after_mesh_read(display=preview, announce=True)
         self._load_residual_history()
+        self._restore_session(session)
         self.dirty = core_count_changed
         self.refresh_all()
-        self.show_page("general")
+        page = session.get("page") if session else None
+        self.show_page(page if page in self.pages else "general")
         self._restart_field_baseline = self.writer().restart_field_signature()
         self._adopt_case_job()
 
@@ -768,6 +843,14 @@ class MainWindow(FGMActions, QMainWindow):
                       if p.is_dir() and re.fullmatch(r"processor\d+", p.name)]
         if forced:
             old_saved_count = self.model.run.cores
+            count = len(processors)
+            if (count > 1 and count != forced and count == old_saved_count
+                    and {p.name for p in processors} == {f"processor{i}" for i in range(count)}):
+                # The last calculation of this case ran on `count` cores and its results are in these
+                # processor folders: reopening keeps that count (it can still be changed under Run Calculation).
+                self.console.write(f"CPU cores: {count}, as in the last calculation of this case (processor "
+                                   f"folders). The MiHAD Workbench run location is {forced}.")
+                return False
             self.model.run.cores = forced
             if processors and len(processors) != forced:
                 self.console.warn(f"The case has {len(processors)} processor folders; MiHAD Workbench runs it on "
@@ -825,6 +908,47 @@ class MainWindow(FGMActions, QMainWindow):
         if not quiet:
             self.console.write(f"Writing \"{self.case_dir}\" ... Done.")
         return True
+
+    def _latest_result_time(self) -> tuple[float, str]:
+        """Latest solution time on disk and where it is (case folder or processor folders)."""
+        best, where = 0.0, ""
+        for folder, label in ((self.case_dir, "case folder"),
+                              (self.case_dir / "processor0", "processor folders")):
+            try:
+                for d in folder.iterdir():
+                    t = _float_or_none(d.name)
+                    if d.is_dir() and t is not None and t > best and ((d / "U").exists() or (d / "p").exists()):
+                        best, where = t, label
+            except OSError:
+                pass
+        return best, where
+
+    def write_data(self, quiet: bool = False) -> bool:
+        """Write Data: the solution and everything the window shows (console, residual and report
+        plots, graphics and live views, open tabs), so closing and reopening the case - also from
+        MiHAD Workbench - continues exactly from this moment."""
+        if not self.require_case():
+            return False
+        if self.solver_running:
+            self.console.warn("Write Data: the solver writes its fields at the write interval; the "
+                              "window state is saved now. Stop the calculation for the final fields.")
+        self._save_residual_history()            # also writes the session file and the live frame
+        t, where = self._latest_result_time()
+        try:
+            state = self._read_session()
+            state["data"] = {"time": t, "where": where, "saved": time.strftime("%Y-%m-%d %H:%M:%S")}
+            (self.case_dir / SESSION_FILE).write_text(json.dumps(state), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.critical(self, "Write Data", f"Writing failed:\n{exc}")
+            return False
+        if not quiet:
+            what = f"solution time {t:g} ({where})" if where else "no solution yet"
+            self.console.write(f"Writing data \"{self.case_dir}\": {what}, console, plots and "
+                               "displays ... Done.")
+        return True
+
+    def write_case_data(self) -> bool:
+        return self.write_case() and self.write_data()
 
     def save_for_designloop(self):
         """designLoop: write the case and hand its set-up (foamstudio.json model) to the workbench."""
@@ -1094,6 +1218,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.residual_history = []
         self.residual_plot.clear()
         self.report_values = {}
+        self.report_points = {}
         for plot in self.report_plots.values():
             plot.clear()
         self.graphics.data = None
@@ -1148,7 +1273,8 @@ class MainWindow(FGMActions, QMainWindow):
                 b.zone_type = guess_zone_type(p.name, p.type)
             new.append(b)
         self.model.boundaries = new
-        zones = info.cell_zones or ["fluid"]
+        # patch_ignition is the Patch's fgmIgnition cell set, not a material zone
+        zones = [z for z in info.cell_zones if z != self.AUTO_ZONE] or ["fluid"]
         oldz = {z.name: z for z in self.model.cell_zones}
         mat = self.model.materials[0].name
         self.model.cell_zones = [oldz.get(z) or CellZone(z, mat) for z in zones]
@@ -1729,7 +1855,13 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.exec()
 
     def initialize(self):
-        if not self.require_mesh() or not self.require_foam() or self.runner.busy:
+        if self._stop_paused_then_discard("Initialize", self.initialize):
+            return
+        if self.runner.busy:
+            QMessageBox.warning(self, "Initialize", "A calculation is running. Interrupt it first: a paused "
+                                                    "calculation is stopped and initialized here.")
+            return
+        if not self.require_mesh() or not self.require_foam():
             return
         if self.fgm_prepare_then(self.initialize):
             return
@@ -1741,12 +1873,8 @@ class MainWindow(FGMActions, QMainWindow):
             return
         for warning in w.fgm_pressure_warnings():
             self.console.warn(warning)
-        if w.latest_time() > 0:
-            r = QMessageBox.question(self, "Initialize", "Initialization will discard the "
-                                                         "current solution (time directories > 0)."
-                                                         " Continue?")
-            if r != QMessageBox.Yes:
-                return
+        if not self.confirm_discard_results("Initialize"):
+            return
         page = self.pages["initialization"]
         hybrid = self.model.init.method == "hybrid" and w.incompressible
         if hybrid and not self.inst.has_app("potentialFoam"):
@@ -1763,6 +1891,7 @@ class MainWindow(FGMActions, QMainWindow):
                                    f"k = {initial.k:.6g}, epsilon = {initial.epsilon:.6g}, "
                                    f"omega = {initial.omega:.6g}")
             w.remove_results()
+            self._clear_run_state()
             w.write_all(write_fields=True)
         except Exception as exc:  # noqa: BLE001
             page.set_initialization_status("Initialization failed while writing the case.")
@@ -1775,6 +1904,7 @@ class MainWindow(FGMActions, QMainWindow):
         for p in self.report_plots.values():
             p.clear()
         self.report_values = {}
+        self.report_points = {}
         self.bc_changed_since_run = False
         self._restart_field_baseline = w.restart_field_signature()
         self.model.save(self.case_dir)
@@ -1801,6 +1931,118 @@ class MainWindow(FGMActions, QMainWindow):
             self.reload_graphics()
         self.pages["run-calculation"].refresh()
 
+    # ---- discarding the results (Initialize / Reset) ------------------------
+    RUN_FILES = (SESSION_FILE, LIVE_FRAME_FILE, RES_FILE)
+
+    def _has_run_results(self) -> bool:
+        return bool(self.case_dir is not None and (self._results_exist() or self.model.iteration_count > 0
+                                                   or self.residual_history))
+
+    def _set_write_interval(self, value: int):
+        """Change writeInterval of the running case (runTimeModifiable: read at the next step)."""
+        p = self.case_dir / "system" / "controlDict" if self.case_dir is not None else None
+        try:
+            text = p.read_text(encoding="utf-8")
+            new, n = re.subn(r"^(\s*writeInterval\s+)[^;]*;", lambda m: f"{m.group(1)}{int(value)};",
+                             text, count=1, flags=re.M)
+            if n:
+                tmp = p.with_name(p.name + ".tmp")
+                tmp.write_text(new, encoding="utf-8")
+                os.replace(tmp, p)
+        except (OSError, AttributeError) as exc:
+            self.console.warn(f"Spray: could not schedule the final write ({exc}).")
+
+    def confirm_discard_results(self, title: str) -> bool:
+        """Ask before the results are deleted. True when there is nothing to delete or the user agrees."""
+        if self.solver_running or self.runner.busy:
+            QMessageBox.warning(self, title, "A calculation is running. Interrupt it first: a paused calculation "
+                                             "is stopped and reset here.")
+            return False
+        if not self._has_run_results() or self._discard_confirmed:
+            return True
+        it = self.model.iteration_count
+        r = QMessageBox.question(
+            self, title,
+            "The current results will be deleted:\n\n"
+            "  \u2022 solution data (time folders > 0 and processor folders)\n"
+            f"  \u2022 iteration count ({it}), residual and report plots, live view\n"
+            "  \u2022 solver logs (log.*) and the console\n\n"
+            "This cannot be undone. Continue?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return r == QMessageBox.Yes
+
+    def _clear_run_state(self):
+        """Everything of the previous runs except the case setup and 0/: counters, plots, live view,
+        saved session, solver logs and the console."""
+        ig = self.model.models.ignition
+        auto_off = ig.enabled and ig.shape == "cellZone"   # its start time belongs to the discarded run
+        if auto_off:
+            ig.enabled = False
+        self.model.iteration_count = 0
+        self.residual_history = []
+        self.residual_plot.clear()
+        for p in self.report_plots.values():
+            p.clear()
+        self.report_values = {}
+        self.report_points = {}
+        for k in list(getattr(self, "live_tabs", {})):
+            self._remove_live_tab(k)
+        self._live_tabs_closed = set()
+        self._live_last = None
+        self._live_saved = None
+        self._livefield_arm = False
+        # Graphics tab: drop the old (live) display; the next reload draws the mesh.
+        g = self.graphics
+        g._live_frame = None
+        g._live_items = {}
+        g._live_droplets = None
+        self._live_drop_key = None
+        if self.case_dir is not None:
+            for f in (self.case_dir / "postProcessing" / "liveDroplets").glob("*"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+        g.current = ("mesh", {})
+        try:
+            g._reset_scene()
+            g.plotter.render()
+        except Exception:  # noqa: BLE001 - a display problem must never stop the reset
+            pass
+        g.reset_view_on_next_draw()
+        if self.case_dir is not None:
+            files = [self.case_dir / n for n in self.RUN_FILES] + list(self.case_dir.glob("log.*"))
+            for f in files:
+                try:
+                    if f.is_file() and not f.is_symlink():
+                        f.unlink()
+                except OSError as exc:
+                    self.console.warn(f"Could not delete {f.name}: {exc}")
+        self.console.clear()
+        if auto_off:
+            self.console.write("Automatic patch switched off (results reset); apply it again from Patch.")
+
+    def reset_solution(self):
+        """Solution > Initialization > Reset: initial values back to their defaults and, after
+        confirmation, the results of the previous runs deleted."""
+        if self._stop_paused_then_discard("Reset", self.pages["initialization"].reset):
+            return False
+        if not self.confirm_discard_results("Reset"):
+            return False
+        had = self._has_run_results()
+        if had:
+            try:
+                self.writer().remove_results()
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.critical(self, "Reset", f"Could not delete the results:\n{exc}")
+                return False
+            self._clear_run_state()
+            self.model.save(self.case_dir)
+            self.console.write("Solution reset: results, iteration count, plots and logs deleted.")
+            self.reload_graphics(mesh_view=True)
+            self.pages["run-calculation"].refresh()
+        return True
+
     def dlg_patch(self):
         if not self.require_mesh() or not self.require_foam():
             return
@@ -1819,18 +2061,386 @@ class MainWindow(FGMActions, QMainWindow):
             if f != "nut":
                 fields.append((f, f))
         b = self.graphics.data.bounds() if self.graphics.data else None
-        dlg = PatchDialog(fields, b, self)
-        if not dlg.exec():
+        state = self.dialog_state.setdefault("patch", {})
+        try:
+            dt = w.spray_time_step() if w.spray else float(self.model.run.time_step)
+        except Exception:
+            dt = None
+        dlg = PatchDialog(fields, self.model.regions, values=state.get("values"),
+                          selected=state.get("selected"), bounds=b, parent=self, time_step=dt,
+                          iterations=state.get("iterations", 50), auto_status=self._auto_patch_status())
+
+        def remember():
+            state["values"] = dict(dlg.values)
+            state["selected"] = [r.name for r in dlg.selected_regions()]
+            state["iterations"] = dlg.auto_n.value()
+
+        def regions_changed(regions):
+            self.model.regions = list(regions)
+            self._set_dirty_keep_fields()
+            remember()
+
+        def busy():
+            if self.runner.busy or self.solver_running:
+                QMessageBox.warning(dlg, "Patch", "A job is running. Patch after it finishes "
+                                                  "(or Interrupt it: a paused calculation can be patched).")
+                return True
+            return False
+
+        def run_patch(spec):
+            remember()
+            if self._can_patch_paused():
+                self._stop_paused_for_patch(lambda: run_patch(spec))
+                return
+            if busy():
+                return
+            self._run_patch(spec, dlg)
+
+        def stop_auto():
+            ig = self.model.models.ignition
+            if ig.enabled and ig.shape == "cellZone":
+                ig.enabled = False
+                self._set_dirty_keep_fields()
+                self.console.write("Automatic patch switched off.")
+            dlg.set_auto_status(self._auto_patch_status())
+
+        dlg.patch.connect(run_patch)
+        dlg.stop_auto.connect(stop_auto)
+        dlg.regions_changed.connect(regions_changed)
+        dlg.finished.connect(lambda *_: remember())
+        dlg.exec()
+
+    AUTO_ZONE = "patch_ignition"
+
+    # ---- Patch while the calculation is paused ------------------------------
+    # The paused solver keeps its fields in memory and reads fgmIgnitionProperties and the cell zones
+    # only at start-up, so a patch cannot reach it. Patch therefore asks the paused solver to write its
+    # fields and exit (the same checkpoint as closing a paused calculation), applies the patch to that
+    # time, and Resume starts the solver again from the patched fields up to the end of the paused run.
+    def _can_patch_paused(self) -> bool:
+        return (self._pause_state == "paused" and self._pause_file is not None
+                and self.runner.busy and not self._watch_external)
+
+    def _paused_run_end(self) -> dict | None:
+        """endTime / deltaT of the paused run (controlDict), so Resume runs only what was left."""
+        try:
+            text = (self.case_dir / "system" / "controlDict").read_text(encoding="utf-8")
+            end = float(re.search(r"(?m)^\s*endTime\s+([^;\s]+)\s*;", text).group(1))
+            dt = float(re.search(r"(?m)^\s*deltaT\s+([^;\s]+)\s*;", text).group(1))
+        except (OSError, AttributeError, ValueError):
+            return None
+        return {"end": end, "dt": dt} if dt > 0 else None
+
+    def _stop_paused_then(self, then, resume: bool, note: str) -> bool:
+        """Ask the paused solver to write its fields and exit; *then* runs once it has exited. *resume*:
+        Resume afterwards continues the paused run (Patch); otherwise the run ends (Reset / Initialize)."""
+        pause = self._pause_file
+        try:
+            pause.with_name(pause.name + "-stop").touch()
+        except OSError as exc:
+            self.console.error(f"Could not stop the paused solver: {exc}")
+            return False
+        self._patch_resume = self._paused_run_end() if resume else None
+        self._after_solver_exit = then
+        self._after_exit_resume = resume
+        self._pause_state = "patching"
+        self._busy_changed(True)
+        self.console.write(note)
+        return True
+
+    def _stop_paused_for_patch(self, then) -> bool:
+        at = f" at time {self._paused_time}" if self._paused_time else ""
+        return self._stop_paused_then(then, True, f"Patch: the paused solver writes its fields{at} and exits; "
+                                      "the patch is applied to them and Resume continues from the patched fields.")
+
+    def _stop_paused_then_discard(self, title: str, then) -> bool:
+        """Reset / Initialize while the calculation is paused: after confirmation the paused solver is stopped
+        and *then* (Reset / Initialize) runs without asking again. True when the call was handled here."""
+        if not self._can_patch_paused():
+            return False
+        r = QMessageBox.question(
+            self, title,
+            "The calculation is paused. The paused solver will be stopped and the current results deleted:\n\n"
+            "  \u2022 solution data (time folders > 0 and processor folders)\n"
+            f"  \u2022 iteration count ({self.model.iteration_count}), residual and report plots, live view\n"
+            "  \u2022 solver logs (log.*) and the console\n\n"
+            "This cannot be undone. Continue?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return True
+
+        def go():
+            self._discard_confirmed = True
+            try:
+                then()
+            finally:
+                self._discard_confirmed = False
+
+        self._stop_paused_then(go, False, f"{title}: stopping the paused solver first ...")
+        return True
+
+    def _run_after_solver_exit(self):
+        if self.runner.busy:                 # remaining steps of the job chain
+            QTimer.singleShot(200, self._run_after_solver_exit)
             return
-        reg = dlg.region()
-        if reg["field"] == "p" and w.buoyant:
-            reg["field"] = "p_rgh"
-        w.write_set_fields_dict([reg])
-        self.console.write(f"Patching {reg['field']} = {reg['value']} in {reg['shape']} ...")
-        self.runner.submit(FoamJob("setFields", [], log_name="log.setFields",
-                                   on_done=lambda c: (self.console.write(
-                                       "Patch done." if c == 0 else "setFields failed."),
-                                       self.reload_graphics())))
+        then, self._after_solver_exit = self._after_solver_exit, None
+        target, self._stop_target = self._stop_target, None
+        if then is None:
+            return
+        if self._memory_pause and target is not None and getattr(self, "_after_exit_resume", True):
+            try:
+                if isinstance(self, QMainWindow):
+                    check_before_close(self, target)
+                else:
+                    check_stop(target)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._patch_resume = None
+                self._busy_changed(False)
+                message = (f"The solver exited, but its checkpoint could not be verified, so the patch was "
+                           f"not applied.\n{exc}")
+                self.console.error(message)
+                QMessageBox.critical(self, "Patch", message)
+                return
+        then()
+        self._busy_changed(self.runner.busy)
+
+    def _auto_patch_status(self) -> str:
+        ig = self.model.models.ignition
+        if not (ig.enabled and ig.shape == "cellZone"):
+            return ""
+        regs = ", ".join(ig.regions) or ig.zone
+        return (f"On: {regs}; C (normalized) = {ig.progress:g}, Zmean = {ig.mixture_fraction:g}, every iteration "
+                f"from t = {ig.start_time:g} s to {ig.start_time + ig.duration:g} s.")
+
+    def _patch_time_dirs(self) -> tuple[list[Path], str | None]:
+        """Time folders a patch must change: the latest time of every processor folder of a decomposed run
+        (the next Calculate continues from them), else the latest serial time."""
+        procs = sorted(self.case_dir.glob("processor[0-9]*"))
+        ptimes = [d.name for d in procs[0].iterdir() if d.is_dir() and _is_time_name(d.name)] if procs else []
+        if ptimes:
+            latest = max(ptimes, key=float)
+            try:                                # spray: a time without injection history is not used
+                restart = self.writer().parallel_restart_time(len(procs))
+            except (ValueError, OSError):
+                restart = None
+            if restart is not None and restart in ptimes:
+                latest = restart
+            return [p / latest for p in procs], latest
+        t = self.writer().latest_time_dir()
+        return ([self.case_dir / t] if t is not None else []), t
+
+    def _submit_set_fields(self, dict_path: Path, on_done):
+        """setFields on the latest time (controlDict startFrom latestTime for the job, then restored); in
+        parallel on the processor folders of a decomposed run."""
+        dirs, latest = self._patch_time_dirs()
+        cdict = self.case_dir / "system" / "controlDict"
+        saved = cdict.read_text(encoding="utf-8") if cdict.exists() else None
+        if saved is not None:
+            text = re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1latestTime;", saved, count=1)
+            if latest is not None and any(d.parent.name.startswith("processor") for d in dirs):
+                # the checkpoint the next Calculate continues from (can be older than the newest folder)
+                text = re.sub(r"(?m)^(\s*startFrom\s+)[^;]*;", r"\1startTime;", text, count=1)
+                text, n = re.subn(r"(?m)^(\s*startTime\s+)[^;]*;", lambda m: f"{m.group(1)}{latest};",
+                                  text, count=1)
+                if not n:
+                    text = re.sub(r"(?m)^(\s*startFrom\s+startTime;)", lambda m: f"{m.group(1)}\nstartTime       "
+                                  f"{latest};", text, count=1)
+            cdict.write_text(text, encoding="utf-8")
+
+        def done(code):
+            if saved is not None:
+                cdict.write_text(saved, encoding="utf-8")
+            on_done(code)
+
+        args = ["-dict", to_native_path(dict_path)]
+        procs = [d.parent for d in dirs if d.parent.name.startswith("processor")]
+        if not procs:
+            self.runner.submit(FoamJob("setFields", args, log_name="log.setFields", on_done=done))
+            return
+        self.console.write(f"Patch: decomposed case, patching the processor folders at time {latest} "
+                           f"({len(procs)} processes).")
+        inst, case = self.inst, to_native_path(self.case_dir)
+        self.runner.submit(FoamJob("setFields", ["-n", str(len(procs)), to_native_path(inst.exe("setFields")),
+                                                 "-parallel", *args, "-case", case],
+                                   program=str(inst.mpi_bin / "mpiexec.exe"), env=inst.environment(),
+                                   add_case_arg=False, log_name="log.setFields", on_done=done,
+                                   **({"inherit_environment": False}
+                                      if "inherit_environment" in getattr(FoamJob, "__dataclass_fields__", {})
+                                      else {})))
+
+    def _set_dirty_keep_fields(self):
+        """Patch / region edits: unsaved, but no boundary or field-defining setting changed, so the next
+        Calculate must not rebuild the processor folders from the (unpatched) root case."""
+        bc = self.bc_changed_since_run
+        self.set_dirty()
+        self.bc_changed_since_run = bc
+
+    def _auto_patch_check(self, spec: dict, parent) -> dict | None:
+        """Automatic patch (fgmIgnition) settings of a Patch, None (after a message) when not possible."""
+        w = self.writer()
+        vals = spec["values"]
+        if w.solver != "simpleSprayFGMFOAM":
+            QMessageBox.warning(parent, "Patch", "Automatic patch is applied by simpleSprayFGMFOAM (FGM with "
+                                                 "spray, steady carrier) only.")
+            return None
+        z, zv, c = float(vals["Zmean"]), float(vals.get("Zvar", 0.0)), float(vals["C"])
+        try:
+            t = w.require_table()
+            cu, cb = t.progress_bounds(z, zv)
+            st = w.patch_state(vals)
+        except Exception as exc:
+            QMessageBox.warning(parent, "Patch", str(exc))
+            return None
+        if not (0 <= z <= 1 and 0 <= c <= 1 and 0 <= zv <= z * (1 - z)):
+            QMessageBox.warning(parent, "Patch", "0 <= Zmean <= 1, 0 <= C <= 1 and 0 <= Zvar <= Zmean(1-Zmean) "
+                                                 "are required.")
+            return None
+        if cb - cu <= 1e-12:
+            QMessageBox.warning(parent, "Patch", f"Zmean = {z:g} is not combustible in the FGM table "
+                                                 "(burnt and unburnt progress are equal): choose another value.")
+            return None
+        return {"z": z, "zv": zv, "c": c, "st": st, "n": int(spec["iterations"]), "dt": w.spray_time_step()}
+
+    def _remove_markers(self, dirs):
+        from ..core import patchzone as pz
+        for d in dirs:
+            try:
+                pz.remove_marker(d)
+            except OSError as exc:
+                self.console.warn(f"Patch: could not delete the temporary {pz.MARKER} in {d}: {exc} "
+                                  "(harmless, the solver does not read it).")
+
+    def _mark_patch_cells(self, spec: dict, then, extra: dict | None = None, parent=None) -> bool:
+        """setFields marks the cells of the Patch regions (the solver's cell-centre test) in a copy of a
+        scalar field, also setting the *extra* values (U) there. then(dirs, cells, sizes, global_cells,
+        latest): marked cells per patched time folder, their cell counts and, for a decomposed case, the
+        global cell labels."""
+        from ..core import patchzone as pz
+        w = self.writer()
+        parent = parent or self
+        dirs, latest = self._patch_time_dirs()
+        if not dirs:
+            QMessageBox.information(parent, "Patch", "Initialize the solution first.")
+            return False
+        try:
+            for d in dirs:
+                pz.make_marker(d, pz.marker_template(d))
+            regs = [dict(dataclasses.asdict(r), values={pz.MARKER: pz.MARK, **(extra or {})})
+                    for r in spec["regions"]]
+            path = w.write_set_fields_dict(regs, name="setFieldsDict.patchZone")
+        except Exception as exc:
+            self._remove_markers(dirs)
+            QMessageBox.warning(parent, "Patch", f"Could not prepare the patch:\n{exc}")
+            return False
+
+        def done(code):
+            try:
+                if code:
+                    raise RuntimeError("setFields failed (see log.setFields).")
+                cells = [pz.marked_cells(d) for d in dirs]
+                sizes = [pz.marker_size(d) for d in dirs]
+                glob = None
+                if any(d.parent.name.startswith("processor") for d in dirs):
+                    glob = [pz.proc_addressing(d.parent / "constant" / "polyMesh")[c] for d, c in zip(dirs, cells)]
+            except Exception as exc:  # noqa: BLE001
+                self._remove_markers(dirs)
+                self.console.error(f"Patch: {exc}")
+                return
+            self._remove_markers(dirs)
+            try:
+                then(dirs, cells, sizes, glob, latest)
+            except Exception as exc:  # noqa: BLE001 - report, never leave the dialog in a half state
+                self.console.error(f"Patch: {exc}")
+
+        self._submit_set_fields(path, done)
+        return True
+
+    def _run_patch(self, spec: dict, dlg=None):
+        """Patch: the larger value wins in the selected regions (C as normalized progress), in every
+        patched time folder and, for a decomposed case, also in the root case's copy of that time (a later
+        decomposePar keeps the patch). With "Patch every iteration" the same cells become the fgmIgnition
+        cell zone."""
+        import numpy as np
+        w = self.writer()
+        parent = dlg or self
+        values = dict(spec["values"])
+        auto = None
+        if spec.get("auto"):
+            auto = self._auto_patch_check(dict(spec, iterations=spec["auto"]), parent)
+            if auto is None:
+                return
+        vals = ", ".join(f"{k} = {v}" for k, v in values.items())
+        names = [r.name for r in spec["regions"]]
+        self.console.write(f"Patching {vals} in {', '.join(names)} (a cell keeps a larger value) ...")
+        extra = {"U": values["U"]} if "U" in values else None
+
+        def then(dirs, cells, sizes, glob, latest):
+            scal = {k: v for k, v in values.items() if k != "U"}
+            changed = sum(w.apply_patch_max(d, c, n, scal) for d, c, n in zip(dirs, cells, sizes))
+            root = self.case_dir / str(latest) if latest is not None else None
+            if glob is not None and root is not None and root.is_dir() and any(root.glob("*")):
+                gcells = np.unique(np.concatenate(glob)) if glob else np.zeros(0, np.int64)
+                try:
+                    w.apply_patch_max(root, gcells, int(sum(sizes)), scal)
+                except Exception as exc:  # noqa: BLE001
+                    self.console.warn(f"Patch: the root case copy of time {latest} was not patched ({exc}); "
+                                      "use Results > Reconstruct Case before changing boundary conditions.")
+            total = int(sum(len(c) for c in cells))
+            self.console.write(f"Patch done: {total} cells in the regions, {changed} changed "
+                               f"(the others already had larger values).")
+            if auto is not None:
+                self._enable_auto_patch(spec, auto, dirs, cells, glob, latest, dlg)
+            self.reload_graphics()
+
+        self._mark_patch_cells(spec, then, extra=extra, parent=parent)
+
+    def _start_auto_patch(self, spec: dict, dlg=None):
+        """Automatic patch only (no field change now): the selected regions become a cellZone and the
+        solver's fgmIgnition raises C and Zmean there every iteration for the given duration."""
+        parent = dlg or self
+        auto = self._auto_patch_check(spec, parent)
+        if auto is None:
+            return
+        names = [r.name for r in spec["regions"]]
+        self.console.write(f"Automatic patch: building cell zone '{self.AUTO_ZONE}' from {', '.join(names)} ...")
+        self._mark_patch_cells(
+            spec, lambda dirs, cells, sizes, glob, latest:
+            self._enable_auto_patch(spec, auto, dirs, cells, glob, latest, dlg), parent=parent)
+
+    def _enable_auto_patch(self, spec, auto, dirs, cells, glob, latest, dlg=None):
+        from ..core import patchzone as pz
+        import numpy as np
+        try:
+            if glob is not None:
+                for d, c in zip(dirs, cells):
+                    pz.retry_io(pz.write_cell_zone, d.parent / "constant" / "polyMesh", self.AUTO_ZONE, c)
+                total = np.sort(np.concatenate(glob)) if glob else np.zeros(0, np.int64)
+            else:
+                total = np.sort(np.concatenate(cells)) if cells else np.zeros(0, np.int64)
+            if len(total) == 0:
+                raise RuntimeError("the selected regions contain no cell centres.")
+            pz.retry_io(pz.write_cell_zone, self.case_dir / "constant" / "polyMesh", self.AUTO_ZONE, total)
+        except Exception as exc:  # noqa: BLE001
+            self.console.error(f"Automatic patch: {exc}")
+            return
+        names = [r.name for r in spec["regions"]]
+        z, zv, c, st, n, dt = auto["z"], auto["zv"], auto["c"], auto["st"], auto["n"], auto["dt"]
+        ig = self.model.models.ignition
+        ig.enabled, ig.shape, ig.zone, ig.regions = True, "cellZone", self.AUTO_ZONE, names
+        ig.start_time, ig.duration = float(latest), n * dt
+        ig.mixture_fraction, ig.variance, ig.progress = z, zv, c
+        ig.energy_mode = "adiabatic"
+        self._set_dirty_keep_fields()
+        temp = "" if st is None else f" (FGM table: T = {st['T']:.1f} K)"
+        self.console.write(f"Automatic patch on: {len(total)} cells; every iteration from t = {latest} s for "
+                           f"{n} iterations (to t = {ig.start_time + ig.duration:g} s) C and Zmean are raised "
+                           f"to C = {c:g} (normalized), Zmean = {z:g}{temp}; larger cell values are kept. "
+                           "Press Calculate.")
+        if dlg is not None:
+            try:
+                dlg.set_auto_status(self._auto_patch_status())
+            except RuntimeError:
+                pass
 
     # ================================================================== #
     # Run calculation
@@ -1850,6 +2460,9 @@ class MainWindow(FGMActions, QMainWindow):
             self._stop_target = None
             self._live_snapshot = None
             self._busy_changed(True)
+            return
+        if self._patch_resume is not None and not self.runner.busy:
+            self._resume_after_patch()
             return
         if not self.require_mesh() or not self.require_foam() or self.runner.busy:
             return
@@ -1881,6 +2494,12 @@ class MainWindow(FGMActions, QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Calculate", str(exc))
             return
+        skipped = getattr(w, "restart_skipped", None)
+        if w.restart_time is not None and skipped:
+            self.console.warn(
+                f"Time {skipped[-1]:g} has no spray injection history (it was not an autosave step); "
+                f"continuing from the last complete checkpoint, time {w.restart_time}. "
+                "The iterations after it are computed again.")
         baseline = getattr(self, "_restart_field_baseline", None)
         boundary_changed = self.bc_changed_since_run
         if baseline is not None:
@@ -1891,9 +2510,37 @@ class MainWindow(FGMActions, QMainWindow):
                 # A manual reconstruction already preserved this checkpoint.
                 w.restart_time = None
             else:
-                QMessageBox.warning(self, "Calculate",
-                    "Boundary or field-defining model settings changed. Use Results > Reconstruct Case once before "
-                    "restarting with changed boundary conditions. Existing processor results were preserved.")
+                changed = _signature_changes(baseline, w.restart_field_signature()) if baseline else []
+                what = f" ({', '.join(changed[:6])}{', ...' if len(changed) > 6 else ''})" if changed else ""
+                if changed:
+                    self.console.write(f"Changed since the case was opened / last run: {', '.join(changed)}")
+                r = QMessageBox.question(
+                    self, "Calculate",
+                    f"Boundary or field-defining model settings changed{what}.\n\n"
+                    f"The processor results of time {w.restart_time} (with any patch) are reconstructed into the "
+                    "case folder once, then the calculation continues from them with the changed settings.\n\n"
+                    "Reconstruct now and continue?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if r != QMessageBox.Yes:
+                    self.console.write("Calculate cancelled; processor results were preserved "
+                                       "(Results > Reconstruct Case, then Calculate).")
+                    return
+                if not self.inst.has_app("reconstructPar"):
+                    QMessageBox.warning(self, "Calculate", "reconstructPar is missing from the selected "
+                                                           "OpenFOAM installation.")
+                    return
+                t = str(w.restart_time)
+                self.console.write(f"Reconstructing time {t} into the case folder before the calculation ...")
+
+                def rebuilt(code):
+                    if code == 0 and self.writer().latest_time() >= float(t):
+                        QTimer.singleShot(0, self.calculate)
+                    else:
+                        self.console.error(f"reconstructPar failed (exit code {code}), see log.reconstructPar; "
+                                           "the calculation was not started.")
+
+                self.runner.submit(FoamJob("reconstructPar", ["-time", t], log_name="log.reconstructPar",
+                                           on_done=rebuilt))
                 return
         tdir = w.latest_time_dir()
         if tdir is None:
@@ -1940,6 +2587,33 @@ class MainWindow(FGMActions, QMainWindow):
         self._update_title()
         self._start_solver(w)
 
+    def _resume_after_patch(self):
+        """Resume after Patch on a paused calculation: a new solver run from the patched checkpoint up to
+        the end time of the paused run."""
+        plan, self._patch_resume = self._patch_resume, None
+        run, w = self.model.run, self.writer()
+        attr = "iterations" if w.steady else "n_time_steps"
+        try:
+            t0 = w.parallel_restart_time(run.cores) if run.cores > 1 else None
+            t0 = float(t0) if t0 is not None else w.latest_time()
+            n = int(round((plan["end"] - t0) / plan["dt"]))
+        except (ValueError, OSError, TypeError, KeyError, ZeroDivisionError):
+            n = 0
+        if n < 1 or (not w.steady and run.adaptive):
+            self.calculate()
+            return
+        old = getattr(run, attr)
+        setattr(run, attr, n)
+        self.console.write(f"Resume: {n} {'iterations' if w.steady else 'time steps'} left of the paused run.")
+        try:
+            self.calculate()
+        finally:
+            setattr(run, attr, old)
+            try:
+                self.model.save(self.case_dir)
+            except OSError:
+                pass
+
     def _wait_then_calc(self):
         if self.runner.busy:
             QTimer.singleShot(300, self._wait_then_calc)
@@ -1956,6 +2630,8 @@ class MainWindow(FGMActions, QMainWindow):
         self._stop_target = None
         self._memory_pause = False
         self._live_snapshot = None
+        self._paused_time = None
+        self._patch_resume = None
         # Detect support in the selected native binary so older installations
         # retain their existing write-and-stop behavior.
         if self.inst.windows_binaries and w.solver in {"simpleSprayFGMFOAM", "sprayFGMFoam"}:
@@ -1970,9 +2646,20 @@ class MainWindow(FGMActions, QMainWindow):
                                       transient=not w.steady)
         self.solver_running = True
         self._stop_requested = False
-        self._run_target = (self.model.iteration_count + self.model.run.iterations) if w.steady \
+        extra = 0
+        plan = w.spray_write_plan() if hasattr(w, "spray_write_plan") else None
+        self._spray_switch = None
+        if plan:
+            base = self.model.iteration_count - plan["start_index"]     # GUI iteration = index + base
+            note = ("" if plan["skipped"] is None else
+                    f" The autosave at iteration {plan['skipped'] + base} is skipped for it.")
+            self.console.write("Spray: the last iteration is written with its injection history, so the "
+                               "next Calculate continues from it." + note)
+            if plan["switch_after"] is not None:
+                self._spray_switch = (plan["switch_after"] + base, plan["final"])
+        self._run_target = (self.model.iteration_count + self.model.run.iterations + extra) if w.steady \
             else None
-        self._end_time = w.latest_time() + (self.model.run.time_step * self.model.run.n_time_steps)
+        self._end_time = w.latest_time() + (self.model.run.time_step * (self.model.run.n_time_steps + extra))
         self._labels: list[str] = []
         self._rows = 0
         self._t_last = None
@@ -1982,7 +2669,7 @@ class MainWindow(FGMActions, QMainWindow):
         self.gtabs.setCurrentWidget(self.residual_plot)
         self.console.write("")
         self.console.write(f"Calculating with {w.solver} "
-                           f"({'steady, ' + str(self.model.run.iterations) + ' iterations' if w.steady else 'transient, ' + str(self.model.run.n_time_steps) + ' time steps of ' + str(self.model.run.time_step) + ' s'}) ...")
+                           f"({'steady, ' + str(self.model.run.iterations + extra) + ' iterations' if w.steady else 'transient, ' + str(self.model.run.n_time_steps + extra) + ' time steps of ' + str(self.model.run.time_step) + ' s'}) ...")
         cores = self.model.run.cores
         if cores == 1:
             jobs = [FoamJob(w.solver, self._pause_args(), log_name=f"log.{w.solver}",
@@ -2174,6 +2861,7 @@ class MainWindow(FGMActions, QMainWindow):
             for lab, val in rec["r"].items():
                 self.residual_plot.add_point(lab, rec["i"], val)
         self.report_values = {}
+        self.report_points = {}
         for rp in self.report_plots.values():
             rp.clear()
 
@@ -2183,6 +2871,7 @@ class MainWindow(FGMActions, QMainWindow):
         name = self._pause_file.name
         if len(mk) >= 2 and mk[0] in ("OSCAR_PAUSED", "OSCAR_MEMORY_PAUSED") and mk[1] == name:
             self._stop_target = memory_target(self._pause_file, mk)
+            self._paused_time = mk[2] if len(mk) >= 3 else None
             if self._pause_state != "stopping":
                 self._pause_state = "paused"
             return True
@@ -2431,6 +3120,7 @@ class MainWindow(FGMActions, QMainWindow):
                     for event in self.parser.close():
                         self._handle_event(event, self.console.raw_toggle.isChecked())
                 self._flush_row(self.console.raw_toggle.isChecked())
+                self._paused_time = marker[2]
                 self.console.write(f"Paused at time {marker[2]}. Resume continues the same solver.")
                 def snapshot_ready():
                     if self._pause_state == "loading":
@@ -2485,6 +3175,10 @@ class MainWindow(FGMActions, QMainWindow):
                 for lab, val in rec.residuals.items():
                     self.residual_plot.add_point(lab, rec.iteration, val)
             self.model.iteration_count = rec.iteration
+            sw = getattr(self, "_spray_switch", None)
+            if sw is not None and rec.iteration > sw[0]:
+                self._spray_switch = None
+                self._set_write_interval(sw[1])
         elif kind == "report":
             rv = ev[1]
             if rv.name not in self.fo_map:
@@ -2503,14 +3197,14 @@ class MainWindow(FGMActions, QMainWindow):
                 sum_type = rep.operation in ("mass-flow-rate", "integral") or rep.kind == "force"
                 if len(per) == 1:
                     if rp:
-                        rp.add_point(rep_name, it, val)
+                        self._report_point(rp, rep_name, rep_name, it, val)
                 elif sum_type:
                     if rp:
-                        rp.add_point(rep_name, it, sum(per.values()))
+                        self._report_point(rp, rep_name, rep_name, it, sum(per.values()))
                 else:
                     if rp:
                         for s, v in per.items():
-                            rp.add_point(f"{rep_name}:{s}", it, v)
+                            self._report_point(rp, rep_name, f"{rep_name}:{s}", it, v)
         elif kind == "converged":
             self._flush_row(raw)
             self.console.write(f"\n  ! {ev[1]} solution is converged", "#2e7d32")
@@ -2566,6 +3260,7 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _solver_done(self, code: int, stage: str | None = None):
         stage = stage or self.writer().solver
+        patching = self._pause_state == "patching"
         for ev in (self.parser.close() if self.parser else []):
             self._handle_event(ev, self.console.raw_toggle.isChecked())
         self._flush_row(False)
@@ -2588,8 +3283,20 @@ class MainWindow(FGMActions, QMainWindow):
         self.pages["run-calculation"].set_running(False)
         fatal = getattr(self, "_last_fatal", None)
         self._last_fatal = None
-        completed = code == 0 and not self._stop_requested
-        if self._stop_requested:
+        completed = code == 0 and not self._stop_requested and not patching
+        if patching:
+            resume = getattr(self, "_after_exit_resume", True)
+            if self._after_solver_exit is not None and (code == 0 or not resume):
+                # Reset / Initialize delete the results: a failed stop checkpoint does not matter there
+                self.console.write("Paused solver stopped." if code == 0 else
+                                   f"Paused solver stopped (exit code {code}; its checkpoint is discarded).")
+                QTimer.singleShot(0, self._run_after_solver_exit)
+            else:
+                self._after_solver_exit = None
+                self._patch_resume = None
+                self.console.error(f"The paused solver did not stop cleanly (exit code {code}); "
+                                   f"nothing was changed. See log.{stage}.")
+        elif self._stop_requested:
             self.console.warn("Calculation stopped by the user.")
         elif code == 0:
             self.console.write("Calculation complete.", "#2e7d32")
@@ -2608,7 +3315,7 @@ class MainWindow(FGMActions, QMainWindow):
             pass
         self._write_debug_report()
         self.pages["run-calculation"].refresh()
-        if (self._pause_state != "stopping" or not self._memory_pause) and (
+        if not patching and (self._pause_state != "stopping" or not self._memory_pause) and (
                 self.graphics.data is not None or self.settings.get("display_mesh", True, bool)):
             self.reload_graphics(then=lambda: self.gtabs.setCurrentWidget(self.residual_plot))
         if completed:
@@ -2637,6 +3344,174 @@ class MainWindow(FGMActions, QMainWindow):
             (self.case_dir / RES_FILE).write_text(json.dumps(self.residual_history[-200000:]),
                                                   encoding="utf-8")
         except OSError:
+            pass
+        self._save_session()
+
+    # ------------------------------------------------------------------ #
+    # Session file: what the window showed, so close / reopen continues as it was.
+    # ------------------------------------------------------------------ #
+    def _report_point(self, rp, rep_name: str, label: str, it, val):
+        self.report_points.setdefault(rep_name, []).append([label, it, float(val)])
+        rp.add_point(label, it, val)
+
+    def _session_state(self) -> dict:
+        def jsonable(value):
+            try:
+                json.dumps(value)
+                return True
+            except (TypeError, ValueError):
+                return False
+        state = {"version": 1, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "console": self.console.session_lines(),
+                 "reports": self.report_points,
+                 "dialogs": {k: v for k, v in self.dialog_state.items() if jsonable(v)}}
+        page = self.pages_stack.currentWidget()
+        state["page"] = next((k for k, w in self.pages.items() if w is page), None)
+        tab = self.gtabs.currentWidget()
+        state["tab"] = ("graphics" if tab is self.graphics else "residuals" if tab is self.residual_plot
+                        else next((f"report:{k}" for k, w in self.report_plots.items() if w is tab),
+                                  next((f"live:{k}" for k, w in self.live_tabs.items() if w is tab), None)))
+        if (self.graphics.live_active or self.live_tabs) and self._live_last is not None:
+            state["live"] = {"graphics": self.graphics.live_active, "tabs": list(self.live_tabs),
+                             "closed": sorted(self._live_tabs_closed)}
+        kind, params = self.graphics.current
+        if kind in SESSION_GRAPHICS and self.graphics.data is not None and jsonable(params):
+            state["graphics"] = [kind, params]
+            try:
+                state["camera"] = [list(map(float, c)) for c in self.graphics.plotter.camera_position]
+            except Exception:  # noqa: BLE001 - no camera yet
+                pass
+        return state
+
+    def _save_session(self, only_if_changed: bool = False):
+        if self.case_dir is None or not self.case_dir.is_dir():
+            return
+        mark = (self.console.written, len(self.residual_history),
+                sum(len(v) for v in self.report_points.values()), id(self.case_dir),
+                id(self._live_last[0]) if self._live_last is not None else None)
+        if only_if_changed and mark == self._session_mark:
+            return
+        live = self._live_last[0] if self._live_last is not None else None
+        if live is not None and live is not self._live_saved:
+            try:
+                from ..core import live_fields
+                live_fields.save_frame(live, self.case_dir / LIVE_FRAME_FILE)
+                self._live_saved = live
+            except Exception:  # noqa: BLE001 - the session file is still written
+                pass
+        try:
+            state = self._session_state()
+            target = self.case_dir / SESSION_FILE
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, target)
+            self._session_mark = mark
+        except Exception:  # noqa: BLE001 - never break the GUI for the session file
+            pass
+
+    def _read_session(self) -> dict:
+        try:
+            data = json.loads((self.case_dir / SESSION_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _restore_console(self, session: dict):
+        self.console.begin_session()
+        if self.console.restore_lines(session.get("console")):
+            self.console.write(f"---- previous session (saved {session.get('saved', '?')}) ----",
+                               "#7a7a7a")
+
+    def _results_exist(self) -> bool:
+        def has_time(folder: Path) -> bool:
+            try:
+                return any(d.is_dir() and _float_or_none(d.name) is not None
+                           and ((d / "U").exists() or (d / "p").exists())
+                           for d in folder.iterdir())
+            except OSError:
+                return False
+        return self.case_dir is not None and (has_time(self.case_dir) or
+                                              (self.case_dir / "processor0").is_dir()
+                                              and has_time(self.case_dir / "processor0"))
+
+    def _restore_session(self, session: dict):
+        session = session or {}
+        dialogs = session.get("dialogs")
+        if isinstance(dialogs, dict):
+            for k, v in dialogs.items():
+                if isinstance(v, dict):
+                    self.dialog_state[k] = v
+        reports = session.get("reports")
+        if isinstance(reports, dict) and reports and self.model.reports:
+            try:
+                self._prepare_report_plots(self.writer())
+            except Exception:  # noqa: BLE001
+                pass
+            for name, points in reports.items():
+                rp = self.report_plots.get(name)
+                if rp is None or not isinstance(points, list):
+                    continue
+                for pt in points:
+                    if isinstance(pt, list) and len(pt) == 3:
+                        self._report_point(rp, name, str(pt[0]), pt[1], pt[2])
+        live = session.get("live")
+        live_shown = False
+        if isinstance(live, dict) and (self.case_dir / LIVE_FRAME_FILE).is_file():
+            from ..core import live_fields
+            frame = live_fields.load_frame(self.case_dir / LIVE_FRAME_FILE)
+            if frame is not None:
+                self._live_tabs_closed = set(live.get("closed") or [])
+                self._livefield_arm = bool(live.get("graphics", True))
+                if not live.get("graphics", True) and live.get("tabs"):
+                    self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+                    self._update_live_tabs(frame)
+                else:
+                    self._livefield_frame(frame)
+                self._live_saved = frame
+                live_shown = True
+                self.console.write(f"Live field of the previous session shown (iteration {frame.time_index}).")
+        tab = session.get("tab")
+        if isinstance(tab, str) and tab.startswith("live:") and tab[5:] in self.live_tabs:
+            self.gtabs.setCurrentWidget(self.live_tabs[tab[5:]])
+        target = (self.residual_plot if tab == "residuals" else
+                  self.report_plots.get(tab[7:]) if isinstance(tab, str) and tab.startswith("report:")
+                  else None)
+        if target is not None:
+            self.gtabs.setCurrentWidget(target)
+        graphics = session.get("graphics")
+        if (isinstance(graphics, list) and len(graphics) == 2 and graphics[0] in SESSION_GRAPHICS
+                and isinstance(graphics[1], dict) and self._results_exist()):
+            camera = session.get("camera")
+
+            def shown():
+                if isinstance(camera, list) and len(camera) == 3:
+                    try:
+                        self.graphics.plotter.camera_position = [tuple(c) for c in camera]
+                        self.graphics.plotter.render()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if target is not None:
+                    self.gtabs.setCurrentWidget(target)
+
+            self.graphics.current = (graphics[0], graphics[1])
+            self.console.write(f"Restoring the {graphics[0]} display of the previous session ...")
+            self.reload_graphics(then=shown, on_error=lambda: setattr(
+                self.graphics, "current", ("mesh", {})))
+        elif not live_shown and self._results_exist():
+            self.console.write("Loading the latest results for graphics ...")
+            self.reload_graphics(then=self._default_result_view)
+
+    def _default_result_view(self):
+        """Reopened case with results but no saved display: contours on the boundary zones."""
+        d = self.graphics.data
+        if d is None:
+            return
+        zt = self._zone_types()
+        names = [n for n in d.patches if zt.get(n, "wall") not in ("cyclic", "empty", "constraint", "wedge")]
+        key = "temperature" if "T" in d.fields else "velocity-magnitude"
+        try:
+            self.graphics.show_contours(key=key, surfaces=names or list(d.patches))
+        except Exception:  # noqa: BLE001 - the mesh view stays
             pass
 
     def _load_residual_history(self):
@@ -2777,11 +3652,14 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _livefield_apply(self, p: dict):
         live = self.model.live
-        changed = (live.enabled, live.interval, live.fields, live.surfaces, live.show) != \
-                  (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"])
-        live.enabled, live.interval, live.show = p["enabled"], p["interval"], p["show"]
+        drops = bool(p.get("droplets", getattr(live, "droplets", True)))
+        changed = (live.enabled, live.interval, live.fields, live.surfaces, live.show, live.droplets) != \
+                  (p["enabled"], p["interval"], p["fields"], p["surfaces"], p["show"], drops)
+        live.enabled, live.interval, live.show, live.droplets = p["enabled"], p["interval"], p["show"], drops
+        if not drops:
+            self._set_live_droplets(None)
         live.fields, live.surfaces = list(p["fields"]), list(p["surfaces"])
-        live.display = p["draw"].get("key", "")
+        live.display = p["draw"].get("key", "") if p["draw"].get("picked") else ""
         self.dialog_state["live"] = dict(p["draw"])
         if changed:
             self.set_dirty()
@@ -2792,6 +3670,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.warn("Live Field: select a plane or at least one boundary zone.")
             return
         self._livefield_arm = True
+        self._live_tabs_closed.clear()
         self.gtabs.setCurrentWidget(self.graphics)
         self.live_monitor.refresh()              # new quantity at once from the last frame, then live updates
         surfaces = {s["name"]: s for s in live.surfaces}
@@ -2809,7 +3688,7 @@ class MainWindow(FGMActions, QMainWindow):
         """Display quantity / colormap changed in the dialog: redraw from the last published frame now
         (the solver publishes every checked field; waiting for its next update is not needed)."""
         self.dialog_state["live"] = dict(draw)
-        self.model.live.display = draw.get("key", "")
+        self.model.live.display = draw.get("key", "") if draw.get("picked") else ""
         if self.graphics.live_active and self.live_monitor.current_status().attached:
             self._livefield_arm = True
             self.live_monitor.refresh()
@@ -2824,10 +3703,20 @@ class MainWindow(FGMActions, QMainWindow):
         self._livefield_msg = st.message
 
     def _livefield_frame(self, frame):
+        self._update_live_droplets()
+        if frame.geometry_changed:
+            self._live_geom_seq += 1
+        if self.live_tabs or self.graphics.live_active:
+            self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+        if self.live_tabs:
+            self._update_live_tabs(frame)
         if not (self._livefield_arm or self.graphics.live_active):
             return
         draw = dict(self.dialog_state.get("live") or {})
-        draw.setdefault("key", self.model.live.display)
+        # A single quantity only when the user picked one; otherwise every published field.
+        if not draw.pop("picked", False):
+            draw["key"] = LIVE_ALL
+        draw.setdefault("key", self.model.live.display or LIVE_ALL)
         try:
             shown = self.graphics.show_live(frame, **draw)
         except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
@@ -2836,6 +3725,106 @@ class MainWindow(FGMActions, QMainWindow):
             return
         if shown:
             self._livefield_arm = False
+            self._live_last = (frame, dict(self.dialog_state.get("live") or {}))
+            self._update_live_tabs(frame)
+
+    # ---- spray droplets in the live view -----------------------------------
+    _live_drop_key = None
+
+    def _update_live_droplets(self):
+        """Newest vtkCloud file of the running spray case -> parcel points over the live contours."""
+        if self.case_dir is None or not getattr(self.model.live, "droplets", True):
+            return
+        d = self.case_dir / "postProcessing" / "liveDroplets"
+        try:
+            files = sorted(d.glob("*.vtp"), key=lambda f: f.stat().st_mtime)
+        except OSError:
+            return
+        if not files:
+            return
+        newest = files[-1]
+        try:
+            key = (newest.name, newest.stat().st_mtime_ns)
+        except OSError:
+            return
+        if key == self._live_drop_key:
+            return
+        try:
+            import pyvista as pv
+            cloud = pv.read(str(newest))
+            pts = np.asarray(cloud.points, dtype=float).reshape(-1, 3)
+        except Exception:  # noqa: BLE001 - being written: the next frame reads it
+            return
+        self._live_drop_key = key
+        for old in files[:-3]:                     # keep the folder small (the solver adds one per update)
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        self._set_live_droplets(pts)
+
+    def _set_live_droplets(self, pts):
+        for view in [self.graphics, *getattr(self, "live_tabs", {}).values()]:
+            try:
+                view.set_live_droplets(pts)
+            except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
+                self.console.error(f"Live droplets display failed: {exc}")
+                return
+
+    # ---- one tab per live field ------------------------------------------
+    def _update_live_tabs(self, frame):
+        """Keep a "Live <field>" tab for every published field; redraw only the one on screen."""
+        from ..core import live_fields
+        keys = [k for k, _ in live_fields.display_keys(frame) if ":" not in k]
+        for k in list(self.live_tabs):
+            if k not in keys:
+                self._remove_live_tab(k)
+        for k in keys:
+            if k in self.live_tabs or k in self._live_tabs_closed:
+                continue
+            view = GraphicsView()
+            view.message.connect(lambda m: self.console.write(m))
+            view._live_seq = None
+            self.live_tabs[k] = view
+            self.gtabs.addTab(view, icon("display"), f"Live {k}")
+        cur = self.gtabs.currentWidget()
+        for k, view in self.live_tabs.items():
+            if view is cur:
+                self._draw_live_tab(k)
+
+    def _draw_live_tab(self, key: str):
+        view = self.live_tabs.get(key)
+        if view is None or self._live_last is None:
+            return
+        frame, draw = self._live_last
+        if view._live_seq != self._live_geom_seq:
+            view._live_items = {}                   # missed a geometry change while hidden: rebuild
+        d = {k: v for k, v in draw.items() if k not in ("picked", "vmin", "vmax")}
+        d["key"], d["auto_range"] = key, True
+        try:
+            view.show_live(frame, **d)
+            view._live_seq = self._live_geom_seq
+        except Exception as exc:  # noqa: BLE001 - a display problem must never disturb the run
+            self.console.error(f"Live Field display ({key}) failed: {exc}")
+
+    def _live_tab_shown(self, idx: int):
+        w = self.gtabs.widget(idx)
+        for k, view in getattr(self, "live_tabs", {}).items():
+            if view is w:
+                self._draw_live_tab(k)
+
+    def _remove_live_tab(self, key: str):
+        view = self.live_tabs.pop(key, None)
+        if view is None:
+            return
+        i = self.gtabs.indexOf(view)
+        if i >= 0:
+            self.gtabs.removeTab(i)
+        try:
+            view.plotter.close()
+        except Exception:  # noqa: BLE001
+            pass
+        view.deleteLater()
 
     def graphics_setup(self, kind: str):
         if kind == "particles":
@@ -3171,6 +4160,10 @@ class MainWindow(FGMActions, QMainWindow):
             return self.mesh_info_report()
         if head == "write":
             return self.write_case()
+        if head in ("write-data", "wd"):
+            return self.write_data()
+        if head in ("write-case-data", "wcd"):
+            return self.write_case_data()
         if head == "case":
             return self.check_case()
         if head == "clear":
@@ -3265,7 +4258,11 @@ class MainWindow(FGMActions, QMainWindow):
         if not self.maybe_save():
             ev.ignore()
             return
+        self._save_session()
+        self._session_timer.stop()
         self._job_scan.stop()
+        for k in list(self.live_tabs):
+            self._remove_live_tab(k)
         try:
             self.graphics.plotter.close()
         except Exception:  # noqa: BLE001

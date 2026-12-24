@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QToolBar, QToo
                                QLabel, QApplication)
 
 from ..core.mesh_preview import read_ascii_boundary
+from ..core.live_fields import LIVE_ALL
 from ..core.postfields import PostContext, compute, quantity
 from .icons import icon
 
@@ -487,6 +488,27 @@ class GraphicsView(QWidget):
     # -------------------------------------------------------------- #
     _live_frame = None
     _live_items: dict = {}
+    _live_droplets = None                       # spray parcel positions (N x 3) over the live contours
+    _live_offsets = (np.zeros(3),)              # tile offsets of the live surfaces (all-fields view)
+    _live_drop_actors = 0
+
+    def set_live_droplets(self, pts):
+        self._live_droplets = None if pts is None else np.asarray(pts, dtype=float).reshape(-1, 3)
+        if self.live_active:
+            self._draw_live_droplets()
+            self.plotter.render()
+
+    def _draw_live_droplets(self):
+        for i in range(self._live_drop_actors):
+            self.plotter.remove_actor(f"live:drops:{i}", render=False)
+        self._live_drop_actors = 0
+        pts = self._live_droplets
+        if pts is None or not len(pts):
+            return
+        for i, off in enumerate(self._live_offsets):
+            self.plotter.add_points(pts + off, color="#111111", point_size=3, render_points_as_spheres=True,
+                                    name=f"live:drops:{i}", pickable=False, reset_camera=False)
+            self._live_drop_actors = i + 1
 
     @property
     def live_active(self) -> bool:
@@ -494,9 +516,14 @@ class GraphicsView(QWidget):
 
     def show_live(self, frame, key: str = "", cmap: str = "jet", levels: int = 20,
                   auto_range: bool = True, vmin: float = 0.0, vmax: float = 1.0,
-                  node_values: bool = True, draw_mesh: bool = False, banded: bool = True):
-        """Draw / refresh contours of a LiveFrame. Returns False when nothing can be shown."""
+                  node_values: bool = True, draw_mesh: bool = False, banded: bool = False):
+        """Draw / refresh contours of a LiveFrame. Returns False when nothing can be shown.
+
+        key "*" draws every published field side by side (one tile and colour bar per field)."""
         from ..core import live_fields
+        if key == LIVE_ALL:
+            return self._show_live_all(frame, cmap=cmap, levels=levels, node_values=node_values,
+                                       draw_mesh=draw_mesh, banded=banded)
         keys = live_fields.display_keys(frame)
         if not key or key not in dict(keys):
             key = keys[0][0] if keys else ""
@@ -530,6 +557,8 @@ class GraphicsView(QWidget):
             cam = self._reset_scene()
             self.current = ("live", params)
             self._live_items = {}
+            self._live_offsets = (np.zeros(3),)
+            self._live_drop_actors = 0
             n_colors = max(2, int(levels)) if banded else 256
             first = True
             for name, arr in values.items():
@@ -546,6 +575,7 @@ class GraphicsView(QWidget):
                 first = False
             self.plotter.add_text(f"Live contours of {label}", position="lower_right", font_size=9,
                                   color=self.text_color, name="title")
+            self._draw_live_droplets()
             if cam is None or first_time or self._fresh:
                 self._fresh = False
                 b = self.plotter.renderer.ComputeVisiblePropBounds()
@@ -565,6 +595,109 @@ class GraphicsView(QWidget):
                 if node_values:
                     ds.point_data["_live"] = cells.cell_data_to_point_data().point_data["_live"]
                 actor.mapper.scalar_range = (lo, hi)
+        self.plotter.add_text(f"Live: iteration {frame.time_index}", position="upper_right",
+                              font_size=8, color=self.text_color, name="timetext")
+        self.plotter.render()
+        return True
+
+    def _show_live_all(self, frame, cmap: str = "jet", levels: int = 20, node_values: bool = True,
+                       draw_mesh: bool = False, banded: bool = False):
+        """Every published field of the live surface at once: copies of the surface laid out next
+        to each other, each coloured by its own field with its own range and colour bar."""
+        from ..core import live_fields
+        labels = dict(live_fields.display_keys(frame))
+        keys = [k for k in labels if ":" not in k]
+        surfaces = {n: s for n, s in frame.surfaces.items() if s.n_faces}
+        params = dict(key=LIVE_ALL, cmap=cmap, levels=levels, node_values=node_values,
+                      draw_mesh=draw_mesh, banded=banded)
+        values = {(k, n): live_fields.display_values(s, k) for k in keys for n, s in surfaces.items()}
+        values = {kn: a for kn, a in values.items() if a is not None}
+        keys = [k for k in keys if any(kn[0] == k for kn in values)]
+        if not keys:
+            if not self.live_active:
+                return False
+            self.plotter.add_text(f"Live: iteration {frame.time_index} (no data on the selected surfaces)",
+                                  position="upper_right", font_size=8, color=self.text_color, name="timetext")
+            self.plotter.render()
+            return False
+        ranges = {}
+        for k in keys:
+            arrs = [a for kn, a in values.items() if kn[0] == k]
+            lo = min(float(np.nanmin(a)) for a in arrs)
+            hi = max(float(np.nanmax(a)) for a in arrs)
+            ranges[k] = (lo, hi if hi > lo else lo + max(abs(lo) * 1e-6, 1e-12))
+        rebuild = (frame.geometry_changed or self.current != ("live", params)
+                   or set(self._live_items) != set(values))
+        self._live_frame = frame
+        if rebuild:
+            first_time = not self.live_active
+            cam = self._reset_scene()
+            self.current = ("live", params)
+            self._live_items = {}
+            pts = np.concatenate([np.asarray(s.points, dtype=float) for s in surfaces.values()])
+            lo_b, hi_b = pts.min(axis=0), pts.max(axis=0)
+            span = hi_b - lo_b
+            flat = int(np.argmin(span))
+            planar = span[flat] <= 1e-6 * max(float(span.max()), 1e-30)
+            # tiles side by side across the surface (planar: along its shorter in-plane direction)
+            axis = min((i for i in range(3) if i != flat), key=lambda i: span[i]) if planar else flat
+            step = 1.2 * (span[axis] if span[axis] > 0 else float(span.max()) or 1.0)
+            n_colors = max(2, int(levels)) if banded else 256
+            n = len(keys)
+            h = 0.86 / n
+            offsets = []
+            self._live_drop_actors = 0
+            for i, k in enumerate(keys):
+                off = np.zeros(3)
+                off[axis] = -i * step                     # first field on top / at the front
+                offsets.append(off.copy())
+                lo, hi = ranges[k]
+                first = True
+                for name in surfaces:
+                    arr = values.get((k, name))
+                    if arr is None:
+                        continue
+                    cells = live_fields.to_polydata(frame.surfaces[name])
+                    cells.points = np.asarray(cells.points) + off
+                    cells.cell_data["_live"] = arr
+                    ds = cells.cell_data_to_point_data() if node_values else cells
+                    bar = dict(title=labels.get(k, k), vertical=True, position_x=0.012,
+                               position_y=0.07 + (n - 1 - i) * h, width=0.045, height=h * 0.78,
+                               n_labels=5, fmt="%.3e", color=self.text_color, title_font_size=12,
+                               label_font_size=10, shadow=False, font_family="arial")
+                    actor = self.plotter.add_mesh(
+                        ds, scalars="_live", cmap=cmap, clim=(lo, hi), n_colors=n_colors,
+                        show_edges=draw_mesh, edge_color="#404040", line_width=0.4, show_scalar_bar=first,
+                        interpolate_before_map=True, scalar_bar_args=bar,
+                        preference="point" if node_values else "cell", name=f"live:{k}:{name}")
+                    self._register(actor, name, ds, "_live", labels.get(k, k))
+                    self._live_items[(k, name)] = (cells, ds, actor)
+                    first = False
+                anchor = lo_b + off
+                anchor[axis] += span[axis]
+                self.plotter.add_point_labels([anchor], [labels.get(k, k)], name=f"livelabel:{k}",
+                                              font_size=13, text_color=self.text_color, shape=None,
+                                              show_points=False, always_visible=True)
+            self.plotter.add_text("Live contours: " + ", ".join(labels.get(k, k) for k in keys),
+                                  position="lower_right", font_size=9, color=self.text_color, name="title")
+            self._live_offsets = tuple(offsets) or (np.zeros(3),)
+            self._draw_live_droplets()
+            if cam is None or first_time or self._fresh:
+                self._fresh = False
+                if planar:
+                    (self.plotter.view_yz, self.plotter.view_xz, self.plotter.view_xy)[flat]()
+                else:
+                    self._iso()
+                self.fit(render=False)
+            else:
+                self.plotter.camera_position = cam
+        else:
+            for (k, name), arr in values.items():
+                cells, ds, actor = self._live_items[(k, name)]
+                cells.cell_data["_live"] = arr
+                if node_values:
+                    ds.point_data["_live"] = cells.cell_data_to_point_data().point_data["_live"]
+                actor.mapper.scalar_range = ranges[k]
         self.plotter.add_text(f"Live: iteration {frame.time_index}", position="upper_right",
                               font_size=8, color=self.text_color, name="timetext")
         self.plotter.render()

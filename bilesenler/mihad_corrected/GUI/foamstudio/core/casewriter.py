@@ -57,6 +57,8 @@ STOP_FILE = "foamstudio.stop"
 R_UNIVERSAL = 8314.462618
 
 
+LIVE_DROPLETS = "liveDroplets"     # vtkCloud function object / postProcessing folder
+
 class CaseWriter:
     def __init__(self, model: CaseModel, case_dir: Path, mesh: polymesh.MeshInfo | None = None,
                  version: str = "v2106", patch_areas: dict | None = None,
@@ -842,6 +844,22 @@ class CaseWriter:
                                        "constantVolume": "false"},
                 "subModels": sub, "cloudFunctions": {}}
 
+    def spray_time_step(self) -> float:
+        """Time step of the spray (particle) calculation."""
+        if self.steady:
+            return float(self.m.models.dpm.particle_time_step)
+        return float(self.m.run.time_step)
+
+    def parcels_per_injector(self, j, transient: bool) -> int:
+        """coneInjection parcelsPerInjector: the parcels of the whole injection. "per_step": the given
+        number every spray time step (parcels x duration / time step)."""
+        n = max(1, int(j.parcels))
+        if getattr(j, "parcels_mode", "total") == "per_step" and transient:
+            dt = self.spray_time_step()
+            if dt > 0:
+                n = int(round(n * max(j.duration, 1e-12) / dt))
+        return max(1, min(n, 2_000_000_000))
+
     def injection_dict(self, j, transient: bool) -> dict:
         n = [float(x) for x in j.direction]
         nm = math.sqrt(sum(x * x for x in n)) or 1.0
@@ -856,11 +874,12 @@ class CaseWriter:
         duration = max(j.duration, 1e-12)
         return {"type": "coneInjection", "SOI": fnum(j.start_time),
                 "massFlowRate": f"constant {fnum(j.mass_flow)}",
-                "massTotal": fnum(j.mass_flow if transient and self.solver == "simpleSprayFGMFOAM"
-                                  else j.mass_flow * duration),
+                # coneInjection injects massTotal*dt/duration per step (flowRateProfile constant 1):
+                # massTotal = mass flow x duration keeps the mass flow constant for any duration.
+                "massTotal": fnum(j.mass_flow * duration),
                 "parcelBasisType": "mass",
                 "positionAxis": Raw(f"(({vec(j.position)} {vec(n)}))"),
-                "duration": fnum(duration), "parcelsPerInjector": int(max(1, j.parcels)),
+                "duration": fnum(duration), "parcelsPerInjector": self.parcels_per_injector(j, transient),
                 "flowRateProfile": "constant 1", "Umag": f"constant {fnum(j.velocity)}",
                 "thetaInner": f"constant {fnum(j.inner_angle)}",
                 "thetaOuter": f"constant {fnum(j.outer_angle)}",
@@ -870,7 +889,9 @@ class CaseWriter:
         ig = self.m.models.ignition
         if not ig.enabled:
             return {"enabled": "false"}
-        if ig.shape == "box":
+        if ig.shape == "cellZone":
+            region = {"type": "cellZone", "name": ig.zone}
+        elif ig.shape == "box":
             region = {"type": "box", "min": Raw(vec(ig.box_min)), "max": Raw(vec(ig.box_max))}
         elif ig.shape == "cylinder":
             region = {"type": "cylinder", "point1": Raw(vec(ig.point1)),
@@ -1008,6 +1029,8 @@ class CaseWriter:
         data = asdict(self.m)
         models = data["models"]
         dpm = models.pop("dpm")
+        # Ignition / automatic patch acts on the running fields only; it defines no field or boundary.
+        models.pop("ignition", None)
         # Injection rate, position, cone, size and timing affect NEW parcels only.
         # A liquid change also changes the meaning of already stored parcels.
         models["spray_restart"] = {
@@ -1055,6 +1078,8 @@ class CaseWriter:
                              "Use the original core count to continue this decomposed case.")
         common = None
         names = {}
+        no_history: set[float] = set()
+        self.restart_skipped = []           # newer times without spray injection history
         # Ydefault.carrier is a time-0 template, not an evolved checkpoint field.
         # Carrier fractions are rebuilt from the FGM table (NO_WRITE).
         required = [f for f in self.field_names() if f != "Ydefault.carrier"]
@@ -1077,6 +1102,7 @@ class CaseWriter:
                     history = directory / "uniform/lagrangian/sprayCloud/sprayCloudOutputProperties"
                     if not any(p.is_file() and p.stat().st_size > 0 for p in
                                (history, history.with_name(history.name + ".gz"))):
+                        no_history.add(value)
                         continue
                 if all(any((directory / (f + suffix)).is_file() and
                            (directory / (f + suffix)).stat().st_size > 0
@@ -1089,7 +1115,9 @@ class CaseWriter:
                 common &= set(available)
         if not common:
             raise ValueError("No complete common checkpoint exists in all processor folders.")
-        return names[max(common)]
+        best = max(common)
+        self.restart_skipped = sorted(t for t in no_history if t > best)
+        return names[best]
 
     def latest_time(self) -> float:
         if self.restart_time is not None:
@@ -1133,6 +1161,55 @@ class CaseWriter:
             return [(safe, rep.surfaces[0] if rep.kind == "surface" and rep.surfaces else None)]
         return [(f"{safe}__{s}", s) for s in rep.surfaces]
 
+    def _start_time_index(self, t0: float, dt: float) -> int:
+        """OpenFOAM time index of the start time (uniform/time "index"), else t0 / dt."""
+        name = self.restart_time or self.latest_time_dir()
+        if name:
+            for base in (self.case / "processor0", self.case):
+                try:
+                    text = (base / name / "uniform" / "time").read_text(errors="replace")
+                except OSError:
+                    continue
+                m = re.search(r"^\s*index\s+(\d+)\s*;", text, re.M)
+                if m:
+                    return int(m.group(1))
+        return int(round(t0 / dt)) if dt > 0 else 0
+
+    def spray_write_plan(self) -> dict | None:
+        """Make the last step of a spray run a scheduled write without changing the number of steps.
+
+        The cloud writes its injection history (uniform/lagrangian/<cloud>/<cloud>OutputProperties)
+        only at scheduled writes (timeIndex % writeInterval == 0). A run that ends between autosaves
+        leaves a last time that cannot be continued. Plan (OpenFOAM time indices):
+          start: writeInterval at the start of the run;
+          switch_after / final: once the solver is past index switch_after, writeInterval is changed
+          to final (= end index; controlDict is re-read while running), so the end is a write step.
+        Only the autosave just before the end is given up. None when nothing has to change."""
+        if not self.spray:
+            return None
+        run = self.m.run
+        if self.steady:
+            if not self.unsteady_particles:
+                return None
+            dt, n = float(self.m.models.dpm.particle_time_step), int(run.iterations)
+        else:
+            if run.adaptive:
+                return None
+            dt, n = float(run.time_step), int(run.n_time_steps)
+        wi = max(1, int(run.autosave_every))
+        if n < 1 or dt <= 0:
+            return None
+        s0 = self._start_time_index(self.latest_time(), dt)
+        end = s0 + n
+        if end % wi == 0:
+            return None
+        autosaves = [k for k in range((s0 // wi + 1) * wi, end, wi)]
+        if len(autosaves) <= 1:
+            return {"start": end, "switch_after": None, "final": end, "end": end, "start_index": s0,
+                    "skipped": autosaves[-1] if autosaves else None}
+        return {"start": wi, "switch_after": autosaves[-2], "final": end, "end": end, "start_index": s0,
+                "skipped": autosaves[-1]}
+
     def control_dict(self, end_time: float | None = None) -> dict:
         run = self.m.run
         t0 = self.latest_time()
@@ -1147,6 +1224,9 @@ class CaseWriter:
                 wc, wi = "adjustableRunTime", run.time_step * max(1, run.autosave_every)
             else:
                 wc, wi = "timeStep", max(1, run.autosave_every)
+        plan = self.spray_write_plan() if end_time is None and wc == "timeStep" else None
+        if plan:
+            wi = plan["start"]
         body = {
             "application": self.solver,
             "startFrom": "startTime" if self.restart_time is not None else "latestTime",
@@ -1495,13 +1575,25 @@ class CaseWriter:
         for spec in live.surfaces:
             name = re.sub(r"\W", "_", str(spec.get("name") or "surface"))
             surfaces[name] = {k: Raw(v) for k, v in live_fields.surface_items(spec).items()}
-        return {"oscarLive": {"type": "oscarLiveFields",
+        fos = {}
+        if self.spray and getattr(live, "droplets", True):
+            # Spray parcels for the live view: positions + diameter of the whole cloud, gathered on the
+            # master, every live interval (vtkCloud; small .vtp files, the GUI keeps the newest ones).
+            fos[LIVE_DROPLETS] = {"type": "vtkCloud", "libs": Raw('("' + self.lib_name("lagrangianFunctionObjects")
+                                                                   + '")'),
+                                  "clouds": Raw("(sprayCloud)"), "fields": Raw("(d)"), "format": "binary",
+                                  "prune": "true", "writeControl": "timeStep",
+                                  "writeInterval": max(1, int(live.interval))}
+        return {**fos, "oscarLive": {"type": "oscarLiveFields",
                               "libs": Raw('("' + self.lib_name("oscarLive") + '")'),
                               # Tırnaklı: belirteç onaltılıktır (uuid4().hex) ve rakamla başlayınca ("24c7...") OpenFOAM
                               # onu sayı (label) okur -> "Wrong token type - expected word". v2106 tırnaklı dizgiyi word'e çevirir.
                               "token": Raw(f'"{live.token}"'), "interval": max(1, int(live.interval)),
                               "fields": Raw("(" + " ".join(live.fields) + ")"),
                               "surfaces": surfaces}}
+
+    def live_droplets_dir(self) -> Path:
+        return self.case / "postProcessing" / LIVE_DROPLETS
 
     def convergence_functions(self) -> dict:
         """Function objects that replace SIMPLE residualControl when average_iterations > 0.
@@ -1907,36 +1999,172 @@ class CaseWriter:
     # ================================================================== #
     # Patch (setFields)
     # ================================================================== #
-    def write_set_fields_dict(self, regions: list[dict]) -> Path:
+    def patch_state(self, values: dict) -> dict | None:
+        """FGM: adiabatic table state (ha, T) of a patched C (normalized) and Zmean, as the solver's
+        fgmIgnition does (table eta = 0); None when no progress variable is patched."""
+        if not self.fgm or "C" not in values:
+            return None
+        i = self.m.init
+        z = float(values.get("Zmean", i.mixture_fraction))
+        zv = float(values.get("Zvar", i.mixture_variance))
+        c = min(max(float(values["C"]), 0.0), 1.0)
+        t = self.require_table()
+        g = t.segregation(z, zv)
+        row = t.at(z, g, c, 0.0)
+        return {"ha": float(row[t.col("h_J_kg")]), "T": float(row[t.col("T_K")]),
+                "C": t.physical_progress(z, zv, c)}
+
+    def apply_patch_max(self, time_dir: Path, cells, n: int, values: dict) -> int:
+        """Patch rule in the given cells: a field keeps its value when it is larger than the patch value,
+        otherwise it gets the patch value. FGM: Zmean / Zvar compared directly, C as normalized progress
+        at the cell's mixture; the cells that change get the adiabatic table state (C, ha, T) of their new
+        Zmean, Zvar and progress. U (a vector) is set by setFields. Returns the number of changed cells."""
+        import numpy as np
+        from . import patchzone as pz
+        cells = np.asarray(cells, dtype=np.int64)
+        if not len(cells):
+            return 0
+        vals = {k: float(v) for k, v in values.items() if k != "U"}
+        fgm_keys = ({"C", "Zmean", "Zvar"} & set(vals)) if self.fgm else set()
+        if not ((time_dir / "Zmean").is_file() and (time_dir / "C").is_file()):
+            fgm_keys = set()                       # no FGM state here: plain larger-value rule
+        changed = np.zeros(len(cells), bool)
+        read = lambda name: pz.retry_io(pz.read_field, time_dir / name, n)            # noqa: E731
+        write = lambda name, a: pz.retry_io(pz.write_field, time_dir / name, a)       # noqa: E731
+        for fld, v in vals.items():
+            if fld in fgm_keys:
+                continue
+            name = "p_rgh" if (fld == "p" and self.buoyant) else fld
+            if name in ("p", "p_rgh"):
+                v = self.p_value(v)
+            if not (time_dir / name).is_file():
+                continue
+            a = read(name)
+            old = a[cells]
+            new = np.maximum(old, v)
+            if np.any(new != old):
+                a[cells] = new
+                write(name, a)
+                changed |= new != old
+        if fgm_keys:
+            t = self.require_table()
+            Z, C = read("Zmean"), read("C")
+            has_v = (time_dir / "Zvar").is_file()
+            V = read("Zvar") if has_v else np.zeros(n)
+            z0, v0, c0 = Z[cells], V[cells], C[cells]
+
+            def seg(z, v):
+                zz = np.clip(z, 0.0, 1.0)
+                vm = zz * (1.0 - zz)
+                return np.where(vm > 1e-14, np.clip(v / np.where(vm > 1e-14, vm, 1.0), 0.0, 1.0), 0.0)
+
+            iu, ib = t.col("C_u"), t.col("C_b")
+            b0 = pz.table_at(t, z0, seg(z0, v0), 0.0, 0.0, [iu, ib])
+            span0 = b0[:, 1] - b0[:, 0]
+            cn0 = np.where(span0 > 1e-14, np.clip((c0 - b0[:, 0]) / np.where(span0 > 1e-14, span0, 1.0), 0, 1), 0.0)
+            z1 = np.maximum(z0, vals["Zmean"]) if "Zmean" in vals else z0
+            v1 = np.maximum(v0, vals["Zvar"]) if "Zvar" in vals else v0
+            v1 = np.clip(v1, 0.0, z1 * (1.0 - z1))
+            cn1 = np.maximum(cn0, min(max(vals["C"], 0.0), 1.0)) if "C" in vals else cn0
+            moved = (z1 != z0) | (v1 != v0) | (cn1 > cn0 + 1e-12)
+            if np.any(moved):
+                k = np.flatnonzero(moved)
+                g1 = seg(z1[k], v1[k])
+                cols = [iu, ib, t.col("h_J_kg"), t.col("T_K")]
+                b1 = pz.table_at(t, z1[k], g1, 0.0, 0.0, cols[:2])
+                st = pz.table_at(t, z1[k], g1, cn1[k], 0.0, cols[2:])
+                idx = cells[k]
+                Z[idx], V[idx] = z1[k], v1[k]
+                C[idx] = b1[:, 0] + cn1[k] * (b1[:, 1] - b1[:, 0])
+                write("Zmean", Z)
+                write("C", C)
+                if has_v:
+                    write("Zvar", V)
+                for name, col in (("ha", 0), ("T", 1)):
+                    if (time_dir / name).is_file():
+                        a = read(name)
+                        a[idx] = st[:, col]
+                        write(name, a)
+                changed |= moved
+        return int(changed.sum())
+
+    def _patch_energy(self, values: dict) -> list[str]:
+        st = self.patch_state(values)
+        if st is None:
+            return []
+        return [f"volScalarFieldValue ha {fnum(st['ha'])}", f"volScalarFieldValue T {fnum(st['T'])}"]
+
+    @staticmethod
+    def _topo_source(r: dict) -> dict:
+        inner = float(r.get("inner_radius") or 0.0)
+        shape = r.get("shape", "box")
+        if shape == "box":
+            d = {"source": "boxToCell", "box": Raw(f"{vec(r['min'])} {vec(r['max'])}")}
+        elif shape == "sphere":
+            d = {"source": "sphereToCell", "origin": Raw(vec(r["centre"])), "radius": fnum(r["radius"])}
+        else:
+            d = {"source": "cylinderToCell", "p1": Raw(vec(r["p1"])), "p2": Raw(vec(r["p2"])),
+                 "radius": fnum(r["radius"])}
+        if shape != "box" and inner > 0:
+            d["innerRadius"] = fnum(inner)
+        return d
+
+    def write_topo_set_dict(self, regions: list[dict], zone: str) -> Path:
+        """topoSetDict: the union of the Patch regions as cellZone `zone` (fgmIgnition region)."""
+        set_name = f"{zone}Set"
+        lines = ["actions\n(\n"]
+        for k, r in enumerate(regions):
+            src = self._topo_source(r)
+            body = "".join(f"        {key} {val};\n" for key, val in src.items())
+            lines.append(f"    // region {r.get('name', k)}\n    {{\n        name {set_name};\n"
+                         f"        type cellSet;\n        action {'new' if k == 0 else 'add'};\n{body}    }}\n")
+        lines.append(f"    {{\n        name {zone};\n        type cellZoneSet;\n        action new;\n"
+                     f"        source setToCellZone;\n        set {set_name};\n    }}\n);\n")
+        path = self.case / "system" / "topoSetDict"
+        write_foam_file(path, "topoSetDict", body="".join(lines), location="system",
+                        version=self.version)
+        return path
+
+    def write_set_fields_dict(self, regions: list[dict], name: str = "setFieldsDict") -> Path:
         """regions: [{'shape': 'box'|'sphere'|'cylinder', 'field': 'T', 'value': 400,
         'min':[..], 'max':[..], 'centre':[..], 'radius': r, 'p1':[..], 'p2':[..]}]"""
         lines = ["defaultFieldValues\n(\n);\n\nregions\n(\n"]
         for r in regions:
-            fld = r["field"]
-            val = r["value"]
-            if fld in ("p", "p_rgh"):
-                val = self.p_value(val)
-            if fld == "C" and self.fgm:          # normalized c -> physical C
-                i = self.m.init
-                val = self.require_table().physical_progress(i.mixture_fraction,
-                                                             i.mixture_variance, float(val))
-            if fld == "U":
-                fv = f"volVectorFieldValue U {vec(val)}"
-            else:
-                fv = f"volScalarFieldValue {fld} {fnum(val)}"
+            values = r.get("values") or {r["field"]: r["value"]}
+            fvs = []
+            for fld, val in values.items():
+                if fld == "p" and self.buoyant:
+                    fld = "p_rgh"
+                if fld in ("p", "p_rgh"):
+                    val = self.p_value(val)
+                if fld == "C" and self.fgm:          # normalized c -> physical C
+                    i = self.m.init
+                    z = float(values.get("Zmean", i.mixture_fraction))
+                    zv = float(values.get("Zvar", i.mixture_variance))
+                    val = self.require_table().physical_progress(z, zv, float(val))
+                if fld == "U":
+                    fvs.append(f"volVectorFieldValue U {vec(val)}")
+                else:
+                    fvs.append(f"volScalarFieldValue {fld} {fnum(val)}")
+            fvs += self._patch_energy(values)
+            fv = "\n            ".join(fvs)
             shape = r.get("shape", "box")
+            inner = float(r.get("inner_radius") or 0.0)
+            inner_line = f"        innerRadius {fnum(inner)};\n" if inner > 0 else ""
             if shape == "box":
                 sel = f"boxToCell\n    {{\n        box {vec(r['min'])} {vec(r['max'])};\n"
             elif shape == "sphere":
                 sel = (f"sphereToCell\n    {{\n        origin {vec(r['centre'])};\n"
-                       f"        radius {fnum(r['radius'])};\n")
-            else:
-                sel = (f"cylinderToCell\n    {{\n        point1 {vec(r['p1'])};\n"
-                       f"        point2 {vec(r['p2'])};\n        radius {fnum(r['radius'])};\n")
-            lines.append(f"    {sel}        fieldValues\n        (\n            {fv}\n"
+                       f"        radius {fnum(r['radius'])};\n{inner_line}")
+            else:                                    # v2106 cylinderToCell: p1, p2, radius, innerRadius
+                sel = (f"cylinderToCell\n    {{\n        p1 {vec(r['p1'])};\n"
+                       f"        p2 {vec(r['p2'])};\n        radius {fnum(r['radius'])};\n{inner_line}")
+            rname = r.get("name")
+            head = f"    // region {rname}\n" if rname else ""
+            lines.append(f"{head}    {sel}        fieldValues\n        (\n            {fv}\n"
                          f"        );\n    }}\n")
         lines.append(");\n")
-        path = self.case / "system" / "setFieldsDict"
+        path = self.case / "system" / name
         write_foam_file(path, "setFieldsDict", body="".join(lines), location="system",
                         version=self.version)
         return path

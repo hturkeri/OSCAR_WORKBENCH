@@ -133,7 +133,8 @@ class Injection:
     d_max: float = 1.5e-4
     d_mean: float = 5e-5
     spread: float = 3.0
-    parcels: int = 100                      # parcels per injector (steady) / per s x 1e-5 (transient)
+    parcels: int = 100                      # see parcels_mode
+    parcels_mode: str = "total"             # total: parcels over the whole injection | per_step: per time step
 
 
 @dataclass
@@ -181,6 +182,8 @@ class IgnitionModel:
     progress: float = 1.0                   # normalized c
     energy_mode: str = "adiabatic"          # adiabatic | temperature
     temperature: float = 2000.0
+    zone: str = ""                          # shape "cellZone": cell zone (Patch > Apply Automatically)
+    regions: list = field(default_factory=list)   # Patch region names that built the zone
 
 
 @dataclass
@@ -394,7 +397,7 @@ class RunSettings:
     max_delta_t: float = 1.0
     autosave_every: int = 100
     retain_files: int = 0
-    write_format: str = "ascii"
+    write_format: str = "binary"
     # Parallel set-up (WP1/2). Old project files lack these keys -> dataclass defaults apply.
     decomposition_method: str = "scotch"    # scotch | metis | hierarchical | simple
     decomposition_weight_field: str = ""    # optional volScalarField name -> decomposeParDict weightField
@@ -420,6 +423,7 @@ class LiveFields:
     surfaces: list = field(default_factory=list)
     token: str = field(default_factory=lambda: uuid4().hex[:12])
     show: bool = True                       # koşu başlayınca grafiği canlı kipe al
+    droplets: bool = True                   # sprey: damlacık konumları da (vtkCloud, postProcessing/liveDroplets)
     display: str = ""                       # gösterilen büyüklük ("U", "U:x", "p" ...); boş = ilk alan
 
 
@@ -431,6 +435,20 @@ class Surface:
     normal: list = field(default_factory=lambda: [0.0, 0.0, 1.0])
     point2: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
     resolution: int = 100
+
+
+@dataclass
+class PatchRegion:
+    """Named cell register for Patch (MSH Adapt > Region): cells whose centres lie in the shape."""
+    name: str
+    shape: str = "box"                      # box | sphere | cylinder
+    min: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    max: list = field(default_factory=lambda: [1.0, 1.0, 1.0])
+    centre: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    p1: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    p2: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
+    radius: float = 0.1
+    inner_radius: float = 0.0               # > 0: spherical shell / cylindrical annulus
 
 
 @dataclass
@@ -448,6 +466,7 @@ class CaseModel:
     init: Initialization = field(default_factory=Initialization)
     run: RunSettings = field(default_factory=RunSettings)
     surfaces: list = field(default_factory=list)
+    regions: list = field(default_factory=list)        # PatchRegion
     live: LiveFields = field(default_factory=LiveFields)
     iteration_count: int = 0
     last_solver: str = ""
@@ -531,6 +550,8 @@ class CaseModel:
         m.init = build(Initialization, d.get("init", {}))
         m.run = build(RunSettings, d.get("run", {}))
         m.surfaces = [build(Surface, x) for x in d.get("surfaces", [])]
+        m.regions = [r for r in (build(PatchRegion, x) for x in d.get("regions", []) if isinstance(x, dict))
+                     if r is not None]
         m.live = build(LiveFields, d.get("live", {}))
         m.iteration_count = int(d.get("iteration_count", 0))
         m.last_solver = d.get("last_solver", "")

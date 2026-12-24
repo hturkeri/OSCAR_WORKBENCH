@@ -19,6 +19,7 @@ import mmap
 import os
 import struct
 import sys
+from pathlib import Path
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -426,6 +427,44 @@ class LiveReader:
 
 
 COMPONENTS = {"x": 0, "y": 1, "z": 2}
+
+def save_frame(frame: "LiveFrame", path) -> None:
+    """Son canlı kareyi (kesit geometrisi + alanlar) vakaya yaz: pencere yeniden açılınca aynen gösterilir."""
+    arrays = {"_meta": np.array([frame.time_index, frame.time], dtype=np.float64)}
+    names = []
+    for i, (name, s) in enumerate(frame.surfaces.items()):
+        names.append(name)
+        arrays[f"s{i}_points"] = np.asarray(s.points, np.float32)
+        arrays[f"s{i}_faces"] = np.asarray(s.faces, np.int32)
+        arrays[f"s{i}_n"] = np.array([s.n_faces], np.int64)
+        fields = list(s.fields)
+        arrays[f"s{i}_fields"] = np.array(fields)
+        for j, f in enumerate(fields):
+            arrays[f"s{i}_f{j}"] = np.asarray(s.fields[f], np.float32)
+    arrays["_names"] = np.array(names)
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp.npz")
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
+def load_frame(path) -> "LiveFrame | None":
+    """save_frame ile yazılmış kareyi oku; dosya yok ya da bozuksa None."""
+    try:
+        with np.load(Path(path), allow_pickle=False) as z:
+            meta = z["_meta"]
+            surfaces = {}
+            for i, name in enumerate(z["_names"].tolist()):
+                fields = {f: z[f"s{i}_f{j}"] for j, f in enumerate(z[f"s{i}_fields"].tolist())}
+                surfaces[name] = LiveSurface(name, z[f"s{i}_points"], z[f"s{i}_faces"],
+                                             int(z[f"s{i}_n"][0]), fields)
+    except (OSError, KeyError, ValueError):
+        return None
+    return LiveFrame(time_index=int(meta[0]), time=float(meta[1]), gen=-1, surfaces=surfaces,
+                     geometry_changed=True)
+
+
+LIVE_ALL = "*"          # display key: every published field side by side
 
 
 def display_keys(frame: LiveFrame) -> list[tuple[str, str]]:

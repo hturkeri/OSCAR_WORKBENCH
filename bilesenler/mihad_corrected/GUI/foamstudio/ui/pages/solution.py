@@ -482,6 +482,8 @@ class InitializationPage(TaskPage):
 
     def reset(self):
         from ...core.model import Initialization
+        if not self.mw.reset_solution():
+            return
         self.m.init = Initialization()
         self.set_initialization_status()
         self.mw.set_dirty()
@@ -647,6 +649,14 @@ class RunPage(TaskPage):
         self.maxdt.setValue(r.max_delta_t)
         w = self.mw.writer()
         t0 = w.latest_time() if self.mw.case_dir else 0
+        if not t0 and self.mw.case_dir and (self.mw.case_dir / "processor0").is_dir():
+            times = []                                   # decomposed results only
+            for d in (self.mw.case_dir / "processor0").iterdir():
+                try:
+                    times.append(float(d.name))
+                except ValueError:
+                    pass
+            t0 = max(times, default=0)
         self.info.setText(f"MiHAD CFD application: <b>{w.solver}</b><br>"
                           f"Current data: time/iteration {t0:g}   "
                           f"(iterations so far: {self.m.iteration_count})")

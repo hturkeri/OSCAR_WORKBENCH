@@ -394,6 +394,82 @@ class OscarSetupEngine(CellEngine):
             shutil.move(str(src), str(dst))
         shutil.rmtree(stash, ignore_errors=True)
 
+    # MiHAD CFD'de bu vakada koşulan çözümün verisi (Fluent'teki "data"): sonuç zamanları (>0), processor*,
+    # postProcessing, günlükler ve artık geçmişi. Vaka yeniden kurulurken (Düzenle / güncelle) ağ aynı kaldıkça korunur;
+    # yoksa Workbench'i kaydedip yeniden açınca ya da modeli değiştirince MiHAD CFD sonuçsuz açılıyordu.
+    _RESULT_FILES = ("foamstudio_residuals.json", "foamstudio_session.json", "foamstudio_live.npz")
+
+    @staticmethod
+    def _is_result_item(p: Path) -> bool:
+        n = p.name
+        if p.is_dir():
+            if n == "postProcessing" or (n.startswith("processor") and n[9:].isdigit()):
+                return True
+            try:
+                return float(n) > 0
+            except ValueError:
+                return False
+        return n.startswith("log.") or n in OscarSetupEngine._RESULT_FILES
+
+    @staticmethod
+    def _mesh_digest(case: Path) -> str | None:
+        """constant/polyMesh içeriğinin özeti (ağ aynı mı?); ağ yoksa None."""
+        import hashlib
+        pm = Path(case) / "constant" / "polyMesh"
+        files = sorted(f for f in pm.glob("*") if f.is_file()) if pm.is_dir() else []
+        if not files:
+            return None
+        h = hashlib.sha1()
+        for f in files:
+            h.update(f.name.encode("utf-8") + b"\0")
+            with open(f, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        return h.hexdigest()
+
+    def _stash_results(self, case: Path, workdir: Path, log) -> dict | None:
+        items = [p for p in sorted(case.iterdir()) if self._is_result_item(p)] if case.is_dir() else []
+        if not any(p.is_dir() or p.name in self._RESULT_FILES for p in items):
+            return None                                   # çözülmemiş, oturumsuz vaka: korunacak veri yok
+        stash = Path(workdir) / "_result_keep"
+        if stash.exists() and any(stash.iterdir()):
+            # önceki bir kurulum yarıda kalmış: içindeki veri silinmez, yeni öğeler yanına taşınır
+            log("UYARI: önceki kurulumdan kalan korunmuş sonuç bulundu (_result_keep), birlikte geri yüklenecek.")
+        stash.mkdir(parents=True, exist_ok=True)
+        digest = self._mesh_digest(case)
+        for p in items:
+            dst = stash / p.name
+            if dst.exists():
+                fsutil.rmtree(dst) if dst.is_dir() else dst.unlink()
+            shutil.move(str(p), str(dst))
+        write_json_atomic(stash / "_mesh.json", {"digest": digest})
+        log("MiHAD CFD sonuçları korunuyor: " + ", ".join(p.name for p in items))
+        return {"stash": stash, "digest": digest}
+
+    def _restore_results(self, case: Path, kept: dict | None, log) -> None:
+        if not kept:
+            return
+        stash = kept["stash"]
+        if not stash.is_dir():
+            return
+        new = self._mesh_digest(case)
+        if new is not None and kept["digest"] is not None and new != kept["digest"]:
+            fsutil.rmtree(stash)
+            log("Ağ değişti: önceki MiHAD CFD sonuçları bu ağa ait olmadığı için silindi.")
+            return
+        names = []
+        for src in sorted(stash.iterdir()):
+            if src.name == "_mesh.json":
+                continue
+            dst = case / src.name
+            if dst.exists():
+                fsutil.rmtree(dst) if dst.is_dir() else dst.unlink()
+            shutil.move(str(src), str(dst))
+            names.append(src.name)
+        shutil.rmtree(stash, ignore_errors=True)
+        if names:
+            log("MiHAD CFD sonuçları geri yüklendi (ağ aynı): " + ", ".join(names))
+
     def _adopt_external_model(self, ctx, model_file: Path) -> None:
         """FoamStudio'da (Workbench dışında) kaydedilmiş vaka modelini hücreye al; yoksa vaka yeniden yazılırken
         kullanıcının değişiklikleri (ör. Energy açık -> rhoSimpleFoam) kaybolurdu."""
@@ -468,13 +544,18 @@ class OscarSetupEngine(CellEngine):
         inst = find_installation(ctx.settings, fs)
         model = self._base_model(ctx, fs)
         kept = self._stash_fgm_assets(case, ctx.workdir, ctx.log)
+        results = self._stash_results(case, ctx.workdir, ctx.log)
         try:
             fsutil.rmtree(case, what="Vaka dizini")
         except fsutil.FileLockedError as exc:
+            self._restore_results(case, results, ctx.log)
             raise EngineError(f"{exc}. Dizini kullanan programı kapatıp yeniden güncelleyin.") from exc
         case.mkdir(parents=True, exist_ok=True)
         self._restore_fgm_assets(case, kept, ctx.log)
-        mesh_res = self._import_mesh(ctx, fs, inst, case, model)
+        try:
+            mesh_res = self._import_mesh(ctx, fs, inst, case, model)
+        finally:
+            self._restore_results(case, results, ctx.log)   # ağ aynıysa veri geri gelir; ağ alınamadıysa da korunur
         check_cancel(ctx)
         info = fs.polymesh.read_mesh_info(case)
         self._ensure_boundaries(fs, model, info, mesh_res["hints"], mesh_res["fluent_types"], ctx.log)

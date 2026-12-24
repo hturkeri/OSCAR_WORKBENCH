@@ -30,7 +30,7 @@ def test_ticked_field_becomes_display_and_redraws(app, comp, monkeypatch):
     from foamstudio.ui.live_view import LiveFieldDialog
 
     live = SimpleNamespace(enabled=True, interval=10, show=True, fields=["U"], surfaces=[], display="U")
-    dlg = LiveFieldDialog(live, ["U", "p", "T", "Zmean"], ["inlet"])
+    dlg = LiveFieldDialog(live, ["U", "p", "T", "Zmean"], ["inlet"], {"key": "U", "picked": True})
     got = []
     dlg.redraw.connect(got.append)
     assert dlg.quantity.currentData() == "U"
@@ -39,6 +39,6 @@ def test_ticked_field_becomes_display_and_redraws(app, comp, monkeypatch):
     assert dlg.quantity.currentData() == "T"
     assert got and got[-1]["key"] == "T"
     got.clear()
-    dlg.quantity.setCurrentIndex(0)                       # U magnitude
+    dlg.quantity.setCurrentIndex(dlg.quantity.findData("U"))   # U magnitude
     assert got and got[-1]["key"] == "U"
     dlg.close()

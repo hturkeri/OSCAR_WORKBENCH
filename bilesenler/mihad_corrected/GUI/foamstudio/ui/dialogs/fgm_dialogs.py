@@ -1120,7 +1120,7 @@ class InjectionsDialog(FluentDialog):
 
     def _create(self):
         names = [j.name for j in self.injections]
-        j = Injection(unique_injection_name("injection-0", names))
+        j = Injection(unique_injection_name("injection-0", names), parcels_mode="per_step")
         if self.injections:
             j.material = self.injections[0].material
         else:
@@ -1301,7 +1301,25 @@ class InjectionDialog(FluentDialog):
         self.temp = NumEdit(j.temperature)
         pf.addRow("Temperature", with_unit(self.temp, "K"))
         self.mdot = NumEdit(j.mass_flow)
-        pf.addRow("Total Flow Rate", with_unit(self.mdot, "kg/s"))
+        self.mdot.setToolTip("Mass flow rate, constant from Start Time to Stop Time. It does not depend on "
+                             "the time step or on the injection duration (massTotal = flow rate x duration).")
+        pf.addRow("Flow Rate", with_unit(self.mdot, "kg/s"))
+        self.np = NumEdit(j.parcels, integer=True)
+        self.np.setToolTip("Parcels injected in every spray time step from Start Time to Stop Time, "
+                           "whatever the time step size (parcelsPerInjector = parcels x duration / time step).")
+        self.np_mode = combo([("per_step", "per time step"), ("total", "over the whole injection")],
+                             getattr(j, "parcels_mode", "total"))
+        np_row = QHBoxLayout()
+        np_row.addWidget(self.np, 1)
+        np_row.addWidget(self.np_mode)
+        self.np_label = QLabel()
+        pf.addRow(self.np_label, np_row)
+
+        def _np_label(*_):
+            self.np_label.setText("Parcels per Time Step" if self.np_mode.currentData() == "per_step"
+                                  else "Number of Parcels (whole injection)")
+        self.np_mode.currentIndexChanged.connect(_np_label)
+        _np_label()
         self.t0 = NumEdit(j.start_time)
         pf.addRow("Start Time", with_unit(self.t0, "s"))
         self.t1 = NumEdit(j.start_time + j.duration)
@@ -1340,8 +1358,7 @@ class InjectionDialog(FluentDialog):
         _disabled_tab(self.tabs, "Turbulent Dispersion")
         cw = QWidget()
         cf = QFormLayout(cw)
-        self.np = NumEdit(j.parcels, integer=True)
-        cf.addRow("Number of Parcels (per injector)", self.np)
+        cf.addRow(QLabel("Number of parcels: Point Properties > Parcels per Time Step."))
         cf.addRow(QLabel("Parcel basis: mass (constant mass per parcel)."))
         self.tabs.addTab(cw, "Parcel")
         for t in ("Wet Combustion", "Components", "UDF", "Multiple Reactions"):
@@ -1403,6 +1420,7 @@ class InjectionDialog(FluentDialog):
         j.d_mean = self.dmean.value()
         j.spread = self.spread.value()
         j.parcels = max(1, int(self.np.value()))
+        j.parcels_mode = self.np_mode.currentData() or "total"
         return j
 
 
@@ -1433,9 +1451,11 @@ class SparkIgnitionDialog(FluentDialog):
         f.addRow("Start Time", with_unit(self.t0, "s"))
         self.dt = NumEdit(ig.duration)
         f.addRow("Duration", with_unit(self.dt, "s"))
-        self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")],
-                           ig.shape)
+        self.shape = combo([("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder"),
+                            ("cellZone", "Cell Zone (Patch regions)")], ig.shape)
         f.addRow("Shape", self.shape)
+        self.zone_lab = QLabel(f"{ig.zone or '-'}: {', '.join(ig.regions) or 'Patch > Apply Automatically'}")
+        f.addRow("Cell Zone", self.zone_lab)
         self.c = VecEdit(ig.centre)
         f.addRow("Center [m]", self.c)
         self.r = NumEdit(ig.radius)
@@ -1486,7 +1506,7 @@ class SparkIgnitionDialog(FluentDialog):
         s = self.shape.currentData()
         rows = ((self.c, s == "sphere"), (self.r, s in ("sphere", "cylinder")),
                 (self.bmin, s == "box"), (self.bmax, s == "box"),
-                (self.p1, s == "cylinder"), (self.p2, s == "cylinder"))
+                (self.p1, s == "cylinder"), (self.p2, s == "cylinder"), (self.zone_lab, s == "cellZone"))
         for w, on in rows:
             fw = w.parentWidget() if isinstance(w, NumEdit) else w
             self._f.setRowVisible(fw, on)
