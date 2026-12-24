@@ -190,7 +190,7 @@ class LiveFieldDialog(FluentDialog):
         g = group("Fields")
         f = g.layout()
         self.fields = QListWidget()
-        self.fields.setMaximumHeight(120)
+        self.fields.setFixedHeight(120)               # several fields stay visible in a small dialog
         names = list(dict.fromkeys([*live.fields, *live_fields.publishable_fields(field_names)]))
         for n in names:
             it = QListWidgetItem(live_fields.FIELD_LABELS.get(n, n))
