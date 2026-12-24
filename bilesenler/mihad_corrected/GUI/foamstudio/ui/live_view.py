@@ -179,8 +179,9 @@ class LiveFieldDialog(FluentDialog):
             it = QListWidgetItem(z)
             self.zones.addItem(it)
             it.setSelected(z in chosen)
-        self.zones.setMaximumHeight(120)
+        self.zones.setMaximumHeight(90)
         self.stack.addWidget(self.zones)
+        self.stack.setFixedHeight(90)
         f.addRow(self.stack)
         self.kind.currentIndexChanged.connect(lambda *_: self.stack.setCurrentIndex(
             0 if self.kind.currentData() == "plane" else 1))
@@ -190,7 +191,7 @@ class LiveFieldDialog(FluentDialog):
         g = group("Fields")
         f = g.layout()
         self.fields = QListWidget()
-        self.fields.setFixedHeight(120)               # several fields stay visible in a small dialog
+        self.fields.setFixedHeight(120)               # several fields stay visible
         names = list(dict.fromkeys([*live.fields, *live_fields.publishable_fields(field_names)]))
         for n in names:
             it = QListWidgetItem(live_fields.FIELD_LABELS.get(n, n))
@@ -245,6 +246,8 @@ class LiveFieldDialog(FluentDialog):
         self.body.addWidget(self.status_label)
         self.btns["Display"].setDefault(True)
         self.btns["Display"].clicked.connect(self._emit)
+        # Qt opens a dialog at no more than 2/3 of the screen height, which would squeeze the field list.
+        self.resize(self.sizeHint())
 
     def _range_enabled(self, *_):
         self.vmin.setEnabled(not self.auto.isChecked())
