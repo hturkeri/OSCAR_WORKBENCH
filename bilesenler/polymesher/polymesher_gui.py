@@ -12,6 +12,7 @@ script: the analytic CAD is converted to STEP and the Named Selections become bo
 The backend executable is looked up in this order: environment variable POLYMESHER,
 the folder of this script, the PATH.
 """
+import html
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from vtk.util import numpy_support as nps
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from pmgui import bl_log, bl_settings, boi_auto, icons, rules, run_settings  # noqa: E402
+from pmgui import bl_log, bl_settings, boi_auto, bolge_oneri, icons, rules, run_settings  # noqa: E402
 from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, TaniSummary, VolRatioSummary,  # noqa: E402
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
@@ -2186,6 +2187,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._boi_pending = []  # BOI files waiting for their (asynchronous) tessellation
         self.bbox = None
         self.cad = None  # (pts, tris(n,3), face tags)
+        self._contacts = None  # (cad, solids, how they touch): cache of _region_contacts
+        self._walls_found = None  # shared walls of the regions: (settings key, walls | None, error)
+        self._walls_proc = None  # running search: (QProcess, settings key, folder)
+        self._walls_timer = QtCore.QTimer(self)
+        self._walls_timer.setSingleShot(True)
+        self._walls_timer.setInterval(700)
+        self._walls_timer.timeout.connect(self._search_walls)
         self.cad_normals = None  # point normals of the CAD display model (OCC triangulation): smooth shading
         self.surf = None
         self.mesh = None
@@ -3129,6 +3137,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cancel_job()
             if self.proc is not None:
                 self.proc.waitForFinished(3000)
+        self._walls_timer.stop()
+        self._stop_walls()
         self.save_ui_state()
         super().closeEvent(ev)
 
@@ -3249,14 +3259,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_geom.setWordWrap(True)
         self.lbl_geom.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lbl_geom)
+        self.lbl_regions = QtWidgets.QLabel("")  # above the panel: its contents are greyed while the box is not ticked
+        self.lbl_regions.setWordWrap(True)
+        self.lbl_regions.setVisible(False)
+        v.addWidget(self.lbl_regions)
         self.regions_panel = RegionPanel()
         self.regions_panel.setVisible(False)
-        self.regions_panel.suggest = lambda: pm_cht.suggest([x for x in self.volumes if x[0] in self._region_volume_ids()],
-                                                            self.volume_names, self._face_volumes(), self.state["zones"])
+        self.regions_panel.suggest = self._suggest_regions
         self.regions_panel.changed.connect(self._regions_changed)
         self.regions_panel.visibilityChanged.connect(self._regions_visibility)
         self.regions_panel.wallPicked.connect(self._region_wall_picked)
-        self.regions_panel.findRequested.connect(self.find_region_walls)
+        self.regions_panel.findRequested.connect(self._retry_walls)
         v.addWidget(self.regions_panel)
         v.addStretch(1)
         self.btn_import = self._row_button(T_IMPORT, "Geometriyi İçe Aktar", self.import_geometry, "file.import",
@@ -4379,9 +4392,41 @@ class MainWindow(QtWidgets.QMainWindow):
         reg = pm_cht.normalize(self.state["regions"], set(ids) if self._regions_ready else None)
         self.state["regions"] = reg
         self.regions_panel.set_geometry(ids, self.volume_names, reg)
+        if reg["on"] and reg.get("pending"):  # the proposal follows the boundary zones until the user edits or accepts it
+            self.state["regions"] = self.regions_panel.value()
+        self._show_regions_hint()
+        self._queue_walls()
+
+    def _region_contacts(self):
+        """How the meshed solids touch (pmgui.bolge_oneri), measured once per geometry and set of solids."""
+        ids = self._region_volume_ids()
+        if self.cad is None or not self._face_volumes() or len(ids) < 2:
+            return {}
+        if self._contacts is None or self._contacts[0] is not self.cad or self._contacts[1] != ids:
+            self._contacts = (self.cad, ids, bolge_oneri.contacts(*self.cad, self.faces, self._face_volumes(), ids))
+        return self._contacts[2]
+
+    def _suggest_regions(self):
+        ids = set(self._region_volume_ids())
+        return pm_cht.suggest([x for x in self.volumes if x[0] in ids], self.volume_names, self._face_volumes(),
+                              self.state["zones"], {f: x["label"] for f, x in self.faces.items()}, self._region_contacts())
+
+    def _regions_hint(self):
+        """Why the multi-region mesh is proposed ('' = no reason, or already switched on)."""
+        if not self._regions_ready or self.regions_on():
+            return ""
+        ids = set(self._region_volume_ids())
+        return bolge_oneri.hint([x for x in self.volumes if x[0] in ids], self._region_contacts())
+
+    def _show_regions_hint(self):
+        text = self._regions_hint()
+        self.lbl_regions.setText(text and "<b>Öneri:</b> " + text + " Kullanmak için aşağıdaki kutuyu işaretleyin.")
+        self.lbl_regions.setVisible(bool(text))
 
     def _regions_changed(self):
         self.state["regions"] = self.regions_panel.value()
+        self._show_regions_hint()
+        self._queue_walls()
         self._param_changed(T_VOLUME)
         self._apply_rules()
 
@@ -4426,34 +4471,103 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_selection_label()
         self._redraw()
 
-    def _regions_error(self):
-        """Why the region settings cannot be used ('' = fine or switched off)."""
+    def _regions_error(self, proposal_ok=False):
+        """Why the region settings cannot be used ('' = fine or switched off); proposal_ok: also before they are accepted."""
         if not self.regions_on():
             return ""
         if self.backend and not pm_cht.backend_supports(self.backend):
             return "Bu polyMesher programı çok bölgeli ağı bilmiyor; güncel polyMesher gerekir."
-        return pm_cht.check(self.state["regions"], self._region_volume_ids(), self.state["volume"].get("mesher", "mimesh"))
+        return pm_cht.check(self.state["regions"], self._region_volume_ids(), self.state["volume"].get("mesher", "mimesh"),
+                            proposal_ok)
 
-    def find_region_walls(self):
-        """List the shared walls: the backend prepares the CAD only (cfg 'regionCheck on')."""
-        if not self.faces:
-            return self._error("Önce bir geometri içe aktarın.")
-        self._collect_widgets()
-        err = self._regions_error()
+    # --- shared walls of the regions: found without a button, in a process of their own (the window stays usable and
+    # is not 'busy'); a backend run stops the search, it starts again when the run ends
+    def _walls_key(self):
+        """What the shared walls and their names depend on (sizes do not matter)."""
+        reg = self.state["regions"]
+        return json.dumps([id(self.cad), self.workdir(), self.backend, reg["tol"], sorted(self.boi_volume_ids()),
+                           [[x["name"], x["type"], x["volumes"]] for x in reg["list"]],
+                           [[z["name"], z["type"], z["faces"]] for z in self.state["zones"]]])
+
+    def _queue_walls(self):
+        """Region, zone or geometry settings may have changed: show the known walls or look for them shortly."""
+        if not self.regions_on() or not self._regions_ready or not self.faces:
+            self._stop_walls()
+            self._walls_timer.stop()
+            return
+        key = self._walls_key()
+        if self._walls_found and self._walls_found[0] == key:
+            self._stop_walls()
+            self._walls_timer.stop()
+            return self._show_walls()
+        if self._walls_proc is None or self._walls_proc[1] != key:
+            self._stop_walls()
+            self._walls_timer.start()  # restarted by every edit: one search after the last of them
+        self.regions_panel.set_wall_status("Ortak duvarlar aranıyor...")
+
+    def _stop_walls(self):
+        if self._walls_proc is None:
+            return
+        (p, _key, folder), self._walls_proc = self._walls_proc, None
+        p.blockSignals(True)
+        p.kill()
+        p.waitForFinished(3000)
+        p.deleteLater()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def _search_walls(self):
+        """Start the search: the backend prepares the CAD only (cfg 'regionCheck on'), no mesh is made."""
+        if self.busy() or self._walls_proc is not None or not self.regions_on() or not self._regions_ready:
+            return  # _proc_finished queues it again
+        key = self._walls_key()
+        err = self._regions_error(proposal_ok=True)
+        if not err and not (self.backend and os.path.isfile(self.backend)):
+            err = "MiHAD Mesher arka uç programı bulunamadı."
         if err:
-            return self._error("Bölge ayarları geçersiz:\n" + err)
-        self._new_stage()
-        path = self._stage("bolge.cfg")
-        with open(path, "w") as f:
-            f.write("\n".join(self._cfg_lines(False, staged=True) + ["regionCheck on"]) + "\n")
+            self._walls_found = (key, None, err)
+            return self._show_walls()
+        folder = os.path.join(self.workdir(), STAGE_DIR + "_duvar")
+        keep = ("geometry", "scale", "minSize", "maxSize", "mesher", "defaultPatch", "patch", "boiBody", "region", "regionTolerance")
+        lines = [x for x in self._cfg_lines(False, staged=True) if x.split(" ", 1)[0] in keep]
+        lines += [f"output openfoam {STAGE_DIR}_duvar/vaka", "regionCheck on"]
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "bolge.cfg"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            self._walls_found = (key, None, f"çalışma klasörüne yazılamadı: {exc}")
+            return self._show_walls()
+        p = QtCore.QProcess(self)
+        p.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        p.setWorkingDirectory(self.workdir())
+        p.finished.connect(lambda code, _s: self._walls_done(code))
+        p.errorOccurred.connect(lambda e: self._walls_done(-1) if e == QtCore.QProcess.FailedToStart else None)
+        self._walls_proc = (p, key, folder)
+        p.start(self.backend, [f"{STAGE_DIR}_duvar/bolge.cfg"])
 
-        def done(ok, out):
-            self._clean_stage()
-            if not ok:
-                return self._error("Ortak duvarlar bulunamadı.\n\nHata özeti:\n" + self.error_summary(out))
-            self.regions_panel.set_walls(pm_cht.parse_walls(out), self.state["unit"])
+    def _walls_done(self, code):
+        if self._walls_proc is None:
+            return
+        (p, key, folder), self._walls_proc = self._walls_proc, None
+        out = bytes(p.readAllStandardOutput()).decode(errors="replace")
+        p.deleteLater()
+        shutil.rmtree(folder, ignore_errors=True)
+        ok = code == 0 and "RESULT:" in out
+        self._walls_found = (key, pm_cht.parse_walls(out) if ok else None, "" if ok else self.error_summary(out))
+        if not ok:
+            self.log("UYARI: ortak duvarlar bulunamadı: " + self._walls_found[2])
+        self._queue_walls()  # shows them, or searches again when the settings changed meanwhile
 
-        self.run_backend([os.path.relpath(path, self.workdir())], done, "Ortak Duvarları Bul", None, self._clean_stage)
+    def _show_walls(self):
+        _key, walls, err = self._walls_found
+        if walls is None:
+            self.regions_panel.set_wall_status("<b>Ortak duvarlar bulunamadı:</b> " + html.escape(err).replace("\n", "<br>"), retry=True)
+        else:
+            self.regions_panel.set_walls(walls, self.state["unit"])
+
+    def _retry_walls(self):
+        self._walls_found = None
+        self._queue_walls()
 
     # --- outline tab: Geometri / Sınır Bölgeleri (grouped by type) / Ağ
     OUTLINE_TYPE_ORDER = ("inlet", "outlet", "wall", "symmetry", "patch", "periodic")
@@ -6010,6 +6124,7 @@ class MainWindow(QtWidgets.QMainWindow):
         detach: run as a detached job (pmgui.detjob) that survives closing the GUI; role: 'surface' | 'volume'."""
         if self.proc is not None:
             return self._error("Bir ağ oluşturma işi zaten çalışıyor.")
+        self._stop_walls()
         self._wt = None
         if not self.backend or not os.path.isfile(self.backend):
             return self._error("MiHAD Mesher arka uç programı bulunamadı. Dosya > Arka uç programını seç... ile belirtin.")
@@ -6135,6 +6250,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.lbl_job.setText(f"İptal edildi ({took_s})")
             self._refresh_tasks()
             QtCore.QTimer.singleShot(0, self._pump_boi)
+            self._queue_walls()
             return
         ok = code == 0 and "RESULT:" in self._out
         self.progress.setValue(self.progress.maximum() if ok else 0)
@@ -6150,6 +6266,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._detached_collected(detached, job)
         self._refresh_tasks()
         QtCore.QTimer.singleShot(0, self._pump_boi)  # start queued BOI tessellations
+        self._queue_walls()
 
     def busy(self):
         return self.proc is not None
@@ -6913,7 +7030,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._queue_all_boi()
         self.display_mode.setCurrentIndex(0)
         self._redraw(reset=True)
-        self.task_list.setCurrentRow(T_ZONES)
+        hint = self._regions_hint()
+        if hint:
+            self.log("ÖNERİ: " + hint + " Kutu: Geometri görevi, 'Çok bölgeli ağ (akışkan + katı, CHT)'.")
+        self.task_list.setCurrentRow(T_IMPORT if hint and not keep_setup else T_ZONES)
         if keep_setup and getattr(self, "_restore_after_import", None):
             restore, self._restore_after_import = self._restore_after_import, None
             self._restore_results(restore)

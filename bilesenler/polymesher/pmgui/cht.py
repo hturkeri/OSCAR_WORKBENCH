@@ -2,6 +2,7 @@
 No Qt here (the panel is pmgui.cht_widgets).  Backend side: pm_cht.hpp, docs/cht_cok_bolge.md.
 
 Project state ``state["regions"]`` = {"on": bool, "tol": float (CAD units), "list": [region, ...]} with
+"pending": True while the list is a proposal the user has not accepted (no mesh until then);
 region = {"name", "type": "fluid"|"solid", "volumes": [ids], "maxSize": 0 = global, "thicknessCells": 0 = off, solids only}.
 """
 import json
@@ -11,11 +12,12 @@ import shutil
 
 import numpy as np
 
+from . import bolge_oneri
+
 SUMMARY = "cht_ag.json"  # <case>/constant/cht_ag.json, written by the backend
 SCHEMA = "polymesher-cht/1"
 TYPES = (("fluid", "akışkan"), ("solid", "katı"))
 TYPE_TR = dict(TYPES)
-_FLUID_WORDS = ("fluid", "gaz", "gas", "akis", "akış", "hava", "air", "flow", "su_", "water", "yakit", "fuel")
 
 
 def default_regions():
@@ -59,6 +61,8 @@ def normalize(reg, volumes=None):
     if not isinstance(reg, dict):
         return out
     out["on"] = bool(reg.get("on"))
+    if reg.get("pending"):  # proposed by the program, not yet accepted by the user (key only when true: old fingerprints)
+        out["pending"] = True
     out["tol"] = max(0.0, float(reg.get("tol", 0.0) or 0.0))
     seen = set()
     for r in reg.get("list") or []:
@@ -73,32 +77,21 @@ def normalize(reg, volumes=None):
     return out
 
 
-def suggest(volumes, names, facevol_all, zones):
-    """One region per solid.  Fluid: a solid with an inlet / outlet face; without such faces the solids whose name says
-    so; otherwise the largest solid.  volumes: [(id, volume)]; names: {id: name}; zones: project boundary zones."""
-    io = {f for z in zones if z["type"] in ("inlet", "outlet") for f in z["faces"]}
-    fluid = {v for f in io for v in facevol_all.get(f, ())}
-    if not fluid:
-        fluid = {v for v, _ in volumes if any(k in names.get(v, "").lower() for k in _FLUID_WORDS)}
-    if not fluid and volumes:
-        fluid = {max(volumes, key=lambda x: x[1])[0]}
-    out, used = [], set()
-    for v, _ in volumes:
-        typ = "fluid" if v in fluid else "solid"
-        own = names.get(v, "").split("/")[-1]
-        if "STEP translator" in own:  # OpenCASCADE's filler name, not one of the user's
-            own = ""
-        base = clean_name(own, ("akiskan" if typ == "fluid" else "kati") + f"_{v}")
-        name, k = base, 2
-        while name in used:
-            name, k = f"{base}_{k}", k + 1
-        used.add(name)
-        out.append({"name": name, "type": typ, "volumes": [v], "maxSize": 0.0, "thicknessCells": 0})
-    return out
+def suggest(volumes, names, facevol_all, zones, labels=None, contact=None):
+    """(regions for the settings, {solid: {"sure", "why"}}); the reasoning is in pmgui.bolge_oneri."""
+    regions, notes, by = [], {}, {}
+    for r in bolge_oneri.suggest(volumes, names, facevol_all, zones, labels, contact):
+        notes[r["volume"]] = {"sure": r["sure"], "why": r["why"]}
+        if r["name"] in by:
+            by[r["name"]]["volumes"].append(r["volume"])
+            continue
+        by[r["name"]] = {"name": r["name"], "type": r["type"], "volumes": [r["volume"]], "maxSize": 0.0, "thicknessCells": 0}
+        regions.append(by[r["name"]])
+    return regions, notes
 
 
-def check(reg, volumes, mesher="mimesh"):
-    """Error text ('' = usable).  volumes: ids that must belong to a region (BOI solids left out)."""
+def check(reg, volumes, mesher="mimesh", proposal_ok=False):
+    """Error text ('' = usable; proposal_ok: also before the user accepted the proposed regions).  volumes: ids that must belong to a region (BOI solids left out)."""
     if mesher != "mimesh":
         return "Çok bölgeli ağ yalnız MiMesh ile üretilir (Hacim Ağı görevindeki 'Ağ üretici')."
     L = reg["list"]
@@ -111,6 +104,8 @@ def check(reg, volumes, mesher="mimesh"):
     names = [r["name"] for r in L]
     if len(set(names)) != len(names):
         return "Aynı bölge adı iki kez kullanılmış."
+    if reg.get("pending") and not proposal_ok:
+        return "Bölge türleri henüz polyMesher'ın önerisi: geometri adımındaki tabloyu gözden geçirip 'Öneriyi Onayla'ya basın."
     return ""
 
 

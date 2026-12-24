@@ -561,8 +561,8 @@ def build_server(cfg: ServerConfig) -> MCPServer:
                 raise PmMcpError(f"Geometri incelemesi başarısız (durum: {rec.state}; {rec.reason}). Son çıktı: "
                                  + " | ".join(t for t in tail if t.strip())[:400], code="invalid")
             parsed = app.finalize_tess(rec)
-        out = geometry.geometry_summary(parsed, max_faces)
         vtk = cache_dir / "cad.vtk"
+        out = geometry.geometry_summary(parsed, max_faces, vtk)
         out.update({"cached": cached, "step_path": str(step), "step_sha256": geometry.step_sha256(step),
                     "cad_vtk": str(vtk) if vtk.is_file() else None,
                     "next_tr": "Yama önermek için suggest_patches(step_path=...) çağırın."})
@@ -1047,7 +1047,7 @@ def build_server(cfg: ServerConfig) -> MCPServer:
             if rec.state != "done":
                 raise PmMcpError(f"Geometri işi başarısız (durum: {rec.state}); tail_job_log ile bakın.", code="invalid")
             parsed = app.finalize_tess(rec)
-            return clip({"job_id": job_id, **geometry.geometry_summary(parsed, 300)})
+            return clip({"job_id": job_id, **geometry.geometry_summary(parsed, 300, Path(rec.inputs["cache_dir"]) / "cad.vtk")})
         return clip(_worker_result(rec))
 
     @tool("compare_runs", ro=True, idempotent=True)

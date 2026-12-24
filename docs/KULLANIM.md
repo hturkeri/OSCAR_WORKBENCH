@@ -514,10 +514,14 @@ Ayrıntı: `bilesenler\polymesher\docs\tani_ciktilari.md`.
 Metalin içindeki ısı iletimi gazla birlikte çözülecekse ağ iki (ya da daha çok) bölgeli üretilir. Geometride gaz ve metal ayrı
 katılar olmalı ve birbirine değmelidir.
 
-1. Ağ hücresini açın (MiHAD Mesher). Geometri içe aktarma adımındaki **Çok bölgeli ağ (akışkan + katı, CHT)** bölümünü işaretleyin.
-2. Her katıya bir bölge adı ve tür (akışkan / katı) verin. İsterseniz bölgeye özel boy ve metal kalınlığı boyunca hücre
-   sayısı girin.
-3. **Ortak Duvarları Bul** değen yüzleri listeler. Listedeki adları sınır tabakası yamalarında kullanabilirsiniz.
+1. Ağ hücresini açın (MiHAD Mesher) ve geometriyi içe aktarın. Katılar birbirine değiyorsa program çok bölgeli ağı önerir;
+   kullanmak için **Çok bölgeli ağ (akışkan + katı, CHT)** kutusunu işaretleyin (kendiliğinden işaretlenmez).
+2. Program her katı için bölge adını ve türünü (akışkan / katı) nedeniyle birlikte önerir. Emin olmadıklarını belirtir.
+   CAD'de katılara `gaz`, `metal` gibi adlar verirseniz ya da giriş / çıkış bölgelerini tanımlarsanız öneri kesinleşir.
+   Gerekirse tabloyu değiştirin ve **Öneriyi Onayla**'ya basın; onaydan önce hacim ağı üretilmez. İsterseniz bölgeye özel boy
+   ve metal kalınlığı boyunca hücre sayısı girin.
+3. Ortak duvarlar kendiliğinden bulunup listelenir ve bölgeler değişince yenilenir. Listedeki adları sınır tabakası
+   yamalarında kullanabilirsiniz.
 4. Hacim ağını üretin. Bölgeler 3B görünümde ayrı ayrı gösterilip gizlenebilir.
 
 Her bölgenin ağı `constant\<bölge>\polyMesh` altına, bölge listesi `constant\regionProperties` dosyasına yazılır. Ortak

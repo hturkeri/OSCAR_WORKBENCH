@@ -117,6 +117,11 @@ def test_region_panel_makes_and_hides_regions(tmp_path):
     assert row, "%.0f s\n%s" % (time.time() - start, (out.stdout + out.stderr)[-3000:])
     result = json.loads(row[-1][6:])
     assert result["errors"] == [] and result["walls"] == 3
+    first = result["first"]
+    assert "3 katının 3 tanesi" in first["hint"] and not first["on"] and first["task"] == 0
+    assert first["types"] == ["fluid", "solid", "solid"] and "emin değilim" in first["note"]
+    assert len(first["refused"]) == 1 and "Öneriyi Onayla" in first["refused"][0] and not first["mesh"] and not first["pending"]
+    assert not first.get("busy") and not first["left"] and first["kept"] and "akışkan" in first["why"]
     assert {"gaz", "m1", "m2", "regionProperties"} <= set(result["files"])
     assert 0 < result["visible"] < result["cells"]
 
@@ -149,20 +154,47 @@ w.ed_workdir.setText(folder)
 w.import_geometry()
 wait()
 panel = w.regions_panel
-panel.setChecked(True)
-for row, name in enumerate(("gaz", "m1", "m2")):
-    panel.table.item(row, 1).setText(name)
-w.find_region_walls()
-wait()
-walls = panel.walls.count()
+first = dict(hint=w._regions_hint(), on=w.regions_on(), task=w.task_list.currentRow())
 w.sp_min.setValue(.5)
 w.sp_max.setValue(1.5)
+panel.setChecked(True)
+first["types"] = [x["type"] for x in w.state["regions"]["list"]]
+first["note"] = panel.note.text()
+for row, name in enumerate(("gaz", "m1", "m2")):
+    panel.table.item(row, 1).setText(name)
+w.generate_volume()  # refused: the proposal is not accepted yet
+wait()
+first["refused"], first["mesh"] = list(errors), w.mesh is not None
+errors.clear()
+end = time.time() + 30
+while not panel.walls.count() and time.time() < end:  # found without a button, while the window stays free
+    first["busy"] = first.get("busy", False) or w.busy()
+    app.processEvents()
+    time.sleep(.02)
+walls = panel.walls.count()
+if len(sys.argv) > 3:
+    w.resize(1500, 1500)
+    wait()
+    w.grab().save(sys.argv[3])
+first["left"] = os.path.isdir(os.path.join(folder, ".pm_stage_duvar"))
+names = [panel.walls.item(k).text() for k in range(panel.walls.count())]
+panel.table.cellWidget(1, 3).setValue(.9)  # a size does not change the walls: shown again at once
+first["kept"] = [panel.walls.item(k).text() for k in range(panel.walls.count())] == names
+for row in range(3):
+    panel.table.cellWidget(row, 2).setCurrentIndex(1)  # no fluid left: said in words, not in a message box
+end = time.time() + 10
+while "bulunamad" not in panel.lbl.text() and time.time() < end:
+    app.processEvents()
+first["why"] = panel.lbl.text()
+panel.table.cellWidget(0, 2).setCurrentIndex(0)
+panel.btn_ok.click()
+first["pending"] = "pending" in w.state["regions"]
 w.generate_volume()
 wait()
 cells = w.mesh.n_cells if w.mesh else 0
 panel.table.item(0, 0).setCheckState(QtCore.Qt.Unchecked)
 wait()
-print("SONUC " + json.dumps(dict(errors=errors, walls=walls, cells=cells, visible=w.mesh.n_cells if w.mesh else 0,
+print("SONUC " + json.dumps(dict(first=first, errors=errors, walls=walls, cells=cells, visible=w.mesh.n_cells if w.mesh else 0,
                                  files=os.listdir(os.path.join(folder, "foamCase", "constant")))), flush=True)
 os._exit(0)
 '''

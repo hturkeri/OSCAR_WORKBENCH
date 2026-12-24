@@ -35,6 +35,22 @@ output openfoam vaka
 `<yama>_to_<komşu>`; ad verilmemişse `<bölge>_to_<komşu>`. `layers`, `faceSize` ve benzeri satırlarda bu adlar ya da
 kullanıcının kendi yama adları kullanılabilir.
 
+### Bölge önerisi ve ortak duvarların aranması (pencere, MCP)
+
+`pmgui/bolge_oneri.py` her katı için tür ve ad önerir. Kanıt sırası: giriş / çıkış yüzü (bölge türü ya da STEP yüz adı) →
+CAD adındaki sözcük (`gaz`, `fluid`, `metal`, `duvar` ...; son anlamlı sözcük belirler, `Solid` / `Katı` tek başına kanıt
+sayılmaz) → bilinen akışkana değme → şekil (boştaki yüzlerin düzlüğü, kalınlık 2V/A, sarma, hacim). Şekilden gelen öneri
+çoğunlukla "emin değilim" diye işaretlenir. Temas CAD gösterim üçgenlerinden ölçülür: her katının yüzeyinde 600 nokta, 0.002 x
+küçük katının köşegeni kadar uzaklık. Birbirine değen akışkanlar tek bölge önerilir.
+
+Öneri proje durumunda `regions.pending: true` ile saklanır (yalnız doğruyken yazılır). Onaylanana dek pencere ve Workbench
+hacim ağı üretmez. MCP `inspect_geometry` aynı öneriyi `region_suggestion` alanında verir. CAD katıları STEP'te adsızsa
+adlar `akiskan_<no>` / `kati_<no>` olur.
+
+Pencere ortak duvarları düğmesiz arar: bölge, sınır bölgesi ya da geometri değiştikten 0.7 s sonra `regionCheck on` koşusu
+ayrı süreçte başlar (`.pm_stage_duvar`). Başka bir arka uç işi başlayınca durur, bitince yeniden başlar. Hata ya da temas
+yoksa nedeni panelde yazar.
+
 ## 2. Çıktı
 
 ```

@@ -45,7 +45,8 @@ TOOL_DESC = {
         "yol hatası ya da 'exe bulunamadı' durumlarında da bakın."),
     "inspect_geometry": (
         "STEP geometrisini polyMesher ile yüzlerine ayırıp özetler: sınır kutusu, hacimler, yüz listesi (tür, alan, merkez, STEP adı), "
-        "önerilen minSize/maxSize. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
+        "önerilen minSize/maxSize. Birbirine değen katılar varsa `region_suggestion` her katının akışkan mı "
+        "katı mı olduğunu nedeniyle önerir; `region` satırlarını kullanıcı onaylamadan yazmayın. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
         "ardından suggest_patches. face_identities_path verirseniz yüz adları eşleştirilir. Tesselasyon wait_sec içinde bitmezse "
         "`pending_job_id` döner: wait_job(pending_job_id) ile bekleyip aynı aracı yeniden çağırın."),
     "suggest_patches": (
