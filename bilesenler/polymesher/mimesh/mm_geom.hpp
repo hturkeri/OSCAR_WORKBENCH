@@ -66,6 +66,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <array>
 #include <vector>
 
 namespace pm { namespace mimesh {
@@ -947,7 +948,9 @@ class OccGeom final : public kern::Geom
                 sp.S->D1(u, v, q2, Su2, Sv2);
                 const gp_Vec r2(p, q2);
                 const double g2u = r2.Dot(Su2), g2v = r2.Dot(Sv2);
-                const double tol = 1e-9 * (r2.Magnitude() + 1e-12) * std::sqrt(Su2.Dot(Su2) + Sv2.Dot(Sv2));
+                // (the second term: rounding of the point coordinates, which on a large model exceeds the first one near the surface)
+                const double tol = (1e-9 * (r2.Magnitude() + 1e-12) + 8.9e-16 * (std::fabs(p.X()) + std::fabs(p.Y()) + std::fabs(p.Z()))) *
+                                   std::sqrt(Su2.Dot(Su2) + Sv2.Dot(Sv2));
                 // on the surface (the residual is rounding noise in an arbitrary direction): converged
                 if (r2.Magnitude() <= 1e-10 * (std::sqrt(Su2.Dot(Su2)) * du + std::sqrt(Sv2.Dot(Sv2)) * dv)) return true;
                 const bool okU = std::fabs(g2u) <= tol || (u <= sp.u0 && g2u > 0) || (u >= sp.u1 && g2u < 0);
@@ -974,6 +977,24 @@ class OccGeom final : public kern::Geom
             u = sp.u0 + (sp.u1 - sp.u0) * double(best / N) / (N - 1);
             v = sp.v0 + (sp.v1 - sp.v0) * double(best % N) / (N - 1);
             if (newtonProject(sp, p, u, v) && sp.S->Value(u, v).SquareDistance(p) <= bd * (1 + 1e-12)) return;
+            // the nearest sample was a poor start (a pole, or Newton ran into the border of the box): the next nearest
+            // ones, before the global search (a thousand times slower on a large B-spline face)
+            std::array<std::pair<double, size_t>, 6> near;
+            near.fill({1e300, size_t(0)});
+            for (size_t k = 0; k < sp.grid.size(); ++k)
+            {
+                std::pair<double, size_t> x{sp.grid[k].SquareDistance(p), k};
+                if (k == best || !(x < near.back())) continue;
+                for (auto& n : near)
+                    if (x < n) std::swap(x, n);
+            }
+            for (const auto& n : near)
+            {
+                if (n.first >= 1e300) break;
+                u = sp.u0 + (sp.u1 - sp.u0) * double(n.second / N) / (N - 1);
+                v = sp.v0 + (sp.v1 - sp.v0) * double(n.second % N) / (N - 1);
+                if (newtonProject(sp, p, u, v) && sp.S->Value(u, v).SquareDistance(p) <= bd * (1 + 1e-12)) return;
+            }
         }
         sp.all.Perform(p);
         if (sp.all.NbPoints() > 0) return sp.all.LowerDistanceParameters(u, v);
