@@ -69,7 +69,7 @@ jobs:
         working-directory: bilesenler/polymesher
         run: |
           fail=0
-          for f in tests/cpp/*.cpp; do
+          for f in tests/cpp/*_tests.cpp; do
             n=$(basename "$f" .cpp)
             g++ -O1 -std=c++17 -fopenmp -I. "$f" -o "/tmp/$n"
             if "/tmp/$n" > "/tmp/$n.log" 2>&1; then echo "$n: $(tail -1 /tmp/$n.log)"; else echo "::error::$n"; tail -30 "/tmp/$n.log"; fail=1; fi

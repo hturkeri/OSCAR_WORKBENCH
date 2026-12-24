@@ -408,7 +408,7 @@ int main()
                 const double d2 = (x[3 * i] - y[0]) * (x[3 * i] - y[0]) + (x[3 * i + 1] - y[1]) * (x[3 * i + 1] - y[1]) + (x[3 * i + 2] - y[2]) * (x[3 * i + 2] - y[2]);
                 all = all || d2 < f * (hy + h[i]) * f * (hy + h[i]);
             }
-            same = same && s.near(y, hy, &seen) == all, nNear += all;
+            same = same && s.nearPoint(y, hy, &seen) == all, nNear += all;
         }
         check("boyutlu arama: butun noktalari tarayan aramayla ayni", same && nNear > 0 && nNear < std::size_t(nq));
         check("boyutlu arama: sorgu basina okunan nokta < 200 (14400 duvar noktasi)", seen < 200u * std::size_t(nq));
