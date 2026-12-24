@@ -29,7 +29,7 @@ from ..core.fluentmsh import scan_fluent_mesh, boundary_types_from_fluent, copy_
 from ..core.foamenv import FoamInstallation, to_native_path, find_paraview
 from ..core.integrals import (surface_report, volume_report, mesh_statistics, fluent_table,
                               SURFACE_REPORTS, VOLUME_REPORTS)
-from ..core.logparse import SolverLogParser, ordered_labels, table_header, table_row
+from ..core.logparse import TIME_HEADER, SolverLogParser, ordered_labels, table_header, table_row
 from ..core.model import (STOCK_CHT_SOLVERS, CaseModel, BoundaryCondition, CellZone, Material, ReportDefinition,
                           PROJECT_FILE, guess_zone_type)
 from ..core.postfields import PostContext, compute, quantity
@@ -2320,7 +2320,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.write(f"... earlier output replayed into the plots; last {len(tail)} lines:",
                                "#666")
             for ln in tail:
-                self.console.write(ln)
+                self.console.write(*(ln if isinstance(ln, tuple) else (ln,)))
         self._t_last = None
         if self.runner.busy:
             self._busy_changed(True)
@@ -2580,11 +2580,8 @@ class MainWindow(FGMActions, QMainWindow):
             self._replay_tail.append(line) if replaying else self.console.write(line)
             return
         raw = self.console.raw_toggle.isChecked()
-        if replaying:                       # backlog: plots in bulk, console gets the tail
-            self._replay_tail.append(line)
-            raw = True
-        elif raw:
-            self.console.write(line)
+        if raw:                             # backlog: plots in bulk, console gets the tail
+            self._replay_tail.append(line) if replaying else self.console.write(line)
         for ev in self.parser.feed(line):
             self._handle_event(ev, raw)
 
@@ -2592,8 +2589,9 @@ class MainWindow(FGMActions, QMainWindow):
         kind = ev[0]
         if kind == "iteration":
             rec = ev[1]
-            now = time.time()
-            if self._t_last is not None:
+            # Backlog lines arrive at once: their time per iteration comes from the solver clock.
+            now = rec.clock if self.runner.replaying else time.time()
+            if self._t_last is not None and now is not None:
                 dt = now - self._t_last
                 self._t_avg = dt if self._t_avg is None else 0.8 * self._t_avg + 0.2 * dt
             self._t_last = now
@@ -2660,13 +2658,13 @@ class MainWindow(FGMActions, QMainWindow):
             self._labels = labels
             hdr = table_header(labels)
             if reps:
-                hdr = hdr.replace("     time/iter", "") + "".join(
-                    f"{r.name[:14]:>15}" for r in reps) + "     time/iter"
-            self.console.write(hdr, "#1a4f8b")
+                hdr = hdr.removesuffix(TIME_HEADER) + "".join(
+                    f"{r.name[:14]:>15}" for r in reps) + TIME_HEADER
+            self._write_row(hdr, "#1a4f8b")
         remaining = None
         if self._run_target is not None:
             remaining = self._run_target - rec.iteration
-        elif self.model.run.time_step > 0 and not self.model.run.adaptive:
+        elif self._end_time > 0 and self.model.run.time_step > 0 and not self.model.run.adaptive:
             remaining = int(round((self._end_time - rec.time) / self.model.run.time_step))
         row = table_row(rec, labels, self._t_avg, remaining)
         if reps:
@@ -2681,8 +2679,15 @@ class MainWindow(FGMActions, QMainWindow):
                 cols += f"{v:15.6g}"
             base = f"{rec.iteration:6d}" + row[6:6 + 12 * len(labels)]
             row = base + cols + row[6 + 12 * len(labels):]
-        self.console.write(row)
+        self._write_row(row)
         self._rows += 1
+
+    def _write_row(self, text: str, color: str | None = None):
+        """Iteration table line; while a backlog is read only its last lines reach the console."""
+        if self.runner.replaying:
+            self._replay_tail.append((text, color))
+        else:
+            self.console.write(text, color)
 
     def _solver_done(self, code: int, stage: str | None = None):
         stage = stage or self.writer().solver

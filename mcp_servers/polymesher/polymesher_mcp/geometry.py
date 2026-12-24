@@ -164,7 +164,37 @@ def _g(v: float) -> float:
     return float(f"{v:.6g}")
 
 
-def geometry_summary(parsed: dict, max_faces: int) -> dict:
+def suggest_regions(parsed: dict, cad_vtk: Path | None = None) -> dict | None:
+    """Proposed regions of a multi-region (CHT) mesh, or None when no two solids touch (pmgui.bolge_oneri, shared with
+    the GUI).  Contact is measured on the triangles of ``cad_vtk`` (needs numpy), else taken from equal / shared faces."""
+    from . import pmlib
+    from .errors import PmMcpError
+    p = _norm(parsed)
+    names, faces, facevol = p["volume_names"], p["faces"], p["facevol"]
+    vols = [(i, v) for i, v in p["volumes"] if not re.match(r"^boi($|[_\- ])", names.get(i, "").strip(), re.I)]
+    if len(vols) < 2 or not facevol:
+        return None
+    try:
+        bo = pmlib.pmgui("bolge_oneri")
+    except PmMcpError:  # an older polyMesher folder
+        return None
+    try:
+        contact = bo.contacts(*bo.read_cad_vtk(cad_vtk), faces, facevol, [i for i, _ in vols])
+    except (ImportError, OSError, TypeError, KeyError, ValueError, IndexError):
+        contact = bo.contacts_from_faces(faces, facevol)
+    hint = bo.hint(vols, contact)
+    if not hint:
+        return None
+    rows = bo.suggest(vols, names, facevol, (), {f: x.get("label", "") for f, x in faces.items()}, contact)
+    regions: dict[str, dict] = {}
+    for r in rows:
+        regions.setdefault(r["name"], {"type": r["type"], "volumes": []})["volumes"].append(r["volume"])
+    return {"solids": rows, "unsure": [r["volume"] for r in rows if not r["sure"]],
+            "region_lines": [f"region {n} {r['type']} volumes " + " ".join(map(str, r["volumes"])) for n, r in regions.items()],
+            "hint_tr": hint + " Bu bir öneridir: region satırlarını cfg'ye yazmadan önce türleri kullanıcıya onaylatın."}
+
+
+def geometry_summary(parsed: dict, max_faces: int, cad_vtk: Path | None = None) -> dict:
     """The data part of the ``inspect_geometry`` answer (the server adds cached, step_sha256 and cad_vtk)."""
     parsed = _norm(parsed)
     faces = parsed["faces"]
@@ -211,7 +241,8 @@ def geometry_summary(parsed: dict, max_faces: int) -> dict:
             "faces": rows, "truncated": len(ids) > len(shown), "n_labels": n_labels,
             "label_groups": lg, "label_groups_truncated": lg_trunc,
             "match": ({"tags": m.get("tags", {}), "error": m.get("error", "")} if m else None),
-            "result_line": parsed.get("result_line"), "warnings_tr": warnings_tr}
+            "result_line": parsed.get("result_line"), "warnings_tr": warnings_tr,
+            "region_suggestion": suggest_regions(parsed, cad_vtk)}
 
 
 # ---------------------------------------------------------------------------------------------- patches

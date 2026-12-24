@@ -30,7 +30,7 @@ def kos(dizin, ek_cfg=(), ortam=None, is_parcacigi=2):
     shutil.copy(VAKA + ".step", dizin)
     with open(VAKA + ".cfg", encoding="utf-8") as f:
         cfg = f.read()
-    cfg += "\nmesher mimesh\nmeshFormat ascii\n" + "".join(s + "\n" for s in ek_cfg)
+    cfg += "\nmesher mimesh\nmeshFormat ascii\nreviewQuality off\ncheckMeshLimits off\n" + "".join(s + "\n" for s in ek_cfg)
     with open(os.path.join(dizin, "keskin_kama.cfg"), "w", encoding="utf-8") as f:
         f.write(cfg)
     env = dict(os.environ, PM_THREADS=str(is_parcacigi), OMP_NUM_THREADS=str(is_parcacigi))

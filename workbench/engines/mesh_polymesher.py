@@ -682,6 +682,9 @@ class PolyMesherEngine(CellEngine):
         extra = list(st.get("extra_cfg", []) or [])
         regions = mc.regions_of(lines + extra)
         if regions:
+            if (mc.state_from_cfg(lines, st.get("state") or {}).get("regions") or {}).get("pending"):
+                raise EngineError("Bölge türleri (akışkan / katı) henüz polyMesher'ın önerisi: ağ hücresini açıp geometri adımında "
+                                  "'Öneriyi Onayla'ya basın ve kaydedin.")
             self._check_regions(ctx, backend, mode)
             fluent = False                   # çok bölgeli ağ yalnız OpenFOAM biçiminde yazılır
             ctx.log("Çok bölgeli ağ (CHT): " + ", ".join(

@@ -1,0 +1,26 @@
+polyMesher v34.0 - bilgisayardaki yerel surum (Review15-20, v33.7-v33.9 eklemeleri) ile main birlestirildi (2026-12-23)
+=======================================================================================================================
+
+Iki kol tek kaynakta: yerel kol (surum yazisi "33.7 (Review15-20)") ve main (PR 65, 66, 70, 72).
+
+1. Yerel koldan gelenler
+   - Review15-20 kalite motoru: quality/, review15..review20/src; cfg 'reviewQuality on|off' (varsayilan on),
+     'surfaceBLQuality auto|strict|off'. Kayitta qualityCore / qualityFinish. Periyodik aglarda atlanir.
+   - checkMesh sinirlari (pm_ofcheck.hpp): cfg 'checkMeshLimits on|off' (varsayilan on), minCellDeterminant, minFaceWeight.
+     Acikken planarSplit cfg'de verilmediyse kapatilir. Log: [CHECKMESH].
+   - 'layerDetGuard on|off' (varsayilan: checkMeshLimits ile ayni), layerDetMaxGrowth 2.5: cok ince ilk katmanda sutunun
+     buyume orani hucre determinanti icin yukseltilir. Ince ve cok katmanli aglarda istenen buyume oranini KORUMAZ;
+     istenen oran gerekiyorsa 'layerDetGuard off' ve 'checkMeshLimits off' yazin.
+   - Arayuz: canli MCP dinleyicisi (pmgui/mcp_live*.py, polymesher_mcp_kopru.py), proje dosyasini canli izleme, checkMesh
+     onay kutusu, Review20 penceresi. MCP: run_check_mesh araci.
+2. main'den gelenler: PR 65 / 66 hiz ve onarim, tani ciktilari, PR 70 (ince duvar + iri uzak alanda takilma), PR 72 (ince
+   h1'de birlesim kenari ve bolme yuzu yonu). Ayrinti ilgili PR'larda ve docs/ altinda.
+3. Bu birlestirmede duzeltilen
+   - mimesh/mm_tetmesh.hpp: near() -> nearPoint(). 'near' Windows basliklarinda makrodur; main Windows'ta derlenmiyordu.
+   - surface6 / native, review15/src altindaki eski baslik kopyalari yerine kok klasordeki basliklari kullanir (-I..).
+4. Denetim (Linux, OCCT 7.6, mesher mimesh; * mesher gmsh ile de)
+   'reviewQuality off', 'checkMeshLimits off', 'layerDetGuard off' ile v34.0 main (2f5422a2) ile bayt bayt ayni polyMesh:
+   boru*, boru h1 0.005 mm 10 katman, sektor*, kutu_silindir_bl_yok, basamakli_sektor, basamakli_sektor_bl*, cad_dikis,
+   keskin_kama, AeroJET-CC sektoru (temel).
+   Varsayilan ayarlarla onceki yerel surume gore: keskin_kama 201 s -> 0.3 s; boru h1 0.005 mm onceden 'sinir
+   kurtarilamadi' ile duruyordu, simdi gecerli ag (checkMesh sinirlari disinda hucreler kalir).

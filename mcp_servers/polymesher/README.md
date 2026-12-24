@@ -67,7 +67,7 @@ Başlatma komutu her zaman şu biçimdedir:
 
 **Geometri**
 
-- `inspect_geometry`: STEP geometrisinin yüzeylerini, hacimlerini, sınır kutusunu ve önerilen boyutları çıkarır.
+- `inspect_geometry`: STEP geometrisinin yüzeylerini, hacimlerini, sınır kutusunu ve önerilen boyutları çıkarır. Birbirine değen katılar varsa çok bölgeli (CHT) ağ için bölge türü ve adı da önerir (`region_suggestion`).
 - `suggest_patches`: STEP etiketlerinden sınır koşulu yamalarını (patch) önerir.
 
 **Cfg**

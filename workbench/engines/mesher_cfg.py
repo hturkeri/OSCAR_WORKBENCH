@@ -858,6 +858,11 @@ def state_from_cfg(lines: list[str], base: dict | None = None) -> dict:
         keep = ("name", "type", "volumes", "maxSize", "thicknessCells")
         st["regions"] = {"on": bool(reg), "tol": f((get_key(lines, "regionTolerance") or [0])[0]) or 0.0,
                          "list": [{k: r[k] for k in keep} for r in reg] or list(st["regions"].get("list") or [])}
+        # GUI'nin henüz onaylanmamış önerisi cfg'den değiştirilmediyse öneri olarak kalır
+        old = (base or {}).get("regions") or {}
+        same = [[(r["name"], r["type"], list(r["volumes"])) for r in x or []] for x in (reg, old.get("list"))]
+        if reg and old.get("pending") and same[0] == same[1]:
+            st["regions"]["pending"] = True
     return st
 
 

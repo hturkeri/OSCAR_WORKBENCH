@@ -15,7 +15,7 @@ class RegionPanel(QtWidgets.QGroupBox):
     changed = QtCore.pyqtSignal()           # a setting that changes the mesh
     visibilityChanged = QtCore.pyqtSignal()  # shown / hidden solids (display only)
     wallPicked = QtCore.pyqtSignal(list)     # CAD faces of the chosen shared wall
-    findRequested = QtCore.pyqtSignal()
+    findRequested = QtCore.pyqtSignal()      # search the shared walls again after a failure
 
     def __init__(self, parent=None):
         super().__init__("Çok bölgeli ağ (akışkan + katı, CHT)", parent)
@@ -41,6 +41,20 @@ class RegionPanel(QtWidgets.QGroupBox):
         self.table.setToolTip("Aynı adı verilen katılar tek bölge olur. Kutucuk katıyı 3B görünümde gösterir / gizler.")
         self.table.itemChanged.connect(self._item_changed)
         v.addWidget(self.table)
+        self.note = QtWidgets.QLabel("")
+        self.note.setWordWrap(True)
+        self.note.setAccessibleName("Önerinin nedenleri")
+        v.addWidget(self.note)
+        row = QtWidgets.QHBoxLayout()
+        self.btn_ok = QtWidgets.QPushButton("Öneriyi Onayla")
+        self.btn_ok.setToolTip("Tablodaki bölge adlarını ve türlerini kabul eder; onaydan önce hacim ağı üretilmez.")
+        self.btn_ok.clicked.connect(self.accept_proposal)
+        row.addWidget(self.btn_ok)
+        self.btn_again = QtWidgets.QPushButton("Yeniden Öner")
+        self.btn_again.setToolTip("Bölge adlarını ve türlerini CAD adlarından, giriş / çıkış bölgelerinden ve geometriden yeniden önerir.")
+        self.btn_again.clicked.connect(self.propose)
+        row.addWidget(self.btn_again)
+        v.addLayout(row)
         f = QtWidgets.QFormLayout()
         self.sp_tol = QtWidgets.QDoubleSpinBox()
         self.sp_tol.setDecimals(5)
@@ -52,13 +66,14 @@ class RegionPanel(QtWidgets.QGroupBox):
         self.sp_tol.valueChanged.connect(self._edited)
         f.addRow("Temas toleransı", self.sp_tol)
         v.addLayout(f)
-        self.btn_find = QtWidgets.QPushButton("Ortak Duvarları Bul")
-        self.btn_find.setToolTip("Ağ üretmeden CAD'i bölgelere ayırır ve ortak duvarları listeler.")
+        self.btn_find = QtWidgets.QPushButton("Yeniden Dene")
+        self.btn_find.setToolTip("Ortak duvarları yeniden arar (ağ üretmez).")
         self.btn_find.clicked.connect(self.findRequested)
+        self.btn_find.setVisible(False)  # the walls are found without it; shown after a failure
         v.addWidget(self.btn_find)
         self.walls = QtWidgets.QListWidget()
         self.walls.setAccessibleName("Ortak duvarlar")
-        self.walls.setToolTip("Tıklama: duvarın CAD yüzlerini seçer.")
+        self.walls.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # long rows are cut; the full text is the tooltip
         self.walls.itemClicked.connect(lambda it: self.wallPicked.emit(it.data(Qt.UserRole)))
         self.walls.setVisible(False)
         v.addWidget(self.walls)
@@ -66,7 +81,9 @@ class RegionPanel(QtWidgets.QGroupBox):
         self.lbl.setWordWrap(True)
         v.addWidget(self.lbl)
         self.toggled.connect(self._toggled)
-        self.suggest = lambda: []  # set by the window: regions proposed when the box is ticked the first time
+        self.suggest = lambda: ([], {})  # set by the window: proposed regions and {solid: {sure, why}} (pmgui.cht.suggest)
+        self._pending = False  # the table is a proposal the user has not accepted
+        self._proposal = None  # (regions, notes) shown last
 
     # ---------------------------------------------------------------- filling
     def set_geometry(self, volumes, names, regions):
@@ -76,8 +93,49 @@ class RegionPanel(QtWidgets.QGroupBox):
         self.setChecked(bool(regions["on"]))
         self.sp_tol.setValue(regions["tol"])
         self._loading = False
-        self._fill(regions["list"])
-        self.setVisible(len(self._volumes) > 1 or regions["on"])
+        self._pending = bool(regions.get("pending"))
+        several = len(self._volumes) > 1
+        if several and not regions["list"] or self._pending and self._proposal and regions["list"] == self._proposal[0]:
+            self._show_proposal()  # untouched so far: follow the current boundary zones
+        else:
+            if self._pending:
+                self._proposal = self.suggest()
+            self._fill(regions["list"])
+        self._show_notes()
+        self.setVisible(several or regions["on"])
+
+    # ---------------------------------------------------------------- proposal
+    def _show_proposal(self):
+        self._proposal, self._pending = self.suggest(), True
+        self._fill(self._proposal[0])
+
+    def propose(self):
+        self._show_proposal()
+        self._edited()
+
+    def accept_proposal(self):
+        self._pending = False
+        self._edited()
+
+    def _show_notes(self):
+        """Why each solid was proposed as fluid / solid; a row whose type the user changed has no reason to show."""
+        self.btn_ok.setVisible(self._pending)
+        self.note.setVisible(self._pending)
+        if not self._pending:
+            return
+        regions, notes = self._proposal
+        typ = {v: r["type"] for r in regions for v in r["volumes"]}
+        lines = []
+        for row, vid in enumerate(self._volumes):
+            now = self.table.cellWidget(row, 2).currentData()
+            x = notes.get(vid)
+            text = "siz seçtiniz" if x is None or typ[vid] != now else x["why"] + ("" if x["sure"] else " (<b>emin değilim</b>)")
+            lines.append((x is not None and typ[vid] == now and not x["sure"], f"Katı {vid}, {cht.TYPE_TR[now]}: {text}"))
+        first = sorted(lines, key=lambda x: not x[0])[:8]  # the uncertain ones must not be cut off
+        more = len(lines) - len(first)
+        self.note.setText("<b>Öneri, onayınızı bekliyor.</b><br>" + "<br>".join(t for _u, t in first)
+                          + (f"<br>... ve {more} katı daha" if more else ""))
+        self.note.setToolTip("<br>".join(t for _u, t in lines) if more else "")
 
     def _fill(self, regions):
         hidden = self.hidden_volumes()
@@ -132,6 +190,10 @@ class RegionPanel(QtWidgets.QGroupBox):
     # ---------------------------------------------------------------- reading
     def value(self):
         out = {"on": self.isChecked(), "tol": self.sp_tol.value(), "list": []}
+        if self._pending:
+            if not out["on"]:  # an unused proposal is not a setting
+                return out
+            out["pending"] = True
         by = {}
         for row, vid in enumerate(self._volumes):
             name = self.table.item(row, 1).text().strip()
@@ -156,8 +218,8 @@ class RegionPanel(QtWidgets.QGroupBox):
     def _toggled(self, on):
         if self._loading:
             return
-        if on and not self.value()["list"]:
-            self._fill(self.suggest())
+        if on and (self._pending or not self.value()["list"]):
+            self._show_proposal()
         self._edited()
 
     def _item_changed(self, it):
@@ -201,10 +263,18 @@ class RegionPanel(QtWidgets.QGroupBox):
         if self._loading:
             return
         self.set_walls(None)
+        self._show_notes()
         self.changed.emit()
 
     # ---------------------------------------------------------------- shared walls
+    def set_wall_status(self, text, retry=False):
+        """Search running, or why no walls can be shown."""
+        self.set_walls(None)
+        self.lbl.setText(text)
+        self.btn_find.setVisible(retry)
+
     def set_walls(self, walls, unit=""):
+        self.btn_find.setVisible(False)
         self.walls.clear()
         self.walls.setVisible(bool(walls))
         if walls is None:
@@ -215,6 +285,7 @@ class RegionPanel(QtWidgets.QGroupBox):
             if w["thickness"] > 0:
                 text += f", {w['neighbourRegion']} kalınlığı en az {w['thickness']:.4g} {unit}"
             it = QtWidgets.QListWidgetItem(text)
+            it.setToolTip(text)
             it.setData(Qt.UserRole, w["faces"])
             self.walls.addItem(it)
         self.walls.setFixedHeight(min(len(walls), 6) * (self.walls.sizeHintForRow(0) + 2) + 8 if walls else 0)

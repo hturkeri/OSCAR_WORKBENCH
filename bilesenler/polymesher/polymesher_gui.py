@@ -12,6 +12,7 @@ script: the analytic CAD is converted to STEP and the Named Selections become bo
 The backend executable is looked up in this order: environment variable POLYMESHER,
 the folder of this script, the PATH.
 """
+import html
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from vtk.util import numpy_support as nps
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from pmgui import bl_log, bl_settings, boi_auto, icons, rules, run_settings  # noqa: E402
+from pmgui import bl_log, bl_settings, boi_auto, bolge_oneri, icons, rules, run_settings  # noqa: E402
 from pmgui.ayar_widgets import (Collapsible, PlanarSummary, SurfSummary, TaniSummary, VolRatioSummary,  # noqa: E402
                                 hint_label)
 from pmgui.bl_widgets import BLSummary, StageList  # noqa: E402
@@ -120,7 +121,7 @@ def default_state():
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric",
                    "volumeSizeScale": 1.0, "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05,
                    "planarSplit": True, "planarStrict": False, "edgeMerge": True, "smallFace": True,
-                   "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary",
+                   "smoothTarget": True, "smoothPerturb": True, "meshFormat": "binary", "checkMeshLimits": True,
                    # full debug report of the run (polyMesher 'debug off|on|full', pm_debug.hpp): log only, never the mesh
                    "debug": "off"},
     }
@@ -2186,6 +2187,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._boi_pending = []  # BOI files waiting for their (asynchronous) tessellation
         self.bbox = None
         self.cad = None  # (pts, tris(n,3), face tags)
+        self._contacts = None  # (cad, solids, how they touch): cache of _region_contacts
+        self._walls_found = None  # shared walls of the regions: (settings key, walls | None, error)
+        self._walls_proc = None  # running search: (QProcess, settings key, folder)
+        self._walls_timer = QtCore.QTimer(self)
+        self._walls_timer.setSingleShot(True)
+        self._walls_timer.setInterval(700)
+        self._walls_timer.timeout.connect(self._search_walls)
         self.cad_normals = None  # point normals of the CAD display model (OCC triangulation): smooth shading
         self.surf = None
         self.mesh = None
@@ -2234,7 +2242,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._restore_ui_state()
         self._apply_rules()
         self._init_job_watch()
+        self._live_mcp = None
+        QtCore.QTimer.singleShot(0, self._start_live_mcp)
         self._init_live_feed()
+
+    def _start_live_mcp(self):
+        """Canlı MCP dinleyicisi (MitCad mimarisi; pmgui/mcp_live.py): açık pencere MCP köprüsüyle
+        (polymesher_mcp_kopru.py --connect) doğrudan sürülür. --no-mcp / POLYMESHER_NO_MCP=1 kapatır."""
+        try:
+            from pmgui import mcp_live
+            if not mcp_live.disabled():
+                self._live_mcp = mcp_live.LiveServer(self)
+        except Exception as exc:  # noqa: BLE001 - dinleyici açılamazsa arayüz yine çalışır
+            self.log(f"NOT: canlı MCP dinleyicisi açılamadı: {exc}")
 
     # ------------------------------------------------------------------ UI construction
     def _build_ui(self):
@@ -2253,6 +2273,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._make_actions()
         self._build_menus()
         self.ribbon = self._build_ribbon()
+        if os.environ.get("POLYMESHER_OPEN_REVIEW20") == "1":
+            QtCore.QTimer.singleShot(0, self.act["review20"].trigger)
         self._menu_view.insertAction(self.act["prefs"], self.ribbon.act_collapse)
         self._menu_view.insertSeparator(self.act["prefs"])
         self.addAction(self.ribbon.act_collapse)  # Ctrl+F1 works wherever the focus is
@@ -2587,6 +2609,13 @@ class MainWindow(QtWidgets.QMainWindow):
                           ("about", "about")):
             self.act[key].setIcon(icons.icon(name))
 
+    def _show_review20(self):
+        try:
+            from review20.src.gui import show
+        except ImportError as exc:
+            return self._error(f"Review20 yüklenemedi. {exc}")
+        show(self)
+
     def _build_menus(self):
         mb = self.menuBar()
         mb.setObjectName("menubar")
@@ -2599,6 +2628,11 @@ class MainWindow(QtWidgets.QMainWindow):
         for k in ("task1", "task2", None, "clear_sel", None, "bounds"):
             m.addSeparator() if k is None else m.addAction(a[k])
         m = mb.addMenu("&Mesh")
+        a["review20"] = QtWidgets.QAction(a["quality"].icon(), "Review20 · Referans ağ…", self)
+        a["review20"].setToolTip("Özgün Review19 ağını bellekte işle, incele veya yeni bir klasöre kaydet.")
+        a["review20"].triggered.connect(self._show_review20)
+        m.addAction(a["review20"])
+        m.addSeparator()
         for k in ("task0", "task3", "surface", "task5", "volume", "cancel", None, "task_update", "task_update_to",
                   "task_revert", None, "check", "quality", "undo", "revisions", None, "fault"):
             m.addSeparator() if k is None else m.addAction(a[k])
@@ -2752,6 +2786,7 @@ class MainWindow(QtWidgets.QMainWindow):
         g.add_small(a["report_mesh"], "Ağ raporu")
         g.add_small(a["undo"], "Geri al")
         g.add_small(a["revisions"], "Revizyonlar")
+        g.add_small(a["review20"], "Review20")
 
         # ---- Görünüm
         pg = rb.add_page("Görünüm", "gorunum")
@@ -3129,7 +3164,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cancel_job()
             if self.proc is not None:
                 self.proc.waitForFinished(3000)
+        self._walls_timer.stop()
+        self._stop_walls()
         self.save_ui_state()
+        if getattr(self, "_live_mcp", None) is not None:
+            self._live_mcp.stop()
+            self._live_mcp = None
         super().closeEvent(ev)
 
     # --- small widget helpers
@@ -3249,14 +3289,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_geom.setWordWrap(True)
         self.lbl_geom.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lbl_geom)
+        self.lbl_regions = QtWidgets.QLabel("")  # above the panel: its contents are greyed while the box is not ticked
+        self.lbl_regions.setWordWrap(True)
+        self.lbl_regions.setVisible(False)
+        v.addWidget(self.lbl_regions)
         self.regions_panel = RegionPanel()
         self.regions_panel.setVisible(False)
-        self.regions_panel.suggest = lambda: pm_cht.suggest([x for x in self.volumes if x[0] in self._region_volume_ids()],
-                                                            self.volume_names, self._face_volumes(), self.state["zones"])
+        self.regions_panel.suggest = self._suggest_regions
         self.regions_panel.changed.connect(self._regions_changed)
         self.regions_panel.visibilityChanged.connect(self._regions_visibility)
         self.regions_panel.wallPicked.connect(self._region_wall_picked)
-        self.regions_panel.findRequested.connect(self.find_region_walls)
+        self.regions_panel.findRequested.connect(self._retry_walls)
         v.addWidget(self.regions_panel)
         v.addStretch(1)
         self.btn_import = self._row_button(T_IMPORT, "Geometriyi İçe Aktar", self.import_geometry, "file.import",
@@ -3753,6 +3796,17 @@ class MainWindow(QtWidgets.QMainWindow):
                                       tip="OpenFOAM non-ortogonallik açısı sınırı (Fluent ortogonal kalitesi değildir).")
         self.sp_skew = self._spin(4, 0.5, 20, 2, 0.5, name="En büyük çarpıklık",
                                   tip="OpenFOAM çarpıklık (skewness) sınırı; Fluent'in 0-1 ölçeğiyle karıştırmayın.")
+        self.chk_checkmesh = QtWidgets.QCheckBox("checkMesh hatası olmasın")
+        self.chk_checkmesh.setChecked(True)
+        self.chk_checkmesh.setAccessibleName("checkMesh hatası olmasın")
+        self.chk_checkmesh.setToolTip(
+            "Açık (varsayılan): OpenFOAM 'checkMesh -allGeometry' hataları hacim ağının kalite isteridir; biri bile varsa sonuç "
+            "'tüm kalite sınırları sağlandı' sayılmaz:\n"
+            "  - kalitesiz yüz ayrıştırma tetleri (face tets)\n"
+            "  - determinantı 0.001'den küçük hücre (cell determinant)\n"
+            "  - içbükey hücre (yüz düzlemlerine göre)\n"
+            "  - interpolasyon ağırlığı 0.05'ten küçük yüz\n"
+            "Hesap OpenFOAM'un tanımlarıyla yapılır (checkMesh ile aynı sayılar). Kapalı: yalnız raporlanır.")
         self.sp_feature = self._spin(40, 5, 90, 1, 5, unit="°", name="Özellik açısı",
                                      tip="Bu açıdan keskin kenarlar hacim ağında korunur.")
         self.ed_foam = QtWidgets.QLineEdit("foamCase")
@@ -3820,6 +3874,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Dolgu", self.cb_fill)
         f.addRow("En büyük non-ortogonallik", self.sp_nonortho)
         f.addRow("En büyük çarpıklık (skewness)", self.sp_skew)
+        f.addRow("checkMesh isterleri", self.chk_checkmesh)
         f.addRow("Özellik açısı", self.sp_feature)
         f.addRow("İş parçacığı", self.sp_threads)
         f.addRow("Ağ üretici", self.cb_mesher)
@@ -4069,7 +4124,7 @@ class MainWindow(QtWidgets.QMainWindow):
              self.sp_bl_trans, self.sp_bl_ar, self.sp_bl_first, self.cb_bl_thick, self.lst_bl_zones, self.chk_bl_keep,
              self.cb_bl_keep_mode, self.sp_bl_lr_first, self.sp_bl_lr_trans, self.chk_bl_offset, self.cb_bl_term, self.chk_bl_record,
              self.sp_bl_first_rel, self.chk_bl_const, self.sp_bl_const_last, self.sp_bl_const_rmax)
-        hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.sp_feature, self.cb_tet, self.cb_mesher, self.chk_polish, self.chk_renumber,
+        hook(T_VOLUME, self.sp_nonortho, self.sp_skew, self.chk_checkmesh, self.sp_feature, self.cb_tet, self.cb_mesher, self.chk_polish, self.chk_renumber,
              self.chk_fluent, self.ed_fluent, self.ed_foam, self.sp_vol_ratio, self.cb_size_sources, self.chk_cap_start,
              self.sp_cap_ratio, self.sp_cap_gap, self.cb_size_growth, self.cb_size_mode, self.sp_vol_scale,
              self.cb_feature, self.chk_cad_features, self.chk_planar, self.sp_planar_tol, self.chk_planar_split, self.chk_planar_strict,
@@ -4147,6 +4202,7 @@ class MainWindow(QtWidgets.QMainWindow):
             s["volume"]["debug"] = dbg
             self.cb_debug.setCurrentIndex(max(0, self.cb_debug.findData(dbg)))
             self.sp_vol_ratio.setValue(X["maxVolumeRatio"] if X["maxVolumeRatio"] > 1 else 1.0)
+            self.chk_checkmesh.setChecked(bool(X["checkMeshLimits"]))
             self.cb_size_sources.setCurrentIndex(max(0, self.cb_size_sources.findData(X["sizeSources"])))
             self.chk_cap_start.setChecked(X["capStart"])
             self.sp_cap_ratio.setValue(X["capThicknessRatio"])
@@ -4379,9 +4435,41 @@ class MainWindow(QtWidgets.QMainWindow):
         reg = pm_cht.normalize(self.state["regions"], set(ids) if self._regions_ready else None)
         self.state["regions"] = reg
         self.regions_panel.set_geometry(ids, self.volume_names, reg)
+        if reg["on"] and reg.get("pending"):  # the proposal follows the boundary zones until the user edits or accepts it
+            self.state["regions"] = self.regions_panel.value()
+        self._show_regions_hint()
+        self._queue_walls()
+
+    def _region_contacts(self):
+        """How the meshed solids touch (pmgui.bolge_oneri), measured once per geometry and set of solids."""
+        ids = self._region_volume_ids()
+        if self.cad is None or not self._face_volumes() or len(ids) < 2:
+            return {}
+        if self._contacts is None or self._contacts[0] is not self.cad or self._contacts[1] != ids:
+            self._contacts = (self.cad, ids, bolge_oneri.contacts(*self.cad, self.faces, self._face_volumes(), ids))
+        return self._contacts[2]
+
+    def _suggest_regions(self):
+        ids = set(self._region_volume_ids())
+        return pm_cht.suggest([x for x in self.volumes if x[0] in ids], self.volume_names, self._face_volumes(),
+                              self.state["zones"], {f: x["label"] for f, x in self.faces.items()}, self._region_contacts())
+
+    def _regions_hint(self):
+        """Why the multi-region mesh is proposed ('' = no reason, or already switched on)."""
+        if not self._regions_ready or self.regions_on():
+            return ""
+        ids = set(self._region_volume_ids())
+        return bolge_oneri.hint([x for x in self.volumes if x[0] in ids], self._region_contacts())
+
+    def _show_regions_hint(self):
+        text = self._regions_hint()
+        self.lbl_regions.setText(text and "<b>Öneri:</b> " + text + " Kullanmak için aşağıdaki kutuyu işaretleyin.")
+        self.lbl_regions.setVisible(bool(text))
 
     def _regions_changed(self):
         self.state["regions"] = self.regions_panel.value()
+        self._show_regions_hint()
+        self._queue_walls()
         self._param_changed(T_VOLUME)
         self._apply_rules()
 
@@ -4426,34 +4514,103 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_selection_label()
         self._redraw()
 
-    def _regions_error(self):
-        """Why the region settings cannot be used ('' = fine or switched off)."""
+    def _regions_error(self, proposal_ok=False):
+        """Why the region settings cannot be used ('' = fine or switched off); proposal_ok: also before they are accepted."""
         if not self.regions_on():
             return ""
         if self.backend and not pm_cht.backend_supports(self.backend):
             return "Bu polyMesher programı çok bölgeli ağı bilmiyor; güncel polyMesher gerekir."
-        return pm_cht.check(self.state["regions"], self._region_volume_ids(), self.state["volume"].get("mesher", "mimesh"))
+        return pm_cht.check(self.state["regions"], self._region_volume_ids(), self.state["volume"].get("mesher", "mimesh"),
+                            proposal_ok)
 
-    def find_region_walls(self):
-        """List the shared walls: the backend prepares the CAD only (cfg 'regionCheck on')."""
-        if not self.faces:
-            return self._error("Önce bir geometri içe aktarın.")
-        self._collect_widgets()
-        err = self._regions_error()
+    # --- shared walls of the regions: found without a button, in a process of their own (the window stays usable and
+    # is not 'busy'); a backend run stops the search, it starts again when the run ends
+    def _walls_key(self):
+        """What the shared walls and their names depend on (sizes do not matter)."""
+        reg = self.state["regions"]
+        return json.dumps([id(self.cad), self.workdir(), self.backend, reg["tol"], sorted(self.boi_volume_ids()),
+                           [[x["name"], x["type"], x["volumes"]] for x in reg["list"]],
+                           [[z["name"], z["type"], z["faces"]] for z in self.state["zones"]]])
+
+    def _queue_walls(self):
+        """Region, zone or geometry settings may have changed: show the known walls or look for them shortly."""
+        if not self.regions_on() or not self._regions_ready or not self.faces:
+            self._stop_walls()
+            self._walls_timer.stop()
+            return
+        key = self._walls_key()
+        if self._walls_found and self._walls_found[0] == key:
+            self._stop_walls()
+            self._walls_timer.stop()
+            return self._show_walls()
+        if self._walls_proc is None or self._walls_proc[1] != key:
+            self._stop_walls()
+            self._walls_timer.start()  # restarted by every edit: one search after the last of them
+        self.regions_panel.set_wall_status("Ortak duvarlar aranıyor...")
+
+    def _stop_walls(self):
+        if self._walls_proc is None:
+            return
+        (p, _key, folder), self._walls_proc = self._walls_proc, None
+        p.blockSignals(True)
+        p.kill()
+        p.waitForFinished(3000)
+        p.deleteLater()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def _search_walls(self):
+        """Start the search: the backend prepares the CAD only (cfg 'regionCheck on'), no mesh is made."""
+        if self.busy() or self._walls_proc is not None or not self.regions_on() or not self._regions_ready:
+            return  # _proc_finished queues it again
+        key = self._walls_key()
+        err = self._regions_error(proposal_ok=True)
+        if not err and not (self.backend and os.path.isfile(self.backend)):
+            err = "MiHAD Mesher arka uç programı bulunamadı."
         if err:
-            return self._error("Bölge ayarları geçersiz:\n" + err)
-        self._new_stage()
-        path = self._stage("bolge.cfg")
-        with open(path, "w") as f:
-            f.write("\n".join(self._cfg_lines(False, staged=True) + ["regionCheck on"]) + "\n")
+            self._walls_found = (key, None, err)
+            return self._show_walls()
+        folder = os.path.join(self.workdir(), STAGE_DIR + "_duvar")
+        keep = ("geometry", "scale", "minSize", "maxSize", "mesher", "defaultPatch", "patch", "boiBody", "region", "regionTolerance")
+        lines = [x for x in self._cfg_lines(False, staged=True) if x.split(" ", 1)[0] in keep]
+        lines += [f"output openfoam {STAGE_DIR}_duvar/vaka", "regionCheck on"]
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "bolge.cfg"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            self._walls_found = (key, None, f"çalışma klasörüne yazılamadı: {exc}")
+            return self._show_walls()
+        p = QtCore.QProcess(self)
+        p.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        p.setWorkingDirectory(self.workdir())
+        p.finished.connect(lambda code, _s: self._walls_done(code))
+        p.errorOccurred.connect(lambda e: self._walls_done(-1) if e == QtCore.QProcess.FailedToStart else None)
+        self._walls_proc = (p, key, folder)
+        p.start(self.backend, [f"{STAGE_DIR}_duvar/bolge.cfg"])
 
-        def done(ok, out):
-            self._clean_stage()
-            if not ok:
-                return self._error("Ortak duvarlar bulunamadı.\n\nHata özeti:\n" + self.error_summary(out))
-            self.regions_panel.set_walls(pm_cht.parse_walls(out), self.state["unit"])
+    def _walls_done(self, code):
+        if self._walls_proc is None:
+            return
+        (p, key, folder), self._walls_proc = self._walls_proc, None
+        out = bytes(p.readAllStandardOutput()).decode(errors="replace")
+        p.deleteLater()
+        shutil.rmtree(folder, ignore_errors=True)
+        ok = code == 0 and "RESULT:" in out
+        self._walls_found = (key, pm_cht.parse_walls(out) if ok else None, "" if ok else self.error_summary(out))
+        if not ok:
+            self.log("UYARI: ortak duvarlar bulunamadı: " + self._walls_found[2])
+        self._queue_walls()  # shows them, or searches again when the settings changed meanwhile
 
-        self.run_backend([os.path.relpath(path, self.workdir())], done, "Ortak Duvarları Bul", None, self._clean_stage)
+    def _show_walls(self):
+        _key, walls, err = self._walls_found
+        if walls is None:
+            self.regions_panel.set_wall_status("<b>Ortak duvarlar bulunamadı:</b> " + html.escape(err).replace("\n", "<br>"), retry=True)
+        else:
+            self.regions_panel.set_walls(walls, self.state["unit"])
+
+    def _retry_walls(self):
+        self._walls_found = None
+        self._queue_walls()
 
     # --- outline tab: Geometri / Sınır Bölgeleri (grouped by type) / Ağ
     OUTLINE_TYPE_ORDER = ("inlet", "outlet", "wall", "symmetry", "patch", "periodic")
@@ -4739,6 +4896,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "blRecord": self.chk_bl_record.isChecked(),
                        "firstHeightRel": self.sp_bl_first_rel.value(), "constant": self.chk_bl_const.isChecked(),
                        "constLastRatio": self.sp_bl_const_last.value(), "constMaxGrowth": self.sp_bl_const_rmax.value()}
+        _vol_old = dict(s.get("volume") or {})  # panelde karşılığı olmayan anahtarlar (ör. splitAngle) korunur
         s["volume"] = {"maxNonOrtho": self.sp_nonortho.value(), "maxSkew": self.sp_skew.value(),
                        "featureAngle": self.sp_feature.value(), "foamCase": self.ed_foam.text().strip() or "foamCase",
                        "fluent": self.chk_fluent.isChecked(), "fluentFile": self.ed_fluent.text().strip() or "mesh.msh",
@@ -4749,6 +4907,7 @@ class MainWindow(QtWidgets.QMainWindow):
                        "meshFormat": self.cb_mesh_format.currentData(),
                        "debug": self.cb_debug.currentData() or "off",
                        "maxVolumeRatio": (self.sp_vol_ratio.value() if self.sp_vol_ratio.value() > 1.0 else 0.0),
+                       "checkMeshLimits": self.chk_checkmesh.isChecked(),
                        "sizeSources": self.cb_size_sources.currentData(), "capStart": self.chk_cap_start.isChecked(),
                        "capThicknessRatio": self.sp_cap_ratio.value(), "capGapCells": self.sp_cap_gap.value(),
                        "sizeGrowth": self.cb_size_growth.currentData(), "sizeFieldMode": self.cb_size_mode.currentData(),
@@ -4759,6 +4918,9 @@ class MainWindow(QtWidgets.QMainWindow):
                        "planarStrict": self.chk_planar_strict.isChecked(), "edgeMerge": self.chk_edge_merge.isChecked(),
                        "smallFace": self.chk_small_face.isChecked(), "smoothTarget": self.chk_smooth_target.isChecked(),
                        "smoothPerturb": self.chk_smooth_perturb.isChecked()}
+        for _k in ("splitAngle",):
+            if _k in _vol_old:
+                s["volume"][_k] = _vol_old[_k]
 
     # ------------------------------------------------------------------ small slots
     def _task_changed(self, row):
@@ -6010,6 +6172,7 @@ class MainWindow(QtWidgets.QMainWindow):
         detach: run as a detached job (pmgui.detjob) that survives closing the GUI; role: 'surface' | 'volume'."""
         if self.proc is not None:
             return self._error("Bir ağ oluşturma işi zaten çalışıyor.")
+        self._stop_walls()
         self._wt = None
         if not self.backend or not os.path.isfile(self.backend):
             return self._error("MiHAD Mesher arka uç programı bulunamadı. Dosya > Arka uç programını seç... ile belirtin.")
@@ -6135,6 +6298,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.lbl_job.setText(f"İptal edildi ({took_s})")
             self._refresh_tasks()
             QtCore.QTimer.singleShot(0, self._pump_boi)
+            self._queue_walls()
             return
         ok = code == 0 and "RESULT:" in self._out
         self.progress.setValue(self.progress.maximum() if ok else 0)
@@ -6150,6 +6314,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._detached_collected(detached, job)
         self._refresh_tasks()
         QtCore.QTimer.singleShot(0, self._pump_boi)  # start queued BOI tessellations
+        self._queue_walls()
 
     def busy(self):
         return self.proc is not None
@@ -6385,7 +6550,49 @@ class MainWindow(QtWidgets.QMainWindow):
 
     WATCH_SETTING_KEYS = ("sizing", "volume", "layers", "local", "zones", "periodics")
 
-    def _reload_watched_settings(self):
+    PROJECT_WATCH_MS = 1500
+
+    def _start_project_watch(self):
+        """Canlı güncelleme: proje dosyası dışarıdan (MiHAD Workbench, MCP/ajan) değişince ayarlar pencere kapatılıp
+        açılmadan panellere alınır. Geometri yeniden içe aktarılmaz; iş sürerken beklenir."""
+        if getattr(self, "_proj_watch", None) is None:
+            self._proj_watch = QtCore.QTimer(self, interval=self.PROJECT_WATCH_MS)
+            self._proj_watch.timeout.connect(self._poll_project_file)
+            self._proj_watch.start()
+
+    def _poll_project_file(self):
+        if self.proc is not None or getattr(self, "_loading", False) or self.cad is None:
+            return
+        if getattr(self, "_restore_after_import", None) is not None:
+            return                                   # içe aktarma / kayıtlı sonuçların yüklenmesi sürüyor
+        path = self.project_file
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            return
+        if mt == getattr(self, "_project_mtime", None):
+            return
+        try:
+            with open(path) as f:
+                wf = (json.load(f) or {}).get("workflow")
+        except (OSError, ValueError):
+            return                                   # yarım yazılmış dosya: sonraki turda
+        self._reload_watched_settings(reason="Proje dosyası dışarıdan değişti; ayarlar panellere alındı")
+        saved = (wf or {}).get("status") if isinstance(wf, dict) else None
+        if isinstance(saved, list):
+            for t in (T_ZONES, T_PERIODIC, T_LOCAL, T_LAYERS):
+                if t < len(saved) and saved[t] in ("done", "stale") and self.status[t] == "todo":
+                    self.status[t] = "done"
+        try:
+            self._queue_all_boi()
+        except Exception:  # noqa: BLE001 - görünüm yenilemesi yedektir
+            pass
+        self._refresh_tasks()
+        self._redraw()
+
+    def _reload_watched_settings(self, reason=None):
         """Before watching a job: if the project file changed on disk since it was loaded (MiHAD rewrites it with
         the settings of each run it starts), take its settings into the panels - only the settings, without
         importing the geometry again, so the window shows the settings the watched job runs with (e.g. the number of
@@ -6431,7 +6638,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._loading = was
         after = (self.state.get("layers") or {}).get("n")
         note = f" (katman sayısı {before} -> {after})" if before != after else ""
-        self.log(f"İzlenen işin ayarları proje dosyasından yeniden okundu{note}.")
+        self.log(f"{reason or 'İzlenen işin ayarları proje dosyasından yeniden okundu'}{note}.")
 
     # backend stages -> workflow tasks, for a watched job's progress in the task list
     WATCH_STAGE_TASK = {"SURFACE": T_SURFACE, "BL": T_LAYERS}
@@ -6582,6 +6789,8 @@ class MainWindow(QtWidgets.QMainWindow):
             L.append(f"debugFile {DEBUG_DIR}/polyMesher_debug_{'yuzey' if surface_only else 'hacim'}.log")
         if float(s["volume"].get("maxCellSize", 0.0) or 0.0) > 0:
             L.append(f"maxCellSize {s['volume']['maxCellSize']:g}")
+        if float(s["volume"].get("splitAngle", 0.0) or 0.0) > 0:  # keskin kenar hücre bölme eşiği (arka uç varsayılanı 215)
+            L.append(f"splitAngle {s['volume']['splitAngle']:g}")
         L += run_settings.surface_cfg_lines(s["sizing"], self.wall_zone_names() if self.faces else None)
         for z in s["zones"]:
             L.append(f"patch {z['name']} type {z['type']} faces " + " ".join(map(str, z["faces"])))
@@ -6913,7 +7122,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._queue_all_boi()
         self.display_mode.setCurrentIndex(0)
         self._redraw(reset=True)
-        self.task_list.setCurrentRow(T_ZONES)
+        hint = self._regions_hint()
+        if hint:
+            self.log("ÖNERİ: " + hint + " Kutu: Geometri görevi, 'Çok bölgeli ağ (akışkan + katı, CHT)'.")
+        self.task_list.setCurrentRow(T_IMPORT if hint and not keep_setup else T_ZONES)
         if keep_setup and getattr(self, "_restore_after_import", None):
             restore, self._restore_after_import = self._restore_after_import, None
             self._restore_results(restore)
@@ -7636,6 +7848,10 @@ class MainWindow(QtWidgets.QMainWindow):
         data["workflow"] = self._workflow_record()  # extra key: older versions ignore it
         with open(self.project_file, "w") as f:
             json.dump(data, f, indent=2)
+        try:
+            self._project_mtime = os.path.getmtime(self.project_file)   # kendi kaydımız: canlı izleme yeniden okumasın
+        except OSError:
+            pass
         self._update_title()
         self.statusBar().showMessage("Kaydedildi: " + self.project_file, 5000)
 
@@ -7671,6 +7887,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.facevol_all, self.volume_names = {}, {}
         self._results = {}
         self._restore_after_import = rec if isinstance(rec, dict) else None
+        self._start_project_watch()
         self._refresh_all()
         self._update_title()
         if st["volume"].get("meshFormat") == "ascii":  # kept as saved (old projects stored the old default ascii)

@@ -92,6 +92,16 @@ def test_mesh_cell_makes_regions(tmp_path):
         OscarSetupEngine()._import_mesh(ctx2, None, None, tmp_path / "A4" / "case", None)
 
 
+def test_unaccepted_proposal_is_kept_and_not_meshed(tmp_path):
+    base = {"regions": dict(REGIONS, pending=True)}
+    lines = mc.region_lines(REGIONS)
+    assert mc.state_from_cfg(lines, base)["regions"]["pending"] is True
+    assert "pending" not in mc.state_from_cfg(mc.region_lines(dict(REGIONS, list=REGIONS["list"][::-1])), base)["regions"]
+    if os.path.isfile(PM_BIN):
+        res = PolyMesherEngine().update(_ctx(tmp_path, PM_BIN, state=base))
+        assert not res.ok and "Öneriyi Onayla" in res.message
+
+
 def test_old_backend_is_named(tmp_path):
     exe = tmp_path / "eski"
     exe.write_bytes(b"\x7fELF" + b"\0" * 64)

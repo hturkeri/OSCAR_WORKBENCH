@@ -1,15 +1,10 @@
 polyMesher sürüm durumu (MTAG Workbench içinde)
 ===============================================
-- C++ kaynağı (polyMesher.cpp, pm_*.hpp) .... v33.6 (2026-12-07; geliştirme klasöründen alındı)
-  + v33.7 / v33.8 (periyodik BL-first) ve v33.9 (2026-12-16: periyodik POLY eşleşmesi, nokta teması; SURUM_NOTLARI_v33.9.txt)
-- polymesher_gui.py, pmgui/, tests/, tools/, docs/*.md .... v33.6
-- Sürüm notları ............. SURUM_NOTLARI_v33*.txt
-- polyMesher.exe ............ v32.1 (2026-12-01) - KAYNAKTAN GERİDE
+- C++ kaynağı, polymesher_gui.py, pmgui/, pmyerel/, tests/, tools/ .... v34.0 (2026-12-23: yerel Review15-20 kolu + main; SURUM_NOTLARI_v34.0.txt)
+- Sürüm notları ............. SURUM_NOTLARI_v*.txt
+- Windows polyMesher.exe ..... v34.0: OCCT 7.9.3 + MiMesh, gmsh-5.0.dll; MinGW-w64 GCC 13 (posix) ile bu kaynaktan derlendi.
+  Derleme: quality/build.ps1 (Windows). Depodaki polyMesher.exe eski, OCCT'siz sürümdür.
 
-DİKKAT: Bu depodaki polyMesher.exe v32.1'dir; v33.x C++ değişikliklerini içermez. Geliştirme
-klasöründeki exe de (2026-12-06 21:33) v33.6 kaynağından önce derlenmiştir (interfaceWrite /
-regionName / interfaceSnap anahtarları yok). Exe bu kaynaktan yeniden derlenip (DERLEME.txt)
-buraya konunca bu dosya kaldırılmalıdır.
-
-Doğrulama (Linux, GCC 13, gmsh 4.15.2): kaynak derleniyor; tests/cpp 16 paket, 1455 kontrol
-geçiyor; ornek/sektor ve kutu_silindir ağları v30 ile bayt bayt aynı.
+Exe sürüm çıktısı:
+  polyMesher v34.0 (Review15-20)
+  mesher: gmsh | mimesh (Gmsh'siz, PM_MIMESH_GMSHSIZ_1)
