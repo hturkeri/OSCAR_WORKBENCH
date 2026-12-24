@@ -545,8 +545,7 @@ class GraphicsView(QWidget):
             self.plotter.render()
             return False
         if auto_range:
-            lo = min(float(np.nanmin(a)) for a in values.values())
-            hi = max(float(np.nanmax(a)) for a in values.values())
+            lo, hi = live_fields.color_range(key, values.values())
         else:
             lo, hi = vmin, vmax
         if not hi > lo:
@@ -623,8 +622,7 @@ class GraphicsView(QWidget):
         ranges = {}
         for k in keys:
             arrs = [a for kn, a in values.items() if kn[0] == k]
-            lo = min(float(np.nanmin(a)) for a in arrs)
-            hi = max(float(np.nanmax(a)) for a in arrs)
+            lo, hi = live_fields.color_range(k, arrs)
             ranges[k] = (lo, hi if hi > lo else lo + max(abs(lo) * 1e-6, 1e-12))
         rebuild = (frame.geometry_changed or self.current != ("live", params)
                    or set(self._live_items) != set(values))
