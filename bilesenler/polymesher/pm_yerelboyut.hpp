@@ -32,11 +32,12 @@ namespace pmyerel {
 //                             Olcum (docs/yerel_yeniden_ag.md 4b): boyut kaydi varken on / buffer ek kazanc vermedi; buffer
 //                             kayitsiz kosuda arayuz hacim orani ortancasini 1.54 -> 1.2 indirdi ama dar katmanli bir
 //                             bolgeyi gecersiz yapti (tam aga donus).  Bu yuzden varsayilan off.
-// Bicim (metin, %.17g: gidis-donus kesin):  PMBOYUT 1 / F <yuz> <h> / S <x> <y> <z> <h> / end
+// Bicim (metin, %.17g: gidis-donus kesin):  PMBOYUT 1 / F <yuz> <h> / M <yuz> <en buyuk h> / S <x> <y> <z> <h> / end
 struct BoyutKaydi
 {
     bool on = false;
     std::map<int, double> faceH;
+    std::map<int, double> faceMax; // yuz basina ust sinir (cok bolgeli ag, pm_cht.hpp); yuzun kendi boyu daha kucukse o kalir
     std::vector<Vec3> sp; // kaynaklar
     std::vector<double> sh;
 };
@@ -58,12 +59,12 @@ inline BoyutKaydi boyutOku(const std::string& file)
             if (w != "PMBOYUT" || !(s >> v) || v != 1) throw std::runtime_error("sizeRecordRead: " + file + ": 'PMBOYUT 1' expected");
             head = true;
         }
-        else if (w == "F")
+        else if (w == "F" || w == "M")
         {
             int t = 0;
             double h = 0;
             if (!(s >> t >> h) || !(h > 0) || !std::isfinite(h)) throw std::runtime_error("sizeRecordRead: " + file + ": bad F line: " + line);
-            R.faceH[t] = h;
+            (w == "F" ? R.faceH : R.faceMax)[t] = h;
         }
         else if (w == "S")
         {
