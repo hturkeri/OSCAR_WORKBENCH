@@ -1062,8 +1062,8 @@ struct Config
         std::string name;
         bool fluid = true;
         std::vector<int> volumes;
-        double minSize = 0, maxSize = 0, maxCellSize = 0; // 0: the global value
-        int thicknessCells = 0;                           // solid: cells through the thickness (0: not requested)
+        double hMin = 0, hMax = 0, hCell = 0; // minSize, maxSize, maxCellSize of the region (0: the global value)
+        int nThick = 0;                       // thicknessCells of a solid (0: not requested)
     };
     std::vector<Region> regions;
     double regionTol = 0; // regionTolerance: contact tolerance between the regions (CAD units)
@@ -1631,13 +1631,13 @@ static Config readConfig(const std::string& file)
                 {
                     const double v = num(s);
                     if (!(v > 0) || !std::isfinite(v)) throw std::runtime_error(at + w + " must be positive");
-                    (w == "minSize" ? g.minSize : w == "maxSize" ? g.maxSize : g.maxCellSize) = v;
+                    (w == "minSize" ? g.hMin : w == "maxSize" ? g.hMax : g.hCell) = v;
                 }
                 else if (w == "thicknessCells")
                 {
                     const double v = num(s);
                     if (g.fluid || !(v >= 2 && v <= 50) || v != std::floor(v)) throw std::runtime_error(at + "thicknessCells <n>: 2 .. 50, solid regions only");
-                    g.thicknessCells = int(v);
+                    g.nThick = int(v);
                 }
                 else if (vol && w.find_first_not_of("0123456789") == std::string::npos && w.size() < 10) { g.volumes.push_back(std::stoi(w)); continue; }
                 else throw std::runtime_error(at + "unexpected '" + w + "'");

@@ -400,7 +400,7 @@ class _App:
         d = self.sb.resolve(case_dir, must_exist=True, kind="dir")
         def is_foam(q: Path) -> bool:
             return ((q / "constant" / "polyMesh").is_dir() or (q / "polyMesher_kayit.json").is_file()
-                    or (q / "bl_kayit.json").is_file())
+                    or (q / "bl_kayit.json").is_file() or (q / "constant" / "cht_ag.json").is_file())
 
         foam = None
         if is_foam(d):

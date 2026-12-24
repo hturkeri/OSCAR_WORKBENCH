@@ -1,6 +1,7 @@
 """OpenFOAM polyMesh / vaka dosyaları için hafif, bağımsız okuyucular (Qt'siz, OpenFOAM kurulumu gerekmez)."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -15,6 +16,26 @@ def polymesh_dir(case: str | Path) -> Path:
 def has_polymesh(case: str | Path) -> bool:
     d = polymesh_dir(case)
     return (d / "boundary").is_file() and ((d / "owner").is_file() or (d / "owner.gz").is_file())
+
+
+def read_regions(case: str | Path) -> dict | None:
+    """polyMesher'ın çok bölgeli (CHT) ağ özeti constant/cht_ag.json; yoksa ya da okunamazsa None.
+
+    {"regions": [{"name", "type": "fluid"|"solid", "mesh": "constant/<bölge>/polyMesh", "cells", ...}], "interfaces": [...]}"""
+    try:
+        d = json.loads((Path(case) / "constant" / "cht_ag.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(d, dict) and d.get("schema") == "polymesher-cht/1" and d.get("regions")
+    return d if ok and all((Path(case) / r["mesh"] / "boundary").is_file() for r in d["regions"]) else None
+
+
+def region_patches(case: str | Path, summary: dict, type_hints: dict | None = None) -> list[dict]:
+    """Bütün bölgelerin yamaları (patches_of biçiminde, ek olarak "region")."""
+    out = []
+    for r in summary["regions"]:
+        out += [dict(p, region=r["name"]) for p in patches_of(Path(case) / r["mesh"], type_hints)]
+    return out
 
 
 def read_boundary(case: str | Path) -> list[dict]:

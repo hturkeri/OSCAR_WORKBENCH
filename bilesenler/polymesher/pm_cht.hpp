@@ -266,8 +266,8 @@ struct Runner
 
     explicit Runner(Config& c) : cfg(c) {}
     fs::path dir(size_t r) const { return work / reg[r].name; }
-    double maxOf(size_t r) const { return reg[r].maxSize > 0 ? reg[r].maxSize : hMax; }
-    double minOf(size_t r) const { return std::min(reg[r].minSize > 0 ? reg[r].minSize : hMin, maxOf(r)); }
+    double maxOf(size_t r) const { return reg[r].hMax > 0 ? reg[r].hMax : hMax; }
+    double minOf(size_t r) const { return std::min(reg[r].hMin > 0 ? reg[r].hMin : hMin, maxOf(r)); }
 
     void check()
     {
@@ -526,7 +526,7 @@ struct Runner
             const auto& w = lines[i];
             const std::string& k = w[0];
             if (skip.count(k)) continue;
-            if (k == "maxCellSize" && reg[r].maxCellSize > 0) continue;
+            if (k == "maxCellSize" && reg[r].hCell > 0) continue;
             if (k == "layers")
             {
                 size_t p = 0;
@@ -570,7 +570,7 @@ struct Runner
         for (auto& b : cfg.boiBodies)
             if (!b.file.empty()) o << "boiBody file \"" << fs::absolute(b.file).generic_string() << "\" " << num(b.size) << "\n";
         o << "minSize " << num(minOf(r)) << "\nmaxSize " << num(maxOf(r)) << "\n";
-        if (reg[r].maxCellSize > 0) o << "maxCellSize " << num(reg[r].maxCellSize) << "\n";
+        if (reg[r].hCell > 0) o << "maxCellSize " << num(reg[r].hCell) << "\n";
         auto patch = [&](const std::string& n, const std::string& type, const std::vector<int>& f) {
             o << "patch " << n << " type " << type << " faces";
             for (int t : f) o << " " << t;
@@ -618,7 +618,7 @@ struct Runner
     double thicknessLimit(size_t r, size_t face) const
     {
         const double t = prep.faces[r][face].thickness;
-        return reg[r].thicknessCells >= 3 && t > 0 ? 0.85 * t / (reg[r].thicknessCells - 1) : 0;
+        return reg[r].nThick >= 3 && t > 0 ? 0.85 * t / (reg[r].nThick - 1) : 0;
     }
 
     void sizes()
@@ -642,7 +642,7 @@ struct Runner
                 if (G.b == int(r)) floor = std::max(floor, minOf(size_t(G.a)));
             if (hThin < floor)
                 std::printf("UYARI: bolge %s: thicknessCells %d icin yuzey boyu %.3g gerekiyor, minSize %.3g buna izin vermiyor (minSize'i kucultun)\n",
-                            reg[r].name.c_str(), reg[r].thicknessCells, hThin, floor);
+                            reg[r].name.c_str(), reg[r].nThick, hThin, floor);
             bool reads = false, writes = false;
             for (auto& G : groups) reads = reads || G.b == int(r), writes = writes || G.a == int(r);
             if ((reads || writes) && record)
