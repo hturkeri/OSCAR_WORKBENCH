@@ -2,13 +2,13 @@
  "catalog_version": 1,
  "release_version": "v34.0",
  "source": {
-  "cpp_sha256": "42ac1c83cb733563aac9b22422d784a2e88bed61429b111c6b2b2735fea07b31",
+  "cpp_sha256": "b5f14dc95c08b8329786f62ca4c41be2f5e7d04d16a2704e3fb96ae0f8476fac",
   "from_snapshot": false,
-  "inputs_digest": "164ca3d1d3adbde5d04fe19bdc5f05391171ae1f88af01ecfe619301fd4a7cdd"
+  "inputs_digest": "78fd7a204a5f73e614f848ad723cf44f0b2f2e4496b797c734b0288f367dcc2c"
  },
  "stats": {
-  "total": 192,
-  "readConfig": 140,
+  "total": 195,
+  "readConfig": 143,
   "pm_captrans": 18,
   "pm_dual": 34
  },
@@ -210,6 +210,28 @@
    "doc_tr_tooltip": "",
    "doc_tr_derleme": "",
    "affects_unclassified": false
+  },
+  {
+   "key": "maxNonOrthoCap",
+   "syntax": "maxNonOrthoCap <sayı>",
+   "default": 0,
+   "default_note_tr": "",
+   "values": [],
+   "type": "number",
+   "category": "volume",
+   "since": null,
+   "affects": "all",
+   "gui_exposed": false,
+   "recognised_by": "readConfig",
+   "legacy": false,
+   "min": null,
+   "max": null,
+   "min_exclusive": false,
+   "max_exclusive": false,
+   "doc_en": "maxNonOrthoCap 80 hard angle cap of the [AUTO-BL] local repair (default 0: off; else above maxNonOrtho, below 90): where the limits cannot all be met (knife edges), faces above the cap are removed first, before skewness",
+   "doc_tr_tooltip": "",
+   "doc_tr_derleme": "",
+   "affects_unclassified": true
   },
   {
    "key": "layerSmoothIter",
@@ -896,6 +918,31 @@
    "doc_tr_tooltip": "gapAngle (0–90°, varsayılan 45): iki duvarın akışkan normalleri bu açı içinde karşılıklıysa 'karşı duvar' sayılır.",
    "doc_tr_derleme": "",
    "affects_unclassified": false
+  },
+  {
+   "key": "capCreases",
+   "syntax": "capCreases on|off",
+   "default": "off",
+   "default_note_tr": "",
+   "values": [
+    "on",
+    "off"
+   ],
+   "type": "onoff",
+   "category": "cap",
+   "since": "v34.1",
+   "affects": "all",
+   "gui_exposed": false,
+   "recognised_by": "readConfig",
+   "legacy": false,
+   "min": null,
+   "max": null,
+   "min_exclusive": false,
+   "max_exclusive": false,
+   "doc_en": "capCreases off (v34.1) off (default) | on (up to v34.0): with featureEdges union, a crease of the lifted cap INSIDE one CAD face whose wall edge is not sharp is a feature edge of the dual. Such creases come from columns of different height / direction, not from the geometry; they zigzag over the surface triangles, and every wall polygon and layer column on them is cut into a thin wedge and a notched rest (reflex corner up to ~310 deg: folded wall face, inverted thin layer cells). Edges on CAD curves and patch borders keep the cap decision",
+   "doc_tr_tooltip": "",
+   "doc_tr_derleme": "",
+   "affects_unclassified": true
   },
   {
    "key": "featureEdges",
@@ -1595,6 +1642,31 @@
    "min_exclusive": false,
    "max_exclusive": false,
    "doc_en": "layerOptimize on layer points above the wall are optimiser candidates (validated per column) | off: the whole layer structure is frozen",
+   "doc_tr_tooltip": "",
+   "doc_tr_derleme": "",
+   "affects_unclassified": true
+  },
+  {
+   "key": "layerWarpSplit",
+   "syntax": "layerWarpSplit on|off",
+   "default": "on",
+   "default_note_tr": "",
+   "values": [
+    "on",
+    "off"
+   ],
+   "type": "onoff",
+   "category": "layers",
+   "since": "v34.1",
+   "affects": "all",
+   "gui_exposed": false,
+   "recognised_by": "readConfig",
+   "legacy": false,
+   "min": null,
+   "max": null,
+   "min_exclusive": false,
+   "max_exclusive": false,
+   "doc_en": "layerWarpSplit on (v34.1) a layer column over a warped wall polygon (curved wall, warp much larger than the first layers) whose thin cells would not contain their own centroid, or whose layer faces would be beyond maxNonOrtho for the same reason, is cut along diagonals of the polygon into flatter columns; all layers are kept, no point is added. off: up to v34.0",
    "doc_tr_tooltip": "",
    "doc_tr_derleme": "",
    "affects_unclassified": true

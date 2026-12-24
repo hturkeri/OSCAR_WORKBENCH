@@ -901,6 +901,11 @@ struct BlEntity
     double guard = 0;            // largest accepted projection distance
     std::vector<int> lev;        // point id per level 0..N (levels >= nmax: the top point of the core dual)
 };
+// result of blSplitWarpedPolygons
+struct BlWarpSplit
+{
+    long nFaces = 0, nPieces = 0, nLeft = 0; // polygons cut, their pieces, pieces still below the limit
+};
 struct BlJoin
 {
     std::vector<int> entOf;         // per dual point: entity index or -1
@@ -942,6 +947,7 @@ struct BlJoin
         }
     };
     SubsetPos startPos;
+    BlWarpSplit warpSplit;          // columns cut on warped wall polygons (layerWarpSplit)
     long nRepairedColumns = 0;      // point columns compressed by the local repair after the join
 };
 
@@ -1085,16 +1091,210 @@ static BlJoin blPrepareJoin(const BlFirst& B, const TetMesh& tm, DualOut& d, con
     return J;
 }
 
+// ---- warped wall polygons under thin layers (layerWarpSplit)
+// A layer cell is the volume between two copies of a wall polygon, h apart along the column directions.  On a curved wall
+// the polygon is not planar (warp w: millimetres at a leading edge) and the column directions turn over it, so the
+// thickness seen along the mean normal varies by dt / t ~ theta^2 / 2.  The volume centroid is weighted with that
+// thickness, the face centres are not: the centroid moves by ~ w dt / t along the normal, and once this exceeds h / 2 it
+// lies outside the cell (negative face pyramid), however smooth the mesh is.  No point motion that keeps h_1 can repair
+// it; a smaller polygon can.  In the same way a small difference of the thickness profile between two layers moves their
+// centroids apart along the wall, by a fraction of the polygon size, and the face between them becomes non-orthogonal.  Such a column is cut along diagonals of its polygon, from the wall to the core: all its
+// layers are kept, no point is added and the neighbouring columns do not change.
+
+struct BlColumnMargin
+{
+    double centroid = 1; // smallest distance of the cell centroid to the two layer faces / half the cell thickness (< 0: outside)
+    double ortho = 1;    // smallest cos(non-orthogonality) of the faces between two layers, 0 at the limit and 1 at 0 degrees
+    double worst() const { return std::min(centroid, ortho); }
+};
+// The layer cells of a column.  level(k): points of the polygon at level k; cosMax: cosine of the non-orthogonality limit
+template <class Level>
+static BlColumnMargin blColumnMargin(const Level& level, int n, double cosMax, std::vector<Vec3>& P, std::vector<int>& id)
+{
+    BlColumnMargin worst;
+    Vec3 cenBelow;
+    for (int k = 1; k <= n; ++k)
+    {
+        P.clear();
+        level(k - 1, P);
+        const int m = int(P.size());
+        level(k, P);
+        std::array<Vec3, 2> C, S;
+        Vec3 est;
+        for (int side = 0; side < 2; ++side) // the layer faces, both with the orientation of the polygon
+        {
+            id.resize(size_t(m));
+            for (int i = 0; i < m; ++i) id[size_t(i)] = side * m + i;
+            faceGeom(P, id, C[size_t(side)], S[size_t(side)]);
+            est = est + C[size_t(side)];
+        }
+        std::vector<std::pair<Vec3, Vec3>> lateral(static_cast<size_t>(m));
+        for (int i = 0; i < m; ++i)
+        {
+            const int j = (i + 1) % m;
+            id.assign({i, j, m + j, m + i});
+            faceGeom(P, id, lateral[size_t(i)].first, lateral[size_t(i)].second);
+            est = est + lateral[size_t(i)].first;
+        }
+        est = (1.0 / (m + 2)) * est;
+        double vol = 0;
+        Vec3 cen;
+        auto add = [&](const Vec3& c, const Vec3& a) {
+            const double pv = dot(a, c - est) / 3.0;
+            vol += pv, cen = cen + pv * (0.75 * c + 0.25 * est);
+        };
+        // the polygon of a boundary face is oriented out of the core, i.e. from the last level towards the wall
+        add(C[0], S[0]), add(C[1], -1.0 * S[1]);
+        for (auto& l : lateral) add(l.first, -1.0 * l.second);
+        if (!(vol > 0)) { worst.centroid = -1; return worst; }
+        cen = (1.0 / vol) * cen;
+        const double a0 = mag(S[0]), a1 = mag(S[1]), half = vol / (a0 + a1);
+        if (!(a0 > 0) || !(a1 > 0)) { worst.centroid = -1; return worst; }
+        const double here = std::min(dot(S[0], C[0] - cen) / a0, dot(S[1], cen - C[1]) / a1) / half;
+        worst.centroid = std::min(worst.centroid, std::max(-1.0, here));
+        double cosNow = 1;
+        if (k > 1)
+        {
+            const Vec3 d = cenBelow - cen; // S points towards the wall
+            const double l = mag(d) * a0;
+            cosNow = l > 0 ? dot(d, S[0]) / l : -1.0;
+            worst.ortho = std::min(worst.ortho, (cosNow - cosMax) / (1 - cosMax));
+        }
+        cenBelow = cen;
+        if (k > 1 && here > 0.5 && cosNow > 0.9) break; // the layers above are thicker: the shifts do not grow with them
+    }
+    return worst;
+}
+
+// how compact a planar-like piece is: smallest cosine between an edge normal and the direction centre -> edge midpoint
+static double blPieceShape(const std::vector<Vec3>& P)
+{
+    std::vector<int> id(P.size());
+    std::iota(id.begin(), id.end(), 0);
+    Vec3 C, S;
+    faceGeom(P, id, C, S);
+    if (!(mag(S) > 0)) return -1;
+    double w = 1;
+    for (size_t i = 0; i < P.size(); ++i)
+    {
+        const Vec3 &a = P[i], &b = P[(i + 1) % P.size()];
+        const Vec3 nrm = cross(b - a, S), d = 0.5 * (a + b) - C;
+        const double l = mag(nrm) * mag(d);
+        w = std::min(w, l > 0 ? dot(nrm, d) / l : -1.0);
+    }
+    return w;
+}
+
+// Cuts the layer-carrying boundary polygons of the core dual 'base' whose thin layer cells would not contain their
+// centroid, or whose layer faces would be beyond the non-orthogonality limit for the same reason.  Runs after the level points of the entities exist and before the stacks are built.
+static BlWarpSplit blSplitWarpedPolygons(const BlFirst& B, PolyMesh& base, const BlJoin& J, const std::vector<Vec3>& pts, double maxNonOrtho)
+{
+    constexpr double minMargin = 0.1;
+    const double cosMax = std::cos(maxNonOrtho * M_PI / 180);
+    BlWarpSplit out;
+    const int nI = base.nInternal(), nF = int(base.faces.size()), nB = nF - nI;
+    const std::vector<int> fp = facePatchIds(base);
+    std::vector<std::vector<std::vector<int>>> cut(static_cast<size_t>(nB)); // pieces of a polygon (empty: not cut)
+    long nLeft = 0;
+    {
+        ParScope ps(nB, 2000);
+#pragma omp parallel for num_threads(ompThreadsFor(nB, 2000)) schedule(dynamic, 256) reduction(+ : nLeft)
+        for (int b = 0; b < nB; ++b)
+        {
+            const int f = nI + b;
+            const FaceView v = base.faces[size_t(f)];
+            if (!B.patchBL[size_t(fp[size_t(f)])] || v.size() < 4) continue;
+            int n = -1;
+            bool uniform = true; // every corner has its own point on every level (no collapsed edge, same layer count)
+            for (int p : v)
+            {
+                const int e = p < int(J.entOf.size()) ? J.entOf[size_t(p)] : -1;
+                if (e < 0 || J.ent[size_t(e)].lev.empty() || J.ent[size_t(e)].lev[0] < 0) { uniform = false; break; }
+                if (n < 0) n = J.ent[size_t(e)].nmax;
+                uniform = uniform && J.ent[size_t(e)].nmax == n;
+            }
+            if (!uniform || n < 1) continue;
+            std::vector<Vec3> P;
+            std::vector<int> id;
+            auto margin = [&](const std::vector<int>& poly) {
+                return blColumnMargin([&](int k, std::vector<Vec3>& q) {
+                    for (int p : poly) q.push_back(pts[size_t(J.ent[size_t(J.entOf[size_t(p)])].lev[size_t(k)])]);
+                }, n, cosMax, P, id);
+            };
+            auto wall = [&](const std::vector<int>& poly) {
+                std::vector<Vec3> q;
+                for (int p : poly) q.push_back(pts[size_t(J.ent[size_t(J.entOf[size_t(p)])].lev[0])]);
+                return q;
+            };
+            std::vector<std::vector<int>> todo{std::vector<int>(v.begin(), v.end())}, done;
+            const BlColumnMargin whole = margin(todo[0]);
+            long left = 0;
+            while (!todo.empty())
+            {
+                const std::vector<int> poly = std::move(todo.back());
+                todo.pop_back();
+                const double m0 = margin(poly).worst();
+                const int m = int(poly.size());
+                if (m0 >= minMargin) { done.push_back(poly); continue; }
+                double best = -1e30;
+                std::vector<int> b1, b2;
+                for (int i = 0; i < m; ++i)
+                    for (int j = i + 2; j < m; ++j)
+                    {
+                        if (i == 0 && j == m - 1) continue;
+                        std::vector<int> p1(poly.begin() + i, poly.begin() + j + 1), p2(poly.begin() + j, poly.end());
+                        p2.insert(p2.end(), poly.begin(), poly.begin() + i + 1);
+                        const double shape = std::min(blPieceShape(wall(p1)), blPieceShape(wall(p2)));
+                        if (!(shape > 0.1)) continue; // sliver, or a diagonal outside a concave polygon
+                        const double mm = std::min(margin(p1).worst(), margin(p2).worst());
+                        // first the validity (up to the limit), then the shape
+                        const double score = shape + 2 * std::min(mm, minMargin);
+                        if (score > best && mm > m0) best = score, b1 = p1, b2 = p2;
+                    }
+                if (b1.empty()) { done.push_back(poly), ++left; continue; }
+                todo.push_back(std::move(b2)), todo.push_back(std::move(b1));
+            }
+            nLeft += left;
+            // a leaning column (sharp edge) stays non-orthogonal however small its polygon is: then it is not cut
+            if (left && whole.centroid >= minMargin) continue;
+            if (done.size() > 1) cut[size_t(b)] = std::move(done);
+        }
+    }
+    out.nLeft = nLeft;
+    for (auto& c : cut)
+        if (!c.empty()) ++out.nFaces, out.nPieces += long(c.size());
+    if (!out.nFaces) return out;
+    FaceList faces;
+    std::vector<int> owner(base.owner.begin(), base.owner.begin() + nI);
+    faces.reserve(size_t(nF + out.nPieces - out.nFaces), base.faces.nodeCount() + size_t(2 * (out.nPieces - out.nFaces)));
+    for (int f = 0; f < nI; ++f) faces.push_back(base.faces[size_t(f)]);
+    std::vector<int> newStart(static_cast<size_t>(nB) + 1); // new index of the first piece of every boundary face
+    for (int b = 0; b < nB; ++b)
+    {
+        const int f = nI + b;
+        newStart[size_t(b)] = int(faces.size());
+        if (cut[size_t(b)].empty()) faces.push_back(base.faces[size_t(f)]), owner.push_back(base.owner[size_t(f)]);
+        for (auto& c : cut[size_t(b)]) faces.push_back(c), owner.push_back(base.owner[size_t(f)]);
+    }
+    newStart[size_t(nB)] = int(faces.size());
+    for (auto& p : base.patches)
+    {
+        const int e = p.start + p.size;
+        p.start = newStart[size_t(p.start - nI)], p.size = newStart[size_t(e - nI)] - p.start;
+    }
+    base.faces.swap(faces), base.owner.swap(owner);
+    return out;
+}
+
 // Stack the polygonal prism layers under the boundary polygons of the core dual.  'base' is the finished core
 // (its boundary points are those of the dual: the raised ones are the BL top).  Returns the joined mesh.
 // base: its points are taken over (moved; the caller discards 'base' afterwards), its faces only read.
-static PolyMesh blJoin(const BlFirst& B, PolyMesh& base, BlJoin& J, const Projector& project)
+static PolyMesh blJoin(const BlFirst& B, PolyMesh& base, BlJoin& J, const Projector& project, bool warpSplit, double maxNonOrtho)
 {
     ScopedTimer timer_("BL join: polygonal prism layers");
     ProfMarks pmkT("blJoin");
-    const int N = B.par.N, nI = base.nInternal(), nF = int(base.faces.size()), nBasePts = int(base.pts.size());
+    const int N = B.par.N, nI = base.nInternal(), nBasePts = int(base.pts.size());
     std::vector<Vec3> pts = std::move(base.pts);
-    const std::vector<int> fp = facePatchIds(base);
     // level points of the entities
     for (auto& e : J.ent) e.lev.assign(N + 1, -1);
     std::vector<int> entTop(J.ent.size(), -1);
@@ -1127,6 +1327,13 @@ static PolyMesh blJoin(const BlFirst& B, PolyMesh& base, BlJoin& J, const Projec
             if (entTop[size_t(i)] >= 0 && projected(J.ent[size_t(i)])) levels(i);
     }
     pmkT.mark("seviye noktalari");
+    if (warpSplit)
+    {
+        J.warpSplit = blSplitWarpedPolygons(B, base, J, pts, maxNonOrtho);
+        pmkT.mark("bombeli duvar cokgenleri");
+    }
+    const int nF = int(base.faces.size());
+    const std::vector<int> fp = facePatchIds(base);
     const std::vector<int64_t>& bs = base.faces.starts();
     const std::vector<int>& bn = base.faces.nodes();
     // The boundary polygons are processed in parallel with the result of the serial loop over them (faces in polygon

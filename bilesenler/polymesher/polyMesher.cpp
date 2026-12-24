@@ -151,6 +151,8 @@
 //
 // Quality keywords of the .cfg file (all optional):
 //   maxNonOrtho 70       maxSkewness 4       limits the mesh is checked and repaired against
+//   maxNonOrthoCap 80    hard angle cap of the [AUTO-BL] local repair (default 0: off; else above maxNonOrtho, below 90): where the
+//                        limits cannot all be met (knife edges), faces above the cap are removed first, before skewness
 //   optimizeSweeps 40    sweeps of the point-relocation optimiser (0 switches it off)
 //   optimizeMargin 0.93  once the limits are met, polish against limits scaled by this factor
 //   faceTetPolish on     final optimiser pass on the face decomposition tets (only matters for
@@ -212,6 +214,15 @@
 //                        the original wall surface (same rule as the BL generator) and carried to the dual;
 //                        union: cap decision, plus every wall edge that is sharp on the original wall surface
 //                        (a sharp CAD edge whose cap was rounded by the layer fans stays a feature edge of the dual)
+//   layerWarpSplit on    (v34.1) a layer column over a warped wall polygon (curved wall, warp much larger than the first
+//                        layers) whose thin cells would not contain their own centroid, or whose layer faces would be
+//                        beyond maxNonOrtho for the same reason, is cut along diagonals of the polygon into flatter columns; all layers are kept, no point is added.  off: up to v34.0
+//   capCreases off       (v34.1) off (default) | on (up to v34.0): with featureEdges union, a crease of the lifted cap INSIDE one
+//                        CAD face whose wall edge is not sharp is a feature edge of the dual.  Such creases come from columns
+//                        of different height / direction, not from the geometry; they zigzag over the surface triangles, and
+//                        every wall polygon and layer column on them is cut into a thin wedge and a notched rest (reflex
+//                        corner up to ~310 deg: folded wall face, inverted thin layer cells).  Edges on CAD curves and patch
+//                        borders keep the cap decision
 //   cadFeatures on       (v33.2, default on) a surface edge between two different CAD faces is a feature edge too (no
 //                        angle threshold: tangent seams included; a seam of ONE face is not), so that no wall polygon /
 //                        BL column of the dual spans a CAD face border; except next to a needle triangle (the face is
@@ -1101,6 +1112,7 @@ struct Config
     double layerConstantLast = 0;   // layerConstant ... lastRatio <ratio>: last layer ~ ratio x L_b (0: 'growth' everywhere)
     double layerConstantMaxGrowth = 0; // layerConstant ... maxGrowth <g> (0: no bound)
     double maxNonOrtho = 70, maxSkewness = 4;
+    double maxNonOrthoCap = 0; // maxNonOrthoCap: angle no face may exceed in the last local repair, even at the cost of skewness (0: off)
     int layerSmoothIter = 100;
     int optimizeSweeps = 40;    // quality-driven point relocation sweeps (0 = off)
     double optimizeMargin = 0.93; // after success: polish against limits scaled by this factor
@@ -1157,6 +1169,7 @@ struct Config
     double narrowAspect = 1;     // narrowFaceSpread ... aspect A: strip length along the strip <= A x width (one row across); 1 = strip size = width
     double narrowMaxGrowth = 1.3; // narrowFaceSpread ... maxGrowth g: largest growth ratio of the band on the neighbouring faces
     bool featureFromWall = true;  // featureEdges wall: the dual takes the feature-edge decision of the original wall surface (cap: lifted cap)
+    bool capCreases = false;      // capCreases on: a cap crease inside a CAD face is a feature edge of the dual (up to v34.0)
     bool featureUnion = true;     // featureEdges union (default since v29; with featureFromWall): cap decision OR sharp on the original wall surface
     bool cadFeatures = true;      // (v33.2) cadFeatures on: CAD face borders are feature edges (needle guard); off: v33.1
     bool reviewQuality = true;
@@ -1216,6 +1229,7 @@ struct Config
     double jtEnd = 0.65;            // layerJunctionThinning: columns squeezed below this x request by the validity rounds end
     double orthoPolish = 0.2;       // BL-first: relax cells whose polyhedral orthogonal quality is below this (0 = off)
     bool layerStrictNormal = false; // optimiser may not turn a layer step against its wall-face normal (costs quality at saddle corners)
+    bool layerWarpSplit = true;     // layerWarpSplit: cut the columns whose thin layer cells would not contain their centroid
     bool layerSectorSplit = false;  // experimental: split wall polygons that wrap around a sharp solid edge
     bool layerOptimize = true;      // layer points above the wall are candidates of the quality optimiser (validated per column)
     bool layerOffsetCorrection = false; // distance correction after the direction change
@@ -1293,6 +1307,11 @@ static Config readConfig(const std::string& file)
         else if (key == "featureAngle") c.featureAngle = num(s);
         else if (key == "maxNonOrtho") c.maxNonOrtho = num(s);
         else if (key == "maxSkewness") c.maxSkewness = num(s);
+        else if (key == "maxNonOrthoCap")
+        {
+            c.maxNonOrthoCap = num(s);
+            if (c.maxNonOrthoCap != 0 && !(c.maxNonOrthoCap > 1 && c.maxNonOrthoCap < 90)) throw std::runtime_error("maxNonOrthoCap: 0 (off) or an angle below 90");
+        }
         else if (key == "layerSmoothIter") c.layerSmoothIter = int(num(s)), c.legacyLayerKeys.push_back(key);
         else if (key == "optimizeSweeps") c.optimizeSweeps = int(num(s));
         else if (key == "optimizeMargin") c.optimizeMargin = num(s);
@@ -1424,6 +1443,7 @@ static Config readConfig(const std::string& file)
             c.gapAngle = num(s);
             if (!(c.gapAngle > 0 && c.gapAngle < 90)) throw std::runtime_error("gapAngle: 0 < angle < 90 degrees");
         }
+        else if (key == "capCreases") c.capCreases = onOff(s, key);
         else if (key == "featureEdges")
         {
             std::string v;
@@ -1558,6 +1578,7 @@ static Config readConfig(const std::string& file)
             }
         }
         else if (key == "layerOptimize") c.layerOptimize = onOff(s, key);
+        else if (key == "layerWarpSplit") c.layerWarpSplit = onOff(s, key);
         else if (key == "layerSectorSplit") c.layerSectorSplit = onOff(s, key);
         else if (key == "layerStrictNormal") c.layerStrictNormal = onOff(s, key);
         else if (key == "orthoPolish") c.orthoPolish = num(s);
@@ -10547,6 +10568,12 @@ struct AutoRepairInfo
     double worstBefore = 0, worstAfter = 0, maxSlide = 0;
     long long pointsMoved = 0, slidePoints = 0, regionCells = 0, lifted = 0, turnedBefore = 0, turnedAfter = 0;
 };
+static long long autoBlOverCap(const std::vector<double>& ang, double cap)
+{
+    long long n = 0;
+    for (double a : ang) n += a > cap;
+    return n;
+}
 static plr::CheckCounts autoBlCounts(const Quality& q, const BlJoin* J, const PolyMesh& mesh)
 {
     plr::CheckCounts c;
@@ -10564,7 +10591,14 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     ScopedTimer timer_("AUTO-BL local repair");
     AutoRepairInfo info;
     const int nF = int(mesh.faces.size()), nI = mesh.nInternal();
-    const plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
+    const double cap = cfg.maxNonOrthoCap;
+    if (cap > 0 && q.nonOrthMax > cap)
+    {
+        std::vector<double> ang0;
+        checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang0);
+        c0.overCap = autoBlOverCap(ang0, cap);
+    }
     info.turnedBefore = c0.turned;
     std::vector<int> bad;
     for (int f = 0; f < nF && f < int(q.badFace.size()); ++f)
@@ -10740,6 +10774,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     // off its worst angle.  (Measured on keskin_kama / kanat: the count of a failing region still creeps down for
     // 50 - 70 passes; stopping after 5 flat passes left 10 - 25 % more failing faces.)
     P.stallFail = 25;
+    P.capAngle = cap, P.capWeight = 1000;
     // ---- 2. first stage
     plr::Report R = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixed, cons, bad, P, &slide);
     info.regionCells = R.regionCells;
@@ -10749,6 +10784,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
     std::vector<double> ang1; // face angles of the check (the band of the margin stage is read from them)
     Quality q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
     plr::CheckCounts c1 = autoBlCounts(q1, J, mesh);
+    if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
     bool keep1 = plr::keepRepair(c0, c1);
     // refused only by the count of poor decomposition tets: the search is run once more from the same start with the
     // tet test of the final check in its penalty (plr::Params::tetChecker), and that result is the candidate
@@ -10762,6 +10798,7 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
         info.regionCells = R.regionCells;
         q1 = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &ang1);
         c1 = autoBlCounts(q1, J, mesh);
+        if (cap > 0) c1.overCap = autoBlOverCap(ang1, cap);
         keep1 = plr::keepRepair(c0, c1);
     }
     std::printf("[AUTO-BL] local repair: %zu failing faces%s -> region of %lld cells, %lld points moved; turned-over layer steps %lld -> %lld, "
@@ -10770,6 +10807,9 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 bad.size(), undoLift.empty() ? "" : (" (" + std::to_string(info.lifted) + " columns lifted back first)").c_str(), R.regionCells,
                 R.pointsMoved, c0.turned, c1.turned, c0.invalid, c1.invalid, c0.badCells, c1.badCells, info.facesBefore, q1.nNonOrtho + q1.nSkew,
                 c0.nonOrthMax, c1.nonOrthMax, c0.faceTet, c1.faceTet, c0.warp, c1.warp, keep1 ? "kept" : "rolled back");
+    if (cap > 0)
+        std::printf("[AUTO-BL] local repair, hard angle cap %.1f deg: faces above it %lld -> %lld, largest skewness of the region %.3f -> %.3f\n", cap,
+                    c0.overCap, c1.overCap, R.skewBefore, R.skewAfter);
     // ---- 2b. (v36) failing faces held by the periodic-cell rule.  Every point of a cell with a periodic face is fixed
     //         above, so a failing face whose two cells are such cells (or made only of their points: the small cell
     //         squeezed between two cells on the periodic patch) has no movable point at all and survives any number of
@@ -10799,7 +10839,8 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
             plr::Report Rp = plr::repair(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, fixedR, cons, left, P, &slide);
             std::vector<double> angP;
             Quality qp = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angP);
-            const plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            plr::CheckCounts cp = autoBlCounts(qp, J, mesh);
+            if (cap > 0) cp.overCap = autoBlOverCap(angP, cap);
             const plr::CheckCounts& cb = keep1 ? c1 : c0;
             const bool keepP = plr::keepRepair(cb, cp);
             std::printf("[AUTO-BL] local repair, periodic-cell stage: %zu failing faces %s, with points held because their cell has a periodic face -> "
@@ -14181,7 +14222,9 @@ int main(int argc, char** argv)
                 if (a < 0 || b < 0) continue;
                 const uint64_t key = edgeKey(a, b);
                 // union: only the sharp wall edges are listed (buildDual: listed -> feature; not listed -> cap decision)
-                if (!cfg.featureUnion || e.feature) wallFeature[key] = e.feature;
+                // and the smooth edges inside a CAD face, whose cap crease is no feature (capCreases off)
+                const bool inFace = e.curve < 0 && !e.patchDiffer && !e.cad;
+                if (!cfg.featureUnion || e.feature || (inFace && !cfg.capCreases)) wallFeature[key] = e.feature;
                 auto it = capN.find(key);
                 if (it == capN.end() || it->second.size() != 2) continue;
                 const bool raised = B.nOf(e.a) > 0 || B.nOf(e.b) > 0;
@@ -14601,7 +14644,7 @@ int main(int argc, char** argv)
             stages.begin("BLJOIN");
             const int nCore = base.nCells;
             ffDiag(base, "POLY(cekirdek)", cfg);
-            mesh = blJoin(B, base, J, cadProject);
+            mesh = blJoin(B, base, J, cadProject, cfg.layerWarpSplit, cfg.maxNonOrtho);
             {
                 std::vector<char> isBlJ(size_t(mesh.nCells), 0);
                 for (int c = 0; c < mesh.nCells; ++c) isBlJ[size_t(c)] = J.cellLayer[size_t(c)] > 0;
@@ -14635,6 +14678,9 @@ int main(int argc, char** argv)
                         "faces shared point by point;\n    %ld layer cells are transition cells (fewer layers than requested or a collapsed edge), "
                         "%ld side faces lie on neighbouring boundaries, %ld wall faces of the selected patches have no layer cell\n",
                         nCore, J.nBlCells, J.stacks.size(), J.nInterfaceFaces, J.nTransitionCells, J.nSideBoundaryFaces, J.nWallFacesNoLayers);
+            if (J.warpSplit.nFaces)
+                std::printf("    warped wall polygons under thin layers: %ld columns cut into %ld along polygon diagonals (every layer kept), %ld pieces "
+                            "without a better cut\n", J.warpSplit.nFaces, J.warpSplit.nPieces, J.warpSplit.nLeft);
             stages.end("BLJOIN", "katman_hucresi=" + std::to_string(J.nBlCells) + " gecis_hucresi=" + std::to_string(J.nTransitionCells));
             stages.begin("POLYQUALITY");
             {

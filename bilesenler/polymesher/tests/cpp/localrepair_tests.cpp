@@ -236,6 +236,13 @@ int main()
         checkTrue("keep: no change rejected", "identical counts", !plr::keepRepair(a, b));
         b.nonOrthMax = 80;
         checkTrue("keep: tie broken by the worst angle", "85 -> 80", plr::keepRepair(a, b));
+        // hard angle cap: fewer faces above it win over the count of cells, more of them are refused, invalid faces come first
+        a.overCap = 6, b = a, b.overCap = 0, b.badCells = 40;
+        checkTrue("keep: cap 6 -> 0 kept", "badCells 20 -> 40", plr::keepRepair(a, b));
+        b.overCap = 7, b.badCells = 1;
+        checkTrue("keep: cap 6 -> 7 rejected", "badCells 20 -> 1", !plr::keepRepair(a, b));
+        b.overCap = 0, b.invalid = 6;
+        checkTrue("keep: cap met with a new invalid face rejected", "invalid 5 -> 6", !plr::keepRepair(a, b));
     }
     // ---- metric: probe() against an independent copy of the checker's formulas on a jittered grid (h1 review harness)
     {
