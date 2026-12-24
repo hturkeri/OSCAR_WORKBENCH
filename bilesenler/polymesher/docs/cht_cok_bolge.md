@@ -67,7 +67,14 @@ koşulları, malzeme) **yazmaz**; ortak duvara `compressible::turbulentTemperatu
 
 `tools/cht_dogrulama.py` geometriyi ve vakayı yazar, `chtMultiRegionSimpleFoam` koşar, analitik çözümle karşılaştırır:
 
-@@TABLO@@
+| Vaka | Büyüklük | Analitik | Hesap | Fark |
+|---|---|---|---|---|
+| Düz plaka (2 137 gaz + 658 metal hücre) | ara yüzey sıcaklığı | 337,5 K | 337,5 K | 0,00 % |
+| | ısı akısı | 625 W/m² | 625,0 W/m² | 0,00 % |
+| | iki taraftaki ısı farkı | 0 | | 0,002 % |
+| Boru, laminer Re 50 (28 584 + 13 766 hücre) | Nu | 48/11 = 4,364 | 4,411 | 1,1 % |
+| | et kalınlığındaki sıcaklık farkı | 3,533 K | 3,553 K | 0,6 % |
+| | iki taraftaki ısı farkı | 0 | | 0,02 % |
 
 Ölçüm OpenFOAM v1912 ile yapıldı. MiHAD Corrected'ın FGM'li CHT çözücüleri (`chtMultiRegionSimpleSprayFGMFoam`,
 `chtMultiRegionReactingFGMFoam`) bu ağlarla henüz koşulmadı; aynı `mappedWall` eşlemesini kullanırlar.
@@ -77,6 +84,8 @@ derlenir ve ortogonal olmayan ağda akışlı vaka ıraksar. Ağ hatası değild
 
 Gerçek geometri: Aerojet 45° sektörü (1 mm kubbe sacı, periyodik, 3 katman) 1 583 253 gaz ve 371 617 metal hücresi,
 167 985 ortak yüzün hepsi bire bir, bütün kalite sınırları içinde, 217 s.
+
+Delikli gömlek parçası (biri eğik üç delik, 4 katman): 15 574 gaz ve 2 197 metal hücresi, 1 748 ortak yüz bire bir.
 
 ## 5. Sınırlar
 

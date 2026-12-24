@@ -96,7 +96,7 @@ def default_state():
         "geometry": "", "unit": "mm", "workdir": "",
         "zones": [],  # {name, type, faces: [int]}
         "periodics": [],  # {a, b, kind, origin, axis, angle, shift; optional n (sectors), residual (bbox diagonal fraction)}
-        "regions": pm_cht.default_regions(),  # multi-region (CHT) mesh: {on, tol, list} (pmgui.cht)
+        "regions": {"on": False, "tol": 0.0, "list": []},  # multi-region (CHT) mesh: {on, tol, list} (pmgui.cht)
         "local": [],  # {kind: face|body|boi, zone, body, box, size; boi: source file|volume|box, file (path rel. to workdir)}
         # surface size options: keys and defaults mirror pmgui.run_settings.SIZING_DEFAULTS (checked by a test)
         "sizing": {"minSize": 0.0, "maxSize": 0.0, "growth": 1.2, "curvAngle": 18.0,
