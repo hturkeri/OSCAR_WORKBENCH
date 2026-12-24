@@ -206,6 +206,9 @@
 //                        the original wall surface (same rule as the BL generator) and carried to the dual;
 //                        union: cap decision, plus every wall edge that is sharp on the original wall surface
 //                        (a sharp CAD edge whose cap was rounded by the layer fans stays a feature edge of the dual)
+//   layerWarpSplit on    (v34.1) a layer column over a warped wall polygon (curved wall, warp much larger than the first
+//                        layers) whose thin cells would not contain their own centroid, or whose layer faces would be
+//                        beyond maxNonOrtho for the same reason, is cut along diagonals of the polygon into flatter columns; all layers are kept, no point is added.  off: up to v34.0
 //   capCreases off       (v34.1) off (default) | on (up to v34.0): with featureEdges union, a crease of the lifted cap INSIDE one
 //                        CAD face whose wall edge is not sharp is a feature edge of the dual.  Such creases come from columns
 //                        of different height / direction, not from the geometry; they zigzag over the surface triangles, and
@@ -1181,6 +1184,7 @@ struct Config
     double jtEnd = 0.65;            // layerJunctionThinning: columns squeezed below this x request by the validity rounds end
     double orthoPolish = 0.2;       // BL-first: relax cells whose polyhedral orthogonal quality is below this (0 = off)
     bool layerStrictNormal = false; // optimiser may not turn a layer step against its wall-face normal (costs quality at saddle corners)
+    bool layerWarpSplit = true;     // layerWarpSplit: cut the columns whose thin layer cells would not contain their centroid
     bool layerSectorSplit = false;  // experimental: split wall polygons that wrap around a sharp solid edge
     bool layerOptimize = true;      // layer points above the wall are candidates of the quality optimiser (validated per column)
     bool layerOffsetCorrection = false; // distance correction after the direction change
@@ -1512,6 +1516,7 @@ static Config readConfig(const std::string& file)
             }
         }
         else if (key == "layerOptimize") c.layerOptimize = onOff(s, key);
+        else if (key == "layerWarpSplit") c.layerWarpSplit = onOff(s, key);
         else if (key == "layerSectorSplit") c.layerSectorSplit = onOff(s, key);
         else if (key == "layerStrictNormal") c.layerStrictNormal = onOff(s, key);
         else if (key == "orthoPolish") c.orthoPolish = num(s);
@@ -14237,7 +14242,7 @@ int main(int argc, char** argv)
             stages.begin("BLJOIN");
             const int nCore = base.nCells;
             ffDiag(base, "POLY(cekirdek)", cfg);
-            mesh = blJoin(B, base, J, cadProject);
+            mesh = blJoin(B, base, J, cadProject, cfg.layerWarpSplit, cfg.maxNonOrtho);
             ffDiag(mesh, "BLJOIN", cfg);
             // Memory: blJoin was the last reader of the core dual, of the pre-layer boundary maps and of the CAD
             // (projection of the wall-level points); none of them is used below.
@@ -14266,6 +14271,9 @@ int main(int argc, char** argv)
                         "faces shared point by point;\n    %ld layer cells are transition cells (fewer layers than requested or a collapsed edge), "
                         "%ld side faces lie on neighbouring boundaries, %ld wall faces of the selected patches have no layer cell\n",
                         nCore, J.nBlCells, J.stacks.size(), J.nInterfaceFaces, J.nTransitionCells, J.nSideBoundaryFaces, J.nWallFacesNoLayers);
+            if (J.warpSplit.nFaces || J.warpSplit.nLeft)
+                std::printf("    warped wall polygons under thin layers: %ld columns cut into %ld along polygon diagonals (every layer kept), %ld pieces "
+                            "without a better cut\n", J.warpSplit.nFaces, J.warpSplit.nPieces, J.warpSplit.nLeft);
             stages.end("BLJOIN", "katman_hucresi=" + std::to_string(J.nBlCells) + " gecis_hucresi=" + std::to_string(J.nTransitionCells));
             stages.begin("POLYQUALITY");
             {

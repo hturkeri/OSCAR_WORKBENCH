@@ -452,6 +452,25 @@ kırışır; bu kenarlar yüzey üçgenlerini zikzak izler ve düğümün duvar 
 CAD yüzünün içinde kalan ve duvarda keskin olmayan kenar, kapakta kırışsa da özellik değildir. CAD eğrisi ve yama sınırı
 üstündeki kenarların kuralı değişmedi. Eski davranış: `capCreases on`. Test: `tests/test_kapak_kirisigi.py`.
 
+### Kalan sınır dışı katman hücreleri (CRM, 2026-12-24)
+
+Yukarıdaki düzeltmeden sonra CRM'de (h1 0,025 mm, yüzey hücresi 30-600 mm) 5.548 hücre kalıyordu. İki ayrı neden; ikisi de
+hücrenin çok yassı olmasından (kalınlık / en ≈ 1/1000) gelir ve yalnız nokta oynatarak onarılamaz:
+
+- **Bombeli duvar çokgeni** (`layerWarpSplit on`, varsayılan). Eğri duvarda dual çokgeni düzlemsel değildir. Sütun yönleri
+  çokgen üzerinde döndüğü için kalınlık değişir ve hacim merkezi yaklaşık bombe × θ²/2 kadar normal yönünde kayar; bu h1/2'yi
+  geçince merkez hücrenin dışındadır (negatif yüz piramidi). Bombesi 1 mm'den az 160.723 duvar yüzünde geçersiz ilk katman hücresi
+  yok, 10 mm'nin üstünde oran %13. Artık böyle bir sütun birleştirmeden önce çokgeninin köşegeni boyunca, duvardan çekirdeğe
+  kadar bütün katmanlarıyla daha düz sütunlara bölünür; nokta eklenmez, komşu sütunlar değişmez (`blSplitWarpedPolygons`).
+  Test: `tests/test_bombeli_duvar.py`.
+- **Komşu sütunların farklı büyümesi** (yüzey ağı ayarı). Sıkışan sütun (bıçak kenarı) katmanlarını 1,0 oranıyla, komşusu 1,1
+  ile dizer. Oran farkı dr, ardışık iki hücrenin merkezini duvar boyunca yaklaşık d dr / 12 kaydırır (d: çokgen boyu); 25
+  mm'lik çokgende bu 0,1 mm, katman ise 0,025 mm: aradaki yüzün açısı 88 dereceyi bulur. dr de d ile büyüdüğü için etki
+  d²'yle artar; kenarda yüzey hücresini küçültmek (`boi`) yeter: 27 derecelik kamada 25 mm → 12 mm, 70 dereceyi aşan yüz
+  103 → 0. Denenip bırakılan: komşu sütunların oran farkını t / d ile sınırlamak. Yerel tutulmazsa kaba yüzeyde bütün
+  tabakayı inceltir (CRM: 182.701 sütunun 121.367'si), halkadan halkaya gevşetilince CRM'de hatalı hücreyi 3.271'den
+  8.771'e çıkardı. `layerWarpSplit` bu tür yüzleri de açı ölçütüyle böler, ama küçük yüzeyin yerini tutmaz.
+
 ## Sonraki fazlar
 
 1. Faz 2b: kutuplu yüzler, MiMesh yüzey ağının paralel çalışması.
