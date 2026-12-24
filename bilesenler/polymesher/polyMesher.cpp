@@ -435,6 +435,7 @@
 #include "pm_dual.hpp" // tet -> poly conversion rules, topological cleanup, smoothing formulas (docs/tet_poly_donusum.md)
 #include "pm_debug.hpp" // full debug report: cfg debug on|full, --debug, PM_DEBUG (tee of the output + summary JSON)
 #include "pm_localrepair.hpp" // [AUTO-BL] local quality-targeted point relocation around the faces still beyond the limits
+#include "pm_cellmerge.hpp"
 #include "pm_tani.hpp" // diagnosis output next to the mesh: cellSets / faceSets, polymesher_tani.json, 0/ fields (glue: pm_tanihost.hpp)
 
 #include <algorithm>
@@ -10567,6 +10568,7 @@ struct AutoRepairInfo
     int facesBefore = 0, facesAfter = 0, cellsBefore = 0, cellsAfter = 0, invBefore = 0, invAfter = 0;
     double worstBefore = 0, worstAfter = 0, maxSlide = 0;
     long long pointsMoved = 0, slidePoints = 0, regionCells = 0, lifted = 0, turnedBefore = 0, turnedAfter = 0;
+    int merged = 0; // collapsed core cells merged into a neighbour (stage 2c)
 };
 static long long autoBlOverCap(const std::vector<double>& ang, double cap)
 {
@@ -10586,11 +10588,58 @@ static void autoBlUndo(PolyMesh& mesh, const std::vector<std::pair<int, plr::V>>
 {
     for (auto it = undo.rbegin(); it != undo.rend(); ++it) mesh.pts[it->first] = Vec3{it->second.x, it->second.y, it->second.z};
 }
-static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const Config& cfg, Quality& q)
+// the cells of 'merges' (removed cell, cell it goes into) become one cell: the faces between them go, cells and internal
+// faces are renumbered (upper-triangular order), the boundary faces keep their order and patches.  The points keep
+// their numbers (pcm::canMerge: every point is still used).  newId[old cell] = new cell.
+static void mergeMeshCells(PolyMesh& pm, const std::vector<std::pair<int, int>>& merges, std::vector<int>& newId)
+{
+    const int nF = int(pm.faces.size()), nI = pm.nInternal();
+    const int nC = pcm::cellIds(pm.nCells, merges, newId);
+    std::vector<std::pair<uint64_t, int>> key; // (owner, neighbour) of the internal faces that stay, old face
+    key.reserve(size_t(nI));
+    for (int f = 0; f < nI; ++f)
+    {
+        const int o = newId[pm.owner[f]], n = newId[pm.neigh[f]];
+        if (o != n) key.push_back({uint64_t(uint32_t(std::min(o, n))) << 32 | uint32_t(std::max(o, n)), f});
+    }
+    std::sort(key.begin(), key.end());
+    const int gone = nI - int(key.size());
+    FaceList faces;
+    faces.reserve(size_t(nF - gone), pm.faces.nodes().size());
+    std::vector<int> owner, neigh;
+    owner.reserve(size_t(nF - gone)), neigh.reserve(key.size());
+    for (auto& k : key)
+    {
+        const int o = int(k.first >> 32), n = int(uint32_t(k.first));
+        std::vector<int> v = pm.faces[k.second].vec();
+        if (newId[pm.owner[k.second]] != o) std::reverse(v.begin(), v.end());
+        faces.push_back(v), owner.push_back(o), neigh.push_back(n);
+    }
+    for (int f = nI; f < nF; ++f) faces.push_back(pm.faces[f].vec()), owner.push_back(newId[pm.owner[f]]);
+    for (Patch& pa : pm.patches) pa.start -= gone;
+    pm.faces = std::move(faces), pm.owner.swap(owner), pm.neigh.swap(neigh), pm.nCells = nC;
+}
+
+// the cell data of the join after mergeMeshCells (only core cells are merged: layer 0, no column)
+static void blJoinFollowMerge(BlJoin& J, const std::vector<int>& newId, int nCells)
+{
+    std::vector<int> l(size_t(nCells), 0), k(size_t(nCells), -1);
+    for (size_t c = 0; c < newId.size(); ++c) l[newId[c]] = J.cellLayer[c], k[newId[c]] = J.cellColumn[c];
+    J.cellLayer.swap(l), J.cellColumn.swap(k);
+    for (auto& st : J.stacks)
+    {
+        if (st.firstCell >= 0) st.firstCell = newId[st.firstCell];
+        if (st.coreCell >= 0) st.coreCell = newId[st.coreCell];
+    }
+}
+
+// cellMap (optional): filled when cells were merged (stage 2c): cellMap[old cell] = new cell; empty otherwise.  The cell
+// data of J follow here, the caller's own cell data are the caller's.
+static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, BlJoin* J, const Config& cfg, Quality& q, std::vector<int>* cellMap = nullptr)
 {
     ScopedTimer timer_("AUTO-BL local repair");
     AutoRepairInfo info;
-    const int nF = int(mesh.faces.size()), nI = mesh.nInternal();
+    int nF = int(mesh.faces.size()), nI = mesh.nInternal(); // (stage 2c changes them)
     plr::CheckCounts c0 = autoBlCounts(q, J, mesh);
     const double cap = cfg.maxNonOrthoCap;
     if (cap > 0 && q.nonOrthMax > cap)
@@ -10862,6 +10911,94 @@ static AutoRepairInfo autoBlLocalRepair(PolyMesh& mesh, const BlJoin* J, const C
                 }
                 else R = std::move(Rp), info.regionCells = R.regionCells;
                 q1 = std::move(qp), ang1.swap(angP), c1 = cp, keep1 = true;
+            }
+        }
+    }
+    // ---- 2c. invalid faces that no movement of points mends: a collapsed cell (two faces on three points, or a sliver a
+    //         thousand times smaller than its neighbours) is merged into a neighbour and the points around it are
+    //         searched again (pm_cellmerge.hpp).  Only while the mesh is INVALID, never a layer cell, kept by the same
+    //         rule as every step.  PM_LR_NOMERGE=1: off.
+    if (cellMap) cellMap->clear();
+    const Quality& qNow = keep1 ? q1 : q;
+    if (cellMap && qNow.negVol + qNow.negPyr + qNow.nFewFaces > 0 && !std::getenv("PM_LR_NOMERGE"))
+    {
+        if (!keep1) autoBlUndo(mesh, R.undo), R.undo.clear(), R.pointsMoved = 0, R.maxSlide = 0;
+        std::vector<int> left, must, nFc(size_t(mesh.nCells), 0);
+        for (int f = 0; f < nF; ++f)
+        {
+            ++nFc[mesh.owner[f]];
+            if (f < nI) ++nFc[mesh.neigh[f]];
+        }
+        for (int f = 0; f < nF && f < int(qNow.badFace.size()); ++f)
+        {
+            const bool few = nFc[mesh.owner[f]] < 4 || (f < nI && nFc[mesh.neigh[f]] < 4);
+            if (qNow.badFace[f] || few) left.push_back(f);
+            if (qNow.badFace[f] == 2 || few) must.push_back(f);
+        }
+        std::vector<char> keepCell(size_t(mesh.nCells), 0);
+        if (J)
+            for (int c = 0; c < mesh.nCells; ++c) keepCell[c] = J->cellLayer[c] > 0;
+        std::vector<char> held(mesh.pts.size(), 0);
+        for (int v : perHeld) held[v] = 1;
+        std::vector<char> fixedR = fixed;
+        plr::releaseHeld(fixedR, held);
+        const pcm::Result M = pcm::run(mesh.pts, mesh.faces, mesh.owner, mesh.neigh, mesh.nCells, keepCell, fixedR, cons, slide, left, must, P);
+        if (M.merges.empty())
+            std::printf("[AUTO-BL] local repair, cell-merge stage: %zu invalid faces in %d places, %d merges tried: none helps\n", must.size(), M.clusters,
+                        M.trials);
+        else
+        {
+            PolyMesh before;
+            before.faces = mesh.faces, before.owner = mesh.owner, before.neigh = mesh.neigh, before.patches = mesh.patches, before.nCells = mesh.nCells;
+            std::vector<std::pair<int, plr::V>> undoM;
+            for (auto& m : M.moved)
+            {
+                const Vec3& x = mesh.pts[m.first];
+                undoM.push_back({m.first, plr::V{x.x, x.y, x.z}});
+                mesh.pts[m.first] = Vec3{m.second.x, m.second.y, m.second.z};
+            }
+            std::vector<int> newId;
+            mergeMeshCells(mesh, M.merges, newId);
+            std::vector<double> angM;
+            Quality qm = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &angM);
+            plr::CheckCounts cm = autoBlCounts(qm, J, mesh);
+            if (cap > 0) cm.overCap = autoBlOverCap(angM, cap);
+            const plr::CheckCounts cb = keep1 ? c1 : c0;
+            const bool keepM = qm.nFewFaces <= qNow.nFewFaces && plr::keepRepair(cb, cm);
+            std::printf("[AUTO-BL] local repair, cell-merge stage: %zu invalid faces in %d places, %d merges tried -> %zu collapsed core cells merged into a "
+                        "neighbour, %zu points moved; invalid faces %lld -> %lld, cells with fewer than 4 faces %d -> %d, cells beyond the limits %lld -> "
+                        "%lld, non-orthogonality max %.2f -> %.2f, poor decomposition tets %lld -> %lld: %s\n",
+                        must.size(), M.clusters, M.trials, M.merges.size(), M.moved.size(), cb.invalid, cm.invalid, qNow.nFewFaces, qm.nFewFaces, cb.badCells,
+                        cm.badCells, cb.nonOrthMax, cm.nonOrthMax, cb.faceTet, cm.faceTet, keepM ? "kept" : "rolled back");
+            if (!keepM)
+            {
+                autoBlUndo(mesh, undoM);
+                mesh.faces = std::move(before.faces), mesh.owner.swap(before.owner), mesh.neigh.swap(before.neigh);
+                mesh.patches.swap(before.patches), mesh.nCells = before.nCells;
+            }
+            else
+            {
+                if (J) blJoinFollowMerge(*J, newId, mesh.nCells);
+                nF = int(mesh.faces.size()), nI = mesh.nInternal();
+                std::unordered_map<int, char> seen;
+                for (auto& u : R.undo) seen[u.first] = 1;
+                for (auto& u : undoM) R.pointsMoved += !seen.count(u.first);
+                R.undo.insert(R.undo.end(), undoM.begin(), undoM.end());
+                // the faces around which the margin stage looks: numbered anew
+                std::vector<char> pt(mesh.pts.size(), 0);
+                for (int f : bad)
+                    if (f < int(before.faces.size()))
+                        for (int v : before.faces[f]) pt[v] = 1;
+                bad.clear();
+                for (int f = 0; f < nF; ++f)
+                {
+                    bool all = true;
+                    for (int v : mesh.faces[f]) all = all && pt[v];
+                    if (all) bad.push_back(f);
+                }
+                info.merged = int(M.merges.size());
+                q1 = std::move(qm), ang1.swap(angM), c1 = cm, keep1 = true;
+                *cellMap = std::move(newId);
             }
         }
     }
@@ -15629,7 +15766,16 @@ int main(int argc, char** argv)
         bool planarStale = false;
         if (B.active && cfg.optimizeSweeps > 0 && (!q.valid() || q.nBadCells > 0 || blOrderBroken(J, mesh) > 0))
         {
-            const AutoRepairInfo ar = autoBlLocalRepair(mesh, &J, cfg, q);
+            std::vector<int> cellMap;
+            const AutoRepairInfo ar = autoBlLocalRepair(mesh, &J, cfg, q, &cellMap);
+            if (!cellMap.empty()) // cells were merged: the cell data of this function follow (only core cells merge)
+            {
+                std::vector<char> k(size_t(mesh.nCells), 0);
+                for (size_t c = 0; c < cellMap.size(); ++c) k[cellMap[c]] = cellIsBl[c];
+                cellIsBl.swap(k);
+                capTopoRenumber(capTopo, cellMap);
+                if (capTopo.active) capTopo.cellLayer.resize(size_t(mesh.nCells)), capTopo.cellColumn.resize(size_t(mesh.nCells));
+            }
             arRan = ar.ran, arKept = ar.kept;
             if (ar.ran) g_autoBl.localRuns++, g_autoBl.localKept += ar.kept, g_autoBl.localPoints += ar.kept ? ar.pointsMoved : 0;
             if (ar.kept) g_autoBl.orderColumns += ar.lifted, planarStale = true;

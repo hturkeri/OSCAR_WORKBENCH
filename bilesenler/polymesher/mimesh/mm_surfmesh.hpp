@@ -865,6 +865,16 @@ class FaceMesher
         const double span = std::max(hi[0] - lo[0], hi[1] - lo[1]);
         std::vector<std::vector<tri2d::V2>> uvLoops;
         std::vector<Pole> poles;
+        // The side of a seam curve at the start of a loop is read from the next curve below.  Where that is a seam curve
+        // as well (a seam made of two or more edges) its side is not known either: such a loop starts with a curve that
+        // is used once.
+        for (auto& L : loops)
+        {
+            auto seam = [&](const Seg& s) { return count[std::abs(s.c)] > 1; };
+            if (L.size() < 2 || !seam(L[0]) || !seam(L[1])) continue;
+            for (std::size_t k = 0; k < L.size(); ++k)
+                if (!seam(L[k]) && !isDeg(L[k])) { std::rotate(L.begin(), L.begin() + long(k), L.end()); break; }
+        }
         for (auto& L : loops)
         {
             std::vector<tri2d::V2> U;
