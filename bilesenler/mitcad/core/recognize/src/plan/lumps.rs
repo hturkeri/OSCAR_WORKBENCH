@@ -136,8 +136,9 @@ pub fn sort_lumps(
                 .rows
                 .iter_mut()
                 .filter(|r| r.adds == bench.adds)
-                .find_map(|r| Some((r.tool.kind_mut().absorb(&tool)?, r)));
-            if let Some((turn, row)) = earlier {
+                .find_map(|r| Some((r.tool.kind().absorb(&tool)?, r)));
+            if let Some(((both, turn), row)) = earlier {
+                row.tool = both;
                 let Places::Ring { angles } = &mut row.places;
                 for t in &turns {
                     let a = turn + t;

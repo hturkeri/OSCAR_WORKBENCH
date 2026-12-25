@@ -237,14 +237,17 @@ impl ToolKind for Hole {
     fn place(&self, _axis: &Axis) -> P2 {
         self.at(0.5 * (self.from + self.to))
     }
-    fn absorb(&mut self, other: &Tool) -> Option<f64> {
+    fn absorb(&self, other: &Tool) -> Option<(Tool, f64)> {
         let Tool::Hole(h) = other else { return None };
         if !self.matches(h) {
             return None;
         }
-        self.from = self.from.min(h.from);
-        self.to = self.to.max(h.to);
-        Some(h.angle - self.angle)
+        let both = Hole {
+            from: self.from.min(h.from),
+            to: self.to.max(h.to),
+            ..*self
+        };
+        Some((Tool::Hole(both), h.angle - self.angle))
     }
     fn reaches(&self, _at: P2) -> bool {
         // A hole the plane cuts is a row of its own that `absorb` joins.
@@ -418,7 +421,7 @@ mod tests {
             from: 59.0,
             to: 61.0,
         };
-        let mut tool = Tool::Hole(hole);
+        let tool = Tool::Hole(hole);
         // The wall's other side, further round.
         let other = Tool::Hole(Hole {
             angle: 0.6,
@@ -426,7 +429,7 @@ mod tests {
             to: 62.5,
             ..hole
         });
-        let turn = tool.kind_mut().absorb(&other).unwrap();
+        let (tool, turn) = tool.kind().absorb(&other).unwrap();
         assert!((turn - 0.5).abs() < 1e-12);
         let Tool::Hole(h) = &tool else { unreachable!() };
         assert_eq!((h.from, h.to), (59.0, 62.5));
@@ -434,7 +437,7 @@ mod tests {
             diameter: 4.0,
             ..hole
         });
-        assert!(tool.kind_mut().absorb(&wider).is_none());
+        assert!(tool.kind().absorb(&wider).is_none());
         assert_eq!(tool.kind().stems(false), ("round hole", "Hole"));
         assert!(tool.kind().walls(false) && !tool.kind().walls(true));
     }

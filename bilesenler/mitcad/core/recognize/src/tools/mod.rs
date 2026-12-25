@@ -3,9 +3,9 @@
 //!
 //! A kind is a struct that implements [`ToolKind`] (what the plan, the
 //! builder and the report ask of a tool) and a [`Recogniser`] that proposes
-//! it for a lump. Adding one is a file of its own and three lines here: a
-//! variant of [`Tool`], its arm in [`Tool::kind`] and [`Tool::kind_mut`],
-//! and its recogniser in [`RECOGNISERS`].
+//! it for a lump. Adding one is a file of its own (and its `pub mod` line)
+//! and three lines here, each appended: a variant of [`Tool`], its arm in
+//! [`Tool::kind`], and its recogniser in [`RECOGNISERS`].
 
 pub mod hole;
 pub mod prism;
@@ -36,13 +36,6 @@ impl Tool {
             Tool::Hole(h) => h,
             Tool::Prism(p) => &**p,
             Tool::Turned(t) => &**t,
-        }
-    }
-    pub fn kind_mut(&mut self) -> &mut dyn ToolKind {
-        match self {
-            Tool::Hole(h) => h,
-            Tool::Prism(p) => &mut **p,
-            Tool::Turned(t) => &mut **t,
         }
     }
 }
@@ -93,10 +86,11 @@ pub trait ToolKind {
     /// Where it is along and off the base's axis: rows of a kind are
     /// numbered in this order.
     fn place(&self, axis: &Axis) -> P2;
-    /// Takes in another tool that is this one at another angle about the
-    /// axis (a hole cut by a sector's plane, or the wall's other side):
-    /// the angle from this one to it.
-    fn absorb(&mut self, _other: &Tool) -> Option<f64> {
+    /// Another tool that is this one at another angle about the axis (a
+    /// hole cut by a sector's plane, or the wall's other side): this tool
+    /// made to reach as far as both, and the angle from it to the other.
+    /// The other's places then join this one's row.
+    fn absorb(&self, _other: &Tool) -> Option<(Tool, f64)> {
         None
     }
     /// Whether a row of it, continued round the axis, can be what a lump
