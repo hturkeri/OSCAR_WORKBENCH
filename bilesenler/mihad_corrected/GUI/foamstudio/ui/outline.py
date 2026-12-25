@@ -142,21 +142,33 @@ class OutlineView(QWidget):
             inj.setExpanded(True)
             dpm.setExpanded(True)
         # materials
-        fl = e["materials-fluid"]
+        fl, solid = e["materials-fluid"], e["materials-solid"]
         fl.takeChildren()
+        solid.takeChildren()
         for mat in m.materials:
             it = QTreeWidgetItem([mat.name])
             it.setData(0, Qt.UserRole, f"material:{mat.name}")
             it.setIcon(0, icon("materials"))
-            fl.addChild(it)
+            (solid if mat.kind == "solid" else fl).addChild(it)
         fl.setExpanded(True)
+        solid.setExpanded(True)
         cz = e["cellzones"]
         cz.takeChildren()
-        for z in m.cell_zones:
-            it = QTreeWidgetItem([f"{z.name} (fluid)"])
-            it.setData(0, Qt.UserRole, f"cellzone:{z.name}")
-            it.setIcon(0, icon("cellzone"))
-            cz.addChild(it)
+        for title, kind in (("Fluid", "fluid"), ("Solid", "solid")):
+            members = [z for z in m.cell_zones if z.kind == kind]
+            if not members:
+                continue
+            g = QTreeWidgetItem([title])
+            g.setData(0, Qt.UserRole, "cellzones")
+            g.setIcon(0, icon("cellzone"))
+            cz.addChild(g)
+            for z in members:
+                text = f"{z.name} ({z.kind}, {z.material})" if z.is_solid else f"{z.name} ({z.kind})"
+                it = QTreeWidgetItem([text])
+                it.setData(0, Qt.UserRole, f"cellzone:{z.name}")
+                it.setIcon(0, icon("cellzone"))
+                g.addChild(it)
+            g.setExpanded(True)
         cz.setExpanded(True)
         bc = e["boundaries"]
         bc.takeChildren()

@@ -32,6 +32,8 @@ STATE_RULES = [
     # below maxSize it lowers the surface max size as well (polyMesher.cpp: cfg.maxSize = cfg.maxCellSize)
     ("volume.maxCellSize", SV, "largest cell size (also caps the surface mesh size)"),
     ("volume.*", V, "volume meshing / quality / output options"),
+    ("regions.pending", NONE, "proposed regions not accepted yet (no mesh is made from them)"),
+    ("regions.*", V, "regions of the multi-region (CHT) mesh"),
     # viewer / display settings never touch a mesh
     ("viewer*", NONE, "viewer"), ("view*", NONE, "viewer"), ("display*", NONE, "viewer"),
     ("camera*", NONE, "viewer"), ("clip*", NONE, "viewer"), ("selection*", NONE, "viewer"),
@@ -68,6 +70,9 @@ CFG_RULES = {
     "cellEdgeFactor": V, "planarVolumeKeep": V, "planarSoftNonOrtho": V, "meshFormat": V,
     # diagnostics light (default since v27) | full: log / report detail only, never the mesh
     "diagnostics": NONE,
+    # diagnosis files next to the mesh (docs/tani_ciktilari.md): constant/polyMesh/sets, polymesher_tani.json and the
+    # 0/katmanNo, 0/sutunNo, 0/taniKodu fields; the mesh files (points, faces, owner, neighbour, boundary) stay the same
+    "diagSets": NONE, "diagFields": NONE,
     # full debug report (polyMesher debug off|on|full, debugFile): log / report files only, never the mesh
     "debug": NONE, "debugFile": NONE,
     # v25: local repair of poor seeded tets (TET stage of the volume run)
@@ -78,6 +83,8 @@ CFG_RULES = {
     "tetReproducible": V,
     # v29: face-tet gate of the volume-transition improvement (cfg only, not in the GUI)
     "faceTetGate": V,
+    # multi-region (CHT) mesh; regionCheck only lists the shared walls
+    "region": V, "regionTolerance": V, "regionCheck": NONE,
     # v33.1: surface cleanup of CAD micro features at REGIONS of the volume run (cfg only, rollback / A-B switch)
     "surfaceCleanup": V,
 }

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QSplitter, QStackedWidget, 
                                QInputDialog, QCheckBox, QApplication, QStatusBar)
 
 from .. import __version__, APP_TITLE
-from ..core import polymesh
+from ..core import cht, polymesh, solidprops
 from ..core.casewriter import CaseWriter, STOP_FILE
 from ..core.decomposition import transfer_environment
 from ..core.meshreplace import install_mesh, result_paths
@@ -29,8 +29,8 @@ from ..core.fluentmsh import scan_fluent_mesh, boundary_types_from_fluent, copy_
 from ..core.foamenv import FoamInstallation, to_native_path, find_paraview
 from ..core.integrals import (surface_report, volume_report, mesh_statistics, fluent_table,
                               SURFACE_REPORTS, VOLUME_REPORTS)
-from ..core.logparse import SolverLogParser, ordered_labels, table_header, table_row
-from ..core.model import (CaseModel, BoundaryCondition, CellZone, Material, ReportDefinition,
+from ..core.logparse import TIME_HEADER, SolverLogParser, ordered_labels, table_header, table_row
+from ..core.model import (STOCK_CHT_SOLVERS, CaseModel, BoundaryCondition, CellZone, Material, ReportDefinition,
                           PROJECT_FILE, guess_zone_type)
 from ..core.postfields import PostContext, compute, quantity
 from ..core.runner import FoamRunner, FoamJob
@@ -79,6 +79,8 @@ def _transfer_job(writer: CaseWriter, app: str, args: list[str], **kwargs) -> Fo
     if getattr(writer, "fgm", False):
         kwargs["env"] = transfer_environment(kwargs.get("env"))
         args = [*args, *writer.transfer_libraries()]
+    if "program" not in kwargs:          # mpiexec: the utility options come after its own
+        args = [*args, *writer.region_args()]
     return FoamJob(app, args, **kwargs)
 
 
@@ -857,17 +859,28 @@ class MainWindow(FGMActions, QMainWindow):
 
     def preview_case(self):
         w = self.writer()
-        files = []
+        files = [("system/controlDict", foam_file("controlDict", "dictionary", w.control_dict(),
+                                                  "system", w.version))]
+        for part in w.region_writers() or [w]:
+            self._preview_files(part, files)
+        CasePreviewDialog(files, self).exec()
+
+    def _preview_files(self, w: CaseWriter, files: list):
+        """Dictionaries and initial fields of one mesh (region)."""
+        sub = f"{w.region}/" if w.region else ""
 
         def add(path, obj, body, cls="dictionary", loc=None):
-            files.append((path, foam_file(obj, cls, body, loc, w.version)))
+            folder, name = path.split("/", 1)
+            files.append((f"{folder}/{sub}{name}",
+                          foam_file(obj, cls, body, f"{loc}/{w.region}" if sub else loc, w.version)))
 
-        add("system/controlDict", "controlDict", w.control_dict(), loc="system")
         add("system/fvSchemes", "fvSchemes", w.fv_schemes(), loc="system")
         add("system/fvSolution", "fvSolution", w.fv_solution(), loc="system")
-        add("constant/turbulenceProperties", "turbulenceProperties", w.turbulence_properties(),
-            loc="constant")
-        if w.fgm:
+        solid = isinstance(w, cht.SolidWriter)
+        if not solid:
+            add("constant/turbulenceProperties", "turbulenceProperties",
+                w.turbulence_properties(), loc="constant")
+        if w.fgm and not solid:
             from ..core.dictio import Raw
             add("constant/thermophysicalProperties", "thermophysicalProperties",
                 w.fgm_thermophysical_properties(), loc="constant")
@@ -893,10 +906,9 @@ class MainWindow(FGMActions, QMainWindow):
         if polymesh.has_mesh(self.case_dir) if self.case_dir else False:
             for f in w.field_names():
                 try:
-                    files.append((f"0/{f}", w.field_text(f)))
+                    files.append((f"0/{sub}{f}", w.field_text(f)))
                 except Exception as exc:  # noqa: BLE001
-                    files.append((f"0/{f}", f"// cannot be written yet:\n// {exc}\n"))
-        CasePreviewDialog(files, self).exec()
+                    files.append((f"0/{sub}{f}", f"// cannot be written yet:\n// {exc}\n"))
 
     def open_case_folder(self):
         if self.case_dir:
@@ -934,6 +946,10 @@ class MainWindow(FGMActions, QMainWindow):
             if not src:
                 return
             srcp = Path(src)
+            root = srcp.parent if srcp.name == "constant" else srcp
+            if polymesh.read_regions(root):
+                self._import_regions(root)
+                return
             cand = [srcp / "constant" / "polyMesh", srcp / "polyMesh", srcp]
             pm = next((c for c in cand if (c / "boundary").exists()), None)
             if pm is None:
@@ -1028,7 +1044,7 @@ class MainWindow(FGMActions, QMainWindow):
             fluent_copy.cleanup()
             return
         self.writer().write_minimal_controldict()
-        shutil.rmtree(self.case_dir / "constant" / "polyMesh", ignore_errors=True)
+        polymesh.remove_mesh(self.case_dir)
         self.console.write(f"Reading \"{path}\" ...")
 
         import_case = self.case_dir
@@ -1059,6 +1075,26 @@ class MainWindow(FGMActions, QMainWindow):
                         on_done=lambda code: stage_done("renumberMesh", code, final=True)),
             ]
         self.runner.submit(jobs)
+
+    def _import_regions(self, src: Path):
+        """Copy a fluid + solid mesh (one polyMesh per region, polyMesher CHT output)."""
+        case = self.case_dir
+        if src.resolve() == case.resolve() or case.resolve() in src.resolve().parents \
+                or src.resolve() in case.resolve().parents:
+            QMessageBox.warning(self, "Import", "Select a mesh outside the case folder.")
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix=".polymesh-", dir=case) as folder:
+                stage = Path(folder)
+                regions = polymesh.copy_regions(src, stage)
+                polymesh.read_mesh_info(stage)
+                if not self._confirm_replace_mesh(staged=True):
+                    return
+                install_mesh(stage, case, reset_results=True, after_install=lambda:
+                             self.after_mesh_read(display=True, announce=True, new_mesh=True))
+                self.console.write(f"Copied {len(regions)} mesh regions from {src}")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import", str(exc))
 
     def _confirm_replace_mesh(self, *, staged: bool = False) -> bool:
         if self.runner.busy:
@@ -1112,6 +1148,7 @@ class MainWindow(FGMActions, QMainWindow):
         if not self._confirm_replace_mesh():
             return
         p0, p1, cells, names, two_d, grading = dlg.values()
+        polymesh.remove_mesh(self.case_dir)
         w = self.writer()
         w.write_minimal_controldict()
         w.write_block_mesh(p0, p1, cells, names, two_d=two_d, grading=grading)
@@ -1134,9 +1171,14 @@ class MainWindow(FGMActions, QMainWindow):
         self.mesh_info = info
         self.patch_areas.clear()
         self._patch_areas_loaded = False
+        notes = []
+        if info.regions:
+            notes = cht.sync_zones(self.model, info)
+        elif self.model.multi_region:
+            cht.leave_multi_region(self.model)
         old = {b.name: b for b in self.model.boundaries}
         new = []
-        for p in info.patches:
+        for p in () if info.regions else info.patches:
             b = old.get(p.name)
             if b is None:
                 zt = fluent_types.get(p.name) or guess_zone_type(p.name, p.type)
@@ -1147,17 +1189,24 @@ class MainWindow(FGMActions, QMainWindow):
             elif b.zone_type in ("empty", "cyclic", "wedge", "constraint"):
                 b.zone_type = guess_zone_type(p.name, p.type)
             new.append(b)
-        self.model.boundaries = new
-        zones = info.cell_zones or ["fluid"]
-        oldz = {z.name: z for z in self.model.cell_zones}
-        mat = self.model.materials[0].name
-        self.model.cell_zones = [oldz.get(z) or CellZone(z, mat) for z in zones]
+        if info.regions:
+            new = self.model.boundaries
+            zones = [r.name for r in info.regions]
+        else:
+            self.model.boundaries = new
+            zones = info.cell_zones or ["fluid"]
+            oldz = {z.name: z for z in self.model.cell_zones}
+            mat = self.model.fluid.name
+            self.model.cell_zones = [oldz.get(z) or CellZone(z, mat) for z in zones]
         if announce:
             c = self.console
             c.write("Reading mesh ... Done.")
             c.write(f"Mesh Size\n{'Level':>8}{'Cells':>12}{'Faces':>12}{'Nodes':>12}"
                     f"{'Partitions':>12}\n{0:>8}{info.n_cells:>12}{info.n_faces:>12}"
                     f"{info.n_points:>12}{1:>12}")
+            for r in info.regions:
+                c.write(f"    Region {r.name} ({r.kind}): {r.info.n_cells} cells, "
+                        f"{len(r.info.patches)} boundary zones")
             c.write(f"{len(zones)} cell zone(s), {len(info.patches)} boundary zone(s)"
                     f"{', 2D (empty patches)' if info.is_2d else ''}:")
             for b in new:
@@ -1166,6 +1215,8 @@ class MainWindow(FGMActions, QMainWindow):
                         f"{p.n_faces if p else 0} faces)")
             if fluent_types:
                 c.write("Boundary types were taken from the MSH mesh zone types.")
+            for note in notes:
+                c.warn(note)
             c.write("Check the boundary types under Setup > Boundary Conditions; use "
                     "Domain > Scale if the mesh is not in metres.")
         ready = False
@@ -1280,7 +1331,8 @@ class MainWindow(FGMActions, QMainWindow):
         def done(code):
             self._collector = None
             self._summarise_checkmesh(out, code)
-        self.runner.submit(FoamJob("checkMesh", ["-allGeometry", "-allTopology"],
+        self.runner.submit(FoamJob("checkMesh", ["-allGeometry", "-allTopology",
+                                                 *self.writer().region_args()],
                                    log_name="log.checkMesh", on_done=done, allow_fail=True))
 
     _collector = None
@@ -1383,6 +1435,8 @@ class MainWindow(FGMActions, QMainWindow):
         if app in ("decomposePar", "renumberMesh"):
             self.runner.submit(_transfer_job(self.writer(), app, args, log_name=f"log.{app}", on_done=done))
         else:
+            if app in ("transformPoints", "reconstructPar"):
+                args = [*args, *self.writer().region_args()]
             self.runner.submit(FoamJob(app, args, log_name=f"log.{app}", on_done=done))
 
     def dlg_mesh_display(self):
@@ -1460,8 +1514,8 @@ class MainWindow(FGMActions, QMainWindow):
         new = self.writer().solver
         if new != old:
             self.console.write(f"MiHAD CFD application: {old} -> {new}", "#2f5f8f")
-            fam = lambda s: "buoyant" if s.startswith("buoyant") else (
-                "rho" if s.startswith("rho") else "inc")
+            fam = lambda s: "cht" if s.startswith("chtMultiRegion") else (
+                "buoyant" if s.startswith("buoyant") else "rho" if s.startswith("rho") else "inc")
             if fam(new) != fam(old):
                 self.apply_recommended_controls(announce=True)
         self.refresh_all()
@@ -1511,17 +1565,17 @@ class MainWindow(FGMActions, QMainWindow):
         dlg.resize(650, 400)
         dlg.exec()
 
-    def edit_material(self, name: str | None):
-        if self.model.models.fgm_on:
+    def edit_material(self, name: str | None) -> str | None:
+        mat = self.model.material(name) if name else self.model.fluid
+        if self.model.models.fgm_on and mat.kind != "solid":
             self.show_pdf_material()
             return
-        mat = self.model.material(name) if name else self.model.fluid
         dlg = MaterialDialog(mat, self.model.models.energy,
                              [m.name for m in self.model.materials], self)
         if not dlg.exec():
             return
         new = dlg.result()
-        if new.density_method != "constant" and not self.model.models.energy:
+        if mat.kind != "solid" and new.density_method != "constant" and not self.model.models.energy:
             r = QMessageBox.question(self, "Materials", f"Density method '{new.density_method}' "
                                                         "requires the Energy equation. Enable "
                                                         "Energy now?")
@@ -1545,21 +1599,56 @@ class MainWindow(FGMActions, QMainWindow):
             for z in self.model.cell_zones:
                 if z.material == old_name:
                     z.material = new.name
-        self.console.write(f"Material {new.name}: density {new.density_method} "
-                           f"{new.density:g} kg/m3, mu {new.mu:g} kg/m-s, cp {new.cp:g}, "
-                           f"k {new.k:g}")
+            for b in self.model.boundaries:
+                if b.wall_material == old_name:
+                    b.wall_material = new.name
+        for z in self.model.cell_zones:
+            if z.is_solid and z.material == new.name:
+                z.material_assumed = False
+        if new.kind == "solid":
+            self.console.write(f"Solid material {new.name}: density {new.density:g} kg/m3, "
+                               f"cp {solidprops.describe(new, 'cp')}, "
+                               f"k {solidprops.describe(new, 'k')}")
+        else:
+            self.console.write(f"Material {new.name}: density {new.density_method} "
+                               f"{new.density:g} kg/m3, mu {new.mu:g} kg/m-s, cp {new.cp:g}, "
+                               f"k {new.k:g}")
         self.set_dirty()
         self.refresh_all()
+        return new.name
+
+    def _solid_material(self) -> dict[str, Material]:
+        """Selectable solid materials: those of the case, then the database."""
+        own = {m.name: m for m in self.model.materials if m.kind == "solid"}
+        return {n: own.get(n) or Material.from_db(n) for n in cht.solid_names(self.model)}
+
+    def edit_solid_material(self, name: str) -> str:
+        """'Edit...' next to a Material Name; returns the name after the edit."""
+        cht.add_solid(self.model, name)
+        return self.edit_material(name) or name
+
+    def _wall_edited(self, zone: BoundaryCondition) -> None:
+        if zone.wall_material:
+            cht.add_solid(self.model, zone.wall_material)
+        if zone.is_interface:
+            other = cht.set_interface(self.model, self.mesh_info, zone)
+            if other is not None and zone.thermal_condition != "coupled":
+                self.console.write(f"{other.name} was coupled to {zone.name}: it is now an adiabatic "
+                                   "wall. Set its thermal condition as well.")
 
     def edit_cell_zone(self, name: str):
         z = next((z for z in self.model.cell_zones if z.name == name), None)
         if z is None:
             return
-        dlg = CellZoneDialog(z, [m.name for m in self.model.materials],
-                             self.model.models.energy, self)
+        names = cht.solid_names(self.model) if z.is_solid else \
+            [m.name for m in self.model.materials if m.kind != "solid"]
+        dlg = CellZoneDialog(z, names, self.model.models.energy, self,
+                             edit_solid=self.edit_solid_material)
         if dlg.exec():
             idx = self.model.cell_zones.index(z)
-            self.model.cell_zones[idx] = dlg.result()
+            new = self.model.cell_zones[idx] = dlg.result()
+            if new.is_solid:
+                cht.assign_solid(self.model, new, new.material)
             self.set_dirty()
             self.refresh_all()
 
@@ -1576,12 +1665,18 @@ class MainWindow(FGMActions, QMainWindow):
                                     "the mesh patch type and need no input. Particles cross it "
                                     "as the patch type dictates.")
             return
+        solid = any(z.is_solid and z.region == b.region for z in self.model.regions)
+        shadow = cht.shadow(self.model, self.mesh_info, b)
         dlg = BoundaryDialog(b, self.model.models.energy, self.model.models.viscous, self,
-                             fgm=self.model.models.fgm_on, table=self.fgm_table(),
-                             dpm=self.model.models.dpm)
+                             adjacent=b.region or ", ".join(z.name for z in self.model.cell_zones),
+                             shadow=shadow.name if shadow else "", solids=self._solid_material,
+                             edit_solid=self.edit_solid_material,
+                             fgm=self.model.models.fgm_on and not solid, table=self.fgm_table(),
+                             dpm=None if solid else self.model.models.dpm, solid=solid)
         if dlg.exec():
             idx = self.model.boundaries.index(b)
-            self.model.boundaries[idx] = dlg.result()
+            self.model.boundaries[idx] = new = dlg.result()
+            self._wall_edited(new)
             particle = dlg.dpm_result()
             if particle is not None:
                 self.model.models.dpm.wall_interactions[name] = particle
@@ -1590,6 +1685,11 @@ class MainWindow(FGMActions, QMainWindow):
             self.pages["boundaries"].select(name)
 
     def edit_cyclic(self, name: str):
+        if self.model.multi_region:
+            QMessageBox.information(self, "Boundary Conditions",
+                                    "Periodic pairs of a multi-region mesh are defined in the "
+                                    "mesher (polyMesher).")
+            return
         from .dialogs.cyclic_dialog import edit_cyclic
         edit_cyclic(self, name)
 
@@ -1607,7 +1707,9 @@ class MainWindow(FGMActions, QMainWindow):
     # ================================================================== #
     def _surface_choices(self) -> tuple[list[str], list[str]]:
         surfs = [b.name for b in self.model.boundaries if b.zone_type not in ("empty",)]
-        walls = [b.name for b in self.model.boundaries if b.zone_type == "wall"]
+        solids = {z.region for z in self.model.regions if z.is_solid}
+        walls = [b.name for b in self.model.boundaries if b.zone_type == "wall"
+                 and b.region not in solids]
         return surfs, walls
 
     def new_report(self, kind: str, op: str):
@@ -1620,7 +1722,7 @@ class MainWindow(FGMActions, QMainWindow):
         if kind == "force":
             rep.quantity = "F"
         surfs, walls = self._surface_choices()
-        dlg = ReportDefDialog(rep, surfs, walls, names, self)
+        dlg = ReportDefDialog(rep, surfs, walls, names, self, zones=[z.name for z in self.model.regions])
         if dlg.exec():
             self.model.reports.append(dlg.result())
             self.set_dirty()
@@ -1632,7 +1734,7 @@ class MainWindow(FGMActions, QMainWindow):
             return
         surfs, walls = self._surface_choices()
         others = [r.name for r in self.model.reports if r.name != name]
-        dlg = ReportDefDialog(rep, surfs, walls, others, self)
+        dlg = ReportDefDialog(rep, surfs, walls, others, self, zones=[z.name for z in self.model.regions])
         if dlg.exec():
             idx = self.model.reports.index(rep)
             self.model.reports[idx] = dlg.result()
@@ -1813,21 +1915,35 @@ class MainWindow(FGMActions, QMainWindow):
             fields[:0] = [("C", "Progress Variable (c = 1 burnt, ignition)"),
                           ("Zmean", "Mean Mixture Fraction"),
                           ("Zvar", "Mixture Fraction Variance")]
+            if self.model.multi_region:
+                fields.append(("T", "Temperature (solid regions) [K]"))
         elif self.model.models.energy:
             fields.insert(0, ("T", "Temperature [K]"))
         for f in w.turbulence_fields():
             if f != "nut":
                 fields.append((f, f))
         b = self.graphics.data.bounds() if self.graphics.data else None
-        dlg = PatchDialog(fields, b, self)
+        dlg = PatchDialog(fields, b, self, zones=[z.name for z in self.model.regions])
         if not dlg.exec():
             return
         reg = dlg.region()
+        zone = reg.pop("zone", "")
+        args = ["-region", zone] if zone else []
+        if zone:
+            w = next(r for r in w.region_writers() if r.region == zone)
+            if self.model.cell_zone(zone).is_solid and reg["field"] != "T":
+                QMessageBox.information(self, "Patch", f"{zone} is a solid region: only its "
+                                                       "temperature can be patched.")
+                return
+            if not self.model.cell_zone(zone).is_solid and reg["field"] == "T" and w.fgm:
+                QMessageBox.information(self, "Patch", "The gas temperature follows from the PDF "
+                                        "table. Patch the progress variable or mixture fraction.")
+                return
         if reg["field"] == "p" and w.buoyant:
             reg["field"] = "p_rgh"
         w.write_set_fields_dict([reg])
         self.console.write(f"Patching {reg['field']} = {reg['value']} in {reg['shape']} ...")
-        self.runner.submit(FoamJob("setFields", [], log_name="log.setFields",
+        self.runner.submit(FoamJob("setFields", args, log_name="log.setFields",
                                    on_done=lambda c: (self.console.write(
                                        "Patch done." if c == 0 else "setFields failed."),
                                        self.reload_graphics())))
@@ -1870,7 +1986,11 @@ class MainWindow(FGMActions, QMainWindow):
                 return
         missing = [name for name in required if not self.inst.has_app(name)]
         if missing:
-            QMessageBox.warning(self, "Calculate", f"Missing MiHAD CFD tools: {', '.join(missing)}")
+            hint = ""
+            if w.solver in STOCK_CHT_SOLVERS and w.solver in missing:
+                hint = ("\n\nchtMultiRegionSimpleFoam and chtMultiRegionFoam are the original "
+                        "OpenFOAM v2106 programs: copy them into the openfoam/bin folder.")
+            QMessageBox.warning(self, "Calculate", f"Missing MiHAD CFD tools: {', '.join(missing)}{hint}")
             return
         errs = [t for lv, t in w.check() if lv == "error"]
         if errs:
@@ -2200,7 +2320,7 @@ class MainWindow(FGMActions, QMainWindow):
             self.console.write(f"... earlier output replayed into the plots; last {len(tail)} lines:",
                                "#666")
             for ln in tail:
-                self.console.write(ln)
+                self.console.write(*(ln if isinstance(ln, tuple) else (ln,)))
         self._t_last = None
         if self.runner.busy:
             self._busy_changed(True)
@@ -2460,11 +2580,8 @@ class MainWindow(FGMActions, QMainWindow):
             self._replay_tail.append(line) if replaying else self.console.write(line)
             return
         raw = self.console.raw_toggle.isChecked()
-        if replaying:                       # backlog: plots in bulk, console gets the tail
-            self._replay_tail.append(line)
-            raw = True
-        elif raw:
-            self.console.write(line)
+        if raw:                             # backlog: plots in bulk, console gets the tail
+            self._replay_tail.append(line) if replaying else self.console.write(line)
         for ev in self.parser.feed(line):
             self._handle_event(ev, raw)
 
@@ -2472,8 +2589,9 @@ class MainWindow(FGMActions, QMainWindow):
         kind = ev[0]
         if kind == "iteration":
             rec = ev[1]
-            now = time.time()
-            if self._t_last is not None:
+            # Backlog lines arrive at once: their time per iteration comes from the solver clock.
+            now = rec.clock if self.runner.replaying else time.time()
+            if self._t_last is not None and now is not None:
                 dt = now - self._t_last
                 self._t_avg = dt if self._t_avg is None else 0.8 * self._t_avg + 0.2 * dt
             self._t_last = now
@@ -2540,13 +2658,13 @@ class MainWindow(FGMActions, QMainWindow):
             self._labels = labels
             hdr = table_header(labels)
             if reps:
-                hdr = hdr.replace("     time/iter", "") + "".join(
-                    f"{r.name[:14]:>15}" for r in reps) + "     time/iter"
-            self.console.write(hdr, "#1a4f8b")
+                hdr = hdr.removesuffix(TIME_HEADER) + "".join(
+                    f"{r.name[:14]:>15}" for r in reps) + TIME_HEADER
+            self._write_row(hdr, "#1a4f8b")
         remaining = None
         if self._run_target is not None:
             remaining = self._run_target - rec.iteration
-        elif self.model.run.time_step > 0 and not self.model.run.adaptive:
+        elif self._end_time > 0 and self.model.run.time_step > 0 and not self.model.run.adaptive:
             remaining = int(round((self._end_time - rec.time) / self.model.run.time_step))
         row = table_row(rec, labels, self._t_avg, remaining)
         if reps:
@@ -2561,8 +2679,15 @@ class MainWindow(FGMActions, QMainWindow):
                 cols += f"{v:15.6g}"
             base = f"{rec.iteration:6d}" + row[6:6 + 12 * len(labels)]
             row = base + cols + row[6 + 12 * len(labels):]
-        self.console.write(row)
+        self._write_row(row)
         self._rows += 1
+
+    def _write_row(self, text: str, color: str | None = None):
+        """Iteration table line; while a backlog is read only its last lines reach the console."""
+        if self.runner.replaying:
+            self._replay_tail.append((text, color))
+        else:
+            self.console.write(text, color)
 
     def _solver_done(self, code: int, stage: str | None = None):
         stage = stage or self.writer().solver
@@ -2962,7 +3087,7 @@ class MainWindow(FGMActions, QMainWindow):
             dlg = FluxesDialog(names, self.model.models.energy, self)
             dlg.compute.connect(lambda p: dlg.show_result(self._fluxes(p)))
         else:
-            walls = [b.name for b in self.model.boundaries if b.zone_type == "wall"]
+            walls = self._surface_choices()[1]
             dlg = ForcesDialog(walls, self)
             dlg.compute.connect(lambda p: dlg.show_result(self._forces(p)))
         self._show_result_dialog("report:" + kind, dlg)
@@ -3008,11 +3133,16 @@ class MainWindow(FGMActions, QMainWindow):
 
     def _volume_integrals(self, p) -> str:
         d = self.graphics.data
-        val = volume_report(d.internal, p["report"], p["key"], self.graphics.ctx)
+        if d.regions:
+            rows = [(z, volume_report(d.regions[z], p["report"], p["key"], self.graphics.ctx))
+                    for z in p["surfaces"] if z in d.regions]
+        else:
+            rows = [(z, volume_report(d.internal, p["report"], p["key"], self.graphics.ctx))
+                    for z in p["surfaces"][:1]]
         q = quantity(p["key"]) if p["key"] else None
         unit = {"volume": "m3", "mass": "kg"}.get(p["report"], q[3] if q else "")
         ql = {"volume": "Volume", "mass": "Mass"}.get(p["report"], q[2] if q else "")
-        txt = fluent_table(p["label"], ql, unit, [(z, val) for z in p["surfaces"][:1]])
+        txt = fluent_table(p["label"], ql, unit, rows)
         self.console.write(txt)
         return txt
 
@@ -3039,6 +3169,8 @@ class MainWindow(FGMActions, QMainWindow):
                         q = float((np.asarray(ds.cell_data["wallHeatFlux"]) * area).sum())
                     else:
                         q = float("nan")
+                elif b.zone_type == "symmetry":
+                    q = 0.0
                 else:
                     if "U" in ds.cell_data and "T" in ds.cell_data:
                         un = np.einsum("ij,ij->i", np.asarray(ds.cell_data["U"]), nrm)

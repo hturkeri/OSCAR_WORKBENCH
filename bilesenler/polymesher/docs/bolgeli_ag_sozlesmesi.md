@@ -242,6 +242,7 @@ pasta x = 11 / 27.5 — hepsi bit aynı, birleşik ağ geçerli.
 |---|---|
 | `interfaceWrite <yama> <dosya.pmif>` | bu bölge arayüzü yazar (SURFACE sonu yüzey, CHECK'te BL + poly). Birden çok satır olabilir (farklı yamalar) |
 | `interfaceRead <yama> <dosya.pmif>` | bu bölge arayüzü kayda göre ağlar; birden çok satır olabilir (v1: iki okunan arayüz CAD eğrisi paylaşamaz, nokta paylaşabilir; ikisi de aynı periyodik çifti kesebilir — bölüm 7) |
+| `interfaceWrite` / `interfaceRead` ` ... wall` | akışkan–katı duvarı (CHT): yama `wall` kalır ve yazan tarafta **katman alabilir**; okuyan taraf katmansızdır ve bitmiş yüzleri kayıttan aynen alır. Kullanıcı yazmaz, `region` satırları üretir (`docs/cht_cok_bolge.md`) |
 | `regionName <ad>` | bölge adı (vars. cfg dosya adı) — `.pmif` `region`, artefakt, manifest |
 | `interfaceSnap on\|off` | vars. `on`: A sınıfı tutmazsa noktaları kayda oturt ve SAY (geçici güvenlik ağı); `off`: ağ geçersiz |
 

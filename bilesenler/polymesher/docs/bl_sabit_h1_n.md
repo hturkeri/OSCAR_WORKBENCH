@@ -42,7 +42,7 @@ layerConstant on lastRatio 0.4 maxGrowth 1.5             # sabit h1 + sabit N
 | Dar aralık (`[18]` sıkıştırma) | orantılı küçülme, taban, sonlandırma | `h1` ve `N` kalır, `r` 1'e kadar iner |
 | `N x h1` bile sığmıyor | sonlandırma / basamak | `N` eşit katman (`h1`'in altında), `first-height-conflict` kaydı |
 | Emniyet payı `c` aralıktan büyük | `gap-no-room` → sonlandırma | pay aralığın en çok yarısı, `N` katman |
-| Keskin kenar (`q < cos(layerTerminateAngle)`, `q > 0`) | sütun yok | sütun var, en ince yığın (`N x h1`), komşular rampayla |
+| Keskin kenar (`q < cos(layerTerminateAngle)`, `q > 0`) | sütun yok | v35: sütun yok; ona bağlı, `N x h1` sığmayan sütunlar `h1`'i korur ve üst katmanları düşürür (basamak, `bl_keskin_kenar_basamak.md`). `PM_BL_CONST_DROP=0`: v34 (sütun var, en ince yığın `N x h1`, komşular rampayla) |
 | Pinch bölgesi, `squeezeEnd`, geçerlilik turunda 4. vuruş | sonlandırma | yok; sütun %60 inceltilir (önce büyüme, sonra eşit sıkıştırma) |
 | İyileştirici | 1. seviye noktaları aday | 1. seviye noktaları sabit (`h1` korunur) |
 
@@ -67,8 +67,9 @@ Sınır tabakası paneli: kalınlık modu "ilk yükseklik: hücre boyuna oran" (
 
 ## Bilinen sınırlar
 
-- Çok dar iç köşe (10° kama ucu, `keskin_kama`): `N` katman zorlanınca uçtaki hücreler kalite sınırını aşar
-  (ağ geçerli). Gerçek uçak geometrisinde böyle bir iç köşe yoktur; varsayılan (kapalı) davranış değişmedi.
+- Çok dar iç köşe (10° kama ucu, `keskin_kama`): v34'e kadar `N` katman zorlanınca uçtaki hücreler kalite sınırını
+  aşıyordu (ağ geçerli). v35'te keskin içbükey kenara bağlı bölgede katmanlar basamaklı düşürülür
+  (`bl_keskin_kenar_basamak.md`); keskin kenarı olmayan dar aralıkta `N` katman eskisi gibi sıkıştırılır.
 - Kenar ve köşe düğümlerinde (kanat-gövde birleşim çizgisi, küt firar kenarı köşeleri, kanat ucu) sütun açıortay
   yönündedir; duvara dik ilk yükseklik `h1 cos(θ/2)` olur (90° köşede 0.71 `h1`, y+ açısından güvenli taraf). Tüm
   sütunu `1/q` uzatan ofset yolu (`layerConcaveOffset on`) kanat-gövde denemesinde onarım öncesi sınır dışı hücreyi

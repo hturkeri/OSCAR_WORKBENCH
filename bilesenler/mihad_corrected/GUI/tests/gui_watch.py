@@ -138,7 +138,17 @@ def main():
         model_before = (case / "foamstudio.json").read_text(encoding="utf-8")
         (case / "foamstudio_residuals.json").unlink(missing_ok=True)
         script = tmp / "fake_engine.py"
-        script.write_text(ENGINE_SCRIPT, encoding="utf-8")
+        # The engine copies every 4th iteration of the solver output to its own log, like Workbench.
+        echo = ENGINE_SCRIPT.replace(
+            '    s.log("[oscar] çözücü bitti', """    show = False
+    for ln in open(log, encoding="utf-8").read().splitlines():
+        if ln.startswith("Time = "):
+            show = float(ln.split()[2]) % 4 == 0
+        if show:
+            s.log(ln)
+    s.log("[oscar] çözücü bitti""")
+        assert echo != ENGINE_SCRIPT
+        script.write_text(echo, encoding="utf-8")
         core = Path(detjob.__file__).parent
         ext = detjob.start_custom(str(case.parent), [sys.executable, "-I", str(script), str(core), str(FAKE),
                                                      str(case), "{job_dir}"],
@@ -162,6 +172,10 @@ def main():
         assert "Finishing: post" in text
         assert "[oscar] vaka hazırlanıyor" in text
         assert "Watched job finished (done)" in text, text[-800:]
+        assert "Solving for" not in text and "Time = " not in text, "raw solver output in the table"
+        assert "[oscar] çözücü bitti" in text
+        rows = [ln.split()[0] for ln in text.splitlines() if ln[:6].strip().isdigit()]
+        assert rows == [str(i) for i in range(1, 13)], rows
         w.dirty = False
         w.close()
         print("gui_watch: OK")

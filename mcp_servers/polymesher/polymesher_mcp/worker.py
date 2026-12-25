@@ -21,7 +21,7 @@ import time
 import traceback
 from pathlib import Path
 
-KINDS = ("quality", "compare-deep", "tune")
+KINDS = ("quality", "compare-deep", "tune", "checkmesh")
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -160,8 +160,15 @@ def run_quality(args) -> dict:
             audit = _compact_audit(_jsonable(pd.denetle(mesh, kimlik={"ad": case.name, "kaynak": str(case)})))
         except Exception as exc:  # noqa: BLE001
             audit = {"error_tr": f"Bağımsız denetim çalışmadı: {type(exc).__name__}: {exc}"[:300]}
+    tani_blk = None
+    try:  # polyMesher'in kendi tanı özeti varsa (polymesher_tani.json) hesaplanan ölçütlerin yanına kısa hali eklenir
+        from . import tani as tani_mod
+        tani_blk = tani_mod.tani_block(tani_mod.read_tani(case, cells=mesh.n_cells, faces=mesh.n_faces))
+    except Exception:  # noqa: BLE001 - tanı yalnız ek bilgidir
+        tani_blk = None
     return {
-        "ok": True, "kind": "quality", "case": str(case), "elapsed_s": round(time.perf_counter() - t0, 3),
+        "ok": True, "kind": "quality", "source": "computed", "case": str(case),
+        "elapsed_s": round(time.perf_counter() - t0, 3),
         "mesh": {"cells": mesh.n_cells, "faces": mesh.n_faces, "internal_faces": mesh.n_internal,
                  "points": mesh.n_points,
                  "patches": [{"name": p.name, "type": p.type, "n_faces": p.size} for p in mesh.patches][:100]},
@@ -169,6 +176,7 @@ def run_quality(args) -> dict:
         "validation": {"ok": bool(rd["ok"]), "issues": issues, "info": rd.get("info")},
         "metrics": entries,
         "audit": audit,
+        **({"tani": tani_blk} if tani_blk is not None else {}),
     }
 
 
@@ -407,6 +415,33 @@ def run_tune(args) -> dict:
                                "geometri, yamalar, periyodik ve katman tanımına dokunulmadı.",
             "sure_s": round(time.time() - t0, 1)}
 
+# ------------------------------------------------------------------------------------------- checkMesh
+def run_checkmesh(args) -> dict:
+    """OpenFOAM checkMesh (MiHAD CFD çalışma zamanı) bu vakada: log.checkMesh ve polyMesh/sets vakaya yazılır."""
+    from . import checkmesh
+    from .errors import PmMcpError
+    case = Path(args.case)
+    if not (case / "constant" / "polyMesh" / "faces").is_file() and not (case / "constant" / "polyMesh" / "faces.gz").is_file():
+        raise PmMcpError(f"Vakada polyMesh yok: {case / 'constant' / 'polyMesh'}", code="not_found")
+    if not (case / "system" / "controlDict").is_file():
+        raise PmMcpError(f"Vakada system/controlDict yok (checkMesh bir OpenFOAM vakası ister): {case}", code="invalid")
+    repo = Path(args.repo) if args.repo else Path(__file__).resolve().parents[3]
+    inst, tried = checkmesh.find_installation(repo, args.foam_root)
+    if inst is None:
+        raise PmMcpError("checkMesh içeren MiHAD CFD / OpenFOAM çalışma zamanı bulunamadı. Denenen: " + "; ".join(tried or ["(yok)"])
+                         + ". foam_root ya da PM_MCP_FOAM_ROOT ile verin.", code="no_runtime")
+    cm_args = [a for a in str(args.cm_args or "").split() if a]
+    t0 = time.time()
+    rc, lines = checkmesh.run(case, inst, cm_args, case / "log.checkMesh")
+    res = checkmesh.parse(lines)
+    res.update({"ok": True, "kind": "checkmesh", "case": str(case), "return_code": rc, "args": cm_args,
+                "log": str(case / "log.checkMesh"), "sets_dir": str(case / "constant" / "polyMesh" / "sets"),
+                "runtime": {"root": str(inst.root), "version": inst.version}, "sure_s": round(time.time() - t0, 1)})
+    if not res.get("finished"):
+        res["ozet_tr"] = f"checkMesh tamamlanmadı (dönüş kodu {rc}); log: {case / 'log.checkMesh'}"
+    return res
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="worker", description="polyMesher MCP worker")
     ap.add_argument("kind", choices=KINDS)
@@ -431,6 +466,8 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--cell-growth", type=float, default=1.6)
     ap.add_argument("--run-timeout", type=float, default=24 * 3600.0)
+    ap.add_argument("--foam-root", default=None)
+    ap.add_argument("--cm-args", default="", help="checkMesh argümanları, boşlukla ayrılmış (ör. '-allGeometry -allTopology')")
     return ap
 
 
@@ -448,6 +485,10 @@ def main(argv: list[str]) -> int:
             if not args.case:
                 raise _err("--case gerekli.")
             result = run_quality(args)
+        elif args.kind == "checkmesh":
+            if not args.case:
+                raise _err("--case gerekli.")
+            result = run_checkmesh(args)
         elif args.kind == "tune":
             if not args.cfg:
                 raise _err("--cfg gerekli.")

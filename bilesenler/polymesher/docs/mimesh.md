@@ -271,6 +271,7 @@ ekleme, kalite iyileştirme ve depoya yazma (Gmsh tet yerine, başaramayan hacim
 ### MiMesh ve Gmsh karşılaştırması sonrası düzeltmeler (2026-12-09)
 
 - **OCCT yüzey izdüşümü:** `GeomAPI_ProjectPointOnSurf` her çağrıda global extrema araması yapıyordu (B-spline yüzeyde ~0,6 ms). Serbest biçimli yüzeylerde artık yüzün uv kutusundaki 17x17 örneğin en yakınından Newton ile iniliyor; başarısız olursa eski global arama devreye giriyor. Eğri ve yüzey projektörleri iş parçacığı başına önbellekte. linkrods'ta dual aşamasındaki CAD closestPoint süresi 37,6 sn'den 0,12 sn'ye, toplam süre 41 sn'den 4,5 sn'ye indi (Gmsh 14 sn). Hücre sayıları değişmedi ve geometri karşılaştırması 21/21 eşit kaldı.
+  - Büyük modelde (NASA CRM, koordinatlar 1e4 mm) sorguların %11'i yine global aramaya düşüyordu: ölçüt `1e-9 |r| |S|`, yüzeye yakın noktada koordinat yuvarlama hatasından küçük kalıyordu. Ölçüte yuvarlama payı eklendi; kötü başlangıçta (kutup, uv sınırına takılma) sonraki en yakın 6 örnekten yeniden başlanıyor. Kaydedilmiş 52.326 yavaş CRM sorgusundan 1.047'lik örnekte hepsi hızlı yoldan ve OCCT ile aynı uzaklıkta (1e-6 mm içinde) bulundu: 11 ms yerine 10 µs. CRM (4 katman, 2,2 M hücre, 2 iş parçacığı) POLY aşaması 589 sn'den 57 sn'ye indi (589 sn'lik koşu sorguları da kaydediyordu).
 - **Dar bant hizalaması (`alignNarrowBands`):** iki kapalı eğri arasında kalan ve genişliği düğüm aralığının 0,3 katından küçük olan yüzlerde (kısa silindir veya koni şeridi, varsa bir dikiş eğrisiyle) karşı eğri, daha çok düğümlü eğrinin düğümlerinin en yakın noktalarını alıyor. Aksi halde şeritte 150-180° açılı "ayakta" üçgenler oluşuyordu. enjektor_akis'teki yüz 44 (0,02 genişlikte) bunun örneği. Tanı için `MIMESH_BANT_DEBUG=1`.
 - **enjektor_akis:** düzeltmeden sonra onarım öncesi kötü hücre sayısı 7'den 4'e indi. Boyut taramasında (maxSize x 0,90-1,15, 8 nokta) toplam kötü hücre MiMesh'te 50'den 23'e düştü; Gmsh'te bu sayı 31. Geçersiz kalan koşular MiMesh'te 3/8'den 2/8'e indi, Gmsh'te 1/8. Kalan kötü hücreler 12,4 mm civarındaki yarık bölgesinde (koni + düzlem kesişimleri, hiperbol kenarları, minSize'dan kısa daireler) ve küçük bozulmalara çok duyarlı: tek tek eğrileri Gmsh'e göndermek de sonucu 0'a çekiyor. Bu yüzden belirli bir hata değil, sınırda bir model; kapıya eklenmedi.
 
@@ -296,6 +297,9 @@ dik (Voronoi) dual yüzler verir. Bu yüzden:
   taşınır, Delaunay yeniden kurulur ve sınır yeniden kurtarılır. Kurtarma Steiner noktaları sabit kalır.
 - Takas yok (Delaunay bozulur); yalnız kalite < `sliverFix` (0.3) tetlerde yerel takas/taşıma (kapak tohumları ile yüzey
   arasındaki ince tetler, yoksa polyMesher tohumları geri alıp çekirdeği yeniden örüyor).
+  Kısa bir sınır kenarının (boyut alanının çok altında iki sınır düğümü) tuttuğu ince tete kenarın yanına nokta
+  ekleme adımı vardır ama varsayılan KAPALI (`Delaunay3::needleSplit`, `MIMESH_TET_IGNE=1` açar;
+  `docs/tet_rezervasyon.md` bölüm 5); tek tek inceltmede bölgeler eklemeyle taşınır (bölüm 6, ağ aynı).
 - İnce tet bölmesi (`sliverSplit`) kapalı: polyMesher girdisinde iç noktaların yarısını oluşturuyordu.
 - Yoğunluk: çevrel yarıçap > 1.2 h olan tet inceltilir; h = tepe noktalarındaki boyutların ortalaması (Gmsh ile ±3% hücre).
 - Ortam değişkenleri: `MIMESH_TET_ODT`, `MIMESH_TET_INCE`, `MIMESH_TET_SLIVER`, `MIMESH_TET_BOLME`, `MIMESH_TET_ZAMAN` (faz
@@ -416,6 +420,72 @@ Kişinin isteği: "tek bir yerden seçim yapılsın, açılan kutu seçici, mime
 
 Sonuç (21 vaka, 2 iş parçacığı): hepsi geçerli ağ, Gmsh hiç başlatılmadan; hücre sayıları karma yolla (OCCT sorguları + Gmsh
 deposu) aynı (screw +2: Gmsh / OCCT sorgu farkı). surfaceSave → surfaceLoad aynı dosyaları yazar.
+
+## 35 katmanlı uçakta takılma (2026-12-23)
+
+Vaka: yarım uçak, 548 bin yüzey üçgeni (duvarda yaklaşık 1 mm), uzak alan yüzünde 150 mm, 35 katman. Tet aşaması çıktı vermeden
+kalıyordu. Sonsuz döngü değil, iki yavaş arama:
+
+- Izgara doldurma: "yakında sınır noktası var mı" sorgusunun yarıçapı bütün sınırın en büyük boyutuyla (150 mm) bulunuyordu;
+  duvar yakınındaki her aday yaklaşık 70 mm içindeki bütün duvar noktalarını okuyordu. `SizedPointSearch`: noktalar boyut
+  sınıflarına (2 kat) ayrılır, yarıçap sınıfın en büyük boyutundan gelir. Cevap aynı, ağ aynı.
+- Sınır kurtarmanın son taraması: kenar başına `hasEdge` / `hasFace` (uzak alan noktasının yıldızı çok büyük) ve artık teti
+  olmayan kurtarma noktaları için `star()` (her biri bütün tetleri okur). Yerine tetler üzerinde tek geçiş (`rescan`, `liveFrom`).
+
+### Aynı ağda sınır dışı katman hücreleri
+
+İlk tamamlanan ağ geçersizdi: 169 sınır dışı katman hücresi (hepsi burnun ilk 13 mm'sinde, simetri düzleminde) ve kapanmayan iki
+hücre. İki ayrı neden, ikisi de çekirdekten bağımsız (polyMesher tarafı):
+
+- Katman ile komşu sınırın birleşim kenarı (`blEntityPoint`): duvardaki kenar ortası CAD eğrisine taşınıyor, üstündeki katman
+  noktaları taşınmıyordu. Kenarın sehmi (burunda 0,010 mm) h1'den (0,005 mm) büyük olunca ilk katmanlar duvarın arkasında
+  kalıyordu. Artık her düzey aynı kaymayı alır. Test: `tests/test_ince_h1_birlesim.py` (110 → 0 hücre).
+- Keskin kenarda bölünen hücrenin ortak yüzü (`buildDual`): yönü, yüzün alan vektörü ile iki tet kümesinin ortalama noktalarından
+  tahmin ediliyordu; parçalar yan yana durunca tahmin ters çıkıyordu. Yön artık tetin pozitif sırasından gelir; harman katsayısı
+  değişince (`redualPoints`) dönmez.
+
+### Katlanan duvar yüzleri (CRM, 2026-12-23)
+
+Vaka: NASA CRM, 35 katman, h1 0,025 mm, kapak kalınlığı duvar üçgenlerinden büyük. Duvarda 901 çokgen katlanmış (iç açı 320
+dereceye kadar) ve bunların %73'ünün ilk katman hücresi sınır dışıydı. Neden: `featureEdges union` özellik kenarını duvardan
+**ve** kaldırılmış kapaktan alıyordu. Kapak, sütun yükseklikleri ve yönleri farklı olduğu için düzgün CAD yüzünün üstünde de
+kırışır; bu kenarlar yüzey üçgenlerini zikzak izler ve düğümün duvar çokgenini 50 / 310 derece gibi iki parçaya böler. Artık
+CAD yüzünün içinde kalan ve duvarda keskin olmayan kenar, kapakta kırışsa da özellik değildir. CAD eğrisi ve yama sınırı
+üstündeki kenarların kuralı değişmedi. Eski davranış: `capCreases on`. Test: `tests/test_kapak_kirisigi.py`.
+
+### Kalan sınır dışı katman hücreleri (CRM, 2026-12-24)
+
+Yukarıdaki düzeltmeden sonra CRM'de (h1 0,025 mm, yüzey hücresi 30-600 mm) 5.548 hücre kalıyordu. İki ayrı neden; ikisi de
+hücrenin çok yassı olmasından (kalınlık / en ≈ 1/1000) gelir ve yalnız nokta oynatarak onarılamaz:
+
+- **Bombeli duvar çokgeni** (`layerWarpSplit on`, varsayılan). Eğri duvarda dual çokgeni düzlemsel değildir. Sütun yönleri
+  çokgen üzerinde döndüğü için kalınlık değişir ve hacim merkezi yaklaşık bombe × θ²/2 kadar normal yönünde kayar; bu h1/2'yi
+  geçince merkez hücrenin dışındadır (negatif yüz piramidi). Bombesi 1 mm'den az 160.723 duvar yüzünde geçersiz ilk katman hücresi
+  yok, 10 mm'nin üstünde oran %13. Artık böyle bir sütun birleştirmeden önce çokgeninin köşegeni boyunca, duvardan çekirdeğe
+  kadar bütün katmanlarıyla daha düz sütunlara bölünür; nokta eklenmez, komşu sütunlar değişmez (`blSplitWarpedPolygons`).
+  Test: `tests/test_bombeli_duvar.py`.
+- **Komşu sütunların farklı büyümesi** (yüzey ağı ayarı). Sıkışan sütun (bıçak kenarı) katmanlarını 1,0 oranıyla, komşusu 1,1
+  ile dizer. Oran farkı dr, ardışık iki hücrenin merkezini duvar boyunca yaklaşık d dr / 12 kaydırır (d: çokgen boyu); 25
+  mm'lik çokgende bu 0,1 mm, katman ise 0,025 mm: aradaki yüzün açısı 88 dereceyi bulur. dr de d ile büyüdüğü için etki
+  d²'yle artar; kenarda yüzey hücresini küçültmek (`boi`) yeter: 27 derecelik kamada 25 mm → 12 mm, 70 dereceyi aşan yüz
+  103 → 0. Denenip bırakılan: komşu sütunların oran farkını t / d ile sınırlamak. Yerel tutulmazsa kaba yüzeyde bütün
+  tabakayı inceltir (CRM: 182.701 sütunun 121.367'si), halkadan halkaya gevşetilince CRM'de hatalı hücreyi 3.271'den
+  8.771'e çıkardı. `layerWarpSplit` bu tür yüzleri de açı ölçütüyle böler, ama küçük yüzeyin yerini tutmaz.
+
+Sonuç (tam CRM, 35 katman, 251.724 sütunun hepsinde): sınır dışı hücre 5.548 → 505, geçersiz yüz 2.428 → 0. Bunun için
+pilonun bıçak kenarı ve ön ucu, gövde kuyruğu 12 mm, kanat kökünün önü 10 mm yüzey hücresiyle örüldü. Kalanların çoğu gövde
+kuyruğunun iki sivri ucundadır: kama açısı orada 17 derecenin altına iner ve sırtın iki yanındaki hücrelerin merkezlerini
+birleştiren doğru ortak yüzün uzağından geçer (çarpıklık). Yüzey hücresi 6-60 mm arasında denendi, hiçbiri sıfırlamadı.
+
+**Açı tavanı** (`maxNonOrthoCap 80`, varsayılan 0: kapalı). Kuyruk uçlarında açı ve çarpıklık sınırı birlikte tutmaz. Son yerel
+onarımın açı cezası 90 dereceye doğru doyduğundan arama çarpıklığı açıya çeviriyordu: 505 hücreli ağda en büyük açı onarımdan
+önce 81,5, sonra 90,0 dereceydi. Tavan verilince üstündeki yüzler 1000 kat ağır cezalanır ve onarımın kabulünde sınır dışı
+hücre sayısından önce gelir. Aynı onarım bölgesinde (12 mm kuyruk) tavanı aşan yüz 120 → 0, ama en büyük çarpıklık 11,5 → 16,7:
+tavan tek başına çarpıklığı artırabilir. Kuyruk kesitinde yüzey boyutu tavanla yeniden tarandı; 21-22 mm belirgin biçimde en
+iyisi (70 dereceyi aşan 5-7 yüz, çarpıklık 6,2-6,4; 12 mm'de 170 ve 16,3). Tam CRM, kuyrukta 22 mm ve tavan 80: 248.514 sütunun
+hepsinde 35 katman, en büyük açı 79,5 derece, 70 dereceyi aşan yüz 261 → 65, çarpıklık 12,1 → 6,2 (183 → 50 yüz), sınır dışı
+hücre 505 → 185. Bedeli: kuyruk ucunda son katman / çekirdek hacim oranı 1.300-1.900'e çıktı (oranı 20'yi aşan yüz bütün ağda
+4.071 → 4.138). Test: `tests/test_aci_tavani.py`.
 
 ## Sonraki fazlar
 

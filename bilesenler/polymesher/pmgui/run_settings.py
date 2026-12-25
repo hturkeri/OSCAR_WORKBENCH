@@ -48,7 +48,7 @@ VOLUME_DEFAULTS = {"maxVolumeRatio": 0.0, "sizeSources": "wall", "capStart": Fal
                    "capGapCells": 2.0, "sizeGrowth": "envelope", "sizeFieldMode": "geometric", "volumeSizeScale": 1.0,
                    "featureEdges": "union", "cadFeatures": True, "planarFaces": True, "facePlanarTol": 0.05, "planarSplit": True,
                    "planarStrict": False, "edgeMerge": True, "smallFace": True, "smoothTarget": True,
-                   "smoothPerturb": True, "meshFormat": "binary"}
+                   "smoothPerturb": True, "meshFormat": "binary", "checkMeshLimits": True}
 GROWTH_DEFAULT = 1.2
 
 # ------------------------------------------------------------------------------------------- texts (Turkish)
@@ -176,6 +176,20 @@ TIPS = {
     "surfaceImprove": "surfaceImprove on|off (varsayılan kapalı): BL'den önce CAD'e kısıtlı yüzey düğümü düzenleme "
                       "(geri almalı; köşe düğümleri sabit). Yüzey üçgen kalitesini küçük ölçüde artırır; aşağı "
                       "akışta karışık küçük değişiklikler görüldü.",
+    # tanı çıktıları (docs/tani_ciktilari.md): arayüz bu iki satırı yazmaz (arka uç varsayılanı geçerlidir); ağ
+    # dosyalarını değiştirmezler (pmgui.rev_deps: hiçbir çıktıyı eskitmez)
+    "diagSets": "diagSets auto|on|off (varsayılan auto): tanı çıktıları. constant/polyMesh/sets altına kötü hücre / "
+                "yüz kümeleri (kotuHucreler, nonOrthoHucreler, carpikHucreler, gecersizHucreler, dusukOQHucreler, "
+                "nonOrthoYuzler, carpikYuzler, gecersizYuzler) ve vaka klasörüne polymesher_tani.json (sayılar, küme "
+                "başına sınırlayıcı kutu, en kötü 10 kayıt) yazılır. auto: yalnız sınır dışı hücre / yüz ya da "
+                "ortogonal kalitesi 0,1 altında hücre varsa; on: JSON her zaman (boş küme dosyası yazılmaz); off: "
+                "hiçbir şey. Ağı değiştirmez: points / faces / owner / neighbour / boundary aynı kalır. Yalnız "
+                "OpenFOAM çıktısında çalışır. Ortam değişkeni PM_TANI=off|auto|on|alan bu anahtarı ezer.",
+    "diagFields": "diagFields on|off (varsayılan kapalı): vaka klasörünün 0/ altına katmanNo (0 = çekirdek, 1..n = "
+                  "duvardan itibaren katman), sutunNo (katman sütunu kimliği, çekirdekte -1) ve taniKodu (bit "
+                  "toplamı: 1 non-ortogonal, 2 çarpık, 4 geçersiz, 8 ortogonal kalite < 0,1) alanları "
+                  "(volScalarField, ASCII) yazılır; ParaView ve FoamStudio'da hücre dizisi olarak görünür. Ağı "
+                  "değiştirmez. Ortam değişkeni PM_TANI=alan ikisini de açar.",
 }
 
 
@@ -230,6 +244,7 @@ def normalize_volume(loaded):
     out["sizeFieldMode"] = _choice(out["sizeFieldMode"], SIZE_MODES, "geometric")
     out["featureEdges"] = _choice(out["featureEdges"], FEATURE_EDGES, "union")
     out["meshFormat"] = _choice(out["meshFormat"], MESH_FORMATS, "binary")
+    out["checkMeshLimits"] = bool(out["checkMeshLimits"])
     out["capThicknessRatio"] = _num(out["capThicknessRatio"], 3.0, 0.0)
     out["capGapCells"] = _num(out["capGapCells"], 2.0, 0.0)
     out["volumeSizeScale"] = _num(out["volumeSizeScale"], 1.0, 1e-9, 1.0)
@@ -373,6 +388,8 @@ def volume_cfg_lines(volume, sizing, layers, zones, has_periodics=False):
     out = []
     if v["maxVolumeRatio"] > 1:
         out.append(f"maxVolumeRatio {v['maxVolumeRatio']:g}")
+    if not v["checkMeshLimits"]:      # on (default): checkMesh errors are quality limits of the volume mesh (v33.8)
+        out.append("checkMeshLimits off")
     if v["sizeGrowth"] != "envelope":
         out.append(f"sizeGrowth {v['sizeGrowth']}")
     if eff["sizeFieldMode"][0] and v["sizeFieldMode"] == "field":

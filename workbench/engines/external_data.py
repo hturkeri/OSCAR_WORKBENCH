@@ -8,7 +8,7 @@ from pathlib import Path
 from workbench.core.registry import CellType
 
 from .base import CellEngine, EngineContext, EngineError, EngineResult, guarded, launch_gui, open_with_system
-from .foamtools import has_polymesh, patches_of, polymesh_dir, read_counts
+from .foamtools import has_case_mesh, patches_of, polymesh_dir, read_counts, region_names
 
 EXT_KEYS = {".step": "step", ".stp": "step", ".pcad": "pcad", ".msh": "fluent_msh",
             ".scdoc": "scdoc", ".scdocx": "scdoc", ".mitcad": "mitcad"}
@@ -18,7 +18,7 @@ def classify(path: str | os.PathLike) -> tuple[str, Path]:
     """(çıktı anahtarı, vaka kökü ya da dosya yolu). Bilinmiyorsa ValueError."""
     p = Path(path)
     if p.is_dir():
-        if has_polymesh(p):                       # vaka dizini
+        if has_case_mesh(p):                      # vaka dizini
             return "foam_case", p
         if (p / "boundary").is_file() and ((p / "owner").is_file() or (p / "owner.gz").is_file()):
             return "foam_case", p                  # doğrudan polyMesh dizini (owner/faces ...)
@@ -90,7 +90,24 @@ class ExternalDataEngine(CellEngine):
         copy = bool(st.get("copy", True))
         ctx.workdir.mkdir(parents=True, exist_ok=True)
         outputs: dict = {"kind": key}
-        if key == "foam_case":
+        if key == "foam_case" and region_names(src):
+            # çok bölgeli (akışkan + katı) ağ: her bölgenin polyMesh'i constant/<bölge> altında
+            names, case = region_names(src), src
+            if copy:
+                case = ctx.workdir / "foamCase"
+                shutil.rmtree(case, ignore_errors=True)
+                for n in names:
+                    shutil.copytree(src / "constant" / n / "polyMesh", case / "constant" / n / "polyMesh")
+                for f in ("regionProperties", "cht_ag.json"):
+                    if (src / "constant" / f).is_file():
+                        shutil.copyfile(src / "constant" / f, case / "constant" / f)
+            dirs = {n: case / "constant" / n / "polyMesh" for n in names}
+            outputs.update({"foam_case": str(case),
+                            "patches": [dict(p, region=n) for n, d in dirs.items() for p in patches_of(d)],
+                            "cells": sum(int(read_counts(d).get("nCells", 0)) for d in dirs.values())})
+            outputs["metrics"] = {"cells": float(outputs["cells"])}
+            msg = f"çok bölgeli ağ ({', '.join(names)}): {outputs['cells']} hücre, {len(outputs['patches'])} yama"
+        elif key == "foam_case":
             root = src if (src / "constant").is_dir() else None
             if root is None:                              # polyMesh dizini verildi
                 root = src.parent.parent if src.parent.name == "constant" else None

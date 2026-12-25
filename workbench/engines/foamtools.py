@@ -1,6 +1,7 @@
 """OpenFOAM polyMesh / vaka dosyaları için hafif, bağımsız okuyucular (Qt'siz, OpenFOAM kurulumu gerekmez)."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -15,6 +16,47 @@ def polymesh_dir(case: str | Path) -> Path:
 def has_polymesh(case: str | Path) -> bool:
     d = polymesh_dir(case)
     return (d / "boundary").is_file() and ((d / "owner").is_file() or (d / "owner.gz").is_file())
+
+
+def read_regions(case: str | Path) -> dict | None:
+    """polyMesher'ın çok bölgeli (CHT) ağ özeti constant/cht_ag.json; yoksa ya da okunamazsa None.
+
+    {"regions": [{"name", "type": "fluid"|"solid", "mesh": "constant/<bölge>/polyMesh", "cells", ...}], "interfaces": [...]}"""
+    try:
+        d = json.loads((Path(case) / "constant" / "cht_ag.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(d, dict) and d.get("schema") == "polymesher-cht/1" and d.get("regions")
+    return d if ok and all((Path(case) / r["mesh"] / "boundary").is_file() for r in d["regions"]) else None
+
+
+def region_names(case: str | Path) -> list[str]:
+    """Çok bölgeli (akışkan + katı) vakanın bölge adları (constant/regionProperties); tek bölgeli vakada boş liste.
+
+    cht_ag.json gerekmez: vakayı başka bir araç üretmiş olabilir. constant/polyMesh varsa vakanın ağı odur."""
+    con = Path(case) / "constant"
+    if has_polymesh(case):
+        return []
+    try:
+        text = (con / "regionProperties").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    names = [n for m in re.finditer(r"\b(?:fluid|solid)\s*\(([^()]*)\)", text) for n in m.group(1).replace('"', " ").split()]
+    return names if names and all((con / n / "polyMesh" / "boundary").is_file() for n in names) else []
+
+
+def has_case_mesh(case: str | Path) -> bool:
+    """Vakanın ağı var mı (tek bölgeli ya da çok bölgeli)."""
+    return has_polymesh(case) or bool(region_names(case))
+
+
+def region_patches(case: str | Path, summary: dict, type_hints: dict | None = None) -> list[dict]:
+    """Bütün bölgelerin yamaları (patches_of biçiminde, ek olarak "region")."""
+    out = []
+    for r in summary["regions"]:
+        out += [dict(p, region=r["name"]) for p in patches_of(Path(case) / r["mesh"], type_hints)]
+    return out
 
 
 def read_boundary(case: str | Path) -> list[dict]:
@@ -98,7 +140,7 @@ def write_minimal_polymesh(case: str | Path, patches: list[tuple[str, str, int]]
 
 
 def latest_time_dir(case: str | Path, need_fields: tuple = ("U", "p")) -> str | None:
-    """Sayısal adlı zaman dizinlerinden en büyüğü (içinde U ya da p olan)."""
+    """Sayısal adlı zaman dizinlerinden en büyüğü (içinde U ya da p olan; çok bölgeli vakada bölge alt dizininde)."""
     best, name = -1.0, None
     p = Path(case)
     if not p.is_dir():
@@ -110,6 +152,6 @@ def latest_time_dir(case: str | Path, need_fields: tuple = ("U", "p")) -> str | 
             t = float(d.name)
         except ValueError:
             continue
-        if any((d / f).exists() for f in need_fields) and t > best:
+        if t > best and any((d / f).exists() or next(d.glob(f"*/{f}"), None) for f in need_fields):
             best, name = t, d.name
     return name

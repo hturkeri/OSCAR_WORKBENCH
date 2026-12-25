@@ -255,7 +255,8 @@ yan yüzleri komşu yamanın üzerinde ve o yamanın etiketiyle yazılır.
   hücresi); boşluk/çakışma yapısal olarak yoktur. Ayrıca bütün hücrelerin kapalılığı ve hacim toplamı denetlenir.
 - **[K]** Sütunlar ve yama etiketleri korunur; BL yan yüzleri komşu yamanın etiketini alır. Katman kimliği
   (`cellLayer`) ve sütun kimliği (`cellColumn`) birleşimde her hücre için tutulur ve kalite / nihai ölçüm
-  raporlarında kullanılır. **[?]** Bu kimlikler çıktı dosyalarına (ör. OpenFOAM `cellZones`) yazılmıyor.
+  raporlarında kullanılır. Bu kimlikler `diagFields on` (ya da `PM_TANI=alan`) ile `0/katmanNo` ve `0/sutunNo`
+  alanları olarak yazılır (`docs/tani_ciktilari.md`); varsayılan: yazılmaz.
 - **[K]** Katmanı eksik veya kenarı çökmüş hücreler "geçiş hücresi" olarak sayılır ve ayrı raporlanır
   (`gecis`, `katmansiz`); "BL yok" denmez.
 
@@ -288,6 +289,8 @@ yan yüzleri komşu yamanın üzerinde ve o yamanın etiketiyle yazılır.
 - **Tekrarlanabilirlik kaydı** (`[RECORD]`, `polyMesher_kayit.json`): geometri ve cfg SHA-256, cfg metni, birim,
   ayarlar, yöntemler, aşama tablosu, sonuç (`tamam` / `basarisiz:<aşama>`). Hata durumunda da yazılır.
 - **Ara ağlar** (`keepStages bl tet`): `stage_bl_prisms.vtk`, `stage_core_tets.vtk`. Varsayılan: yazılmaz.
+- **Tanı çıktıları** (`diagSets auto|on|off`, `diagFields on|off`; `[TANI]`): sınır dışı hücre / yüz kümeleri
+  (`constant/polyMesh/sets`), `polymesher_tani.json`, katman / sütun alanları. Ayrıntı: `docs/tani_ciktilari.md`.
 
 ## 9. Bilinen sınırlamalar ve açık noktalar [13, 20]
 1. Periyodik yamalar + BL-first desteklenmiyor (sütunların tam görüntü olması gerekir): açık hata;

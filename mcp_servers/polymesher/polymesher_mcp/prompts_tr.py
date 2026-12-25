@@ -14,8 +14,9 @@ Bir cfg anahtarının anlamı için cfg_key_reference, ayrıntılı belge için 
 wait_job(job_id) çağırmaya devam edin: her çağrı en çok max_wait_sec (varsayılan 50 sn) bekler ve `finished` alanı false ise yeniden çağrılmalıdır. \
 Kısa aralıklarla get_job ile sorgulamayın; wait_job ilerleme bildirimi gönderir. Ayrıntı için tail_job_log (filter="stages"|"errors"), \
 iptal için cancel_job, geçmiş için list_jobs.
-4. İş bitince: get_mesh_result (karar, aşamalar, kalite, sınır tabakası), gerekirse check_mesh_quality (ayrıntılı ölçütler; bu da bir iştir, \
-beklenirse get_job_result ile alınır), iki koşuyu karşılaştırmak için compare_runs.
+4. İş bitince: get_mesh_result (karar, aşamalar, kalite, sınır tabakası; kötü hücre varsa yerlerini veren `tani` bloğu), gerekirse \
+check_mesh_quality (tanı dosyası varsa kötü hücre / yüz yerleri hemen döner; ayrıntılı ölçütler bir iştir, beklenirse get_job_result ile \
+alınır), iki koşuyu karşılaştırmak için compare_runs.
 5. Başarısızlık/kalite sorununda: önce hatayı (tail_job_log filter="errors") ve başarısız aşamayı okuyun, cfg_key_reference ile ilgili anahtarı bulun, \
 edit_cfg ile en çok 1-3 değişiklik yapın, diff_cfg ile yüzey ağını geçersiz kılıp kılmadığına bakın, yeniden başlatın.
 
@@ -44,7 +45,8 @@ TOOL_DESC = {
         "yol hatası ya da 'exe bulunamadı' durumlarında da bakın."),
     "inspect_geometry": (
         "STEP geometrisini polyMesher ile yüzlerine ayırıp özetler: sınır kutusu, hacimler, yüz listesi (tür, alan, merkez, STEP adı), "
-        "önerilen minSize/maxSize. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
+        "önerilen minSize/maxSize. Birbirine değen katılar varsa `region_suggestion` her katının akışkan mı "
+        "katı mı olduğunu nedeniyle önerir; `region` satırlarını kullanıcı onaylamadan yazmayın. Sonuç önbelleğe alınır (aynı dosya için ikinci çağrı anında döner). Yeni bir vakaya başlarken ilk adım; "
         "ardından suggest_patches. face_identities_path verirseniz yüz adları eşleştirilir. Tesselasyon wait_sec içinde bitmezse "
         "`pending_job_id` döner: wait_job(pending_job_id) ile bekleyip aynı aracı yeniden çağırın."),
     "suggest_patches": (
@@ -104,11 +106,28 @@ TOOL_DESC = {
     "get_mesh_result": (
         "Bitmiş (ya da süren) bir ağ işinin ayrıntılı sonucu: karar, aşama süreleri, ağ boyutu, kalite (non-ortho, skewness, OQ, ihlaller), "
         "sınır tabakası özeti, uyarılar/hatalar, çalıştırma kaydı. job_id verin; sunucunun başlatmadığı bir koşu için case_dir (+ log_path) verin. "
-        "include ile bölüm seçilir (stages, quality, bl, records, warnings, planar, volratio, surface, polymesh_check)."),
+        "include ile bölüm seçilir (stages, quality, bl, records, warnings, planar, volratio, surface, polymesh_check). Vaka klasöründe "
+        "polyMesher'in yazdığı polymesher_tani.json varsa (sınır dışı hücre / yüz ya da OQ < 0,1 hücre olan koşu) sonuçta kısa bir "
+        "`tani` bloğu da gelir: `sayilar` (küme başına eleman sayısı), `kumeler[]` (ad, sayi, kutu min/max, tur_sayilari "
+        "katman / gecis / cekirdek, en kötü 3 kayıt: hücre no, merkez, değer, tür, katman, sütun). Kötü hücrelerin YERİ için "
+        "önce buna bakın; blok yoksa (eski polyMesher, temiz ağ, diagSets off) anahtar hiç gelmez."),
+    "run_check_mesh": (
+        "OpenFOAM checkMesh'i (MiHAD CFD / OSCAR çalışma zamanı) bir vakada çalıştırır ve özetler: ağ boyutu, temel ölçütler "
+        "(non-ortho, skewness, determinant, interpolasyon ağırlığı, içbükey açı, en kısa kenar), hata (***) ve uyarı (*) satırları, "
+        "başarısız denetim sayısı, yazılan hücre/yüz kümeleri ve 'mesh_ok'. case_path system/controlDict ve constant/polyMesh içeren "
+        "bir OpenFOAM vakası olmalı (polyMesher foamCase ya da MiHAD CFD kurulum vakası). Vakaya log.checkMesh ve "
+        "constant/polyMesh/sets yazar (ağın kendisi değişmez). Varsayılan argümanlar: -allGeometry -allTopology. Ayrı bir iştir: "
+        "wait_sec içinde bitmezse pending_job_id döner; wait_job + get_job_result ile alın."),
     "check_mesh_quality": (
-        "Bir OpenFOAM polyMesh üzerinde ayrıntılı kalite ölçütleri hesaplar (özet, histogram, en kötü hücreler; isteğe bağlı bağımsız "
-        "denetim). Ayrı bir worker işi olarak çalışır: wait_sec içinde bitmezse `pending_job_id` döner; wait_job ile bekleyip sonucu "
-        "get_job_result(job_id) ile alın. numpy gerekir."),
+        "Bir OpenFOAM polyMesh'in kötü hücre / yüz yerlerini ve kalite ölçütlerini verir. Sonuçtaki `source` hangi yolun kullanıldığını "
+        "söyler. source='auto' (varsayılan): vaka klasöründe polyMesher'in yazdığı polymesher_tani.json varsa ve metrics / patches / "
+        "bl_patch / independent_audit verilmediyse sonuç doğrudan o dosyadan gelir (`source: tani_json`; ağ yeniden okunmaz, hemen "
+        "döner): `tani.sayilar`, `tani.kumeler[]` (kotuHucreler, nonOrthoHucreler, carpikHucreler, gecersizHucreler, dusukOQHucreler, "
+        "nonOrthoYuzler, carpikYuzler, gecersizYuzler; her biri sayi, kutu, tur_sayilari ve en kötü worst_n ≤ 10 kayıt: merkez, değer, "
+        "tür katman / gecis / cekirdek, katman, sütun). Dosya yoksa ya da hesap gerektiren bir parametre verildiyse ölçütler hesaplanır "
+        "(`source: computed`; özet, histogram, en kötü hücreler; isteğe bağlı bağımsız denetim): ayrı bir worker işi olarak çalışır, "
+        "wait_sec içinde bitmezse `pending_job_id` döner; wait_job ile bekleyip sonucu get_job_result(job_id) ile alın (numpy gerekir). "
+        "source='compute' hesabı zorlar, source='tani' yalnız dosyayı okur (yoksa hata)."),
     "get_job_result": (
         "Biten bir işin sonucu: ağ işi için MeshResult, check_mesh_quality/compare_runs(deep) için worker sonucu, geometri işi için özet. "
         "İş sürüyorsa hata verir; önce wait_job."),
@@ -220,9 +239,11 @@ polyMesher ağ işi '{job_id}' çalıştı ama kalite hedefi sağlanmadı. Hedef
 
 1. get_mesh_result(job_id="{job_id}", include=["quality","bl","stages","warnings","volratio","planar"]) ile ihlalleri okuyun: \
 quality.violations (faces_above_non_ortho, faces_above_skewness, cells_below_limits), non_ortho_max, skewness_max, oq_min ve sınır tabakası \
-(`bl.patches`: full/transition/no_layer, order_violations).
-2. Gerekirse check_mesh_quality(case_path=<foam_case>, metrics=["of_non_orthogonality","of_skewness","fluent_orthogonal_quality"]) çalıştırın; \
-wait_job ile bekleyip get_job_result ile en kötü hücrelerin nerede toplandığına (yama, BL) bakın.
+(`bl.patches`: full/transition/no_layer, order_violations). Sonuçta `tani` bloğu varsa kötü hücrelerin yeri oradadır: \
+`tani.kumeler[]` içinde kotuHucreler'in `kutu`su, `tur_sayilari` (katman / gecis / cekirdek) ve en kötü kayıtların merkez, katman, sütunu.
+2. Daha çok kayıt için check_mesh_quality(case_path=<foam_case>) (tanı dosyası varsa hemen döner, küme başına en kötü 10 kayıt); ölçüt \
+dağılımı gerekiyorsa check_mesh_quality(case_path=<foam_case>, metrics=["of_non_orthogonality","of_skewness","fluent_orthogonal_quality"]) \
+çalıştırın; wait_job ile bekleyip get_job_result ile en kötü hücrelerin nerede toplandığına (yama, BL) bakın.
 3. İhlal kaynağına göre aday anahtarları cfg_key_reference ile doğrulayıp (belge başvurusuyla) önerin: maxNonOrtho / maxSkewness (sınırlar), \
 layerJunctionThinning (BL kavşak inceltmesi), volumeSizeScale (çekirdek boyutu), cadFeatures (keskin kenar koruması), katman sayısı/büyüme \
 (layers_n, layers_growth). Her öneri için beklenen yönü ve riski (hücre sayısı, süre) belirtin.

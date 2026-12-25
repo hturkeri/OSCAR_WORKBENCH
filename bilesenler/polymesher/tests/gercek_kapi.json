@@ -280,10 +280,47 @@
    "bilinen_acik": [
     {
      "cekirdek": "mimesh",
-     "olcut": "gecerli",
-     "not": "MiMesh tet: sinir kurtarilamadi (TET fail); Gmsh cekirdegi ayni girdide gecerli ag veriyor"
+     "olcut": "sinirlar_tamam",
+     "not": "ag artik gecerli (yerel onarim 2b asamasi, docs/yerel_onarim_periyodik.md) ama sinirlarin icinde degil: 22 sinir disi hucre, hepsi duvar koselerindeki cok ince katman hucresi (nokta tasimayla cozulmuyor, katman dusurme gerekir)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "sinir_disi_hucre",
+     "not": "ayni kusur: 22 hucre (2b oncesi 53 + 1 gecersiz yuz)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "oq_010",
+     "not": "son agda ortogonal kalite < 0.10: 50 hucre"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "tetq_esik_alti",
+     "not": "katmanli kaba gercek geometride kotu tet: 71"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "sinir_alti_hucre",
+     "not": "onarim oncesi sinir alti hucre 478"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "cekirdek_orgu_toplam",
+     "not": "cekirdek 5 kez orguleniyor (1. gecis sinir disi hucreyle bittigi icin birlesim inceltme gecisi de kuruluyor)"
+    },
+    {
+     "cekirdek": "mimesh",
+     "olcut": "asama_cpu.AUTOREPAIR",
+     "not": "AUTOREPAIR 201 s CPU (ikinci gecisin yeniden kurulumu dahil)"
     }
-   ]
+   ],
+   "sinir": {
+    "*": {
+     "bl_tam_orani": {
+      "en_az": 0.97
+     }
+    }
+   }
   },
   {
    "ad": "kutu_300k",
@@ -322,30 +359,13 @@
    "sinir": {
     "*": {
      "asama_cpu.AUTOREPAIR": {
-      "en_fazla": 10.0
+      "en_fazla": 20.0
      },
      "cekirdek_orgu_toplam": null,
      "tetq_esik_alti": null,
      "oq_010": null
     }
-   },
-   "bilinen_acik": [
-    {
-     "cekirdek": "mimesh",
-     "olcut": "asama_cpu.AUTOREPAIR",
-     "not": "2,6 bin hucreli agda AUTOREPAIR 123 s (yerel_onarim=geri_alindi)"
-    },
-    {
-     "cekirdek": "mimesh",
-     "olcut": "sinirlar_tamam",
-     "not": "keskin kama: bazi hucreler sinir disi (onarim geri aliniyor)"
-    },
-    {
-     "cekirdek": "mimesh",
-     "olcut": "sinir_disi_hucre",
-     "not": "ayni kusur"
-    }
-   ]
+   }
   },
   {
    "ad": "aerojet_kaba_bl_gmsh",

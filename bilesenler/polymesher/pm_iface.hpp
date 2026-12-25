@@ -146,7 +146,12 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                                          " from the recorded one (the two regions do not share this corner bit-exactly: the STEP files of the "
                                          "regions must come from one split of one model)");
         }
-        // curves / faces: same mapped boundary, then the farthest recorded node from the candidate
+        std::map<std::size_t, const double*> at; // recorded node -> coordinates
+        for (auto& e : R.ents)
+            for (size_t i = 0; i < e.nodes.size(); ++i) at[e.nodes[i]] = &e.xyz[3 * i];
+        // curves / faces: same mapped boundary, then the farthest recorded node from the candidate.  An entity without inner
+        // nodes (a short arc, a narrow ring face) is probed at the middle of its segments / triangles; those lie off a curved
+        // entity, so they only choose between candidates and are not held against the tolerance.
         auto pick = [&](const Ent& e, const std::set<int>& cand, const std::map<int, int>& bmap) {
             std::set<int> want;
             for (int b : e.bnd) want.insert(bmap.at(b));
@@ -161,12 +166,14 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                 if (have != want) continue;
                 double worst = 0;
                 std::vector<double> probe = e.xyz;
-                if (probe.empty()) // a curve without inner nodes: the midpoint of its end points
-                {
-                    std::vector<double> a, c;
-                    pm::kern::geom().getValue(0, *want.begin(), {}, a), pm::kern::geom().getValue(0, *want.rbegin(), {}, c);
-                    probe = {0.5 * (a[0] + c[0]), 0.5 * (a[1] + c[1]), 0.5 * (a[2] + c[2])};
-                }
+                if (probe.empty())
+                    for (size_t k = size_t(e.dim) + 1, i = 0; i + k <= e.conn.size(); i += k)
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            double v = 0;
+                            for (size_t q = 0; q < k; ++q) v += at.at(e.conn[i + q])[j] / double(k);
+                            probe.push_back(v);
+                        }
                 for (size_t i = 0; 3 * i < probe.size(); ++i)
                 {
                     std::vector<double> q(probe.begin() + 3 * i, probe.begin() + 3 * i + 3), cc, pp;
@@ -175,9 +182,11 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
                 }
                 if (worst < best) best = worst, bt = t;
             }
-            if (bt < 0 || best > 1e-5 * diag)
+            if (bt < 0 || (!e.xyz.empty() && best > 1e-5 * diag))
                 throw std::runtime_error("interfaceRead " + R.patch + ": CAD entity (" + std::to_string(e.dim) + ", " + std::to_string(e.tag) +
-                                         ") of the record has no counterpart here");
+                                         ") of the record has no counterpart here" +
+                                         (bt < 0 ? std::string(" (no entity with the same boundary)")
+                                                 : " (entity " + std::to_string(bt) + " has the same boundary, but a recorded node lies " + hexd(best) + " = " + std::to_string(best) + " away from it)"));
             return bt;
         };
         for (auto& e : R.ents)
@@ -210,8 +219,26 @@ static void meshWithFrozen(const std::vector<Frozen>& fz, double diag)
             if (e.dim != 1) continue;
             const int here = m.C.at(e.tag);
             if (!injectedCurves.insert(here).second)
-                throw std::runtime_error("interfaceRead: curve " + std::to_string(here) + " is on two read interfaces (v1: interfaces of one region "
-                                         "may share CAD points, not curves)");
+            {
+                // a curve on two read interfaces (e.g. the hot side and the hole wall of a liner): the records must hold the
+                // same nodes bit by bit; the nodes put there by the first record are used
+                std::vector<std::size_t> nt;
+                std::vector<double> c, pr;
+                pm::kern::store().getNodes(nt, c, pr, 1, here, false, false);
+                std::map<std::array<double, 3>, std::size_t> at;
+                for (size_t i = 0; i < nt.size(); ++i) at[{c[3 * i], c[3 * i + 1], c[3 * i + 2]}] = nt[i];
+                bool same = nt.size() == e.nodes.size();
+                for (size_t i = 0; same && i < e.nodes.size(); ++i)
+                {
+                    const auto it = at.find({e.xyz[3 * i], e.xyz[3 * i + 1], e.xyz[3 * i + 2]});
+                    if (it == at.end()) same = false;
+                    else m.node[e.nodes[i]] = it->second;
+                }
+                if (!same)
+                    throw std::runtime_error("interfaceRead: curve " + std::to_string(here) + " is on two read interfaces and the two records have "
+                                             "different nodes there (they must come from regions that share this curve)");
+                continue;
+            }
             std::vector<std::size_t> tags(e.nodes.size());
             for (size_t i = 0; i < e.nodes.size(); ++i) tags[i] = ++next, m.node[e.nodes[i]] = tags[i];
             std::vector<double> par;
@@ -421,6 +448,176 @@ static void recordPoly(const PolyMesh& pm, Record& R)
         for (int v : pm.faces[f]) g.push_back(loc[v]);
         R.faces.push_back(g);
     }
+}
+
+// Wall interface (fluid -> solid), read side: right after the topological cleanup the patch still consists of the raw dual
+// polygons of the shared surface mesh.  The points take the recorded coordinates (difference: round-off, the two regions
+// sum in another order) and a polygon that the writer cut (PLANAR: along diagonals, no new points) is replaced by the
+// recorded pieces.  Anything else (a point or a face without a counterpart) is an error: no wrong pairing is accepted.
+static void adoptWall(PolyMesh& pm, const Record& R)
+{
+    ScopedTimer timer_("interfaceRead wall: recorded wall faces taken over");
+    const int pi = findPatch(pm.patches, R.patch);
+    if (pi < 0) throw std::runtime_error("interfaceRead: no patch '" + R.patch + "' in the mesh");
+    const Patch P = pm.patches[size_t(pi)];
+    const size_t nR = R.nPts();
+    auto rp = [&](size_t i) { return Vec3{R.pts[3 * i], R.pts[3 * i + 1], R.pts[3 * i + 2]}; };
+    std::unordered_map<int, std::vector<int>> facesOf; // point here -> faces of the patch
+    for (int f = P.start; f < P.start + P.size; ++f)
+        for (int v : pm.faces[f]) facesOf[v].push_back(f);
+    std::vector<int> mine;
+    for (auto& [v, l] : facesOf) mine.push_back(v);
+    std::sort(mine.begin(), mine.end());
+    std::vector<double> hLoc(nR, 1e300);
+    for (auto& f : R.faces)
+        for (size_t k = 0; k < f.size(); ++k)
+        {
+            const size_t a = size_t(f[k]), b = size_t(f[(k + 1) % f.size()]);
+            const double e = mag(rp(a) - rp(b));
+            hLoc[a] = std::min(hLoc[a], e), hLoc[b] = std::min(hLoc[b], e);
+        }
+    std::vector<Vec3> xp;
+    for (int v : mine) xp.push_back(pm.pts[size_t(v)]);
+    KdTree kd;
+    kd.build(xp);
+    std::vector<int> map(nR, -1);
+    std::vector<char> used(mine.size(), 0);
+    long noPoint = 0, moved = 0;
+    double dMax = 0, dBad = 0;
+    Vec3 where;
+    for (size_t i = 0; i < nR; ++i)
+    {
+        double d = 1e300;
+        const int j = kd.nearest(rp(i), &d);
+        if (j < 0 || d > 1e-6 * hLoc[i] || used[size_t(j)])
+        {
+            if (!noPoint++) where = rp(i);
+            dBad = std::max(dBad, d / hLoc[i]);
+            continue;
+        }
+        used[size_t(j)] = 1, map[i] = mine[size_t(j)], dMax = std::max(dMax, d), moved += d > 0;
+    }
+    // points the writer moved after its dual (a repair slides points along planar walls): paired polygon by polygon.  A
+    // recorded polygon with two consecutive paired points names one polygon here (the directed edge between them); with the
+    // same number of corners its other points follow.  The host check below proves the result face by face.
+    long slid = 0;
+    if (noPoint && nR == mine.size())
+    {
+        std::unordered_map<uint64_t, std::pair<int, int>> edgeHere; // directed edge -> (face of the patch, position of its first point)
+        const auto dir = [](int a, int b) { return uint64_t(uint32_t(a)) << 32 | uint32_t(b); };
+        std::unordered_map<int, size_t> slot; // point here -> index in mine
+        for (size_t j = 0; j < mine.size(); ++j) slot[mine[j]] = j;
+        for (int f = P.start; f < P.start + P.size; ++f)
+        {
+            const auto v = pm.faces[f];
+            for (int k = 0, n = int(v.size()); k < n; ++k) edgeHere[dir(v[k], v[(k + 1) % n])] = {f, k};
+        }
+        std::vector<int> open; // recorded polygons with unpaired points
+        for (size_t g = 0; g < R.faces.size(); ++g)
+            for (int v : R.faces[g])
+                if (map[size_t(v)] < 0) { open.push_back(int(g)); break; }
+        for (bool again = true; again && noPoint;)
+        {
+            again = false;
+            for (int gi : open)
+            {
+                const auto& g = R.faces[size_t(gi)];
+                const int n = int(g.size());
+                for (int k = 0; k < n; ++k)
+                {
+                    const int a = map[size_t(g[size_t(k)])], b = map[size_t(g[size_t((k + 1) % n)])];
+                    if (a < 0 || b < 0) continue;
+                    const auto it = edgeHere.find(dir(b, a)); // the cycle runs the other way here
+                    if (it == edgeHere.end() || int(pm.faces[it->second.first].size()) != n) continue;
+                    const auto fv = pm.faces[it->second.first];
+                    for (int m = 0; m < n; ++m) // g[k + 1 - m] <-> fv[pos + m]
+                    {
+                        int& to = map[size_t(g[size_t(((k + 1 - m) % n + n) % n)])];
+                        const int y = fv[(it->second.second + m) % n];
+                        if (to < 0 && !used[slot.at(y)]) to = y, used[slot.at(y)] = 1, ++slid, --noPoint, again = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (noPoint || nR != mine.size())
+    {
+        if (std::getenv("PM_CHT_DUVAR_DEBUG")) // the unpaired points of both sides
+        {
+            for (size_t i = 0; i < nR; ++i)
+                if (map[i] < 0) std::printf("[CHT-DUVAR] kayit %zu %.9g %.9g %.9g\n", i, rp(i).x, rp(i).y, rp(i).z);
+            for (size_t j = 0; j < mine.size(); ++j)
+                if (!used[j]) std::printf("[CHT-DUVAR] burada %d %.9g %.9g %.9g\n", mine[j], xp[j].x, xp[j].y, xp[j].z);
+        }
+        std::ostringstream os;
+        os << "interfaceRead " << R.patch << " wall: " << nR << " recorded wall points, " << mine.size() << " here, " << noPoint
+           << " without a counterpart";
+        if (noPoint) os << " (first at " << where.x << ", " << where.y << ", " << where.z << "; largest distance " << dBad << " of the local edge)";
+        throw std::runtime_error(os.str() + " - the wall faces of the two regions differ");
+    }
+    // host face of every recorded face; the recorded cycle is seen from the other side: reversed here
+    std::vector<std::vector<std::vector<int>>> pieces(size_t(P.size));
+    long noFace = 0;
+    for (auto& g : R.faces)
+    {
+        std::vector<int> v(g.size());
+        for (size_t k = 0; k < g.size(); ++k) v[k] = map[size_t(g[g.size() - 1 - k])];
+        int host = -1;
+        for (int f : facesOf[v[0]])
+        {
+            const auto fv = pm.faces[f];
+            const int n = int(fv.size());
+            // the points of the piece must follow each other in the cycle of the host (one turn at most)
+            int prev = -1, turn = 0;
+            bool ok = true;
+            for (size_t k = 0; k <= v.size() && ok; ++k)
+            {
+                int at = -1;
+                for (int m = 0; m < n; ++m)
+                    if (fv[m] == v[k % v.size()]) at = m;
+                if (at < 0) { ok = false; break; }
+                if (prev >= 0) turn += (at - prev + n) % n;
+                prev = at;
+            }
+            if (ok && turn == n) { host = f; break; }
+        }
+        if (host < 0) ++noFace;
+        else pieces[size_t(host - P.start)].push_back(std::move(v));
+    }
+    long nCut = 0, open = 0;
+    for (int i = 0; i < P.size; ++i)
+    {
+        int corners = 0; // the pieces of an n-gon cut along diagonals: sum (n_k - 2) = n - 2
+        for (auto& v : pieces[size_t(i)]) corners += int(v.size()) - 2;
+        if (corners != int(pm.faces[P.start + i].size()) - 2) ++open;
+        nCut += pieces[size_t(i)].size() > 1;
+    }
+    if (noFace || open)
+        throw std::runtime_error("interfaceRead " + R.patch + " wall: " + std::to_string(noFace) + " recorded wall faces have no host face here, " +
+                                 std::to_string(open) + " faces here are not covered - the wall faces of the two regions differ");
+    for (size_t i = 0; i < nR; ++i) pm.pts[size_t(map[i])] = rp(i);
+    if (nCut)
+    {
+        FaceList fl;
+        std::vector<int> own;
+        fl.reserve(pm.faces.size() + R.faces.size() - size_t(P.size), pm.faces.nodeCount() + 2 * (R.faces.size() - size_t(P.size)));
+        own.reserve(pm.faces.size() + R.faces.size() - size_t(P.size));
+        for (int f = 0; f < int(pm.faces.size()); ++f)
+        {
+            const std::vector<std::vector<int>>* L = f >= P.start && f < P.start + P.size ? &pieces[size_t(f - P.start)] : nullptr;
+            if (!L || L->size() < 2) fl.push_back(FaceView(pm.faces.nodes().data() + pm.faces.starts()[size_t(f)], pm.faces.faceSize(size_t(f)))), own.push_back(pm.owner[size_t(f)]);
+            else
+                for (auto& v : *L) fl.push_back(v), own.push_back(pm.owner[size_t(f)]);
+        }
+        const int add = int(R.faces.size()) - P.size;
+        for (auto& p : pm.patches)
+            if (p.start > P.start || (p.start == P.start && p.size == 0 && &p - pm.patches.data() > pi)) p.start += add;
+        pm.patches[size_t(pi)].size += add;
+        pm.faces.swap(fl), pm.owner.swap(own);
+    }
+    std::printf("[CHT] duvar %s: %zu yuz / %zu nokta kayittan alindi (yuvarlama farki %ld noktada, en buyuk %.3g; %ld yuz yazan taraftaki gibi "
+                "parcali; %ld nokta yazan tarafin onarimiyla kaymisti)\n", R.patch.c_str(), R.faces.size(), nR, moved, dMax, nCut, slid);
 }
 
 struct PolyStats

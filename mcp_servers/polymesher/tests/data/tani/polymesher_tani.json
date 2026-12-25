@@ -1,0 +1,387 @@
+{
+ "schema": "polymesher-tani/1",
+ "yazan": "polyMesher tani",
+ "program": "polyMesher-v33.6",
+ "kip": "on",
+ "olcek": 0.001,
+ "birim": "merkez ve kutu: yazilan points dosyasinin birimi (cfg scale uygulanmis)",
+ "sinirlar": {
+  "maxNonOrtho": 70,
+  "maxSkewness": 4,
+  "oq_esik": 0.1
+ },
+ "sayilar": {
+  "hucre": 2588,
+  "yuz": 13060,
+  "ic_yuz": 11505,
+  "kotuHucreler": 49,
+  "nonOrthoHucreler": 49,
+  "carpikHucreler": 0,
+  "gecersizHucreler": 0,
+  "dusukOQHucreler": 62,
+  "nonOrthoYuzler": 32,
+  "carpikYuzler": 0,
+  "gecersizYuzler": 0
+ },
+ "gunluk": {
+  "sinir_disi_hucre": 49,
+  "nonortho_yuz": 32,
+  "carpik_yuz": 0,
+  "oq_esik_alti": 62
+ },
+ "katman": {
+  "var": true,
+  "katman_hucre": 1716,
+  "sutun": 572,
+  "en_buyuk_katman": 3,
+  "sutun_yukseklikleri_toplami": 1716,
+  "tutarli": true,
+  "katman_basina_hucre": [
+   872,
+   572,
+   572,
+   572
+  ]
+ },
+ "alanlar": [
+  "0/katmanNo",
+  "0/sutunNo",
+  "0/taniKodu"
+ ],
+ "notlar": [],
+ "kumeler": [
+  {
+   "ad": "kotuHucreler",
+   "tur": "cellSet",
+   "dosya": "constant/polyMesh/sets/kotuHucreler",
+   "olcut": "asim = max(nonortho / maxNonOrtho, carpiklik / maxSkewness) (gecersiz hucre: en basta)",
+   "sayi": 49,
+   "tur_sayilari": {
+    "katman": 47,
+    "gecis": 2,
+    "cekirdek": 0
+   },
+   "kutu": {
+    "min": [
+     0.0236617603,
+     -2.01661604e-20,
+     -1.88651178e-20
+    ],
+    "max": [
+     0.025,
+     0.008,
+     0.000235554753
+    ]
+   },
+   "en_kotu": [
+    {
+     "hucre": 2417,
+     "merkez": [
+      0.0245601092,
+      0.00401264956,
+      2.28698649e-05
+     ],
+     "deger": 1.19131349,
+     "nonortho_derece": 83.3919444,
+     "carpiklik": 1.31029296,
+     "oq": 0.0389461843,
+     "tur": "katman",
+     "katman": 3,
+     "sutun": 246
+    },
+    {
+     "hucre": 2471,
+     "merkez": [
+      0.0246913673,
+      0.00401750456,
+      1.13432924e-05
+     ],
+     "deger": 1.19131349,
+     "nonortho_derece": 83.3919444,
+     "carpiklik": 0.71753826,
+     "oq": 0.0533246595,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 246
+    },
+    {
+     "hucre": 2473,
+     "merkez": [
+      0.0245656406,
+      0.00502497938,
+      2.23878559e-05
+     ],
+     "deger": 1.1900945,
+     "nonortho_derece": 83.3066147,
+     "carpiklik": 1.52247479,
+     "oq": 0.0364609415,
+     "tur": "katman",
+     "katman": 3,
+     "sutun": 280
+    },
+    {
+     "hucre": 2516,
+     "merkez": [
+      0.0247019336,
+      0.00501984717,
+      1.08289135e-05
+     ],
+     "deger": 1.1900945,
+     "nonortho_derece": 83.3066147,
+     "carpiklik": 3.24096764,
+     "oq": 0.0293645628,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 280
+    }
+   ]
+  },
+  {
+   "ad": "nonOrthoHucreler",
+   "tur": "cellSet",
+   "dosya": "constant/polyMesh/sets/nonOrthoHucreler",
+   "olcut": "hucrenin ic yuzlerindeki en buyuk non-ortogonallik [derece]",
+   "sayi": 49,
+   "tur_sayilari": {
+    "katman": 47,
+    "gecis": 2,
+    "cekirdek": 0
+   },
+   "kutu": {
+    "min": [
+     0.0236617603,
+     -2.01661604e-20,
+     -1.88651178e-20
+    ],
+    "max": [
+     0.025,
+     0.008,
+     0.000235554753
+    ]
+   },
+   "en_kotu": [
+    {
+     "hucre": 2417,
+     "merkez": [
+      0.0245601092,
+      0.00401264956,
+      2.28698649e-05
+     ],
+     "deger": 83.3919444,
+     "nonortho_derece": 83.3919444,
+     "carpiklik": 1.31029296,
+     "oq": 0.0389461843,
+     "tur": "katman",
+     "katman": 3,
+     "sutun": 246
+    },
+    {
+     "hucre": 2471,
+     "merkez": [
+      0.0246913673,
+      0.00401750456,
+      1.13432924e-05
+     ],
+     "deger": 83.3919444,
+     "nonortho_derece": 83.3919444,
+     "carpiklik": 0.71753826,
+     "oq": 0.0533246595,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 246
+    },
+    {
+     "hucre": 2473,
+     "merkez": [
+      0.0245656406,
+      0.00502497938,
+      2.23878559e-05
+     ],
+     "deger": 83.3066147,
+     "nonortho_derece": 83.3066147,
+     "carpiklik": 1.52247479,
+     "oq": 0.0364609415,
+     "tur": "katman",
+     "katman": 3,
+     "sutun": 280
+    },
+    {
+     "hucre": 2516,
+     "merkez": [
+      0.0247019336,
+      0.00501984717,
+      1.08289135e-05
+     ],
+     "deger": 83.3066147,
+     "nonortho_derece": 83.3066147,
+     "carpiklik": 3.24096764,
+     "oq": 0.0293645628,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 280
+    }
+   ]
+  },
+  {
+   "ad": "dusukOQHucreler",
+   "tur": "cellSet",
+   "dosya": "constant/polyMesh/sets/dusukOQHucreler",
+   "olcut": "ortogonal kalite [-] (kucuk = kotu)",
+   "sayi": 62,
+   "tur_sayilari": {
+    "katman": 60,
+    "gecis": 2,
+    "cekirdek": 0
+   },
+   "kutu": {
+    "min": [
+     0.0231598277,
+     -8.23993651e-21,
+     -1.88651178e-20
+    ],
+    "max": [
+     0.025,
+     0.008,
+     0.000322674378
+    ]
+   },
+   "en_kotu": [
+    {
+     "hucre": 2264,
+     "merkez": [
+      0.0247289729,
+      0.000960568275,
+      1.29088379e-05
+     ],
+     "deger": 0.0271447911,
+     "nonortho_derece": 82.4044383,
+     "carpiklik": 0.854966354,
+     "oq": 0.0271447911,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 235
+    },
+    {
+     "hucre": 2516,
+     "merkez": [
+      0.0247019336,
+      0.00501984717,
+      1.08289135e-05
+     ],
+     "deger": 0.0293645628,
+     "nonortho_derece": 83.3066147,
+     "carpiklik": 3.24096764,
+     "oq": 0.0293645628,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 280
+    },
+    {
+     "hucre": 2550,
+     "merkez": [
+      0.024723272,
+      0.0060274399,
+      1.06172534e-05
+     ],
+     "deger": 0.0309209562,
+     "nonortho_derece": 83.2525042,
+     "carpiklik": 2.34169077,
+     "oq": 0.0309209562,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 276
+    },
+    {
+     "hucre": 2526,
+     "merkez": [
+      0.0247435604,
+      0.00601744827,
+      3.56091994e-05
+     ],
+     "deger": 0.0352859392,
+     "nonortho_derece": 82.6899601,
+     "carpiklik": 2.34169077,
+     "oq": 0.0352859392,
+     "tur": "katman",
+     "katman": 2,
+     "sutun": 563
+    }
+   ]
+  },
+  {
+   "ad": "nonOrthoYuzler",
+   "tur": "faceSet",
+   "dosya": "constant/polyMesh/sets/nonOrthoYuzler",
+   "olcut": "non-ortogonallik [derece]",
+   "sayi": 32,
+   "tur_sayilari": {
+    "katman": 29,
+    "gecis": 3,
+    "cekirdek": 0,
+    "sinir": 0
+   },
+   "kutu": {
+    "min": [
+     0.0242397089,
+     -2.01661604e-20,
+     4.02220094e-06
+    ],
+    "max": [
+     0.0249549893,
+     0.008,
+     0.000112458359
+    ]
+   },
+   "en_kotu": [
+    {
+     "yuz": 10923,
+     "merkez": [
+      0.0246010774,
+      0.00401343656,
+      1.59303086e-05
+     ],
+     "deger": 83.3919444,
+     "tur": "katman",
+     "sahip": 2417,
+     "komsu": 2471
+    },
+    {
+     "yuz": 11146,
+     "merkez": [
+      0.024609225,
+      0.00501957207,
+      1.46900307e-05
+     ],
+     "deger": 83.3066147,
+     "tur": "katman",
+     "sahip": 2473,
+     "komsu": 2516
+    },
+    {
+     "yuz": 11313,
+     "merkez": [
+      0.0246458469,
+      0.00602457141,
+      1.4886473e-05
+     ],
+     "deger": 83.2525042,
+     "tur": "katman",
+     "sahip": 2518,
+     "komsu": 2550
+    },
+    {
+     "yuz": 10643,
+     "merkez": [
+      0.024584832,
+      0.00302788525,
+      1.49662217e-05
+     ],
+     "deger": 83.2237065,
+     "tur": "katman",
+     "sahip": 2348,
+     "komsu": 2415
+    }
+   ]
+  }
+ ]
+}

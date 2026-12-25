@@ -39,7 +39,7 @@ from . import mesher_cfg as mc
 from .base import (gui_python_exe, CellEngine, EditOutcome, EngineContext, EngineError, EngineResult, check_cancel, file_sha256,
                    file_stamp, find_exe, guarded, launch_gui, publish, read_json_atomic, reset_dir, run_process, settled,
                    text_sha256, tool_setting, upstream_output, write_json_atomic)
-from .foamtools import has_polymesh, patches_of, read_counts
+from .foamtools import has_polymesh, patches_of, read_counts, read_regions, region_patches
 
 STAGE = ".pm_stage"
 SURF = "surface.pmsurf"
@@ -96,6 +96,7 @@ YEREL_CONTEXT = "wb_baglam.json"            # durum dizininde: bu durumun anlatt
 YEREL_RECORD = "yerel_yeniden_ag.json"      # ağ klasöründe pmyerel sonuç kaydı
 YEREL_CELL_MAP = "hucreEslesme"             # constant/polyMesh altında: yeni hücre -> önceki ağdaki hücre (-1 = yeni)
 YEREL_PREVIOUS = "polyMesh.onceki"          # constant altında: üzerine yazılan önceki ağ
+CHT_EXE_MARKER = b"polymesher-cht/1"        # çok bölgeli (region satırlı) ağı bilen polyMesher
 YEREL_EXE_MARKERS = (b"--faces-json", b"--split")
 _YEREL_ON = ("otomatik", "acik", "açık", "on", "true", "evet", "sabit", "1")
 _YEREL_OFF = ("", "kapali", "kapalı", "off", "false", "hayir", "hayır", "0", "none")
@@ -678,6 +679,16 @@ class PolyMesherEngine(CellEngine):
         lines, omp = self._apply_threads(lines, mode, nproc, prof)
         ctx.log("Çalıştırma konumu: " + hpc.describe(mode, nproc, prof))
         fluent = bool(st.get("fluent", True))
+        extra = list(st.get("extra_cfg", []) or [])
+        regions = mc.regions_of(lines + extra)
+        if regions:
+            if (mc.state_from_cfg(lines, st.get("state") or {}).get("regions") or {}).get("pending"):
+                raise EngineError("Bölge türleri (akışkan / katı) henüz polyMesher'ın önerisi: ağ hücresini açıp geometri adımında "
+                                  "'Öneriyi Onayla'ya basın ve kaydedin.")
+            self._check_regions(ctx, backend, mode)
+            fluent = False                   # çok bölgeli ağ yalnız OpenFOAM biçiminde yazılır
+            ctx.log("Çok bölgeli ağ (CHT): " + ", ".join(
+                f"{r['name']} ({'akışkan' if r['type'] == 'fluid' else 'katı'})" for r in regions))
         # yüzey ağı yeniden kullanımı (polyMesher parmak izini kendisi doğrular)
         ver = mesher_version(backend)
         ctx.log(f"polyMesher sürümü: {ver or 'bilinmiyor (exe --version desteklemiyor; v33.6 öncesi)'} ({backend})")
@@ -686,7 +697,10 @@ class PolyMesherEngine(CellEngine):
         for w in yerel_warns:
             ctx.log("UYARI: " + w)
         yerel_note = None
-        if yerel_mode != "kapali":
+        if yerel_mode != "kapali" and regions:
+            yerel_note = "çok bölgeli ağda yerel yeniden ağ desteklenmiyor"
+            ctx.log(f"NOT: {yerel_note}; bütün bölgeler ağlanacak")
+        elif yerel_mode != "kapali":
             try:
                 return self._update_yerel(ctx, backend=backend, mode=mode, omp=omp, lines=lines, patches=patches,
                                           labels=labels, unassigned=unassigned, info=info, fluent=fluent, ver=ver,
@@ -694,7 +708,7 @@ class PolyMesherEngine(CellEngine):
             except _YerelFallback as exc:
                 yerel_note = str(exc)
                 ctx.log(f"UYARI: yerel yeniden ağ yapılamıyor, normal (tek parça) ağ üretilecek: {yerel_note}")
-        reuse = self._supports_reuse(backend)
+        reuse = not regions and self._supports_reuse(backend)
         surface_load = None
         if reuse:
             cand = wd / SURF
@@ -703,7 +717,6 @@ class PolyMesherEngine(CellEngine):
                 shutil.copyfile(up_surf, cand)
             if cand.is_file():
                 surface_load = SURF
-        extra = list(st.get("extra_cfg", []) or [])
         user_cfg = mc.build_cfg(lines, geometry="geometry.step", patches=patches, labels=labels,
                                 output_openfoam="foamCase",
                                 output_fluent="mesh.msh" if fluent else None, bbox=info.get("bbox"),
@@ -735,7 +748,11 @@ class PolyMesherEngine(CellEngine):
         if rc != 0 or not parsed["result"] or verdict in ("invalid", "unknown", None):
             why = parsed["result"] or ("; ".join(parsed["errors"][-2:]) or f"çıkış kodu {rc}")
             raise EngineError(f"MiHAD Mesher başarısız: {why}")
-        if not has_polymesh(stage / "foamCase"):
+        if regions:
+            if read_regions(stage / "foamCase") is None:
+                raise EngineError("MiHAD Mesher bölge ağlarını üretmedi (foamCase/constant/cht_ag.json yok).")
+            shutil.rmtree(stage / "foamCase" / "cht_bolge", ignore_errors=True)   # ara dosyalar (yüz kayıtları, bölge CAD'i)
+        elif not has_polymesh(stage / "foamCase"):
             raise EngineError("MiHAD Mesher polyMesh üretmedi (foamCase/constant/polyMesh yok).")
         # sahnelenen çıktıları yerine taşı (başarısız koşu önceki çıktıyı bozmaz)
         self._commit(stage / "foamCase", wd / "foamCase")
@@ -751,8 +768,9 @@ class PolyMesherEngine(CellEngine):
         shutil.rmtree(stage, ignore_errors=True)
         hints = {n: t for n, t, _ in patches}
         hints[mc.DEFAULT_PATCH] = "wall"
-        plist = patches_of(wd / "foamCase", hints)
-        counts = read_counts(wd / "foamCase")
+        cht = read_regions(wd / "foamCase") if regions else None
+        plist = region_patches(wd / "foamCase", cht, hints) if cht else patches_of(wd / "foamCase", hints)
+        counts = {} if cht else read_counts(wd / "foamCase")
         s = parsed["summary"]
         cells = int(s.get("cells") or counts.get("nCells") or 0)
         metrics = {"cells": float(cells)}
@@ -769,6 +787,9 @@ class PolyMesherEngine(CellEngine):
                    "verdict": verdict, "mesher_version": ver,
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t, _ in patches]}
         msg = f"{cells} hücre, {len(plist)} yama ({time.monotonic() - t0:.0f} s)"
+        if cht:
+            outputs["regions"], outputs["interfaces"] = self._region_outputs(cht)
+            msg = f"{len(cht['regions'])} bölge, {len(cht['interfaces'])} ortak duvar, " + msg
         if verdict == "valid_limits_exceeded":
             msg += f"; kalite sınırları aşıldı: {parsed['result']}"
         if any("using layerMethod legacy" in l for l in out_lines):
@@ -1015,6 +1036,23 @@ class PolyMesherEngine(CellEngine):
                for u in res.get("uyarilar") or []):
             verdict = "valid_limits_exceeded"
         return metrics, verdict
+
+    @staticmethod
+    def _region_outputs(cht: dict) -> tuple[list, list]:
+        """Hücre çıktısındaki bölge ve ortak duvar listeleri (cht_ag.json'dan)."""
+        return ([{k: r.get(k) for k in ("name", "type", "mesh", "cells", "maxNonOrtho", "maxSkewness")} for r in cht["regions"]],
+                [{k: i.get(k) for k in ("region", "patch", "neighbourRegion", "neighbourPatch", "faces")}
+                 for i in cht["interfaces"]])
+
+    @staticmethod
+    def _check_regions(ctx, backend: str, mode: str) -> None:
+        """Yerel polyMesher çok bölgeli ağı bilmiyorsa anlaşılır hata (kümedeki derleme burada denetlenemez)."""
+        if mode == "hpc":
+            return
+        with open(backend, "rb") as f:
+            data = f.read()
+        if data.startswith((b"MZ", b"\x7fELF")) and CHT_EXE_MARKER not in data:
+            raise EngineError(f"Bu polyMesher sürümü çok bölgeli (CHT) ağı bilmiyor ({backend}); güncel polyMesher gerekir.")
 
     def _supports_reuse(self, backend: str) -> bool:
         try:
@@ -1384,6 +1422,8 @@ class PolyMesherEngine(CellEngine):
     def _gui_paths(state: dict) -> tuple[Path, Path, Path]:
         gui_wd = Path(str(state.get("workdir") or ""))
         foam = gui_wd / str((state.get("volume") or {}).get("foamCase") or "foamCase")
+        if (state.get("regions") or {}).get("on"):
+            return gui_wd, foam, foam / "constant" / "cht_ag.json"
         return gui_wd, foam, foam / "constant" / "polyMesh" / "faces"
 
     def _gui_mesh_stamp(self, state: dict):
@@ -1398,6 +1438,8 @@ class PolyMesherEngine(CellEngine):
         try:
             sub = {k: state[k] for k in keys}
             sub["volume"] = {k: v for k, v in state["volume"].items() if k not in ("threads", "tetThreads")}
+            if (state.get("regions") or {}).get("on"):
+                sub["regions"] = state["regions"]
         except (KeyError, AttributeError, TypeError):
             return None
         return json.dumps(sub, sort_keys=True)
@@ -1482,8 +1524,9 @@ class PolyMesherEngine(CellEngine):
         zones = state.get("zones") or []
         hints = {z["name"]: z.get("type", "wall") for z in zones if isinstance(z, dict) and z.get("name")}
         hints.setdefault(mc.DEFAULT_PATCH, "wall")
-        plist = patches_of(foam, hints)
-        counts = read_counts(foam)
+        cht = read_regions(foam) if (state.get("regions") or {}).get("on") else None
+        plist = region_patches(foam, cht, hints) if cht else patches_of(foam, hints)
+        counts = {"nCells": sum(int(r["cells"]) for r in cht["regions"])} if cht else read_counts(foam)
         lines = str(wf.get("quality") or "").splitlines()
         bl = wf.get("blLog") if isinstance(wf.get("blLog"), dict) else {}
         lines += [str(x) for x in bl.get("lines") or []]
@@ -1500,7 +1543,7 @@ class PolyMesherEngine(CellEngine):
         if parsed["tetq"] and "min" in parsed["tetq"][0]:
             metrics["tet_quality_min"] = float(parsed["tetq"][0]["min"])
         fluent = None
-        if vol.get("fluent", True) and vol.get("fluentFile"):
+        if vol.get("fluent", True) and vol.get("fluentFile") and not cht:
             f = gui_wd / str(vol["fluentFile"])
             fluent = str(f) if f.is_file() else None
         surf = gui_wd / SURF
@@ -1511,6 +1554,10 @@ class PolyMesherEngine(CellEngine):
                    "named_selections": [{"name": n, "kind": "patch", "status": t} for n, t in hints.items()
                                         if n != mc.DEFAULT_PATCH],
                    "source": "polymesher_gui", "verdict": parsed.get("verdict")}
+        if cht:
+            outputs["regions"], outputs["interfaces"] = self._region_outputs(cht)
+            metrics.update(non_orthogonality_max=max(float(r["maxNonOrtho"]) for r in cht["regions"]),
+                           skewness_max=max(float(r["maxSkewness"]) for r in cht["regions"]))
         if record.get("cfg", {}).get("sha256"):
             outputs["cfg_sha256"] = record["cfg"]["sha256"]
         # sonuç kimliği yoldan bağımsız (proje taşınınca aynı ağ yeniden "yeni sonuç" sayılmasın)

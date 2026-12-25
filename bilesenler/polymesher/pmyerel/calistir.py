@@ -19,6 +19,7 @@ import numpy as np
 
 from . import birlestir as _bir
 from . import bolge as _bolge
+from . import boyut as _boy
 from . import cfg as _cfg
 from . import denetim as _den
 from . import fark as _fark
@@ -120,6 +121,7 @@ class _Kosu:
         self.olc("yuz_imzasi", t)
         self.onceki_yz = None
         self.fark = None
+        self.boyut_kaydi = None
         if self.yz is None:
             self.onceki = None
             return
@@ -232,6 +234,70 @@ class _Kosu:
             iz.write_text(sha, encoding="utf-8")
         return ayna
 
+    # ------------------------------------------------------------------ bölgeden bağımsız boyut alanı (boyut.py)
+    def boyut_destekli(self) -> bool:
+        fs = self.cfg.son("faceSizing")
+        return bool(self.sec.get("boyut", True)) and _boy.acik() and (fs[0] if fs else None) in _boy.DESTEKLENEN
+
+    def boyut_dosyasi(self, b) -> Path:
+        return self.yeni / f"boyut_{b.ad}.pmb"
+
+    def boyut_bolgeleri_yaz(self, kesim, kayit) -> None:
+        plan = kesim.plan
+        e = plan.eksen
+        alan = (self.yz["bbox"][e], self.yz["bbox"][e + 3])
+        egim = max((self.cfg.sayi("growthRate", 1.2) or 1.2) - 1.0, 1e-6)
+        h_ust = max(self.boyut["max"], self.boyut["hucre"])
+        for b in kesim.bolgeler:
+            _boy.yaz(self.boyut_dosyasi(b), _boy.bolge_kaydi(kayit, b.koken, e, plan.aralik(b.sira, alan), h_ust, egim))
+        self.boyut_kaydi = kayit
+
+    def boyut_temizle(self, kesim) -> None:
+        self.boyut_kaydi = None
+        for b in kesim.bolgeler:
+            _sil(self.boyut_dosyasi(b))
+
+    def boyut_tasinan(self, kesim) -> None:
+        """Yerel koşu: durumdaki kayıt yeni geometrinin yüz numaralarına taşınır (korunan bölgelerin kaydı aynı kalır)."""
+        self.boyut_temizle(kesim)
+        yol = self.durum / "boyut.pmb"
+        if not self.boyut_destekli() or not yol.is_file() or self.fark is None:
+            return
+        try:
+            eski = _boy.oku(yol)
+        except _boy.BoyutHatasi as e:
+            self.uyari.append(str(e))
+            return
+        say = {}
+        for b in kesim.bolgeler:
+            for kk in set(b.koken.values()):
+                say[kk] = say.get(kk, 0) + 1
+        self.boyut_bolgeleri_yaz(kesim, _boy.tasi(eski, self.fark, {kk for kk, n in say.items() if kk > 0 and n > 1}))
+
+    def boyut_uret(self, kesim) -> None:
+        """Tek seferlik kuruluş: tek parça modelin boyut kaydı (yalnız yüzey geçiş-1; ağ üretilmez)."""
+        self.boyut_temizle(kesim)
+        if not self.boyut_destekli():
+            return
+        t = time.monotonic()
+        atla = ("output", "surfaceLoad", "surfaceSave", "surfaceOnly", "sizeRecordWrite", "sizeRecordRead", "sizeRecordOnly")
+        s = [x for x in self.tam_cfg_metni().splitlines() if not x.split() or x.split()[0] not in atla]
+        s += ["sizeRecordWrite boyut_tam.pmb", "sizeRecordOnly on"]
+        _metin_yaz(self.yeni / "boyut.cfg", "\n".join(s) + "\n")
+        gunluk = self.yeni / "boyut_gunluk.txt"
+        _sil(self.yeni / "boyut_tam.pmb")
+        self.yaz("polyMesher: tek parça modelin boyut kaydı ...")
+        try:
+            rc, _ = surec.calistir(self.exe, ["boyut.cfg"], self.yeni, gunluk=gunluk, zaman_asimi=self.sec.get("zaman_asimi"), iptal=self.iptal())
+            if rc != 0 or not surec.gunluk_sonucu(gunluk).startswith("size record written"):
+                raise _boy.BoyutHatasi("boyut kaydı üretilemedi: " + (surec.gunluk_hatasi(gunluk) or f"çıkış {rc}"))
+            self.boyut_bolgeleri_yaz(kesim, _boy.oku(self.yeni / "boyut_tam.pmb"))
+        except (_boy.BoyutHatasi, surec.SurecHatasi) as e:
+            self.boyut_temizle(kesim)
+            self.uyari.append(f"bölgeden bağımsız boyut alanı kullanılamadı (bölgeler kendi boyutlarını hesaplar): {e}")
+        finally:
+            self.olc("boyut_kaydi", t)
+
     def rol_dosyalari(self, b, rol) -> list:
         return [(ad, ne, self.okunan_kayit(b, ad).name if ne == "oku" else f"{ad}.pmif") for ad, ne in rol]
 
@@ -240,16 +306,27 @@ class _Kosu:
         for u in uy:
             if u not in self.uyari:
                 self.uyari.append(u)
+        ek = []
+        if self.boyut_dosyasi(b).is_file():
+            ek.append("sizeRecordRead boyut.pmb")
+        ab = self.sec.get("arayuz_boyut")
+        if ab and any(ne == "oku" for _, ne in rol):
+            ek.append(f"interfaceSizing {ab}")
+        if ek:
+            sat = metin.rstrip("\n").split("\n")
+            metin = "\n".join(sat[:-1] + ek + sat[-1:]) + "\n"      # 'output' son satır kalır
         return metin
 
     def bolge_izi(self, b, rol):
         pmif = {ad: self.bolge_dizini / dosya for ad, ne, dosya in self.rol_dosyalari(b, rol) if ne == "oku"}
-        return _on.parmak_izi(self.exe, self.cekirdek, self.bolge_cfg(b, rol), b.imza(), pmif)
+        by = self.boyut_dosyasi(b)
+        return _on.parmak_izi(self.exe, self.cekirdek, self.bolge_cfg(b, rol), b.imza(), pmif, boyut=by if by.is_file() else None)
 
     def degisenleri_bul(self, kesim) -> tuple:
         """Önceki bölgeli duruma göre yeniden ağlanması gereken bölgeler: ({sıra: neden}, roller)."""
         on = self.onceki
         n = kesim.plan.n_bolge
+        self.boyut_tasinan(kesim)
         kay = {k["ad"]: k for k in on.get("bolgeler", [])}
         onceki_rol = [[tuple(x) for x in r] for r in on.get("roller", [])]
         if len(onceki_rol) != n or any(b.ad not in kay for b in kesim.bolgeler):
@@ -412,6 +489,7 @@ class _Kosu:
         bilgi["hucre"] = n_h
         # durum
         _sil(self.bolge_dizini)
+        _sil(self.durum / "boyut.pmb")
         if self.yz is None:   # imza yok: sonraki koşu karşılaştırma yapamaz, eski durum da geçersiz
             _sil(self.durum / "durum.json")
             return bilgi
@@ -437,6 +515,7 @@ class _Kosu:
             rol = _bolge.roller(n, plan.tasarim)
             aglanacak = {b.sira: (kr.get("bolge_nedeni") or {}).get(b.sira, kr.get("neden") or "ilk bölgeli ağ") for b in kesim.bolgeler}
             _sil(self.bolge_dizini)
+            self.boyut_uret(kesim)
         else:
             rol, aglanacak = kr["roller"], dict(kr["degisen"])
         self.bolge_dizini.mkdir(parents=True, exist_ok=True)
@@ -455,6 +534,8 @@ class _Kosu:
                 elif not (self.bolge_dizini / f"{ad}.pmif").is_file():
                     raise surec.SurecHatasi(f"bölge {b.ad}: okunacak arayüz kaydı yok ({ad}.pmif)")
             shutil.copyfile(b.step, d / "bolge.step")
+            if self.boyut_dosyasi(b).is_file():
+                shutil.copyfile(self.boyut_dosyasi(b), d / "boyut.pmb")
             metin = self.bolge_cfg(b, rol[r])
             _metin_yaz(d / "bolge.cfg", metin)
             t = time.monotonic()
@@ -514,6 +595,10 @@ class _Kosu:
         # durum
         shutil.copyfile(self.yeni / "geometri.step", self.durum / "geometri.step")
         shutil.copyfile(self.yeni / "geometri.yuzler.json", self.durum / "geometri.yuzler.json")
+        if self.boyut_kaydi is not None:
+            _boy.yaz(self.durum / "boyut.pmb", self.boyut_kaydi)
+        else:
+            _sil(self.durum / "boyut.pmb")
         _on.durum_yaz(self.durum, {"kip": "bolgeli", "plan": plan.sozluk(), "roller": rol, "yama": {str(k): v for k, v in self.yama.items()},
                                    "bolgeler": [kayit[b.ad] for b in kesim.bolgeler], "birlesik": {"sira": yeni_sira, "hucre": M.n_hucre},
                                    "cikis": str(self.cikis), "ag_izi": _on.ag_izi(self.cikis), "cfg": str(self.cfg_yolu),
@@ -550,7 +635,7 @@ class _Kosu:
 def calistir(exe, cfg, durum, *, step=None, cikis=None, sabit_duzlemler: dict | None = None, eksenler=None, k: float = 2.0,
              yerel_k: float = 1.0, ek_pay: float = 0.0, en_cok_oran: float = 0.6, tolerans: float = _fark.VARSAYILAN_TOLERANS,
              zorla_tam: bool = False, onceki_sakla: bool = True, denetim="arayuz", bicim: str | None = None, cekirdek: str | None = None,
-             zaman_asimi: float | None = None, gunluk=None, iptal=None) -> dict:
+             zaman_asimi: float | None = None, gunluk=None, iptal=None, boyut: bool = True, arayuz_boyut: str | None = None) -> dict:
     """Tek çağrı: yeni cfg + yeni STEP -> güncel ağ (tam / bölgeli / yerel).
 
     exe              polyMesher yürütülebilir dosyası (--faces-json / --split kipleri olan sürüm)
@@ -566,11 +651,15 @@ def calistir(exe, cfg, durum, *, step=None, cikis=None, sabit_duzlemler: dict | 
     denetim          birleşik ağın bağımsız denetimi: "arayuz" (vars.: bütün ağda sıra / yama / kapalılık / hacim / kalite,
                      kenar-yüz topolojisi yalnız arayüze komşu hücrelerde), "tam" (kenar-yüz topolojisi bütün hücrelerde),
                      False (denetim yok)
+    boyut            True (vars.): bölgelerin yüz boyları ve dış boyut kaynakları tek parça modelin kaydından (boyut.py); False ya da
+                     PMYEREL_BOYUT=0: her bölge boyutunu kendi parçasından hesaplar (eski davranış)
+    arayuz_boyut     None (polyMesher varsayılanı: off) | "on" | "buffer" | "off": okuyan bölgenin cfg'sine `interfaceSizing` yazılır
+                     (dondurulmuş arayüzün gerçek kenar boyları boyut kaynağı; buffer = tampon halka; docs/yerel_yeniden_ag.md 2.7)
     gunluk(str)      ilerleme satırları; iptal() -> True: koşu durdurulur (IptalEdildi)
     Dönüş: sonuç sözlüğü (durum, kip, yerel, neden, uyarilar, hucre, bolgeler, plan, fark, sureler, cikis, ozet)."""
     sec = {"sabit_duzlemler": sabit_duzlemler, "eksenler": eksenler, "k": k, "yerel_k": yerel_k, "ek_pay": ek_pay, "en_cok_oran": en_cok_oran,
            "tolerans": tolerans, "zorla_tam": zorla_tam, "onceki_sakla": onceki_sakla, "denetim": denetim, "bicim": bicim, "cekirdek": cekirdek,
-           "zaman_asimi": zaman_asimi, "gunluk": gunluk, "iptal": iptal}
+           "zaman_asimi": zaman_asimi, "gunluk": gunluk, "iptal": iptal, "boyut": boyut, "arayuz_boyut": arayuz_boyut}
     t0 = time.monotonic()
     sonuc = {"sema": YEREL_SEMASI, "durum": "hata", "kip": None, "yerel": "hayir", "neden": [], "uyarilar": [], "cikis": None}
     try:

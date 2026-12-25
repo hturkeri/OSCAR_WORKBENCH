@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#ifndef M_PI // (not in <cmath> of a strict ISO C++ build, e.g. MinGW -std=c++17)
+#define M_PI 3.14159265358979323846
+#endif
 
 using namespace pm::mimesh;
 static int nPass = 0, nFail = 0;
@@ -121,6 +124,40 @@ int main()
         check("kup hacim agi: ic noktalar eklendi", m.newPoints > 20 && out.newVolume.size() == m.newPoints);
         check("kup hacim agi: tetler hacim 1'de", tagged);
         check("kup hacim agi: en kucuk dihedral > 10 derece", m.minDihedral > 10);
+        // reservation rounds (grid fill + refinement on all threads): the mesh does not depend on the thread count
+        // nor on the run; the volume stays exact; the old serial path (reserve off) still meshes
+        in.size = [](double, double, double) { return 0.12; };
+        TetMeshOptions o1;
+        o1.threads = 1, o1.reserve = true;
+        TetOutput a1, a1b, a2, a4, off;
+        const auto r1 = meshTets(in, a1, o1), r1b = meshTets(in, a1b, o1);
+        o1.threads = 2;
+        const auto r2 = meshTets(in, a2, o1);
+        o1.threads = 4;
+        const auto r4 = meshTets(in, a4, o1);
+        o1.reserve = false;
+        const auto r0 = meshTets(in, off, o1);
+        auto vol = [&](const TetOutput& o) {
+            double W = 0;
+            for (std::size_t t = 0; t < o.tetVolume.size(); ++t)
+            {
+                const double* P[4];
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int q = o.tet[4 * t + std::size_t(k)];
+                    P[k] = q < int(in.numPoints()) ? &in.xyz[3 * std::size_t(q)] : &o.newXyz[3 * std::size_t(q - int(in.numPoints()))];
+                }
+                W += pred::orient3d(P[0], P[1], P[2], P[3]) / 6;
+            }
+            return W;
+        };
+        check("rezervasyon: basarili, binlerce ic nokta", r1.ok && r2.ok && r4.ok && r1.newPoints > 2000);
+        check("rezervasyon: hacim 8", std::fabs(vol(a1) - 8) < 1e-9 && std::fabs(vol(a4) - 8) < 1e-9);
+        check("rezervasyon: kosudan kosuya ayni ag", r1b.ok && a1.tet == a1b.tet && a1.newXyz == a1b.newXyz);
+        check("rezervasyon: 1 ve 2 is parcacigi ayni ag", a1.tet == a2.tet && a1.newXyz == a2.newXyz);
+        check("rezervasyon: 1 ve 4 is parcacigi ayni ag", a1.tet == a4.tet && a1.newXyz == a4.newXyz);
+        check("rezervasyon acikken ag eski yolunkinden baska (turlar calisti)", a1.tet != off.tet || a1.newXyz != off.newXyz);
+        check("rezervasyon kapali: eski yol calisiyor, hacim 8", r0.ok && std::fabs(vol(off) - 8) < 1e-9 && off.newVolume.size() == r0.newPoints);
     }
     {
         // blunt trailing edge cap under a thin boundary layer (kanat-govde, MiMesh): a flat strip of cocircular quads,
@@ -176,8 +213,10 @@ int main()
         // core mesh of tests/data/periyodik/pasta was rejected for one such tet). With TetMeshOptions::flatSplit meshTets
         // splits a flat tet of four fixed points with a point at its centroid. Variants 2 and 21 hold one flat tet each
         // without it.
-        // (Variant 20 of this family fails earlier, in the boundary recovery - a separate, known limit - and is not used.)
-        for (int variant : {0, 2, 7, 21, 33})
+        // Variant 20 needs the last resort of the boundary recovery (an edge of the flat end cap crossed by its other
+        // diagonal on the hull: Delaunay3::splitEdgeAt + partVertex); it failed there before. (Variant 41 of this family
+        // is recovered only with MIMESH_TET_KURTARMA_ERKEN=1 and is not used.)
+        for (int variant : {0, 2, 7, 20, 21, 33})
         {
             TetInput in;
             const int n = 6;
@@ -270,6 +309,126 @@ int main()
             check((w + "hacim korunuyor").c_str(), std::abs(V / std::abs(vSurf) - 1) < 1e-9);
             if (variant == 2 || variant == 21) check((w + "duz tet bir noktayla bolundu").c_str(), m.splits >= 1);
         }
+    }
+    {
+        // needleSplit: a short protected edge (two nodes 0.03 apart on the axis) of half a wheel of far points (radius
+        // ~1.3; the two on the hull at 0.45, as the needle triangles of a surface): every tet on it has shape <= sqrt(6) e / L. A point beside the edge raises the worst shape
+        // of the tets it replaces; the triangulation stays valid, and a tet without a short protected edge is refused
+        std::vector<double> x{0, 0, -0.015, 0, 0, 0.015};
+        for (int i = 0; i < 6; ++i)
+        {
+            // (half a wheel: the short edge lies on the hull, as a boundary edge does)
+            const double a = 3.141592653589793 * (0.08 + 0.84 * i / 5), r = (i == 0 || i == 5 ? 0.45 : 1.3) + 0.03 * i; // (near on the hull: the needle triangles)
+            x.push_back(r * std::cos(a)), x.push_back(r * std::sin(a)), x.push_back(0.02 * (i % 2));
+        }
+        x.push_back(0.1), x.push_back(0.3), x.push_back(1.2), x.push_back(-0.1), x.push_back(0.3), x.push_back(-1.2);
+        Delaunay3 d(x);
+        d.dropFar();
+        check("igne: baslangic gecerli", d.valid());
+        std::vector<int> region(d.slots(), 0);
+        int T = -1, other = -1;
+        double q0 = 1e300;
+        for (std::size_t t = 0; t < d.slots(); ++t)
+        {
+            if (!d.alive(int(t))) continue;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) q0 = std::min(q0, d.shape(int(t))), T = int(t);
+            else other = int(t);
+        }
+        check("igne: kisa kenarda tet var ve kotu", T >= 0 && q0 < 0.11);
+        check("igne: korunmayan kisa kenar reddedilir", T >= 0 && d.needleSplit(T, region, 0.11) < 0);
+        d.protectEdge(0, 1);
+        check("igne: kisa kenari olmayan tet reddedilir", other >= 0 && d.needleSplit(other, region, 0.11) < 0);
+        const std::size_t np0 = d.numAllPoints();
+        int nv = -1;
+        for (std::size_t t = 0; t < d.slots() && nv < 0; ++t) // (the first tet on the edge that takes a point)
+        {
+            if (!d.alive(int(t))) continue;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) nv = d.needleSplit(int(t), region, 0.11);
+        }
+        check("igne: nokta eklendi", nv >= 0 && d.numAllPoints() == np0 + 1);
+        check("igne: ag gecerli", d.valid());
+        double q1 = 1e300;
+        bool regOk = region.size() >= d.slots();
+        for (std::size_t t = 0; t < d.slots() && regOk; ++t)
+        {
+            if (!d.alive(int(t))) continue;
+            regOk = region[t] == 0;
+            int n01 = 0;
+            for (int i = 0; i < 4; ++i) n01 += d.vert(int(t), i) < 2;
+            if (n01 == 2) q1 = std::min(q1, d.shape(int(t)));
+        }
+        check("igne: yeni tetlerin bolgesi tasindi", regOk);
+        check("igne: kisa kenardaki en kotu tet iyilesti", nv >= 0 && q1 > q0 + 1e-6);
+    }
+    {
+        // lastMade: the tets of the last insertion, when tracking is on
+        std::vector<double> x;
+        std::mt19937 g2(11);
+        std::uniform_real_distribution<double> U2(0, 1);
+        for (int i = 0; i < 200; ++i)
+            for (int k = 0; k < 3; ++k) x.push_back(U2(g2));
+        Delaunay3 d(x);
+        d.trackMade(true);
+        const int v = d.addSteiner(0.5, 0.5, 0.5);
+        bool all = v >= 0 && !d.lastMade().empty();
+        std::size_t starN = 0;
+        for (std::size_t t = 0; t < d.slots(); ++t)
+            if (d.alive(int(t)))
+                for (int i = 0; i < 4; ++i) starN += d.vert(int(t), i) == v;
+        for (int t : d.lastMade()) all = all && d.alive(t) && (d.vert(t, 0) == v || d.vert(t, 1) == v || d.vert(t, 2) == v || d.vert(t, 3) == v);
+        check("lastMade: son eklemenin tetleri (yildizin tamami)", all && starN == d.lastMade().size());
+        d.trackMade(false);
+    }
+    {
+        // SizedPointSearch: a fine wall patch (size 1) and a coarse far field (size 150), as around an aircraft: the
+        // answer of a search over all points, and a query near the wall does not read the whole wall
+        std::vector<double> x, h;
+        for (int i = 0; i < 120; ++i)
+            for (int j = 0; j < 120; ++j) x.push_back(i), x.push_back(j), x.push_back(0), h.push_back(1 + 0.3 * U(g));
+        for (int i = 0; i < 300; ++i)
+        {
+            for (int k = 0; k < 3; ++k) x.push_back(3000 * (U(g) - 0.5));
+            h.push_back(150);
+        }
+        const double f = 0.45;
+        const SizedPointSearch s(x, h.size(), h, f, 3000);
+        bool same = true;
+        std::size_t seen = 0, nNear = 0;
+        const int nq = 2000;
+        for (int q = 0; q < nq; ++q)
+        {
+            const double y[3] = {120 * U(g), 120 * U(g), 8 * U(g)}, hy = 1 + 0.2 * y[2];
+            bool all = false;
+            for (std::size_t i = 0; i < h.size(); ++i)
+            {
+                const double d2 = (x[3 * i] - y[0]) * (x[3 * i] - y[0]) + (x[3 * i + 1] - y[1]) * (x[3 * i + 1] - y[1]) + (x[3 * i + 2] - y[2]) * (x[3 * i + 2] - y[2]);
+                all = all || d2 < f * (hy + h[i]) * f * (hy + h[i]);
+            }
+            same = same && s.nearPoint(y, hy, &seen) == all, nNear += all;
+        }
+        check("boyutlu arama: butun noktalari tarayan aramayla ayni", same && nNear > 0 && nNear < std::size_t(nq));
+        check("boyutlu arama: sorgu basina okunan nokta < 200 (14400 duvar noktasi)", seen < 200u * std::size_t(nq));
+    }
+    {
+        // liveFrom: exactly the vertices that have a live tet (not the dropped far vertices), highest first
+        std::vector<double> x;
+        for (int i = 0; i < 300; ++i)
+            for (int k = 0; k < 3; ++k) x.push_back(U(g));
+        Delaunay3 d(x);
+        d.dropFar();
+        const int v = d.addSteiner(0.5, 0.5, 0.5);
+        const std::vector<int> live = d.liveFrom(int(x.size() / 3));
+        check("liveFrom: yalniz tetli noktalar", v >= 0 && live == std::vector<int>{v});
+        std::vector<char> has(d.numAllPoints(), 0);
+        for (std::size_t t = 0; t < d.slots(); ++t)
+            if (d.alive(int(t)))
+                for (int i = 0; i < 4; ++i) has[std::size_t(d.vert(int(t), i))] = 1;
+        const std::vector<int> all = d.liveFrom(0);
+        check("liveFrom: azalan sirada, eksiksiz", std::is_sorted(all.rbegin(), all.rend()) && long(all.size()) == long(std::count(has.begin(), has.end(), char(1))));
     }
     std::printf("mimesh_tet: %d gecti, %d basarisiz\n", nPass, nFail);
     return nFail ? 1 : 0;

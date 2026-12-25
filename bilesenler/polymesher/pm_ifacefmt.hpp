@@ -212,6 +212,8 @@ struct Record
     bool hasBl = false;
     int blLevels = 0;
     std::vector<BlNode> bl;
+    bool hasFeat = false;             // wall interface (CHT): feature edges of the writer's dual inside the patch
+    std::vector<double> feat;         // 6 per edge: the coordinates of its two surface nodes
     std::vector<double> pts;          // 3 per point
     std::vector<int> ptKind;
     std::vector<std::vector<int>> faces;
@@ -262,6 +264,18 @@ inline std::string blText(const Record& R)
     }
     return s;
 }
+// wall interface: which edges of the shared surface mesh separate two wall polygons of one node (written by the fluid side)
+inline std::string featText(const Record& R)
+{
+    std::string s = "section feature " + std::to_string(R.feat.size() / 6) + "\n";
+    for (size_t i = 0; i + 5 < R.feat.size(); i += 6)
+    {
+        s += "S";
+        for (size_t k = 0; k < 6; ++k) s += ' ' + hexd(R.feat[i + k]);
+        s += "\n";
+    }
+    return s;
+}
 inline std::string polyText(const Record& R)
 {
     std::string s = "section poly " + std::to_string(R.nPts()) + ' ' + std::to_string(R.faces.size()) + "\n";
@@ -287,6 +301,7 @@ inline void writeRecord(const std::string& file, Record& R)
     s += "scale " + hexd(R.scale) + "\ntransform " + token(R.transform) + "\n";
     std::vector<std::pair<std::string, std::string>> sec = {{"surface", surfaceText(R)}};
     if (R.hasBl) sec.push_back({"bl", blText(R)});
+    if (R.hasFeat) sec.push_back({"feature", featText(R)});
     sec.push_back({"poly", polyText(R)});
     for (auto& [n, t] : sec) s += t;
     for (auto& [n, t] : sec) s += "sha256 " + n + ' ' + (R.sha[n] = sha256(t)) + "\n";
@@ -429,6 +444,19 @@ inline Record readRecord(const std::string& file)
                     for (size_t j = 0; j < 3 * (N + 1); ++j) bn.p.push_back(toD(b[8 + N + j]));
                 }
                 R.bl.push_back(std::move(bn));
+            }
+        }
+        else if (name == "feature")
+        {
+            if (w.size() != 3) throw err("'section feature <nEdges>'");
+            const long long n = toL(w[2]);
+            R.hasFeat = true;
+            for (long long k = 0; k < n; ++k)
+            {
+                const auto e = next();
+                need(7, e, "S");
+                if (e.size() != 7) throw err("bad 'S' line");
+                for (size_t j = 0; j < 6; ++j) R.feat.push_back(toD(e[1 + j]));
             }
         }
         else if (name == "poly")

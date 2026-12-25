@@ -173,3 +173,67 @@ Gmsh çekirdeğinin RSS'i değişmez (azaltma yalnız `mesher mimesh` yolundadı
 Ölçülen en iyi değerler (sonra): `aerojet` 2,79 KB/hücre, `kutu_300k` 2,59 KB/hücre, `aerojet_kaba` 3,66 KB/hücre. Hedef
 < 1,5 KB/hücre bu çalışmayla **karşılanmadı**; kalan tepe MiMesh dosyalarında değil, § 5'in 1 – 3. sıralarındadır.
 `aerojet_bl` (1 738 184 hücre, 3 945 MB) ve kanat vakası yeni ikiliyle ölçülmedi.
+
+## 7. POLYQUALITY süresi ve tepe belleği (4. dalga, `kalite`)
+
+Ölçüm: `PM_PROF=1`, `PM_MEM=1`, ana iş parçacığında gdb örneklemesi. Referans ikili `/tmp/pm/pm_d3`. Makine ölçüm
+sırasında başka işlerle paylaşılıyordu (yük ortalaması 4 – 9); 4 iş parçacıklı duvar süreleri koşudan koşuya ± 15 s
+oynar, 1 iş parçacıklı koşular en temiz olanlardır. Bütün değişiklikler ağı bayt bayt aynı bırakır.
+
+### 7.1 Zaman ve bellek nereye gidiyordu (`aerojet_bl`, 1 738 191 hücre, 4 iş parçacığı, referans)
+
+| Kalem (POLYQUALITY içi) | Süre |
+|---|---|
+| `optimizeQuality` (11 çağrı) | 20,6 s |
+| temizlik (`dualCleanupStage`, 2 tur; 1. tur reddedildi: sınır dışı 407 → 409, 20 hücre bloke) | 15,3 s |
+| dikgenlik cilası (`polishOrthogonal`, 4 çağrı) | 6,3 s |
+| yumuşatma (`dualSmoothStage`) | 6,3 s |
+| `checkQuality` | 4,95 s |
+| `QualityTracker` kurulumu (2 kez) | 4,3 s |
+
+Aynı koşuda aşama 59,0 s duvar / 105,8 s işlemci sürdü (yüklü makine). Tepe (3 801 MB) temizliğin 2. turunda
+oluşuyordu: eski ağ + reddedilen 1. tur adayı + çalışma kopyası + yeni ağ aynı anda yaşıyordu.
+
+Nokta ziyaretleri (aynı vaka): 310 331 ziyaretin 81 656'sı "hareket yok", 65 543'ü "takıldı", 111 086'sı nokta oynattı;
+yeni kayıt düzeniyle yaklaşık 52 046'sı hiç hesaplanmadan atlanır.
+
+### 7.2 Yapılanlar
+
+| # | Ne | Yer | Anahtar |
+|---|---|---|---|
+| 1 | Ziyaret kaydı: bir noktanın son ziyareti "hareket yok / takıldı" bittiyse ve o zamandan beri çevresindeki hiçbir hücre değişmediyse (hücre başına 64 bit damga, `QualityTracker::optStamp`) ziyaret aynı sonucu verir, atlanır | `polyMesher.cpp` `QualityTracker` (`optStampCells`), `QualityOptimizer` (`recordsBegin/End`, `changedSince`, `visit`, `commit`) | `PM_OPT_KAYIT=0` kapatır |
+| 2 | Ziyaret içi yüz önbelleği: noktayı içermeyen dokunulan yüzlerin düzlük terimi, alanı, normali ve en iyi tet ayrıştırması aday konumdan bağımsızdır, ziyaret başına bir kez hesaplanır | `QualityOptimizer::prepare`, `evalImpl`, `faceTetBestCached` | `PM_OPT_ONBELLEK=0` kapatır |
+| 3 | Temizlik: `q0` kopyası yerine başvuru; reddedilen tur adayı sonraki turdan önce bırakılır; adayın izleyicisi "yalın" kurulur (nokta → hücre listesi, işaret dizileri ve `seen` kopyası eski ağ bırakıldıktan sonra `complete()` ile tamamlanır) | `pm_dualhost.hpp` `dualCleanupStage`; `QualityTracker(…, lean)`, `complete()` | — |
+| 4 | Yumuşatma: ödünç alınan diziler çalışma kopyası doldurulmadan önce alınır; katmansız yolda geri alma seyrek (yalnız oynayan noktalar) | `pm_dualhost.hpp` `dualSmoothNodes`, `dualSmoothStage`, `dualWorkFill` | — |
+| 5 | `dualDirectMesh`: yüz listesi ikinci bir kopya yerine yerinde sıkıştırılır (satırlar taşmadıysa; taştıysa eski yol) | `pm_dual.hpp` `RowList::compactable`, `compactInto`; `pm_dualhost.hpp` | — |
+| 6 | `Quality::faceArea` dizisi artık doldurulmaz (tek okuyan `collapseTinyBadFaces` alanı yerinde hesaplar) | `polyMesher.cpp`, `pm_planarhost.hpp` | — |
+
+`PM_VERIFY=1` ile 1 ve 2 kendini denetler: atlanacak ziyaret yine de koşulur, önbellekli değerlendirme önbelleksizle bit
+bit karşılaştırılır; fark varsa koşu hata ile durur. `PM_PROF=1` süpürme başına `[PROF] m optimizeQuality/supurme` ve
+`…/ziyaret` satırlarını yazar.
+
+### 7.3 Önce / sonra (referans `pm_d3` → yeni, art arda, mimesh)
+
+| vaka | iş p. | süre s | işlemci s | POLYQUALITY s (işlemci s) | tepe MB | hücre | KB/hücre | aynı |
+|---|---|---|---|---|---|---|---|---|
+| `kutu_300k` | 4 | 18,0 → 17,9 | 26,3 → 28,2 | 2,6 (3,7) → 2,3 (3,7) | 439 → 425 | 173 346 | 2,59 → 2,51 | evet |
+| `kutu_1M` | 4 | 69,7 → 61,2 | 84,5 → 82,2 | 6,0 (7,0) → 4,9 (7,1) | 1 100 → 1 060 | 464 815 | 2,42 → 2,34 | evet |
+| `aerojet` | 4 | 103,7 → 96,2 | 144,0 → 136,6 | 4,8 (6,6) → 4,1 (6,0) | 1 475 → 1 439 | 579 774 | 2,61 → 2,54 | evet |
+| `aerojet_bl` | 4 | 214,0 → 219,2 | 331,8 → 328,3 | 51,3 (87,0) → 54,0 (84,8) | 3 802 → 3 653 | 1 738 191 | 2,24 → 2,15 | evet |
+| `aerojet_bl` | 1 | 294,5 → 275,7 | 290,4 → 266,0 | 66,8 (66,4) → 52,7 (51,6) | 3 800 → 3 662 | 1 738 191 | 2,24 → 2,16 | evet |
+| kanat-gövde | 4 | 536,7 → 430,2 | — | 231,1 (209,6) → 175,1 (152,6) | 4 713 → 4 330 | 2 865 723 | 1,68 → 1,55 | evet |
+
+`aerojet_bl` 4 iş parçacıklı satırı makine yükünün içinde kalıyor (aynı ikili çifti bir önceki art arda koşuda
+53,4 → 37,7 s vermişti); kazancı 1 iş parçacıklı satır gösterir: POLYQUALITY − 21 %. Kanat-gövde iki koşusu art arda
+değildir (referans daha yüklü bir anda koşuldu); işlemci süresi − 27 %.
+
+POLYQUALITY aşamasının kendi tepesi: `aerojet_bl` 3 801 → 3 069 MB, kanat-gövde 4 713 → 3 776 MB.
+
+### 7.4 Kalan: koşunun tepesi artık PLANAR nokta hareketi
+
+POLYQUALITY tepesi düşünce koşunun tepesini PLANAR belirliyor (`aerojet_bl` 3 651 MB, kanat-gövde 4 330 MB):
+`QualityTracker` (≈ 1 500 MB) + `planarMove` dizileri (≈ 450 MB) + başvuru kopyaları (`ang0`, `skew0`, `W0` …, ≈ 270 MB).
+Hedef < 1,5 KB/hücre **karşılanmadı** (kanat-gövde 1,55; `aerojet_bl` 2,15 KB/hücre). Sonraki adımlar, ölçülmedi:
+başvuru kopyalarını yalnız dokunulan hücreler için tutmak, `seen` kopyasını bırakmak, izleyicinin yüz başına dizilerini
+(`flat`, `ang`, `skew`) 32 bit tutmak (ağı değiştirebilir). İşlem başına yerel kabul (fırsat raporu 3.3) ve
+reddedilen temizlik turunu günlükten geri alma yapılmadı.

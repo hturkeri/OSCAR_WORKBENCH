@@ -7,8 +7,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QRadioButton,
                                QButtonGroup, QCheckBox, QLabel, QLineEdit, QComboBox, QTabWidget,
                                QWidget, QListWidget, QPushButton, QMessageBox, QGroupBox,
-                               QStackedWidget, QSpinBox)
+                               QStackedWidget, QSpinBox, QTableWidget, QTableWidgetItem)
 
+from ...core import solidprops
 from ...core.materials import FLUIDS, SOLIDS
 from ...core.model import Material, BoundaryCondition, CellZone, Viscous
 from ..widgets import FluentDialog, NumEdit, VecEdit, combo, set_combo, with_unit, group
@@ -152,12 +153,70 @@ class ViscousDialog(FluentDialog):
 # ====================================================================== #
 # Materials
 # ====================================================================== #
+class PropertyDialog(FluentDialog):
+    """Temperature profile of a solid property: piecewise-linear points or polynomial coefficients."""
+
+    ROWS = 12
+
+    def __init__(self, title: str, unit: str, method: str, values: list, parent=None):
+        table = method == "piecewise-linear"
+        super().__init__(f"{'Piecewise-Linear' if table else 'Polynomial'} Profile", parent,
+                         buttons=("OK", "Cancel"))
+        self.table = table
+        text = (f"{title} [{unit}] at temperatures in K. The solver has no tables for solids: the "
+                "points are written as a polynomial of degree 3 or less."
+                if table else f"{title} [{unit}] = A1 + A2 T + A3 T^2 + ...  (T in K)")
+        note = QLabel(text)
+        note.setWordWrap(True)
+        self.body.addWidget(note)
+        rows = max(self.ROWS, len(values) + 4) if table else solidprops.N_COEFFS
+        self.grid = QTableWidget(rows, 2 if table else 1)
+        self.grid.setHorizontalHeaderLabels(["Temperature [K]", f"Value [{unit}]"] if table
+                                            else ["Coefficient"])
+        if not table:
+            self.grid.setVerticalHeaderLabels([f"A{i + 1}" for i in range(rows)])
+        for i, row in enumerate(values):
+            for j, x in enumerate(row if table else [row]):
+                self.grid.setItem(i, j, QTableWidgetItem(f"{x:.10g}"))
+        self.grid.horizontalHeader().setStretchLastSection(True)
+        self.body.addWidget(self.grid)
+        self.btns["OK"].clicked.connect(self._accept)
+
+    def _cell(self, i: int, j: int) -> float | None:
+        it = self.grid.item(i, j)
+        text = it.text().strip().replace(",", ".") if it else ""
+        return float(text) if text else None
+
+    def values(self) -> list:
+        """[[T, value], ...] or [A1, A2, ...]; ValueError when a cell is not usable."""
+        if self.table:
+            rows = [[self._cell(i, 0), self._cell(i, 1)] for i in range(self.grid.rowCount())]
+            rows = [x for x in rows if x != [None, None]]
+            if any(None in x for x in rows):
+                raise ValueError("Every point needs a temperature and a value.")
+            return sorted(rows)
+        coeffs = [self._cell(i, 0) or 0.0 for i in range(self.grid.rowCount())]
+        while coeffs and coeffs[-1] == 0:
+            coeffs.pop()
+        return coeffs
+
+    def _accept(self):
+        try:
+            self.values()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Profile", str(exc))
+            return
+        self.accept()
+
+
 class MaterialDialog(FluentDialog):
     def __init__(self, mat: Material, energy: bool, existing: list[str], parent=None):
         super().__init__("Create/Edit Materials", parent, buttons=("Change/Create", "Close"),
                          help_text="Material properties are written to constant/transportProperties "
                                    "(incompressible, nu = mu/rho) or constant/thermophysicalProperties "
-                                   "(energy on: heRhoThermo, hConst, const/sutherland transport).")
+                                   "(energy on: heRhoThermo, hConst, const/sutherland transport). "
+                                   "Solid materials (heSolidThermo; Cp and conductivity constant or "
+                                   "a polynomial of T) go to constant/<region>/thermophysicalProperties.")
         self.mat = copy.deepcopy(mat)
         self.energy = energy
         self.existing = existing
@@ -167,7 +226,9 @@ class MaterialDialog(FluentDialog):
         top.addWidget(QLabel("Name"), 0, 0)
         top.addWidget(self.name, 1, 0)
         top.addWidget(QLabel("Material Type"), 0, 1)
-        self.kind = combo([("fluid", "fluid")], "fluid")
+        self.kind = combo([("fluid", "fluid"), ("solid", "solid")], self.mat.kind)
+        # A zone keeps its material: an existing material does not change between fluid and solid.
+        self.kind.setEnabled(self.mat.name not in existing)
         top.addWidget(self.kind, 1, 1)
         db = QPushButton("MiHAD CFD Database...")
         db.clicked.connect(self._database)
@@ -177,14 +238,20 @@ class MaterialDialog(FluentDialog):
         self.body.addWidget(props)
         r = 0
 
-        def row(label, method_items, method, value, unit):
+        self._fluid_only = []
+
+        def row(label, method_items, method, value, unit, solid=False):
             nonlocal r
-            g.addWidget(QLabel(label), r, 0)
+            lb = QLabel(label)
+            g.addWidget(lb, r, 0)
             cb = combo(method_items, method) if method_items else None
             if cb:
                 g.addWidget(cb, r, 1)
             e = NumEdit(value)
-            g.addWidget(with_unit(e, unit), r, 2)
+            eu = with_unit(e, unit)
+            g.addWidget(eu, r, 2)
+            if not solid:
+                self._fluid_only += [x for x in (lb, cb, eu) if x is not None]
             r += 1
             return cb, e
 
@@ -192,11 +259,18 @@ class MaterialDialog(FluentDialog):
             "Density", [("constant", "constant"), ("ideal-gas", "ideal-gas"),
                         ("incompressible-ideal-gas", "incompressible-ideal-gas"),
                         ("boussinesq", "boussinesq")], self.mat.density_method,
-            self.mat.density, "kg/m3")
-        self.cp_m, self.cp = row("Cp (Specific Heat)", [("constant", "constant")], "constant",
-                                 self.mat.cp, "J/kg-K")
-        self.k_m, self.k = row("Thermal Conductivity", [("constant", "constant")], "constant",
-                               self.mat.k, "W/m-K")
+            self.mat.density, "kg/m3", solid=True)
+        self.cp_m, self.cp = row("Cp (Specific Heat)", solidprops.METHODS, self.mat.cp_method,
+                                 self.mat.cp, "J/kg-K", solid=True)
+        self.k_m, self.k = row("Thermal Conductivity", solidprops.METHODS, self.mat.k_method,
+                               self.mat.k, "W/m-K", solid=True)
+        self._profile_btns = {}
+        for prop, title, unit, line in (("cp", "Cp", "J/kg-K", r - 2),
+                                        ("k", "Thermal conductivity", "W/m-K", r - 1)):
+            b = QPushButton("Edit...")
+            b.clicked.connect(lambda *_, a=(prop, title, unit): self._edit_profile(*a))
+            g.addWidget(b, line, 3)
+            self._profile_btns[prop] = b
         self.mu_method, self.mu = row("Viscosity", [("constant", "constant"),
                                                     ("sutherland", "sutherland")],
                                       self.mat.viscosity_method, self.mat.mu, "kg/m-s")
@@ -204,7 +278,8 @@ class MaterialDialog(FluentDialog):
                                  self.mat.molweight, "kg/kmol")
         self.beta_m, self.beta = row("Thermal Expansion Coefficient", None, None,
                                      self.mat.beta, "1/K")
-        g.addWidget(QLabel("Sutherland  As / Ts"), r, 0)
+        sl = QLabel("Sutherland  As / Ts")
+        g.addWidget(sl, r, 0)
         sh = QHBoxLayout()
         self.s_as = NumEdit(self.mat.sutherland_as, width=90)
         self.s_ts = NumEdit(self.mat.sutherland_ts, width=70)
@@ -214,16 +289,49 @@ class MaterialDialog(FluentDialog):
         w = QWidget()
         w.setLayout(sh)
         g.addWidget(w, r, 1, 1, 2)
+        self._fluid_only += [sl, w]
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setStyleSheet("color:#555;")
         self.body.addWidget(self.note)
-        for cb in (self.dens_method, self.mu_method):
+        for cb in (self.dens_method, self.mu_method, self.kind, self.cp_m, self.k_m):
             cb.currentIndexChanged.connect(self._update)
         self.btns["Change/Create"].clicked.connect(self._accept)
         self._update()
 
+    @property
+    def _solid(self) -> bool:
+        return self.kind.currentData() == "solid"
+
+    def _edit_profile(self, prop: str, title: str, unit: str):
+        method = self._method(prop)
+        key = f"{prop}_{'points' if method == 'piecewise-linear' else 'coeffs'}"
+        dlg = PropertyDialog(title, unit, method, getattr(self.mat, key), self)
+        if dlg.exec():
+            setattr(self.mat, key, dlg.values())
+            self._update()
+
+    def _method(self, prop: str) -> str:
+        return {"cp": self.cp_m, "k": self.k_m}[prop].currentData() if self._solid else "constant"
+
     def _update(self):
+        for prop, cb, value in (("cp", self.cp_m, self.cp), ("k", self.k_m, self.k)):
+            for i in range(1, cb.count()):          # fluids: constant only
+                cb.model().item(i).setEnabled(self._solid)
+            if not self._solid and cb.currentIndex() != 0:
+                cb.setCurrentIndex(0)
+            constant = self._method(prop) == "constant"
+            value.setEnabled(constant)
+            self._profile_btns[prop].setVisible(self._solid)
+            self._profile_btns[prop].setEnabled(not constant)
+        for widget in self._fluid_only:
+            widget.setVisible(not self._solid)
+        self.dens_method.setEnabled(not self._solid)
+        if self._solid:
+            self.dens_method.setCurrentIndex(self.dens_method.findData("constant"))
+            self.dens.setEnabled(True)
+            self.note.setText(self._solid_note())
+            return
         dm = self.dens_method.currentData()
         self.dens.setEnabled(dm in ("constant", "boussinesq"))
         self.beta.setEnabled(dm == "boussinesq")
@@ -231,8 +339,7 @@ class MaterialDialog(FluentDialog):
         self.mu.setEnabled(not suth)
         self.s_as.setEnabled(suth)
         self.s_ts.setEnabled(suth)
-        for w in (self.cp, self.k, self.mw):
-            w.setEnabled(True)
+        self.mw.setEnabled(True)
         txt = []
         if dm != "constant" and not self.energy:
             txt.append("Note: this density method requires the Energy equation (Models > Energy).")
@@ -240,12 +347,33 @@ class MaterialDialog(FluentDialog):
             txt.append("Energy is off: only density and viscosity are used (nu = mu / rho).")
         self.note.setText("\n".join(txt))
 
+    def _solid_note(self) -> str:
+        trial = copy.deepcopy(self.mat)
+        trial.cp_method, trial.k_method = self._method("cp"), self._method("k")
+        if not solidprops.varies(trial):
+            return "Constant values: enter them at the expected metal temperature."
+        txt = []
+        for prop, label in solidprops.LABELS.items():
+            try:
+                solidprops.coefficients(trial, prop)
+                deviation = solidprops.fit_deviation(trial, prop)
+            except ValueError as exc:
+                txt.append(str(exc))
+                continue
+            if getattr(trial, f"{prop}_method") == "piecewise-linear":
+                txt.append(f"{label}: the written polynomial differs from the points by at most "
+                           f"{deviation:.2%}.")
+        if trial.cp_method != "constant":
+            txt.append("Steady cases use Cp at the initial temperature: their solution does not "
+                       "depend on Cp.")
+        return "\n".join(txt)
+
     def _database(self):
         dlg = FluentDialog("MSH Database Materials", self, buttons=("Copy", "Close"))
         lst = QListWidget()
-        for n in FLUIDS:
+        for n in SOLIDS if self._solid else FLUIDS:
             lst.addItem(n)
-        dlg.body.addWidget(QLabel("Fluid Materials"))
+        dlg.body.addWidget(QLabel("Solid Materials" if self._solid else "Fluid Materials"))
         dlg.body.addWidget(lst)
         lst.setCurrentRow(0)
         dlg.btns["Copy"].clicked.connect(dlg.accept)
@@ -253,6 +381,8 @@ class MaterialDialog(FluentDialog):
             m = Material.from_db(lst.currentItem().text())
             m.density_method = self.dens_method.currentData()
             self.mat = m
+            set_combo(self.cp_m, m.cp_method)
+            set_combo(self.k_m, m.k_method)
             self.name.setText(m.name)
             self.dens.setValue(m.density)
             self.cp.setValue(m.cp)
@@ -268,11 +398,13 @@ class MaterialDialog(FluentDialog):
 
     def result(self) -> Material:
         m = self.mat
-        m.name = self.name.text().strip() or "fluid-material"
+        m.kind = self.kind.currentData()
+        m.name = self.name.text().strip() or f"{m.kind}-material"
         m.density_method = self.dens_method.currentData()
         m.density = self.dens.value()
         m.cp = self.cp.value()
         m.k = self.k.value()
+        m.cp_method, m.k_method = self._method("cp"), self._method("k")
         m.viscosity_method = self.mu_method.currentData()
         m.mu = self.mu.value()
         m.molweight = self.mw.value()
@@ -285,9 +417,36 @@ class MaterialDialog(FluentDialog):
 # ====================================================================== #
 # Cell zone
 # ====================================================================== #
+def _material_row(names: QComboBox, edit) -> QWidget:
+    """Material drop-down with Fluent's 'Edit...' button. edit(name) returns the new name."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.addWidget(names, 1)
+    if edit is None:
+        return w
+    b = QPushButton("Edit...")
+
+    def run():
+        name = names.currentData()
+        new = edit(name) if name else None
+        if new and new != name:
+            if names.findData(new) < 0:
+                names.addItem(new, new)
+            names.removeItem(names.findData(name))
+            set_combo(names, new)
+        names.currentIndexChanged.emit(names.currentIndex())
+    b.clicked.connect(run)
+    names.currentIndexChanged.connect(lambda *_: b.setEnabled(bool(names.currentData())))
+    b.setEnabled(bool(names.currentData()))
+    h.addWidget(b)
+    return w
+
+
 class CellZoneDialog(FluentDialog):
-    def __init__(self, zone: CellZone, materials: list[str], energy: bool, parent=None):
-        super().__init__("Fluid", parent, buttons=("Apply", "Close"),
+    def __init__(self, zone: CellZone, materials: list[str], energy: bool, parent=None,
+                 edit_solid=None):
+        super().__init__("Solid" if zone.is_solid else "Fluid", parent, buttons=("Apply", "Close"),
                          help_text="Energy source terms are written as a scalarSemiImplicitSource "
                                    "fvOption (volumeMode specific, W/m3) on the cell zone "
                                    "(or all cells when the mesh has no cell zones).")
@@ -298,11 +457,26 @@ class CellZoneDialog(FluentDialog):
         self.name.setReadOnly(True)
         f.addRow("Zone Name", self.name)
         self.mat = combo([(m, m) for m in materials], self.z.material)
-        f.addRow("Material Name", self.mat)
+        f.addRow("Material Name", _material_row(self.mat, edit_solid if self.z.is_solid else None))
+        self.t0 = None
+        if self.z.is_solid:
+            if self.z.material_assumed:
+                note = QLabel(f"'{self.z.material}' was assigned as an assumption. Apply confirms "
+                              "the selected material.")
+                note.setWordWrap(True)
+                note.setStyleSheet("color:#9c5700;")
+                f.addRow("", note)
+            self.t0 = NumEdit(self.z.initial_temperature, minimum=0)
+            f.addRow("Initial Temperature (0 = Initialization)", with_unit(self.t0, "K"))
         self.src = QCheckBox("Source Terms")
         self.src.setChecked(self.z.source_enabled)
         self.src.setEnabled(energy)
         f.addRow("", self.src)
+        self.fixed = None
+        if self.z.is_solid:
+            self.fixed = QCheckBox("Fixed Values")
+            self.fixed.setChecked(self.z.fixed_values)
+            f.addRow("", self.fixed)
         tabs = QTabWidget()
         self.body.addWidget(tabs)
         st = QWidget()
@@ -310,7 +484,19 @@ class CellZoneDialog(FluentDialog):
         self.q = NumEdit(self.z.energy_source)
         sl.addRow("Energy source", with_unit(self.q, "W/m3"))
         tabs.addTab(st, "Source Terms")
-        for t in ("Porous Zone", "Reaction", "Fixed Values", "Multiphase"):
+        if self.z.is_solid:
+            fixed = QWidget()
+            fl = QFormLayout(fixed)
+            self.fixed_t = NumEdit(self.z.fixed_temperature, minimum=0)
+            fl.addRow("Temperature", with_unit(self.fixed_t, "K"))
+            note = QLabel("Holds the whole zone at this temperature (fixedTemperatureConstraint).")
+            note.setWordWrap(True)
+            fl.addRow(note)
+            tabs.addTab(fixed, "Fixed Values")
+            fixed.setEnabled(self.z.fixed_values)
+            self.fixed.toggled.connect(fixed.setEnabled)
+        for t in ("Reference Frame", "Mesh Motion") if self.z.is_solid else \
+                ("Porous Zone", "Reaction", "Fixed Values", "Multiphase"):
             w = QLabel("Not available in this version.")
             w.setAlignment(Qt.AlignCenter)
             tabs.addTab(w, t)
@@ -321,6 +507,10 @@ class CellZoneDialog(FluentDialog):
         self.z.material = self.mat.currentData()
         self.z.source_enabled = self.src.isChecked()
         self.z.energy_source = self.q.value()
+        if self.t0 is not None:
+            self.z.initial_temperature = self.t0.value()
+            self.z.fixed_values = self.fixed.isChecked()
+            self.z.fixed_temperature = self.fixed_t.value()
         return self.z
 
 
@@ -339,7 +529,11 @@ pressure-inlet   p: totalPressure (gauge total pressure), U: pressureInletOutlet
 pressure-outlet  p: fixedValue (gauge), U/T/k/eps/omega: inletOutlet (backflow values)
 wall             U: noSlip / fixedValue (moving) / slip (zero shear)
                  T: zeroGradient (q=0), externalWallHeatFluxTemperature (flux or
-                    convection h, T_inf), fixedValue (temperature)
+                    convection h, T_inf, external radiation), fixedValue (temperature)
+                 Wall thickness, material and heat generation are reduced to an
+                    equivalent coefficient and temperature
+coupled wall     T: turbulentTemperatureCoupledBaffleMixed, or fgmCoupledTemperature and
+                    fgmCoupledEnthalpy (ha) with the FGM solvers
 Turbulence       Intensity + Length Scale / Hydraulic Diameter ->
                    turbulentIntensityKineticEnergyInlet + turbulentMixingLength...Inlet
                  Intensity + Viscosity Ratio -> fixedValue k, epsilon / omega computed
@@ -349,7 +543,10 @@ Pressures are gauge values relative to the operating pressure (as in MSH)."""
 
 class BoundaryDialog(FluentDialog):
     def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
-                 fgm: bool = False, table=None, dpm=None):
+                 fgm: bool = False, table=None, dpm=None, solid: bool = False,
+                 adjacent: str = "", shadow: str = "", solids=None, edit_solid=None):
+        """`adjacent`: cell zone of the boundary; `shadow`: other side of a two-sided wall;
+        `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one."""
         super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
                          help_text=BC_HELP)
         self.bc = copy.deepcopy(bc)
@@ -358,21 +555,30 @@ class BoundaryDialog(FluentDialog):
         self.fgm = fgm
         self.table = table
         self.dpm = dpm
+        self.solid = solid
+        self.solids = solids or (lambda: {})
+        self.edit_solid = edit_solid
         f = QFormLayout()
         self.body.addLayout(f)
-        name = QLineEdit(bc.name)
-        name.setReadOnly(True)
-        f.addRow("Zone Name", name)
+        for label, text in (("Zone Name", bc.name), ("Adjacent Cell Zone", adjacent),
+                            ("Shadow Face Zone", shadow)):
+            if text:
+                line = QLineEdit(text)
+                line.setReadOnly(True)
+                f.addRow(label, line)
         self.tabs = QTabWidget()
         self.body.addWidget(self.tabs)
         self._build_momentum()
+        self.tabs.setTabEnabled(0, not solid)
         self._build_thermal()
+        if solid:
+            self.tabs.setCurrentIndex(1)
         tabs = ("Radiation", "Species", "DPM", "Multiphase", "UDS")
         for t in tabs:
             if t == "Species" and self.fgm:
                 self._build_species()
                 continue
-            if t == "DPM":
+            if t == "DPM" and not self.solid:
                 self._build_dpm()
                 continue
             w = QLabel("Not available in this version.")
@@ -506,18 +712,19 @@ class BoundaryDialog(FluentDialog):
             tl = QVBoxLayout(tg)
             self.tcond = QButtonGroup(self)
             self.tc_radios = {}
+            allowed = self._thermal_conditions()
             for key, label in (("heat-flux", "Heat Flux"), ("temperature", "Temperature"),
-                               ("convection", "Convection")):
+                               ("convection", "Convection"), ("radiation", "Radiation"),
+                               ("mixed", "Mixed"), ("coupled", "Coupled")):
                 r = QRadioButton(label)
+                r.setEnabled(key in allowed)
+                if key not in allowed:
+                    r.setToolTip(self._why_not(key))
                 self.tcond.addButton(r)
                 self.tc_radios[key] = r
                 tl.addWidget(r)
-            for key, label in (("radiation", "Radiation"), ("mixed", "Mixed"),
-                               ("coupled", "via System Coupling")):
-                r = QRadioButton(label)
-                r.setEnabled(False)
-                tl.addWidget(r)
             self.tc_radios[b.thermal_condition].setChecked(True)
+            tl.addStretch(1)
             h = QHBoxLayout()
             h.addWidget(tg)
             vals = QFormLayout()
@@ -529,18 +736,37 @@ class BoundaryDialog(FluentDialog):
             vals.addRow("Heat Transfer Coefficient", with_unit(self.htc, "W/m2-K"))
             self.tinf = NumEdit(b.free_stream_temperature)
             vals.addRow("Free Stream Temperature", with_unit(self.tinf, "K"))
-            self.wthk = NumEdit(b.wall_thickness)
-            vals.addRow("Wall Thickness", with_unit(self.wthk, "m"))
-            self.wk = NumEdit(b.wall_conductivity)
-            vals.addRow("Wall Conductivity", with_unit(self.wk, "W/m-K"))
+            self.emis = NumEdit(b.external_emissivity)
+            vals.addRow("External Emissivity", self.emis)
+            self.trad = NumEdit(b.external_radiation_temperature)
+            vals.addRow("External Radiation Temperature", with_unit(self.trad, "K"))
             vw = QWidget()
             vw.setLayout(vals)
             h.addWidget(vw, 1)
             v.addLayout(h)
+
+            layer = QFormLayout()
+            self.wmat = combo([("", "(conductivity below)")] + [(n, n) for n in self.solids()],
+                              b.wall_material)
+            layer.addRow("Material Name", _material_row(self.wmat, self.edit_solid))
+            self.wk = NumEdit(b.wall_conductivity)
+            layer.addRow("Wall Conductivity", with_unit(self.wk, "W/m-K"))
+            self.wthk = NumEdit(b.wall_thickness)
+            layer.addRow("Wall Thickness", with_unit(self.wthk, "m"))
+            self.wgen = NumEdit(b.wall_heat_generation)
+            layer.addRow("Heat Generation Rate", with_unit(self.wgen, "W/m3"))
+            v.addLayout(layer)
+            shell = QCheckBox("Shell Conduction")
+            shell.setEnabled(False)
+            shell.setToolTip("Not available: the solver conducts heat through a thin wall, not along "
+                             "it. Mesh the metal as a solid region instead.")
+            v.addWidget(shell)
+            self.thermal_note = QLabel()
+            self.thermal_note.setWordWrap(True)
+            v.addWidget(self.thermal_note)
             self.tcond.buttonToggled.connect(lambda *_: self._thupdate())
+            self.wmat.currentIndexChanged.connect(lambda *_: self._thupdate())
             self._thupdate()
-            v.addWidget(QLabel("Heat flux 0 W/m2 = adiabatic wall (zeroGradient). Wall thickness "
-                               "adds a conduction resistance (thicknessLayers/kappaLayers)."))
         else:
             v.addWidget(QLabel("No thermal inputs for this boundary type."))
         v.addStretch(1)
@@ -553,13 +779,21 @@ class BoundaryDialog(FluentDialog):
         b = self.bc
         w = QWidget()
         v = QVBoxLayout(w)
-        if b.zone_type == "symmetry":
-            v.addWidget(QLabel("Particles reflect specularly at symmetry planes\n"
-                               "(handled by the particle tracking; no input)."))
+        from ...core.model import DPMModel, is_particle_constraint
+        if is_particle_constraint(b):
+            if b.zone_type == "symmetry" or b.mesh_type in ("symmetry", "symmetryPlane"):
+                text = ("Particles reflect specularly at symmetry planes\n"
+                        "(handled by the particle tracking; no input).")
+            elif b.zone_type == "cyclic" or b.mesh_type.startswith("cyclic"):
+                text = ("Particles that reach a periodic zone continue from the\n"
+                        "neighbour periodic zone with their velocity transformed\n"
+                        "(handled by the particle tracking; no input).")
+            else:
+                text = "Handled by the particle tracking; no input."
+            v.addWidget(QLabel(text))
             v.addStretch(1)
             self.tabs.addTab(w, "DPM")
             return
-        from ...core.model import DPMModel
         dpm = self.dpm if self.dpm is not None else DPMModel()
         cur = dpm.boundary_interaction(b)
         g = group("Discrete Phase Model Conditions")
@@ -610,7 +844,7 @@ class BoundaryDialog(FluentDialog):
 
     def dpm_result(self) -> dict | None:
         """Particle condition of this zone, or None when the zone has none."""
-        if not hasattr(self, "dpm_type"):
+        if self.solid or not hasattr(self, "dpm_type"):
             return None
         clip = lambda x: min(max(float(x), 0.0), 1.0)  # noqa: E731
         return {"type": self.dpm_type.currentData(), "normal": clip(self.dpm_normal.value()),
@@ -668,14 +902,47 @@ class BoundaryDialog(FluentDialog):
         except Exception as exc:  # noqa: BLE001
             self.sp_info.setText(f"<span style='color:#b00'>{exc}</span>")
 
+    def _thermal_conditions(self) -> tuple[str, ...]:
+        """Conditions the solver can apply to this wall."""
+        if self.bc.is_interface:
+            return "heat-flux", "temperature", "coupled"
+        if self.fgm:
+            return "heat-flux", "temperature"
+        return "heat-flux", "temperature", "convection", "radiation", "mixed"
+
+    def _why_not(self, key: str) -> str:
+        if key == "coupled":
+            return "Only for a wall between two cell zones."
+        if self.bc.is_interface:
+            return "Not available for a wall between two cell zones."
+        return "Not available for gas walls with the FGM solvers."
+
     def _thupdate(self):
         c = next(k for k, r in self.tc_radios.items() if r.isChecked())
-        self.q.setEnabled(c == "heat-flux")
+        radiating = c in ("radiation", "mixed")
+        self.q.setEnabled(c == "heat-flux" and not self.fgm)
         self.tw.setEnabled(c == "temperature")
-        self.htc.setEnabled(c == "convection")
-        self.tinf.setEnabled(c == "convection")
-        self.wthk.setEnabled(c == "convection")
-        self.wk.setEnabled(c == "convection")
+        self.htc.setEnabled(c in ("convection", "mixed"))
+        self.tinf.setEnabled(c in ("convection", "mixed"))
+        self.emis.setEnabled(radiating)
+        self.trad.setEnabled(radiating)
+        # the FGM enthalpy condition of a gas wall knows a layer on a coupled wall only
+        layer = c == "coupled" or not (radiating or self.fgm)
+        self.wthk.setEnabled(layer)
+        self.wmat.setEnabled(layer)
+        mat = self.solids().get(self.wmat.currentData())
+        if mat is not None:
+            self.wk.setValue(mat.k)
+        self.wk.setEnabled(layer and mat is None)
+        self.wgen.setEnabled(layer and c != "coupled")
+        self.thermal_note.setText({
+            "heat-flux": "0 W/m2 = adiabatic wall. Positive values heat the cell zone.",
+            "coupled": "Temperature and heat flux are continuous between the two zones. A wall "
+                       "thickness adds a thin layer (coating, deposit) to both sides.",
+            "radiation": "Radiation from the outer surface to the surroundings. It is not combined "
+                         "with a wall thickness.",
+            "mixed": "Convection and radiation from the outer surface. They are not combined with a "
+                     "wall thickness."}.get(c, "The condition is applied outside the wall thickness."))
 
     # ---------------------------------------------------------------- #
     def result(self) -> BoundaryCondition:
@@ -703,7 +970,11 @@ class BoundaryDialog(FluentDialog):
             b.htc = self.htc.value()
             b.free_stream_temperature = self.tinf.value()
             b.wall_thickness = self.wthk.value()
+            b.wall_material = self.wmat.currentData() or ""
             b.wall_conductivity = self.wk.value()
+            b.wall_heat_generation = self.wgen.value()
+            b.external_emissivity = self.emis.value()
+            b.external_radiation_temperature = self.trad.value()
         if hasattr(self, "tspec"):
             b.turb_spec = self.tspec.currentData()
             b.turb_intensity = self.ti.value()

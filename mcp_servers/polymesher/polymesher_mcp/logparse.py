@@ -188,6 +188,21 @@ def parse_log_lines(lines: Iterable[str], *, finished: bool | None = None, cance
             if m.group(5) is not None:
                 quality["violations"]["cells_below_limits"] = _i(m, 5)
             continue
+        if s.startswith("[CHECKMESH]"):   # (polyMesher v33.8) checkMesh errors with OpenFOAM's definitions
+            kv = dict(t.split("=", 1) for t in s.split()[1:] if "=" in t)
+            def _n(k, cast=int):
+                try:
+                    return cast(kv[k])
+                except (KeyError, ValueError):
+                    return None
+            quality["checkmesh"] = {
+                "cell_determinant_min": _n("det_min", float), "under_determined_cells": _n("det_alti"),
+                "under_determined_layer_cells": _n("det_alti_bl"), "concave_cells": _n("icbukey_hucre"),
+                "concave_layer_cells": _n("icbukey_hucre_bl"), "interpolation_weight_min": _n("agirlik_min", float),
+                "low_weight_faces": _n("agirlik_alti"), "low_weight_layer_faces": _n("agirlik_alti_bl"),
+                "face_tets": _n("yuz_tet"), "concave_faces": _n("icbukey_yuz"), "concave_angle_max": _n("icbukey_aci_max", float),
+                "errors": _n("hata"), "required": kv.get("zorunlu") == "evet"}
+            continue
         m = _NEG_RE.search(s)
         if m:
             quality["negative_volumes"], quality["negative_face_pyramids"] = int(m.group(1)), int(m.group(2))

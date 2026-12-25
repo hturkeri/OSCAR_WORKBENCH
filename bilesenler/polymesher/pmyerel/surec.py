@@ -46,6 +46,7 @@ def program_sha(exe) -> str:
 def calistir(exe, argumanlar, cwd, *, gunluk=None, ortam: dict | None = None, zaman_asimi: float | None = None, iptal=None):
     """Dönüş: (çıkış kodu, süre [s]). Çıktı (stdout + stderr) `gunluk` dosyasına yazılır. iptal(): True dönerse süreç öldürülür."""
     env = os.environ.copy()
+    env.setdefault("MIMESH_HIBRIT", "1")   # mimesh'in kendi tet adımı dar kanallı bölgede bitmeyebiliyor; gmsh'i etkilemez
     if ortam:
         env.update({k: str(v) for k, v in ortam.items()})
     ek = {}

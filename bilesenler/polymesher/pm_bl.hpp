@@ -1522,6 +1522,11 @@ struct Params
     bool constant = false;
     double constLastRatio = 0;     // > 0: last layer ~ this x L_b (per-column growth); <= 0: the 'growth' value everywhere
     double constMaxGrowth = 0;     // > 0: upper bound of the per-column growth
+    // (v35) layerConstant, stair at sharp edges / where N x h_1 does not fit: instead of compressing the N layers below
+    // h_1 the column keeps h_1 and drops its upper layers (n = floor(allowed / h_1) layers of h_1; none: the column
+    // ends), and a sharp-edge column (direction nearly tangential to a wall face) ends as without layerConstant.  The
+    // thickness ramp takes the neighbours down layer by layer.  Columns that fit N x h_1 are not touched.  false: v34.
+    bool constDrop = false;
     // FirstHeight mode: h_1 = firstHRel x reference L_b of all BL wall nodes (one value for the whole surface; < 0: off)
     double firstHRel = -1;
     int firstHRef = 0;             // reference of firstHRel: 0 median L_b, 1 smallest L_b, 2 mean L_b
@@ -1529,6 +1534,16 @@ struct Params
     // Paired columns are kept exact images of each other (profile, direction, fitted heights, level positions) and
     // paired non-BL nodes get image positions on the core boundary, so the prism side faces and the core boundary on
     // the two periodic sides match.  Empty: no periodic patches (output unchanged).
+    // (v33.8) checkMesh cell determinant guard (0: off).  A thin polygonal prism cell of height h on a wall of local
+    // edge length ~L_b has an OpenFOAM cell determinant below 0.001 once L_b / h exceeds ~30 for a layer between two
+    // layers (both caps are internal faces) and ~56 for the first layer (its wall face does not count); regular 5- to
+    // 7-gon prisms: 29.9 .. 37.5 and 56 .. 75.  With detAspectInner > 0 every column whose layer 2 would exceed
+    // L_b / h_2 > detAspectInner gets the growth r = L_b / (detAspectInner h_1) (at most detMaxGrowth), h_1 and N kept.
+    // The first layer cannot be thickened (h_1 is the user's): columns with L_b / h_1 > detAspectFirst are counted and
+    // the wall face size that would remove them is reported.
+    double detAspectInner = 0;
+    double detAspectFirst = 0;
+    double detMaxGrowth = 2.5;
     struct PeriodicMap
     {
         double R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -1600,6 +1615,8 @@ struct Column
     int junction = 0;          // number of non-BL boundary directions at the node (0: wall interior)
     bool joint = false;        // layerNarrowEdges: common direction of nearby sharp edges (kept by the smoothing)
     double Tsmooth = 0;        // layerThicknessSmooth: requested total before the smoothing (0: not applied)
+    int detRaised = 0;         // (v33.8) determinant guard: 1 growth raised, 2 raised but capped (detMaxGrowth)
+    double detGrowth = 0;      // the raised growth
     std::vector<int> slideFaces[2]; // CAD faces the column slides on
     // gap record [18]
     int oppTri = -1;           // selected opposite face
@@ -1648,9 +1665,11 @@ struct Result
     long nSqueezeEnded = 0;                   // layerJunctionThinning: squeezed columns whose layers were ended
     long nSqueezeWouldEnd = -1;               // Params::squeezeCount: columns squeezeEnd would end (-1: not counted)
     double h1Used = 0;                        // first height actually requested (FirstHeight / LastRatio; resolved firstHRel)
+    long nDetRaised = 0, nDetCapped = 0, nDetFirst = 0; // (v33.8) determinant guard
     double h1RefLb = 0;                       // firstHRel: the reference L_b
     // layerConstant: final state of the columns
     long nConstFull = 0, nConstGrowthLowered = 0, nConstCompressed = 0, nConstUnavoidable = 0, nConstSharpKept = 0;
+    long nConstDropped = 0, nConstDroppedAll = 0; // Params::constDrop: columns with fewer than N layers / of them with none
     double constGrowthMin = 0, constGrowthMax = 0; // realised growth rates (columns with N layers)
     std::vector<std::string> log; // decisions in the order they were taken
 };
@@ -1812,21 +1831,40 @@ private:
                 const double last = P.mode == Mode::LastRatio ? P.value : P.constLastRatio;
                 double r = last > 0 ? blm::lastRatioGrowth(h1Fixed, last * c.LbUsed, P.N) : P.growth;
                 if (P.constMaxGrowth > 0) r = std::min(r, P.constMaxGrowth);
+                r = detGrowth(c, h1Fixed, r);
                 c.hReq = blm::layerHeights(h1Fixed, std::max(1.0, r), P.N);
                 c.h = c.hReq, c.n = P.N;
                 continue;
             }
             if (P.mode == Mode::LastRatio)
             {
-                c.hReq = blm::layerHeights(P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N), P.N);
+                c.hReq = blm::layerHeights(P.firstH, detGrowth(c, P.firstH, blm::lastRatioGrowth(P.firstH, P.value * c.LbUsed, P.N)), P.N);
                 c.h = c.hReq, c.n = P.N;
                 continue;
             }
             const double h1 = P.mode == Mode::FirstHeight   ? h1Fixed
                               : P.mode == Mode::AspectRatio ? blm::firstHeightFromAspect(c.LbUsed, P.value)
                                                             : blm::firstHeightFromTransition(c.LbUsed, P.value, P.growth, P.N);
-            c.hReq = blm::layerHeights(h1, P.growth, P.N);
+            c.hReq = blm::layerHeights(h1, P.mode == Mode::FirstHeight ? detGrowth(c, h1, P.growth) : P.growth, P.N);
             c.h = c.hReq, c.n = P.N;
+        }
+        if (P.detAspectInner > 0 || P.detAspectFirst > 0)
+        {
+            long nRaised = 0, nCapped = 0, nFirst = 0;
+            double rMax = 0, lbFirstMin = 1e300;
+            for (auto& c : R.col)
+            {
+                nRaised += c.detRaised > 0, nCapped += c.detRaised == 2, rMax = std::max(rMax, c.detGrowth);
+                if (P.detAspectFirst > 0 && c.hReq.size() && c.LbUsed > P.detAspectFirst * c.hReq[0]) ++nFirst, lbFirstMin = std::min(lbFirstMin, c.LbUsed);
+            }
+            R.nDetRaised = nRaised, R.nDetCapped = nCapped, R.nDetFirst = nFirst;
+            char buf[420];
+            std::snprintf(buf, sizeof buf,
+                          "checkMesh determinant guard: %ld columns got a larger growth so that L_b / h_2 <= %g (largest growth %.3g; %ld of them "
+                          "capped at %g and still beyond); %ld columns have L_b / h_1 > %g (first layer: determinant < 0.001 expected; wall faces "
+                          "of size <= %.4g there would avoid it)", nRaised, P.detAspectInner, rMax, nCapped, P.detMaxGrowth, nFirst, P.detAspectFirst,
+                          nFirst ? P.detAspectFirst * (R.h1Used > 0 ? R.h1Used : lbFirstMin / P.detAspectFirst) : 0.0);
+            R.log.push_back(buf);
         }
         if (P.thickSmoothSlope > 0) smoothThickness(R);
         syncProfile(R);
@@ -2026,7 +2064,7 @@ private:
             {
                 // layerConstant: a sharp-edge column keeps its N layers (thin: the fit gives it the smallest stack,
                 // N x h_1, the ramp blends the neighbours); only a column without any usable direction ends
-                if (!P.constant || c.q <= 0) { terminate(c, c.q <= 0 ? R_NoDirection : R_SharpEdge); continue; }
+                if (!P.constant || c.q <= 0 || P.constDrop) { terminate(c, c.q <= 0 ? R_NoDirection : R_SharpEdge); continue; }
                 c.reasons |= R_SharpEdge;
             }
             // path factor (path length = factor x height):
@@ -2261,6 +2299,12 @@ private:
             R.constGrowthMin = 1e300, R.constGrowthMax = 0;
             for (auto& c : R.col)
             {
+                const size_t ciS = size_t(&c - R.col.data());
+                if (ciS < stairMark_.size() && stairMark_[ciS] && c.n < P.N)
+                {
+                    ++R.nConstDropped, R.nConstDroppedAll += c.n == 0;
+                    continue;
+                }
                 if (c.n == 0) { ++R.nConstUnavoidable; continue; }
                 if (c.reasons & R_SharpEdge) ++R.nConstSharpKept;
                 if (c.reasons & R_FirstConflict) { ++R.nConstCompressed; continue; }
@@ -2279,6 +2323,13 @@ private:
                           R.h1Used, P.N, long(R.col.size()) - R.nConstUnavoidable, R.col.size(), R.nConstFull, R.nConstGrowthLowered,
                           R.nConstCompressed, R.nConstSharpKept, R.constGrowthMin, R.constGrowthMax, R.nConstUnavoidable);
             R.log.push_back(buf);
+            if (P.constDrop && R.nConstDropped > 0)
+            {
+                std::snprintf(buf, sizeof buf,
+                              "layerConstant stair: %ld columns around a sharp concave edge, where N x h_1 does not fit, keep h_1 and drop "
+                              "upper layers (%ld of them have no layer left)", R.nConstDropped, R.nConstDroppedAll);
+                R.log.push_back(buf);
+            }
         }
         R.ok = true;
     }
@@ -2319,7 +2370,21 @@ private:
         return f;
     }
     static constexpr unsigned kConstEnd = R_NoDirection | R_JunctionCorner | R_JunctionTangent | R_PointContact; // layerConstant: no direction at all
+    const bool perEndExact_ = !(std::getenv("PM_BL_PER_ENDSYNC") && std::getenv("PM_BL_PER_ENDSYNC")[0] == '0');
+    std::vector<char> stairMark_; // (v35) per column: in the stair region of the last fit (empty: no sharp-edge column)
+    unsigned constEnd() const { return P.constDrop ? (kConstEnd | R_SharpEdge) : kConstEnd; } // (v35) stair: sharp-edge columns end too
 
+    // (v33.8) growth of a column raised so that layer 2 keeps L_b / h_2 <= detAspectInner (checkMesh cell determinant)
+    double detGrowth(Column& c, double h1, double r) const
+    {
+        if (!(P.detAspectInner > 0) || P.N < 2 || !(h1 > 0)) return r;
+        const double need = c.LbUsed / (P.detAspectInner * h1);
+        if (need <= r) return r;
+        const double rr = std::min(need, std::max(r, P.detMaxGrowth));
+        c.detRaised = rr < need * (1 - 1e-12) ? 2 : 1;
+        c.detGrowth = rr;
+        return rr;
+    }
     // ---- (v33.8) periodic pairs: the two sides of a periodic pair are built as exact images of each other
     std::vector<std::array<int, 3>> perCol, perNode; // column pairs (ca, cb, map) / non-BL node pairs (a, b, map)
     V3 perVec(int m, V3 v, bool inv = false) const
@@ -2445,6 +2510,15 @@ private:
             Column &A = R.col[size_t(pr[0])], &B = R.col[size_t(pr[1])];
             for (size_t k = 1; k < A.pos.size() && k < B.pos.size(); ++k)
             {
+                // (v35) a level above the last layer of both columns repeats the level below it exactly.  Averaging it with
+                // the image left a round-off step (~1e-14) between the levels of an ended column: prismOk then saw a column
+                // edge of non-zero length and arbitrary direction, an 'invalid prism' no thinning could remove (BL fail
+                // after 12 rounds, aerojet_kaba_bl).  PM_BL_PER_ENDSYNC=0: the v34 averaging.
+                if (perEndExact_ && int(k) > A.n && int(k) > B.n)
+                {
+                    A.pos[k] = A.pos[k - 1], B.pos[k] = B.pos[k - 1];
+                    continue;
+                }
                 const V3 pa = 0.5 * (A.pos[k] + perPtInv(pr[2], B.pos[k]));
                 A.pos[k] = pa, B.pos[k] = perPt(pr[2], pa);
             }
@@ -2611,7 +2685,7 @@ private:
             Column& c = R.col[ci];
             if (P.constant)
             {
-                if (c.reasons & kConstEnd) limit(ci, 0, 0);
+                if (c.reasons & constEnd()) limit(ci, 0, 0);
                 else if (c.reasons & R_SharpEdge) limit(ci, P.N * c.hReq[0], 0); // smallest stack: N layers of h_1
             }
             else if (c.reasons & (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_Pinch | R_PointContact)) limit(ci, 0, 0);
@@ -2627,7 +2701,7 @@ private:
             if (c.oppTri < 0 || allowed[ci] <= 0) continue;
             c.Tself = c.totalReq() * c.pathFactor;
             c.Topp = 0;
-            const unsigned ended = P.constant ? kConstEnd : (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_PointContact);
+            const unsigned ended = P.constant ? constEnd() : (R_NoDirection | R_SharpEdge | R_JunctionCorner | R_JunctionTangent | R_PointContact);
             for (int nd : c.oppNodeList)
             {
                 const int j = R.colOf[nd];
@@ -2721,6 +2795,29 @@ private:
                 }
             }
         }
+        // (v35) layerConstant stair region: the columns where N x h_1 does not fit that are connected, through such columns,
+        // to an ended sharp-edge column (the closing gap of a sharp concave edge).  A narrow gap without a sharp edge is
+        // not in it: there the N layers are compressed as before.
+        std::vector<char>& stair = stairMark_;
+        stair.clear();
+        if (P.constant && P.constDrop)
+        {
+            std::vector<int> stack;
+            for (int ci = 0; ci < nC; ++ci)
+                if ((R.col[ci].reasons & R_SharpEdge) && !(R.col[ci].reasons & kConstEnd))
+                {
+                    if (stair.empty()) stair.assign(size_t(nC), 0);
+                    stair[size_t(ci)] = 1, stack.push_back(ci);
+                }
+            while (!stack.empty())
+            {
+                const int ci = stack.back();
+                stack.pop_back();
+                for (int j : blNbr[ci])
+                    if (!stair[size_t(j)] && !(R.col[j].reasons & kConstEnd) && P.N * R.col[j].hReq[0] >= allowed[j])
+                        stair[size_t(j)] = 1, stack.push_back(j);
+            }
+        }
         for (int ci = 0; ci < nC; ++ci)
         {
             Column& c = R.col[ci];
@@ -2729,12 +2826,21 @@ private:
             {
                 // layerConstant: N layers, h_1 kept, the growth lowered; never fewer layers
                 c.reasons |= allowed[ci] < c.totalReq() ? cause[ci] : 0u;
-                if ((c.reasons & kConstEnd) || !(allowed[ci] > 0))
+                if ((c.reasons & constEnd()) || !(allowed[ci] > 0))
                 {
                     std::fill(c.h.begin(), c.h.end(), 0.0), c.n = 0;
                     continue;
                 }
                 const ConstFit f = constFit(c.hReq, allowed[ci]);
+                if (f.compressed && !stair.empty() && stair[size_t(ci)])
+                {
+                    // stair: h_1 kept, as many layers of h_1 as fit (fewer than N); none fits: the column ends
+                    const double h1 = c.hReq[0];
+                    const int n = std::max(0, std::min(P.N - 1, int(std::floor(allowed[ci] / h1 + 1e-9))));
+                    for (int i = 0; i < P.N; ++i) c.h[i] = i < n ? h1 : 0.0;
+                    c.n = n;
+                    continue;
+                }
                 c.h = f.h, c.n = P.N;
                 if (f.compressed) c.reasons |= R_FirstConflict;
                 continue;
@@ -2760,6 +2866,30 @@ private:
             if (fit.floorActive || (fit.terminated && gapLimited && allowed[ci] > 0)) c.reasons |= R_Floor;
             if (fit.firstKept) c.reasons |= R_FirstKept;
             if (fit.firstConflict) c.reasons |= R_FirstKept | R_FirstConflict;
+        }
+        if (!stair.empty())
+        {
+            // stair: neighbouring columns differ by at most one layer (a column next to a lower one drops its upper
+            // layers down to that count + 1); only columns around a dropped column are touched
+            std::set<std::pair<int, int>> low;
+            for (int ci = 0; ci < nC; ++ci)
+                if (stair[size_t(ci)] && R.col[ci].n < P.N) low.insert({R.col[ci].n, ci});
+            long nCap = 0;
+            while (!low.empty())
+            {
+                const auto [nv, ci] = *low.begin();
+                low.erase(low.begin());
+                if (nv > R.col[ci].n) continue;
+                for (int j : blNbr[ci])
+                {
+                    Column& o = R.col[j];
+                    if (o.n <= nv + 1 || (o.reasons & kConstEnd)) continue;
+                    for (int i = nv + 1; i < P.N; ++i) o.h[i] = 0.0;
+                    o.n = nv + 1, ++nCap;
+                    low.insert({o.n, j});
+                }
+            }
+            if (nCap && std::getenv("PM_BL_CONST_DROP_DIAG")) std::fprintf(stderr, "[BLDROP] step cap lowered %ld columns\n", nCap);
         }
     }
 
@@ -2847,6 +2977,28 @@ private:
             ++nBad, why |= R_InvalidPrism;
             for (int i = 0; i < 3; ++i)
                 if (R.col[ci[i]].n > 0 && !bad[ci[i]]) bad[ci[i]] = 1;
+            if (std::getenv("PM_BL_PRISM_DIAG"))
+            {
+                std::fprintf(stderr, "[BLPRISM] round %d tri %d patch-face %d:", R.rounds, t, S.triFace.empty() ? -1 : S.triFace[t]);
+                for (int i = 0; i < 3; ++i)
+                {
+                    const Column& c = R.col[ci[i]];
+                    std::fprintf(stderr, " | node %d n %d tot %.4g req %.4g allowed %.4g q %.3f junc %d edge %d reasons %s x (%.5g %.5g %.5g) top (%.5g %.5g %.5g)", c.node, c.n,
+                                 c.total(), c.totalReq(), c.allowed, c.q, c.junction, c.edgeKind, reasonText(c.reasons).c_str(), c.pos[0].x, c.pos[0].y, c.pos[0].z,
+                                 c.pos[size_t(P.N)].x, c.pos[size_t(P.N)].y, c.pos[size_t(P.N)].z);
+                }
+                for (int k = 1; k <= P.N; ++k)
+                {
+                    const V3 lo[3] = {R.col[ci[0]].pos[k - 1], R.col[ci[1]].pos[k - 1], R.col[ci[2]].pos[k - 1]};
+                    const V3 up[3] = {R.col[ci[0]].pos[k], R.col[ci[1]].pos[k], R.col[ci[2]].pos[k]};
+                    double w;
+                    const bool ok = prismOk(lo, up, w);
+                    const V3 nl = cross(lo[1] - lo[0], lo[2] - lo[0]), nu = cross(up[1] - up[0], up[2] - up[0]);
+                    std::fprintf(stderr, " || k %d ok %d worst %.4g flip %.4g", k, int(ok), w, dot(nu, nl) / (norm(nu) * norm(nl) + 1e-300));
+                    for (int i = 0; i < 3; ++i) std::fprintf(stderr, " up%d (%.6g %.6g %.6g)", i, up[i].x, up[i].y, up[i].z);
+                }
+                std::fprintf(stderr, "\n");
+            }
         }
         return nBad;
     }

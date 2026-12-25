@@ -17,7 +17,8 @@ class ParallelJobsTests(unittest.TestCase):
                                  mpi_bin=Path('mpi/bin'), environment=lambda: {}),
             case_dir=Path('.'), console=SimpleNamespace(write=Mock()),
             _solver_done=done)
-        writer = SimpleNamespace(solver='simpleSprayFGMFOAM', restart_time=None)
+        writer = SimpleNamespace(solver='simpleSprayFGMFOAM', restart_time=None,
+                                 region_args=lambda: [])
         jobs = MainWindow._parallel_solver_jobs(window, writer, 4)
         self.assertEqual([j.app for j in jobs], ['decomposePar', writer.solver])
         jobs[0].on_done(0)

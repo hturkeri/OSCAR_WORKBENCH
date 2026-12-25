@@ -660,6 +660,7 @@ struct EdgeCandStats
 struct FaceCandStats
 {
     long absolute = 0, relative = 0, prismRejected = 0, boundary = 0, tri = 0, quad = 0, polygon = 0;
+    long fixedPoints = 0; // small faces with only protected points: no merge path can pass, not in the list
 };
 struct SmoothStats
 {
@@ -841,6 +842,30 @@ public:
             data.resize(size_t(start[n]));
             for (size_t i = 0; i < n; ++i) std::copy(ptr(int(i)), ptr(int(i)) + len_[i], data.begin() + start[i]);
         }
+        release();
+    }
+    // The rows that are not 'dead', every entry renumbered through newId, as flat arrays in row order - written
+    // forwards inside this list's own storage (a row never starts before the end of the rows written so far while no
+    // row left its slot: compactable()), then moved out.  The list is empty afterwards.
+    bool compactable() const { return spill_.empty(); }
+    void compactInto(const std::vector<char>& dead, const std::vector<int>& newId, std::vector<int64_t>& start, std::vector<int>& data)
+    {
+        if (!compactable()) throw std::logic_error("RowList::compactInto: a row has a block of its own");
+        const size_t n = size();
+        int64_t w = 0;
+        size_t k = 0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (dead[i]) continue;
+            const int64_t b = start_[i]; // read before start_[k] (k <= i) is written
+            const int len = len_[i];
+            for (int j = 0; j < len; ++j) data_[size_t(w + j)] = newId[size_t(data_[size_t(b + j)])];
+            start_[k++] = w;
+            w += len;
+        }
+        start_[k] = w;
+        start_.resize(k + 1), data_.resize(size_t(w));
+        start.swap(start_), data.swap(data_);
         release();
     }
     bool operator==(const RowList& o) const
@@ -1694,6 +1719,14 @@ struct Work
                     ps.boundary++;
                     continue;
                 }
+                // every path of removeFace merges at least two points of the face; with all of them protected each path
+                // ends in protectionReject before anything is touched.  Leaving these faces out changes no result, and
+                // in a mesh with many thin layers they are nearly all of the candidates.
+                if (!prot.empty() && std::all_of(faces[f].begin(), faces[f].end(), [&](int v) { return prot[v] != 0; }))
+                {
+                    ps.fixedPoints++;
+                    continue;
+                }
                 out.push_back({A[f], f, why});
                 (why == 1 ? ps.absolute : ps.relative)++;
                 const size_t n = faces[f].size();
@@ -1714,6 +1747,7 @@ struct Work
             {
                 const FaceCandStats& p = pst[t];
                 st->absolute += p.absolute, st->relative += p.relative, st->prismRejected += p.prismRejected, st->boundary += p.boundary;
+                st->fixedPoints += p.fixedPoints;
                 st->tri += p.tri, st->quad += p.quad, st->polygon += p.polygon;
             }
         }

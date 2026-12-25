@@ -4,6 +4,7 @@
 #include "mimesh/mm_predicates.hpp"
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 
 using namespace pm::mimesh::pred;
@@ -173,6 +174,58 @@ int main()
             if ((__int128)x + (__int128)y != (__int128)A * B) ++badFma;
         }
         std::printf("INFO std::fma inexact in %d of 200000 products\n", badFma);
+    }
+    {
+        // static filter (staticOrient3d / staticInsphere): the same VALUE as the plain predicate for every call whose
+        // coordinate differences are within M: random points in a box of side M, nearly coplanar / cospherical ones
+        // (the filter must not decide them), and tiny tets in a large box (the filter decides nothing wrongly)
+        std::mt19937_64 g(99);
+        int bad3 = 0, bads = 0, fast3 = 0, fasts = 0, n3 = 0;
+        for (double M : {1.0, 1e-3, 250.0, 1e6})
+        {
+            const double s3 = staticOrient3d(M), s5 = staticInsphere(M);
+            std::uniform_real_distribution<double> U(0.0, M);
+            for (int i = 0; i < 60000; ++i)
+            {
+                double p[5][3];
+                const double scale = i % 3 == 0 ? 1.0 : (i % 3 == 1 ? 1e-3 : 1e-7); // small tets inside the large box
+                const double o[3] = {U(g) * (1 - scale), U(g) * (1 - scale), U(g) * (1 - scale)};
+                for (auto& q : p)
+                    for (int k = 0; k < 3; ++k) q[k] = o[k] + scale * U(g);
+                if (i % 5 == 0) // d in the plane of a, b, c up to rounding; e on the sphere up to rounding
+                {
+                    const double u = U(g) / M, v = U(g) / M;
+                    for (int k = 0; k < 3; ++k) p[3][k] = p[0][k] + u * (p[1][k] - p[0][k]) + v * (p[2][k] - p[0][k]);
+                    for (int k = 0; k < 3; ++k) p[4][k] = p[0][k];
+                    p[4][0] = p[0][0] + (p[1][0] - p[0][0]) * 1e-17;
+                }
+                const double a = orient3d(p[0], p[1], p[2], p[3]), b = orient3d(p[0], p[1], p[2], p[3], s3);
+                if (!(a == b)) ++bad3;
+                ++n3;
+                // filter taken: the determinant is beyond the static bound
+                const double c = insphere(p[0], p[1], p[2], p[3], p[4]), d = insphere(p[0], p[1], p[2], p[3], p[4], s5);
+                if (!(c == d)) ++bads;
+                if (std::abs(a) > s3) ++fast3;
+                if (std::abs(c) > s5) ++fasts;
+                // an infinite bound is the plain predicate
+                if (!(orient3d(p[0], p[1], p[2], p[3], std::numeric_limits<double>::infinity()) == a)) ++bad3;
+            }
+        }
+        char d[160];
+        std::snprintf(d, sizeof d, "orient3d: %d / %d decided by the static bound; insphere: %d", fast3, n3, fasts);
+        check("static filter: orient3d / insphere give the value of the plain predicate", bad3 + bads == 0, d);
+        check("static filter: decides part of the calls", fast3 > 0 && fasts > 0, d);
+        // the bound really is above the semi-static one: brute force over signs at the corners of the box
+        double worst = 0;
+        for (int m = 0; m < 512; ++m)
+        {
+            double q[3][3];
+            for (int i = 0; i < 9; ++i) q[i / 3][i % 3] = (m >> i & 1) ? 1.0 : -1.0;
+            const double perm = (std::abs(q[1][1] * q[2][2]) + std::abs(q[1][2] * q[2][1])) * std::abs(q[0][0]) + (std::abs(q[2][1] * q[0][2]) + std::abs(q[2][2] * q[0][1])) * std::abs(q[1][0]) +
+                                (std::abs(q[0][1] * q[1][2]) + std::abs(q[0][2] * q[1][1])) * std::abs(q[2][0]);
+            worst = std::max(worst, perm);
+        }
+        check("static filter: permanent at most 6 M^3", worst <= 6.0 && staticOrient3d(1.0) >= detail::kOrient3 * worst);
     }
     std::printf("\n%d checks: %d passed, %d failed\n", nPass + nFail, nPass, nFail);
     return nFail ? 1 : 0;

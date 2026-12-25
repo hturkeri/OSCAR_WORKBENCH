@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QThread, QSize
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QToolBar, QToolButton, QMenu,
                                QLabel, QApplication)
 
+from ..core import polymesh
 from ..core.mesh_preview import read_ascii_boundary
 from ..core.postfields import PostContext, compute, quantity
 from .cursor_zoom import CursorZoomInteractor
@@ -53,6 +54,7 @@ class CaseData:
         self.decomposed = False
         self.mesh_only = False
         self.clouds: dict[str, pv.PolyData] = {}
+        self.regions: dict[str, pv.UnstructuredGrid] = {}   # volumes of a multi-region case
 
     def foam_file(self) -> Path:
         f = self.case_dir / f"{self.case_dir.name}.foam"
@@ -132,19 +134,49 @@ class CaseData:
         else:
             self.time = None
         if surface_only:
-            reader.reader.SetPatchArrayStatus("internalMesh", 0)
+            for part in reader.patch_array_names:
+                if part.split("/")[-1] == "internalMesh":
+                    reader.reader.SetPatchArrayStatus(part, 0)
         if self.mesh_only:
             reader.disable_all_cell_arrays()
             reader.disable_all_point_arrays()
             reader.reader.DisableAllLagrangianArrays()
             for part in reader.patch_array_names:
-                if part.startswith("lagrangian/"):
+                if "lagrangian/" in part:
                     reader.reader.SetPatchArrayStatus(part, 0)
         else:
             reader.reader.EnableAllLagrangianArrays()
         mb = reader.read()
-        self.internal = mb["internalMesh"] if "internalMesh" in mb.keys() else None
         self.clouds = {}
+        self.patches = {}
+        self.regions = {}
+        regions = polymesh.read_regions(self.case_dir)
+        if regions:
+            names = {(p.region, p.patch): p.name
+                     for p in polymesh.region_patches(self.case_dir, regions)}
+            volumes = []
+            for region, kind in regions:
+                if region not in mb.keys() or mb[region] is None:
+                    continue
+                solid = kind == "solid"
+                volume = self._read_blocks(mb[region], solid,
+                                           lambda patch, r=region: names.get((r, patch), patch))
+                if volume is not None:
+                    self.regions[region] = volume
+                    volumes.append(volume)
+            self.internal = _merge_volumes(volumes)
+        else:
+            self.internal = self._read_blocks(mb)
+        names = set()
+        for ds in ([self.internal] if self.internal is not None else []) + \
+                list(self.patches.values()):
+            names |= set(ds.cell_data.keys())
+        self.fields = names
+        return self
+
+    def _read_blocks(self, mb, solid: bool = False, patch_name=lambda name: name):
+        """Add the clouds and patches of one mesh (region); returns its volume."""
+        internal = mb["internalMesh"] if "internalMesh" in mb.keys() else None
         def collect_clouds(block, prefix=""):
             if isinstance(block, pv.MultiBlock):
                 for name in block.keys():
@@ -153,7 +185,6 @@ class CaseData:
                 self.clouds[prefix] = block
         if "lagrangian" in mb.keys():
             collect_clouds(mb["lagrangian"])
-        self.patches = {}
         if "boundary" in mb.keys() and mb["boundary"] is not None:
             b = mb["boundary"]
             for name in b.keys():
@@ -163,14 +194,13 @@ class CaseData:
                 ds = b[name]
                 if ds is None or ds.n_cells == 0:
                     continue
-                self.patches[name] = ds.extract_surface() if not isinstance(ds, pv.PolyData) else ds
-        names = set()
-        if self.internal is not None:
-            names |= set(self.internal.cell_data.keys())
-        for ds in self.patches.values():
-            names |= set(ds.cell_data.keys())
-        self.fields = names
-        return self
+                ds = ds.extract_surface() if not isinstance(ds, pv.PolyData) else ds
+                if solid:
+                    _drop_solid_pressure(ds)
+                self.patches[patch_name(name)] = ds
+        if solid and internal is not None:
+            _drop_solid_pressure(internal)
+        return internal
 
     # -------------------------------------------------------------- #
     def bounds(self):
@@ -196,6 +226,35 @@ class CaseData:
             except Exception:  # noqa: BLE001
                 pass
         return out
+
+
+def _drop_solid_pressure(ds) -> None:
+    """Solid regions carry a constant p only because heSolidThermo reads it."""
+    for data in (ds.cell_data, ds.point_data):
+        if "p" in data:
+            del data["p"]
+
+
+def _merge_volumes(volumes):
+    """One grid for planes, lines and ranges over all regions of a multi-region case.
+
+    Fields that exist in the gas only are NaN in the metal; the velocity is zero there."""
+    if len(volumes) < 2:
+        return volumes[0] if volumes else None
+    grids = [v.copy(deep=False) for v in volumes]
+    for kind in ("cell_data", "point_data"):
+        shapes = {}
+        for grid in grids:
+            data = getattr(grid, kind)
+            for name in data.keys():
+                shapes.setdefault(name, (data[name].shape[1:], data[name].dtype))
+        for grid in grids:
+            data = getattr(grid, kind)
+            n = grid.n_cells if kind == "cell_data" else grid.n_points
+            for name, (shape, dtype) in shapes.items():
+                if name not in data.keys() and np.issubdtype(dtype, np.floating):
+                    data[name] = np.full((n, *shape), 0.0 if name == "U" else np.nan, dtype=dtype)
+    return pv.MultiBlock(grids).combine(merge_points=False)
 
 
 class LoadThread(QThread):

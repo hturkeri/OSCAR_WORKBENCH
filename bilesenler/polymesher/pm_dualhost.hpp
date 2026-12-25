@@ -50,9 +50,9 @@ static void dualTetReport(const TetMesh& tm, const pmd::Settings& s)
 
 // -------------------------------------------------------------------------------------------- PolyMesh <-> Work
 // copyFaces = false: the caller lends the face list instead (see DualFaceLoan)
-static pmd::Work dualWork(const PolyMesh& pm, bool signedCentre, bool copyFaces = true)
+// (fill form: the working copy may already hold lent adjacency / geometry, see dualSmoothNodes)
+static void dualWorkFill(pmd::Work& W, const PolyMesh& pm, bool signedCentre, bool copyFaces = true)
 {
-    pmd::Work W;
     W.signedCentre = signedCentre;
     const long nP = long(pm.pts.size()), nI = pm.nInternal();
     W.pts.resize(nP);
@@ -65,6 +65,11 @@ static pmd::Work dualWork(const PolyMesh& pm, bool signedCentre, bool copyFaces 
     W.patch = facePatchIds(pm);
     W.nCells = pm.nCells;
     W.threads = ompThreads();
+}
+static pmd::Work dualWork(const PolyMesh& pm, bool signedCentre, bool copyFaces = true)
+{
+    pmd::Work W;
+    dualWorkFill(W, pm, signedCentre, copyFaces);
     return W;
 }
 // The smoothing steps change positions only: instead of a copy, the face list of the mesh is lent to the working
@@ -118,6 +123,10 @@ static void dualProtection(const PolyMesh& pm, double featureAngleDeg, const std
     if (blPts)
         for (size_t v = 0; v < prot.size() && v < blPts->size(); ++v)
             if ((*blPts)[v]) prot[v] = 3;
+    if (!g_ifaceWall.empty()) // fluid-solid walls: the wall polygons of the two regions must stay the same
+        for (int f = nI; f < nF; ++f)
+            if (ifaceWallPatch(fp[f]))
+                for (int v : pm.faces[f]) prot[v] = 3;
 }
 // prism marks and cap faces of the boundary-layer cells of a joined mesh (BL-first), top-cap flag per face
 static void dualPrisms(const PolyMesh& pm, const BlJoin& J, pmd::Work& W, std::vector<char>* topCap = nullptr)
@@ -782,7 +791,9 @@ static bool dualCanonicalOrder(const pmd::Work& W)
 // assemble() of the surviving faces for a working copy in assemble()'s order (dualCanonicalOrder): the faces in their
 // order with the new point ids, owner / neighbour as they are, the patch sizes counted again.  The arrays of
 // assemble() for the same input, bit for bit; the face sizes are prefix-summed in parallel blocks (integers).
-static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId, std::vector<Vec3> pts, const PolyMesh& pm)
+// Memory: the vertex lists are compacted inside the working copy's own face list (RowList::compactInto: no second
+// copy of the face vertices next to it) when no face row left its slot; W.faces is empty afterwards either way.
+static PolyMesh dualDirectMesh(pmd::Work& W, const std::vector<int>& newId, std::vector<Vec3> pts, const PolyMesh& pm)
 {
     const long nF = long(W.faces.size());
     const int nT = ompThreadsFor(nF, 50000), nB = std::max(1, nT);
@@ -802,22 +813,32 @@ static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId
     out.nCells = pm.nCells;
     out.patches = pm.patches;
     for (auto& p : out.patches) p.start = p.size = 0;
-    std::vector<int64_t> start(size_t(nAll) + 1, 0);
-    std::vector<int> nodes(static_cast<size_t>(nNb[nB]));
+    const bool inPlace = W.faces.compactable();
+    std::vector<int64_t> start(inPlace ? size_t(0) : size_t(nAll) + 1, 0);
+    std::vector<int> nodes(inPlace ? size_t(0) : static_cast<size_t>(nNb[nB]));
     out.owner.resize(size_t(nAll)), out.neigh.resize(size_t(nIn));
     forBlocks(nF, nT, [&](int t, long f0, long f1) {
         int64_t k = nFb[t], n = nNb[t];
         for (long f = f0; f < f1; ++f)
         {
             if (W.fDead[f]) continue;
-            const auto fv = W.faces[f];
-            for (int v : fv) nodes[size_t(n++)] = newId[v];
-            start[size_t(k) + 1] = n;
+            if (!inPlace)
+            {
+                const auto fv = W.faces[f];
+                for (int v : fv) nodes[size_t(n++)] = newId[v];
+                start[size_t(k) + 1] = n;
+            }
             out.owner[size_t(k)] = W.c0[f];
             if (k < nIn) out.neigh[size_t(k)] = W.c1[f];
             ++k;
         }
     });
+    if (inPlace)
+    {
+        W.faces.compactInto(W.fDead, newId, start, nodes); // the same two arrays (rows in order, new point ids)
+        if (long(start.size()) != nAll + 1 || int64_t(nodes.size()) != nNb[nB]) throw std::logic_error("dualDirectMesh: face list compaction");
+    }
+    else W.faces.release();
     {
         // boundary faces per patch: integer counts per block, added up
         const size_t nPa = out.patches.size();
@@ -844,7 +865,7 @@ static PolyMesh dualDirectMesh(const pmd::Work& W, const std::vector<int>& newId
 // released as they are converted.
 static void dualSeed(pmd::Work& W, const std::vector<int>& newId, int nPnew, TrackerSeed& seed)
 {
-    const long nF = long(W.faces.size());
+    const long nF = long(W.fDead.size()); // (the face list itself went into the new mesh: dualDirectMesh)
     const int nC = W.nCells;
     std::vector<int> newF(size_t(nF), -1);
     {
@@ -1012,10 +1033,10 @@ static bool dualCleanup(const PolyMesh& pm, const Config& cfg, const std::vector
             W.removeSmallFaces(g, Jgate, ms, &fs);
             tFace.done();
             std::printf("[TOPO] kucuk_yuz tur=%d A_lim=%.6g (%s%s) f_c=%g R_f=%g gamma=%g f_n=%g aday=%ld (mutlak %ld, goreli %ld; ucgen %ld, dortgen %ld, cokgen %ld; "
-                        "prizma komsusu nedeniyle aday olmayan %ld, sinir yuzu %ld) kaldirilan=%ld birakilan=%ld",
+                        "prizma komsusu nedeniyle aday olmayan %ld, sinir yuzu %ld, tum noktalari korunan %ld) kaldirilan=%ld birakilan=%ld",
                         pass + 1, g.Alim, alimHow,
                         W.faceAlimScale ? "; BOI icinde x (taban/minSize)^2" : "", g.fc, g.Rf, g.gamma, g.fn, ms.candidates, fs.absolute, fs.relative, fs.tri,
-                        fs.quad, fs.polygon, fs.prismRejected, fs.boundary, ms.applied, ms.rejectedTotal());
+                        fs.quad, fs.polygon, fs.prismRejected, fs.boundary, fs.fixedPoints, ms.applied, ms.rejectedTotal());
             for (int r = 1; r < pmd::R_NREASON; ++r) std::printf(" %s=%ld", pmd::rejectName(r), ms.rejected[r]);
             std::printf("\n");
             passApplied += ms.applied;
@@ -1172,10 +1193,14 @@ static long dualSmoothNodes(PolyMesh& pm, const Config& cfg, const std::vector<c
     }
     ScopedTimer tCopy("smoothing: working copy");
     if (live) live->sync(); // the geometry it lends must belong to the current points (before the face loan below)
-    pmd::Work W = dualWork(pm, s.signedCentre, false);
-    const DualFaceLoan loan(pm, W); // pm.faces is with W from here to the end of the function
+    // Memory: the loan first - it frees the tracker's own scratch and converts its geometry array by array (two
+    // copies of one array at a time) - and only then the working copy's points / cells / patches (before: these were
+    // allocated first and the conversion ran on top of them, the high-water mark of the stage)
+    pmd::Work W;
     std::unique_ptr<SmoothLend> lent;
     if (live) lent.reset(new SmoothLend(*live)), lent->lend(W);
+    dualWorkFill(W, pm, s.signedCentre, false);
+    const DualFaceLoan loan(pm, W); // pm.faces is with W from here to the end of the function
     W.build(bool(lent), bool(lent));
     W.cacheJ(); // the distortion of all cells, kept up to date around the nodes that move
     tCopy.done();
@@ -1323,8 +1348,10 @@ static bool dualCleanupStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJo
     const double Lmin = std::min({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
     if (qKnown && std::getenv("PM_VERIFY") && !sameQuality(q, checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness)))
         throw std::runtime_error("PM_VERIFY: dualCleanupStage: the quality handed in is not that of the mesh");
-    const Quality q0 = qKnown ? q : checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
-    q = q0;
+    // q0: the quality before, held in the caller's q until a result is accepted (no second copy of its per-cell /
+    // per-face arrays; q is assigned only at the accepted result, after the last use of q0)
+    if (!qKnown) q = checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
+    const Quality& q0 = q;
     if (!cfg.diagLight) dualRatioReport(mesh, "once");
     PolyMesh trial;
     std::vector<int> newId;
@@ -1347,8 +1374,9 @@ static bool dualCleanupStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJo
         // with trackOut the candidate is checked in place ('mesh' and 'trial' swapped; swapped back when rejected)
         if (trackOut)
         {
-            std::swap(mesh, trial), trackOut->reset(new QualityTracker(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &seed));
-            if (std::getenv("PM_VERIFY")) dualVerifyTracker(**trackOut, mesh, "cleaned mesh");
+            // lean: only what the check (make) reads; the rest once the previous mesh is released (below)
+            std::swap(mesh, trial), trackOut->reset(new QualityTracker(mesh, cfg.maxNonOrtho, cfg.maxSkewness, &seed, true));
+            if (std::getenv("PM_VERIFY")) (*trackOut)->complete(), dualVerifyTracker(**trackOut, mesh, "cleaned mesh");
         }
         PolyMesh& cand = trackOut ? mesh : trial;
         const PolyMesh& prevMesh = trackOut ? trial : mesh;
@@ -1387,6 +1415,9 @@ static bool dualCleanupStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJo
                 if (off[c] && !blocked[c]) blocked[c] = 1, ++nNew;
         }
         if (trackOut) trackOut->reset(), std::swap(mesh, trial);
+        // Memory: the rejected mesh is not read again; released before the next round builds its working copy (it
+        // was alive through the whole second cleanup: the high-water mark of the run when a round is repeated)
+        trial = PolyMesh();
         if (!nNew) return false;
         std::printf("[TOPO] kismi_kabul tur=%d: kotulesen hucreler ve komsulari engellendi (%ld yeni hucre), temizlik yeniden\n", round + 1, nNew);
     }
@@ -1396,7 +1427,7 @@ static bool dualCleanupStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJo
         dualRemapJoin(*J, newId, (trackOut ? mesh : trial).pts.size(), blProtected ? *blProtected : dummy);
     }
     if (!trackOut) mesh = std::move(trial);
-    else trial = PolyMesh(); // the previous mesh
+    else trial = PolyMesh(), (*trackOut)->complete(); // the previous mesh released, then the rest of the tracker
     if (!cfg.diagLight) dualRatioReport(mesh, "sonra");
     return true;
 }
@@ -1415,10 +1446,22 @@ static bool dualSmoothStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJoi
 {
     const pmd::Settings& s = cfg.dual;
     if (layers ? !(s.blPath || s.blTransition) || !J : !(s.smoothTarget || s.smoothPerturb)) return false;
-    const std::vector<Vec3> keep = mesh.pts;
+    // The positions to put back when the result is rejected.  Node smoothing with the tracker: after the loan the
+    // tracker's 'seen' holds the positions before the smoothing (SmoothLend::reclaim), so only the moved points are
+    // kept (taken before the tracker is synchronised below) instead of a copy of all points.
+    const bool sparseKeep = live && !layers;
+    std::vector<Vec3> keep;
+    std::vector<std::pair<int, Vec3>> keepMoved;
+    if (!sparseKeep) keep = mesh.pts;
     const OrthoQuality o0 = live ? orthogonalQuality(*live, false) : orthogonalQuality(mesh);
     const long moved = layers ? dualSmoothLayers(mesh, cfg, *J, *blProtected) : dualSmoothNodes(mesh, cfg, blProtected, J, live);
     if (!moved) return false;
+    if (sparseKeep)
+    {
+        if (live->seen.size() != mesh.pts.size()) throw std::logic_error("dualSmoothStage: the tracker does not hold the positions before the smoothing");
+        for (size_t p = 0; p < mesh.pts.size(); ++p)
+            if (std::memcmp(&mesh.pts[p], &live->seen[p], sizeof(Vec3)) != 0) keepMoved.push_back({int(p), live->seen[p]});
+    }
     const Quality qt = live ? checkQuality(*live, cfg.maxNonOrtho, cfg.maxSkewness) : checkQuality(mesh, cfg.maxNonOrtho, cfg.maxSkewness);
     const OrthoQuality o1 = live ? orthogonalQuality(*live, false) : orthogonalQuality(mesh);
     if (live && !layers && std::getenv("PM_VERIFY")) dualVerifyTracker(*live, mesh, "node smoothing (lent)"); // self-check
@@ -1436,7 +1479,9 @@ static bool dualSmoothStage(PolyMesh& mesh, Quality& q, const Config& cfg, BlJoi
                 qt.negVol + qt.negPyr, q.nFaceTet, qt.nFaceTet, colBad, ok ? "kabul" : "GERI ALINDI");
     if (!ok)
     {
-        mesh.pts = keep;
+        if (sparseKeep)
+            for (const auto& [p, x] : keepMoved) mesh.pts[size_t(p)] = x;
+        else mesh.pts = keep;
         return false;
     }
     q = qt;
