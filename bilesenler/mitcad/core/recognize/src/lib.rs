@@ -10,6 +10,7 @@ mod curves;
 mod geom;
 mod lab;
 mod plan;
+mod tools;
 mod turned;
 
 pub use convert::{BodyReport, Options, Report, convert};
