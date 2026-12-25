@@ -68,6 +68,8 @@ pub struct Bore {
     pub datum: f64,
     pub form: Form,
     pub bottom: Bottom,
+    /// Adds material: a pin with a flat top.
+    pub pin: bool,
 }
 
 /// A value and the expression that gives it.
@@ -177,6 +179,7 @@ impl Bore {
         }
         match self.bottom {
             Bottom::Through { .. } => {}
+            Bottom::Flat { depth } if self.pin => out.push(("H", false, "height", depth)),
             Bottom::Flat { depth } => out.push(("Depth", false, "depth", depth)),
             Bottom::Point { depth, angle } => {
                 out.push(("Depth", false, "depth to the point's shoulder", depth));
@@ -269,7 +272,10 @@ impl Bore {
 }
 
 impl ToolKind for Bore {
-    fn stems(&self, _adds: bool) -> (&'static str, &'static str) {
+    fn stems(&self, adds: bool) -> (&'static str, &'static str) {
+        if adds {
+            return ("round pin", "Pin");
+        }
         let text = match (self.form, self.bottom) {
             (Form::Plain, _) => "blind hole",
             (Form::Counterbore { .. }, _) => "counterbored hole",
@@ -593,7 +599,7 @@ impl Recogniser for Bores {
         own: &[usize],
         partial: bool,
     ) -> Result<Option<Proposal>, String> {
-        if bench.adds || partial {
+        if partial {
             return Ok(None);
         }
         let shape = &lump.shape;
@@ -895,8 +901,12 @@ impl Recogniser for Bores {
                     },
                     form,
                     bottom,
+                    pin: bench.adds,
                 };
-                if tool.sound()
+                // Of what adds material only pins with a flat top.
+                let pin = form == Form::Plain && matches!(bottom, Bottom::Flat { .. });
+                if (!bench.adds || pin)
+                    && tool.sound()
                     && !variants
                         .iter()
                         .any(|v: &Bore| v.points() == tool.points() && v.entry == tool.entry)
@@ -949,6 +959,7 @@ mod tests {
             datum: 0.0,
             form,
             bottom,
+            pin: false,
         }
     }
 

@@ -17,11 +17,14 @@ pub enum Places {
     /// Rings one after another along the axis, `pitch` apart, the tool's
     /// own the first: every other one turned on by the share `stagger` of
     /// the angle between two places.
+    /// `skipped`: the places there are none at, as (ring, place round the
+    /// axis), never the first of both.
     Field {
         angles: Vec<f64>,
         rows: usize,
         pitch: f64,
         stagger: f64,
+        skipped: Vec<(usize, usize)>,
     },
     /// Round an axis of its own (a seat's) at the angles `inner` about it,
     /// and all of that at the angles about the base's axis.
@@ -37,7 +40,12 @@ impl Places {
     pub fn count(&self) -> usize {
         match self {
             Places::Ring { angles } => angles.len(),
-            Places::Field { angles, rows, .. } => angles.len() * rows,
+            Places::Field {
+                angles,
+                rows,
+                skipped,
+                ..
+            } => angles.len() * rows - skipped.len(),
             Places::Around { angles, inner, .. } => angles.len() * inner.len(),
         }
     }
@@ -144,43 +152,106 @@ pub fn field(rows: &[(f64, f64)], count: usize) -> Option<(Vec<usize>, f64, f64)
     Some((order, pitch, stagger))
 }
 
+/// The share of a ring's places that may be missing and it is still one
+/// ring.
+pub const GAPS: f64 = 0.4;
+
+/// The places round the whole turn most of the angles are at: the first,
+/// how many there would be, and which are there. None unless all the
+/// angles are at such places and at most [`GAPS`] of them are missing.
+pub fn lattice(angles: &[f64]) -> Option<(f64, usize, Vec<bool>)> {
+    let len = angles.len();
+    let first = angles.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = (len as f64 / (1.0 - GAPS)).floor() as usize;
+    (len..=most.max(len)).find_map(|n| {
+        let step = TAU / n as f64;
+        let mut there = vec![false; n];
+        for a in angles {
+            let k = ((a - first) / step).round();
+            if ((a - first) - k * step).abs() > 1e-3 {
+                return None;
+            }
+            let k = (k as i64).rem_euclid(n as i64) as usize;
+            if there[k] {
+                return None;
+            }
+            there[k] = true;
+        }
+        Some((first, n, there))
+    })
+}
+
 /// Rings of the same hole equally far apart along the axis become one
-/// field.
+/// field: in step or every other one turned on, with places left out
+/// where all are in step.
 fn fields(plan: &mut Plan) {
+    let own = |t: &Tool| match t {
+        Tool::Hole(h) => h.angle,
+        Tool::Bore(b) => b.line.angle,
+        _ => 0.0,
+    };
     let mut k = 0;
     while k < plan.rows.len() {
         let first = &plan.rows[k];
-        let Places::Ring { angles } = &first.places else {
+        if !matches!(first.places, Places::Ring { .. }) {
             k += 1;
             continue;
-        };
-        let Some((a0, count)) = full_run(angles) else {
-            k += 1;
-            continue;
-        };
-        // The rows that are this one further along the axis.
-        let mut group = vec![(k, 0.0, a0)];
-        for (i, r) in plan.rows.iter().enumerate().skip(k + 1) {
+        }
+        // The rows that are this one further along the axis, their angles
+        // counted from this one's tool.
+        let mut group: Vec<(usize, f64, Vec<f64>)> = Vec::new();
+        for (i, r) in plan.rows.iter().enumerate().skip(k) {
             let Places::Ring { angles } = &r.places else {
                 continue;
             };
             if r.adds != first.adds {
                 continue;
             }
-            if let (Some(d), Some((a, n))) = (shift(&first.tool, &r.tool), full_run(angles))
-                && n == count
-            {
-                // The tool's own angle counts: the places are from it.
-                let own = |t: &Tool| match t {
-                    Tool::Hole(h) => h.angle,
-                    Tool::Bore(b) => b.line.angle,
-                    _ => 0.0,
-                };
-                group.push((i, d, a + own(&r.tool) - own(&first.tool)));
+            if let Some(d) = shift(&first.tool, &r.tool) {
+                let turn = own(&r.tool) - own(&first.tool);
+                group.push((i, d, angles.iter().map(|a| a + turn).collect()));
             }
         }
-        let places: Vec<(f64, f64)> = group.iter().map(|g| (g.1, g.2)).collect();
-        let Some((order, pitch, stagger)) = field(&places, count) else {
+        // The ring with the most places tells how many there are round.
+        let found = group
+            .iter()
+            .max_by_key(|g| g.2.len())
+            .and_then(|g| lattice(&g.2))
+            .and_then(|(_, count, _)| {
+                let step = TAU / count as f64;
+                let mut places = Vec::new();
+                for g in &group {
+                    let a0 = g.2.iter().copied().fold(f64::INFINITY, f64::min);
+                    let on = g.2.iter().all(|a| {
+                        let t = (a - a0) / step;
+                        (t - t.round()).abs() * step < 1e-3
+                    });
+                    if !on {
+                        return None;
+                    }
+                    places.push((g.1, a0));
+                }
+                let (order, pitch, stagger) = field(&places, count)?;
+                // Which places of the rings are there, from the first
+                // ring's first.
+                let zero = places[order[0]].1;
+                let mut skipped = Vec::new();
+                for (row, &g) in order.iter().enumerate() {
+                    let turned = if row % 2 == 1 { stagger } else { 0.0 };
+                    for e in 0..count {
+                        let a = zero + (turned + e as f64) * step;
+                        if !group[g].2.iter().any(|b| near(*b, a)) {
+                            skipped.push((row, e));
+                        }
+                    }
+                }
+                let all = (count * group.len()) as f64;
+                if skipped.len() as f64 > GAPS * all || stagger != 0.0 && !skipped.is_empty() {
+                    return None;
+                }
+                Some((order, count, zero, pitch, stagger, skipped))
+            });
+        let Some((order, count, zero, pitch, stagger, skipped)) = found else {
             k += 1;
             continue;
         };
@@ -190,11 +261,16 @@ fn fields(plan: &mut Plan) {
             .iter()
             .map(|g| plan.rows[g.0].miss)
             .fold(0.0, f64::max);
+        // From the leading row's own tool again.
+        let back = own(&plan.rows[k].tool) - own(&row.tool);
         row.places = Places::Field {
-            angles: row.places.angles().clone(),
+            angles: (0..count)
+                .map(|e| zero + back + TAU * e as f64 / count as f64)
+                .collect(),
             rows: group.len(),
             pitch,
             stagger,
+            skipped,
         };
         let mut gone: Vec<usize> = group.iter().map(|g| g.0).collect();
         gone.sort_unstable();
@@ -446,6 +522,15 @@ mod tests {
         // In line: no stagger. A turn of a whole pitch is none either.
         let straight: Vec<(f64, f64)> = (0..4).map(|k| (7.0 * k as f64, step * k as f64)).collect();
         assert_eq!(field(&straight, 36).unwrap().2, 0.0);
+        // Most of a ring with a place missing is that ring.
+        let ring: Vec<f64> = (0..12)
+            .filter(|k| *k != 3 && *k != 6)
+            .map(|k| TAU * k as f64 / 12.0)
+            .collect();
+        let (first, n, there) = lattice(&ring).unwrap();
+        assert_eq!((first, n), (0.0, 12));
+        assert!(!there[3] && !there[6] && there[4]);
+        assert!(lattice(&[0.0, 0.3, 1.0, 2.9]).is_none());
         // Two rows are two rows; unequal spacing and a row out of step are
         // no field.
         assert!(field(&rows[..2], 36).is_none());
