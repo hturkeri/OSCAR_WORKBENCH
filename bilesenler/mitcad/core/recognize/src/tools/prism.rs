@@ -5,13 +5,16 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::arrangement::{Arrangement, P2, Segment, dist};
+use crate::arrangement::{Arrangement, MERGE, P2, Segment, dist};
 use crate::build::{Builder, Labels, positive_angle};
-use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, cross, dot, mul, sub, unit};
-use crate::lab::Lab;
+use crate::curves::{Free, Shape as FreeShape};
+use crate::geom::{
+    ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, cross, dot, mul, norm, sub, unit,
+};
+use crate::lab::{Lab, Section};
 use crate::plan::base::turned_body;
-use crate::plan::bench::Bench;
-use crate::plan::lumps::Lump;
+use crate::plan::bench::{Bench, CLEAR};
+use crate::plan::lumps::{Lump, difference};
 use crate::plan::profile::{Plane, Profile, plain_sketch, tidy};
 use crate::turned::{Frame, common_direction, face_samples};
 
@@ -53,7 +56,9 @@ pub fn prism_body(lab: &mut Lab, prism: &Prism, frame: &Frame) -> Result<Vec<Str
 }
 
 impl Bench {
-    /// A tool with walls along one direction: a vane, a slot.
+    /// A tool with walls along one direction: a vane, a slot. Its profile
+    /// from the lump's faces; where that makes no tool, from what a plane
+    /// across the direction cuts of the lump.
     pub fn prism(
         &self,
         lab: &mut Lab,
@@ -61,24 +66,39 @@ impl Bench {
         own: &[usize],
         partial: bool,
     ) -> Option<(Tool, f64)> {
+        if !partial && let Some(found) = self.prism_of_faces(lab, lump, own) {
+            return Some(found);
+        }
+        self.prism_of_section(lab, lump, own, partial)
+    }
+
+    /// The sketch plane of a prism along `d` (through the axis' origin, so
+    /// that a turn about the axis keeps it), the direction as the plane's
+    /// normal, and whether that is the axis' own.
+    fn prism_plane(&self, lump: &Lump, mut d: Vec3) -> (Plane, Vec3, bool) {
+        let axis = &self.frame.axis;
+        if axis.parallel(d) {
+            return (self.frame.cross_plane(), axis.dir, true);
+        }
+        if dot(sub(lump.center, axis.origin), d) < 0.0 {
+            d = mul(d, -1.0);
+        }
+        let x = unit(sub(axis.dir, mul(d, dot(axis.dir, d))));
+        let plane = Plane {
+            origin: axis.origin,
+            x,
+            y: cross(d, x),
+        };
+        (plane, d, false)
+    }
+
+    /// The profile read from the lump's faces, each seen along the
+    /// direction they all run along.
+    fn prism_of_faces(&self, lab: &mut Lab, lump: &Lump, own: &[usize]) -> Option<(Tool, f64)> {
         let shape = &lump.shape;
         let axis = &self.frame.axis;
-        let mut d = common_direction(shape, own, axis)?;
-        let along_axis = axis.parallel(d);
-        let plane = if along_axis {
-            d = axis.dir;
-            self.frame.cross_plane()
-        } else {
-            if dot(sub(lump.center, axis.origin), d) < 0.0 {
-                d = mul(d, -1.0);
-            }
-            let x = unit(sub(axis.dir, mul(d, dot(axis.dir, d))));
-            Plane {
-                origin: axis.origin,
-                x,
-                y: cross(d, x),
-            }
-        };
+        let d = common_direction(shape, own, axis)?;
+        let (plane, d, along_axis) = self.prism_plane(lump, d);
         let mut curves = Vec::new();
         let mut known = Vec::new();
         for f in &shape.faces {
@@ -225,12 +245,342 @@ impl Bench {
                 break;
             }
         }
-        if partial {
-            // Cut by the sector's planes: nothing whole to compare with.
-            return None;
-        }
         self.first(lab, variants, lump.volume)
     }
+
+    /// The lump as a body again (the lumps are undone once they are read)
+    /// and the corners of its box: the caller undoes it.
+    fn alive(&self, lab: &mut Lab, lump: &Lump) -> Result<(String, Vec<Vec3>), String> {
+        let lumps = if self.adds {
+            difference(lab, &self.body, &self.base)?
+        } else {
+            difference(lab, &self.base, &self.body)?
+        };
+        let (lo, hi) = lump.shape.bounds();
+        let size = norm(sub(hi, lo));
+        let uid = lumps
+            .into_iter()
+            .find(|b| {
+                (b.volume - lump.volume).abs() < 1e-3 * lump.volume
+                    && norm(sub(b.center, lump.center)) < 1e-3 * size + LINEAR
+            })
+            .map(|b| b.uid)
+            .ok_or_else(|| "the lump did not come back".to_owned())?;
+        let answer = lab.cad.query(&json!({"query": "bodies", "bbox": true}))?;
+        let list = answer
+            .as_array()
+            .or_else(|| answer["bodies"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let found = list
+            .iter()
+            .find(|b| b["uid"].as_str() == Some(uid.as_str()))
+            .ok_or("the lump has no box")?;
+        let v = |k: &str| -> Vec3 {
+            std::array::from_fn(|i| found["bbox"][k][i].as_f64().unwrap_or(0.0))
+        };
+        let (lo, hi) = (v("min"), v("max"));
+        let corners = (0..8)
+            .map(|k| std::array::from_fn(|i| if k >> i & 1 == 0 { lo[i] } else { hi[i] }))
+            .collect();
+        Ok((uid, corners))
+    }
+
+    /// How far a tool is from making a lump, measured with a probe: the
+    /// tool a little inside its own walls, since those lie on the body's
+    /// and faces on one another are what booleans are slow and wrong on.
+    fn probe(&self, lab: &mut Lab, probe: &Tool, volume: f64) -> Result<f64, String> {
+        let mark = lab.mark();
+        let result = (|| {
+            let t = probe.kind().trial_on(lab, &self.form)?;
+            // What it takes of the other side its walls keep off: a
+            // query. What it makes may come out as nothing there: then
+            // what a cut leaves tells.
+            let whole = match &self.wedge {
+                None => lab.volumes(&t)?,
+                Some(w) => lab.overlaps(&t, std::slice::from_ref(w))?,
+            };
+            let (in_body, in_base) = if self.adds {
+                let mut sum = 0.0;
+                for b in &self.base {
+                    sum += lab.interference(&t, b)?;
+                }
+                (lab.overlaps(&t, &self.body)?, sum)
+            } else {
+                let mut sum = 0.0;
+                for b in &self.body {
+                    sum += lab.interference(&t, b)?;
+                }
+                (sum, lab.overlaps(&t, &self.base)?)
+            };
+            let (wrong, made) = if self.adds {
+                (whole - in_body, whole - in_base)
+            } else {
+                (in_body, in_base)
+            };
+            Ok((wrong.abs() + (made - wrong.max(0.0) - volume).abs()) / volume)
+        })();
+        lab.back(mark)?;
+        result
+    }
+
+    /// The profile as a plane across the direction cuts it from the lump:
+    /// exact also where the walls are free forms or end on curved faces,
+    /// which the faces' edges do not tell.
+    fn prism_of_section(
+        &self,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Option<(Tool, f64)> {
+        let shape = &lump.shape;
+        let axis = &self.frame.axis;
+        let directions = section_directions(shape, own, axis, lump.center);
+        if directions.is_empty() {
+            return None;
+        }
+        let points: Vec<Vec3> = shape
+            .faces
+            .iter()
+            .flat_map(|f| face_samples(shape, f))
+            .collect();
+        let mark = lab.mark();
+        let mut found = Vec::new();
+        if let Ok((alive, corners)) = self.alive(lab, lump) {
+            for d in directions {
+                let (plane, d, along_axis) = self.prism_plane(lump, d);
+                let range = |points: &[Vec3]| {
+                    points
+                        .iter()
+                        .map(|p| dot(sub(*p, plane.origin), d))
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
+                            (l.min(t), h.max(t))
+                        })
+                };
+                // As far as its edges go, and as its box does: a curved
+                // end reaches past its edges.
+                let (from, to) = range(&points);
+                let reach = range(&corners);
+                if to - from < 10.0 * LINEAR {
+                    continue;
+                }
+                let at = |t: f64| Plane {
+                    origin: crate::geom::add(plane.origin, mul(d, t)),
+                    ..plane
+                };
+                // The same cut at three places: walls along the direction.
+                let middle = dot(sub(lump.center, plane.origin), d)
+                    .clamp(from + 0.4 * (to - from), from + 0.6 * (to - from));
+                let Ok(section) = lab.section(&alive, &at(middle)) else {
+                    continue;
+                };
+                if section.regions.is_empty() {
+                    continue;
+                }
+                let same = [0.3, 0.7].iter().all(|k| {
+                    lab.section(&alive, &at(from + k * (to - from)))
+                        .is_ok_and(|o| same_cut(&section, &o))
+                });
+                crate::convert::trace(&format!(
+                    "    cut across {d:.3?}: {} curves, {} free, {} areas, {}",
+                    section.curves.len(),
+                    section.free.len(),
+                    section.regions.len(),
+                    if same {
+                        "the same along it"
+                    } else {
+                        "not the same along it"
+                    }
+                ));
+                if same {
+                    found.push((plane, along_axis, (from, to), reach, section));
+                }
+            }
+        }
+        lab.back(mark).ok()?;
+        for (plane, along_axis, (from, to), reach, mut section) in found {
+            // A spline that is an ellipse is one: two radii, not a curve
+            // without dimensions.
+            for f in &mut section.free {
+                if let Some(e) = ellipse_through(&f.points) {
+                    *f = e;
+                }
+            }
+            let mut curves = section.curves.clone();
+            for f in &section.free {
+                curves.extend(crate::curves::chain(&f.points, crate::curves::CHAIN));
+            }
+            let arrangement = Arrangement::closed(curves, 10.0 * LINEAR);
+            let largest = (0..arrangement.areas.len()).max_by(|&a, &b| {
+                arrangement.areas[a]
+                    .area
+                    .total_cmp(&arrangement.areas[b].area)
+            })?;
+            let all: Vec<usize> = (0..arrangement.areas.len())
+                .filter(|&i| arrangement.areas[i].area > 0.0)
+                .collect();
+            let m = 0.15 * (to - from);
+            // Past the box where the box is past the edges.
+            let far = |edge: f64, b: f64| {
+                if b > edge + LINEAR {
+                    (b - edge).min(to - from) + m
+                } else {
+                    0.0
+                }
+            };
+            let (below, above) = (far(-from, -reach.0), far(to, reach.1));
+            let mut lengths = Vec::new();
+            if below > 0.0 || above > 0.0 {
+                lengths.push((below.max(m), above.max(m), false));
+                lengths.push((below, above, false));
+            }
+            lengths.extend([
+                (0.0, 0.0, false),
+                (m, m, false),
+                (m, 0.0, false),
+                (0.0, m, false),
+                (m, m, true),
+            ]);
+            let mut best: Option<(Tool, f64)> = None;
+            'variants: for areas in [vec![largest], all] {
+                // Free curves as the cut gave them, whole: the arcs that
+                // stand for them only part the plane into areas.
+                let exact = if section.free.is_empty() {
+                    Profile::of(&arrangement, &areas, &[])
+                } else {
+                    Profile {
+                        curves: section.curves.clone(),
+                        free: section.free.clone(),
+                        inside: areas.iter().map(|&i| arrangement.areas[i].inside).collect(),
+                    }
+                };
+                // The probe keeps `CLEAR` inside the walls: it misses that
+                // much of the lump and no more.
+                let inner = Profile::of(&arrangement, &areas, &[]).grown(-CLEAR);
+                let outline: f64 = arrangement
+                    .boundary(&areas)
+                    .iter()
+                    .map(Segment::length)
+                    .sum();
+                let area: f64 = areas.iter().map(|&i| arrangement.areas[i].area).sum();
+                let slack = if inner.is_some() {
+                    2.0 * CLEAR * outline / area
+                } else {
+                    0.0
+                };
+                for &(a, b, clip) in &lengths {
+                    if clip && self.ring.inside.is_empty() {
+                        continue;
+                    }
+                    let make = |profile: &Profile| {
+                        Tool::Prism(Box::new(Prism {
+                            plane,
+                            profile: profile.clone(),
+                            from: tidy(from - a),
+                            to: tidy(to + b),
+                            clip: clip.then(|| self.ring.clone()),
+                            along_axis,
+                        }))
+                    };
+                    let Ok(miss) =
+                        self.probe(lab, &make(inner.as_ref().unwrap_or(&exact)), lump.volume)
+                    else {
+                        continue;
+                    };
+                    crate::convert::trace(&format!(
+                        "    prism of the cut, {:.3} to {:.3}: misses {miss:.6}",
+                        from - a,
+                        to + b
+                    ));
+                    if best.as_ref().is_none_or(|b| miss < b.1) {
+                        best = Some((make(&exact), miss));
+                    }
+                    if miss < 1e-4 + slack {
+                        break 'variants;
+                    }
+                }
+                if arrangement.areas.len() == 1 {
+                    break;
+                }
+            }
+            // A lump a sector's plane cut is measured in the sector, as
+            // the tool is: the plane's cut closes its profile.
+            let _ = partial;
+            if let Some(found) = best.filter(|b| b.1 < 0.01) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+/// Whether two cuts of a body are the same areas at the same places.
+fn same_cut(a: &Section, b: &Section) -> bool {
+    let sorted = |s: &Section| {
+        let mut r = s.regions.clone();
+        r.sort_by(|x, y| y.area.total_cmp(&x.area));
+        r
+    };
+    let (a, b) = (sorted(a), sorted(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| {
+            (x.area - y.area).abs() < 1e-4 * x.area + 1e-6
+                && dist(x.center, y.center) < 5.0 * LINEAR
+        })
+}
+
+/// The directions a lump's walls may run along, for a plane across each to
+/// tell: the one its planes and cylinders share first, then its straight
+/// edges, the line to the axis at the lump, the axis, and the line across
+/// both; each only where every plane and cylinder of the lump's own faces
+/// runs along it or caps it. At most three.
+pub fn section_directions(shape: &Shape, own: &[usize], axis: &Axis, center: Vec3) -> Vec<Vec3> {
+    let along = |f: &Face, d: Vec3| -> bool {
+        match f.surface {
+            Surface::Plane { normal, .. } => {
+                dot(normal, d).abs() < 5.0 * ANGULAR || norm(cross(normal, d)) < ANGULAR
+            }
+            Surface::Cylinder { axis, .. } => axis.parallel(d),
+            // What a free form runs along its cuts tell.
+            Surface::Other => true,
+            _ => false,
+        }
+    };
+    let mut candidates: Vec<Vec3> = common_direction(shape, own, axis).into_iter().collect();
+    for &i in own {
+        for &e in &shape.faces[i].edges {
+            let g = &shape.edges[e];
+            if g.line {
+                candidates.push(sub(g.end, g.start));
+            }
+        }
+    }
+    let out = sub(center, axis.at(axis.sr(center)[0]));
+    candidates.push(out);
+    candidates.push(axis.dir);
+    candidates.push(cross(axis.dir, out));
+    let mut list: Vec<Vec3> = Vec::new();
+    for d in candidates {
+        if norm(d) < 1e-6 {
+            continue;
+        }
+        let d = unit(d);
+        if list.iter().any(|o| norm(cross(*o, d)) < ANGULAR) {
+            continue;
+        }
+        // A wall along it there must be: caps alone tell nothing.
+        if own.iter().all(|&i| along(&shape.faces[i], d))
+            && own.iter().any(|&i| {
+                !matches!(shape.faces[i].surface,
+                    Surface::Plane { normal, .. } if norm(cross(normal, d)) < ANGULAR)
+            })
+        {
+            list.push(d);
+        }
+    }
+    list.truncate(3);
+    list
 }
 
 /// Lumps with walls along one direction.
@@ -367,7 +717,10 @@ impl Builder<'_, '_> {
         let x = [dot(place.x, plane.x), dot(place.x, plane.y)];
         let map = |q: P2| [q[0] * x[0] - q[1] * x[1], q[0] * x[1] + q[1] * x[0]];
         let profile = p.profile.moved(&map);
-        let sketch = self.outline(name, &uid, &profile, [0.0, 0.0], shared)?;
+        let sketch = match whole_ellipse(&profile) {
+            Some(e) => self.ellipse(name, &uid, e, shared)?,
+            None => self.outline(name, &uid, &profile, [0.0, 0.0], shared)?,
+        };
         let regions = self.lab.regions(&sketch, &profile.inside)?;
         let deep = self.length(&format!("{name}_H"), p.to - p.from, "how deep it goes")?;
         let start = if p.along_axis {
@@ -420,5 +773,250 @@ impl Builder<'_, '_> {
                    "axis": {"origin": axis.origin, "direction": axis.dir}}),
         )?;
         Ok((vec![tool], true))
+    }
+}
+
+/// The profile's one curve where that is an ellipse all the way round:
+/// its centre, the end of its major axis and its minor radius.
+fn whole_ellipse(profile: &Profile) -> Option<(P2, P2, f64)> {
+    let [f] = &profile.free[..] else { return None };
+    let FreeShape::Ellipse {
+        center,
+        major,
+        minor,
+    } = &f.shape
+    else {
+        return None;
+    };
+    let last = f.points.len() - 1;
+    (profile.curves.is_empty() && dist(f.points[0], f.points[last]) < MERGE)
+        .then_some((*center, *major, *minor))
+}
+
+impl Builder<'_, '_> {
+    /// An elliptic outline: its centre from the origin, its two radii and
+    /// the angle of its major axis.
+    fn ellipse(
+        &mut self,
+        name: &str,
+        plane: &str,
+        (center, major, minor): (P2, P2, f64),
+        shared: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let mut at = 0;
+        let mut value = |b: &mut Self, name: String, v: f64, angle: bool, what: &str| {
+            if at == shared.len() {
+                shared.push(if angle {
+                    b.angle(&name, v, what)?
+                } else {
+                    b.length(&name, v, what)?
+                });
+            }
+            at += 1;
+            Ok::<String, String>(shared[at - 1].clone())
+        };
+        let tidy2 = |p: P2| [tidy(p[0]), tidy(p[1])];
+        let entities = json!([
+            {"id": "p1", "type": "point", "at": [0.0, 0.0], "fixed": true},
+            {"id": "p2", "type": "point", "at": [10.0, 0.0], "fixed": true},
+            {"id": "c3", "type": "line", "start": "p1", "end": "p2", "construction": true},
+            {"id": "p4", "type": "point", "at": tidy2(center)},
+            {"id": "p5", "type": "point", "at": tidy2(major)},
+            {"id": "c6", "type": "ellipse", "center": "p4", "major": "p5", "minor_radius": tidy(minor)},
+            {"id": "c7", "type": "line", "start": "p4", "end": "p5", "construction": true},
+        ]);
+        let (mut ks, mut ds) = (Vec::new(), Vec::new());
+        for (axis, kind, same, what) in [
+            (0, "horizontal_distance", "vertical_points", "CX"),
+            (1, "vertical_distance", "horizontal_points", "CY"),
+        ] {
+            if center[axis].abs() < LINEAR {
+                ks.push(
+                    json!({"id": format!("k{}", axis + 5), "type": same, "a": "p1", "b": "p4"}),
+                );
+            } else {
+                let v = value(
+                    self,
+                    format!("{name}_{what}"),
+                    center[axis],
+                    false,
+                    "of the centre",
+                )?;
+                ds.push(
+                    json!({"id": format!("k{}", axis + 5), "type": kind, "a": "p1", "b": "p4",
+                               "value": v, "signed": true}),
+                );
+            }
+        }
+        let d = [major[0] - center[0], major[1] - center[1]];
+        let a = dist(major, center);
+        let v = value(self, format!("{name}_A"), a, false, "major radius")?;
+        ds.push(json!({"id": "k2", "type": "major_radius", "ellipse": "c6", "value": v}));
+        let v = value(self, format!("{name}_B"), minor, false, "minor radius")?;
+        ds.push(json!({"id": "k3", "type": "minor_radius", "ellipse": "c6", "value": v}));
+        if d[1].abs() < ANGULAR * a {
+            ks.push(json!({"id": "k4", "type": "horizontal", "line": "c7"}));
+        } else if d[0].abs() < ANGULAR * a {
+            ks.push(json!({"id": "k4", "type": "vertical", "line": "c7"}));
+        } else {
+            let v = value(
+                self,
+                format!("{name}_Axis_Angle"),
+                (d[0] / a).acos(),
+                true,
+                "of the major axis",
+            )?;
+            ds.push(json!({"id": "k4", "type": "angle", "a": "c3", "b": "c7", "value": v}));
+        }
+        self.feature(
+            &format!("{name} outline"),
+            json!({"type": "sketch", "plane": plane, "entities": entities,
+                   "constraints": ks, "dimensions": ds}),
+        )
+    }
+}
+
+/// The ellipse the points of a closed curve lie on (within the tolerance
+/// free curves are told apart by), all the way round; none for another
+/// curve.
+pub fn ellipse_through(points: &[P2]) -> Option<Free<P2>> {
+    let n = points.len();
+    if n < 12 || dist(points[0], points[n - 1]) > MERGE {
+        return None;
+    }
+    // About their mean, in units of their size: the fit is well posed.
+    let mean = points[..n - 1]
+        .iter()
+        .fold([0.0, 0.0], |m, p| [m[0] + p[0], m[1] + p[1]])
+        .map(|v| v / (n - 1) as f64);
+    let size = points.iter().map(|p| dist(*p, mean)).fold(0.0, f64::max);
+    if size < 10.0 * MERGE {
+        return None;
+    }
+    // A x2 + B xy + C y2 + D x + E y = 1, by least squares.
+    let mut m = [[0.0f64; 6]; 5];
+    for p in &points[..n - 1] {
+        let (x, y) = ((p[0] - mean[0]) / size, (p[1] - mean[1]) / size);
+        let row = [x * x, x * y, y * y, x, y];
+        for i in 0..5 {
+            for j in 0..5 {
+                m[i][j] += row[i] * row[j];
+            }
+            m[i][5] += row[i];
+        }
+    }
+    for i in 0..5 {
+        let pivot = (i..5).max_by(|&a, &b| m[a][i].abs().total_cmp(&m[b][i].abs()))?;
+        m.swap(i, pivot);
+        if m[i][i].abs() < 1e-12 {
+            return None;
+        }
+        for r in 0..5 {
+            if r != i {
+                let k = m[r][i] / m[i][i];
+                for c in i..6 {
+                    m[r][c] -= k * m[i][c];
+                }
+            }
+        }
+    }
+    let [a, b, c, d, e] = std::array::from_fn(|i| m[i][5] / m[i][i]);
+    let det = a * c - 0.25 * b * b;
+    if det <= 1e-12 {
+        return None;
+    }
+    // The centre, and the form about it: (x - c)' M (x - c) = k.
+    let center = [
+        -0.5 * (c * d - 0.5 * b * e) / det,
+        -0.5 * (a * e - 0.5 * b * d) / det,
+    ];
+    let k = 1.0 - 0.5 * (d * center[0] + e * center[1]);
+    let half = 0.5 * (a + c);
+    let root = (0.25 * (a - c) * (a - c) + 0.25 * b * b).sqrt();
+    let (small, large) = (half - root, half + root);
+    if k <= 0.0 || small <= 0.0 {
+        return None;
+    }
+    let (major, minor) = ((k / small).sqrt() * size, (k / large).sqrt() * size);
+    // The direction of the major axis: the vector of the smaller value.
+    let u = if root < 1e-12 {
+        [1.0, 0.0]
+    } else if b.abs() > 1e-12 {
+        let v = [0.5 * b, small - a];
+        let l = v[0].hypot(v[1]);
+        [v[0] / l, v[1] / l]
+    } else if a < c {
+        [1.0, 0.0]
+    } else {
+        [0.0, 1.0]
+    };
+    let center = [mean[0] + center[0] * size, mean[1] + center[1] * size];
+    let on = points.iter().all(|p| {
+        let v = [p[0] - center[0], p[1] - center[1]];
+        let (x, y) = (v[0] * u[0] + v[1] * u[1], v[1] * u[0] - v[0] * u[1]);
+        // How far from the ellipse, nearly: along the line to the centre.
+        let r = ((x / major).powi(2) + (y / minor).powi(2)).sqrt();
+        (r - 1.0).abs() * x.hypot(y) < crate::curves::CHAIN
+    });
+    if !on {
+        return None;
+    }
+    let at = |t: f64| {
+        let (x, y) = (major * t.cos(), minor * t.sin());
+        [
+            center[0] + x * u[0] - y * u[1],
+            center[1] + x * u[1] + y * u[0],
+        ]
+    };
+    Some(Free {
+        shape: FreeShape::Ellipse {
+            center,
+            major: at(0.0),
+            minor,
+        },
+        points: (0..=128).map(|i| at(TAU * i as f64 / 128.0)).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_of_an_ellipse_are_one() {
+        let turn = 0.4f64;
+        let at = |t: f64| {
+            let (x, y) = (4.0 * t.cos(), 2.0 * t.sin());
+            [
+                30.0 + x * turn.cos() - y * turn.sin(),
+                -7.0 + x * turn.sin() + y * turn.cos(),
+            ]
+        };
+        let points: Vec<P2> = (0..=96).map(|i| at(0.3 + TAU * i as f64 / 96.0)).collect();
+        let found = ellipse_through(&points).expect("an ellipse");
+        let FreeShape::Ellipse {
+            center,
+            major,
+            minor,
+        } = found.shape
+        else {
+            panic!("no ellipse");
+        };
+        assert!(dist(center, [30.0, -7.0]) < 1e-9);
+        assert!((minor - 2.0).abs() < 1e-9);
+        assert!((dist(major, center) - 4.0).abs() < 1e-9);
+        let d = [(major[0] - center[0]) / 4.0, (major[1] - center[1]) / 4.0];
+        assert!((d[0] * turn.sin() - d[1] * turn.cos()).abs() < 1e-9);
+        // A rounded square is none.
+        let square: Vec<P2> = (0..=96)
+            .map(|i| {
+                let t = TAU * i as f64 / 96.0;
+                let r = 1.0 / (t.cos().powi(4) + t.sin().powi(4)).powf(0.25);
+                [r * t.cos(), r * t.sin()]
+            })
+            .collect();
+        assert!(ellipse_through(&square).is_none());
+        // An open arc is none.
+        assert!(ellipse_through(&points[..60]).is_none());
     }
 }

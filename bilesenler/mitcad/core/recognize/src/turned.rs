@@ -439,7 +439,13 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     let narrow = 0.03 * norm(sub(hi, lo));
     let width = |f: &Face| width(shape, f);
     for f in &shape.faces {
-        if f.surface == Surface::Other && width(f) < narrow && f.edges.len() >= 3 {
+        // Closed along a straight seam: the wall of a hole or a pin that
+        // is no circle (an ellipse), not a rounding.
+        let tube = f
+            .edges
+            .iter()
+            .any(|&e| shape.edges[e].line && shape.edges[e].seam());
+        if f.surface == Surface::Other && width(f) < narrow && f.edges.len() >= 3 && !tube {
             found.push((f.index, strip_radius(shape, f, 2.5 * width(f))));
         }
     }
