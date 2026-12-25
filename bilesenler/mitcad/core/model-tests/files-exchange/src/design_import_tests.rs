@@ -3,8 +3,9 @@
 //! their components, the bodies beside them, and their named groups of
 //! bodies and faces as selection sets, in one undo step.
 
+use serde_json::{Value, json};
+
 use mitcad_model::Document;
-use mitcad_model::document::SetMember;
 use mitcad_model::exchange::{
     ImportAssembly, ImportBody, ImportDesign, ImportGroup, ImportInstance, ImportMember,
     ImportPart, ImportStructure, ImportedFile, ReadOptions,
@@ -85,6 +86,12 @@ fn import(
     .map_err(|e| e.to_string())
 }
 
+/// The sets' members as the design file has them.
+fn set_members(doc: &Document<MockKernel>, set: usize) -> Value {
+    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    file["selection_sets"][set]["members"].clone()
+}
+
 fn set_names(doc: &Document<MockKernel>) -> Vec<String> {
     doc.selection_sets()
         .iter()
@@ -108,31 +115,20 @@ fn a_design_comes_in_with_components_and_selection_sets() {
     let pin = components[0].feature.as_ref().unwrap().bodies[0].uid;
     assert_eq!(doc.bodies().len(), 2);
     assert_eq!(set_names(&doc), ["inlet", "pins", "partly"]);
-    let sets = doc.selection_sets();
-    let faces = |uid| doc.body_shape(uid).unwrap().faces.clone();
-    let [
-        SetMember::Face {
-            body: first,
-            face: first_face,
-            occurrence: first_at,
-        },
-        SetMember::Face {
-            body: second,
-            face: second_face,
-            occurrence: second_at,
-        },
-    ] = sets[0].members.as_slice()
-    else {
-        panic!("two faces: {:?}", sets[0].members);
-    };
-    assert_eq!((*first, *second), (duct, pin));
-    assert_eq!(*first_face, faces(duct)[1]);
-    assert_eq!(*second_face, faces(pin)[2]);
+    let face = |uid, i: usize| doc.body_shape(uid).unwrap().faces[i].to_string();
     // A component's face is the one of its first occurrence.
-    assert!(first_at.0.is_empty());
-    assert_eq!(second_at.0.len(), 1);
-    assert!(matches!(sets[1].members[..], [SetMember::Body { body, .. }] if body == pin));
-    assert_eq!(sets[2].members.len(), 1);
+    assert_eq!(
+        set_members(&doc, 0),
+        json!([
+            {"body": duct, "face": face(duct, 1)},
+            {"body": pin, "face": face(pin, 2), "occurrence": "O1"},
+        ])
+    );
+    assert_eq!(
+        set_members(&doc, 1),
+        json!([{"body": pin, "occurrence": "O1"}])
+    );
+    assert_eq!(set_members(&doc, 2).as_array().unwrap().len(), 1);
     assert_eq!(
         warnings,
         [
