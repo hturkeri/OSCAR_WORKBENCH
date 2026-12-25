@@ -17,6 +17,13 @@ acik hatayla durur. 'mesher gmsh' yolu bayt bayt ayni. OCCT basliklari ayri derl
   Linux:   bash mimesh/derle_polymesher_occt.sh <gmsh-sdk> [cikti]          (apt libocct-*-dev 7.6 / 7.9)
   Windows: MSYS2 MINGW64 + mingw-w64-x86_64-opencascade; komut ve gereken DLL'lerin toplanmasi
            .github/workflows/polymesher-windows-occt.yml'de (workflow_dispatch ile exe + DLL'ler artifact olarak alinir).
+  Linux'ta Windows icin capraz derleme (OCCT'li): apt g++-mingw-w64-x86-64-posix; OCCT 7.9.3 basliklari tek klasorde
+           (Standard_Version.hxx, adm/templates'teki kaliptan); -DPM_OCCT -D_USE_MATH_DEFINES -ffp-contract=off; kurulumdaki
+           libTK*.dll dosyalarina dogrudan baglanir. DIKKAT: gmsh-5.0.dll icindeki OCCT simgelerini de disari acar. DLL'e
+           dogrudan baglaninca STEP okuyucu ve BRepMesh gmsh'inkinden alinir ve program CAD okurken coker. Yalniz gmsh*
+           simgelerini iceren bir .def dosyasindan dlltool ile uretilen kitapliga baglayin; denetim: objdump -p ciktisinda
+           gmsh-5.0.dll altinda gmsh disi simge olmamali.
+           <windows.h> near / far / small adlarini makro yapar: degisken adi olarak kullanilamaz (mimesh/mm_cht.hpp onu alir).
   OCCT LGPL-2.1 + OCCT istisnasidir: DLL'leri exe ile dagitilabilir, lisans metni birlikte verilir.
 
 Istege bagli: bellek ayirici (mimalloc). VARSAYILAN DEGISMEDI; yalniz denemek isteyenler icin. Linux'ta kaynak koda dokunmadan

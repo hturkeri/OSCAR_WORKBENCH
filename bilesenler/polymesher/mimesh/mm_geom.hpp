@@ -979,16 +979,16 @@ class OccGeom final : public kern::Geom
             if (newtonProject(sp, p, u, v) && sp.S->Value(u, v).SquareDistance(p) <= bd * (1 + 1e-12)) return;
             // the nearest sample was a poor start (a pole, or Newton ran into the border of the box): the next nearest
             // ones, before the global search (a thousand times slower on a large B-spline face)
-            std::array<std::pair<double, size_t>, 6> near;
-            near.fill({1e300, size_t(0)});
+            std::array<std::pair<double, size_t>, 6> nearest;
+            nearest.fill({1e300, size_t(0)});
             for (size_t k = 0; k < sp.grid.size(); ++k)
             {
                 std::pair<double, size_t> x{sp.grid[k].SquareDistance(p), k};
-                if (k == best || !(x < near.back())) continue;
-                for (auto& n : near)
+                if (k == best || !(x < nearest.back())) continue;
+                for (auto& n : nearest)
                     if (x < n) std::swap(x, n);
             }
-            for (const auto& n : near)
+            for (const auto& n : nearest)
             {
                 if (n.first >= 1e300) break;
                 u = sp.u0 + (sp.u1 - sp.u0) * double(n.second / N) / (N - 1);
