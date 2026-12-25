@@ -48,6 +48,8 @@ public:
     label field(const string& name) const;
     const List<string>& names() const { return names_; }
     label nFields() const { return nFields_; }
+    //- Nodes of axis 0..3 = (Zmean, Zseg, c, eta)
+    const scalarField& axis(label a) const { return axes_[a]; }
     scalar referencePressure() const {return referencePressure_;}
     bool contains(scalar z, scalar g, scalar c, scalar eta) const
     {

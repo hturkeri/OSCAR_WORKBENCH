@@ -124,6 +124,7 @@ class FGMModel:
     # --- Premix / closure -------------------------------------------------
     sct: float = 0.7
     variance_dissipation: float = 2.0
+    progress_variance: bool = False         # burnt and unburnt gas in one cell: beta PDF of c in the source
     mixing_rate_constant: float = 0.0       # A in the burning-rate limit A*epsilon/k, 0 = no limit
     evaporation_enthalpy: float = 0.0       # heat of evaporation left out of the source's heat loss [J/kg fuel]
     pressure_tolerance: float = 0.05

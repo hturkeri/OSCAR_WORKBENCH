@@ -59,12 +59,20 @@ class Closures(unittest.TestCase):
     def test_burning_limits_are_opt_in(self):
         path=self.path/'constant/fgmProperties'
         self.w.write_constant()
-        self.assertNotRegex(path.read_text(),'mixingRateConstant|evaporationEnthalpy')
+        self.assertNotRegex(path.read_text(),'progressVariance|mixingRateConstant|evaporationEnthalpy')
         self.f.mixing_rate_constant=4.;self.f.evaporation_enthalpy=1.168e6
         self.w.write_constant()
         self.assertRegex(path.read_text(),r'mixingRateConstant\s+4;')
         self.assertNotIn('evaporationEnthalpy',path.read_text())    # gas flame: nothing evaporates
         self.assertEqual(fgmlink.validate(self.f,101325.),[])
+        self.f.progress_variance=True
+        self.assertEqual(len(fgmlink.validate(self.f,101325.)),1)      # two models of the same effect
+        self.f.mixing_rate_constant=0.
+        self.assertEqual(fgmlink.validate(self.f,101325.),[])
+        self.w.write_constant()
+        self.assertRegex(path.read_text(),r'progressVariance\s+yes;')
+        self.assertNotIn('mixingRateConstant',path.read_text())
+        self.f.progress_variance=False
         self.f.mixing_rate_constant=-1.;self.f.evaporation_enthalpy=-1.
         self.assertEqual(len(fgmlink.validate(self.f,101325.)),2)
     def test_solver_without_the_burning_limits_is_reported(self):

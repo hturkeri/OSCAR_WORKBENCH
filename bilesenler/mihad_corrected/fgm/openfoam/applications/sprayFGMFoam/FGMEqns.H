@@ -28,4 +28,5 @@
     CEqn.relax();fvOptions.constrain(CEqn);CEqn.solve();fvOptions.correct(C);
     if(physicalC.valid())reaction.reportProgress(physicalC(),CEqn);
     C.correctBoundaryConditions();
+    fgmSolveProgressVariance(reaction,C,rho,phi,D,Dt,invTau,&parcels.ZSource.primitiveField());
 }

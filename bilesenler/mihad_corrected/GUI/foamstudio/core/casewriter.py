@@ -826,6 +826,7 @@ class CaseWriter:
                         body={"table": Raw('"constant/fgmTable"'), "Sct": fnum(f.sct),
                               "varianceDissipation": fnum(f.variance_dissipation),
                               **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {}),
+                              **({"progressVariance": "yes"} if f.progress_variance else {}),
                               **({"mixingRateConstant": fnum(f.mixing_rate_constant)}
                                  if f.mixing_rate_constant > 0 else {}),
                               **({"evaporationEnthalpy": fnum(f.evaporation_enthalpy)}

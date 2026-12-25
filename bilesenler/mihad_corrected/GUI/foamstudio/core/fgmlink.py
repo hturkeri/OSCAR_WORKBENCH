@@ -192,6 +192,9 @@ def validate(fgm: FGMModel, pressure: float) -> list[str]:
         err.append("Heat of evaporation must be finite and not negative.")
     if not 0 <= fgm.mixing_rate_constant < float("inf"):
         err.append("Mixing-limited burning constant must be finite and not negative.")
+    if fgm.progress_variance and fgm.mixing_rate_constant > 0:
+        err.append("Use either burnt and unburnt gas in one cell or the mixing-limited burning constant, "
+                   "not both.")
     if fgm.z_count < 3:
         err.append("Number of mixture fraction points must be >= 3.")
     if fgm.c_count < 3:
@@ -365,7 +368,8 @@ def supports_coupled_source(executable: Path) -> bool:
 
 def missing_burning_options(fgm: FGMModel, executable: Path) -> list[str]:
     """fgmProperties entries that are switched on but unknown to this solver build."""
-    wanted = [key for key, value in (("mixingRateConstant", fgm.mixing_rate_constant),
+    wanted = [key for key, value in (("progressVariance", fgm.progress_variance),
+                                     ("mixingRateConstant", fgm.mixing_rate_constant),
                                      ("evaporationEnthalpy", fgm.evaporation_enthalpy)) if value > 0]
     if not wanted:
         return []

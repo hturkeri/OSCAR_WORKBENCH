@@ -889,6 +889,7 @@ class MainWindow(FGMActions, QMainWindow):
             add("constant/fgmProperties", "fgmProperties",
                 {"table": Raw('"constant/fgmTable"'), "Sct": f.sct,
                  "varianceDissipation": f.variance_dissipation,
+                 **({"progressVariance": "yes"} if f.progress_variance else {}),
                  **({"mixingRateConstant": f.mixing_rate_constant} if f.mixing_rate_constant > 0 else {}),
                  **({"evaporationEnthalpy": f.evaporation_enthalpy}
                     if w.spray and f.evaporation_enthalpy > 0 else {})}, loc="constant")

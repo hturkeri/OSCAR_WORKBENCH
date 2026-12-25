@@ -378,6 +378,13 @@ class SpeciesModelDialog(FluentDialog):
         f2.addRow(self.coupled_source)
         self.cvar = NumEdit(f.variance_dissipation)
         f2.addRow("Variance Dissipation Constant (Cg)", self.cvar)
+        self.cvariance = QCheckBox("Allow burnt and unburnt gas in one cell (progress variable PDF)")
+        self.cvariance.setChecked(f.progress_variance)
+        self.cvariance.setToolTip(
+            "Off: all gas of a cell is equally burnt.\n"
+            "On: the variance of the progress variable is solved and the reaction rate is averaged over it.\n"
+            "No new table is needed. Cannot be combined with the mixing-limited burning constant.")
+        f2.addRow(self.cvariance)
         self.cmix = NumEdit(f.mixing_rate_constant)
         self.cmix.setToolTip(
             "Upper limit of the burning rate: A*epsilon/k applied to the unburnt remainder. 0 = no limit.\n"
@@ -631,6 +638,7 @@ class SpeciesModelDialog(FluentDialog):
         f.pdf_dir = self.pdir.text().strip() or "fgm/pdf"
         f.progress = self.prog.text().replace(" ", "")
         f.sct = self.sct.value()
+        f.progress_variance = self.cvariance.isChecked()
         f.mixing_rate_constant = self.cmix.value()
         f.evaporation_enthalpy = self.levap.value()
         f.variance_dissipation = self.cvar.value()
