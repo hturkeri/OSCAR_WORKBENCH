@@ -70,6 +70,10 @@ pub struct Bore {
     pub bottom: Bottom,
     /// Adds material: a pin with a flat top.
     pub pin: bool,
+    /// The volume it takes away, where a trial measured that it does so
+    /// from the wall's face on without reaching out of it: then MitCad's
+    /// own hole feature makes it, where the hole is along the axis.
+    pub drilled: Option<f64>,
 }
 
 /// A value and the expression that gives it.
@@ -253,6 +257,129 @@ impl Bore {
         out
     }
 
+    /// Whether MitCad's hole feature has this form: along the axis, from a
+    /// face square to it, no flare.
+    pub fn drills(&self) -> bool {
+        self.line.dir[1].abs() < crate::geom::ANGULAR
+            && !self.pin
+            && !matches!(self.form, Form::Fan { .. })
+    }
+
+    /// The bore as a hole feature on a plane across the axis where it goes
+    /// in: its point at `_R` and `_Angle`, its kind and depth the bore's
+    /// values. An error where the feature does not take away the volume
+    /// the trial measured.
+    fn drill(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        shared: &[String],
+        angle: (f64, &str),
+        takes: f64,
+    ) -> Result<Seeds, String> {
+        let name = seat.name;
+        let frame = seat.frame;
+        let values = self.values();
+        let named = |stem: &str| -> Result<String, String> {
+            let k = values
+                .iter()
+                .position(|v| v.0 == stem)
+                .ok_or_else(|| format!("no {stem}"))?;
+            Ok(if k == 0 {
+                shared[0].clone()
+            } else {
+                shared[6 + k].clone()
+            })
+        };
+        let at = frame.axis.at(self.line.at(self.entry)[0]);
+        let face = crate::plan::profile::Plane {
+            origin: at,
+            x: frame.zero,
+            y: frame.side(),
+        };
+        let uid = b.feature(&format!("{name} face plane"), face.fixed())?;
+        let datum = b.datum(&uid)?;
+        // The sketch's own directions of the frame's zero and side.
+        let o = datum.to(at);
+        let way = |d: Vec3| {
+            let p = datum.to(add(at, d));
+            [tidy(p[0] - o[0]), tidy(p[1] - o[1])]
+        };
+        let (ex, ey) = (way(frame.zero), way(frame.side()));
+        let (r, a) = (&shared[1], angle.1);
+        let radius = self.line.foot[1];
+        let spot = [
+            o[0] + radius * (ex[0] * angle.0.cos() + ey[0] * angle.0.sin()),
+            o[1] + radius * (ex[1] * angle.0.cos() + ey[1] * angle.0.sin()),
+        ];
+        let dims: Vec<serde_json::Value> = ["horizontal_distance", "vertical_distance"]
+            .iter()
+            .enumerate()
+            .map(|(k, kind)| {
+                json!({"id": format!("k{}", k + 1), "type": kind, "a": "p1", "b": "p2", "signed": true,
+                       "value": format!("{r} * ({} * cos({a}) + {} * sin({a}))", ex[k], ey[k])})
+            })
+            .collect();
+        let sketch = b.feature(
+            &format!("{name} point"),
+            json!({"type": "sketch", "plane": uid, "entities": [
+                {"id": "p1", "type": "point", "at": o, "fixed": true},
+                {"id": "p2", "type": "point", "at": spot}], "dimensions": dims}),
+        )?;
+        let mut def = json!({"type": "hole",
+            "placement": {"type": "sketch_points", "sketch": sketch, "points": ["p2"]},
+            "diameter": shared[0], "participants": b.pieces});
+        match self.form {
+            Form::Plain => {}
+            Form::Counterbore { .. } => {
+                def["kind"] = json!({"type": "counterbore", "diameter": named("CBore_D")?,
+                                     "depth": named("CBore_H")?});
+            }
+            Form::Countersink { .. } => {
+                def["kind"] = json!({"type": "countersink", "diameter": named("CSink_D")?,
+                                     "angle": named("CSink_Angle")?});
+            }
+            Form::Counterdrill { .. } => {
+                def["kind"] = json!({"type": "counterdrill", "diameter": named("CBore_D")?,
+                                     "depth": named("CBore_H")?, "angle": named("CDrill_Angle")?});
+            }
+            Form::Fan { .. } => return Err("a flare is no hole feature".to_owned()),
+        }
+        match self.bottom {
+            Bottom::Through { at, past } => {
+                def["extent"] =
+                    json!({"type": "distance", "depth": format!("{} mm", tidy(at + past))});
+                def["flat"] = json!(true);
+            }
+            Bottom::Flat { .. } => {
+                def["extent"] = json!({"type": "distance", "depth": named("Depth")?});
+                def["flat"] = json!(true);
+            }
+            Bottom::Point { .. } => {
+                def["extent"] = json!({"type": "distance", "depth": named("Depth")?});
+                def["tip_angle"] = json!(named("Tip_Angle")?);
+            }
+        }
+        // It goes against the plane's normal unless told to turn round.
+        let inward = mul(frame.axis.dir, self.inward * self.line.dir[0]);
+        if dot(datum.normal(), inward) > 0.0 {
+            def["flip"] = json!(true);
+        }
+        let before = b.lab.volumes(&b.pieces)?;
+        let hole = b.feature(name, def)?;
+        let after = b.lab.volumes(&b.pieces)?;
+        if (before - after - takes).abs() > 1e-3 * takes {
+            return Err(format!(
+                "the hole feature takes {:.4} mm3, not {takes:.4}",
+                before - after
+            ));
+        }
+        Ok(Seeds {
+            uids: vec![hole],
+            bodies: false,
+        })
+    }
+
     /// The outline in numbers.
     pub fn points(&self) -> Vec<P2> {
         let p: Vec<Ex> = self.values().iter().map(|v| Ex::mm(v.3)).collect();
@@ -341,6 +468,21 @@ impl ToolKind for Bore {
                 } else {
                     b.length(&n, v.3, v.2)?
                 });
+            }
+        }
+        if let Some(takes) = self.drilled.filter(|_| self.drills()) {
+            // MitCad's own hole where it makes the same; else the profile.
+            let mark = b.lab.mark();
+            let used = b.names.used.clone();
+            let made = b.made.mark();
+            match self.drill(b, seat, shared, (a, &angle), takes) {
+                Ok(seeds) => return Ok(seeds),
+                Err(e) => {
+                    crate::convert::trace(&format!("  {name}: no hole feature: {e}"));
+                    b.lab.back(mark)?;
+                    b.names.used = used;
+                    b.made.back(made);
+                }
             }
         }
         let (uid, plane) = b.hole_plane(name, seat.frame, &line, &angle, shared)?;
@@ -909,6 +1051,7 @@ impl Recogniser for Bores {
                     form,
                     bottom,
                     pin: bench.adds,
+                    drilled: None,
                 };
                 // Of what adds material only pins with a flat top.
                 let pin = form == Form::Plain && matches!(bottom, Bottom::Flat { .. });
@@ -935,13 +1078,44 @@ impl Recogniser for Bores {
             .into_iter()
             .map(|v| Tool::Bore(Box::new(v)))
             .collect();
-        Ok(bench
-            .first(lab, variants, lump.volume)
-            .map(|(tool, measured)| Proposal {
-                tools: vec![tool],
-                miss: 0.0,
-                measured,
-            }))
+        let Some((tool, measured)) = bench.first(lab, variants, lump.volume) else {
+            return Ok(None);
+        };
+        // The same from the wall's face on, as a hole feature drills it.
+        let tool = match tool {
+            Tool::Bore(found) if found.drills() => {
+                let flush = Bore {
+                    before: 0.0,
+                    line: Hole {
+                        from: if found.inward > 0.0 {
+                            found.entry
+                        } else {
+                            found.line.from
+                        },
+                        to: if found.inward > 0.0 {
+                            found.line.to
+                        } else {
+                            found.entry
+                        },
+                        ..found.line
+                    },
+                    drilled: Some(lump.volume),
+                    ..*found.clone()
+                };
+                let flush = Tool::Bore(Box::new(flush));
+                let as_good = found.before == 0.0
+                    || bench
+                        .miss(lab, &flush, lump.volume)
+                        .is_ok_and(|m| m <= measured.max(1e-4));
+                if as_good { flush } else { Tool::Bore(found) }
+            }
+            other => other,
+        };
+        Ok(Some(Proposal {
+            tools: vec![tool],
+            miss: 0.0,
+            measured,
+        }))
     }
 }
 
@@ -968,6 +1142,7 @@ mod tests {
             form,
             bottom,
             pin: false,
+            drilled: None,
         }
     }
 

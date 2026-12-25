@@ -82,3 +82,35 @@ equal ones share a parameter.
   vane's section is carried as it is, without dimensions.
 - Relations the file does not tell: a wall thickness is two radii, not one
   value.
+
+## Holes and placements
+
+- A straight hole (`tools/hole.rs`) reaches past each wall by its rim's
+  run along the line, measured where the line crosses the wall's faces.
+  One that leans in a turned wall has `_Incline` (to the wall's tangent
+  along the axis) and `_Swing` (round the wall's normal, a compound angle)
+  as its parameters; `_Tilt` and `_Offset` follow from them.
+- A stepped bore (`tools/bore.rs`) is one feature: counterbore or spot
+  face (`_CBore_D`, `_CBore_H`), countersink (`_CSink_D`, `_CSink_Angle`),
+  counterdrill, a conical exit (`_Fan_Angle`, `_Fan_L`), a blind end
+  (`_Depth`, `_Tip_Angle`) and a round pin (`_D`, `_H`). Along the axis
+  from a flat face it is MitCad's `hole`, where that takes away the
+  measured volume; else a revolve cut about the bore's own line, every
+  point of its outline dimensioned.
+- Where a row's tools are (`plan/rows.rs`, built in `build/places.rs`):
+  - `Ring`: round the axis. A full turn is one circular pattern, a missing
+    place a suppressed element; equal steps over a part of the turn have
+    `_Pitch_Angle`; a place of its own is a seed of its own.
+  - `Field`: three or more equal rings at one pitch along the axis are one
+    row: `_N` round, `_Row_N` along, `_Pitch`, and `_Stagger` (the part of
+    a step each second ring is turned by). Places left out are skipped
+    copies.
+  - `Around`: rings round seats that are themselves round the axis, a
+    pattern of a pattern: `_Ring_N` in a ring, `_N` seats.
+  - `Grid`: places on a lattice across the axis: `_Pitch1`, `_Pitch2`,
+    and `_N1`, `_N2` where no place of the lattice is missing.
+- A lump cut by a sector plane keeps its angle from its tool, not from its
+  centre, so half holes at a sector's sides stay in their row.
+- Not made: several bores that meet in one lump (cross-drilled passages),
+  a slot that ends in a stop hole, and the check of through holes put off
+  to the end (each tool is still measured by a trial).
