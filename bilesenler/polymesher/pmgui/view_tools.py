@@ -1,7 +1,7 @@
 """Tool strips around the 3D view and the data tabs of its header.
 
-ToolStrip: a narrow row / column of icon buttons next to the graphics area (pointer and camera tools on the left,
-display tools on the right, selection tools below). Every button is bound to an existing QAction of the main
+ToolStrip: a narrow row / column of icon buttons next to the graphics area; the window uses one horizontal strip
+above the 3D view (selection, camera, display and visibility tools). Every button is bound to an existing QAction of the main
 window, so the enabled state, the reason tooltip (pmgui.rules) and the shortcut are the same as in the menus and
 the ribbon. Styles live in pmgui/theme.py (#toolStrip, #toolStripButton, #toolStripSep, #viewTabs)."""
 from PyQt5 import QtCore, QtWidgets

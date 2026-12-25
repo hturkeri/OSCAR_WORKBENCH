@@ -2316,15 +2316,11 @@ class MainWindow(QtWidgets.QMainWindow):
         hl.addWidget(self.lbl_stale)
         head.setFixedHeight(sz.control_h + 2)
         vl.addWidget(head)
-        body = QtWidgets.QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        self.strip_left, self.strip_right, self.strip_bottom = self._build_view_strips()
-        body.addWidget(self.strip_left)
-        body.addWidget(self.viewer, 1)
-        body.addWidget(self.strip_right)
-        vl.addLayout(body, 1)
-        vl.addWidget(self.strip_bottom)
+        # one slim tool bar above the 3D view (selection, camera, display, visibility); nothing at the view's edges
+        self.strip_top = self._build_view_strip()
+        self.strip_left = self.strip_right = self.strip_bottom = self.strip_top  # earlier names of its three parts
+        vl.addWidget(self.strip_top)
+        vl.addWidget(self.viewer, 1)
         cf = QtWidgets.QFrame()
         cl = QtWidgets.QVBoxLayout(cf)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -2396,38 +2392,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.split_left.setSizes([self.sz.em(15), self.sz.em(28)])
         self.split_right.setSizes([700, 190])
 
-    def _build_view_strips(self):
-        """Tool strips around the 3D view: pointer + camera tools (left), display + zone visibility tools (right),
-        selection tools and the selection read-out (below). All buttons are the window's own actions."""
+    def _build_view_strip(self):
+        """The tool bar above the 3D view: pointer and selection tools, camera, display, zone and face visibility,
+        then the selection read-out. All buttons are the window's own actions."""
         a, sz = self.act, self.sz
-        left = ToolStrip(sz, Qt.Vertical)
-        left.setAccessibleName("Fare ve kamera araçları")
-        for group in (("select", "box"), ("fit", "iso"), ("view+X", "view+Y", "view+Z", "view-X", "view-Y", "view-Z"),
-                      ("prev", "next"), ("persp", "axes")):
-            if left.buttons:
-                left.add_separator()
+        bar = ToolStrip(sz, Qt.Horizontal)
+        bar.setAccessibleName("Görünüm araçları")
+        for group in (("select", "box", "clear_sel"), ("fit", "iso"),
+                      ("view+X", "view+Y", "view+Z", "view-X", "view-Y", "view-Z"), ("prev", "next"), ("persp", "axes"),
+                      ("edges", "wire", "transp"), ("clip", "planar_merge"), ("hide", "isolate", "showall"),
+                      ("hideface", "isolateface", "showfaces"), ("screenshot", "prefs")):
+            if bar.buttons:
+                bar.add_separator()
             for key in group:
-                left.add_action(a[key], a[key].text() if key.startswith("view") else None)
-        right = ToolStrip(sz, Qt.Vertical)
-        right.setAccessibleName("Gösterim araçları")
-        for group in (("edges", "wire", "transp"), ("clip", "planar_merge"), ("hide", "isolate", "showall"),
-                      ("screenshot", "prefs")):
-            if right.buttons:
-                right.add_separator()
-            for key in group:
-                right.add_action(a[key])
-        bottom = ToolStrip(sz, Qt.Horizontal)
-        bottom.setAccessibleName("Seçim araçları")
-        for key in ("clear_sel", None, "hideface", "isolateface", "showfaces"):
-            bottom.add_separator() if key is None else bottom.add_action(a[key])
-        bottom.add_separator()
+                bar.add_action(a[key], a[key].text() if key.startswith("view") else None)
+        bar.add_separator()
         self.lbl_sel_info = QtWidgets.QLabel("Seçim: yok")
         self.lbl_sel_info.setObjectName("selInfo")
         self.lbl_sel_info.setAccessibleName("Seçim bilgisi")
         self.lbl_sel_info.setToolTip("3B görünümde seçili yüzler ve bölgeleri")
         self.lbl_sel_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        bottom.add_widget(self.lbl_sel_info)
-        return left, right, bottom
+        self.lbl_sel_info.setMinimumWidth(0)
+        self.lbl_sel_info.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        bar.add_widget(self.lbl_sel_info, 1)
+        return bar
 
     # --- window layout: panel visibility
     def _set_left_panel_visible(self, on):
