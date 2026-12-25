@@ -29,6 +29,9 @@ fgmEWTNutWallFunctionFvPatchScalarField::fgmEWTNutWallFunctionFvPatchScalarField
 
 tmp<scalarField> fgmEWTNutWallFunctionFvPatchScalarField::yPlus() const
 {
+    if (!std::isfinite(kappa_) || kappa_<=0 || !std::isfinite(E_) || E_<=0)
+        FatalErrorInFunction << "EWT wall-law coefficients must be finite and positive"
+            << exit(FatalError);
     const auto& tm=db().lookupObject<turbulenceModel>(IOobject::groupName(turbulenceModel::propertiesName,internalField().group()));
     const label p=patch().index();
     const auto& uw=U(tm).boundaryField()[p];
@@ -48,7 +51,15 @@ tmp<scalarField> fgmEWTNutWallFunctionFvPatchScalarField::yPlus() const
     scalarField& yp=result.ref();
     forAll(yp,i)
     {
-        const scalar Re=speed[i]*yw[i]/max(nu[i],VSMALL);
+        if (!std::isfinite(speed[i]) || !std::isfinite(yw[i]) || yw[i]<=0
+            || !std::isfinite(nu[i]) || nu[i]<=0)
+            FatalErrorInFunction << "Invalid EWT wall-law input: patch=" << patch().name()
+                << " face=" << i << " speed=" << speed[i] << " nu=" << nu[i]
+                << " wallDistance=" << yw[i] << exit(FatalError);
+        const scalar Re=speed[i]*yw[i]/nu[i];
+        if (!std::isfinite(Re))
+            FatalErrorInFunction << "Nonfinite EWT wall Reynolds number: patch="
+                << patch().name() << " face=" << i << exit(FatalError);
         if (!reuse || Re!=memoRe_[i])
         {
             memoRe_[i]=Re;
@@ -66,6 +77,10 @@ tmp<scalarField> fgmEWTNutWallFunctionFvPatchScalarField::calcNut() const
     const auto yp=yPlus();
     const vectorField n(patch().nf()), grad(U(tm).boundaryField()[p].snGrad());
     const scalarField shear(mag(grad-n*(n & grad)));
+    forAll(shear,i)
+        if (!std::isfinite(shear[i]))
+            FatalErrorInFunction << "Nonfinite EWT wall velocity gradient: patch="
+                << patch().name() << " face=" << i << exit(FatalError);
     return max(scalar(0),sqr(yp()*nu/tm.y()[p])/(shear+ROOTVSMALL)-nu);
 }
 void fgmEWTNutWallFunctionFvPatchScalarField::write(Ostream& os) const

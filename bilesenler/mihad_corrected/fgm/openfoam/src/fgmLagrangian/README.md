@@ -23,6 +23,12 @@ Temel çözücünün kapsamı [OpenFOAM solver listesinde](https://www.openfoam.
   FGM kaynak projeksiyonları bu sınıftadır.
 - `simpleSprayFGMFOAM`: U, p, Zmean, Zvar, fiziksel C ve mutlak ha çözer.
   g, cNorm, eta normalizasyonu `FGMCombustion` içinde kalır.
+- `rhoSimpleSprayFGMFOAM`: aynı kaynak dosyası, aynı döngü. Yoğunluk `rhoThermo`
+  içinde saklanır (`FGMRhoThermo`) ve basınç çözümünden sonra
+  `correctRho(psi*p - psip0)` ile güncellenir. Tablo tek basınçlı olduğundan
+  (`psi = rhoTable/pRef`) sonuç yine `rho = psi*p` olur; iki çözücü aynı alanları verir.
+  Tek işlevsel fark: `SIMPLE` içine `pMin` / `pMax` yazılırsa basınç bu aralıkta
+  sınırlanır (`pressureControl`). Yazılmazsa sınırlama yoktur.
 
 `*.carrier` tür alan adları, özellikle karbon türü C ile fiziksel ilerleme alanı
 C'nin çakışmasını önler. Bu yardımcı alanlar yazılmaz; tablo türleri `fgm_Y_*`

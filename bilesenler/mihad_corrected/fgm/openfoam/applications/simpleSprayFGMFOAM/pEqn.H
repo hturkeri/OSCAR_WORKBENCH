@@ -1,6 +1,8 @@
+#ifdef FGM_RHO_THERMO
 // Thermodynamic density needs to be updated by psi*d(p) after the
 // pressure solution
-
+const volScalarField psip0(psi*p);
+#endif
 
 volScalarField rAU(1.0/UEqn.A());
 surfaceScalarField rhorAUf("rhorAUf", fvc::interpolate(rho*rAU));
@@ -41,7 +43,13 @@ p.relax();
 // psi comes from the table at the reference pressure and does not depend on
 // p, so the table state from the ha step is kept; only the pressure range
 // of the single-pressure table is checked. rho=psi*p below uses the new p.
+#ifdef FGM_RHO_THERMO
+if (pressureControl.limit(p)) p.correctBoundaryConditions();
+#endif
 thermo.checkPressure();
+#ifdef FGM_RHO_THERMO
+thermo.correctRho(psi*p - psip0);
+#endif
 
 #include "compressibleContinuityErrs.H"
 
