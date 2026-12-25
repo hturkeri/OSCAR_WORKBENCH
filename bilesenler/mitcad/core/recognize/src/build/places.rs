@@ -5,44 +5,37 @@ use std::f64::consts::TAU;
 
 use serde_json::json;
 
-use crate::plan::Row;
 use crate::plan::rows::near;
-use crate::tools::{Hole, Tool};
+use crate::plan::{Places, Row};
+use crate::tools::{Seat, Seeds};
 use crate::turned::Frame;
 
-use super::{Builder, positive_angle};
+use super::Builder;
 
 impl Builder<'_, '_> {
     /// A row: one seed for each run of equal pitch, and its pattern.
     pub fn row(&mut self, name: &str, frame: &Frame, row: &Row) -> Result<(), String> {
         let mut shared = Vec::new();
-        let runs = runs(&row.angles);
+        let Places::Ring { angles } = &row.places;
+        let runs = runs(angles);
         for (k, (first, count)) in runs.iter().enumerate() {
             let label = if runs.len() == 1 {
                 name.to_owned()
             } else {
                 format!("{name}_{}", (b'a' + k as u8 % 26) as char)
             };
-            let (seeds, bodies) = match &row.tool {
-                Tool::Hole(h) => {
-                    let a = positive_angle(h.angle + first);
-                    let pitch = TAU / *count as f64;
-                    let a = if *count > 1 { a.rem_euclid(pitch) } else { a };
-                    let a = if (a - pitch).abs() < 1e-6 { 0.0 } else { a };
-                    let angle = self.angle(
-                        &format!("{label}_Angle"),
-                        a,
-                        "of the first one about the axis",
-                    )?;
-                    let hole = Hole { angle: a, ..*h };
-                    (
-                        self.hole(name, frame, &hole, &mut shared, &angle, row.adds)?,
-                        false,
-                    )
-                }
-                Tool::Turned(t) => (self.turned(&label, frame, t, *first, row.adds)?, false),
-                Tool::Prism(p) => self.prism(&label, frame, p, &mut shared, *first, row.adds)?,
+            let seat = Seat {
+                name,
+                label: &label,
+                frame,
+                first: *first,
+                count: *count,
+                adds: row.adds,
             };
+            let Seeds {
+                uids: seeds,
+                bodies,
+            } = row.tool.kind().build(self, &seat, &mut shared)?;
             let mut pattern = None;
             if *count > 1 {
                 let n = self.parameter(

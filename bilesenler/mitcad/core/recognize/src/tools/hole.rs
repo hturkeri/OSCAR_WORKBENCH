@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! Round holes and pins: a pipe along a line.
 
+use std::f64::consts::TAU;
+
 use serde_json::json;
 
 use crate::arrangement::{P2, Segment, dist};
-use crate::build::Builder;
-use crate::geom::{ANGULAR, Axis, LINEAR, Vec3, add, cross, dot, mul, norm, sub, unit};
+use crate::build::{Builder, positive_angle};
+use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, add, cross, dot, mul, norm, sub, unit};
 use crate::lab::Lab;
+use crate::plan::bench::Bench;
+use crate::plan::lumps::Lump;
 use crate::plan::profile::{Plane, Profile, plain_sketch, tidy};
-use crate::turned::Frame;
+use crate::turned::{Frame, face_samples};
+
+use super::{Facts, Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
 
 /// A round hole or pin: a line in the plane through the axis at `angle`,
 /// `offset` beside it.
@@ -119,6 +125,164 @@ pub fn hole_body(lab: &mut Lab, hole: &Hole, frame: &Frame) -> Result<Vec<String
     let pipe = json!({"type": "pipe", "path": {"sketch": sketch, "curves": ["c3"]},
                       "size": hole.diameter, "operation": "new_body"});
     Ok(vec![format!("{}.b0", lab.feature("", pipe)?)])
+}
+
+/// Round holes, each cylinder of the lump one.
+pub struct Holes;
+
+impl Recogniser for Holes {
+    fn propose(
+        &self,
+        bench: &Bench,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Result<Option<Proposal>, String> {
+        let shape = &lump.shape;
+        let mut lines: Vec<(Axis, f64)> = Vec::new();
+        let round = own.iter().all(|&i| match shape.faces[i].surface {
+            Surface::Cylinder { axis, radius } => {
+                if !lines
+                    .iter()
+                    .any(|(a, r)| a.same_line(axis.origin, axis.dir) && (r - radius).abs() < LINEAR)
+                {
+                    lines.push((axis, radius));
+                }
+                true
+            }
+            _ => false,
+        });
+        if round && lines.len() <= 4 {
+            let mut found = Vec::new();
+            let mut measured = 0.0;
+            for (line, radius) in &lines {
+                let points: Vec<Vec3> = own
+                    .iter()
+                    .filter(|&&i| matches!(shape.faces[i].surface, Surface::Cylinder { axis, .. } if axis.same_line(line.origin, line.dir)))
+                    .flat_map(|&i| face_samples(shape, &shape.faces[i]))
+                    .collect();
+                let hole = Hole::new(line, *radius, &points, &bench.frame);
+                let longer = |a: f64, b: f64| {
+                    Tool::Hole(Hole {
+                        from: hole.from - a,
+                        to: hole.to + b,
+                        ..hole
+                    })
+                };
+                // Past the wall where there is room, else as deep as it is.
+                let m = hole.diameter.max(0.2 * (hole.to - hole.from)) * 0.5;
+                let s = 0.05 * hole.diameter;
+                let variants = vec![
+                    longer(m, m),
+                    longer(s, s),
+                    longer(m, 0.0),
+                    longer(0.0, m),
+                    longer(0.0, 0.0),
+                ];
+                if lines.len() == 1 && !partial {
+                    if let Some((tool, miss)) = bench.first(lab, variants, lump.volume) {
+                        found.push(tool);
+                        measured = miss;
+                    }
+                } else {
+                    // Part of a lump: only the material it must not touch.
+                    for v in variants {
+                        let mark = lab.mark();
+                        let wrong = v.kind().trial(lab, &bench.frame).and_then(|t| {
+                            let whole = lab.volumes(&t)?;
+                            let o = lab.overlaps(&t, &bench.body)?;
+                            Ok(if bench.adds && !partial {
+                                whole - o
+                            } else if bench.adds {
+                                0.0
+                            } else {
+                                o
+                            })
+                        });
+                        lab.back(mark)?;
+                        if wrong.is_ok_and(|w| w < 1e-3 * lump.volume) {
+                            found.push(v);
+                            break;
+                        }
+                    }
+                }
+            }
+            if found.len() == lines.len() {
+                return Ok(Some(Proposal {
+                    tools: found,
+                    miss: 0.0,
+                    measured,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl ToolKind for Hole {
+    fn stems(&self, adds: bool) -> (&'static str, &'static str) {
+        if adds {
+            ("round pin", "Pin")
+        } else {
+            ("round hole", "Hole")
+        }
+    }
+    fn cost(&self) -> usize {
+        1
+    }
+    fn trial(&self, lab: &mut Lab, frame: &Frame) -> Result<Vec<String>, String> {
+        hole_body(lab, self, frame)
+    }
+    fn place(&self, _axis: &Axis) -> P2 {
+        self.at(0.5 * (self.from + self.to))
+    }
+    fn absorb(&mut self, other: &Tool) -> Option<f64> {
+        let Tool::Hole(h) = other else { return None };
+        if !self.matches(h) {
+            return None;
+        }
+        self.from = self.from.min(h.from);
+        self.to = self.to.max(h.to);
+        Some(h.angle - self.angle)
+    }
+    fn reaches(&self, _at: P2) -> bool {
+        // A hole the plane cuts is a row of its own that `absorb` joins.
+        false
+    }
+    fn walls(&self, adds: bool) -> bool {
+        !adds && self.dir[1].abs() > 0.5
+    }
+    fn build(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        shared: &mut Vec<String>,
+    ) -> Result<Seeds, String> {
+        let a = positive_angle(self.angle + seat.first);
+        let pitch = TAU / seat.count as f64;
+        let a = if seat.count > 1 {
+            a.rem_euclid(pitch)
+        } else {
+            a
+        };
+        let a = if (a - pitch).abs() < 1e-6 { 0.0 } else { a };
+        let angle = b.angle(
+            &format!("{}_Angle", seat.label),
+            a,
+            "of the first one about the axis",
+        )?;
+        let hole = Hole { angle: a, ..*self };
+        Ok(Seeds {
+            uids: b.hole(seat.name, seat.frame, &hole, shared, &angle, seat.adds)?,
+            bodies: false,
+        })
+    }
+    fn facts(&self) -> Facts {
+        Facts {
+            diameter: Some(self.diameter),
+        }
+    }
 }
 
 impl Builder<'_, '_> {

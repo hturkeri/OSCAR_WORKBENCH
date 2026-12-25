@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! The tools that make lumps: one kind per file.
+//!
+//! A kind is a struct that implements [`ToolKind`] (what the plan, the
+//! builder and the report ask of a tool) and a [`Recogniser`] that proposes
+//! it for a lump. Adding one is a file of its own and three lines here: a
+//! variant of [`Tool`], its arm in [`Tool::kind`] and [`Tool::kind_mut`],
+//! and its recogniser in [`RECOGNISERS`].
 
 pub mod hole;
 pub mod prism;
 pub mod turned;
 
+use crate::arrangement::P2;
+use crate::build::Builder;
+use crate::geom::Axis;
 use crate::lab::Lab;
-use crate::plan::base::turned_body;
+use crate::plan::bench::Bench;
+use crate::plan::lumps::Lump;
 use crate::turned::Frame;
 
 pub use hole::Hole;
 pub use prism::Prism;
 pub use turned::Turned;
-
-use hole::hole_body;
-use prism::prism_body;
 
 #[derive(Debug, Clone)]
 pub enum Tool {
@@ -23,10 +30,124 @@ pub enum Tool {
     Turned(Box<Turned>),
 }
 
-pub fn tool_body(lab: &mut Lab, tool: &Tool, frame: &Frame) -> Result<Vec<String>, String> {
-    match tool {
-        Tool::Hole(h) => hole_body(lab, h, frame),
-        Tool::Prism(p) => prism_body(lab, p, frame),
-        Tool::Turned(t) => turned_body(lab, &t.frame, &t.profile, None),
+impl Tool {
+    pub fn kind(&self) -> &dyn ToolKind {
+        match self {
+            Tool::Hole(h) => h,
+            Tool::Prism(p) => &**p,
+            Tool::Turned(t) => &**t,
+        }
+    }
+    pub fn kind_mut(&mut self) -> &mut dyn ToolKind {
+        match self {
+            Tool::Hole(h) => h,
+            Tool::Prism(p) => &mut **p,
+            Tool::Turned(t) => &mut **t,
+        }
     }
 }
+
+/// Where the seed of a run of a row is built.
+pub struct Seat<'s> {
+    /// The row's name, `Hole2`: what the values all its runs share are
+    /// named after.
+    pub name: &'s str,
+    /// The run's name: the row's, or `Hole2_a`, `Hole2_b` where the row is
+    /// several runs of equal pitch.
+    pub label: &'s str,
+    /// The base's frame.
+    pub frame: &'s Frame,
+    /// The angle of the run's first place from the tool's own.
+    pub first: f64,
+    /// How many places the run has.
+    pub count: usize,
+    pub adds: bool,
+}
+
+/// The seed features of a run, or (`bodies`) the tool bodies they made: a
+/// pattern takes the one or the other, and bodies are joined or cut in one
+/// boolean after it.
+pub struct Seeds {
+    pub uids: Vec<String>,
+    pub bodies: bool,
+}
+
+/// What the report tells of a tool.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub diameter: Option<f64>,
+}
+
+/// What the plan, the builder and the report ask of a tool.
+pub trait ToolKind {
+    /// What it is called in the report and in names, as it adds material
+    /// or removes it: `("round hole", "Hole")`. Rows are numbered by the
+    /// second.
+    fn stems(&self, adds: bool) -> (&'static str, &'static str);
+    /// How much there is to draw: of two plans that explain as much, the
+    /// one that costs less is taken.
+    fn cost(&self) -> usize;
+    /// The tool as a trial body of its own, in the base's frame. The
+    /// caller undoes it.
+    fn trial(&self, lab: &mut Lab, frame: &Frame) -> Result<Vec<String>, String>;
+    /// Where it is along and off the base's axis: rows of a kind are
+    /// numbered in this order.
+    fn place(&self, axis: &Axis) -> P2;
+    /// Takes in another tool that is this one at another angle about the
+    /// axis (a hole cut by a sector's plane, or the wall's other side):
+    /// the angle from this one to it.
+    fn absorb(&mut self, _other: &Tool) -> Option<f64> {
+        None
+    }
+    /// Whether a row of it, continued round the axis, can be what a lump
+    /// at (position, radius) that a sector's plane cut belongs to.
+    fn reaches(&self, _at: P2) -> bool {
+        true
+    }
+    /// Goes through a wall across the axis: rows far apart in radius are
+    /// named after their wall (`Outer_Hole1`, `Inner_Hole1`).
+    fn walls(&self, _adds: bool) -> bool {
+        false
+    }
+    /// The seed of a run. `shared` holds the parameters the runs of a row
+    /// share; the first run fills it.
+    fn build(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        shared: &mut Vec<String>,
+    ) -> Result<Seeds, String>;
+    fn facts(&self) -> Facts {
+        Facts::default()
+    }
+}
+
+/// Tools that make a lump.
+pub struct Proposal {
+    pub tools: Vec<Tool>,
+    /// The share of the lump the tools leave unexplained: 0 for tools that
+    /// make it, more for a tool that is kept although it misses some (what
+    /// it misses stays plain).
+    pub miss: f64,
+    /// The miss the trial measured, where one tool was tried against the
+    /// whole lump.
+    pub measured: f64,
+}
+
+/// Proposes tools of one kind for a lump.
+pub trait Recogniser: Sync {
+    /// `own`: the lump's faces the base does not explain. `partial`: a
+    /// sector's plane cut the lump. An error ends the search for this lump.
+    fn propose(
+        &self,
+        bench: &Bench,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Result<Option<Proposal>, String>;
+}
+
+/// In the order they are asked. The first proposal that makes the lump
+/// (`miss` 0) is taken; else the one that misses least.
+pub static RECOGNISERS: &[&dyn Recogniser] = &[&hole::Holes, &turned::Turnings, &prism::Prisms];

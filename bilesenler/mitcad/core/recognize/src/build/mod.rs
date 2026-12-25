@@ -208,9 +208,9 @@ impl Builder<'_, '_> {
         plan: &Plan,
         labels: &[String],
     ) -> Result<(Vec<String>, Vec<String>), String> {
-        let frame = plan.frame;
+        let frame = plan.base.frame();
         self.before = self.lab.uids()?;
-        self.base(&frame, &plan.base)?;
+        plan.base.build(self)?;
         let mut failed = Vec::new();
         for (row, name) in plan.rows.iter().zip(labels) {
             let mark = self.lab.mark();
@@ -222,17 +222,19 @@ impl Builder<'_, '_> {
             }
             self.gather()?;
         }
-        if let Some((from, to)) = plan.sector {
-            self.sector(&frame, plan, from, to)?;
-            self.gather()?;
-        }
+        plan.base.finish(self)?;
         Ok((self.pieces.clone(), failed))
     }
 
-    pub fn sector(&mut self, frame: &Frame, plan: &Plan, from: f64, to: f64) -> Result<(), String> {
+    pub fn sector(
+        &mut self,
+        frame: &Frame,
+        base: &Profile,
+        from: f64,
+        to: f64,
+    ) -> Result<(), String> {
         let ends = |k: usize| {
-            plan.base
-                .curves
+            base.curves
                 .iter()
                 .flat_map(|c| [c.a[k], c.b[k], c.at(0.5)[k]])
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {

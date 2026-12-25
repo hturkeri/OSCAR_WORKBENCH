@@ -15,7 +15,6 @@ use crate::build::{Builder, Names, runs};
 use crate::geom::{Axis, LINEAR, Shape, norm, sub};
 use crate::lab::{BodyInfo, Cad, Lab};
 use crate::plan::{self, Plan};
-use crate::tools::Tool;
 use crate::turned::{self, Frame};
 
 use dressup::fillets;
@@ -302,7 +301,7 @@ pub fn one(
                     info.name,
                     axis.origin,
                     axis.dir,
-                    p.base.inside.len(),
+                    p.base.areas(),
                     p.rows.len(),
                     p.unrecognised(),
                     p.volume
@@ -332,19 +331,9 @@ pub fn one(
     for (row, name) in plan.rows.iter().zip(&rows) {
         r.features.push(Feature {
             name: format!("{label}_{name}"),
-            kind: match (&row.tool, row.adds) {
-                (Tool::Hole(_), false) => "round hole",
-                (Tool::Hole(_), true) => "round pin",
-                (Tool::Prism(_), true) => "vane",
-                (Tool::Prism(_), false) => "slot",
-                (Tool::Turned(_), true) => "turned boss",
-                (Tool::Turned(_), false) => "turned opening",
-            },
-            count: row.angles.len(),
-            diameter: match &row.tool {
-                Tool::Hole(h) => Some(h.diameter),
-                _ => None,
-            },
+            kind: row.tool.kind().stems(row.adds).0,
+            count: row.places.count(),
+            diameter: row.tool.kind().facts().diameter,
         });
     }
     if pieces.len() > 1 {

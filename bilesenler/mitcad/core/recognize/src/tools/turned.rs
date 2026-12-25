@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::arrangement::{Arrangement, P2, Segment};
 use crate::build::{Builder, Labels, positive_angle};
-use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, cross, dot, norm, sub};
+use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, cross, dot, mul, norm, sub};
 use crate::lab::Lab;
 use crate::plan::base::turned_body;
 use crate::plan::bench::{Bench, CLEAR};
@@ -13,7 +13,7 @@ use crate::plan::lumps::Lump;
 use crate::plan::profile::{Plane, Profile};
 use crate::turned::{Frame, face_samples, meridian};
 
-use super::Tool;
+use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
 
 /// A profile turned about an axis of its own.
 #[derive(Debug, Clone)]
@@ -128,6 +128,64 @@ impl Bench {
             miss = self.miss(lab, &tool, lump.volume).unwrap_or(miss);
         }
         (miss < 0.5).then_some((tool, miss))
+    }
+}
+
+/// Lumps whose faces are turned about an axis of their own.
+pub struct Turnings;
+
+impl Recogniser for Turnings {
+    fn propose(
+        &self,
+        bench: &Bench,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        _partial: bool,
+    ) -> Result<Option<Proposal>, String> {
+        // One that misses more than 1 % is kept for when no other kind
+        // makes the lump: what it misses stays plain.
+        Ok(bench
+            .turned(lab, lump, own)
+            .map(|(tool, measured)| Proposal {
+                tools: vec![tool],
+                miss: if measured < 0.01 { 0.0 } else { measured },
+                measured,
+            }))
+    }
+}
+
+impl ToolKind for Turned {
+    fn stems(&self, adds: bool) -> (&'static str, &'static str) {
+        if adds {
+            ("turned boss", "Boss")
+        } else {
+            ("turned opening", "Opening")
+        }
+    }
+    fn cost(&self) -> usize {
+        self.profile.len()
+    }
+    fn trial(&self, lab: &mut Lab, _frame: &Frame) -> Result<Vec<String>, String> {
+        turned_body(lab, &self.frame, &self.profile, None)
+    }
+    fn place(&self, axis: &Axis) -> P2 {
+        let o = self.frame.axis;
+        let c = self.profile.inside.first().map_or(o.origin, |p| o.at(p[0]));
+        let v = sub(c, axis.origin);
+        let s = dot(v, axis.dir);
+        [s, norm(sub(v, mul(axis.dir, s)))]
+    }
+    fn build(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        _shared: &mut Vec<String>,
+    ) -> Result<Seeds, String> {
+        Ok(Seeds {
+            uids: b.turned(seat.label, seat.frame, self, seat.first, seat.adds)?,
+            bodies: false,
+        })
     }
 }
 

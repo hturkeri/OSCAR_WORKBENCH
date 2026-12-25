@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Names of bodies and rows.
 
-use crate::geom::{Axis, dot, mul, norm, sub};
+use crate::geom::Axis;
 use crate::lab::BodyInfo;
-use crate::plan::{Plan, Row};
-use crate::tools::Tool;
+use crate::plan::{Base, Plan, Row};
 
 /// Letters, digits and underscores of a name from the file; none for what
 /// systems call bodies on their own.
@@ -77,20 +76,22 @@ pub fn body_label(info: &BodyInfo, plan: &Plan, engine: Option<&Axis>, taken: &[
     l
 }
 
+/// The stem rows of this kind are numbered by: `Hole`, `Vane`.
+fn kind(r: &Row) -> &'static str {
+    r.tool.kind().stems(r.adds).1
+}
+
 /// What a combustor part of this form is.
 pub fn guess(plan: &Plan, engine: Option<&Axis>) -> &'static str {
     let vanes = plan
         .rows
         .iter()
-        .any(|r| r.adds && matches!(r.tool, Tool::Prism(_)) && r.angles.len() > 2);
-    let holes = plan
-        .rows
-        .iter()
-        .filter(|r| !r.adds && matches!(r.tool, Tool::Hole(_)))
-        .count();
-    let on_engine = engine.is_some_and(|e| plan.frame.axis.same_line(e.origin, e.dir));
+        .any(|r| kind(r) == "Vane" && r.places.count() > 2);
+    let holes = plan.rows.iter().filter(|r| kind(r) == "Hole").count();
+    let Base::Turned { frame, profile, .. } = &plan.base;
+    let on_engine = engine.is_some_and(|e| frame.axis.same_line(e.origin, e.dir));
     let range = |k: usize| {
-        plan.base
+        profile
             .curves
             .iter()
             .flat_map(|c| [c.a[k], c.b[k]])
@@ -113,31 +114,16 @@ pub fn guess(plan: &Plan, engine: Option<&Axis>) -> &'static str {
 
 /// `Outer_Hole2`, `Vane1`: by kind, the wall and the position along the axis.
 pub fn row_labels(plan: &Plan) -> Vec<String> {
-    let axis = &plan.frame.axis;
-    let place = |r: &Row| -> [f64; 2] {
-        match &r.tool {
-            Tool::Hole(h) => h.at(0.5 * (h.from + h.to)),
-            Tool::Prism(p) if p.along_axis => [0.5 * (p.from + p.to), 0.0],
-            Tool::Prism(p) => [0.0, 0.5 * (p.from + p.to)],
-            Tool::Turned(t) => {
-                let o = t.frame.axis;
-                let c = t.profile.inside.first().map_or(o.origin, |p| o.at(p[0]));
-                let v = sub(c, axis.origin);
-                let s = dot(v, axis.dir);
-                [s, norm(sub(v, mul(axis.dir, s)))]
-            }
+    let axis = &plan.base.frame().axis;
+    let place = |r: &Row| -> [f64; 2] { r.tool.kind().place(axis) };
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for r in &plan.rows {
+        if !kinds.contains(&kind(r)) {
+            kinds.push(kind(r));
         }
-    };
-    let kind = |r: &Row| match (&r.tool, r.adds) {
-        (Tool::Hole(_), false) => "Hole",
-        (Tool::Hole(_), true) => "Pin",
-        (Tool::Prism(_), true) => "Vane",
-        (Tool::Prism(_), false) => "Slot",
-        (Tool::Turned(_), true) => "Boss",
-        (Tool::Turned(_), false) => "Opening",
-    };
+    }
     let mut out = vec![String::new(); plan.rows.len()];
-    for k in ["Hole", "Pin", "Vane", "Slot", "Boss", "Opening"] {
+    for k in kinds {
         let mut own: Vec<usize> = (0..plan.rows.len())
             .filter(|&i| kind(&plan.rows[i]) == k)
             .collect();
@@ -146,7 +132,7 @@ pub fn row_labels(plan: &Plan) -> Vec<String> {
             p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))
         });
         // Two walls of an annular liner: rows far apart in radius.
-        let radial = |i: usize| matches!(&plan.rows[i].tool, Tool::Hole(h) if h.dir[1].abs() > 0.5);
+        let radial = |i: usize| plan.rows[i].tool.kind().walls(plan.rows[i].adds);
         let mut radii: Vec<f64> = own
             .iter()
             .filter(|&&i| radial(i))
@@ -157,7 +143,7 @@ pub fn row_labels(plan: &Plan) -> Vec<String> {
             .windows(2)
             .map(|w| (w[1] - w[0], 0.5 * (w[0] + w[1])))
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .filter(|g| k == "Hole" && g.0 > 0.15 * radii.last().copied().unwrap_or(0.0));
+            .filter(|g| g.0 > 0.15 * radii.last().copied().unwrap_or(0.0));
         let mut counts = std::collections::BTreeMap::new();
         for i in own {
             let wall = match split {

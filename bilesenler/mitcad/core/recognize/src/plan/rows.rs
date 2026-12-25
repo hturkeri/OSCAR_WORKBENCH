@@ -3,10 +3,29 @@
 
 use std::f64::consts::TAU;
 
-use crate::geom::LINEAR;
-use crate::tools::Tool;
-
 use super::Plan;
+
+/// Where the tools of a row are.
+#[derive(Debug, Clone)]
+pub enum Places {
+    /// At angles about the base's axis, from the tool's own place.
+    Ring { angles: Vec<f64> },
+}
+
+impl Places {
+    /// How many places.
+    pub fn count(&self) -> usize {
+        match self {
+            Places::Ring { angles } => angles.len(),
+        }
+    }
+}
+
+/// Rows that belong together as one: fields of rows, patterns of patterns,
+/// grids. Compares tools that were already accepted, so it costs no trial;
+/// the check of the whole body covers it. Nothing is merged yet.
+pub fn merge(_plan: &mut Plan) {}
+
 use super::bench::Bench;
 use super::lumps::Lump;
 
@@ -42,19 +61,13 @@ pub fn near(a: f64, b: f64) -> bool {
 pub fn covered(plan: &Plan, bench: &Bench, lump: &Lump, span: Option<(f64, f64)>) -> bool {
     let radius = bench.frame.axis.sr(lump.center);
     plan.rows.iter().any(|r| {
-        if r.adds != bench.adds || matches!(r.tool, Tool::Hole(_)) {
+        if r.adds != bench.adds {
             return false;
         }
-        let mut angles = r.angles.clone();
+        let Places::Ring { angles } = &r.places;
+        let mut angles = angles.clone();
         whole_turn(&mut angles, span.map(|(a, b)| b - a));
         let n = angles.len();
-        // Its own ring: the lump lies in the tool's reach along the axis.
-        let reach = match &r.tool {
-            Tool::Prism(p) if p.along_axis => {
-                p.from - LINEAR <= radius[0] && radius[0] <= p.to + LINEAR
-            }
-            _ => true,
-        };
-        n >= 2 && reach
+        n >= 2 && r.tool.kind().reaches(radius)
     })
 }

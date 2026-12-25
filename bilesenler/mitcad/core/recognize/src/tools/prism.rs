@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::arrangement::{Arrangement, P2, Segment, dist};
 use crate::build::{Builder, Labels, positive_angle};
-use crate::geom::{ANGULAR, LINEAR, Surface, Vec3, cross, dot, mul, sub, unit};
+use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, cross, dot, mul, sub, unit};
 use crate::lab::Lab;
 use crate::plan::base::turned_body;
 use crate::plan::bench::Bench;
@@ -15,7 +15,7 @@ use crate::plan::lumps::Lump;
 use crate::plan::profile::{Plane, Profile, plain_sketch, tidy};
 use crate::turned::{Frame, common_direction, face_samples};
 
-use super::Tool;
+use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
 
 /// A profile pushed along the normal of its plane.
 #[derive(Debug, Clone)]
@@ -54,7 +54,13 @@ pub fn prism_body(lab: &mut Lab, prism: &Prism, frame: &Frame) -> Result<Vec<Str
 
 impl Bench {
     /// A tool with walls along one direction: a vane, a slot.
-    pub fn prism(&self, lab: &mut Lab, lump: &Lump, own: &[usize], partial: bool) -> Option<Tool> {
+    pub fn prism(
+        &self,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Option<(Tool, f64)> {
         let shape = &lump.shape;
         let axis = &self.frame.axis;
         let mut d = common_direction(shape, own, axis)?;
@@ -223,7 +229,66 @@ impl Bench {
             // Cut by the sector's planes: nothing whole to compare with.
             return None;
         }
-        self.first(lab, variants, lump.volume).map(|x| x.0)
+        self.first(lab, variants, lump.volume)
+    }
+}
+
+/// Lumps with walls along one direction.
+pub struct Prisms;
+
+impl Recogniser for Prisms {
+    fn propose(
+        &self,
+        bench: &Bench,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        partial: bool,
+    ) -> Result<Option<Proposal>, String> {
+        Ok(bench
+            .prism(lab, lump, own, partial)
+            .map(|(tool, measured)| Proposal {
+                tools: vec![tool],
+                miss: 0.0,
+                measured,
+            }))
+    }
+}
+
+impl ToolKind for Prism {
+    fn stems(&self, adds: bool) -> (&'static str, &'static str) {
+        if adds {
+            ("vane", "Vane")
+        } else {
+            ("slot", "Slot")
+        }
+    }
+    fn cost(&self) -> usize {
+        self.profile.len()
+    }
+    fn trial(&self, lab: &mut Lab, frame: &Frame) -> Result<Vec<String>, String> {
+        prism_body(lab, self, frame)
+    }
+    fn place(&self, _axis: &Axis) -> P2 {
+        if self.along_axis {
+            [0.5 * (self.from + self.to), 0.0]
+        } else {
+            [0.0, 0.5 * (self.from + self.to)]
+        }
+    }
+    fn reaches(&self, at: P2) -> bool {
+        // Its own ring: the lump lies in the tool's reach along the axis.
+        !self.along_axis || (self.from - LINEAR <= at[0] && at[0] <= self.to + LINEAR)
+    }
+    fn build(
+        &self,
+        b: &mut Builder,
+        seat: &Seat,
+        shared: &mut Vec<String>,
+    ) -> Result<Seeds, String> {
+        let (uids, bodies) =
+            b.prism(seat.label, seat.frame, self, shared, seat.first, seat.adds)?;
+        Ok(Seeds { uids, bodies })
     }
 }
 

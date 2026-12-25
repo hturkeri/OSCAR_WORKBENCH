@@ -29,6 +29,9 @@ use bench::{Bench, CLEAR, shares};
 use lumps::{Lump, difference, sort_lumps};
 use rows::whole_turn;
 
+pub use base::Base;
+pub use rows::Places;
+
 pub use dressup_off::Rounding;
 pub use profile::{Plane, Profile, entities, tidy};
 
@@ -38,8 +41,11 @@ pub struct Row {
     pub tool: Tool,
     /// Adds material (vanes) or removes it.
     pub adds: bool,
-    /// From the tool's own place.
-    pub angles: Vec<f64>,
+    /// Where it is, from the tool's own place.
+    pub places: Places,
+    /// The share of a lump the tool's trial missed (0 where none measured
+    /// the whole lump).
+    pub miss: f64,
 }
 
 /// A lump no feature was found for.
@@ -53,10 +59,7 @@ pub struct Rest {
 
 #[derive(Debug, Clone)]
 pub struct Plan {
-    pub frame: Frame,
-    /// Where a sector starts and how far it goes.
-    pub sector: Option<(f64, f64)>,
-    pub base: Profile,
+    pub base: Base,
     pub rows: Vec<Row>,
     pub rest: Vec<Rest>,
     /// The roundings taken off first: faces of the body and the radius.
@@ -70,14 +73,7 @@ impl Plan {
     }
     /// How much there is to draw: the curves of the rows' tools.
     pub fn cost(&self) -> usize {
-        self.rows
-            .iter()
-            .map(|r| match &r.tool {
-                Tool::Hole(_) => 1,
-                Tool::Prism(p) => p.profile.len(),
-                Tool::Turned(t) => t.profile.len(),
-            })
-            .sum()
+        self.rows.iter().map(|r| r.tool.kind().cost()).sum()
     }
     /// Explains more of the body, or as much in a simpler way.
     pub fn better(&self, o: &Self) -> bool {
@@ -199,7 +195,6 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
         lab.back(mark)?;
         if let Ok(mut plan) = attempt {
             plan.volume = volume;
-            plan.sector = span;
             plan.roundings = roundings.clone();
             crate::convert::trace(&format!(
                 "  filled from {limit}: {} rows, cost {}, {:.4} left: {:?}",
@@ -242,9 +237,11 @@ pub fn attempt(
     let base = Profile::of(arrangement, filled, known);
     let axis = &frame.axis;
     let mut plan = Plan {
-        frame: *frame,
-        sector: None,
-        base: base.clone(),
+        base: Base::Turned {
+            frame: *frame,
+            sector: span,
+            profile: base.clone(),
+        },
         rows: Vec::new(),
         rest: Vec::new(),
         roundings: Vec::new(),
@@ -336,6 +333,7 @@ pub fn attempt(
             base,
             wedge: wedge.clone(),
             adds,
+            form: plan.base.clone(),
             frame: *frame,
             ring: Profile::of(arrangement, &areas, known),
             size,
@@ -343,7 +341,9 @@ pub fn attempt(
         sort_lumps(lab, &bench, lumps, planes, span, &mut plan)?;
     }
     for row in &mut plan.rows {
-        whole_turn(&mut row.angles, span.map(|(a, b)| b - a));
+        let Places::Ring { angles } = &mut row.places;
+        whole_turn(angles, span.map(|(a, b)| b - a));
     }
+    rows::merge(&mut plan);
     Ok(plan)
 }

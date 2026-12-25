@@ -7,12 +7,12 @@ use serde_json::json;
 use crate::arrangement::dist;
 use crate::geom::{ANGULAR, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub};
 use crate::lab::Lab;
-use crate::tools::Tool;
+use crate::tools::Proposal;
 use crate::turned::through;
 
 use super::bench::Bench;
 use super::rows::{covered, near};
-use super::{Plan, Rest, Row};
+use super::{Places, Plan, Rest, Row};
 
 #[derive(Debug, Clone)]
 pub struct Lump {
@@ -98,7 +98,11 @@ pub fn sort_lumps(
     groups.sort_by_key(|g| on_edge(&g[0]));
     for g in groups {
         let first = &g[0];
-        let (tools, miss) = bench.tools(lab, first, planes);
+        let Proposal {
+            tools,
+            miss,
+            measured,
+        } = bench.tools(lab, first, planes);
         if !tools.is_empty() && miss > 0.0 {
             plan.rest.extend(g.iter().map(|l| Rest {
                 adds: bench.adds,
@@ -128,21 +132,17 @@ pub fn sort_lumps(
         for tool in tools {
             // The same hole as in a row found before (cut by a plane, or
             // the wall's other side): one row.
-            if let Tool::Hole(h) = &tool
-                && let Some(row) = plan.rows.iter_mut().find(|r| {
-                    r.adds == bench.adds && matches!(&r.tool, Tool::Hole(o) if o.matches(h))
-                })
-            {
-                let Tool::Hole(o) = &mut row.tool else {
-                    continue;
-                };
-                o.from = o.from.min(h.from);
-                o.to = o.to.max(h.to);
-                let turn = h.angle - o.angle;
+            let earlier = plan
+                .rows
+                .iter_mut()
+                .filter(|r| r.adds == bench.adds)
+                .find_map(|r| Some((r.tool.kind_mut().absorb(&tool)?, r)));
+            if let Some((turn, row)) = earlier {
+                let Places::Ring { angles } = &mut row.places;
                 for t in &turns {
                     let a = turn + t;
-                    if !row.angles.iter().any(|b| near(a, *b)) {
-                        row.angles.push(a);
+                    if !angles.iter().any(|b| near(a, *b)) {
+                        angles.push(a);
                     }
                 }
                 continue;
@@ -150,7 +150,10 @@ pub fn sort_lumps(
             plan.rows.push(Row {
                 tool,
                 adds: bench.adds,
-                angles: turns.clone(),
+                places: Places::Ring {
+                    angles: turns.clone(),
+                },
+                miss: measured,
             });
         }
     }
