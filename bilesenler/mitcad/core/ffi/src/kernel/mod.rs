@@ -149,6 +149,8 @@ pub mod glued_join;
 pub mod symmetry_check;
 // Vertex chamfers: corners of a solid cut off (mitcad#3943).
 pub mod vertex_chamfer;
+// SpaceClaim documents (.scdoc, .scdocx, .dsco).
+mod scdoc;
 
 use std::sync::Arc;
 
@@ -641,6 +643,9 @@ impl Kernel for OcctKernel {
         path: &str,
         options: &ReadOptions,
     ) -> Result<Vec<ImportBody<Self::Shape>>, KernelError> {
+        if mitcad_scdoc::is_scdoc_path(path) {
+            return scdoc::read_bodies(self, path);
+        }
         let mut list = shape::ffi::new_shape_list();
         let infos =
             exchange::ffi::read_file(path, options.unit_mm, list.pin_mut()).map_err(failed)?;
@@ -2880,6 +2885,10 @@ impl Kernel for OcctKernel {
         keep_assembly: bool,
     ) -> Result<mitcad_model::exchange::FileRead<Self::Shape>, KernelError> {
         use mitcad_model::exchange::{FileRead, ImportAssembly, ImportInstance, ImportPart};
+        // Every component a SpaceClaim document places, once too.
+        if keep_assembly && mitcad_scdoc::is_scdoc_path(path) {
+            return scdoc::read_design(path).map(FileRead::Design);
+        }
         let step = ExportFormat::of_path(path) == Some(ExportFormat::Step);
         if !step {
             return self.read_file(path, options).map(FileRead::Bodies);

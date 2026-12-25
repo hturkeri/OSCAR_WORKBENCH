@@ -736,7 +736,7 @@ pub fn int_curve_subtype(file: &AsmFile, pos: usize, depth: usize) -> Result<(St
     let mut c = Cursor::new(&file.tokens, def + 1);
     let name = c.ident()?.to_string();
     let geom = match name.as_str() {
-        "helix_int_cur" => {
+        "helix_int_cur" | "helixcur" => {
             if let Some(Token::Int(_)) = c.peek() {
                 c.pos += 1;
             }
@@ -1285,7 +1285,7 @@ pub fn spline_surface_subtype(
     let mut c = Cursor::new(&file.tokens, def + 1);
     let name = c.ident()?.to_string();
     let geom = match name.as_str() {
-        "exact_spl_sur" => {
+        "exact_spl_sur" | "exactsur" => {
             skip_version(&mut c);
             match bs3_surface(&mut c)? {
                 Some(s) => SplineGeom::BSpline {
@@ -1295,7 +1295,7 @@ pub fn spline_surface_subtype(
                 None => SplineGeom::Unsupported("exact_spl_sur without a B-spline".into()),
             }
         }
-        "cyl_spl_sur" => {
+        "cyl_spl_sur" | "cylsur" => {
             if let Some(Token::Int(_)) = c.peek() {
                 c.pos += 1;
             }
@@ -1310,7 +1310,7 @@ pub fn spline_surface_subtype(
                 None => SplineGeom::Unsupported("cyl_spl_sur without a profile".into()),
             }
         }
-        "rot_spl_sur" => {
+        "rot_spl_sur" | "rotsur" => {
             if let Some(Token::Int(_)) = c.peek() {
                 c.pos += 1;
             }
