@@ -1,0 +1,6 @@
+makeEWT.C
+makeIncompressibleEWT.C
+fgmEWTNutWallFunctionFvPatchScalarField.C
+fgmEWTAlphatWallFunctionFvPatchScalarField.C
+
+LIB = $(FOAM_USER_LIBBIN)/libfgmEnhancedWallTreatment

@@ -1,0 +1,3 @@
+graphMatchingGAMGAgglomeration.C
+
+LIB = $(FOAM_USER_LIBBIN)/libOSCARgraphAgglomeration

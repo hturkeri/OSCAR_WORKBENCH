@@ -1,0 +1,4 @@
+fgmCoupledTemperatureFvPatchScalarField.C
+fgmCoupledEnthalpyFvPatchScalarField.C
+
+LIB = $(FOAM_USER_LIBBIN)/libfgmThermalCoupling
