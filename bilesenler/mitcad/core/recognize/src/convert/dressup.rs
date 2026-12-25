@@ -215,7 +215,7 @@ pub fn fillets(
             }
             Ok(good)
         };
-        let mut why = String::new();
+        let mut why;
         // All in one where that works: fillets that meet need each other.
         match fillet(lab, &format!("{number}"), &edges) {
             Ok(true) => {

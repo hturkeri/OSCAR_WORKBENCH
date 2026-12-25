@@ -23,6 +23,7 @@ use dressup::fillets;
 use loose::loose;
 use names::{body_label, row_labels};
 
+pub use dressup::set_fillet_seconds;
 pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
 
 #[derive(Debug, Clone, Default)]

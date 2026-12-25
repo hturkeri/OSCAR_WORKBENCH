@@ -11,7 +11,7 @@ use crate::geom::{ANGULAR, LINEAR};
 use crate::plan::{Profile, entities, tidy};
 
 use crate::plan::Plan;
-use crate::plan::dressup_off::{Dress, Rounding, references, restored, stands};
+use crate::plan::dressup_off::{Rounding, references, restored, stands};
 use crate::tools::Seat;
 use crate::turned::Frame;
 
@@ -158,7 +158,7 @@ impl Builder<'_, '_> {
             // by radius.
             let mut sets: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
             for (k, r) in self.dress.roundings.iter().enumerate() {
-                if r.radius < LINEAR || r.dress != Dress::Fillet {
+                if r.radius < LINEAR {
                     continue;
                 }
                 for s in &r.sharp {

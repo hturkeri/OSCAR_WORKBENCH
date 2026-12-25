@@ -12,26 +12,11 @@ use crate::geom::{ANGULAR, Axis, Edge, LINEAR, Shape, Surface, Vec3, cross, dot,
 use crate::lab::Lab;
 use crate::turned;
 
-/// How a face that was taken off comes back.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Dress {
-    /// A rounding of one radius (less than 0: a guess from its width).
-    Fillet,
-    /// A rounding whose radius goes from one value to another along it.
-    Variable { start: f64, end: f64 },
-    /// A bevel: how far it reaches on each of its two walls, in the order
-    /// of the sharp edge's `sides`.
-    Chamfer { first: f64, second: f64 },
-}
-
 /// The edge two walls meet in where a rounding or chamfer was.
 #[derive(Debug, Clone)]
 pub struct Sharp {
     pub min: Vec3,
     pub max: Vec3,
-    pub start: Vec3,
-    pub end: Vec3,
-    pub length: f64,
     /// The surfaces of the two walls.
     pub sides: [Surface; 2],
 }
@@ -40,14 +25,11 @@ pub struct Sharp {
 /// corners of its box and the sharp edges that stand where it was.
 #[derive(Debug, Clone)]
 pub struct Rounding {
-    pub face: String,
     /// The radius of a rounding (less than 0: a guess from its width),
     /// the width of a chamfer.
     pub radius: f64,
     pub min: Vec3,
     pub max: Vec3,
-    pub surface: Surface,
-    pub dress: Dress,
     pub sharp: Vec<Sharp>,
 }
 
@@ -266,9 +248,6 @@ pub fn sharp_edges(before: &Shape, after: &Shape, off: &[usize]) -> Vec<(usize, 
                 Sharp {
                     min: e.min,
                     max: e.max,
-                    start: e.start,
-                    end: e.end,
-                    length: e.length,
                     sides: [
                         after.faces[e.faces[0]].surface,
                         after.faces[e.faces[1]].surface,
@@ -456,7 +435,7 @@ pub fn take_off(
         }
     }
     let groups = connected(shape, &found);
-    let mut delete = |lab: &mut Lab, faces: &[(usize, f64)]| {
+    let delete = |lab: &mut Lab, faces: &[(usize, f64)]| {
         let names: Vec<&str> = faces
             .iter()
             .map(|(i, _)| shape.faces[*i].name.as_str())
@@ -505,12 +484,9 @@ pub fn take_off(
         .map(|(i, r)| {
             let f = &before.faces[*i];
             Rounding {
-                face: f.name.clone(),
                 radius: *r,
                 min: f.min,
                 max: f.max,
-                surface: f.surface,
-                dress: Dress::Fillet,
                 sharp: Vec::new(),
             }
         })

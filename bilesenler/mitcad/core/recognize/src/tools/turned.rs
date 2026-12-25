@@ -238,6 +238,7 @@ impl Bench {
     /// The areas of the base's meridian plane, as far as the points reach,
     /// where the body has nothing all round the axis.
     fn air(&self, lab: &mut Lab, reach: &[Vec3], small: f64) -> Option<Profile> {
+        #[allow(irrefutable_let_patterns)]
         let Base::Turned { profile, .. } = &self.form else {
             return None;
         };
