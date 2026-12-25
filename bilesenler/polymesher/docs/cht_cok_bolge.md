@@ -93,7 +93,8 @@ koşulları, malzeme) **yazmaz**; ortak duvara `compressible::turbulentTemperatu
 | | iki taraftaki ısı farkı | 0 | | 0,02 % |
 
 Ölçüm OpenFOAM v1912 ile yapıldı. MiHAD Corrected'ın FGM'li CHT çözücüleri (`chtMultiRegionSimpleSprayFGMFoam`,
-`chtMultiRegionReactingFGMFoam`) bu ağlarla henüz koşulmadı; aynı `mappedWall` eşlemesini kullanırlar.
+`chtMultiRegionReactingFGMFoam`) aynı bölge düzenindeki ve aynı `mappedWall` eşlemesindeki küçük blockMesh ağlarıyla
+koşuldu; polyMesher'ın kendi ağıyla henüz koşulmadı.
 
 Uyarı: GCC 11 ve sonrasıyla derlenen OpenFOAM paketlerinde (ör. Ubuntu 24.04 `openfoam` 1912) `fvc::reconstruct` yanlış
 derlenir ve ortogonal olmayan ağda akışlı vaka ıraksar. Ağ hatası değildir; çözücü `-D__restrict__=` ile derlenince düzelir.
@@ -108,4 +109,4 @@ Delikli gömlek parçası (biri eğik üç delik, 4 katman): 15 574 gaz ve 2 197
 - Ortak duvar periyodik yama olamaz; iki akışkan bölge birbirine değemez (tek bölge yapın).
 - Uyumsuz (AMI) ortak duvar, çok bölgeli Fluent `.msh` ve yerel yeniden ağlama (`pmyerel`) desteklenmez.
 - Katılar izotrop malzeme varsayımıyla kullanılır (çözücü sınırı).
-- FoamStudio (MiHAD Corrected) çok bölgeli vaka kurmaz; Workbench Kurulum hücresi bunu açık bir iletiyle bildirir.
+- Vakayı MiHAD Corrected kurar ve çözer (`docs/KULLANIM.md` 5g). Emekli MiHAD CFD çok bölgeli ağı almaz.

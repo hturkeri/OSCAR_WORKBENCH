@@ -11,7 +11,7 @@ import re
 import numpy as np
 import pyvista as pv
 
-from .polymesh import polymesh_dir, read_boundary
+from .polymesh import polymesh_dir, read_boundary, read_regions, region_patches
 
 
 @contextmanager
@@ -40,8 +40,18 @@ def _record(stream) -> bytes:
 
 def read_ascii_boundary(case: Path) -> dict[str, pv.PolyData]:
     """Return boundary polygons without allocating the volume connectivity."""
-    mesh = polymesh_dir(case)
-    patches = sorted((p for p in read_boundary(case) if p.n_faces), key=lambda p: p.start_face)
+    regions = read_regions(case)
+    if not regions:
+        return _read_boundary_faces(case)
+    faces = {region: _read_boundary_faces(case, region) for region, _ in regions}
+    return {pt.name: faces[pt.region][pt.patch] for pt in region_patches(case, regions)
+            if pt.patch in faces[pt.region]}
+
+
+def _read_boundary_faces(case: Path, region: str = "") -> dict[str, pv.PolyData]:
+    mesh = polymesh_dir(case, region)
+    patches = sorted((p for p in read_boundary(case, region) if p.n_faces),
+                     key=lambda p: p.start_face)
     if not patches:
         raise ValueError("No boundary faces")
     patch_faces = {}

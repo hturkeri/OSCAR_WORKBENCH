@@ -60,7 +60,7 @@ MiHAD CFD FGM solvers
   reactingFGMFoam            transient gas (PIMPLE)
   simpleSprayFGMFOAM         steady SIMPLE (+ DPM spray, spark ignition)
   sprayFGMFoam               transient PIMPLE + DPM spray
-  chtMultiRegion*FGMFoam     multi-region conjugate heat transfer (prepared cases)
+  chtMultiRegion*FGMFoam     conjugate heat transfer, mesh with fluid + solid regions
 "Auto" selects the solver from Time (steady / transient) and Discrete Phase."""
 
 
@@ -411,7 +411,10 @@ class SpeciesModelDialog(FluentDialog):
         if s == "auto":
             g = self.mw.model.general
             dpm = self.mw.model.models.dpm.enabled
-            if g.time == "steady":
+            if self.mw.model.multi_region:
+                s2 = "chtMultiRegionSimpleSprayFGMFoam" if g.time == "steady" else \
+                    "chtMultiRegionReactingFGMFoam"
+            elif g.time == "steady":
                 s2 = "simpleSprayFGMFOAM"
             else:
                 s2 = "sprayFGMFoam" if dpm else "reactingFGMFoam"

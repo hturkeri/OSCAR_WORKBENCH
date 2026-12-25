@@ -6,6 +6,8 @@ import shutil
 import tempfile
 import warnings
 
+from .polymesh import mesh_parts
+
 
 def result_paths(case: Path, include_zero: bool) -> list[Path]:
     """Collect and validate every target before altering any part of the case."""
@@ -38,24 +40,36 @@ def install_mesh(stage: Path, case: Path, *, reset_results: bool, after_install=
     stage, case = Path(stage).resolve(strict=True), Path(case).resolve(strict=True)
     if stage.parent != case or not stage.name.startswith((".fluent-h5-", ".cyclic-", ".polymesh-")):
         raise ValueError("Invalid mesh staging directory.")
-    source = stage / "constant/polyMesh"
     dest = case / "constant/polyMesh"
-    if not source.is_dir() or source.resolve() != source or dest.resolve() != dest:
+    sources = mesh_parts(stage)
+    old_parts = mesh_parts(case)
+    if not any(p.is_dir() for p in sources) or dest.resolve() != dest or any(
+            p.resolve() != p for p in (*sources, *old_parts)):
         raise ValueError("Missing or redirected mesh path.")
     targets = result_paths(case, include_zero=True) if reset_results else []
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        targets.append(dest)
+    targets += old_parts
     backup = Path(tempfile.mkdtemp(prefix=".oscar-rollback-", dir=case))
-    moved = []
+    moved, installed = [], []
     try:
         for current in targets:
-            saved = backup / current.name
+            # Region folders exist under both constant/ and system/.
+            saved = backup / (current.name if current.parent != case / "system"
+                              else f"system-{current.name}")
             current.rename(saved)
             moved.append((current, saved))
-        source.rename(dest)
+        for source in sources:
+            new = case / source.relative_to(stage)
+            new.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(new)
+            installed.append((source, new))
     except OSError as error:
         failures = []
+        for source, new in reversed(installed):
+            try:
+                new.rename(source)
+            except OSError as exc:
+                failures.append(str(exc))
         for current, saved in reversed(moved):
             try:
                 if current.exists():

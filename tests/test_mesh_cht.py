@@ -84,7 +84,7 @@ def test_mesh_cell_makes_regions(tmp_path):
         {("gaz", "gaz_to_metal"), ("metal", "metal_to_gaz")}
     assert not (case / "constant" / "polyMesh").exists() and not (case / "cht_bolge").exists()
     assert "yerel" in res.message
-    # kurulum hücresi bu ağı alamaz: anlaşılır hata
+    # CHT desteği olmayan (emekli) kurulum arayüzü bu ağı alamaz: anlaşılır hata
     from workbench.engines.setup_oscar import OscarSetupEngine
     mesh = make_cell("A3", CellType.MESH, outputs=o)
     ctx2 = make_ctx(make_cell("A4", CellType.SETUP), tmp_path / "A4", inputs=[mesh])

@@ -17,6 +17,8 @@ pressure-inlet               totalPressure + pressureInletOutletVelocity
 pressure-outlet              fixedValue p + inletOutlet U/T/k/eps/omega
 wall (heat flux, h, T)       externalWallHeatFluxTemperature / fixedValue
 ==========================  =================================================
+
+Multi-region (fluid + solid) meshes are written by :mod:`.cht`, one writer per region.
 """
 from __future__ import annotations
 
@@ -26,17 +28,19 @@ import shutil
 from pathlib import Path
 
 from .dictio import Raw, fnum, vec, uniform, write_foam_file, foam_file
-from .model import CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO
+from .model import (CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO,
+                    FGM_CHT_SOLVERS, STOCK_CHT_SOLVERS)
 from . import polymesh
 from . import decomposition
 from . import debugmode
+from . import wallthermal
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
 
 SPRAY_SOLVERS = ("simpleSprayFGMFOAM", "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
 STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", "simpleSprayFGMFOAM",
-                  "chtMultiRegionSimpleSprayFGMFoam")
+                  "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionSimpleFoam")
 TAB_COEFFS = {"solveOscillationEq": "yes", "y0": 0, "yDot0": 0, "Cmu": 10, "Comega": 8,
               "WeCrit": 12, "SMDCalculationMethod": "method2"}
 BREAKUP_COEFFS = {
@@ -75,6 +79,27 @@ class CaseWriter:
         self._table_loaded = False
         self._table_error = ""
         self.restart_time: str | None = None
+        # Multi-region cases: region written by this object ("" = the whole case).
+        self.region = ""
+
+    @property
+    def multi_region(self) -> bool:
+        return self.m.multi_region
+
+    @property
+    def _whole_multi_region(self) -> bool:
+        return self.multi_region and not self.region
+
+    @property
+    def const_dir(self) -> Path:
+        return self.case / "constant" / self.region
+
+    @property
+    def system_dir(self) -> Path:
+        return self.case / "system" / self.region
+
+    def _location(self, folder: str) -> str:
+        return f"{folder}/{self.region}" if self.region else folder
 
     # ================================================================== #
     # Solver selection
@@ -88,6 +113,8 @@ class CaseWriter:
         s = self.m.general.fgm_solver
         if s in FGM_SOLVERS:
             return s
+        if self.multi_region:
+            return FGM_CHT_SOLVERS[0 if self.m.general.time == "steady" else 1]
         if self.m.general.time == "steady":
             return "simpleSprayFGMFOAM"
         return "sprayFGMFoam" if self.m.models.dpm.enabled else "reactingFGMFoam"
@@ -98,7 +125,7 @@ class CaseWriter:
 
     @property
     def cht(self) -> bool:
-        return self.fgm and self.solver.startswith("chtMultiRegion")
+        return self.solver.startswith("chtMultiRegion")
 
     @property
     def table(self) -> FGMTable | None:
@@ -171,6 +198,8 @@ class CaseWriter:
         if g.solver_type == "density-based":
             return "rhoCentralFoam"
         steady = g.time == "steady"
+        if self.multi_region:
+            return STOCK_CHT_SOLVERS[0 if steady else 1]
         if not self.m.models.energy:
             return "simpleFoam" if steady else "pimpleFoam"
         if g.gravity:
@@ -178,12 +207,23 @@ class CaseWriter:
         return "rhoSimpleFoam" if steady else "rhoPimpleFoam"
 
     @property
+    def outer_iterations(self) -> int:
+        """Transient runs: PIMPLE outer iterations per time step."""
+        return 1 if self.m.methods.p_v_coupling == "PISO" else max(1, self.m.run.max_iter_per_step)
+
+    @property
+    def cht_iterations(self) -> int:
+        """Fluid <-> solid passes per steady iteration / per time step."""
+        return max(1, int(self.m.controls.cht_iterations)) if self.steady else self.outer_iterations
+
+    @property
     def incompressible(self) -> bool:
         return self.solver in ("simpleFoam", "pimpleFoam")
 
     @property
     def buoyant(self) -> bool:
-        return self.solver.startswith("buoyant")
+        # OpenFOAM's CHT solvers solve p_rgh in the fluid regions, with or without gravity.
+        return self.solver.startswith("buoyant") or self.solver in STOCK_CHT_SOLVERS
 
     @property
     def steady(self) -> bool:
@@ -380,6 +420,12 @@ class CaseWriter:
             return dict(urf_pressure=1.0, urf_momentum=1.0, urf_energy=1.0,
                         urf_turbulence=1.0, urf_density=1.0, urf_species=1.0,
                         momentum_predictor=True)
+        if solver == "chtMultiRegionSimpleFoam":
+            return dict(urf_pressure=0.3, urf_momentum=0.7, urf_energy=0.9,
+                        urf_turbulence=0.7, urf_density=1.0, momentum_predictor=True)
+        if solver == "chtMultiRegionFoam":
+            return dict(urf_pressure=1.0, urf_momentum=1.0, urf_energy=1.0,
+                        urf_turbulence=1.0, urf_density=1.0, momentum_predictor=True)
         if solver.startswith("buoyant"):
             return dict(urf_pressure=0.7, urf_momentum=0.3, urf_energy=0.5,
                         urf_turbulence=0.7, urf_density=1.0, momentum_predictor=False)
@@ -400,9 +446,12 @@ class CaseWriter:
     # Validation (Fluent "Check Case")
     # ================================================================== #
     def check(self) -> list[tuple[str, str]]:
+        if self._whole_multi_region:
+            from . import cht
+            return cht.check(self)
         msgs: list[tuple[str, str]] = []
         m = self.m
-        if not polymesh.has_mesh(self.case):
+        if not polymesh.has_mesh(self.case, self.region):
             msgs.append(("error", "No mesh has been read (File > Import > Mesh)."))
         if m.models.viscous.near_wall == "enhanced" and not self.ewt:
             msgs.append(("error", "Enhanced Wall Treatment requires standard or realizable k-epsilon."))
@@ -411,6 +460,9 @@ class CaseWriter:
                 and not m.models.energy:
             msgs.append(("error", f"Density method '{mat.density_method}' of material "
                                   f"'{mat.name}' requires the Energy equation."))
+        if m.models.energy:
+            for b in m.boundaries:
+                msgs += wallthermal.check(b, m.materials)
         if m.general.solver_type == "density-based" and not m.models.energy:
             msgs.append(("error", "The density-based solver requires the Energy equation."))
         if m.general.solver_type == "density-based" and mat.density_method != "ideal-gas":
@@ -511,13 +563,20 @@ class CaseWriter:
             msgs.append(("error", f"{s} is a {want} solver: set Time = "
                                   f"{want.capitalize()} on the General page (or choose another "
                                   "FGM solver)."))
-        if cht:
-            msgs.append(("error", f"{s} needs a multi-region (fluid + solid) case. Multi-region "
-                                  "set-up is not available in this version of MiHAD CFD; use "
-                                  "fgm-studio to prepare such a case and run it with Run-FGM.bat."))
+        if cht and not self.multi_region:
+            msgs.append(("error", f"{s} needs a multi-region (fluid + solid) mesh. Define the "
+                                  "regions in polyMesher (cfg: region <name> fluid|solid volumes "
+                                  "...) or choose another FGM solver."))
+        elif self.multi_region and not cht:
+            msgs.append(("error", f"{s} solves the gas only, but the mesh has solid regions: "
+                                  "select Automatic or a chtMultiRegion... solver in the Species "
+                                  "dialog."))
         if m.models.dpm.enabled and not spray_ok:
-            msgs.append(("error", f"{s} has no discrete phase: select sprayFGMFoam (transient) "
-                                  "or simpleSprayFGMFOAM (steady) to use the DPM injections."))
+            msgs.append(("error", f"{s} has no discrete phase: " + (
+                "with solid regions only the steady solver (chtMultiRegionSimpleSprayFGMFoam) "
+                "tracks droplets. Select Steady under General." if self.multi_region else
+                "select sprayFGMFoam (transient) or simpleSprayFGMFOAM (steady) to use the DPM "
+                "injections.")))
         if self.spray and m.models.dpm.enabled:
             inj = m.models.dpm.injections
             if not inj:
@@ -589,10 +648,13 @@ class CaseWriter:
             except TableError as exc:
                 msgs.append(("error", str(exc)))
         for b in m.boundaries:
-            if b.is_wall and b.thermal_condition == "convection":
-                msgs.append(("error", f"{b.name}: convection walls are not available with the "
-                                      "FGM thermo; use a temperature or an adiabatic (zero heat "
+            if b.is_wall and b.thermal_condition in ("convection", "radiation", "mixed"):
+                msgs.append(("error", f"{b.name}: {b.thermal_condition} walls are not available with "
+                                      "the FGM thermo; use a temperature or an adiabatic (zero heat "
                                       "flux) wall."))
+            elif b.is_wall and b.thermal_condition != "coupled" and b.wall_thickness > 0:
+                msgs.append(("warning", f"{b.name}: the wall thickness has no effect on a gas wall "
+                                        "with the FGM thermo."))
             elif b.is_wall and b.thermal_condition == "heat-flux" and b.heat_flux != 0:
                 msgs.append(("error", f"{b.name}: a non-zero wall heat flux is not available with "
                                       "the FGM thermo; use a wall temperature or q = 0."))
@@ -630,7 +692,12 @@ class CaseWriter:
         (self.case / f"{self.case.name}.foam").touch()
 
     def apply_patch_types(self) -> list[str]:
-        if not polymesh.has_mesh(self.case):
+        if self._whole_multi_region:
+            changed = [name for w in self.region_writers() for name in w.apply_patch_types()]
+            if changed and self.mesh is not None:
+                self.mesh.patches = polymesh.region_patches(self.case)
+            return changed
+        if not polymesh.has_mesh(self.case, self.region):
             return []
         types = {}
         for b in self.m.boundaries:
@@ -640,10 +707,17 @@ class CaseWriter:
                 types[b.name] = "symmetry"
             elif b.is_inlet or b.is_outlet:
                 types[b.name] = "patch"
-        changed = polymesh.set_patch_types(self.case, types)
+        changed = polymesh.set_patch_types(self.case, types, self.region)
         if changed and self.mesh is not None:
-            self.mesh.patches = polymesh.read_boundary(self.case)
+            self.mesh.patches = polymesh.read_boundary(self.case, self.region)
         return changed
+
+    def region_writers(self) -> list["CaseWriter"]:
+        """One writer per region of a multi-region case, fluids first ([] otherwise)."""
+        if not self._whole_multi_region:
+            return []
+        from . import cht
+        return cht.region_writers(self)
 
     # ------------------------------------------------------------------ #
     def write_minimal_controldict(self):
@@ -666,14 +740,19 @@ class CaseWriter:
     # constant/
     # ================================================================== #
     def write_constant(self):
+        if self._whole_multi_region:
+            from . import cht
+            cht.write_constant(self)
+            return
         if self.fgm:
             errors = self._fgm_closure_errors()
             if errors:
                 raise ValueError(" ".join(errors))
-        c = self.case / "constant"
+        c = self.const_dir
+        loc = self._location("constant")
         c.mkdir(parents=True, exist_ok=True)
         write_foam_file(c / "turbulenceProperties", "turbulenceProperties",
-                        body=self.turbulence_properties(), location="constant",
+                        body=self.turbulence_properties(), location=loc,
                         version=self.version)
         if self.fgm:
             self.write_constant_fgm(c)
@@ -688,10 +767,12 @@ class CaseWriter:
                             location="constant", version=self.version)
         else:
             write_foam_file(c / "thermophysicalProperties", "thermophysicalProperties",
-                            body=self.thermophysical_properties(), location="constant",
+                            body=self.thermophysical_properties(), location=loc,
                             version=self.version)
+        if self.region:
+            self.write_radiation_off()
         gpath = c / "g"
-        if self.buoyant or self.m.general.gravity:
+        if not self.region and (self.buoyant or self.m.general.gravity):
             write_foam_file(gpath, "g", cls="uniformDimensionedVectorField",
                             body={"dimensions": Raw("[0 1 -2 0 0 0 0]"),
                                   "value": Raw(vec(self.m.general.g))},
@@ -699,13 +780,18 @@ class CaseWriter:
         fvopt = c / "fvOptions"
         opts = self.fv_options()
         if opts:
-            write_foam_file(fvopt, "fvOptions", body=opts, location="constant",
+            write_foam_file(fvopt, "fvOptions", body=opts, location=loc,
                             version=self.version)
         elif fvopt.exists():
             fvopt.unlink()
 
+    def write_radiation_off(self):
+        write_foam_file(self.const_dir / "radiationProperties", "radiationProperties",
+                        body={"radiation": "off", "radiationModel": "none"},
+                        location=self._location("constant"), version=self.version)
+
     def write_constant_fgm(self, c: Path):
-        loc, ver = "constant", self.version
+        loc, ver = self._location("constant"), self.version
         write_foam_file(c / "thermophysicalProperties", "thermophysicalProperties",
                         body=self.fgm_thermophysical_properties(), location=loc, version=ver)
         f = self.m.models.fgm
@@ -714,13 +800,9 @@ class CaseWriter:
                               "varianceDissipation": fnum(f.variance_dissipation),
                               **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {})},
                         location=loc, version=ver)
-        write_foam_file(c / "radiationProperties", "radiationProperties",
-                        body={"radiation": "off", "radiationModel": "none"},
-                        location=loc, version=ver)
-        g = self.m.general.g if self.m.general.gravity else [0.0, 0.0, 0.0]
-        write_foam_file(c / "g", "g", cls="uniformDimensionedVectorField",
-                        body={"dimensions": Raw("[0 1 -2 0 0 0 0]"), "value": Raw(vec(g))},
-                        location=loc, version=ver)
+        self.write_radiation_off()
+        if not self.region:
+            self.write_gravity()
         if self.spray:
             write_foam_file(c / "sprayCloudProperties", "sprayCloudProperties",
                             body=self.spray_cloud_properties(), location=loc, version=ver)
@@ -741,6 +823,13 @@ class CaseWriter:
             write_foam_file(fvopt, "fvOptions", body=opts, location=loc, version=ver)
         elif fvopt.exists():
             fvopt.unlink()
+
+    def write_gravity(self):
+        """constant/g for solvers that always read it (zero without gravity)."""
+        g = self.m.general.g if self.m.general.gravity else [0.0, 0.0, 0.0]
+        write_foam_file(self.case / "constant" / "g", "g", cls="uniformDimensionedVectorField",
+                        body={"dimensions": Raw("[0 1 -2 0 0 0 0]"), "value": Raw(vec(g))},
+                        location="constant", version=self.version)
 
     def fgm_thermophysical_properties(self) -> dict:
         body = {"referencePressure": fnum(self.require_table().summary().pressure),
@@ -969,14 +1058,15 @@ class CaseWriter:
     # system/
     # ================================================================== #
     def write_system(self, end_time: float | None = None):
+        if self._whole_multi_region:
+            from . import cht
+            cht.write_system(self, end_time)
+            return
         s = self.case / "system"
         s.mkdir(parents=True, exist_ok=True)
         write_foam_file(s / "controlDict", "controlDict", body=self.control_dict(end_time),
                         location="system", version=self.version)
-        write_foam_file(s / "fvSchemes", "fvSchemes", body=self.fv_schemes(),
-                        location="system", version=self.version)
-        write_foam_file(s / "fvSolution", "fvSolution", body=self.fv_solution(),
-                        location="system", version=self.version)
+        self.write_numerics()
         cores = self.m.run.cores
         run = self.m.run
         if cores > 1 or not (s / "decomposeParDict").exists():
@@ -989,13 +1079,21 @@ class CaseWriter:
             write_foam_file(s / "renumberMeshDict", "renumberMeshDict", body=rn,
                             location="system", version=self.version)
 
+    def write_numerics(self):
+        s, loc = self.system_dir, self._location("system")
+        s.mkdir(parents=True, exist_ok=True)
+        write_foam_file(s / "fvSchemes", "fvSchemes", body=self.fv_schemes(),
+                        location=loc, version=self.version)
+        write_foam_file(s / "fvSolution", "fvSolution", body=self.fv_solution(),
+                        location=loc, version=self.version)
+
     def renumber_after_decompose(self) -> bool:
         """True when processor meshes should be renumbered (renumberMesh -parallel) after decomposePar.
 
         Only for a fresh decomposition: renumbering reorders cells/faces, so existing processor
         solutions (restart) and Lagrangian clouds stored in the start time must not be touched.
         """
-        if self.restart_time is not None or self.m.run.cores < 2:
+        if self.restart_time is not None or self.m.run.cores < 2 or self.multi_region:
             return False
         if decomposition.renumber_mesh_dict(self.m.run.renumber_method) is None:
             return False
@@ -1025,10 +1123,11 @@ class CaseWriter:
         for processor in sorted(self.case.glob("processor*")):
             if not processor.is_dir() or not re.fullmatch(r"processor\d+", processor.name):
                 continue
-            target = processor / "0" / "Ydefault.carrier"
+            region = next((z.region for z in self.m.regions), "")
+            target = processor / "0" / region / "Ydefault.carrier"
             if target.is_file() or target.with_name(target.name + ".gz").is_file():
                 continue
-            patches = polymesh.read_boundary(processor)
+            patches = polymesh.read_boundary(processor, region)
             if not patches:
                 raise ValueError(f"Cannot read processor boundary: {processor.name}")
             boundary = {}
@@ -1044,6 +1143,10 @@ class CaseWriter:
                             location="0", version=self.version)
         return [str(target) for target, _ in pending]
 
+    def region_args(self) -> list[str]:
+        """Option of the mesh / decomposition utilities for a multi-region case."""
+        return ["-allRegions"] if self.multi_region else []
+
     def parallel_restart_time(self, cores: int) -> str | None:
         """Find a complete common checkpoint without modifying processor data."""
         processors = sorted(p for p in self.case.glob("processor*")
@@ -1057,10 +1160,17 @@ class CaseWriter:
         names = {}
         # Ydefault.carrier is a time-0 template, not an evolved checkpoint field.
         # Carrier fractions are rebuilt from the FGM table (NO_WRITE).
-        required = [f for f in self.field_names() if f != "Ydefault.carrier"]
+        parts = self.region_writers() or [self]
+        # A laminar FGM run reads alphat at the start only and never writes it.
+        skip = {"Ydefault.carrier"}
+        if self.fgm and self.m.models.viscous.model == "laminar":
+            skip.add("alphat")
+        required = [Path(w.region) / f for w in parts for f in w.field_names()
+                    if f not in skip]
         for processor in processors:
             available = {}
-            if not (processor / "constant/polyMesh/boundary").is_file():
+            if not all((polymesh.polymesh_dir(processor, w.region) / "boundary").is_file()
+                       for w in parts):
                 raise ValueError(f"Missing processor mesh: {processor.name}")
             for directory in processor.iterdir():
                 if not directory.is_dir():
@@ -1074,12 +1184,13 @@ class CaseWriter:
                 if self.spray and value > 0:
                     # Without injection history OpenFOAM silently starts its parcel
                     # counter at zero, duplicating the cumulative injection target.
-                    history = directory / "uniform/lagrangian/sprayCloud/sprayCloudOutputProperties"
+                    history = (directory / parts[0].region /
+                               "uniform/lagrangian/sprayCloud/sprayCloudOutputProperties")
                     if not any(p.is_file() and p.stat().st_size > 0 for p in
                                (history, history.with_name(history.name + ".gz"))):
                         continue
-                if all(any((directory / (f + suffix)).is_file() and
-                           (directory / (f + suffix)).stat().st_size > 0
+                if all(any((directory / f"{f}{suffix}").is_file() and
+                           (directory / f"{f}{suffix}").stat().st_size > 0
                            for suffix in ("", ".gz")) for f in required):
                     available[value] = directory.name
             if common is None:
@@ -1090,6 +1201,12 @@ class CaseWriter:
         if not common:
             raise ValueError("No complete common checkpoint exists in all processor folders.")
         return names[max(common)]
+
+    def _has_solution(self, time_dir: Path) -> bool:
+        regions = self.m.regions
+        if regions:
+            return all((time_dir / z.region / "T").exists() for z in regions)
+        return (time_dir / "U").exists() or (time_dir / "p").exists()
 
     def latest_time(self) -> float:
         if self.restart_time is not None:
@@ -1104,7 +1221,7 @@ class CaseWriter:
                 t = float(d.name)
             except ValueError:
                 continue
-            if (d / "U").exists() or (d / "p").exists():
+            if self._has_solution(d):
                 best = max(best, t)
         return best
 
@@ -1121,7 +1238,7 @@ class CaseWriter:
                 t = float(d.name)
             except ValueError:
                 continue
-            if ((d / "U").exists() or (d / "p").exists()) and t > best:
+            if self._has_solution(d) and t > best:
                 best, name = t, d.name
         return name
 
@@ -1131,7 +1248,7 @@ class CaseWriter:
         safe = re.sub(r"\W", "_", rep.name)
         if rep.kind in ("force", "volume") or len(rep.surfaces) <= 1:
             return [(safe, rep.surfaces[0] if rep.kind == "surface" and rep.surfaces else None)]
-        return [(f"{safe}__{s}", s) for s in rep.surfaces]
+        return [(f"{safe}__{s}".replace(":", "_"), s) for s in rep.surfaces]
 
     def control_dict(self, end_time: float | None = None) -> dict:
         run = self.m.run
@@ -1169,7 +1286,11 @@ class CaseWriter:
             body["maxCo"] = fnum(run.max_courant)
             body["maxDeltaT"] = fnum(run.max_delta_t)
         libs = []
-        if self.m.models.viscous.turbulent:
+        if self.cht and self.fgm:
+            body["nCouplingCorrectors"] = self.cht_iterations
+            libs.append(self.lib_name("fgmThermalCoupling"))
+        # The interface condition of the region walls lives in the turbulence library.
+        if self.m.models.viscous.turbulent or self.cht:
             # decomposePar / reconstructPar (Windows derlemesinde genericPatchFields yok) duvar fonksiyonu
             # sınır türlerini (kqRWallFunction ...) ancak türbülans kütüphanesi yüklüyse okuyabilir.
             libs.append(self.lib_name("incompressibleTurbulenceModels" if self.incompressible
@@ -1196,7 +1317,12 @@ class CaseWriter:
             body["functions"] = fos
         return body
 
-    def function_objects(self) -> dict:
+    def report_target(self, surface: str) -> tuple[str, str]:
+        """(mesh patch, region) of a surface selected in a report definition."""
+        bc = self.m.boundary(surface)
+        return (bc.patch_name, bc.region) if bc is not None and bc.region else (surface, "")
+
+    def report_functions(self) -> dict:
         fos: dict = {}
         rho_inc = self.mat.density
         for rep in self.m.reports:
@@ -1204,9 +1330,12 @@ class CaseWriter:
             if rep.kind == "force":
                 if not rep.surfaces:
                     continue
-                fo = {"type": "forces", "libs": Raw("(forces)"), "writeControl": "timeStep",
+                targets = [self.report_target(s) for s in rep.surfaces]
+                region = targets[0][1]
+                fo = {"type": "forces", "libs": Raw("(forces)"),
+                      **({"region": region} if region else {}), "writeControl": "timeStep",
                       "writeInterval": 1, "log": "true",
-                      "patches": Raw("(" + " ".join(rep.surfaces) + ")"),
+                      "patches": Raw("(" + " ".join(p for p, r in targets if r == region) + ")"),
                       "CofR": Raw("(0 0 0)")}
                 if self.incompressible:
                     fo["rho"] = "rhoInf"
@@ -1219,8 +1348,9 @@ class CaseWriter:
                 op = {"volume-average": "volAverage", "volume-integral": "volIntegrate",
                       "max": "max", "min": "min",
                       "mass-weighted-average": "weightedVolAverage"}.get(rep.operation, "volAverage")
+                region = rep.region or next((z.region for z in self.m.regions), "")
                 fo = {"type": "volFieldValue", "libs": Raw("(fieldFunctionObjects)"),
-                      "writeControl": "timeStep", "writeInterval": 1, "log": "true",
+                      **({"region": region} if region else {}), "writeControl": "timeStep", "writeInterval": 1, "log": "true",
                       "writeFields": "false", "regionType": "all", "operation": op,
                       "fields": Raw(f"({self.foam_field_for_report(rep.quantity)})")}
                 if op == "weightedVolAverage":
@@ -1230,13 +1360,23 @@ class CaseWriter:
             # surface report: one function object per surface
             op, fieldname, weight = self.surface_operation(rep)
             for surf in rep.surfaces:
+                patch, region = self.report_target(surf)
                 fo = {"type": "surfaceFieldValue", "libs": Raw("(fieldFunctionObjects)"),
+                      **({"region": region} if region else {}),
                       "writeControl": "timeStep", "writeInterval": 1, "log": "true",
-                      "writeFields": "false", "regionType": "patch", "name": surf,
+                      "writeFields": "false", "regionType": "patch", "name": patch,
                       "operation": op, "fields": Raw(f"({fieldname})")}
                 if weight:
                     fo["weightField"] = weight
-                fos[f"{safe}__{surf}" if len(rep.surfaces) > 1 else safe] = fo
+                # OpenFOAM uses the name as a folder: ':' of a region-qualified zone is not allowed.
+                fos[f"{safe}__{surf}".replace(":", "_") if len(rep.surfaces) > 1 else safe] = fo
+        return fos
+
+    def function_objects(self) -> dict:
+        if self._whole_multi_region:
+            from . import cht
+            return cht.function_objects(self)
+        fos = self.report_functions()
         conv = self.convergence_functions()
         conv_end = conv.pop("convergenceEnd", None)
         fos.update(conv)
@@ -1252,10 +1392,7 @@ class CaseWriter:
             fos[fo_type] = {"type": fo_type, "libs": Raw("(fieldFunctionObjects)"),
                             "executeControl": "writeTime", "writeControl": "writeTime",
                             "log": "false"}
-        # GUI "Interrupt": the solver writes and stops when this file appears
-        fos["foamstudioStop"] = {"type": "abort", "libs": Raw("(utilityFunctionObjects)"),
-                                 "file": Raw('"$FOAM_CASE/' + STOP_FILE + '"'),
-                                 "action": "writeNow"}
+        fos["foamstudioStop"] = self.stop_function()
         # Fluent always writes the data at the end of a calculation; OpenFOAM
         # only writes on writeInterval multiples -> force a final write.
         fos["writeFinal"] = {"type": "writeObjects", "libs": Raw("(utilityFunctionObjects)"),
@@ -1276,6 +1413,12 @@ class CaseWriter:
             # object list once ("one more execute"); everything listed before it is then complete.
             fos["convergenceEnd"] = conv_end
         return fos
+
+    @staticmethod
+    def stop_function() -> dict:
+        """GUI "Interrupt": the solver writes and stops when this file appears."""
+        return {"type": "abort", "libs": Raw("(utilityFunctionObjects)"),
+                "file": Raw('"$FOAM_CASE/' + STOP_FILE + '"'), "action": "writeNow"}
 
     def foam_field_for_report(self, f: str) -> str:
         return {"h": self.energy_field}.get(f, f)
@@ -1415,11 +1558,12 @@ class CaseWriter:
             algo["consistent"] = "yes" if (me.p_v_coupling == "SIMPLEC" and not self.fgm) \
                 else "no"
             if crit and not (self.fgm and self.m.models.ignition.enabled) \
-                    and not self.average_iterations():
+                    and not self.average_iterations() and not self.cht:
                 algo["residualControl"] = crit
             body["SIMPLE"] = algo
         elif self.solver != "rhoCentralFoam":
-            n_outer = 1 if me.p_v_coupling == "PISO" else max(1, self.m.run.max_iter_per_step)
+            # The CHT solvers iterate over all regions instead (see cht.py).
+            n_outer = 1 if self.cht else self.outer_iterations
             algo["nOuterCorrectors"] = n_outer
             algo["nCorrectors"] = c.n_correctors
             if n_outer > 1 and crit:
@@ -1515,6 +1659,16 @@ class CaseWriter:
         n = self.average_iterations()
         if not n:
             return {}
+        conds = self.residual_conditions()
+        if not conds:
+            return {}
+        return {
+            "convergenceTrigger": {"type": "runTimeControl", "libs": Raw("(utilityFunctionObjects)"),
+                                   "conditions": conds, "satisfiedAction": "setTrigger", "trigger": 1},
+            **self.averaging_functions(n, 1)}
+
+    def residual_conditions(self) -> dict:
+        """runTimeControl conditions equivalent to SIMPLE residualControl."""
         conds = {}
         for name, tol in self.residual_control().items():
             tol = float(tol)
@@ -1523,19 +1677,19 @@ class CaseWriter:
             conds["res_" + re.sub(r"\W", "_", name)] = {
                 "type": "equationInitialResidual", "fields": Raw("(" + name + ")"),
                 "value": fnum(tol), "mode": "minimum", "groupID": 1, "log": "false"}
-        if not conds:
-            return {}
+        return conds
+
+    def averaging_functions(self, n: int, trigger: int) -> dict:
+        """Average n iterations after `trigger`, then write and end."""
         flds = ["U", "p", "phi"] + ([] if self.incompressible else ["T", "rho"])
         body = " ".join(f"{f} {{ mean on; prime2Mean off; base iteration; }}" for f in flds)
         return {
-            "convergenceTrigger": {"type": "runTimeControl", "libs": Raw("(utilityFunctionObjects)"),
-                                   "conditions": conds, "satisfiedAction": "setTrigger", "trigger": 1},
             "convergenceAverage": {"type": "fieldAverage", "libs": Raw("(fieldFunctionObjects)"),
-                                   "triggerStart": 1, "controlMode": "trigger",
+                                   "triggerStart": trigger, "controlMode": "trigger",
                                    "writeControl": "writeTime",
                                    "fields": Raw("( " + body + " )")},
             "convergenceEnd": {"type": "runTimeControl", "libs": Raw("(utilityFunctionObjects)"),
-                               "triggerStart": 1, "controlMode": "trigger",
+                               "triggerStart": trigger, "controlMode": "trigger",
                                "conditions": {"averaged": {"type": "maxDuration", "duration": n}},
                                "satisfiedAction": "end"},
         }
@@ -1609,8 +1763,8 @@ class CaseWriter:
         return dims
 
     def mesh_patches(self) -> list[polymesh.Patch]:
-        if polymesh.has_mesh(self.case):
-            return polymesh.read_boundary(self.case)
+        if polymesh.has_mesh(self.case, self.region):
+            return polymesh.read_boundary(self.case, self.region)
         return [polymesh.Patch(b.name, b.mesh_type) for b in self.m.boundaries]
 
     def boundary_field(self, f: str) -> str:
@@ -1628,15 +1782,20 @@ class CaseWriter:
         out.append("}\n")
         return "".join(out)
 
-    def field_text(self, f: str, internal=None) -> str:
+    def field_text(self, f: str, internal=None, time_dir: str = "0") -> str:
         cls, _ = self.FIELD_INFO[f]
         iv = self.internal_value(f) if internal is None else internal
         body = (f"dimensions      {self.dimensions(f)};\n\n"
                 f"internalField   {uniform(iv)};\n\n" + self.boundary_field(f))
-        return foam_file(f, cls=cls, body=body, location="0", version=self.version)
+        return foam_file(f, cls=cls, body=body, location=self._location(time_dir),
+                         version=self.version)
 
     def write_fields(self, time_dir: str = "0"):
-        d = self.case / time_dir
+        if self._whole_multi_region:
+            for w in self.region_writers():
+                w.write_fields(time_dir)
+            return
+        d = self.case / time_dir / self.region
         d.mkdir(parents=True, exist_ok=True)
         wanted = set(self.field_names())
         for f in self.field_names():
@@ -1654,7 +1813,11 @@ class CaseWriter:
         ``boundaryField`` block is replaced.  Missing fields (e.g. after
         switching turbulence model) are created from the initial values.
         """
-        d = self.case / time_dir
+        if self._whole_multi_region:
+            return [f"{w.region}/{f}" for w in self.region_writers()
+                    for f in w.update_boundary_conditions(time_dir)]
+        d = self.case / time_dir / self.region
+        d.mkdir(parents=True, exist_ok=True)
         changed = []
         for f in self.field_names():
             path = d / f
@@ -1722,6 +1885,12 @@ class CaseWriter:
                 return {"type": "fixedValue", "value": uniform(val)}
             return {"type": "inletOutlet", "inletValue": uniform(val), "value": uniform(val)}
         # walls
+        if bc.thermal_condition == "coupled" and f in ("T", "ha"):
+            if f == "T":
+                return self.coupled_temperature(bc)
+            ha = uniform(init["ha"])
+            return {"type": "fgmCoupledEnthalpy", "refValue": ha, "refGradient": "uniform 0",
+                    "valueFraction": "uniform 0.5", "value": ha}
         fixed_t = bc.thermal_condition == "temperature"
         if f == "T":
             if fixed_t:
@@ -1794,27 +1963,47 @@ class CaseWriter:
         return {"type": "fixedFluxPressure", "value": uniform(self.p_value(self.m.init.gauge_pressure))}
 
     # ---- temperature ---------------------------------------------------
+    kappa_method = "fluidThermo"
+
+    def wall_layer(self, bc) -> tuple[float, float] | None:
+        """(thickness, conductivity) of the thin layer of a wall."""
+        mat = next((m for m in self.m.materials if m.name == bc.wall_material), None)
+        k = mat.k if mat else bc.wall_conductivity
+        return (bc.wall_thickness, k) if bc.wall_thickness > 0 and k > 0 else None
+
+    @staticmethod
+    def _layer_entries(layer) -> dict:
+        if layer is None:
+            return {}
+        return {"thicknessLayers": f"({fnum(layer[0])})", "kappaLayers": f"({fnum(layer[1])})"}
+
+    def coupled_temperature(self, bc) -> dict:
+        """Region interface: equal temperature and heat flux on both sides."""
+        kind = "fgmCoupledTemperature" if self.solver in FGM_CHT_SOLVERS else \
+            "turbulentTemperatureCoupledBaffleMixed"
+        return {"type": f"compressible::{kind}", "Tnbr": "T", "kappaMethod": self.kappa_method,
+                **self._layer_entries(self.wall_layer(bc)), "value": uniform(self.internal_value("T"))}
+
     def _bc_T(self, bc, tv, T):
         z = bc.zone_type
         if bc.is_inlet:
             return {"type": "fixedValue", "value": uniform(T)}
         if z == "pressure-outlet":
             return {"type": "inletOutlet", "inletValue": uniform(T), "value": uniform(T)}
-        cond = bc.thermal_condition
-        if cond == "temperature":
-            return {"type": "fixedValue", "value": uniform(bc.wall_temperature)}
-        layers = {}
-        if bc.wall_thickness > 0 and bc.wall_conductivity > 0:
-            layers = {"thicknessLayers": f"({fnum(bc.wall_thickness)})",
-                      "kappaLayers": f"({fnum(bc.wall_conductivity)})"}
-        if cond == "convection":
+        if bc.thermal_condition == "coupled":
+            return self.coupled_temperature(bc)
+        ext = wallthermal.external(bc, self.wall_layer(bc))
+        if ext.mode == "fixed":
+            return {"type": "fixedValue", "value": uniform(ext.temperature)}
+        if ext.mode == "coefficient":
             return {"type": "externalWallHeatFluxTemperature", "mode": "coefficient",
-                    "h": uniform(bc.htc), "Ta": f"constant {fnum(bc.free_stream_temperature)}",
-                    "kappaMethod": "fluidThermo", **layers,
+                    "h": uniform(ext.h), "Ta": f"constant {fnum(ext.temperature)}",
+                    **({"emissivity": fnum(ext.emissivity)} if ext.emissivity > 0 else {}),
+                    "kappaMethod": self.kappa_method, **self._layer_entries(ext.layer),
                     "value": uniform(self.m.init.temperature)}
-        if bc.heat_flux != 0.0:
+        if ext.flux != 0.0:
             return {"type": "externalWallHeatFluxTemperature", "mode": "flux",
-                    "q": uniform(bc.heat_flux), "kappaMethod": "fluidThermo",
+                    "q": uniform(ext.flux), "kappaMethod": self.kappa_method,
                     "value": uniform(self.m.init.temperature)}
         return {"type": "zeroGradient"}
 
@@ -1909,7 +2098,9 @@ class CaseWriter:
     # ================================================================== #
     def write_set_fields_dict(self, regions: list[dict]) -> Path:
         """regions: [{'shape': 'box'|'sphere'|'cylinder', 'field': 'T', 'value': 400,
-        'min':[..], 'max':[..], 'centre':[..], 'radius': r, 'p1':[..], 'p2':[..]}]"""
+        'min':[..], 'max':[..], 'centre':[..], 'radius': r, 'p1':[..], 'p2':[..]}]
+
+        In a multi-region case call it on the writer of the patched region."""
         lines = ["defaultFieldValues\n(\n);\n\nregions\n(\n"]
         for r in regions:
             fld = r["field"]
@@ -1936,8 +2127,9 @@ class CaseWriter:
             lines.append(f"    {sel}        fieldValues\n        (\n            {fv}\n"
                          f"        );\n    }}\n")
         lines.append(");\n")
-        path = self.case / "system" / "setFieldsDict"
-        write_foam_file(path, "setFieldsDict", body="".join(lines), location="system",
+        path = self.system_dir / "setFieldsDict"
+        write_foam_file(path, "setFieldsDict", body="".join(lines),
+                        location=self._location("system"),
                         version=self.version)
         return path
 

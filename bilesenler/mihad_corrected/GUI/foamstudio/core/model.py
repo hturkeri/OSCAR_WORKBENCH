@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .materials import FLUIDS
+from .materials import FLUIDS, SOLIDS
 
 PROJECT_FILE = "foamstudio.json"
 SCHEMA_VERSION = 1
@@ -69,6 +69,9 @@ FGM_SOLVER_INFO = {
     "chtMultiRegionSimpleSprayFGMFoam": ("steady", True, True, "Multi-region CHT, steady spray"),
     "chtMultiRegionReactingFGMFoam": ("transient", False, True, "Multi-region CHT, transient gas"),
 }
+# OpenFOAM v2106's own conjugate heat transfer solvers (no FGM): (steady, transient)
+STOCK_CHT_SOLVERS = ("chtMultiRegionSimpleFoam", "chtMultiRegionFoam")
+FGM_CHT_SOLVERS = ("chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
 
 
 STRAINED_FLAME = "strained-premixed"
@@ -234,9 +237,18 @@ class Material:
     beta: float = 0.00343
     sutherland_as: float = 1.458e-06
     sutherland_ts: float = 110.4
+    # Solids: Cp and k may depend on temperature.
+    cp_method: str = "constant"             # constant | piecewise-linear | polynomial
+    k_method: str = "constant"
+    cp_points: list = field(default_factory=list)      # [[T, value], ...]
+    k_points: list = field(default_factory=list)
+    cp_coeffs: list = field(default_factory=list)      # value = c0 + c1 T + c2 T^2 + ...
+    k_coeffs: list = field(default_factory=list)
 
     @staticmethod
     def from_db(name: str) -> "Material":
+        if name not in FLUIDS:
+            return Material(name=name, kind="solid", **SOLIDS[name])
         d = FLUIDS[name]
         return Material(name=name, density=d["density"], cp=d["cp"], k=d["k"], mu=d["mu"],
                         molweight=d["molweight"], beta=d["beta"],
@@ -261,6 +273,17 @@ class CellZone:
     material: str = "air"
     energy_source: float = 0.0             # W/m3
     source_enabled: bool = False
+    # --- multi-region (conjugate heat transfer) meshes: one cell zone per region ---
+    region: str = ""                        # OpenFOAM region name ("" = single-region case)
+    kind: str = "fluid"                     # fluid | solid
+    material_assumed: bool = False          # solid material not confirmed by the user yet
+    initial_temperature: float = 0.0        # solid: K; 0 = temperature of Initialization
+    fixed_values: bool = False              # solid: hold the temperature below in the whole zone
+    fixed_temperature: float = 300.0
+
+    @property
+    def is_solid(self) -> bool:
+        return self.kind == "solid"
 
 
 @dataclass
@@ -269,6 +292,9 @@ class BoundaryCondition:
     zone_type: str = "wall"                 # wall | velocity-inlet | pressure-outlet | pressure-inlet
     # mass-flow-inlet | symmetry | empty | cyclic | wedge | constraint
     mesh_type: str = "patch"
+    # Multi-region meshes: `name` is unique in the case, `patch` is the name inside the region.
+    region: str = ""
+    patch: str = ""
     # --- momentum ---
     vel_spec: str = "magnitude-normal"      # magnitude-normal | components
     vel_mag: float = 1.0
@@ -293,13 +319,18 @@ class BoundaryCondition:
     nutilda_value: float = 1e-4
     # --- thermal ---
     temperature: float = 300.0              # inlet total / outlet backflow temperature
-    thermal_condition: str = "heat-flux"    # heat-flux | temperature | convection
+    thermal_condition: str = "heat-flux"
+    # heat-flux | temperature | convection | radiation | mixed | coupled
     heat_flux: float = 0.0                  # W/m2
     wall_temperature: float = 300.0
     htc: float = 10.0                       # W/m2K
     free_stream_temperature: float = 300.0
     wall_thickness: float = 0.0             # m (thin wall thermal resistance)
-    wall_conductivity: float = 16.27        # W/m-K (wall material)
+    wall_conductivity: float = 16.27        # W/m-K, used while wall_material is empty
+    wall_material: str = ""                 # solid material of the layer
+    wall_heat_generation: float = 0.0       # W/m3, in the layer
+    external_emissivity: float = 1.0
+    external_radiation_temperature: float = 300.0
     # --- species (FGM, Fluent "Species" tab) ---
     mixture_fraction: float = 0.0           # Mean Mixture Fraction
     mixture_variance: float = 0.0           # Mixture Fraction Variance
@@ -316,6 +347,15 @@ class BoundaryCondition:
     @property
     def is_wall(self) -> bool:
         return self.zone_type == "wall"
+
+    @property
+    def is_interface(self) -> bool:
+        """Fluid/solid (or solid/solid) interface of a multi-region mesh."""
+        return self.mesh_type == "mappedWall"
+
+    @property
+    def patch_name(self) -> str:
+        return self.patch or self.name
 
     @property
     def is_constraint(self) -> bool:
@@ -358,6 +398,8 @@ class Controls:
     # GAMG mergeLevels of the pressure solver; 1 = OpenFOAM default (nothing written).
     # Old project files lack the key and get 2 (WP3).
     p_merge_levels: int = 2
+    # Conjugate heat transfer: fluid <-> solid energy exchanges per iteration / time step.
+    cht_iterations: int = 3
 
 
 @dataclass
@@ -380,6 +422,7 @@ class ReportDefinition:
     kind: str = "surface"                   # surface | volume | force
     operation: str = "area-weighted-average"
     quantity: str = "T"
+    region: str = ""                        # volume reports of multi-region cases
     surfaces: list = field(default_factory=list)
     direction: list = field(default_factory=lambda: [1.0, 0.0, 0.0])
     plot: bool = True
@@ -478,7 +521,8 @@ class CaseModel:
     # --------------------------------------------------------------- #
     def material(self, name: str | None = None) -> Material:
         if name is None:
-            name = self.cell_zones[0].material if self.cell_zones else self.materials[0].name
+            zone = next((z for z in self.cell_zones if not z.is_solid), None)
+            name = zone.material if zone else self.materials[0].name
         for m in self.materials:
             if m.name == name:
                 return m
@@ -487,6 +531,18 @@ class CaseModel:
     @property
     def fluid(self) -> Material:
         return self.material()
+
+    @property
+    def regions(self) -> list[CellZone]:
+        """Regions of a multi-region (conjugate heat transfer) case, fluids first."""
+        return sorted((z for z in self.cell_zones if z.region), key=lambda z: z.is_solid)
+
+    @property
+    def multi_region(self) -> bool:
+        return any(z.region for z in self.cell_zones)
+
+    def cell_zone(self, name: str) -> CellZone | None:
+        return next((z for z in self.cell_zones if z.name == name), None)
 
     def boundary(self, name: str) -> BoundaryCondition | None:
         for b in self.boundaries:
@@ -589,7 +645,7 @@ def is_particle_constraint(bc) -> bool:
 def guess_zone_type(name: str, mesh_type: str) -> str:
     """Fluent-like default zone type from the mesh patch type and name."""
     n = name.lower()
-    if mesh_type == "wall":
+    if mesh_type in ("wall", "mappedWall"):
         return "wall"
     if mesh_type in ("symmetry", "symmetryPlane"):
         return "symmetry"
