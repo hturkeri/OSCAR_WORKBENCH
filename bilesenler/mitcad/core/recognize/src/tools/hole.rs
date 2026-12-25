@@ -7,7 +7,9 @@ use serde_json::json;
 
 use crate::arrangement::{P2, Segment, dist};
 use crate::build::{Builder, positive_angle};
-use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, add, cross, dot, mul, norm, sub, unit};
+use crate::geom::{
+    ANGULAR, Axis, Face, LINEAR, Surface, Vec3, add, cross, dot, mul, norm, sub, unit,
+};
 use crate::lab::Lab;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::Lump;
@@ -47,6 +49,13 @@ impl Hole {
             x: f.axis.dir,
             y: f.zero,
         }
+    }
+    /// The line in space: the point at 0 along it and its direction.
+    pub fn line(&self, frame: &Frame) -> (Vec3, Vec3) {
+        let p = self.plane(frame);
+        let at = |q: P2| add(p.origin, add(mul(p.x, q[0]), mul(p.y, q[1])));
+        let o = at(self.foot);
+        (o, sub(at(self.at(1.0)), o))
     }
     pub fn new(line: &Axis, radius: f64, points: &[Vec3], frame: &Frame) -> Self {
         let a = &frame.axis;
@@ -127,6 +136,102 @@ pub fn hole_body(lab: &mut Lab, hole: &Hole, frame: &Frame) -> Result<Vec<String
     Ok(vec![format!("{}.b0", lab.feature("", pipe)?)])
 }
 
+/// How far a point is off a surface, with a sign; none for a surface
+/// without a form.
+fn off(surface: &Surface, p: Vec3) -> Option<f64> {
+    Some(match *surface {
+        Surface::Plane { origin, normal } => dot(sub(p, origin), normal),
+        Surface::Cylinder { axis, radius } => axis.distance(p) - radius,
+        Surface::Cone {
+            axis,
+            at,
+            radius,
+            half_angle,
+        } => {
+            let s = dot(sub(p, at), axis.dir);
+            (axis.distance(p) - (radius + s * half_angle.tan()).abs()) * half_angle.cos()
+        }
+        Surface::Sphere { center, radius } => norm(sub(p, center)) - radius,
+        Surface::Torus {
+            center,
+            axis,
+            major,
+            minor,
+        } => {
+            let v = sub(p, center);
+            let s = dot(v, axis.dir);
+            let r = norm(sub(v, mul(axis.dir, s)));
+            (r - major).hypot(s) - minor
+        }
+        Surface::Other => return None,
+    })
+}
+
+/// Where a line (a point and a unit direction) goes through faces, within
+/// the range and a few radii beyond: the first and the last place along
+/// it, each with how far past it the rim of a pipe of the radius about the
+/// line reaches there (the radius times the tangent of the angle between
+/// the line and the face's normal). None where it goes through fewer than
+/// two.
+pub fn through(
+    faces: &[&Face],
+    line: &(Vec3, Vec3),
+    radius: f64,
+    range: (f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
+    let (o, d) = *line;
+    let at = |t: f64| add(o, mul(d, t));
+    let reach = (range.1 - range.0).max(2.0 * radius);
+    let (lo, hi) = (range.0 - 2.0 * reach, range.1 + 2.0 * reach);
+    const STEPS: usize = 240;
+    let mut found: Vec<(f64, f64)> = Vec::new();
+    for f in faces {
+        let g = |t: f64| off(&f.surface, at(t));
+        let mut before: Option<(f64, f64)> = None;
+        for k in 0..=STEPS {
+            let t = lo + (hi - lo) * k as f64 / STEPS as f64;
+            let Some(v) = g(t) else { break };
+            if let Some((t0, v0)) = before
+                && v0 * v <= 0.0
+                && v0 != v
+            {
+                let (mut a, mut b, mut va) = (t0, t, v0);
+                for _ in 0..60 {
+                    let c = 0.5 * (a + b);
+                    let vc = g(c).unwrap_or(0.0);
+                    if va * vc <= 0.0 {
+                        b = c;
+                    } else {
+                        a = c;
+                        va = vc;
+                    }
+                }
+                let t = 0.5 * (a + b);
+                let p = at(t);
+                // On the face, not on the rest of its surface.
+                let grow = radius + LINEAR;
+                let inside = (0..3).all(|i| p[i] > f.min[i] - grow && p[i] < f.max[i] + grow);
+                // The normal, from the surface's fall along three directions.
+                let h = 1e-4 * radius.max(1.0);
+                let n: Vec3 = std::array::from_fn(|i| {
+                    let mut e = [0.0; 3];
+                    e[i] = h;
+                    let (u, w) = (off(&f.surface, add(p, e)), off(&f.surface, sub(p, e)));
+                    u.zip(w).map_or(0.0, |(u, w)| u - w)
+                });
+                let cos = dot(unit(n), d).abs();
+                if inside && cos > 0.05 {
+                    found.push((t, radius * (1.0 - cos * cos).max(0.0).sqrt() / cos));
+                }
+            }
+            before = Some((t, v));
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (first, last) = (*found.first()?, *found.last()?);
+    (last.0 - first.0 > LINEAR).then_some((first, last))
+}
+
 /// Round holes, each cylinder of the lump one.
 pub struct Holes;
 
@@ -173,13 +278,39 @@ impl Recogniser for Holes {
                 // Past the wall where there is room, else as deep as it is.
                 let m = hole.diameter.max(0.2 * (hole.to - hole.from)) * 0.5;
                 let s = 0.05 * hole.diameter;
-                let variants = vec![
+                let mut variants = Vec::new();
+                // Where the line goes through the faces the base explains,
+                // and how far past it the rim of a slanted hole reaches.
+                let walls: Vec<&Face> = shape
+                    .faces
+                    .iter()
+                    .filter(|f| !own.contains(&f.index))
+                    .collect();
+                let dir = hole.line(&bench.frame);
+                if let Some((a, b)) = through(&walls, &dir, *radius, (hole.from, hole.to)) {
+                    crate::convert::trace(&format!(
+                        "    hole D {:.4}: ends {:.4} to {:.4}, through the walls {:.4} (+{:.4}) to {:.4} (+{:.4})",
+                        hole.diameter, hole.from, hole.to, a.0, a.1, b.0, b.1
+                    ));
+                    let reach = |ka: f64, kb: f64, more: f64| {
+                        Tool::Hole(Hole {
+                            from: a.0 - ka * a.1 - more,
+                            to: b.0 + kb * b.1 + more,
+                            ..hole
+                        })
+                    };
+                    if a.1.max(b.1) > s {
+                        variants.push(reach(1.5, 1.5, m));
+                        variants.push(reach(1.05, 1.05, s));
+                    }
+                }
+                variants.extend([
                     longer(m, m),
                     longer(s, s),
                     longer(m, 0.0),
                     longer(0.0, m),
                     longer(0.0, 0.0),
-                ];
+                ]);
                 if lines.len() == 1 && !partial {
                     if let Some((tool, miss)) = bench.first(lab, variants, lump.volume) {
                         found.push(tool);
