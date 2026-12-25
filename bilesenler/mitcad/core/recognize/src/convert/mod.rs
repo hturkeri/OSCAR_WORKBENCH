@@ -235,9 +235,20 @@ pub fn convert_planned(
         report.bodies.push(r);
     }
     lab.bodies_done();
-    if !options.keep_reference && !converted.is_empty() {
-        lab.phase("retire", |lab| retire(lab, &converted))?;
-    }
+    report.imported = if options.keep_reference || converted.is_empty() {
+        "kept"
+    } else {
+        // What the bodies' features took to make, they take again.
+        let again: f64 = report
+            .bodies
+            .iter()
+            .filter(|r| r.result != "plain")
+            .flat_map(|r| &r.phases)
+            .filter(|p| ["build", "loose", "fillets"].contains(&p.name.as_str()))
+            .map(|p| p.seconds)
+            .sum();
+        lab.phase("retire", |lab| retire(lab, &converted, again))?
+    };
     // Only now: the imported bodies had the names.
     for r in report.bodies.iter().filter(|r| r.result != "plain") {
         for name in [r.name.clone(), format!("{}_Features", r.name)] {
@@ -264,8 +275,13 @@ pub fn convert_planned(
 }
 
 /// Takes the converted bodies out: their base feature when nothing else of
-/// it stays, else the bodies one by one.
-pub fn retire(lab: &mut Lab, converted: &[String]) -> Result<(), String> {
+/// it stays, else the bodies one by one. Deleting the feature computes all
+/// that follows it again, about `again` seconds: when the conversion has
+/// not that much time left (or the delete is given up) the bodies are
+/// removed at the end of the timeline instead, which computes nothing
+/// again but keeps the file's data in the design. Tells which:
+/// `"deleted"` or `"removed"`.
+pub fn retire(lab: &mut Lab, converted: &[String], again: f64) -> Result<&'static str, String> {
     let mut features: Vec<&str> = converted
         .iter()
         .filter_map(|b| b.split('.').next())
@@ -277,17 +293,19 @@ pub fn retire(lab: &mut Lab, converted: &[String]) -> Result<(), String> {
     for f in features {
         let own = |b: &str| b.split('.').next() == Some(f);
         let stays = left.iter().any(|b| own(b) && !converted.contains(b));
-        if stays || lab.run(json!({"cmd": "delete_feature", "uid": f})).is_err() {
+        let short = lab.run_over() || lab.time_left().is_some_and(|left| left < again);
+        if stays || short || lab.run(json!({"cmd": "delete_feature", "uid": f})).is_err() {
             remove.extend(converted.iter().filter(|b| own(b)));
         }
     }
-    if !remove.is_empty() {
-        lab.feature(
-            "Imported bodies out",
-            json!({"type": "remove_body", "bodies": remove}),
-        )?;
+    if remove.is_empty() {
+        return Ok("deleted");
     }
-    Ok(())
+    lab.feature(
+        "Imported bodies out",
+        json!({"type": "remove_body", "bodies": remove}),
+    )?;
+    Ok("removed")
 }
 
 /// The axis most of the turned area of all bodies is about.
