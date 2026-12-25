@@ -278,7 +278,7 @@ QGroupBox::title {{ subcontrol-origin: margin; left: 8px; padding: 0px 3px; colo
 
 QTabWidget#leftTabs::pane {{ border: 1px solid {c.border}; background: {c.workflow_bg}; }}
 QTabBar::tab {{ background: transparent; color: {c.text_muted}; border: none; border-bottom: 2px solid transparent; padding: 4px 16px; min-height: {h - 8}px; }}
-QTabBar::tab:selected {{ color: {c.ribbon_accent}; border-bottom: 2px solid {c.ribbon_accent}; font-weight: bold; }}
+QTabBar::tab:selected {{ color: {c.ribbon_accent}; border-bottom: 2px solid {c.ribbon_accent}; }}
 QTabBar::tab:hover {{ background: {c.hover_bg}; }}
 
 QTreeWidget#workflowTree, QTreeWidget#outline {{ background: {c.workflow_bg}; border: none; outline: 0; }}
@@ -324,7 +324,7 @@ QToolButton#toolStripButton:disabled, QToolButton#rowTool:disabled {{ color: {c.
 QToolButton#rowTool::menu-indicator {{ image: none; }}
 QLabel#selInfo {{ color: {c.text_muted}; padding: 0px 6px; }}
 QTabBar#viewTabs::tab {{ background: transparent; color: {c.header_fg}; border: none; border-bottom: 2px solid transparent; padding: 2px 12px; min-height: {h - 8}px; }}
-QTabBar#viewTabs::tab:selected {{ background: transparent; color: {c.ribbon_accent}; border-bottom: 2px solid {c.ribbon_accent}; font-weight: bold; }}
+QTabBar#viewTabs::tab:selected {{ background: transparent; color: {c.ribbon_accent}; border-bottom: 2px solid {c.ribbon_accent}; }}
 QTabBar#viewTabs::tab:hover {{ background: {c.hover_bg}; }}
 QTabBar#viewTabs::tab:disabled {{ color: {c.text_disabled}; }}
 QPlainTextEdit#console {{ background: {c.console_bg}; color: {c.console_fg}; border: 1px solid {c.border}; }}
