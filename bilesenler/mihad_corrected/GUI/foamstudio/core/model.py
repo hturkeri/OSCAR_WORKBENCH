@@ -109,6 +109,7 @@ class FGMModel:
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
     counterflow_k: float = 500.0            # premixed: strain rate K = -du/dx on the fresh side [1/s]
     diffusion_chi_min: float = 0.01         # diffusion: lowest scalar dissipation rate at Zst [1/s]
+    heat_loss_source: bool = False          # premixed: progress source from flames with heat loss
     width: float = 0.04                     # unused (kept so that older projects load)
     slope: float = 0.06
     curve: float = 0.12
@@ -123,6 +124,9 @@ class FGMModel:
     # --- Premix / closure -------------------------------------------------
     sct: float = 0.7
     variance_dissipation: float = 2.0
+    progress_variance: bool = False         # burnt and unburnt gas in one cell: beta PDF of c in the source
+    mixing_rate_constant: float = 0.0       # A in the burning-rate limit A*epsilon/k, 0 = no limit
+    evaporation_enthalpy: float = 0.0       # heat of evaporation left out of the source's heat loss [J/kg fuel]
     pressure_tolerance: float = 0.05
     enforce_pressure_tolerance: bool = False
     # --- Files ------------------------------------------------------------

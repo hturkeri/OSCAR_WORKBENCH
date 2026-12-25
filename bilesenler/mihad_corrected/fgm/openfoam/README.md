@@ -19,6 +19,7 @@ yakınsamış deneysel doğrulama henüz yapılmamıştır.
   çok doğrusal interpolasyon, C ve entalpi normalizasyonu, T→h ters sorgusu.
 - `src/FGMCombustion`: fiziksel C kaynağı; bütün tablo alanları için ortak sorgu.
   `omega_C_kg_m3_s` doğrudan konservatif C denklemine verilir. Yeniden rho ile çarpılmaz.
+- Yakıtın hep tam yanması ve buna karşı seçenekler: [EKSIK_YANMA.md](EKSIK_YANMA.md).
 - `src/FGMThermo`: gerçek `psiThermo` alt sınıfı; turbulence/enerji arayüzlerini
   sağlar. T, Cp, Cv, viskozite, iletkenlik ve yoğunluk tabloya dayanır.
 - `applications/reactingFGMFoam`: reactingFoam momentum/basınç yapısı; tür

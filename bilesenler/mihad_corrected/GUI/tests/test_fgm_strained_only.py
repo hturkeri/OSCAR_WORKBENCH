@@ -33,6 +33,18 @@ def test_diffusion_flamelets_are_kept_and_passed_to_the_generator():
     assert any("scalar dissipation" in e for e in fgmlink.validate(fgm, 101325.0))
 
 
+def test_heat_loss_source_is_off_by_default_and_premixed_only():
+    fgm = FGMModel()
+    assert fgmlink.config_dict(fgm, 101325.0)["heat_loss_source"] is False
+    fgm.heat_loss_source, fgm.defect_number = True, 16
+    assert fgmlink.validate(fgm, 101325.0) == []
+    assert fgmlink.config_dict(fgm, 101325.0)["heat_loss_source"] is True
+    fgm.defect_number = 7
+    assert any("heat loss" in e for e in fgmlink.validate(fgm, 101325.0))
+    fgm.flame_type = "diffusion"
+    assert fgmlink.config_dict(fgm, 101325.0)["heat_loss_source"] is False
+
+
 def test_project_saved_before_the_diffusion_option_opens_unchanged():
     data = json.loads(CaseModel().to_json())
     del data["models"]["fgm"]["diffusion_chi_min"]

@@ -51,6 +51,19 @@ was tried: it leaves Pe/6 of upwind at small Pe, which cost 2 % in flame speed
 where fresh gas reacts on its way to the flame.)
 `convection='upwind'` gives the first-order scheme used before.
 
+Heat loss. With `heat_loss` = f > 0 the flame is not adiabatic. The enthalpy is
+then prescribed as a function of the local composition,
+
+    h(T, Y) = h_u - f*(h_u - h(T_cold, Y)),
+
+so f = 0 is the adiabatic flame and at f = 1 the gas has cooled to `cold_temperature`
+everywhere. This is the coordinate eta = -f of the FGM table. The fresh gas is hardly
+affected (it is already cold); the products lose the fraction f of their sensible
+enthalpy, and the product inlet is the equilibrium at that lower temperature. The
+composition field and the radical pool adjust to the lower temperature, so the flame
+weakens with f and goes out when it cannot stand the strain rate any more. Then the
+solution either does not converge or is a mixing layer without reaction.
+
 Inlet position. While the solution develops the inlets move in coarse steps
 (extend below inlet_peclet/1.2, trim above 1.5 inlet_peclet). Once the flame is
 converged both inlets are put exactly at `inlet_peclet` and the flame is
@@ -142,7 +155,7 @@ def _upwind_share(peclet):
 # threads because Cantera holds the interpreter lock; started with "spawn" so
 # Windows and Linux behave alike.
 _WORKER = None
-_SHARED = ('p', 'W', 'K', 'n', 'j', 'a', 'rho_u', 'hu', 'Yu', 'Yeq', 'sw', 'central')
+_SHARED = ('p', 'W', 'K', 'n', 'j', 'a', 'rho_u', 'hu', 'Yu', 'Yeq', 'sw', 'central', 'loss_h')
 
 
 def _gas_recipe(gas):
@@ -193,7 +206,7 @@ class StrainedPremixedFlame:
     def __init__(self, gas, strain_rate, *, axisymmetric=True, slope=0.06, curve=0.12,
                  ratio=3., max_points=1500, rtol=1e-5, atol=1e-10, timeout=None, log=None,
                  flame_speed_guess=0.4, inlet_peclet=30., workers=1, convection='central',
-                 initial=None, max_time_steps=None):
+                 initial=None, max_time_steps=None, heat_loss=0., cold_temperature=None):
         """`gas` holds the fresh mixture state (T, p, Y) and a transport model.
 
         convection: 'central' (second order, see the module text) or 'upwind' (first order).
@@ -201,6 +214,8 @@ class StrainedPremixedFlame:
         mapping with grid, mass_flux, U, T, Y. It is only the first iterate: the flame
         is converged to the same tolerances as from the built-in start.
         max_time_steps: give up (FlameSolveError) beyond this many pseudo-time steps.
+        heat_loss, cold_temperature: fraction 0..1 of the enthalpy above cold_temperature [K]
+        that the gas has lost (see "Heat loss" in the module text). 0 is the adiabatic flame.
         """
         if not np.isfinite(strain_rate) or strain_rate <= 0:
             raise ValueError('strain_rate must be finite and positive [1/s]')
@@ -234,6 +249,11 @@ class StrainedPremixedFlame:
         eq.TPY = self.Tu, self.p, self.Yu
         eq.equilibrate('HP', rtol=1e-10, max_steps=5000)
         self.Teq, self.Yeq, self.rho_b = eq.T, eq.Y.copy(), eq.density
+        if not np.isfinite(heat_loss) or not 0. <= heat_loss <= 1.:
+            raise ValueError('heat_loss must be in [0, 1]')
+        self.loss_h = None        # f*h_k(cold_temperature) [J/kg], None: adiabatic
+        if heat_loss > 0.:
+            self._set_heat_loss(eq, float(heat_loss), cold_temperature)
         span = self.Yeq-self.Yu
         norm = float(span@span)
         if norm < 1e-16:
@@ -246,6 +266,36 @@ class StrainedPremixedFlame:
         self.pool = None
         self.counts = dict(jacobians=0, newton_steps=0, time_steps=0, refinements=0, property_points=0,
                            inlet_moves=0)
+
+    def _set_heat_loss(self, eq, fraction, cold_temperature):
+        """Fresh gas, products and enthalpy constraint of the flame that has lost `fraction`.
+
+        The constraint h(T, Y) - f*sum(Y_k h_k(T_cold)) = (1 - f)*h_u has the form of the
+        adiabatic one with the left side in place of h, so hu holds the right side from here on.
+        """
+        if cold_temperature is None or not np.isfinite(cold_temperature) or not 0. < cold_temperature <= self.Tu:
+            raise ValueError('cold_temperature must be positive and at most the fresh-gas temperature [K]')
+        eq.TP = cold_temperature, self.p
+        self.loss_h = fraction*eq.partial_molar_enthalpies/self.W
+        self.hu = (1.-fraction)*self.hu
+
+        def cooled(Y, T):
+            eq.TPY = T, self.p, Y
+            eq.HP = self.hu+float(Y@self.loss_h), self.p
+            return eq.T
+        self.Tu = cooled(self.Yu, self.Tu)
+        self.rho_u = eq.density
+        # Products: equilibrium at the temperature that their own composition gives.
+        Y, T = self.Yeq, self.Teq
+        for _ in range(200):
+            T = cooled(Y, T)
+            eq.equilibrate('TP', rtol=1e-10, max_steps=5000)
+            change = eq.Y-Y
+            Y = Y+0.5*change
+            if np.abs(change).max() < 1e-12:
+                break
+        self.Yeq, self.Teq = Y, cooled(Y, T)
+        self.rho_b = eq.density
 
     # -- properties ---------------------------------------------------------
     def _check_time(self):
@@ -277,6 +327,9 @@ class StrainedPremixedFlame:
                 lam[i] = gas.thermal_conductivity
                 mu[i] = gas.viscosity
         w[list(points) if idx is not None else slice(None)] *= self.W
+        if self.loss_h is not None:
+            which = slice(None) if idx is None else np.asarray(idx)
+            h[which] -= Y[which]@self.loss_h
         self.counts['property_points'] += len(points)
         return P
 
@@ -579,15 +632,16 @@ class StrainedPremixedFlame:
         return m
 
     def _project_temperature(self, x):
-        """Pointwise Newton on h(T, Y) = h_u."""
+        """Pointwise Newton on the enthalpy constraint."""
         gas = self.gas
         x = x.copy()
         for i in range(len(x)):
             gas.set_unnormalized_mass_fractions(x[i, self.IY:])
             T = x[i, self.IT]
+            target = self.hu if self.loss_h is None else self.hu+float(x[i, self.IY:]@self.loss_h)
             for _ in range(50):
                 gas.TP = T, self.p
-                dT = (self.hu-gas.enthalpy_mass)/gas.cp_mass
+                dT = (target-gas.enthalpy_mass)/gas.cp_mass
                 T = float(np.clip(T+np.clip(dT, -300., 300.), *self.T_BOUNDS))
                 if abs(dT) < 1e-9*T:
                     break
@@ -898,7 +952,8 @@ class StrainedPremixedFlame:
                      start='profile' if self.initial is not None else 'built-in')
         return FlameResult(grid=self.grid.copy(), T=x[:, self.IT].copy(), Y=np.clip(Y, 0., None),
                            mass_flux=m.copy(), U=x[:, self.IU].copy(), density=P['rho'], cp_mass=P['cp'],
-                           viscosity=P['mu'], thermal_conductivity=P['lam'], enthalpy_mass=P['h'],
+                           viscosity=P['mu'], thermal_conductivity=P['lam'],
+                           enthalpy_mass=P['h'] if self.loss_h is None else P['h']+Y@self.loss_h,
                            net_production_rates=P['w']/self.W, inlet_enthalpy=self.hu,
                            equilibrium_T=self.Teq, equilibrium_Y=self.Yeq, stats=stats)
 

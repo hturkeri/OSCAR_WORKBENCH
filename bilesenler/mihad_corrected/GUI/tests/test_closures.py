@@ -56,6 +56,31 @@ class Closures(unittest.TestCase):
         self.m.save(self.path)
         r=CaseModel.load(self.path).models.fgm
         self.assertEqual((r.pdf_model,r.coupled_progress_source,r.match_scalar_diffusion),('three-delta',True,True))
+    def test_burning_limits_are_opt_in(self):
+        path=self.path/'constant/fgmProperties'
+        self.w.write_constant()
+        self.assertNotRegex(path.read_text(),'progressVariance|mixingRateConstant|evaporationEnthalpy')
+        self.f.mixing_rate_constant=4.;self.f.evaporation_enthalpy=1.168e6
+        self.w.write_constant()
+        self.assertRegex(path.read_text(),r'mixingRateConstant\s+4;')
+        self.assertNotIn('evaporationEnthalpy',path.read_text())    # gas flame: nothing evaporates
+        self.assertEqual(fgmlink.validate(self.f,101325.),[])
+        self.f.progress_variance=True
+        self.assertEqual(len(fgmlink.validate(self.f,101325.)),1)      # two models of the same effect
+        self.f.mixing_rate_constant=0.
+        self.assertEqual(fgmlink.validate(self.f,101325.),[])
+        self.w.write_constant()
+        self.assertRegex(path.read_text(),r'progressVariance\s+yes;')
+        self.assertNotIn('mixingRateConstant',path.read_text())
+        self.f.progress_variance=False
+        self.f.mixing_rate_constant=-1.;self.f.evaporation_enthalpy=-1.
+        self.assertEqual(len(fgmlink.validate(self.f,101325.)),2)
+    def test_solver_without_the_burning_limits_is_reported(self):
+        exe=self.path/'solver.exe';exe.write_bytes(b'..mixingRateConstant..')
+        self.assertEqual(fgmlink.missing_burning_options(self.f,exe),[])
+        self.f.mixing_rate_constant=4.;self.f.evaporation_enthalpy=1e6
+        self.assertEqual(fgmlink.missing_burning_options(self.f,exe),['evaporationEnthalpy'])
+        self.assertEqual(fgmlink.missing_burning_options(self.f,self.path/'yok.exe'),[])
     def test_unsupported(self):
         self.f.match_scalar_diffusion=True
         self.m.models.viscous.model='laminar'
@@ -88,6 +113,10 @@ class Closures(unittest.TestCase):
         self.assertEqual(dlg.pdf_model.currentData(),'beta')
         dlg.pdf_model.setCurrentIndex(dlg.pdf_model.findData('three-delta'))
         dlg.coupled_source.setChecked(True)
+        self.assertEqual((dlg.cmix.value(),dlg.levap.value(),dlg.heat_loss.isChecked()),(0.,0.,False))
+        dlg.cmix.setText('4');dlg.levap.setText('1.168e6');dlg.heat_loss.setChecked(True)
+        f=dlg._values()
+        self.assertEqual((f.mixing_rate_constant,f.evaporation_enthalpy,f.heat_loss_source),(4.,1.168e6,True))
         dlg.match_diff.setChecked(True)
         f=dlg._values()
         self.assertEqual((f.pdf_model,f.coupled_progress_source,f.match_scalar_diffusion),('three-delta',True,True))

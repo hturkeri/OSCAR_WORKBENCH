@@ -889,7 +889,11 @@ class MainWindow(FGMActions, QMainWindow):
             f = self.model.models.fgm
             add("constant/fgmProperties", "fgmProperties",
                 {"table": Raw('"constant/fgmTable"'), "Sct": f.sct,
-                 "varianceDissipation": f.variance_dissipation}, loc="constant")
+                 "varianceDissipation": f.variance_dissipation,
+                 **({"progressVariance": "yes"} if f.progress_variance else {}),
+                 **({"mixingRateConstant": f.mixing_rate_constant} if f.mixing_rate_constant > 0 else {}),
+                 **({"evaporationEnthalpy": f.evaporation_enthalpy}
+                    if w.spray and f.evaporation_enthalpy > 0 else {})}, loc="constant")
             if w.radiation_on:
                 add("constant/radiationProperties", "radiationProperties",
                     radiation.properties(self.model), loc="constant")
@@ -2055,6 +2059,15 @@ class MainWindow(FGMActions, QMainWindow):
                 QMessageBox.warning(self, "Calculate",
                                     "The selected executable does not advertise coupledProgressSource. "
                                     "Select the updated v2106 reactingFGMFoam before running.")
+                return
+        if self.model.models.species == "fgm":
+            from ..core.fgmlink import missing_burning_options
+            unknown = missing_burning_options(self.model.models.fgm, self.inst.exe(w.solver))
+            if unknown:
+                QMessageBox.warning(self, "Calculate",
+                                    f"{w.solver} was built without {', '.join(unknown)} and would ignore it. "
+                                    "Install the updated solver, or set the value to 0 under "
+                                    "Models > Species > Premix.")
                 return
         missing = [name for name in required if not self.inst.has_app(name)]
         if missing:
