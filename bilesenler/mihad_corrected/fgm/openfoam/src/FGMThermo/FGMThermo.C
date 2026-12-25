@@ -64,27 +64,67 @@ void FGMThermo::checkPressure() const
     const scalar low = referencePressure_ - span;
     const scalar high = referencePressure_ + span;
     scalar outside = 0;
-    const auto inspect = [&](const scalarField& values)
+    scalar finiteMin = std::numeric_limits<scalar>::max();
+    scalar finiteMax = -std::numeric_limits<scalar>::max();
+    label badCells = 0, badFaces = 0, finiteCount = 0;
+    bool reported = false;
+    const auto inspect = [&](const scalarField& values, const label patchi)
     {
         forAll(values, i)
         {
             const scalar p = values[i];
+            if (std::isfinite(p))
+            {
+                finiteMin = min(finiteMin, p);
+                finiteMax = max(finiteMax, p);
+                ++finiteCount;
+            }
             if (!std::isfinite(p) || p <= 0)
             {
                 outside = std::numeric_limits<scalar>::infinity();
-                return;
+                if (patchi < 0) ++badCells;
+                else ++badFaces;
+                if (!reported)
+                {
+                    Pout<< "FGM_PRESSURE_INVALID rank=" << Pstream::myProcNo()
+                        << " time=" << p_.time().timeName()
+                        << " region=" << p_.mesh().name();
+                    if (patchi < 0)
+                        Pout<< " cell=" << i << " centre=" << p_.mesh().C()[i];
+                    else
+                        Pout<< " patch=" << p_.boundaryField()[patchi].patch().name()
+                            << " patchType=" << p_.boundaryField()[patchi].type()
+                            << " face=" << i;
+                    Pout<< " p_Pa=" << p << endl;
+                    reported = true;
+                }
+                continue;
             }
             if (enforce && (p < low || p > high))
                 outside = max(outside, mag(p - referencePressure_));
         }
     };
-    inspect(p_.primitiveField());
-    forAll(p_.boundaryField(), patchi) inspect(p_.boundaryField()[patchi]);
+    inspect(p_.primitiveField(), -1);
+    forAll(p_.boundaryField(), patchi) inspect(p_.boundaryField()[patchi], patchi);
     // All ranks take the same decision, even if the outlet is on one rank.
     reduce(outside, maxOp<scalar>());
     if (!std::isfinite(outside))
-        FatalErrorInFunction << "Invalid absolute pressure: expected finite p > 0 Pa"
+    {
+        // Extra diagnostic collectives are only needed on the shared failure path.
+        reduce(badCells, sumOp<label>());
+        reduce(badFaces, sumOp<label>());
+        reduce(finiteCount, sumOp<label>());
+        reduce(finiteMin, minOp<scalar>());
+        reduce(finiteMax, maxOp<scalar>());
+        if (finiteCount)
+            Info<< "FGM_PRESSURE_RANGE finite min/max [Pa] = "
+                << finiteMin << ", " << finiteMax << nl;
+        FatalErrorInFunction << "Invalid absolute pressure: expected finite p > 0 Pa. "
+            << "badCells=" << badCells << ", badBoundaryFaces=" << badFaces
+            << ". See FGM_PRESSURE_INVALID for the first local location. "
+            << "Check pressure updates and absolute-pressure boundary data."
             << exit(FatalError);
+    }
     if (outside > 0)
         FatalErrorInFunction << "Pressure outside single-pressure table tolerance: "
             << outside/referencePressure_ << " (enforcePressureTolerance yes)"

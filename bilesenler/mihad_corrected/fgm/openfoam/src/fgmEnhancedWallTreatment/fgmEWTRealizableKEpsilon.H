@@ -8,35 +8,35 @@
 #include "fvOptions.H"
 #include "bound.H"
 #include "ewtLaws.H"
+#include "ewtModelTools.H"
+#include "ewtTransportMatrix.H"
+#include "ewtEpsilonMatrix.H"
 #include "fgmEWTNutWallFunctionFvPatchScalarField.H"
 namespace Foam { namespace RASModels {
 template<class BasicTurbulenceModel>
 class fgmEWTRealizableKEpsilon : public realizableKE<BasicTurbulenceModel>
 {
     scalar ReYStar_, deltaReY_, kappaEWT_, CmuInner_, nutRelaxation_;
-    bool writeEWTDiagnostics_, nutInitialized_;
+    bool writeEWTDiagnostics_, nutInitialized_, implicitEpsilonBlending_, positiveTransport_;
     void checkCoeffs() const
     {
-        if (ReYStar_<=0 || deltaReY_<=0 || kappaEWT_<=0 || CmuInner_<=0)
+        if (!std::isfinite(ReYStar_) || !std::isfinite(deltaReY_) || !std::isfinite(kappaEWT_)
+            || !std::isfinite(CmuInner_) || ReYStar_<=0 || deltaReY_<=0 || kappaEWT_<=0 || CmuInner_<=0)
             FatalErrorInFunction << "EWT coefficients must be positive" << exit(FatalError);
-        if(nutRelaxation_<=0 || nutRelaxation_>1)
+        if(!std::isfinite(nutRelaxation_) || nutRelaxation_<=0 || nutRelaxation_>1)
             FatalErrorInFunction << "nutRelaxation must be in (0,1]" << exit(FatalError);
     }
     void blendEpsilon()
     {
-        const auto& y=wallDist::New(this->mesh_).y();
-        const auto tn=this->nu(); const auto& nu=tn();
-        const scalar Cl=kappaEWT_*pow(CmuInner_,-0.75);
-        auto& eps=this->epsilon_.primitiveFieldRef();
-        forAll(eps,i)
-        {
-            const scalar sk=sqrt(this->k_[i]);
-            const scalar Re=y[i]*sk/max(nu[i],VSMALL);
-            const scalar w=fgmEWT::outerWeight(Re,ReYStar_,deltaReY_);
-            const scalar le=fgmEWT::length(y[i],Re,Cl,2*Cl);
-            eps[i]=max(w*eps[i]+(1-w)*pow3(sk)/max(le,VSMALL),this->epsilonMin_.value());
-        }
-        this->epsilon_.correctBoundaryConditions();
+        const auto tn=this->nu();
+        fgmEWT::initializeEpsilon(this->k_,this->epsilon_,tn(),wallDist::New(this->mesh_).y(),
+            CmuInner_,kappaEWT_,ReYStar_,deltaReY_,this->epsilonMin_.value());
+    }
+    void coupleInnerEpsilon(fvScalarMatrix& eq) const
+    {
+        const auto tn=this->nu();
+        fgmEWT::coupleEpsilon(eq,this->k_,tn(),wallDist::New(this->mesh_).y(),
+            CmuInner_,kappaEWT_,ReYStar_,deltaReY_,this->epsilonMin_.value(),writeEWTDiagnostics_);
     }
 protected:
     virtual void correctNut(const volTensorField& gradU, const volScalarField& S2,
@@ -45,41 +45,10 @@ protected:
         const bool relaxNut=nutInitialized_ && nutRelaxation_<1;
         if(relaxNut) this->nut_.storePrevIter();
         const auto cmu=this->rCmu(gradU,S2,magS);
-        const auto& y=wallDist::New(this->mesh_).y();
-        const auto tn=this->nu(); const auto& nu=tn();
-        const scalar cm=CmuInner_, Cl=kappaEWT_*pow(cm,-0.75);
-        // Preserve the native realizable values on calculated/inlet patches;
-        // blend only the volume closure, then evaluate the wall conditions.
-        this->nut_=cmu()*sqr(this->k_)/this->epsilon_;
-        auto& nt=this->nut_.primitiveFieldRef();
-        forAll(nt,i)
-        {
-            const scalar sk=sqrt(this->k_[i]), Re=y[i]*sk/max(nu[i],VSMALL);
-            const scalar w=fgmEWT::outerWeight(Re,ReYStar_,deltaReY_);
-            nt[i]=w*cmu()[i]*sqr(this->k_[i])/this->epsilon_[i]
-                +(1-w)*cm*fgmEWT::length(y[i],Re,Cl,70)*sk;
-        }
-        // Inlet/calculated patches also intersect the inner layer. Leaving
-        // their unblended realizable viscosity creates an artificial viscous
-        // jump at a resolved wall/inlet corner. Coupled values come from peers.
-        forAll(this->nut_.boundaryField(),patchi)
-        {
-            if(this->nut_.boundaryField()[patchi].coupled()) continue;
-            auto& np=this->nut_.boundaryFieldRef()[patchi];
-            const auto& yp=y.boundaryField()[patchi];
-            const auto& kp=this->k_.boundaryField()[patchi];
-            const auto& ep=this->epsilon_.boundaryField()[patchi];
-            const auto& cp=cmu().boundaryField()[patchi];
-            const auto& vp=nu.boundaryField()[patchi];
-            forAll(np,f)
-            {
-                const scalar sk=sqrt(max(kp[f],this->kMin_.value()));
-                const scalar Re=yp[f]*sk/max(vp[f],VSMALL);
-                const scalar w=fgmEWT::outerWeight(Re,ReYStar_,deltaReY_);
-                np[f]=w*cp[f]*sqr(kp[f])/max(ep[f],this->epsilonMin_.value())
-                    +(1-w)*cm*fgmEWT::length(yp[f],Re,Cl,70)*sk;
-            }
-        }
+        const auto tn=this->nu();
+        fgmEWT::updateNut(this->nut_,this->k_,this->epsilon_,tn(),wallDist::New(this->mesh_).y(),
+            CmuInner_,kappaEWT_,ReYStar_,deltaReY_,this->kMin_.value(),this->epsilonMin_.value(),
+            [&](label patchi,label i) { return patchi<0 ? cmu()[i] : cmu().boundaryField()[patchi][i]; });
         if(relaxNut) this->nut_.relax(nutRelaxation_);
         nutInitialized_=true;
         this->nut_.correctBoundaryConditions();
@@ -114,12 +83,16 @@ public:
       CmuInner_(this->coeffDict_.template getOrDefault<scalar>("CmuInner",0.09)),
       nutRelaxation_(this->coeffDict_.template getOrDefault<scalar>("nutRelaxation",1)),
       writeEWTDiagnostics_(this->coeffDict_.template getOrDefault<bool>("writeEWTDiagnostics",false)),
-      nutInitialized_(false)
+      nutInitialized_(false),
+      implicitEpsilonBlending_(this->coeffDict_.template getOrDefault<bool>("implicitEpsilonBlending",true)),
+      positiveTransport_(this->coeffDict_.template getOrDefault<bool>("positiveTransport",true))
     {
         checkCoeffs();
-        // The initial epsilon must satisfy the same inner-layer closure used
-        // during correction, before validate() computes the first realizable nut.
-        blendEpsilon();
+        // The implicit equation supplies the closure. Do not blend a saved
+        // transition-layer epsilon again on every constructor/restart.
+        if(!implicitEpsilonBlending_) blendEpsilon();
+        Info<< "FGM EWT realizable epsilon coupling: "
+            << (implicitEpsilonBlending_ ? "matrix (r10 source)" : "legacy post-blend") << nl;
     }
     virtual bool read()
     {
@@ -130,6 +103,8 @@ public:
         this->coeffDict_.readIfPresent("CmuInner",CmuInner_);
         this->coeffDict_.readIfPresent("nutRelaxation",nutRelaxation_);
         this->coeffDict_.readIfPresent("writeEWTDiagnostics",writeEWTDiagnostics_);
+        this->coeffDict_.readIfPresent("implicitEpsilonBlending",implicitEpsilonBlending_);
+        this->coeffDict_.readIfPresent("positiveTransport",positiveTransport_);
         checkCoeffs(); return true;
     }
     virtual void correct()
@@ -140,14 +115,14 @@ public:
         auto& k=this->k_; auto& eps=this->epsilon_;
         auto& opts=fv::options::New(this->mesh_);
         eddyViscosity<RASModel<BasicTurbulenceModel>>::correct();
+        // Refresh processor/inlet/wall values before explicit lagged products.
+        k.correctBoundaryConditions();
         const volScalarField::Internal divU(fvc::div(fvc::absolute(this->phi(),U))().v());
         const auto gradU=fvc::grad(U);
         const volScalarField S2(2*magSqr(dev(symm(gradU())))), magS(sqrt(S2));
-        const volScalarField eta(magS*k/eps);
-        const volScalarField C1(max(eta/(scalar(5)+eta),scalar(0.43)));
         const volScalarField nuLimited(max(this->nu(),dimensionedScalar(dimViscosity,Zero)));
         volScalarField::Internal GbyNu
-            (IOobject::scopedName(this->type(),"GbyNu"),gradU().v() && dev(twoSymm(gradU().v())));
+            (IOobject::scopedName(this->type(),"GbyNu"),S2.v());
         // Use the wall-law derivative, not U_P/y, for unresolved wall shear.
         // Average contributions where several wall faces share an owner cell.
         scalarField wallProduction(this->mesh_.nCells(),Zero);
@@ -161,11 +136,13 @@ public:
             const auto& y=this->y()[patchi];
             forAll(y,f)
             {
-                const scalar Y=yp()[f], ut=Y*nv()[f]/max(y[f],VSMALL);
-                const scalar gamma=-.01*pow4(Y)/(1+5*Y);
-                const scalar derivative=fgmEWT::blend(1,1/max(wall.kappa()*Y,VSMALL),gamma);
+                const scalar Y=yp()[f];
+                if (!std::isfinite(Y) || Y<0 || !std::isfinite(nv()[f]) || nv()[f]<=0
+                    || !std::isfinite(y[f]) || y[f]<=0)
+                    FatalErrorInFunction << "Invalid EWT wall production input: patch="
+                        << wall.patch().name() << " face=" << f << exit(FatalError);
                 const label cell=wall.patch().faceCells()[f];
-                wallProduction[cell]+=sqr(sqr(ut)/max(nv()[f],VSMALL)*derivative);
+                wallProduction[cell]+=fgmEWT::wallProductionRate(Y,nv()[f],y[f],wall.kappa());
                 ++wallCount[cell];
             }
         }
@@ -174,20 +151,48 @@ public:
         const volScalarField::Internal G(this->GName(),this->nut_()*GbyNu);
         eps.boundaryFieldRef().updateCoeffs();
         eps.boundaryFieldRef().evaluate();
+        volScalarField::Internal epsilonProduction
+        (
+            IOobject::scopedName(this->type(),"epsilonProduction"),
+            G*dimensionedScalar("inverseTime",dimless/dimTime,0.)
+        );
+        forAll(epsilonProduction,i)
+        {
+            // The same effective wall shear drives k and epsilon production.
+            // rCmu keeps the original realizable tensor-invariant definition.
+            if(!std::isfinite(GbyNu[i]) || GbyNu[i]<0 || k[i]<=0 || eps[i]<=0)
+                FatalErrorInFunction<<"Invalid realizable EWT production cell="<<i<<exit(FatalError);
+            try { epsilonProduction[i]=fgmEWT::realizableEpsilonProduction(GbyNu[i],k[i],eps[i]); }
+            catch(const std::exception& error)
+            { FatalErrorInFunction<<error.what()<<" cell="<<i<<exit(FatalError); }
+        }
         tmp<fvScalarMatrix> eq
         (
             fvm::ddt(alpha,rho,eps)+fvm::div(phi,eps)
           - fvm::laplacian(alpha*rho*this->DepsilonEff(),eps)
-         == C1*alpha*rho*magS*eps
+         == alpha()*rho()*epsilonProduction
           - fvm::Sp(this->C2_*alpha*rho*eps/(k+sqrt(nuLimited*eps)),eps)
           + this->epsilonSource()+opts(alpha,rho,eps)
         );
+        // Blend the equations before relaxation, so inner and outer cells see
+        // the same implicit epsilon field. k, nu and weights are lagged at this
+        // nonlinear iteration; the algebraic row receives equation relaxation.
+        if (implicitEpsilonBlending_) coupleInnerEpsilon(eq.ref());
         eq.ref().relax(); opts.constrain(eq.ref());
         eq.ref().boundaryManipulate(eps.boundaryFieldRef());
-        solve(eq); opts.correct(eps); bound(eps,this->epsilonMin_);
-        // Inner algebraic closure is applied before the k dissipation sink.
-        // The outer epsilon equation is solved everywhere, then smoothly blended.
-        blendEpsilon();
+        autoPtr<fvScalarMatrix> epsOriginal;
+        if(writeEWTDiagnostics_) epsOriginal.reset(new fvScalarMatrix(eq()));
+        fgmEWT::stabilizeTransport(eq.ref(),positiveTransport_,writeEWTDiagnostics_);
+        solve(eq);
+        if(epsOriginal.valid()) fgmEWT::auditOriginalResidual(epsOriginal());
+        fgmEWT::auditTransportField(eps,"afterSolve",writeEWTDiagnostics_);
+        opts.correct(eps);
+        fgmEWT::auditTransportField(eps,"afterOptions",writeEWTDiagnostics_);
+        bound(eps,this->epsilonMin_);
+        eps.correctBoundaryConditions();
+        // Do not overwrite the just-solved matrix-coupled field. Keep the old
+        // path available only for controlled comparisons on copied cases.
+        if (!implicitEpsilonBlending_) blendEpsilon();
         tmp<fvScalarMatrix> keq
         (
             fvm::ddt(alpha,rho,k)+fvm::div(phi,k)
@@ -196,8 +201,18 @@ public:
           - fvm::SuSp((2.0/3)*alpha()*rho()*divU,k)
           - fvm::Sp(alpha()*rho()*eps()/k(),k)+this->kSource()+opts(alpha,rho,k)
         );
-        keq.ref().relax(); opts.constrain(keq.ref()); solve(keq);
-        opts.correct(k); bound(k,this->kMin_); correctNut(gradU(),S2,magS);
+        keq.ref().relax(); opts.constrain(keq.ref());
+        autoPtr<fvScalarMatrix> kOriginal;
+        if(writeEWTDiagnostics_) kOriginal.reset(new fvScalarMatrix(keq()));
+        fgmEWT::stabilizeTransport(keq.ref(),positiveTransport_,writeEWTDiagnostics_);
+        solve(keq);
+        if(kOriginal.valid()) fgmEWT::auditOriginalResidual(kOriginal());
+        fgmEWT::auditTransportField(k,"afterSolve",writeEWTDiagnostics_);
+        opts.correct(k);
+        fgmEWT::auditTransportField(k,"afterOptions",writeEWTDiagnostics_);
+        bound(k,this->kMin_);
+        k.correctBoundaryConditions();
+        correctNut(gradU(),S2,magS);
     }
 };
 }}
