@@ -80,7 +80,7 @@ void registerSpraySources(basicSprayCloud& cloud)
 
 fgmSprayCloud::fgmSprayCloud
 (const word& name,const volScalarField& rho,const volVectorField& U,
- const dimensionedVector& g,const SLGThermo& slg,const FGMSprayThermo& thermo,bool transient)
+ const dimensionedVector& g,const SLGThermo& slg,const FGMCarrier& thermo,bool transient)
 : basicSprayCloud(name,rho,U,g,slg),fgmThermo_(thermo),
 #define SOURCE_FIELD(member,dims) member(IOobject(#member,rho.time().timeName(),rho.mesh(),IOobject::NO_READ,IOobject::AUTO_WRITE),rho.mesh(),dimensionedScalar(dims,Zero))
   SOURCE_FIELD(massSource,dimMass/dimVolume/dimTime),

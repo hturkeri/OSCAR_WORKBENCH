@@ -152,6 +152,7 @@ General sayfasında (FGM açıkken) ve Species diyaloğunda **OpenFOAM FGM Solve
 | Auto | Steady → `simpleSprayFGMFOAM`; Transient + DPM → `sprayFGMFoam`; Transient → `reactingFGMFoam` | | |
 | reactingFGMFoam | geçici, PIMPLE | Transient | yok |
 | simpleSprayFGMFOAM | kararlı SIMPLE (DPM kapalıysa gaz yanması; spark ignition burada) | Steady | var |
+| rhoSimpleSprayFGMFOAM | `simpleSprayFGMFOAM` ile aynı döngü ve denklemler; yoğunluk rhoThermo içinde tutulur (`correctRho`). `SIMPLE` içine `pMin` / `pMax` yazılırsa basıncı sınırlar | Steady | var |
 | sprayFGMFoam | geçici PIMPLE + sprey | Transient | var |
 | chtMultiRegion*FGMFoam | çok bölgeli CHT | — | listede görünür; çok bölgeli vaka kurulumu bu sürümde yok (Check Case açıklar) |
 
