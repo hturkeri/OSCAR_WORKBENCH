@@ -1,0 +1,239 @@
+[
+ {
+  "vaka": "kutu_300k",
+  "ikili": "temel",
+  "env": {},
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 15.284578561782837,
+    "cpu": 29.711495,
+    "rss": 455.81640625,
+    "asama": {
+     "SURFACE": 0.181,
+     "REGIONS": 0.036,
+     "BL": 0.204,
+     "TET": 4.056,
+     "TETREFINE": 0.099,
+     "POLY": 0.715,
+     "BLJOIN": 0.083,
+     "POLYQUALITY": 0.799,
+     "PLANAR": 0.597,
+     "AUTOREPAIR": 0.303,
+     "CHECK": 3.304,
+     "WRITE": 0.029
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [],
+    "sha": "00643fd5f83196bd"
+   },
+   {
+    "rc": 0,
+    "duvar": 15.639684915542603,
+    "cpu": 30.605052,
+    "rss": 456.14453125,
+    "asama": {
+     "SURFACE": 0.199,
+     "REGIONS": 0.044,
+     "BL": 0.234,
+     "TET": 3.602,
+     "TETREFINE": 0.106,
+     "POLY": 0.73,
+     "BLJOIN": 0.083,
+     "POLYQUALITY": 0.873,
+     "PLANAR": 0.652,
+     "AUTOREPAIR": 0.329,
+     "CHECK": 3.351,
+     "WRITE": 0.033
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [],
+    "sha": "00643fd5f83196bd"
+   },
+   {
+    "rc": 0,
+    "duvar": 16.687460899353027,
+    "cpu": 31.942866,
+    "rss": 456.64453125,
+    "asama": {
+     "SURFACE": 0.209,
+     "REGIONS": 0.043,
+     "BL": 0.236,
+     "TET": 4.071,
+     "TETREFINE": 0.145,
+     "POLY": 0.891,
+     "BLJOIN": 0.078,
+     "POLYQUALITY": 0.924,
+     "PLANAR": 0.631,
+     "AUTOREPAIR": 0.296,
+     "CHECK": 3.667,
+     "WRITE": 0.027
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [],
+    "sha": "00643fd5f83196bd"
+   }
+  ],
+  "duvar_medyan": 15.639684915542603,
+  "rss_medyan": 456.14453125,
+  "asama_medyan": {
+   "SURFACE": 0.199,
+   "REGIONS": 0.043,
+   "BL": 0.234,
+   "TET": 4.056,
+   "TETREFINE": 0.106,
+   "POLY": 0.73,
+   "BLJOIN": 0.083,
+   "POLYQUALITY": 0.873,
+   "PLANAR": 0.631,
+   "AUTOREPAIR": 0.303,
+   "CHECK": 3.351,
+   "WRITE": 0.029
+  },
+  "sha_ayni": true,
+  "sha": "00643fd5f83196bd"
+ },
+ {
+  "vaka": "kutu_300k",
+  "ikili": "yeni",
+  "env": {
+   "PM_GATHER": "oto"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 12.010826349258423,
+    "cpu": 26.581942,
+    "rss": 510.953125,
+    "asama": {
+     "SURFACE": 0.19,
+     "REGIONS": 0.032,
+     "BL": 0.16,
+     "TET": 3.409,
+     "TETREFINE": 0.114,
+     "POLY": 0.685,
+     "BLJOIN": 0.081,
+     "POLYQUALITY": 0.771,
+     "PLANAR": 0.608,
+     "AUTOREPAIR": 0.312,
+     "CHECK": 3.316,
+     "WRITE": 0.033
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.142 s",
+     "[DENEY] sure   polishCore                 1.054 s",
+     "[DENEY] sure   relax + geri alma          0.215 s",
+     "[DENEY] sure kalite motoru: optimize      1.738 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.258 yuz_hesabi=1068073/4177812 onbellek_MB=80.2",
+     "[DENEY] sure   finalProject               0.634 s",
+     "[DENEY] sure   junction                   1.095 s",
+     "[DENEY] sure kalite motoru: finish        1.749 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   },
+   {
+    "rc": 0,
+    "duvar": 11.895127534866333,
+    "cpu": 25.633378,
+    "rss": 511.19140625,
+    "asama": {
+     "SURFACE": 0.178,
+     "REGIONS": 0.033,
+     "BL": 0.193,
+     "TET": 3.32,
+     "TETREFINE": 0.106,
+     "POLY": 0.614,
+     "BLJOIN": 0.075,
+     "POLYQUALITY": 0.734,
+     "PLANAR": 0.561,
+     "AUTOREPAIR": 0.254,
+     "CHECK": 3.588,
+     "WRITE": 0.029
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.129 s",
+     "[DENEY] sure   polishCore                 1.038 s",
+     "[DENEY] sure   relax + geri alma          0.208 s",
+     "[DENEY] sure kalite motoru: optimize      1.643 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.195 yuz_hesabi=1068073/4177812 onbellek_MB=80.2",
+     "[DENEY] sure   finalProject               0.576 s",
+     "[DENEY] sure   junction                   1.445 s",
+     "[DENEY] sure kalite motoru: finish        2.046 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   },
+   {
+    "rc": 0,
+    "duvar": 12.782619714736938,
+    "cpu": 27.710441,
+    "rss": 512.109375,
+    "asama": {
+     "SURFACE": 0.196,
+     "REGIONS": 0.043,
+     "BL": 0.204,
+     "TET": 3.543,
+     "TETREFINE": 0.102,
+     "POLY": 0.657,
+     "BLJOIN": 0.067,
+     "POLYQUALITY": 0.718,
+     "PLANAR": 0.611,
+     "AUTOREPAIR": 0.284,
+     "CHECK": 3.802,
+     "WRITE": 0.04
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.196 s",
+     "[DENEY] sure   polishCore                 1.241 s",
+     "[DENEY] sure   relax + geri alma          0.192 s",
+     "[DENEY] sure kalite motoru: optimize      1.949 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.227 yuz_hesabi=1068073/4177812 onbellek_MB=80.2",
+     "[DENEY] sure   finalProject               0.663 s",
+     "[DENEY] sure   junction                   1.411 s",
+     "[DENEY] sure kalite motoru: finish        2.096 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   }
+  ],
+  "duvar_medyan": 12.010826349258423,
+  "rss_medyan": 511.19140625,
+  "asama_medyan": {
+   "SURFACE": 0.19,
+   "REGIONS": 0.033,
+   "BL": 0.193,
+   "TET": 3.409,
+   "TETREFINE": 0.106,
+   "POLY": 0.657,
+   "BLJOIN": 0.075,
+   "POLYQUALITY": 0.734,
+   "PLANAR": 0.608,
+   "AUTOREPAIR": 0.284,
+   "CHECK": 3.588,
+   "WRITE": 0.033
+  },
+  "sha_ayni": true,
+  "sha": "00643fd5f83196bd"
+ }
+]

@@ -1,0 +1,189 @@
+[
+ {
+  "vaka": "kutu_300k",
+  "ikili": "eski",
+  "env": {
+   "PM_AYRISIM": "eski"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 14.217642068862915,
+    "cpu": 28.075841999999998,
+    "rss": 455.6640625,
+    "asama": {
+     "SURFACE": 0.181,
+     "REGIONS": 0.034,
+     "BL": 0.214,
+     "TET": 3.444,
+     "TETREFINE": 0.1,
+     "POLY": 0.687,
+     "BLJOIN": 0.075,
+     "POLYQUALITY": 0.752,
+     "PLANAR": 0.547,
+     "AUTOREPAIR": 0.298,
+     "CHECK": 3.232,
+     "WRITE": 0.028
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.122 s",
+     "[DENEY] sure   polishCore                 0.978 s",
+     "[DENEY] sure   relax + geri alma          1.442 s",
+     "[DENEY] sure kalite motoru: optimize      4.067 s",
+     "[DENEY] ayrisim kip=0 tam=4 artimli=0 sure_s=2.728 yuz_hesabi=0/0 onbellek_MB=0.0",
+     "[DENEY] sure   finalProject               0.564 s",
+     "[DENEY] sure   junction                   1.104 s",
+     "[DENEY] sure kalite motoru: finish        1.692 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   }
+  ],
+  "duvar_medyan": 14.217642068862915,
+  "rss_medyan": 455.6640625,
+  "asama_medyan": {
+   "SURFACE": 0.181,
+   "REGIONS": 0.034,
+   "BL": 0.214,
+   "TET": 3.444,
+   "TETREFINE": 0.1,
+   "POLY": 0.687,
+   "BLJOIN": 0.075,
+   "POLYQUALITY": 0.752,
+   "PLANAR": 0.547,
+   "AUTOREPAIR": 0.298,
+   "CHECK": 3.232,
+   "WRITE": 0.028
+  },
+  "sha_ayni": true,
+  "sha": "00643fd5f83196bd"
+ },
+ {
+  "vaka": "kutu_300k",
+  "ikili": "par",
+  "env": {
+   "PM_AYRISIM": "paralel"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 12.041903495788574,
+    "cpu": 27.167236,
+    "rss": 511.65625,
+    "asama": {
+     "SURFACE": 0.21,
+     "REGIONS": 0.042,
+     "BL": 0.219,
+     "TET": 3.498,
+     "TETREFINE": 0.101,
+     "POLY": 0.758,
+     "BLJOIN": 0.074,
+     "POLYQUALITY": 0.782,
+     "PLANAR": 0.557,
+     "AUTOREPAIR": 0.286,
+     "CHECK": 3.118,
+     "WRITE": 0.027
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.123 s",
+     "[DENEY] sure   polishCore                 0.970 s",
+     "[DENEY] sure   relax + geri alma          0.360 s",
+     "[DENEY] sure kalite motoru: optimize      1.792 s",
+     "[DENEY] ayrisim kip=1 tam=4 artimli=0 sure_s=0.453 yuz_hesabi=4177812/4177812 onbellek_MB=80.2",
+     "[DENEY] sure   finalProject               0.566 s",
+     "[DENEY] sure   junction                   1.049 s",
+     "[DENEY] sure kalite motoru: finish        1.635 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   }
+  ],
+  "duvar_medyan": 12.041903495788574,
+  "rss_medyan": 511.65625,
+  "asama_medyan": {
+   "SURFACE": 0.21,
+   "REGIONS": 0.042,
+   "BL": 0.219,
+   "TET": 3.498,
+   "TETREFINE": 0.101,
+   "POLY": 0.758,
+   "BLJOIN": 0.074,
+   "POLYQUALITY": 0.782,
+   "PLANAR": 0.557,
+   "AUTOREPAIR": 0.286,
+   "CHECK": 3.118,
+   "WRITE": 0.027
+  },
+  "sha_ayni": true,
+  "sha": "00643fd5f83196bd"
+ },
+ {
+  "vaka": "kutu_300k",
+  "ikili": "onb",
+  "env": {},
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 12.018924474716187,
+    "cpu": 26.734462999999998,
+    "rss": 510.625,
+    "asama": {
+     "SURFACE": 0.182,
+     "REGIONS": 0.033,
+     "BL": 0.177,
+     "TET": 3.358,
+     "TETREFINE": 0.102,
+     "POLY": 0.689,
+     "BLJOIN": 0.071,
+     "POLYQUALITY": 0.782,
+     "PLANAR": 0.566,
+     "AUTOREPAIR": 0.306,
+     "CHECK": 3.507,
+     "WRITE": 0.028
+    },
+    "gecerli": "evet",
+    "nokta": 819219,
+    "yuz": 1042260,
+    "hucre": 173346,
+    "deney": [
+     "[DENEY] sure   movePoints                 0.125 s",
+     "[DENEY] sure   polishCore                 1.089 s",
+     "[DENEY] sure   relax + geri alma          0.187 s",
+     "[DENEY] sure kalite motoru: optimize      1.689 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.215 yuz_hesabi=1068073/4177812 onbellek_MB=80.2",
+     "[DENEY] sure   finalProject               0.618 s",
+     "[DENEY] sure   junction                   1.281 s",
+     "[DENEY] sure kalite motoru: finish        1.918 s"
+    ],
+    "sha": "00643fd5f83196bd"
+   }
+  ],
+  "duvar_medyan": 12.018924474716187,
+  "rss_medyan": 510.625,
+  "asama_medyan": {
+   "SURFACE": 0.182,
+   "REGIONS": 0.033,
+   "BL": 0.177,
+   "TET": 3.358,
+   "TETREFINE": 0.102,
+   "POLY": 0.689,
+   "BLJOIN": 0.071,
+   "POLYQUALITY": 0.782,
+   "PLANAR": 0.566,
+   "AUTOREPAIR": 0.306,
+   "CHECK": 3.507,
+   "WRITE": 0.028
+  },
+  "sha_ayni": true,
+  "sha": "00643fd5f83196bd"
+ }
+]

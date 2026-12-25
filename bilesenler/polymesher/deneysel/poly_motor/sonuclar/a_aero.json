@@ -1,0 +1,134 @@
+[
+ {
+  "vaka": "aerojet",
+  "ikili": "base",
+  "env": {
+   "PM_PROF": "1"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 48.166003704071045,
+    "cpu": 110.621541,
+    "rss": 1441.17578125,
+    "asama": {
+     "SURFACE": 2.168,
+     "REGIONS": 0.555,
+     "TET": 20.644,
+     "TETREFINE": 0.473,
+     "POLY": 9.116,
+     "POLYQUALITY": 2.263,
+     "PLANAR": 8.887,
+     "CHECK": 3.717,
+     "WRITE": 0.132
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e",
+    "cm": {
+     "ok": false,
+     "kalan": [
+      "***Error in face tets: 13 faces with low quality or negative volume decomposition tets.",
+      "***Concave cells (using face planes) found, number of cells: 29027",
+      "***Faces with small volume ratio (< 0.01) found, number of faces: 4"
+     ],
+     "nonOrthMax": 65.0965,
+     "nonOrthOrt": 6.58803,
+     "skewMax": 3.07912,
+     "arMax": 7.44105,
+     "icbukey": 29027,
+     "minHacim": 3.5686e-14,
+     "toplamHacim": 0.000221941,
+     "minYuz": 4.88411e-13,
+     "duzlemMin": 0.63355,
+     "hucre": 579774
+    }
+   }
+  ],
+  "duvar_medyan": 48.166003704071045,
+  "rss_medyan": 1441.17578125,
+  "asama_medyan": {
+   "SURFACE": 2.168,
+   "REGIONS": 0.555,
+   "TET": 20.644,
+   "TETREFINE": 0.473,
+   "POLY": 9.116,
+   "POLYQUALITY": 2.263,
+   "PLANAR": 8.887,
+   "CHECK": 3.717,
+   "WRITE": 0.132
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ },
+ {
+  "vaka": "aerojet",
+  "ikili": "base",
+  "env": {
+   "PM_PROF": "1"
+  },
+  "is": 1,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 94.46102619171143,
+    "cpu": 94.354276,
+    "rss": 1430.42578125,
+    "asama": {
+     "SURFACE": 4.764,
+     "REGIONS": 0.702,
+     "TET": 31.074,
+     "TETREFINE": 0.614,
+     "POLY": 18.04,
+     "POLYQUALITY": 3.14,
+     "PLANAR": 28.154,
+     "CHECK": 7.589,
+     "WRITE": 0.122
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e",
+    "cm": {
+     "ok": false,
+     "kalan": [
+      "***Error in face tets: 13 faces with low quality or negative volume decomposition tets.",
+      "***Concave cells (using face planes) found, number of cells: 29027",
+      "***Faces with small volume ratio (< 0.01) found, number of faces: 4"
+     ],
+     "nonOrthMax": 65.0965,
+     "nonOrthOrt": 6.58803,
+     "skewMax": 3.07912,
+     "arMax": 7.44105,
+     "icbukey": 29027,
+     "minHacim": 3.5686e-14,
+     "toplamHacim": 0.000221941,
+     "minYuz": 4.88411e-13,
+     "duzlemMin": 0.63355,
+     "hucre": 579774
+    }
+   }
+  ],
+  "duvar_medyan": 94.46102619171143,
+  "rss_medyan": 1430.42578125,
+  "asama_medyan": {
+   "SURFACE": 4.764,
+   "REGIONS": 0.702,
+   "TET": 31.074,
+   "TETREFINE": 0.614,
+   "POLY": 18.04,
+   "POLYQUALITY": 3.14,
+   "PLANAR": 28.154,
+   "CHECK": 7.589,
+   "WRITE": 0.122
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ }
+]

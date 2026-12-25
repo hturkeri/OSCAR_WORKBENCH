@@ -1,0 +1,141 @@
+diff --git a/quality/engine.cpp b/quality/engine.cpp
+index c5bd2f7..05feddf 100644
+--- a/quality/engine.cpp
++++ b/quality/engine.cpp
+@@ -4,6 +4,7 @@
+ #endif
+ #include "engine.hpp"
+ #include "kernels.hpp"
++#include "../dny_sure.hpp"
+ #include <climits>
+ #include <numeric>
+ #include <cstdio>
+@@ -96,10 +97,10 @@ struct Metrics {
+     vector<int> mask,bits;
+     vector<double> volume,det;
+     int defects=0,hot=0;
+-    Metrics(const Index& g,const Input& in):mask(g.nc),bits(g.ni),volume(g.nc),det(g.nc) {
++    Metrics(const Index& g,const Input& in,transition20::Ayrisim& A):mask(g.nc),bits(g.ni),volume(g.nc),det(g.nc) {
+         vector<int> flag(g.nc,1);
+         auto p=as<transition20::V>(in.points);
+-        checked(transition20::measure(MESH_ARGS(g,p),flag.data(),volume.data(),det.data(),mask.data(),bits.data()));
++        checked(transition20::measureOnbellek(A,MESH_ARGS(g,p),flag.data(),volume.data(),det.data(),mask.data(),bits.data()));
+         for(double v:volume)require(v>0 && std::isfinite(v),"degenerate input volume");
+         for(int m:mask)hot+=(m==15);
+         for(int b:bits)defects+=b&1;
+@@ -182,9 +183,9 @@ static void polishCore(Input& in,const Index& g,const Metrics& m,Result& r) {
+ 
+ // Restore a complete cell star when mixed stages introduce a defect.
+ // Recheck after restoration, as a neighbour may share only some vertices.
+-static void restoreStars(Input& in,const Index& g,const Metrics& before,const vector<Point>& original) {
++static void restoreStars(Input& in,const Index& g,const Metrics& before,const vector<Point>& original,transition20::Ayrisim& A) {
+     for(int pass=0;pass<6;++pass){
+-        Metrics now(g,in);
++        Metrics now(g,in,A);
+         vector<unsigned char> lock(g.nc);
+         for(int c=0;c<g.nc;++c)
+             if(std::abs(now.volume[c]/before.volume[c]-1.)>.175 ||
+@@ -405,22 +406,28 @@ static void repartition(const Input& in,const Index& g,const Metrics& m,Result&
+ Result optimize(Input in) {
+     require(in.points.size()<INT_MAX && in.cells>0,"unsupported mesh size");
+     Result r;
++    transition20::Ayrisim A; // DENEYSEL: omru bu cagri
++    struct Rapor{transition20::Ayrisim& a;~Rapor(){
++        std::printf("[DENEY] ayrisim kip=%d tam=%ld artimli=%ld sure_s=%.3f yuz_hesabi=%ld/%ld onbellek_MB=%.1f\n",int(transition20::Ayrisim::kip()),a.nTam,a.nArtim,a.sn,a.yuzHesap,a.yuzToplam,a.bytes()/1048576.);
++    }} rapor{A};
++    dny::Sure sure("kalite motoru: optimize");
+     auto original=in.points;
+     vector<double> volumes;
+     {
+         Index g(in,r);
+-        Metrics before(g,in);
++        Metrics before(g,in,A);
+         r.hot=before.hot;r.badTet=before.defects;
+         r.remaining=r.hot;r.afterTet=r.badTet;
+-        movePoints(in,g,before,r);
+-        polishCore(in,g,before,r);
++        {dny::Sure x("  movePoints");movePoints(in,g,before,r);}
++        {dny::Sure x("  polishCore");polishCore(in,g,before,r);}
++        dny::Sure yildiz("  relax + geri alma");
+         if(r.changed()) {
+-            Metrics current(g,in);
++            Metrics current(g,in,A);
+             relaxTransitions(in,g,current,r);
+         }else relaxTransitions(in,g,before,r);
+         if(r.changed()){
+             protectFaces(in,g,before,original);
+-            restoreStars(in,g,before,original);
++            restoreStars(in,g,before,original,A);
+         }
+         for(int f=0;f<int(g.o.size());++f){
+             if(f<g.ni && in.level[g.o[f]]!=1 && in.level[g.n[f]]!=1)continue;
+@@ -437,12 +444,12 @@ Result optimize(Input in) {
+     if(r.split){Index g(in,r);mergePanels(in,g,r);}
+     if(r.hot){
+         Index g(in,r);
+-        Metrics current(g,in);
++        Metrics current(g,in,A);
+         if(current.hot)repartition(in,g,current,r);
+     }
+     if(!r.changed())return r;
+     Index updated(in,r);
+-    Metrics after(updated,in);
++    Metrics after(updated,in,A);
+     for(int c=0;c<in.cells;++c)
+         require(std::abs(after.volume[c]/volumes[c]-1.)<.18,"local volume drift");
+     r.remaining=after.hot;r.afterTet=after.defects;
+diff --git a/quality/kernels.hpp b/quality/kernels.hpp
+index bd99be7..0e60ffb 100644
+--- a/quality/kernels.hpp
++++ b/quality/kernels.hpp
+@@ -14,6 +14,12 @@
+ #include <utility>
+ #include <cstdio>
+ #include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <chrono>
++#ifdef _OPENMP
++#include <omp.h>
++#endif
+ namespace core15 {
+ #include "../review15/src/convex.cpp"
+ }
+@@ -39,6 +45,7 @@ namespace det19 {
+ }
+ namespace transition20 {
+ #include "../review20/src/relax.cpp"
++#include "../dny_ayrisim.hpp" // DENEYSEL: ayrisim onbellegi
+ }
+ namespace panels20 {
+ #include "../review20/src/merge.cpp"
+diff --git a/quality/native.cpp b/quality/native.cpp
+index 4e57967..24efdf9 100644
+--- a/quality/native.cpp
++++ b/quality/native.cpp
+@@ -19,6 +19,7 @@
+ #include <stdexcept>
+ #include <utility>
+ #include "../pm_ofcheck.hpp"
++#include "../dny_sure.hpp"
+ 
+ namespace meshfinish {
+ using ofc::V;
+@@ -245,7 +246,9 @@ Stats finish(Mesh& m) {
+     auto stack=columns(m,stats.columns);
+     join(m,p,stats);
+     validate(m);
++    dny::Sure sure("kalite motoru: finish");
+     auto project=[&](int steps){
++        dny::Sure x("  finalProject");
+         int rc=projection::finalProject(m.np(),m.nf(),m.ni(),m.nc,p.data(),m.off.data(),m.nodes.data(),
+             m.owner.data(),m.neighbour.data(),steps,.8,.0002,stack.data(),stats.columns,m.depth,steps<0?orig.data():nullptr);
+         check(rc>=0,"projection failed");
+@@ -259,6 +262,7 @@ Stats finish(Mesh& m) {
+         }
+     }
+     for(int attempt=0;attempt<2 && remaining<=256;++attempt) {
++        dny::Sure x("  junction");
+         Ring patch;
+         for(int i=0;i<int(m.counts.size());++i)patch.insert(patch.end(),m.counts[i],i);
+         int counts[10]={};

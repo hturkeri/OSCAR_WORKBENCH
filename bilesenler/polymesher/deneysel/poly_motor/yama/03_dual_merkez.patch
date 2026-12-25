@@ -1,0 +1,41 @@
+diff --git a/polyMesher.cpp b/polyMesher.cpp
+index 8a8d672..07eade0 100755
+--- a/polyMesher.cpp
++++ b/polyMesher.cpp
+@@ -438,6 +438,7 @@
+ #include "pm_debug.hpp" // full debug report: cfg debug on|full, --debug, PM_DEBUG (tee of the output + summary JSON)
+ #include "pm_localrepair.hpp" // [AUTO-BL] local quality-targeted point relocation around the faces still beyond the limits
+ #include "pm_cellmerge.hpp"
++#include "dny_dualmerkez.hpp" // DENEYSEL
+ #include "pm_tani.hpp" // diagnosis output next to the mesh: cellSets / faceSets, polymesher_tani.json, 0/ fields (glue: pm_tanihost.hpp)
+ 
+ #include <algorithm>
+@@ -14695,6 +14696,28 @@ int main(int argc, char** argv)
+             }
+             break;
+         }
++        // DENEYSEL (PM_DUAL_ADAPT=1): onarim bittikten sonra, topoloji ayni kalarak tet basina yerel kaliteyle dual nokta secimi
++        if (const char* e = std::getenv("PM_DUAL_ADAPT"); e && std::atoi(e) > 0)
++        {
++            foam::Mesh fm; // kopya: yalniz noktalar geri alinir
++            fm.pts.resize(base.pts.size());
++            for (size_t i = 0; i < base.pts.size(); ++i) fm.pts[i] = {base.pts[i].x, base.pts[i].y, base.pts[i].z};
++            fm.fs.assign(1, 0);
++            for (size_t i = 0; i < base.faces.size(); ++i)
++            {
++                for (int v : base.faces[i]) fm.fv.push_back(v);
++                fm.fs.push_back(int64_t(fm.fv.size()));
++            }
++            fm.owner = base.owner, fm.neigh = base.neigh, fm.nCells = base.nCells;
++            dny::DualAyar da;
++            da.hepsi = std::atoi(e) > 1;
++            dny::dualMerkezSec(fm, int(tm.tets.size()), [&](int i, dny::V* v) {
++                for (int k = 0; k < 4; ++k) { const Vec3& p = tm.pts[size_t(tm.tets[size_t(i)][size_t(k)])]; v[k] = {p.x, p.y, p.z}; }
++            }, da);
++            Tb.reset();
++            for (size_t i = 0; i < base.pts.size(); ++i) base.pts[i] = {fm.pts[i].x, fm.pts[i].y, fm.pts[i].z};
++            q = checkQuality(base, cfg.maxNonOrtho, cfg.maxSkewness);
++        }
+         if (g_feat.on && g_feat.counted)
+         {
+             std::printf("[FEAT] cad_siniri duvar_yuzu=%ld cad_ozellik_kenari=%ld igne_korumasi=%ld asan_yuz=%ld (igne=%ld diger=%ld)\n", g_feat.nFaces,

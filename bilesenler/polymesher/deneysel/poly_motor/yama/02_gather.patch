@@ -1,0 +1,68 @@
+diff --git a/pm_dual.hpp b/pm_dual.hpp
+index 2abf79a..3fbc217 100755
+--- a/pm_dual.hpp
++++ b/pm_dual.hpp
+@@ -37,6 +37,7 @@
+ #include <string>
+ #include <utility>
+ #include <vector>
++#include "dny_gather.hpp" // DENEYSEL: atomiksiz toplama (PM_GATHER)
+ 
+ namespace pmd
+ {
+@@ -771,6 +772,17 @@ public:
+     void fillAscending(int nItems, int nT, Emit&& emit)
+     {
+         const int nRows = int(len_.size());
++        if (dny::gatherMode() != dny::G_ATOMIK) // DENEYSEL: satirlar init(count) ile tam dolu oldugundan start_ aynidir
++        {
++            std::vector<int64_t> st;
++            dny::gather(nRows, nItems, nT, st, data_, emit);
++            for (int r = 0; r < nRows; ++r)
++            {
++                if (st[size_t(r) + 1] != start_[size_t(r) + 1]) throw std::runtime_error("fillAscending: satir sayilari init ile ayni degil");
++                len_[size_t(r)] = int(st[size_t(r) + 1] - st[size_t(r)]);
++            }
++            return;
++        }
+ #pragma omp parallel for num_threads(nT) schedule(static)
+         for (int it = 0; it < nItems; ++it)
+             emit(it, [&](int r) {
+diff --git a/pm_itemrows.hpp b/pm_itemrows.hpp
+index 175611e..d156741 100755
+--- a/pm_itemrows.hpp
++++ b/pm_itemrows.hpp
+@@ -20,6 +20,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <vector>
++#include "dny_gather.hpp"
+ 
+ namespace pmir
+ {
+@@ -37,7 +38,12 @@ inline void itemRows(int nRows, int64_t nItems, int nThreads, std::vector<Off>&
+     const int64_t n = nItems;
+     start.assign(size_t(nRows) + 1, Off(0));
+     list.resize(size_t(n));
+-    if (nThreads < 4)
++    if (dny::gather(nRows, n, nThreads, start, list, [&](int64_t i, auto&& add) { add(int(rowOf(Item(i)))); })) // DENEYSEL
++    {
++        if (idBase != 0)
++            for (Item& x : list) x = Item(x + idBase);
++    }
++    else if (nThreads < 4)
+     {
+         for (int64_t i = 0; i < n; ++i) start[size_t(rowOf(Item(i))) + 1]++;
+         for (int r = 0; r < nRows; ++r) start[size_t(r) + 1] += start[size_t(r)];
+diff --git a/polyMesher.cpp b/polyMesher.cpp
+index e3778ea..8a8d672 100755
+--- a/polyMesher.cpp
++++ b/polyMesher.cpp
+@@ -2287,6 +2287,7 @@ static void rowsAscending(int nRows, int nItems, std::vector<Off>& start, std::v
+     start.assign(size_t(nRows) + 1, 0);
+     const int nT = ompThreadsFor(nItems, minPerThread);
+     ParScope ps(nItems, minPerThread);
++    if (dny::gather(nRows, nItems, nT, start, list, emit)) return; // DENEYSEL (PM_GATHER): ayni satirlar, atomiksiz
+     if (nT <= 1)
+     {
+         for (int i = 0; i < nItems; ++i) emit(i, [&](int r) { start[r + 1]++; });

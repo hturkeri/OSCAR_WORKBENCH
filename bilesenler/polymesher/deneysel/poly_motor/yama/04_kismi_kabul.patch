@@ -1,0 +1,24 @@
+diff --git a/quality/finish.hpp b/quality/finish.hpp
+index b965290..9b5d11b 100644
+--- a/quality/finish.hpp
++++ b/quality/finish.hpp
+@@ -34,7 +34,9 @@ static unified::Status commit(PolyMesh& pm,Quality& q,const Config& cfg,const Bl
+         m.points.reserve(pm.pts.size());
+         for(auto p:pm.pts)m.points.push_back({p.x*cfg.scale,p.y*cfg.scale,p.z*cfg.scale});
+         info=finish(m);
+-        if(info.remaining)return status("unresolved");
++        // DENEYSEL (PM_FINISH_KISMI=1): kalan icbukey hucre varken de, asagidaki butun denetimler gecerse sayi azaldiysa kabul
++        static const bool partial=std::getenv("PM_FINISH_KISMI") && std::atoi(std::getenv("PM_FINISH_KISMI"))!=0;
++        if(info.remaining && !partial)return status("unresolved");
+         PolyMesh t;
+         t.nCells=m.nc;t.patches=pm.patches;
+         int start=m.ni();
+@@ -66,7 +68,7 @@ static unified::Status commit(PolyMesh& pm,Quality& q,const Config& cfg,const Bl
+         if(!test.valid() || !(test.vMin>0) || test.nBadCells>q.nBadCells || test.nNonOrtho>q.nNonOrtho ||
+            test.nSkew>q.nSkew || test.nFaceTet>q.nFaceTet || test.nonOrthMax>std::max(70.,q.nonOrthMax)+1e-7 ||
+            test.skewMax>std::max(4.,q.skewMax)+1e-7 || !(std::abs(test.vTot-q.vTot)<=1e-6*std::abs(q.vTot)) ||
+-           post.nUnderDetermined>pre.nUnderDetermined || post.nLowWeight>pre.nLowWeight || post.nConcaveCells)
++           post.nUnderDetermined>pre.nUnderDetermined || post.nLowWeight>pre.nLowWeight || post.nConcaveCells>(partial?std::max(0L,long(pre.nConcaveCells)-1):0L))
+             return status("rollback-quality");
+         auto flags=layers;flags.resize(t.nCells);
+         auto level=caps.cellLayer,column=caps.cellColumn;
