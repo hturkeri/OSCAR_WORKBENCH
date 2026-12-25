@@ -126,6 +126,7 @@ def compute(c: RuleContext):
     r["task.goto"] = (True, "")
     r["view.panels"] = (True, "")
     # commands of the task selected in the workflow tree
+    r["task.entries"] = (False, "Bu görev bir şey çalıştırmaz: girdileri görev panelinden ekleyin ya da kaldırın.")
     r["task.update"] = r[c.task_update_rule] if c.task_update_rule in r else (False, "Önce iş akışında bir görev seçin.")
     r["task.update_to"] = _all(idle, backend, (c.task_chain_n > 0,
                                               "Seçili göreve kadar çalıştırılacak görev yok: üretim görevleri güncel."),

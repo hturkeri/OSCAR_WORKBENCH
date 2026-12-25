@@ -53,6 +53,10 @@ STATUS_HELP = {
     "blocked": "Önkoşul eksik.",
 }
 OPTIONAL_PENDING_TEXT = "İsteğe bağlı"
+# tree look of an optional task that is not used (nothing defined / switched off): neither "needs action" nor a fault
+UNUSED_ICON = "unused"
+UNUSED_TEXT = "Kullanılmıyor"
+MUTED_COLOR = "#8A97A6"
 
 
 def display_status(base, running=False, blocked_reason=""):
@@ -149,17 +153,22 @@ class WorkflowTree(QtWidgets.QTreeWidget):
         if child >= 0:
             self.childSelected.emit(task, child)
 
-    def set_task(self, i, status, tooltip, children=(), status_text=None):
+    def set_task(self, i, status, tooltip, children=(), status_text=None, icon=None, muted=False):
+        """status: displayed status key (kept for status_of). icon: status icon shown instead of the one of the
+        status (an optional task that is not used is drawn as 'skipped', not as 'needs action'); muted: grey row."""
         it = self.item(i)
-        it.setIcon(0, icons.combined([status, TASK_ICONS[i]], self.sizes.icon))
+        mark = icon or status
+        it.setIcon(0, icons.combined([mark, TASK_ICONS[i]], self.sizes.icon))
         txt = status_text or STATUS_TEXT[status]
         it.setText(1, txt)
         it.setToolTip(0, tooltip)
         it.setToolTip(1, tooltip)
         it.setData(0, Qt.AccessibleTextRole, f"{TASKS_TR[i]}: {txt}")
         it.setData(1, Qt.UserRole + 1, status)
-        col = QtGui.QColor({"blocked": "#7A828C"}.get(status, "#1F2A38"))
+        col = QtGui.QColor(MUTED_COLOR if muted or status == "blocked" else "#1C2430")
         it.setForeground(0, col)
+        it.setForeground(1, QtGui.QColor("#15803D" if mark == "done" else "#B42318" if mark == "failed"
+                                         else "#5B6678"))
         # children: kept as items, only texts / icons updated
         children = list(children)
         while it.childCount() > len(children):
@@ -174,8 +183,9 @@ class WorkflowTree(QtWidgets.QTreeWidget):
             ch.setData(0, Qt.UserRole, (i, k))
             ch.setText(0, text)
             ch.setToolTip(0, tip)
-            ch.setIcon(0, icons.combined([status, TASK_ICONS[i]], self.sizes.icon))
+            ch.setIcon(0, icons.combined(["none", TASK_ICONS[i]], self.sizes.icon))
             ch.setForeground(0, col)
+            ch.setFirstColumnSpanned(True)  # an entry has no status of its own: its text may use the whole row
         if children and not it.isExpanded():
             it.setExpanded(True)
 

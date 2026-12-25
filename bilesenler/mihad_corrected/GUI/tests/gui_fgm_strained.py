@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 app = QApplication(sys.argv)
 app.setStyle("Fusion")
 from foamstudio.ui.theme import QSS  # noqa: E402
@@ -74,7 +74,8 @@ w.edit_model("species")
 pump(1)
 d = w._species_dlg
 d.r_pp.setChecked(True)
-assert isinstance(d.flame_type, QLabel) and callable(d.width)   # no domain-width field
+assert d.flame_type.currentData() == "strained-premixed" and callable(d.width)   # no domain-width field
+assert d.strain.isEnabled() and not d.chi_min.isEnabled()
 d.zc.setValue(7)
 d.cc.setValue(21)
 d.dn.setValue(5)

@@ -75,15 +75,18 @@ FGM_CHT_SOLVERS = ("chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFG
 
 
 STRAINED_FLAME = "strained-premixed"
+DIFFUSION_FLAME = "diffusion"
+FLAME_TYPES = (STRAINED_FLAME, DIFFUSION_FLAME)
 
 
 @dataclass
 class FGMModel:
     """Fluent: Species Model > Partially Premixed Combustion > FGM.
 
-    The manifold is generated with MiChem, the enthalpy-conserving strained premixed flame
-    solver (fgmengine/laminar_flame.py, driven by fgm.py; Cantera supplies properties)
-    and integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
+    The manifold is generated with MiChem (driven by fgm.py; Cantera supplies properties):
+    either enthalpy-conserving strained premixed flames (fgmengine/laminar_flame.py) or
+    diffusion flamelets in mixture-fraction space, steady up to extinction and then
+    extinguishing (fgmengine/diffusion_flamelet.py). It is integrated with a Favre mixture-fraction PDF x delta(c) x delta(eta) PDF (pdf_table.py).
     """
     # --- Chemistry --------------------------------------------------------
     mechanism: str = "gri30.yaml"           # Cantera YAML (built-in name or file)
@@ -91,7 +94,7 @@ class FGMModel:
     oxidizer: str = "O2:1,N2:3.76"
     fuel_temperature: float = 300.0
     oxidizer_temperature: float = 300.0
-    flame_type: str = STRAINED_FLAME         # the only flamelet solver of MiHAD Corrected
+    flame_type: str = STRAINED_FLAME         # strained-premixed | diffusion (both MiChem)
     # --- Flamelet ---------------------------------------------------------
     z_count: int = 32
     z_cluster_power: float = 3.0
@@ -99,7 +102,8 @@ class FGMModel:
     defect_number: int = 11                 # heat-loss/gain levels (eta in [-1, 1])
     temperature_rise: float = 500.0
     minimum_temperature: float = 0.0        # 0 = min(T_fuel, T_oxidizer)
-    counterflow_k: float = 500.0            # strain rate K = -du/dx on the fresh side [1/s]
+    counterflow_k: float = 500.0            # premixed: strain rate K = -du/dx on the fresh side [1/s]
+    diffusion_chi_min: float = 0.01         # diffusion: lowest scalar dissipation rate at Zst [1/s]
     width: float = 0.04                     # unused (kept so that older projects load)
     slope: float = 0.06
     curve: float = 0.12
@@ -125,8 +129,9 @@ class FGMModel:
     coupled_progress_source: bool = False
 
     def __post_init__(self):
-        # Projects saved with the Cantera flamelet types open with MiChem.
-        self.flame_type = STRAINED_FLAME
+        # Projects saved with the Cantera flamelet types open with MiChem premixed flames.
+        if self.flame_type not in FLAME_TYPES:
+            self.flame_type = STRAINED_FLAME
 
 
 @dataclass
@@ -210,11 +215,25 @@ class IgnitionModel:
 
 
 @dataclass
+class VOFModel:
+    """Fluent: Multiphase > Volume of Fluid (liquid + gas, core/vof.py)."""
+    liquid: str = "water-liquid"            # material names
+    gas: str = "air"
+    surface_tension: float = 0.072          # N/m (water / air)
+    wall_adhesion: bool = False             # use the contact angles of the walls
+    compression: float = 1.0                # interface compression factor (cAlpha)
+    alpha_correctors: int = 2
+    alpha_subcycles: int = 2
+    max_alpha_courant: float = 1.0          # adaptive time step limit at the interface
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
     radiation: str = "off"
-    multiphase: str = "off"
+    multiphase: str = "off"                 # off | vof
+    vof: VOFModel = field(default_factory=VOFModel)
     species: str = "off"                    # off | fgm (partially premixed, FGM)
     fgm: FGMModel = field(default_factory=FGMModel)
     dpm: DPMModel = field(default_factory=DPMModel)
@@ -223,6 +242,10 @@ class Models:
     @property
     def fgm_on(self) -> bool:
         return self.species == "fgm"
+
+    @property
+    def vof_on(self) -> bool:
+        return self.multiphase == "vof"
 
 
 @dataclass
@@ -337,6 +360,10 @@ class BoundaryCondition:
     mixture_fraction: float = 0.0           # Mean Mixture Fraction
     mixture_variance: float = 0.0           # Mixture Fraction Variance
     progress: float = 0.0                   # Progress Variable (normalized c, 0..1)
+    # --- multiphase (VOF, Fluent "Multiphase" tab): liquid volume fraction ---
+    volume_fraction: float = 1.0            # of the flow entering through an inlet
+    backflow_volume_fraction: float = 0.0   # of the flow entering through an outlet
+    contact_angle: float = 90.0             # wall, degrees, measured in the liquid
 
     @property
     def is_inlet(self) -> bool:
@@ -445,6 +472,7 @@ class Initialization:
     mixture_fraction: float = 0.0           # FGM: Mean Mixture Fraction
     mixture_variance: float = 0.0
     progress: float = 0.0                   # FGM: normalized progress variable
+    volume_fraction: float = 0.0            # VOF: liquid volume fraction
     patches: list = field(default_factory=list)   # setFields regions
 
 
@@ -601,9 +629,10 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "fgm", "dpm", "ignition")
+        sub = ("viscous", "vof", "fgm", "dpm", "ignition")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
+        m.models.vof = build(VOFModel, md.get("vof", {}))
         m.models.fgm = build(FGMModel, md.get("fgm", {}))
         dpm = dict(md.get("dpm", {}))
         inj = dpm.pop("injections", [])
