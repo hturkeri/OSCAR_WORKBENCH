@@ -402,3 +402,40 @@ impl Builder<'_, '_> {
         Ok(vec![pipe])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hole_takes_in_the_same_hole_at_another_angle() {
+        let hole = Hole {
+            diameter: 3.0,
+            angle: 0.1,
+            offset: 0.0,
+            foot: [30.0, 0.0],
+            dir: [0.0, 1.0],
+            from: 59.0,
+            to: 61.0,
+        };
+        let mut tool = Tool::Hole(hole);
+        // The wall's other side, further round.
+        let other = Tool::Hole(Hole {
+            angle: 0.6,
+            from: 60.0,
+            to: 62.5,
+            ..hole
+        });
+        let turn = tool.kind_mut().absorb(&other).unwrap();
+        assert!((turn - 0.5).abs() < 1e-12);
+        let Tool::Hole(h) = &tool else { unreachable!() };
+        assert_eq!((h.from, h.to), (59.0, 62.5));
+        let wider = Tool::Hole(Hole {
+            diameter: 4.0,
+            ..hole
+        });
+        assert!(tool.kind_mut().absorb(&wider).is_none());
+        assert_eq!(tool.kind().stems(false), ("round hole", "Hole"));
+        assert!(tool.kind().walls(false) && !tool.kind().walls(true));
+    }
+}

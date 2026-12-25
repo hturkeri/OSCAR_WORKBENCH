@@ -55,6 +55,43 @@ The kernel's default integration, which `Shape.Volume()` uses, is wrong by
 up to 2 % on a wall with some hundred small holes; a tool that compares
 volumes against these files must integrate the same way.
 
+## Grading the converter: `run_corpus.py`
+
+```text
+python3 run_corpus.py --out <dir> [--bin <mitcad-recognize>] [--cli <mitcad-cli>]
+        [--only <case>,...] [--class <letter>,...] [--timeout 300] [--jobs 2]
+        [--edit] [--trace] [--compare <old grades.json>] [--regrade]
+```
+
+Plain Python 3. Each case is converted by `mitcad-recognize` (`--bin`: the
+real binary, not a wrapper that adds `--cli` itself) and the saved design
+is read back through `mitcad-cli`. `<dir>/<case>/` holds the design, the
+report, the converter's output (`.log`; with `--trace` every call and its
+time) and the design's timeline and parameters; `<dir>/GRADES.md` and
+`<dir>/grades.json` hold the table.
+
+| grade | meaning |
+|---|---|
+| A | every body parametric, no plain leftover solid, no sketch with free degrees of freedom, volume difference below 1e-4 |
+| B | every body made of features, but with plain leftover solids, a sketch that is not fully dimensioned, or a difference up to 1 % |
+| C | some body stayed as imported |
+| F | crash, timeout, or a saved design that does not open or has a failed feature |
+
+The `truth` column tells how many of the truth's counts (keys such as `n`,
+`rows`, `teeth`) are a count parameter (`_N`, `_Count`) or a feature's
+count, and how many of its diameters (`d`, `hole_d`) are a length
+parameter, twice one, or a feature's diameter. It does not tell whether
+the right feature carries the value. `vol` is the kernel's volume of the
+imported body against the truth's: where it is large (walls with many
+small holes) the converter's own volume checks are as wrong. `--edit`
+sets up to three count parameters (`_N`) to N + 1 and tells how many
+rebuilt without a failed feature and with another volume. `--compare`
+lists the cases whose grade, counts or time changed against an older
+`grades.json`, and exits with 1 when a grade went down.
+
+`BASELINE.md` is the table of the code before the refactor into modules
+(2026-12-25): the reference a change must not fall below.
+
 ## Conventions
 
 - Meridian plane is XY: an outline is a list of (x, r) points turned

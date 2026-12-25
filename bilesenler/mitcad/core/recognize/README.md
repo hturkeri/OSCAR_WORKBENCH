@@ -20,7 +20,7 @@ mitcad-recognize combustor.step --out combustor.mitcad --report report.json
 Nothing is guessed from a shape's look: every step is a volume measured
 with trial features that are undone again.
 
-1. **Axes** (`turned.rs`, `convert.rs`): the axis most of the turned area
+1. **Axes** (`turned.rs`, `convert/`): the axis most of the turned area
    of all bodies is about is the engine's; each body tries it, then its own.
 2. **Roundings** that are not turned about the axis are taken off
    (`delete_face`; all at once, else in groups that touch) and come back
@@ -28,7 +28,7 @@ with trial features that are undone again.
    noted. No more are tried after 150 s.
 3. **Areas** (`arrangement.rs`): the meridian curves of the faces turned
    about the axis, and the axis, part the meridian plane into areas. Each,
-   turned, is all material, none, or some of both (`plan.rs`, `shares`).
+   turned, is all material, none, or some of both (`plan/bench.rs`, `shares`).
    Those at least half material are the turned base.
 4. **Lumps**: what the base has too much (holes, slots) and what the body
    has beside it (vanes) comes apart into lumps; equal ones at one place
@@ -42,15 +42,30 @@ with trial features that are undone again.
    within 1 % of its volume and touches nothing else (a turned one within
    half: what it misses is a lump of its own). Vanes whose ends lie on
    turned faces are extruded longer and kept to the ring between them.
-6. **Building** (`build.rs`): the base is a dimensioned sketch revolved,
+6. **Building** (`build/`): the base is a dimensioned sketch revolved,
    rows are one feature and a circular pattern, a sector is cut last from
    the whole ring, so that a count or the sector's angle can be changed.
-7. **Check** (`convert.rs`): the material in only one of the two bodies.
+7. **Check** (`convert/`): the material in only one of the two bodies.
    What is left over is kept as plain solids, joined or cut, and listed;
    a body whose features differ by more than 1 % stays as imported, with
    the reason.
 
 Equal bodies round the engine's axis are made once and patterned.
+
+## Where the code is
+
+| module | what |
+|---|---|
+| `geom.rs`, `arrangement.rs`, `curves.rs`, `turned.rs` | geometry without a document: surfaces, curves in a plane and the areas they part it into, free curves, meridians and roundings |
+| `lab.rs` | the document: commands, queries, trial features that are undone, volumes, sections of bodies (`Lab::section`), the times of the phases (`Lab::phase`) |
+| `plan/` | what a body is made of: `base.rs` (the kinds of base), `bench.rs` (how far a trial tool is from making a lump), `lumps.rs` (lumps and their rows), `rows.rs` (where a row's tools are), `dressup_off.rs` (roundings taken off first), `profile.rs` (sketch planes and profiles), `mod.rs` (the plan about one axis) |
+| `tools/` | one file per kind of tool (`hole.rs`, `prism.rs`, `turned.rs`): its struct, its recogniser, its trial body and its builder; `mod.rs` has the `ToolKind` and `Recogniser` traits and the list `RECOGNISERS` |
+| `build/` | the features: `mod.rs` (parameters, planes, the base, the sector), `sketch.rs` (dimensioned sketches), `places.rs` (seeds, patterns and the boolean of a row) |
+| `convert/` | the whole design: `mod.rs` (axes, equal bodies, the check), `dressup.rs` (fillets), `loose.rs` (plain leftovers), `names.rs`, `report.rs` |
+| `corpus/` | synthetic test parts with ground truth and the harness that grades the converter on them (its `README.md`) |
+
+A new kind of tool is a file in `tools/` with a struct that implements
+`ToolKind` and a recogniser, and three lines in `tools/mod.rs`.
 
 ## Names
 
