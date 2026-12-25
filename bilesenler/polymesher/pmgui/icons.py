@@ -438,17 +438,20 @@ _PACK_MAP = {"open": "open", "save": "save", "import": "import", "task_import": 
              "task_surface": "mesh", "surface_mesh": "mesh", "task_local": "refine", "boxzoom": "search",
              "volume_mesh": "task_volume", "help": "shortcuts", "workflow": "flow", "grp_geometry": "geometry",
              "grp_zones": "boundary", "grp_mesh": "mesh"}
+COLOR_PACK = "renkli"
 _RES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 _svg_cache = {}
 
 
 def _pack_renderer(name):
-    """Pack SVG of an icon key: the file named like the key (ribbon icons, see mihad_icons/serit_simgeleri_uret.py),
-    else the pack v1 file the key is mapped to."""
+    """Pack SVG of an icon key. The filled colour pack (mihad_icons/renkli, see renkli_simgeler_uret.py) comes first,
+    then the line pack (serit_simgeleri_uret.py); in each the file named like the key, else the file the key is
+    mapped to."""
     if name not in _svg_cache:
         r = None
-        for pack in (name, _PACK_MAP.get(name)):
-            path = os.path.join(_RES, "mihad_icons", PACK_THEME, pack + ".svg") if pack else ""
+        for theme, pack in ((COLOR_PACK, name), (COLOR_PACK, _PACK_MAP.get(name)), (PACK_THEME, name),
+                            (PACK_THEME, _PACK_MAP.get(name))):
+            path = os.path.join(_RES, "mihad_icons", theme, pack + ".svg") if pack else ""
             if path and os.path.isfile(path):
                 try:
                     from PyQt5.QtSvg import QSvgRenderer

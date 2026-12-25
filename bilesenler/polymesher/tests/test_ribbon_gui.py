@@ -21,8 +21,8 @@ except Exception:  # noqa: BLE001
     HAVE_GUI = False
 
 
-def _generator():
-    spec = importlib.util.spec_from_file_location("serit_simgeleri_uret", os.path.join(ICON_DIR, "serit_simgeleri_uret.py"))
+def _generator(name="serit_simgeleri_uret"):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ICON_DIR, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -37,6 +37,21 @@ class TestRibbonIconFiles(unittest.TestCase):
                 self.assertTrue(os.path.isfile(path), path)
                 with open(path, encoding="utf-8") as f:
                     self.assertEqual(f.read(), u.svg(a, b, ink, hi), f"{theme}/{name}.svg: üreticiyi yeniden çalıştırın")
+
+    def test_colour_files_match_generator(self):
+        u = _generator("renkli_simgeler_uret")
+        folder = os.path.join(ICON_DIR, "renkli")
+        self.assertEqual(sorted(os.listdir(folder)), sorted(n + ".svg" for n in u.ICONS))
+        for name, body in u.ICONS.items():
+            with open(os.path.join(folder, name + ".svg"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), u.svg(body), f"renkli/{name}.svg: üreticiyi yeniden çalıştırın")
+
+    @unittest.skipUnless(HAVE_GUI, "needs PyQt5")
+    def test_colour_pack_is_used_first(self):
+        folder = os.path.join(ICON_DIR, "renkli")
+        for key in ("open", "save", "task_volume", "surface_mesh", "prefs", "grp_zones"):
+            pack = key if os.path.isfile(os.path.join(folder, key + ".svg")) else icons._PACK_MAP[key]
+            self.assertTrue(os.path.isfile(os.path.join(folder, pack + ".svg")), key)
 
 
 @unittest.skipUnless(HAVE_GUI, "needs PyQt5, vtk and an X display")

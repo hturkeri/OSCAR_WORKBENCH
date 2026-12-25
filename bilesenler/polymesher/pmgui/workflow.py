@@ -56,7 +56,7 @@ OPTIONAL_PENDING_TEXT = "İsteğe bağlı"
 # tree look of an optional task that is not used (nothing defined / switched off): neither "needs action" nor a fault
 UNUSED_ICON = "unused"
 UNUSED_TEXT = "Kullanılmıyor"
-MUTED_COLOR = "#7A828C"
+MUTED_COLOR = "#8A97A6"
 
 
 def display_status(base, running=False, blocked_reason=""):
@@ -165,10 +165,10 @@ class WorkflowTree(QtWidgets.QTreeWidget):
         it.setToolTip(1, tooltip)
         it.setData(0, Qt.AccessibleTextRole, f"{TASKS_TR[i]}: {txt}")
         it.setData(1, Qt.UserRole + 1, status)
-        col = QtGui.QColor(MUTED_COLOR if muted or status == "blocked" else "#1F2A38")
+        col = QtGui.QColor(MUTED_COLOR if muted or status == "blocked" else "#1C2430")
         it.setForeground(0, col)
-        it.setForeground(1, QtGui.QColor("#1F7A3D" if mark == "done" else "#B4232A" if mark == "failed"
-                                         else "#5B6470"))
+        it.setForeground(1, QtGui.QColor("#15803D" if mark == "done" else "#B42318" if mark == "failed"
+                                         else "#5B6678"))
         # children: kept as items, only texts / icons updated
         children = list(children)
         while it.childCount() > len(children):
