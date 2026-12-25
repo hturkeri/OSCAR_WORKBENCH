@@ -69,31 +69,7 @@ impl Base {
                 profile,
                 from,
                 to,
-            } => {
-                let (plane, d) = (frame.cross_plane(), frame.axis.dir);
-                match face.surface {
-                    // Its two ends.
-                    Surface::Plane { origin, normal } if norm(cross(normal, d)) < ANGULAR => {
-                        let t = dot(sub(origin, plane.origin), d);
-                        (t - from).abs() < LINEAR || (t - to).abs() < LINEAR
-                    }
-                    // A wall of its outline.
-                    Surface::Plane { .. } | Surface::Cylinder { .. } | Surface::Other
-                        if runs_along(shape, face, d) =>
-                    {
-                        face_samples(shape, face).iter().all(|p| {
-                            let q = plane.to(*p);
-                            profile.curves.iter().any(|c| c.distance(q) < 2.0 * LINEAR)
-                                || profile.free.iter().any(|f| {
-                                    f.points.windows(2).any(|w| {
-                                        Segment::line(w[0], w[1]).distance(q) < 5.0 * LINEAR
-                                    })
-                                })
-                        })
-                    }
-                    _ => false,
-                }
-            }
+            } => pushed_explains(&frame.cross_plane(), profile, *from, *to, shape, face),
         }
     }
     /// Its features, before the rows.
@@ -147,6 +123,39 @@ pub fn turned_body(
         Ok(vec![format!("{uid}.b0")])
     } else {
         lab.made(&uid)
+    }
+}
+
+/// Whether a face of a lump lies on a profile pushed along its plane's
+/// normal: on one of its two ends, or on a wall of its outline.
+pub fn pushed_explains(
+    plane: &Plane,
+    profile: &Profile,
+    from: f64,
+    to: f64,
+    shape: &Shape,
+    face: &Face,
+) -> bool {
+    let d = plane.normal();
+    match face.surface {
+        Surface::Plane { origin, normal } if norm(cross(normal, d)) < ANGULAR => {
+            let t = dot(sub(origin, plane.origin), d);
+            (t - from).abs() < LINEAR || (t - to).abs() < LINEAR
+        }
+        Surface::Plane { .. } | Surface::Cylinder { .. } | Surface::Other
+            if runs_along(shape, face, d) =>
+        {
+            face_samples(shape, face).iter().all(|p| {
+                let q = plane.to(*p);
+                profile.curves.iter().any(|c| c.distance(q) < 2.0 * LINEAR)
+                    || profile.free.iter().any(|f| {
+                        f.points
+                            .windows(2)
+                            .any(|w| Segment::line(w[0], w[1]).distance(q) < 5.0 * LINEAR)
+                    })
+            })
+        }
+        _ => false,
     }
 }
 

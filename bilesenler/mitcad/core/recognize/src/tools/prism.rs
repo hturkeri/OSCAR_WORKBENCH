@@ -84,7 +84,7 @@ impl Bench {
     /// The sketch plane of a prism along `d` (through the axis' origin, so
     /// that a turn about the axis keeps it), the direction as the plane's
     /// normal, and whether that is the axis' own.
-    fn prism_plane(&self, lump: &Lump, mut d: Vec3) -> (Plane, Vec3, bool) {
+    pub(crate) fn prism_plane(&self, lump: &Lump, mut d: Vec3) -> (Plane, Vec3, bool) {
         let axis = &self.frame.axis;
         if axis.parallel(d) {
             return (self.frame.cross_plane(), axis.dir, true);
@@ -333,7 +333,7 @@ impl Bench {
 
     /// The lump as a body again (the lumps are undone once they are read)
     /// and the corners of its box: the caller undoes it.
-    fn alive(&self, lab: &mut Lab, lump: &Lump) -> Result<(String, Vec<Vec3>), String> {
+    pub(crate) fn alive(&self, lab: &mut Lab, lump: &Lump) -> Result<(String, Vec<Vec3>), String> {
         let lumps = if self.adds {
             difference(lab, &self.body, &self.base)?
         } else {

@@ -15,13 +15,14 @@ pub mod bench;
 pub mod dressup_off;
 pub mod lumps;
 pub mod profile;
+pub mod refine;
 pub mod rows;
 
 use crate::arrangement::{Arrangement, P2, Segment};
 use crate::curves::Free;
 use crate::geom::{Axis, Vec3, norm, sub};
 use crate::lab::Lab;
-use crate::tools::Tool;
+use crate::tools::{Prism, Tool};
 use crate::turned::{self, Frame, meridian, sector};
 
 use base::turned_body;
@@ -365,16 +366,23 @@ pub fn lumps_to_rows(
             }
         }
     }
+    let start = lab.mark();
+    // The bodies of tools that make a lump and more.
+    let mut over: (Vec<String>, Vec<Prism>) = Default::default();
     for adds in [true, false] {
-        if beside[usize::from(!adds)] < 1e-7 * whole {
+        if beside[usize::from(!adds)] < 1e-7 * whole && over.0.is_empty() {
             continue;
         }
         let source = [body.to_owned()];
         let mut found: Result<(Vec<Lump>, Vec<String>), String> = Err("no base".to_owned());
-        for base in [Some(base_body), clear[usize::from(!adds)].as_deref()]
-            .into_iter()
-            .flatten()
-        {
+        // What the filling tools made too much is on the base now.
+        let filled: Vec<String> = base_body.iter().chain(&over.0).cloned().collect();
+        let bases = if over.0.is_empty() || adds {
+            vec![Some(base_body), clear[usize::from(!adds)].as_deref()]
+        } else {
+            vec![Some(&filled[..])]
+        };
+        for base in bases.into_iter().flatten() {
             let mark = lab.mark();
             let lumps = lab.phase("plan.lumps", |lab| {
                 if adds {
@@ -409,17 +417,90 @@ pub fn lumps_to_rows(
             frame: *frame,
             ring: ring(adds),
             size,
+            over: over.1.clone(),
         };
-        lab.phase("plan.tools", |lab| {
-            sort_lumps(lab, &bench, lumps, planes, span, plan)
-        })?;
+        let all = lumps.clone();
+        let rests = plan.rest.len();
+        // Equal lumps that are no turn of one another (mirrored ones) are
+        // no row: each kind is sorted apart.
+        for kind in refine::kinds(lumps, axis) {
+            lab.phase("plan.tools", |lab| {
+                sort_lumps(lab, &bench, kind, planes, span, plan)
+            })?;
+        }
+        if adds && plan.rest.len() > rests {
+            over = lab.phase("plan.refine", |lab| {
+                fill_lumps(lab, &bench, &all, rests, plan)
+            })?;
+        }
     }
+    lab.back(start)?;
     for row in &mut plan.rows {
         let Places::Ring { angles } = &mut row.places;
         whole_turn(angles, span.map(|(a, b)| b - a));
     }
     rows::merge(plan);
     Ok(())
+}
+
+/// The lumps of this stage that stayed whole without a tool, made by
+/// prisms that hold more than the lump: their rows, and the bodies of the
+/// prisms at all their places (the caller undoes them).
+fn fill_lumps(
+    lab: &mut Lab,
+    bench: &Bench,
+    lumps: &[Lump],
+    rests: usize,
+    plan: &mut Plan,
+) -> Result<(Vec<String>, Vec<Prism>), String> {
+    let mut tools: Vec<(Tool, Vec<f64>, Vec3)> = Vec::new();
+    let mut k = rests;
+    while k < plan.rest.len() {
+        let r = &plan.rest[k];
+        let lump = lumps.iter().find(|l| {
+            (l.volume - r.volume).abs() < 1e-9 * l.volume && norm(sub(l.center, r.center)) < 1e-9
+        });
+        let Some(lump) = lump else {
+            k += 1;
+            continue;
+        };
+        // The same tool at another angle, or one of its own.
+        let mut made = false;
+        for (tool, turns, first) in &mut tools {
+            let turn = bench.frame.angle(lump.center) - bench.frame.angle(*first);
+            if bench.filled_again(lab, tool, turn, lump) {
+                turns.push(turn);
+                made = true;
+                break;
+            }
+        }
+        if !made && let Some(tool) = bench.filled(lab, lump) {
+            tools.push((tool, vec![0.0], lump.center));
+            made = true;
+        }
+        if made {
+            plan.rest.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    let mut bodies = (Vec::new(), Vec::new());
+    for (tool, turns, _) in tools {
+        for t in &turns {
+            let Tool::Prism(p) = &tool else { continue };
+            let at = refine::turned(p, bench.frame.axis.dir, *t);
+            bodies.1.push(at.clone());
+            let at = Tool::Prism(Box::new(at));
+            bodies.0.extend(at.kind().trial_on(lab, &bench.form)?);
+        }
+        plan.rows.push(Row {
+            tool,
+            adds: true,
+            places: Places::Ring { angles: turns },
+            miss: 0.0,
+        });
+    }
+    Ok(bodies)
 }
 
 pub fn plan_along_inner(lab: &mut Lab, body: &str, d: Vec3, keep: bool) -> Result<Plan, String> {
