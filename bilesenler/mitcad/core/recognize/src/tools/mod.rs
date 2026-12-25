@@ -7,6 +7,7 @@
 //! and three lines here, each appended: a variant of [`Tool`], its arm in
 //! [`Tool::kind`], and its recogniser in [`RECOGNISERS`].
 
+pub mod bore;
 pub mod hole;
 pub mod prism;
 pub mod turned;
@@ -28,6 +29,7 @@ pub enum Tool {
     Hole(Hole),
     Prism(Box<Prism>),
     Turned(Box<Turned>),
+    Bore(Box<bore::Bore>),
 }
 
 impl Tool {
@@ -36,6 +38,7 @@ impl Tool {
             Tool::Hole(h) => h,
             Tool::Prism(p) => &**p,
             Tool::Turned(t) => &**t,
+            Tool::Bore(b) => &**b,
         }
     }
 }
@@ -144,4 +147,9 @@ pub trait Recogniser: Sync {
 
 /// In the order they are asked. The first proposal that makes the lump
 /// (`miss` 0) is taken; else the one that misses least.
-pub static RECOGNISERS: &[&dyn Recogniser] = &[&hole::Holes, &turned::Turnings, &prism::Prisms];
+pub static RECOGNISERS: &[&dyn Recogniser] = &[
+    &hole::Holes,
+    &bore::Bores,
+    &turned::Turnings,
+    &prism::Prisms,
+];

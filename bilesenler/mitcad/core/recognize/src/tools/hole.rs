@@ -168,17 +168,15 @@ fn off(surface: &Surface, p: Vec3) -> Option<f64> {
 }
 
 /// Where a line (a point and a unit direction) goes through faces, within
-/// the range and a few radii beyond: the first and the last place along
-/// it, each with how far past it the rim of a pipe of the radius about the
-/// line reaches there (the radius times the tangent of the angle between
-/// the line and the face's normal). None where it goes through fewer than
-/// two.
-pub fn through(
+/// the range and a few radii beyond, in their order along it: each place
+/// with the tangent of the angle between the line and the face's normal
+/// there (times a pipe's radius: how far past the place its rim reaches).
+pub fn crossings(
     faces: &[&Face],
     line: &(Vec3, Vec3),
     radius: f64,
     range: (f64, f64),
-) -> Option<((f64, f64), (f64, f64))> {
+) -> Vec<(f64, f64)> {
     let (o, d) = *line;
     let at = |t: f64| add(o, mul(d, t));
     let reach = (range.1 - range.0).max(2.0 * radius);
@@ -220,16 +218,47 @@ pub fn through(
                     u.zip(w).map_or(0.0, |(u, w)| u - w)
                 });
                 let cos = dot(unit(n), d).abs();
-                if inside && cos > 0.05 {
-                    found.push((t, radius * (1.0 - cos * cos).max(0.0).sqrt() / cos));
+                if inside && cos > 0.05 && !found.iter().any(|x| (x.0 - t).abs() < 1e-6) {
+                    found.push((t, (1.0 - cos * cos).max(0.0).sqrt() / cos));
                 }
             }
             before = Some((t, v));
         }
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+}
+
+/// The first and the last place a line goes through faces, each with how
+/// far past it the rim of a pipe of the radius reaches. None where it goes
+/// through fewer than two.
+pub fn through(
+    faces: &[&Face],
+    line: &(Vec3, Vec3),
+    radius: f64,
+    range: (f64, f64),
+) -> Option<((f64, f64), (f64, f64))> {
+    let found = crossings(faces, line, radius, range);
     let (first, last) = (*found.first()?, *found.last()?);
-    (last.0 - first.0 > LINEAR).then_some((first, last))
+    (last.0 - first.0 > LINEAR).then_some(((first.0, radius * first.1), (last.0, radius * last.1)))
+}
+
+/// The angle of a run's first place, as a value and its parameter.
+pub fn first_angle(b: &mut Builder, seat: &Seat, own: f64) -> Result<(f64, String), String> {
+    let a = positive_angle(own + seat.first);
+    let pitch = TAU / seat.count as f64;
+    let a = if seat.count > 1 {
+        a.rem_euclid(pitch)
+    } else {
+        a
+    };
+    let a = if (a - pitch).abs() < 1e-6 { 0.0 } else { a };
+    let angle = b.angle(
+        &format!("{}_Angle", seat.label),
+        a,
+        "of the first one about the axis",
+    )?;
+    Ok((a, angle))
 }
 
 /// Round holes, each cylinder of the lump one.
@@ -393,19 +422,7 @@ impl ToolKind for Hole {
         seat: &Seat,
         shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
-        let a = positive_angle(self.angle + seat.first);
-        let pitch = TAU / seat.count as f64;
-        let a = if seat.count > 1 {
-            a.rem_euclid(pitch)
-        } else {
-            a
-        };
-        let a = if (a - pitch).abs() < 1e-6 { 0.0 } else { a };
-        let angle = b.angle(
-            &format!("{}_Angle", seat.label),
-            a,
-            "of the first one about the axis",
-        )?;
+        let (a, angle) = first_angle(b, seat, self.angle)?;
         let hole = Hole { angle: a, ..*self };
         Ok(Seeds {
             uids: b.hole(seat.name, seat.frame, &hole, shared, &angle, seat.adds)?,
@@ -420,52 +437,56 @@ impl ToolKind for Hole {
 }
 
 impl Builder<'_, '_> {
-    pub fn hole(
+    /// The values the runs of a row of holes share: the diameter, where
+    /// the line is (`_R` off the axis for one along it, else `_X` along
+    /// the axis at the point given), `_Offset` beside the axis and `_Tilt`
+    /// from square to it; the last two empty where there is none.
+    pub fn line_values(
+        &mut self,
+        name: &str,
+        h: &Hole,
+        at: P2,
+        shared: &mut Vec<String>,
+        diameter: f64,
+    ) -> Result<(), String> {
+        let axial = h.dir[1].abs() < ANGULAR;
+        shared.push(self.length(&format!("{name}_D"), diameter, "diameter")?);
+        if axial {
+            shared.push(self.length(&format!("{name}_R"), h.foot[1], "distance from the axis")?);
+        } else {
+            shared.push(self.length(
+                &format!("{name}_X"),
+                at[0],
+                "position along the axis at the wall",
+            )?);
+        }
+        if h.offset.abs() > LINEAR {
+            shared.push(self.length(&format!("{name}_Offset"), h.offset, "beside the axis")?);
+        } else {
+            shared.push(String::new());
+        }
+        let tilt = h.dir[0].atan2(h.dir[1]);
+        if !axial && tilt.abs() > ANGULAR {
+            shared.push(self.angle(&format!("{name}_Tilt"), tilt, "from square to the axis")?);
+        } else {
+            shared.push(String::new());
+        }
+        Ok(())
+    }
+
+    /// The plane a hole's line lies in: through the axis at the angle, or
+    /// beside it by the offset.
+    pub fn hole_plane(
         &mut self,
         name: &str,
         frame: &Frame,
         h: &Hole,
-        shared: &mut Vec<String>,
         angle: &str,
-        adds: bool,
-    ) -> Result<Vec<String>, String> {
-        let middle = h.at(0.5 * (h.from + h.to));
-        let axial = h.dir[1].abs() < ANGULAR;
-        if shared.is_empty() {
-            shared.push(self.length(&format!("{name}_D"), h.diameter, "diameter")?);
-            if axial {
-                shared.push(self.length(
-                    &format!("{name}_R"),
-                    h.foot[1],
-                    "distance from the axis",
-                )?);
-            } else {
-                shared.push(self.length(
-                    &format!("{name}_X"),
-                    middle[0],
-                    "position along the axis at the wall",
-                )?);
-            }
-            if h.offset.abs() > LINEAR {
-                shared.push(self.length(&format!("{name}_Offset"), h.offset, "beside the axis")?);
-            } else {
-                shared.push(String::new());
-            }
-            let tilt = h.dir[0].atan2(h.dir[1]);
-            if !axial && tilt.abs() > ANGULAR {
-                shared.push(self.angle(
-                    &format!("{name}_Tilt"),
-                    tilt,
-                    "from square to the axis",
-                )?);
-            } else {
-                shared.push(String::new());
-            }
-        }
-        let offset = (!shared[2].is_empty()).then(|| shared[2].clone());
+        offset: Option<String>,
+    ) -> Result<(String, Plane), String> {
         // The plane's normal is the frame's axis × side: minus the side.
         let (uid, plane) = self.turned_plane(name, frame, angle, None)?;
-        let (uid, plane) = match offset {
+        Ok(match offset {
             None => (uid, plane),
             Some(o) => {
                 let side = frame.turned(h.angle).side();
@@ -482,7 +503,27 @@ impl Builder<'_, '_> {
                 let plane = self.datum(&uid)?;
                 (uid, plane)
             }
-        };
+        })
+    }
+}
+
+impl Builder<'_, '_> {
+    pub fn hole(
+        &mut self,
+        name: &str,
+        frame: &Frame,
+        h: &Hole,
+        shared: &mut Vec<String>,
+        angle: &str,
+        adds: bool,
+    ) -> Result<Vec<String>, String> {
+        let middle = h.at(0.5 * (h.from + h.to));
+        let axial = h.dir[1].abs() < ANGULAR;
+        if shared.is_empty() {
+            self.line_values(name, h, middle, shared, h.diameter)?;
+        }
+        let offset = (!shared[2].is_empty()).then(|| shared[2].clone());
+        let (uid, plane) = self.hole_plane(name, frame, h, angle, offset)?;
         let place = h.plane(frame);
         let of = |p: P2| -> P2 {
             let q =
