@@ -419,7 +419,20 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
                             .filter(|&o| o != f.index)
                     })
                     .collect();
+                // Half a turn or more between its two neighbours is no
+                // rounding of an edge: a full round, the end of a wall as
+                // thick as the cylinder. It is an arc of the wall's
+                // outline, and taken off it could not be healed.
+                let along = f
+                    .edges
+                    .iter()
+                    .map(|&e| &shape.edges[e])
+                    .filter(|e| e.line && !e.seam())
+                    .map(|e| e.length)
+                    .fold(0.0, f64::max);
+                let turn = f.area / (radius * along).max(1e-12);
                 if sides.len() >= 2
+                    && turn < 0.95 * PI
                     && sides
                         .iter()
                         .all(|&o| tangent(&shape.faces[o], &own, radius))

@@ -495,10 +495,9 @@ impl Builder<'_, '_> {
                     .and_then(|e| e["center"].as_str())
                     .unwrap_or_default()
                     .to_owned();
-                let v = value(self, format!("{name}_R"), radius, false, "radius")?;
-                ds.push(json!({"id": id(), "type": "radius", "curve": ids[i].0, "value": v}));
                 // Tangent to its neighbours: they place it.
                 let mut free = 2;
+                let mut touched: Vec<usize> = Vec::new();
                 for (j, o) in curves.iter().enumerate() {
                     if i == j || free == 0 {
                         continue;
@@ -511,8 +510,39 @@ impl Builder<'_, '_> {
                         let at = &points.iter().find(|q| dist(q.1, p) < MERGE).unwrap().0;
                         ks.push(json!({"id": id(), "type": "tangent", "a": ids[j].0, "b": ids[i].0, "at": at}));
                         free -= 1;
+                        touched.push(j);
                     }
                 }
+                // Between two parallel walls it is their full round: its
+                // radius is half their distance, and what is left to say
+                // is where along them it lies.
+                let between = touched.len() == 2
+                    && touched.iter().all(|&j| curves[j].curve == Curve::Line)
+                    && {
+                        let (d, e) = (direction(touched[0]), direction(touched[1]));
+                        (d[0] * e[1] - d[1] * e[0]).abs() < 2.0 * ANGULAR
+                    };
+                if between {
+                    if dist(center, origin) < LINEAR {
+                        ks.push(
+                            json!({"id": id(), "type": "coincident", "point": cp, "entity": zero}),
+                        );
+                    } else {
+                        let v = value(
+                            self,
+                            format!("{name}_End_R"),
+                            dist(center, origin),
+                            false,
+                            "of the round end's centre from the axis",
+                        )?;
+                        ds.push(
+                            json!({"id": id(), "type": "distance", "a": zero, "b": cp, "value": v}),
+                        );
+                    }
+                    continue;
+                }
+                let v = value(self, format!("{name}_R"), radius, false, "radius")?;
+                ds.push(json!({"id": id(), "type": "radius", "curve": ids[i].0, "value": v}));
                 if free == 0 {
                     continue;
                 }
