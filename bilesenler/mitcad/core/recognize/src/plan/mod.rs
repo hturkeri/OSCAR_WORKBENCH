@@ -513,7 +513,8 @@ fn fill_lumps(
         k <= rests || !gone.iter().any(|c| norm(sub(*c, r.center)) < 1e-9)
     });
     // Lumps without a tool.
-    let mut tools: Vec<(Tool, Vec<f64>, Vec3)> = Vec::new();
+    let mut tools: Vec<(Tool, Vec<f64>, Vec3, f64)> = Vec::new();
+    let mut failed: Vec<(Vec3, f64)> = Vec::new();
     let mut k = rests;
     while k < plan.rest.len() {
         let r = &plan.rest[k];
@@ -522,19 +523,38 @@ fn fill_lumps(
             k += 1;
             continue;
         };
-        // The same tool at another angle, or one of its own.
+        // The same tool at another angle, or one of its own. A lump like
+        // one that no prism held is not tried again, and no more than a
+        // few kinds are tried at all: each trial is a boolean of the body.
+        let like = |c: &Vec3, v: f64| {
+            (v - lump.volume).abs() < 2e-4 * lump.volume
+                && crate::arrangement::dist(
+                    bench.frame.axis.sr(*c),
+                    bench.frame.axis.sr(lump.center),
+                ) < 5.0 * crate::geom::LINEAR
+        };
         let mut made = false;
-        for (tool, turns, first) in &mut tools {
-            let turn = bench.frame.angle(lump.center) - bench.frame.angle(*first);
-            if bench.filled_again(lab, tool, turn, lump) {
-                turns.push(turn);
-                made = true;
-                break;
+        if !failed.iter().any(|(c, v)| like(c, *v)) && failed.len() < 6 {
+            for (tool, turns, first, volume) in &mut tools {
+                if !like(first, *volume) {
+                    continue;
+                }
+                let turn = bench.frame.angle(lump.center) - bench.frame.angle(*first);
+                if bench.filled_again(lab, tool, turn, lump) {
+                    turns.push(turn);
+                    made = true;
+                    break;
+                }
             }
-        }
-        if !made && let Some(tool) = bench.filled(lab, lump) {
-            tools.push((tool, vec![0.0], lump.center));
-            made = true;
+            if !made {
+                match bench.filled(lab, lump) {
+                    Some(tool) => {
+                        tools.push((tool, vec![0.0], lump.center, lump.volume));
+                        made = true;
+                    }
+                    None => failed.push((lump.center, lump.volume)),
+                }
+            }
         }
         if made {
             plan.rest.remove(k);
@@ -542,7 +562,7 @@ fn fill_lumps(
             k += 1;
         }
     }
-    for (tool, turns, _) in tools {
+    for (tool, turns, _, _) in tools {
         for t in &turns {
             let Tool::Prism(p) = &tool else { continue };
             let at = Tool::Prism(Box::new(refine::turned(p, bench.frame.axis.dir, *t)));

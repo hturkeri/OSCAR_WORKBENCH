@@ -82,3 +82,44 @@ equal ones share a parameter.
   vane's section is carried as it is, without dimensions.
 - Relations the file does not tell: a wall thickness is two radii, not one
   value.
+
+## Bases and prisms
+
+- **A base that is not turned.** A body little of which turns about an
+  axis is tried as a profile pushed along a direction (`Base::Extruded`,
+  `plan/base.rs`). The directions come from measured area
+  (`base::directions`: for each plane normal and cylinder axis, the share
+  of the body's area that is an end across it or a wall along it); the
+  profile is what the walls along the direction enclose, each area kept by
+  the share of material a trial extrude of it finds. The best plan over
+  the turned axes and up to three directions wins (`convert::best_plan`).
+  It builds as a fixed plane, a dimensioned outline and an extrude by
+  `<Body>_H`; holes, pockets and pads on it are lumps as on a turned base.
+- **A prism's profile.** First from the lump's own faces seen along the
+  direction they share, or across the two flat sides of a plate; where
+  that makes no tool, from what a plane across a direction cuts of the
+  lump (`prism_of_section`): the cut must be the same at three places
+  along it. An ellipse is one sketch entity with two radii, two walls and
+  two half circles are a slot with `_W` and `_L`.
+- **A tool that makes more than its lump** (`plan/refine.rs`). A lump that
+  adds and has no tool is tried as the outline its walls enclose, pushed as
+  far as the lump goes; a tool kept although it missed some of its lump is
+  looked at again. Where all of the lump is in the tool and less than half
+  of the tool is beside the body, the tool is joined to the base before the
+  lumps the base has too much are read, so a flange's bolt holes or a
+  boss's bore get rows of their own. Faces of such lumps that lie on the
+  tool are explained like faces on the base.
+- **Equal lumps that are no turn of one another** (mirrored, as the two
+  flanges of a half casing) are sorted apart (`refine::kinds`): equal
+  volume, area and distance from the axis is not yet a row.
+- **Equal bodies** at unequal pitch are one pattern for each run of equal
+  pitch (`<Body>_Count1`, `<Body>_Angle2`, …); every copy is measured
+  against the imported body at its place, and where one is not it the
+  others are converted one by one. Bodies with parallel axes and no common
+  one in the file (bolts without their flange) are taken about the line
+  through the middle of their places.
+- Not made: a prism between two walls it does not end squarely on, where
+  no meridian area lies between them (a leaned strut between two cones
+  needs an extrude up to the walls); a `_Lean` value for a direction that
+  is neither along nor square to the axis (such a prism is built on a
+  fixed plane).
