@@ -84,9 +84,10 @@ impl Recogniser for FreeForms {
             return Ok(None);
         }
         let mark = lab.mark();
-        let found = revive(bench, lab, lump)
-            .ok()
-            .and_then(|alive| frozen(bench, lab, lump, &alive));
+        let found = revive(bench, lab, lump).ok().and_then(|alive| {
+            super::sweep::strut(bench, lab, lump, own, &alive)
+                .or_else(|| frozen(bench, lab, lump, &alive))
+        });
         lab.back(mark)?;
         Ok(found.map(|(tool, measured)| Proposal {
             tools: vec![tool],

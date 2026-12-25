@@ -11,6 +11,7 @@ pub mod freeform;
 pub mod frozen;
 pub mod hole;
 pub mod prism;
+pub mod sweep;
 pub mod turned;
 
 use crate::arrangement::P2;
@@ -31,6 +32,7 @@ pub enum Tool {
     Prism(Box<Prism>),
     Turned(Box<Turned>),
     Frozen(Box<frozen::Frozen>),
+    Strut(Box<sweep::Strut>),
 }
 
 impl Tool {
@@ -40,6 +42,7 @@ impl Tool {
             Tool::Prism(p) => &**p,
             Tool::Turned(t) => &**t,
             Tool::Frozen(f) => &**f,
+            Tool::Strut(s) => &**s,
         }
     }
 }
