@@ -30,7 +30,8 @@ from ..core.foamenv import FoamInstallation, to_native_path, find_paraview
 from ..core.integrals import (surface_report, volume_report, mesh_statistics, fluent_table,
                               SURFACE_REPORTS, VOLUME_REPORTS)
 from ..core.logparse import TIME_HEADER, SolverLogParser, ordered_labels, table_header, table_row
-from ..core.model import (STOCK_CHT_SOLVERS, CaseModel, BoundaryCondition, CellZone, Material, ReportDefinition,
+from ..core.model import (SIMPLE_SPRAY_SOLVERS, STOCK_CHT_SOLVERS, CaseModel,
+                          BoundaryCondition, CellZone, Material, ReportDefinition,
                           PROJECT_FILE, guess_zone_type)
 from ..core.postfields import PostContext, compute, quantity
 from ..core.runner import FoamRunner, FoamJob
@@ -897,7 +898,7 @@ class MainWindow(FGMActions, QMainWindow):
             if w.spray:
                 add("constant/sprayCloudProperties", "sprayCloudProperties",
                     w.spray_cloud_properties(), loc="constant")
-            if w.solver == "simpleSprayFGMFOAM":
+            if w.solver in SIMPLE_SPRAY_SOLVERS:
                 add("constant/fgmIgnitionProperties", "fgmIgnitionProperties",
                     w.ignition_properties(), loc="constant")
         elif w.vof_on:
@@ -2155,7 +2156,7 @@ class MainWindow(FGMActions, QMainWindow):
         self._live_snapshot = None
         # Detect support in the selected native binary so older installations
         # retain their existing write-and-stop behavior.
-        if self.inst.windows_binaries and w.solver in {"simpleSprayFGMFOAM", "sprayFGMFoam"}:
+        if self.inst.windows_binaries and w.solver in {*SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam"}:
             try:
                 binary = self.inst.exe(w.solver).read_bytes()
                 self._memory_pause = b"oscarMemoryPause" in binary

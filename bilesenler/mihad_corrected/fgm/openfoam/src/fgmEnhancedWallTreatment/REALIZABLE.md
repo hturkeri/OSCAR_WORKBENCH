@@ -60,17 +60,31 @@ nut = w*Cmu_realizable*k²/epsilon + (1-w)*nut_inner
 
 Buradaki **CmuInner=0.09 yalnız iç bölge uzunluk/viskozite kapanışına aittir**.
 Dış bölge Cmu'su değildir. `w` mevcut tanh geçiş fonksiyonudur. Epsilon,
-taşınım çözümünden sonra k denkleminden önce iç bölgeyle harmanlanır;
-başlangıç alanına da bu kapanış uygulanır. Nut tüm alanda realizable değerle
+iç bölge kapanışıyla **denklem satırında, çözümden önce** harmanlanır. Nut tüm alanda realizable değerle
 güncellenir, ardından iç hücrelerde ve bağlı olmayan sınır yüzlerinde
 harmanlanır; son olarak duvar koşulları uygulanır. Böylece girişin duvara
 yakın yüzlerinde de aynı kapanış kullanılır.
 Duvar komşuluğunda k üretimi mevcut harmanlanmış hız yasasının türevini kullanır.
 
-Epsilon alanı her çözümden sonra cebirsel iç-bölge kapanışıyla harmanlandığı
-için ham epsilon taşınım artığı sıfıra inmeyebilir. Yakınsamayı yalnız bu
-artıkla değerlendirmeyin; U/k/ha artıkları, alanların durağanlığı ve kütle/
-enerji dengeleri birlikte denetlenmelidir.
+### Epsilon eşleştirmesi, üretim ve pozitiflik (iki EWT modelinde de)
+
+Eskiden taşınım denklemi çözülüyor, ardından iç hücrelerin epsilon'u cebirsel
+değerle değiştiriliyordu. Komşu hücreler çözüm sırasında başka bir epsilon
+gördüğü için ham epsilon artığı bir tabanda takılıyordu. Şimdi her satır
+`w (A eps - b) + (1-w) D (eps - eps_inner) = 0` olarak kuruluyor ve artık
+sıfıra iniyor. Kaynak: r11 paketi (r7–r10 düzeltmeleri).
+
+- Standart modelde epsilon üretimi `C1 G epsilon/k`: G, harmanlanmış gerçek
+  `nut` ile hesaplanır. Eski `C1 Cmu k` biçimi yalnız harmanlanmamış
+  `nut = Cmu k²/epsilon` için doğruydu.
+- Realizable modelde C1 ve epsilon üretimi, k üretimiyle aynı duvar kaymasını kullanır.
+- `positiveTransport` (varsayılan true): negatif k/epsilon üretebilecek matris
+  katsayıları önceki iterasyona ertelenir; yakınsamış çözüm değişmez.
+- `implicitEpsilonBlending` (varsayılan true): false yalnız eski harmanlama
+  sırasını açar, karşılaştırma içindir; üretim düzeltmeleri açık kalır.
+- Epsilon matrisi asimetriktir: `smoothSolver`/`symGaussSeidel` ya da `PBiCGStab`
+  kullanın, `PCG` kullanmayın. Arayüz smoothSolver yazar.
+- Sonlu olmayan k/epsilon/nu ya da sıfır duvar mesafesinde çözücü hücreyi yazıp durur.
 
 `writeEWTDiagnostics true`, çıktı zamanlarında boyutsuz `ewtCmu` alanını yazar:
 bu, iç/dış ağırlıkla harmanlanmış katsayı değil, dış bölgenin değişken Cmu'sudur.

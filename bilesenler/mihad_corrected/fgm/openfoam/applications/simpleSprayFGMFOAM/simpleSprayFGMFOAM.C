@@ -14,6 +14,9 @@
 #include "SLGThermo.H"
 #include "fgmSprayCloud.H"
 #include "radiationModel.H"
+#ifdef FGM_RHO_THERMO
+#include "pressureControl.H"
+#endif
 #include "FGMIgnition.H"
 #include "FGMProgressSource.H"
 // FGMEqns.H is also used by CHT solvers, which do not enable this feature.
@@ -60,10 +63,13 @@ int main(int argc,char *argv[])
         }
         // The table state of the previous ha step carries over unchanged.
         // Only an active ignition window rewrites Z, Zvar, C and ha here.
+        // rho keeps its relaxed, limited value from the last pEqn, as in every
+        // iteration without ignition: spray, momentum and the pEqn mass flux
+        // must not see an unrelaxed density only because ignition is active.
+        // pEqn.H takes the new psi into rho through rho.relax().
         if (ignition.active())
         {
             thermo.correct();
-            rho=thermo.rho();
         }
         parcels.evolve();
         parcels.updateFGMSources(Zmean);

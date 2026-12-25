@@ -30,7 +30,7 @@ from pathlib import Path
 
 from .dictio import Raw, fnum, vec, uniform, write_foam_file, foam_file
 from .model import (CaseModel, BoundaryCondition, Material, FGM_SOLVERS, FGM_SOLVER_INFO,
-                    FGM_CHT_SOLVERS, STOCK_CHT_SOLVERS)
+                    SIMPLE_SPRAY_SOLVERS, FGM_CHT_SOLVERS, STOCK_CHT_SOLVERS)
 from . import polymesh
 from . import decomposition
 from . import debugmode
@@ -41,8 +41,8 @@ from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
 
-SPRAY_SOLVERS = ("simpleSprayFGMFOAM", "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
-STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", "simpleSprayFGMFOAM",
+SPRAY_SOLVERS = (*SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam", "chtMultiRegionSimpleSprayFGMFoam")
+STEADY_SOLVERS = ("simpleFoam", "rhoSimpleFoam", "buoyantSimpleFoam", *SIMPLE_SPRAY_SOLVERS,
                   "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionSimpleFoam")
 TAB_COEFFS = {"solveOscillationEq": "yes", "y0": 0, "yDot0": 0, "Cmu": 10, "Comega": 8,
               "WeCrit": 12, "SMDCalculationMethod": "method2"}
@@ -186,9 +186,9 @@ class CaseWriter:
         ig = self.m.models.ignition
         tracking = self.m.models.dpm.unsteady_tracking
         if tracking is None:
-            tracking = self.solver == "simpleSprayFGMFOAM"
+            tracking = self.solver in SIMPLE_SPRAY_SOLVERS
         return tracking or (ig.enabled and
-                                                       self.solver == "simpleSprayFGMFOAM")
+                                                       self.solver in SIMPLE_SPRAY_SOLVERS)
 
     @property
     def liquid(self) -> str:
@@ -442,7 +442,7 @@ class CaseWriter:
     # ================================================================== #
     @staticmethod
     def recommended_controls(solver: str, coupling: str = "SIMPLE") -> dict:
-        if solver in ("simpleSprayFGMFOAM", "chtMultiRegionSimpleSprayFGMFoam"):
+        if solver in (*SIMPLE_SPRAY_SOLVERS, "chtMultiRegionSimpleSprayFGMFoam"):
             return dict(urf_pressure=0.3, urf_momentum=0.5, urf_energy=0.5,
                         urf_turbulence=0.5, urf_density=0.7, urf_species=0.5,
                         momentum_predictor=True)
@@ -699,9 +699,9 @@ class CaseWriter:
             msgs.append(("warning", f"{s} supports the standard SIMPLE scheme only: SIMPLE is "
                                     "used instead of SIMPLEC."))
         ig = m.models.ignition
-        if ig.enabled and s != "simpleSprayFGMFOAM":
+        if ig.enabled and s not in SIMPLE_SPRAY_SOLVERS:
             msgs.append(("error", "Spark ignition (timed FGM ignition) is available with "
-                                  "simpleSprayFGMFOAM only."))
+                                  "simpleSprayFGMFOAM / rhoSimpleSprayFGMFOAM only."))
         if m.models.viscous.near_wall == "enhanced" and not (
                 m.models.viscous.model == "k-epsilon" and
                 m.models.viscous.ke_variant in ("standard", "realizable")):
@@ -852,7 +852,7 @@ class CaseWriter:
         elif (c / "sprayCloudProperties").exists():
             (c / "sprayCloudProperties").unlink()
         ig = c / "fgmIgnitionProperties"
-        if self.solver == "simpleSprayFGMFOAM":
+        if self.solver in SIMPLE_SPRAY_SOLVERS:
             write_foam_file(ig, "fgmIgnitionProperties", body=self.ignition_properties(),
                             location=loc, version=ver)
         elif ig.exists():
@@ -988,7 +988,7 @@ class CaseWriter:
         duration = max(j.duration, 1e-12)
         return {"type": "coneInjection", "SOI": fnum(j.start_time),
                 "massFlowRate": f"constant {fnum(j.mass_flow)}",
-                "massTotal": fnum(j.mass_flow if transient and self.solver == "simpleSprayFGMFOAM"
+                "massTotal": fnum(j.mass_flow if transient and self.solver in SIMPLE_SPRAY_SOLVERS
                                   else j.mass_flow * duration),
                 "parcelBasisType": "mass",
                 "positionAxis": Raw(f"(({vec(j.position)} {vec(n)}))"),
