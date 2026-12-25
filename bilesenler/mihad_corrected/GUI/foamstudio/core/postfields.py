@@ -19,6 +19,7 @@ class PostContext:
     operating_pressure: float = 101325.0
     cp: float = 1006.0
     fgm: bool = False
+    phases: tuple | None = None             # VOF: rho, mu of the liquid, then of the gas
 
 
 def _mag(u):
@@ -32,7 +33,15 @@ def _rho(get, ctx):
     r = get("fgm_rho_kg_m3")
     if r is not None:
         return r
+    if ctx.phases:
+        return _mix(get, ctx, 0)
     return None if ctx.fgm else ctx.rho
+
+
+def _mix(get, ctx, i):
+    """VOF mixture density (i = 0) or viscosity (i = 1)."""
+    a = get("alpha.liquid")
+    return None if a is None else a * ctx.phases[i] + (1 - a) * ctx.phases[i + 2]
 
 
 def _p_static(get, ctx):
@@ -41,6 +50,8 @@ def _p_static(get, ctx):
         return None
     if ctx.incompressible:
         return p * ctx.rho
+    if ctx.phases:                          # interFoam pressures are gauge
+        return p
     return p - ctx.operating_pressure
 
 
@@ -50,6 +61,8 @@ def _p_abs(get, ctx):
         return None
     if ctx.incompressible:
         return p * ctx.rho + ctx.operating_pressure
+    if ctx.phases:
+        return p + ctx.operating_pressure
     return p
 
 
@@ -106,6 +119,9 @@ def _visc_ratio(get, ctx):
             mu = get("thermo:mu")
         rho = _rho(get, ctx)
         return None if mu is None or rho is None else nut * rho / mu
+    if ctx.phases:
+        rho, mu = _rho(get, ctx), _mix(get, ctx, 1)
+        return None if rho is None or mu is None else nut * rho / mu
     return nut / ctx.nu
 
 
@@ -123,6 +139,9 @@ QUANTITIES = [
     ("Pressure", "p_rgh", "p_rgh (OpenFOAM)", "Pa", _field("p_rgh"), ("p_rgh",)),
     ("Pressure", "p-raw", "p (OpenFOAM field)", "", _field("p"), ("p",)),
     ("Density", "density", "Density", "kg/m3", _field("rho"), ("rho",)),
+    ("Phases", "vof-liquid", "Volume Fraction (liquid)", "", _field("alpha.liquid"),
+     ("alpha.liquid",)),
+    ("Density", "density-vof", "Density (VOF mixture)", "kg/m3", _rho, ("alpha.liquid",)),
     ("Velocity", "velocity-magnitude", "Velocity Magnitude", "m/s", _vel_mag, ("U",)),
     ("Velocity", "x-velocity", "X Velocity", "m/s", _comp(0), ("U",)),
     ("Velocity", "y-velocity", "Y Velocity", "m/s", _comp(1), ("U",)),

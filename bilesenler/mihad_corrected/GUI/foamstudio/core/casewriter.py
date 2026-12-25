@@ -11,6 +11,7 @@ Density-based                rhoCentralFoam
 Energy off                   incompressible solver, kinematic p = p_gauge/rho
 Energy on                    heRhoThermo solver, absolute p = p_op + p_gauge
 Gravity + Energy             buoyant* solver with p_rgh
+Multiphase > VOF             interFoam (liquid + gas), see :mod:`.vof`
 velocity-inlet               surfaceNormalFixedValue / fixedValue
 mass-flow-inlet              flowRateInletVelocity (massFlowRate)
 pressure-inlet               totalPressure + pressureInletOutletVelocity
@@ -34,6 +35,7 @@ from . import polymesh
 from . import decomposition
 from . import debugmode
 from . import wallthermal
+from . import vof
 from .meshreplace import result_paths
 from ..fgmengine.liquid_names import clean_liquid_name
 from .fgmtable import FGMTable, TableError, pressures_match
@@ -108,6 +110,10 @@ class CaseWriter:
     @property
     def fgm(self) -> bool:
         return self.m.models.fgm_on
+
+    @property
+    def vof_on(self) -> bool:
+        return self.m.models.vof_on and not self.fgm
 
     def fgm_solver(self) -> str:
         s = self.m.general.fgm_solver
@@ -195,6 +201,8 @@ class CaseWriter:
         g = self.m.general
         if self.fgm:
             return self.fgm_solver()
+        if self.vof_on:
+            return vof.SOLVER
         if g.solver_type == "density-based":
             return "rhoCentralFoam"
         steady = g.time == "steady"
@@ -222,8 +230,8 @@ class CaseWriter:
 
     @property
     def buoyant(self) -> bool:
-        # OpenFOAM's CHT solvers solve p_rgh in the fluid regions, with or without gravity.
-        return self.solver.startswith("buoyant") or self.solver in STOCK_CHT_SOLVERS
+        # OpenFOAM's CHT solvers and interFoam solve p_rgh, with or without gravity.
+        return self.solver.startswith("buoyant") or self.solver in STOCK_CHT_SOLVERS or self.vof_on
 
     @property
     def steady(self) -> bool:
@@ -257,6 +265,8 @@ class CaseWriter:
             if self.spray:
                 f.append("Ydefault.carrier")
             return f
+        if self.vof_on:
+            return ["U", "p", "p_rgh", vof.ALPHA] + self.turbulence_fields()
         f = ["U", "p"]
         if self.buoyant:
             f.append("p_rgh")
@@ -272,6 +282,8 @@ class CaseWriter:
     # ================================================================== #
     @property
     def mat(self) -> Material:
+        if self.vof_on:
+            return vof.phase(self.m, vof.LIQUID)
         return self.m.fluid
 
     # FGM state of a boundary zone / of the initial field (Fluent inputs)
@@ -308,6 +320,8 @@ class CaseWriter:
             if r is None or not math.isfinite(r) or r <= 0:
                 raise TableError("PDF table density is unavailable or invalid; generate/import a valid PDF table.")
             return r
+        if self.vof_on and bc is not None:
+            return vof.mixture(self.m, vof.fraction(bc))[0]
         mat = self.mat
         if mat.density_method in ("ideal-gas", "incompressible-ideal-gas") or \
                 self.solver == "rhoCentralFoam":
@@ -323,6 +337,9 @@ class CaseWriter:
             if mu is None or rho is None or not math.isfinite(mu) or not math.isfinite(rho) or mu <= 0 or rho <= 0:
                 raise TableError("PDF table viscosity/density is unavailable or invalid; generate/import a valid PDF table.")
             return mu / rho
+        if self.vof_on and bc is not None:
+            rho, mu = vof.mixture(self.m, vof.fraction(bc))
+            return mu / rho
         mat = self.mat
         mu = mat.mu
         if mat.viscosity_method == "sutherland" and mat.sutherland_as > 0:
@@ -334,6 +351,8 @@ class CaseWriter:
         """OpenFOAM pressure value for a Fluent gauge pressure [Pa]."""
         if self.incompressible:
             return gauge / self.mat.density
+        if self.vof_on:
+            return gauge
         return self.m.general.operating_pressure + gauge
 
     def ref_velocity(self, bc: BoundaryCondition | None = None) -> float:
@@ -383,7 +402,7 @@ class CaseWriter:
         """k, epsilon, omega, nuTilda and mixing length for a boundary zone."""
         U = max(abs(self.ref_velocity(bc)), 1e-6)
         I = bc.turb_intensity / 100.0
-        nu = self.nu_ref(bc.temperature, bc if self.fgm else None)
+        nu = self.nu_ref(bc.temperature, bc if self.fgm or self.vof_on else None)
         out = {"I": I, "L": None}
         if bc.turb_spec == "values":
             out.update(k=bc.k_value, epsilon=bc.eps_value, omega=bc.omega_value,
@@ -423,7 +442,7 @@ class CaseWriter:
         if solver == "chtMultiRegionSimpleFoam":
             return dict(urf_pressure=0.3, urf_momentum=0.7, urf_energy=0.9,
                         urf_turbulence=0.7, urf_density=1.0, momentum_predictor=True)
-        if solver == "chtMultiRegionFoam":
+        if solver in ("chtMultiRegionFoam", vof.SOLVER):
             return dict(urf_pressure=1.0, urf_momentum=1.0, urf_energy=1.0,
                         urf_turbulence=1.0, urf_density=1.0, momentum_predictor=True)
         if solver.startswith("buoyant"):
@@ -455,8 +474,11 @@ class CaseWriter:
             msgs.append(("error", "No mesh has been read (File > Import > Mesh)."))
         if m.models.viscous.near_wall == "enhanced" and not self.ewt:
             msgs.append(("error", "Enhanced Wall Treatment requires standard or realizable k-epsilon."))
-        mat = self.mat
-        if mat.density_method in ("ideal-gas", "incompressible-ideal-gas", "boussinesq") \
+        if self.vof_on:
+            msgs += vof.check(self)
+        mat = self.m.fluid
+        if not self.vof_on and \
+                mat.density_method in ("ideal-gas", "incompressible-ideal-gas", "boussinesq") \
                 and not m.models.energy:
             msgs.append(("error", f"Density method '{mat.density_method}' of material "
                                   f"'{mat.name}' requires the Energy equation."))
@@ -470,7 +492,7 @@ class CaseWriter:
         if m.general.time == "steady" and m.methods.p_v_coupling == "PISO":
             msgs.append(("warning", "PISO is a transient scheme; SIMPLE will be used for the "
                                     "steady run."))
-        if m.general.gravity and not m.models.energy:
+        if m.general.gravity and not m.models.energy and not self.vof_on:
             msgs.append(("info", "Gravity without the energy equation has no effect on "
                                  "incompressible flow (hydrostatic pressure is absorbed in p)."))
         if mat.density_method == "boussinesq" and not m.general.gravity:
@@ -488,10 +510,12 @@ class CaseWriter:
             if missing:
                 msgs.append(("warning", "Boundary conditions for zones not in mesh: "
                              + ", ".join(missing)))
-        if m.models.radiation != "off" or m.models.multiphase != "off":
-            msgs.append(("warning", "Radiation / multiphase models are not written "
-                                    "by this version and will be ignored."))
+        if m.models.radiation != "off":
+            msgs.append(("warning", "Radiation models are not written by this version and will "
+                                    "be ignored."))
         if self.fgm:
+            if m.models.vof_on:
+                msgs.append(("error", "VOF cannot be combined with the FGM species model."))
             msgs += self.check_fgm()
         elif m.models.dpm.enabled:
             msgs.append(("error", "The Discrete Phase (spray) model needs the Partially Premixed "
@@ -760,6 +784,9 @@ class CaseWriter:
         for stale in ("fgmProperties", "sprayCloudProperties", "fgmIgnitionProperties"):
             if (c / stale).exists():
                 (c / stale).unlink()
+        if self.vof_on:
+            vof.write_constant(self)
+            return
         if self.incompressible:
             write_foam_file(c / "transportProperties", "transportProperties",
                             body={"transportModel": "Newtonian",
@@ -974,6 +1001,11 @@ class CaseWriter:
                 "energy": energy, "region": region}
 
     def turbulence_properties(self) -> dict:
+        body = self._turbulence_model()
+        # Turbulence equations with the mixture density (rhoPhi), as in the VOF validation.
+        return {"density": "variable", **body} if self.vof_on else body
+
+    def _turbulence_model(self) -> dict:
         v = self.m.models.viscous
         if v.near_wall == "enhanced" and v.model == "k-epsilon" and \
                 v.ke_variant in ("standard", "realizable"):
@@ -1285,6 +1317,8 @@ class CaseWriter:
             body["adjustTimeStep"] = "yes" if run.adaptive else "no"
             body["maxCo"] = fnum(run.max_courant)
             body["maxDeltaT"] = fnum(run.max_delta_t)
+            if self.vof_on:
+                body["maxAlphaCo"] = fnum(self.m.models.vof.max_alpha_courant)
         libs = []
         if self.cht and self.fgm:
             body["nCouplingCorrectors"] = self.cht_iterations
@@ -1293,8 +1327,10 @@ class CaseWriter:
         if self.m.models.viscous.turbulent or self.cht:
             # decomposePar / reconstructPar (Windows derlemesinde genericPatchFields yok) duvar fonksiyonu
             # sınır türlerini (kqRWallFunction ...) ancak türbülans kütüphanesi yüklüyse okuyabilir.
-            libs.append(self.lib_name("incompressibleTurbulenceModels" if self.incompressible
+            libs.append(self.lib_name("incompressibleTurbulenceModels" if self.incompressible or self.vof_on
                                       else "compressibleTurbulenceModels"))
+        if self.vof_on and self.m.models.vof.wall_adhesion:
+            libs.append(self.lib_name("twoPhaseProperties"))      # contact angle patches
         if self.ewt:
             libs.append(self.lib_name("fgmEnhancedWallTreatment"))
         if self.windows and self.m.run.cores > 1 and self.decomposition_method == "scotch":
@@ -1427,14 +1463,14 @@ class CaseWriter:
         f = self.foam_field_for_report(rep.quantity)
         op = rep.operation
         if op == "mass-flow-rate":
-            return "sum", "phi", None
+            return "sum", "rhoPhi" if self.vof_on else "phi", None
         if op == "volume-flow-rate":
             return "sum", "phi", None
         mapping = {"area-weighted-average": "areaAverage", "integral": "areaIntegrate",
                    "max": "max", "min": "min", "sum": "sum", "facet-average": "average",
                    "uniformity-index": "uniformity", "area": "areaIntegrate"}
         if op == "mass-weighted-average":
-            return "weightedAverage", f, "phi"
+            return "weightedAverage", f, "rhoPhi" if self.vof_on else "phi"
         return mapping.get(op, "areaAverage"), f, None
 
     # ------------------------------------------------------------------ #
@@ -1506,9 +1542,11 @@ class CaseWriter:
                                   "div(phi,omega)": self._conv(me.turbulence, "omega"),
                                   "div(phi,nuTilda)": self._conv(me.turbulence, "nuTilda"),
                                   "div(((rho*nuEff)*dev2(T(grad(U)))))": "Gauss linear"}
-        return body
+        return vof.fv_schemes(self, body) if self.vof_on else body
 
     def fv_solution(self) -> dict:
+        if self.vof_on:
+            return vof.fv_solution(self)
         c = self.m.controls
         me = self.m.methods
         pf = self.pressure_field
@@ -1701,6 +1739,7 @@ class CaseWriter:
         "U": ("volVectorField", "[0 1 -1 0 0 0 0]"),
         "p": ("volScalarField", None),
         "p_rgh": ("volScalarField", "[1 -1 -2 0 0 0 0]"),
+        vof.ALPHA: ("volScalarField", "[0 0 0 0 0 0 0]"),
         "T": ("volScalarField", "[0 0 0 1 0 0 0]"),
         "k": ("volScalarField", "[0 2 -2 0 0 0 0]"),
         "epsilon": ("volScalarField", "[0 2 -3 0 0 0 0]"),
@@ -1747,6 +1786,7 @@ class CaseWriter:
             "U": list(i.velocity),
             "p": self.p_value(i.gauge_pressure),
             "p_rgh": self.p_value(i.gauge_pressure),
+            vof.ALPHA: i.volume_fraction,
             "T": i.temperature,
             "k": max(i.k, 1e-12),
             "epsilon": max(i.epsilon, 1e-12),
@@ -1802,7 +1842,7 @@ class CaseWriter:
             (d / f).write_text(self.field_text(f), encoding="utf-8", newline="\n")
         # remove stale fields of models that were switched off
         for stale in ("p_rgh", "T", "k", "epsilon", "omega", "nut", "nuTilda", "alphat",
-                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier"):
+                      "Zmean", "Zvar", "C", "ha", "Ydefault.carrier", vof.ALPHA):
             if stale not in wanted and (d / stale).exists():
                 (d / stale).unlink()
 
@@ -1860,6 +1900,8 @@ class CaseWriter:
         if ztype in ("empty", "cyclic", "wedge", "constraint"):
             return {"type": pt.type}
 
+        if self.vof_on and (entry := vof.boundary_entry(self, f, bc)) is not None:
+            return entry
         tv = self.turbulence_values(bc) if (bc.is_inlet or bc.is_outlet) else {}
         T_in = bc.temperature
         if self.fgm and f in ("T", "Zmean", "Zvar", "C", "ha", "Ydefault.carrier"):
