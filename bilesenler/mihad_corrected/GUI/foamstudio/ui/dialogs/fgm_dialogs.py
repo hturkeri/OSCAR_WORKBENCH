@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayou
                                QCompleter, QDoubleSpinBox)
 
 from ...core.model import (FGMModel, DPMModel, Injection, IgnitionModel, FGM_SOLVERS,
-                           FGM_SOLVER_INFO)
+                           FGM_SOLVER_INFO, STRAINED_FLAME, DIFFUSION_FLAME)
 from ...core.casewriter import OPENFOAM_LIQUIDS
 from ...fgmengine.liquid_names import clean_liquid_name
 from ...core import fgmlink
@@ -38,13 +38,20 @@ Chemistry: Cantera mechanism (YAML; gri30.yaml is built in), fuel and oxidizer
 stream compositions (mole fractions, SPECIES:value,...) and temperatures. The
 table is generated at the operating pressure (Operating Conditions).
 
-Flamelet: strained premixed laminar flamelets (fresh mixture against its own
-equilibrium products, unity Lewis number) are solved on the mixture fraction
-grid with MiChem, the built-in enthalpy-conserving flame solver: total enthalpy is held
-at its inlet value along every flame. Cantera only supplies thermodynamic,
-transport and reaction-rate data. Every flamelet between pure oxidizer and pure
-fuel is solved; none is interpolated from its neighbours, and the table is not
-written if one fails. Heat
+Flamelet: two flamelet types, both solved with MiChem, the built-in flame
+solver that holds total enthalpy exactly (Cantera only supplies thermodynamic,
+transport and reaction-rate data; unity Lewis number).
+  Premixed: strained premixed flamelets (fresh mixture against its own
+  equilibrium products), one per mixture fraction point. Every flamelet
+  between pure oxidizer and pure fuel is solved; none is interpolated from its
+  neighbours, and the table is not written if one fails.
+  Diffusion: fuel and oxidizer meet by diffusion (flamelet equations in
+  mixture-fraction space). Steady flamelets are solved from the lowest scalar
+  dissipation rate (closest to equilibrium) up to extinction; from there the
+  extinguishing flamelet supplies the partially burnt states down to the
+  unburnt mixture. Use it when fuel and air enter separately (jet and spray
+  flames); premixed flamelets overpredict CO and H2 on the rich side there.
+Heat
 loss / gain levels extend the manifold in normalized enthalpy eta in [-1, 1].
 The progress variable is defined here as C = sum(w_i Y_i).
 "Calculate FGM" runs fgm.py.
@@ -179,11 +186,18 @@ class SpeciesModelDialog(FluentDialog):
         self.mech_info.setWordWrap(True)
         self.mech_info.setStyleSheet("color:#555;")
         fl.addRow("", self.mech_info)
-        self.flame_type = QLabel("MiChem (strained premixed flamelets, enthalpy-conserving)")
-        self.flame_type.setToolTip("MiHAD Corrected generates the manifold only with MiChem, its own "
-                                   "laminar flame solver.\nProjects saved with another flamelet "
-                                   "type are generated with MiChem as well.")
-        fl.addRow("Flamelet Solver", self.flame_type)
+        self.flame_type = combo([(STRAINED_FLAME, "Premixed (MiChem strained premixed flamelets)"),
+                                 (DIFFUSION_FLAME, "Diffusion (MiChem diffusion flamelets)")],
+                                f.flame_type)
+        self.flame_type.setToolTip(
+            "Both types are solved with MiChem, the built-in enthalpy-conserving flame solver.\n"
+            "Premixed: fresh mixture against its own equilibrium products, one flame per "
+            "mixture fraction point.\n"
+            "Diffusion: fuel and oxidizer meet by diffusion; steady flamelets up to extinction, "
+            "then the extinguishing flamelet down to the unburnt mixture.\n"
+            "Changing the type changes the table: run Calculate FGM and Calculate PDF Table again.")
+        self.flame_type.currentIndexChanged.connect(self._flame_type_changed)
+        fl.addRow("Flamelet Type", self.flame_type)
         self.table_note = QLabel(fgmlink.existing_table_note(*self.mw.fgm_paths(f)))
         self.table_note.setWordWrap(True)
         self.table_note.setStyleSheet("color:#555;")
@@ -248,12 +262,20 @@ class SpeciesModelDialog(FluentDialog):
         self.strain = NumEdit(f.counterflow_k)
         self.strain.setToolTip("K = -du/dx on the fresh-mixture side (axisymmetric stagnation "
                                "flow).\nThe flame domain is sized by the solver.")
-        fl.addRow("Strain Rate", with_unit(self.strain, "1/s"))
+        fl.addRow("Strain Rate (premixed)", with_unit(self.strain, "1/s"))
+        self.chi_min = NumEdit(f.diffusion_chi_min)
+        self.chi_min.setToolTip("Scalar dissipation rate at Zst of the first steady diffusion "
+                                "flamelet: the state closest to equilibrium, c = 1 of the table.\n"
+                                "Flamelets follow from here up to extinction. If no steady flamelet "
+                                "exists this low, the lowest one found is used and reported in the log.")
+        fl.addRow("Lowest Scalar Dissipation Rate (diffusion)", with_unit(self.chi_min, "1/s"))
         self.slope = NumEdit(f.slope)
         self.curve = NumEdit(f.curve)
-        fl.addRow("Grid Refinement Slope", self.slope)
-        fl.addRow("Grid Refinement Curvature", self.curve)
+        fl.addRow("Grid Refinement Slope (premixed)", self.slope)
+        fl.addRow("Grid Refinement Curvature (premixed)", self.curve)
         self.tout = NumEdit(f.flame_timeout)
+        self.tout.setToolTip("Premixed: per flamelet. Diffusion: the whole flamelet family may take "
+                             "10 times this limit.")
         fl.addRow("Time Limit per Flamelet", with_unit(self.tout, "s"))
         self.cpu = NumEdit(f.max_cpu, integer=True)
         self.cpu.setToolTip("Flamelets are solved in parallel. Processes beyond the number of "
@@ -277,6 +299,16 @@ class SpeciesModelDialog(FluentDialog):
         v.addLayout(h)
         v.addStretch(1)
         self.tabs.addTab(w, "Flamelet")
+        self._flame_type_changed()
+
+    def _flame_type_changed(self, *_):
+        """Only the parameters of the selected flamelet type can be edited."""
+        if not hasattr(self, "chi_min"):
+            return
+        diffusion = self.flame_type.currentData() == DIFFUSION_FLAME
+        self.chi_min.setEnabled(diffusion)
+        for widget in (self.strain, self.slope, self.curve):
+            widget.setEnabled(not diffusion)
 
     def _build_table(self):
         f = self.f
@@ -558,7 +590,9 @@ class SpeciesModelDialog(FluentDialog):
         f.defect_number = int(self.dn.value())
         f.temperature_rise = self.trise.value()
         f.minimum_temperature = self.tmin.value()
+        f.flame_type = self.flame_type.currentData()
         f.counterflow_k = self.strain.value()
+        f.diffusion_chi_min = self.chi_min.value()
         f.slope = self.slope.value()
         f.curve = self.curve.value()
         f.flame_timeout = self.tout.value()

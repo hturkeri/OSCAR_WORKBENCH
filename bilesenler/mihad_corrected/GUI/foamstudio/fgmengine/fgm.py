@@ -1,4 +1,4 @@
-"""Generate a Z,c,enthalpy-defect manifold from Cantera premixed flames."""
+"""Generate a Z,c,enthalpy-defect manifold from laminar premixed flames or diffusion flamelets."""
 from dataclasses import dataclass, asdict
 from pathlib import Path
 import argparse
@@ -13,7 +13,11 @@ from equilibrium_report import compare_temperatures, write_report
 
 
 STRAINED = 'strained-premixed'   # MiChem flame solver (laminar_flame.py), total enthalpy conserved exactly
-FLAME_TYPES = ('free', 'counterflow-premixed', STRAINED)
+DIFFUSION = 'diffusion'          # MiChem diffusion flamelets (diffusion_flamelet.py): steady + extinguishing
+FLAME_TYPES = ('free', 'counterflow-premixed', STRAINED, DIFFUSION)
+# Diffusion flamelets (see diffusion_manifold).
+DIFFUSION_SNAPSHOT_K = 40.       # largest temperature change between two neighbouring flamelet states
+DIFFUSION_TIME_FACTOR = 10.      # time limit of the whole flamelet family, in units of flame_timeout
 
 
 @dataclass
@@ -37,6 +41,7 @@ class Config:
     temperature_rise: float = 500.0
     flame_type: str = 'counterflow-premixed'
     counterflow_k: float = 500.0
+    diffusion_chi_min: float = 0.01
     max_cpu: int = 10
 
     def validate(self):
@@ -45,6 +50,8 @@ class Config:
             raise ValueError('flame_type must be one of: '+', '.join(FLAME_TYPES))
         if not np.isfinite(self.counterflow_k) or self.counterflow_k <= 0:
             raise ValueError('counterflow_k must be finite and positive [1/s]')
+        if not np.isfinite(self.diffusion_chi_min) or self.diffusion_chi_min <= 0:
+            raise ValueError('diffusion_chi_min must be finite and positive [1/s]')
         legacy = {k: v for k, v in asdict(self).items() if k in BaseConfig.__dataclass_fields__}
         BaseConfig(**legacy).validate()
         if isinstance(self.z_count, bool) or not isinstance(self.z_count,int) or self.z_count < 3:
@@ -584,6 +591,189 @@ def _strained_results(jobs, z, z_st, out, workers):
         yield iz, accepted_values, accepted, '', first_seconds+seconds, messages
 
 
+def diffusion_node(gas, config, weights, z, target_h, c, eta, Y_states, T_states):
+    """Table of one Z node from the states of a diffusion flamelet family: (values, summary).
+
+    Y_states, T_states: composition and temperature of every state at this Z,
+    ordered from the lowest scalar dissipation rate (burnt) to the frozen mixture.
+    C_b is the progress variable of the first state, C_u that of the mixture.
+    States are kept while C falls from one to the next, so c identifies a state;
+    between them composition is interpolated linearly in C. Temperature,
+    properties and the progress source are then evaluated at h = h(Z) from that
+    composition, exactly as for the premixed flames.
+    """
+    vector = np.zeros(gas.n_species)
+    for i, w in weights.items():
+        vector[i] = w
+    C = Y_states@vector
+    last = len(C)-1
+    keep = [0]
+    for j in range(1, last):
+        if C[j] < C[keep[-1]]-1e-9:
+            keep.append(j)
+    while keep and C[keep[-1]] <= C[last]+1e-9:
+        keep.pop()
+    order = (keep+[last])[::-1]             # unburnt first
+    progress = C[order]
+    span = float(progress[-1]-progress[0])
+    degenerate = len(order) < 2 or span <= 1e-8
+    table = np.zeros((len(c), 11+gas.n_species))
+    if degenerate:
+        span = 1.
+        table[:, 0] = T_states[last]
+        table[:, 9:11] = C[last]
+        table[:, 11:] = Y_states[last]
+    else:
+        at = progress[0]+c*span
+        table[:, 0] = np.interp(at, progress, T_states[order])
+        table[:, 9], table[:, 10] = progress[0], progress[-1]
+        for k in range(gas.n_species):
+            table[:, 11+k] = np.interp(at, progress, Y_states[order, k])
+    interpolated_t = table[:, 0].copy()
+    correct_table_enthalpy(gas, table, target_h, config.pressure, weights, span)
+    error = float(np.max(abs(table[:, 7]-target_h)))
+    if error > max(1e-3, abs(target_h)*1e-8):
+        raise FlameAttemptRejected(f'Enthalpy projection failed: {error:g} J/kg')
+    values = heat_loss_slices(gas, table, target_h, config.pressure, weights, span, eta,
+        config.resolved_minimum_temperature, frozen=degenerate, temperature_rise=config.temperature_rise)
+    gas.TPY = T_states[last], config.pressure, Y_states[last]
+    phi = float(gas.equivalence_ratio(config.fuel, config.oxidizer))
+    gas.equilibrate('HP')
+    summary = dict(Z=float(z), phi=phi if np.isfinite(phi) else None, reference_eta=0.,
+        inlet_T_K=float(T_states[last]), flame_type=config.flame_type,
+        flame_solver='MiChem (diffusion_flamelet.DiffusionFlamelet)',
+        Tmax_K=float(table[:, 0].max()), raw_Tmax_K=float(T_states.max()), inlet_h_J_kg=float(target_h),
+        max_temperature_correction_K=float(np.max(abs(table[:, 0]-interpolated_t))),
+        corrected_max_h_error_J_kg=error, relative_h_drift=0.,
+        progress_unburned=float(C[last]), progress_burned=float(C[0]),
+        states_available=len(C), states_used=len(order), progress_degenerate=bool(degenerate),
+        min_progress_source_kg_m3_s=float(table[:, 6].min()), max_progress_source_kg_m3_s=float(table[:, 6].max()))
+    summary.update(compare_temperatures(gas.T, T_states[0], table[-1, 0]))
+    return values, summary
+
+
+_DIFFUSION = None
+
+
+def _diffusion_node_start(config, weights, hf, ho, c, defects, family_file):
+    global _DIFFUSION
+    import cantera as ct
+    gas = ct.Solution(config.mechanism)
+    gas.transport_model = 'unity-Lewis-number'
+    with np.load(family_file) as data:
+        family = {key: data[key] for key in ('Z', 'T', 'Y')}
+    _DIFFUSION = (config, gas, weights, hf, ho, c, defects, family)
+
+
+def _diffusion_node_job(job):
+    iz, z = job
+    config, gas, weights, hf, ho, c, defects, family = _DIFFUSION
+    grid = family['Z']
+    hi = int(np.clip(np.searchsorted(grid, z), 1, len(grid)-1))
+    t = (z-grid[hi-1])/(grid[hi]-grid[hi-1])
+    Y = (1-t)*family['Y'][:, hi-1]+t*family['Y'][:, hi]
+    T = (1-t)*family['T'][:, hi-1]+t*family['T'][:, hi]
+    started = time.monotonic()
+    try:
+        values, summary = diffusion_node(gas, config, weights, z, z*hf+(1-z)*ho, c, defects, Y, T)
+        reason = ''
+    except Exception as exc:        # CanteraError, FlameAttemptRejected, ValueError: reported per node
+        values, summary = None, None
+        reason = f'{type(exc).__name__}: {str(exc).strip()}'
+    return iz, values, summary, reason, time.monotonic()-started
+
+
+def diffusion_manifold(config, gas, weights, hf, ho, z, z_st, c, defects, data, attempts, out, log):
+    """Fill data[1:-1] from one family of diffusion flamelets. Returns (summaries, metadata).
+
+    The family (diffusion_flamelet.py) holds, on its own Z grid, the steady
+    flamelets from diffusion_chi_min up to extinction, the states the flame
+    passes through while it extinguishes, and the frozen mixture. Its states
+    are interpolated linearly in Z onto the table nodes; diffusion_node turns
+    them into the c axis of each node.
+    """
+    from diffusion_flamelet import DiffusionFlamelet, flamelet_grid
+    from laminar_flame import FlameSolveError
+    gas.TPX = config.fuel_temperature, config.pressure, config.fuel
+    fuel_y = gas.Y.copy()
+    gas.TPX = config.oxidizer_temperature, config.pressure, config.oxidizer
+    oxidizer_y = gas.Y.copy()
+    vector = np.zeros(gas.n_species)
+    for i, w in weights.items():
+        vector[i] = w
+    grid = flamelet_grid(z_st)
+    workers = worker_count(config.max_cpu, 10**9)
+    log(f'Diffusion flamelets: {len(grid)} Z points, lowest chi_st = {config.diffusion_chi_min:g} 1/s, '
+        f'CPU workers: {workers} (requested maximum: {config.max_cpu})')
+    try:
+        family = DiffusionFlamelet(gas, grid, fuel_y, hf, oxidizer_y, ho, config.pressure, z_st, progress=vector,
+            workers=workers, timeout=DIFFUSION_TIME_FACTOR*config.flame_timeout, log=log).solve_family(
+            chi_min=config.diffusion_chi_min, snapshot_dT=DIFFUSION_SNAPSHOT_K)
+    except (FlameSolveError, TimeoutError) as exc:
+        raise RuntimeError(f'MiChem diffusion flamelets: {exc}. No table written. Previous output preserved.') from exc
+    stats = family.stats
+    steady = [state for state in family.states if state.kind == 'steady']
+    log(f"  {stats['steady_flamelets']} steady flamelets from chi_st = {stats['chi_first_s_inv']:.4g} 1/s, "
+        f"{stats['states']} states in all, {stats['seconds']:.1f} s; "
+        +(f"extinction at chi_st = {stats['chi_last_steady_s_inv']:.5g} 1/s" if stats['extinction']
+          else f"no extinction up to chi_st = {stats['chi_last_steady_s_inv']:.5g} 1/s"))
+    family_file = out/'diffusion_flamelets.npz'
+    np.savez_compressed(family_file, Z=family.z, enthalpy=family.enthalpy, mixing_T=family.mixing_T,
+        kind=np.array([state.kind for state in family.states]),
+        chi_st=np.array([state.chi_st for state in family.states]),
+        time=np.array([state.time for state in family.states]),
+        T=np.array([state.T for state in family.states]), Y=np.array([state.Y for state in family.states]),
+        species=np.array(gas.species_names))
+    jobs = [(iz, float(z[iz])) for iz in range(1, len(z)-1)]
+    summaries, failed = [], []
+    node_workers = worker_count(config.max_cpu, len(jobs))
+    for iz, values, summary, reason, seconds in ordered_map(_diffusion_node_job, jobs, node_workers,
+            _diffusion_node_start, (config, weights, hf, ho, c, defects, str(family_file))):
+        attempts[iz]['seconds'] = seconds
+        if values is None:
+            attempts[iz].update(status='failed', reason=reason)
+            failed.append(f'{z[iz]:.6g} ({reason[-200:]})')
+            continue
+        data[iz] = values
+        summaries.append(summary)
+        attempts[iz].update(status='solved', start='diffusion flamelet family')
+    if failed:
+        raise RuntimeError('MiChem diffusion flamelets: table nodes not built at Z = '+'; '.join(failed)+
+                           '. No table written. Previous output preserved.')
+    log(f'Table nodes built from the flamelet states: {len(summaries)}')
+    metadata = dict(
+        flame_solver=('MiChem (diffusion_flamelet.DiffusionFlamelet): laminar diffusion flamelets in mixture-fraction '
+                      'space, unity Lewis. dY/dt = chi(Z)/2 d2Y/dZ2 + W wdot/rho with chi(Z) = chi_st f(Z)/f(Z_st), '
+                      'f = exp(-2 erfcinv(2Z)^2); h(Z) = (1-Z) h_oxidizer + Z h_fuel imposed at every point. '
+                      'Steady flamelets from diffusion_chi_min upwards, each started from the previous one, with chi '
+                      'steps cut until no temperature changes by more than '
+                      f'{DIFFUSION_SNAPSHOT_K:g} K; at extinction the unsteady equations are integrated from the last '
+                      'burning flamelet, at the chi just above it, until the flame is out; the frozen mixture closes '
+                      'the family.'),
+        acceptance=('Every steady flamelet is converged by Newton on the steady equations. The family must contain a '
+                    'burning flamelet at diffusion_chi_min (temperature rise >= 200 K). Not experimental extinction limits.'),
+        counterflow_mass_flux_definition='Not used: diffusion flamelets are solved in mixture-fraction space.',
+        mesh=('Table: piecewise power clustering about Zst; z_count includes 0, Zst, 1. Flamelets: own Z grid, finest at '
+              'Zst (diffusion_flamelet.flamelet_grid); states interpolated linearly in Z onto the table nodes.'),
+        progress_definition=('C=sum(w_i Y_i); c=(C-C_u)/(C_b-C_u). C_u(Z): frozen mixture of the two streams. '
+                             'C_b(Z): steady diffusion flamelet at diffusion_chi_min.'),
+        enthalpy_correction=('Composition at the c nodes is interpolated linearly in C between flamelet states; T, rho, cp, '
+                             'mu, lambda and the progress sources are evaluated from it at h(Z) (fixed-Y HP projection). '
+                             'Heat loss/gain: piecewise enthalpy bounds, sources remain at the adiabatic reference. '
+                             'Total thermochemical h includes formation, excludes kinetic energy.'),
+        scope='Fixed-composition and fixed-volumetric-source heat-loss/gain extension of Le=1 adiabatic diffusion flamelets; not full nonadiabatic flamelet generation.',
+        tail_closure=('Between burning and mixing: states of the unsteady extinguishing flamelet at the scalar dissipation '
+                      'rate just above extinction (per Z ordered by falling C; states where C does not fall are skipped). '
+                      'Without extinction the steady flamelets themselves run on until hardly anything reacts.'),
+        source_definition=('Interior c: omega_C=sum(w_i MW_i wdot_i) at the tabulated state (chemistry only); '
+                           'omega_c=omega_C/(C_b-C_u). Both volumetric sources are zero at c=0 and c=1 and held fixed '
+                           'across heat loss/gain. Diffusion of C in mixture-fraction space is not part of the source.'),
+        diffusion_flamelets=dict(statistics=stats, file=family_file.name,
+            snapshot_dT_K=DIFFUSION_SNAPSHOT_K,
+            steady=[dict(chi_st_s_inv=float(state.chi_st), Tmax_K=float(state.T.max())) for state in steady]))
+    return summaries, metadata
+
+
 def generate(config, output='output/fgm_v2', log=print, overwrite=False):
     config.validate()
     with output_directory(output, 'manifold', overwrite) as stage:
@@ -652,12 +842,22 @@ def _generate(config, output, log):
             defects,config.resolved_minimum_temperature,frozen=True,temperature_rise=config.temperature_rise)
         attempts[iz]['status']='pure_stream'
     successful=[]
-    candidates=range(len(z)) if config.flame_type=='counterflow-premixed' else range(1,len(z)-1)
+    diffusion_metadata={}
+    if config.flame_type == DIFFUSION:
+        # One flamelet family serves every Z node; the per-Z flame loop below has nothing to do.
+        summaries, diffusion_metadata = diffusion_manifold(config, gas, weights, hf, ho, z, z_st, c, defects,
+                                                           data, attempts, out, log)
+        successful=list(range(1,len(z)-1))
+    candidates=(() if config.flame_type == DIFFUSION else
+                range(len(z)) if config.flame_type=='counterflow-premixed' else range(1,len(z)-1))
     order=sorted(candidates,key=lambda i:abs(z[i]-z_st))
     workers = worker_count(config.max_cpu, len(order))
-    log(f'Laminar CPU workers: {workers} (requested maximum: {config.max_cpu})')
+    if order:
+        log(f'Laminar CPU workers: {workers} (requested maximum: {config.max_cpu})')
     jobs = [(config, iz, z[iz], weights, hf, ho, c, defects, out) for iz in order]
-    if config.flame_type == STRAINED:
+    if not jobs:
+        results = ()
+    elif config.flame_type == STRAINED:
         results = _strained_results({job[1]: job for job in jobs}, z, z_st, out, workers)
     else:
         results = ordered_map(_flame_job, jobs, workers)
@@ -773,6 +973,7 @@ def _generate(config, output, log):
         source_enthalpy_policy='adiabatic-volumetric-frozen',
         source_endpoint_policy='zero-at-c0-c1',
         source_definition='Interior c: adiabatic omega_C=sum(w_i MW_i wdot_i); omega_c=omega_C/(C_b-C_u). Both volumetric sources are zero at c=0 and c=1 and held fixed across heat loss/gain. Coordinate-gradient terms excluded.')
+    meta.update(diffusion_metadata)
     write_report(out, summaries)
     (out / 'metadata.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
     return out
