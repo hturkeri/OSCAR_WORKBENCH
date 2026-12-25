@@ -405,7 +405,7 @@ pub fn one(
             count: row.places.count(),
             diameter: row.tool.kind().facts().diameter,
             tier: if made.undimensioned.is_empty() {
-                "exact"
+                row.tool.kind().tier()
             } else {
                 "undimensioned"
             },

@@ -73,7 +73,7 @@ time) and the design's timeline and parameters; `<dir>/GRADES.md` and
 | grade | meaning |
 |---|---|
 | A | every body parametric, no plain leftover solid, no sketch with free degrees of freedom, volume difference below 1e-4 |
-| B | every body made of features, but with plain leftover solids, a sketch that is not fully dimensioned, or a difference up to 1 % |
+| B | every body made of features, but with plain leftover solids, a row whose seed is a stored solid (tier `frozen`: only its count is a parameter), a sketch that is not fully dimensioned, or a difference up to 1 % |
 | C | some body stayed as imported |
 | F | crash, timeout, or a saved design that does not open or has a failed feature |
 

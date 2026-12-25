@@ -7,6 +7,8 @@
 //! and three lines here, each appended: a variant of [`Tool`], its arm in
 //! [`Tool::kind`], and its recogniser in [`RECOGNISERS`].
 
+pub mod freeform;
+pub mod frozen;
 pub mod hole;
 pub mod prism;
 pub mod turned;
@@ -28,6 +30,7 @@ pub enum Tool {
     Hole(Hole),
     Prism(Box<Prism>),
     Turned(Box<Turned>),
+    Frozen(Box<frozen::Frozen>),
 }
 
 impl Tool {
@@ -36,6 +39,7 @@ impl Tool {
             Tool::Hole(h) => h,
             Tool::Prism(p) => &**p,
             Tool::Turned(t) => &**t,
+            Tool::Frozen(f) => &**f,
         }
     }
 }
@@ -114,6 +118,13 @@ pub trait ToolKind {
     fn facts(&self) -> Facts {
         Facts::default()
     }
+    /// How much of it is parametric, for the report: `"exact"` (drawn and
+    /// named values), `"approximate"` (drawn, near the lump within the
+    /// trial's miss) or `"frozen"` (a stored solid; only its count is a
+    /// parameter).
+    fn tier(&self) -> &'static str {
+        "exact"
+    }
 }
 
 /// Tools that make a lump.
@@ -144,4 +155,9 @@ pub trait Recogniser: Sync {
 
 /// In the order they are asked. The first proposal that makes the lump
 /// (`miss` 0) is taken; else the one that misses least.
-pub static RECOGNISERS: &[&dyn Recogniser] = &[&hole::Holes, &turned::Turnings, &prism::Prisms];
+pub static RECOGNISERS: &[&dyn Recogniser] = &[
+    &hole::Holes,
+    &turned::Turnings,
+    &prism::Prisms,
+    &freeform::FreeForms,
+];
