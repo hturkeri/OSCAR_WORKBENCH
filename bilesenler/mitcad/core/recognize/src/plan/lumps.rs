@@ -96,8 +96,20 @@ pub fn sort_lumps(
     };
     // Whole lumps before those the sector's planes cut.
     groups.sort_by_key(|g| on_edge(&g[0]));
+    let mut late = 0;
     for g in groups {
         let first = &g[0];
+        if lab.out_of_time() {
+            // No time to find their tools: they stay plain.
+            late += g.len();
+            plan.rest.extend(g.iter().map(|l| Rest {
+                adds: bench.adds,
+                center: l.center,
+                volume: l.volume,
+                faces: l.shape.faces.len(),
+            }));
+            continue;
+        }
         let Proposal {
             tools,
             miss,
@@ -157,6 +169,15 @@ pub fn sort_lumps(
                 miss: measured,
             });
         }
+    }
+    if late > 0 {
+        lab.shortfall(
+            format!(
+                "{late} {} lumps not looked at",
+                if bench.adds { "added" } else { "removed" }
+            ),
+            "plain solid",
+        );
     }
     Ok(())
 }

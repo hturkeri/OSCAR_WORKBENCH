@@ -2,7 +2,8 @@
 //! The document the conversion works in: commands and queries as JSON,
 //! trial features that are undone, and the measurements of their bodies.
 
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -20,7 +21,58 @@ pub trait Cad {
     fn query(&mut self, query: &Value) -> Result<Value, String>;
     /// A body as it is: the bytes of a BRep file.
     fn brep(&mut self, body: &str) -> Result<Vec<u8>, String>;
+    /// The commands from now on may take this many seconds each, `None`:
+    /// as long as they need. A document that can gives up a command that
+    /// takes longer, which then fails and changes nothing; one that cannot
+    /// lets it run.
+    fn limit(&mut self, _seconds: Option<f64>) {}
 }
+
+/// Where the conversion is, for whoever shows it.
+#[derive(Debug, Clone, Default)]
+pub struct Event {
+    /// The body being converted, its number from 1 and how many there
+    /// are; equal bodies count once. Empty and 0 before the first.
+    pub body: String,
+    pub index: usize,
+    pub of: usize,
+    /// The phase it is in: `read`, `plan` (`plan.tools`, …), `build`,
+    /// `loose`, `fillets`, `check`, `retire`.
+    pub phase: String,
+    /// Seconds since the conversion began, and those it was given (0: no
+    /// limit).
+    pub seconds: f64,
+    pub budget: f64,
+}
+
+/// Told where the conversion is: at every body and phase, and twice a
+/// second in between. `false` stops the conversion, which then fails as
+/// [`CANCELLED`].
+#[derive(Clone)]
+pub struct Progress(pub Arc<dyn Fn(&Event) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Progress")
+    }
+}
+
+/// The error of a conversion its [`Progress`] stopped.
+pub const CANCELLED: &str = "the conversion was canceled";
+
+/// How often the progress is told between phases.
+const TELL: Duration = Duration::from_millis(500);
+
+/// What a command may still take once the time is over: enough to end a
+/// body in order (undo, the last booleans), a tenth of the time given.
+fn grace(budget: f64) -> f64 {
+    (0.1 * budget).clamp(5.0, 30.0)
+}
+
+/// The share of a body's time in which new work is begun (tools looked
+/// for, fillets tried). The rest is kept for ending the body: its
+/// features, the check against the imported body, the plain leftovers.
+const WORK: f64 = 0.6;
 
 #[derive(Debug, Clone)]
 pub struct BodyInfo {
@@ -37,6 +89,11 @@ pub struct Meter<'a> {
     inner: &'a mut dyn Cad,
     pub calls: usize,
     pub seconds: f64,
+    progress: Option<Progress>,
+    at: Event,
+    started: Instant,
+    told: Instant,
+    cancelled: bool,
 }
 
 impl Meter<'_> {
@@ -45,7 +102,20 @@ impl Meter<'_> {
         let out = call(self.inner);
         self.calls += 1;
         self.seconds += start.elapsed().as_secs_f64();
+        if self.told.elapsed() > TELL {
+            self.tell();
+        }
         out
+    }
+    /// Tells the progress where the conversion is.
+    fn tell(&mut self) {
+        self.told = Instant::now();
+        self.at.seconds = self.started.elapsed().as_secs_f64();
+        if let Some(p) = &self.progress
+            && !(p.0)(&self.at)
+        {
+            self.cancelled = true;
+        }
     }
     pub fn command(&mut self, command: &Value) -> Result<Value, String> {
         self.timed(|c| c.command(command))
@@ -98,6 +168,17 @@ pub struct Lab<'a> {
     /// Commands since the document was handed over, to undo trials.
     depth: usize,
     phases: Vec<Phase>,
+    /// The phases running now, the outer first.
+    stack: Vec<String>,
+    /// When the time of the whole run and of the body ends, when no new
+    /// work is begun on the body, and the seconds the body was given.
+    run_end: Option<Instant>,
+    body_end: Option<Instant>,
+    work_end: Option<Instant>,
+    body_budget: f64,
+    /// What the body did not get for lack of time: what, what became of
+    /// it, why.
+    shortfalls: Vec<(String, &'static str, String)>,
 }
 
 fn vec3(v: &Value) -> Vec3 {
@@ -130,9 +211,113 @@ impl<'a> Lab<'a> {
                 inner: cad,
                 calls: 0,
                 seconds: 0.0,
+                progress: None,
+                at: Event::default(),
+                started: Instant::now(),
+                told: Instant::now(),
+                cancelled: false,
             },
             depth: 0,
             phases: Vec::new(),
+            stack: Vec::new(),
+            run_end: None,
+            body_end: None,
+            work_end: None,
+            body_budget: 0.0,
+            shortfalls: Vec::new(),
+        }
+    }
+    /// The seconds the whole conversion may take (0: as long as it needs)
+    /// and who is told where it is.
+    pub fn watch(&mut self, seconds: f64, progress: Option<Progress>) {
+        self.cad.started = Instant::now();
+        self.cad.at.budget = seconds.max(0.0);
+        self.cad.progress = progress;
+        self.run_end = (seconds > 0.0).then(|| self.cad.started + Duration::from_secs_f64(seconds));
+    }
+    /// A body begins: its name, its number from 1 of how many, and the
+    /// seconds it may take (0: what the run has left).
+    pub fn body(&mut self, name: &str, index: usize, of: usize, seconds: f64) {
+        self.cad.at.body = name.to_owned();
+        self.cad.at.index = index;
+        self.cad.at.of = of;
+        self.cad.at.phase.clear();
+        self.body_budget = seconds.max(0.0);
+        let now = Instant::now();
+        self.body_end = (seconds > 0.0).then(|| now + Duration::from_secs_f64(seconds));
+        self.work_end = (seconds > 0.0).then(|| now + Duration::from_secs_f64(WORK * seconds));
+        self.shortfalls.clear();
+        self.cad.tell();
+    }
+    /// The bodies are done: what follows is for all of them.
+    pub fn bodies_done(&mut self) {
+        self.cad.at.body.clear();
+        self.body_end = None;
+        self.work_end = None;
+        self.body_budget = 0.0;
+    }
+    /// The progress asked to stop.
+    pub fn cancelled(&self) -> bool {
+        self.cad.cancelled
+    }
+    /// Seconds left for the body, or for the run where the body has no
+    /// time of its own; `None` without a limit. Negative once it is over.
+    pub fn time_left(&self) -> Option<f64> {
+        let now = Instant::now();
+        [self.body_end, self.run_end]
+            .into_iter()
+            .flatten()
+            .map(|end| {
+                if end > now {
+                    (end - now).as_secs_f64()
+                } else {
+                    -(now - end).as_secs_f64()
+                }
+            })
+            .reduce(f64::min)
+    }
+    /// The time of the run is over.
+    pub fn run_over(&self) -> bool {
+        self.cad.cancelled || self.run_end.is_some_and(|end| Instant::now() >= end)
+    }
+    /// The time for new work is over, or the conversion was stopped:
+    /// nothing new is begun, the body is ended with what it has.
+    pub fn out_of_time(&self) -> bool {
+        let now = Instant::now();
+        self.cad.cancelled
+            || [self.work_end, self.run_end]
+                .into_iter()
+                .flatten()
+                .any(|end| now >= end)
+    }
+    /// Why, for the report.
+    pub fn time_message(&self) -> String {
+        if self.cad.cancelled {
+            CANCELLED.to_owned()
+        } else if self.run_over() {
+            format!("the conversion's {:.0} s were over", self.cad.at.budget)
+        } else {
+            format!("the body's {:.0} s were not enough", self.body_budget)
+        }
+    }
+    /// Notes what the body did not get for lack of time.
+    pub fn shortfall(&mut self, what: String, to: &'static str) {
+        let why = self.time_message();
+        self.shortfalls.push((what, to, why));
+    }
+    pub fn take_shortfalls(&mut self) -> Vec<(String, &'static str, String)> {
+        std::mem::take(&mut self.shortfalls)
+    }
+    /// The time the next command may take: what is left, and a little
+    /// more once that is over, so that the body can be ended in order.
+    fn allow(&mut self) {
+        if let Some(left) = self.time_left() {
+            let budget = if self.body_budget > 0.0 {
+                self.body_budget
+            } else {
+                self.cad.at.budget
+            };
+            self.cad.inner.limit(Some(left.max(grace(budget))));
         }
     }
     /// Runs a part of the conversion and adds its time to the phase of
@@ -140,7 +325,16 @@ impl<'a> Lab<'a> {
     /// the outer (`plan.shares`).
     pub fn phase<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> T) -> T {
         let (start, calls, seconds) = (Instant::now(), self.cad.calls, self.cad.seconds);
+        self.stack.push(name.to_owned());
+        if self.cad.at.phase != name {
+            self.cad.at.phase = name.to_owned();
+            self.cad.tell();
+        }
         let out = run(self);
+        self.stack.pop();
+        if let Some(outer) = self.stack.last() {
+            self.cad.at.phase.clone_from(outer);
+        }
         let at = match self.phases.iter().position(|p| p.name == name) {
             Some(at) => at,
             None => {
@@ -166,6 +360,10 @@ impl<'a> Lab<'a> {
     }
     /// Undoes everything since the mark.
     pub fn back(&mut self, mark: usize) -> Result<(), String> {
+        if self.depth > mark && (self.run_end.is_some() || self.body_end.is_some()) {
+            // An undo is never given up: the document must be as it was.
+            self.cad.inner.limit(None);
+        }
         while self.depth > mark {
             self.cad.command(&json!({"cmd": "undo"}))?;
             self.depth -= 1;
@@ -174,6 +372,10 @@ impl<'a> Lab<'a> {
     }
     /// Runs a command that makes one undo step.
     pub fn run(&mut self, command: Value) -> Result<Value, String> {
+        if self.cad.cancelled {
+            return Err(CANCELLED.to_owned());
+        }
+        self.allow();
         let result = self.cad.command(&command)?;
         self.depth += 1;
         Ok(result)
@@ -523,6 +725,99 @@ impl<'a> Lab<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use super::{CANCELLED, Cad, Event, Lab, Progress};
+
+    /// A document that does nothing and notes the limits it is given.
+    #[derive(Default)]
+    struct Idle {
+        limits: Vec<Option<f64>>,
+    }
+
+    impl Cad for Idle {
+        fn command(&mut self, _: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn query(&mut self, _: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn brep(&mut self, _: &str) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+        fn limit(&mut self, seconds: Option<f64>) {
+            self.limits.push(seconds);
+        }
+    }
+
+    #[test]
+    fn no_limit_without_a_budget() {
+        let mut cad = Idle::default();
+        let mut lab = Lab::new(&mut cad);
+        lab.watch(0.0, None);
+        lab.body("a", 1, 1, 0.0);
+        assert!(!lab.out_of_time() && !lab.run_over());
+        assert_eq!(lab.time_left(), None);
+        lab.run(json!({"cmd": "x"})).unwrap();
+        lab.back(0).unwrap();
+        drop(lab);
+        assert!(cad.limits.is_empty());
+    }
+
+    #[test]
+    fn new_work_ends_before_the_body_does() {
+        let mut cad = Idle::default();
+        let mut lab = Lab::new(&mut cad);
+        lab.watch(100.0, None);
+        lab.body("a", 1, 2, 1.0);
+        assert!(!lab.out_of_time());
+        std::thread::sleep(Duration::from_millis(620));
+        // Past 0.6 of the body's time: nothing new, but the body's time
+        // and the run's are not over.
+        assert!(lab.out_of_time() && !lab.run_over());
+        assert!(lab.time_left().is_some_and(|left| left > 0.0));
+        assert!(lab.time_message().contains("the body's"));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(lab.time_left().is_some_and(|left| left < 0.0));
+        // A command still runs, with the least time a command gets, and
+        // an undo with none.
+        lab.run(json!({"cmd": "x"})).unwrap();
+        lab.back(0).unwrap();
+        lab.body("b", 2, 2, 50.0);
+        assert!(!lab.out_of_time());
+        drop(lab);
+        assert_eq!(cad.limits, [Some(5.0), None]);
+    }
+
+    #[test]
+    fn progress_is_told_and_can_stop() {
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&told);
+        let progress = Progress(Arc::new(move |e: &Event| {
+            count.fetch_add(1, Ordering::Relaxed);
+            e.phase != "stop"
+        }));
+        let mut cad = Idle::default();
+        let mut lab = Lab::new(&mut cad);
+        lab.watch(0.0, Some(progress));
+        lab.body("a", 1, 1, 0.0);
+        lab.phase("plan", |lab| {
+            lab.phase("plan.tools", |lab| lab.run(json!({"cmd": "x"})))
+        })
+        .unwrap();
+        assert_eq!(told.load(Ordering::Relaxed), 3);
+        assert!(!lab.cancelled());
+        lab.phase("stop", |_| ());
+        assert!(lab.cancelled() && lab.out_of_time());
+        assert_eq!(lab.run(json!({"cmd": "x"})), Err(CANCELLED.to_owned()));
+        // What was done can still be undone.
+        lab.back(0).unwrap();
+    }
+
     #[test]
     fn base64_pads_its_end() {
         for (text, code) in [

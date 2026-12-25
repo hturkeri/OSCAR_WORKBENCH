@@ -99,6 +99,11 @@ pub struct BodyReport {
     /// How long the body took, and where.
     pub seconds: f64,
     pub phases: Vec<Phase>,
+    /// The seconds it was given (0: no limit), and whether they were over
+    /// before it was done: `fallbacks` and `dressups` then tell what it
+    /// did not get, `reason` why it stays as imported.
+    pub budget: f64,
+    pub out_of_time: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -110,6 +115,12 @@ pub struct Report {
     /// What was done for all bodies together: reading them, taking the
     /// imported ones out.
     pub phases: Vec<Phase>,
+    /// The seconds the conversion was given (0: no limit).
+    pub budget: f64,
+    /// How many documents planned the bodies side by side (1: one, which
+    /// also built them). With more, the bodies' seconds add up to more
+    /// than the conversion took.
+    pub jobs: usize,
 }
 
 impl Report {

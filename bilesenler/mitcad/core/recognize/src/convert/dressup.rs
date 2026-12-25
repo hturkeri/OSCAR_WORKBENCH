@@ -58,7 +58,7 @@ pub fn fillets(
     for (k, own) in radii.iter().enumerate() {
         let radius = own.abs();
         // Fillets of a large body can take minutes each.
-        if started.elapsed() > FILLETS {
+        if started.elapsed() > FILLETS || lab.out_of_time() {
             r.notes.push(format!(
                 "roundings of {radius:.3} mm: not tried, the others took too long"
             ));
@@ -187,7 +187,7 @@ pub fn fillets(
         let ready = lab.mark();
         let mut good = Vec::new();
         for (key, row) in rows {
-            if started.elapsed() > FILLETS {
+            if started.elapsed() > FILLETS || lab.out_of_time() {
                 why = ": the others took too long".to_owned();
                 break;
             }
@@ -196,7 +196,7 @@ pub fn fillets(
             let tried = if large { row.len() } else { 1 };
             let mut can = Vec::new();
             for e in &row[..tried] {
-                if started.elapsed() > FILLETS {
+                if started.elapsed() > FILLETS || lab.out_of_time() {
                     why = ": the others took too long".to_owned();
                     break;
                 }
@@ -232,7 +232,7 @@ pub fn fillets(
         value(lab, radius)?;
         let (mut now, mut count) = (sharp, 0);
         for (n, (_, row)) in rows.iter().enumerate() {
-            if started.elapsed() > FILLETS {
+            if started.elapsed() > FILLETS || lab.out_of_time() {
                 why = ": the others took too long".to_owned();
                 break;
             }

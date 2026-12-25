@@ -91,7 +91,7 @@ impl Document {
                     .map(|l| l.iter().filter_map(|b| b["uid"].as_str().map(str::to_owned)).collect())
                     .unwrap_or_default();
             }
-            let options = mitcad_recognize::Options { keep_reference: options.keep_reference, bodies };
+            let options = mitcad_recognize::Options { keep_reference: options.keep_reference, bodies, ..Default::default() };
             convert(&mut Here(doc), &options).map_err(ApiError)
         })?;
         self.0.merge_undo(depth, label);

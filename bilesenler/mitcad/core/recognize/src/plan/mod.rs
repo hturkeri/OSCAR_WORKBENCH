@@ -215,9 +215,11 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
             if best.as_ref().is_none_or(|b| plan.better(b)) {
                 best = Some(plan);
             }
-            if good {
+            if good || lab.out_of_time() {
                 break;
             }
+        } else if lab.out_of_time() {
+            break;
         }
     }
     best.ok_or_else(|| "no base could be made".to_owned())
