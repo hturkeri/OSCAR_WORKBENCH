@@ -100,6 +100,11 @@ def _status_waiting(p):  # hollow circle: not started yet
     p.drawEllipse(QRectF(3.5, 3.5, 9, 9))
 
 
+def _status_unused(p):  # short grey dash: optional step that is not used (nothing to do, no fault)
+    p.setPen(_pen(C.blocked, 1.8))
+    p.drawLine(QPointF(4.5, 8), QPointF(11.5, 8))
+
+
 def _status_skipped(p):  # arrow jumping over a bar: stage skipped
     p.setPen(_pen(C.blocked, 1.6))
     p.setBrush(Qt.NoBrush)
@@ -412,7 +417,7 @@ def _help(p):
 _PAINTERS = {
     "done": _status_done, "pending": _status_pending, "running": _status_running, "stale": _status_stale,
     "failed": _status_failed, "blocked": _status_blocked, "none": _status_none,
-    "waiting": _status_waiting, "skipped": _status_skipped,
+    "waiting": _status_waiting, "skipped": _status_skipped, "unused": _status_unused,
     "task_import": _task_import, "task_zones": _task_zones, "task_periodic": _task_periodic, "task_local": _task_local,
     "task_surface": _task_surface, "task_layers": _task_layers, "task_volume": _task_volume,
     "open": _folder, "save": _save, "import": _task_import, "fit": _fit, "iso": _iso,

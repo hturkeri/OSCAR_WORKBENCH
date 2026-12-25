@@ -59,12 +59,21 @@ class TestRibbon(unittest.TestCase):
         for p in self.rb.pages:
             self.assertTrue(p.groups, p.name)
         self.assertIsNotNone(self.rb.page("ag").group("Üret"))
-        # Ağ sayfası: gruplar kullanım sırasıyla yan yana (üret, sınır aralıkları, kesit, fare, gösterim, incele)
-        for title in ("Üret", "Sınır Aralıkları", "Kesit Düzlemi", "Fare", "Gösterim", "İncele"):
+        # Ağ sayfası: gruplar kullanım sırasıyla yan yana (üret, kesit, fare, gösterim, incele)
+        for title in ("Üret", "Kesit Düzlemi", "Fare", "Gösterim", "İncele"):
             self.assertIsNotNone(self.rb.page("ag").group(title), title)
         for title in ("Kamera", "Görünürlük", "Pencere"):
             self.assertIsNotNone(self.rb.page("gorunum").group(title), title)
-        self.assertIsNotNone(self.rb.page("proje").group("İş Akışı"))
+        self.assertIsNotNone(self.rb.page("proje").group("Görev"))
+
+    def test_unwired_commands_are_not_offered(self):
+        """Henüz bağlanmamış (her zaman gri) komutlar şeritte ve menülerde yer almaz; eylemleri durur."""
+        on_ribbon = set(self.rb.actions())
+        in_menus = {a for m in self.w.menuBar().findChildren(QtWidgets.QMenu) for a in m.actions()}
+        for key in ("check", "quality", "bounds", "undo", "revisions", "report_quality"):
+            self.assertIn(key, self.w.act)
+            self.assertNotIn(self.w.act[key], on_ribbon, key)
+            self.assertNotIn(self.w.act[key], in_menus, key)
 
     def test_first_start_opens_mesh_page(self):
         g.settings().remove("ui/ribbonPage")  # kayıtlı sekme yok: ilk açılış
@@ -87,8 +96,8 @@ class TestRibbon(unittest.TestCase):
 
     def test_main_commands_are_on_the_ribbon(self):
         on_ribbon = set(self.rb.actions())
-        for key in ("new", "open", "save", "saveas", "browse", "import", "surface", "volume", "cancel", "check",
-                    "quality", "bounds", "undo", "revisions", "fit", "iso", "persp", "prefs", "hide", "isolate",
+        for key in ("new", "open", "save", "saveas", "browse", "import", "surface", "volume", "cancel", "report_mesh",
+                    "task_update", "task_revert", "fit", "iso", "persp", "prefs", "hide", "isolate",
                     "showall", "hideface", "isolateface", "showfaces", "select", "box", "shortcuts", "about"):
             self.assertIn(self.w.act[key], on_ribbon, key)
 

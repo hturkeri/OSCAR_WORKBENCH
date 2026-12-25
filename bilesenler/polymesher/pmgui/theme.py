@@ -33,8 +33,8 @@ class Colors:
     text_muted: str = "#566070"
     text_disabled: str = "#9AA1AB"
     # controls
-    border: str = "#A7AFBA"
-    border_light: str = "#CDD2D9"
+    border: str = "#C2C8D0"
+    border_light: str = "#DCE0E6"
     control_bg: str = "#FFFFFF"
     hover_bg: str = "#E7EDF5"
     hover_border: str = "#7C91AD"
@@ -91,10 +91,10 @@ class Metrics:
     control_h: float = 1.6  # x font height, clamped to control_min_px .. control_max_px
     control_min_px: int = 24
     control_max_px: int = 30
-    radius_px: int = 3
+    radius_px: int = 4
     pad_h_px: int = 8
-    spacing_px: int = 4
-    margin_px: int = 6
+    spacing_px: int = 6
+    margin_px: int = 8
     ribbon_icon: float = 1.45  # large ribbon icon edge, x font height
     small_icon: float = 1.0
     title_pt_delta: float = 1.5  # task title font size = base + delta
@@ -253,7 +253,7 @@ QPushButton#primary {{ background: {c.primary_bg}; color: {c.primary_fg}; border
 QPushButton#primary:hover {{ background: {c.primary_hover}; }}
 QPushButton#primary:pressed {{ background: {c.primary_pressed}; }}
 QPushButton#primary:focus {{ border: 2px solid {c.focus}; }}
-QPushButton#primary:disabled {{ background: {c.disabled_bg}; color: {c.text_disabled}; border-color: {c.border_light}; font-weight: normal; }}
+QPushButton#primary:disabled {{ background: #C9D1DC; color: #FFFFFF; border-color: #C9D1DC; }}
 QToolButton#ribbonButton, QToolButton#ribbonCollapseButton {{ background: transparent; border: 1px solid transparent; }}
 QToolButton#ribbonButton[ribbonSize="large"] {{ padding: 2px 3px 1px 3px; }}
 QToolButton#ribbonButton[ribbonSize="small"] {{ padding: 0px 5px 0px 3px; }}
@@ -277,20 +277,24 @@ QGroupBox {{ border: 1px solid {c.border_light}; border-radius: {r}px; margin-to
 QGroupBox::title {{ subcontrol-origin: margin; left: 8px; padding: 0px 3px; color: {c.text}; font-weight: bold; }}
 
 QTabWidget#leftTabs::pane {{ border: 1px solid {c.border_light}; border-top: none; background: {c.workflow_bg}; }}
-QTabBar::tab {{ background: #E2E5EA; color: {c.text}; border: 1px solid {c.border_light}; padding: 4px 18px; min-height: {h - 8}px; }}
-QTabBar::tab:selected {{ background: {c.workflow_bg}; border-bottom-color: {c.workflow_bg}; font-weight: bold; }}
+QTabBar::tab {{ background: transparent; color: {c.text_muted}; border: none; border-bottom: 2px solid transparent; padding: 4px 16px; min-height: {h - 8}px; }}
+QTabBar::tab:selected {{ color: {c.text}; border-bottom: 2px solid {c.ribbon_accent}; font-weight: bold; }}
 QTabBar::tab:hover {{ background: {c.hover_bg}; }}
 
 QTreeWidget#workflowTree, QTreeWidget#outline {{ background: {c.workflow_bg}; border: none; outline: 0; }}
-QTreeWidget#workflowTree::item {{ min-height: {h - 2}px; }}
+QTreeWidget#workflowTree::item {{ min-height: {h}px; padding-right: 8px; }}
 QTreeWidget::item:selected, QListWidget::item:selected, QTableWidget::item:selected {{
     background: {c.selection_bg}; color: {c.selection_fg}; }}
 QListWidget, QTableWidget {{ background: #FFFFFF; border: 1px solid {c.border_light}; }}
 QHeaderView::section {{ background: {c.header_bg}; border: none; border-right: 1px solid {c.border_light}; padding: 2px 4px; }}
 
 QWidget#taskPanel, QScrollArea#taskScroll, QWidget#taskPage {{ background: {c.panel_bg}; }}
-QLabel#taskTitle {{ font-size: {title_pt:.1f}pt; font-weight: bold; color: {c.text}; padding: 4px 2px 0px 2px; }}
+QLabel#taskTitle {{ font-size: {title_pt:.1f}pt; font-weight: bold; color: {c.text}; padding: 8px 10px 2px 10px; }}
 QLabel#hint {{ color: {c.text_muted}; }}
+QLabel#stepNote {{ color: {c.text_muted}; background: {c.panel_bg}; border: 1px solid {c.border_light}; border-radius: {r}px; padding: 4px 6px; }}
+QLabel#stepNote[used="true"] {{ color: {c.ok}; }}
+QPushButton#nextStep {{ background: transparent; border: 1px solid transparent; color: {c.primary_bg}; font-weight: bold; padding: 2px 6px; }}
+QPushButton#nextStep:hover {{ background: {c.hover_bg}; border-color: {c.hover_border}; }}
 QFrame#actionRow {{ background: {c.panel_bg}; border-top: 1px solid {c.border_light}; }}
 QLabel#quality {{ color: {c.text}; }}
 QLabel#statusOk {{ color: {c.ok}; }}
@@ -321,6 +325,8 @@ QTabBar#viewTabs::tab:disabled {{ color: {c.text_disabled}; }}
 QPlainTextEdit#console {{ background: {c.console_bg}; color: {c.console_fg}; border: none; }}
 
 QSplitter::handle {{ background: {c.border_light}; }}
+QSplitter::handle:horizontal {{ width: 3px; }}
+QSplitter::handle:vertical {{ height: 3px; }}
 QSplitter::handle:hover {{ background: {c.hover_border}; }}
 QStatusBar {{ background: {c.header_bg}; color: {c.text}; }}
 QStatusBar QLabel {{ color: {c.text}; }}
