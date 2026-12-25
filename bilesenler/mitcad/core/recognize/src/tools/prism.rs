@@ -112,7 +112,28 @@ impl Bench {
     ) -> Option<(Tool, f64)> {
         let shape = &lump.shape;
         let axis = &self.frame.axis;
-        let d = common_direction(shape, own, axis)?;
+        // Along what its faces share; a plate also across its flat sides.
+        let mut directions: Vec<Vec3> = common_direction(shape, own, axis).into_iter().collect();
+        if let Some(d) = plate_direction(shape, own)
+            && !directions.iter().any(|o| norm(cross(*o, d)) < ANGULAR)
+        {
+            directions.push(d);
+        }
+        directions
+            .into_iter()
+            .find_map(|d| self.prism_along(lab, lump, own, alone, d))
+    }
+
+    /// The same along one direction.
+    fn prism_along(
+        &self,
+        lab: &mut Lab,
+        lump: &Lump,
+        own: &[usize],
+        alone: bool,
+        d: Vec3,
+    ) -> Option<(Tool, f64)> {
+        let shape = &lump.shape;
         let (plane, d, along_axis) = self.prism_plane(lump, d);
         let mut curves = Vec::new();
         let mut known = Vec::new();
@@ -180,17 +201,30 @@ impl Bench {
                 _ => {}
             }
         }
+        let points: Vec<Vec3> = shape
+            .faces
+            .iter()
+            .flat_map(|f| face_samples(shape, f))
+            .collect();
+        let (from, to) = points
+            .iter()
+            .map(|p| dot(sub(*p, plane.origin), d))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
+                (l.min(t), h.max(t))
+            });
         let mut arrangement = Arrangement::closed(curves.clone(), 0.5 * self.size);
-        let open = arrangement.areas.is_empty();
+        // No outline, or one too small to be the lump's (a hole through an
+        // ear whose foot is on the base): the walls are open.
+        let enclosed: f64 = arrangement.areas.iter().map(|a| a.area.max(0.0)).sum();
+        let open = arrangement.areas.is_empty()
+            || (to - from > LINEAR && enclosed * (to - from) < 0.5 * lump.volume);
+        // The areas a tool may take: the largest (the others are what
+        // crossing walls enclose) or all of them.
+        let mut choices: Vec<Vec<usize>> = Vec::new();
         if open {
             // Walls alone (a vane whose nose and tail lie on turned faces):
             // closed past its ends, for the turned faces to end it.
-            let at: Vec<P2> = shape
-                .faces
-                .iter()
-                .flat_map(|f| face_samples(shape, f))
-                .map(|p| plane.to(p))
-                .collect();
+            let at: Vec<P2> = points.iter().map(|p| plane.to(*p)).collect();
             let range = |k: usize| {
                 at.iter()
                     .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| {
@@ -206,34 +240,41 @@ impl Bench {
                 [a - m, e + m],
             ];
             curves.extend((0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4])));
-            // The walls run on to the frame; the area between them.
+            // The walls run on to the frame; the area between them: the
+            // one the lump's centre is in, else (the centre in a hole
+            // through it) one of those next to it.
             arrangement = Arrangement::closed(curves, 4.0 * (b - a + e - c));
             let center = plane.to(lump.center);
             arrangement.areas.retain(|x| x.area > 0.0);
-            let inside = (0..arrangement.areas.len()).find(|&i| arrangement.contains(i, center))?;
-            arrangement.areas = vec![arrangement.areas[inside].clone()];
-        }
-        if arrangement.areas.is_empty() {
-            return None;
-        }
-        let points: Vec<Vec3> = shape
-            .faces
-            .iter()
-            .flat_map(|f| face_samples(shape, f))
-            .collect();
-        let (from, to) = points
-            .iter()
-            .map(|p| dot(sub(*p, plane.origin), d))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), t| {
-                (l.min(t), h.max(t))
+            let mut order: Vec<usize> = (0..arrangement.areas.len()).collect();
+            order.sort_by(|&i, &j| {
+                let key = |k: usize| {
+                    (
+                        !arrangement.contains(k, center),
+                        dist(arrangement.areas[k].inside, center),
+                    )
+                };
+                let (p, q) = (key(i), key(j));
+                p.0.cmp(&q.0).then(p.1.total_cmp(&q.1))
             });
-        // The largest area; the others are what crossing walls enclose.
-        let largest = (0..arrangement.areas.len()).max_by(|&a, &b| {
-            arrangement.areas[a]
-                .area
-                .total_cmp(&arrangement.areas[b].area)
-        })?;
-        let all: Vec<usize> = (0..arrangement.areas.len()).collect();
+            if !order
+                .first()
+                .is_some_and(|&i| arrangement.contains(i, center))
+            {
+                return None;
+            }
+            choices.extend(order.into_iter().take(3).map(|i| vec![i]));
+        } else {
+            let largest = (0..arrangement.areas.len()).max_by(|&a, &b| {
+                arrangement.areas[a]
+                    .area
+                    .total_cmp(&arrangement.areas[b].area)
+            })?;
+            choices.push(vec![largest]);
+            if arrangement.areas.len() > 1 {
+                choices.push((0..arrangement.areas.len()).collect());
+            }
+        }
         let m = 0.15 * (to - from);
         let make = |areas: &[usize], a: f64, b: f64, clip: bool| {
             Tool::Prism(Box::new(Prism {
@@ -245,8 +286,19 @@ impl Bench {
                 along_axis,
             }))
         };
+        let ring = !self.ring.inside.is_empty();
         let mut variants = Vec::new();
-        for areas in [vec![largest], all] {
+        for areas in &choices {
+            if open {
+                // Kept to the ring where there is one; else as thick as
+                // the lump is, its open side a little inside the base.
+                if ring {
+                    variants.push(make(areas, m, m, true));
+                    variants.push(make(areas, 0.0, 0.0, true));
+                }
+                variants.push(make(areas, 0.0, 0.0, false));
+                continue;
+            }
             for (a, b, clip) in [
                 (0.0, 0.0, false),
                 (m, m, false),
@@ -254,13 +306,10 @@ impl Bench {
                 (0.0, m, false),
                 (m, m, true),
             ] {
-                if clip && self.ring.inside.is_empty() || open && !clip {
+                if clip && !ring {
                     continue;
                 }
-                variants.push(make(&areas, a, b, clip));
-            }
-            if arrangement.areas.len() == 1 {
-                break;
+                variants.push(make(areas, a, b, clip));
             }
         }
         if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
@@ -547,6 +596,38 @@ impl Bench {
         }
         None
     }
+}
+
+/// The direction of a plate: across two of the lump's own planes that
+/// face each other, where all its other own faces run along it (a gusset
+/// between its two flat sides).
+pub fn plate_direction(shape: &Shape, own: &[usize]) -> Option<Vec3> {
+    let normal = |i: usize| match shape.faces[i].surface {
+        Surface::Plane { origin, normal } => Some((origin, normal)),
+        _ => None,
+    };
+    own.iter().find_map(|&i| {
+        let (o, d) = normal(i)?;
+        let faced = own.iter().any(|&j| {
+            j != i
+                && normal(j).is_some_and(|(p, n)| {
+                    norm(cross(n, d)) < ANGULAR && dot(sub(p, o), d).abs() > LINEAR
+                })
+        });
+        let walls = own
+            .iter()
+            .filter(|&&j| match shape.faces[j].surface {
+                Surface::Plane { normal, .. } => norm(cross(normal, d)) >= ANGULAR,
+                _ => true,
+            })
+            .collect::<Vec<_>>();
+        let along = walls.iter().all(|&&j| match shape.faces[j].surface {
+            Surface::Plane { normal, .. } => dot(normal, d).abs() < 5.0 * ANGULAR,
+            Surface::Cylinder { axis, .. } => axis.parallel(d),
+            _ => false,
+        });
+        (faced && !walls.is_empty() && along).then_some(unit(d))
+    })
 }
 
 /// Whether two cuts of a body are the same areas at the same places.
