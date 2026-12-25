@@ -323,7 +323,21 @@ impl Builder<'_, '_> {
             Segment::line(c, d),
             Segment::line(d, a),
         ];
-        let sketch = self.feature("sector sketch", json!({"type": "sketch", "plane": uid, "entities": entities(&Profile { curves: curves.to_vec(), ..Profile::default() }).0}))?;
+        // A box round everything: its corners are held where they are.
+        let mut list = entities(&Profile {
+            curves: curves.to_vec(),
+            ..Profile::default()
+        })
+        .0;
+        for e in &mut list {
+            if e["type"] == "point" {
+                e["fixed"] = json!(true);
+            }
+        }
+        let sketch = self.feature(
+            "sector sketch",
+            json!({"type": "sketch", "plane": uid, "entities": list}),
+        )?;
         let regions = self
             .lab
             .regions(&sketch, &[[0.5 * (s0 + s1), 0.5 * up * r1]])?;

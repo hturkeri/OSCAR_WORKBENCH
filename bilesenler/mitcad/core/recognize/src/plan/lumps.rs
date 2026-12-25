@@ -69,15 +69,25 @@ pub fn sort_lumps(
 ) -> Result<(), String> {
     let axis = &bench.frame.axis;
     let largest = lumps.iter().map(|l| l.volume).fold(0.0, f64::max);
-    // Equal lumps at equal places along and off the axis: one group.
+    let on_edge = |l: &Lump| {
+        l.shape.faces.iter().any(|f| {
+            matches!(f.surface, Surface::Plane { origin, normal }
+                if planes.iter().any(|(o, n)| norm(cross(normal, *n)) < ANGULAR
+                    && through(axis, origin, normal) && dot(sub(origin, *o), *n).abs() < LINEAR))
+        })
+    };
+    // Equal lumps at equal places along and off the axis: one group. One a
+    // sector's plane cut is a group of its own: its centre does not tell
+    // its angle.
     let mut groups: Vec<Vec<Lump>> = Vec::new();
     for l in lumps {
         if l.volume < 1e-7 * largest || l.uid.is_empty() {
             continue;
         }
+        let cut = on_edge(&l);
         let same = groups.iter_mut().find(|g| {
             let o = &g[0];
-            (o.volume - l.volume).abs() < 2e-4 * o.volume
+            !cut && (o.volume - l.volume).abs() < 2e-4 * o.volume
                 && (o.area - l.area).abs() < 5e-4 * o.area
                 && o.shape.faces.len() == l.shape.faces.len()
                 && dist(axis.sr(o.center), axis.sr(l.center)) < 5.0 * LINEAR
@@ -87,13 +97,6 @@ pub fn sort_lumps(
             None => groups.push(vec![l]),
         }
     }
-    let on_edge = |l: &Lump| {
-        l.shape.faces.iter().any(|f| {
-            matches!(f.surface, Surface::Plane { origin, normal }
-                if planes.iter().any(|(o, n)| norm(cross(normal, *n)) < ANGULAR
-                    && through(axis, origin, normal) && dot(sub(origin, *o), *n).abs() < LINEAR))
-        })
-    };
     // Whole lumps before those the sector's planes cut.
     groups.sort_by_key(|g| on_edge(&g[0]));
     for g in groups {
