@@ -78,6 +78,27 @@ impl Dressing {
     }
 }
 
+/// Which of the places, in rising order, lie a small step after the one
+/// before that repeats among them: the step, for those. Small is a
+/// quarter of what the places span: steps as large are places of their
+/// own, alike by chance.
+pub fn repeated_steps(places: &[f64]) -> Vec<Option<f64>> {
+    let n = places.len();
+    let mut out = vec![None; n];
+    if n < 3 {
+        return out;
+    }
+    let span = places[n - 1] - places[0];
+    let step = |j: usize| tidy(places[j] - places[j - 1]);
+    for j in 1..n {
+        let s = step(j);
+        if s > 0.0 && s <= 0.25 * span && (1..n).filter(|&k| step(k) == s).count() >= 2 {
+            out[j] = Some(s);
+        }
+    }
+    out
+}
+
 /// The middle of the widest gap the spans of angles leave round the turn;
 /// none where they leave less than a twentieth of it, or where 0 is as
 /// free as any.
@@ -500,7 +521,19 @@ impl Builder<'_, '_> {
             // Lines at one place share its parameter, as an outer radius of
             // several rings.
             let mut last: Option<(f64, String)> = None;
-            for i in firsts {
+            // Small steps that repeat from one place to the next are one
+            // value: the width of equal grooves, the thickness of a sheet,
+            // the pieces of a row of teeth. Not where the sketch takes the
+            // base's values, which are places.
+            let places: Vec<f64> = firsts.iter().map(|&i| points[i].1[axis]).collect();
+            let steps = if tilt.is_none() && self.dress.share != Share::Take {
+                repeated_steps(&places)
+            } else {
+                vec![None; places.len()]
+            };
+            let mut widths: Vec<(f64, String)> = Vec::new();
+            let mut stepped = false;
+            for (j, &i) in firsts.iter().enumerate() {
                 let v = tidy(points[i].1[axis] - origin[axis]);
                 // About a tilted axis: from its line, and from the line
                 // square to it.
@@ -535,6 +568,41 @@ impl Builder<'_, '_> {
                         .push(json!({"id": id(), "type": kind, "a": zero, "b": points[i].0}));
                     continue;
                 }
+                if let Some(step) = steps[j] {
+                    let p = match widths.iter().find(|w| w.0 == step) {
+                        Some(w) => w.1.clone(),
+                        None => {
+                            let stem = name.trim_end_matches(['X', 'R']);
+                            let (letter, what) = if axis == 0 {
+                                ("W", "a width that repeats along the axis")
+                            } else {
+                                ("T", "a thickness that repeats")
+                            };
+                            let p = self.length(&format!("{stem}{letter}1"), step, what)?;
+                            widths.push((step, p.clone()));
+                            p
+                        }
+                    };
+                    dimensions.push(
+                        json!({"id": id(), "type": kind, "a": points[firsts[j - 1]].0,
+                                           "b": points[i].0, "value": p, "signed": true}),
+                    );
+                    last = None;
+                    stepped = true;
+                    continue;
+                }
+                // At the place of one a step led to: held there with it.
+                if stepped && j > 0 && tidy(places[j] - places[j - 1]) == 0.0 {
+                    let kind = if axis == 0 {
+                        "vertical_points"
+                    } else {
+                        "horizontal_points"
+                    };
+                    constraints.push(json!({"id": id(), "type": kind,
+                                            "a": points[firsts[j - 1]].0, "b": points[i].0}));
+                    continue;
+                }
+                stepped = false;
                 let what = if axis == 0 {
                     "position along the axis"
                 } else {
@@ -551,20 +619,28 @@ impl Builder<'_, '_> {
                 );
             }
         }
+        // Arcs of one radius are rounded with one value.
+        let mut radii: Vec<(f64, String)> = Vec::new();
         for (cid, _, radius, i, j) in arcs {
             let chord = dist(points[i].1, points[j].1);
-            if i == j {
-                let p = self.shared(2, radius, &format!("{}1", labels.radius), "radius")?;
-                dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
-            } else if (chord - 2.0 * radius).abs() > 1e-3 * radius {
-                let p = self.shared(
-                    2,
-                    radius,
-                    &format!("{}1", labels.radius),
-                    "radius of a rounding",
-                )?;
-                dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
+            let whole = i == j;
+            if !whole && (chord - 2.0 * radius).abs() <= 1e-3 * radius {
+                continue;
             }
+            let p = match radii.iter().find(|r| r.0 == tidy(radius)) {
+                Some(r) => r.1.clone(),
+                None => {
+                    let what = if whole {
+                        "radius"
+                    } else {
+                        "radius of a rounding"
+                    };
+                    let p = self.shared(2, radius, &format!("{}1", labels.radius), what)?;
+                    radii.push((tidy(radius), p.clone()));
+                    p
+                }
+            };
+            dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
         }
         Ok((constraints, dimensions))
     }
@@ -802,6 +878,20 @@ pub fn tangent(a: &Segment, b: &Segment, at: P2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_small_steps_are_one_value() {
+        // Two grooves 3 wide at 8 and 19 of a sleeve 30 long: the widths
+        // repeat, the lands between are as large as places.
+        let steps = repeated_steps(&[8.0, 11.0, 19.0, 22.0, 30.0]);
+        assert_eq!(steps, vec![None, Some(3.0), None, Some(3.0), None]);
+        // A sheet 0.8 thick at two radii.
+        let steps = repeated_steps(&[60.0, 60.8, 66.0, 66.8]);
+        assert_eq!(steps, vec![None, Some(0.8), None, Some(0.8)]);
+        // Three places at equal steps are places.
+        assert_eq!(repeated_steps(&[20.0, 40.0, 60.0]), vec![None; 3]);
+        assert_eq!(repeated_steps(&[1.0, 2.0]), vec![None; 2]);
+    }
 
     #[test]
     fn the_seam_goes_where_no_rounding_is() {
