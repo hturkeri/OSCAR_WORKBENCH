@@ -66,14 +66,16 @@ class _Base(unittest.TestCase):
 class TestViewStrips(_Base):
     def test_strips_use_window_actions(self):
         w = self.w
-        for strip, keys in ((w.strip_left, ("select", "box", "fit", "iso", "view+X", "view-Z", "prev", "next", "persp",
-                                            "axes")),
-                            (w.strip_right, ("edges", "wire", "transp", "clip", "hide", "isolate", "showall",
-                                             "screenshot")),
-                            (w.strip_bottom, ("clear_sel", "hideface", "isolateface", "showfaces"))):
-            for key in keys:
-                self.assertIn(w.act[key], strip.buttons, key)
-                self.assertIs(strip.buttons[w.act[key]].defaultAction(), w.act[key])
+        strip = w.strip_top  # one horizontal bar above the 3D view holds the former left / right / bottom tools
+        self.assertEqual(strip.orientation, QtCore.Qt.Horizontal)
+        self.assertEqual(len(w.findChildren(type(strip))), 1)
+        lay = strip.parentWidget().layout()
+        self.assertLess(lay.indexOf(strip), lay.indexOf(w.viewer))
+        for key in ("select", "box", "fit", "iso", "view+X", "view-Z", "prev", "next", "persp", "axes", "edges", "wire",
+                    "transp", "clip", "hide", "isolate", "showall", "screenshot", "clear_sel", "hideface", "isolateface",
+                    "showfaces"):
+            self.assertIn(w.act[key], strip.buttons, key)
+            self.assertIs(strip.buttons[w.act[key]].defaultAction(), w.act[key])
         self.assertEqual(w.strip_left.buttons[w.act["view+X"]].text(), "+X")
 
     def test_strip_button_follows_rule(self):

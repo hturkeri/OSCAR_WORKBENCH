@@ -26,8 +26,8 @@ ROWS = 3  # küçük düğme sütununda / denetim ızgarasında satır sayısı
 
 
 def large_icon_px(sizes):
-    """Büyük düğme simgesinin kenarı (mantıksal piksel): yazı yüksekliğinin iki katı, 28-40 arasında."""
-    return int(min(max(round(sizes.fh * 2.0), 28), 40))
+    """Büyük düğme simgesinin kenarı (mantıksal piksel): renkli simgelerin çizim boyu olan 32, büyük yazıda 44'e dek."""
+    return int(min(max(round(sizes.fh * 2.2), 32), 44))
 
 
 def content_height(sizes):

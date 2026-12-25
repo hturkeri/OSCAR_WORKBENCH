@@ -46,7 +46,7 @@ from pmgui.ribbon import RibbonBar  # noqa: E402
 from pmgui.view_tools import ToolStrip, ViewTabs  # noqa: E402
 from pmgui.settings import ViewerPrefs, settings  # noqa: E402
 from pmgui.theme import TOKENS, TYPE_COLORS, ZONE_PALETTE, Sizes, ensure_theme, rgb01, rgb255  # noqa: E402
-from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT,  # noqa: E402
+from pmgui.workflow import (DEPENDENTS, OPTIONAL, OPTIONAL_PENDING_TEXT, STATUS_HELP, STATUS_TEXT, UNUSED_ICON, UNUSED_TEXT,  # noqa: E402
                             TASKS_EN, TASKS_TR, WorkflowTree, display_status, task_title)
 try:  # detached surface / volume runs and live watching (pmgui/job_watch.py); without them runs use QProcess
     from pmgui import detjob, job_watch  # noqa: E402
@@ -2272,6 +2272,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.backend = find_backend()
         self._make_actions()
         self._build_menus()
+        # the tabbed ribbon is the only command bar, as in a TabToolbar window: every menu command is on a ribbon page
+        # or in the tree, and the actions belong to the window, so the shortcuts keep working
+        self.menuBar().setVisible(False)
         self.ribbon = self._build_ribbon()
         if os.environ.get("POLYMESHER_OPEN_REVIEW20") == "1":
             QtCore.QTimer.singleShot(0, self.act["review20"].trigger)
@@ -2313,15 +2316,11 @@ class MainWindow(QtWidgets.QMainWindow):
         hl.addWidget(self.lbl_stale)
         head.setFixedHeight(sz.control_h + 2)
         vl.addWidget(head)
-        body = QtWidgets.QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        self.strip_left, self.strip_right, self.strip_bottom = self._build_view_strips()
-        body.addWidget(self.strip_left)
-        body.addWidget(self.viewer, 1)
-        body.addWidget(self.strip_right)
-        vl.addLayout(body, 1)
-        vl.addWidget(self.strip_bottom)
+        # one slim tool bar above the 3D view (selection, camera, display, visibility); nothing at the view's edges
+        self.strip_top = self._build_view_strip()
+        self.strip_left = self.strip_right = self.strip_bottom = self.strip_top  # earlier names of its three parts
+        vl.addWidget(self.strip_top)
+        vl.addWidget(self.viewer, 1)
         cf = QtWidgets.QFrame()
         cl = QtWidgets.QVBoxLayout(cf)
         cl.setContentsMargins(0, 0, 0, 0)
@@ -2375,14 +2374,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_cancel_sb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.btn_cancel_sb.setIconSize(QtCore.QSize(sz.icon, sz.icon))
         sb.addPermanentWidget(self.btn_cancel_sb)
-        hint = QtWidgets.QLabel("Tekerlek: imleçte yakınlaştır | Ctrl+Sağ sürükle: kutu | F: sığdır")
-        hint.setObjectName("hint")
-        hint.setToolTip(MOUSE_HELP.replace("   ", "\n"))
-        sb.addPermanentWidget(hint)
         self.progress = QtWidgets.QProgressBar(maximum=7, textVisible=False)
         self.progress.setMaximumWidth(sz.em(9))
         self.progress.setToolTip("Arka uç aşaması ([1]...[7])")
         sb.addPermanentWidget(self.progress)
+        self._busy_only = [self.btn_cancel_sb, self.progress] + self._cancel_row_buttons  # shown only while a job runs
         self.viewer.vtkw.setToolTip(MOUSE_HELP.replace("   ", "\n"))
         self._job_timer = QtCore.QTimer(self, interval=1000)
         self._job_timer.timeout.connect(self._job_tick)
@@ -2396,38 +2392,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.split_left.setSizes([self.sz.em(15), self.sz.em(28)])
         self.split_right.setSizes([700, 190])
 
-    def _build_view_strips(self):
-        """Tool strips around the 3D view: pointer + camera tools (left), display + zone visibility tools (right),
-        selection tools and the selection read-out (below). All buttons are the window's own actions."""
+    def _build_view_strip(self):
+        """The tool bar above the 3D view: pointer and selection tools, camera, display, zone and face visibility,
+        then the selection read-out. All buttons are the window's own actions."""
         a, sz = self.act, self.sz
-        left = ToolStrip(sz, Qt.Vertical)
-        left.setAccessibleName("Fare ve kamera araçları")
-        for group in (("select", "box"), ("fit", "iso"), ("view+X", "view+Y", "view+Z", "view-X", "view-Y", "view-Z"),
-                      ("prev", "next"), ("persp", "axes")):
-            if left.buttons:
-                left.add_separator()
+        bar = ToolStrip(sz, Qt.Horizontal)
+        bar.setAccessibleName("Görünüm araçları")
+        for group in (("select", "box", "clear_sel"), ("fit", "iso"),
+                      ("view+X", "view+Y", "view+Z", "view-X", "view-Y", "view-Z"), ("prev", "next"), ("persp", "axes"),
+                      ("edges", "wire", "transp"), ("clip", "planar_merge"), ("hide", "isolate", "showall"),
+                      ("hideface", "isolateface", "showfaces"), ("screenshot", "prefs")):
+            if bar.buttons:
+                bar.add_separator()
             for key in group:
-                left.add_action(a[key], a[key].text() if key.startswith("view") else None)
-        right = ToolStrip(sz, Qt.Vertical)
-        right.setAccessibleName("Gösterim araçları")
-        for group in (("edges", "wire", "transp"), ("clip", "planar_merge"), ("hide", "isolate", "showall"),
-                      ("screenshot", "prefs")):
-            if right.buttons:
-                right.add_separator()
-            for key in group:
-                right.add_action(a[key])
-        bottom = ToolStrip(sz, Qt.Horizontal)
-        bottom.setAccessibleName("Seçim araçları")
-        for key in ("clear_sel", None, "hideface", "isolateface", "showfaces"):
-            bottom.add_separator() if key is None else bottom.add_action(a[key])
-        bottom.add_separator()
+                bar.add_action(a[key], a[key].text() if key.startswith("view") else None)
+        bar.add_separator()
         self.lbl_sel_info = QtWidgets.QLabel("Seçim: yok")
         self.lbl_sel_info.setObjectName("selInfo")
         self.lbl_sel_info.setAccessibleName("Seçim bilgisi")
         self.lbl_sel_info.setToolTip("3B görünümde seçili yüzler ve bölgeleri")
         self.lbl_sel_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        bottom.add_widget(self.lbl_sel_info)
-        return left, right, bottom
+        self.lbl_sel_info.setMinimumWidth(0)
+        self.lbl_sel_info.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        bar.add_widget(self.lbl_sel_info, 1)
+        return bar
 
     # --- window layout: panel visibility
     def _set_left_panel_visible(self, on):
@@ -2624,17 +2612,16 @@ class MainWindow(QtWidgets.QMainWindow):
         for k in ("new", "open", "save", "saveas", None, "browse", "import", "convert", "backend", None, "screenshot",
                   None, "exit"):
             m.addSeparator() if k is None else m.addAction(a[k])
-        m = mb.addMenu("&Sınır")
-        for k in ("task1", "task2", None, "clear_sel", None, "bounds"):
-            m.addSeparator() if k is None else m.addAction(a[k])
-        m = mb.addMenu("&Mesh")
+        m = mb.addMenu("&Ağ")
         a["review20"] = QtWidgets.QAction(a["quality"].icon(), "Review20 · Referans ağ…", self)
         a["review20"].setToolTip("Özgün Review19 ağını bellekte işle, incele veya yeni bir klasöre kaydet.")
         a["review20"].triggered.connect(self._show_review20)
         m.addAction(a["review20"])
         m.addSeparator()
-        for k in ("task0", "task3", "surface", "task5", "volume", "cancel", None, "task_update", "task_update_to",
-                  "task_revert", None, "check", "quality", "undo", "revisions", None, "fault"):
+        # commands that are not wired yet (check, quality, undo, revisions, bounds, quality report) keep their
+        # actions and rules but are not offered in the menus / ribbon: a permanently grey command is only noise
+        for k in ("surface", "volume", "cancel", None, "task0", "task1", "task2", "task3", "task5", None, "task_update",
+                  "task_update_to", "task_revert", None, "clear_sel"):
             m.addSeparator() if k is None else m.addAction(a[k])
         m = mb.addMenu("&Görünüm")
         for k in ("fit", "iso"):
@@ -2648,7 +2635,7 @@ class MainWindow(QtWidgets.QMainWindow):
             m.addSeparator() if k is None else m.addAction(a[k])
         self._menu_view = m  # the ribbon's collapse action is added here once the ribbon exists
         m = mb.addMenu("&Rapor")
-        for k in ("report_mesh", "save_console", None, "report_quality"):
+        for k in ("report_mesh", "save_console"):
             m.addSeparator() if k is None else m.addAction(a[k])
         m = mb.addMenu("&Yardım")
         for k in ("shortcuts", "mouse_help", None, "about"):
@@ -2667,8 +2654,7 @@ class MainWindow(QtWidgets.QMainWindow):
         g.add_large(a["new"], "Yeni")
         g.add_large(a["open"], "Aç")
         g.add_large(a["save"], "Kaydet")
-        g.add_small(a["saveas"], "Farklı kaydet")
-        g.add_small(a["exit"], "Çıkış")
+        g.add_large(a["saveas"], "Farklı\nKaydet")
         g = pg.add_group("Geometri")
         g.add_large(a["browse"], "Geometri\nSeç")
         g.add_large(a["import"], "İçe\nAktar")
@@ -2676,14 +2662,11 @@ class MainWindow(QtWidgets.QMainWindow):
         g.add_small(a["backend"], "Arka uç programı")
         g = pg.add_group("Rapor")
         g.add_large(a["report_mesh"], "Ağ\nRaporu")
-        g.add_small(a["report_quality"], "Kalite raporu")
         g.add_small(a["save_console"], "Konsolu kaydet")
         g.add_small(a["screenshot"], "Ekran görüntüsü")
-        g = pg.add_group("İş Akışı")
-        for i, short in enumerate(("Geometri", "Bölgeler", "Periyodik", "Yerel boyut", "Yüzey ağı", "Sınır tabakası",
-                                   "Hacim ağı")):
-            g.add_small(a[f"task{i}"], f"{i + 1}. {short}")
+        g = pg.add_group("Görev")  # the tasks themselves are in the tree (Ctrl+1..7): no second list here
         g.add_small(a["task_update"], "Görevi güncelle")
+        g.add_small(a["task_update_to"], "Buraya kadar güncelle")
         g.add_small(a["task_revert"], "Geri al ve düzenle")
 
         # ---- Ağ: the groups stand side by side in the order of use, as in the reference meshing layout
@@ -2693,8 +2676,6 @@ class MainWindow(QtWidgets.QMainWindow):
         g.add_large(a["surface"], "Yüzey\nAğı")
         g.add_large(a["volume"], "Hacim\nAğı")
         g.add_large(a["cancel"], "İptal")
-        g = pg.add_group("Sınır Aralıkları")
-        g.add_large(a["bounds"], "Sınır\nAralıkları")
         g = pg.add_group("Kesit Düzlemi")
         self.clip_box = QtWidgets.QCheckBox("Kesit düzlemi")
         self.clip_box.setAccessibleName("Kesit düzlemi ekle")
@@ -2766,27 +2747,32 @@ class MainWindow(QtWidgets.QMainWindow):
             act.setChecked(chk.isChecked())
             act.toggled.connect(chk.setChecked)
             chk.toggled.connect(act.setChecked)
+        # the ribbon shows these as icon buttons (bound to the actions); the check boxes stay as the state holders
+        # that the rest of the window and the rules read, but are not placed anywhere
+        a["boi"] = QtWidgets.QAction(icons.icon("show_faces"), "Etki gövdeleri", self, checkable=True, checked=True)
+        a["boi"].setToolTip("Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
+        a["boi"].toggled.connect(self.chk_boi.setChecked)
+        self.chk_boi.toggled.connect(a["boi"].setChecked)
+        for chk in (self.chk_edges, self.chk_wire, self.chk_transp, self.chk_boi):
+            chk.setParent(rb)
+            chk.setVisible(False)
         lab = QtWidgets.QLabel("Veri")
         lab.setBuddy(self.display_mode)
         g.add(lab, 0, 0)
         g.add(self.display_mode, 0, 1)
-        g.add(self.chk_edges, 1, 0)
-        g.add(self.chk_wire, 1, 1)
-        g.add(self.chk_transp, 2, 0)
-        g.add(self.chk_boi, 2, 1)
+        for k, (key, label, chk) in enumerate((("edges", "Ağ kenarları", self.chk_edges), ("wire", "Tel kafes", self.chk_wire),
+                                               ("transp", "Saydam", self.chk_transp), ("boi", "Etki gövdeleri", self.chk_boi))):
+            b = g.add_action_cell(a[key], 1 + k // 2, k % 2, label)
+            b.setAccessibleName(chk.accessibleName())  # the name the check box had: live MCP click targets keep working
         self._bind("disp.mode", self.display_mode)
         self._bind("disp.edges", self.chk_edges, "Ağ kenarlarını çiz (yüzey + kenar gösterimi)")
         self._bind("disp.wire", self.chk_wire, "Yalnız kenarları çiz (tel kafes / wireframe)")
         self._bind("disp.transparent", self.chk_transp, "Modeli yarı saydam çiz (opaklık 0.45)")
         self._bind("disp.boi", self.chk_boi, "Etki gövdeleri (Body of Influence) yarı saydam turuncu çizilir")
-        g.add_small(a["planar_merge"], "Birleşik yüzler")
+        g.add_large(a["planar_merge"], "Birleşik\nYüzler")
         g = pg.add_group("İncele")
-        g.add_large(a["check"], "Ağ\nKontrolü")
-        g.add_large(a["quality"], "Kalite")
-        g.add_small(a["report_mesh"], "Ağ raporu")
-        g.add_small(a["undo"], "Geri al")
-        g.add_small(a["revisions"], "Revizyonlar")
-        g.add_small(a["review20"], "Review20")
+        g.add_large(a["report_mesh"], "Ağ\nRaporu")
+        g.add_large(a["review20"], "Review20")
 
         # ---- Görünüm
         pg = rb.add_page("Görünüm", "gorunum")
@@ -2848,13 +2834,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_workflow.setAccessibleName("İş akışı türü")
         self.cb_workflow.setToolTip("İş akışı türü. Bu ürün Su Geçirmez Geometri (Watertight Geometry) akışını uygular; "
                                     "Hataya Dayanıklı Ağ desteklenmez.")
+        # one usable workflow type: the selector (and the open / save buttons that repeated the ribbon) is not shown
+        self.cb_workflow.setVisible(False)
         top.addWidget(self.cb_workflow, 1)
-        for key in ("open", "save", "new", "shortcuts"):
-            b = QtWidgets.QToolButton()
-            b.setDefaultAction(self.act[key])
-            b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
-            b.setFixedSize(max(sz.control_h, b.minimumSizeHint().width()), max(sz.control_h, b.minimumSizeHint().height()))
-            top.addWidget(b)
         v.addLayout(top)
         self.task_list = WorkflowTree(sz)
         self.task_list.currentRowChanged.connect(self._task_changed)
@@ -2874,6 +2856,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stack = QtWidgets.QStackedWidget()
         self.action_stack = QtWidgets.QStackedWidget()
         self._rows = []
+        self._cancel_row_buttons = []
+        self._next_buttons = {}  # task -> "next step" button of its action row
+        self._step_notes = {}  # task -> state line at the top of its panel (what is defined, may it be skipped)
         builders = (self._panel_import, self._panel_zones, self._panel_periodic, self._panel_local,
                     self._panel_surface, self._panel_layers, self._panel_volume)
         for i, build in enumerate(builders):
@@ -2888,8 +2873,18 @@ class MainWindow(QtWidgets.QMainWindow):
             build(page)
             page.layout().setContentsMargins(sz.margin + 2, sz.margin, sz.margin + 2, sz.margin)
             rl.addStretch(1)
-            # end of every action row: "revert and edit" and the task menu (same commands as the tree's right click)
-            for key, style in (("task_revert", Qt.ToolButtonIconOnly), ("task_more", None)):
+            # end of every action row: "next step" (an optional step that is not used reads "skip") and the task
+            # menu (same commands as the tree's right click, among them "revert and edit")
+            if i < len(builders) - 1:
+                nb = QtWidgets.QPushButton("Sonraki ›")
+                nb.setObjectName("nextStep")
+                nb.setFlat(True)
+                nb.setCursor(Qt.PointingHandCursor)
+                nb.setAccessibleName("Sonraki adım")
+                nb.clicked.connect(lambda _=False, t=i + 1: self._goto_task(t))
+                rl.addWidget(nb)
+                self._next_buttons[i] = nb
+            for key, style in (("task_more", None),):
                 b = QtWidgets.QToolButton()
                 b.setObjectName("rowTool")
                 b.setIconSize(QtCore.QSize(sz.icon, sz.icon))
@@ -2954,6 +2949,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if t < 0:
             return
         rule, method = self.TASK_UPDATE[t]
+        if t in (T_PERIODIC, T_LOCAL):  # entry lists: "update" would add the entry of the form a second time
+            rule = "task.entries"
         ok, why = self.rule_table()[rule]
         if not ok:
             return self._error(f"{TASKS_TR[t]} güncellenemiyor: {why}")
@@ -3228,12 +3225,24 @@ class MainWindow(QtWidgets.QMainWindow):
         return s
 
     @staticmethod
-    def _title(layout, text, hint):
-        """Explanation under the task title (the title itself is shown above the settings, see lbl_task_title)."""
+    def _title(layout, text, hint, detail=""):
+        """One-line explanation under the task title (the title itself is shown above the settings, see
+        lbl_task_title); the long explanation, if any, is its tooltip."""
         h = QtWidgets.QLabel(hint)
         h.setWordWrap(True)
         h.setObjectName("hint")
+        if detail:
+            h.setToolTip(detail)
         layout.addWidget(h)
+
+    def _step_note(self, layout, task):
+        """State line of a task panel: what is defined now and whether the step may be skipped (_refresh_tasks)."""
+        lab = QtWidgets.QLabel("")
+        lab.setObjectName("stepNote")
+        lab.setWordWrap(True)
+        layout.addWidget(lab)
+        self._step_notes[task] = lab
+        return lab
 
     def _vec_row(self, vals, dec=4, unit=None, name=""):
         w = QtWidgets.QWidget()
@@ -3257,9 +3266,10 @@ class MainWindow(QtWidgets.QMainWindow):
     # --- task panels
     def _panel_import(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", "STEP dosyası veya SpaceClaim belgesi (.scdoc) seçin; akışkan hacmi katı (solid) olmalıdır. "
-                           "SCDOC'taki adlandırılmış seçimler (Named Selections) sınır bölgeleri olur. Sonraki görevlerdeki "
-                           "boyutlar CAD dosyasının uzunluk birimindedir.")
+        self._title(v, "", "STEP veya SpaceClaim (.scdoc) dosyası seçin; akışkan hacmi katı (solid) olmalıdır.",
+                    "STEP dosyası veya SpaceClaim belgesi (.scdoc) seçin; akışkan hacmi katı (solid) olmalıdır. "
+                    "SCDOC'taki adlandırılmış seçimler (Named Selections) sınır bölgeleri olur. Sonraki görevlerdeki "
+                    "boyutlar CAD dosyasının uzunluk birimindedir.")
         f = self._form()
         self.ed_geom = QtWidgets.QLineEdit()
         self.ed_geom.setAccessibleName("Geometri dosyası")
@@ -3304,12 +3314,14 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addStretch(1)
         self.btn_import = self._row_button(T_IMPORT, "Geometriyi İçe Aktar", self.import_geometry, "file.import",
                                            "Geometriyi arka uçla yüzeylere ayır ve göster (Ctrl+I)", primary=True)
-        self._row_action(T_IMPORT, "cancel", "İptal")
+        self._cancel_row_buttons.append(self._row_action(T_IMPORT, "cancel", "İptal"))
 
     def _panel_zones(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", "3B görünümde yüzlere tıklayın (Ctrl+tıklama seçime ekler) veya Ağaç sekmesinden seçin, sonra "
-                           f"adlandırılmış bir bölgeye atayın. Atanmamış yüzler '{DEFAULT_ZONE}' duvar bölgesini oluşturur.")
+        self._title(v, "", "3B görünümde yüz seçin, ad ve tür verip bölgeye atayın.",
+                    "3B görünümde yüzlere tıklayın (Ctrl+tıklama seçime ekler) veya Ağaç sekmesinden seçin, sonra "
+                    f"adlandırılmış bir bölgeye atayın. Atanmamış yüzler '{DEFAULT_ZONE}' duvar bölgesini oluşturur.")
+        self._step_note(v, T_ZONES)
         self.lbl_sel = QtWidgets.QLabel("Seçili yüzler: yok")
         self.lbl_sel.setWordWrap(True)
         v.addWidget(self.lbl_sel)
@@ -3337,12 +3349,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tbl_zones.setAccessibleName("Sınır bölgeleri tablosu")
         self.tbl_zones.setMinimumHeight(self.sz.em(6))
         v.addWidget(self.tbl_zones, 1)
-        self._row_button(T_ZONES, "Seçimi Bölgeye Ata", self.assign_selection, "zones.assign",
-                         "Seçili yüzleri yukarıdaki ada ve türe sahip bölgeye ata", primary=True)
-        self._row_action(T_ZONES, "clear_sel", "Seçimi Temizle")
-        self._row_button(T_ZONES, "Bölgeyi Sil", self._delete_zone, "zones.delete",
-                         "Tabloda seçili bölgeyi sil (yüzleri atanmamış duvar bölgesine döner)")
+        self._row_button(T_ZONES, "Bölgeye Ata", self.assign_selection, "zones.assign",
+                         "Seçili yüzleri yukarıdaki ada ve türe sahip bölgeye ata", primary=True,
+                         name="Seçimi bölgeye ata")
+        self._row_button(T_ZONES, "Sil", self._delete_zone, "zones.delete",
+                         "Tabloda seçili bölgeyi sil (yüzleri atanmamış duvar bölgesine döner)", name="Bölgeyi sil")
 
+    PER_SHORT = "İki tarafın bölgelerini seçin; dönüşüm otomatik algılanır."
     PER_HINT = ("İsteğe bağlı. Uyumlu (conformal) periyodik çiftte iki tarafın yüzey ağı aynıdır; OpenFOAM'a yüz yüze "
                 "eşlenen 'cyclic' yamalar olarak yazılır (Fluent'e periodic / shadow bölgeleri). Bu yüzden iki taraf, "
                 "bölge 1'i bölge 2'ye taşıyan dönüşüm (bir eksen etrafında dönme veya öteleme) altında birbirinin tam "
@@ -3351,15 +3364,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _panel_periodic(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", self.PER_HINT)
+        self._title(v, "", self.PER_SHORT, self.PER_HINT)
+        self._step_note(v, T_PERIODIC)
+        self.lst_per = QtWidgets.QListWidget()  # right under the state line: what is defined is seen without scrolling
+        self.lst_per.setAccessibleName("Periyodik çiftler")
+        self.lst_per.setMaximumHeight(self.sz.em(5))
+        self.lst_per.setVisible(False)
+        v.addWidget(self.lst_per)
         f = self._form()
         self._per_form = f
         self.cb_per_a = QtWidgets.QComboBox()
         self.cb_per_b = QtWidgets.QComboBox()
         self.cb_per_a.setAccessibleName("Periyodik bölge 1")
         self.cb_per_b.setAccessibleName("Periyodik bölge 2")
-        self.btn_per_a = QtWidgets.QPushButton("Seçimi 1. taraf yap")
-        self.btn_per_b = QtWidgets.QPushButton("Seçimi 2. taraf yap")
+        self.btn_per_a = QtWidgets.QPushButton("Seçimden")
+        self.btn_per_b = QtWidgets.QPushButton("Seçimden")
+        self.btn_per_a.setAccessibleName("Seçimi 1. taraf yap")
+        self.btn_per_b.setAccessibleName("Seçimi 2. taraf yap")
         for b, side in ((self.btn_per_a, 1), (self.btn_per_b, 2)):
             self._bind("per.use", b, "3B görünümde seçili yüzlerden periodic_<k>%s (yama / patch) bölgesini oluşturur "
                                      "(veya günceller) ve burada seçer." % ("a" if side == 1 else "b"))
@@ -3374,10 +3395,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_per_n = self._int_spin(12, 0, 360, "Tam çemberdeki özdeş sektör sayısı: açı = 360 / N. Açı 360 / tamsayı "
                                        "değilse '-'.", "Sektör sayısı", "-")
         sw, self.sp_per_shift = self._vec_row((0, 0, 0), 6, "len", "Öteleme")
-        f.addRow("Bölge 1", self.cb_per_a)
-        f.addRow("", self.btn_per_a)
-        f.addRow("Bölge 2", self.cb_per_b)
-        f.addRow("", self.btn_per_b)
+        for lab, cb, b in (("Bölge 1", self.cb_per_a, self.btn_per_a), ("Bölge 2", self.cb_per_b, self.btn_per_b)):
+            roww = QtWidgets.QWidget()  # zone combo and "from the selection" on one row
+            hl = QtWidgets.QHBoxLayout(roww)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(self.sz.spacing)
+            hl.addWidget(cb, 1)
+            hl.addWidget(b)
+            f.addRow(lab, roww)
         f.addRow("Tür", self.cb_per_kind)
         f.addRow("Dönme merkezi", ow)
         f.addRow("Dönme ekseni", aw)
@@ -3389,18 +3414,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_per_status.setWordWrap(True)
         self.lbl_per_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lbl_per_status)
-        self.lst_per = QtWidgets.QListWidget()
-        self.lst_per.setAccessibleName("Periyodik çiftler")
-        self.lst_per.setMinimumHeight(self.sz.em(4))
-        v.addWidget(self.lst_per, 1)
+        v.addStretch(1)
         self.btn_per_add = self._row_button(T_PERIODIC, "Çifti Ekle", lambda: self.add_periodic(), "per.add",
                                             "Bölge 1 ile bölge 2'yi yukarıdaki dönüşümle periyodik çift olarak ekle "
                                             "(önce doğrulanır)", primary=True, name="Periyodik çifti ekle")
-        self.btn_per_detect = self._row_button(T_PERIODIC, "Dönüşümü Algıla", lambda: self.detect_periodic_pair(),
+        self.btn_per_detect = self._row_button(T_PERIODIC, "Algıla", lambda: self.detect_periodic_pair(),
                                                "per.detect", "Bölge 1'i bölge 2'ye taşıyan dönmeyi veya ötelemeyi iki "
-                                               "bölgenin CAD yüzeylerinden bulur.")
-        self._row_button(T_PERIODIC, "Çifti Kaldır", lambda: self._remove_from("periodics", self.lst_per), "per.remove",
-                         "Listede seçili periyodik çifti kaldır")
+                                               "bölgenin CAD yüzeylerinden bulur (bölgeler seçilince kendiliğinden "
+                                               "de çalışır).", name="Dönüşümü algıla")
+        self._row_button(T_PERIODIC, "Kaldır", lambda: self._remove_from("periodics", self.lst_per), "per.remove",
+                         "Listede seçili periyodik çifti kaldır", name="Çifti kaldır")
         self._per_timer = QtCore.QTimer(self, singleShot=True, interval=0)
         self._per_timer.timeout.connect(self._per_preview)
         self._per_auto_timer = QtCore.QTimer(self, singleShot=True, interval=0)
@@ -3424,10 +3447,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _panel_local(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", "İsteğe bağlı. Bir bölgenin yüzlerinde, bir katı gövdenin içinde veya bir etki gövdesinin (BOI) "
-                           "içinde inceltme: STEP/SCDOC dosyasından bir CAD katısı, içe aktarılan geometrinin bir katısı "
-                           "ya da bir kutu. BOI katısı ağlanmaz; içindeki hücreler en çok hedef boyutta olur, dışında boyut "
-                           "genel büyüme oranıyla artar.")
+        self._title(v, "", "Bir bölgede, gövdede veya etki gövdesinde (BOI) daha küçük hedef boyut.",
+                    "İsteğe bağlı. Bir bölgenin yüzlerinde, bir katı gövdenin içinde veya bir etki gövdesinin (BOI) "
+                    "içinde inceltme: STEP/SCDOC dosyasından bir CAD katısı, içe aktarılan geometrinin bir katısı "
+                    "ya da bir kutu. BOI katısı ağlanmaz; içindeki hücreler en çok hedef boyutta olur, dışında boyut "
+                    "genel büyüme oranıyla artar.")
+        self._step_note(v, T_LOCAL)
+        self.lst_loc = QtWidgets.QListWidget()  # right under the state line; hidden while empty
+        self.lst_loc.setAccessibleName("Yerel boyut girdileri")
+        self.lst_loc.setMaximumHeight(self.sz.em(6))
+        self.lst_loc.setVisible(False)
+        v.addWidget(self.lst_loc)
         f = self._form()
         self.cb_loc_kind = QtWidgets.QComboBox()
         self.cb_loc_kind.addItems(["Yüz boyutu (Face Size)", "Gövde boyutu (Body Size)", "Etki gövdesi (Body Of Influence)"])
@@ -3469,29 +3499,31 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Hedef ağ boyutu", self.sp_loc_size)
         v.addLayout(f)
         self._loc_form = f
+        # (label, field) of every row: a hidden form row still takes its spacing, so _loc_kind_changed keeps only
+        # the rows of the chosen kind in the layout
+        self._loc_rows = [(f.itemAt(r, QtWidgets.QFormLayout.LabelRole).widget(),
+                           f.itemAt(r, QtWidgets.QFormLayout.FieldRole).widget()) for r in range(f.rowCount())]
         self.lbl_boi_hint = QtWidgets.QLabel("")
         self.lbl_boi_hint.setWordWrap(True)
         self.lbl_boi_hint.setObjectName("hint")
         v.addWidget(self.lbl_boi_hint)
         self.cb_loc_kind.currentIndexChanged.connect(self._loc_kind_changed)
         self.cb_boi_src.currentIndexChanged.connect(self._loc_kind_changed)
-        self.lst_loc = QtWidgets.QListWidget()
-        self.lst_loc.setAccessibleName("Yerel boyut girdileri")
-        self.lst_loc.setMinimumHeight(self.sz.em(4))
         self.lst_loc.currentRowChanged.connect(lambda *_: self._apply_rules())
-        v.addWidget(self.lst_loc, 1)
+        v.addStretch(1)
         self.btn_add_local = self._row_button(T_LOCAL, "Boyut Ekle", lambda: self.add_local(), "loc.add",
                                               "Yukarıdaki yerel boyut kontrolünü ekle", primary=True,
                                               name="Yerel boyut ekle")
-        self._row_button(T_LOCAL, "Seçileni Kaldır", lambda: self._remove_from("local", self.lst_loc), "loc.remove",
-                         "Listede seçili yerel boyut girdisini kaldır")
+        self._row_button(T_LOCAL, "Kaldır", lambda: self._remove_from("local", self.lst_loc), "loc.remove",
+                         "Listede seçili yerel boyut girdisini kaldır", name="Seçili yerel boyutu kaldır")
         self._loc_kind_changed()
 
     def _panel_surface(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", "Eğrilik inceltmeli genel boyut sınırları. Uzunluk büyüme oranı, hedef hücre UZUNLUĞUNUN "
-                           "sınırdan uzaklaştıkça ne kadar hızlı büyüyebileceğini sınırlar (hacim oranı veya katman "
-                           "kalınlık büyümesi değildir).")
+        self._title(v, "", "Genel boyut sınırları ve eğrilik inceltmesi.",
+                    "Eğrilik inceltmeli genel boyut sınırları. Uzunluk büyüme oranı, hedef hücre uzunluğunun "
+                    "sınırdan uzaklaştıkça ne kadar hızlı büyüyebileceğini sınırlar (hacim oranı veya katman "
+                    "kalınlık büyümesi değildir).")
         f = self._form()
         self.sp_min = self._spin(0, 0, 1e9, 7, unit="len", name="Minimum boyut",
                                  tip="En küçük yüzey elemanı boyutu (eğrilik inceltmesinin alt sınırı). 0 = tanımsız.")
@@ -3590,7 +3622,7 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addStretch(1)
         self.btn_surface = self._row_button(T_SURFACE, "Yüzey Ağını Üret", self.generate_surface, "surface.run",
                                             "Yüzey ağını arka uçla üret (F5)", primary=True)
-        self._row_action(T_SURFACE, "cancel", "İptal")
+        self._cancel_row_buttons.append(self._row_action(T_SURFACE, "cancel", "İptal"))
 
     def _add_opt_row(self, form, label, field, *controls):
         """Form row of an option that the backend may ignore: ``controls`` are enabled / disabled together by
@@ -3603,8 +3635,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _panel_layers(self, w):
         v = QtWidgets.QVBoxLayout(w)
-        self._title(v, "", "Duvar bölgelerinden büyütülen çokgen prizma katmanları. Hiçbir bölge işaretli değilse "
-                           "katmanlar tüm duvar bölgelerinde büyütülür.")
+        self._title(v, "", "Duvar bölgelerinden büyütülen prizma katmanları.",
+                    "Duvar bölgelerinden büyütülen çokgen prizma katmanları. Hiçbir bölge işaretli değilse "
+                    "katmanlar tüm duvar bölgelerinde büyütülür.")
+        self._step_note(v, T_LAYERS)
         self.grp_layers = QtWidgets.QGroupBox("Sınır tabakası ekle (Boundary Layer)")
         self.grp_layers.setCheckable(True)
         self.grp_layers.setAccessibleName("Sınır tabakası ekle")
@@ -3779,8 +3813,8 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(self.grp_layers)
         v.addStretch(1)
         self._row_button(T_LAYERS, "Ayarları Güncelle", self.apply_layers, "layers.apply",
-                         "Sınır tabakası ayarlarını onayla (hacim ağı bir sonraki üretimde bunları kullanır)",
-                         primary=True, name="Sınır tabakası ayarlarını güncelle")
+                         "Sınır tabakası ayarlarını onayla. Ayarlar zaten kendiliğinden geçerlidir: hacim ağı bir "
+                         "sonraki üretimde bunları kullanır.", name="Sınır tabakası ayarlarını güncelle")
         self._bl_method_changed()
 
     def _panel_volume(self, w):
@@ -3871,25 +3905,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ed_fluent = QtWidgets.QLineEdit("mesh.msh")
         self.ed_fluent.setAccessibleName("Fluent ağ dosyası")
         self.ed_fluent.setToolTip("Çalışma klasörüne göre Fluent ağ dosyası adı.")
-        f.addRow("Dolgu", self.cb_fill)
+        # the panel opens with the quality limits only; how the job runs and what it writes are set once and
+        # rarely touched, so they sit in a closed section (cb_fill has a single choice: kept, not shown)
+        self.cb_fill.setVisible(False)
         f.addRow("En büyük non-ortogonallik", self.sp_nonortho)
         f.addRow("En büyük çarpıklık (skewness)", self.sp_skew)
         f.addRow("checkMesh isterleri", self.chk_checkmesh)
         f.addRow("Özellik açısı", self.sp_feature)
-        f.addRow("İş parçacığı", self.sp_threads)
-        f.addRow("Ağ üretici", self.cb_mesher)
-        f.addRow("Tet algoritması", self.cb_tet)
         f.addRow("En büyük hücre boyutu", self.sp_cell_max)
-        f.addRow("Tet iş parçacığı", self.sp_tet_threads)
-        f.addRow("", self.lbl_tet_threads_hint)
-        f.addRow("OpenFOAM durum klasörü", self.ed_foam)
-        f.addRow(self.chk_fluent, self.ed_fluent)
-        f.addRow("Mesh dosya biçimi", self.cb_mesh_format)
-        f.addRow("Debug raporu", self.cb_debug)
-        f.addRow(self.chk_polish)
-        f.addRow(self.chk_renumber)
         v.addLayout(f)
+        self.grp_vol_run = Collapsible("Gelişmiş: çalıştırma ve çıktı",
+                                       "Ağ üretici çekirdeği, iş parçacıkları, çıktı klasörü ve biçimi, debug raporu.")
+        fr = self.grp_vol_run.form
+        fr.addRow("Ağ üretici", self.cb_mesher)
+        fr.addRow("İş parçacığı", self.sp_threads)
+        fr.addRow("Tet algoritması", self.cb_tet)
+        fr.addRow("Tet iş parçacığı", self.sp_tet_threads)
+        self.lbl_tet_threads_hint.setVisible(False)  # its text is in the tooltip of the field
+        self.sp_tet_threads.setToolTip(self.lbl_tet_threads_hint.text() + "\n\n" + self.sp_tet_threads.toolTip())
+        fr.addRow("OpenFOAM durum klasörü", self.ed_foam)
+        fr.addRow(self.chk_fluent, self.ed_fluent)
+        fr.addRow("Mesh dosya biçimi", self.cb_mesh_format)
+        fr.addRow("Debug raporu", self.cb_debug)
+        fr.addRow(self.chk_polish)
+        fr.addRow(self.chk_renumber)
         self._build_volume_options(v)
+        v.addWidget(self.grp_vol_run)
         # pipeline stages of the running / last volume job and the boundary-layer / quality result (pmgui.bl_widgets)
         self.stage_list = StageList(self.sz)
         self.stage_list.setVisible(False)
@@ -3916,13 +3957,13 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addStretch(1)
         self.btn_volume = self._row_button(T_VOLUME, "Hacim Ağını Üret", self.generate_volume, "volume.run",
                                            "Hacim ağını arka uçla üret (F6)", primary=True)
-        self._row_action(T_VOLUME, "cancel", "İptal")
+        self._cancel_row_buttons.append(self._row_action(T_VOLUME, "cancel", "İptal"))
         self._row_action(T_VOLUME, "report_mesh", "Rapor")
 
     def _build_volume_options(self, v):
         """Three growth controls side by side (never one shared value) and the collapsed option groups."""
         T = run_settings.TIPS
-        grp = QtWidgets.QGroupBox("Büyüme denetimleri (üç ayrı değer)")
+        grp = QtWidgets.QGroupBox("Büyüme denetimleri")
         fg = self._form()
         grp.setLayout(fg)
         self.sp_growth_vol = self._spin(1.2, 1.0, 3, 3, 0.05, name=run_settings.LABEL_GROWTH_LENGTH + " (hacim paneli)",
@@ -3940,9 +3981,9 @@ class MainWindow(QtWidgets.QMainWindow):
             lab = QtWidgets.QLabel(text)
             lab.setToolTip(wdg.toolTip())
             fg.addRow(lab, wdg)
-        fg.addRow(hint_label("Uzunluk büyüme oranı hücre UZUNLUĞUNUN, komşu hacim oranı sınırı iki komşu hücrenin HACİM "
-                             "oranının, katman kalınlık büyümesi BL katman KALINLIĞININ büyümesidir. Katman kalınlık "
-                             "büyümesi Sınır Tabakası panelinde değiştirilir."))
+        grp.setToolTip("Uzunluk büyüme oranı hücre uzunluğunun, komşu hacim oranı sınırı iki komşu hücrenin hacim "
+                       "oranının, katman kalınlık büyümesi sınır tabakası katman kalınlığının büyümesidir. Katman "
+                       "kalınlık büyümesi Sınır Tabakası panelinde değiştirilir.")
         v.addWidget(grp)
         # --- advanced: volume size field
         g = self.grp_size_adv = Collapsible("Gelişmiş: hacim boyut alanı",
@@ -4280,6 +4321,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 return "done"
         return display_status(self.status[i], running, self._blocked_reason(i))
 
+    def _step_state(self, i):
+        """What a settings task (zones, periodic pairs, local sizes, layers) holds now, from the project itself:
+        (used, short text for the tree, sentence for the panel and the tooltip). None for the other tasks.
+        These tasks run nothing, so "not used" is a valid end state: the step was skipped, not left unfinished."""
+        s = self.state
+        if i == T_ZONES:
+            n = len(s["zones"])
+            if n:
+                return True, f"{n} bölge", f"{n} bölge tanımlı."
+            return False, "Varsayılan", (f"Adlandırılmış bölge yok: tüm yüzler '{DEFAULT_ZONE}' duvar bölgesinde. Giriş / çıkış "
+                                         "gerekmiyorsa bu adımı atlayabilirsiniz.")
+        if i == T_PERIODIC:
+            n = len(s["periodics"])
+            if n:
+                return True, f"{n} çift", f"{n} periyodik çift tanımlı."
+            return False, UNUSED_TEXT, ("Tanımlı periyodik çift yok. Bu adım isteğe bağlıdır; periyodik sınır yoksa "
+                                        "atlayın, ağ periyodik sınır olmadan üretilir.")
+        if i == T_LOCAL:
+            n = len(s["local"])
+            if n:
+                return True, f"{n} boyut", f"{n} yerel boyut tanımlı."
+            return False, UNUSED_TEXT, ("Yerel boyut yok. Bu adım isteğe bağlıdır; genel boyutlar yeterliyse atlayın.")
+        if i == T_LAYERS:
+            L = s["layers"]
+            if L.get("enabled"):
+                return True, f"{L['n']} katman", f"Açık: hacim ağında {L['n']} katmanlı sınır tabakası üretilecek."
+            return False, "Kapalı", "Kapalı: sınır tabakası üretilmeyecek. Bu adım isteğe bağlıdır."
+        return None
+
     def _refresh_tasks(self):
         for i in range(len(TASKS)):
             st = self.display_status(i)
@@ -4289,12 +4359,39 @@ class MainWindow(QtWidgets.QMainWindow):
             if st == "running":
                 text += " " + self._elapsed_text()
             tip = f"{task_title(i)}\nDurum: {text}. {STATUS_HELP[st]}"
+            icon, muted = None, False
+            step = self._step_state(i)
+            if step is not None and st in ("pending", "done", "stale"):
+                # a settings task is never "waiting for action": show what it holds, or that it is not used
+                used, text, sentence = step
+                icon, muted = ("done" if used else UNUSED_ICON), not used
+                tip = f"{task_title(i)}\n{sentence}"
             why = self._blocked_reason(i)
             if st == "blocked":
                 tip += "\nNeden: " + why
             if st == "failed" and self._fail_info.get(i):
                 tip += "\nHata özeti:\n" + self._fail_info[i]
-            self.task_list.set_task(i, st, tip, self._task_children(i), text)
+            self.task_list.set_task(i, st, tip, self._task_children(i), text, icon=icon, muted=muted)
+            if step is not None:
+                if i in self._step_notes:
+                    self._step_notes[i].setText(step[2] if self.faces else "")
+                    self._step_notes[i].setVisible(bool(self.faces))
+                    self._step_notes[i].setProperty("used", bool(step[0]))
+                    self._step_notes[i].style().unpolish(self._step_notes[i])
+                    self._step_notes[i].style().polish(self._step_notes[i])
+                nb = self._next_buttons.get(i)
+                if nb is not None:
+                    skip = i in OPTIONAL and not step[0]
+                    nb.setText("Atla ›" if skip else "Sonraki ›")
+                    nb.setToolTip(f"Bu adımı atla ve '{TASKS_TR[i + 1]}' görevine geç" if skip
+                                  else f"'{TASKS_TR[i + 1]}' görevine geç")
+        for i, nb in self._next_buttons.items():
+            if not nb.toolTip():
+                nb.setToolTip(f"'{TASKS_TR[i + 1]}' görevine geç")
+        for lst in (self.lst_per, self.lst_loc):  # an empty entry list is not shown (the state line says so)
+            lst.setVisible(lst.count() > 0)
+            if lst.count():  # as high as its entries (at most four rows, then it scrolls)
+                lst.setFixedHeight(min(lst.count(), 4) * max(lst.sizeHintForRow(0), self.sz.control_h - 4) + 6)
         self._update_view_notice()
         self._apply_rules()
 
@@ -4927,7 +5024,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if row >= 0:
             self.stack.setCurrentIndex(row)
             self.action_stack.setCurrentIndex(row)
-            self.lbl_task_title.setText(task_title(row))
+            self.lbl_task_title.setText(TASKS_TR[row])
+            self.lbl_task_title.setToolTip(task_title(row))
             self._per_preview()  # periodic highlight / overlay only while its task is shown
             self._apply_rules()  # the task commands (update / revert) follow the selected task
 
@@ -4947,11 +5045,15 @@ class MainWindow(QtWidgets.QMainWindow):
         boi = k == 2
         show = {self._R_ZONE: k == 0, self._R_BODY: k == 1 or (boi and src == "volume"), self._R_SRC: boi,
                 self._R_FILE: boi and src == "file", self._R_LO: boi and src == "box", self._R_HI: boi and src == "box"}
-        for row, vis in show.items():
-            for role in (QtWidgets.QFormLayout.LabelRole, QtWidgets.QFormLayout.FieldRole):
-                it = self._loc_form.itemAt(row, role)
-                if it and it.widget():
-                    it.widget().setVisible(vis)
+        f = self._loc_form
+        while f.rowCount():
+            f.takeRow(0)
+        for row, (lab, fld) in enumerate(self._loc_rows):
+            vis = show.get(row, True)
+            if vis:
+                f.addRow(lab, fld)
+            lab.setVisible(vis)
+            fld.setVisible(vis)
         hint = ""
         if boi and src == "volume":
             n = len(self.volumes)
@@ -5149,7 +5251,8 @@ class MainWindow(QtWidgets.QMainWindow):
             face_view=not (self.display_mode.currentIndex() == 2 and self.mesh is not None) and self.cad is not None,
             hidden_faces_any=bool(self.hidden_faces),
             has_report=bool(self.lbl_quality.text().strip()),
-            task_update_rule=self.TASK_UPDATE[self.current_task()][0] if self.current_task() >= 0 else "",
+            task_update_rule=("task.entries" if self.current_task() in (T_PERIODIC, T_LOCAL) else
+                              self.TASK_UPDATE[self.current_task()][0]) if self.current_task() >= 0 else "",
             task_chain_n=len(self._chain_for(self.current_task())),
             task_revert_ok=self.current_task() >= 0 and self._can_revert(self.current_task()))
 
@@ -5172,6 +5275,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     obj.setStatusTip(base if en else why)
                 else:
                     obj.setStatusTip(base if en else why)
+        busy = self.proc is not None
+        for wdg in getattr(self, "_busy_only", ()):
+            if wdg.isVisibleTo(wdg.parentWidget()) != busy:
+                wdg.setVisible(busy)
 
     def log(self, text):
         self.console.appendPlainText(text.rstrip("\n"))
