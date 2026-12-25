@@ -350,7 +350,11 @@ swirler kanalına ya da BL-çekirdek arayüzüne özgü değildir.
   komşunun içine kaydırılır (`R = 0.9 τ` için gereken hacim `dV = (V_j − tV_i)/(1 + t)`, kayma `adım × dV / A`, yüzün
   `√A`'sının 0.25'i ile sınırlı). Topoloji değişmez. Sınır noktaları ve prizma hücrelerinin bütün noktaları sabittir
   (BL koruması, geometrik sınıra uyum); toplam hacim yapı gereği korunur ve ayrıca denetlenir.
-- **Uygulanmayan**: boşluğun yeniden örülmesi, hücre bölme / birleştirme, nokta ekleme / silme, tet düzeyinde yerel
+- **Önce birleştirme** (`volumeRatioMerge on`, varsayılan; yalnız `maxVolumeRatio` açıkken): sınırı aşan küçük çekirdek
+  hücre, en çok alanı paylaştığı uygun komşusuna katılır. Koşullar: birleşim tek ve basit kapalı bir yüzey; bütün
+  yüzlerinde piramitler geçerli; açı, çarpıklık ve ara değer ağırlığı sınır içinde ya da öncekinden kötü değil. Her tur
+  bütün ağda denetlenir, zarar veren birleşmeler ayıklanıp tur yinelenir. Katman hücresi birleştirilmez.
+- **Uygulanmayan**: boşluğun yeniden örülmesi, hücre bölme, nokta ekleme / silme, tet düzeyinde yerel
   inceltme ve aşamaların yeniden koşturulması; BL-core arayüzü için yerel hedef (birleştirmeden sonraki adıma bırakıldı).
 - Her tur adaydır; şu koşullarda tutulur: bütün hacimler pozitif; toplam hacim korunmuş (1e-9 bağıl); τ üstü aynı-bölge
   yüz sayısı düşmüş (eşitse aşım toplamı düşmüş); kalite kapısı: hiçbir hücre `optimizeMargin × sınır` (ya da ağ zaten daha
@@ -372,6 +376,23 @@ swirler kanalına ya da BL-çekirdek arayüzüne özgü değildir.
 - **Yan etki**: büyüyen birinci halka çekirdek hücreleri BL üst katman hücresine göre büyür — BL-core τ üstü yüz sayısı
   artar ve `d_n/t_N` kötüleşir. Yerel sayılardaki iyileşme genel bir güvence değildir.
 
+- **Bütün turların geri alınması (düzeltildi):** ağın en düşük orthogonal quality değeri eksi olunca taban
+  `min × (1 − 1e-9)` o değerin üstünde kalıyordu; en kötü hücre kendisi hiç oynamasa da her turu reddettiriyordu
+  (Tur 12 ve CRM'de 36 turun 36'sı). Ayrıca başta geçersiz olan hücreler artık ret nedeni değil; buna karşılık
+  kullanıcı sınırı içindeki hiçbir hücre sınır dışına çıkamaz.
+- Ölçüm (Tur 12, MiMesh, τ = 20, son ağ): önce ve sonra
+
+  | ölçü | önce | sonra |
+  |---|---|---|
+  | R > 20 yüz, tümü | 995 | 506 |
+  | R > 20 yüz, çekirdek-çekirdek | 722 | 242 |
+  | R > 20 yüz, katman-çekirdek | 91 | 77 |
+  | en büyük R | 325 | 162 |
+  | R > 50 yüz, tümü | 197 | 57 |
+  | ara değer ağırlığı < 0,05 olan yüz | 67 | 46 |
+  | içbükey hücre | 86.455 | 86.485 |
+  | hücre | 916.409 | 916.231 |
+
 ## 8. Varsayılanlar ve gerekçe
 Varsayılan ayarlarda ağ dosyaları (`points`, `faces`, `owner`, `neighbour`, `boundary`, Fluent `.msh`) `polyMesher_ref`
 ile bayt bayt aynıdır (kutu+silindir, swirler `new3ar` ve `new4`, periyodik sektör; seri derleme ve OpenMP 1 / 2 / 4
@@ -385,6 +406,7 @@ eklenen bloklar, `growthRate < 1` hatası, `1 ≤ growthRate < 1.01` davranış�
 | `capStart` | `off` | ilk parametre seçimi (3 / 2) hücreyi %4.4 artırıyor; iki swirler koşusu dışında doğrulanmadı |
 | `volumeSizeScale` | 1 | hücre sayısını doğrudan artırır |
 | `maxVolumeRatio` | `off` | BL-core arayüzünde yan etki (§7) |
+| `volumeRatioMerge` | `on` | yalnız `maxVolumeRatio` ile etkin; `off` eski davranış (yalnız nokta taşıma) |
 
 Yeni modlar da iş parçacığı sayısından bağımsızdır: `sizeSources cap + capStart on + sizeGrowth graph + maxVolumeRatio 10`
 seri = OpenMP 1 / 2 / 4; `sizeGrowth source` seri = OpenMP 4; `sizeSources cap + capStart on` seri = OpenMP 2; aynı koşu
