@@ -127,6 +127,8 @@ pub struct Builder<'l, 'a> {
     pub before: Vec<String>,
     /// All that was made so far.
     pub made: Made,
+    /// What the roundings ask of the build (`sketch.rs`).
+    pub dress: sketch::Dressing,
 }
 
 /// How a sketch's values are named.
@@ -146,6 +148,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             pieces: Vec::new(),
             before: Vec::new(),
             made: Made::default(),
+            dress: sketch::Dressing::default(),
         }
     }
 
@@ -227,7 +230,7 @@ impl<'l, 'a> Builder<'l, 'a> {
 impl Builder<'_, '_> {
     /// The body turned about the axis: its name.
     pub fn base(&mut self, frame: &Frame, profile: &Profile) -> Result<(), String> {
-        let plane = self.meridian(frame)?;
+        let plane = self.base_plane(frame)?;
         let labels = Labels {
             along: "X",
             away: "R",
@@ -259,6 +262,7 @@ impl Builder<'_, '_> {
     pub fn body(&mut self, plan: &Plan, labels: &[String]) -> Result<Built, String> {
         let frame = plan.base.frame();
         self.before = self.lab.uids()?;
+        self.dress = sketch::Dressing::of(plan);
         let start = self.made.mark();
         plan.base.build(self)?;
         let mut base = self.made.since(start);

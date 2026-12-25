@@ -2,7 +2,7 @@
 //! Dimensioned sketches: a turned profile from an origin, and a vane's or
 //! slot's outline with its walls held as whole lines.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use serde_json::{Value, json};
 
@@ -10,9 +10,104 @@ use crate::arrangement::{Curve, MERGE, P2, Segment, dist};
 use crate::geom::{ANGULAR, LINEAR};
 use crate::plan::{Profile, entities, tidy};
 
+use crate::plan::Plan;
+use crate::plan::dressup_off::Rounding;
+use crate::turned::Frame;
+
 use super::{Builder, Labels};
 
+/// What the roundings that were taken off ask of the build.
+#[derive(Debug, Clone, Default)]
+pub struct Dressing {
+    /// Where about the axis the base's faces close on themselves: an
+    /// angle no rounding lies at. A fillet over that line fails.
+    pub seam: Option<f64>,
+    /// The roundings: a row rounds its own seed.
+    pub roundings: Vec<Rounding>,
+}
+
+impl Dressing {
+    pub fn of(plan: &Plan) -> Self {
+        let frame = plan.base.frame();
+        let spans: Vec<(f64, f64)> = plan
+            .roundings
+            .iter()
+            .flat_map(|r| &r.sharp)
+            .filter_map(|s| {
+                // The angles its box reaches, from that of its middle.
+                let mid: [f64; 3] = std::array::from_fn(|i| 0.5 * (s.min[i] + s.max[i]));
+                if frame.axis.distance(mid) < LINEAR {
+                    return None;
+                }
+                let at = frame.angle(mid);
+                let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+                for k in 0..8 {
+                    let p: [f64; 3] =
+                        std::array::from_fn(|i| if k >> i & 1 == 0 { s.min[i] } else { s.max[i] });
+                    if frame.axis.distance(p) < LINEAR {
+                        return Some((0.0, TAU));
+                    }
+                    let d = (frame.angle(p) - at + PI).rem_euclid(TAU) - PI;
+                    lo = lo.min(d);
+                    hi = hi.max(d);
+                }
+                Some((at + lo, at + hi))
+            })
+            .collect();
+        Self {
+            seam: free_angle(&spans),
+            roundings: plan.roundings.clone(),
+        }
+    }
+}
+
+/// The middle of the widest gap the spans of angles leave round the turn;
+/// none where they leave less than a twentieth of it, or where 0 is as
+/// free as any.
+pub fn free_angle(spans: &[(f64, f64)]) -> Option<f64> {
+    if spans.is_empty() {
+        return None;
+    }
+    let clear = |a: f64, by: f64| {
+        spans.iter().all(|(lo, hi)| {
+            let w = hi - lo + 2.0 * by;
+            w < TAU && (a - (lo - by)).rem_euclid(TAU) > w
+        })
+    };
+    if clear(0.0, 0.3) {
+        return None;
+    }
+    // The ends of the spans are where gaps start.
+    let mut best: Option<(f64, f64)> = None;
+    for (_, hi) in spans {
+        let gap = spans
+            .iter()
+            .map(|(lo, h)| {
+                if (hi - lo).rem_euclid(TAU) < h - lo - 1e-9 {
+                    0.0
+                } else {
+                    (lo - hi).rem_euclid(TAU)
+                }
+            })
+            .fold(TAU, f64::min);
+        if best.is_none_or(|b| gap > b.1) {
+            best = Some((hi + 0.5 * gap, gap));
+        }
+    }
+    best.filter(|b| b.1 > TAU / 20.0)
+        .map(|b| (b.0 + PI).rem_euclid(TAU) - PI)
+}
+
 impl Builder<'_, '_> {
+    /// The plane of the base's profile: the meridian plane, or one through
+    /// the axis at the angle the roundings leave free.
+    pub fn base_plane(&mut self, frame: &Frame) -> Result<String, String> {
+        match self.dress.seam {
+            None => self.meridian(frame),
+            Some(a) => self.feature("profile plane", frame.turned(a).meridian_plane().fixed()),
+        }
+    }
+
     /// A sketch whose upright and level lines, corners and arcs are
     /// dimensioned from an origin by named parameters. One the solver
     /// refuses is made without.
@@ -361,4 +456,24 @@ pub fn tangent(a: &Segment, b: &Segment, at: P2) -> bool {
         Curve::Arc { center, .. } => (at[1] - center[1]).atan2(at[0] - center[0]) + FRAC_PI_2,
     };
     (along(a) - along(b)).sin().abs() < 2e-3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seam_goes_where_no_rounding_is() {
+        // Nothing at 0: the seam stays.
+        assert_eq!(free_angle(&[(1.0, 1.2), (3.0, 3.3)]), None);
+        assert_eq!(free_angle(&[]), None);
+        // A boss' foot over 0: the middle of what is free.
+        let a = free_angle(&[(-0.1, 0.1)]).unwrap();
+        assert!((a.abs() - PI).abs() < 1e-9);
+        // Feet at 0 and at half a turn: a quarter turn.
+        let a = free_angle(&[(-0.1, 0.1), (PI - 0.1, PI + 0.1)]).unwrap();
+        assert!((a.abs() - FRAC_PI_2).abs() < 1e-9);
+        // All round: nowhere.
+        assert_eq!(free_angle(&[(0.0, TAU)]), None);
+    }
 }

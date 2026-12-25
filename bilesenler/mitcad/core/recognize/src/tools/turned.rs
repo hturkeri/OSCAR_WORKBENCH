@@ -5,7 +5,9 @@ use serde_json::json;
 
 use crate::arrangement::{Arrangement, P2, Segment};
 use crate::build::{Builder, Labels, positive_angle};
-use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, cross, dot, mul, norm, sub};
+use std::f64::consts::TAU;
+
+use crate::geom::{ANGULAR, Axis, LINEAR, Shape, Surface, Vec3, cross, dot, mul, norm, sub};
 use crate::lab::Lab;
 use crate::plan::base::turned_body;
 use crate::plan::bench::{Bench, CLEAR};
@@ -45,14 +47,37 @@ impl Bench {
         }
         axes.sort_by(|a, b| b.1.total_cmp(&a.1));
         let axis = axes.first()?.0;
+        crate::convert::trace(&format!(
+            "    turned about {:.4?} {:.4?}: {} own faces of {}",
+            axis.origin,
+            axis.dir,
+            own.len(),
+            shape.faces.len()
+        ));
         let mut curves = Vec::new();
         for &i in own {
             curves.extend(meridian(shape, &shape.faces[i], &axis).unwrap_or_default());
         }
+        // The lump's extent, without what is far from its own faces: cut
+        // with the base a little smaller, a lump comes with a film of the
+        // body's whole wall.
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for &i in own {
+            for k in 0..3 {
+                lo[k] = lo[k].min(shape.faces[i].min[k]);
+                hi[k] = hi[k].max(shape.faces[i].max[k]);
+            }
+        }
+        let m = 0.1 * norm(sub(hi, lo));
         let points: Vec<P2> = shape
             .faces
             .iter()
+            .filter(|f| {
+                own.contains(&f.index)
+                    || crate::plan::dressup_off::outside(f.min, f.max, lo, hi) < m
+            })
             .flat_map(|f| face_samples(shape, f))
+            .chain(feet(shape, own, &axis))
             .map(|p| axis.sr(p))
             .collect();
         let range = |k: usize| {
@@ -63,6 +88,9 @@ impl Bench {
                 })
         };
         let ((s0, s1), (_, r1)) = (range(0), range(1));
+        crate::convert::trace(&format!(
+            "    curves {curves:.3?} in {s0:.3}..{s1:.3}, to {r1:.3}"
+        ));
         let m = 0.02 * (s1 - s0).max(r1);
         let (a, b, r) = (s0 - m, s1 + m, r1 + m);
         // A frame round the lump closes the profile where the base ends it.
@@ -129,6 +157,101 @@ impl Bench {
         }
         (miss < 0.5).then_some((tool, miss))
     }
+}
+
+/// How far a point is off a surface; none for a ring or a free form.
+/// `on` is a point of the surface: it tells which way a cone opens.
+fn off(surface: &Surface, on: Vec3, p: Vec3) -> Option<f64> {
+    match *surface {
+        Surface::Plane { origin, normal } => Some(dot(sub(p, origin), normal)),
+        Surface::Cylinder { axis, radius } => Some(axis.distance(p) - radius),
+        Surface::Sphere { center, radius } => Some(norm(sub(p, center)) - radius),
+        Surface::Cone {
+            axis,
+            at,
+            radius,
+            half_angle,
+        } => {
+            let s0 = axis.sr(at)[0];
+            let slope = half_angle.tan().abs();
+            let r = |q: Vec3, sign: f64| {
+                let [s, r] = axis.sr(q);
+                r - (radius + sign * (s - s0) * slope)
+            };
+            let sign = if r(on, 1.0).abs() <= r(on, -1.0).abs() {
+                1.0
+            } else {
+                -1.0
+            };
+            Some(r(p, sign))
+        }
+        _ => None,
+    }
+}
+
+/// Points of the curves a lump's own cylinders about `axis` meet other
+/// faces in: the saddle a boss stands on a curved wall with. The edges
+/// tell only their ends, and the saddle dips between them.
+fn feet(shape: &Shape, own: &[usize], axis: &Axis) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    let side = crate::geom::any_normal(axis.dir);
+    for &i in own {
+        let f = &shape.faces[i];
+        let Surface::Cylinder { axis: line, radius } = f.surface else {
+            continue;
+        };
+        if !axis.same_line(line.origin, line.dir) {
+            continue;
+        }
+        for &e in &f.edges {
+            let e = &shape.edges[e];
+            if e.line || e.circle.is_some() || e.seam() {
+                continue;
+            }
+            let Some(other) = e.faces.iter().find(|&&o| o != i) else {
+                continue;
+            };
+            let wall = &shape.faces[*other].surface;
+            // Along the cylinder, as far as the edge's box reaches.
+            let corners = (0..8).map(|k| -> Vec3 {
+                std::array::from_fn(|c| if k >> c & 1 == 0 { e.min[c] } else { e.max[c] })
+            });
+            let (lo, hi) = corners.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| {
+                let s = axis.sr(p)[0];
+                (l.min(s), h.max(s))
+            });
+            for k in 0..48 {
+                let out_of = crate::geom::turn(side, axis.dir, TAU * k as f64 / 48.0);
+                let at = |s: f64| crate::geom::add(axis.at(s), mul(out_of, radius));
+                let (Some(mut a), Some(b)) =
+                    (off(wall, e.start, at(lo)), off(wall, e.start, at(hi)))
+                else {
+                    break;
+                };
+                if a * b > 0.0 {
+                    continue;
+                }
+                let (mut l, mut h) = (lo, hi);
+                for _ in 0..40 {
+                    let m = 0.5 * (l + h);
+                    let Some(v) = off(wall, e.start, at(m)) else {
+                        break;
+                    };
+                    if v * a <= 0.0 {
+                        h = m;
+                    } else {
+                        l = m;
+                        a = v;
+                    }
+                }
+                let p = at(0.5 * (l + h));
+                if (0..3).all(|c| p[c] > e.min[c] - LINEAR && p[c] < e.max[c] + LINEAR) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Lumps whose faces are turned about an axis of their own.
