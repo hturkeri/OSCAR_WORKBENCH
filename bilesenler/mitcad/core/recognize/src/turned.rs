@@ -383,6 +383,30 @@ fn strip_radius(shape: &Shape, f: &Face, longest: f64) -> f64 {
     radii.first().copied().unwrap_or(0.0)
 }
 
+/// A strip whose long edges both lead to one same face: the blunt trailing
+/// edge of a vane whose wall goes round it, not a rounding between two
+/// walls.
+fn blunt_end(shape: &Shape, f: &Face) -> bool {
+    let longest = f
+        .edges
+        .iter()
+        .map(|&e| shape.edges[e].length)
+        .fold(0.0, f64::max);
+    let mut beside = f
+        .edges
+        .iter()
+        .map(|&e| &shape.edges[e])
+        .filter(|e| e.length > 0.5 * longest && !e.seam())
+        .flat_map(|e| e.faces.iter().copied().filter(|&o| o != f.index));
+    match beside.next() {
+        Some(first) => {
+            let rest: Vec<usize> = beside.collect();
+            !rest.is_empty() && rest.iter().all(|&o| o == first)
+        }
+        None => false,
+    }
+}
+
 /// The roundings that are not turned about the axis: narrow tangent
 /// cylinders, rings and balls, and free-form faces among them. Each with
 /// its radius (0 where the surface does not tell).
@@ -439,7 +463,11 @@ pub fn roundings(shape: &Shape, axis: &Axis) -> Vec<(usize, f64)> {
     let narrow = 0.03 * norm(sub(hi, lo));
     let width = |f: &Face| width(shape, f);
     for f in &shape.faces {
-        if f.surface == Surface::Other && width(f) < narrow && f.edges.len() >= 3 {
+        if f.surface == Surface::Other
+            && width(f) < narrow
+            && f.edges.len() >= 3
+            && !blunt_end(shape, f)
+        {
             found.push((f.index, strip_radius(shape, f, 2.5 * width(f))));
         }
     }
