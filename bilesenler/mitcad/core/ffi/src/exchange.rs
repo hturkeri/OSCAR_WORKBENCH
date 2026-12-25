@@ -113,6 +113,7 @@ impl Document {
                 color: body.and_then(|b| b.color),
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
         }
         let input = BaseInput {
@@ -166,6 +167,7 @@ impl Document {
                     color: None,
                     shape: list.at(i),
                     face_colors: Vec::new(),
+                    face_names: Vec::new(),
                 }])
             });
         }
@@ -207,6 +209,7 @@ impl Document {
                         color: None,
                         shape,
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     }])
                 });
             }

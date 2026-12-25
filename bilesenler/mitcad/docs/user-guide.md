@@ -1639,7 +1639,14 @@ The mouse scheme sets how you pan, orbit and zoom. Choose it in
 Tools › Preferences: a choice applies at once, and the bindings table
 under it shows what each button does. The schemes are:
 
-- Default: the middle mouse button + drag pans. Shift + the middle
+- **Left orbits** (the default on Windows and Linux in this MiHAD copy):
+  a left drag orbits, on the model and on empty space. A left click still
+  selects. Shift or Ctrl + left drag selects with a window. A component its
+  joints can move is still dragged by a left drag on it, and in a sketch the
+  left button stays the sketch's. The middle button pans, Shift + the middle
+  button orbits and the wheel zooms, as in the next scheme.
+- Middle pans (the default before): a left drag selects with a window. The
+  middle mouse button + drag pans. Shift + the middle
   button orbits. The wheel zooms at the cursor. On Windows and Linux a
   two-finger scroll on a touchpad pans, as in the Trackpad scheme, when
   MitCad can tell the touchpad from a mouse wheel: a precision touchpad

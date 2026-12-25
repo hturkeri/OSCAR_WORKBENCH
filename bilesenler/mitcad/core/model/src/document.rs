@@ -6785,6 +6785,12 @@ mod parameter_groups;
 // (mitcad#2192).
 mod selection_sets;
 pub use selection_sets::{SelectionSet, SetMember};
+// The faces selection sets hold, as names of faces (meshers' boundaries).
+mod named_faces;
+pub(crate) use named_faces::NamedFaceFile;
+pub use named_faces::{
+    NamedFaceMemberState, NamedFaceMemberStatus, NamedFaceState, NamedFaceStatus,
+};
 // Features that follow a feature whose operation an edit changed: a Join
 // edited to New Component takes the fillets on its edges along
 // (mitcad#2185).

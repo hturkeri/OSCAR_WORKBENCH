@@ -484,6 +484,8 @@ pub mod parameter_groups;
 // Selection sets: named links to bodies, occurrences and features
 // (mitcad#2192).
 pub use document::{SelectionSet, SetMember};
+// The faces selection sets hold, as names of faces.
+pub use document::{NamedFaceMemberState, NamedFaceMemberStatus, NamedFaceState, NamedFaceStatus};
 // What an edit that changes a feature's operation takes along (mitcad#2185).
 pub use document::OperationFollow;
 // Why a body may not go to a print service (mitcad#2214).

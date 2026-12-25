@@ -878,6 +878,7 @@ impl<'a> Import<'a> {
                         color: None,
                         shape,
                         face_colors: Vec::new(),
+                        face_names: Vec::new(),
                     });
                     visible.push(body.visible);
                 }
@@ -962,6 +963,7 @@ impl<'a> Import<'a> {
                 color: None,
                 shape: b.shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             })
             .collect();
         let visible: Vec<bool> = part

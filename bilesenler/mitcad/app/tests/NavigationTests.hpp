@@ -43,6 +43,22 @@ inline void navigationSettingsTests(void (*verify)(bool, const char*, int)) {
   settings.scheme = NavigationScheme::RightOrbit;
   NAV_CHECK(navigationAction(settings, Input::RightButton, Qt::NoModifier) == Action::Orbit);
   NAV_CHECK(navigationAction(settings, Input::RightButton, Qt::ShiftModifier) == Action::Pan);
+  // Left Orbit (MiHAD): the plain left drag orbits, with Shift or Ctrl it
+  // selects with a window; the middle button as in Middle Pan. A scheme of
+  // the list, not of a named preset.
+  settings.scheme = NavigationScheme::LeftOrbit;
+  NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
+  NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::ShiftModifier) == Action::None);
+  NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::ControlModifier) == Action::None);
+  NAV_CHECK(navigationAction(settings, Input::MiddleButton, Qt::NoModifier) == Action::Pan);
+  NAV_CHECK(navigationAction(settings, Input::MiddleButton, Qt::ShiftModifier) == Action::Orbit);
+  NAV_CHECK(navigationAction(settings, Input::RightButton, Qt::NoModifier) == Action::None);
+  NAV_CHECK(!navigationSchemeOfPresetOnly(NavigationScheme::LeftOrbit));
+  NAV_CHECK(navigationPresetOfScheme(NavigationScheme::LeftOrbit) == NavigationPreset::None);
+  // The default, once, also over a Middle Pan saved before it was.
+  NAV_CHECK(leftOrbitByDefault(NavigationScheme::MiddlePan, false) == NavigationScheme::LeftOrbit);
+  NAV_CHECK(leftOrbitByDefault(NavigationScheme::MiddlePan, true) == NavigationScheme::MiddlePan);
+  NAV_CHECK(leftOrbitByDefault(NavigationScheme::RightOrbit, false) == NavigationScheme::RightOrbit);
   settings.scheme = NavigationScheme::MiddlePanF4;
   NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier, true) == Action::Orbit);
   NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::ShiftModifier, true) == Action::Orbit);
@@ -226,8 +242,11 @@ inline void navigationSettingsTests(void (*verify)(bool, const char*, int)) {
   settings.scheme = NavigationScheme::Custom;
   settings.customBindings = custom;
   NAV_CHECK(navigationAction(settings, Input::MiddleButton, Qt::NoModifier) == Action::Zoom);
-  settings.customBindings.prepend({Input::LeftButton, Qt::NoModifier, false, Action::Orbit});
+  // The plain left drag (MiHAD): free for a Custom table, None unless chosen;
+  // Shift, Ctrl and Meta alone stay the window selection's.
   NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::None);
+  settings.customBindings.prepend({Input::LeftButton, Qt::NoModifier, false, Action::Orbit});
+  NAV_CHECK(navigationAction(settings, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
   NAV_CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::ShiftModifier, false, Action::Orbit}));
   NAV_CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::ControlModifier, false, Action::Orbit}));
   NAV_CHECK(!navigationBindingAllowed({Input::LeftButton, Qt::MetaModifier, false, Action::Orbit}));
@@ -400,7 +419,7 @@ inline void navigationSettingsTests(void (*verify)(bool, const char*, int)) {
     loadNavigationDetails(store, loaded);
     NAV_CHECK(navigationAction(loaded, Input::MiddleButton, Qt::NoModifier) == Action::Zoom);
     NAV_CHECK(navigationAction(loaded, Input::TrackpadScroll, Qt::AltModifier) == Action::Orbit);
-    NAV_CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::None);
+    NAV_CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
     NAV_CHECK(loaded.orbitSpeed == 0.5 && loaded.panSpeed == 2.5 && loaded.zoomSpeed == 3.0 &&
               loaded.trackpadSpeed == 0.25);
     NAV_CHECK(loaded.turnStep == 30.0);
@@ -429,7 +448,7 @@ inline void navigationSettingsTests(void (*verify)(bool, const char*, int)) {
     loadNavigationDetails(store, loaded);
     NAV_CHECK(loaded.orbitSpeed == 1.0 && loaded.panSpeed == 0.1 && loaded.turnStep == 15.0);
     NAV_CHECK(loaded.orbitCenter == OrbitCenter::Model); // an unknown id: Model
-    NAV_CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::None);
+    NAV_CHECK(navigationAction(loaded, Input::LeftButton, Qt::NoModifier) == Action::Orbit);
     NAV_CHECK(navigationAction(loaded, Input::MiddleButton, Qt::NoModifier) == Action::Pan);
   }
 #undef NAV_CHECK

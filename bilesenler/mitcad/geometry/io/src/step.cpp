@@ -37,9 +37,15 @@
 #include <StepShape_ShellBasedSurfaceModel.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_HAsciiString.hxx>
+#include <TDataStd_Name.hxx>
+#include <TDF_Label.hxx>
+#include <TDocStd_Document.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopoDS_Shape.hxx>
 #include <Transfer_FinderProcess.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <XSControl_TransferWriter.hxx>
 #include <XSControl_WorkSession.hxx>
 
@@ -232,6 +238,35 @@ void number_occurrences(const occ::handle<Interface_InterfaceModel>& model) {
   }
 }
 
+// Names the faces that OCCT's writer leaves out of the names of sub-shapes
+// (WriteSubshapeNames): it looks a face up as the shape holds it, while a
+// face with a location of its own (moved by a modelling operation) may be
+// recorded without it.
+void name_moved_faces(const occ::handle<TDocStd_Document>& document,
+                      const occ::handle<Transfer_FinderProcess>& process) {
+  const occ::handle<XCAFDoc_ShapeTool> shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+  NCollection_Sequence<TDF_Label> parts;
+  shapes->GetShapes(parts);
+  for (const TDF_Label& part : parts) {
+    NCollection_Sequence<TDF_Label> subs;
+    if (!XCAFDoc_ShapeTool::GetSubShapes(part, subs)) {
+      continue;
+    }
+    for (const TDF_Label& sub : subs) {
+      const TopoDS_Shape face = XCAFDoc_ShapeTool::GetShape(sub);
+      occ::handle<TDataStd_Name> name;
+      if (face.IsNull() || face.ShapeType() != TopAbs_FACE || !sub.FindAttribute(TDataStd_Name::GetID(), name)) {
+        continue;
+      }
+      TopLoc_Location location;
+      const occ::handle<StepRepr_RepresentationItem> found = STEPConstruct::FindEntity(process, face, location);
+      if (!found.IsNull() && (found->Name().IsNull() || found->Name()->IsEmpty())) {
+        found->SetName(new TCollection_HAsciiString(TCollection_AsciiString(name->Get())));
+      }
+    }
+  }
+}
+
 // Writes a document to a STEP file (the caller holds the exchange lock),
 // naming the representation items of `items` once it is transferred.
 // With `face_names`, the names of the faces' sub-shape labels (face
@@ -260,6 +295,9 @@ void write_document(const occ::handle<TDocStd_Document>& document, const std::st
   // The same design, the same file (mitcad#3747).
   order_presentations(writer.ChangeWriter().Model());
   number_occurrences(writer.ChangeWriter().Model());
+  if (face_names) {
+    name_moved_faces(document, writer.ChangeWriter().WS()->TransferWriter()->FinderProcess());
+  }
   // XCAF's writer names products and instances only: the solids and sheets
   // of a part made of several bodies get their bodies' names here
   // (read_step reads them back as the bodies' names). Their shells carry

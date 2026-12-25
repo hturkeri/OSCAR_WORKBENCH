@@ -435,6 +435,7 @@ fn surface_features_refuse_mesh_bodies() {
                 color: None,
                 shape: crate::testing::MockShape::imported("mesh", 1),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             }])
         })
         .unwrap();
