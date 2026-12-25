@@ -2489,6 +2489,7 @@ pub enum Stop {
 
 /// A body converted up to some number of faces and edges
 /// ([`convert_body_prefix`]).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum BodyPrefix {
     /// It has no more faces and edges than the limit: the whole body, as

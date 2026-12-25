@@ -90,6 +90,9 @@ struct FileCurve {
     reversed: bool,
 }
 
+/// The weights of a B-spline's poles; `None` when it is not rational.
+type Weights = Option<Vec<f64>>;
+
 /// An edge in the neutral model.
 #[derive(Clone, Copy)]
 struct EdgeRef {
@@ -547,7 +550,9 @@ impl Converter<'_> {
         };
         let mut points: Vec<P3> = file
             .doubles(chart, "hvec")?
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| [p[0] * MM, p[1] * MM, p[2] * MM])
             .collect();
         if points.len() < 2 {
@@ -703,7 +708,7 @@ impl Converter<'_> {
     }
 
     /// The `count` poles of a B-spline's data, their weights divided out.
-    fn poles(&self, n: u32, count: usize) -> Result<(Vec<Vec<f64>>, Option<Vec<f64>>)> {
+    fn poles(&self, n: u32, count: usize) -> Result<(Vec<Vec<f64>>, Weights)> {
         let file = self.file;
         let Some(vertices) = file.pointer(n, "bspline_vertices")? else {
             return error("a B-spline without poles");

@@ -93,6 +93,10 @@ fn wrapped_format(path: &str) -> bool {
         })
 }
 
+/// An assembly brought in: what was made, the component it is wrapped in,
+/// and by part the index of its component among those made.
+type ImportedAssembly = (ImportedFile, Option<ImportWrapper>, Vec<Option<usize>>);
+
 /// The name of the component an import wraps the file in: the file's name
 /// without directories and its extension (`bracket` for
 /// `/models/bracket.step`).
@@ -338,7 +342,7 @@ impl<K: Kernel> Document<K> {
         path: &str,
         assembly: ImportAssembly<K::Shape>,
         wrap: bool,
-    ) -> Result<(ImportedFile, Option<ImportWrapper>, Vec<Option<usize>>), ModelError> {
+    ) -> Result<ImportedAssembly, ModelError> {
         let ImportAssembly { mut parts, roots } = assembly;
         let count = parts.len();
         let mut warnings = Vec::new();
