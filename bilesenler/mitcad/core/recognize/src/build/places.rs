@@ -30,6 +30,14 @@ impl Builder<'_, '_> {
                 axis,
                 inner,
             } => return self.around(name, frame, row, angles, axis, inner),
+            Places::Grid {
+                u,
+                v,
+                nu,
+                nv,
+                missing,
+                ..
+            } => return self.grid(name, frame, row, *u, *v, *nu, *nv, missing),
         };
         let runs = spans(angles);
         for (k, span) in runs.iter().enumerate() {
@@ -239,6 +247,61 @@ impl Builder<'_, '_> {
             round["skipped_copies"] = json!(list);
         }
         self.feature(&format!("{name} row"), round)?;
+        Ok(())
+    }
+
+    /// A grid: the seed and its copies two ways, to both sides of it. The
+    /// counts are values where every place is there; where some are left
+    /// out they are numbers, since the places left out are counted by them.
+    #[allow(clippy::too_many_arguments)]
+    fn grid(
+        &mut self,
+        name: &str,
+        frame: &Frame,
+        row: &Row,
+        u: crate::geom::Vec3,
+        v: crate::geom::Vec3,
+        nu: usize,
+        nv: usize,
+        missing: &[usize],
+    ) -> Result<(), String> {
+        let mut shared = Vec::new();
+        let seat = Seat {
+            name,
+            label: name,
+            frame,
+            first: 0.0,
+            count: 1,
+            adds: row.adds,
+        };
+        let seed = row.tool.kind().build(self, &seat, &mut shared)?;
+        if seed.bodies {
+            return Err("a grid of bodies".to_owned());
+        }
+        let way = |b: &mut Self, w: crate::geom::Vec3, n: usize, k: usize| {
+            let step = b.length(
+                &format!("{name}_Pitch{k}"),
+                crate::geom::norm(w),
+                "from one to the next",
+            )?;
+            let count = if missing.is_empty() {
+                b.parameter(&format!("{name}_N{k}"), format!("{n}"), "how many that way")?
+            } else {
+                format!("{n}")
+            };
+            Ok::<_, String>(
+                json!({"axis": {"origin": frame.axis.origin, "direction": crate::geom::unit(w)},
+                   "quantity": count, "distance": step, "symmetric": true}),
+            )
+        };
+        let (first, second) = (way(self, u, nu, 1)?, way(self, v, nv, 2)?);
+        let mut def = json!({"type": "rectangular_pattern",
+            "objects": {"type": "features", "features": seed.uids},
+            "direction1": first, "direction2": second, "distance_type": "spacing"});
+        if !missing.is_empty() {
+            def["suppressed_elements"] = json!(missing);
+        }
+        self.feature(&format!("{name} grid"), def)?;
         Ok(())
     }
 

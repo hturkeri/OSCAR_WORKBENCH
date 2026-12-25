@@ -33,6 +33,18 @@ pub enum Places {
         axis: Axis,
         inner: Vec<f64>,
     },
+    /// On a grid across the axis, the tool's own place one of it: `nu`
+    /// places `u` apart and `nv` places `v` apart, to both sides of the
+    /// tool's own; `missing` are the pattern's elements there are none at.
+    /// `angles` is the tool's own place alone.
+    Grid {
+        angles: Vec<f64>,
+        u: Vec3,
+        v: Vec3,
+        nu: usize,
+        nv: usize,
+        missing: Vec<usize>,
+    },
 }
 
 impl Places {
@@ -47,6 +59,9 @@ impl Places {
                 ..
             } => angles.len() * rows - skipped.len(),
             Places::Around { angles, inner, .. } => angles.len() * inner.len(),
+            Places::Grid {
+                nu, nv, missing, ..
+            } => nu * nv - missing.len(),
         }
     }
     /// The angles about the base's axis.
@@ -54,14 +69,16 @@ impl Places {
         match self {
             Places::Ring { angles }
             | Places::Field { angles, .. }
-            | Places::Around { angles, .. } => angles,
+            | Places::Around { angles, .. }
+            | Places::Grid { angles, .. } => angles,
         }
     }
     pub fn angles_mut(&mut self) -> &mut Vec<f64> {
         match self {
             Places::Ring { angles }
             | Places::Field { angles, .. }
-            | Places::Around { angles, .. } => angles,
+            | Places::Around { angles, .. }
+            | Places::Grid { angles, .. } => angles,
         }
     }
 }
@@ -73,6 +90,7 @@ pub fn merge(plan: &mut Plan) {
     fields(plan);
     let frame = plan.base.frame();
     around(plan, &frame);
+    grids(plan, &frame);
 }
 
 /// The angle of a row's first place and how many it has, where they are
@@ -449,6 +467,157 @@ pub fn ring_about(
     Some((start, inner))
 }
 
+/// The share of a grid's places that must be there, and how few places
+/// are no grid.
+pub const GRID: f64 = 0.2;
+pub const GRID_PLACES: usize = 8;
+
+/// A grid through points of a plane: the point it is counted from, the
+/// steps `u` and `v`, how many places each way (to both sides of that
+/// point, as a pattern to both sides has them) and the elements of such
+/// a pattern no point is at. None unless every point is a place of it.
+#[allow(clippy::type_complexity)]
+pub fn grid(points: &[[f64; 2]]) -> Option<(usize, [f64; 2], [f64; 2], usize, usize, Vec<usize>)> {
+    let n = points.len();
+    if n < GRID_PLACES {
+        return None;
+    }
+    let sub2 = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let len = |a: [f64; 2]| a[0].hypot(a[1]);
+    // The shortest step between two points, and the shortest across it.
+    let mut steps: Vec<[f64; 2]> = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                steps.push(sub2(points[j], points[i]));
+            }
+        }
+    }
+    steps.sort_by(|a, b| len(*a).total_cmp(&len(*b)));
+    let u = *steps.first()?;
+    if len(u) < 10.0 * LINEAR {
+        return None;
+    }
+    // Along the coordinate it mostly runs in, forward.
+    let u = if u[0].abs() >= u[1].abs() && u[0] < 0.0 || u[0].abs() < u[1].abs() && u[1] < 0.0 {
+        [-u[0], -u[1]]
+    } else {
+        u
+    };
+    let across = |w: [f64; 2]| (u[0] * w[1] - u[1] * w[0]) / len(u);
+    let v = *steps.iter().find(|w| across(**w) > 0.1 * len(u))?;
+    let det = u[0] * v[1] - u[1] * v[0];
+    let cell = |p: [f64; 2], o: [f64; 2]| -> Option<(i64, i64)> {
+        let d = sub2(p, o);
+        let (a, b) = (
+            (d[0] * v[1] - d[1] * v[0]) / det,
+            (u[0] * d[1] - u[1] * d[0]) / det,
+        );
+        let (i, j) = (a.round(), b.round());
+        let back = [i * u[0] + j * v[0] - d[0], i * u[1] + j * v[1] - d[1]];
+        (len(back) < 5.0 * LINEAR).then_some((i as i64, j as i64))
+    };
+    let cells: Vec<(i64, i64)> = points
+        .iter()
+        .map(|p| cell(*p, points[0]))
+        .collect::<Option<_>>()?;
+    let range = |k: usize| {
+        let of = |c: &(i64, i64)| if k == 0 { c.0 } else { c.1 };
+        (
+            cells.iter().map(of).min().unwrap_or(0),
+            cells.iter().map(of).max().unwrap_or(0),
+        )
+    };
+    let ((i0, i1), (j0, j1)) = (range(0), range(1));
+    if i1 - i0 < 2 || j1 - j0 < 1 {
+        return None;
+    }
+    // Counted from the point nearest the middle: fewest places beyond.
+    let far = |c: &(i64, i64)| (c.0 - i0).max(i1 - c.0).max((c.1 - j0).max(j1 - c.1));
+    let seed = (0..n).min_by_key(|k| (far(&cells[*k]), *k))?;
+    let (ic, jc) = cells[seed];
+    let (hu, hv) = ((ic - i0).max(i1 - ic), (jc - j0).max(j1 - jc));
+    let (nu, nv) = ((2 * hu + 1) as usize, (2 * hv + 1) as usize);
+    if (n as f64) < GRID * (((i1 - i0 + 1) * (j1 - j0 + 1)) as f64) {
+        return None;
+    }
+    // An element of a pattern to both sides: forward first, then back.
+    let element = |pos: i64, half: i64| (if pos >= 0 { pos } else { half - pos }) as usize;
+    let mut missing = Vec::new();
+    for j in -hv..=hv {
+        for i in -hu..=hu {
+            if !cells.contains(&(ic + i, jc + j)) {
+                missing.push(element(i, hu) + nu * element(j, hv));
+            }
+        }
+    }
+    missing.sort_unstable();
+    Some((seed, u, v, nu, nv, missing))
+}
+
+/// Rows of one pin or hole along the axis whose places are a grid across
+/// it become one row.
+fn grids(plan: &mut Plan, frame: &Frame) {
+    let mut k = 0;
+    while k < plan.rows.len() {
+        let Tool::Hole(lead) = plan.rows[k].tool else {
+            k += 1;
+            continue;
+        };
+        let along = |h: &crate::tools::Hole| h.dir[1].abs() < ANGULAR;
+        let mut group = Vec::new();
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        for (i, r) in plan.rows.iter().enumerate().skip(k) {
+            let (Tool::Hole(h), Places::Ring { angles }) = (&r.tool, &r.places) else {
+                continue;
+            };
+            let alike = along(h)
+                && along(&lead)
+                && (h.diameter - lead.diameter).abs() < 2.0 * LINEAR
+                && (h.from - lead.from).abs() < 0.05 * lead.diameter
+                && (h.to - lead.to).abs() < 0.05 * lead.diameter
+                && r.adds == plan.rows[k].adds;
+            if !alike {
+                continue;
+            }
+            group.push(i);
+            points.extend(angles.iter().map(|a| {
+                let t = h.angle + a;
+                [h.foot[1] * t.cos(), h.foot[1] * t.sin()]
+            }));
+        }
+        let found = (group.len() >= 3).then(|| grid(&points)).flatten();
+        let Some((seed, u, v, nu, nv, missing)) = found else {
+            k += 1;
+            continue;
+        };
+        let p = points[seed];
+        let space = |w: [f64; 2]| add(mul(frame.zero, w[0]), mul(frame.side(), w[1]));
+        let row = Row {
+            tool: Tool::Hole(crate::tools::Hole {
+                angle: p[1].atan2(p[0]),
+                foot: [0.0, p[0].hypot(p[1])],
+                ..lead
+            }),
+            adds: plan.rows[k].adds,
+            places: Places::Grid {
+                angles: vec![0.0],
+                u: space(u),
+                v: space(v),
+                nu,
+                nv,
+                missing,
+            },
+            miss: group.iter().map(|g| plan.rows[*g].miss).fold(0.0, f64::max),
+        };
+        for i in group.iter().rev() {
+            plan.rows.remove(*i);
+        }
+        plan.rows.insert(k, row);
+        k += 1;
+    }
+}
+
 fn near_angle(a: f64, b: f64) -> bool {
     near(a, b)
 }
@@ -540,6 +709,36 @@ mod tests {
         let mut off = rows.clone();
         off[4].1 += 0.2 * step;
         assert!(field(&off, 36).is_none());
+    }
+
+    #[test]
+    fn pins_at_equal_steps_both_ways_are_a_grid() {
+        // 5 by 4 places 4.5 apart, three of them not there.
+        let mut points = Vec::new();
+        for j in 0..4 {
+            for i in 0..5 {
+                if ![(0, 0), (4, 3), (2, 1)].contains(&(i, j)) {
+                    points.push([60.0 + 4.5 * f64::from(i), -9.0 + 4.5 * f64::from(j)]);
+                }
+            }
+        }
+        let (seed, u, v, nu, nv, missing) = grid(&points).unwrap();
+        assert!((u[0].hypot(u[1]) - 4.5).abs() < 1e-9 && (v[0].hypot(v[1]) - 4.5).abs() < 1e-9);
+        assert!((u[0] * v[0] + u[1] * v[1]).abs() < 1e-9);
+        // To both sides of a place in the middle: 5 by 5, of which 17 are there.
+        assert_eq!((nu, nv), (5, 5));
+        assert_eq!(nu * nv - missing.len(), 17);
+        assert!(!missing.contains(&0) && seed < points.len());
+        // A point off the grid: none. A ring of holes is none either.
+        points[5][0] += 0.3;
+        assert!(grid(&points).is_none());
+        let ring: Vec<[f64; 2]> = (0..12)
+            .map(|k| {
+                let a = TAU * f64::from(k) / 12.0;
+                [50.0 * a.cos(), 50.0 * a.sin()]
+            })
+            .collect();
+        assert!(grid(&ring).is_none());
     }
 
     #[test]
