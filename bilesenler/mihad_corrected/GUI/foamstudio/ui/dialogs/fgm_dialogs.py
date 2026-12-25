@@ -27,7 +27,8 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayou
 
 from ...core.model import (FGMModel, DPMModel, Injection, IgnitionModel, FGM_SOLVERS,
                            FGM_SOLVER_INFO, STRAINED_FLAME, DIFFUSION_FLAME)
-from ...core.casewriter import OPENFOAM_LIQUIDS
+from ...core.casewriter import (OPENFOAM_LIQUIDS, BREAKUP_COEFFS, BREAKUP_PRESETS,
+                                breakup_coefficients)
 from ...fgmengine.liquid_names import clean_liquid_name
 from ...core import fgmlink
 from ..widgets import FluentDialog, NumEdit, VecEdit, combo, set_combo, with_unit, group
@@ -863,6 +864,8 @@ Unsteady Particle Tracking          transient particles; with the steady solver
 Drag                                sphereDrag;  Heat transfer RanzMarshall
 Evaporation                         liquidEvaporation / liquidEvaporationBoil
 Breakup                             ReitzDiwakar, ReitzKHRT, TAB, PilchErdman
+Breakup Coefficients                constants of the chosen model; pick a set or type
+                                    values (Coefficient Set then shows Custom)
 
 Injections...   opens the Injections list (Create / Copy / Delete / Set...).
 Particle boundary conditions are set per zone, as in MSH:
@@ -947,6 +950,13 @@ class DiscretePhaseDialog(FluentDialog):
                            ("liquidEvaporationBoil", "Evaporation + Boiling")], self.d.evaporation)
         ml.addRow("Phase Change", self.evap)
         pv.addWidget(gm)
+        self.coeff_group = group("Breakup Coefficients")
+        self.coeff_set = combo([])
+        self.coeff_group.layout().addRow("Coefficient Set", self.coeff_set)
+        self.coeff_edits = {}
+        self._coeff_model = None
+        self._coeff_values = copy.deepcopy(self.d.breakup_coeffs)
+        pv.addWidget(self.coeff_group)
         note = QLabel("Drag, breakup and phase change apply to all injections (one spray cloud).")
         note.setWordWrap(True)
         note.setStyleSheet("color:#62748a;")
@@ -968,6 +978,9 @@ class DiscretePhaseDialog(FluentDialog):
         self.unst.toggled.connect(self._upd)
         self.on.toggled.connect(self._upd)
         self.breakup_on.toggled.connect(self._upd)
+        self.breakup.currentIndexChanged.connect(self._show_breakup_coeffs)
+        self.coeff_set.activated.connect(self._apply_coeff_set)
+        self._show_breakup_coeffs()
         self.finished.connect(self._close_injections)
         self._fill()
         self._upd()
@@ -981,6 +994,69 @@ class DiscretePhaseDialog(FluentDialog):
         self.pdt.setEnabled(on and self.unst.isChecked() and steady)
         self.mtt.setEnabled(on and not self.unst.isChecked() and steady)
         self.breakup.setEnabled(on and self.breakup_on.isChecked())
+        self.coeff_group.setEnabled(on and self.breakup_on.isChecked())
+
+    # -- breakup coefficients ------------------------------------------ #
+    def _read_breakup_coeffs(self):
+        """Keep the shown values; only those that differ from the defaults are stored."""
+        if self._coeff_model is None:
+            return
+        defaults = BREAKUP_COEFFS[self._coeff_model]
+        changed = {k: e.value() for k, e in self.coeff_edits.items() if e.value() != defaults[k]}
+        if changed:
+            self._coeff_values[self._coeff_model] = changed
+        else:
+            self._coeff_values.pop(self._coeff_model, None)
+
+    def _show_breakup_coeffs(self, *_):
+        self._read_breakup_coeffs()             # values of the model shown until now
+        model = self._coeff_model = self.breakup.currentData()
+        form = self.coeff_group.layout()
+        for e in self.coeff_edits.values():
+            form.removeRow(e)
+        self.coeff_edits = {}
+        values = {**BREAKUP_COEFFS[model], **self._coeff_values.get(model, {})}
+        for key, value in values.items():
+            if isinstance(value, str):          # switches, not numbers
+                continue
+            e = self.coeff_edits[key] = NumEdit(value)
+            e.textChanged.connect(self._match_coeff_set)
+            form.addRow(key, e)
+        self.coeff_set.clear()
+        for label in ("Default", *BREAKUP_PRESETS.get(model, {}), "Custom"):
+            self.coeff_set.addItem(label, label)
+        self._match_coeff_set()
+
+    def _coeff_set_values(self, label) -> dict:
+        changes = BREAKUP_PRESETS.get(self._coeff_model, {}).get(label, {})
+        return {k: float({**BREAKUP_COEFFS[self._coeff_model], **changes}[k])
+                for k in self.coeff_edits}
+
+    def _match_coeff_set(self, *_):
+        shown = {k: e.value() for k, e in self.coeff_edits.items()}
+        labels = ("Default", *BREAKUP_PRESETS.get(self._coeff_model, {}))
+        self.coeff_set.setCurrentIndex(self.coeff_set.findData(
+            next((x for x in labels if self._coeff_set_values(x) == shown), "Custom")))
+
+    def _apply_coeff_set(self, *_):
+        label = self.coeff_set.currentData()
+        if label != "Custom":
+            for k, v in self._coeff_set_values(label).items():
+                self.coeff_edits[k].blockSignals(True)
+                self.coeff_edits[k].setValue(v)
+                self.coeff_edits[k].blockSignals(False)
+        self._match_coeff_set()
+
+    def accept(self):
+        self._read_breakup_coeffs()
+        if self.on.isChecked() and self.breakup_on.isChecked():
+            try:
+                breakup_coefficients(self._coeff_model, self._coeff_values.get(self._coeff_model))
+            except ValueError as exc:
+                self.tabs.setCurrentIndex(1)
+                QMessageBox.warning(self, "Breakup Coefficients", str(exc))
+                return
+        super().accept()
 
     def _fill(self):
         n = len(self.d.injections)
@@ -1014,6 +1090,8 @@ class DiscretePhaseDialog(FluentDialog):
         d.max_courant = max(self.mco.value(), 1e-6)
         d.drag = self.drag.currentData()
         d.breakup = self.breakup.currentData() if self.breakup_on.isChecked() else "none"
+        self._read_breakup_coeffs()
+        d.breakup_coeffs = copy.deepcopy(self._coeff_values)
         d.evaporation = self.evap.currentData()
         return d
 
