@@ -594,7 +594,8 @@ değişimi ve sıkıştırılabilirlik yoktur. `interFoam.exe` kurulumun `openfo
 ## 5i. Gaz ışınımı (WSGG)
 
 MiHAD penceresinde **Setup > Models > Radiation > WSGG, CO2 + H2O (P1)** alev gazının ışınımla ısı kaybını hesaplar. Yalnız
-MiHAD Corrected'dadır ve FGM tablosu ister; çözücü `simpleSprayFGMFOAM` ya da `sprayFGMFoam` olmalıdır.
+MiHAD Corrected'dadır ve FGM tablosu ister; çözücü `simpleSprayFGMFOAM`,
+`rhoSimpleSprayFGMFOAM` ya da `sprayFGMFoam` olmalıdır.
 
 1. **Models > Radiation**: *Minimum Absorption Coefficient* CO2 ve H2O bulunmayan havada denklemi çözülebilir tutar
    (0,001 1/m bırakın). İkinci seçenek gazın net kaybını (W) her iterasyonda çözücü günlüğüne yazar.

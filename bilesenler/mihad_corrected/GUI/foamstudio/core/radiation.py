@@ -11,12 +11,13 @@ field ``G`` (incident radiation).  The solver writes ``G``, ``qr`` and ``a``.
 from __future__ import annotations
 
 from .dictio import fnum, uniform, write_foam_file
+from .model import SIMPLE_SPRAY_SOLVERS
 
 WSGG = "wsgg-p1"
 LIBRARY = "fgmRadiation"
 FIELD = "G"
 #: applications that solve the radiation model and provide CO2 and H2O
-SOLVERS = ("simpleSprayFGMFOAM", "sprayFGMFoam")
+SOLVERS = SIMPLE_SPRAY_SOLVERS + ("sprayFGMFoam",)
 SIGMA = 5.670374419e-8                      # W/m2-K4
 
 FV_SOLVER = {"solver": "GAMG", "smoother": "GaussSeidel", "tolerance": "1e-10", "relTol": 0.1}
@@ -38,7 +39,7 @@ def blockers(w) -> list[str]:
     if w.multi_region:
         return ["Radiation is not available for meshes with solid (CHT) regions."]
     if w.solver not in SOLVERS:
-        return [f"{w.solver} does not solve radiation. Select {' or '.join(SOLVERS)} "
+        return [f"{w.solver} does not solve radiation. Select {', '.join(SOLVERS)} "
                 "(General > FGM solver)."]
     if w.table is not None:
         missing = [s for s in ("CO2", "H2O") if s not in w.table.species]

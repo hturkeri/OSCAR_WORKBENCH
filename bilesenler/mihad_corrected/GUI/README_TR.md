@@ -260,7 +260,7 @@ yapıldı (paketin kendi doğrulaması gibi). **Yerel Windows 11 üzerinde çal�
 
 ## 8. Bilinen sınırlar (bu sürüm)
 
-* Radiation yalnız FGM ile, `simpleSprayFGMFOAM` ve `sprayFGMFoam` çözücülerindedir (CO2 + H2O).
+* Radiation yalnız FGM ile, `simpleSprayFGMFOAM`, `rhoSimpleSprayFGMFOAM` ve `sprayFGMFoam` çözücülerindedir (CO2 + H2O).
 * MRF, porous zone, dinamik ağ arayüzde yok (ağaçta "Off" ve gri görünür). Yanma yalnız FGM ile;
   species transport / non-premixed / premixed modelleri yok.
 * FGM: tek basınçlı tablo (±%5), sıfırdan farklı ısı akısı/convection duvarı yok, sprey tek bileşenli

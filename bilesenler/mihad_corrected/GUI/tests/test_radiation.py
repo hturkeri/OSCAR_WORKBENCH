@@ -83,6 +83,15 @@ def test_constant_and_system_files(case):
     assert "G" not in w.fv_solution()["solvers"] and "G" not in w.field_names()
 
 
+@pytest.mark.parametrize("solver", radiation.SOLVERS)
+def test_supported_solvers(case, solver):
+    m, w = case
+    m.general.fgm_solver = solver
+    if solver == "sprayFGMFoam":
+        m.general.time = "transient"
+    assert radiation.blockers(w) == [] and w.radiation_on and "G" in w.field_names()
+
+
 def test_start_field(case):
     m, w = case
     entry = lambda name: radiation.boundary_entry(w, m.boundary(name))  # noqa: E731
