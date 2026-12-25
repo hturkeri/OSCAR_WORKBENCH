@@ -31,7 +31,7 @@ RESULT_TAG = "FOAMSTUDIO_RESULT "
 _CONFIG_KEYS = ("mechanism", "fuel", "oxidizer", "fuel_temperature", "oxidizer_temperature",
                 "z_count", "z_cluster_power", "flame_timeout", "c_count", "progress",
                 "slope", "curve", "defect_number", "minimum_temperature", "temperature_rise",
-                "flame_type", "counterflow_k", "diffusion_chi_min", "max_cpu")
+                "flame_type", "counterflow_k", "diffusion_chi_min", "heat_loss_source", "max_cpu")
 
 
 def valid_engine(p: str | os.PathLike | None) -> bool:
@@ -177,6 +177,7 @@ def config_dict(fgm: FGMModel, pressure: float) -> dict:
     d["c_count"] = int(d["c_count"])
     d["defect_number"] = int(d["defect_number"])
     d["max_cpu"] = max(1, int(d["max_cpu"]))
+    d["heat_loss_source"] = bool(d["heat_loss_source"]) and d["flame_type"] == STRAINED_FLAME
     return d
 
 
@@ -187,6 +188,10 @@ def validate(fgm: FGMModel, pressure: float) -> list[str]:
         err.append("Unsupported mixture-fraction PDF.")
     if not 0 < fgm.sct < float("inf"):
         err.append("Turbulent Schmidt number must be finite and positive.")
+    if not 0 <= fgm.evaporation_enthalpy < float("inf"):
+        err.append("Heat of evaporation must be finite and not negative.")
+    if not 0 <= fgm.mixing_rate_constant < float("inf"):
+        err.append("Mixing-limited burning constant must be finite and not negative.")
     if fgm.z_count < 3:
         err.append("Number of mixture fraction points must be >= 3.")
     if fgm.c_count < 3:
@@ -202,8 +207,11 @@ def validate(fgm: FGMModel, pressure: float) -> list[str]:
     if fgm.flame_type == DIFFUSION_FLAME:
         if not 0 < fgm.diffusion_chi_min < float("inf"):
             err.append("Lowest scalar dissipation rate must be finite and positive.")
-    elif not 0 < fgm.counterflow_k < float("inf"):
-        err.append("Strain rate must be finite and positive.")
+    else:
+        if not 0 < fgm.counterflow_k < float("inf"):
+            err.append("Strain rate must be finite and positive.")
+        if fgm.heat_loss_source and fgm.defect_number < 8:
+            err.append("Progress source with heat loss needs at least 8 heat loss/gain levels (16 recommended).")
     if not (0 < fgm.slope <= 1 and 0 < fgm.curve <= 1):
         err.append("Grid refinement slope and curvature must be within (0, 1].")
     if not fgm.flame_timeout > 0:
@@ -353,3 +361,16 @@ def supports_coupled_source(executable: Path) -> bool:
         return False
     return (b"coupledProgressSource" in binary and
             b"FGM progress source: consistent outer-iteration state" in binary)
+
+
+def missing_burning_options(fgm: FGMModel, executable: Path) -> list[str]:
+    """fgmProperties entries that are switched on but unknown to this solver build."""
+    wanted = [key for key, value in (("mixingRateConstant", fgm.mixing_rate_constant),
+                                     ("evaporationEnthalpy", fgm.evaporation_enthalpy)) if value > 0]
+    if not wanted:
+        return []
+    try:
+        binary = executable.read_bytes()
+    except OSError:
+        return []                            # a missing solver is reported on its own
+    return [key for key in wanted if key.encode() not in binary]

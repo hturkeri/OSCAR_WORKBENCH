@@ -42,6 +42,7 @@ class Config:
     flame_type: str = 'counterflow-premixed'
     counterflow_k: float = 500.0
     diffusion_chi_min: float = 0.01
+    heat_loss_source: bool = False
     max_cpu: int = 10
 
     def validate(self):
@@ -52,6 +53,12 @@ class Config:
             raise ValueError('counterflow_k must be finite and positive [1/s]')
         if not np.isfinite(self.diffusion_chi_min) or self.diffusion_chi_min <= 0:
             raise ValueError('diffusion_chi_min must be finite and positive [1/s]')
+        if not isinstance(self.heat_loss_source, bool):
+            raise ValueError('heat_loss_source must be true or false')
+        if self.heat_loss_source and self.flame_type != STRAINED:
+            raise ValueError(f'heat_loss_source needs flame_type {STRAINED}')
+        if self.heat_loss_source and isinstance(self.defect_number, int) and self.defect_number < 8:
+            raise ValueError('heat_loss_source needs defect_number >= 8 to resolve extinction on the eta axis')
         legacy = {k: v for k, v in asdict(self).items() if k in BaseConfig.__dataclass_fields__}
         BaseConfig(**legacy).validate()
         if isinstance(self.z_count, bool) or not isinstance(self.z_count,int) or self.z_count < 3:
@@ -138,6 +145,68 @@ def defect_grid(count):
     """Exactly count nodes, always including -1, 0, 1; even counts favor gain."""
     left = (count-1)//2
     return np.r_[np.linspace(-1.,0.,left+1), np.linspace(0.,1.,count-left)[1:]]
+
+
+HEAT_LOSS_FINE_ETA = -0.6      # below this heat loss every flame of practice is out
+HEAT_LOSS_STEP = 0.05          # largest eta step from one flame to the next
+HEAT_LOSS_TIME_STEPS = 30      # pseudo-time steps before a flame counts as extinguished
+HEAT_LOSS_EXTINCT = 0.01       # ... or its peak source, as a share of the adiabatic one
+
+
+def heat_loss_grid(count):
+    """Eta axis for heat_loss_source: -1, then count-3 even steps from -0.6 to 0, then 0.5 and 1.
+
+    The source falls to nothing between eta = 0 and about -0.4, which the even
+    spacing of defect_grid does not resolve.
+    """
+    return np.r_[-1., np.linspace(HEAT_LOSS_FINE_ETA, 0., count-3), .5, 1.]
+
+
+def heat_loss_sources(config, gas, weights, flame, inlet_t, inlet_y, eta, adiabatic, log):
+    """omega_C(c, eta) for eta <= 0 from flames that lose heat. Returns (len(c), n) and a summary.
+
+    `adiabatic` is omega_C at the c nodes of the adiabatic flame `flame`. Each step
+    solves the same strained flame with more heat loss (laminar_flame.py, heat_loss = -eta),
+    starting from the previous one. Beyond extinction the source is zero.
+    """
+    from laminar_flame import StrainedPremixedFlame, FlameSolveError
+    levels = [float(e) for e in eta if e < 0.][::-1]
+    c_count, peak = len(adiabatic), float(np.max(adiabatic))
+    sources = {e: np.zeros(c_count) for e in levels}
+    info = dict(extinction_eta=None, extinction='', flames=0)
+    profile, at = flame, 0.
+    cold = config.resolved_minimum_temperature
+    for level in levels:
+        start = at
+        steps = max(1, int(np.ceil((start-level)/HEAT_LOSS_STEP-1e-9)))
+        for step in range(1, steps+1):
+            at = start+(level-start)*step/steps
+            gas.TPY = inlet_t, config.pressure, inlet_y
+            reason = ''
+            try:
+                profile = StrainedPremixedFlame(gas, config.counterflow_k, rtol=STRAINED_TOLERANCES[0],
+                    slope=max(config.slope, .1), curve=max(config.curve, .2), timeout=config.flame_timeout,
+                    initial=profile, max_time_steps=HEAT_LOSS_TIME_STEPS,
+                    heat_loss=-at, cold_temperature=min(cold, inlet_t)).solve()
+                info['flames'] += 1
+                C = sum(w*profile.Y[:, i] for i, w in weights.items())
+                raw = sum(w*gas.molecular_weights[i]*profile.net_production_rates[:, i] for i, w in weights.items())
+                source = resample(C, raw[:, None], c_count)[1][:, 0]
+                if source.max() < HEAT_LOSS_EXTINCT*peak:
+                    reason = 'source below %g of the adiabatic flame' % HEAT_LOSS_EXTINCT
+            except (FlameSolveError, TimeoutError, ValueError) as exc:
+                reason = f'no burning flame: {exc}'
+            if reason:
+                break
+        if reason:
+            info.update(extinction_eta=at, extinction=reason)
+            break
+        # A flame that loses heat is never given a faster source than the adiabatic one.
+        sources[level] = np.minimum(source, adiabatic)
+    gas.TPY = inlet_t, config.pressure, inlet_y
+    log(f"  Heat loss: {info['flames']} flames, " + (f"out at eta={info['extinction_eta']:.3f} "
+        f"({info['extinction']})" if reason else f'still burning at eta={at:.3f}'))
+    return np.column_stack([sources[float(e)] for e in eta if e < 0.]), info
 
 
 def heat_loss_slices(gas, adiabatic, h_ad, pressure, weights, span, eta, t_min, frozen=False,
@@ -429,6 +498,13 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
         raise FlameAttemptRejected(f'Enthalpy projection failed: {error:g} J/kg')
     values = heat_loss_slices(gas, table, target_h, config.pressure, weights, span, eta,
         config.resolved_minimum_temperature, frozen=degenerate, temperature_rise=config.temperature_rise)
+    heat_loss = {}
+    if config.heat_loss_source and not degenerate:
+        lossy, heat_loss = heat_loss_sources(config, gas, weights, flame, tu, inlet_y, eta, table[:, 6], log)
+        lossy[[0, -1]] = 0.
+        n = lossy.shape[1]
+        values[:, :n, 6] = lossy
+        values[:, :n, 5] = lossy/span
     summary = dict(Z=float(z), phi=phi if np.isfinite(phi) else None, reference_eta=0., inlet_T_K=float(tu),
         flame_type=config.flame_type, flame_solver='MiChem (laminar_flame.StrainedPremixedFlame)',
         inlet_velocity_m_s=float(flame.velocity[0]), Tmax_K=float(table[:, 0].max()),
@@ -446,6 +522,8 @@ def solve_strained_flame(config, gas, weights, z, target_h, c, eta, out, iz, log
         inlet_peclet=stats['inlet_peclet'], approach_length_m=stats['approach_length_m'],
         fresh_gas_self_heating_K=stats['fresh_gas_self_heating_K'],
         strain_diffusion_speed_m_s=diffusion_speed, **used, branch_check=None, multi_solution=False)
+    if heat_loss:
+        summary['heat_loss'] = heat_loss
     summary.update(compare_temperatures(flame.equilibrium_T, flame.T[-1], table[-1, 0]))
     origin = (f"started from Z={used['start_Z']:.8g}" if used['start'] == 'neighbour'
               else f"cold start, speed guess {used['speed_guess_m_s']:g} m/s")
@@ -822,7 +900,7 @@ def _generate(config, output, log):
     z = clustered_z_grid(config.z_count,z_st,config.z_cluster_power)
     log(f'Z mesh: {len(z)} nodes including 0, Zst={z_st:.8g}, 1')
     c = np.linspace(0., 1., config.c_count)
-    defects = defect_grid(config.defect_number)
+    defects = heat_loss_grid(config.defect_number) if config.heat_loss_source else defect_grid(config.defect_number)
     columns = ['T_K', 'rho_kg_m3', 'cp_J_kg_K', 'mu_Pa_s', 'lambda_W_m_K',
                'omega_c_kg_m3_s', 'omega_C_kg_m3_s', 'h_J_kg', 'C', 'C_u', 'C_b']
     columns += ['Y_' + s for s in gas.species_names]
@@ -974,6 +1052,16 @@ def _generate(config, output, log):
         source_endpoint_policy='zero-at-c0-c1',
         source_definition='Interior c: adiabatic omega_C=sum(w_i MW_i wdot_i); omega_c=omega_C/(C_b-C_u). Both volumetric sources are zero at c=0 and c=1 and held fixed across heat loss/gain. Coordinate-gradient terms excluded.')
     meta.update(diffusion_metadata)
+    if config.heat_loss_source:
+        meta.update(
+            source_enthalpy_policy='heat-loss-flames',
+            source_definition='Interior c: omega_C=sum(w_i MW_i wdot_i); omega_c=omega_C/(C_b-C_u). eta=0: adiabatic flame; '
+                'eta<0: strained flame with h(T,Y)=h_ad+eta*(h_ad-h(Tmin,Y)) at every point, never above the adiabatic source, '
+                'zero beyond extinction at the given strain rate; eta>0: adiabatic value. Zero at c=0 and c=1. '
+                'Coordinate-gradient terms excluded.',
+            enthalpy_correction='Fixed-Y HP projection of the adiabatic composition using piecewise loss/gain enthalpy bounds. '
+                'Recomputed T,rho,cp,mu,lambda. Progress sources come from flames with heat loss (source_definition).',
+            scope='Composition of Le=1 adiabatic flames at every eta; progress source of flames with heat loss.')
     write_report(out, summaries)
     (out / 'metadata.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
     return out

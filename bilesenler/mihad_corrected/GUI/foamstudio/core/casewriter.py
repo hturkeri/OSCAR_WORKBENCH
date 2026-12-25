@@ -825,7 +825,11 @@ class CaseWriter:
         write_foam_file(c / "fgmProperties", "fgmProperties",
                         body={"table": Raw('"constant/fgmTable"'), "Sct": fnum(f.sct),
                               "varianceDissipation": fnum(f.variance_dissipation),
-                              **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {})},
+                              **({"coupledProgressSource": "yes"} if f.coupled_progress_source else {}),
+                              **({"mixingRateConstant": fnum(f.mixing_rate_constant)}
+                                 if f.mixing_rate_constant > 0 else {}),
+                              **({"evaporationEnthalpy": fnum(f.evaporation_enthalpy)}
+                                 if self.spray and f.evaporation_enthalpy > 0 else {})},
                         location=loc, version=ver)
         self.write_radiation_off()
         if not self.region:

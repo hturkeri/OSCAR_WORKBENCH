@@ -269,6 +269,14 @@ class SpeciesModelDialog(FluentDialog):
                                 "Flamelets follow from here up to extinction. If no steady flamelet "
                                 "exists this low, the lowest one found is used and reported in the log.")
         fl.addRow("Lowest Scalar Dissipation Rate (diffusion)", with_unit(self.chi_min, "1/s"))
+        self.heat_loss = QCheckBox("Slow the reaction down with heat loss (premixed)")
+        self.heat_loss.setChecked(f.heat_loss_source)
+        self.heat_loss.setToolTip(
+            "Off: cooled gas keeps the reaction rate of the adiabatic flame.\n"
+            "On: every flamelet is also solved with more and more heat loss until it goes out, and "
+            "the table takes the rate from there.\nNeeds at least 8 heat loss/gain levels "
+            "(16 recommended). Takes longer. Calculate FGM and Calculate PDF Table again.")
+        fl.addRow(self.heat_loss)
         self.slope = NumEdit(f.slope)
         self.curve = NumEdit(f.curve)
         fl.addRow("Grid Refinement Slope (premixed)", self.slope)
@@ -369,6 +377,19 @@ class SpeciesModelDialog(FluentDialog):
         f2.addRow(self.coupled_source)
         self.cvar = NumEdit(f.variance_dissipation)
         f2.addRow("Variance Dissipation Constant (Cg)", self.cvar)
+        self.cmix = NumEdit(f.mixing_rate_constant)
+        self.cmix.setToolTip(
+            "Upper limit of the burning rate: A*epsilon/k applied to the unburnt remainder. 0 = no limit.\n"
+            "The table assumes that all gas in a cell is equally burnt, so without a limit the fuel "
+            "always burns completely.\nStandard eddy-dissipation value: 4. Needs a solver built "
+            "with this option; older ones ignore it.")
+        f2.addRow("Mixing-Limited Burning Constant (0 = off)", self.cmix)
+        self.levap = NumEdit(f.evaporation_enthalpy)
+        self.levap.setToolTip(
+            "Spray only, for tables with heat-loss dependent reaction. Heat taken from the gas to "
+            "evaporate 1 kg of fuel;\nit is not counted as heat loss when the reaction rate is read. "
+            "Methanol: about 1.17e6 J/kg. 0 = off.")
+        f2.addRow("Heat of Evaporation left out of the Reaction Rate", with_unit(self.levap, "J/kg"))
         self.ptol = NumEdit(f.pressure_tolerance)
         f2.addRow("Relative Pressure Tolerance of the Table", self.ptol)
         self.enforce_ptol = QCheckBox("Stop solver outside table pressure tolerance")
@@ -593,6 +614,7 @@ class SpeciesModelDialog(FluentDialog):
         f.flame_type = self.flame_type.currentData()
         f.counterflow_k = self.strain.value()
         f.diffusion_chi_min = self.chi_min.value()
+        f.heat_loss_source = self.heat_loss.isChecked()
         f.slope = self.slope.value()
         f.curve = self.curve.value()
         f.flame_timeout = self.tout.value()
@@ -608,6 +630,8 @@ class SpeciesModelDialog(FluentDialog):
         f.pdf_dir = self.pdir.text().strip() or "fgm/pdf"
         f.progress = self.prog.text().replace(" ", "")
         f.sct = self.sct.value()
+        f.mixing_rate_constant = self.cmix.value()
+        f.evaporation_enthalpy = self.levap.value()
         f.variance_dissipation = self.cvar.value()
         f.pressure_tolerance = self.ptol.value()
         f.enforce_pressure_tolerance = self.enforce_ptol.isChecked()
