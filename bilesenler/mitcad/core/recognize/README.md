@@ -120,7 +120,8 @@ A time for the conversion (`Options::seconds`, 0: none) and for one body
   30 s) so that the body can be ended. In a document of this process the
   command is given up then (`core/ffi/src/parametric.rs`: a monitor with
   that deadline); the MCP server cannot stop a call, it is started with
-  `MITCAD_KERNEL_TIME_LIMIT` at half a body's time instead, which bounds
+  `MITCAD_KERNEL_TIME_LIMIT` (a body's time, else an eighth of the
+  conversion's) instead, which bounds
   the kernel calls that may not return (fillets, `delete_face`). An undo
   is never limited. So a conversion ends within its time plus what a few
   last commands take; it is not cut off at the second.

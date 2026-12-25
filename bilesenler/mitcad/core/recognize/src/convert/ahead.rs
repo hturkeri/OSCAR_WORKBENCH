@@ -56,7 +56,7 @@ pub fn plan_ahead(
         }
         let info = &all[group[0].0];
         let started = Instant::now();
-        let seconds = match lab.time_left() {
+        let seconds = match lab.run_left() {
             Some(left) if options.body_seconds > 0.0 => left.min(options.body_seconds),
             Some(left) => left,
             None => options.body_seconds,

@@ -319,12 +319,16 @@ fn run() -> Result<(), String> {
     if !imported.status.success() {
         return Err(String::from_utf8_lossy(&imported.stderr).into_owned());
     }
-    // One call of the kernel that does not return may not take the whole
-    // time: half of a body's, where there is a limit.
-    let limit = [options.body_seconds, options.seconds]
-        .into_iter()
-        .find(|s| *s > 0.0)
-        .map(|s| (0.5 * s).max(5.0));
+    // The server cannot be told to stop a call. Its kernel gives up the
+    // calls that may not return (fillets, faces taken off) after a time
+    // set when it starts: a body's time, or an eighth of the conversion's.
+    let limit = if options.body_seconds > 0.0 {
+        Some(options.body_seconds.max(5.0))
+    } else if options.seconds > 0.0 {
+        Some((options.seconds / 8.0).clamp(5.0, 120.0))
+    } else {
+        None
+    };
     let name = out.file_name().unwrap().to_string_lossy().into_owned();
     let mut server = open(&cli, &folder, &name, limit)?;
     if let Some(plane) = section {

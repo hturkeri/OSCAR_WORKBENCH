@@ -276,6 +276,12 @@ impl<'a> Lab<'a> {
             })
             .reduce(f64::min)
     }
+    /// Seconds left of the conversion's time, `None` without a limit;
+    /// never negative.
+    pub fn run_left(&self) -> Option<f64> {
+        self.run_end
+            .map(|end| end.saturating_duration_since(Instant::now()).as_secs_f64())
+    }
     /// The time of the run is over.
     pub fn run_over(&self) -> bool {
         self.cad.cancelled || self.run_end.is_some_and(|end| Instant::now() >= end)
@@ -294,7 +300,7 @@ impl<'a> Lab<'a> {
     pub fn time_message(&self) -> String {
         if self.cad.cancelled {
             CANCELLED.to_owned()
-        } else if self.run_over() {
+        } else if self.run_over() || self.body_budget <= 0.0 {
             format!("the conversion's {:.0} s were over", self.cad.at.budget)
         } else {
             format!("the body's {:.0} s were not enough", self.body_budget)
@@ -783,6 +789,8 @@ mod tests {
         assert!(lab.time_message().contains("the body's"));
         std::thread::sleep(Duration::from_millis(400));
         assert!(lab.time_left().is_some_and(|left| left < 0.0));
+        // The next body's share is of the run's time, not of this body's.
+        assert!(lab.run_left().is_some_and(|left| left > 90.0));
         // A command still runs, with the least time a command gets, and
         // an undo with none.
         lab.run(json!({"cmd": "x"})).unwrap();

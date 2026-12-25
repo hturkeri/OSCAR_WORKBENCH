@@ -128,7 +128,7 @@ pub fn convert_planned(
         let body_started = Instant::now();
         let share = weight(group) / waiting;
         waiting -= weight(group);
-        let seconds = match lab.time_left() {
+        let seconds = match lab.run_left() {
             Some(left) if options.body_seconds > 0.0 => (left * share).min(options.body_seconds),
             Some(left) => left * share,
             None => options.body_seconds,
@@ -198,8 +198,9 @@ pub fn convert_planned(
                 r.name = info.name.clone();
                 r.body = info.uid.clone();
                 // What went wrong may be only that commands were given up.
-                r.reason = if r.out_of_time && !late {
-                    format!("{e} ({})", lab.time_message())
+                let time = lab.time_message();
+                r.reason = if r.out_of_time && !late && !e.contains(&time) {
+                    format!("{e} ({time})")
                 } else {
                     e
                 };
@@ -544,8 +545,24 @@ pub fn one(
     lab.phase("fillets", |lab| fillets(lab, &body, info, &plan, &label, r))?;
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
+    let checking = Instant::now();
     let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;
-    if off > if known { 1e-4 } else { 2e-5 } * info.volume {
+    // The leftovers take several booleans of the two whole bodies, of
+    // which the check was one or two.
+    let needed = 4.0 * checking.elapsed().as_secs_f64();
+    if off > if known { 1e-4 } else { 2e-5 } * info.volume
+        && lab.time_left().is_some_and(|left| left < needed)
+    {
+        // No time for them: the imported body stays for what is missing.
+        lab.shortfall(
+            format!("{off:.4} mm3 that differ from the imported body"),
+            "left out",
+        );
+        r.notes.push(format!(
+            "what differs was not kept as plain solids: {}",
+            lab.time_message()
+        ));
+    } else if off > if known { 1e-4 } else { 2e-5 } * info.volume {
         let mark = lab.mark();
         match lab.phase("loose", |lab| {
             loose(lab, std::slice::from_ref(&body), info, &label, r)
