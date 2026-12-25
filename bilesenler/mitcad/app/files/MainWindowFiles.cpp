@@ -410,6 +410,7 @@ void MainWindow::registerFileCommands() {
                         QStringLiteral("rfa"),     QStringLiteral("solidcraft"), QStringLiteral("sc"),
                         QStringLiteral("dwg"),     QStringLiteral("3dm"),   QStringLiteral("open"),
                         QStringLiteral("gltf"),    QStringLiteral("glb"),   QStringLiteral("serp"),
+                        QStringLiteral("scdoc"),   QStringLiteral("scdocx"), QStringLiteral("spaceclaim"),
                         QStringLiteral("kicad_pcb")};
   m_registry->add(importDef);
   CommandDef exportDef = def("file.export", tr("Export…"), "export",

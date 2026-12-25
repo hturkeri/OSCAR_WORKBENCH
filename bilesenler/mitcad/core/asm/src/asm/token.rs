@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Tokeniser for the ASM binary format. See `ASM_FORMAT.md`.
 
+use std::collections::HashMap;
 use std::fmt;
 
 /// One tagged value of the token stream.
@@ -82,6 +83,9 @@ pub struct Tokenizer<'a> {
     data: &'a [u8],
     pos: usize,
     int_size: usize,
+    /// The names met so far by their number, in files that write a name once
+    /// ([`Tokenizer::number_names`]).
+    names: Option<HashMap<u32, String>>,
 }
 
 impl<'a> Tokenizer<'a> {
@@ -90,7 +94,70 @@ impl<'a> Tokenizer<'a> {
             data,
             pos,
             int_size,
+            names: None,
         }
+    }
+
+    /// From here on the file writes every name once and refers to it by a
+    /// number afterwards: an identifier is `<name>%` and its number (4
+    /// bytes), the name empty when the number is known; a string attribute's
+    /// name is `<name>%<number>` in digits, or `%<number>`. Both share one
+    /// numbering from 1 *(verified on part files of a direct modeller)*.
+    pub fn number_names(&mut self) {
+        self.names = Some(HashMap::new());
+    }
+
+    /// An identifier's bytes as its name (see [`Tokenizer::number_names`]).
+    fn name(&mut self, start: usize) -> Result<String, TokenError> {
+        let at = self.pos;
+        let raw = self.string(1)?;
+        let bytes = &self.data[at + 1..self.pos];
+        let Some(names) = &mut self.names else {
+            return Ok(raw);
+        };
+        let Some((head, number)) = bytes
+            .len()
+            .checked_sub(5)
+            .map(|n| bytes.split_at(n))
+            .filter(|(_, tail)| tail[0] == b'%')
+        else {
+            return Ok(raw);
+        };
+        let number = u32::from_le_bytes([number[1], number[2], number[3], number[4]]);
+        if head.is_empty() {
+            return names.get(&number).cloned().ok_or_else(|| TokenError {
+                offset: start,
+                message: format!("name {number} was not written before"),
+            });
+        }
+        let name = String::from_utf8_lossy(head).into_owned();
+        names.insert(number, name.clone());
+        Ok(name)
+    }
+
+    /// A string that may be a numbered name (see
+    /// [`Tokenizer::number_names`]); any other string stays as it is: a new
+    /// name has the next number, a repeated one a number met before.
+    fn text(&mut self) -> Result<String, TokenError> {
+        let raw = self.string(1)?;
+        let Some(names) = &mut self.names else {
+            return Ok(raw);
+        };
+        let Some((head, number)) = raw
+            .rsplit_once('%')
+            .and_then(|(h, n)| Some((h, n.parse::<u32>().ok()?)))
+        else {
+            return Ok(raw);
+        };
+        if head.is_empty() {
+            return Ok(names.get(&number).cloned().unwrap_or(raw));
+        }
+        if usize::try_from(number).ok() == Some(names.len() + 1) {
+            let name = head.to_owned();
+            names.insert(number, name.clone());
+            return Ok(name);
+        }
+        Ok(raw)
     }
 
     pub fn offset(&self) -> usize {
@@ -172,14 +239,14 @@ impl<'a> Tokenizer<'a> {
                 Token::Double(f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
             }
             0x06 => Token::Double(self.double()?),
-            0x07 => Token::Str(self.string(1)?),
+            0x07 => Token::Str(self.text()?),
             0x08 => Token::Str(self.string(2)?),
             0x09 => Token::Str(self.string(4)?),
             0x0a => Token::True,
             0x0b => Token::False,
             0x0c => Token::Ptr(self.int(isz)?),
-            0x0d => Token::Ident(self.string(1)?),
-            0x0e => Token::IdentPrefix(self.string(1)?),
+            0x0d => Token::Ident(self.name(start)?),
+            0x0e => Token::IdentPrefix(self.name(start)?),
             0x0f => Token::SubStart,
             0x10 => Token::SubEnd,
             0x11 => Token::End,

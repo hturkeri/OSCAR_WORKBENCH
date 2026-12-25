@@ -163,6 +163,9 @@ pub struct MockKernel {
     /// (mitcad#1274); a path not listed reads as `files` has it.
     pub assemblies:
         RefCell<BTreeMap<String, mitcad_model_base::exchange::ImportAssembly<MockShape>>>,
+    /// The document of another CAD program `read_file_structure` returns by
+    /// path, before `assemblies`.
+    pub designs: RefCell<BTreeMap<String, mitcad_model_base::exchange::ImportDesign<MockShape>>>,
     /// The STEP and IGES unit of each `write_file` and the millimetres per
     /// unit of each `read_file` (P11: metric defaults).
     pub write_units: RefCell<Vec<mitcad_model_base::exchange::LengthUnit>>,
@@ -7552,7 +7555,8 @@ impl Kernel for MockKernel {
         })
     }
 
-    /// The structure in `assemblies` for the path when asked for it, else
+    /// The document in `designs` or the structure in `assemblies` for the
+    /// path when asked for it, else
     /// the bodies of `read_file` (mitcad#1274).
     fn read_file_structure(
         &self,
@@ -7561,6 +7565,9 @@ impl Kernel for MockKernel {
         keep_assembly: bool,
     ) -> Result<mitcad_model_base::exchange::FileRead<MockShape>, KernelError> {
         use mitcad_model_base::exchange::FileRead;
+        if keep_assembly && let Some(design) = self.designs.borrow().get(path) {
+            return Ok(FileRead::Design(design.clone()));
+        }
         if keep_assembly && let Some(assembly) = self.assemblies.borrow().get(path) {
             self.read_units.borrow_mut().push(options.unit_mm);
             self.read_transfer()?;

@@ -231,6 +231,7 @@ search: type the start of a command's name and press Enter.
   - [DWG import](#dwg-import)
   - [.3dm import](#3dm-import)
   - [.serp import](#serp-import)
+  - [SpaceClaim import](#spaceclaim-import)
   - [Circuit boards (.kicad_pcb)](#circuit-boards-kicad_pcb)
 - [Outputs](#outputs)
   - [3D printing](#3d-printing)
@@ -25940,6 +25941,7 @@ file's history.
 | DWG (`.dwg`, R13 to R2018) | Open, Import. 3D solids become bodies, 3D faces and meshes become mesh bodies, blocks become components with their occurrences | A drawing (R2000) | None. A drawing keeps no history |
 | `.3dm` (format versions 5 to 8) | Open, Import. Polysurfaces, surfaces and extrusions become bodies, meshes become mesh bodies, blocks become components with their occurrences | None | SubD objects as editable Forms. Otherwise none: a `.3dm` model keeps no history |
 | `.serp` (format versions 1 to 9) | Open, Import. Solids and surfaces become bodies, meshes become mesh bodies, layers become folders, blocks become components with their occurrences | None | None: a `.serp` file keeps no history MitCad reads |
+| SpaceClaim (`.scdoc`, `.scdocx`, `.dsco`) | Open, Import. Solids and surfaces become bodies, components become components with their occurrences, named selections become selection sets | None | None: a SpaceClaim document keeps no history |
 | STEP (`.step`, `.stp`) | Bodies with their colors as their appearances; faces of another color get appearances in it. An assembly: its parts become components, each placed by an occurrence per instance | Bodies (AP214 or AP242) with their colors and the colors of faces with appearances of their own. Components as an assembly | None |
 | IGES (`.iges`, `.igs`) | Bodies with their colors as their appearances; faces of another color get appearances in it | Bodies with their colors and the colors of faces with appearances of their own | None |
 | BRep (`.brep`, `.brp`) | Bodies | Bodies | None |
@@ -26008,6 +26010,10 @@ Each format is imported in its own way:
   their blocks as components ([.serp import](#serp-import)). When the
   design already has content, MitCad asks **Where to Import**, as for
   STEP.
+- SpaceClaim documents are imported as bodies and components, their named
+  selections as selection sets ([SpaceClaim import](#spaceclaim-import)).
+  When the design already has content, MitCad asks **Where to Import**,
+  as for STEP.
 - DXF is imported into a new sketch on a plane that you select (Insert
   DXF). In sketch mode, MitCad imports it into the sketch that you
   edit. Block references are expanded: an array insert gives its
@@ -27668,6 +27674,30 @@ that names it, and the rest of the file comes in. A file made by a newer
 version of its program than MitCad knows is refused, and the message
 says so: save it again from that program as `.3dm` or STEP, which MitCad
 also opens.
+
+### SpaceClaim import
+
+A SpaceClaim document (`.scdoc`, or `.scdocx` and `.dsco` of newer
+versions) opens as a new design. Use File › Open or Import. SpaceClaim
+does not need to be installed. Into a design that already has content,
+MitCad asks **Where to Import**, as for STEP. The document keeps the
+shapes, not how they were made. Thus everything is imported as bodies:
+
+- Solids and surfaces become bodies with their names, as exact as the
+  document keeps them.
+- A body takes its own color, or its layer's color. Faces with a color of
+  their own keep it.
+- Components become components. One that the document places more than
+  once has an occurrence for each place.
+- A named selection of bodies or faces becomes a selection set with the
+  same name. STEP export writes the names of face sets into the file.
+
+Sketches, curves, beams, dimensions, assembly conditions, materials and
+the hidden state of bodies are not imported: a body that is hidden in
+SpaceClaim comes in shown. A named selection of edges or points only is
+left out. The bodies of a component that the document holds as
+lightweight only are not in the file in full. A warning names what is
+left out.
 
 ### Circuit boards (.kicad_pcb)
 

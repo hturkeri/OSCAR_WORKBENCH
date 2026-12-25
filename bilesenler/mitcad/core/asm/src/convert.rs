@@ -39,6 +39,8 @@ pub struct ConvertedBody {
     /// Loops made fit for the builder ([`tidy_loop`]).
     pub tidied: LoopTidy,
     pub check: CheckReport,
+    /// The ASM `face` record of each face of the body.
+    pub face_records: Vec<usize>,
     /// Faces on rolling-ball blends whose stored approximation is farther
     /// off than the import's tolerance (mitcad#622).
     pub stored_blends: Vec<StoredBlend>,
@@ -286,7 +288,7 @@ pub fn project_on_curve(curve: &Curve, p: P3) -> (f64, f64) {
 /// running with the curve (increasing parameter) or against it: the
 /// second is past the first along the edge, a closed edge goes once
 /// around.
-fn parameters_at(curve: &Curve, a: P3, b: P3, against: bool) -> (f64, f64) {
+pub fn parameters_at(curve: &Curve, a: P3, b: P3, against: bool) -> (f64, f64) {
     let (ta, period) = project_on_curve(curve, a);
     let (mut tb, _) = project_on_curve(curve, b);
     if period > 0.0 {
@@ -450,6 +452,8 @@ struct Ctx<'a> {
     limit: Limit,
     /// It stopped there, before the next face or edge.
     stopped: Option<Stop>,
+    /// The records of the body's faces ([`ConvertedBody::face_records`]).
+    face_records: Vec<usize>,
 }
 
 fn unit(v: P3) -> P3 {
@@ -1894,6 +1898,7 @@ impl<'a> Ctx<'a> {
             self.stopped = Some(Stop::Face);
             return Err(GeomError("stopped before this face".into()));
         }
+        self.face_records.push(record);
         self.body.faces.push(Face {
             surface,
             reversed: sense_reversed != flip,
@@ -2267,6 +2272,7 @@ pub fn edge_curve_along(
         overlay: None,
         limit: Limit::NONE,
         stopped: None,
+        face_records: Vec::new(),
     };
     let mut c = ctx.cursor(body)?;
     c.ptr()?; // lump
@@ -2314,6 +2320,7 @@ pub fn vertex_position(
         overlay: None,
         limit: Limit::NONE,
         stopped: None,
+        face_records: Vec::new(),
     };
     let mut c = ctx.cursor(body)?;
     c.ptr()?; // lump
@@ -2378,6 +2385,7 @@ pub fn face_surface(
         overlay: None,
         limit: Limit::NONE,
         stopped: None,
+        face_records: Vec::new(),
     };
     let mut c = ctx.cursor(body)?;
     c.ptr()?; // lump
@@ -2448,6 +2456,7 @@ pub fn convert_body_at(
             degenerate_edges: 0,
             tidied: LoopTidy::default(),
             check: CheckReport::default(),
+            face_records: Vec::new(),
             stored_blends: Vec::new(),
         },
     }
@@ -2522,10 +2531,15 @@ pub fn convert_body_prefix(
         overlay,
         limit,
         stopped: None,
+        face_records: Vec::new(),
     };
     let mut skipped_faces = 0;
     let result: Result<(), GeomError> = (|| {
         let mut c = ctx.cursor(record)?;
+        // ACIS files have an integer (0) before the lump.
+        if matches!(c.peek(), Some(crate::asm::Token::Int(_))) {
+            c.next_token()?;
+        }
         let first_lump = c.ptr()?;
         let wire = c.ptr()?;
         let transform = c.ptr()?;
@@ -2593,6 +2607,7 @@ pub fn convert_body_prefix(
         degenerate_edges: ctx.degenerate_edges,
         tidied: ctx.tidied,
         check,
+        face_records: ctx.face_records,
         stored_blends: ctx.stored_blends,
     })
 }
@@ -2668,6 +2683,7 @@ mod tests {
             overlay: None,
             limit: Limit::NONE,
             stopped: None,
+            face_records: Vec::new(),
         };
         // Degree 1 both ways, three poles round in u (the last on the
         // first), two in v; the file's end multiplicities are the degree.
@@ -2767,6 +2783,7 @@ mod tests {
             overlay: None,
             limit: Limit::NONE,
             stopped: None,
+            face_records: Vec::new(),
         };
         let revolution = |reversed| AsmSurface::Spline {
             reversed,
@@ -2820,6 +2837,7 @@ mod tests {
             overlay: None,
             limit: Limit::NONE,
             stopped: None,
+            face_records: Vec::new(),
         }
     }
 
@@ -3680,6 +3698,7 @@ mod tests {
             overlay: None,
             limit: Limit::NONE,
             stopped: None,
+            face_records: Vec::new(),
         };
         let t = ctx.transform(1).unwrap();
         // x goes to y, y to -x, scaled by 2; the translation in mm.
@@ -3719,6 +3738,7 @@ mod tests {
             overlay: None,
             limit: Limit::NONE,
             stopped: None,
+            face_records: Vec::new(),
         };
         // From (1, 2) to (3, 2), degree 1.
         let pcurve = Bs2Curve {

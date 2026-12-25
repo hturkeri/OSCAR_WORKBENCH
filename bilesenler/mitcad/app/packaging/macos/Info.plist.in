@@ -141,6 +141,24 @@
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
+      <string>SpaceClaim Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>@MITCAD_BUNDLE_ID@.scdoc</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>scdoc</string>
+        <string>scdocx</string>
+        <string>dsco</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
       <string>Circuit Board</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
@@ -502,6 +520,26 @@
         <key>public.filename-extension</key>
         <array>
           <string>serp</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>@MITCAD_BUNDLE_ID@.scdoc</string>
+      <key>UTTypeDescription</key>
+      <string>SpaceClaim Document</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.3d-content</string>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>scdoc</string>
+          <string>scdocx</string>
+          <string>dsco</string>
         </array>
       </dict>
     </dict>

@@ -67,6 +67,8 @@ the probe cannot use the document's tools or replace its conversation.
 | `core/3mf` (`mitcad-3mf`) | Rust | 3MF writer (one object of parts), a checking reader, and the reader of the 3MF import (mitcad#2156: slicer projects whose meshes are in other model parts, open meshes kept with a warning). The model imports triangle colours as face appearances on a single mesh body per part. |
 | `core/gltf` (`mitcad-gltf`) | Rust | glTF 2.0 reader (mitcad#1826): the binary and JSON forms with their buffers and images embedded or beside them, the node tree, triangles with the texture coordinates of their images (mitcad#1862), metallic-roughness materials and their images, confined external resource paths, and in words what the import does not take; the model makes the mesh bodies and components (`exchange/gltf_import.rs`). MitCad's own glTF files come from the application's web page writer (`app/web/WebGlb`) ([README](../core/gltf/README.md)). No geometry. |
 | `core/serp` (`mitcad-serp`) | Rust | `.serp` files, format versions 1 to 9 (mitcad#1870): the bare JSON scene or its zip, units, layers with their paths and colours, objects with their B-rep data (OCCT's binary format, read by the kernel's `import_brep`) or meshes, blocks, and the kinds the import leaves out, counted; a newer version refused in words. The model makes the bodies, folders and block components (`exchange/serp_import.rs`) ([README](../core/serp/README.md)). No geometry. |
+| `core/scdoc` (`mitcad-scdoc`) | Rust | SpaceClaim documents (`.scdoc`, `.scdocx`, `.dsco`): the package's part definitions, bodies with names and colours, occurrences and named selections, matched with the bodies of its geometry records (ACIS SAB through `core/asm`, Parasolid XT through `core/xt`); what is not read is a warning ([README](../core/scdoc/README.md)). No geometry. |
+| `core/xt` (`mitcad-xt`) | Rust | Parasolid XT binary transmit files (schemas 34 to 38 with their embedded schema edits): the node table and the conversion of its solid and sheet bodies to the neutral B-rep model of `core/asm` in millimetres ([README](../core/scdoc/README.md#parasolid-xt)). No geometry. |
 | `core/pcb` (`mitcad-pcb`) | Rust | Printed circuit boards from `.kicad_pcb` files (mitcad#2648): the S-expressions, the board's outline joined into loops and areas, its thickness, the holes a choice drills, the footprints with their placements (the bottom side turned over), properties, 3D models and courtyards, each outer side's copper, silkscreen and solder mask artwork with their texts, knockout texts and text boxes laid out from a font's outlines as the board program lays them out (mitcad#2847, mitcad#3141, mitcad#3192), the footprints that are only artwork, the fonts the file embeds (Zstandard, `ruzstd`), the project file's text variables put in, and where a 3D model's path leads; the model builds the linked board's design from it (`document/board_design.rs`, `board_link.rs`) ([README](../core/pcb/README.md)). No geometry. |
 | `core/usdz` (`mitcad-usdz`) | Rust | USDZ writer: the binary USD layer (crate format 0.8.0, LZ4 and USD's integer coding written here, no USD library) of a scene of meshes, `Xform`s and `UsdPreviewSurface` materials, packed with its textures 64-byte aligned; time-sampled transforms of an animated scene (mitcad#1597); a checking reader for tests (mitcad#123). |
 | `core/vcs` (`mitcad-vcs`) | Rust | Version history of projects in git (gitoxide, only here); remotes through the system's git; component libraries in git repositories ([libraries.md](libraries.md)), a library of one's own edited for the Library Manager and a Community library's version kept as a clone (mitcad#2776). |
@@ -7378,6 +7380,14 @@ kept with an `.f3d` Form body maps onto a Form's cage where it is uniform
 (`ControlCage::form_cage`) and opens as a Form on request (`form.create`,
 primitive `kept_cage`); the imported body stays, since the Form's
 Catmull-Clark surface is not the stored faces exactly.
+
+SpaceClaim documents (`.scdoc`, `.scdocx`, `.dsco`) hold no history
+either: `core/scdoc` reads the package, the kernel's `read_file_structure`
+builds its bodies with the imports' B-rep builder
+(`core/ffi/src/kernel/scdoc.rs`) and answers `FileRead::Design`, from which
+the model makes the components, their occurrences and a selection set per
+named selection (`core/model/src/exchange/design_import.rs`), through
+`import_file`.
 
 `.rvt` projects and `.rfa` families (mitcad#274, mitcad#275, mitcad#333): `core/rvt`
 reads the container (the compound file module shared with `core/ipt` as
