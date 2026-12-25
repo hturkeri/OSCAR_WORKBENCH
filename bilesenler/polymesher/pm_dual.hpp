@@ -660,6 +660,7 @@ struct EdgeCandStats
 struct FaceCandStats
 {
     long absolute = 0, relative = 0, prismRejected = 0, boundary = 0, tri = 0, quad = 0, polygon = 0;
+    long fixedPoints = 0; // small faces with only protected points: no merge path can pass, not in the list
 };
 struct SmoothStats
 {
@@ -1718,6 +1719,14 @@ struct Work
                     ps.boundary++;
                     continue;
                 }
+                // every path of removeFace merges at least two points of the face; with all of them protected each path
+                // ends in protectionReject before anything is touched.  Leaving these faces out changes no result, and
+                // in a mesh with many thin layers they are nearly all of the candidates.
+                if (!prot.empty() && std::all_of(faces[f].begin(), faces[f].end(), [&](int v) { return prot[v] != 0; }))
+                {
+                    ps.fixedPoints++;
+                    continue;
+                }
                 out.push_back({A[f], f, why});
                 (why == 1 ? ps.absolute : ps.relative)++;
                 const size_t n = faces[f].size();
@@ -1738,6 +1747,7 @@ struct Work
             {
                 const FaceCandStats& p = pst[t];
                 st->absolute += p.absolute, st->relative += p.relative, st->prismRejected += p.prismRejected, st->boundary += p.boundary;
+                st->fixedPoints += p.fixedPoints;
                 st->tri += p.tri, st->quad += p.quad, st->polygon += p.polygon;
             }
         }
