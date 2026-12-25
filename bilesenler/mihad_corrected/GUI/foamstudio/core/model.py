@@ -177,6 +177,8 @@ class DPMModel:
     max_courant: float = 0.3
     drag: str = "sphereDrag"
     breakup: str = "none"                   # none | ReitzDiwakar | ReitzKHRT | TAB | PilchErdman
+    # breakup model -> {coefficient: value}; only values that differ from the defaults
+    breakup_coeffs: dict = field(default_factory=dict)
     wall_interactions: dict = field(default_factory=dict)  # patch -> type, normal, tangent
     wall_interaction: str = "escape"        # escape | rebound | stick
     evaporation: str = "liquidEvaporation"  # liquidEvaporation | liquidEvaporationBoil
@@ -235,10 +237,18 @@ class VOFModel:
 
 
 @dataclass
+class WSGGModel:
+    """Fluent: Radiation (CO2 + H2O, one P1 equation per gray gas; core/radiation.py)."""
+    min_absorption: float = 0.001           # 1/m, lower limit for every gas
+    report: bool = True                     # net radiative loss in the solver log
+
+
+@dataclass
 class Models:
     energy: bool = False
     viscous: Viscous = field(default_factory=Viscous)
-    radiation: str = "off"
+    radiation: str = "off"                  # off | wsgg-p1
+    wsgg: WSGGModel = field(default_factory=WSGGModel)
     multiphase: str = "off"                 # off | vof
     vof: VOFModel = field(default_factory=VOFModel)
     species: str = "off"                    # off | fgm (partially premixed, FGM)
@@ -249,6 +259,10 @@ class Models:
     @property
     def fgm_on(self) -> bool:
         return self.species == "fgm"
+
+    @property
+    def radiation_on(self) -> bool:
+        return self.radiation == "wsgg-p1"
 
     @property
     def vof_on(self) -> bool:
@@ -363,6 +377,9 @@ class BoundaryCondition:
     wall_heat_generation: float = 0.0       # W/m3, in the layer
     external_emissivity: float = 1.0
     external_radiation_temperature: float = 300.0
+    # --- radiation inside the domain (Fluent "Radiation" tab) ---
+    internal_emissivity: float = 1.0
+    radiation_temperature: float = 0.0      # opening: K seen through it; 0 = flow temperature
     # --- species (FGM, Fluent "Species" tab) ---
     mixture_fraction: float = 0.0           # Mean Mixture Fraction
     mixture_variance: float = 0.0           # Mixture Fraction Variance
@@ -636,9 +653,10 @@ class CaseModel:
         m.general = build(General, d.get("general", {}))
         md = d.get("models", {})
         visc = build(Viscous, md.get("viscous", {}))
-        sub = ("viscous", "vof", "fgm", "dpm", "ignition")
+        sub = ("viscous", "wsgg", "vof", "fgm", "dpm", "ignition")
         m.models = build(Models, {k: v for k, v in md.items() if k not in sub})
         m.models.viscous = visc
+        m.models.wsgg = build(WSGGModel, md.get("wsgg", {}))
         m.models.vof = build(VOFModel, md.get("vof", {}))
         m.models.fgm = build(FGMModel, md.get("fgm", {}))
         dpm = dict(md.get("dpm", {}))
