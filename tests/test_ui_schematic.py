@@ -472,3 +472,56 @@ def test_zoom_limits_and_shift_wheel(win):
     assert v.transform().m11() == pytest.approx(0.2)
     v.reset_zoom()
     assert v.transform().m11() == 1.0 and v.sceneRect() == win.view.sc.sceneRect()
+
+
+# ------------------------------------------------------------------ koşan hücreye git
+def visible_scene(view):
+    return view.mapToScene(view.viewport().rect()).boundingRect()
+
+
+def test_zoom_running_shows_running_cells(win):
+    from workbench.core.states import CellState
+    c, v = win.controller, win.view
+    for _ in range(25):
+        c.add_system("mihad_corrected")
+    flush()
+    for i, s in enumerate(c.project.systems.values()):      # gerçek projedeki gibi aşağı uzayan sütun
+        s.pos = [346.0, 40.0 + 146.0 * i]
+    win.scene.rebuild()
+    v.zoom_fit()
+    assert v.transform().m11() < 0.3
+    assert not win.act_running.isEnabled() and win.run_status.isHidden()
+    assert win.show_running() == []
+
+    items = list(win.scene.system_items.values())
+    last, first = items[-1], items[0]
+    uid = last.cell_items[1].uid
+    c.project._set_state(c.project.cells[uid], CellState.PENDING, "")
+    flush()
+    assert win.act_running.isEnabled() and not win.run_status.isHidden()
+    assert uid in win.run_status.text()
+    win.open_parameters()                                   # başka sekmedeyken de şemaya döner
+    win.run_status.click()
+    assert win.tabs.currentIndex() == 0
+    assert v.transform().m11() > 1.0
+    vis = visible_scene(v)
+    block = last.sceneBoundingRect()
+    assert vis.contains(block)
+    assert abs(vis.center().y() - block.center().y()) < 30
+    pos = v.viewport().rect().center() + QPoint(80, 40)     # tekerlek buradan imleç odaklı sürer
+    before = v.viewportTransform().inverted()[0].map(QPointF(pos))
+    wheel(v, pos, -120)
+    d = v.viewportTransform().map(before) - QPointF(pos)
+    assert max(abs(d.x()), abs(d.y())) <= 0.51
+
+    c.project._set_state(first.cell_items[1].cell(), CellState.PENDING, "")
+    flush()
+    assert win.run_status.text().endswith("+1")
+    win.act_running.trigger()
+    vis = visible_scene(v)
+    assert vis.contains(block) and vis.contains(first.sceneBoundingRect())
+
+    for u in win.scene.running_cells():
+        c.project._set_state(c.project.cells[u], CellState.UP_TO_DATE, "")
+    flush()
+    assert not win.act_running.isEnabled() and win.run_status.isHidden()

@@ -48,6 +48,8 @@ ICONS: dict[str, tuple[str, str]] = {
     "zoom_100": ('<path d="M3 4h18v16H3z"/>',
                  '<path d="M6.5 9.5 8.5 8v8 M15.5 9.5l2-1.5v8"/><circle cx="12" cy="10" r=".5"/>'
                  '<circle cx="12" cy="14.5" r=".5"/>'),
+    "zoom_running": ('<path d="M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5"/>',
+                     '<path d="m9 7.5 7 4.5-7 4.5z"/>'),
     "params": ('<path d="M3 6h9 M17 6h4 M3 12h3 M11 12h10 M3 18h10 M18 18h3"/>',
                '<circle cx="14.5" cy="6" r="2.5"/><circle cx="8.5" cy="12" r="2.5"/>'
                '<circle cx="15.5" cy="18" r="2.5"/>'),

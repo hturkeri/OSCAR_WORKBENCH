@@ -721,6 +721,12 @@ class SchematicScene(QGraphicsScene):
             return
         self.schedule_rebuild()
 
+    def running_cells(self) -> list[str]:
+        """Şu an koşan hücreler: güncellemesi süren (PENDING) hücreler ve çalışan DOE / optimizasyon hücreleri."""
+        hub = getattr(self.controller, "dx_hub", None)
+        dx = set(hub.active()) if hub is not None else set()
+        return [uid for uid, c in list(self.project.cells.items()) if norm_state(c.state) == "pending" or uid in dx]
+
     def _on_dx_changed(self, uid):
         for it in self.system_items.values():
             for ci in it.cell_items:
@@ -1517,6 +1523,7 @@ class SchematicScene(QGraphicsScene):
 # =========================================================================== görünüm
 ZOOM_STEP = 1.15            # tekerlek çentiği (angleDelta 120) başına yakınlaştırma
 ZOOM_MIN, ZOOM_MAX = 0.2, 4.0
+ZOOM_RUNNING = 2.0           # "Koşan Hücre" en çok bu ölçeğe yaklaşır
 
 
 class SchematicView(QGraphicsView):
@@ -1607,6 +1614,26 @@ class SchematicView(QGraphicsView):
             self.reset_zoom()
             self.centerOn(r.center())
         self.zoomChanged.emit(self.transform().m11())
+
+    def zoom_running(self) -> list[str]:
+        """Koşan hücrelerin sistemlerini ortala ve yakınlaştır (birden çoksa hepsini sığdır); koşan hücreleri döndür."""
+        uids = self.sc.running_cells()
+        r = QRectF()
+        for it in self.sc.system_items.values():
+            if any(ci.uid in uids and ci.cell().system == it.sid for ci in it.cell_items):
+                r = r.united(it.sceneBoundingRect().united(it.name_item.sceneBoundingRect()))
+        if r.isNull():
+            return []
+        r = r.adjusted(-40, -40, 40, 40)
+        size = self.viewport().size()
+        s = min(size.width() / r.width(), size.height() / r.height(), ZOOM_RUNNING)
+        visible = QRectF(0, 0, size.width() / s, size.height() / s)
+        visible.moveCenter(r.center())
+        self.setSceneRect(self.sc.sceneRect().united(visible))      # kenardaki sistem de ortaya gelebilsin
+        self.setTransform(QTransform.fromScale(s, s))
+        self.centerOn(r.center())
+        self.zoomChanged.emit(s)
+        return uids
 
     # kaydırma (orta tuş)
     def mousePressEvent(self, e):

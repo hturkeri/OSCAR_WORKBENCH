@@ -1107,6 +1107,8 @@ class LiveServer(QtCore.QObject):
                 raise RemoteOpError("center için ref verin", "invalid", {})
             it, _ = self._item_for(ref)
             v.centerOn(it)
+        elif action == "running":
+            return {"action": action, "cells": w.show_running(), "zoom": round(v.transform().m11(), 3)}
         else:
             raise RemoteOpError(f"bilinmeyen action: {action}", "invalid", {})
         return {"action": action, "zoom": round(v.transform().m11(), 3)}
