@@ -1,0 +1,115 @@
+[
+ {
+  "vaka": "aerojet",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 69.54218697547913,
+    "cpu": 201.576703,
+    "rss": 2104.03125,
+    "asama": {
+     "SURFACE": 1.823,
+     "REGIONS": 0.536,
+     "TET": 19.719,
+     "TETREFINE": 0.492,
+     "POLY": 35.475,
+     "POLYQUALITY": 1.621,
+     "PLANAR": 6.219,
+     "CHECK": 3.387,
+     "WRITE": 0.096
+    },
+    "gecerli": "evet",
+    "nokta": 3205486,
+    "yuz": 3775435,
+    "hucre": 579774,
+    "deney": [
+     "[DENEY] dual_merkez tet=2605821 is=1279609 tasinan=550870 yinelenen=19788 sure_s=28.981",
+     "[DENEY] dual_once {\"hucre\":579774,\"yuz\":3776196,\"icYuz\":3480184,\"nokta\":3206775,\"negHacim\":0,\"negPiramit\":9,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":221941.225824,\"minHacim\":3.80472e-05,\"noMax\":72.5800,\"noOrt\":5.2571,\"noP99\":27.064,\"no70\":2,\"skMax\":2.7772,\"skP99\":0.6507,\"sk4\":0,\"arMax\":5.831,\"arP99\":1.980,\"icbukey\":53661,\"flatMin\":0.0571,\"oqMin\":-0.3308,\"oqP1\":0.6876,\"oqOrt\":0.9351,\"oq01\":27,\"oq02\":76,\"vrMax\":343.16,\"vrP99\":9.489,\"yuzOrt\":12.516,\"yuzMax\":26,\"minAlanOran\":0.00217,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":579774,\"yuz\":3776196,\"icYuz\":3480184,\"nokta\":3206775,\"negHacim\":0,\"negPiramit\":8,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":221941.225824,\"minHacim\":3.01257e-05,\"noMax\":66.2248,\"noOrt\":5.3068,\"noP99\":22.448,\"no70\":0,\"skMax\":2.7307,\"skP99\":0.6486,\"sk4\":0,\"arMax\":6.010,\"arP99\":2.041,\"icbukey\":7813,\"flatMin\":0.5004,\"oqMin\":-0.3127,\"oqP1\":0.7729,\"oqOrt\":0.9444,\"oq01\":23,\"oq02\":56,\"vrMax\":330.18,\"vrP99\":10.434,\"yuzOrt\":12.516,\"yuzMax\":26,\"minAlanOran\":0.00191,\"cokKucukYuzluHucre\":0,\"yama\":{}}"
+    ],
+    "sha": "d4fd1618088e5a2a",
+    "cm": {
+     "ok": false,
+     "kalan": [
+      "***Error in face tets: 14 faces with low quality or negative volume decomposition tets.",
+      "***Concave cells (using face planes) found, number of cells: 10731",
+      "***Faces with small volume ratio (< 0.01) found, number of faces: 11"
+     ],
+     "nonOrthMax": 64.8744,
+     "nonOrthOrt": 6.14417,
+     "skewMax": 2.99297,
+     "arMax": 7.24161,
+     "icbukey": 10731,
+     "minHacim": 3.01616e-14,
+     "toplamHacim": 0.000221941,
+     "minYuz": 6.29705e-13,
+     "duzlemMin": 0.543019,
+     "hucre": 579774
+    },
+    "metrik": {
+     "hucre": 579774,
+     "yuz": 3775435,
+     "icYuz": 3479423,
+     "nokta": 3205486,
+     "negHacim": 0,
+     "negPiramit": 0,
+     "acikHucre": 0,
+     "baglantiHatasi": 0,
+     "azYuzluHucre": 0,
+     "hacim": 0.000221941225824,
+     "minHacim": 3.01616e-14,
+     "noMax": 64.8744,
+     "noOrt": 4.6894,
+     "noP99": 18.842,
+     "no70": 0,
+     "skMax": 2.993,
+     "skP99": 0.6504,
+     "sk4": 0,
+     "arMax": 7.242,
+     "arP99": 2.049,
+     "icbukey": 10731,
+     "flatMin": 0.5428,
+     "oqMin": 0.1537,
+     "oqP1": 0.7928,
+     "oqOrt": 0.954,
+     "oq01": 0,
+     "oq02": 8,
+     "vrMax": 277.31,
+     "vrP99": 10.479,
+     "yuzOrt": 12.513,
+     "yuzMax": 26,
+     "minAlanOran": 8.76e-06,
+     "cokKucukYuzluHucre": 330,
+     "yama": {
+      "inlet": 0.000334579592,
+      "outlet": 0.0006043638793,
+      "per1": 0.006591164765,
+      "per2": 0.006591164765,
+      "swirler": 0.00436205283,
+      "wall": 0.02631463049
+     }
+    }
+   }
+  ],
+  "duvar_medyan": 69.54218697547913,
+  "rss_medyan": 2104.03125,
+  "asama_medyan": {
+   "SURFACE": 1.823,
+   "REGIONS": 0.536,
+   "TET": 19.719,
+   "TETREFINE": 0.492,
+   "POLY": 35.475,
+   "POLYQUALITY": 1.621,
+   "PLANAR": 6.219,
+   "CHECK": 3.387,
+   "WRITE": 0.096
+  },
+  "sha_ayni": true,
+  "sha": "d4fd1618088e5a2a"
+ }
+]

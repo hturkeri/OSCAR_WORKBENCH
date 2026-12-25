@@ -1,0 +1,498 @@
+[
+ {
+  "vaka": "kutu_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 1,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 4.752399682998657,
+    "cpu": 5.0064269999999995,
+    "rss": 135.46875,
+    "asama": {
+     "SURFACE": 0.113,
+     "REGIONS": 0.009,
+     "BL": 0.074,
+     "TET": 0.528,
+     "TETREFINE": 0.026,
+     "POLY": 2.006,
+     "BLJOIN": 0.044,
+     "POLYQUALITY": 0.314,
+     "PLANAR": 0.41,
+     "AUTOREPAIR": 0.022,
+     "CHECK": 0.731,
+     "WRITE": 0.007
+    },
+    "gecerli": "evet",
+    "nokta": 140625,
+    "yuz": 186144,
+    "hucre": 33148,
+    "deney": [
+     "[DENEY] dual_merkez tet=101390 is=17048 tasinan=7130 yinelenen=2582 sure_s=1.698",
+     "[DENEY] dual_once {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225249,\"noMax\":68.9521,\"noOrt\":3.5326,\"noP99\":17.850,\"no70\":0,\"skMax\":1.6877,\"skP99\":0.6459,\"sk4\":0,\"arMax\":3.650,\"arP99\":2.572,\"icbukey\":709,\"flatMin\":0.3226,\"oqMin\":0.1624,\"oqP1\":0.7842,\"oqOrt\":0.9573,\"oq01\":0,\"oq02\":1,\"vrMax\":13.62,\"vrP99\":3.803,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00331,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225237,\"noMax\":44.2197,\"noOrt\":3.6967,\"noP99\":18.417,\"no70\":0,\"skMax\":1.4990,\"skP99\":0.6454,\"sk4\":0,\"arMax\":3.598,\"arP99\":2.579,\"icbukey\":46,\"flatMin\":0.3640,\"oqMin\":0.4304,\"oqP1\":0.8029,\"oqOrt\":0.9577,\"oq01\":0,\"oq02\":0,\"vrMax\":18.27,\"vrP99\":3.825,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00423,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] sure   movePoints                 0.012 s",
+     "[DENEY] sure   polishCore                 0.143 s",
+     "[DENEY] sure   relax + geri alma          0.033 s",
+     "[DENEY] sure kalite motoru: optimize      0.293 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.105 yuz_hesabi=188807/748896 onbellek_MB=14.3",
+     "[DENEY] sure   finalProject               0.094 s",
+     "[DENEY] sure   junction                   0.145 s",
+     "[DENEY] sure kalite motoru: finish        0.253 s"
+    ],
+    "sha": "15fb2d730393b75a"
+   }
+  ],
+  "duvar_medyan": 4.752399682998657,
+  "rss_medyan": 135.46875,
+  "asama_medyan": {
+   "SURFACE": 0.113,
+   "REGIONS": 0.009,
+   "BL": 0.074,
+   "TET": 0.528,
+   "TETREFINE": 0.026,
+   "POLY": 2.006,
+   "BLJOIN": 0.044,
+   "POLYQUALITY": 0.314,
+   "PLANAR": 0.41,
+   "AUTOREPAIR": 0.022,
+   "CHECK": 0.731,
+   "WRITE": 0.007
+  },
+  "sha_ayni": true,
+  "sha": "15fb2d730393b75a"
+ },
+ {
+  "vaka": "kutu_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 2,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 2.9847371578216553,
+    "cpu": 5.111769,
+    "rss": 136.6015625,
+    "asama": {
+     "SURFACE": 0.091,
+     "REGIONS": 0.008,
+     "BL": 0.065,
+     "TET": 0.474,
+     "TETREFINE": 0.021,
+     "POLY": 0.985,
+     "BLJOIN": 0.026,
+     "POLYQUALITY": 0.173,
+     "PLANAR": 0.162,
+     "AUTOREPAIR": 0.013,
+     "CHECK": 0.59,
+     "WRITE": 0.006
+    },
+    "gecerli": "evet",
+    "nokta": 140625,
+    "yuz": 186144,
+    "hucre": 33148,
+    "deney": [
+     "[DENEY] dual_merkez tet=101390 is=17048 tasinan=7130 yinelenen=2582 sure_s=0.768",
+     "[DENEY] dual_once {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225249,\"noMax\":68.9521,\"noOrt\":3.5326,\"noP99\":17.850,\"no70\":0,\"skMax\":1.6877,\"skP99\":0.6459,\"sk4\":0,\"arMax\":3.650,\"arP99\":2.572,\"icbukey\":709,\"flatMin\":0.3226,\"oqMin\":0.1624,\"oqP1\":0.7842,\"oqOrt\":0.9573,\"oq01\":0,\"oq02\":1,\"vrMax\":13.62,\"vrP99\":3.803,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00331,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225237,\"noMax\":44.2197,\"noOrt\":3.6967,\"noP99\":18.417,\"no70\":0,\"skMax\":1.4990,\"skP99\":0.6454,\"sk4\":0,\"arMax\":3.598,\"arP99\":2.579,\"icbukey\":46,\"flatMin\":0.3640,\"oqMin\":0.4304,\"oqP1\":0.8029,\"oqOrt\":0.9577,\"oq01\":0,\"oq02\":0,\"vrMax\":18.27,\"vrP99\":3.825,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00423,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] sure   movePoints                 0.007 s",
+     "[DENEY] sure   polishCore                 0.120 s",
+     "[DENEY] sure   relax + geri alma          0.032 s",
+     "[DENEY] sure kalite motoru: optimize      0.208 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.046 yuz_hesabi=188807/748896 onbellek_MB=14.3",
+     "[DENEY] sure   finalProject               0.085 s",
+     "[DENEY] sure   junction                   0.143 s",
+     "[DENEY] sure kalite motoru: finish        0.242 s"
+    ],
+    "sha": "15fb2d730393b75a"
+   }
+  ],
+  "duvar_medyan": 2.9847371578216553,
+  "rss_medyan": 136.6015625,
+  "asama_medyan": {
+   "SURFACE": 0.091,
+   "REGIONS": 0.008,
+   "BL": 0.065,
+   "TET": 0.474,
+   "TETREFINE": 0.021,
+   "POLY": 0.985,
+   "BLJOIN": 0.026,
+   "POLYQUALITY": 0.173,
+   "PLANAR": 0.162,
+   "AUTOREPAIR": 0.013,
+   "CHECK": 0.59,
+   "WRITE": 0.006
+  },
+  "sha_ayni": true,
+  "sha": "15fb2d730393b75a"
+ },
+ {
+  "vaka": "kutu_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 2.2550649642944336,
+    "cpu": 5.830717,
+    "rss": 138.375,
+    "asama": {
+     "SURFACE": 0.065,
+     "REGIONS": 0.008,
+     "BL": 0.064,
+     "TET": 0.426,
+     "TETREFINE": 0.018,
+     "POLY": 0.598,
+     "BLJOIN": 0.021,
+     "POLYQUALITY": 0.136,
+     "PLANAR": 0.107,
+     "AUTOREPAIR": 0.011,
+     "CHECK": 0.495,
+     "WRITE": 0.005
+    },
+    "gecerli": "evet",
+    "nokta": 140625,
+    "yuz": 186144,
+    "hucre": 33148,
+    "deney": [
+     "[DENEY] dual_merkez tet=101390 is=17048 tasinan=7130 yinelenen=2582 sure_s=0.447",
+     "[DENEY] dual_once {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225249,\"noMax\":68.9521,\"noOrt\":3.5326,\"noP99\":17.850,\"no70\":0,\"skMax\":1.6877,\"skP99\":0.6459,\"sk4\":0,\"arMax\":3.650,\"arP99\":2.572,\"icbukey\":709,\"flatMin\":0.3226,\"oqMin\":0.1624,\"oqP1\":0.7842,\"oqOrt\":0.9573,\"oq01\":0,\"oq02\":1,\"vrMax\":13.62,\"vrP99\":3.803,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00331,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225237,\"noMax\":44.2197,\"noOrt\":3.6967,\"noP99\":18.417,\"no70\":0,\"skMax\":1.4990,\"skP99\":0.6454,\"sk4\":0,\"arMax\":3.598,\"arP99\":2.579,\"icbukey\":46,\"flatMin\":0.3640,\"oqMin\":0.4304,\"oqP1\":0.8029,\"oqOrt\":0.9577,\"oq01\":0,\"oq02\":0,\"vrMax\":18.27,\"vrP99\":3.825,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00423,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] sure   movePoints                 0.007 s",
+     "[DENEY] sure   polishCore                 0.112 s",
+     "[DENEY] sure   relax + geri alma          0.022 s",
+     "[DENEY] sure kalite motoru: optimize      0.177 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.027 yuz_hesabi=188807/748896 onbellek_MB=14.3",
+     "[DENEY] sure   finalProject               0.085 s",
+     "[DENEY] sure   junction                   0.141 s",
+     "[DENEY] sure kalite motoru: finish        0.238 s"
+    ],
+    "sha": "15fb2d730393b75a"
+   }
+  ],
+  "duvar_medyan": 2.2550649642944336,
+  "rss_medyan": 138.375,
+  "asama_medyan": {
+   "SURFACE": 0.065,
+   "REGIONS": 0.008,
+   "BL": 0.064,
+   "TET": 0.426,
+   "TETREFINE": 0.018,
+   "POLY": 0.598,
+   "BLJOIN": 0.021,
+   "POLYQUALITY": 0.136,
+   "PLANAR": 0.107,
+   "AUTOREPAIR": 0.011,
+   "CHECK": 0.495,
+   "WRITE": 0.005
+  },
+  "sha_ayni": true,
+  "sha": "15fb2d730393b75a"
+ },
+ {
+  "vaka": "kutu_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 8,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 2.3882896900177,
+    "cpu": 4.837826,
+    "rss": 139.875,
+    "asama": {
+     "SURFACE": 0.07,
+     "REGIONS": 0.008,
+     "BL": 0.058,
+     "TET": 0.433,
+     "TETREFINE": 0.02,
+     "POLY": 0.532,
+     "BLJOIN": 0.027,
+     "POLYQUALITY": 0.135,
+     "PLANAR": 0.199,
+     "AUTOREPAIR": 0.012,
+     "CHECK": 0.562,
+     "WRITE": 0.006
+    },
+    "gecerli": "evet",
+    "nokta": 140625,
+    "yuz": 186144,
+    "hucre": 33148,
+    "deney": [
+     "[DENEY] dual_merkez tet=101390 is=17048 tasinan=7130 yinelenen=2582 sure_s=0.386",
+     "[DENEY] dual_once {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225249,\"noMax\":68.9521,\"noOrt\":3.5326,\"noP99\":17.850,\"no70\":0,\"skMax\":1.6877,\"skP99\":0.6459,\"sk4\":0,\"arMax\":3.650,\"arP99\":2.572,\"icbukey\":709,\"flatMin\":0.3226,\"oqMin\":0.1624,\"oqP1\":0.7842,\"oqOrt\":0.9573,\"oq01\":0,\"oq02\":1,\"vrMax\":13.62,\"vrP99\":3.803,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00331,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":19354,\"yuz\":131636,\"icYuz\":126002,\"nokta\":112646,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":12687.5877654,\"minHacim\":0.0225237,\"noMax\":44.2197,\"noOrt\":3.6967,\"noP99\":18.417,\"no70\":0,\"skMax\":1.4990,\"skP99\":0.6454,\"sk4\":0,\"arMax\":3.598,\"arP99\":2.579,\"icbukey\":46,\"flatMin\":0.3640,\"oqMin\":0.4304,\"oqP1\":0.8029,\"oqOrt\":0.9577,\"oq01\":0,\"oq02\":0,\"vrMax\":18.27,\"vrP99\":3.825,\"yuzOrt\":13.312,\"yuzMax\":21,\"minAlanOran\":0.00423,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] sure   movePoints                 0.007 s",
+     "[DENEY] sure   polishCore                 0.127 s",
+     "[DENEY] sure   relax + geri alma          0.028 s",
+     "[DENEY] sure kalite motoru: optimize      0.202 s",
+     "[DENEY] ayrisim kip=2 tam=1 artimli=3 sure_s=0.036 yuz_hesabi=188807/748896 onbellek_MB=14.3",
+     "[DENEY] sure   finalProject               0.084 s",
+     "[DENEY] sure   junction                   0.135 s",
+     "[DENEY] sure kalite motoru: finish        0.241 s"
+    ],
+    "sha": "15fb2d730393b75a"
+   }
+  ],
+  "duvar_medyan": 2.3882896900177,
+  "rss_medyan": 139.875,
+  "asama_medyan": {
+   "SURFACE": 0.07,
+   "REGIONS": 0.008,
+   "BL": 0.058,
+   "TET": 0.433,
+   "TETREFINE": 0.02,
+   "POLY": 0.532,
+   "BLJOIN": 0.027,
+   "POLYQUALITY": 0.135,
+   "PLANAR": 0.199,
+   "AUTOREPAIR": 0.012,
+   "CHECK": 0.562,
+   "WRITE": 0.006
+  },
+  "sha_ayni": true,
+  "sha": "15fb2d730393b75a"
+ },
+ {
+  "vaka": "sektor_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 1,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 1.0468716621398926,
+    "cpu": 1.0461,
+    "rss": 69.9921875,
+    "asama": {
+     "SURFACE": 0.055,
+     "REGIONS": 0.003,
+     "BL": 0.026,
+     "TET": 0.105,
+     "TETREFINE": 0.006,
+     "POLY": 0.566,
+     "BLJOIN": 0.009,
+     "POLYQUALITY": 0.062,
+     "PLANAR": 0.096,
+     "AUTOREPAIR": 0.017,
+     "CHECK": 0.066,
+     "WRITE": 0.002
+    },
+    "gecerli": "evet",
+    "nokta": 32942,
+    "yuz": 47233,
+    "hucre": 9166,
+    "deney": [
+     "[DENEY] dual_merkez tet=17275 is=7808 tasinan=3356 yinelenen=1904 sure_s=0.523",
+     "[DENEY] dual_once {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0748382,\"noMax\":67.4285,\"noOrt\":6.7694,\"noP99\":29.704,\"no70\":0,\"skMax\":1.7390,\"skP99\":0.8399,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.867,\"icbukey\":318,\"flatMin\":0.6770,\"oqMin\":0.1348,\"oqP1\":0.6049,\"oqOrt\":0.9142,\"oq01\":0,\"oq02\":3,\"vrMax\":16.56,\"vrP99\":5.501,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00424,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0673647,\"noMax\":45.5029,\"noOrt\":7.0421,\"noP99\":28.160,\"no70\":0,\"skMax\":1.4933,\"skP99\":0.8284,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.855,\"icbukey\":34,\"flatMin\":0.6060,\"oqMin\":0.5504,\"oqP1\":0.7019,\"oqOrt\":0.9180,\"oq01\":0,\"oq02\":0,\"vrMax\":17.77,\"vrP99\":5.489,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00651,\"cokKucukYuzluHucre\":0,\"yama\":{}}"
+    ],
+    "sha": "dfc6e80b4c4ba97d"
+   }
+  ],
+  "duvar_medyan": 1.0468716621398926,
+  "rss_medyan": 69.9921875,
+  "asama_medyan": {
+   "SURFACE": 0.055,
+   "REGIONS": 0.003,
+   "BL": 0.026,
+   "TET": 0.105,
+   "TETREFINE": 0.006,
+   "POLY": 0.566,
+   "BLJOIN": 0.009,
+   "POLYQUALITY": 0.062,
+   "PLANAR": 0.096,
+   "AUTOREPAIR": 0.017,
+   "CHECK": 0.066,
+   "WRITE": 0.002
+  },
+  "sha_ayni": true,
+  "sha": "dfc6e80b4c4ba97d"
+ },
+ {
+  "vaka": "sektor_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 2,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 0.7269332408905029,
+    "cpu": 1.253153,
+    "rss": 71.140625,
+    "asama": {
+     "SURFACE": 0.048,
+     "REGIONS": 0.003,
+     "BL": 0.025,
+     "TET": 0.099,
+     "TETREFINE": 0.007,
+     "POLY": 0.311,
+     "BLJOIN": 0.009,
+     "POLYQUALITY": 0.059,
+     "PLANAR": 0.073,
+     "AUTOREPAIR": 0.012,
+     "CHECK": 0.045,
+     "WRITE": 0.002
+    },
+    "gecerli": "evet",
+    "nokta": 32942,
+    "yuz": 47233,
+    "hucre": 9166,
+    "deney": [
+     "[DENEY] dual_merkez tet=17275 is=7808 tasinan=3356 yinelenen=1904 sure_s=0.276",
+     "[DENEY] dual_once {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0748382,\"noMax\":67.4285,\"noOrt\":6.7694,\"noP99\":29.704,\"no70\":0,\"skMax\":1.7390,\"skP99\":0.8399,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.867,\"icbukey\":318,\"flatMin\":0.6770,\"oqMin\":0.1348,\"oqP1\":0.6049,\"oqOrt\":0.9142,\"oq01\":0,\"oq02\":3,\"vrMax\":16.56,\"vrP99\":5.501,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00424,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0673647,\"noMax\":45.5029,\"noOrt\":7.0421,\"noP99\":28.160,\"no70\":0,\"skMax\":1.4933,\"skP99\":0.8284,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.855,\"icbukey\":34,\"flatMin\":0.6060,\"oqMin\":0.5504,\"oqP1\":0.7019,\"oqOrt\":0.9180,\"oq01\":0,\"oq02\":0,\"vrMax\":17.77,\"vrP99\":5.489,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00651,\"cokKucukYuzluHucre\":0,\"yama\":{}}"
+    ],
+    "sha": "dfc6e80b4c4ba97d"
+   }
+  ],
+  "duvar_medyan": 0.7269332408905029,
+  "rss_medyan": 71.140625,
+  "asama_medyan": {
+   "SURFACE": 0.048,
+   "REGIONS": 0.003,
+   "BL": 0.025,
+   "TET": 0.099,
+   "TETREFINE": 0.007,
+   "POLY": 0.311,
+   "BLJOIN": 0.009,
+   "POLYQUALITY": 0.059,
+   "PLANAR": 0.073,
+   "AUTOREPAIR": 0.012,
+   "CHECK": 0.045,
+   "WRITE": 0.002
+  },
+  "sha_ayni": true,
+  "sha": "dfc6e80b4c4ba97d"
+ },
+ {
+  "vaka": "sektor_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 0.6358873844146729,
+    "cpu": 1.7386210000000002,
+    "rss": 71.29296875,
+    "asama": {
+     "SURFACE": 0.043,
+     "REGIONS": 0.003,
+     "BL": 0.025,
+     "TET": 0.1,
+     "TETREFINE": 0.006,
+     "POLY": 0.229,
+     "BLJOIN": 0.009,
+     "POLYQUALITY": 0.047,
+     "PLANAR": 0.076,
+     "AUTOREPAIR": 0.016,
+     "CHECK": 0.045,
+     "WRITE": 0.002
+    },
+    "gecerli": "evet",
+    "nokta": 32942,
+    "yuz": 47233,
+    "hucre": 9166,
+    "deney": [
+     "[DENEY] dual_merkez tet=17275 is=7808 tasinan=3356 yinelenen=1904 sure_s=0.194",
+     "[DENEY] dual_once {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0748382,\"noMax\":67.4285,\"noOrt\":6.7694,\"noP99\":29.704,\"no70\":0,\"skMax\":1.7390,\"skP99\":0.8399,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.867,\"icbukey\":318,\"flatMin\":0.6770,\"oqMin\":0.1348,\"oqP1\":0.6049,\"oqOrt\":0.9142,\"oq01\":0,\"oq02\":3,\"vrMax\":16.56,\"vrP99\":5.501,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00424,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0673647,\"noMax\":45.5029,\"noOrt\":7.0421,\"noP99\":28.160,\"no70\":0,\"skMax\":1.4933,\"skP99\":0.8284,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.855,\"icbukey\":34,\"flatMin\":0.6060,\"oqMin\":0.5504,\"oqP1\":0.7019,\"oqOrt\":0.9180,\"oq01\":0,\"oq02\":0,\"vrMax\":17.77,\"vrP99\":5.489,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00651,\"cokKucukYuzluHucre\":0,\"yama\":{}}"
+    ],
+    "sha": "dfc6e80b4c4ba97d"
+   }
+  ],
+  "duvar_medyan": 0.6358873844146729,
+  "rss_medyan": 71.29296875,
+  "asama_medyan": {
+   "SURFACE": 0.043,
+   "REGIONS": 0.003,
+   "BL": 0.025,
+   "TET": 0.1,
+   "TETREFINE": 0.006,
+   "POLY": 0.229,
+   "BLJOIN": 0.009,
+   "POLYQUALITY": 0.047,
+   "PLANAR": 0.076,
+   "AUTOREPAIR": 0.016,
+   "CHECK": 0.045,
+   "WRITE": 0.002
+  },
+  "sha_ayni": true,
+  "sha": "dfc6e80b4c4ba97d"
+ },
+ {
+  "vaka": "sektor_bl",
+  "ikili": "uyar",
+  "env": {
+   "PM_DUAL_ADAPT": "1"
+  },
+  "is": 8,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 0.7405023574829102,
+    "cpu": 1.612547,
+    "rss": 72.3828125,
+    "asama": {
+     "SURFACE": 0.045,
+     "REGIONS": 0.003,
+     "BL": 0.025,
+     "TET": 0.151,
+     "TETREFINE": 0.007,
+     "POLY": 0.207,
+     "BLJOIN": 0.009,
+     "POLYQUALITY": 0.055,
+     "PLANAR": 0.138,
+     "AUTOREPAIR": 0.013,
+     "CHECK": 0.049,
+     "WRITE": 0.002
+    },
+    "gecerli": "evet",
+    "nokta": 32942,
+    "yuz": 47233,
+    "hucre": 9166,
+    "deney": [
+     "[DENEY] dual_merkez tet=17275 is=7808 tasinan=3356 yinelenen=1904 sure_s=0.166",
+     "[DENEY] dual_once {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0748382,\"noMax\":67.4285,\"noOrt\":6.7694,\"noP99\":29.704,\"no70\":0,\"skMax\":1.7390,\"skP99\":0.8399,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.867,\"icbukey\":318,\"flatMin\":0.6770,\"oqMin\":0.1348,\"oqP1\":0.6049,\"oqOrt\":0.9142,\"oq01\":0,\"oq02\":3,\"vrMax\":16.56,\"vrP99\":5.501,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00424,\"cokKucukYuzluHucre\":0,\"yama\":{}}",
+     "[DENEY] dual_sonra {\"hucre\":3830,\"yuz\":25189,\"icYuz\":23019,\"nokta\":21603,\"negHacim\":0,\"negPiramit\":0,\"acikHucre\":0,\"baglantiHatasi\":0,\"azYuzluHucre\":0,\"hacim\":14870.403037,\"minHacim\":0.0673647,\"noMax\":45.5029,\"noOrt\":7.0421,\"noP99\":28.160,\"no70\":0,\"skMax\":1.4933,\"skP99\":0.8284,\"sk4\":0,\"arMax\":5.036,\"arP99\":2.855,\"icbukey\":34,\"flatMin\":0.6060,\"oqMin\":0.5504,\"oqP1\":0.7019,\"oqOrt\":0.9180,\"oq01\":0,\"oq02\":0,\"vrMax\":17.77,\"vrP99\":5.489,\"yuzOrt\":12.587,\"yuzMax\":22,\"minAlanOran\":0.00651,\"cokKucukYuzluHucre\":0,\"yama\":{}}"
+    ],
+    "sha": "dfc6e80b4c4ba97d"
+   }
+  ],
+  "duvar_medyan": 0.7405023574829102,
+  "rss_medyan": 72.3828125,
+  "asama_medyan": {
+   "SURFACE": 0.045,
+   "REGIONS": 0.003,
+   "BL": 0.025,
+   "TET": 0.151,
+   "TETREFINE": 0.007,
+   "POLY": 0.207,
+   "BLJOIN": 0.009,
+   "POLYQUALITY": 0.055,
+   "PLANAR": 0.138,
+   "AUTOREPAIR": 0.013,
+   "CHECK": 0.049,
+   "WRITE": 0.002
+  },
+  "sha_ayni": true,
+  "sha": "dfc6e80b4c4ba97d"
+ }
+]

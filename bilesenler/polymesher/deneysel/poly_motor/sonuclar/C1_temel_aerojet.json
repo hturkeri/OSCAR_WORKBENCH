@@ -1,0 +1,109 @@
+[
+ {
+  "vaka": "aerojet",
+  "ikili": "temel",
+  "env": {},
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 48.034846782684326,
+    "cpu": 105.960081,
+    "rss": 1444.109375,
+    "asama": {
+     "SURFACE": 2.025,
+     "REGIONS": 0.532,
+     "TET": 22.159,
+     "TETREFINE": 0.684,
+     "POLY": 9.522,
+     "POLYQUALITY": 1.836,
+     "PLANAR": 7.676,
+     "CHECK": 3.32,
+     "WRITE": 0.09
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e",
+    "cm": {
+     "ok": false,
+     "kalan": [
+      "***Error in face tets: 13 faces with low quality or negative volume decomposition tets.",
+      "***Concave cells (using face planes) found, number of cells: 29027",
+      "***Faces with small volume ratio (< 0.01) found, number of faces: 4"
+     ],
+     "nonOrthMax": 65.0965,
+     "nonOrthOrt": 6.58803,
+     "skewMax": 3.07912,
+     "arMax": 7.44105,
+     "icbukey": 29027,
+     "minHacim": 3.5686e-14,
+     "toplamHacim": 0.000221941,
+     "minYuz": 4.88411e-13,
+     "duzlemMin": 0.63355,
+     "hucre": 579774
+    },
+    "metrik": {
+     "hucre": 579774,
+     "yuz": 3773680,
+     "icYuz": 3477668,
+     "nokta": 3204023,
+     "negHacim": 0,
+     "negPiramit": 0,
+     "acikHucre": 0,
+     "baglantiHatasi": 0,
+     "azYuzluHucre": 0,
+     "hacim": 0.000221941225824,
+     "minHacim": 3.5686e-14,
+     "noMax": 65.0965,
+     "noOrt": 4.7084,
+     "noP99": 22.571,
+     "no70": 0,
+     "skMax": 3.0791,
+     "skP99": 0.655,
+     "sk4": 0,
+     "arMax": 7.441,
+     "arP99": 1.99,
+     "icbukey": 29027,
+     "flatMin": 0.6371,
+     "oqMin": 0.1411,
+     "oqP1": 0.7195,
+     "oqOrt": 0.947,
+     "oq01": 0,
+     "oq02": 5,
+     "vrMax": 271.51,
+     "vrP99": 9.535,
+     "yuzOrt": 12.507,
+     "yuzMax": 26,
+     "minAlanOran": 4.86e-06,
+     "cokKucukYuzluHucre": 769,
+     "yama": {
+      "inlet": 0.000334579592,
+      "outlet": 0.0006043638793,
+      "per1": 0.006591164765,
+      "per2": 0.006591164765,
+      "swirler": 0.00436205283,
+      "wall": 0.02631463049
+     }
+    }
+   }
+  ],
+  "duvar_medyan": 48.034846782684326,
+  "rss_medyan": 1444.109375,
+  "asama_medyan": {
+   "SURFACE": 2.025,
+   "REGIONS": 0.532,
+   "TET": 22.159,
+   "TETREFINE": 0.684,
+   "POLY": 9.522,
+   "POLYQUALITY": 1.836,
+   "PLANAR": 7.676,
+   "CHECK": 3.32,
+   "WRITE": 0.09
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ }
+]

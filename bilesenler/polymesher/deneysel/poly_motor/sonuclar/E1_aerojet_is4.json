@@ -1,0 +1,188 @@
+[
+ {
+  "vaka": "aerojet",
+  "ikili": "temel",
+  "env": {},
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 53.84430956840515,
+    "cpu": 119.093609,
+    "rss": 1439.76953125,
+    "asama": {
+     "SURFACE": 2.35,
+     "REGIONS": 0.575,
+     "TET": 25.933,
+     "TETREFINE": 0.73,
+     "POLY": 9.246,
+     "POLYQUALITY": 1.993,
+     "PLANAR": 8.941,
+     "CHECK": 3.718,
+     "WRITE": 0.108
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   },
+   {
+    "rc": 0,
+    "duvar": 40.71859407424927,
+    "cpu": 89.56890100000001,
+    "rss": 1442.75390625,
+    "asama": {
+     "SURFACE": 1.968,
+     "REGIONS": 0.53,
+     "TET": 19.501,
+     "TETREFINE": 0.424,
+     "POLY": 7.162,
+     "POLYQUALITY": 1.465,
+     "PLANAR": 6.391,
+     "CHECK": 2.992,
+     "WRITE": 0.102
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   },
+   {
+    "rc": 0,
+    "duvar": 42.48764753341675,
+    "cpu": 94.342245,
+    "rss": 1441.8203125,
+    "asama": {
+     "SURFACE": 1.954,
+     "REGIONS": 0.542,
+     "TET": 20.614,
+     "TETREFINE": 0.488,
+     "POLY": 7.397,
+     "POLYQUALITY": 1.706,
+     "PLANAR": 6.584,
+     "CHECK": 2.915,
+     "WRITE": 0.095
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   }
+  ],
+  "duvar_medyan": 42.48764753341675,
+  "rss_medyan": 1441.8203125,
+  "asama_medyan": {
+   "SURFACE": 1.968,
+   "REGIONS": 0.542,
+   "TET": 20.614,
+   "TETREFINE": 0.488,
+   "POLY": 7.397,
+   "POLYQUALITY": 1.706,
+   "PLANAR": 6.584,
+   "CHECK": 2.992,
+   "WRITE": 0.102
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ },
+ {
+  "vaka": "aerojet",
+  "ikili": "yeni",
+  "env": {
+   "PM_GATHER": "oto"
+  },
+  "is": 4,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 43.708351135253906,
+    "cpu": 97.476703,
+    "rss": 1439.625,
+    "asama": {
+     "SURFACE": 2.207,
+     "REGIONS": 0.554,
+     "TET": 20.439,
+     "TETREFINE": 0.522,
+     "POLY": 7.928,
+     "POLYQUALITY": 1.592,
+     "PLANAR": 7.166,
+     "CHECK": 3.001,
+     "WRITE": 0.097
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   },
+   {
+    "rc": 0,
+    "duvar": 41.31776237487793,
+    "cpu": 90.773075,
+    "rss": 1439.76953125,
+    "asama": {
+     "SURFACE": 1.837,
+     "REGIONS": 0.538,
+     "TET": 19.566,
+     "TETREFINE": 0.455,
+     "POLY": 7.656,
+     "POLYQUALITY": 1.586,
+     "PLANAR": 6.558,
+     "CHECK": 2.836,
+     "WRITE": 0.101
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   },
+   {
+    "rc": 0,
+    "duvar": 41.40102458000183,
+    "cpu": 89.351035,
+    "rss": 1437.9921875,
+    "asama": {
+     "SURFACE": 1.811,
+     "REGIONS": 0.57,
+     "TET": 20.709,
+     "TETREFINE": 0.49,
+     "POLY": 7.085,
+     "POLYQUALITY": 1.516,
+     "PLANAR": 6.115,
+     "CHECK": 2.837,
+     "WRITE": 0.094
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   }
+  ],
+  "duvar_medyan": 41.40102458000183,
+  "rss_medyan": 1439.625,
+  "asama_medyan": {
+   "SURFACE": 1.837,
+   "REGIONS": 0.554,
+   "TET": 20.439,
+   "TETREFINE": 0.49,
+   "POLY": 7.656,
+   "POLYQUALITY": 1.586,
+   "PLANAR": 6.558,
+   "CHECK": 2.837,
+   "WRITE": 0.097
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ }
+]

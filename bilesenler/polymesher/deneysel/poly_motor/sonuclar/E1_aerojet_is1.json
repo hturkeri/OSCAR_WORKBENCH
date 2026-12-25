@@ -1,0 +1,96 @@
+[
+ {
+  "vaka": "aerojet",
+  "ikili": "temel",
+  "env": {},
+  "is": 1,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 82.2082200050354,
+    "cpu": 82.183863,
+    "rss": 1431.14453125,
+    "asama": {
+     "SURFACE": 4.222,
+     "REGIONS": 0.632,
+     "TET": 27.774,
+     "TETREFINE": 0.544,
+     "POLY": 14.097,
+     "POLYQUALITY": 3.052,
+     "PLANAR": 24.28,
+     "CHECK": 7.251,
+     "WRITE": 0.111
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   }
+  ],
+  "duvar_medyan": 82.2082200050354,
+  "rss_medyan": 1431.14453125,
+  "asama_medyan": {
+   "SURFACE": 4.222,
+   "REGIONS": 0.632,
+   "TET": 27.774,
+   "TETREFINE": 0.544,
+   "POLY": 14.097,
+   "POLYQUALITY": 3.052,
+   "PLANAR": 24.28,
+   "CHECK": 7.251,
+   "WRITE": 0.111
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ },
+ {
+  "vaka": "aerojet",
+  "ikili": "yeni",
+  "env": {
+   "PM_GATHER": "oto"
+  },
+  "is": 1,
+  "tekrar": [
+   {
+    "rc": 0,
+    "duvar": 95.47925543785095,
+    "cpu": 95.384062,
+    "rss": 1430.71484375,
+    "asama": {
+     "SURFACE": 4.28,
+     "REGIONS": 0.642,
+     "TET": 28.566,
+     "TETREFINE": 0.856,
+     "POLY": 18.766,
+     "POLYQUALITY": 4.611,
+     "PLANAR": 29.311,
+     "CHECK": 8.108,
+     "WRITE": 0.119
+    },
+    "gecerli": "evet",
+    "nokta": 3204023,
+    "yuz": 3773680,
+    "hucre": 579774,
+    "deney": [],
+    "sha": "107e8d2af7e7bd9e"
+   }
+  ],
+  "duvar_medyan": 95.47925543785095,
+  "rss_medyan": 1430.71484375,
+  "asama_medyan": {
+   "SURFACE": 4.28,
+   "REGIONS": 0.642,
+   "TET": 28.566,
+   "TETREFINE": 0.856,
+   "POLY": 18.766,
+   "POLYQUALITY": 4.611,
+   "PLANAR": 29.311,
+   "CHECK": 8.108,
+   "WRITE": 0.119
+  },
+  "sha_ayni": true,
+  "sha": "107e8d2af7e7bd9e"
+ }
+]
