@@ -68,6 +68,11 @@ pub(super) const COMMANDS: &[&str] = &[
     "set_selection_set_members",
     "rename_selection_set",
     "delete_selection_set",
+    // Names of faces, kept as selection sets.
+    "name_faces",
+    "rename_named_face",
+    "delete_named_face",
+    "clear_named_faces",
     // A body's print orientation (mitcad#2910).
     "set_print_orientation",
     // The order a sheet's bends are made in (mitcad#3124).
@@ -941,6 +946,35 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "properties": {"name": text("The set")},
             "required": ["name"],
             "examples": [{"cmd": "delete_selection_set", "name": "Favourites"}]
+        }),
+        // Names of faces, kept as selection sets.
+        "name_faces" => json!({
+            "description": "Names faces of a body, the boundary names a mesher reads from STEP: the selection set of the name takes the faces (made when there is none) and every other set loses them. Without a name the faces only lose theirs. Result: name, faces (the count).",
+            "properties": {
+                "uid": body("The body"),
+                "faces": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Faces of the body at the marker by their topological names"},
+                "name": text("The name, such as inlet; left out: the faces lose their names")
+            },
+            "required": ["uid", "faces"],
+            "examples": [{"cmd": "name_faces", "uid": "F2.b0", "faces": ["F2:end"], "name": "inlet"}]
+        }),
+        "rename_named_face" => json!({
+            "description": "Renames a name of faces (its selection set); a name another set has is refused. Result: name.",
+            "properties": {"name": text("The name"), "new_name": text("Its new name")},
+            "required": ["name", "new_name"],
+            "examples": [{"cmd": "rename_named_face", "name": "inlet", "new_name": "inlet_main"}]
+        }),
+        "delete_named_face" => json!({
+            "description": "Deletes a name of faces (its selection set); the faces stay. Result: name.",
+            "properties": {"name": text("The name")},
+            "required": ["name"],
+            "examples": [{"cmd": "delete_named_face", "name": "inlet"}]
+        }),
+        "clear_named_faces" => json!({
+            "description": "Takes the names of all faces of a body away; the selection sets stay, without those faces. Result: cleared (the count).",
+            "properties": {"uid": body("The body")},
+            "required": ["uid"],
+            "examples": [{"cmd": "clear_named_faces", "uid": "F2.b0"}]
         }),
         "set_print_orientation" => json!({
             "description": "Sets how a body lies on the print bed: a planar face of it that goes down, or a direction in the body's own coordinates that points down onto the bed (it needs no face, so it stays where an option of the design changes the body's faces). It replaces the body's print bed face or direction; neither takes it away. The 3MF, STL and OBJ exports on the bed, the print plates and Print Analysis lay the body so. Result: print_orientation (face and faces, or down; error when it cannot be used), null when taken away.",

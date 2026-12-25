@@ -224,6 +224,7 @@ mod boundary_regions;
 mod parameter_groups;
 // Selection sets: named links to bodies, occurrences and features
 // (mitcad#2192).
+mod named_faces;
 mod selection_sets;
 // Which bodies a print service may take: library parts not for print
 // services left out (mitcad#2214).
@@ -1865,6 +1866,11 @@ named_enum! {
         // The design's selection sets with their members (mitcad#2192,
         // `selection_sets.rs`).
         "selection_sets" => SelectionSets,
+        // The names of faces that selection sets give (`named_faces.rs`).
+        "named_faces" => NamedFaces {
+            #[serde(default)]
+            body: Option<BodyUid>,
+        },
         // Which bodies a print service may take (mitcad#2214,
         // `print_service.rs`).
         "print_service_check" => PrintServiceCheck(print_service::PrintServiceQuery),
@@ -2635,6 +2641,9 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                     value["instances"] =
                         self.instances_json(&components::InstancesQuery::everything())?;
                 }
+                if let Some(named) = named_faces::report_json(self) {
+                    value["named_faces"] = named;
+                }
                 value
             }
             Query::Datums(query) => self.datums_json(&query),
@@ -3064,6 +3073,7 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::DraftAnalysis(query) => self.draft_analysis_json(&query)?,
             // Selection sets (mitcad#2192).
             Query::SelectionSets => selection_sets::sets_json(self),
+            Query::NamedFaces { body } => named_faces::named_faces_json(self, body),
             // Which bodies a print service may take (mitcad#2214).
             Query::PrintServiceCheck(query) => print_service::query(self, &query)?,
             // Point clouds and Point Cloud Deviation (mitcad#2240).

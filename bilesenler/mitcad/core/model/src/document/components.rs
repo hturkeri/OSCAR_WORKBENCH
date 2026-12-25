@@ -1430,6 +1430,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape: shape.clone(),
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
         }
         Ok(ComponentSnapshot {
@@ -2170,6 +2171,7 @@ impl<K: Kernel> Document<K> {
                 color: None,
                 shape,
                 face_colors: Vec::new(),
+                face_names: Vec::new(),
             });
             part_of.push(part);
             whole_index.push(index);

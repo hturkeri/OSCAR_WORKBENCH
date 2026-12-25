@@ -52,6 +52,7 @@ mod occurrence_order_tests;
 mod assembly_cut_tests;
 // Selection sets: named links to bodies, occurrences and features
 // (mitcad#2192).
+mod named_face_tests;
 mod selection_set_tests;
 // An extrude whose operation an edit changes takes the features on its
 // geometry along (mitcad#2185).

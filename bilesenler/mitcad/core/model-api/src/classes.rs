@@ -554,6 +554,11 @@ const COMMANDS: &[(&str, ApiClass)] = &[
     ("set_selection_set_members", Model),
     ("rename_selection_set", Model),
     ("delete_selection_set", Model),
+    // Names of faces, kept as selection sets.
+    ("name_faces", Model),
+    ("rename_named_face", Model),
+    ("delete_named_face", Model),
+    ("clear_named_faces", Model),
     // Extend to Meet of two sketch curves (mitcad#2178).
     ("sketch.extend_to_meet", Model),
     // Point clouds (mitcad#2240): an insert reads its file.
@@ -1058,6 +1063,7 @@ const QUERIES: &[(&str, ApiClass)] = &[
     ("draft_analysis", Model),
     // Selection sets (mitcad#2192).
     ("selection_sets", Model),
+    ("named_faces", Model),
     // Which bodies a print service may take (mitcad#2214).
     ("print_service_check", Model),
     // Point clouds and Point Cloud Deviation (mitcad#2240).

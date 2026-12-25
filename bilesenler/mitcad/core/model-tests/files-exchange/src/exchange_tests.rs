@@ -27,6 +27,7 @@ fn body(name: Option<&str>, history: &str, faces: usize) -> ImportBody<MockShape
         color: None,
         shape: MockShape::imported(history, faces),
         face_colors: Vec::new(),
+        face_names: Vec::new(),
     }
 }
 

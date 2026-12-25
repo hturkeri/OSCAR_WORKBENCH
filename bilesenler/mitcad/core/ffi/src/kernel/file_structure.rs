@@ -15,6 +15,15 @@ pub mod ffi {
         color: [f64; 3],
         /// The faces whose colour is not the body's (mitcad#2313).
         face_colors: Vec<StructureFaceColor>,
+        /// The faces the file names (`mitcad::io::Body::face_names`).
+        face_names: Vec<StructureFaceName>,
+    }
+
+    /// A face of a body and its name: the face's index in the body's shape
+    /// (the kernel's face order, from 0).
+    struct StructureFaceName {
+        face: usize,
+        name: String,
     }
 
     /// A face of a body and its colour: the face's index in the body's

@@ -128,6 +128,7 @@ fn import_and_export_default_to_millimetres() {
             color: None,
             shape: MockShape::imported("mesh", 4),
             face_colors: Vec::new(),
+            face_names: Vec::new(),
         }],
     );
     command(&mut doc, json!({"cmd": "import_file", "path": "scan.stl"}));

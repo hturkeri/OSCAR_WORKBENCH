@@ -115,6 +115,7 @@ fn part_bodies(bodies: &[Body], warnings: &mut Vec<String>) -> (Bodies, Vec<Opti
                     color: body.color,
                     shape,
                     face_colors,
+                    face_names: Vec::new(),
                 });
             }
             Err(e) => {
