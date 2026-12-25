@@ -32,7 +32,9 @@ struct Group<'p> {
 impl Group<'_> {
     fn is(&self, radius: f64) -> bool {
         if self.own < 0.0 {
-            radius < 0.0 && (radius - self.own).abs() < 0.02 * self.own.abs()
+            // A guess is no measure: those a few hundredths apart are one
+            // size, and the volume tells it.
+            radius < 0.0 && (radius - self.own).abs() < 0.08 * self.own.abs()
         } else {
             (radius - self.own).abs() < LINEAR
         }
@@ -285,66 +287,99 @@ pub fn fillets(
     let sharp = lab.volume(body)?;
     let wanted = info.volume - sharp;
     let mark = lab.mark();
-    let mut factor = 1.0;
-    let mut out: Vec<usize> = Vec::new();
-    let mut why = String::new();
-    let mut last = None;
-    for _ in 0..6 {
-        if started.elapsed() > budget {
-            why = ": the others took too long".to_owned();
-            break;
-        }
+    // With fillets, or with chamfers of equal distances: either is fitted
+    // to the volume, so the volume does not tell them apart.
+    let fit = |lab: &mut Lab, chamfer: bool| -> Result<(bool, f64, Vec<usize>, String), String> {
         lab.back(mark)?;
-        let mut failed = false;
-        for (k, parameter) in &guessed {
-            if out.contains(k) {
-                continue;
-            }
-            let group = &groups[*k];
-            let (edges, _, _) = group.edges(&shape);
-            let edges: Vec<usize> = edges.iter().map(|e| e.0).collect();
-            let radius = plan::tidy(group.own.abs() * factor);
-            let at = lab.mark();
-            lab.run(json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),
-                           "group": label, "comment": "radius of the fillets, from the volume"}))?;
-            if let Err(e) = lab.feature(
-                &format!("{label} fillets {}", parameter.rsplit("Fillet").next().unwrap_or_default()),
-                json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": parameter}),
-            ) {
-                lab.back(at)?;
-                why = format!(": {e}");
-                // Without it from the start: the others' share changes.
-                if last.is_some() || factor == 1.0 {
-                    out.push(*k);
-                }
-                failed = true;
+        let mut factor = 1.0;
+        let mut out: Vec<usize> = Vec::new();
+        let mut why = String::new();
+        let mut last = None;
+        for _ in 0..6 {
+            if started.elapsed() > budget {
+                why = ": the others took too long".to_owned();
                 break;
             }
-        }
-        if failed {
-            if factor != 1.0 {
-                // The step went too far for one of them: keep the last.
-                factor = last.unwrap_or(1.0);
-                last = None;
-                if out.len() == guessed.len() {
+            lab.back(mark)?;
+            let mut failed = false;
+            for (k, parameter) in &guessed {
+                if out.contains(k) {
+                    continue;
+                }
+                let group = &groups[*k];
+                let (edges, _, _) = group.edges(&shape);
+                let edges: Vec<usize> = edges.iter().map(|e| e.0).collect();
+                let radius = plan::tidy(group.own.abs() * factor);
+                let at = lab.mark();
+                let number = parameter.rsplit("Fillet").next().unwrap_or_default();
+                let (parameter, title, def) = if chamfer {
+                    let parameter = parameter.replace("Fillet", "Chamfer");
+                    let def = json!({"type": "chamfer", "body": body, "edges": references(&shape, &edges),
+                                     "size": {"type": "equal_distance", "distance": parameter}});
+                    (parameter, format!("{label} chamfers {number}"), def)
+                } else {
+                    let def = json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": parameter});
+                    (parameter.clone(), format!("{label} fillets {number}"), def)
+                };
+                lab.run(json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),
+                               "group": label, "comment": "size of the edge treatment, from the volume"}))?;
+                if let Err(e) = lab.feature(&title, def) {
+                    lab.back(at)?;
+                    why = format!(": {e}");
+                    // Without it from the start: the others' share changes.
+                    if last.is_some() || factor == 1.0 {
+                        out.push(*k);
+                    }
+                    failed = true;
                     break;
                 }
             }
-            continue;
-        }
-        let v = lab.volume(body)?;
-        let step = (wanted / (v - sharp)).max(0.0).sqrt();
-        trace(&format!(
-            "  fillets of unknown radius: factor {factor:.5}, volume {v:.4}, step {step:.5}"
-        ));
-        if last == Some(factor) || !(0.05..20.0).contains(&step) || (step - 1.0).abs() < 1e-4 {
+            if failed {
+                if factor != 1.0 {
+                    // The step went too far for one of them: keep the last.
+                    factor = last.unwrap_or(1.0);
+                    last = None;
+                    if out.len() == guessed.len() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let v = lab.volume(body)?;
+            let step = (wanted / (v - sharp)).max(0.0).sqrt();
+            trace(&format!(
+                "  fillets of unknown radius: factor {factor:.5}, volume {v:.4}, step {step:.5}"
+            ));
+            if last == Some(factor) || !(0.05..20.0).contains(&step) || (step - 1.0).abs() < 1e-4 {
+                last = Some(factor);
+                break;
+            }
             last = Some(factor);
-            break;
+            factor *= step;
         }
-        last = Some(factor);
-        factor *= step;
+        let made = last.is_some() && lab.volume(body).is_ok_and(|v| nearer(v, sharp));
+        Ok((made, factor, out, why))
+    };
+    let (mut made, mut factor, mut out, mut why) = fit(lab, false)?;
+    let mut chamfer = false;
+    // What is left of the difference tells: an arc where a flat is leaves
+    // a sliver all along the edge.
+    let fine = 1e-6 * info.volume;
+    let off = |lab: &mut Lab| super::unlike(lab, body, &info.uid, false).unwrap_or(f64::INFINITY);
+    let rounded = if made { off(lab) } else { f64::INFINITY };
+    if rounded > fine && started.elapsed() < budget {
+        let flat = fit(lab, true)?;
+        let cut = if flat.0 { off(lab) } else { f64::INFINITY };
+        trace(&format!(
+            "  as fillets {rounded:.6} mm3 differ, as chamfers {cut:.6}"
+        ));
+        if cut < rounded {
+            (made, factor, out, why) = flat;
+            chamfer = true;
+        } else {
+            (made, factor, out, why) = fit(lab, false)?;
+        }
     }
-    let made = last.is_some() && lab.volume(body).is_ok_and(|v| nearer(v, sharp));
     if !made {
         lab.back(mark)?;
     }
@@ -353,6 +388,15 @@ pub fn fillets(
         let (edges, none, done) = group.edges(&shape);
         let radius = plan::tidy(group.own.abs() * factor);
         if made && !out.contains(k) {
+            if chamfer {
+                let mut f = fillet_feature(&parameter.replace("Fillet", "Chamfer"), edges.len());
+                (f.kind, f.features) = ("chamfer", vec!["chamfer".to_owned()]);
+                r.features.push(f);
+                let mut d = dressup(radius, edges.len() + done, none, "");
+                d.kind = "chamfer";
+                r.dressups.push(d);
+                continue;
+            }
             r.features.push(fillet_feature(parameter, edges.len()));
             r.dressups
                 .push(dressup(radius, edges.len() + done, none, ""));
