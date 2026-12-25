@@ -26,7 +26,7 @@ wmake -j 2 libso "$compat_dir"
 export FGM_INTERMEDIATE_INC="$compat_dir/lnInclude"
 spray_dir=$(python3 tools/prepare_lagrangian_compat.py --spray "$compat_dir")
 wmake -j 2 libso "$spray_dir"
-for lib in FGMTable FGMCombustion FGMThermo fgmLagrangian fgmThermalCoupling fgmEnhancedWallTreatment; do
+for lib in FGMTable FGMCombustion FGMThermo fgmLagrangian fgmThermalCoupling fgmEnhancedWallTreatment fgmRadiation; do
     wmake libso "src/$lib"
 done
 wmake applications/reactingFGMFoam
