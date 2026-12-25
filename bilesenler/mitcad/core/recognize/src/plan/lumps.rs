@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use crate::arrangement::dist;
-use crate::geom::{ANGULAR, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub};
+use crate::geom::{ANGULAR, Axis, LINEAR, Shape, Surface, Vec3, cross, dot, norm, sub};
 use crate::lab::Lab;
 use crate::tools::Proposal;
 use crate::turned::through;
@@ -20,7 +20,61 @@ pub struct Lump {
     pub volume: f64,
     pub area: f64,
     pub center: Vec3,
+    /// How many faces it has.
+    pub faces: usize,
+    /// Its faces and edges: read only for the first of equal lumps
+    /// ([`read`]), empty for the others.
     pub shape: Shape,
+}
+
+/// Equal lumps at equal places along and off the axis: the indices of
+/// each group, in the lumps' order. Specks are in none.
+fn groups(lumps: &[Lump], axis: &Axis) -> Vec<Vec<usize>> {
+    let largest = lumps.iter().map(|l| l.volume).fold(0.0, f64::max);
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, l) in lumps.iter().enumerate() {
+        if l.volume < 1e-7 * largest || l.uid.is_empty() {
+            continue;
+        }
+        let same = groups.iter_mut().find(|g| {
+            let o = &lumps[g[0]];
+            (o.volume - l.volume).abs() < 2e-4 * o.volume
+                && (o.area - l.area).abs() < 5e-4 * o.area
+                && o.faces == l.faces
+                && dist(axis.sr(o.center), axis.sr(l.center)) < 5.0 * LINEAR
+        });
+        match same {
+            Some(g) => g.push(i),
+            None => groups.push(vec![i]),
+        }
+    }
+    groups
+}
+
+/// Reads the lumps while they are there: the number of faces of each,
+/// and the faces, edges and free curves of the first of each group of
+/// equal ones, which is the one its tools are read from.
+pub fn read(lab: &mut Lab, lumps: &mut [Lump], axis: &Axis) -> Result<(), String> {
+    lab.phase("plan.lumps.shape", |lab| -> Result<(), String> {
+        for l in lumps.iter_mut() {
+            let page = lab
+                .cad
+                .query(&json!({"query": "faces", "body": l.uid, "offset": 0, "limit": 1}))?;
+            l.faces = page["total"].as_u64().unwrap_or(0) as usize;
+        }
+        Ok(())
+    })?;
+    for g in groups(lumps, axis) {
+        let l = &mut lumps[g[0]];
+        l.shape = lab.phase("plan.lumps.shape", |lab| lab.shape(&l.uid))?;
+        // As many as the count told, else the groups would not be those
+        // the tools are looked for.
+        l.faces = l.shape.faces.len();
+        lab.phase("plan.lumps.trace", |lab| {
+            lab.trace(&l.uid, &mut l.shape, axis)
+        })?;
+    }
+    Ok(())
 }
 
 /// What the targets have beside the tools, in pieces.
@@ -46,13 +100,13 @@ pub fn difference(
     let mut lumps = Vec::new();
     for b in lab.bodies()? {
         if left.contains(&b.uid) || !before.contains(&b.uid) {
-            let shape = Shape::default();
             lumps.push(Lump {
                 uid: b.uid,
                 volume: b.volume,
                 area: b.area,
                 center: b.center,
-                shape,
+                faces: 0,
+                shape: Shape::default(),
             });
         }
     }
@@ -68,25 +122,15 @@ pub fn sort_lumps(
     plan: &mut Plan,
 ) -> Result<(), String> {
     let axis = &bench.frame.axis;
-    let largest = lumps.iter().map(|l| l.volume).fold(0.0, f64::max);
     // Equal lumps at equal places along and off the axis: one group.
-    let mut groups: Vec<Vec<Lump>> = Vec::new();
-    for l in lumps {
-        if l.volume < 1e-7 * largest || l.uid.is_empty() {
-            continue;
-        }
-        let same = groups.iter_mut().find(|g| {
-            let o = &g[0];
-            (o.volume - l.volume).abs() < 2e-4 * o.volume
-                && (o.area - l.area).abs() < 5e-4 * o.area
-                && o.shape.faces.len() == l.shape.faces.len()
-                && dist(axis.sr(o.center), axis.sr(l.center)) < 5.0 * LINEAR
-        });
-        match same {
-            Some(g) => g.push(l),
-            None => groups.push(vec![l]),
-        }
-    }
+    let mut groups: Vec<Vec<Lump>> = {
+        let groups = groups(&lumps, axis);
+        let mut lumps: Vec<Option<Lump>> = lumps.into_iter().map(Some).collect();
+        groups
+            .iter()
+            .map(|g| g.iter().filter_map(|&i| lumps[i].take()).collect())
+            .collect()
+    };
     let on_edge = |l: &Lump| {
         l.shape.faces.iter().any(|f| {
             matches!(f.surface, Surface::Plane { origin, normal }
@@ -106,7 +150,7 @@ pub fn sort_lumps(
                 adds: bench.adds,
                 center: l.center,
                 volume: l.volume,
-                faces: l.shape.faces.len(),
+                faces: l.faces,
             }));
             continue;
         }
@@ -120,7 +164,7 @@ pub fn sort_lumps(
                 adds: bench.adds,
                 center: l.center,
                 volume: miss * l.volume,
-                faces: l.shape.faces.len(),
+                faces: l.faces,
             }));
         }
         let turns: Vec<f64> = g
@@ -137,7 +181,7 @@ pub fn sort_lumps(
                 adds: bench.adds,
                 center: l.center,
                 volume: l.volume,
-                faces: l.shape.faces.len(),
+                faces: l.faces,
             }));
             continue;
         }

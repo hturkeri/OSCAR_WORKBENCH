@@ -169,6 +169,8 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
     // Mostly material: holes in the base; mostly none: vanes on it. The
     // other way round when that leaves less unexplained.
     let mut best: Option<Plan> = None;
+    // The areas tried as the base: another limit often gives the same.
+    let mut tried: Vec<Vec<usize>> = Vec::new();
     for limit in [0.5, 0.0, 1.0] {
         if limit != 0.5 && mixed.is_empty() {
             break;
@@ -178,9 +180,10 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
             .copied()
             .filter(|&i| shares[i] >= 1.0 - 1e-5 || shares[i] >= limit)
             .collect();
-        if filled.is_empty() {
+        if filled.is_empty() || tried.contains(&filled) {
             continue;
         }
+        tried.push(filled.clone());
         let mark = lab.mark();
         let attempt = attempt(
             lab,
@@ -322,12 +325,7 @@ pub fn attempt(
                 }
             });
             let lumps = lumps.and_then(|mut lumps| {
-                for l in &mut lumps {
-                    l.shape = lab.phase("plan.lumps.shape", |lab| lab.shape(&l.uid))?;
-                    lab.phase("plan.lumps.trace", |lab| {
-                        lab.trace(&l.uid, &mut l.shape, axis)
-                    })?;
-                }
+                lumps::read(lab, &mut lumps, axis)?;
                 Ok(lumps)
             });
             lab.back(mark)?;
