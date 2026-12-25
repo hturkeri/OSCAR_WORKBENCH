@@ -15,6 +15,7 @@ use crate::arrangement::P2;
 use crate::build::Builder;
 use crate::geom::Axis;
 use crate::lab::Lab;
+use crate::plan::Base;
 use crate::plan::bench::Bench;
 use crate::plan::lumps::Lump;
 use crate::turned::Frame;
@@ -113,6 +114,12 @@ pub trait ToolKind {
     ) -> Result<Seeds, String>;
     fn facts(&self) -> Facts {
         Facts::default()
+    }
+    /// The trial body on a base of any kind. A kind that only needs the
+    /// base's frame implements [`ToolKind::trial`]; one that asks more of
+    /// the base (its direction, its profile) implements this.
+    fn trial_on(&self, lab: &mut Lab, base: &Base) -> Result<Vec<String>, String> {
+        self.trial(lab, &base.frame())
     }
 }
 

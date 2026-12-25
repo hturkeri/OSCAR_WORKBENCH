@@ -61,7 +61,7 @@ impl Bench {
     pub fn miss(&self, lab: &mut Lab, tool: &Tool, volume: f64) -> Result<f64, String> {
         let mark = lab.mark();
         let result = (|| {
-            let t = tool.kind().trial(lab, &self.frame)?;
+            let t = tool.kind().trial_on(lab, &self.form)?;
             let (whole, in_body, in_base) = self.measure(lab, &t)?;
             let (wrong, made) = if self.adds {
                 (whole - in_body, whole - in_base)
