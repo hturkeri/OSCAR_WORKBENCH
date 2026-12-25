@@ -6,6 +6,7 @@
                   [--only <case>[,<case>...]] [--class <letter>[,<letter>...]]
                   [--timeout <s>] [--jobs <n>] [--edit] [--trace]
                   [--compare <old grades.json>] [--regrade]
+                  [--seconds <s>] [--body-seconds <s>] [--planners <n>]
 
 Per case, in `<out>/<case>/`: the design (`.mitcad`), the converter's report
 (`.report.json`), its output (`.log`), the saved design's timeline and
@@ -192,7 +193,7 @@ def one_case(o, name):
         else:
             env.pop("MITCAD_RECOGNIZE_TRACE", None)
         code, out, seconds = run(
-            [o.bin, str(step), "--cli", o.cli, "--out", str(made), "--report", str(rep)],
+            [o.bin, str(step), "--cli", o.cli, "--out", str(made), "--report", str(rep)] + o.extra,
             folder, o.timeout, env)
         log.write_text(out + f"\n[run_corpus] exit {code}, {seconds:.1f} s\n")
         (folder / f"{name}.run.json").write_text(json.dumps({"exit": code, "seconds": seconds}))
@@ -424,7 +425,20 @@ def main():
     a.add_argument("--trace", action="store_true", help="MITCAD_RECOGNIZE_TRACE=1: every call with its time in the log")
     a.add_argument("--compare", help="an older grades.json: print what went up or down; exit 1 if a grade went down")
     a.add_argument("--regrade", action="store_true", help="do not convert; grade what is in --out")
+    a.add_argument("--seconds", type=float, default=0.0,
+                   help="the converter's --seconds: the time a conversion may take before it ends its bodies "
+                        "with what it has (default: none, only --timeout kills)")
+    a.add_argument("--body-seconds", type=float, default=0.0, help="the converter's --body-seconds")
+    a.add_argument("--planners", type=int, default=1,
+                   help="the converter's --jobs: servers that plan the bodies of a case side by side")
     o = a.parse_args()
+    o.extra = []
+    if o.seconds > 0:
+        o.extra += ["--seconds", str(o.seconds)]
+    if o.body_seconds > 0:
+        o.extra += ["--body-seconds", str(o.body_seconds)]
+    if o.planners > 1:
+        o.extra += ["--jobs", str(o.planners)]
     o.out = o.out.resolve()
     o.corpus = o.corpus.resolve()
     o.out.mkdir(parents=True, exist_ok=True)

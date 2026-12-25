@@ -82,3 +82,93 @@ equal ones share a parameter.
   vane's section is carried as it is, without dimensions.
 - Relations the file does not tell: a wall thickness is two radii, not one
   value.
+
+## Speed and budgets
+
+Where the time goes is measured, not guessed: `Lab::phase` sums wall
+clock, calls and the time in them per phase (`plan` with `plan.roundings`,
+`plan.shares`, `plan.lumps`, `plan.tools`; `build`, `loose`, `fillets`,
+`check`, `retire`), the report has them per body, and
+`MITCAD_RECOGNIZE_TRACE=1` prints them and every call
+(`corpus/trace_times.py` sums a trace by kind of call).
+
+- **Plain leftovers** (`convert/loose.rs`) of a kind go into few features:
+  one alone, then twice as many each time while one boolean of several is
+  no slower than one each (it mostly is many times faster, and once in a
+  while many times slower), one by one where several fail. Every later
+  recompute of the design gains as much, the delete of the imported bodies
+  first of all.
+- **A base tried once**: the limits 0.5, 0 and 1 of `plan_inner` often
+  fill the same areas; an attempt that would repeat one is left out.
+- **Lumps** are grouped by volume, area, place and number of faces before
+  their shapes are read; only the first of equal ones is read and traced
+  (`plan/lumps.rs`, `read`). The others have an empty `shape`.
+- **The imported bodies** are deleted with their feature, which computes
+  the design again; when the time left is shorter than that took, they are
+  removed by a feature at the end instead (`imported` in the report).
+
+A time for the conversion (`Options::seconds`, 0: none) and for one body
+(`body_seconds`); a body gets its share of what is left, by its faces.
+
+- After 0.6 of a body's time no new work is begun: no further axis or
+  limit, no further lump (those not looked at stay plain solids), no
+  further trial variant or fillet. The rest of the time ends the body:
+  its features, the check, the leftovers. A body without a plan by then
+  stays as imported; so do the bodies after the conversion's time.
+- `Cad::limit` tells the document how long the next command may take:
+  what is left of the body's time, at least a grace of a tenth of it (5 to
+  30 s) so that the body can be ended. In a document of this process the
+  command is given up then (`core/ffi/src/parametric.rs`: a monitor with
+  that deadline); the MCP server cannot stop a call, it is started with
+  `MITCAD_KERNEL_TIME_LIMIT` at half a body's time instead, which bounds
+  the kernel calls that may not return (fillets, `delete_face`). An undo
+  is never limited. So a conversion ends within its time plus what a few
+  last commands take; it is not cut off at the second.
+- `Options::progress` is told the body, its number and the phase at every
+  change and twice a second, and stops the conversion by answering
+  `false`: everything is undone and `convert` fails with `CANCELLED`.
+- The report says what the time cost: `budget` and `out_of_time` per
+  body, a fallback "N lumps not looked at", dress-ups `not_tried`, the
+  `reason` of a body that stays as imported.
+
+Bodies can be planned side by side (`plan_ahead`, `convert_planned`): a
+plan is read with trials that are all undone, so other documents of the
+same design plan while one builds. `mitcad-recognize --jobs n` starts n
+servers on the imported file, `import_parametric` with `jobs` imports the
+file into n documents; `make_parametric` in an open design plans alone.
+It gains only for files of several bodies and with free processors: each
+server keeps about 1.6 busy.
+
+## The report
+
+`Report` (JSON, `--report`, the `report` of the model commands), version 2.
+Fields are only added.
+
+| field | what |
+|---|---|
+| `version` | 2 |
+| `parameters` | user parameters of the design after the conversion |
+| `seconds`, `budget` | what the conversion took and was given (0: no limit) |
+| `jobs` | documents that planned side by side (1: none beside) |
+| `imported` | the converted imported bodies: `deleted`, `removed` (a feature at the end takes them out), `kept` |
+| `phases[]` | `name`, `seconds`, `calls`, `cad_seconds` of what was done for all bodies (`read`, `retire`) |
+| `bodies[]` | one per body, equal bodies once: |
+| … `source`, `source_name`, `body`, `name` | the imported body and the new one |
+| … `result`, `reason` | `parametric`, `mixed` (plain solids, or a difference above 1e-4), `plain` (stays as imported, with the reason) |
+| … `copies` | how many equal bodies it stands for |
+| … `base` | `turned`, or `none` |
+| … `features[]` | `name`, `kind`, `count`, `diameter`, `tier` (`exact`; `undimensioned`: a sketch the solver took no dimensions for), `parameters`, `features` (kinds in timeline order), `miss` (the trial's), `verified` (`trial`, `body`) |
+| … `fallbacks[]` | `what`, `to` (`plain solid`, `left out`, `undimensioned`), `why` |
+| … `dressups[]` | `kind`, `size`, `made`, `left`, `not_tried`, `reason` |
+| … `loose[]` | plain solids: `kind` (`added`, `removed`), `center`, `volume` |
+| … `notes[]` | what was tried and left |
+| … `volume`, `made_volume`, `area`, `made_area`, `difference` | of the imported and the new body; the material in only one of them over the body's volume |
+| … `parametric_share` | 1 less the plain solids' share of the volume |
+| … `seconds`, `phases[]` | what the body took, and where |
+| … `budget`, `out_of_time` | the seconds it was given (0: no limit) and whether new work was stopped for them |
+
+`Report::text` is the same to read: a line for all (bodies by result,
+parameters, features, plain solids, seconds), then per body its result,
+volumes, difference and seconds, each feature with its tier, what fell
+back and why, the plain solids (four of a kind, the rest summed), the
+notes, and the time that was not enough.
