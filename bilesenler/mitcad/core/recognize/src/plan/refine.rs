@@ -5,7 +5,7 @@
 //! found against the base with the tool on it.
 
 use crate::arrangement::Arrangement;
-use crate::geom::{ANGULAR, Axis, LINEAR, Surface, Vec3, dot, norm, sub, turn};
+use crate::geom::{ANGULAR, Axis, Face, LINEAR, Shape, Surface, Vec3, dot, norm, sub, turn};
 use crate::lab::Lab;
 use crate::tools::{Prism, Tool};
 use crate::turned::face_samples;
@@ -36,6 +36,113 @@ pub fn turned(prism: &Prism, d: Vec3, angle: f64) -> Prism {
 pub fn fills(whole: f64, in_body: f64, in_lump: f64, lump: f64) -> bool {
     let wrong = whole - in_body;
     in_lump > (1.0 - 1e-4) * lump && wrong > -1e-6 * whole && wrong < TOO_MUCH * whole
+}
+
+/// Whether a face lies on one of the surfaces: a plane, a cylinder or a
+/// sphere by its points, a cone or a torus by being the same one.
+pub fn lies_on(shape: &Shape, face: &Face, surfaces: &[Patch]) -> bool {
+    if surfaces.is_empty() {
+        return false;
+    }
+    let points = face_samples(shape, face);
+    surfaces.iter().any(|(s, lo, hi)| {
+        // Within the face's own reach: a hole's wall is on the cylinder
+        // of a bore it goes on from, and not on the bore.
+        let within = points
+            .iter()
+            .all(|p| (0..3).all(|i| p[i] > lo[i] - SAME && p[i] < hi[i] + SAME));
+        within && on_same(s, face, &points)
+    })
+}
+
+/// A face of a tool's body: its surface and the box of its points.
+pub type Patch = (Surface, Vec3, Vec3);
+
+/// The faces of a body as patches.
+pub fn patches(shape: &Shape) -> Vec<Patch> {
+    shape
+        .faces
+        .iter()
+        .map(|f| {
+            let (lo, hi) = face_samples(shape, f).iter().fold(
+                ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+                |(lo, hi), p| {
+                    (
+                        std::array::from_fn(|i| lo[i].min(p[i])),
+                        std::array::from_fn(|i| hi[i].max(p[i])),
+                    )
+                },
+            );
+            (f.surface, lo, hi)
+        })
+        .collect()
+}
+
+fn on_same(s: &Surface, face: &Face, points: &[Vec3]) -> bool {
+    match (s, &face.surface) {
+        (Surface::Plane { .. }, Surface::Plane { .. })
+        | (Surface::Cylinder { .. }, Surface::Cylinder { .. }) => {
+            points.iter().all(|p| on_surface(*p, s))
+        }
+        (Surface::Sphere { center, radius }, Surface::Sphere { .. }) => points
+            .iter()
+            .all(|p| (norm(sub(*p, *center)) - radius).abs() < SAME),
+        (
+            Surface::Cone {
+                axis, half_angle, ..
+            },
+            Surface::Cone {
+                axis: o,
+                half_angle: h,
+                at,
+                radius,
+            },
+        ) => {
+            axis.same_line(o.origin, o.dir)
+                && (half_angle.abs() - h.abs()).abs() < ANGULAR
+                && on_cone(*at, *radius, s)
+        }
+        (
+            Surface::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            },
+            Surface::Torus {
+                center: c,
+                axis: o,
+                major: a,
+                minor: b,
+            },
+        ) => {
+            norm(sub(*center, *c)) < SAME
+                && axis.parallel(o.dir)
+                && (major - a).abs() < SAME
+                && (minor - b).abs() < SAME
+        }
+        _ => false,
+    }
+}
+
+/// Whether a circle of a radius about a cone's axis at a point is on the
+/// cone.
+fn on_cone(p: Vec3, r: f64, cone: &Surface) -> bool {
+    let Surface::Cone {
+        axis,
+        at,
+        radius,
+        half_angle,
+    } = cone
+    else {
+        return false;
+    };
+    let along = dot(sub(p, *at), axis.dir);
+    let (up, down) = (
+        radius + along * half_angle.tan(),
+        radius - along * half_angle.tan(),
+    );
+    (r - up).abs() < SAME || (r - down).abs() < SAME
 }
 
 /// Whether a point lies on a plane or a cylinder; any other surface is
@@ -126,6 +233,33 @@ impl Bench {
             Ok::<bool, String>(fills(whole, in_body, in_lump, lump.volume))
         })();
         lab.back(mark).is_ok() && result.unwrap_or(false)
+    }
+
+    /// A tool's trial bodies at an angle about the axis from its own
+    /// place. The caller undoes them.
+    pub fn trial_at(&self, lab: &mut Lab, tool: &Tool, angle: f64) -> Result<Vec<String>, String> {
+        let t = tool.kind().trial_on(lab, &self.form)?;
+        if super::rows::near(angle, 0.0) {
+            return Ok(t);
+        }
+        let axis = &self.frame.axis;
+        let uid = lab.feature(
+            "",
+            serde_json::json!({"type": "circular_pattern", "objects": {"type": "bodies", "bodies": t},
+                "axis": {"origin": axis.origin, "direction": axis.dir},
+                "quantity": 2, "angle": angle.rem_euclid(std::f64::consts::TAU)}),
+        )?;
+        lab.made(&uid)
+    }
+
+    /// Whether a tool kept although it missed some of a lump holds all of
+    /// the lump: then what it missed is what it made too much.
+    pub fn makes_more(&self, lab: &mut Lab, tool: &Tool, lump: &Lump) -> bool {
+        let mark = lab.mark();
+        let shared = self
+            .alive(lab, lump)
+            .and_then(|(alive, _)| self.in_lump(lab, tool, &alive));
+        lab.back(mark).is_ok() && shared.is_ok_and(|s| self.holds(lab, tool, s, lump))
     }
 
     /// The prism that holds a lump that adds: the outline of what the

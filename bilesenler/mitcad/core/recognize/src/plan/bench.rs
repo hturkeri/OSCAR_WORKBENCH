@@ -28,7 +28,7 @@ pub struct Bench {
     pub size: f64,
     /// Tools on the base that made more than their lumps: a lump of what
     /// they have too much has faces on theirs.
-    pub over: Vec<crate::tools::Prism>,
+    pub over: Vec<super::refine::Patch>,
 }
 
 impl Bench {
@@ -111,9 +111,7 @@ impl Bench {
                     if sector.iter().any(|(o, n)| norm(cross(normal, *n)) < ANGULAR
                         && dot(sub(origin, *o), *n).abs() < LINEAR));
                 !cut && !self.form.explains(shape, f)
-                    && !self.over.iter().any(|p| {
-                        super::base::pushed_explains(&p.plane, &p.profile, p.from, p.to, shape, f)
-                    })
+                    && !super::refine::lies_on(shape, f, &self.over)
             })
             .map(|f| f.index)
             .collect();
