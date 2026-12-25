@@ -31,3 +31,22 @@ Uygulama `src/FGMCombustion/FGMProgressSource.H` içindedir (yalnız başlık do
 aynı kalır; beş çözücü yeniden derlenmelidir. Eski çözücü anahtarları
 sessizce yok sayar; arayüz hesap başlarken bunu denetler ve uyarır.
 
+## Denendiği yer ve sınırı
+
+NIST metanol sprey alevi, ışınım açık (P1), 12 499 hücre; hepsi aynı yakınsamış alandan sürdürüldü.
+Deney: çıkışta yakıtın yaklaşık %80'i yanmış (karbon bilançosuna göre %63-84).
+
+| Isı kayıplı tablo | A | Gerinim [1/s] | Çıkışta yanmış yakıt | Alev |
+|---|---:|---:|---:|---|
+| hayır | kapalı | 500 | %100,0 | Tmax 1667 K |
+| evet | kapalı | 500 | %99,8 | Tmax 1667 K |
+| hayır | 4 | 500 | %100,0 | Tmax 1546 K |
+| evet | 8 | 500 | %99,6 | Tmax 1630 K |
+| evet | 6 | 500 | %99,5 | Tmax 1605 K |
+| evet | 4 | 500 | - | sönüyor |
+| evet | 4 | 100 | - | sönüyor |
+
+Model hâlâ ya neredeyse tam yakıyor ya da sönüyor; ara değer (%80) elde edilmedi. Bunun için
+`c`'nin hücre içi dağılımı (c varyansı ve PDF'i) gerekebilir; bu bir çıkarımdır, denenmedi.
+Seçenekler verim tahmini için doğrulanmış değildir; duyarlılık incelemesinde kullanılmalıdır.
+Paralel koşu, gerçek Windows ve gaz + metal çözücüleriyle denenmedi (sonuncular yalnız derlendi).
