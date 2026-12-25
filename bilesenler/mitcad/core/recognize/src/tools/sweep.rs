@@ -291,11 +291,7 @@ pub fn strut(
             directions.push(d);
         }
     }
-    let kept = if bench.ring.inside.is_empty() {
-        ring_of(bench, lab, lump)
-    } else {
-        Some(bench.ring.clone())
-    };
+    let kept = super::freeform::kept(bench, lab, lump);
     let mut best: Option<(Tool, f64)> = None;
     for mut d in directions {
         // Outward, or the axis' own way.

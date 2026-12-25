@@ -9,6 +9,7 @@
 
 pub mod freeform;
 pub mod frozen;
+pub mod helix;
 pub mod hole;
 pub mod prism;
 pub mod sweep;
@@ -33,6 +34,7 @@ pub enum Tool {
     Turned(Box<Turned>),
     Frozen(Box<frozen::Frozen>),
     Strut(Box<sweep::Strut>),
+    Helix(Box<helix::Helix>),
 }
 
 impl Tool {
@@ -43,6 +45,7 @@ impl Tool {
             Tool::Turned(t) => &**t,
             Tool::Frozen(f) => &**f,
             Tool::Strut(s) => &**s,
+            Tool::Helix(h) => &**h,
         }
     }
 }
