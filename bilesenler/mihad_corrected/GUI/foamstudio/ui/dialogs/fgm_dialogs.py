@@ -67,6 +67,7 @@ mixture fraction variance dissipation constant (Zvar sink Cvar rho eps/k Zvar).
 MiHAD CFD FGM solvers
   reactingFGMFoam            transient gas (PIMPLE)
   simpleSprayFGMFOAM         steady SIMPLE (+ DPM spray, spark ignition)
+  rhoSimpleSprayFGMFOAM      the same equations, density kept in rhoThermo
   sprayFGMFoam               transient PIMPLE + DPM spray
   chtMultiRegion*FGMFoam     conjugate heat transfer, mesh with fluid + solid regions
 "Auto" selects the solver from Time (steady / transient) and Discrete Phase."""

@@ -60,11 +60,16 @@ class Viscous:
         return self.model != "laminar"
 
 
-FGM_SOLVERS = ("reactingFGMFoam", "simpleSprayFGMFOAM", "sprayFGMFoam",
+# Single-region steady FGM spray solvers: same loop and equations, the second one keeps
+# the density in rhoThermo instead of psiThermo.
+SIMPLE_SPRAY_SOLVERS = ("simpleSprayFGMFOAM", "rhoSimpleSprayFGMFOAM")
+FGM_SOLVERS = ("reactingFGMFoam", *SIMPLE_SPRAY_SOLVERS, "sprayFGMFoam",
                "chtMultiRegionSimpleSprayFGMFoam", "chtMultiRegionReactingFGMFoam")
 FGM_SOLVER_INFO = {
     "reactingFGMFoam": ("transient", False, False, "Transient reacting gas (PIMPLE), no spray"),
     "simpleSprayFGMFOAM": ("steady", True, False, "Steady SIMPLE carrier + FGM spray (DPM)"),
+    "rhoSimpleSprayFGMFOAM": ("steady", True, False,
+                              "Steady SIMPLE + FGM spray (DPM), rhoThermo density"),
     "sprayFGMFoam": ("transient", True, False, "Transient PIMPLE carrier + FGM spray (DPM)"),
     "chtMultiRegionSimpleSprayFGMFoam": ("steady", True, True, "Multi-region CHT, steady spray"),
     "chtMultiRegionReactingFGMFoam": ("transient", False, True, "Multi-region CHT, transient gas"),

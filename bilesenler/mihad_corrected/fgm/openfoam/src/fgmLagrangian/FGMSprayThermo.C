@@ -22,9 +22,10 @@ dictionary carrierWithMatchingGasConstant(const dictionary& input)
     return output;
 }
 }
-FGMSprayThermo::FGMSprayThermo
+template<class Thermo>
+FGMSprayModel<Thermo>::FGMSprayModel
 (const fvMesh& mesh,FGMCombustion& reaction,volScalarField& ha,const dictionary& carrier)
-: FGMThermo(mesh,reaction,ha), FGMCarrierMixture(carrierWithMatchingGasConstant(carrier),mesh,"carrier"),
+: Thermo(mesh,reaction,ha), FGMCarrier(carrierWithMatchingGasConstant(carrier),mesh,"carrier"),
   reaction_(reaction), tableFields_(carrier.lookup("tableFields")),
   zWeights_(carrier.lookup("Zweights")), cWeights_(carrier.lookup("Cweights")),
   compatibleVapors_(carrier.lookup("compatibleVapors"))
@@ -39,7 +40,8 @@ FGMSprayThermo::FGMSprayThermo
     if(gMax(mag(hc-reaction_.property("hc_J_kg").primitiveField()))>2.)
         FatalErrorInFunction<<"Carrier/PDF formation enthalpy mismatch"<<exit(FatalError);
 }
-void FGMSprayThermo::syncSpecies()
+template<class Thermo>
+void FGMSprayModel<Thermo>::syncSpecies()
 {
     forAll(Y(),i)
     {
@@ -50,9 +52,12 @@ void FGMSprayThermo::syncSpecies()
         Y()[i].writeOpt()=IOobject::NO_WRITE;
     }
 }
-void FGMSprayThermo::correct()
+template<class Thermo>
+void FGMSprayModel<Thermo>::correct()
 {
-    FGMThermo::correct();
+    Thermo::correct();
     syncSpecies();
 }
+template class FGMSprayModel<FGMThermo>;
+template class FGMSprayModel<FGMRhoThermo>;
 }

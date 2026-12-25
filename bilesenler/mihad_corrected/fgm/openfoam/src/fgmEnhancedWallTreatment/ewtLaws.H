@@ -109,5 +109,30 @@ inline double outerWeight(double Rey, double transition=200, double width=20)
 { return 0.5*(1+std::tanh((Rey-transition)*std::atanh(0.98)/width)); }
 inline double length(double y, double Rey, double Cl, double A)
 { return Cl*y*(-std::expm1(-Rey/A)); }
+inline double innerEpsilon(double k,double nu,double y,double Cl)
+{
+    const double sk=std::sqrt(k), Re=y*sk/nu;
+    return k*sk/length(y,Re,Cl,2*Cl);
+}
+inline double volumeNut(double k,double eps,double nu,double y,double cmOuter,
+    double cmInner,double kappa,double transition,double width)
+{
+    const double sk=std::sqrt(k), Re=y*sk/nu;
+    const double w=outerWeight(Re,transition,width);
+    const double Cl=kappa*std::pow(cmInner,-.75);
+    return w*cmOuter*k*k/eps+(1-w)*cmInner*length(y,Re,Cl,70)*sk;
+}
+// Use the viscosity actually used by k production, including EWT blending.
+inline double standardEpsilonProduction(double C1,double G,double eps,double k)
+{ return C1*G*(eps/k); }
+inline double wallProductionRate(double yp,double nu,double y,double kappa)
+{
+    if (yp==0) return 0;
+    const double ut=yp*nu/y;
+    const double gamma=-.01*detail::pow4(yp)/(1+5*yp);
+    const double derivative=blend(1,1/(kappa*yp),gamma);
+    const double shear=ut*ut/nu*derivative;
+    return shear*shear;
+}
 }}
 #endif

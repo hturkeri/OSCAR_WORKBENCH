@@ -125,3 +125,7 @@ Kaynaklar:
 - [Fluent 12 Theory Guide, denklemlerin eriÅŸilebilir sÃ¼rÃ¼mÃ¼](https://www.afs.enea.it/project/neptunius/docs/fluent/html/th/node101.htm)
 - Epsilon/k taÅŸÄ±nÄ±mÄ± OpenFOAM v2412 `kEpsilon` modelinden uyarlanmÄ±ÅŸtÄ±r;
   ilgili dosyada telif bilgileri korunmuÅŸtur. KÃ¼tÃ¼phane GPL-3.0-or-later'dÄ±r.
+
+**Güncelleme (25 Aralık 2026):** Yukarıdaki "epsilon çözülür, ardından harmanlanır" ve
+"ham epsilon artığı sıfıra inmeyebilir" açıklamaları eski sürüm içindir. Epsilon artık
+denklem satırında harmanlanır; ayrıntı: [REALIZABLE.md](REALIZABLE.md).
