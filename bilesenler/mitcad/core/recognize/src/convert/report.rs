@@ -4,6 +4,11 @@
 use serde::Serialize;
 
 use crate::geom::Vec3;
+use crate::lab::Phase;
+
+/// The report's form: 2 since features tell their tier and bodies their
+/// base, fallbacks, dress-ups and times. Fields are only added.
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Feature {
@@ -12,6 +17,46 @@ pub struct Feature {
     /// How many round the whole axis.
     pub count: usize,
     pub diameter: Option<f64>,
+    /// `"exact"`: dimensioned sketches and named values;
+    /// `"undimensioned"`: a sketch of it was made without its dimensions,
+    /// the solver refused them. (`"approximate"` and `"frozen"` are kept
+    /// for tools that are near the lump, or a stored solid as the seed.)
+    pub tier: &'static str,
+    /// The parameters it made.
+    pub parameters: Vec<String>,
+    /// The kinds of the features it made, in the timeline's order.
+    pub features: Vec<String>,
+    /// The share of a lump the tool's trial missed; 0 where none measured.
+    pub miss: f64,
+    /// `"trial"`: the tool made its lump in a trial; `"body"`: kept
+    /// because it brought the whole body nearer to the imported one.
+    pub verified: &'static str,
+}
+
+/// Something that was not made as it should be.
+#[derive(Debug, Clone, Serialize)]
+pub struct Fallback {
+    /// What: lumps, a row, a sketch.
+    pub what: String,
+    /// What became of it: `"plain solid"`, `"left out"`, `"undimensioned"`.
+    pub to: &'static str,
+    pub why: String,
+}
+
+/// Roundings of one size and what became of them.
+#[derive(Debug, Clone, Serialize)]
+pub struct Dressup {
+    /// `"fillet"`.
+    pub kind: &'static str,
+    /// The radius, mm; a guess where the faces do not tell it.
+    pub size: f64,
+    /// Edges that took it, and edges (where none was found: faces) left
+    /// sharp.
+    pub made: usize,
+    pub left: usize,
+    /// The time for dress-ups was over before these.
+    pub not_tried: bool,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,12 +89,27 @@ pub struct BodyReport {
     pub made_area: f64,
     /// Material in only one of the two, as a share of the imported body.
     pub difference: f64,
+    /// `"turned"`, or `"none"` where no base was found.
+    pub base: &'static str,
+    /// What fell back to something lesser, and why.
+    pub fallbacks: Vec<Fallback>,
+    pub dressups: Vec<Dressup>,
+    /// The share of the body its features make: 1 less the plain solids.
+    pub parametric_share: f64,
+    /// How long the body took, and where.
+    pub seconds: f64,
+    pub phases: Vec<Phase>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Report {
     pub bodies: Vec<BodyReport>,
     pub parameters: usize,
+    pub version: u32,
+    pub seconds: f64,
+    /// What was done for all bodies together: reading them, taking the
+    /// imported ones out.
+    pub phases: Vec<Phase>,
 }
 
 impl Report {

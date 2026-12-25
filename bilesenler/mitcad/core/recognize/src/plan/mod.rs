@@ -101,9 +101,11 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
 
     // Roundings off first: the walls then meet in the edges of the
     // features that made them.
-    let roundings = dressup_off::take_off(lab, body, &mut shape, &axis)?;
+    let roundings = lab.phase("plan.roundings", |lab| {
+        dressup_off::take_off(lab, body, &mut shape, &axis)
+    })?;
 
-    lab.trace(body, &mut shape, &axis)?;
+    lab.phase("plan.trace", |lab| lab.trace(body, &mut shape, &axis))?;
     let volume = lab.volume(body)?;
     let span = sector(&shape, &frame);
     let planes: Vec<(Vec3, Vec3)> = match span {
@@ -149,7 +151,9 @@ pub fn plan_inner(lab: &mut Lab, body: &str, axis: Axis) -> Result<Plan, String>
         })
         .map(|f| f.map(&|p| axis.sr(p)))
         .collect();
-    let shares = shares(lab, body, &turned_frame, angle, &arrangement, &known)?;
+    let shares = lab.phase("plan.shares", |lab| {
+        shares(lab, body, &turned_frame, angle, &arrangement, &known)
+    })?;
     for (a, share) in arrangement.areas.iter().zip(&shares) {
         crate::convert::trace(&format!(
             "  area {:.4} mm2 at {:.3?}: {share:.6}",
@@ -308,15 +312,19 @@ pub fn attempt(
             .flatten()
         {
             let mark = lab.mark();
-            let lumps = if adds {
-                difference(lab, &source, base)
-            } else {
-                difference(lab, base, &source)
-            };
+            let lumps = lab.phase("plan.lumps", |lab| {
+                if adds {
+                    difference(lab, &source, base)
+                } else {
+                    difference(lab, base, &source)
+                }
+            });
             let lumps = lumps.and_then(|mut lumps| {
                 for l in &mut lumps {
-                    l.shape = lab.shape(&l.uid)?;
-                    lab.trace(&l.uid, &mut l.shape, axis)?;
+                    l.shape = lab.phase("plan.lumps.shape", |lab| lab.shape(&l.uid))?;
+                    lab.phase("plan.lumps.trace", |lab| {
+                        lab.trace(&l.uid, &mut l.shape, axis)
+                    })?;
                 }
                 Ok(lumps)
             });
@@ -338,7 +346,9 @@ pub fn attempt(
             ring: Profile::of(arrangement, &areas, known),
             size,
         };
-        sort_lumps(lab, &bench, lumps, planes, span, &mut plan)?;
+        lab.phase("plan.tools", |lab| {
+            sort_lumps(lab, &bench, lumps, planes, span, &mut plan)
+        })?;
     }
     for row in &mut plan.rows {
         let Places::Ring { angles } = &mut row.places;

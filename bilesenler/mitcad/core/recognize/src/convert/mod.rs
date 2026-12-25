@@ -8,10 +8,12 @@ mod loose;
 mod names;
 mod report;
 
+use std::time::Instant;
+
 use serde_json::json;
 
 use crate::arrangement::dist;
-use crate::build::{Builder, Names, runs};
+use crate::build::{Builder, Made, Names, runs};
 use crate::geom::{Axis, LINEAR, Shape, norm, sub};
 use crate::lab::{BodyInfo, Cad, Lab};
 use crate::plan::{self, Plan};
@@ -21,7 +23,7 @@ use dressup::fillets;
 use loose::loose;
 use names::{body_label, row_labels};
 
-pub use report::{BodyReport, Feature, Report};
+pub use report::{BodyReport, Dressup, Fallback, Feature, Report};
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -63,7 +65,12 @@ pub fn trace(text: &str) {
 }
 
 pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
+    let started = Instant::now();
     let mut lab = Lab::new(cad);
+    let mut report = Report {
+        version: report::VERSION,
+        ..Report::default()
+    };
     let all: Vec<BodyInfo> = lab
         .bodies()?
         .into_iter()
@@ -72,13 +79,14 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     if all.is_empty() {
         return Err("the design has no solid bodies to convert".to_owned());
     }
-    let mut shapes = Vec::new();
-    for b in &all {
-        shapes.push(lab.shape(&b.uid)?);
-    }
+    let shapes = lab.phase("read", |lab| {
+        all.iter()
+            .map(|b| lab.shape(&b.uid))
+            .collect::<Result<Vec<Shape>, String>>()
+    })?;
+    report.phases = lab.take_phases();
     let engine = engine_axis(&shapes);
     let mut names = Names::new(&mut lab);
-    let mut report = Report::default();
     let groups = match &engine {
         Some(axis) => equal_bodies(&all, &shapes, axis),
         None => (0..all.len()).map(|i| vec![(i, 0.0)]).collect(),
@@ -88,12 +96,14 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
     for group in groups {
         let info = &all[group[0].0];
         let mark = lab.mark();
+        let body_started = Instant::now();
         let mut r = BodyReport {
             source: info.uid.clone(),
             source_name: info.name.clone(),
             copies: group.len(),
             volume: info.volume,
             area: info.area,
+            base: "none",
             ..BodyReport::default()
         };
         match one(
@@ -130,12 +140,32 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
                 r.reason = e;
                 r.features.clear();
                 r.loose.clear();
+                r.dressups.clear();
+                r.fallbacks.clear();
+                r.base = "none";
+            }
+        }
+        let lost: f64 = r.loose.iter().map(|l| l.volume).sum();
+        r.parametric_share = if r.result == "plain" || info.volume <= 0.0 {
+            0.0
+        } else {
+            (1.0 - lost / info.volume).max(0.0)
+        };
+        r.seconds = body_started.elapsed().as_secs_f64();
+        r.phases = lab.take_phases();
+        if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+            trace(&format!("{}: {:.2} s", info.name, r.seconds));
+            for p in &r.phases {
+                trace(&format!(
+                    "  {:16} {:8.2} s, {:6} calls, {:8.2} s in them",
+                    p.name, p.seconds, p.calls, p.cad_seconds
+                ));
             }
         }
         report.bodies.push(r);
     }
     if !options.keep_reference && !converted.is_empty() {
-        retire(&mut lab, &converted)?;
+        lab.phase("retire", |lab| retire(lab, &converted))?;
     }
     // Only now: the imported bodies had the names.
     for r in report.bodies.iter().filter(|r| r.result != "plain") {
@@ -157,6 +187,8 @@ pub fn convert(cad: &mut dyn Cad, options: &Options) -> Result<Report, String> {
         .cloned()
         .unwrap_or_default();
     report.parameters = list.iter().filter(|p| p["kind"] == "user").count();
+    report.phases.extend(lab.take_phases());
+    report.seconds = started.elapsed().as_secs_f64();
     Ok(report)
 }
 
@@ -294,7 +326,7 @@ pub fn one(
     let mut best: Option<Plan> = None;
     let mut reason = String::new();
     for axis in axes {
-        match plan::plan(lab, &info.uid, axis) {
+        match lab.phase("plan", |lab| plan::plan(lab, &info.uid, axis)) {
             Ok(p) => {
                 trace(&format!(
                     "{}: axis {:?} {:?}: {} areas, {} rows, {} left of {} mm3",
@@ -325,20 +357,67 @@ pub fn one(
     labels.push(label.clone());
     r.name = label.clone();
     let rows = row_labels(&plan);
-    let mut builder = Builder::new(lab, names, label.clone());
-    let (mut pieces, failed) = builder.body(&plan, &rows)?;
-    r.notes.extend(failed);
-    for (row, name) in plan.rows.iter().zip(&rows) {
+    r.base = plan.base.kind();
+    for adds in [true, false] {
+        let rest: Vec<&plan::Rest> = plan.rest.iter().filter(|x| x.adds == adds).collect();
+        if !rest.is_empty() {
+            r.fallbacks.push(Fallback {
+                what: format!(
+                    "{} {} lumps, {:.4} mm3",
+                    rest.len(),
+                    if adds { "added" } else { "removed" },
+                    rest.iter().map(|x| x.volume).sum::<f64>()
+                ),
+                to: "plain solid",
+                why: "no tool makes them".to_owned(),
+            });
+        }
+    }
+    let built = lab.phase("build", |lab| {
+        Builder::new(lab, names, label.clone()).body(&plan, &rows)
+    })?;
+    let mut pieces = built.pieces;
+    for f in &built.failed {
+        let (what, why) = f.split_once(": ").unwrap_or((f.as_str(), ""));
+        r.fallbacks.push(Fallback {
+            what: format!("{label}_{what}"),
+            to: "left out",
+            why: why.to_owned(),
+        });
+    }
+    r.notes.extend(built.failed);
+    let undimensioned = |made: &Made, out: &mut Vec<Fallback>| {
+        for (sketch, why) in &made.undimensioned {
+            out.push(Fallback {
+                what: sketch.clone(),
+                to: "undimensioned",
+                why: why.clone(),
+            });
+        }
+    };
+    undimensioned(&built.base, &mut r.fallbacks);
+    for ((row, name), made) in plan.rows.iter().zip(&rows).zip(built.rows) {
+        let made = made.unwrap_or_default();
+        undimensioned(&made, &mut r.fallbacks);
         r.features.push(Feature {
             name: format!("{label}_{name}"),
             kind: row.tool.kind().stems(row.adds).0,
             count: row.places.count(),
             diameter: row.tool.kind().facts().diameter,
+            tier: if made.undimensioned.is_empty() {
+                "exact"
+            } else {
+                "undimensioned"
+            },
+            parameters: made.parameters,
+            features: made.features,
+            miss: row.miss,
+            verified: "trial",
         });
     }
     if pieces.len() > 1 {
         // What holds them together was not recognised.
-        loose(lab, &pieces, info, &label, r)?;
+        lab.phase("loose", |lab| loose(lab, &pieces, info, &label, r))?;
         let left = lab.uids()?;
         pieces.retain(|p| left.contains(p));
         if pieces.len() > 1 {
@@ -353,14 +432,16 @@ pub fn one(
         .first()
         .cloned()
         .ok_or("the features leave no body")?;
-    fillets(lab, &body, info, &plan, &label, r)?;
+    lab.phase("fillets", |lab| fillets(lab, &body, info, &plan, &label, r))?;
     // Every face explained: what is left are the tolerances of free forms.
     let known = plan.unrecognised() < 1e-6 * plan.volume && r.notes.is_empty();
-    let mut off = unlike(lab, &body, &info.uid, known)?;
+    let mut off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, known))?;
     if off > if known { 1e-4 } else { 2e-5 } * info.volume {
         let mark = lab.mark();
-        match loose(lab, std::slice::from_ref(&body), info, &label, r) {
-            Ok(()) => off = unlike(lab, &body, &info.uid, false)?,
+        match lab.phase("loose", |lab| {
+            loose(lab, std::slice::from_ref(&body), info, &label, r)
+        }) {
+            Ok(()) => off = lab.phase("check", |lab| unlike(lab, &body, &info.uid, false))?,
             Err(e) => {
                 lab.back(mark)?;
                 r.loose.clear();

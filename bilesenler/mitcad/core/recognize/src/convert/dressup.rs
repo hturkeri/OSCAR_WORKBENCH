@@ -9,7 +9,7 @@ use crate::geom::LINEAR;
 use crate::lab::{BodyInfo, Lab};
 use crate::plan::{self, Plan};
 
-use super::report::{BodyReport, Feature};
+use super::report::{BodyReport, Dressup, Feature};
 use super::trace;
 
 /// Rounds the edges where the roundings were, those of one radius with one
@@ -42,6 +42,19 @@ pub fn fillets(
         radii.push(-g);
     }
     let started = Instant::now();
+    // The rounding faces of a radius (all of unknown radius are one).
+    let faces = |own: f64| {
+        plan.roundings
+            .iter()
+            .filter(|x| {
+                if own < 0.0 {
+                    x.1 < 0.0
+                } else {
+                    (x.1 - own).abs() < LINEAR
+                }
+            })
+            .count()
+    };
     for (k, own) in radii.iter().enumerate() {
         let radius = own.abs();
         // Fillets of a large body can take minutes each.
@@ -49,6 +62,10 @@ pub fn fillets(
             r.notes.push(format!(
                 "roundings of {radius:.3} mm: not tried, the others took too long"
             ));
+            r.dressups.push(Dressup {
+                not_tried: true,
+                ..dressup(radius, 0, faces(*own), ": the others took too long")
+            });
             continue;
         }
         let shape = lab.shape(body)?;
@@ -91,6 +108,8 @@ pub fn fillets(
         if edges.is_empty() {
             r.notes
                 .push(format!("roundings of {radius:.3} mm: no edge found"));
+            r.dressups
+                .push(dressup(radius, 0, faces(*own), ": no edge found"));
             continue;
         }
         let sharp = lab.volume(body)?;
@@ -138,12 +157,8 @@ pub fn fillets(
             }
             match made {
                 Ok(after) if nearer(after, sharp) => {
-                    r.features.push(Feature {
-                        name: parameter.clone(),
-                        kind: "fillet",
-                        count: edges.len(),
-                        diameter: None,
-                    });
+                    r.features.push(fillet_feature(&parameter, edges.len()));
+                    r.dressups.push(dressup(radius, edges.len(), 0, ""));
                     continue;
                 }
                 Ok(_) => {}
@@ -154,6 +169,7 @@ pub fn fillets(
         if *own < 0.0 {
             r.notes
                 .push(format!("roundings of about {radius:.3} mm stay sharp{why}"));
+            r.dressups.push(dressup(radius, 0, edges.len(), &why));
             continue;
         }
         // One edge of each row first: where that takes no fillet, the
@@ -210,6 +226,7 @@ pub fn fillets(
         if edges.is_empty() {
             r.notes
                 .push(format!("roundings of {radius:.3} mm stay sharp{why}"));
+            r.dressups.push(dressup(radius, 0, all, &why));
             continue;
         }
         value(lab, radius)?;
@@ -236,12 +253,8 @@ pub fn fillets(
             edges.len()
         ));
         if count > 0 {
-            r.features.push(Feature {
-                name: parameter.clone(),
-                kind: "fillet",
-                count,
-                diameter: None,
-            });
+            r.features.push(fillet_feature(&parameter, count));
+            r.dressups.push(dressup(radius, count, all - count, &why));
             if count < all {
                 let left = all - count;
                 r.notes.push(format!(
@@ -253,8 +266,35 @@ pub fn fillets(
         lab.back(mark)?;
         r.notes
             .push(format!("roundings of {radius:.3} mm stay sharp{why}"));
+        r.dressups.push(dressup(radius, 0, all, &why));
     }
     Ok(())
+}
+
+fn fillet_feature(parameter: &str, count: usize) -> Feature {
+    Feature {
+        name: parameter.to_owned(),
+        kind: "fillet",
+        count,
+        diameter: None,
+        tier: "exact",
+        parameters: vec![parameter.to_owned()],
+        features: vec!["fillet".to_owned()],
+        miss: 0.0,
+        verified: "body",
+    }
+}
+
+/// `why` as the notes have it, after a colon.
+fn dressup(radius: f64, made: usize, left: usize, why: &str) -> Dressup {
+    Dressup {
+        kind: "fillet",
+        size: radius,
+        made,
+        left,
+        not_tried: false,
+        reason: why.trim_start_matches(": ").to_owned(),
+    }
 }
 
 /// How long the fillets of a body may take before no more are tried.

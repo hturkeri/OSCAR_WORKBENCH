@@ -69,6 +69,52 @@ pub fn degrees(a: f64) -> f64 {
     }
 }
 
+/// What a part of the build made: for the report.
+#[derive(Debug, Clone, Default)]
+pub struct Made {
+    /// The parameters, by name.
+    pub parameters: Vec<String>,
+    /// The kinds of the features, in the timeline's order.
+    pub features: Vec<String>,
+    /// Sketches made without their dimensions, and what the solver said.
+    pub undimensioned: Vec<(String, String)>,
+}
+
+impl Made {
+    pub fn mark(&self) -> [usize; 3] {
+        [
+            self.parameters.len(),
+            self.features.len(),
+            self.undimensioned.len(),
+        ]
+    }
+    /// Forgets what came after the mark: it was undone.
+    pub fn back(&mut self, mark: [usize; 3]) {
+        self.parameters.truncate(mark[0]);
+        self.features.truncate(mark[1]);
+        self.undimensioned.truncate(mark[2]);
+    }
+    /// What came after the mark.
+    pub fn since(&self, mark: [usize; 3]) -> Made {
+        Made {
+            parameters: self.parameters[mark[0]..].to_vec(),
+            features: self.features[mark[1]..].to_vec(),
+            undimensioned: self.undimensioned[mark[2]..].to_vec(),
+        }
+    }
+}
+
+/// A body as built.
+pub struct Built {
+    /// The bodies the features made, one where all went well.
+    pub pieces: Vec<String>,
+    /// The rows that could not be made, and why.
+    pub failed: Vec<String>,
+    /// What the base made, and each row (none for a row that failed).
+    pub base: Made,
+    pub rows: Vec<Option<Made>>,
+}
+
 pub struct Builder<'l, 'a> {
     pub lab: &'l mut Lab<'a>,
     pub names: &'l mut Names,
@@ -79,6 +125,8 @@ pub struct Builder<'l, 'a> {
     /// The bodies the features so far have made, one in the end.
     pub pieces: Vec<String>,
     pub before: Vec<String>,
+    /// All that was made so far.
+    pub made: Made,
 }
 
 /// How a sketch's values are named.
@@ -97,6 +145,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             meridian: None,
             pieces: Vec::new(),
             before: Vec::new(),
+            made: Made::default(),
         }
     }
 
@@ -111,6 +160,7 @@ impl<'l, 'a> Builder<'l, 'a> {
             json!({"cmd": "add_parameter", "name": name, "expression": value,
                             "group": self.prefix, "comment": comment}),
         )?;
+        self.made.parameters.push(name.clone());
         Ok(name)
     }
     pub fn length(&mut self, name: &str, value: f64, comment: &str) -> Result<String, String> {
@@ -121,7 +171,10 @@ impl<'l, 'a> Builder<'l, 'a> {
     }
     pub fn feature(&mut self, name: &str, def: Value) -> Result<String, String> {
         let name = format!("{} {name}", self.prefix);
-        self.lab.feature(&name, def)
+        let kind = def["type"].as_str().unwrap_or_default().to_owned();
+        let uid = self.lab.feature(&name, def)?;
+        self.made.features.push(kind);
+        Ok(uid)
     }
 
     /// The plane through the axis that angles count from.
@@ -203,27 +256,42 @@ impl Builder<'_, '_> {
 
 impl Builder<'_, '_> {
     /// The whole body; the rows that could not be made are told.
-    pub fn body(
-        &mut self,
-        plan: &Plan,
-        labels: &[String],
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+    pub fn body(&mut self, plan: &Plan, labels: &[String]) -> Result<Built, String> {
         let frame = plan.base.frame();
         self.before = self.lab.uids()?;
+        let start = self.made.mark();
         plan.base.build(self)?;
+        let mut base = self.made.since(start);
         let mut failed = Vec::new();
+        let mut rows = Vec::new();
         for (row, name) in plan.rows.iter().zip(labels) {
             let mark = self.lab.mark();
             let used = self.names.used.clone();
-            if let Err(e) = self.row(name, &frame, row) {
-                failed.push(format!("{name}: {e}"));
-                self.lab.back(mark)?;
-                self.names.used = used;
+            let made = self.made.mark();
+            match self.row(name, &frame, row) {
+                Ok(()) => rows.push(Some(self.made.since(made))),
+                Err(e) => {
+                    failed.push(format!("{name}: {e}"));
+                    self.lab.back(mark)?;
+                    self.names.used = used;
+                    self.made.back(made);
+                    rows.push(None);
+                }
             }
             self.gather()?;
         }
+        let end = self.made.mark();
         plan.base.finish(self)?;
-        Ok((self.pieces.clone(), failed))
+        let last = self.made.since(end);
+        base.parameters.extend(last.parameters);
+        base.features.extend(last.features);
+        base.undimensioned.extend(last.undimensioned);
+        Ok(Built {
+            pieces: self.pieces.clone(),
+            failed,
+            base,
+            rows,
+        })
     }
 
     pub fn sector(

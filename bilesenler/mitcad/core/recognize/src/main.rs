@@ -2,6 +2,9 @@
 //! `mitcad-recognize <file.step> [--out <file.mitcad>] [--cli <mitcad-cli>]
 //! [--report <report.json>]`: the conversion as a client of a headless
 //! MitCad MCP server. Works with a MitCad that has no such command itself.
+//!
+//! `--section ox,oy,oz,xx,xy,xz,yx,yy,yz [--body <uid>]` converts nothing:
+//! it prints what that plane cuts of the body (the first solid), as JSON.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -156,6 +159,7 @@ impl Cad for Server {
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut step, mut out, mut report) = (None, None, None);
+    let (mut section, mut body) = (None, String::new());
     let mut cli = "mitcad-cli".to_owned();
     let mut options = Options::default();
     while let Some(a) = args.next() {
@@ -165,6 +169,8 @@ fn run() -> Result<(), String> {
             "--cli" => cli = value()?,
             "--report" => report = Some(PathBuf::from(value()?)),
             "--keep-reference" => options.keep_reference = true,
+            "--section" => section = Some(value()?),
+            "--body" => body = value()?,
             _ => step = Some(PathBuf::from(&a)),
         }
     }
@@ -191,6 +197,24 @@ fn run() -> Result<(), String> {
         .or(opened["handle"].as_str())
         .unwrap_or_default()
         .to_owned();
+    if let Some(plane) = section {
+        let v: Vec<f64> = plane
+            .split(',')
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
+        if v.len() != 9 {
+            return Err("--section needs nine numbers: origin, x axis, y axis".to_owned());
+        }
+        let cut = mitcad_recognize::section(
+            &mut server,
+            &body,
+            [v[0], v[1], v[2]],
+            [v[3], v[4], v[5]],
+            [v[6], v[7], v[8]],
+        )?;
+        println!("{cut:#}");
+        return Ok(());
+    }
     let result = convert(&mut server, &options)?;
     let document = server.document.clone();
     server.tool(

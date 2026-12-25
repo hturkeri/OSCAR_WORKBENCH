@@ -41,6 +41,7 @@ impl Builder<'_, '_> {
         let plain = json!({"type": "sketch", "plane": plane, "entities": list});
         let mark = self.lab.mark();
         let used = self.names.used.clone();
+        let log = self.made.mark();
         let made = self
             .dimensions(curves, &ids, &points, &zero, origin, labels)
             .and_then(|(k, d)| {
@@ -57,6 +58,10 @@ impl Builder<'_, '_> {
                 }
                 self.lab.back(mark)?;
                 self.names.used = used;
+                self.made.back(log);
+                self.made
+                    .undimensioned
+                    .push((format!("{} {name} sketch", self.prefix), e));
                 self.feature(&format!("{name} sketch"), plain)
             }
         }
@@ -188,6 +193,7 @@ impl Builder<'_, '_> {
         let plain = json!({"type": "sketch", "plane": plane, "entities": list});
         let mark = self.lab.mark();
         let (used, before) = (self.names.used.clone(), shared.clone());
+        let log = self.made.mark();
         let mut attempt = || -> Result<String, String> {
             let (mut ks, mut ds) = (Vec::new(), Vec::new());
             let mut k = 0;
@@ -339,6 +345,10 @@ impl Builder<'_, '_> {
                 self.lab.back(mark)?;
                 self.names.used = used;
                 *shared = before;
+                self.made.back(log);
+                self.made
+                    .undimensioned
+                    .push((format!("{} {name} outline", self.prefix), e));
                 self.feature(&format!("{name} outline"), plain)
             }
         }

@@ -2,9 +2,12 @@
 //! The document the conversion works in: commands and queries as JSON,
 //! trial features that are undone, and the measurements of their bodies.
 
+use std::time::Instant;
+
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::arrangement::P2;
+use crate::arrangement::{P2, Segment};
 use crate::curves::Free;
 use crate::geom::{Axis, LINEAR, Shape, Surface, Vec3, add, cross, mul, sub, unit};
 use crate::plan::Plane;
@@ -29,10 +32,72 @@ pub struct BodyInfo {
     pub solid: bool,
 }
 
+/// The document, with its calls counted and timed.
+pub struct Meter<'a> {
+    inner: &'a mut dyn Cad,
+    pub calls: usize,
+    pub seconds: f64,
+}
+
+impl Meter<'_> {
+    fn timed<T>(&mut self, call: impl FnOnce(&mut dyn Cad) -> T) -> T {
+        let start = Instant::now();
+        let out = call(self.inner);
+        self.calls += 1;
+        self.seconds += start.elapsed().as_secs_f64();
+        out
+    }
+    pub fn command(&mut self, command: &Value) -> Result<Value, String> {
+        self.timed(|c| c.command(command))
+    }
+    pub fn query(&mut self, query: &Value) -> Result<Value, String> {
+        self.timed(|c| c.query(query))
+    }
+    pub fn brep(&mut self, body: &str) -> Result<Vec<u8>, String> {
+        self.timed(|c| c.brep(body))
+    }
+}
+
+/// How long a phase of the conversion took, all its runs together and
+/// with the phases inside it (`plan` holds `plan.shares`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Phase {
+    pub name: String,
+    /// Wall clock, seconds.
+    pub seconds: f64,
+    /// Commands and queries of the document, and the seconds they took.
+    pub calls: usize,
+    pub cad_seconds: f64,
+}
+
+/// What a plane cuts of a body, in the plane's coordinates.
+#[derive(Debug, Clone, Default)]
+pub struct Section {
+    /// Lines, arcs and whole circles.
+    pub curves: Vec<Segment>,
+    /// Ellipses and splines, exact.
+    pub free: Vec<Free<P2>>,
+    /// The areas the curves enclose, as the sketch parts them: an area
+    /// inside another is one of its own and a hole in the other. Whether
+    /// an area is material the section does not tell.
+    pub regions: Vec<Region>,
+}
+
+/// An area of a section.
+#[derive(Debug, Clone, Copy)]
+pub struct Region {
+    pub area: f64,
+    /// Its centre of area; outside it where it is a ring.
+    pub center: P2,
+    /// Its outline and the outlines of its holes.
+    pub loops: usize,
+}
+
 pub struct Lab<'a> {
-    pub cad: &'a mut dyn Cad,
+    pub cad: Meter<'a>,
     /// Commands since the document was handed over, to undo trials.
     depth: usize,
+    phases: Vec<Phase>,
 }
 
 fn vec3(v: &Value) -> Vec3 {
@@ -60,7 +125,41 @@ fn base64(bytes: &[u8]) -> String {
 
 impl<'a> Lab<'a> {
     pub fn new(cad: &'a mut dyn Cad) -> Self {
-        Self { cad, depth: 0 }
+        Self {
+            cad: Meter {
+                inner: cad,
+                calls: 0,
+                seconds: 0.0,
+            },
+            depth: 0,
+            phases: Vec::new(),
+        }
+    }
+    /// Runs a part of the conversion and adds its time to the phase of
+    /// that name. Phases may lie in one another; name the inner ones after
+    /// the outer (`plan.shares`).
+    pub fn phase<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> T) -> T {
+        let (start, calls, seconds) = (Instant::now(), self.cad.calls, self.cad.seconds);
+        let out = run(self);
+        let at = match self.phases.iter().position(|p| p.name == name) {
+            Some(at) => at,
+            None => {
+                self.phases.push(Phase {
+                    name: name.to_owned(),
+                    ..Phase::default()
+                });
+                self.phases.len() - 1
+            }
+        };
+        let p = &mut self.phases[at];
+        p.seconds += start.elapsed().as_secs_f64();
+        p.calls += self.cad.calls - calls;
+        p.cad_seconds += self.cad.seconds - seconds;
+        out
+    }
+    /// The phases since the last call, in the order they first ended.
+    pub fn take_phases(&mut self) -> Vec<Phase> {
+        std::mem::take(&mut self.phases)
     }
     pub fn mark(&self) -> usize {
         self.depth
@@ -327,6 +426,74 @@ impl<'a> Lab<'a> {
             }
         }
         Ok(())
+    }
+    /// The curves where a plane cuts a body: the only way to the form of a
+    /// free-form face. Works on any body there is, trial bodies too; all
+    /// it makes is undone. A plane that misses the body gives an empty
+    /// section.
+    pub fn section(&mut self, body: &str, plane: &Plane) -> Result<Section, String> {
+        let mark = self.mark();
+        let read = (|| -> Result<Value, String> {
+            let p = self.feature("", plane.fixed())?;
+            let s = self.feature("", json!({"type": "sketch", "plane": p, "entities": []}))?;
+            self.run(json!({"cmd": "sketch.project", "sketch": s, "body": body, "section": true}))?;
+            self.cad.query(&json!({"query": "sketch", "uid": s}))
+        })();
+        self.back(mark)?;
+        let sketch = match read {
+            Ok(sketch) => sketch,
+            Err(e) if e.contains("does not cut") => return Ok(Section::default()),
+            Err(e) => return Err(e),
+        };
+        let mut section = Section::default();
+        let p2 = |v: &Value| -> Option<P2> { Some([v[0].as_f64()?, v[1].as_f64()?]) };
+        for e in sketch["entities"].as_array().into_iter().flatten() {
+            let g = &e["geometry"];
+            match e["type"].as_str() {
+                Some("line") => {
+                    if let (Some(a), Some(b)) = (p2(&g["start"]), p2(&g["end"])) {
+                        section.curves.push(Segment::line(a, b));
+                    }
+                }
+                Some("arc") => {
+                    // Counter-clockwise from its start to its end, as the
+                    // sketch has them.
+                    if let (Some(center), Some(a), Some(b), Some(radius)) = (
+                        p2(&g["center"]),
+                        p2(&g["start"]),
+                        p2(&g["end"]),
+                        g["radius"].as_f64(),
+                    ) {
+                        section.curves.push(Segment {
+                            a,
+                            b,
+                            curve: crate::arrangement::Curve::Arc { center, radius },
+                        });
+                    }
+                }
+                Some("circle") => {
+                    if let (Some(center), Some(radius)) = (p2(&g["center"]), g["radius"].as_f64()) {
+                        section.curves.push(Segment::arc(
+                            center,
+                            radius,
+                            0.0,
+                            std::f64::consts::TAU,
+                        ));
+                    }
+                }
+                _ => section.free.extend(crate::curves::free(e)),
+            }
+        }
+        for r in sketch["regions"].as_array().into_iter().flatten() {
+            if let (Some(area), Some(center)) = (r["area"].as_f64(), p2(&r["centroid"])) {
+                section.regions.push(Region {
+                    area,
+                    center,
+                    loops: r["loops"].as_array().map_or(1, Vec::len),
+                });
+            }
+        }
+        Ok(section)
     }
     /// The keys of the sketch's regions that hold the points.
     pub fn regions(&mut self, sketch: &str, points: &[P2]) -> Result<Vec<Value>, String> {
