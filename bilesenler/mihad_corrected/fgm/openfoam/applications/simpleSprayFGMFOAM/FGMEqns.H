@@ -35,7 +35,7 @@
     fvScalarMatrix CEqn
     (
         fvm::div(phi,C)-fvm::laplacian(D,C)
-     == reaction.captureProgressSource()+parcels.CSource+fvOptions(rho,C)
+     == fgmProgressSource(reaction,C)+parcels.CSource+fvOptions(rho,C)
     );
     autoPtr<fvScalarMatrix> physicalC;
     if(reaction.auditProgress())physicalC.reset(new fvScalarMatrix(CEqn));

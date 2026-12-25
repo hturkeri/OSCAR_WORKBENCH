@@ -15,6 +15,7 @@
 #include "fgmSprayCloud.H"
 #include "radiationModel.H"
 #include "FGMIgnition.H"
+#include "FGMProgressSource.H"
 // FGMEqns.H is also used by CHT solvers, which do not enable this feature.
 #define FGM_TIMED_IGNITION
 int main(int argc,char *argv[])

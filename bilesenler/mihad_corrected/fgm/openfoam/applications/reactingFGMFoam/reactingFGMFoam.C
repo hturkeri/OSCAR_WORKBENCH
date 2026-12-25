@@ -5,6 +5,7 @@
 #include "fvCFD.H"
 #include "turbulentFluidThermoModel.H"
 #include "FGMThermo.H"
+#include "FGMProgressSource.H"
 #include "pimpleControl.H"
 #include "pressureControl.H"
 #include "fvOptions.H"

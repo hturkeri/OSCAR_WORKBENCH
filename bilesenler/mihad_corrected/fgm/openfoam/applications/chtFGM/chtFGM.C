@@ -7,6 +7,7 @@
 #include "pimpleControl.H"
 #include "pressureControl.H"
 #include "fvOptions.H"
+#include "FGMProgressSource.H"
 #include "regionProperties.H"
 #include "solidThermo.H"
 #include "radiationModel.H"

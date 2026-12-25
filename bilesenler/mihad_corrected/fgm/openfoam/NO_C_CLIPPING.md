@@ -1,5 +1,17 @@
 # C kırpma ve kaynak sınırlaması kaldırıldı
 
+**Güncelleme (kaynak artık örtük yazılıyor):** `src/FGMCombustion/FGMProgressSource.H`
+kimyasal kaynağı `k (C_b - C)`, `k = omega_C / (C_b - C)` olarak matrise koyar
+(negatif kaynakta C_u'ya göre). Açık yazımda tek iterasyon C'yi C_b'nin çok
+üstüne taşıyabiliyordu: orada tablo kaynağı sıfırdır ve C geri inmez (NIST
+metanol spreyinde ortanca C/C_b = 1,70). Aşağıda anlatılan eski Su-Sp
+sınırlamasından farkı: tablodan okunan hız değiştirilmez, C alanı kırpılmaz,
+tablo sorgusu ve uç şartı aynıdır; yakınsamış çözümde terim `omega_C`'ye
+eşittir. "Su-Sp geri getirilmedi" ve "kimyasal sağ taraf doğrudan
+`reaction.omegaC()`'dir" cümleleri bu nedenle artık tarihsel kayıttır.
+Damlacık kaynağı (`parcels.CSource`) ve taşınımın kendisi hâlâ C'yi C_b'den
+farklı yapabilir (C_b, Z ile değişir); bunlara dokunulmadı.
+
 **Son kullanıcı talebiyle uç şartı güncellendi:** her Z/g/eta için c=0 ve
 c=1'de çözücünün kullandığı S_C artık sıfırdır (normalizasyon yuvarlaması için
 1e-12 tolerans). Ara c değerlerinde ham kaynak aynen kullanılır; komşu

@@ -8,6 +8,7 @@
 #include "../OscarSprayTime.H"
 #include "turbulentFluidThermoModel.H"
 #include "fgmSprayCloud.H"
+#include "FGMProgressSource.H"
 #include "radiationModel.H"
 #include "SLGThermo.H"
 #include "pimpleControl.H"

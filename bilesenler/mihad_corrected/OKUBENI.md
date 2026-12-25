@@ -17,8 +17,9 @@ oscarCellPoint isteğe bağlıdır. Windows'ta ilgili vakanın controlDict üst 
 ## Depodaki kopya
 
 Bu klasör depoda yalnız Python kaynağını (GUI/foamstudio, GUI/tests), çalışma zamanı manifestini ve
-`openfoam/bin/liboscarLive.dll` dosyasını taşır. OpenFOAM v2106 ikilileri, `fgm`, `hpc`, `packaging`, `Workbench`
-ve `backup` klasörleri yalnız kurulu bilgisayardadır. Kayıt değişiklikleri (şablonlar, `oscar_corrected_*` motorları)
+`openfoam/bin/liboscarLive.dll` dosyasını ve FGM çözücülerinin C++ kaynağını (`fgm/openfoam`; öğreticiler ve ikililer
+hariç) taşır. OpenFOAM v2106 ikilileri, `fgm` klasörünün geri kalanı, `hpc`, `packaging`, `Workbench` ve `backup`
+klasörleri yalnız kurulu bilgisayardadır. `fgm/openfoam` değişikliği, çözücüler yeniden derlenip kurulmadan etkili olmaz. Kayıt değişiklikleri (şablonlar, `oscar_corrected_*` motorları)
 depodaki `workbench/` içine doğrudan alınmıştır; `wb025_register.py` gerekmez.
 
 ## Canlı alan (Results > Live Field)
