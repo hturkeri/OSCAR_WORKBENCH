@@ -78,6 +78,7 @@
             "solid.panelize",
             "solid.scale",
             "solid.convert_mesh",
+            "solid.make_parametric",
             {
               "submenu": "Mesh",
               "entries": ["solid.mesh_section", "solid.mesh_repair", "solid.mesh_decimate", "solid.mesh_remove", "solid.mesh_segment", "solid.mesh_fit_surface", "solid.mesh_smooth", "solid.mesh_combine", "solid.mesh_offset", "solid.mesh_align", "solid.mesh_plane_cut"]

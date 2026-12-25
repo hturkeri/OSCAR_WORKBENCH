@@ -27,6 +27,8 @@ mod diff;
 mod remote;
 // FreeCAD .FCStd import.
 mod fcstd_import;
+// Bodies made again as features (STEP to parametric).
+mod parametric;
 // Automatic updates (mitcad#9).
 mod update;
 // The .ipt import (mitcad#60).
@@ -1439,6 +1441,8 @@ impl Document {
                         | "import_solidcraft"
                         | "import_dwg"
                         | "import_3dm"
+                        | "import_parametric"
+                        | "make_parametric"
                         // A missing file of an .iam import located later
                         // (mitcad#2658): imported into its component.
                         | "locate_missing_file"
@@ -1529,6 +1533,7 @@ impl Document {
             Some("import_solidcraft") => self.import_solidcraft_command(command),
             Some("import_dwg") => self.import_dwg_command(command),
             Some("import_3dm") => self.import_3dm_command(command),
+            Some("import_parametric" | "make_parametric") => self.parametric_command(command),
             Some("locate_missing_file") => self.locate_missing_file_command(command),
             _ => self.import_f3d_command(command),
         }?;

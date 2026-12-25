@@ -2358,6 +2358,7 @@ dependencies = [
  "mitcad-model-api",
  "mitcad-model-diff",
  "mitcad-preview",
+ "mitcad-recognize",
  "mitcad-rvt",
  "mitcad-scdoc",
  "mitcad-serp",
@@ -3146,6 +3147,14 @@ dependencies = [
 name = "mitcad-print-keys"
 version = "0.86.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "mitcad-recognize"
+version = "0.86.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 

@@ -23,8 +23,9 @@ class ImportDetailsDialog : public QDialog {
 public:
   ImportDetailsDialog(const PrintImportSummary& summary, QWidget* parent = nullptr);
 
-  // Shows the report modally (a sheet on macOS) and logs it.
-  static void showReport(const PrintImportSummary& summary, QWidget* parent);
+  // Shows the report modally (a sheet on macOS) and logs it; another
+  // command's (Make Parametric) under its own `title`.
+  static void showReport(const PrintImportSummary& summary, QWidget* parent, const QString& title = QString());
 
 protected:
   void showEvent(QShowEvent* event) override;
