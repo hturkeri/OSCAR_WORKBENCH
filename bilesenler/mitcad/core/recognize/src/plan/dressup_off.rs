@@ -306,6 +306,36 @@ pub fn standing(shape: &Shape, s: &Sharp) -> Vec<usize> {
         .collect()
 }
 
+/// A sharp edge with all that lie between the same two walls as one: the
+/// body's edge may be parted otherwise than the file's.
+pub fn joined<'s>(s: &Sharp, all: impl Iterator<Item = &'s Sharp>) -> Sharp {
+    let same = |a: &Sharp, b: &Sharp| {
+        (alike(&a.sides[0], &b.sides[0]) && alike(&a.sides[1], &b.sides[1]))
+            || (alike(&a.sides[0], &b.sides[1]) && alike(&a.sides[1], &b.sides[0]))
+    };
+    let mut out = s.clone();
+    for t in all.filter(|t| same(s, t)) {
+        for i in 0..3 {
+            out.min[i] = out.min[i].min(t.min[i]);
+            out.max[i] = out.max[i].max(t.max[i]);
+        }
+    }
+    out
+}
+
+/// The edges of a body where a sharp edge was, parted as they may be:
+/// those of `standing` for all the sharp edges between its two walls
+/// that reach into its own box.
+pub fn stands<'s>(shape: &Shape, s: &Sharp, all: impl Iterator<Item = &'s Sharp>) -> Vec<usize> {
+    standing(shape, &joined(s, all))
+        .into_iter()
+        .filter(|&e| {
+            let e = &shape.edges[e];
+            (0..3).all(|i| e.min[i] < s.max[i] + 0.05 && s.min[i] < e.max[i] + 0.05)
+        })
+        .collect()
+}
+
 /// An edge's name without the number of its piece: all the pieces a seam
 /// or a cut parts the edge into, however many there are after a change.
 pub fn whole(name: &str) -> &str {
@@ -320,25 +350,83 @@ pub fn whole(name: &str) -> &str {
     }
 }
 
-/// The names to round or bevel the edges by: an edge whose pieces are all
-/// among them by its whole name.
+/// A name without the numbers of any pieces: the edge between two walls,
+/// into however many pieces holes and seams part the walls and it.
+pub fn unparted(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The names to round or bevel the edges by. Where all the edges between
+/// two walls are among them, the name without the pieces' numbers: it
+/// holds when a count or an angle changes and the pieces with it. Else
+/// the edge with all its own pieces, else the one piece.
 pub fn references(shape: &Shape, edges: &[usize]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for &i in edges {
         let name = &shape.edges[i].name;
-        let all = whole(name);
-        let complete = shape
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| whole(&e.name) == all)
-            .all(|(k, _)| edges.contains(&k));
-        let name = if complete { all } else { name.as_str() }.to_owned();
+        let complete = |key: &dyn Fn(&str) -> String| {
+            let own = key(name);
+            shape
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| key(&e.name) == own)
+                .all(|(k, _)| edges.contains(&k))
+        };
+        let name = if complete(&unparted) {
+            unparted(name)
+        } else if complete(&|n| whole(n).to_owned()) {
+            whole(name).to_owned()
+        } else {
+            name.clone()
+        };
         if !out.contains(&name) {
             out.push(name);
         }
     }
     out
+}
+
+/// Whether the faces a feature made lie where the roundings were: the
+/// box of all of them is the box of all the roundings, within a twentieth
+/// of a millimetre and a tenth of the radius.
+pub fn restored(shape: &Shape, feature: &str, roundings: &[&Rounding]) -> bool {
+    let own = format!("{feature}:");
+    let join = |boxes: &mut dyn Iterator<Item = (Vec3, Vec3)>| {
+        boxes.fold(
+            ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+            |(mut lo, mut hi), (a, b)| {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(a[i]);
+                    hi[i] = hi[i].max(b[i]);
+                }
+                (lo, hi)
+            },
+        )
+    };
+    let made = join(
+        &mut shape
+            .faces
+            .iter()
+            .filter(|f| f.name.starts_with(&own))
+            .map(|f| (f.min, f.max)),
+    );
+    let were = join(&mut roundings.iter().map(|r| (r.min, r.max)));
+    let radius = roundings.iter().map(|r| r.radius.abs()).fold(0.0, f64::max);
+    made.0[0].is_finite()
+        && were.0[0].is_finite()
+        && apart(made.0, made.1, were.0, were.1) < 0.05 + 0.1 * radius
 }
 
 /// Takes the roundings that are not turned about the axis off the body,
@@ -484,6 +572,14 @@ mod tests {
         assert_eq!(
             whole("E{F4:side(c5)#1|F7:side(c3)}"),
             "E{F4:side(c5)#1|F7:side(c3)}"
+        );
+    }
+
+    #[test]
+    fn an_edge_is_named_without_its_walls_pieces() {
+        assert_eq!(
+            unparted("E{F4:side(c3[c22,c20])#1#1#2|F12:inst1(F11:side(c3))}#0"),
+            "E{F4:side(c3[c22,c20])|F12:inst1(F11:side(c3))}"
         );
     }
 

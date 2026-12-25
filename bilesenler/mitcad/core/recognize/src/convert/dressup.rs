@@ -9,7 +9,9 @@ use serde_json::json;
 
 use crate::geom::{LINEAR, Shape};
 use crate::lab::{BodyInfo, Lab};
-use crate::plan::dressup_off::{Sharp, alike, outside, references, standing, whole};
+use crate::plan::dressup_off::{
+    Rounding, Sharp, joined, outside, references, restored, stands, whole,
+};
 use crate::plan::{self, Plan};
 
 use super::report::{BodyReport, Dressup, Feature};
@@ -19,7 +21,10 @@ use super::trace;
 struct Group<'p> {
     /// The radius; less than 0: a guess.
     own: f64,
-    sharp: Vec<&'p Sharp>,
+    /// Each with the place of its rounding face in `faces`.
+    sharp: Vec<(&'p Sharp, usize)>,
+    /// The rounding faces that have sharp edges.
+    faces: Vec<&'p Rounding>,
     /// Rounding faces of the radius without any sharp edge.
     bare: usize,
 }
@@ -32,56 +37,59 @@ impl Group<'_> {
             (radius - self.own).abs() < LINEAR
         }
     }
-    /// The edges of the body to round, how many of the sharp edges have
-    /// none, and how many are rounded already (a row's own fillet).
-    fn edges(&self, shape: &Shape) -> (Vec<usize>, usize, usize) {
-        let (mut edges, mut none, mut done) = (Vec::new(), 0, 0);
-        let same = |a: &Sharp, b: &Sharp| {
-            (alike(&a.sides[0], &b.sides[0]) && alike(&a.sides[1], &b.sides[1]))
-                || (alike(&a.sides[0], &b.sides[1]) && alike(&a.sides[1], &b.sides[0]))
-        };
-        for s in &self.sharp {
-            // The body's edge may be parted otherwise than the file's:
-            // all the sharp edges between the same two walls are one.
-            let mut all = (*s).clone();
-            for t in self.sharp.iter().filter(|t| same(s, t)) {
-                for i in 0..3 {
-                    all.min[i] = all.min[i].min(t.min[i]);
-                    all.max[i] = all.max[i].max(t.max[i]);
-                }
-            }
-            let hit: Vec<usize> = standing(shape, &all)
-                .into_iter()
-                .filter(|&e| {
-                    let e = &shape.edges[e];
-                    (0..3).all(|i| e.min[i] < s.max[i] + 0.05 && s.min[i] < e.max[i] + 0.05)
-                })
-                .collect();
+    /// The edges of the body to round, each with the rounding faces that
+    /// were there; how many of the sharp edges have none, and how many
+    /// are rounded already (a row's own fillet).
+    #[allow(clippy::type_complexity)]
+    fn edges(&self, shape: &Shape) -> (Vec<(usize, Vec<usize>)>, usize, usize) {
+        let (mut edges, mut none, mut done): (Vec<(usize, Vec<usize>)>, _, _) = (Vec::new(), 0, 0);
+        for (s, face) in &self.sharp {
+            let hit = stands(shape, s, self.sharp.iter().map(|x| x.0));
             if hit.is_empty() {
-                if rounded(shape, s, self.own.abs()) {
+                if rounded(
+                    shape,
+                    s,
+                    &joined(s, self.sharp.iter().map(|x| x.0)),
+                    self.own.abs(),
+                ) {
                     done += 1;
                 } else {
                     none += 1;
                 }
             }
             for e in hit {
-                if !edges.contains(&e) {
-                    edges.push(e);
+                let at = match edges.iter().position(|x| x.0 == e) {
+                    Some(at) => at,
+                    None => {
+                        edges.push((e, Vec::new()));
+                        edges.len() - 1
+                    }
+                };
+                if !edges[at].1.contains(face) {
+                    edges[at].1.push(*face);
                 }
             }
         }
         (edges, none, done)
     }
+    /// The rounding faces that were where the edges are.
+    fn were(&self, edges: &[(usize, Vec<usize>)]) -> Vec<&Rounding> {
+        let mut list: Vec<usize> = edges.iter().flat_map(|e| e.1.iter().copied()).collect();
+        list.sort_unstable();
+        list.dedup();
+        list.into_iter().map(|k| self.faces[k]).collect()
+    }
 }
 
-/// Whether a fillet's face is where the sharp edge was.
-fn rounded(shape: &Shape, s: &Sharp, radius: f64) -> bool {
+/// Whether a fillet's face is where the sharp edge was: within the box
+/// of all the sharp edges between its two walls, and at its own.
+fn rounded(shape: &Shape, s: &Sharp, all: &Sharp, radius: f64) -> bool {
     let m = 1.5 * radius + 0.05;
-    let (lo, hi) = (s.min.map(|v| v - m), s.max.map(|v| v + m));
+    let (lo, hi) = (all.min.map(|v| v - m), all.max.map(|v| v + m));
     shape.faces.iter().any(|f| {
         f.name.contains(":fillet(")
             && outside(f.min, f.max, lo, hi) <= 0.0
-            && outside(s.min, s.max, f.min.map(|v| v - m), f.max.map(|v| v + m)) <= 0.0
+            && (0..3).all(|i| f.min[i] < s.max[i] + m && s.min[i] < f.max[i] + m)
     })
 }
 
@@ -103,12 +111,17 @@ pub fn fillets(
                 groups.push(Group {
                     own: x.radius,
                     sharp: Vec::new(),
+                    faces: Vec::new(),
                     bare: 0,
                 });
                 groups.len() - 1
             }
         };
-        groups[at].sharp.extend(&x.sharp);
+        if !x.sharp.is_empty() {
+            let k = groups[at].faces.len();
+            groups[at].faces.push(x);
+            groups[at].sharp.extend(x.sharp.iter().map(|s| (s, k)));
+        }
         groups[at].bare += usize::from(x.sharp.is_empty());
     }
     // The small ones first: they are the likelier and the quicker. Those
@@ -176,23 +189,34 @@ pub fn fillets(
             guessed.push((k, parameter));
             continue;
         }
-        let sharp = lab.volume(body)?;
         let mark = lab.mark();
         lab.run(
             json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),
                        "group": label, "comment": "radius of the fillets"}),
         )?;
-        let fillet = |lab: &mut Lab, name: &str, edges: &[usize]| -> Result<f64, String> {
-            lab.feature(
+        let ids =
+            |edges: &[(usize, Vec<usize>)]| -> Vec<usize> { edges.iter().map(|e| e.0).collect() };
+        // Whether the fillet was made and is where the roundings were; one
+        // that is elsewhere is undone.
+        let fillet = |lab: &mut Lab,
+                      name: &str,
+                      edges: &[(usize, Vec<usize>)]|
+         -> Result<bool, String> {
+            let at = lab.mark();
+            let uid = lab.feature(
                 &format!("{label} fillets {name}"),
-                json!({"type": "fillet", "body": body, "edges": references(&shape, edges), "radius": parameter}),
+                json!({"type": "fillet", "body": body, "edges": references(&shape, &ids(edges)), "radius": parameter}),
             )?;
-            lab.volume(body)
+            let good = restored(&lab.shape(body)?, &uid, &group.were(edges));
+            if !good {
+                lab.back(at)?;
+            }
+            Ok(good)
         };
         let mut why = String::new();
         // All in one where that works: fillets that meet need each other.
         match fillet(lab, &format!("{number}"), &edges) {
-            Ok(after) if nearer(after, sharp) => {
+            Ok(true) => {
                 r.features.push(fillet_feature(&parameter, edges.len()));
                 r.dressups
                     .push(dressup(radius, edges.len() + done, none, ""));
@@ -203,35 +227,34 @@ pub fn fillets(
                 }
                 continue;
             }
-            Ok(_) => lab.back(mark + 1)?,
+            Ok(false) => why = ": the fillet is not where the rounding was".to_owned(),
             Err(e) => why = format!(": {e}"),
         }
         // Else the same edge of all in a row together, row after row.
-        let mut rows: Vec<(String, Vec<usize>)> = Vec::new();
-        for &e in &edges {
-            let key = first_of_row(&shape.edges[e].name);
+        let mut rows: Vec<(String, Vec<(usize, Vec<usize>)>)> = Vec::new();
+        for e in &edges {
+            let key = first_of_row(&shape.edges[e.0].name);
             match rows.iter_mut().find(|x| x.0 == key) {
-                Some(x) => x.1.push(e),
-                None => rows.push((key, vec![e])),
+                Some(x) => x.1.push(e.clone()),
+                None => rows.push((key, vec![e.clone()])),
             }
         }
-        let (mut now, mut count) = (sharp, 0);
+        let mut count = 0;
         if rows.len() > 1 {
             for (n, (_, row)) in rows.iter().enumerate() {
                 if started.elapsed() > budget {
                     why = ": the others took too long".to_owned();
                     break;
                 }
-                let mark = lab.mark();
                 match fillet(lab, &format!("{number}.{}", n + 1), row) {
-                    Ok(after) if nearer(after, now) => (now, count) = (after, count + row.len()),
-                    Ok(_) => lab.back(mark)?,
+                    Ok(true) => count += row.len(),
+                    Ok(false) => why = ": the fillet is not where the rounding was".to_owned(),
                     Err(e) => why = format!(": {e}"),
                 }
             }
         }
         trace(&format!(
-            "  fillets of {radius}: {count} of {} edges made in {} rows",
+            "  fillets of {radius}: {count} of {} edges made in {} rows{why}",
             edges.len(),
             rows.len()
         ));
@@ -279,6 +302,7 @@ pub fn fillets(
             }
             let group = &groups[*k];
             let (edges, _, _) = group.edges(&shape);
+            let edges: Vec<usize> = edges.iter().map(|e| e.0).collect();
             let radius = plan::tidy(group.own.abs() * factor);
             let at = lab.mark();
             lab.run(json!({"cmd": "add_parameter", "name": parameter, "expression": format!("{radius} mm"),

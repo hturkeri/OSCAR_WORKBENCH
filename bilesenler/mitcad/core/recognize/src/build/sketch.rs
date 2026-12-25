@@ -11,7 +11,8 @@ use crate::geom::{ANGULAR, LINEAR};
 use crate::plan::{Profile, entities, tidy};
 
 use crate::plan::Plan;
-use crate::plan::dressup_off::Rounding;
+use crate::plan::dressup_off::{Dress, Rounding, references, restored, stands};
+use crate::tools::Seat;
 use crate::turned::Frame;
 
 use super::{Builder, Labels};
@@ -99,6 +100,116 @@ pub fn free_angle(spans: &[(f64, f64)]) -> Option<f64> {
 }
 
 impl Builder<'_, '_> {
+    /// Rounds the edges of a row's seed where roundings were taken off the
+    /// imported body: the fillets, to go into the row's pattern with the
+    /// feature that made the edges. A new place in the row then has its
+    /// rounding too. None where the row's pattern does not take them.
+    pub fn seed_fillets(&mut self, seat: &Seat, feature: &str) -> Result<Vec<String>, String> {
+        if self.dress.roundings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = format!("{feature}:");
+        let mut out = Vec::new();
+        for body in self.pieces.clone() {
+            let Ok(shape) = self.lab.shape(&body) else {
+                continue;
+            };
+            if !shape.faces.iter().any(|f| f.name.starts_with(&own)) {
+                continue;
+            }
+            // The edges of the seed's own faces where a sharp edge was,
+            // by radius.
+            let mut sets: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
+            for (k, r) in self.dress.roundings.iter().enumerate() {
+                if r.radius < LINEAR || r.dress != Dress::Fillet {
+                    continue;
+                }
+                for s in &r.sharp {
+                    let all = self.dress.roundings.iter().flat_map(|r| &r.sharp);
+                    let hit: Vec<usize> = stands(&shape, s, all)
+                        .into_iter()
+                        .filter(|&e| {
+                            shape.edges[e]
+                                .faces
+                                .iter()
+                                .any(|&f| shape.faces[f].name.starts_with(&own))
+                        })
+                        .collect();
+                    if hit.is_empty() {
+                        continue;
+                    }
+                    let at = match sets.iter().position(|x| (x.0 - r.radius).abs() < LINEAR) {
+                        Some(at) => at,
+                        None => {
+                            sets.push((r.radius, Vec::new(), Vec::new()));
+                            sets.len() - 1
+                        }
+                    };
+                    for e in hit {
+                        if !sets[at].1.contains(&e) {
+                            sets[at].1.push(e);
+                        }
+                    }
+                    if !sets[at].2.contains(&k) {
+                        sets[at].2.push(k);
+                    }
+                }
+            }
+            for (radius, edges, from) in sets {
+                let mark = self.lab.mark();
+                let used = self.names.used.clone();
+                let log = self.made.mark();
+                let made = (|| -> Result<String, String> {
+                    let p = self.length(
+                        &format!("{}_Fillet", seat.name),
+                        radius,
+                        "radius of the rounding at its foot",
+                    )?;
+                    let uid = self.feature(
+                        &format!("{} fillet", seat.label),
+                        json!({"type": "fillet", "body": body, "edges": references(&shape, &edges), "radius": p}),
+                    )?;
+                    let after = self.lab.shape(&body)?;
+                    let were: Vec<&Rounding> =
+                        from.iter().map(|&k| &self.dress.roundings[k]).collect();
+                    if !restored(&after, &uid, &were) {
+                        return Err("the fillet is not where the rounding was".to_owned());
+                    }
+                    // The row's pattern must take it: tried here, where a
+                    // failure costs the fillet and not the row.
+                    if seat.count > 1 {
+                        let mut all = vec![feature.to_owned()];
+                        all.extend(out.iter().cloned());
+                        all.push(uid.clone());
+                        let trial = self.lab.mark();
+                        let axis = &seat.frame.axis;
+                        let pattern = self.lab.feature(
+                            "",
+                            json!({"type": "circular_pattern", "objects": {"type": "features", "features": all},
+                                   "quantity": seat.count, "angle": "360 deg",
+                                   "axis": {"origin": axis.origin, "direction": axis.dir}}),
+                        );
+                        self.lab.back(trial)?;
+                        pattern?;
+                    }
+                    Ok(uid)
+                })();
+                match made {
+                    Ok(uid) => out.push(uid),
+                    Err(e) => {
+                        if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+                            eprintln!("{}: no fillet on the seed: {e}", seat.label);
+                        }
+                        self.lab.back(mark)?;
+                        self.names.used = used;
+                        self.made.back(log);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The plane of the base's profile: the meridian plane, or one through
     /// the axis at the angle the roundings leave free.
     pub fn base_plane(&mut self, frame: &Frame) -> Result<String, String> {

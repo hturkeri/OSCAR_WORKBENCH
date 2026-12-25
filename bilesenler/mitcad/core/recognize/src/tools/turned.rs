@@ -305,8 +305,13 @@ impl ToolKind for Turned {
         seat: &Seat,
         _shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
+        let mut uids = b.turned(seat.label, seat.frame, self, seat.first, seat.adds)?;
+        // The rounding at its foot goes with it into the row.
+        if let Some(revolve) = uids.last().cloned() {
+            uids.extend(b.seed_fillets(seat, &revolve)?);
+        }
         Ok(Seeds {
-            uids: b.turned(seat.label, seat.frame, self, seat.first, seat.adds)?,
+            uids,
             bodies: false,
         })
     }
