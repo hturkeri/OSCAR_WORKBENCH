@@ -25,6 +25,21 @@ pub struct Dressing {
     pub seam: Option<f64>,
     /// The roundings: a row rounds its own seed.
     pub roundings: Vec<Rounding>,
+    /// The base's dimensions: which way (0 along, 1 away, 2 a radius),
+    /// the value and its parameter. A sketch that follows the base's
+    /// outline takes them.
+    pub known: Vec<(usize, f64, String)>,
+    pub share: Share,
+}
+
+/// Whether a sketch gives its dimensions' parameters to later ones, or
+/// takes those of equal value.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Share {
+    #[default]
+    None,
+    Give,
+    Take,
 }
 
 impl Dressing {
@@ -58,6 +73,7 @@ impl Dressing {
         Self {
             seam: free_angle(&spans),
             roundings: plan.roundings.clone(),
+            ..Self::default()
         }
     }
 }
@@ -213,6 +229,8 @@ impl Builder<'_, '_> {
     /// The plane of the base's profile: the meridian plane, or one through
     /// the axis at the angle the roundings leave free.
     pub fn base_plane(&mut self, frame: &Frame) -> Result<String, String> {
+        // The base's sketch comes next.
+        self.dress.share = Share::Give;
         match self.dress.seam {
             None => self.meridian(frame),
             Some(a) => self.feature("profile plane", frame.turned(a).meridian_plane().fixed()),
@@ -248,14 +266,14 @@ impl Builder<'_, '_> {
         let mark = self.lab.mark();
         let used = self.names.used.clone();
         let log = self.made.mark();
-        let made = self
-            .dimensions(curves, &ids, &points, &zero, origin, labels)
-            .and_then(|(k, d)| {
-                let mut def = plain.clone();
-                def["constraints"] = json!(k);
-                def["dimensions"] = json!(d);
-                self.feature(&format!("{name} sketch"), def)
-            });
+        let dimensioned = self.dimensions(curves, &ids, &points, &zero, origin, labels, None);
+        self.dress.share = Share::None;
+        let made = dimensioned.and_then(|(k, d)| {
+            let mut def = plain.clone();
+            def["constraints"] = json!(k);
+            def["dimensions"] = json!(d);
+            self.feature(&format!("{name} sketch"), def)
+        });
         match made {
             Ok(uid) => Ok(uid),
             Err(e) => {
@@ -273,6 +291,153 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The sketch of a profile turned about an axis that lies tilted in
+    /// the sketch's plane: the axis a line through `at`, placed from
+    /// `zero` by named distances, at a named angle to the level; the
+    /// profile's lines along it and square to it, its points at named
+    /// distances from it and from the line square to it through `at`.
+    /// The sketch and the axis' line in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn canted_sketch(
+        &mut self,
+        name: &str,
+        plane: &str,
+        profile: &Profile,
+        zero: P2,
+        at: P2,
+        dir: P2,
+        labels: &Labels,
+    ) -> Result<(String, String), String> {
+        let (mut list, ids, points) = entities(profile);
+        let n = list.len();
+        let p = |k: usize| format!("p{}", n + k);
+        let c = |k: usize| format!("c{}", n + k);
+        let far = |d: P2| [at[0] + 10.0 * d[0], at[1] + 10.0 * d[1]];
+        let square = [-dir[1], dir[0]];
+        let line = |id: String, a: String, b: String| json!({"id": id, "type": "line", "start": a, "end": b, "construction": true});
+        list.push(json!({"id": p(1), "type": "point", "at": zero, "fixed": true}));
+        list.push(
+            json!({"id": p(2), "type": "point", "at": [zero[0] + 10.0, zero[1]], "fixed": true}),
+        );
+        list.push(line(c(3), p(1), p(2)));
+        list.push(json!({"id": p(4), "type": "point", "at": at}));
+        list.push(json!({"id": p(5), "type": "point", "at": far(dir)}));
+        list.push(line(c(6), p(4), p(5)));
+        list.push(json!({"id": p(7), "type": "point", "at": far(square)}));
+        list.push(line(c(8), p(4), p(7)));
+        let plain = json!({"type": "sketch", "plane": plane, "entities": list});
+        let mark = self.lab.mark();
+        let used = self.names.used.clone();
+        let log = self.made.mark();
+        // The points as the axis sees them.
+        let own: Vec<(String, P2)> = points
+            .iter()
+            .map(|(id, q)| {
+                let v = [q[0] - at[0], q[1] - at[1]];
+                let along = v[0] * dir[0] + v[1] * dir[1];
+                (id.clone(), [along, v[0] * square[0] + v[1] * square[1]])
+            })
+            .collect();
+        let made = (|| -> Result<String, String> {
+            let (axis, cross) = (c(6), c(8));
+            let (mut ks, mut ds) = self.dimensions(
+                &profile.curves,
+                &ids,
+                &own,
+                "",
+                [0.0, 0.0],
+                labels,
+                Some((&axis, &cross)),
+            )?;
+            let mut k = 1000;
+            let mut id = || {
+                k += 1;
+                format!("k{k}")
+            };
+            for (kind, flat, v, label, what) in [
+                (
+                    "horizontal_distance",
+                    "vertical_points",
+                    at[0] - zero[0],
+                    labels.along,
+                    "of its axis along the body's",
+                ),
+                (
+                    "vertical_distance",
+                    "horizontal_points",
+                    at[1] - zero[1],
+                    labels.away,
+                    "of its axis from the body's",
+                ),
+            ] {
+                if tidy(v) == 0.0 {
+                    ks.push(json!({"id": id(), "type": flat, "a": p(1), "b": p(4)}));
+                } else {
+                    let v =
+                        self.parameter(label, format!("{} mm", (v * 1e9).round() / 1e9), what)?;
+                    ds.push(json!({"id": id(), "type": kind, "a": p(1), "b": p(4), "value": v, "signed": true}));
+                }
+            }
+            // To the ninth decimal, as the place of its axis: a hole about
+            // the same axis is placed on its own, and where a rounder
+            // value leaves the two walls a hair apart, its cut fails.
+            let cant = self.parameter(
+                &format!("{name}_Cant"),
+                format!(
+                    "{} deg",
+                    (dir[0].clamp(-1.0, 1.0).acos().to_degrees() * 1e9).round() / 1e9
+                ),
+                "of its axis to the body's",
+            )?;
+            ds.push(json!({"id": id(), "type": "angle", "a": c(3), "b": axis, "value": cant}));
+            ks.push(json!({"id": id(), "type": "perpendicular", "a": cross, "b": axis}));
+            for end in [p(5), p(7)] {
+                ds.push(
+                    json!({"id": id(), "type": "distance", "a": p(4), "b": end, "value": "10 mm"}),
+                );
+            }
+            let mut def = plain.clone();
+            def["constraints"] = json!(ks);
+            def["dimensions"] = json!(ds);
+            self.feature(&format!("{name} sketch"), def)
+        })();
+        let uid = match made {
+            Ok(uid) => uid,
+            Err(e) => {
+                if std::env::var_os("MITCAD_RECOGNIZE_TRACE").is_some() {
+                    eprintln!("{name}: undimensioned: {e}");
+                }
+                self.lab.back(mark)?;
+                self.names.used = used;
+                self.made.back(log);
+                self.made
+                    .undimensioned
+                    .push((format!("{} {name} sketch", self.prefix), e));
+                self.feature(&format!("{name} sketch"), plain)?
+            }
+        };
+        Ok((uid, c(6)))
+    }
+
+    /// A length's parameter: the base's of that value where the sketch
+    /// takes them, else a new one.
+    fn shared(&mut self, way: usize, v: f64, name: &str, what: &str) -> Result<String, String> {
+        if self.dress.share == Share::Take
+            && let Some((_, _, p)) = self
+                .dress
+                .known
+                .iter()
+                .find(|(w, u, _)| *w == way && *u == tidy(v))
+        {
+            return Ok(p.clone());
+        }
+        let p = self.length(name, v, what)?;
+        if self.dress.share == Share::Give {
+            self.dress.known.push((way, tidy(v), p.clone()));
+        }
+        Ok(p)
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn dimensions(
         &mut self,
@@ -282,6 +447,7 @@ impl Builder<'_, '_> {
         zero: &str,
         origin: P2,
         labels: &Labels,
+        tilt: Option<(&str, &str)>,
     ) -> Result<(Vec<Value>, Vec<Value>), String> {
         let (mut constraints, mut dimensions) = (Vec::new(), Vec::new());
         let mut k = 0;
@@ -303,7 +469,17 @@ impl Builder<'_, '_> {
             let (p, q) = (points[i].1, points[j].1);
             for (axis, kind) in [(0, "vertical"), (1, "horizontal")] {
                 if tidy(p[axis]) == tidy(q[axis]) {
-                    constraints.push(json!({"id": id(), "type": kind, "line": cid}));
+                    constraints.push(match tilt {
+                        None => json!({"id": id(), "type": kind, "line": cid}),
+                        Some((line, _)) => {
+                            let kind = if axis == 0 {
+                                "perpendicular"
+                            } else {
+                                "parallel"
+                            };
+                            json!({"id": id(), "type": kind, "a": cid, "b": line})
+                        }
+                    });
                     let (from, to) = (class[axis][j], class[axis][i]);
                     class[axis]
                         .iter_mut()
@@ -326,6 +502,29 @@ impl Builder<'_, '_> {
             let mut last: Option<(f64, String)> = None;
             for i in firsts {
                 let v = tidy(points[i].1[axis] - origin[axis]);
+                // About a tilted axis: from its line, and from the line
+                // square to it.
+                if let Some((line, cross)) = tilt {
+                    let from = if axis == 0 { cross } else { line };
+                    if v == 0.0 {
+                        constraints.push(json!({"id": id(), "type": "coincident",
+                                                "point": points[i].0, "entity": from}));
+                        continue;
+                    }
+                    let what = if axis == 0 {
+                        "position along its axis"
+                    } else {
+                        "distance from its axis"
+                    };
+                    let p = match last {
+                        Some((u, p)) if u == v => p,
+                        _ => self.length(&format!("{name}1"), v.abs(), what)?,
+                    };
+                    last = Some((v, p.clone()));
+                    dimensions.push(json!({"id": id(), "type": "point_line_distance",
+                                           "point": points[i].0, "line": from, "value": p}));
+                    continue;
+                }
                 if v == 0.0 {
                     let kind = if axis == 0 {
                         "vertical_points"
@@ -343,7 +542,7 @@ impl Builder<'_, '_> {
                 };
                 let p = match last {
                     Some((u, p)) if u == v => p,
-                    _ => self.length(&format!("{name}1"), v, what)?,
+                    _ => self.shared(axis, v, &format!("{name}1"), what)?,
                 };
                 last = Some((v, p.clone()));
                 dimensions.push(
@@ -355,12 +554,13 @@ impl Builder<'_, '_> {
         for (cid, _, radius, i, j) in arcs {
             let chord = dist(points[i].1, points[j].1);
             if i == j {
-                let p = self.length(&format!("{}1", labels.radius), radius, "radius")?;
+                let p = self.shared(2, radius, &format!("{}1", labels.radius), "radius")?;
                 dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));
             } else if (chord - 2.0 * radius).abs() > 1e-3 * radius {
-                let p = self.length(
-                    &format!("{}1", labels.radius),
+                let p = self.shared(
+                    2,
                     radius,
+                    &format!("{}1", labels.radius),
                     "radius of a rounding",
                 )?;
                 dimensions.push(json!({"id": id(), "type": "radius", "curve": cid, "value": p}));

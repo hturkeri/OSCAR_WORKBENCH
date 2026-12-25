@@ -4,15 +4,16 @@
 use serde_json::json;
 
 use crate::arrangement::{Arrangement, P2, Segment};
+use crate::build::sketch::Share;
 use crate::build::{Builder, Labels, positive_angle};
 use std::f64::consts::TAU;
 
 use crate::geom::{ANGULAR, Axis, LINEAR, Shape, Surface, Vec3, cross, dot, mul, norm, sub};
 use crate::lab::Lab;
-use crate::plan::base::turned_body;
+use crate::plan::base::{Base, revolve, turned_body};
 use crate::plan::bench::{Bench, CLEAR};
 use crate::plan::lumps::Lump;
-use crate::plan::profile::{Plane, Profile};
+use crate::plan::profile::{Plane, Profile, plain_sketch};
 use crate::turned::{Frame, face_samples, meridian};
 
 use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
@@ -22,6 +23,41 @@ use super::{Proposal, Recogniser, Seat, Seeds, Tool, ToolKind};
 pub struct Turned {
     pub frame: Frame,
     pub profile: Profile,
+    /// Areas of the base's meridian plane the tool keeps out of: where the
+    /// body has nothing all round the axis, a boss that runs on through
+    /// the wall ends at the wall.
+    pub clip: Option<Profile>,
+}
+
+/// A profile turned about its axis, without what the areas of `clip`
+/// turned about the base's take of it.
+fn clipped(
+    lab: &mut Lab,
+    frame: &Frame,
+    profile: &Profile,
+    base: &Frame,
+    clip: Option<&Profile>,
+) -> Result<Vec<String>, String> {
+    let mut t = turned_body(lab, frame, profile, None)?;
+    let Some(clip) = clip else {
+        return Ok(t);
+    };
+    let mark = lab.mark();
+    let cut = (|| {
+        let sketch = plain_sketch(lab, &base.meridian_plane(), clip)?;
+        let regions = lab.regions(&sketch, &clip.inside)?;
+        let mut cut = revolve(regions, base, None);
+        cut["operation"] = json!("cut");
+        cut["participants"] = json!(t);
+        let uid = lab.feature("", cut)?;
+        lab.made(&uid)
+    })();
+    match cut {
+        Ok(more) => t.extend(more),
+        // Nothing of it is there.
+        Err(_) => lab.back(mark)?,
+    }
+    Ok(t)
 }
 
 impl Bench {
@@ -117,38 +153,66 @@ impl Bench {
         list.extend(frame_);
         let arrangement = Arrangement::closed(list, 4.0 * (b - a + r));
         let frame = Frame::new(axis);
-        let mut taken = Vec::new();
-        let (mut made, mut bad) = (0.0, 0.0);
-        for (i, area) in arrangement.areas.iter().enumerate() {
-            if area.inside[1] < 0.0 || area.area <= 0.0 {
-                continue;
+        let small = 1e-4 * lump.volume;
+        let mut clip: Option<Profile> = None;
+        let (mut taken, mut made, mut bad);
+        loop {
+            (taken, made, bad) = (Vec::new(), 0.0, 0.0);
+            // The trials keep clear of the body's faces, as for the base's
+            // areas: the tool a little smaller, what clips it a little
+            // larger.
+            let clear = clip
+                .as_ref()
+                .map(|c| c.grown(CLEAR).unwrap_or_else(|| c.clone()));
+            let mut over = false;
+            for (i, area) in arrangement.areas.iter().enumerate() {
+                if area.inside[1] < 0.0 || area.area <= 0.0 {
+                    continue;
+                }
+                let Some(profile) = Profile::of(&arrangement, &[i], &[]).grown(-CLEAR) else {
+                    continue;
+                };
+                let mark = lab.mark();
+                let measured = clipped(lab, &frame, &profile, &self.frame, clear.as_ref())
+                    .and_then(|t| self.apart(lab, &t));
+                lab.back(mark).ok()?;
+                let Ok((whole, in_body, in_base)) = measured else {
+                    continue;
+                };
+                // What it does right and wrong.
+                let (gain, wrong) = if self.adds {
+                    (in_body - in_base, whole - in_body)
+                } else {
+                    (in_base - in_body, in_body)
+                };
+                crate::convert::trace(&format!(
+                    "    area {:.4} at {:.3?}: gain {gain:.4}, wrong {wrong:.4}",
+                    area.area, area.inside
+                ));
+                if wrong < small.max(0.2 * gain) && (self.adds || gain > small) {
+                    taken.push(i);
+                    made += gain;
+                    bad += wrong;
+                } else if gain > small {
+                    over = true;
+                }
             }
-            // Clear of the body's faces, as for the base's areas.
-            let Some(profile) = Profile::of(&arrangement, &[i], &[]).grown(-CLEAR) else {
-                continue;
-            };
-            let mark = lab.mark();
-            let measured =
-                turned_body(lab, &frame, &profile, None).and_then(|t| self.apart(lab, &t));
-            lab.back(mark).ok()?;
-            let Ok((whole, in_body, in_base)) = measured else {
-                continue;
-            };
-            // What it does right and wrong.
-            let (gain, wrong) = if self.adds {
-                (in_body - in_base, whole - in_body)
-            } else {
-                (in_base - in_body, in_body)
-            };
-            crate::convert::trace(&format!(
-                "    area {:.4} at {:.3?}: gain {gain:.4}, wrong {wrong:.4}",
-                area.area, area.inside
-            ));
-            let small = 1e-4 * lump.volume;
-            if wrong < small.max(0.2 * gain) && (self.adds || gain > small) {
-                taken.push(i);
-                made += gain;
-                bad += wrong;
+            // An area that makes the lump and more beside the body: a boss
+            // that runs on through the wall. It ends where the body has
+            // nothing all round the axis.
+            if clip.is_some() || !self.adds || !over {
+                break;
+            }
+            let ends = [a, b].into_iter().flat_map(|s| {
+                let side = frame.zero;
+                (0..24).map(move |k| {
+                    let out = crate::geom::turn(side, axis.dir, TAU * k as f64 / 24.0);
+                    crate::geom::add(axis.at(s), mul(out, r))
+                })
+            });
+            clip = self.air(lab, &ends.collect::<Vec<_>>(), 1e-2 * small);
+            if clip.is_none() {
+                break;
             }
         }
         if taken.is_empty() {
@@ -157,6 +221,7 @@ impl Bench {
         let tool = Tool::Turned(Box::new(Turned {
             frame,
             profile: Profile::of(&arrangement, &taken, &[]),
+            clip,
         }));
         let mut miss = (bad.max(0.0) + (made - lump.volume).abs()) / lump.volume;
         crate::convert::trace(&format!(
@@ -168,6 +233,62 @@ impl Bench {
             miss = self.miss(lab, &tool, lump.volume).unwrap_or(miss);
         }
         (miss < 0.5).then_some((tool, miss))
+    }
+
+    /// The areas of the base's meridian plane, as far as the points reach,
+    /// where the body has nothing all round the axis.
+    fn air(&self, lab: &mut Lab, reach: &[Vec3], small: f64) -> Option<Profile> {
+        let Base::Turned { profile, .. } = &self.form else {
+            return None;
+        };
+        if !profile.free.is_empty() {
+            return None;
+        }
+        let axis = &self.frame.axis;
+        let (mut s0, mut s1) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut r0, mut r1) = (f64::INFINITY, 0.0_f64);
+        for p in reach {
+            let [s, r] = axis.sr(*p);
+            (s0, s1, r0, r1) = (s0.min(s), s1.max(s), r0.min(r), r1.max(r));
+        }
+        // Down to the axis where the points come near it.
+        if r0 < 0.05 * r1 {
+            r0 = 0.0;
+        }
+        let mut list = profile.curves.clone();
+        list.extend([
+            Segment::line([s0, r0], [s1, r0]),
+            Segment::line([s1, r0], [s1, r1]),
+            Segment::line([s1, r1], [s0, r1]),
+            Segment::line([s0, r1], [s0, r0]),
+        ]);
+        let arrangement = Arrangement::closed(list, 4.0 * (s1 - s0 + r1));
+        let mut air = Vec::new();
+        for (i, area) in arrangement.areas.iter().enumerate() {
+            let [s, r] = area.inside;
+            if area.area <= 0.0 || r < r0 || r > r1 || s < s0 || s > s1 {
+                continue;
+            }
+            let Some(cell) = Profile::of(&arrangement, &[i], &[]).grown(-CLEAR) else {
+                continue;
+            };
+            let mark = lab.mark();
+            let shared = turned_body(lab, &self.frame, &cell, None).and_then(|t| {
+                self.body
+                    .iter()
+                    .map(|b| lab.interference(&t, b))
+                    .sum::<Result<f64, String>>()
+            });
+            lab.back(mark).ok()?;
+            crate::convert::trace(&format!(
+                "    air? area {:.4} at {:.3?}: {shared:.6?} of the body",
+                area.area, area.inside
+            ));
+            if shared.is_ok_and(|v| v <= small) {
+                air.push(i);
+            }
+        }
+        (!air.is_empty()).then(|| Profile::of(&arrangement, &air, &[]))
     }
 }
 
@@ -301,8 +422,8 @@ impl ToolKind for Turned {
     fn cost(&self) -> usize {
         self.profile.len()
     }
-    fn trial(&self, lab: &mut Lab, _frame: &Frame) -> Result<Vec<String>, String> {
-        turned_body(lab, &self.frame, &self.profile, None)
+    fn trial(&self, lab: &mut Lab, base: &Frame) -> Result<Vec<String>, String> {
+        clipped(lab, &self.frame, &self.profile, base, self.clip.as_ref())
     }
     fn place(&self, axis: &Axis) -> P2 {
         let o = self.frame.axis;
@@ -317,7 +438,18 @@ impl ToolKind for Turned {
         seat: &Seat,
         _shared: &mut Vec<String>,
     ) -> Result<Seeds, String> {
-        let mut uids = b.turned(seat.label, seat.frame, self, seat.first, seat.adds)?;
+        // One that ends at the wall is a body of its own first: the end
+        // is cut of it, and the row joins the bodies.
+        if let Some(clip) = &self.clip {
+            let uids = b.turned(seat.label, seat.frame, self, seat.first, None)?;
+            let bodies = b.lab.made(&uids[0])?;
+            b.clip(seat.label, seat.frame, clip, &bodies)?;
+            return Ok(Seeds {
+                uids: bodies,
+                bodies: true,
+            });
+        }
+        let mut uids = b.turned(seat.label, seat.frame, self, seat.first, Some(seat.adds))?;
         // The rounding at its foot goes with it into the row.
         if let Some(revolve) = uids.last().cloned() {
             uids.extend(b.seed_fillets(seat, &revolve)?);
@@ -336,7 +468,7 @@ impl Builder<'_, '_> {
         frame: &Frame,
         t: &Turned,
         angle: f64,
-        adds: bool,
+        adds: Option<bool>,
     ) -> Result<Vec<String>, String> {
         let own = turn_axis(&t.frame.axis, frame, angle);
         let labels = [
@@ -359,6 +491,53 @@ impl Builder<'_, '_> {
         let parallel = norm(normal) < ANGULAR;
         let square = dot(frame.axis.dir, own.dir).abs() < ANGULAR;
         let meets = !parallel && (dot(out, normal) / norm(normal)).abs() < LINEAR;
+        let operation = match adds {
+            Some(true) => "join",
+            Some(false) => "cut",
+            None => "new_body",
+        };
+        let pieces: &[String] = if adds.is_some() { &self.pieces } else { &[] };
+        let pieces = pieces.to_vec();
+        // Tilted in a plane through the body's axis: the tilt is a value.
+        if meets && !square {
+            // The plane's side the tool is on.
+            let mid = own.at(t.profile.inside.first().map_or(0.0, |p| p[0]));
+            let mut across = sub(mid, frame.axis.at(frame.axis.sr(mid)[0]));
+            if norm(across) < LINEAR {
+                across = sub(own.dir, mul(frame.axis.dir, dot(own.dir, frame.axis.dir)));
+            }
+            let a = self.angle(
+                &format!("{name}_Angle"),
+                positive_angle(frame.angle(crate::geom::add(frame.axis.origin, across))),
+                "about the axis",
+            )?;
+            let (plane_uid, plane) = self.turned_plane(name, frame, &a, None)?;
+            // The line runs the way the body's axis does.
+            let mut dir = [dot(own.dir, plane.x), dot(own.dir, plane.y)];
+            let mut profile = t.profile.clone();
+            if dir[0] < 0.0 {
+                dir = [-dir[0], -dir[1]];
+                profile = profile.moved(&|p: P2| [-p[0], p[1]]);
+            }
+            let at = plane.to(own.origin);
+            let profile = profile.moved(&|p: P2| {
+                [
+                    at[0] + p[0] * dir[0] - p[1] * dir[1],
+                    at[1] + p[0] * dir[1] + p[1] * dir[0],
+                ]
+            });
+            let zero = plane.to(frame.axis.origin);
+            let (sketch, line) =
+                self.canted_sketch(name, &plane_uid, &profile, zero, at, dir, &labels)?;
+            let regions = self.lab.regions(&sketch, &profile.inside)?;
+            let uid = self.feature(
+                name,
+                json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"},
+                       "axis": {"sketch": sketch, "curve": line},
+                       "operation": operation, "participants": pieces}),
+            )?;
+            return Ok(vec![uid]);
+        }
         let (uid, plane, origin) = if (parallel && norm(radial) > LINEAR) || (square && meets) {
             let toward = if parallel {
                 crate::geom::add(frame.axis.origin, radial)
@@ -414,9 +593,46 @@ impl Builder<'_, '_> {
             name,
             json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"},
                    "axis": {"origin": own.origin, "direction": own.dir},
-                   "operation": if adds { "join" } else { "cut" }, "participants": self.pieces}),
+                   "operation": operation, "participants": pieces}),
         )?;
         Ok(vec![uid])
+    }
+}
+
+impl Builder<'_, '_> {
+    /// The cut that ends a boss at the wall it runs through: the areas
+    /// turned about the base's axis, their lines at the base's own values.
+    pub fn clip(
+        &mut self,
+        name: &str,
+        frame: &Frame,
+        clip: &Profile,
+        of: &[String],
+    ) -> Result<String, String> {
+        let labels = [format!("{name}_Clip_X"), format!("{name}_Clip_R")];
+        let labels = Labels {
+            along: &labels[0],
+            away: &labels[1],
+            radius: "Round",
+        };
+        let plane = self.meridian(frame)?;
+        self.dress.share = Share::Take;
+        let sketch = self.profile_sketch(
+            &format!("{name} end"),
+            &plane,
+            clip,
+            [0.0, 0.0],
+            &labels,
+            false,
+        );
+        self.dress.share = Share::None;
+        let regions = self.lab.regions(&sketch?, &clip.inside)?;
+        self.feature(
+            &format!("{name} end"),
+            json!({"type": "revolve", "profiles": regions, "extent": {"type": "full"},
+                   "axis": {"origin": frame.axis.origin, "direction": frame.axis.dir},
+                   "operation": "cut", "participants": of}),
+        )
     }
 }
 
