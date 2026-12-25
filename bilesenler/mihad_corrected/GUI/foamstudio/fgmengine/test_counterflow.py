@@ -24,7 +24,8 @@ class CounterflowTests(unittest.TestCase):
         self.assertEqual(Config().counterflow_k, 500.)
         self.assertEqual(Config().flame_type, 'counterflow-premixed')
         self.assertEqual(Config.from_dict({'flame_type': 'free'}).flame_type, 'free')
-        for fields in ({'flame_type':'diffusion'}, {'counterflow_k':0},
+        Config(flame_type='diffusion').validate()
+        for fields in ({'flame_type':'partially-premixed'}, {'counterflow_k':0},
                        {'counterflow_k':float('nan')}):
             with self.assertRaises(ValueError):
                 Config(**fields).validate()

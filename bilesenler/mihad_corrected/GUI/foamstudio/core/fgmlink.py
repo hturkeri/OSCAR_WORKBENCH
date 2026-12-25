@@ -21,7 +21,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .fgmtable import TableError, validate_zseg
-from .model import FGMModel, STRAINED_FLAME
+from .model import FGMModel, STRAINED_FLAME, DIFFUSION_FLAME, FLAME_TYPES
 
 BUNDLED_ENGINE = Path(__file__).resolve().parents[1] / "fgmengine"
 HELPER = "foamstudio_fgm.py"
@@ -31,16 +31,17 @@ RESULT_TAG = "FOAMSTUDIO_RESULT "
 _CONFIG_KEYS = ("mechanism", "fuel", "oxidizer", "fuel_temperature", "oxidizer_temperature",
                 "z_count", "z_cluster_power", "flame_timeout", "c_count", "progress",
                 "slope", "curve", "defect_number", "minimum_temperature", "temperature_rise",
-                "flame_type", "counterflow_k", "max_cpu")
+                "flame_type", "counterflow_k", "diffusion_chi_min", "max_cpu")
 
 
 def valid_engine(p: str | os.PathLike | None) -> bool:
     if not p:
         return False
     p = Path(p)
-    # laminar_flame.py: MiHAD Corrected only generates with the MiChem flame solver, so an
-    # fgm-studio checkout without it is not a usable engine.
+    # laminar_flame.py, diffusion_flamelet.py: MiHAD Corrected only generates with the MiChem
+    # flame solvers, so an fgm-studio checkout without them is not a usable engine.
     return all((p / f).is_file() for f in ("fgm.py", "pdf_table.py", "laminar_flame.py",
+                                           "diffusion_flamelet.py",
                                            "openfoam/tools/prepare_table.py"))
 
 
@@ -169,7 +170,8 @@ def resolve(case_dir: Path, p: str) -> Path:
 
 def config_dict(fgm: FGMModel, pressure: float) -> dict:
     d = {k: getattr(fgm, k) for k in _CONFIG_KEYS}
-    d["flame_type"] = STRAINED_FLAME
+    if d["flame_type"] not in FLAME_TYPES:
+        d["flame_type"] = STRAINED_FLAME
     d["pressure"] = float(pressure)
     d["z_count"] = int(d["z_count"])
     d["c_count"] = int(d["c_count"])
@@ -197,7 +199,10 @@ def validate(fgm: FGMModel, pressure: float) -> list[str]:
         err.append("Stream temperatures must be within 200 ... 2500 K.")
     if pressure <= 0:
         err.append("Operating pressure must be positive.")
-    if not 0 < fgm.counterflow_k < float("inf"):
+    if fgm.flame_type == DIFFUSION_FLAME:
+        if not 0 < fgm.diffusion_chi_min < float("inf"):
+            err.append("Lowest scalar dissipation rate must be finite and positive.")
+    elif not 0 < fgm.counterflow_k < float("inf"):
         err.append("Strain rate must be finite and positive.")
     if not (0 < fgm.slope <= 1 and 0 < fgm.curve <= 1):
         err.append("Grid refinement slope and curvature must be within (0, 1].")
@@ -292,7 +297,9 @@ def existing_table_note(manifold: Path, pdf: Path) -> str:
         if kind is None:
             continue
         if kind == STRAINED_FLAME:
-            return f"Existing {label}: generated with MiChem."
+            return f"Existing {label}: generated with MiChem (premixed flamelets)."
+        if kind == DIFFUSION_FLAME:
+            return f"Existing {label}: generated with MiChem (diffusion flamelets)."
         return (f"Existing {label} was generated with Cantera flamelets ({kind}). "
                 "It stays in use until Calculate FGM is run again with MiChem.")
     return "No table has been generated for this case yet."
