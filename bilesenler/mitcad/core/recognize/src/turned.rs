@@ -322,9 +322,12 @@ fn tangent(f: &Face, line: &Axis, r: f64) -> bool {
         }
         Surface::Cylinder { axis, radius } => {
             axis.parallel(line.dir) && {
+                // About another line: the other half of a hole's wall
+                // is no neighbour a rounding joins.
                 let d = axis.distance(line.origin);
-                (d - (radius + r)).abs() < 5.0 * LINEAR
-                    || (d - (radius - r).abs()).abs() < 5.0 * LINEAR
+                d > LINEAR
+                    && ((d - (radius + r)).abs() < 5.0 * LINEAR
+                        || (d - (radius - r).abs()).abs() < 5.0 * LINEAR)
             }
         }
         _ => false,

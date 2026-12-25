@@ -69,13 +69,25 @@ impl Bench {
             }
         }
         let m = 0.1 * norm(sub(hi, lo));
+        let near = |f: &crate::geom::Face| {
+            own.contains(&f.index) || crate::plan::dressup_off::outside(f.min, f.max, lo, hi) < m
+        };
+        // What is added may end on a face the base's axis explains as
+        // well, a lip's flat end square to both axes: its curve parts the
+        // profile there, and the trials tell which side is the lump.
+        if self.adds {
+            for f in shape
+                .faces
+                .iter()
+                .filter(|f| !own.contains(&f.index) && near(f))
+            {
+                curves.extend(meridian(shape, f, &axis).unwrap_or_default());
+            }
+        }
         let points: Vec<P2> = shape
             .faces
             .iter()
-            .filter(|f| {
-                own.contains(&f.index)
-                    || crate::plan::dressup_off::outside(f.min, f.max, lo, hi) < m
-            })
+            .filter(|f| near(f))
             .flat_map(|f| face_samples(shape, f))
             .chain(feet(shape, own, &axis))
             .map(|p| axis.sr(p))
