@@ -544,9 +544,11 @@ Pressures are gauge values relative to the operating pressure (as in MSH)."""
 class BoundaryDialog(FluentDialog):
     def __init__(self, bc: BoundaryCondition, energy: bool, viscous: Viscous, parent=None,
                  fgm: bool = False, table=None, dpm=None, solid: bool = False,
-                 adjacent: str = "", shadow: str = "", solids=None, edit_solid=None):
+                 adjacent: str = "", shadow: str = "", solids=None, edit_solid=None,
+                 vof=None):
         """`adjacent`: cell zone of the boundary; `shadow`: other side of a two-sided wall;
-        `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one."""
+        `solids()`: {name: Material} for the wall material; `edit_solid(name)` edits one;
+        `vof`: VOFModel when the multiphase model is on."""
         super().__init__(_title(bc.zone_type), parent, buttons=("Apply", "Close"),
                          help_text=BC_HELP)
         self.bc = copy.deepcopy(bc)
@@ -556,6 +558,7 @@ class BoundaryDialog(FluentDialog):
         self.table = table
         self.dpm = dpm
         self.solid = solid
+        self.vof = None if solid else vof
         self.solids = solids or (lambda: {})
         self.edit_solid = edit_solid
         f = QFormLayout()
@@ -580,6 +583,9 @@ class BoundaryDialog(FluentDialog):
                 continue
             if t == "DPM" and not self.solid:
                 self._build_dpm()
+                continue
+            if t == "Multiphase" and self.vof is not None:
+                self._build_multiphase()
                 continue
             w = QLabel("Not available in this version.")
             w.setAlignment(Qt.AlignCenter)
@@ -851,6 +857,33 @@ class BoundaryDialog(FluentDialog):
                 "tangent": clip(self.dpm_tangent.value())}
 
     # ---------------------------------------------------------------- #
+    def _build_multiphase(self):
+        """Liquid volume fraction of an opening, contact angle of a wall (VOF)."""
+        b = self.bc
+        w = QWidget()
+        v = QVBoxLayout(w)
+        f = QFormLayout()
+        f.setLabelAlignment(Qt.AlignLeft)
+        v.addLayout(f)
+        if b.is_inlet or b.is_outlet:
+            self.vfrac = NumEdit(b.volume_fraction if b.is_inlet else b.backflow_volume_fraction)
+            f.addRow(("" if b.is_inlet else "Backflow ") + "Liquid Volume Fraction", self.vfrac)
+            v.addWidget(QLabel(f"1 = only liquid ({self.vof.liquid}), 0 = only gas "
+                               f"({self.vof.gas})."))
+        elif b.zone_type == "wall":
+            self.angle = NumEdit(b.contact_angle)
+            self.angle.setEnabled(self.vof.wall_adhesion)
+            f.addRow("Contact Angle", with_unit(self.angle, "deg"))
+            v.addWidget(QLabel("Measured inside the liquid: below 90 deg the liquid wets the wall."
+                               if self.vof.wall_adhesion else
+                               "Switch on Wall Adhesion in Models > Multiphase to use a contact "
+                               "angle."))
+        else:
+            v.addWidget(QLabel("No multiphase inputs for this boundary type."))
+        v.addStretch(1)
+        self.tabs.addTab(w, "Multiphase")
+
+    # ---------------------------------------------------------------- #
     def _build_species(self):
         """MSH 'Species' tab of a partially premixed (FGM) case."""
         b = self.bc
@@ -987,6 +1020,14 @@ class BoundaryDialog(FluentDialog):
             b.nutilda_value = self.nv.value()
         if hasattr(self, "tin"):
             b.temperature = self.tin.value()
+        if hasattr(self, "vfrac"):
+            value = min(max(self.vfrac.value(), 0.0), 1.0)
+            if b.is_inlet:
+                b.volume_fraction = value
+            else:
+                b.backflow_volume_fraction = value
+        if hasattr(self, "angle"):
+            b.contact_angle = min(max(self.angle.value(), 0.0), 180.0)
         if hasattr(self, "fmean"):
             b.mixture_fraction = min(max(self.fmean.value(), 0.0), 1.0)
             b.mixture_variance = max(self.fvar.value(), 0.0)

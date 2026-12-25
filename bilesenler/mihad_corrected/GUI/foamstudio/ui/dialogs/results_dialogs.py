@@ -599,6 +599,7 @@ DEF_FIELDS = [("p", "Static Pressure (MiHAD CFD p)"), ("T", "Static Temperature"
               ("U", "Velocity"), ("k", "Turbulent Kinetic Energy"),
               ("epsilon", "Turbulent Dissipation Rate"), ("omega", "Specific Dissipation Rate"),
               ("nut", "Turbulent Viscosity (nut)"), ("rho", "Density"), ("p_rgh", "p_rgh"),
+              ("alpha.liquid", "Volume Fraction (liquid, VOF)"),
               ("wallHeatFlux", "Wall Heat Flux")]
 
 

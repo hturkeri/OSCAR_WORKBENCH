@@ -40,6 +40,9 @@ def _areas_normals(ds, normal_hint=None):
 def _rho_cells(ds, ctx: PostContext):
     if "rho" in ds.cell_data:
         return np.asarray(ds.cell_data["rho"])
+    if ctx.phases and "alpha.liquid" in ds.cell_data:
+        a = np.asarray(ds.cell_data["alpha.liquid"])
+        return a * ctx.phases[0] + (1 - a) * ctx.phases[2]
     return np.full(ds.n_cells, ctx.rho)
 
 

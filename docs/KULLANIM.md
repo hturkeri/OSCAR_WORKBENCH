@@ -567,6 +567,30 @@ Sınırlar: Fluent'teki Shell Conduction, yöne bağlı iletkenlik ve hareketli 
 akısı yalnız metal tarafında raporlanır. Zamana bağlı CHT çözücüsünde damlacık yoktur. Standart iki çözücünün `.exe`
 dosyaları kurulumda yoksa pencere bunu bildirir.
 
+## 5h. Sıvı ve gazı birlikte çözme (VOF, simpleks enjektör)
+
+MiHAD penceresinde **Setup > Models > Multiphase > Volume of Fluid** sıvı ile gazın ayrıldığı yüzeyi izler ve zamana bağlı
+`interFoam` çözücüsünü (OpenFOAM v2106) seçer. Yalnız MiHAD Corrected'dadır.
+
+1. **Materials**: sıvıyı ve gazı sabit yoğunluk ve viskoziteyle tanımlayın.
+2. **Models > Multiphase**: *Liquid* ve *Gas* malzemelerini ve yüzey gerilimini seçin. *Wall Adhesion* açılırsa her duvarın
+   *Multiphase* sekmesindeki temas açısı kullanılır; kapalıyken 90 derecedir. *Apply the recommended transient solution
+   settings* işaretliyse simpleks enjektör doğrulamasının ayarları yazılır: PISO, 3 basınç düzeltmesi, ikinci derece momentum,
+   Courant sınırı 1, en büyük zaman adımı 1e-4 s.
+3. **Boundary Conditions > Multiphase**: girişte sıvı hacim oranı (1 = yalnız sıvı), çıkışta geri dönen akışın oranı.
+   *Mass-Flow Inlet* debisi, girilen karışımın yoğunluğuyla hacimsel debiye çevrilir.
+4. **Initialization**: başlangıçtaki sıvı hacim oranı. Giriş kanalını sıvıyla doldurmak için **Patch...** içinde
+   *Volume Fraction (liquid)* seçin.
+5. **Run Calculation**: *Max Interface Courant Number* yalnız ara yüzey hücrelerini sınırlar.
+6. **Results**: *Phases > Volume Fraction (liquid)* ve *Density (VOF mixture)*. Basınçlar göreli (gauge) ve Pa'dır.
+
+Enjektör için öneriler: türbülans modeli olarak **Realizable k-epsilon** seçin. SST k-omega hava çekirdeğini yok etti. Giriş
+kanalında ağın dik olmama açısını 55 derece dolayında tutun; 78 dereceye çıkan ağda Cd %8 düşük çıktı. Ortalamayı ancak akış
+oturduktan sonra (doğrulama vakasında yaklaşık 200 ms) alın.
+
+Sınırlar: Energy, FGM, damlacık, çok bölgeli (CHT) ağ ve yoğunluk tabanlı çözücüyle birlikte kullanılamaz. Buharlaşma, faz
+değişimi ve sıkıştırılabilirlik yoktur. `interFoam.exe` kurulumun `openfoam\bin` klasöründe yoksa Calculate bunu bildirir.
+
 ## 6. DOE ve Doğrudan Optimizasyon
 
 Bu iki hücre Araç Kutusu'nun **Tasarım Keşfi** grubundadır. Parametre Kümesi'ne otomatik bağlanır. Ayrıntılar için Yöntem 11'e bakın.

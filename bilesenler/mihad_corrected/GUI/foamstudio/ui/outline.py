@@ -116,7 +116,8 @@ class OutlineView(QWidget):
         e = self.items
         e["energy"].setText(0, f"Energy ({'On' if m.models.energy else 'Off'})")
         e["viscous"].setText(0, f"Viscous ({m.models.viscous.label()})")
-        e["multiphase"].setText(0, "Multiphase (Off)")
+        e["multiphase"].setText(0, "Multiphase (Volume of Fluid)" if m.models.vof_on
+                                else "Multiphase (Off)")
         e["radiation"].setText(0, "Radiation (Off)")
         mm = m.models
         e["species"].setText(0, "Species (Partially Premixed - FGM)" if mm.fgm_on

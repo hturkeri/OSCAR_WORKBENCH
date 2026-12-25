@@ -64,6 +64,7 @@ Python 3.12 x64, kilitli paketler ve Inno Setup 6 gereklidir. Proje kökünde ö
 | Energy açık | `rhoSimpleFoam` / `rhoPimpleFoam` (heRhoThermo, mutlak p) |
 | Energy + Gravity | `buoyantSimpleFoam` / `buoyantPimpleFoam` (p_rgh) |
 | Density-Based | `rhoCentralFoam` (hePsiThermo, ideal gaz) |
+| Multiphase > Volume of Fluid | `interFoam` (zamana bağlı, sıvı + gaz, p_rgh; `core/vof.py`, ayrıntı `docs/KULLANIM.md` 5h) |
 
 Yoğunluk: constant → `rhoConst`, ideal-gas → `perfectGas`, incompressible-ideal-gas →
 `incompressiblePerfectGas`, boussinesq → `Boussinesq`. Viskozite: constant (`const`, Pr = cp·μ/k)
